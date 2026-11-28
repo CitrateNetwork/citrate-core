@@ -155,6 +155,43 @@ describe("L4-WP12 Markdown: bare URLs", () => {
     expect(box.textContent).toBe(md);
   });
 
+  it("many_bare_urls_stay_linear", () => {
+    // A member-sent paragraph of many bare URLs: one forward pass, not one scan per link.
+    const n = 20_000;
+    const md = Array.from({ length: n }, (_, j) => `https://citrate.ai/p${j}`).join(" ");
+    const t0 = Date.now();
+    const box = dom(md);
+    expect(Date.now() - t0).toBeLessThan(3000);
+    const links = box.querySelectorAll("a");
+    expect(links).toHaveLength(n);
+    expect(links[n - 1].getAttribute("href")).toBe(`https://citrate.ai/p${n - 1}`);
+    expect(box.textContent).toBe(md);
+  });
+
+  it("url_ending_in_markup_character_keeps_its_destination", () => {
+    for (const url of ["https://example.org/files/report_", "https://example.org/a~", "https://example.org/x*"]) {
+      const box = dom(`get ${url} now`);
+      expect(box.querySelector("a")!.getAttribute("href"), url).toBe(url);
+      expect(box.textContent, url).toBe(`get ${url} now`);
+    }
+    // Emphasis around a URL still wraps it: the opening marker comes first and wins.
+    const em = dom("_https://citrate.ai/x_ and ~~https://citrate.ai/y~~ and *https://citrate.ai/z*");
+    expect(Array.from(em.querySelectorAll("a")).map((a) => a.getAttribute("href"))).toEqual([
+      "https://citrate.ai/x",
+      "https://citrate.ai/y",
+      "https://citrate.ai/z",
+    ]);
+    expect(em.querySelectorAll("em a")).toHaveLength(2);
+    expect(em.querySelector("del a")).not.toBeNull();
+  });
+
+  it("emphasis_right_after_a_span_still_opens", () => {
+    // The unread text is read as if it began at the cut (lookbehinds see its start).
+    const box = dom("**a***b* and `c`_d_ and [e](https://citrate.ai)_f_");
+    expect(box.querySelector("strong")!.textContent).toBe("a");
+    expect(Array.from(box.querySelectorAll("em")).map((e) => e.textContent)).toEqual(["b", "d", "f"]);
+  });
+
   it("url_inside_inline_code_not_linked", () => {
     const box = dom("run `curl https://citrate.ai/rpc` now");
     expect(box.querySelector("a")).toBeNull();
@@ -246,6 +283,41 @@ describe("L4-WP12 Markdown: code blocks", () => {
     expect(btn.textContent).toBe("Copy not available");
     act(() => vi.advanceTimersByTime(2000));
     expect(btn.textContent).toBe("Copy");
+  });
+
+  it("copied_never_shown_beside_newer_streamed_code", async () => {
+    vi.useFakeTimers();
+    let settle: () => void = () => {};
+    const writeText = vi.fn((_: string) => new Promise<void>((ok) => (settle = ok)));
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    mount("```\nline one");
+    const btn = () => host.querySelector("button")!;
+    act(() => btn().click());
+    expect(writeText.mock.calls[0][0]).toBe("line one");
+    // More of the reply streams in before the clipboard write settles.
+    act(() => root.render(<Markdown text={"```\nline one\nline two"} />));
+    await act(async () => settle());
+    expect(btn().textContent).toBe("Copy");
+    // A copy of the current code still reports.
+    act(() => btn().click());
+    await act(async () => settle());
+    expect(btn().textContent).toBe("Copied");
+  });
+
+  it("only_the_latest_copy_press_reports", async () => {
+    vi.useFakeTimers();
+    const settles: Array<{ ok: () => void; no: (e: Error) => void }> = [];
+    const writeText = vi.fn((_: string) => new Promise<void>((ok, no) => settles.push({ ok, no })));
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    mount("```\nx\n```");
+    const btn = host.querySelector("button")!;
+    act(() => btn.click());
+    act(() => btn.click());
+    await act(async () => settles[1].ok());
+    expect(btn.textContent).toBe("Copied");
+    // The first press fails late: it says nothing over the newer result.
+    await act(async () => settles[0].no(new Error("late")));
+    expect(btn.textContent).toBe("Copied");
   });
 
   it("highlight_uses_no_inner_html", () => {

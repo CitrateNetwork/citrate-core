@@ -33,8 +33,10 @@ function safeHref(url: string): string | null {
   return /^(https?:\/\/|mailto:)/i.test(u) ? u : null;
 }
 
-/** A bare URL without the punctuation after it: `.,;:!?'"*_~` always (GFM's set plus quotes), `)` unless it closes
- *  a `(` inside the URL (https://en.wikipedia.org/wiki/Foo_(bar)). */
+/** A bare URL without the sentence punctuation after it: `.,;:!?'"` always, `)` unless it closes a `(` inside
+ *  the URL (https://en.wikipedia.org/wiki/Foo_(bar)). The markup characters `*_~` are kept: a URL may end in
+ *  one (https://example.org/files/report_), and an emphasis span around a URL opens before it, so the
+ *  emphasis pattern wins on index and the URL is parsed inside it. */
 function trimUrl(url: string): string {
   // Paren counts are taken once and kept up to date, so a long run of ")" stays linear.
   let open = 0;
@@ -46,7 +48,7 @@ function trimUrl(url: string): string {
   let end = url.length;
   while (end > 0) {
     const last = url[end - 1];
-    if (".,;:!?'\"*_~".includes(last)) end--;
+    if (".,;:!?'\"".includes(last)) end--;
     else if (last === ")" && open < close) {
       end--;
       close--;
@@ -119,31 +121,67 @@ const PATTERNS: Array<{ re: RegExp; make: Maker }> = [
   { re: /(?<![\p{L}\p{N}_])_(?=\S)([^_\n]+?)(?<=\S)_(?![\p{L}\p{N}_])/u, make: (m, k, l) => <em key={k}>{inline(m[1], k, l)}</em> },
 ];
 
-/** Parse inline markup into React nodes (a flat list with stable keys). */
+/** A pattern's first match in the unread text, with its offset in the whole text. */
+interface Hit {
+  abs: number;
+  m: RegExpExecArray;
+}
+
+/** The same patterns, sticky: "does this pattern match right at the start of the unread text?". */
+const STICKY = PATTERNS.map((p) => new RegExp(p.re.source, p.re.flags + "y"));
+
+/** Parse inline markup into React nodes (a flat list with stable keys).
+ *
+ *  One forward pass: each pattern's next match is kept and reused until the text it covers is
+ *  read, so a paragraph of many bare URLs (or any many-span line) costs each pattern about one
+ *  scan of the text, not one scan per span. The unread text is always read as if it began there
+ *  (as the slice-per-span version did): a kept match is still the first one, because every start
+ *  position after the cut sees the same text on both sides; only the position at the cut itself
+ *  can differ (a lookbehind now sees the start), and that one position is checked with STICKY. */
 function inline(text: string, keyPrefix: string, inLink = false): ReactNode[] {
   const out: ReactNode[] = [];
-  let rest = text;
+  let base = 0;
   let i = 0;
-  while (rest.length) {
-    let best: { idx: number; len: number; node: ReactNode } | null = null;
-    for (const p of PATTERNS) {
-      const m = p.re.exec(rest);
-      if (m && m[0].length > 0 && (best === null || m.index < best.idx)) {
-        const made = p.make(m, `${keyPrefix}-i${i}`, inLink);
-        // A maker may use less of the match, never none of it (the progress guarantee).
-        best = isSplit(made)
-          ? { idx: m.index, len: Math.max(1, Math.min(made.len, m[0].length)), node: made.node }
-          : { idx: m.index, len: m[0].length, node: made };
-      }
+  const scan = (j: number, from: number): Hit | null => {
+    const re = PATTERNS[j].re;
+    const m = re.exec(from === 0 ? text : text.slice(from));
+    return m && m[0].length > 0 ? { abs: from + m.index, m } : null;
+  };
+  const next: Array<Hit | null> = PATTERNS.map((_, j) => scan(j, 0));
+  while (base < text.length) {
+    // Earliest match wins; a tie goes to the pattern listed first.
+    let bj = -1;
+    for (let j = 0; j < next.length; j++) {
+      const h = next[j];
+      if (h && (bj < 0 || h.abs < (next[bj] as Hit).abs)) bj = j;
     }
-    if (!best) {
-      out.push(rest);
+    if (bj < 0) {
+      out.push(base === 0 ? text : text.slice(base));
       break;
     }
-    if (best.idx > 0) out.push(rest.slice(0, best.idx));
-    out.push(best.node);
-    rest = rest.slice(best.idx + best.len);
+    const { abs, m } = next[bj] as Hit;
+    const made = PATTERNS[bj].make(m, `${keyPrefix}-i${i}`, inLink);
+    // A maker may use less of the match, never none of it (the progress guarantee).
+    const len = isSplit(made) ? Math.max(1, Math.min(made.len, m[0].length)) : m[0].length;
+    if (abs > base) out.push(text.slice(base, abs));
+    out.push(isSplit(made) ? made.node : made);
+    base = abs + len;
     i++;
+    if (base >= text.length) break;
+    const rest = text.slice(base);
+    for (let j = 0; j < next.length; j++) {
+      const h = next[j];
+      if (h && h.abs < base) {
+        // Its match overlapped the text just read: look again from the cut.
+        next[j] = scan(j, base);
+        continue;
+      }
+      // Still ahead of the cut (or none left): valid unless the pattern now matches right at the cut.
+      const st = STICKY[j];
+      st.lastIndex = 0;
+      const at = st.exec(rest);
+      if (at && at[0].length > 0) next[j] = { abs: base, m: at };
+    }
   }
   return out;
 }

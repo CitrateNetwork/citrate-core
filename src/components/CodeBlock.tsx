@@ -25,8 +25,12 @@ type CopyState = "idle" | "copied" | "failed";
 const LABEL: Record<CopyState, string> = { idle: "Copy", copied: "Copied", failed: "Copy not available" };
 
 export function CodeBlock({ lang, code }: { lang: string; code: string }): ReactNode {
-  const [state, setState] = useState<CopyState>("idle");
+  // The result is tied to the exact code it was about: while a reply streams, the block keeps
+  // growing, and "Copied" must never sit beside code that was not the code copied.
+  const [result, setResult] = useState<{ state: CopyState; code: string }>({ state: "idle", code });
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // Only the latest press may report; an earlier clipboard write that settles late says nothing.
+  const press = useRef(0);
   // The clipboard answers asynchronously; a block that has gone by then sets no state or timer.
   const alive = useRef(true);
   useEffect(() => {
@@ -36,22 +40,26 @@ export function CodeBlock({ lang, code }: { lang: string; code: string }): React
       if (timer.current) clearTimeout(timer.current);
     };
   }, []);
-  const show = (next: CopyState) => {
-    if (!alive.current) return;
-    setState(next);
+  const show = (n: number, next: CopyState, snapshot: string) => {
+    if (!alive.current || n !== press.current) return;
+    setResult({ state: next, code: snapshot });
     if (timer.current) clearTimeout(timer.current);
-    timer.current = setTimeout(() => setState("idle"), COPIED_MS);
+    timer.current = setTimeout(() => setResult({ state: "idle", code: snapshot }), COPIED_MS);
   };
   const copy = () => {
+    const n = ++press.current;
+    const snapshot = code;
     try {
-      navigator.clipboard.writeText(code).then(
-        () => show("copied"),
-        () => show("failed"),
+      navigator.clipboard.writeText(snapshot).then(
+        () => show(n, "copied", snapshot),
+        () => show(n, "failed", snapshot),
       );
     } catch {
-      show("failed");
+      show(n, "failed", snapshot);
     }
   };
+  // A result about older code (the block grew since) reads as a fresh "Copy".
+  const state: CopyState = result.code === code ? result.state : "idle";
 
   const known = codeLang(lang);
   const runs = codeTokens(code, known).map((t, n) => {
