@@ -11,7 +11,7 @@ use std::net::{IpAddr, Ipv4Addr};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-fn no_fallback(_: &str) -> Option<AsMetadata> {
+fn no_fallback(_: &str, _: &url::Url) -> Option<AsMetadata> {
     None
 }
 
@@ -639,9 +639,14 @@ fn absent_issuer_metadata_uses_the_fixed_fallback() {
         let net = Net::new();
         linear_with_as(&net, oauth, oidc);
         let asked = Cell::new(0);
-        let fallback = |issuer: &str| {
+        let fallback = |issuer: &str, resource: &url::Url| {
             asked.set(asked.get() + 1);
             assert_eq!(issuer, "https://mcp.linear.app");
+            assert_eq!(
+                resource.as_str(),
+                LINEAR_MCP,
+                "the discovered resource is passed"
+            );
             Some(fixed_linear())
         };
         let d = discover(&NetHttp(net.clone()), &url(LINEAR_MCP), &fallback).unwrap();
@@ -678,8 +683,9 @@ impl McpHttp for IssuerDown {
 
 #[test]
 fn an_unavailable_issuer_never_gets_the_fixed_fallback() {
-    let never =
-        |_: &str| -> Option<AsMetadata> { panic!("fallback asked for an unavailable issuer") };
+    let never = |_: &str, _: &url::Url| -> Option<AsMetadata> {
+        panic!("fallback asked for an unavailable issuer")
+    };
     // A 5xx, an unfollowed redirect, a 401 or 429 at either URL: unavailable, not absent.
     for (oauth, oidc) in [
         (Some(503), Some(503)),

@@ -91,9 +91,23 @@ pub(crate) fn scope_sep_of(rec: &TokenRecord) -> &'static str {
     if rec.client.kind != "relay" {
         return " ";
     }
-    registration::fixed_for(&rec.issuer)
+    fixed_row_of(rec)
         .and_then(|row| row.scopes)
         .map_or(" ", |(_, sep)| sep)
+}
+
+/// The fixed client row for a sealed record: its issuer and its bound resource must both match
+/// the row. A resource that does not parse matches no row (never an issuer-only match).
+fn fixed_row_of(rec: &TokenRecord) -> Option<&'static registration::FixedClient> {
+    let resource = url::Url::parse(&rec.resource).ok()?;
+    registration::fixed_for(&rec.issuer, &resource)
+}
+
+/// The relay refresh request: `{ refresh_token, resource }`, borrowed.
+#[derive(serde::Serialize)]
+struct RelayRefreshRequest<'a> {
+    refresh_token: &'a str,
+    resource: &'a str,
 }
 
 /// The process-wide MCP token manager.
@@ -222,10 +236,15 @@ impl McpTokens {
         let client = client_of(vault, rec)?;
         if let Client::Relay { provider, .. } = &client {
             let relay = relay.ok_or(McpAuthError::NotSignedIn)?;
-            let body = Zeroizing::new(
-                serde_json::json!({ "refresh_token": refresh_token, "resource": rec.resource })
-                    .to_string(),
-            );
+            // Serialized from borrowed fields into a presized zeroizing buffer: the refresh
+            // token is never copied into a plain string.
+            let body = http::json_zeroizing_str(
+                &RelayRefreshRequest {
+                    refresh_token,
+                    resource: &rec.resource,
+                },
+                refresh_token.len() + rec.resource.len(),
+            )?;
             let out = relay
                 .post(provider, RelayOp::Refresh, &body)
                 .map_err(relay_err)?;
@@ -299,14 +318,13 @@ impl McpTokens {
         };
         let outcome = match client_of(vault, &rec) {
             Ok(Client::Relay { provider, .. }) => match relay {
-                Some(relay) => {
-                    let body =
-                        Zeroizing::new(serde_json::json!({ "token": token.expose() }).to_string());
-                    match relay.post(provider, RelayOp::Revoke, &body) {
+                Some(relay) => match super::flow::relay_revoke_body(token.expose()) {
+                    Ok(body) => match relay.post(provider, RelayOp::Revoke, &body) {
                         Ok(answer) => relay_revoked(&answer),
                         Err(_) => Revoked::Failed(0),
-                    }
-                }
+                    },
+                    Err(_) => Revoked::Failed(0),
+                },
                 None => Revoked::Failed(0),
             },
             Ok(client) => match rec.revocation_endpoint.as_deref().map(http::parse_checked) {
@@ -409,7 +427,7 @@ fn client_of(vault: &CustodyVault, rec: &TokenRecord) -> Result<Client, McpAuthE
             // A sealed registration that no longer validates needs a reconnect.
             .and_then(|d| registration::dcr_client(d).map_err(|_| McpAuthError::ReauthRequired)),
         "relay" => {
-            let row = registration::fixed_for(&rec.issuer).ok_or(McpAuthError::ReauthRequired)?;
+            let row = fixed_row_of(rec).ok_or(McpAuthError::ReauthRequired)?;
             let provider = rec.client.provider.as_deref().unwrap_or("");
             match row.client_id {
                 Some(id) if row.provider == provider && id == rec.client.client_id => {
