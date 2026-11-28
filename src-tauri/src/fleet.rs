@@ -43,6 +43,11 @@ use crate::fleet_pairing::{
 };
 use crate::fleet_tailscale::{GuidanceStep, Reach, TailscaleReport};
 
+/// L7 networking (`src-tauri/src/net/`, L7-WP01): declared here, in an L7 file, until L0's per-lane
+/// module tree (L0-WP04) gives it a lane home.
+#[path = "net/mod.rs"]
+pub(crate) mod net;
+
 /// The local fleet roster, in the app data dir.
 pub const ROSTER_FILE: &str = "fleet.json";
 /// Most devices the local roster keeps.
@@ -548,6 +553,13 @@ fn primary_lan_ip() -> Option<IpAddr> {
     (!ip.is_loopback() && !ip.is_unspecified()).then_some(ip)
 }
 
+/// The pairing listener: every interface, a port the OS picks (the answering side still drops
+/// peers [`peer_allowed`] refuses). One place, so the characterization suite pins it (L7-WP01) and
+/// L7-WP03 changes it to the fixed port on private addresses.
+pub(crate) fn bind_pairing_listener() -> Result<TcpListener, String> {
+    TcpListener::bind("0.0.0.0:0").map_err(|e| format!("pairing listener: {e}"))
+}
+
 // ---- runtime state + commands ---------------------------------------------------------------
 
 struct Runtime {
@@ -797,8 +809,7 @@ pub fn fleet_pair_create_sync(app: tauri::AppHandle) -> Result<PairOffer, String
             *port
         }
         _ => {
-            let listener =
-                TcpListener::bind("0.0.0.0:0").map_err(|e| format!("pairing listener: {e}"))?;
+            let listener = bind_pairing_listener()?;
             let port = listener.local_addr().map_err(|e| e.to_string())?.port();
             let running = Arc::new(AtomicBool::new(true));
             let ctx = Arc::new(PairCtx {
@@ -1013,6 +1024,8 @@ pub fn fleet_pair_join_sync(app: tauri::AppHandle, link: String) -> Result<JoinR
 pub struct TailscaleView {
     pub report: TailscaleReport,
     pub guidance: Vec<GuidanceStep>,
+    /// L7-WP06: where the report was read from (the LocalAPI, the CLI, or neither).
+    pub via: crate::fleet_tailscale::TailscaleVia,
 }
 
 /// **Command — fleet_tailscale.** Read-only Tailscale status + guidance for the wizard's
@@ -1020,7 +1033,7 @@ pub struct TailscaleView {
 #[tauri::command]
 pub async fn fleet_tailscale(lan_peers: u32, unreachable: bool) -> Result<TailscaleView, String> {
     crate::blocking::off_main(move || {
-        let report = crate::fleet_tailscale::detect_tailscale();
+        let (report, via) = crate::fleet_tailscale::detect_tailscale_via();
         let guidance = crate::fleet_tailscale::guidance(
             &report,
             &Reach {
@@ -1028,7 +1041,11 @@ pub async fn fleet_tailscale(lan_peers: u32, unreachable: bool) -> Result<Tailsc
                 unreachable,
             },
         );
-        Ok(TailscaleView { report, guidance })
+        Ok(TailscaleView {
+            report,
+            guidance,
+            via,
+        })
     })
     .await
 }
