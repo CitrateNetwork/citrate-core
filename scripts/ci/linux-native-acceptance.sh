@@ -35,7 +35,11 @@
 #                                         [--log-dir DIR] [--work DIR]
 #   scripts/ci/linux-native-acceptance.sh --fetch <aarch64|x86_64> [--cache DIR] ...
 #        download the packages pinned in linux-native-acceptance/pins.txt (sha256-checked);
-#        add --fetch-only to download and stop
+#        add --fetch-only to download and stop. Each pin must be an asset of its GitHub release
+#        (the owner's 053-UPDATER decision: release files are hosted on GitHub releases) whose
+#        sha256 digest GitHub reports equals the pin; that is checked before any download.
+#   scripts/ci/linux-native-acceptance.sh --check-pins
+#        check every pin that way (all arches; needs gh and GH_TOKEN) and stop
 #   scripts/ci/linux-native-acceptance.sh --update-e2e DIR [--log-dir DIR] [--work DIR]
 #        the update-e2e scenario on the AppImages update-e2e-build.sh wrote to DIR
 #   scripts/ci/linux-native-acceptance.sh --self-test [--log-dir DIR]
@@ -59,6 +63,7 @@ HERE="$ROOT/scripts/ci/linux-native-acceptance"
 # shellcheck source=scripts/ci/lib/pidns.sh
 . "$ROOT/scripts/ci/lib/pidns.sh"
 
+PIN_REPO="CitrateNetwork/citrate-core"
 SIDECAR_NAMES="citrate node-agent mem-mcp llama-server ipfs comms-member-daemon cluster-daemon hermes"
 
 die() { echo "::error::$*" >&2; exit 2; }
@@ -81,6 +86,7 @@ outer_main() {
       --self-test) SELFTEST=1; shift ;;
       --fetch-only) FETCH_ONLY=1; shift ;;
       --update-e2e) UE="$2"; shift 2 ;;
+      --check-pins) check_pins ""; exit $? ;;
       -h|--help) sed -n '2,56p' "$SELF"; exit 0 ;;
       *) die "unknown argument: $1" ;;
     esac
@@ -137,9 +143,40 @@ cleanup_run() {
   echo "logs: $run/logs"
 }
 
+# A pin is the GitHub release asset v<ver>/Citrate-Core-linux-<arch>.<kind>, and the release must
+# hold that asset with the pinned sha256 (GitHub's digest), checked before anything is downloaded.
+check_pin() { # ver arch kind sha url
+  local ver="$1" arch="$2" kind="$3" sha="$4" url="$5" name digest
+  name="Citrate-Core-linux-$arch.$kind"
+  [ "$url" = "https://github.com/$PIN_REPO/releases/download/v$ver/$name" ] ||
+    { echo "::error::pin $ver $arch $kind is not the GitHub release asset v$ver/$name: $url"; return 1; }
+  command -v gh >/dev/null || { echo "::error::gh is needed to check the pin against the release"; return 1; }
+  digest="$(gh release view "v$ver" --repo "$PIN_REPO" --json assets \
+    -q ".assets[] | select(.name == \"$name\") | .digest" 2>/dev/null)" ||
+    { echo "::error::no release v$ver on $PIN_REPO"; return 1; }
+  [ -n "$digest" ] || { echo "::error::release v$ver has no asset $name"; return 1; }
+  [ "$digest" = "sha256:$sha" ] ||
+    { echo "::error::release v$ver's $name is $digest, not the pinned sha256:$sha"; return 1; }
+  echo "  $ver $arch $kind: asset on release v$ver, digest matches the pin"
+}
+
+check_pins() { # arch ("" = every arch)
+  local want="$1" role ver a kind sha url n=0 bad=0
+  [ -f "$HERE/pins.txt" ] || die "missing $HERE/pins.txt"
+  while read -r role ver a kind sha url; do
+    case "$role" in ''|\#*) continue ;; esac
+    [ -z "$want" ] || [ "$a" = "$want" ] || continue
+    check_pin "$ver" "$a" "$kind" "$sha" "$url" || bad=1
+    n=$((n + 1))
+  done <"$HERE/pins.txt"
+  [ "$n" -gt 0 ] || { echo "::error::no pins${want:+ for arch $want}"; return 1; }
+  return "$bad"
+}
+
 fetch_pinned() { # arch cache
   local arch="$1" cache="$2" line role ver a kind sha url f
   [ -f "$HERE/pins.txt" ] || die "missing $HERE/pins.txt"
+  check_pins "$arch" || return 1
   local n=0
   while read -r role ver a kind sha url; do
     case "$role" in ''|\#*) continue ;; esac
@@ -914,10 +951,30 @@ start_session_services() { # kind: private session bus + keyring for this HOME
   local -a senv=(HOME="$HOME_DIR" XDG_CONFIG_HOME="$HOME_DIR/.config" XDG_DATA_HOME="$HOME_DIR/.local/share"
     XDG_CACHE_HOME="$HOME_DIR/.cache" XDG_STATE_HOME="$HOME_DIR/.local/state" XDG_RUNTIME_DIR="$XRT"
     DBUS_SESSION_BUS_ADDRESS="unix:path=$XRT/bus" DISPLAY="${K1L_PRIVATE_DISPLAY:-}" NO_AT_BRIDGE=1)
+  # The keyring must be the one started below, never a second gnome-keyring the bus activates on
+  # demand: an activated daemon races the first one for org.freedesktop.secrets, reads its
+  # half-written login.keyring ("invalid or unrecognized format") and serves a locked default
+  # collection (PR #763, updater e2e on aarch64, 3 of 3 runs). So the bus reads the standard
+  # session config with one private service dir listed first, which takes precedence over the
+  # standard dirs: it masks gnome-keyring's bus names with a service that fails to start. Every
+  # other service (portal, gvfs, at-spi, dconf) is still activated from the standard dirs.
+  local masked="$XRT/dbus-masked-services" n
+  mkdir -p "$masked" || return 1
+  for n in org.freedesktop.secrets org.gnome.keyring org.freedesktop.impl.portal.Secret; do
+    printf '[D-BUS Service]\nName=%s\nExec=/bin/false\n' "$n" >"$masked/$n.service" || return 1
+  done
+  cat >"$XRT/session-bus.conf" <<EOF || return 1
+<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
+<busconfig>
+  <servicedir>$masked</servicedir>
+  <include>/usr/share/dbus-1/session.conf</include>
+</busconfig>
+EOF
   "${CONFINE[@]}" env "${senv[@]}" python3 -I -c 'import ctypes, os, sys
 if ctypes.CDLL(None, use_errno=True).prctl(36, 1, 0, 0, 0) != 0: sys.exit("prctl(PR_SET_CHILD_SUBREAPER) failed")
-os.execvp(sys.argv[1], sys.argv[1:])' dbus-daemon --session --nofork --nopidfile --address="unix:path=$XRT/bus" \
-    </dev/null >>"$W/logs/session.log" 2>&1 &
+os.execvp(sys.argv[1], sys.argv[1:])' dbus-daemon --config-file="$XRT/session-bus.conf" --nofork --nopidfile \
+    --address="unix:path=$XRT/bus" </dev/null >>"$W/logs/session.log" 2>&1 &
   local out=$!
   local i; for i in $(seq 1 50); do [ -S "$XRT/bus" ] && break; sleep 0.1; done
   [ -S "$XRT/bus" ] || return 1
@@ -929,6 +986,25 @@ os.execvp(sys.argv[1], sys.argv[1:])' dbus-daemon --session --nofork --nopidfile
       >>"$W/logs/session.log" 2>&1 &
     local kr=$!
     SESSION_PIDS+=("$kr"); INFRA_PIDS+=("$kr")
+    # Wait (bounded) until that daemon owns org.freedesktop.secrets, and check that the owner is
+    # that daemon, before asking the collection anything.
+    local owned="" owner=""
+    for i in $(seq 1 100); do
+      kill -0 "$kr" 2>/dev/null || break
+      owned="$("${CONFINE[@]}" env "${senv[@]}" dbus-send --session --print-reply --dest=org.freedesktop.DBus \
+        /org/freedesktop/DBus org.freedesktop.DBus.NameHasOwner string:org.freedesktop.secrets 2>/dev/null |
+        awk '/boolean/ {print $2}')"
+      [ "$owned" = true ] && break
+      sleep 0.1
+    done
+    [ "$owned" = true ] || { say "     $1 session: gnome-keyring-daemon (pid $kr) did not own org.freedesktop.secrets within 10 s"; return 1; }
+    owner="$("${CONFINE[@]}" env "${senv[@]}" dbus-send --session --print-reply --dest=org.freedesktop.DBus \
+      /org/freedesktop/DBus org.freedesktop.DBus.GetConnectionUnixProcessID string:org.freedesktop.secrets 2>/dev/null |
+      awk '/uint32/ {print $2}')"
+    case " $kr $(descendants "$kr" | awk '{print $1}' | tr '\n' ' ') " in
+      *" $owner "*) ;;
+      *) say "     $1 session: org.freedesktop.secrets is owned by pid ${owner:-?}, not the keyring started here (pid $kr)"; return 1 ;;
+    esac
     local locked=""
     for i in $(seq 1 50); do
       locked="$("${CONFINE[@]}" env "${senv[@]}" dbus-send --session --print-reply --dest=org.freedesktop.secrets \

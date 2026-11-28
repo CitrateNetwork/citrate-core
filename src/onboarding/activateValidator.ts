@@ -12,6 +12,7 @@
 // disclaimer and betanet lines, and should fold into grantCopy.ts once that lands.
 // =====================================================================
 import type { ActivationStatusView, ExitOutcomeView } from "../bridge/domains";
+import { UNACTIVATED_WITHDRAW_NOTE } from "../shell/chainTruth";
 
 /** Contract §1 "Synced": local `eth_blockNumber` within this many blocks of the public head. */
 export const SYNC_MARGIN_BLOCKS = 5;
@@ -31,6 +32,7 @@ export const ACTIVATE_EXPLANATION =
 export type ValidatorWord =
   | "Not a validator"
   | "Bond locked · not staked"
+  | "Unlocked · not activated"
   | `Registered · active from epoch ${number}`
   | "Validator active"
   | "Exiting"
@@ -39,7 +41,7 @@ export type ValidatorWord =
   | "Exit settled · outcome not read"
   | "Slashed";
 
-export type GateKey = "wallet" | "membership" | "bond" | "synced" | "notValidator" | "key";
+export type GateKey = "wallet" | "membership" | "bond" | "lock" | "synced" | "notValidator" | "key";
 
 export interface GateCheck {
   key: GateKey;
@@ -101,15 +103,45 @@ export function syncGap(st: ActivationStatusView): number | null {
 }
 
 /**
- * Contract §1 "Synced": `eth_syncing` = false AND local height within 5 blocks of the public
- * head, in EITHER direction. A local node ahead of the head is not Synced.
+ * Contract §1 "Synced": local height within 5 blocks of the public head, in EITHER direction, with
+ * at least one peer. A local node ahead of the head is not Synced.
+ *
+ * `eth_syncing` is read with its highestBlock (2026-11-17): a node trailing the tip by 1-3 blocks
+ * returns an object, so the object alone is not "behind". Its highestBlock counts when the public
+ * head corroborates it (within 5 above the head); the gap is then taken to it as well. One more
+ * than 5 ABOVE the public head means the node has seen a branch the public RPC does not have (a
+ * network split, either side of which may be the minority), and that is never Synced. A syncing
+ * object with no readable highestBlock, or one below this node's own height, is not Synced either.
  */
 export function isNetworkSynced(st: ActivationStatusView | null): boolean | null {
-  if (!st || st.localSyncing == null) return null;
+  if (!st || st.localSyncing == null || st.localPeers == null) return null;
   const gap = syncGap(st);
   if (gap == null) return null;
-  if (st.localSyncing) return false;
-  return Math.abs(syncGap(st) ?? Infinity) <= SYNC_MARGIN_BLOCKS;
+  if (st.localPeers <= 0) return false;
+  if (Math.abs(syncGap(st) ?? Infinity) > SYNC_MARGIN_BLOCKS) return false;
+  if (!st.localSyncing) return true;
+  const highest = st.localHighest;
+  // A highestBlock below this node's own height (0 included) is no usable hint: like null, no pass.
+  if (highest == null || st.headBlock == null || st.localBlock == null || highest < st.localBlock) return false;
+  return highest <= st.headBlock + SYNC_MARGIN_BLOCKS && highest <= st.localBlock + SYNC_MARGIN_BLOCKS;
+}
+
+/** Why a read node is not Synced, in the contract's words (only called when it is not). */
+function notSyncedDetail(st: ActivationStatusView): string {
+  const gap = syncGap(st);
+  const needs = `(needs to be within ${SYNC_MARGIN_BLOCKS} of the network head)`;
+  if (st.localPeers != null && st.localPeers <= 0) return `Node not Synced · no peers (local net_peerCount = 0) ${needs}`;
+  if (gap != null && gap < -SYNC_MARGIN_BLOCKS)
+    return `Node not Synced · ${fmtInt(-gap)} blocks ahead of the network head (a different branch or a stale public RPC) ${needs}`;
+  if (gap != null && gap > SYNC_MARGIN_BLOCKS) return `Node not Synced · ${fmtInt(gap)} blocks behind ${needs}`;
+  if (st.localHighest != null && st.headBlock != null && st.localHighest > st.headBlock + SYNC_MARGIN_BLOCKS)
+    return (
+      `Node not Synced · this node has seen blocks ${fmtInt(st.localHighest - st.headBlock)} blocks above the public head ` +
+      "(eth_syncing highestBlock) that the public RPC does not have: the network may be split, so staking waits until they agree"
+    );
+  if (st.localHighest != null && st.localBlock != null && st.localHighest > st.localBlock)
+    return `Node not Synced · applying blocks, ${fmtInt(st.localHighest - st.localBlock)} below its highest seen ${needs}`;
+  return `Node not Synced · still syncing (eth_syncing has no highest block) ${needs}`;
 }
 
 /** The step's precondition gate. Opens only when every check is `true`. */
@@ -145,8 +177,25 @@ export function activationGate(st: ActivationStatusView | null, walletLinked: bo
           : "— not read yet (MembershipStakeVault.bondOf)",
   });
 
+  // Owner decision 2026-10-19 / chain#331: activation only inside the bond lock (activate() reverts
+  // once MemberBond.isUnlocked() is true). An unread lock is unknown, never "locked". An activated
+  // bond is never offered activation, so it has no lock check.
+  if (st?.bondActivated !== true) {
+    const u = st && st.bondDeployed === true ? st.bondUnlocked : null;
+    checks.push({
+      key: "lock",
+      label: "Bond lock",
+      ok: u === false ? true : u === true ? false : null,
+      detail:
+        u === false
+          ? "Locked (MemberBond.isUnlocked() = false)."
+          : u === true
+            ? `Unlocked · not activated. ${UNACTIVATED_WITHDRAW_NOTE}`
+            : "— not read yet (MemberBond.isUnlocked)",
+    });
+  }
+
   const synced = isNetworkSynced(st);
-  const gap = st ? syncGap(st) : null;
   checks.push({
     key: "synced",
     label: "Node",
@@ -154,9 +203,11 @@ export function activationGate(st: ActivationStatusView | null, walletLinked: bo
     detail:
       synced === true
         ? "Synced"
-        : synced === false
-          ? `Node not Synced · ${gap == null ? "—" : gap < 0 ? `${fmtInt(-gap)} blocks ahead of the network head (a different branch or a stale public RPC)` : `${fmtInt(gap)} blocks behind`} (needs to be within ${SYNC_MARGIN_BLOCKS} of the network head)`
-          : "— not read yet (the local node is not answering)",
+        : synced === false && st
+          ? notSyncedDetail(st)
+          : st && st.localSyncing != null && syncGap(st) != null && st.localPeers == null
+            ? "Peer count not read yet (local net_peerCount failed)"
+            : "— not read yet (the local node is not answering)",
   });
 
   let nv: boolean | null = null;
@@ -233,6 +284,9 @@ export function validatorState(st: ActivationStatusView | null): { word: Validat
   if (st.bondDeployed === false) return { word: "Not a validator", detail: "No stake in the registry for this membership." };
   if (st.bondActivated == null) return unknown;
   if (st.bondActivated === false) {
+    // Contract v1.2 §1: the bond word follows the lock as read; unread is "—".
+    if (st.bondUnlocked === true) return { word: "Unlocked · not activated", detail: UNACTIVATED_WITHDRAW_NOTE };
+    if (st.bondUnlocked !== false) return { word: null, detail: "— not read yet (MemberBond.isUnlocked)" };
     return { word: "Bond locked · not staked", detail: "Your grant sits in your bond, not in the ValidatorRegistry (MemberBond.activated = false)." };
   }
   if (st.registryStatus !== 1 || st.activationEpoch == null || st.currentEpoch == null) return unknown;

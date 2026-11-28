@@ -10,14 +10,22 @@ import { Store } from "../shell/store";
 import { AppState, fmtSaltFromWei } from "../shell/state";
 import book from "../../src-tauri/addresses/40204.json";
 import { useNetworkLabel } from "../shell/networkCompat";
-import { CONSENSUS_LAG_NOTE, validatorWord, canOfferActivation, validatorDash } from "../shell/chainTruth";
+import { CONSENSUS_LAG_NOTE, UNACTIVATED_WITHDRAW_NOTE, validatorWord, canOfferActivation, validatorDash, readStakeSalt } from "../shell/chainTruth";
 import { GRANT_DISCLAIMER, grantExplanation } from "../data/grantCopy";
 import { MEMBERSHIP_BUYS } from "../data/membership";
 import { PricingLink } from "../components/PricingLink";
 import { HaveAnInvite } from "../surfaces/HaveAnInvite";
+import { SYNC_SOURCE, syncLine } from "../shell/syncProgress";
 import { ACTIVATE_EXPLANATION, activationGate, activationGrantCopy, activationPhase, fmtDuration, keyMismatch, validatorState } from "./activateValidator";
+import { CHAIN_ID_TEXT } from "../network/profile";
+import { SUPPORT_EMAIL } from "../shell/UpdateBanner";
+import { LocalModelControls } from "./LocalModelControls";
+import { LogoutButton } from "../shell/session/LogoutButton";
+import { LOCAL_MODELS, diskTooSmall, gb } from "../shell/localModels";
 
 const fmtI = (n: number) => Math.round(n).toLocaleString("en-US");
+/** The registry stake as "N SALT", or "— (not read yet)" before a stakeOf read (rule 2). */
+const fmtStake = (salt: number | null) => (salt == null ? "— (not read yet)" : `${fmtI(salt)} SALT`);
 const short = (h: string) => (h ? h.slice(0, 6) + "…" + h.slice(-4) : "—");
 
 const eyebrow: CSSProperties = {
@@ -59,7 +67,7 @@ export function Onboarding({ store, s }: { store: Store; s: AppState }) {
   const stages: [string, string][] = [
     ["s1", "Sign in"],
     ["s2", "Verify identity"],
-    ["s3", "Membership"],
+    ["s3", "Free node or membership"],
     ["s4", "Wallet ready"],
     ["s5", "Membership grant"],
     ["s6", "Node ignition"],
@@ -85,6 +93,9 @@ export function Onboarding({ store, s }: { store: Store; s: AppState }) {
             <p style={{ fontFamily: "var(--font-sans)", fontSize: 16, lineHeight: 1.55, color: "var(--tx-2)", margin: 0, maxWidth: 520 }}>
               Citrate runs a node, a wallet and Hermes on this machine. Your keys stay here.
             </p>
+            <p style={{ fontFamily: "var(--font-sans)", fontSize: 14, lineHeight: 1.55, color: "var(--tx-2)", margin: 0, maxWidth: 520 }}>
+              Running a node is free. Membership is optional, and you can choose it during setup or later.
+            </p>
           </div>
           <div style={{ display: "flex", gap: 12, alignItems: "center" }}>
             <button className="btn btn-primary btn-lg" onClick={() => store.onJoin()}>
@@ -99,9 +110,10 @@ export function Onboarding({ store, s }: { store: Store; s: AppState }) {
               <HaveAnInvite store={store} s={s} />
             </div>
           )}
-          {/* Join 3 V-01 (fed#353): what Join involves, under the buttons. */}
+          {/* Join 3 V-01 (fed#353): what Join involves, under the buttons. Owner decision 2026-10-27
+              (option a): Join sets up a free node first, so membership and its bond are optional. */}
           <p style={{ fontFamily: "var(--font-sans)", fontSize: 13, lineHeight: 1.5, color: "var(--tx-3)", margin: 0, maxWidth: 520 }}>
-            Joining means a yearly membership and a bond. Explore free skips both; you can upgrade later in Settings › Billing.
+            Membership and its bond are optional. You can upgrade later in Settings › Billing.
           </p>
           {/* Join 3 V-02: the network by its genesis-checked name (contract §2, §6), not the chain id. */}
           <NetworkName style={eyebrow} />
@@ -119,9 +131,12 @@ export function Onboarding({ store, s }: { store: Store; s: AppState }) {
             {/* marquee-only, 2.5× (was the mark icon + a height:13 marquee) */}
             <img src={marqueeBlack} alt="Citrate" style={{ height: 33 }} />
           </div>
-          <div style={{ ...eyebrow, marginBottom: 6 }}>Membership onboarding</div>
-          {stages.map(([, label], i) => {
-            const done = i < cur;
+          <div style={{ ...eyebrow, marginBottom: 6 }}>Setup</div>
+          {stages.map(([id, label], i) => {
+            // The free path (no membership checkout, no grant) passes S5 without a grant: it is
+            // marked skipped, never done.
+            const skipped = id === "s5" && i < cur && s.s3 !== "settled" && !s.hasGrant;
+            const done = i < cur && !skipped;
             const active = i === cur;
             return (
               <div key={label} style={{ display: "flex", alignItems: "center", gap: 12, padding: "9px 8px", borderRadius: "var(--r-1)" }}>
@@ -141,11 +156,11 @@ export function Onboarding({ store, s }: { store: Store; s: AppState }) {
                     flexShrink: 0,
                   }}
                 >
-                  {done ? "✓" : String(i + 1)}
+                  {done ? "✓" : skipped ? "–" : String(i + 1)}
                 </span>
                 <span style={{ flex: 1, fontSize: 13, fontWeight: active ? 500 : 400, color: active ? "var(--tx-1)" : done ? "var(--tx-2)" : "var(--tx-3)" }}>{label}</span>
                 <span className="mono" style={{ fontSize: 9, letterSpacing: ".12em", textTransform: "uppercase", color: "var(--tx-3)" }}>
-                  {done ? "done" : active ? "now" : ""}
+                  {skipped ? "skipped" : done ? "done" : active ? "now" : ""}
                 </span>
               </div>
             );
@@ -154,6 +169,8 @@ export function Onboarding({ store, s }: { store: Store; s: AppState }) {
           <p style={{ fontSize: 12, lineHeight: 1.55, color: "var(--tx-3)", margin: 0, borderTop: "1px solid var(--line-1)", paddingTop: 14 }}>
             Every stage is resumable. Close the app at any point — it resumes at the first incomplete stage from server and chain truth.
           </p>
+          {/* L3-WP02 (board 01): "Signed in as … Log out" on every step of the spine. */}
+          <LogoutButton store={store} s={s} placement="onboarding" />
         </div>
 
         {/* stage content */}
@@ -364,7 +381,7 @@ function S2({ store, s }: { store: Store; s: AppState }) {
       <div style={eyebrow}>S2 · Verify</div>
       <div style={h1}>Verify your identity</div>
       <p style={body}>
-        Verification is optional — you can finish it any time. Your membership only needs your payment; identity verification unlocks certain features and upgrades you
+        Verification is optional — you can finish it any time. Running a node doesn&apos;t need it, and neither does membership; identity verification unlocks certain features and upgrades you
         to the <span className="mono">commercial.kyc</span> tier. It runs in your browser with our in-house provider; this app only observes the claim change, and your
         documents never touch this machine.
       </p>
@@ -401,7 +418,7 @@ function S2({ store, s }: { store: Store; s: AppState }) {
           </div>
           <div>
             <button className="btn btn-primary" onClick={() => { store.setState({ stage: "s3" }); store.save(); }}>
-              Continue to membership
+              Continue
             </button>
           </div>
         </div>
@@ -431,10 +448,10 @@ function S2({ store, s }: { store: Store; s: AppState }) {
       {s.s2 !== "verified" && (
         <div style={{ borderTop: "1px solid var(--line-2)", paddingTop: 16, display: "flex", flexDirection: "column", gap: 8 }}>
           <button className="btn btn-primary btn-lg" onClick={() => { store.setState({ stage: "s3" }); store.save(); }}>
-            Skip for now — continue to membership
+            Skip for now — continue
           </button>
           <p className="mono" style={{ fontSize: 11, color: "var(--tx-3)", margin: 0 }}>
-            Membership needs only your payment. You keep the <span className="mono">commercial</span> tier now and can finish KYC any time to upgrade to
+            Running a node and membership don&apos;t need it. You keep the <span className="mono">commercial</span> tier now and can finish KYC any time to upgrade to
             {" "}<span className="mono">commercial.kyc</span>.
           </p>
         </div>
@@ -549,10 +566,76 @@ function EnterpriseContactForm({ store, onDone }: { store: Store; onDone: () => 
   );
 }
 
+// Owner decision 2026-10-27 (option a): S3 opens on a choice, with the free node first. Running a
+// node needs no payment; membership is optional. The price shows only inside MembershipCheckout,
+// which mounts only after the member chooses it (or resumes a checkout already started).
 export function S3({ store, s }: { store: Store; s: AppState }) {
+  const [member, setMember] = useState(false);
+  if (member || s.s3 !== "idle") {
+    // Back also ends a running pre-checkout grant check, so it can open no checkout later (core#584).
+    const back = () => {
+      store.endS3Check();
+      setMember(false);
+    };
+    return <MembershipCheckout store={store} s={s} onBack={s.s3 === "idle" ? back : undefined} />;
+  }
+  const freeGets = [
+    "A full node on this machine: it follows the chain, checks every block and serves your reads locally",
+    "Your wallet: a signing key sealed on this device",
+    "Hermes, chain reads and the marketplace view",
+  ];
+  return (
+    <div className="cc-fade-up" style={{ display: "flex", flexDirection: "column", gap: 20 }}>
+      <div style={eyebrow}>S3 · Free node or membership</div>
+      <div style={h1}>Run your node for free</div>
+      <p style={body}>
+        You don&apos;t need a membership to run a node, use your wallet or work with Hermes. Membership is optional: choose it now, or later in Settings › Billing.
+      </p>
+      <div className="surface" data-testid="s3-free-path" style={{ padding: "18px 20px", display: "flex", flexDirection: "column", gap: 10, borderColor: "var(--tx-1)" }}>
+        <div style={eyebrow}>Free · no charge</div>
+        {freeGets.map((text, i) => (
+          <div key={i} style={{ display: "flex", gap: 10, alignItems: "baseline" }}>
+            <span style={{ width: 5, height: 5, borderRadius: 999, background: "var(--accent)", flexShrink: 0, position: "relative", top: -2 }}></span>
+            <span style={{ fontSize: 13.5, lineHeight: 1.5, color: "var(--tx-1)" }}>{text}</span>
+          </div>
+        ))}
+        <p style={{ fontSize: 12, lineHeight: 1.5, color: "var(--tx-3)", margin: 0 }}>
+          No membership, no bond. Your node produces blocks only if it becomes an active validator.
+        </p>
+        <div>
+          <button className="btn btn-primary btn-lg" onClick={() => store.onS3Free()}>
+            Run a node for free
+          </button>
+        </div>
+      </div>
+      <div className="surface" data-testid="s3-member-path" style={{ padding: "18px 20px", display: "flex", flexDirection: "column", gap: 10 }}>
+        <div style={eyebrow}>Membership · optional</div>
+        <p style={{ fontSize: 13, lineHeight: 1.55, color: "var(--tx-2)", margin: 0 }}>
+          Adds the membership SBT (the on-chain record of your seat), member-tier features across the app and Commissary access at your tier. The next screen
+          shows what it includes and its price. Nothing is charged until you check out in your browser.
+        </p>
+        <div>
+          <button className="btn btn-ghost" onClick={() => setMember(true)}>
+            Become a member (optional)
+          </button>
+        </div>
+      </div>
+      <div className="mono" style={dataSrc}>
+        Free path — no payment and no checkout · membership checkout — core-membership, in your browser
+      </div>
+    </div>
+  );
+}
+
+/** The member checkout: the only onboarding screen that shows the membership price. Exported so
+ *  tests (and #349/#379's money-copy tests) can render the checkout directly. */
+export function MembershipCheckout({ store, s, onBack }: { store: Store; s: AppState; onBack?: () => void }) {
   const [entOpen, setEntOpen] = useState(false);
+  // C1-P: the price shown on this step is read from core-membership (cached in the store).
+  useEffect(() => store.watchMembershipPrice(), [store]);
   // #31 (Luke 2026-09-11) — auto-open checkout once the wallet is LINKED, so the member
-  // doesn't hunt for a second button. The "Link your wallet" click is the explicit intent
+  // doesn't hunt for a second button. This component mounts only after the member chose
+  // membership on S3, so landing on S3 never opens checkout by itself. The "Link your wallet" click is the explicit intent
   // signal (or the wallet was linked in a prior session); once linked + idle on S3 we open
   // the Stripe checkout automatically. The settle→S4 effect below then finishes the flow
   // when the grant poll lands (the approved "auto-open + auto-advance on poll" shape).
@@ -588,13 +671,20 @@ export function S3({ store, s }: { store: Store; s: AppState }) {
     <div className="cc-fade-up" style={{ display: "flex", flexDirection: "column", gap: 20 }}>
       <div style={eyebrow}>S3 · Membership</div>
       <div style={h1}>Yearly membership</div>
+      {onBack && (
+        <div>
+          <button className="btn btn-ghost btn-sm" onClick={onBack}>
+            ← Back to the free node
+          </button>
+        </div>
+      )}
       <div style={{ display: "grid", gridTemplateColumns: "1fr 1.2fr 1fr", gap: 12 }}>
         <div style={{ border: "1px solid var(--line-1)", background: "var(--srf-1)", borderRadius: "var(--r-2)", padding: 16, display: "flex", flexDirection: "column", gap: 6 }}>
           <div style={eyebrow}>Free</div>
           <div style={{ fontFamily: "var(--font-display)", fontSize: 24, fontWeight: 420 }}>No charge</div>
           <p style={{ fontSize: 12, lineHeight: 1.5, color: "var(--tx-2)", margin: 0, flex: 1 }}>Wallet, agent harness, chain reads, marketplace view. No staking, no grant.</p>
           {s.s3 === "idle" && (
-            <button className="btn btn-ghost btn-sm" style={{ marginTop: 8, alignSelf: "flex-start" }} onClick={() => store.onS3Free()}>
+            <button className="btn btn-ghost btn-sm" style={{ marginTop: 8, alignSelf: "flex-start" }} disabled={s.s3Checking} onClick={() => store.onS3Free()}>
               Continue free →
             </button>
           )}
@@ -602,8 +692,8 @@ export function S3({ store, s }: { store: Store; s: AppState }) {
         <div style={{ border: "2px solid var(--tx-1)", background: "var(--srf-2)", borderRadius: "var(--r-2)", padding: 16, display: "flex", flexDirection: "column", gap: 6, position: "relative" }}>
           <div style={{ ...eyebrow, color: "var(--accent-text)" }}>Pilot · selected</div>
           <div style={{ fontFamily: "var(--font-display)", fontSize: 24, fontWeight: 420 }}>
-            {/* C1-V V12: no in-app price until core-membership serves one (chain-team ruling). */}
-            <PricingLink open={(u) => void store.openExternal(u)} style={{ fontSize: 15 }} />
+            {/* C1-P: the price read from core-membership, or the pricing link when it was not read. */}
+            <PricingLink open={(u) => void store.openExternal(u)} price={s.membershipPrice} style={{ fontSize: 15 }} />
           </div>
           <p style={{ fontSize: 12, lineHeight: 1.5, color: "var(--tx-2)", margin: 0 }}>Full membership. Everything listed below.</p>
         </div>
@@ -643,13 +733,21 @@ export function S3({ store, s }: { store: Store; s: AppState }) {
               </p>
             </>
           ) : (
-            <button className="btn btn-primary btn-lg" onClick={() => store.onS3Pay()}>
-              Check out in your browser
-            </button>
+            <>
+              {/* Disabled while the pre-checkout grant check runs: one attempt at a time (core#584). */}
+              <button className="btn btn-primary btn-lg" disabled={s.s3Checking} onClick={() => store.onS3Pay()}>
+                Check out in your browser
+              </button>
+              {s.s3Checking && (
+                <p className="mono" style={{ fontSize: 11, color: "var(--tx-3)", margin: "8px 0 0" }}>
+                  Checking chain {CHAIN_ID_TEXT} for a membership this account already holds…
+                </p>
+              )}
+            </>
           )}
         </div>
       )}
-      {s.s3 === "paying" && !s.s3PollExhausted && (
+      {s.s3 === "paying" && !s.s3PollExhausted && !s.s3GrantDelayed && (
         <div className="surface" style={{ display: "flex", alignItems: "center", gap: 18, padding: "18px 20px" }}>
           <div style={{ width: 46, height: 46, flexShrink: 0 }}>
             <LoaderMark size={46} />
@@ -662,33 +760,74 @@ export function S3({ store, s }: { store: Store; s: AppState }) {
           </div>
         </div>
       )}
-      {/* The poll ran out of budget with no grant on chain. This is NOT an error and
-          NOT a failed payment — the membership grant is provisioned server-side and
-          can legitimately land later (the reconciler re-drives stranded grants on a
-          10-minute cron, with a 6-hour backoff after a denial). Say exactly that, and
-          offer a re-check that only READS the chain. Deliberately no "pay again"
-          affordance here: the payment already settled, and a second checkout would
-          charge again for a membership that is already owed. */}
-      {s.s3 === "paying" && s.s3PollExhausted && (
-        <div className="surface" style={{ padding: "18px 20px", display: "flex", flexDirection: "column", gap: 12 }} data-testid="s3-poll-exhausted">
-          <div style={{ fontSize: 15, fontWeight: 500 }}>Payment received — the grant has not landed yet</div>
+      {/* The grant is delayed on our side (the 2026-11-12..11-17 outage: the treasury signer was
+          stopped for five days and members sat on "Waiting for checkout…"). Shown while the chain
+          poll still runs, once core-membership reports its grant signer not ready or 10 minutes
+          pass with no grant (isGrantDelayed). The chain still settles S3; "Check again" only reads.
+          The app cannot read the order itself (core-membership's order route accepts only its own
+          client's tokens), so this never claims the payment went through. MONEY GUARD: no
+          checkout control here, ever. */}
+      {s.s3 === "paying" && !s.s3PollExhausted && s.s3GrantDelayed && (
+        <div className="surface" style={{ padding: "18px 20px", display: "flex", flexDirection: "column", gap: 12 }} data-testid="s3-grant-delayed">
+          {/* The signer read can say "paused" on the first tick, while the member may still be in
+              checkout or may never pay: neither branch assumes a payment. */}
+          <div style={{ fontSize: 15, fontWeight: 500 }}>
+            {s.s3SignerReady === false ? "Membership grants are paused on our side right now" : "Your membership has not landed yet"}
+          </div>
           <p style={{ fontSize: 13, lineHeight: 1.55, color: "var(--tx-2)", margin: 0 }}>
-            Your payment settled. The membership grant (the SBT, and a 32,000 SALT grant locked in your bond) is
-            issued server-side and has not appeared on chain yet. {GRANT_DISCLAIMER} This app stopped polling to
-            avoid hammering the network — it does not mean anything failed, and you do not need
-            to pay again.
+            {s.s3SignerReady === false
+              ? `No membership can land on chain ${CHAIN_ID_TEXT} until grants resume. If you are still in checkout, you can finish it. If your payment went through, your membership is recorded and we'll finish it automatically once grants resume. `
+              : `Nothing has landed on chain ${CHAIN_ID_TEXT} in 10 minutes. If your payment went through, the delay is on our side: your membership is recorded and we'll finish it automatically. `}
+            No need to pay again.
           </p>
           <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
             <button className="btn btn-primary" onClick={() => store.recheckMembership()}>
               Check again
             </button>
             <span className="mono" style={{ fontSize: 11, color: "var(--tx-3)" }}>
-              reads chain 40204 · never re-opens checkout
+              reads chain {CHAIN_ID_TEXT} and core-membership health · never re-opens checkout
             </span>
           </div>
           <p style={{ fontSize: 11.5, lineHeight: 1.5, color: "var(--tx-3)", margin: 0 }}>
-            Still nothing after a while? Your seat is recorded and owed — contact support with
-            your order rather than paying twice.
+            Questions, or still waiting tomorrow? Email{" "}
+            <span className="mono" style={{ userSelect: "all" }}>
+              {SUPPORT_EMAIL}
+            </span>{" "}
+            with the email you paid with.
+          </p>
+        </div>
+      )}
+      {/* The poll ran out of budget with no grant on chain. This is NOT an error and
+          NOT a failed payment — the membership grant is provisioned server-side and
+          can legitimately land later (the reconciler re-drives stranded grants on a
+          10-minute cron, with a 6-hour backoff after a denial). Say exactly that, and
+          offer a re-check that only READS the chain. The app cannot read the order (see the
+          delayed card above), so the copy is conditional on the payment, never a claim that it
+          went through (Rule 1). Deliberately no "pay again" affordance here: if the payment
+          went through, a second checkout would charge again for a membership that is owed. */}
+      {s.s3 === "paying" && s.s3PollExhausted && (
+        <div className="surface" style={{ padding: "18px 20px", display: "flex", flexDirection: "column", gap: 12 }} data-testid="s3-poll-exhausted">
+          <div style={{ fontSize: 15, fontWeight: 500 }}>Your membership has not landed yet</div>
+          <p style={{ fontSize: 13, lineHeight: 1.55, color: "var(--tx-2)", margin: 0 }}>
+            Nothing has appeared on chain {CHAIN_ID_TEXT} yet. If your payment went through, your membership is
+            recorded, the grant is issued on our side, and it can still land later: we&apos;ll finish it
+            automatically. {GRANT_DISCLAIMER} This app stopped polling to avoid hammering the network. That does
+            not mean anything failed, and you do not need to pay again.
+          </p>
+          <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+            <button className="btn btn-primary" onClick={() => store.recheckMembership()}>
+              Check again
+            </button>
+            <span className="mono" style={{ fontSize: 11, color: "var(--tx-3)" }}>
+              reads chain {CHAIN_ID_TEXT} · never re-opens checkout
+            </span>
+          </div>
+          <p style={{ fontSize: 11.5, lineHeight: 1.5, color: "var(--tx-3)", margin: 0 }}>
+            Still nothing after a while? Email{" "}
+            <span className="mono" style={{ userSelect: "all" }}>
+              {SUPPORT_EMAIL}
+            </span>{" "}
+            with the email you paid with, rather than paying twice.
           </p>
         </div>
       )}
@@ -725,6 +864,7 @@ export function S4({ store, s }: { store: Store; s: AppState }) {
   // address stands in, as before.
   const deviceKey = s.custodyAddr || (!s.signedIn ? s.walletAddr : "");
   const linkNote = deviceKey === "" ? "device key not read yet" : store.walletIsLinked() ? "linked to your identity" : "not linked to your identity yet";
+  const member = s.s3 === "settled" || s.hasGrant;
   return (
     <div className="cc-fade-up" style={{ display: "flex", flexDirection: "column", gap: 20 }}>
       <div style={eyebrow}>S4 · Wallet ready</div>
@@ -750,8 +890,9 @@ export function S4({ store, s }: { store: Store; s: AppState }) {
         </div>
       </div>
       <div>
-        <button className="btn btn-primary btn-lg" onClick={() => { store.setState({ stage: "s5" }); store.save(); }}>
-          Continue to the grant ceremony
+        {/* The free path (no membership checkout, no grant) has no grant step: straight to the node. */}
+        <button className="btn btn-primary btn-lg" onClick={() => { store.setState({ stage: member ? "s5" : "s6" }); store.save(); }}>
+          {member ? "Continue to the grant ceremony" : "Continue to your node"}
         </button>
       </div>
       <div className="mono" style={dataSrc}>
@@ -885,10 +1026,10 @@ function SettleRow({ k, v, accent }: { k: string; v: string; accent?: boolean })
 }
 
 function S6({ store, s }: { store: Store; s: AppState }) {
-  const syncPct = s.syncPct | 0;
-  // The REAL height. This used to subtract `(100 - syncPct) * 14` to fake a
-  // "catching up" number off the 0/100 stub — a fabricated height (Rule 1). With a
-  // real syncPct there is nothing to estimate: show what the node actually has.
+  // The REAL height. This used to subtract `(100 - syncPct) * 14` to fake a "catching up" number
+  // off the 0/100 stub, a fabricated height (Rule 1). Show what the node actually has; progress is
+  // the measured sync line (syncProgress.ts: blocks behind the public head, rate and ETA only once
+  // measured), never a percentage (contract §1).
   // C1-V V10: 0 is "no reading yet" (eth_blockNumber returns 0x0 on error), never a height.
   const heightStr = s.height > 0 ? fmtI(s.height) : "—";
   return (
@@ -946,14 +1087,9 @@ function S6({ store, s }: { store: Store; s: AppState }) {
         )}
         {s.node === "syncing" && (
           <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline" }}>
-              <div style={{ fontSize: 14, fontWeight: 500 }}>Syncing chain 40204</div>
-              <div className="mono tabular" style={{ fontSize: 13, color: "var(--accent-text)" }}>
-                {syncPct}%
-              </div>
-            </div>
-            <div style={{ height: 6, background: "var(--srf-inset)", borderRadius: 999, overflow: "hidden", border: "1px solid var(--line-1)" }}>
-              <div style={{ height: "100%", background: "var(--accent)", width: syncPct + "%", transition: "width .5s var(--ease-standard)" }}></div>
+            <div style={{ fontSize: 14, fontWeight: 500 }}>Syncing chain {CHAIN_ID_TEXT}</div>
+            <div className="mono tabular" title={SYNC_SOURCE} style={{ fontSize: 13, color: "var(--accent-text)" }}>
+              {syncLine(s.syncProgress)}
             </div>
             <div style={{ display: "flex", gap: 20 }}>
               <span className="mono tabular" style={{ fontSize: 12, color: "var(--tx-2)" }}>
@@ -980,7 +1116,7 @@ function S6({ store, s }: { store: Store; s: AppState }) {
             <div style={{ flex: 1 }}>
               <div style={{ fontSize: 15, fontWeight: 500 }}>Validator active</div>
               <div className="mono" style={{ fontSize: 11, color: "var(--tx-3)" }}>
-                synced · activation epoch reached · stake {fmtI(s.bondedStake)} SALT · {CONSENSUS_LAG_NOTE}
+                synced · activation epoch reached · stake {fmtStake(readStakeSalt(s))} · {CONSENSUS_LAG_NOTE}
               </div>
             </div>
           </div>
@@ -996,7 +1132,7 @@ function S6({ store, s }: { store: Store; s: AppState }) {
             <div style={{ flex: 1 }}>
               <div style={{ fontSize: 15, fontWeight: 500 }}>Synced · {validatorWord(s.bondedStake, s.validatorActivation, s.hasGrant) ?? "— · registry not read yet"}</div>
               <div className="mono" style={{ fontSize: 11, color: "var(--tx-3)" }}>
-                stake {fmtI(s.bondedStake)} SALT in the ValidatorRegistry
+                stake {fmtStake(readStakeSalt(s))} in the ValidatorRegistry
               </div>
             </div>
           </div>
@@ -1006,13 +1142,17 @@ function S6({ store, s }: { store: Store; s: AppState }) {
         {/* #348/#349 review: an already-activated bond (MemberBond.activated() = true) with no
             registered stake has exited or been slashed; it can't activate again, so it gets the
             status card (word or "—"), never "Stake my bond". */}
-        {s.node === "synced" && !(s.bondedStake > 0) && !canOfferActivation(s.bondedStake, s.validatorActivation, s.bondActivated) && (s.hasGrant || s.validatorActivation?.status === 2 || s.validatorActivation?.status === 3) && (
+        {s.node === "synced" && !(s.bondedStake > 0) && !canOfferActivation(s.bondedStake, s.validatorActivation, s.bondActivated, s.bondUnlocked) && (s.hasGrant || s.validatorActivation?.status === 2 || s.validatorActivation?.status === 3) && (
           <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
             <span style={{ width: 10, height: 10, borderRadius: 999, background: "var(--warn, var(--accent))", flexShrink: 0 }}></span>
             <div style={{ flex: 1 }}>
-              <div style={{ fontSize: 15, fontWeight: 500 }}>Synced · {validatorDash(s.bondedStake, s.validatorActivation, s.hasGrant, s.bondActivated)}</div>
+              <div style={{ fontSize: 15, fontWeight: 500 }}>Synced · {validatorDash(s.bondedStake, s.validatorActivation, s.hasGrant, s.bondActivated, s.bondUnlocked)}</div>
+              {/* Contract v1.2 §1: an unlocked, never-activated bond carries its one detail, nothing more. */}
+              {validatorWord(s.bondedStake, s.validatorActivation, s.hasGrant, s.bondActivated, s.bondUnlocked) === "Unlocked · not activated" && (
+                <div style={{ fontSize: 12, color: "var(--tx-2)" }}>{UNACTIVATED_WITHDRAW_NOTE}</div>
+              )}
               <div className="mono" style={{ fontSize: 11, color: "var(--tx-3)" }}>
-                ValidatorRegistry.validatorInfo status for this node&rsquo;s key; no registered stake
+                ValidatorRegistry.validatorInfo status for your validator key; MemberBond.activated() and isUnlocked(); no registered stake
               </div>
             </div>
           </div>
@@ -1021,11 +1161,11 @@ function S6({ store, s }: { store: Store; s: AppState }) {
             false). Join-8 (#354): activating is its own step (S7 · Activate validator), which explains
             the transaction and opens the Signature Ceremony only on the member's click, so this card
             points there and has no button. */}
-        {s.node === "synced" && !(s.bondedStake > 0) && (canOfferActivation(s.bondedStake, s.validatorActivation, s.bondActivated) || (!s.hasGrant && s.validatorActivation?.status !== 2 && s.validatorActivation?.status !== 3)) && (
+        {s.node === "synced" && !(s.bondedStake > 0) && (canOfferActivation(s.bondedStake, s.validatorActivation, s.bondActivated, s.bondUnlocked) || (!s.hasGrant && s.validatorActivation?.status !== 2 && s.validatorActivation?.status !== 3)) && (
           <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
             <span style={{ width: 10, height: 10, borderRadius: 999, background: "var(--warn, var(--accent))", flexShrink: 0 }}></span>
             <div style={{ flex: 1 }}>
-              <div style={{ fontSize: 15, fontWeight: 500 }}>Synced · {validatorDash(s.bondedStake, s.validatorActivation, s.hasGrant, s.bondActivated)}</div>
+              <div style={{ fontSize: 15, fontWeight: 500 }}>Synced · {validatorDash(s.bondedStake, s.validatorActivation, s.hasGrant, s.bondActivated, s.bondUnlocked)}</div>
               <div className="mono" style={{ fontSize: 11, color: "var(--tx-3)" }}>
                 {s.hasGrant ? "next: activate your validator, after the local model below" : "caught up with the network"}
               </div>
@@ -1076,96 +1216,53 @@ export function PersonaStep({ store, s }: { store: Store; s: AppState }) {
 }
 
 // BC-3.3 — the S6.5 local-model step. An honest download + verify of the Gemma
-// GGUF (4.96 GB) with a REAL progress bar driven by `model.status()`, a verify,
+// GGUF (4.59 GB) with a REAL progress bar driven by `model.status()`, a verify,
 // and a SKIP that honestly routes chat to the gateway/demo. "Enter your dashboard"
 // is gated behind the model being READY (a real verify) OR an explicit SKIP — the
 // captions name the real source + the pinned SHA-256, and no "verified" is ever
 // fabricated (Rule 1). The `ready` state only appears from a real verify.
 export function ModelStep({ store, s }: { store: Store; s: AppState }) {
-  const pct =
-    s.modelTotalBytes > 0 ? Math.min(100, Math.round((s.modelDownloadedBytes / s.modelTotalBytes) * 1000) / 10) : 0;
-  const gb = (bytes: number) => (bytes / 1e9).toFixed(2);
+  const chosen = LOCAL_MODELS[s.modelChoice];
   // #30 (Luke 2026-09-11) — don't make the member watch the 5 GB meter. Auto-START the
   // Gemma download in the background as soon as the model step is reached (no "Download"
   // click), and let them ENTER the dashboard immediately — chat runs on the gateway until
   // the local model verifies, and the dashboard shows the download + node-sync progress.
   // The download runs off the main thread (v0.2.3 fix), so it never blocks the UI.
+  // 2026-11-22: not when the disk cannot hold it (the step says so and offers the smaller model).
   const autoDlRef = useRef(false);
   useEffect(() => {
     if (autoDlRef.current) return;
     autoDlRef.current = true;
-    if (s.modelState === "notPresent" && !s.modelSkipped) store.startModelDownload();
-  }, [store, s.modelState, s.modelSkipped]);
+    if (s.modelState === "notPresent" && !s.modelSkipped && !diskTooSmall(s.modelFreeBytes, s.modelChoice)) store.startModelDownload();
+  }, [store, s.modelState, s.modelSkipped, s.modelFreeBytes, s.modelChoice]);
   // Never gate entry on the download finishing (the old trap: a stalled multi-GB pull
   // left "Enter your dashboard" greyed out). It is always available; the model keeps
   // downloading in the background.
   const canEnter = true;
-  const sha = "90ce9812…e0313e9f"; // the pinned SHA-256 (abbreviated for display)
+  const sha = `${chosen.sha256.slice(0, 8)}…${chosen.sha256.slice(-8)}`; // the pinned SHA-256 (abbreviated for display)
 
   return (
     <div className="surface" style={{ padding: 20, display: "flex", flexDirection: "column", gap: 16, marginTop: 4 }} data-testid="model-step">
       <div style={eyebrow}>S6.5 · Local model</div>
       <div style={{ display: "flex", alignItems: "baseline", justifyContent: "space-between", gap: 12 }}>
-        <div style={{ fontSize: 15, fontWeight: 500 }}>Download the local model (4.96 GB)</div>
+        <div style={{ fontSize: 15, fontWeight: 500 }}>Download the local model ({gb(chosen.sizeBytes)} GB)</div>
         <span className="mono" style={{ fontSize: 10, letterSpacing: ".1em", textTransform: "uppercase", color: "var(--tx-3)" }}>
-          gemma · Q4_K_M · GGUF
+          {chosen.label.toLowerCase()} · {chosen.quant} · GGUF
         </span>
       </div>
       <p style={body}>
-        Run chat on-device with a bundled llama-server, no data leaves this machine. The download is streamed and resumable, and
-        verified against a pinned SHA-256 before it is ever used. While it downloads — or if you skip — chat runs on the gateway.
+        Run chat on this computer with a bundled llama-server; no data leaves this machine. The download is streamed, keeps going
+        through a lost connection, can be paused and resumed (also after a restart), and is checked against a pinned SHA-256 before
+        it is ever used. While it downloads, or if you skip it, chat runs on the gateway. You can come back to it any time in
+        Settings, Models.
       </p>
 
       {/* HUP-S1.6 (US-1.6) — the local hardware probe's tier + rationale, with a persisted override. */}
       <TierPanel />
 
-      {(s.modelState === "notPresent" || s.modelState === "error") && !s.modelSkipped && (
-        <div style={{ display: "flex", gap: 10 }}>
-          <button className="btn btn-primary btn-lg" onClick={() => store.startModelDownload()}>
-            {s.modelState === "error" ? "Retry download" : "Download local model"}
-          </button>
-          <button className="btn btn-ghost btn-lg" onClick={() => store.skipModel()}>
-            Skip — use the gateway
-          </button>
-        </div>
-      )}
-
-      {s.modelState === "error" && s.modelError && (
-        <div className="mono" style={{ fontSize: 11.5, color: "var(--danger)" }} data-testid="model-error">
-          {s.modelError}
-        </div>
-      )}
-
-      {s.modelState === "downloading" && (
-        <div style={{ display: "flex", flexDirection: "column", gap: 12 }} data-testid="model-downloading">
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline" }}>
-            <div style={{ fontSize: 14, fontWeight: 500 }}>Downloading</div>
-            <div className="mono tabular" style={{ fontSize: 13, color: "var(--accent-text)" }} data-testid="model-pct">
-              {pct}%
-            </div>
-          </div>
-          <div style={{ height: 6, background: "var(--srf-inset)", borderRadius: 999, overflow: "hidden", border: "1px solid var(--line-1)" }}>
-            <div style={{ height: "100%", background: "var(--accent)", width: pct + "%", transition: "width .5s var(--ease-standard)" }}></div>
-          </div>
-          <span className="mono tabular" style={{ fontSize: 12, color: "var(--tx-2)" }} data-testid="model-bytes">
-            {gb(s.modelDownloadedBytes)} / {gb(s.modelTotalBytes)} GB
-          </span>
-          {/* A download can stall (dropped connection) WITHOUT the supervisor
-              marking it "error" — leaving this state with no Skip, no Retry, and a
-              greyed "Enter your dashboard" (a trap observed 2026-08-05). Always offer
-              an escape while downloading: Skip proceeds to the gateway now; Restart
-              re-triggers the streamed (resumable) fetch. The model is optional —
-              chat runs on the gateway either way. */}
-          <div style={{ display: "flex", gap: 10, marginTop: 4 }}>
-            <button className="btn btn-ghost" onClick={() => store.skipModel()}>
-              Skip — use the gateway
-            </button>
-            <button className="btn btn-ghost" onClick={() => store.startModelDownload()}>
-              Restart download
-            </button>
-          </div>
-        </div>
-      )}
+      {!s.modelSkipped || s.modelState === "downloading" || s.modelState === "paused" ? (
+        <LocalModelControls store={store} s={s} offerSkip={true} />
+      ) : null}
 
       {s.modelState === "verifying" && (
         <div style={{ display: "flex", alignItems: "center", gap: 16 }} data-testid="model-verifying">
@@ -1192,13 +1289,13 @@ export function ModelStep({ store, s }: { store: Store; s: AppState }) {
 
       {s.modelSkipped && s.modelState !== "ready" && (
         <div className="mono" style={{ fontSize: 11.5, color: "var(--tx-3)" }} data-testid="model-skipped">
-          Skipped — chat runs on the gateway. You can download the local model later in Settings.
+          Skipped. Chat runs on the gateway; you can download the local model any time in Settings, Models.
         </div>
       )}
 
       <div style={{ borderTop: "1px solid var(--line-1)", paddingTop: 12, display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
         <div className="mono" style={{ fontSize: 10, letterSpacing: ".08em", color: "var(--tx-3)" }}>
-          huggingface.co/ggml-org/gemma-4-E4B-it-GGUF · sha256 {sha}
+          huggingface.co/{chosen.repo} · sha256 {sha}
         </div>
         <button className="btn btn-primary" disabled={!canEnter} onClick={() => store.onS6Continue()} data-testid="model-enter">
           {s.hasGrant && s.stage === "s6" ? "Continue to Activate validator" : "Enter your dashboard"}

@@ -7,18 +7,23 @@
 import type { ReactNode } from "react";
 import type { Store } from "./store";
 import type { AppState } from "./state";
-import { ACCOUNT_SETTINGS, NODE_SETTINGS, PLACES, locate, sectionFor, visibleTabs } from "./places";
-import { Dashboard, Wallet, Node, Storage, Comms, Commissary, Settings, Journal, ALF } from "../surfaces";
+import { ACCOUNT_SETTINGS, PLACES, locate, sectionFor, visibleTabs } from "./places";
+import { Dashboard, Wallet, Node, Storage, Commissary, Settings, Journal, ALF } from "../surfaces";
 import { HermesWork } from "../surfaces/hermes/HermesWork";
 import { HermesLearn } from "../surfaces/hermes/HermesLearn";
 import { HermesControls } from "../surfaces/hermes/HermesControls";
 import { agentSlice } from "./slices/agent";
-import { flRoundCardsEnabled } from "../fl/roundCardsFlag";
-import { GroupRoundsCard } from "../fl/GroupRoundsCard";
-import { FlRoundsPanel } from "../fl/FlRoundsPanel";
-import { bridge } from "../bridge";
-import { Models, StorageFiles, Groups, Cluster, Train, Connections, Community, People } from "../surfaces";
+import { RoundsRoute } from "../fl/RoundsRoute";
+import { Models, StorageFiles, Groups, Cluster, Connections, Community } from "../surfaces";
+import { GroupMembers } from "../surfaces/groups/GroupMembers";
+import { GroupChat } from "../surfaces/groups/GroupChat";
+import { WorkSettings } from "../fl/WorkSettings";
 import { StoragePins, StorageBackup, NodeServices } from "../surfaces";
+import { NodeRewards } from "../surfaces/node/NodeRewards";
+import { NodeAdvanced } from "../surfaces/node/NodeAdvanced";
+import { surfaceForRoute, type SurfaceDecl } from "./routes/registry";
+// Every lane's route declarations (src/shell/routes/l0.tsx to l9.tsx), L0-WP08.
+import "./routes";
 
 function TabStrip({ id, items, active, store, sub, badges }: { id: string; items: { label: string; route: string }[]; active: string | null; store: Store; sub?: boolean; badges?: Record<string, number> }) {
   return (
@@ -61,33 +66,22 @@ function TabStrip({ id, items, active, store, sub, badges }: { id: string; items
   );
 }
 
-/** The honest state for a tab whose content is not in this build. */
-export function NotAvailableYet({ route, title, body, action }: { route: string; title: string; body: string; action?: { label: string; go: () => void } }) {
-  return (
-    <div data-not-available={route} style={{ padding: "20px 26px 24px", display: "flex", flexDirection: "column", gap: 16, boxSizing: "border-box" }}>
-      <span style={{ fontFamily: "var(--font-display)", fontWeight: 420, fontSize: 24 }}>{title}</span>
-      <div className="surface" style={{ padding: "18px 20px", display: "flex", flexDirection: "column", gap: 10, maxWidth: 620 }}>
-        <span className="eyebrow">Not available yet</span>
-        <p style={{ fontSize: 13, lineHeight: 1.6, color: "var(--tx-2)", margin: 0 }}>{body}</p>
-        {action && (
-          <span>
-            <button className="btn btn-ghost btn-sm" onClick={action.go}>
-              {action.label}
-            </button>
-          </span>
-        )}
-      </div>
-    </div>
-  );
+/** The honest state for a tab whose content is not in this build (moved to a leaf module, L0-WP08). */
+export { NotAvailableYet } from "./routes/NotAvailableYet";
+
+/** A lane's registered surface (L0-WP08). Its render runs here, in a component of its own, so the
+ *  hooks it calls never join PlaceView's; surfaceFor keys it by route, so moving between two
+ *  registered routes mounts the new one fresh instead of handing it the other's hooks. */
+function RegisteredSurface({ decl, store, s }: { decl: SurfaceDecl; store: Store; s: AppState }) {
+  return <>{decl.render(store, s)}</>;
 }
 
-/** Open a sub-view of the Node surface (its own Operations / Earning / Pinning switch). */
-const openNodeTab = (store: Store, nTab: string) => () => {
-  store.setState({ nTab });
-  store.go("node/status");
-};
-
-function surfaceFor(route: string, store: Store, s: AppState): ReactNode {
+/** Exported for the L0-WP02 route characterization (src/shell/seams/routes.characterization.test.tsx). */
+export function surfaceFor(route: string, store: Store, s: AppState): ReactNode {
+  // L0-WP08: a route a lane registered renders its declared surface. A built-in route can never be
+  // registered (src/shell/routes/registry.ts), so the switch below still decides every one of them.
+  const registered = surfaceForRoute(route);
+  if (registered) return <RegisteredSurface key={route} decl={registered} store={store} s={s} />;
   switch (route) {
     case "hermes/chat":
       return <Dashboard store={store} s={s} />;
@@ -104,22 +98,19 @@ function surfaceFor(route: string, store: Store, s: AppState): ReactNode {
     case "groups/chat":
       return <Groups store={store} s={s} />;
     case "groups/chat/alerts":
-      return <Comms store={store} s={s} />;
+      // 0.5.4 FL design board 02: alerts point at the screen where you act, never an approve button.
+      return <GroupChat store={store} s={s} view="alerts" />;
     case "groups/rounds":
-      // FL round cards (0.5.2) behind VITE_FL_ROUND_CARDS: the address-book-gated ledger card in
-      // place of Train's PatronageLedger read, with the same federated-rounds panel below it.
-      if (flRoundCardsEnabled())
-        return (
-          <>
-            <GroupRoundsCard variant="tab" />
-            <div style={{ padding: "16px 26px 24px", maxWidth: 900 }}>
-              <FlRoundsPanel fl={bridge.flRounds} requestSig={(spec) => store.requestSig(spec)} toast={(m) => store.toast(m)} />
-            </div>
-          </>
-        );
-      return <Train store={store} s={s} />;
+    case "groups/rounds/live":
+    case "groups/rounds/open":
+    case "groups/rounds/datasets":
+    case "groups/rounds/adapters":
+    case "groups/rounds/payouts":
+      // FL design (0.5.4): Groups › Rounds and its sub-tabs (src/fl/RoundsRoute.tsx).
+      return <RoundsRoute route={route} store={store} s={s} />;
     case "groups/members":
-      return <People store={store} s={s} />;
+      // 0.5.4 FL design board 03: one group's members, signed role grants, single-use invites.
+      return <GroupMembers store={store} s={s} />;
     case "groups/cluster":
       return <Cluster store={store} s={s} />;
     case "groups/alf":
@@ -129,6 +120,7 @@ function surfaceFor(route: string, store: Store, s: AppState): ReactNode {
     case "wallet":
       return <Wallet store={store} s={s} />;
     case "node/status":
+      // K3: Node › Status (surfaces/Node.tsx), one sentence in contract §1 words.
       return <Node store={store} s={s} />;
     case "node/services":
       // K1a-2: the services registry snapshot (Rust `services_snapshot`).
@@ -142,16 +134,11 @@ function surfaceFor(route: string, store: Store, s: AppState): ReactNode {
     case "node/storage/backup":
       return <StorageBackup store={store} s={s} />;
     case "node/rewards":
-      return (
-        <NotAvailableYet
-          route={route}
-          title="Rewards"
-          body="One view of validator, pin and round rewards read from chain is not available in this build. What this build reads today is in the Earning view on Node › Status."
-          action={{ label: "Open the Earning view", go: openNodeTab(store, "earn") }}
-        />
-      );
+      // K3: validator rewards from ValidatorRegistry.rewardsOf(member key); pin and round rewards not live.
+      return <NodeRewards store={store} s={s} />;
     case "node/advanced":
-      return <Settings store={store} s={{ ...s, sSec: sectionFor(NODE_SETTINGS, s.sSec) }} sections={NODE_SETTINGS} heading="Advanced" />;
+      // K3: network identity, withdrawn-branch notice, last crash, full node log, then Node configuration.
+      return <NodeAdvanced store={store} s={s} />;
     case "store/apps":
       return <Commissary store={store} s={s} />;
     case "store/models":
@@ -162,6 +149,9 @@ function surfaceFor(route: string, store: Store, s: AppState): ReactNode {
       return <Settings store={store} s={{ ...s, sSec: sectionFor(ACCOUNT_SETTINGS, s.sSec) }} sections={ACCOUNT_SETTINGS} />;
     case "settings/connections":
       return <Connections store={store} s={s} />;
+    case "settings/work":
+      // FL design board 11 (src/fl/WorkSettings.tsx).
+      return <WorkSettings store={store} s={s} />;
     default:
       return <Dashboard store={store} s={s} />;
   }

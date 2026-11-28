@@ -258,6 +258,20 @@ describe.skipIf(!CAN_RUN)("build-component.sh: build at the pin, install only a 
     expect(env.CARGO_ENCODED_RUSTFLAGS).toBeUndefined();
   });
 
+  it("a reproducible build keeps the target's rustflags from build.env", () => {
+    const f = fixture();
+    f.cluster.build.reproducible = true;
+    const tvar = `CARGO_TARGET_${HOST.toUpperCase().replace(/[.-]/g, "_")}_RUSTFLAGS`;
+    f.cluster.build.env = { ...(f.cluster.build.env || {}), [tvar]: "-Ctarget-feature=+crt-static", CARGO_TARGET_NOT_THIS_ONE_RUSTFLAGS: "-Cother" };
+    f.save();
+    const r = cluster(f, "--print-digest");
+    expect(r.status, r.stderr).toBe(0);
+    const flags = cargoEnv(f).RUSTFLAGS.split(" ");
+    expect(flags[0]).toBe("-Ctarget-feature=+crt-static");
+    expect(flags).not.toContain("-Cother");
+    expect(flags.some((x) => x.startsWith("--remap-path-prefix="))).toBe(true);
+  });
+
   it("leaves the build environment alone for a component that is not marked reproducible", () => {
     const f = fixture();
     const r = cluster(f, "--print-digest");

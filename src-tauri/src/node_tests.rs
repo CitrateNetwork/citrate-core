@@ -283,7 +283,9 @@ fn spawn_env_never_sets_an_agent_precompile_height() {
 /// path, forks the state root, and wedges the node at block 2,580. This locks them in.
 #[test]
 fn spawn_env_carries_the_fleet_consensus_vars() {
+    // The r1005 fleet env (r1006 compiles these: see the RC52 tests below).
     let (mgr, _fake, _data) = stub_manager("consensus-env");
+    let mgr = mgr.with_network(Ok(alpha_r1005_network()));
     let spec = mgr.build_spec();
     let get = |k: &str| {
         spec.env
@@ -318,10 +320,18 @@ fn spawn_env_carries_the_fleet_consensus_vars() {
     // and `0x` at the previous pin.
     // Re-earned 2026-09-30 for the fresh-keys reroll (genesis 0x0f2b567f…): DGX core-pin harvest (federation#253), live eth_getCode non-empty (13,026 bytes).
     // Re-earned 2026-10-06 for the r1005 reroll (genesis 0x1dcfc490…, chain 2979a157): DGX core-pin, book via sync-addresses.py --rpc, live eth_getCode non-empty (13,026 bytes); `0x` at the previous pin.
+    // Re-earned 2026-10-27 (RC52 fill): the embedded book now follows the active r1006 profile, so
+    // the registry an r1005 spawn would carry is the book's; the book's own pin is checked against
+    // the canonical r1006 book (and the registry r1006 compiles, DGX G4: 0xf511327e…31cd) below.
     assert_eq!(
         get(NODE_VALIDATOR_REGISTRY_ENV),
-        Some("0xde4f679632be7810d915f637cc6a72bf076a3bd9"),
-        "ValidatorRegistry must be the live 40204 address the fleet runs",
+        Some(crate::addresses::validator_registry()),
+        "the registry comes from the embedded book",
+    );
+    assert_eq!(
+        crate::addresses::validator_registry().to_ascii_lowercase(),
+        "0xf511327ef586908bc34990621e3624d5de4131cd",
+        "ValidatorRegistry must be the canonical r1006 address (compiled into the r1006 genesis)",
     );
     // INVERTED 2026-07-30. This previously asserted the retain window MUST be
     // wired, on the reasoning that an unpruned desktop follower OOMs near 150k
@@ -423,6 +433,35 @@ fn status_omits_mining_fields_until_requested() {
     let v = serde_json::to_value(mgr.status()).expect("status serializes");
     assert!(v.get("miningArmed").is_none(), "{v}");
     assert!(v.get("miningHold").is_none(), "{v}");
+}
+
+/// 0.5.7: `crashLoop` is omitted with no loop, and crosses to the UI in the shape nodeWords.ts
+/// reads (kind camelCase, the node's own error line, the count).
+#[test]
+fn status_crash_loop_wire_shape() {
+    use citrate_core_kit::crash_loop::{CrashKind, CrashLoop};
+    let (mgr, _fake, _data) = stub_manager("crash-loop-shape");
+    let mut st = mgr.status();
+    let v = serde_json::to_value(&st).expect("status serializes");
+    assert!(v.get("crashLoop").is_none(), "no loop, no field: {v}");
+    st.crash_loop = Some(CrashLoop {
+        kind: CrashKind::TooManyOpenFiles,
+        line: "Error: IO error: While open a file for random read: 7.sst: Too many open files".into(),
+        count: 3,
+        first_at_unix_ms: 1_000,
+        last_at_unix_ms: 61_000,
+    });
+    let v = serde_json::to_value(&st).expect("status serializes");
+    assert_eq!(
+        v["crashLoop"],
+        serde_json::json!({
+            "kind": "tooManyOpenFiles",
+            "line": "Error: IO error: While open a file for random read: 7.sst: Too many open files",
+            "count": 3,
+            "firstAtUnixMs": 1000,
+            "lastAtUnixMs": 61000
+        })
+    );
 }
 
 /// The pure sync gate: the producer arms only once the local head is within
@@ -736,6 +775,9 @@ fn live_bounded_sync_proof() {
         blocked: None,
         mining_armed: false,
         mining_hold: None,
+        sync_state: None,
+        peer_tips: None,
+        crash_loop: None,
     };
     while std::time::Instant::now() < deadline {
         let st = mgr.status();
@@ -1000,8 +1042,16 @@ fn start_resets_old_genesis_chain_db_and_keeps_keys() {
     mgr.start().expect("stub node starts after the reset");
     mgr.stop();
 
+    // CORE-N3 (0.5.3): the old chain leaves the data dir and is kept, byte for byte, in the
+    // backup named for its genesis (not a known profile here, so its first 10 characters).
+    let backup = data.join("chain.0x0f2b567f.bak");
     for f in ["CURRENT", "MANIFEST-000624", "000013.sst", "000623.log"] {
-        assert!(!data.join(f).exists(), "{f} must be deleted");
+        assert!(!data.join(f).exists(), "{f} must leave the data dir");
+        assert_eq!(
+            std::fs::read(backup.join(f)).unwrap(),
+            b"old chain",
+            "{f} is kept in the backup"
+        );
     }
     assert_eq!(
         std::fs::read(data.join(crate::validator::PROPOSER_KEY_FILE)).unwrap(),
@@ -1012,10 +1062,19 @@ fn start_resets_old_genesis_chain_db_and_keeps_keys() {
         crate::node_genesis::read_marker(&data).unwrap().as_deref(),
         Some(REROLL_NEW_GENESIS)
     );
+    // The notice is the reset notice, naming where the old chain data is.
     assert_eq!(
-        mgr.status().notice.as_deref(),
-        Some(crate::node_genesis::CHAIN_RESET_NOTICE)
+        mgr.status().notice,
+        Some(crate::node_genesis::reset_notice_with(
+            None,
+            Some(backup.as_path())
+        ))
     );
+    assert!(mgr
+        .status()
+        .notice
+        .unwrap_or_default()
+        .starts_with(crate::node_genesis::CHAIN_RESET_NOTICE));
 }
 
 /// A zero or unparsable book genesis refuses the start: no spawn, data untouched.
@@ -1439,7 +1498,10 @@ impl RpcTransport for ForkNode {
     fn call(&self, body: Value) -> std::result::Result<Value, RpcError> {
         match body.get("method").and_then(Value::as_str) {
             Some("eth_blockNumber") => Ok(json!({ "result": format!("0x{:x}", self.head) })),
-            Some("eth_getBlockByNumber") => Ok(json!({ "result": { "hash": self.hash } })),
+            // The block at the height asked for, as a node returns it (number + hash).
+            Some("eth_getBlockByNumber") => {
+                Ok(json!({ "result": { "number": body["params"][0].clone(), "hash": self.hash } }))
+            }
             _ => Err(RpcError::Transport("unexpected".into())),
         }
     }
@@ -1448,18 +1510,20 @@ impl RpcTransport for ForkNode {
 const FORK_DB: &[&str] = &["CURRENT", "MANIFEST-000005", "000013.sst", "000181.log", "LOCK"];
 const FORK_KEPT: &[&str] = &["proposer.key", "noise.key", "node.toml", "chain-genesis"];
 
-/// What each fixture file holds: the genesis marker holds the book genesis (as the app writes
-/// it), every other file its own name.
+/// What each fixture file holds: the genesis marker holds the r1005 genesis the rollback check
+/// belongs to (as the app writes it), every other file its own name.
 fn fork_body(name: &str) -> Vec<u8> {
     if name == crate::node_genesis::GENESIS_MARKER_FILE {
-        format!("{}\n", crate::addresses::genesis_hash()).into_bytes()
+        format!("{}\n", alpha_r1005_network().genesis_hash).into_bytes()
     } else {
         name.as_bytes().to_vec()
     }
 }
 
 fn populated_fork_dir(tag: &str) -> (NodeManager, PathBuf) {
+    // The 2026-10-15 rollback check belongs to the r1005 genesis.
     let (mgr, _fake, data_dir) = stub_manager(tag);
+    let mgr = mgr.with_network(Ok(alpha_r1005_network()));
     std::fs::create_dir_all(&data_dir).expect("mkdir");
     for f in FORK_DB.iter().chain(FORK_KEPT.iter()) {
         std::fs::write(data_dir.join(f), fork_body(f)).expect("write");
@@ -1753,4 +1817,366 @@ fn k6_an_unrecorded_database_interrupted_after_the_wipe_never_keeps_the_old_conf
         crate::node_genesis::read_marker(&data).unwrap().as_deref(),
         Some(REROLL_NEW_GENESIS)
     );
+}
+
+// ---------------------------------------------------------------------------------------------
+// #391 / #394 — node_validator_earnings reads ValidatorRegistry.rewardsOf(bytes32) for the key the
+// app asks for (MemberBond.pubkey() for a deployed bond), and the node's own proposer key only
+// when no key is given. The mock registry answers each key with its own figures.
+mod validator_earnings_key {
+    use super::super::validator_earnings_for;
+    use crate::rpc::{RpcClient, RpcError, RpcTransport};
+
+    const REGISTRY: &str = "0x00000000000000000000000000000000000000aa";
+    const K: &str = "0x1111111111111111111111111111111111111111111111111111111111111111";
+    const NODE: &str = "0x2222222222222222222222222222222222222222222222222222222222222222";
+
+    /// rewardsOf(key) → (total, claimable) = (key byte × 10 SALT, key byte × 1 SALT); records calldata.
+    struct Registry(std::cell::RefCell<Vec<String>>);
+    impl RpcTransport for Registry {
+        fn call(&self, body: serde_json::Value) -> std::result::Result<serde_json::Value, RpcError> {
+            let data = body["params"][0]["data"].as_str().unwrap_or_default().to_string();
+            self.0.borrow_mut().push(data.clone());
+            let key_byte = u8::from_str_radix(data.get(10..12).unwrap_or("00"), 16).unwrap_or(0) as u128;
+            let mut buf = [0u8; 64];
+            buf[16..32].copy_from_slice(&(key_byte * 10 * 10u128.pow(18)).to_be_bytes());
+            buf[48..64].copy_from_slice(&(key_byte * 10u128.pow(18)).to_be_bytes());
+            Ok(serde_json::json!({"jsonrpc":"2.0","id":1,"result": format!("0x{}", hex::encode(buf))}))
+        }
+    }
+    fn registry() -> RpcClient<Registry> {
+        RpcClient::with_transport(Registry(std::cell::RefCell::new(Vec::new())))
+    }
+
+    #[test]
+    fn the_read_for_key_k_returns_ks_figures() -> std::result::Result<(), String> {
+        let rpc = registry();
+        let e = validator_earnings_for(&rpc, REGISTRY, Some(K), || Ok(NODE.to_string()))?;
+        assert_eq!(e.total_wei, (0x11u128 * 10 * 10u128.pow(18)).to_string());
+        assert_eq!(e.claimable_wei, (0x11u128 * 10u128.pow(18)).to_string());
+        assert_eq!(e.proposer_pubkey, K, "the response names the key it read");
+        Ok(())
+    }
+
+    #[test]
+    fn the_call_is_rewards_of_with_the_requested_key() -> std::result::Result<(), String> {
+        let rpc = registry();
+        validator_earnings_for(&rpc, REGISTRY, Some(K), || Err("node key must not be needed".into()))?;
+        let calls = rpc.transport().0.borrow().clone();
+        assert_eq!(calls, vec![format!("0x187e9c41{}", &K[2..])]);
+        Ok(())
+    }
+
+    #[test]
+    fn no_key_reads_the_nodes_own_proposer_key() -> std::result::Result<(), String> {
+        let rpc = registry();
+        let e = validator_earnings_for(&rpc, REGISTRY, None, || Ok(NODE.to_string()))?;
+        assert_eq!(e.proposer_pubkey, NODE);
+        assert_eq!(e.claimable_wei, (0x22u128 * 10u128.pow(18)).to_string());
+        Ok(())
+    }
+
+    #[test]
+    fn a_requested_key_is_normalised_and_echoed_lowercase() -> std::result::Result<(), String> {
+        let rpc = registry();
+        let upper = format!("0x{}", "AB".repeat(32));
+        let e = validator_earnings_for(&rpc, REGISTRY, Some(&upper), || Ok(NODE.to_string()))?;
+        assert_eq!(e.proposer_pubkey, format!("0x{}", "ab".repeat(32)));
+        Ok(())
+    }
+
+    #[test]
+    fn a_malformed_requested_key_is_refused_without_a_read() {
+        for bad in ["", "0x", "11", "0x11", "0xzz11111111111111111111111111111111111111111111111111111111111111", &format!("0x{}", "11".repeat(48)), &format!("0x{}", "11".repeat(31))] {
+            let rpc = registry();
+            let out = validator_earnings_for(&rpc, REGISTRY, Some(bad), || Ok(NODE.to_string()));
+            assert!(out.is_err(), "{bad:?} must be refused");
+            assert!(rpc.transport().0.borrow().is_empty(), "{bad:?}: no eth_call for a refused key");
+        }
+    }
+
+    #[test]
+    fn a_requested_key_never_falls_back_to_the_node_key() {
+        let rpc = registry();
+        let out = validator_earnings_for(&rpc, REGISTRY, Some("0xnope"), || Ok(NODE.to_string()));
+        assert!(out.is_err());
+        assert!(rpc.transport().0.borrow().iter().all(|d| !d.contains(&NODE[2..])));
+    }
+}
+
+// ---------------------------------------------------------------------------
+// RC52: the bundled node runs r1006 (genesis profile + activation overrides)
+// ---------------------------------------------------------------------------
+
+/// The alpha-r1005 network, ready (tests of the r1005 fleet env and its rollback check).
+fn alpha_r1005_network() -> crate::network_profile::ReadyNetwork {
+    crate::network_profile::profile("alpha-r1005")
+        .expect("alpha-r1005")
+        .ready()
+        .expect("ready")
+}
+
+/// Block 0 of r1006 (citrate-chain 9a32147e `R1006_GENESIS`).
+const R1006_GENESIS_HASH: &str =
+    "0xa3651a272fe411948cbb4cf7cca4cee44be4248d32ab4376cea7636821c6cdd4";
+
+/// The shipped r1006 profile with its reroll values filled (what fill-network-profile.sh writes).
+fn r1006_network() -> crate::network_profile::ReadyNetwork {
+    let mut p = crate::network_profile::profile("r1006")
+        .expect("the r1006 profile exists")
+        .clone();
+    // The r1007 cut retired r1006 (0.5.3); these cases test the node on an r1006 network.
+    p.retired = None;
+    p.genesis_hash = Some(R1006_GENESIS_HASH.to_string());
+    p.address_book_sha256 = Some("5c".repeat(32));
+    p.min_chain_rev = Some("9a32147e2aac60d388356ecc67488d717aa84c41".to_string());
+    p.pending.clear();
+    p.ready().expect("filled r1006 is ready")
+}
+
+fn env_of<'a>(spec: &'a SidecarSpec, k: &str) -> Option<&'a str> {
+    spec.env
+        .iter()
+        .find(|(n, _)| n == k)
+        .map(|(_, v)| v.as_str())
+}
+
+fn written_genesis_profile(data: &std::path::Path) -> Option<String> {
+    let cfg = std::fs::read_to_string(data.join("node.toml")).expect("node.toml written");
+    let t: toml::Table = cfg.parse().expect("valid TOML");
+    t["chain"]
+        .get("genesis_profile")
+        .and_then(|v| v.as_str())
+        .map(str::to_string)
+}
+
+/// Red first (RC52): on r1006 the ValidatorRegistry and its activation height are compiled into
+/// the genesis (genesis-keyed activation table, citrate-chain #398), and the node refuses to start
+/// on an env value that differs (r1006 compiles 1000; the app passed r1005's 2000). The app passes
+/// neither override there, and its node config names the r1006 genesis profile.
+#[test]
+fn r1006_spawn_passes_no_validator_override_and_names_the_r1006_genesis() {
+    let (mgr, _fake, data) = stub_manager("r1006-env");
+    let mgr = mgr.with_network(Ok(r1006_network()));
+    let spec = mgr.build_spec();
+    assert_eq!(
+        env_of(&spec, NODE_VALIDATOR_ACTIVATION_HEIGHT_ENV),
+        None,
+        "the r1006 genesis compiles its activation height; an env value is refused by the node"
+    );
+    assert_eq!(
+        env_of(&spec, NODE_VALIDATOR_REGISTRY_ENV),
+        None,
+        "the r1006 genesis compiles its ValidatorRegistry"
+    );
+    assert_eq!(env_of(&spec, NODE_BLOCK_V2_ENV), Some("1"), "v2 headers stay explicit");
+    assert!(env_of(&spec, NODE_STORAGE_KEY_FILE_ENV).is_some());
+    assert_eq!(written_genesis_profile(&data).as_deref(), Some("r1006"));
+}
+
+/// Control (RC52): the r1005 network keeps its fleet env (activation 2000 and the registry from
+/// the address book), and its config names the genesis profile its block 0 comes from.
+#[test]
+fn r1005_spawn_keeps_its_validator_env_and_names_its_genesis_profile() {
+    let (mgr, _fake, data) = stub_manager("r1005-env");
+    let net = crate::network_profile::profile("alpha-r1005")
+        .expect("alpha-r1005")
+        .ready()
+        .expect("ready");
+    let mgr = mgr.with_network(Ok(net));
+    let spec = mgr.build_spec();
+    assert_eq!(env_of(&spec, NODE_VALIDATOR_ACTIVATION_HEIGHT_ENV), Some("2000"));
+    assert_eq!(
+        env_of(&spec, NODE_VALIDATOR_REGISTRY_ENV),
+        Some(node_validator_registry_value())
+    );
+    assert_eq!(written_genesis_profile(&data).as_deref(), Some("testnet_beta"));
+}
+
+/// Red first (RC52), fail closed: a node.toml already in the data dir (kept across restarts so
+/// operator edits survive) that names another genesis profile, or none where the node's default
+/// is not the network's genesis, would make the node build another block 0. The start is refused
+/// with an error that names both and what to do; nothing is spawned.
+#[test]
+fn an_existing_node_config_for_another_genesis_profile_refuses_the_start() {
+    for (tag, edit) in [
+        ("other", Some("genesis_profile = \"testnet_beta\"")),
+        ("absent", None),
+    ] {
+        let (mgr, _fake, data) = stub_manager(&format!("r1006-cfg-{tag}"));
+        let mgr = mgr.with_network(Ok(r1006_network()));
+        mgr.start().expect("first start writes node.toml");
+        mgr.stop();
+        let cfg = std::fs::read_to_string(data.join("node.toml")).expect("node.toml");
+        let kept: Vec<&str> = cfg
+            .lines()
+            .filter(|l| !l.trim_start().starts_with("genesis_profile"))
+            .collect();
+        let mut edited = kept.join("\n");
+        if let Some(line) = edit {
+            edited = edited.replacen("[chain]\n", &format!("[chain]\n{line}\n"), 1);
+        }
+        std::fs::write(data.join("node.toml"), &edited).expect("edit node.toml");
+        let second = mgr.start();
+        mgr.stop();
+        let msg = second.as_ref().err().map(|e| e.to_string()).unwrap_or_default();
+        assert!(
+            second.is_err() && msg.contains("genesis_profile") && msg.contains("r1006"),
+            "{tag}: a node.toml for another genesis must refuse the start, got {second:?}"
+        );
+    }
+}
+
+/// Control: on r1005 a node.toml with no genesis_profile (every config written before 0.5.2) is
+/// kept, because the node's chain-id default on 40204 is the r1005 genesis profile.
+#[test]
+fn an_existing_r1005_node_config_without_a_genesis_profile_still_starts() {
+    let (mgr, _fake, data) = stub_manager("r1005-cfg-absent");
+    let net = crate::network_profile::profile("alpha-r1005")
+        .expect("alpha-r1005")
+        .ready()
+        .expect("ready");
+    let mgr = mgr.with_network(Ok(net));
+    mgr.start().expect("first start");
+    mgr.stop();
+    let cfg = std::fs::read_to_string(data.join("node.toml")).expect("node.toml");
+    let kept: Vec<&str> = cfg
+        .lines()
+        .filter(|l| !l.trim_start().starts_with("genesis_profile"))
+        .collect();
+    std::fs::write(data.join("node.toml"), kept.join("\n")).expect("edit");
+    mgr.start().expect("an r1005 config with no genesis_profile still starts");
+    mgr.stop();
+}
+
+/// Tripwire (RC52): for EVERY genesis profile the bundled node builds with compiled activations,
+/// the spawn carries no validator override (the node refuses one that differs from the compiled
+/// table); for every other one the fleet values are still passed. A genesis added to
+/// `nodeGenesisProfiles` is covered without a new test.
+#[test]
+fn no_validator_override_is_passed_on_any_genesis_with_compiled_activations() {
+    let table = crate::network_profile::node_genesis_profiles().expect("table");
+    assert!(table.iter().any(|g| g.compiled_activations), "r1006 at least");
+    for g in table {
+        let (mgr, _fake, _data) = stub_manager(&format!("override-{}", g.name));
+        let mut net = r1006_network();
+        net.node_genesis = g.clone();
+        let spec = mgr.with_network(Ok(net)).build_spec();
+        let has = |k: &str| spec.env.iter().any(|(n, _)| n == k);
+        for k in [NODE_VALIDATOR_ACTIVATION_HEIGHT_ENV, NODE_VALIDATOR_REGISTRY_ENV] {
+            assert_eq!(
+                has(k),
+                !g.compiled_activations,
+                "genesis profile {}: {k} must be passed only without compiled activations",
+                g.name
+            );
+        }
+        assert!(has(NODE_BLOCK_V2_ENV), "{}", g.name);
+    }
+}
+
+/// Tripwire (RC52): the validator overrides are set in one place, `node_consensus_env`, which
+/// gates them on the genesis. A second place that pushes them (the bug class: an override passed
+/// whatever the genesis compiles) fails here.
+#[test]
+fn the_validator_overrides_are_set_only_in_node_consensus_env() {
+    let src = include_str!("node.rs");
+    let body_start = src
+        .find("fn node_consensus_env(")
+        .expect("node_consensus_env exists");
+    let body_end = body_start
+        + src[body_start..]
+            .find("\n}\n")
+            .expect("node_consensus_env ends");
+    let body = &src[body_start..body_end];
+    assert!(body.contains("compiled_activations"), "the overrides are gated on the genesis");
+    for name in [
+        "NODE_VALIDATOR_ACTIVATION_HEIGHT_ENV",
+        "NODE_VALIDATOR_REGISTRY_ENV",
+        "NODE_VALIDATOR_ACTIVATION_HEIGHT_VALUE",
+    ] {
+        let uses: Vec<usize> = src
+            .match_indices(&format!("{name}."))
+            .map(|(i, _)| i)
+            .chain(src.match_indices(&format!("{name},")).map(|(i, _)| i))
+            .chain(src.match_indices(&format!("{name})")).map(|(i, _)| i))
+            .collect();
+        assert!(!uses.is_empty(), "{name} is used");
+        for i in uses {
+            assert!(
+                (body_start..body_end).contains(&i),
+                "{name} is used outside node_consensus_env at byte {i}"
+            );
+        }
+    }
+    // Negative control: a copy of node.rs with an ungated push elsewhere is caught.
+    let planted = format!(
+        "{src}\nfn elsewhere() {{ let _ = (NODE_VALIDATOR_ACTIVATION_HEIGHT_ENV.to_string(), 1); }}\n"
+    );
+    let outside = planted
+        .match_indices("NODE_VALIDATOR_ACTIVATION_HEIGHT_ENV.")
+        .any(|(i, _)| !(body_start..body_end).contains(&i));
+    assert!(outside, "the scan sees a use outside the function");
+}
+
+/// RC52: the error a mismatched node.toml gives names both genesis profiles and what to do, and
+/// a node.toml that is not TOML is refused too (never read as "no genesis_profile").
+#[test]
+fn the_node_config_genesis_check_is_honest_and_fails_closed() {
+    let r1006 = r1006_network();
+    let ok = "[chain]\nchain_id = 40204\ngenesis_profile = \"r1006\"\n";
+    assert_eq!(check_node_config_genesis(ok, &r1006), Ok(()));
+    let other = "[chain]\ngenesis_profile = \"testnet_beta\"\n";
+    let e = check_node_config_genesis(other, &r1006).unwrap_err();
+    assert!(e.contains("\"testnet_beta\"") && e.contains("\"r1006\"") && e.contains("move node.toml aside"), "{e}");
+    assert!(e.contains(R1006_GENESIS_HASH), "{e}");
+    let wrong_type = "[chain]\ngenesis_profile = 1006\n";
+    assert!(check_node_config_genesis(wrong_type, &r1006).is_err());
+    assert!(check_node_config_genesis("[chain\n", &r1006).is_err());
+    assert!(check_node_config_genesis("[chain]\n", &r1006).is_err(), "absent on r1006");
+    let alpha = crate::network_profile::profile("alpha-r1005")
+        .unwrap()
+        .ready()
+        .unwrap();
+    assert_eq!(check_node_config_genesis("[chain]\n", &alpha), Ok(()), "absent on r1005");
+    assert!(check_node_config_genesis("[chain]\ngenesis_profile = \"r1006\"\n", &alpha).is_err());
+}
+
+// ---------------------------------------------------------------------------
+// 0.5.4 — Settings › Node CPU cap reaches the node at start
+// ---------------------------------------------------------------------------
+
+#[test]
+fn the_cpu_cap_is_a_share_of_the_cores_rounded_up_and_at_least_one() {
+    assert_eq!(capped_worker_threads(8, 25), Some(2));
+    assert_eq!(capped_worker_threads(8, 50), Some(4));
+    assert_eq!(capped_worker_threads(8, 75), Some(6));
+    assert_eq!(capped_worker_threads(10, 25), Some(3), "rounded up");
+    assert_eq!(capped_worker_threads(1, 25), Some(1), "never zero threads");
+    assert_eq!(capped_worker_threads(8, 0), None, "no cap");
+    assert_eq!(capped_worker_threads(8, 100), None, "no cap");
+    assert_eq!(capped_worker_threads(0, 50), None, "cores unknown");
+}
+
+#[test]
+fn the_node_spec_carries_the_cpu_cap_set_before_start() {
+    let (mgr, _fake, _data) = stub_manager("cpu-cap");
+    let threads = |spec: &crate::supervisor::SidecarSpec| {
+        spec.env
+            .iter()
+            .find(|(k, _)| k == "TOKIO_WORKER_THREADS")
+            .map(|(_, v)| v.clone())
+    };
+    assert_eq!(threads(&mgr.build_spec()), None, "no cap until one is set");
+    mgr.set_cpu_cap(25);
+    let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(0);
+    let want = capped_worker_threads(cores, 25).map(|n| n.to_string());
+    let spec = mgr.build_spec();
+    assert_eq!(threads(&spec), want);
+    assert_eq!(
+        spec.env.iter().find(|(k, _)| k == "RAYON_NUM_THREADS").map(|(_, v)| v.clone()),
+        want
+    );
+    mgr.set_cpu_cap(100);
+    assert_eq!(threads(&mgr.build_spec()), None);
 }

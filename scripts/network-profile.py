@@ -25,10 +25,13 @@ fill <profile> --genesis-hash 0x<64 hex> --address-book <file> --min-chain-rev <
 
 check [--release] [--require-active <profile>] [--canonical-book <file>]
 
-    Every profile parses and its values are well formed where set, and `pending` names exactly
-    the unset values. With --release (the RC build gate G0): the active profile has NO unset
-    value, the embedded address book has its chain id and genesis, and build-sidecar.sh pins its
-    minChainRev. --require-active fails unless the active profile is the one named.
+    Every profile parses and its values are well formed where set, `pending` names exactly
+    the unset values, and a set genesis is the block 0 the profile's genesisProfile builds
+    (nodeGenesisProfiles: the genesis profiles the bundled node builds). With --release (the RC
+    build gate G0): the active profile has NO unset value, the embedded address book has its chain
+    id and genesis, the canonical book kept next to it (`<book>.canonical.json`, written by
+    sync-addresses.py) has the profile's addressBookSha256 (recomputed) and the embedded book is
+    exactly what sync-addresses.py generates from it, and build-sidecar.sh pins its minChainRev. --require-active fails unless the active profile is the one named.
     --canonical-book checks the active profile's addressBookSha256 against that file.
 
 Paths default to this repo; --profiles, --app-book-dir and --sidecar exist for tests.
@@ -53,6 +56,7 @@ SYNC = REPO / "scripts" / "sync-addresses.py"
 FIELDS = [
     "chainId",
     "genesisHash",
+    "genesisProfile",
     "nodeNetwork",
     "rpcUrl",
     "explorerUrl",
@@ -62,7 +66,24 @@ FIELDS = [
     "addressBookSha256",
     "minChainRev",
 ]
-KNOWN = set(FIELDS) | {"label", "pending"}
+# Optional keys (absent = not set): `memberPruneRetain` (CORE-N5, blocks a member keeps, at least
+# MIN_MEMBER_PRUNE_RETAIN), `retired` (CORE-N2, why the network is retired; refused like unset) and
+# `nodeCheckpoint` (the [checkpoint] interval, committeeSize and voteDepth the node config repeats,
+# for a genesis that compiles them; written by scripts/network-cut.py apply from the cut's
+# chainParams; absent = the template's [checkpoint] section).
+# G-SEC PAY-14 / PAY-11: `payoutsOpen` (a bool, absent = false) and `flCodePins` (each FL contract
+# by its address-book name: an address and keccak256 of its runtime code from the root book, or
+# both null with a `pending` reason), the same rule as network_profile.rs ready().
+OPTIONAL = ["memberPruneRetain", "retired", "nodeCheckpoint", "payoutsOpen", "flCodePins"]
+FL_PIN_CONTRACTS = {"WorkMarket", "FLRoundVerifier", "FederatedRoundLedger", "DatasetRegistry", "PatronageLedger", "LoRAFactory"}
+NODE_CHECKPOINT_KEYS = {"interval", "committeeSize", "voteDepth"}
+KNOWN = set(FIELDS) | {"label", "pending"} | set(OPTIONAL)
+# The undo window (ADR CV-7a): network_profile.rs MIN_MEMBER_PRUNE_RETAIN.
+MIN_MEMBER_PRUNE_RETAIN = 10_000
+# The r1007 cut file (CORE-N1): when its profile is the active one, a release also needs the cut
+# complete and applied (scripts/network-cut.py check --release).
+CUT = REPO / "release" / "network-cut.json"
+CUT_PY = REPO / "scripts" / "network-cut.py"
 # What a reroll produces; the only values `fill` writes.
 FILLED = ["genesisHash", "addressBookSha256", "minChainRev"]
 
@@ -73,6 +94,8 @@ SHA256 = re.compile(r"[0-9a-f]{64}")
 REV = re.compile(r"[0-9a-f]{40}")
 ADDR = re.compile(r"0x[0-9a-fA-F]{40}")
 NETWORK = re.compile(r"[A-Za-z0-9_-]+")
+GENESIS_PROFILE = re.compile(r"[a-z0-9_]+")
+NODE_GENESIS_KEYS = {"genesisHash", "nodeDefault", "compiledActivations"}
 BOOTNODE = re.compile(r"noise_[0-9a-fA-F]{64}@[A-Za-z0-9.-]+:([0-9]+)")
 # The canonical book's required keys (citrate-chain contracts/addresses/schema.json).
 BOOK_REQUIRED = ["chainId", "chainName", "deployer", "contracts", "aaStack", "genesis"]
@@ -97,6 +120,19 @@ def load(path: Path) -> dict:
         raise Refused(f"{path} has no profiles")
     if not isinstance(data.get("active"), str):
         raise Refused(f"{path} has no active profile")
+    node = data.get("nodeGenesisProfiles")
+    if not isinstance(node, dict) or not node:
+        raise Refused(f"{path} has no nodeGenesisProfiles (the genesis profiles the bundled node builds)")
+    for name, g in node.items():
+        if not GENESIS_PROFILE.fullmatch(name):
+            raise Refused(f"nodeGenesisProfiles: {name!r} is not a genesis profile name")
+        if not isinstance(g, dict) or set(g) != NODE_GENESIS_KEYS:
+            raise Refused(f"nodeGenesisProfiles.{name} must have exactly {sorted(NODE_GENESIS_KEYS)}")
+        h = g["genesisHash"]
+        if not (isinstance(h, str) and HASH.fullmatch(h)) or set(h[2:]) == {"0"}:
+            raise Refused(f"nodeGenesisProfiles.{name}.genesisHash {h!r} is not a block hash")
+        if not all(isinstance(g[k], bool) for k in ("nodeDefault", "compiledActivations")):
+            raise Refused(f"nodeGenesisProfiles.{name}: nodeDefault and compiledActivations are true or false")
     for pid, p in data["profiles"].items():
         if not isinstance(p, dict):
             raise Refused(f"profile {pid} is not an object")
@@ -109,15 +145,55 @@ def load(path: Path) -> dict:
     return data
 
 
+def optional_problems(p: dict) -> list:
+    """The optional keys, where present and set: the same rule as network_profile.rs ready()."""
+    out = []
+    n = p.get("memberPruneRetain")
+    if n is not None and (not isinstance(n, int) or isinstance(n, bool) or n < MIN_MEMBER_PRUNE_RETAIN):
+        out.append(f"memberPruneRetain {n!r} is below the {MIN_MEMBER_PRUNE_RETAIN}-block undo window (ADR CV-7a)")
+    r = p.get("retired")
+    if r is not None and not (isinstance(r, str) and r.strip()):
+        out.append("retired is not a reason")
+    c = p.get("nodeCheckpoint")
+    if c is not None and not (isinstance(c, dict) and set(c) == NODE_CHECKPOINT_KEYS and all(
+            isinstance(v, int) and not isinstance(v, bool) and v > 0 for v in c.values())):
+        out.append("nodeCheckpoint is not {interval, committeeSize, voteDepth} of positive integers")
+    if "payoutsOpen" in p and not isinstance(p["payoutsOpen"], bool):
+        out.append("payoutsOpen is not true or false")
+    pins = p.get("flCodePins")
+    if pins is not None:
+        if not isinstance(pins, dict) or set(pins) != FL_PIN_CONTRACTS:
+            out.append(f"flCodePins must name exactly {sorted(FL_PIN_CONTRACTS)}")
+        else:
+            for name, pin in sorted(pins.items()):
+                out += [f"flCodePins.{name}: {e}" for e in fl_pin_problems(pin)]
+    return out
+
+
+def fl_pin_problems(pin) -> list:
+    if not isinstance(pin, dict) or not set(pin) <= {"address", "codeHash", "pending"} or not {"address", "codeHash"} <= set(pin):
+        return ["is not {address, codeHash, pending?}"]
+    a, h = pin["address"], pin["codeHash"]
+    if a is None and h is None:
+        why = pin.get("pending")
+        return [] if isinstance(why, str) and why.strip() else ["is not pinned and names no pending reason"]
+    out = []
+    if not (isinstance(a, str) and ADDR.fullmatch(a)) or set(a[2:]) == {"0"}:
+        out.append(f"address {a!r} is not an address")
+    if not (isinstance(h, str) and HASH.fullmatch(h)) or set(h[2:]) == {"0"}:
+        out.append(f"codeHash {h!r} is not a code hash")
+    return out
+
+
 def unset(p: dict) -> list:
     return [f for f in FIELDS if p.get(f) is None]
 
 
-def problems(p: dict) -> list:
+def problems(p: dict, node: dict) -> list:
     """Why a profile is not ready: every unset value, else every malformed one.
 
     The same rule as network_profile.rs `NetworkProfile::ready` and profile.ts `profileProblems`;
-    scripts/fill-network-profile.test.mjs checks the three agree.
+    scripts/fill-network-profile.test.mjs checks the three agree. `node` is nodeGenesisProfiles.
     """
     missing = unset(p)
     if missing:
@@ -129,6 +205,9 @@ def problems(p: dict) -> list:
     g = p["genesisHash"]
     if not (isinstance(g, str) and HASH.fullmatch(g)) or set(g[2:]) == {"0"}:
         out.append("genesisHash is not a block hash")
+    gp = p["genesisProfile"]
+    if not (isinstance(gp, str) and GENESIS_PROFILE.fullmatch(gp) and gp in node):
+        out.append("genesisProfile is not a genesis profile the bundled node builds")
     n = p["nodeNetwork"]
     if not (isinstance(n, str) and NETWORK.fullmatch(n)):
         out.append("nodeNetwork is malformed")
@@ -167,13 +246,26 @@ def pending_problems(pid: str, p: dict) -> list:
     return out
 
 
-def set_problems(p: dict) -> list:
+def genesis_binding(p: dict, node: dict) -> list:
+    """A set genesis must be the block 0 the profile's genesis profile builds (RC52): the node is
+    told the genesis profile, so any other genesis is one this build's node never syncs."""
+    g, gp = p.get("genesisHash"), p.get("genesisProfile")
+    if not isinstance(g, str) or not isinstance(gp, str) or gp not in node:
+        return []
+    want = node[gp]["genesisHash"].lower()
+    if g.lower() != want:
+        return [f"genesisHash {g} is not the block 0 the bundled node builds for genesis profile {gp} ({want})"]
+    return []
+
+
+def set_problems(p: dict, node: dict) -> list:
     """Malformed values among those that ARE set (an unset profile may still be shipped inactive)."""
     probe = dict(p)
     # Stand-ins only for the unset values, so problems() checks the set ones.
     stand_in = {
         "chainId": 1,
         "genesisHash": "0x" + "1" * 64,
+        "genesisProfile": next(iter(node)),
         "nodeNetwork": "n",
         "rpcUrl": "https://x",
         "explorerUrl": "https://x",
@@ -185,7 +277,7 @@ def set_problems(p: dict) -> list:
     }
     for f in unset(p):
         probe[f] = stand_in[f]
-    return problems(probe)
+    return problems(probe, node)
 
 
 def check_book(path: Path, chain_id: int, genesis: str) -> bytes:
@@ -228,6 +320,45 @@ def check_book(path: Path, chain_id: int, genesis: str) -> bytes:
     if r.returncode != 0:
         raise Refused("address book fails scripts/sync-addresses.py --check: " + (r.stderr or r.stdout).strip())
     return raw
+
+
+def embedded_book_problems(book_path: Path, p: dict) -> list:
+    """The embedded book is bound to the canonical book the profile pins: the canonical copy kept
+    next to it has the profile's addressBookSha256 (recomputed here), and regenerating from that
+    copy gives the embedded book byte for byte. An edited, stale or hand-made embedded book fails."""
+    canon = book_path.with_name(book_path.stem + ".canonical.json")
+    try:
+        raw = canon.read_bytes()
+    except OSError as e:
+        return [f"canonical book {canon} cannot be read ({e}); regenerate the embedded book with scripts/sync-addresses.py"]
+    digest = hashlib.sha256(raw).hexdigest()
+    if digest != p["addressBookSha256"]:
+        return [f"canonical book {canon} sha256 {digest} != profile addressBookSha256 {p['addressBookSha256']} "
+                "(the embedded book was generated from another book; regenerate it from the pinned one)"]
+    try:
+        embedded = book_path.read_bytes()
+        router = "InferenceRouter" in (json.loads(embedded).get("addresses") or {})
+    except (OSError, ValueError) as e:
+        return [f"embedded book {book_path} cannot be read: {e}"]
+    with tempfile.TemporaryDirectory(prefix="network-profile-") as tmp:
+        out = Path(tmp) / book_path.name
+        cmd = [sys.executable, "-I", str(SYNC), "--book", str(canon), "--genesis", str(p["genesisHash"]).lower(),
+               "--out", str(out)] + (["--with-inference-router"] if router else [])
+        r = subprocess.run(cmd, capture_output=True, text=True)
+        if r.returncode != 0:
+            return [f"the canonical book {canon} does not generate a book: " + (r.stderr or r.stdout).strip()]
+        if out.read_bytes() != embedded:
+            return [f"embedded book {book_path} is not the book scripts/sync-addresses.py generates from the canonical "
+                    f"book (sha256 {digest}); regenerate it, never edit it"]
+    return []
+
+
+def cut_profile():
+    """The profile the cut file (release/network-cut.json) targets, or None without one."""
+    try:
+        return json.loads(CUT.read_text()).get("profile")
+    except (OSError, ValueError, AttributeError):
+        return None
 
 
 def write_atomic(path: Path, data: dict) -> None:
@@ -286,7 +417,7 @@ def cmd_fill(a) -> None:
     filled = dict(p)
     filled.update(new)
     filled["pending"] = {k: v for k, v in (p.get("pending") or {}).items() if k not in FILLED}
-    left = problems(filled) + pending_problems(pid, filled)
+    left = problems(filled, data["nodeGenesisProfiles"]) + pending_problems(pid, filled)
     if left:
         raise Refused(f"profile {pid} would not be ready after the fill: {left}")
 
@@ -311,22 +442,32 @@ def cmd_check(a) -> None:
     path = Path(a.profiles)
     data = load(path)
     errors = []
+    node = data["nodeGenesisProfiles"]
     for pid, p in data["profiles"].items():
-        errors += [f"profile {pid}: {e}" for e in set_problems(p)]
+        errors += [f"profile {pid}: {e}" for e in set_problems(p, node)]
+        errors += [f"profile {pid}: {e}" for e in optional_problems(p)]
+        errors += [f"profile {pid}: {e}" for e in genesis_binding(p, node)]
         errors += pending_problems(pid, p)
     active = data["active"]
     if active not in data["profiles"]:
         errors.append(f"active profile {active!r} does not exist")
+    elif data["profiles"][active].get("retired") is not None:
+        # CORE-N2: never the target of a build, release or not.
+        errors.append(f"active profile {active} is retired ({data['profiles'][active]['retired']}); "
+                      "a build may not target a retired network")
     elif a.release:
         p = data["profiles"][active]
         miss = unset(p)
+        cut = cut_profile()
         if miss:
+            how = ("the r1007 cut: fill release/network-cut.json, then scripts/network-cut.py apply"
+                   if cut == active else "scripts/fill-network-profile.sh")
             errors.append(
                 f"active profile {active} has unset values {miss}; a release build must not ship "
-                "a profile that refuses to sign (fill it: scripts/fill-network-profile.sh)"
+                f"a profile that refuses to sign (fill it: {how})"
             )
         else:
-            errors += [f"active profile {active}: {e}" for e in problems(p)]
+            errors += [f"active profile {active}: {e}" for e in problems(p, node)]
             book_path = Path(a.app_book_dir) / p["addressBook"]
             try:
                 book = json.loads(book_path.read_text())
@@ -339,6 +480,7 @@ def cmd_check(a) -> None:
                     )
             except (OSError, ValueError) as e:
                 errors.append(f"embedded book {book_path} cannot be read: {e}")
+            errors += embedded_book_problems(book_path, p)
             try:
                 m = re.search(r'^MIN_CHAIN_REV="([0-9a-f]{40})"', Path(a.sidecar).read_text(), re.M)
                 if not m:
@@ -354,6 +496,12 @@ def cmd_check(a) -> None:
                     raise Refused(f"{a.canonical_book} cannot be read: {e}")
                 if d != p["addressBookSha256"]:
                     errors.append(f"{a.canonical_book} sha256 {d} != profile addressBookSha256 {p['addressBookSha256']}")
+        # CORE-N1: the cut file that targets the active profile must be complete and applied.
+        if cut == active and Path(a.profiles).resolve() == PROFILES.resolve():
+            r = subprocess.run([sys.executable, "-I", str(CUT_PY), "check", "--release", "--cut-only"],
+                               capture_output=True, text=True)
+            if r.returncode != 0:
+                errors += [f"network-cut: {l}" for l in (r.stderr or r.stdout).strip().splitlines()]
     if a.require_active and active != a.require_active:
         errors.append(f"active profile is {active!r}, required {a.require_active!r}")
     if errors:

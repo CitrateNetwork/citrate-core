@@ -422,8 +422,21 @@ fn classify_relay_maps_each_response() {
     // The core of the fix: connected → Connected, DISCONNECTED → Degraded (the state the old
     // socket-only probe called "healthy"), and anything ambiguous fails OPEN to Unknown so it can
     // never false-alarm the UI.
-    assert_eq!(classify_relay(Ok(Response::RelayStatus { connected: true })), RelayHealth::Connected);
-    assert_eq!(classify_relay(Ok(Response::RelayStatus { connected: false })), RelayHealth::Degraded);
+    let status = |connected, retry_in_secs, last_error: Option<&str>| Response::RelayStatus {
+        connected,
+        retry_in_secs,
+        last_error: last_error.map(str::to_string),
+    };
+    assert_eq!(classify_relay(Ok(status(true, None, None))), RelayHealth::Connected);
+    // An older daemon (no redial fields) that reports the link down: it will not come back alone.
+    assert_eq!(classify_relay(Ok(status(false, None, None))), RelayHealth::Degraded);
+    // A daemon that redials says when, or why the last try failed: that is reconnecting, not stuck.
+    assert_eq!(classify_relay(Ok(status(false, Some(4), None))), RelayHealth::Reconnecting);
+    assert_eq!(
+        classify_relay(Ok(status(false, Some(0), Some("could not reach the relay within 4s")))),
+        RelayHealth::Reconnecting
+    );
+    assert_eq!(RelayHealth::Reconnecting.as_str(), "reconnecting");
     // Older daemon that doesn't know the op → Error → Unknown (not a hard failure).
     assert_eq!(
         classify_relay(Ok(Response::Error { message: "unknown op".into() })),
@@ -440,7 +453,17 @@ fn relay_status_request_serializes_and_response_parses() {
     assert!(req.contains("\"op\":\"relayStatus\""), "op tag: {req}");
     let resp: Response =
         serde_json::from_str("{\"type\":\"relayStatus\",\"connected\":false}").expect("parse");
-    assert!(matches!(resp, Response::RelayStatus { connected: false }));
+    assert!(matches!(resp, Response::RelayStatus { connected: false, retry_in_secs: None, last_error: None }));
+    // A redialing daemon's extra fields parse (snake_case on the wire, like every daemon field).
+    let resp: Response = serde_json::from_str(
+        "{\"type\":\"relayStatus\",\"connected\":false,\"retry_in_secs\":8,\"last_error\":\"relay down\"}",
+    )
+    .expect("parse");
+    assert_eq!(
+        classify_relay(Ok(resp)),
+        RelayHealth::Reconnecting,
+        "the redial fields reach the status"
+    );
 }
 
 #[test]
@@ -685,21 +708,45 @@ fn run_with_deadline_maps_a_worker_panic_to_an_error() {
     assert!(matches!(r, Err(CommsError::Ipc(m)) if m.contains("without a result")));
 }
 
-// #495 — the pinned comms-member-daemon's `assignRole` requires `{group, assertion: RoleAssertion}`
-// and nothing here signs one, so the old `{group, member, role}` request was always refused
-// ("bad request: missing field `assertion`"). Until a signer exists the command refuses with a typed
-// not-available error and never contacts the daemon.
+// #495 / GC-2 — a role change is a `grantRole` request: the 0.6.0 comms-member-daemon signs the
+// grant with this device's comms key and sends it to the group, where every member checks it
+// against the group owner (MLS group context) and its roster. Core signs nothing.
 #[test]
-fn role_grants_are_not_available_until_a_signer_exists() {
-    assert_eq!(role_grants_available(), Err(RoleGrantError::NotAvailable));
+fn a_role_change_is_a_grant_role_request_with_the_daemon_role_name() {
+    let r = grant_role_request("ab".repeat(32), "0x2222222222222222222222222222222222222222".into(), "admin")
+        .expect("admin is grantable");
+    let v = serde_json::to_value(&r).expect("encodes");
     assert_eq!(
-        RoleGrantError::NotAvailable.to_string(),
-        "Role changes aren't available yet: signed role grants aren't built."
+        v,
+        serde_json::json!({
+            "op": "grantRole",
+            "group": "ab".repeat(32),
+            "member": "0x2222222222222222222222222222222222222222",
+            "role": "Admin",
+        })
     );
-    assert_eq!(
-        RoleGrantError::NotAvailable.to_string(),
-        ROLE_GRANTS_NOT_AVAILABLE
-    );
+    for (ui, daemon) in [("member", "Member"), ("guest", "Guest")] {
+        let v = serde_json::to_value(grant_role_request("g".into(), "m".into(), ui).unwrap()).unwrap();
+        assert_eq!(v["role"], daemon, "{ui}");
+    }
+}
+
+#[test]
+fn owner_and_agent_are_not_grantable_from_the_role_control() {
+    // The owner changes only by an ownership transfer; agents join through their own sponsor path.
+    for role in ["owner", "agent", "Admin", ""] {
+        let e = grant_role_request("g".into(), "m".into(), role).expect_err(role);
+        assert!(e.contains("can't be given here"), "{role}: {e}");
+    }
+}
+
+#[test]
+fn an_older_daemon_is_named_instead_of_a_serde_error() {
+    let raw = "bad request: unknown variant `grantRole`, expected one of `createGroup`, ...".to_string();
+    assert_eq!(role_grant_error(raw), ROLE_GRANTS_NEED_NEWER_DAEMON);
+    // Anything else (a refused grant, a legacy group) passes through word for word.
+    let refused = "rbac error: only the owner grants Admin".to_string();
+    assert_eq!(role_grant_error(refused.clone()), refused);
 }
 
 /// The source of one `pub async fn <name>` in comms.rs, up to its closing brace.
@@ -711,25 +758,42 @@ fn command_body<'a>(src: &'a str, name: &str) -> &'a str {
     &src[start..start + len]
 }
 
-// Tripwire: the command gates on `role_grants_available()` before anything else and does not route
-// to the daemon, and no request of the refused shape exists to send. A signer lands together with a
-// request that carries the assertion; only then may this test (and groupsAssignRole.test.tsx) change.
 #[test]
-fn groups_assign_role_never_sends_the_daemon_a_request() {
+fn groups_assign_role_routes_a_grant_role_request() {
     let src = include_str!("comms.rs");
     let body = command_body(src, "groups_assign_role");
-    assert!(
-        body.contains("role_grants_available()"),
-        "groups_assign_role must check role_grants_available():\n{body}"
-    );
-    assert!(
-        !body.contains("route("),
-        "groups_assign_role must not contact the daemon while role grants are not available:\n{body}"
-    );
+    assert!(body.contains("grant_role_request("), "builds the grantRole request:\n{body}");
+    assert!(body.contains("route("), "sends it to the daemon:\n{body}");
+    assert!(body.contains("role_grant_error"), "maps an older daemon's refusal:\n{body}");
     let request_enum = &src[src.find("enum Request {").expect("Request enum")..];
     let request_enum = &request_enum[..request_enum.find("\n}\n").expect("enum end")];
     assert!(
         !request_enum.contains("AssignRole"),
-        "the daemon refuses an assignRole without a signed assertion; no such request may exist"
+        "the unsigned {{group, member, role}} assignRole shape the daemon refuses must not exist"
     );
+}
+
+// The owner's report: comms-member-daemon had no log to read. Its lines are the daemon's startup,
+// relay and socket errors; each must reach the log file (redacted), as the cluster daemon's do.
+#[test]
+fn the_member_daemon_log_keeps_its_startup_and_relay_lines() {
+    use crate::sidecar_logs::{disk_filter, LogPolicy};
+    // The policy `start` attaches (pinned in source by the CORE-D5 tripwire in sidecar_logs_tests).
+    const COMMS_LOG_POLICY: LogPolicy = LogPolicy::Full;
+    let lines = [
+        "comms-member-daemon: owner 903034a95c3328ee1b81a2847fed80ad57dde7c0 serving on /Users/x/Library/Application Support/ai.citrate.core/comms/member.sock",
+        "comms-member-daemon: relay reconnect failed: could not reach the relay within 4s",
+        "comms-member-daemon: relay reconnected",
+        "comms-member-daemon: connection ended: Broken pipe (os error 32)",
+    ];
+    for line in lines {
+        let kept = disk_filter(line, COMMS_LOG_POLICY).expect("kept");
+        assert!(!kept.contains("withheld"), "{kept}");
+        assert_eq!(kept, line, "nothing secret-shaped in these lines, so they are kept whole");
+    }
+    // Still redacted: a bearer-shaped value never reaches the disk.
+    let token = "ab".repeat(32);
+    let kept = disk_filter(&format!("comms-member-daemon: token={token}"), COMMS_LOG_POLICY)
+        .expect("kept");
+    assert!(!kept.contains(&token), "{kept}");
 }

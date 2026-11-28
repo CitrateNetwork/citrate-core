@@ -5,6 +5,7 @@ import { encodeAbiParameters } from "viem";
 import { encodeArgs, fragmentFunction, pickFunction, runContractView, viewTarget, type ContractViewDeps } from "./contractView";
 import { parseAbi } from "../contractReader/abi";
 import type { VerifiedSourceView } from "./verifiedSource";
+import { blockFromResult } from "./runTimeline";
 
 const TOKEN = "0x" + "22".repeat(20);
 const HOLDER = "0x" + "33".repeat(20);
@@ -43,6 +44,17 @@ describe("contract_view (US-6.3 AC2)", () => {
     expect(out).toContain("chain 40204");
     expect(out).toContain("1000000000000000000000000");
     expect(out.split("<<<UNTRUSTED").length - 1).toBe(1);
+  });
+
+  it("board 01: with the pinned call, the answer names the block it was read at and the RPC", async () => {
+    const data = encodeAbiParameters([{ type: "uint256" }], [7n]);
+    const viewCallAt = vi.fn(async () => ({ data, block: 1204303, rpc: "rpc.citrate.ai" }));
+    const d = deps({ viewCallAt });
+    const out = await runContractView(d, { address: TOKEN, function: "totalSupply" });
+    expect(viewCallAt).toHaveBeenCalledWith("citrate", TOKEN, "0x18160ddd");
+    expect(d.viewCall).not.toHaveBeenCalled();
+    expect(out.split("\n")[0]).toContain("(chain 40204) at block 1204303 on rpc.citrate.ai, using");
+    expect(blockFromResult("contract_view", out)).toEqual({ block: 1204303, source: "rpc.citrate.ai" });
   });
 
   it("encodes arguments for the chosen signature", async () => {
@@ -89,6 +101,32 @@ describe("contract_view (US-6.3 AC2)", () => {
     expect(viewTarget(undefined)).toEqual({ ok: true, target: "citrate" });
     expect(viewTarget("40204")).toEqual({ ok: true, target: "citrate" });
     expect(viewTarget("http://localhost:8545")).toEqual({ ok: true, target: "http://localhost:8545" });
+  });
+
+  it("CORE-A1: an unverified address-book contract is read with its bundled system ABI", async () => {
+    const abiResolve = vi.fn(async (a: string) => ({
+      address: a, source: "book" as const, abiAddress: a, contractName: "WrappedSALT", abi: ERC20_ABI,
+      proxy: null, bookNames: ["WrappedSALT"], note: "bundled",
+    }));
+    const d = deps({ verifiedSource: vi.fn(async () => verified({ status: "unverified", verified: false, abi: null, source: null })), abiResolve });
+    const out = await runContractView(d, { address: TOKEN, function: "balanceOf", args: [HOLDER] });
+    expect(abiResolve).toHaveBeenCalledWith(TOKEN);
+    expect(out).toMatch(/bundled system ABI of WrappedSALT/);
+    expect(d.viewCall).toHaveBeenCalledTimes(1);
+  });
+
+  it("CORE-A1: a contract that is neither verified nor in the book still needs an abi_fragment", async () => {
+    const abiResolve = vi.fn(async (a: string) => ({
+      address: a, source: "none" as const, abiAddress: null, contractName: null, abi: null, proxy: null, bookNames: [], note: "none",
+    }));
+    const d = deps({ verifiedSource: vi.fn(async () => verified({ status: "unverified", verified: false, abi: null, source: null })), abiResolve });
+    const out = await runContractView(d, { address: TOKEN, function: "totalSupply" });
+    expect(out).toMatch(/not an address-book contract/);
+    expect(d.viewCall).not.toHaveBeenCalled();
+    // A fork read never uses the 40204 book.
+    const fork = await runContractView(d, { address: TOKEN, function: "totalSupply", target: "http://127.0.0.1:8545" });
+    expect(fork).toMatch(/abi_fragment/);
+    expect(abiResolve).toHaveBeenCalledTimes(1);
   });
 
   it("an unverified contract needs an abi_fragment; it never guesses the ABI", async () => {

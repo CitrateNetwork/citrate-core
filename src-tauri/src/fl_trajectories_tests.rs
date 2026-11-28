@@ -211,7 +211,7 @@ fn the_hermes_manager_passes_the_variable_only_when_the_switch_is_on() {
 
 #[test]
 fn the_commands_are_in_the_main_window_acl() {
-    let acl = include_str!("../permissions/main-window.toml");
+    let acl = crate::commands::acl_source();
     for cmd in [
         "trajectories_settings_get",
         "trajectories_settings_set",
@@ -222,4 +222,65 @@ fn the_commands_are_in_the_main_window_acl() {
             "{cmd} in main-window.toml"
         );
     }
+}
+
+/// 0.5.4 WP-H3 (#712 review): the revoke-only entry point turns training off and can do nothing
+/// else. It takes no switch argument, so no caller can turn training on through it.
+#[test]
+fn revoke_only_turns_consent_off_keeps_recordings_and_deletes_training_sets() {
+    let d = tmp("revoke");
+    set(&d, true, false, 1).expect("on");
+    record(&d, "sess-a-100.jsonl", &[export_line("one")]);
+    build_round_dataset(&d, 5, 2).expect("built");
+    assert_eq!(status(&d).datasets, 1);
+
+    let s = revoke(&d, 3).expect("revoked");
+    assert!(!s.settings.enabled);
+    assert_eq!(s.settings.changed_at_ms, Some(3));
+    assert_eq!(s.datasets, 0, "assembled training sets are deleted");
+    assert_eq!(s.recorded_files, 1, "recordings are kept");
+    // Already off: it stays off.
+    assert!(!revoke(&d, 4).expect("again").settings.enabled);
+    let _ = std::fs::remove_dir_all(d);
+}
+
+#[test]
+fn the_revoke_command_takes_no_switch_argument() {
+    let src = include_str!("fl_trajectories.rs");
+    let at = src
+        .find("pub async fn trajectories_consent_revoke(")
+        .expect("trajectories_consent_revoke command");
+    let sig = &src[at..at + src[at..].find('{').expect("body")];
+    assert!(!sig.contains("bool"), "{sig}");
+    assert!(!sig.contains("enabled"), "{sig}");
+}
+
+#[test]
+fn assembled_datasets_are_listed_newest_first_with_their_hash() {
+    let d = tmp("list");
+    assert!(
+        list_round_datasets(&d).is_empty(),
+        "no folder, nothing listed"
+    );
+    set(&d, true, false, 7).expect("set");
+    record(
+        &d,
+        "sess-a-100.jsonl",
+        &[export_line("one"), export_line("two")],
+    );
+    let first = build_round_dataset(&d, 2, 1000).expect("built");
+    let second = build_round_dataset(&d, 1, 2000).expect("built");
+    // A file that is not one of ours is left out.
+    std::fs::write(d.join(DATASETS_DIR).join("notes.txt"), "x").expect("write");
+    std::fs::write(d.join(DATASETS_DIR).join("abc.jsonl"), "x\n").expect("write");
+    let l = list_round_datasets(&d);
+    assert_eq!(l.len(), 2);
+    assert_eq!(l[0].name, "2000.jsonl");
+    assert_eq!(l[0].built_ms, 2000);
+    assert_eq!(l[0].examples, 1);
+    assert_eq!(l[0].sha256, second.sha256);
+    assert_eq!(l[1].examples, 2);
+    assert_eq!(l[1].sha256, first.sha256);
+    assert!(l[1].bytes > 0);
+    let _ = std::fs::remove_dir_all(&d);
 }

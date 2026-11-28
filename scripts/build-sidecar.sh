@@ -55,16 +55,49 @@ die() { echo "ERROR: $*" >&2; exit 1; }
 # ── activation-hardening floor ─────────────────────────────────────────────────
 # The node must carry the activation hardening (citrate-chain f9f6257b, #240; re-pinned to the
 # r1005 reroll G + book, 2979a157; v0.5.1 fork safety, c384fc98: bounded merge-block scoring, epoch
-# producer set, canonical checkpoints, block-timing fix, storage key from a file). A node without it
-# rejects nothing at the activation height and forks from the fleet there. `component-pins.mjs
+# producer set, canonical checkpoints, block-timing fix, storage key from a file; r1006, 9a32147e:
+# the r1006 genesis pin 0xa3651a27 and its activation table, #398; r1006 restart, f6b6f3e4: the
+# producer, by-number and state-tag fixes #430, #428, #431, #433, then #434 sync rejoin and #437 seal
+# gate; ad11ed9d: the sync hardening on chain main, fed#331; 56cc2bc8: the split-healing and restart-safe reorg fix, chain main 56cc2bc8). A node without it rejects
+# nothing at the activation height and forks from the fleet there; a node without the r1006 pin
+# does not know the r1006 genesis. `component-pins.mjs
 # check` (CI) fails unless the citrate-node pin, this floor and the app's citrate-chain crates in
 # src-tauri/Cargo.toml are the same rev.
-MIN_CHAIN_REV="c384fc982882f830306142c70dd643b59fcda1f6"
+MIN_CHAIN_REV="68434069de707e8454a1313a1f2e20ba449300f5"
 
 [ -d "$CHAIN_DIR" ] || die "citrate-chain not found at $CHAIN_DIR (use --chain <path>)"
-REV="$(node "$REPO_ROOT/scripts/component-pins.mjs" field citrate-node source.rev)"
-git -C "$CHAIN_DIR" cat-file -e "${REV}^{commit}" 2>/dev/null || git -C "$CHAIN_DIR" fetch --quiet origin 2>/dev/null || true
-git -C "$CHAIN_DIR" cat-file -e "${REV}^{commit}" 2>/dev/null || die "citrate-chain checkout does not have the pinned rev $REV (git -C \"$CHAIN_DIR\" fetch origin)"
+PINS=(node "$REPO_ROOT/scripts/component-pins.mjs")
+BASE="$("${PINS[@]}" field citrate-node source.rev)"
+TARGET=""
+for ((i = 0; i < ${#PASS[@]}; i++)); do [ "${PASS[$i]}" = --target ] && TARGET="${PASS[$((i + 1))]}"; done
+[ -n "$TARGET" ] || TARGET="$(rustc -vV 2>/dev/null | awk '/^host:/{print $2}')"
+# The rev this target builds: source.target_revs[<target>] when the node names one (Windows 0.5.9:
+# the base plus cfg-only commits), else source.rev.
+REV="$("${PINS[@]}" rev citrate-node "${TARGET:-none}")"
+for r in "$BASE" "$REV"; do
+  git -C "$CHAIN_DIR" cat-file -e "${r}^{commit}" 2>/dev/null || git -C "$CHAIN_DIR" fetch --quiet origin 2>/dev/null || true
+  git -C "$CHAIN_DIR" cat-file -e "${r}^{commit}" 2>/dev/null || die "citrate-chain checkout does not have the pinned rev $r (git -C \"$CHAIN_DIR\" fetch origin)"
+done
+if [ "$REV" != "$BASE" ]; then
+  # A per-target node rev is the base plus commits that touch no consensus path, or it is refused:
+  # every platform must run the same consensus code (component-pins.mjs NODE_CONSENSUS_PATHS).
+  echo "▶ $TARGET builds the node at $REV, the base $BASE plus:"
+  git -C "$CHAIN_DIR" merge-base --is-ancestor "$BASE" "$REV" \
+    || die "the $TARGET node rev $REV does not descend from the base $BASE"
+  git -C "$CHAIN_DIR" log --format='    %h %s' "$BASE..$REV"
+  touched="$(git -C "$CHAIN_DIR" diff --name-only "$BASE" "$REV")"
+  printf '%s\n' "$touched" | sed 's/^/    touches /'
+  bad=""
+  while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    while IFS= read -r pfx; do
+      [ -n "$pfx" ] || continue
+      case "$f" in "$pfx"*) bad="$bad $f" ;; esac
+    done < <("${PINS[@]}" node-consensus-paths)
+  done <<<"$touched"
+  [ -z "$bad" ] || die "the $TARGET node rev $REV changes consensus paths relative to $BASE:$bad"
+  echo "    OK: no consensus path changed"
+fi
 
 echo "▶ verifying the pinned citrate-chain source ($REV)"
 src() { git -C "$CHAIN_DIR" show "$REV:$1" 2>/dev/null; }

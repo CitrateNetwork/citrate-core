@@ -20,7 +20,7 @@ use crate::connections::{capture_public_pkce, random_state, ConnError, OAUTH_RED
 use crate::oidc::HttpClient;
 use crate::secret::SecretString;
 
-const CHAIN_ID: u64 = 40204;
+use crate::rpc::CITRATE_CHAIN_ID as CHAIN_ID;
 
 /// A network's OAuth endpoints + PUBLIC client id (safe to embed — no secret).
 struct NetCfg {
@@ -1332,3 +1332,8 @@ mod tests {
         let _ = std::fs::remove_file(p);
     }
 }
+
+// 0.6.0 L4-WP01: characterization of resolve and ingest (test-only; see the file).
+#[cfg(test)]
+#[path = "lanes/l4/characterization/social_char_tests.rs"]
+mod char_tests;

@@ -297,6 +297,8 @@ fn unknown_is_not_zero_every_failed_read_is_none() {
     assert_eq!(st.block_time_ms, None);
     assert_eq!(st.local_block, None);
     assert_eq!(st.local_syncing, None);
+    assert_eq!(st.local_highest, None);
+    assert_eq!(st.local_peers, None);
 }
 
 #[test]
@@ -323,6 +325,28 @@ fn local_sync_reads_eth_syncing_false_or_an_object() {
         .method("eth_syncing", serde_json::json!({ "currentBlock": "0x10", "highestBlock": "0x1f4" }));
     let st = read(&Chain::default(), Some(&syncing), None, None);
     assert_eq!(st.local_syncing, Some(true));
+    // The node's own highest-seen height is carried as a hint, never as the network head.
+    assert_eq!(st.local_highest, Some(500));
+}
+
+#[test]
+fn local_highest_and_peers_are_read_and_unknown_is_none() {
+    let synced = Chain::default()
+        .method("eth_blockNumber", JsonValue::String("0x1f2".into()))
+        .method("eth_syncing", JsonValue::Bool(false))
+        .method("net_peerCount", JsonValue::String("0x4".into()));
+    let st = read(&Chain::default(), Some(&synced), None, None);
+    assert_eq!(st.local_highest, None, "eth_syncing false carries no highest block");
+    assert_eq!(st.local_peers, Some(4));
+
+    // A syncing object without a readable highestBlock is a hint we do not have, not 0.
+    let odd = Chain::default()
+        .method("eth_blockNumber", JsonValue::String("0x10".into()))
+        .method("eth_syncing", serde_json::json!({ "currentBlock": "0x10" }));
+    let st = read(&Chain::default(), Some(&odd), None, None);
+    assert_eq!(st.local_syncing, Some(true));
+    assert_eq!(st.local_highest, None);
+    assert_eq!(st.local_peers, None, "a failed net_peerCount is unknown, never 0");
 }
 
 #[test]
@@ -350,7 +374,7 @@ fn a_registry_status_outside_the_enum_is_not_reported() {
 
 #[test]
 fn the_command_is_in_the_main_window_acl() {
-    let acl = include_str!("../permissions/main-window.toml");
+    let acl = crate::commands::acl_source();
     assert!(acl.contains("\"validator_activation_status\""));
     assert!(acl.contains("\"validator_activation_forget\""), "Forget writes the durable record");
 }
@@ -792,4 +816,29 @@ fn tripwire_the_command_budgets_both_transports() {
     assert!(body.contains("Budgeted::new(&public"), "the public transport is budgeted");
     assert!(body.contains("Budgeted::new(&local"), "the local transport is budgeted");
     assert!(!body.contains("read_activation_status(\n        &public,"), "the raw public transport is not passed");
+}
+
+// chain#331 / owner decision 2026-10-19: activation only inside the bond lock. `MemberBond.activate`
+// reverts `ActivationWindowClosed` once `isUnlocked()` is true, so the step's gate needs the flag AS
+// READ: a failed or non-bool answer is None (unread), never "locked".
+#[test]
+fn the_bonds_lock_is_read_as_is_and_an_unread_lock_is_none() {
+    assert_eq!(IS_UNLOCKED, keccak4("isUnlocked()"));
+    for (word, want) in [(Some(0u128), Some(false)), (Some(1u128), Some(true)), (Some(7u128), None), (None, None)] {
+        let mut chain = granted(false, None);
+        if let Some(v) = word {
+            chain = chain.call(BOND, IS_UNLOCKED, ret(&[w(v)]));
+        }
+        let st = read(&chain, None, Some(NODE_KEY), None);
+        assert_eq!(st.bond_unlocked, want, "isUnlocked() word {word:?}");
+        assert_eq!(st.bond_deployed, Some(true), "the other bond reads still stand");
+    }
+}
+
+#[test]
+fn no_bond_means_no_lock_read() {
+    let chain = Chain::default().call(VAULT, BOND_OF, ret(&[addr_word(BOND)])).call(BOND, ACTIVATED, "0x".to_string());
+    let st = read(&chain, None, Some(NODE_KEY), None);
+    assert_eq!(st.bond_deployed, Some(false));
+    assert_eq!(st.bond_unlocked, None);
 }

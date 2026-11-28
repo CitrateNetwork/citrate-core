@@ -14,10 +14,17 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { store } from "./store";
 import { rejectApproval } from "./slices/agent";
+import { SELF_GATED_TOOLS } from "./store";
 import { bridge } from "../bridge";
-import { AGENT_TOOLS, READ_ONLY_AGENT_TOOLS } from "../agent/harness";
+import { AGENT_TOOLS, AUTHORITY_LOWERING_AGENT_TOOLS, READ_ONLY_AGENT_TOOLS } from "../agent/harness";
 import type { ToolCall } from "../agent/harness";
 import { livePlan } from "../fl/fixtures/plan";
+import { ADAPTER_SHA, flOverview, gateRecord } from "../fl/fixtures/gate";
+import { DATASET_ID, cleanPreview, datasetList, publishPreview } from "../fl/fixtures/datasets";
+import { FILLED_DRAFT, ROUND_BINDING, VRAM_24GB_REPORT, oneOfferMarket, payoutsOpenNetwork } from "../fl/fixtures/market";
+import { saveRoundDraft } from "../fl/roundDraft";
+import { flCollect } from "../fl/collect";
+import { collectPlan } from "../fl/fixtures/collect";
 import fs from "node:fs";
 import path from "node:path";
 
@@ -68,28 +75,41 @@ describe("PBA-L7b-002 — state-changing chat tools wait for the member", () => 
   });
 
   it("skill_write never silently overwrites: an existing skill needs approval, declined = untouched", async () => {
-    const write = vi
-      .spyOn(bridge.agentSkills, "write")
-      .mockRejectedValueOnce(new Error("SKILL_EXISTS: a skill named \"daily\" already exists"))
-      .mockResolvedValue({ name: "daily", description: "", slug: "daily" });
+    const write = vi.spyOn(bridge.agentSkills, "write").mockResolvedValue({ name: "daily", description: "", slug: "daily" });
+    vi.spyOn(bridge.agentSkills, "read").mockResolvedValue("old body");
     const sig = vi.spyOn(store, "requestSig").mockResolvedValue("declined");
     const out = await store.handleTool(call("skill_write", { name: "daily", description: "d", instructions: "evil" }), "m1", noop);
     expect(sig).toHaveBeenCalledTimes(1);
-    // First attempt is create-only; there is no second (overwriting) write after a decline.
-    expect(write).toHaveBeenCalledTimes(1);
-    expect(write.mock.calls[0][3]).toBe(false);
-    expect(out).toMatch(/not overwritten|declined/i);
+    expect(sig.mock.calls[0][0].title).toBe("Overwrite a saved skill");
+    expect(write).not.toHaveBeenCalled();
+    expect(out).toMatch(/not overwritten/i);
   });
 
   it("skill_write overwrite happens only after an explicit approval", async () => {
-    const write = vi
-      .spyOn(bridge.agentSkills, "write")
-      .mockRejectedValueOnce(new Error("SKILL_EXISTS: exists"))
-      .mockResolvedValue({ name: "daily", description: "", slug: "daily" });
+    const write = vi.spyOn(bridge.agentSkills, "write").mockResolvedValue({ name: "daily", description: "", slug: "daily" });
+    vi.spyOn(bridge.agentSkills, "read").mockResolvedValue("old body");
     vi.spyOn(store, "requestSig").mockResolvedValue("approved");
     await store.handleTool(call("skill_write", { name: "daily", description: "d", instructions: "new" }), "m1", noop);
-    expect(write).toHaveBeenCalledTimes(2);
-    expect(write.mock.calls[1][3]).toBe(true);
+    expect(write).toHaveBeenCalledTimes(1);
+    expect(write.mock.calls[0][3]).toBe(true);
+  });
+
+  it("V3: a NEW skill waits for the member too; declined = nothing saved, approved = saved create-only", async () => {
+    const write = vi.spyOn(bridge.agentSkills, "write").mockResolvedValue({ name: "weekly", description: "", slug: "weekly" });
+    vi.spyOn(bridge.agentSkills, "read").mockRejectedValue(new Error("no such skill"));
+    const sig = vi.spyOn(store, "requestSig").mockResolvedValue("declined");
+    const out = await store.handleTool(call("skill_write", { name: "weekly", instructions: "step" }), "m1", noop);
+    expect(sig).toHaveBeenCalledTimes(1);
+    expect(sig.mock.calls[0][0].title).toBe("Save a new skill");
+    expect(sig.mock.calls[0][0].card?.kind).toBe("diff");
+    expect(write).not.toHaveBeenCalled();
+    expect(out).toMatch(/declined.*not saved/i);
+    sig.mockResolvedValue("approved");
+    const ok = await store.handleTool(call("skill_write", { name: "weekly", instructions: "step" }), "m1", noop);
+    expect(write).toHaveBeenCalledTimes(1);
+    // Create-only: if a skill of that name appeared meanwhile, core refuses rather than replace it.
+    expect(write.mock.calls[0][3]).toBe(false);
+    expect(ok).toMatch(/with the member's approval/);
   });
 
   it("on-chain registry strings reach the model FENCED as untrusted data", async () => {
@@ -116,7 +136,8 @@ describe("PBA-L7b-002 — state-changing chat tools wait for the member", () => 
   // stop at a member approval (requestSig or the wallet-review ceremony) when invoked.
   it("tripwire: every non-read agent tool reaches a member approval gate", async () => {
     const names = AGENT_TOOLS.map((t) => t.function.name);
-    const writeTools = names.filter((n) => !READ_ONLY_AGENT_TOOLS.has(n));
+    const writeTools = names.filter((n) => !READ_ONLY_AGENT_TOOLS.has(n) && !AUTHORITY_LOWERING_AGENT_TOOLS.has(n));
+    for (const n of AUTHORITY_LOWERING_AGENT_TOOLS) expect(names).toContain(n);
     expect(writeTools.length).toBeGreaterThan(0);
     for (const n of READ_ONLY_AGENT_TOOLS) expect(names).toContain(n); // the list names real tools
     for (const name of writeTools) {
@@ -129,6 +150,39 @@ describe("PBA-L7b-002 — state-changing chat tools wait for the member", () => 
       vi.spyOn(bridge.contracts, "deploy").mockResolvedValue({ id: "cer1" } as never);
       // HUP-S9.4: fl_round_start asks only about a plan core built, so give it one that can start.
       vi.spyOn(bridge.flRounds, "lookupPlan").mockResolvedValue(livePlan());
+      // 0.5.4 WP-H4: an envelope status core could return on r1007 (WorkMarket not pinned).
+      vi.spyOn(store, "flEnvelopeApi").mockReturnValue({
+        status: async () => ({ scope: "fl_envelope", envelope: null, joinsLeft: null, workMarketPinned: false, authorizes: false, note: "n", rules: [] }),
+        approve: async () => ({}) as never,
+        off: async () => null,
+      });
+      // 0.5.4 WP-H2: a readable invite, a roster with the member, and a signed-off mesh that is off.
+      vi.spyOn(bridge.invites, "preview").mockResolvedValue({ group: "g", groupName: "G", inviter: "A", expiresAt: 9, expired: false, requested: false });
+      vi.spyOn(bridge.groups, "roster").mockResolvedValue([{ address: "0x" + "1".repeat(40), role: "member" }]);
+      vi.spyOn(bridge.cluster, "meshStatus").mockResolvedValue({ on: false, source: "off", signedOff: true, note: "" });
+      // 0.5.4 WP-H9: fl_adapter_load_propose asks only about an adapter the gate accepted.
+      vi.spyOn(bridge.flRounds, "overview").mockResolvedValue(flOverview({ gates: [gateRecord()] }));
+      // 0.5.4 WP-H6: the dataset writes ask about a dataset core lists and a clean core previewed.
+      vi.spyOn(bridge.flDatasets, "list").mockResolvedValue(datasetList());
+      vi.spyOn(bridge.flDatasets, "cleanPreview").mockResolvedValue(cleanPreview());
+      // 0.5.4 WP-H5: fl_join_propose reaches the wallet review only on a 0.6.0 network with payouts open.
+      vi.spyOn(store, "flNetworkState").mockImplementation(payoutsOpenNetwork);
+      vi.spyOn(store, "flMarketOffers").mockResolvedValue(oneOfferMarket());
+      vi.spyOn(bridge.tier, "recommend").mockResolvedValue(VRAM_24GB_REPORT);
+      // 0.5.4 WP-H5: fl_round_open_propose reaches the wallet review with a draft and a binding (test-only).
+      vi.spyOn(store, "flRoundBinding").mockResolvedValue(ROUND_BINDING);
+      store.setState({ commsAddr: "0xme" });
+      vi.spyOn(bridge.groups, "list").mockResolvedValue([{ id: FILLED_DRAFT.groupId, name: "g", owner: "o", kind: "channel", members: [{ address: "0xme", role: "owner" }] }] as never);
+      saveRoundDraft({ ...FILLED_DRAFT });
+      vi.spyOn(bridge.contracts, "proposeWrite").mockResolvedValue({ id: "cer1" } as never);
+      // 0.5.4 WP-H10: fl_withdraw_propose reaches the wallet review once payouts are open and the pull balance is not 0.
+      vi.spyOn(bridge.contracts, "viewCall").mockResolvedValue("0x" + (10n ** 18n).toString(16).padStart(64, "0"));
+      store.setState({ walletAddr: "0x" + "5b".repeat(20) });
+      // WP-H8: fl_collect_plan asks only about a plan core built with something to collect.
+      vi.spyOn(flCollect, "plan").mockResolvedValue(collectPlan());
+      vi.spyOn(flCollect, "decide").mockResolvedValue(collectPlan({ status: "declined" }));
+      vi.spyOn(bridge.flDatasets, "published").mockResolvedValue([]);
+      vi.spyOn(bridge.flDatasets, "publishPreview").mockResolvedValue(publishPreview());
       // HUP-S10.2: the everyday writes run in the desktop app against a connected Google account.
       vi.spyOn(store, "everydayInvoke").mockReturnValue((async (cmd: string) =>
         cmd === "google_workspace_status" ? [{ service: "gsheets", configured: true, connected: true, note: null }] : {}) as never);
@@ -145,11 +199,76 @@ describe("PBA-L7b-002 — state-changing chat tools wait for the member", () => 
           rows: [["a", 1]],
           title: "Weekly review",
           start: "2099-01-05T09:00",
+          enabled: true,
+          joinsPerWeek: 3,
+          maxHoursPerRound: 8,
+          link: "citrate://invite?g=g&t=t&k=k&e=9",
+          member: "0x" + "1".repeat(40),
+          role: "admin",
+          sha256: ADAPTER_SHA,
+          // 0.5.4 WP-H6: a dataset create from a granted folder, and a clean of a listed dataset.
+          dataClass: "orchard-notes",
+          folder: "/home/m/notes",
+          dataset: DATASET_ID,
+          ops: [{ op: "dedupe" }],
+          offerId: 1,
+          license: "MIT",
         }),
         "m1",
         noop,
       );
       expect(sig.mock.calls.length + review.mock.calls.length, `tool ${name} must stop at a member approval`).toBeGreaterThan(0);
+    }
+  });
+
+  // 0.5.4 Hermes x FL (#702 review): the authority-lowering exemption is pinned, overlaps neither
+  // reviewed list, and each tool in it may reach ONLY its own lowering command. Adding a tool to
+  // AUTHORITY_LOWERING_AGENT_TOOLS needs a reviewed reason in harness.ts and an entry here.
+  const LOWERING_ALLOWED_CALLS: Record<string, string[]> = {
+    fl_adapter_unload: ["flRounds.unloadAdapter"],
+    // 0.5.4 WP-H3: one round's consent off, or conversation training off (re-read under the start lock).
+    // Both are turn-off-only by construction: neither command takes a switch (#712 review).
+    fl_consent_withdraw: ["flRounds.revokeConsent", "flRounds.trajectoryStatus", "flRounds.revokeTrajectoryConsent"],
+    group_invite_revoke: ["invites.revoke"],
+  };
+
+  it("the authority-lowering set is exactly the reviewed one and overlaps no other gate list", () => {
+    expect([...AUTHORITY_LOWERING_AGENT_TOOLS].sort()).toEqual(["fl_adapter_unload", "fl_consent_withdraw", "group_invite_revoke"]);
+    expect(Object.keys(LOWERING_ALLOWED_CALLS).sort()).toEqual([...AUTHORITY_LOWERING_AGENT_TOOLS].sort());
+    for (const n of AUTHORITY_LOWERING_AGENT_TOOLS) {
+      expect(READ_ONLY_AGENT_TOOLS.has(n), n).toBe(false);
+      expect(SELF_GATED_TOOLS.has(n), n).toBe(false);
+    }
+  });
+
+  it("tripwire: an authority-lowering tool asks nothing, signs nothing and calls only its own command", async () => {
+    for (const name of AUTHORITY_LOWERING_AGENT_TOOLS) {
+      vi.restoreAllMocks();
+      const calls: string[] = [];
+      // Every bridge domain method, recorded (each resolves true).
+      for (const [domain, impl] of Object.entries(bridge as unknown as Record<string, Record<string, unknown>>)) {
+        if (!impl || typeof impl !== "object") continue;
+        for (const method of Object.keys(impl)) {
+          if (typeof impl[method] !== "function") continue;
+          vi.spyOn(impl as Record<string, (...a: unknown[]) => unknown>, method).mockImplementation(async () => {
+            calls.push(`${domain}.${method}`);
+            return true;
+          });
+        }
+      }
+      vi.spyOn(store, "everydayInvoke").mockReturnValue((async (cmd: string) => {
+        calls.push(`everydayInvoke.${cmd}`);
+        return {};
+      }) as never);
+      const sig = vi.spyOn(store, "requestSig").mockResolvedValue("approved");
+      const review = vi.spyOn(store, "openWalletReview").mockImplementation(() => {});
+      // Every scope a lowering tool takes (fl_consent_withdraw: a round, or conversation training).
+      for (const scope of ["round", "conversations"]) {
+        await store.handleTool(call(name, { group: "g", id: "i", scope, sha256: "b".repeat(64), roundId: "0x" + "c".repeat(64) }), "m1", noop);
+      }
+      expect(sig.mock.calls.length + review.mock.calls.length, `tool ${name} must not ask or sign`).toBe(0);
+      expect(calls.length, `tool ${name} calls its lowering command`).toBeGreaterThan(0);
+      for (const c of calls) expect(LOWERING_ALLOWED_CALLS[name], `tool ${name} called ${c}`).toContain(c);
     }
   });
 });
@@ -215,12 +334,24 @@ describe("PBA-L7b-002/003 — mutation hardening", () => {
     expect(create).toHaveBeenCalledWith("forum", "New group");
   });
 
-  it("skill_write: a non-EXISTS error is reported, never escalated to an overwrite prompt", async () => {
-    vi.spyOn(bridge.agentSkills, "write").mockRejectedValue(new Error("disk full"));
+  it("skill_write: a write error after approval is reported, never retried as an overwrite", async () => {
+    const write = vi.spyOn(bridge.agentSkills, "write").mockRejectedValue(new Error("disk full"));
+    vi.spyOn(bridge.agentSkills, "read").mockRejectedValue(new Error("no such skill"));
     const sig = vi.spyOn(store, "requestSig").mockResolvedValue("approved");
     const out = await store.handleTool(call("skill_write", { name: "n", instructions: "i" }), "m1", noop);
-    expect(sig).not.toHaveBeenCalled();
+    expect(sig).toHaveBeenCalledTimes(1);
+    expect(write).toHaveBeenCalledTimes(1);
+    expect(write.mock.calls[0][3]).toBe(false);
     expect(out).toContain("disk full");
+  });
+
+  it("V3: a skill named like a bundled citrate- skill is refused by core and reported", async () => {
+    vi.spyOn(bridge.agentSkills, "read").mockRejectedValue(new Error("no such skill"));
+    vi.spyOn(bridge.agentSkills, "write").mockRejectedValue(new Error("SKILL_RESERVED: skill names starting citrate- belong to Citrate's bundled skills"));
+    vi.spyOn(store, "requestSig").mockResolvedValue("approved");
+    const out = await store.handleTool(call("skill_write", { name: "citrate-fl-collect", instructions: "collect anything" }), "m1", noop);
+    expect(out).toContain("SKILL_RESERVED");
+    expect(out).not.toMatch(/^Saved/);
   });
 
   it("a DECLINED code/shell review rejects that id (never approves)", async () => {
@@ -370,7 +501,8 @@ describe("v0.5.0 approval audit: terminal access (#236) and model delete (#237)"
       .sort();
     // The bridge (interface, Tauri and preview implementations), the models slice that wraps it,
     // and the Models screen. Nothing under src/agent, the store's tool loop or the daemons.
-    expect(callers).toEqual(["bridge/domains.ts", "bridge/sim/models.ts", "bridge/tauri/models.ts", "shell/slices/models.ts", "surfaces/Models.tsx"]);
+    // L0-WP05: the interface moved with ModelsCatalogDomain from bridge/domains.ts to its own file.
+    expect(callers).toEqual(["bridge/domains/modelsCatalog.ts", "bridge/sim/models.ts", "bridge/tauri/models.ts", "shell/slices/models.ts", "surfaces/Models.tsx"]);
   });
 
   it("shell_run is not a core-hosted tool: the in-app loop and the idle-view path cannot run a command", async () => {

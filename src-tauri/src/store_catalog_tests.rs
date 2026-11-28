@@ -251,6 +251,7 @@ impl Fx {
             Ok(crate::daemons::DaemonsView {
                 all_paused: b.all_paused(),
                 daemons: b.list(NOW_MS, 0),
+                schedule_runs: b.schedule_runs_view(NOW_MS, 0),
             })
         })
         .expect("book")
@@ -1135,8 +1136,8 @@ fn a_web_search_only_daemon_asks_for_exactly_web_search() {
 
 #[test]
 fn every_store_command_is_async_registered_and_allowed_for_the_main_window_only() {
-    let lib = include_str!("lib.rs");
-    let acl = include_str!("../permissions/main-window.toml");
+    let lib = crate::commands::registry_source();
+    let acl = crate::commands::acl_source();
     let src = include_str!("store_catalog.rs");
     for cmd in COMMANDS {
         assert!(lib.contains(&format!("store_catalog::{cmd},")), "{cmd} registered");
@@ -1676,7 +1677,8 @@ fn tripwire_every_store_model_verify_runs_under_the_download_lock() {
     assert!(!prod.contains(".verify()"), "a bare verify in store_catalog.rs");
     let rec = &prod[prod.find("fn reconcile_models(").expect("reconcile")..];
     let rec = &rec[..rec.find("\n}\n").expect("ends")];
-    let lock = rec.find("DownloadGuard::acquire(").expect("reconcile takes the lock");
+    // The exclusive form: it also waits out a download between its passes or in its verify.
+    let lock = rec.find("DownloadGuard::acquire_exclusive(").expect("reconcile takes the lock");
     let check = rec.find("is_file_ready(").expect("re-check");
     let verify = rec.find(".verify_held(&lock)").expect("verify under it");
     let clean = rec.find("remove_unverified_model_locked(").expect("clean-up under it");

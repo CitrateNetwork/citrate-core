@@ -8,6 +8,8 @@
 //
 //   - validator state: from ValidatorRegistry.isActive(pubkey), validatorInfo(pubkey).actEpoch and
 //     currentEpoch() (contract v1.1 §1), never a stake amount such as stake >= 32k;
+//   - validator counts: activeCount() is "registered" (it includes pending activations); eligible
+//     = activeSet() members with actEpoch <= currentEpoch(); no consensus-set number (§2);
 //   - minimum stake: ValidatorRegistry.minStake(), read, never a hard-coded 32,000 (§2);
 //   - durations in blocks: blocks x the block time measured over the last 100 blocks, never an
 //     assumed 12 s (§2 "Durations given in blocks").
@@ -17,6 +19,7 @@
 // =====================================================================
 import { createPublicClient, http } from "viem";
 import { citrate } from "../chain";
+import { rpcHost } from "../network/profile";
 import book from "../../src-tauri/addresses/40204.json";
 
 export const VALIDATOR_REGISTRY = book.addresses.ValidatorRegistry as `0x${string}`;
@@ -45,6 +48,16 @@ export const REGISTRY_ABI = [
       { type: "uint256", name: "claimableNow" },
     ],
   },
+  {
+    type: "function",
+    name: "activeSet",
+    stateMutability: "view",
+    inputs: [],
+    outputs: [
+      { type: "bytes32[]", name: "pubkeys" },
+      { type: "uint256[]", name: "effStakes" },
+    ],
+  },
 ] as const;
 
 /**
@@ -64,8 +77,24 @@ export function isValidatorActive(a: ValidatorActivation | null): boolean {
   return !!a && a.isActive && a.status === 1 && a.actEpoch <= a.currentEpoch;
 }
 
+/** Registered / eligible / pending counts of the live registry (§2). */
+export interface ValidatorCounts {
+  registered: number;
+  eligible: number;
+  pending: number;
+}
+
+/** Eligible = live active-set members whose activation epoch has been reached (§2). */
+export function countEligible(actEpochs: number[], currentEpoch: number): ValidatorCounts {
+  const eligible = actEpochs.filter((e) => e <= currentEpoch).length;
+  return { registered: actEpochs.length, eligible, pending: actEpochs.length - eligible };
+}
+
 /** The note every "Validator active" carries (§1): consensus follows the epoch snapshot. */
 export const CONSENSUS_LAG_NOTE = "consensus can lag by up to an epoch; Producing blocks is the evidence of participation";
+
+/** §2: no RPC exposes the governing epoch snapshot, so no consensus-set number is shown. */
+export const CONSENSUS_SET_UNAVAILABLE = "Consensus validator set: unavailable until a snapshot RPC exists";
 
 /** How many blocks the block-time measurement spans (contract §2: "the last 100 blocks"). */
 export const BLOCK_TIME_WINDOW = 100n;
@@ -74,12 +103,16 @@ export const BLOCK_TIME_WINDOW = 100n;
 export interface ChainReads {
   /** `isActive(pubkey)`, `validatorInfo(pubkey)` (status, actEpoch) and `currentEpoch()`. */
   validatorActivation(pubkey: `0x${string}`): Promise<ValidatorActivation>;
+  /** `activeSet()` members counted by `validatorInfo(pubkey).actEpoch` against `currentEpoch()`. */
+  validatorCounts(): Promise<ValidatorCounts>;
   /** `ValidatorRegistry.minStake()` in wei. */
   minStakeWei(): Promise<bigint>;
   /** Seconds per block, measured over the last BLOCK_TIME_WINDOW blocks; null when it can't be. */
   blockSeconds(): Promise<number | null>;
   /** The distinct `proposerPubkey`s of the last PRODUCER_SAMPLE_BLOCKS blocks (one JSON-RPC batch). */
   producerSample(): Promise<ProducerSample>;
+  /** The public head: eth_blockNumber on the network profile's RPC. null for 0x0 (unknown, not block 0). */
+  publicHead(): Promise<number | null>;
 }
 
 /**
@@ -186,6 +219,19 @@ export function createChainReads(): ChainReads {
       ]);
       return { isActive, status: Number(info[8]), actEpoch: Number(info[5]), currentEpoch: Number(epoch) };
     },
+    async validatorCounts() {
+      const client = clientFor("the validator counts");
+      const [set, epoch] = await Promise.all([
+        client.readContract({ address: VALIDATOR_REGISTRY, abi: REGISTRY_ABI, functionName: "activeSet" }),
+        client.readContract({ address: VALIDATOR_REGISTRY, abi: REGISTRY_ABI, functionName: "currentEpoch" }),
+      ]);
+      // One validatorInfo read per active-set member, on each refresh (at most every 5 minutes).
+      // The registry caps the set at MAX_ACTIVE_SET = 100 (ValidatorRegistry.sol), so this is bounded.
+      const infos = await Promise.all(
+        set[0].map((k) => client.readContract({ address: VALIDATOR_REGISTRY, abi: REGISTRY_ABI, functionName: "validatorInfo", args: [k] })),
+      );
+      return countEligible(infos.map((i) => Number(i[5])), Number(epoch));
+    },
     async minStakeWei() {
       const client = clientFor("the validator minimum stake");
       return client.readContract({ address: VALIDATOR_REGISTRY, abi: REGISTRY_ABI, functionName: "minStake" });
@@ -213,12 +259,16 @@ export function createChainReads(): ChainReads {
         headers: { "content-type": "application/json" },
         body: JSON.stringify(batch),
       });
-      if (!res.ok) throw new Error("rpc.citrate.ai answered " + res.status);
+      if (!res.ok) throw new Error((rpcHost() ?? "the public RPC") + " answered " + res.status);
       const body: unknown = await res.json();
-      if (!Array.isArray(body)) throw new Error("rpc.citrate.ai did not answer the batch");
+      if (!Array.isArray(body)) throw new Error((rpcHost() ?? "the public RPC") + " did not answer the batch");
       const blocks = body.map((r) => (r && typeof r === "object" ? (r as { result?: unknown }).result : null)).filter(Boolean);
       if (blocks.length === 0) throw new Error("no blocks came back");
       return { head: Number(head), window: blocks.length, proposers: distinctProposers(blocks) };
+    },
+    async publicHead() {
+      const head = await clientFor("the network head").getBlockNumber({ cacheTime: 0 });
+      return head > 0n ? Number(head) : null;
     },
   };
 }
@@ -254,6 +304,19 @@ export function saltFromWei(wei: string | null | undefined): number | null {
 }
 
 /**
+ * The ONE staked figure as shown (contract §2 "Your stake": ValidatorRegistry.stakeOf), in SALT,
+ * or null until a stakeOf read has returned this session. `bondedStake` starts at 0 and is
+ * persisted, so without the read flag it is a default or a stale value, not a reading (rule 2:
+ * unknown is not zero). Every surface that shows the figure goes through this.
+ */
+export function readStakeSalt(s: { bondedStake: number; bondedStakeRead: boolean }): number | null {
+  return s.bondedStakeRead ? s.bondedStake : null;
+}
+
+/** The caption for a stake that has not been read yet. */
+export const STAKE_NOT_READ = "— · not read yet (ValidatorRegistry.stakeOf)";
+
+/**
  * Whether this member's validator rewards (`ValidatorRegistry.rewardsOf`) are read, shown and
  * claimed through the bond: registered stake, or a bond that activated (`MemberBond.activated()`).
  * After a full exit or a slash the stake reads 0 and pubkeyOfStaker is cleared, but the bond stays
@@ -264,20 +327,31 @@ export function readsValidatorRewards(bondedStake: number, bondActivated: boolea
 }
 
 /** The §1 validator words this app can derive today (contract v1.1). */
-export type ValidatorWord = "Not a validator" | "Bond locked · not staked" | `Registered · active from epoch ${number}` | "Validator active" | "Exiting" | "Slashed";
+export type ValidatorWord = "Not a validator" | "Bond locked · not staked" | "Unlocked · not activated" | `Registered · active from epoch ${number}` | "Validator active" | "Exiting" | "Slashed";
 
 /**
- * The validator state word, from the registry only (contract v1.1 §1 Validators).
+ * Contract v1.2 §1 "Unlocked · not activated": the required detail. requestRelease() and
+ * withdrawToMember() revert NotActivated for a bond that was never activated. Nothing more is said
+ * about an unactivated grant (no "activation window" copy).
+ */
+export const UNACTIVATED_WITHDRAW_NOTE = "Only an activated bond can be withdrawn.";
+
+/**
+ * The validator state word, from the registry and the bond only (contract v1.1/v1.2 §1 Validators).
  *  - `stakeSalt`: `ValidatorRegistry.stakeOf(pubkey)` for the member's key, in SALT (0 = none).
  *  - `activation`: isActive / validatorInfo / currentEpoch for the key, null when not read.
  *  - `hasGrant`: the membership grant is on chain (its bond exists), for the bond-locked word.
+ *  - `bondActivated`: `MemberBond.activated()`; `bondUnlocked`: `MemberBond.isUnlocked()`, both
+ *    as read (null / absent = not read).
  * "Exiting" / "Slashed" follow `validatorInfo.status` (2 / 3) before any stake check: after a full exit
- * the stake reads 0. "Registered · active from epoch N" shows the real N (never a promised epoch); "Validator active"
- * needs isActive AND actEpoch <= currentEpoch. Returns null when the stake is registered but the
- * activation has not been read, or the registry reads are inconsistent: the caller shows "—".
+ * the stake reads 0. A never-activated bond is "Bond locked · not staked" only while the lock reads
+ * as running (isUnlocked() = false) and "Unlocked · not activated" once it reads open; an unread lock
+ * is "—" (chain#331, owner decision 2026-10-19). "Registered · active from epoch N" shows the real N
+ * (never a promised epoch); "Validator active" needs isActive AND actEpoch <= currentEpoch. Returns
+ * null when the state can't be stated: the caller shows `validatorDash`.
  * No other stake figure is an input: only the registry makes a validator.
  */
-export function validatorWord(stakeSalt: number, activation: ValidatorActivation | null, hasGrant: boolean, bondActivated?: boolean | null): ValidatorWord | null {
+export function validatorWord(stakeSalt: number, activation: ValidatorActivation | null, hasGrant: boolean, bondActivated?: boolean | null, bondUnlocked?: boolean | null): ValidatorWord | null {
   // C1-V2: the registry status comes first. A full exit moves the bonded stake to escrow, so
   // `stakeOf` reads 0 while the status is Exiting (or Slashed); a stake check first would hide it.
   if (activation?.status === 2) return "Exiting";
@@ -285,24 +359,33 @@ export function validatorWord(stakeSalt: number, activation: ValidatorActivation
   // #348/#349 review: an activated bond with no registered stake (and no Exiting / Slashed status
   // read) has left the registry; it is not "Bond locked", and its state can't be stated: "—".
   if (!(stakeSalt > 0) && bondActivated === true) return null;
-  // #348 review (contract v1.1 §1, rule 2): "Bond locked · not staked" needs activated() = false; an
-  // unread flag with a grant is "—" (bond state not read yet), the same gate as #366's validatorState.
-  if (!(stakeSalt > 0)) return bondActivated === false ? "Bond locked · not staked" : hasGrant ? null : "Not a validator";
+  // #348 review (contract v1.1 §1, rule 2): the bond words need activated() = false; an unread flag
+  // with a grant is "—" (bond state not read yet). Contract v1.2: which bond word follows the lock.
+  if (!(stakeSalt > 0)) {
+    if (bondActivated === false) return bondUnlocked === false ? "Bond locked · not staked" : bondUnlocked === true ? "Unlocked · not activated" : null;
+    return hasGrant ? null : "Not a validator";
+  }
   if (!activation) return null;
   if (activation.actEpoch > activation.currentEpoch) return `Registered · active from epoch ${activation.actEpoch}`;
   return isValidatorActive(activation) ? "Validator active" : null;
 }
 
 /** The validator word, or "— · <reason>" when it can't be stated (#348 review). */
-export function validatorDash(stakeSalt: number, activation: ValidatorActivation | null, hasGrant: boolean, bondActivated?: boolean | null): string {
-  const w = validatorWord(stakeSalt, activation, hasGrant, bondActivated);
+export function validatorDash(stakeSalt: number, activation: ValidatorActivation | null, hasGrant: boolean, bondActivated?: boolean | null, bondUnlocked?: boolean | null): string {
+  const w = validatorWord(stakeSalt, activation, hasGrant, bondActivated, bondUnlocked);
   if (w) return w;
   if (!(stakeSalt > 0) && hasGrant && bondActivated == null) return "— · bond state not read yet";
+  if (!(stakeSalt > 0) && bondActivated === false) return "— · bond lock not read yet";
   if (!(stakeSalt > 0) && bondActivated === true && activation) return "— · registry state inconsistent";
   return "— · registry not read yet";
 }
 
-/** Stake / activate is offered only for a bond that reads not activated, with no registered stake. */
-export function canOfferActivation(stakeSalt: number, activation: ValidatorActivation | null, bondActivated?: boolean | null): boolean {
-  return !(stakeSalt > 0) && bondActivated === false && activation?.status !== 2 && activation?.status !== 3;
+/**
+ * Stake / activate is offered only for a bond that reads not activated, with no registered stake,
+ * and whose lock reads as still running (isUnlocked() = false): owner decision 2026-10-19,
+ * activation only inside the lock (chain#331: activate() reverts once unlocked). An unread lock
+ * offers nothing. Exactly when the word is "Bond locked · not staked".
+ */
+export function canOfferActivation(stakeSalt: number, activation: ValidatorActivation | null, bondActivated?: boolean | null, bondUnlocked?: boolean | null): boolean {
+  return validatorWord(stakeSalt, activation, false, bondActivated, bondUnlocked) === "Bond locked · not staked";
 }

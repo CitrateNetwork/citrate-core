@@ -76,6 +76,7 @@ const LONG: Record<string, number> = {
   hermes_pending_approvals: 45_000,
   hermes_bridge_pending: 45_000,
   hermes_resolve: 45_000,
+  hermes_resolve_outcome_unknown: 45_000,
   hermes_stop: 45_000,
   // The terminal-commands switch restarts a running Hermes: a stop (~10 s grace) plus a start.
   hermes_terminal_set: 60_000,
@@ -136,7 +137,6 @@ const LONG: Record<string, number> = {
   // HUP-S0.1b: supervised daemons get a ~10 s graceful shutdown before SIGKILL.
   node_stop: 20_000,
   memory_stop: 20_000,
-  ipfs_stop: 20_000,
   model_serve_stop: 20_000,
   agent_stop: 20_000,
 };

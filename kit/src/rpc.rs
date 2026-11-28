@@ -207,6 +207,10 @@ pub enum RpcError {
     /// The network check refused this endpoint: it is not the network this build targets, or
     /// the build has no network set (see [`ExpectedNetwork`]). Nothing was signed or sent.
     WrongNetwork(String),
+    /// The gated send could not read the endpoint to check its network (a transport error or a
+    /// bad `eth_chainId` / block-0 answer), so `eth_sendRawTransaction` was not called. Carries
+    /// the read error as is. Nothing was sent (#494).
+    NetworkUnverified(String),
     /// The node's rate limiter answered HTTP 429 before the request reached a handler.
     RateLimited,
 }
@@ -220,6 +224,10 @@ impl std::fmt::Display for RpcError {
             RpcError::MissingField(m) => write!(f, "rpc missing/invalid field: {m}"),
             RpcError::ReceiptTimeout => write!(f, "rpc receipt not found within poll budget"),
             RpcError::WrongNetwork(m) => write!(f, "network check refused: {m}"),
+            RpcError::NetworkUnverified(m) => write!(
+                f,
+                "the network could not be checked before sending, so nothing was sent: {m}"
+            ),
             RpcError::RateLimited => write!(f, "rpc rate limited (HTTP 429)"),
         }
     }
@@ -448,6 +456,20 @@ impl<T: RpcTransport> RpcClient<T> {
             .map_err(|_| RpcError::MissingField(format!("eth_call: result not hex ({s})")))
     }
 
+    /// `eth_getCode(address, "latest")` → the runtime code at `address` (empty = no contract). The
+    /// FL payouts gate hashes it against the pinned build before an FL signature.
+    pub fn get_code(&self, address: &str) -> Result<Vec<u8>, RpcError> {
+        let result = self.request("eth_getCode", json!([address, "latest"]))?;
+        let s = result
+            .as_str()
+            .ok_or_else(|| RpcError::MissingField("eth_getCode: result not a string".into()))?;
+        let stripped = s
+            .strip_prefix("0x")
+            .ok_or_else(|| RpcError::MissingField("eth_getCode: missing 0x prefix".into()))?;
+        hex::decode(stripped)
+            .map_err(|_| RpcError::MissingField(format!("eth_getCode: result not hex ({s})")))
+    }
+
     /// `eth_getLogs([filter])` → the matching log entries (real values from the
     /// live 40204 RPC). `filter` is the pre-built filter object (caller-shaped so we
     /// stay transport-only), e.g.
@@ -525,14 +547,19 @@ impl<T: RpcTransport> RpcClient<T> {
     }
 
     /// [`Self::send_raw_transaction`] against an explicit gate: with `Some`, the endpoint is
-    /// checked first ([`Self::verify_network`]) and nothing is sent unless it passes.
+    /// checked first ([`Self::verify_network`]) and nothing is sent unless it passes. A refusal
+    /// stays [`RpcError::WrongNetwork`]; a check that could not read the endpoint is
+    /// [`RpcError::NetworkUnverified`], so a caller can tell either from a failed send (#494).
     pub fn send_raw_transaction_gated(
         &self,
         raw: &[u8],
         gate: Option<&ExpectedNetwork>,
     ) -> Result<String, RpcError> {
         if let Some(expected) = gate {
-            self.verify_network(expected)?;
+            self.verify_network(expected).map_err(|e| match e {
+                RpcError::WrongNetwork(m) => RpcError::WrongNetwork(m),
+                other => RpcError::NetworkUnverified(other.to_string()),
+            })?;
         }
         let raw_hex = format!("0x{}", hex::encode(raw));
         let result = self.request("eth_sendRawTransaction", json!([raw_hex]))?;
@@ -540,6 +567,19 @@ impl<T: RpcTransport> RpcClient<T> {
             .as_str()
             .map(str::to_string)
             .ok_or_else(|| RpcError::MissingField("sendRawTransaction hash".into()))
+    }
+
+    /// `citrate_nodeIdentity` → the node's own description of itself (chain id, genesis, build,
+    /// consensus fingerprint and, on nodes that have it, `syncState`), raw. Read from the spawned
+    /// node's local RPC (CORE-N4); a node without the method errors.
+    pub fn node_identity(&self) -> Result<Value, RpcError> {
+        self.request("citrate_nodeIdentity", json!([]))
+    }
+
+    /// `net_peerInfo` → the node's connected peers, raw (`id`, `addr`, `direction`, and on nodes
+    /// that expose it `headHeight`). Read from the spawned node's local RPC (CORE-N4).
+    pub fn peer_info(&self) -> Result<Value, RpcError> {
+        self.request("net_peerInfo", json!([]))
     }
 
     /// `net_peerCount` → the node's live peer count (real value; CORE-C1.1

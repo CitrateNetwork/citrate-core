@@ -11,6 +11,7 @@
 //! | `bondActivated`           | `MemberBond.activated()`                                      |
 //! | `principalWei`            | `MemberBond.principal()`                                      |
 //! | `unlockBlock/Timestamp`   | `MemberBond.unlockBlock()` / `unlockTimestamp()`              |
+//! | `bondUnlocked`            | `MemberBond.isUnlocked()` (activation only inside the lock)   |
 //! | `memberTokenId`           | `MemberBond.memberTokenId()`                                  |
 //! | `membershipActive`        | `CitrateMemberSBT.isActive(memberTokenId)`                    |
 //! | `validatorPubkey`         | `MemberBond.pubkey()` once activated, else this node's key    |
@@ -83,6 +84,8 @@ pub const MEMBER_TOKEN_ID: [u8; 4] = [0x5f, 0xce, 0x5d, 0xf8];
 pub const BOND_PUBKEY: [u8; 4] = [0x48, 0x4d, 0x59, 0xe6];
 /// `MemberBond.unlockBlock()`.
 pub const UNLOCK_BLOCK: [u8; 4] = [0xea, 0x35, 0xdf, 0x16];
+/// `MemberBond.isUnlocked()` (either lock leg elapsed; chain#331: `activate` reverts once true).
+pub const IS_UNLOCKED: [u8; 4] = [0x83, 0x80, 0xed, 0xb7];
 /// `MemberBond.unlockTimestamp()`.
 pub const UNLOCK_TIMESTAMP: [u8; 4] = [0xaa, 0x08, 0x2a, 0x9d];
 /// `CitrateMemberSBT.isActive(uint256)`.
@@ -190,6 +193,8 @@ pub struct ActivationStatus {
     pub principal_wei: Option<String>,
     pub unlock_block: Option<u64>,
     pub unlock_timestamp: Option<u64>,
+    /// `MemberBond.isUnlocked()` as read. None = no bond, or the read failed (unread, never locked).
+    pub bond_unlocked: Option<bool>,
     pub member_token_id: Option<String>,
     pub membership_active: Option<bool>,
     /// The key the registry reads are keyed on (`0x` + 64 hex).
@@ -222,6 +227,11 @@ pub struct ActivationStatus {
     pub block_time_ms: Option<u64>,
     pub local_block: Option<u64>,
     pub local_syncing: Option<bool>,
+    /// `eth_syncing.highestBlock` while it is an object: the highest height this node has
+    /// evidence for (it includes unverified gossip, so a hint, never the network head).
+    pub local_highest: Option<u64>,
+    /// This node's `net_peerCount`. None = not read (never 0).
+    pub local_peers: Option<u64>,
     pub tx: Option<ActivationTx>,
     /// The latest recorded (not forgotten) activation send for this member and bond.
     pub recorded_tx: Option<RecordedActivationTx>,
@@ -364,6 +374,8 @@ pub fn read_activation_status<P: RpcTransport, L: RpcTransport>(
                     .map(|v| v.to_string());
                 st.unlock_block = read(UNLOCK_BLOCK).as_ref().and_then(word_u64);
                 st.unlock_timestamp = read(UNLOCK_TIMESTAMP).as_ref().and_then(word_u64);
+                // chain#331: activate() reverts once isUnlocked(); a non-bool answer is unread.
+                st.bond_unlocked = read(IS_UNLOCKED).as_ref().and_then(word_bool);
                 let token = read(MEMBER_TOKEN_ID);
                 st.member_token_id = token.as_ref().and_then(word_u128).map(|v| v.to_string());
                 if let Some(token) = token {
@@ -462,11 +474,17 @@ pub fn read_activation_status<P: RpcTransport, L: RpcTransport>(
     // This node: `eth_syncing` is `false` when caught up, an object while syncing.
     if let Some(local) = local {
         st.local_block = block_number(local);
-        st.local_syncing = rpc_result(local, "eth_syncing", json!([])).and_then(|v| match v {
-            Value::Bool(b) => Some(b),
+        let syncing = rpc_result(local, "eth_syncing", json!([]));
+        st.local_syncing = syncing.as_ref().and_then(|v| match v {
+            Value::Bool(b) => Some(*b),
             Value::Object(_) => Some(true),
             _ => None,
         });
+        st.local_highest = syncing
+            .as_ref()
+            .and_then(|v| v.get("highestBlock"))
+            .and_then(hex_u64);
+        st.local_peers = rpc_result(local, "net_peerCount", json!([])).and_then(|v| hex_u64(&v));
     }
 
     // The durable record of this member's activation send to this bond (#347's fsync'd log),

@@ -27,18 +27,23 @@ import { useEffect, useState } from "react";
 import { createPublicClient } from "viem";
 import { Store } from "../shell/store";
 import { HermesModelPicker } from "./HermesModelPicker";
+import { AiProviderEditor } from "./AiProviderEditor";
 import { AppState, fmtSaltFromWei } from "../shell/state";
 import { GRANT_DISCLAIMER } from "../data/grantCopy";
 import { PricingLink } from "../components/PricingLink";
 import { citrate, readTransport } from "../chain";
+import { ACTIVE_PROFILE, rpcHost as profileRpcHost } from "../network/profile";
+import { NetworkProfilePanel, useNetworkState } from "../network/NetworkPanel";
 import { bridge, type AppConfig } from "../bridge";
 import { DiagnosticReport } from "../components/DiagnosticReport";
 import { PersonaPicker } from "../components/PersonaPicker";
 import { browserSpeech } from "../agent/speech";
 import { ComponentUpdates } from "../components/ComponentUpdates";
+import { updateCheckText, useSharedAppUpdate } from "../shell/updater";
 import type { AiProviderStatus, ConnectionInfo } from "../bridge/domains";
 import { BRIDGE_MODE } from "../bridge/mode";
 import { GrantsPanel } from "../agent/grants/GrantsPanel";
+import { ProjectOptInsPanel } from "../agent/grants/ProjectOptInsPanel";
 import { desktopGrantsIo } from "../agent/grants/grants";
 import type { GoogleServiceStatus } from "../agent/schedule/schedule";
 import { invoke } from "../bridge/tauri/invoke";
@@ -58,6 +63,7 @@ import { setTelemetryConsent } from "../privacy/joinFunnel";
 import { desktopPrivacyIo } from "../privacy/privacyIo";
 import { ControlsPanel } from "./hermes/ControlsPanel";
 import { ModelsSettings } from "./providers/ModelsSettings";
+import { neverHeldMembership } from "../shell/actions/l3/membership";
 
 // Q-A.1 — an honestly DISABLED + annotated control. It is visibly
 // non-interactive (the native `disabled` attribute + muted styling) and carries
@@ -115,15 +121,6 @@ export function fmtExpiresAt(raw: string | null | undefined): string {
   if (!Number.isNaN(d.getTime())) return d.toISOString().slice(0, 10);
   return v; // non-empty but unparseable — honest verbatim, no guessing
 }
-
-// Imperative element refs for the AI-provider editor. The KEY input value is
-// handed to Rust once (sealed in the OS keyring) and never stored in AppState —
-// so the ref lives only as long as an editor is open (module-scoped, like the
-// design's `this.aiInputEl`). `aiBaseUrlEl`/`aiModelEl` back the generic
-// OpenAI-compatible preset's baseURL + model fields (AI1).
-let aiInputEl: HTMLInputElement | null = null;
-let aiBaseUrlEl: HTMLInputElement | null = null;
-let aiModelEl: HTMLInputElement | null = null;
 
 const CONN: [string, string, string][] = [
   ["gcal", "Google Calendar", "events · read + add events you confirm"],
@@ -189,6 +186,8 @@ export function Settings({ store, s, sections, heading = "Settings" }: { store: 
   // when signed in, falling back to the sim persona only in web-dev.
   const id = store.identity();
   const effTier = s.entitlement === "lapsed" ? "free" : s.tier;
+  // C1-P: the plan line's price is read from core-membership (cached in the store).
+  useEffect(() => (s.sSec === "billing" ? store.watchMembershipPrice() : undefined), [s.sSec, store]);
 
   // ---------- CORE-AI1 (@rule8) — live provider status (keyring-sealed) ----------
   // The provider KEY is never in AppState — it lives sealed in the OS keyring. This
@@ -365,17 +364,18 @@ export function Settings({ store, s, sections, heading = "Settings" }: { store: 
       edit: () => store.setState({ aiEdit: p.id }),
       cancel: () => store.setState({ aiEdit: null }),
       remove: () => void store.aiClearProvider(p.id),
-      save: () => {
-        const key = aiInputEl ? aiInputEl.value.trim() : "";
+      // The editor (AiProviderEditor) owns the typed values, so a re-render never resets them.
+      save: (v: { key: string; baseUrl: string; model: string }) => {
+        const key = v.key;
         if (key.length < 8) return store.toast("That does not look like a key");
         // The baseURL is the preset's fixed https endpoint, or (for the generic
         // "custom" preset) the user-supplied one — validated as https in Rust.
-        const baseURL = p.fixedBaseUrl ?? (aiBaseUrlEl ? aiBaseUrlEl.value.trim() : "");
+        const baseURL = p.fixedBaseUrl ?? v.baseUrl;
         if (!baseURL) return store.toast("Enter the provider's https /v1 base URL");
-        const model = aiModelEl && aiModelEl.value.trim() ? aiModelEl.value.trim() : p.defaultModel;
+        const model = v.model || p.defaultModel;
         if (!model) return store.toast("Enter the model name");
         // Hand the key to Rust ONCE (sealed in the OS keyring); never store it in
-        // AppState/localStorage. aiInputEl is cleared on the next render (edit ends).
+        // AppState/localStorage. The editor (and the typed key) closes when the save ends the edit.
         void store.aiSetProvider(p.id, baseURL, model, key);
       },
     };
@@ -386,10 +386,21 @@ export function Settings({ store, s, sections, heading = "Settings" }: { store: 
     label: c + " %",
     cls: btnCls(s.cpuCap === c),
     go: () => {
-      writeConfig(store, { cpuCap: c });
+      store.setState({ cpuCap: c } as Partial<AppState>);
       store.save();
+      // Core reads the saved cap at each node start (node_start), so say so only once it is saved.
+      bridge.config
+        .write({ cpuCap: c })
+        .then(() => store.toast("CPU cap saved: it applies at the next node start, and a running node keeps its threads"))
+        .catch((e) => store.toast("The CPU cap was not saved: " + (e instanceof Error ? e.message : String(e))));
     },
   }));
+  const cores = typeof navigator !== "undefined" ? navigator.hardwareConcurrency || 0 : 0;
+  const capThreads = cpuCapThreads(cores, s.cpuCap);
+
+  // ---------- Network (K6-3) ----------
+  // Block 0 is read only while Node configuration is open.
+  const networkState = useNetworkState(ACTIVE_PROFILE, s.sSec === "node");
 
   // ---------- API endpoints & keys ----------
   // Q-A.1 (Rule 1) — the RPC health pill traces to a REAL probe, never an
@@ -398,14 +409,21 @@ export function Settings({ store, s, sections, heading = "Settings" }: { store: 
   // frontend already ships (src/chain.ts). Until the probe resolves the honest
   // baseline is "checking…" (never a fabricated health assertion). The result is
   // reachable (block N) / unreachable — a truthful color + text from real data.
-  type RpcProbe = { phase: "checking" | "up" | "down"; block: number | null; host: string };
-  const rpcHost = s.rpc === "local" ? "127.0.0.1:8545" : "rpc.citrate.ai";
+  // K6-3: the public RPC is the network profile's (src/network/profile.ts); with no profile RPC
+  // set there is nothing to probe, and the row says so.
+  type RpcProbe = { phase: "checking" | "up" | "down" | "notset"; block: number | null; host: string };
+  const publicRpcHost = profileRpcHost(ACTIVE_PROFILE);
+  const rpcHost = s.rpc === "local" ? "127.0.0.1:8545" : (publicRpcHost ?? "public RPC");
   const [rpcProbe, setRpcProbe] = useState<RpcProbe>({ phase: "checking", block: null, host: rpcHost });
   useEffect(() => {
     if (s.sSec !== "api") return;
     let live = true;
+    const url = s.rpc === "local" ? "http://127.0.0.1:8545" : ACTIVE_PROFILE?.rpcUrl;
+    if (!url) {
+      setRpcProbe({ phase: "notset", block: null, host: rpcHost });
+      return;
+    }
     setRpcProbe({ phase: "checking", block: null, host: rpcHost });
-    const url = s.rpc === "local" ? "http://127.0.0.1:8545" : "https://rpc.citrate.ai";
     // K6 (P3): readTransport refuses without sending while the network profile is not ready.
     const client = createPublicClient({ chain: citrate, transport: readTransport(url) });
     client
@@ -422,7 +440,9 @@ export function Settings({ store, s, sections, heading = "Settings" }: { store: 
   }, [s.sSec, s.rpc, rpcHost]);
   const rpcHealthColor = rpcProbe.phase === "up" ? "var(--ok)" : rpcProbe.phase === "down" ? "var(--danger)" : "var(--tx-3)";
   const rpcHealthText =
-    rpcProbe.phase === "checking"
+    s.rpc !== "local" && publicRpcHost === null
+      ? "public RPC not set · this build has no network set"
+      : rpcProbe.phase === "checking"
       ? rpcHost + " · checking…"
       : rpcProbe.phase === "up"
         ? rpcHost + " · reachable · block " + rpcProbe.block
@@ -438,9 +458,13 @@ export function Settings({ store, s, sections, heading = "Settings" }: { store: 
     label: m + " min",
     cls: btnCls(s.autolock === m),
     go: () => {
-      writeConfig(store, { autolock: m });
-      store.toast("Auto-lock set to " + m + " minutes — UI and keystore share this constant");
+      store.setState({ autolock: m } as Partial<AppState>);
       store.save();
+      // Core applies a saved auto-lock window to the open vault at once (config_write).
+      bridge.config
+        .write({ autolock: m })
+        .then(() => store.toast("Auto-lock set to " + m + " minutes. It applies now, with no restart"))
+        .catch((e) => store.toast("Auto-lock was not saved: " + (e instanceof Error ? e.message : String(e))));
     },
   }));
   // The wallet is this device's EVM signing key in the custody vault (custodyAddr). It is linked when
@@ -475,7 +499,7 @@ export function Settings({ store, s, sections, heading = "Settings" }: { store: 
   // free user who never held a paid tier). effTier collapses lapsed→free for gating,
   // so detect the lapsed case on the entitlement BEFORE the free-tier copy.
   const memRenewLine =
-    s.entitlement === "lapsed"
+    s.entitlement === "lapsed" && !neverHeldMembership(s)
       ? memExpiry
         ? "lapsed · expired " + memExpiry
         : "lapsed"
@@ -484,9 +508,16 @@ export function Settings({ store, s, sections, heading = "Settings" }: { store: 
         : memExpiry
           ? "expires " + memExpiry
           : "expiry not set";
-  const memBadge = s.entitlement === "active" ? "active" : s.entitlement;
-  const mb =
-    s.entitlement === "active"
+  // A free user (no membership, not lapsed, no grant) is offered membership, not renewal; the
+  // price is shown only on the checkout itself. L3-WP19: a free member's claim carries no tier, so
+  // it folds as "lapsed" too; with nothing showing a past membership (neverHeldMembership: no grant
+  // or SBT on chain, no settled checkout, no claim expiry) they get the guarded checkout, not Renew.
+  const freeUser = (s.entitlement !== "lapsed" && effTier === "free" && !s.hasGrant) || (s.entitlement === "lapsed" && neverHeldMembership(s));
+  // A free user has no membership to be "active": a neutral "free" badge, never the green one.
+  const memBadge = freeUser ? "free" : s.entitlement === "active" ? "active" : s.entitlement;
+  const mb = freeUser
+    ? ["var(--srf-2)", "var(--line-1)", "var(--tx-2)"]
+    : s.entitlement === "active"
       ? ["var(--ok-bg)", "var(--ok)", "var(--ok)"]
       : s.entitlement === "lapsed"
         ? ["var(--danger-bg)", "var(--danger)", "var(--danger)"]
@@ -502,8 +533,8 @@ export function Settings({ store, s, sections, heading = "Settings" }: { store: 
   const buildTime = typeof __BUILD_TIME__ === "string" ? __BUILD_TIME__ : "";
   const appVer = typeof __APP_VERSION__ === "string" ? __APP_VERSION__ : "0.0.0";
   const buildDay = buildTime ? buildTime.slice(0, 10) : "";
-  const updText =
-    "citrate-core " + appVer + " · build " + buildSha + (buildDay ? " (" + buildDay + ")" : "") + " · " + s.channel + " channel";
+  // One signed feed (tauri.conf.json `plugins.updater.endpoints`); there is no beta feed to choose.
+  const updText = "citrate-core " + appVer + " · build " + buildSha + (buildDay ? " (" + buildDay + ")" : "") + " · stable channel";
 
   const setSec = (id: string) => {
     store.setState({ sSec: id });
@@ -713,50 +744,15 @@ export function Settings({ store, s, sections, heading = "Settings" }: { store: 
                     </span>
                   </span>
                   {ai.editing && (
-                    <>
-                      {ai.fixedBaseUrl === null && (
-                        <input
-                          ref={(el) => {
-                            aiBaseUrlEl = el;
-                          }}
-                          className="input mono"
-                          placeholder="https://…/v1"
-                          style={{ width: 220, height: 30, fontSize: 12 }}
-                        />
-                      )}
-                      <input
-                        ref={(el) => {
-                          aiModelEl = el;
-                          if (el && ai.defaultModel) el.value = ai.defaultModel;
-                        }}
-                        className="input mono"
-                        placeholder="model (e.g. gpt-4o-mini)"
-                        style={{ width: 180, height: 30, fontSize: 12 }}
-                      />
-                      <input
-                        ref={(el) => {
-                          aiInputEl = el;
-                          if (el) {
-                            el.value = "";
-                            try {
-                              el.focus();
-                            } catch {
-                              /* ignore */
-                            }
-                          }
-                        }}
-                        className="input mono"
-                        type="password"
-                        placeholder={ai.placeholder}
-                        style={{ width: 220, height: 30, fontSize: 12 }}
-                      />
-                      <button className="btn btn-secondary btn-sm" onClick={ai.save}>
-                        Save key
-                      </button>
-                      <button className="btn btn-ghost btn-sm" onClick={ai.cancel}>
-                        Cancel
-                      </button>
-                    </>
+                    <AiProviderEditor
+                      key={ai.id}
+                      name={ai.name}
+                      fixedBaseUrl={ai.fixedBaseUrl}
+                      defaultModel={ai.defaultModel}
+                      keyPlaceholder={ai.placeholder}
+                      onSave={ai.save}
+                      onCancel={ai.cancel}
+                    />
                   )}
                   {ai.idle && ai.configured && (
                     <>
@@ -791,29 +787,14 @@ export function Settings({ store, s, sections, heading = "Settings" }: { store: 
         {/* ---------- Node configuration ---------- */}
         {s.sSec === "node" && (
           <div className="surface" style={{ padding: 18, display: "flex", flexDirection: "column", gap: 14 }}>
-            <span className="eyebrow">Node configuration · every field here is wired</span>
+            <span className="eyebrow">Node configuration</span>
             <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
               <span className="lbl">Network</span>
-              <span style={{ display: "flex", gap: 8 }}>
-                <button
-                  className={btnCls(s.net === "testnet")}
-                  onClick={() => {
-                    writeConfig(store, { net: "testnet" });
-                    store.save();
-                  }}
-                >
-                  testnet · 40204
-                </button>
-                <button
-                  className={btnCls(s.net === "local")}
-                  onClick={() => {
-                    writeConfig(store, { net: "local" });
-                    store.toast("Applies at next node start — the running sidecar is untouched");
-                    store.save();
-                  }}
-                >
-                  local devnet
-                </button>
+              <span className="mono" data-testid="node-network" style={{ fontSize: 12 }}>
+                {ACTIVE_PROFILE?.nodeNetwork ?? "not set"} · chain {ACTIVE_PROFILE?.chainId ?? "not set"}
+              </span>
+              <span className="mono" style={{ fontSize: 10.5, color: "var(--tx-3)" }}>
+                This build joins one network, set by its network profile below. A local devnet is not offered here: the wallet, contracts and address book in this build are for this network only.
               </span>
             </div>
             <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
@@ -828,15 +809,8 @@ export function Settings({ store, s, sections, heading = "Settings" }: { store: 
                 <DisabledControl label="Move…" note="not available in this build" />
               </span>
             </div>
-            <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-              <span className="lbl">Bootnodes · default set</span>
-              <span
-                className="mono"
-                style={{ fontSize: 11, background: "var(--srf-inset)", border: "1px solid var(--line-1)", borderRadius: "var(--r-1)", padding: "8px 10px", lineHeight: 1.6 }}
-              >
-                boot1.citrate.ai:30303 · boot2.citrate.ai:30303 · boot-eu1.citrate.ai:30303
-              </span>
-            </div>
+            {/* K6-3: the network this build targets, every value from the network profile. */}
+            <NetworkProfilePanel profile={ACTIVE_PROFILE} status={networkState.status} live={networkState.live} />
             <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
               <span className="lbl">Resource cap · CPU</span>
               <span style={{ display: "flex", gap: 8 }}>
@@ -846,8 +820,11 @@ export function Settings({ store, s, sections, heading = "Settings" }: { store: 
                   </button>
                 ))}
               </span>
-              <span className="mono" style={{ fontSize: 10.5, color: "var(--tx-3)" }}>
-                applies to the citrate-node sidecar at next start
+              <span className="mono" data-testid="cpu-cap-note" style={{ fontSize: 10.5, color: "var(--tx-3)" }}>
+                {capThreads === null
+                  ? "Applies at the next node start to the node's main worker threads only (see below)."
+                  : `Applies at the next node start: the node's main worker threads use at most ${capThreads} of this computer's ${cores} cores.`}{" "}
+                Not capped: its RPC server's own 16 threads, its blocking work and its database threads, so the node can use more CPU than this while it syncs or serves many RPC calls.
               </span>
             </div>
           </div>
@@ -875,7 +852,7 @@ export function Settings({ store, s, sections, heading = "Settings" }: { store: 
                     store.save();
                   }}
                 >
-                  rpc.citrate.ai
+                  {publicRpcHost ?? "public RPC · not set"}
                 </button>
               </span>
               <span style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
@@ -1029,7 +1006,7 @@ export function Settings({ store, s, sections, heading = "Settings" }: { store: 
                 ))}
               </span>
               <span className="mono" style={{ fontSize: 10.5, color: "var(--tx-3)" }}>
-                auto-lock — the UI and the keystore enforce this same constant; there is no second timer
+                auto-lock: the keystore locks this long after you unlock it. A change applies at once, with no restart
               </span>
             </div>
             <div className="surface" style={{ padding: 18, display: "flex", flexDirection: "column", gap: 10 }}>
@@ -1070,7 +1047,7 @@ export function Settings({ store, s, sections, heading = "Settings" }: { store: 
                     {effTier !== "free" && effTier !== "enterprise" && (
                       <>
                         {" · "}
-                        <PricingLink open={(u) => void store.openExternal(u)} style={{ fontSize: 12, fontWeight: 400 }} />
+                        <PricingLink open={(u) => void store.openExternal(u)} price={s.membershipPrice} style={{ fontSize: 12, fontWeight: 400 }} />
                       </>
                     )}
                   </span>
@@ -1080,6 +1057,7 @@ export function Settings({ store, s, sections, heading = "Settings" }: { store: 
                 </span>
                 <span
                   className="mono"
+                  data-testid="membership-badge"
                   style={{
                     fontSize: 9.5,
                     letterSpacing: ".1em",
@@ -1095,17 +1073,29 @@ export function Settings({ store, s, sections, heading = "Settings" }: { store: 
                 </span>
               </div>
               <div style={{ display: "flex", gap: 10 }}>
-                <button className="btn btn-secondary btn-sm" onClick={() => void store.renewMembership()}>
-                  Renew ↗
-                </button>
+                {freeUser ? (
+                  // The guarded checkout (link first, never for an account already granted), as in onboarding S3.
+                  // Disabled while the held-grant check runs: one attempt at a time (core#584).
+                  <button className="btn btn-secondary btn-sm" disabled={s.billingChecking} onClick={() => void store.becomeMember()}>
+                    Become a member ↗
+                  </button>
+                ) : (
+                  <button className="btn btn-secondary btn-sm" onClick={() => void store.renewMembership()}>
+                    Renew ↗
+                  </button>
+                )}
                 {/* Q-A.1 (Rule 1) — the Stripe customer-portal link has no backend
                     in this build; honest DISABLED state, not a toast excuse. Renew
-                    (left) is the REAL wired checkout path. */}
-                <DisabledControl label="Cancel membership" note="Stripe portal not available in this build" />
+                    (left) is the REAL wired checkout path. A free user has nothing to cancel. */}
+                {!freeUser && <DisabledControl label="Cancel membership" note="Stripe portal not available in this build" />}
               </div>
-              <p style={{ fontSize: 11, lineHeight: 1.55, color: "var(--tx-3)", margin: 0 }}>
-                On lapse: paid features lock after the 72-hour offline grace window. Your node, local wallet, and local memory never lock — your keys and chain access are yours. The membership grant stays locked in your bond until its unlock block. {GRANT_DISCLAIMER}
-              </p>
+              {!freeUser && (
+                <p style={{ fontSize: 11, lineHeight: 1.55, color: "var(--tx-3)", margin: 0 }}>
+                  On lapse: paid features lock after the 72-hour offline grace window. Your node, local wallet, and local memory never lock — your keys and chain access are yours.
+                  {/* The grant sentence only for someone who holds a grant. */}
+                  {s.hasGrant && <> The membership grant stays locked in your bond until its unlock block. {GRANT_DISCLAIMER}</>}
+                </p>
+              )}
             </div>
             {s.hasSbt && (
               <div className="surface" style={{ padding: 18, display: "flex", flexDirection: "column", gap: 8 }}>
@@ -1184,6 +1174,8 @@ export function Settings({ store, s, sections, heading = "Settings" }: { store: 
                 {TERMINAL_ACCESS_LABEL}
               </label>
               <span style={{ fontSize: 11.5, color: "var(--tx-3)", lineHeight: 1.5 }}>{TERMINAL_ACCESS_HINT}</span>
+              {/* V1 (0.5.4): node, npm run and git commit ask unless turned on for one project. */}
+              {s.hermesTerminal && <ProjectOptInsPanel io={desktopGrantsIo} />}
             </div>
             {/* HUP-S2.1 — the member's folder grants for Hermes (sent to every agent conversation). */}
             <div className="surface" style={{ padding: 18, display: "flex", flexDirection: "column", gap: 8 }} id="hermes-folder-access">
@@ -1241,41 +1233,7 @@ export function Settings({ store, s, sections, heading = "Settings" }: { store: 
             </div>
             <div className="surface" style={{ padding: 18, display: "flex", flexDirection: "column", gap: 12 }}>
               <span className="eyebrow">Updates · signed manifests</span>
-              <span style={{ display: "flex", gap: 8 }}>
-                <button
-                  className={btnCls(s.channel === "stable")}
-                  onClick={() => {
-                    writeConfig(store, { channel: "stable" });
-                    store.save();
-                  }}
-                >
-                  stable
-                </button>
-                <button
-                  className={btnCls(s.channel === "beta")}
-                  onClick={() => {
-                    writeConfig(store, { channel: "beta" });
-                    store.save();
-                  }}
-                >
-                  beta
-                </button>
-              </span>
-              {/* Q-A.1 (Rule 1) — no updater backend in this build. Check-now is an
-                  honest DISABLED state (never a fake "current" toast), and the
-                  footer no longer asserts an offline signature check that does not
-                  run. The running version + channel below are real. */}
-              <span style={{ display: "flex", alignItems: "center", gap: 10 }}>
-                <button className="btn btn-ghost btn-sm" disabled style={{ opacity: 0.5, cursor: "not-allowed" }} aria-disabled="true">
-                  Check now
-                </button>
-                <span className="mono" style={{ fontSize: 11, color: "var(--tx-2)" }}>
-                  {updText}
-                </span>
-              </span>
-              <span className="mono" style={{ fontSize: 10.5, color: "var(--tx-3)" }}>
-                automatic update checks are not available in this build · citrate-core 0.1.0-proto
-              </span>
+              <UpdatesCheck updText={updText} />
             </div>
             {/* HUP-S5.5 / S6.1 — signed first-run components (toolchain today, browser later). */}
             <div className="surface" style={{ padding: 18, display: "flex", flexDirection: "column", gap: 10 }}>
@@ -1311,5 +1269,38 @@ export function Settings({ store, s, sections, heading = "Settings" }: { store: 
         )}
       </div>
     </div>
+  );
+}
+
+/** The node's worker threads under the CPU cap (mirrors Rust `capped_worker_threads`): `percent`
+ *  of `cores`, rounded up, at least one. Null = no cap, or the core count is unknown. */
+export function cpuCapThreads(cores: number, percent: number): number | null {
+  if (!(cores > 0) || !(percent > 0) || percent >= 100) return null;
+  return Math.min(cores, Math.max(1, Math.ceil((cores * percent) / 100)));
+}
+
+/** Settings › Updates: "Check now" runs the app's one updater check (src/shell/updater.ts), which
+ *  also checks on start and every 6 hours. Off the desktop app there is no updater to run. */
+export function UpdatesCheck({ updText }: { updText: string }) {
+  const up = useSharedAppUpdate();
+  // #709 review: off while a check runs and while an update is downloading, downloaded and waiting
+  // for Restart, or installing (a check then would only discard the download).
+  const busy = up !== null && ["checking", "downloading", "ready", "installing", "installed"].includes(up.state.status);
+  return (
+    <>
+      <span style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+        <button className="btn btn-ghost btn-sm" data-testid="update-check-now" disabled={up === null || busy} onClick={() => void up?.check()}>
+          {up?.state.status === "checking" ? "Checking" : "Check now"}
+        </button>
+        <span className="mono" style={{ fontSize: 11, color: "var(--tx-2)" }}>
+          {updText}
+        </span>
+      </span>
+      <span className="mono" data-testid="update-check-status" style={{ fontSize: 10.5, color: "var(--tx-3)" }}>
+        {up === null
+          ? "Update checks run in the desktop app."
+          : "Last check: " + updateCheckText(up.state) + ". The app also checks on start and every 6 hours, and installs only a signed update after you restart."}
+      </span>
+    </>
   );
 }
