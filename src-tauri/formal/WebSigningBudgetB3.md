@@ -34,8 +34,9 @@ section "WebSigningBudget".
   coverage check.
 - `WebSigningBudgetB3_Mut*.cfg`: one broken B-3 guard each, selected by `B3Mutant`.
 - `WebSigningBudgetB3_ReachCallSigned.cfg`, `WebSigningBudgetB3_ReachDeployAfterGrant.cfg`:
-  witnesses that a call is auto-signed at all, and that a live budget's targets can differ from
-  the deploy records.
+  witnesses that a call is auto-signed at all, and that a contract is deployed after a grant
+  while that grant is live (the deploy records differ from their snapshot at grant; a grant of
+  a subset alone does not count, Codex review of core#844 at df9b8b60).
 - `WebSigningBudgetB3Serial.tla` and `WebSigningBudgetB3Serial*.cfg`: serialization, the call
   simulation and the delegation refusal (ADR D2 #13, #14, #5), section "Serialization" below.
 
@@ -65,34 +66,36 @@ keeps `ReqKinds` inside the pre-amendment kinds.
 
 `python3 src-tauri/formal/tlc_expect.py WebSigningBudgetB3 --markdown`, TLC2 Version 2.19 of
 08 August 2024 (rev 5a47802), tla2tools.jar v1.7.4 (SHA-256 `936a2620...0e88`), Temurin 21, on
-build host 2 pinned to 4 cores (`taskset -c 0-3`, like the CI runner), 2026-11-28: **22 of 22
-configs match their EXPECT line**, every action taken in a green config (`WidenCall` is
-mutant-only and `COVERAGE-EXEMPT`), frame lint clean, 4 min 43 s wall clock.
+build host 2, 2026-11-28, rerun after the Codex review fixes (the grant snapshot `atgrant`
+and the tightened `ReachDeployAfterGrant` witness): **22 of 22 configs match their EXPECT
+line**, every action taken in a green config (`WidenCall` is mutant-only and
+`COVERAGE-EXEMPT`), frame lint clean. The host was shared with other builds, so no wall clock
+is given.
 
 | Config | Expected | TLC result | Distinct states | Depth |
 |---|---|---|---|---|
 | `WebSigningBudgetB3` | no error | no error | 592,692 | 21 |
-| `WebSigningBudgetB3_Deploys` | no error | no error | 1,882,852 | 22 |
+| `WebSigningBudgetB3_Deploys` | no error | no error | 2,321,284 | 22 |
 | `WebSigningBudgetB3_Mixed` | no error | no error | 99,088 | 16 |
-| `WebSigningBudgetB3_MutAnyChain` | violated ChainPinned | violated ChainPinned | 5,563 | 7 |
-| `WebSigningBudgetB3_MutCallTimeTargets` | violated OnlyOwnDeployedTargets | violated OnlyOwnDeployedTargets | 16,033 | 9 |
-| `WebSigningBudgetB3_MutCovers` | violated NoCreationAutoSigned | violated NoCreationAutoSigned | 8,941 | 7 |
-| `WebSigningBudgetB3_MutDelegation` | violated NoDelegationAutoSigned | violated NoDelegationAutoSigned | 10,711 | 8 |
-| `WebSigningBudgetB3_MutForeignSession` | violated SessionBound | violated SessionBound | 29,285 | 8 |
-| `WebSigningBudgetB3_MutForeignTarget` | violated OnlyOwnDeployedTargets | violated OnlyOwnDeployedTargets | 10,453 | 8 |
-| `WebSigningBudgetB3_MutForwardCovered` | violated NoForwarderAutoSigned | violated NoForwarderAutoSigned | 11,631 | 8 |
-| `WebSigningBudgetB3_MutGrantForeign` | violated OnlyOwnDeployedTargets | violated OnlyOwnDeployedTargets | 11,170 | 7 |
-| `WebSigningBudgetB3_MutNoGasCap` | violated GasCapped | violated GasCapped | 69,167 | 11 |
-| `WebSigningBudgetB3_MutNoOpsCap` | violated CallOpsCapped | violated CallOpsCapped | 70,349 | 11 |
-| `WebSigningBudgetB3_MutOuterOnly` | violated NoDelegationAutoSigned | violated NoDelegationAutoSigned | 11,049 | 8 |
-| `WebSigningBudgetB3_MutRawAck` | violated NoRawAckAutoSigned | violated NoRawAckAutoSigned | 10,376 | 8 |
-| `WebSigningBudgetB3_MutSignsCreation` | violated NoCreationAutoSigned | violated NoCreationAutoSigned | 10,329 | 8 |
-| `WebSigningBudgetB3_MutSignsValue` | violated NoValueAutoSigned | violated NoValueAutoSigned | 9,232 | 8 |
-| `WebSigningBudgetB3_MutTaintIgnored` | violated TaintDowngrade | violated TaintDowngrade | 10,394 | 8 |
-| `WebSigningBudgetB3_MutWidenLive` | violated CallBudgetMonotone | violated CallBudgetMonotone | 4,150 | 7 |
-| `WebSigningBudgetB3_MutWriteBehind` | violated RecordBeforeSignature | violated RecordBeforeSignature | 10,344 | 8 |
-| `WebSigningBudgetB3_ReachCallSigned` | violated W_NoCallAutoSigned | violated W_NoCallAutoSigned | 7,045 | 7 |
-| `WebSigningBudgetB3_ReachDeployAfterGrant` | violated W_TargetsAlwaysAllDeployed | violated W_TargetsAlwaysAllDeployed | 1,427 | 6 |
+| `WebSigningBudgetB3_MutAnyChain` | violated ChainPinned | violated ChainPinned | 10,210 | 8 |
+| `WebSigningBudgetB3_MutCallTimeTargets` | violated OnlyOwnDeployedTargets | violated OnlyOwnDeployedTargets | 25,947 | 11 |
+| `WebSigningBudgetB3_MutCovers` | violated NoCreationAutoSigned | violated NoCreationAutoSigned | 15,901 | 10 |
+| `WebSigningBudgetB3_MutDelegation` | violated NoDelegationAutoSigned | violated NoDelegationAutoSigned | 17,681 | 9 |
+| `WebSigningBudgetB3_MutForeignSession` | violated SessionBound | violated SessionBound | 38,817 | 11 |
+| `WebSigningBudgetB3_MutForeignTarget` | violated OnlyOwnDeployedTargets | violated OnlyOwnDeployedTargets | 15,165 | 8 |
+| `WebSigningBudgetB3_MutForwardCovered` | violated NoForwarderAutoSigned | violated NoForwarderAutoSigned | 22,026 | 11 |
+| `WebSigningBudgetB3_MutGrantForeign` | violated OnlyOwnDeployedTargets | violated OnlyOwnDeployedTargets | 18,837 | 8 |
+| `WebSigningBudgetB3_MutNoGasCap` | violated GasCapped | violated GasCapped | 64,912 | 13 |
+| `WebSigningBudgetB3_MutNoOpsCap` | violated CallOpsCapped | violated CallOpsCapped | 74,911 | 14 |
+| `WebSigningBudgetB3_MutOuterOnly` | violated NoDelegationAutoSigned | violated NoDelegationAutoSigned | 18,401 | 10 |
+| `WebSigningBudgetB3_MutRawAck` | violated NoRawAckAutoSigned | violated NoRawAckAutoSigned | 14,522 | 9 |
+| `WebSigningBudgetB3_MutSignsCreation` | violated NoCreationAutoSigned | violated NoCreationAutoSigned | 14,725 | 9 |
+| `WebSigningBudgetB3_MutSignsValue` | violated NoValueAutoSigned | violated NoValueAutoSigned | 9,233 | 8 |
+| `WebSigningBudgetB3_MutTaintIgnored` | violated TaintDowngrade | violated TaintDowngrade | 19,015 | 9 |
+| `WebSigningBudgetB3_MutWidenLive` | violated CallBudgetMonotone | violated CallBudgetMonotone | 8,621 | 8 |
+| `WebSigningBudgetB3_MutWriteBehind` | violated RecordBeforeSignature | violated RecordBeforeSignature | 15,695 | 9 |
+| `WebSigningBudgetB3_ReachCallSigned` | violated W_NoCallAutoSigned | violated W_NoCallAutoSigned | 9,560 | 8 |
+| `WebSigningBudgetB3_ReachDeployAfterGrant` | violated W_NoDeployDuringLiveGrant | violated W_NoDeployDuringLiveGrant | 3,034 | 9 |
 
 Counterexample state counts vary a little between runs (TLC workers race to the first
 violation); the verdicts do not.
@@ -151,6 +154,11 @@ plugin, on chain it runs `evil`. `WebSigningBudgetB3Serial.tla` `EXTENDS WebSign
 - `MineCall` makes signed calls final in nonce order; the call reaches what its target's held
   address points to at that moment and may rewrite it. `ThirdPartyWrite` lets anyone write a held
   address at any time when `ThirdPartyWrites` is on.
+- After the Codex review of core#844 at df9b8b60: `MemberSign` (the member's own HIC-1
+  transaction, under the budget lock, nonce from the one per-wallet allocator, ADR D2 #13),
+  `Broadcast` (a signed transaction the node has not seen until then), `MineMember`, and nonce
+  order across both kinds (`issued`, `finalN`); `GrantFilterOk` (no `Delegating` contract at
+  grant); `EnvReading` (targets that read block context may branch away from the simulation).
 - B-3 only: B-1 SIWE and B-2 x402 are not wallet transactions, take no nonce and run no contract
   code; their composition with B-3 is checked by `WebSigningBudgetB3_Mixed`.
 
@@ -159,32 +167,45 @@ plugin, on chain it runs `evil`. `WebSigningBudgetB3Serial.tla` `EXTENDS WebSign
 | `SerialInFlight` | at most one budgeted call of the wallet is unsettled (reserved, signed and not final, or of unknown outcome) | (checked in both green configs) |
 | `NoStorageDelegationTarget` | no auto-signed call targets a `Delegating` contract | (checked in both green configs) |
 | `NoUnseenDelegatedCode` | no budgeted call runs delegated code the simulation did not accept, even with third-party writes | `StorageDelegation` (delegating targets allowed, serialization and simulation kept, third-party writes on); `SimOnLatest` (the pre-review design: no serialization, delegation allowed; the review's two-call path, no third party) |
-| `RanAsSimulated` | without third-party writes, each call reaches on chain what its simulation saw | `NoSerial` |
-| `NoOutOfSetCallee` | without third-party writes, no call reaches code outside the target set | `NoSim` |
+| `NoDelegatingGrant` | no grant ever names a `Delegating` contract | `GrantDelegating` (grant filter off; `_CallFilterAlone` shows the call-time refusal alone still holds the two rows above, third-party writes on) |
+| `UniqueNonces` | no two transactions of the wallet share a nonce | `NodeNonce` (member approval outside the lock, nonce from the node's pending count) |
+| `CallSignedOnSettledWallet` | every budgeted call is signed on a settled wallet | `MemberNoLock` (shared allocator, no lock) |
+| `RanAsSimulated` | without third-party writes and with `EnvReading = {}`, each call reaches on chain what its simulation saw, given the simulated environment | `NoSerial` |
+| `NoOutOfSetCallee` | under the same two conditions, no call reaches code outside the target set | `NoSim` |
 
-Witnesses: `_ReachTwoMined` (two budgeted calls become final one after the other) and
-`_ReachThirdParty`, the residual, stated rather than hidden: with green guards and third-party
-writes on, a `Pointing` target's CALL reaches a contract outside the target set
-(`NoOutOfSetCallee` violated). The green `_ThirdParty` config checks everything except
+Witnesses: `_ReachTwoMined` (two budgeted calls become final one after the other),
+`_ReachCallAfterMember` (a member transaction, then a budgeted call once it is final), and two
+residuals, stated rather than hidden: `_ReachThirdParty` (green guards, third-party writes on, a
+`Pointing` target's CALL reaches a contract outside the target set) and `_ReachEnvBranch` (green
+guards, no third-party writes, a target that reads block context branches to a callee its
+simulation did not see). Both violate `NoOutOfSetCallee`. The green `_ThirdParty` config checks everything except
 `RanAsSimulated` and `NoOutOfSetCallee`.
 
 `python3 src-tauri/formal/tlc_expect.py WebSigningBudgetB3Serial --markdown`, same TLC and jar
-as above, build host 2 pinned to 4 cores, 2026-11-28: **8 of 8 configs match**, every action
-taken in a green config, frame lint clean, 46 s wall clock.
+as above, build host 2, 2026-11-28, after the Codex review fixes: **14 of 14 configs match**,
+every action taken in a green config, frame lint clean.
 
 | Config | Expected | TLC result | Distinct states | Depth |
 |---|---|---|---|---|
-| `WebSigningBudgetB3Serial` | no error | no error | 67,596 | 20 |
-| `WebSigningBudgetB3Serial_ThirdParty` | no error | no error | 307,344 | 23 |
-| `WebSigningBudgetB3Serial_MutNoSerial` | violated RanAsSimulated | violated RanAsSimulated | 35,928 | 14 |
-| `WebSigningBudgetB3Serial_MutNoSim` | violated NoOutOfSetCallee | violated NoOutOfSetCallee | 33,981 | 14 |
-| `WebSigningBudgetB3Serial_MutSimOnLatest` | violated NoUnseenDelegatedCode | violated NoUnseenDelegatedCode | 64,741 | 14 |
-| `WebSigningBudgetB3Serial_MutStorageDelegation` | violated NoUnseenDelegatedCode | violated NoUnseenDelegatedCode | 17,538 | 9 |
-| `WebSigningBudgetB3Serial_ReachThirdParty` | violated NoOutOfSetCallee | violated NoOutOfSetCallee | 16,894 | 10 |
-| `WebSigningBudgetB3Serial_ReachTwoMined` | violated W_AtMostOneCallMined | violated W_AtMostOneCallMined | 33,296 | 13 |
+| `WebSigningBudgetB3Serial` | no error | no error | 317,376 | 25 |
+| `WebSigningBudgetB3Serial_ThirdParty` | no error | no error | 1,492,224 | 28 |
+| `WebSigningBudgetB3Serial_CallFilterAlone` | no error | no error | 1,938,912 | 28 |
+| `WebSigningBudgetB3Serial_MutGrantDelegating` | violated NoDelegatingGrant | violated NoDelegatingGrant | 618 | 8 |
+| `WebSigningBudgetB3Serial_MutMemberNoLock` | violated CallSignedOnSettledWallet | violated CallSignedOnSettledWallet | 5,732 | 10 |
+| `WebSigningBudgetB3Serial_MutNodeNonce` | violated UniqueNonces | violated UniqueNonces | 4,720 | 9 |
+| `WebSigningBudgetB3Serial_MutNoSerial` | violated RanAsSimulated | violated RanAsSimulated | 148,093 | 16 |
+| `WebSigningBudgetB3Serial_MutNoSim` | violated NoOutOfSetCallee | violated NoOutOfSetCallee | 124,501 | 15 |
+| `WebSigningBudgetB3Serial_MutSimOnLatest` | violated NoUnseenDelegatedCode | violated NoUnseenDelegatedCode | 288,612 | 17 |
+| `WebSigningBudgetB3Serial_MutStorageDelegation` | violated NoUnseenDelegatedCode | violated NoUnseenDelegatedCode | 64,939 | 12 |
+| `WebSigningBudgetB3Serial_ReachCallAfterMember` | violated W_NoCallAfterMember | violated W_NoCallAfterMember | 15,434 | 11 |
+| `WebSigningBudgetB3Serial_ReachEnvBranch` | violated NoOutOfSetCallee | violated NoOutOfSetCallee | 9,464 | 10 |
+| `WebSigningBudgetB3Serial_ReachThirdParty` | violated NoOutOfSetCallee | violated NoOutOfSetCallee | 40,173 | 11 |
+| `WebSigningBudgetB3Serial_ReachTwoMined` | violated W_AtMostOneCallMined | violated W_AtMostOneCallMined | 115,027 | 15 |
 
 Abstractions: one wallet and one session (per-wallet and per-grant serialization coincide
-here; the ADR picks per wallet). The member's own HIC-1 transactions are not modelled as writers;
-ADR D2 #13 makes them block budgeted calls until final, so they add no state the simulation misses. A held address is one abstract value per contract; the
+here; the ADR picks per wallet). The member's own HIC-1 transactions are modelled as nonce takers
+(one per config, `MemberTxs = 1`), not as storage writers; ADR D2 #13 makes them block budgeted
+calls until final, so their writes are in the state the simulation sees. Block context is one
+nondeterministic branch per `EnvReading` target at inclusion. A held address is one abstract value per contract; the
 simulation's value rule, the event and balance checks of D2 #14, finality depth, fee
 replacement (D2 #15) and the bytecode scan of D2 #5 are WP06b test obligations, not modelled.

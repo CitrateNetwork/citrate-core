@@ -68,7 +68,8 @@ CallSlot(x) == <<"call", x>>
 CallSlots   == {CallSlot(x) : x \in Sessions}
 
 VARIABLES
-    cbudget,    \* [CallSlots -> [gen, live, revoked, used, exp, targets]] (persisted)
+    cbudget,    \* [CallSlots -> [gen, live, revoked, used, exp, targets, atgrant]] (persisted;
+                \* atgrant is the deploy records at grant, kept only for a witness)
     deployed    \* contracts this member's wallet deployed from a READY gate record (deploy
                 \* records, persisted, append-only); the only possible B-3 targets
 
@@ -151,11 +152,12 @@ TypeOKB3 ==
     /\ \A s \in CallSlots : /\ cbudget[s].gen \in Nat /\ cbudget[s].live \in BOOLEAN
                             /\ cbudget[s].revoked \in BOOLEAN /\ cbudget[s].used \in Nat
                             /\ cbudget[s].exp \in Nat /\ cbudget[s].targets \subseteq Contracts
+                            /\ cbudget[s].atgrant \subseteq Contracts
 
 InitB3 ==
     /\ Init
     /\ cbudget = [s \in CallSlots |-> [gen |-> 0, live |-> FALSE, revoked |-> FALSE, used |-> 0,
-                                       exp |-> 0, targets |-> {}]]
+                                       exp |-> 0, targets |-> {}, atgrant |-> {}]]
     /\ deployed = {}
 
 -----------------------------------------------------------------------------
@@ -199,7 +201,8 @@ GrantCall(s) ==
     /\ ~CallLive(s)
     /\ \E T \in (SUBSET (IF Broken("GrantForeign") THEN Contracts ELSE deployed)) \ {{}} :
           cbudget' = [cbudget EXCEPT ![s] = [gen |-> @.gen + 1, live |-> TRUE, revoked |-> FALSE,
-                                             used |-> 0, exp |-> clock + CallTTL, targets |-> T]]
+                                             used |-> 0, exp |-> clock + CallTTL, targets |-> T,
+                                             atgrant |-> deployed]]
     /\ cnt' = [cnt EXCEPT !.grants = @ + 1]
     /\ UNCHANGED <<clock, budget, ledger, resv, records, signed, revokes, req, lock, taint, down,
                    deployed>>
@@ -406,11 +409,13 @@ CallBudgetMonotone ==
                   /\ cbudget'[s].targets = cbudget[s].targets
         /\ deployed \subseteq deployed' ]_varsB3
 
-\* Reachability witness for WebSigningBudgetB3_Deploys.cfg: TLC must find a live budget whose
-\* target set differs from the deploy records (a contract deployed after the grant), so the
-\* two-deploy config exercises the case OnlyOwnDeployedTargets has to hold in.
-W_TargetsAlwaysAllDeployed ==
-    \A s \in CallSlots : CallLive(s) => cbudget[s].targets = deployed
+\* Reachability witness for WebSigningBudgetB3_Deploys.cfg: TLC must find a contract deployed
+\* after a grant while that grant is live (the deploy records differ from their snapshot at
+\* grant), so the two-deploy config exercises the case OnlyOwnDeployedTargets has to hold in.
+\* Comparing the target set with the deploy records instead would also be violated by a grant
+\* of a subset, with no deploy after it (Codex review of core#844 at df9b8b60, P2).
+W_NoDeployDuringLiveGrant ==
+    \A s \in CallSlots : CallLive(s) => deployed = cbudget[s].atgrant
 
 \* Reachability witness (RT-17): TLC must find this violated on the green B-3 constants,
 \* which shows a budgeted call can be auto-signed at all (the invariants are not vacuous).
