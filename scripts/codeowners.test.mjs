@@ -25,13 +25,24 @@ describe("CODEOWNERS is generated from the v60 ownership map", () => {
   it("keeps the owner-pinned sign-off path as the last rule (last match wins)", () => {
     const rules = read(".github/CODEOWNERS").split("\n").filter((l) => l.trim() && !l.startsWith("#"));
     expect(rules[0]).toBe("* @CitrateNetwork/maintainers");
-    expect(rules.at(-1)).toBe("/release/signoffs/ @SaulBuilds");
+    expect(rules.at(-1)).toBe("/release/signoffs/ @CitrateNetwork/maintainers");
+  });
+
+  it("owns every path through the maintainers team, never one personal account", () => {
+    // Owner decision 2026-11-28 (#838): agent PRs are opened from the owner's account and GitHub
+    // never lets an author approve their own PR, so a path pinned to that account alone could not
+    // be approved. Every rule, owner-pinned tail rules included, names the maintainers team.
+    const rules = read(".github/CODEOWNERS").split("\n").filter((l) => l.trim() && !l.startsWith("#"));
+    for (const r of rules) expect(r.split(/\s+/).slice(1), r).toEqual(["@CitrateNetwork/maintainers"]);
+    const { tail } = parseMap(read(".agentile/v60-ownership.map"));
+    expect(tail.length).toBeGreaterThan(0);
+    for (const t of tail) expect(t.owners, t.pattern).toEqual(["@CitrateNetwork/maintainers"]);
   });
 
   it("owner-pins the LQ tripwire registry, its check, its test and its workflow after every lane rule", () => {
     // LQ-WP03: a registered tripwire goes only for a stricter replacement. Whoever can edit the
     // registry, the check, the check's own tests or the workflow can weaken that, so the owner
-    // approves every change to them (GitHub accepts any one listed owner: only @SaulBuilds here).
+    // approves every change to them (owner decision 2026-11-28: the maintainers team).
     const pinned = [
       "/.agentile/coverage/tripwires.json",
       "/.agentile/coverage/TRIPWIRES.md",
@@ -40,15 +51,16 @@ describe("CODEOWNERS is generated from the v60 ownership map", () => {
       "/.github/workflows/lq-tripwires.yml",
     ];
     const rules = read(".github/CODEOWNERS").split("\n").filter((l) => l.trim() && !l.startsWith("#"));
-    const lastLaneRule = rules.findLastIndex((l) => l.endsWith(" @CitrateNetwork/maintainers"));
+    const { tail } = parseMap(read(".agentile/v60-ownership.map"));
+    const tailPaths = new Set(tail.map((t) => t.pattern));
+    const lastLaneRule = rules.findLastIndex((l) => !tailPaths.has(l.split(/\s+/)[0]));
     for (const p of pinned) {
-      const at = rules.indexOf(`${p} @SaulBuilds`);
+      const at = rules.lastIndexOf(`${p} @CitrateNetwork/maintainers`);
       expect(at, p).toBeGreaterThan(lastLaneRule);
       // No later rule for the same path can take it back from the owner.
       expect(rules.slice(at + 1).some((l) => l.split(/\s+/)[0] === p), p).toBe(false);
     }
-    const { tail } = parseMap(read(".agentile/v60-ownership.map"));
-    for (const p of pinned) expect(tail, p).toContainEqual({ pattern: p, owners: ["@SaulBuilds"] });
+    for (const p of pinned) expect(tail, p).toContainEqual({ pattern: p, owners: ["@CitrateNetwork/maintainers"] });
   });
 
   it("every map row names known lanes and a glob CODEOWNERS can express exactly", () => {

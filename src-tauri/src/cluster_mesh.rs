@@ -299,10 +299,11 @@ mod tests {
         }
     }
 
-    /// Review follow-up (#631, BerryManifold): the sign-off files are code-owned by the owner, so a
-    /// PR that changes the signer registry and the record together still needs the owner's review
-    /// (main requires code-owner reviews). GitHub accepts ANY one listed owner per path, so listing
-    /// a second owner here would not require both; the second person is the record's own signature.
+    /// Review follow-up (#631, BerryManifold): the sign-off files are code-owned, so a PR that
+    /// changes the signer registry and the record together still needs a code-owner review (main
+    /// requires code-owner reviews). Owner decision 2026-11-28 (#838): the owner is the maintainers
+    /// team, since agent PRs come from the owner's own account and GitHub forbids self-approval.
+    /// The second person is the record's own signature.
     #[test]
     fn the_signoff_files_are_code_owned_by_the_owner() {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../.github/CODEOWNERS");
@@ -323,7 +324,11 @@ mod tests {
             "the rule must come after `*`"
         );
         let owners: Vec<&str> = rules[signoffs].split_whitespace().skip(1).collect();
-        assert_eq!(owners, vec!["@SaulBuilds"], "owned by the owner alone");
+        assert_eq!(
+            owners,
+            vec!["@CitrateNetwork/maintainers"],
+            "owned by the maintainers team"
+        );
     }
 
     /// Review P2 (#631): signatures and the packet digest are checked, not just their format.

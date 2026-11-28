@@ -59,12 +59,15 @@ describe("flags.gen.ts", () => {
     }
   });
 
-  it("the owner approves every change to the table", () => {
+  it("a code owner approves every change to the table", () => {
     // Dropping a row's signoff and flipping the const in one PR would pass cargo test, so the
-    // table is owner-pinned after every lane rule (last match wins in CODEOWNERS).
+    // table is pinned after every lane rule (last match wins in CODEOWNERS). Owner decision
+    // 2026-11-28 (#838): the pin names the maintainers team, not one personal account.
     const rules = read(".github/CODEOWNERS").split("\n").filter((l) => l.trim() && !l.startsWith("#"));
-    const at = rules.indexOf(`/${TABLE} @SaulBuilds`);
-    expect(at).toBeGreaterThan(rules.findLastIndex((l) => l.endsWith(" @CitrateNetwork/maintainers")));
+    const at = rules.lastIndexOf(`/${TABLE} @CitrateNetwork/maintainers`);
+    const tailStart = rules.lastIndexOf("/.agentile/coverage/tripwires.json @CitrateNetwork/maintainers");
+    expect(tailStart).toBeGreaterThan(0);
+    expect(at).toBeGreaterThan(tailStart);
     expect(rules.slice(at + 1).some((l) => l.split(/\s+/)[0] === `/${TABLE}`)).toBe(false);
   });
 
