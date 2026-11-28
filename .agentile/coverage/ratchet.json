@@ -1,14 +1,14 @@
 {
   "version": 1,
-  "rev": "af8d6277a79267dde05a9ddafa33d8f044b2cd23",
-  "measured": "2026-11-27T12:38:20Z",
+  "rev": "cb272688bfbe1b7d93b5d88c2650c7f0df1267a3",
+  "measured": "2026-11-28T18:49:30Z",
   "tests": {
     "rust": {
-      "passed": 4150,
+      "passed": 4267,
       "ignored": 24
     },
     "vitest": {
-      "passed": 6032,
+      "passed": 6608,
       "skipped": 38
     }
   },
@@ -17,11 +17,11 @@
     "tlc_configs_in_ci": 61
   },
   "tripwires": {
-    "registered": 250,
-    "ci_steps": 16
+    "registered": 886,
+    "ci_steps": 17
   },
   "frontmatter": {
-    "docs": 261,
-    "with": 261
+    "docs": 264,
+    "with": 264
   }
 }
