@@ -158,12 +158,18 @@ fn read_error(e: &std::io::Error) -> String {
     format!("the file could not be read ({})", io_reason(e.kind()))
 }
 
+/// The bidirectional formatting characters, which can make a name read as another (`gpj.exe`
+/// shown as `exe.jpg`). They are dropped from a kept name.
+fn is_bidi_control(c: char) -> bool {
+    matches!(c, '\u{200e}' | '\u{200f}' | '\u{061c}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+}
+
 /// The name as kept: trimmed and cut to [`MAX_NAME_CHARS`], "unnamed" when empty.
 fn clean_name(name: &str) -> String {
     let n: String = name
         .trim()
         .chars()
-        .filter(|c| !c.is_control())
+        .filter(|c| !c.is_control() && !is_bidi_control(*c))
         .take(MAX_NAME_CHARS)
         .collect();
     if n.is_empty() {
@@ -387,12 +393,19 @@ impl<'a> MediaStore<'a> {
         p: &Path,
         name: String,
         mime: String,
-    ) -> Result<(Option<Zeroizing<Vec<u8>>>, Record), String> {
+    ) -> Result<(Content, Record), String> {
         let canon = std::fs::canonicalize(p).map_err(|e| read_error(&e))?;
         if let Some(why) = crate::grant_deny::denied_location(&canon) {
             return Err(format!(
                 "Citrate does not read files from a protected location ({why})"
             ));
+        }
+        // Checked before the open: opening a FIFO or a device could block or have effects.
+        if !std::fs::metadata(&canon)
+            .map_err(|e| read_error(&e))?
+            .is_file()
+        {
+            return Err("that is not a file".into());
         }
         let mut f = std::fs::File::open(&canon).map_err(|e| read_error(&e))?;
         let meta = f.metadata().map_err(|e| read_error(&e))?;
@@ -400,7 +413,10 @@ impl<'a> MediaStore<'a> {
             return Err("that is not a file".into());
         }
         // Read up to one byte past the limit: the size check holds even if the file grows.
-        let mut buf = Zeroizing::new(Vec::new());
+        // Sized up front so the read never reallocates: a reallocation would free an earlier
+        // buffer holding part of the file without zeroizing it.
+        let cap = meta.len().min(self.copy_limit.saturating_add(1));
+        let mut buf = Zeroizing::new(Vec::with_capacity(usize::try_from(cap).unwrap_or(0)));
         f.by_ref()
             .take(self.copy_limit.saturating_add(1))
             .read_to_end(&mut buf)
@@ -490,6 +506,9 @@ impl<'a> MediaStore<'a> {
         Ok(())
     }
 }
+
+/// A copied file's bytes, or `None` for a file kept by reference.
+type Content = Option<Zeroizing<Vec<u8>>>;
 
 enum Source {
     Path(PathBuf),

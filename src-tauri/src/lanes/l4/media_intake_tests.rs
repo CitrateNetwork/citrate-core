@@ -419,3 +419,34 @@ fn the_copy_limit_is_the_owner_value() {
     // Owner answer L4-Q3 (10_OWNER_QUESTIONS.md): 512 MB per file.
     assert_eq!(COPY_LIMIT, 512 * 1024 * 1024);
 }
+
+#[test]
+fn names_lose_control_and_bidi_characters() {
+    // U+202E would show "gpj.exe" as "exe.jpg".
+    assert_eq!(clean_name("photo\u{202e}gpj.exe"), "photogpj.exe");
+    assert_eq!(clean_name("a\u{0}b\u{7}c\u{2066}d"), "abcd");
+    assert_eq!(clean_name("   "), "unnamed");
+    assert_eq!(clean_name(&"é".repeat(400)).chars().count(), MAX_NAME_CHARS);
+    assert_eq!(clean_mime(" Image/PNG "), "image/png");
+    assert_eq!(clean_mime("text/plain; charset=utf-8"), GENERIC_MIME);
+    assert_eq!(clean_mime("../../x"), GENERIC_MIME);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_fifo_is_refused_without_blocking() {
+    let dir = tmp("fifo");
+    let fifo = tmp("fifo-src").join("pipe");
+    let made = std::process::Command::new("mkfifo")
+        .arg(&fifo)
+        .status()
+        .expect("mkfifo");
+    assert!(made.success());
+    let kr = MemKeyring::default();
+    let s = MediaStore::new(&dir, &kr);
+    // Opening a FIFO for reading would block until a writer comes; the check comes first.
+    let err = s
+        .put("pipe", "", Some(fifo.to_str().unwrap()), None)
+        .unwrap_err();
+    assert!(err.contains("not a file"), "{err}");
+}
