@@ -42,8 +42,6 @@ fn cimd_when_advertised_and_no_configured_row() {
         (NOTION_AS, "https://mcp.notion.com"),
         (VERCEL_AS, "https://vercel.com"),
         (ATLASSIAN_AS, ATLASSIAN_ISSUER),
-        // Hugging Face advertises CIMD (its token methods list no `none`, matrix quirk 5).
-        (HF_AS, "https://huggingface.co"),
     ] {
         assert_eq!(choose(&meta(doc, iss)).unwrap(), Choice::Cimd, "{iss}");
     }
@@ -51,6 +49,53 @@ fn cimd_when_advertised_and_no_configured_row() {
     // is skipped and CIMD is used.
     let row = fixed_for("https://mcp.notion.com").unwrap();
     assert!(row.client_id.is_none() && row.reason.is_some());
+}
+
+// Codex #860 P1: CIMD is a public client, so it is chosen only where the token endpoint takes one.
+#[test]
+fn cimd_needs_a_public_token_endpoint_method_so_hugging_face_uses_dcr() {
+    // Hugging Face advertises CIMD but lists only client_secret_basic and client_secret_post
+    // (matrix quirk 5): a public CIMD client could not exchange its code there.
+    let hf = meta(HF_AS, "https://huggingface.co");
+    assert!(hf.cimd_supported);
+    assert!(!public_client_allowed(&hf));
+    assert_eq!(choose(&hf).unwrap(), Choice::Dcr);
+
+    let v = vault();
+    let net = Net::new();
+    let reg = "https://huggingface.co/oauth/register";
+    net.on(reg, 201, None, &format!(r#"{{"client_id":"hf-1","client_secret":"cs-{MARK}","token_endpoint_auth_method":"client_secret_post"}}"#));
+    let c = resolve(&NetHttp(net.clone()), &v, &hf).unwrap();
+    assert!(
+        matches!(&c, Client::Confidential { client_id, basic: false, .. } if client_id.as_str() == "hf-1"),
+        "{c:?}"
+    );
+    // The request asked for a confidential method the server advertises, never `none`.
+    let regs = net.sent_to(reg);
+    assert_eq!(regs.len(), 1);
+    let body: serde_json::Value = serde_json::from_str(regs[0].json.as_deref().unwrap()).unwrap();
+    let asked = body["token_endpoint_auth_method"].as_str().unwrap();
+    assert_eq!(asked, "client_secret_post");
+    assert!(hf
+        .token_auth_methods
+        .as_ref()
+        .unwrap()
+        .iter()
+        .any(|m| m == asked));
+
+    // An explicit list without `none` and no registration endpoint leaves no path.
+    let mut cimd_only = meta(HF_AS, "https://huggingface.co");
+    cimd_only.registration_endpoint = None;
+    assert_eq!(
+        choose(&cimd_only).unwrap_err(),
+        McpAuthError::NoRegistrationPath
+    );
+    // An omitted list is treated as allowing a public client (documented on
+    // `public_client_allowed`): CIMD is chosen, and DCR would ask for `none`.
+    let mut omitted = cimd_only;
+    omitted.token_auth_methods = None;
+    assert!(public_client_allowed(&omitted));
+    assert_eq!(choose(&omitted).unwrap(), Choice::Cimd);
 }
 
 #[test]
@@ -237,4 +282,221 @@ fn an_issuer_without_published_metadata_uses_only_a_fixed_rows_endpoints() {
         discover(&NetHttp(net), &url(LINEAR_MCP), &fixed_metadata).unwrap_err(),
         McpAuthError::BadMetadata(_)
     ));
+}
+
+// Codex #860 P2: a registration whose method and secret disagree is never sealed or reused.
+
+const SUPABASE_REG: &str = "https://api.supabase.com/platform/oauth/apps/register";
+
+fn refused(net_doc: &str, reg: &str, m: &AsMetadata, issuer: &str) -> McpAuthError {
+    let v = vault();
+    let net = Net::new();
+    net.on(reg, 201, None, net_doc);
+    let err = resolve(&NetHttp(net), &v, m).unwrap_err();
+    assert!(
+        v.custody_get(&dcr_slot(issuer)).is_err(),
+        "nothing sealed for {net_doc}"
+    );
+    assert!(sealed_dcr(&v, issuer).is_none());
+    err
+}
+
+#[test]
+fn an_inconsistent_dcr_response_is_refused_and_nothing_is_cached() {
+    let sb = meta(SUPABASE_AS, "https://api.supabase.com");
+    // A confidential method without a secret (it used to become a public client).
+    assert_eq!(
+        refused(
+            r#"{"client_id":"sb-x","token_endpoint_auth_method":"client_secret_basic"}"#,
+            SUPABASE_REG,
+            &sb,
+            "https://api.supabase.com"
+        ),
+        McpAuthError::BadMetadata("client_secret")
+    );
+    // A blank secret is no secret.
+    assert_eq!(
+        refused(
+            r#"{"client_id":"sb-x","client_secret":"  ","token_endpoint_auth_method":"client_secret_post"}"#,
+            SUPABASE_REG,
+            &sb,
+            "https://api.supabase.com"
+        ),
+        McpAuthError::BadMetadata("client_secret")
+    );
+    // An omitted method is the requested one (client_secret_post here), so a secret is needed.
+    assert_eq!(
+        refused(
+            r#"{"client_id":"sb-x"}"#,
+            SUPABASE_REG,
+            &sb,
+            "https://api.supabase.com"
+        ),
+        McpAuthError::BadMetadata("client_secret")
+    );
+    // A method this client cannot perform, even with a secret (it used to become the form method).
+    assert_eq!(
+        refused(
+            &format!(
+                r#"{{"client_id":"sb-x","client_secret":"cs-{MARK}","token_endpoint_auth_method":"private_key_jwt"}}"#
+            ),
+            SUPABASE_REG,
+            &sb,
+            "https://api.supabase.com"
+        ),
+        McpAuthError::BadMetadata("token_endpoint_auth_method")
+    );
+    let stripe = meta(STRIPE_AS, "https://access.stripe.com/mcp");
+    // A public client with a secret.
+    assert_eq!(
+        refused(
+            &format!(
+                r#"{{"client_id":"st-x","client_secret":"cs-{MARK}","token_endpoint_auth_method":"none"}}"#
+            ),
+            STRIPE_REG,
+            &stripe,
+            "https://access.stripe.com/mcp"
+        ),
+        McpAuthError::BadMetadata("client_secret")
+    );
+    // A method the server does not advertise (Stripe lists only `none`).
+    assert_eq!(
+        refused(
+            &format!(
+                r#"{{"client_id":"st-x","client_secret":"cs-{MARK}","token_endpoint_auth_method":"client_secret_post"}}"#
+            ),
+            STRIPE_REG,
+            &stripe,
+            "https://access.stripe.com/mcp"
+        ),
+        McpAuthError::BadMetadata("token_endpoint_auth_method")
+    );
+    // An empty client id.
+    assert_eq!(
+        refused(
+            r#"{"client_id":"","token_endpoint_auth_method":"none"}"#,
+            STRIPE_REG,
+            &stripe,
+            "https://access.stripe.com/mcp"
+        ),
+        McpAuthError::BadMetadata("client_id")
+    );
+}
+
+#[test]
+fn an_unusable_sealed_registration_is_not_reused_and_is_replaced() {
+    let v = vault();
+    let issuer = "https://api.supabase.com";
+    let slot = dcr_slot(issuer);
+    // A record sealed before validation existed: confidential method, no secret.
+    let bad = DcrRecord {
+        issuer: issuer.to_string(),
+        client_id: "sb-stale".to_string(),
+        client_secret: None,
+        auth_method: "client_secret_basic".to_string(),
+        registered_at: 1,
+    };
+    super::store::seal(&v, &slot, serde_json::to_vec(&bad).unwrap()).unwrap();
+    assert!(
+        sealed_dcr(&v, issuer).is_none(),
+        "refresh and revoke never see it"
+    );
+    assert_eq!(
+        dcr_client(DcrRecord {
+            client_secret: None,
+            ..bad
+        })
+        .unwrap_err(),
+        McpAuthError::BadMetadata("client_secret")
+    );
+    let net = Net::new();
+    net.on(SUPABASE_REG, 201, None, &format!(r#"{{"client_id":"sb-new","client_secret":"cs-{MARK}","token_endpoint_auth_method":"client_secret_basic"}}"#));
+    let c = resolve(&NetHttp(net.clone()), &v, &meta(SUPABASE_AS, issuer)).unwrap();
+    assert!(
+        matches!(&c, Client::Confidential { client_id, basic: true, .. } if client_id.as_str() == "sb-new"),
+        "{c:?}"
+    );
+    assert_eq!(net.sent_to(SUPABASE_REG).len(), 1, "registered again");
+    assert_eq!(sealed_dcr(&v, issuer).unwrap().client_id, "sb-new");
+}
+
+/// A network seam that holds every registration POST open, so two callers overlap.
+struct SlowRegistration(std::sync::Arc<Net>);
+
+impl super::http::McpHttp for SlowRegistration {
+    fn resolve(&self, host: &str, port: u16) -> Result<Vec<std::net::IpAddr>, McpAuthError> {
+        NetHttp(self.0.clone()).resolve(host, port)
+    }
+    fn send(
+        &self,
+        url: &url::Url,
+        pinned: &[std::net::IpAddr],
+        req: super::http::Request<'_>,
+    ) -> Result<super::http::Reply, McpAuthError> {
+        if matches!(req, super::http::Request::PostJson(_)) {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+        }
+        NetHttp(self.0.clone()).send(url, pinned, req)
+    }
+}
+
+// Codex #860 P2: lookup, POST and seal are one critical section per issuer.
+#[test]
+fn concurrent_callers_for_one_issuer_register_once_and_share_the_client() {
+    let v = vault();
+    let net = Net::new();
+    // A second POST would get a different client id.
+    net.on(
+        STRIPE_REG,
+        201,
+        None,
+        r#"{"client_id":"stripe-a","token_endpoint_auth_method":"none"}"#,
+    );
+    net.on(
+        STRIPE_REG,
+        201,
+        None,
+        r#"{"client_id":"stripe-b","token_endpoint_auth_method":"none"}"#,
+    );
+    let m = meta(STRIPE_AS, "https://access.stripe.com/mcp");
+    let http = SlowRegistration(net.clone());
+    let start = std::sync::Barrier::new(2);
+    let ids: Vec<String> = std::thread::scope(|s| {
+        let calls: Vec<_> = (0..2)
+            .map(|_| {
+                s.spawn(|| {
+                    start.wait();
+                    resolve(&http, &v, &m).unwrap().client_id().to_string()
+                })
+            })
+            .collect();
+        calls.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+    assert_eq!(net.sent_to(STRIPE_REG).len(), 1, "one registration POST");
+    assert_eq!(ids, vec!["stripe-a".to_string(), "stripe-a".to_string()]);
+    assert_eq!(
+        sealed_dcr(&v, "https://access.stripe.com/mcp")
+            .unwrap()
+            .client_id,
+        "stripe-a"
+    );
+}
+
+// The vault namespaces this module writes are refused on the invoke path (moved here from the
+// L0 tripwire so this lane's PR does not edit it).
+#[test]
+fn the_mcp_token_and_dcr_slots_are_backend_reserved() {
+    use citrate_core_kit::custody::is_backend_reserved_slot;
+    assert!(is_backend_reserved_slot(
+        &super::store::token_slot("linear").unwrap()
+    ));
+    assert!(is_backend_reserved_slot(&dcr_slot(
+        "https://mcp.stripe.com"
+    )));
+    // The seal refuses any other namespace, so no other slot can be written through it.
+    let v = vault();
+    assert_eq!(
+        super::store::seal(&v, "wallet-entropy", b"x".to_vec()).unwrap_err(),
+        McpAuthError::Vault
+    );
 }

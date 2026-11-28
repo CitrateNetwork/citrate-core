@@ -3,10 +3,13 @@
 //!
 //! 1. A pre-registered client, when Citrate has a configured fixed row for the server's issuer
 //!    (rows below; the secret is in the Citrate relay, only the public id is compiled in).
-//! 2. CIMD, when the authorization server advertises `client_id_metadata_document_supported`. The
-//!    client id is [`super::CIMD_CLIENT_ID`].
+//! 2. CIMD, when the authorization server advertises `client_id_metadata_document_supported` and
+//!    accepts a public client at its token endpoint ([`public_client_allowed`]). The client id is
+//!    [`super::CIMD_CLIENT_ID`], a public client (`token_endpoint_auth_method: none`).
 //! 3. Dynamic client registration (RFC 7591), when `registration_endpoint` is present. Registered
-//!    once per issuer, sealed in `connection-dcr-<issuer hash>`, reused after.
+//!    once per issuer, sealed in `connection-dcr-<issuer hash>`, reused after. The registration is
+//!    serialized per issuer (lookup, POST and seal under one lock), and a registration whose
+//!    method and secret do not agree is refused before it is sealed and again when it is read.
 //!
 //! A fixed row without a compiled client id is skipped; if nothing else applies its reason is
 //! reported.
@@ -18,6 +21,8 @@ use crate::custody::CustodyVault;
 use crate::secret::SecretString;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, OnceLock};
 
 /// A fixed client: a provider whose authorization server offers no CIMD and no DCR. The secret
 /// is in the relay deployment (`<PROVIDER>_CLIENT_SECRET`); only the public id is compiled in.
@@ -129,13 +134,34 @@ pub(crate) enum Choice {
     Fixed(&'static FixedClient),
 }
 
+/// Whether the token endpoint accepts a public client (`token_endpoint_auth_method: none`).
+///
+/// An explicit `token_endpoint_auth_methods_supported` list must contain `none`: an issuer that
+/// lists only confidential methods (Hugging Face lists `client_secret_basic` and
+/// `client_secret_post`) would refuse a public client's token exchange, so CIMD is not chosen and
+/// DCR, if offered, registers a confidential client with an advertised method.
+///
+/// An omitted list is treated as allowing a public client. RFC 8414 says the default is
+/// `client_secret_basic`, but that default describes clients that register without declaring a
+/// method; a CIMD client declares `token_endpoint_auth_method: none` in its metadata document,
+/// which the server reads as the registration, and a DCR request states `none` and the server
+/// answers with the method it actually assigned (validated in [`validate_dcr`]). Refusing the
+/// public path on omission would leave a CIMD-only server with no path at all, while a server
+/// that does reject the public exchange fails visibly at the token endpoint with no secret sent.
+pub(crate) fn public_client_allowed(meta: &AsMetadata) -> bool {
+    match &meta.token_auth_methods {
+        None => true,
+        Some(m) => m.iter().any(|x| x == "none"),
+    }
+}
+
 /// Pick the path from the metadata alone (no network).
 pub(crate) fn choose(meta: &AsMetadata) -> Result<Choice, McpAuthError> {
     let row = fixed_for(&meta.issuer);
     if let Some(row) = row.filter(|r| r.client_id.is_some()) {
         return Ok(Choice::Fixed(row));
     }
-    if meta.cimd_supported {
+    if meta.cimd_supported && public_client_allowed(meta) {
         return Ok(Choice::Cimd);
     }
     if meta.registration_endpoint.is_some() {
@@ -242,39 +268,109 @@ pub(crate) fn resolve(
         }),
         Choice::Dcr => {
             let rec = register_or_reuse(net, vault, meta)?;
-            Ok(dcr_client(rec))
+            dcr_client(rec)
         }
     }
 }
 
-/// The client for a sealed DCR record.
-pub(crate) fn dcr_client(rec: DcrRecord) -> Client {
-    match rec.client_secret {
-        Some(secret) if !secret.is_blank() => Client::Confidential {
+/// The client for a DCR record. The record is validated first ([`validate_dcr`]), so a record
+/// that declares a confidential method without a secret never becomes a public client.
+pub(crate) fn dcr_client(rec: DcrRecord) -> Result<Client, McpAuthError> {
+    validate_dcr(&rec, None)?;
+    Ok(match rec.client_secret {
+        Some(secret) => Client::Confidential {
             client_id: rec.client_id,
             secret,
             basic: rec.auth_method == "client_secret_basic",
         },
-        _ => Client::Public {
+        None => Client::Public {
             kind: "dcr",
             client_id: rec.client_id,
         },
+    })
+}
+
+/// The token endpoint auth methods this client can perform.
+const USABLE_AUTH_METHODS: &[&str] = &["none", "client_secret_basic", "client_secret_post"];
+
+/// Whether a DCR record can be used: a non-empty client id; an effective method this client can
+/// perform (and, when `advertised` is given, one the server lists); `none` with no secret; a
+/// confidential method with a non-blank secret. Checked before sealing and on every reuse.
+pub(crate) fn validate_dcr(
+    rec: &DcrRecord,
+    advertised: Option<&[String]>,
+) -> Result<(), McpAuthError> {
+    if rec.client_id.is_empty() {
+        return Err(McpAuthError::BadMetadata("client_id"));
+    }
+    let method = rec.auth_method.as_str();
+    if !USABLE_AUTH_METHODS.contains(&method) {
+        return Err(McpAuthError::BadMetadata("token_endpoint_auth_method"));
+    }
+    if let Some(list) = advertised {
+        if !list.iter().any(|m| m == method) {
+            return Err(McpAuthError::BadMetadata("token_endpoint_auth_method"));
+        }
+    }
+    let usable_secret = rec.client_secret.as_ref().is_some_and(|s| !s.is_blank());
+    let consistent = if method == "none" {
+        // A public client carries no secret.
+        rec.client_secret.is_none()
+    } else {
+        // A confidential client needs a usable secret.
+        usable_secret
+    };
+    if consistent {
+        Ok(())
+    } else {
+        Err(McpAuthError::BadMetadata("client_secret"))
     }
 }
 
-/// The token endpoint auth method to ask for: `none` when allowed, else `client_secret_post`,
-/// else `client_secret_basic` (RFC 8414 default when the list is absent is `client_secret_basic`,
-/// but a native client asks for `none` first and lets the server say otherwise).
+/// The token endpoint auth method to ask for: `none` when a public client is allowed
+/// ([`public_client_allowed`]), else `client_secret_post`, else `client_secret_basic` (the only
+/// methods left in a list without `none` that this client can perform).
 fn wanted_auth_method(meta: &AsMetadata) -> &'static str {
-    match &meta.token_auth_methods {
-        None => "none",
-        Some(m) if m.iter().any(|x| x == "none") => "none",
-        Some(m) if m.iter().any(|x| x == "client_secret_post") => "client_secret_post",
-        Some(_) => "client_secret_basic",
+    let offers_post = meta
+        .token_auth_methods
+        .as_ref()
+        .is_some_and(|m| m.iter().any(|x| x == "client_secret_post"));
+    if public_client_allowed(meta) {
+        "none"
+    } else if offers_post {
+        "client_secret_post"
+    } else {
+        "client_secret_basic"
     }
 }
 
-/// The sealed registration for `meta.issuer`, or a new one (registered once, then reused).
+/// One lock per DCR slot (one issuer), shared by every vault in the process: the lookup, the
+/// registration POST and the seal run under it, so two callers for the same issuer get the
+/// same registration and one never overwrites the other's. Serializing across profiles too
+/// costs nothing that matters (a registration happens once per issuer per profile).
+fn registration_lock(slot: &str) -> Arc<Mutex<()>> {
+    static LOCKS: OnceLock<Mutex<HashMap<String, Arc<Mutex<()>>>>> = OnceLock::new();
+    let mut map = LOCKS
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    map.entry(slot.to_string()).or_default().clone()
+}
+
+/// The sealed, valid registration in `slot` for `issuer`, if any.
+fn reusable(
+    vault: &CustodyVault,
+    slot: &str,
+    issuer: &str,
+    advertised: Option<&[String]>,
+) -> Option<DcrRecord> {
+    let bytes = vault.custody_get(slot).ok()?;
+    let rec = serde_json::from_slice::<DcrRecord>(&bytes).ok()?;
+    (issuers_match(&rec.issuer, issuer) && validate_dcr(&rec, advertised).is_ok()).then_some(rec)
+}
+
+/// The sealed registration for `meta.issuer`, or a new one (registered once, then reused). A
+/// sealed record that fails [`validate_dcr`] is not reused: a new registration replaces it.
 pub(crate) fn register_or_reuse(
     net: &dyn McpHttp,
     vault: &CustodyVault,
@@ -284,12 +380,15 @@ pub(crate) fn register_or_reuse(
     if !vault.is_unlocked() {
         return Err(McpAuthError::Vault);
     }
-    if let Ok(bytes) = vault.custody_get(&slot) {
-        if let Ok(rec) = serde_json::from_slice::<DcrRecord>(&bytes) {
-            if issuers_match(&rec.issuer, &meta.issuer) && !rec.client_id.is_empty() {
-                return Ok(rec);
-            }
-        }
+    let lock = registration_lock(&slot);
+    let _held = lock.lock().unwrap_or_else(|p| p.into_inner());
+    if let Some(rec) = reusable(
+        vault,
+        &slot,
+        &meta.issuer,
+        meta.token_auth_methods.as_deref(),
+    ) {
+        return Ok(rec);
     }
     let endpoint = meta
         .registration_endpoint
@@ -320,9 +419,8 @@ pub(crate) fn register_or_reuse(
     }
     let ans: Answer =
         serde_json::from_str(&reply.body).map_err(|_| McpAuthError::BadMetadata("registration"))?;
-    if ans.client_id.is_empty() {
-        return Err(McpAuthError::BadMetadata("client_id"));
-    }
+    // RFC 7591 section 3.2.1: the response carries the registered metadata; an omitted method is
+    // the one requested. A blank secret is no secret.
     let rec = DcrRecord {
         issuer: meta.issuer.clone(),
         client_id: ans.client_id,
@@ -332,13 +430,13 @@ pub(crate) fn register_or_reuse(
             .unwrap_or_else(|| method.to_string()),
         registered_at: crate::connections::now_unix(),
     };
+    validate_dcr(&rec, meta.token_auth_methods.as_deref())?;
     let bytes = serde_json::to_vec(&rec).map_err(|_| McpAuthError::Vault)?;
     store::seal(vault, &slot, bytes)?;
     Ok(rec)
 }
 
-/// The sealed DCR record for `issuer` (refresh and revoke of a DCR connection need it).
+/// The sealed, valid DCR record for `issuer` (refresh and revoke of a DCR connection need it).
 pub(crate) fn sealed_dcr(vault: &CustodyVault, issuer: &str) -> Option<DcrRecord> {
-    let bytes = vault.custody_get(&dcr_slot(issuer)).ok()?;
-    serde_json::from_slice(&bytes).ok()
+    reusable(vault, &dcr_slot(issuer), issuer, None)
 }
