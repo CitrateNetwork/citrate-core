@@ -809,12 +809,20 @@ fn msgview_without_times_parses() {
         "{\"type\":\"messages\",\"messages\":[{\"sender\":\"0xaa\",\"body\":\"hi\"}]}",
     )
     .expect("an older daemon's Poll answer parses");
-    let Response::Messages { messages } = resp else { panic!("messages variant") };
+    let Response::Messages { messages } = resp else {
+        panic!("messages variant")
+    };
     assert_eq!(messages.len(), 1);
     assert_eq!(messages[0].sender, "0xaa");
     assert_eq!(messages[0].body, "hi");
-    assert_eq!(messages[0].sent_at_ms, None, "no send time from an older daemon");
-    assert_eq!(messages[0].received_at_ms, None, "no receive time from an older daemon");
+    assert_eq!(
+        messages[0].sent_at_ms, None,
+        "no send time from an older daemon"
+    );
+    assert_eq!(
+        messages[0].received_at_ms, None,
+        "no receive time from an older daemon"
+    );
 }
 
 #[test]
@@ -824,7 +832,9 @@ fn msgview_with_times_parses() {
         "{\"type\":\"messages\",\"messages\":[{\"sender\":\"0xaa\",\"body\":\"hi\",\"sentAtMs\":1700000000000,\"receivedAtMs\":1700000001000}]}",
     )
     .expect("a newer daemon's Poll answer parses");
-    let Response::Messages { messages } = resp else { panic!("messages variant") };
+    let Response::Messages { messages } = resp else {
+        panic!("messages variant")
+    };
     assert_eq!(messages[0].sent_at_ms, Some(1_700_000_000_000));
     assert_eq!(messages[0].received_at_ms, Some(1_700_000_001_000));
 }
@@ -835,7 +845,9 @@ fn roster_entry_without_names_parses() {
         "{\"type\":\"roster\",\"members\":[{\"address\":\"0xaa\",\"role\":\"owner\"}]}",
     )
     .expect("an older daemon's Roster answer parses");
-    let Response::Roster { members } = resp else { panic!("roster variant") };
+    let Response::Roster { members } = resp else {
+        panic!("roster variant")
+    };
     assert_eq!(members[0].address, "0xaa");
     assert_eq!(members[0].role, "owner");
     assert_eq!(members[0].name, None);
@@ -849,7 +861,9 @@ fn roster_entry_with_names_parses() {
         "{\"type\":\"roster\",\"members\":[{\"address\":\"0xbb\",\"role\":\"member\",\"name\":\"Dana\",\"nick\":\"D\",\"nickBy\":\"0xaa\"}]}",
     )
     .expect("a newer daemon's Roster answer parses");
-    let Response::Roster { members } = resp else { panic!("roster variant") };
+    let Response::Roster { members } = resp else {
+        panic!("roster variant")
+    };
     let rows = roster_rows(members);
     assert_eq!(
         rows,
@@ -865,7 +879,10 @@ fn roster_entry_with_names_parses() {
     let json = serde_json::to_string(&rows[0]).expect("serialize");
     assert!(json.contains("\"nickBy\":\"0xaa\""), "{json}");
     // The tuple view the invite and FL checks use is unchanged by the new fields.
-    assert_eq!(roster_pairs(rows), vec![("0xbb".to_string(), "member".to_string())]);
+    assert_eq!(
+        roster_pairs(rows),
+        vec![("0xbb".to_string(), "member".to_string())]
+    );
 }
 
 #[test]
@@ -876,24 +893,51 @@ fn groups_messages_maps_received_at_from_daemon_else_now() {
         sent_at_ms: Some(10),
         received_at_ms: Some(20),
     };
-    let older = MsgView { sender: "0xbb".into(), body: "two".into(), sent_at_ms: None, received_at_ms: None };
+    let older = MsgView {
+        sender: "0xbb".into(),
+        body: "two".into(),
+        sent_at_ms: None,
+        received_at_ms: None,
+    };
     let rows = msg_rows(vec![from_daemon, older], 99);
     assert_eq!(
         rows,
         vec![
-            MsgRow { sender: "0xaa".into(), body: "one".into(), sent_at_ms: Some(10), received_at_ms: 20 },
-            MsgRow { sender: "0xbb".into(), body: "two".into(), sent_at_ms: None, received_at_ms: 99 },
+            MsgRow {
+                sender: "0xaa".into(),
+                body: "one".into(),
+                sent_at_ms: Some(10),
+                received_at_ms: 20
+            },
+            MsgRow {
+                sender: "0xbb".into(),
+                body: "two".into(),
+                sent_at_ms: None,
+                received_at_ms: 99
+            },
         ],
         "the daemon's receive time wins; else this device's time now, and no send time is invented"
     );
     // The bridge reads camelCase, and an absent send time is an explicit null.
     let json = serde_json::to_string(&rows[1]).expect("serialize");
-    assert_eq!(json, "{\"sender\":\"0xbb\",\"body\":\"two\",\"sentAtMs\":null,\"receivedAtMs\":99}");
+    assert_eq!(
+        json,
+        "{\"sender\":\"0xbb\",\"body\":\"two\",\"sentAtMs\":null,\"receivedAtMs\":99}"
+    );
     // The commands return the rows (not the old tuples), stamped with this device's clock.
     let src = include_str!("comms.rs");
     let body = command_body(src, "groups_messages");
-    assert!(body.contains("msg_rows(messages, now_ms())"), "groups_messages maps through msg_rows:\n{body}");
-    assert!(body.contains("Vec<MsgRow>"), "groups_messages returns MsgRow:\n{body}");
+    assert!(
+        body.contains("msg_rows(messages, now_ms())"),
+        "groups_messages maps through msg_rows:\n{body}"
+    );
+    assert!(
+        body.contains("Vec<MsgRow>"),
+        "groups_messages returns MsgRow:\n{body}"
+    );
     let body = command_body(src, "groups_roster");
-    assert!(body.contains("Vec<RosterRow>"), "groups_roster returns RosterRow:\n{body}");
+    assert!(
+        body.contains("Vec<RosterRow>"),
+        "groups_roster returns RosterRow:\n{body}"
+    );
 }

@@ -7,6 +7,12 @@ export type GroupRole = "owner" | "admin" | "member" | "guest" | "agent";
 export interface GroupMember {
   address: string;
   role: GroupRole;
+  /** The member's self-set name from the daemon roster (L4-WP05); null when the daemon has none. */
+  name?: string | null;
+  /** The owner/admin nickname for this member from the daemon roster (L4-WP05). */
+  nick?: string | null;
+  /** The comms address of the owner or admin who set `nick`. */
+  nickBy?: string | null;
 }
 export interface Group {
   id: string;
@@ -21,7 +27,30 @@ export interface GroupMessage {
   groupId: string;
   sender: string;
   body: string;
+  /** The sort key: `sentAt` when it is trusted (see `sendTimeTrust`), else `receivedAt`. Retained
+   *  history from before L4-WP04 carries only `ts`, which was the receipt time. */
   ts: number;
+  /** The sender's send time, stamped inside the MLS plaintext (citrate-comms L4-WP06); null from an
+   *  older daemon or sender. A claim by the sender's clock, so it orders the thread only when trusted. */
+  sentAt?: number | null;
+  /** When this device received the message: the daemon's decrypt time, else the bridge's read time. */
+  receivedAt?: number;
+}
+
+/** A send time may be at most this far ahead of the receive time and still be trusted (clock skew). */
+export const SENT_AT_MAX_AHEAD_MS = 5 * 60_000;
+/** A send time may be at most this far behind the receive time and still be trusted (a member offline
+ *  for weeks still delivers in send order; anything older is a wrong clock). */
+export const SENT_AT_MAX_BEHIND_MS = 30 * 24 * 60 * 60_000;
+
+/** How far a sender's claimed send time can be believed, against this device's receive time:
+ *  "trusted" inside the window, "ahead" or "behind" outside it, "none" when there is no send time. */
+export type SendTimeTrust = "trusted" | "ahead" | "behind" | "none";
+export function sendTimeTrust(sentAt: number | null | undefined, receivedAt: number): SendTimeTrust {
+  if (sentAt == null || !Number.isFinite(sentAt)) return "none";
+  if (sentAt > receivedAt + SENT_AT_MAX_AHEAD_MS) return "ahead";
+  if (sentAt < receivedAt - SENT_AT_MAX_BEHIND_MS) return "behind";
+  return "trusted";
 }
 export interface GroupsDomain {
   create(kind: Group["kind"], name: string): Promise<Group>;

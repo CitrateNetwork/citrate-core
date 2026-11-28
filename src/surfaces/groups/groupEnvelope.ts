@@ -53,9 +53,22 @@ export interface HermesEnvelope {
   draft: RoundDraft | null;
 }
 
+/** The message times a top-level item keeps for its meta line (L4-WP04); absent on retained history
+ *  from before send times. */
+export interface ItemTimes {
+  sentAt?: number | null;
+  receivedAt?: number;
+}
+
 export type ThreadItem =
-  | { kind: "message"; ref: string; sender: string; text: string; ts: number; replies: ReplyItem[] }
-  | { kind: "hermes"; ref: string; device: string; to: string; text: string; read: string[]; draft: RoundDraft | null; ts: number; replies: ReplyItem[] };
+  | ({ kind: "message"; ref: string; sender: string; text: string; ts: number; replies: ReplyItem[] } & ItemTimes)
+  | ({ kind: "hermes"; ref: string; device: string; to: string; text: string; read: string[]; draft: RoundDraft | null; ts: number; replies: ReplyItem[] } & ItemTimes);
+
+/** The times of `m` that are present (none are added for history that never had them). */
+const itemTimes = (m: GroupMessage): ItemTimes => ({
+  ...(m.sentAt !== undefined ? { sentAt: m.sentAt } : {}),
+  ...(m.receivedAt !== undefined ? { receivedAt: m.receivedAt } : {}),
+});
 
 export interface ReplyItem {
   ref: string;
@@ -194,15 +207,15 @@ export function threadModel(messages: GroupMessage[]): ThreadItem[] {
         parent.replies.push({ ref, sender: m.sender, text: reply.text });
         continue;
       }
-      const item: ThreadItem = { kind: "message", ref, sender: m.sender, text: reply.text, ts: m.ts, replies: [] };
+      const item: ThreadItem = { kind: "message", ref, sender: m.sender, text: reply.text, ts: m.ts, replies: [], ...itemTimes(m) };
       items.push(item);
       byRef.set(ref, item);
       continue;
     }
     const h = decodeHermes(body);
     const item: ThreadItem = h
-      ? { kind: "hermes", ref, device: m.sender, to: h.to, text: h.text, read: h.read, draft: h.draft, ts: m.ts, replies: [] }
-      : { kind: "message", ref, sender: m.sender, text: strayMarkText(body) ?? body, ts: m.ts, replies: [] };
+      ? { kind: "hermes", ref, device: m.sender, to: h.to, text: h.text, read: h.read, draft: h.draft, ts: m.ts, replies: [], ...itemTimes(m) }
+      : { kind: "message", ref, sender: m.sender, text: strayMarkText(body) ?? body, ts: m.ts, replies: [], ...itemTimes(m) };
     if (!byRef.has(ref)) byRef.set(ref, item);
     items.push(item);
   }
