@@ -220,3 +220,50 @@ fn the_serve_plan_reader_agrees_on_shared_facts() {
         assert_eq!(ours.context_length, plan.context_length);
     }
 }
+
+// Review of #928: the tools marker is a Jinja reference to `tools`, not the word anywhere.
+#[test]
+fn the_tools_marker_needs_a_jinja_reference_to_tools() {
+    use super::gguf_meta::template_markers;
+    let tools = |t: &str| template_markers(t.as_bytes()).tools;
+    assert!(tools("{%- if tools %}x{%- endif %}"));
+    assert!(tools("{% for tool in tools %}{{ tool }}{% endfor %}"));
+    assert!(tools("{{- tools | tojson }}"));
+    assert!(tools("{%- if tools is defined and tools %}"));
+    assert!(!tools("You have no tools. Answer in prose."), "plain text");
+    assert!(
+        !tools("{{ toolset }}{% if mytools %}"),
+        "a longer identifier"
+    );
+    assert!(
+        !tools("{{ 'tools' }}"),
+        "a quoted string is not the variable"
+    );
+    assert!(!tools("{# tools #}"), "a Jinja comment");
+}
+
+// Review of #928: `read_from` applies the 64 MiB header bound itself, not only `read`.
+#[test]
+fn read_from_applies_the_header_bound() {
+    use std::io::Read;
+    // Five 16 MiB strings (each within the string bound): 80 MiB of header in total.
+    const MIB16: u64 = 16 * 1024 * 1024;
+    let mut head = gguf(3, &[]);
+    head[16..24].copy_from_slice(&5u64.to_le_bytes());
+    let mut r: Box<dyn Read> = Box::new(std::io::Cursor::new(head));
+    for k in 0..5 {
+        let mut kv = Vec::new();
+        put_str(&mut kv, &format!("pad.{k}"));
+        kv.extend_from_slice(&8u32.to_le_bytes());
+        kv.extend_from_slice(&MIB16.to_le_bytes());
+        r = Box::new(
+            r.chain(std::io::Cursor::new(kv))
+                .chain(std::io::repeat(b'x').take(MIB16)),
+        );
+    }
+    assert_eq!(
+        read_from(&mut r),
+        None,
+        "an 80 MiB header is over the bound"
+    );
+}

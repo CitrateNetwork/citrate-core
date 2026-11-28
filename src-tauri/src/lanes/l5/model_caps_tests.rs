@@ -311,6 +311,183 @@ fn a_projector_or_adapter_file_is_not_a_chat_model() {
     assert!(!c.usable.get(CapName::Text));
 }
 
+/// A projector written by llama.cpp's older `convert_image_encoder_to_gguf.py`: a clip
+/// architecture and the encoder flag, no `general.type`.
+fn legacy_clip() -> Vec<u8> {
+    gguf(
+        3,
+        &[
+            ("general.architecture", V::s("clip")),
+            ("clip.has_vision_encoder", V::Bool(true)),
+            ("clip.has_text_encoder", V::Bool(false)),
+            ("clip.projector_type", V::s("mlp")),
+        ],
+    )
+}
+
+/// A LoRA adapter that records `adapter.type` but no `general.type`.
+fn bare_lora() -> Vec<u8> {
+    gguf(
+        3,
+        &[
+            ("general.architecture", V::s("llama")),
+            ("adapter.type", V::s("lora")),
+        ],
+    )
+}
+
+/// An embedding model's weights (an encoder-only architecture): not chat weights.
+fn embedding_weights() -> Vec<u8> {
+    gguf(
+        3,
+        &[
+            ("general.architecture", V::s("nomic-bert")),
+            ("nomic-bert.context_length", V::U32(2048)),
+            ("nomic-bert.pooling_type", V::U32(1)),
+        ],
+    )
+}
+
+// Review of #928 (blocking): a legacy projector or an adapter without general.type.
+#[test]
+fn a_projector_or_adapter_without_general_type_is_not_a_chat_model() {
+    for (name, bytes) in [("legacy clip", legacy_clip()), ("bare lora", bare_lora())] {
+        let c = derive(&CapInputs {
+            served: Some(served(8192, false)),
+            ..local(meta(&bytes))
+        });
+        for cap in CapName::ALL {
+            assert_eq!(c.caps.get(cap), CapState::No, "{name}: {cap:?}");
+            assert!(!c.usable.get(cap), "{name}: {cap:?} usable");
+        }
+        assert!(
+            !c.evidence_for("text").is_empty(),
+            "{name}: the no has evidence"
+        );
+    }
+}
+
+// Review of #928 (non-blocking): text is for chat-capable weights, not an embedding model.
+#[test]
+fn an_embedding_architecture_is_not_claimed_as_text() {
+    let c = derive(&CapInputs {
+        served: Some(served(2048, false)),
+        ..local(meta(&embedding_weights()))
+    });
+    assert_eq!(c.caps.get(CapName::Text), CapState::Unknown);
+    assert!(!c.usable.get(CapName::Text));
+    assert_eq!(c.context.trained_tokens, Some(2048));
+}
+
+// Review of #928 (blocking): the loaded projector's header beats the HF pipeline tag.
+#[test]
+fn the_projector_header_overrules_the_hf_pipeline_tag() {
+    let flags = |v: bool, a: bool| {
+        meta(&gguf(
+            3,
+            &[
+                ("general.architecture", V::s("clip")),
+                ("general.type", V::s("mmproj")),
+                ("clip.has_vision_encoder", V::Bool(v)),
+                ("clip.has_audio_encoder", V::Bool(a)),
+            ],
+        ))
+    };
+    let c = derive(&CapInputs {
+        mmproj: Some(flags(true, false)),
+        served: Some(served(8192, true)),
+        hf: Some(gemma_hf()),
+        ..local(meta(&gemma4_weights()))
+    });
+    assert_eq!(c.caps.get(CapName::Vision), CapState::Yes);
+    assert!(c.usable.get(CapName::Vision));
+    assert_eq!(
+        c.caps.get(CapName::AudioIn),
+        CapState::Unknown,
+        "the projector has no audio encoder; any-to-any does not add one"
+    );
+    assert!(!c.usable.get(CapName::AudioIn));
+    assert!(c.needs.iter().all(|n| n.cap != CapName::AudioIn));
+
+    let c = derive(&CapInputs {
+        mmproj: Some(flags(false, false)),
+        served: Some(served(8192, true)),
+        hf: Some(gemma_hf()),
+        ..local(meta(&gemma4_weights()))
+    });
+    assert_eq!(c.caps.get(CapName::Vision), CapState::Unknown);
+    assert!(!c.usable.get(CapName::Vision));
+
+    // Served with --mmproj but no projector header passed in: the HF claim stays a yes, but it
+    // is not usable until the projector's own header says so.
+    let c = derive(&CapInputs {
+        served: Some(served(8192, true)),
+        hf: Some(gemma_hf()),
+        ..local(meta(&gemma4_weights()))
+    });
+    assert_eq!(c.caps.get(CapName::AudioIn), CapState::Yes);
+    assert!(!c.usable.get(CapName::AudioIn));
+    assert!(!c.usable.get(CapName::Vision));
+}
+
+// Review of #928 (follow-up): the card's license_link is author-controlled; only https passes.
+#[test]
+fn a_licence_link_that_is_not_https_is_dropped() {
+    for bad in [
+        "javascript:alert(1)",
+        "file:///etc/passwd",
+        "tauri://localhost",
+        "http://x.y",
+    ] {
+        let hf = HfModelInfo {
+            license: Some("other".into()),
+            license_name: Some("custom".into()),
+            license_link: Some(bad.into()),
+            ..HfModelInfo::default()
+        };
+        let c = derive(&CapInputs {
+            hf: Some(hf),
+            ..local(bare_weights())
+        });
+        assert_eq!(c.license.url, None, "{bad}");
+    }
+    let hf = HfModelInfo {
+        license: Some("mit".into()),
+        license_link: Some("javascript:alert(1)".into()),
+        ..HfModelInfo::default()
+    };
+    let c = derive(&CapInputs {
+        hf: Some(hf),
+        ..local(bare_weights())
+    });
+    assert_eq!(
+        c.license.url.as_deref(),
+        Some("https://spdx.org/licenses/MIT.html"),
+        "the SPDX page replaces a dropped link"
+    );
+}
+
+// Review of #928 (follow-up): a real SPDX id that is not open is still reported as SPDX.
+#[test]
+fn a_known_spdx_id_that_is_not_open_keeps_its_id_and_needs_acceptance() {
+    for (card, spdx) in [
+        ("cc-by-nc-4.0", "CC-BY-NC-4.0"),
+        ("gpl-3.0", "GPL-3.0-only"),
+        ("agpl-3.0", "AGPL-3.0-only"),
+    ] {
+        let hf = HfModelInfo {
+            license: Some(card.into()),
+            ..HfModelInfo::default()
+        };
+        let c = derive(&CapInputs {
+            hf: Some(hf),
+            ..local(bare_weights())
+        });
+        assert_eq!(c.license.spdx.as_deref(), Some(spdx), "{card}");
+        assert_eq!(c.license.acceptance, Acceptance::Needed, "{card}");
+    }
+}
+
 fn vendor(connected: bool) -> VendorCaps {
     VendorCaps {
         caps: CapMap {
@@ -435,6 +612,9 @@ fn gguf_variants() -> Vec<Option<GgufMeta>> {
         Some(meta(&gemma4_weights())),
         Some(meta(&gemma4_mmproj())),
         Some(meta(&adapter)),
+        Some(meta(&legacy_clip())),
+        Some(meta(&bare_lora())),
+        Some(meta(&embedding_weights())),
     ]
 }
 
@@ -473,6 +653,11 @@ fn hf_variants() -> Vec<Option<HfModelInfo>> {
             license: Some("other".into()),
             gated: Some(true),
             ..HfModelInfo::default()
+        }),
+        Some(HfModelInfo {
+            pipeline_tag: Some("audio-text-to-text".into()),
+            license_link: Some("javascript:alert(1)".into()),
+            ..gemma_hf()
         }),
     ]
 }
@@ -549,15 +734,74 @@ fn derive_never_yields_usable_without_yes_exhaustively() {
             }
         }
     }
-    assert_eq!(checked, 5 * 5 * 4 * 21 * 3 * 2);
+    assert_eq!(checked, 8 * 5 * 5 * 21 * 3 * 2);
+}
+
+/// Written apart from `derive`: a projector or adapter by any of the header facts that mark one.
+fn is_non_model(g: &GgufMeta) -> bool {
+    matches!(g.general_type.as_deref(), Some("mmproj" | "adapter"))
+        || g.architecture.as_deref() == Some("clip")
+        || g.has_vision_encoder
+        || g.has_audio_encoder
+        || g.adapter_type.is_some()
 }
 
 fn check_invariants(i: &CapInputs, c: &ModelCapabilities) {
-    let non_model = i
-        .gguf
-        .as_ref()
-        .and_then(|g| g.general_type.as_deref())
-        .is_some_and(|t| t == "mmproj" || t == "adapter");
+    let non_model = i.gguf.as_ref().is_some_and(is_non_model);
+    if non_model {
+        for cap in CapName::ALL {
+            let vendor_yes = i
+                .vendor
+                .as_ref()
+                .is_some_and(|v| v.caps.get(cap) == CapState::Yes);
+            if !vendor_yes {
+                assert_eq!(
+                    c.caps.get(cap),
+                    CapState::No,
+                    "{cap:?} of a non-model: {i:?}"
+                );
+            }
+        }
+    }
+    // Once the projector header is read it decides local vision and audio in; usable seeing or
+    // hearing on the local route needs that header's flag and a server started with --mmproj.
+    for (cap, flag) in [
+        (
+            CapName::Vision,
+            i.mmproj.as_ref().map(|p| p.has_vision_encoder),
+        ),
+        (
+            CapName::AudioIn,
+            i.mmproj.as_ref().map(|p| p.has_audio_encoder),
+        ),
+    ] {
+        let vendor_yes = i
+            .vendor
+            .as_ref()
+            .is_some_and(|v| v.caps.get(cap) == CapState::Yes);
+        if flag == Some(false) && !vendor_yes {
+            assert_ne!(
+                c.caps.get(cap),
+                CapState::Yes,
+                "{cap:?} against the projector: {i:?}"
+            );
+        }
+        let cloud = i
+            .vendor
+            .as_ref()
+            .is_some_and(|v| v.connected && v.caps.get(cap) == CapState::Yes);
+        if c.usable.get(cap) && !cloud {
+            let served_mmproj = i.served.as_ref().is_some_and(|s| s.mmproj);
+            assert!(
+                flag == Some(true) && served_mmproj,
+                "{cap:?} usable locally without a loaded projector that has it: {i:?}"
+            );
+        }
+    }
+    // A licence link is rendered as a link: https only.
+    if let Some(url) = &c.license.url {
+        assert!(url.starts_with("https://"), "licence url {url}: {i:?}");
+    }
     for cap in CapName::ALL {
         let st = c.caps.get(cap);
         // usable implies yes.
