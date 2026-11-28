@@ -111,7 +111,12 @@ impl Net {
 pub(super) struct NetHttp(pub Arc<Net>);
 
 impl McpHttp for NetHttp {
-    fn resolve(&self, host: &str, _port: u16) -> Result<Vec<IpAddr>, McpAuthError> {
+    fn resolve(
+        &self,
+        host: &str,
+        _port: u16,
+        _deadline: std::time::Instant,
+    ) -> Result<Vec<IpAddr>, McpAuthError> {
         Ok(self
             .0
             .dns
@@ -126,6 +131,7 @@ impl McpHttp for NetHttp {
         url: &url::Url,
         pinned: &[IpAddr],
         req: Request<'_>,
+        _deadline: std::time::Instant,
     ) -> Result<Reply, McpAuthError> {
         assert!(!pinned.is_empty(), "a request is always pinned");
         let mut s = Sent {

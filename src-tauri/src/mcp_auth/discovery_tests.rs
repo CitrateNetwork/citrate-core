@@ -7,6 +7,7 @@ use super::fixtures::*;
 use super::http::{self, Request};
 use super::McpAuthError;
 use std::net::{IpAddr, Ipv4Addr};
+use std::time::Instant;
 
 fn no_fallback(_: &str) -> Option<AsMetadata> {
     None
@@ -379,7 +380,7 @@ fn discovery_refuses_http_and_private_addresses() {
 /// A seam that fails every request with one error (size cap or deadline hit in the transport).
 struct Failing(McpAuthError);
 impl super::http::McpHttp for Failing {
-    fn resolve(&self, _: &str, _: u16) -> Result<Vec<IpAddr>, McpAuthError> {
+    fn resolve(&self, _: &str, _: u16, _: Instant) -> Result<Vec<IpAddr>, McpAuthError> {
         Ok(vec![PUBLIC_IP])
     }
     fn send(
@@ -387,6 +388,7 @@ impl super::http::McpHttp for Failing {
         _: &url::Url,
         _: &[IpAddr],
         _: Request<'_>,
+        _: Instant,
     ) -> Result<http::Reply, McpAuthError> {
         Err(self.0.clone())
     }
