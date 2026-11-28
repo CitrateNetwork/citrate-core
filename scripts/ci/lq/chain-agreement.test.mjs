@@ -307,3 +307,34 @@ describe("plan shape-checks the node.rs launch constants", () => {
     expect(() => checkLaunchConstants(nodeRs.replace(/const NODE_BLOCK_V2_ENV: &str = "[^"]*";/, ""))).toThrow(/NODE_BLOCK_V2_ENV/);
   });
 });
+
+// Independent review (P1 x2, P2): the judging scripts and the r1007 reference are always the default
+// branch tip's (never HEAD on a dispatch, never another base branch's on a PR to it); a PR to any
+// other base fails the scope; a dispatch cannot bound the run below 5000 blocks; summarize refuses an
+// anchor below 5000.
+describe("the judge is the default branch, the bound is at least 5000 blocks", () => {
+  const wf = fs.readFileSync(path.join(repo, ".github", "workflows", "lq-chain-agreement.yml"), "utf8");
+  const code = wf.split("\n").filter((l) => !/^\s*#/.test(l)).join("\n");
+  const scope = code.slice(code.indexOf("\n  scope:"), code.indexOf("\n  leg:"));
+
+  it("the scope job reads the scripts and the reference from the default branch tip, for every event", () => {
+    expect(scope).toMatch(/DEFAULT_BRANCH: \$\{\{ github\.event\.repository\.default_branch \}\}/);
+    expect(scope).toMatch(/base=\$\(git rev-parse --verify "refs\/remotes\/origin\/\$DEFAULT_BRANCH\^\{commit\}"\)/);
+    expect(scope).not.toMatch(/base=HEAD/);
+    expect(scope).not.toMatch(/base="\$PR_BASE"/);
+  });
+
+  it("a pull_request to another base branch fails the scope", () => {
+    expect(scope).toMatch(/PR_BASE_REF: \$\{\{ github\.event\.pull_request\.base\.ref \}\}/);
+    expect(scope).toMatch(/\[ "\$PR_BASE_REF" = "\$DEFAULT_BRANCH" \] \|\| \{ echo "::error[^\n]*exit 1; \}/);
+  });
+
+  it("a dispatch cannot bound the run below 5000 blocks", () => {
+    expect(code).toMatch(/\(\( IN_BLOCKS >= 5000 \)\) \|\| \{ echo "::error[^\n]*exit 1; \}/);
+  });
+
+  it("summarize refuses an agreement anchor below 5000", () => {
+    expect(() => summarize(verdict({ heights: [0, 1000, 2000, 3000, 4000] }), negative(), opts())).toThrow(/below 5000/);
+    expect(summarize(verdict(), negative(), opts()).height).toBe(5342);
+  });
+});
