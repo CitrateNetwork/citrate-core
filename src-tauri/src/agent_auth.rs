@@ -416,10 +416,11 @@ impl AgentHomes {
         }
     }
 
-    /// Replace `<home>/<dirs...>/<file>` with `bytes` (owner-only), through handles that never
-    /// follow a link: each folder is opened (or made, `0700`) relative to its parent's handle, and
-    /// the file is written as a new exclusive temp file renamed over it relative to the last one.
-    /// Swapping a folder for a link between steps cannot redirect the write out of the home.
+    /// Write `<home>/<dirs...>/<file>` with `bytes` (owner-only), through handles that never follow
+    /// a link: each folder is opened (or made, `0700`) relative to its parent's handle, and the file
+    /// relative to the last one, refused when it is a link, not a regular file, or hard-linked
+    /// elsewhere. Swapping a folder for a link between steps cannot redirect the write out of the
+    /// home.
     pub fn write_in_home(
         &self,
         id: &AgentId,
@@ -434,8 +435,7 @@ impl AgentHomes {
             let dir =
                 nf_open_chain(self.base(), &names, true)?.ok_or_else(|| refused_link(&names))?;
             let c = nofollow::cname(file).map_err(|e| io("a config file name", e))?;
-            nofollow::replace_file_at(&dir, &c, bytes)
-                .map_err(|e| io("write the agent's config", e))
+            nofollow::write_file_at(&dir, &c, bytes).map_err(|e| io("write the agent's config", e))
         }
         #[cfg(not(unix))]
         {
@@ -709,58 +709,53 @@ mod nofollow {
         Ok(Some(out))
     }
 
-    /// Replace `name` inside `dir` with `bytes`: a NEW owner-only temp file is created beside it
-    /// (`O_CREAT | O_EXCL | O_NOFOLLOW`, so nothing already at that name is opened), written,
-    /// fsynced and renamed over `name` relative to the same handle (a link at `name` is replaced,
-    /// never followed). On a failure the temp file is removed.
-    pub(super) fn replace_file_at(dir: &OwnedFd, name: &CStr, bytes: &[u8]) -> io::Result<()> {
-        use std::sync::atomic::{AtomicU64, Ordering};
-        static SEQ: AtomicU64 = AtomicU64::new(0);
-        for _ in 0..64 {
-            let n = SEQ.fetch_add(1, Ordering::Relaxed);
-            let tmp = cname(&format!(
-                "{}.tmp-{}-{n}",
-                name.to_string_lossy(),
-                std::process::id()
-            ))?;
-            // SAFETY: as in `read_file_at`; the mode is the variadic third argument.
-            let fd = unsafe {
-                libc::openat(
-                    dir.as_raw_fd(),
-                    tmp.as_ptr(),
-                    libc::O_WRONLY
-                        | libc::O_CREAT
-                        | libc::O_EXCL
-                        | libc::O_NOFOLLOW
-                        | libc::O_CLOEXEC,
-                    0o600 as libc::c_uint,
-                )
-            };
-            let fd = match fd_or_err(fd) {
-                Ok(fd) => fd,
-                Err(e) if e.raw_os_error() == Some(libc::EEXIST) => continue,
-                Err(e) => return Err(e),
-            };
-            let written = (|| {
-                let mut f = std::fs::File::from(fd);
-                io::Write::write_all(&mut f, bytes)?;
-                f.sync_all()?;
-                // SAFETY: `dir` is open; both names are valid C strings for the call.
-                rc(unsafe {
-                    libc::renameat(
-                        dir.as_raw_fd(),
-                        tmp.as_ptr(),
+    /// Write `bytes` as the whole of `name` inside `dir`, without following a link: the file is
+    /// created exclusively (`O_CREAT | O_EXCL | O_NOFOLLOW`, `0600`) or, when it exists, opened
+    /// with `O_NOFOLLOW` (a link there is refused with ELOOP). The open file must be a regular
+    /// file this user owns with exactly one link, so a hard link the agent planted to a file
+    /// outside its home is refused, never truncated; then it is narrowed to `0600`, truncated,
+    /// written and fsynced through that one handle. Not atomic: Core rewrites these configs on
+    /// every launch, so a write cut short is replaced by the next one.
+    pub(super) fn write_file_at(dir: &OwnedFd, name: &CStr, bytes: &[u8]) -> io::Result<()> {
+        // SAFETY: `dir` is open and `name` valid for the call; the mode is the variadic argument.
+        let created = unsafe {
+            libc::openat(
+                dir.as_raw_fd(),
+                name.as_ptr(),
+                libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+                0o600 as libc::c_uint,
+            )
+        };
+        let fd = match fd_or_err(created) {
+            Ok(fd) => fd,
+            Err(e) if e.raw_os_error() == Some(libc::EEXIST) => {
+                // SAFETY: as above.
+                fd_or_err(unsafe {
+                    libc::openat(
                         dir.as_raw_fd(),
                         name.as_ptr(),
+                        libc::O_WRONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC,
                     )
-                })
-            })();
-            if written.is_err() {
-                let _ = unlink_at(dir, &tmp, 0);
+                })?
             }
-            return written;
+            Err(e) => return Err(e),
+        };
+        let mut st = std::mem::MaybeUninit::<libc::stat>::uninit();
+        // SAFETY: `fd` is open and `st` is a valid out pointer fstat fills on success.
+        rc(unsafe { libc::fstat(fd.as_raw_fd(), st.as_mut_ptr()) })?;
+        // SAFETY: fstat returned 0, so it wrote the whole struct.
+        let st = unsafe { st.assume_init() };
+        // SAFETY: geteuid has no preconditions.
+        let mine = st.st_uid == unsafe { libc::geteuid() };
+        if (st.st_mode & libc::S_IFMT) != libc::S_IFREG || st.st_nlink != 1 || !mine {
+            return Err(io::Error::from_raw_os_error(libc::ELOOP));
         }
-        Err(io::Error::from(io::ErrorKind::AlreadyExists))
+        // SAFETY: `fd` is open.
+        rc(unsafe { libc::fchmod(fd.as_raw_fd(), 0o600) })?;
+        let mut f = std::fs::File::from(fd);
+        f.set_len(0)?;
+        io::Write::write_all(&mut f, bytes)?;
+        f.sync_all()
     }
 }
 

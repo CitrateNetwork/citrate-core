@@ -348,17 +348,25 @@ fn the_route_config_write_never_follows_a_link_it_finds_at_any_step() {
     assert!(homes.write_in_home(&id, &[".claude"], "settings.json", b"{}").is_err());
     assert!(homes.read_in_home(&id, &[".claude"], "settings.json").is_err());
     assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0);
-    // A link at the file itself: the read refuses it, and a write replaces the link, never its target.
+    // A link at the file itself: read and write both refuse it, and its target is untouched.
     std::fs::remove_file(home.join(".claude")).unwrap();
     std::fs::create_dir(home.join(".claude")).unwrap();
     let victim = outside.join("victim.json");
     std::fs::write(&victim, b"keep").unwrap();
-    std::os::unix::fs::symlink(&victim, home.join(".claude/settings.json")).unwrap();
+    let target = home.join(".claude/settings.json");
+    std::os::unix::fs::symlink(&victim, &target).unwrap();
     assert!(homes.read_in_home(&id, &[".claude"], "settings.json").is_err());
-    homes.write_in_home(&id, &[".claude"], "settings.json", b"{\"a\":1}").unwrap();
+    assert!(homes.write_in_home(&id, &[".claude"], "settings.json", b"{}").is_err());
     assert_eq!(std::fs::read(&victim).unwrap(), b"keep", "the link's target is untouched");
-    let m = std::fs::symlink_metadata(home.join(".claude/settings.json")).unwrap();
-    assert!(m.is_file(), "the link was replaced by the file");
+    // A hard link to a file outside the home: refused, never truncated.
+    std::fs::remove_file(&target).unwrap();
+    std::fs::hard_link(&victim, &target).unwrap();
+    assert!(homes.write_in_home(&id, &[".claude"], "settings.json", b"{}").is_err());
+    assert_eq!(std::fs::read(&victim).unwrap(), b"keep", "the hard link's other name is untouched");
+    std::fs::remove_file(&target).unwrap();
+    homes.write_in_home(&id, &[".claude"], "settings.json", b"{\"a\":1}").unwrap();
+    let m = std::fs::symlink_metadata(&target).unwrap();
+    assert!(m.is_file(), "a regular file Core wrote");
     assert_eq!(homes.read_in_home(&id, &[".claude"], "settings.json").unwrap().as_deref(), Some("{\"a\":1}"));
     use std::os::unix::fs::PermissionsExt as _;
     assert_eq!(m.permissions().mode() & 0o777, 0o600);
