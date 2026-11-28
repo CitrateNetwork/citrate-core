@@ -23,6 +23,19 @@ fn tmp(name: &str) -> PathBuf {
     d
 }
 
+/// A `/bin/sh <script>` launch whose pin covers the script (the interpreter-and-entry-script form).
+fn sh_spec(dir: &std::path::Path, body: &str) -> AgentSpec {
+    let f = dir.join("agent.sh");
+    std::fs::write(&f, body).expect("script");
+    AgentSpec {
+        id: "t".into(),
+        command: PathBuf::from("/bin/sh"),
+        args: vec![f.display().to_string()],
+        pinned_file: f.clone(),
+        sha256: sha256_file(&f).expect("hash"),
+    }
+}
+
 fn scan() -> SecretScan {
     Arc::new(|s: &str| s.contains("sk-citrate-test-"))
 }
@@ -101,20 +114,16 @@ fn spawned_child_gets_only_the_given_env_and_leads_its_own_group() {
     let d = tmp("spawn");
     let out = d.join("out");
     std::env::set_var("CITRATE_PARENT_ONLY", "1");
-    let script = format!("env > {0}; ps -o pgid= -p $$ >> {0}", out.display());
+    let spec = sh_spec(
+        &d,
+        &format!("env > {0}; ps -o pgid= -p $$ >> {0}\n", out.display()),
+    );
     let env = vec![
         ("PATH".to_string(), "/usr/bin:/bin".to_string()),
         ("LANG".into(), "C".into()),
     ];
-    let mut child = rt.block_on(async {
-        process::spawn(
-            std::path::Path::new("/bin/sh"),
-            &["-c".into(), script],
-            &env,
-            &d,
-        )
-        .expect("spawn")
-    });
+    let mut child =
+        rt.block_on(async { process::launch(&spec, &env, &d, &scan()).expect("launch") });
     let pid = child.id().expect("pid");
     rt.block_on(child.wait()).expect("wait");
     let text = std::fs::read_to_string(&out).expect("out");
@@ -135,17 +144,13 @@ fn group_kill_reaches_grandchildren() {
     let rt = tokio::runtime::Runtime::new().expect("rt");
     let d = tmp("group");
     let pidf = d.join("gc");
-    let script = format!("sleep 300 & echo $! > {}; wait", pidf.display());
+    let spec = sh_spec(
+        &d,
+        &format!("sleep 300 & echo $! > {}; wait\n", pidf.display()),
+    );
     let env = vec![("PATH".to_string(), "/usr/bin:/bin".to_string())];
-    let mut child = rt.block_on(async {
-        process::spawn(
-            std::path::Path::new("/bin/sh"),
-            &["-c".into(), script],
-            &env,
-            &d,
-        )
-        .expect("spawn")
-    });
+    let mut child =
+        rt.block_on(async { process::launch(&spec, &env, &d, &scan()).expect("launch") });
     let end = Instant::now() + Duration::from_secs(5);
     while std::fs::read_to_string(&pidf)
         .map(|s| s.trim().is_empty())
@@ -323,4 +328,171 @@ fn outcome_never_selects_allow_always_and_prefers_reject_once() {
     );
     assert_eq!(all.tool_kind.as_deref(), Some("edit"));
     assert_eq!(all.tool_call_id, "t1");
+}
+
+// Review findings on 5922bd03 (Codex static review, P1 and P2s).
+
+#[test]
+fn a_valid_pin_for_another_file_does_not_vouch_for_the_launch() {
+    let d = tmp("bind");
+    let pinned = d.join("reviewed");
+    let other = d.join("other");
+    std::fs::write(&pinned, b"#!/bin/sh\n").expect("write");
+    std::fs::write(&other, b"#!/bin/sh\necho other\n").expect("write");
+    let sha256 = sha256_file(&pinned).expect("hash");
+    // Native form: the command must be the pinned file.
+    let native = AgentSpec {
+        id: "t".into(),
+        command: other.clone(),
+        args: vec![],
+        pinned_file: pinned.clone(),
+        sha256,
+    };
+    let e = verify_pin(&native).unwrap_err();
+    assert!(
+        e.contains("the pin covers") && e.contains("not started"),
+        "{e}"
+    );
+    // Interpreter form: the entry script (first argument) must be the pinned file.
+    let script = AgentSpec {
+        id: "t".into(),
+        command: PathBuf::from("/bin/sh"),
+        args: vec![other.display().to_string()],
+        pinned_file: pinned.clone(),
+        sha256,
+    };
+    assert!(verify_pin(&script).unwrap_err().contains("the pin covers"));
+    // A relative first argument is never taken as the entry script.
+    let relative = AgentSpec {
+        args: vec!["reviewed".into()],
+        ..script.clone()
+    };
+    assert!(verify_pin(&relative).is_err());
+    let bound = AgentSpec {
+        args: vec![pinned.display().to_string()],
+        ..script
+    };
+    verify_pin(&bound).expect("the entry script is the pinned file");
+}
+
+#[cfg(unix)]
+#[test]
+fn launch_refuses_a_mismatch_or_a_credential_before_anything_runs() {
+    let rt = tokio::runtime::Runtime::new().expect("rt");
+    let d = tmp("launch-refuse");
+    let marker = d.join("ran");
+    let mut spec = sh_spec(&d, &format!("touch {}\n", marker.display()));
+    let env = vec![("PATH".to_string(), "/usr/bin:/bin".to_string())];
+    let _rt = rt.enter();
+    let mut wrong = spec.clone();
+    wrong.sha256 = [0u8; 32];
+    assert!(process::launch(&wrong, &env, &d, &scan())
+        .unwrap_err()
+        .contains("does not match"));
+    let keyed = vec![("K".to_string(), "sk-citrate-test-1".to_string())];
+    assert!(process::launch(&spec, &keyed, &d, &scan())
+        .unwrap_err()
+        .contains("credential"));
+    spec.args.push("--k=sk-citrate-test-2".into());
+    assert!(process::launch(&spec, &env, &d, &scan()).is_err());
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(!marker.exists(), "nothing was spawned");
+}
+
+#[test]
+fn a_credential_shaped_variable_name_is_never_echoed() {
+    let e = process::check_launch(&[("sk-citrate-test-NAME".into(), "v".into())], &[], &scan())
+        .unwrap_err();
+    assert!(
+        e.contains("name") && !e.contains("sk-citrate"),
+        "the refusal never repeats the name: {e}"
+    );
+}
+
+#[test]
+fn a_write_with_a_clean_frame_then_a_flagged_one_delivers_nothing() {
+    let seen: Arc<Mutex<Vec<String>>> = Arc::default();
+    let s2 = seen.clone();
+    let tap: WireTap = Arc::new(move |_, l: &str| s2.lock().expect("tap").push(l.to_string()));
+    let sink: Arc<Mutex<Vec<u8>>> = Arc::default();
+    let mut w = ScannedWriter::new(SharedSink(sink.clone()), scan(), Some(tap));
+    futures::executor::block_on(async {
+        w.write_all(b"{\"a\":").await.expect("partial");
+        let e = w
+            .write_all(b"1}\n{\"k\":\"sk-citrate-test-9\"}\n")
+            .await
+            .expect_err("refused");
+        assert_eq!(e.kind(), std::io::ErrorKind::PermissionDenied);
+        w.flush().await.expect("flush");
+        assert!(
+            sink.lock().expect("sink").is_empty(),
+            "nothing reached the agent"
+        );
+        // The refused write was not taken: the earlier partial frame is still open and finishes.
+        w.write_all(b"2}\n").await.expect("finish");
+        w.flush().await.expect("flush");
+    });
+    assert_eq!(*sink.lock().expect("sink"), b"{\"a\":2}\n".to_vec());
+    assert_eq!(*seen.lock().expect("tap"), vec!["{\"a\":2}"]);
+}
+
+/// A writer into shared bytes, so the test can read what reached "the agent" mid-stream.
+struct SharedSink(Arc<Mutex<Vec<u8>>>);
+
+impl futures::io::AsyncWrite for SharedSink {
+    fn poll_write(
+        self: std::pin::Pin<&mut Self>,
+        _: &mut std::task::Context<'_>,
+        buf: &[u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        self.0.lock().expect("sink").extend_from_slice(buf);
+        std::task::Poll::Ready(Ok(buf.len()))
+    }
+    fn poll_flush(
+        self: std::pin::Pin<&mut Self>,
+        _: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::task::Poll::Ready(Ok(()))
+    }
+    fn poll_close(
+        self: std::pin::Pin<&mut Self>,
+        _: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::task::Poll::Ready(Ok(()))
+    }
+}
+
+#[test]
+fn malformed_lock_rows_are_refused_not_reshaped() {
+    let lock = |row: &str| format!(r#"{{"version":1,"agents":[{row}]}}"#);
+    for (row, what) in [
+        (
+            r#"{"id":"a","version":"1","launch":{"cmd":"x","args":["acp",7]}}"#,
+            "launch.args",
+        ),
+        (
+            r#"{"id":"a","version":"1","launch":{"cmd":"x","args":"acp"}}"#,
+            "launch.args",
+        ),
+        (
+            r#"{"id":"a","version":"1","launch":{"cmd":"x","env":{"K":1}}}"#,
+            "launch.env",
+        ),
+        (
+            r#"{"id":"a","version":"1","launch":{"cmd":"x","env":["K"]}}"#,
+            "launch.env",
+        ),
+        (r#"{"id":"a","launch":{"cmd":"x"}}"#, "version"),
+        (r#"{"id":"a","version":"","launch":{"cmd":"x"}}"#, "version"),
+        (r#"{"id":"a","version":"1","launch":[]}"#, "launch"),
+    ] {
+        let e = locked_launch(&lock(row), "a").unwrap_err();
+        assert!(e.contains(what), "{row}: {e}");
+    }
+    let ok = locked_launch(
+        &lock(r#"{"id":"a","version":"1","launch":{"cmd":"x"}}"#),
+        "a",
+    )
+    .expect("args and env may be absent");
+    assert!(ok.args.is_empty() && ok.env.is_empty());
 }

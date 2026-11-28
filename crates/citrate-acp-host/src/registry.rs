@@ -30,7 +30,10 @@ pub struct LockedLaunch {
     pub env: Vec<(String, String)>,
 }
 
-/// `id`'s launch row in an `agents.lock.json` document; refused when the lock has no such row.
+/// `id`'s launch row in an `agents.lock.json` document; refused when the lock has no such row, or
+/// when the row is malformed: a missing or empty `version` or `launch.cmd`, an `args` that is not
+/// an array of strings, or an `env` that is not an object of string values. A malformed row never
+/// becomes a different launch (for example one missing its mode argument).
 pub fn locked_launch(lock_json: &str, id: &str) -> Result<LockedLaunch, String> {
     let lock: Value =
         serde_json::from_str(lock_json).map_err(|e| format!("agents.lock.json: {e}"))?;
@@ -38,33 +41,42 @@ pub fn locked_launch(lock_json: &str, id: &str) -> Result<LockedLaunch, String> 
         .as_array()
         .and_then(|rows| rows.iter().find(|r| r["id"].as_str() == Some(id)))
         .ok_or_else(|| format!("\"{id}\" is not in agents.lock.json"))?;
-    let strs = |v: &Value| -> Vec<String> {
-        v.as_array()
-            .map(|a| {
-                a.iter()
-                    .filter_map(|x| x.as_str().map(String::from))
-                    .collect()
-            })
-            .unwrap_or_default()
-    };
-    let launch = &row["launch"];
-    let cmd = launch["cmd"]
+    let bad = |what: &str| format!("{id}: malformed lock row: {what}");
+    let version = row["version"]
         .as_str()
+        .filter(|v| !v.is_empty())
+        .ok_or_else(|| bad("no version"))?;
+    let launch = row["launch"]
+        .as_object()
+        .ok_or_else(|| bad("launch is not an object"))?;
+    let cmd = launch
+        .get("cmd")
+        .and_then(Value::as_str)
         .filter(|c| !c.is_empty())
         .ok_or_else(|| format!("{id}: no launch.cmd"))?;
-    let env = launch["env"]
-        .as_object()
-        .map(|m| {
-            m.iter()
-                .filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string())))
-                .collect()
-        })
-        .unwrap_or_default();
+    let args = match launch.get("args") {
+        None => Vec::new(),
+        Some(Value::Array(a)) => a
+            .iter()
+            .map(|x| x.as_str().map(String::from))
+            .collect::<Option<Vec<_>>>()
+            .ok_or_else(|| bad("launch.args holds a value that is not a string"))?,
+        Some(_) => return Err(bad("launch.args is not an array")),
+    };
+    let env = match launch.get("env") {
+        None => Vec::new(),
+        Some(Value::Object(m)) => m
+            .iter()
+            .map(|(k, v)| Some((k.clone(), v.as_str()?.to_string())))
+            .collect::<Option<Vec<_>>>()
+            .ok_or_else(|| bad("launch.env holds a value that is not a string"))?,
+        Some(_) => return Err(bad("launch.env is not an object")),
+    };
     Ok(LockedLaunch {
         id: id.to_string(),
-        version: row["version"].as_str().unwrap_or("").to_string(),
+        version: version.to_string(),
         cmd: cmd.to_string(),
-        args: strs(&launch["args"]),
+        args,
         env,
     })
 }
@@ -91,7 +103,32 @@ pub fn parse_sha256(hex_str: &str) -> Result<[u8; 32], String> {
         .map_err(|_| format!("not a sha256: {hex_str:?}"))
 }
 
-/// Refuses unless `spec.pinned_file` hashes to `spec.sha256`. The reason names both values.
+/// The file a launch actually runs that the pin must cover: the command itself (a native agent),
+/// or the first argument (an interpreter such as the pinned Node runtime running the agent's entry
+/// script). Refused when `pinned_file` is neither, so a valid pin for one file can never vouch for
+/// a launch that runs another.
+pub fn check_binding(spec: &AgentSpec) -> Result<(), String> {
+    let canon = |p: &Path| std::fs::canonicalize(p).ok();
+    let pinned = canon(&spec.pinned_file);
+    let runs_pinned = |p: &Path| pinned.is_some() && canon(p) == pinned;
+    if runs_pinned(&spec.command) {
+        return Ok(());
+    }
+    if let Some(first) = spec.args.first() {
+        if Path::new(first).is_absolute() && runs_pinned(Path::new(first)) {
+            return Ok(());
+        }
+    }
+    Err(format!(
+        "{}: the pin covers {}, but the launch runs {}; not started",
+        spec.id,
+        spec.pinned_file.display(),
+        spec.command.display()
+    ))
+}
+
+/// Refuses unless `spec.pinned_file` is what the launch runs ([`check_binding`]) and hashes to
+/// `spec.sha256`. The reason names both values.
 pub fn verify_pin(spec: &AgentSpec) -> Result<(), String> {
     let got = sha256_file(&spec.pinned_file).map_err(|e| {
         format!(
@@ -109,5 +146,5 @@ pub fn verify_pin(spec: &AgentSpec) -> Result<(), String> {
             hex::encode(spec.sha256)
         ));
     }
-    Ok(())
+    check_binding(spec)
 }
