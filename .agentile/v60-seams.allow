@@ -59,3 +59,8 @@ l0-wp10a src-tauri/src/fl_datasets_tests.rs
 # One line in lib.rs and the L6 module file as an empty registration point; L6-WP08a (#848) fills it.
 l0-wp01d components/src/lib.rs
 l0-wp01d components/src/mcp_subregistry.rs
+
+# L0-WP07e store action extraction, local model (lanes/L0_INTEGRATION_SEAMS.md 5, L0-WP07): the L3
+# test that calls Store.prototype.verifyModel on a stub Store binds the stub's internals view, which
+# the moved verifyModel reads for stopModelPoll. Test-only edit; its assertions are unchanged.
+l0-wp07e src/onboarding/modelStep.test.tsx
