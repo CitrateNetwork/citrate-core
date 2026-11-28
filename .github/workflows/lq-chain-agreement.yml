@@ -16,8 +16,11 @@
 # writes agreement-<arch>.json ("agreement to height N", never "sync complete"). The final job
 # compares the arches' block hashes at every common sampled height.
 #
-# When it runs: on a pull_request labelled chain-touch, or one that changes this guard itself (so a
-# change to the guard is proven by the guard); on workflow_dispatch and workflow_call always. On any
+# When it runs: on a pull_request to the default branch labelled chain-touch, or one that changes
+# this guard (the run exercises the workflow; the default branch's scripts still judge it, so the
+# head's script changes are proven by their tests, not by this run); on workflow_dispatch and
+# workflow_call always (evidence gathering only: lq / chain-touch counts only pull_request runs).
+# A pull_request to any other base fails. On any
 # other PR and on merge_group the final job is SKIPPED (never a success): the agreement gate for a
 # merge is lq / chain-touch on the PR head, which needs a real, green run of this check there. Not part 1: a macOS leg and
 # the chain state-digest compare (LQ-WP07 part 2).
@@ -25,10 +28,10 @@
 # Untrusted input: PR labels, inputs and verdict text reach scripts only through env or files,
 # inputs are shape-checked, and no secret is used (the node asset is a public release download
 # with the job token). The judging scripts (chain-agreement.mjs, component-pins.mjs it imports for
-# the pins, cold-sync.py) are the base branch tip's copies, unpacked by the scope job, which runs no
+# the pins, cold-sync.py) are the default branch tip's copies, unpacked by the scope job, which runs no
 # PR code; the head supplies only data (pins, profile, network cut, node.rs launch constants, which
 # the base's chain-agreement.mjs plan shape-checks before cold-sync.py uses them). The r1007 chain id and genesis are constants in the script,
-# and the reference RPC and bootnodes must equal the base branch's profile (plan --reference), so a
+# and the reference RPC and bootnodes must equal the default branch tip's profile (plan --reference), so a
 # head that moves them is refused by rules it did not write.
 name: lq-chain-agreement
 
@@ -84,16 +87,21 @@ jobs:
         id: scope
         env:
           EVENT: ${{ github.event_name }}
-          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          PR_BASE_REF: ${{ github.event.pull_request.base.ref }}
           LABELS_JSON: ${{ toJSON(github.event.pull_request.labels.*.name) }}
         run: |
           set -euo pipefail
           run=true why="$EVENT"
-          base=HEAD
+          # The judge is the default branch tip, for every event: never HEAD (a dispatch on a PR
+          # branch would judge itself) and never another base branch (a PR to a stale or forged
+          # branch would be judged by its scripts, and check runs are per commit).
+          [[ "$DEFAULT_BRANCH" =~ ^[A-Za-z0-9._/-]+$ ]] || { echo "::error title=lq / chain-agreement::no default branch in the event"; exit 1; }
+          base=$(git rev-parse --verify "refs/remotes/origin/$DEFAULT_BRANCH^{commit}")
           if [ "$EVENT" = merge_group ]; then
             run=false why="merge group: lq / chain-touch requires this check green on each chain-touch PR head"
           elif [ "$EVENT" = pull_request ]; then
-            base="$PR_BASE"
+            [ "$PR_BASE_REF" = "$DEFAULT_BRANCH" ] || { echo "::error title=lq / chain-agreement::a pull_request to a branch other than $DEFAULT_BRANCH is not judged here"; exit 1; }
             if printf '%s' "$LABELS_JSON" | jq -e 'index("chain-touch") != null' > /dev/null; then
               why="label chain-touch"
             elif git diff --name-only "$base...HEAD" | grep -qxE '\.github/workflows/lq-chain-agreement\.yml|scripts/ci/lq/chain-agreement(\.test)?\.mjs'; then
@@ -109,10 +117,10 @@ jobs:
             git archive "$base" "${files[@]}" | tar -x -C "$T"
             echo "judging scripts from $(git rev-parse --short=12 "$base")"
           else
-            echo "chain-agreement.mjs is new in this change; the head's copies judge it (bootstrap)"
+            echo "chain-agreement.mjs is not on $DEFAULT_BRANCH yet; the head's copies judge it (bootstrap, only until this guard lands)"
             tar -c "${files[@]}" | tar -x -C "$T"
           fi
-          # The r1007 reference (rpcUrl, bootnodes) is the base branch's, always (plan --reference).
+          # The r1007 reference (rpcUrl, bootnodes) is the default branch tip's, always (plan --reference).
           mkdir -p "$T/src-tauri-base/network"
           git show "$base:src-tauri/network/profiles.json" > "$T/src-tauri-base/network/profiles.json"
           echo "run=$run" >> "$GITHUB_OUTPUT"
@@ -161,6 +169,7 @@ jobs:
           set -euo pipefail
           [[ "$IN_BLOCKS" =~ ^[1-9][0-9]{0,6}$ && "$IN_EVERY" =~ ^[1-9][0-9]{0,6}$ ]] \
             || { echo "::error::blocks and every must be positive integers"; exit 1; }
+          (( IN_BLOCKS >= 5000 )) || { echo "::error::blocks must be at least 5000 (LQ-WP07 bound)"; exit 1; }
           T="$RUNNER_TEMP/trusted"
           # cold-sync.py reads src-tauri/ next to itself: the head's data, the base's rules.
           ln -s "$GITHUB_WORKSPACE/src-tauri" "$T/src-tauri"

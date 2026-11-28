@@ -38,6 +38,8 @@ export const R1007 = Object.freeze({
   genesisHash: "0xcf68634502b4fca1e977ac8dd35aa006bb40c04208d5cd55f1c2b508bba96631",
 });
 export const MIN_SAMPLED = 3;
+// LQ-WP07: a bounded run passes once past 5000 blocks; an anchor below that is no agreement evidence.
+export const MIN_HEIGHT = 5000;
 const ARCHES = new Set(["x86_64", "aarch64"]);
 const HASH = /^0x[0-9a-f]{64}$/;
 const FP = /^0x[0-9a-f]{32}$/;
@@ -175,6 +177,7 @@ export function summarize(v, neg, o) {
   if (by[0].height !== 0 || by[0].node !== R1007.genesisHash) refuse("the first sampled height is not block 0 at the r1007 genesis");
   const anchor = v.sync.anchor;
   if (!anchor || anchor.height !== prev || anchor.hash !== by.at(-1).node) refuse("the last sampled height is not the agreement anchor");
+  if (anchor.height < MIN_HEIGHT) refuse(`agreement anchor ${anchor.height} is below ${MIN_HEIGHT} blocks (run bounded to at least ${MIN_HEIGHT})`);
   const ns = statusOf(neg);
   if (neg?.verdict !== "FAIL" || ns.endpoint_identity !== "FAIL" || ns.local_genesis !== "FAIL" || ns.reaches_target !== "skip")
     refuse("the wrong genesis case was not refused by both the endpoint and the node");

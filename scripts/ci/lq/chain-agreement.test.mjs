@@ -119,7 +119,7 @@ describe("compare (cross-arch)", () => {
   });
 
   it("refuses fewer than 3 common heights", () => {
-    const b = summary("aarch64", verdict({ heights: [0, 1500, 2500, 3500] }));
+    const b = summary("aarch64", verdict({ heights: [0, 1500, 2500, 3500, 5500] }));
     expect(() => compare([summary("x86_64"), b])).toThrow(/fewer than 3 common/);
   });
 
