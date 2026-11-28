@@ -18,6 +18,7 @@
 // The run's tokens are measured from the model server's usage reports when every model call has
 // one, otherwise estimated by the TokenMeter from characters (it says which).
 // =====================================================================
+import { sidecarToolOrigin, type TurnToolOutput } from "../agent/deployClaims";
 import {
   AGENT_SYSTEM_PROMPT,
   AGENT_TOOLS,
@@ -33,8 +34,11 @@ import { AGENT_TOOL_ANNOTATIONS, annotationFor } from "../agent/toolAnnotations"
 import type { TokenMeter } from "./tokenMeter";
 import type { Claim } from "./api";
 
+/** The tools that only move the UI: a daemon runs while the member may not be watching. */
+export const UI_MOVING_TOOLS: ReadonlySet<string> = new Set(["app_navigate", "cluster_add_machine_open"]);
+
 /** The tools a daemon turn is offered: every agent tool except moving the UI. */
-export const DAEMON_TOOLS = AGENT_TOOLS.filter((t) => t.function.name !== "app_navigate");
+export const DAEMON_TOOLS = AGENT_TOOLS.filter((t) => !UI_MOVING_TOOLS.has(t.function.name));
 
 /** The tools offered to one run: the member-daemon set, or exactly the approved ones. */
 export function daemonToolsFor(allowed: readonly string[] | null | undefined) {
@@ -59,6 +63,11 @@ export interface SidecarDaemonApi {
 }
 
 export interface DaemonTurnDeps {
+  /** #643: check the run's reply against its tool results before it is shown or logged (the
+   *  store's deploy-claim check). Absent = the reply is returned as the model wrote it. */
+  checkReply?: (reply: string, outputs: TurnToolOutput[]) => Promise<string>;
+  /** #681: whether the sidecar's `node` MCP server is core's own node entry. Absent = no. */
+  nodeMcpTrusted?: () => Promise<boolean>;
   /** The chat provider's kind right now (`local` | `sidecar` run daemons; nothing else does). */
   providerKind: string | undefined;
   /** The chat system prompt with its live context (the daemon preamble is appended here). */
@@ -143,7 +152,7 @@ export function daemonToolDecision(
   sidecarMeta?: ToolCallMeta,
   allowed?: readonly string[] | null,
 ): { run: false; result: string } | { run: true; meta: ToolCallMeta | undefined } {
-  if (call.name === "app_navigate" || !annotationFor(call.name) || (allowed != null && !allowed.includes(call.name))) {
+  if (UI_MOVING_TOOLS.has(call.name) || !annotationFor(call.name) || (allowed != null && !allowed.includes(call.name))) {
     return { run: false, result: `${call.name} is not available in a scheduled daemon run; nothing was done.` };
   }
   if (READ_ONLY_AGENT_TOOLS.has(call.name)) return { run: true, meta: sidecarMeta };
@@ -216,6 +225,9 @@ export async function runDaemonTurn(claim: Claim, signal: AbortSignal, meter: To
   }
   const messages = [{ role: "user", content: task }];
   let answered = false;
+  // #643: the run's tool results, for the reply check.
+  const outputs: TurnToolOutput[] = [];
+  const nodeIsCore = (await deps.nodeMcpTrusted?.().catch(() => false)) === true;
   try {
     const reply = await provider.send({
       messages,
@@ -226,6 +238,7 @@ export async function runDaemonTurn(claim: Claim, signal: AbortSignal, meter: To
         onActivity: (ev) => {
           if (ev.kind === "step") meter.round();
           else if (ev.kind === "usage") meter.measured(ev.promptTokens, ev.completionTokens);
+          else if (ev.kind === "tool_output") outputs.push({ tool: ev.tool, status: ev.status, content: ev.content, origin: sidecarToolOrigin(ev.tool, nodeIsCore) });
         },
         onToolCall: async (call, meta) => {
           throwIfStopped(signal);
@@ -233,12 +246,13 @@ export async function runDaemonTurn(claim: Claim, signal: AbortSignal, meter: To
           const d = daemonToolDecision(call, claim.name, meta, allowed);
           const out = d.run ? await deps.handleTool(call, d.meta, signal) : d.result;
           meter.context(out.length);
+          outputs.push({ tool: call.name, content: out, origin: "core" });
           return out;
         },
       },
     });
     answered = true;
-    return reply.content;
+    return deps.checkReply ? await deps.checkReply(reply.content, outputs) : reply.content;
   } catch (e) {
     if (openRefused !== null) throw new DaemonNotStarted(openRefused);
     throw e;

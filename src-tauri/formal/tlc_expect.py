@@ -157,9 +157,12 @@ def plan(specs, formal=FORMAL):
 
 def plan_self_test():
     ok = True
+    # A subset, not equality: a lane that adds a spec with EXPECT configs (L2's
+    # WebSigningBudgetB3, core#844) must not have to edit this L0 file. The tempdir case below
+    # still checks that discovery returns exactly the specs with EXPECT configs.
     want = ["AppExitCoordinator", "SidecarSupervisor"]
     got = discover_specs()
-    good = got == want
+    good = set(want) <= set(got) and got == sorted(got)
     ok = ok and good
     print(f"{'ok  ' if good else 'FAIL'} discover: specs with EXPECT configs: got {got}")
     plans, errors = plan(["NoSuchSpec"])

@@ -1,12 +1,11 @@
 // =====================================================================
 // citrate-core — TAURI ADAPTER · CORE-A1 · A1.3 + A1.4
 //
-// Invokes the Rust commands registered in src-tauri. The `config` domain is
-// wired end-to-end for real (A1.4): it round-trips through a genuine on-disk
-// Tauri store plus an OS-keyring status read. Every OTHER domain throws
-// `Unavailable` (Rule 1) — in the real desktop app an unwired domain says so,
-// it never shows sim data dressed as live. Each later phase replaces one of
-// these throws with a real invoke, copying the config shape exactly.
+// Invokes the Rust commands registered in src-tauri. Every op here calls a real
+// command; a failure comes back as the command's error (Rule 1), never sim data
+// dressed as live. The seam stubs that only threw `Unavailable` and that nothing
+// called (chat.backend, membership.entitlement, commissary, comms) were removed
+// in 0.5.4 along with their Rust commands.
 // =====================================================================
 import { invoke } from "./invoke";
 import type {
@@ -24,6 +23,7 @@ import type {
   BridgeContract,
   ClaimResult,
   MemoryStatus,
+  MemoryAssertReceipt,
   MemoryResult,
   MemoryNeighbor,
   DocsIngestReport,
@@ -34,6 +34,7 @@ import type {
   GrantStatus,
   ActivationStatusView,
   ModelStatus,
+  LocalModelOptions,
   NodeLogLine,
   OldNetworkDataView,
   NodeStatusView,
@@ -41,12 +42,8 @@ import type {
   ChatRoute,
   ChatRouteStatus,
 } from "../domains";
-import { SignedTxExpired, Unavailable } from "../types";
+import { SignedTxExpired } from "../types";
 import { tauriImportKnowledge } from "./knowledge";
-
-function unavailable(domain: string, op: string): never {
-  throw new Unavailable(domain, op);
-}
 
 export function createTauriBridge(): Omit<BridgeContract, "mode"> {
   return {
@@ -288,8 +285,17 @@ export function createTauriBridge(): Omit<BridgeContract, "mode"> {
       async status(): Promise<ModelStatus> {
         return invoke<ModelStatus>("model_status");
       },
-      async download(): Promise<void> {
-        await invoke("model_download");
+      async download(model?: "default" | "small"): Promise<void> {
+        if (model) await invoke("model_download", { model });
+        else await invoke("model_download");
+      },
+      // Data source: the model_download_pause command (model.rs, the download's pause flag).
+      async pause(): Promise<void> {
+        await invoke<boolean>("model_download_pause");
+      },
+      // Data source: the model_local_options command (model.rs pins + statvfs on the models folder).
+      async options(): Promise<LocalModelOptions> {
+        return invoke<LocalModelOptions>("model_local_options");
       },
       async verify(): Promise<void> {
         await invoke("model_verify");
@@ -359,10 +365,9 @@ export function createTauriBridge(): Omit<BridgeContract, "mode"> {
       async stop() {
         await invoke("memory_stop");
       },
-      // `assert` (a signed WRITE) still routes through the SignatureCeremony in a
-      // later WP — honest Unavailable until then, never a fabricated "approved".
-      async assert() {
-        return unavailable("memory", "assert");
+      // Durable personal-tenant write; the HIC-1 card in the chat gates the call.
+      async assert(fact: string) {
+        return invoke<MemoryAssertReceipt>("memory_assert", { fact });
       },
       async recall(tenant: string, budget?: number) {
         return invoke<MemoryResult>("memory_recall", { tenant, budget });
@@ -396,12 +401,9 @@ export function createTauriBridge(): Omit<BridgeContract, "mode"> {
     // @rule8: setProvider seals {baseURL,model,apiKey} in the OS keyring;
     // providerStatus returns metadata ONLY (never the key); infer reads the STORED
     // baseURL for the given id and POSTs /v1/chat/completions from Rust — the
-    // webview picks WHICH provider, never the URL (exfil-binding). backend stays
-    // Unavailable (the demo/real selection is done in the store, not here).
+    // webview picks WHICH provider, never the URL (exfil-binding). The demo/real
+    // selection is done in the store, not here.
     chat: {
-      async backend() {
-        return unavailable("chat", "backend");
-      },
       async setProvider(providerId: string, baseURL: string, model: string, apiKey: string): Promise<void> {
         // camelCase JS keys map to the Rust snake_case args (base_url/api_key).
         await invoke("ai_set_provider", { providerId, baseUrl: baseURL, model, apiKey });
@@ -457,9 +459,6 @@ export function createTauriBridge(): Omit<BridgeContract, "mode"> {
       },
     },
     membership: {
-      async entitlement() {
-        return unavailable("membership", "entitlement");
-      },
       // CORE-D3.C — open the REAL core-membership checkout popup. Resolves once
       // the popup is opened; the money + grant are server-side. The store then
       // polls auth.userinfo() until the entitlement lands (no fabricated settle).
@@ -469,6 +468,10 @@ export function createTauriBridge(): Omit<BridgeContract, "mode"> {
       // C1-P — the live price, read in Rust from core-membership (rejects with no number on error).
       async price() {
         return invoke<import("../../data/membership").MembershipPrice>("membership_price");
+      },
+      // The grant signer's readiness from core-membership's public /api/health, read in Rust.
+      async signerHealth() {
+        return invoke<import("../domains").MembershipSignerHealth>("membership_signer_health");
       },
       // Enterprise · Contact us — POST a qualified lead server-side (reqwest→core-membership). Rejects
       // with the backend's honest message on a 400/503 (Rule 1); never a fabricated "received".
@@ -489,16 +492,6 @@ export function createTauriBridge(): Omit<BridgeContract, "mode"> {
       // PURE READ; signs nothing.
       async sbtArt(sub: string): Promise<string | null> {
         return invoke<string | null>("sbt_token_uri", { sub });
-      },
-    },
-    commissary: {
-      async catalog() {
-        return unavailable("commissary", "catalog");
-      },
-    },
-    comms: {
-      async connections() {
-        return unavailable("comms", "connections");
       },
     },
 

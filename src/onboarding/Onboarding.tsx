@@ -18,6 +18,10 @@ import { HaveAnInvite } from "../surfaces/HaveAnInvite";
 import { SYNC_SOURCE, syncLine } from "../shell/syncProgress";
 import { ACTIVATE_EXPLANATION, activationGate, activationGrantCopy, activationPhase, fmtDuration, keyMismatch, validatorState } from "./activateValidator";
 import { CHAIN_ID_TEXT } from "../network/profile";
+import { SUPPORT_EMAIL } from "../shell/UpdateBanner";
+import { LocalModelControls } from "./LocalModelControls";
+import { LogoutButton } from "../shell/session/LogoutButton";
+import { LOCAL_MODELS, diskTooSmall, gb } from "../shell/localModels";
 
 const fmtI = (n: number) => Math.round(n).toLocaleString("en-US");
 /** The registry stake as "N SALT", or "— (not read yet)" before a stakeOf read (rule 2). */
@@ -165,6 +169,8 @@ export function Onboarding({ store, s }: { store: Store; s: AppState }) {
           <p style={{ fontSize: 12, lineHeight: 1.55, color: "var(--tx-3)", margin: 0, borderTop: "1px solid var(--line-1)", paddingTop: 14 }}>
             Every stage is resumable. Close the app at any point — it resumes at the first incomplete stage from server and chain truth.
           </p>
+          {/* L3-WP02 (board 01): "Signed in as … Log out" on every step of the spine. */}
+          <LogoutButton store={store} s={s} placement="onboarding" />
         </div>
 
         {/* stage content */}
@@ -741,7 +747,7 @@ export function MembershipCheckout({ store, s, onBack }: { store: Store; s: AppS
           )}
         </div>
       )}
-      {s.s3 === "paying" && !s.s3PollExhausted && (
+      {s.s3 === "paying" && !s.s3PollExhausted && !s.s3GrantDelayed && (
         <div className="surface" style={{ display: "flex", alignItems: "center", gap: 18, padding: "18px 20px" }}>
           <div style={{ width: 46, height: 46, flexShrink: 0 }}>
             <LoaderMark size={46} />
@@ -754,21 +760,59 @@ export function MembershipCheckout({ store, s, onBack }: { store: Store; s: AppS
           </div>
         </div>
       )}
+      {/* The grant is delayed on our side (the 2026-11-12..11-17 outage: the treasury signer was
+          stopped for five days and members sat on "Waiting for checkout…"). Shown while the chain
+          poll still runs, once core-membership reports its grant signer not ready or 10 minutes
+          pass with no grant (isGrantDelayed). The chain still settles S3; "Check again" only reads.
+          The app cannot read the order itself (core-membership's order route accepts only its own
+          client's tokens), so this never claims the payment went through. MONEY GUARD: no
+          checkout control here, ever. */}
+      {s.s3 === "paying" && !s.s3PollExhausted && s.s3GrantDelayed && (
+        <div className="surface" style={{ padding: "18px 20px", display: "flex", flexDirection: "column", gap: 12 }} data-testid="s3-grant-delayed">
+          {/* The signer read can say "paused" on the first tick, while the member may still be in
+              checkout or may never pay: neither branch assumes a payment. */}
+          <div style={{ fontSize: 15, fontWeight: 500 }}>
+            {s.s3SignerReady === false ? "Membership grants are paused on our side right now" : "Your membership has not landed yet"}
+          </div>
+          <p style={{ fontSize: 13, lineHeight: 1.55, color: "var(--tx-2)", margin: 0 }}>
+            {s.s3SignerReady === false
+              ? `No membership can land on chain ${CHAIN_ID_TEXT} until grants resume. If you are still in checkout, you can finish it. If your payment went through, your membership is recorded and we'll finish it automatically once grants resume. `
+              : `Nothing has landed on chain ${CHAIN_ID_TEXT} in 10 minutes. If your payment went through, the delay is on our side: your membership is recorded and we'll finish it automatically. `}
+            No need to pay again.
+          </p>
+          <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+            <button className="btn btn-primary" onClick={() => store.recheckMembership()}>
+              Check again
+            </button>
+            <span className="mono" style={{ fontSize: 11, color: "var(--tx-3)" }}>
+              reads chain {CHAIN_ID_TEXT} and core-membership health · never re-opens checkout
+            </span>
+          </div>
+          <p style={{ fontSize: 11.5, lineHeight: 1.5, color: "var(--tx-3)", margin: 0 }}>
+            Questions, or still waiting tomorrow? Email{" "}
+            <span className="mono" style={{ userSelect: "all" }}>
+              {SUPPORT_EMAIL}
+            </span>{" "}
+            with the email you paid with.
+          </p>
+        </div>
+      )}
       {/* The poll ran out of budget with no grant on chain. This is NOT an error and
           NOT a failed payment — the membership grant is provisioned server-side and
           can legitimately land later (the reconciler re-drives stranded grants on a
           10-minute cron, with a 6-hour backoff after a denial). Say exactly that, and
-          offer a re-check that only READS the chain. Deliberately no "pay again"
-          affordance here: the payment already settled, and a second checkout would
-          charge again for a membership that is already owed. */}
+          offer a re-check that only READS the chain. The app cannot read the order (see the
+          delayed card above), so the copy is conditional on the payment, never a claim that it
+          went through (Rule 1). Deliberately no "pay again" affordance here: if the payment
+          went through, a second checkout would charge again for a membership that is owed. */}
       {s.s3 === "paying" && s.s3PollExhausted && (
         <div className="surface" style={{ padding: "18px 20px", display: "flex", flexDirection: "column", gap: 12 }} data-testid="s3-poll-exhausted">
-          <div style={{ fontSize: 15, fontWeight: 500 }}>Payment received — the grant has not landed yet</div>
+          <div style={{ fontSize: 15, fontWeight: 500 }}>Your membership has not landed yet</div>
           <p style={{ fontSize: 13, lineHeight: 1.55, color: "var(--tx-2)", margin: 0 }}>
-            Your payment settled. The membership grant (the SBT, and a 32,000 SALT grant locked in your bond) is
-            issued server-side and has not appeared on chain yet. {GRANT_DISCLAIMER} This app stopped polling to
-            avoid hammering the network — it does not mean anything failed, and you do not need
-            to pay again.
+            Nothing has appeared on chain {CHAIN_ID_TEXT} yet. If your payment went through, your membership is
+            recorded, the grant is issued on our side, and it can still land later: we&apos;ll finish it
+            automatically. {GRANT_DISCLAIMER} This app stopped polling to avoid hammering the network. That does
+            not mean anything failed, and you do not need to pay again.
           </p>
           <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
             <button className="btn btn-primary" onClick={() => store.recheckMembership()}>
@@ -779,8 +823,11 @@ export function MembershipCheckout({ store, s, onBack }: { store: Store; s: AppS
             </span>
           </div>
           <p style={{ fontSize: 11.5, lineHeight: 1.5, color: "var(--tx-3)", margin: 0 }}>
-            Still nothing after a while? Your seat is recorded and owed — contact support with
-            your order rather than paying twice.
+            Still nothing after a while? Email{" "}
+            <span className="mono" style={{ userSelect: "all" }}>
+              {SUPPORT_EMAIL}
+            </span>{" "}
+            with the email you paid with, rather than paying twice.
           </p>
         </div>
       )}
@@ -1169,96 +1216,53 @@ export function PersonaStep({ store, s }: { store: Store; s: AppState }) {
 }
 
 // BC-3.3 — the S6.5 local-model step. An honest download + verify of the Gemma
-// GGUF (4.96 GB) with a REAL progress bar driven by `model.status()`, a verify,
+// GGUF (4.59 GB) with a REAL progress bar driven by `model.status()`, a verify,
 // and a SKIP that honestly routes chat to the gateway/demo. "Enter your dashboard"
 // is gated behind the model being READY (a real verify) OR an explicit SKIP — the
 // captions name the real source + the pinned SHA-256, and no "verified" is ever
 // fabricated (Rule 1). The `ready` state only appears from a real verify.
 export function ModelStep({ store, s }: { store: Store; s: AppState }) {
-  const pct =
-    s.modelTotalBytes > 0 ? Math.min(100, Math.round((s.modelDownloadedBytes / s.modelTotalBytes) * 1000) / 10) : 0;
-  const gb = (bytes: number) => (bytes / 1e9).toFixed(2);
+  const chosen = LOCAL_MODELS[s.modelChoice];
   // #30 (Luke 2026-09-11) — don't make the member watch the 5 GB meter. Auto-START the
   // Gemma download in the background as soon as the model step is reached (no "Download"
   // click), and let them ENTER the dashboard immediately — chat runs on the gateway until
   // the local model verifies, and the dashboard shows the download + node-sync progress.
   // The download runs off the main thread (v0.2.3 fix), so it never blocks the UI.
+  // 2026-11-22: not when the disk cannot hold it (the step says so and offers the smaller model).
   const autoDlRef = useRef(false);
   useEffect(() => {
     if (autoDlRef.current) return;
     autoDlRef.current = true;
-    if (s.modelState === "notPresent" && !s.modelSkipped) store.startModelDownload();
-  }, [store, s.modelState, s.modelSkipped]);
+    if (s.modelState === "notPresent" && !s.modelSkipped && !diskTooSmall(s.modelFreeBytes, s.modelChoice)) store.startModelDownload();
+  }, [store, s.modelState, s.modelSkipped, s.modelFreeBytes, s.modelChoice]);
   // Never gate entry on the download finishing (the old trap: a stalled multi-GB pull
   // left "Enter your dashboard" greyed out). It is always available; the model keeps
   // downloading in the background.
   const canEnter = true;
-  const sha = "90ce9812…e0313e9f"; // the pinned SHA-256 (abbreviated for display)
+  const sha = `${chosen.sha256.slice(0, 8)}…${chosen.sha256.slice(-8)}`; // the pinned SHA-256 (abbreviated for display)
 
   return (
     <div className="surface" style={{ padding: 20, display: "flex", flexDirection: "column", gap: 16, marginTop: 4 }} data-testid="model-step">
       <div style={eyebrow}>S6.5 · Local model</div>
       <div style={{ display: "flex", alignItems: "baseline", justifyContent: "space-between", gap: 12 }}>
-        <div style={{ fontSize: 15, fontWeight: 500 }}>Download the local model (4.96 GB)</div>
+        <div style={{ fontSize: 15, fontWeight: 500 }}>Download the local model ({gb(chosen.sizeBytes)} GB)</div>
         <span className="mono" style={{ fontSize: 10, letterSpacing: ".1em", textTransform: "uppercase", color: "var(--tx-3)" }}>
-          gemma · Q4_K_M · GGUF
+          {chosen.label.toLowerCase()} · {chosen.quant} · GGUF
         </span>
       </div>
       <p style={body}>
-        Run chat on-device with a bundled llama-server, no data leaves this machine. The download is streamed and resumable, and
-        verified against a pinned SHA-256 before it is ever used. While it downloads — or if you skip — chat runs on the gateway.
+        Run chat on this computer with a bundled llama-server; no data leaves this machine. The download is streamed, keeps going
+        through a lost connection, can be paused and resumed (also after a restart), and is checked against a pinned SHA-256 before
+        it is ever used. While it downloads, or if you skip it, chat runs on the gateway. You can come back to it any time in
+        Settings, Models.
       </p>
 
       {/* HUP-S1.6 (US-1.6) — the local hardware probe's tier + rationale, with a persisted override. */}
       <TierPanel />
 
-      {(s.modelState === "notPresent" || s.modelState === "error") && !s.modelSkipped && (
-        <div style={{ display: "flex", gap: 10 }}>
-          <button className="btn btn-primary btn-lg" onClick={() => store.startModelDownload()}>
-            {s.modelState === "error" ? "Retry download" : "Download local model"}
-          </button>
-          <button className="btn btn-ghost btn-lg" onClick={() => store.skipModel()}>
-            Skip — use the gateway
-          </button>
-        </div>
-      )}
-
-      {s.modelState === "error" && s.modelError && (
-        <div className="mono" style={{ fontSize: 11.5, color: "var(--danger)" }} data-testid="model-error">
-          {s.modelError}
-        </div>
-      )}
-
-      {s.modelState === "downloading" && (
-        <div style={{ display: "flex", flexDirection: "column", gap: 12 }} data-testid="model-downloading">
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline" }}>
-            <div style={{ fontSize: 14, fontWeight: 500 }}>Downloading</div>
-            <div className="mono tabular" style={{ fontSize: 13, color: "var(--accent-text)" }} data-testid="model-pct">
-              {pct}%
-            </div>
-          </div>
-          <div style={{ height: 6, background: "var(--srf-inset)", borderRadius: 999, overflow: "hidden", border: "1px solid var(--line-1)" }}>
-            <div style={{ height: "100%", background: "var(--accent)", width: pct + "%", transition: "width .5s var(--ease-standard)" }}></div>
-          </div>
-          <span className="mono tabular" style={{ fontSize: 12, color: "var(--tx-2)" }} data-testid="model-bytes">
-            {gb(s.modelDownloadedBytes)} / {gb(s.modelTotalBytes)} GB
-          </span>
-          {/* A download can stall (dropped connection) WITHOUT the supervisor
-              marking it "error" — leaving this state with no Skip, no Retry, and a
-              greyed "Enter your dashboard" (a trap observed 2026-08-05). Always offer
-              an escape while downloading: Skip proceeds to the gateway now; Restart
-              re-triggers the streamed (resumable) fetch. The model is optional —
-              chat runs on the gateway either way. */}
-          <div style={{ display: "flex", gap: 10, marginTop: 4 }}>
-            <button className="btn btn-ghost" onClick={() => store.skipModel()}>
-              Skip — use the gateway
-            </button>
-            <button className="btn btn-ghost" onClick={() => store.startModelDownload()}>
-              Restart download
-            </button>
-          </div>
-        </div>
-      )}
+      {!s.modelSkipped || s.modelState === "downloading" || s.modelState === "paused" ? (
+        <LocalModelControls store={store} s={s} offerSkip={true} />
+      ) : null}
 
       {s.modelState === "verifying" && (
         <div style={{ display: "flex", alignItems: "center", gap: 16 }} data-testid="model-verifying">
@@ -1285,13 +1289,13 @@ export function ModelStep({ store, s }: { store: Store; s: AppState }) {
 
       {s.modelSkipped && s.modelState !== "ready" && (
         <div className="mono" style={{ fontSize: 11.5, color: "var(--tx-3)" }} data-testid="model-skipped">
-          Skipped — chat runs on the gateway. You can download the local model later in Settings.
+          Skipped. Chat runs on the gateway; you can download the local model any time in Settings, Models.
         </div>
       )}
 
       <div style={{ borderTop: "1px solid var(--line-1)", paddingTop: 12, display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
         <div className="mono" style={{ fontSize: 10, letterSpacing: ".08em", color: "var(--tx-3)" }}>
-          huggingface.co/ggml-org/gemma-4-E4B-it-GGUF · sha256 {sha}
+          huggingface.co/{chosen.repo} · sha256 {sha}
         </div>
         <button className="btn btn-primary" disabled={!canEnter} onClick={() => store.onS6Continue()} data-testid="model-enter">
           {s.hasGrant && s.stage === "s6" ? "Continue to Activate validator" : "Enter your dashboard"}

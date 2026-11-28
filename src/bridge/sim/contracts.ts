@@ -32,6 +32,9 @@ export function simContracts(_host: SimHost): ContractsDomain {
     async viewCall() {
       throw new Error("reading a contract needs the desktop node (no chain in web/dev)");
     },
+    async viewCallAt() {
+      throw new Error("reading a contract needs the desktop node (no chain in web/dev)");
+    },
     async proposeWrite() {
       throw new Error("a contract call needs the desktop node (no chain in web/dev)");
     },
@@ -76,6 +79,9 @@ export function simContracts(_host: SimHost): ContractsDomain {
       throw new Error("deploy records need the desktop node (no chain or keychain in web/dev)");
     },
     async deployRecords() {
+      throw new Error("deploy records need the desktop node (no keychain in web/dev)");
+    },
+    async deployRecordGet() {
       throw new Error("deploy records need the desktop node (no keychain in web/dev)");
     },
     async templateList() {

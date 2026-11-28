@@ -9,7 +9,7 @@
 //! platform result of a keyring probe.
 
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Runtime};
+use tauri::{AppHandle, Manager, Runtime};
 use tauri_plugin_store::StoreExt;
 
 /// Persisted app config. Field names mirror the TS `AppConfig` and the
@@ -189,6 +189,12 @@ impl AppConfig {
         format!("{}/api/membership/price", self.membership_base())
     }
 
+    /// core-membership's public health route (`{core_membership_url}/api/health`), which reports
+    /// the grant signer's readiness (core-membership#86). Same pinned base as checkout.
+    pub fn membership_health_url(&self) -> String {
+        format!("{}/api/health", self.membership_base())
+    }
+
     /// The membership base every membership URL is built from (trailing slash trimmed). It is
     /// pinned again here, so a value that reached the struct any other way is never used.
     fn membership_base(&self) -> String {
@@ -248,9 +254,32 @@ pub fn config_write_sync<R: Runtime>(
     app: AppHandle<R>,
     patch: AppConfigPatch,
 ) -> Result<AppConfig, String> {
+    let autolock_changed = patch.autolock.is_some();
     let merged = load_config(&app)?.apply(patch);
     save_config(&app, &merged)?;
+    // Settings that apply at once, with no restart: the open vault's auto-lock window.
+    let custody = app.try_state::<crate::custody::CustodyState>();
+    apply_live_settings(
+        autolock_changed,
+        &merged,
+        custody.as_ref().map(|s| &s.inner().0),
+    );
     Ok(merged)
+}
+
+/// Apply the saved settings that take effect live. The auto-lock window of the running vault
+/// follows `config.autolock` as soon as it is saved (the vault reads the window at each
+/// unlocked check, so a shorter window can lock a session that is already past it).
+pub fn apply_live_settings(
+    autolock_changed: bool,
+    cfg: &AppConfig,
+    vault: Option<&crate::custody::CustodyVault>,
+) {
+    if autolock_changed {
+        if let Some(v) = vault {
+            v.set_autolock_mins(cfg.autolock);
+        }
+    }
 }
 
 /// OS-keyring availability. Probes the real platform keyring with a benign
@@ -494,6 +523,10 @@ mod tests {
         assert_eq!(
             direct.membership_price_url(),
             "https://membership.citrate.ai/api/membership/price"
+        );
+        assert_eq!(
+            direct.membership_health_url(),
+            "https://membership.citrate.ai/api/health"
         );
         // A pinned stored value is kept.
         let mut stored_ok = serde_json::to_value(AppConfig::default()).unwrap();

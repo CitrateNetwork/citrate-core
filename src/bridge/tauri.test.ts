@@ -157,6 +157,7 @@ const invokeMock = vi.fn(async (cmd: string, args?: Record<string, unknown>) => 
     case "model_status":
       return modelMock.status;
     case "model_download":
+    case "model_download_pause":
     case "model_verify":
     case "model_serve_start":
     case "model_serve_stop":
@@ -441,23 +442,13 @@ describe("tauri adapter — wallet.activity invokes the real CitrateScan read (i
   });
 });
 
-describe("tauri adapter — unwired domains are honestly Unavailable (Rule 1)", () => {
-  it("every still-unwired seam domain rejects with Unavailable", async () => {
-    const bridge = createTauriBridge();
-    // NOTE: `auth` (CORE-A3) and `node` (CORE-C1.1) are now genuinely wired and
-    // are asserted separately.
-    const calls = [
-      // memory.assert (a signed WRITE) stays a seam stub until it routes through
-      // the ceremony; recall/search/neighbors are now genuinely wired (C3).
-      () => bridge.memory.assert("x"),
-      () => bridge.membership.entitlement(),
-      () => bridge.commissary.catalog(),
-      () => bridge.comms.connections(),
-      () => bridge.chat.backend(),
-    ];
-    for (const c of calls) {
-      await expect(c()).rejects.toSatisfy((e: unknown) => isUnavailable(e));
-    }
+describe("tauri adapter — no dead seam stubs (0.5.4)", () => {
+  it("the stubs that only threw Unavailable and that nothing called are gone", () => {
+    const bridge = createTauriBridge() as unknown as Record<string, Record<string, unknown> | undefined>;
+    expect(bridge.commissary).toBeUndefined();
+    expect(bridge.comms).toBeUndefined();
+    expect(bridge.chat?.backend).toBeUndefined();
+    expect(bridge.membership?.entitlement).toBeUndefined();
   });
 });
 
@@ -758,16 +749,19 @@ describe("tauri adapter — memory domain is wired to the real mcp_serve daemon 
     expect(graph.map((t) => t.tenant).sort()).toEqual(["chain-state", "personal"]);
   });
 
-  it("memory.assert (a signed WRITE) is still honestly Unavailable until the ceremony WP", async () => {
+  it("memory.assert invokes the durable memory_assert write with the fact", async () => {
     const bridge = createTauriBridge();
-    await expect(bridge.memory.assert("x")).rejects.toSatisfy((e: unknown) => isUnavailable(e));
+    invokeMock.mockClear();
+    invokeMock.mockResolvedValueOnce({ tenant: "personal", nodeId: "0a1b2c3d4e5f" });
+    await expect(bridge.memory.assert("likes tea")).resolves.toEqual({ tenant: "personal", nodeId: "0a1b2c3d4e5f" });
+    expect(invokeMock).toHaveBeenCalledWith("memory_assert", { fact: "likes tea" });
   });
 });
 
 // CORE-D3.C — the membership domain's `checkout()` invokes the real
 // `membership_checkout` command (opens the in-app core-membership popup). It
 // returns void — it does NOT report payment success; the money + grant are
-// server-side and the store polls /userinfo. `entitlement()` stays Unavailable.
+// server-side and the store polls /userinfo.
 describe("tauri adapter — membership.checkout opens the real checkout popup (D3.C)", () => {
   it("checkout invokes membership_checkout and resolves to void (no settlement reported)", async () => {
     const bridge = createTauriBridge();
@@ -781,11 +775,6 @@ describe("tauri adapter — membership.checkout opens the real checkout popup (D
     invokeMock.mockClear();
     await bridge.membership.checkout("buyer@corp.com");
     expect(invokeMock).toHaveBeenCalledWith("membership_checkout", { loginHint: "buyer@corp.com" });
-  });
-
-  it("membership.entitlement is still honestly Unavailable (only checkout is wired)", async () => {
-    const bridge = createTauriBridge();
-    await expect(bridge.membership.entitlement()).rejects.toSatisfy((e: unknown) => isUnavailable(e));
   });
 
   // BC-1.3 (@rule8) — grantStatus invokes the real membership_grant_status command
@@ -886,11 +875,6 @@ describe("tauri adapter — chat domain wires real AI inference, key never leaks
     expect(invokeMock).toHaveBeenCalledWith("chat_consent_drop", { consentId: "cc_minted" });
   });
 
-  it("chat.backend stays honestly Unavailable (demo/real selection lives in the store)", async () => {
-    const bridge = createTauriBridge();
-    await expect(bridge.chat.backend()).rejects.toSatisfy((e: unknown) => isUnavailable(e));
-  });
-
   // Q-A.4a item 6 — the DEAD local-model wire is now live: bridge.chat.inferLocal
   // exists and invokes the REAL Rust `ai_chat_local` command with ONLY {messagesJson,
   // contextJson} (NO providerId, NO url — Rust owns the loopback endpoint, exfil-bound).
@@ -965,6 +949,11 @@ describe("tauri adapter — model domain is wired to the real download+verify+se
     await expect(bridge.model.verify()).resolves.toBeUndefined();
     await expect(bridge.model.serveStart()).resolves.toBeUndefined();
     expect(invokeMock).toHaveBeenCalledWith("model_download", undefined);
+    // The smaller model is passed by key; pause has its own command.
+    await expect(bridge.model.download("small")).resolves.toBeUndefined();
+    expect(invokeMock).toHaveBeenCalledWith("model_download", { model: "small" });
+    await expect(bridge.model.pause()).resolves.toBeUndefined();
+    expect(invokeMock).toHaveBeenCalledWith("model_download_pause", undefined);
     expect(invokeMock).toHaveBeenCalledWith("model_verify", undefined);
     expect(invokeMock).toHaveBeenCalledWith("model_serve_start", undefined);
   });
