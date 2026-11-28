@@ -1,6 +1,9 @@
-// L3-WP02 step 1: the launch auth gate, moved out of App.tsx unchanged (lane L3 section 4).
-import { useState } from "react";
+// L3-WP02: the launch auth gate, moved out of App.tsx (lane L3 section 4). It shows the launch
+// resume ("Unlocking your session") until the sealed session is read, then the sign-in prompt,
+// which says why when a session ended or could not be unlocked.
+import { useEffect, useState } from "react";
 import { store } from "./store";
+import { RESUME_BOUND_MS, resumeTimedOut, useAuthResume } from "./session/resume";
 import { LoaderMark } from "../components/LoaderMark";
 import marqueeBlack from "../assets/brand/citrate_marquee_black.svg";
 import { useNetworkLabel } from "./networkCompat";
@@ -8,16 +11,25 @@ import { useNetworkLabel } from "./networkCompat";
 /**
  * The launch auth gate (CORE-A3 security). In a Tauri build the app must NEVER
  * render an authenticated surface (the Shell, or any post-sign-in onboarding
- * stage) for a signed-out session — no session is persisted across launches
- * (HIPAA sign-out-by-default), so every launch lands here until a real
- * authority sign-in folds a live claim. This closes the hole where a persisted
- * `stage: "done"` booted straight into the Shell showing the sim persona.
+ * stage) for a signed-out session. The identity fields are not persisted in
+ * webview storage (HIPAA), so a launch renders this gate until the sealed
+ * refresh token is refreshed (resumeSession) or a real authority sign-in folds
+ * a live claim. This closes the hole where a persisted `stage: "done"` booted
+ * straight into the Shell showing the sim persona.
  */
 export function AuthGate() {
   // Join 3 V-02 (fed#353): the genesis-checked network name, never the chain id alone.
   const networkName = useNetworkLabel();
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  const { authResume, ended } = useAuthResume();
+  const resuming = authResume === "resuming";
+  // A resume that never settles must not strand the member on "Unlocking" (lane risk note).
+  useEffect(() => {
+    if (!resuming) return;
+    const t = setTimeout(resumeTimedOut, RESUME_BOUND_MS);
+    return () => clearTimeout(t);
+  }, [resuming]);
   const signIn = async () => {
     setBusy(true);
     setErr(null);
@@ -42,14 +54,20 @@ export function AuthGate() {
       <img src={marqueeBlack} alt="Citrate" style={{ height: 18 }} />
       <div style={{ maxWidth: 460, display: "flex", flexDirection: "column", gap: 12, alignItems: "center" }}>
         <div style={{ fontFamily: "var(--font-display)", fontWeight: 400, fontSize: 28, lineHeight: 1.12, letterSpacing: "-0.011em", color: "var(--tx-1)" }}>
-          Sign in to continue
+          {resuming ? "Unlocking your session" : "Sign in to continue"}
         </div>
+        {!resuming && ended && (
+          <div role="status" style={{ fontSize: 13.5, fontWeight: 500, color: "var(--tx-1)" }}>
+            {ended === "ended" ? "Your session ended. Sign in again." : "We could not unlock your session. Sign in again."}
+          </div>
+        )}
         <p style={{ fontSize: 14.5, lineHeight: 1.6, color: "var(--tx-2)", margin: 0 }}>
-          Citrate Core signs out on every launch. Confirm it's you: your system browser opens auth.citrate.ai
-          (passkey, email, Google, or sign-in-with-Ethereum). Credentials never touch this app.
+          {resuming
+            ? "Reading your sealed session on this computer and renewing it with auth.citrate.ai."
+            : "Citrate Core signs out on every launch. Confirm it's you: your system browser opens auth.citrate.ai (passkey, email, Google, or sign-in-with-Ethereum). Credentials never touch this app."}
         </p>
       </div>
-      {!busy && (
+      {!busy && !resuming && (
         <button className="btn btn-primary btn-lg" onClick={signIn}>
           Continue in your browser
         </button>

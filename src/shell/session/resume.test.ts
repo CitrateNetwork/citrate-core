@@ -14,6 +14,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { createElement } from "react";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
+import { readFileSync } from "node:fs";
 
 const refreshMock = vi.fn<() => Promise<unknown>>();
 vi.mock("../../bridge/mode", () => ({ BRIDGE_MODE: "tauri", assertSimAllowed: () => {} }));
@@ -140,7 +141,7 @@ describe("L3-WP02 persistent session: resume state", () => {
   it("refresh_failures_are_classified_by_the_kit_error", () => {
     // Declined by the authority: the session is over.
     expect(classifyRefreshFailure(new Error("auth: the authority rejected the request (HTTP 400)"))).toBe("ended");
-    expect(classifyRefreshFailure(new Error("auth: session expired or not authorized — sign in again"))).toBe("ended");
+    expect(classifyRefreshFailure(new Error("auth: session expired or not authorized"))).toBe("ended");
     expect(classifyRefreshFailure(new Error("auth: token exchange rejected"))).toBe("ended");
     expect(classifyRefreshFailure(new Error("auth: id_token validation failed"))).toBe("ended");
     // No sealed session to resume: plain sign-in.
@@ -151,6 +152,24 @@ describe("L3-WP02 persistent session: resume state", () => {
     expect(classifyRefreshFailure(new Error("auth: authority unavailable"))).toBe("notUnlocked");
     expect(classifyRefreshFailure(new Error("auth: the authority rejected the request (HTTP 503)"))).toBe("notUnlocked");
     expect(classifyRefreshFailure("something else")).toBe("notUnlocked");
+  });
+
+  it("classified_errors_are_the_kit_wording", () => {
+    // classifyRefreshFailure reads the kit's AuthError text; if the kit rewords one, this fails
+    // instead of the gate silently showing the wrong notice.
+    const kit = readFileSync("kit/src/oidc.rs", "utf8");
+    for (const msg of [
+      "auth: custody vault locked or unavailable",
+      "auth: not signed in",
+      "auth: session expired or not authorized",
+      "auth: token exchange rejected",
+      "auth: id_token validation failed",
+      "auth: could not reach the authority",
+      "auth: authority unavailable",
+      "auth: the authority rejected the request (HTTP {status})",
+    ]) {
+      expect(kit, msg).toContain(msg);
+    }
   });
 
   it("identity_fields_still_not_persisted", () => {
