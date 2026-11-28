@@ -329,6 +329,17 @@ fn agent_exit_mid_turn_reports_failed_not_answered() {
     let s = start_in(&h, &tmp("exit"), vec![], vec![]);
     let err = s.prompt(text("exit")).expect_err("not answered");
     assert!(err.contains("exited"), "{err}");
+    // The turn can end (its connection closed) a moment before the exit is reaped and logged.
+    let end = Instant::now() + Duration::from_secs(5);
+    while !s
+        .events(0, Duration::ZERO)
+        .0
+        .iter()
+        .any(|e| e.kind == "exited")
+        && Instant::now() < end
+    {
+        std::thread::sleep(Duration::from_millis(20));
+    }
     let evs = s.events(0, Duration::ZERO).0;
     assert!(evs.iter().any(|e| e.kind == "exited"));
     assert!(
