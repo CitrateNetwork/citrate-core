@@ -468,7 +468,10 @@ export async function runCheck(opts) {
       const suite = r.check_suite?.id;
       const fromApp = r.app?.slug === map.agreement_app.slug && r.app?.id === map.agreement_app.id;
       const wrs = fromApp && Number.isInteger(suite) ? await workflowRunsFor(suite) : [];
-      const fromWorkflow = Array.isArray(wrs) && wrs.length > 0 && wrs.every((w) => w && String(w.path ?? "").replace(/@.*$/, "") === wf && w.head_sha === headSha);
+      // Only a pull_request run counts: the workflow judges a pull_request with the default
+      // branch's scripts and refuses one to any other base; a dispatch or a call is evidence
+      // gathering, not the gate.
+      const fromWorkflow = Array.isArray(wrs) && wrs.length > 0 && wrs.every((w) => w && String(w.path ?? "").replace(/@.*$/, "") === wf && w.head_sha === headSha && w.event === "pull_request");
       if (fromWorkflow) runs.push(r);
       else foreign++;
     }
