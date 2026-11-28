@@ -9,7 +9,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
-import { R1007, compare, plan, summarize, wrongGenesis } from "./chain-agreement.mjs";
+import { R1007, checkReference, compare, plan, summarize, wrongGenesis } from "./chain-agreement.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.join(here, "..", "..", "..");
@@ -33,9 +33,18 @@ function verdict({ heights = [0, 1000, 2000, 3000, 4000, 5000, 5342], hash = (x)
     sync: { mode: "bounded", anchor: { height: heights.at(-1), hash: hash(heights.at(-1)) }, mismatches: [], by_number: by },
   };
 }
-function negative(over = {}) {
+// The wrong-genesis profile's block 0 (last hex digit flipped, as wrongGenesis writes it).
+const WRONG = R1007.genesisHash.slice(0, -1) + "0";
+// The details cold-sync.py writes when the endpoint and the node each serve block 0 and it is not
+// the (wrong) profile's: the observed mismatch, not a transport error or an early exit.
+const NEG_DETAIL = {
+  endpoint_identity: `https://rpc.citrate.ai block 0 is ${R1007.genesisHash}, the profile genesis is ${WRONG}`,
+  local_genesis: `the node's block 0 is ${R1007.genesisHash}, the profile genesis is ${WRONG}: wrong chain, refused and stopped`,
+};
+function negative(over = {}, detail = {}) {
   const st = { endpoint_identity: "FAIL", local_genesis: "FAIL", reaches_target: "skip", ...over };
-  const rules = RULES.map((rule) => ({ rule, status: st[rule] ?? "ok", detail: "" }));
+  const d = { ...NEG_DETAIL, ...detail };
+  const rules = RULES.map((rule) => ({ rule, status: st[rule] ?? "ok", detail: d[rule] ?? "" }));
   return { verdict: rules.some((r) => r.status === "FAIL") ? "FAIL" : "PASS", rules };
 }
 const opts = (o = {}) => ({ arch: "aarch64", rev: REV, expectSha256: SHA, expectFingerprint: FP, ...o });
@@ -162,5 +171,107 @@ describe("plan and wrong-genesis on this tree", () => {
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+// Review fix (P1): a no-op run (not a chain-touch PR) must never be a SUCCESS of the verdict job,
+// or adding the chain-touch label later would let lq / chain-touch accept that earlier no-op run as
+// agreement on the same head. The no-op path is skipped; only a real run can succeed.
+describe("lq-chain-agreement.yml: the no-op path is skipped, never green", () => {
+  const wf = fs.readFileSync(path.join(here, "..", "..", "..", ".github", "workflows", "lq-chain-agreement.yml"), "utf8");
+  const code = wf.split("\n").filter((l) => !/^\s*#/.test(l)).join("\n");
+  const verdict = code.slice(code.indexOf("\n  chain-agreement:"));
+
+  it("the verdict job runs only on a real run or a failed scope", () => {
+    const m = verdict.match(/\n    if: \$\{\{ (.*) \}\}\n/);
+    expect(m, "job-level if").toBeTruthy();
+    expect(m[1]).toContain("!cancelled()");
+    expect(m[1]).toContain("needs.scope.outputs.run == 'true'");
+    expect(m[1]).toContain("needs.scope.result != 'success'");
+  });
+
+  it("no step reports success on the no-op path", () => {
+    expect(verdict).not.toMatch(/SKIP=1|env\.SKIP/);
+    expect(verdict).not.toMatch(/not run: \$WHY"\s*\n\s*exit 0/);
+    expect(verdict).toMatch(/\[ "\$RUN" = true \] \|\| \{ echo "::error[^\n]*exit 1; \}/);
+  });
+});
+
+// Review fix (P1): the reference RPC and the bootnodes come from the PR's profile, so a profile that
+// points both legs at another network with r1007's chain id and genesis would make agreement on that
+// network count as r1007 evidence. The head's r1007 reference must equal the base branch's.
+describe("the r1007 reference endpoint is the base branch's", () => {
+  const trusted = () => JSON.parse(fs.readFileSync(path.join(repo, "src-tauri/network/profiles.json"), "utf8"));
+
+  it("an unchanged profile passes", () => {
+    expect(() => checkReference(trusted(), trusted())).not.toThrow();
+  });
+
+  it("a head profile that changes the reference RPC is refused", () => {
+    const head = trusted();
+    head.profiles[head.active].rpcUrl = "https://rpc.example.invalid";
+    expect(() => checkReference(head, trusted())).toThrow(/rpcUrl/);
+  });
+
+  it("a head profile that changes, adds or drops a bootnode is refused", () => {
+    const add = trusted();
+    add.profiles[add.active].bootnodes = [...add.profiles[add.active].bootnodes, "noise_00@boot9.example.invalid:30303"];
+    expect(() => checkReference(add, trusted())).toThrow(/bootnodes/);
+    const drop = trusted();
+    drop.profiles[drop.active].bootnodes = drop.profiles[drop.active].bootnodes.slice(1);
+    expect(() => checkReference(drop, trusted())).toThrow(/bootnodes/);
+  });
+
+  it("a head that switches the active profile is refused", () => {
+    const head = trusted();
+    head.active = "elsewhere";
+    head.profiles.elsewhere = { ...head.profiles[trusted().active] };
+    expect(() => checkReference(head, trusted())).toThrow(/active/);
+  });
+
+  it("the plan CLI needs --reference (the base branch's profiles)", () => {
+    const r = spawnSync(process.execPath, [SCRIPT, "plan", "--root", repo, "--arch", "x86_64"], { encoding: "utf8" });
+    expect(r.status).toBe(2);
+    const ok = spawnSync(process.execPath, [SCRIPT, "plan", "--root", repo, "--arch", "x86_64", "--reference", path.join(repo, "src-tauri/network/profiles.json")], { encoding: "utf8" });
+    expect(ok.status, ok.stderr).toBe(0);
+    expect(ok.stdout).toMatch(/^asset=citrate-x86_64-unknown-linux-gnu-[0-9a-f]{12}$/m);
+  });
+
+  it("the workflow passes the base branch's profiles as the reference", () => {
+    const wf = fs.readFileSync(path.join(repo, ".github", "workflows", "lq-chain-agreement.yml"), "utf8");
+    const code = wf.split("\n").filter((l) => !/^\s*#/.test(l)).join("\n");
+    expect(code).toMatch(/git archive "\$base"[^\n]*src-tauri\/network\/profiles\.json/);
+    expect(code).toMatch(/chain-agreement\.mjs" plan [^\n]*--reference "\$T\/src-tauri-base\/network\/profiles\.json"/);
+  });
+});
+
+// Review fix (P2): the wrong-genesis case counts only when both sides served block 0 and it differed
+// from the altered genesis; a transport error or a node that exited early is not a refusal.
+describe("the negative control is an observed genesis mismatch", () => {
+  it("an unreachable endpoint is not a refusal", () => {
+    expect(() => summarize(verdict(), negative({}, { endpoint_identity: "https://rpc.citrate.ai unreachable: timed out" }), opts())).toThrow(/wrong genesis/);
+  });
+
+  it("a node that exited or served no block 0 is not a refusal", () => {
+    expect(() => summarize(verdict(), negative({}, { local_genesis: "the node exited before serving block 0" }), opts())).toThrow(/wrong genesis/);
+    expect(() => summarize(verdict(), negative({}, { local_genesis: "the node served no block 0 within 120s (connection refused)" }), opts())).toThrow(/wrong genesis/);
+  });
+
+  it("a mismatch whose observed block 0 is not r1007's is not a refusal", () => {
+    const other = "0x" + "2".repeat(64);
+    expect(() => summarize(verdict(), negative({}, { endpoint_identity: `https://rpc.citrate.ai block 0 is ${other}, the profile genesis is ${WRONG}` }), opts())).toThrow(/wrong genesis/);
+  });
+
+  it("the observed mismatch passes", () => {
+    expect(summarize(verdict(), negative(), opts()).negative).toMatch(/wrong genesis refused/);
+  });
+});
+
+// Review fix (P2): the combined label claims only the highest height compared across arches.
+describe("the cross-arch label", () => {
+  it("names the highest common verified height, not the lower anchor", () => {
+    const r = compare([summary("x86_64"), summary("aarch64", verdict({ heights: [0, 1000, 2000, 3000, 4000, 5000, 5400] }))]);
+    expect(r.label).toMatch(/\(agreement to height 5000\)$/);
+    expect(r.heights).toEqual({ x86_64: 5342, aarch64: 5400 });
   });
 });

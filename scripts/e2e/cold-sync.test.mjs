@@ -18,7 +18,7 @@
 // 4. Tripwire: no script outside the K6 profile and the member config carries a bootnode key or a
 //    literal `--network testnet`, so a stale copy of the network cannot come back.
 import { describe, expect, it, beforeAll, afterAll, beforeEach, afterEach, vi } from "vitest";
-import { execFile, spawn } from "node:child_process";
+import { execFile, spawn, spawnSync as spawnSyncChild } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
@@ -709,3 +709,52 @@ except m.Refused as e:
     expect(other.refused).toMatch(/no \[checkpoint\] section/);
   });
 });
+
+// LQ-WP07 review fix (P1): cold-sync.py reads the node launch env from src-tauri/src/node.rs, which
+// in lq / chain-agreement is the PR head's (the base's harness, the head's data). The names and
+// values it takes from there must be shaped like the app's: a CITRATE_* name, a plain key file name
+// and a small integer, never PATH, a loader variable or a path, so a head cannot steer the process
+// that produces the agreement evidence.
+describe("launch constants from node.rs are shape-checked (LQ-WP07)", () => {
+  const nodeRs = fs.readFileSync(path.join(repo, "src-tauri", "src", "node.rs"), "utf8");
+  const probe = (src) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cold-sync-lc-"));
+    try {
+      const f = path.join(dir, "node.rs");
+      fs.writeFileSync(f, src);
+      const code = "import importlib.util,json,sys\n"
+        + "s=importlib.util.spec_from_file_location('cs',sys.argv[1]);m=importlib.util.module_from_spec(s);s.loader.exec_module(m)\n"
+        + "try:\n  print(json.dumps(m.launch_constants(sys.argv[2])))\n"
+        + "except m.Refused as e:\n  print('REFUSED', e.args); sys.exit(1)\n";
+      return spawnSyncPy(["-I", "-c", code, script, f]);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  };
+  const swap = (name, value) => nodeRs.replace(new RegExp(`const ${name}: &str = "[^"]*";`), `const ${name}: &str = "${value}";`);
+
+  it("the app's node.rs is accepted", () => {
+    const r = probe(nodeRs);
+    expect(r.status, r.stdout + r.stderr).toBe(0);
+    expect(JSON.parse(r.stdout).consensus[0][0]).toBe("CITRATE_BLOCK_V2");
+  });
+
+  it.each([
+    ["NODE_BLOCK_V2_ENV", "LD_PRELOAD"],
+    ["NODE_BLOCK_V2_ENV", "PATH"],
+    ["NODE_STORAGE_KEY_FILE_ENV", "HOME"],
+    ["NODE_VALIDATOR_REGISTRY_ENV", "DYLD_INSERT_LIBRARIES"],
+    ["NODE_VALIDATOR_ACTIVATION_HEIGHT_ENV", "CITRATE_METRICS_ADDR"],
+    ["NODE_BLOCK_V2_VALUE", "/tmp/x.so"],
+    ["NODE_VALIDATOR_ACTIVATION_HEIGHT_VALUE", "2000; rm"],
+    ["NODE_STORAGE_KEY_FILE", "../../evidence/key"],
+  ])("%s = %s is refused", (name, value) => {
+    const r = probe(swap(name, value));
+    expect(r.status, r.stdout + r.stderr).toBe(1);
+    expect(r.stdout).toMatch(/REFUSED/);
+  });
+});
+
+function spawnSyncPy(args) {
+  return spawnSyncChild(PY, args, { encoding: "utf8" });
+}
