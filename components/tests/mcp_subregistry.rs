@@ -444,6 +444,87 @@ fn record_seen_never_lowers_the_sequence() {
     assert_eq!(load_seen(&seen_path).expect("readable"), Some(high));
 }
 
+#[test]
+fn concurrent_writes_leave_the_highest_accepted_sequence_on_disk() {
+    // Regression: the check and the replacement were separate steps, so writers racing from the
+    // same old record could commit 8 then 7 and both succeed. Under the lock, every success is
+    // checked against what is on disk at that moment.
+    for round in 0..8 {
+        let dir = TempDir::new(&format!("subregistry-race-{round}"));
+        let seen_path = dir.path().join("seen.json");
+        record_seen(
+            &seen_path,
+            &SeenSubregistry {
+                sequence: 6,
+                digest_hex: "66".repeat(32),
+            },
+        )
+        .expect("base record");
+        let start = std::sync::Arc::new(std::sync::Barrier::new(24));
+        let handles: Vec<_> = (0..24u64)
+            .map(|i| {
+                let (p, start) = (seen_path.clone(), start.clone());
+                // Sequences 7..=30 in an order that differs every round.
+                let seq = 7 + (i * 7 + round) % 24;
+                std::thread::spawn(move || {
+                    start.wait();
+                    let seen = SeenSubregistry {
+                        sequence: seq,
+                        digest_hex: format!("{seq:064x}"),
+                    };
+                    (seq, record_seen(&p, &seen))
+                })
+            })
+            .collect();
+        let results: Vec<(u64, Result<(), SubregistryError>)> = handles
+            .into_iter()
+            .map(|h| h.join().expect("writer thread"))
+            .collect();
+        for (seq, r) in &results {
+            match r {
+                Ok(()) => {}
+                Err(SubregistryError::Rollback { seen, got }) => {
+                    assert_eq!(got, seq);
+                    assert!(seen > seq, "refused {seq} against a lower record {seen}");
+                }
+                Err(e) => panic!("writer {seq}: {e:?}"),
+            }
+        }
+        let on_disk = load_seen(&seen_path).expect("readable").expect("present");
+        assert_eq!(on_disk.sequence, 30, "round {round}: {results:?}");
+        assert_eq!(on_disk.digest_hex, format!("{:064x}", 30));
+        // Every writer used its own temp file, and none is left behind.
+        let leftovers: Vec<_> = std::fs::read_dir(dir.path())
+            .expect("list")
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.ends_with(".tmp"))
+            .collect();
+        assert!(leftovers.is_empty(), "temp files left: {leftovers:?}");
+    }
+}
+
+#[test]
+fn a_record_that_cannot_be_persisted_is_an_error_not_an_acceptance() {
+    let dir = TempDir::new("subregistry-unwritable");
+    // The parent directory does not exist: nothing can be written, and success is never reported.
+    let seen_path = dir.path().join("missing-dir").join("seen.json");
+    let key = TestKey::generate();
+    let json = good(5);
+    assert!(matches!(
+        verify_and_record(
+            json.as_bytes(),
+            &sign(&key, &json),
+            &root(&key),
+            &seen_path,
+            NOW
+        )
+        .unwrap_err(),
+        SubregistryError::State(_)
+    ));
+    assert!(!seen_path.exists());
+}
+
 // --- Parsing and entry rules. ---
 
 #[test]

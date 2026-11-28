@@ -24,7 +24,11 @@
 //! Rule 3: nothing here holds a private key or signs. The mirror builder (`tools/mcp-mirror/`)
 //! writes the unsigned document; the owner signs it offline.
 use std::collections::BTreeSet;
-use std::path::Path;
+use std::fs::OpenOptions;
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use sha2::Digest as _;
@@ -332,18 +336,92 @@ pub fn load_seen(path: &Path) -> Result<Option<SeenSubregistry>, SubregistryErro
     }
 }
 
-/// Persists `seen` (write to a sibling temp file, then rename), refusing to lower the record.
+fn sibling(path: &Path, suffix: &str) -> PathBuf {
+    let mut p = path.as_os_str().to_owned();
+    p.push(suffix);
+    PathBuf::from(p)
+}
+
+/// A temp file next to `path` that no other writer shares: created exclusively (`create_new`)
+/// under a name holding the process id, a per-process counter and the clock.
+fn create_unique_temp(path: &Path) -> std::io::Result<(PathBuf, std::fs::File)> {
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    loop {
+        let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let tmp = sibling(path, &format!(".{}.{nanos}.{n}.tmp", std::process::id()));
+        match OpenOptions::new().write(true).create_new(true).open(&tmp) {
+            Ok(f) => return Ok((tmp, f)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+/// Makes the rename of `path` durable before success is reported. On Unix the parent directory is
+/// synced, which commits the directory entry. Windows has no directory handle in `std`; there the
+/// replaced file is reopened and flushed (`FlushFileBuffers`), and NTFS journals the rename.
+fn sync_rename(path: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        let dir = match path.parent() {
+            Some(d) if !d.as_os_str().is_empty() => d,
+            _ => Path::new("."),
+        };
+        std::fs::File::open(dir)?.sync_all()
+    }
+    #[cfg(not(unix))]
+    {
+        OpenOptions::new().write(true).open(path)?.sync_all()
+    }
+}
+
+fn write_synced_and_replace(
+    mut file: std::fs::File,
+    tmp: &Path,
+    path: &Path,
+    bytes: &[u8],
+) -> std::io::Result<()> {
+    file.write_all(bytes)?;
+    file.sync_all()?;
+    drop(file);
+    std::fs::rename(tmp, path)
+}
+
+/// Persists `seen`, refusing to lower the record.
+///
+/// The read, the rollback check and the replacement run under an exclusive interprocess lock on
+/// `<path>.lock`, so two writers can never both pass the check against the same old record and
+/// leave the lower one on disk. The record is written to a unique sibling temp file, synced,
+/// renamed over `path`, and the rename is synced before this returns `Ok`: a reported acceptance
+/// survives a crash or power loss, and the next launch never sees a missing record in its place.
 pub fn record_seen(path: &Path, seen: &SeenSubregistry) -> Result<(), SubregistryError> {
+    let state = |e: std::io::Error| SubregistryError::State(format!("{}: {e}", path.display()));
+    let json = serde_json::to_vec(seen).map_err(|e| SubregistryError::State(e.to_string()))?;
+    let lock = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(sibling(path, ".lock"))
+        .map_err(state)?;
+    lock.lock().map_err(state)?;
+    // The lock is released when `lock` drops, on every return path below.
     if let Some(prev) = load_seen(path)? {
         rollback_check(&prev, seen)?;
     }
-    let state = |e: std::io::Error| SubregistryError::State(format!("{}: {e}", path.display()));
-    let json = serde_json::to_vec(seen).map_err(|e| SubregistryError::State(e.to_string()))?;
-    let mut tmp = path.as_os_str().to_owned();
-    tmp.push(".tmp");
-    let tmp = std::path::PathBuf::from(tmp);
-    std::fs::write(&tmp, json).map_err(state)?;
-    std::fs::rename(&tmp, path).map_err(state)
+    let (tmp, file) = create_unique_temp(path).map_err(state)?;
+    if let Err(e) = write_synced_and_replace(file, &tmp, path, &json) {
+        // Best effort: the temp file holds no record a reader would ever load.
+        let _ = std::fs::remove_file(&tmp);
+        return Err(state(e));
+    }
+    sync_rename(path).map_err(state)?;
+    drop(lock);
+    Ok(())
 }
 
 /// [`verify_subregistry`] against the record at `seen_path`, recording the accepted document

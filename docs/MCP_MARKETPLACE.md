@@ -93,7 +93,10 @@ mcp_subregistry`).
 - **Rollback.** A document with a lower sequence than the last one accepted, or the same sequence
   with different bytes, is refused. `verify_and_record` keeps the last accepted sequence and
   SHA-256 in a file; an unreadable record refuses (it is never reset), and a refused document is
-  never recorded.
+  never recorded. The read, the check and the replacement run under an exclusive lock on
+  `<record>.lock`, so concurrent writers cannot leave a lower sequence on disk. Each write goes to
+  its own temp file, which is synced and renamed over the record, and the rename is synced (the
+  parent directory on Unix; the replaced file on Windows) before the acceptance is reported.
 - **Schema v1.** `{ schema, sequence, issued_at, expires_at, servers[] }`. Each server follows the
   official `server.json` (`name` as `<reverse-dns>/<server>`, `title`, `description`, `version`,
   `remotes[]` of `{ type: "streamable-http" | "sse", url }`, `packages[]` of `{ registryType:
