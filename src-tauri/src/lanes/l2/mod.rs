@@ -5,3 +5,8 @@
 //! `commands/l2.rs`. Modules that predate 0.6.0 keep their `mod` line in lib.rs.
 
 pub(crate) mod hooks;
+
+/// The HIC policy engine (L2-WP03). Its files keep the lane file's home, `src-tauri/src/hic/`
+/// (an L2 path in `.agentile/v60-ownership.map`), so it is declared here with `#[path]`.
+#[path = "../../hic/mod.rs"]
+pub(crate) mod hic;
