@@ -235,6 +235,14 @@ selftest() {
   check fail l7 release/signoffs/CL-S4.json      # signed records stay L0 (owner-pinned review)
   check pass l8 src/fl/RoundsRoute.tsx
   check fail l8 src-tauri/src/fl_rounds/inner.rs # '*' in fl_*.rs must not cross '/'
+  check pass l2 src-tauri/formal/WebSigningBudgetB3.tla A # L0-WP01g: the new B-3 model files
+  check pass l2 src-tauri/formal/WebSigningBudgetB3_Deploys.cfg
+  check pass l2 src-tauri/formal/WebSigningBudgetB3.md
+  check fail l2 src-tauri/formal/WebSigningBudget.tla    # the base model stays L0's
+  check fail l2 src-tauri/formal/WebSigningBudget_Live.cfg
+  check fail l2 src-tauri/formal/tlc_expect.py
+  check pass l0 src-tauri/formal/WebSigningBudget.tla
+  check fail l0 src-tauri/formal/WebSigningBudgetB3.tla M
   check pass l9 src-tauri/src/pqc_seal.rs
   check pass lq scripts/ci/lq/chain-touch.mjs
   check fail l0 .agentile/coverage/TRIPWIRES.md  # LQ's, inside L0's coverage dir
