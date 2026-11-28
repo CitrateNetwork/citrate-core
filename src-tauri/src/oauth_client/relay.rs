@@ -272,6 +272,13 @@ impl RelayTransport for AuthorityRelay<'_> {
     }
 
     fn ready(&self) -> std::result::Result<(), RelayError> {
+        // The token is sealed in the vault after consent, and an expired session can only be
+        // refreshed from it, so a locked vault stops the connect before the consent screen.
+        // (A present session whose access token has expired, with no refresh token sealed, is
+        // still found only at the exchange: kit does not expose the session expiry.)
+        if !self.vault.is_unlocked() {
+            return Err(RelayError::Vault);
+        }
         ensure_session(self, &SESSION_GATE)
     }
 }
@@ -293,14 +300,15 @@ struct RevokeRequest<'a> {
     token: &'a str,
 }
 
-/// Serialize into a buffer sized up front (`hint` covers the field values plus JSON framing),
-/// so the code, verifier or token is never left behind in a freed, unwiped reallocation.
+/// Serialize into a buffer sized up front for the worst case (`hint` is the field values'
+/// length; JSON escapes a byte to at most six, a `\u00XX` escape, plus framing), so the code,
+/// verifier or token is never left behind in a freed, unwiped reallocation.
 fn to_body(
     value: &impl Serialize,
     hint: usize,
 ) -> std::result::Result<Zeroizing<String>, ConnError> {
     let mut buf = Zeroizing::new(Vec::with_capacity(
-        hint.saturating_mul(2).saturating_add(128),
+        hint.saturating_mul(6).saturating_add(128),
     ));
     serde_json::to_writer(&mut *buf, value).map_err(|_| ConnError::TokenExchange)?;
     let bytes = std::mem::take(&mut *buf);

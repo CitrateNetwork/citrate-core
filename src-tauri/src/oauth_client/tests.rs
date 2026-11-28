@@ -1191,6 +1191,16 @@ fn relay_bodies_carry_no_client_id_or_secret() {
 }
 
 #[test]
+fn relay_bodies_with_escape_heavy_values_round_trip() {
+    // Control characters escape to six bytes each; the up-front buffer covers the worst case.
+    let nasty: String = "\u{1}\u{2}\"\\\u{1f}".repeat(40);
+    let body = relay::refresh_body(&nasty).expect("refresh body");
+    let v: serde_json::Value = serde_json::from_str(&body).expect("json");
+    assert_eq!(v["refresh_token"].as_str(), Some(nasty.as_str()));
+    assert!(body.len() <= nasty.len() * 6 + 128);
+}
+
+#[test]
 fn connections_v2_ships_off() {
     // Turning the flag on takes a deliberate edit here, after a recorded release-build connect.
     assert!(!std::hint::black_box(CONNECTIONS_V2));
