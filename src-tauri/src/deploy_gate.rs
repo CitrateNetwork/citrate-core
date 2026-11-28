@@ -1384,3 +1384,9 @@ pub async fn deploy_gate_lookup(
 mod tests {
     include!("deploy_gate_tests.rs");
 }
+
+// L2-WP12: the gate records survive a restart (sealed file, re-verified on load).
+#[cfg(test)]
+mod persist_tests {
+    include!("deploy_gate_persist_tests.rs");
+}
