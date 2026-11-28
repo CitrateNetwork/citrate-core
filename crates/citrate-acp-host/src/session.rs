@@ -60,7 +60,9 @@ pub const CREDENTIAL_REDACTED: &str = "[redacted: credential shape]";
 
 /// Redacts what the agent sends back (frames shown to the tap, events, errors, `initialize`,
 /// stderr) before anything outside the host sees it: the session's route token by exact match,
-/// and any text Core's scanner flags as a whole.
+/// and any text Core's scanner flags as a whole. It works per string: a token the agent splits
+/// across two updates, or escapes inside a JSON string of a raw tap line, is not recognised (the
+/// agent holds its own token; this keeps it out of what Core shows and stores, best effort).
 #[derive(Clone)]
 struct Redact {
     token: Option<String>,
@@ -287,7 +289,10 @@ impl AcpHost {
             // while the leader is unreaped, so its id (the group id) cannot have been reused. Right
             // after the reap one SIGKILL sweeps what is left of the group (a grandchild such as
             // npx's node): the group id stays reserved while any member lives, so that sweep only
-            // reaches this agent's leftovers. After it no signal is ever sent for this pid.
+            // reaches this agent's leftovers. When the group is already empty the id is free, and a
+            // process that took it and made itself a group leader in the microseconds since the
+            // reap would be hit: accepted, the alternative is leaving orphans. After this sweep no
+            // signal is ever sent for this pid.
             let status = loop {
                 tokio::select! {
                     st = child.wait() => break st,
@@ -669,8 +674,14 @@ impl Session {
     /// The cancel and its deadline belong to the turn running when it was called: a later turn is
     /// never killed by it.
     pub fn cancel(&self) -> Result<(), String> {
-        let mine = self.turn.gen.load(SeqCst);
-        self.turn.cancelling.store(true, SeqCst);
+        // Read the turn and mark it cancelling under the start lock, so a turn that starts right
+        // now is either the one cancelled (it started first) or untouched (its start resets the
+        // flag after this).
+        let mine = {
+            let _start = self.turn.start.lock().unwrap_or_else(|p| p.into_inner());
+            self.turn.cancelling.store(true, SeqCst);
+            self.turn.gen.load(SeqCst)
+        };
         self.cmd
             .send(Cmd::Cancel)
             .map_err(|_| "the agent connection is closed".to_string())?;
