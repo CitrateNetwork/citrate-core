@@ -4,7 +4,7 @@
 # requests. No Tauri dependency, so the host is tested on its own and the app links it.
 #
 # agent-client-protocol is pinned exactly (=5.6.1, crates.io sha256 e2889673...0dda, the value in
-# release/agents.lock.json evidence.acp_crate). Only its default features: no `process` (Core
+# src/pin.rs ACP_CRATE_SHA256, checked against Cargo.lock by tests/pin_tests.rs). Only its default features: no `process` (Core
 # spawns the child itself, with a cleared environment and its own process group) and no `stdio`.
 [package]
 license = "BUSL-1.1"
