@@ -979,6 +979,12 @@ fn revoke_clears_slot_even_if_provider_revocation_fails() {
         Err(RelayError::Network),
         Err(RelayError::NotSignedIn),
         Ok(r#"{"error":"provider_rejected","revoked":false,"upstream_status":404}"#.to_string()),
+        // A 2xx that does not say revoked:true is not a confirmed revoke.
+        Ok(r#"{}"#.to_string()),
+        Ok(r#"{"upstream_status":204}"#.to_string()),
+        Ok(r#"{"revoked":null}"#.to_string()),
+        Ok("not json".to_string()),
+        Ok(String::new()),
     ] {
         let (mgr, _logs) = relay_mgr();
         let vault = fresh_vault();

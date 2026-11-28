@@ -171,15 +171,21 @@ fn revoke_answer(body: &str) -> RevokeOutcome {
         #[serde(default)]
         upstream_status: Option<u16>,
     }
+    // Only an explicit `revoked: true` is a confirmed revoke. A 2xx whose body is empty, is not
+    // JSON, or omits `revoked` is not proof the provider ended the grant, so it is reported.
     match serde_json::from_str::<Answer>(body) {
         Ok(Answer {
+            revoked: Some(true),
+            ..
+        }) => RevokeOutcome::Revoked,
+        Ok(Answer {
             revoked: Some(false),
-            upstream_status,
-        }) => RevokeOutcome::Failed(match upstream_status {
-            Some(s) => format!("the provider answered HTTP {s}"),
-            None => "the provider did not confirm".to_string(),
-        }),
-        // A 2xx from the relay is a confirmed revoke.
-        _ => RevokeOutcome::Revoked,
+            upstream_status: Some(s),
+        }) => RevokeOutcome::Failed(format!("the provider answered HTTP {s}")),
+        Ok(Answer {
+            revoked: Some(false),
+            upstream_status: None,
+        }) => RevokeOutcome::Failed("the provider did not confirm".to_string()),
+        _ => RevokeOutcome::Failed("the relay did not confirm the revoke".to_string()),
     }
 }
