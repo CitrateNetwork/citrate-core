@@ -424,19 +424,25 @@ fn an_unusable_sealed_registration_is_not_reused_and_is_replaced() {
 struct SlowRegistration(std::sync::Arc<Net>);
 
 impl super::http::McpHttp for SlowRegistration {
-    fn resolve(&self, host: &str, port: u16) -> Result<Vec<std::net::IpAddr>, McpAuthError> {
-        NetHttp(self.0.clone()).resolve(host, port)
+    fn resolve(
+        &self,
+        host: &str,
+        port: u16,
+        deadline: std::time::Instant,
+    ) -> Result<Vec<std::net::IpAddr>, McpAuthError> {
+        NetHttp(self.0.clone()).resolve(host, port, deadline)
     }
     fn send(
         &self,
         url: &url::Url,
         pinned: &[std::net::IpAddr],
         req: super::http::Request<'_>,
+        deadline: std::time::Instant,
     ) -> Result<super::http::Reply, McpAuthError> {
         if matches!(req, super::http::Request::PostJson(_)) {
             std::thread::sleep(std::time::Duration::from_millis(300));
         }
-        NetHttp(self.0.clone()).send(url, pinned, req)
+        NetHttp(self.0.clone()).send(url, pinned, req, deadline)
     }
 }
 
