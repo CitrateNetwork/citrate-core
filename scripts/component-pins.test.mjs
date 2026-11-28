@@ -293,7 +293,7 @@ describe("component-pins check", () => {
   it("refuses a 1Password load of the release vault that runs in a dry run", () => {
     const r = fixture();
     edit(r, ".github/workflows/release.yml", "        id: op\n        if: ${{ env.DRY_RUN != 'true' }}\n", "        id: op\n");
-    expect(errorsOf(r)).toMatch(/step 'Load the Developer ID credentials \(1Password, citrate-release\)' signs or publishes but is not guarded/);
+    expect(errorsOf(r)).toMatch(/step 'Load the signing credentials \(1Password, citrate-release\)' signs or publishes but is not guarded/);
   });
 
   it("refuses a dry-run step that reads a signing secret", () => {

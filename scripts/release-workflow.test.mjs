@@ -29,7 +29,7 @@ function jobs(text) {
 const J = jobs(wf);
 const NAMES = ["release-macos-arm", "release-linux-aarch64"];
 const stepName = (s) => (/name: (.*)/.exec(s) || [])[1] || s.split("\n")[0].trim();
-const SIGNING = /secrets\.(TAURI_SIGNING|APPLE_|KEYCHAIN)/;
+const SIGNING = /secrets\.(TAURI_SIGNING|APPLE_|KEYCHAIN|OP_SERVICE_ACCOUNT_TOKEN)|steps\.op\.outputs\./;
 const CHECKOUT_REF = "ref: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run != true && format('refs/tags/{0}', inputs.tag) || github.ref }}";
 
 describe("release.yml jobs", () => {
@@ -119,7 +119,40 @@ describe("release.yml jobs", () => {
         expect(st).not.toMatch(/cargo |tauri build|npm |npx /);
       }
     }
-    expect(wf.match(/OP_SERVICE_ACCOUNT_TOKEN: \$\{\{ secrets\.OP_SERVICE_ACCOUNT_TOKEN \}\}/g)).toHaveLength(2);
+    expect(wf.match(/OP_SERVICE_ACCOUNT_TOKEN: \$\{\{ secrets\.OP_SERVICE_ACCOUNT_TOKEN \}\}/g)).toHaveLength(3);
+  });
+
+  // 2026-11-28 (owner-approved): every signing credential has a citrate-release source; none is a
+  // repository secret, and the temporary keychain password is generated per run, never stored.
+  it("reads no signing credential from repository secrets", () => {
+    expect(wf).not.toMatch(/secrets\.(TAURI_SIGNING|APPLE_|KEYCHAIN)/);
+  });
+
+  it("loads the updater key and the signing identity from citrate-release in each job that signs", () => {
+    const refs = [
+      ["TAURI_SIGNING_PRIVATE_KEY", "op://citrate-release/tauri.updater-v2/TAURI_SIGNING_PRIVATE_KEY"],
+      ["TAURI_SIGNING_PRIVATE_KEY_PASSWORD", "op://citrate-release/tauri.updater-v2/TAURI_SIGNING_PRIVATE_KEY_PASSWORD"],
+    ];
+    for (const name of NAMES) {
+      const load = workflowSteps(J[name]).find((x) => x.includes("1password/load-secrets-action"));
+      expect(load, name).toBeDefined();
+      expect(load).toMatch(/uses: 1password\/load-secrets-action@70062d7a876d3eb6334754fa26efd2fbd90c32f2 # v5\.0\.1/);
+      expect(load).toMatch(/export-env: false/);
+      for (const [v, ref] of refs) expect(load).toContain(`${v}: ${ref}`);
+    }
+    const mac = workflowSteps(J["release-macos-arm"]).find((x) => x.includes("1password/load-secrets-action"));
+    expect(mac).toContain("APPLE_SIGNING_IDENTITY: op://citrate-release/apple.developer-id/APPLE_SIGNING_IDENTITY");
+  });
+
+  it("generates the temporary keychain password per run, masked, before the build reads it", () => {
+    const s = workflowSteps(J["release-macos-arm"]);
+    const gen = s.findIndex((x) => stepName(x) === "Generate the temporary keychain password");
+    const build = s.findIndex((x) => stepName(x) === "Build · sign · notarize (macOS arm64)");
+    expect(gen).toBeGreaterThan(-1);
+    expect(build).toBeGreaterThan(gen);
+    expect(s[gen]).toContain('KP="$(openssl rand -hex 24)"');
+    expect(s[gen].indexOf('echo "::add-mask::$KP"')).toBeLessThan(s[gen].indexOf('echo "KEYCHAIN_PASSWORD=$KP" >> "$GITHUB_ENV"'));
+    expect(s[gen]).toMatch(/if: \$\{\{ env\.DRY_RUN != 'true' \}\}/);
   });
 
   it("each job writes its own updater-feed fragment", () => {

@@ -56,15 +56,15 @@ reads only the `citrate-release` vault; the macOS job loads from it with
 | `APPLE_CERTIFICATE` | `op://citrate-release/apple.developer-id/developer-id/p12` (written to a temp file, base64 in the build step) |
 | `APPLE_CERTIFICATE_PASSWORD` | `op://citrate-release/apple.developer-id/P12_PASSWORD` |
 | `APPLE_ID` / `APPLE_PASSWORD` / `APPLE_TEAM_ID` | `op://citrate-release/apple.developer-id/<same name>` (app-specific password) |
+| `APPLE_SIGNING_IDENTITY` | `op://citrate-release/apple.developer-id/APPLE_SIGNING_IDENTITY` (text: `Developer ID Application: Larry Klosowski (DDHUG44QC7)`) |
+| `TAURI_SIGNING_PRIVATE_KEY` | `op://citrate-release/tauri.updater-v2/TAURI_SIGNING_PRIVATE_KEY` (the contents of `~/.citrate-updater/citrate-core-v2.key`; macOS and Linux aarch64 jobs) |
+| `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | `op://citrate-release/tauri.updater-v2/TAURI_SIGNING_PRIVATE_KEY_PASSWORD` |
+| `KEYCHAIN_PASSWORD` | not stored: the macOS job generates a random one per run (`openssl rand -hex 24`, masked) for its temporary keychain |
 
-Still repository secrets (no `citrate-release` item holds them yet):
+No signing credential is a repository secret. The one remaining repository secret:
 
 | Secret | Value |
 | --- | --- |
-| `TAURI_SIGNING_PRIVATE_KEY` | contents of `~/.citrate-updater/citrate-core-v2.key` |
-| `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | the updater key passphrase |
-| `APPLE_SIGNING_IDENTITY` | `Developer ID Application: Larry Klosowski (DDHUG44QC7)` |
-| `KEYCHAIN_PASSWORD` | any throwaway string (CI builds a temp keychain) |
 | `CITRATE_CHAIN_READ_TOKEN` | fine-grained PAT, Contents:read on `citrate-chain` (not a signing secret; dry-run clone steps only) |
 
 ### 3. Runtime deps prerelease (`runtime-deps`) — digest-pinned (PBA-L7b-005)
