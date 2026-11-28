@@ -29,6 +29,7 @@ l0-wp03 src-tauri/src/hermes_terminal_tests.rs
 l0-wp03 src-tauri/src/model_delete_tests.rs
 l0-wp03 src-tauri/src/store_catalog_tests.rs
 l0-wp03 src/fl/datasetBridge.test.ts
+
 # L0-WP07c store action extraction, turn engine (lanes/L0_INTEGRATION_SEAMS.md 5, L0-WP07): the L1
 # source tripwire that reads store.ts for an in-app local tool loop also reads actions/l1/turn.ts,
 # where the turn engine moved, so the moved code stays inside it. Test-only edit.
@@ -41,3 +42,14 @@ l0-wp07c src/agent/harness.retire.test.ts
 # init ran before the gate). Test-only edits; each keeps or strengthens its mutation proof.
 l0-wp04 src/shell/actions/l3/characterization/lifecycle.characterization.test.ts
 l0-wp04 src-tauri/src/hermes_setup_tests.rs
+
+# L0-WP01d components mount point for lane L6 (lanes/L6_CONNECTIONS_MARKETPLACE.md 2: L6 owns
+# components/src/mcp_subregistry.rs, but the `pub mod` line that mounts it is in L2's lib.rs).
+# One line in lib.rs and the L6 module file as an empty registration point; L6-WP08a (#848) fills it.
+l0-wp01d components/src/lib.rs
+l0-wp01d components/src/mcp_subregistry.rs
+
+# L0-WP07e store action extraction, local model (lanes/L0_INTEGRATION_SEAMS.md 5, L0-WP07): the L3
+# test that calls Store.prototype.verifyModel on a stub Store binds the stub's internals view, which
+# the moved verifyModel reads for stopModelPoll. Test-only edit; its assertions are unchanged.
+l0-wp07e src/onboarding/modelStep.test.tsx

@@ -11,9 +11,12 @@
 //! - [`link_security`] (L7-WP01): no reader in the running app yet; the first is the `net_status`
 //!   command (L7 section 3.1).
 //! - [`private_links`] (L7-WP03): which addresses pairing may listen on (private links only).
+//! - [`tailscale_local`] (L7-WP06): the read-only Tailscale LocalAPI client, asked first by
+//!   `fleet_tailscale::detect_tailscale_via`.
 
 pub(crate) mod link_security;
 pub(crate) mod private_links;
+pub(crate) mod tailscale_local;
 
 #[cfg(test)]
 mod characterization_tests;
