@@ -26,6 +26,16 @@
 # (V60 MESH-2; GitHub accepts any one listed owner, so the security lead's part is their signature
 # in the record, which the build verifies against signers.json).
 #! reviewers * @CitrateNetwork/maintainers
+# LQ guards cannot approve themselves (owner decision 2026-11-28): every LQ workflow, everything
+# under scripts/ci/lq/, the TLC expectation checker and the ADRs decide whether a quality gate passes
+# or what a gate means, so the maintainers team approves every change to them. They are pinned to
+# the team, not to a person: agent PRs are opened as SaulBuilds and GitHub forbids self-approval,
+# so a personal pin would make these PRs unmergeable. The lane rows below still name the lane that
+# edits each file; the team's approval is required after every lane rule.
+#! tail /.github/workflows/lq-*.yml @CitrateNetwork/maintainers
+#! tail /scripts/ci/lq/** @CitrateNetwork/maintainers
+#! tail /src-tauri/formal/tlc_expect.py @CitrateNetwork/maintainers
+#! tail /docs/adr/** @CitrateNetwork/maintainers
 # LQ-WP03 (#789, seam L0-WP01a): the tripwire registry, its rule, its check, the check's own tests and
 # the workflow decide whether a registered tripwire may go (only for a stricter replacement), so the
 # owner approves every change to them. The lane rows below still name LQ as the lane that edits them.
@@ -224,11 +234,18 @@ l2 src/shell/DeployGateCard.tsx
 l2 src/shell/ToolchainCard.tsx
 l2 scripts/build-citrate-fork.sh
 l2 docs/adr/ADR-2026-11-27-*.md
+# L0-WP01g (seam for L2-WP06a, core#844; lead ruling 2026-11-28): the B-3 model's NEW files are L2's.
+# WebSigningBudgetB3.tla EXTENDS WebSigningBudget.tla without editing it; the base module, its
+# configs, README.md and tlc_expect.py stay L0's (fallback row).
+l2 src-tauri/formal/WebSigningBudgetB3*
 
 # --- L3 Shell, onboarding, nav, notifications (L3 section 2.1; cx s7 cohesion rows). ---
 # src/data/seed.ts: COACH_STEPS lines only. Settings.tsx: shell plus account, keys, privacy, app.
-# places.ts and PlaceView.tsx stay L0 until L0-WP08 lands the route registry (see the L0 rows).
+# places.ts and PlaceView.tsx: L3 since L0-WP08 (the route registry, src/shell/routes/registry.ts,
+# stays L0). A lane adds a screen in its own src/shell/routes/l<N>.tsx, not in these two files.
 l3 src/App.tsx
+l3 src/shell/places.ts
+l3 src/shell/PlaceView.tsx
 l3 src/onboarding/**
 l3 src/shell/Chrome.tsx
 l3 src/shell/Sidebar.tsx
@@ -440,6 +457,43 @@ l5,l8 src/fl/Adapters.tsx
 l5,l8 src/fl/adapters.test.tsx
 l0,lq .agentile/coverage/ratchet.json
 
+# --- Bridge domain files (L0-WP05 step 2): src/bridge/domains.ts split into one file per domain.
+# Proposed assignment; each lane planner confirms. domains.ts stays L0's barrel (hotspot below) and
+# keeps the composition types (BridgeContract, CxBridge). The l0 rows are the spine (config,
+# custody, wallet, node, storage): they change only through L0 PRs, reviewed by LQ. ---
+l1 src/bridge/domains/agent.ts
+l1 src/bridge/domains/agentHarness.ts
+l1 src/bridge/domains/agentSkills.ts
+l1 src/bridge/domains/delegation.ts
+l1 src/bridge/domains/services.ts
+l2 src/bridge/domains/shell.ts
+l2 src/bridge/domains/signing.ts
+l2 src/bridge/domains/contracts.ts
+l2 src/bridge/domains/components.ts
+l3 src/bridge/domains/auth.ts
+l3 src/bridge/domains/membership.ts
+l3 src/bridge/domains/tier.ts
+l3 src/bridge/domains/telemetry.ts
+l4 src/bridge/domains/chat.ts
+l4 src/bridge/domains/memory.ts
+l4 src/bridge/domains/groups.ts
+l4 src/bridge/domains/social.ts
+l4 src/bridge/domains/invites.ts
+l5 src/bridge/domains/model.ts
+l5 src/bridge/domains/modelsCatalog.ts
+l5 src/bridge/domains/escalation.ts
+l6 src/bridge/domains/connections.ts
+l6 src/bridge/domains/providers.ts
+l6 src/bridge/domains/store.ts
+l7 src/bridge/domains/cluster.ts
+l8 src/bridge/domains/training.ts
+l8 src/bridge/domains/flRounds.ts
+l0 src/bridge/domains/config.ts
+l0 src/bridge/domains/custody.ts
+l0 src/bridge/domains/wallet.ts
+l0 src/bridge/domains/node.ts
+l0 src/bridge/domains/storage.ts
+
 # --- L0 hotspots (L0 section 2.1). Exact paths, last, so no lane row above can claim them. ---
 l0 src-tauri/src/lib.rs
 l0 src-tauri/src/commands/mod.rs
@@ -461,8 +515,6 @@ l0 src/shell/store.ts
 l0 src/shell/slices/registry.ts
 l0 src/shell/slices/createSlice.ts
 l0 src/shell/routes/registry.ts
-l0 src/shell/places.ts
-l0 src/shell/PlaceView.tsx
 l0 release/flags.json
 l0 release/budgets.json
 l0 release/components.json

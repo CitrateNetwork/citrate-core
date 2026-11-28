@@ -192,9 +192,12 @@
 /src/shell/ToolchainCard.tsx @CitrateNetwork/maintainers
 /scripts/build-citrate-fork.sh @CitrateNetwork/maintainers
 /docs/adr/ADR-2026-11-27-*.md @CitrateNetwork/maintainers
+/src-tauri/formal/WebSigningBudgetB3* @CitrateNetwork/maintainers
 
 # l3
 /src/App.tsx @CitrateNetwork/maintainers
+/src/shell/places.ts @CitrateNetwork/maintainers
+/src/shell/PlaceView.tsx @CitrateNetwork/maintainers
 /src/onboarding/** @CitrateNetwork/maintainers
 /src/shell/Chrome.tsx @CitrateNetwork/maintainers
 /src/shell/Sidebar.tsx @CitrateNetwork/maintainers
@@ -411,7 +414,55 @@
 # l0,lq
 /.agentile/coverage/ratchet.json @CitrateNetwork/maintainers
 
+# l1
+/src/bridge/domains/agent.ts @CitrateNetwork/maintainers
+/src/bridge/domains/agentHarness.ts @CitrateNetwork/maintainers
+/src/bridge/domains/agentSkills.ts @CitrateNetwork/maintainers
+/src/bridge/domains/delegation.ts @CitrateNetwork/maintainers
+/src/bridge/domains/services.ts @CitrateNetwork/maintainers
+
+# l2
+/src/bridge/domains/shell.ts @CitrateNetwork/maintainers
+/src/bridge/domains/signing.ts @CitrateNetwork/maintainers
+/src/bridge/domains/contracts.ts @CitrateNetwork/maintainers
+/src/bridge/domains/components.ts @CitrateNetwork/maintainers
+
+# l3
+/src/bridge/domains/auth.ts @CitrateNetwork/maintainers
+/src/bridge/domains/membership.ts @CitrateNetwork/maintainers
+/src/bridge/domains/tier.ts @CitrateNetwork/maintainers
+/src/bridge/domains/telemetry.ts @CitrateNetwork/maintainers
+
+# l4
+/src/bridge/domains/chat.ts @CitrateNetwork/maintainers
+/src/bridge/domains/memory.ts @CitrateNetwork/maintainers
+/src/bridge/domains/groups.ts @CitrateNetwork/maintainers
+/src/bridge/domains/social.ts @CitrateNetwork/maintainers
+/src/bridge/domains/invites.ts @CitrateNetwork/maintainers
+
+# l5
+/src/bridge/domains/model.ts @CitrateNetwork/maintainers
+/src/bridge/domains/modelsCatalog.ts @CitrateNetwork/maintainers
+/src/bridge/domains/escalation.ts @CitrateNetwork/maintainers
+
+# l6
+/src/bridge/domains/connections.ts @CitrateNetwork/maintainers
+/src/bridge/domains/providers.ts @CitrateNetwork/maintainers
+/src/bridge/domains/store.ts @CitrateNetwork/maintainers
+
+# l7
+/src/bridge/domains/cluster.ts @CitrateNetwork/maintainers
+
+# l8
+/src/bridge/domains/training.ts @CitrateNetwork/maintainers
+/src/bridge/domains/flRounds.ts @CitrateNetwork/maintainers
+
 # l0
+/src/bridge/domains/config.ts @CitrateNetwork/maintainers
+/src/bridge/domains/custody.ts @CitrateNetwork/maintainers
+/src/bridge/domains/wallet.ts @CitrateNetwork/maintainers
+/src/bridge/domains/node.ts @CitrateNetwork/maintainers
+/src/bridge/domains/storage.ts @CitrateNetwork/maintainers
 /src-tauri/src/lib.rs @CitrateNetwork/maintainers
 /src-tauri/src/commands/mod.rs @CitrateNetwork/maintainers
 /src-tauri/src/lanes/mod.rs @CitrateNetwork/maintainers
@@ -432,8 +483,6 @@
 /src/shell/slices/registry.ts @CitrateNetwork/maintainers
 /src/shell/slices/createSlice.ts @CitrateNetwork/maintainers
 /src/shell/routes/registry.ts @CitrateNetwork/maintainers
-/src/shell/places.ts @CitrateNetwork/maintainers
-/src/shell/PlaceView.tsx @CitrateNetwork/maintainers
 /release/flags.json @CitrateNetwork/maintainers
 /release/budgets.json @CitrateNetwork/maintainers
 /release/components.json @CitrateNetwork/maintainers
@@ -470,10 +519,16 @@
 /src-tauri/network/profiles.json @CitrateNetwork/maintainers
 
 # Owner-pinned paths (map '#! tail'), written last so no lane rule above overrides them.
+# LQ guards: the LQ workflows, scripts/ci/lq/, the TLC expectation checker and the ADRs need the
+# maintainers team, so no LQ check can approve a change to itself (owner decision 2026-11-28).
 # LQ-WP03: the tripwire registry, its rule, its check and tests, and its workflow; no tripwire
 # weakens without the owner. V60 MESH-2: the CL-S4 sign-off record, the packet copy and the signer
 # registry need the owner's approval; the security lead's part is their signature in the record,
 # checked against signers.json.
+/.github/workflows/lq-*.yml @CitrateNetwork/maintainers
+/scripts/ci/lq/** @CitrateNetwork/maintainers
+/src-tauri/formal/tlc_expect.py @CitrateNetwork/maintainers
+/docs/adr/** @CitrateNetwork/maintainers
 /.agentile/coverage/tripwires.json @SaulBuilds
 /.agentile/coverage/TRIPWIRES.md @SaulBuilds
 /scripts/ci/lq/tripwire-inventory.mjs @SaulBuilds
