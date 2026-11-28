@@ -2896,12 +2896,12 @@ export class Store {
 
   // ---------- chat ----------
   // L0-WP07c: the turn engine lives in actions/l1/turn.ts (lane L1); these are one-line delegates.
-  /** HUP-S1.4 — keep a brief the sidecar accepted: a card in the thread + persisted state (actions/l1/turn.ts). */
+  /** HUP-S1.4: keep a brief the sidecar accepted: a card in the thread + persisted state (actions/l1/turn.ts). */
   acceptBrief(brief: Brief, markdown: string): void {
     return l1Turn.acceptBrief(this, brief, markdown);
   }
 
-  /** HUP-S3.3 — the sidecar session's system prompt: the base prompt and the live context only (actions/l1/turn.ts). */
+  /** HUP-S3.3: the sidecar session's system prompt: the base prompt and the live context only (actions/l1/turn.ts). */
   sidecarSystemPrompt(): string {
     return l1Turn.sidecarSystemPrompt(this);
   }
@@ -3274,7 +3274,7 @@ export class Store {
     else this.save();
   }
 
-  /** HUP-S0.7 — retry a failed turn: drop the failed reply and its user message, then resend (actions/l1/turn.ts). */
+  /** HUP-S0.7: retry a failed turn: drop the failed reply and its user message, then resend (actions/l1/turn.ts). */
   retryChat(failedId: string): Promise<void> {
     return l1Turn.retryChat(this, failedId);
   }
@@ -3295,12 +3295,12 @@ export class Store {
   /** 0.5.4 — why chat is on the no-tools fallback (null = it is not). */
   private sidecarDown: SidecarDownReason | null = null;
 
-  /** 0.5.4 — before a message goes out on the no-tools fallback, read Hermes again (actions/l1/turn.ts). */
+  /** 0.5.4: before a message goes out on the no-tools fallback, read Hermes again (actions/l1/turn.ts). */
   private recheckSidecarBeforeSend(provider: ChatProvider): Promise<ChatProvider> {
     return l1Turn.recheckSidecarBeforeSend(this, provider);
   }
 
-  /** HUP-S1.1 (US-1.1 AC3) — after a reload, pick the saved Hermes session back up (actions/l1/turn.ts). */
+  /** HUP-S1.1 (US-1.1 AC3): after a reload, pick the saved Hermes session back up (actions/l1/turn.ts). */
   private resumeSidecarSession(provider: ChatProvider): Promise<void> {
     return l1Turn.resumeSidecarSession(this, provider);
   }
@@ -3320,37 +3320,37 @@ export class Store {
   /** HUP-S3.1: the in-flight knowledge import, shared by overlapping callers. */
   private knowledgeImportRun: Promise<void> | null = null;
 
-  /** HUP-S7.6 — the active provider's kind (`ChatProvider.kind`), for the Activity monitor (actions/l1/turn.ts). */
+  /** HUP-S7.6: the active provider's kind (`ChatProvider.kind`), for the Activity monitor (actions/l1/turn.ts). */
   activeProviderKind(): string {
     return l1Turn.activeProviderKind(this);
   }
 
-  /** HUP-S7.6 — Stop the running agent turn (the Activity monitor's Stop button) (actions/l1/turn.ts). */
+  /** HUP-S7.6: Stop the running agent turn (the Activity monitor's Stop button) (actions/l1/turn.ts). */
   stopAgentTurn(): void {
     return l1Turn.stopAgentTurn(this);
   }
 
-  /** SCL-S7.5a — decide where one held message goes while the local server is not running (actions/l1/turn.ts). */
+  /** SCL-S7.5a: decide where one held message goes while the local server is not running (actions/l1/turn.ts). */
   private routeHeldMessage(msgId: string, text: string, signal: AbortSignal): Promise<{ ok: true; provider: ChatProvider } | { ok: false; error: string }> {
     return l1Turn.routeHeldMessage(this, msgId, text, signal);
   }
 
-  /** SCL-S7.5a — the member's answer to the question for the held message (actions/l1/turn.ts). */
+  /** SCL-S7.5a: the member's answer to the question for the held message (actions/l1/turn.ts). */
   answerLocalModelAsk(choice: LocalModelChoice): void {
     return l1Turn.answerLocalModelAsk(this, choice);
   }
 
-  /** SCL-S7.5a — "Restart the local model", then wait (bounded) until routing is local (actions/l1/turn.ts). */
+  /** SCL-S7.5a: "Restart the local model", then wait (bounded) until routing is local (actions/l1/turn.ts). */
   restartLocalModel(signal?: AbortSignal): Promise<boolean> {
     return l1Turn.restartLocalModel(this, signal);
   }
 
-  /** HUP-S10.3 — whether a daemon run may start now (the local model only: daemons spend 0) (actions/l1/turn.ts). */
+  /** HUP-S10.3: whether a daemon run may start now (the local model only: daemons spend 0) (actions/l1/turn.ts). */
   daemonRunAvailability(): { ok: true } | { ok: false; why: string } {
     return l1Turn.daemonRunAvailability(this);
   }
 
-  /** HUP-S10.3 — run one claimed daemon turn on the local model (src/daemons/turn.ts) (actions/l1/turn.ts). */
+  /** HUP-S10.3: run one claimed daemon turn on the local model (src/daemons/turn.ts) (actions/l1/turn.ts). */
   runDaemonTurn(claim: Claim, signal: AbortSignal, meter: TokenMeter): Promise<string> {
     return l1Turn.runDaemonTurn(this, claim, signal, meter);
   }
@@ -3416,7 +3416,7 @@ export class Store {
   /** #643 — what each conversation (by thread id) has established about deploys. */
   private deployLedgers = new Map<string, DeployLedger>();
 
-  /** #643 — the deploy ledger of the conversation on screen (actions/l1/turn.ts). */
+  /** #643: the deploy ledger of the conversation on screen (actions/l1/turn.ts). */
   private deployLedger(): DeployLedger {
     return l1Turn.deployLedger(this);
   }
@@ -3426,17 +3426,17 @@ export class Store {
     return l1Turn.nodeMcpTrusted(this);
   }
 
-  /** #643 — fold a turn's tool results into the deploy ledger; returns the evidence (actions/l1/turn.ts). */
+  /** #643: fold a turn's tool results into the deploy ledger; returns the evidence (actions/l1/turn.ts). */
   private deployEvidence(outputs: TurnToolOutput[], answerId?: string): DeployEvidence {
     return l1Turn.deployEvidence(this, outputs, answerId);
   }
 
-  /** #643 — the final-answer check (actions/l1/turn.ts). */
+  /** #643: the final-answer check (actions/l1/turn.ts). */
   private checkAnswerClaims(msgId: string, outputs: TurnToolOutput[]): Promise<void> {
     return l1Turn.checkAnswerClaims(this, msgId, outputs);
   }
 
-  /** #643 — a scheduled daemon run's reply, checked the same way before it is shown or logged (actions/l1/turn.ts). */
+  /** #643: a scheduled daemon run's reply, checked the same way before it is shown or logged (actions/l1/turn.ts). */
   private checkDaemonReply(reply: string, outputs: TurnToolOutput[]): Promise<string> {
     return l1Turn.checkDaemonReply(this, reply, outputs);
   }
@@ -3445,17 +3445,17 @@ export class Store {
     return l1Turn.scrollChat(this);
   }
 
-  /** HUP-S2.2 (US-2.2 AC2) — put a held shell_run command on the approval card (actions/l1/turn.ts). */
+  /** HUP-S2.2 (US-2.2 AC2): put a held shell_run command on the approval card (actions/l1/turn.ts). */
   approveShellRun(p: ShellPendingView): Promise<boolean> {
     return l1Turn.approveShellRun(this, p);
   }
 
-  /** 0.5.4 WP-H4 — the envelope in core: fl_envelope.rs status, fl_work.rs approve and off (actions/l1/turn.ts). */
+  /** 0.5.4 WP-H4: the envelope in core: fl_envelope.rs status, fl_work.rs approve and off (actions/l1/turn.ts). */
   flEnvelopeApi(): FlEnvelopeApi {
     return l1Turn.flEnvelopeApi(this);
   }
 
-  /** 0.5.4 WP-H3 — the sealed worker terms in core (fl_work.rs via src/fl/workerTerms.ts) (actions/l1/turn.ts). */
+  /** 0.5.4 WP-H3: the sealed worker terms in core (fl_work.rs via src/fl/workerTerms.ts) (actions/l1/turn.ts). */
   flWorkTerms(): { load: typeof loadWorkerTerms } {
     return l1Turn.flWorkTerms(this);
   }
@@ -3475,7 +3475,7 @@ export class Store {
     return l1Turn.flMarketOffers(this);
   }
 
-  /** HUP-S10.2 — the Rust command seam for the everyday tools (null in the web preview) (actions/l1/turn.ts). */
+  /** HUP-S10.2: the Rust command seam for the everyday tools (null in the web preview) (actions/l1/turn.ts). */
   everydayInvoke(): EverydayInvoke | null {
     return l1Turn.everydayInvoke(this);
   }

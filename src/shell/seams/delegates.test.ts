@@ -78,8 +78,8 @@ const ROWS: Row[] = [
   { method: "recheckEntitlementOnFocus", target: l3Auth.recheckEntitlementOnFocus, args: [] },
   { method: "authLogout", target: l3Auth.authLogout, args: [] },
   { method: "kycStart", target: l3Auth.kycStart, args: [] },
-  // 07c: store.ts "chat" and "Board 01 — Stop, Steer now, Queue for after" (and sendChat with its
-  // helpers) -> src/shell/actions/l1/turn.ts (lane L1); "Board 01 — edit, retry and branch" ->
+  // 07c: store.ts "chat" and "Board 01: Stop, Steer now, Queue for after" (and sendChat with its
+  // helpers) -> src/shell/actions/l1/turn.ts (lane L1); "Board 01: edit, retry and branch" ->
   // src/shell/actions/l4/threadEdit.ts (lane L4).
   { method: "acceptBrief", target: l1Turn.acceptBrief, args: [{ id: "b-delegate" }, "# brief"] },
   { method: "sidecarSystemPrompt", target: l1Turn.sidecarSystemPrompt, args: [] },
