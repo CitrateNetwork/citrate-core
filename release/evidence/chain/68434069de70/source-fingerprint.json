@@ -1,0 +1,15 @@
+{
+  "$comment": "LQ-WP06 source fingerprint (release/evidence/chain/README.md). Recompute: python3 -I scripts/ci/lq/consensus-source-fingerprint.py --chain <citrate-chain checkout> --rev 68434069de707e8454a1313a1f2e20ba449300f5 --json",
+  "rev": "68434069de707e8454a1313a1f2e20ba449300f5",
+  "tree": "c7089dd055c8ef565f69df9c05970fe9955f992d",
+  "rules_fp": "0xb49e05e143155f2481176fd1ebc5f2b1d61c168ac44184815f8eed45b8134b37",
+  "node_fp": "0x56e8c6a3fdfed50ea665c65ba825a432d182a7f88f476f2556038cbda3daf8e5",
+  "toolchain": "1.96.0",
+  "lock_fp": "0x5a3bea448cf244a42a5f5637d2c8d0a682703049ae1b97dbe00166c908b7cefd",
+  "files": {
+    "A": 2043,
+    "B": 332,
+    "none": 999,
+    "lock_closure_packages": 704
+  }
+}

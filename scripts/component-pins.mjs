@@ -328,12 +328,30 @@ export function releaseUploadErrors(text) {
 // (NODE_CONSENSUS_PATHS); here: the record names its base, and a PINNED target rev carries the proof
 // that the built node is the same consensus: the fingerprint `citrate consensus --json` reported on
 // that platform's binary, equal to the network cut's, and the smoke run that saw the cut's genesis.
-export const NODE_CONSENSUS_PATHS = [
-  "Cargo.lock", "Cargo.toml", "rust-toolchain.toml", "config/", "contracts/", "genesis/",
-  "core/consensus/", "core/execution/", "core/genesis/", "core/economics/", "core/sequencer/",
-  "core/signing/", "core/network/", "core/storage/src/state/", "core/storage/src/state_manager.rs",
-  "core/storage/src/chain/", "core/storage/src/pruning/", "node/src/genesis",
-];
+// LQ-WP06: the list is class A (rules) of release/chain-touch.json, its one source (Rule 9). Output
+// as prefixes for build-sidecar.sh's `case "$f" in "$pfx"*`: a glob (node/src/finality_*.rs) is cut
+// at its first wildcard, which can only widen what is refused.
+export function nodeConsensusPaths(map = path.join(here, "..", "release", "chain-touch.json")) {
+  const a = JSON.parse(fs.readFileSync(map, "utf8")).classes.A.paths;
+  const out = [...new Set(a.map((p) => p.split(/[*?]/)[0]))];
+  if (out.some((p) => p === "")) throw new Error(`${map}: a class A path starts with a wildcard; it would match every file`);
+  return out;
+}
+export const NODE_CONSENSUS_PATHS = nodeConsensusPaths();
+const SOURCE_FP = path.join(here, "ci", "lq", "consensus-source-fingerprint.py");
+// LQ-WP06 source fingerprint of rev against base (scripts/ci/lq/consensus-source-fingerprint.py):
+// the parsed JSON, null when the checkout does not have both revs (lenient like revContains), or
+// { error } when it cannot be computed.
+export function sourceFingerprint(dir, rev, base) {
+  if (!dir || !fs.existsSync(dir)) return null;
+  const python = process.platform === "win32" ? "python" : "python3";
+  try {
+    return JSON.parse(execFileSync(python, ["-I", SOURCE_FP, "--chain", dir, "--rev", rev, "--base", base, "--json"], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }));
+  } catch (e) {
+    if (e.status === 2) return null;
+    return { error: String((e.stderr || e.message || "").toString().trim()) };
+  }
+}
 export function nodeTargetRevErrors(c, t, tr, root) {
   const errors = [];
   const at = `'citrate-node' ${t}`;
@@ -356,9 +374,18 @@ export function nodeTargetRevErrors(c, t, tr, root) {
   if (tr.consensusFingerprint !== undefined && tr.consensusFingerprint === want && tr.rev !== c.source.rev) {
     errors.push(`${at}: consensusFingerprint equals the base's, which a binary of another rev cannot report (the fingerprint hashes git_sha); record what the binary reported`);
   }
+  if (tr.rulesSourceFingerprint !== undefined && !/^0x[0-9a-f]{64}$/.test(tr.rulesSourceFingerprint)) errors.push(`${at}: rulesSourceFingerprint must be 0x + 64 hex (consensus-source-fingerprint.py rules_fp)`);
   if (c.source.checkout) {
     const dir = path.join(root, "..", c.source.checkout);
     if (HEX40.test(tr.rev || "") && revContains(dir, c.source.rev, tr.rev) === false) errors.push(`${at}: target rev ${tr.rev} does not descend from the base ${c.source.rev}`);
+    // LQ-WP06: the target rev's consensus source (class A of release/chain-touch.json, the node's
+    // Cargo.lock closure, the toolchain) must be the base's.
+    const sfp = HEX40.test(tr.rev || "") ? sourceFingerprint(dir, tr.rev, c.source.rev) : null;
+    if (sfp && sfp.error) errors.push(`${at}: cannot compute the source fingerprint of ${tr.rev}: ${sfp.error}`);
+    else if (sfp) {
+      if (!sfp.base.rules_equal) errors.push(`${at}: target rev ${tr.rev} changes the consensus source relative to the base ${c.source.rev} (rules_fp ${sfp.rules_fp} != ${sfp.base.rules_fp}; class A: ${sfp.base.changed.A.join(", ")})`);
+      if (tr.rulesSourceFingerprint !== undefined && tr.rulesSourceFingerprint !== sfp.rules_fp) errors.push(`${at}: rulesSourceFingerprint ${tr.rulesSourceFingerprint} is not the target rev's (${sfp.rules_fp})`);
+    }
   }
   return errors;
 }
