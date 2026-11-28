@@ -7,7 +7,7 @@ planset: 2026-11-07-v060
 wp: L2-WP06a (AR-E2.3, D7)
 amends: ADR-2026-09-30-rule3-budgetable-signatures.md D1 (accepted 2026-10-01; that file is not edited)
 reads_with: ADR-2026-10-04-rule3-amendment-1-budget-ambiguities.md, ADR-2026-08-29-session-ceremony-budget.md
-formal: src-tauri/formal/WebSigningBudget.tla (B-3 section), src-tauri/formal/WebSigningBudgetB3*.cfg, src-tauri/formal/README.md ("WebSigningBudget, B-3")
+formal: src-tauri/formal/WebSigningBudgetB3.tla (EXTENDS WebSigningBudget.tla, which is not edited), src-tauri/formal/WebSigningBudgetB3*.cfg, src-tauri/formal/WebSigningBudgetB3.md
 blocks: L2-WP06b (wiring, private, owner sign-off)
 ---
 
@@ -85,6 +85,8 @@ ADR-2026-09-30 D1 gains one row:
 - approvals, allowances, permits and operator grants of any standard;
 - asset transfers of any standard, ownership and role changes, upgrades, and governance calls
   (D2 #7 lists the selector classes);
+- forwarders on the target, whatever they wrap: multicall, batch, aggregate and
+  arbitrary-call functions (D2 #7);
 - a transaction to any contract outside the budget's target set, on any chain other than 40204,
   or submitted as a generic `Transaction` intent rather than through the B-3 request type;
 - calldata that does not decode under the target's ABI (there is no raw-ack inside a budget).
@@ -95,7 +97,7 @@ The closed list is now B-1, B-2 and B-3. Adding a fourth kind still needs a new 
 
 A B-3 request is covered only if every check holds at decision time, under the budget lock.
 Any failure gives an ordinary pending ceremony carrying the same transaction (HIC-1). The
-numbers match the comments in `WebSigningBudget.tla` (`CallChecks`).
+numbers match the comments in `WebSigningBudgetB3.tla` (`CallChecks`).
 
 | # | Check | Notes |
 |---|---|---|
@@ -103,9 +105,9 @@ numbers match the comments in `WebSigningBudget.tla` (`CallChecks`).
 | 2 | **Chain 40204.** | Core sets the chain id itself. The request type has no chain field. |
 | 3 | **Value 0.** | Core sets `value = 0` itself. The request type has no value field. |
 | 4 | **No creation.** | The request type has a required `to`; a transaction with an empty `to` cannot be expressed. A decoded transaction without `to` is HIC-1. |
-| 5 | **Own target, granted.** `to` is in the budget's target set. | The set is chosen at grant (D3) from the deploy records where the deployer is this wallet, the creation succeeded on 40204 and a READY gate record exists for exactly that init code. A contract deployed later is not covered until a new grant. Core also re-reads the runtime code hash at `to` and refuses a call when it differs from the hash recorded at grant. |
-| 6 | **Decodable and granted.** The selector is a function of the target's ABI from its deploy record, the arguments decode under it, and the function is in the budget's function list for that target. | No raw-ack inside a budget. The grant card lists the target's state-changing functions, minus the never-covered classes of #7, and only the functions the member ticks are covered. A function of the member's own contract that moves funds the contract holds (a `withdraw(to)`, say) is covered only if the member ticked it. |
-| 7 | **Never-covered selector classes.** | Approvals and allowances (`approve`, `increaseAllowance`, `decreaseAllowance`, `setApprovalForAll`, `permit`, operator functions), asset transfers (`transfer`, `transferFrom`, `safeTransferFrom` and batch forms), ownership and roles (`transferOwnership`, `renounceOwnership`, `acceptOwnership`, `grantRole`, `revokeRole`, `renounceRole`), upgrades (`upgradeTo`, `upgradeToAndCall`, `changeAdmin`), and governance (`propose`, `castVote*`, `queue`, `execute`, `delegate`, `delegateBySig`). The list is a constant in the signer's module and only grows; a function with one of these names or selectors is refused whatever its arguments. |
+| 5 | **Own target, granted.** `to` is in the budget's target set. | The set is chosen at grant (D3) from the deploy records where the deployer is this wallet, the creation succeeded on 40204 and a READY gate record exists for exactly that init code. A contract deployed later is not covered until a new grant. Core also re-reads the runtime code hash at `to` and refuses a call when it differs from the hash recorded at grant. A proxy is never offered at grant: a contract whose ABI has an upgrade function, or whose EIP-1967 implementation, admin or beacon slot is non-zero, since a code-hash pin does not see an implementation change behind it (O-2 asks the owner to confirm). |
+| 6 | **Decodable and granted.** The selector is a function of the target's ABI from its deploy record, the arguments decode under it, and the function is in the budget's function list for that target. | No raw-ack inside a budget. The grant card lists the target's state-changing functions, minus the never-covered classes of #7, and only the functions the member ticks are covered. A function of the member's own contract that moves funds the contract holds (a `withdraw(to)`, say) is covered only if the member ticked it. A selector that is not in the ABI (dispatch through `fallback` or `receive`) does not decode, so it is never covered. |
+| 7 | **Never-covered selector classes.** | Approvals and allowances (`approve`, `increaseAllowance`, `decreaseAllowance`, `setApprovalForAll`, `permit`, operator functions), asset transfers (`transfer`, `transferFrom`, `safeTransferFrom` and batch forms), ownership and roles (`transferOwnership`, `renounceOwnership`, `acceptOwnership`, `grantRole`, `revokeRole`, `renounceRole`), upgrades (`upgradeTo`, `upgradeToAndCall`, `changeAdmin`), and governance (`propose`, `castVote*`, `queue`, `execute`, `delegate`, `delegateBySig`). **Forwarders**, whatever they wrap: `multicall`, `batch`, `aggregate` and their variants, and any function whose ABI takes calldata (`bytes` or `bytes[]` meant to be dispatched, `Call[]`-style structs) or a target address plus bytes (`execute(address,bytes)`, `call`, `functionCall`, `delegate`-style dispatch). A forwarder on the member's own contract can wrap any call above, and checking only the outer selector would let it through. Forwarders are refused outright, at grant (not offered on the card) and at call; core never decodes the inner calls to cover them (Alternative 7). The list is a constant in the signer's module and only grows; a function with one of these names or selectors, or with a forwarder's argument shape, is refused whatever its arguments. |
 | 8 | **Budget live.** Granted, not revoked, not expired. | Expiry at most 24 h after the grant. |
 | 9 | **max_ops.** Fewer than `max_ops` calls signed under this budget. | `max_ops` at most 20. |
 | 10 | **Gas cap.** The worst-case cost of this call (`gas_limit * max_fee_per_gas`, both set by core from its own estimate and a per-call ceiling) plus what is already reserved under this budget stays within the budget's gas cap. | Reserved write-ahead, never refunded (over-count is the safe direction). Gas is paid from the member's balance. |
@@ -186,7 +188,8 @@ CallBudget { id, session, wallet, chain_id: 40204,
   wires the path, never deleted: `session_budget_reaches_the_signer_only_through_request_call_budgeted`
   and `rule3_tripwire_no_ceremony_bypass_except_siwe_and_budgeted_calls`, plus the WP06b set
   (`creation_is_never_budget_covered`, `value_transfer_is_never_budget_covered`,
-  `raw_ack_intent_is_never_budget_covered`, `foreign_target_falls_through_to_hic1`,
+  `raw_ack_intent_is_never_budget_covered`, `forwarder_is_never_budget_covered`,
+  `foreign_target_falls_through_to_hic1`,
   `record_written_before_signature`, `revoke_wins_over_concurrent_sign`).
 - The path ships behind `CITRATE_HIC2_CHAIN_CALLS`, compiled default **off**, turned on only
   after owner sign-off of WP06b.
@@ -215,14 +218,18 @@ CallBudget { id, session, wallet, chain_id: 40204,
 | Revoke races an auto-sign | Linearized on the budget lock; after the revoke commits, no auto-sign for that budget. |
 | Sidecar compromised | Bounded by the session, the granted targets, the selector exclusions, `max_ops`, the gas cap and the expiry; every call recorded; "Stop all" ends it. |
 
-### D8. Formal obligation: `WebSigningBudget.tla`, B-3
+### D8. Formal obligation: `WebSigningBudgetB3.tla`
 
-`WebSigningBudget.tla` is extended in place, so the closed list lives in one module:
-`OnlyClosedList` now ranges over `{Siwe, X402, BudgetedCall}`. The B-3 path is a separate
-action (`DecideCall`, the model of `request_call_budgeted`) under the same lock as `Decide`,
-signed by the same `Sign` and `Return`. The environment raises adversarial call requests:
-creations, foreign targets, value, other chains, raw-ack calldata, approval-class selectors,
-another session's budget, any gas.
+`WebSigningBudgetB3.tla` `EXTENDS WebSigningBudget` and does not edit it, so the B-1 and B-2
+configs and their mutants still check exactly the accepted model. The closed list is the base
+`ClosedList` plus one kind (`ClosedListB3`), and `OnlyClosedListB3` ranges over
+`{Siwe, X402, BudgetedCall}`. The B-3 path is a separate action (`DecideCall`, the model of
+`request_call_budgeted`) under the same budget lock as `Decide`, writing the same reservation
+log, decision records and signer log, closed by the same `Return`. The environment raises
+adversarial call requests: creations, foreign targets, value, other chains, raw-ack calldata,
+approval-class selectors, forwarders that wrap any call, another session's budget, any gas.
+One green config has two member deploys, so a contract deployed after a grant is in the
+state space (and a witness shows it is reached).
 
 | Invariant | Statement |
 |---|---|
@@ -232,17 +239,19 @@ another session's budget, any gas.
 | `OnlyOwnDeployedTargets` | an auto-signed call's target is in its budget's granted set, and that set holds only contracts this wallet deployed (as of the signature) |
 | `ChainPinned` | 40204 only |
 | `NoRawAckAutoSigned` | no auto-signed call needs a raw-mode ack |
-| `NoDelegationAutoSigned` | no auto-signed call has a never-covered selector or a function outside the granted list (one abstract class in the model) |
+| `NoDelegationAutoSigned` | no auto-signed call has a never-covered selector or a function outside the granted list (one abstract class in the model), neither itself nor as the call a forwarder runs |
+| `NoForwarderAutoSigned` | no auto-signed call is a forwarder, whatever it wraps |
 | `SessionBound` | the attested session is the session whose budget paid |
 | `GasCapped` | reserved worst-case gas per budget generation never exceeds the cap |
-| `NeverExceedsCaps` | `max_ops` per budget generation (with the B-1 and B-2 caps as before) |
-| `RecordBeforeSignature` | every auto-sign has its record written first; for a call the record carries the exact call |
-| `TaintDowngrade`, `ExpiredInert`, `RevokeImmediate`, `NoFalseNegative`, `NoDrop`, `BudgetMonotone`, `FallThroughLive` | as in ADR-2026-09-30 D9, now over B-3 too (targets fixed within a generation, deploy records only grow) |
+| `CallOpsCapped` | `max_ops` per budget generation (`NeverExceedsCaps` keeps the B-1 and B-2 caps) |
+| `RecordBeforeSignature`, `RecordBindsCall` | every auto-sign has its record written first; for a call the record carries the exact call |
+| `CallBudgetMonotone` | within a generation a B-3 budget's target set never changes (a later deploy needs a new grant) and the deploy records only grow |
+| `TaintDowngrade`, `ExpiredInert`, `RevokeImmediate`, `NoFalseNegative`, `NoDrop`, `BudgetMonotone`, `FallThroughLive` | as in ADR-2026-09-30 D9, checked unchanged over B-3 too |
 
 TLC must be green on the B-3 configs before any WP06b code merges, and every B-3 mutant must
 be caught by the invariant it targets. The configs carry EXPECT lines and run in CI
 (`.github/workflows/tla-models.yml`, `tlc_expect.py`). Results and abstractions are in
-`src-tauri/formal/README.md`, section "WebSigningBudget, B-3".
+`src-tauri/formal/WebSigningBudgetB3.md`.
 
 ## Alternatives considered
 
@@ -261,6 +270,11 @@ be caught by the invariant it targets. The configs carry EXPECT lines and run in
    deploy is never covered silently.
 6. **Smart-account session keys (ERC-4337, ERC-7715).** Deferred, as in ADR-2026-09-30: 40204 has
    no native paymaster or bundler path today.
+7. **Cover a forwarder when every inner call is itself covered and decoded.** Rejected. It puts a
+   recursive decoder for nested, contract-specific encodings in the signing path, and the inner
+   calls run with the forwarder's context (`msg.sender`, or the caller's storage under
+   `delegatecall`), which the outer checks do not describe. Refusing forwarders costs the
+   member one card per batch. The model keeps the alternative as mutant `ForwardCovered`.
 
 ## Consequences
 
@@ -281,7 +295,7 @@ be caught by the invariant it targets. The configs carry EXPECT lines and run in
 | Id | Question | Proposed answer |
 |---|---|---|
 | O-1 | Is the B-3 grant a `personal_sign` over the terms (D3) or an approval-card decision with no signature, as for B-1 and B-2? | `personal_sign` over the terms, for the reasons in D3. |
-| O-2 | May a proxy contract the member deployed be a target? | No: a target whose ABI has an upgrade function, or whose EIP-1967 implementation or beacon slot is set, is not offered at grant. |
+| O-2 | May a proxy contract the member deployed be a target? | No, as D2 #5 now states: a target whose ABI has an upgrade function, or whose EIP-1967 implementation, admin or beacon slot is set, is not offered at grant. The owner confirms or relaxes this. |
 | O-3 | Default `max_ops`, default gas cap, per-call gas ceiling | From the default budget values WP; the hard limits here are `max_ops <= 20` and expiry `<= 24 h`. |
 | O-4 | D2 #12 reads approvals from chain on every call. Accept the latency, or read at grant and on every block that touches the wallet? | Read on every call; the cost is one log query and at most one view call per target. |
 | O-5 | Function list at grant (D2 #6): pre-tick every state-changing function, or none? | None pre-ticked; the member ticks each function. |
@@ -298,4 +312,4 @@ named people, not by an agent.
 | @rule8 security reviewer (T1 signing path) | | pending | | |
 | citrate-core maintainer (ceremony and custody) | | pending | | |
 | citrate-agent-runtime maintainer (sidecar boundary) | | pending | | |
-| Formal-methods reviewer (`WebSigningBudget.tla`, B-3) | | pending | | |
+| Formal-methods reviewer (`WebSigningBudgetB3.tla`) | | pending | | |
