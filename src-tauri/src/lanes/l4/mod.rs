@@ -4,6 +4,8 @@
 //! in lib.rs. It is reached as `crate::lanes::l4::<name>`, for example from a command path in
 //! `commands/l4.rs`. Modules that predate 0.6.0 keep their `mod` line in lib.rs.
 
+/// L4-WP03: group chat history sealed on this device (D16).
+pub(crate) mod groups_history;
 pub(crate) mod hooks;
 /// L4-WP18a: media dropped, pasted or picked into a chat, sealed on this device (AR-E7.1).
 pub(crate) mod media_intake;
