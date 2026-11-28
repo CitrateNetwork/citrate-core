@@ -83,8 +83,8 @@ const ROWS: Row[] = [
   { method: "recheckEntitlementOnFocus", target: l3Auth.recheckEntitlementOnFocus, args: [] },
   { method: "authLogout", target: l3Auth.authLogout, args: [] },
   { method: "kycStart", target: l3Auth.kycStart, args: [] },
-  // 07c: store.ts "chat" and "Board 01 — Stop, Steer now, Queue for after" (and sendChat with its
-  // helpers) -> src/shell/actions/l1/turn.ts (lane L1); "Board 01 — edit, retry and branch" ->
+  // 07c: store.ts "chat" and "Board 01: Stop, Steer now, Queue for after" (and sendChat with its
+  // helpers) -> src/shell/actions/l1/turn.ts (lane L1); "Board 01: edit, retry and branch" ->
   // src/shell/actions/l4/threadEdit.ts (lane L4).
   { method: "acceptBrief", target: l1Turn.acceptBrief, args: [{ id: "b-delegate" }, "# brief"] },
   { method: "sidecarSystemPrompt", target: l1Turn.sidecarSystemPrompt, args: [] },
@@ -125,7 +125,7 @@ const ROWS: Row[] = [
   { method: "everydayInvoke", target: l1Turn.everydayInvoke, args: [] },
   { method: "approveMcpRequest", target: l1Turn.approveMcpRequest, args: [{ id: "mcp-delegate" }] },
   { method: "handleTool", target: l1Turn.handleTool, args: [{ id: "call-delegate", name: "noop", args: {} }, "a-delegate-3", () => {}, { hic: "none" }, new AbortController().signal] },
-  // 07d: store.ts "Board 01 — the worker-terms proposal card" and "Board 07 — a round draft from
+  // 07d: store.ts "Board 01: the worker-terms proposal card" and "Board 07: a round draft from
   // Hermes" -> src/shell/actions/l8/proposals.ts (lane L8).
   { method: "proposeWorkerTerms", target: l8Proposals.proposeWorkerTerms, args: [{ dataClass: "public" }, "m-terms"] },
   { method: "patchProposal", target: l8Proposals.patchProposal, args: ["p-delegate-1", { state: "declined" }] },
