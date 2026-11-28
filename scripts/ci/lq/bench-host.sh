@@ -1,0 +1,82 @@
+#!/usr/bin/env bash
+# created: 2026-11-28 | branch: feat/v60-lq-wp08-bench-ratchet
+# author: Larry Klosowski + Claude Opus 5.5 (LQ-WP08)
+# status: active
+#
+# Rule 6 operator script (LQ-WP08). Runs from an operator checkout of citrate-core; drives the
+# benchmark host over SSH. Owner decision 2026-11-28 (guard spec open question 5): the host is
+# citrate-core-linux-build-2 (16 dedicated vCPU, 32 GB). There is no CI workflow for this: the
+# planset adds none, and CI holds no SSH key to a fleet host. CI checks the committed record instead
+# (scripts/ci/lq/bench-ratchet.py check, run by scripts/ci/lq/bench-ratchet.test.mjs).
+#
+# usage: scripts/ci/lq/bench-host.sh --chain <citrate-chain checkout> --base <rev> [--head <rev>]
+#          [--host citrate-core-linux-build-2] [--rounds 3] [--signers "64 256"] [--wait-idle <min>]
+#   Writes the runs to release/evidence/chain/<rev under test, 12>/ via bench-ratchet.py record
+#   (bench.json, bench.md); the raw run files stay in .bench-runs/<id>/ (git-ignored; kept
+#   or deleted by the operator, their sha256 is in bench.json). Exit 0 pass, 1 a run or threshold failed, 2 usage or a host refusal.
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd); repo=$(cd "$here/../../.." && pwd)
+HOST=citrate-core-linux-build-2 WAIT=0 ROUNDS=3 SIGNERS="64 256" CHAIN="" BASE="" HEAD=""
+EA_VERSION=0.14.0   # eth-account, the funding helper's only dependency
+VENV=/root/swarm/lq-bench-venv
+usage() { sed -n '12,16p' "$0" >&2; exit 2; }
+while [ $# -gt 0 ]; do
+  case $1 in
+    --chain) CHAIN=$2; shift 2 ;; --base) BASE=$2; shift 2 ;; --head) HEAD=$2; shift 2 ;;
+    --host) HOST=$2; shift 2 ;; --rounds) ROUNDS=$2; shift 2 ;; --signers) SIGNERS=$2; shift 2 ;;
+    --wait-idle) WAIT=$2; shift 2 ;;
+    *) usage ;;
+  esac
+done
+[ -n "$CHAIN" ] && [ -n "$BASE" ] || usage
+[[ $ROUNDS =~ ^[0-9]+$ ]] && [ "$ROUNDS" -ge 3 ] || { echo "bench-host: --rounds must be >= 3 (the ratchet's minimum)" >&2; exit 2; }
+[[ $SIGNERS =~ ^[0-9\ ]+$ ]] && [[ $WAIT =~ ^[0-9]+$ ]] || usage
+[ ! -e "$HOME/citrate-swarm/PAUSE" ] || { echo "bench-host: PAUSE is set; not starting" >&2; exit 2; }
+res() { git -C "$CHAIN" rev-parse --verify --quiet "$1^{commit}" || { echo "bench-host: $CHAIN has no rev $1" >&2; exit 2; }; }
+BASE=$(res "$BASE"); [ -z "$HEAD" ] || HEAD=$(res "$HEAD")
+UNDER=${HEAD:-$BASE}; ID=lq-bench-${BASE:0:12}${HEAD:+-${HEAD:0:12}}-$(date -u +%Y%m%dT%H%M%SZ)
+W=/root/swarm/$ID; LOCAL=$repo/.bench-runs/$ID
+ssh_() { ssh -o BatchMode=yes "$HOST" "$@"; }
+
+# The host must have room and be idle at the start (a shared host can get busy mid-run; each run's
+# start load is recorded in progress.txt and carried into the record).
+ssh_ 'test ! -e /root/DISK_LOW' || { echo "bench-host: $HOST has /root/DISK_LOW" >&2; exit 2; }
+# --wait-idle <minutes>: poll every minute until the host is idle, up to that long.
+busy() { ssh_ "pgrep -c -x 'cargo|rustc|citrate|citrate-bench' || true"; }
+busy=$(busy); waited=0
+while [ "$busy" != 0 ] && [ "$waited" -lt "$WAIT" ]; do sleep 60; waited=$((waited + 1)); busy=$(busy); done
+[ "$busy" = 0 ] || { echo "bench-host: $HOST is busy ($busy cargo/rustc/citrate processes); Rule 6 needs it idle" >&2; exit 2; }
+
+echo "bench-host: $ID on $HOST (base ${BASE:0:12}${HEAD:+, head ${HEAD:0:12}}; $ROUNDS rounds; signers $SIGNERS)"
+ssh_ "mkdir -p $W && { test -x $VENV/bin/python || python3 -m venv $VENV; } && $VENV/bin/pip install -q eth-account==$EA_VERSION"
+git -C "$CHAIN" archive --format=tar "$BASE" | ssh_ "mkdir -p $W/src-base && tar -x -C $W/src-base"
+[ -z "$HEAD" ] || git -C "$CHAIN" archive --format=tar "$HEAD" | ssh_ "mkdir -p $W/src-head && tar -x -C $W/src-head"
+scp -q "$here/bench-host-run.sh" "$here/bench-fund.py" "$HOST:$W/"
+ssh_ "nohup bash $W/bench-host-run.sh $W $ROUNDS '$SIGNERS' $VENV/bin/python > $W/run.log 2>&1 < /dev/null &"
+echo "bench-host: started; polling $HOST:$W (builds then runs; about 1 h for 2 arms x 3 rounds x 2 signer counts)"
+while ! ssh_ "test -e $W/DONE || test -e $W/FAILED"; do sleep 60; ssh_ "tail -1 $W/progress.txt 2>/dev/null" || true; done
+
+mkdir -p "$LOCAL"
+scp -q "$HOST:$W/runs/*" "$HOST:$W/sha256.txt" "$HOST:$W/toolchain.txt" "$HOST:$W/progress.txt" "$LOCAL/" 2>/dev/null || true
+scp -q "$HOST:$W/host_spec.txt" "$HOST:$W/DONE" "$LOCAL/" 2>/dev/null || true
+if ssh_ "test -e $W/FAILED"; then
+  ssh_ "cat $W/FAILED; tail -20 $W/run.log"
+  ssh_ "rm -rf $W/target $W/src-base $W/src-head $W/devnet-*"
+  echo "bench-host: the host run failed; partial results in $LOCAL; logs left in $HOST:$W" >&2
+  exit 1
+fi
+ssh_ "rm -rf $W"
+
+sha() { awk -v f="citrate-$1" '$2==f{print $1}' "$LOCAL/sha256.txt"; }
+python3 - "$LOCAL" "$BASE" "$HEAD" "$HOST" "$ROUNDS" "$SIGNERS" "$(sha base)" "$(sha head)" "$(sha bench)" <<'PY'
+import json, sys
+d, base, head, host, rounds, signers, sb, sh, sbench = sys.argv[1:10]
+order = f"{rounds} rounds; each round runs {signers.replace(' ', ' then ')} signers" + ("; arm order base, head on even rounds and head, base on odd" if head else "")
+meta = {"created": open(f"{d}/DONE").read().strip()[:10],
+        "host": host, "host_spec": open(f"{d}/host_spec.txt").read().strip(), "toolchain": open(f"{d}/toolchain.txt").read().strip(),
+        "base": {"rev": base, "sha256": sb}, "head": {"rev": head, "sha256": sh} if head else None,
+        "method": {"target_tps": 300, "duration_secs": 60, "per_signer_max_inflight": 16, "cooldown_secs": 300, "nofile": 65536,
+                   "order": order, "bench_rev": base, "bench_sha256": sbench}}
+json.dump(meta, open(f"{d}/meta.json", "w"), indent=2)
+PY
+python3 -I "$here/bench-ratchet.py" record --runs "$LOCAL" --out "$repo/release/evidence/chain/${UNDER:0:12}"
