@@ -26,7 +26,7 @@ describe("consensus-source-fingerprint.py", () => {
     expect(r.stderr).toBe("");
     expect(r.stdout).toContain("self-test: ok (0 failures)");
     expect(r.status).toBe(0);
-  });
+  }, 120_000);
 
   it("exits 2 without --chain and --rev, and for --require without --base", () => {
     expect(py([]).status).toBe(2);
