@@ -2,7 +2,7 @@
 // the member as an explicit (HIC-required) decision. Sidecar runs use an UNATTENDED session that is
 // closed afterwards.
 import { describe, it, expect, vi } from "vitest";
-import { DAEMON_NEEDS_HERMES, daemonAvailability, daemonToolDecision, daemonToolsFor, DAEMON_TOOLS, runDaemonTurn, type DaemonTurnDeps } from "./turn";
+import { DAEMON_NEEDS_HERMES, daemonAvailability, daemonToolDecision, daemonToolsFor, DAEMON_TOOLS, runDaemonTurn, UI_MOVING_TOOLS, type DaemonTurnDeps } from "./turn";
 import { TokenMeter } from "./tokenMeter";
 import { AGENT_TOOLS, READ_ONLY_AGENT_TOOLS, type ToolCall, type ToolCallMeta } from "../agent/harness";
 import type { Claim } from "./api";
@@ -44,11 +44,12 @@ describe("daemon tool rules", () => {
   it("offers every agent tool except moving the UI", () => {
     const names = DAEMON_TOOLS.map((t) => t.function.name);
     expect(names).not.toContain("app_navigate");
-    expect(names.length).toBe(AGENT_TOOLS.length - 1);
+    expect(names).not.toContain("cluster_add_machine_open");
+    expect(names.length).toBe(AGENT_TOOLS.length - UI_MOVING_TOOLS.size);
   });
 
   it("refuses app_navigate and unknown tools without running anything", () => {
-    for (const name of ["app_navigate", "sign_approve", "invoke"]) {
+    for (const name of ["app_navigate", "cluster_add_machine_open", "sign_approve", "invoke"]) {
       const d = daemonToolDecision(call(name), "Node digest");
       expect(d.run).toBe(false);
     }
@@ -57,7 +58,7 @@ describe("daemon tool rules", () => {
   it("runs read-only tools as they are, and marks every other tool HIC-required", () => {
     for (const t of AGENT_TOOLS) {
       const name = t.function.name;
-      if (name === "app_navigate") continue;
+      if (UI_MOVING_TOOLS.has(name)) continue;
       const d = daemonToolDecision(call(name), "Node digest");
       expect(d.run).toBe(true);
       if (!d.run) continue;
@@ -126,6 +127,10 @@ describe("a sidecar daemon turn", () => {
     expect(JSON.parse((sidecar.openUnattended.mock.calls[0] as unknown as [string, string])[1]).map((t: { function: { name: string } }) => t.function.name)).not.toContain("app_navigate");
     expect(d.handled).toEqual([["journal_append", { hic: "required", hicReason: expect.stringContaining("Node digest") }]]);
     expect(sidecar.close).toHaveBeenCalledWith("s1-ab");
+    // The open names the claimed run too, so core can bind the session to it.
+    const args = sidecar.openUnattended.mock.calls[0] as unknown as [string, string, string, string];
+    expect(args[2]).toBe(claim.daemonId);
+    expect(args[3]).toBe(claim.runId);
   });
 });
 
@@ -204,3 +209,38 @@ describe("a daemon session is opened for its daemon", () => {
     expect((sidecar.openUnattended.mock.calls[0] as unknown as [string, string, string])[2]).toBe("d1");
   });
 });
+
+describe("an open-time refusal", () => {
+  it("rejects the turn as DaemonNotStarted, so the run is recorded not_started", async () => {
+    const { DaemonNotStarted } = await import("./turn");
+    const sidecar = sidecarFake([]);
+    sidecar.openUnattended.mockRejectedValueOnce(new Error("Not started: the tools Hermes offers changed"));
+    const run = runDaemonTurn({ ...claim, allowedTools: [] }, new AbortController().signal, new TokenMeter(100_000, () => undefined), deps({ providerKind: "sidecar", sidecar }));
+    await expect(run).rejects.toBeInstanceOf(DaemonNotStarted);
+    await expect(run).rejects.toThrow(/Not started/);
+  });
+});
+
+// #643 / #680 P3: a scheduled run's reply is checked before the run log or journal shows it.
+describe("a daemon run's reply goes through the reply check", () => {
+  it("the check gets the run's tool results and its answer replaces the model's", async () => {
+    const pages = [
+      { events: [{ seq: 1, event: { type: "step_start", step: 1 } }, { seq: 2, event: { type: "tool_call", host: "core", call: { id: "c1", name: "contract_deploy", arguments: "{}" } } }], lastSeq: 2, busy: true },
+      { events: [{ seq: 3, event: { type: "tool_result", call_id: "c1" } }, { seq: 4, event: { type: "final", content: "Deployed at 0x7f2aB3C4d9e1F0a7b2C8dE9fG4h1I5j8K3l0M7n6." } }, { seq: 5, event: { type: "done", outcome: "answered" } }], lastSeq: 5, busy: false },
+    ];
+    const seen: { reply: string; tools: string[] }[] = [];
+    const d = deps({
+      providerKind: "sidecar",
+      sidecar: sidecarFake(pages),
+      handleTool: async () => "Deploy refused: the deploy gate is not READY for this bytecode.",
+      checkReply: async (reply, outputs) => {
+        seen.push({ reply, tools: outputs.map((o) => o.tool) });
+        return "checked";
+      },
+    });
+    const out = await runDaemonTurn(claim, new AbortController().signal, new TokenMeter(100_000, () => undefined), d);
+    expect(out).toBe("checked");
+    expect(seen).toEqual([{ reply: "Deployed at 0x7f2aB3C4d9e1F0a7b2C8dE9fG4h1I5j8K3l0M7n6.", tools: ["contract_deploy"] }]);
+  });
+});
+

@@ -59,10 +59,19 @@ export const tauriAgentHarness: AgentHarnessDomain = {
     // PBA-L7b-003: the approval is bound to the reviewed call id (never the legacy head-resolve).
     await invoke("hermes_resolve", { approve, id });
   },
+  async resolveOutcomeUnknown(id: string, txHash: string | null) {
+    // C1-V3: submitted, outcome unknown; Rust composes the message the sidecar passes on.
+    await invoke("hermes_resolve_outcome_unknown", { id, txHash });
+  },
   sessionOpen(systemPrompt, toolsJson, persona) {
     // HUP-S3.3: the persona travels as `persona` (shipped id) or `customPersona`; none = unchanged.
     const extra = persona ? ("persona" in persona ? { persona: persona.persona } : { customPersona: persona.customPersona }) : {};
     return invoke<string>("hermes_session_open", { systemPrompt, toolsJson, ...extra });
+  },
+  sessionOpenCloud(systemPrompt, toolsJson, persona) {
+    // D-11: the same persona choice; core reads the provider and model from its own setting.
+    const extra = persona ? ("persona" in persona ? { persona: persona.persona } : { customPersona: persona.customPersona }) : {};
+    return invoke<string>("hermes_session_open_cloud", { systemPrompt, toolsJson, ...extra });
   },
   async sessionSend(id, text) {
     await invoke("hermes_session_send", { id, text });
@@ -76,8 +85,8 @@ export const tauriAgentHarness: AgentHarnessDomain = {
   async sessionStop(id) {
     await invoke("hermes_session_stop", { id });
   },
-  sessionOpenUnattended(systemPrompt, toolsJson, daemonId) {
-    return invoke<string>("hermes_session_open_unattended", { systemPrompt, toolsJson, daemonId: daemonId ?? null });
+  sessionOpenUnattended(systemPrompt, toolsJson, daemonId, runId) {
+    return invoke<string>("hermes_session_open_unattended", { systemPrompt, toolsJson, daemonId: daemonId ?? null, runId: runId ?? null });
   },
   async sessionClose(id) {
     await invoke("hermes_session_close", { id });
@@ -94,6 +103,9 @@ export const tauriAgentHarness: AgentHarnessDomain = {
   // HUP-S4.3 — MCP servers Hermes may use; core writes the sidecar's allowlist file.
   mcpSettings() {
     return invoke<HermesMcpView>("hermes_mcp_settings");
+  },
+  nodeMcpTrusted() {
+    return invoke<boolean>("hermes_node_mcp_trusted");
   },
   mcpSet(settings) {
     return invoke<HermesMcpView>("hermes_mcp_set", { settings });

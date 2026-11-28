@@ -1,6 +1,7 @@
 // Vault slot reservation tripwire.
 //
-// The webview can write vault slots through `custody_put`, which refuses every backend-owned
+// The kit's invoke-path `custody_put` (citrate-core no longer registers it; citrate-quorum, which
+// shares the kit, may) refuses every backend-owned
 // namespace (`custody::BACKEND_SLOT_PREFIXES`). This scan lists every in-process vault write in
 // the production sources of the app and kit crates, and each one must be in the allowlist below
 // with a slot that the invoke path refuses. A new backend write site fails here until its slot
@@ -17,8 +18,6 @@ use citrate_core_kit::custody::is_backend_reserved_slot;
 const ALLOWED_WRITES: &[(&str, &str)] = &[
     // The OAuth token exchange seals the connection record.
     ("connections.rs", "&slot(service)"),
-    // The social link flow seals the provider token.
-    ("social.rs", "&keyring_slot(network)"),
     // The OIDC refresh token.
     ("oidc.rs", "REFRESH_SLOT"),
     // The wallet keystore (create and import).
@@ -28,7 +27,7 @@ const ALLOWED_WRITES: &[(&str, &str)] = &[
 ];
 
 /// Cut every `#[cfg(test)]` item (a `mod … { … }` block or a single item) from `src`.
-fn without_test_items(src: &str) -> String {
+pub(crate) fn without_test_items(src: &str) -> String {
     let mut out = String::with_capacity(src.len());
     let mut rest = src;
     while let Some(i) = rest.find("#[cfg(test)]") {

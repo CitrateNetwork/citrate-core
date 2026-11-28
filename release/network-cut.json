@@ -1,0 +1,67 @@
+{
+  "_comment": "The r1007 network cut (0.5.3, CORE-N1/N2): the ONE file holding every value the r1007 genesis produces that this build pins. A value not known yet is null, with what sets it in `pending`; it is never a placeholder. `scripts/network-cut.py check` (CI) keeps this file well formed; `scripts/network-cut.py apply` refuses while anything is pending, and once every value is set writes them to src-tauri/network/profiles.json (the r1007 profile, including its rpcUrl (on a host in `rpcHosts`, verified live by `check --release`) and the nodeCheckpoint values rendered into the member node.toml, its nodeGenesisProfiles entry, `active`, `retired` on the profiles in `retire`), scripts/build-sidecar.sh (MIN_CHAIN_REV), release/components.json (the citrate-node rev and its three per-target pins), src-tauri/runtime-deps.sha256 (the macOS and Linux aarch64 node pins and each node build's PROVENANCE record, a runtime-deps asset next to its bytes) and src-tauri/Cargo.toml + kit/Cargo.toml (the app's citrate-chain crate revs). `check --release` (run by scripts/check-network-profile.sh --release while r1007 is active) fails until the cut is complete and applied. Runbook: docs/release/053-NETWORK.md.",
+  "profile": "r1007",
+  "retire": {
+    "r1006": "replaced by r1007 in 0.5.3; a 0.5.2 node data dir on r1006 is set aside as chain.r1006.bak"
+  },
+  "genesisHash": "0xcf68634502b4fca1e977ac8dd35aa006bb40c04208d5cd55f1c2b508bba96631",
+  "genesisProfile": "r1007",
+  "compiledActivations": true,
+  "chainParams": {
+    "slot_duration_secs": 1,
+    "max_future_drift_secs": 15,
+    "pruning_depth": 10000,
+    "undo_window": 10000,
+    "ghostdag_k": 18,
+    "max_parents": 10,
+    "merge_depth": 100,
+    "checkpoint_interval": 50,
+    "committee_size": 100,
+    "checkpoint_vote_depth": 3,
+    "include_gas_limit": 30000000,
+    "accept_gas_limit": 60000000,
+    "validator_activation_height": 1000
+  },
+  "rpcUrl": "https://rpc.citrate.ai",
+  "rpcHosts": [
+    "rpc.citrate.ai"
+  ],
+  "bootnodes": [
+    "noise_f356d3ebb07371eaad371b3960272f9d58fc457cde409c34549ef03776b78141@boot1.citrate.ai:30303",
+    "noise_4ed281386422f6a65b92d8760d24baa82bb1b476e9dd3e21d5a070d026802c07@boot2.citrate.ai:30303",
+    "noise_2b4924671e0babc9f52eb1695c72141a9c639e17ad95a2a2d2a715eae34a420e@boot3.citrate.ai:30303",
+    "noise_6ee549718d522c9ccc122585dfedef72aea8df24f4a2bb0264e7658a91118b4a@rpc.citrate.ai:30303"
+  ],
+  "addressBookSha256": "1b908e56f99ef14e0fe260d27e0ce837200ee4bb0884771b5a007ec66a93ca96",
+  "chainRev": "68434069de707e8454a1313a1f2e20ba449300f5",
+  "consensusFingerprint": "0xa2f16115438794f0410b187c99a14e34",
+  "node": {
+    "aarch64-apple-darwin": {
+      "runtime_deps_asset": "citrate-aarch64-apple-darwin-68434069de70",
+      "sha256": "68517f12074124b96d25e3f0ca27530ab3d9663969cf41048367b8806c068199",
+      "evidence": "the release Mac, 2026-11-22: scripts/build-sidecar.sh --target aarch64-apple-darwin --print-digest at citrate-chain 68434069de70 (main: #492 the node raises its open-file limit (RLIMIT_NOFILE) at start and bounds RocksDB's table cache), rustc 1.96.0, build root ~/.cache/citrate-components/citrate-node-68434069de70; links only /System and /usr/lib; consensus --json on the rendered r1007 node.toml: fingerprint 0xa2f16115438794f0410b187c99a14e34 = the Linux x86_64 build",
+      "provenance": {
+        "asset": "citrate-aarch64-apple-darwin-68434069de70.PROVENANCE.txt",
+        "sha256": "0cd8c066dd2a387c5ca2b4ac6b36217840873790e0d854287bbe3be028baf395"
+      }
+    },
+    "x86_64-unknown-linux-gnu": {
+      "sha256": "65617d817c6cf3eea505c3cef47f9f893116ac57d017fff5a80b2564fde8feaa",
+      "evidence": "citrate-core-linux-build (Ubuntu 22.04.5, GCC 11.4, glibc 2.35), 2026-11-22: scripts/build-sidecar.sh --target x86_64-unknown-linux-gnu --print-digest at citrate-chain 68434069de70 (main: #492 the node raises its open-file limit (RLIMIT_NOFILE) at start and bounds RocksDB's table cache; public clone), rustc 1.96.0, the fixed-asset recipe in docs/RELEASE_LINUX.md (the node rebuild does not reproduce, chain#427); highest symbol GLIBC_2.34; bytes uploaded to runtime-deps as citrate-x86_64-unknown-linux-gnu-68434069de70; consensus --json on the rendered r1007 node.toml: fingerprint 0xa2f16115438794f0410b187c99a14e34 (git_sha 68434069de70, git_dirty false) = the macOS build",
+      "provenance": {
+        "asset": "citrate-x86_64-unknown-linux-gnu-68434069de70.PROVENANCE.txt",
+        "sha256": "796dc755ac2676eb4db3a90c7e0c0f865d24473945c41351a4d543925dbcc72f"
+      }
+    },
+    "aarch64-unknown-linux-gnu": {
+      "runtime_deps_asset": "citrate-aarch64-unknown-linux-gnu-68434069de70",
+      "sha256": "809fa547ac9180805b2802cd69c1dde386949f97f783d3a390529bcdfbcdf03a",
+      "evidence": "release.yml dry run 45444734676 (workflow_dispatch, label 0.5.9-arm64-dry, ref main = c3f10793), job 138625271636 on the GitHub-hosted runner ubuntu-24.04-arm (image ubuntu24-arm64/20261116.188: Ubuntu 24.04, glibc 2.39), 2026-11-24: scripts/build-sidecar.sh --target aarch64-unknown-linux-gnu --print-digest at citrate-chain 68434069de70 (main: #492 the node raises its open-file limit (RLIMIT_NOFILE) at start and bounds RocksDB's table cache; public clone; the lineage gate passed), rustc 1.96.0, build root $RUNNER_TEMP/component-build, the fixed-asset recipe (the node rebuild does not reproduce, chain#427); highest symbol GLIBC_2.39; bytes from the run's artifact, uploaded to runtime-deps as this asset with its PROVENANCE record (nothing overwritten), download-back sha256 matches; these exact bytes run by cold-sync.yml 45455716103 on ubuntu-24.04-arm on the rendered r1007 member node.toml: fingerprint 0xa2f16115438794f0410b187c99a14e34 (= the macOS and Linux x86_64 builds), block 0 0xcf68634502b4, chain 40204, synced past height 5000 from 4 peers, a wrong genesis refused; cold-sync.yml 45471958218 (bounded, the anchored prefix check) on the same bytes: PASS on every rule, the network serves the node's block 0x771f52124908 at height 5342 and names the node's block by number at 0, 1000, 2000, 3000, 4000, 5000 and 5342",
+      "provenance": {
+        "asset": "citrate-aarch64-unknown-linux-gnu-68434069de70.PROVENANCE.txt",
+        "sha256": "555df9660bf4ad11f85bf45356b0168515a0390c4f53050e5a1a0fa3aa8d7c79"
+      }
+    }
+  },
+  "pending": {}
+}

@@ -10,6 +10,11 @@
 #            ends the app and every process it started; no listening socket is left
 #   reap     after the app is killed with SIGKILL, the next launch stops the orphaned sidecars
 #            of the earlier run before it starts its own; then quit is clean again
+#   update-e2e  (--update-e2e DIR, RC52 G8) the app's own updater, end to end: a test build N
+#            that pins a throwaway key finds N+1 on a loopback feed, verifies its signature,
+#            installs it and restarts into it; an altered signature, another key's signature,
+#            an altered artifact and a feed that is not newer are each refused with no restart.
+#            DIR comes from linux-native-acceptance/update-e2e-build.sh; docs/UPDATER_E2E.md
 #
 # Plan and criteria: .agentile/sprints/active/sprint-scl-s14-native/S14.6_LINUX_PLAN.md.
 # How to run it safely: docs/LINUX_NATIVE_ACCEPTANCE.md.
@@ -18,7 +23,8 @@
 # (core#318). This script never does that. It re-runs itself as PID 1 of fresh user, PID, mount,
 # network, IPC and UTS namespaces (`unshare ... setsid`), makes every mount it inherited from the
 # host read-only, hides /home, /tmp, /var/tmp, /run, /dev/shm, /sys/fs/cgroup and the GPU device
-# nodes behind private mounts, gives the app its own
+# nodes behind private mounts, starts everything after that in a nested user and mount namespace
+# with no capability and no_new_privs (so the seal cannot be undone), gives the app its own
 # loopback-only network, its own session bus, keyring and Xvfb display, and checks all of that
 # (with negative controls) BEFORE the first launch. If any check fails it exits 2 and never
 # launches the app. Every signal it sends goes to a pid inside the namespace.
@@ -29,7 +35,13 @@
 #                                         [--log-dir DIR] [--work DIR]
 #   scripts/ci/linux-native-acceptance.sh --fetch <aarch64|x86_64> [--cache DIR] ...
 #        download the packages pinned in linux-native-acceptance/pins.txt (sha256-checked);
-#        add --fetch-only to download and stop
+#        add --fetch-only to download and stop. Each pin must be an asset of its GitHub release
+#        (the owner's 053-UPDATER decision: release files are hosted on GitHub releases) whose
+#        sha256 digest GitHub reports equals the pin; that is checked before any download.
+#   scripts/ci/linux-native-acceptance.sh --check-pins
+#        check every pin that way (all arches; needs gh and GH_TOKEN) and stop
+#   scripts/ci/linux-native-acceptance.sh --update-e2e DIR [--log-dir DIR] [--work DIR]
+#        the update-e2e scenario on the AppImages update-e2e-build.sh wrote to DIR
 #   scripts/ci/linux-native-acceptance.sh --self-test [--log-dir DIR]
 #        run the scenarios against a stand-in app in five modes (one good, four broken) and
 #        require PASS for the good one and the matching FAIL for each broken one
@@ -41,6 +53,8 @@
 #   K1L_REQUIRED         sidecars that must start on launch (default "citrate")
 #   K1L_RESTART_TARGET   sidecar the restart scenario kills (default citrate)
 #   K1L_QUIT             x11 (default) or term (SIGTERM to the app; the self-test uses it)
+#   K1L_UE_TIMEOUT       update-e2e: seconds for an outcome line (default 240)
+#   K1L_UE_SETTLE        update-e2e: seconds to watch for a restart after a refusal (default 15)
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -49,6 +63,7 @@ HERE="$ROOT/scripts/ci/linux-native-acceptance"
 # shellcheck source=scripts/ci/lib/pidns.sh
 . "$ROOT/scripts/ci/lib/pidns.sh"
 
+PIN_REPO="CitrateNetwork/citrate-core"
 SIDECAR_NAMES="citrate node-agent mem-mcp llama-server ipfs comms-member-daemon cluster-daemon hermes"
 
 die() { echo "::error::$*" >&2; exit 2; }
@@ -57,7 +72,7 @@ die() { echo "::error::$*" >&2; exit 2; }
 # Outer phase: stage the packages, then enter the namespace.
 # ============================================================================================
 outer_main() {
-  local DEB="" DEB_FROM="" AI="" AI_FROM="" FETCH="" CACHE="" WORK="" LOG_DIR="" SELFTEST=0 FETCH_ONLY=0
+  local DEB="" DEB_FROM="" AI="" AI_FROM="" FETCH="" CACHE="" WORK="" LOG_DIR="" SELFTEST=0 FETCH_ONLY=0 UE=""
   while [ $# -gt 0 ]; do
     case "$1" in
       --deb) DEB="$2"; shift 2 ;;
@@ -70,13 +85,15 @@ outer_main() {
       --log-dir) LOG_DIR="$2"; shift 2 ;;
       --self-test) SELFTEST=1; shift ;;
       --fetch-only) FETCH_ONLY=1; shift ;;
-      -h|--help) sed -n '2,46p' "$SELF"; exit 0 ;;
+      --update-e2e) UE="$2"; shift 2 ;;
+      --check-pins) check_pins ""; exit $? ;;
+      -h|--help) sed -n '2,56p' "$SELF"; exit 0 ;;
       *) die "unknown argument: $1" ;;
     esac
   done
   [ "$(uname -s)" = Linux ] || die "Linux only"
   local t
-  for t in unshare setsid dpkg dpkg-deb python3 ss ip sha256sum Xvfb; do
+  for t in unshare nsenter setpriv setsid dpkg dpkg-deb python3 ss ip sha256sum Xvfb; do
     command -v "$t" >/dev/null || die "missing tool: $t"
   done
   WORK="${WORK:-$ROOT/target/linux-native-acceptance}"
@@ -106,9 +123,9 @@ outer_main() {
     self_test "$WORK" "${LOG_DIR:-$WORK/self-test-logs}"
     exit $?
   fi
-  [ -n "$DEB$AI" ] || die "nothing to test: pass --deb and/or --appimage (or --fetch)"
+  [ -n "$DEB$AI$UE" ] || die "nothing to test: pass --deb and/or --appimage (or --fetch), or --update-e2e"
   local RUN; RUN="$(mktemp -d "$WORK/run.XXXXXX")" || die "mktemp failed"
-  stage_and_enter "$RUN" "$DEB" "$DEB_FROM" "$AI" "$AI_FROM" "${K1L_QUIT:-x11}"
+  stage_and_enter "$RUN" "$DEB" "$DEB_FROM" "$AI" "$AI_FROM" "${K1L_QUIT:-x11}" "$UE"
   local rc=$?
   if [ -n "$LOG_DIR" ]; then mkdir -p "$LOG_DIR" && cp -r "$RUN/logs/." "$LOG_DIR/"; fi
   cleanup_run "$RUN" "$WORK"
@@ -122,13 +139,44 @@ cleanup_run() {
   case "$run" in "$work"/run.*) ;; *) echo "not removing $run (outside $work)"; return 0 ;; esac
   [ -d "$run" ] && [ ! -L "$run" ] || return 0
   # The namespace made files owned by subordinate ids only if it used them; it maps root to us.
-  rm -rf -- "${run:?}/root-deb" "${run:?}/home-"* "${run:?}/apps" "${run:?}/pkgs" "${run:?}/ref-"* 2>/dev/null
+  rm -rf -- "${run:?}/root-deb" "${run:?}/home-"* "${run:?}/apps" "${run:?}/pkgs" "${run:?}/ref-"* "${run:?}/feed" "${run:?}/ue-sigs" 2>/dev/null
   echo "logs: $run/logs"
+}
+
+# A pin is the GitHub release asset v<ver>/Citrate-Core-linux-<arch>.<kind>, and the release must
+# hold that asset with the pinned sha256 (GitHub's digest), checked before anything is downloaded.
+check_pin() { # ver arch kind sha url
+  local ver="$1" arch="$2" kind="$3" sha="$4" url="$5" name digest
+  name="Citrate-Core-linux-$arch.$kind"
+  [ "$url" = "https://github.com/$PIN_REPO/releases/download/v$ver/$name" ] ||
+    { echo "::error::pin $ver $arch $kind is not the GitHub release asset v$ver/$name: $url"; return 1; }
+  command -v gh >/dev/null || { echo "::error::gh is needed to check the pin against the release"; return 1; }
+  digest="$(gh release view "v$ver" --repo "$PIN_REPO" --json assets \
+    -q ".assets[] | select(.name == \"$name\") | .digest" 2>/dev/null)" ||
+    { echo "::error::no release v$ver on $PIN_REPO"; return 1; }
+  [ -n "$digest" ] || { echo "::error::release v$ver has no asset $name"; return 1; }
+  [ "$digest" = "sha256:$sha" ] ||
+    { echo "::error::release v$ver's $name is $digest, not the pinned sha256:$sha"; return 1; }
+  echo "  $ver $arch $kind: asset on release v$ver, digest matches the pin"
+}
+
+check_pins() { # arch ("" = every arch)
+  local want="$1" role ver a kind sha url n=0 bad=0
+  [ -f "$HERE/pins.txt" ] || die "missing $HERE/pins.txt"
+  while read -r role ver a kind sha url; do
+    case "$role" in ''|\#*) continue ;; esac
+    [ -z "$want" ] || [ "$a" = "$want" ] || continue
+    check_pin "$ver" "$a" "$kind" "$sha" "$url" || bad=1
+    n=$((n + 1))
+  done <"$HERE/pins.txt"
+  [ "$n" -gt 0 ] || { echo "::error::no pins${want:+ for arch $want}"; return 1; }
+  return "$bad"
 }
 
 fetch_pinned() { # arch cache
   local arch="$1" cache="$2" line role ver a kind sha url f
   [ -f "$HERE/pins.txt" ] || die "missing $HERE/pins.txt"
+  check_pins "$arch" || return 1
   local n=0
   while read -r role ver a kind sha url; do
     case "$role" in ''|\#*) continue ;; esac
@@ -153,8 +201,8 @@ is_appimage() { # ELF with the AppImage type-2 magic "AI\x02" at offset 8
     [ "$(dd if="$1" bs=1 skip=8 count=3 2>/dev/null | od -An -tx1 | tr -d ' \n')" = 414902 ]
 }
 
-stage_and_enter() { # run deb deb_from ai ai_from quit
-  local RUN="$1" DEB="$2" DEB_FROM="$3" AI="$4" AI_FROM="$5" QUIT="$6"
+stage_and_enter() { # run deb deb_from ai ai_from quit [update-e2e dir]
+  local RUN="$1" DEB="$2" DEB_FROM="$3" AI="$4" AI_FROM="$5" QUIT="$6" UE="${7:-}"
   mkdir -p "$RUN/pkgs" "$RUN/logs"
   local KINDS="" src dst
   for pair in "to.deb:$DEB" "from.deb:$DEB_FROM" "to.AppImage:$AI" "from.AppImage:$AI_FROM"; do
@@ -170,12 +218,24 @@ stage_and_enter() { # run deb deb_from ai ai_from quit
   done
   [ -f "$RUN/pkgs/to.deb" ] && KINDS="deb"
   [ -f "$RUN/pkgs/to.AppImage" ] && KINDS="$KINDS appimage"
+  if [ -n "$UE" ]; then
+    # update-e2e inputs (update-e2e-build.sh): N and N+1 AppImages, N+1's signatures, versions.
+    local f
+    for f in from.AppImage to.AppImage to.AppImage.sig to.AppImage.other.sig versions; do
+      [ -f "$UE/$f" ] || { echo "::error::update-e2e input missing: $UE/$f"; return 2; }
+      cp -- "$UE/$f" "$RUN/pkgs/ue-$f" || return 2
+    done
+    is_appimage "$RUN/pkgs/ue-from.AppImage" && is_appimage "$RUN/pkgs/ue-to.AppImage" ||
+      { echo "::error::update-e2e: not type-2 AppImages"; return 2; }
+    echo "staged update-e2e <- $UE ($(tr '\n' ' ' <"$UE/versions"))"
+    KINDS="$KINDS update-e2e"
+  fi
   # Host facts the inner probes check against; the inner side cannot see them any more.
   # The inner side runs from a copy of the harness inside the run dir: the checkout may live
   # under /tmp or /home, which the namespace hides.
   mkdir -p "$RUN/harness/scripts/ci/lib" "$RUN/harness/scripts/ci/linux-native-acceptance"
   cp "$SELF" "$RUN/harness/scripts/ci/" && cp "$ROOT/scripts/ci/lib/pidns.sh" "$RUN/harness/scripts/ci/lib/" &&
-    cp "$HERE/x11_windows.py" "$RUN/harness/scripts/ci/linux-native-acceptance/" || return 2
+    cp "$HERE/x11_windows.py" "$HERE/unseal-attempt.sh" "$RUN/harness/scripts/ci/linux-native-acceptance/" || return 2
   awk '$8 ~ /^@/ {print substr($8, 2)}' /proc/net/unix | sort -u >"$RUN/logs/host-abstract-sockets.txt"
   # Identity (device:inode) of the caller's directories: the checkout, its top-level dirs, the
   # caller's working directory and HOME. Inside, no path (relative, symlinked or absolute) may
@@ -198,6 +258,7 @@ stage_and_enter() { # run deb deb_from ai ai_from quit
       K1L_RESTART_TIMEOUT="${K1L_RESTART_TIMEOUT:-90}" K1L_QUIT_TIMEOUT="${K1L_QUIT_TIMEOUT:-60}" \
       K1L_REQUIRED="${K1L_REQUIRED:-citrate}" K1L_RESTART_TARGET="${K1L_RESTART_TARGET:-citrate}" \
       K1L_EXTRA_ENV="${K1L_EXTRA_ENV:-}" \
+      K1L_UE_TIMEOUT="${K1L_UE_TIMEOUT:-240}" K1L_UE_SETTLE="${K1L_UE_SETTLE:-15}" \
       bash "$RUN/harness/scripts/ci/linux-native-acceptance.sh" --inner
   local rc=$?
   [ -f "$RUN/logs/summary.txt" ] && cat "$RUN/logs/summary.txt"
@@ -250,6 +311,15 @@ self_test() { # work logdir
   local work="$1" logdir="$2" mode want rc run fails=0
   mkdir -p "$logdir"
   : >"$logdir/self-test.txt"
+  # Structural: every process this script starts after the seal goes through CONFINE (with
+  # controls: each confined launch, unconfined, must be flagged).
+  if python3 -I "$HERE/confine-check.py" "$SELF" >"$logdir/confine-check.txt" 2>&1; then
+    echo "self-test confine-check: $(tail -n 1 "$logdir/confine-check.txt") -> ok" | tee -a "$logdir/self-test.txt"
+  else
+    sed 's/^/self-test confine-check: /' "$logdir/confine-check.txt" | tee -a "$logdir/self-test.txt"
+    echo "self-test confine-check: -> WRONG" | tee -a "$logdir/self-test.txt"
+    fails=$((fails + 1))
+  fi
   # mode → the scenario that must fail ("" = everything passes)
   for spec in "good:" "leak-on-quit:quit" "no-restart:restart" "no-sweep:reap" "dup-no-restart:restart"; do
     mode="${spec%%:*}"; want="${spec#*:}"
@@ -350,11 +420,32 @@ seal() {
   mount --move /mnt/dev /dev || return 1
   mkdir -p /run/lock /tmp/.X11-unix && chmod 1777 /tmp/.X11-unix
   ip link set lo up || return 1
+  # Last: the nested user and mount namespace every later process runs in (see CONFINE). It is a
+  # copy of the finished seal, kept by bind mounts of its namespace files, not by a process.
+  mkdir "$CONFINE_NS" && : >"$CONFINE_NS/user" && : >"$CONFINE_NS/mnt" &&
+    unshare --user="$CONFINE_NS/user" --mount="$CONFINE_NS/mnt" --map-root-user true || return 1
   # The caller's working directory was just mounted over, but a cwd keeps pointing at the old
   # directory, so relative paths would still reach the caller's files. Move into the run dir
   # before anything else runs; the app and every probe inherit it.
   cd -P "$W" || return 1
 }
+
+# Every process the harness starts after the seal (the app, the package's install scripts, the
+# AppImage extraction, the private display, bus and keyring, the X and bus clients, the
+# update-e2e feed server and helpers) is started through this prefix (the self-test enforces it:
+# linux-native-acceptance/confine-check.py):
+#   - it joins the nested user and mount namespace that `seal` made last. The mounts that
+#     namespace inherited from the seal's are locked there (read-only flags cannot be cleared,
+#     the mounts over hidden directories cannot be removed), and a process in it has no
+#     capability in the seal's namespace, so it cannot enter that one either. All of them share
+#     the one nested namespace, so the app can still see and stop sidecars of an earlier run;
+#   - setpriv then drops every capability (effective, permitted, inheritable, ambient, bounding)
+#     and sets no_new_privs before exec, so nothing it runs can gain one back.
+# The working directory is the run dir (use `env -C` for another one). nsenter and setpriv exec,
+# so the started program keeps the pid the harness sees as $!.
+CONFINE_NS=/mnt/confine
+CONFINE=(nsenter --preserve-credentials --user="$CONFINE_NS/user" --mount="$CONFINE_NS/mnt" --wd="$W" --
+  setpriv --no-new-privs --inh-caps=-all --ambient-caps=-all --bounding-set=-all --)
 
 # Isolation checks. Each one has a positive or negative control so a check that cannot see what
 # it looks for does not pass silently.
@@ -540,6 +631,26 @@ p_socket_scan_control() {
   [ "$after" != "$before" ] && [ "$(listening)" = "$before" ]
 }
 
+p_unseal_refused() {
+  # A fixture started exactly as the app is (the same launcher, in the background, from the run
+  # dir) tries to undo the seal with mount operations; every attempt must be refused. It must also
+  # run with no effective capability, with no_new_privs, and in a user and mount namespace of its
+  # own (not PID 1's).
+  local out="$W/logs/unseal-attempt.log" rc caps nnp user mnt
+  "${CONFINE[@]}" env -i PATH="$PATH" HOME="$W" bash "$HERE/unseal-attempt.sh" </dev/null >"$out" 2>&1 &
+  wait "$!"; rc=$?
+  cat "$out"
+  read -r _ caps _ nnp < <(grep '^caps:' "$out")
+  read -r _ _ user _ mnt < <(grep '^ns:' "$out")
+  [ "$rc" -eq 0 ] || { echo "an attempt to undo the seal succeeded (rc=$rc)"; return 1; }
+  [ "$(grep -c ': refused$' "$out")" -eq 9 ] || { echo "expected 9 refused attempts"; return 1; }
+  [ "$caps" = 0000000000000000 ] || { echo "effective capabilities: $caps"; return 1; }
+  [ "$nnp" = 1 ] || { echo "no_new_privs not set"; return 1; }
+  [ -n "$user" ] && [ "$user" != "$(readlink /proc/self/ns/user)" ] || { echo "same user namespace as PID 1"; return 1; }
+  [ -n "$mnt" ] && [ "$mnt" != "$(readlink /proc/self/ns/mnt)" ] || { echo "same mount namespace as PID 1"; return 1; }
+}
+p_seal_intact() { p_inherited_readonly && p_home_hidden && p_staged_readonly; }
+
 listening() { # [exempt-pid ...]: listening TCP/UDP/unix sockets in this network namespace,
   # sorted, leaving out sockets held only by the exempt pids (the session's own services).
   local ex=" $* "
@@ -606,7 +717,7 @@ launch_app() { # kind label
   # shellcheck disable=SC2206 # K1L_EXTRA_ENV is a space-separated list of NAME=value
   [ -n "$K1L_EXTRA_ENV" ] && envv+=($K1L_EXTRA_ENV)
   if [ "$kind" = appimage ]; then envv+=(APPIMAGE_EXTRACT_AND_RUN=1); fi
-  env "${envv[@]}" "$APP_EXE" </dev/null >>"$log" 2>&1 &
+  "${CONFINE[@]}" env "${envv[@]}" "$APP_EXE" </dev/null >>"$log" 2>&1 &
   APP_PID=$!
   local i
   for i in $(seq 1 "$K1L_LAUNCH_TIMEOUT"); do
@@ -630,7 +741,7 @@ launch_app() { # kind label
   if [ "$K1L_QUIT" = x11 ]; then
     local p
     for p in "$APP_PID" $(descendants "$APP_PID" | awk '{print $1}'); do
-      wins="$wins$(DISPLAY="$K1L_PRIVATE_DISPLAY" python3 -I "$HERE/x11_windows.py" list "$p" 2>/dev/null)"
+      wins="$wins$("${CONFINE[@]}" env DISPLAY="$K1L_PRIVATE_DISPLAY" python3 -I "$HERE/x11_windows.py" list "$p" 2>/dev/null)"
     done
   fi
   pass "$kind launch [$label] in ${i}s: sidecars $(sidecars_of "$APP_PID" | awk '{print $1}' | sort | uniq -c | awk '{print $2 (($1>1)?"x"$1:"")}' | tr '\n' ' ')${wins:+ window: ${wins%%$'\n'*}}"
@@ -643,7 +754,7 @@ quit_app() { # kind label → app and everything it started gone, no listener le
   local -a before; mapfile -t before < <(descendants "$APP_PID" | awk '{print $1}')
   if [ "$K1L_QUIT" = x11 ]; then
     for p in "$APP_PID" "${before[@]}"; do
-      DISPLAY="$K1L_PRIVATE_DISPLAY" python3 -I "$HERE/x11_windows.py" close "$p" >>"$W/logs/quit.log" 2>&1 && asked=1
+      "${CONFINE[@]}" env DISPLAY="$K1L_PRIVATE_DISPLAY" python3 -I "$HERE/x11_windows.py" close "$p" >>"$W/logs/quit.log" 2>&1 && asked=1
     done
     [ "$asked" -eq 1 ] || { fail "$kind quit [$label]: no window of the app accepts WM_DELETE_WINDOW"; force_stop "${before[@]}"; return 1; }
   else
@@ -763,7 +874,7 @@ install_pkg() { # kind role
     if [ ! -d "$R/var/lib/dpkg" ]; then
       mkdir -p "$R/var/lib/dpkg/updates" "$R/var/lib/dpkg/info" "$R/var/lib/dpkg/triggers" && : >"$R/var/lib/dpkg/status"
     fi
-    dpkg --force-not-root --force-depends --force-script-chrootless --root="$R" \
+    "${CONFINE[@]}" dpkg --force-not-root --force-depends --force-script-chrootless --root="$R" \
       --log="$W/logs/dpkg.log" -i "$W/pkgs/$role.deb" >>"$W/logs/dpkg.out" 2>&1 ||
       { fail "$kind install $role: dpkg -i failed (logs/dpkg.out)"; return 1; }
     APP_EXE="$R/usr/bin/citrate-core"
@@ -799,7 +910,7 @@ run_kind() { # kind
     # Reference copy of the new AppImage's files, to identify the binaries it runs.
     # (The staged package is a hard link and may not be executable; run a private copy.)
     ( mkdir -p "$W/ref-appimage-to" && cp "$W/pkgs/to.AppImage" "$W/ref-to.AppImage" && chmod +x "$W/ref-to.AppImage" &&
-      cd "$W/ref-appimage-to" && "$W/ref-to.AppImage" --appimage-extract >>"$W/logs/ref-extract.log" 2>&1 &&
+      "${CONFINE[@]}" env -C "$W/ref-appimage-to" "$W/ref-to.AppImage" --appimage-extract >>"$W/logs/ref-extract.log" 2>&1 &&
       true ) && rm -f -- "$W/ref-to.AppImage"
     [ -x "$W/ref-appimage-to/squashfs-root/usr/bin/citrate-core" ] ||
       say "     $kind: could not extract the new AppImage for reference (logs/ref-extract.log)"
@@ -840,10 +951,30 @@ start_session_services() { # kind: private session bus + keyring for this HOME
   local -a senv=(HOME="$HOME_DIR" XDG_CONFIG_HOME="$HOME_DIR/.config" XDG_DATA_HOME="$HOME_DIR/.local/share"
     XDG_CACHE_HOME="$HOME_DIR/.cache" XDG_STATE_HOME="$HOME_DIR/.local/state" XDG_RUNTIME_DIR="$XRT"
     DBUS_SESSION_BUS_ADDRESS="unix:path=$XRT/bus" DISPLAY="${K1L_PRIVATE_DISPLAY:-}" NO_AT_BRIDGE=1)
-  env "${senv[@]}" python3 -I -c 'import ctypes, os, sys
+  # The keyring must be the one started below, never a second gnome-keyring the bus activates on
+  # demand: an activated daemon races the first one for org.freedesktop.secrets, reads its
+  # half-written login.keyring ("invalid or unrecognized format") and serves a locked default
+  # collection (PR #763, updater e2e on aarch64, 3 of 3 runs). So the bus reads the standard
+  # session config with one private service dir listed first, which takes precedence over the
+  # standard dirs: it masks gnome-keyring's bus names with a service that fails to start. Every
+  # other service (portal, gvfs, at-spi, dconf) is still activated from the standard dirs.
+  local masked="$XRT/dbus-masked-services" n
+  mkdir -p "$masked" || return 1
+  for n in org.freedesktop.secrets org.gnome.keyring org.freedesktop.impl.portal.Secret; do
+    printf '[D-BUS Service]\nName=%s\nExec=/bin/false\n' "$n" >"$masked/$n.service" || return 1
+  done
+  cat >"$XRT/session-bus.conf" <<EOF || return 1
+<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
+<busconfig>
+  <servicedir>$masked</servicedir>
+  <include>/usr/share/dbus-1/session.conf</include>
+</busconfig>
+EOF
+  "${CONFINE[@]}" env "${senv[@]}" python3 -I -c 'import ctypes, os, sys
 if ctypes.CDLL(None, use_errno=True).prctl(36, 1, 0, 0, 0) != 0: sys.exit("prctl(PR_SET_CHILD_SUBREAPER) failed")
-os.execvp(sys.argv[1], sys.argv[1:])' dbus-daemon --session --nofork --nopidfile --address="unix:path=$XRT/bus" \
-    </dev/null >>"$W/logs/session.log" 2>&1 &
+os.execvp(sys.argv[1], sys.argv[1:])' dbus-daemon --config-file="$XRT/session-bus.conf" --nofork --nopidfile \
+    --address="unix:path=$XRT/bus" </dev/null >>"$W/logs/session.log" 2>&1 &
   local out=$!
   local i; for i in $(seq 1 50); do [ -S "$XRT/bus" ] && break; sleep 0.1; done
   [ -S "$XRT/bus" ] || return 1
@@ -851,13 +982,32 @@ os.execvp(sys.argv[1], sys.argv[1:])' dbus-daemon --session --nofork --nopidfile
   if command -v gnome-keyring-daemon >/dev/null; then
     # A throwaway login keyring in the run's HOME, created and unlocked up front, so the app's
     # keyring calls never wait on an unlock prompt (there is no one to answer it).
-    printf 'k1l-throwaway-keyring' | env "${senv[@]}" gnome-keyring-daemon --foreground --unlock --components=secrets \
+    printf 'k1l-throwaway-keyring' | "${CONFINE[@]}" env "${senv[@]}" gnome-keyring-daemon --foreground --unlock --components=secrets \
       >>"$W/logs/session.log" 2>&1 &
     local kr=$!
     SESSION_PIDS+=("$kr"); INFRA_PIDS+=("$kr")
+    # Wait (bounded) until that daemon owns org.freedesktop.secrets, and check that the owner is
+    # that daemon, before asking the collection anything.
+    local owned="" owner=""
+    for i in $(seq 1 100); do
+      kill -0 "$kr" 2>/dev/null || break
+      owned="$("${CONFINE[@]}" env "${senv[@]}" dbus-send --session --print-reply --dest=org.freedesktop.DBus \
+        /org/freedesktop/DBus org.freedesktop.DBus.NameHasOwner string:org.freedesktop.secrets 2>/dev/null |
+        awk '/boolean/ {print $2}')"
+      [ "$owned" = true ] && break
+      sleep 0.1
+    done
+    [ "$owned" = true ] || { say "     $1 session: gnome-keyring-daemon (pid $kr) did not own org.freedesktop.secrets within 10 s"; return 1; }
+    owner="$("${CONFINE[@]}" env "${senv[@]}" dbus-send --session --print-reply --dest=org.freedesktop.DBus \
+      /org/freedesktop/DBus org.freedesktop.DBus.GetConnectionUnixProcessID string:org.freedesktop.secrets 2>/dev/null |
+      awk '/uint32/ {print $2}')"
+    case " $kr $(descendants "$kr" | awk '{print $1}' | tr '\n' ' ') " in
+      *" $owner "*) ;;
+      *) say "     $1 session: org.freedesktop.secrets is owned by pid ${owner:-?}, not the keyring started here (pid $kr)"; return 1 ;;
+    esac
     local locked=""
     for i in $(seq 1 50); do
-      locked="$(env "${senv[@]}" dbus-send --session --print-reply --dest=org.freedesktop.secrets \
+      locked="$("${CONFINE[@]}" env "${senv[@]}" dbus-send --session --print-reply --dest=org.freedesktop.secrets \
         /org/freedesktop/secrets/aliases/default org.freedesktop.DBus.Properties.Get \
         string:org.freedesktop.Secret.Collection string:Locked 2>/dev/null | awk '/boolean/ {print $3}')"
       [ "$locked" = false ] && break
@@ -881,6 +1031,178 @@ stop_session_services() {
   INFRA_PIDS=("${keep[@]}")
 }
 
+# --------------------------------------------------------------------------------------------
+# update-e2e (RC52 G8): the app's own updater, end to end, on the packaged AppImage.
+# N pins a throwaway key and polls http://127.0.0.1:<port>/latest.json, served here on loopback
+# inside the namespace. Each case installs N afresh, launches it with CITRATE_UPDATER_E2E=1 (the
+# test build then checks, downloads, verifies, installs and restarts by itself; src-tauri/src/
+# updater_e2e.rs) and reads its `updater-e2e:` lines. The outcome is also checked without the log:
+# the AppImage file on disk, and the binary the running process executes.
+# --------------------------------------------------------------------------------------------
+ue_ver() { sed -n "s/^$1=//p" "$W/pkgs/ue-versions"; }
+
+ue_write_feed() { # version sig-file artifact-name
+  "${CONFINE[@]}" python3 -I - "$1" "$(tr -d '\n' <"$2")" "http://127.0.0.1:$UE_PORT/$3" "$(uname -m)" \
+    >"$W/feed/latest.json.new" <<'PY'
+import json, sys
+version, sig, url, arch = sys.argv[1:5]
+entry = {"signature": sig, "url": url}
+print(json.dumps({"version": version, "notes": "K1-L update-e2e (throwaway key, not a release)",
+                  "pub_date": "2026-10-26T00:00:00Z",
+                  "platforms": {f"linux-{arch}-appimage": entry, f"linux-{arch}": entry}}))
+PY
+  mv -f "$W/feed/latest.json.new" "$W/feed/latest.json"
+}
+
+# The .sig text with one bit of the Ed25519 signature flipped: same framing and key id.
+ue_alter_sig() { # in out
+  "${CONFINE[@]}" python3 -I - "$1" "$2" <<'PY'
+import base64, sys
+lines = base64.b64decode(open(sys.argv[1]).read().strip()).decode().split("\n")
+raw = bytearray(base64.b64decode(lines[1])); raw[40] ^= 1
+lines[1] = base64.b64encode(bytes(raw)).decode()
+open(sys.argv[2], "w").write(base64.b64encode("\n".join(lines).encode()).decode())
+PY
+}
+
+# Requests the loopback feed served since line <mark> of its log.
+ue_feed_hits() { tail -n +"$(($1 + 1))" "$W/logs/feed-http.log"; }
+ue_sha() { sha256sum <"$1" 2>/dev/null | cut -d' ' -f1; }
+ue_lines() { grep -c "^updater-e2e: $1" "$2" 2>/dev/null; }
+
+# Topmost ancestor of a pid below PID 1 (the AppImage runtime the app runs under).
+ue_root_of() { local p="$1" pp; while pp="$(ppid_of "$p")" && [ "$pp" != 1 ] && [ "$pp" != 0 ]; do p="$pp"; done; echo "$p"; }
+
+ue_case() { # name feed-version sig-file artifact expect (install | no-update | refused:<error text>)
+  local name="$1" fver="$2" sig="$3" art="$4" expect="$5"
+  local log="$W/logs/app-update-e2e-$name.log" i done_re mark
+  mark="$(wc -l <"$W/logs/feed-http.log")"
+  ue_write_feed "$fver" "$sig" "$art"
+  mkdir -p "$W/apps"
+  cp -f "$W/pkgs/ue-from.AppImage" "$W/apps/Citrate-Core.AppImage.new" && chmod +x "$W/apps/Citrate-Core.AppImage.new" &&
+    mv -f "$W/apps/Citrate-Core.AppImage.new" "$W/apps/Citrate-Core.AppImage" ||
+    { fail "update-e2e $name: could not place N"; return 1; }
+  APP_EXE="$W/apps/Citrate-Core.AppImage"
+  : >"$log"
+  local -a envv=(HOME="$HOME_DIR" XDG_CONFIG_HOME="$HOME_DIR/.config" XDG_DATA_HOME="$HOME_DIR/.local/share"
+    XDG_CACHE_HOME="$HOME_DIR/.cache" XDG_STATE_HOME="$HOME_DIR/.local/state"
+    XDG_RUNTIME_DIR="$XRT" DBUS_SESSION_BUS_ADDRESS="unix:path=$XRT/bus" DISPLAY="$K1L_PRIVATE_DISPLAY"
+    NO_AT_BRIDGE=1 TMPDIR=/tmp APPIMAGE_EXTRACT_AND_RUN=1 CITRATE_UPDATER_E2E=1)
+  "${CONFINE[@]}" env "${envv[@]}" "$APP_EXE" </dev/null >>"$log" 2>&1 &
+  APP_PID=$!
+  if [ "$expect" = install ]; then done_re="^updater-e2e: (running version=$UE_TO |refused|check-error|not run)"
+  else done_re="^updater-e2e: (no-update|refused|check-error|not run|installed)"; fi
+  for i in $(seq 1 "$K1L_UE_TIMEOUT"); do
+    grep -qE "$done_re" "$log" && break
+    [ "$expect" != install ] && ! alive "$APP_PID" && break
+    sleep 1
+  done
+  local outcome; outcome="$(grep -E '^updater-e2e: (no-update|refused|check-error|not run|installed)' "$log" | head -1)"
+  local n_running; n_running="$(ue_lines running "$log")"
+  local disk; disk="$(ue_sha "$APP_EXE")"
+  if [ "$expect" = install ]; then
+    local new_pid old_pid ok=1
+    old_pid="$(sed -n "s/^updater-e2e: running version=$UE_FROM pid=\([0-9]*\).*/\1/p" "$log" | head -1)"
+    new_pid="$(sed -n "s/^updater-e2e: running version=$UE_TO pid=\([0-9]*\).*/\1/p" "$log" | head -1)"
+    # N+1 runs the same driver: on the same feed it must find itself up to date (no loop).
+    for i in $(seq 1 60); do grep -q "^updater-e2e: no-update current=$UE_TO" "$log" && break; sleep 1; done
+    if [ -z "$new_pid" ]; then
+      fail "update-e2e $name: N did not restart into $UE_TO within ${K1L_UE_TIMEOUT}s (outcome: ${outcome:-none})"
+      tail -n 20 "$log" | sed 's/^/    | /' | tee -a "$SUMMARY"
+      stop_strays; return 1
+    fi
+    grep -q "^updater-e2e: available version=$UE_TO" "$log" && grep -q "^updater-e2e: installed version=$UE_TO" "$log" ||
+      { ok=0; say "    no 'available'/'installed' line for $UE_TO"; }
+    [ "$disk" = "$UE_TO_SHA" ] || { ok=0; say "    AppImage on disk ${disk:0:16} is not N+1 ${UE_TO_SHA:0:16}"; }
+    [ -n "$old_pid" ] && [ "$old_pid" != "$new_pid" ] && ! alive "$old_pid" ||
+      { ok=0; say "    N (pid ${old_pid:-?}) is still running or did not log its pid"; }
+    local ran; ran="$(ue_sha "/proc/$new_pid/exe")"
+    [ -n "$ran" ] && [ "$ran" = "$UE_TO_BIN_SHA" ] ||
+      { ok=0; say "    pid $new_pid runs ${ran:0:16}, N+1's citrate-core is ${UE_TO_BIN_SHA:0:16}"; }
+    grep -q "^updater-e2e: no-update current=$UE_TO" "$log" ||
+      { ok=0; say "    N+1 did not find itself up to date on the same feed"; }
+    ue_feed_hits "$mark" | grep -q "GET /to.AppImage " || { ok=0; say "    the artifact was never downloaded"; }
+    if [ "$ok" -eq 1 ]; then
+      pass "update-e2e $name: $UE_FROM found $UE_TO, verified, installed and restarted into it (pid $old_pid -> $new_pid; the running binary and the AppImage on disk are N+1's)"
+    else
+      fail "update-e2e $name: the update did not complete as expected"
+    fi
+    APP_PID="$(ue_root_of "$new_pid")"
+    quit_app update-e2e "$name"
+    return 0
+  fi
+  # A refusal: N reports it, keeps running, and nothing changes on disk.
+  sleep "$K1L_UE_SETTLE"
+  local ok=1 want_line
+  case "$expect" in
+    no-update) want_line="^updater-e2e: no-update current=$UE_FROM" ;;
+    refused:*) want_line="^updater-e2e: refused version=[^ ]* error=${expect#refused:}\$" ;;
+  esac
+  grep -qE "$want_line" "$log" || { ok=0; say "    expected '${expect}', got: ${outcome:-no outcome line}"; }
+  [ "$(ue_lines running "$log")" = 1 ] && [ "$n_running" = 1 ] || { ok=0; say "    the app started more than once (restart)"; }
+  alive "$APP_PID" || { ok=0; say "    N is no longer running"; }
+  [ "$(ue_sha "$APP_EXE")" = "$UE_FROM_SHA" ] || { ok=0; say "    the AppImage on disk changed"; }
+  [ -z "$(grep -l "^updater-e2e: installed" "$log")" ] || { ok=0; say "    the app reported an install"; }
+  if [ "$expect" = no-update ] && ue_feed_hits "$mark" | grep -q "GET /to"; then
+    ok=0; say "    the artifact was downloaded for a feed that is not newer"
+  fi
+  if [ "$ok" -eq 1 ]; then
+    pass "update-e2e $name: refused ($(echo "$outcome" | sed 's/^updater-e2e: //')); N kept running, AppImage unchanged, no restart"
+  else
+    fail "update-e2e $name: not refused cleanly"
+    tail -n 20 "$log" | sed 's/^/    | /' | tee -a "$SUMMARY"
+  fi
+  quit_app update-e2e "$name"
+}
+
+UE_PORT="" UE_FROM="" UE_TO="" UE_FROM_SHA="" UE_TO_SHA="" UE_TO_BIN_SHA=""
+run_update_e2e() {
+  UE_FROM="$(ue_ver from)"; UE_TO="$(ue_ver to)"; UE_PORT="$(ue_ver port)"
+  [ -n "$UE_FROM" ] && [ -n "$UE_TO" ] && [ -n "$UE_PORT" ] || { fail "update-e2e: bad versions file"; return 1; }
+  HOME_DIR="$W/home-update-e2e"
+  # A member's HOME has ~/.cache; the AppImage installer stages its backup there when /tmp is
+  # another filesystem (as here, and on many desktops).
+  mkdir -p "$HOME_DIR/.cache"
+  UE_FROM_SHA="$(ue_sha "$W/pkgs/ue-from.AppImage")"; UE_TO_SHA="$(ue_sha "$W/pkgs/ue-to.AppImage")"
+  ( mkdir -p "$W/ref-ue-to" && cp "$W/pkgs/ue-to.AppImage" "$W/ref-ue-to.AppImage" && chmod +x "$W/ref-ue-to.AppImage" &&
+    "${CONFINE[@]}" env -C "$W/ref-ue-to" "$W/ref-ue-to.AppImage" --appimage-extract >>"$W/logs/ref-extract.log" 2>&1 ) &&
+    rm -f -- "$W/ref-ue-to.AppImage"
+  UE_TO_BIN_SHA="$(ue_sha "$W/ref-ue-to/squashfs-root/usr/bin/citrate-core")"
+  [ -n "$UE_TO_BIN_SHA" ] || { fail "update-e2e: could not extract N+1 for reference (logs/ref-extract.log)"; return 1; }
+  say "     update-e2e: N $UE_FROM ${UE_FROM_SHA:0:16}, N+1 $UE_TO ${UE_TO_SHA:0:16} (citrate-core ${UE_TO_BIN_SHA:0:16}), feed 127.0.0.1:$UE_PORT"
+  # The feed directory: N+1, an altered copy of it, and the three signatures.
+  mkdir -p "$W/feed"
+  cp "$W/pkgs/ue-to.AppImage" "$W/feed/to.AppImage" && cp "$W/pkgs/ue-to.AppImage" "$W/feed/to-altered.AppImage" &&
+    "${CONFINE[@]}" python3 -I -c 'import sys; f=open(sys.argv[1],"r+b"); f.seek(-1,2); b=f.read(1); f.seek(-1,2); f.write(bytes([b[0]^1]))' \
+      "$W/feed/to-altered.AppImage" || { fail "update-e2e: could not stage the feed"; return 1; }
+  # pkgs/ is read-only inside the namespace; derived inputs live next to the feed.
+  mkdir -p "$W/ue-sigs" && ue_alter_sig "$W/pkgs/ue-to.AppImage.sig" "$W/ue-sigs/to.AppImage.altered.sig" ||
+    { fail "update-e2e: could not make the altered signature"; return 1; }
+  start_session_services update-e2e || { fail "update-e2e session: could not start the private bus/keyring"; return 1; }
+  # The loopback feed server is part of the test session, like the bus: not counted as a stray.
+  "${CONFINE[@]}" python3 -I -m http.server "$UE_PORT" --bind 127.0.0.1 --directory "$W/feed" \
+    </dev/null >>"$W/logs/feed-http.log" 2>&1 &
+  local srv=$! i
+  INFRA_PIDS+=("$srv"); SESSION_PIDS+=("$srv")
+  for i in $(seq 1 50); do ss -Hltn | grep -q "127.0.0.1:$UE_PORT " && break; sleep 0.1; done
+  ss -Hltn | grep -q "127.0.0.1:$UE_PORT " || { fail "update-e2e: the loopback feed did not come up"; return 1; }
+  infra_tree; BASE_SOCKETS="$(listening "${INFRA_TREE[@]}")"
+  local sig="$W/pkgs/ue-to.AppImage.sig"
+  # Refusals first, each from a fresh N: a not-newer feed (same and older version), an altered
+  # signature, another key's signature, an altered artifact. Then the real update.
+  local c
+  for c in "same-version|$UE_FROM|$sig|to.AppImage|no-update" \
+           "older-version|0.0.1|$sig|to.AppImage|no-update" \
+           "altered-signature|$UE_TO|$W/ue-sigs/to.AppImage.altered.sig|to.AppImage|refused:The signature verification failed" \
+           "other-key|$UE_TO|$W/pkgs/ue-to.AppImage.other.sig|to.AppImage|refused:The signature was created with a different key than the one provided" \
+           "altered-artifact|$UE_TO|$sig|to-altered.AppImage|refused:The signature verification failed" \
+           "signed-update|$UE_TO|$sig|to.AppImage|install"; do
+    IFS='|' read -r n v s a e <<<"$c"
+    ue_case "$n" "$v" "$s" "$a" "$e" || true
+  done
+  stop_session_services
+}
+
 inner_main() {
   pidns_assert_init || { echo "::error::--inner must be PID 1 and its own group leader in a fresh PID namespace" >&2; exit 2; }
   # Handles on two directories the seal will hide, taken now, for the probes' negative controls.
@@ -898,7 +1220,7 @@ inner_main() {
     local r; for r in to.deb from.deb; do
       [ -f "$W/pkgs/$r" ] && echo "package:  $r $(dpkg-deb -f "$W/pkgs/$r" Version) $(sha256sum <"$W/pkgs/$r" | cut -c1-16)"
     done
-    for r in to.AppImage from.AppImage; do
+    for r in to.AppImage from.AppImage ue-from.AppImage ue-to.AppImage; do
       [ -f "$W/pkgs/$r" ] && echo "package:  $r $(sha256sum <"$W/pkgs/$r" | cut -c1-16)"
     done
   } >"$SUMMARY"
@@ -920,6 +1242,8 @@ inner_main() {
   probe "every mount inherited from the host is read-only" p_inherited_readonly || ok=0
   probe "no caller-writable host path is writable here" p_host_paths_readonly || ok=0
   probe "staged packages and the harness copy are read-only" p_staged_readonly || ok=0
+  probe "a process started like the app cannot undo the seal (remount, mount_setattr, umount, setns)" p_unseal_refused || ok=0
+  probe "the seal is unchanged after that attempt" p_seal_intact || ok=0
   probe "stray-process scan sees a leaked sleep (negative control)" p_stray_scan_control || ok=0
   probe "listening-socket scan sees a new listener (negative control)" p_socket_scan_control || ok=0
   if [ "$ok" -ne 1 ]; then
@@ -928,10 +1252,10 @@ inner_main() {
   fi
 
   export K1L_PRIVATE_DISPLAY=":77"
-  Xvfb "$K1L_PRIVATE_DISPLAY" -screen 0 1280x800x24 -nolisten tcp -extension GLX >"$W/logs/xvfb.log" 2>&1 &
+  "${CONFINE[@]}" Xvfb "$K1L_PRIVATE_DISPLAY" -screen 0 1280x800x24 -nolisten tcp -extension GLX >"$W/logs/xvfb.log" 2>&1 &
   INFRA_PIDS+=("$!")
   local i; for i in $(seq 1 50); do [ -S /tmp/.X11-unix/X77 ] || ss -Hlx | grep -q X11-unix/X77 && break; sleep 0.1; done
-  if ! DISPLAY="$K1L_PRIVATE_DISPLAY" python3 -I -c 'import ctypes,ctypes.util,os,sys; x=ctypes.CDLL(ctypes.util.find_library("X11") or "libX11.so.6"); x.XOpenDisplay.restype=ctypes.c_void_p; sys.exit(0 if x.XOpenDisplay(os.environ["DISPLAY"].encode()) else 1)'; then
+  if ! "${CONFINE[@]}" env DISPLAY="$K1L_PRIVATE_DISPLAY" python3 -I -c 'import ctypes,ctypes.util,os,sys; x=ctypes.CDLL(ctypes.util.find_library("X11") or "libX11.so.6"); x.XOpenDisplay.restype=ctypes.c_void_p; sys.exit(0 if x.XOpenDisplay(os.environ["DISPLAY"].encode()) else 1)'; then
     say "private Xvfb display did not come up"; echo "RESULT: FAIL (display)" >>"$SUMMARY"; exit 2
   fi
   say "private display $K1L_PRIVATE_DISPLAY up (Xvfb pid ${INFRA_PIDS[-1]}, namespace-local)"
@@ -939,7 +1263,10 @@ inner_main() {
   local kind
   for kind in $K1L_KINDS; do
     say "== $kind"
-    run_kind "$kind" || true
+    case "$kind" in
+      update-e2e) run_update_e2e || true ;;
+      *) run_kind "$kind" || true ;;
+    esac
   done
 
   # Final check before PID 1 exits (the kernel would kill any leftover and hide it).

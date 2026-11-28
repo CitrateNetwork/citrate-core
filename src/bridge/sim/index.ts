@@ -24,10 +24,14 @@ import type {
   BroadcastResult,
   DecodedAction,
 } from "../types";
-import type { BridgeContract, ClaimResult, MemoryResult, MemoryNeighbor, PendingWithdrawalsRead, AiProviderStatus, GrantStatus, ModelStatus, NodeLogLine, ConnectionInfo, ChatRouteStatus } from "../domains";
+import type { BridgeContract, ClaimResult, MemoryResult, MemoryNeighbor, AiProviderStatus, GrantStatus, ModelStatus, NodeLogLine, ConnectionInfo, ChatRouteStatus } from "../domains";
 import { SIGNED_OUT_AUTH, UNRECOGNIZED_ACTION, Unavailable } from "../types";
 import { assertSimAllowed } from "../mode";
 import book from "../../../src-tauri/addresses/40204.json";
+import { ACTIVE_PROFILE } from "../../network/profile";
+
+/** The chain id the web preview shows on its ceremonies: the network profile's (K6). */
+const SIM_CHAIN_ID = ACTIVE_PROFILE?.chainId ?? 0;
 import { GRAPH, NODE_LOG_TEMPLATES } from "../../data/seed";
 
 // The sim MemoryDomain maps the prototype seed GRAPH into the SAME contract the
@@ -107,7 +111,7 @@ export function createSimBridge(host: SimHost): Omit<BridgeContract, "mode"> {
       id,
       origin: "local-user",
       kind: "transaction",
-      chainId: 40204,
+      chainId: SIM_CHAIN_ID,
       decoded,
       requiresRawAck: false,
     };
@@ -346,14 +350,8 @@ export function createSimBridge(host: SimHost): Omit<BridgeContract, "mode"> {
       async balances() {
         assertSimAllowed("wallet.balances");
         const st = s();
-        // `staked` = the SELF-stake only (the atomic chain fact the tauri bridge
-        // reads via LiquidStakingPool.balanceOf). The vaulted membership grant is
-        // an entitlement the store/UI layers on top (hasGrant ? 32000 : 0), so it
-        // is NOT included here — keeping the field's meaning identical in sim and
-        // tauri (self-stake), which the store folds into AppState.selfStake.
         return {
           liquid: st.liquid,
-          staked: st.selfStake,
           claimable: st.claimable,
           address: st.walletAddr,
         };
@@ -369,18 +367,6 @@ export function createSimBridge(host: SimHost): Omit<BridgeContract, "mode"> {
       async send(to: string, amountWei: string): Promise<CeremonyView> {
         assertSimAllowed("wallet.send");
         return simWalletCeremony({ action: `Send ${weiToSalt(amountWei)}`, cost: "gas settles in the desktop app", destination: to });
-      },
-      async stake(amountWei: string): Promise<CeremonyView> {
-        assertSimAllowed("wallet.stake");
-        return simWalletCeremony({ action: `Stake ${weiToSalt(amountWei)} (LiquidStakingPool deposit)`, cost: "gas settles in the desktop app", destination: "LiquidStakingPool" });
-      },
-      async requestWithdrawal(amountWei: string): Promise<CeremonyView> {
-        assertSimAllowed("wallet.requestWithdrawal");
-        return simWalletCeremony({ action: `Request withdrawal of ${weiToSalt(amountWei)}`, cost: "gas settles in the desktop app", destination: "LiquidStakingPool" });
-      },
-      async claimWithdrawal(id: string): Promise<CeremonyView> {
-        assertSimAllowed("wallet.claimWithdrawal");
-        return simWalletCeremony({ action: `Claim matured withdrawal #${id}`, cost: "gas settles in the desktop app", destination: "LiquidStakingPool" });
       },
       async deviceId(): Promise<string> {
         // No custody vault in web-dev, so there is no real device key to fingerprint.
@@ -409,12 +395,6 @@ export function createSimBridge(host: SimHost): Omit<BridgeContract, "mode"> {
       async linkReject(): Promise<void> {
         assertSimAllowed("wallet.linkReject");
       },
-      async pendingWithdrawals(): Promise<PendingWithdrawalsRead> {
-        // The web shim reaches no chain — there is no real pending queue to read.
-        // No rows, and not confirmed (Rule 1): nothing was read, so it is not "none".
-        assertSimAllowed("wallet.pendingWithdrawals");
-        return { withdrawals: [], confirmed: false, complete: true, note: "the web preview reaches no chain" };
-      },
     },
 
     node: {
@@ -431,7 +411,7 @@ export function createSimBridge(host: SimHost): Omit<BridgeContract, "mode"> {
       },
       // W1.3 — no real node/proposer key in the web preview → honest Unavailable
       // (never a fabricated registration ceremony).
-      async validatorEarnings(): Promise<{ totalWei: string; claimableWei: string; proposerPubkey: string }> {
+      async validatorEarnings(_pubkey?: string): Promise<{ totalWei: string; claimableWei: string; proposerPubkey: string }> {
         // No node, no proposer key, no chain — honestly unavailable (Rule 1).
         throw new Unavailable("node", "validatorEarnings");
       },
@@ -469,6 +449,15 @@ export function createSimBridge(host: SimHost): Omit<BridgeContract, "mode"> {
       // Node LOG panel still renders in web-dev. Guarded by assertSimAllowed — it
       // can NEVER run in a packaged Tauri build, where the real node_logs runs
       // (Rule 1). An off/prov node has no stream → honest empty.
+      // CORE-N3 follow-up: the web preview has no node data dir, so no old network data.
+      async oldNetworkData() {
+        assertSimAllowed("node.oldNetworkData");
+        return [];
+      },
+      async removeOldNetworkData(): Promise<number> {
+        assertSimAllowed("node.removeOldNetworkData");
+        throw new Error("Removing old network data needs the desktop app.");
+      },
       async logs(): Promise<NodeLogLine[]> {
         assertSimAllowed("node.logs");
         const st = s();
@@ -499,10 +488,10 @@ export function createSimBridge(host: SimHost): Omit<BridgeContract, "mode"> {
     model: {
       async status(): Promise<ModelStatus> {
         assertSimAllowed("model.status");
-        // The sim total mirrors the real pinned size (5,335,289,824 bytes) so the
+        // The sim total mirrors the real pinned size (4,590,807,392 bytes) so the
         // preview shows the honest number; simModelPct/simModelVerified are local
         // web-dev animation state (never real bytes/hash).
-        const total = 5_335_289_824;
+        const total = 4_590_807_392;
         if (simModelVerified) return { state: "ready" };
         if (simModelDownloaded) return { state: "verifying" };
         if (simModelPct <= 0) return { state: "notPresent" };
@@ -514,6 +503,22 @@ export function createSimBridge(host: SimHost): Omit<BridgeContract, "mode"> {
         // a design preview, never a real 5 GB pull (which only the Tauri app does).
         simModelPct = Math.min(100, simModelPct + 25 + Math.random() * 20);
         if (simModelPct >= 100) simModelDownloaded = true;
+      },
+      async pause(): Promise<void> {
+        assertSimAllowed("model.pause");
+      },
+      async options() {
+        assertSimAllowed("model.options");
+        // The pinned facts (no disk probe in the web preview: free space is unknown).
+        return {
+          chosen: "default" as const,
+          options: [
+            { key: "default" as const, label: "Gemma 4 E4B", file: "gemma-4-E4B-it-Q4_0.gguf", sizeBytes: 4_590_807_392, sha256: "a555b900214b477d8880e7832e0b8925e139b0159640036b09fe472b6f2097f2", hfRepo: "ggml-org/gemma-4-E4B-it-GGUF" },
+            { key: "small" as const, label: "Gemma 4 E2B", file: "gemma-4-E2B-it-Q4_0.gguf", sizeBytes: 2_841_481_184, sha256: "8e30dff3ac4c8434c49a7036fa15564bdbb6044e42bf04550bf1a096ad7e6a52", hfRepo: "ggml-org/gemma-4-E2B-it-GGUF" },
+          ],
+          freeBytes: null,
+          marginBytes: 256 * 1024 * 1024,
+        };
       },
       async verify(): Promise<void> {
         assertSimAllowed("model.verify");
@@ -580,14 +585,14 @@ export function createSimBridge(host: SimHost): Omit<BridgeContract, "mode"> {
         const view = simRequest({
           origin: "agent:node-agent",
           kind: "transaction",
-          chainId: 40204,
+          chainId: SIM_CHAIN_ID,
           // A legible claimRewards() selector-only calldata tx object, so the sim
           // ceremony decodes to a Call (not raw-gated) exactly like the real path.
           raw: JSON.stringify({
             to: "0xcdd2477387279c7d44a1053f44db5dac0fd8faef",
             value: "0x0",
             data: "0x372500ab",
-            chainId: "0x9d0c",
+            chainId: "0x" + SIM_CHAIN_ID.toString(16),
           }),
         });
         return { kind: "ceremony", view };
@@ -611,7 +616,7 @@ export function createSimBridge(host: SimHost): Omit<BridgeContract, "mode"> {
       },
       async assert() {
         assertSimAllowed("memory.assert");
-        return "approved";
+        return { tenant: "personal", nodeId: null };
       },
       async recall(tenant: string) {
         assertSimAllowed("memory.recall");
@@ -655,12 +660,6 @@ export function createSimBridge(host: SimHost): Omit<BridgeContract, "mode"> {
     // store then falls back to the built-in demo agent. Guarded out of packaged
     // builds by assertSimAllowed.
     chat: {
-      async backend() {
-        assertSimAllowed("chat.backend");
-        // Honest (Rule 1): web-dev chat runs on the built-in demo agent, not a
-        // gateway — the label must not claim a remote proxy it does not call.
-        return { kind: "demo", label: "built-in demo agent" };
-      },
       async setProvider() {
         assertSimAllowed("chat.setProvider");
         // No OS keyring on the web shim — a provider key cannot be sealed here.
@@ -685,6 +684,10 @@ export function createSimBridge(host: SimHost): Omit<BridgeContract, "mode"> {
         assertSimAllowed("chat.consentPrepare");
         // No gateway in the web preview, so there is nothing to consent to.
         throw new Unavailable("chat", "consentPrepare");
+      },
+      async consentDrop() {
+        assertSimAllowed("chat.consentDrop");
+        // `consentPrepare` never mints one in the web preview, so there is nothing to drop.
       },
       async inferTools() {
         assertSimAllowed("chat.inferTools");
@@ -719,16 +722,19 @@ export function createSimBridge(host: SimHost): Omit<BridgeContract, "mode"> {
     },
 
     membership: {
-      async entitlement() {
-        assertSimAllowed("membership.entitlement");
-        const st = s();
-        return { status: st.entitlement, tier: st.tier, expiresAt: "2027-07-11" };
-      },
       // CORE-D3.C — SIM: no real popup + no real checkout. The web-dev onboarding
       // keeps its OWN fake settle in the Store (onS3Pay's sim branch). This just
       // resolves so the sim S3 flow proceeds; guarded out of packaged builds.
       async checkout(): Promise<void> {
         assertSimAllowed("membership.checkout");
+      },
+      // C1-P — the web build has no price source: never a number.
+      async price() {
+        throw new Error("membership price: not available in the web preview");
+      },
+      // The web build has no signer-health source: never an invented state.
+      async signerHealth() {
+        throw new Error("membership signer health: not available in the web preview");
       },
       // SIM: no real backend in web-dev — resolve so the enterprise form flow proceeds (guarded out of
       // packaged builds). The real POST is the Tauri path.
@@ -787,19 +793,6 @@ export function createSimBridge(host: SimHost): Omit<BridgeContract, "mode"> {
       },
     },
 
-    commissary: {
-      async catalog() {
-        assertSimAllowed("commissary.catalog");
-        return [];
-      },
-    },
-
-    comms: {
-      async connections() {
-        assertSimAllowed("comms.connections");
-        return s().connections;
-      },
-    },
 
     // ---- connections: SIM is honestly disconnected (no backend, no token flow).
     // status returns all-disconnected (true, not fabricated); start is desktop-only.

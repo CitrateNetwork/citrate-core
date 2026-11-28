@@ -2,14 +2,16 @@
 // HUP-S7.3 + S7.5 — the Hermes daily report panel in the Journal.
 //
 // Real numbers only (the sidecar's metering via `hermes_metering_daily`); unknowns are shown as
-// unknown. Below the numbers: the nightly anchor state and the BenchmarkRegistry sharing toggle,
-// both off and disabled until their registries are deployed on 40204. A pending anchor card is
+// unknown. Below the numbers: the nightly anchor state and the BenchmarkRegistry sharing toggle.
+// Both registries are in the 40204 address book; both stay off until the member turns them on
+// (each reads its registry from the book and says so when it is missing). A pending anchor card is
 // approved or rejected by its own id; the anchor key signs only inside the anchor ceremony.
 // =====================================================================
 import { useCallback, useEffect, useState } from "react";
 import { meteringRows, utcDay, type AnchorApprove, type ChainStatus, type DailyResponse } from "./meteringView";
 import { DecisionProofs } from "./DecisionProofs";
 import { BenchmarkShare } from "./BenchmarkShare";
+import { CHAIN_ID_TEXT } from "../network/profile";
 
 export type ReportInvoke = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
 
@@ -152,7 +154,7 @@ export function HermesDailyReport({ mode, invoke, now }: HermesDailyReportProps)
                 disabled={anchor.gate === "not_deployed" || busy}
                 onChange={(e) => void setSettings(e.currentTarget.checked, bench?.sharing ?? false)}
               />
-              Anchor each day's decision records on 40204 (each day waits for your approval)
+              Anchor each day's decision records on {CHAIN_ID_TEXT} (each day waits for your approval)
             </label>
             {anchor.pending.map((c) => (
               <div key={c.id} style={{ border: "1px solid var(--line-2)", borderRadius: "var(--r-2)", padding: "8px 10px", display: "flex", flexDirection: "column", gap: 4 }}>

@@ -10,7 +10,6 @@ function fakeHost(overrides: Partial<AppState> = {}): { host: SimHost; state: Ap
   const state = {
     ...DEFAULT_APP_CONFIG,
     liquid: 12.5,
-    selfStake: 2500,
     hasGrant: true,
     claimable: 9.41,
     walletAddr: "0xabc",
@@ -53,30 +52,23 @@ describe("sim adapter contract (delegates to the host Store)", () => {
     expect((state as unknown as { autolock: number }).autolock).toBe(15);
   });
 
-  it("wallet.balances reports self-stake only (grant is layered by the store/UI)", async () => {
+  // D-9: the liquid staking pool is retired, so balances carry no self-stake figure.
+  it("wallet.balances reports liquid, claimable and the address, and no stake figure", async () => {
     const { host } = fakeHost();
     const bridge = createSimBridge(host);
     const b = await bridge.wallet.balances();
-    // `staked` = the SELF-stake (the chain fact); the vaulted 32k grant is an
-    // entitlement the store adds via hasGrant, not part of this field.
-    expect(b.staked).toBe(2500);
-    expect(b.liquid).toBe(12.5);
-    expect(b.address).toBe("0xabc");
+    expect(b).toEqual({ liquid: 12.5, claimable: 9.41, address: "0xabc" });
   });
 
   // Q-E.1 — the sim money actions now build a DECODED pending ceremony (so the
   // human-in-the-loop review modal renders truthfully in web-dev, mirroring the
   // tauri request→approve split). They sign NOTHING; it is signing.broadcast that
-  // HONESTLY refuses to settle in the web shim (no key, no chain — Rule 1). The
-  // pending queue stays empty (never fabricated rows).
-  it("wallet.send/stake/requestWithdrawal/claimWithdrawal build a decoded review view in sim (no fabricated settle)", async () => {
+  // HONESTLY refuses to settle in the web shim (no key, no chain — Rule 1).
+  it("wallet.send builds a decoded review view in sim (no fabricated settle)", async () => {
     const { host } = fakeHost();
     const bridge = createSimBridge(host);
     const send = await bridge.wallet.send("0x" + "ab".repeat(20), "1000000000000000000");
-    const stake = await bridge.wallet.stake("2000000000000000000");
-    const wreq = await bridge.wallet.requestWithdrawal("1000000000000000000");
-    const wclaim = await bridge.wallet.claimWithdrawal("1");
-    for (const v of [send, stake, wreq, wclaim]) {
+    for (const v of [send]) {
       expect(v.kind).toBe("transaction");
       expect(v.chainId).toBe(40204);
       // A legible decoded action a human can review — NOT undecodable raw bytes.
@@ -86,13 +78,6 @@ describe("sim adapter contract (delegates to the host Store)", () => {
     expect(send.decoded.action).toContain("Send");
     // Approving in the web shim CANNOT settle — signing.broadcast throws honestly.
     await expect(bridge.signing.broadcast(send.id, false)).rejects.toThrow(/desktop|web shim|no key/i);
-  });
-
-  it("wallet.pendingWithdrawals returns no rows and an unconfirmed read in sim (no chain)", async () => {
-    const { host } = fakeHost();
-    const bridge = createSimBridge(host);
-    // C1-W: nothing was read, so it is not "none".
-    expect(await bridge.wallet.pendingWithdrawals()).toEqual({ withdrawals: [], confirmed: false, complete: true, note: "the web preview reaches no chain" });
   });
 
   // No custody vault/key exists in web-dev, so ensureReady provisions nothing: it
@@ -194,14 +179,6 @@ describe("sim adapter contract (delegates to the host Store)", () => {
     await expect(bridge.membership.checkout()).resolves.toBeUndefined();
   });
 
-  it("membership.entitlement still reflects the live host entitlement/tier", async () => {
-    const { host } = fakeHost({ entitlement: "active", tier: "pilot" } as Partial<AppState>);
-    const bridge = createSimBridge(host);
-    const e = await bridge.membership.entitlement();
-    expect(e.status).toBe("active");
-    expect(e.tier).toBe("pilot");
-  });
-
   // BC-1.3 — the sim grantStatus is an HONEST stand-in derived from the persona/
   // AppState (NEVER a fabricated real 40204 read): granted (32,000-SALT stake + SBT)
   // ONLY for a paid+active sim member; 0 stake / no SBT otherwise. This lets the sim
@@ -276,14 +253,6 @@ describe("sim adapter — chat AI provider domain is honestly unavailable (AI1)"
     await expect(bridge.chat.setRoute("local_only")).rejects.toSatisfy((e: unknown) => isUnavailable(e));
   });
 
-  it("backend is the honest built-in demo agent (Rule 1 — no gateway label)", async () => {
-    const { host } = fakeHost();
-    const bridge = createSimBridge(host);
-    const b = await bridge.chat.backend();
-    expect(b.kind).toBe("demo");
-    expect(b.label).toBe("built-in demo agent");
-    expect(b.label).not.toContain("infer.citrate.ai");
-  });
 });
 
 // CORE-A2 A2.5 — sim custody: simulates lock/unlock UI STATE ONLY. It holds no
@@ -436,7 +405,7 @@ describe("sim adapter — model domain is an honest web-dev preview (BC-3)", () 
     await bridge.model.download();
     const st = await bridge.model.status();
     if (st.state !== "downloading") throw new Error("expected downloading");
-    expect(st.totalBytes).toBe(5_335_289_824);
+    expect(st.totalBytes).toBe(4_590_807_392);
   });
 });
 

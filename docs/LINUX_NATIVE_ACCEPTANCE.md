@@ -34,6 +34,7 @@ the same entry as K1-F plus `--net --ipc --uts`), and then, inside them:
 | cgroup kills | `/sys/fs/cgroup` is a private tmpfs |
 | The desktop's X server and GPU | `/tmp` is private, the abstract X socket is unreachable, `/dev` is a minimal tmpfs (null, zero, full, random, urandom, tty, own devpts; no `/dev/dri`, no `/dev/nvidia*`); the app draws on a private `Xvfb :77` |
 | Your files | Every mount inherited from the host is read-only inside (one recursive `mount_setattr`, other mount flags unchanged; only the namespace's own `/proc` stays writable), so files you own anywhere, such as data directories under `/opt` or `/var/lib`, cannot be changed; `/home`, `/root`, `/tmp`, `/var/tmp`, `/dev/shm` are private tmpfs; the run directory is the only writable host directory, and its staged packages (possibly hard links to your downloads) and the harness copy are read-only binds; HOME and every XDG dir point into the run directory; the harness moves into the run directory before anything runs, so no working directory still points at a mounted-over directory |
+| Undoing any of the above | Everything started after the seal (the app, the package's install scripts, the AppImage extraction, Xvfb, the bus, the keyring and the harness's X and bus clients) runs in one nested user and mount namespace made from the finished seal, where every inherited mount is locked (its read-only flag cannot be cleared and the mounts over hidden directories cannot be removed), and `setpriv` drops every capability and sets `no_new_privs` before exec. Such a process has no capability in the seal's namespace, so it can neither change those mounts nor enter that namespace |
 | The network (and production RPC) | Loopback only |
 
 Before the first launch the harness checks each of these and records it in `summary.txt`
@@ -53,7 +54,13 @@ directories, found per real filesystem to depth 3 before entry, plus the checkou
 directory, HOME and package sources) may be writable inside, checked with `access(W_OK)` and, for
 files, an open for appending that writes nothing; and the staged packages and the harness copy
 must be read-only. Their negative control is a directory and a file in the run directory, which
-the scan must flag as writable. **If any probe fails, the app is not started** and the run exits 2.
+the scan must flag as writable. One more probe starts a fixture
+(`scripts/ci/linux-native-acceptance/unseal-attempt.sh`) through the same launcher as the app and
+has it try to undo the seal with mount operations only: remount `/` and the harness copy
+read-write (plain and bind), clear the read-only flag with `mount_setattr`, unmount `/home` (plain
+and lazy) and the harness bind, and enter PID 1's mount namespace. Every attempt must be refused,
+and the fixture must report no effective capability, `no_new_privs` set, and a user and mount
+namespace other than PID 1's; the seal probes are then run again. **If any probe fails, the app is not started** and the run exits 2.
 
 Mounts are made in the run's private mount namespace and never propagate to the host. When the
 run's PID 1 exits, the kernel ends every process left in the namespace, so nothing outlives a run
@@ -62,7 +69,8 @@ even if the harness itself is killed.
 ## Running it on the DGX (aarch64)
 
 ```sh
-# packages: the published 0.5.1 and 0.4.2 aarch64 builds, sha256-checked against pins.txt
+# packages: the 0.5.1 and 0.4.1 aarch64 builds from their GitHub releases, sha256-checked against
+# pins.txt (GH_TOKEN set; `--check-pins` checks every pin against its release first)
 scripts/ci/linux-native-acceptance.sh --fetch aarch64 --cache "$PWD/target/k1l-cache" --fetch-only
 scripts/ci/linux-native-acceptance.sh --fetch aarch64 --cache "$PWD/target/k1l-cache" \
   --work "$PWD/target/k1l-work" --log-dir "$PWD/target/k1l-logs"
@@ -82,10 +90,24 @@ only; "does not stop an earlier run's orphans" fails `reap` only; "runs two inst
 restart target and restarts neither" fails `restart` only (an instance that was already running
 before the kill does not count as the restart).
 
+Before the five modes, the self-test runs a structural check,
+`scripts/ci/linux-native-acceptance/confine-check.py`: every process the harness starts after
+the seal (the app, an AppImage or its extraction, install scripts, the display, bus, keyring,
+the update-e2e feed server, and every X, bus or Python helper) must be started through the
+`CONFINE` prefix. It flags any program run by path or variable; any interpreter, session
+program or command that runs other code (`command`, `builtin`, `eval`, `xargs`, `coproc`,
+`source`/`.`, `trap`, `time`, `stdbuf`, `perl`, `busybox`, `find -exec`); backticks; `dpkg` with
+an install action; `--appimage-extract`; and anything started in the background with `&`,
+unless the command starts with `"${CONFINE[@]}"`. The seal itself and the isolation probes are
+exempt (they check the seal from PID 1's view, before anything launches), but package code
+started from a probe is still flagged, and so is any change to `CONFINE` after its definition.
+Its controls remove each `CONFINE` prefix in turn and require that copy to be flagged, and run
+a set of synthetic snippets, each of which must be flagged (or, for a few, must not be).
+
 A run takes about 10 minutes per package kind. `K1L_KEEP=1` keeps the run directory (the app's
 HOME, logs, the installed tree) for inspection; otherwise only `logs/` is kept.
 
-Requirements: util-linux `unshare`, `dpkg`, `Xvfb`, `dbus-daemon`, `python3`, `iproute2`
+Requirements: util-linux `unshare`, `nsenter`, `setpriv`, `dpkg`, `Xvfb`, `dbus-daemon`, `python3`, `iproute2`
 (`ss`, `ip`), and the package's runtime libraries (`libwebkit2gtk-4.1-0`, `libgtk-3-0`).
 `gnome-keyring-daemon` is used when present.
 
@@ -110,6 +132,12 @@ the app's request (portal, gvfs, at-spi, dconf). The bus runs as a child subreap
 its descendants; they are listed in the summary as "session services … (not counted)". On a
 desktop they belong to the login session, not to Citrate.
 
+7. `update-e2e` (only with `--update-e2e DIR`, RC52 G8): the app's own updater on a test
+   AppImage that pins a throwaway key: it installs a signed newer build from a loopback feed and
+   restarts into it, and refuses an altered signature, another key, an altered artifact and a feed
+   that is not newer. How the inputs are built, the cases and the checklist mapping:
+   [UPDATER_E2E.md](UPDATER_E2E.md).
+
 ## Limits
 
 - **AppImage runs extracted.** Inside an unprivileged user namespace the setuid `fusermount`
@@ -119,12 +147,14 @@ desktop they belong to the login session, not to Citrate.
   signed-in member is covered: the node, IPFS and the memory daemon. Hermes, llama-server
   (needs a downloaded model) and the comms/cluster daemons are not started.
 - **Offline.** Loopback only, so the node never peers or syncs.
-- **Root inside the namespace.** The app runs as the namespace's root (your uid outside).
+- **Root inside the namespace, without capabilities.** The app runs as root of the nested namespace
+  (your uid outside) with no capability and `no_new_privs` set.
 
 ## CI
 
 `.github/workflows/linux-native-acceptance.yml` runs the self-test on `ubuntu-24.04`, then the
 packaged scenarios on `ubuntu-24.04` (x86_64) and `ubuntu-24.04-arm` (aarch64), fetching the
-packages pinned in `scripts/ci/linux-native-acceptance/pins.txt`. As with K1-F, the job lifts
+packages pinned in `scripts/ci/linux-native-acceptance/pins.txt`. The `update-e2e` job builds its own two
+test AppImages first ([UPDATER_E2E.md](UPDATER_E2E.md)). As with K1-F, the job lifts
 `kernel.apparmor_restrict_unprivileged_userns` only on the throwaway runner and only if the
 `unshare` probe fails. Never change that sysctl on a desktop.

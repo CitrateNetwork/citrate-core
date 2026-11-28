@@ -28,6 +28,8 @@ const signMock: { map: Map<string, { id: string; origin: string; kind: string; c
 // C2-F-1: the mocked on-chain claimable `agent_earnings` returns; a test can flip
 // it to "0" to exercise the honest "nothing to claim" branch.
 const earningsMock = { claimableWei: "9410000000000000000" };
+// C1-V review: ValidatorRegistry.rewardsOf(pubkey) as node_validator_earnings returns it.
+const validatorRewardsMock = { totalWei: "0", claimableWei: "0" };
 
 // CORE-AI1: a mocked OS-keyring map of sealed provider configs. The KEY is stored
 // here (simulating the keyring), but NO command RESULT ever returns it — the whole
@@ -155,6 +157,7 @@ const invokeMock = vi.fn(async (cmd: string, args?: Record<string, unknown>) => 
     case "model_status":
       return modelMock.status;
     case "model_download":
+    case "model_download_pause":
     case "model_verify":
     case "model_serve_start":
     case "model_serve_stop":
@@ -177,7 +180,7 @@ const invokeMock = vi.fn(async (cmd: string, args?: Record<string, unknown>) => 
       return undefined;
     case "memory_recall":
     case "memory_search":
-      return { tenant: (args?.tenant as string) ?? "personal", totalInTenant: 2, hits: [{ id: "0a1b2c3d4e", kind: "ChainContract", title: "LiquidStakingPool" }] };
+      return { tenant: (args?.tenant as string) ?? "personal", totalInTenant: 2, hits: [{ id: "0a1b2c3d4e", kind: "ChainContract", title: "ValidatorRegistry" }] };
     case "memory_neighbors":
       return [{ direction: "out", kind: "References", title: "chain 40204 params", proposed: false }];
     case "memory_constellation":
@@ -188,20 +191,20 @@ const invokeMock = vi.fn(async (cmd: string, args?: Record<string, unknown>) => 
     // CORE-C2 earnings — the REAL claimable from
     // ContributionAccounting.claimable(addr) via eth_call. Returns the single
     // real claimable (wei) + its data source; NO per-source breakdown.
+    case "node_validator_earnings":
+      return { ...validatorRewardsMock, proposerPubkey: "0x" + "11".repeat(32) };
     case "agent_earnings":
       return {
         claimableWei: earningsMock.claimableWei,
         walletAddress: "0x9858effd232b4033e47d90003d41ec34ecaeda94",
         contract: "0xcdd2477387279c7d44a1053f44db5dac0fd8faef",
       };
-    // CORE wallet balances — REAL native liquid (eth_getBalance) + claimable +
-    // self-stake (LiquidStakingPool.balanceOf). Wei strings; the adapter converts
-    // each to a SALT number (no -1 sentinel now that self-stake is grounded).
+    // CORE wallet balances — REAL native liquid (eth_getBalance) + claimable. Wei
+    // strings; the adapter converts each to a SALT number.
     case "wallet_balances":
       return {
         liquidWei: "1500000000000000000", // 1.5 SALT
         claimableWei: earningsMock.claimableWei,
-        stakedWei: "5000000000000000000", // 5 SALT self-staked
         address: "0x9858effd232b4033e47d90003d41ec34ecaeda94",
       };
     // CORE wallet_ensure_ready — seamless device provisioning + first-run mint.
@@ -225,58 +228,6 @@ const invokeMock = vi.fn(async (cmd: string, args?: Record<string, unknown>) => 
       signMock.map.set(id, view);
       return view;
     }
-    // CORE wallet_stake — a LiquidStakingPool deposit() bridged into a PENDING
-    // ceremony; returns the decoded view (approved via sign_and_broadcast).
-    case "wallet_stake": {
-      const id = String(signMock.next++);
-      const view = {
-        id,
-        origin: "local-user",
-        kind: "transaction",
-        chainId: 40204,
-        decoded: { action: "Call LiquidStakingPool with 4 bytes calldata", cost: "deposit", destination: "0xfd272195b55cb4f5a240a5be75aabab0d1c5685e" },
-        requiresRawAck: false,
-      };
-      signMock.map.set(id, view);
-      return view;
-    }
-    // CORE WP2 wallet_request_withdrawal — a LiquidStakingPool requestWithdrawal
-    // (shares) bridged into a PENDING ceremony (approved via sign_and_broadcast).
-    // The SALT→shares conversion is done in Rust; this returns the decoded view.
-    case "wallet_request_withdrawal": {
-      const id = String(signMock.next++);
-      const view = {
-        id,
-        origin: "local-user",
-        kind: "transaction",
-        chainId: 40204,
-        decoded: { action: "Call LiquidStakingPool with 36 bytes calldata", cost: "requestWithdrawal", destination: "0xfd272195b55cb4f5a240a5be75aabab0d1c5685e" },
-        requiresRawAck: false,
-      };
-      signMock.map.set(id, view);
-      return view;
-    }
-    // CORE WP2 wallet_claim_withdrawal — a claimWithdrawal(id) bridged into a
-    // PENDING ceremony (approved via sign_and_broadcast).
-    case "wallet_claim_withdrawal": {
-      const id = String(signMock.next++);
-      const view = {
-        id,
-        origin: "local-user",
-        kind: "transaction",
-        chainId: 40204,
-        decoded: { action: "Call LiquidStakingPool with 36 bytes calldata", cost: "claimWithdrawal", destination: "0xfd272195b55cb4f5a240a5be75aabab0d1c5685e" },
-        requiresRawAck: false,
-      };
-      signMock.map.set(id, view);
-      return view;
-    }
-    // CORE WP2 wallet_pending_withdrawals — the wallet's real on-chain queue.
-    case "wallet_pending_withdrawals":
-      return [
-        { id: "1", saltWei: "10000000000000000000", requestBlock: 100, claimableAtBlock: 50500, claimable: true },
-        { id: "2", saltWei: "3000000000000000000", requestBlock: 100000, claimableAtBlock: 150400, claimable: false },
-      ];
     // CORE item 4 wallet_activity — the REAL indexed 40204 tx history from the
     // CitrateScan `txlist` endpoint (public read). The Rust command returns rows
     // with {id,kind,amount,hash,ts,status,direction}; the adapter maps them down to
@@ -334,6 +285,8 @@ const invokeMock = vi.fn(async (cmd: string, args?: Record<string, unknown>) => 
       const a = (args ?? {}) as { providerId: string; message: string };
       return { consentId: "cc_minted", providerId: a.providerId, expiresAtMs: 1 };
     }
+    case "chat_consent_drop":
+      return null;
     case "ai_chat": {
       const a = (args ?? {}) as { providerId: string; messagesJson: string; contextJson: string };
       if (!aiMock.map.has(a.providerId)) throw "ai: no provider configured for that id";
@@ -424,7 +377,7 @@ describe("tauri adapter — config round-trip proof (A1.4, frontend half)", () =
 });
 
 describe("tauri adapter — wallet.balances is a REAL 40204 read", () => {
-  it("invokes wallet_balances and converts wei→SALT incl. real self-stake (balanceOf)", async () => {
+  it("invokes wallet_balances and converts wei→SALT (no stake figure: D-9)", async () => {
     const bridge = createTauriBridge();
     // Uses the shared earningsMock default for claimable (do NOT mutate it — other
     // tests assert against the default). liquid is the mock's 1.5 SALT.
@@ -432,8 +385,8 @@ describe("tauri adapter — wallet.balances is a REAL 40204 read", () => {
     expect(invokeMock).toHaveBeenCalledWith("wallet_balances", undefined);
     expect(b.liquid).toBeCloseTo(1.5, 9);
     expect(b.claimable).toBeCloseTo(Number(BigInt(earningsMock.claimableWei)) / 1e18, 9);
-    expect(b.staked).toBeCloseTo(5, 9); // real LiquidStakingPool.balanceOf (self-stake), no -1 sentinel
     expect(b.address).toBe("0x9858effd232b4033e47d90003d41ec34ecaeda94");
+    expect(Object.keys(b).sort()).toEqual(["address", "claimable", "liquid"]);
   });
 
   it("wallet.ensureReady invokes wallet_ensure_ready and passes the public address + created flag through", async () => {
@@ -444,16 +397,6 @@ describe("tauri adapter — wallet.balances is a REAL 40204 read", () => {
     expect(r.created).toBe(true);
     // @rule8 / I-2: the boundary carries ONLY the address + a flag — no key/seed.
     expect(Object.keys(r).sort()).toEqual(["address", "created"]);
-  });
-
-  it("wallet.stake invokes wallet_stake with {amountWei} and returns a pending CeremonyView", async () => {
-    const bridge = createTauriBridge();
-    const view = await bridge.wallet.stake("3000000000000000000");
-    expect(invokeMock).toHaveBeenCalledWith("wallet_stake", { amountWei: "3000000000000000000" });
-    expect(view.id).toBeTruthy();
-    expect(view.origin).toBe("local-user");
-    expect(view.kind).toBe("transaction");
-    expect(view.requiresRawAck).toBe(false);
   });
 
   it("shell.openExternal invokes open_external with the url", async () => {
@@ -471,37 +414,6 @@ describe("tauri adapter — wallet.balances is a REAL 40204 read", () => {
     expect(view.decoded.destination).toBe(to); // signs nothing; human approves via broadcast
   });
 
-  // CORE WP2 (@rule8) — the withdraw path. requestWithdrawal builds a pending
-  // ceremony from the SALT amount (shares conversion done in Rust); claimWithdrawal
-  // builds a pending ceremony for a matured id; pendingWithdrawals reads the real
-  // on-chain queue. None settle here — the human approves via sign_and_broadcast.
-  it("wallet.requestWithdrawal invokes wallet_request_withdrawal with {amountWei}", async () => {
-    const bridge = createTauriBridge();
-    const view = await bridge.wallet.requestWithdrawal("2500000000000000000");
-    expect(invokeMock).toHaveBeenCalledWith("wallet_request_withdrawal", { amountWei: "2500000000000000000" });
-    expect(view.id).toBeTruthy();
-    expect(view.decoded.destination).toBe("0xfd272195b55cb4f5a240a5be75aabab0d1c5685e");
-    expect(view.requiresRawAck).toBe(false);
-  });
-
-  it("wallet.claimWithdrawal invokes wallet_claim_withdrawal with {requestId}", async () => {
-    const bridge = createTauriBridge();
-    const view = await bridge.wallet.claimWithdrawal("7");
-    expect(invokeMock).toHaveBeenCalledWith("wallet_claim_withdrawal", { requestId: "7" });
-    expect(view.id).toBeTruthy();
-    expect(view.decoded.destination).toBe("0xfd272195b55cb4f5a240a5be75aabab0d1c5685e");
-  });
-
-  it("wallet.pendingWithdrawals invokes wallet_pending_withdrawals and returns the real queue", async () => {
-    const bridge = createTauriBridge();
-    const list = await bridge.wallet.pendingWithdrawals();
-    expect(invokeMock).toHaveBeenCalledWith("wallet_pending_withdrawals", undefined);
-    expect(list).toHaveLength(2);
-    expect(list[0].id).toBe("1");
-    expect(list[0].claimable).toBe(true);
-    expect(list[1].claimable).toBe(false);
-    expect(list[0].saltWei).toBe("10000000000000000000");
-  });
 });
 
 // CORE item 4 — wallet.activity now invokes the REAL `wallet_activity` command
@@ -530,23 +442,13 @@ describe("tauri adapter — wallet.activity invokes the real CitrateScan read (i
   });
 });
 
-describe("tauri adapter — unwired domains are honestly Unavailable (Rule 1)", () => {
-  it("every still-unwired seam domain rejects with Unavailable", async () => {
-    const bridge = createTauriBridge();
-    // NOTE: `auth` (CORE-A3) and `node` (CORE-C1.1) are now genuinely wired and
-    // are asserted separately.
-    const calls = [
-      // memory.assert (a signed WRITE) stays a seam stub until it routes through
-      // the ceremony; recall/search/neighbors are now genuinely wired (C3).
-      () => bridge.memory.assert("x"),
-      () => bridge.membership.entitlement(),
-      () => bridge.commissary.catalog(),
-      () => bridge.comms.connections(),
-      () => bridge.chat.backend(),
-    ];
-    for (const c of calls) {
-      await expect(c()).rejects.toSatisfy((e: unknown) => isUnavailable(e));
-    }
+describe("tauri adapter — no dead seam stubs (0.5.4)", () => {
+  it("the stubs that only threw Unavailable and that nothing called are gone", () => {
+    const bridge = createTauriBridge() as unknown as Record<string, Record<string, unknown> | undefined>;
+    expect(bridge.commissary).toBeUndefined();
+    expect(bridge.comms).toBeUndefined();
+    expect(bridge.chat?.backend).toBeUndefined();
+    expect(bridge.membership?.entitlement).toBeUndefined();
   });
 });
 
@@ -757,6 +659,54 @@ describe("tauri adapter — agent domain is wired to the real node-agent (C1.2)"
     expect(invokeMock).not.toHaveBeenCalledWith("user_claim", undefined);
     earningsMock.claimableWei = "9410000000000000000"; // restore for other tests
   });
+
+  // C1-V review (#348): a validator's Claim pre-checked ContributionAccounting.claimable, so a
+  // validator with rewardsOf.claimableNow > 0 was told there was nothing to claim. The pre-check
+  // must be the same rewardsOf read the "Claimable now" figure shows.
+  it("a validator's claim pre-checks rewardsOf.claimableNow, not ContributionAccounting", async () => {
+    earningsMock.claimableWei = "0";
+    validatorRewardsMock.totalWei = "7000000000000000000";
+    validatorRewardsMock.claimableWei = "5000000000000000000";
+    invokeMock.mockClear();
+    const bridge = createTauriBridge();
+    const res = await bridge.agent.claim({ validator: true });
+    expect(res.kind).toBe("ceremony");
+    expect(invokeMock).toHaveBeenCalledWith("node_validator_earnings", undefined);
+    expect(invokeMock).not.toHaveBeenCalledWith("agent_earnings", undefined);
+    expect(invokeMock).toHaveBeenCalledWith("user_claim", undefined);
+    earningsMock.claimableWei = "9410000000000000000";
+  });
+
+  // #391/#394: the rewards read and the claim pre-check name the validator key to read
+  // (MemberBond.pubkey() for a deployed bond); with no key the node's own proposer key is read.
+  it("validatorEarnings(key) asks node_validator_earnings for that key; no key, none is sent", async () => {
+    const K = "0x" + "33".repeat(32);
+    invokeMock.mockClear();
+    const bridge = createTauriBridge();
+    await bridge.node.validatorEarnings(K);
+    expect(invokeMock).toHaveBeenCalledWith("node_validator_earnings", { pubkey: K });
+    invokeMock.mockClear();
+    await bridge.node.validatorEarnings();
+    expect(invokeMock).toHaveBeenCalledWith("node_validator_earnings", undefined);
+  });
+
+  it("a validator's claim pre-check reads rewardsOf for the bond's key", async () => {
+    const K = "0x" + "44".repeat(32);
+    validatorRewardsMock.claimableWei = "5000000000000000000";
+    invokeMock.mockClear();
+    const bridge = createTauriBridge();
+    await bridge.agent.claim({ validator: true, pubkey: K });
+    expect(invokeMock).toHaveBeenCalledWith("node_validator_earnings", { pubkey: K });
+  });
+
+  it("a validator with nothing claimable now gets an honest 'nothing'", async () => {
+    validatorRewardsMock.claimableWei = "0";
+    invokeMock.mockClear();
+    const bridge = createTauriBridge();
+    const res = await bridge.agent.claim({ validator: true });
+    expect(res.kind).toBe("nothing");
+    expect(invokeMock).not.toHaveBeenCalledWith("user_claim", undefined);
+  });
 });
 
 // CORE-C3 — the memory domain invokes the real mcp_serve daemon commands under
@@ -780,7 +730,7 @@ describe("tauri adapter — memory domain is wired to the real mcp_serve daemon 
     const r = await bridge.memory.recall("chain-state", 15);
     expect(invokeMock).toHaveBeenCalledWith("memory_recall", { tenant: "chain-state", budget: 15 });
     expect(r.tenant).toBe("chain-state");
-    expect(r.hits[0].title).toBe("LiquidStakingPool");
+    expect(r.hits[0].title).toBe("ValidatorRegistry");
     await bridge.memory.search("personal", "telemetry");
     expect(invokeMock).toHaveBeenCalledWith("memory_search", { tenant: "personal", query: "telemetry", budget: undefined });
     // HUP-S3.1: knowledge passages ride the same command, only when asked for.
@@ -799,16 +749,19 @@ describe("tauri adapter — memory domain is wired to the real mcp_serve daemon 
     expect(graph.map((t) => t.tenant).sort()).toEqual(["chain-state", "personal"]);
   });
 
-  it("memory.assert (a signed WRITE) is still honestly Unavailable until the ceremony WP", async () => {
+  it("memory.assert invokes the durable memory_assert write with the fact", async () => {
     const bridge = createTauriBridge();
-    await expect(bridge.memory.assert("x")).rejects.toSatisfy((e: unknown) => isUnavailable(e));
+    invokeMock.mockClear();
+    invokeMock.mockResolvedValueOnce({ tenant: "personal", nodeId: "0a1b2c3d4e5f" });
+    await expect(bridge.memory.assert("likes tea")).resolves.toEqual({ tenant: "personal", nodeId: "0a1b2c3d4e5f" });
+    expect(invokeMock).toHaveBeenCalledWith("memory_assert", { fact: "likes tea" });
   });
 });
 
 // CORE-D3.C — the membership domain's `checkout()` invokes the real
 // `membership_checkout` command (opens the in-app core-membership popup). It
 // returns void — it does NOT report payment success; the money + grant are
-// server-side and the store polls /userinfo. `entitlement()` stays Unavailable.
+// server-side and the store polls /userinfo.
 describe("tauri adapter — membership.checkout opens the real checkout popup (D3.C)", () => {
   it("checkout invokes membership_checkout and resolves to void (no settlement reported)", async () => {
     const bridge = createTauriBridge();
@@ -822,11 +775,6 @@ describe("tauri adapter — membership.checkout opens the real checkout popup (D
     invokeMock.mockClear();
     await bridge.membership.checkout("buyer@corp.com");
     expect(invokeMock).toHaveBeenCalledWith("membership_checkout", { loginHint: "buyer@corp.com" });
-  });
-
-  it("membership.entitlement is still honestly Unavailable (only checkout is wired)", async () => {
-    const bridge = createTauriBridge();
-    await expect(bridge.membership.entitlement()).rejects.toSatisfy((e: unknown) => isUnavailable(e));
   });
 
   // BC-1.3 (@rule8) — grantStatus invokes the real membership_grant_status command
@@ -921,9 +869,10 @@ describe("tauri adapter — chat domain wires real AI inference, key never leaks
     expect(c.consentId).toBe("cc_minted");
   });
 
-  it("chat.backend stays honestly Unavailable (demo/real selection lives in the store)", async () => {
+  it("consentDrop invokes chat_consent_drop with only the consent id", async () => {
     const bridge = createTauriBridge();
-    await expect(bridge.chat.backend()).rejects.toSatisfy((e: unknown) => isUnavailable(e));
+    await bridge.chat.consentDrop("cc_minted");
+    expect(invokeMock).toHaveBeenCalledWith("chat_consent_drop", { consentId: "cc_minted" });
   });
 
   // Q-A.4a item 6 — the DEAD local-model wire is now live: bridge.chat.inferLocal
@@ -1000,6 +949,11 @@ describe("tauri adapter — model domain is wired to the real download+verify+se
     await expect(bridge.model.verify()).resolves.toBeUndefined();
     await expect(bridge.model.serveStart()).resolves.toBeUndefined();
     expect(invokeMock).toHaveBeenCalledWith("model_download", undefined);
+    // The smaller model is passed by key; pause has its own command.
+    await expect(bridge.model.download("small")).resolves.toBeUndefined();
+    expect(invokeMock).toHaveBeenCalledWith("model_download", { model: "small" });
+    await expect(bridge.model.pause()).resolves.toBeUndefined();
+    expect(invokeMock).toHaveBeenCalledWith("model_download_pause", undefined);
     expect(invokeMock).toHaveBeenCalledWith("model_verify", undefined);
     expect(invokeMock).toHaveBeenCalledWith("model_serve_start", undefined);
   });

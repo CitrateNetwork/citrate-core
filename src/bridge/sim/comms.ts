@@ -4,7 +4,7 @@
 // same way it will over the real daemon. It starts EMPTY (Rule 1 / the frozen contract test: no
 // fabricated rooms or messages) and fills only as the user creates groups + sends — never seeded.
 // Guarded out of packaged builds by the bridge mode. secp addresses are a clearly-fake sim self.
-import type { Group, GroupMessage, GroupRole, GroupsDomain } from "../domains";
+import type { Group, GroupMessage, GroupsDomain } from "../domains";
 import type { SimHost } from "./index";
 
 /** The dev user's address in sim (clearly fake, valid hex) — the owner/sender of sim groups. */
@@ -59,12 +59,9 @@ export function simGroups(_host: SimHost): GroupsDomain {
     async roster(groupId) {
       return groups.get(groupId)?.members.map((m) => ({ ...m })) ?? [];
     },
-    async assignRole(groupId, address, role: GroupRole) {
-      const g = groups.get(groupId);
-      if (!g) return;
-      const m = g.members.find((x) => x.address === address);
-      if (m) m.role = role;
-      else g.members.push({ address, role });
+    // GC-2: a role change is signed by the desktop app's comms daemon; the sim does not simulate one.
+    async assignRole() {
+      throw new Error("Role changes run in the desktop app (the comms daemon signs them).");
     },
     async offboard(groupId, address) {
       const g = groups.get(groupId);

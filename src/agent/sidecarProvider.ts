@@ -109,6 +109,9 @@ export interface SidecarProviderOptions {
   mcpWaitMs?: number;
   /** HUP-S1.1: save the session so a reloaded view can pick it back up (absent = not saved). */
   store?: SidecarSessionStore;
+  /** D-11: the session runs on a cloud model through the core proxy (absent = the local model).
+   *  Sets the provider's kind to `sidecar-cloud` and names the model in its label. */
+  cloud?: { name: string; model: string };
 }
 
 /** HUP-S1.1 — said when the saved session is gone because Hermes restarted. */
@@ -241,6 +244,12 @@ export function createSidecarProvider(
   // HUP-S2.2: sidecar-hosted command calls of the current turn (call id -> tool name), so their
   // results are reported to the Activity log as command runs.
   const sidecarRunCalls = new Map<string, string>();
+  // #643: every sidecar-hosted call of the current turn (call id -> tool name), so each result is
+  // reported as a `tool_output` for the final-answer check.
+  const sidecarHostedCalls = new Map<string, string>();
+  // Board 01 (run timeline): calls the loop refused to dispatch (call id -> tool name), so their
+  // result closes the refused step.
+  const refusedCalls = new Map<string, string>();
 
   // HUP-S7.6: turns run one at a time. A stopped turn keeps draining its session events (to its
   // `done`) after the caller has moved on, so the next turn starts from the right sequence number
@@ -293,6 +302,8 @@ export function createSidecarProvider(
     // HUP-S1.1 (g1-render): streamed text of the current step. A resumed view missed the start of
     // the step it came back into, so it shows that step's answer from its final event instead.
     let stepText = "";
+    // #681: the sidecar said the next `final` is a corrected answer.
+    let answerChecked = false;
     let streamDeltas = !resumed;
     let shownText = false;
     const show = (text: string) => {
@@ -418,6 +429,8 @@ export function createSidecarProvider(
       let idle = 0;
       for (;;) {
         const page = await api.events(id, lastSeq, POLL_WAIT_MS);
+        // Board 01 (run timeline): the events of this page arrived together, at this time.
+        if (page.events.some((e) => e.seq > lastSeq)) callbacks.onActivity?.({ kind: "page", at: Date.now() });
         const seen = lastSeq;
         lastSeq = Math.max(lastSeq, page.lastSeq);
         // Events at or below what this provider already processed are re-deliveries: skip them.
@@ -447,6 +460,18 @@ export function createSidecarProvider(
           if (type === "tool_result") {
             const callId = String(ev.call_id);
             inFlight.delete(callId);
+            // #643: a sidecar-hosted tool's result (node MCP tools among them) is reported, even
+            // while a stopped turn drains, so the final answer is checked against it.
+            const refusedTool = refusedCalls.get(callId);
+            if (refusedTool !== undefined) {
+              refusedCalls.delete(callId);
+              callbacks.onActivity?.({ kind: "tool_end", callId, tool: refusedTool, status: String(ev.status ?? ""), content: String(ev.content ?? "") });
+            }
+            const hostedTool = sidecarHostedCalls.get(callId);
+            if (hostedTool !== undefined) {
+              sidecarHostedCalls.delete(callId);
+              callbacks.onActivity?.({ kind: "tool_output", callId, tool: hostedTool, status: String(ev.status ?? ""), content: String(ev.content ?? "") });
+            }
             const runTool = sidecarRunCalls.get(callId);
             if (runTool !== undefined) {
               sidecarRunCalls.delete(callId);
@@ -462,8 +487,18 @@ export function createSidecarProvider(
             }
             continue;
           }
+          if (type === "tool_call" && ev.host !== "core") {
+            // Board 01 (run timeline): a call core does not run is still a step Hermes took.
+            const c = ev.call as { id?: unknown; name?: unknown } | undefined;
+            if (c && typeof c.id === "string" && typeof c.name === "string") {
+              const host = ev.host === "sidecar" ? "sidecar" : "refused";
+              if (host === "refused") refusedCalls.set(c.id, c.name);
+              callbacks.onActivity?.({ kind: "tool_start", callId: c.id, tool: c.name, host });
+            }
+          }
           if (type === "tool_call" && ev.host === "sidecar") {
             const c = ev.call as { id?: unknown; name?: unknown } | undefined;
+            if (c && typeof c.id === "string" && typeof c.name === "string") sidecarHostedCalls.set(c.id, c.name);
             if (c && typeof c.id === "string" && typeof c.name === "string" && isFileTool(c.name)) sidecarFileCalls.set(c.id, c.name);
             if (c && typeof c.id === "string" && typeof c.name === "string" && COMMAND_RUN_TOOLS.has(c.name)) sidecarRunCalls.set(c.id, c.name);
             if (!stopping && c && typeof c.id === "string" && c.name === SHELL_RUN_TOOL) {
@@ -571,9 +606,22 @@ export function createSidecarProvider(
               started.delete(call.id);
               persist(seq);
             }
+          } else if (type === "answer_check") {
+            // #681: the sidecar's final-answer check corrected this answer; the final that follows
+            // replaces what was streamed, so the uncorrected text never stays on screen.
+            answerChecked = true;
+            const findings = Array.isArray(ev.findings) ? ev.findings.filter((x): x is string => typeof x === "string") : [];
+            callbacks.onActivity?.({ kind: "answer_check", findings });
           } else if (type === "final") {
             final = String(ev.content ?? "");
-            if (runId === null) {
+            if (runId === null && answerChecked && stepText !== "" && callbacks.onRewrite) {
+              callbacks.onStatus("streaming");
+              callbacks.onRewrite(stepText, final);
+              shownText = true;
+              stepText = "";
+              answerChecked = false;
+            } else if (runId === null) {
+              answerChecked = false;
               // Show only what the streamed text has not shown yet (the whole answer when nothing
               // was streamed), so an answer never appears twice.
               const rest =
@@ -627,6 +675,8 @@ export function createSidecarProvider(
     started.clear();
     sidecarFileCalls.clear();
     sidecarRunCalls.clear();
+    sidecarHostedCalls.clear();
+    refusedCalls.clear();
     const reused = sessionId !== null;
     let id = await ensureSession();
     // Start from the session's current end: a turn sent from elsewhere (the CLI, an MCP client)
@@ -707,6 +757,8 @@ export function createSidecarProvider(
     for (const c of saved.inFlight) inFlight.add(c);
     sidecarFileCalls.clear();
     sidecarRunCalls.clear();
+    sidecarHostedCalls.clear();
+    refusedCalls.clear();
     const fresh = page.events.filter((e) => e.seq > saved.lastSeq);
     // The sidecar keeps a bounded event log: if events after the saved point were dropped while
     // the view was away, say so instead of skipping them silently.
@@ -757,6 +809,8 @@ export function createSidecarProvider(
     started.clear();
     sidecarFileCalls.clear();
     sidecarRunCalls.clear();
+    sidecarHostedCalls.clear();
+    refusedCalls.clear();
     const start = api.trackWorkflowRun.bind(api);
     const {
       id,
@@ -773,8 +827,10 @@ export function createSidecarProvider(
   }
 
   return {
-    kind: "sidecar",
-    label: "local model · Hermes sidecar · agentic",
+    kind: options.cloud ? "sidecar-cloud" : "sidecar",
+    label: options.cloud
+      ? `${options.cloud.name} · ${options.cloud.model} · Hermes sidecar · agentic (cloud, through core)`
+      : "local model · Hermes sidecar · agentic",
     send(opts: SendOpts) {
       const work = previous.catch(() => undefined).then(() => runTurn(opts));
       previous = work;
@@ -789,6 +845,19 @@ export function createSidecarProvider(
     },
     reattach(opts: WorkflowRunOpts) {
       return reattachSaved(opts);
+    },
+    // #756 review: the chat replaced this provider. Once its current turn or run ends, close its
+    // session in the sidecar, so a cloud session's route in core's proxy does not stay live. The
+    // saved-session store is the chat's (the new provider may already use it), so it is untouched.
+    release() {
+      previous = previous
+        .catch(() => undefined)
+        .then(() => {
+          const id = sessionId;
+          sessionId = null;
+          started.clear();
+          if (id) return api.close?.(id).catch(() => undefined);
+        });
     },
   };
 }

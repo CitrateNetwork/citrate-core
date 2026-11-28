@@ -13,7 +13,11 @@
 // Usage:
 //   node scripts/component-pins.mjs field <id> <dotted.path>   print one manifest value
 //   node scripts/component-pins.mjs artifact <id> <target>     print the artifact record (JSON)
+//   node scripts/component-pins.mjs rev <id> <target>          print the source rev for that target
+//                                                              (source.target_revs, else source.rev)
 //   node scripts/component-pins.mjs digest <id> <target>       print the pinned sha256; exit 1 if none
+//   node scripts/component-pins.mjs pending                    list "<id> <target> <reason>" for every
+//                                                              target whose pin waits on its builder
 //   node scripts/component-pins.mjs check [--root <dir>]       consistency check (CI)
 //   node scripts/component-pins.mjs requires <id> --checkout <dir>
 //                                                              the pinned rev contains every `requires`
@@ -87,10 +91,22 @@ export function getField(obj, dotted) {
   return v;
 }
 
+/**
+ * The source rev a component is built from for one target: `source.target_revs[target].rev` when
+ * the component names a per-target rev (a fix that only that platform needs, so the other targets'
+ * reviewed pins stay put), else `source.rev`. The bundled node never has one: every platform's
+ * node must be the same consensus code (check refuses it).
+ */
+export function revFor(c, target) {
+  const t = c && c.source && c.source.target_revs && c.source.target_revs[target];
+  return (t && t.rev) || (c && c.source && c.source.rev);
+}
+
 /** The pinned sha256 for one component on one target, or throw (fail closed). */
 export function pinnedDigest(manifest, pins, id, target) {
   const c = component(manifest, id);
   const a = (c.artifacts || {})[target];
+  if (!a && c.pending && c.pending[target]) throw new Error(`'${id}' ${target}: pin pending: ${c.pending[target]}`);
   if (!a) throw new Error(`no pinned artifact for '${id}' on ${target}`);
   if (a.sha256) {
     if (!HEX64.test(a.sha256)) throw new Error(`'${id}' ${target}: sha256 is not 64 lowercase hex`);
@@ -102,6 +118,15 @@ export function pinnedDigest(manifest, pins, id, target) {
     return d[0];
   }
   throw new Error(`'${id}' ${target}: artifact has neither sha256 nor runtime_deps_asset`);
+}
+
+/**
+ * Targets whose pin waits on another builder (the DGX records the Linux pins): `pending` on a
+ * component maps a target to what is owed. Such a target has no artifact, so nothing builds or
+ * stages it. Returns [{ id, target, reason }].
+ */
+export function pendingPins(manifest) {
+  return (manifest.components || []).flatMap((c) => Object.entries(c.pending || {}).map(([target, reason]) => ({ id: c.id, target, reason })));
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -186,6 +211,17 @@ function readIf(f) {
   return fs.existsSync(f) ? fs.readFileSync(f, "utf8") : null;
 }
 
+/**
+ * The Cargo.toml of every workspace member (root Cargo.toml `members`), and src-tauri's, which the
+ * app's chain crates live in. Every one of them builds against the bundled node's chain rev.
+ */
+export function workspaceManifests(root) {
+  const ws = readIf(path.join(root, "Cargo.toml")) || "";
+  const list = /^members\s*=\s*\[([^\]]*)\]/m.exec(ws);
+  const members = list ? [...list[1].matchAll(/"([^"]+)"/g)].map((x) => x[1]) : [];
+  return [...new Set(["src-tauri", ...members])].map((d) => `${d}/Cargo.toml`);
+}
+
 /** externalBin entries of every src-tauri/tauri*.conf.json overlay. */
 export function overlayExternalBins(root) {
   const dir = path.join(root, "src-tauri");
@@ -236,6 +272,16 @@ export function workflowSteps(text) {
   return steps;
 }
 
+// The targets release.yml builds a bundle for: macOS arm64 (release-macos-arm, macos-15) and Linux
+// aarch64 (release-linux-aarch64, ubuntu-24.04-arm). Linux x86_64 is still built on its own host
+// (docs/RELEASE_LINUX.md), so its pins stay inline and release.yml does not stage it.
+export const MAC_TARGET = "aarch64-apple-darwin";
+export const RELEASE_TARGETS = [MAC_TARGET, "aarch64-unknown-linux-gnu"];
+// Hosted runner images GitHub has retired: a job on one is never started, so a tag push would
+// build and publish nothing (macos-14 stopped in 2026-11: "The configuration
+// 'macos-14-arm64-us-default' is not supported").
+const RETIRED_RUNNER = /^(macos-1[0-4](-.*)?|ubuntu-(18|20)\.04(-.*)?)$/;
+
 // The dry-run contract of release.yml: a dry run is only ever a manual dispatch with dry_run, every
 // step that signs, notarizes or publishes is skipped in a dry run, and the dry-run-only steps read
 // no secret but the job's own GITHUB_TOKEN.
@@ -249,9 +295,70 @@ export function dryRunGuardErrors(text) {
     const ifLine = (/^ {8}if: (.*)$/m.exec(step) || [])[1] || "";
     if (PUBLISHES.test(step) && !ifLine.includes("env.DRY_RUN != 'true'")) errors.push(`release.yml step '${name}' signs or publishes but is not guarded by env.DRY_RUN != 'true'`);
     if (ifLine.includes("env.DRY_RUN == 'true'")) {
-      for (const s of step.match(/secrets\.[A-Z_]+/g) || []) if (s !== "secrets.GITHUB_TOKEN") errors.push(`release.yml dry-run step '${name}' reads ${s}`);
+      // The job's own token, and the optional federation read token in a step that only clones.
+      const allowed = new Set(["secrets.GITHUB_TOKEN", ...(/^Clone /.test(name) ? ["secrets.CITRATE_CHAIN_READ_TOKEN"] : [])]);
+      for (const s of step.match(/secrets\.[A-Z_]+/g) || []) if (!allowed.has(s)) errors.push(`release.yml dry-run step '${name}' reads ${s}`);
       if (/gh release (create|edit|upload|delete)/.test(step)) errors.push(`release.yml dry-run step '${name}' writes a release`);
     }
+  }
+  return errors;
+}
+
+// 053-UPDATER decision 2: from 0.5.3 the GitHub release carries only latest.json, the checksums
+// and the signatures, and the release ceremony puts them there. Installers and update files never
+// go to a GitHub release (this repository is public, and a release asset is permanent). So no
+// release.yml step creates, edits or uploads to a release (tauri-action does all three), and no job
+// may write the repository's contents (which includes its releases).
+const RELEASE_WRITE = /tauri-apps\/tauri-action|softprops\/action-gh-release|ncipollo\/release-action|gh release (create|upload|edit|delete)|gh api [^\n]*\/releases/;
+export function releaseUploadErrors(text) {
+  const errors = [];
+  for (const step of workflowSteps(text)) {
+    const name = (/name: (.*)/.exec(step) || [])[1] || step.split("\n")[0].trim();
+    const code = step.split("\n").filter((l) => !/^\s*#/.test(l)).join("\n");
+    if (RELEASE_WRITE.test(code)) errors.push(`release.yml step '${name}' writes to a GitHub release; installers and update files go to workflow artifacts, the ceremony publishes (053-UPDATER decision 2)`);
+  }
+  for (const m of text.matchAll(/^\s*contents:\s*write\b.*$/gm)) errors.push(`release.yml grants contents: write (it may create GitHub releases; 053-UPDATER decision 2): '${m[0].trim()}'`);
+  return errors;
+}
+
+// The bundled node is one consensus: a per-target node rev is allowed only as the base rev
+// (source.rev) plus commits that touch no consensus path, so the platforms still run the same
+// consensus code (owner 2026-11-24, Windows 0.5.9: #492's fd_limit did not compile on Windows).
+// scripts/build-sidecar.sh enforces the "no consensus path" half against the checkout at build time
+// (NODE_CONSENSUS_PATHS); here: the record names its base, and a PINNED target rev carries the proof
+// that the built node is the same consensus: the fingerprint `citrate consensus --json` reported on
+// that platform's binary, equal to the network cut's, and the smoke run that saw the cut's genesis.
+export const NODE_CONSENSUS_PATHS = [
+  "Cargo.lock", "Cargo.toml", "rust-toolchain.toml", "config/", "contracts/", "genesis/",
+  "core/consensus/", "core/execution/", "core/genesis/", "core/economics/", "core/sequencer/",
+  "core/signing/", "core/network/", "core/storage/src/state/", "core/storage/src/state_manager.rs",
+  "core/storage/src/chain/", "core/storage/src/pruning/", "node/src/genesis",
+];
+export function nodeTargetRevErrors(c, t, tr, root) {
+  const errors = [];
+  const at = `'citrate-node' ${t}`;
+  if (!tr || typeof tr !== "object") return [`${at}: source.target_revs entry must be { rev, why, base }`];
+  if (tr.base !== c.source.rev) errors.push(`${at}: a node target rev must name its base (base = source.rev ${c.source.rev}), got ${tr.base}`);
+  const cut = readIf(path.join(root, "release", "network-cut.json"));
+  const want = cut ? JSON.parse(cut).consensusFingerprint : null;
+  const FP = /^0x[0-9a-f]{32}$/;
+  // The chain's fingerprint hashes git_sha with every consensus input, so a node built from another
+  // rev reports another fingerprint even when its consensus is the base's. The proof is the
+  // reported fingerprint recomputed with git_sha = the base (scripts/ci/consensus-fingerprint.py,
+  // a required smoke check): it must be the cut's.
+  if ((c.artifacts || {})[t]) {
+    if (!FP.test(tr.consensusFingerprint || "")) errors.push(`${at}: a pinned node target rev needs consensusFingerprint, the fingerprint the built binary reports`);
+    if (!want || tr.baseEquivalentFingerprint !== want) errors.push(`${at}: a pinned node target rev needs baseEquivalentFingerprint (its fingerprint recomputed with git_sha = the base) equal to release/network-cut.json's (${want}), got ${tr.baseEquivalentFingerprint}`);
+    if (!/^https:\/\/github\.com\/CitrateNetwork\/citrate-core\/actions\/runs\/\d+/.test(tr.smokeRun || "")) errors.push(`${at}: a pinned node target rev needs smokeRun, the release-windows run whose smoke test saw the cut's genesis and checked the recomputed fingerprint`);
+  } else if (tr.baseEquivalentFingerprint !== undefined && tr.baseEquivalentFingerprint !== want) {
+    errors.push(`${at}: baseEquivalentFingerprint ${tr.baseEquivalentFingerprint} is not the network cut's (${want})`);
+  }
+  if (tr.consensusFingerprint !== undefined && tr.consensusFingerprint === want && tr.rev !== c.source.rev) {
+    errors.push(`${at}: consensusFingerprint equals the base's, which a binary of another rev cannot report (the fingerprint hashes git_sha); record what the binary reported`);
+  }
+  if (c.source.checkout) {
+    const dir = path.join(root, "..", c.source.checkout);
+    if (HEX40.test(tr.rev || "") && revContains(dir, c.source.rev, tr.rev) === false) errors.push(`${at}: target rev ${tr.rev} does not descend from the base ${c.source.rev}`);
   }
   return errors;
 }
@@ -322,7 +429,7 @@ export function check(root) {
       // A cargo build's runtime-deps asset is named after the rev it was built from, so a rev
       // bump that keeps the old bytes fails here.
       if (b.kind === "cargo" && a.runtime_deps_asset) {
-        const want = `${path.basename(c.external_bin || "")}-${t}-${(src.rev || "").slice(0, 12)}`;
+        const want = `${path.basename(c.external_bin || "")}-${t}-${(revFor(c, t) || "").slice(0, 12)}`;
         if (a.runtime_deps_asset !== want) err(`'${c.id}' ${t}: runtime-deps asset ${a.runtime_deps_asset} is not the build of the pinned rev (expected ${want})`);
       }
       if (b.kind === "download") {
@@ -331,6 +438,45 @@ export function check(root) {
         if (!a.member) err(`'${c.id}' ${t}: archive member path missing`);
         if (a.url && src.version && !a.url.includes(src.version)) err(`'${c.id}' ${t}: url does not name version ${src.version}`);
       }
+    }
+  }
+
+  // `source.target_revs`: a per-target source rev, each a full commit with the reason it differs
+  // from source.rev, and (where the source checkout sits beside this repo) containing every rev the
+  // app requires. Never for the bundled node: a node on another rev is another consensus.
+  for (const c of comps) {
+    const trs = c.source && c.source.target_revs;
+    if (trs === undefined) continue;
+    if (!trs || typeof trs !== "object" || Array.isArray(trs)) {
+      err(`'${c.id}': source.target_revs must map a target to { rev, why }`);
+      continue;
+    }
+    for (const [t, tr] of Object.entries(trs)) {
+      if (c.id === "citrate-node") for (const e of nodeTargetRevErrors(c, t, tr, root)) err(e);
+      if (!HEX40.test((tr && tr.rev) || "")) err(`'${c.id}' ${t}: source.target_revs rev must be a full 40-hex commit`);
+      if (!(tr && typeof tr.why === "string" && tr.why.trim())) err(`'${c.id}' ${t}: source.target_revs needs a why`);
+      if (tr && tr.rev === c.source.rev) err(`'${c.id}' ${t}: source.target_revs rev equals source.rev; drop the entry`);
+      if (c.requires && c.source.checkout && tr && HEX40.test(tr.rev || "")) {
+        const dir = path.join(root, "..", c.source.checkout);
+        for (const r of c.requires) {
+          if (revContains(dir, r.rev, tr.rev) === false) err(`'${c.id}' ${t}: target rev ${tr.rev} predates ${r.rev}, which it requires (${r.why})`);
+        }
+      }
+    }
+  }
+
+  // `pending`: a target waiting on its builder is named with what is owed, is never also pinned,
+  // and is never the macOS target (the release Mac records that one, and release.yml stages it).
+  for (const c of comps) {
+    if (c.pending === undefined) continue;
+    if (!c.pending || typeof c.pending !== "object" || Array.isArray(c.pending)) {
+      err(`'${c.id}': pending must map a target to a reason`);
+      continue;
+    }
+    for (const [t, reason] of Object.entries(c.pending)) {
+      if ((c.artifacts || {})[t]) err(`'${c.id}' ${t}: pinned and pending at once`);
+      if (typeof reason !== "string" || !reason.trim()) err(`'${c.id}' ${t}: pending needs a reason (who builds it and how)`);
+      if (t === "aarch64-apple-darwin") err(`'${c.id}' ${t}: may not be pending (the release Mac records the macOS pin)`);
     }
   }
 
@@ -371,20 +517,27 @@ export function check(root) {
     if (c.build && c.build.script && !c.build.script.startsWith("scripts/")) err(`'${c.id}': build.script must live in scripts/`);
   }
 
-  // release.yml stages exactly the pinned macOS bytes: every runtime-deps asset it downloads that
-  // is a sidecar is the manifest's aarch64-apple-darwin asset, and every component is staged.
+  // release.yml stages exactly the pinned bytes for each target it builds (RELEASE_TARGETS): every
+  // runtime-deps asset it downloads that is a sidecar is the manifest's asset for that target, and
+  // every component is staged. A Linux target still `pending` on its builder is not demanded here;
+  // the Linux job then has no bytes for it and its bundle build fails closed.
   const wf = readIf(path.join(root, ".github", "workflows", "release.yml"));
   if (wf) {
     const assets = new Set(releaseAssets(wf));
-    const T = "aarch64-apple-darwin";
-    for (const c of comps) {
-      const a = (c.artifacts || {})[T];
-      if (!a) {
-        err(`'${c.id}': no ${T} artifact, but release.yml builds the ${T} bundle`);
-        continue;
+    for (const T of RELEASE_TARGETS) {
+      for (const c of comps) {
+        const a = (c.artifacts || {})[T];
+        if (!a) {
+          if (T !== MAC_TARGET && c.pending && c.pending[T]) continue;
+          err(`'${c.id}': no ${T} artifact, but release.yml builds the ${T} bundle`);
+          continue;
+        }
+        if (a.runtime_deps_asset) {
+          if (!assets.has(a.runtime_deps_asset)) err(`release.yml does not stage '${c.id}' for ${T} (${a.runtime_deps_asset})`);
+        } else if (!(c.build && c.build.kind === "download" && wf.includes(`build-component.sh ${c.id} --target ${T}`))) {
+          err(`release.yml does not stage '${c.id}' for ${T} from a pinned source`);
+        }
       }
-      if (a.runtime_deps_asset && !assets.has(a.runtime_deps_asset)) err(`release.yml does not stage '${c.id}' (${a.runtime_deps_asset})`);
-      if (!a.runtime_deps_asset && !(c.build && c.build.kind === "download" && wf.includes(`build-component.sh ${c.id}`))) err(`release.yml does not stage '${c.id}' from a pinned source`);
     }
     const known = new Set([
       ...comps.flatMap((c) => Object.values(c.artifacts || {}).map((a) => a.runtime_deps_asset).filter(Boolean)),
@@ -394,12 +547,20 @@ export function check(root) {
     ]);
     for (const a of assets) if (!known.has(a)) err(`release.yml stages runtime-deps asset ${a}, which release/components.json does not name`);
     for (const a of known) if (!pins.has(a)) err(`runtime-deps asset ${a} (named in release/components.json) has no pin in src-tauri/runtime-deps.sha256`);
+    for (const x of wf.matchAll(/^\s*runs-on:\s*(\S+)\s*$/gm)) {
+      if (RETIRED_RUNNER.test(x[1])) err(`release.yml runs a job on ${x[1]}, a runner image GitHub no longer starts`);
+    }
   }
 
-  if (wf && comps.some((c) => c.requires) && !/component-pins\.mjs verify-staged src-tauri\/binaries aarch64-apple-darwin/.test(wf)) {
-    err("release.yml does not run `component-pins.mjs verify-staged src-tauri/binaries aarch64-apple-darwin` on the staged sidecars");
+  if (wf && comps.some((c) => c.requires)) {
+    for (const T of RELEASE_TARGETS) {
+      if (!wf.includes(`component-pins.mjs verify-staged src-tauri/binaries ${T}`)) {
+        err(`release.yml does not run \`component-pins.mjs verify-staged src-tauri/binaries ${T}\` on the staged sidecars`);
+      }
+    }
   }
   if (wf) for (const e of dryRunGuardErrors(wf)) err(e);
+  if (wf) for (const e of releaseUploadErrors(wf)) err(e);
 
   // The node sidecar rev is the rev the app's own chain crates and build-sidecar.sh's
   // activation-hardening gate pin.
@@ -409,9 +570,11 @@ export function check(root) {
     const min = /MIN_CHAIN_REV="([0-9a-f]{40})"/.exec(sidecar);
     if (!min) err("scripts/build-sidecar.sh has no MIN_CHAIN_REV");
     else if (min[1] !== node.source.rev) err(`citrate-node rev ${node.source.rev} != build-sidecar.sh MIN_CHAIN_REV ${min[1]}`);
-    const cargo = readIf(path.join(root, "src-tauri", "Cargo.toml")) || "";
-    for (const r of new Set([...cargo.matchAll(/citrate-chain\.git", rev = "([0-9a-f]{40})"/g)].map((x) => x[1]))) {
-      if (r !== node.source.rev) err(`src-tauri/Cargo.toml pins citrate-chain ${r}, the bundled node is ${node.source.rev}`);
+    for (const rel of workspaceManifests(root)) {
+      const cargo = readIf(path.join(root, rel)) || "";
+      for (const r of new Set([...cargo.matchAll(/citrate-chain\.git", rev = "([0-9a-f]{40})"/g)].map((x) => x[1]))) {
+        if (r !== node.source.rev) err(`${rel} pins citrate-chain ${r}, the bundled node is ${node.source.rev}`);
+      }
     }
   }
 
@@ -475,6 +638,18 @@ function main(argv) {
       else process.stdout.write(`${v}\n`);
       return;
     }
+    if (cmd === "node-consensus-paths") {
+      process.stdout.write(NODE_CONSENSUS_PATHS.join("\n") + "\n");
+      return;
+    }
+    if (cmd === "rev") {
+      const [id, target] = rest;
+      if (!id || !target) die("usage: rev <id> <target>");
+      const r = revFor(component(m, id), target);
+      if (!r) die(`no source rev for '${id}'`);
+      process.stdout.write(`${r}\n`);
+      return;
+    }
     if (cmd === "artifact") {
       const [id, target] = rest;
       const a = (component(m, id).artifacts || {})[target];
@@ -486,6 +661,10 @@ function main(argv) {
       const [id, target] = rest;
       if (!id || !target) die("usage: digest <id> <target>");
       process.stdout.write(pinnedDigest(m, pinsFor(root), id, target) + "\n");
+      return;
+    }
+    if (cmd === "pending") {
+      for (const p of pendingPins(m)) process.stdout.write(`${p.id}\t${p.target}\t${p.reason}\n`);
       return;
     }
     if (cmd === "requires") {
@@ -511,7 +690,7 @@ function main(argv) {
       process.stdout.write("component requires: staged sidecars OK\n");
       return;
     }
-    die("usage: component-pins.mjs field|artifact|digest|check|requires|verify-bytes|verify-staged ...");
+    die("usage: component-pins.mjs field|artifact|rev|node-consensus-paths|digest|pending|check|requires|verify-bytes|verify-staged ...");
   } catch (e) {
     die(e.message);
   }

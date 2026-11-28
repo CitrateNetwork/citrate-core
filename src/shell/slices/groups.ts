@@ -166,7 +166,32 @@ export async function selectGroup(groupId: string): Promise<void> {
 /** Send a message to the selected group. Echoes it locally at once, then relays + drains. */
 export async function sendMessage(body: string): Promise<void> {
   const groupId = groupsSlice.get().selectedId;
-  const text = body.trim();
+  if (!groupId) return;
+  await sendMessageTo(groupId, body).catch(() => {
+    /* the error is in the slice */
+  });
+}
+
+/** Control characters a member's message never carries (tab and newline are kept). U+0001 marks the
+ *  app's own structure lines and control messages, so a typed or pasted one could forge them. */
+const CONTROL_CHARS = /[\u0000-\u0008\u000b-\u001f\u007f]/g;
+
+/** A member's typed text as it may be sent: control characters removed. */
+export function plainText(body: string): string {
+  return body.replace(CONTROL_CHARS, "");
+}
+
+/**
+ * Send `body` to `groupId` (not necessarily the selected group): echo it locally at once, relay it,
+ * then drain. Rejects when the relay refused it (the reason is also in `error`), so a caller that
+ * must know (a Hermes answer, a thread reply) can say it was not sent.
+ *
+ * Control characters are stripped from every send, so nothing typed can carry the app's structure
+ * marker. `structured` is only for bodies this app built itself (groups/groupEnvelope.ts encodes a
+ * reply or a Hermes answer with its own marker line, after stripping the member's text).
+ */
+export async function sendMessageTo(groupId: string, body: string, opts: { structured?: boolean } = {}): Promise<void> {
+  const text = (opts.structured ? body : plainText(body)).trim();
   if (!groupId || !text) return;
   groupsSlice.set({ sending: true, error: null });
   // Optimistic echo: the relay delivers a message only to OTHER members, never back to the sender,
@@ -185,10 +210,16 @@ export async function sendMessage(body: string): Promise<void> {
   try {
     await bridge.groups.send(groupId, text);
     groupsSlice.set({ sending: false });
-    await reloadMessages(groupId);
   } catch (e) {
     groupsSlice.set({ sending: false, error: message(e) });
+    throw e;
   }
+  await reloadMessages(groupId);
+}
+
+/** This member's comms address as the optimistic echo records it (the roster key). */
+export async function mySendAddress(): Promise<string> {
+  return selfAddress();
 }
 
 /** Drain new messages for a group and fold them into retained history. No-op if selection moved on. */
@@ -201,44 +232,51 @@ export async function reloadMessages(groupId: string): Promise<void> {
   }
 }
 
-/** Grant/change a member's role (owner-signed RoleAssertion, enforced at the relay). */
-export async function assignRole(address: string, role: GroupRole): Promise<void> {
-  const groupId = groupsSlice.get().selectedId;
+/** Reload the shown roster after a member action, only if the acted-on group is still the selected
+ *  one (the member may have switched groups while the approval or the call was pending, #389). */
+async function reloadRosterIfSelected(groupId: string): Promise<void> {
+  const roster = await bridge.groups.roster(groupId);
+  if (groupsSlice.get().selectedId === groupId) groupsSlice.set({ roster });
+}
+
+/** Change a member's role in `groupId` (#495, GC-2): the daemon signs the grant with this
+ *  device's comms key and sends it to the group; its refusal is shown as is. The member actions
+ *  take the group they were started for, never the selected group (#389). */
+export async function assignRole(groupId: string, address: string, role: GroupRole): Promise<void> {
   if (!groupId) return;
   groupsSlice.set({ busyMember: address, error: null });
   try {
     await bridge.groups.assignRole(groupId, address, role);
     groupsSlice.set({ busyMember: null });
-    groupsSlice.set({ roster: await bridge.groups.roster(groupId) });
+    await reloadRosterIfSelected(groupId);
   } catch (e) {
     groupsSlice.set({ busyMember: null, error: message(e) });
   }
 }
 
-/** Remove a member (atomic offboard — drops all four planes in one epoch, ADR-001). */
-export async function offboardMember(address: string): Promise<void> {
-  const groupId = groupsSlice.get().selectedId;
+/** Remove a member from `groupId` (atomic offboard — drops all four planes in one epoch, ADR-001). */
+export async function offboardMember(groupId: string, address: string): Promise<void> {
   if (!groupId) return;
   groupsSlice.set({ busyMember: address, error: null });
   try {
     await bridge.groups.offboard(groupId, address);
     groupsSlice.set({ busyMember: null });
-    groupsSlice.set({ roster: await bridge.groups.roster(groupId) });
+    await reloadRosterIfSelected(groupId);
   } catch (e) {
     groupsSlice.set({ busyMember: null, error: message(e) });
   }
 }
 
-/** Owner-invite a member (who has published a key package to the relay), then reload the roster. */
-export async function addMemberToGroup(address: string): Promise<void> {
-  const groupId = groupsSlice.get().selectedId;
+/** Owner-invite a member (who has published a key package to the relay) to `groupId`, then reload
+ *  the roster. */
+export async function addMemberToGroup(groupId: string, address: string): Promise<void> {
   const addr = address.trim();
   if (!groupId || !addr) return;
   groupsSlice.set({ busyMember: addr, error: null });
   try {
     await bridge.groups.addMember(groupId, addr);
     groupsSlice.set({ busyMember: null });
-    groupsSlice.set({ roster: await bridge.groups.roster(groupId) });
+    await reloadRosterIfSelected(groupId);
   } catch (e) {
     groupsSlice.set({ busyMember: null, error: message(e) });
   }

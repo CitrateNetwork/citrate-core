@@ -112,6 +112,11 @@ pub fn file_sha256(path: &Path) -> std::io::Result<String> {
 }
 
 impl EmbedServer {
+    /// This service's supervisor slot, for the services registry's read-only snapshot (K1a-2).
+    pub(crate) fn supervisor_slot(&self) -> &Mutex<Option<Supervisor>> {
+        &self.sup
+    }
+
     pub fn new(
         bin: PathBuf,
         model: PathBuf,
@@ -241,6 +246,10 @@ impl EmbedServer {
             probe: std::sync::Arc::new(move || crate::serve::http_health_ok(&health_url)),
         });
         let mut config = SupervisorConfig::new(spec, self.crash_record_path.clone());
+        // CORE-D3: after the retry budget is spent, one more try per slow-retry period.
+        config.slow_retry = crate::services::slow_retry_every();
+        // CORE-D5: keep its output on disk too (rotating files under the app log dir).
+        crate::sidecar_logs::attach(&mut config, crate::sidecar_logs::LogPolicy::LifecycleOnly);
         config.backoff = BackoffPolicy::new();
         config.healthy_after = EMBED_HEALTHY_AFTER;
         let sup = Supervisor::start(config).map_err(|e| EmbedError::Spawn(e.to_string()))?;

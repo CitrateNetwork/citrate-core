@@ -178,7 +178,11 @@ pub enum RelayHealth {
     Connected,
     /// Relay configured but the daemon reports the link DOWN — relayed ops will fail until it
     /// reconnects. This is exactly the state the old socket-only probe mislabelled "healthy".
+    /// Reported for a daemon that does not say it is redialing (an older one never does).
     Degraded,
+    /// The link is down and the daemon is redialing it on its own (it reports when it next tries
+    /// or why the last try failed). Relayed ops fail until it is back.
+    Reconnecting,
     /// Can't tell right now: daemon not running, didn't answer within the probe timeout, or is an
     /// older build with no `relayStatus` op. Never reported as a hard failure (fail-open on ambiguity).
     Unknown,
@@ -189,8 +193,17 @@ pub enum RelayHealth {
 /// daemon that doesn't know the op), any unexpected shape, or an IPC error — never a false "degraded".
 fn classify_relay(resp: Result<Response>) -> RelayHealth {
     match resp {
-        Ok(Response::RelayStatus { connected: true }) => RelayHealth::Connected,
-        Ok(Response::RelayStatus { connected: false }) => RelayHealth::Degraded,
+        Ok(Response::RelayStatus {
+            connected: true, ..
+        }) => RelayHealth::Connected,
+        Ok(Response::RelayStatus {
+            connected: false,
+            retry_in_secs,
+            last_error,
+        }) if retry_in_secs.is_some() || last_error.is_some() => RelayHealth::Reconnecting,
+        Ok(Response::RelayStatus {
+            connected: false, ..
+        }) => RelayHealth::Degraded,
         _ => RelayHealth::Unknown,
     }
 }
@@ -201,6 +214,7 @@ impl RelayHealth {
             RelayHealth::NotApplicable => "n/a",
             RelayHealth::Connected => "connected",
             RelayHealth::Degraded => "degraded",
+            RelayHealth::Reconnecting => "reconnecting",
             RelayHealth::Unknown => "unknown",
         }
     }
@@ -243,6 +257,11 @@ pub struct CommsMemberManager {
 }
 
 impl CommsMemberManager {
+    /// This service's supervisor slot, for the services registry's read-only snapshot (K1a-2).
+    pub(crate) fn supervisor_slot(&self) -> &Mutex<Option<Supervisor>> {
+        &self.sup
+    }
+
     /// Build a manager over an explicit binary + socket/bearer/data paths + seed + domain.
     pub fn new(
         bin: PathBuf,
@@ -381,6 +400,11 @@ impl CommsMemberManager {
         persist_secret_0600(&self.seed_path(), &self.seed_hex)?;
         let spec = self.build_spec();
         let mut config = SupervisorConfig::new(spec, self.crash_record_path.clone());
+        // CORE-D3: after the retry budget is spent, one more try per slow-retry period.
+        config.slow_retry = crate::services::slow_retry_every();
+        // CORE-D5: keep its output on disk too (rotating files under the app log dir).
+        // Every line, redacted: see the note on the CORE-D5 tripwire (`sidecar_logs_tests`).
+        crate::sidecar_logs::attach(&mut config, crate::sidecar_logs::LogPolicy::Full);
         config.backoff = BackoffPolicy::new();
         config.healthy_after = COMMS_HEALTHY_AFTER;
         let sup = Supervisor::start(config).map_err(|e| CommsError::Spawn(e.to_string()))?;
@@ -484,7 +508,7 @@ fn mint_bearer() -> Zeroizing<String> {
     use rand::RngCore;
     let mut bytes = Zeroizing::new([0u8; TOKEN_LEN]);
     OsRng.fill_bytes(bytes.as_mut());
-    Zeroizing::new(hex::encode(bytes.as_ref()))
+    Zeroizing::new(hex::encode(&bytes[..]))
 }
 
 /// Write a secret (bearer token or seed hex) to a 0600 file under a 0700 dir. Fail closed.
@@ -541,11 +565,6 @@ enum Request {
     Roster {
         group: String,
     },
-    AssignRole {
-        group: String,
-        member: String,
-        role: String,
-    },
     Offboard {
         group: String,
         member: String,
@@ -557,35 +576,23 @@ enum Request {
     Poll {
         group: String,
     },
-    /// CONNECT-S1 — submit a sealed claim to the relay's server-blind claims-inbox (invitee side).
+    /// Leave a sealed message in the relay's server-blind claims inbox: an invite request, or the
+    /// inviter's answer to one (`invites`).
     SubmitClaim {
         token_hash: String,
         ciphertext: String,
     },
-    /// CONNECT-S1 — poll the claims-inbox by invite token hash (owner side).
+    /// Read the claims inbox under one key (`invites`).
     PollClaims {
         token_hash: String,
     },
-    /// INVITE-S2 — owner publishes a single-use, group-bound invite. `token_hash` is
-    /// `BLAKE3(token)` hex (32 bytes); the RAW token stays in the share link and never reaches
-    /// the relay. `expires_at` is Unix **ms**. After this the owner may go offline — a
-    /// token-holder self-admits with no further owner action.
-    PublishInvite {
+    /// GC-2 (#495): change a member's role. The 0.6.0 daemon signs the grant with this device's
+    /// comms key (never the wallet) and sends it to the group; every member checks it against
+    /// the group owner in the MLS group context and its roster. `role` is the daemon's role name.
+    GrantRole {
         group: String,
-        token_hash: String,
-        expires_at: u64,
-    },
-    /// INVITE-S2 — owner revokes a published invite by its token hash (`BLAKE3(token)` hex).
-    RevokeInvite {
-        token_hash: String,
-    },
-    /// INVITE-S2 — invitee SELF-ADMITS by external commit using the RAW invite `token` (hex).
-    /// `name` is the local display name to record the joined group under. No owner action needed;
-    /// the relay records the referral attribution (inviter→joiner) automatically on success.
-    RedeemInvite {
-        group: String,
-        token: String,
-        name: String,
+        member: String,
+        role: String,
     },
     /// Flag-A — ask the daemon whether its networked relay link is currently up. Cheap in-memory
     /// read on the daemon side; used by [`CommsMemberManager::relay_status`] so the app can report a
@@ -643,6 +650,13 @@ enum Response {
     /// `connected: false` = configured but the link is down (ops will fail until it reconnects).
     RelayStatus {
         connected: bool,
+        /// While the link is down: seconds until the daemon redials it. Absent from a daemon that
+        /// does not redial on its own (before citrate-comms' relay-reconnect fix).
+        #[serde(default)]
+        retry_in_secs: Option<u64>,
+        /// While the link is down: why the daemon's last redial or sign-in failed.
+        #[serde(default)]
+        last_error: Option<String>,
     },
     Error {
         message: String,
@@ -889,6 +903,12 @@ static MANAGER: OnceLock<CommsMemberManager> = OnceLock::new();
 /// bearer no longer matches the surviving daemon's file → the IPC handshake is rejected "unauthorized".
 static MANAGER_INIT: Mutex<()> = Mutex::new(());
 
+/// The manager if this session built one, without building or starting it (the services registry,
+/// K1a-2).
+pub(crate) fn existing_manager() -> Option<&'static CommsMemberManager> {
+    MANAGER.get()
+}
+
 /// Stop the comms member-daemon if this session started it (called on graceful app teardown). Releases
 /// the MLS store LOCK so the next launch reopens cleanly instead of racing an orphan. Idempotent and a
 /// no-op if the daemon was never started.
@@ -948,7 +968,7 @@ fn load_or_derive_comms_seed(
             keyring
                 .set(KEYRING_COMMS_ACCOUNT_V2, raw.as_ref())
                 .map_err(|e| CommsError::Keyring(e.to_string()))?;
-            Ok(Zeroizing::new(hex::encode(raw.as_ref())))
+            Ok(Zeroizing::new(hex::encode(&raw[..])))
         }
     }
 }
@@ -990,6 +1010,27 @@ pub(crate) fn address_from_secret_hex(seed_hex: &str) -> std::result::Result<Str
     let pub_bytes = &point.as_bytes()[1..]; // drop the 0x04 tag → 64 bytes
     let digest = Keccak256::digest(pub_bytes);
     Ok(hex::encode(&digest[12..]))
+}
+
+/// THE canonical form of a member, device or wallet address, for every comparison (Rule 9): 40
+/// lowercase hex digits, no `0x`. It is the form the comms identity
+/// ([`address_from_secret_hex`]) and the member daemon's roster give. Accepts the input with or
+/// without a `0x`/`0X` prefix and surrounding space; `None` for anything that isn't 20 bytes of hex.
+pub(crate) fn canonical_address(raw: &str) -> Option<String> {
+    let raw = raw.trim();
+    let hex = raw
+        .strip_prefix("0x")
+        .or_else(|| raw.strip_prefix("0X"))
+        .unwrap_or(raw);
+    (hex.len() == 40 && hex.bytes().all(|b| b.is_ascii_hexdigit()))
+        .then(|| hex.to_ascii_lowercase())
+}
+
+/// The wire and display form of a canonical address: `0x` + the 40 hex digits. Invite requests
+/// carry it (a 0.5.8 inviter accepts only this form). Never compare in this form; compare
+/// [`canonical_address`] values.
+pub(crate) fn wire_address(canonical: &str) -> String {
+    format!("0x{canonical}")
 }
 
 /// The device-sealed comms identity: the seed (ready to write to a daemon's 0600 seed file) **and**
@@ -1175,6 +1216,7 @@ pub async fn groups_self_address(app: tauri::AppHandle) -> std::result::Result<S
 ///   local      — in-process relay (networked relay disabled via the off-switch)
 ///   connected  — the daemon reports its relay link up
 ///   degraded   — configured but the link is DOWN (ops failing until it reconnects)
+///   reconnecting — the link is DOWN and the daemon is redialing it with backoff
 ///   connecting — daemon up but the relay state isn't confirmed yet (or an older daemon)
 /// Bounded (the underlying probe is ≤750ms, non-retrying) so polling it can't stall the UI.
 #[tauri::command]
@@ -1185,6 +1227,7 @@ pub async fn comms_relay_status() -> String {
             RelayHealth::NotApplicable => "local".to_string(),
             RelayHealth::Connected => "connected".to_string(),
             RelayHealth::Degraded => "degraded".to_string(),
+            RelayHealth::Reconnecting => "reconnecting".to_string(),
             RelayHealth::Unknown => "connecting".to_string(),
         },
     }
@@ -1193,7 +1236,17 @@ pub async fn comms_relay_status() -> String {
 /// **groups_join** — join a group this member was added to on a shared relay.
 #[tauri::command]
 pub async fn groups_join(app: tauri::AppHandle, group: String) -> std::result::Result<(), String> {
-    parse_ok(route(&app, Request::JoinGroup { group })?)
+    join_group(&app, group)
+}
+
+/// Join a group from the Welcome its owner or an admin sent when they added this member. The
+/// daemon answers "no pending welcome for group …" until one has arrived. Also used by an invite
+/// request once it is approved (`invites`).
+pub(crate) fn join_group<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    group: String,
+) -> std::result::Result<(), String> {
+    parse_ok(route(app, Request::JoinGroup { group })?)
 }
 
 /// **groups_add_member** — owner-invite a member (who has published a key package to the relay).
@@ -1204,15 +1257,25 @@ pub async fn groups_add_member(
     group: String,
     member: String,
 ) -> std::result::Result<(), String> {
-    match route(&app, Request::AddMember { group, member })? {
+    add_member(&app, group, member)
+}
+
+/// Add a member (the owner's daemon produces and publishes the MLS welcome). Also used to approve
+/// an invite request (`invites`).
+pub(crate) fn add_member<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    group: String,
+    member: String,
+) -> std::result::Result<(), String> {
+    match route(app, Request::AddMember { group, member })? {
         Response::Added { .. } => Ok(()),
         Response::Error { message } => Err(message),
         other => Err(format!("unexpected response: {other:?}")),
     }
 }
 
-/// CONNECT-S1 — submit a sealed claim (hex ciphertext) to the relay's server-blind claims-inbox, keyed
-/// by the invite `token_hash` (hex). Invitee side. `pub(crate)` — driven by the invites module.
+/// Leave a sealed message (hex ciphertext) in the relay's server-blind claims inbox under `token_hash`
+/// (hex, 32 bytes): an invite request, or the inviter's answer to one. Driven by `invites`.
 pub(crate) fn submit_claim<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     token_hash: String,
@@ -1231,8 +1294,8 @@ pub(crate) fn submit_claim<R: tauri::Runtime>(
     }
 }
 
-/// CONNECT-S1 — poll the relay's claims-inbox by invite `token_hash` (hex). Returns the opaque hex
-/// ciphertexts; the owner opens them with the invite's private key. `pub(crate)`.
+/// Read the relay's claims inbox under `token_hash` (hex). Returns the opaque hex ciphertexts; only
+/// the holder of the matching private key opens them. Driven by `invites`.
 pub(crate) fn poll_claims<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     token_hash: String,
@@ -1244,50 +1307,23 @@ pub(crate) fn poll_claims<R: tauri::Runtime>(
     }
 }
 
-/// INVITE-S2 — OWNER: publish a single-use, group-bound invite to the relay. `token_hash` is
-/// `BLAKE3(raw_token)` hex; the raw token stays in the share link (never crosses to the relay).
-/// `expires_at` is Unix ms. After this the owner can go offline — the invitee self-admits. `pub(crate)`.
-pub(crate) fn publish_invite<R: tauri::Runtime>(
+/// The member's groups as `(id, name)` (FLM-CORE-1 reads group offers against them).
+pub(crate) fn list_groups<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
-    group: String,
-    token_hash: String,
-    expires_at: u64,
-) -> std::result::Result<(), String> {
-    parse_ok(route(
-        app,
-        Request::PublishInvite {
-            group,
-            token_hash,
-            expires_at,
-        },
-    )?)
+) -> std::result::Result<Vec<(String, String)>, String> {
+    match route(app, Request::ListGroups)? {
+        Response::Groups { groups } => Ok(groups.into_iter().map(|g| (g.id, g.name)).collect()),
+        Response::Error { message } => Err(message),
+        other => Err(format!("unexpected response: {other:?}")),
+    }
 }
 
-/// INVITE-S2 — OWNER: revoke a published invite by its token hash (`BLAKE3(token)` hex). `pub(crate)`.
-pub(crate) fn revoke_invite<R: tauri::Runtime>(
+/// `group`'s live `(address, role)` roster (FLM-CORE-1 checks a group offer's poster against it).
+pub(crate) fn roster_of<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
-    token_hash: String,
-) -> std::result::Result<(), String> {
-    parse_ok(route(app, Request::RevokeInvite { token_hash })?)
-}
-
-/// INVITE-S2 — INVITEE: self-admit into `group` with the invite token in its daemon wire form
-/// (`invites::redeem_token_wire`: hex of the token's bytes, the bytes the relay hashes), recording it
-/// locally under `name`. No owner action; the relay records the referral attribution. `pub(crate)`.
-pub(crate) fn redeem_invite<R: tauri::Runtime>(
-    app: &tauri::AppHandle<R>,
-    group: String,
-    token: crate::invites::WireToken,
-    name: String,
-) -> std::result::Result<(), String> {
-    parse_ok(route(
-        app,
-        Request::RedeemInvite {
-            group,
-            token: token.into_hex(),
-            name,
-        },
-    )?)
+    group: &str,
+) -> std::result::Result<Vec<(String, String)>, String> {
+    roster(app, group.to_string())
 }
 
 /// **groups_roster** — the (address, role) roster.
@@ -1296,7 +1332,14 @@ pub async fn groups_roster(
     app: tauri::AppHandle,
     group: String,
 ) -> std::result::Result<Vec<(String, String)>, String> {
-    match route(&app, Request::Roster { group })? {
+    roster(&app, group)
+}
+
+fn roster<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    group: String,
+) -> std::result::Result<Vec<(String, String)>, String> {
+    match route(app, Request::Roster { group })? {
         Response::Roster { members } => {
             Ok(members.into_iter().map(|m| (m.address, m.role)).collect())
         }
@@ -1305,7 +1348,70 @@ pub async fn groups_roster(
     }
 }
 
-/// **groups_assign_role** — owner-signed role grant.
+/// Whether `member` is on `group`'s roster (an error when the roster can't be read). Approving an
+/// invite request asks this when the add's own answer was an error, so an add that landed is not
+/// taken for one that didn't.
+pub(crate) fn is_member<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    group: &str,
+    member: &str,
+) -> std::result::Result<bool, String> {
+    Ok(roster_has(&roster(app, group.to_string())?, member))
+}
+
+/// Whether `member` is on `roster` (the daemon's `(address, role)` answer). Both sides are compared
+/// in [`canonical_address`] form: the roster gives addresses bare, invites work in the `0x` form,
+/// and a malformed address on either side never matches.
+pub(crate) fn roster_has(roster: &[(String, String)], member: &str) -> bool {
+    let Some(want) = canonical_address(member) else {
+        return false;
+    };
+    roster
+        .iter()
+        .any(|(a, _)| canonical_address(a).as_deref() == Some(want.as_str()))
+}
+
+/// GC-2 (#495): what an older comms-member-daemon's refusal of `grantRole` means, in plain words.
+/// The UI shows the same words (`src/surfaces/groupRoles.ts`).
+pub(crate) const ROLE_GRANTS_NEED_NEWER_DAEMON: &str =
+    "Role changes need the 0.6.0 comms daemon; the one this app runs is older.";
+
+/// The `grantRole` request for a role change from the role control. The UI's lowercase role
+/// becomes the daemon's role name. Owner (changes only by an ownership transfer) and agent (its
+/// own sponsor path) can't be given here.
+fn grant_role_request(
+    group: String,
+    member: String,
+    role: &str,
+) -> std::result::Result<Request, String> {
+    let role = match role {
+        "admin" => "Admin",
+        "member" => "Member",
+        "guest" => "Guest",
+        other => return Err(format!("the role {other:?} can't be given here")),
+    };
+    Ok(Request::GrantRole {
+        group,
+        member,
+        role: role.to_string(),
+    })
+}
+
+/// A daemon refusal for the member. An older daemon cannot decode `grantRole` and says so in
+/// serde's words; that becomes [`ROLE_GRANTS_NEED_NEWER_DAEMON`]. Anything else (a refused grant,
+/// a group created before 0.6.0) passes through word for word.
+fn role_grant_error(message: String) -> String {
+    if message.contains("unknown variant") && message.contains("grantRole") {
+        ROLE_GRANTS_NEED_NEWER_DAEMON.to_string()
+    } else {
+        message
+    }
+}
+
+/// **groups_assign_role** — change a member's role (#495, GC-2). Sends `grantRole` to the
+/// comms-member-daemon, which signs the grant with this device's comms key and sends it to the
+/// group. The daemon refuses what the member may not do (only the owner makes admins); that
+/// refusal is returned as is.
 #[tauri::command]
 pub async fn groups_assign_role(
     app: tauri::AppHandle,
@@ -1313,14 +1419,8 @@ pub async fn groups_assign_role(
     member: String,
     role: String,
 ) -> std::result::Result<(), String> {
-    parse_ok(route(
-        &app,
-        Request::AssignRole {
-            group,
-            member,
-            role,
-        },
-    )?)
+    let req = grant_role_request(group, member, &role)?;
+    parse_ok(route(&app, req)?).map_err(role_grant_error)
 }
 
 /// **groups_offboard** — atomic offboard (MLS remove + relay roster/tree drop).

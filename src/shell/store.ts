@@ -8,6 +8,24 @@
 // the prototype's setState-with-updater semantics exactly. A React reducer
 // would fight the timer/resolver flow; this is the honest 1:1.
 // =====================================================================
+import { type ThreadParent } from "./slices/chatHistory";
+import * as l4ChatHistory from "./actions/l4/chatHistory";
+import * as l3Auth from "./actions/l3/auth";
+import * as l1Turn from "./actions/l1/turn";
+import * as l4ThreadEdit from "./actions/l4/threadEdit";
+import * as l8Proposals from "./actions/l8/proposals";
+import { PREFERRED_CHAT_ID } from "./actions/l1/turn";
+// L0-WP07c: the turn helpers moved to actions/l1/turn.ts; every name is still exported here.
+export { GATEWAY_CONSENT_UNAVAILABLE, LOCAL_ASK_NOT_SENT, LOCAL_ONLY_NOT_SENT, LOCAL_ROUTE_POLL_MS, LOCAL_START_WAIT_MS, PREFERRED_CHAT_ID, SELF_GATED_TOOLS } from "./actions/l1/turn";
+import { entitlementSafeguardFromChain } from "./actions/l3/auth";
+import { isGrantOnChain } from "./grantReads";
+// L0-WP07b: these helpers moved out of this file (to actions/l3/auth.ts and grantReads.ts); every
+// name is still exported here.
+export { deriveIdentityFromEmail, ENTITLEMENT_POLL_MAX_MS, ENTITLEMENT_POLL_MS, entitlementSafeguardFromChain, FOCUS_RECHECK_MIN_MS, isExpiredClaim, membershipActivatingFromChain } from "./actions/l3/auth";
+export { isGrantOnChain, VALIDATOR_STAKE_REQUIREMENT_WEI } from "./grantReads";
+import { bindStoreInternals } from "./storeInternals";
+import { type RoundDraft } from "../fl/roundDraft";
+import { type ChatAttachment } from "../agent/chatAttachments";
 import { useSyncExternalStore } from "react";
 import { toFunctionSelector } from "viem";
 import {
@@ -15,6 +33,8 @@ import {
   AppState,
   CerSpec,
   ChatMsg,
+  ChatProposal,
+  ChatRoundDraft,
   LogLine,
   Persona,
   PERSONAS,
@@ -27,68 +47,71 @@ import {
   makeHash,
   WalletReview,
 } from "./state";
+import { NET_STAMP_FIELD, type NetRead } from "./netScope";
 import type { CeremonyView } from "../bridge/types";
-import { broadcastFailure } from "./broadcastOutcome";
+import { SignedTxExpired } from "../bridge/types";
+import { agentEffectKey, broadcastFailure } from "./broadcastOutcome";
+import { neverHeldMembership, newClaimSession, walletLinked } from "./actions/l3/membership";
 export { broadcastFailure };
 import { NODE_LOG_TEMPLATES } from "../data/seed";
-import { createDemoProvider, createSidecarDownProvider, createAgentProvider, createLocalStoppedProvider, ASK_FIRST_NO_LOCAL_LABEL, LOCAL_ONLY_LABEL, ChatProvider, ToolCall, ToolCallMeta, AGENT_SYSTEM_PROMPT, TurnStopped } from "../agent/harness";
+import { createDemoProvider, createSidecarDownProvider, createLocalStoppedProvider, ASK_FIRST_NO_LOCAL_LABEL, LOCAL_ONLY_LABEL, ChatProvider, ToolCall, ToolCallMeta, AGENT_TOOLS, TurnStopped } from "../agent/harness";
 import { createSidecarProvider, localSessionStore } from "../agent/sidecarProvider";
-import { annotatedAgentTools, annotationFor } from "../agent/toolAnnotations";
-import { approveAndStartRound, formatPlanForAgent, proposalFromToolArgs } from "../fl/flRounds";
-import { isEverydayTool, runEverydayTool, type EverydayInvoke } from "../agent/everydayTools";
+import { annotatedAgentTools } from "../agent/toolAnnotations";
+import { type EverydayInvoke } from "../agent/everydayTools";
+import { type FlEnvelopeApi } from "../agent/flEnvelopeTools";
+import { loadWorkerTerms } from "../fl/workerTerms";
+import flAddressBook from "../../src-tauri/addresses/40204.json";
+import { type OpenBinding } from "../fl/roundDraft";
+import { type FlNetworkState } from "../fl/networkState";
+import { type MarketView } from "../fl/market";
+import { flSnapshot } from "../fl/flSnapshot";
 import { applyHermesSummary, daemonBullet, ensureDailyEntry, hermesDayLines, withDaemonBullet } from "../journal/dailyEntry";
 import { loadDaySources } from "../journal/daySources";
 import type { DaemonRunEntry } from "../daemons/api";
-import type { ChatConsent, ChatRoute, FlRoundPlan, PendingReadErrorKind, PendingWithdrawalsError, RouteAskOptions } from "../bridge/domains";
-import { cardForCall, chainCard, commandCard, diffCard, fieldsCard, shellRunCard, SHELL_RUN_HIC_REASON, mcpRequestCard, MCP_CALL_HIC_REASON, MCP_OPEN_URL_HIC_REASON, type ApprovalCard, type HicRequirement } from "../agent/approvalCards";
+import type { ChatRoute, ModelStatus, RouteAskOptions } from "../bridge/domains";
+import { LOCAL_MODELS } from "./localModels";
+import { commandCard, type ApprovalCard, type HicRequirement } from "../agent/approvalCards";
 import type { DeployGateLookup, DeployGateRecord } from "../agent/deployGate";
-import { canSelect, resolveActive, type ModelChoice } from "../agent/modelRouter";
-import { formatJournalForAgent } from "../agent/journalRead";
-import { formatMemoryHits, memorySearchBudget, memorySearchTarget } from "../agent/knowledgeSearch";
-import { runContractView } from "../agent/contractView";
-import { formatVerifiedSourceForAgent, isAddress } from "../agent/verifiedSource";
-import { belnapCodecTool } from "../agent/belnap";
-import { fenceUntrusted } from "../agent/untrusted";
-import { ESCALATE_TOOL_NAME, escalationApproval, escalationOffered, isEscalationDeclined, runEscalationTool, withEscalationTool } from "../agent/escalation";
+import { activeRouterId, canSelect, resolveActive, type ModelChoice } from "../agent/modelRouter";
+import { formatMemoryHits } from "../agent/knowledgeSearch";
+import { escalationOffered, withEscalationTool } from "../agent/escalation";
+import { cognitionConnected, delegationOffered, withDelegationTools } from "../agent/cognition";
 import { validateNewSkill, runPrompt, migrateLegacyUserSkills } from "../agent/userSkills";
-import { withPersonaMessage } from "../agent/personas";
 import { actionableWorkflowError, hostOs, isToolchainRefusal } from "../agent/toolchainGuidance";
-import { RUN_USAGE, parseRunCommand, personaChoice, sidecarLoopNeeded, verifierChip, workflowRefusal, workflowSummary } from "../agent/trackWorkflows";
+import { type DeployEvidence, type DeployLedger, type TurnToolOutput } from "../agent/deployClaims";
+import { personaChoice, sidecarLoopNeeded, verifierChip, workflowRefusal, workflowSummary } from "../agent/trackWorkflows";
 import { browserSpeech, speakReply, type SpeechEngine } from "../agent/speech";
 import type { Brief, GrantStatus, GroupRole, HermesPersona, SessionPersonaChoice, ShellPendingView, McpPendingView } from "../bridge/domains";
 import { bindSimHost, bridge } from "../bridge";
+import { sidecarAlertText } from "./sidecarAlert";
 import { BRIDGE_MODE } from "../bridge/mode";
-import { activationGate, principalSalt } from "../onboarding/activateValidator";
+import { canOfferActivation, createChainReads, isValidatorActive, readStakeSalt, readsValidatorRewards, type ChainReads, type ValidatorActivation } from "./chainTruth";
+import { grantExplanation } from "../data/grantCopy";
+import { activateValidatorLabel, activationGate, principalSalt } from "../onboarding/activateValidator";
 import { syncTerminalAccess, type TerminalAccessIo } from "../agent/terminalAccess";
+import { STALL_MS, SyncTracker } from "./syncProgress";
 import { layoutGraph } from "./memGraph";
 import { buildPeopleDirectory } from "../surfaces/peopleDirectory";
 import { buildRoleNavigator } from "../surfaces/groupsNavigator";
-import { parseJoinLink, resolveJoinCode, parseClaimLink } from "../surfaces/referral";
+import { parseClaimLink } from "../onboarding/claimLink";
+import { isInviteLink } from "../surfaces/inviteLink";
+import { isAccessLink } from "../onboarding/accessLink";
 import { groupsSlice } from "./slices/groups";
-import { daemonAvailability, runDaemonTurn as runDaemonTurnWith, chatSystemPrompt } from "../daemons/turn";
+import { runHermesSelfCheck, setupNotice } from "./slices/hermesSetup";
 import type { TokenMeter } from "../daemons/tokenMeter";
 import type { Claim } from "../daemons/api";
-import { widgetsApi, refreshWidgets } from "../widgets/api";
-import { isWidgetQuery, WIDGET_QUERIES } from "../widgets/catalog";
-import {
-  approvalNoted,
-  beginTurn,
-  commandRan,
-  endTurn,
-  markStopping,
-  notePhase,
-  noteStep,
-  planReported,
-  toolFinished,
-  toolStarted,
-  usageReported,
-  verifierReported,
-} from "./slices/turnActivity";
+import { approvalNoted, beginTurn, commandRan, endTurn, notePhase, noteStep, planReported, toolFinished, toolStarted, usageReported, verifierReported } from "./slices/turnActivity";
+import { type WorkerTerms } from "../fl/workerTerms";
+import { type RunOutcome } from "../agent/runTimeline";
 import { recordFileChange, refreshUndoPanel } from "./slices/agentUndo";
 import { confirmRunning, withHermesStart } from "./slices/hermesRunning";
+import { agentSlice } from "./slices/agent";
+import { downReason, onHermesFlip, readSidecar, type SidecarDownReason } from "../agent/sidecarLiveness";
 import { signInApi, type SignInOutcome } from "../budgets/signIn";
 import { locate, resolveRoute } from "./places";
 import { reachedStep } from "../privacy/joinFunnel";
+import { ACTIVE_PROFILE, isReady as isProfileReady } from "../network/profile";
+import { isGrantDelayed } from "../onboarding/grantDelay";
 
 /** Q-E.1 — plain-language labels for the sim "can only be signed and sent in the desktop app" toast. */
 /**
@@ -100,13 +123,9 @@ import { reachedStep } from "../privacy/joinFunnel";
  *  days). PENDING OWNER SIGN-OFF (conservative placeholder: late in the journal day). */
 export const AUTO_SUMMARY_UTC_HOUR = 23;
 
-const SELF_GATED_TOOLS: ReadonlySet<string> = new Set(["memory_assert", "journal_append", "group_create", "group_invite", "skill_write", "contract_deploy", "fl_round_start", ESCALATE_TOOL_NAME, "widget_create", "gsheets_append", "schedule_add"]);
-
 const WALLET_ACTION_LABELS: Record<WalletReview["kind"], string> = {
   send: "Send",
   stake: "Stake",
-  "withdraw-request": "Withdrawal request",
-  "withdraw-claim": "Withdrawal claim",
   claim: "Claim",
   "wallet-link": "Wallet link",
   "device-link": "Device link",
@@ -120,65 +139,6 @@ const WALLET_ACTION_LABELS: Record<WalletReview["kind"], string> = {
 };
 
 type Updater = Partial<AppState> | ((s: AppState) => Partial<AppState>);
-
-/**
- * A3-03 — is an entitlement `expiresAt` claim in the past (or anomalous)?
- * - ABSENT (null/undefined/empty) → NOT expired: the authority legitimately may
- *   not send an expiry; the hard id_token `exp` gate in Rust still bounds the
- *   session.
- * - PRESENT but UNPARSEABLE → treated as EXPIRED (fail-closed): a malformed
- *   expiry on a T1 gating surface is an anomaly, not a licence to keep the tier.
- * - PRESENT + in the past → expired.
- * Accepts an ISO date/datetime OR a unix-epoch numeric string. The authority nests
- * the entitlement expiry as epoch-MILLISECONDS (citrate-identity: `new Date(row).
- * getTime()`), and the Rust seam forwards it verbatim as a digit string — so a bare
- * `Number(x) * 1000` (assuming seconds) mis-scaled a real ms expiry to ~year 58000
- * and NEVER expired. Disambiguate by magnitude: a value already in ms range
- * (>= 1e12, i.e. any time after 2001) is used as-is; a smaller value is seconds.
- */
-/** C1-W — how soon an unfinished pending-withdrawal scan is read again. */
-export const PENDING_SCAN_RETRY_MS = 2_000;
-/** C1-W — how soon a read the node answered "still indexing" (-32002) is tried again. */
-export const PENDING_INDEXING_RETRY_MS = 10_000;
-/** C1-W — how soon a complete but unconfirmed read (the node is behind, or gives no evidence) is
- *  read again. */
-export const PENDING_CATCHUP_RETRY_MS = 30_000;
-/** C1-W — how soon a read that missed the IPC deadline (InvokeTimeout) is tried again. */
-export const PENDING_TIMEOUT_RETRY_MS = 10_000;
-
-/** C1-W — when a failed pending-withdrawals read is read again, by kind: an unfinished scan soon,
- *  a node still indexing (-32002) later, an IPC timeout later; any other failure is shown only. */
-const PENDING_RETRY_MS: Record<PendingReadErrorKind | "timeout", number | null> = {
-  scanning: PENDING_SCAN_RETRY_MS,
-  indexing: PENDING_INDEXING_RETRY_MS,
-  timeout: PENDING_TIMEOUT_RETRY_MS,
-  failed: null,
-};
-
-/** C1-W — the kind and the words of a failed pending-withdrawals read. A rejection that is not a
- *  structured PendingWithdrawalsError (or an InvokeTimeout) is `failed`: fail closed. */
-function pendingReadFailure(err: unknown): { kind: PendingReadErrorKind | "timeout"; message: string } {
-  // InvokeTimeout (bridge/tauri/invoke.ts) by its type name: that module is loaded lazily here.
-  if (err instanceof Error && err.name === "InvokeTimeout") return { kind: "timeout", message: err.message };
-  const e = err as Partial<PendingWithdrawalsError> | null;
-  if (e && typeof e === "object" && typeof e.message === "string" && (e.kind === "scanning" || e.kind === "indexing" || e.kind === "failed")) {
-    return { kind: e.kind, message: e.message };
-  }
-  return { kind: "failed", message: String((err as Error)?.message ?? err) };
-}
-
-export function isExpiredClaim(expiresAt: string | null | undefined): boolean {
-  if (!expiresAt) return false;
-  let ms: number;
-  if (/^\d+$/.test(expiresAt)) {
-    const n = Number(expiresAt);
-    ms = n >= 1e12 ? n : n * 1000; // ms already vs unix-seconds
-  } else {
-    ms = Date.parse(expiresAt); // ISO date/datetime
-  }
-  if (!Number.isFinite(ms)) return true; // fail-closed on an unparseable value
-  return ms < Date.now();
-}
 
 /**
  * CORE-D3.C — has the S3 checkout entitlement actually landed?
@@ -201,55 +161,6 @@ export function isPaidEntitlementActive(st: { tier: string; entitlement: string 
 }
 
 /**
- * BC-1.3 — the validator stake requirement in wei (== 32,000 SALT == 32000e18).
- * A granted member's `MembershipStakeVault.attributedStake(member)` reads at least
- * this. Kept as a BigInt so the comparison never loses precision (a 32k-SALT grant
- * far exceeds JS's safe integer range).
- */
-export const VALIDATOR_STAKE_REQUIREMENT_WEI = 32000n * 10n ** 18n;
-
-/**
- * BC-1.3 — is the 32,000-SALT membership grant GENUINELY on-chain?
- *
- * The S5 grant leg settles ONLY when the member holds the SBT AND at least the
- * validator stake requirement is attributable to them on chain (Rule 1 — read from
- * chain, never a fabricated settlement).
- *
- * THE VAULT IS THE ANSWER AGAIN (M-2, citrate-chain #141). This gate has been
- * widened twice, both times because the model moved the principal somewhere the
- * gate could not see:
- *   - ADR 2026-07-27 funded the member's OWN EOA, so a just-granted member held
- *     the 32k as NATIVE balance and the vault read 0 — added `nativeBalanceWei`;
- *   - after they self-bonded it moved to the registry — added `bondedStakeWei`.
- * Settling on the vault alone left a correctly-granted member polling "still
- * settling" forever (the 2026-07-28 stall): working, indistinguishable from broken.
- *
- * Under M-2 the principal has exactly ONE home again — the member's MemberBond
- * escrow — and the vault attributes it at GRANT time and keeps attributing it. So
- * `attributedStake` is durable across the whole lifecycle and both extra legs go.
- *
- * They would in fact be WRONG to keep. The registry leg stays 0 from the grant
- * until the member runs the activation ceremony, which can be days; the native leg
- * never fills at all, because M-2 sends the member only ~0.05 SALT of gas. Keeping
- * either would be reading a number that no longer carries the meaning it did.
- *
- * `hasSbt` remains a hard precondition.
- *
- * Wei values are decimal strings parsed as BigInt so a value beyond JS number range
- * is exact. A malformed value fails closed — never a fabricated grant.
- */
-export function isGrantOnChain(g: { attributedStakeWei: string; hasSbt: boolean }): boolean {
-  if (!g.hasSbt) return false;
-  let staked: bigint;
-  try {
-    staked = BigInt(g.attributedStakeWei);
-  } catch {
-    return false; // fail-closed on an unparseable value — never fabricate a grant
-  }
-  return staked >= VALIDATOR_STAKE_REQUIREMENT_WEI;
-}
-
-/**
  * How the dashboard describes a member's bond (M-2.2 / M-2.3). Pure, so the
  * wording is testable without a render.
  *
@@ -258,23 +169,107 @@ export function isGrantOnChain(g: { attributedStakeWei: string; hasSbt: boolean 
  * withdrawable while KYC is outstanding — the chain enforces both gates, and the UI
  * must not imply otherwise.
  */
+/**
+ * C1-V5 — the member's validator key as the bond reads give it (the rule #354's S7 read uses):
+ * `MemberBond.pubkey()` once the bond has activated (kept after an exit), else this node's own key.
+ * An activated bond whose key did not read, or a grant whose bond state is unread, has no key yet.
+ */
+export function memberKeyRule(s: Pick<AppState, "hasGrant" | "bondActivated" | "bondPubkey">): { kind: "bond"; key: string } | { kind: "node" } | { kind: "unread"; reason: string } {
+  if (s.bondPubkey && /^0x[0-9a-fA-F]{64}$/.test(s.bondPubkey)) return { kind: "bond", key: s.bondPubkey.toLowerCase() };
+  if (s.bondActivated === true) return { kind: "unread", reason: "your bond's validator key isn't read yet (MemberBond.pubkey()), so these rewards can't be matched to it" };
+  if (s.hasGrant && s.bondActivated === null) return { kind: "unread", reason: "your bond isn't read yet, so the validator key these rewards belong to isn't known" };
+  return { kind: "node" };
+}
+
+/** fxEARN — `memberKeyRule` as one dependency value: the bond key, "node", or "unread". */
+export function memberKeyRuleKey(s: Pick<AppState, "hasGrant" | "bondActivated" | "bondPubkey">): string {
+  const r = memberKeyRule(s);
+  return r.kind === "bond" ? r.key : r.kind;
+}
+
+/**
+ * #391 — whether a node_validator_earnings answer belongs to the member's validator key; null = it
+ * does, otherwise why not. `expected` is the key that was asked for (`MemberBond.pubkey()`), or
+ * undefined when the node's own key was read (no bond has activated). A missing or malformed
+ * `proposerPubkey`, or one that isn't the expected key, fails closed. (The reasons avoid the words
+ * "proposer key", which the rewards view reads as "no key minted yet".)
+ */
+export function earningsKeyCheck(expected: string | undefined, proposerPubkey: unknown): string | null {
+  const short = (k: string) => k.slice(0, 10) + "…" + k.slice(-6);
+  if (typeof proposerPubkey !== "string" || !/^0x[0-9a-fA-F]{64}$/.test(proposerPubkey)) {
+    return "node_validator_earnings didn't name a readable key (" + JSON.stringify(proposerPubkey) + "), so its figures can't be matched to your validator key";
+  }
+  if (expected !== undefined && expected.toLowerCase() !== proposerPubkey.toLowerCase()) {
+    return "this node reads rewards for key " + short(proposerPubkey) + ", which is not your bond's validator key " + short(expected) + " (MemberBond.pubkey())";
+  }
+  return null;
+}
+
+/**
+ * The bond reads the app keeps from a grant read (observed, never persisted): `MemberBond.activated()`,
+ * `pubkey()` (C1-V5) and `isUnlocked()` as read (chain#331). No bond, or a field an older backend
+ * does not send, is null (unread).
+ */
+/**
+ * #362 B-1 (contract v1.2 §1) — why the bond path's Claim is not offered, or null when it may be.
+ * The bond's claimRewards() reverts KycRequired unless MemberBond.isKycVerified(), so a member whose
+ * rewards are claimed through the bond (an activated bond, or registered stake from the grant) is
+ * offered Claim only once the grant read says the flag is true. The identity provider's kyc_status
+ * claim is never a substitute. Off the bond path this returns null (that path keeps the live check).
+ */
+export function bondClaimBlocked(s: Pick<AppState, "bondActivated" | "bondedStake" | "hasGrant" | "bondKycVerified">): string | null {
+  const throughBond = s.bondActivated === true || (s.hasGrant && s.bondedStake > 0);
+  if (!throughBond || s.bondKycVerified === true) return null;
+  if (s.bondKycVerified === false) {
+    return "Claiming needs identity verification on chain: MemberBond.isKycVerified() reads false, and the bond's claimRewards() requires it.";
+  }
+  return "Claim waits for MemberBond.isKycVerified(), which is not read yet; the bond's claimRewards() requires it.";
+}
+
+export function bondReadsFromGrant(g: GrantStatus): Pick<AppState, "bondActivated" | "bondPubkey" | "bondUnlocked" | "bondKycVerified"> {
+  if (!g.bondDeployed) return { bondActivated: null, bondPubkey: null, bondUnlocked: null, bondKycVerified: null };
+  return { bondActivated: g.bondActivated ?? null, bondPubkey: g.bondPubkey ?? null, bondUnlocked: g.bondUnlocked ?? null, bondKycVerified: g.isKycVerified === true };
+}
+
 export function describeBond(g: {
   bondDeployed: boolean;
   unlockBlock: number | null;
   isUnlocked: boolean;
   isKycVerified: boolean;
   hasValidator: boolean;
+  bondActivated?: boolean | null;
 }): string {
-  if (!g.bondDeployed) return "Not yet staked";
+  // C1-V V5 — the UI truth contract §1 membership/bond words: "staked" only once the bond is
+  // activated (`hasValidator`, the bond clone is a registry staker); "Locked until … (block N)" from
+  // MemberBond.unlockBlock (the app does not read unlockTimestamp yet, so only the block shows);
+  // "Unlocked · verify identity to withdraw" / "Unlocked" from isUnlocked + isKycVerified.
+  if (!g.bondDeployed) return "No bond yet";
+  // #349 review: the bond's activation state is MemberBond.activated(); a registry binding
+  // (hasValidator) implies it. After an exit or a slash hasValidator reads false while the bond
+  // stays activated, and an unread flag is not evidence either way.
+  const activated = g.hasValidator ? true : (g.bondActivated ?? null);
   if (!g.isUnlocked) {
-    const at = g.unlockBlock === null ? "—" : g.unlockBlock.toLocaleString();
-    return `Staked · unlocks at block ${at}`;
+    const at = g.unlockBlock === null ? "—" : g.unlockBlock.toLocaleString("en-US");
+    if (g.hasValidator) return `Staked · locked until block ${at}`;
+    // "not staked" needs activated() = false (#411's fix); otherwise the plain §1 lock word.
+    return activated === false ? `Bond locked · not staked · until block ${at}` : `Locked until block ${at}`;
   }
-  // Unlocked. Owner decision A.5: eligible, never automatic — so "can", not "has".
-  // A.6: KYC supersedes the lock, so an unverified member is NOT told their funds
-  // are available.
-  if (!g.isKycVerified) return "Unlocked · KYC required to withdraw";
-  return g.hasValidator ? "Unlocked · validating · can withdraw" : "Unlocked · can withdraw";
+  // Unlocked. A never-activated bond can't be released or withdrawn (requestRelease /
+  // withdrawToMember revert NotActivated()), so it gets no identity / withdraw wording (v1.2).
+  if (activated === false) return "Unlocked · not activated";
+  if (activated === null) return "Unlocked · bond state not read yet";
+  // Owner decision A.5: eligible, never automatic. A.6: KYC supersedes the lock, so an
+  // unverified member is NOT told their funds are available.
+  if (!g.isKycVerified) return "Unlocked · verify identity to withdraw";
+  return "Unlocked";
+}
+
+/** A wei amount (decimal string) as SALT; null when it is not a decimal wei string (never 0). */
+export function saltFromStakeWei(wei: string | null | undefined): number | null {
+  if (typeof wei !== "string" || !/^\d+$/.test(wei)) return null;
+  const w = BigInt(wei);
+  const unit = 10n ** 18n;
+  return Number(w / unit) + Number(w % unit) / 1e18;
 }
 
 /**
@@ -298,81 +293,11 @@ export function reconciledGrantPatch(g: GrantStatus): Partial<AppState> | null {
     s5n: 32000,
     s5StakeWei: g.attributedStakeWei,
     s5BondStatus: describeBond(g),
+    s5UnlockBlock: g.unlockBlock,
     hasGrant: true,
     hasSbt: g.hasSbt,
   };
 }
-
-/**
- * Membership-renew SAFEGUARD (Luke, 2026-09-11). A paid member reopened the app and
- * was wrongly shown "renew": the `/userinfo` entitlement re-check on reopen came back
- * THIN for their session (signed in, but no tier claim), so `applyAuthStatus` folded
- * `tier:free + entitlement:lapsed` — even though their on-chain membership SBT and
- * staked grant were fully present. The on-chain SBT is the AUTHORITATIVE membership
- * proof (the `/userinfo` entitlement is a *derived mirror* of it, per
- * citrate-identity/src/entitlements.ts), so a real member must never be pushed to
- * renew because of a transient claim.
- *
- * Returns a patch restoring an ACTIVE paid membership from the on-chain grant, or
- * `null`. Regression guards (all must hold):
- *  - the current entitlement is `lapsed` — nothing to correct otherwise;
- *  - the lapse is NOT from an explicit PAST expiry (`isExpiredClaim(authExpiresAt)`):
- *    a genuinely elapsed year is a REAL lapse and MUST still show renew — this only
- *    rescues the missing/thin-claim case;
- *  - the grant is genuinely on chain AND the SBT is minted (`isGrantOnChain && hasSbt`)
- *    — a live 40204 read, never a client assertion, so a never-paid free account
- *    (no SBT) is never elevated.
- * The restored tier is the paid-member baseline `commercial` (rank > free); a
- * commercial.kyc upgrade still arrives from the next live claim.
- */
-export function entitlementSafeguardFromChain(
-  st: { tier: string; entitlement: string; authExpiresAt: string | null },
-  g: GrantStatus,
-): Partial<AppState> | null {
-  if (st.entitlement !== "lapsed") return null;
-  if (isExpiredClaim(st.authExpiresAt)) return null; // a real expiry — honor the lapse
-  if (!isGrantOnChain(g) || !g.hasSbt) return null; // no on-chain membership proof
-  return { tier: "commercial", entitlement: "active" };
-}
-
-/**
- * v0.5.0-rc.5 FIX 1c: is the member's grant visibly IN FLIGHT on chain while the
- * `/userinfo` tier claim has not caught up?
- *
- * True when the entitlement reads `lapsed` WITHOUT a genuine past expiry, the full
- * on-chain proof (`isGrantOnChain && hasSbt`) is NOT yet there (that case is
- * `entitlementSafeguardFromChain`, which restores `active`), but the chain already
- * shows part of the grant: the member SBT is minted or stake is attributed. The banner
- * then says "activating" instead of the red lapse.
- *
- * Honesty (Rule 1): this never unlocks anything. It only changes the banner from
- * "lapsed" to a neutral notice; `active` still needs the claim or the full chain proof.
- * A malformed stake value fails closed (false).
- */
-export function membershipActivatingFromChain(
-  st: { entitlement: string; authExpiresAt: string | null },
-  g: { attributedStakeWei: string; hasSbt: boolean },
-): boolean {
-  if (st.entitlement !== "lapsed") return false;
-  if (isExpiredClaim(st.authExpiresAt)) return false; // a real expiry is a real lapse
-  if (isGrantOnChain(g) && g.hasSbt) return false; // full proof: the safeguard restores active
-  if (g.hasSbt) return true;
-  try {
-    return BigInt(g.attributedStakeWei) > 0n;
-  } catch {
-    return false;
-  }
-}
-
-/** FIX 1a: the post-checkout entitlement poll cadence. */
-export const ENTITLEMENT_POLL_MS = 10_000;
-/**
- * FIX 1a: the poll's bound. Must outlast one 10-minute core-membership grant reconcile
- * (`/api/cron/reconcile-grants`), so a grant the webhook missed is still picked up.
- */
-export const ENTITLEMENT_POLL_MAX_MS = 15 * 60_000;
-/** FIX 1b: at most one focus/visibility entitlement re-check per 30 s. */
-export const FOCUS_RECHECK_MIN_MS = 30_000;
 
 
 /**
@@ -383,22 +308,6 @@ export const FOCUS_RECHECK_MIN_MS = 30_000;
  */
 // HUP-S3.1: passages + citations for knowledge tenants (src/agent/knowledgeSearch.ts).
 export { formatMemoryHits };
-
-/**
- * Derive a display name + initials from an email local-part. The authority
- * issues NO display-name claim, so `larry@citrate.ai` → { name: "Larry",
- * initials: "LA" } and `ada.lovelace@x.io` → { name: "Ada Lovelace", initials:
- * "AL" }. Used by applyAuthStatus to render a real signed-in user's identity;
- * exported so the derivation is unit-tested independently of the auth plumbing.
- */
-export function deriveIdentityFromEmail(email: string): { name: string; initials: string } {
-  const local = email.split("@")[0];
-  const words = local.split(/[._+-]+/).filter(Boolean);
-  const name = words.map((w) => w.charAt(0).toUpperCase() + w.slice(1)).join(" ") || email;
-  const fromWords = words.length > 1 ? words.map((w) => w.charAt(0)).join("") : local.slice(0, 2);
-  const initials = (fromWords || local.slice(0, 2)).slice(0, 2).toUpperCase();
-  return { name, initials };
-}
 
 /**
  * Q-A.2/Q-B.2 — convert the REAL streamed node log lines (bridge `NodeLogLine`:
@@ -426,11 +335,14 @@ export function foldNodeLogs(lines: { ts: number; stream: "out" | "err"; line: s
 /**
  * Map the REAL node supervisor state (bridge.node.status → node.rs `map_state`:
  * stopped/starting/running/restarting/failed) onto the app's node lifecycle
- * enum. A `running` node is `syncing` until fully synced, then `validating` when
- * its stake meets the threshold, else `synced`. This is the seam that replaces
- * the sim `tick()` node state in a Tauri build.
+ * enum. A `running` node is `syncing` until fully synced, then `validating` ONLY
+ * when the key is "Validator active" (contract v1.1 §1: isActive AND validatorInfo.actEpoch <=
+ * currentEpoch), else `synced`. A registration still pending activation is not active, a stake
+ * amount never makes a validator, and an unread or failed
+ * read (null) is not active.
+ * This is the seam that replaces the sim `tick()` node state in a Tauri build.
  */
-export function mapNodeState(state: string, syncPct: number, staked: number): AppState["node"] {
+export function mapNodeState(state: string, syncPct: number, activation: ValidatorActivation | null): AppState["node"] {
   switch (state) {
     case "starting":
     case "restarting":
@@ -439,44 +351,11 @@ export function mapNodeState(state: string, syncPct: number, staked: number): Ap
       return "error";
     case "running":
       if (syncPct < 100) return "syncing";
-      return staked >= 32000 ? "validating" : "synced";
+      return isValidatorActive(activation) ? "validating" : "synced";
     case "stopped":
     default:
       return "off";
   }
-}
-
-/**
- * SCL-S7.5a — how long a held chat message waits for the app's own startup start of the local
- * server (and for a member-chosen restart) before the chat asks or fails honestly. It matches the
- * llama-server cold-load grace (`LLAMA_START_GRACE`, 180 s, serve.rs).
- */
-export const LOCAL_START_WAIT_MS = 180_000;
-/** SCL-S7.5a — how often a held message re-reads the routing state while it waits. */
-export const LOCAL_ROUTE_POLL_MS = 1_000;
-
-/** SCL-S7.5a — the error shown on a held message the member cancelled (Retry asks again). */
-export const LOCAL_ASK_NOT_SENT = "not sent; you cancelled before choosing where it goes";
-/** K2: core could not mint the consent for this message, so nothing was sent to the gateway. */
-export const GATEWAY_CONSENT_UNAVAILABLE = "not sent; the app could not confirm this message for the gateway. Try again";
-/** K2: local only is on and there is no local model to start, so the message is not sent. */
-export const LOCAL_ONLY_NOT_SENT =
-  "Local only is on and there is no local model running, so this message was not sent. To chat, start the local model (Models), or turn off Local model only in Hermes › Controls.";
-
-/** SCL-S7.5a — wait `ms`, or less if `signal` aborts first. */
-function sleepOrAbort(ms: number, signal?: AbortSignal): Promise<void> {
-  return new Promise<void>((resolve) => {
-    if (signal?.aborted) return resolve();
-    const t = setTimeout(resolve, ms);
-    signal?.addEventListener(
-      "abort",
-      () => {
-        clearTimeout(t);
-        resolve();
-      },
-      { once: true },
-    );
-  });
 }
 
 /** SCL-S7.5a — the member's answer for one held message. */
@@ -530,6 +409,34 @@ export function pickChatProviderKind(
   return "demo";
 }
 
+/** D-11: core's preferred cloud model (`providers_preferred_get`), or null when there is none or
+ *  it cannot be read (a read error never sends anything to a cloud model). */
+async function readPreferredModel(): Promise<{ providerId: string; model: string } | null> {
+  if (BRIDGE_MODE !== "tauri") return null;
+  try {
+    return (await bridge.providers.preferredGet()).preferred ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/** D-11: the cloud model Hermes runs on, when one is chosen and allowed (the sidecar loop on, the
+ *  desktop app, and not Local model only); null = the local model. */
+export function cloudModelFor(
+  choice: { providerId: string; model: string } | null | undefined,
+  route: ChatRoute,
+  sidecarLoop: boolean,
+  mode: "sim" | "tauri",
+): { providerId: string; model: string } | null {
+  if (!choice || route === "local_only" || !sidecarLoop || mode !== "tauri") return null;
+  return choice;
+}
+
+/** Board 01: the function names of a tool list (OpenAI wrapper shape). */
+function toolNamesOf(tools: readonly unknown[]): string[] {
+  return tools.map((t) => (t as { function?: { name?: unknown } }).function?.name).filter((n): n is string => typeof n === "string" && n !== "");
+}
+
 /** The states in which a local model is set up but its server is not running. */
 const LOCAL_STOPPED_STATES = new Set(["local-stopped", "local-fallback", "local-only-stopped"]);
 
@@ -568,9 +475,8 @@ export function tickPatch(
   s: AppState,
   sim: boolean,
   rand: () => number = Math.random,
-  ctx: { nextId: () => number; makePeers: (n: number) => AppState["peerRows"] } = {
+  ctx: { nextId: () => number } = {
     nextId: () => Date.now(),
-    makePeers: () => [],
   },
 ): Partial<AppState> {
   const u: Partial<AppState> = {};
@@ -578,8 +484,8 @@ export function tickPatch(
   // NODE VITALS SIMULATION — web-dev ONLY. In a Tauri build height/peers/
   // syncPct/node-state come from the REAL node via `refreshNode`
   // (bridge.node.status → node.rs → local RPC eth_blockNumber/net_peerCount),
-  // and cpu/ram/logs/peer-rows are honestly blank rather than fabricated
-  // (Rule 1). This whole block is the source of the implausible always-
+  // and logs are honestly blank rather than fabricated (Rule 1). K3: no
+  // cpu / ram / peer rows are simulated either; the Node page shows none. This whole block is the source of the implausible always-
   // climbing height + steady ~24 peers a packaged build must never show.
   if (sim) {
     u.height = s.height + (rand() < 0.85 ? 1 : 2);
@@ -595,29 +501,17 @@ export function tickPatch(
       if (np >= 100) {
         // SIM-ONLY preview: the sim has no real ValidatorRegistry, so it treats
         // a granted member's principal as the bond and folds it into
-        // `bondedStake` too, keeping the fabricated node state and the
-        // `snapshot().staked` vitals (= bondedStake + selfStake) coherent. The
-        // REAL tauri path reads the genuine registry bond in refreshNode.
+        // `bondedStake`. The REAL tauri path reads the registry stake and
+        // isActive in refreshNode. Self-stake never counts (C1-V V4).
         const simBond = s.hasGrant ? 32000 : 0;
         u.bondedStake = simBond;
-        u.node = simBond + s.selfStake >= 32000 ? "validating" : "synced";
+        u.bondedStakeRead = true;
+        u.node = simBond > 0 ? "validating" : "synced";
         if (s.stage === "s6") u.s6ready = true;
       }
     }
     if (s.node === "validating" && rand() < 0.018) u.blocksProposed = s.blocksProposed + 1;
-    if (s.node === "validating") {
-      const dv = 0.004 + rand() * 0.005,
-        dp = 0.0009 + rand() * 0.0006,
-        dc = 0.0004 + rand() * 0.0004;
-      u.earnVal = s.earnVal + dv;
-      u.earnPin = s.earnPin + dp;
-      u.earnComp = s.earnComp + dc;
-      u.earnToday = s.earnToday + dv + dp + dc;
-      u.claimable = s.claimable + (dv + dp + dc) * 0.85;
-    }
     if (running) {
-      u.cpu = s.node === "paused" ? 2 + rand() * 2 : (s.node === "validating" ? 18 : 11) + rand() * 12;
-      u.ram = (s.node === "validating" ? 780 : 540) + rand() * 140;
       if (rand() < 0.55) {
         const T = NODE_LOG_TEMPLATES;
         const line = T[(rand() * T.length) | 0]
@@ -629,7 +523,6 @@ export function tickPatch(
           String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0") + ":" + String(d.getSeconds()).padStart(2, "0");
         u.logs = s.logs.concat([{ t, line, id: ctx.nextId() }]).slice(-14);
       }
-      if (!s.peerRows.length || (u.height! % 60 === 0)) u.peerRows = ctx.makePeers(u.peers!);
     }
   }
   if (s.s5 === "settling") {
@@ -658,6 +551,90 @@ export function tickPatch(
   return u;
 }
 
+/** Why a model download/verify failed. A Tauri command rejects with the Rust error as a plain
+ *  string, not an Error; that string is the real cause and is shown as is. */
+function modelFailureReason(e: unknown, fallback: string): string {
+  if (e instanceof Error && e.message.trim()) return e.message;
+  if (typeof e === "string" && e.trim()) return e;
+  return fallback;
+}
+
+/**
+ * L0-WP07: the Store's private members that lane action modules (src/shell/actions/l<N>/*.ts) read,
+ * write or call. Narrow on purpose: each WP07 section adds only what its moved code uses. A lane
+ * module reaches them through storeInternals(store) (./storeInternals.ts), never through `any`.
+ * Methods here dispatch through the Store method of the same name, as `this.x()` did before the move.
+ */
+export interface StoreInternals {
+  /** 07a: the pending chat-archive debounce (actions/l4/chatHistory.ts). */
+  archiveT: ReturnType<typeof setTimeout> | null;
+  /** 07a: Board 01, which thread (and message) each branch of this session came from. */
+  readonly threadParents: Map<string, ThreadParent>;
+  /** 07a: Store.chatSwitchBlocked (private). */
+  chatSwitchBlocked(): string | null;
+  /** 07b: Store.applyAuthStatus (private), the claim fold (actions/l3/auth.ts). */
+  applyAuthStatus: Store["applyAuthStatus"];
+  /** 07b: Store.reconcileOnboardingFromChain (private). */
+  reconcileOnboardingFromChain(): Promise<void>;
+  /** 07b: Store.entitlementPollTick (private). */
+  entitlementPollTick(): Promise<void>;
+  /** 07b: Store.recheckEntitlementOnFocus (private). */
+  recheckEntitlementOnFocus(): Promise<void>;
+  /** 07b: FIX 1a, the post-checkout entitlement poll (timer + deadline). */
+  entitlementPollTimer: ReturnType<typeof setTimeout> | null;
+  entitlementPollDeadline: number;
+  /** 07b: L3-WP19, the single-flight session refresh and the sign-out epoch. */
+  readonly claimSession: Store["claimSession"];
+  /** 07b: FIX 1b, when the last focus/visibility re-check ran. */
+  lastFocusRecheckAt: number;
+  /** 07b: core#584, the current Settings Billing checkout attempt. */
+  billingAttempt: number;
+  /** 07c: the message id counter (actions/l1/turn.ts, actions/l4/threadEdit.ts). */
+  mid: Store["mid"];
+  /** 07c: Board 01, the running turn's abort controller. */
+  turnAbort: Store["turnAbort"];
+  /** 07c: where the next message goes (local, ask, demo). */
+  routeKind: Store["routeKind"];
+  /** 07c: which choices the route ask offers. */
+  routeAsk: Store["routeAsk"];
+  /** 07c: the remote provider id a held message is routed to. */
+  remoteChatId: Store["remoteChatId"];
+  /** 07c: a launch-time local model start is still pending. */
+  launchLocalStartPending: Store["launchLocalStartPending"];
+  /** 07c: the pending answer to the local model ask. */
+  localModelChoice: Store["localModelChoice"];
+  /** 07c: why the Hermes sidecar is down, or null. */
+  sidecarDown: Store["sidecarDown"];
+  /** 07c: Board 01, the queued message id counter. */
+  queueSeq: Store["queueSeq"];
+  /** 07c: each tool call's outcome, taken once by the card. */
+  readonly callOutcomes: Store["callOutcomes"];
+  /** 07c: the deploy ledger per thread. */
+  readonly deployLedgers: Store["deployLedgers"];
+  /** 07c: Store.checkAnswerClaims (private). */
+  checkAnswerClaims: Store["checkAnswerClaims"];
+  /** 07c: Store.checkDaemonReply (private). */
+  checkDaemonReply: Store["checkDaemonReply"];
+  /** 07c: Store.deployEvidence (private). */
+  deployEvidence: Store["deployEvidence"];
+  /** 07c: Store.deployLedger (private). */
+  deployLedger: Store["deployLedger"];
+  /** 07c: Store.drainChatQueue (private). */
+  drainChatQueue: Store["drainChatQueue"];
+  /** 07c: Store.nodeMcpTrusted (private). */
+  nodeMcpTrusted: Store["nodeMcpTrusted"];
+  /** 07c: Store.readAloud (private). */
+  readAloud: Store["readAloud"];
+  /** 07c: Store.recheckSidecarBeforeSend (private). */
+  recheckSidecarBeforeSend: Store["recheckSidecarBeforeSend"];
+  /** 07c: Store.routeHeldMessage (private). */
+  routeHeldMessage: Store["routeHeldMessage"];
+  /** 07d: Store.patchProposal (private), actions/l8/proposals.ts. */
+  patchProposal: Store["patchProposal"];
+  /** 07d: Store.patchRoundDraft (private). */
+  patchRoundDraft: Store["patchRoundDraft"];
+}
+
 export class Store {
   state: AppState;
   private subs = new Set<() => void>();
@@ -669,6 +646,24 @@ export class Store {
   private nodeTimer: ReturnType<typeof setInterval> | null = null;
   /** Epoch ms of the last `grantStatus` bond read — see the throttle in refreshNode. */
   private lastBondReadAt = 0;
+  /** C1-V V4 — when `ValidatorRegistry.isActive` was last read (the set changes at epoch snapshots). */
+  private lastActiveReadAt = 0;
+  /** C1-V V4 — this node's validator key (`proposer.key`), cached once read. */
+  private validatorPubkey: `0x${string}` | null = null;
+  /** C1-V3 — agent payments submitted with an unknown outcome this session: effect key → tx hash. */
+  private unknownAgentPayments = new Map<string, string | null>();
+  /** C1-P — when the membership price was last read (at most once per lifetime). */
+  private lastPriceReadAt = 0;
+  /** C1-P — how long a read price stays on screen before it is re-read or cleared. */
+  static readonly PRICE_LIFETIME_MS = 10 * 60_000;
+  /** C1-P — the price surfaces on screen now (S3, Settings billing, the Commissary). */
+  private priceWatchers = 0;
+  /** C1-P — the timer that expires the read price. */
+  private priceExpiry: ReturnType<typeof setTimeout> | null = null;
+  /** C1-V — when the producer set was last sampled (refreshed at most every 5 minutes). */
+  private lastProducersAt = 0;
+  /** C1-V — the catalogued public-RPC reads (UI truth contract §2). Replaced in tests. */
+  chainReads: ChainReads = createChainReads();
   private nodeWatchdog: ReturnType<typeof setInterval> | null = null;
   /** True while an outage has already been reported, so we warn once, not every 30s. */
   private nodeOutageNotified = false;
@@ -681,6 +676,10 @@ export class Store {
   private peopleRefreshing = false;
   private nodeRefreshing = false;
   private modelRefreshing = false;
+  /** A model_download call is in flight (the backend may not have created its `.part` yet). */
+  private modelDownloadInFlight = false;
+  /** Bumped by every startModelDownload, so a superseded call's outcome is ignored. */
+  private modelGen = 0;
   /** Sync-stall detection: the highest height we've seen advance, and when it last froze (0 = not
    *  frozen). A frozen height while still behind the tip, with peers connected, means the node's
    *  import pipeline has stalled — surfaced as the honest "stalled" state instead of a stuck "syncing". */
@@ -690,6 +689,8 @@ export class Store {
    *  restart-loop forever against a chain-side wedge that advances only a few blocks per restart. */
   private nodeStallCycles = 0;
   private nodeStalledNotified = false;
+  /** 0.5.2 RC52 — the sync progress window: local heights and public heads (syncProgress.ts). */
+  private syncTracker = new SyncTracker();
   /** The chain-reset notice from `node_status` was shown this session. */
   private nodeChainResetNotified = false;
   // W1.x — true once the producer has been armed this session (the node respawns
@@ -697,24 +698,164 @@ export class Store {
   private validatorArmed = false;
   // Join-8 — the generation of the newest activation read; older responses are ignored.
   private activationGen = 0;
+  // #556 — the generation of the newest refreshEarnings call; an older rewards read never writes.
+  private earningsGen = 0;
   // Join-8 — a read is in flight (the 15 s poll does not start another meanwhile).
   private activationInFlight = false;
   private _saveT: ReturnType<typeof setTimeout> | null = null;
   private _toastT: ReturnType<typeof setTimeout> | null = null;
   private _s1t: ReturnType<typeof setTimeout> | null = null;
+  /** core#584 — the current S3 checkout attempt; a check whose token is stale opens nothing. */
+  private s3Attempt = 0;
+  /** When this session opened the S3 checkout (ms), for the delayed-grant card. In memory only. */
+  private s3PayingSince: number | null = null;
+  /** The running S3 grant poll's generation. Starting a poll ends the previous one: one loop at a time. */
+  private s3PollGen = 0;
+  /** core#584 — the current Settings › Billing "Become a member" attempt (see becomeMember). */
+  private billingAttempt = 0;
   // FIX 1a: the single post-checkout entitlement poll (timer + deadline).
   private entitlementPollTimer: ReturnType<typeof setTimeout> | null = null;
   private entitlementPollDeadline = 0;
+  /** L3-WP19: the single-flight session refresh and the sign-out epoch readLiveClaim shares. */
+  private claimSession = newClaimSession();
   // FIX 1b: when the last focus/visibility re-check ran (throttle).
   private lastFocusRecheckAt = Number.NEGATIVE_INFINITY;
   provider: ChatProvider | null = null;
+  /** #756 review: what the current Hermes provider's session was opened with (null = the provider
+   *  is not a Hermes one). A held message reuses that provider while this is unchanged. */
+  private sidecarKey: string | null = null;
+
+  /** Make `p` the chat's provider. A replaced Hermes provider closes its session once its current
+   *  work ends, so a superseded cloud session's proxy route does not stay live (#756 review). */
+  private replaceProvider(p: ChatProvider, sidecarKey: string | null = null): void {
+    const old = this.provider;
+    this.provider = p;
+    this.sidecarKey = sidecarKey;
+    if (old && old !== p) old.release?.();
+  }
   // element refs (imperative, like the design)
   chatScrollEl: HTMLElement | null = null;
-  chatInputEl: HTMLInputElement | null = null;
+  chatInputEl: HTMLTextAreaElement | null = null;
   jChatScrollEl: HTMLElement | null = null;
   jChatInputEl: HTMLInputElement | null = null;
 
   constructor() {
+    // L0-WP07: the one view of this Store's private members that lane action modules use.
+    const self = this;
+    bindStoreInternals(this, {
+      get archiveT() {
+        return self._archiveT;
+      },
+      set archiveT(t) {
+        self._archiveT = t;
+      },
+      get threadParents() {
+        return self.threadParents;
+      },
+      chatSwitchBlocked: () => self.chatSwitchBlocked(),
+      applyAuthStatus: (st) => self.applyAuthStatus(st),
+      reconcileOnboardingFromChain: () => self.reconcileOnboardingFromChain(),
+      entitlementPollTick: () => self.entitlementPollTick(),
+      recheckEntitlementOnFocus: () => self.recheckEntitlementOnFocus(),
+      get entitlementPollTimer() {
+        return self.entitlementPollTimer;
+      },
+      set entitlementPollTimer(t) {
+        self.entitlementPollTimer = t;
+      },
+      get entitlementPollDeadline() {
+        return self.entitlementPollDeadline;
+      },
+      set entitlementPollDeadline(ms) {
+        self.entitlementPollDeadline = ms;
+      },
+      get claimSession() {
+        return self.claimSession;
+      },
+      get lastFocusRecheckAt() {
+        return self.lastFocusRecheckAt;
+      },
+      set lastFocusRecheckAt(ms) {
+        self.lastFocusRecheckAt = ms;
+      },
+      get billingAttempt() {
+        return self.billingAttempt;
+      },
+      set billingAttempt(n) {
+        self.billingAttempt = n;
+      },
+      get mid() {
+        return self.mid;
+      },
+      set mid(v) {
+        self.mid = v;
+      },
+      get turnAbort() {
+        return self.turnAbort;
+      },
+      set turnAbort(v) {
+        self.turnAbort = v;
+      },
+      get routeKind() {
+        return self.routeKind;
+      },
+      set routeKind(v) {
+        self.routeKind = v;
+      },
+      get routeAsk() {
+        return self.routeAsk;
+      },
+      set routeAsk(v) {
+        self.routeAsk = v;
+      },
+      get remoteChatId() {
+        return self.remoteChatId;
+      },
+      set remoteChatId(v) {
+        self.remoteChatId = v;
+      },
+      get launchLocalStartPending() {
+        return self.launchLocalStartPending;
+      },
+      set launchLocalStartPending(v) {
+        self.launchLocalStartPending = v;
+      },
+      get localModelChoice() {
+        return self.localModelChoice;
+      },
+      set localModelChoice(v) {
+        self.localModelChoice = v;
+      },
+      get sidecarDown() {
+        return self.sidecarDown;
+      },
+      set sidecarDown(v) {
+        self.sidecarDown = v;
+      },
+      get queueSeq() {
+        return self.queueSeq;
+      },
+      set queueSeq(v) {
+        self.queueSeq = v;
+      },
+      get callOutcomes() {
+        return self.callOutcomes;
+      },
+      get deployLedgers() {
+        return self.deployLedgers;
+      },
+      checkAnswerClaims: (...a: Parameters<Store["checkAnswerClaims"]>) => self.checkAnswerClaims(...a),
+      checkDaemonReply: (...a: Parameters<Store["checkDaemonReply"]>) => self.checkDaemonReply(...a),
+      deployEvidence: (...a: Parameters<Store["deployEvidence"]>) => self.deployEvidence(...a),
+      deployLedger: (...a: Parameters<Store["deployLedger"]>) => self.deployLedger(...a),
+      drainChatQueue: (...a: Parameters<Store["drainChatQueue"]>) => self.drainChatQueue(...a),
+      nodeMcpTrusted: (...a: Parameters<Store["nodeMcpTrusted"]>) => self.nodeMcpTrusted(...a),
+      readAloud: (...a: Parameters<Store["readAloud"]>) => self.readAloud(...a),
+      recheckSidecarBeforeSend: (...a: Parameters<Store["recheckSidecarBeforeSend"]>) => self.recheckSidecarBeforeSend(...a),
+      routeHeldMessage: (...a: Parameters<Store["routeHeldMessage"]>) => self.routeHeldMessage(...a),
+      patchProposal: (...a: Parameters<Store["patchProposal"]>) => self.patchProposal(...a),
+      patchRoundDraft: (...a: Parameters<Store["patchRoundDraft"]>) => self.patchRoundDraft(...a),
+    });
     this.state = loadState();
     this.snap = this.state;
     this.provider = createDemoProvider(() => this.snapshot());
@@ -740,11 +881,61 @@ export class Store {
     this.state = { ...this.state, ...patch };
     this.snap = this.state;
     this.subs.forEach((cb) => cb());
+    // 0.5.4: a changed thread (or a turn that just finished) is kept in the chat history.
+    if ("chatMsgs" in patch || "chatStatus" in patch) this.scheduleChatArchive();
+  }
+
+  // ---------- 0.5.4 — Hermes chat history (slices/chatHistory.ts) ----------
+  // L0-WP07a: the actions live in actions/l4/chatHistory.ts (lane L4); these are one-line delegates.
+  private _archiveT: ReturnType<typeof setTimeout> | null = null;
+
+  private scheduleChatArchive(): void {
+    return l4ChatHistory.scheduleChatArchive(this);
+  }
+
+  /** Keep the current thread in the history, once no turn is running (actions/l4/chatHistory.ts). */
+  archiveChat(): void {
+    return l4ChatHistory.archiveChat(this);
+  }
+
+  /** Board 01: which thread (and message) each branch of this session came from. */
+  private threadParents = new Map<string, ThreadParent>();
+
+  /** Why the thread can't be switched right now, or null (actions/l4/chatHistory.ts). */
+  private chatSwitchBlocked(): string | null {
+    return l4ChatHistory.chatSwitchBlocked(this);
+  }
+
+  /** Start a new conversation; the current one stays in the history (actions/l4/chatHistory.ts). */
+  newChat(): boolean {
+    return l4ChatHistory.newChat(this);
+  }
+
+  /** Reopen a conversation from the history (actions/l4/chatHistory.ts). */
+  openChat(threadId: string): boolean {
+    return l4ChatHistory.openChat(this, threadId);
+  }
+
+  /** Erase a conversation from this device's history (actions/l4/chatHistory.ts). */
+  forgetChat(threadId: string): Promise<void> {
+    return l4ChatHistory.forgetChat(this, threadId);
+  }
+
+  /** Erase every conversation, the current one included (actions/l4/chatHistory.ts). */
+  forgetAllChats(): Promise<boolean> {
+    return l4ChatHistory.forgetAllChats(this);
   }
 
   start(): void {
     if (this.timer) return;
     this.timer = setInterval(() => this.tick(), 600);
+    // 0.5.4: the Hermes setup self-check at launch; a missing required item is said, not logged.
+    if (BRIDGE_MODE === "tauri") {
+      void runHermesSelfCheck().then((r) => {
+        const n = setupNotice(r);
+        if (n) this.toast(n);
+      });
+    }
     // CORE-A2 — pull the real custody lock state into the Keys-&-security
     // section. In a Tauri build this reads the live vault (custody_status); in
     // web-dev it is the sim shim. Failures leave the field "unknown" (honest).
@@ -765,11 +956,19 @@ export class Store {
     // while the local model is not running waits (bounded) instead of asking.
     if (BRIDGE_MODE === "tauri") this.launchLocalStartPending = true;
     void this.rebuildProvider();
+    // 0.5.4: Hermes starts and stops after launch (Agent › Start, Node › Services); chat follows it,
+    // so it never keeps a "Hermes is not running" route built before Hermes came up.
+    if (BRIDGE_MODE === "tauri") this.followHermes();
     // CORE (Phase 1) — in a Tauri build, poll the REAL node vitals (height/peers/
     // syncPct/state) from the supervisor + local RPC every 2s and fold them into
     // AppState, so the Node surface + Sidebar render live numbers instead of the
     // sim tick(). No-op in web-dev (the sim tick drives those there).
     if (BRIDGE_MODE === "tauri") {
+      // CORE-D3: a sidecar that spends its retry budget (or comes back) is told to the member
+      // wherever they are. Subscribed inside a promise so a bridge without events cannot throw here.
+      void Promise.resolve()
+        .then(() => bridge.services.onAlert((a) => this.toast(sidecarAlertText(a))))
+        .catch(() => {});
       void this.refreshNode();
       this.nodeTimer = setInterval(() => void this.refreshNode(), 2000);
       // AUTOSTART. `startNode()` was reachable ONLY from a button, so after any
@@ -789,11 +988,11 @@ export class Store {
       // is idempotent + honest (an offline daemon surfaces its error) and seeds the constellation once
       // connected. Deferred so the node/wallet vitals it seeds from are already folded.
       setTimeout(() => void this.startMemoryDaemon(), 2500);
-      // RESUME S3 FROM CHAIN TRUTH. `s3` is not persisted, so every launch re-enters
-      // S3 as `idle` — a screen whose only control is "Check out · $48". A member
-      // whose grant landed while the app was closed would therefore be invited to
-      // pay a second time for a membership they already hold. Ask the chain once on
-      // launch; a granted member lands on Continue instead of a checkout button.
+      // RESUME S3 FROM CHAIN TRUTH. A launch can re-enter S3 as `idle`, which offers the
+      // free node and, behind it, the membership checkout. A member whose grant landed
+      // while the app was closed would therefore be offered a second checkout for a
+      // membership they already hold. Ask the chain once on launch; a granted member
+      // lands on Continue instead of a checkout button.
       if (this.state.stage === "s3") void this.settleS3IfAlreadyGranted();
       // FIX 1b: re-read the entitlement when the member comes back to the window (e.g.
       // from the browser checkout), so a new claim shows without a restart.
@@ -809,6 +1008,7 @@ export class Store {
       // the next launch — so the bar froze at its last % forever with no network
       // activity (observed 2026-08-05). If we resolve to "downloading" and the
       // member hasn't skipped, kick the streamed (Range-resumable) fetch again.
+      void this.loadModelOptions();
       void this.refreshModel().then(() => {
         // SCL-S7.5a: no verified model means no startup start is coming.
         if (this.state.modelState !== "ready") this.launchLocalStartPending = false;
@@ -851,8 +1051,6 @@ export class Store {
         // Real wallet balances (native liquid + claimable) — folded once on launch;
         // the Wallet surface also refreshes on mount + after a settled ceremony.
         void this.refreshWallet();
-        // WP2 — the real pending-withdrawal queue (chain-sourced), folded on launch.
-        void this.refreshPendingWithdrawals();
         // Item 4 — the real indexed tx history (CitrateScan txlist), folded on launch.
         void this.refreshActivity();
       });
@@ -912,7 +1110,7 @@ export class Store {
    * it is surfaced (memDaemon "error" + the coarse message). On success it re-reads
    * the status and re-runs the constellation fetch so the graph loads.
    */
-  async startMemoryDaemon(): Promise<void> {
+  async startMemoryDaemon(): Promise<string | null> {
     this.setState({ memDaemon: "idle", memDaemonError: null });
     // HUP-S3.1: import the bundled knowledge corpus BEFORE the daemon takes the store lock. Idempotent
     // and gated in Rust; a failure is shown and never blocks the daemon from starting.
@@ -921,14 +1119,16 @@ export class Store {
       await bridge.memory.start();
     } catch (err) {
       // Honest failure (e.g. BinaryNotFound — the binary isn't bundled yet).
-      this.setState({ memDaemon: "error", memDaemonError: String((err as Error).message ?? err) });
-      return;
+      const reason = String((err as Error).message ?? err);
+      this.setState({ memDaemon: "error", memDaemonError: reason });
+      return reason;
     }
     const state = await this.refreshMemoryStatus();
     if (state === "running") {
       await this.refreshConstellation();
       void this.seedMemoryGraph();
     }
+    return null;
   }
 
   /**
@@ -984,8 +1184,11 @@ export class Store {
    */
   async seedMemoryGraph(): Promise<void> {
     const s = this.state;
-    const facts = {
-      chainId: 40204,
+    // K6: the chain id is the network profile's. A build with no network set has no network facts
+    // to seed (the docs below are still ingested).
+    const chainId = isProfileReady() ? (ACTIVE_PROFILE?.chainId ?? null) : null;
+    const facts = chainId === null ? null : {
+      chainId,
       nodeState: s.node,
       height: s.height,
       peers: s.peers,
@@ -997,8 +1200,8 @@ export class Store {
     };
     let changed = false;
     try {
-      const r = await bridge.memory.seedContext(facts);
-      if (r.authored > 0) changed = true;
+      const r = facts === null ? null : await bridge.memory.seedContext(facts);
+      if (r && r.authored > 0) changed = true;
     } catch {
       /* honest no-op: daemon race / unavailable (web preview) — never a fabricated node */
     }
@@ -1054,8 +1257,14 @@ export class Store {
    * Called on launch and after a provider config change (Settings), so the active
    * provider tracks the config. Never throws. A failed status read means no remote route is
    * known; the chat route and the local model still apply (Local model only never uses the demo).
+   *
+   * `keepSession` (#756 review): keep the current Hermes provider, and so its session, when the
+   * new one would be opened with the same cloud model, persona and tools. A held message re-reads
+   * the route with it, so a follow-up continues the conversation Hermes already has. Every other
+   * caller rebuilds after a change that should start a fresh session (a persona, a provider, a
+   * Hermes restart for a spawn setting), so the default stays a new provider.
    */
-  async rebuildProvider(): Promise<void> {
+  async rebuildProvider(opts: { keepSession?: boolean } = {}): Promise<void> {
     // K2: the member's chat route, stored in core, is read first and on its own: an unreadable
     // provider record must never drop Local model only. An unreadable route setting comes back as
     // local_only from core; a core without the command keeps the current value (default ask_first).
@@ -1076,10 +1285,16 @@ export class Store {
       } catch {
         statuses = [];
       }
-      const def = this.state.aiDefault;
+      // D-11 (P-5): the member's preferred cloud model, stored in core (`providers_preferred_get`).
+      // When set, it is the remote choice a held message offers (the app's own loop sends there
+      // through the core proxy) and the model the sidecar loop runs on. A failed read is none.
+      const preferred = await readPreferredModel();
+      if (JSON.stringify(preferred) !== JSON.stringify(this.state.hermesCloudModel)) this.setState({ hermesCloudModel: preferred });
+      const def = preferred ? PREFERRED_CHAT_ID : this.state.aiDefault;
+      this.remoteChatId = def;
       // BC-3.2 — is a gateway key configured? (used both for the local-fallback
       // routing computed in Rust AND for the gateway leg of the selection here.)
-      const gatewayConfigured = statuses.some((p) => p.id === def && p.configured);
+      const gatewayConfigured = !!preferred || statuses.some((p) => p.id === def && p.configured);
       // BC-3.2 — the HONEST local-vs-gateway routing state, computed in Rust from
       // the real model status + serve health. Only "ready" means the local server
       // is actually serving. A failed read (web shim) resolves to "demo" — never a
@@ -1090,20 +1305,24 @@ export class Store {
       } catch {
         inferenceState = "demo";
       }
-      const kind = pickChatProviderKind(statuses, def, BRIDGE_MODE, inferenceState, route);
+      const kind = pickChatProviderKind(preferred ? [{ id: def, configured: true }, ...statuses] : statuses, def, BRIDGE_MODE, inferenceState, route);
       this.routeKind = kind;
       this.routeAsk = routeAskOptions(inferenceState, route, gatewayConfigured);
+      if (preferred && this.routeAsk.gateway) this.routeAsk = { ...this.routeAsk, remoteLabel: `${preferred.providerId} · ${preferred.model}` };
       // HUP-S1.1c (preview): the SAME local model, but the loop runs in the Hermes sidecar and this
       // webview is a view over it. Core-hosted tools still execute through handleTool's gates.
       // The sidecar loop is used only while the sidecar answers; otherwise the app's own loop runs
       // (same local model, same approvals), so chat never depends on the sidecar being up.
-      const sidecarUp =
-        kind === "local" && this.state.hermesSidecarLoop && BRIDGE_MODE === "tauri"
-          ? await bridge.agentHarness
-              .status()
-              .then((st) => st.running)
-              .catch(() => false)
-          : false;
+      // D-11 (ADR P-5): the cloud model the member chose for Hermes, through the core proxy. Never
+      // under Local model only (core refuses it there too); it needs the sidecar loop.
+      const cloudChoice = cloudModelFor(preferred, route, this.state.hermesSidecarLoop, BRIDGE_MODE);
+      // 0.5.4: one fresh read; a failed read is "unreadable", never "not running" (sidecarLiveness.ts).
+      const sidecarReading =
+        (kind === "local" || cloudChoice) && this.state.hermesSidecarLoop && BRIDGE_MODE === "tauri"
+          ? await readSidecar(() => bridge.agentHarness.status())
+          : null;
+      const sidecarUp = sidecarReading?.up === true;
+      this.sidecarDown = null;
       if (sidecarUp) {
         const h = bridge.agentHarness;
         // HUP-S1.5: escalate_plan is offered only when the member has added an escalation endpoint,
@@ -1112,18 +1331,42 @@ export class Store {
           .endpoints()
           .then((e) => escalationOffered(e.length, route))
           .catch(() => false);
+        // D-11 (P-8): the Devin delegation tools only with a connected Devin key, never under Local
+        // model only. A failed read offers none.
+        const providerStatuses = await (async () => {
+          try {
+            return await bridge.providers.status();
+          } catch {
+            return [];
+          }
+        })();
+        const delegationReady = delegationOffered(cognitionConnected(providerStatuses), route);
+        const cloudName = cloudChoice ? providerStatuses.find((p) => p.id === cloudChoice.providerId)?.name ?? cloudChoice.providerId : null;
         // HUP-S1.1 (US-1.1 AC3): the session is saved so a reloaded view picks it back up. Only the
         // first sidecar provider of this app load does that; a later rebuild (persona or provider
         // change) means a fresh session, so the saved one is let go.
+        const sessionTools = withDelegationTools(withEscalationTool(annotatedAgentTools(), escalationReady), delegationReady);
+        const sidecarKey = JSON.stringify({ cloud: cloudChoice, cloudName, persona: this.sidecarPersonaChoice(), tools: sessionTools });
+        if (opts.keepSession && this.provider && this.sidecarKey === sidecarKey) {
+          this.reflectProvider();
+          return;
+        }
         const sessionStore = localSessionStore();
         const firstSidecarBuild = !this.sidecarReattachTried;
         this.sidecarReattachTried = true;
         if (!firstSidecarBuild) sessionStore.save(null);
-        this.provider = createSidecarProvider(
+        // Board 01: what Hermes can see in this chat is read from the tools its session is given.
+        this.sessionToolNames = toolNamesOf(sessionTools);
+        this.replaceProvider(createSidecarProvider(
           {
             // HUP-S3.3: the persona (when chosen) travels with the session: the sidecar applies its
             // skill allowlist and tool emphasis. None = the session body is unchanged.
-            open: (p, t, persona) => (persona ? h.sessionOpen(p, t, persona) : h.sessionOpen(p, t)),
+            open: (p, t, persona) =>
+              cloudChoice
+                ? h.sessionOpenCloud(p, t, persona ?? null)
+                : persona
+                  ? h.sessionOpen(p, t, persona)
+                  : h.sessionOpen(p, t),
             send: (id, text) => h.sessionSend(id, text),
             events: (id, after, waitMs) => h.sessionEvents(id, after, waitMs),
             // HUP-S1.1: the session's last sequence number (an `after` past every event reads none).
@@ -1144,21 +1387,21 @@ export class Store {
           },
           // HUP-S3.3: the base prompt and live context; the persona travels as the choice below.
           () => this.sidecarSystemPrompt(),
-          () => withEscalationTool(annotatedAgentTools(), escalationReady),
+          () => sessionTools,
           () => this.sidecarPersonaChoice(),
-          { store: sessionStore },
-        );
+          cloudChoice && cloudName ? { store: sessionStore, cloud: { name: cloudName, model: cloudChoice.model } } : { store: sessionStore },
+        ), sidecarKey);
         this.reflectProvider();
-        if (firstSidecarBuild) void this.resumeSidecarSession(this.provider);
+        if (firstSidecarBuild && this.provider) void this.resumeSidecarSession(this.provider);
         return;
       }
       if (kind === "ask") {
         // SCL-S7.5a (D-16 extended) + K2: the local model is not serving and nothing goes to the
         // gateway by itself. No provider is chosen for the gateway: sendChat holds each message
         // and asks the member (or, under local only with no local model, says why it is not sent).
-        this.provider = createLocalStoppedProvider(
+        this.replaceProvider(createLocalStoppedProvider(
           route === "local_only" ? LOCAL_ONLY_LABEL : this.routeAsk.restart ? undefined : ASK_FIRST_NO_LOCAL_LABEL,
-        );
+        ));
         this.reflectProvider();
         return;
       }
@@ -1166,12 +1409,14 @@ export class Store {
         // HUP-S1.1 (US-1.1 AC1): the local model's agent loop runs only in the Hermes sidecar. With
         // the sidecar down (or its loop switched off) chat is a plain local reply with NO tools,
         // and it says so: the webview runs no tool loop for the local model.
-        this.provider = createSidecarDownProvider(() => this.snapshot(), (msgs, ctx) => bridge.chat.inferLocal(msgs, ctx));
+        // 0.5.4: the notice names the real case: loop switched off, not running, or status unknown.
+        this.sidecarDown = downReason(this.state.hermesSidecarLoop, sidecarReading);
+        this.replaceProvider(createSidecarDownProvider(() => this.snapshot(), (msgs, ctx) => bridge.chat.inferLocal(msgs, ctx), this.sidecarDown));
         this.reflectProvider();
         return;
       }
       // No local server + no configured default (or web-dev): the honest demo agent.
-      this.provider = createDemoProvider(() => this.snapshot());
+      this.replaceProvider(createDemoProvider(() => this.snapshot()));
       this.reflectProvider();
     } catch {
       // Any other failure while choosing a provider. Local model only stays held (the message is
@@ -1179,10 +1424,10 @@ export class Store {
       if (route === "local_only" && BRIDGE_MODE === "tauri") {
         this.routeKind = "ask";
         this.routeAsk = { restart: false, gateway: false };
-        this.provider = createLocalStoppedProvider(LOCAL_ONLY_LABEL);
+        this.replaceProvider(createLocalStoppedProvider(LOCAL_ONLY_LABEL));
       } else {
         this.routeKind = "demo";
-        this.provider = createDemoProvider(() => this.snapshot());
+        this.replaceProvider(createDemoProvider(() => this.snapshot()));
       }
       this.reflectProvider();
     }
@@ -1200,10 +1445,12 @@ export class Store {
     const kind: "local" | "real" | "demo" =
       p.kind === "local" || p.kind === "sidecar" || p.kind === "local-stopped"
         ? "local"
-        : p.kind === "real" || p.kind === "agent"
+        : p.kind === "real" || p.kind === "agent" || p.kind === "sidecar-cloud"
           ? "real"
           : "demo";
-    this.setState({ chatProviderLabel: p.label, chatProviderKind: kind });
+    // Board 01: only the sidecar loop and the gateway agent loop run tools; the others run none.
+    if (p.kind !== "sidecar" && p.kind !== "sidecar-cloud") this.sessionToolNames = p.kind === "agent" ? toolNamesOf(AGENT_TOOLS) : [];
+    this.setState({ chatProviderLabel: p.label, chatProviderKind: kind, chatHermesDown: this.sidecarDown });
   }
 
   /**
@@ -1300,59 +1547,15 @@ export class Store {
   }
 
   // ---------- CORE-A3 auth (real OIDC in Tauri; sim persona in web-dev) ----
-  /**
-   * Pull the live claim-derived auth status from the bridge and fold it into the
-   * entitlement engine (tier/org/role/entitlement) + the KYC S2 state. In a
-   * Tauri build this reads the real /userinfo entitlement claim; in web-dev it
-   * reads the sim persona. Never throws — an unavailable/failed read leaves the
-   * prior state untouched (honest).
-   */
-  async refreshAuth(): Promise<void> {
-    try {
-      const st = await bridge.auth.status();
-      this.applyAuthStatus(st);
-    } catch {
-      /* honest no-op: the auth domain reported unavailable / not signed in */
-    }
+  // L0-WP07b: the auth actions live in actions/l3/auth.ts (lane L3); these are one-line delegates.
+  /** Pull the live claim-derived auth status and fold it in; never throws (actions/l3/auth.ts). */
+  refreshAuth(): Promise<void> {
+    return l3Auth.refreshAuth(this);
   }
 
-  /**
-   * Re-establish the signed-in session on LAUNCH from the vaulted OIDC refresh
-   * token (A3), so a restart keeps the paid tier instead of dropping the member to
-   * signed-out → public/free. `bridge.auth.status()` reads only the in-memory
-   * session, which is empty on a fresh process; `bridge.auth.refresh()` silently
-   * mints a fresh session from the refresh token sealed in the custody vault. That
-   * read REQUIRES an unlocked vault (the token is a custody slot), so this must run
-   * AFTER `custodyEnsureUnlocked`. A never-signed-in user (no token) or a declined
-   * refresh fails gracefully and stays honestly signed out. After a successful
-   * refresh we re-check the LIVE entitlement (`authUserinfo`) — the federation RP
-   * rule — so the current tier (e.g. a just-raised membership) is folded, not a
-   * stale claim.
-   */
-  async resumeSession(): Promise<void> {
-    let refreshed = false;
-    try {
-      const st = await bridge.auth.refresh();
-      this.applyAuthStatus(st);
-      refreshed = true;
-    } catch {
-      // No vaulted refresh token (never signed in) or the refresh was declined —
-      // stay signed out honestly rather than fabricate a session.
-    }
-    // Live /userinfo re-check once the session is back, so the freshest entitlement
-    // (tier/expiry) is folded. Skipped when there is no session to re-check.
-    // WRAPPED: a rejection here must not skip the chain reconcile below. These are
-    // independent — the grant is a permissionless chain read that does not need a
-    // live session, and letting an auth hiccup suppress it is exactly how a paid
-    // member stays stranded (observed 2026-08-05).
-    try {
-      if (refreshed) await this.authUserinfo();
-      else await this.refreshAuth();
-    } catch {
-      /* honest no-op: entitlement display may lag; the chain read below still runs */
-    }
-    // The onboarding step state is LOCAL; the grant is on CHAIN. Re-sync them.
-    await this.reconcileOnboardingFromChain();
+  /** Re-establish the signed-in session on launch from the vaulted OIDC refresh token (actions/l3/auth.ts). */
+  resumeSession(): Promise<void> {
+    return l3Auth.resumeSession(this);
   }
 
   /**
@@ -1384,6 +1587,7 @@ export class Store {
     } catch {
       return; // transient RPC error — keep the last honest state, never fabricate
     }
+    this.markNetRead("grant");
     // Membership-renew safeguard FIRST — a real on-chain SBT must not be overridden by
     // a thin /userinfo claim into a false "renew". This runs even when onboarding is
     // already settled, because the wrongful lapse happens post-onboarding, on reopen.
@@ -1392,12 +1596,147 @@ export class Store {
       this.setState(guard);
       this.save();
     }
+    // #348 review: the bond's activated flag is observed, never persisted. Fold it from this
+    // node-independent read on every launch, settled or not, so an exited validator's rewards load
+    // even with the node stopped. A failed read stays null (unread).
+    this.setState(bondReadsFromGrant(grant));
+    // The same read carries ValidatorRegistry.stakeOf for the bond's key: fold it, so the staked
+    // figure is a reading from launch, even with the node stopped (unknown is not zero).
+    const stakeSalt = saltFromStakeWei(grant.bondedStakeWei);
+    if (stakeSalt != null) this.setState({ bondedStake: stakeSalt, bondedStakeRead: true });
+    // #349 review: the unlock block is a chain read, never persisted. Fold it on every launch too, so
+    // a settled (or fully bonded) member's grant explanation names the block. Only from a grant
+    // that is on chain; otherwise the last value stands.
+    if (isGrantOnChain(grant) && grant.unlockBlock != null) this.setState({ s5UnlockBlock: grant.unlockBlock });
     // Onboarding-step reconcile: only needed while the flow is not already settled.
     if (this.state.hasGrant && this.state.s3 === "settled" && this.state.s5 === "settled") return;
     const patch = reconciledGrantPatch(grant);
     if (!patch) return; // no real grant: leave the flow exactly as it was
     this.setState(patch);
     this.save();
+  }
+
+  /**
+   * C1-V (contract v1.1 §1) — the member's validator key in the registry: isActive, validatorInfo
+   * (status, actEpoch) and currentEpoch, the only source of the validator words. The key is
+   * `memberValidatorKey()` (C1-V5), read whether or not it has registered stake (C1-V2). Re-read at most every 60 s; between reads the last reading stands. A failed
+   * read is null (unknown), which is never shown as active.
+   */
+  private async readValidatorActivation(nodeRunning: boolean): Promise<ValidatorActivation | null> {
+    // C1-V2: read whenever the member's key is known, whatever the registry stake. A full exit sets
+    // `stakeOf` to 0 while `validatorInfo.status` is Exiting (2) or Slashed (3), so gating the read
+    // on stake > 0 would make those words unreachable. A key the registry never saw reads status 0.
+    const ACTIVE_READ_MS = 60_000;
+    if (!nodeRunning || Date.now() - this.lastActiveReadAt < ACTIVE_READ_MS) return this.state.validatorActivation;
+    this.lastActiveReadAt = Date.now();
+    try {
+      const key = await this.memberValidatorKey();
+      if (!key) {
+        // No member key yet: nothing is checked for producing under a stale key either.
+        if (this.state.validatorPubkey !== null) this.setState({ validatorPubkey: null });
+        return null;
+      }
+      // #366 F1: the chosen key is also the key the producer sample is checked against.
+      if (this.state.validatorPubkey !== key) this.setState({ validatorPubkey: key });
+      return await this.chainReads.validatorActivation(key as `0x${string}`);
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * C1-V5 — the member's validator key, the same rule as the S7 read (#354, validator_activation.rs):
+   * `MemberBond.pubkey()` once the bond has activated (it survives an exit, unlike pubkeyOfStaker),
+   * else this node's proposer key. An activated bond whose key did not read, or a grant whose bond
+   * state is unread, has NO key yet: never the node's, which may be another key. null = no key.
+   */
+  private async memberValidatorKey(): Promise<string | null> {
+    // One rule for the registry reads and the rewards read (memberKeyRule).
+    const rule = memberKeyRule(this.state);
+    if (rule.kind === "bond") return rule.key;
+    if (rule.kind === "unread") return null;
+    if (!this.validatorPubkey) {
+      const v = await bridge.node.validatorEarnings();
+      if (!/^0x[0-9a-fA-F]{64}$/.test(v.proposerPubkey)) return null;
+      this.validatorPubkey = v.proposerPubkey as `0x${string}`;
+    }
+    return this.validatorPubkey.toLowerCase();
+  }
+
+  /**
+   * C1-V V6/V7 — the catalogued chain parameters a surface needs to show durations and the
+   * validator minimum: the block time measured over the last 100 blocks and
+   * `ValidatorRegistry.minStake()`. Each is read independently; a failed read leaves null
+   * (shown as "—"), never a constant.
+   */
+  /**
+   * C1-V — the producer set: distinct `proposerPubkey` over the last 100 blocks, read in one
+   * JSON-RPC batch from rpc.citrate.ai (chain-team ruling on contract §2), at most every 5 minutes.
+   * A failed sample clears the set and records why; the surfaces show "—" plus that reason.
+   */
+  async refreshProducers(): Promise<void> {
+    const PRODUCERS_READ_MS = 5 * 60_000;
+    if (this.lastProducersAt && Date.now() - this.lastProducersAt < PRODUCERS_READ_MS) return;
+    this.lastProducersAt = Date.now();
+    try {
+      const producers = await this.chainReads.producerSample();
+      this.setState({ producers, producersError: null });
+    } catch (err) {
+      this.setState({ producers: null, producersError: String((err as Error).message ?? err) });
+    }
+    // Contract v1.1 §2: registered / eligible counts on the same cadence. A failed read is null ("—").
+    try {
+      this.setState({ validatorCounts: await this.chainReads.validatorCounts() });
+    } catch {
+      this.setState({ validatorCounts: null });
+    }
+  }
+
+  /**
+   * C1-P — read the membership price from core-membership (bridge.membership.price → Rust
+   * `membership_price`), at most every 10 minutes. A failed read clears it, so no surface shows a
+   * number that was not just read; they show the "See membership pricing" link instead.
+   */
+  async refreshMembershipPrice(): Promise<void> {
+    if (this.lastPriceReadAt && Date.now() - this.lastPriceReadAt < Store.PRICE_LIFETIME_MS) return;
+    this.lastPriceReadAt = Date.now();
+    if (this.priceExpiry) clearTimeout(this.priceExpiry);
+    try {
+      this.setState({ membershipPrice: await bridge.membership.price() });
+    } catch {
+      this.setState({ membershipPrice: null });
+    }
+    // The read price has a lifetime. When it runs out it is cleared, and re-read if a price
+    // surface is still on screen, so an open screen never shows a price older than the lifetime.
+    this.priceExpiry = setTimeout(() => {
+      this.priceExpiry = null;
+      this.lastPriceReadAt = 0;
+      this.setState({ membershipPrice: null });
+      if (this.priceWatchers > 0) void this.refreshMembershipPrice();
+    }, Store.PRICE_LIFETIME_MS);
+  }
+
+  /**
+   * C1-P — a price surface (S3, Settings billing, the Commissary) is on screen: read the price
+   * now. Returns the unsubscribe the surface calls when it unmounts.
+   */
+  watchMembershipPrice(): () => void {
+    this.priceWatchers += 1;
+    void this.refreshMembershipPrice();
+    let done = false;
+    return () => {
+      if (done) return;
+      done = true;
+      this.priceWatchers = Math.max(0, this.priceWatchers - 1);
+    };
+  }
+
+  async refreshChainParams(): Promise<void> {
+    const [secs, min] = await Promise.allSettled([this.chainReads.blockSeconds(), this.chainReads.minStakeWei()]);
+    const patch: Partial<AppState> = {};
+    patch.blockSecs = secs.status === "fulfilled" ? secs.value : null;
+    patch.minStakeWei = min.status === "fulfilled" ? min.value.toString() : null;
+    this.setState(patch);
   }
 
   /**
@@ -1420,10 +1759,20 @@ export class Store {
     this.nodeRefreshing = true;
     try {
       const st = await bridge.node.status();
+      // K3: when this answer was read. It is committed with the values below, so a poll that stalls
+      // on a later read (grant status, registry, logs) leaves Node › Status's freshness to age.
+      const statusReadAt = Date.now();
       // 40204 reroll: the node's start deleted another genesis's chain data. Say so once.
       if (st.notice && !this.nodeChainResetNotified) {
         this.nodeChainResetNotified = true;
         this.toast(st.notice);
+        // RC52: the toast is easy to miss, so Node also keeps the notice until it is dismissed.
+        const at = Date.now();
+        const notice = st.notice;
+        this.setState((s) => ({
+          networkNotice: { ...(s.networkNotice ?? { at, from: s.netKey, to: s.netKey, archived: true }), node: notice },
+        }));
+        this.save();
       }
       // REAL validator bond (SALT) from the ValidatorRegistry (pubkeyOfStaker(bond)
       // → stakeOf, via grantStatus, keyed on the member's MemberBond clone). This —
@@ -1449,13 +1798,43 @@ export class Store {
       // grant existed, and this was the only other read — but it folded ONLY the validator bond (0
       // pre-activation), so the 32k attributed stake never surfaced until a relaunch.
       let grantPatch: Partial<AppState> | null = null;
+      let grantRead = false;
+      let bondActivated = this.state.bondActivated;
+      let bondReads: Pick<AppState, "bondActivated" | "bondPubkey" | "bondUnlocked" | "bondKycVerified"> | null = null;
+      let stakeRead = this.state.bondedStakeRead;
       const needBond = st.state === "running" && bonded < 32000;
       const needGrant = !this.state.hasGrant; // attributed grant not yet reconciled this session
-      if ((needBond || needGrant) && dueForBondRead) {
+      // #348 review: the bond's activated flag is observed, never persisted. With the grant restored
+      // from disk and the node stopped, the gates above are both closed, so an unread flag gets its
+      // own read (whatever the node is doing) until it lands.
+      // C1-V5: an activated bond whose MemberBond.pubkey() did not read is unread too (its registry
+      // reads wait for the key), and chain#331: so is an un-activated bond's lock, which gates the
+      // activation offer. Both are retried on the next due poll until they land.
+      const needActivation =
+        this.state.hasGrant &&
+        (bondActivated === null ||
+          (bondActivated === true && this.state.bondPubkey === null) ||
+          (bondActivated === false && this.state.bondUnlocked === null) ||
+          // #362 B-1: an activated bond not (yet) verified on chain is re-read, so a verification
+          // made meanwhile offers Claim.
+          (bondActivated === true && this.state.bondKycVerified !== true));
+      // Unknown is not zero: the staked figure shows "—" until stakeOf has read this session, so an
+      // unread stake gets its own read whatever the node is doing (it is a public-RPC read).
+      const needStake = !stakeRead;
+      if ((needBond || needGrant || needActivation || needStake) && dueForBondRead) {
         this.lastBondReadAt = Date.now();
         try {
           const g = await bridge.membership.grantStatus(this.identity().wallet);
-          bonded = g.bondedStakeWei ? Number(BigInt(g.bondedStakeWei)) / 1e18 : 0;
+          grantRead = true;
+          // A malformed stake is not a reading: it stays unread, never a fabricated 0.
+          const salt = saltFromStakeWei(g.bondedStakeWei);
+          if (salt != null) {
+            bonded = salt;
+            stakeRead = true;
+          }
+          // #348 review: MemberBond.activated(), which outlives an exit (unlike pubkeyOfStaker).
+          bondReads = bondReadsFromGrant(g);
+          bondActivated = bondReads.bondActivated;
           // Surface the ATTRIBUTED grant (hasGrant + s5StakeWei=32k + bond status incl. the unlock
           // block), DISTINCT from the validator bond above — so a granted-but-not-yet-activated member
           // sees their locked 32k, not "0 staked". Null when the grant isn't genuinely on chain (Rule 1).
@@ -1464,7 +1843,12 @@ export class Store {
           /* honest no-op: keep the last real values, never fabricate */
         }
       }
-      const staked = bonded + this.state.selfStake;
+      // C1-V (contract v1.1 §1) — the validator words come ONLY from the registry: isActive,
+      // validatorInfo (status, actEpoch) and currentEpoch, read at most every ACTIVE_READ_MS.
+      // The key the registry is read for depends on the bond reads just folded (C1-V5).
+      if (bondReads) this.setState(bondReads);
+      const validatorActivation = await this.readValidatorActivation(st.state === "running");
+      void this.refreshProducers();
       // RE-ARM AFTER RESTART. `validatorArmed` is in-memory, and arming is what
       // respawns the node with `--mine --coinbase`. So an ALREADY-BONDED validator
       // came back from every app restart as a plain follower: synced, healthy, and
@@ -1474,13 +1858,13 @@ export class Store {
       //
       // `arm_mining_if_synced` re-checks the tip and no-ops without a coinbase or
       // when behind, so this is safe to attempt on the poll; it stops once armed.
-      if (!this.validatorArmed && bonded >= 32000 && (st.state === "running" || st.state === "starting")) {
+      if (!this.validatorArmed && bonded > 0 && (st.state === "running" || st.state === "starting")) {
         void bridge.node
           .armMining()
           .then((armed) => {
             if (armed) {
               this.validatorArmed = true;
-              this.toast("Block production re-armed — your validator is producing again.");
+              this.toast("Block production re-armed for your validator key.");
             }
           })
           .catch(() => {
@@ -1492,6 +1876,10 @@ export class Store {
         peers: st.peers,
         syncPct: st.syncPct,
         bondedStake: bonded,
+        bondedStakeRead: stakeRead,
+        ...(bondReads ?? { bondActivated }),
+        validatorActivation,
+        nodeStatusAt: statusReadAt,
       };
       // Merge the reconciled grant (hasGrant + s5StakeWei + s5BondStatus) so the 32k attributed
       // stake surfaces on the Dashboard/Wallet tiles + the model context live, without a relaunch.
@@ -1507,15 +1895,15 @@ export class Store {
       // wedge). Surface a distinct "stalled" state rather than a "syncing…" that never advances.
       // Detection lives here (we own the per-tick height); recovery is in the 30s watchdog. Peers==0
       // is a connectivity problem, not a stall — left as syncing.
-      let nextNode = mapNodeState(st.state, st.syncPct, staked);
+      let nextNode = mapNodeState(st.state, st.syncPct, validatorActivation);
       if (nextNode === "syncing") {
         if (st.height > this.nodeStallLastHeight) {
           this.nodeStallLastHeight = st.height; // advanced — reset the freeze window
           this.nodeStallSince = 0;
         } else if (st.peers > 0) {
-          const NODE_STALL_MS = 60_000; // height frozen this long while behind + peered = stalled
-          if (this.nodeStallSince === 0) this.nodeStallSince = Date.now();
-          else if (Date.now() - this.nodeStallSince >= NODE_STALL_MS) nextNode = "stalled";
+          // Monotonic clock: a wall-clock step back must not hold off (or fake) a stall.
+          if (this.nodeStallSince === 0) this.nodeStallSince = performance.now() || 1;
+          else if (performance.now() - this.nodeStallSince >= STALL_MS) nextNode = "stalled"; // contract §1, shared with the sync line
         }
       } else if (nextNode === "synced" || nextNode === "validating") {
         // Fully caught up — clear the entire stall budget (a fresh session on any later dip).
@@ -1527,9 +1915,18 @@ export class Store {
       // SCL-S0.6: a start refused by a holder of the chain database or a node port is an error
       // the member can act on (the message names the holder), not a silent "off".
       patch.nodeBlocked = st.blocked?.message ?? null;
+      // 0.5.7: a node that keeps exiting on start with the same error is named, with its line,
+      // instead of reading "Starting" between restarts.
+      patch.nodeCrashLoop = st.crashLoop ?? null;
       // The mining gate holds or disarms production (node.rs). A producer the backend disarmed
       // is no longer armed here either, so the re-arm path above retries it (still gated).
       patch.miningHold = st.miningHold ?? null;
+      // CORE-N4: the node's own syncState and its peers' announced heights (feature-detected).
+      patch.nodeSyncState = st.syncState ?? null;
+      patch.peerTips = st.peerTips ?? null;
+      // 0.5.2 RC52 — sync progress and an honest ETA: this node's height (local eth_blockNumber, only
+      // while running) against the public head (eth_blockNumber on the profile RPC, throttled).
+      patch.syncProgress = this.syncTracker.fold(st.state === "running" ? st.height : null, () => this.chainReads.publicHead(), st.peers);
       if (this.validatorArmed && !st.miningArmed && st.miningHold) this.validatorArmed = false;
       if (st.blocked && st.state === "stopped") nextNode = "error";
       if (!this.nodeStarting) patch.node = nextNode;
@@ -1543,6 +1940,8 @@ export class Store {
         /* honest no-op: keep the last real log tail, never a fabricated one */
       }
       this.setState(patch);
+      // RC52: the grant and bond shown now come from this network's chain.
+      if (grantRead) this.markNetRead("grant");
       // 0.5.2 Join funnel: the node reached sync (real poll only; the step id only, no height).
       if (patch.node === "synced" || patch.node === "validating") reachedStep("node_synced");
       // Re-seed the memory graph's personal/stake facts the moment the grant first surfaces (the
@@ -1566,7 +1965,7 @@ export class Store {
    * clone; the member then ACTIVATES it via `MemberBond.activate(pubkey, sig)` (from their own
    * EOA, the clone's `onlyMember`), which bonds the clone's principal into the registry. This
    * only ARMS the producer so the node mints its proposer key; the activation itself is the
-   * member's explicit click on S7 (`onS7Activate`), which opens the Signature Ceremony. Guards
+   * member's explicit click (`requestValidatorActivation`, from S7 or Node), which opens the Signature Ceremony. Guards
    * fail closed — a not-ready node / unlinked wallet / not-yet-granted member does not trigger.
    */
   private maybeAutoBond(): void {
@@ -1577,6 +1976,10 @@ export class Store {
     if (s.bondedStake >= 32000) return; // already a bonded validator — nothing to do
     if (!this.walletIsLinked()) return; // S4: the EOA must be the member's wallet_address
     if (!s.hasGrant) return; // the grant must have deployed + funded the bond clone (settled S5)
+    // #348/#349 review: a bond that already activated (then exited or was slashed) never re-opens
+    // activation, and neither does an Exiting / Slashed key.
+    // #348 review: only a bond that reads not activated (activated() = false); unread never opens it.
+    if (!canOfferActivation(s.bondedStake, s.validatorActivation, s.bondActivated, s.bondUnlocked)) return;
 
     // ARM the producer so the node mints `proposer.key` (the validator identity activation
     // needs). The node runs as a plain follower and NEVER mints the key on its own; arming
@@ -1721,22 +2124,43 @@ export class Store {
    * Signature Ceremony: nothing is approved or broadcast here. On approval the broadcast's tx hash
    * is persisted so the step resumes to "Pending" after a quit.
    */
-  async onS7Activate(): Promise<boolean> {
-    if (this.state.s7TxHash) {
-      // An activation is already sent and not yet observed: never offer a second one.
-      this.toast("Activation already sent — waiting for it to be included.");
+  async requestValidatorActivation(): Promise<boolean> {
+    // Every request reads the chain again: a read cached on S7 or by an earlier click (Node has
+    // no poll) may be stale in either direction. No fresh read, no ceremony. The read is asked
+    // with any recorded activation tx, so it also reconciles that tx (Node has no poll or
+    // Retry/Forget controls, so this is where a recorded tx is resolved there).
+    const fresh = await this.refreshActivation();
+    if (this.state.s7TxHash && !(fresh && (await this.releaseRecordedActivationTx()))) {
+      // An activation is already sent and not yet resolved: never offer a second one.
+      this.toast("Activation already sent — waiting for it to be included. If it stays unseen for 10 minutes, or reverts, you can activate again.");
+      return false;
+    }
+    if (!fresh) {
+      this.toast("Activation not available yet — the chain could not be read just now" + (this.state.activationError ? ` (${this.state.activationError})` : "") + ".");
       return false;
     }
     const gate = activationGate(this.state.activation, this.walletIsLinked());
     if (!gate.ready) {
-      const why = gate.checks.find((c) => c.ok !== true);
+      const blocking = gate.checks.filter((c) => c.ok !== true);
+      // The proposer key is minted by arming the producer, and arming signs nothing. When the key
+      // is the ONLY missing prerequisite, arm now (S7 arms on its own; Node has nothing else that
+      // does) and let the member click again once the key lands.
+      if (blocking.length === 1 && blocking[0].key === "key" && this.state.activation?.nodeKeyReady === false && !this.validatorArmed) {
+        if (!(await this.armProducer())) {
+          this.toast("Activation not available yet — this node has no validator key, and it did not arm block production (it arms only once caught up with the network).");
+        }
+        return false;
+      }
+      const why = blocking[0];
       this.toast("Activation not available yet — " + (why ? why.detail : "the chain has not been read"));
       return false;
     }
     return this.activateValidator({
-      // Persist the signed tx's hash before it is sent (and before any receipt poll).
+      // Show the signed tx as Pending at once; the send records it durably (Rust, fsync'd)
+      // before it reaches the node.
       onSigned: (txHash) => this.recordActivationTx(txHash),
-      // The backend refused the send before submission (e.g. no durable record): nothing was sent.
+      // Nothing was sent (the signed tx expired in the ceremony, or the backend refused the send
+      // before submission, e.g. no durable record): clear the shown tx.
       onNotSent: () => this.clearActivationTx(),
       // The re-read is a separate, later step.
       onResolved: async (approved) => {
@@ -1745,7 +2169,23 @@ export class Store {
     });
   }
 
-  /** S7 — "Explore free": enter the app without activating. Membership and tier are unchanged;
+  /**
+   * On a FRESH read, release a recorded activation tx that may safely be retried: its own receipt
+   * shows it reverted (nothing was staked), or it has gone unseen past the forget window
+   * (`canForgetActivationTx`, the same rule as S7's Forget). A pending tx, a mined successful one,
+   * or a revert reported for another hash keeps the guard. Released means forgotten in the
+   * durable record first (so a relaunch does not bring it back); if that write fails it is kept.
+   * True when released.
+   */
+  private async releaseRecordedActivationTx(): Promise<boolean> {
+    const { s7TxHash, activation } = this.state;
+    const tx = activation?.tx;
+    const reverted = !!s7TxHash && tx?.hash === s7TxHash && tx.included === true && tx.success === false;
+    if (!reverted && !this.canForgetActivationTx(Date.now())) return false;
+    return this.forgetActivationTx();
+  }
+
+  /** S7 — "Skip for now": enter the app without activating. Membership and tier are unchanged;
    *  the bond stays locked, not staked, and can be activated later from Node. */
   onS7Skip(): void {
     this.onEnter();
@@ -1753,11 +2193,9 @@ export class Store {
 
   /**
    * CORE — pull REAL wallet balances (native `liquid` SALT via eth_getBalance +
-   * the real `claimable` via ContributionAccounting + the real SELF-stake via
-   * LiquidStakingPool.balanceOf) and fold them into AppState. `staked` from the
-   * bridge is the self-stake only; the displayed staked = (grant ? 32000 : 0) +
-   * selfStake, so we fold it into `selfStake`. Failure leaves the last honest
-   * values untouched — no fabricated number (Rule 1).
+   * the real `claimable` via ContributionAccounting) and fold them into AppState.
+   * Only those fields are folded: there is no self-stake (D-9). Failure leaves the
+   * last honest values untouched — no fabricated number (Rule 1).
    */
   async refreshWallet(): Promise<void> {
     try {
@@ -1774,12 +2212,8 @@ export class Store {
         // fabricated caption (Rule 1).
         if (BRIDGE_MODE === "tauri") patch.earnSource = "chain";
       }
-      // b.staked >= 0 ⇒ a grounded self-stake read (balanceOf) — fold it. The UI
-      // adds the vaulted grant on top (hasGrant ? 32000 : 0). A negative value
-      // would mean "not grounded" — keep the local value (defensive; the real and
-      // sim bridges both return >= 0 today).
-      if (b.staked >= 0) patch.selfStake = b.staked;
       this.setState(patch);
+      this.markNetRead("balances");
     } catch {
       /* honest no-op */
     }
@@ -1802,12 +2236,13 @@ export class Store {
     try {
       const real = await bridge.wallet.activity();
       this.setState((s) => ({ activity: mergeActivity(real, s.activity) }));
+      this.markNetRead("activity");
     } catch {
       /* honest no-op: keep the last real/optimistic list, never a fabricated one */
     }
   }
 
-  /** Fold a claim-derived AuthStatus into AppState (the entitlement engine). */
+  /** Fold a claim-derived AuthStatus into AppState, the entitlement engine (actions/l3/auth.ts). */
   private applyAuthStatus(st: {
     signedIn: boolean;
     sub?: string | null;
@@ -1819,250 +2254,65 @@ export class Store {
     kycStatus: string | null;
     expiresAt?: string | null;
   }): void {
-    if (!st.signedIn) return;
-    const patch: Partial<AppState> = {};
-    // Fold the REAL identity so no prototype persona ever surfaces to a signed-in
-    // user (Rule 1). The authority issues no display-name claim, so derive a
-    // display name + initials from the email local part.
-    patch.signedIn = true;
-    patch.authSub = st.sub ?? null;
-    patch.authEmail = st.email ?? null;
-    if (st.email) {
-      const d = deriveIdentityFromEmail(st.email);
-      patch.authName = d.name;
-      patch.authInitials = d.initials;
-    }
-    // Q-A.4b item 10 — fold the REAL wallet only from a genuine wallet_address
-    // claim, and RECORD that provenance. A signed-in user with no wallet claim
-    // keeps walletFromClaim=false, so the S4 onboarding card shows "—"/pending
-    // rather than the fabricated persona `makeAddr` hash (Rule 1).
-    if (st.walletAddr) {
-      patch.walletAddr = st.walletAddr;
-      patch.walletFromClaim = true;
-    } else {
-      patch.walletFromClaim = false;
-    }
-    // BC-6.3: fold the REAL entitlement expiry verbatim (the Settings billing card
-    // renders THIS, an honest "—" when absent — never a hardcoded date). Folded in
-    // every branch below, including the expired one (it explains WHY the tier
-    // lapsed). `??` normalizes undefined → null.
-    patch.authExpiresAt = st.expiresAt ?? null;
-    // A3-03: enforce the entitlement expiry at the DECISION point — a claim whose
-    // `expiresAt` is in the past is downgraded to the free tier + lapsed, so no
-    // gated surface stays unlocked on a stale claim. A valid future expiry keeps
-    // the claimed tier and marks the entitlement active.
-    if (isExpiredClaim(st.expiresAt)) {
-      patch.tier = "free";
-      patch.entitlement = "lapsed";
-    } else if (st.tier) {
-      patch.tier = st.tier;
-      patch.entitlement = "active";
-      patch.membershipActivating = false; // the claim landed: nothing left to activate
-    } else {
-      // Signed in but the authority granted NO tier — fail closed to free so an
-      // ungranted session can never inherit a prior session's persisted paid
-      // tier (tier/entitlement are persisted keys).
-      patch.tier = "free";
-      patch.entitlement = "lapsed";
-    }
-    patch.org = st.org;
-    // The authority may omit the citrate_role claim for a plain member; a
-    // signed-in paid account is a "member" by default (never the persona's role).
-    patch.citrateRole = st.role || "member";
-    // ALF cooperative membership is a CLAIM (DGX_HANDOFF §4.3): alf_member is a
-    // citrate_role minted by the authority, never tier-derived. Gates the ALF surface.
-    patch.alfMember = patch.citrateRole === "alf_member";
-    // KYC claim → the S2 seam's five states (none/pending/verified/failed/review).
-    if (st.kycStatus === "verified") patch.s2 = "verified";
-    else if (st.kycStatus === "pending") patch.s2 = "pending";
-    else if (st.kycStatus === "failed") patch.s2 = "failed";
-    else if (st.kycStatus === "review") patch.s2 = "review";
-    this.setState(patch);
+    return l3Auth.applyAuthStatus(this, st);
   }
 
-  /** Run the real loopback-PKCE sign-in (Tauri), then fold in the claim. */
-  async authLogin(): Promise<void> {
-    const st = await bridge.auth.login();
-    this.applyAuthStatus(st);
-    // The login result may carry only id_token claims (no email/wallet). Fold
-    // the live /userinfo immediately so the real identity (email/wallet/tier)
-    // is complete on the first render — never a persona fallback for a signed-in
-    // user. Best-effort: keep the login-folded state if /userinfo is unavailable.
-    try {
-      await this.authUserinfo();
-    } catch {
-      /* honest no-op — the login-folded claim stands */
-    }
-    this.save();
+  /** Run the real loopback-PKCE sign-in (Tauri), then fold in the claim (actions/l3/auth.ts). */
+  authLogin(): Promise<void> {
+    return l3Auth.authLogin(this);
   }
 
-  /**
-   * rc.5 FIX 2: abort the in-flight browser sign-in (Cancel while "Waiting for your
-   * browser"). The pending `authLogin` then rejects with "sign-in cancelled". Never
-   * throws: a failed cancel leaves the 300 s callback timeout as the backstop.
-   */
-  async cancelSignIn(): Promise<void> {
-    try {
-      await bridge.auth.cancelLogin();
-    } catch {
-      /* honest no-op: the Rust wait still ends at its timeout */
-    }
+  /** rc.5 FIX 2: abort the in-flight browser sign-in; never throws (actions/l3/auth.ts). */
+  cancelSignIn(): Promise<void> {
+    return l3Auth.cancelSignIn(this);
   }
 
-  /** Live /userinfo entitlement re-check, folded into the entitlement engine. */
-  async authUserinfo(): Promise<void> {
-    const st = await bridge.auth.userinfo();
-    this.applyAuthStatus(st);
+  /** Live /userinfo entitlement re-check, folded into the entitlement engine (actions/l3/auth.ts). */
+  authUserinfo(): Promise<void> {
+    return l3Auth.authUserinfo(this);
   }
 
-  /**
-   * v0.5.0-rc.5 FIX 1: re-read the entitlement from BOTH sources and fold them in one
-   * synchronous step (no lapsed flash between the claim and the chain read):
-   *  - the live `/userinfo` claim (`applyAuthStatus`);
-   *  - while the claim does not read active, the on-chain grant (Tauri, with a wallet):
-   *    the full proof restores `active` via `entitlementSafeguardFromChain` (the same
-   *    rule the launch reconcile uses); partial evidence marks "activating".
-   * A chain read failure folds the claim alone (honest). Throws only if `/userinfo`
-   * itself fails, so callers decide whether that is fatal.
-   */
-  async refreshEntitlement(): Promise<void> {
-    const st = await bridge.auth.userinfo();
-    let grant: GrantStatus | null = null;
-    const member = st.walletAddr || this.state.walletAddr;
-    const claimActive = !!st.tier && !isExpiredClaim(st.expiresAt);
-    if (BRIDGE_MODE === "tauri" && member && !claimActive) {
-      try {
-        grant = await bridge.membership.grantStatus(member);
-      } catch {
-        grant = null; // transient RPC error: fold the claim alone, never fabricate
-      }
-    }
-    this.applyAuthStatus(st);
-    if (!grant) return;
-    const guard = entitlementSafeguardFromChain(this.state, grant);
-    if (guard) {
-      this.setState({ ...guard, membershipActivating: false });
-      this.save();
-      return;
-    }
-    const activating = membershipActivatingFromChain(this.state, grant);
-    if (activating !== this.state.membershipActivating) this.setState({ membershipActivating: activating });
+  /** v0.5.0-rc.5 FIX 1: re-read the entitlement from the claim and the chain in one step (actions/l3/auth.ts). */
+  refreshEntitlement(): Promise<void> {
+    return l3Auth.refreshEntitlement(this);
   }
 
-  /**
-   * FIX 1a: after a membership checkout opens (from ANY entry point: onboarding S3,
-   * Settings renew, the lapsed banner), poll the entitlement every ~10 s until it reads
-   * active, for at most ~15 min. Single instance: a second checkout only extends the
-   * window. Cancelled on sign-out. Tauri only (the sim has no server to wait for).
-   */
+  /** FIX 1a: poll the entitlement after a membership checkout opens (actions/l3/auth.ts). */
   startEntitlementPoll(): void {
-    if (BRIDGE_MODE !== "tauri") return;
-    this.entitlementPollDeadline = Date.now() + ENTITLEMENT_POLL_MAX_MS;
-    if (this.entitlementPollTimer) return;
-    this.entitlementPollTimer = setTimeout(() => void this.entitlementPollTick(), ENTITLEMENT_POLL_MS);
+    return l3Auth.startEntitlementPoll(this);
   }
 
-  /** FIX 1a: is the post-checkout entitlement poll running? */
+  /** FIX 1a: is the post-checkout entitlement poll running (actions/l3/auth.ts)? */
   entitlementPollActive(): boolean {
-    return this.entitlementPollTimer !== null;
+    return l3Auth.entitlementPollActive(this);
   }
 
-  /** FIX 1a: cancel the post-checkout entitlement poll (sign-out). */
+  /** FIX 1a: cancel the post-checkout entitlement poll, on sign-out (actions/l3/auth.ts). */
   stopEntitlementPoll(): void {
-    if (this.entitlementPollTimer) clearTimeout(this.entitlementPollTimer);
-    this.entitlementPollTimer = null;
+    return l3Auth.stopEntitlementPoll(this);
   }
 
-  private async entitlementPollTick(): Promise<void> {
-    if (!this.state.signedIn) {
-      this.stopEntitlementPoll();
-      return;
-    }
-    try {
-      await this.refreshEntitlement();
-    } catch {
-      /* transient: keep polling until the bound; never fabricate */
-    }
-    // Cancelled (sign-out) while the read was in flight.
-    if (this.entitlementPollTimer === null || !this.state.signedIn) {
-      this.entitlementPollTimer = null;
-      return;
-    }
-    const done = this.state.entitlement === "active" && !this.state.membershipActivating;
-    if (done || Date.now() >= this.entitlementPollDeadline) {
-      this.entitlementPollTimer = null;
-      return;
-    }
-    this.entitlementPollTimer = setTimeout(() => void this.entitlementPollTick(), ENTITLEMENT_POLL_MS);
+  private entitlementPollTick(): Promise<void> {
+    return l3Auth.entitlementPollTick(this);
   }
 
-  /**
-   * FIX 1b: re-check the entitlement when the window regains focus or becomes visible
-   * (the member coming back from the browser checkout). Throttled to one re-check per
-   * 30 s and only while signed in. Returns a function that removes the listeners.
-   */
+  /** FIX 1b: re-check the entitlement on focus or visibility; returns the remover (actions/l3/auth.ts). */
   installEntitlementFocusRecheck(): () => void {
-    if (typeof window === "undefined" || typeof document === "undefined") return () => {};
-    const onFocus = () => void this.recheckEntitlementOnFocus();
-    const onVisibility = () => {
-      if (document.visibilityState === "visible") void this.recheckEntitlementOnFocus();
-    };
-    window.addEventListener("focus", onFocus);
-    document.addEventListener("visibilitychange", onVisibility);
-    return () => {
-      window.removeEventListener("focus", onFocus);
-      document.removeEventListener("visibilitychange", onVisibility);
-    };
+    return l3Auth.installEntitlementFocusRecheck(this);
   }
 
-  private async recheckEntitlementOnFocus(): Promise<void> {
-    if (!this.state.signedIn) return;
-    const now = Date.now();
-    if (now - this.lastFocusRecheckAt < FOCUS_RECHECK_MIN_MS) return;
-    this.lastFocusRecheckAt = now;
-    try {
-      await this.refreshEntitlement();
-    } catch {
-      /* honest no-op: the last folded entitlement stands */
-    }
+  private recheckEntitlementOnFocus(): Promise<void> {
+    return l3Auth.recheckEntitlementOnFocus(this);
   }
 
-  /** Sign out: revoke + clear the vault slot + wipe the session, then reset. */
-  async authLogout(): Promise<void> {
-    this.stopEntitlementPoll();
-    await bridge.auth.logout();
-    this.setState({
-      tier: "free",
-      // Coherent free/no-membership state — matches the expired-claim path
-      // (tier:free + entitlement:lapsed); leaving a prior "active" would render a
-      // false membership badge on a signed-out/free account (Rule 1).
-      entitlement: "lapsed",
-      citrateRole: "member",
-      membershipActivating: false,
-      alfMember: false, // clear the ALF flag on sign-out — a signed-out account is not an ALF member (Rule 1)
-      org: null,
-      signedIn: false,
-      authSub: null,
-      authEmail: null,
-      authName: null,
-      authInitials: null,
-      walletFromClaim: false,
-    });
-    this.save();
+  /** Sign out: revoke, clear the vault slot, wipe the session, then reset (actions/l3/auth.ts). */
+  authLogout(): Promise<void> {
+    return l3Auth.authLogout(this);
   }
 
-  /** Open KYC in the browser; S2 status then arrives via userinfo polling. */
-  async kycStart(): Promise<void> {
-    // Same hazard as "Manage account", but on the compliance path: `kyc_start`
-    // opened a BARE authority URL, and the authority resolves identity from the
-    // BROWSER's cookie. A member whose browser held a different Citrate session
-    // was sent to verify THAT account — the exact failure seen 2026-08-06, where a
-    // test member's KYC opened the admin's already-verified account.
-    //
-    // Route it through the identity-aware opener so we at least hint the intended
-    // account and say plainly whose page this is. A server-side authenticated
-    // hand-off is the real fix (see handoffs/IDENTITY_ACCOUNT_HANDOFF_2026-08-06).
-    await this.openAuthorityPage("https://auth.citrate.ai/kyc/start", "identity verification");
+  /** Open KYC in the browser; the S2 status then arrives through userinfo (actions/l3/auth.ts). */
+  kycStart(): Promise<void> {
+    return l3Auth.kycStart(this);
   }
 
   /**
@@ -2071,6 +2321,19 @@ export class Store {
    * its own OIDC login today; a real signed-in handoff (shared-authority SSO) is
    * work-order WO-6. Honest toast on failure — never a silent dead click.
    */
+  /** RC52: dismiss the genesis-switch notice on Node. */
+  dismissNetworkNotice(): void {
+    this.setState({ networkNotice: null });
+    this.save();
+  }
+
+  /** RC52: a chain read owed after a genesis switch was made; its values are current again. */
+  private markNetRead(read: NetRead): void {
+    if (!this.state.netUnread.includes(read)) return;
+    this.setState((s) => ({ netUnread: s.netUnread.filter((r) => r !== read) }));
+    this.save();
+  }
+
   async openExternal(url: string): Promise<void> {
     try {
       await bridge.shell.openExternal(url);
@@ -2129,14 +2392,56 @@ export class Store {
       this.toast("Renewal opens the checkout in the desktop app.");
       return;
     }
+    await this.openMembershipCheckout();
+  }
+
+  /** Open the core-membership checkout in the browser and watch for the new entitlement. */
+  private async openMembershipCheckout(): Promise<void> {
     try {
       // Pass the signed-in email as login_hint so the browser checkout targets THIS account.
       await bridge.membership.checkout(this.state.authEmail ?? undefined);
+      // L3-WP19: the checkout is open, so the banner stops saying "lapsed" (it cannot know whether the
+      // member pays). A free member's purchase is the same step S3 records, persisted as "paying".
+      const upgrade = this.state.s3 === "idle" && neverHeldMembership(this.state);
+      this.setState(upgrade ? { membershipCheckoutAt: Date.now(), s3: "paying" } : { membershipCheckoutAt: Date.now() });
+      if (upgrade) this.save();
       // FIX 1a: watch for the new entitlement so the banner clears without a restart.
       this.startEntitlementPoll();
     } catch (err) {
       this.toast("Could not open checkout — " + String((err as Error).message ?? err));
     }
+  }
+  /**
+   * Settings › Billing "Become a member ↗" for a free user: the same guards as onboarding S3
+   * (onS3Pay) before any money moves. (1) Link first: the grant goes to the identity's wallet
+   * claim, which this device can spend from only once linked. (2) Never open checkout for an
+   * account that already holds the grant on chain (one per sub; a second order can never be
+   * granted). An unreadable chain is not evidence of a grant, as in S3. Renewal for a lapsed
+   * member stays on renewMembership: a lapsed member holds the grant and still renews.
+   */
+  async becomeMember(): Promise<void> {
+    if (BRIDGE_MODE !== "tauri") {
+      this.toast("Membership checkout opens in the desktop app.");
+      return;
+    }
+    if (this.linkBeforeCheckout("Link your wallet first — approve the link, then choose Become a member again.")) return;
+    // ONE ATTEMPT AT A TIME (core#584), as in onS3Pay: a second click while the held-grant read
+    // runs is ignored (the button is disabled too), and an attempt superseded meanwhile (sign-out
+    // ends it) opens nothing.
+    if (this.state.billingChecking) return;
+    const attempt = ++this.billingAttempt;
+    this.setState({ billingChecking: true });
+    const held = await this.readHeldGrant();
+    if (attempt !== this.billingAttempt) return;
+    this.setState({ billingChecking: false });
+    if (held) {
+      this.setState({ hasGrant: true, hasSbt: held.hasSbt });
+      this.save();
+      this.toast("This account already holds the membership grant, so there is nothing to check out. Your membership shows here once your identity claim refreshes.");
+      this.startEntitlementPoll();
+      return;
+    }
+    await this.openMembershipCheckout();
   }
   stop(): void {
     if (this.timer) clearInterval(this.timer);
@@ -2233,6 +2538,8 @@ export class Store {
     const s = this.state;
     const keep: Record<string, unknown> = {};
     for (const k of PERSIST_KEYS) keep[k] = s[k];
+    // RC52: the save names the genesis its chain reads belong to (netScope.ts).
+    keep[NET_STAMP_FIELD] = s.netKey;
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(keep));
     } catch {
@@ -2242,30 +2549,49 @@ export class Store {
 
   snapshot() {
     const s = this.state;
-    // The membership grant stakes SALT into a time-locked (≈1yr), recoverable validator bond. That
-    // stake is REAL and locked but is NOT the same as the validator bond (which is 0 until the member
-    // approves the activation ceremony). The model must be able to reconcile "0 spendable but staked",
-    // so expose both figures + the human-readable bond status (which carries the unlock block), rather
-    // than the old single `staked` that only reflected the validator bond and read 0 for a fresh member.
-    const grantStakedSalt = s.hasGrant && s.s5StakeWei ? Math.round(Number(BigInt(s.s5StakeWei)) / 1e18) : 0;
+    // The membership grant is locked in the member's MemberBond (about a year) and is NOT staked until
+    // the member activates the bond (C1-V V5). The model gets both figures (the locked grant and the
+    // registry stake) plus the bond status (which carries the unlock block), so it can explain a
+    // member with 0 spendable, 0 staked and a locked grant.
+    const grantLockedSalt = s.hasGrant && s.s5StakeWei ? Math.round(Number(BigInt(s.s5StakeWei)) / 1e18) : 0;
+    // The grant's principal: MemberBond.principal() from the activation read, else the vault's
+    // attribution (MembershipStakeVault.attributedStake). null when neither is read: never 0.
+    const principalSalt = saltFromStakeWei(s.activation?.principalWei);
+    const grantSalt = principalSalt ?? (s.hasGrant ? saltFromStakeWei(s.s5StakeWei) : null);
+    // The stake only from a stakeOf read this session (unknown is not zero).
+    const stakeSalt = readStakeSalt(s);
     return {
       height: s.height,
       peers: s.peers,
       nodeState: nodeLabelLocal(s.node),
-      // "staked" now reflects the locked membership grant (falling back to the validator bond), so the
-      // model no longer sees 0 for a granted member.
-      staked: (grantStakedSalt || s.bondedStake) + s.selfStake,
+      // C1-V V7: the ONE "staked" figure is ValidatorRegistry.stakeOf (UI truth contract §2). The
+      // locked grant is reported separately under `membership`; self-stake is not validator stake.
+      staked: stakeSalt,
+      grantSalt,
       liquid: s.liquid,
-      claimable: s.claimable,
-      earningsToday: s.earnToday,
+      // C1-V V8: validator rewards from rewardsOf only; null = not a validator / not read.
+      claimable: s.rewards ? Number(BigInt(s.rewards.claimableWei)) / 1e18 : null,
+      rewardsTotal: s.rewards ? Number(BigInt(s.rewards.totalWei)) / 1e18 : null,
+      // fxEARN: the reason Node › Rewards shows instead of Claim, so the agent never promises a claim the app refuses.
+      claimBlocked: bondClaimBlocked(s),
+      // C1-V V5: the grant facts the agent's staking reply branches on (null = no grant).
+      grant: s.hasGrant && grantLockedSalt > 0 ? { amountSalt: grantLockedSalt, unlockBlock: s.s5UnlockBlock, staked: s.bondedStake > 0, activated: s.bondActivated } : null,
       walletAddr: s.walletAddr,
       tier: s.tier,
+      // 0.5.4 WP-H12: what FL contracts this network has, payouts and the envelope, from the
+      // shipped address book and the network profile, so Hermes answers from data.
+      fl: flSnapshot(flAddressBook, ACTIVE_PROFILE),
       membership: {
-        grantStakedSalt, // the recoverable grant, locked (e.g. 32000)
-        bondStatus: s.s5BondStatus || (s.hasGrant ? "granted" : "none"), // e.g. "Staked · unlocks at block N"
-        validatorBondedSalt: s.bondedStake, // 0 until the member approves the activation ceremony
-        locked: grantStakedSalt > 0 && s.bondedStake < grantStakedSalt,
-        note: "The membership grant stakes SALT into a time-locked (about a year), recoverable validator bond. Locked stake is not spendable and is separate from the liquid balance; the bond only starts validating after the member approves the activation ceremony.",
+        grantLockedSalt, // the recoverable grant, locked (e.g. 32000)
+        bondStatus: s.s5BondStatus || (s.hasGrant ? "granted" : "none"), // e.g. "Bond locked · not staked · until block N"
+        // ValidatorRegistry.stakeOf, or null with "not read yet" before the read (never a default 0).
+        validatorBondedSalt: stakeSalt,
+        validatorBonded: stakeSalt == null ? "not read yet (ValidatorRegistry.stakeOf)" : "ValidatorRegistry.stakeOf",
+        locked: stakeSalt == null || grantSalt == null ? null : grantSalt > 0 && stakeSalt < grantSalt,
+        // C1-V V5: the one grant-custody explanation (UI truth contract §5.4), same as every surface.
+        note:
+          grantExplanation({ amountSalt: grantLockedSalt > 0 ? grantLockedSalt.toLocaleString("en-US") : null, unlockBlock: s.s5UnlockBlock, staked: s.bondedStake > 0, granted: s.hasGrant, activated: s.bondActivated }) +
+          " Locked SALT is not spendable and is separate from the liquid balance.",
       },
     };
   }
@@ -2371,17 +2697,21 @@ export class Store {
   }
 
   /**
-   * GROW-S1 — handle a `citrate://join/...` deep-link handed to the app by the OS (the one-tap
-   * cold-start hand-off from the web join page). Parses the display context, stashes it as
-   * `pendingInvite`, and routes to Groups, which surfaces it and — for a full invite-token link —
-   * redeems it. Tolerant of a `citrate://` OR `https://citrate.ai/join/...` URL (parseJoinLink handles
-   * both). A malformed URL is ignored (no crash, no fabricated invite — Rule 1).
+   * Handle a link handed to the app by the OS: a fleet pairing link, a claim link, or an invite link
+   * (`citrate://invite?…`, D-12), which opens the "Join <group>?" screen. A malformed URL is ignored
+   * (no crash, no fabricated invite — Rule 1). Nothing is sent until the member presses Join.
    */
   handleDeepLink(url: string): void {
     if (!url) return;
     // HUP-S8.2 — a fleet pairing link goes to the "Connect my machines" wizard, filled in. It is
     // checked and used only when the member presses "Pair" (the wizard verifies the signature and
     // expiry first). It never falls through to the group-invite parser below.
+    // Download gate: an access link from the download email waits on the first-run access check.
+    // Only stashed; Rust checks it when the person presses Continue. Never a group invite.
+    if (isAccessLink(url)) {
+      this.setState({ pendingAccessLink: url.trim() });
+      return;
+    }
     if (url.startsWith("citrate://pair?")) {
       if (url.length <= 2048) {
         this.setState({ pendingPairLink: url });
@@ -2417,45 +2747,34 @@ export class Store {
       this.save();
       return;
     }
-    const parts = parseJoinLink(url);
-    // GROW-S1b — an opaque short code: resolve + VERIFY the EdDSA signature before trusting anything,
-    // then show the invite. Land on Groups immediately with a "resolving…" banner so it's responsive.
-    if (parts.code) {
-      reachedStep("arrive"); // 0.5.2 Join funnel: the step id only, never the code
-      this.setState({ pendingInvite: { url, resolving: true } });
-      this.go("groups");
-      void resolveJoinCode(parts.code)
-        .then((r) =>
-          this.setState({
-            pendingInvite: { url, clusterId: r.clusterId, clusterName: r.clusterName, inviterHandle: r.inviterHandle, goal: r.goal },
-          }),
-        )
-        .catch(() => this.setState({ pendingInvite: { url, unresolved: true } }));
-      return;
-    }
-    // Self-contained link — act only if it's join-shaped (has a cluster or referrer); else ignore.
-    if (!parts.clusterId && !parts.inviter && !parts.inviterHandle) return;
-    reachedStep("arrive"); // 0.5.2 Join funnel: the step id only, never the link's contents
-    this.setState({
-      pendingInvite: {
-        url,
-        clusterId: parts.clusterId,
-        clusterName: parts.clusterName,
-        inviterHandle: parts.inviterHandle,
-        goal: parts.goal,
-      },
-    });
-    this.go("groups");
+    if (isInviteLink(url)) this.openInviteLink(url);
+  }
+
+  /** D-12 — show the "Join <group>?" screen for an invite link (deep link or paste). During setup it
+   *  waits on the onboarding screen; once set up, on Groups. Only the step id goes to the join funnel. */
+  openInviteLink(link: string): void {
+    reachedStep("arrive");
+    this.setState({ inviteLink: link.trim() });
+    if (this.state.stage === "done") this.go("groups");
+  }
+
+  /** Close the "Join <group>?" screen (joined, cancelled or dismissed). */
+  clearInviteLink(): void {
+    this.setState({ inviteLink: null });
+  }
+
+  /** Whether setup has reached the point where a Join can run (signed in, wallet ready): the wallet
+   *  step (s4) onward. `s7` is the "Activate validator" step added by core#354; it is compared as a
+   *  string so this works whether or not that step exists in this build's stage type. */
+  canJoinNow(): boolean {
+    const st: string = this.state.stage;
+    if (st === "done") return true;
+    return this.state.signedIn && ["s4", "s5", "s6", "s7"].includes(st);
   }
 
   /** HUP-S8.2 — clear the pending pairing link once the fleet wizard has taken it. */
   clearPendingPairLink(): void {
     this.setState({ pendingPairLink: null });
-  }
-
-  /** Clear the pending deep-link invite once Groups has consumed it. */
-  clearPendingInvite(): void {
-    this.setState({ pendingInvite: null });
   }
 
   /** Clear the pending claim hint once onboarding has surfaced it (or on sign-out). */
@@ -2483,22 +2802,8 @@ export class Store {
     this.setState((s) =>
       tickPatch(s, BRIDGE_MODE === "sim", Math.random, {
         nextId: () => this.mid++,
-        makePeers: (n) => this.makePeers(n),
       }),
     );
-  }
-
-  makePeers(n: number) {
-    const rows = [];
-    const cities = ["fra1", "sgp1", "nyc3", "ams2", "tok1", "sfo2"];
-    for (let i = 0; i < Math.min(5, Math.max(2, (n / 5) | 0)); i++) {
-      rows.push({
-        id: "16Uiu2HA" + Math.random().toString(36).slice(2, 8) + "…" + cities[i % cities.length],
-        dir: Math.random() < 0.5 ? "in" : "out",
-        lat: ((18 + Math.random() * 120) | 0) + " ms",
-      });
-    }
-    return rows;
   }
 
   // ---------- ceremony ----------
@@ -2590,28 +2895,78 @@ export class Store {
   }
 
   // ---------- chat ----------
-  /** HUP-S1.4 — keep a brief the sidecar accepted: a card in the thread + persisted state. This
-   *  starts nothing; the card's button runs its workflow (HUP-S3.3, `runBriefWorkflow`). */
+  // L0-WP07c: the turn engine lives in actions/l1/turn.ts (lane L1); these are one-line delegates.
+  /** HUP-S1.4: keep a brief the sidecar accepted: a card in the thread + persisted state (actions/l1/turn.ts). */
   acceptBrief(brief: Brief, markdown: string): void {
-    const msg: ChatMsg = {
-      id: "m" + ++this.mid,
-      who: "Brief",
-      text: markdown,
-      chips: [{ label: brief.workflow_available ? "brief saved · run its workflow from this card" : "brief saved · nothing is built until the workflow ships", status: "approved" }],
-      streaming: false,
-      brief,
-    };
-    this.setState((s) => ({ chatMsgs: s.chatMsgs.concat([msg]), hermesBrief: { brief, markdown, acceptedAt: Date.now() } }));
-    this.save();
-    this.scrollChat();
+    return l1Turn.acceptBrief(this, brief, markdown);
   }
 
-  /** HUP-S3.3 — the sidecar session's system prompt: the base prompt and the live context only. The
-   *  chosen persona travels as `sidecarPersonaChoice()`; the sidecar checks it and renders its
-   *  fragment itself, so a fragment kept in app state never reaches the prompt (L-23). */
+  /** HUP-S3.3: the sidecar session's system prompt: the base prompt and the live context only (actions/l1/turn.ts). */
   sidecarSystemPrompt(): string {
-    return AGENT_SYSTEM_PROMPT + "\n\nLive app context (JSON snapshot at session start): " + JSON.stringify(this.snapshot());
+    return l1Turn.sidecarSystemPrompt(this);
   }
+
+  // ---------- Board 01 — edit, retry and branch ----------
+  // L0-WP07c: edit, retry and branch live in actions/l4/threadEdit.ts (lane L4); one-line delegates.
+  /** Branch the conversation into a new thread (actions/l4/threadEdit.ts). */
+  branchChat(fromMsgId: string, opts: { text?: string; includeFrom?: boolean; attachments?: ChatAttachment[] } = {}): Promise<boolean> {
+    return l4ThreadEdit.branchChat(this, fromMsgId, opts);
+  }
+
+  // ---------- Board 01 — the worker-terms proposal card (core-rendered, HIC-1) ----------
+  // L0-WP07d: both FL proposal cards live in actions/l8/proposals.ts (lane L8); one-line delegates.
+  /** Put a worker-terms proposal card in the transcript, under reply `msgId` (actions/l8/proposals.ts). */
+  proposeWorkerTerms(terms: WorkerTerms, msgId?: string): string {
+    return l8Proposals.proposeWorkerTerms(this, terms, msgId);
+  }
+
+  private patchProposal(id: string, patch: Partial<ChatProposal>): void {
+    return l8Proposals.patchProposal(this, id, patch);
+  }
+
+  /** The member pressed Confirm on the card (HIC-1): save the terms, show the outcome (actions/l8/proposals.ts). */
+  confirmProposal(id: string): Promise<void> {
+    return l8Proposals.confirmProposal(this, id);
+  }
+
+  declineProposal(id: string): void {
+    return l8Proposals.declineProposal(this, id);
+  }
+
+  reopenProposal(id: string): void {
+    return l8Proposals.reopenProposal(this, id);
+  }
+
+  // ---------- Board 07 — a round draft from Hermes (core-rendered card) ----------
+  /** Show Hermes's round draft on a card under reply `msgId` (actions/l8/proposals.ts). */
+  proposeRoundDraft(draft: Partial<RoundDraft>, msgId?: string): string {
+    return l8Proposals.proposeRoundDraft(this, draft, msgId);
+  }
+
+  private patchRoundDraft(id: string, patch: Partial<ChatRoundDraft>): void {
+    return l8Proposals.patchRoundDraft(this, id, patch);
+  }
+
+  /** The member pressed "Review in Open a round": the draft goes to that board (actions/l8/proposals.ts). */
+  openRoundDraft(id: string): void {
+    return l8Proposals.openRoundDraft(this, id);
+  }
+
+  declineRoundDraft(id: string): void {
+    return l8Proposals.declineRoundDraft(this, id);
+  }
+
+  /** Retry an answer as a branch: its member message is sent again, on the current model (actions/l4/threadEdit.ts). */
+  retryAsBranch(answerId: string): Promise<boolean> {
+    return l4ThreadEdit.retryAsBranch(this, answerId);
+  }
+
+  /** The tools this chat's Hermes session was given (core-hosted), and whether the sidecar
+   *  loop (which also runs its own file, command and MCP tools) is the one answering. */
+  chatToolNames(): string[] {
+    return this.sessionToolNames;
+  }
+  private sessionToolNames: string[] = [];
 
   /** HUP-S3.3 — what the sidecar session applies for the chosen persona (null = none). */
   sidecarPersonaChoice(): SessionPersonaChoice | null {
@@ -2625,6 +2980,18 @@ export class Store {
   setHermesReadAloud(on: boolean): void {
     this.setState({ hermesReadAloud: on });
     if (!on) this.speech?.cancel();
+    this.save();
+  }
+
+  /** 0.5.4 — collapse the sidebar to its icons, or expand it (remembered across launches). */
+  toggleSidebar(collapsed: boolean = !this.state.sidebarCollapsed): void {
+    this.setState({ sidebarCollapsed: collapsed });
+    this.save();
+  }
+
+  /** 0.5.4 — collapse the Hermes chat's right column, or expand it (remembered across launches). */
+  toggleHermesRail(collapsed: boolean = !this.state.hermesRailCollapsed): void {
+    this.setState({ hermesRailCollapsed: collapsed });
     this.save();
   }
 
@@ -2684,6 +3051,21 @@ export class Store {
     const day = new Date(run.endedMs).toISOString().slice(0, 10);
     this.setState((st) => ({ jPages: withDaemonBullet(st.jPages || [], day, daemonBullet(run)) }));
     this.save();
+  }
+
+  /**
+   * A finished run of an entry on Hermes's schedule (the daemon tick claims it in core). An
+   * answered run posts its reply in the chat; any other outcome says how the run ended.
+   */
+  postScheduledRun(run: Pick<DaemonRunEntry, "name" | "outcome">, reply: string | null): void {
+    if (run.outcome === "answered" && reply && reply.trim()) {
+      this.setState((s) => ({
+        chatMsgs: s.chatMsgs.concat([{ id: "m" + ++this.mid, who: "Agent", text: "Scheduled · " + run.name + "\n\n" + reply.trim(), chips: [], streaming: false }]),
+      }));
+      this.toast("Hermes ran “" + run.name + "” from your schedule");
+      return;
+    }
+    this.toast("“" + run.name + "” from your schedule ended: " + run.outcome.replace(/_/g, " "));
   }
 
   /** HUP-S3.7 — speak a finished answer with the persona's voice when reading aloud is on. */
@@ -2770,7 +3152,7 @@ export class Store {
               planReported(ev.steps);
             } else if (ev.kind === "approval") {
               approvalNoted(ev.callId, ev.tool, ev.state);
-            } else if (!ac.signal.aborted) noteStep(ev.step);
+            } else if (ev.kind === "step" && !ac.signal.aborted) noteStep(ev.step);
           },
         },
       });
@@ -2830,7 +3212,7 @@ export class Store {
         this.save();
       }
       if (st.restarted && this.state.hermesSidecarLoop) await this.rebuildProvider();
-      this.toast(on ? "Hermes can run terminal commands; each one asks you first" : "Hermes terminal commands are off");
+      this.toast(on ? "Hermes can run terminal commands; outside the short list of project read and build commands, each one asks you first" : "Hermes terminal commands are off");
     } catch (e) {
       this.setState({ hermesTerminal: before });
       this.save();
@@ -2856,6 +3238,20 @@ export class Store {
   /** HUP-S3.3 + S3.7 — choose the Hermes persona (its sidecar view, fragment included), or null for
    *  the default voice. Only the prompt's voice changes; tools, approvals and gates do not. A running
    *  sidecar session keeps its prompt, so the provider is rebuilt to open a fresh one. */
+  /** D-11 (ADR P-5) — the model Hermes's loop runs on: a cloud model from a provider connected in
+   *  Settings › Models, or null for the local model. A running session keeps its model, so the
+   *  provider is rebuilt to open a fresh one. */
+  async setHermesCloudModel(choice: { providerId: string; model: string } | null): Promise<string | null> {
+    try {
+      const v = await bridge.providers.preferredSet(choice);
+      this.setState({ hermesCloudModel: v.preferred });
+    } catch (e) {
+      return e instanceof Error ? e.message : String(e);
+    }
+    void this.rebuildProvider();
+    return null;
+  }
+
   chooseHermesPersona(p: HermesPersona | null): void {
     this.setState({ hermesPersona: p });
     this.save();
@@ -2878,109 +3274,35 @@ export class Store {
     else this.save();
   }
 
-  /** HUP-S0.7 — retry a failed turn: drop the failed reply and its user message, then resend. */
-  async retryChat(failedId: string): Promise<void> {
-    const msgs = this.state.chatMsgs;
-    const idx = msgs.findIndex((m) => m.id === failedId && m.error);
-    if (idx < 0) return;
-    const text = msgs[idx].retryText ?? "";
-    const userIdx = idx - 1 >= 0 && msgs[idx - 1].who === "You" && msgs[idx - 1].text === text ? idx - 1 : -1;
-    this.setState({ chatMsgs: msgs.filter((_, i) => i !== idx && i !== userIdx) });
-    await this.sendChat(text);
+  /** HUP-S0.7: retry a failed turn: drop the failed reply and its user message, then resend (actions/l1/turn.ts). */
+  retryChat(failedId: string): Promise<void> {
+    return l1Turn.retryChat(this, failedId);
   }
 
   /** HUP-S1.1 — whether this app load already tried to pick up a saved sidecar session. */
   private sidecarReattachTried = false;
 
-  /**
-   * HUP-S1.1 (US-1.1 AC3) — after a reload, pick the saved Hermes session back up: a turn that was
-   * running (or finished while the view was gone) is shown to its end, core calls the loop asks for
-   * run through the same gates, calls that were in progress at the reload are reported as
-   * interrupted, and a session Hermes no longer has is let go with a plain notice.
-   */
-  private async resumeSidecarSession(provider: ChatProvider): Promise<void> {
-    if (!provider.reattach || this.state.chatStatus !== "ready") return;
-    const ac = new AbortController();
-    const msgId = "m" + ++this.mid;
-    let shown = false;
-    const ensure = () => {
-      if (shown) return;
-      shown = true;
-      this.setState((s) => ({ chatMsgs: s.chatMsgs.concat([{ id: msgId, who: "Agent", text: "", chips: [], streaming: true }]) }));
-    };
-    const patch = (fn: (m: ChatMsg) => ChatMsg) =>
-      this.setState((s) => ({ chatMsgs: s.chatMsgs.map((m) => (m.id === msgId ? fn(m) : m)) }));
-    let began = false;
-    const begin = () => {
-      if (began) return;
-      began = true;
-      this.turnAbort = ac;
-      beginTurn(provider.kind, `${provider.label} · resumed after reload`);
-    };
-    try {
-      const r = await provider.reattach({
-        signal: ac.signal,
-        callbacks: {
-          onStatus: (st) => {
-            if (ac.signal.aborted) return;
-            begin();
-            notePhase(st);
-            if (st === "streaming") ensure();
-            this.setState({ chatStatus: st === "done" || st === "error" ? "ready" : (st as AppState["chatStatus"]) });
-          },
-          onToken: (tk) => {
-            if (ac.signal.aborted) return;
-            ensure();
-            patch((m) => ({ ...m, text: m.text + tk }));
-            this.scrollChat();
-          },
-          onToolCall: async (call, meta) => {
-            if (ac.signal.aborted) return "stopped by the member before this ran; nothing was done.";
-            toolStarted(call.id, call.name);
-            try {
-              const result = await this.handleTool(call, msgId, ensure, meta);
-              toolFinished(call.id, true);
-              return result;
-            } catch (e) {
-              toolFinished(call.id, false);
-              throw e;
-            }
-          },
-          onCommandApproval: (p) => (ac.signal.aborted ? Promise.resolve(false) : this.approveShellRun(p)),
-          onActivity: (ev) => {
-            if (ev.kind === "file_change") {
-              ensure();
-              recordFileChange(ev.change, msgId);
-              void refreshUndoPanel(bridge.agentHarness);
-            } else if (ev.kind === "command_run") {
-              commandRan(ev);
-            } else if (ev.kind === "notice") {
-              this.toast(ev.text);
-            } else if (ev.kind === "plan" && !ac.signal.aborted) {
-              // HUP-S7.6: a resumed chat turn's plan, from the tool calls replayed after the saved point.
-              planReported(ev.steps, ev.source ?? "workflow");
-            } else if (ev.kind === "step" && !ac.signal.aborted) noteStep(ev.step);
-          },
-        },
-      });
-      if (r.kind === "gone") this.toast(r.notice);
-      if (r.kind === "resumed") {
-        ensure();
-        if (r.failure) patch((m) => ({ ...m, error: r.failure ?? undefined }));
-        endTurn(r.failure ? "failed" : "answered");
-      }
-    } catch (e) {
-      if (began) {
-        ensure();
-        const stopped = e instanceof TurnStopped || ac.signal.aborted;
-        patch((m) => ({ ...m, error: stopped ? "stopped by you" : e instanceof Error ? e.message : String(e) }));
-        endTurn(stopped ? "stopped" : "failed");
-      }
-    }
-    if (this.turnAbort === ac) this.turnAbort = null;
-    if (shown) patch((m) => ({ ...m, streaming: false }));
-    if (began) this.setState({ chatStatus: "ready" });
-    this.scrollChat();
+  private hermesFlipUnsub: (() => void) | null = null;
+
+  /** 0.5.4 — rebuild the chat provider each time the Agent slice sees Hermes start or stop. */
+  followHermes(): void {
+    if (this.hermesFlipUnsub) return;
+    this.hermesFlipUnsub = onHermesFlip(agentSlice.subscribe, agentSlice.get, () => {
+      if (this.state.hermesSidecarLoop) void this.rebuildProvider();
+    });
+  }
+
+  /** 0.5.4 — why chat is on the no-tools fallback (null = it is not). */
+  private sidecarDown: SidecarDownReason | null = null;
+
+  /** 0.5.4: before a message goes out on the no-tools fallback, read Hermes again (actions/l1/turn.ts). */
+  private recheckSidecarBeforeSend(provider: ChatProvider): Promise<ChatProvider> {
+    return l1Turn.recheckSidecarBeforeSend(this, provider);
+  }
+
+  /** HUP-S1.1 (US-1.1 AC3): after a reload, pick the saved Hermes session back up (actions/l1/turn.ts). */
+  private resumeSidecarSession(provider: ChatProvider): Promise<void> {
+    return l1Turn.resumeSidecarSession(this, provider);
   }
 
   /** HUP-S7.6 — the running turn's Stop handle (null when no turn is running). */
@@ -2989,6 +3311,8 @@ export class Store {
   private routeKind: "local" | "ask" | "demo" = "demo";
   /** K2: what a held message may offer (restart the local model / send to the gateway once). */
   private routeAsk: RouteAskOptions = { restart: false, gateway: false };
+  /** The remote chat id a held message offers: the preferred cloud model (D-11) or the preset. */
+  private remoteChatId = "gateway";
   /** SCL-S7.5a — true from launch until the app's own startup start of the local server settles. */
   private launchLocalStartPending = false;
   /** SCL-S7.5a — resolves the question for the held message (null when nothing is asked). */
@@ -2996,929 +3320,173 @@ export class Store {
   /** HUP-S3.1: the in-flight knowledge import, shared by overlapping callers. */
   private knowledgeImportRun: Promise<void> | null = null;
 
-  /** HUP-S7.6 — the active provider's kind (`ChatProvider.kind`), for the Activity monitor. */
+  /** HUP-S7.6: the active provider's kind (`ChatProvider.kind`), for the Activity monitor (actions/l1/turn.ts). */
   activeProviderKind(): string {
-    return this.provider?.kind ?? "demo";
+    return l1Turn.activeProviderKind(this);
   }
 
-  /**
-   * HUP-S7.6 — Stop the running agent turn (the Activity monitor's Stop button). The chat returns
-   * to ready at once; the provider stops before its next model request or tool call (the sidecar
-   * through its session stop route); tool calls the stopped turn asks for afterwards are not run.
-   * Approvals already open stay open for the member to decide. A no-op when nothing is running.
-   */
+  /** HUP-S7.6: Stop the running agent turn (the Activity monitor's Stop button) (actions/l1/turn.ts). */
   stopAgentTurn(): void {
-    const ac = this.turnAbort;
-    if (!ac || ac.signal.aborted) return;
-    markStopping();
-    ac.abort();
+    return l1Turn.stopAgentTurn(this);
   }
 
-  /**
-   * SCL-S7.5a (D-16 extended, US-6.2 AC5) — decide where one held message goes while the local
-   * model is configured but its server is not running. In order:
-   *  1. a fresh routing read: a local server that came back on its own is used directly;
-   *  2. while the app's own startup start of the local server is pending, wait (bounded by
-   *     `LOCAL_START_WAIT_MS`) and send locally once it is ready, without asking;
-   *  3. otherwise ask the member: restart the local model, or send this message to the gateway
-   *     this time. The gateway provider is built for this message only; the held route stays, so
-   *     the next message asks again. Restart never falls back to the gateway.
-   * Stop (the turn's abort signal) cancels at any point; nothing is sent.
-   */
-  private async routeHeldMessage(
-    msgId: string,
-    text: string,
-    signal: AbortSignal,
-  ): Promise<{ ok: true; provider: ChatProvider } | { ok: false; error: string }> {
-    const hold = (phase: "waiting" | "ask" | "restarting") => this.setState({ chatRouteHold: { msgId, phase, options: this.routeAsk } });
-    const cancelled = { ok: false as const, error: LOCAL_ASK_NOT_SENT };
-    const gone = { ok: false as const, error: "the local model is no longer set up, so this message was not sent" };
-    const localNow = async (): Promise<ChatProvider | null> => {
-      await this.rebuildProvider();
-      return this.routeKind === "local" && this.provider ? this.provider : null;
-    };
-    try {
-      let local = await localNow();
-      if (local) return { ok: true, provider: local };
-      if (this.routeKind !== "ask") return gone;
-      // K2: local only with no local model to start: nothing to offer, so say why and send nothing.
-      if (!this.routeAsk.restart && !this.routeAsk.gateway) return { ok: false, error: LOCAL_ONLY_NOT_SENT };
-      if (this.launchLocalStartPending && this.routeAsk.restart) {
-        hold("waiting");
-        const deadline = Date.now() + LOCAL_START_WAIT_MS;
-        while (this.launchLocalStartPending && Date.now() < deadline && !signal.aborted) {
-          await sleepOrAbort(LOCAL_ROUTE_POLL_MS, signal);
-          if (signal.aborted) break;
-          local = await localNow();
-          if (local) return { ok: true, provider: local };
-          if (this.routeKind !== "ask") return gone;
-        }
-        if (signal.aborted) return cancelled;
-        local = await localNow();
-        if (local) return { ok: true, provider: local };
-        if (this.routeKind !== "ask") return gone;
-      }
-      // K2: core mints the one-time consent for this message when the question opens. Core sends
-      // nothing to the gateway without it, so a failed mint offers no gateway send.
-      let consent: ChatConsent | null = null;
-      if (this.routeAsk.gateway) {
-        consent = await bridge.chat.consentPrepare(this.state.aiDefault, text).catch(() => null);
-      }
-      hold("ask");
-      const choice = await new Promise<LocalModelChoice>((resolve) => {
-        this.localModelChoice = resolve;
-        if (signal.aborted) resolve("cancel");
-        signal.addEventListener("abort", () => resolve("cancel"), { once: true });
-      });
-      this.localModelChoice = null;
-      if (choice === "cancel" || signal.aborted) return cancelled;
-      if (choice === "gateway" && this.routeAsk.gateway) {
-        // The member's explicit choice, for this one message only (never offered under local only),
-        // carried to core as the consent core minted for it.
-        if (!consent) return { ok: false, error: GATEWAY_CONSENT_UNAVAILABLE };
-        const def = consent.providerId;
-        const consentId = consent.consentId;
-        return {
-          ok: true,
-          provider: createAgentProvider(def, () => this.snapshot(), (pid, msgs, tools, ctx) =>
-            bridge.chat.inferTools(pid, msgs, tools, ctx, consentId),
-          ),
-        };
-      }
-      // Defensive: a choice that was not offered sends nothing.
-      if (choice === "gateway" || !this.routeAsk.restart) return cancelled;
-      hold("restarting");
-      const started = await this.restartLocalModel(signal);
-      if (signal.aborted) return cancelled;
-      // `restartLocalModel` is true only once the routing state is local again.
-      if (started && this.provider) return { ok: true, provider: this.provider };
-      return { ok: false, error: "the local model did not start, and nothing was sent to the gateway" };
-    } finally {
-      this.localModelChoice = null;
-      this.setState({ chatRouteHold: null });
-    }
+  /** SCL-S7.5a: decide where one held message goes while the local server is not running (actions/l1/turn.ts). */
+  private routeHeldMessage(msgId: string, text: string, signal: AbortSignal): Promise<{ ok: true; provider: ChatProvider } | { ok: false; error: string }> {
+    return l1Turn.routeHeldMessage(this, msgId, text, signal);
   }
 
-  /** SCL-S7.5a — the member's answer to the question for the held message. A no-op unless the
-   *  chat is asking right now. */
+  /** SCL-S7.5a: the member's answer to the question for the held message (actions/l1/turn.ts). */
   answerLocalModelAsk(choice: LocalModelChoice): void {
-    const resolve = this.localModelChoice;
-    const hold = this.state.chatRouteHold;
-    if (!resolve || hold?.phase !== "ask") return;
-    // K2: a choice the card does not offer (the gateway under local only, a restart with no local
-    // model) does nothing.
-    const opts = hold.options;
-    if (opts && ((choice === "gateway" && !opts.gateway) || (choice === "restart" && !opts.restart))) return;
-    this.localModelChoice = null;
-    resolve(choice);
+    return l1Turn.answerLocalModelAsk(this, choice);
   }
 
-  /**
-   * SCL-S7.5a — "Restart the local model": release the llama-server supervisor (it may be failed or
-   * backing off, which `serveStart` would refuse as already running), start it again, then wait
-   * (bounded) until the routing state is local. True only when chat now routes locally.
-   */
-  async restartLocalModel(signal?: AbortSignal): Promise<boolean> {
-    if (BRIDGE_MODE !== "tauri") return false;
-    try {
-      await bridge.model.serveStop();
-    } catch {
-      /* nothing to stop: the start below decides */
-    }
-    try {
-      await bridge.model.serveStart();
-    } catch {
-      await this.rebuildProvider();
-      return false;
-    }
-    const deadline = Date.now() + LOCAL_START_WAIT_MS;
-    for (;;) {
-      await this.rebuildProvider();
-      if (this.routeKind === "local") return true;
-      if (Date.now() >= deadline || signal?.aborted) return false;
-      await sleepOrAbort(LOCAL_ROUTE_POLL_MS, signal);
-    }
+  /** SCL-S7.5a: "Restart the local model", then wait (bounded) until routing is local (actions/l1/turn.ts). */
+  restartLocalModel(signal?: AbortSignal): Promise<boolean> {
+    return l1Turn.restartLocalModel(this, signal);
   }
 
-  /** HUP-S10.3 — whether a daemon run may start now (the local model only: daemons spend 0). */
+  /** HUP-S10.3: whether a daemon run may start now (the local model only: daemons spend 0) (actions/l1/turn.ts). */
   daemonRunAvailability(): { ok: true } | { ok: false; why: string } {
-    return daemonAvailability(this.provider?.kind, BRIDGE_MODE);
+    return l1Turn.daemonRunAvailability(this);
   }
 
-  /**
-   * HUP-S10.3 — run one claimed daemon turn on the local model (src/daemons/turn.ts). Tool calls go
-   * through `handleTool`'s gates; every effectful one is HIC-required (an explicit member decision).
-   */
+  /** HUP-S10.3: run one claimed daemon turn on the local model (src/daemons/turn.ts) (actions/l1/turn.ts). */
   runDaemonTurn(claim: Claim, signal: AbortSignal, meter: TokenMeter): Promise<string> {
-    const h = bridge.agentHarness;
-    return runDaemonTurnWith(claim, signal, meter, {
-      providerKind: this.provider?.kind,
-      systemPrompt: () => chatSystemPrompt(this.snapshot()),
-      context: () => this.snapshot(),
-      sidecar: {
-        openUnattended: (p, t, daemonId) => h.sessionOpenUnattended(p, t, daemonId),
-        send: (id, text) => h.sessionSend(id, text),
-        events: (id, after, waitMs) => h.sessionEvents(id, after, waitMs),
-        toolResult: (id, callId, status, content) => h.sessionToolResult(id, callId, status, content),
-        stop: (id) => h.sessionStop(id),
-        close: (id) => h.sessionClose(id),
-      },
-      handleTool: (call, meta, signal) => this.handleTool(call, "daemon-run", () => undefined, meta, signal),
-    });
+    return l1Turn.runDaemonTurn(this, claim, signal, meter);
   }
 
-  async sendChat(text: string): Promise<void> {
-    text = (text || "").trim();
-    if (!text || this.state.chatStatus !== "ready") return;
-    // HUP-S3.3: `/run <workflow>` runs a track workflow instead of a chat turn.
-    const cmd = parseRunCommand(text);
-    if (cmd.kind !== "none") {
-      if (this.chatInputEl) this.chatInputEl.value = "";
-      this.setState((s) => ({ chatMsgs: s.chatMsgs.concat([{ id: "m" + ++this.mid, who: "You", text, chips: [], streaming: false }]) }));
-      if (cmd.kind === "usage") {
-        this.setState((s) => ({ chatMsgs: s.chatMsgs.concat([{ id: "m" + ++this.mid, who: "Workflow", text: RUN_USAGE, chips: [], streaming: false }]) }));
-        this.scrollChat();
-        return;
-      }
-      return this.runTrackWorkflow(cmd.id);
-    }
-    if (!this.provider) return;
-    let provider = this.provider;
-    const ac = new AbortController();
-    this.turnAbort = ac;
-    const stopped = () => ac.signal.aborted;
-    const userMsg: ChatMsg = { id: "m" + ++this.mid, who: "You", text, chips: [], streaming: false };
-    this.setState((s) => ({ chatMsgs: s.chatMsgs.concat([userMsg]), chatStatus: "thinking" }));
-    if (this.chatInputEl) this.chatInputEl.value = "";
-    // SCL-S7.5a (D-16 extended): the local model is configured but its server is not running.
-    // Hold this message: wait for the app's own startup start, or ask the member. Nothing is sent
-    // to the gateway unless the member chooses that for this message.
-    if (this.routeKind === "ask") {
-      const routed = await this.routeHeldMessage(userMsg.id, text, ac.signal);
-      if (!routed.ok) {
-        this.setState((s) => ({
-          chatMsgs: s.chatMsgs.concat([
-            { id: "m" + ++this.mid, who: "Agent", text: "", chips: [], streaming: false, error: routed.error, retryText: text },
-          ]),
-          chatStatus: "ready",
-        }));
-        if (this.turnAbort === ac) this.turnAbort = null;
-        this.scrollChat();
-        this.save();
-        return;
-      }
-      provider = routed.provider;
-    }
-    beginTurn(provider.kind, provider.label);
-    const asstId = "m" + ++this.mid;
-    let started = false;
-    const ensure = () => {
-      if (started) return;
-      started = true;
-      this.setState((s) => ({ chatMsgs: s.chatMsgs.concat([{ id: asstId, who: "Agent", text: "", chips: [], streaming: true }]) }));
-    };
-    const patch = (fn: (m: ChatMsg) => ChatMsg) =>
-      this.setState((s) => ({ chatMsgs: s.chatMsgs.map((m) => (m.id === asstId ? fn(m) : m)) }));
-    // HUP-S0.6: coalesce streamed tokens — one render per ~frame instead of one full-app render
-    // per token (Root subscribes to the whole state).
-    let pending = "";
-    let flushTimer: ReturnType<typeof setTimeout> | null = null;
-    const flush = () => {
-      if (flushTimer !== null) {
-        clearTimeout(flushTimer);
-        flushTimer = null;
-      }
-      if (!pending) return;
-      const add = pending;
-      pending = "";
-      patch((m) => ({ ...m, text: m.text + add }));
-      this.scrollChat();
-    };
-    // HUP-S7.6: Stop resolves this at once, so a wedged model request never holds the chat.
-    const stopSignal = new Promise<"stopped">((resolve) =>
-      ac.signal.addEventListener("abort", () => resolve("stopped"), { once: true }),
-    );
-    try {
-      const run = provider.send({
-        // HUP-S3.3: the chosen persona rides as one leading system message (none = unchanged).
-        messages: withPersonaMessage(
-          this.state.chatMsgs
-            .filter((m) => !m.streaming && !m.error)
-            .map((m) => ({ role: m.who === "You" ? "user" : "assistant", content: m.text }))
-            .concat([{ role: "user", content: text }]),
-          this.state.hermesPersona,
-        ),
-        signal: ac.signal,
-        callbacks: {
-          onStatus: (st) => {
-            // HUP-S7.6: a stopped turn's late callbacks change nothing.
-            if (stopped()) return;
-            notePhase(st);
-            if (st === "streaming") ensure();
-            this.setState({ chatStatus: st === "done" || st === "error" ? "ready" : (st as AppState["chatStatus"]) });
-          },
-          onToken: (tk) => {
-            if (stopped()) return;
-            ensure();
-            // HUP-S0.4: keep the model's markdown intact (bold used to be stripped per token).
-            pending += tk;
-            if (flushTimer === null) flushTimer = setTimeout(flush, 32);
-          },
-          onToolCall: async (call, meta) => {
-            // HUP-S7.6: a call from a stopped turn is not run.
-            if (stopped()) return "stopped by the member before this ran; nothing was done.";
-            flush();
-            toolStarted(call.id, call.name);
-            try {
-              const result = await this.handleTool(call, asstId, ensure, meta);
-              toolFinished(call.id, true);
-              return result;
-            } catch (e) {
-              toolFinished(call.id, false);
-              throw e;
-            }
-          },
-          // HUP-S2.2: every held shell_run is decided by the member on its card.
-          onCommandApproval: (p) => (stopped() ? Promise.resolve(false) : this.approveShellRun(p)),
-          onMcpApproval: (p) => (stopped() ? Promise.resolve(false) : this.approveMcpRequest(p)),
-          onActivity: (ev) => {
-            if (ev.kind === "file_change") {
-              // HUP-S2.9: a change that happened is shown with Undo even if the turn was stopped.
-              ensure();
-              recordFileChange(ev.change, asstId);
-              void refreshUndoPanel(bridge.agentHarness);
-              return;
-            }
-            // HUP-S2.2 (US-2.2 AC3): a command run that happened is logged even if the turn stopped.
-            if (ev.kind === "command_run") {
-              commandRan(ev);
-              return;
-            }
-            if (ev.kind === "notice") {
-              this.toast(ev.text);
-              return;
-            }
-            // HUP-S7.6 (US-7.4 AC1): usage, plan, approvals and verifier verdicts for the monitor.
-            if (ev.kind === "approval") {
-              approvalNoted(ev.callId, ev.tool, ev.state);
-              return;
-            }
-            if (stopped()) return;
-            if (ev.kind === "step") noteStep(ev.step);
-            else if (ev.kind === "usage") usageReported(ev);
-            else if (ev.kind === "plan") planReported(ev.steps, ev.source ?? "workflow");
-            else if (ev.kind === "verifier") verifierReported(ev);
-          },
-        },
-      });
-      // The stopped turn may still settle later; that settlement is discarded.
-      run.catch(() => undefined);
-      const winner = await Promise.race([run.then(() => "done" as const), stopSignal]);
-      if (winner === "stopped") throw new TurnStopped();
-      flush();
-      endTurn("answered");
-      // HUP-S3.7: read the answer aloud with the persona's voice (off by default).
-      this.readAloud(this.state.chatMsgs.find((m) => m.id === asstId)?.text ?? "");
-    } catch (e) {
-      flush();
-      ensure();
-      if (e instanceof TurnStopped || stopped()) {
-        patch((m) => ({ ...m, error: "stopped by you", retryText: text }));
-        endTurn("stopped");
-      } else {
-        // HUP-S0.7: a failed/timed-out turn stays visible with Retry (it used to vanish silently).
-        console.error(e);
-        const reason = e instanceof Error ? e.message : String(e);
-        patch((m) => ({ ...m, error: reason || "the agent did not answer", retryText: text }));
-        endTurn("failed");
-      }
-    }
-    if (this.turnAbort === ac) this.turnAbort = null;
-    patch((m) => ({ ...m, streaming: false }));
-    this.setState({ chatStatus: "ready" });
-    this.scrollChat();
-    this.save();
+  sendChat(text: string, opts: { attachments?: ChatAttachment[] } = {}): Promise<void> {
+    return l1Turn.sendChat(this, text, opts);
   }
+
+  /** Board 01: the structured outcome of core's last run of a call id: "denied" when the member's
+   *  decision (or the tool's own status) said no, "error" when the tool reported an error status,
+   *  "ok" otherwise. Read once by the run timeline. */
+  private callOutcomes = new Map<string, "ok" | "denied" | "error">();
+
+  /** Take (and forget) the structured outcome of the call `id` ("ok" when none was recorded) (actions/l1/turn.ts). */
+  takeCallOutcome(id: string): "ok" | "denied" | "error" {
+    return l1Turn.takeCallOutcome(this, id);
+  }
+
+  /** #690: switch a context kind off (or back on) for the chat on screen (actions/l1/turn.ts). */
+  setChatContext(id: string, on: boolean): void {
+    return l1Turn.setChatContext(this, id, on);
+  }
+
+  /** Whether the call `id` was refused (and forget its outcome) (actions/l1/turn.ts). */
+  takeCallRefusal(id: string): boolean {
+    return l1Turn.takeCallRefusal(this, id);
+  }
+
+  // ---------- Board 01 — Stop, Steer now, Queue for after ----------
+  // L0-WP07c: Stop, Steer, Queue and the tool dispatcher live in actions/l1/turn.ts (lane L1).
+  private queueSeq = 0;
+
+  /** Whether a run is live (a message typed now is a steer or a queued follow-up) (actions/l1/turn.ts). */
+  chatRunLive(): boolean {
+    return l1Turn.chatRunLive(this);
+  }
+
+  /** Queue a follow-up to send when the live run finishes (actions/l1/turn.ts). */
+  queueChat(text: string, attachments: ChatAttachment[] = []): void {
+    return l1Turn.queueChat(this, text, attachments);
+  }
+
+  /** Steer now: stop the live run and send this message as soon as it has ended (actions/l1/turn.ts). */
+  steerChat(text: string): void {
+    return l1Turn.steerChat(this, text);
+  }
+
+  /** Take a queued follow-up back out (it is not sent) (actions/l1/turn.ts). */
+  dropQueuedChat(id: string): void {
+    return l1Turn.dropQueuedChat(this, id);
+  }
+
+  /** After a run: a steer goes at once; queued follow-ups go one per finished run (actions/l1/turn.ts). */
+  private drainChatQueue(outcome: RunOutcome): void {
+    return l1Turn.drainChatQueue(this, outcome);
+  }
+
+  /** Send a queued follow-up now (only when no run is live) (actions/l1/turn.ts). */
+  sendQueuedNow(id: string): void {
+    return l1Turn.sendQueuedNow(this, id);
+  }
+
+  /** #643 — what each conversation (by thread id) has established about deploys. */
+  private deployLedgers = new Map<string, DeployLedger>();
+
+  /** #643: the deploy ledger of the conversation on screen (actions/l1/turn.ts). */
+  private deployLedger(): DeployLedger {
+    return l1Turn.deployLedger(this);
+  }
+
+  /** #681: whether Hermes's `node` MCP server is core's own node entry (actions/l1/turn.ts). */
+  private nodeMcpTrusted(): Promise<boolean> {
+    return l1Turn.nodeMcpTrusted(this);
+  }
+
+  /** #643: fold a turn's tool results into the deploy ledger; returns the evidence (actions/l1/turn.ts). */
+  private deployEvidence(outputs: TurnToolOutput[], answerId?: string): DeployEvidence {
+    return l1Turn.deployEvidence(this, outputs, answerId);
+  }
+
+  /** #643: the final-answer check (actions/l1/turn.ts). */
+  private checkAnswerClaims(msgId: string, outputs: TurnToolOutput[]): Promise<void> {
+    return l1Turn.checkAnswerClaims(this, msgId, outputs);
+  }
+
+  /** #643: a scheduled daemon run's reply, checked the same way before it is shown or logged (actions/l1/turn.ts). */
+  private checkDaemonReply(reply: string, outputs: TurnToolOutput[]): Promise<string> {
+    return l1Turn.checkDaemonReply(this, reply, outputs);
+  }
+
   scrollChat(): void {
-    requestAnimationFrame(() => {
-      if (this.chatScrollEl) this.chatScrollEl.scrollTop = this.chatScrollEl.scrollHeight;
-      if (this.jChatScrollEl) this.jChatScrollEl.scrollTop = this.jChatScrollEl.scrollHeight;
-    });
+    return l1Turn.scrollChat(this);
   }
 
-  /**
-   * HUP-S2.2 (US-2.2 AC2) — put a held shell_run command in front of the member on the approval
-   * card (exact argv, folder, program, timeout, OS sandbox) with the HIC banner. True only when the
-   * member pressed Approve; the caller sends that decision bound to this command's id.
-   */
-  async approveShellRun(p: ShellPendingView): Promise<boolean> {
-    const r = await this.requestSig({
-      origin: "chat agent",
-      requester: "Hermes · tool " + p.tool,
-      title: "Approve a command",
-      chainless: true,
-      rows: [],
-      cost: "none, no chain transaction",
-      sponsor: "explicit decision required",
-      sponsorColor: "var(--tx-3)",
-      card: shellRunCard(p),
-      hic: { reason: SHELL_RUN_HIC_REASON },
-    });
-    return r === "approved";
+  /** HUP-S2.2 (US-2.2 AC2): put a held shell_run command on the approval card (actions/l1/turn.ts). */
+  approveShellRun(p: ShellPendingView): Promise<boolean> {
+    return l1Turn.approveShellRun(this, p);
   }
 
-  /** HUP-S10.2 — the Rust command seam for the everyday tools (null in the web preview). */
+  /** 0.5.4 WP-H4: the envelope in core: fl_envelope.rs status, fl_work.rs approve and off (actions/l1/turn.ts). */
+  flEnvelopeApi(): FlEnvelopeApi {
+    return l1Turn.flEnvelopeApi(this);
+  }
+
+  /** 0.5.4 WP-H3: the sealed worker terms in core (fl_work.rs via src/fl/workerTerms.ts) (actions/l1/turn.ts). */
+  flWorkTerms(): { load: typeof loadWorkerTerms } {
+    return l1Turn.flWorkTerms(this);
+  }
+
+  /** 0.5.4 Hermes x FL: the FL network state from the address book and eth_getCode (actions/l1/turn.ts). */
+  flNetworkState(): Promise<FlNetworkState> {
+    return l1Turn.flNetworkState(this);
+  }
+
+  /** 0.5.4 Hermes x FL: the coordinator's round binding for WorkMarket.open (actions/l1/turn.ts). */
+  flRoundBinding(): Promise<OpenBinding | null> {
+    return l1Turn.flRoundBinding(this);
+  }
+
+  /** 0.5.4 Hermes x FL: core's WorkMarket offers read model (fl_market_offers) (actions/l1/turn.ts). */
+  flMarketOffers(): Promise<MarketView> {
+    return l1Turn.flMarketOffers(this);
+  }
+
+  /** HUP-S10.2: the Rust command seam for the everyday tools (null in the web preview) (actions/l1/turn.ts). */
   everydayInvoke(): EverydayInvoke | null {
-    if (BRIDGE_MODE !== "tauri") return null;
-    return async <T,>(cmd: string, a: Record<string, unknown>) => {
-      const { invoke } = await import("../bridge/tauri/invoke");
-      return invoke<T>(cmd, a);
-    };
+    return l1Turn.everydayInvoke(this);
   }
 
-  /**
-   * HUP-S4.1 (US-4.1 AC2): put a held MCP request in front of the member with the HIC banner: an
-   * effectful MCP call after the session read untrusted content (server, tool, the exact
-   * arguments, the server's hints), or a server asking to open a page (the full address and its
-   * host; the app opens it only on Approve). True only when the member pressed Approve.
-   */
-  async approveMcpRequest(p: McpPendingView): Promise<boolean> {
-    const page = p.kind === "open_url";
-    const r = await this.requestSig({
-      origin: "chat agent",
-      requester: `Hermes · MCP server ${p.server}`,
-      title: page ? "Open a page for an MCP server" : "Approve an MCP action",
-      chainless: true,
-      rows: [],
-      cost: "none, no chain transaction",
-      sponsor: "explicit decision required",
-      sponsorColor: "var(--tx-3)",
-      card: mcpRequestCard(p),
-      hic: { reason: page ? MCP_OPEN_URL_HIC_REASON : p.reason || MCP_CALL_HIC_REASON },
-    });
-    return r === "approved";
+  /** HUP-S4.1 (US-4.1 AC2): put a held MCP request in front of the member with the HIC banner (actions/l1/turn.ts). */
+  approveMcpRequest(p: McpPendingView): Promise<boolean> {
+    return l1Turn.approveMcpRequest(this, p);
   }
 
-  async handleTool(call: ToolCall, asstId: string, ensure: () => void, meta?: ToolCallMeta, signal?: AbortSignal): Promise<string> {
-    let args: Record<string, string> = {};
-    try {
-      args = JSON.parse(call.arguments || "{}");
-    } catch {
-      /* ignore */
-    }
-    let status = "ok";
-    let result = "ok";
-    // HUP-S2.4 — every approval carries a card generated from the tool's annotations. A call the
-    // sidecar marked hic:"required" (its session read untrusted content) is decided only by the
-    // member's click: tools that ask anyway carry the HIC reason on their one ceremony; any other
-    // tool is held behind an explicit card first (fail closed).
-    const ann = annotationFor(call.name);
-    const hic: HicRequirement | undefined =
-      meta?.hic === "required" ? { reason: meta.hicReason || "this action needs your explicit approval" } : undefined;
-    // HUP-S7.6 (US-7.4 AC1): every approval this call asks for shows in the Activity monitor,
-    // pending until the member decides. `signal`: a daemon run's; its cards close when the run ends.
-    const tracked = async (decide: () => Promise<string>): Promise<string> => {
-      approvalNoted(call.id, call.name, "pending");
-      const r = await decide();
-      approvalNoted(call.id, call.name, r === "approved" ? "approved" : "declined");
-      return r;
-    };
-    const ask = (spec: CerSpec, card: ApprovalCard): Promise<string> =>
-      tracked(() => this.requestSig(hic ? { ...spec, card, hic } : { ...spec, card }, signal));
-    let held = false;
-    if (hic && !SELF_GATED_TOOLS.has(call.name)) {
-      const r = await ask(
-        {
-          origin: "chat agent",
-          requester: "dashboard agent · tool " + call.name,
-          title: "Approve an agent action",
-          chainless: true,
-          rows: [],
-          cost: "none — no chain transaction",
-          sponsor: "explicit decision required",
-          sponsorColor: "var(--tx-3)",
-        },
-        cardForCall(call.name, ann, args as Record<string, unknown>),
-      );
-      if (r !== "approved") {
-        held = true;
-        status = r;
-        result =
-          r === "expired"
-            ? `The approval for ${call.name} expired because the run ended; nothing was done.`
-            : `The member declined ${call.name}; nothing was done.`;
-      }
-    }
-    if (held) {
-      // declined at the HIC card — the tool did not run
-    } else if (call.name === ESCALATE_TOOL_NAME) {
-      // HUP-S1.5 — price first: a notice within today's budget (HIC-2), or the member's approval when
-      // over budget or when the task holds untrusted content (HIC-1). Core enforces the same order.
-      const e = bridge.escalation;
-      result = await runEscalationTool(
-        {
-          endpoints: () => e.endpoints(),
-          quote: (id, prompt, system, maxTokens) => e.quote(id, prompt, system, maxTokens),
-          prepareConfirm: async (q, shown) => (await e.confirmPrepare(q, shown)).confirmId,
-          run: (q, shown, confirmId, tainted) => e.run(q, shown, confirmId, tainted),
-          confirm: (q, reason, question) => {
-            const a = escalationApproval(q, reason, question);
-            return ask(
-              {
-                origin: "chat agent",
-                requester: "dashboard agent · tool " + ESCALATE_TOOL_NAME,
-                title: a.title,
-                chainless: true,
-                rows: a.rows,
-                cost: a.cost,
-                sponsor: "paid by you to your provider, not a chain transaction",
-                sponsorColor: "var(--warn)",
-              },
-              a.card,
-            );
-          },
-          notice: (text) => this.toast(text),
-        },
-        args as Record<string, unknown>,
-        hic,
-      );
-      status = isEscalationDeclined(result) ? "declined" : "ok";
-    } else if (call.name === "memory_assert") {
-      // Rule 1 / Q-A.4a item 8: the demo agent has NO reachable memory daemon (mem-mcp
-      // isn't bundled yet), so an approval here does NOT durably write anything. Show
-      // the real approval ceremony, but the copy must not imply a durable write
-      // occurred — it is a preview of the write the real agent would queue.
-      const r = await ask({
-        origin: "chat agent",
-        requester: "dashboard agent · tool memory_assert",
-        title: "Approve a memory write (demo — not durable)",
-        chainless: true,
-        rows: [
-          { k: "Assertion", v: "“" + (args.fact || "") + "”" },
-          { k: "Tenant", v: "personal · your capability grant" },
-          { k: "Store", v: this.state.memSocketPath ?? "memory daemon offline — nothing is written" },
-        ],
-        cost: "none — demo mode does not write to the memory graph",
-        sponsor: "no chain transaction",
-        sponsorColor: "var(--tx-3)",
-      }, fieldsCard("memory_assert", ann, { fact: args.fact || "" }, "remember a fact in your personal memory"));
-      status = r;
-      result = r;
-    } else if (call.name === "journal_append") {
-      const entry = args.entry || "work note";
-      const today = new Date().toISOString().slice(0, 10);
-      const page = (this.state.jPages || []).find((p) => p.id === "d-" + today);
-      const before = page ? page.blocks.join("\n") : "";
-      const after = (before ? before + "\n" : "") + "@agent " + entry;
-      const r = await ask({
-        origin: "chat agent",
-        requester: "dashboard agent · tool journal_append",
-        title: "Write to your journal",
-        chainless: true,
-        rows: [
-          { k: "Entry", v: "“" + entry + "”" },
-          { k: "Page", v: today + " · daily note" },
-          { k: "Store", v: "local journal — off-chain, encrypted at rest" },
-        ],
-        cost: "none — local journal write",
-        sponsor: "no chain transaction",
-        sponsorColor: "var(--tx-3)",
-      }, diffCard("journal_append", ann, "journal/" + today, before, after));
-      if (r === "approved") {
-        this.setState((st) => {
-          const pages = st.jPages.slice();
-          let pg = pages.find((p) => p.id === "d-" + today);
-          if (!pg) {
-            pg = { id: "d-" + today, title: today, kind: "daily", pinned: false, blocks: [] };
-            pages.unshift(pg);
-          }
-          const upd = { ...pg, blocks: pg.blocks.concat(["@agent " + entry]) };
-          return { jPages: pages.map((p) => (p.id === upd.id ? upd : p)) };
-        });
-        this.save();
-      }
-      status = r;
-      result = r;
-    } else if (call.name === "app_navigate") {
-      const route = ["wallet", "node", "storage", "comms", "commissary", "settings", "dashboard"].indexOf(args.route) >= 0 ? args.route : "dashboard";
-      this.go(route);
-      result = "ok";
-    } else if (call.name === "chain_read") {
-      result = JSON.stringify(this.snapshot());
-    } else if (call.name === "memory_search") {
-      // W3.3 — REAL semantic search over the mem graph (docs or personal). Returns
-      // real hits or honest emptiness (Rule 1 — never a fabricated Citrate fact).
-      // HUP-S3.1: knowledge tenants (the bundled corpus) answer with passages + citations.
-      const { tenant, passages } = memorySearchTarget(args.tenant);
-      try {
-        const res = await bridge.memory.search(tenant, args.query || "", memorySearchBudget(passages), passages ? { passages } : undefined);
-        result = formatMemoryHits(res);
-      } catch (e) {
-        result = "memory search unavailable: " + (e instanceof Error ? e.message : String(e));
-      }
-    } else if (call.name === "memory_recall") {
-      const tenant = args.tenant === "personal" ? "personal" : "citrate-docs";
-      try {
-        const res = await bridge.memory.recall(tenant, 6);
-        result = formatMemoryHits(res);
-      } catch (e) {
-        result = "memory recall unavailable: " + (e instanceof Error ? e.message : String(e));
-      }
-    } else if (call.name === "journal_read") {
-      // WP4.2 — READ the local journal (read-only, immediate). Honest-empty on no
-      // pages / no match; never fabricates entries (Rule 1).
-      const today = new Date().toISOString().slice(0, 10);
-      result = formatJournalForAgent(this.state.jPages || [], args.page, today);
-    } else if (call.name === "docs_link") {
-      result = "ok";
-    } else if (call.name === "node_status") {
-      try {
-        result = JSON.stringify(await bridge.node.status());
-      } catch (e) {
-        result = "node status unavailable: " + (e instanceof Error ? e.message : String(e));
-      }
-    } else if (call.name === "staking_status") {
-      try {
-        result = JSON.stringify(await bridge.wallet.balances());
-      } catch (e) {
-        result = "wallet read unavailable: " + (e instanceof Error ? e.message : String(e));
-      }
-    } else if (call.name === "groups_list") {
-      try {
-        result = JSON.stringify(await bridge.groups.list());
-      } catch (e) {
-        result = "groups unavailable: " + (e instanceof Error ? e.message : String(e));
-      }
-    } else if (call.name === "group_roster") {
-      try {
-        result = JSON.stringify(await bridge.groups.roster(args.group || ""));
-      } catch (e) {
-        result = "roster unavailable: " + (e instanceof Error ? e.message : String(e));
-      }
-    } else if (call.name === "group_create") {
-      // PBA-L7b-002: creating a group is a state change the member approves; the agent proposes.
-      const kind = ["channel", "dm", "forum"].indexOf(args.kind) >= 0 ? (args.kind as "channel" | "dm" | "forum") : "channel";
-      const name = args.name || "New group";
-      const r = await ask({
-        origin: "chat agent",
-        requester: "dashboard agent · tool group_create",
-        title: "Create an encrypted group",
-        chainless: true,
-        rows: [
-          { k: "Name", v: "“" + name + "”" },
-          { k: "Kind", v: kind },
-          { k: "Store", v: "your comms daemon — end-to-end encrypted, no chain transaction" },
-        ],
-        cost: "none — local group creation",
-        sponsor: "no chain transaction",
-        sponsorColor: "var(--tx-3)",
-      }, fieldsCard("group_create", ann, { name, kind }, "create the encrypted group “" + name + "”"));
-      status = r;
-      if (r !== "approved") {
-        result = "the member declined creating the group; nothing was created.";
-      } else {
-        try {
-          const g = await bridge.groups.create(kind, name);
-          result = "created group “" + g.name + "” (id " + g.id + "). It's end-to-end encrypted; invite people next.";
-        } catch (e) {
-          result = "couldn't create the group: " + (e instanceof Error ? e.message : String(e));
-        }
-      }
-    } else if (call.name === "group_invite") {
-      // PBA-L7b-002: an invite link is a one-click, no-approval ADMISSION bearer. The member
-      // approves minting it, and the link goes to the member (clipboard) — never back into the
-      // model context, where an injected instruction could exfiltrate it.
-      const group = args.group || "";
-      const forHandle = args.forHandle || "shared link";
-      const r = await ask({
-        origin: "chat agent",
-        requester: "dashboard agent · tool group_invite",
-        title: "Mint a one-click invite link",
-        chainless: true,
-        rows: [
-          { k: "Group", v: group || "(none given)" },
-          { k: "For", v: forHandle },
-          { k: "Effect", v: "whoever opens the link joins the group in one click, with no further approval (14 days)" },
-        ],
-        cost: "none — no chain transaction",
-        sponsor: "no chain transaction",
-        sponsorColor: "var(--tx-3)",
-      }, fieldsCard("group_invite", ann, { group: group || "(none given)", for: forHandle }, "mint a one-click invite link to group " + (group || "(none given)")));
-      status = r;
-      if (r !== "approved") {
-        result = "the member declined minting an invite link; no link exists.";
-      } else {
-        try {
-          const { link } = await bridge.invites.create(group, forHandle);
-          this.copy(link, "Invite link copied — share it with " + forHandle);
-          result =
-            "Minted a one-click invite link for the group and copied it to the member's clipboard. The link is deliberately NOT shown to you; tell the member it is on their clipboard.";
-        } catch (e) {
-          result = "couldn't mint an invite: " + (e instanceof Error ? e.message : String(e));
-        }
-      }
-    } else if (call.name === "directory_find") {
-      try {
-        const platform = args.platform === "discord" ? "discord" : "x";
-        const hits = await bridge.social.directorySearch(platform, (args.query || "").replace(/^@/, ""));
-        result = hits.length ? JSON.stringify(hits) : "nobody with that handle has opted into the directory (Citrate never resolves a handle without consent).";
-      } catch (e) {
-        result = "directory unavailable: " + (e instanceof Error ? e.message : String(e));
-      }
-    } else if (call.name === "skills_list") {
-      // Both catalogs: the on-chain SkillRegistry AND the local instruction-skills the agent authored.
-      // PBA-L7b-002: the on-chain registry is permissionless — its strings are fenced as UNTRUSTED data.
-      const [onChain, local] = await Promise.all([
-        bridge.agentHarness.registrySkills().catch(() => []),
-        bridge.agentSkills.list().catch(() => []),
-      ]);
-      result = JSON.stringify({ local }) + "\n" + fenceUntrusted("on-chain SkillRegistry entries", onChain);
-    } else if (call.name === "skill_write") {
-      // WRITE (local file only — no chain/keys). Author a reusable instruction-skill on this device.
-      // PBA-L7b-002: a saved skill is a persistent instruction the agent later runs, so it is never
-      // silently overwritten — replacing an existing one needs the member's approval.
-      const name = String(args.name || "");
-      const description = String(args.description || "");
-      const instructions = String(args.instructions || "");
-      const existingBody = () => bridge.agentSkills.read(name).catch(() => "");
-      if (hic) {
-        // HIC: even a new skill (normally saved without asking) waits for the member, who sees the
-        // diff against whatever is saved under that name.
-        const before = await existingBody();
-        const r = await ask(
-          {
-            origin: "chat agent",
-            requester: "dashboard agent · tool skill_write",
-            title: before ? "Overwrite a saved skill" : "Save a new skill",
-            chainless: true,
-            rows: [
-              { k: "Skill", v: "“" + name + "”" },
-              { k: "Store", v: "local file on this device" },
-            ],
-            cost: "none — local file",
-            sponsor: "no chain transaction",
-            sponsorColor: "var(--tx-3)",
-          },
-          diffCard("skill_write", ann, "skills/" + name, before, instructions),
-        );
-        status = r;
-        if (r !== "approved") {
-          result = `The member declined; the skill "${name}" was not saved.`;
-        } else {
-          try {
-            const skill = await bridge.agentSkills.write(name, description, instructions, before !== "");
-            result = `Saved the skill "${skill.name}" (id: ${skill.slug}) with the member's approval.`;
-            void this.refreshLocalSkills();
-          } catch (e) {
-            result = "couldn't save the skill: " + (e instanceof Error ? e.message : String(e));
-          }
-        }
-      } else {
-        try {
-          const skill = await bridge.agentSkills.write(name, description, instructions, false);
-          result = `Saved the skill "${skill.name}" (id: ${skill.slug}) on this device. Run it later with skill_run, or list it with skills_list.`;
-          void this.refreshLocalSkills();
-        } catch (e) {
-          const msg = e instanceof Error ? e.message : String(e);
-          if (!msg.startsWith("SKILL_EXISTS")) {
-            result = "couldn't save the skill: " + msg;
-          } else {
-            const before = await existingBody();
-            const r = await ask({
-              origin: "chat agent",
-              requester: "dashboard agent · tool skill_write",
-              title: "Overwrite a saved skill",
-              chainless: true,
-              rows: [
-                { k: "Skill", v: "“" + name + "” (already exists — this REPLACES it)" },
-                { k: "New instructions", v: instructions.slice(0, 600) + (instructions.length > 600 ? " …" : "") },
-                { k: "Store", v: "local file on this device" },
-              ],
-              cost: "none — local file",
-              sponsor: "no chain transaction",
-              sponsorColor: "var(--tx-3)",
-            }, diffCard("skill_write", ann, "skills/" + name, before, instructions));
-            status = r;
-            if (r !== "approved") {
-              result = `The member declined; the existing skill "${name}" was not overwritten.`;
-            } else {
-              try {
-                const skill = await bridge.agentSkills.write(name, description, instructions, true);
-                result = `Replaced the skill "${skill.name}" (id: ${skill.slug}) with the member's approval.`;
-                void this.refreshLocalSkills();
-              } catch (e2) {
-                result = "couldn't save the skill: " + (e2 instanceof Error ? e2.message : String(e2));
-              }
-            }
-          }
-        }
-      }
-    } else if (call.name === "widget_create") {
-      // HUP-S10.3 — WRITE (a local widget file). Always asks: the member sees the source and the
-      // data it declares before anything is saved. It runs only in the widget sandbox.
-      const name = String(args.name || "").trim();
-      const description = String(args.description || "");
-      const html = String(args.html || "");
-      let rawQueries: unknown = (args as Record<string, unknown>).queries;
-      if (typeof rawQueries === "string") {
-        try {
-          rawQueries = JSON.parse(rawQueries);
-        } catch {
-          rawQueries = [rawQueries];
-        }
-      }
-      const queries = Array.isArray(rawQueries) ? rawQueries.map(String) : [];
-      const unknown = queries.filter((q) => !isWidgetQuery(q));
-      if (!name || !html.trim()) {
-        result = "A widget needs a name and its HTML; nothing was saved.";
-      } else if (unknown.length) {
-        result = `Widgets can only read ${WIDGET_QUERIES.join(", ")}; ${unknown.join(", ")} is not available. Nothing was saved.`;
-      } else {
-        const r = await ask(
-          {
-            origin: "chat agent",
-            requester: "dashboard agent · tool widget_create",
-            title: "Add a widget to your home",
-            chainless: true,
-            rows: [
-              { k: "Widget", v: "“" + name + "”" },
-              { k: "Reads", v: queries.length ? queries.join(", ") : "no data" },
-              { k: "Runs", v: "in a sandbox: no network, no app commands, read-only data it declared" },
-            ],
-            cost: "none, a local file",
-            sponsor: "no chain transaction",
-            sponsorColor: "var(--tx-3)",
-          },
-          diffCard("widget_create", ann, "widgets/" + name, "", html),
-        );
-        status = r;
-        const api = widgetsApi();
-        if (r !== "approved") {
-          result = `The member declined; the widget "${name}" was not saved.`;
-        } else if (!api) {
-          result = "Widgets need the desktop app; nothing was saved.";
-        } else {
-          try {
-            const w = await api.save({ name, description, html, queries, author: "hermes" });
-            void refreshWidgets();
-            result = `Saved the widget "${w.name}" on the member's Hermes home with their approval.`;
-          } catch (e) {
-            result = "couldn't save the widget: " + (e instanceof Error ? e.message : String(e));
-          }
-        }
-      }
-    } else if (call.name === "skill_run") {
-      // Load the authored playbook back into the loop; the model then executes it with its tools.
-      try {
-        const body = await bridge.agentSkills.read(String(args.name || ""));
-        result = `Running skill "${args.name}". Follow these steps now, using your tools; any chain/write step still needs the member's approval:\n\n${body}`;
-      } catch (e) {
-        result = "couldn't load that skill: " + (e instanceof Error ? e.message : String(e));
-      }
-    } else if (call.name === "models_list") {
-      try {
-        const [reg, local] = await Promise.all([
-          bridge.modelsCatalog.registry().catch(() => []),
-          bridge.modelsCatalog.local().catch(() => []),
-        ]);
-        result = JSON.stringify({ local }) + "\n" + fenceUntrusted("on-chain ModelRegistry entries", reg);
-      } catch (e) {
-        result = "model list unavailable: " + (e instanceof Error ? e.message : String(e));
-      }
-    } else if (call.name === "get_verified_source") {
-      // HUP-S4.3 — READ: CitrateScan's verified source/ABI/compiler, fenced as untrusted data.
-      if (!isAddress(args.address)) {
-        result = "get_verified_source needs a contract address (0x + 40 hex). Nothing was looked up.";
-      } else {
-        try {
-          result = formatVerifiedSourceForAgent(await bridge.contracts.verifiedSource(args.address));
-        } catch (e) {
-          result = "verified-source lookup unavailable: " + (e instanceof Error ? e.message : String(e));
-        }
-        }
-    } else if (call.name === "contract_view") {
-      // HUP-S6.7 / US-6.3 AC2 — READ: an eth_call through core's contract_view_call (no effect,
-      // no approval); a non-view function is refused, the result is fenced as untrusted data.
-      result = await runContractView(bridge.contracts, args as Record<string, unknown>);
-    } else if (call.name === "belnap_codec") {
-      // US-9.2 AC2 — READ: local 0x0110 input encoding / output decoding over the call's own args.
-      result = belnapCodecTool(args as Record<string, unknown>);
-    } else if (call.name === "fl_round_plan") {
-      // HUP-S9.4: a read. Core reads the coordinator and this device and explains the plan.
-      try {
-        const plan = await bridge.flRounds.plan(proposalFromToolArgs(args as Record<string, unknown>));
-        result = formatPlanForAgent(plan);
-      } catch (e) {
-        result = "couldn't plan a round: " + (e instanceof Error ? e.message : String(e));
-      }
-    } else if (call.name === "fl_round_start") {
-      // HUP-S9.4 (HIC-1): the member decides on a card showing core's plan; only an Approve asks
-      // core to record the start for that exact hash. A hic:"required" reason rides the same card.
-      let plan: FlRoundPlan | null = null;
-      try {
-        plan = await bridge.flRounds.lookupPlan(String(args.planHash || ""));
-      } catch (e) {
-        result = "couldn't find that plan: " + (e instanceof Error ? e.message : String(e));
-      }
-      if (plan) {
-        const p = plan;
-        const out = await approveAndStartRound(
-          { requestSig: (spec) => tracked(() => this.requestSig(spec)), start: (h) => bridge.flRounds.start(h) },
-          p,
-          "chat agent",
-          (spec) => {
-            const fields: Record<string, unknown> = { coordinator: spec.rows[0]?.v ?? "", plan: p.planHash };
-            if (p.proposal.roundId) fields.round = p.proposal.roundId + " (writes consent for this round only)";
-            const card = fieldsCard("fl_round_start", ann, fields, "join the federated round of plan " + p.planHash.slice(0, 12));
-            return hic ? { ...spec, card, hic } : { ...spec, card };
-          },
-        );
-        status = out.status;
-        result = out.message;
-      }
-    } else if (isEverydayTool(call.name)) {
-      // HUP-S10.2: Google Sheets, Hermes's schedule and Google Calendar. Reads run as reads; the two
-      // writes (gsheets_append, schedule_add) ask on an approval card and run only on Approve.
-      const out = await runEverydayTool(call.name, args as Record<string, unknown>, ann, {
-        invoke: this.everydayInvoke(),
-        ask,
-        nowSecs: () => Math.floor(Date.now() / 1000),
-      });
-      status = out.status;
-      result = out.result;
-    } else if (call.name === "contract_deploy") {
-      // WRITE: assemble the creation tx as a PENDING ceremony the member approves (Rule 3).
-      try {
-        const view = await bridge.contracts.deploy({
-          bytecodeHex: args.bytecodeHex || "",
-          ...(args.constructorArgsHex ? { constructorArgsHex: args.constructorArgsHex } : {}),
-        });
-        this.openWalletReview("deploy", "Deploy contract", view, undefined, undefined, {
-          card: chainCard("contract_deploy", ann, view, "network gas"),
-          hic,
-          // HUP-S6.4: the READY D-4 gate record core checked for exactly this bytecode.
-          ...(view.gate ? { deployGate: view.gate } : {}),
-        });
-        result = "Proposed the contract deploy — it's waiting in the Signature Ceremony. Approve it to broadcast the creation tx to 40204; I never deploy on your behalf.";
-      } catch (e) {
-        const msg = e instanceof Error ? e.message : String(e);
-        // HUP-S6.4 (D-4): core refused because the deploy gate is not READY for this bytecode.
-        result = /Deploy refused/.test(msg)
-          ? msg + " Explain this to the member in plain words; do not retry the deploy until the deploy gate passes for this exact bytecode."
-          : "couldn't prepare the deploy: " + msg;
-      }
-    }
-    // A daemon run's card closed with its run: whatever the branch did with the outcome, nothing ran.
-    if (status === "expired") result = `The approval for ${call.name} expired because the run ended; nothing was done.`;
-    const label =
-      call.name.replace("_", ".") +
-      (args.query ? " · " + args.query : "") +
-      (status === "approved" ? " · approved" : status === "declined" ? " · declined" : status === "expired" ? " · expired" : " ✓");
-    ensure();
-    this.setState((s) => ({
-      chatMsgs: s.chatMsgs.map((m) => (m.id === asstId ? { ...m, chips: m.chips.concat([{ label, status }]) } : m)),
-    }));
-    return result;
+  handleTool(call: ToolCall, asstId: string, ensure: () => void, meta?: ToolCallMeta, signal?: AbortSignal): Promise<string> {
+    return l1Turn.handleTool(this, call, asstId, ensure, meta, signal);
   }
 
   // ---------- Hermes P5 — user skills (prompt-skills) ----------
@@ -4170,7 +3738,11 @@ export class Store {
     this.startNode();
   }
 
-  startNode(): void {
+  /**
+   * Start the node. Resolves to the reason the start was refused, or null when nothing refused it
+   * (Node › Services shows the reason on the node row; other callers may ignore it).
+   */
+  startNode(): Promise<string | null> {
     // IDEMPOTENT START (onboarding-snag fix). The launch autostart already brings the node
     // up, so a second startNode() — from the S5 provisioning step or a user tap — would ask
     // the supervisor to spawn an already-live node and get `AlreadyRunning`, which used to
@@ -4182,9 +3754,9 @@ export class Store {
     ) {
       this.setState({ nodeIntent: "run" });
       void this.refreshNode();
-      return;
+      return Promise.resolve("the app already has the node starting or running");
     }
-    this.setState({ node: "prov", nodeIntent: "run", syncPct: 0, logs: [], peerRows: [] });
+    this.setState({ node: "prov", nodeIntent: "run", syncPct: 0, logs: [] });
     if (BRIDGE_MODE === "tauri") {
       // Spawn the REAL supervised node (bridge.node.start → node.rs). The 2s
       // poller (refreshNode) then folds live state/height/peers as it boots +
@@ -4198,13 +3770,13 @@ export class Store {
       void bridge.node.startIpfs().catch(() => {
         /* honest no-op: IPFS unavailable (dev/web) — the node still produces */
       });
-      void bridge.node
-        .start()
-        .then(() => {
+      return bridge.node.start().then(
+        async (): Promise<string | null> => {
           this.nodeStarting = false;
-          return this.refreshNode();
-        })
-        .catch((e) => {
+          await this.refreshNode();
+          return null;
+        },
+        (e: unknown) => {
           this.nodeStarting = false;
           // Surface the REAL failure. Tauri rejects a Rust `Err(String)` as a
           // plain string (not an Error), so an `instanceof Error` gate would
@@ -4215,42 +3787,50 @@ export class Store {
           // AlreadyRunning is NOT a failure — the node is already up (a race past the
           // idempotent guard above). Fold the live state and proceed; never scare the
           // user with "could not start" when the node is in fact running.
+          // The reason still goes back to the caller: from Node › Services this start was refused
+          // (a supervisor already holds the node's slot).
           if (/already running/i.test(reason)) {
             void this.refreshNode();
-            return;
+            return reason;
           }
           this.setState({ node: "error" });
           this.toast("Could not start the node: " + reason);
-        });
-      return;
+          return reason;
+        },
+      );
     }
     setTimeout(() => {
-      this.setState({ node: "syncing", syncPct: 2, peerRows: this.makePeers(8) });
+      this.setState({ node: "syncing", syncPct: 2 });
       this.save();
     }, 1500);
+    return Promise.resolve(null);
   }
 
   /** Stop the node. Tauri: release the real supervisor (bridge.node.stop). */
-  stopNode(): void {
+  /** Stop the node. Resolves to the reason the stop was refused, or null (see `startNode`). */
+  stopNode(): Promise<string | null> {
     // Explicit member action — remember it so launch does NOT restart the node.
-    this.setState({ node: "off", nodeIntent: "stopped", peers: 0, logs: [], syncPct: 0, peerRows: [] });
+    this.setState({ node: "off", nodeIntent: "stopped", peers: 0, logs: [], syncPct: 0 });
     if (BRIDGE_MODE === "tauri") {
       // Only claim the supervisor was released once the real stop RESOLVES — the
       // optimistic "off" reflects intent, but the toast must not overstate.
-      void bridge.node
+      const done = bridge.node
         .stop()
-        .then(() => {
+        .then(async (): Promise<string | null> => {
           this.toast("Node stopped — supervisor released");
-          return this.refreshNode();
+          await this.refreshNode();
+          return null;
         })
-        .catch(() => {
+        .catch((e: unknown) => {
           this.toast("Stop requested — the supervisor releases on the next poll");
+          return e instanceof Error ? e.message : typeof e === "string" && e.trim() ? e : "the stop was not confirmed";
         });
       this.save();
-      return;
+      return done;
     }
     this.toast("Node stopped — supervisor released");
     this.save();
+    return Promise.resolve(null);
   }
 
   // ---------- CORE-BC-3: local model (download + verify + serve) ----------
@@ -4263,12 +3843,34 @@ export class Store {
     this.modelRefreshing = true;
     try {
       const st = await bridge.model.status();
-      const patch: Partial<AppState> = { modelState: st.state, modelError: null };
-      if (st.state === "downloading") {
+      // While a download call is in flight the backend may not have written its `.part` yet
+      // (disk check, first request): that reads as notPresent, never as a reason to show the
+      // Download button again.
+      const state = st.state === "notPresent" && this.modelDownloadInFlight ? "downloading" : st.state;
+      const patch: Partial<AppState> = {
+        modelState: state,
+        modelError: state === "error" ? this.state.modelError : null,
+        modelBytesPerSec: null,
+        modelEtaSecs: null,
+        modelRetryInSecs: null,
+        modelRetryReason: null,
+      };
+      if (st.state === "downloading" || st.state === "paused") {
         patch.modelDownloadedBytes = st.downloadedBytes;
         patch.modelTotalBytes = st.totalBytes;
+      }
+      if (st.state === "downloading") {
+        patch.modelBytesPerSec = st.bytesPerSec ?? null;
+        patch.modelEtaSecs = st.etaSecs ?? null;
+        patch.modelRetryInSecs = st.retryInSecs ?? null;
+        patch.modelRetryReason = st.lastError ?? null;
       } else if (st.state === "error") {
         patch.modelError = st.msg;
+      }
+      // An error the download call reported stays on screen until the next start.
+      if (this.state.modelState === "error" && !this.modelDownloadInFlight && (st.state === "notPresent" || st.state === "downloading")) {
+        patch.modelState = "error";
+        patch.modelError = this.state.modelError;
       }
       this.setState(patch);
       // If the local model is verified-Ready, SPAWN the llama-server sidecar so
@@ -4290,29 +3892,109 @@ export class Store {
     }
   }
 
-  /** Start (or resume) the STREAMED model download, then poll `model.status()`
-   * like `startNode` polls the node. On completion it auto-verifies; `ready` is
-   * only ever reached from a real verify. An honest error surfaces on failure —
-   * chat then falls back to the gateway/demo (never a fake "verified"). */
-  startModelDownload(): void {
-    this.setState({ modelState: "downloading", modelError: null });
+  /** Read the onboarding model options (the member's choice and the free disk space). */
+  async loadModelOptions(): Promise<void> {
+    try {
+      const o = await bridge.model.options();
+      this.setState({ modelChoice: o.chosen, modelFreeBytes: o.freeBytes ?? null });
+    } catch {
+      /* honest no-op: the step shows no disk figure */
+    }
+  }
+
+  /** Start (or resume) the STREAMED model download + verify, polling `model.status()` for real
+   * progress. `model` picks the default or the smaller pinned model (and becomes the choice).
+   * The backend retries a lost connection on its own while the app is open, verifies, and on a
+   * checksum mismatch downloads once more from the start, so this resolves at `ready` or rejects
+   * with plain words. A second start while one runs attaches to it (the backend waits on it).
+   * A pause rejects; the status then reads `paused`, which is shown as paused, not as an error. */
+  startModelDownload(model?: "default" | "small"): void {
+    const gen = ++this.modelGen;
+    const patch: Partial<AppState> = { modelState: "downloading", modelError: null, modelRetryInSecs: null, modelRetryReason: null };
+    if (model && model !== this.state.modelChoice) {
+      patch.modelChoice = model;
+      patch.modelDownloadedBytes = 0;
+      patch.modelTotalBytes = LOCAL_MODELS[model].sizeBytes;
+      patch.modelBytesPerSec = null;
+      patch.modelEtaSecs = null;
+    }
+    this.setState(patch);
     this.save();
+    this.modelDownloadInFlight = true;
     // Poll the real status every 2s so the progress bar reflects real bytes.
     if (!this.modelTimer) this.modelTimer = setInterval(() => void this.refreshModel(), 2000);
     void bridge.model
-      .download()
+      .download(model)
       .then(async () => {
-        // Download resolved: verify (streams the file through SHA-256). Only a
-        // matching hash reaches "ready".
+        if (gen !== this.modelGen) return;
+        this.modelDownloadInFlight = false;
         await this.refreshModel();
-        await this.verifyModel();
+        // The download call verifies; verify here only if the status does not read ready yet.
+        if (this.state.modelState !== "ready") await this.verifyModel();
+        else {
+          this.toast("Local model verified, SHA-256 matched. Chat can run on this computer.");
+          void this.serveLocalAndRoute();
+          this.stopModelPoll();
+        }
+        void this.loadModelOptions();
       })
-      .catch((e) => {
-        this.setState({ modelState: "error", modelError: e instanceof Error ? e.message : "download failed" });
-        this.toast("Model download failed — " + (e instanceof Error ? e.message : "unknown") + ". Chat will use the gateway.");
+      .catch(async (e: unknown) => {
+        if (gen !== this.modelGen) return;
+        this.modelDownloadInFlight = false;
+        const reason = modelFailureReason(e, "download failed");
+        let st: ModelStatus | null = null;
+        try {
+          st = await bridge.model.status();
+        } catch {
+          st = null;
+        }
+        if (gen !== this.modelGen) return;
+        if (st?.state === "paused") {
+          this.setState({ modelState: "paused", modelDownloadedBytes: st.downloadedBytes, modelTotalBytes: st.totalBytes, modelError: null, modelBytesPerSec: null, modelEtaSecs: null, modelRetryInSecs: null, modelRetryReason: null });
+          this.stopModelPoll();
+          return;
+        }
+        if (st?.state === "ready") {
+          this.setState({ modelState: "ready", modelError: null });
+          this.stopModelPoll();
+          void this.serveLocalAndRoute();
+          return;
+        }
+        this.setState({ modelState: "error", modelError: reason, modelRetryInSecs: null, modelRetryReason: null });
+        this.toast("Model download stopped: " + reason + " Chat uses the gateway meanwhile.");
         this.stopModelPoll();
+        void this.loadModelOptions();
         this.save();
       });
+  }
+
+  /** Pause the running download; its progress is kept and Resume continues from the same byte. */
+  pauseModelDownload(): void {
+    void bridge.model
+      .pause()
+      .then(() => this.refreshModel())
+      .catch(() => {
+        /* the next poll shows the real state */
+      });
+  }
+
+  /** Switch to the smaller pinned model (a slow connection or a full disk). The default model's
+   * partial download, if any, is paused and kept. */
+  chooseSmallerModel(): void {
+    const wasRunning = this.modelDownloadInFlight;
+    const go = () => this.startModelDownload("small");
+    if (wasRunning) {
+      void bridge.model.pause().catch(() => undefined).finally(go);
+    } else go();
+  }
+
+  /** Go back to the default model (its own partial download resumes). */
+  chooseDefaultModel(): void {
+    const wasRunning = this.modelDownloadInFlight;
+    const go = () => this.startModelDownload("default");
+    if (wasRunning) {
+      void bridge.model.pause().catch(() => undefined).finally(go);
+    } else go();
   }
 
   /** Stream-verify the downloaded model (SHA-256 == the pinned hash). On a match
@@ -4324,15 +4006,16 @@ export class Store {
       await bridge.model.verify();
       await this.refreshModel(); // reads the EARNED `ready` from the bridge
       if (this.state.modelState === "ready") {
-        this.toast("Local model verified — SHA-256 matched. Chat can run on-device.");
+        this.toast("Local model verified, SHA-256 matched. Chat can run on this computer.");
         // Spawn llama-server AND route chat to it once it's healthy (the cold-load takes tens of
         // seconds; serveLocalAndRoute polls readiness before switching the provider off demo).
         void this.serveLocalAndRoute();
       }
       this.stopModelPoll();
     } catch (e) {
-      this.setState({ modelState: "error", modelError: e instanceof Error ? e.message : "verify failed" });
-      this.toast("Model verify failed — " + (e instanceof Error ? e.message : "checksum mismatch") + ". Chat will use the gateway.");
+      const reason = modelFailureReason(e, "verify failed");
+      this.setState({ modelState: "error", modelError: reason });
+      this.toast("Model verify failed: " + reason + " Chat uses the gateway meanwhile.");
       this.stopModelPoll();
     }
     this.save();
@@ -4346,10 +4029,32 @@ export class Store {
    * switches the SERVED local model for a local pick (modelsSlice.selectModel restarts
    * llama-server); the gateway is the always-ready default, so picking it needs no restart.
    */
-  selectModel(id: string, choices: ModelChoice[]): void {
-    if (!canSelect(id, choices)) return; // phantom id — never persist a non-choice
+  /**
+   * D-11 — a cloud choice (a model of a provider connected in Settings › Models) is stored in core
+   * as the preferred model (`providers_preferred_set`, which checks the provider can take calls),
+   * and the provider is rebuilt so the next Hermes turn runs on it through the core model proxy.
+   * A local or gateway choice clears a stored cloud model, so the pick in the chat is what answers.
+   * Returns core's refusal (nothing changes then), or null.
+   */
+  async selectModel(id: string, choices: ModelChoice[]): Promise<string | null> {
+    if (!canSelect(id, choices)) return null; // phantom id — never persist a non-choice
+    const chosen = choices.find((c) => c.id === id);
+    if (chosen?.source === "cloud" && chosen.cloud) {
+      const err = await this.setHermesCloudModel(chosen.cloud);
+      if (err) return err;
+      this.setState({ activeModelId: id });
+      this.save();
+      return null;
+    }
     this.setState({ activeModelId: id });
     this.save();
+    if (this.state.hermesCloudModel) return this.setHermesCloudModel(null);
+    return null;
+  }
+
+  /** The router id shown as selected: the stored cloud model while one is set, else the stored id. */
+  routerActiveId(): string | null {
+    return activeRouterId(this.state.activeModelId, this.state.hermesCloudModel);
   }
 
   /**
@@ -4358,15 +4063,16 @@ export class Store {
    * chat never routes to a not-ready (still-downloading / not-pulled) model.
    */
   routerActive(choices: ModelChoice[]): ModelChoice {
-    return resolveActive(this.state.activeModelId, choices);
+    return resolveActive(this.routerActiveId(), choices);
   }
 
   /** Honestly SKIP the local model: chat routes to the gateway/demo. This is an
    * opt-out, not a failure — no fabricated "ready". */
   skipModel(): void {
-    this.stopModelPoll();
+    // A running download keeps going in the background (and its progress keeps showing).
+    if (!this.modelDownloadInFlight) this.stopModelPoll();
     this.setState({ modelSkipped: true });
-    this.toast("Skipped local model — chat runs on the gateway (or demo). You can download it later in Settings.");
+    this.toast("Skipped the local model. Chat runs on the gateway; you can download it any time in Settings, Models.");
     this.save();
   }
 
@@ -4425,51 +4131,78 @@ export class Store {
   }
 
   /**
-   * CORE-C2 — pull the REAL claimable from the chain and fold it into state.
-   * Reads `ContributionAccounting.claimable(vaultAddress)` via `eth_call` on
-   * 40204 through the bridge (data source: eth_call, Rule 11). On success the
-   * claimable becomes a chain value (`earnSource: "chain"`); a fresh node
-   * honestly reads 0. There is NO per-source breakdown from chain — the sim
-   * `earnVal`/`earnPin`/`earnComp` are left as-is and the Earning tab labels them
-   * as off-chain estimates (Rule 1 / I-3: no fabricated on-chain split).
-   *
-   * Failures (locked vault, RPC blip) are swallowed to a toast — the tab keeps
-   * showing the last honest value rather than a fabricated one.
+   * C1-V V8 — the member's validator rewards, from `ValidatorRegistry.rewardsOf(proposerPubkey)`
+   * (via `node_validator_earnings`) and nothing else (UI truth contract §1 Rewards, §2). With no
+   * registered stake and no activated bond there are no validator rewards: `rewards` is null and the
+   * Rewards tab says "Not a validator". An activated bond is read whatever its stake (#348 review):
+   * after a full exit the stake is 0 but the bond can still claim the key's matured rewards. `ContributionAccounting.claimable` is not in the contract's catalog and is
+   * no longer shown as rewards. A failed read keeps `rewards` null (unknown is not zero) and says so.
    */
   async refreshEarnings(): Promise<void> {
-    // W1.4 FIRST, for a REGISTERED validator. `node_validator_earnings` reads
-    // `rewardsOf(proposerPubkey)` on the ValidatorRegistry — the actual accrual for
-    // producing blocks. It has existed since W1.4 and had NO caller: the app showed
-    // `ContributionAccounting.claimable` instead, which node.rs itself documents as
-    // "the wrong read" for a validator. A bonded member therefore saw 0.00 earnings
-    // no matter how many blocks they proposed.
-    //
-    // Only meaningful once the bond is the registry's staker; before that it
-    // honestly returns zeros, so we fall through to the contribution read rather
-    // than pin a validator's display at zero.
-    if (this.state.bondedStake >= 32000) {
-      try {
-        const v = await bridge.node.validatorEarnings();
-        const total = Number(BigInt(v.totalWei)) / 1e18;
-        const claimable = Number(BigInt(v.claimableWei)) / 1e18;
-        this.setState({ earnVal: total, claimable, earnSource: "chain" });
-        this.save();
-        return;
-      } catch {
-        /* fall through to the contribution read — never fabricate */
-      }
+    // #556: every call starts a new generation, so a read still in flight from an earlier call never
+    // writes over what this call (or a later one) decides, early returns included.
+    const gen = ++this.earningsGen;
+    const gate = this.earningsGate();
+    if (gate.kind === "skip") {
+      this.setState(gate.patch);
+      return;
     }
+    const { key, ruleKey } = gate;
+    // A result is committed only while this is the newest call and the member-key rule, read again
+    // now, still names the key that was read. Otherwise the current rule decides what is shown.
+    const commit = (patch: Pick<AppState, "rewards" | "rewardsError">, toast?: string) => {
+      if (gen !== this.earningsGen) return;
+      const now = this.earningsGate();
+      if (now.kind === "skip") {
+        this.setState(now.patch);
+        return;
+      }
+      if (now.ruleKey !== ruleKey) {
+        this.setState({ rewards: null, rewardsError: "your validator key changed while its rewards were being read, so those figures aren't shown" });
+        return;
+      }
+      this.setState(patch);
+      if (toast) this.toast(toast);
+    };
+    // Contract rule 2: an empty or malformed figure is unknown, never 0.
+    const dec = (w: unknown): string | null => (typeof w === "string" && /^[0-9]+$/.test(w) ? BigInt(w).toString() : null);
     try {
-      const e = await bridge.agent.earnings();
-      // Wei string → SALT number for the prototype's numeric display.
-      const salt = Number(BigInt(e.claimableWei)) / 1e18;
-      this.setState({ claimable: salt, earnSource: "chain" });
-      this.save();
+      const v = await bridge.node.validatorEarnings(key);
+      const keyMismatch = earningsKeyCheck(key, v.proposerPubkey);
+      if (keyMismatch) {
+        commit({ rewards: null, rewardsError: keyMismatch });
+        return;
+      }
+      const totalWei = dec(v.totalWei);
+      const claimableWei = dec(v.claimableWei);
+      if (totalWei == null || claimableWei == null) {
+        commit({ rewards: null, rewardsError: "node_validator_earnings returned a figure that isn't a number" });
+        return;
+      }
+      commit({ rewards: { totalWei, claimableWei }, rewardsError: null });
     } catch (err) {
-      // Honest: no fabricated fallback. Keep the prior value, note the source.
-      this.toast("Claimable unavailable — " + String((err as Error).message ?? err));
+      const msg = String((err as Error).message ?? err);
+      commit({ rewards: null, rewardsError: msg }, "Validator rewards unavailable — " + msg);
     }
   }
+
+  /**
+   * #394 / #391 / #556 — what the rewards read may do in the current state. No registered stake and
+   * no activated bond: no validator rewards (`rewards` null, no reason). An unread key reads nothing
+   * and says why. Otherwise read rewardsOf for the member's validator key (C1-V5):
+   * MemberBond.pubkey() once the bond has activated, the node's own key (no key sent) when none has.
+   */
+  private earningsGate():
+    | { kind: "skip"; patch: Pick<AppState, "rewards" | "rewardsError"> }
+    | { kind: "read"; key: string | undefined; ruleKey: string } {
+    if (!readsValidatorRewards(this.state.bondedStake, this.state.bondActivated)) {
+      return { kind: "skip", patch: { rewards: null, rewardsError: null } };
+    }
+    const rule = memberKeyRule(this.state);
+    if (rule.kind === "unread") return { kind: "skip", patch: { rewards: null, rewardsError: rule.reason } };
+    return { kind: "read", key: rule.kind === "bond" ? rule.key : undefined, ruleKey: memberKeyRuleKey(this.state) };
+  }
+
 
   /**
    * CORE-C2-F-1 (@rule8) — the REAL Claim. This REPLACES the old sim-ceremony
@@ -4490,7 +4223,7 @@ export class Store {
    * THE MODEL (ADR-2026-07-25 + the 2026-07-28 handoff plan). Participation is
    * un-gated: a paid member is provisioned and can run the node, produce blocks and
    * accrue earnings with no KYC at all. Verification is the qualifier for VALUE
-   * LEAVING — claiming rewards and withdrawing stake.
+   * LEAVING — claiming rewards.
    *
    * Re-checks LIVE (`/userinfo`) rather than trusting the cached claim: a stale
    * local `s2` must never authorize a payout, and an unreachable authority REFUSES
@@ -4498,10 +4231,10 @@ export class Store {
    *
    * HONEST LIMIT — READ THIS BEFORE CALLING IT ENFORCEMENT. This is an app-side
    * product default, NOT a gate. The member holds their own key and can call
-   * `claimRewards` / `requestWithdrawal` directly against the 40204 contracts,
-   * bypassing this entirely. It is beta-acceptable for a known member set; it is
-   * not a compliance control. The contract-side gate (a KYC attestation the pool
-   * and registry honour) is a separate deliverable.
+   * `claimRewards` directly against the 40204 contracts, bypassing this
+   * entirely. It is beta-acceptable for a known member set; it is not a
+   * compliance control. The contract-side gate (a KYC attestation the bond and
+   * registry honour) is a separate deliverable.
    */
   async assertPayoutKyc(action: string): Promise<boolean> {
     try {
@@ -4519,22 +4252,57 @@ export class Store {
         : this.state.s2 === "failed"
           ? "Your last verification did not pass."
           : "Verify your identity to withdraw.";
-    this.toast(action + " requires identity verification. " + detail + " Your earnings keep accruing in the meantime.");
+    this.toast(action + " requires identity verification. " + detail);
     return false;
   }
 
   async claimRewards(): Promise<void> {
-    // Payout gate: KYC is required to take SALT out (participation is not gated).
-    if (!(await this.assertPayoutKyc("Claiming earnings"))) return;
+    // C1-V review round 2: choose the claim path from the SAME signal Rust's user_claim uses
+    // (grant_status::claims_through_bond: bondDeployed && (hasValidator || bondActivated)), read now.
+    // Registry stake is NOT that signal, and neither is hasValidator alone: after a full exit both
+    // read 0 / false, yet the activated bond can still claim the key's matured rewards. If the
+    // grant status cannot be read, stop with the reason.
+    let validator: boolean;
+    let pubkey: string | null = null;
+    let bondKycVerified = false;
+    try {
+      const g = await bridge.membership.grantStatus(this.identity().wallet);
+      validator = g.bondDeployed && (g.hasValidator || g.bondActivated === true);
+      // #394 / #416: the bond claims for MemberBond.pubkey(); the pre-check reads that key's rewardsOf.
+      pubkey = g.bondPubkey ?? null;
+      bondKycVerified = g.isKycVerified === true;
+      // Fold the fresh bond reads, so Node › Earning's Claim follows what was just read.
+      this.setState(bondReadsFromGrant(g));
+    } catch (err) {
+      this.toast("Claim unavailable — could not read your validator status: " + String((err as Error).message ?? err));
+      return;
+    }
+    // Payout gate (KYC is required to take SALT out; participation is not gated). Contract v1.2 §1
+    // (#362 B-1): the bond's claimRewards() requires MemberBond.isKycVerified() and reverts
+    // KycRequired otherwise, so the bond path is gated on the chain's flag alone; the identity
+    // provider's kyc_status claim is never a substitute. The other path keeps the live identity check.
+    if (validator) {
+      if (!bondKycVerified) {
+        this.toast("Claiming rewards needs identity verification on chain: MemberBond.isKycVerified() reads false, and the bond's claimRewards() requires it.");
+        return;
+      }
+      if (!pubkey) {
+        this.toast("Claim unavailable — your bond's validator key isn't read yet (MemberBond.pubkey()). Try again in a moment.");
+        return;
+      }
+    } else if (!(await this.assertPayoutKyc("Claiming rewards"))) {
+      return;
+    }
     let res: Awaited<ReturnType<typeof bridge.agent.claim>>;
     try {
-      res = await bridge.agent.claim();
+      // A validator's pre-check reads rewardsOf(bond key).claimableNow, the figure "Claimable now" shows.
+      res = await bridge.agent.claim(validator ? { validator, pubkey } : { validator });
     } catch (err) {
       this.toast("Claim unavailable — " + String((err as Error).message ?? err));
       return;
     }
     if (res.kind === "nothing") {
-      this.toast("No claimable earnings — nothing to claim.");
+      this.toast("No validator rewards claimable now — nothing to claim.");
       return;
     }
     // Q-E.1 (@rule8, P0) — a REAL pending ceremony exists (res.view). STOP: surface
@@ -4563,26 +4331,6 @@ export class Store {
     // the decoded intent and click Approve before anything broadcasts. No signing
     // happens from code.
     this.openWalletReview("send", "Send SALT", view);
-  }
-
-  /**
-   * CORE (@rule8) — a REAL LiquidStakingPool stake (`deposit()`). Builds the
-   * pending ceremony (bridge.wallet.stake → wallet_stake), then approves +
-   * broadcasts the real 40204 deposit tx (B1.4). NEVER mutates the local balance
-   * and NEVER fabricates a hash — the staked figure re-reads from chain after
-   * settle (refreshWallet → balanceOf). Mirrors walletSend. Web-dev cannot settle
-   * — honest message, no fake stake. `amountWei` is a decimal wei string.
-   */
-  async walletStake(amountWei: string): Promise<void> {
-    let view: Awaited<ReturnType<typeof bridge.wallet.stake>>;
-    try {
-      view = await bridge.wallet.stake(amountWei);
-    } catch (err) {
-      this.toast("Stake unavailable — " + String((err as Error).message ?? err));
-      return;
-    }
-    // Q-E.1 (@rule8, P0) — STOP: surface the decoded deposit for human approval.
-    this.openWalletReview("stake", "Add stake", view);
   }
 
   /**
@@ -4629,6 +4377,20 @@ export class Store {
    */
   async proposeContractCall(input: { address: string; calldata: string; valueWei: string; label: string }): Promise<{ proposed: true }> {
     if (this.state.walletReview) throw new Error("another approval is already waiting in the main window; finish it first");
+    // FL G-SEC PAY-15: one proposal at a time. A second call while core is still opening the
+    // first ceremony (before walletReview is set) is refused, so a double press signs nothing twice.
+    if (this.contractCallInFlight) throw new Error("a contract call is already being prepared; wait for its review");
+    this.contractCallInFlight = true;
+    try {
+      return await this.proposeContractCallOnce(input);
+    } finally {
+      this.contractCallInFlight = false;
+    }
+  }
+
+  private contractCallInFlight = false;
+
+  private async proposeContractCallOnce(input: { address: string; calldata: string; valueWei: string; label: string }): Promise<{ proposed: true }> {
     // The label becomes the review's title, so the main window checks it against the calldata
     // instead of trusting the pop-out: its selector must equal the call's first 4 bytes.
     let selector = "";
@@ -4679,30 +4441,39 @@ export class Store {
    * bond CLONE), then STOPS and surfaces the decoded tx for human approval. The tx is
    * sent from the member EOA to the clone and carries NO value — the 32k already lives
    * in the clone. On approval it broadcasts (B1.4): the clone forwards its principal
-   * into ValidatorRegistry, the node enters the active set, and it begins producing +
-   * earning the subsidy. Only meaningful once the node is synced + its proposer.key is
+   * into ValidatorRegistry. The registry records an activation epoch; the validator reads
+   * "Registered · active from epoch N" until currentEpoch reaches it (contract v1.1 §1). Only meaningful once the node is synced + its proposer.key is
    * minted AND the bond is deployed + funded; a not-ready node (or web-dev) errors
    * honestly — never a fabricated activation.
    */
-  async activateValidator(hooks?: {
+  /**
+   * Arm the block producer so the node mints its proposer key (`arm_mining_if_synced`, which
+   * re-checks the network tip and no-ops if the node is not caught up). Signs nothing. True when
+   * armed; a failure is an honest no-op the caller reports.
+   */
+  private async armProducer(): Promise<boolean> {
+    let armed = false;
+    try {
+      armed = await bridge.node.armMining();
+    } catch {
+      armed = false;
+    }
+    if (armed) {
+      this.validatorArmed = true;
+      this.toast("Block production armed — minting your validator key, then activation opens.");
+    }
+    return armed;
+  }
+
+  private async activateValidator(hooks?: {
     onSigned?: WalletReview["onSigned"];
     onNotSent?: WalletReview["onNotSent"];
     onResolved?: WalletReview["onResolved"];
   }): Promise<boolean> {
-    // Every entry (S7 and Node) reconciles with the chain AND the durable record first: after a
-    // restart nothing is in memory, and only this read brings back a recorded send. No fresh read,
-    // no ceremony (a record may exist). While a recorded send is unresolved, never build a second
-    // ceremony for the same bond.
-    if (!(await this.refreshActivation())) {
-      this.toast("Activation not available yet — the chain could not be read just now" + (this.state.activationError ? ` (${this.state.activationError})` : "") + ".");
-      return false;
-    }
+    // Defence in depth: the guarded entry (requestValidatorActivation) reconciles a recorded
+    // activation tx first; this one never builds a second ceremony while one is recorded.
     if (this.state.s7TxHash) {
       this.toast("Activation already sent — waiting for it to be included.");
-      return false;
-    }
-    if (this.state.activation?.bondActivated === true) {
-      this.toast("Your bond is already activated; there is nothing to sign.");
       return false;
     }
     // ARM FIRST. The node runs as a plain follower and never mints `proposer.key`
@@ -4716,19 +4487,7 @@ export class Store {
     // the node is not caught up or has no coinbase, so calling it here is safe and
     // idempotent. The key appears a few seconds later on respawn, so we do NOT open
     // a ceremony on this pass — we say what is happening and let the caller retry.
-    if (!this.validatorArmed) {
-      let armed = false;
-      try {
-        armed = await bridge.node.armMining();
-      } catch {
-        /* honest no-op: surfaced by the registerValidator error below */
-      }
-      if (armed) {
-        this.validatorArmed = true;
-        this.toast("Block production armed — minting your validator key, then activation opens.");
-        return false; // retry once the key lands
-      }
-    }
+    if (!this.validatorArmed && (await this.armProducer())) return false; // retry once the key lands
     let view: Awaited<ReturnType<typeof bridge.node.registerValidator>>;
     try {
       view = await bridge.node.registerValidator();
@@ -4742,7 +4501,7 @@ export class Store {
     // The bond's principal as READ (MemberBond.principal), never a hard-coded 32,000. The tx moves
     // no SALT from the wallet; the bond forwards its own principal, and the wallet pays gas.
     const principal = principalSalt(this.state.activation);
-    const label = principal === "—" ? "Activate validator" : `Activate validator · bond ${principal} SALT`;
+    const label = activateValidatorLabel(this.state.activation);
     this.openWalletReview("stake", label, view, principal === "—" ? "bond principal not read yet · gas only from your wallet" : `${principal} SALT from your bond · gas only from your wallet`, hooks?.onResolved);
     if (hooks?.onSigned && this.state.walletReview) {
       this.setState({ walletReview: { ...this.state.walletReview, onSigned: hooks.onSigned, onNotSent: hooks.onNotSent } });
@@ -4798,122 +4557,7 @@ export class Store {
    * unknown either side reads false (never an optimistic yes).
    */
   walletIsLinked(): boolean {
-    const claim = (this.state.walletAddr || "").toLowerCase();
-    const custody = (this.state.custodyAddr || "").toLowerCase();
-    return claim !== "" && custody !== "" && claim === custody;
-  }
-
-  /**
-   * CORE WP2 — pull the wallet's REAL pending withdrawals from chain and fold
-   * them into AppState. `bridge.wallet.pendingWithdrawals()` (Tauri) reads the
-   * live on-chain queue (getLogs WithdrawalRequested + withdrawals(id) +
-   * block_number); the sim shim returns [] (no chain). A fresh wallet honestly
-   * reads []. Failure leaves the last honest list untouched — no fabricated rows.
-   */
-  async refreshPendingWithdrawals(): Promise<void> {
-    // C1-W (#371 review): one read at a time. Overlapping callers (launch, Wallet mount, after a
-    // ceremony, the retry timers) share the read in flight, so the retry chains never multiply.
-    if (this.pendingWithdrawalsRead) return this.pendingWithdrawalsRead;
-    // A fresh read replaces any scheduled retry: it schedules its own if it needs one, so one
-    // retry chain exists per Store (#371 review @31c065f).
-    this.clearPendingRetry();
-    this.pendingWithdrawalsRead = this.readPendingWithdrawals().finally(() => {
-      this.pendingWithdrawalsRead = null;
-    });
-    return this.pendingWithdrawalsRead;
-  }
-
-  private pendingWithdrawalsRead: Promise<void> | null = null;
-
-  /** C1-W — the one scheduled pending-withdrawals retry, if any. */
-  private pendingWithdrawalsRetry: ReturnType<typeof setTimeout> | null = null;
-
-  private clearPendingRetry(): void {
-    if (this.pendingWithdrawalsRetry !== null) clearTimeout(this.pendingWithdrawalsRetry);
-    this.pendingWithdrawalsRetry = null;
-  }
-
-  /** Read again in `ms`, replacing any retry already scheduled. */
-  private schedulePendingRetry(ms: number): void {
-    this.clearPendingRetry();
-    this.pendingWithdrawalsRetry = setTimeout(() => {
-      this.pendingWithdrawalsRetry = null;
-      void this.refreshPendingWithdrawals();
-    }, ms);
-  }
-
-  private async readPendingWithdrawals(): Promise<void> {
-    try {
-      const read = await bridge.wallet.pendingWithdrawals();
-      this.setState({
-        pendingWithdrawals: read.withdrawals,
-        pendingWithdrawalsError: null,
-        pendingWithdrawalsUnconfirmed: !read.confirmed,
-        pendingWithdrawalsNote: read.confirmed ? null : read.note,
-      });
-      // C1-W: an incomplete read (the scan or the withdrawal reads ran out of budget) continues
-      // soon; a complete but unconfirmed one (the node is behind, or has no citrate_getLogs) is
-      // read again later, so the list catches up without a refresh.
-      if (!read.complete) this.schedulePendingRetry(PENDING_SCAN_RETRY_MS);
-      else if (!read.confirmed) this.schedulePendingRetry(PENDING_CATCHUP_RETRY_MS);
-    } catch (err) {
-      // C1-W: a failed log window (or an unfinished first scan) is shown as "—" plus the
-      // reason, never as an empty queue. The Rust scan keeps the blocks it read, so the next read
-      // resumes. When to read again follows the error's kind (Rust PendingWithdrawalsError, or an
-      // IPC timeout), never the words of its message.
-      const failure = pendingReadFailure(err);
-      this.setState({ pendingWithdrawalsError: failure.message });
-      const retryMs = PENDING_RETRY_MS[failure.kind];
-      if (retryMs !== null) this.schedulePendingRetry(retryMs);
-    }
-  }
-
-  /**
-   * CORE WP2 (@rule8) — a REAL withdraw of self-added stake. Builds the pending
-   * `requestWithdrawal(shares)` ceremony (bridge.wallet.requestWithdrawal →
-   * wallet_request_withdrawal; the SALT→shares conversion is done in Rust from
-   * live reads), then approves + broadcasts the real 40204 tx (B1.4). It burns
-   * shares into the ~7-day queue; the SALT is claimable later via
-   * walletClaimWithdrawal. NEVER mutates a local balance or fabricates a hash —
-   * balances + the pending list re-read from chain after settle. Mirrors
-   * walletStake. Web-dev cannot settle — honest message. `amountWei` = SALT (wei).
-   */
-  async walletRequestWithdrawal(amountWei: string): Promise<void> {
-    // Payout gate: withdrawing STAKE takes SALT out, so it needs KYC too.
-    if (!(await this.assertPayoutKyc("Withdrawing stake"))) return;
-    let view: Awaited<ReturnType<typeof bridge.wallet.requestWithdrawal>>;
-    try {
-      view = await bridge.wallet.requestWithdrawal(amountWei);
-    } catch (err) {
-      this.toast("Withdraw unavailable — " + String((err as Error).message ?? err));
-      return;
-    }
-    // Q-E.1 (@rule8, P0) — STOP: surface the decoded withdrawal for human approval.
-    this.openWalletReview("withdraw-request", "Request withdrawal", view);
-  }
-
-  /**
-   * CORE WP2 (@rule8) — claim a MATURED withdrawal. Builds the pending
-   * `claimWithdrawal(id)` ceremony (bridge.wallet.claimWithdrawal →
-   * wallet_claim_withdrawal), then approves + broadcasts the real 40204 tx (B1.4).
-   * The ~7-day (50,400-block) delay is enforced ON-CHAIN — a too-early claim
-   * reverts (we never fabricate an early settlement). NEVER mutates a local
-   * balance or fabricates a hash — balances + pending list re-read from chain.
-   * Web-dev cannot settle — honest message. `id` = the decimal request id.
-   */
-  async walletClaimWithdrawal(id: string): Promise<void> {
-    // The matured leg still moves SALT to the member — gate it as well, so a
-    // request made while verified cannot be collected after a revocation.
-    if (!(await this.assertPayoutKyc("Claiming a matured withdrawal"))) return;
-    let view: Awaited<ReturnType<typeof bridge.wallet.claimWithdrawal>>;
-    try {
-      view = await bridge.wallet.claimWithdrawal(id);
-    } catch (err) {
-      this.toast("Claim unavailable — " + String((err as Error).message ?? err));
-      return;
-    }
-    // Q-E.1 (@rule8, P0) — STOP: surface the decoded claim for human approval.
-    this.openWalletReview("withdraw-claim", "Claim withdrawal", view);
+    return walletLinked(this.state);
   }
 
   /**
@@ -5056,9 +4700,9 @@ export class Store {
     view: CeremonyView,
     spendSummary?: string,
     onResolved?: WalletReview["onResolved"],
-    extra?: { card?: ApprovalCard; hic?: HicRequirement; deployGate?: DeployGateRecord },
+    extra?: { card?: ApprovalCard; hic?: HicRequirement; deployGate?: DeployGateRecord; warning?: string },
   ): void {
-    this.setState({ walletReview: { kind, label, view, spendSummary, rawAck: false, onResolved, ...(extra?.card ? { card: extra.card } : {}), ...(extra?.hic ? { hic: extra.hic } : {}), ...(extra?.deployGate ? { deployGate: extra.deployGate } : {}) } });
+    this.setState({ walletReview: { kind, label, view, spendSummary, rawAck: false, onResolved, ...(extra?.warning ? { warning: extra.warning } : {}), ...(extra?.card ? { card: extra.card } : {}), ...(extra?.hic ? { hic: extra.hic } : {}), ...(extra?.deployGate ? { deployGate: extra.deployGate } : {}) } });
   }
 
   /**
@@ -5094,6 +4738,26 @@ export class Store {
       }
       onDone?.();
     };
+    // C1-V3: the member approved and the payment was submitted, but its outcome is unknown. Release
+    // the sidecar call as submitted with the tx hash (never through reject, which the agent reads as
+    // "rejected"), and remember it so an identical proposal names this tx. Nothing retries it.
+    const settleUnknown = async (key: string | null, txHash: string | null) => {
+      if (key !== null) this.unknownAgentPayments.set(key, txHash);
+      try {
+        await bridge.agentHarness.resolveOutcomeUnknown(ap.id, txHash);
+      } catch (err) {
+        const msg = String((err as Error)?.message ?? err);
+        if (msg.startsWith("STALE_APPROVAL")) {
+          this.toast(
+            "Your transaction was submitted, outcome unknown" +
+              (txHash ? " (tx " + txHash + ")" : "") +
+              ", but the agent had already stopped waiting for it and was not told. Check it on the block explorer before approving a retry.",
+          );
+        }
+        /* otherwise best-effort: the sidecar head unblocks on its own timeout if this fails */
+      }
+      onDone?.();
+    };
     if (ap.kind === "chain") {
       let view: CeremonyView | null = null;
       try {
@@ -5110,7 +4774,24 @@ export class Store {
       }
       if (view) {
         // approved === true here means the ceremony signed AND broadcast the transaction.
-        this.openWalletReview("agent", ap.summary, view, undefined, (approved) => settle(approved, approved));
+        // C1-V3: an identical payment whose earlier submission has an unknown outcome is named on
+        // the new review, so the member checks that tx before approving this one.
+        const key = agentEffectKey(ap.to, ap.data);
+        const prior = key !== null && this.unknownAgentPayments.has(key) ? (this.unknownAgentPayments.get(key) ?? null) : undefined;
+        const warning =
+          prior === undefined
+            ? undefined
+            : "an identical payment was submitted earlier, outcome unknown" +
+              (prior ? " (tx " + prior + ")" : "") +
+              ": check it on the block explorer before approving this one";
+        this.openWalletReview(
+          "agent",
+          ap.summary,
+          view,
+          undefined,
+          (approved, _txHash, outcome) => (outcome?.kind === "outcome-unknown" ? settleUnknown(key, outcome.txHash) : settle(approved, approved)),
+          { warning },
+        );
         return;
       }
       // No bridged view (head wasn't a chain effect) — fall through to the confirm gate.
@@ -5358,7 +5039,12 @@ export class Store {
         /* best-effort cleanup */
       }
       this.setState({ walletReview: null });
-      if (failure.kind === "not-sent") {
+      // Branch on the structured error TYPE only: a node error after a real send can quote any text.
+      if (r.onSigned && err instanceof SignedTxExpired) {
+        // The ceremony dropped the signed tx before it was sent: nothing reached the network.
+        r.onNotSent?.();
+        this.toast(r.label + " — the signed transaction expired before it was sent; nothing was sent. You can try again.");
+      } else if (failure.kind === "not-sent") {
         r.onNotSent?.(); // nothing reached the node
         // Contract v1.1 §1: a first-send NonceTooLow means the nonce is already used.
         this.toast(
@@ -5379,8 +5065,10 @@ export class Store {
             ").",
         );
       }
-      // Not confirmed → the sidecar effect does not proceed.
-      await r.onResolved?.(false);
+      // Not confirmed → the sidecar effect does not proceed. C1-V3: an unknown outcome says so, so
+      // an agent's payment is reported as submitted with an unknown outcome, never as rejected.
+      if (failure.kind === "not-sent") await r.onResolved?.(false);
+      else await r.onResolved?.(false, undefined, { kind: "outcome-unknown", txHash: failure.txHash, reason: failure.reason });
       return;
     }
     this.addActivity(r.label, r.view.decoded.cost || r.view.decoded.action, result.txHash);
@@ -5397,10 +5085,13 @@ export class Store {
       if (r.kind === "claim") await this.refreshEarnings();
       else await this.refreshWallet();
       // Activating the bond (MemberBond.activate) makes the clone bond its principal
-      // into the ValidatorRegistry — re-read the REAL bond now so the node shows the
-      // registry state immediately instead of waiting for the next 2s poll.
-      if (r.kind === "stake") await this.refreshNode();
-      if (r.kind === "withdraw-request" || r.kind === "withdraw-claim") await this.refreshPendingWithdrawals();
+      // into the ValidatorRegistry — re-read the REAL bond now. Until currentEpoch reaches the
+      // registry's actEpoch it reads "Registered · active from epoch N" (contract v1.1 §1),
+      // never "validating".
+      if (r.kind === "stake") {
+        this.lastActiveReadAt = 0; // re-read isActive on this poll
+        await this.refreshNode();
+      }
       await this.refreshActivity();
       this.save();
     } catch (err) {
@@ -5448,9 +5139,7 @@ export class Store {
 
   /**
    * Honest outcome for a value action whose REAL on-chain path is NOT wired yet.
-   * Today this is bonded pinning. (The WITHDRAW leg — LiquidStakingPool
-   * `requestWithdrawal` → `claimWithdrawal` — is now wired via
-   * walletRequestWithdrawal / walletClaimWithdrawal, WP2.) NEVER fabricates a hash
+   * Today this is bonded pinning. NEVER fabricates a hash
    * or mutates a balance (Rule 1/3). Web-dev: can only be signed and sent in the desktop app.
    */
   settleUnwired(action: string): void {
@@ -5476,13 +5165,14 @@ export class Store {
     this.setState({ stage: "done", tier: "free", coachDone: true, chatMsgs: [greeting({ ...this.persona(), name: this.identity().real ? this.identity().name : "" })] });
     this.save();
   }
-  /** S3 — choose the FREE tier: enter the app WITHOUT a paid membership (no stake, no SBT). Mirrors
-   *  onExplore (the S0 free path) so a user who reached the membership step can still decline the paid
-   *  seat instead of being funneled into it. The paid membership stays available later (Settings →
-   *  Billing → Renew opens the same checkout). No payment, no fabricated grant (Rule 1). */
+  /** S3 — "Run a node for free" (owner decision 2026-10-27, option a: the free path comes first).
+   *  Continues onboarding on the Free tier WITHOUT a paid membership (no SBT, no grant, no bond):
+   *  S4 wallet → S6 node ignition (S4 skips the grant step when there is no membership), then the
+   *  app via onS6Continue → onEnter. No checkout, no payment, no fabricated grant (Rule 1). The
+   *  paid membership stays available later (Settings → Billing opens the same checkout). */
   onS3Free(): void {
-    this.setState({ stage: "done", tier: "free", coachDone: true, chatMsgs: [greeting({ ...this.persona(), name: this.identity().real ? this.identity().name : "" })] });
-    this.toast("You're on the Free tier — wallet, agent, chain reads, and marketplace view. Upgrade to membership anytime in Settings → Billing.");
+    this.endS3Check();
+    this.setState({ stage: "s4", tier: "free" });
     this.save();
   }
   /** Enterprise · Contact us — submit a qualified sales lead to core-membership. Returns `{ ok }`, or
@@ -5590,28 +5280,46 @@ export class Store {
       // check out. The link ceremony re-reads the claim on approval
       // (authUserinfo/refreshWallet), so walletIsLinked() flips true and the next
       // Pay proceeds. This mirrors how activation is gated on the link.
-      if (!this.walletIsLinked()) {
-        this.toast("Link your wallet first — approve the link, then tap Pay again.");
-        void this.linkWallet();
-        return;
-      }
+      if (this.linkBeforeCheckout("Link your wallet first — approve the link, then tap Pay again.")) return;
       // ★ MONEY GUARD ★ — never open checkout for a member who ALREADY holds the
       // grant. Settlement is chain truth, and the client had no way to observe an
       // existing grant: `settled` was reachable ONLY through `pollMembership`, which
       // ran ONLY from this handler. So a member who was granted while the app was
       // closed (or after its poll gave up) came back to S3 `idle`, whose only
-      // control is "Check out in your browser · $48" — and paying again is the one
+      // paid control is the checkout button — and paying again is the one
       // thing that cannot help, because the membership is one-per-sub and the second
       // order can never be granted. Observed 2026-08-15: a member reached three
       // stranded `paid` orders this way. Read the chain BEFORE spending money.
+      //
+      // ONE ATTEMPT AT A TIME (core#584). The read above takes time, and until it ends a second
+      // Pay, Back, or choosing membership again could each still open a checkout. So: a second
+      // call while a check runs is ignored; each attempt carries a token, and an attempt whose
+      // token was superseded (Back ends it via endS3Check) or whose stage changed opens nothing.
+      if (this.state.s3Checking) return;
+      const attempt = ++this.s3Attempt;
+      const stage = this.state.stage;
+      this.setState({ s3Checking: true });
       void (async () => {
-        if (await this.settleS3IfAlreadyGranted()) return;
-        this.setState({ s3: "paying" });
+        let settled: boolean;
+        try {
+          settled = await this.settleS3IfAlreadyGranted();
+        } catch {
+          // Not a read failure (that returns false inside): something unexpected. Open nothing,
+          // and give the controls back so the member can try again.
+          if (attempt === this.s3Attempt) this.setState({ s3Checking: false });
+          return;
+        }
+        if (attempt !== this.s3Attempt) return; // ended by Back / Continue free; ignore the result
+        this.setState({ s3Checking: false });
+        if (settled || this.state.stage !== stage) return;
+        this.s3PayingSince = Date.now();
+        this.setState({ s3: "paying", s3GrantDelayed: false, s3SignerReady: null, membershipCheckoutAt: this.s3PayingSince });
         // login_hint = the signed-in email → the browser checkout binds to THIS account.
         void bridge.membership.checkout(this.state.authEmail ?? undefined).catch(() => {
           // Popup open failed (headless / user cancel at OS level) — stay "paying";
           // the poll below simply never settles. The user can retry (S3 re-enterable).
         });
+        this.s3PollGen++;
         this.pollMembership();
         // FIX 1a: S3 settles on the chain grant; the claim can land later. Keep watching
         // the entitlement so the member never sits on a stale "lapsed" banner.
@@ -5626,6 +5334,15 @@ export class Store {
       this.setState({ s3: "settled", tier: "pilot" });
       this.save();
     }, 2500);
+  }
+
+  /**
+   * core#584 — end any running pre-checkout grant check: its result is ignored, so it opens no
+   * checkout. Back on the member checkout and "Continue free" call this. Idempotent.
+   */
+  endS3Check(): void {
+    this.s3Attempt++;
+    if (this.state.s3Checking) this.setState({ s3Checking: false });
   }
 
   /**
@@ -5648,7 +5365,7 @@ export class Store {
    * poll forever: after the cap it leaves S3 re-enterable (still "paying") rather
    * than fabricating a settlement.
    */
-  private pollMembership(attempt = 0): void {
+  private pollMembership(attempt = 0, gen = this.s3PollGen): void {
     if (BRIDGE_MODE !== "tauri") return;
     // CADENCE. The old budget was 60 × 5s = 5 minutes flat, which was SHORTER than
     // the server's own retry cadence: core-membership re-drives stranded grants on a
@@ -5669,27 +5386,35 @@ export class Store {
     const delay = attempt < FAST_ATTEMPTS ? FAST_MS : SLOW_MS;
     const tick = () => {
       if (this.state.s3 !== "paying") return; // resolved or navigated away
+      if (gen !== this.s3PollGen) return; // a newer poll (Check again) took over
+      // The signer read is a second, read-only source that only decides what S3 SAYS while it
+      // waits (the delayed-grant card); it never settles. Every 30 s: each 6th fast tick, every
+      // slow tick. core-membership caches the verdict 15 s.
+      if (attempt % 6 === 0 || attempt >= FAST_ATTEMPTS) void this.readSignerHealth();
       const member = this.identity().wallet;
       // Read the REAL on-chain grant; fold /userinfo for display (never the decision).
       void Promise.all([bridge.membership.grantStatus(member), this.authUserinfo()])
         .then(([grant]) => {
-          if (this.state.s3 !== "paying") return;
+          if (this.state.s3 !== "paying" || gen !== this.s3PollGen) return;
           // ONLY the genuine on-chain grant settles S3 — never the pre-payment
           // KYC entitlement (Rule 1).
           if (isGrantOnChain(grant) && grant.hasSbt) {
-            this.setState({ s3: "settled", s3PollExhausted: false });
+            this.setState({ s3: "settled", s3PollExhausted: false, s3GrantDelayed: false });
             this.save();
             return;
           }
+          this.updateGrantDelayed();
           // Not yet granted — keep polling until the bounded cap.
-          if (attempt + 1 < MAX_ATTEMPTS) this.pollMembership(attempt + 1);
+          if (attempt + 1 < MAX_ATTEMPTS) this.pollMembership(attempt + 1, gen);
           // At the cap we stop polling; S3 stays "paying" (re-enterable) and we SAY SO
           // rather than leaving a spinner that will never resolve. Never faked.
           else this.setState({ s3PollExhausted: true });
         })
         .catch(() => {
           // Transient RPC/read error — retry until the cap; never fabricate a settle.
-          if (this.state.s3 === "paying" && attempt + 1 < MAX_ATTEMPTS) this.pollMembership(attempt + 1);
+          if (gen !== this.s3PollGen) return;
+          this.updateGrantDelayed();
+          if (this.state.s3 === "paying" && attempt + 1 < MAX_ATTEMPTS) this.pollMembership(attempt + 1, gen);
           else if (this.state.s3 === "paying") this.setState({ s3PollExhausted: true });
         });
     };
@@ -5704,12 +5429,40 @@ export class Store {
    * the real on-chain grant (`isGrantOnChain && hasSbt`). It does NOT re-open Stripe
    * checkout, so re-checking can never charge a member a second time — the exact
    * hazard that made the dead end dangerous, since the only control the member could
-   * see was "Check out in your browser · $48".
+   * see was the checkout button.
    */
   recheckMembership(): void {
     if (this.state.s3 !== "paying") return;
+    // From the delayed-grant card the first poll is still running: end it, so one loop runs.
+    this.s3PollGen++;
     this.setState({ s3PollExhausted: false });
+    void this.readSignerHealth();
     this.pollMembership();
+  }
+
+  /**
+   * Read core-membership's grant-signer readiness (public `/api/health`, core-membership#86) into
+   * `s3SignerReady`, then re-decide the delayed-grant card. A failed read changes nothing: no read
+   * is not evidence either way (Rule 1). Never settles S3.
+   */
+  private async readSignerHealth(): Promise<void> {
+    if (BRIDGE_MODE !== "tauri") return;
+    try {
+      const h = await bridge.membership.signerHealth();
+      if (this.state.s3 !== "paying") return;
+      if (h.signerReady !== this.state.s3SignerReady) this.setState({ s3SignerReady: h.signerReady });
+      this.updateGrantDelayed();
+    } catch {
+      /* unreachable or not core-membership: keep the last read */
+    }
+  }
+
+  /** Re-decide the delayed-grant card from the checkout time and the last signer read. */
+  private updateGrantDelayed(): void {
+    const delayed =
+      this.state.s3 === "paying" &&
+      isGrantDelayed({ payingSinceMs: this.s3PayingSince, nowMs: Date.now(), signerReady: this.state.s3SignerReady });
+    if (delayed !== this.state.s3GrantDelayed) this.setState({ s3GrantDelayed: delayed });
   }
 
   /**
@@ -5729,22 +5482,39 @@ export class Store {
   async settleS3IfAlreadyGranted(): Promise<boolean> {
     if (BRIDGE_MODE !== "tauri") return false;
     if (this.state.s3 === "settled") return true;
+    const grant = await this.readHeldGrant();
+    if (!grant) return false;
+    this.setState({
+      s3: "settled",
+      s3PollExhausted: false,
+      s3GrantDelayed: false,
+      hasGrant: true,
+      hasSbt: grant.hasSbt,
+    });
+    this.save();
+    return true;
+  }
+
+  /**
+   * The membership grant this account already holds on chain (`isGrantOnChain && hasSbt`, read
+   * permissionlessly from 40204), or null. Null on any read failure: an unreadable chain is not
+   * evidence of a grant (Rule 1). Shared by every checkout's money guard.
+   */
+  private async readHeldGrant(): Promise<GrantStatus | null> {
     try {
       const grant = await bridge.membership.grantStatus(this.identity().wallet);
-      if (isGrantOnChain(grant) && grant.hasSbt) {
-        this.setState({
-          s3: "settled",
-          s3PollExhausted: false,
-          hasGrant: true,
-          hasSbt: grant.hasSbt,
-        });
-        this.save();
-        return true;
-      }
+      return isGrantOnChain(grant) && grant.hasSbt ? grant : null;
     } catch {
-      // Honest no-op: an unreadable chain is not evidence of a grant.
+      return null;
     }
-    return false;
+  }
+
+  /** Checkout ordering guard: true (and the link ceremony opened) when the wallet is not linked yet. */
+  private linkBeforeCheckout(message: string): boolean {
+    if (this.walletIsLinked()) return false;
+    this.toast(message);
+    void this.linkWallet();
+    return true;
   }
   onS5Begin(): void {
     this.setState({ s5: "verifying", s5c: 0 });
@@ -5892,7 +5662,7 @@ export class Store {
 
 function nodeLabelLocal(n: string): string {
   return (
-    { off: "off", prov: "provisioning", syncing: "syncing", synced: "synced", paused: "paused", validating: "validating", error: "error" } as Record<string, string>
+    { off: "off", prov: "provisioning", syncing: "syncing", synced: "synced", paused: "paused", validating: "validator active", error: "error" } as Record<string, string>
   )[n] || n;
 }
 

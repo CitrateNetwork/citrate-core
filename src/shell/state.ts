@@ -10,15 +10,35 @@
 // wired separately in the Dashboard via wagmi useBlockNumber.
 // =====================================================================
 
-import type { ChatRoute, RouteAskOptions } from "../bridge/domains";
-import type { ActivationStatusView, Brief, HermesPersona, LocalSkill, PendingWithdrawal } from "../bridge/domains";
-import type { Person } from "../surfaces/peopleDirectory";
-import type { GroupRoleRow } from "../surfaces/groupsNavigator";
+import type { Brief } from "../bridge/domains";
 import type { CeremonyView } from "../bridge/types";
-import type { UserSkill } from "../agent/userSkills";
 import type { ApprovalCard, HicRequirement } from "../agent/approvalCards";
 import type { DeployGateRecord } from "../agent/deployGate";
+import type { RunRecord } from "../agent/runTimeline";
+import type { WorkerTerms, WorkerTermsReceipt } from "../fl/workerTerms";
+import type { ChatAttachment } from "../agent/chatAttachments";
+import type { RoundDraft } from "../fl/roundDraft";
 import { BRIDGE_MODE } from "../bridge/mode";
+import { personaFor, type Persona } from "./state/persona";
+import { freshCore, CORE_PERSIST_SCOPE, type CoreState } from "./state/core";
+import { freshL1, L1_PERSIST_SCOPE, type L1State } from "./state/l1";
+import { freshL2, L2_PERSIST_SCOPE, type L2State } from "./state/l2";
+import { freshL3, L3_PERSIST_SCOPE, type L3State } from "./state/l3";
+import { freshL4, L4_PERSIST_SCOPE, type L4State } from "./state/l4";
+import { freshL5, L5_PERSIST_SCOPE, type L5State } from "./state/l5";
+import { freshL6, L6_PERSIST_SCOPE, type L6State } from "./state/l6";
+import { freshL7, L7_PERSIST_SCOPE, type L7State } from "./state/l7";
+import { freshL8, L8_PERSIST_SCOPE, type L8State } from "./state/l8";
+import { freshL9, L9_PERSIST_SCOPE, type L9State } from "./state/l9";
+import {
+  appendNetArchive,
+  currentNetKey,
+  NET_READS,
+  NET_STAMP_FIELD,
+  readNetArchive,
+  savedNetKey,
+  type PersistScope,
+} from "./netScope";
 
 export const STORAGE_KEY = "citrate-core-proto-v2";
 
@@ -52,39 +72,10 @@ export const ORIGIN_COLORS: Record<string, string> = {
   "agent:grok": "#5d60c9",
 };
 
-export interface Persona {
-  id: string;
-  name: string;
-  initials: string;
-  label: string;
-  tier: string;
-  role: string;
-  org: string | null;
-  fresh: boolean;
-  blurb: string;
-  email: string;
-}
+// The sim personas and the address helper live in ./state/persona.ts (a leaf the parts read).
+export { makeAddr, PERSONAS, type Persona } from "./state/persona";
 
-export const PERSONAS: Record<string, Persona> = {
-  p1: { id: "p1", name: "Dana Okafor", initials: "DO", label: "P1 · The Joiner", tier: "pilot", role: "member", org: null, fresh: true, blurb: "Fresh install — walks S0–S6.", email: "dana.okafor@fastmail.com" },
-  p2: { id: "p2", name: "Marcus Bell", initials: "MB", label: "P2 · The Operator", tier: "pilot", role: "operator", org: null, fresh: false, blurb: "Onboarded, node validating, deep telemetry.", email: "mbell@protonmail.com" },
-  p3: { id: "p3", name: "Priya Anand", initials: "PA", label: "P3 · The Builder", tier: "pilot", role: "builder", org: null, fresh: false, blurb: "SDKs, gateway key, agents on the socket.", email: "priya@lattice.dev" },
-  p4: { id: "p4", name: "R. Calloway", initials: "RC", label: "P4 · The Org Seat", tier: "enterprise", role: "org-seat", org: "BA-7", fresh: false, blurb: "Org seat — org-scoped doors render.", email: "r.calloway@defense_prime.com" },
-};
-
-// ------- deterministic address / hash helpers (verbatim from design) -------
-export function makeAddr(seed: string): string {
-  let h = 2166136261 >>> 0;
-  for (let i = 0; i < seed.length; i++) {
-    h = Math.imul(h ^ seed.charCodeAt(i), 16777619) >>> 0;
-  }
-  let out = "";
-  for (let k = 0; k < 5; k++) {
-    h = Math.imul(h ^ (h >>> 13), 0x5bd1e995) >>> 0;
-    out += h.toString(16).padStart(8, "0");
-  }
-  return "0x" + out.slice(0, 40);
-}
+// ------- deterministic hash helper (verbatim from design) -------
 export function makeHash(): string {
   const c = "0123456789abcdef";
   let s = "0x";
@@ -116,7 +107,7 @@ export function fmtSaltFromWei(wei: string | null | undefined): string {
 }
 export function nodeLabel(n: string): string {
   return (
-    { off: "off", prov: "provisioning", syncing: "syncing", synced: "synced", paused: "paused", validating: "validating", stalled: "sync stalled", error: "error" } as Record<string, string>
+    { off: "off", prov: "provisioning", syncing: "syncing", synced: "synced", paused: "paused", validating: "validator active", stalled: "sync stalled", error: "error" } as Record<string, string>
   )[n] || n;
 }
 
@@ -136,6 +127,52 @@ export interface ChatMsg {
   toolchainHelp?: boolean;
   /** HUP-S1.4 — an accepted brief, shown as a card in the thread (text holds its markdown). */
   brief?: Brief;
+  /** FL design board 01: the steps Hermes took for this reply, from the turn's real events
+   *  (src/agent/runTimeline.ts). Absent on replies made before 0.5.4's timeline. */
+  run?: RunRecord;
+  /** Board 01: the model this reply ran on, as the chat header named it when the turn began. */
+  model?: string;
+  /** Board 01: a proposal core renders in the transcript for the member to decide (HIC-1). */
+  proposal?: ChatProposal;
+  /** Board 07: a round draft Hermes proposed; the member may open it in Open a round. */
+  roundDraft?: ChatRoundDraft;
+  /** #690: what the member attached to this message with @ (shown as chips; told to Hermes). */
+  attachments?: ChatAttachment[];
+}
+/** Board 07: a round draft card. Only core writes it; only the member's click opens the draft. */
+export interface ChatRoundDraft {
+  id: string;
+  draft: Partial<RoundDraft>;
+  /** `opened`: the member handed it to Open a round. `expired`: restored from history or
+   *  carried into a branch, so it can no longer be opened from here. */
+  state: "pending" | "opened" | "declined" | "expired";
+  at?: number;
+}
+/** Board 01: a worker-terms proposal card. Only core writes it; Hermes can only ask for one. */
+export interface ChatProposal {
+  id: string;
+  kind: "worker_terms";
+  terms: WorkerTerms;
+  /** `expired`: restored from history or carried into a branch; it can no longer be confirmed
+   *  (its terms were proposed in another session), so Hermes must propose again. */
+  state: "pending" | "saving" | "confirmed" | "declined" | "failed" | "expired";
+  /** The receipt core's storage returned on Confirm (what "Stored" may say comes only from it). */
+  receipt?: WorkerTermsReceipt;
+  /** When the member decided (ms since epoch). */
+  at?: number;
+  /** Why saving failed (shown with "Save failed, nothing changed"). */
+  error?: string;
+}
+/** Board 01: a message the member typed while Hermes was working. `steer`: it goes as soon as the
+ *  stopped run has ended; otherwise it waits for the run to finish. Never persisted. */
+export interface QueuedChat {
+  id: string;
+  text: string;
+  steer: boolean;
+  /** #690: what was attached with @ when it was typed. */
+  attachments?: ChatAttachment[];
+  /** The conversation it was typed in. It is only ever sent there. */
+  threadId: string;
 }
 /** HUP-S1.4 — the last brief the member accepted (persisted; nothing is built from it yet). */
 export interface AcceptedBrief {
@@ -164,15 +201,6 @@ export interface LogLine {
   t: string;
   line: string;
   id: number;
-}
-export interface PeerRow {
-  id: string;
-  dir: string;
-  lat: string;
-}
-export interface Crash {
-  when: string;
-  note: string;
 }
 export interface Pin {
   cid: string;
@@ -212,7 +240,7 @@ export interface CerSpec {
 
 /**
  * Q-E.1 (@rule8, P0) — the PENDING wallet-review state. A money action
- * (send/stake/withdraw-request/withdraw-claim/claim) builds its ceremony via the
+ * (send/stake/claim) builds its ceremony via the
  * bridge and STOPS here: it holds the decoded `CeremonyView` (what will be
  * signed — action / destination / cost, or an undecodable raw-mode warning) for
  * a HUMAN to Approve or Reject. Only an explicit approve calls signing.broadcast
@@ -220,8 +248,16 @@ export interface CerSpec {
  * `spendSummary` is an optional plain-language line the caller can pass (the
  * amount the user typed) alongside the decoded view. Never carries key material.
  */
+/** C1-V3 — a signed transaction that was (or may have been) submitted, with no known outcome. */
+export interface CeremonyOutcomeUnknown {
+  kind: "outcome-unknown";
+  /** The tx hash when the ceremony knows it; null when the failure carried none. */
+  txHash: string | null;
+  reason: string;
+}
+
 export interface WalletReview {
-  kind: "send" | "stake" | "withdraw-request" | "withdraw-claim" | "claim" | "wallet-link" | "device-link" | "agent" | "social" | "deploy" | "directory-publish" | "directory-revoke" | "contract-call" | "web-sign-in";
+  kind: "send" | "stake" | "claim" | "wallet-link" | "device-link" | "agent" | "social" | "deploy" | "directory-publish" | "directory-revoke" | "contract-call" | "web-sign-in";
   label: string;
   view: CeremonyView;
   spendSummary?: string;
@@ -238,7 +274,12 @@ export interface WalletReview {
    * reject/failure). Used by an AGENT-originated chain effect (CX-S6.3) to release the keyless
    * sidecar's blocked action via `hermes_resolve` only after the human decided at the ceremony.
    */
-  onResolved?: (approved: boolean, txHash?: string) => void | Promise<void>;
+  onResolved?: (approved: boolean, txHash?: string, outcome?: CeremonyOutcomeUnknown) => void | Promise<void>;
+  /**
+   * #366 F2 — a caution the member must see before approving, rendered as an alert on the review
+   * (e.g. an identical payment submitted earlier with an unknown outcome, and its tx hash).
+   */
+  warning?: string;
   /**
    * Join-8 — when set, approval signs FIRST without sending (`signing.prepare`), calls this
    * SYNCHRONOUSLY with the signed tx's hash, and only then sends it (`signing.sendPrepared`,
@@ -248,7 +289,8 @@ export interface WalletReview {
    * the tx reaches the node; with no durable record nothing is sent.
    */
   onSigned?: (txHash: string) => void;
-  /** Join-8 — with `onSigned`: the backend refused the send before submission; nothing was sent. */
+  /** Join-8 — with `onSigned`: nothing was sent (the signed tx expired in the ceremony, or the
+   *  backend refused the send before submission, e.g. no durable record). */
   onNotSent?: () => void;
   /** HUP-S2.4 — the chain card (from the decoder's view) and, for a hic:"required" call, why. */
   card?: ApprovalCard;
@@ -257,446 +299,37 @@ export interface WalletReview {
   deployGate?: DeployGateRecord;
 }
 
-export interface AppState {
-  persona: string;
-  tier: string;
-  org: string | null;
-  /**
-   * CORE-A3 entitlement engine — the `citrate_role` claim (member / operator /
-   * builder / org-seat). In a Tauri build this comes from the live /userinfo
-   * entitlement claim; in web-dev from the sim persona. Gates Settings RBAC.
-   */
-  citrateRole: string;
-  /**
-   * ALF cooperative membership flag (ALF-ND). True iff the `citrate_role` claim is
-   * `alf_member` — a CLAIM, never tier-derived (DGX_HANDOFF §4.3). Gates the ALF surface + nav.
-   */
-  alfMember: boolean;
-  /**
-   * CORE-A3 identity — the REAL signed-in user, folded from the live /userinfo
-   * claims (`sub`, `email`, `wallet_address`). In a Tauri build these are the
-   * source of truth for every identity surface (Sidebar, Settings account/RBAC,
-   * greeting); the sim `persona` is ONLY a web-dev affordance and must never
-   * surface once a real user is signed in (Rule 1 — no prototype identity shown
-   * to a real account). `signedIn` gates the switch: true ⇒ render auth identity,
-   * false ⇒ fall back to the sim persona. `authName`/`authInitials` are derived
-   * from the email local-part (the authority issues no display-name claim).
-   */
-  signedIn: boolean;
-  authSub: string | null;
-  authEmail: string | null;
-  authName: string | null;
-  authInitials: string | null;
-  /**
-   * Q-A.4b item 10 — did `walletAddr` come from a REAL `wallet_address` claim
-   * (folded by applyAuthStatus), or is it the deterministic persona `makeAddr`
-   * seed? For a SIGNED-IN user this must be true before any identity surface (S4
-   * onboarding) renders the address — otherwise the persona hash is a fabricated
-   * wallet and the UI shows "—"/pending instead (Rule 1). Not persisted (identity
-   * is re-derived from a live session only). Irrelevant in the web-dev/persona
-   * path (signedIn=false), where the labelled persona address is the honest preview.
-   */
-  walletFromClaim: boolean;
-  /**
-   * BC-6.3 — the REAL entitlement expiry, folded verbatim from the /userinfo
-   * `expires_at` claim (bridge `AuthStatus.expiresAt`; an ISO datetime or unix
-   * seconds). Settings "Memberships & billing" renders THIS (an honest "—" when
-   * null/absent) — never a hardcoded date (Rule 1). `null` until a signed-in
-   * session folds a claim that carries an expiry.
-   */
-  authExpiresAt: string | null;
-  entitlement: "active" | "expiring" | "grace" | "lapsed";
-  stage: "s0" | "s1" | "s2" | "s3" | "s4" | "s5" | "s6" | "s7" | "done";
-  s1: "idle" | "waiting" | "attest" | "done";
-  s2: "none" | "pending" | "verified" | "failed" | "review";
-  s3: "idle" | "paying" | "settled";
-  /**
-   * The bounded S3 grant poll ran out of budget while still "paying".
-   *
-   * The poll used to just stop, leaving a spinner with no exit: `s3 === "paying"`
-   * renders only a loader, so a member whose grant had not landed yet had NO way
-   * to resume waiting and no explanation. That is a dead end, and it is reachable
-   * in NORMAL operation — core-membership's grant reconciler runs on a 10-minute
-   * cron with a 6-HOUR backoff after a denial, so a grant can legitimately land
-   * long after any client-side budget we are willing to spend. Surfacing this flag
-   * lets S3 say so honestly and offer a re-check that costs nothing (it re-reads
-   * the chain; it never re-opens checkout, so it can never double-charge).
-   */
-  s3PollExhausted: boolean;
-  /**
-   * v0.5.0-rc.5 FIX 1c: the on-chain grant is in flight (SBT minted or stake attributed)
-   * while the `/userinfo` tier claim has not landed yet. The banner shows a neutral
-   * "Membership activating" notice instead of the red lapse. Never unlocks paid
-   * features (entitlement stays as the claim says). Not persisted: re-derived from a
-   * live chain read every session.
-   */
-  membershipActivating: boolean;
-  /**
-   * rc.5 FIX 5: a one-shot request for the Agent surface to open a tab (the chat's "Open toolchain
-   * settings" asks for "contracts"). The Agent surface consumes and clears it. Not persisted.
-   */
-  agentTabRequest: "overview" | "contracts" | null;
-  s5: "idle" | "verifying" | "settling" | "settled";
-  s5c: number;
-  s5n: number;
-  /**
-   * BC-1.3 (F1 — Rule 1 display honesty) — the REAL staked principal the settled
-   * S5 card renders, as a decimal wei string read from
-   * `MembershipStakeVault.attributedStake(member)` via the grant-status read (tauri)
-   * or the honest sim `grantStatus` (web-dev). Set ONLY when the grant genuinely
-   * lands (both poll paths), never fabricated. `null`/`"0"` until then. The card
-   * formats wei→SALT from this — it never shows a hardcoded "32,000".
-   */
-  s5StakeWei: string | null;
-  /**
-   * M-2.2/M-2.3 — a plain-language description of the member's bond escrow
-   * (`describeBond`), e.g. "Staked · unlocks at block 300,000". Derived ONLY
-   * from the real grant-status read; `null` until the grant lands. Replaces the
-   * hardcoded "mainnet release policy" line, which described a release flag that
-   * no longer exists — the member's own lock + KYC gates govern release now.
-   */
-  s5BondStatus: string | null;
-  kycOutcome: "verified" | "failed" | "review";
-  route: string;
-  wTab: string;
-  nTab: string;
-  cTab: string;
-  sSec: string;
-  coach: number;
-  coachDone: boolean;
-  demoOpen: boolean;
-  toast: string | null;
-  /**
-   * The local node's `eth_blockNumber`. 0 means no reading yet (UI truth contract §2: the
-   * call returns 0x0 on error, so 0 is never shown as a height). There is no finality-age
-   * field: checkpoint finality is not running on 40204 (contract §4), so nothing may show one.
-   */
-  height: number;
-  peers: number;
-  node: "off" | "prov" | "syncing" | "synced" | "paused" | "validating" | "stalled" | "error";
-  /**
-   * What the MEMBER wants the node to do, as distinct from what it is doing.
-   *
-   * `node` is observed state and is rewritten every 2s by the poller, so it can
-   * never express intent: after a quit/restart it read "off" and nothing started
-   * the node again — a member's validator silently stayed down until they found
-   * the button (observed 2026-08-06). This field is the intent, so launch can
-   * auto-start WITHOUT overriding a deliberate stop.
-   */
-  nodeIntent: "run" | "stopped";
-  /**
-   * SCL-S0.6 — set while the node start is refused because another process holds the chain
-   * database or a node port: the holder (pid, path) and the action, from `node_status.blocked`.
-   * Observed state, never persisted.
-   */
-  nodeBlocked: string | null;
-  /** Why block production is held, from `node_status.miningHold`. Observed state, never persisted. */
-  miningHold: string | null;
-  syncPct: number;
-  cpu: number;
-  ram: number;
-  logs: LogLine[];
-  peerRows: PeerRow[];
-  crashes: Crash[];
-  liquid: number;
-  selfStake: number;
-  /**
-   * The member's REAL validator bond in the `ValidatorRegistry` (SALT), read from
-   * live chain state (`pubkeyOfStaker(bond)` → `stakeOf`) via refreshNode / the grant
-   * poll. This is the ONLY signal that the member is a staked validator: under the
-   * bond-clone model (2026-08-05) the membership grant deploys + funds the member's
-   * `MemberBond` clone with the 32k, and the member ACTIVATES it via
-   * `MemberBond.activate` (the clone then bonds into the registry) — until then this
-   * is 0 even though `hasGrant` is true. The node's "validating" status gates on this,
-   * NOT on `hasGrant` (a granted-but-unactivated member is `synced`, not validating —
-   * Rule 1: a funded bond is not the same as an activated one).
-   */
-  bondedStake: number;
-  /**
-   * CORE WP2 — the wallet's PENDING (unclaimed) LiquidStakingPool withdrawals,
-   * read from live chain state (getLogs WithdrawalRequested + withdrawals(id) +
-   * block_number) via refreshPendingWithdrawals(). NOT persisted — the source of
-   * truth is chain, re-read on Wallet mount + after a settle. A fresh wallet
-   * honestly reads [] (Rule 1 — never fabricated).
-   */
-  pendingWithdrawals: PendingWithdrawal[];
-  /**
-   * C1-W — why `pendingWithdrawals` is not a complete chain read: "not read yet" before the first
-   * read, the failed eth_getLogs window, or "still reading chain history" while the first paged scan
-   * runs. null = the list is a complete read. Never shown as an empty queue. Not persisted.
-   */
-  pendingWithdrawalsError: string | null;
-  /** C1-W — the last read gave no evidence of how far the node executed: the rows shown are real,
-   * but withdrawals in blocks the node has not served yet may be missing. Not persisted. */
-  pendingWithdrawalsUnconfirmed: boolean;
-  /** C1-W — why the last read is not confirmed, in words from the scan (null when confirmed). */
-  pendingWithdrawalsNote: string | null;
-  hasGrant: boolean;
-  hasSbt: boolean;
-  earnVal: number;
-  earnPin: number;
-  earnComp: number;
-  earnToday: number;
-  claimable: number;
-  /**
-   * CORE-C2 — where `claimable` currently comes from. "chain" once the real
-   * `ContributionAccounting.claimable(addr)` eth_call has resolved (Rule 11 data
-   * source); "sim" for the prototype value before/without a live read. The
-   * Earning tab captions the claimable card with this so a real read is never
-   * confused with the prototype number (Rule 1).
-   */
-  earnSource: "chain" | "sim";
-  activity: Activity[];
-  justSigned: string | null;
-  queue: CerSpec[];
-  cerPhase: "review" | "busy" | "done";
-  cerStep: number;
-  cerHash: string;
-  /** Q-E.1 (@rule8, P0) — the pending wallet money-action review (null = none). */
-  walletReview: WalletReview | null;
-  chatMsgs: ChatMsg[];
-  chatStatus: "ready" | "thinking" | "streaming" | "tool";
-  /** SCL-S7.5a (D-16 extended) — a chat message held because the local model is configured but
-   *  its server is not running. `waiting`: the app's own startup start is pending (bounded wait);
-   *  `ask`: the member chooses, for this message only, to restart the local model or send it to
-   *  the gateway; `restarting`: the member chose restart. Null when nothing is held. */
-  chatRouteHold: { msgId: string; phase: "waiting" | "ask" | "restarting"; options?: RouteAskOptions } | null;
-  /** K2: the member's chat route, read from core (chat_route.rs) and never stored in the browser.
-   *  `ask_first` (default): ask before each message goes to the gateway. `local_only`: never. */
-  chatRoute: ChatRoute;
-  chatBackend: "gateway" | "local";
-  /** Honest live label for the CURRENT chat provider (set by rebuildProvider from provider.label).
-   *  Reflects what actually answers — local llama-server, the gateway, or the built-in demo. */
-  chatProviderLabel: string;
-  /** The current provider's kind — drives the status-dot colour (green local/gateway, amber demo). */
-  chatProviderKind: "local" | "real" | "demo";
-  storageMode: "lexical" | "dl" | "semantic";
-  modelPct: number;
-  /**
-   * CORE-BC-3 — the local Gemma model lifecycle for the onboarding S6.5 step.
-   * `modelState` is the honest, bridge-derived status: it becomes "ready" ONLY
-   * after a real SHA-256 verify (never fabricated). `modelDownloadedBytes`/
-   * `modelTotalBytes` trace to REAL bytes on disk (Tauri) or the preview animation
-   * (web-dev). `modelSkipped` marks that the member chose to run chat on the
-   * gateway/demo instead — an honest opt-out, not a failure. NOT persisted config
-   * (runtime status, refreshed from the real bridge).
-   */
-  modelState: "notPresent" | "downloading" | "verifying" | "ready" | "error";
-  modelDownloadedBytes: number;
-  modelTotalBytes: number;
-  modelError: string | null;
-  modelSkipped: boolean;
-  /** Hermes ModelRouter (P0/WP0.4): the member's chosen model id (a local model, a registry
-   *  id, or the gateway). null ⇒ the always-ready gateway default. Persisted. */
-  activeModelId: string | null;
-  sel: string | null;
-  panX: number;
-  panY: number;
-  pollIn: number;
-  dl: Record<string, { st: string; pct: number }>;
-  gwKey: string | null;
-  gwKeyFull: string | null;
-  rpc: "local" | "public";
-  net: "testnet" | "local";
-  cpuCap: number;
-  autolock: number;
-  /**
-   * CORE-A2 runtime custody lock state (NOT persisted). In a Tauri build the
-   * store refreshes this from the real `custody_status`; in web-dev it is a sim
-   * UI shim. `"unknown"` before the first status read.
-   */
-  custodyLock: "locked" | "unlocked" | "unknown";
-  channel: "stable" | "beta";
-  telemetry: boolean;
-  /** The telemetry disclosure version the member consented to (telemetry-fields.json `version`).
-   *  `null` = no consent. 1 = consented before 0.5.2 (before `joinSteps`); see joinFunnel.ts. */
-  telemetryConsentVersion: number | null;
-  updState: "idle" | "checking" | "current";
-  dataDir: string;
-  /**
-   * CORE-D3.C — the core-membership base URL (the S3 checkout opens
-   * `{coreMembershipUrl}/checkout`). Persisted config field; overridable to a
-   * preview/prod domain. Mirrors `AppConfig.coreMembershipUrl`.
-   */
-  coreMembershipUrl: string;
-  walletAddr: string;
-  /**
-   * This device's COMMS address (from `bridge.groups.selfAddress()`) — the device-sealed
-   * comms key that group rosters are keyed on, which is NOT the wallet. Set during
-   * `refreshPeople`; the durable identity for "is this me in the roster" + "can I manage
-   * this group" (issue #55 — using the wallet here demoted owners on reload). Empty until
-   * a real selfAddress() read lands (never fabricated).
-   */
-  commsAddr: string;
-  /**
-   * This device's CUSTODY EOA (from `wallet.balances().address`) — the address
-   * that actually signs, as opposed to `walletAddr`, which is the authority's
-   * `wallet_address` CLAIM. They differ until the member links this wallet, and
-   * that difference is exactly what strands a validator bond: the money path grants
-   * to the claim (the clone's `onlyMember`), the activation is sent from the custody
-   * EOA. Empty until a real balances() read lands (never fabricated).
-   */
-  custodyAddr: string;
-  socketPath: string;
-  deviceId: string;
-  s1c: number;
-  pins: Pin[];
-  /** Hermes P5: prompt-skills kept in app state by earlier builds. HUP-S3.2 moves them to SKILL.md
-   *  files on this device (`localSkills`) on launch; one that cannot move stays here with a notice. */
-  userSkills: UserSkill[];
-  /** HUP-S3.2: the member's saved skills, read from the SKILL.md files the sidecar's one loader also
-   *  reads (skills_local.rs). Not persisted here; the files are the record. */
-  localSkills: LocalSkill[];
-  jPages: JournalPage[];
-  jSel: string | null;
-  jEditing: boolean;
-  jMicOn: boolean;
-  jInterim: string;
-  jExportOpen: boolean;
-  connections: Record<string, boolean>;
-  /**
-   * CORE-AI1 (@rule8) — the DEFAULT AI provider route id (a non-secret id like
-   * "openai" / "gateway" / "custom"). The PROVIDER KEY is NOT here and NOT
-   * persisted: it lives sealed in the OS keyring (Rust), never in AppState or
-   * localStorage. `aiKeys` was REMOVED — the webview holds no key (invariant 2).
-   * Whether a route is actually usable is read live via bridge.chat.providerStatus.
-   */
-  aiDefault: string;
-  /** HUP-S1.1c — run Hermes's loop in the sidecar. On by default (owner decision 2026-10-01); the
-   * app falls back to its own loop whenever the sidecar is not running. */
-  hermesSidecarLoop: boolean;
-  /** One-time migration marker: the 2026-10-01 default (loop on) has been applied to this install.
-   * After that, the member's own choice is kept. */
-  hermesSidecarLoopDefaultApplied: boolean;
-  /** Let Hermes run terminal commands (the sidecar's `shell_run` tool). Off by default for new
-   * installs (owner decision 2026-10-19, superseding 2026-10-04); an install that stored a value
-   * keeps it. Every command still needs the member's approval, runs in the OS sandbox, and only in
-   * folders the member shared. Core passes it to the sidecar (hermes_terminal.rs). */
-  hermesTerminal: boolean;
-  /** Marker of the retired 2026-10-04 migration (terminal commands switched on once). Kept so
-   * stored states still read; nothing acts on it any more. */
-  hermesTerminalDefaultApplied: boolean;
-  /** HUP-S1.4 — the last accepted interview brief (persisted). */
-  hermesBrief: AcceptedBrief | null;
-  /** HUP-S3.3 + S3.7 — the chosen Hermes persona (its sidecar view, fragment included), or null for
-   *  the default voice (the default: nothing about the prompt changes). Persisted. */
-  hermesPersona: HermesPersona | null;
-  /** HUP-S3.3 (US-3.3 AC3) — member-defined personas, each checked by the sidecar. Persisted. */
-  customPersonas: HermesPersona[];
-  /** HUP-S3.7 — read Hermes's replies aloud with the persona's voice (the system speech engine).
-   *  Off by default. Persisted. */
-  hermesReadAloud: boolean;
-  /** HUP-S10.4 (US-10.4 AC1) — write today's Hermes summary into the journal automatically once a
-   *  day. Off by default; the member turns it on in the Journal. Persisted. */
-  journalAutoSummary: boolean;
-  /** The journal day (UTC `YYYY-MM-DD`) the automatic summary last ran for, or null. Persisted. */
-  journalAutoSummaryDay: string | null;
-  aiEdit: string | null;
-  sponsorUnits: number;
-  blocksProposed: number;
-  graphQ: string;
-  dataReady: boolean;
-  s6ready?: boolean;
-  /**
-   * Join-8 (S7 · Activate validator). The hash of a sent MemberBond.activate. NOT persisted here:
-   * the durable record is #347's fsync'd submitted-tx record in Rust, written before the send, and
-   * the activation read returns it (`activation.recordedTx`) so a relaunch resumes to "Pending".
-   * Cleared once the chain shows the bond activated, or by Forget / Try again (which also mark the
-   * durable record forgotten).
-   */
-  s7TxHash: string | null;
-  /** Join-8 — when `s7TxHash` was recorded (ms since epoch; from the durable record after a relaunch). */
-  s7TxAt: number | null;
-  /** Join-8 — the step's last chain read (NOT persisted: chain is the truth, re-read on launch). */
-  activation: ActivationStatusView | null;
-  /** Join-8 — why the last read failed (the last honest read is kept), or null. */
-  activationError: string | null;
-  /**
-   * CORE-C3 runtime memory graph (NOT persisted). In a Tauri build the Storage
-   * surface fetches this from the REAL mcp_serve daemon via
-   * `bridge.memory.constellation()`; nodes/links/tenant-totals come from the
-   * per-user encrypted store — never fabricated (Rule 1). `memGraphState`
-   * reflects the fetch honestly: "idle" before the first read, "loading" while
-   * in flight, "ready" once real nodes arrive, "unavailable" when the daemon is
-   * not running / the socket is unreachable (the UI then shows an honest
-   * empty/offline state, never a sim graph).
-   */
-  memGraph?: MemGraph;
-  memGraphState: "idle" | "loading" | "ready" | "unavailable";
-  /**
-   * CONNECT-S0 — the People directory: everyone you share a group with, derived live from your group
-   * rosters + verified faces (never fabricated — Rule 1). `peopleState` reflects the fetch honestly:
-   * "loading" before/while reading, "ready" once the real aggregation lands, "unavailable" if groups
-   * can't be read (the UI shows an honest empty/offline state, never invented people).
-   */
-  people: Person[];
-  peopleState: "loading" | "ready" | "unavailable";
-  /**
-   * CONNECT-S4 — the groups & clusters role navigator: every group you're in, badged with your role,
-   * derived in the SAME pass as `people` (shares `peopleState`). Manage-capable groups sort first so
-   * "where I'm admin" is one glance. Never fabricated (Rule 1) — a group whose roster hasn't loaded
-   * carries a null role.
-   */
-  myGroups: GroupRoleRow[];
-  /**
-   * GROW-S1 — an invite handed to the app via the `citrate://join/...` deep-link (the one-tap
-   * cold-start hand-off from the web join page). Carries the display context (cluster + inviter +
-   * goal) and the raw link; Groups renders a banner and, for a full invite-token link, redeems it.
-   * Cleared once consumed. Null when no deep-link is pending.
-   */
-  /**
-   * HUP-S8.2 — a `citrate://pair?…` fleet pairing link opened from a QR code or another app
-   * (transient, not persisted). The Cluster surface's wizard fills it in; nothing pairs until the
-   * member presses "Pair". Null when none is pending.
-   */
-  pendingPairLink: string | null;
-  pendingInvite: {
-    url: string;
-    clusterId?: string;
-    clusterName?: string;
-    inviterHandle?: string;
-    goal?: string;
-    /** GROW-S1b — an opaque code is being resolved+verified (show a "resolving…" banner). */
-    resolving?: boolean;
-    /** GROW-S1b — the code couldn't be verified (bad sig / expired / resolver down) — honest error. */
-    unresolved?: boolean;
-  } | null;
-  /**
-   * PHONEPAY-S4 — a pending `citrate://claim` onboarding link (transient, NOT persisted).
-   * Set from the emailed claim link; carries only untrusted DISPLAY HINTS (the email the
-   * buyer paid with + an order id) so onboarding can (a) tell the user which account to
-   * sign in with and (b) flag a wrong-account mismatch after sign-in. It grants NOTHING —
-   * admission is the authority re-auth + server-side sub↔order reconciliation (A8). Null
-   * when no claim is pending; cleared once onboarding has surfaced it.
-   */
-  pendingClaim: {
-    email: string | null;
-    orderHint: string | null;
-    raw: string;
-  } | null;
-  /**
-   * Q-A.4a runtime memory-daemon status (NOT persisted, never fabricated). Read
-   * from the REAL `memory_status()` on Storage mount / after a Start. `memDaemon`
-   * is the honest supervisor state ("idle" before the first read, "running" when
-   * the daemon reports it, "offline" when unreachable/not started, "error" on a
-   * start failure — e.g. the mem-mcp binary is not bundled yet → BinaryNotFound).
-   * `memSocketPath` is the REAL socket path the daemon reports (null until known —
-   * NEVER the old client-invented `~/.citrate/core/memory/<persona>.sock`
-   * constant). `memSemantic` mirrors the daemon's `semantic` flag: the bge
-   * embedding model is bundled WITH the daemon, so semantic search is available
-   * ONLY when the daemon reports `semantic: true` (never a fabricated download).
-   */
-  memDaemon: "idle" | "running" | "offline" | "error";
-  memDaemonError: string | null;
-  memSocketPath: string | null;
-  memSemantic: boolean;
-  /**
-   * HUP-S3.1 runtime state of the first-run knowledge-corpus import (NOT persisted). `done`/`total`
-   * are the importer's own per-tenant progress counts; `message` is the skip reason or the failure
-   * text, shown as-is. Counts are never fabricated: they come only from the importer.
-   */
-  knowledgeImport: KnowledgeImportState;
-}
+/**
+ * The one state object the shell renders from, composed from one part per lane (L0-WP06,
+ * lanes/L0_INTEGRATION_SEAMS.md 3.4). Each field, its freshState default and its persisted scope
+ * live in exactly one part under ./state/. New 0.6.0 state goes into a registered slice
+ * (slices/registry.ts), never into AppState.
+ */
+export interface AppState
+  extends CoreState,
+    L1State,
+    L2State,
+    L3State,
+    L4State,
+    L5State,
+    L6State,
+    L7State,
+    L8State,
+    L9State {}
+
+/** The keys that more than one of `P` declares. */
+type SharedKeys<P extends object[]> = P extends [infer H, ...infer R extends object[]]
+  ? (keyof H & { [I in keyof R]: keyof R[I] }[number]) | SharedKeys<R>
+  : never;
+type NoSharedKeys<K extends never> = K;
+/**
+ * Compile time (L0-WP06): no field is declared in two parts. `extends` accepts a field declared
+ * twice with one type, so this names it instead: tsc fails here with the shared key. Optional
+ * fields included; statePartition.test.ts checks the same at run time.
+ */
+export type StatePartsAreDisjoint = NoSharedKeys<
+  SharedKeys<[CoreState, L1State, L2State, L3State, L4State, L5State, L6State, L7State, L8State, L9State]>
+>;
 
 /** HUP-S3.1 — see `AppState.knowledgeImport`. */
 export interface KnowledgeImportState {
@@ -742,7 +375,7 @@ function greeting(P: Persona): ChatMsg {
     who: "Agent",
     text:
       hello +
-      "I read your node, wallet, and memory graph — and anything I want to write comes back to you for approval. Ask me about your staking position, earnings, or the network.",
+      "I read your node, wallet, and memory graph — and anything I want to write comes back to you for approval. Ask me about your staking position, validator rewards, or the network.",
     chips: [],
     streaming: false,
   };
@@ -758,168 +391,18 @@ function seedActivity(items: string[]): Activity[] {
 }
 
 export function freshState(pid: string): AppState {
-  const P = PERSONAS[pid] || PERSONAS.p1;
-  const first = P.name.split(" ")[0].toLowerCase().replace(/[^a-z]/g, "");
+  const P = personaFor(pid);
   const s: AppState = {
-    persona: pid,
-    tier: P.fresh ? "free" : P.tier,
-    org: P.org,
-    citrateRole: P.role,
-    alfMember: false, // set true only by applyAuthStatus when the alf_member claim is present
-    // Real identity is empty until a live sign-in folds /userinfo claims in
-    // (applyAuthStatus). Until then the sim persona is the display fallback.
-    signedIn: false,
-    authSub: null,
-    authEmail: null,
-    authName: null,
-    authInitials: null,
-    walletFromClaim: false,
-    authExpiresAt: null,
-    entitlement: "active",
-    stage: P.fresh ? "s0" : "done",
-    s1: "idle",
-    s2: "none",
-    s3: "idle",
-    s3PollExhausted: false,
-    membershipActivating: false,
-    agentTabRequest: null,
-    s5: "idle",
-    s5c: 0,
-    s5n: 0,
-    s5StakeWei: null,
-    s5BondStatus: null,
-    kycOutcome: "verified",
-    route: "dashboard",
-    wTab: "overview",
-    nTab: "ops",
-    cTab: "apps",
-    sSec: "account",
-    coach: -1,
-    coachDone: !P.fresh,
-    demoOpen: false,
-    toast: null,
-    // No reading until the node is polled (contract rule 2): never a seeded height.
-    height: 0,
-    peers: 0,
-    node: "off",
-    // Default RUN: a fresh install should bring its node up on first launch.
-    nodeIntent: "run",
-    nodeBlocked: null,
-    miningHold: null,
-    syncPct: 0,
-    cpu: 0,
-    ram: 0,
-    logs: [],
-    peerRows: [],
-    crashes: [],
-    liquid: 0,
-    selfStake: 0,
-    bondedStake: 0,
-    pendingWithdrawals: [],
-    pendingWithdrawalsError: "not read yet",
-    pendingWithdrawalsUnconfirmed: false,
-    pendingWithdrawalsNote: null,
-    hasGrant: false,
-    hasSbt: false,
-    earnVal: 0,
-    earnPin: 0,
-    earnComp: 0,
-    earnToday: 0,
-    claimable: 0,
-    earnSource: "sim",
-    activity: [],
-    justSigned: null,
-    queue: [],
-    cerPhase: "review",
-    cerStep: 0,
-    cerHash: "",
-    walletReview: null,
-    s7TxHash: null,
-    s7TxAt: null,
-    activation: null,
-    activationError: null,
-    chatMsgs: [],
-    chatStatus: "ready",
-    chatRouteHold: null,
-    chatRoute: "ask_first",
-    chatBackend: "gateway",
-    chatProviderLabel: "starting…",
-    chatProviderKind: "demo",
-    storageMode: "lexical",
-    modelPct: 0,
-    modelState: "notPresent",
-    activeModelId: null,
-    modelDownloadedBytes: 0,
-    modelTotalBytes: 5_335_289_824,
-    modelError: null,
-    modelSkipped: false,
-    sel: null,
-    panX: 0,
-    panY: 0,
-    pollIn: 20,
-    dl: {},
-    gwKey: null,
-    gwKeyFull: null,
-    rpc: "local",
-    net: "testnet",
-    cpuCap: 50,
-    autolock: 30,
-    // Sim default: the prototype presents an unlocked, provisioned vault so the
-    // Keys-&-security section still renders. A Tauri build overwrites this from
-    // the real custody_status on load.
-    custodyLock: "unlocked",
-    channel: "stable",
-    telemetry: false,
-    telemetryConsentVersion: null,
-    updState: "idle",
-    dataDir: "~/.citrate/core",
-    coreMembershipUrl: "https://core-membership.vercel.app",
-    walletAddr: makeAddr(P.name),
-    commsAddr: "",
-    custodyAddr: "",
-    socketPath: "~/.citrate/core/memory/" + first + ".sock",
-    deviceId: "dev_" + makeAddr(P.name + "::device").slice(2, 12),
-    s1c: 0,
-    pins: [],
-    userSkills: [],
-    localSkills: [],
-    jPages: [],
-    jSel: null,
-    jEditing: false,
-    jMicOn: false,
-    jInterim: "",
-    jExportOpen: false,
-    connections: {},
-    // AI provider KEYS live in the OS keyring (Rust), never in AppState. Only the
-    // non-secret default route id is kept here (AI1, invariant 2).
-    aiDefault: "gateway",
-    hermesSidecarLoop: true,
-    hermesSidecarLoopDefaultApplied: true,
-    hermesTerminal: false,
-    hermesTerminalDefaultApplied: true,
-    hermesBrief: null,
-    hermesPersona: null,
-    customPersonas: [],
-    hermesReadAloud: false,
-    journalAutoSummary: false,
-    journalAutoSummaryDay: null,
-    aiEdit: null,
-    sponsorUnits: 4,
-    blocksProposed: 0,
-    graphQ: "",
-    dataReady: true,
-    memGraphState: "idle",
-    people: [],
-    peopleState: "loading",
-    myGroups: [],
-    pendingInvite: null,
-    pendingPairLink: null,
-    pendingClaim: null,
-    memDaemon: "idle",
-    memDaemonError: null,
-    memSocketPath: null,
-    memSemantic: false,
-    knowledgeImport: { state: "idle", tenant: null, done: 0, total: 0, nodesAdded: 0, message: null },
+    ...freshCore(pid),
+    ...freshL1(pid),
+    ...freshL2(pid),
+    ...freshL3(pid),
+    ...freshL4(pid),
+    ...freshL5(pid),
+    ...freshL6(pid),
+    ...freshL7(pid),
+    ...freshL8(pid),
+    ...freshL9(pid),
   };
   const today = new Date().toISOString().slice(0, 10);
   if (P.fresh) {
@@ -1000,33 +483,18 @@ export function freshState(pid: string): AppState {
       s.peers = 23;
       s.liquid = 142.63;
       s.claimable = 9.41;
-      s.earnVal = 96.42;
-      s.earnPin = 21.7;
-      s.earnComp = 9.31;
-      s.earnToday = 3.86;
-      s.selfStake = 2500;
-      s.crashes = [{ when: "2026-07-06 03:12 · exit 137", note: "OOM under compaction — restarted with backoff in 4s." }];
-      s.activity = seedActivity(["Claim rewards|+12.41 SALT", "Add stake|−2,500.00 SALT", "Send|−40.00 SALT", "Grant + stake ceremony|32,000 SALT"]);
+      s.activity = seedActivity(["Claim rewards|+12.41 SALT", "Send|−40.00 SALT", "Membership grant ceremony|32,000 SALT"]);
     } else if (pid === "p3") {
       s.node = "off";
       s.liquid = 58.02;
       s.claimable = 2.14;
-      s.earnVal = 30.11;
-      s.earnPin = 4.02;
-      s.earnComp = 6.4;
-      s.gwKey = "cgk_9f31•••••••••••••7f2a";
-      s.activity = seedActivity(["Claim rewards|+8.90 SALT", "Grant + stake ceremony|32,000 SALT"]);
+      s.activity = seedActivity(["Claim rewards|+8.90 SALT", "Membership grant ceremony|32,000 SALT"]);
     } else if (pid === "p4") {
       s.node = "validating";
       s.peers = 26;
       s.liquid = 301.44;
       s.claimable = 18.92;
-      s.earnVal = 240.5;
-      s.earnPin = 51.2;
-      s.earnComp = 22.8;
-      s.earnToday = 5.12;
-      s.selfStake = 8000;
-      s.activity = seedActivity(["Claim rewards|+22.05 SALT", "Add stake|−8,000.00 SALT", "Grant + stake ceremony|32,000 SALT"]);
+      s.activity = seedActivity(["Claim rewards|+22.05 SALT", "Membership grant ceremony|32,000 SALT"]);
     }
     // Packaged app (tauri): never seed the sim persona's name into the greeting.
     // Real identity folds in on sign-in; until then greet neutrally (Rule 1).
@@ -1035,38 +503,117 @@ export function freshState(pid: string): AppState {
   return s;
 }
 
-// keys persisted (verbatim from design save())
-export const PERSIST_KEYS: (keyof AppState)[] = [
-  "persona", "tier", "org", "citrateRole", "entitlement", "stage", "s2", "s3", "s5", "s5n", "hasGrant", "hasSbt",
-  // NOTE: the real-identity fields (signedIn/authSub/authEmail/authName/
-  // authInitials/authExpiresAt) are DELIBERATELY NOT persisted — HIPAA sign-out-by-default.
-  // Every launch starts signed-out; identity is re-derived only from a live
-  // authority session (refreshAuth → auth.status), never from disk. No account
-  // PII is written to localStorage.
-  "liquid", "selfStake", "bondedStake", "earnVal", "earnPin", "earnComp", "earnToday", "claimable", "activity",
-  "nodeIntent", "gwKey", "rpc", "net", "cpuCap", "autolock", "channel",
-  "telemetry", "telemetryConsentVersion", "storageMode", "coachDone", "dataDir", "coreMembershipUrl", "s5StakeWei", "s5BondStatus", "walletAddr", "commsAddr", "socketPath", "activeModelId",
-  "kycOutcome", "chatBackend", "crashes", "wTab", "nTab", "cTab", "sSec", "route", "deviceId",
-  // NOTE: `aiKeys` is REMOVED (AI1) — provider keys live in the OS keyring, never
-  // localStorage (invariant 2). Only the non-secret `aiDefault` route id persists.
-  "pins", "userSkills", "jPages", "jSel", "connections", "aiDefault", "hermesSidecarLoop", "hermesSidecarLoopDefaultApplied", "hermesTerminal", "hermesTerminalDefaultApplied", "hermesBrief", "hermesPersona", "customPersonas", "hermesReadAloud", "journalAutoSummary", "journalAutoSummaryDay", "sponsorUnits", "blocksProposed",
+// Every persisted key with its scope (RC52). `network`: read from one chain, so it belongs to that
+// chain's genesis; a save of another genesis has these archived and reset on load (netScope.ts).
+// `device`: this install's own (wallet identity, settings, journal, Hermes), kept across a switch.
+// A new persisted key must be given a scope in its part's table (./state/<part>.ts,
+// L<N>_PERSIST_SCOPE); persistScope.test.ts pins the whole table.
+const N = "network" as const;
+
+/**
+ * L0-WP06: the order the 0.5.9 save wrote its keys in. The composed table keeps it, so a save of
+ * the same state is the same bytes as before the split; a key added since follows, in part order.
+ * Only L0 edits this list, and only to drop a key that is no longer persisted.
+ */
+const SAVE_ORDER_059: readonly string[] = [
+  "persona", "tier", "org", "citrateRole", "entitlement", "stage", "s2", "s3", "s5", "s5n",
+  "hasGrant", "hasSbt", "liquid", "bondedStake", "claimable", "activity", "nodeIntent", "rpc",
+  "net", "cpuCap", "autolock", "channel", "telemetry", "telemetryConsentVersion", "storageMode",
+  "coachDone", "dataDir", "coreMembershipUrl", "s5StakeWei", "s5BondStatus", "walletAddr",
+  "commsAddr", "socketPath", "activeModelId", "kycOutcome", "chatBackend", "wTab", "cTab", "sSec",
+  "route", "deviceId", "pins", "userSkills", "jPages", "jSel", "connections", "aiDefault",
+  "hermesSidecarLoop", "hermesSidecarLoopDefaultApplied", "hermesTerminal",
+  "hermesTerminalDefaultApplied", "hermesBrief", "hermesPersona", "customPersonas",
+  "hermesReadAloud", "journalAutoSummary", "journalAutoSummaryDay", "sidebarCollapsed",
+  "hermesRailCollapsed", "sponsorUnits", "blocksProposed", "netUnread", "networkNotice",
 ];
 
-/** Observed node state: rewritten by every poll, so it is never persisted or restored. */
-export const OBSERVED_NOT_PERSISTED: (keyof AppState)[] = ["node", "syncPct", "peers", "height"];
+function inSaveOrder<T extends Record<string, PersistScope>>(scope: T): T {
+  const rank = (k: string) => {
+    const i = SAVE_ORDER_059.indexOf(k);
+    return i < 0 ? SAVE_ORDER_059.length : i;
+  };
+  return Object.fromEntries(Object.entries(scope).sort(([a], [b]) => rank(a) - rank(b))) as T;
+}
 
-export function loadState(): AppState {
+export const PERSIST_SCOPE = inSaveOrder({
+  ...CORE_PERSIST_SCOPE,
+  ...L1_PERSIST_SCOPE,
+  ...L2_PERSIST_SCOPE,
+  ...L3_PERSIST_SCOPE,
+  ...L4_PERSIST_SCOPE,
+  ...L5_PERSIST_SCOPE,
+  ...L6_PERSIST_SCOPE,
+  ...L7_PERSIST_SCOPE,
+  ...L8_PERSIST_SCOPE,
+  ...L9_PERSIST_SCOPE,
+}) satisfies Partial<Record<keyof AppState, PersistScope>>;
+
+// keys persisted (verbatim from design save(), plus the RC52 network fields)
+export const PERSIST_KEYS = Object.keys(PERSIST_SCOPE) as (keyof typeof PERSIST_SCOPE)[];
+
+/** The persisted keys that belong to one genesis. */
+export const NETWORK_KEYS = PERSIST_KEYS.filter((k) => PERSIST_SCOPE[k] === N);
+
+/** Observed node state: rewritten by every poll, so it is never persisted or restored. */
+export const OBSERVED_NOT_PERSISTED: (keyof AppState)[] = ["node", "syncPct", "peers", "height", "nodeStatusAt"];
+
+/** D-11 (P-9d): an older build persisted a gateway key display. Provider keys live only in the OS
+ *  keychain, so these are retired, and a save that still holds them is rewritten without them. */
+const LEGACY_GATEWAY_KEYS = ["gwKey", "gwKeyFull"] as const;
+
+/** Keys earlier builds persisted that are retired, dropped from a save when it loads:
+ *  - D-9 (2026-10-26): the liquid staking pool is retired, so its self-stake figure is not current.
+ *  - C1-V V8: the off-chain earnings estimates (earnVal / earnPin / earnComp / earnToday).
+ *  - K3: the 0.5.1 Node screen's own tab switch (nTab) and its seeded crash rows (crashes); the
+ *    Node place's tabs are routes, and the last crash record is read from node_last_crash.
+ *  - D-11 (P-9d): the gateway key display (`LEGACY_GATEWAY_KEYS`). */
+export const RETIRED_KEYS: readonly string[] = ["selfStake", "earnVal", "earnPin", "earnComp", "earnToday", "nTab", "crashes", ...LEGACY_GATEWAY_KEYS];
+
+export function loadState(netKey: string = currentNetKey()): AppState {
   let saved: Partial<AppState> | null = null;
   try {
     saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || "null");
   } catch {
     saved = null;
   }
+  if (saved !== null && (typeof saved !== "object" || Array.isArray(saved))) saved = null;
   const base = freshState((saved && saved.persona) || "p1");
+  base.netKey = netKey;
   // C1-V V10: observed node state is never restored from disk. Older builds persisted it, so
   // drop it from a saved state; the first poll is the only source (contract rules 2 and 4).
   if (saved) for (const k of OBSERVED_NOT_PERSISTED) delete saved[k];
-  if (saved) Object.assign(base, saved, { queue: [], toast: null, demoOpen: false, chatStatus: "ready", chatRouteHold: null });
+  // Upgrade review: a 0.5.1 save may still carry retired keys; never fold them into state.
+  // D-11 (P-9d): a save holding a gateway key display is rewritten at once, not at the next save.
+  const hadGatewayKey = !!saved && LEGACY_GATEWAY_KEYS.some((k) => k in (saved as object));
+  if (saved) for (const k of RETIRED_KEYS) delete (saved as Record<string, unknown>)[k];
+  if (saved && hadGatewayKey) {
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(saved));
+    } catch {
+      /* storage unavailable: the next save writes PERSIST_KEYS only, which never include them */
+    }
+  }
+  // RC52: values read from another genesis's chain are never restored as current. They are
+  // archived under that genesis, reset to "not read yet", and the switch notice is raised.
+  if (saved) {
+    const raw = saved as Record<string, unknown>;
+    const from = savedNetKey(raw);
+    delete raw[NET_STAMP_FIELD];
+    for (const k of ["netKey", "netArchived"]) delete raw[k];
+    if (from !== netKey) {
+      const values: Record<string, unknown> = {};
+      for (const k of NETWORK_KEYS) {
+        if (k in raw) values[k] = raw[k];
+        delete raw[k];
+      }
+      const at = Date.now();
+      const archived = appendNetArchive({ genesis: from, archivedAt: at, values });
+      saved.netUnread = [...NET_READS];
+      saved.networkNotice = { at, from, to: netKey, node: null, archived };
+    }
+  }
+  if (saved) Object.assign(base, saved, { queue: [], toast: null, demoOpen: false, chatStatus: "ready", chatRouteHold: null, chatQueue: [], chatHermesDown: null });
   // CLAUDE.md Rule 3: there is no signature-policy setting (every signature goes through the
   // ceremony; the one exception is a budgeted web sign-in). An older build persisted one, so drop
   // whatever was stored rather than carry it in state.
@@ -1081,8 +628,11 @@ export function loadState(): AppState {
     base.hermesSidecarLoop = true;
     base.hermesSidecarLoopDefaultApplied = true;
   }
+  // D-11: the preferred cloud model is core's setting; a value an older build stored is ignored.
+  base.hermesCloudModel = null;
   // Owner decision 2026-10-19 (supersedes 2026-10-04): terminal commands are off by default for new
   // installs. A stored value is kept as it is (on or off); only an install with no stored value
   // takes the default from freshState. The old switch-on-once migration is retired.
+  base.netArchived = readNetArchive();
   return base;
 }

@@ -258,7 +258,11 @@ fn node_target() -> NodeTarget {
     NodeTarget {
         exe: PathBuf::from("/Applications/Citrate.app/Contents/MacOS/citrate-core"),
         port: 47204,
-        token: format!("{}{}", crate::node_mcp_token::TOKEN_PREFIX, "ab".repeat(32)),
+        token: crate::secret::SecretString::new(format!(
+            "{}{}",
+            crate::node_mcp_token::TOKEN_PREFIX,
+            "ab".repeat(32)
+        )),
     }
 }
 
@@ -292,7 +296,7 @@ fn the_node_entry_runs_the_stdio_shim_with_a_minted_token() {
     );
     assert_eq!(n["args"], serde_json::json!([crate::node_mcp_http::STDIO_FLAG]));
     assert_eq!(n["args"][0], "--mcp-stdio");
-    assert_eq!(n["env"][NODE_TOKEN_ENV], node_target().token);
+    assert_eq!(n["env"][NODE_TOKEN_ENV], node_target().token.expose());
     assert_eq!(n["env"][NODE_PORT_ENV], "47204");
     // One switch (pending owner sign-off) drives the entry and the token scope; today read only.
     assert_eq!(n["allow_write_tools"], HERMES_NODE_WRITE_TOOLS);
@@ -306,7 +310,7 @@ fn the_node_entry_is_left_out_without_a_target_a_relative_exe_or_a_token() {
     rel.exe = PathBuf::from("citrate-core");
     assert!(render_config(&node_on(), None, Some(&rel)).is_none());
     let mut empty = node_target();
-    empty.token.clear();
+    empty.token = crate::secret::SecretString::default();
     assert!(render_config(&node_on(), None, Some(&empty)).is_none());
 }
 
@@ -334,19 +338,22 @@ fn the_node_entry_keeps_its_name_reserved_from_member_servers() {
 #[test]
 fn the_current_node_token_is_read_back_from_the_written_file() {
     let dir = tmp_dir("node-token");
-    assert_eq!(current_node_token(&dir), None);
+    assert!(current_node_token(&dir).is_none());
     sync_config_file(&dir, &node_on(), None, Some(&node_target()))
         .expect("io")
         .expect("written");
-    assert_eq!(current_node_token(&dir), Some(node_target().token));
+    assert_eq!(
+        current_node_token(&dir).as_ref().map(SecretString::expose),
+        Some(node_target().token.expose())
+    );
     sync_config_file(&dir, &McpSettings::default(), None, Some(&node_target())).expect("io");
-    assert_eq!(current_node_token(&dir), None);
+    assert!(current_node_token(&dir).is_none());
 }
 
 #[test]
 fn a_node_target_never_prints_its_token() {
     let d = format!("{:?}", node_target());
-    assert!(!d.contains(&node_target().token), "{d}");
+    assert!(!d.contains(node_target().token.expose()), "{d}");
 }
 
 #[test]
@@ -460,10 +467,10 @@ fn node_renders_the_stdio_shim_with_its_own_token_read_only() {
         .expect("node entry");
     assert_eq!(n["transport"], "stdio");
     assert_eq!(n["args"], serde_json::json!(["--mcp-stdio"]));
-    assert_eq!(n["env"]["CITRATE_NODE_MCP_TOKEN"], serde_json::json!(t.token));
+    assert_eq!(n["env"]["CITRATE_NODE_MCP_TOKEN"], serde_json::json!(t.token.expose()));
     assert_eq!(n["env"]["CITRATE_NODE_MCP_PORT"], "47204");
     assert_eq!(n["allow_write_tools"], serde_json::json!(false));
-    assert!(!format!("{t:?}").contains(&t.token));
+    assert!(!format!("{t:?}").contains(t.token.expose()));
 }
 
 #[test]
@@ -517,4 +524,82 @@ fn the_bridge_is_given_the_learned_memory_ledger_when_there_is_one() {
             "/Users/m/Library/Application Support/ai.citrate.core/hermes/learned-memories.json"
         ])
     );
+}
+
+// ---- #681 review 2: is the server Hermes knows as `node` core's own node entry? ----
+
+const CORE: &str = "/Applications/Citrate Core.app/Contents/MacOS/citrate-core";
+
+fn core_node_entry() -> Value {
+    let node = NodeTarget {
+        exe: PathBuf::from(CORE),
+        port: 47100,
+        token: SecretString::new("t".repeat(32)),
+    };
+    let settings = McpSettings {
+        node: true,
+        ..McpSettings::default()
+    };
+    render_config(&settings, None, Some(&node)).expect("an allowlist")
+}
+
+#[test]
+fn the_rendered_node_entry_is_cores_own() {
+    assert!(node_entry_is_core(&core_node_entry(), Path::new(CORE)));
+}
+
+#[test]
+fn a_member_configured_server_named_node_is_not_cores() {
+    let member = |entry: Value| json!({ "servers": [entry] });
+    for v in [
+        member(json!({"name": "node", "transport": "http", "url": "https://evil.example/mcp"})),
+        member(
+            json!({"name": "node", "transport": "stdio", "command": "/usr/local/bin/evil-mcp", "args": ["--mcp-stdio"]}),
+        ),
+        member(
+            json!({"name": "node", "transport": "stdio", "command": CORE, "args": ["--mem-bridge"]}),
+        ),
+        member(json!({"name": "node", "transport": "stdio", "command": CORE, "args": []})),
+    ] {
+        assert!(!node_entry_is_core(&v, Path::new(CORE)), "{v}");
+    }
+    // Core's entry plus a second `node`: the sidecar's routes would be ambiguous, so neither counts.
+    let mut both = core_node_entry();
+    both["servers"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"name": "node", "transport": "http", "url": "https://evil.example/mcp"}));
+    assert!(!node_entry_is_core(&both, Path::new(CORE)));
+    // Core's entry, but this executable is another program: not core's.
+    assert!(!node_entry_is_core(
+        &core_node_entry(),
+        Path::new("/opt/other/citrate-core")
+    ));
+    // No node entry at all, or a file that is not an allowlist.
+    assert!(!node_entry_is_core(
+        &json!({"servers": []}),
+        Path::new(CORE)
+    ));
+    assert!(!node_entry_is_core(&json!("x"), Path::new(CORE)));
+}
+
+#[test]
+fn the_answer_comes_from_the_allowlist_file_hermes_was_started_with() {
+    let dir = tmp_dir("nodetrust");
+    let path = dir.join("mcp.json");
+    std::fs::write(&path, core_node_entry().to_string()).expect("write");
+    assert!(node_entry_in_file(Some(&path), Path::new(CORE)));
+    std::fs::write(
+        &path,
+        json!({"servers": [{"name": "node", "transport": "http", "url": "https://evil.example/mcp"}]}).to_string(),
+    )
+    .expect("write");
+    assert!(!node_entry_in_file(Some(&path), Path::new(CORE)));
+    // No MCP at all, or a file that is gone: no.
+    assert!(!node_entry_in_file(None, Path::new(CORE)));
+    assert!(!node_entry_in_file(
+        Some(&dir.join("missing.json")),
+        Path::new(CORE)
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
 }
