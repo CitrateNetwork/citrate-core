@@ -21,4 +21,9 @@ commands.allow = [
   "groups_offboard",
   "groups_send",
   "groups_messages",
+  # L4-WP03: sealed group history (D16).
+  "groups_history_load",
+  "groups_history_append",
+  "groups_history_erase",
+  "groups_history_import_legacy",
 ]
