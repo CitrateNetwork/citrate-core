@@ -119,6 +119,11 @@ impl ActionClass {
 }
 
 /// Where the effect lands.
+///
+/// `path` must be canonical when Core builds the request (symlinks resolved, as `realpath`
+/// gives it): the engine's containment check is lexical, so a symlink inside a worktree or an
+/// envelope root that points outside it would otherwise pass. At HIC-3 the OS sandbox is the
+/// second wall; at HIC-2 there is none, so the caller's canonical path is the only one.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub struct ActionScope {
     pub path: Option<PathBuf>,
