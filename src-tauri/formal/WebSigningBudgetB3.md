@@ -36,6 +36,8 @@ section "WebSigningBudget".
 - `WebSigningBudgetB3_ReachCallSigned.cfg`, `WebSigningBudgetB3_ReachDeployAfterGrant.cfg`:
   witnesses that a call is auto-signed at all, and that a live budget's targets can differ from
   the deploy records.
+- `WebSigningBudgetB3Serial.tla` and `WebSigningBudgetB3Serial*.cfg`: serialization, the call
+  simulation and the delegation refusal (ADR D2 #13, #14, #5), section "Serialization" below.
 
 `RaiseCalls` switches the B-3 requests on. B-3 is not in `ReqKinds`, because the base `ASSUME`
 keeps `ReqKinds` inside the pre-amendment kinds.
@@ -131,3 +133,57 @@ config had 466,860 distinct states, depth 21, the same as the in-place model. `_
   change is modelled only as `RevokeCall` and `RevokeAllB3`.
 - The grant's `personal_sign` over the terms (ADR D3) is the HIC-1 member action `GrantCall`;
   the signature itself is not modelled.
+
+## Serialization (`WebSigningBudgetB3Serial`, after security#201)
+
+The security#201 review (P1) found that the pre-sign simulation sees one state: budgeted call 1
+`setPlugin(evil)` (a ticked plain function) unmined, call 2 `run()` simulated against the old
+plugin, on chain it runs `evil`. `WebSigningBudgetB3Serial.tla` `EXTENDS WebSigningBudgetB3`
+(not edited) and models the fix the ADR now states.
+
+- Constants `Pointing` (contracts that CALL an address held in storage), `Delegating` (contracts
+  that DELEGATECALL one), `ThirdPartyWrites`, `SMutant`. Variables `ptr` (what each held address
+  points to: `"seen"`, code the simulation accepts, or `"evil"`), `mined` (record ids final on
+  chain), `simlog` (what the simulation saw), `ranlog` (what the call reached on chain).
+- `DecideCallS` is `DecideCall` behind `ExtraOk`: no unsettled budgeted call of the wallet (D2
+  #13), the target is not `Delegating` (D2 #5), and the simulated trace stays in the target set
+  (D2 #14). A request that fails one of these is an ordinary pending ceremony.
+- `MineCall` makes signed calls final in nonce order; the call reaches what its target's held
+  address points to at that moment and may rewrite it. `ThirdPartyWrite` lets anyone write a held
+  address at any time when `ThirdPartyWrites` is on.
+- B-3 only: B-1 SIWE and B-2 x402 are not wallet transactions, take no nonce and run no contract
+  code; their composition with B-3 is checked by `WebSigningBudgetB3_Mixed`.
+
+| Invariant | Statement | Mutant (`SMutant`) |
+|---|---|---|
+| `SerialInFlight` | at most one budgeted call of the wallet is unsettled (reserved, signed and not final, or of unknown outcome) | (checked in both green configs) |
+| `NoStorageDelegationTarget` | no auto-signed call targets a `Delegating` contract | (checked in both green configs) |
+| `NoUnseenDelegatedCode` | no budgeted call runs delegated code the simulation did not accept, even with third-party writes | `StorageDelegation` (delegating targets allowed, serialization and simulation kept, third-party writes on); `SimOnLatest` (the pre-review design: no serialization, delegation allowed; the review's two-call path, no third party) |
+| `RanAsSimulated` | without third-party writes, each call reaches on chain what its simulation saw | `NoSerial` |
+| `NoOutOfSetCallee` | without third-party writes, no call reaches code outside the target set | `NoSim` |
+
+Witnesses: `_ReachTwoMined` (two budgeted calls become final one after the other) and
+`_ReachThirdParty`, the residual, stated rather than hidden: with green guards and third-party
+writes on, a `Pointing` target's CALL reaches a contract outside the target set
+(`NoOutOfSetCallee` violated). The green `_ThirdParty` config checks everything except
+`RanAsSimulated` and `NoOutOfSetCallee`.
+
+`python3 src-tauri/formal/tlc_expect.py WebSigningBudgetB3Serial --markdown`, same TLC and jar
+as above, build host 2 pinned to 4 cores, 2026-11-28: **8 of 8 configs match**, every action
+taken in a green config, frame lint clean, 46 s wall clock.
+
+| Config | Expected | TLC result | Distinct states | Depth |
+|---|---|---|---|---|
+| `WebSigningBudgetB3Serial` | no error | no error | 67,596 | 20 |
+| `WebSigningBudgetB3Serial_ThirdParty` | no error | no error | 307,344 | 23 |
+| `WebSigningBudgetB3Serial_MutNoSerial` | violated RanAsSimulated | violated RanAsSimulated | 35,928 | 14 |
+| `WebSigningBudgetB3Serial_MutNoSim` | violated NoOutOfSetCallee | violated NoOutOfSetCallee | 33,981 | 14 |
+| `WebSigningBudgetB3Serial_MutSimOnLatest` | violated NoUnseenDelegatedCode | violated NoUnseenDelegatedCode | 64,741 | 14 |
+| `WebSigningBudgetB3Serial_MutStorageDelegation` | violated NoUnseenDelegatedCode | violated NoUnseenDelegatedCode | 17,538 | 9 |
+| `WebSigningBudgetB3Serial_ReachThirdParty` | violated NoOutOfSetCallee | violated NoOutOfSetCallee | 16,894 | 10 |
+| `WebSigningBudgetB3Serial_ReachTwoMined` | violated W_AtMostOneCallMined | violated W_AtMostOneCallMined | 33,296 | 13 |
+
+Abstractions: one wallet and one session (per-wallet and per-grant serialization coincide
+here; the ADR picks per wallet). A held address is one abstract value per contract; the
+simulation's value rule, the event and balance checks of D2 #14, finality depth, fee
+replacement (D2 #15) and the bytecode scan of D2 #5 are WP06b test obligations, not modelled.

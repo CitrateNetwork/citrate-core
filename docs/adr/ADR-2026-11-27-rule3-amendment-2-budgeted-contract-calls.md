@@ -7,7 +7,7 @@ planset: 2026-11-07-v060
 wp: L2-WP06a (AR-E2.3, D7)
 amends: ADR-2026-09-30-rule3-budgetable-signatures.md D1 (accepted 2026-10-01; that file is not edited)
 reads_with: ADR-2026-10-04-rule3-amendment-1-budget-ambiguities.md, ADR-2026-08-29-session-ceremony-budget.md
-formal: src-tauri/formal/WebSigningBudgetB3.tla (EXTENDS WebSigningBudget.tla, which is not edited), src-tauri/formal/WebSigningBudgetB3*.cfg, src-tauri/formal/WebSigningBudgetB3.md
+formal: src-tauri/formal/WebSigningBudgetB3.tla (EXTENDS WebSigningBudget.tla, which is not edited), src-tauri/formal/WebSigningBudgetB3Serial.tla (EXTENDS WebSigningBudgetB3.tla), src-tauri/formal/WebSigningBudgetB3*.cfg, src-tauri/formal/WebSigningBudgetB3.md
 blocks: L2-WP06b (wiring, private, owner sign-off)
 ---
 
@@ -96,8 +96,9 @@ The closed list is now B-1, B-2 and B-3. Adding a fourth kind still needs a new 
 ### D2. The B-3 checks
 
 A B-3 request is covered only if every check holds at decision time, under the budget lock.
-Any failure gives an ordinary pending ceremony carrying the same transaction (HIC-1). The
-numbers match the comments in `WebSigningBudgetB3.tla` (`CallChecks`).
+Any failure gives an ordinary pending ceremony carrying the same transaction (HIC-1). Checks 1
+to 11 match the comments in `WebSigningBudgetB3.tla` (`CallChecks`); checks 13 to 15 and the
+delegation part of #5 are in `WebSigningBudgetB3Serial.tla` (`ExtraOk`).
 
 | # | Check | Notes |
 |---|---|---|
@@ -105,14 +106,17 @@ numbers match the comments in `WebSigningBudgetB3.tla` (`CallChecks`).
 | 2 | **Chain 40204.** | Core sets the chain id itself. The request type has no chain field. |
 | 3 | **Value 0.** | Core sets `value = 0` itself. The request type has no value field. |
 | 4 | **No creation.** | The request type has a required `to`; a transaction with an empty `to` cannot be expressed. A decoded transaction without `to` is HIC-1. |
-| 5 | **Own target, granted.** `to` is in the budget's target set. | The set is chosen at grant (D3) from the deploy records where the deployer is this wallet, the creation succeeded on 40204 and a READY gate record exists for exactly that init code. A contract deployed later is not covered until a new grant. Core also re-reads the runtime code hash at `to` and refuses a call when it differs from the hash recorded at grant. A proxy is never offered at grant: a contract whose ABI has an upgrade function, or whose EIP-1967 implementation, admin or beacon slot is non-zero, since a code-hash pin does not see an implementation change behind it (O-2, confirmed by owner 2026-11-28). |
-| 6 | **Decodable and granted.** The selector is a function of the target's ABI from its deploy record, the arguments decode under it, and the function is in the budget's function list for that target. | No raw-ack inside a budget. The grant card lists the target's state-changing functions, minus the never-covered classes of #7, and only the functions the member ticks are covered. A function of the member's own contract that moves funds the contract holds (a `withdraw(to)`, say) is covered only if the member ticked it. A selector that is not in the ABI (dispatch through `fallback` or `receive`) does not decode, so it is never covered. |
+| 5 | **Own target, granted.** `to` is in the budget's target set. | The set is chosen at grant (D3) from the deploy records where the deployer is this wallet, the creation succeeded on 40204 and a READY gate record exists for exactly that init code. A contract deployed later is not covered until a new grant. Core also re-reads the runtime code hash at `to` and refuses a call when it differs from the hash recorded at grant. A proxy is never offered at grant: a contract whose ABI has an upgrade function, or whose EIP-1967 implementation, admin or beacon slot is non-zero, since a code-hash pin does not see an implementation change behind it (O-2, confirmed by owner 2026-11-28). **No storage-held delegation:** a contract whose runtime code contains a `DELEGATECALL` (0xF4) or `CALLCODE` (0xF2) instruction is never offered at grant and is refused at call (the code-hash pin keeps the grant-time scan valid). The scan walks the instructions and skips `PUSH` immediates; bytes in the trailing metadata can only cause a false refusal. This refuses hand-rolled proxies and plugin patterns whose delegate address lives in an arbitrary storage slot, which neither the EIP-1967 check nor a simulation can bound (Alternative 8), and also contracts that link external libraries, a usability cost this ADR accepts. |
+| 6 | **Decodable and granted.** The selector is a function of the target's ABI from its deploy record, the arguments decode under it, and the function is in the budget's function list for that target. | No raw-ack inside a budget. The grant card lists the target's state-changing functions, minus the never-covered classes of #7, and only the functions the member ticks are covered. A function of the member's own contract that moves funds the contract holds (a `withdraw(to)`, say) can be ticked, but a call to it is refused by #14 whenever its trace moves value, so in practice such calls are HIC-1. A selector that is not in the ABI (dispatch through `fallback` or `receive`) does not decode, so it is never covered. |
 | 7 | **Never-covered selector classes.** | Approvals and allowances (`approve`, `increaseAllowance`, `decreaseAllowance`, `setApprovalForAll`, `permit`, operator functions), asset transfers (`transfer`, `transferFrom`, `safeTransferFrom` and batch forms), ownership and roles (`transferOwnership`, `renounceOwnership`, `acceptOwnership`, `grantRole`, `revokeRole`, `renounceRole`), upgrades (`upgradeTo`, `upgradeToAndCall`, `changeAdmin`), and governance (`propose`, `castVote*`, `queue`, `execute`, `delegate`, `delegateBySig`). **Forwarders**, whatever they wrap: `multicall`, `batch`, `aggregate` and their variants, and any function whose ABI takes calldata (`bytes` or `bytes[]` meant to be dispatched, `Call[]`-style structs) or a target address plus bytes (`execute(address,bytes)`, `call`, `functionCall`, `delegate`-style dispatch). A forwarder on the member's own contract can wrap any call above, and checking only the outer selector would let it through. Forwarders are refused outright, at grant (not offered on the card) and at call; core never decodes the inner calls to cover them (Alternative 7). The list is a constant in the signer's module and only grows; a function with one of these names or selectors, or with a forwarder's argument shape, is refused whatever its arguments. |
 | 8 | **Budget live.** Granted, not revoked, not expired. | Expiry at most 24 h after the grant. |
 | 9 | **max_ops.** Fewer than `max_ops` calls signed under this budget. | `max_ops` at most 20. |
 | 10 | **Gas cap.** The worst-case cost of this call (`gas_limit * max_fee_per_gas`, both set by core from its own estimate and a per-call ceiling) plus what is already reserved under this budget stays within the budget's gas cap. | Reserved write-ahead, never refunded (over-count is the safe direction). Gas is paid from the member's balance. |
 | 11 | **Taint, strict.** The session's context holds no untrusted content. | No exemption of the O-3 kind. A tainted session's calls are HIC-1 for the rest of the task. |
-| 12 | **No standing approval to the target.** The wallet holds no live allowance or operator approval naming the target. | Read from 40204 (approval logs for this wallet, confirmed by the current `allowance` / `isApprovedForAll` value). With an approval in place, a call to the member's own contract could move the member's assets, which D1 excludes. |
+| 12 | **No standing approval to the target.** The wallet holds no live allowance or operator approval naming the target. | With an approval in place, a call to the member's own contract could move the member's assets, which D1 excludes. **Inventory:** every log on 40204, from any contract and from genesis of the current chain, matching (a) `Approval(address indexed owner, address indexed spender, ...)` (ERC-20 and ERC-721 share the topic) with `owner` = the wallet and `spender` = the target, (b) `ApprovalForAll(owner, operator, bool)` (ERC-721 and ERC-1155) with `owner` = the wallet and `operator` = the target, and (c) the Permit2-style `Approval(owner, token, spender, amount, expiration)` with `owner` = the wallet and `spender` = the target. The query filters on topics, not on a token list, so an asset core never saw is found. Each hit is confirmed by the current `allowance` / `isApprovedForAll` / Permit2 `allowance` view call; a non-zero result refuses. **Incomplete means HIC-1:** a failed or partial log query, logs not served back to genesis (pruned node), a hit whose view call fails or reverts, or a contract that returns a non-standard value. Not covered: a token that grants allowances without emitting these events, and signed permits never submitted (both stay residual; #14 still refuses a call whose trace moves any token). |
+| 13 | **Serialized.** No other budgeted call of this wallet is unsettled. | Unsettled means: the decision record is reserved, signed but not yet final on 40204 (receipt past the node's finality depth), or `outcome_unknown` after a crash. Per wallet, across all of the wallet's B-3 budgets (stricter than per grant, since the nonce is per wallet). The next call is decided, and simulated (#14), only after the previous one is final, so the simulation sees every write the agent's own earlier calls made. A call whose transaction is dropped or replaced settles only when the wallet's confirmed nonce has passed its nonce; an `outcome_unknown` record keeps the wallet on HIC-1 for budgeted calls until the member resolves it on the card. |
+| 14 | **Simulated on that state, no value movement.** `eth_call` of the exact transaction (same from, nonce, gas, calldata) with a call tracer on 40204, against the latest final block, after #13 holds. Refused when the trace: calls or creates any contract outside the target set; contains `DELEGATECALL`, `CALLCODE` or `SELFDESTRUCT` at any depth; carries non-zero value on any internal call (also between targets); emits `Transfer`, `TransferSingle`, `TransferBatch`, `Approval` or `ApprovalForAll` from any contract; changes the native balance of the wallet other than by gas, or of any target; or reverts. | The simulation is a point-in-time signal, not an execution-time guarantee. With #13 the state it sees includes every write of this wallet's budgeted calls; it does not include writes a third party makes between the simulation and inclusion. A simulation that cannot run (node error, tracer unavailable, timeout) means HIC-1. The trace is kept in the decision record. |
+| 15 | **Member transactions first.** No HIC-1 transaction of the same wallet is pending. | If the member signs an HIC-1 transaction while a budgeted call is unsettled, core gives the member's card the choice to replace the budgeted call (same nonce, higher fee, the member's transaction takes that nonce; the budgeted call is recorded as replaced, its op and gas stay charged) or to queue behind it. With #13 a member transaction waits behind at most one budgeted call. |
 
 Budget values (default `max_ops`, default gas cap, per-call gas ceiling) are not set here. They
 come from the default budget values WP, as ADR-2026-09-30 O-2 did for B-1 and B-2. Until that
@@ -189,7 +193,11 @@ CallBudget { id, session, wallet, chain_id: 40204,
   and `rule3_tripwire_no_ceremony_bypass_except_siwe_and_budgeted_calls`, plus the WP06b set
   (`creation_is_never_budget_covered`, `value_transfer_is_never_budget_covered`,
   `raw_ack_intent_is_never_budget_covered`, `forwarder_is_never_budget_covered`,
-  `foreign_target_falls_through_to_hic1`,
+  `foreign_target_falls_through_to_hic1`, `delegatecall_target_is_never_offered_or_covered`,
+  `second_call_waits_until_first_is_final`, `state_changed_between_simulation_and_inclusion`,
+  `value_transfer_inside_target_set_is_refused`, `approval_outside_any_token_list_is_found`,
+  `approval_read_failure_falls_through_to_hic1`, `member_tx_pending_first_then_budgeted_call`,
+  `budgeted_call_pending_first_then_member_tx`,
   `record_written_before_signature`, `revoke_wins_over_concurrent_sign`).
 - The path ships behind `CITRATE_HIC2_CHAIN_CALLS`, compiled default **off**, turned on only
   after owner sign-off of WP06b.
@@ -211,6 +219,8 @@ CallBudget { id, session, wallet, chain_id: 40204,
 | Budget store or deploy records missing, unreadable or failing integrity | No B-3 budgets, no own targets: HIC-1. |
 | Any D2 check fails, cap or count exhausted | HIC-1 with the reason on the card. |
 | Target code hash changed since the grant | The budget is voided; HIC-1. |
+| An earlier budgeted call of the wallet is not final, or its outcome is unknown | HIC-1 for this call (D2 #13); the earlier call settles when final or when the wallet's confirmed nonce passes it. |
+| Simulation or approval read cannot run, or is incomplete | HIC-1 (D2 #12, #14). |
 | Decision-record write fails | No signature (write-ahead). |
 | Crash after reservation, before signing | Reservation stays counted; the record becomes `outcome_unknown` on recovery (amendment 1, A-3). |
 | Crash after signing, before broadcast | Record exists; the signed transaction may be lost to the caller; op and gas stay charged. |
@@ -231,6 +241,14 @@ approval-class selectors, forwarders that wrap any call, another session's budge
 One green config has two member deploys, so a contract deployed after a grant is in the
 state space (and a witness shows it is reached).
 
+`WebSigningBudgetB3Serial.tla` `EXTENDS WebSigningBudgetB3` and adds D2 #13 and #14 and the
+delegation refusal of #5 (after security#201, P1). It replaces `DecideCall` by `DecideCallS`
+(the same step behind `ExtraOk`) and adds the chain: `MineCall` makes signed calls final in
+nonce order, and a mined call may rewrite its target's storage-held address (the
+`setPlugin(evil)` then `run()` path); `ThirdPartyWrite` lets anyone else write that address at
+any time. Contracts are `Pointing` (they CALL an address in storage) or `Delegating` (they
+DELEGATECALL one).
+
 | Invariant | Statement |
 |---|---|
 | `OnlyClosedList` | every auto-sign is SIWE, x402 or a B-3 call; a generic `Tx` or `Permit` never is |
@@ -247,6 +265,9 @@ state space (and a witness shows it is reached).
 | `RecordBeforeSignature`, `RecordBindsCall` | every auto-sign has its record written first; for a call the record carries the exact call |
 | `CallBudgetMonotone` | within a generation a B-3 budget's target set never changes (a later deploy needs a new grant) and the deploy records only grow |
 | `TaintDowngrade`, `ExpiredInert`, `RevokeImmediate`, `NoFalseNegative`, `NoDrop`, `BudgetMonotone`, `FallThroughLive` | as in ADR-2026-09-30 D9, checked unchanged over B-3 too |
+| `SerialInFlight` (B3Serial) | at most one budgeted call of the wallet is unsettled |
+| `NoStorageDelegationTarget`, `NoUnseenDelegatedCode` (B3Serial) | no auto-signed call targets a DELEGATECALL / CALLCODE contract, so no budgeted call runs delegated code the simulation did not accept, even with third-party writes |
+| `RanAsSimulated`, `NoOutOfSetCallee` (B3Serial, no third-party writes) | every budgeted call reaches on chain what its simulation saw, and nothing outside the target set. With third-party writes these do not hold: the witness `ReachThirdParty` shows the residual of Consequences |
 
 TLC must be green on the B-3 configs before any WP06b code merges, and every B-3 mutant must
 be caught by the invariant it targets. The configs carry EXPECT lines and run in CI
@@ -276,6 +297,18 @@ be caught by the invariant it targets. The configs carry EXPECT lines and run in
    `delegatecall`), which the outer checks do not describe. Refusing forwarders costs the
    member one card per batch. The model keeps the alternative as mutant `ForwardCovered`.
 
+8. **Allow storage-held delegation; record the delegation slot and the code hash at grant and
+   refuse when either changed.** Rejected as not implementable: for a hand-rolled proxy or plugin
+   pattern core cannot tell which storage slot selects the delegate without reasoning about the
+   contract's code, and re-reading one slot per call is still a point-in-time read that a write
+   between the read and inclusion defeats (mutant `StorageDelegation`: caught even with
+   serialization). Refusing DELEGATECALL / CALLCODE targets outright is stricter and decidable
+   from the code.
+9. **Simulate on top of the wallet's pending budgeted calls in nonce order instead of
+   serializing.** Rejected. It needs a pending-state fork in the signer path, still misses any
+   reordering or replacement, and gives the member no nonce isolation. Serializing costs latency
+   (one call per finality interval) and is the simpler invariant (mutant `NoSerial`).
+
 ## Consequences
 
 - Rule 3 reads: every signature needs a per-signature human approval, except the three kinds of
@@ -284,8 +317,18 @@ be caught by the invariant it targets. The configs carry EXPECT lines and run in
   key outside core.
 - B-3 bounds which contracts and which functions a budget reaches. It does not bound what the
   member's own contract does when called. That is the job of the deploy gate and the per-deploy
-  ceremony, and it is why D2 #5 pins the code hash and D2 #12 refuses targets the wallet has
-  approved.
+  ceremony, and it is why D2 #5 pins the code hash and refuses delegation, D2 #12 refuses targets
+  the wallet has approved, and D2 #14 refuses a call whose trace leaves the target set or moves
+  value.
+- The simulation (D2 #14) is a point-in-time signal. Serializing (D2 #13) makes it see every write
+  of the wallet's own budgeted calls, and refusing delegation (D2 #5) means no storage write can
+  make a budgeted call run code the member did not deploy. What remains: a target that CALLs an
+  address held in storage that a third party can write between the simulation and inclusion can
+  reach a contract outside the target set (witness `ReachThirdParty`). That callee runs with the
+  member's contract as `msg.sender` and the member as `tx.origin`, and can receive whatever the
+  member's contract passes it on that path; the wallet itself sends no value (D2 #3). The grant
+  card says so for every target whose code contains a `CALL` instruction.
+- Budgeted calls are slower: one per wallet per finality interval.
 - New work: L2-WP06b (private): `CallBudget`, `request_call_budgeted`, the grant card, the
   records, the stricter tripwires, the flag. CLAUDE.md Rule 3 gets a pointer to this ADR only in
   the WP that wires it.
@@ -297,9 +340,9 @@ be caught by the invariant it targets. The configs carry EXPECT lines and run in
 | O-1 | Is the B-3 grant a `personal_sign` over the terms (D3) or an approval-card decision with no signature, as for B-1 and B-2? | `personal_sign` over the terms, for the reasons in D3. |
 | O-2 | May a proxy contract the member deployed be a target? | No, as D2 #5 now states: a target whose ABI has an upgrade function, or whose EIP-1967 implementation, admin or beacon slot is set, is not offered at grant. **O-2 confirmed by owner 2026-11-28**: proxies are refused at grant. |
 | O-3 | Default `max_ops`, default gas cap, per-call gas ceiling | From the default budget values WP; the hard limits here are `max_ops <= 20` and expiry `<= 24 h`. |
-| O-4 | D2 #12 reads approvals from chain on every call. Accept the latency, or read at grant and on every block that touches the wallet? | Read on every call; the cost is one log query and at most one view call per target. |
+| O-4 | D2 #12 reads approvals from chain on every call. Accept the latency, or read at grant and on every block that touches the wallet? | Read on every call; the cost is three topic-filtered log queries and one view call per hit. |
 | O-5 | Function list at grant (D2 #6): pre-tick every state-changing function, or none? | None pre-ticked; the member ticks each function. |
-| O-6 | Simulate each budgeted call (`eth_call` with a call trace on 40204) before signing, and refuse when the trace calls a contract outside the target set or moves value? | Yes. The private threat notes give the reason; core already runs a fork dry run for deploys. |
+| O-6 | Simulate each budgeted call (`eth_call` with a call trace on 40204) before signing, and refuse when the trace calls a contract outside the target set or moves value? | Decided into D2 #14 after the security#201 review, together with #13 (serialized, so the simulation runs on the state the call runs on) and the delegation refusal in #5. The owner confirms with the sign-off. |
 
 ## Sign-off
 
