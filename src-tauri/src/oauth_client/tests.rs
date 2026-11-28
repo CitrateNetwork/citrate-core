@@ -120,12 +120,21 @@ impl crate::oidc::HttpClient for NoNetwork {
 struct FakeRelay {
     calls: Mutex<Vec<(String, RelayOp, String)>>,
     answers: Mutex<VecDeque<std::result::Result<String, RelayError>>>,
+    /// What `ready` answers (`None`: a live session).
+    not_ready: Option<RelayError>,
 }
 impl FakeRelay {
     fn answering(answers: Vec<std::result::Result<String, RelayError>>) -> Self {
         FakeRelay {
             calls: Mutex::new(Vec::new()),
             answers: Mutex::new(answers.into()),
+            not_ready: None,
+        }
+    }
+    fn without_session(err: RelayError) -> Self {
+        FakeRelay {
+            not_ready: Some(err),
+            ..FakeRelay::default()
         }
     }
     fn calls(&self) -> Vec<(String, RelayOp, String)> {
@@ -149,6 +158,9 @@ impl RelayTransport for FakeRelay {
             .pop_front()
             .unwrap_or(Err(RelayError::Network))
             .map(Zeroizing::new)
+    }
+    fn ready(&self) -> std::result::Result<(), RelayError> {
+        self.not_ready.map_or(Ok(()), Err)
     }
 }
 
@@ -256,6 +268,36 @@ fn release_build_ignores_dev_file() {
 }
 
 #[test]
+#[cfg(not(debug_assertions))]
+fn release_build_never_reads_a_dev_file_it_is_pointed_at() {
+    // The behavioural half of the RED test: a release build handed a valid dev file ignores it.
+    let dev = tmp("release-dev");
+    std::fs::write(
+        &dev,
+        "GITHUB_CLIENT_ID=dev-gh-id\nGITHUB_CLIENT_SECRET=FIXTURE-WP05-DEV-SECRET\n",
+    )
+    .unwrap();
+    // The shipped flag (off): not configured, never the dev file, no browser.
+    let off = ConnectionManager::for_tests(Box::new(NoNetwork), dev.clone());
+    assert!(!off.is_configured(Service::GitHub));
+    assert_eq!(
+        off.plan(Service::GitHub).err(),
+        Some(ConnError::NotConfigured)
+    );
+    let vault = fresh_vault();
+    let err = off
+        .connect_with(Service::GitHub, &vault, None, |_| panic!("no browser"))
+        .unwrap_err();
+    assert_eq!(err, ConnError::NotConfigured);
+    // v2 on: the compiled relay row and its public id, never the dev file's.
+    let on = ConnectionManager::for_tests(Box::new(NoNetwork), dev.clone()).with_v2(true);
+    let plan = on.plan(Service::GitHub).expect("the relay row");
+    assert_eq!(plan.mode(), "relay");
+    assert_eq!(plan.client_id(), GITHUB_CLIENT_ID_FOR_TESTS);
+    let _ = std::fs::remove_file(&dev);
+}
+
+#[test]
 #[cfg(debug_assertions)]
 fn debug_build_still_reads_dev_file() {
     let dev = tmp("dev");
@@ -357,6 +399,22 @@ fn relay_mode_without_a_session_says_sign_in_and_opens_no_browser() {
         .unwrap_err();
     assert_eq!(err, ConnError::NotSignedIn);
     assert_eq!(err.to_string(), "Sign in to Citrate to connect");
+    // The production shape: a relay is always passed, and it has no session to offer (none in
+    // memory and none restorable from the vault). Still no listener, no browser, no relay call.
+    for (no_session, want) in [
+        (RelayError::NotSignedIn, ConnError::NotSignedIn),
+        (RelayError::Vault, ConnError::Vault),
+        (RelayError::Network, ConnError::Network),
+    ] {
+        let relay = FakeRelay::without_session(no_session);
+        let err = mgr
+            .connect_with(Service::GitHub, &vault, Some(&relay), |_| {
+                panic!("no browser before a session")
+            })
+            .unwrap_err();
+        assert_eq!(err, want, "{no_session:?}");
+        assert!(relay.calls().is_empty(), "{no_session:?}");
+    }
     // A relay that reports no session maps to the same answer, and nothing is stored.
     let relay = FakeRelay::answering(vec![Err(RelayError::NotSignedIn)]);
     let err = mgr
