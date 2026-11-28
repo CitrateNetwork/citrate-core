@@ -304,9 +304,9 @@ impl AcpHost {
                     }
                 }
             };
-            process::signal_group(pid, true);
             ex.store(true, SeqCst);
             ev.push("exited", exit_body(status));
+            process::signal_group(pid, true);
         });
         let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
         let (ready_tx, ready_rx) = oneshot::channel();
