@@ -105,6 +105,14 @@ describe("L3-WP02 logout everywhere", () => {
     expect(spy.setState).not.toHaveBeenCalled();
   });
 
+  it("a_failed_onboarding_logout_returns_to_the_step", async () => {
+    const spy = { setState: vi.fn(), save: vi.fn(), authLogout: vi.fn(async () => Promise.reject(new Error("auth: could not reach the authority"))) };
+    await act(async () => root.render(<LogoutButton store={spy} s={signedIn("s4")} placement="onboarding" />));
+    await act(async () => logoutButton()!.click());
+    expect(spy.setState).toHaveBeenLastCalledWith({ stage: "s4", s1: signedIn("s4").s1 });
+    expect(el.textContent).toContain("Could not log out. Try again.");
+  });
+
   it("logout_failure_is_said_not_hidden", async () => {
     const spy = { setState: vi.fn(), save: vi.fn(), authLogout: vi.fn(async () => Promise.reject(new Error("auth: could not reach the authority"))) };
     await act(async () => root.render(<LogoutButton store={spy} s={signedIn("done")} placement="app" />));
