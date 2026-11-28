@@ -125,9 +125,12 @@ def git(chain, *args):
 def resolve(chain, rev):
     # A checkout git cannot read (not a repo, unsafe ownership, broken metadata) is a failure (1),
     # never "rev not here" (3): only a readable repo without the commit may be skipped by a caller.
-    g = subprocess.run(["git", "-C", chain, "rev-parse", "--git-dir"], capture_output=True)
+    g = subprocess.run(["git", "-C", chain, "rev-parse", "--show-toplevel"], capture_output=True)
     if g.returncode != 0:
         raise Fail(f"{chain} is not a readable git checkout: {g.stderr.decode(errors='replace').strip()}")
+    # git walks up: a plain (failed or empty) directory inside another repo is not this checkout.
+    if os.path.realpath(g.stdout.decode().strip()) != os.path.realpath(chain):
+        raise Fail(f"{chain} is not the top of a git checkout (git found {g.stdout.decode().strip()})")
     r = subprocess.run(["git", "-C", chain, "rev-parse", "--verify", "--quiet", f"{rev}^{{commit}}"], capture_output=True)
     if r.returncode != 0 or not r.stdout.strip():
         raise Fail(f"the checkout {chain} does not have the rev {rev} (git -C {chain} fetch origin)", 3)
@@ -248,7 +251,20 @@ def fingerprint(chain, rev, map_path=DEFAULT_MAP):
     tc = toolchain_of(show(chain, full, TOOLCHAIN.decode()), TOOLCHAIN in cls)
     lfp, lock_pkgs, path_pkgs = lock_fp(show(chain, full, LOCK.decode()))
     dirs = package_dirs(chain, full, entries)
+    missing = sorted(n for n in path_pkgs if n not in dirs)
+    if missing:
+        # A path package the node links whose manifest is not in this tree (a submodule, a path
+        # outside the repo) would be covered by neither fingerprint: fail closed.
+        raise Fail(f"node lock-closure path package(s) with no Cargo.toml in the tree: {', '.join(missing)}")
     linked = sorted({d for n, ds in dirs.items() if n in path_pkgs for d in ds if d})
+    # The manifest of every path package the node links picks features (consensus code paths such
+    # as precompiles), which Cargo.lock does not record: each is class A, even in a class B crate.
+    for n, ds in dirs.items():
+        if n in path_pkgs:
+            for d in ds:
+                m = (d + "Cargo.toml").encode("utf-8", "surrogateescape")
+                if m in cls:
+                    cls[m] = "A"
     promoted = set()
     for p, c in cls.items():
         ps = p.decode("utf-8", "surrogateescape")
@@ -429,6 +445,7 @@ def self_test():
         case("a docs change moves nothing", {"docs/README.md": "# chain, edited\n"}, False, False)
         case("a linked crate outside A and B (node lock closure) moves rules_fp", {"crates/citrate-verify/src/lib.rs": "pub fn verify() { x() }\n"}, True, True)
         case("a bench tool change moves nothing", {"tools/citrate-bench/src/main.rs": "fn main() { run() }\n"}, False, False)
+        last = run("rev-parse", "HEAD")
         # Independent review (P1): a feature default in the node's or a linked class B crate's
         # manifest picks consensus code (Cargo.lock does not record features).
         case("a node feature default change moves rules_fp", {"node/Cargo.toml": '[package]\nname = "citrate-node"\n[features]\ndefault = ["fold", "halo2"]\n'}, True, True)
@@ -436,7 +453,6 @@ def self_test():
         # Independent review (P2): class A code include_str!s the r1007 genesis inputs.
         case("a scripts/genesis input change moves rules_fp", {"scripts/genesis/r1007/inputs.r1007.env": "ROLE=0x02\n"}, True, True)
         case("a legacy rust-toolchain file moves rules_fp", {"rust-toolchain": "1.97.0\n"}, True, True)
-        last = run("rev-parse", "HEAD")
         # Review round 3 (P1): Cargo configuration at the chain root picks build flags and sources.
         case("a .cargo/config.toml change moves rules_fp", {".cargo/config.toml": '[build]\nrustflags = ["-C", "x"]\n'}, True, True)
         # Review round 3 (P1): a standalone manifest sharing a linked crate's name must not hide it.
