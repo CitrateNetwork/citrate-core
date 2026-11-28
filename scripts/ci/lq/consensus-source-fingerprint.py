@@ -411,6 +411,26 @@ def self_test():
         case("a docs change moves nothing", {"docs/README.md": "# chain, edited\n"}, False, False)
         case("a linked crate outside A and B (node lock closure) moves rules_fp", {"crates/citrate-verify/src/lib.rs": "pub fn verify() { x() }\n"}, True, True)
         case("a bench tool change moves nothing", {"tools/citrate-bench/src/main.rs": "fn main() { run() }\n"}, False, False)
+        # Review round 3 (P1): Cargo configuration at the chain root picks build flags and sources.
+        case("a .cargo/config.toml change moves rules_fp", {".cargo/config.toml": '[build]\nrustflags = ["-C", "x"]\n'}, True, True)
+        last = run("rev-parse", "HEAD")
+        # Review round 3 (P1): a standalone manifest sharing a linked crate's name must not hide it.
+        run("checkout", "-q", base)
+        dup = commit({"zz-standalone/Cargo.toml": '[package]\nname = "citrate-verify"\nversion = "0.0.0"\n'}, "standalone dup")
+        dup_fp = fp(dup)
+        moved = fp(commit({"crates/citrate-verify/src/lib.rs": "pub fn verify() { y() }\n"}, "edit linked crate behind a dup name"))
+        if moved["rules_fp"] == dup_fp["rules_fp"]:
+            fails.append("a linked crate edit moves rules_fp even when a standalone manifest shares its name")
+        # Review round 2 (P1): a path with a newline would make the line pre-image ambiguous.
+        run("checkout", "-q", base)
+        nl = commit({"core/consensus/a\nb.rs": "x\n"}, "newline path")
+        try:
+            fp(nl)
+            fails.append("a path with a newline is refused")
+        except Fail as e:
+            if e.code != 1:
+                fails.append(f"a path with a newline exits 1, got {e.code}")
+        run("checkout", "-q", last)
 
         head = fp(run("rev-parse", "HEAD"))
 
@@ -423,6 +443,9 @@ def self_test():
 
         if quiet("--chain", d, "--rev", "0" * 40, "--json") != 3:
             fails.append("a missing rev exits 3")
+        with tempfile.TemporaryDirectory(prefix="lq-src-fp-nogit-") as nogit:
+            if quiet("--chain", nogit, "--rev", "0" * 40, "--json") != 1:
+                fails.append("a checkout that is not a readable git repo exits 1 (fail closed), not the missing-rev 3")
         if quiet("--chain", d, "--bogus") != 2:
             fails.append("a usage error exits 2, not the missing-rev code")
         if quiet("--chain", d, "--rev", "HEAD", "--base", base, "--require", "node") != 0:
@@ -453,7 +476,8 @@ def self_test():
     is_a, is_b = load_classes(DEFAULT_MAP)
     for p, want_cls in [("node/src/genesis.rs", "A"), ("node/src/main.rs", "B"), ("node/src/finality_sync.rs", "A"),
                         ("core/storage/src/state/trie.rs", "A"), ("core/storage/src/fd_limit.rs", "B"),
-                        ("Cargo.lock", "A"), ("tests/load/x.rs", "none"), ("core/consensusX/a.rs", "none")]:
+                        ("Cargo.lock", "A"), ("tests/load/x.rs", "none"), ("core/consensusX/a.rs", "none"),
+                        (".cargo/config.toml", "A"), (".cargo/config", "A"), ("node/.cargo/config.toml", "A")]:
         if classify(p.encode(), is_a, is_b) != want_cls:
             fails.append(f"classify {p} is {want_cls}")
 
