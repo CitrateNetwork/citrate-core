@@ -45,6 +45,12 @@
         "Cargo.toml",
         "Cargo.lock",
         "rust-toolchain.toml",
+        "rust-toolchain",
+        "node/Cargo.toml",
+        "node/build.rs",
+        "scripts/genesis/",
+        "**/.cargo/config",
+        "**/.cargo/config.toml",
         "tools/replay-ref/",
         "tools/mergeset-ref/"
       ]
