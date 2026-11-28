@@ -76,6 +76,10 @@ describe("L4-WP04 message rows", () => {
     expect(sendTimeTrust(RX + SENT_AT_MAX_AHEAD_MS, RX)).toBe("trusted");
     expect(sendTimeTrust(null, RX)).toBe("none");
     expect(sendTimeTrust(undefined, RX)).toBe("none");
+    // Fail closed on values that are not times (sharp-edges pass): never "trusted".
+    expect(sendTimeTrust(Number.NaN, RX)).toBe("none");
+    expect(sendTimeTrust(RX, Number.NaN)).toBe("none");
+    expect(sendTimeTrust(Number.POSITIVE_INFINITY, RX)).toBe("none");
   });
 
   it("the trust window holds for any pair of times (property)", () => {

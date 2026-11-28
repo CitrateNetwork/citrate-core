@@ -47,7 +47,8 @@ export const SENT_AT_MAX_BEHIND_MS = 30 * 24 * 60 * 60_000;
  *  "trusted" inside the window, "ahead" or "behind" outside it, "none" when there is no send time. */
 export type SendTimeTrust = "trusted" | "ahead" | "behind" | "none";
 export function sendTimeTrust(sentAt: number | null | undefined, receivedAt: number): SendTimeTrust {
-  if (sentAt == null || !Number.isFinite(sentAt)) return "none";
+  // An unusable receive time cannot vouch for any send time (fail closed: never "trusted").
+  if (sentAt == null || !Number.isFinite(sentAt) || !Number.isFinite(receivedAt)) return "none";
   if (sentAt > receivedAt + SENT_AT_MAX_AHEAD_MS) return "ahead";
   if (sentAt < receivedAt - SENT_AT_MAX_BEHIND_MS) return "behind";
   return "trusted";
