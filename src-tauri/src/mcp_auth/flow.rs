@@ -22,6 +22,9 @@ pub(crate) struct AuthRequest {
     verifier: Zeroizing<String>,
     pub client: Client,
     pub discovered: Discovered,
+    /// How this provider joins scopes, in the request and in the token answer: a space (RFC 6749
+    /// section 3.3) unless the provider matrix row says otherwise (Slack: a comma).
+    pub scope_sep: &'static str,
 }
 
 impl std::fmt::Debug for AuthRequest {
@@ -63,7 +66,7 @@ pub(crate) fn begin(discovered: Discovered, client: Client) -> AuthRequest {
         _ => None,
     };
     let mut discovered = discovered;
-    let sep = match row_scopes {
+    let scope_sep = match row_scopes {
         Some((scopes, sep)) => {
             discovered.scopes = scopes.iter().map(|s| s.to_string()).collect();
             sep
@@ -71,7 +74,7 @@ pub(crate) fn begin(discovered: Discovered, client: Client) -> AuthRequest {
         None => " ",
     };
     if !discovered.scopes.is_empty() {
-        q.push(("scope", discovered.scopes.join(sep)));
+        q.push(("scope", discovered.scopes.join(scope_sep)));
     }
     let query = q
         .iter()
@@ -79,13 +82,14 @@ pub(crate) fn begin(discovered: Discovered, client: Client) -> AuthRequest {
         .collect::<Vec<_>>()
         .join("&");
     let base = discovered.auth_server.authorization_endpoint.as_str();
-    let sep = if base.contains('?') { '&' } else { '?' };
+    let join = if base.contains('?') { '&' } else { '?' };
     AuthRequest {
-        url: format!("{base}{sep}{query}"),
+        url: format!("{base}{join}{query}"),
         state,
         verifier: pkce.verifier,
         client,
         discovered,
+        scope_sep,
     }
 }
 
@@ -120,9 +124,27 @@ pub(crate) fn parse_callback(target: &str) -> Callback {
     cb
 }
 
-/// Check a callback against its request: `state` (constant-time), the provider's error, then
-/// `iss`. When the server advertises RFC 9207 support, `iss` must be present; whenever it is
-/// present it must equal the metadata `issuer` exactly (a callback from another provider fails).
+/// Whether the callback must carry the RFC 9207 `iss` for `req`.
+///
+/// Always when the server advertises it. Also for every CIMD or DCR client, advertised or not:
+/// those clients share one loopback redirect across all issuers (the CIMD client id is the same
+/// everywhere, and anyone can register a DCR client with that redirect), so a matching `state`
+/// binds a callback to the pending request but not to its issuer. Without `iss`, a code another
+/// authorization server issued could be sent, with the PKCE verifier, to this request's token
+/// endpoint, which the metadata chose (the mix-up attack, RFC 9207 section 1). A fixed relay
+/// client is exempt when its server does not advertise RFC 9207: its code goes only to the
+/// relay's row for that provider, whose token endpoint is fixed in the relay, never to an
+/// endpoint a metadata document named.
+pub(crate) fn iss_required(req: &AuthRequest) -> bool {
+    req.discovered.auth_server.iss_parameter_supported
+        || !matches!(req.client, Client::Relay { .. })
+}
+
+/// Check a callback against its request, on both outcomes (a code or a provider error):
+/// `state` (constant-time), then `iss`, then the provider's error. `iss` must be present when
+/// [`iss_required`]; whenever present it must equal the metadata `issuer` exactly (a callback
+/// from another provider fails). Only `access_denied` is the member declining; any other error
+/// becomes a fixed OAuth identifier ([`super::sanitize_code`]), never the text the server sent.
 pub(crate) fn check_callback(
     req: &AuthRequest,
     cb: Callback,
@@ -131,22 +153,79 @@ pub(crate) fn check_callback(
         Some(s) if ct_eq(s.as_bytes(), req.state.as_bytes()) => {}
         _ => return Err(McpAuthError::StateMismatch),
     }
-    if let Some(e) = cb.error.as_deref() {
-        return Err(if e == "access_denied" {
-            McpAuthError::Declined
-        } else {
-            McpAuthError::TokenRejected(super::sanitize_code(e))
-        });
-    }
     let issuer = &req.discovered.auth_server.issuer;
     match cb.iss.as_deref() {
         Some(iss) if iss != issuer => return Err(McpAuthError::IssMismatch),
-        None if req.discovered.auth_server.iss_parameter_supported => {
-            return Err(McpAuthError::IssMismatch)
-        }
+        None if iss_required(req) => return Err(McpAuthError::IssMismatch),
         _ => {}
     }
+    if let Some(e) = cb.error.as_deref() {
+        return Err(match super::sanitize_code(e) {
+            "access_denied" => McpAuthError::Declined,
+            code => McpAuthError::TokenRejected(code),
+        });
+    }
     cb.code.ok_or(McpAuthError::StateMismatch)
+}
+
+/// Wait on the loopback for this flow's callback, keeping the provider's `error` identifier and
+/// `iss` on both outcomes so [`check_callback`] validates them.
+pub(in crate::connections) fn await_callback(
+    listener: crate::connections::ConnectionListener,
+    timeout: std::time::Duration,
+    state: &str,
+) -> Result<Callback, McpAuthError> {
+    use crate::connections::FlowCallback;
+    match listener.wait_for_flow_callback(timeout, state) {
+        Ok(FlowCallback::Code(p)) => Ok(Callback {
+            code: Some(Zeroizing::new(p.code)),
+            state: Some(p.state),
+            iss: p.iss,
+            error: None,
+        }),
+        Ok(FlowCallback::Error(d)) => Ok(Callback {
+            code: None,
+            state: Some(d.state),
+            iss: d.iss,
+            error: Some(d.error),
+        }),
+        Err(ConnError::Timeout) => Err(McpAuthError::Timeout),
+        Err(ConnError::StateMismatch) => Err(McpAuthError::StateMismatch),
+        Err(_) => Err(McpAuthError::Network),
+    }
+}
+
+/// The trust policy for the URL handed to the system browser, enforced before it is opened:
+/// https only, no user info or fragment, no `localhost`, an IP literal only when it is global
+/// ([`http::check_url`], [`http::is_global_ip`]), and the host must be the validated metadata
+/// issuer's host or the authorize host the provider matrix names for that issuer
+/// (`FixedClient::authorize_host`). A metadata document therefore cannot point the browser at an
+/// unrelated or internal origin by name or by address literal.
+///
+/// Limit: the browser resolves the name itself and follows the server's redirects; that DNS
+/// answer and those redirects are outside Citrate Core's control. What this check guarantees is
+/// that the browser is only ever pointed at the issuer's own origin (or its listed authorize
+/// host), so where it ends up is the issuer's choice, as with any browser sign-in.
+pub(crate) fn check_browser_url(req: &AuthRequest) -> Result<(), McpAuthError> {
+    let u = url::Url::parse(&req.url).map_err(|_| McpAuthError::InsecureUrl)?;
+    http::check_url(&u)?;
+    let issuer = &req.discovered.auth_server.issuer;
+    let issuer_host = url::Url::parse(issuer)
+        .ok()
+        .and_then(|i| i.host_str().map(str::to_ascii_lowercase))
+        .ok_or(McpAuthError::BadMetadata("issuer"))?;
+    let host = u
+        .host_str()
+        .map(str::to_ascii_lowercase)
+        .ok_or(McpAuthError::InsecureUrl)?;
+    let listed = registration::fixed_for(issuer)
+        .and_then(|row| row.authorize_host)
+        .is_some_and(|h| h.eq_ignore_ascii_case(&host));
+    if host == issuer_host || listed {
+        Ok(())
+    } else {
+        Err(McpAuthError::BadMetadata("authorization_endpoint"))
+    }
 }
 
 /// A token endpoint answer.
@@ -224,6 +303,15 @@ pub(crate) fn post_token_form(
 }
 
 /// Map a relay failure for an MCP flow.
+///
+/// The relay contract (citrate-identity `docs/OAUTH_RELAY.md`, [`RelayError`]) returns a
+/// status and no body on a rejection, and does not carry the provider's OAuth `error`: the
+/// relay's own error body can echo request fields, so it is never read. A rejected exchange is
+/// therefore the fixed `relay_rejected`, also for an expired or replayed code on a fixed client.
+/// Passing `invalid_grant` through needs the relay to return a recognized identifier and
+/// `RelayError` to carry it; until then nothing more specific is claimed.
+///
+/// [`RelayError`]: crate::connections::oauth_client::relay::RelayError
 pub(crate) fn relay_err(e: crate::connections::oauth_client::relay::RelayError) -> McpAuthError {
     match e.into_conn(ConnError::TokenExchange) {
         ConnError::NotSignedIn => McpAuthError::NotSignedIn,
@@ -290,18 +378,24 @@ pub(crate) struct Connected {
     pub limited: bool,
 }
 
-/// The scopes in a token answer's `scope`: space-separated per RFC 6749, comma-separated by
-/// Slack; both are accepted.
-pub(crate) fn split_scopes(s: &str) -> Vec<&str> {
-    s.split(|c: char| c == ',' || c.is_whitespace())
-        .filter(|x| !x.is_empty())
-        .collect()
+/// The scopes in a token answer's `scope`, split on the provider's delimiter `sep`: a space for
+/// RFC 6749 (section 3.3; a comma is legal inside a scope token there, so `read,archive` is one
+/// scope), a comma only where the provider matrix row says so (Slack).
+pub(crate) fn split_scopes<'a>(s: &'a str, sep: &str) -> Vec<&'a str> {
+    if sep == " " {
+        s.split_ascii_whitespace().collect()
+    } else {
+        s.split(sep)
+            .map(str::trim)
+            .filter(|x| !x.is_empty())
+            .collect()
+    }
 }
 
 /// The requested scopes missing from `grant`, or `None` when the server did not say (RFC 6749
 /// section 5.1: an absent `scope` means the requested scope was granted).
 pub(crate) fn missing_from(req: &AuthRequest, grant: &Grant) -> Option<Vec<String>> {
-    let granted = split_scopes(grant.scope.as_deref()?);
+    let granted = split_scopes(grant.scope.as_deref()?, req.scope_sep);
     Some(
         req.discovered
             .scopes
@@ -312,33 +406,50 @@ pub(crate) fn missing_from(req: &AuthRequest, grant: &Grant) -> Option<Vec<Strin
     )
 }
 
-/// Best-effort revoke of a token that will not be stored (none of the scopes were granted).
+/// Best-effort revoke of a grant that will not be stored (none of the scopes were granted):
+/// the refresh token first, when there is one (RFC 7009 section 2.1: a server that supports
+/// refresh token revocation should then drop the access tokens of that grant too), then the
+/// access token. Each is a separate request with its `token_type_hint`; a fixed client revokes
+/// through the relay, which takes `{ token }` only.
+///
+/// Limits: a server without a `revocation_endpoint` gets no request (the tokens lapse on their
+/// own), a server that does not revoke access tokens (RFC 7009 makes that optional) keeps the
+/// access token until it expires, and a failed revoke is not retried. Nothing is stored either
+/// way.
 fn revoke_unused(
     net: &dyn McpHttp,
     relay: Option<&dyn RelayTransport>,
     req: &AuthRequest,
     grant: &Grant,
 ) {
-    let token = grant.access_token.expose();
+    let mut tokens: Vec<(&str, &'static str)> = Vec::with_capacity(2);
+    if let Some(rt) = grant.refresh_token.as_ref().filter(|t| !t.is_blank()) {
+        tokens.push((rt.expose(), "refresh_token"));
+    }
+    tokens.push((grant.access_token.expose(), "access_token"));
     if let Client::Relay { provider, .. } = &req.client {
         if let Some(relay) = relay {
-            let body = Zeroizing::new(serde_json::json!({ "token": token }).to_string());
-            let _ = relay.post(provider, RelayOp::Revoke, &body);
+            for (token, _) in &tokens {
+                let body = Zeroizing::new(serde_json::json!({ "token": token }).to_string());
+                let _ = relay.post(provider, RelayOp::Revoke, &body);
+            }
         }
         return;
     }
-    if let Some(endpoint) = &req.discovered.auth_server.revocation_endpoint {
-        let mut form: Vec<(&str, &str)> =
-            vec![("token", token), ("token_type_hint", "access_token")];
+    let Some(endpoint) = &req.discovered.auth_server.revocation_endpoint else {
+        return;
+    };
+    let basic = match &req.client {
+        Client::Confidential {
+            client_id,
+            secret,
+            basic: true,
+        } => Some((client_id.as_str(), secret.expose())),
+        _ => None,
+    };
+    for (token, hint) in tokens {
+        let mut form: Vec<(&str, &str)> = vec![("token", token), ("token_type_hint", hint)];
         client_fields(&req.client, &mut form);
-        let basic = match &req.client {
-            Client::Confidential {
-                client_id,
-                secret,
-                basic: true,
-            } => Some((client_id.as_str(), secret.expose())),
-            _ => None,
-        };
         let _ = http::send(net, endpoint, Request::PostForm { form: &form, basic });
     }
 }
@@ -438,19 +549,9 @@ pub(crate) fn connect(
     let listener =
         crate::connections::ConnectionListener::bind().map_err(|_| McpAuthError::PortInUse)?;
     let req = begin(discovered, client);
+    check_browser_url(&req)?;
     open(&req.url)?;
-    let cb = match listener.wait_for_callback(crate::connections::CALLBACK_TIMEOUT, &req.state) {
-        Ok(p) => Callback {
-            code: Some(Zeroizing::new(p.code)),
-            state: Some(p.state),
-            iss: p.iss,
-            error: None,
-        },
-        Err(ConnError::Declined) => return Err(McpAuthError::Declined),
-        Err(ConnError::Timeout) => return Err(McpAuthError::Timeout),
-        Err(ConnError::StateMismatch) => return Err(McpAuthError::StateMismatch),
-        Err(_) => return Err(McpAuthError::Network),
-    };
+    let cb = await_callback(listener, crate::connections::CALLBACK_TIMEOUT, &req.state)?;
     let out = complete(net, vault, relay, connector_id, &req, cb);
     let line = match &out {
         Ok(c) => format!(

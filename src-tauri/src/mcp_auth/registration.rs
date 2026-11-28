@@ -43,6 +43,9 @@ pub(crate) struct FixedClient {
     /// The scopes this client asks for, when narrower than the server's list, and how the
     /// provider joins them in the `scope` parameter. `None`: the discovered scopes, space-joined.
     pub scopes: Option<(&'static [&'static str], &'static str)>,
+    /// The host of the provider's authorization endpoint when it is not the issuer's host (the
+    /// browser is opened only on the issuer's host or this one; `flow::check_browser_url`).
+    pub authorize_host: Option<&'static str>,
 }
 
 /// The Slack Core app's public OAuth client id (lead, 2026-11-28).
@@ -64,6 +67,7 @@ pub(crate) const FIXED_CLIENTS: &[FixedClient] = &[
             "https://github.com/login/oauth/access_token",
         )),
         scopes: None,
+        authorize_host: None,
     },
     FixedClient {
         provider: "slack",
@@ -85,6 +89,8 @@ pub(crate) const FIXED_CLIENTS: &[FixedClient] = &[
             ],
             ",",
         )),
+        // Slack's MCP issuer is mcp.slack.com; its authorize page is on slack.com.
+        authorize_host: Some("slack.com"),
     },
     FixedClient {
         provider: "notion",
@@ -100,6 +106,7 @@ pub(crate) const FIXED_CLIENTS: &[FixedClient] = &[
         ),
         static_endpoints: None,
         scopes: None,
+        authorize_host: None,
     },
 ];
 

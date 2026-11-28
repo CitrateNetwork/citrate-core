@@ -109,7 +109,8 @@ pub(crate) enum McpAuthError {
     RegistrationRejected(u16),
     /// The callback `state` did not match.
     StateMismatch,
-    /// The callback `iss` is missing where required, or names another issuer (RFC 9207).
+    /// The callback `iss` is missing where required (always for a CIMD or DCR client, which
+    /// share one redirect across issuers), or names another issuer (RFC 9207).
     IssMismatch,
     /// The member declined consent.
     Declined,
@@ -161,7 +162,7 @@ impl std::fmt::Display for McpAuthError {
             }
             McpAuthError::StateMismatch => f.write_str("callback state mismatch (sign-in aborted)"),
             McpAuthError::IssMismatch => {
-                f.write_str("the callback came from another authorization server (sign-in aborted)")
+                f.write_str("the callback was not proven to come from this server's sign-in (aborted)")
             }
             McpAuthError::Declined => {
                 f.write_str("the sign-in was declined; nothing was connected")
