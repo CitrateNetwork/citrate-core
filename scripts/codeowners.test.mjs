@@ -51,21 +51,27 @@ describe("CODEOWNERS is generated from the v60 ownership map", () => {
     for (const p of pinned) expect(tail, p).toContainEqual({ pattern: p, owners: ["@SaulBuilds"] });
   });
 
-  it("owner-pins every LQ guard after every lane rule, so no LQ check can approve a change to itself", () => {
-    // Owner 2026-11-28: the LQ workflows, scripts/ci/lq/, the TLC expectation checker and the ADRs
-    // decide whether a gate passes, so a lane that edits them cannot be their only approver.
+  it("pins every LQ guard to the maintainers team after every lane rule, so no LQ check can approve a change to itself", () => {
+    // Owner decision 2026-11-28: the LQ workflows, scripts/ci/lq/, the TLC expectation checker and
+    // the ADRs decide whether a gate passes, so the maintainers team approves every change to them.
+    // The pin is the team, not a person: agent PRs are opened as SaulBuilds and GitHub forbids
+    // self-approval, so a personal pin would make them unmergeable.
+    const team = "@CitrateNetwork/maintainers";
     const pinned = ["/.github/workflows/lq-*.yml", "/scripts/ci/lq/**", "/src-tauri/formal/tlc_expect.py", "/docs/adr/**"];
-    const rules = read(".github/CODEOWNERS").split("\n").filter((l) => l.trim() && !l.startsWith("#"));
-    const lastLaneRule = rules.findLastIndex((l) => l.endsWith(" @CitrateNetwork/maintainers"));
+    const text = read(".github/CODEOWNERS");
+    const tailAt = text.indexOf("# Owner-pinned paths (map '#! tail')");
+    expect(tailAt).toBeGreaterThan(0);
+    const isRule = (l) => l.trim() && !l.startsWith("#");
+    const laneRules = text.slice(0, tailAt).split("\n").filter(isRule);
+    const tailRules = text.slice(tailAt).split("\n").filter(isRule);
     const { tail } = parseMap(read(".agentile/v60-ownership.map"));
     for (const p of pinned) {
-      expect(rules.indexOf(`${p} @SaulBuilds`), p).toBeGreaterThan(lastLaneRule);
-      expect(tail, p).toContainEqual({ pattern: p, owners: ["@SaulBuilds"] });
+      expect(tailRules, p).toContain(`${p} ${team}`);
+      expect(tail, p).toContainEqual({ pattern: p, owners: [team] });
     }
-    // Every rule after the first pin is the owner's: a later row cannot take a pinned path back.
-    const first = Math.min(...pinned.map((p) => rules.indexOf(`${p} @SaulBuilds`)));
-    for (const l of rules.slice(first)) expect(l.split(/\s+/).slice(1), l).toEqual(["@SaulBuilds"]);
-    // And for the files that exist today, the last matching rule (GitHub's semantics) is the owner.
+    // Every tail row names exactly one owner: the team (LQ guards) or the owner (LQ-WP03, MESH-2).
+    for (const l of tailRules) expect([[team], ["@SaulBuilds"]], l).toContainEqual(l.split(/\s+/).slice(1));
+    // For the files that exist today, the last matching rule (GitHub's semantics) is a tail row.
     const re = (pat) => {
       let body = pat.slice(1);
       const dir = body.endsWith("/**") || body.endsWith("/");
@@ -73,14 +79,15 @@ describe("CODEOWNERS is generated from the v60 ownership map", () => {
       const seg = body.split("/").map((s) => s.split("*").map((x) => x.replace(/[.+^${}()|[\]\\]/g, "\\$&")).join("[^/]*")).join("/");
       return new RegExp(`^${seg}${dir ? "/.+" : ""}$`);
     };
-    const owned = rules.filter((l) => l !== "* @CitrateNetwork/maintainers").map((l) => [re(l.split(/\s+/)[0]), l]);
+    const rules = [...laneRules, ...tailRules];
+    const owned = rules.filter((l) => l !== `* ${team}`).map((l) => [re(l.split(/\s+/)[0]), l]);
     const files = execFileSync("git", ["ls-files", ".github/workflows", "scripts/ci/lq", "src-tauri/formal", "docs/adr"], { cwd: repo, encoding: "utf8" })
       .split("\n")
       .filter((f) => /^\.github\/workflows\/lq-[^/]*\.yml$|^scripts\/ci\/lq\/|^src-tauri\/formal\/tlc_expect\.py$|^docs\/adr\//.test(f));
     expect(files.length).toBeGreaterThan(10);
     for (const f of files) {
       const last = owned.filter(([r]) => r.test(f)).at(-1);
-      expect(last?.[1], f).toMatch(/ @SaulBuilds$/);
+      expect(tailRules, f).toContain(last?.[1]);
     }
   });
 
