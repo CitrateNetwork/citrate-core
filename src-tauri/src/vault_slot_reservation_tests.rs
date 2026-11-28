@@ -10,6 +10,7 @@
 // Test files (`*_tests.rs`, `tests.rs`) are excluded, and `#[cfg(test)]` modules are cut from
 // each source before scanning; the negative control proves the scan sees a new write site.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use citrate_core_kit::custody::is_backend_reserved_slot;
@@ -24,6 +25,10 @@ const ALLOWED_WRITES: &[(&str, &str)] = &[
     ("wallet.rs", "WALLET_ENTROPY_SLOT"),
     // The invoke-path body itself, guarded by `is_backend_reserved_slot`.
     ("custody.rs", "slot"),
+    // L6-WP06 (MCP authorization, in review on the L6 stack): MCP token records and DCR client
+    // registrations, `connection-mcp-*` and `connection-dcr-*` (the `connection-` prefix is
+    // already backend-reserved). `mcp_auth/store.rs::seal` refuses any other prefix.
+    ("store.rs", "slot_name"),
 ];
 
 /// Cut every `#[cfg(test)]` item (a `mod … { … }` block or a single item) from `src`.
@@ -121,6 +126,35 @@ fn production_sources(dir: &Path, out: &mut Vec<(String, String)>) {
     }
 }
 
+/// The allowlist rows whose file is in the scanned tree, sorted. A row whose file is not in the
+/// tree yet (the lane PR that adds it is still in review) is not compared: it cannot hide a
+/// write. Every write site that is found must still be listed exactly, so a new unlisted site
+/// fails as before.
+fn allowed_sites(present: &BTreeSet<&str>) -> Vec<(String, String)> {
+    let mut allowed: Vec<(String, String)> = ALLOWED_WRITES
+        .iter()
+        .filter(|(f, _)| present.contains(f))
+        .map(|(f, s)| (f.to_string(), s.to_string()))
+        .collect();
+    allowed.sort();
+    allowed
+}
+
+#[test]
+fn an_allowlisted_site_counts_only_once_its_file_exists() {
+    let without: BTreeSet<&str> = ["connections.rs", "oidc.rs", "wallet.rs", "custody.rs"].into();
+    assert!(!allowed_sites(&without).iter().any(|(f, _)| f == "store.rs"));
+    let mut with = without.clone();
+    with.insert("store.rs");
+    assert!(allowed_sites(&with).contains(&("store.rs".to_string(), "slot_name".to_string())));
+    // A file that is present with an unlisted write still fails the comparison.
+    let found = vault_writes(
+        "plugin.rs",
+        "fn f(vault: &CustodyVault, mut b: Vec<u8>) { let _ = vault.put(\"x\", &mut b); }",
+    );
+    assert!(!allowed_sites(&with).contains(&found[0]));
+}
+
 #[test]
 fn every_in_process_vault_write_is_allowlisted() {
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -134,11 +168,8 @@ fn every_in_process_vault_write_is_allowlisted() {
         .collect();
     found.sort();
     found.dedup();
-    let mut allowed: Vec<(String, String)> = ALLOWED_WRITES
-        .iter()
-        .map(|(f, s)| (f.to_string(), s.to_string()))
-        .collect();
-    allowed.sort();
+    let present: BTreeSet<&str> = sources.iter().map(|(f, _)| f.as_str()).collect();
+    let allowed = allowed_sites(&present);
     assert_eq!(
         found, allowed,
         "the in-process vault write sites changed: reserve the new slot namespace in \
