@@ -122,7 +122,10 @@ fn sealed_blob_has_no_plaintext() {
             !contains(bytes, b"greenhouse-alarm-notes"),
             "{name} holds the file name in the clear"
         );
-        assert!(bytes.starts_with(b"CITRMED\0"), "{name} is not a media file");
+        assert!(
+            bytes.starts_with(b"CITRMED\0"),
+            "{name} is not a media file"
+        );
     }
     #[cfg(unix)]
     {
@@ -130,7 +133,11 @@ fn sealed_blob_has_no_plaintext() {
         let mode = std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o700, "the media folder is owner-only");
         for (name, _) in &on_disk {
-            let m = std::fs::metadata(dir.join(name)).unwrap().permissions().mode() & 0o777;
+            let m = std::fs::metadata(dir.join(name))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
             assert_eq!(m, 0o600, "{name} is owner-only");
         }
     }
@@ -180,9 +187,17 @@ fn over_limit_returns_reference_not_copy() {
     let kr = MemKeyring::default();
     let s = MediaStore::new(&dir, &kr).with_copy_limit(1024);
     let r = s
-        .put("field-recording.wav", "audio/wav", Some(src.to_str().unwrap()), None)
+        .put(
+            "field-recording.wav",
+            "audio/wav",
+            Some(src.to_str().unwrap()),
+            None,
+        )
         .unwrap();
-    assert!(r.by_reference, "a file over the copy limit is kept by reference");
+    assert!(
+        r.by_reference,
+        "a file over the copy limit is kept by reference"
+    );
     assert_eq!(r.bytes, body.len() as u64);
     use sha2::{Digest as _, Sha256};
     assert_eq!(r.sha256, hex::encode(Sha256::digest(&body)));
@@ -308,7 +323,12 @@ fn a_symlink_into_a_protected_location_is_never_read() {
     let kr = MemKeyring::default();
     let s = MediaStore::new(&dir, &kr);
     assert!(s
-        .put("holiday.png", "image/png", Some(link.to_str().unwrap()), None)
+        .put(
+            "holiday.png",
+            "image/png",
+            Some(link.to_str().unwrap()),
+            None
+        )
         .is_err());
 }
 
@@ -353,7 +373,10 @@ fn blobs_without_their_key_are_refused_and_no_key_is_minted_over_them() {
     let empty = MemKeyring::default();
     let s2 = MediaStore::new(&dir, &empty);
     assert!(s2.put("b.txt", "", None, Some(b"b".to_vec())).is_err());
-    assert!(!empty.has_key(), "no key was minted over blobs it cannot open");
+    assert!(
+        !empty.has_key(),
+        "no key was minted over blobs it cannot open"
+    );
 }
 
 #[test]
