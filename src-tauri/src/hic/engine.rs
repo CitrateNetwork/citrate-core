@@ -25,7 +25,7 @@
 use sha2::{Digest, Sha256};
 use std::path::PathBuf;
 
-use super::action::ActionRequest;
+use super::action::{is_clean_absolute, is_inside, ActionClass, ActionRequest};
 use super::envelope::{Envelope, SpendCaps};
 use super::level::{HicLevel, LevelRead};
 
@@ -207,12 +207,105 @@ fn ask(route: ApprovalRoute, reason: &str) -> Verdict {
     }
 }
 
-/// The level matrix. Day 1 (frozen shapes, no behavior change): every request asks for the
-/// member's HIC-1 decision.
+fn deny(code: DenyCode, reason: &str) -> Verdict {
+    Verdict::Deny {
+        code,
+        reason: reason.to_string(),
+    }
+}
+
+/// Whether an HIC-3 session may run `req` without asking: it stays inside the sandbox and the
+/// worktree, and moves no money.
+fn sandbox_covers(policy: &SessionPolicy, req: &ActionRequest, class: ActionClass) -> bool {
+    if !class.sandbox_contained() || req.cost.micro_usd > 0 || req.cost.wei > 0 {
+        return false;
+    }
+    let Some(worktree) = policy.worktree.as_deref() else {
+        return false;
+    };
+    if !class.needs_path() {
+        // Devnet work: the effective class already proved the chain is the local devnet.
+        return true;
+    }
+    req.scope
+        .path
+        .as_deref()
+        .is_some_and(|p| is_inside(worktree, p, class.path_is_target()))
+}
+
+/// The level matrix. Pure: equal inputs give equal verdicts.
 pub fn evaluate(policy: &SessionPolicy, req: &ActionRequest, now_ms: u64) -> Verdict {
-    let _ = (level_in_force(policy, req), req.effective_class(), now_ms);
-    ask(
-        ApprovalRoute::ControlDecision,
-        "each effect needs the member's decision",
-    )
+    use ApprovalRoute::{ControlDecision, SignatureCeremony};
+    let level = level_in_force(policy, req);
+    let class = req.effective_class();
+    if level == HicLevel::Quarantined {
+        return deny(
+            DenyCode::Quarantined,
+            "this session is quarantined; nothing runs until the member releases it",
+        );
+    }
+    if req
+        .scope
+        .path
+        .as_deref()
+        .is_some_and(|p| !is_clean_absolute(p))
+    {
+        return deny(
+            DenyCode::OutsideScope,
+            "the path is not an absolute path without '..'",
+        );
+    }
+    if class.is_read_only() && req.cost.micro_usd == 0 && req.cost.wei == 0 {
+        return Verdict::Allow {
+            level,
+            basis: AllowBasis::ReadOnly,
+        };
+    }
+    if level == HicLevel::Observe {
+        return deny(
+            DenyCode::ObserveOnly,
+            "this session observes only; the agent may read and propose nothing",
+        );
+    }
+    if class.is_chain_effect() {
+        return ask(
+            SignatureCeremony,
+            "a chain effect is signed by the member in the signature ceremony",
+        );
+    }
+    if class.is_member_control() {
+        return ask(
+            ControlDecision,
+            "a change to the member's grants or HIC level needs the member's decision",
+        );
+    }
+    match level {
+        HicLevel::Envelope if !req.tainted => {
+            if let Some(env) = policy.envelope.as_ref() {
+                if let Some(remaining) = env.covers(req, class, &policy.caps, now_ms) {
+                    return Verdict::Allow {
+                        level,
+                        basis: AllowBasis::Envelope {
+                            id: env.id.clone(),
+                            remaining,
+                        },
+                    };
+                }
+            }
+            ask(ControlDecision, "this is outside the session's envelope")
+        }
+        HicLevel::Envelope => ask(
+            ControlDecision,
+            "the agent read untrusted content, so each effect needs the member's decision",
+        ),
+        HicLevel::Sandboxed if sandbox_covers(policy, req, class) => Verdict::Allow {
+            level,
+            basis: AllowBasis::Sandbox,
+        },
+        HicLevel::Sandboxed => ask(
+            ControlDecision,
+            "this leaves the sandbox or the session worktree, so the member reviews it first",
+        ),
+        _ => ask(ControlDecision, "each effect needs the member's decision"),
+    }
 }

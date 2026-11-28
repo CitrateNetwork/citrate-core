@@ -11,7 +11,7 @@
 //! gateway call `engine::HicEngine::decide` once those exist. The module is declared from
 //! `lanes/l2/mod.rs` with `#[path]` so the files keep the lane file's `src-tauri/src/hic/` home;
 //! it is reached as `crate::lanes::l2::hic`.
-#![allow(dead_code)] // day 1: frozen shapes, the matrix lands next
+#![cfg_attr(not(test), allow(dead_code))]
 
 pub(crate) mod action;
 pub(crate) mod engine;

@@ -115,6 +115,17 @@ pub enum Transition {
 /// HIC-0. Every other change (HIC-0 to HIC-1, either way between HIC-2 and HIC-3, any release
 /// from X) needs a confirmation; a change to X is refused.
 pub fn transition(from: HicLevel, to: HicLevel) -> Transition {
-    let _ = (from, to);
-    Transition::NeedsConfirmation
+    use HicLevel::*;
+    if to == Quarantined {
+        return Transition::Refused;
+    }
+    if from == to {
+        return Transition::Unchanged;
+    }
+    match (from, to) {
+        (Envelope | Sandboxed, ApproveEach | Observe) | (ApproveEach, Observe) => {
+            Transition::Instant
+        }
+        _ => Transition::NeedsConfirmation,
+    }
 }
