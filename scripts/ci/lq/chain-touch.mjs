@@ -14,7 +14,8 @@
 //      for a rules delta (rules fingerprint changed from the base's record, no
 //      base record, or a classes.C.rules_paths file changed) the consensus-review label plus an
 //      APPROVE on the head commit from release/consensus-reviewers.json. When the node rev is
-//      unchanged from the base (a lockfile or dependency-only chain touch), an evidence item named
+//      unchanged from the base and every class C path is a Cargo.lock or a Cargo.toml chain-dep
+//      line (a lockfile or dependency-only chain touch), an evidence item named
 //      in evidence.pending_until_tool is printed as pending while its producing tool is absent at
 //      both the base tip and the head; it is required again as soon as the tool exists.
 //   3. A Cargo.lock change that moves any package in the closure of the chain crates is class C.
@@ -254,7 +255,7 @@ export function validateMap(m) {
   if (pend !== undefined) {
     if (!pend || typeof pend !== "object" || Array.isArray(pend)) errs.push("evidence.pending_until_tool must be an object { evidence file: tool path }");
     else for (const [f, t] of Object.entries(pend)) {
-      if (!(m?.evidence?.required || []).includes(f)) errs.push(`evidence.pending_until_tool ${f}: not an evidence.required item`);
+      if (!(Array.isArray(m?.evidence?.required) ? m.evidence.required : []).includes(f)) errs.push(`evidence.pending_until_tool ${f}: not an evidence.required item`);
       if (typeof t !== "string" || !/^[\w./-]+$/.test(t) || t.startsWith("/") || t.split("/").includes("..")) errs.push(`evidence.pending_until_tool ${f}: tool must be a repo-relative path`);
       if (/^agreement-/.test(f)) errs.push(`evidence.pending_until_tool ${f}: agreement evidence is never pending`);
     }
@@ -387,7 +388,11 @@ export async function runCheck(opts) {
     // once the tool exists at the base tip or the head, the item is required again. A moved node
     // rev, or any other pinned rev, always needs every evidence.required item.
     const baseNodeRev = baseNode && HEX40.test(baseNode.rev || "") ? baseNode.rev : null;
-    const nodeUnchanged = !!baseNodeRev && headNode?.rev === baseNodeRev;
+    // Dependency-only: every class C path is a lockfile or a Cargo.toml chain-dep line. A change to
+    // the pinned node bytes (the components.json node entry, a runtime-deps node line), a consensus
+    // input (rules_paths) or any other class C path is not, and needs every evidence item.
+    const dependencyOnly = classC.length > 0 && classC.every((c) => matchPath("Cargo.lock", c.path) || matchPath("**/Cargo.lock", c.path) || matchPath("**/Cargo.toml", c.path));
+    const nodeUnchanged = !!baseNodeRev && headNode?.rev === baseNodeRev && dependencyOnly;
     const pendingTools = map.evidence.pending_until_tool || {};
     for (const rev of revs) {
       const dir = `${map.evidence.dir}${rev.slice(0, 12)}/`;
