@@ -8,8 +8,13 @@
 // Supported: ATX headings, fenced code (``` or ~~~, any info string, indented up to 3 spaces,
 // unclosed = code to the end so a mid-stream fence renders as code), blockquotes, GFM tables,
 // nested unordered/ordered lists (one list across blank lines; `start` honoured), thematic breaks,
-// paragraphs; inline `code`, [links](http/https/mailto), ***bold italic***, **bold**/__bold__,
-// *italic*/_italic_ (never inside snake_case words), ~~strike~~.
+// paragraphs; inline `code`, [links](http/https/mailto), bare http(s) URLs, ***bold italic***,
+// **bold**/__bold__, *italic*/_italic_ (never inside snake_case words), ~~strike~~.
+//
+// 0.6.0 L4-WP12 (AR-E5.6, E6.3): a bare http(s) URL becomes a link (trailing sentence punctuation
+// stays text; a closing paren stays only when balanced), never inside inline code and never inside
+// a link label. Fenced code renders through CodeBlock: a copy button and token colours (once the
+// fence closes), with the code text unchanged.
 //
 // HUP-S0.4 (2026-09-30): rewritten after the owner's "the text is bad in the agent" report. The
 // previous version italicized snake_case tool names, flattened nested lists, restarted numbered
@@ -18,6 +23,7 @@
 // =====================================================================
 import type { ReactNode } from "react";
 import { memo } from "react";
+import { CodeBlock } from "./CodeBlock";
 
 // ---- inline ---------------------------------------------------------------
 
@@ -27,7 +33,28 @@ function safeHref(url: string): string | null {
   return /^(https?:\/\/|mailto:)/i.test(u) ? u : null;
 }
 
-type Maker = (m: RegExpExecArray, k: string) => ReactNode;
+/** A bare URL without the punctuation after it: `.,;:!?'"*_~` always (GFM's set plus quotes), `)` unless it closes
+ *  a `(` inside the URL (https://en.wikipedia.org/wiki/Foo_(bar)). */
+function trimUrl(url: string): string {
+  let u = url;
+  for (;;) {
+    const last = u[u.length - 1];
+    if (".,;:!?'\"*_~".includes(last)) u = u.slice(0, -1);
+    else if (last === ")" && (u.match(/\(/g)?.length ?? 0) < (u.match(/\)/g)?.length ?? 0)) u = u.slice(0, -1);
+    else return u;
+  }
+}
+
+/** A maker returns the node, and optionally how much of the match it used (the rest is re-read as
+ *  text). `inLink` is true inside a link label, where no further link may start (no nested <a>). */
+interface Split {
+  split: true;
+  node: ReactNode;
+  len: number;
+}
+type Made = ReactNode | Split;
+const isSplit = (x: Made): x is Split => typeof x === "object" && x !== null && (x as Partial<Split>).split === true;
+type Maker = (m: RegExpExecArray, k: string, inLink: boolean) => Made;
 
 // Order matters only for ties at the same index: code is opaque, then links, then the emphasis
 // family from widest marker to narrowest. Emphasis requires non-space just inside the markers and
@@ -48,23 +75,42 @@ const PATTERNS: Array<{ re: RegExp; make: Maker }> = [
       const h = safeHref(m[2]);
       return h ? (
         <a key={k} href={h} target="_blank" rel="noreferrer" style={{ color: "var(--accent-text)" }}>
-          {inline(m[1], k)}
+          {inline(m[1], k, true)}
         </a>
       ) : (
         <span key={k}>{m[0]}</span>
       );
     },
   },
-  { re: /\*\*\*(?=\S)([^\n]+?)(?<=\S)\*\*\*/, make: (m, k) => <strong key={k}><em>{inline(m[1], k)}</em></strong> },
-  { re: /\*\*(?=\S)([^\n]+?)(?<=\S)\*\*/, make: (m, k) => <strong key={k}>{inline(m[1], k)}</strong> },
-  { re: /(?<![\p{L}\p{N}_])__(?=\S)([^\n]+?)(?<=\S)__(?![\p{L}\p{N}_])/u, make: (m, k) => <strong key={k}>{inline(m[1], k)}</strong> },
-  { re: /~~(?=\S)([^~\n]+?)(?<=\S)~~/, make: (m, k) => <del key={k}>{inline(m[1], k)}</del> },
-  { re: /(?<![\p{L}\p{N}*])\*(?=\S)([^*\n]+?)(?<=\S)\*(?![\p{L}\p{N}*])/u, make: (m, k) => <em key={k}>{inline(m[1], k)}</em> },
-  { re: /(?<![\p{L}\p{N}_])_(?=\S)([^_\n]+?)(?<=\S)_(?![\p{L}\p{N}_])/u, make: (m, k) => <em key={k}>{inline(m[1], k)}</em> },
+  {
+    // A bare URL: http or https only (javascript:, data:, file: and the rest never match), not
+    // inside a word, up to whitespace or a character that cannot end a link in text.
+    re: /(?<![\p{L}\p{N}_])https?:\/\/[^\s<>`]+/iu,
+    make: (m, k, inLink) => {
+      const url = trimUrl(m[0]);
+      const h = !inLink && /^https?:\/\/[^/?#\s]/i.test(url) ? safeHref(url) : null;
+      if (!h) return { split: true, node: m[0], len: m[0].length };
+      return {
+        split: true,
+        node: (
+          <a key={k} href={h} target="_blank" rel="noreferrer" style={{ color: "var(--accent-text)" }}>
+            {url}
+          </a>
+        ),
+        len: url.length,
+      };
+    },
+  },
+  { re: /\*\*\*(?=\S)([^\n]+?)(?<=\S)\*\*\*/, make: (m, k, l) => <strong key={k}><em>{inline(m[1], k, l)}</em></strong> },
+  { re: /\*\*(?=\S)([^\n]+?)(?<=\S)\*\*/, make: (m, k, l) => <strong key={k}>{inline(m[1], k, l)}</strong> },
+  { re: /(?<![\p{L}\p{N}_])__(?=\S)([^\n]+?)(?<=\S)__(?![\p{L}\p{N}_])/u, make: (m, k, l) => <strong key={k}>{inline(m[1], k, l)}</strong> },
+  { re: /~~(?=\S)([^~\n]+?)(?<=\S)~~/, make: (m, k, l) => <del key={k}>{inline(m[1], k, l)}</del> },
+  { re: /(?<![\p{L}\p{N}*])\*(?=\S)([^*\n]+?)(?<=\S)\*(?![\p{L}\p{N}*])/u, make: (m, k, l) => <em key={k}>{inline(m[1], k, l)}</em> },
+  { re: /(?<![\p{L}\p{N}_])_(?=\S)([^_\n]+?)(?<=\S)_(?![\p{L}\p{N}_])/u, make: (m, k, l) => <em key={k}>{inline(m[1], k, l)}</em> },
 ];
 
 /** Parse inline markup into React nodes (a flat list with stable keys). */
-function inline(text: string, keyPrefix: string): ReactNode[] {
+function inline(text: string, keyPrefix: string, inLink = false): ReactNode[] {
   const out: ReactNode[] = [];
   let rest = text;
   let i = 0;
@@ -73,7 +119,11 @@ function inline(text: string, keyPrefix: string): ReactNode[] {
     for (const p of PATTERNS) {
       const m = p.re.exec(rest);
       if (m && m[0].length > 0 && (best === null || m.index < best.idx)) {
-        best = { idx: m.index, len: m[0].length, node: p.make(m, `${keyPrefix}-i${i}`) };
+        const made = p.make(m, `${keyPrefix}-i${i}`, inLink);
+        // A maker may use less of the match, never none of it (the progress guarantee).
+        best = isSplit(made)
+          ? { idx: m.index, len: Math.max(1, Math.min(made.len, m[0].length)), node: made.node }
+          : { idx: m.index, len: m[0].length, node: made };
       }
     }
     if (!best) {
@@ -223,12 +273,11 @@ function render(text: string): ReactNode {
         buf.push(lines[i]);
         i++;
       }
+      // An unclosed fence is a reply still streaming: plain text until the fence closes, so a long
+      // block is not re-tokenized on every streamed chunk.
+      const closed = i < lines.length;
       i++; // closing fence (or past the end)
-      blocks.push(
-        <pre key={k()} className="mono" style={{ background: "var(--srf-2)", border: "1px solid var(--line-1)", borderRadius: 8, padding: "10px 12px", overflowX: "auto", fontSize: 12.5, lineHeight: 1.5, margin: "2px 0" }}>
-          <code>{buf.join("\n")}</code>
-        </pre>,
-      );
+      blocks.push(<CodeBlock key={k()} lang={closed ? fence[2] : ""} code={buf.join("\n")} />);
       continue;
     }
 
