@@ -172,10 +172,13 @@ describe("L3-WP00 characterization: launch gate order (App.tsx)", () => {
       expect(needsAuth("sim", false, stage), stage).toBe(false);
       expect(needsAuth("sim", true, stage), stage).toBe(false);
     }
-    // The gate's copy says the app signs out on every launch (WP02 changes this on purpose).
+    // L3-WP02 changed the gate's copy on purpose: it said the app signs out on every launch and
+    // that the session is never stored on disk. It now says the session is sealed on this computer
+    // (src/shell/AuthGate.test.tsx holds the full copy checks).
     expect(FLAT).toContain('import { AuthGate } from "./shell/AuthGate";');
-    expect(GATE_FLAT).toContain("Citrate Core signs out on every launch.");
-    expect(GATE_FLAT).toContain("session never stored on disk");
+    expect(GATE_FLAT).not.toContain("Citrate Core signs out on every launch.");
+    expect(GATE_FLAT).not.toContain("session never stored on disk");
+    expect(GATE_FLAT).toContain("session sealed on this computer");
   });
 
   it("no_auth_gate_on_s0_s1", () => {

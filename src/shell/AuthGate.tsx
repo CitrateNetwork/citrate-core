@@ -3,7 +3,7 @@
 // which says why when a session ended or could not be unlocked.
 import { useEffect, useState } from "react";
 import { store } from "./store";
-import { RESUME_BOUND_MS, resumeTimedOut, useAuthResume } from "./session/resume";
+import { REFRESH_LIFETIME_DAYS, RESUME_BOUND_MS, resumeTimedOut, useAuthResume } from "./session/resume";
 import { LoaderMark } from "../components/LoaderMark";
 import marqueeBlack from "../assets/brand/citrate_marquee_black.svg";
 import { useNetworkLabel } from "./networkCompat";
@@ -64,7 +64,9 @@ export function AuthGate() {
         <p style={{ fontSize: 14.5, lineHeight: 1.6, color: "var(--tx-2)", margin: 0 }}>
           {resuming
             ? "Reading your sealed session on this computer and renewing it with auth.citrate.ai."
-            : "Citrate Core signs out on every launch. Confirm it's you: your system browser opens auth.citrate.ai (passkey, email, Google, or sign-in-with-Ethereum). Credentials never touch this app."}
+            : "Your system browser opens auth.citrate.ai (passkey, email, Google, or sign-in-with-Ethereum). Credentials never touch this app. After you sign in, your session stays sealed on this computer for up to " +
+              REFRESH_LIFETIME_DAYS +
+              " days, in the custody vault your system keychain unlocks, so the next launch does not ask again."}
         </p>
       </div>
       {!busy && !resuming && (
@@ -90,7 +92,7 @@ export function AuthGate() {
       )}
       {err && <div style={{ fontSize: 12.5, color: "var(--danger)", maxWidth: 420 }}>{err}</div>}
       <div className="mono" style={{ fontSize: 10, letterSpacing: ".1em", textTransform: "uppercase", color: "var(--tx-3)" }}>
-        {networkName} · session never stored on disk
+        {networkName} · session sealed on this computer
       </div>
     </div>
   );
