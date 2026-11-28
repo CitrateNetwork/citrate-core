@@ -53,6 +53,11 @@ l0-wp10a src-tauri/src/mcp_servers.rs
 l0-wp10a src-tauri/src/mcp_servers_tests.rs
 l0-wp10a src-tauri/src/fl_datasets.rs
 l0-wp10a src-tauri/src/fl_datasets_tests.rs
+# The chain-touch agreement evidence for the unchanged node rev 68434069de70 (LQ-owned
+# release/evidence/chain/**, lanes/LQ_NON_REGRESSION_GUARD.md): the two-arch records written by
+# the green lq / chain-agreement run 46195570993 on this PR's head cfeb0064, committed unedited.
+l0-wp10a release/evidence/chain/68434069de70/agreement-x86_64.json
+l0-wp10a release/evidence/chain/68434069de70/agreement-aarch64.json
 
 # L0-WP01d components mount point for lane L6 (lanes/L6_CONNECTIONS_MARKETPLACE.md 2: L6 owns
 # components/src/mcp_subregistry.rs, but the `pub mod` line that mounts it is in L2's lib.rs).
@@ -64,3 +69,7 @@ l0-wp01d components/src/mcp_subregistry.rs
 # test that calls Store.prototype.verifyModel on a stub Store binds the stub's internals view, which
 # the moved verifyModel reads for stopModelPoll. Test-only edit; its assertions are unchanged.
 l0-wp07e src/onboarding/modelStep.test.tsx
+# L0-WP07f store action extraction, onboarding (lanes/L0_INTEGRATION_SEAMS.md 5, L0-WP07): the core#584
+# checkout tripwire reads onS3Pay's guard order from actions/l3/onboarding.ts, where onS3Pay moved,
+# and checks the Store method is its one-line delegate. Test-only edit; the order checked is unchanged.
+l0-wp07f src/onboarding/checkoutInFlight.test.tsx

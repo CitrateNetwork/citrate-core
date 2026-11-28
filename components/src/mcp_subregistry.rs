@@ -6,7 +6,7 @@
 //! domain, [`SUBREGISTRY_DOMAIN`]: a Store catalog signature never passes as a subregistry
 //! signature, and the reverse. It reuses the catalog verification core: prehashed Ed25519 only,
 //! the size cap before anything else, nothing in the JSON read before the signature verifies,
-//! anti-rollback by sequence against the last document seen, and a bounded lifetime.
+//! anti-rollback by sequence (persisted on disk by [`verify_and_record`]), and a bounded lifetime.
 //!
 //! **Key slot.** The trust root is the catalog key slot, [`PRODUCTION_CATALOG_PUBKEY`], which is
 //! EMPTY until the owner's key ceremony. Until then [`subregistry_trust_root`] refuses with
@@ -24,6 +24,11 @@
 //! Rule 3: nothing here holds a private key or signs. The mirror builder (`tools/mcp-mirror/`)
 //! writes the unsigned document; the owner signs it offline.
 use std::collections::BTreeSet;
+use std::fs::OpenOptions;
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use sha2::Digest as _;
@@ -70,6 +75,9 @@ pub enum SubregistryError {
         seen: u64,
         got: u64,
     },
+    /// The persisted last-seen record cannot be read or written. Never silently reset: the
+    /// sequence in it is what stops a replayed older document.
+    State(String),
 }
 
 impl std::fmt::Display for SubregistryError {
@@ -87,6 +95,10 @@ impl std::fmt::Display for SubregistryError {
             Rollback { seen, got } => write!(
                 f,
                 "the signed catalog is older than the one already seen (sequence {got} < {seen})"
+            ),
+            State(m) => write!(
+                f,
+                "the signed catalog record on this machine is unreadable: {m}"
             ),
         }
     }
@@ -309,6 +321,121 @@ pub fn verify_subregistry(
     if let Some(seen) = last_seen {
         rollback_check(seen, &verified.seen())?;
     }
+    Ok(verified)
+}
+
+/// Reads the persisted last-seen record. A missing file is `None` (first run); a file that does
+/// not parse is [`SubregistryError::State`], never treated as missing.
+pub fn load_seen(path: &Path) -> Result<Option<SeenSubregistry>, SubregistryError> {
+    match std::fs::read(path) {
+        Ok(b) => serde_json::from_slice(&b)
+            .map(Some)
+            .map_err(|e| SubregistryError::State(format!("{}: {e}", path.display()))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(SubregistryError::State(format!("{}: {e}", path.display()))),
+    }
+}
+
+fn sibling(path: &Path, suffix: &str) -> PathBuf {
+    let mut p = path.as_os_str().to_owned();
+    p.push(suffix);
+    PathBuf::from(p)
+}
+
+/// A temp file next to `path` that no other writer shares: created exclusively (`create_new`)
+/// under a name holding the process id, a per-process counter and the clock.
+fn create_unique_temp(path: &Path) -> std::io::Result<(PathBuf, std::fs::File)> {
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    loop {
+        let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let tmp = sibling(path, &format!(".{}.{nanos}.{n}.tmp", std::process::id()));
+        match OpenOptions::new().write(true).create_new(true).open(&tmp) {
+            Ok(f) => return Ok((tmp, f)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+/// Makes the rename of `path` durable before success is reported. On Unix the parent directory is
+/// synced, which commits the directory entry. Windows has no directory handle in `std`; there the
+/// replaced file is reopened and flushed (`FlushFileBuffers`), and NTFS journals the rename.
+fn sync_rename(path: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        let dir = match path.parent() {
+            Some(d) if !d.as_os_str().is_empty() => d,
+            _ => Path::new("."),
+        };
+        std::fs::File::open(dir)?.sync_all()
+    }
+    #[cfg(not(unix))]
+    {
+        OpenOptions::new().write(true).open(path)?.sync_all()
+    }
+}
+
+fn write_synced_and_replace(
+    mut file: std::fs::File,
+    tmp: &Path,
+    path: &Path,
+    bytes: &[u8],
+) -> std::io::Result<()> {
+    file.write_all(bytes)?;
+    file.sync_all()?;
+    drop(file);
+    std::fs::rename(tmp, path)
+}
+
+/// Persists `seen`, refusing to lower the record.
+///
+/// The read, the rollback check and the replacement run under an exclusive interprocess lock on
+/// `<path>.lock`, so two writers can never both pass the check against the same old record and
+/// leave the lower one on disk. The record is written to a unique sibling temp file, synced,
+/// renamed over `path`, and the rename is synced before this returns `Ok`: a reported acceptance
+/// survives a crash or power loss, and the next launch never sees a missing record in its place.
+pub fn record_seen(path: &Path, seen: &SeenSubregistry) -> Result<(), SubregistryError> {
+    let state = |e: std::io::Error| SubregistryError::State(format!("{}: {e}", path.display()));
+    let json = serde_json::to_vec(seen).map_err(|e| SubregistryError::State(e.to_string()))?;
+    let lock = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(sibling(path, ".lock"))
+        .map_err(state)?;
+    lock.lock().map_err(state)?;
+    // The lock is released when `lock` drops, on every return path below.
+    if let Some(prev) = load_seen(path)? {
+        rollback_check(&prev, seen)?;
+    }
+    let (tmp, file) = create_unique_temp(path).map_err(state)?;
+    if let Err(e) = write_synced_and_replace(file, &tmp, path, &json) {
+        // Best effort: the temp file holds no record a reader would ever load.
+        let _ = std::fs::remove_file(&tmp);
+        return Err(state(e));
+    }
+    sync_rename(path).map_err(state)?;
+    drop(lock);
+    Ok(())
+}
+
+/// [`verify_subregistry`] against the record at `seen_path`, recording the accepted document
+/// there. A refused document is never recorded, and a refusal never lowers the record.
+pub fn verify_and_record(
+    bytes: &[u8],
+    sig_text: &str,
+    root: &TrustRoot,
+    seen_path: &Path,
+    now: u64,
+) -> Result<VerifiedSubregistry, SubregistryError> {
+    let last = load_seen(seen_path)?;
+    let verified = verify_subregistry(bytes, sig_text, root, last.as_ref(), now)?;
+    record_seen(seen_path, &verified.seen())?;
     Ok(verified)
 }
 
