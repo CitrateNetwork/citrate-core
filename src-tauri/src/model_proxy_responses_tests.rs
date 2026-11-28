@@ -385,3 +385,42 @@ fn tool_selection_is_honoured_or_refused() {
     enforce_tool_policy(&json!({"parallel_tool_calls": false}), &mut r);
     assert_eq!(r.tool_calls.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), vec!["a"]);
 }
+
+#[test]
+fn second_review_round_payloads_limits_and_tool_choice_on_the_answer() {
+    // tool_choice none holds on the answer too: a call a vendor returns anyway never reaches the agent.
+    let call = ToolCall { id: "c".into(), name: "shell".into(), arguments: "{}".into() };
+    let mut r = ChatResponse { content: "hi".into(), tool_calls: vec![call.clone()], usage: None, finish: FinishReason::ToolCalls };
+    enforce_tool_policy(&json!({"tool_choice": "none"}), &mut r);
+    assert!(r.tool_calls.is_empty());
+
+    // An explicit max_output_tokens must be a positive integer; absent means the default.
+    assert_eq!(from_responses_body(&json!({"input": "x"})).unwrap().max_tokens, 0);
+    for bad in [json!(0), json!(-1), json!(2.5), json!("100")] {
+        let e = from_responses_body(&json!({"input": "x", "max_output_tokens": bad.clone()})).unwrap_err();
+        assert!(e.contains("max_output_tokens"), "{bad}: {e}");
+    }
+
+    // A refusal fragment the adapter added between streamed fragments: the deltas, the done text
+    // and the terminal response all carry the same text.
+    let mut st = StreamState::default();
+    let mut sink = Vec::new();
+    text_delta(&mut sink, &mut st, "ab").unwrap();
+    text_delta(&mut sink, &mut st, "cd").unwrap();
+    let r = ChatResponse { content: "abXYcd".into(), tool_calls: vec![call], usage: None, finish: FinishReason::Stop };
+    let evs = tail_events(&mut st, &r);
+    let added: String = evs.iter().filter(|(k, _)| k == "response.output_text.delta").map(|(_, d)| d["delta"].as_str().unwrap().to_string()).collect();
+    let done = evs.iter().find(|(k, _)| k == "response.output_text.done").unwrap().1["text"].as_str().unwrap().to_string();
+    assert_eq!(format!("abcd{added}"), done);
+    assert_eq!(done, "abcdXY");
+    assert_eq!(evs.last().unwrap().1["response"]["output"][0]["content"][0]["text"], "abcdXY");
+
+    // Event payloads carry the schema's fields: the call's name on arguments.done, logprobs on text.
+    let args_done = &evs.iter().find(|(k, _)| k == "response.function_call_arguments.done").unwrap().1;
+    assert_eq!(args_done["name"], "shell");
+    for (k, d) in &evs {
+        if k == "response.output_text.delta" || k == "response.output_text.done" {
+            assert!(d["logprobs"].is_array(), "{k}: {d}");
+        }
+    }
+}
