@@ -40,9 +40,10 @@ l0-wp04 src-tauri/src/hermes_setup_tests.rs
 
 # L0-WP10a dependency intake (lanes/L0_INTEGRATION_SEAMS.md 5, L0-WP10): the ACP SDK
 # (agent-client-protocol =5.6.1) hard-requires serde_json's preserve_order, which cargo unifies
-# across the app. Hashed or compared JSON moves to sorted-key text (src-tauri/src/canonical_json.rs)
-# so stored fingerprints and dedupe keys stay as earlier versions wrote them, and one enum gets a
-# documented large_enum_variant allow. Each edit has a test pinning the earlier bytes.
+# across the app. Hashed or compared JSON moves to sorted-key text
+# (src-tauri/src/lanes/l0/canonical_json.rs) so stored fingerprints and dedupe keys stay as earlier
+# versions wrote them, and one enum gets a documented large_enum_variant allow. Each edit has a
+# test pinning the earlier bytes.
 l0-wp10a src-tauri/src/mcp_servers.rs
 l0-wp10a src-tauri/src/mcp_servers_tests.rs
 l0-wp10a src-tauri/src/fl_datasets.rs

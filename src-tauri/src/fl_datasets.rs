@@ -1645,7 +1645,7 @@ impl<'a> DatasetStore<'a> {
                     cur.retain(|(i, r)| {
                         // Sorted keys: rows differing only in key order are duplicates, as
                         // they were before serde_json's preserve_order was linked (L0-WP10a).
-                        let key = crate::canonical_json::to_string(&r.data);
+                        let key = crate::lanes::l0::canonical_json::to_string(&r.data);
                         if seen.insert(key) {
                             true
                         } else {

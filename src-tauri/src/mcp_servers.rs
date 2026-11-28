@@ -743,9 +743,9 @@ pub fn fingerprint(s: &StoredServer) -> String {
         "env_refs": s.env_refs,
         "allow_write_tools": s.allow_write_tools,
     });
-    // Sorted keys, as every stored `reviewed` value was hashed (crate::canonical_json).
+    // Sorted keys, as every stored `reviewed` value was hashed (crate::lanes::l0::canonical_json).
     hex::encode(Sha256::digest(
-        crate::canonical_json::to_string(&material).as_bytes(),
+        crate::lanes::l0::canonical_json::to_string(&material).as_bytes(),
     ))
 }
 
@@ -762,7 +762,7 @@ fn legacy_fingerprint(s: &StoredServer) -> String {
         "env": s.legacy_env.0,
         "allow_write_tools": s.allow_write_tools,
     });
-    let text = Zeroizing::new(crate::canonical_json::to_string(&material));
+    let text = Zeroizing::new(crate::lanes::l0::canonical_json::to_string(&material));
     if let Some(env) = material.get_mut("env").and_then(|e| e.as_object_mut()) {
         for v in env.values_mut() {
             if let serde_json::Value::String(v) = v {

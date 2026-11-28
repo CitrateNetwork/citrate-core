@@ -43,8 +43,6 @@ mod access_pass;
 mod atomic_file;
 mod benchmark_share;
 mod blocking;
-// L0-WP10a: sorted-key JSON for hashed or compared bytes (serde_json preserve_order is linked).
-mod canonical_json;
 mod capsule_pins;
 mod chain_agent;
 mod components;
