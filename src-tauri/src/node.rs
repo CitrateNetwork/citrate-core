@@ -54,7 +54,7 @@
 //! tuning of an existing, already-modelled parameter, not a new transition.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -353,6 +353,19 @@ pub struct NodeStatus {
     /// [`crate::mining_gate`]). Omitted when production is armed or was never requested.
     #[serde(rename = "miningHold", skip_serializing_if = "Option::is_none")]
     pub mining_hold: Option<String>,
+    /// CORE-N4: the node's own `citrate_nodeIdentity.syncState` (local RPC); omitted when the node
+    /// does not report one (nodes before r1007) or is not answering.
+    #[serde(rename = "syncState", skip_serializing_if = "Option::is_none", default)]
+    pub sync_state: Option<crate::sync_truth::NodeSyncState>,
+    /// CORE-N4: the head heights the node's peers announced (`net_peerInfo[].headHeight`, local
+    /// RPC); omitted when the node does not expose them.
+    #[serde(rename = "peerTips", skip_serializing_if = "Option::is_none", default)]
+    pub peer_tips: Option<Vec<u64>>,
+    /// 0.5.7: the node keeps exiting on start with the same error (the supervisor's crash records,
+    /// read from the node's own stderr): the error line, its kind and how many times in a row.
+    /// The supervisor keeps retrying with backoff meanwhile. Omitted when there is no such loop.
+    #[serde(rename = "crashLoop", skip_serializing_if = "Option::is_none", default)]
+    pub crash_loop: Option<citrate_core_kit::crash_loop::CrashLoop>,
 }
 
 /// Map a [`SupervisorState`] to the bridge state vocabulary the surface renders.
@@ -438,6 +451,35 @@ pub struct NodeManager {
     /// CORE-D2: the liveness watch's last restart (or refused restart) and its reason, shown on the
     /// node's `sidecars_health` row.
     liveness_note: Mutex<Option<String>>,
+    /// Settings › Node "Resource cap · CPU" (`config.cpuCap`, percent): the share of this
+    /// computer's cores the node's MAIN tokio runtime may use as worker threads, applied at each
+    /// node start. Not capped (no knob in the node at the pinned rev): the RPC runtime's fixed 16
+    /// workers (`core/api/src/rpc_runtime.rs`), the blocking pool and RocksDB's threads; the
+    /// Settings copy says so. 0 or 100 and above = no cap.
+    cpu_cap_percent: AtomicU32,
+}
+
+/// The node's worker thread count under a CPU cap: `percent` of `cores`, rounded up, at least one.
+/// `None` = no cap (0, 100 or more, or no cores known).
+pub(crate) fn capped_worker_threads(cores: usize, percent: u32) -> Option<usize> {
+    if percent == 0 || percent >= 100 || cores == 0 {
+        return None;
+    }
+    let n = (cores * percent as usize).div_ceil(100);
+    Some(n.clamp(1, cores))
+}
+
+/// The environment that holds the node's main worker threads to a CPU cap: its main tokio runtime
+/// (`node/src/main.rs` builds a default multi-thread runtime, which reads `TOKIO_WORKER_THREADS`)
+/// and any rayon pool. The RPC runtime sets its own 16 workers and is not reached by this.
+pub(crate) fn cpu_cap_env(cores: usize, percent: u32) -> Vec<(String, String)> {
+    match capped_worker_threads(cores, percent) {
+        Some(n) => vec![
+            ("TOKIO_WORKER_THREADS".to_string(), n.to_string()),
+            ("RAYON_NUM_THREADS".to_string(), n.to_string()),
+        ],
+        None => Vec::new(),
+    }
 }
 
 /// How long a node start waits for the startup cleanup barrier (SCL-S8.5a). The cleanup runs
@@ -483,6 +525,7 @@ impl NodeManager {
             node_ports: None,
             key_runtime_dir: key_runtime_dir(),
             liveness_note: Mutex::new(None),
+            cpu_cap_percent: AtomicU32::new(0),
         }
         .with_network(crate::network_profile::active_ready())
     }
@@ -503,6 +546,17 @@ impl NodeManager {
             .unwrap_or_default();
         self.network = network;
         self
+    }
+
+    /// Set the CPU cap (percent of cores) the next node start applies. A running node keeps the
+    /// threads it started with.
+    pub fn set_cpu_cap(&self, percent: u32) {
+        self.cpu_cap_percent.store(percent, Ordering::Relaxed);
+    }
+
+    /// The CPU cap the next node start applies (percent; 0 = none).
+    pub fn cpu_cap(&self) -> u32 {
+        self.cpu_cap_percent.load(Ordering::Relaxed)
     }
 
     /// Tests: use this runtime directory for the storage key file (`None` = the fallback).
@@ -556,6 +610,7 @@ impl NodeManager {
             previous,
             removed,
             bytes,
+            chain_aside,
             retired_config,
         } = outcome
         {
@@ -585,11 +640,21 @@ impl NodeManager {
                     kept.display()
                 );
             }
+            // CORE-N3: the previous chain data was set aside, not deleted; the member is told
+            // where, so it is never lost silently and can be deleted to free space.
+            if let Some(aside) = &chain_aside {
+                eprintln!(
+                    "[node] the previous network's chain database was set aside in {}",
+                    aside.display()
+                );
+            }
             *self
                 .chain_reset_notice
                 .lock()
-                .unwrap_or_else(|e| e.into_inner()) =
-                Some(crate::node_genesis::reset_notice(kept.as_deref()));
+                .unwrap_or_else(|e| e.into_inner()) = Some(crate::node_genesis::reset_notice_with(
+                kept.as_deref(),
+                chain_aside.as_deref(),
+            ));
         }
         Ok(())
     }
@@ -825,7 +890,7 @@ impl NodeManager {
                 self.keyring
                     .set(KEYRING_NODE_STORAGE_ACCOUNT, key.as_ref())
                     .map_err(|e| NodeError::Keyring(e.to_string()))?;
-                Ok(Zeroizing::new(hex::encode(key.as_ref())))
+                Ok(Zeroizing::new(hex::encode(&key[..])))
             }
         }
     }
@@ -919,6 +984,11 @@ impl NodeManager {
         ];
         spec.env
             .extend(node_consensus_env(self.network.as_ref().ok()));
+        // Settings › Node CPU cap: the node's main worker threads are held to that share of the cores.
+        let cores = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(0);
+        spec.env.extend(cpu_cap_env(cores, self.cpu_cap()));
         // DAG pruning is deliberately NOT set — see `NODE_DAG_PRUNE_RETAIN_ENV`.
         debug_assert!(
             !spec.env.iter().any(|(k, _)| k == NODE_DAG_PRUNE_RETAIN_ENV),
@@ -996,6 +1066,8 @@ impl NodeManager {
         let mut config = SupervisorConfig::new(spec, self.crash_record_path.clone());
         // CORE-D3: after the retry budget is spent, one more try per slow-retry period.
         config.slow_retry = crate::services::slow_retry_every();
+        // CORE-D5: keep its output on disk too (rotating files under the app log dir).
+        crate::sidecar_logs::attach(&mut config, crate::sidecar_logs::LogPolicy::Full);
         config.backoff = BackoffPolicy::new();
         config.healthy_after = NODE_HEALTHY_AFTER;
         let sup = match Supervisor::start(config) {
@@ -1040,9 +1112,12 @@ impl NodeManager {
     /// height/peers from the local RPC. NEVER fabricates numbers — if the RPC is
     /// not reachable yet the counts are 0 and the state reflects that honestly.
     pub fn status(&self) -> NodeStatus {
-        let sup_state = {
+        let (sup_state, crash_loop) = {
             let guard = self.sup.lock().unwrap_or_else(|e| e.into_inner());
-            guard.as_ref().map(|s| s.status().state)
+            (
+                guard.as_ref().map(|s| s.status().state),
+                guard.as_ref().and_then(|s| s.crash_loop()),
+            )
         };
         let state = match &sup_state {
             Some(s) => map_state(s),
@@ -1054,6 +1129,12 @@ impl NodeManager {
             self.poll_rpc().unwrap_or((0, 0))
         } else {
             (0, 0)
+        };
+        // CORE-N4: what the node says about its own sync, only from a node that answers.
+        let (sync_state, peer_tips) = if running && height > 0 {
+            self.poll_sync_views()
+        } else {
+            (None, None)
         };
         // REAL sync progress against the AUTHORITATIVE network tip.
         //
@@ -1073,7 +1154,11 @@ impl NodeManager {
         let sync_pct = if !running || height == 0 {
             0.0
         } else {
-            sync_progress(height, self.cached_network_tip())
+            crate::sync_truth::sync_progress_for(
+                height,
+                self.cached_network_tip(),
+                sync_state.as_ref(),
+            )
         };
         NodeStatus {
             state: state.to_string(),
@@ -1099,6 +1184,9 @@ impl NodeManager {
                     .unwrap_or_else(|e| e.into_inner())
                     .clone()
             },
+            sync_state,
+            peer_tips,
+            crash_loop,
         }
     }
 
@@ -1125,6 +1213,22 @@ impl NodeManager {
         let height = client.block_number().ok()?;
         let peers = client.peer_count().unwrap_or(0);
         Some((height, peers))
+    }
+
+    /// CORE-N4: the node's own `syncState` (`citrate_nodeIdentity`) and its peers' announced head
+    /// heights (`net_peerInfo`), from the local RPC. Each is `None` when the node does not have
+    /// the read (feature detection: an error or a missing field is "not read", never a guess).
+    fn poll_sync_views(&self) -> (Option<crate::sync_truth::NodeSyncState>, Option<Vec<u64>>) {
+        let client = RpcClient::with_transport(HttpTransport::new(self.rpc_url.clone()));
+        let state = client
+            .node_identity()
+            .ok()
+            .and_then(|v| crate::sync_truth::parse_sync_state(&v));
+        let tips = client
+            .peer_info()
+            .ok()
+            .and_then(|v| crate::sync_truth::parse_peer_tips(&v));
+        (state, tips)
     }
 
     /// Core #326: once this node's chain reaches a rollback check height, compare its block
@@ -1606,9 +1710,15 @@ pub fn node_status_sync(state: State<'_, NodeState>) -> std::result::Result<Node
 
 #[tauri::command]
 pub async fn node_start(
+    app: tauri::AppHandle,
     state: State<'_, NodeState>,
     custody: State<'_, crate::custody::CustodyState>,
 ) -> std::result::Result<(), String> {
+    // Settings › Node CPU cap, read fresh so a change applies at this start (a running node
+    // keeps its threads). An unreadable config keeps the cap set at app start.
+    if let Ok(cfg) = crate::config::config_read_sync(app.clone()) {
+        state.0.set_cpu_cap(cfg.cpu_cap);
+    }
     // W1.5 — arm the producer with a coinbase when the vault is unlocked.
     // Best-effort: a locked or absent wallet just starts a plain follower.
     if let Ok(info) = crate::wallet::address_auto_unlocked(&custody.0) {
@@ -1637,48 +1747,6 @@ pub async fn node_start(
         state.0.set_coinbase(coinbase);
     }
     state.0.start().map_err(|e| e.to_string())
-}
-
-/// W1.1 (WP-11) — the node's on-chain proposer identity: the `coinbase` (the
-/// member's wallet address the node mines to) and the ed25519 `proposer_pubkey`
-/// READ from the node's minted `proposer.key`. The pubkey is a persisted secret's
-/// public half — the value registered in `ValidatorRegistry` and the key for
-/// `validatorInfo`/reward reads — NOT derivable from the coinbase (WP-11). The
-/// coinbase needs an unlocked vault; the pubkey needs the node to have started once
-/// (mint-on-first-run) — either leg errors honestly.
-#[derive(serde::Serialize)]
-pub struct ProposerIdentity {
-    pub coinbase: String,
-    #[serde(rename = "proposerPubkey")]
-    pub proposer_pubkey: String,
-}
-
-#[tauri::command]
-pub async fn node_proposer_identity(
-    app_h: tauri::AppHandle,
-) -> std::result::Result<ProposerIdentity, String> {
-    // HUP-S0.1: the blocking body runs on the blocking pool, never the main thread.
-    crate::blocking::off_main(move || {
-        let st0 = tauri::Manager::try_state::<NodeState>(&app_h)
-            .ok_or_else(|| "internal: managed state unavailable".to_string())?;
-        let st1 = tauri::Manager::try_state::<crate::custody::CustodyState>(&app_h)
-            .ok_or_else(|| "internal: managed state unavailable".to_string())?;
-        node_proposer_identity_sync(st0, st1)
-    })
-    .await
-}
-
-/// Blocking body of [`node_proposer_identity`]; reached only through [`crate::blocking::off_main`].
-pub fn node_proposer_identity_sync(
-    state: State<'_, NodeState>,
-    custody: State<'_, crate::custody::CustodyState>,
-) -> std::result::Result<ProposerIdentity, String> {
-    let info = crate::wallet::address_auto_unlocked(&custody.0).map_err(|e| e.to_string())?;
-    let proposer_pubkey = state.0.proposer_pubkey()?;
-    Ok(ProposerIdentity {
-        coinbase: info.address,
-        proposer_pubkey,
-    })
 }
 
 /// The REAL validator earnings — `(total, claimable)` SALT wei from
@@ -1939,6 +2007,38 @@ pub async fn node_logs(app_h: tauri::AppHandle) -> std::result::Result<Vec<LogLi
 /// Blocking body of [`node_logs`]; reached only through [`crate::blocking::off_main`].
 pub fn node_logs_sync(state: State<'_, NodeState>) -> std::result::Result<Vec<LogLine>, String> {
     Ok(state.0.logs())
+}
+
+/// CORE-N3 follow-up: the previous networks' chain data set aside in the node data dir
+/// (`chain.<profile>.bak`), with sizes. Data source: the node data dir ([`crate::chain_backup`]).
+#[tauri::command]
+pub async fn node_old_network_data(
+    app_h: tauri::AppHandle,
+) -> std::result::Result<Vec<crate::chain_backup::ChainBackup>, String> {
+    crate::blocking::off_main(move || {
+        let st = tauri::Manager::try_state::<NodeState>(&app_h)
+            .ok_or_else(|| "internal: managed state unavailable".to_string())?;
+        crate::chain_backup::list_chain_backups(&st.0.data_dir)
+    })
+    .await
+}
+
+/// CORE-N3 follow-up: remove one set-aside chain backup, at the size the member confirmed.
+/// Refuses anything that is not a chain backup in the node data dir ([`crate::chain_backup`]).
+/// Returns the bytes freed.
+#[tauri::command]
+pub async fn node_remove_old_network_data(
+    app_h: tauri::AppHandle,
+    name: String,
+    confirmed_bytes: u64,
+) -> std::result::Result<u64, String> {
+    crate::blocking::off_main(move || {
+        let st = tauri::Manager::try_state::<NodeState>(&app_h)
+            .ok_or_else(|| "internal: managed state unavailable".to_string())?;
+        crate::chain_backup::remove_chain_backup(&st.0.data_dir, &name, confirmed_bytes)
+            .map_err(|e| e.to_string())
+    })
+    .await
 }
 
 #[cfg(test)]

@@ -435,6 +435,35 @@ fn status_omits_mining_fields_until_requested() {
     assert!(v.get("miningHold").is_none(), "{v}");
 }
 
+/// 0.5.7: `crashLoop` is omitted with no loop, and crosses to the UI in the shape nodeWords.ts
+/// reads (kind camelCase, the node's own error line, the count).
+#[test]
+fn status_crash_loop_wire_shape() {
+    use citrate_core_kit::crash_loop::{CrashKind, CrashLoop};
+    let (mgr, _fake, _data) = stub_manager("crash-loop-shape");
+    let mut st = mgr.status();
+    let v = serde_json::to_value(&st).expect("status serializes");
+    assert!(v.get("crashLoop").is_none(), "no loop, no field: {v}");
+    st.crash_loop = Some(CrashLoop {
+        kind: CrashKind::TooManyOpenFiles,
+        line: "Error: IO error: While open a file for random read: 7.sst: Too many open files".into(),
+        count: 3,
+        first_at_unix_ms: 1_000,
+        last_at_unix_ms: 61_000,
+    });
+    let v = serde_json::to_value(&st).expect("status serializes");
+    assert_eq!(
+        v["crashLoop"],
+        serde_json::json!({
+            "kind": "tooManyOpenFiles",
+            "line": "Error: IO error: While open a file for random read: 7.sst: Too many open files",
+            "count": 3,
+            "firstAtUnixMs": 1000,
+            "lastAtUnixMs": 61000
+        })
+    );
+}
+
 /// The pure sync gate: the producer arms only once the local head is within
 /// `SYNC_ARM_MARGIN` of the authoritative network tip. Far behind → false (stay a
 /// follower); at/near the tip → true; a spurious local-ahead never underflows.
@@ -746,6 +775,9 @@ fn live_bounded_sync_proof() {
         blocked: None,
         mining_armed: false,
         mining_hold: None,
+        sync_state: None,
+        peer_tips: None,
+        crash_loop: None,
     };
     while std::time::Instant::now() < deadline {
         let st = mgr.status();
@@ -1010,8 +1042,16 @@ fn start_resets_old_genesis_chain_db_and_keeps_keys() {
     mgr.start().expect("stub node starts after the reset");
     mgr.stop();
 
+    // CORE-N3 (0.5.3): the old chain leaves the data dir and is kept, byte for byte, in the
+    // backup named for its genesis (not a known profile here, so its first 10 characters).
+    let backup = data.join("chain.0x0f2b567f.bak");
     for f in ["CURRENT", "MANIFEST-000624", "000013.sst", "000623.log"] {
-        assert!(!data.join(f).exists(), "{f} must be deleted");
+        assert!(!data.join(f).exists(), "{f} must leave the data dir");
+        assert_eq!(
+            std::fs::read(backup.join(f)).unwrap(),
+            b"old chain",
+            "{f} is kept in the backup"
+        );
     }
     assert_eq!(
         std::fs::read(data.join(crate::validator::PROPOSER_KEY_FILE)).unwrap(),
@@ -1022,10 +1062,19 @@ fn start_resets_old_genesis_chain_db_and_keeps_keys() {
         crate::node_genesis::read_marker(&data).unwrap().as_deref(),
         Some(REROLL_NEW_GENESIS)
     );
+    // The notice is the reset notice, naming where the old chain data is.
     assert_eq!(
-        mgr.status().notice.as_deref(),
-        Some(crate::node_genesis::CHAIN_RESET_NOTICE)
+        mgr.status().notice,
+        Some(crate::node_genesis::reset_notice_with(
+            None,
+            Some(backup.as_path())
+        ))
     );
+    assert!(mgr
+        .status()
+        .notice
+        .unwrap_or_default()
+        .starts_with(crate::node_genesis::CHAIN_RESET_NOTICE));
 }
 
 /// A zero or unparsable book genesis refuses the start: no spawn, data untouched.
@@ -1876,6 +1925,8 @@ fn r1006_network() -> crate::network_profile::ReadyNetwork {
     let mut p = crate::network_profile::profile("r1006")
         .expect("the r1006 profile exists")
         .clone();
+    // The r1007 cut retired r1006 (0.5.3); these cases test the node on an r1006 network.
+    p.retired = None;
     p.genesis_hash = Some(R1006_GENESIS_HASH.to_string());
     p.address_book_sha256 = Some("5c".repeat(32));
     p.min_chain_rev = Some("9a32147e2aac60d388356ecc67488d717aa84c41".to_string());
@@ -2089,4 +2140,43 @@ fn the_node_config_genesis_check_is_honest_and_fails_closed() {
         .unwrap();
     assert_eq!(check_node_config_genesis("[chain]\n", &alpha), Ok(()), "absent on r1005");
     assert!(check_node_config_genesis("[chain]\ngenesis_profile = \"r1006\"\n", &alpha).is_err());
+}
+
+// ---------------------------------------------------------------------------
+// 0.5.4 — Settings › Node CPU cap reaches the node at start
+// ---------------------------------------------------------------------------
+
+#[test]
+fn the_cpu_cap_is_a_share_of_the_cores_rounded_up_and_at_least_one() {
+    assert_eq!(capped_worker_threads(8, 25), Some(2));
+    assert_eq!(capped_worker_threads(8, 50), Some(4));
+    assert_eq!(capped_worker_threads(8, 75), Some(6));
+    assert_eq!(capped_worker_threads(10, 25), Some(3), "rounded up");
+    assert_eq!(capped_worker_threads(1, 25), Some(1), "never zero threads");
+    assert_eq!(capped_worker_threads(8, 0), None, "no cap");
+    assert_eq!(capped_worker_threads(8, 100), None, "no cap");
+    assert_eq!(capped_worker_threads(0, 50), None, "cores unknown");
+}
+
+#[test]
+fn the_node_spec_carries_the_cpu_cap_set_before_start() {
+    let (mgr, _fake, _data) = stub_manager("cpu-cap");
+    let threads = |spec: &crate::supervisor::SidecarSpec| {
+        spec.env
+            .iter()
+            .find(|(k, _)| k == "TOKIO_WORKER_THREADS")
+            .map(|(_, v)| v.clone())
+    };
+    assert_eq!(threads(&mgr.build_spec()), None, "no cap until one is set");
+    mgr.set_cpu_cap(25);
+    let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(0);
+    let want = capped_worker_threads(cores, 25).map(|n| n.to_string());
+    let spec = mgr.build_spec();
+    assert_eq!(threads(&spec), want);
+    assert_eq!(
+        spec.env.iter().find(|(k, _)| k == "RAYON_NUM_THREADS").map(|(_, v)| v.clone()),
+        want
+    );
+    mgr.set_cpu_cap(100);
+    assert_eq!(threads(&mgr.build_spec()), None);
 }

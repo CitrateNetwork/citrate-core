@@ -11,6 +11,7 @@ import type {
   FlRoundsDomain,
   FlStartReceipt,
   FlTrainingSet,
+  FlDatasetFile,
   FlTrajectoryStatus,
 } from "../domains";
 
@@ -36,8 +37,8 @@ export const tauriFlRounds: FlRoundsDomain = {
   loadAdapter(sha256: string) {
     return invoke<string>("fl_adapter_load", { sha256 });
   },
-  async unloadAdapter() {
-    await invoke("fl_adapter_unload");
+  unloadAdapter() {
+    return invoke<boolean>("fl_adapter_unload");
   },
   revokeConsent(roundId: string) {
     return invoke<string[]>("fl_round_consent_revoke", { roundId });
@@ -48,7 +49,13 @@ export const tauriFlRounds: FlRoundsDomain = {
   setTrajectoryConsent(enabled: boolean, deleteRecorded: boolean) {
     return invoke<FlTrajectoryStatus>("trajectories_settings_set", { enabled, deleteRecorded });
   },
+  revokeTrajectoryConsent() {
+    return invoke<FlTrajectoryStatus>("trajectories_consent_revoke");
+  },
   buildTrainingSet(maxTrajectories: number) {
     return invoke<FlTrainingSet>("trajectories_dataset_build", { maxTrajectories });
+  },
+  datasetsList() {
+    return invoke<FlDatasetFile[]>("trajectories_datasets_list");
   },
 };

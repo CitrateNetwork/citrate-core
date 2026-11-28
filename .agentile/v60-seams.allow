@@ -1,0 +1,50 @@
+# created: 2026-11-27 | branch: feat/v60-l0-wp01b-seam-exemption
+# author: Larry Klosowski (L0 lane, L0-WP01b; Claude Opus 5.5)
+# status: active
+#
+# L0 seam allowlist: condition (c) of the lane-guard seam exemption (swarm lead decision
+# 2026-11-27, 09_SWARM_EXECUTION 1-2). A labelled L0 seam PR (feat/v60-l0-wp01..wp10[a-z]-<slug>,
+# label `seam`, `lane-guard seam characterization` green) may change another lane's file only
+# when that exact path is listed here for its WP, in the same PR, so the list is reviewed with the
+# change. Read from the judged commit by `cx-ownership-check.sh --guard`. Only L0 edits this file.
+#
+# Row format:  <wp> <path>     wp: l0-wp01 .. l0-wp10, with an optional letter (l0-wp01b)
+#   - path is exact: no globs, no '.' or '..' segments, no leading or trailing '/'.
+#   - rows apply to their own WP only; a follow-up (l0-wp03a) lists its own paths.
+#   - frozen paths stay frozen whatever is listed.
+#   - one malformed row fails the guard for every seam PR, so keep the file clean.
+# Each WP's block names the lane-file section it comes from (lanes/L0_INTEGRATION_SEAMS.md 5).
+
+# L0-WP03 per-lane Rust command registration (lanes/L0_INTEGRATION_SEAMS.md 5, L0-WP03 step 3):
+# structural tests in other lanes' files that read the generate_handler! list from lib.rs move to
+# commands::registry_source(). Test-only edits; each migrated test keeps its mutation proof.
+l0-wp03 src-tauri/src/cluster_tests.rs
+l0-wp03 src-tauri/src/deploy_records_tests.rs
+l0-wp03 src-tauri/src/device_link_tests.rs
+l0-wp03 src-tauri/src/faucet_tests.rs
+l0-wp03 src-tauri/src/fl_trajectories_tests.rs
+l0-wp03 src-tauri/src/hermes_setup_tests.rs
+l0-wp03 src-tauri/src/hermes_shell_tests.rs
+l0-wp03 src-tauri/src/hermes_terminal_tests.rs
+l0-wp03 src-tauri/src/model_delete_tests.rs
+l0-wp03 src-tauri/src/store_catalog_tests.rs
+l0-wp03 src/fl/datasetBridge.test.ts
+
+# L0-WP07c store action extraction, turn engine (lanes/L0_INTEGRATION_SEAMS.md 5, L0-WP07): the L1
+# source tripwire that reads store.ts for an in-app local tool loop also reads actions/l1/turn.ts,
+# where the turn engine moved, so the moved code stays inside it. Test-only edit.
+l0-wp07c src/agent/harness.retire.test.ts
+
+# L0-WP04 per-lane module tree and start-up hooks (lanes/L0_INTEGRATION_SEAMS.md 5, L0-WP04, and
+# section 3.2 on_exit): the quit-path characterization pins the run-event handler text, and the
+# Hermes setup test used the network gate as the "next step" marker. WP04 adds the lane quit hooks
+# inside the exit branch and installs the gates before the builder (review finding: a lane plugin's
+# init ran before the gate). Test-only edits; each keeps or strengthens its mutation proof.
+l0-wp04 src/shell/actions/l3/characterization/lifecycle.characterization.test.ts
+l0-wp04 src-tauri/src/hermes_setup_tests.rs
+
+# L0-WP01d components mount point for lane L6 (lanes/L6_CONNECTIONS_MARKETPLACE.md 2: L6 owns
+# components/src/mcp_subregistry.rs, but the `pub mod` line that mounts it is in L2's lib.rs).
+# One line in lib.rs and the L6 module file as an empty registration point; L6-WP08a (#848) fills it.
+l0-wp01d components/src/lib.rs
+l0-wp01d components/src/mcp_subregistry.rs

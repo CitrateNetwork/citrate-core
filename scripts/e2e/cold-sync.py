@@ -20,7 +20,21 @@ starts it (src-tauri/src/node.rs), on the network a K6 profile names, and proves
                      block off the selected chain, even deep below the tip (chain#421 class, DGX G4
                      fed#331). A block either side cannot serve on its walk fails the rule, and so
                      does a network walk longer than --walk-limit. On a mismatch the walks go on
-                     down to the common ancestor and the first height above it is named;
+                     down to the common ancestor and the first height above it is named.
+                     Bounded mode on a network whose head is more than --walk-limit above the
+                     anchor (r1007 at 525k, 2026-11-24): the network walk cannot reach the anchor,
+                     so the anchor is checked from the node's side instead. The node's walk goes
+                     from its head to the profile genesis; the network must serve the node's
+                     anchor block by hash with the same height and selected parent (so it has the
+                     node's whole chain 0..anchor, each hash committing to its parent), and
+                     eth_getBlockByNumber must name the node's block at 0, every --every height
+                     and the anchor. Equal hashes cannot come from a by-number answer off the
+                     selected chain, so this can fail where `agrees` by walk would pass (chain#421
+                     class), never the reverse;
+  fingerprint        with --expect-fingerprint: the node reports exactly that consensus fingerprint
+                     in citrate_nodeIdentity (the build the network cut pinned; CORE-N6);
+  not_wedged         a node that reports citrate_nodeIdentity.syncState is not `wedged` at the end
+                     (skipped for a node without syncState);
   peers              the node had at least --min-peers peers;
   at_rest            the data dir is encrypted at rest (encryption.meta);
   node_alive         the node did not exit during the run;
@@ -46,7 +60,8 @@ Usage
   cold-sync.py --node-bin <citrate> --out <dir> [--profiles src-tauri/network/profiles.json
       [--name <profile>] | --profile <one profile.json>] [--blocks N] [--timeout 30m]
       [--every 1000] [--lag 6] [--tip-slack 10] [--min-peers 1] [--rpc <url>]
-      [--address-book <file>] [--expect-sha256 <hex>] [--walk-limit 50000]
+      [--address-book <file>] [--expect-sha256 <hex>] [--expect-fingerprint <0x..>]
+      [--walk-limit 50000]
 
 Writes <out>/verdict.json (verdict PASS or FAIL, reasons, and one entry per rule with status ok,
 FAIL or skip, the same shape as scripts/soak/soak-monitor.py) and <out>/node.log.tail.
@@ -89,7 +104,10 @@ EXIT_GRACE_S = 1.0
 # storage key) removed and a verdict written. SIGHUP is a closed terminal or a dropped SSH session.
 STOP_SIGNALS = (signal.SIGTERM, signal.SIGHUP, signal.SIGINT)
 RULES = ["profile", "launch", "node_binary", "endpoint_identity", "local_genesis", "node_chain_id",
-         "reaches_target", "agrees", "peers", "at_rest", "node_alive", "cleanup"]
+         "fingerprint", "reaches_target", "agrees", "not_wedged", "peers", "at_rest", "node_alive", "cleanup"]
+FINGERPRINT_RE = re.compile(r"^0x[0-9a-f]{32}$")
+# The undo window (ADR CV-7a): network_profile.rs MIN_MEMBER_PRUNE_RETAIN.
+MIN_MEMBER_PRUNE_RETAIN = 10_000
 
 
 class Refused(Exception):
@@ -135,6 +153,15 @@ def rpc(url, method, params=None, timeout=RPC_TIMEOUT_S):
     if not isinstance(doc, dict) or "error" in doc and doc["error"]:
         raise RpcError(f"{method}: error {doc.get('error') if isinstance(doc, dict) else doc!r}")
     return doc.get("result")
+
+
+def node_identity(url):
+    """`citrate_nodeIdentity` of the node, or None when it does not answer it (older nodes)."""
+    try:
+        r = rpc(url, "citrate_nodeIdentity")
+    except RpcError:
+        return None
+    return r if isinstance(r, dict) else None
 
 
 def rpc_int(url, method):
@@ -212,6 +239,44 @@ class Walk:
             self.hashes.add(ref[1])
             self.last = ref
         return self.last
+
+
+def anchored_prefix(local, remote, anchor, genesis, every):
+    """Bounded mode when the network walk cannot reach the anchor (see `agrees`): the node's
+    selected-parent chain from its head to block 0, its anchor block served by hash on the network
+    (same height and selected parent), and the network's by-number block at 0, every `every`
+    height and the anchor equal to the node's. Same shape as `ancestry`, plus `by_number`."""
+    lw = Walk(local, "node", head_block(local))
+    out = {"anchor": None, "mismatch": None, "common_ancestor": None, "chain": lw.chain, "by_number": []}
+    la = lw.down_to(anchor)
+    if la is not None:
+        lw.down_to(0)
+    walk = {"method": "node walk + anchor by hash", "local_blocks": lw.steps, "remote_blocks": 0,
+            "reaches_genesis": lw.last[0] == 0 and lw.last[1] == genesis, "error": lw.error}
+    out["walk"] = walk
+    if la is None or walk["error"]:
+        return out
+    if not walk["reaches_genesis"]:
+        walk["error"] = (f"the node's selected-parent walk ends at block {lw.last[1]} (height {lw.last[0]}), "
+                         f"not at the profile genesis {genesis}")
+        return out
+    b = rpc(remote, "eth_getBlockByHash", [la[1], False])
+    walk["remote_blocks"] = 1
+    if b is None:
+        out["mismatch"] = {"height": la[0], "local": la[1], "remote": block_hash(remote, la[0])}
+        return out
+    ref = block_ref(b, f"eth_getBlockByHash({la[1]})")
+    if ref != la:
+        walk["error"] = (f"the network serves the node's block {la[1]} as height {ref[0]} with selected parent "
+                         f"{ref[2]}; the node has height {la[0]}, selected parent {la[2]}")
+        return out
+    out["anchor"] = {"height": la[0], "hash": la[1]}
+    for h in sorted({0, la[0]} | set(range(every, la[0] + 1, every))):
+        net_hash = block_hash(remote, h)
+        out["by_number"].append({"height": h, "node": lw.chain.get(h), "network": net_hash})
+        if net_hash != lw.chain.get(h) and out["mismatch"] is None:
+            out["mismatch"] = {"height": h, "local": lw.chain.get(h), "remote": net_hash}
+    return out
 
 
 def ancestry(local, remote, anchor, genesis, limit):
@@ -327,10 +392,19 @@ def check_profile(p, node_table):
         for n in nodes:
             if not isinstance(n, str) or not BOOTNODE_RE.match(n):
                 bad.append(f"bootnode {n!r} is not <key>@<host>:<port>")
+    keep = p.get("memberPruneRetain")
+    if keep is not None and (not isinstance(keep, int) or isinstance(keep, bool) or keep < MIN_MEMBER_PRUNE_RETAIN):
+        bad.append(f"memberPruneRetain {keep!r} is below the {MIN_MEMBER_PRUNE_RETAIN}-block undo window")
+    if p.get("retired") is not None:
+        bad.append(f"the profile is retired ({p.get('retired')})")
+    cp = p.get("nodeCheckpoint")
+    if cp is not None and not (isinstance(cp, dict) and set(cp) == {"interval", "committeeSize", "voteDepth"} and all(
+            isinstance(v, int) and not isinstance(v, bool) and v > 0 for v in cp.values())):
+        bad.append(f"nodeCheckpoint {cp!r} is not {{interval, committeeSize, voteDepth}} of positive integers")
     if bad:
         raise Refused("profile", "profile not ready: " + "; ".join(bad))
-    return {"chainId": cid, "genesisHash": g, "genesisProfile": gp,
-            "compiledActivations": entry.get("compiledActivations") is True, "nodeNetwork": net,
+    return {"chainId": cid, "genesisHash": g, "genesisProfile": gp, "memberPruneRetain": keep,
+            "nodeCheckpoint": cp, "compiledActivations": entry.get("compiledActivations") is True, "nodeNetwork": net,
             "rpcUrl": url, "bootnodes": list(nodes), "addressBook": p.get("addressBook")}
 
 
@@ -384,13 +458,28 @@ def launch_constants(node_rs):
 
 def set_in_section(text, section, key, value):
     """Set `key = value` inside `[section]` of a TOML text; refuse when the key is not there."""
-    m = re.search(rf"(?ms)^\[{re.escape(section)}\]\s*$(.*?)(?=^\[|\Z)", text)
+    m = re.search(rf"(?ms)^\[{re.escape(section)}\][ \t]*(?:#[^\n]*)?$(.*?)(?=^\[|\Z)", text)
     if not m:
         raise Refused("launch", f"member-node.toml has no [{section}] section")
     body, n = re.subn(rf"(?m)^{re.escape(key)}\s*=.*$", lambda _: f"{key} = {value}", m.group(1), count=1)
     if n != 1:
         raise Refused("launch", f"member-node.toml has no {key} in [{section}]")
     return text[: m.start(1)] + body + text[m.end(1):]
+
+
+def set_or_add_in_section(text, section, key, value):
+    """Set `key = value` inside `[section]`, appending it after the section's last key line when
+    it is not there (network_profile.rs set_table_keys)."""
+    try:
+        return set_in_section(text, section, key, value)
+    except Refused:
+        pass
+    m = re.search(rf"(?ms)^\[{re.escape(section)}\][ \t]*(?:#[^\n]*)?$(.*?)(?=^\[|\Z)", text)
+    if not m:
+        raise Refused("launch", f"member-node.toml has no [{section}] section")
+    keys = list(re.finditer(r"(?m)^[A-Za-z0-9_]+\s*=.*$", m.group(1)))
+    at = m.start(1) + (keys[-1].end() if keys else 0)
+    return text[:at] + f"\n{key} = {value}" + text[at:]
 
 
 def toml_str(s):
@@ -411,6 +500,18 @@ def render_config(template, prof, data_dir, ports):
     t = set_in_section(t, "network", "listen_addr", toml_str(f"{p2p_host.group(1) if p2p_host else '0.0.0.0'}:{ports['p2p']}"))
     t = set_in_section(t, "rpc", "listen_addr", toml_str(f"127.0.0.1:{ports['rpc']}"))
     t = set_in_section(t, "rpc", "ws_addr", toml_str(f"127.0.0.1:{ports['ws']}"))
+    # CORE-N5: a profile with a member retention gets the pruned chain store the app writes
+    # (network_profile::render_node_network); without one, the template's full history.
+    if prof.get("memberPruneRetain") is not None:
+        t = set_in_section(t, "storage", "pruning", "true")
+        t = set_in_section(t, "storage", "keep_blocks", str(prof["memberPruneRetain"]))
+    # The r1007 cut: the [checkpoint] values the node requires on its genesis, written explicitly
+    # (network_profile::render_node_network); without them, the template's section.
+    if prof.get("nodeCheckpoint") is not None:
+        cp = prof["nodeCheckpoint"]
+        t = set_in_section(t, "checkpoint", "interval", str(cp["interval"]))
+        t = set_in_section(t, "checkpoint", "committee_size", str(cp["committeeSize"]))
+        t = set_or_add_in_section(t, "checkpoint", "vote_depth", str(cp["voteDepth"]))
     # Read back what the node will be given: mining must stay off (a fresh node is a follower).
     mining = re.search(r"(?ms)^\[mining\].*?^enabled\s*=\s*(\w+)", t)
     if not mining or mining.group(1) != "false":
@@ -662,6 +763,15 @@ def sync_node(a, v, prof, remote, local, proc, endpoint_ok, data):
         return
     if not v.set("node_chain_id", nid == prof["chainId"], f"node chain {nid}, profile {prof['chainId']}"):
         return
+    # CORE-N6: the node is the build the cut pinned (release/network-cut.json consensusFingerprint).
+    if a.expect_fingerprint:
+        ident = node_identity(local)
+        fp = ident.get("consensusFingerprint") if isinstance(ident, dict) else None
+        v.doc["node"]["consensus_fingerprint"] = fp
+        if fp is None:
+            v.set("fingerprint", False, "the node does not report a consensus fingerprint (citrate_nodeIdentity)")
+        else:
+            v.set("fingerprint", fp == a.expect_fingerprint, f"node {fp}, expected {a.expect_fingerprint}")
     if not endpoint_ok:
         v.rules["reaches_target"] = ("skip", "not attempted: the network RPC failed endpoint_identity")
         return
@@ -700,7 +810,7 @@ def sync_node(a, v, prof, remote, local, proc, endpoint_ok, data):
 
     # Agreement by selected-parent ancestry (see `agrees`): from both heads down to the anchor, the
     # last safe height, then the node's walk on to block 0. A pass covers every height 0..anchor.
-    checked, mismatches, walk, anchor, ancestor = [], [], None, None, None
+    checked, mismatches, walk, anchor, ancestor, by_number = [], [], None, None, None, None
     elapsed = time.time() - start
     if head is not None and remote_head is not None and proc.poll() is None:
         try:
@@ -710,8 +820,15 @@ def sync_node(a, v, prof, remote, local, proc, endpoint_ok, data):
             if target_anchor < 0:
                 v.set("agrees", False, f"no height to compare: heads {head} and {remote_head} are within --lag {a.lag}")
             else:
-                log(f"agreement: walking selected parents down to height {target_anchor}")
-                res = ancestry(local, remote, target_anchor, prof["genesisHash"], a.walk_limit)
+                if mode == "bounded" and remote_head - target_anchor > a.walk_limit:
+                    log(f"agreement: network head {remote_head} is more than --walk-limit {a.walk_limit} above "
+                        f"height {target_anchor}; the node's walk to block 0, its block there by hash on the network, "
+                        f"and by number every {a.every}")
+                    res = anchored_prefix(local, remote, target_anchor, prof["genesisHash"], a.every)
+                    by_number = res["by_number"]
+                else:
+                    log(f"agreement: walking selected parents down to height {target_anchor}")
+                    res = ancestry(local, remote, target_anchor, prof["genesisHash"], a.walk_limit)
                 walk, anchor, ancestor = res["walk"], res["anchor"], res["common_ancestor"]
                 if res["mismatch"]:
                     mismatches.append(res["mismatch"])
@@ -728,6 +845,8 @@ def sync_node(a, v, prof, remote, local, proc, endpoint_ok, data):
                      "every": a.every, "lag": a.lag, "anchor": anchor, "walk": walk,
                      "checked_heights": checked, "mismatches": mismatches, "common_ancestor": ancestor,
                      "max_peers": max_peers}
+    if by_number is not None:
+        v.doc["sync"]["by_number"] = by_number
     if mismatches:
         m = mismatches[0]
         where = (f"common ancestor at height {ancestor['height']}, first height that disagrees {m['height']}"
@@ -736,7 +855,13 @@ def sync_node(a, v, prof, remote, local, proc, endpoint_ok, data):
     elif walk and walk["error"]:
         v.set("agrees", False, walk["error"])
     elif v.rules["agrees"][0] != "FAIL":
-        if anchor:
+        if anchor and by_number is not None:
+            v.set("agrees", True, f"the network serves the node's block {anchor['hash']} at height {anchor['height']} "
+                                  f"(same selected parent), and names the node's block by number at heights "
+                                  f"{', '.join(str(x['height']) for x in by_number)}; the node's walk reaches the "
+                                  f"profile genesis ({walk['local_blocks']} node blocks walked; the network's head "
+                                  f"{remote_head} is beyond --walk-limit {a.walk_limit} of the anchor)")
+        elif anchor:
             v.set("agrees", True, f"selected-parent ancestry agrees at height {anchor['height']} (block {anchor['hash']}): "
                                   f"every height 0..{anchor['height']} is the same chain on the node and the network; "
                                   f"the node's walk reaches the profile genesis ({walk['local_blocks']} node and "
@@ -752,6 +877,18 @@ def sync_node(a, v, prof, remote, local, proc, endpoint_ok, data):
     else:
         v.set("reaches_target", reached,
               f"{what} in {elapsed:.0f}s" if reached else f"{what}: not reached in {a.timeout:.0f}s")
+    # CORE-N4/N6: the node's own syncState (citrate_nodeIdentity, r1007 nodes) must not be wedged at
+    # the end of the run. A node that does not report one skips the rule.
+    if proc.poll() is None:
+        ident = node_identity(local)
+        st = ident.get("syncState") if isinstance(ident, dict) else None
+        if isinstance(st, dict) and isinstance(st.get("state"), str):
+            v.doc["node"]["sync_state"] = st
+            v.set("not_wedged", st["state"] != "wedged",
+                  f"syncState {st['state']}" + (f" ({st.get('reason')}, fork depth {st.get('forkDepth')})"
+                                                if st["state"] == "wedged" else ""))
+        else:
+            v.rules["not_wedged"] = ("skip", "the node reports no syncState (citrate_nodeIdentity)")
     v.set("peers", max_peers >= a.min_peers, f"max peers {max_peers} (need >= {a.min_peers})")
     enc = (data / "encryption.meta").is_file()
     v.set("at_rest", enc, "encryption.meta present" if enc else "no encryption.meta: the data dir is not encrypted")
@@ -793,10 +930,15 @@ def main(argv=None):
     p.add_argument("--poll", type=float, default=5.0, help="seconds between polls (5)")
     p.add_argument("--rpc-port", type=int, default=0, help="the node's RPC port (default: a free one; refused if in use)")
     p.add_argument("--expect-sha256", help="refuse a node binary with another sha256")
+    p.add_argument("--expect-fingerprint",
+                   help="the consensus fingerprint the node must report in citrate_nodeIdentity (0x + 32 hex; "
+                        "release/network-cut.json consensusFingerprint)")
     p.add_argument("--work-root", help="where the temp dir is made (default: the system temp dir)")
     p.add_argument("--node-rs", default=str(SRC_TAURI / "src" / "node.rs"), help=argparse.SUPPRESS)
     p.add_argument("--member-config", default=str(SRC_TAURI / "config" / "member-node.toml"), help=argparse.SUPPRESS)
     a = p.parse_args(argv)
+    if a.expect_fingerprint is not None and not FINGERPRINT_RE.match(a.expect_fingerprint):
+        p.error("--expect-fingerprint must be 0x + 32 lowercase hex")
     if a.every < 1 or a.lag < 0 or a.tip_slack < 0 or (a.blocks is not None and a.blocks < 1) or a.walk_limit < 1:
         p.error("--every, --blocks and --walk-limit must be >= 1, --lag and --tip-slack >= 0")
 

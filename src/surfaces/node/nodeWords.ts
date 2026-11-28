@@ -7,18 +7,32 @@
 //     into AppState by Store.refreshNode every 2 s (`s.node`, `s.height`, `s.peers`), committed with
 //     the time of that answer (`s.nodeStatusAt`);
 //   - why a start was refused: `node_status.blocked` (`s.nodeBlocked`);
+//   - 0.5.7: a node that keeps exiting on start with the same error: `node_status.crashLoop`
+//     (`s.nodeCrashLoop`), the supervisor's crash records, i.e. the node's own stderr line;
 //   - public head: eth_blockNumber on the profile's RPC (wagmi useBlockNumber);
 //   - genesis check: block 0 of the public chain against the active network profile
 //     (networkCompat.ts, K6).
-// `eth_syncing` is not read by any command yet, so "Synced" uses the contract's "within 5 blocks of
-// a public RPC head read in the last 60 s" half and says so in its reason. A public head that is
-// missing, 0x0, errored or older than 60 s is "Sync unknown · network head unavailable" (contract
-// v1.1 §1), never Synced or Syncing. Unknown is never zero: a local height of 0 means "RPC not
-// answering yet" (the call returns 0x0 on error), never block 0.
+//   - CORE-N4 (core#589): the node's own `citrate_nodeIdentity.syncState` and the head heights its
+//     peers announced (`net_peerInfo[].headHeight`), both from `node_status` (`s.nodeSyncState`,
+//     `s.peerTips`) and both feature-detected: a node without them (before r1007) gives null.
+// "Synced" means this node is within 5 blocks of EVERY network view this build has: the public
+// RPC head read in the last 60 s, the peers' quorum tip (the height a strict majority of at least
+// two reporting peers are at or above, so one peer far ahead or behind does not decide), and the
+// node's own highest-seen height. With no view it is "Sync unknown · network head unavailable"
+// (contract v1.1 §1), never Synced or Syncing. A node more than 5 blocks AHEAD of the views is
+// "Sync unknown · this node is ahead of the network head" (core#589: a local chain the network
+// does not have). A node that reports `syncState: wedged` reads "Wedged", whatever its height.
+// 2026-11-17: with a fresh public head, "N blocks behind" is measured to the public head only; a
+// peer-quorum or highest-seen view more than 5 ABOVE it reads "Sync unknown · the network views
+// disagree" (SYNC_SPLIT), never Synced and never "Syncing".
+// Unknown is never zero: a local height of 0 means "RPC not answering yet" (the call returns 0x0
+// on error), never block 0.
 // =====================================================================
 import type { AppState } from "../../shell/state";
 import { UNACTIVATED_WITHDRAW_NOTE, canOfferActivation, validatorDash, validatorWord } from "../../shell/chainTruth";
 import type { NetworkCompat } from "../../shell/networkCompat";
+import type { NodeCrashLoopView } from "../../bridge/domains";
+import type { HostOs } from "../../agent/toolchainGuidance";
 
 /** Contract §1: Synced means within this many blocks of the public RPC head. */
 export const SYNCED_WITHIN_BLOCKS = 5;
@@ -28,6 +42,63 @@ export const NO_PEERS_AFTER_MS = 60_000;
 export const FRESH_MS = 60_000;
 /** The contract v1.1 §1 word for a node whose sync can't be checked against the network. */
 export const SYNC_UNKNOWN = "Sync unknown · network head unavailable";
+/** core#589: a node more than SYNCED_WITHIN_BLOCKS ahead of every network view. */
+export const SYNC_AHEAD = "Sync unknown · this node is ahead of the network head";
+/**
+ * 2026-11-17: a fresh public head the node is within 5 of, while another view (the peers' quorum
+ * tip or the node's own highest-seen height) is more than 5 above it: blocks the public RPC does not
+ * have, i.e. a branch it cannot fetch. Not Synced, and not "Syncing" (applying blocks does not close
+ * it). Which side is the minority is not this build's to say.
+ */
+export const SYNC_SPLIT = "Sync unknown · the network views disagree";
+/** 0.5.7: the node word while the node keeps exiting on start with the same error. */
+export const CRASH_LOOP_WORD = "Error · the node keeps stopping on start";
+/** 0.5.7: what to do when that error is the open-file limit (EMFILE), on a Mac. */
+export const OPEN_FILES_GUIDANCE_MAC =
+  "Your Mac's open-file limit is too low for the node. Restart Citrate Core; if it persists, run this in Terminal, then quit and reopen Citrate Core (the setting lasts until your Mac restarts): sudo launchctl limit maxfiles 65536 200000";
+/** The same on Linux (or any other host): the limit comes from the session that starts the app. */
+export const OPEN_FILES_GUIDANCE_OTHER =
+  "This computer's open-file limit is too low for the node. Restart Citrate Core; if it persists, raise the open-file limit for your user to 65536 (ulimit -n, or LimitNOFILE for a service) and start it again.";
+
+/**
+ * 0.5.7: the word and reason for a startup crash loop (`node_status.crashLoop`). The open-file
+ * limit gets plain-language guidance for the member's OS; any other error is named as the node
+ * printed it. Either way the supervisor keeps retrying with backoff, and the reason says so.
+ */
+export function crashLoopWord(loop: NodeCrashLoopView, os: HostOs): { word: string; why: string } {
+  const times = `The node stopped ${fmt(loop.count)} times in a row on start with: ${loop.line}`;
+  const retry = "Citrate Core keeps retrying with backoff. The full log is on the Advanced tab.";
+  if (loop.kind === "tooManyOpenFiles") {
+    const guidance = os === "macos" ? OPEN_FILES_GUIDANCE_MAC : OPEN_FILES_GUIDANCE_OTHER;
+    // The guidance goes last so its command ends the text (no trailing period to copy).
+    return { word: CRASH_LOOP_WORD, why: `${times}. ${retry} ${guidance}` };
+  }
+  return { word: CRASH_LOOP_WORD, why: `${times}. ${retry}` };
+}
+
+/** The fewest peers whose announced heights form a view of the network (one peer is not a quorum). */
+export const QUORUM_MIN_PEERS = 2;
+
+/** `citrate_nodeIdentity.syncState` as node_status passes it (sync_truth.rs `NodeSyncState`). */
+export interface NodeSyncStateView {
+  state: string;
+  reason: string | null;
+  forkDepth: number | null;
+  appliedHeight: number | null;
+  highestSeen: number | null;
+}
+
+/**
+ * The peers' view of the network tip: the highest height a strict majority of the reporting peers
+ * are at or above, or null with fewer than QUORUM_MIN_PEERS reports. Sorted high to low, that is
+ * the entry at index floor(n / 2).
+ */
+export function quorumTip(tips: readonly number[]): number | null {
+  const ok = tips.filter((t) => Number.isSafeInteger(t) && t > 0);
+  if (ok.length < QUORUM_MIN_PEERS) return null;
+  const sorted = [...ok].sort((a, b) => b - a);
+  return sorted[Math.floor(sorted.length / 2)];
+}
 
 export type NodeTone = "off" | "busy" | "ok" | "warn" | "bad";
 
@@ -52,6 +123,14 @@ export interface NodeWordInput {
   peersZeroForMs: number;
   /** How long the local height has been unchanged while the node answers RPC (ms). */
   localStillForMs: number;
+  /** CORE-N4: `node_status.syncState` (citrate_nodeIdentity); null/absent = the node has none. */
+  nodeSyncState?: NodeSyncStateView | null;
+  /** CORE-N4: `node_status.peerTips` (net_peerInfo head heights); null/absent = not exposed. */
+  peerTips?: number[] | null;
+  /** 0.5.7: `node_status.crashLoop`; null/absent = the node is not stopping on start in a loop. */
+  crashLoop?: NodeCrashLoopView | null;
+  /** The member's OS, for the open-file guidance (toolchainGuidance.hostOs). */
+  os: HostOs;
 }
 
 export interface NodeWord {
@@ -86,6 +165,12 @@ export function nodeWord(i: NodeWordInput): NodeWord {
       running: up,
     };
   }
+  // Review P1-1: only while the node is not serving. A node whose RPC answers (a supervisor
+  // state past start-up and a real height) is up, whatever an older crash loop read said.
+  const serving = up && i.node !== "prov" && i.localHeight > 0;
+  if (i.crashLoop && !serving) {
+    return { ...crashLoopWord(i.crashLoop, i.os), tone: "bad", running: false };
+  }
   if (i.blocked || i.node === "error") {
     return {
       word: "Error",
@@ -97,6 +182,18 @@ export function nodeWord(i: NodeWordInput): NodeWord {
   if (!up) return { word: "Off", why: "The node process isn't running.", tone: "off", running: false };
   if (i.node === "prov" || i.localHeight <= 0) {
     return { word: "Starting", why: "The process started but its RPC isn't answering yet.", tone: "busy", running: true };
+  }
+  if (i.nodeSyncState?.state === "wedged") {
+    const d = i.nodeSyncState.forkDepth;
+    return {
+      word: d != null && d > 0 ? `Wedged · ${fmt(d)} blocks deep on a dead branch` : "Wedged · on a dead branch",
+      why:
+        "The node reports syncState wedged (citrate_nodeIdentity): its applied tip is held on a branch the network does not continue, so it stops serving and producing on it" +
+        (i.nodeSyncState.reason ? ` (${i.nodeSyncState.reason}).` : ".") +
+        " A node built with the guarded cold resync moves that chain data aside and syncs again by itself.",
+      tone: "bad",
+      running: true,
+    };
   }
   if (i.node === "stalled" || (i.peers > 0 && i.localStillForMs >= FRESH_MS)) {
     return {
@@ -114,19 +211,71 @@ export function nodeWord(i: NodeWordInput): NodeWord {
       running: true,
     };
   }
-  if (!headFresh(i) || i.publicHead == null) {
+  // The network views this build has (CORE-N4), each named for the reason line.
+  const views: { label: string; tip: number }[] = [];
+  if (headFresh(i) && i.publicHead != null) views.push({ label: "the public RPC head read in the last 60 s", tip: i.publicHead });
+  const reporting = (i.peerTips ?? []).filter((t) => Number.isSafeInteger(t) && t > 0).length;
+  const peerTip = quorumTip(i.peerTips ?? []);
+  if (peerTip != null) views.push({ label: `the height a majority of ${reporting} peers announced`, tip: peerTip });
+  const seen = i.nodeSyncState?.highestSeen;
+  if (seen != null && seen > 0) views.push({ label: "the highest network height this node has seen", tip: seen });
+  if (views.length === 0) {
     return {
       word: SYNC_UNKNOWN,
-      why: "The public RPC head couldn't be read in the last 60 s (error, timeout, 0x0 or not read yet), so this node's height can't be checked against the network.",
+      why: "The public RPC head couldn't be read in the last 60 s (error, timeout, 0x0 or not read yet) and no quorum of peers announced a height, so this node's height can't be checked against the network.",
       tone: "busy",
       running: true,
     };
   }
-  const behind = i.publicHead - i.localHeight;
+  const top = Math.max(...views.map((v) => v.tip));
+  const named = views.map((v) => v.label).join(", ");
+  if (i.localHeight - top > SYNCED_WITHIN_BLOCKS) {
+    return {
+      word: SYNC_AHEAD,
+      why: `This node's height is ${fmt(i.localHeight - top)} blocks above every network view (${named}), so it may be on a chain the network does not have; it is not counted as synced.`,
+      tone: "warn",
+      running: true,
+    };
+  }
+  // With a fresh public head, "behind" is the public head minus this node's height (the copy's
+  // own definition). A view more than 5 ABOVE the public head is not distance to catch up: the
+  // public RPC does not have those blocks, so it is the split word, never Synced.
+  if (headFresh(i) && i.publicHead != null) {
+    const pub = i.publicHead;
+    const behindPublic = pub - i.localHeight;
+    const above = views.filter((v) => v.tip > pub + SYNCED_WITHIN_BLOCKS);
+    if (behindPublic <= SYNCED_WITHIN_BLOCKS && above.length > 0) {
+      const where =
+        behindPublic > 0
+          ? `${fmt(behindPublic)} blocks behind the public RPC head`
+          : behindPublic < 0
+            ? `${fmt(-behindPublic)} blocks above the public RPC head`
+            : "at the public RPC head";
+      const lead = Math.max(...above.map((v) => v.tip)) - pub;
+      const verb = above.length > 1 ? "are" : "is";
+      return {
+        word: SYNC_SPLIT,
+        why:
+          `This node is ${where}, but ${above.map((v) => v.label).join(" and ")} ${verb} ${fmt(lead)} blocks above the public RPC head: ` +
+          "blocks the public RPC does not have, so the network may be split. It is not counted as synced, and activating a validator waits until the views agree.",
+        tone: "warn",
+        running: true,
+      };
+    }
+    if (behindPublic > SYNCED_WITHIN_BLOCKS) {
+      return {
+        word: `Syncing · ${fmt(behindPublic)} blocks behind`,
+        why: "Applying blocks to catch up: the public head minus this node's height. No percentage is shown.",
+        tone: "busy",
+        running: true,
+      };
+    }
+  }
+  const behind = top - i.localHeight;
   if (behind <= SYNCED_WITHIN_BLOCKS) {
     return {
       word: "Synced",
-      why: `This node's height is within ${SYNCED_WITHIN_BLOCKS} blocks of a public RPC head read in the last 60 s. eth_syncing is not read by this build yet.`,
+      why: `This node's height is within ${SYNCED_WITHIN_BLOCKS} blocks of every network view this build has: ${named}.`,
       tone: "ok",
       running: true,
     };

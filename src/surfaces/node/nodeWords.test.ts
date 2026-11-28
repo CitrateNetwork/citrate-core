@@ -1,7 +1,8 @@
 // K3 (ported from #362, adapted to main): Node › Status words (UI truth contract §1 "Network and node"). Unknown is never zero, nothing
 // not-live is shown as running, and the words are exactly the contract's.
 import { describe, expect, it } from "vitest";
-import { activationOffer, directPeers, heightLine, nodeWord, statusSentence, type NodeWordInput } from "./nodeWords";
+import { activationOffer, CRASH_LOOP_WORD, crashLoopWord, directPeers, heightLine, nodeWord, OPEN_FILES_GUIDANCE_OTHER, quorumTip, statusSentence, SYNC_AHEAD, SYNC_SPLIT, type NodeWordInput } from "./nodeWords";
+import type { NodeCrashLoopView } from "../../bridge/domains";
 import { canOfferActivation } from "../../shell/chainTruth";
 
 const base: NodeWordInput = {
@@ -15,6 +16,7 @@ const base: NodeWordInput = {
   peers: 4,
   peersZeroForMs: 0,
   localStillForMs: 0,
+  os: "macos",
 };
 const w = (p: Partial<NodeWordInput>) => nodeWord({ ...base, ...p }).word;
 
@@ -103,6 +105,101 @@ describe("node word (contract §1)", () => {
   });
 });
 
+describe("sync truth (CORE-N4, core#589): a quorum of peers' tips, the node's own syncState", () => {
+  const wedged = { state: "wedged", reason: "held on a dead branch", forkDepth: 5_120, appliedHeight: 509_000, highestSeen: 510_032 };
+
+  it("the quorum tip is the highest height a strict majority of the reporting peers are at or above", () => {
+    expect(quorumTip([])).toBeNull();
+    expect(quorumTip([510_032])).toBeNull(); // one peer is not a quorum
+    expect(quorumTip([510_032, 510_031])).toBe(510_031);
+    expect(quorumTip([510_032, 510_031, 12])).toBe(510_031);
+    expect(quorumTip([900_000, 510_032, 510_031, 510_030])).toBe(510_031); // one peer far ahead does not lead
+    expect(quorumTip([510_032, 12, 11])).toBe(12); // the majority is behind: so is the network view
+  });
+
+  it("Synced needs every view it has: the public head AND the peers' quorum tip", () => {
+    expect(w({ peerTips: [510_032, 510_031, 510_030] })).toBe("Synced");
+    // The public head says Synced, but the peers' quorum is 2,000 ahead of it: not Synced, and not
+    // "Syncing" either: the public RPC does not have those blocks (2026-11-17, a split).
+    expect(w({ peerTips: [512_029, 512_030, 512_031] })).toBe(SYNC_SPLIT);
+    // Peers alone decide when the public head can't be read.
+    expect(w({ publicHead: null, publicHeadAgeMs: null, peerTips: [510_031, 510_032] })).toBe("Synced");
+    expect(w({ publicHead: null, publicHeadAgeMs: null, peerTips: [510_031] })).toBe("Sync unknown · network head unavailable");
+    // A peer list without heights (today's node: net_peerInfo has none) is the public head alone, as before.
+    expect(w({ peerTips: null })).toBe("Synced");
+    const why = nodeWord({ ...base, peerTips: [510_032, 510_031, 510_030] }).why;
+    expect(why).toMatch(/3 peers/);
+    expect(why).toMatch(/public RPC head/);
+  });
+
+  it("a node more than 5 blocks AHEAD of the network view is not Synced (core#589)", () => {
+    expect(w({ localHeight: 510_037, publicHead: 510_032 })).toBe("Synced");
+    expect(w({ localHeight: 510_038, publicHead: 510_032 })).toBe(SYNC_AHEAD);
+    expect(w({ localHeight: 600_000, peerTips: [510_031, 510_032] })).toBe(SYNC_AHEAD);
+    expect(nodeWord({ ...base, localHeight: 510_038 }).tone).not.toBe("ok");
+  });
+
+  it("Wedged from the node's own syncState, which beats every height comparison", () => {
+    const r = nodeWord({ ...base, nodeSyncState: wedged });
+    expect(r.word).toBe("Wedged · 5,120 blocks deep on a dead branch");
+    expect(r.tone).toBe("bad");
+    expect(r.why).toMatch(/syncState/);
+    expect(r.why).toMatch(/held on a dead branch/);
+    expect(nodeWord({ ...base, nodeSyncState: { ...wedged, forkDepth: null } }).word).toBe("Wedged · on a dead branch");
+    // A synced or catching-up syncState changes nothing by itself; an absent one (older node) neither.
+    expect(w({ nodeSyncState: { state: "synced", reason: null, forkDepth: null, appliedHeight: 510_030, highestSeen: 510_032 } })).toBe("Synced");
+    expect(w({ nodeSyncState: null })).toBe("Synced");
+    // The node's own highest-seen height is a view too: it says the network is ahead.
+    // Above the public head it is not "Syncing · N behind" (the public head minus this node's
+    // height is 2): it is the split word, never Synced.
+    expect(w({ nodeSyncState: { state: "catching_up", reason: "behind", forkDepth: null, appliedHeight: 510_030, highestSeen: 520_030 } })).toBe(SYNC_SPLIT);
+    // With no public head, the node's own highest-seen is still a view of the network ahead.
+    expect(
+      w({ publicHead: null, publicHeadAgeMs: null, peerTips: [520_030, 520_030], nodeSyncState: { state: "catching_up", reason: "behind", forkDepth: null, appliedHeight: 510_030, highestSeen: 520_030 } }),
+    ).toBe("Syncing · 10,000 blocks behind");
+    // Still a refused start or an unset network wins (the node is not ours to read then).
+    expect(w({ nodeSyncState: wedged, compat: "unset" })).toBe("Update required");
+  });
+});
+
+describe("views above a fresh public head (2026-11-17 fleet split)", () => {
+  // Observed: local 223,744, rpc.citrate.ai 223,746, eth_syncing.highestBlock and 3 of 4 peers at
+  // ~224,108: a heavier branch the public RPC cannot fetch. The word read "Syncing · 365 blocks
+  // behind" with the why "the public head minus this node's height", which was 2.
+  const split = { localHeight: 223_744, publicHead: 223_746, peerTips: [224_108, 224_108, 224_106, 223_746], nodeSyncState: { state: "catching_up", reason: "behind", forkDepth: null, appliedHeight: 223_744, highestSeen: 224_108 } };
+  it("is the split word, not Syncing and not Synced, and names both heights", () => {
+    const r = nodeWord({ ...base, ...split });
+    expect(r.word).toBe(SYNC_SPLIT);
+    expect(r.tone).toBe("warn");
+    expect(r.why).toMatch(/2 blocks behind the public RPC head/);
+    expect(r.why).toMatch(/362 blocks above the public RPC head/);
+    expect(r.why).not.toMatch(/Applying blocks/);
+  });
+  it("a node ABOVE the public head, with the views, says how far above it is, never 'at the public RPC head'", () => {
+    // The heavier side of the same split: local 224,108 with its peers, public RPC 223,746.
+    const r = nodeWord({ ...base, ...split, localHeight: 224_108 });
+    expect(r.word).toBe(SYNC_SPLIT);
+    expect(r.why).toMatch(/This node is 362 blocks above the public RPC head/);
+    expect(r.why).not.toMatch(/at the public RPC head/);
+  });
+  it("names several higher views with 'are', claims only what this build gates, and uses no em-dash", () => {
+    const r = nodeWord({ ...base, ...split });
+    expect(r.why).toMatch(/ and the highest network height this node has seen are 362 blocks above/);
+    expect(r.why).not.toMatch(/block production/i);
+    expect(r.why).not.toMatch(/\u2014/);
+    const one = nodeWord({ ...base, ...split, peerTips: null });
+    expect(one.why).toMatch(/the highest network height this node has seen is 362 blocks above/);
+  });
+  it("a node behind the public head itself is still Syncing, measured to the public head", () => {
+    expect(w({ ...split, localHeight: 223_000 })).toBe("Syncing · 746 blocks behind");
+  });
+  it("a higher view within 5 of the public head is ordinary lag, not a split", () => {
+    expect(w({ localHeight: 510_030, publicHead: 510_032, peerTips: [510_034, 510_035] })).toBe("Synced");
+    // Within the band, every view still counts as before: 6 behind the quorum is Syncing, not split.
+    expect(w({ localHeight: 510_030, publicHead: 510_032, peerTips: [510_036, 510_037] })).toBe("Syncing · 6 blocks behind");
+  });
+});
+
 describe("status sentence and rows", () => {
   it("is the node word, plus the validator word only when it was read", () => {
     const n = nodeWord(base);
@@ -184,5 +281,72 @@ describe("Activate validator offer (canOfferActivation, contract §1 Validators)
             const s = member({ validatorActivation, bondedStake, bondActivated, bondUnlocked });
             expect(activationOffer("Synced", s).offer, JSON.stringify(s)).toBe(canOfferActivation(bondedStake, validatorActivation, bondActivated, bondUnlocked));
           }
+  });
+});
+
+// 0.5.7: a node that keeps stopping on start with the same error is named, with its own line,
+// instead of reading "Starting" between restarts. EMFILE gets the open-file guidance.
+describe("node crash loop (0.5.7)", () => {
+  const EMFILE: NodeCrashLoopView = {
+    kind: "tooManyOpenFiles",
+    line: "Error: IO error: While open a file for random read: /x/node/003500.sst: Too many open files",
+    count: 9,
+    firstAtUnixMs: 1_000,
+    lastAtUnixMs: 241_000,
+  };
+
+  it("names the EMFILE loop with the Mac guidance and the node's own line", () => {
+    const r = nodeWord({ ...base, node: "prov", localHeight: 0, crashLoop: EMFILE, os: "macos" });
+    expect(r.word).toBe(CRASH_LOOP_WORD);
+    expect(r.tone).toBe("bad");
+    expect(r.running).toBe(false);
+    expect(r.why).toContain("Your Mac's open-file limit is too low for the node. Restart Citrate Core; if it persists, run this in Terminal");
+    // Review P3: the member is told to quit and reopen after the command, and that it lasts until reboot.
+    expect(r.why).toContain("then quit and reopen Citrate Core");
+    expect(r.why).toContain("lasts until your Mac restarts");
+    expect(r.why.endsWith("sudo launchctl limit maxfiles 65536 200000")).toBe(true);
+    expect(r.why).toContain("stopped 9 times in a row");
+    expect(r.why).toContain(EMFILE.line);
+    expect(r.why).toContain("keeps retrying with backoff");
+  });
+
+  it("uses host-neutral guidance off the Mac", () => {
+    const r = crashLoopWord(EMFILE, "linux");
+    expect(r.why).toContain(OPEN_FILES_GUIDANCE_OTHER);
+    expect(r.why).not.toContain("launchctl");
+  });
+
+  it("names any other repeated error as the node printed it", () => {
+    const r = nodeWord({ ...base, node: "error", crashLoop: { ...EMFILE, kind: "other", line: "Error: genesis mismatch", count: 3 } });
+    expect(r.word).toBe(CRASH_LOOP_WORD);
+    expect(r.why).toContain("Error: genesis mismatch");
+    expect(r.why).not.toContain("open-file limit");
+  });
+
+  // Review P1-1: a node that is up and serving reads its normal word, even with a stale loop.
+  it("a synced node with stale crash-loop data reads Synced and running", () => {
+    const r = nodeWord({ ...base, crashLoop: EMFILE });
+    expect(r.word).toBe("Synced");
+    expect(r.running).toBe(true);
+    expect(nodeWord({ ...base, node: "syncing", localHeight: 100_000, publicHead: 510_000, crashLoop: EMFILE }).word).toBe("Syncing · 410,000 blocks behind");
+    // Between restarts (supervisor restarting, RPC not answering) the loop is named.
+    expect(nodeWord({ ...base, node: "prov", localHeight: 0, crashLoop: EMFILE }).word).toBe(CRASH_LOOP_WORD);
+    expect(nodeWord({ ...base, node: "syncing", localHeight: 0, crashLoop: EMFILE }).word).toBe(CRASH_LOOP_WORD);
+  });
+
+  it("without a loop the words are unchanged", () => {
+    expect(w({ node: "prov", localHeight: 0, crashLoop: null })).toBe("Starting");
+    expect(w({ node: "error" })).toBe("Error");
+  });
+
+  it("copy rules: no em-dash, no token or rewards wording", () => {
+    for (const os of ["macos", "linux"] as const) {
+      for (const kind of ["tooManyOpenFiles", "other"] as const) {
+        const r = crashLoopWord({ ...EMFILE, kind }, os);
+        const text = r.word + " " + r.why;
+        expect(text).not.toMatch(/—/);
+        expect(text).not.toMatch(/\b(SALT|token|tokens|reward|rewards|dogfood)\b/i);
+      }
+    }
   });
 });

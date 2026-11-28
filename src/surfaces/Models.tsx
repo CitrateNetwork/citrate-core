@@ -23,6 +23,8 @@ import {
 import { ModalDialog } from "../shell/ModalDialog";
 import { tierSlice, isRecommendedModel } from "../shell/slices/tier";
 import type { ModelDescriptor, TierId } from "../bridge/domains";
+import { LocalModelControls } from "../onboarding/LocalModelControls";
+import { LOCAL_MODELS, gb } from "../shell/localModels";
 
 function humanBytes(n: number): string {
   if (!n || n < 0) return "—";
@@ -45,7 +47,45 @@ const SEARCH_SUGGESTIONS: Record<ModelSourceId, string[]> = {
   github: [],
 };
 
-export function Models({ store }: SurfaceProps) {
+/** Settings › Models: the recommended local model (the onboarding download), always available here
+ *  with its real state: not downloaded, downloading with progress, paused, verifying, or ready. */
+export function LocalModelCard({ store, s }: SurfaceProps) {
+  const chosen = LOCAL_MODELS[s.modelChoice];
+  const total = s.modelTotalBytes > 0 ? s.modelTotalBytes : chosen.sizeBytes;
+  const pct = total > 0 ? Math.min(100, Math.floor((s.modelDownloadedBytes / total) * 100)) : 0;
+  const stateText =
+    s.modelState === "ready"
+      ? "Ready"
+      : s.modelState === "downloading"
+        ? `Downloading ${pct}%`
+        : s.modelState === "paused"
+          ? `Paused at ${pct}%`
+          : s.modelState === "verifying"
+            ? "Verifying"
+            : s.modelState === "error"
+              ? "Download stopped"
+              : "Not downloaded";
+  return (
+    <section className="surface" data-testid="models-local-model" style={{ padding: "16px 18px", display: "flex", flexDirection: "column", gap: 12 }}>
+      <div style={{ display: "flex", alignItems: "baseline", gap: 12 }}>
+        <span style={{ fontSize: 13, fontWeight: 520 }}>Local model</span>
+        <span className="mono" style={{ fontSize: 10.5, color: "var(--tx-3)" }}>
+          {chosen.label} · {chosen.quant} · {gb(chosen.sizeBytes)} GB
+        </span>
+        <span className="eyebrow" style={{ marginLeft: "auto" }} data-testid="models-local-model-state">
+          {stateText}
+        </span>
+      </div>
+      {s.modelState === "ready" ? (
+        <span style={{ fontSize: 12.5, color: "var(--tx-2)" }}>Verified against its pinned SHA-256. Chat can run on this computer.</span>
+      ) : (
+        <LocalModelControls store={store} s={s} offerSkip={false} />
+      )}
+    </section>
+  );
+}
+
+export function Models({ store, s }: SurfaceProps) {
   const st = modelsSlice.use();
   // HUP-S1.6 — the tier in effect (probed at onboarding); labels matching models, never downloads.
   const tier = tierSlice.use().report;
@@ -114,25 +154,28 @@ export function Models({ store }: SurfaceProps) {
         );
       })()}
 
+      <LocalModelCard store={store} s={s} />
+
       {/* ---- your models ---- */}
       <section style={{ display: "flex", flexDirection: "column", gap: 8 }}>
         <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
           <span style={{ fontSize: 13, fontWeight: 520 }}>On this machine</span>
-          {st.localPending && (
+          {st.localError !== null && (
             <span
               className="mono"
-              title="modelsCatalog.local() isn't wired yet — this list can't be read"
+              data-testid="models-local-read-failed"
+              title={"model_catalog_local: " + st.localError}
               style={{ fontSize: 9, letterSpacing: ".1em", textTransform: "uppercase", padding: "2px 8px", borderRadius: 999, border: "1px solid var(--warn)", color: "var(--warn)", background: "var(--warn-bg)" }}
             >
-              pending wire · local()
+              read failed
             </span>
           )}
         </div>
         <div className="surface" style={{ display: "flex", flexDirection: "column" }}>
           {st.local.length === 0 ? (
-            st.localPending ? (
-              <div style={{ padding: "18px", fontSize: 12.5, color: "var(--tx-3)", lineHeight: 1.6 }}>
-                Reading your installed models isn't wired in this build yet. When it lands, the models already on this machine show here — nothing is invented in the meantime. You can still search and download below.
+            st.localError !== null ? (
+              <div role="alert" data-testid="models-local-error" style={{ padding: "18px", fontSize: 12.5, color: "var(--tx-2)", lineHeight: 1.6 }}>
+                Read failed: {st.localError}. The models on this machine could not be listed (model_catalog_local), so none are shown. You can still search and download below.
               </div>
             ) : (
               <div style={{ padding: "18px", fontSize: 12.5, color: "var(--tx-3)", lineHeight: 1.6 }}>

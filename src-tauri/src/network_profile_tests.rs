@@ -826,6 +826,8 @@ fn r1006() -> &'static NetworkProfile {
 /// writes after the reroll).
 fn r1006_filled() -> NetworkProfile {
     let mut p = r1006().clone();
+    // The r1007 cut retired r1006 (0.5.3); these cases test r1006's own rules, so not retired.
+    p.retired = None;
     p.genesis_hash = Some(FIXTURE_GENESIS.into());
     p.address_book_sha256 = Some("5c".repeat(32));
     p.min_chain_rev = Some("1f".repeat(20));
@@ -836,6 +838,7 @@ fn r1006_filled() -> NetworkProfile {
 /// r1006 as shipped before the reroll fill: the three reroll values unset, each with a reason.
 fn r1006_unfilled() -> NetworkProfile {
     let mut p = r1006().clone();
+    p.retired = None;
     p.genesis_hash = None;
     p.address_book_sha256 = None;
     p.min_chain_rev = None;
@@ -877,7 +880,7 @@ fn r1006_has_the_values_known_today_and_only_the_reroll_values_unset() {
 /// `R1006_GENESIS`; book: citrate-chain contracts/addresses/r1006/40204.json at a857443e; rev: the
 /// node the fleet runs.
 #[test]
-fn r1006_is_filled_with_the_reroll_values_and_active() {
+fn r1006_is_filled_with_the_reroll_values_and_retired_by_the_r1007_cut() {
     let p = r1006();
     assert_eq!(p.genesis_hash.as_deref(), Some(R1006_GENESIS));
     assert_eq!(
@@ -890,11 +893,11 @@ fn r1006_is_filled_with_the_reroll_values_and_active() {
     let rev = p.min_chain_rev.as_deref().unwrap_or_default();
     assert!(is_lower_hex_nonzero(rev, 40), "{rev:?}");
     assert!(p.pending.is_empty(), "{:?}", p.pending);
-    assert_eq!(active_id().unwrap(), R1006);
-    let r = active_ready().expect("the active r1006 is ready");
-    assert_eq!(r.genesis_hash, R1006_GENESIS);
-    assert_eq!(r.node_genesis.name, "r1006");
-    assert_eq!(crate::addresses::genesis_hash(), R1006_GENESIS);
+    // 0.5.3: the r1007 cut retired r1006 (a 0.5.2 data dir on it is named and set aside) and made
+    // r1007 active.
+    assert!(p.retired.as_deref().unwrap_or_default().contains("r1007"), "{:?}", p.retired);
+    assert!(matches!(p.ready(), Err(ProfileError::Retired { .. })));
+    assert_ne!(active_id().unwrap(), R1006);
 }
 
 /// Red first (K6, RC52): until the reroll values are filled, r1006 refuses every wallet
@@ -1001,6 +1004,17 @@ fn profiles_json_with(edit: impl FnOnce(&mut serde_json::Value)) -> String {
     v.to_string()
 }
 
+/// The shipped profiles.json edited, with r1006 not retired (the r1007 cut retired it in 0.5.3):
+/// for the cases that test r1006's own rules on a ready r1006.
+fn profiles_json_with_r1006_live(edit: impl FnOnce(&mut serde_json::Value)) -> String {
+    profiles_json_with(|v| {
+        if let Some(o) = v["profiles"]["r1006"].as_object_mut() {
+            o.remove("retired");
+        }
+        edit(v)
+    })
+}
+
 /// Red first (RC52): without `[chain] genesis_profile` the node builds the chain-id default
 /// genesis, which on 40204 is r1005's (0x1dcfc490…), not r1006's. The node config the app
 /// writes must name the genesis profile of the network it targets.
@@ -1045,12 +1059,12 @@ fn a_genesis_profile_the_bundled_node_does_not_build_is_refused() {
             .ok_or_else(|| ProfileError::UnknownProfile("r1006".into()))?
             .ready()
     };
-    let unknown = r1006_of(profiles_json_with(|v| fill(v, "r9999".into())));
+    let unknown = r1006_of(profiles_json_with_r1006_live(|v| fill(v, "r9999".into())));
     assert!(
         matches!(&unknown, Err(ProfileError::Invalid { field: "genesisProfile", .. })),
         "a genesis profile the node does not build must be refused: {unknown:?}"
     );
-    let unset = r1006_of(profiles_json_with(|v| {
+    let unset = r1006_of(profiles_json_with_r1006_live(|v| {
         fill(v, serde_json::Value::Null);
         v["profiles"]["r1006"]["pending"] =
             serde_json::json!({"genesisProfile": "set at the reroll"});
@@ -1060,7 +1074,7 @@ fn a_genesis_profile_the_bundled_node_does_not_build_is_refused() {
             if missing.iter().any(|(k, _)| k == "genesisProfile")),
         "an unset genesis profile is not set: {unset:?}"
     );
-    let known = r1006_of(profiles_json_with(|v| fill(v, "r1006".into())));
+    let known = r1006_of(profiles_json_with_r1006_live(|v| fill(v, "r1006".into())));
     assert!(
         matches!(&known, Ok(r) if r.genesis_hash == R1006_GENESIS),
         "r1006 naming the r1006 genesis profile is ready: {known:?}"
@@ -1116,4 +1130,374 @@ fn a_malformed_node_genesis_table_is_refused() {
         );
     }
     assert!(parse_node_genesis(PROFILES_JSON).is_ok());
+}
+
+// ---- r1007 (0.5.3, CORE-N2): known now, pending until the genesis cut ----
+
+const R1007: &str = "r1007";
+
+fn r1007() -> &'static NetworkProfile {
+    profile(R1007).expect("the r1007 profile exists")
+}
+
+/// CORE-N2: the r1007 cut (release/network-cut.json, 2026-11-12) is applied: r1007 is the active,
+/// ready profile, with the values the cut wrote and nothing pending.
+#[test]
+fn r1007_is_the_active_profile_after_the_genesis_cut() {
+    let p = r1007();
+    assert!(p.missing().is_empty(), "{:?}", p.missing());
+    assert!(p.pending.is_empty(), "{:?}", p.pending);
+    assert_eq!(p.chain_id, Some(40204));
+    assert_eq!(p.node_network.as_deref(), Some("testnet"));
+    assert_eq!(p.rpc_url.as_deref(), Some("https://rpc.citrate.ai"));
+    assert_eq!(p.explorer_url.as_deref(), Some("https://explorer.citrate.ai"));
+    assert_eq!(p.faucet_url.as_deref(), Some("https://faucet.citrate.ai"));
+    assert_eq!(p.address_book.as_deref(), Some("addresses/40204.json"));
+    assert_eq!(p.member_prune_retain, Some(10_000), "CORE-N5 / CV-7a");
+    assert_eq!(p.retired, None);
+    assert_eq!(active_id().unwrap(), R1007);
+    let r = active_ready().expect("the active r1007 is ready");
+    assert_eq!(
+        r.genesis_hash,
+        "0xcf68634502b4fca1e977ac8dd35aa006bb40c04208d5cd55f1c2b508bba96631"
+    );
+    assert_eq!(r.node_genesis.name, "r1007");
+    assert_eq!(r.min_chain_rev, "68434069de707e8454a1313a1f2e20ba449300f5");
+    assert_eq!(crate::addresses::genesis_hash(), r.genesis_hash);
+    let gate = p.expected_network();
+    assert_eq!(gate.chain_id, Some(40204));
+    assert_eq!(gate.genesis_hash.as_deref(), Some(r.genesis_hash.as_str()));
+}
+
+/// CORE-N2: a retired profile stays known (a data dir from it can be named and set aside), but
+/// it is refused like an unset one: no node starts on it and the gate refuses every signature,
+/// even with every value set.
+#[test]
+fn a_retired_profile_is_refused_even_with_every_value_set() {
+    let json = profiles_json_with(|v| {
+        v["profiles"]["r1006"]["retired"] = "replaced by r1007 (0.5.3)".into();
+    });
+    let (_, ps) = parse(&json).expect("a retired profile parses");
+    let p = ps.into_iter().find(|p| p.id == "r1006").expect("r1006");
+    assert!(p.missing().is_empty(), "every value is set");
+    match p.ready() {
+        Err(ProfileError::Retired { profile, why }) => {
+            assert_eq!(profile, "r1006");
+            assert_eq!(why, "replaced by r1007 (0.5.3)");
+        }
+        other => panic!("a retired profile must be refused: {other:?}"),
+    }
+    let gate = p.expected_network();
+    assert_eq!((gate.chain_id, gate.genesis_hash), (None, None));
+    let msg = format!("{}", p.ready().unwrap_err());
+    assert!(msg.contains("r1006") && msg.contains("retired"), "{msg}");
+    // An empty reason is a malformed value, not "not retired".
+    let mut empty = p.clone();
+    empty.retired = Some("  ".into());
+    assert!(matches!(
+        empty.ready(),
+        Err(ProfileError::Invalid { field: "retired", .. })
+    ));
+}
+
+#[test]
+fn the_active_profile_is_not_retired() {
+    assert_eq!(active().unwrap().retired, None);
+}
+
+/// CORE-N5 / CV-7a: a member keeps at least the 10,000-height undo window; less is refused.
+#[test]
+fn a_member_retention_below_the_undo_window_is_refused() {
+    for bad in [0, 1_000, 9_999] {
+        let mut p = active().unwrap().clone();
+        p.member_prune_retain = Some(bad);
+        assert!(
+            matches!(
+                p.ready(),
+                Err(ProfileError::Invalid { field: "memberPruneRetain", .. })
+            ),
+            "{bad}"
+        );
+    }
+    let mut p = active().unwrap().clone();
+    p.member_prune_retain = Some(10_000);
+    assert_eq!(p.ready().expect("ready").member_prune_retain, Some(10_000));
+}
+
+/// CORE-N5: a profile with a member retention renders a pruned chain store keeping that many
+/// blocks; a profile without one keeps the template's full history.
+#[test]
+fn a_pruned_profile_renders_a_pruned_node_config_and_others_keep_full_history() {
+    let template = include_str!("../config/member-node.toml");
+    let storage = |net: &ReadyNetwork| -> (bool, i64) {
+        let t: toml::Table = render_node_network(template, net)
+            .replace("{{DATA_DIR}}", "/tmp/x")
+            .parse()
+            .expect("valid TOML");
+        (
+            t["storage"]["pruning"].as_bool().expect("pruning"),
+            t["storage"]["keep_blocks"].as_integer().expect("keep_blocks"),
+        )
+    };
+    let mut p = active().unwrap().clone();
+    p.member_prune_retain = Some(10_000);
+    assert_eq!(storage(&p.ready().expect("ready")), (true, 10_000));
+    let mut archive = active().unwrap().clone();
+    archive.member_prune_retain = None;
+    assert_eq!(storage(&archive.ready().expect("ready")), (false, 100_000));
+}
+
+// ---- r1007: the node config a filled cut produces, against the chain's compiled parameters ----
+//
+// The r1007 node compiles chain parameters for its block 0 and refuses to start when the node
+// config's `[checkpoint]` interval, committee size or vote depth differ from them (citrate-chain
+// `node/src/genesis.rs` `check_checkpoint_params`, run at start-up on that genesis). The values
+// here are CANDIDATE fixtures (fixtures/network-cut/r1007-candidate.json), recorded before the
+// chain's integration step; scripts/network-cut.test.mjs applies the same candidate cut to a copy
+// of the repo and proves it writes exactly fixtures/network-cut/r1007-candidate.applied.json,
+// which is what these tests render.
+
+const R1007_CANDIDATE: &str = include_str!("../../fixtures/network-cut/r1007-candidate.json");
+const R1007_CANDIDATE_APPLIED: &str =
+    include_str!("../../fixtures/network-cut/r1007-candidate.applied.json");
+
+/// A value of the candidate chain parameters (fixture), by the chain's field name.
+fn candidate_param(name: &str) -> u64 {
+    let v: serde_json::Value = serde_json::from_str(R1007_CANDIDATE).expect("candidate fixture");
+    assert_eq!(v["status"], "candidate", "the fixture says it is a candidate");
+    v["chainParams"][name]
+        .as_u64()
+        .unwrap_or_else(|| panic!("candidate chainParams.{name}"))
+}
+
+/// profiles.json as the cut writes it: the embedded file with the applied r1007 entries.
+fn applied_r1007_json() -> String {
+    let applied: serde_json::Value =
+        serde_json::from_str(R1007_CANDIDATE_APPLIED).expect("applied fixture");
+    profiles_json_with(|v| {
+        v["active"] = applied["active"].clone();
+        v["nodeGenesisProfiles"]["r1007"] = applied["nodeGenesisProfiles"]["r1007"].clone();
+        v["profiles"]["r1007"] = applied["profiles"]["r1007"].clone();
+    })
+}
+
+/// The r1007 network after the candidate cut, readied against its own nodeGenesisProfiles table
+/// (the cut adds the r1007 entry the bundled node builds).
+fn applied_r1007() -> ReadyNetwork {
+    let json = applied_r1007_json();
+    let (active, ps) = parse(&json).expect("applied profiles parse");
+    assert_eq!(active, R1007);
+    let table = parse_node_genesis(&json).expect("applied node genesis table parses");
+    ps.into_iter()
+        .find(|p| p.id == R1007)
+        .expect("r1007")
+        .ready_with(&table)
+        .unwrap_or_else(|e| panic!("the applied r1007 profile must be ready: {e}"))
+}
+
+fn rendered_toml(net: &ReadyNetwork) -> toml::Table {
+    render_node_network(include_str!("../config/member-node.toml"), net)
+        .replace("{{DATA_DIR}}", "/tmp/x")
+        .parse()
+        .expect("rendered config is valid TOML")
+}
+
+/// The comparison the r1007 node makes at start-up, on a rendered config: `[checkpoint]` interval,
+/// committee_size and vote_depth must equal the compiled values, where an absent key is the
+/// node's default (citrate-chain `node/src/config.rs` `CheckpointNodeConfig`: 50, 100 and
+/// `checkpoint::DEFAULT_VOTE_DEPTH` = 3). Returns the names that differ.
+fn checkpoint_differences(cfg: &toml::Table, interval: u64, committee: u64, depth: u64) -> Vec<&'static str> {
+    let cp = cfg.get("checkpoint").and_then(|v| v.as_table());
+    let get = |k: &str, default: u64| -> u64 {
+        cp.and_then(|t| t.get(k))
+            .map(|v| v.as_integer().and_then(|n| u64::try_from(n).ok()).expect("an integer"))
+            .unwrap_or(default)
+    };
+    let mut bad = Vec::new();
+    if get("interval", 50) != interval {
+        bad.push("interval");
+    }
+    if get("committee_size", 100) != committee {
+        bad.push("committee_size");
+    }
+    if get("vote_depth", 3) != depth {
+        bad.push("vote_depth");
+    }
+    bad
+}
+
+/// Red first: a filled r1007 cut gives a profile whose node config the r1007 node accepts: it
+/// names the r1007 genesis profile on chain 40204, its `[checkpoint]` repeats the compiled chain
+/// parameters exactly (explicitly, so a node default can never decide it), and it keeps at least
+/// the undo window when it prunes.
+#[test]
+fn a_filled_r1007_cut_renders_a_node_config_the_r1007_genesis_accepts() {
+    let net = applied_r1007();
+    let candidate: serde_json::Value = serde_json::from_str(R1007_CANDIDATE).unwrap();
+    assert_eq!(net.chain_id, 40204);
+    assert_eq!(net.genesis_hash, candidate["genesisHash"].as_str().unwrap());
+    assert_eq!(net.node_genesis.name, "r1007");
+    assert_eq!(net.node_genesis.genesis_hash, net.genesis_hash);
+    assert!(net.node_genesis.compiled_activations && !net.node_genesis.node_default);
+    assert_eq!(net.rpc_url, candidate["rpcUrl"].as_str().unwrap());
+    let cp = net
+        .node_checkpoint
+        .expect("a filled r1007 cut sets the profile's [checkpoint] values");
+    let (interval, committee, depth) = (
+        candidate_param("checkpoint_interval"),
+        candidate_param("committee_size"),
+        candidate_param("checkpoint_vote_depth"),
+    );
+    assert_eq!((cp.interval, cp.committee_size, cp.vote_depth), (interval, committee, depth));
+
+    let cfg = rendered_toml(&net);
+    assert_eq!(cfg["chain"]["chain_id"].as_integer(), Some(40204));
+    assert_eq!(cfg["chain"]["genesis_profile"].as_str(), Some("r1007"));
+    let boot = cfg["network"]["bootstrap_nodes"].as_array().expect("bootnodes");
+    assert_eq!(boot.len(), 4);
+    assert_eq!(
+        checkpoint_differences(&cfg, interval, committee, depth),
+        Vec::<&str>::new(),
+        "the r1007 node refuses this [checkpoint]"
+    );
+    // Explicit, not left to the node's defaults.
+    let section = cfg["checkpoint"].as_table().expect("[checkpoint]");
+    for k in ["interval", "committee_size", "vote_depth"] {
+        assert!(section.contains_key(k), "[checkpoint] {k} is written");
+    }
+    // CORE-N5 / CV-7a: a pruning member keeps at least the undo window and the pruning depth.
+    assert_eq!(cfg["storage"]["pruning"].as_bool(), Some(true));
+    let keep = u64::try_from(cfg["storage"]["keep_blocks"].as_integer().unwrap()).unwrap();
+    assert!(keep >= candidate_param("undo_window") && keep >= candidate_param("pruning_depth"));
+    // The template's `[chain] ghostdag_k` agrees with the compiled K (informational for the node,
+    // which takes K from its compiled parameters).
+    assert_eq!(
+        cfg["chain"]["ghostdag_k"].as_integer().map(|k| k as u64),
+        Some(candidate_param("ghostdag_k"))
+    );
+}
+
+/// The check above is not vacuous: each `[checkpoint]` value that differs from the compiled one
+/// is what the r1007 node refuses, and the rendered config carries whatever the profile says.
+#[test]
+fn a_differing_r1007_checkpoint_value_is_what_the_node_refuses() {
+    let (interval, committee, depth) = (
+        candidate_param("checkpoint_interval"),
+        candidate_param("committee_size"),
+        candidate_param("checkpoint_vote_depth"),
+    );
+    for (name, edit) in [
+        ("interval", (2, committee, depth)),
+        ("committee_size", (interval, 10, depth)),
+        ("vote_depth", (interval, committee, 1)),
+    ] {
+        let mut net = applied_r1007();
+        net.node_checkpoint = Some(NodeCheckpoint {
+            interval: edit.0,
+            committee_size: edit.1,
+            vote_depth: edit.2,
+        });
+        assert_eq!(
+            checkpoint_differences(&rendered_toml(&net), interval, committee, depth),
+            vec![name]
+        );
+    }
+}
+
+/// No behaviour change before the cut: a profile without `nodeCheckpoint` (alpha-r1005, r1006)
+/// renders the template's `[checkpoint]` section byte for byte, with no vote_depth line added.
+#[test]
+fn a_profile_without_node_checkpoint_keeps_the_template_checkpoint_section() {
+    let template = include_str!("../config/member-node.toml");
+    let section = |t: &str| -> String {
+        let start = t.find("\n[checkpoint]").expect("[checkpoint]");
+        t[start..].to_string()
+    };
+    for id in ["alpha-r1005", "r1006"] {
+        let mut p = profile(id).unwrap().clone();
+        // r1006 is retired by the r1007 cut (0.5.3); its render rule is what is tested here.
+        p.retired = None;
+        assert_eq!(p.node_checkpoint, None, "{id}");
+        let net = p.ready().expect("ready");
+        let out = render_node_network(template, &net);
+        assert_eq!(section(&out), section(template), "{id}");
+        assert!(!out.contains("vote_depth"), "{id}");
+    }
+    assert_eq!(
+        r1007().node_checkpoint,
+        Some(NodeCheckpoint { interval: 50, committee_size: 100, vote_depth: 3 }),
+        "set by the r1007 cut"
+    );
+}
+
+/// `nodeCheckpoint` is checked when it is read (an unknown key is a build defect) and when the
+/// profile is readied (a zero value is refused).
+#[test]
+fn a_malformed_node_checkpoint_is_refused() {
+    let with = |cp: serde_json::Value| {
+        profiles_json_with_r1006_live(|v| v["profiles"]["r1006"]["nodeCheckpoint"] = cp)
+    };
+    let r1006_of = |json: String| -> Result<ReadyNetwork, ProfileError> {
+        let (_, ps) = parse(&json)?;
+        ps.into_iter().find(|p| p.id == "r1006").expect("r1006").ready()
+    };
+    let ok = r1006_of(with(serde_json::json!({"interval": 50, "committeeSize": 100, "voteDepth": 3})));
+    assert!(
+        matches!(&ok, Ok(r) if r.node_checkpoint == Some(NodeCheckpoint { interval: 50, committee_size: 100, vote_depth: 3 })),
+        "{ok:?}"
+    );
+    for bad in [
+        serde_json::json!({"interval": 0, "committeeSize": 100, "voteDepth": 3}),
+        serde_json::json!({"interval": 50, "committeeSize": 0, "voteDepth": 3}),
+        serde_json::json!({"interval": 50, "committeeSize": 100, "voteDepth": 0}),
+    ] {
+        let r = r1006_of(with(bad.clone()));
+        assert!(
+            matches!(&r, Err(ProfileError::Invalid { field: "nodeCheckpoint", .. })),
+            "{bad}: {r:?}"
+        );
+    }
+    for bad in [
+        serde_json::json!({"interval": 50, "committeeSize": 100}),
+        serde_json::json!({"interval": 50, "committeeSize": 100, "voteDepth": 3, "quorum": 67}),
+        serde_json::json!({"interval": -1, "committeeSize": 100, "voteDepth": 3}),
+    ] {
+        assert!(
+            matches!(r1006_of(with(bad.clone())), Err(ProfileError::Malformed(_))),
+            "{bad}"
+        );
+    }
+}
+
+/// core#611: a template with no `[checkpoint]` (or no `[storage]`) table still gets the profile's
+/// values. They used to be dropped silently, so the node would fall back to its defaults: the
+/// thing `nodeCheckpoint` exists to prevent. The missing table is written at the end with every key.
+#[test]
+fn a_template_without_the_table_still_gets_the_checkpoint_and_retention_values() {
+    let net = applied_r1007();
+    let cp = net.node_checkpoint.expect("the cut sets [checkpoint]");
+    let full = include_str!("../config/member-node.toml");
+    let cut_table = |t: &str, table: &str| -> String {
+        let start = t.find(&format!("\n[{table}]")).expect("the template has the table");
+        let rest = &t[start + 1..];
+        let end = rest[1..].find("\n[").map_or(rest.len(), |i| i + 2);
+        format!("{}{}", &t[..start + 1], &rest[end..])
+    };
+    for table in ["checkpoint", "storage"] {
+        let template = cut_table(full, table);
+        assert!(!template.contains(&format!("[{table}]")), "{table} removed from the fixture");
+        let cfg: toml::Table = render_node_network(&template, &net)
+            .replace("{{DATA_DIR}}", "/tmp/x")
+            .parse()
+            .expect("valid TOML");
+        let sec = cfg.get(table).and_then(|v| v.as_table()).unwrap_or_else(|| panic!("[{table}] written"));
+        if table == "checkpoint" {
+            assert_eq!(sec["interval"].as_integer(), Some(cp.interval as i64));
+            assert_eq!(sec["committee_size"].as_integer(), Some(cp.committee_size as i64));
+            assert_eq!(sec["vote_depth"].as_integer(), Some(cp.vote_depth as i64));
+        } else {
+            assert_eq!(sec["pruning"].as_bool(), Some(true));
+            assert!(sec["keep_blocks"].as_integer().is_some());
+        }
+    }
 }

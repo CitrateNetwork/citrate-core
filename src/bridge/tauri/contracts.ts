@@ -15,6 +15,9 @@ import type {
   PostDeployStatus,
   SitePinView,
   VercelExportView,
+  DeployRecordSavedView,
+  DeployRecordSummaryView,
+  DeployRecordView,
   VerifyOutcomeView,
 } from "../domains";
 import type {
@@ -70,6 +73,9 @@ export const tauriContracts: ContractsDomain = {
   viewCall(target: string, address: string, calldata: string) {
     return invoke<string>("contract_view_call", { target, address, calldata });
   },
+  viewCallAt(target: string, address: string, calldata: string) {
+    return invoke<{ data: string; block: number; rpc: string }>("contract_view_call_at", { target, address, calldata });
+  },
   proposeWrite(address: string, calldata: string, valueWei: string) {
     return invoke<CeremonyView>("contract_write_propose", { address, calldata, valueWei });
   },
@@ -110,6 +116,16 @@ export const tauriContracts: ContractsDomain = {
   },
   postdeployVercelExport(projectDir: string) {
     return invoke<VercelExportView>("postdeploy_vercel_export", { projectDir });
+  },
+  // CORE-A3 — durable, encrypted deploy records (data: 40204 RPC, forge artifact, gate store).
+  deployRecordSave(projectDir: string, txHash: string) {
+    return invoke<DeployRecordSavedView>("deploy_record_save", { projectDir, txHash });
+  },
+  deployRecords(projectDir: string) {
+    return invoke<DeployRecordSummaryView[]>("deploy_records_list", { projectDir });
+  },
+  deployRecordGet(projectDir: string, address: string) {
+    return invoke<DeployRecordView | null>("deploy_record_get", { projectDir, address });
   },
   // HUP-S6.2 / US-6.4 — contract templates (core renders; parameters are validated in Rust).
   templateList() {

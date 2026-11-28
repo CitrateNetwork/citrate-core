@@ -178,7 +178,11 @@ pub enum RelayHealth {
     Connected,
     /// Relay configured but the daemon reports the link DOWN — relayed ops will fail until it
     /// reconnects. This is exactly the state the old socket-only probe mislabelled "healthy".
+    /// Reported for a daemon that does not say it is redialing (an older one never does).
     Degraded,
+    /// The link is down and the daemon is redialing it on its own (it reports when it next tries
+    /// or why the last try failed). Relayed ops fail until it is back.
+    Reconnecting,
     /// Can't tell right now: daemon not running, didn't answer within the probe timeout, or is an
     /// older build with no `relayStatus` op. Never reported as a hard failure (fail-open on ambiguity).
     Unknown,
@@ -189,8 +193,17 @@ pub enum RelayHealth {
 /// daemon that doesn't know the op), any unexpected shape, or an IPC error — never a false "degraded".
 fn classify_relay(resp: Result<Response>) -> RelayHealth {
     match resp {
-        Ok(Response::RelayStatus { connected: true }) => RelayHealth::Connected,
-        Ok(Response::RelayStatus { connected: false }) => RelayHealth::Degraded,
+        Ok(Response::RelayStatus {
+            connected: true, ..
+        }) => RelayHealth::Connected,
+        Ok(Response::RelayStatus {
+            connected: false,
+            retry_in_secs,
+            last_error,
+        }) if retry_in_secs.is_some() || last_error.is_some() => RelayHealth::Reconnecting,
+        Ok(Response::RelayStatus {
+            connected: false, ..
+        }) => RelayHealth::Degraded,
         _ => RelayHealth::Unknown,
     }
 }
@@ -201,6 +214,7 @@ impl RelayHealth {
             RelayHealth::NotApplicable => "n/a",
             RelayHealth::Connected => "connected",
             RelayHealth::Degraded => "degraded",
+            RelayHealth::Reconnecting => "reconnecting",
             RelayHealth::Unknown => "unknown",
         }
     }
@@ -388,6 +402,9 @@ impl CommsMemberManager {
         let mut config = SupervisorConfig::new(spec, self.crash_record_path.clone());
         // CORE-D3: after the retry budget is spent, one more try per slow-retry period.
         config.slow_retry = crate::services::slow_retry_every();
+        // CORE-D5: keep its output on disk too (rotating files under the app log dir).
+        // Every line, redacted: see the note on the CORE-D5 tripwire (`sidecar_logs_tests`).
+        crate::sidecar_logs::attach(&mut config, crate::sidecar_logs::LogPolicy::Full);
         config.backoff = BackoffPolicy::new();
         config.healthy_after = COMMS_HEALTHY_AFTER;
         let sup = Supervisor::start(config).map_err(|e| CommsError::Spawn(e.to_string()))?;
@@ -491,7 +508,7 @@ fn mint_bearer() -> Zeroizing<String> {
     use rand::RngCore;
     let mut bytes = Zeroizing::new([0u8; TOKEN_LEN]);
     OsRng.fill_bytes(bytes.as_mut());
-    Zeroizing::new(hex::encode(bytes.as_ref()))
+    Zeroizing::new(hex::encode(&bytes[..]))
 }
 
 /// Write a secret (bearer token or seed hex) to a 0600 file under a 0700 dir. Fail closed.
@@ -569,6 +586,14 @@ enum Request {
     PollClaims {
         token_hash: String,
     },
+    /// GC-2 (#495): change a member's role. The 0.6.0 daemon signs the grant with this device's
+    /// comms key (never the wallet) and sends it to the group; every member checks it against
+    /// the group owner in the MLS group context and its roster. `role` is the daemon's role name.
+    GrantRole {
+        group: String,
+        member: String,
+        role: String,
+    },
     /// Flag-A — ask the daemon whether its networked relay link is currently up. Cheap in-memory
     /// read on the daemon side; used by [`CommsMemberManager::relay_status`] so the app can report a
     /// relay DROP instead of showing "healthy" (the UDS socket stays up while every relayed op fails).
@@ -625,6 +650,13 @@ enum Response {
     /// `connected: false` = configured but the link is down (ops will fail until it reconnects).
     RelayStatus {
         connected: bool,
+        /// While the link is down: seconds until the daemon redials it. Absent from a daemon that
+        /// does not redial on its own (before citrate-comms' relay-reconnect fix).
+        #[serde(default)]
+        retry_in_secs: Option<u64>,
+        /// While the link is down: why the daemon's last redial or sign-in failed.
+        #[serde(default)]
+        last_error: Option<String>,
     },
     Error {
         message: String,
@@ -936,7 +968,7 @@ fn load_or_derive_comms_seed(
             keyring
                 .set(KEYRING_COMMS_ACCOUNT_V2, raw.as_ref())
                 .map_err(|e| CommsError::Keyring(e.to_string()))?;
-            Ok(Zeroizing::new(hex::encode(raw.as_ref())))
+            Ok(Zeroizing::new(hex::encode(&raw[..])))
         }
     }
 }
@@ -978,6 +1010,27 @@ pub(crate) fn address_from_secret_hex(seed_hex: &str) -> std::result::Result<Str
     let pub_bytes = &point.as_bytes()[1..]; // drop the 0x04 tag → 64 bytes
     let digest = Keccak256::digest(pub_bytes);
     Ok(hex::encode(&digest[12..]))
+}
+
+/// THE canonical form of a member, device or wallet address, for every comparison (Rule 9): 40
+/// lowercase hex digits, no `0x`. It is the form the comms identity
+/// ([`address_from_secret_hex`]) and the member daemon's roster give. Accepts the input with or
+/// without a `0x`/`0X` prefix and surrounding space; `None` for anything that isn't 20 bytes of hex.
+pub(crate) fn canonical_address(raw: &str) -> Option<String> {
+    let raw = raw.trim();
+    let hex = raw
+        .strip_prefix("0x")
+        .or_else(|| raw.strip_prefix("0X"))
+        .unwrap_or(raw);
+    (hex.len() == 40 && hex.bytes().all(|b| b.is_ascii_hexdigit()))
+        .then(|| hex.to_ascii_lowercase())
+}
+
+/// The wire and display form of a canonical address: `0x` + the 40 hex digits. Invite requests
+/// carry it (a 0.5.8 inviter accepts only this form). Never compare in this form; compare
+/// [`canonical_address`] values.
+pub(crate) fn wire_address(canonical: &str) -> String {
+    format!("0x{canonical}")
 }
 
 /// The device-sealed comms identity: the seed (ready to write to a daemon's 0600 seed file) **and**
@@ -1163,6 +1216,7 @@ pub async fn groups_self_address(app: tauri::AppHandle) -> std::result::Result<S
 ///   local      — in-process relay (networked relay disabled via the off-switch)
 ///   connected  — the daemon reports its relay link up
 ///   degraded   — configured but the link is DOWN (ops failing until it reconnects)
+///   reconnecting — the link is DOWN and the daemon is redialing it with backoff
 ///   connecting — daemon up but the relay state isn't confirmed yet (or an older daemon)
 /// Bounded (the underlying probe is ≤750ms, non-retrying) so polling it can't stall the UI.
 #[tauri::command]
@@ -1173,6 +1227,7 @@ pub async fn comms_relay_status() -> String {
             RelayHealth::NotApplicable => "local".to_string(),
             RelayHealth::Connected => "connected".to_string(),
             RelayHealth::Degraded => "degraded".to_string(),
+            RelayHealth::Reconnecting => "reconnecting".to_string(),
             RelayHealth::Unknown => "connecting".to_string(),
         },
     }
@@ -1252,6 +1307,25 @@ pub(crate) fn poll_claims<R: tauri::Runtime>(
     }
 }
 
+/// The member's groups as `(id, name)` (FLM-CORE-1 reads group offers against them).
+pub(crate) fn list_groups<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+) -> std::result::Result<Vec<(String, String)>, String> {
+    match route(app, Request::ListGroups)? {
+        Response::Groups { groups } => Ok(groups.into_iter().map(|g| (g.id, g.name)).collect()),
+        Response::Error { message } => Err(message),
+        other => Err(format!("unexpected response: {other:?}")),
+    }
+}
+
+/// `group`'s live `(address, role)` roster (FLM-CORE-1 checks a group offer's poster against it).
+pub(crate) fn roster_of<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    group: &str,
+) -> std::result::Result<Vec<(String, String)>, String> {
+    roster(app, group.to_string())
+}
+
 /// **groups_roster** — the (address, role) roster.
 #[tauri::command]
 pub async fn groups_roster(
@@ -1282,45 +1356,71 @@ pub(crate) fn is_member<R: tauri::Runtime>(
     group: &str,
     member: &str,
 ) -> std::result::Result<bool, String> {
-    Ok(roster(app, group.to_string())?
+    Ok(roster_has(&roster(app, group.to_string())?, member))
+}
+
+/// Whether `member` is on `roster` (the daemon's `(address, role)` answer). Both sides are compared
+/// in [`canonical_address`] form: the roster gives addresses bare, invites work in the `0x` form,
+/// and a malformed address on either side never matches.
+pub(crate) fn roster_has(roster: &[(String, String)], member: &str) -> bool {
+    let Some(want) = canonical_address(member) else {
+        return false;
+    };
+    roster
         .iter()
-        .any(|(a, _)| a.eq_ignore_ascii_case(member)))
+        .any(|(a, _)| canonical_address(a).as_deref() == Some(want.as_str()))
 }
 
-/// The member-facing reason a role change can't be made (#495). The UI shows the same words
-/// (`src/surfaces/groupRoles.ts`).
-pub(crate) const ROLE_GRANTS_NOT_AVAILABLE: &str =
-    "Role changes aren't available yet: signed role grants aren't built.";
+/// GC-2 (#495): what an older comms-member-daemon's refusal of `grantRole` means, in plain words.
+/// The UI shows the same words (`src/surfaces/groupRoles.ts`).
+pub(crate) const ROLE_GRANTS_NEED_NEWER_DAEMON: &str =
+    "Role changes need the 0.6.0 comms daemon; the one this app runs is older.";
 
-/// Why a role change can't be made in this build.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum RoleGrantError {
-    /// The pinned comms-member-daemon accepts a role change only with a signed role assertion,
-    /// and no part of core or the daemon signs one yet.
-    NotAvailable,
+/// The `grantRole` request for a role change from the role control. The UI's lowercase role
+/// becomes the daemon's role name. Owner (changes only by an ownership transfer) and agent (its
+/// own sponsor path) can't be given here.
+fn grant_role_request(
+    group: String,
+    member: String,
+    role: &str,
+) -> std::result::Result<Request, String> {
+    let role = match role {
+        "admin" => "Admin",
+        "member" => "Member",
+        "guest" => "Guest",
+        other => return Err(format!("the role {other:?} can't be given here")),
+    };
+    Ok(Request::GrantRole {
+        group,
+        member,
+        role: role.to_string(),
+    })
 }
 
-impl std::fmt::Display for RoleGrantError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            RoleGrantError::NotAvailable => f.write_str(ROLE_GRANTS_NOT_AVAILABLE),
-        }
+/// A daemon refusal for the member. An older daemon cannot decode `grantRole` and says so in
+/// serde's words; that becomes [`ROLE_GRANTS_NEED_NEWER_DAEMON`]. Anything else (a refused grant,
+/// a group created before 0.6.0) passes through word for word.
+fn role_grant_error(message: String) -> String {
+    if message.contains("unknown variant") && message.contains("grantRole") {
+        ROLE_GRANTS_NEED_NEWER_DAEMON.to_string()
+    } else {
+        message
     }
 }
 
-/// Whether this build can sign a role grant. It can't: where grants are signed is still open
-/// (core, or the daemon with the comms key it holds), so this is `NotAvailable`.
-pub(crate) fn role_grants_available() -> std::result::Result<(), RoleGrantError> {
-    Err(RoleGrantError::NotAvailable)
-}
-
-/// **groups_assign_role** — change a member's role. Not available in this build (#495): the pinned
-/// daemon's `assignRole` requires a signed role assertion and nothing here signs one, so this
-/// returns [`RoleGrantError::NotAvailable`] without contacting the daemon. The bridge's
-/// `{group, member, role}` arguments are ignored until a signer exists.
+/// **groups_assign_role** — change a member's role (#495, GC-2). Sends `grantRole` to the
+/// comms-member-daemon, which signs the grant with this device's comms key and sends it to the
+/// group. The daemon refuses what the member may not do (only the owner makes admins); that
+/// refusal is returned as is.
 #[tauri::command]
-pub async fn groups_assign_role() -> std::result::Result<(), String> {
-    role_grants_available().map_err(|e| e.to_string())
+pub async fn groups_assign_role(
+    app: tauri::AppHandle,
+    group: String,
+    member: String,
+    role: String,
+) -> std::result::Result<(), String> {
+    let req = grant_role_request(group, member, &role)?;
+    parse_ok(route(&app, req)?).map_err(role_grant_error)
 }
 
 /// **groups_offboard** — atomic offboard (MLS remove + relay roster/tree drop).

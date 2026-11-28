@@ -733,6 +733,92 @@ pub enum ControlResult {
     /// An automated start or restart was refused: the service is `Failed` or not running, and
     /// only a member Start revives it with a fresh retry budget. Nothing was committed.
     RequiresMemberStart(String),
+    /// CORE-D6: new starts are held (an update is being installed). Nothing was committed.
+    Held(String),
+}
+
+/// CORE-D6 (0.5.3): the gate every start passes. While it is held (an update is being installed),
+/// no supervisor starts and no Start or automated restart is committed, so no sidecar can come
+/// back between the pre-update drain and the relaunch (and no new binary from the installed
+/// bundle can start against the old app's data). Production supervisors share
+/// [`SpawnGate::global`]; tests give each supervisor its own gate.
+#[derive(Default)]
+pub struct SpawnGate {
+    hold: Mutex<Option<String>>,
+    /// #614 review: every supervisor started under this gate (instance, name), so a drain can wait
+    /// until none of them has a live child. Weak: a dropped supervisor leaves on its own.
+    started: Mutex<Vec<(u64, String, std::sync::Weak<Shared>)>>,
+}
+
+impl std::fmt::Debug for SpawnGate {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SpawnGate")
+            .field("held", &self.held())
+            .finish()
+    }
+}
+
+impl SpawnGate {
+    /// The app-wide gate.
+    pub fn global() -> Arc<SpawnGate> {
+        static GLOBAL: std::sync::OnceLock<Arc<SpawnGate>> = std::sync::OnceLock::new();
+        GLOBAL
+            .get_or_init(|| Arc::new(SpawnGate::default()))
+            .clone()
+    }
+
+    /// Hold every new start, with the reason a refused start reports.
+    pub fn hold(&self, reason: impl Into<String>) {
+        *self.hold.lock().unwrap_or_else(|e| e.into_inner()) = Some(reason.into());
+    }
+
+    /// Let starts through again.
+    pub fn release(&self) {
+        *self.hold.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
+    /// The reason starts are held, if they are.
+    pub fn held(&self) -> Option<String> {
+        self.hold.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    fn track(&self, instance: u64, name: &str, shared: &Arc<Shared>) {
+        let mut v = self.started.lock().unwrap_or_else(|e| e.into_inner());
+        v.retain(|(_, _, w)| w.strong_count() > 0);
+        v.push((instance, name.to_string(), Arc::downgrade(shared)));
+    }
+
+    /// #614 review: the supervisors started under this gate whose child is still running (its pid
+    /// is published until the child is reaped). An empty owner slot is not proof of an exit: a
+    /// Stop in flight, or a monitor detached past its join timeout, still has a child. A cell
+    /// that cannot be read in bounded time counts as running.
+    pub fn live_children(&self) -> Vec<String> {
+        let mut v = self.started.lock().unwrap_or_else(|e| e.into_inner());
+        v.retain(|(_, _, w)| w.strong_count() > 0);
+        let mut out: Vec<String> = v
+            .iter()
+            .filter_map(|(_, name, w)| {
+                let shared = w.upgrade()?;
+                let live = shared.lock_bounded().is_none_or(|c| c.status.pid.is_some());
+                live.then(|| name.clone())
+            })
+            .collect();
+        out.sort();
+        out
+    }
+
+    /// Wait up to `within` until no supervisor under this gate has a live child; returns the
+    /// names still running at the end (empty when all exited).
+    pub fn wait_until_no_children(&self, within: Duration) -> Vec<String> {
+        let deadline = std::time::Instant::now() + within;
+        loop {
+            let live = self.live_children();
+            if live.is_empty() || std::time::Instant::now() >= deadline {
+                return live;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
 }
 
 /// What became of an accepted control.
@@ -951,6 +1037,8 @@ struct Cell {
     slow_retry_every: Option<Duration>,
     slow_retry_at: Option<u64>,
     slow_retries: u64,
+    /// Recent crashes, for naming a startup crash loop ([`Supervisor::crash_loop`]).
+    crash_history: crate::crash_loop::CrashHistory,
 }
 
 impl Cell {
@@ -1228,6 +1316,11 @@ pub struct SupervisorConfig {
     /// period. If it stays up, health credit (attested or elapsed, as for any incarnation) resets
     /// the budget. A Stop, a member Start or shutdown cancels a pending slow retry.
     pub slow_retry: Option<Duration>,
+    /// CORE-D6: the gate starts pass ([`SpawnGate::global`] by default).
+    pub spawn_gate: Arc<SpawnGate>,
+    /// CORE-D5: keep every captured line on disk too, in rotating files
+    /// ([`crate::sidecar_log::RotatingLog`]). `None` (the default) keeps output in the ring only.
+    pub log_file: Option<crate::sidecar_log::LogFileConfig>,
 }
 
 impl SupervisorConfig {
@@ -1248,6 +1341,8 @@ impl SupervisorConfig {
             collect_barrier: None,
             settle_barrier: None,
             slow_retry: None,
+            spawn_gate: SpawnGate::global(),
+            log_file: None,
         }
     }
 }
@@ -1268,14 +1363,40 @@ struct Shared {
     /// The bounded ring of the most recent captured stdout/stderr lines. Reader threads push;
     /// the `logs()` accessor snapshots it. Survives restarts.
     logs: LogRing,
+    /// CORE-D5: the on-disk copy of the captured lines, when configured: a writer thread behind a
+    /// bounded queue, so a stalled disk never stops the readers. Survives restarts.
+    log_file: Option<crate::sidecar_log::LogSink>,
     epoch: u64,
     /// See [`SupervisorConfig::failed_barrier`].
     failed_barrier: Option<Arc<dyn Fn() + Send + Sync>>,
     /// See [`SupervisorConfig::settle_barrier`].
     settle_barrier: Option<Arc<dyn Fn() + Send + Sync>>,
+    /// Every stderr line ever captured, counted. The monitor reads it at each spawn, so at a
+    /// crash it knows how many of the ring's `err` lines that run printed (the crash-loop
+    /// classification reads only those).
+    err_lines: std::sync::atomic::AtomicU64,
 }
 
 impl Shared {
+    /// One captured line: into the ring, and (CORE-D5) onto disk when a log file is configured.
+    fn capture(&self, stream: &'static str, line: String) {
+        let ts = self.clock.now_unix_ms();
+        if stream == "err" {
+            self.err_lines
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+        let for_disk = self.log_file.as_ref().map(|_| line.clone());
+        // The ring first: what the app shows never waits on the disk.
+        self.logs.push(LogLine {
+            ts,
+            stream: stream.to_string(),
+            line,
+        });
+        if let (Some(sink), Some(l)) = (&self.log_file, for_disk) {
+            sink.send(ts, stream, l);
+        }
+    }
+
     /// The cell, for the monitor's short critical sections. Poison-tolerant.
     fn lock(&self) -> MutexGuard<'_, Cell> {
         self.cell.lock().unwrap_or_else(|e| e.into_inner())
@@ -1360,6 +1481,8 @@ pub struct Supervisor {
     deadlines: Arc<DeadlinePublisher>,
     /// This supervisor instance (see [`ControlToken::instance`]).
     instance: u64,
+    /// CORE-D6: the gate a Start or automated restart passes.
+    spawn_gate: Arc<SpawnGate>,
 }
 
 impl Supervisor {
@@ -1369,6 +1492,12 @@ impl Supervisor {
     /// [`MAX_DESCRIPTOR_BYTES`] (`InvalidInput`, nothing spawned) or if the OS refuses the
     /// monitor thread. No `.expect`, so the caller decides (F-2 LOW).
     pub fn start(config: SupervisorConfig) -> std::io::Result<Self> {
+        if let Some(reason) = config.spawn_gate.held() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::WouldBlock,
+                format!("'{}' was not started: {reason}", config.spec.name),
+            ));
+        }
         let bytes = config.spec.descriptor_bytes();
         if bytes > MAX_DESCRIPTOR_BYTES {
             return Err(std::io::Error::new(
@@ -1455,14 +1584,24 @@ impl Supervisor {
                 slow_retry_every: config.slow_retry,
                 slow_retry_at: None,
                 slow_retries: 0,
+                crash_history: crate::crash_loop::CrashHistory::new(
+                    crate::crash_loop::crash_loop_gap_ms(config.slow_retry),
+                ),
             }),
             wake: Condvar::new(),
             clock: config.clock.clone(),
             logs: LogRing::new(),
+            log_file: config
+                .log_file
+                .clone()
+                .and_then(|c| crate::sidecar_log::LogSink::spawn(&name, c).ok()),
             epoch,
             failed_barrier: config.failed_barrier.clone(),
             settle_barrier: config.settle_barrier.clone(),
+            err_lines: std::sync::atomic::AtomicU64::new(0),
         });
+        let spawn_gate = config.spawn_gate.clone();
+        spawn_gate.track(instance, &name, &shared);
         let monitor_shared = shared.clone();
         let monitor = std::thread::Builder::new()
             .name(format!("supervisor:{name}"))
@@ -1475,6 +1614,7 @@ impl Supervisor {
             owner,
             deadlines,
             instance,
+            spawn_gate,
         })
     }
 
@@ -1625,11 +1765,30 @@ impl Supervisor {
         })
     }
 
+    /// The startup crash loop the latest crash records form, if any (0.5.7 fd-limit lane): the
+    /// same error class [`crate::crash_loop::CRASH_LOOP_THRESHOLD`] or more times in a row, read
+    /// from the stderr each crashed run printed. `None` while no loop is current, while the
+    /// service is stopped or stopping by request, and once a child earned health credit or read
+    /// Ready (never on raw uptime: a child is `Alive` the moment it is spawned). The supervisor
+    /// keeps retrying under its backoff either way; this only names why.
+    pub fn crash_loop(&self) -> Option<crate::crash_loop::CrashLoop> {
+        let c = self.shared.lock();
+        if c.desired == Desired::Stopped {
+            return None;
+        }
+        c.crash_history.crash_loop()
+    }
+
     /// A snapshot of the recent captured stdout/stderr lines (oldest→newest, bounded at
     /// [`LOG_RING_CAPACITY`]). Safe to poll from the Tauri runtime; the `node_logs` command
     /// folds this into the Node LOG panel so a packaged build shows REAL node output.
     pub fn logs(&self) -> Vec<LogLine> {
         self.shared.logs.snapshot()
+    }
+
+    /// CORE-D5: the on-disk log's path and write failures, when this supervisor keeps one.
+    pub fn log_file_status(&self) -> Option<crate::sidecar_log::LogFileStatus> {
+        self.shared.log_file.as_ref().map(|f| f.status())
     }
 
     /// The sidecar name.
@@ -1708,6 +1867,9 @@ impl Supervisor {
     /// `Starting`, `Alive` or in `Backoff`; otherwise `RequiresMemberStart`. A restart while a
     /// Start is still pending joins it.
     pub fn request_auto_restart(&self) -> ControlResult {
+        if let Some(reason) = self.spawn_gate.held() {
+            return ControlResult::Held(reason);
+        }
         let Some(mut c) = self.shared.lock_bounded() else {
             return ControlResult::Busy;
         };
@@ -1748,6 +1910,9 @@ impl Supervisor {
     }
 
     fn start_intent(&self, origin: StartOrigin) -> ControlResult {
+        if let Some(reason) = self.spawn_gate.held() {
+            return ControlResult::Held(reason);
+        }
         let Some(mut c) = self.shared.lock_bounded() else {
             return ControlResult::Busy;
         };
@@ -2150,11 +2315,7 @@ fn spawn_log_readers(child: &mut Child, name: &str, shared: &Arc<Shared>) -> Vec
             .spawn(move || {
                 let reader = BufReader::new(out);
                 for line in reader.lines().map_while(std::result::Result::ok) {
-                    shared.logs.push(LogLine {
-                        ts: shared.clock.now_unix_ms(),
-                        stream: "out".to_string(),
-                        line,
-                    });
+                    shared.capture("out", line);
                 }
             })
         {
@@ -2171,11 +2332,7 @@ fn spawn_log_readers(child: &mut Child, name: &str, shared: &Arc<Shared>) -> Vec
             .spawn(move || {
                 let reader = BufReader::new(err);
                 for line in reader.lines().map_while(std::result::Result::ok) {
-                    shared.logs.push(LogLine {
-                        ts: shared.clock.now_unix_ms(),
-                        stream: "err".to_string(),
-                        line,
-                    });
+                    shared.capture("err", line);
                 }
             })
         {
@@ -2228,6 +2385,44 @@ fn stderr_tail_from_ring(shared: &Arc<Shared>) -> String {
     // start is a byte index into a joined `\n`-delimited string; clamp to a char
     // boundary so the slice is valid UTF-8 (join output is UTF-8 by construction).
     let start = (start..bytes.len())
+        .find(|&i| joined.is_char_boundary(i))
+        .unwrap_or(joined.len());
+    joined[start..].to_string()
+}
+
+/// How long a crash waits for its run's log readers to reach end of file before the run's stderr
+/// is read for the crash-loop history. Bounded: a descendant that kept the pipe open costs at most
+/// this per crash.
+const RUN_STDERR_EOF_WAIT: Duration = Duration::from_millis(250);
+
+/// Wait until every reader has finished (its pipe reached end of file), up to `within`. Joins
+/// nothing: the readers stay owned by the monitor's bookkeeping.
+fn wait_readers_eof(readers: &[Reader], within: Duration) {
+    let deadline = std::time::Instant::now() + within;
+    while readers.iter().any(|r| !r.handle.is_finished()) && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+/// The stderr lines this run printed: the ring's last `err` lines, as many as were captured since
+/// `err_mark` (read at spawn; earlier runs' readers are joined before a spawn, so nothing of
+/// theirs lands after it), bounded at [`STDERR_TAIL_BYTES`]. Empty when the run printed none.
+fn run_stderr_from_ring(shared: &Arc<Shared>, err_mark: u64) -> String {
+    let since = shared
+        .err_lines
+        .load(std::sync::atomic::Ordering::SeqCst)
+        .saturating_sub(err_mark);
+    let take = usize::try_from(since).unwrap_or(usize::MAX);
+    let errs: Vec<String> = shared
+        .logs
+        .snapshot()
+        .into_iter()
+        .filter(|l| l.stream == "err")
+        .map(|l| l.line)
+        .collect();
+    let joined = errs[errs.len().saturating_sub(take)..].join("\n");
+    let start = joined.len().saturating_sub(STDERR_TAIL_BYTES);
+    let start = (start..joined.len())
         .find(|&i| joined.is_char_boundary(i))
         .unwrap_or(joined.len());
     joined[start..].to_string()
@@ -2491,6 +2686,8 @@ fn run_monitor(config: SupervisorConfig, shared: Arc<Shared>) {
         collect_barrier,
         settle_barrier: _settle_barrier,
         slow_retry,
+        spawn_gate: _spawn_gate,
+        log_file: _log_file,
     } = config;
     // Dropped last: marks the cell if this thread unwinds (core#398).
     let _exit = MonitorExit(shared.clone());
@@ -2655,7 +2852,7 @@ fn run_monitor(config: SupervisorConfig, shared: Arc<Shared>) {
                     restart_attempt: consecutive_failures(&shared),
                 };
                 append_crash_record(&crash_record_path, &record);
-                record_crash_status(&shared, &record);
+                record_crash_status(&shared, &record, "");
                 // A member who joined while the OS call ran: this attempt was theirs.
                 adopt_member_budget(&shared, &mut budget_member);
                 let failures = count_failure(&shared);
@@ -2681,6 +2878,8 @@ fn run_monitor(config: SupervisorConfig, shared: Arc<Shared>) {
         // Stream stdout + stderr into the shared log ring (Q-A.2). Done BEFORE publishing so no
         // early line is missed. The crash tail is later derived from the ring's `err` lines.
         // Earlier incarnations' readers were all joined by the reconcile above.
+        // The stderr lines captured before this run, so a crash reads only its own (review P3).
+        let err_mark = shared.err_lines.load(std::sync::atomic::Ordering::SeqCst);
         readers.extend(spawn_log_readers(&mut child, &spec.name, &shared));
 
         // --- publication admission: a newer intent that arrived during the OS call wins ---
@@ -2728,6 +2927,10 @@ fn run_monitor(config: SupervisorConfig, shared: Arc<Shared>) {
                 ended(&watch);
                 drain_grace(&shared);
                 let stderr_tail = stderr_tail_from_ring(&shared);
+                // The run's own lines: let its readers reach end of file first (bounded), so the
+                // last line it printed is in the ring before it is read.
+                wait_readers_eof(&readers, RUN_STDERR_EOF_WAIT);
+                let run_stderr = run_stderr_from_ring(&shared, err_mark);
                 let record = CrashRecord {
                     name: spec.name.clone(),
                     at_unix_ms: clock.now_unix_ms(),
@@ -2736,7 +2939,7 @@ fn run_monitor(config: SupervisorConfig, shared: Arc<Shared>) {
                     restart_attempt: consecutive_failures(&shared),
                 };
                 append_crash_record(&crash_record_path, &record);
-                record_crash_status(&shared, &record);
+                record_crash_status(&shared, &record, &run_stderr);
                 clear_pid(&shared);
 
                 let failures = count_failure(&shared);
@@ -2767,7 +2970,7 @@ fn run_monitor(config: SupervisorConfig, shared: Arc<Shared>) {
                     restart_attempt: consecutive_failures(&shared),
                 };
                 append_crash_record(&crash_record_path, &record);
-                record_crash_status(&shared, &record);
+                record_crash_status(&shared, &record, "");
                 clear_pid(&shared);
 
                 let failures = count_failure(&shared);
@@ -2816,6 +3019,8 @@ fn grant_credit(shared: &Shared) {
     let mut c = shared.lock();
     c.counters.consecutive_failures = 0;
     c.counters.health_credits = c.counters.health_credits.saturating_add(1);
+    // A healthy child ends any crash loop (review P1-1).
+    c.crash_history.recovered();
     c.touch();
 }
 
@@ -2920,6 +3125,10 @@ fn set_readiness(
     let mut c = shared.lock();
     if c.intent_sequence != seq || c.incarnation != incarnation || c.phase != Phase::Alive {
         return;
+    }
+    if readiness == Readiness::Ready {
+        // A fresh probe success of the current incarnation ends any crash loop (review P1-1).
+        c.crash_history.recovered();
     }
     if c.readiness != readiness || c.last_ok != last_ok {
         c.readiness = readiness;
@@ -3508,11 +3717,14 @@ fn arm_slow_retry(shared: &Shared, seq: u64, max_retries: u32) -> bool {
     true
 }
 
-/// Record a crash into the shared status (bumps `restarts`, sets `last_crash`).
-fn record_crash_status(shared: &Shared, record: &CrashRecord) {
+/// Record a crash into the shared status (bumps `restarts`, sets `last_crash`) and into the
+/// crash-loop history, classified from `run_stderr`: the stderr the crashed run itself printed.
+fn record_crash_status(shared: &Shared, record: &CrashRecord, run_stderr: &str) {
     let mut c = shared.lock();
     c.status.restarts = c.status.restarts.saturating_add(1);
     c.status.last_crash = Some(record.clone());
+    c.crash_history
+        .record(record.at_unix_ms, run_stderr, &record.exit);
     c.touch();
 }
 
@@ -3528,6 +3740,15 @@ mod tests {
     #[cfg(unix)]
     include!("supervisor_tests.rs");
 
+    // CORE-D5: captured output kept on disk in rotating files (uses the unix helpers above).
+    #[cfg(unix)]
+    include!("supervisor_log_file_tests.rs");
+
+    // 0.5.7 fd-limit lane: a repeated startup error is named as a crash loop (uses the unix
+    // helpers above).
+    #[cfg(unix)]
+    include!("supervisor_crash_loop_tests.rs");
+
     #[cfg(windows)]
     include!("supervisor_windows_tests.rs");
 
@@ -3539,4 +3760,7 @@ mod tests {
 
     // CORE-D3: the slow retry after Failed.
     include!("supervisor_slow_retry_tests.rs");
+
+    // CORE-D6: the spawn gate held during an update install. Platform-neutral.
+    include!("supervisor_spawn_gate_tests.rs");
 }

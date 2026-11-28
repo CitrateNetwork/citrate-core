@@ -456,6 +456,20 @@ impl<T: RpcTransport> RpcClient<T> {
             .map_err(|_| RpcError::MissingField(format!("eth_call: result not hex ({s})")))
     }
 
+    /// `eth_getCode(address, "latest")` → the runtime code at `address` (empty = no contract). The
+    /// FL payouts gate hashes it against the pinned build before an FL signature.
+    pub fn get_code(&self, address: &str) -> Result<Vec<u8>, RpcError> {
+        let result = self.request("eth_getCode", json!([address, "latest"]))?;
+        let s = result
+            .as_str()
+            .ok_or_else(|| RpcError::MissingField("eth_getCode: result not a string".into()))?;
+        let stripped = s
+            .strip_prefix("0x")
+            .ok_or_else(|| RpcError::MissingField("eth_getCode: missing 0x prefix".into()))?;
+        hex::decode(stripped)
+            .map_err(|_| RpcError::MissingField(format!("eth_getCode: result not hex ({s})")))
+    }
+
     /// `eth_getLogs([filter])` → the matching log entries (real values from the
     /// live 40204 RPC). `filter` is the pre-built filter object (caller-shaped so we
     /// stay transport-only), e.g.
@@ -553,6 +567,19 @@ impl<T: RpcTransport> RpcClient<T> {
             .as_str()
             .map(str::to_string)
             .ok_or_else(|| RpcError::MissingField("sendRawTransaction hash".into()))
+    }
+
+    /// `citrate_nodeIdentity` → the node's own description of itself (chain id, genesis, build,
+    /// consensus fingerprint and, on nodes that have it, `syncState`), raw. Read from the spawned
+    /// node's local RPC (CORE-N4); a node without the method errors.
+    pub fn node_identity(&self) -> Result<Value, RpcError> {
+        self.request("citrate_nodeIdentity", json!([]))
+    }
+
+    /// `net_peerInfo` → the node's connected peers, raw (`id`, `addr`, `direction`, and on nodes
+    /// that expose it `headHeight`). Read from the spawned node's local RPC (CORE-N4).
+    pub fn peer_info(&self) -> Result<Value, RpcError> {
+        self.request("net_peerInfo", json!([]))
     }
 
     /// `net_peerCount` → the node's live peer count (real value; CORE-C1.1

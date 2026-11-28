@@ -312,7 +312,7 @@ fn mint_bearer() -> Zeroizing<String> {
     let mut bytes = Zeroizing::new([0u8; TOKEN_LEN]);
     OsRng.fill_bytes(bytes.as_mut());
     // hex-encode into a Zeroizing<String>; the raw byte buffer zeroizes on drop.
-    Zeroizing::new(hex::encode(bytes.as_ref()))
+    Zeroizing::new(hex::encode(&bytes[..]))
 }
 
 /// Write the bearer `token` to `path` with `0600` perms (parent `0700`), the same
@@ -550,6 +550,8 @@ impl AgentManager {
         let mut config = SupervisorConfig::new(spec, self.crash_record_path.clone());
         // CORE-D3: after the retry budget is spent, one more try per slow-retry period.
         config.slow_retry = crate::services::slow_retry_every();
+        // CORE-D5: keep its output on disk too (rotating files under the app log dir).
+        crate::sidecar_logs::attach(&mut config, crate::sidecar_logs::LogPolicy::Full);
         config.backoff = BackoffPolicy::new();
         let sup = Supervisor::start(config).map_err(|e| AgentError::Spawn(e.to_string()))?;
         *guard = Some(sup);

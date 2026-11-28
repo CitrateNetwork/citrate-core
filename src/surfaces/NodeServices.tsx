@@ -17,12 +17,15 @@
 //   offers Reset (the owner's stop, which releases the slot), and Start appears once the slot is
 //   empty. A control in flight says "requested" until the next snapshot shows what happened; the
 //   state word never moves ahead of it. A refused control shows the owner's reason on its row.
-// - Logs: only the node has a full log read (`node_logs`, on Node › Advanced). The other eight say
-//   "not available yet" (N-8, SC4).
+// - Logs: every service has a log read on Node › Advanced (the node's live `node_logs`, and each
+//   service's log file through `sidecar_logs_tail`); "Open its logs" opens that service's log.
 // - Health (CORE-D4): a second section reads `sidecars_health` (Rust `services.rs`): for every
 //   sidecar its state, retry counters, last crash, the slow retry after Failed (CORE-D3), the node's
 //   liveness note (CORE-D2) and the last lines its supervisor captured, scrubbed in Rust. Alerts
 //   (CORE-D3, the `sidecars://alert` event) show as a banner while the tab is open.
+// - Log files (CORE-D5): each health row names its sidecar's log file on disk (from the same read)
+//   and says when lines could not be written. "Save diagnostics bundle" writes the scrubbed bundle
+//   (`diagnostics_logs_export`, Rust `sidecar_logs.rs`) to a file the member picks; nothing is sent.
 // =====================================================================
 import { useCallback, useEffect, useRef, useState } from "react";
 import { SurfaceProps } from "./shared";
@@ -30,7 +33,8 @@ import type { Store } from "../shell/store";
 import { bridge, isUnavailable } from "../bridge";
 import { startRuntime, stopRuntime } from "../shell/slices/agent";
 import { sidecarAlertText, untilText } from "../shell/sidecarAlert";
-import type { ServiceEntry, ServiceId, ServicePhase, ServiceReadiness, ServicesSnapshot, SidecarAlert, SidecarHealth, SidecarsHealth } from "../bridge/domains";
+import { openServiceLogs } from "./node/ServiceLogs";
+import type { DiagnosticsExport, ServiceEntry, ServiceId, ServicePhase, ServiceReadiness, ServicesSnapshot, SidecarAlert, SidecarHealth, SidecarsHealth } from "../bridge/domains";
 
 /** How often the tab re-reads the snapshot while it is open. */
 const POLL_MS = 2000;
@@ -173,7 +177,7 @@ function ServiceRow({
   pending: ControlAction | undefined;
   refusal: Refusal | undefined;
   onControl: (id: ServiceId, action: ControlAction) => void;
-  onOpenLogs: () => void;
+  onOpenLogs: (id: ServiceId) => void;
 }) {
   const action = controlFor(e);
   const observedRow = e.observation === "observed";
@@ -240,7 +244,7 @@ function ServiceRow({
       )}
       <span style={{ fontSize: 12 }}>
         {e.logsCommand ? (
-          <button className="btn btn-ghost btn-sm" data-logs={e.id} onClick={onOpenLogs}>
+          <button className="btn btn-ghost btn-sm" data-logs={e.id} onClick={() => onOpenLogs(e.id)}>
             Open its logs on Node › Advanced
           </button>
         ) : (
@@ -282,7 +286,7 @@ export function ServicesView({
   pending: Partial<Record<ServiceId, ControlAction>>;
   refusals: Partial<Record<ServiceId, Refusal>>;
   onControl: (id: ServiceId, action: ControlAction) => void;
-  onOpenLogs: () => void;
+  onOpenLogs: (id: ServiceId) => void;
 }) {
   return (
     <div data-testid="node-services" style={{ padding: "20px 26px 24px", display: "flex", flexDirection: "column", gap: 16, maxWidth: 960 }}>
@@ -358,6 +362,12 @@ function HealthRow({ h, takenAt }: { h: SidecarHealth; takenAt: number }) {
           {h.note}
         </span>
       )}
+      {observedRow && h.logFile && (
+        <span data-testid="health-logfile" className="mono" style={mono}>
+          Log file: {h.logFile.path}
+          {h.logFile.writeFailures > 0 ? ` · ${h.logFile.writeFailures} line${h.logFile.writeFailures === 1 ? "" : "s"} could not be written${h.logFile.lastError ? ` (${h.logFile.lastError})` : ""}` : ""}
+        </span>
+      )}
       {observedRow && (
         <details>
           <summary className="mono" style={{ ...mono, cursor: "pointer" }}>
@@ -405,6 +415,55 @@ export function SidecarsHealthView({ health, error, alerts }: { health: Sidecars
       </div>
     </div>
   );
+}
+
+/** The words for a finished diagnostics export (CORE-D5). */
+export function exportText(r: DiagnosticsExport): string {
+  const kb = Math.max(1, Math.round(r.bytes / 1024));
+  const who = r.sidecars.length ? `${r.logLines} log lines from ${r.sidecars.join(", ")}` : "no sidecar logs yet";
+  return `Saved ${r.path} (${kb} KB, ${who}). Read it before you share it: the scrub is best-effort (home folder, addresses, hashes, emails, tokens, passwords and key-shaped text are redacted; model, memory, messaging and Hermes logs keep only start, stop and error lines). Nothing was sent.`;
+}
+
+/** "Save diagnostics bundle": pick a file, then core writes the scrubbed bundle there. */
+export function DiagnosticsExportBar({ pickPath, exportTo }: { pickPath: () => Promise<string | null>; exportTo: (path: string) => Promise<DiagnosticsExport> }) {
+  const [busy, setBusy] = useState(false);
+  const [out, setOut] = useState<{ ok: boolean; text: string } | null>(null);
+  const run = async () => {
+    setBusy(true);
+    try {
+      const path = await pickPath();
+      if (!path) {
+        setOut(null);
+        return;
+      }
+      setOut({ ok: true, text: exportText(await exportTo(path)) });
+    } catch (e) {
+      setOut({ ok: false, text: `The diagnostics bundle was not saved: ${errorText(e)}` });
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+      <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+        <button className="btn btn-sm btn-secondary" data-testid="diag-export" disabled={busy} onClick={() => void run()}>
+          {busy ? "Saving…" : "Save diagnostics bundle"}
+        </button>
+        <span className="mono" style={mono}>source · diagnostics_logs_export · health, sidecar log files, crash records</span>
+      </div>
+      {out && (
+        <span data-testid="diag-export-out" role={out.ok ? "status" : "alert"} style={{ fontSize: 12, color: out.ok ? "var(--tx-2)" : "var(--danger)", wordBreak: "break-all" }}>
+          {out.text}
+        </span>
+      )}
+    </div>
+  );
+}
+
+async function pickBundlePath(): Promise<string | null> {
+  const { save } = await import("@tauri-apps/plugin-dialog");
+  const day = new Date().toISOString().slice(0, 10);
+  return save({ defaultPath: `citrate-diagnostics-${day}.txt`, filters: [{ name: "Text", extensions: ["txt"] }] });
 }
 
 /** Polls `sidecars_health` while open and keeps the alerts this tab has seen (newest first, at most 5). */
@@ -456,7 +515,12 @@ function SidecarsHealthSection() {
     };
   }, [read]);
 
-  return <SidecarsHealthView health={health} error={error} alerts={alerts} />;
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+      <SidecarsHealthView health={health} error={error} alerts={alerts} />
+      <DiagnosticsExportBar pickPath={pickBundlePath} exportTo={(p) => bridge.services.exportDiagnostics(p)} />
+    </div>
+  );
 }
 
 function errorText(e: unknown): string {
@@ -518,7 +582,10 @@ export function NodeServices({ store }: SurfaceProps) {
 
   return (
     <>
-      <ServicesView snapshot={snapshot} error={error} pending={pending} refusals={refusals} onControl={onControl} onOpenLogs={() => store.go("node/advanced")} />
+      <ServicesView snapshot={snapshot} error={error} pending={pending} refusals={refusals} onControl={onControl} onOpenLogs={(id) => {
+          openServiceLogs(id);
+          store.go("node/advanced");
+        }} />
       <div style={{ padding: "0 26px 24px", maxWidth: 960 }}>
         <SidecarsHealthSection />
       </div>

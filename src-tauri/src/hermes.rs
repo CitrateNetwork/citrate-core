@@ -10,8 +10,8 @@
 //! spawn → loopback `/health` liveness → bounded-backoff restart) plus `agent.rs`'s bearer scheme:
 //! a fresh 256-bit token is minted per start, written to a `0600` file (the file IS the IPC channel
 //! — the child adopts it), and the file PATH is handed to the child via ENV (never the token in
-//! argv/env — argv/env leak to `ps`). The control surface + skills are S6.2–S6.4; the `hermes_*`
-//! commands stay honest `not wired` until then. Managed as a process-wide singleton in this module,
+//! argv/env — argv/env leak to `ps`). The control surface and skills (S6.2–S6.4) are the
+//! `hermes_*` commands below. Managed as a process-wide singleton in this module,
 //! so no state wiring in the (s0-owned) `lib.rs` — Lane D stays race-free.
 //
 use std::collections::{BTreeMap, HashMap};
@@ -65,6 +65,10 @@ const HERMES_TOKEN_FILE_ENV: &str = "CITRATE_HERMES_TOKEN_FILE";
 /// `./capsules` relative to its cwd — which is empty — so the agent boots with zero skills and can run
 /// nothing. citrate-core points it at the per-session capsule dir it seeds from the bundled starters.
 const HERMES_CAPSULES_ENV: &str = "CITRATE_HERMES_CAPSULES";
+/// #681: the 40204 RPC the sidecar's final-answer deploy-claim check reads eth_getCode from.
+pub const HERMES_CHAIN_RPC_ENV: &str = "CITRATE_HERMES_CHAIN_RPC";
+/// #681 review: this executable, so the sidecar can tell core's node MCP server from any other.
+pub const HERMES_CORE_EXE_ENV: &str = "CITRATE_HERMES_CORE_EXE";
 /// Env override for the bundled `hermes` binary path (dev/tests).
 pub const HERMES_BIN_ENV: &str = "CITRATE_HERMES_BIN";
 
@@ -429,6 +433,9 @@ pub struct HermesManager {
     /// K5a: the environment the running child was started with (paths and flags; never a token,
     /// which the child reads from a file). The daemon book reads which host tool sets are on.
     started_env: Mutex<Option<Vec<(String, String)>>>,
+    /// #681 review: the allowlist this Hermes was started with names core's own node entry as
+    /// `node` (and nothing else as `node`). Read before the child starts, cleared on stop.
+    node_entry_core: std::sync::atomic::AtomicBool,
     /// The bearer-authed control transport (production ureq; tests inject a mock).
     control: Box<dyn HermesControl>,
     /// S6.3 dedup: a chain effect's content key (hash of to+data) → the ceremony id minted for it.
@@ -494,6 +501,7 @@ impl HermesManager {
             token: Mutex::new(None),
             sup: Mutex::new(None),
             started_env: Mutex::new(None),
+            node_entry_core: std::sync::atomic::AtomicBool::new(false),
             control: Box::new(UreqControl),
             bridged: Mutex::new(HashMap::new()),
             bridged_by_call: Mutex::new(HashMap::new()),
@@ -645,7 +653,23 @@ impl HermesManager {
                 HERMES_TOKEN_FILE_ENV.to_string(),
                 self.token_path.to_string_lossy().to_string(),
             ),
+            // #681: the sidecar checks every final answer for deploy claims (whoever started the
+            // turn: this app, the `citrate hermes` CLI, or a node MCP client) and reads
+            // eth_getCode on 40204 from the same RPC core's contract_get_code uses.
+            (
+                HERMES_CHAIN_RPC_ENV.to_string(),
+                citrate_core_kit::rpc::CITRATE_RPC_URL.to_string(),
+            ),
         ];
+        // #681 review: the node MCP server core registers runs as this executable
+        // (`hermes_mcp` node entry, `--mcp-stdio`). The sidecar takes MCP results as deploy
+        // evidence only from that server, never from a same-named one.
+        if let Some(exe) = std::env::current_exe().ok().filter(|p| p.is_absolute()) {
+            spec.env.push((
+                HERMES_CORE_EXE_ENV.to_string(),
+                exe.to_string_lossy().to_string(),
+            ));
+        }
         // Point the child at the seeded capsule dir so it boots with skills, not an empty catalog.
         if let Some(dir) = &self.capsules_dir {
             spec.env.push((
@@ -769,6 +793,32 @@ impl HermesManager {
             .and_then(|s| s.status().pid)
     }
 
+    /// #681 review: record whether the MCP allowlist in `env` (the one this start hands the child)
+    /// gives the name `node` to core's own node entry, run as this executable.
+    fn note_node_entry(&self, env: &[(String, String)]) {
+        let path = env
+            .iter()
+            .find(|(k, _)| k == crate::hermes_mcp::MCP_CONFIG_ENV)
+            .map(|(_, v)| std::path::PathBuf::from(v));
+        let ours = std::env::current_exe()
+            .ok()
+            .is_some_and(|exe| crate::hermes_mcp::node_entry_in_file(path.as_deref(), &exe));
+        self.node_entry_core
+            .store(ours, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// #681 review: whether this Hermes's `node` MCP server is core's own node entry.
+    pub fn node_server_is_core(&self) -> bool {
+        self.node_entry_core
+            .load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Test hook: record the node entry from `env` as a start would.
+    #[cfg(test)]
+    pub fn note_node_entry_for_test(&self, env: &[(String, String)]) {
+        self.note_node_entry(env);
+    }
+
     /// Test hook: expose the spec env for the wiring proof (addr + token-file path, never a token).
     #[cfg(test)]
     pub fn spec_env_for_test(&self) -> Vec<(String, String)> {
@@ -831,9 +881,12 @@ impl HermesManager {
             let inherited = std::env::vars_os()
                 .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)));
             env_used = Some(effective_child_env(inherited, &spec.env));
+            self.note_node_entry(&spec.env);
             let mut config = SupervisorConfig::new(spec, self.crash_record_path.clone());
             // CORE-D3: after the retry budget is spent, one more try per slow-retry period.
             config.slow_retry = crate::services::slow_retry_every();
+            // CORE-D5: keep its output on disk too (rotating files under the app log dir).
+            crate::sidecar_logs::attach(&mut config, crate::sidecar_logs::LogPolicy::LifecycleOnly);
             config.backoff = BackoffPolicy::new();
             config.healthy_after = HERMES_HEALTHY_AFTER;
             Supervisor::start(config).map_err(|e| HermesError::Spawn(e.to_string()))
@@ -869,6 +922,8 @@ impl HermesManager {
             guard.take()
         };
         *self.started_env.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        self.node_entry_core
+            .store(false, std::sync::atomic::Ordering::SeqCst);
         if let Some(sup) = sup {
             sup.stop();
             drop(sup);
@@ -1704,7 +1759,7 @@ fn mint_bearer() -> Zeroizing<String> {
     use rand::RngCore;
     let mut bytes = Zeroizing::new([0u8; TOKEN_LEN]);
     OsRng.fill_bytes(bytes.as_mut());
-    Zeroizing::new(hex::encode(bytes.as_ref()))
+    Zeroizing::new(hex::encode(&bytes[..]))
 }
 
 /// Write the bearer to `path` `0600` (parent `0700`). Rewritten each start so a stale/loosened file
@@ -2365,8 +2420,10 @@ pub fn build_session_body(
     let raw: serde_json::Value =
         serde_json::from_str(tools_json).map_err(|_| "tools must be a JSON array".to_string())?;
     let arr = raw.as_array().ok_or("tools must be a JSON array")?;
-    if arr.len() > 64 {
-        return Err("at most 64 tools".into());
+    // 0.5.4 integration: the landed lanes put 74 annotated tools (plus escalation and delegation)
+    // in a session, past the old 64; still a bound on what the webview may send.
+    if arr.len() > 128 {
+        return Err("at most 128 tools".into());
     }
     let mut tools = Vec::with_capacity(arr.len());
     for t in arr {
@@ -2699,7 +2756,9 @@ pub async fn hermes_session_open_cloud(
                     persona.as_deref(),
                     custom_persona.as_ref(),
                 )?;
-                // The same folder grants a local session gets (HUP-S2.1).
+                // The same folder grants a local session gets (HUP-S2.1), and the member's
+                // per-project terminal opt-ins (V1).
+                let body = crate::hermes_auto_approve::attach_for_app(&app, &body, m)?;
                 crate::agent_grants::open_with_grants(&store, &body, |b| {
                     m.session_open(b).map_err(|e| e.to_string())
                 })
@@ -2745,6 +2804,8 @@ pub async fn hermes_session_open(
         // change saved meanwhile is still sent to this session.
         let store = crate::agent_grants::GrantStore::for_app(&app)?;
         let m = manager(&app)?;
+        // V1: the member's per-project terminal opt-ins (none = the body is unchanged).
+        let body = crate::hermes_auto_approve::attach_for_app(&app, &body, m)?;
         crate::agent_grants::open_with_grants(&store, &body, |b| {
             m.session_open(b).map_err(|e| e.to_string())
         })
@@ -2823,6 +2884,12 @@ pub async fn hermes_session_stop(
 #[path = "hermes_cloud.rs"]
 pub mod cloud;
 
+// L1-WP14a (v060): one owner-only home per ACP agent, its keyless launch environment, sign-out and
+// removal. Declared here (an L1 file) until the L0-WP04 lane module tree lands; it then moves to
+// `lanes/l1/mod.rs` unchanged.
+#[path = "agent_auth.rs"]
+pub mod agent_auth;
+
 // HUP-S3.3 + S3.7: personas + track workflows (child module: reuses the bearer-authed control).
 #[path = "hermes_personas.rs"]
 pub mod personas;
@@ -2850,6 +2917,10 @@ mod session_tests {
 #[cfg(test)]
 mod tests {
     include!("hermes_tests.rs");
+    // L1-WP01 CH-5 characterization (LQ registry).
+    include!("lanes/l1/characterization/hermes_spec_env_keyless_tests.rs");
+    // L1-WP01 CH-10 characterization (LQ registry): the headless dispatcher, through its public API.
+    include!("lanes/l1/characterization/headless_never_approves_tests.rs");
 }
 
 #[cfg(test)]

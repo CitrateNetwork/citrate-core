@@ -428,6 +428,61 @@ describe("every height is covered by the selected-parent walk (review round 1, i
   });
 });
 
+// 2026-11-24 (0.5.9 Linux aarch64, r1007 at 525k blocks): in bounded mode the network's head can be
+// more than --walk-limit above the anchor, so its walk from the tip never reaches it. The anchor is
+// then checked from the node's side: its walk to block 0, its anchor block by hash on the network,
+// and the network's by-number block at every K-th height and the anchor.
+describe("bounded mode with the network head beyond --walk-limit (anchored prefix)", () => {
+  const anchored = (extra = {}) => {
+    remote.head = 5000;
+    return run({ blocks: "1000", every: "100", extra: ["--walk-limit", "200"], behaviour: { headMax: 1010, ...extra } });
+  };
+
+  it("passes: the network serves the node's anchor block, and every K-th height is the same block by number", async () => {
+    const r = await anchored();
+    expect(r.code, r.stderr).toBe(0);
+    expect(failed(r.v)).toEqual([]);
+    expect(r.v.sync.walk).toMatchObject({ method: "node walk + anchor by hash", reaches_genesis: true, error: null, remote_blocks: 1 });
+    expect(r.v.sync.anchor.height).toBe(1004);
+    const heights = r.v.sync.by_number.map((x) => x.height);
+    expect(heights).toEqual([0, 100, 200, 300, 400, 500, 600, 700, 800, 900, 1000, 1004]);
+    expect(r.v.sync.by_number.every((x) => x.node === x.network)).toBe(true);
+    expect(r.v.sync.checked_heights).toEqual(heights);
+    expect(r.v.rules.find((x) => x.rule === "agrees").detail).toMatch(/serves the node's block 0x[0-9a-f]{64} at height 1004/);
+  });
+
+  it("fails a node on a fork: the network does not have its anchor block", async () => {
+    const r = await anchored({ forkAt: 450 });
+    expect(r.code).toBe(1);
+    expect(failed(r.v)).toEqual(["agrees"]);
+    expect(r.v.sync.mismatches[0].height).toBe(1004);
+  });
+
+  it("fails when a sampled height names another block by number (strict: never a pass on a by-number doubt)", async () => {
+    remote.decoyEvery = 300;
+    const r = await anchored();
+    expect(r.code).toBe(1);
+    expect(failed(r.v)).toEqual(["agrees"]);
+    expect(r.v.sync.mismatches[0].height).toBe(300);
+  });
+
+  it("fails a node whose walk does not reach the profile genesis", async () => {
+    const r = await anchored({ missing: [1, 500] });
+    expect(r.code).toBe(1);
+    expect(failed(r.v)).toEqual(["agrees"]);
+    expect(r.v.sync.walk.error).toMatch(/the node's selected-parent walk stopped at height \d+/);
+  });
+
+  it("walks from the tip as before when the network head is within --walk-limit", async () => {
+    remote.head = 1100;
+    const r = await run({ blocks: "1000", every: "100", extra: ["--walk-limit", "200"], behaviour: { headMax: 1010 } });
+    expect(r.code, r.stderr).toBe(0);
+    expect(r.v.sync.walk.method).toBeUndefined();
+    expect(r.v.sync.by_number).toBeUndefined();
+    expect(r.v.sync.walk.remote_blocks).toBeGreaterThan(0);
+  });
+});
+
 describe("every error path writes a verdict (review round 1, item 2)", () => {
   it("accepts a relative --node-bin", async () => {
     const { bin } = node();
@@ -551,5 +606,106 @@ describe("tripwire: the network lives in the K6 profile and the member config on
     }
     expect(files.length).toBeGreaterThan(20);
     expect(hits).toEqual([]);
+  });
+});
+
+// CORE-N5/N6 (0.5.3, r1007): the clean-machine cold sync of a pruned member on r1007 also proves
+// the node is the build the cut pinned (its consensus fingerprint) and that it did not end wedged.
+// Several harness runs per case: a longer limit than the file's 60 s per-case default.
+describe("r1007 acceptance (CORE-N6)", { timeout: 240_000 }, () => {
+  const FP = "0x" + "7f".repeat(16);
+  const identity = (over = {}) => ({ consensusFingerprint: FP, chainId: "0x9d0c", genesisHash: GENESIS, ...over });
+
+  it("a profile with memberPruneRetain gets the pruned chain store the app writes (CORE-N5)", async () => {
+    const r = await run({ prof: profile({ memberPruneRetain: 10000 }) });
+    expect(r.v.verdict, r.stderr).toBe("PASS");
+    const storage = r.rec.config.match(/\[storage\]([^[]*)/s)[1];
+    expect(storage).toMatch(/^pruning = true$/m);
+    expect(storage).toMatch(/^keep_blocks = 10000$/m);
+    // Without it, the template's full history.
+    const full = await run();
+    const s2 = full.rec.config.match(/\[storage\]([^[]*)/s)[1];
+    expect(s2).toMatch(/^pruning = false$/m);
+    expect(s2).toMatch(/^keep_blocks = 100000$/m);
+  });
+
+  it("a profile with nodeCheckpoint gets the [checkpoint] values the app writes (r1007 cut)", async () => {
+    const r = await run({ prof: profile({ nodeCheckpoint: { interval: 50, committeeSize: 100, voteDepth: 3 } }) });
+    expect(r.v.verdict, r.stderr).toBe("PASS");
+    const cp = r.rec.config.match(/\[checkpoint\]([^[]*)/s)[1];
+    expect(cp).toMatch(/^interval = 50$/m);
+    expect(cp).toMatch(/^committee_size = 100$/m);
+    expect(cp).toMatch(/^vote_depth = 3$/m);
+    // Without it, the template's section, and no vote_depth line.
+    const plain = (await run()).rec.config.match(/\[checkpoint\]([^[]*)/s)[1];
+    expect(plain).not.toMatch(/vote_depth/);
+    const bad = await run({ prof: profile({ nodeCheckpoint: { interval: 0, committeeSize: 100, voteDepth: 3 } }) });
+    expect(bad.code).toBe(2);
+    expect(bad.v.rules[0].detail).toMatch(/nodeCheckpoint/);
+  });
+
+  it("refuses a member retention below the 10,000-block undo window", async () => {
+    const r = await run({ prof: profile({ memberPruneRetain: 9999 }) });
+    expect(r.code).toBe(2);
+    expect(r.v.rules[0]).toMatchObject({ rule: "profile", status: "FAIL" });
+    expect(r.v.rules[0].detail).toMatch(/memberPruneRetain/);
+  });
+
+  it("--expect-fingerprint: the node must report exactly that consensus fingerprint", async () => {
+    const ok = await run({ behaviour: { identity: identity() }, extra: ["--expect-fingerprint", FP] });
+    expect(ok.v.verdict, ok.stderr).toBe("PASS");
+    expect(status(ok.v, "fingerprint")).toBe("ok");
+    const other = await run({ behaviour: { identity: identity({ consensusFingerprint: "0x" + "01".repeat(16) }) }, extra: ["--expect-fingerprint", FP] });
+    expect(failed(other.v)).toEqual(["fingerprint"]);
+    const none = await run({ extra: ["--expect-fingerprint", FP] });
+    expect(failed(none.v)).toEqual(["fingerprint"]);
+    expect(none.v.rules.find((x) => x.rule === "fingerprint").detail).toMatch(/not report/);
+    // Not asked: skipped, never a pass.
+    expect(status((await run()).v, "fingerprint")).toBe("skip");
+  });
+
+  it("a node that reports syncState wedged fails; a node without syncState skips the rule", async () => {
+    const wedged = await run({ behaviour: { identity: identity({ syncState: { state: "wedged", reason: "dead branch", forkDepth: 40 } }) } });
+    expect(failed(wedged.v)).toEqual(["not_wedged"]);
+    const synced = await run({ behaviour: { identity: identity({ syncState: { state: "synced", reason: null, forkDepth: null } }) } });
+    expect(synced.v.verdict, synced.stderr).toBe("PASS");
+    expect(status(synced.v, "not_wedged")).toBe("ok");
+    expect(status((await run()).v, "not_wedged")).toBe("skip");
+  });
+});
+
+// core#611 item 6: a `[checkpoint]` header with a trailing comment is the same table, as it is for
+// the app's renderer (network_profile.rs set_table_keys matches the header by prefix).
+describe("section headers with a trailing comment (core#611)", () => {
+  const call = (fn, text) =>
+    py([
+      "-I",
+      "-c",
+      `import importlib.util, json, sys
+spec = importlib.util.spec_from_file_location("cold_sync", sys.argv[1])
+m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+try:
+    print(json.dumps({"ok": m.${fn}(sys.argv[2], "checkpoint", "vote_depth", "3")}))
+except m.Refused as e:
+    print(json.dumps({"refused": str(e)}))`,
+      script,
+      text,
+    ]);
+
+  it("set_or_add_in_section finds [checkpoint] # comment and adds the key there", async () => {
+    const r = await call("set_or_add_in_section", "[chain]\nchain_id = 40204\n\n[checkpoint] # compiled values\ninterval = 50\ncommittee_size = 100\n\n[rpc]\nport = 1\n");
+    const out = JSON.parse(r.stdout);
+    expect(out.ok, r.stderr + r.stdout).toBeDefined();
+    expect(out.ok).toMatch(/\[checkpoint\] # compiled values\ninterval = 50\ncommittee_size = 100\nvote_depth = 3\n/);
+  });
+
+  it("set_in_section sets a key under a commented header, and still refuses a missing table", async () => {
+    const ok = JSON.parse((await call("set_in_section", "[checkpoint]   # note\nvote_depth = 1\n")).stdout);
+    expect(ok.ok).toBe("[checkpoint]   # note\nvote_depth = 3\n");
+    const missing = JSON.parse((await call("set_in_section", "[chain]\nchain_id = 1\n")).stdout);
+    expect(missing.refused).toMatch(/no \[checkpoint\] section/);
+    // A longer table name is not this table.
+    const other = JSON.parse((await call("set_in_section", "[checkpointing]\nvote_depth = 1\n")).stdout);
+    expect(other.refused).toMatch(/no \[checkpoint\] section/);
   });
 });
