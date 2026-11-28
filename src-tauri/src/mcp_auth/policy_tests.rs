@@ -91,7 +91,8 @@ fn an_unverified_read_only_claim_cannot_authorize_a_call_with_writes_off() {
             &claims_read,
             false,
             &[],
-            Some("read")
+            Some("read"),
+            " "
         ),
         Decision::Blocked(WRITES_OFF)
     );
@@ -192,7 +193,8 @@ fn a_tool_needing_a_scope_that_was_not_granted_is_unavailable() {
             &none,
             true,
             &["write"],
-            Some("read")
+            Some("read"),
+            " "
         ),
         Decision::Blocked(SCOPE_NOT_GRANTED)
     );
@@ -204,15 +206,17 @@ fn a_tool_needing_a_scope_that_was_not_granted_is_unavailable() {
             &none,
             false,
             &["read"],
-            Some("read")
+            Some("read"),
+            " "
         ),
         Decision::Allow
     );
     assert_eq!(
-        decide_scoped(&url(UNLISTED), "x", &none, false, &[], Some("read")),
+        decide_scoped(&url(UNLISTED), "x", &none, false, &[], Some("read"), " "),
         Decision::Blocked(WRITES_OFF)
     );
-    // A grant carrying every required scope (space or comma separated) never blocks on scope.
+    // A grant carrying every required scope, split on the provider's separator, never blocks
+    // on scope. A comma-joined grant from a space-separated provider is one scope token.
     assert_eq!(
         decide_scoped(
             &gmail,
@@ -220,9 +224,34 @@ fn a_tool_needing_a_scope_that_was_not_granted_is_unavailable() {
             &none,
             false,
             &["gmail.readonly", "gmail.metadata"],
-            Some("gmail.metadata,gmail.readonly")
+            Some("gmail.metadata,gmail.readonly"),
+            ","
         ),
         Decision::Allow
+    );
+    assert_eq!(
+        decide_scoped(
+            &gmail,
+            "search_threads",
+            &none,
+            false,
+            &["gmail.readonly", "gmail.metadata"],
+            Some("gmail.metadata gmail.readonly"),
+            " "
+        ),
+        Decision::Allow
+    );
+    assert_eq!(
+        decide_scoped(
+            &gmail,
+            "search_threads",
+            &none,
+            false,
+            &["gmail.readonly", "gmail.metadata"],
+            Some("gmail.metadata,gmail.readonly"),
+            " "
+        ),
+        Decision::Blocked(SCOPE_NOT_GRANTED)
     );
 }
 
@@ -240,7 +269,8 @@ fn a_required_scope_that_was_never_requested_blocks_the_tool() {
             &none,
             true,
             &["write"],
-            Some("read")
+            Some("read"),
+            " "
         ),
         Decision::Blocked(SCOPE_NOT_GRANTED)
     );
@@ -252,18 +282,19 @@ fn a_required_scope_that_was_never_requested_blocks_the_tool() {
             &none,
             false,
             &["gmail.read"],
-            Some("gmail.readonly")
+            Some("gmail.readonly"),
+            " "
         ),
         Decision::Blocked(SCOPE_NOT_GRANTED)
     );
     // No stated grant: a known requirement cannot be shown to be met.
     assert_eq!(
-        decide_scoped(&gmail, "search_threads", &none, false, &["read"], None),
+        decide_scoped(&gmail, "search_threads", &none, false, &["read"], None, " "),
         Decision::Blocked(SCOPE_NOT_GRANTED)
     );
     // No known requirement and no stated grant: the normal decision.
     assert_eq!(
-        decide_scoped(&gmail, "search_threads", &none, false, &[], None),
+        decide_scoped(&gmail, "search_threads", &none, false, &[], None, " "),
         Decision::Allow
     );
 }

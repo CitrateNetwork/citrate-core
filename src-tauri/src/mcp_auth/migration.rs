@@ -30,17 +30,24 @@ pub(crate) fn github_needs_migration(vault: &CustodyVault) -> bool {
     old && !new
 }
 
-/// After a GitHub MCP connect attempt: clear the 0.5.x slot only if the connect succeeded and
-/// the new record is readable. Returns whether the old slot was cleared.
+/// After a GitHub MCP connect attempt: clear the 0.5.x slot only if the connect succeeded under
+/// the GitHub connector id and the sealed record is that connection: readable, bound to the
+/// resource the outcome reports, and serving the configured GitHub MCP endpoint
+/// ([`GITHUB_MCP_READONLY`]). A success under the `github` id for another MCP resource keeps the
+/// old token. Returns whether the old slot was cleared.
 pub(crate) fn finish_github_migration(
     vault: &CustodyVault,
     outcome: &Result<Connected, McpAuthError>,
 ) -> Result<bool, McpAuthError> {
-    match outcome {
-        Ok(c) if c.connector_id == GITHUB_CONNECTOR => {}
+    let connected = match outcome {
+        Ok(c) if c.connector_id == GITHUB_CONNECTOR => c,
         _ => return Ok(false),
+    };
+    let rec = store::read(vault, GITHUB_CONNECTOR)?;
+    let github = url::Url::parse(GITHUB_MCP_READONLY).map_err(|_| McpAuthError::InsecureUrl)?;
+    if rec.resource != connected.resource || !rec.serves(&github) {
+        return Ok(false);
     }
-    store::read(vault, GITHUB_CONNECTOR)?;
     vault
         .clear_slot(&slot(Service::GitHub))
         .map_err(|_| McpAuthError::Vault)?;

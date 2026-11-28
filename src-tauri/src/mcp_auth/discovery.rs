@@ -110,9 +110,13 @@ pub(crate) fn canonical_key(u: &Url) -> String {
     )
 }
 
-/// Whether the resource identifier `resource` covers `endpoint`: same origin, and the endpoint
-/// path is the resource path or below it (matrix quirks 1 and 2). Nothing else does.
+/// Whether the resource identifier `resource` covers `endpoint`: the two are one identifier
+/// ([`canonical_key`], query included), or, for a resource without a query, same origin and the
+/// endpoint path is the resource path or below it (matrix quirks 1 and 2). Nothing else does.
 pub(crate) fn resource_covers(resource: &Url, endpoint: &Url) -> bool {
+    if canonical_key(resource) == canonical_key(endpoint) {
+        return true;
+    }
     if resource.origin() != endpoint.origin() || resource.query().is_some() {
         return false;
     }
@@ -131,6 +135,11 @@ pub(crate) fn issuers_match(a: &str, b: &str) -> bool {
 
 /// The protected resource metadata URLs to try, in the specification's order: the challenge's
 /// `resource_metadata` when present (and then only it); otherwise the path form, then the root.
+///
+/// The path form inserts the well-known suffix between the host and the endpoint's path and
+/// query, each kept exactly as it is (RFC 9728 section 3.1): `/tenant/mcp/` stays
+/// `/tenant/mcp/`. Only a path that is a lone `/` (the slash following the host) is dropped.
+/// The provider tolerance of [`resource_covers`] never changes which document is fetched.
 pub(crate) fn prm_candidates(
     endpoint: &Url,
     challenge: Option<&Challenge>,
@@ -139,10 +148,21 @@ pub(crate) fn prm_candidates(
         return Ok(vec![http::parse_checked(raw)?]);
     }
     let mut out = Vec::new();
-    let path = endpoint.path().trim_end_matches('/');
+    let path = match endpoint.path() {
+        "/" => "",
+        p => p,
+    };
+    let query = endpoint
+        .query()
+        .map(|q| format!("?{q}"))
+        .unwrap_or_default();
     let origin = endpoint.origin().ascii_serialization();
-    if !path.is_empty() {
-        out.push(well_known(&origin, "oauth-protected-resource", path)?);
+    if !path.is_empty() || !query.is_empty() {
+        out.push(well_known(
+            &origin,
+            "oauth-protected-resource",
+            &format!("{path}{query}"),
+        )?);
     }
     out.push(well_known(&origin, "oauth-protected-resource", "")?);
     Ok(out)
@@ -258,17 +278,36 @@ pub(crate) struct Discovered {
     pub auth_server: AsMetadata,
 }
 
+/// Whether a metadata URL's answer confirms that no document is published there (RFC 8414
+/// section 3.2 and RFC 9728 section 3.2 define only the 200 answer; `404 Not Found` and
+/// `410 Gone` are the statuses that mean "none here"). Every other status (a 5xx outage, a 3xx
+/// that is never followed, a 401 or 429) says nothing about absence.
+fn confirms_absence(status: u16) -> bool {
+    matches!(status, 404 | 410)
+}
+
 /// Discover `endpoint`. `fallback_metadata` supplies the metadata for an issuer whose server
 /// publishes none at the well-known URLs (a fixed client row, see `registration`); it is asked
-/// only after every specification URL failed.
+/// only when every specification URL confirmed absence ([`confirms_absence`]). A network error,
+/// a timeout or any other status at one of them means the issuer is unavailable: discovery then
+/// fails with that error (an HTTP status becomes `Network`) and never substitutes fixed
+/// endpoints for a document it could not check.
+///
+/// The probe is read for its status and `WWW-Authenticate` challenge only; its body is never
+/// read or parsed (an MCP server may answer `initialize` with an event stream that stays open).
 pub(crate) fn discover(
     net: &dyn McpHttp,
     endpoint: &Url,
     fallback_metadata: &dyn Fn(&str) -> Option<AsMetadata>,
 ) -> Result<Discovered, McpAuthError> {
     http::check_url(endpoint)?;
-    let probe = http::send(net, endpoint, Request::Probe)?;
-    let challenge = match (probe.status, probe.www_authenticate.as_deref()) {
+    // Status and challenge only; the body is dropped unread.
+    let http::Reply {
+        status,
+        www_authenticate,
+        ..
+    } = http::send(net, endpoint, Request::Probe)?;
+    let challenge = match (status, www_authenticate.as_deref()) {
         (401 | 403, Some(h)) => parse_www_authenticate(h),
         _ => None,
     };
@@ -295,20 +334,29 @@ pub(crate) fn discover(
         .ok_or(McpAuthError::BadMetadata("authorization_servers"))?;
     let as_parsed = http::parse_checked(as_url)?;
     let mut meta = None;
+    // The first sign that the issuer is unavailable rather than publishing nothing.
+    let mut unavailable = None;
     for url in as_metadata_candidates(&as_parsed)? {
         let reply = match http::send(net, &url, Request::Get) {
             Ok(r) => r,
-            Err(McpAuthError::Network | McpAuthError::Timeout) => continue,
+            Err(e @ (McpAuthError::Network | McpAuthError::Timeout)) => {
+                unavailable.get_or_insert(e);
+                continue;
+            }
             Err(e) => return Err(e),
         };
         if reply.status == 200 {
             meta = Some(parse_as_metadata(&reply.body, as_url)?);
             break;
         }
+        if !confirms_absence(reply.status) {
+            unavailable.get_or_insert(McpAuthError::Network);
+        }
     }
-    let auth_server = match meta {
-        Some(m) => m,
-        None => fallback_metadata(as_url.as_str())
+    let auth_server = match (meta, unavailable) {
+        (Some(m), _) => m,
+        (None, Some(e)) => return Err(e),
+        (None, None) => fallback_metadata(as_url.as_str())
             .ok_or(McpAuthError::BadMetadata("authorization server metadata"))?,
     };
     let scopes = match challenge.and_then(|c| c.scope) {

@@ -203,7 +203,9 @@ pub(crate) const SCOPE_NOT_GRANTED: &str =
 /// denied (the record's `missing_scopes` only explains a partial consent to the member). When the
 /// server did not state its grant, a known requirement cannot be shown to be met and the tool is
 /// unavailable. A tool with no known requirement falls through to [`decide`], and a call the
-/// server then refuses with `insufficient_scope` goes to the step-up notice.
+/// server then refuses with `insufficient_scope` goes to the step-up notice. `scope_sep` is the
+/// provider's scope separator for that record (`token_source::scope_sep_of`: a comma for Slack,
+/// a space otherwise).
 pub(crate) fn decide_scoped(
     server: &Url,
     tool: &str,
@@ -211,9 +213,12 @@ pub(crate) fn decide_scoped(
     writes_enabled: bool,
     required: &[&str],
     granted: Option<&str>,
+    scope_sep: &str,
 ) -> Decision {
     if !required.is_empty() {
-        let have = granted.map(split_scopes).unwrap_or_default();
+        let have = granted
+            .map(|g| split_scopes(g, scope_sep))
+            .unwrap_or_default();
         if required.iter().any(|r| !have.contains(r)) {
             return Decision::Blocked(SCOPE_NOT_GRANTED);
         }
