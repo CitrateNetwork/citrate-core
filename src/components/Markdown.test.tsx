@@ -146,6 +146,15 @@ describe("L4-WP12 Markdown: bare URLs", () => {
     }
   });
 
+  it("long_punctuation_tail_stays_linear", () => {
+    const md = "https://citrate.ai/x" + ")".repeat(50_000) + ".".repeat(50_000);
+    const t0 = Date.now();
+    const box = dom(md);
+    expect(Date.now() - t0).toBeLessThan(2000);
+    expect(box.querySelector("a")!.getAttribute("href")).toBe("https://citrate.ai/x");
+    expect(box.textContent).toBe(md);
+  });
+
   it("url_inside_inline_code_not_linked", () => {
     const box = dom("run `curl https://citrate.ai/rpc` now");
     expect(box.querySelector("a")).toBeNull();

@@ -36,13 +36,23 @@ function safeHref(url: string): string | null {
 /** A bare URL without the punctuation after it: `.,;:!?'"*_~` always (GFM's set plus quotes), `)` unless it closes
  *  a `(` inside the URL (https://en.wikipedia.org/wiki/Foo_(bar)). */
 function trimUrl(url: string): string {
-  let u = url;
-  for (;;) {
-    const last = u[u.length - 1];
-    if (".,;:!?'\"*_~".includes(last)) u = u.slice(0, -1);
-    else if (last === ")" && (u.match(/\(/g)?.length ?? 0) < (u.match(/\)/g)?.length ?? 0)) u = u.slice(0, -1);
-    else return u;
+  // Paren counts are taken once and kept up to date, so a long run of ")" stays linear.
+  let open = 0;
+  let close = 0;
+  for (const c of url) {
+    if (c === "(") open++;
+    else if (c === ")") close++;
   }
+  let end = url.length;
+  while (end > 0) {
+    const last = url[end - 1];
+    if (".,;:!?'\"*_~".includes(last)) end--;
+    else if (last === ")" && open < close) {
+      end--;
+      close--;
+    } else break;
+  }
+  return url.slice(0, end);
 }
 
 /** A maker returns the node, and optionally how much of the match it used (the rest is re-read as
