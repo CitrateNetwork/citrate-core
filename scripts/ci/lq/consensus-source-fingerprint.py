@@ -40,7 +40,7 @@ Usage:
 
 Exit: 0 ok, 1 fingerprint differs (--require) or the source cannot be fingerprinted (no Cargo.lock,
 no citrate-node package, an ambiguous lock dependency, an unreadable rust-toolchain.toml), 2 usage,
-3 a rev the checkout does not have (the only code scripts/component-pins.mjs treats as "not here").
+3 a rev the checkout does not have (the only code a caller may read as "not here, skip").
 The chain checkout is only read (rev-parse, ls-tree, show), never checked out or built.
 """
 import argparse

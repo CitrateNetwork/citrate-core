@@ -37,9 +37,9 @@ python3 -I scripts/ci/lq/consensus-source-fingerprint.py --chain <citrate-chain 
   represented only by this value, so a lockfile move outside the node's closure changes nothing.
 - git_sha is not an input: identical trees give identical values. The binary's compiled-in
   inputs are still checked by `scripts/ci/consensus-fingerprint.py` (the git_sha recompute).
-- `scripts/component-pins.mjs` reads class A for `NODE_CONSENSUS_PATHS` (the build-sidecar guard)
-  and, when the sibling chain checkout has both revs, refuses a node target rev whose `rules_fp`
-  differs from the base's.
+- Requested of L0 (seam, `scripts/component-pins.mjs` is L0's file): read class A for
+  `NODE_CONSENSUS_PATHS` (the build-sidecar guard) and refuse a node target rev whose `rules_fp`
+  differs from the base's when the sibling chain checkout has both revs (exit 3 = rev not there).
 
 Recorded 2026-11-28 (base: the network cut's `chainRev` 68434069):
 

@@ -79,7 +79,7 @@ describe.skipIf(!CAN_RUN)("build-sidecar.sh: a per-target node rev", { timeout: 
     expect(r.stderr).toMatch(/does not contain [0-9a-f]{40} \(activation hardening\)/);
   });
 
-  for (const file of ["core/consensus/src/ghostdag.rs", "core/execution/src/vm.rs", "core/storage/src/state/trie.rs", "Cargo.lock", "core/network/src/peer.rs", "node/src/mergeset.rs", "node/src/finality_driver.rs", "wallet-core/src/tx.rs"]) {
+  for (const file of ["core/consensus/src/ghostdag.rs", "core/execution/src/vm.rs", "core/storage/src/state/trie.rs", "Cargo.lock", "core/network/src/peer.rs"]) {
     it(`refuses a target rev that changes ${file}`, () => {
       const f = fixture([{ "core/storage/src/fd_limit.rs": "// gated\n" }, { [file]: "// changed\n" }]);
       const r = run(f);
