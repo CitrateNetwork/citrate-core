@@ -5,3 +5,6 @@
 //! `commands/l2.rs`. Modules that predate 0.6.0 keep their `mod` line in lib.rs.
 
 pub(crate) mod hooks;
+
+/// The HIC policy engine (L2-WP03).
+pub(crate) mod hic;
