@@ -47,6 +47,13 @@ pub fn to_string(v: &Value) -> String {
     serde_json::to_string(&Sorted(v)).unwrap_or_else(|_| v.to_string())
 }
 
+/// `serialize_with` form of [`to_string`] for a `Value` field inside a derived struct: the field's
+/// object keys come out sorted at every depth while the struct's own fields keep their declared
+/// order. Use it on a field whose serialized bytes are hashed (for example a dataset row).
+pub fn serialize_sorted<S: Serializer>(v: &Value, s: S) -> Result<S::Ok, S::Error> {
+    Sorted(v).serialize(s)
+}
+
 #[cfg(test)]
 #[path = "canonical_json_tests.rs"]
 mod tests;

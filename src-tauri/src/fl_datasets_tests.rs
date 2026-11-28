@@ -1669,3 +1669,27 @@ fn dedupe_ignores_the_key_order_of_a_row() {
     assert_eq!(removed, 1, "the reordered copy is a duplicate");
     assert_eq!(kept, vec![rows[0].clone(), rows[2].clone()]);
 }
+
+/// L0-WP10a (review finding): the rows file is hashed into `contentHash`, so a row's bytes must not
+/// depend on the key order of the line it was read from. The envelope keeps its field order
+/// (`source`, then `data`) and `data` is key-sorted at every depth, the bytes every build wrote
+/// before preserve_order was linked. Expected digest computed outside Rust (Python hashlib.sha256).
+#[test]
+fn row_bytes_and_content_hash_ignore_the_key_order_of_the_source_line() {
+    let row = |text: &str| Row {
+        source: "sub/rows.jsonl".into(),
+        data: serde_json::from_str(text).expect("json"),
+    };
+    let first = r#"{"q":"when","n":{"y":[{"d":1,"c":2}],"x":2},"a":"march"}"#;
+    let second = r#"{"a":"march","q":"when","n":{"x":2,"y":[{"c":2,"d":1}]}}"#;
+    let a = rows_bytes(&[row(first)]).expect("bytes");
+    let b = rows_bytes(&[row(second)]).expect("bytes");
+    let want = "{\"source\":\"sub/rows.jsonl\",\"data\":{\"a\":\"march\",\"n\":{\"x\":2,\"y\":[{\"c\":2,\"d\":1}]},\"q\":\"when\"}}\n";
+    assert_eq!(String::from_utf8(a.clone()).expect("utf8"), want);
+    assert_eq!(a, b, "reordered source keys give the same row bytes");
+    assert_eq!(
+        sha256_hex(&a),
+        "0x8cd283f30c87f4158bf2c4d3b0a3b3bbc64ddfcb8cdf24c61d8b97bf6845bfff",
+        "the contentHash an earlier build gave these rows"
+    );
+}

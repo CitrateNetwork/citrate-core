@@ -301,6 +301,10 @@ pub struct Manifest {
 #[serde(deny_unknown_fields)]
 pub struct Row {
     pub source: String,
+    /// Written key-sorted: the rows file is hashed into `contentHash`, and serde_json's
+    /// preserve_order (linked through the ACP SDK) would otherwise write the source key order,
+    /// so the same row read from a reordered line would hash differently (L0-WP10a).
+    #[serde(serialize_with = "crate::lanes::l0::canonical_json::serialize_sorted")]
     pub data: serde_json::Value,
 }
 
