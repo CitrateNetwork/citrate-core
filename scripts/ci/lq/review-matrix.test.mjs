@@ -229,3 +229,84 @@ describe("CLI", () => {
     expect(selfTest().failures).toEqual([]);
   });
 });
+
+// LQ-WP18b (owner merge policy 2026-11-28): required reviews are removed, so the check is advisory.
+// It never fails the job, never runs on merge_group, and warns on D-1 category paths.
+describe("advisory mode (LQ-WP18b)", () => {
+  let dir;
+  afterEach(() => { if (dir) fs.rmSync(dir, { recursive: true, force: true }); dir = undefined; });
+  const git = (...a) => execFileSync("git", a, { cwd: dir, encoding: "utf8" });
+  const scratch = (file, text = "x\n") => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), "lq-review-adv-"));
+    git("init", "-q", "-b", "main");
+    git("config", "user.email", "t@t"); git("config", "user.name", "t"); git("config", "commit.gpgsign", "false");
+    fs.writeFileSync(path.join(dir, "README.md"), "x\n");
+    git("add", "README.md"); git("commit", "-qm", "base");
+    git("checkout", "-qb", "feat/x");
+    fs.mkdirSync(path.dirname(path.join(dir, file)), { recursive: true });
+    fs.writeFileSync(path.join(dir, file), text);
+    git("add", file); git("commit", "-qm", "head");
+  };
+  const run = (env, ...a) => spawnSync(process.execPath, [SCRIPT, ...a], { cwd: dir, encoding: "utf8", env: { ...process.env, ...env } });
+
+  it("a PR body with no review record exits 0 with a notice and writes outputs", () => {
+    scratch("docs/a.md");
+    const f = path.join(dir, "body.md");
+    const out = path.join(dir, "out.txt");
+    const sum = path.join(dir, "summary.md");
+    fs.writeFileSync(f, "## Summary\n\nno record\n");
+    const r = run({ GITHUB_OUTPUT: out, GITHUB_STEP_SUMMARY: sum }, "check", "--advisory", "--base", "main", "--root", dir, "--body", f);
+    expect(r.status, r.stdout + r.stderr).toBe(0);
+    expect(r.stdout).toMatch(/^::notice title=lq \/ review-record \(advisory\)::1 gap\(s\)/m);
+    expect(r.stdout).not.toMatch(/^::error/m);
+    expect(fs.readFileSync(out, "utf8")).toMatch(/^record=incomplete$/m);
+    expect(fs.readFileSync(sum, "utf8")).toMatch(/advisory, not blocking/);
+  });
+
+  it("a D-1 path (signing, money, consensus) is a warning annotation, still exit 0", () => {
+    for (const [file, cat] of [["src-tauri/src/updater_signing.rs", "crypto/signing/secret-key"], ["kit/src/payout.rs", "money/payout/authz"], ["release/network-cut.json", "chain-consensus"]]) {
+      scratch(file);
+      const f = path.join(dir, "body.md");
+      const out = path.join(dir, "out.txt");
+      fs.writeFileSync(f, "no record\n");
+      const r = run({ GITHUB_OUTPUT: out }, "check", "--advisory", "--base", "main", "--root", dir, "--body", f);
+      expect(r.status, file).toBe(0);
+      expect(r.stdout, file).toContain(`::warning title=D-1 ${cat}::`);
+      expect(fs.readFileSync(out, "utf8"), file).toContain(`d1=${cat}`);
+      fs.rmSync(dir, { recursive: true, force: true }); dir = undefined;
+    }
+  });
+
+  it("a plain change has no D-1 warning; a complete record says so", () => {
+    scratch(".github/workflows/ci.yml", "name: ci\n");
+    const f = path.join(dir, "body.md");
+    fs.writeFileSync(f, two(["differential-review", "agentic-actions-auditor"]));
+    const r = run({}, "check", "--advisory", "--base", "main", "--root", dir, "--body", f);
+    expect(r.status).toBe(0);
+    expect(r.stdout).toContain("review record complete");
+    expect(r.stdout).not.toMatch(/::warning/);
+  });
+
+  it("an unreadable input (bad base) still exits 0 in advisory mode", () => {
+    scratch("docs/a.md");
+    const r = run({}, "check", "--advisory", "--base", "no-such-ref", "--root", dir, "--body", "/nonexistent");
+    expect(r.status).toBe(0);
+    expect(r.stdout).toMatch(/::notice title=lq \/ review-record \(advisory\)::could not evaluate/);
+  });
+
+  it("without --advisory the check still refuses (exit 1)", () => {
+    scratch("docs/a.md");
+    const f = path.join(dir, "body.md");
+    fs.writeFileSync(f, "no record\n");
+    expect(run({}, "check", "--base", "main", "--root", dir, "--body", f).status).toBe(1);
+  });
+
+  it("the workflow is advisory: no merge_group trigger, --advisory, the step cannot fail the job", () => {
+    const wf = fs.readFileSync(path.join(here, "..", "..", "..", ".github", "workflows", "lq-review-record.yml"), "utf8");
+    const code = wf.split("\n").filter((l) => !/^\s*#/.test(l)).join("\n");
+    expect(code).not.toMatch(/merge_group/);
+    expect(code).toMatch(/review-matrix\.mjs" check --advisory --from-event/);
+    expect(code).toMatch(/continue-on-error: true/);
+    expect(code).toMatch(/\n\s+exit 0\s*$/m);
+  });
+});
