@@ -31,7 +31,7 @@ use sha2::Digest as _;
 use crate::catalog::{catalog_trust_root_from, CatalogError, PRODUCTION_CATALOG_PUBKEY};
 use crate::error::ComponentError;
 use crate::key::TrustRoot;
-use crate::manifest::{is_https_url, verify_detached};
+use crate::manifest::verify_detached;
 
 pub const SUBREGISTRY_SCHEMA: u32 = 1;
 /// Trusted-comment domain of a subregistry signature.
@@ -339,9 +339,11 @@ fn is_pinned_version(s: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'+' | b'-' | b'_'))
 }
 
-/// An npm, PyPI or OCI identifier: no spaces, quotes, shell metacharacters or `..`.
-fn is_package_identifier(s: &str) -> bool {
-    !s.is_empty()
+/// An npm, PyPI or OCI identifier: no spaces, quotes, shell metacharacters or `..`. An OCI
+/// identifier names the repository only: a tag (`:tag` after the last `/`) or a digest (`@`) in it
+/// would bypass the pin in `version`.
+fn is_package_identifier(registry: RegistryType, s: &str) -> bool {
+    let shape = !s.is_empty()
         && s.len() <= 214
         && !s.contains("..")
         && s.bytes()
@@ -349,7 +351,158 @@ fn is_package_identifier(s: &str) -> bool {
             .is_some_and(|c| c.is_ascii_alphanumeric() || c == b'@')
         && s.bytes().all(|c| {
             c.is_ascii_alphanumeric() || matches!(c, b'@' | b'/' | b'.' | b'_' | b'-' | b':')
+        });
+    match registry {
+        RegistryType::Npm | RegistryType::Pypi => shape,
+        RegistryType::Oci => {
+            let last = s.rsplit('/').next().unwrap_or("");
+            shape && !s.contains('@') && !last.contains(':')
+        }
+    }
+}
+
+fn is_numeric_id(s: &str) -> bool {
+    !s.is_empty() && s.bytes().all(|c| c.is_ascii_digit()) && (s.len() == 1 || !s.starts_with('0'))
+}
+
+fn dot_ids_ok(s: &str, numeric_no_leading_zero: bool) -> bool {
+    s.split('.').all(|id| {
+        !id.is_empty()
+            && id.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
+            && (!numeric_no_leading_zero
+                || !id.bytes().all(|c| c.is_ascii_digit())
+                || is_numeric_id(id))
+    })
+}
+
+/// One exact npm release: SemVer 2.0 `MAJOR.MINOR.PATCH[-prerelease][+build]`. Ranges (`^1`,
+/// `1.x`, `>=1`), wildcards and dist-tags (`latest`, `next`) are not exact and resolve to
+/// different releases over time.
+fn is_npm_exact(s: &str) -> bool {
+    let (core_pre, build) = match s.split_once('+') {
+        Some((a, b)) => (a, Some(b)),
+        None => (s, None),
+    };
+    let (core, pre) = match core_pre.split_once('-') {
+        Some((a, b)) => (a, Some(b)),
+        None => (core_pre, None),
+    };
+    let parts: Vec<&str> = core.split('.').collect();
+    parts.len() == 3
+        && parts.into_iter().all(is_numeric_id)
+        && pre.is_none_or(|p| dot_ids_ok(p, true))
+        && build.is_none_or(|b| dot_ids_ok(b, false))
+}
+
+fn digits(s: &str) -> bool {
+    !s.is_empty() && s.bytes().all(|c| c.is_ascii_digit())
+}
+
+/// One exact PyPI release in PEP 440 normal form: `[N!]N(.N)*[{a|b|rc}N][.postN][.devN][+local]`.
+/// Specifiers (`>=`, `~=`, `==1.*`), wildcards and names are not exact.
+fn is_pypi_exact(s: &str) -> bool {
+    let (public, local) = match s.split_once('+') {
+        Some((a, b)) => (a, Some(b)),
+        None => (s, None),
+    };
+    if let Some(l) = local {
+        let ok = l.split('.').all(|seg| {
+            !seg.is_empty()
+                && seg
+                    .bytes()
+                    .all(|c| c.is_ascii_digit() || c.is_ascii_lowercase())
+        });
+        if !ok {
+            return false;
+        }
+    }
+    let mut rest = match public.split_once('!') {
+        Some((epoch, r)) if digits(epoch) => r,
+        Some(_) => return false,
+        None => public,
+    };
+    if let Some((r, dev)) = rest.rsplit_once(".dev") {
+        if !digits(dev) {
+            return false;
+        }
+        rest = r;
+    }
+    if let Some((r, post)) = rest.rsplit_once(".post") {
+        if !digits(post) {
+            return false;
+        }
+        rest = r;
+    }
+    let release_end = rest
+        .find(|c: char| !(c.is_ascii_digit() || c == '.'))
+        .unwrap_or(rest.len());
+    let (release, pre) = rest.split_at(release_end);
+    let release_ok = release.split('.').all(digits);
+    let pre_ok = pre.is_empty()
+        || ["rc", "a", "b"]
+            .iter()
+            .any(|tag| pre.strip_prefix(tag).is_some_and(digits));
+    release_ok && pre_ok
+}
+
+/// An immutable OCI image reference: `sha256:<64 lowercase hex>`. A tag (`1.0.0`, `latest`) can be
+/// re-pushed with different content.
+fn is_oci_digest(s: &str) -> bool {
+    s.strip_prefix("sha256:").is_some_and(is_sha256_hex)
+}
+
+/// A package `version` that names exactly one artifact under its registry's own rules.
+fn is_exact_pin(registry: RegistryType, s: &str) -> bool {
+    s.len() <= 128
+        && match registry {
+            RegistryType::Npm => is_npm_exact(s),
+            RegistryType::Pypi => is_pypi_exact(s),
+            RegistryType::Oci => is_oci_digest(s),
+        }
+}
+
+/// A DNS hostname: at least two dot-separated labels of letters, digits and `-` (1 to 63 chars,
+/// no leading or trailing `-`), at most 253 chars, and a top-level label that is not all digits.
+/// IP literals are refused: a curated remote names its publisher's domain.
+fn is_dns_host(h: &str) -> bool {
+    let labels: Vec<&str> = h.split('.').collect();
+    h.len() <= 253
+        && labels.len() >= 2
+        && labels.iter().all(|l| {
+            !l.is_empty()
+                && l.len() <= 63
+                && !l.starts_with('-')
+                && !l.ends_with('-')
+                && l.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
         })
+        && labels
+            .last()
+            .is_some_and(|tld| !tld.bytes().all(|c| c.is_ascii_digit()))
+}
+
+/// A remote endpoint: `https://<dns host>[:<port>]<path>`, with no credentials, no IP literal and
+/// an explicit port (when present) in 1..=65535. Printable ASCII only, at most 2048 chars. The
+/// authority is parsed, not prefix-matched: `https://:443/mcp` has no host and is refused.
+fn is_remote_url(s: &str) -> bool {
+    if s.len() > 2048 || !s.bytes().all(|c| c.is_ascii_graphic()) {
+        return false;
+    }
+    let Some(rest) = s.strip_prefix("https://") else {
+        return false;
+    };
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let (authority, tail) = rest.split_at(end);
+    if authority.contains(['@', '[', ']', '\\']) || tail.contains('\\') {
+        return false;
+    }
+    let (host, port) = match authority.split_once(':') {
+        Some((h, p)) => (h, Some(p)),
+        None => (authority, None),
+    };
+    let port_ok = port.is_none_or(|p| {
+        digits(p) && p.len() <= 5 && p.parse::<u32>().is_ok_and(|n| (1..=65_535).contains(&n))
+    });
+    is_dns_host(host) && port_ok
 }
 
 fn is_date(s: &str) -> bool {
@@ -396,17 +549,17 @@ fn validate_entry(e: &ServerEntry) -> Result<(), SubregistryError> {
         return Err(malformed(format!("{what}: too many remotes or packages")));
     }
     for r in &e.remotes {
-        if !is_https_url(&r.url) {
+        if !is_remote_url(&r.url) {
             return Err(malformed(format!(
                 "{what}: remote url must be https with a host"
             )));
         }
     }
     for p in &e.packages {
-        if !is_package_identifier(&p.identifier) {
+        if !is_package_identifier(p.registry_type, &p.identifier) {
             return Err(malformed(format!("{what}: package identifier")));
         }
-        if !is_pinned_version(&p.version) {
+        if !is_exact_pin(p.registry_type, &p.version) {
             return Err(malformed(format!(
                 "{what}: package {} must be pinned to an exact version",
                 p.identifier
