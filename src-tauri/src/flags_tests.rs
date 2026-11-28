@@ -60,7 +60,59 @@ fn table() -> Table {
 }
 
 fn read_repo(rel: &str) -> Option<Vec<u8>> {
-    std::fs::read(repo_root().join(rel)).ok()
+    read_committed(&repo_root(), rel)
+}
+
+/// The bytes of `root/rel`, or `None` (absent) when `rel` is not a plain relative path or any
+/// part of it under `root` is a symlink. The sign-off gate reads records, packets and the signer
+/// registry through this, so the evidence is the committed file, never a link to bytes elsewhere
+/// on the runner; an absent required file fails the gate.
+fn read_committed(root: &Path, rel: &str) -> Option<Vec<u8>> {
+    let mut p = root.to_path_buf();
+    for c in Path::new(rel).components() {
+        let std::path::Component::Normal(seg) = c else {
+            return None;
+        };
+        p.push(seg);
+        if std::fs::symlink_metadata(&p).ok()?.file_type().is_symlink() {
+            return None;
+        }
+    }
+    std::fs::read(&p).ok()
+}
+
+#[cfg(unix)]
+#[test]
+fn the_signoff_gate_reads_a_symlinked_file_or_directory_as_absent() {
+    use std::os::unix::fs::symlink;
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("clock")
+        .as_nanos();
+    let root = std::env::temp_dir().join(format!("l0wp09-{}-{nanos}", std::process::id()));
+    let real = root.join("release/signoffs");
+    std::fs::create_dir_all(&real).expect("mkdir");
+    std::fs::write(real.join("packet.md"), b"signed bytes").expect("write");
+    symlink(real.join("packet.md"), real.join("linked.md")).expect("file link");
+    symlink(&real, root.join("release/linkdir")).expect("dir link");
+    let got = |rel: &str| read_committed(&root, rel);
+    assert_eq!(
+        got("release/signoffs/packet.md").as_deref(),
+        Some(&b"signed bytes"[..])
+    );
+    assert_eq!(got("release/signoffs/linked.md"), None, "a symlinked file");
+    assert_eq!(
+        got("release/linkdir/packet.md"),
+        None,
+        "a symlinked directory"
+    );
+    assert_eq!(
+        got("release/../release/signoffs/packet.md"),
+        None,
+        "a .. segment"
+    );
+    assert_eq!(got("/etc/hosts"), None, "an absolute path");
+    std::fs::remove_dir_all(&root).expect("cleanup");
 }
 
 /// The problems of one kind on the real tree.
@@ -305,6 +357,17 @@ fn a_marker_must_sit_on_one_bool_literal_const() {
     assert!(flags::marked_consts(f, &expr).is_err(), "not a literal");
     let twin = format!("{SOURCE}#[cfg(feature = \"x\")]\npub const ALPHA: bool = true;\n");
     assert!(flags::marked_consts(f, &twin).is_err(), "a cfg twin");
+    let split = format!("{SOURCE}#[cfg(feature = \"x\")]\npub const ALPHA\n    : bool = true;\n");
+    assert!(
+        flags::marked_consts(f, &split).is_err(),
+        "a cfg twin with a line break before its type"
+    );
+    let longer = format!("{SOURCE}pub const ALPHA_V2: bool = true;\n");
+    assert_eq!(
+        flags::marked_consts(f, &longer).expect("ok").len(),
+        1,
+        "another const whose name starts with ALPHA is not a twin"
+    );
     // Prose that quotes the declaration is not a twin.
     let prose = format!("{SOURCE}// was `pub const ALPHA: bool = true;` before\n");
     assert_eq!(flags::marked_consts(f, &prose).expect("ok").len(), 1);

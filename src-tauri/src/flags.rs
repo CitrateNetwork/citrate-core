@@ -86,6 +86,38 @@ impl Row {
     }
 }
 
+/// How many times the code lines of `lines` declare `const <name>`, followed by any whitespace
+/// (line breaks included) and then `:`. Comment lines are skipped, so prose that quotes the
+/// declaration is not counted, but a twin split across lines (`const NAME` then `: bool` on the
+/// next line) is.
+fn const_declarations(lines: &[&str], name: &str) -> usize {
+    let code: String = lines
+        .iter()
+        .filter(|l| !l.trim_start().starts_with("//"))
+        .flat_map(|l| [*l, "\n"])
+        .collect();
+    let is_word = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    let needle = format!("const {name}");
+    let mut count = 0;
+    let mut from = 0;
+    while let Some(off) = code[from..].find(&needle) {
+        let at = from + off;
+        let end = at + needle.len();
+        from = end;
+        if code[..at].chars().next_back().is_some_and(is_word) {
+            continue;
+        }
+        let rest = &code[end..];
+        if rest.chars().next().is_some_and(is_word) {
+            continue;
+        }
+        if rest.trim_start().starts_with(':') {
+            count += 1;
+        }
+    }
+    count
+}
+
 fn is_ident(s: &str) -> bool {
     s.chars().next().is_some_and(|c| c.is_ascii_uppercase())
         && s.chars()
@@ -217,11 +249,7 @@ pub(crate) fn marked_consts(file: &str, src: &str) -> Result<Vec<Marked>, String
         }
         // Count declarations in code lines only. A comment that quotes `const NAME:` is not a
         // twin; a cfg twin is always code. (Counting comments too would fail closed on prose.)
-        let decl = format!("const {name}:");
-        let count = lines
-            .iter()
-            .filter(|l| !l.trim_start().starts_with("//") && l.contains(&decl))
-            .count();
+        let count = const_declarations(&lines, name);
         if count != 1 {
             return Err(format!("{file}: {name} is declared {count} times"));
         }
