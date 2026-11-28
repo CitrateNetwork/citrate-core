@@ -3,6 +3,7 @@
 //! ring that is never logged, and stdio wrapped so every ACP frame Core writes is scanned for
 //! credentials first.
 
+use crate::registry::AgentSpec;
 use futures::io::{AsyncRead, AsyncWrite};
 use std::collections::VecDeque;
 use std::io;
@@ -32,7 +33,11 @@ pub fn check_launch(
     args: &[String],
     scan: &SecretScan,
 ) -> Result<(), String> {
-    if let Some((k, _)) = env.iter().find(|(k, v)| scan(k) || scan(v)) {
+    if env.iter().any(|(k, _)| scan(k)) {
+        // The name itself is credential-shaped: never echo it.
+        return Err("refused: an environment variable name carries a credential shape".into());
+    }
+    if let Some((k, _)) = env.iter().find(|(_, v)| scan(v)) {
         return Err(format!(
             "refused: the environment variable {k} carries a credential shape"
         ));
@@ -43,8 +48,25 @@ pub fn check_launch(
     Ok(())
 }
 
+/// The one public way to start an agent: refuses before anything is spawned unless the pin covers
+/// what the launch runs and matches ([`crate::registry::verify_pin`]) and no environment entry or
+/// argument carries a credential shape ([`check_launch`]); then spawns `spec.command spec.args` in
+/// `cwd` with `env` as its whole environment, in a new process group.
+pub fn launch(
+    spec: &AgentSpec,
+    env: &[(String, String)],
+    cwd: &Path,
+    scan: &SecretScan,
+) -> Result<tokio::process::Child, String> {
+    crate::registry::verify_pin(spec)?;
+    check_launch(env, &spec.args, scan)?;
+    spawn(&spec.command, &spec.args, env, cwd)
+        .map_err(|e| format!("{}: spawn failed: {e}", spec.id))
+}
+
 /// Spawn `command args` in `cwd` with `env` as its whole environment, in a new process group.
-pub fn spawn(
+/// Unchecked: callers outside this crate go through [`launch`].
+pub(crate) fn spawn(
     command: &Path,
     args: &[String],
     env: &[(String, String)],
@@ -158,21 +180,32 @@ impl<W: AsyncWrite + Unpin> AsyncWrite for ScannedWriter<W> {
         if this.drain(cx)?.is_pending() {
             return Poll::Pending;
         }
-        this.line.extend_from_slice(buf);
-        while let Some(i) = this.line.iter().position(|&b| b == b'\n') {
-            let line: Vec<u8> = this.line.drain(..=i).collect();
-            let text = String::from_utf8_lossy(&line[..i]);
-            if (this.scan)(&text) {
+        // Check every complete line this write finishes before committing any of them, so a
+        // refused write delivers nothing (not the clean frames that preceded the flagged one).
+        let mut pending = this.line.clone();
+        pending.extend_from_slice(buf);
+        let mut frames: Vec<Vec<u8>> = Vec::new();
+        while let Some(i) = pending.iter().position(|&b| b == b'\n') {
+            frames.push(pending.drain(..=i).collect());
+        }
+        for f in &frames {
+            if (this.scan)(&String::from_utf8_lossy(&f[..f.len() - 1])) {
                 return Poll::Ready(Err(io::Error::new(
                     io::ErrorKind::PermissionDenied,
                     "refused: an outbound ACP frame carried a credential shape",
                 )));
             }
-            if let Some(tap) = &this.tap {
-                tap(Direction::ToAgent, &text);
-            }
-            this.out.extend_from_slice(&line);
         }
+        for f in frames {
+            if let Some(tap) = &this.tap {
+                tap(
+                    Direction::ToAgent,
+                    &String::from_utf8_lossy(&f[..f.len() - 1]),
+                );
+            }
+            this.out.extend_from_slice(&f);
+        }
+        this.line = pending;
         let _ = this.drain(cx)?;
         Poll::Ready(Ok(buf.len()))
     }
