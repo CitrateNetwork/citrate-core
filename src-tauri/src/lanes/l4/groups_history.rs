@@ -23,11 +23,22 @@
 //!
 //! **Erase.** Erasing one group removes its file and rotates the key: every remaining file is
 //! resealed under a new key and the old one leaves the keyring, so an old copy of the erased file
-//! (APFS blocks, a snapshot) no longer opens with any key on this device. A crash between removing
-//! the file and storing the new key leaves the old key in place until the next erase; a crash during
-//! the reseal leaves `{new, prev}` in the keyring, and the next command finishes it. Erasing every
-//! group (sign-out, L3 E4.3) removes every file and the key itself. An OS backup taken earlier can
-//! hold both an old file and the old keychain item (see `hermes_history.rs`); that is out of reach.
+//! (APFS blocks, a snapshot) no longer opens with any key on this device. The steps are the ones
+//! `hermes_history.rs` uses, so every crash point is recoverable:
+//! 1. write `rotate.pending` (atomically, sealed under the current key), naming the group to erase;
+//! 2. remove its file;
+//! 3. keyring = {new, prev: old};
+//! 4. reseal every file that opens under the new key (one that opens under no key stays as it is,
+//!    unreadable, and never blocks the others);
+//! 5. remove `rotate.pending` (while the key it is sealed under is still in the keyring);
+//! 6. keyring = {new}.
+//!
+//! Any command that finds `rotate.pending`, or a `prev` key, finishes the erase first, removing the
+//! files the marker names before anything is resealed: a crash after step 1 can never leave a
+//! deleted group's old key on the device or bring the group back under the new key. A marker that
+//! does not open fails closed. Erasing every group (sign-out, L3 E4.3) removes every file, the
+//! marker and the key itself. An OS backup taken earlier can hold both an old file and the old
+//! keychain item (see `hermes_history.rs`); that is out of reach.
 //!
 //! **Fail closed.** A file that does not open is never shown and never overwritten; files with no key
 //! in the keyring are refused, and a new key is never minted over them; an unreachable keyring
@@ -70,6 +81,38 @@ const DOMAIN: SealDomain = SealDomain {
 };
 const PREFIX: &str = "g-";
 const EXT: &str = "sealed";
+/// The erase marker (not `*.sealed`, so it is never listed as a group).
+const PENDING_FILE: &str = "rotate.pending";
+/// The AAD name the erase marker is sealed under (not a group stem, so it can't pose as one).
+const PENDING_STEM: &str = "rotate.pending";
+
+#[cfg(test)]
+thread_local! {
+    /// Crash injection (tests only): stop an erase at the numbered point ([`CrashPoint`]); 0 = off.
+    static CRASH_AT: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
+}
+
+/// The points an erase can stop at, in order. Every one must leave a state the next command
+/// recovers from (`every_crash_point_in_an_erase_is_recoverable`).
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+enum CrashPoint {
+    MarkerWritten = 1,
+    FileRemoved = 2,
+    NewKeyStored = 3,
+    FirstResealed = 4,
+    AllResealed = 5,
+    MarkerRemoved = 6,
+}
+
+#[cfg(test)]
+fn crash_point(at: CrashPoint) -> Result<(), String> {
+    if CRASH_AT.with(|c| c.get()) == at as u8 {
+        return Err(format!("injected crash: {at:?}"));
+    }
+    Ok(())
+}
 
 /// One retained message, as the webview keeps it (`GroupMessage` without its group id).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -93,12 +136,22 @@ pub struct HistoryPage {
     pub more: bool,
 }
 
-/// What `groups_history_import_legacy` answers: the groups and messages imported and verified.
+/// What `groups_history_import_legacy` answers, counted from the sealed files as they reopened
+/// (not from the input): `messages + dropped + rejected` is every legacy entry read.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ImportReport {
+    /// Groups whose file was written and reopened as written.
     pub groups: u32,
+    /// Legacy messages now in the sealed store (verified by id after the reopen).
     pub messages: u32,
+    /// Of `messages`, how many were already there before this import (a repeat import).
+    pub already: u32,
+    /// Valid legacy messages the per-group cap left out (the oldest go first).
+    pub dropped: u32,
+    /// Legacy entries refused: malformed, naming another group, a repeated id, or in a group
+    /// whose id is not a group id.
+    pub rejected: u32,
 }
 
 /// The flag's value: on unless set to an off word.
@@ -132,8 +185,10 @@ fn check_msg(m: &HistoryMsg) -> Result<(), String> {
     Ok(())
 }
 
-/// Merge `incoming` into `prior`: dedup by id (the first copy wins), order by time then id, keep
-/// the newest [`MAX_PER_GROUP`] and at most [`MAX_FILE_BYTES`] of them.
+/// Merge `incoming` into `prior`: dedup by id (the first copy wins), keep the [`MAX_PER_GROUP`]
+/// received last and at most [`MAX_FILE_BYTES`] of them, ordered by time then id. The cap goes by
+/// receipt time, never by `ts`: `ts` can be the sender's claimed send time, and a sender's clock
+/// must not decide which messages this device keeps (the same rule as the webview's cap).
 pub fn merge(mut prior: Vec<HistoryMsg>, incoming: Vec<HistoryMsg>) -> Vec<HistoryMsg> {
     let mut seen: std::collections::HashSet<String> = prior.iter().map(|m| m.id.clone()).collect();
     for m in incoming {
@@ -141,16 +196,46 @@ pub fn merge(mut prior: Vec<HistoryMsg>, incoming: Vec<HistoryMsg>) -> Vec<Histo
             prior.push(m);
         }
     }
-    prior.sort_by(|a, b| a.ts.cmp(&b.ts).then_with(|| a.id.cmp(&b.id)));
+    prior.sort_by(|a, b| {
+        a.received_at
+            .cmp(&b.received_at)
+            .then_with(|| a.id.cmp(&b.id))
+    });
     let mut drop = prior.len().saturating_sub(MAX_PER_GROUP);
-    // A generous per-message JSON overhead, so the file stays under the cap.
-    let size = |m: &HistoryMsg| m.id.len() + m.sender.len() + m.body.len() * 2 + 128;
-    let mut total: usize = prior[drop..].iter().map(size).sum();
+    // The exact serialized size (escapes included): each message plus its comma, plus the brackets.
+    let sizes: Vec<usize> = prior
+        .iter()
+        .map(|m| json_len(m).saturating_add(1))
+        .collect();
+    let mut total: usize = sizes[drop..]
+        .iter()
+        .fold(1usize, |t, n| t.saturating_add(*n));
     while total > MAX_FILE_BYTES && drop < prior.len() {
-        total -= size(&prior[drop]);
+        total = total.saturating_sub(sizes[drop]);
         drop += 1;
     }
-    prior.split_off(drop)
+    let mut kept = prior.split_off(drop);
+    kept.sort_by(|a, b| a.ts.cmp(&b.ts).then_with(|| a.id.cmp(&b.id)));
+    kept
+}
+
+/// How many bytes `serde_json` writes for `v` (`usize::MAX` if it cannot, so it is dropped).
+fn json_len<T: Serialize>(v: &T) -> usize {
+    struct Count(usize);
+    impl std::io::Write for Count {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            self.0 = self.0.saturating_add(b.len());
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut c = Count(0);
+    match serde_json::to_writer(&mut c, v) {
+        Ok(()) => c.0,
+        Err(_) => usize::MAX,
+    }
 }
 
 /// Serializes every read-modify-write in this process.
@@ -217,6 +302,9 @@ impl<'a> GroupsHistoryStore<'a> {
             if !mint {
                 return Ok(None);
             }
+            // No key and no group file: a marker left here names nothing that exists and no key
+            // opens it, so it goes before a key is minted (it would otherwise close the store).
+            remove_if_present(&self.pending_path())?;
             let keys = KeySet {
                 cur: KeyGen::mint(1),
                 prev: None,
@@ -228,35 +316,98 @@ impl<'a> GroupsHistoryStore<'a> {
         };
         let keys = KeySet::decode(&raw)
             .map_err(|_| "the group history key in the keychain is malformed".to_string())?;
-        if keys.prev.is_some() {
-            return self.finish_rotation(keys).map(Some);
+        if keys.prev.is_some() || self.pending_path().exists() {
+            // An interrupted erase: the file it named goes first, before anything is resealed.
+            for stem in self.read_erase_marker(&keys)? {
+                remove_if_present(&self.path(&stem))?;
+            }
+            return self.finish_erase(keys).map(Some);
         }
         Ok(Some(keys))
     }
 
+    fn pending_path(&self) -> PathBuf {
+        self.dir.join(PENDING_FILE)
+    }
+
+    /// Erase step 1: record, sealed under the current key and written atomically, which group
+    /// files this erase removes.
+    fn write_erase_marker(&self, keys: &KeySet, stems: &[String]) -> Result<(), String> {
+        create_private_dir(&self.dir)?;
+        let plain = Zeroizing::new(serde_json::to_vec(stems).map_err(|e| e.to_string())?);
+        let sealed = seal_in(&DOMAIN, &keys.cur, PENDING_STEM, &plain)
+            .map_err(|_| "the group history could not be erased".to_string())?;
+        let path = self.pending_path();
+        let staged = crate::atomic_file::stage_secret(&path, &sealed)
+            .map_err(|e| format!("the group history could not be erased: {}", e.kind()))?;
+        crate::atomic_file::commit_staged(&staged, &path)
+            .map_err(|e| format!("the group history could not be erased: {}", e.kind()))
+    }
+
+    /// The group files an interrupted erase named ([] when there is no marker). A marker that does
+    /// not open, or names anything but a group file, fails closed: resealing without knowing what
+    /// was being erased could bring an erased group back.
+    fn read_erase_marker(&self, keys: &KeySet) -> Result<Vec<String>, String> {
+        let bytes = match std::fs::read(self.pending_path()) {
+            Ok(b) => b,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(format!("the group history cannot be read: {}", e.kind())),
+        };
+        let damaged = || {
+            "an interrupted erase left a record that does not open; group history stays closed"
+                .to_string()
+        };
+        let plain = open_in(&DOMAIN, keys, PENDING_STEM, &bytes).ok_or_else(damaged)?;
+        let stems: Vec<String> = serde_json::from_slice(&plain).map_err(|_| damaged())?;
+        if !stems
+            .iter()
+            .all(|s| s.strip_prefix(PREFIX).is_some_and(valid_group_id))
+        {
+            return Err(damaged());
+        }
+        Ok(stems)
+    }
+
     fn read(&self, keys: &KeySet, stem: &str) -> Result<Vec<HistoryMsg>, String> {
+        self.read_typed(keys, stem).map_err(|e| match e {
+            ReadErr::Damaged => {
+                "this group's history does not open (changed, moved, or sealed under another key)"
+                    .to_string()
+            }
+            ReadErr::Io(m) => m,
+        })
+    }
+
+    /// A group file's messages; `Damaged` when it does not open (no retry changes that), `Io` when
+    /// the file could not be read (a retry may).
+    fn read_typed(&self, keys: &KeySet, stem: &str) -> Result<Vec<HistoryMsg>, ReadErr> {
+        let io = |e: std::io::Error| {
+            ReadErr::Io(format!("a group history file cannot be read: {}", e.kind()))
+        };
         let path = self.path(stem);
         let meta = match std::fs::symlink_metadata(&path) {
             Ok(m) => m,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-            Err(e) => return Err(format!("a group history file cannot be read: {}", e.kind())),
-        };
-        let damaged = || {
-            "this group's history does not open (changed, moved, or sealed under another key)"
-                .to_string()
+            Err(e) => return Err(io(e)),
         };
         if !meta.is_file() || meta.len() as usize > MAX_FILE_BYTES * 2 {
-            return Err(damaged());
+            return Err(ReadErr::Damaged);
         }
-        let bytes = std::fs::read(&path)
-            .map_err(|e| format!("a group history file cannot be read: {}", e.kind()))?;
-        let plain = open_in(&DOMAIN, keys, stem, &bytes).ok_or_else(damaged)?;
-        serde_json::from_slice(&plain).map_err(|_| damaged())
+        let bytes = std::fs::read(&path).map_err(io)?;
+        let plain = open_in(&DOMAIN, keys, stem, &bytes).ok_or(ReadErr::Damaged)?;
+        serde_json::from_slice(&plain).map_err(|_| ReadErr::Damaged)
     }
 
     fn write(&self, key: &KeyGen, stem: &str, msgs: &[HistoryMsg]) -> Result<(), String> {
         create_private_dir(&self.dir)?;
-        let plain = Zeroizing::new(serde_json::to_vec(msgs).map_err(|e| e.to_string())?);
+        // Sized exactly first, so the plaintext buffer never reallocates and leaves no unzeroized
+        // copy of a message body behind in freed memory.
+        let len = json_len(&msgs);
+        if len > MAX_FILE_BYTES {
+            return Err("the group history is too large to keep".into());
+        }
+        let mut plain = Zeroizing::new(Vec::with_capacity(len));
+        serde_json::to_writer(&mut *plain, msgs).map_err(|e| e.to_string())?;
         let sealed = seal_in(&DOMAIN, key, stem, &plain)
             .map_err(|_| "the group history could not be sealed".to_string())?;
         let path = self.path(stem);
@@ -266,18 +417,56 @@ impl<'a> GroupsHistoryStore<'a> {
             .map_err(|e| format!("the group history could not be written: {}", e.kind()))
     }
 
-    /// Reseal every file still under `keys.prev`, then drop it from the keyring.
-    fn finish_rotation(&self, keys: KeySet) -> Result<KeySet, String> {
-        if let Some(prev) = &keys.prev {
-            for stem in self.stems()? {
-                let bytes = std::fs::read(self.path(&stem))
-                    .map_err(|e| format!("a group history file cannot be read: {}", e.kind()))?;
-                if file_gen_in(&DOMAIN, &bytes) == Some(prev.gen) {
-                    let msgs = self.read(&keys, &stem)?;
-                    self.write(&keys.cur, &stem, &msgs)?;
+    /// Erase steps 3 to 6: reseal every group file under a key the erased file never had, then
+    /// forget the previous key. A file that opens under no key is left as it is (unreadable): it
+    /// never blocks the others, and retiring the key cannot lose what no key opens. A file that
+    /// could not be READ stops the erase (a retry may read it), and the next command resumes.
+    fn finish_erase(&self, keys: KeySet) -> Result<KeySet, String> {
+        let keys = if keys.prev.is_some() {
+            keys
+        } else {
+            let next = keys
+                .cur
+                .gen
+                .checked_add(1)
+                .ok_or("the key generation is exhausted")?;
+            let rotating = KeySet {
+                cur: KeyGen::mint(next),
+                prev: Some(keys.cur),
+            };
+            self.keyring
+                .set(KEY_ACCOUNT, &rotating.encode())
+                .map_err(|_| Self::unreachable())?;
+            #[cfg(test)]
+            crash_point(CrashPoint::NewKeyStored)?;
+            rotating
+        };
+        #[cfg(test)]
+        let mut resealed = 0usize;
+        for stem in self.stems()? {
+            let bytes = std::fs::read(self.path(&stem))
+                .map_err(|e| format!("a group history file cannot be read: {}", e.kind()))?;
+            if file_gen_in(&DOMAIN, &bytes) == Some(keys.cur.gen) {
+                continue;
+            }
+            match self.read_typed(&keys, &stem) {
+                Ok(msgs) => self.write(&keys.cur, &stem, &msgs)?,
+                Err(ReadErr::Damaged) => continue,
+                Err(ReadErr::Io(m)) => return Err(m),
+            }
+            #[cfg(test)]
+            {
+                resealed += 1;
+                if resealed == 1 {
+                    crash_point(CrashPoint::FirstResealed)?;
                 }
             }
         }
+        #[cfg(test)]
+        crash_point(CrashPoint::AllResealed)?;
+        remove_if_present(&self.pending_path())?;
+        #[cfg(test)]
+        crash_point(CrashPoint::MarkerRemoved)?;
         let done = KeySet {
             cur: keys.cur,
             prev: None,
@@ -351,17 +540,11 @@ impl<'a> GroupsHistoryStore<'a> {
         let _g = STORE_LOCK
             .lock()
             .map_err(|_| "the store lock is poisoned")?;
-        let remove = |p: PathBuf| match std::fs::remove_file(p) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!(
-                "a group history file could not be removed: {}",
-                e.kind()
-            )),
-            _ => Ok(()),
-        };
         let Some(group) = group else {
             for s in self.stems()? {
-                remove(self.path(&s))?;
+                remove_if_present(&self.path(&s))?;
             }
+            remove_if_present(&self.pending_path())?;
             return self
                 .keyring
                 .delete(KEY_ACCOUNT)
@@ -371,26 +554,26 @@ impl<'a> GroupsHistoryStore<'a> {
         let Some(keys) = self.keys(false)? else {
             return Ok(());
         };
-        remove(self.path(&stem))?;
+        if !self.path(&stem).exists() {
+            return Ok(());
+        }
+        // Step 1: the intent is durable before the file goes.
+        self.write_erase_marker(&keys, std::slice::from_ref(&stem))?;
+        #[cfg(test)]
+        crash_point(CrashPoint::MarkerWritten)?;
+        // Step 2.
+        remove_if_present(&self.path(&stem))?;
+        #[cfg(test)]
+        crash_point(CrashPoint::FileRemoved)?;
         if self.stems()?.is_empty() {
+            // Nothing left to reseal: the key itself goes (and the marker with it).
+            remove_if_present(&self.pending_path())?;
             return self
                 .keyring
                 .delete(KEY_ACCOUNT)
                 .map_err(|_| Self::unreachable());
         }
-        let next = keys
-            .cur
-            .gen
-            .checked_add(1)
-            .ok_or("the key generation is exhausted")?;
-        let rotating = KeySet {
-            cur: KeyGen::mint(next),
-            prev: Some(keys.cur),
-        };
-        self.keyring
-            .set(KEY_ACCOUNT, &rotating.encode())
-            .map_err(|_| Self::unreachable())?;
-        self.finish_rotation(rotating).map(|_| ())
+        self.finish_erase(keys).map(|_| ())
     }
 
     /// Import the legacy localStorage value (`{ "<group id>": GroupMessage[] }`). Groups with a bad
@@ -405,29 +588,76 @@ impl<'a> GroupsHistoryStore<'a> {
         let mut report = ImportReport {
             groups: 0,
             messages: 0,
+            already: 0,
+            dropped: 0,
+            rejected: 0,
         };
+        let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
         let _g = STORE_LOCK
             .lock()
             .map_err(|_| "the store lock is poisoned")?;
         for (group, entries) in parsed {
-            let Ok(stem) = stem(&group) else { continue };
-            let msgs: Vec<HistoryMsg> = entries
-                .as_array()
-                .map(|a| a.iter().filter_map(|v| legacy_msg(&group, v)).collect())
-                .unwrap_or_default();
+            let rows = entries.as_array().map(Vec::as_slice).unwrap_or_default();
+            let Ok(stem) = stem(&group) else {
+                report.rejected = report.rejected.saturating_add(count(rows.len()));
+                continue;
+            };
+            // Valid rows, first copy of an id only (as `merge` keeps it).
+            let mut ids = std::collections::HashSet::new();
+            let mut msgs: Vec<HistoryMsg> = Vec::new();
+            for v in rows {
+                match legacy_msg(&group, v) {
+                    Some(m) if ids.insert(m.id.clone()) => msgs.push(m),
+                    _ => report.rejected = report.rejected.saturating_add(1),
+                }
+            }
             if msgs.is_empty() {
                 continue;
             }
-            let count = msgs.len() as u32;
-            let written = self.append_locked(&stem, msgs)?;
+            let keys = self.keys(true)?.ok_or_else(Self::unreachable)?;
+            let before: std::collections::HashSet<String> =
+                self.read(&keys, &stem)?.into_iter().map(|m| m.id).collect();
+            let written = self.append_locked(&stem, msgs.clone())?;
             let keys = self.keys(false)?.ok_or_else(Self::unreachable)?;
-            if self.read(&keys, &stem)? != written {
+            let reopened = self.read(&keys, &stem)?;
+            if reopened != written {
                 return Err("the imported group history did not reopen as written".into());
             }
+            let kept: std::collections::HashSet<&str> =
+                reopened.iter().map(|m| m.id.as_str()).collect();
+            for m in &msgs {
+                if kept.contains(m.id.as_str()) {
+                    report.messages = report.messages.saturating_add(1);
+                    if before.contains(&m.id) {
+                        report.already = report.already.saturating_add(1);
+                    }
+                } else {
+                    report.dropped = report.dropped.saturating_add(1);
+                }
+            }
             report.groups += 1;
-            report.messages += count;
         }
         Ok(report)
+    }
+}
+
+/// Why a group file did not give its messages.
+enum ReadErr {
+    /// It does not open: wrong key, wrong name, a changed byte, or not a sealed file.
+    Damaged,
+    /// It could not be read from disk.
+    Io(String),
+}
+
+/// Remove `path`; a missing file is fine.
+fn remove_if_present(path: &Path) -> Result<(), String> {
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!(
+            "a group history file could not be removed: {}",
+            e.kind()
+        )),
     }
 }
 

@@ -23,6 +23,7 @@ describe("CX bridge contract — groups (frozen CX-S0.2)", () => {
 describe("L4-WP03 bridge contract: sealed group history", () => {
   const G = "a1".repeat(32);
   const msg = { id: "m1", sender: "0x22", body: "hi", ts: 10, sentAt: null, receivedAt: 10 };
+  const REPORT = { groups: 1, messages: 1, already: 0, dropped: 0, rejected: 0 };
 
   it("tauri_history_members_invoke_the_frozen_commands", async () => {
     const calls: Array<[string, unknown]> = [];
@@ -31,7 +32,7 @@ describe("L4-WP03 bridge contract: sealed group history", () => {
       invoke: async (cmd: string, args: unknown) => {
         calls.push([cmd, args]);
         if (cmd === "groups_history_load") return { messages: [msg], more: true };
-        if (cmd === "groups_history_import_legacy") return { groups: 1, messages: 1 };
+        if (cmd === "groups_history_import_legacy") return REPORT;
         return null;
       },
     }));
@@ -40,7 +41,7 @@ describe("L4-WP03 bridge contract: sealed group history", () => {
     await expect(tauriConversations.historyAppend(G, [msg])).resolves.toBeUndefined();
     await expect(tauriConversations.historyErase(null)).resolves.toBeUndefined();
     await tauriConversations.historyErase(G);
-    expect(await tauriConversations.historyImportLegacy("{}")).toEqual({ groups: 1, messages: 1 });
+    expect(await tauriConversations.historyImportLegacy("{}")).toEqual(REPORT);
     expect(calls).toEqual([
       ["groups_history_load", { group: G, beforeTs: 99, limit: 500 }],
       ["groups_history_append", { group: G, messages: [msg] }],

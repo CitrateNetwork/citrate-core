@@ -23,10 +23,19 @@ export interface HistoryPage {
   more: boolean;
 }
 
-/** What the one-time import of the 0.5.x localStorage history moved and verified. */
+/** What the one-time import of the 0.5.x localStorage history moved, counted from the sealed files
+ *  as they reopened: `messages + dropped + rejected` is every legacy entry read. */
 export interface ImportReport {
+  /** Groups whose file was written and reopened as written. */
   groups: number;
+  /** Legacy messages now in the sealed store (verified by id after the reopen). */
   messages: number;
+  /** Of `messages`, how many were already there (a repeat import). */
+  already: number;
+  /** Valid legacy messages the per-group cap left out (the oldest go first). */
+  dropped: number;
+  /** Legacy entries refused: malformed, naming another group, a repeated id, or a bad group id. */
+  rejected: number;
 }
 
 export interface ConversationsDomain {
