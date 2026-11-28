@@ -22,7 +22,8 @@ use citrate_acp_host::{AcpHost, HostConfig, Session, SessionStart, StartFailure}
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::Duration;
 
 /// The reviewed agents lock, compiled in (the same file `agent_auth::locked_agent` reads).
@@ -73,55 +74,29 @@ pub fn host_config() -> HostConfig {
     }
 }
 
-/// Write `text` to `<home>/<dirs...>/<file>`, refusing any link on the way (the agent may have
-/// planted one to make Core write outside its home); folders are created owner-only.
-fn write_in_home(home: &Path, dirs: &[&str], file: &str, text: &str) -> Result<(), String> {
-    let refused = |p: &Path| {
-        format!(
-            "refused: {} is a link or not a folder; Core writes only inside the agent's home",
-            p.display()
-        )
-    };
-    let mut cur = home.to_path_buf();
-    for d in dirs {
-        cur.push(d);
-        match std::fs::symlink_metadata(&cur) {
-            Ok(m) if m.file_type().is_symlink() || !m.is_dir() => return Err(refused(&cur)),
-            Ok(_) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                let mut b = std::fs::DirBuilder::new();
-                #[cfg(unix)]
-                std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
-                b.create(&cur)
-                    .map_err(|e| format!("{}: {e}", cur.display()))?;
-            }
-            Err(e) => return Err(format!("{}: {e}", cur.display())),
-        }
-    }
-    let path = cur.join(file);
-    if std::fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_symlink()) {
-        return Err(refused(&path));
-    }
-    crate::atomic_file::replace(&path, text.as_bytes())
-        .map_err(|e| format!("{}: {e}", path.display()))
-}
-
 /// The route written into the agent's own config inside its home (never the token itself), and the
 /// extra variables that point the agent at the proxy.
-fn wire_route(home: &Path, id: &str, route: &Route<'_>) -> Result<Vec<(String, String)>, String> {
-    match id {
+/// Every config read and write goes through [`AgentHomes::read_in_home`] and
+/// [`AgentHomes::write_in_home`], which open each folder relative to its parent's handle without
+/// following a link, so an agent that swaps a folder for a link cannot redirect the write.
+fn wire_route(
+    homes: &AgentHomes,
+    agent: &AgentId,
+    route: &Route<'_>,
+) -> Result<Vec<(String, String)>, String> {
+    match agent.as_str() {
         "claude" => {
-            let path = home.join(".claude").join("settings.json");
-            let mut s: Value = std::fs::symlink_metadata(&path)
-                .ok()
-                .filter(|m| m.is_file())
-                .and_then(|_| std::fs::read_to_string(&path).ok())
+            let mut s: Value = homes
+                .read_in_home(agent, &[".claude"], "settings.json")
+                .map_err(|e| e.to_string())?
                 .and_then(|t| serde_json::from_str(&t).ok())
                 .filter(Value::is_object)
                 .unwrap_or_else(|| json!({}));
             s["apiKeyHelper"] = json!(format!("{PRINTENV} {ROUTE_TOKEN_ENV}"));
             let text = serde_json::to_string_pretty(&s).map_err(|e| e.to_string())?;
-            write_in_home(home, &[".claude"], "settings.json", &text)?;
+            homes
+                .write_in_home(agent, &[".claude"], "settings.json", text.as_bytes())
+                .map_err(|e| e.to_string())?;
             let base = route.grant.base_url.trim_end_matches("/v1").to_string();
             let mut env = vec![("ANTHROPIC_BASE_URL".to_string(), base)];
             for k in [
@@ -139,11 +114,40 @@ fn wire_route(home: &Path, id: &str, route: &Route<'_>) -> Result<Vec<(String, S
                 m = toml_str(route.model),
                 b = toml_str(&route.grant.base_url),
             );
-            write_in_home(home, &[".codex"], "config.toml", &cfg)?;
+            homes
+                .write_in_home(agent, &[".codex"], "config.toml", cfg.as_bytes())
+                .map_err(|e| e.to_string())?;
             Ok(vec![])
         }
         other => Err(format!(
             "{other} has no proxy wiring yet; it can use only its own sign-in"
+        )),
+    }
+}
+
+/// The model wire each routed agent speaks, and the proxy path it calls.
+fn route_path(id: &str) -> Option<&'static str> {
+    match id {
+        "claude" => Some("/v1/messages"),
+        "codex" => Some("/v1/responses"),
+        _ => None,
+    }
+}
+
+/// The paths the in-process proxy serves today (`model_proxy_http`). `/v1/responses` (L1-WP10) and
+/// `/v1/messages` (L1-WP12) join this list when they land.
+const PROXY_SERVES: &[&str] = &[crate::model_proxy_http::CHAT_PATH];
+
+/// Refuses a routed launch whose agent would call a proxy path Core does not serve yet, rather
+/// than start an agent whose every model call fails.
+fn check_route_served(id: &str) -> Result<(), String> {
+    match route_path(id) {
+        Some(p) if PROXY_SERVES.contains(&p) => Ok(()),
+        Some(p) => Err(format!(
+            "{id} reaches its model at {p}, which the Core proxy does not serve yet; it can use only its own sign-in"
+        )),
+        None => Err(format!(
+            "{id} has no proxy wiring yet; it can use only its own sign-in"
         )),
     }
 }
@@ -155,6 +159,22 @@ fn toml_str(s: &str) -> String {
 /// The launch of `id` from its lock row: its home-only environment (`AgentHomes::launch_env`), the
 /// lock row's fixed variables, and, with a route, the route wired into the agent's own config.
 pub fn prepare_launch(
+    homes: &AgentHomes,
+    id: &str,
+    installed: &Installed,
+    lock_json: &str,
+    inherited: impl Iterator<Item = (String, String)>,
+    route: Option<Route<'_>>,
+) -> Result<Launch, String> {
+    if route.is_some() {
+        check_route_served(id)?;
+    }
+    prepare_launch_unchecked(homes, id, installed, lock_json, inherited, route)
+}
+
+/// [`prepare_launch`] without the served-path check: the wiring itself, for its tests and the
+/// build-host live run against a proxy that serves the agent's path.
+fn prepare_launch_unchecked(
     homes: &AgentHomes,
     id: &str,
     installed: &Installed,
@@ -176,7 +196,7 @@ pub fn prepare_launch(
         set(k, v);
     }
     if let Some(r) = &route {
-        for (k, v) in wire_route(&home, id, r)? {
+        for (k, v) in wire_route(homes, &agent, r)? {
             set(k, v);
         }
     }
@@ -201,7 +221,16 @@ pub fn prepare_launch(
 struct Registry {
     host: AcpHost,
     live: Mutex<HashMap<String, Arc<Session>>>,
+    /// The abort flag of every start still in `initialize`/`session/new`, per agent id. A start
+    /// publishes its session (or finds it aborted) under this lock, and sign-out and removal set
+    /// the flags under it, so a start can never publish a session after its agent's cleanup.
+    starting: Mutex<HashMap<String, Vec<Arc<AtomicBool>>>>,
+    /// Signalled whenever a start leaves `starting`.
+    started: Condvar,
 }
+
+/// How long sign-out and removal wait for the agent's pending starts to stop.
+const PENDING_START_WAIT: Duration = Duration::from_secs(10);
 
 static REGISTRY: OnceLock<Result<Registry, String>> = OnceLock::new();
 
@@ -211,6 +240,8 @@ fn registry() -> Result<&'static Registry, String> {
             Ok(Registry {
                 host: AcpHost::new(host_config()).map_err(|e| format!("acp host: {e}"))?,
                 live: Mutex::new(HashMap::new()),
+                starting: Mutex::new(HashMap::new()),
+                started: Condvar::new(),
             })
         })
         .as_ref()
@@ -224,6 +255,10 @@ fn live() -> Option<&'static Mutex<HashMap<String, Arc<Session>>>> {
         .map(|r| &r.live)
 }
 
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|p| p.into_inner())
+}
+
 /// Start a session; answers its key (`<agent id>:<ACP session id>`). Blocks until the agent has
 /// answered `initialize` and `session/new`, so it runs off the main thread.
 pub fn start_session(l: Launch) -> Result<String, Box<StartFailure>> {
@@ -235,18 +270,52 @@ pub fn start_session(l: Launch) -> Result<String, Box<StartFailure>> {
             stderr_tail: String::new(),
         })
     })?;
-    let s = reg.host.start(SessionStart {
+    let agent = l.spec.id.clone();
+    let abort = Arc::new(AtomicBool::new(false));
+    lock(&reg.starting)
+        .entry(agent.clone())
+        .or_default()
+        .push(abort.clone());
+    let started = reg.host.start(SessionStart {
         spec: l.spec,
         env: l.env,
         cwd: l.cwd,
         mcp_servers: vec![],
-    })?;
-    let key = format!("{}:{}", s.runtime_id(), s.acp_session_id());
-    reg.live
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
-        .insert(key.clone(), Arc::new(s));
-    Ok(key)
+        authenticate: None,
+        abort: Some(abort.clone()),
+    });
+    let mut starting = lock(&reg.starting);
+    if let Some(v) = starting.get_mut(&agent) {
+        v.retain(|a| !Arc::ptr_eq(a, &abort));
+        if v.is_empty() {
+            starting.remove(&agent);
+        }
+    }
+    let published = match started {
+        Ok(s) if abort.load(SeqCst) => Err(s),
+        Ok(s) => {
+            let key = format!("{}:{}", s.runtime_id(), s.acp_session_id());
+            lock(&reg.live).insert(key.clone(), Arc::new(s));
+            Ok(key)
+        }
+        Err(e) => {
+            drop(starting);
+            reg.started.notify_all();
+            return Err(e);
+        }
+    };
+    drop(starting);
+    reg.started.notify_all();
+    published.map_err(|s| {
+        // Signed out or removed after the agent answered but before the session was published.
+        s.shutdown();
+        Box::new(StartFailure {
+            reason: format!("{agent}: stopped while starting (the agent was signed out or removed)"),
+            initialize: None,
+            auth_required: false,
+            stderr_tail: String::new(),
+        })
+    })
 }
 
 pub fn session(key: &str) -> Option<Arc<Session>> {
@@ -257,9 +326,33 @@ pub fn session(key: &str) -> Option<Arc<Session>> {
         .cloned()
 }
 
-/// Stop every session of one agent (sign-out, removal). Answers how many were stopped.
+/// Stop every session of one agent (sign-out, removal), its pending starts first: their abort
+/// flags are set and this waits (up to [`PENDING_START_WAIT`]) until each has stopped its agent's
+/// process group, so no agent of `id` runs, or appears, once this returns. Answers how many live
+/// sessions were stopped.
 pub fn close_agent_sessions(id: &str) -> usize {
-    let Some(m) = live() else { return 0 };
+    let Some(reg) = REGISTRY.get().and_then(|r| r.as_ref().ok()) else {
+        return 0;
+    };
+    {
+        let mut starting = lock(&reg.starting);
+        for a in starting.get(id).into_iter().flatten() {
+            a.store(true, SeqCst);
+        }
+        let end = std::time::Instant::now() + PENDING_START_WAIT;
+        while starting.get(id).is_some_and(|v| !v.is_empty()) {
+            let left = end.saturating_duration_since(std::time::Instant::now());
+            if left.is_zero() {
+                break;
+            }
+            starting = reg
+                .started
+                .wait_timeout(starting, left)
+                .unwrap_or_else(|p| p.into_inner())
+                .0;
+        }
+    }
+    let m = &reg.live;
     let prefix = format!("{id}:");
     let gone: Vec<Arc<Session>> = {
         let mut map = m.lock().unwrap_or_else(|p| p.into_inner());

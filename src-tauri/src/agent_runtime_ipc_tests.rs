@@ -96,10 +96,13 @@ fn spawned_env_is_exactly_the_prepared_env() {
     let homes = fx.homes();
     let l = prepare_launch(&homes, "codex", &installed(&fx.0), AGENTS_LOCK_JSON, inherited().into_iter(), None).unwrap();
     let out = fx.0.join("env.txt");
-    let script = format!("/usr/bin/env > {}", out.display());
-    // The host's own spawn (cleared environment, new process group), on Tauri's tokio runtime.
+    let script = fx.0.join("env.sh");
+    std::fs::write(&script, format!("/usr/bin/env > {}\n", out.display())).unwrap();
+    let spec = AgentSpec { id: "codex".into(), command: PathBuf::from("/bin/sh"), args: vec![script.display().to_string()], pinned_file: script.clone(), sha256: citrate_acp_host::registry::sha256_file(&script).unwrap() };
+    // The host's own checked launch (pin, cleared environment, new process group), on Tauri's
+    // tokio runtime.
     tauri::async_runtime::block_on(async {
-        let mut child = citrate_acp_host::process::spawn(Path::new("/bin/sh"), &["-c".into(), script], &l.env, &fx.0).unwrap();
+        let mut child = citrate_acp_host::process::launch(&spec, &l.env, &fx.0, &host_config().scan).unwrap();
         child.wait().await.unwrap();
     });
     let seen = std::fs::read_to_string(&out).unwrap();
@@ -118,7 +121,7 @@ fn claude_route_rides_in_citrate_route_token_and_its_config_holds_no_secret() {
     let homes = fx.homes();
     let id = AgentId::parse("claude").unwrap();
     let g = mint_agent_route(&rig.proxy, &id, ProviderId::Vendor(Vendor::OpenAi), "gpt-known", rig.gate()).unwrap();
-    let l = prepare_launch(&homes, "claude", &installed(&fx.0), AGENTS_LOCK_JSON, inherited().into_iter(), Some(Route { grant: &g, model: "gpt-known" })).unwrap();
+    let l = prepare_launch_unchecked(&homes, "claude", &installed(&fx.0), AGENTS_LOCK_JSON, inherited().into_iter(), Some(Route { grant: &g, model: "gpt-known" })).unwrap();
     let token = g.bearer.expose();
     let holders: Vec<&str> = l.env.iter().filter(|(_, v)| v.contains(token)).map(|(k, _)| k.as_str()).collect();
     assert_eq!(holders, vec![ROUTE_TOKEN_ENV], "the token is in one variable");
@@ -142,7 +145,7 @@ fn codex_route_uses_the_responses_wire_through_citrate_route_token() {
     let homes = fx.homes();
     let id = AgentId::parse("codex").unwrap();
     let g = mint_agent_route(&rig.proxy, &id, ProviderId::Vendor(Vendor::OpenAi), "gpt-known", rig.gate()).unwrap();
-    prepare_launch(&homes, "codex", &installed(&fx.0), AGENTS_LOCK_JSON, inherited().into_iter(), Some(Route { grant: &g, model: "gpt-known" })).unwrap();
+    prepare_launch_unchecked(&homes, "codex", &installed(&fx.0), AGENTS_LOCK_JSON, inherited().into_iter(), Some(Route { grant: &g, model: "gpt-known" })).unwrap();
     let cfg = std::fs::read_to_string(homes.home(&id).join(".codex/config.toml")).unwrap();
     let t: toml::Value = toml::from_str(&cfg).unwrap();
     assert_eq!(t["model"].as_str(), Some("gpt-known"));
@@ -166,13 +169,13 @@ fn route_config_write_refuses_a_link_in_the_home() {
     std::fs::create_dir_all(&outside).unwrap();
     std::os::unix::fs::symlink(&outside, home.join(".claude")).unwrap();
     let g = mint_agent_route(&rig.proxy, &id, ProviderId::Vendor(Vendor::OpenAi), "gpt-known", rig.gate()).unwrap();
-    let e = prepare_launch(&homes, "claude", &installed(&fx.0), AGENTS_LOCK_JSON, inherited().into_iter(), Some(Route { grant: &g, model: "gpt-known" })).unwrap_err();
+    let e = prepare_launch_unchecked(&homes, "claude", &installed(&fx.0), AGENTS_LOCK_JSON, inherited().into_iter(), Some(Route { grant: &g, model: "gpt-known" })).unwrap_err();
     assert!(e.contains("refused"), "{e}");
     assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0, "nothing written outside the home");
     std::fs::remove_file(home.join(".claude")).unwrap();
     std::fs::create_dir(home.join(".claude")).unwrap();
     std::os::unix::fs::symlink(outside.join("victim.json"), home.join(".claude/settings.json")).unwrap();
-    assert!(prepare_launch(&homes, "claude", &installed(&fx.0), AGENTS_LOCK_JSON, inherited().into_iter(), Some(Route { grant: &g, model: "gpt-known" })).is_err());
+    assert!(prepare_launch_unchecked(&homes, "claude", &installed(&fx.0), AGENTS_LOCK_JSON, inherited().into_iter(), Some(Route { grant: &g, model: "gpt-known" })).is_err());
     assert!(!outside.join("victim.json").exists());
 }
 
@@ -215,7 +218,7 @@ fn provider_routing_records_spend_under_the_agent() {
     let fx = Fx::new();
     let id = AgentId::parse("claude").unwrap();
     let g = mint_agent_route(&rig.proxy, &id, ProviderId::Vendor(Vendor::OpenAi), "gpt-known", rig.gate()).unwrap();
-    let l = prepare_launch(&fx.homes(), "claude", &installed(&fx.0), AGENTS_LOCK_JSON, inherited().into_iter(), Some(Route { grant: &g, model: "gpt-known" })).unwrap();
+    let l = prepare_launch_unchecked(&fx.homes(), "claude", &installed(&fx.0), AGENTS_LOCK_JSON, inherited().into_iter(), Some(Route { grant: &g, model: "gpt-known" })).unwrap();
     let token = l.env.iter().find(|(k, _)| k == ROUTE_TOKEN_ENV).map(|(_, v)| v.clone()).unwrap();
     let call = |t: &str| {
         let mut out = Vec::new();
@@ -268,7 +271,8 @@ fn live_claude_agent_through_core_host_and_proxy() {
     let inst = Installed { command: PathBuf::from(&node), args_prefix: vec![entry.display().to_string()], pinned_file: entry.clone(), sha256: citrate_acp_host::registry::sha256_file(&entry).unwrap() };
     let node_dir = Path::new(&node).parent().unwrap().display().to_string();
     let inh = vec![("PATH".to_string(), format!("{node_dir}:/usr/bin:/bin")), ("LANG".into(), "C.UTF-8".into())];
-    let l = prepare_launch(&homes, "claude", &inst, AGENTS_LOCK_JSON, inh.into_iter(), Some(Route { grant: &g, model })).unwrap();
+    // Unchecked: this run is against a proxy build that serves /v1/messages (L1-WP12).
+    let l = prepare_launch_unchecked(&homes, "claude", &inst, AGENTS_LOCK_JSON, inh.into_iter(), Some(Route { grant: &g, model })).unwrap();
     let key = start_session(l).unwrap_or_else(|e| panic!("start: {} / {}", e.reason, e.stderr_tail));
     let s = session(&key).unwrap();
     let pid = s.pid();
@@ -310,4 +314,89 @@ fn live_claude_agent_through_core_host_and_proxy() {
     assert_ne!(unsafe { libc::killpg(pid as libc::pid_t, 0) }, 0, "no process left in the agent's group");
     assert!(proxy.route_for(g.bearer.expose()).is_none(), "route revoked");
     assert!(!homes.home(&id).exists());
+}
+
+// Review findings on 4c98589a (Codex static review).
+
+#[test]
+fn a_routed_launch_is_refused_until_the_proxy_serves_the_agents_path() {
+    let rig = Rig::new("acp-served");
+    let fx = Fx::new();
+    for (id, path) in [("claude", "/v1/messages"), ("codex", "/v1/responses")] {
+        let agent = AgentId::parse(id).unwrap();
+        let g = mint_agent_route(&rig.proxy, &agent, ProviderId::Vendor(Vendor::OpenAi), "gpt-known", rig.gate()).unwrap();
+        let e = prepare_launch(&fx.homes(), id, &installed(&fx.0), AGENTS_LOCK_JSON, inherited().into_iter(), Some(Route { grant: &g, model: "gpt-known" })).unwrap_err();
+        assert!(e.contains(path) && e.contains("does not serve"), "{id}: {e}");
+        assert!(all_files(&fx.homes().home(&agent)).is_empty(), "{id}: nothing written for a refused route");
+        // Its own sign-in (no route) still launches.
+        assert!(prepare_launch(&fx.homes(), id, &installed(&fx.0), AGENTS_LOCK_JSON, inherited().into_iter(), None).is_ok());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn the_route_config_write_never_follows_a_link_it_finds_at_any_step() {
+    let fx = Fx::new();
+    let homes = fx.homes();
+    let id = AgentId::parse("claude").unwrap();
+    let home = homes.ensure_home(&id).unwrap();
+    let outside = fx.0.join("outside");
+    std::fs::create_dir_all(&outside).unwrap();
+    // A link to a folder where a config folder should be: refused, nothing written outside.
+    std::os::unix::fs::symlink(&outside, home.join(".claude")).unwrap();
+    assert!(homes.write_in_home(&id, &[".claude"], "settings.json", b"{}").is_err());
+    assert!(homes.read_in_home(&id, &[".claude"], "settings.json").is_err());
+    assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0);
+    // A link at the file itself: the read refuses it, and a write replaces the link, never its target.
+    std::fs::remove_file(home.join(".claude")).unwrap();
+    std::fs::create_dir(home.join(".claude")).unwrap();
+    let victim = outside.join("victim.json");
+    std::fs::write(&victim, b"keep").unwrap();
+    std::os::unix::fs::symlink(&victim, home.join(".claude/settings.json")).unwrap();
+    assert!(homes.read_in_home(&id, &[".claude"], "settings.json").is_err());
+    homes.write_in_home(&id, &[".claude"], "settings.json", b"{\"a\":1}").unwrap();
+    assert_eq!(std::fs::read(&victim).unwrap(), b"keep", "the link's target is untouched");
+    let m = std::fs::symlink_metadata(home.join(".claude/settings.json")).unwrap();
+    assert!(m.is_file(), "the link was replaced by the file");
+    assert_eq!(homes.read_in_home(&id, &[".claude"], "settings.json").unwrap().as_deref(), Some("{\"a\":1}"));
+    use std::os::unix::fs::PermissionsExt as _;
+    assert_eq!(m.permissions().mode() & 0o777, 0o600);
+    // A FIFO where the file should be is refused without blocking.
+    let fifo = home.join(".claude/fifo.json");
+    let c = std::ffi::CString::new(fifo.display().to_string()).unwrap();
+    assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+    assert!(homes.read_in_home(&id, &[".claude"], "fifo.json").is_err());
+    assert_eq!(homes.read_in_home(&id, &[".claude"], "missing.json").unwrap(), None);
+}
+
+#[cfg(unix)]
+#[test]
+fn sign_out_during_a_start_stops_the_starting_agent_and_publishes_nothing() {
+    // An agent that never answers initialize: sign-out must not wait out the init timeout, must
+    // stop its process group before returning, and the start must not publish a session after it.
+    let fx = Fx::new();
+    let homes = fx.homes();
+    let pidf = fx.0.join("pid");
+    let script = fx.0.join("slow-agent.sh");
+    std::fs::write(&script, format!("echo $$ > {}\nexec sleep 300\n", pidf.display())).unwrap();
+    let inst = Installed { command: PathBuf::from("/bin/sh"), args_prefix: vec![script.display().to_string()], pinned_file: script.clone(), sha256: citrate_acp_host::registry::sha256_file(&script).unwrap() };
+    let l = prepare_launch(&homes, "goose", &inst, AGENTS_LOCK_JSON, inherited().into_iter(), None).unwrap();
+    let starter = std::thread::spawn(move || start_session(l));
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while std::fs::read_to_string(&pidf).map(|s| s.trim().is_empty()).unwrap_or(true) && std::time::Instant::now() < end {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let pid: i32 = std::fs::read_to_string(&pidf).unwrap().trim().parse().unwrap();
+    let t = std::time::Instant::now();
+    assert_eq!(close_agent_sessions("goose"), 0, "no live session yet");
+    assert!(t.elapsed() < std::time::Duration::from_secs(60), "did not wait out initialize (90 s)");
+    let gone = |p: i32| unsafe { libc::kill(p, 0) } != 0;
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    while !gone(pid) && std::time::Instant::now() < end {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert!(gone(pid), "the starting agent is stopped when sign-out returns");
+    let e = starter.join().unwrap().unwrap_err();
+    assert!(e.reason.contains("while starting"), "{}", e.reason);
+    assert!(live().map(|m| lock(m).keys().all(|k| !k.starts_with("goose:"))).unwrap_or(true));
 }

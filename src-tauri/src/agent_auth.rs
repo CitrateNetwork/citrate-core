@@ -374,6 +374,76 @@ impl AgentHomes {
         nf_remove_last(self.base(), &[AGENTS_DIR, id.as_str()])
     }
 
+    /// The text of `<home>/<dirs...>/<file>`, read through handles that never follow a link (a link
+    /// or a non-regular file anywhere on the way is refused); `Ok(None)` when it is missing.
+    pub fn read_in_home(
+        &self,
+        id: &AgentId,
+        dirs: &[&str],
+        file: &str,
+    ) -> Result<Option<String>, AuthError> {
+        let mut names = vec![AGENTS_DIR, id.as_str(), HOME_DIR];
+        names.extend_from_slice(dirs);
+        let full = || [&names[..], &[file]].concat();
+        #[cfg(unix)]
+        {
+            let Some(dir) = nf_open_chain(self.base(), &names, false)? else {
+                return Ok(None);
+            };
+            let c = nofollow::cname(file).map_err(|e| io("a config file name", e))?;
+            match nofollow::read_file_at(&dir, &c) {
+                Ok(b) => Ok(b.and_then(|b| String::from_utf8(b).ok())),
+                Err(e) if nofollow::is_link_or_not_dir(&e) => Err(refused_link(&full())),
+                Err(e) => Err(io("read the agent's config", e)),
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            let Some(dir) = nf_checked_path(self.base(), &names, false)? else {
+                return Ok(None);
+            };
+            let p = dir.join(file);
+            match std::fs::symlink_metadata(&p) {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+                Err(e) => Err(io("read the agent's config", e)),
+                Ok(m) if !m.is_file() => Err(refused_link(&full())),
+                Ok(_) => Ok(std::fs::read_to_string(&p).ok()),
+            }
+        }
+    }
+
+    /// Replace `<home>/<dirs...>/<file>` with `bytes` (owner-only), through handles that never
+    /// follow a link: each folder is opened (or made, `0700`) relative to its parent's handle, and
+    /// the file is written as a new exclusive temp file renamed over it relative to the last one.
+    /// Swapping a folder for a link between steps cannot redirect the write out of the home.
+    pub fn write_in_home(
+        &self,
+        id: &AgentId,
+        dirs: &[&str],
+        file: &str,
+        bytes: &[u8],
+    ) -> Result<(), AuthError> {
+        let mut names = vec![AGENTS_DIR, id.as_str(), HOME_DIR];
+        names.extend_from_slice(dirs);
+        #[cfg(unix)]
+        {
+            let dir = nf_open_chain(self.base(), &names, true)?
+                .ok_or_else(|| refused_link(&names))?;
+            let c = nofollow::cname(file).map_err(|e| io("a config file name", e))?;
+            nofollow::replace_file_at(&dir, &c, bytes).map_err(|e| io("write the agent's config", e))
+        }
+        #[cfg(not(unix))]
+        {
+            let dir = nf_checked_path(self.base(), &names, true)?
+                .ok_or_else(|| refused_link(&names))?;
+            let p = dir.join(file);
+            if std::fs::symlink_metadata(&p).is_ok_and(|m| m.file_type().is_symlink()) {
+                return Err(refused_link(&[&names[..], &[file]].concat()));
+            }
+            crate::atomic_file::replace(&p, bytes).map_err(|e| io("write the agent's config", e))
+        }
+    }
+
     /// `requested` resolved inside `id`'s own home, or refused: outside every home, or inside
     /// another agent's (named). Symlinks are resolved first, so a link out of the home is refused.
     pub fn resolve_in_home(&self, id: &AgentId, requested: &Path) -> Result<PathBuf, AuthError> {
@@ -591,6 +661,84 @@ mod nofollow {
 
     pub(super) fn remove_dir_at(dir: &OwnedFd, name: &CStr) -> io::Result<()> {
         unlink_at(dir, name, libc::AT_REMOVEDIR)
+    }
+
+    /// The bytes of the regular file `name` inside `dir`, opened without following a link
+    /// (ELOOP when it is one); `Ok(None)` when it is missing. Never blocks on a FIFO.
+    pub(super) fn read_file_at(dir: &OwnedFd, name: &CStr) -> io::Result<Option<Vec<u8>>> {
+        // SAFETY: `dir` is an open descriptor and `name` a valid C string for the call.
+        let fd = unsafe {
+            libc::openat(
+                dir.as_raw_fd(),
+                name.as_ptr(),
+                libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC,
+            )
+        };
+        let fd = match fd_or_err(fd) {
+            Ok(fd) => fd,
+            Err(e) if e.raw_os_error() == Some(libc::ENOENT) => return Ok(None),
+            Err(e) => return Err(e),
+        };
+        let mut st = std::mem::MaybeUninit::<libc::stat>::uninit();
+        // SAFETY: `fd` is open and `st` is a valid out pointer fstat fills on success.
+        rc(unsafe { libc::fstat(fd.as_raw_fd(), st.as_mut_ptr()) })?;
+        // SAFETY: fstat returned 0, so it wrote the whole struct.
+        let st = unsafe { st.assume_init() };
+        if (st.st_mode & libc::S_IFMT) != libc::S_IFREG {
+            return Err(io::Error::from_raw_os_error(libc::ELOOP));
+        }
+        let mut out = Vec::new();
+        io::Read::read_to_end(&mut std::fs::File::from(fd), &mut out)?;
+        Ok(Some(out))
+    }
+
+    /// Replace `name` inside `dir` with `bytes`: a NEW owner-only temp file is created beside it
+    /// (`O_CREAT | O_EXCL | O_NOFOLLOW`, so nothing already at that name is opened), written,
+    /// fsynced and renamed over `name` relative to the same handle (a link at `name` is replaced,
+    /// never followed). On a failure the temp file is removed.
+    pub(super) fn replace_file_at(dir: &OwnedFd, name: &CStr, bytes: &[u8]) -> io::Result<()> {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        for _ in 0..64 {
+            let n = SEQ.fetch_add(1, Ordering::Relaxed);
+            let tmp = cname(&format!(
+                "{}.tmp-{}-{n}",
+                name.to_string_lossy(),
+                std::process::id()
+            ))?;
+            // SAFETY: as in `read_file_at`; the mode is the variadic third argument.
+            let fd = unsafe {
+                libc::openat(
+                    dir.as_raw_fd(),
+                    tmp.as_ptr(),
+                    libc::O_WRONLY
+                        | libc::O_CREAT
+                        | libc::O_EXCL
+                        | libc::O_NOFOLLOW
+                        | libc::O_CLOEXEC,
+                    0o600 as libc::c_uint,
+                )
+            };
+            let fd = match fd_or_err(fd) {
+                Ok(fd) => fd,
+                Err(e) if e.raw_os_error() == Some(libc::EEXIST) => continue,
+                Err(e) => return Err(e),
+            };
+            let written = (|| {
+                let mut f = std::fs::File::from(fd);
+                io::Write::write_all(&mut f, bytes)?;
+                f.sync_all()?;
+                // SAFETY: `dir` is open; both names are valid C strings for the call.
+                rc(unsafe {
+                    libc::renameat(dir.as_raw_fd(), tmp.as_ptr(), dir.as_raw_fd(), name.as_ptr())
+                })
+            })();
+            if written.is_err() {
+                let _ = unlink_at(dir, &tmp, 0);
+            }
+            return written;
+        }
+        Err(io::Error::from(io::ErrorKind::AlreadyExists))
     }
 }
 
