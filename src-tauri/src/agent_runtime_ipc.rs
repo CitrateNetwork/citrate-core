@@ -310,7 +310,9 @@ pub fn start_session(l: Launch) -> Result<String, Box<StartFailure>> {
         // Signed out or removed after the agent answered but before the session was published.
         s.shutdown();
         Box::new(StartFailure {
-            reason: format!("{agent}: stopped while starting (the agent was signed out or removed)"),
+            reason: format!(
+                "{agent}: stopped while starting (the agent was signed out or removed)"
+            ),
             initialize: None,
             auth_required: false,
             stderr_tail: String::new(),

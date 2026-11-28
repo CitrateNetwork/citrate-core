@@ -427,15 +427,16 @@ impl AgentHomes {
         names.extend_from_slice(dirs);
         #[cfg(unix)]
         {
-            let dir = nf_open_chain(self.base(), &names, true)?
-                .ok_or_else(|| refused_link(&names))?;
+            let dir =
+                nf_open_chain(self.base(), &names, true)?.ok_or_else(|| refused_link(&names))?;
             let c = nofollow::cname(file).map_err(|e| io("a config file name", e))?;
-            nofollow::replace_file_at(&dir, &c, bytes).map_err(|e| io("write the agent's config", e))
+            nofollow::replace_file_at(&dir, &c, bytes)
+                .map_err(|e| io("write the agent's config", e))
         }
         #[cfg(not(unix))]
         {
-            let dir = nf_checked_path(self.base(), &names, true)?
-                .ok_or_else(|| refused_link(&names))?;
+            let dir =
+                nf_checked_path(self.base(), &names, true)?.ok_or_else(|| refused_link(&names))?;
             let p = dir.join(file);
             if std::fs::symlink_metadata(&p).is_ok_and(|m| m.file_type().is_symlink()) {
                 return Err(refused_link(&[&names[..], &[file]].concat()));
@@ -730,7 +731,12 @@ mod nofollow {
                 f.sync_all()?;
                 // SAFETY: `dir` is open; both names are valid C strings for the call.
                 rc(unsafe {
-                    libc::renameat(dir.as_raw_fd(), tmp.as_ptr(), dir.as_raw_fd(), name.as_ptr())
+                    libc::renameat(
+                        dir.as_raw_fd(),
+                        tmp.as_ptr(),
+                        dir.as_raw_fd(),
+                        name.as_ptr(),
+                    )
                 })
             })();
             if written.is_err() {
