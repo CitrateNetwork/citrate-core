@@ -134,9 +134,12 @@ fn route_path(id: &str) -> Option<&'static str> {
     }
 }
 
-/// The paths the in-process proxy serves today (`model_proxy_http`). `/v1/responses` (L1-WP10) and
-/// `/v1/messages` (L1-WP12) join this list when they land.
-const PROXY_SERVES: &[&str] = &[crate::model_proxy_http::CHAT_PATH];
+/// The paths the in-process proxy serves today (`model_proxy_http`): Chat Completions and, since
+/// L1-WP10, Responses. `/v1/messages` (L1-WP12) joins this list when it lands.
+const PROXY_SERVES: &[&str] = &[
+    crate::model_proxy_http::CHAT_PATH,
+    crate::model_proxy_http::RESPONSES_PATH,
+];
 
 /// Refuses a routed launch whose agent would call a proxy path Core does not serve yet, rather
 /// than start an agent whose every model call fails.

@@ -323,7 +323,11 @@ fn live_claude_agent_through_core_host_and_proxy() {
 fn a_routed_launch_is_refused_until_the_proxy_serves_the_agents_path() {
     let rig = Rig::new("acp-served");
     let fx = Fx::new();
-    for (id, path) in [("claude", "/v1/messages"), ("codex", "/v1/responses")] {
+    // Codex's /v1/responses is served since L1-WP10: its routed launch goes through.
+    let codex = AgentId::parse("codex").unwrap();
+    let gc = mint_agent_route(&rig.proxy, &codex, ProviderId::Vendor(Vendor::OpenAi), "gpt-known", rig.gate()).unwrap();
+    assert!(prepare_launch(&fx.homes(), "codex", &installed(&fx.0), AGENTS_LOCK_JSON, inherited().into_iter(), Some(Route { grant: &gc, model: "gpt-known" })).is_ok());
+    for (id, path) in [("claude", "/v1/messages")] {
         let agent = AgentId::parse(id).unwrap();
         let g = mint_agent_route(&rig.proxy, &agent, ProviderId::Vendor(Vendor::OpenAi), "gpt-known", rig.gate()).unwrap();
         let e = prepare_launch(&fx.homes(), id, &installed(&fx.0), AGENTS_LOCK_JSON, inherited().into_iter(), Some(Route { grant: &g, model: "gpt-known" })).unwrap_err();
