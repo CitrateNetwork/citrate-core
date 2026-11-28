@@ -6,6 +6,7 @@ import { agentSlice } from "./slices/agent";
 import { PLACES, ROUTABLE, locate } from "./places";
 import { SYNC_SOURCE, syncLine } from "./syncProgress";
 import { shortcutLabel } from "./layoutShortcuts";
+import { LogoutButton } from "./session/LogoutButton";
 
 const fmtI = (n: number) => Math.round(n).toLocaleString("en-US");
 
@@ -176,6 +177,8 @@ export function Sidebar({ store, s }: { store: Store; s: AppState }) {
             v{typeof __APP_VERSION__ === "string" ? __APP_VERSION__ : "0.0.0"}
           </span>}
         </div>
+        {/* L3-WP02: logout one click away in the app (moves into the account menu with L3-WP11). */}
+        <LogoutButton store={store} s={s} placement="app" compact={collapsed} onDark />
       </div>
     </aside>
   );
