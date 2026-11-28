@@ -38,7 +38,8 @@ UNDER=${HEAD:-$BASE}; ID=lq-bench-${BASE:0:12}${HEAD:+-${HEAD:0:12}}-$(date -u +
 W=/root/swarm/$ID; LOCAL=$repo/.bench-runs/$ID
 ssh_() { ssh -o BatchMode=yes "$HOST" "$@"; }
 
-# The host must have room and be idle: Rule 6 runs with nothing else running.
+# The host must have room and be idle at the start (a shared host can get busy mid-run; each run's
+# start load is recorded in progress.txt and carried into the record).
 ssh_ 'test ! -e /root/DISK_LOW' || { echo "bench-host: $HOST has /root/DISK_LOW" >&2; exit 2; }
 # --wait-idle <minutes>: poll every minute until the host is idle, up to that long.
 busy() { ssh_ "pgrep -c -x 'cargo|rustc|citrate|citrate-bench' || true"; }

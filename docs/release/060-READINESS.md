@@ -21,7 +21,9 @@ head on the same host, same method, interleaved, committed as `bench.json` and `
 vCPU, 32 GB, Ubuntu 24.04. This is the host of the 2026-11-22 run (`citrate-cnv-build-2`). The
 operator script refuses to start while `/root/DISK_LOW` exists or while any cargo, rustc or citrate
 process runs there (`--wait-idle <minutes>` waits), and each run records the host load and the
-number of other cargo/rustc processes at its start in `progress.txt`.
+number of other cargo/rustc processes at its start in `progress.txt`; the record carries both per run
+(the Start load column) and `bench.md` says plainly when the shared host was busy during a run. The
+idle check holds only at the start: another lane can start a build mid-run.
 
 There is no CI workflow that drives the host: the planset adds none, and CI holds no SSH key to a
 fleet host. CI checks the committed records instead (below).

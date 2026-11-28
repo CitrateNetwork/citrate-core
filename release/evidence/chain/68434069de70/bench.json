@@ -46,7 +46,9 @@
       "avg_inclusion_latency_ms": 3833.23,
       "effective_tps": 282.72,
       "ground_truth_match": true,
-      "signers": 64
+      "signers": 64,
+      "start_load": "5.74 4.24 3.51",
+      "start_others": 0
     },
     {
       "arm": "base",
@@ -68,7 +70,9 @@
       "avg_inclusion_latency_ms": 3861.57,
       "effective_tps": 282.76,
       "ground_truth_match": true,
-      "signers": 64
+      "signers": 64,
+      "start_load": "0.21 1.59 2.55",
+      "start_others": 0
     },
     {
       "arm": "base",
@@ -90,7 +94,9 @@
       "avg_inclusion_latency_ms": 3819.34,
       "effective_tps": 275.84,
       "ground_truth_match": true,
-      "signers": 64
+      "signers": 64,
+      "start_load": "0.09 0.60 1.83",
+      "start_others": 0
     },
     {
       "arm": "base",
@@ -112,7 +118,9 @@
       "avg_inclusion_latency_ms": 3887.36,
       "effective_tps": 282.68,
       "ground_truth_match": true,
-      "signers": 256
+      "signers": 256,
+      "start_load": "0.82 2.85 3.09",
+      "start_others": 0
     },
     {
       "arm": "base",
@@ -134,7 +142,9 @@
       "avg_inclusion_latency_ms": 3843.79,
       "effective_tps": 284.46,
       "ground_truth_match": true,
-      "signers": 256
+      "signers": 256,
+      "start_load": "0.08 1.07 2.23",
+      "start_others": 0
     },
     {
       "arm": "base",
@@ -156,7 +166,9 @@
       "avg_inclusion_latency_ms": 3864.0,
       "effective_tps": 282.72,
       "ground_truth_match": true,
-      "signers": 256
+      "signers": 256,
+      "start_load": "0.05 0.40 1.60",
+      "start_others": 0
     }
   ],
   "medians": {
