@@ -1,7 +1,7 @@
 // 0.6.0 L4-WP18b (planset v060 L4 section 4, AR-E7.1, F-16): media intake in the webview. Red first:
 // these were written before mediaIntake.ts and fail without it.
 import { describe, it, expect } from "vitest";
-import { classifyMedia, intakeFiles, MEDIA_COPY_LIMIT, type IntakeFile, type MediaPut } from "./mediaIntake";
+import { classifyMedia, intakeFiles, keptByReference, MEDIA_COPY_LIMIT, type IntakeFile, type MediaPut } from "./mediaIntake";
 
 const bytes = (...b: number[]) => new Uint8Array(b);
 const ascii = (s: string) => new TextEncoder().encode(s);
@@ -119,6 +119,18 @@ describe("L4-WP18b intakeFiles", () => {
     const [chip] = await intakeFiles([picked], "picker", put);
     expect(chip.kind).toBe("video");
     expect(calls[0]).toMatchObject({ path: "/Users/m/Movies/talk.mp4", bytes: null });
+  });
+
+  it("a picked file over the copy limit reads as kept by reference; a copy and a failure do not", async () => {
+    const big: MediaPut = async () => ({ blobId: "0123456789abcdef0123456789abcdef", sha256: "cd".repeat(32), bytes: MEDIA_COPY_LIMIT + 1, byReference: true });
+    const picked: IntakeFile = { name: "talk.mp4", type: "video/mp4", size: MEDIA_COPY_LIMIT + 1, path: "/m/talk.mp4", read: async () => new Uint8Array() };
+    const [ref] = await intakeFiles([picked], "picker", big);
+    expect(keptByReference(ref)).toBe(true);
+    const { put } = recordingPut();
+    const [copy] = await intakeFiles([file("a.png", "image/png", PNG)], "drop", put);
+    expect(keptByReference(copy)).toBe(false);
+    const [failed] = await intakeFiles([{ ...picked, path: undefined }], "paste", put);
+    expect(keptByReference(failed)).toBe(false);
   });
 
   it("intake_error_labels_chip_and_send_proceeds", async () => {

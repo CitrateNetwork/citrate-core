@@ -166,3 +166,9 @@ export async function intakeFiles(files: IntakeFile[], source: MediaAttachment["
   }
   return out;
 }
+
+/** The store kept this file by reference (its path and sha256, no copy): it is over the copy
+ *  limit, which only a picked file can be. The chip says so. */
+export function keptByReference(a: MediaAttachment): boolean {
+  return a.blobId !== null && a.bytes > MEDIA_COPY_LIMIT;
+}
