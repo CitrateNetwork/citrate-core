@@ -140,7 +140,9 @@ describe("L4-WP12 Markdown: bare URLs", () => {
       expect(a, md).toHaveLength(1);
       expect(a[0].getAttribute("href"), md).toBe(href);
       expect(box.textContent, md).toBe(md);
-      expect(box.textContent!.endsWith(tail), md).toBe(true);
+      // The link text is the URL alone; the punctuation after it stays outside the link.
+      expect(a[0].textContent, md).toBe(href);
+      expect(md.slice(md.indexOf(href) + href.length).startsWith(tail), md).toBe(true);
     }
   });
 
@@ -249,6 +251,16 @@ describe("L4-WP12 Markdown: code blocks", () => {
     expect(host.querySelector("img")).toBeNull();
     expect(host.querySelector("pre")!.textContent).toBe("const s = '<img src=x onerror=alert(1)>';");
     expect(host.querySelectorAll("pre [data-tok]").length).toBeGreaterThan(0);
+  });
+
+  it("unclosed_fence_renders_plain_until_closed", () => {
+    mount("Here:\n```solidity\ncontract A {");
+    const code = host.querySelector("pre code")!;
+    expect(code.children).toHaveLength(0);
+    expect(code.textContent).toBe("contract A {");
+    expect(host.querySelector("button")!.textContent).toBe("Copy");
+    act(() => root.render(<Markdown text={"Here:\n```solidity\ncontract A {\n```"} />));
+    expect(host.querySelector('pre code [data-tok="keyword"]')!.textContent).toBe("contract");
   });
 
   it("unknown_language_renders_plain", () => {
