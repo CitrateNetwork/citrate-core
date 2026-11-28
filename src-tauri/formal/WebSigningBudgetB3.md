@@ -184,6 +184,7 @@ taken in a green config, frame lint clean, 46 s wall clock.
 | `WebSigningBudgetB3Serial_ReachTwoMined` | violated W_AtMostOneCallMined | violated W_AtMostOneCallMined | 33,296 | 13 |
 
 Abstractions: one wallet and one session (per-wallet and per-grant serialization coincide
-here; the ADR picks per wallet). A held address is one abstract value per contract; the
+here; the ADR picks per wallet). The member's own HIC-1 transactions are not modelled as writers;
+ADR D2 #13 makes them block budgeted calls until final, so they add no state the simulation misses. A held address is one abstract value per contract; the
 simulation's value rule, the event and balance checks of D2 #14, finality depth, fee
 replacement (D2 #15) and the bytecode scan of D2 #5 are WP06b test obligations, not modelled.

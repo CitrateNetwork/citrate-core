@@ -23,7 +23,7 @@
 (*   - D2 #5 extended: a target whose runtime code contains DELEGATECALL  *)
 (*     or CALLCODE is never offered at grant and is refused at call, so   *)
 (*     no third-party storage write can make a budgeted call run code the *)
-(*     member did not deploy.                                              *)
+(*     member did not deploy in the member contract's own context.        *)
 (* What stays a residual, and the model shows it (ReachThirdParty): a     *)
 (* target that CALLs an address held in storage that a third party can    *)
 (* write between the simulation and inclusion.                            *)
