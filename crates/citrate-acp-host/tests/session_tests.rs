@@ -7,7 +7,9 @@ use citrate_acp_host::process::{Direction, WireTap};
 use citrate_acp_host::registry::{sha256_file, AgentSpec};
 use citrate_acp_host::{AcpHost, HostConfig, Session, SessionStart};
 use serde_json::{json, Value};
+use sha2::Digest as _;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -23,13 +25,17 @@ fn scan(s: &str) -> bool {
     s.contains("sk-citrate-test-")
 }
 
+static AGENT_SHA256: std::sync::OnceLock<[u8; 32]> = std::sync::OnceLock::new();
+
 fn spec() -> AgentSpec {
     AgentSpec {
         id: "test".into(),
         command: PathBuf::from(AGENT),
         args: vec![],
         pinned_file: PathBuf::from(AGENT),
-        sha256: sha256_file(Path::new(AGENT)).expect("hash test agent"),
+        // Hashed once per test binary: the debug-built agent is large and sha2 is unoptimized here.
+        sha256: *AGENT_SHA256
+            .get_or_init(|| sha256_file(Path::new(AGENT)).expect("hash test agent")),
     }
 }
 
@@ -64,6 +70,8 @@ fn start_in(host: &AcpHost, cwd: &Path, env: Vec<(String, String)>, mcp: Vec<Val
         env,
         cwd: cwd.to_path_buf(),
         mcp_servers: mcp,
+        authenticate: None,
+        abort: None,
     })
     .unwrap_or_else(|e| panic!("start: {}", e.reason))
 }
@@ -217,6 +225,8 @@ fn pin_mismatch_refuses_spawn() {
             env: vec![],
             cwd: tmp("pin2"),
             mcp_servers: vec![],
+            authenticate: None,
+            abort: None,
         })
         .err()
         .expect("refused");
@@ -364,6 +374,8 @@ fn credential_in_env_or_argv_refuses_spawn() {
         env: vec![("OPENAI_BASE".into(), FAKE_KEY.into())],
         cwd: tmp("envkey"),
         mcp_servers: vec![],
+        authenticate: None,
+        abort: None,
     });
     assert!(r.err().expect("refused").reason.contains("credential"));
     let mut sp = spec();
@@ -373,6 +385,8 @@ fn credential_in_env_or_argv_refuses_spawn() {
         env: vec![],
         cwd: tmp("argvkey"),
         mcp_servers: vec![],
+        authenticate: None,
+        abort: None,
     });
     assert!(r.err().expect("refused").reason.contains("credential"));
 }
@@ -473,6 +487,8 @@ fn session_new_auth_required_keeps_the_agents_auth_methods() {
             env: vec![("ACP_TEST_AGENT_AUTH".into(), "required".into())],
             cwd: tmp("auth"),
             mcp_servers: vec![],
+            authenticate: None,
+            abort: None,
         })
         .err()
         .expect("refused");
@@ -498,6 +514,8 @@ fn relative_command_is_refused_before_spawn() {
             env: vec![],
             cwd: tmp("rel"),
             mcp_servers: vec![],
+            authenticate: None,
+            abort: None,
         })
         .err()
         .expect("refused");
@@ -515,10 +533,16 @@ fn route_token_rides_only_in_the_route_env_and_never_in_a_frame() {
         vec![(ROUTE_ENV.into(), ROUTE_TOKEN.into())],
         vec![],
     );
+    let r = report(&s);
     assert_eq!(
-        report(&s)["env"][ROUTE_ENV],
-        ROUTE_TOKEN,
+        r["route_sha256"],
+        hex::encode(sha2::Sha256::digest(ROUTE_TOKEN.as_bytes())),
         "the agent has its route"
+    );
+    assert_eq!(
+        r["env"][ROUTE_ENV],
+        citrate_acp_host::ROUTE_TOKEN_REDACTED,
+        "what the agent echoes back is redacted"
     );
     let err = s
         .prompt(text(&format!("updates 1 {ROUTE_TOKEN}")))
@@ -543,6 +567,8 @@ fn route_token_rides_only_in_the_route_env_and_never_in_a_frame() {
             env,
             cwd: tmp("route2"),
             mcp_servers: vec![],
+            authenticate: None,
+            abort: None,
         });
         assert!(r.err().expect("refused").reason.contains("credential"));
     }
@@ -561,5 +587,191 @@ fn shutdown_through_a_shared_handle_kills_the_agent() {
     assert!(
         other.prompt(text("updates 1")).is_err(),
         "a stopped session takes no turn"
+    );
+}
+
+// Review findings on e7f7ac81 (Codex static review).
+
+fn start_with(h: &AcpHost, sp: AgentSpec, env: Vec<(String, String)>, cwd: &Path) -> SessionStart {
+    let _ = h;
+    SessionStart {
+        spec: sp,
+        env,
+        cwd: cwd.to_path_buf(),
+        mcp_servers: vec![],
+        authenticate: None,
+        abort: None,
+    }
+}
+
+#[test]
+fn a_valid_pin_for_another_target_refuses_spawn() {
+    let (h, _) = host();
+    let d = tmp("bind");
+    let marker = d.join("ran");
+    let mut sp = spec();
+    sp.command = PathBuf::from("/bin/sh");
+    sp.args = vec!["-c".into(), format!("touch {}", marker.display())];
+    let err = h
+        .start(start_with(&h, sp, vec![], &d))
+        .err()
+        .expect("refused");
+    assert!(err.reason.contains("the pin covers"), "{}", err.reason);
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(!marker.exists(), "nothing was spawned");
+}
+
+#[test]
+fn an_echoed_route_token_or_key_never_reaches_events_taps_or_stderr() {
+    let (h, frames) = host();
+    let s = start_in(
+        &h,
+        &tmp("echo"),
+        vec![(ROUTE_ENV.into(), ROUTE_TOKEN.into())],
+        vec![],
+    );
+    assert_eq!(s.prompt(text("leak")).expect("leak"), "end_turn");
+    assert_eq!(s.prompt(text("leakkey")).expect("leakkey"), "end_turn");
+    std::thread::sleep(Duration::from_millis(200));
+    let evs = serde_json::to_string(&s.events(0, Duration::ZERO).0).expect("json");
+    assert!(!evs.contains(ROUTE_TOKEN), "events: {evs}");
+    assert!(evs.contains(citrate_acp_host::ROUTE_TOKEN_REDACTED));
+    assert!(!scan(&evs), "no credential shape in events");
+    assert!(evs.contains(citrate_acp_host::CREDENTIAL_REDACTED));
+    let tail = s.stderr_tail();
+    assert!(
+        tail.contains("token=") && !tail.contains(ROUTE_TOKEN),
+        "{tail}"
+    );
+    let all = frames.lock().expect("frames");
+    assert!(all.iter().any(|(d, _)| *d == Direction::FromAgent));
+    assert!(
+        all.iter()
+            .all(|(_, l)| !l.contains(ROUTE_TOKEN) && !scan(l)),
+        "no frame shown to the tap carries the token or a key"
+    );
+}
+
+#[test]
+fn a_route_variable_set_twice_is_refused() {
+    let (h, _) = host();
+    for env in [
+        vec![
+            (ROUTE_ENV.to_string(), ROUTE_TOKEN.to_string()),
+            (ROUTE_ENV.to_string(), "cmp_other".to_string()),
+        ],
+        vec![
+            (ROUTE_ENV.to_string(), String::new()),
+            (ROUTE_ENV.to_string(), ROUTE_TOKEN.to_string()),
+        ],
+    ] {
+        let err = h
+            .start(start_with(&h, spec(), env, &tmp("dup")))
+            .err()
+            .expect("refused");
+        assert!(err.reason.contains("more than once"), "{}", err.reason);
+    }
+}
+
+#[test]
+fn a_late_cancel_never_kills_the_next_turn() {
+    let (h, _) = host_with(Duration::from_millis(800));
+    let d = tmp("latecancel");
+    let s = Arc::new(start_in(&h, &d, vec![], vec![]));
+    let pid = s.pid();
+    let a = s.clone();
+    let first = std::thread::spawn(move || a.prompt(text("wait")));
+    std::thread::sleep(Duration::from_millis(300));
+    let b = s.clone();
+    let cancel = std::thread::spawn(move || b.cancel());
+    assert_eq!(first.join().expect("join").expect("turn 1"), "cancelled");
+    // Start the next turn at once, while the cancel call may still be unwinding.
+    let c = s.clone();
+    let gc = d.join("gc");
+    let gc2 = gc.clone();
+    let second = std::thread::spawn(move || c.prompt(text(&format!("stubborn {}", gc2.display()))));
+    cancel.join().expect("join").expect("cancel");
+    std::thread::sleep(Duration::from_millis(1200));
+    assert!(
+        alive(pid),
+        "the agent outlived the first turn's cancel deadline"
+    );
+    s.shutdown();
+    let _ = second.join();
+    assert!(wait_dead(pid, Duration::from_secs(5)));
+}
+
+#[test]
+fn cleanup_after_a_natural_exit_is_idempotent() {
+    let (h, _) = host();
+    let s = start_in(&h, &tmp("natexit"), vec![], vec![]);
+    let pid = s.pid();
+    assert!(s.prompt(text("exit")).is_err());
+    assert!(wait_dead(pid, Duration::from_secs(5)));
+    let t = Instant::now();
+    s.shutdown();
+    s.shutdown();
+    drop(s);
+    assert!(
+        t.elapsed() < Duration::from_secs(1),
+        "nothing waits on an exited agent"
+    );
+}
+
+#[test]
+fn auth_required_then_the_chosen_method_on_the_same_connection() {
+    let (h, _) = host();
+    let env = || vec![("ACP_TEST_AGENT_AUTH".to_string(), "required".to_string())];
+    let mut st = start_with(&h, spec(), env(), &tmp("auth2"));
+    st.authenticate = Some("agent-login".into());
+    let s = h
+        .start(st)
+        .unwrap_or_else(|e| panic!("start after authenticate: {}", e.reason));
+    assert_eq!(s.acp_session_id(), "test-s1");
+    let mut st = start_with(&h, spec(), env(), &tmp("auth3"));
+    st.authenticate = Some("not-offered".into());
+    let err = h.start(st).err().expect("refused");
+    assert!(err.reason.contains("does not offer"), "{}", err.reason);
+}
+
+#[test]
+fn sign_out_during_start_stops_the_agent_and_publishes_nothing() {
+    let (h, _) = host();
+    let d = tmp("abort");
+    let pidf = d.join("pid");
+    let env = vec![
+        (
+            "ACP_TEST_AGENT_PIDFILE".to_string(),
+            pidf.display().to_string(),
+        ),
+        (
+            "ACP_TEST_AGENT_INIT_DELAY_MS".to_string(),
+            "120000".to_string(),
+        ),
+    ];
+    let abort = Arc::new(AtomicBool::new(false));
+    let mut st = start_with(&h, spec(), env, &d);
+    st.abort = Some(abort.clone());
+    let a = abort.clone();
+    let flip = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(500));
+        a.store(true, SeqCst);
+    });
+    let t = Instant::now();
+    let err = h.start(st).err().expect("stopped");
+    flip.join().expect("join");
+    assert!(err.reason.contains("while starting"), "{}", err.reason);
+    assert!(
+        t.elapsed() < Duration::from_secs(60),
+        "did not wait out initialize"
+    );
+    let pid: u32 = std::fs::read_to_string(&pidf)
+        .expect("pid")
+        .trim()
+        .parse()
+        .expect("num");
+    assert!(
+        wait_dead(pid, Duration::from_secs(5)),
+        "the starting agent is gone"
     );
 }

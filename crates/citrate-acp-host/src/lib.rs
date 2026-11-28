@@ -13,4 +13,7 @@ pub mod process;
 pub mod registry;
 pub mod session;
 
-pub use session::{AcpHost, HostConfig, Session, SessionStart, StartFailure};
+pub use session::{
+    AcpHost, HostConfig, Session, SessionStart, StartFailure, CREDENTIAL_REDACTED,
+    ROUTE_TOKEN_REDACTED,
+};
