@@ -4,9 +4,12 @@
 
 use super::discovery::*;
 use super::fixtures::*;
-use super::http::{self, Request};
+use super::http::{self, McpHttp, Request};
 use super::McpAuthError;
+use std::cell::Cell;
 use std::net::{IpAddr, Ipv4Addr};
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 fn no_fallback(_: &str) -> Option<AsMetadata> {
     None
@@ -378,8 +381,8 @@ fn discovery_refuses_http_and_private_addresses() {
 
 /// A seam that fails every request with one error (size cap or deadline hit in the transport).
 struct Failing(McpAuthError);
-impl super::http::McpHttp for Failing {
-    fn resolve(&self, _: &str, _: u16) -> Result<Vec<IpAddr>, McpAuthError> {
+impl McpHttp for Failing {
+    fn resolve(&self, _: &str, _: u16, _: Instant) -> Result<Vec<IpAddr>, McpAuthError> {
         Ok(vec![PUBLIC_IP])
     }
     fn send(
@@ -387,6 +390,7 @@ impl super::http::McpHttp for Failing {
         _: &url::Url,
         _: &[IpAddr],
         _: Request<'_>,
+        _: Instant,
     ) -> Result<http::Reply, McpAuthError> {
         Err(self.0.clone())
     }
@@ -402,4 +406,314 @@ fn discovery_caps_size_and_time() {
         let got = discover(&Failing(e.clone()), &url(LINEAR_MCP), &no_fallback).unwrap_err();
         assert_eq!(got, e);
     }
+}
+
+// Codex #859 P2 (1): an identifier with a query is compared whole, before the prefix rule.
+
+#[test]
+fn a_resource_with_a_query_is_covered_by_the_identical_query_only() {
+    let cases = [
+        // Identical identifiers, query included: covered.
+        (
+            "https://mcp.example.com/mcp?tenant=a",
+            "https://mcp.example.com/mcp?tenant=a",
+            true,
+        ),
+        (
+            "https://MCP.example.com/mcp/?tenant=a",
+            "https://mcp.example.com/mcp?tenant=a",
+            true,
+        ),
+        // A different query, a missing one, or a path below: not covered.
+        (
+            "https://mcp.example.com/mcp?tenant=a",
+            "https://mcp.example.com/mcp?tenant=b",
+            false,
+        ),
+        (
+            "https://mcp.example.com/mcp?tenant=a",
+            "https://mcp.example.com/mcp",
+            false,
+        ),
+        (
+            "https://mcp.example.com/mcp?tenant=a",
+            "https://mcp.example.com/mcp/sub?tenant=a",
+            false,
+        ),
+        // A resource without a query still covers an endpoint that has one (prefix rule).
+        (
+            "https://mcp.example.com/mcp",
+            "https://mcp.example.com/mcp?tenant=a",
+            true,
+        ),
+    ];
+    for (r, e, want) in cases {
+        assert_eq!(resource_covers(&url(r), &url(e)), want, "{r} covers {e}");
+    }
+    // End to end: a PRM that repeats the endpoint with its query is accepted; another query is a
+    // mismatch.
+    let endpoint = "https://mcp.example.com/mcp?tenant=a";
+    let prm_url = "https://mcp.example.com/.well-known/oauth-protected-resource";
+    let as_url = "https://mcp.example.com/.well-known/oauth-authorization-server";
+    let as_doc = LINEAR_AS.replace("mcp.linear.app", "mcp.example.com");
+    for (resource, ok) in [
+        ("https://mcp.example.com/mcp?tenant=a", true),
+        ("https://mcp.example.com/mcp?tenant=b", false),
+    ] {
+        let net = Net::new();
+        net.on(
+            endpoint,
+            401,
+            Some(&format!(r#"Bearer resource_metadata="{prm_url}""#)),
+            "",
+        );
+        net.on(
+            prm_url,
+            200,
+            None,
+            &format!(
+                r#"{{"resource":"{resource}","authorization_servers":["https://mcp.example.com"]}}"#
+            ),
+        );
+        net.on(as_url, 200, None, &as_doc);
+        let got = discover_on(&net, endpoint);
+        if ok {
+            assert_eq!(got.unwrap().resource_id, resource);
+        } else {
+            assert_eq!(got.unwrap_err(), McpAuthError::ResourceMismatch);
+        }
+    }
+}
+
+// Codex #859 P2 (2): the path-specific PRM URL keeps the endpoint path exactly.
+
+#[test]
+fn the_path_specific_prm_url_keeps_the_endpoint_path_and_its_trailing_slash() {
+    let strs = |v: Vec<url::Url>| v.into_iter().map(|u| u.to_string()).collect::<Vec<_>>();
+    let wk = "https://x.example.com/.well-known/oauth-protected-resource";
+    assert_eq!(
+        strs(prm_candidates(&url("https://x.example.com/tenant/mcp/"), None).unwrap()),
+        vec![format!("{wk}/tenant/mcp/"), wk.to_string()]
+    );
+    assert_eq!(
+        strs(prm_candidates(&url("https://x.example.com/tenant/mcp"), None).unwrap()),
+        vec![format!("{wk}/tenant/mcp"), wk.to_string()]
+    );
+    // The slash after the host alone is dropped; a query is kept (RFC 9728 section 3.1).
+    assert_eq!(
+        strs(prm_candidates(&url("https://x.example.com/"), None).unwrap()),
+        vec![wk.to_string()]
+    );
+    assert_eq!(
+        strs(prm_candidates(&url("https://x.example.com/mcp?t=1"), None).unwrap()),
+        vec![format!("{wk}/mcp?t=1"), wk.to_string()]
+    );
+    // A server that publishes its PRM only at the slash-terminated URL is discovered there.
+    let endpoint = "https://x.example.com/tenant/mcp/";
+    let net = Net::new();
+    net.on(endpoint, 401, Some(r#"Bearer scope="read""#), "");
+    net.on(
+        &format!("{wk}/tenant/mcp/"),
+        200,
+        None,
+        r#"{"resource":"https://x.example.com/tenant/mcp/","authorization_servers":["https://x.example.com"]}"#,
+    );
+    net.on(
+        "https://x.example.com/.well-known/oauth-authorization-server",
+        200,
+        None,
+        &LINEAR_AS.replace("mcp.linear.app", "x.example.com"),
+    );
+    let d = discover_on(&net, endpoint).unwrap();
+    assert_eq!(d.resource_id, endpoint);
+    let gets: Vec<String> = net
+        .sent()
+        .into_iter()
+        .filter(|s| s.kind == "get")
+        .map(|s| s.url)
+        .collect();
+    assert_eq!(
+        gets,
+        vec![
+            format!("{wk}/tenant/mcp/"),
+            "https://x.example.com/.well-known/oauth-authorization-server".to_string(),
+        ]
+    );
+}
+
+// Codex #859 P2 (3): discovery uses the probe's status and headers only.
+
+/// An MCP event stream that never ends: every read reports it is still waiting.
+struct OpenStream(Arc<Mutex<bool>>);
+impl std::io::Read for OpenStream {
+    fn read(&mut self, _buf: &mut [u8]) -> std::io::Result<usize> {
+        *self.0.lock().unwrap() = true;
+        Err(std::io::Error::new(
+            std::io::ErrorKind::TimedOut,
+            "open stream",
+        ))
+    }
+}
+
+/// [`NetHttp`], except the probe is answered `200 text/event-stream` with a body that never
+/// reaches EOF, turned into a [`http::Reply`] the way the production transport does.
+struct StreamingProbe {
+    net: NetHttp,
+    touched: Arc<Mutex<bool>>,
+}
+impl McpHttp for StreamingProbe {
+    fn resolve(&self, h: &str, p: u16, d: Instant) -> Result<Vec<IpAddr>, McpAuthError> {
+        self.net.resolve(h, p, d)
+    }
+    fn send(
+        &self,
+        u: &url::Url,
+        pinned: &[IpAddr],
+        req: Request<'_>,
+        d: Instant,
+    ) -> Result<http::Reply, McpAuthError> {
+        if !matches!(req, Request::Probe) {
+            return self.net.send(u, pinned, req, d);
+        }
+        let body = ureq::Body::builder()
+            .mime_type("text/event-stream")
+            .reader(OpenStream(self.touched.clone()));
+        let resp = ureq::http::Response::builder()
+            .status(200)
+            .header("Content-Type", "text/event-stream")
+            .body(body)
+            .map_err(|_| McpAuthError::Network)?;
+        http::read_reply(resp, false)
+    }
+}
+
+#[test]
+fn a_200_probe_whose_body_never_ends_still_reaches_the_well_known_urls() {
+    let net = Net::new();
+    net.on(HF_PRM_URL, 200, None, HF_PRM);
+    net.on(HF_AS_URL, 200, None, HF_AS);
+    let touched = Arc::new(Mutex::new(false));
+    let seam = StreamingProbe {
+        net: NetHttp(net.clone()),
+        touched: touched.clone(),
+    };
+    let d = discover(&seam, &url(HF_MCP), &no_fallback).unwrap();
+    assert_eq!(d.resource.as_str(), HF_MCP);
+    assert!(!*touched.lock().unwrap(), "the probe body was read");
+    // A probe answer carrying a body (any seam) is never parsed: garbage changes nothing.
+    let net = Net::new();
+    net.on(HF_MCP, 200, None, "data: {not json, never ends");
+    net.on(HF_PRM_URL, 200, None, HF_PRM);
+    net.on(HF_AS_URL, 200, None, HF_AS);
+    assert_eq!(discover_on(&net, HF_MCP).unwrap().resource.as_str(), HF_MCP);
+}
+
+// Codex #859 P2 (4): the fixed-metadata fallback only on confirmed absence.
+
+fn fixed_linear() -> AsMetadata {
+    let mut m = parse_as_metadata(LINEAR_AS, "https://mcp.linear.app").unwrap();
+    m.token_endpoint = url("https://mcp.linear.app/fixed-token");
+    m
+}
+
+const LINEAR_OIDC_URL: &str = "https://mcp.linear.app/.well-known/openid-configuration";
+
+/// A Linear PRM whose issuer metadata URLs answer as scripted.
+fn linear_with_as(net: &Net, oauth: Option<u16>, oidc: Option<u16>) {
+    net.on(LINEAR_MCP, 401, Some(LINEAR_WWW), "");
+    net.on(LINEAR_PRM_URL, 200, None, LINEAR_PRM);
+    if let Some(s) = oauth {
+        let body = if s == 200 { LINEAR_AS } else { "" };
+        net.on(LINEAR_AS_URL, s, None, body);
+    }
+    if let Some(s) = oidc {
+        let body = if s == 200 { LINEAR_AS } else { "" };
+        net.on(LINEAR_OIDC_URL, s, None, body);
+    }
+}
+
+#[test]
+fn absent_issuer_metadata_uses_the_fixed_fallback() {
+    // 404 (the scripted network's default for an unknown URL) and 410 confirm absence.
+    for (oauth, oidc) in [(None, None), (Some(410), Some(404)), (Some(404), Some(410))] {
+        let net = Net::new();
+        linear_with_as(&net, oauth, oidc);
+        let asked = Cell::new(0);
+        let fallback = |issuer: &str| {
+            asked.set(asked.get() + 1);
+            assert_eq!(issuer, "https://mcp.linear.app");
+            Some(fixed_linear())
+        };
+        let d = discover(&NetHttp(net.clone()), &url(LINEAR_MCP), &fallback).unwrap();
+        assert_eq!(d.auth_server, fixed_linear(), "{oauth:?} {oidc:?}");
+        assert_eq!(asked.get(), 1);
+        // Both specification URLs were tried first.
+        assert_eq!(net.sent_to(LINEAR_AS_URL).len(), 1);
+        assert_eq!(net.sent_to(LINEAR_OIDC_URL).len(), 1);
+    }
+}
+
+/// [`NetHttp`], except the issuer's metadata URLs fail in the transport with `err`.
+struct IssuerDown {
+    net: NetHttp,
+    err: McpAuthError,
+}
+impl McpHttp for IssuerDown {
+    fn resolve(&self, h: &str, p: u16, d: Instant) -> Result<Vec<IpAddr>, McpAuthError> {
+        self.net.resolve(h, p, d)
+    }
+    fn send(
+        &self,
+        u: &url::Url,
+        pinned: &[IpAddr],
+        req: Request<'_>,
+        d: Instant,
+    ) -> Result<http::Reply, McpAuthError> {
+        if u.as_str() == LINEAR_AS_URL || u.as_str() == LINEAR_OIDC_URL {
+            return Err(self.err.clone());
+        }
+        self.net.send(u, pinned, req, d)
+    }
+}
+
+#[test]
+fn an_unavailable_issuer_never_gets_the_fixed_fallback() {
+    let never =
+        |_: &str| -> Option<AsMetadata> { panic!("fallback asked for an unavailable issuer") };
+    // A 5xx, an unfollowed redirect, a 401 or 429 at either URL: unavailable, not absent.
+    for (oauth, oidc) in [
+        (Some(503), Some(503)),
+        (Some(500), None),
+        (None, Some(502)),
+        (Some(302), None),
+        (Some(401), Some(404)),
+        (Some(404), Some(429)),
+    ] {
+        let net = Net::new();
+        linear_with_as(&net, oauth, oidc);
+        assert_eq!(
+            discover(&NetHttp(net), &url(LINEAR_MCP), &never).unwrap_err(),
+            McpAuthError::Network,
+            "{oauth:?} {oidc:?}"
+        );
+    }
+    // A network error or timeout at the issuer is that error.
+    for err in [McpAuthError::Network, McpAuthError::Timeout] {
+        let net = Net::new();
+        linear_with_as(&net, None, None);
+        let seam = IssuerDown {
+            net: NetHttp(net),
+            err: err.clone(),
+        };
+        assert_eq!(discover(&seam, &url(LINEAR_MCP), &never).unwrap_err(), err);
+    }
+    // A later URL that publishes a valid document still wins over an earlier outage, and the
+    // document is validated as usual (not replaced by fixed endpoints).
+    let net = Net::new();
+    linear_with_as(&net, Some(503), Some(200));
+    let d = discover(&NetHttp(net), &url(LINEAR_MCP), &never).unwrap();
+    assert_eq!(
+        d.auth_server.token_endpoint.as_str(),
+        "https://mcp.linear.app/token"
+    );
 }
