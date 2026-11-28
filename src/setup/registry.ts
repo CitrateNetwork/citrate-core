@@ -74,7 +74,8 @@ const byOrder = (a: SetupCardDef, b: SetupCardDef) => a.order - b.order || (a.id
 /** Prerequisites first (registered ones only), then `order`, then id. */
 function ordered(cards: SetupCardDef[]): SetupCardDef[] {
   const ids = new Set(cards.map((c) => c.id));
-  const waiting = new Map(cards.map((c) => [c.id, (c.requires ?? []).filter((r) => ids.has(r)).length]));
+  // Distinct registered prerequisites: a repeated entry is waited on once.
+  const waiting = new Map(cards.map((c) => [c.id, new Set((c.requires ?? []).filter((r) => ids.has(r))).size]));
   const out: SetupCardDef[] = [];
   let ready = cards.filter((c) => waiting.get(c.id) === 0);
   while (ready.length > 0) {
@@ -122,5 +123,6 @@ export function listSetupCards(setup?: SetupId): SetupCardDef[] {
 
 /** The cards a member sees: high-control-only cards are hidden while high control is off. */
 export function visibleSetupCards(cards: SetupCardDef[], opts: { highControl: boolean }): SetupCardDef[] {
-  return cards.filter((c) => opts.highControl || c.highControlOnly !== true);
+  // Fail closed: any truthy highControlOnly hides the card.
+  return cards.filter((c) => opts.highControl || !c.highControlOnly);
 }

@@ -6,7 +6,8 @@
 //   - a progress that throws or returns a malformed value reads "unavailable", never "done";
 //   - a progress that names no data source reads "unavailable" (Rule 7);
 //   - "unavailable" always says what is missing and never carries a percentage;
-//   - a card whose prerequisite is not done reads "blocked", unless its own source says done.
+//   - a card whose prerequisite is not done reads "blocked", unless its own source says done or
+//     unavailable (finishing the prerequisite would not make a missing feature appear).
 // The pill counts only "done" (setupCount); "running", "blocked" and "unavailable" never count.
 // =====================================================================
 import type { AppState } from "../shell/state";
@@ -54,7 +55,7 @@ export function evaluateCards(cards: SetupCardDef[], ctx: CardContext): Map<stri
   for (const c of cards) {
     const p = own.get(c.id) as CardProgress;
     const unmet = (c.requires ?? []).filter((r) => own.get(r)?.status !== "done");
-    if (p.status === "done" || unmet.length === 0) {
+    if (p.status === "done" || p.status === "unavailable" || unmet.length === 0) {
       out.set(c.id, p);
       continue;
     }

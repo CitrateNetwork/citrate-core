@@ -60,6 +60,13 @@ describe("setup progress", () => {
     expect(evaluateCards(r.list(), ctxFor()).get("first-deploy")?.status).toBe("done");
   });
 
+  it("unavailable_wins_over_blocked", () => {
+    const r = createSetupRegistry();
+    r.register(card("node-synced", { order: 1, progress: () => todo("local node RPC") }));
+    r.register(card("train-together", { order: 2, requires: ["node-synced"], progress: () => withStatus("unavailable", "Not available in this build: rounds are off.", "L8 round predicate") }));
+    expect(evaluateCards(r.list(), ctxFor()).get("train-together")).toEqual({ status: "unavailable", detail: "Not available in this build: rounds are off.", source: "L8 round predicate", pct: null });
+  });
+
   it("unavailable_names_what_is_missing", () => {
     const silent = card("train-together", { progress: () => withStatus("unavailable", "  ", "L8 round predicate") });
     const p = cardProgress(silent, ctxFor());

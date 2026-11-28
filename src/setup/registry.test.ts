@@ -68,6 +68,19 @@ describe("setup card registry", () => {
     expect(r.list().map((c) => c.id)).toEqual(["a-card", "b-card"]);
   });
 
+  it("duplicate_requires_entries_keep_the_card_listed", () => {
+    const r = createSetupRegistry();
+    r.register(card("node-synced", { order: 1 }));
+    r.register(card("first-deploy", { order: 2, requires: ["node-synced", "node-synced"] }));
+    expect(r.list().map((c) => c.id)).toEqual(["node-synced", "first-deploy"]);
+  });
+
+  it("high_control_only_hidden_when_off_for_any_truthy_flag", () => {
+    const r = createSetupRegistry();
+    r.register(card("journal-tour", { highControlOnly: "yes" as never }));
+    expect(visibleSetupCards(r.list(), { highControl: false })).toEqual([]);
+  });
+
   it("high_control_only_hidden_when_off", () => {
     const r = createSetupRegistry();
     r.register(card("journal-tour", { highControlOnly: true, order: 1 }));
