@@ -25,6 +25,13 @@
       "signoff": "none"
     },
     {
+      "id": "CONNECTIONS_V2",
+      "lane": "L6",
+      "where": "src-tauri/src/oauth_client/mod.rs",
+      "default": false,
+      "signoff": "none"
+    },
+    {
       "id": "PQC_CLAIMS_ALLOWED",
       "lane": "L9",
       "where": "release/flags.json",

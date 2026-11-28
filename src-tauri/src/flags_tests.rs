@@ -165,6 +165,10 @@ fn defaults_match_the_code() {
             "MULTI_GROUP_DAEMON",
             crate::cluster_mesh::MULTI_GROUP_DAEMON,
         ),
+        (
+            "CONNECTIONS_V2",
+            crate::connections::oauth_client::CONNECTIONS_V2,
+        ),
     ];
     let t = table();
     for (id, value) in compiled {
@@ -272,6 +276,14 @@ fn the_initial_rows_are_the_spec_rows() {
                 "L7",
                 "src-tauri/src/cluster_mesh.rs",
                 true,
+                Signoff::NotNeeded,
+                None
+            ),
+            (
+                "CONNECTIONS_V2",
+                "L6",
+                "src-tauri/src/oauth_client/mod.rs",
+                false,
                 Signoff::NotNeeded,
                 None
             ),

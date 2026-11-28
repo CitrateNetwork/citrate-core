@@ -62,3 +62,6 @@ l0-wp09 src-tauri/src/cluster_mesh.rs
 # Review on #838: register flags_requiring_signoff_have_a_verified_record in LQ's tripwire registry
 # (one added entry, nothing removed; the maintainers team approves, CODEOWNERS tail rule).
 l0-wp09 .agentile/coverage/tripwires.json
+# #883 (L6-WP05a) added CONNECTIONS_V2 with its `// @flag` marker above the doc comment; the marker
+# moves to the line right above the const and the comment names the row this PR adds. No code change.
+l0-wp09 src-tauri/src/oauth_client/mod.rs
