@@ -17,5 +17,6 @@ pub(crate) mod model_caps;
 mod model_caps_tests;
 
 // L5-WP05: the vendor capability table and the listed-model rule.
+pub(crate) mod model_caps_vendor;
 #[cfg(test)]
 mod model_caps_vendor_tests;

@@ -116,16 +116,14 @@ fn rows_have_a_fetch_date_within_90_days_or_are_flagged_stale() {
     let now = now_ms();
     for r in rows() {
         let (_, m, d) = r.fetched;
-        assert!((1..=12).contains(&m) && (1..=31).contains(&d), "{}", r.model);
+        assert!(
+            (1..=12).contains(&m) && (1..=31).contains(&d),
+            "{}",
+            r.model
+        );
         let at = fetched_ms(r);
         assert!(at <= now, "{} fetch date is in the future", r.model);
-        let Some(c) = vendor_caps(
-            &ProviderId::Vendor(r.vendor),
-            r.model,
-            &[],
-            true,
-            now,
-        ) else {
+        let Some(c) = vendor_caps(&ProviderId::Vendor(r.vendor), r.model, &[], true, now) else {
             panic!("{} has a row but no caps", r.model);
         };
         let age_days = (now - at) / DAY_MS;
@@ -152,7 +150,11 @@ fn rows_have_a_fetch_date_within_90_days_or_are_flagged_stale() {
             true,
             day(STALE_AFTER_DAYS + 1),
         );
-        assert!(late.is_some_and(|c| c.detail.contains("stale")), "{}", r.model);
+        assert!(
+            late.is_some_and(|c| c.detail.contains("stale")),
+            "{}",
+            r.model
+        );
     }
 }
 
@@ -286,8 +288,14 @@ fn a_documented_no_is_no_and_undocumented_is_unknown() {
             .unwrap_or_else(|| panic!("{id} has a row"))
     };
     // DeepSeek documents image input as not supported on V4 Pro, supported on Flash.
-    assert_eq!(caps(Vendor::DeepSeek, "deepseek-v4-pro").vision, CapState::No);
-    assert_eq!(caps(Vendor::DeepSeek, "deepseek-flash").vision, CapState::Yes);
+    assert_eq!(
+        caps(Vendor::DeepSeek, "deepseek-v4-pro").vision,
+        CapState::No
+    );
+    assert_eq!(
+        caps(Vendor::DeepSeek, "deepseek-flash").vision,
+        CapState::Yes
+    );
     // xAI documents the non-reasoning variant as not reasoning.
     assert_eq!(
         caps(Vendor::Xai, "grok-4.20-0309-non-reasoning").reasoning,
@@ -369,5 +377,8 @@ fn days_from_civil_matches_known_dates() {
     assert_eq!(days_from_civil(1970, 1, 1), 0);
     assert_eq!(days_from_civil(2000, 3, 1), 11_017);
     assert_eq!(days_from_civil(2026, 11, 28), 20_785);
-    assert_eq!(days_from_civil(2024, 2, 29) + 1, days_from_civil(2024, 3, 1));
+    assert_eq!(
+        days_from_civil(2024, 2, 29) + 1,
+        days_from_civil(2024, 3, 1)
+    );
 }
