@@ -54,7 +54,7 @@ ASSUME OtherKinds \cap ClosedListB3 = {}
 
 B3Mutants == {"none", "Covers", "SignsCreation", "SignsValue", "ForeignTarget", "GrantForeign",
               "AnyChain", "RawAck", "Delegation", "ForeignSession", "NoOpsCap", "NoGasCap",
-              "TaintIgnored", "WriteBehind"}
+              "TaintIgnored", "WriteBehind", "CallTimeTargets", "WidenLive"}
 ASSUME /\ "c40204" \in Chains /\ 0 \in CallValues /\ "plain" \in Selectors
        /\ "create" \notin Contracts /\ "other" \notin Sessions
        /\ CallValues \subseteq Nat /\ Gas \subseteq Nat \ {0} /\ GasCap \in Nat
@@ -100,10 +100,15 @@ CallCovers(rq) ==
     /\ cbudget[CallSlot(rq.sess)].used < CallMaxOps
 
 \* A creation is never covered; any other target must be in the budget's granted set.
+\* CallTimeTargets mutant: the rejected ADR alternative 5, "every contract I deployed",
+\* read at call time instead of the set fixed at grant.
 CallTargetOk(rq) ==
     IF rq.to = "create"
     THEN Broken("SignsCreation")
-    ELSE rq.to \in cbudget[CallSlot(rq.sess)].targets \/ Broken("ForeignTarget")
+    ELSE \/ /\ ~Broken("CallTimeTargets")
+            /\ rq.to \in cbudget[CallSlot(rq.sess)].targets
+         \/ Broken("CallTimeTargets") /\ rq.to \in deployed
+         \/ Broken("ForeignTarget")
 
 \* ADR-2026-11-27 D2: every B-3 check that carries a modelled safety property.
 CallChecks(rq) ==
@@ -157,20 +162,25 @@ InitB3 ==
 \* session of the channel the request came in on (`att`; "other" is a page, an external
 \* client or the member's own UI). The environment is adversarial: it targets any contract
 \* (own or foreign) or asks for a creation, at any gas, and each request can carry one more
-\* defect: another origin, another chain, value, raw-ack calldata or a never-covered
-\* selector. One extra defect per request loses nothing: every B-3 check is a conjunct over
+\* defect: another origin, another chain, value, raw-ack calldata, a never-covered
+\* selector, or a forwarder: a function of the target that takes calldata or a target
+\* address plus bytes (multicall, batch, aggregate, execute) and runs an inner call of any
+\* class on the member's own contract (`fwd`; `inner` is the class of what actually runs,
+\* `sel` the class an outer-selector check sees). One extra defect per request loses nothing: every B-3 check is a conjunct over
 \* one field, so a request with two defects fails whenever either single-defect request
 \* fails, and an ineligible request only adds one pending HIC-1 ceremony (README, B-3).
-Defects == {"none", "origin", "chain", "value", "raw", "selector"}
+Defects == {"none", "origin", "chain", "value", "raw", "selector", "forward"}
 RequestCall ==
     /\ RaiseCalls
     /\ \E x \in Sessions, t \in Contracts \cup {"create"}, g \in Gas, f \in Defects :
        \E a \in (IF f = "origin" THEN (Sessions \cup {"other"}) \ {x} ELSE {x}),
          ch \in (IF f = "chain" THEN Chains \ {"c40204"} ELSE {"c40204"}),
          v \in (IF f = "value" THEN CallValues \ {0} ELSE {0}),
-         sel \in (IF f = "selector" THEN Selectors \ {"plain"} ELSE {"plain"}) :
+         sel \in (IF f = "selector" THEN Selectors \ {"plain"} ELSE {"plain"}),
+         inn \in (IF f = "forward" THEN Selectors ELSE {"same"}) :
           Raise([kind |-> "BudgetedCall", sess |-> x, att |-> a, chain |-> ch, value |-> v,
-                 to |-> t, decoded |-> f # "raw", sel |-> sel, gas |-> g])
+                 to |-> t, decoded |-> f # "raw", sel |-> sel, fwd |-> f = "forward",
+                 inner |-> IF inn = "same" THEN sel ELSE inn, gas |-> g])
     /\ UNCHANGED b3vars
 
 -----------------------------------------------------------------------------
@@ -215,6 +225,17 @@ RevokeAllB3 ==
                   \cup {[slot |-> s, gen |-> cbudget[s].gen, n |-> Len(signed)] :
                           s \in {x \in CallSlots : cbudget[x].live /\ ~cbudget[x].revoked}}
     /\ UNCHANGED <<clock, ledger, resv, records, signed, req, lock, taint, down, cnt, deployed>>
+
+\* WidenLive mutant only: a later deploy is added to a live budget's target set without a
+\* new grant, which ADR D3 forbids. Disabled in every green config.
+\* COVERAGE-EXEMPT: WidenCall
+WidenCall(s) ==
+    /\ Broken("WidenLive")
+    /\ Up /\ Idle /\ CallLive(s)
+    /\ \E c \in deployed \ cbudget[s].targets :
+          cbudget' = [cbudget EXCEPT ![s].targets = @ \cup {c}]
+    /\ UNCHANGED <<clock, budget, ledger, resv, records, signed, revokes, req, lock, taint, down,
+                   cnt, deployed>>
 
 \* A contract creation the member approved in its own per-deploy SignatureCeremony, with a
 \* READY gate record for exactly that init code (DeployGate.tla), lands in the deploy
@@ -295,7 +316,7 @@ NextB3 ==
         \/ \E s \in Slots : Grant(s) \/ Revoke(s)
         \/ WriteAheadFail \/ Crash) /\ UNCHANGED b3vars
     \/ RequestCall
-    \/ \E s \in CallSlots : GrantCall(s) \/ RevokeCall(s)
+    \/ \E s \in CallSlots : GrantCall(s) \/ RevokeCall(s) \/ WidenCall(s)
     \/ RevokeAllB3
     \/ \E c \in Contracts : DeployOwn(c)
     \/ DecideWeb \/ DecideCall \/ CallWriteAheadFail
@@ -337,8 +358,14 @@ ChainPinned == \A i \in Idx(signed) : IsCall(i) => signed[i].rq.chain = "c40204"
 \* Calldata that needs a raw-mode ack is never auto-signed.
 NoRawAckAutoSigned == \A i \in Idx(signed) : IsCall(i) => signed[i].rq.decoded
 
-\* Approvals, permits, operator, role, ownership and upgrade selectors are never auto-signed.
-NoDelegationAutoSigned == \A i \in Idx(signed) : IsCall(i) => signed[i].rq.sel = "plain"
+\* Approvals, permits, operator, role, ownership and upgrade selectors are never auto-signed,
+\* neither as the call itself nor as a call a forwarder runs.
+NoDelegationAutoSigned ==
+    \A i \in Idx(signed) : IsCall(i) => signed[i].rq.sel = "plain" /\ signed[i].rq.inner = "plain"
+
+\* A forwarder (multicall, batch, aggregate, execute, any function taking calldata or a target
+\* plus bytes) is never auto-signed, whatever it wraps (ADR D2 #7: refused, not decoded).
+NoForwarderAutoSigned == \A i \in Idx(signed) : IsCall(i) => ~signed[i].rq.fwd
 
 \* The call came in on the session whose budget paid for it (origin agent:<session>).
 SessionBound ==
