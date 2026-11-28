@@ -254,7 +254,7 @@ fn sign_out_and_remove_close_the_agents_sessions_first() {
 /// claude-agent-acp through Core's host and Core's model proxy, with no key in the keychain.
 /// `ACP_LIVE_NODE` = a Node 22 binary, `ACP_LIVE_CLAUDE_ENTRY` = the installed dist/index.js.
 #[test]
-#[ignore = "needs an installed claude-agent-acp; run on the build host"]
+#[ignore = "needs an installed claude-agent-acp and a proxy serving /v1/messages; run on the build host, #936"]
 fn live_claude_agent_through_core_host_and_proxy() {
     use crate::provider_fixtures_tests::MemKeyring;
     let node = std::env::var("ACP_LIVE_NODE").expect("ACP_LIVE_NODE");
