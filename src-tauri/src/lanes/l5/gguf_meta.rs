@@ -59,12 +59,15 @@ pub struct GgufMeta {
 /// is malformed or exceeds a bound. Blocking file I/O: call it off the main thread.
 pub fn read(path: &Path) -> Option<GgufMeta> {
     let f = std::fs::File::open(path).ok()?;
-    let mut r = std::io::BufReader::new(f).take(MAX_HEADER_BYTES);
-    read_from(&mut r)
+    read_from(std::io::BufReader::new(f))
 }
 
-/// [`read`] over any reader.
-pub fn read_from<R: Read>(r: &mut R) -> Option<GgufMeta> {
+/// [`read`] over any reader. The header bound applies here, so every caller gets it.
+pub fn read_from<R: Read>(r: R) -> Option<GgufMeta> {
+    parse(&mut r.take(MAX_HEADER_BYTES))
+}
+
+fn parse<R: Read>(r: &mut R) -> Option<GgufMeta> {
     if read_n::<4, _>(r)? != crate::model::GGUF_MAGIC {
         return None;
     }
@@ -109,16 +112,58 @@ pub fn read_from<R: Read>(r: &mut R) -> Option<GgufMeta> {
     Some(m)
 }
 
-/// The markers in (the first [`TEMPLATE_SCAN_BYTES`] of) a chat template, case-insensitive. Also
-/// used for a template that arrives as text (the HF API's `gguf.chat_template`).
+/// The markers in (the first [`TEMPLATE_SCAN_BYTES`] of) a chat template. Also used for a
+/// template that arrives as text (the HF API's `gguf.chat_template`). `tools` is a reference to
+/// the Jinja variable `tools` inside a `{% %}` or `{{ }}` tag (outside quotes); `image` and
+/// `audio` are case-insensitive words anywhere, hints only.
 pub fn template_markers(template: &[u8]) -> TemplateMarkers {
     let t = &template[..template.len().min(TEMPLATE_SCAN_BYTES)];
     let has = |word: &[u8]| t.windows(word.len()).any(|w| w.eq_ignore_ascii_case(word));
     TemplateMarkers {
-        tools: has(b"tools"),
+        tools: jinja_references(t, b"tools"),
         image: has(b"image"),
         audio: has(b"audio"),
     }
+}
+
+/// `name` appears as a whole identifier in the code of a Jinja tag, not in a quoted string. A tag
+/// still open at the end of `t` is scanned to the end.
+fn jinja_references(t: &[u8], name: &[u8]) -> bool {
+    let ident = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+    let mut i = 0;
+    while i + 1 < t.len() {
+        let close: &[u8] = match &t[i..i + 2] {
+            b"{%" => b"%}",
+            b"{{" => b"}}",
+            _ => {
+                i += 1;
+                continue;
+            }
+        };
+        i += 2;
+        let mut quote: Option<u8> = None;
+        while i < t.len() {
+            let b = t[i];
+            match quote {
+                Some(q) if b == q => quote = None,
+                Some(_) => {}
+                None if b == b'\'' || b == b'"' => quote = Some(b),
+                None if t[i..].starts_with(close) => {
+                    i += 2;
+                    break;
+                }
+                None if t[i..].starts_with(name)
+                    && (i == 0 || !ident(t[i - 1]))
+                    && t.get(i + name.len()).is_none_or(|n| !ident(*n)) =>
+                {
+                    return true;
+                }
+                None => {}
+            }
+            i += 1;
+        }
+    }
+    false
 }
 
 const T_U8: u32 = 0;

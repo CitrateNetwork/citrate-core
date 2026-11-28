@@ -8,8 +8,12 @@
 //! The honesty rules:
 //! - a capability is `yes` only with evidence, and every `yes` lists it;
 //! - missing evidence is `unknown`, never `no`; `no` comes only from a vendor row that says no,
-//!   or from a file that is not a chat model (a projector or an adapter);
-//! - `usable` is true only for a `yes` that is served now (local) or behind a connected key.
+//!   or from a file that is not a chat model (a projector or an adapter, by any header fact that
+//!   marks one: `general.type`, a `clip` architecture, an encoder flag or `adapter.type`);
+//! - once the projector's header is read, it alone decides local vision and audio in;
+//! - `usable` is true only for a `yes` that is served now (local; seeing and hearing also need
+//!   the read projector header's flag and a server started with `--mmproj`) or behind a
+//!   connected key.
 
 // The frozen v1 interface is whole from the start (L5 section 3.1): the IPC (WP06) and the
 // vendor table (WP05) are its first callers, and some variants (`ModelOrigin::Store`,
@@ -161,7 +165,7 @@ pub enum Acceptance {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ModelLicense {
-    /// An SPDX id ("Apache-2.0"), `None` when the licence is not one of the open ids known here.
+    /// An SPDX id ("Apache-2.0"), `None` when the licence is not one of the SPDX ids known here.
     pub spdx: Option<String>,
     /// The card's `license_name` (or the raw id) when it is not SPDX.
     pub name: Option<String>,
@@ -226,6 +230,7 @@ pub struct HfModelInfo {
     /// `cardData.license`.
     pub license: Option<String>,
     pub license_name: Option<String>,
+    /// `cardData.license_link` (author-controlled: only an `https:` link is kept).
     pub license_link: Option<String>,
     pub gated: Option<bool>,
     /// `gguf.context_length`.
@@ -294,6 +299,55 @@ const OPEN_SPDX: [(&str, &str); 8] = [
     ("unlicense", "Unlicense"),
 ];
 
+/// Other SPDX ids the HF card uses: reported as SPDX, but acceptance is still needed.
+const OTHER_SPDX: [(&str, &str); 12] = [
+    ("cc-by-sa-4.0", "CC-BY-SA-4.0"),
+    ("cc-by-nc-4.0", "CC-BY-NC-4.0"),
+    ("cc-by-nc-sa-4.0", "CC-BY-NC-SA-4.0"),
+    ("cc-by-nc-nd-4.0", "CC-BY-NC-ND-4.0"),
+    ("cc-by-nd-4.0", "CC-BY-ND-4.0"),
+    ("gpl-2.0", "GPL-2.0-only"),
+    ("gpl-3.0", "GPL-3.0-only"),
+    ("lgpl-2.1", "LGPL-2.1-only"),
+    ("lgpl-3.0", "LGPL-3.0-only"),
+    ("agpl-3.0", "AGPL-3.0-only"),
+    ("epl-2.0", "EPL-2.0"),
+    ("wtfpl", "WTFPL"),
+];
+/// Encoder-only architectures (embedding and reranker weights): not chat weights, so the header
+/// adds no `text` claim. Absence here is not proof of chat either; it is the common case.
+const ENCODER_ONLY_ARCHS: [&str; 8] = [
+    "bert",
+    "nomic-bert",
+    "nomic-bert-moe",
+    "jina-bert-v2",
+    "jina-bert-v3",
+    "modern-bert",
+    "neo-bert",
+    "t5encoder",
+];
+
+/// Why a header is not a chat model: a projector or an adapter, by any fact that marks one
+/// (older projectors from `convert_image_encoder_to_gguf.py` carry no `general.type`).
+fn non_model_reason(g: &GgufMeta) -> Option<String> {
+    if let Some(t) = g
+        .general_type
+        .as_deref()
+        .filter(|t| *t == "mmproj" || *t == "adapter")
+    {
+        return Some(format!("general.type = {t}"));
+    }
+    if g.architecture.as_deref() == Some("clip") {
+        return Some("general.architecture = clip (a projector)".into());
+    }
+    if g.has_vision_encoder || g.has_audio_encoder {
+        return Some("clip encoder flag set (a projector)".into());
+    }
+    g.adapter_type
+        .as_deref()
+        .map(|a| format!("adapter.type = {a} (an adapter)"))
+}
+
 /// Claims collected from every source before the final state is chosen.
 struct Draft {
     as_of_ms: u64,
@@ -350,15 +404,10 @@ pub fn derive(i: &CapInputs) -> ModelCapabilities {
         local_yes: CapMap::default(),
         claims: Vec::new(),
     };
-    let gguf_type = i.gguf.as_ref().and_then(|g| g.general_type.as_deref());
-    match gguf_type.filter(|t| *t == "mmproj" || *t == "adapter") {
-        Some(t) => {
+    match i.gguf.as_ref().and_then(non_model_reason) {
+        Some(why) => {
             for cap in CapName::ALL {
-                let ev = d.ev(
-                    CapSource::Gguf,
-                    format!("general.type = {t}: not a chat model"),
-                    None,
-                );
+                let ev = d.ev(CapSource::Gguf, format!("{why}: not a chat model"), None);
                 d.claim(cap, CapState::No, false, ev);
             }
         }
@@ -376,9 +425,12 @@ pub fn derive(i: &CapInputs) -> ModelCapabilities {
 
     let mut usable = CapMap::default();
     for cap in CapName::ALL {
-        // Seeing and hearing need the projector loaded; no local engine makes images or speech yet.
+        // Seeing and hearing need a projector loaded whose own header has the encoder; no local
+        // engine makes images or speech yet.
+        let projector = |flag: fn(&GgufMeta) -> bool| i.mmproj.as_ref().is_some_and(flag);
         let local_ok = i.served.as_ref().is_some_and(|s| match cap {
-            CapName::Vision | CapName::AudioIn => s.mmproj,
+            CapName::Vision => s.mmproj && projector(|p| p.has_vision_encoder),
+            CapName::AudioIn => s.mmproj && projector(|p| p.has_audio_encoder),
             CapName::AudioOut | CapName::ImageGen => false,
             _ => true,
         }) && d.local_yes.get(cap);
@@ -424,7 +476,11 @@ pub fn derive(i: &CapInputs) -> ModelCapabilities {
 /// Claims from the model's own header, its projector and its HF repo.
 fn local_claims(d: &mut Draft, i: &CapInputs) {
     if let Some(g) = &i.gguf {
-        if let Some(arch) = &g.architecture {
+        let chat_arch = g
+            .architecture
+            .as_ref()
+            .filter(|a| !ENCODER_ONLY_ARCHS.contains(&a.as_str()));
+        if let Some(arch) = chat_arch {
             d.local(
                 CapName::Text,
                 CapSource::Gguf,
@@ -459,8 +515,10 @@ fn local_claims(d: &mut Draft, i: &CapInputs) {
                 hf_url(h),
             );
         }
-        // A pipeline tag says vision or audio only when the repo also has the projector.
-        if let Some(bytes) = h.companion_mmproj_bytes {
+        // A pipeline tag says vision or audio only when the repo also has the projector, and only
+        // until that projector's header is read: then the header decides.
+        let companion = h.companion_mmproj_bytes.filter(|_| i.mmproj.is_none());
+        if let Some(bytes) = companion {
             let why = format!("pipeline_tag = {p} and the repo has a projector ({bytes} bytes)");
             if VISION_PIPELINES.contains(&p) {
                 d.local(CapName::Vision, CapSource::HfTags, why.clone(), hf_url(h));
@@ -562,10 +620,14 @@ fn license(i: &CapInputs) -> (ModelLicense, Vec<CapEvidence>) {
         );
     }
     let raw = card.or(header);
-    let spdx = OPEN_SPDX
-        .iter()
-        .find(|(id, _)| raw.as_deref().is_some_and(|r| id.eq_ignore_ascii_case(r)))
-        .map(|(_, s)| (*s).to_string());
+    let find = |table: &[(&str, &'static str)]| {
+        table
+            .iter()
+            .find(|(id, _)| raw.as_deref().is_some_and(|r| id.eq_ignore_ascii_case(r)))
+            .map(|(_, s)| *s)
+    };
+    let open = find(&OPEN_SPDX);
+    let spdx = open.or_else(|| find(&OTHER_SPDX)).map(str::to_string);
     let name = match spdx {
         Some(_) => None,
         None => hf
@@ -576,9 +638,13 @@ fn license(i: &CapInputs) -> (ModelLicense, Vec<CapEvidence>) {
     let spdx_page = spdx
         .as_ref()
         .map(|s| format!("https://spdx.org/licenses/{s}.html"));
-    let url = hf.and_then(|h| h.license_link.clone()).or(spdx_page);
+    // The link is rendered as a link: an author-controlled `javascript:`/`file:`/`http:` is dropped.
+    let link = hf
+        .and_then(|h| h.license_link.clone())
+        .filter(|l| l.starts_with("https://"));
+    let url = link.or(spdx_page);
     let acceptance = match (
-        !provider_terms && (spdx.is_none() || gated == Some(true)),
+        !provider_terms && (open.is_none() || gated == Some(true)),
         i.license_accepted,
     ) {
         (false, _) => Acceptance::NotNeeded,
