@@ -164,6 +164,8 @@ fn real_adapter_initialize_session_prompt_cancel_cleanup() {
         env,
         cwd: PathBuf::from(var("ACP_PROBE_CWD")),
         mcp_servers: vec![],
+        authenticate: std::env::var("ACP_PROBE_AUTH_METHOD").ok(),
+        abort: None,
     });
     match started {
         Err(e) => {

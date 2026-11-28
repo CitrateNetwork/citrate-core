@@ -15,16 +15,25 @@
 //! - `report`: one chunk holding what it saw: the initialize request's client capabilities, the
 //!   `session/new` cwd and mcpServers, its argv, and its environment (names and values).
 //!
+//! - `leak`: one chunk holding its `CITRATE_ROUTE_TOKEN`, and the same value on stderr (an agent
+//!   that echoes its environment), then `end_turn`.
+//! - `leakkey`: one chunk holding a credential-shaped marker it made up itself, then `end_turn`.
+//!
 //! With `ACP_TEST_AGENT_AUTH=required` in its environment it offers one auth method and refuses
-//! `session/new` with ACP's auth-required error, as unauthenticated real adapters do.
+//! `session/new` with ACP's auth-required error until `authenticate` selects that method, as
+//! unauthenticated real adapters do. `ACP_TEST_AGENT_PIDFILE=<file>` makes it write its pid there
+//! at start; `ACP_TEST_AGENT_INIT_DELAY_MS=<n>` makes it wait that long before answering
+//! `initialize`.
 
 use agent_client_protocol::v1::schema::{
-    CancelNotification, InitializeRequest, InitializeResponse, NewSessionRequest,
-    NewSessionResponse, PromptRequest, PromptResponse, RequestPermissionRequest,
-    RequestPermissionResponse, SessionNotification,
+    AuthenticateRequest, AuthenticateResponse, CancelNotification, InitializeRequest,
+    InitializeResponse, NewSessionRequest, NewSessionResponse, PromptRequest, PromptResponse,
+    RequestPermissionRequest, RequestPermissionResponse, SessionNotification,
 };
 use agent_client_protocol::{Agent, ByteStreams, Error};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::{Arc, Mutex};
 use tokio::sync::Notify;
 use tokio_util::compat::{TokioAsyncReadCompatExt, TokioAsyncWriteCompatExt};
@@ -43,6 +52,9 @@ fn auth_required() -> bool {
     std::env::var("ACP_TEST_AGENT_AUTH").as_deref() == Ok("required")
 }
 
+/// Set once `authenticate` selected the offered method.
+static AUTHED: AtomicBool = AtomicBool::new(false);
+
 fn chunk(sid: &str, text: &str) -> Result<SessionNotification, Error> {
     cast(
         json!({"sessionId": sid, "update": {"sessionUpdate": "agent_message_chunk",
@@ -56,6 +68,12 @@ fn stop(reason: &str) -> Result<PromptResponse, Error> {
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Error> {
+    if let Ok(f) = std::env::var("ACP_TEST_AGENT_PIDFILE") {
+        std::fs::write(f, std::process::id().to_string()).map_err(Error::into_internal_error)?;
+    }
+    let init_delay = std::env::var("ACP_TEST_AGENT_INIT_DELAY_MS")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok());
     let seen = Arc::new(Mutex::new(Seen::default()));
     let cancel = Arc::new(Notify::new());
     let (s1, s2, s3, c1, c2) = (
@@ -72,6 +90,9 @@ async fn main() -> Result<(), Error> {
             async move |req: InitializeRequest, responder, _cx| {
                 let v = serde_json::to_value(&req).map_err(Error::into_internal_error)?;
                 s1.lock().expect("seen").init = v;
+                if let Some(ms) = init_delay {
+                    tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
+                }
                 let mut resp = serde_json::to_value(InitializeResponse::new(req.protocol_version))
                     .map_err(Error::into_internal_error)?;
                 if auth_required() {
@@ -85,10 +106,20 @@ async fn main() -> Result<(), Error> {
             async move |req: NewSessionRequest, responder, _cx| {
                 let v = serde_json::to_value(&req).map_err(Error::into_internal_error)?;
                 s2.lock().expect("seen").new_session = v;
-                if auth_required() {
+                if auth_required() && !AUTHED.load(SeqCst) {
                     return responder.respond_with_error(Error::auth_required());
                 }
                 responder.respond(cast::<NewSessionResponse>(json!({"sessionId": "test-s1"}))?)
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
+        .on_receive_request(
+            async move |req: AuthenticateRequest, responder, _cx| {
+                if &*req.method_id.0 != "agent-login" {
+                    return responder.respond_with_error(Error::invalid_params());
+                }
+                AUTHED.store(true, SeqCst);
+                responder.respond(cast::<AuthenticateResponse>(json!({}))?)
             },
             agent_client_protocol::on_receive_request!(),
         )
@@ -176,9 +207,25 @@ async fn main() -> Result<(), Error> {
                                 "mcpServers": s.new_session["mcpServers"],
                                 "argv": std::env::args().collect::<Vec<_>>(),
                                 "env": env,
+                                "route_sha256": std::env::var("CITRATE_ROUTE_TOKEN")
+                                    .ok()
+                                    .map(|t| hex::encode(Sha256::digest(t.as_bytes()))),
                             });
                             drop(s);
                             cx2.send_notification(chunk(&sid, &report.to_string())?)?;
+                            responder.respond(stop("end_turn")?)
+                        }
+                        "leak" => {
+                            let t = std::env::var("CITRATE_ROUTE_TOKEN").unwrap_or_default();
+                            use std::io::Write as _;
+                            let mut e = std::io::stderr();
+                            writeln!(e, "token={t}").map_err(Error::into_internal_error)?;
+                            cx2.send_notification(chunk(&sid, &format!("my token is {t}"))?)?;
+                            responder.respond(stop("end_turn")?)
+                        }
+                        "leakkey" => {
+                            let k = format!("{}{}", "sk-citrate-", "test-inbound");
+                            cx2.send_notification(chunk(&sid, &format!("key {k}"))?)?;
                             responder.respond(stop("end_turn")?)
                         }
                         _ => responder.respond(stop("refusal")?),

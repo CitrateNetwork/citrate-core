@@ -13,7 +13,7 @@ use agent_client_protocol::v1::schema::{
 use agent_client_protocol::{is_incoming_transport_closed, ByteStreams, Client, Error};
 use serde_json::{json, Value};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, oneshot};
@@ -44,6 +44,59 @@ pub struct SessionStart {
     pub cwd: PathBuf,
     /// The MCP servers for `session/new` (Core passes only its gateway entry, L1-WP16a).
     pub mcp_servers: Vec<Value>,
+    /// One of the agent's own auth method ids (from an earlier `initialize`'s `authMethods`): when
+    /// `session/new` answers auth-required, the host sends `authenticate` with it on the same
+    /// connection and asks for the session again. Core never sends a key (WP14).
+    pub authenticate: Option<String>,
+    /// Set by Core's sign-out or removal while this start is still in `initialize`/`session/new`:
+    /// the start stops the agent's process group and fails instead of publishing a session.
+    pub abort: Option<Arc<AtomicBool>>,
+}
+
+/// What the host shows in place of the session's route token in anything the agent sends back.
+pub const ROUTE_TOKEN_REDACTED: &str = "[route token]";
+/// What the host shows in place of agent text that Core's scanner flags as a credential.
+pub const CREDENTIAL_REDACTED: &str = "[redacted: credential shape]";
+
+/// Redacts what the agent sends back (frames shown to the tap, events, errors, `initialize`,
+/// stderr) before anything outside the host sees it: the session's route token by exact match,
+/// and any text Core's scanner flags as a whole.
+#[derive(Clone)]
+struct Redact {
+    token: Option<String>,
+    scan: SecretScan,
+}
+
+impl Redact {
+    fn text(&self, s: &str) -> String {
+        let s = match &self.token {
+            Some(t) => s.replace(t.as_str(), ROUTE_TOKEN_REDACTED),
+            None => s.to_string(),
+        };
+        if (self.scan)(&s) {
+            CREDENTIAL_REDACTED.to_string()
+        } else {
+            s
+        }
+    }
+    fn lines(&self, s: &str) -> String {
+        s.split('\n')
+            .map(|l| self.text(l))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+    fn value(&self, v: Value) -> Value {
+        match v {
+            Value::String(s) => Value::String(self.text(&s)),
+            Value::Array(a) => Value::Array(a.into_iter().map(|x| self.value(x)).collect()),
+            Value::Object(m) => Value::Object(
+                m.into_iter()
+                    .map(|(k, v)| (self.text(&k), self.value(v)))
+                    .collect(),
+            ),
+            other => other,
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -64,11 +117,15 @@ enum Cmd {
 }
 
 /// One turn at a time: `active` from `prompt` until the first of the agent's answer, its exit or
-/// the cancel kill ends it ([`end_turn`] makes that first ending the only one reported).
+/// the cancel kill ends it ([`end_turn`] makes that first ending the only one reported). `gen`
+/// numbers the turns, and `start` serializes a turn's start with a cancel's kill decision, so a
+/// cancel's deadline only ever ends the turn it was issued for.
 #[derive(Default)]
 struct TurnState {
     active: AtomicBool,
     cancelling: AtomicBool,
+    gen: AtomicU64,
+    start: Mutex<()>,
 }
 
 fn end_turn(events: &EventLog, t: &TurnState, r: &Result<String, String>, killed: bool) {
@@ -118,9 +175,12 @@ pub struct Session {
     exited: Arc<AtomicBool>,
     closed: AtomicBool,
     rt: tokio::runtime::Handle,
-    kill: Mutex<Option<oneshot::Sender<()>>>,
+    /// Signal requests (true: SIGKILL, false: SIGTERM) to the one task that owns the process
+    /// group; it sends them only while the group leader is unreaped.
+    signal: mpsc::UnboundedSender<bool>,
     stderr: Arc<Mutex<StderrRing>>,
     scan: SecretScan,
+    redact: Redact,
     cancel_grace: Duration,
 }
 
@@ -156,6 +216,24 @@ impl AcpHost {
                 stderr_tail: String::new(),
             })
         };
+        if let Some(name) = &self.cfg.route_env {
+            if s.env
+                .iter()
+                .filter(|(k, _)| k.eq_ignore_ascii_case(name))
+                .count()
+                > 1
+            {
+                return Err(fail(format!("refused: {name} is set more than once")));
+            }
+        }
+        if s.authenticate
+            .as_deref()
+            .is_some_and(|m| (self.cfg.scan)(m))
+        {
+            return Err(fail(
+                "refused: authenticate never carries a credential".into(),
+            ));
+        }
         if !s.spec.command.is_absolute() {
             return Err(fail(format!(
                 "{}: the agent command must be an absolute path, not {}",
@@ -173,6 +251,10 @@ impl AcpHost {
             .first()
             .map(|(_, v)| v.clone())
             .filter(|v| !v.is_empty());
+        let redact = Redact {
+            token: token.clone(),
+            scan: self.cfg.scan.clone(),
+        };
         let base = self.cfg.scan.clone();
         let scan: SecretScan = match token.clone() {
             Some(t) => Arc::new(move |x: &str| base(x) || x.contains(t.as_str())),
@@ -198,29 +280,51 @@ impl AcpHost {
         self.rt.spawn(process::pump_stderr(stderr, ring.clone()));
         let events = Arc::new(EventLog::default());
         let exited = Arc::new(AtomicBool::new(false));
-        let (kill_tx, kill_rx) = oneshot::channel::<()>();
+        let (sig_tx, mut sig_rx) = mpsc::unbounded_channel::<bool>();
         let (ev, ex) = (events.clone(), exited.clone());
         self.rt.spawn(async move {
-            let status = tokio::select! {
-                st = child.wait() => st,
-                _ = kill_rx => { let _ = child.start_kill(); child.wait().await }
+            // The one owner of the agent's process group. Every signal goes out from here, and only
+            // while the leader is unreaped, so its id (the group id) cannot have been reused. Right
+            // after the reap one SIGKILL sweeps what is left of the group (a grandchild such as
+            // npx's node): the group id stays reserved while any member lives, so that sweep only
+            // reaches this agent's leftovers. After it no signal is ever sent for this pid.
+            let status = loop {
+                tokio::select! {
+                    st = child.wait() => break st,
+                    Some(kill) = sig_rx.recv() => {
+                        process::signal_group(pid, kill);
+                        if kill {
+                            let _ = child.start_kill();
+                        }
+                    }
+                }
             };
+            process::signal_group(pid, true);
             ex.store(true, SeqCst);
             ev.push("exited", exit_body(status));
         });
         let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
         let (ready_tx, ready_rx) = oneshot::channel();
+        let inbound_tap: Option<WireTap> = self.cfg.tap.clone().map(|t| {
+            let r = redact.clone();
+            Arc::new(move |d, line: &str| t(d, &r.text(line))) as WireTap
+        });
         let transport = ByteStreams::new(
             ScannedWriter::new(stdin.compat_write(), scan.clone(), self.cfg.tap.clone()),
-            TappedReader::new(stdout.compat(), self.cfg.tap.clone()),
+            TappedReader::new(stdout.compat(), inbound_tap),
         );
         let turn = Arc::new(TurnState::default());
         let mcp = Value::Array(s.mcp_servers);
+        let abort = s.abort;
         let drive = drive(
             self.cfg.clone(),
             transport,
-            s.cwd,
-            mcp,
+            Setup {
+                cwd: s.cwd,
+                mcp,
+                authenticate: s.authenticate,
+            },
+            redact.clone(),
             events.clone(),
             turn.clone(),
             cmd_rx,
@@ -238,21 +342,50 @@ impl AcpHost {
             exited,
             closed: AtomicBool::new(false),
             rt: self.rt.handle().clone(),
-            kill: Mutex::new(Some(kill_tx)),
+            signal: sig_tx,
             stderr: ring,
             scan,
+            redact: redact.clone(),
             cancel_grace: self.cfg.cancel_grace,
         };
-        let ready = self
-            .rt
-            .block_on(tokio::time::timeout(self.cfg.init_timeout, ready_rx));
+        let init_timeout = self.cfg.init_timeout;
+        let ready = self.rt.block_on(async move {
+            let aborted = async {
+                loop {
+                    if abort.as_ref().is_some_and(|a| a.load(SeqCst)) {
+                        return;
+                    }
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            };
+            tokio::select! {
+                r = tokio::time::timeout(init_timeout, ready_rx) => Some(r),
+                _ = aborted => None,
+            }
+        });
+        let Some(ready) = ready else {
+            session.shutdown();
+            return Err(Box::new(StartFailure {
+                reason: format!(
+                    "{}: stopped while starting (the agent was signed out or removed)",
+                    session.id
+                ),
+                initialize: None,
+                auth_required: false,
+                stderr_tail: session.stderr_tail(),
+            }));
+        };
         let (reason, initialize, auth_required) = match ready {
             Ok(Ok(Ok((init, sid)))) => {
-                session.initialize = init;
+                session.initialize = redact.value(init);
                 session.acp_session = sid;
                 return Ok(session);
             }
-            Ok(Ok(Err(e))) => (e.reason, e.initialize, e.code == AUTH_REQUIRED),
+            Ok(Ok(Err(e))) => (
+                redact.text(&e.reason),
+                e.initialize.map(|v| redact.value(v)),
+                e.code == AUTH_REQUIRED,
+            ),
             Ok(Err(_)) => (
                 format!(
                     "{}: the agent closed the connection before session/new",
@@ -270,7 +403,7 @@ impl AcpHost {
                 false,
             ),
         };
-        std::thread::sleep(Duration::from_millis(100));
+        session.shutdown();
         Err(Box::new(StartFailure {
             reason,
             initialize,
@@ -292,12 +425,19 @@ fn exit_body(status: std::io::Result<std::process::ExitStatus>) -> Value {
     }
 }
 
+/// What `session/new` needs, and the auth method to use if it answers auth-required.
+struct Setup {
+    cwd: PathBuf,
+    mcp: Value,
+    authenticate: Option<String>,
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn drive<O, I>(
     cfg: Arc<HostConfig>,
     transport: ByteStreams<O, I>,
-    cwd: PathBuf,
-    mcp: Value,
+    setup: Setup,
+    redact: Redact,
     events: Arc<EventLog>,
     turn: Arc<TurnState>,
     mut cmds: mpsc::UnboundedReceiver<Cmd>,
@@ -312,12 +452,19 @@ async fn drive<O, I>(
         events.clone(),
         cfg.policy.clone(),
     );
+    let (r_update, r_perm, r_cmds, r_end) =
+        (redact.clone(), redact.clone(), redact.clone(), redact);
+    let Setup {
+        cwd,
+        mcp,
+        authenticate,
+    } = setup;
     let result = Client
         .v1()
         .name(cfg.client_name.clone())
         .on_receive_notification(
             async move |n: SessionNotification, _cx| {
-                ev_update.push_update(to_json(&n.update)?);
+                ev_update.push_update(r_update.value(to_json(&n.update)?));
                 Ok(())
             },
             agent_client_protocol::on_receive_notification!(),
@@ -333,8 +480,8 @@ async fn drive<O, I>(
                 };
                 ev_perm.push(
                     "permission",
-                    json!({"toolCallId": ask.tool_call_id, "toolKind": ask.tool_kind, "title": ask.title,
-                           "verdict": word, "reason": reason, "outcome": out}),
+                    r_perm.value(json!({"toolCallId": ask.tool_call_id, "toolKind": ask.tool_kind, "title": ask.title,
+                           "verdict": word, "reason": reason, "outcome": out})),
                 );
                 responder.respond(cast::<RequestPermissionResponse>(json!({"outcome": out}))?)
             },
@@ -354,8 +501,31 @@ async fn drive<O, I>(
                     return Err(e);
                 }
             };
-            let new_req = cast::<NewSessionRequest>(json!({"cwd": cwd, "mcpServers": mcp}))?;
-            let sid = match cx.send_request(new_req).block_task().await {
+            let new_req = || cast::<NewSessionRequest>(json!({"cwd": cwd, "mcpServers": mcp}));
+            let mut created = cx.send_request(new_req()?).block_task().await;
+            if let (Err(e), Some(method)) = (&created, &authenticate) {
+                if i32::from(e.code) == AUTH_REQUIRED {
+                    let offered = init["authMethods"]
+                        .as_array()
+                        .is_some_and(|ms| ms.iter().any(|m| m["id"].as_str() == Some(method)));
+                    if !offered {
+                        let reason = format!("authenticate: the agent does not offer the method {method:?}");
+                        let _ = ready.send(Err(SetupError { reason, code: AUTH_REQUIRED, initialize: Some(init) }));
+                        return Ok(());
+                    }
+                    let auth = cx
+                        .send_request(cast::<AuthenticateRequest>(json!({"methodId": method}))?)
+                        .block_task()
+                        .await;
+                    if let Err(e) = auth {
+                        let reason = format!("authenticate failed: {}", describe(&e));
+                        let _ = ready.send(Err(SetupError { reason, code: e.code.into(), initialize: Some(init) }));
+                        return Err(e);
+                    }
+                    created = cx.send_request(new_req()?).block_task().await;
+                }
+            }
+            let sid = match created {
                 Ok(n) => n.session_id.to_string(),
                 Err(e) => {
                     let reason = format!("session/new failed: {}", describe(&e));
@@ -368,13 +538,13 @@ async fn drive<O, I>(
                 match cmd {
                     Cmd::Prompt(blocks, reply) => {
                         let sent = cx.send_request(cast::<PromptRequest>(json!({"sessionId": sid, "prompt": blocks}))?);
-                        let (events, turn) = (events.clone(), turn.clone());
+                        let (events, turn, r_cmd) = (events.clone(), turn.clone(), r_cmds.clone());
                         cx.spawn(async move {
                             let (answer, killed) = match sent.block_task().await {
                                 Ok(resp) => (Ok(to_json(&resp.stop_reason)?.as_str().unwrap_or("").to_string()), false),
                                 Err(_) if turn.cancelling.load(SeqCst) => (Ok("cancelled".to_string()), true),
                                 Err(e) if is_incoming_transport_closed(&e) => (Err(EXITED_MID_TURN.to_string()), false),
-                                Err(e) => (Err(format!("session/prompt failed: {}", e.message)), false),
+                                Err(e) => (Err(format!("session/prompt failed: {}", r_cmd.text(&e.message))), false),
                             };
                             end_turn(&events, &turn, &answer, killed);
                             let _ = reply.send(answer);
@@ -383,8 +553,9 @@ async fn drive<O, I>(
                     }
                     Cmd::Authenticate(method, reply) => {
                         let sent = cx.send_request(cast::<AuthenticateRequest>(json!({"methodId": method}))?);
+                        let r_auth = r_cmds.clone();
                         cx.spawn(async move {
-                            let r = sent.block_task().await.map(|_| ()).map_err(|e| e.message);
+                            let r = sent.block_task().await.map(|_| ()).map_err(|e| r_auth.text(&e.message));
                             let _ = reply.send(r);
                             Ok(())
                         })?;
@@ -401,7 +572,7 @@ async fn drive<O, I>(
     if let Err(e) = result {
         ev_end.push(
             "error",
-            json!({"method": "connection", "message": e.message}),
+            json!({"method": "connection", "message": r_end.text(&e.message)}),
         );
     }
 }
@@ -423,8 +594,10 @@ impl Session {
     pub fn events(&self, after: u64, wait: Duration) -> (Vec<AgentEvent>, u64) {
         self.events.after(after, wait)
     }
+    /// The agent's newest stderr bytes, with the route token and credential-shaped lines redacted.
     pub fn stderr_tail(&self) -> String {
-        self.stderr.lock().map(|r| r.text()).unwrap_or_default()
+        let raw = self.stderr.lock().map(|r| r.text()).unwrap_or_default();
+        self.redact.lines(&raw)
     }
 
     /// Run one turn; blocks until its stop reason. One turn at a time. If the agent exits without
@@ -437,15 +610,19 @@ impl Session {
         if self.closed.load(SeqCst) {
             return Err("the session is closed".into());
         }
-        if self
-            .turn
-            .active
-            .compare_exchange(false, true, SeqCst, SeqCst)
-            .is_err()
         {
-            return Err("a turn is already running".into());
+            let _start = self.turn.start.lock().unwrap_or_else(|p| p.into_inner());
+            if self
+                .turn
+                .active
+                .compare_exchange(false, true, SeqCst, SeqCst)
+                .is_err()
+            {
+                return Err("a turn is already running".into());
+            }
+            self.turn.cancelling.store(false, SeqCst);
+            self.turn.gen.fetch_add(1, SeqCst);
         }
-        self.turn.cancelling.store(false, SeqCst);
         let (tx, mut rx) = oneshot::channel();
         if self.cmd.send(Cmd::Prompt(blocks, tx)).is_err() {
             self.turn.active.store(false, SeqCst);
@@ -489,17 +666,24 @@ impl Session {
 
     /// `session/cancel`; if the turn has not ended within the grace, the agent's process group is
     /// killed and the turn ends `cancelled`.
+    /// The cancel and its deadline belong to the turn running when it was called: a later turn is
+    /// never killed by it.
     pub fn cancel(&self) -> Result<(), String> {
+        let mine = self.turn.gen.load(SeqCst);
         self.turn.cancelling.store(true, SeqCst);
         self.cmd
             .send(Cmd::Cancel)
             .map_err(|_| "the agent connection is closed".to_string())?;
         let end = Instant::now() + self.cancel_grace;
         let mut seen = self.events.after(u64::MAX, Duration::ZERO).1;
-        while self.turn.active.load(SeqCst) {
+        let running = |t: &TurnState| t.active.load(SeqCst) && t.gen.load(SeqCst) == mine;
+        while running(&self.turn) {
             let left = end.saturating_duration_since(Instant::now());
             if left.is_zero() {
-                self.kill_now();
+                let _start = self.turn.start.lock().unwrap_or_else(|p| p.into_inner());
+                if running(&self.turn) {
+                    self.kill_now();
+                }
                 break;
             }
             seen = self
@@ -519,7 +703,7 @@ impl Session {
     /// refused.
     pub fn shutdown(&self) {
         self.closed.store(true, SeqCst);
-        process::signal_group(self.pid, false);
+        let _ = self.signal.send(false);
         let end = Instant::now() + Duration::from_secs(2);
         while !self.exited.load(SeqCst) && Instant::now() < end {
             std::thread::sleep(Duration::from_millis(20));
@@ -527,11 +711,11 @@ impl Session {
         self.kill_now();
     }
 
+    /// SIGKILL to the agent's group, through the task that owns it: once the leader is reaped the
+    /// request goes nowhere, so a late call (Drop of a handle kept after exit) never signals a
+    /// reused id.
     fn kill_now(&self) {
-        process::signal_group(self.pid, true);
-        if let Some(k) = self.kill.lock().ok().and_then(|mut k| k.take()) {
-            let _ = k.send(());
-        }
+        let _ = self.signal.send(true);
     }
 }
 
