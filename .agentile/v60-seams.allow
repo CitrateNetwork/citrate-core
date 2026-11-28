@@ -49,6 +49,11 @@ l0-wp04 src-tauri/src/hermes_setup_tests.rs
 l0-wp01d components/src/lib.rs
 l0-wp01d components/src/mcp_subregistry.rs
 
+# L0-WP07e store action extraction, local model (lanes/L0_INTEGRATION_SEAMS.md 5, L0-WP07): the L3
+# test that calls Store.prototype.verifyModel on a stub Store binds the stub's internals view, which
+# the moved verifyModel reads for stopModelPoll. Test-only edit; its assertions are unchanged.
+l0-wp07e src/onboarding/modelStep.test.tsx
+
 # L0-WP09 feature-flag table (lanes/L0_INTEGRATION_SEAMS.md 5, L0-WP09 steps 1 and 2): one
 # `// @flag <ID>` marker line right above each flag const, and the CL-S4 record check delegates to the
 # shared crate::signoff verifier (logic unchanged; the cluster_mesh tests are unchanged).
