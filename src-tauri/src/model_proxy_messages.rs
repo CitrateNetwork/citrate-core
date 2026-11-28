@@ -99,8 +99,13 @@ fn tools_allowed(v: &Value) -> Result<bool, String> {
     }
 }
 
-/// `tool_choice.disable_parallel_tool_use: true`: at most one call per turn, enforced on the answer.
+/// Tool selection enforced on the answer, not only on the request: with `tool_choice` type `none`
+/// no tool_use reaches the agent even if a vendor returns one; `disable_parallel_tool_use: true`
+/// keeps at most one call per turn.
 pub fn enforce_tool_policy(v: &Value, r: &mut ChatResponse) {
+    if v.pointer("/tool_choice/type") == Some(&json!("none")) {
+        r.tool_calls.clear();
+    }
     if v.pointer("/tool_choice/disable_parallel_tool_use") == Some(&json!(true)) {
         r.tool_calls.truncate(1);
     }
@@ -343,11 +348,12 @@ pub fn write_stream_tail(
     st: &mut StreamState,
     r: &ChatResponse,
 ) -> std::io::Result<()> {
-    if let Some(rest) = r.content.strip_prefix(st.text.as_str()) {
-        if !rest.is_empty() {
-            let rest = rest.to_string();
-            text_delta(out, st, &rest)?;
-        }
+    // Whatever the adapter added without streaming it, even between streamed fragments, is
+    // appended, so the deltas carry all of the answer's text.
+    let rest = crate::model_proxy_http::responses::unstreamed_part(&r.content, &st.text)
+        .unwrap_or_default();
+    if !rest.is_empty() {
+        text_delta(out, st, &rest)?;
     }
     if st.text_open {
         event(out, "content_block_stop", json!({"index": st.blocks}))?;

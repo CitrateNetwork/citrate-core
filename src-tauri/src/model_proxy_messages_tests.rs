@@ -283,6 +283,15 @@ fn unstreamed_text_reaches_the_stream() {
     let evs = sse_events(&String::from_utf8(out).unwrap());
     let texts: Vec<&Value> = evs.iter().filter(|(k, _)| k == "content_block_delta").map(|(_, d)| &d["delta"]["text"]).collect();
     assert_eq!(texts, vec![&json!("ab"), &json!("cd")]);
+    // A fragment the adapter added between streamed ones is appended, not lost.
+    let mut st = StreamState::default();
+    let mut out = Vec::new();
+    text_delta(&mut out, &mut st, "ab").unwrap();
+    let r = ChatResponse { content: "aXb".into(), tool_calls: vec![], usage: None, finish: FinishReason::Stop };
+    write_stream_tail(&mut out, &mut st, &r).unwrap();
+    let evs = sse_events(&String::from_utf8(out).unwrap());
+    let all: String = evs.iter().filter(|(k, _)| k == "content_block_delta").map(|(_, d)| d["delta"]["text"].as_str().unwrap().to_string()).collect();
+    assert_eq!(all, "abX");
     assert_eq!(evs.iter().filter(|(k, _)| k == "content_block_start").count(), 1);
 
     // End to end on the scripted vendor: the stream's message_delta has the logged counts.
@@ -330,6 +339,8 @@ fn tool_choice_is_honoured_or_refused() {
     assert_eq!(r.tool_calls.len(), 2);
     enforce_tool_policy(&json!({"tool_choice": {"type": "auto", "disable_parallel_tool_use": true}}), &mut r);
     assert_eq!(r.tool_calls.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), vec!["a"]);
+    enforce_tool_policy(&json!({"tool_choice": {"type": "none"}}), &mut r);
+    assert!(r.tool_calls.is_empty(), "type none holds on the answer too");
 }
 
 #[test]
