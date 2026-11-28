@@ -21,7 +21,7 @@ use citrate_acp_host::registry::{locked_launch, AgentSpec};
 use citrate_acp_host::{AcpHost, HostConfig, Session, SessionStart, StartFailure};
 use serde_json::{json, Value};
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::Duration;
@@ -221,12 +221,43 @@ fn prepare_launch_unchecked(
 struct Registry {
     host: AcpHost,
     live: Mutex<HashMap<String, Arc<Session>>>,
-    /// The abort flag of every start still in `initialize`/`session/new`, per agent id. A start
-    /// publishes its session (or finds it aborted) under this lock, and sign-out and removal set
-    /// the flags under it, so a start can never publish a session after its agent's cleanup.
-    starting: Mutex<HashMap<String, Vec<Arc<AtomicBool>>>>,
+    /// Starts in flight and agents being cleaned up. A start registers (or is refused because its
+    /// agent is closing) and publishes its session (or finds it aborted) under this lock; sign-out
+    /// and removal mark the agent closing and set the pending starts' abort flags under it.
+    starting: Mutex<Starts>,
     /// Signalled whenever a start leaves `starting`.
     started: Condvar,
+}
+
+#[derive(Default)]
+struct Starts {
+    /// The abort flag of every start still in `initialize`/`session/new`, per agent id.
+    pending: HashMap<String, Vec<Arc<AtomicBool>>>,
+    /// Agents whose sign-out or removal is running (a count: two may overlap). No start of a
+    /// closing agent registers.
+    closing: HashMap<String, usize>,
+}
+
+/// One registered start; dropping it (also on a panic in the host) takes its flag out and wakes a
+/// waiting sign-out, so no flag is ever left behind.
+struct PendingStart {
+    reg: &'static Registry,
+    agent: String,
+    flag: Arc<AtomicBool>,
+}
+
+impl Drop for PendingStart {
+    fn drop(&mut self) {
+        let mut st = lock(&self.reg.starting);
+        if let Some(v) = st.pending.get_mut(&self.agent) {
+            v.retain(|a| !Arc::ptr_eq(a, &self.flag));
+            if v.is_empty() {
+                st.pending.remove(&self.agent);
+            }
+        }
+        drop(st);
+        self.reg.started.notify_all();
+    }
 }
 
 /// How long sign-out and removal wait for the agent's pending starts to stop.
@@ -240,7 +271,7 @@ fn registry() -> Result<&'static Registry, String> {
             Ok(Registry {
                 host: AcpHost::new(host_config()).map_err(|e| format!("acp host: {e}"))?,
                 live: Mutex::new(HashMap::new()),
-                starting: Mutex::new(HashMap::new()),
+                starting: Mutex::new(Starts::default()),
                 started: Condvar::new(),
             })
         })
@@ -271,44 +302,7 @@ pub fn start_session(l: Launch) -> Result<String, Box<StartFailure>> {
         })
     })?;
     let agent = l.spec.id.clone();
-    let abort = Arc::new(AtomicBool::new(false));
-    lock(&reg.starting)
-        .entry(agent.clone())
-        .or_default()
-        .push(abort.clone());
-    let started = reg.host.start(SessionStart {
-        spec: l.spec,
-        env: l.env,
-        cwd: l.cwd,
-        mcp_servers: vec![],
-        authenticate: None,
-        abort: Some(abort.clone()),
-    });
-    let mut starting = lock(&reg.starting);
-    if let Some(v) = starting.get_mut(&agent) {
-        v.retain(|a| !Arc::ptr_eq(a, &abort));
-        if v.is_empty() {
-            starting.remove(&agent);
-        }
-    }
-    let published = match started {
-        Ok(s) if abort.load(SeqCst) => Err(s),
-        Ok(s) => {
-            let key = format!("{}:{}", s.runtime_id(), s.acp_session_id());
-            lock(&reg.live).insert(key.clone(), Arc::new(s));
-            Ok(key)
-        }
-        Err(e) => {
-            drop(starting);
-            reg.started.notify_all();
-            return Err(e);
-        }
-    };
-    drop(starting);
-    reg.started.notify_all();
-    published.map_err(|s| {
-        // Signed out or removed after the agent answered but before the session was published.
-        s.shutdown();
+    let stopped = |agent: &str| {
         Box::new(StartFailure {
             reason: format!(
                 "{agent}: stopped while starting (the agent was signed out or removed)"
@@ -317,7 +311,55 @@ pub fn start_session(l: Launch) -> Result<String, Box<StartFailure>> {
             auth_required: false,
             stderr_tail: String::new(),
         })
-    })
+    };
+    let pending = {
+        let mut st = lock(&reg.starting);
+        if st.closing.get(&agent).is_some_and(|n| *n > 0) {
+            return Err(Box::new(StartFailure {
+                reason: format!("{agent}: is being signed out or removed; not started"),
+                initialize: None,
+                auth_required: false,
+                stderr_tail: String::new(),
+            }));
+        }
+        let flag = Arc::new(AtomicBool::new(false));
+        st.pending
+            .entry(agent.clone())
+            .or_default()
+            .push(flag.clone());
+        PendingStart {
+            reg,
+            agent: agent.clone(),
+            flag,
+        }
+    };
+    let started = reg.host.start(SessionStart {
+        spec: l.spec,
+        env: l.env,
+        cwd: l.cwd,
+        mcp_servers: vec![],
+        authenticate: None,
+        abort: Some(pending.flag.clone()),
+    })?;
+    // Publish, or find the start aborted, under the same lock sign-out marks the agent under.
+    let aborted = {
+        let st = lock(&reg.starting);
+        if pending.flag.load(SeqCst) {
+            Some(started)
+        } else {
+            let key = format!("{}:{}", started.runtime_id(), started.acp_session_id());
+            lock(&reg.live).insert(key.clone(), Arc::new(started));
+            drop(st);
+            drop(pending);
+            return Ok(key);
+        }
+    };
+    drop(pending);
+    if let Some(s) = aborted {
+        // Signed out or removed after the agent answered but before the session was published.
+        s.shutdown();
+    }
+    Err(stopped(&agent))
 }
 
 pub fn session(key: &str) -> Option<Arc<Session>> {
@@ -328,36 +370,66 @@ pub fn session(key: &str) -> Option<Arc<Session>> {
         .cloned()
 }
 
-/// Stop every session of one agent (sign-out, removal), its pending starts first: their abort
-/// flags are set and this waits (up to [`PENDING_START_WAIT`]) until each has stopped its agent's
-/// process group, so no agent of `id` runs, or appears, once this returns. Answers how many live
-/// sessions were stopped.
-pub fn close_agent_sessions(id: &str) -> usize {
+/// Held by sign-out and removal across their cleanup: while it lives no start of the agent
+/// registers, so nothing starts between the sessions stopping and the routes and home going.
+pub struct Closing {
+    reg: Option<&'static Registry>,
+    agent: String,
+}
+
+impl Drop for Closing {
+    fn drop(&mut self) {
+        let Some(reg) = self.reg else { return };
+        let mut st = lock(&reg.starting);
+        if let Some(n) = st.closing.get_mut(&self.agent) {
+            *n = n.saturating_sub(1);
+            if *n == 0 {
+                st.closing.remove(&self.agent);
+            }
+        }
+    }
+}
+
+/// Stop every session of one agent (sign-out, removal) and keep new ones from starting until the
+/// returned [`Closing`] is dropped. The agent is marked closing, its pending starts' abort flags
+/// are set, and this waits (up to [`PENDING_START_WAIT`]) until each has stopped its agent's
+/// process group; then its live sessions are stopped. Answers how many live sessions were stopped.
+pub fn close_agent(id: &str) -> (usize, Closing) {
     let Some(reg) = REGISTRY.get().and_then(|r| r.as_ref().ok()) else {
-        return 0;
+        return (
+            0,
+            Closing {
+                reg: None,
+                agent: id.to_string(),
+            },
+        );
     };
     {
-        let mut starting = lock(&reg.starting);
-        for a in starting.get(id).into_iter().flatten() {
+        let mut st = lock(&reg.starting);
+        *st.closing.entry(id.to_string()).or_default() += 1;
+        for a in st.pending.get(id).into_iter().flatten() {
             a.store(true, SeqCst);
         }
         let end = std::time::Instant::now() + PENDING_START_WAIT;
-        while starting.get(id).is_some_and(|v| !v.is_empty()) {
+        while st.pending.get(id).is_some_and(|v| !v.is_empty()) {
             let left = end.saturating_duration_since(std::time::Instant::now());
             if left.is_zero() {
                 break;
             }
-            starting = reg
+            st = reg
                 .started
-                .wait_timeout(starting, left)
+                .wait_timeout(st, left)
                 .unwrap_or_else(|p| p.into_inner())
                 .0;
         }
     }
-    let m = &reg.live;
+    let closing = Closing {
+        reg: Some(reg),
+        agent: id.to_string(),
+    };
     let prefix = format!("{id}:");
     let gone: Vec<Arc<Session>> = {
-        let mut map = m.lock().unwrap_or_else(|p| p.into_inner());
+        let mut map = lock(&reg.live);
         let keys: Vec<String> = map
             .keys()
             .filter(|k| k.starts_with(&prefix))
@@ -368,7 +440,12 @@ pub fn close_agent_sessions(id: &str) -> usize {
     for s in &gone {
         s.shutdown();
     }
-    gone.len()
+    (gone.len(), closing)
+}
+
+/// [`close_agent`] without holding the agent closed afterwards.
+pub fn close_agent_sessions(id: &str) -> usize {
+    close_agent(id).0
 }
 
 #[cfg(test)]

@@ -407,6 +407,10 @@ impl AgentHomes {
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
                 Err(e) => Err(io("read the agent's config", e)),
                 Ok(m) if !m.is_file() => Err(refused_link(&full())),
+                Ok(m) if m.len() > 1 << 20 => Err(io(
+                    "read the agent's config",
+                    std::io::Error::from(std::io::ErrorKind::InvalidData),
+                )),
                 Ok(_) => Ok(std::fs::read_to_string(&p).ok()),
             }
         }
@@ -664,6 +668,9 @@ mod nofollow {
         unlink_at(dir, name, libc::AT_REMOVEDIR)
     }
 
+    /// The most Core reads of an agent's own config file (the agent controls its size).
+    pub(super) const MAX_CONFIG_BYTES: u64 = 1 << 20;
+
     /// The bytes of the regular file `name` inside `dir`, opened without following a link
     /// (ELOOP when it is one); `Ok(None)` when it is missing. Never blocks on a FIFO.
     pub(super) fn read_file_at(dir: &OwnedFd, name: &CStr) -> io::Result<Option<Vec<u8>>> {
@@ -688,8 +695,17 @@ mod nofollow {
         if (st.st_mode & libc::S_IFMT) != libc::S_IFREG {
             return Err(io::Error::from_raw_os_error(libc::ELOOP));
         }
+        if st.st_size as u64 > MAX_CONFIG_BYTES {
+            return Err(io::Error::from(io::ErrorKind::InvalidData));
+        }
         let mut out = Vec::new();
-        io::Read::read_to_end(&mut std::fs::File::from(fd), &mut out)?;
+        io::Read::read_to_end(
+            &mut io::Read::take(std::fs::File::from(fd), MAX_CONFIG_BYTES + 1),
+            &mut out,
+        )?;
+        if out.len() as u64 > MAX_CONFIG_BYTES {
+            return Err(io::Error::from(io::ErrorKind::InvalidData));
+        }
         Ok(Some(out))
     }
 
@@ -1050,8 +1066,9 @@ pub fn sign_out_at(
     id: &str,
 ) -> Result<HomeStatus, AuthError> {
     let id = locked_agent(id)?;
-    // L1-WP03c: the agent's running sessions stop before its routes and home go.
-    crate::hermes::agent_runtime::close_agent_sessions(id.as_str());
+    // L1-WP03c: the agent's running and starting sessions stop before its routes and home go, and
+    // none starts until the cleanup is done.
+    let (_, _closing) = crate::hermes::agent_runtime::close_agent(id.as_str());
     homes.sign_out_agent(&id, proxy)?;
     Ok(homes.home_status(&id))
 }
@@ -1063,8 +1080,9 @@ pub fn remove_at(
     id: &str,
 ) -> Result<bool, AuthError> {
     let id = locked_agent(id)?;
-    // L1-WP03c: the agent's running sessions stop before its routes and folder go.
-    crate::hermes::agent_runtime::close_agent_sessions(id.as_str());
+    // L1-WP03c: the agent's running and starting sessions stop before its routes and folder go,
+    // and none starts until the cleanup is done.
+    let (_, _closing) = crate::hermes::agent_runtime::close_agent(id.as_str());
     homes.remove_agent_dir(&id, proxy)
 }
 
