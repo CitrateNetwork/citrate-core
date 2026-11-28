@@ -873,9 +873,7 @@ impl RelayTransport for GatedRelay {
         _op: RelayOp,
         _body: &str,
     ) -> std::result::Result<Zeroizing<String>, RelayError> {
-        let n = self
-            .calls
-            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let n = self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         if n > 0 {
             return Err(RelayError::Network);
         }
@@ -1108,7 +1106,7 @@ fn the_revoke_attempt_is_recorded_before_the_slot_is_cleared() {
     let vault = Arc::new(fresh_vault());
     let seen: Arc<Mutex<Vec<(String, bool)>>> = Arc::default();
     let (sink_vault, sink_seen) = (vault.clone(), seen.clone());
-    let mgr = ConnectionManager::new(Box::new(NoNetwork), tmp("nodev").join("none"))
+    let mgr = ConnectionManager::for_tests(Box::new(NoNetwork), tmp("nodev").join("none"))
         .with_v2(true)
         .with_log(Box::new(move |line: &str| {
             let present = sink_vault.custody_get(&slot(Service::GitHub)).is_ok();
