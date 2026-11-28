@@ -2,11 +2,17 @@
 // agent"). Cases are the shapes the model actually emits: snake_case tool names, file names with
 // underscores, bold, tables, nested lists, numbered lists split by blank lines, and fences with
 // language tags like c++ / shell-session.
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+import { act } from "react";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { createRoot, type Root } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { Markdown } from "./Markdown";
 
 const html = (md: string) => renderToStaticMarkup(<Markdown text={md} />);
+
+(globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 describe("HUP-S0.4 Markdown", () => {
   it("never italicizes inside snake_case identifiers or file names", () => {
@@ -95,5 +101,164 @@ describe("HUP-S0.4 Markdown termination (the ```c++ OOM class)", () => {
       html(s);
       expect(Date.now() - t0, JSON.stringify(s)).toBeLessThan(200);
     }
+  });
+});
+
+// 0.6.0 L4-WP12 (AR-E5.6, E6.3): bare URLs become links, fenced code gets a copy button and
+// token colours. Markdown stays CSP-safe: React elements only, safe schemes only.
+describe("L4-WP12 Markdown: bare URLs", () => {
+  const dom = (md: string) => {
+    const box = document.createElement("div");
+    box.innerHTML = html(md);
+    return box;
+  };
+
+  it("bare_https_url_becomes_link", () => {
+    const box = dom("see https://citrate.ai/docs for more, or http://localhost:8545/rpc");
+    const links = Array.from(box.querySelectorAll("a"));
+    expect(links.map((a) => a.getAttribute("href"))).toEqual(["https://citrate.ai/docs", "http://localhost:8545/rpc"]);
+    for (const a of links) {
+      expect(a.getAttribute("target")).toBe("_blank");
+      expect(a.getAttribute("rel")).toBe("noreferrer");
+      expect(a.textContent).toBe(a.getAttribute("href"));
+    }
+    // The surrounding text is kept exactly.
+    expect(box.textContent).toBe("see https://citrate.ai/docs for more, or http://localhost:8545/rpc");
+  });
+
+  it("trailing_punctuation_not_in_link", () => {
+    for (const [md, href, tail] of [
+      ["see https://citrate.ai/docs.", "https://citrate.ai/docs", "."],
+      ["at https://citrate.ai/a?b=1, then", "https://citrate.ai/a?b=1", ","],
+      ["really https://citrate.ai/x!?", "https://citrate.ai/x", "!?"],
+      ["(see https://citrate.ai/docs)", "https://citrate.ai/docs", ")"],
+      ["wiki https://en.wikipedia.org/wiki/Foo_(bar).", "https://en.wikipedia.org/wiki/Foo_(bar)", "."],
+      ['"https://citrate.ai/q";', "https://citrate.ai/q", '";'],
+    ] as const) {
+      const box = dom(md);
+      const a = box.querySelectorAll("a");
+      expect(a, md).toHaveLength(1);
+      expect(a[0].getAttribute("href"), md).toBe(href);
+      expect(box.textContent, md).toBe(md);
+      expect(box.textContent!.endsWith(tail), md).toBe(true);
+    }
+  });
+
+  it("url_inside_inline_code_not_linked", () => {
+    const box = dom("run `curl https://citrate.ai/rpc` now");
+    expect(box.querySelector("a")).toBeNull();
+    expect(box.querySelector("code")!.textContent).toBe("curl https://citrate.ai/rpc");
+  });
+
+  it("link_label_url_not_nested", () => {
+    const box = dom("[https://citrate.ai](https://citrate.ai/docs) and **https://citrate.ai/b**");
+    const links = Array.from(box.querySelectorAll("a"));
+    expect(links.map((a) => a.getAttribute("href"))).toEqual(["https://citrate.ai/docs", "https://citrate.ai/b"]);
+    expect(box.querySelector("a a")).toBeNull();
+    expect(box.querySelector("strong a")).not.toBeNull();
+  });
+
+  it("javascript_and_data_schemes_never_linked", () => {
+    for (const md of [
+      "javascript:alert(1)",
+      "JavaScript:alert(document.cookie)",
+      "data:text/html,<script>alert(1)</script>",
+      "vbscript:msgbox(1)",
+      "[x](data:text/html,hi)",
+      "xhttps://citrate.ai",
+      "file:///etc/passwd",
+    ]) {
+      const box = dom(md);
+      expect(box.querySelector("a"), md).toBeNull();
+      expect(box.querySelector("script"), md).toBeNull();
+    }
+  });
+});
+
+describe("L4-WP12 Markdown: code blocks", () => {
+  let host: HTMLDivElement;
+  let root: Root;
+  beforeEach(() => {
+    host = document.createElement("div");
+    document.body.appendChild(host);
+    root = createRoot(host);
+  });
+  afterEach(() => {
+    act(() => root.unmount());
+    host.remove();
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+  const mount = (md: string) => act(() => root.render(<Markdown text={md} />));
+
+  it("code_block_has_copy_button_with_label", () => {
+    mount("```rust\nfn main() {}\n```\n\n```\nplain\n```");
+    const buttons = Array.from(host.querySelectorAll("button"));
+    expect(buttons).toHaveLength(2);
+    for (const b of buttons) {
+      expect(b.getAttribute("type")).toBe("button");
+      expect(b.textContent).toBe("Copy");
+      expect(b.getAttribute("aria-label")).toBe("Copy code");
+      // The button is not part of the code text.
+      expect(b.closest("pre")).toBeNull();
+    }
+    expect(Array.from(host.querySelectorAll("pre")).map((p) => p.textContent)).toEqual(["fn main() {}", "plain"]);
+  });
+
+  it("copy_writes_exact_code", async () => {
+    vi.useFakeTimers();
+    const code = '  const a = "x";\n\tlet b = `y ${a}`; // tail  \n\n<script>alert(1)</script>';
+    const writeText = vi.fn((_: string) => Promise.resolve());
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    mount("Here:\n```ts\n" + code + "\n```\nafter");
+    const btn = host.querySelector("button")!;
+    await act(async () => {
+      btn.click();
+    });
+    expect(writeText).toHaveBeenCalledTimes(1);
+    expect(writeText.mock.calls[0][0]).toBe(code);
+    expect(btn.textContent).toBe("Copied");
+    act(() => vi.advanceTimersByTime(1999));
+    expect(btn.textContent).toBe("Copied");
+    act(() => vi.advanceTimersByTime(1));
+    expect(btn.textContent).toBe("Copy");
+  });
+
+  it("copy_failure_is_said_not_hidden", async () => {
+    vi.useFakeTimers();
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: () => Promise.reject(new Error("denied")) } });
+    mount("```\nx\n```");
+    const btn = host.querySelector("button")!;
+    await act(async () => {
+      btn.click();
+    });
+    expect(btn.textContent).toBe("Copy not available");
+    act(() => vi.advanceTimersByTime(2000));
+    expect(btn.textContent).toBe("Copy");
+  });
+
+  it("highlight_uses_no_inner_html", () => {
+    for (const f of ["Markdown.tsx", "CodeBlock.tsx", "codeTokens.ts"]) {
+      const src = readFileSync(join(__dirname, f), "utf8");
+      expect(src, f).not.toMatch(/dangerouslySetInnerHTML\s*[=:]/);
+      expect(src, f).not.toMatch(/\.(?:innerHTML|outerHTML)\s*=/);
+      expect(src, f).not.toMatch(/\binsertAdjacentHTML\b|\bnew Function\b|\beval\s*\(/);
+    }
+    // Highlighted code containing markup renders as text, never as elements.
+    mount("```ts\nconst s = '<img src=x onerror=alert(1)>';\n```");
+    expect(host.querySelector("img")).toBeNull();
+    expect(host.querySelector("pre")!.textContent).toBe("const s = '<img src=x onerror=alert(1)>';");
+    expect(host.querySelectorAll("pre [data-tok]").length).toBeGreaterThan(0);
+  });
+
+  it("unknown_language_renders_plain", () => {
+    mount("```brainfuck\n++[>+<-] if let fn\n```\n\n```\nfn main() {}\n```");
+    const codes = Array.from(host.querySelectorAll("pre code"));
+    expect(codes).toHaveLength(2);
+    for (const c of codes) {
+      expect(c.children).toHaveLength(0);
+      expect(c.hasAttribute("data-lang")).toBe(false);
+    }
+    expect(codes[0].textContent).toBe("++[>+<-] if let fn");
   });
 });
