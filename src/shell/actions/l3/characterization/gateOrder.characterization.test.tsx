@@ -22,6 +22,8 @@ import { INITIAL_UPDATE_STATE, withVerdict, type UpdateState } from "../../../up
 const APP = readFileSync("src/App.tsx", "utf8");
 /** App.tsx with every run of whitespace collapsed to one space, so the pins ignore line wrapping. */
 const FLAT = APP.replace(/\s+/g, " ");
+/** L3-WP02 step 1: the AuthGate moved, unchanged, from App.tsx to its own file; its copy is read there. */
+const GATE_FLAT = readFileSync("src/shell/AuthGate.tsx", "utf8").replace(/\s+/g, " ");
 
 /**
  * What App.tsx's Root renders outside GateOrApp, as a list of problems (empty when nothing does).
@@ -171,8 +173,9 @@ describe("L3-WP00 characterization: launch gate order (App.tsx)", () => {
       expect(needsAuth("sim", true, stage), stage).toBe(false);
     }
     // The gate's copy says the app signs out on every launch (WP02 changes this on purpose).
-    expect(FLAT).toContain("Citrate Core signs out on every launch.");
-    expect(FLAT).toContain("session never stored on disk");
+    expect(FLAT).toContain('import { AuthGate } from "./shell/AuthGate";');
+    expect(GATE_FLAT).toContain("Citrate Core signs out on every launch.");
+    expect(GATE_FLAT).toContain("session never stored on disk");
   });
 
   it("no_auth_gate_on_s0_s1", () => {
