@@ -2,7 +2,7 @@
 created: 2026-11-27T19:45:00Z
 branch: feat/v60-l6-wp02-characterization
 author: Larry Klosowski + Claude Opus 5.5
-status: active (characterization suite only; the Marketplace itself is not built yet)
+status: active (pinned brand servers, subregistry verifier and mirror builder implemented; Marketplace UI not built yet)
 wp: L6-WP02
 ---
 
@@ -10,9 +10,9 @@ wp: L6-WP02
 
 This page belongs to lane L6 (Connections and Marketplace) of the 0.6.0 planset
 (`.agentile/planset/2026-11-07-v060/lanes/L6_CONNECTIONS_MARKETPLACE.md` in citrate-federation).
-Today it holds one thing: the lane's characterization suite. The Marketplace sections (pinned
-brand servers, the signed subregistry, search, install, the dashboard) are added by the work
-packages that build them (L6-WP07 to WP12). Until then, user-added servers are described in
+It holds the pinned verified brand servers (L6-WP07), the lane's characterization suite and the
+signed subregistry verifier (L6-WP08a). Search, install and the dashboard are added by the work
+packages that build them (L6-WP09 to WP12). Until then, user-added servers are described in
 [MCP_USER_SERVERS.md](MCP_USER_SERVERS.md) and the Store in [STORE_CATALOG.md](STORE_CATALOG.md).
 
 ## Verified brand servers (L6-WP07: implemented, IPC wired, UI in L6-WP11)
