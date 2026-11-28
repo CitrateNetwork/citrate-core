@@ -27,7 +27,7 @@
 # with the job token). The judging scripts (chain-agreement.mjs, component-pins.mjs it imports for
 # the pins, cold-sync.py) are the base branch tip's copies, unpacked by the scope job, which runs no
 # PR code; the head supplies only data (pins, profile, network cut, node.rs launch constants, which
-# the base's cold-sync.py shape-checks). The r1007 chain id and genesis are constants in the script,
+# the base's chain-agreement.mjs plan shape-checks before cold-sync.py uses them). The r1007 chain id and genesis are constants in the script,
 # and the reference RPC and bootnodes must equal the base branch's profile (plan --reference), so a
 # head that moves them is refused by rules it did not write.
 name: lq-chain-agreement

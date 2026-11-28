@@ -14,7 +14,7 @@
 //
 //   node scripts/ci/lq/chain-agreement.mjs plan --root <dir> --arch x86_64|aarch64 --reference <base profiles.json>
 //       refuses a head whose r1007 rpcUrl, bootnodes or active profile differ from the base branch's,
-//       then prints asset=, sha256=, rev=, fingerprint= lines (shape-checked) for $GITHUB_OUTPUT
+//       or whose node.rs launch constants are not shaped like the app's, then prints asset=, sha256=, rev=, fingerprint= lines (shape-checked) for $GITHUB_OUTPUT
 //   node scripts/ci/lq/chain-agreement.mjs wrong-genesis --root <dir> --profiles <file> [--name <p>] --out <dir>
 //       writes wrong-profile.json and wrong-book.json (the profile with its genesis flipped)
 //   node scripts/ci/lq/chain-agreement.mjs summarize --verdict <f> --negative <f> --arch <a> --rev <sha>
@@ -79,6 +79,42 @@ export function plan(root, arch) {
   else if (target && target.baseEquivalentFingerprint === cut.consensusFingerprint && FP.test(target.consensusFingerprint ?? "")) fingerprint = target.consensusFingerprint;
   else refuse(`citrate-node ${rev.slice(0, 12)} for ${triple} is not the cut's rev ${String(cut.chainRev).slice(0, 12)} and records no consensusFingerprint with a baseEquivalentFingerprint equal to the cut's (LQ-WP06)`);
   return { arch, triple, rev, asset, sha256, fingerprint };
+}
+
+/**
+ * The node launch constants the base's cold-sync.py reads from the head's src-tauri/src/node.rs
+ * (the base's harness, the head's data) and puts into the node's env. Same extraction as
+ * cold-sync.py rust_const (first `const NAME: &str = "...";`); every value must be shaped like the
+ * app's, so a head cannot put PATH, a loader variable or a path into the env of the process that
+ * produces the agreement evidence. cold-sync.py sets CITRATE_METRICS_ADDR itself.
+ */
+export function checkLaunchConstants(src) {
+  const get = (name) => {
+    const m = String(src).match(new RegExp(`const ${name}: &str = "([^"]*)";`));
+    if (!m) refuse(`src-tauri/src/node.rs declares no ${name} (fail closed)`);
+    return m[1];
+  };
+  const env = (name) => {
+    const v = get(name);
+    if (!/^CITRATE_[A-Z0-9_]{1,64}$/.test(v) || v === "CITRATE_METRICS_ADDR") refuse(`src-tauri/src/node.rs ${name} = ${JSON.stringify(v)} is not a CITRATE_* node variable`);
+    return v;
+  };
+  const int = (name) => {
+    const v = get(name);
+    if (!/^[0-9]{1,12}$/.test(v)) refuse(`src-tauri/src/node.rs ${name} = ${JSON.stringify(v)} is not a decimal integer`);
+    return v;
+  };
+  const keyFile = get("NODE_STORAGE_KEY_FILE");
+  if (!/^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$/.test(keyFile) || keyFile.includes("..")) refuse(`src-tauri/src/node.rs NODE_STORAGE_KEY_FILE = ${JSON.stringify(keyFile)} is not a plain file name`);
+  const c = {
+    keyFileEnv: env("NODE_STORAGE_KEY_FILE_ENV"), keyFile,
+    consensus: [[env("NODE_BLOCK_V2_ENV"), int("NODE_BLOCK_V2_VALUE")]],
+    activation: [env("NODE_VALIDATOR_ACTIVATION_HEIGHT_ENV"), int("NODE_VALIDATOR_ACTIVATION_HEIGHT_VALUE")],
+    registryEnv: env("NODE_VALIDATOR_REGISTRY_ENV"), neverEnv: env("NODE_DAG_PRUNE_RETAIN_ENV"),
+  };
+  const names = [c.keyFileEnv, c.consensus[0][0], c.activation[0], c.registryEnv, c.neverEnv];
+  if (new Set(names).size !== names.length) refuse(`src-tauri/src/node.rs launch variables are not distinct: ${names.join(", ")}`);
+  return c;
 }
 
 /**
@@ -203,6 +239,7 @@ function main(argv) {
     if (!o.reference) throw new UsageError("plan needs --reference <the base branch's src-tauri/network/profiles.json>");
     const root = path.resolve(o.root || ".");
     checkReference(readJson(path.join(root, "src-tauri/network/profiles.json")), readJson(o.reference));
+    checkLaunchConstants(fs.readFileSync(path.join(root, "src-tauri/src/node.rs"), "utf8"));
     const p = plan(root, o.arch);
     for (const k of ["asset", "sha256", "rev", "fingerprint"]) console.log(`${k}=${p[k]}`);
   } else if (cmd === "wrong-genesis") {
