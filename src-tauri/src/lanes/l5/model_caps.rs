@@ -16,7 +16,7 @@
 //!   connected key.
 
 // The frozen v1 interface is whole from the start (L5 section 3.1): the IPC (WP06) and the
-// vendor table (WP05) are its first callers, and some variants (`ModelOrigin::Store`,
+// vendor table (WP05) are its first callers, and some variants (`ModelOrigin::StoreModel`,
 // `NeedAction::InstallComponent`, ...) are first produced by later WPs.
 #![allow(dead_code)]
 
@@ -182,7 +182,11 @@ pub enum ModelOrigin {
     Catalog,
     Cloud,
     Registry,
-    Store,
+    /// A Store listing. Named `StoreModel`, not `Store`, because the PBA-L4-008 invoke secret scan
+    /// matches type names across the crate and `invites.rs` has a secret-bearing `Store`; the
+    /// wire value stays `"store"` (L5-WP03, so `model_catalog_inspect` can return capabilities).
+    #[serde(rename = "store")]
+    StoreModel,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
