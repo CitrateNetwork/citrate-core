@@ -123,23 +123,10 @@ fn a_callback_from_another_provider_is_rejected() {
         McpAuthError::IssMismatch
     );
     // A server without RFC 9207 support (Atlassian) still has a present `iss` checked.
-    let net = Net::new();
-    serve(
-        &net,
-        ATLASSIAN_MCP,
-        ATLASSIAN_WWW,
-        ATLASSIAN_PRM_URL,
-        ATLASSIAN_PRM,
-        ATLASSIAN_AS_URL,
-        ATLASSIAN_AS,
-    );
-    let d = discover(&NetHttp(net), &url(ATLASSIAN_MCP), &fixed_metadata).unwrap();
+    let (_, d) = atlassian();
     assert!(!d.auth_server.iss_parameter_supported);
     let req = begin(d, cimd());
-    assert!(
-        check_callback(&req, cb(&req, "")).is_ok(),
-        "absent iss is allowed when not advertised"
-    );
+    assert!(check_callback(&req, cb(&req, &format!("&iss={ATLASSIAN_ISSUER}"))).is_ok());
     let foreign = cb(&req, "&iss=https%3A%2F%2Fmcp.linear.app");
     assert_eq!(
         check_callback(&req, foreign).unwrap_err(),
@@ -153,7 +140,7 @@ fn denied_consent_ends_the_flow_and_stores_nothing() {
     let v = vault();
     let req = begin(d, cimd());
     let denied = parse_callback(&format!(
-        "/oauth/callback?error=access_denied&state={}",
+        "/oauth/callback?error=access_denied&state={}&iss=https://mcp.linear.app",
         req.state
     ));
     assert_eq!(
@@ -195,7 +182,7 @@ fn an_expired_or_replayed_code_passes_the_servers_error_through() {
         cb(&req, "&iss=https://mcp.linear.app"),
     )
     .unwrap_err();
-    assert_eq!(err, McpAuthError::TokenRejected("invalid_grant".into()));
+    assert_eq!(err, McpAuthError::TokenRejected("invalid_grant"));
     assert!(
         !err.to_string().contains(MARK),
         "the description (which echoes the code) is dropped"
@@ -207,11 +194,11 @@ fn an_expired_or_replayed_code_passes_the_servers_error_through() {
     // A code that is not a plain OAuth error code is not passed through.
     assert_eq!(
         parse_grant(400, r#"{"error":"<script>"}"#).unwrap_err(),
-        McpAuthError::TokenRejected("invalid_response".into())
+        McpAuthError::TokenRejected(super::UNKNOWN_OAUTH_ERROR)
     );
     assert_eq!(
         parse_grant(500, "oops").unwrap_err(),
-        McpAuthError::TokenRejected("invalid_response".into())
+        McpAuthError::TokenRejected(super::UNKNOWN_OAUTH_ERROR)
     );
 }
 
@@ -545,7 +532,8 @@ fn a_full_grant_or_an_unstated_scope_is_not_limited_and_slack_commas_are_underst
         !done.limited && done.missing_scopes.is_empty(),
         "absent scope = as requested"
     );
-    assert_eq!(split_scopes("a,b c\td"), vec!["a", "b", "c", "d"]);
+    assert_eq!(split_scopes("a b\td", " "), vec!["a", "b", "d"]);
+    assert_eq!(split_scopes("a,b, c", ","), vec!["a", "b", "c"]);
 }
 
 #[test]
@@ -585,13 +573,492 @@ fn none_of_the_requested_scopes_granted_is_refused_and_the_token_revoked() {
         McpAuthError::NotConnected,
         "nothing stored"
     );
-    // Notion's revocation endpoint is its token URL: the second POST there is the revoke.
+    // Notion's revocation endpoint is its token URL: the POSTs after the exchange are the
+    // revokes (refresh token, then access token).
     let posts = net.sent_to(notion_token);
-    assert_eq!(posts.len(), 2);
+    assert_eq!(posts.len(), 3);
     assert_eq!(
-        posts[1].field("token"),
+        posts[2].field("token"),
         Some(format!("at-{MARK}-n").as_str())
     );
-    assert_eq!(posts[1].field("token_type_hint"), Some("access_token"));
+    assert_eq!(posts[2].field("token_type_hint"), Some("access_token"));
     assert!(!err.to_string().contains(MARK));
+}
+
+fn atlassian() -> (Arc<Net>, Discovered) {
+    let net = Net::new();
+    serve(
+        &net,
+        ATLASSIAN_MCP,
+        ATLASSIAN_WWW,
+        ATLASSIAN_PRM_URL,
+        ATLASSIAN_PRM,
+        ATLASSIAN_AS_URL,
+        ATLASSIAN_AS,
+    );
+    let d = discover(&NetHttp(net.clone()), &url(ATLASSIAN_MCP), &fixed_metadata).unwrap();
+    (net, d)
+}
+
+// Codex #861 P1: a CIMD or DCR client shares the loopback redirect across issuers, so a
+// matching `state` alone never lets a code be exchanged; `iss` is required even when the server
+// does not advertise RFC 9207.
+#[test]
+fn an_issuer_less_callback_is_never_exchanged_for_a_shared_redirect_client() {
+    let atlassian_token = "https://auth.atlassian.com/VCeDsk8ZHncYF1g234fKtc4lNipbBhu3/token";
+    let dcr = Client::Public {
+        kind: "dcr",
+        client_id: "dcr-FIXTURE-WP06".into(),
+    };
+    for client in [cimd(), dcr] {
+        let (net, d) = atlassian();
+        net.on(
+            atlassian_token,
+            200,
+            None,
+            &token_json("x", true, Some(3600), None),
+        );
+        assert!(!d.auth_server.iss_parameter_supported, "not advertised");
+        let v = vault();
+        let req = begin(d, client);
+        assert!(iss_required(&req));
+        // Another authorization server (one the member also uses, sending no `iss`) answers on
+        // the shared loopback with this request's `state`: its code must not reach Atlassian's
+        // token endpoint with this request's verifier.
+        let err = complete(
+            &NetHttp(net.clone()),
+            &v,
+            None,
+            "atlassian",
+            &req,
+            cb(&req, ""),
+        )
+        .unwrap_err();
+        assert_eq!(err, McpAuthError::IssMismatch);
+        assert!(net.sent_to(atlassian_token).is_empty(), "nothing exchanged");
+        assert_eq!(
+            store::read(&v, "atlassian").unwrap_err(),
+            McpAuthError::NotConnected
+        );
+        // The same callback naming Atlassian as its issuer is exchanged.
+        let ok = complete(
+            &NetHttp(net.clone()),
+            &v,
+            None,
+            "atlassian",
+            &req,
+            cb(&req, &format!("&iss={ATLASSIAN_ISSUER}")),
+        );
+        assert!(ok.is_ok(), "{ok:?}");
+        assert_eq!(net.sent_to(atlassian_token).len(), 1);
+    }
+    // A fixed relay client (GitHub, no RFC 9207) is exempt: its code goes only to the relay's
+    // GitHub row, never to a token endpoint a metadata document named.
+    let net = Net::new();
+    net.on(GITHUB_MCP, 401, Some(GITHUB_WWW), "");
+    net.on(GITHUB_PRM_URL, 200, None, GITHUB_PRM);
+    let d = discover(&NetHttp(net.clone()), &url(GITHUB_MCP), &fixed_metadata).unwrap();
+    let client = resolve(&NetHttp(net), &vault(), &d.auth_server).unwrap();
+    let req = begin(d, client);
+    assert!(!iss_required(&req));
+    assert!(check_callback(&req, cb(&req, "")).is_ok());
+}
+
+// Codex #861 P2: the browser is pointed only at the validated issuer's host (or the provider
+// matrix's authorize host), over https, never at a local or non-global address literal.
+#[test]
+fn the_browser_is_opened_only_on_the_issuers_origin() {
+    let (_, d) = linear();
+    assert_eq!(check_browser_url(&begin(d.clone(), cimd())), Ok(()));
+    // Slack's authorize page is on slack.com, listed for issuer mcp.slack.com in the matrix.
+    let net = Net::new();
+    serve(
+        &net,
+        SLACK_MCP,
+        SLACK_WWW,
+        SLACK_PRM_URL,
+        SLACK_PRM,
+        SLACK_AS_URL,
+        SLACK_AS,
+    );
+    let sd = discover(&NetHttp(net.clone()), &url(SLACK_MCP), &fixed_metadata).unwrap();
+    let slack = resolve(&NetHttp(net), &vault(), &sd.auth_server).unwrap();
+    assert_eq!(check_browser_url(&begin(sd, slack)), Ok(()));
+    for (endpoint, want) in [
+        (
+            "https://login.example.net/authorize",
+            McpAuthError::BadMetadata("authorization_endpoint"),
+        ),
+        (
+            "https://mcp.linear.app.example.net/authorize",
+            McpAuthError::BadMetadata("authorization_endpoint"),
+        ),
+        // slack.com is listed for Slack's issuer only, not for Linear's.
+        (
+            "https://slack.com/oauth/v2_user/authorize",
+            McpAuthError::BadMetadata("authorization_endpoint"),
+        ),
+        ("http://mcp.linear.app/authorize", McpAuthError::InsecureUrl),
+        (
+            "https://user@mcp.linear.app/authorize",
+            McpAuthError::InsecureUrl,
+        ),
+        ("https://10.0.0.5/authorize", McpAuthError::PrivateAddress),
+        (
+            "https://169.254.169.254/authorize",
+            McpAuthError::PrivateAddress,
+        ),
+        ("https://[::1]/authorize", McpAuthError::PrivateAddress),
+        ("https://[fd00::1]/authorize", McpAuthError::PrivateAddress),
+        ("https://localhost/authorize", McpAuthError::PrivateAddress),
+    ] {
+        let mut bad = d.clone();
+        bad.auth_server.authorization_endpoint = url::Url::parse(endpoint).unwrap();
+        assert_eq!(
+            check_browser_url(&begin(bad, cimd())),
+            Err(want),
+            "{endpoint}"
+        );
+    }
+}
+
+// Codex #861 P2: an error field is mapped to a fixed identifier; an opaque lowercase credential
+// echoed there never reaches an error, a Display string or a Debug string.
+#[test]
+fn an_opaque_lowercase_credential_in_an_error_field_is_discarded() {
+    let echoed = "fixturewp06credential7c1d9e";
+    let (net, d) = linear();
+    let req = begin(d, cimd());
+    let err = check_callback(
+        &req,
+        parse_callback(&format!(
+            "/oauth/callback?error={echoed}&state={}&iss=https://mcp.linear.app",
+            req.state
+        )),
+    )
+    .unwrap_err();
+    assert_eq!(err, McpAuthError::TokenRejected(super::UNKNOWN_OAUTH_ERROR));
+    assert!(!format!("{err} {err:?}").contains(echoed));
+    net.on(
+        LINEAR_TOKEN,
+        400,
+        None,
+        &format!(r#"{{"error":"{echoed}"}}"#),
+    );
+    let err = complete(
+        &NetHttp(net),
+        &vault(),
+        None,
+        "linear",
+        &req,
+        cb(&req, "&iss=https://mcp.linear.app"),
+    )
+    .unwrap_err();
+    assert_eq!(err, McpAuthError::TokenRejected(super::UNKNOWN_OAUTH_ERROR));
+    assert!(!format!("{err} {err:?}").contains(echoed));
+}
+
+/// Send one raw request line to the loopback on `port`; the status line answered.
+fn hit_loopback(port: u16, target: &str) -> String {
+    use std::io::{Read as _, Write as _};
+    let mut s = std::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port)).unwrap();
+    s.write_all(format!("GET {target} HTTP/1.1\r\nHost: x\r\n\r\n").as_bytes())
+        .unwrap();
+    let mut resp = String::new();
+    let _ = s.read_to_string(&mut resp);
+    resp.lines().next().unwrap_or("").to_string()
+}
+
+/// Run one flow over a real loopback listener: `targets` are sent in order (the flow's `state`
+/// substituted for `{state}`), and the callback the listener hands over is completed.
+fn over_listener(
+    v: &crate::custody::CustodyVault,
+    targets: &[&str],
+) -> (Result<Connected, McpAuthError>, Vec<String>, Arc<Net>) {
+    let (net, d) = linear();
+    net.on(
+        LINEAR_TOKEN,
+        200,
+        None,
+        &token_json("1", true, Some(3600), None),
+    );
+    let req = begin(d, cimd());
+    let listener = crate::connections::ConnectionListener::bind_on(0).unwrap();
+    let port = listener.port();
+    let targets: Vec<String> = targets
+        .iter()
+        .map(|t| t.replace("{state}", &req.state))
+        .collect();
+    let h = std::thread::spawn(move || {
+        targets
+            .iter()
+            .map(|t| hit_loopback(port, t))
+            .collect::<Vec<_>>()
+    });
+    let out = await_callback(listener, std::time::Duration::from_secs(10), &req.state)
+        .and_then(|cb| complete(&NetHttp(net.clone()), v, None, "linear", &req, cb));
+    (out, h.join().unwrap(), net)
+}
+
+// Codex #861 P2: the listener keeps the error identifier and `iss`; state and `iss` are checked
+// on both outcomes; only `access_denied` is Declined.
+#[test]
+fn the_loopback_listener_keeps_error_and_iss_for_the_flow() {
+    let linear_iss = "iss=https%3A%2F%2Fmcp.linear.app";
+    let v = vault();
+    // A provider failure is not the member declining.
+    let (out, statuses, net) = over_listener(
+        &v,
+        &[&format!(
+            "/oauth/callback?error=server_error&state={{state}}&{linear_iss}"
+        )],
+    );
+    assert_eq!(
+        out.unwrap_err(),
+        McpAuthError::TokenRejected("server_error")
+    );
+    assert!(statuses[0].contains("200"), "{statuses:?}");
+    assert!(net.sent_to(LINEAR_TOKEN).is_empty());
+    let (out, _, _) = over_listener(
+        &v,
+        &[&format!(
+            "/oauth/callback?error=temporarily_unavailable&state={{state}}&{linear_iss}"
+        )],
+    );
+    assert_eq!(
+        out.unwrap_err(),
+        McpAuthError::TokenRejected("temporarily_unavailable")
+    );
+    // An error from another issuer is not accepted as a decline.
+    let (out, _, _) = over_listener(
+        &v,
+        &["/oauth/callback?error=access_denied&state={state}&iss=https%3A%2F%2Fmcp.notion.com"],
+    );
+    assert_eq!(out.unwrap_err(), McpAuthError::IssMismatch);
+    // Linear advertises RFC 9207: an error without `iss` is refused too.
+    let (out, _, _) = over_listener(&v, &["/oauth/callback?error=access_denied&state={state}"]);
+    assert_eq!(out.unwrap_err(), McpAuthError::IssMismatch);
+    // A wrong-state error is a drive-by (400, ignored); the real decline then ends the flow.
+    let (out, statuses, _) = over_listener(
+        &v,
+        &[
+            &format!("/oauth/callback?error=access_denied&state=guess&{linear_iss}"),
+            &format!("/oauth/callback?error=access_denied&state={{state}}&{linear_iss}"),
+        ],
+    );
+    assert_eq!(out.unwrap_err(), McpAuthError::Declined);
+    assert!(statuses[0].contains("400"), "{statuses:?}");
+    assert!(statuses[1].contains("200"), "{statuses:?}");
+    // The code path keeps `iss` too and completes.
+    let (out, _, net) = over_listener(
+        &v,
+        &[&format!(
+            "/oauth/callback?code=code-{MARK}&state={{state}}&{linear_iss}"
+        )],
+    );
+    assert!(out.is_ok(), "{out:?}");
+    assert_eq!(net.sent_to(LINEAR_TOKEN).len(), 1, "exchanged once");
+}
+
+// Codex #861 P2: when none of the scopes are granted, the refresh token is revoked too.
+#[test]
+fn none_granted_revokes_the_refresh_token_then_the_access_token() {
+    let net = Net::new();
+    serve(
+        &net,
+        NOTION_MCP,
+        NOTION_WWW,
+        NOTION_PRM_URL,
+        NOTION_PRM,
+        NOTION_AS_URL,
+        NOTION_AS,
+    );
+    let notion_token = "https://mcp.notion.com/token";
+    // token_json(.., true, ..) includes a refresh token.
+    net.on(
+        notion_token,
+        200,
+        None,
+        &token_json("n", true, Some(3600), Some("something_else")),
+    );
+    let d = discover(&NetHttp(net.clone()), &url(NOTION_MCP), &fixed_metadata).unwrap();
+    let req = begin(d.clone(), cimd());
+    let err = complete(
+        &NetHttp(net.clone()),
+        &vault(),
+        None,
+        "notion",
+        &req,
+        cb(&req, "&iss=https://mcp.notion.com"),
+    )
+    .unwrap_err();
+    assert_eq!(err, McpAuthError::ScopesDenied);
+    let posts = net.sent_to(notion_token);
+    assert_eq!(posts.len(), 3, "exchange, refresh revoke, access revoke");
+    assert_eq!(posts[1].field("token_type_hint"), Some("refresh_token"));
+    assert_eq!(
+        posts[1].field("token"),
+        Some(format!("rt-{MARK}-n").as_str())
+    );
+    assert_eq!(posts[2].field("token_type_hint"), Some("access_token"));
+    assert_eq!(
+        posts[2].field("token"),
+        Some(format!("at-{MARK}-n").as_str())
+    );
+    assert!(posts[1..]
+        .iter()
+        .all(|p| p.field("client_id") == Some(super::CIMD_CLIENT_ID)));
+    // Without a refresh token only the access token is revoked.
+    let net2 = Net::new();
+    net2.on(
+        notion_token,
+        200,
+        None,
+        &token_json("m", false, None, Some("something_else")),
+    );
+    let req = begin(d, cimd());
+    assert_eq!(
+        complete(
+            &NetHttp(net2.clone()),
+            &vault(),
+            None,
+            "notion",
+            &req,
+            cb(&req, "&iss=https://mcp.notion.com"),
+        )
+        .unwrap_err(),
+        McpAuthError::ScopesDenied
+    );
+    let posts = net2.sent_to(notion_token);
+    assert_eq!(posts.len(), 2);
+    assert_eq!(posts[1].field("token_type_hint"), Some("access_token"));
+    // A fixed client revokes both through the relay.
+    let net3 = Net::new();
+    net3.on(GITHUB_MCP, 401, Some(GITHUB_WWW), "");
+    net3.on(GITHUB_PRM_URL, 200, None, GITHUB_PRM);
+    let gd = discover(&NetHttp(net3.clone()), &url(GITHUB_MCP), &fixed_metadata).unwrap();
+    let gh = resolve(&NetHttp(net3.clone()), &vault(), &gd.auth_server).unwrap();
+    let mut gd = gd;
+    gd.scopes = vec!["repo".into()];
+    let req = begin(gd, gh);
+    let relay = Relay::answering(vec![
+        Ok(token_json("g", true, None, Some("gist"))),
+        Ok(r#"{"revoked":true}"#.into()),
+        Ok(r#"{"revoked":true}"#.into()),
+    ]);
+    assert_eq!(
+        complete(
+            &NetHttp(net3),
+            &vault(),
+            Some(&relay),
+            "github",
+            &req,
+            cb(&req, "")
+        )
+        .unwrap_err(),
+        McpAuthError::ScopesDenied
+    );
+    let calls = relay.calls();
+    assert_eq!(calls.len(), 3);
+    assert!(calls[1..]
+        .iter()
+        .all(|c| c.1 == crate::connections::oauth_client::relay::RelayOp::Revoke));
+    assert!(calls[1].2.contains(&format!("rt-{MARK}-g")));
+    assert!(calls[2].2.contains(&format!("at-{MARK}-g")));
+}
+
+// Codex #861 P2: the relay contract carries no OAuth error identifier, so a rejected
+// fixed-client exchange (an expired or replayed code included) is the fixed `relay_rejected`;
+// nothing is stored and no relay text is kept.
+#[test]
+fn a_fixed_client_rejection_is_relay_rejected_and_stores_nothing() {
+    use crate::connections::oauth_client::relay::RelayError;
+    let net = Net::new();
+    net.on(GITHUB_MCP, 401, Some(GITHUB_WWW), "");
+    net.on(GITHUB_PRM_URL, 200, None, GITHUB_PRM);
+    let v = vault();
+    let d = discover(&NetHttp(net.clone()), &url(GITHUB_MCP), &fixed_metadata).unwrap();
+    let client = resolve(&NetHttp(net.clone()), &v, &d.auth_server).unwrap();
+    for (relay_answer, want) in [
+        (
+            RelayError::Rejected(502),
+            McpAuthError::TokenRejected("relay_rejected"),
+        ),
+        (
+            RelayError::Rejected(400),
+            McpAuthError::TokenRejected("relay_rejected"),
+        ),
+        (RelayError::NotSignedIn, McpAuthError::NotSignedIn),
+        (RelayError::RateLimited, McpAuthError::RateLimited),
+        (RelayError::Network, McpAuthError::Network),
+    ] {
+        let req = begin(d.clone(), client.clone());
+        let relay = Relay::answering(vec![Err(relay_answer)]);
+        let err = complete(
+            &NetHttp(net.clone()),
+            &v,
+            Some(&relay),
+            "github",
+            &req,
+            cb(&req, ""),
+        )
+        .unwrap_err();
+        assert_eq!(err, want, "{relay_answer:?}");
+        assert_eq!(
+            store::read(&v, "github").unwrap_err(),
+            McpAuthError::NotConnected
+        );
+    }
+}
+
+// Codex #861 P2: a space-delimited provider's scope token may contain a comma; it is one scope.
+#[test]
+fn a_comma_bearing_scope_is_one_token_for_a_space_delimited_provider() {
+    let (net, d) = linear();
+    assert_eq!(d.scopes, vec!["read".to_string(), "write".to_string()]);
+    let req = begin(d.clone(), cimd());
+    assert_eq!(req.scope_sep, " ");
+    // `read,write` is one scope that is neither `read` nor `write`: nothing requested was
+    // granted, so the connect is refused rather than marked fully authorized.
+    net.on(
+        LINEAR_TOKEN,
+        200,
+        None,
+        &token_json("1", false, None, Some("read,write")),
+    );
+    let v = vault();
+    assert_eq!(
+        complete(
+            &NetHttp(net.clone()),
+            &v,
+            None,
+            "linear",
+            &req,
+            cb(&req, "&iss=https://mcp.linear.app"),
+        )
+        .unwrap_err(),
+        McpAuthError::ScopesDenied
+    );
+    // `read write,archive` grants `read` and a scope named `write,archive`: `write` is missing.
+    let net = Net::new();
+    serve_linear(&net);
+    net.on(
+        LINEAR_TOKEN,
+        200,
+        None,
+        &token_json("2", false, None, Some("read write,archive")),
+    );
+    let req = begin(d, cimd());
+    let done = complete(
+        &NetHttp(net),
+        &v,
+        None,
+        "linear",
+        &req,
+        cb(&req, "&iss=https://mcp.linear.app"),
+    )
+    .unwrap();
+    assert!(done.limited);
+    assert_eq!(done.missing_scopes, vec!["write".to_string()]);
+    assert_eq!(split_scopes("read,archive", " "), vec!["read,archive"]);
 }

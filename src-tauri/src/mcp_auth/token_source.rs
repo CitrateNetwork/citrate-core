@@ -10,8 +10,10 @@
 //!   the old one in the same vault put, so the old one is never sent again. A refresh writes only
 //!   over the record it started from: a record replaced meanwhile (a reconnect) is kept and the
 //!   refreshed grant is dropped.
-//! - Refresh, revoke and 401 marking for one vault and connector run under one lock, so a revoke
-//!   never returns while a refresh can still write credentials back.
+//! - Refresh, revoke, 401 marking and the connect flow's seal (`flow::seal_grant`) for one vault
+//!   and connector run under one process-wide lock ([`lifecycle_lock`]), so a revoke never
+//!   returns while a refresh can still write credentials back, and a refresh never writes over a
+//!   reconnect that sealed after it read the record.
 //! - Only an explicit `401` `Bearer error="invalid_token"` challenge marks the record; the next
 //!   use refreshes once. Any other 401 leaves the record as it is. Either way the member is asked
 //!   to reconnect when a refresh cannot help, once per vault and connector
@@ -29,7 +31,7 @@ use crate::connections::now_unix;
 use crate::connections::oauth_client::relay::{RelayOp, RelayTransport};
 use crate::custody::CustodyVault;
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use zeroize::Zeroizing;
 
 /// A token this close to its stated expiry is refreshed before use.
@@ -71,11 +73,32 @@ fn key(vault: &CustodyVault, connector_id: &str) -> Key {
     (std::ptr::from_ref(vault) as usize, connector_id.to_string())
 }
 
+/// One lifecycle lock per vault and connector, shared by every caller in the process.
+static LIFECYCLE: LazyLock<Mutex<HashMap<Key, Arc<Mutex<()>>>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// The lifecycle lock for this vault and connector: refresh, revoke, 401 marking and the connect
+/// flow's seal take it around their record writes. Never taken while already held: none of
+/// those paths calls another of them under it.
+pub(crate) fn lifecycle_lock(vault: &CustodyVault, connector_id: &str) -> Arc<Mutex<()>> {
+    let mut map = LIFECYCLE.lock().unwrap_or_else(PoisonError::into_inner);
+    map.entry(key(vault, connector_id)).or_default().clone()
+}
+
+/// The separator the provider joins scopes with in a record's `scope`: a fixed relay row's
+/// (Slack: comma), else a space (RFC 6749 section 3.3).
+pub(crate) fn scope_sep_of(rec: &TokenRecord) -> &'static str {
+    if rec.client.kind != "relay" {
+        return " ";
+    }
+    registration::fixed_for(&rec.issuer)
+        .and_then(|row| row.scopes)
+        .map_or(" ", |(_, sep)| sep)
+}
+
 /// The process-wide MCP token manager.
 pub(crate) struct McpTokens {
     net: Box<dyn McpHttp>,
-    /// One lifecycle lock per vault and connector: refresh, revoke and 401 marking.
-    flights: Mutex<HashMap<Key, Arc<Mutex<()>>>>,
     notified: Mutex<HashSet<Key>>,
     sink: AuthRequiredSink,
 }
@@ -96,15 +119,9 @@ impl McpTokens {
     pub(crate) fn new(net: Box<dyn McpHttp>, sink: AuthRequiredSink) -> Self {
         McpTokens {
             net,
-            flights: Mutex::new(HashMap::new()),
             notified: Mutex::new(HashSet::new()),
             sink,
         }
-    }
-
-    fn flight(&self, vault: &CustodyVault, connector_id: &str) -> Arc<Mutex<()>> {
-        let mut map = self.flights.lock().unwrap_or_else(PoisonError::into_inner);
-        map.entry(key(vault, connector_id)).or_default().clone()
     }
 
     /// Ask the member to reconnect, once per vault and connector until the connector works again.
@@ -142,7 +159,7 @@ impl McpTokens {
         if usable(&rec, now_unix()) {
             return Ok(token_of(&rec));
         }
-        let flight = self.flight(vault, connector_id);
+        let flight = lifecycle_lock(vault, connector_id);
         let _guard = flight.lock().unwrap_or_else(PoisonError::into_inner);
         // Another caller may have refreshed, or the connector been reconnected (possibly to
         // another resource), while this one waited: the binding is checked again on this read.
@@ -164,8 +181,10 @@ impl McpTokens {
         let refresh = Zeroizing::new(refresh.expose().to_string());
         match self.refresh(vault, relay, &rec, &refresh) {
             Ok(grant) => {
-                // A reconnect writes without this lock: write only over the record this refresh
-                // started from. A replaced record is kept and judged on its own.
+                // A reconnect seals under this lock, so it cannot land between this read and the
+                // write below; one that sealed before the lock was taken (or a direct store
+                // write) is caught here: write only over the record this refresh started from.
+                // A replaced record is kept and judged on its own.
                 let current = read(vault, connector_id)?;
                 if !same_generation(&current, &rec) {
                     if !current.serves(resource) {
@@ -239,7 +258,7 @@ impl McpTokens {
                 return;
             }
         }
-        let flight = self.flight(vault, connector_id);
+        let flight = lifecycle_lock(vault, connector_id);
         let _guard = flight.lock().unwrap_or_else(PoisonError::into_inner);
         let Ok(mut rec) = store::read(vault, connector_id) else {
             return;
@@ -261,7 +280,7 @@ impl McpTokens {
         relay: Option<&dyn RelayTransport>,
         connector_id: &str,
     ) -> Result<Revoked, McpAuthError> {
-        let flight = self.flight(vault, connector_id);
+        let flight = lifecycle_lock(vault, connector_id);
         let _guard = flight.lock().unwrap_or_else(PoisonError::into_inner);
         let rec = match store::read(vault, connector_id) {
             Ok(r) => r,
@@ -386,8 +405,9 @@ fn client_of(vault: &CustodyVault, rec: &TokenRecord) -> Result<Client, McpAuthE
         }),
         "dcr" => registration::sealed_dcr(vault, &rec.issuer)
             .filter(|d| d.client_id == rec.client.client_id)
-            .map(registration::dcr_client)
-            .ok_or(McpAuthError::ReauthRequired),
+            .ok_or(McpAuthError::ReauthRequired)
+            // A sealed registration that no longer validates needs a reconnect.
+            .and_then(|d| registration::dcr_client(d).map_err(|_| McpAuthError::ReauthRequired)),
         "relay" => {
             let row = registration::fixed_for(&rec.issuer).ok_or(McpAuthError::ReauthRequired)?;
             let provider = rec.client.provider.as_deref().unwrap_or("");
@@ -417,7 +437,7 @@ fn merge(mut rec: TokenRecord, grant: Grant) -> TokenRecord {
     rec.expires_at = grant.expires_in.map(|e| now_unix().saturating_add(e));
     if let Some(scope) = grant.scope {
         if let Some(requested) = requested_scopes(&rec) {
-            let granted = split_scopes(&scope);
+            let granted = split_scopes(&scope, scope_sep_of(&rec));
             rec.missing_scopes = requested
                 .into_iter()
                 .filter(|s| !granted.contains(&s.as_str()))
@@ -434,7 +454,7 @@ fn merge(mut rec: TokenRecord, grant: Grant) -> TokenRecord {
 /// stated no scope (RFC 6749 section 5.1: everything requested was granted, unnamed).
 fn requested_scopes(rec: &TokenRecord) -> Option<Vec<String>> {
     let mut out: Vec<String> = Vec::new();
-    for s in split_scopes(rec.scope.as_deref()?)
+    for s in split_scopes(rec.scope.as_deref()?, scope_sep_of(rec))
         .into_iter()
         .map(str::to_string)
         .chain(rec.missing_scopes.iter().cloned())

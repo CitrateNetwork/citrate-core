@@ -516,6 +516,20 @@ impl ConnectionListener {
         timeout: Duration,
         expected_state: &str,
     ) -> std::result::Result<CallbackParams, ConnError> {
+        match self.wait_for_flow_callback(timeout, expected_state)? {
+            FlowCallback::Code(cb) => Ok(cb),
+            FlowCallback::Error(_) => Err(ConnError::Declined),
+        }
+    }
+
+    /// [`Self::wait_for_callback`], keeping what an error callback said (L6-WP06): the MCP
+    /// flow tells a declined consent (`access_denied`) from a provider failure and checks the
+    /// RFC 9207 `iss` on both outcomes, so neither the `error` nor the `iss` is dropped here.
+    fn wait_for_flow_callback(
+        self,
+        timeout: Duration,
+        expected_state: &str,
+    ) -> std::result::Result<FlowCallback, ConnError> {
         self.listener
             .set_nonblocking(true)
             .map_err(|_| ConnError::Network)?;
@@ -526,10 +540,8 @@ impl ConnectionListener {
                     stream
                         .set_nonblocking(false)
                         .map_err(|_| ConnError::Network)?;
-                    match Self::serve_callback(stream, expected_state) {
-                        Served::Code(cb) => return Ok(cb),
-                        Served::Declined => return Err(ConnError::Declined),
-                        Served::Foreign => {}
+                    if let Some(cb) = Self::serve_callback(stream, expected_state) {
+                        return Ok(cb);
                     }
                     // Not our callback — keep listening until the deadline.
                     if Instant::now() >= deadline {
@@ -549,28 +561,29 @@ impl ConnectionListener {
 
     /// Parse the request; if it is THE callback (`code` + the expected `state`) write a
     /// minimal close-the-tab page and return it; if it is the provider's error callback for
-    /// this flow, say nothing was connected and return `Declined`; otherwise answer 400.
-    fn serve_callback(mut stream: TcpStream, expected_state: &str) -> Served {
+    /// this flow, say nothing was connected and return it (with its `error` and `iss`);
+    /// otherwise answer 400 and return `None`.
+    fn serve_callback(mut stream: TcpStream, expected_state: &str) -> Option<FlowCallback> {
         let served = match Self::read_request(&mut stream) {
-            Ok(target) => classify_callback(&target, expected_state),
-            Err(_) => Served::Foreign,
+            Ok(target) => classify_flow_callback(&target, expected_state),
+            Err(_) => None,
         };
         let (status, body) = match &served {
-            Served::Code(_) => (
+            Some(FlowCallback::Code(_)) => (
                 "200 OK",
                 "<!doctype html><meta charset=utf-8><title>Citrate Core</title>\
                  <body style=\"font-family:system-ui;padding:3rem;text-align:center\">\
                  <p>Connection authorized. You can close this tab and return to \
                  Citrate Core.</p>",
             ),
-            Served::Declined => (
+            Some(FlowCallback::Error(_)) => (
                 "200 OK",
                 "<!doctype html><meta charset=utf-8><title>Citrate Core</title>\
                  <body style=\"font-family:system-ui;padding:3rem;text-align:center\">\
                  <p>Connection not authorized. Nothing was connected. You can close this \
                  tab and return to Citrate Core.</p>",
             ),
-            Served::Foreign => ("400 Bad Request", "not the sign-in callback"),
+            None => ("400 Bad Request", "not the sign-in callback"),
         };
         let resp = format!(
             "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\n\
@@ -603,49 +616,87 @@ impl ConnectionListener {
 }
 
 /// What one request to the loopback turned out to be (L6-WP05).
+#[cfg(test)]
 enum Served {
     /// The flow's own callback with a code.
-    Code(CallbackParams),
+    Code(#[allow(dead_code)] CallbackParams),
     /// The provider's error callback for this flow (the member declined consent).
     Declined,
     /// Anything else: a drive-by, a wrong `state`, a malformed request.
     Foreign,
 }
 
+/// The flow's own callback, as the listener hands it over (L6-WP06): a code, or the provider's
+/// error with its `error` identifier and `iss` kept.
+enum FlowCallback {
+    Code(CallbackParams),
+    Error(CallbackDenial),
+}
+
 /// Classify a callback target against the flow's `state` (constant-time compare on both the
 /// code and the error path, so a page that does not know `state` cannot end the flow).
+#[cfg(test)]
 fn classify_callback(target: &str, expected_state: &str) -> Served {
-    if let Ok(cb) = parse_callback_target(target) {
-        if ct_eq(cb.state.as_bytes(), expected_state.as_bytes()) {
-            return Served::Code(cb);
-        }
-        return Served::Foreign;
-    }
-    match parse_callback_denial(target) {
-        Some(state) if ct_eq(state.as_bytes(), expected_state.as_bytes()) => Served::Declined,
-        _ => Served::Foreign,
+    match classify_flow_callback(target, expected_state) {
+        Some(FlowCallback::Code(cb)) => Served::Code(cb),
+        Some(FlowCallback::Error(_)) => Served::Declined,
+        None => Served::Foreign,
     }
 }
 
-/// The `state` of a provider error callback (`?error=access_denied&state=..`, RFC 6749
-/// 4.1.2.1), when the target is one: an `error`, a `state`, and no `code`.
-fn parse_callback_denial(target: &str) -> Option<String> {
+/// The flow's callback in `target`, or `None` for anything else (a drive-by, a wrong `state`,
+/// a malformed request). `state` is compared in constant time on both outcomes.
+fn classify_flow_callback(target: &str, expected_state: &str) -> Option<FlowCallback> {
+    if let Ok(cb) = parse_callback_target(target) {
+        return ct_eq(cb.state.as_bytes(), expected_state.as_bytes())
+            .then_some(FlowCallback::Code(cb));
+    }
+    parse_callback_error(target)
+        .filter(|d| ct_eq(d.state.as_bytes(), expected_state.as_bytes()))
+        .map(FlowCallback::Error)
+}
+
+/// A provider error callback (RFC 6749 4.1.2.1): its `state`, the raw `error` identifier (the
+/// MCP flow maps it to a fixed value with `mcp_auth::sanitize_code` before any use) and the
+/// RFC 9207 `iss`, when sent. `Debug` shows none of them.
+#[derive(Clone, PartialEq, Eq)]
+struct CallbackDenial {
+    state: String,
+    error: String,
+    iss: Option<String>,
+}
+
+impl std::fmt::Debug for CallbackDenial {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CallbackDenial")
+            .field("error", &"<redacted>")
+            .finish()
+    }
+}
+
+/// The provider error callback in `target` (`?error=access_denied&state=..`), when the target is
+/// one: an `error`, a `state`, and no `code`.
+fn parse_callback_error(target: &str) -> Option<CallbackDenial> {
     let parsed = url::Url::parse("http://127.0.0.1/")
         .and_then(|base| base.join(target))
         .ok()?;
-    let mut error = false;
+    let mut error = None;
     let mut code = false;
     let mut state = None;
+    let mut iss = None;
     for (k, v) in parsed.query_pairs() {
         match k.as_ref() {
-            "error" => error = !v.is_empty(),
+            "error" => error = Some(v.into_owned()),
             "code" => code = true,
             "state" => state = Some(v.into_owned()),
+            "iss" => iss = Some(v.into_owned()),
             _ => {}
         }
     }
-    match state {
-        Some(st) if error && !code && !st.is_empty() => Some(st),
+    match (error, state) {
+        (Some(error), Some(state)) if !error.is_empty() && !code && !state.is_empty() => {
+            Some(CallbackDenial { state, error, iss })
+        }
         _ => None,
     }
 }

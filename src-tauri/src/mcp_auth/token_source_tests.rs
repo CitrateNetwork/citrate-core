@@ -312,7 +312,12 @@ fn a_rejected_refresh_asks_the_member_to_reconnect_once() {
 fn a_network_failure_during_refresh_is_network_not_reauth() {
     struct Down;
     impl super::http::McpHttp for Down {
-        fn resolve(&self, _: &str, _: u16) -> Result<Vec<std::net::IpAddr>, McpAuthError> {
+        fn resolve(
+            &self,
+            _: &str,
+            _: u16,
+            _: std::time::Instant,
+        ) -> Result<Vec<std::net::IpAddr>, McpAuthError> {
             Err(McpAuthError::Network)
         }
         fn send(
@@ -320,6 +325,7 @@ fn a_network_failure_during_refresh_is_network_not_reauth() {
             _: &url::Url,
             _: &[std::net::IpAddr],
             _: super::http::Request<'_>,
+            _: std::time::Instant,
         ) -> Result<super::http::Reply, McpAuthError> {
             unreachable!()
         }
@@ -577,14 +583,20 @@ struct Gate {
 }
 
 impl super::http::McpHttp for Gate {
-    fn resolve(&self, host: &str, port: u16) -> Result<Vec<std::net::IpAddr>, McpAuthError> {
-        NetHttp(self.net.clone()).resolve(host, port)
+    fn resolve(
+        &self,
+        host: &str,
+        port: u16,
+        deadline: std::time::Instant,
+    ) -> Result<Vec<std::net::IpAddr>, McpAuthError> {
+        NetHttp(self.net.clone()).resolve(host, port, deadline)
     }
     fn send(
         &self,
         u: &url::Url,
         pinned: &[std::net::IpAddr],
         req: super::http::Request<'_>,
+        deadline: std::time::Instant,
     ) -> Result<super::http::Reply, McpAuthError> {
         if u.as_str() == self.url {
             if let Some(entered) = self.entered.lock().unwrap().take() {
@@ -593,7 +605,7 @@ impl super::http::McpHttp for Gate {
                 release.recv().unwrap();
             }
         }
-        NetHttp(self.net.clone()).send(u, pinned, req)
+        NetHttp(self.net.clone()).send(u, pinned, req, deadline)
     }
 }
 
@@ -769,6 +781,99 @@ fn a_reconnect_during_a_refresh_is_not_overwritten() {
 }
 
 #[test]
+fn a_reconnect_sealed_while_a_refresh_is_paused_waits_and_then_wins() {
+    let net = Net::new();
+    net.on(
+        LINEAR_TOKEN,
+        200,
+        None,
+        &token_json("2", true, Some(3600), None),
+    );
+    let (t, _, entered, release) = gated(&net, LINEAR_TOKEN);
+    let v = Arc::new(vault());
+    seed_linear(&v, Some(0), true);
+    let refreshing = {
+        let (t, v) = (t.clone(), v.clone());
+        std::thread::spawn(move || t.bearer(&v, None, "linear", &linear_url()))
+    };
+    entered.recv().unwrap();
+    // The connect flow's seal for the same connector, while the refresh holds its answer back.
+    let sealing = {
+        let v = v.clone();
+        std::thread::spawn(move || {
+            let disc = Net::new();
+            serve_linear(&disc);
+            let d = super::discovery::discover(
+                &NetHttp(disc),
+                &linear_url(),
+                &super::registration::fixed_metadata,
+            )
+            .unwrap();
+            let req = super::flow::begin(
+                d,
+                super::registration::Client::Public {
+                    kind: "cimd",
+                    client_id: super::CIMD_CLIENT_ID.to_string(),
+                },
+            );
+            let grant =
+                super::flow::parse_grant(200, &token_json("re", true, None, Some("read write")))
+                    .unwrap();
+            super::flow::seal_grant(&v, "linear", &req, grant)
+        })
+    };
+    pause();
+    assert!(
+        !sealing.is_finished(),
+        "the seal waits for the refresh in flight"
+    );
+    release.send(()).unwrap();
+    assert_eq!(
+        refreshing.join().unwrap().unwrap().as_str(),
+        format!("at-{MARK}-2")
+    );
+    assert!(!sealing.join().unwrap().unwrap().limited);
+    // The reconnect's record is the one kept: the refresh never wrote over it.
+    let rec = store::read(&v, "linear").unwrap();
+    assert_eq!(rec.access_token.expose(), format!("at-{MARK}-re"));
+    assert_eq!(rec.refresh_token.unwrap().expose(), format!("rt-{MARK}-re"));
+    assert_eq!(
+        t.bearer(&v, None, "linear", &linear_url())
+            .unwrap()
+            .as_str(),
+        format!("at-{MARK}-re")
+    );
+}
+
+#[test]
+fn a_refresh_reads_a_comma_joined_scope_for_a_comma_provider() {
+    let mut rec = TokenRecord {
+        v: store::RECORD_V,
+        connector_id: "slack".into(),
+        resource: "https://mcp.slack.com/mcp".into(),
+        issuer: "https://mcp.slack.com".into(),
+        token_endpoint: "https://slack.com/api/oauth.v2.user.access".into(),
+        revocation_endpoint: None,
+        client: ClientRef {
+            kind: "relay".into(),
+            client_id: super::registration::SLACK_CLIENT_ID.into(),
+            provider: Some("slack".into()),
+            redirect_uri: crate::connections::HOSTED_REDIRECT_URI.into(),
+        },
+        access_token: SecretString::new(format!("at-{MARK}-s")),
+        refresh_token: None,
+        scope: Some("channels:read,users:read".into()),
+        expires_at: None,
+        connected_at: 1,
+        needs_refresh: false,
+        missing_scopes: vec![],
+    };
+    assert_eq!(scope_sep_of(&rec), ",");
+    rec.client.kind = "cimd".into();
+    assert_eq!(scope_sep_of(&rec), " ");
+}
+
+#[test]
 fn only_an_explicit_invalid_token_challenge_marks_the_record() {
     let net = Net::new();
     let (t, seen) = tokens(&net);
@@ -931,7 +1036,7 @@ fn old_github_slot_kept_until_new_connection_succeeds() {
     // A failed or declined sign-in leaves the old token and the prompt in place.
     for failed in [
         Err(McpAuthError::Declined),
-        Err(McpAuthError::TokenRejected("invalid_grant".into())),
+        Err(McpAuthError::TokenRejected("invalid_grant")),
     ] {
         assert!(!finish_github_migration(&v, &failed).unwrap());
         assert!(v.custody_get(&slot(Service::GitHub)).is_ok());
