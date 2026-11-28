@@ -63,7 +63,10 @@ function isDnsHost(h) {
     h.length <= 253 &&
     labels.length >= 2 &&
     labels.every((l) => /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/.test(l)) &&
-    !/^\d+$/.test(labels[labels.length - 1])
+    // A last label a URL parser reads as an IPv4 number (decimal, octal or 0x hex) makes the
+    // host an IPv4 address: `127.0.0.0x1` is loopback.
+    !/^(?:\d+|0[xX][0-9A-Fa-f]*)$/.test(labels[labels.length - 1]) &&
+    labels[labels.length - 1].toLowerCase() !== "localhost"
   );
 }
 
@@ -101,11 +104,22 @@ export function isExactPin(registryType, v) {
   return false;
 }
 
-/** A package identifier; an OCI one names the repository only (no `:tag` or `@digest`). */
+const NPM_PART = "[a-z0-9][a-z0-9._-]*";
+const NPM_NAME_RE = new RegExp(`^(?:@${NPM_PART}/)?${NPM_PART}$`);
+const PYPI_NAME_RE = /^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$/;
+const OCI_REPO_RE = /^[A-Za-z0-9][A-Za-z0-9/._:-]*$/;
+
+/**
+ * A package identifier under its registry's name rules, so no selector rides in it past the pin
+ * (`foo@latest`, `npm:other`, `github:org/repo`, `pkg@https://...`). The same rules as
+ * is_package_identifier in components/src/mcp_subregistry.rs.
+ */
 function isPackageIdentifier(registryType, id) {
   if (typeof id !== "string" || !IDENT_RE.test(id) || id.includes("..")) return false;
-  if (registryType === "oci") return !id.includes("@") && !id.split("/").pop().includes(":");
-  return true;
+  if (registryType === "npm") return NPM_NAME_RE.test(id);
+  if (registryType === "pypi") return PYPI_NAME_RE.test(id);
+  if (registryType === "oci") return OCI_REPO_RE.test(id) && !id.split("/").pop().includes(":");
+  return false;
 }
 
 /**

@@ -213,9 +213,46 @@ test("remote URLs need a parsed DNS host", () => {
     "https://user@mcp.notion.com/mcp",
     "https://mcp..notion.com/mcp",
     "https://mcp.notion.com\\@evil.example/",
+    "https://127.0.0.0x1/mcp",
+    "https://0x7f.0x1/mcp",
+    "https://0177.0.0.0x1/mcp",
+    "https://a.0x/mcp",
+    "https://foo.localhost/mcp",
   ]) {
     assert.ok(!isHttpsUrl(u), u);
   }
+});
+
+test("package identifiers carry no selector past the pin", () => {
+  const curated = (name, pkg) => ({
+    title: name,
+    trust: "curated",
+    reviewedAt: "2026-11-28",
+    packages: [pkg],
+  });
+  const cases = [
+    { registryType: "npm", identifier: "foo@latest", version: "1.0.0" },
+    { registryType: "npm", identifier: "npm:other-pkg", version: "1.0.0" },
+    { registryType: "npm", identifier: "github:org/repo", version: "1.0.0" },
+    { registryType: "npm", identifier: "Foo", version: "1.0.0" },
+    { registryType: "pypi", identifier: "pkg@https://evil.example/x.whl", version: "1.0" },
+    { registryType: "pypi", identifier: "a:b", version: "1.0" },
+    { registryType: "oci", identifier: "ghcr.io/example/img:latest", version: `sha256:${"0a".repeat(32)}` },
+  ];
+  const upstream = [];
+  const curation = { entries: {} };
+  cases.forEach((pkg, i) => {
+    const name = `com.example/p${i}`;
+    upstream.push(item(name, { packages: [pkg] }).server);
+    curation.entries[name] = curated(name, pkg);
+  });
+  const good = { registryType: "npm", identifier: "@example/files-mcp", version: "0.4.2" };
+  upstream.push(item("com.example/good", { packages: [good] }).server);
+  curation.entries["com.example/good"] = curated("com.example/good", good);
+  const { document, dropped } = buildDocument(upstream, curation, { sequence: 1, issuedAt: ISSUED });
+  assert.deepEqual(document.servers.map((s) => s.name), ["com.example/good"]);
+  assert.equal(dropped.length, cases.length);
+  for (const d of dropped) assert.match(d.reason, /not a supported registry package/);
 });
 
 test("offline input is filtered like the live registry: deleted and older records are not mirrored", () => {
