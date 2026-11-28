@@ -304,7 +304,7 @@ fn a_fixed_client_exchanges_through_the_relay_with_resource_and_no_secret() {
     net.on(GITHUB_PRM_URL, 200, None, GITHUB_PRM);
     let v = vault();
     let d = discover(&NetHttp(net.clone()), &url(GITHUB_MCP), &fixed_metadata).unwrap();
-    let client = resolve(&NetHttp(net.clone()), &v, &d.auth_server).unwrap();
+    let client = resolve(&NetHttp(net.clone()), &v, &d.auth_server, &d.resource).unwrap();
     let req = begin(d, client);
     let q = query(&req.url);
     assert_eq!(
@@ -342,7 +342,8 @@ fn a_fixed_client_exchanges_through_the_relay_with_resource_and_no_secret() {
         resolve(
             &NetHttp(net.clone()),
             &v,
-            &fixed_metadata("https://github.com/login/oauth").unwrap(),
+            &fixed_metadata("https://github.com/login/oauth", &url(GITHUB_MCP)).unwrap(),
+            &url(GITHUB_MCP),
         )
         .unwrap(),
     );
@@ -464,7 +465,7 @@ fn slack_v2_user_takes_the_user_scopes_in_scope_comma_joined() {
         SLACK_AS,
     );
     let d = discover(&NetHttp(net.clone()), &url(SLACK_MCP), &fixed_metadata).unwrap();
-    let client = resolve(&NetHttp(net), &vault(), &d.auth_server).unwrap();
+    let client = resolve(&NetHttp(net), &vault(), &d.auth_server, &d.resource).unwrap();
     assert_eq!(client.kind(), "relay");
     assert_eq!(client.client_id(), "12717982880023.12719622703127");
     let req = begin(d, client);
@@ -658,7 +659,7 @@ fn an_issuer_less_callback_is_never_exchanged_for_a_shared_redirect_client() {
     net.on(GITHUB_MCP, 401, Some(GITHUB_WWW), "");
     net.on(GITHUB_PRM_URL, 200, None, GITHUB_PRM);
     let d = discover(&NetHttp(net.clone()), &url(GITHUB_MCP), &fixed_metadata).unwrap();
-    let client = resolve(&NetHttp(net), &vault(), &d.auth_server).unwrap();
+    let client = resolve(&NetHttp(net), &vault(), &d.auth_server, &d.resource).unwrap();
     let req = begin(d, client);
     assert!(!iss_required(&req));
     assert!(check_callback(&req, cb(&req, "")).is_ok());
@@ -682,7 +683,7 @@ fn the_browser_is_opened_only_on_the_issuers_origin() {
         SLACK_AS,
     );
     let sd = discover(&NetHttp(net.clone()), &url(SLACK_MCP), &fixed_metadata).unwrap();
-    let slack = resolve(&NetHttp(net), &vault(), &sd.auth_server).unwrap();
+    let slack = resolve(&NetHttp(net), &vault(), &sd.auth_server, &sd.resource).unwrap();
     assert_eq!(check_browser_url(&begin(sd, slack)), Ok(()));
     for (endpoint, want) in [
         (
@@ -937,7 +938,7 @@ fn none_granted_revokes_the_refresh_token_then_the_access_token() {
     net3.on(GITHUB_MCP, 401, Some(GITHUB_WWW), "");
     net3.on(GITHUB_PRM_URL, 200, None, GITHUB_PRM);
     let gd = discover(&NetHttp(net3.clone()), &url(GITHUB_MCP), &fixed_metadata).unwrap();
-    let gh = resolve(&NetHttp(net3.clone()), &vault(), &gd.auth_server).unwrap();
+    let gh = resolve(&NetHttp(net3.clone()), &vault(), &gd.auth_server, &gd.resource).unwrap();
     let mut gd = gd;
     gd.scopes = vec!["repo".into()];
     let req = begin(gd, gh);
@@ -978,7 +979,7 @@ fn a_fixed_client_rejection_is_relay_rejected_and_stores_nothing() {
     net.on(GITHUB_PRM_URL, 200, None, GITHUB_PRM);
     let v = vault();
     let d = discover(&NetHttp(net.clone()), &url(GITHUB_MCP), &fixed_metadata).unwrap();
-    let client = resolve(&NetHttp(net.clone()), &v, &d.auth_server).unwrap();
+    let client = resolve(&NetHttp(net.clone()), &v, &d.auth_server, &d.resource).unwrap();
     for (relay_answer, want) in [
         (
             RelayError::Rejected(502),

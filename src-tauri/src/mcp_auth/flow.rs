@@ -61,7 +61,8 @@ pub(crate) fn begin(discovered: Discovered, client: Client) -> AuthRequest {
     // A fixed client row may name narrower scopes and the provider's separator (Slack).
     let row_scopes = match &client {
         Client::Relay { .. } => {
-            registration::fixed_for(&discovered.auth_server.issuer).and_then(|row| row.scopes)
+            registration::fixed_for(&discovered.auth_server.issuer, &discovered.resource)
+                .and_then(|row| row.scopes)
         }
         _ => None,
     };
@@ -218,7 +219,7 @@ pub(crate) fn check_browser_url(req: &AuthRequest) -> Result<(), McpAuthError> {
         .host_str()
         .map(str::to_ascii_lowercase)
         .ok_or(McpAuthError::InsecureUrl)?;
-    let listed = registration::fixed_for(issuer)
+    let listed = registration::fixed_for(issuer, &req.discovered.resource)
         .and_then(|row| row.authorize_host)
         .is_some_and(|h| h.eq_ignore_ascii_case(&host));
     if host == issuer_host || listed {
@@ -542,7 +543,12 @@ pub(crate) fn connect(
         return Err(McpAuthError::Vault);
     }
     let discovered = super::discovery::discover(net, endpoint, &registration::fixed_metadata)?;
-    let client = registration::resolve(net, vault, &discovered.auth_server)?;
+    let client = registration::resolve(
+        net,
+        vault,
+        &discovered.auth_server,
+        &discovered.resource,
+    )?;
     if matches!(client, Client::Relay { .. }) && relay.is_none() {
         return Err(McpAuthError::NotSignedIn);
     }
