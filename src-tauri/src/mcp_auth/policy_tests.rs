@@ -1,8 +1,9 @@
 // L6-WP06 local tool policy tests (owner brief 2026-11-28: writes blocked by default, unknown
-// tool treated as write, annotations plus the matrix allowlist).
+// tool treated as write; only the matrix row pinned to the configured server marks a read).
 
 use super::policy::*;
 use crate::mcp_servers::ProbeHints;
+use url::Url;
 
 fn hints(read_only: Option<bool>, destructive: Option<bool>) -> ProbeHints {
     ProbeHints {
@@ -12,33 +13,37 @@ fn hints(read_only: Option<bool>, destructive: Option<bool>) -> ProbeHints {
     }
 }
 
+fn url(s: &str) -> Url {
+    Url::parse(s).expect("fixture URL")
+}
+
+const GMAIL: &str = "https://gmailmcp.googleapis.com/mcp/v1";
+const DRIVE: &str = "https://drivemcp.googleapis.com/mcp/v1";
+const NOTION: &str = "https://mcp.notion.com/mcp";
+const STRIPE: &str = "https://mcp.stripe.com";
+const HF: &str = "https://huggingface.co/mcp";
+const UNLISTED: &str = "https://mcp.fixture-unlisted.example/mcp";
+
 #[test]
 fn writes_are_blocked_by_default_and_allowed_only_when_the_member_enables_them() {
     let none = ProbeHints::default();
+    let gmail = url(GMAIL);
     assert_eq!(
-        decide(Some("gmail"), "send_message", &none, false),
+        decide(&gmail, "send_message", &none, false),
+        Decision::Blocked(WRITES_OFF)
+    );
+    assert_eq!(decide(&gmail, "send_message", &none, true), Decision::Allow);
+    assert_eq!(
+        decide(&url(STRIPE), "send_money", &none, false),
         Decision::Blocked(WRITES_OFF)
     );
     assert_eq!(
-        decide(Some("gmail"), "send_message", &none, true),
-        Decision::Allow
-    );
-    assert_eq!(
-        decide(Some("stripe"), "send_money", &none, false),
-        Decision::Blocked(WRITES_OFF)
-    );
-    assert_eq!(
-        decide(Some("gmail"), "search_threads", &none, false),
+        decide(&gmail, "search_threads", &none, false),
         Decision::Allow
     );
     // A server that says a write tool is read-only does not get it past the matrix list.
     assert_eq!(
-        decide(
-            Some("gmail"),
-            "trash_message",
-            &hints(Some(true), None),
-            false
-        ),
+        decide(&gmail, "trash_message", &hints(Some(true), None), false),
         Decision::Blocked(WRITES_OFF)
     );
 }
@@ -46,63 +51,110 @@ fn writes_are_blocked_by_default_and_allowed_only_when_the_member_enables_them()
 #[test]
 fn an_unknown_tool_is_treated_as_a_write() {
     let none = ProbeHints::default();
+    let notion = url(NOTION);
     // Listed provider, unlisted tool (even one annotated read-only).
     assert_eq!(
-        classify(Some("notion"), "notion-new-tool", &none),
+        classify(&notion, "notion-new-tool", &none),
         ToolClass::Write
     );
     assert_eq!(
-        classify(
-            Some("notion"),
-            "notion-new-tool",
-            &hints(Some(true), Some(false))
-        ),
+        classify(&notion, "notion-new-tool", &hints(Some(true), Some(false))),
         ToolClass::Write
     );
     // A server without a list and without annotations.
-    assert_eq!(classify(None, "anything", &none), ToolClass::Write);
+    let other = url(UNLISTED);
+    assert_eq!(classify(&other, "anything", &none), ToolClass::Write);
     assert_eq!(
-        classify(Some("linear"), "list_issues", &none),
-        ToolClass::Write
-    );
-    assert_eq!(
-        decide(None, "anything", &none, false),
+        decide(&other, "anything", &none, false),
         Decision::Blocked(WRITES_OFF)
     );
 }
 
 #[test]
-fn annotations_decide_for_servers_without_a_list_and_destructive_always_wins() {
+fn an_unverified_read_only_claim_cannot_authorize_a_call_with_writes_off() {
+    // Codex P1 on #863: a server outside the matrix annotates a tool readOnlyHint: true. The
+    // annotation is the server's own claim, so the tool stays a write and is blocked.
+    let other = url(UNLISTED);
+    let claims_read = hints(Some(true), Some(false));
     assert_eq!(
-        classify(Some("linear"), "list_issues", &hints(Some(true), None)),
+        classify(&other, "list_issues", &claims_read),
+        ToolClass::Write
+    );
+    assert_eq!(
+        decide(&other, "list_issues", &claims_read, false),
+        Decision::Blocked(WRITES_OFF)
+    );
+    assert_eq!(
+        decide_scoped(
+            &other,
+            "list_issues",
+            &claims_read,
+            false,
+            &[],
+            Some("read")
+        ),
+        Decision::Blocked(WRITES_OFF)
+    );
+    // The member turning writes on for that server is the only way to allow it.
+    assert_eq!(
+        decide(&other, "list_issues", &claims_read, true),
+        Decision::Allow
+    );
+}
+
+#[test]
+fn the_matrix_row_is_chosen_by_the_configured_server_url_not_by_a_name() {
+    let none = ProbeHints::default();
+    // A server elsewhere that reuses a matrix tool name gets no read classification.
+    for lookalike in [
+        "https://gmailmcp.googleapis.com.fixture-evil.example/mcp/v1",
+        "https://fixture-evil.example/gmailmcp.googleapis.com/mcp/v1",
+        "http://gmailmcp.googleapis.com/mcp/v1",
+        "https://gmailmcp.googleapis.com:8443/mcp/v1",
+        "https://gmailmcp.googleapis.com/mcp/v10",
+        "https://gmailmcp.googleapis.com/other",
+        "https://huggingface.co/mcpx",
+    ] {
+        let u = url(lookalike);
+        assert!(trusted_tools(&u).is_none(), "{lookalike} matched a row");
+        assert_eq!(
+            decide(&u, "search_threads", &none, false),
+            Decision::Blocked(WRITES_OFF),
+            "{lookalike}"
+        );
+    }
+    // The pinned endpoint, a trailing slash or a path below it, picks its own row.
+    assert_eq!(
+        trusted_tools(&url(GMAIL)).map(|r| r.provider),
+        Some("gmail")
+    );
+    assert_eq!(
+        trusted_tools(&url("https://mcp.stripe.com/")).map(|r| r.provider),
+        Some("stripe")
+    );
+    assert_eq!(
+        trusted_tools(&url("https://huggingface.co/mcp?login")).map(|r| r.provider),
+        Some("huggingface")
+    );
+    // A read listed for one provider is not a read on another provider's server.
+    assert_eq!(
+        classify(&url(NOTION), "search_threads", &none),
+        ToolClass::Write
+    );
+}
+
+#[test]
+fn destructive_always_wins_over_the_matrix() {
+    assert_eq!(
+        classify(&url(DRIVE), "read_file_content", &hints(None, Some(true))),
+        ToolClass::Write
+    );
+    assert_eq!(
+        classify(&url(HF), "hub_repo_search", &ProbeHints::default()),
         ToolClass::Read
     );
     assert_eq!(
-        classify(None, "get", &hints(Some(true), Some(false))),
-        ToolClass::Read
-    );
-    assert_eq!(
-        classify(None, "get", &hints(Some(false), None)),
-        ToolClass::Write
-    );
-    assert_eq!(
-        classify(None, "get", &hints(Some(true), Some(true))),
-        ToolClass::Write
-    );
-    assert_eq!(
-        classify(
-            Some("gdrive"),
-            "read_file_content",
-            &hints(None, Some(true))
-        ),
-        ToolClass::Write
-    );
-    assert_eq!(
-        classify(
-            Some("huggingface"),
-            "hub_repo_search",
-            &ProbeHints::default()
-        ),
+        classify(&url(HF), "hub_repo_search", &hints(Some(false), None)),
         ToolClass::Read
     );
 }
@@ -110,8 +162,18 @@ fn annotations_decide_for_servers_without_a_list_and_destructive_always_wins() {
 #[test]
 fn the_matrix_lists_are_disjoint_and_unique_per_provider() {
     let mut seen = std::collections::HashSet::new();
+    let mut servers = std::collections::HashSet::new();
     for row in PROVIDER_TOOLS {
         assert!(seen.insert(row.provider), "{} listed twice", row.provider);
+        assert!(servers.insert(row.server), "{} listed twice", row.server);
+        let pinned = Url::parse(row.server).expect("pinned endpoint parses");
+        assert_eq!(pinned.scheme(), "https", "{}", row.server);
+        assert_eq!(
+            trusted_tools(&pinned).map(|r| r.provider),
+            Some(row.provider),
+            "{} resolves to its own row",
+            row.server
+        );
         for r in row.reads {
             assert!(!row.writes.contains(r), "{}: {r} is both", row.provider);
         }
@@ -121,46 +183,87 @@ fn the_matrix_lists_are_disjoint_and_unique_per_provider() {
 #[test]
 fn a_tool_needing_a_scope_that_was_not_granted_is_unavailable() {
     let none = ProbeHints::default();
-    let missing = vec!["write".to_string()];
-    // Needs the missing scope: unavailable, even with writes on.
+    let gmail = url(GMAIL);
+    // Needs a scope the grant lacks: unavailable, even with writes on.
     assert_eq!(
         decide_scoped(
-            Some("linear"),
-            "save_issue",
+            &gmail,
+            "send_message",
             &none,
             true,
             &["write"],
-            &missing
+            Some("read")
         ),
         Decision::Blocked(SCOPE_NOT_GRANTED)
     );
     // Needs only granted scopes, or nothing known: the normal decision.
-    let read = hints(Some(true), None);
     assert_eq!(
         decide_scoped(
-            Some("linear"),
-            "list_issues",
-            &read,
+            &gmail,
+            "search_threads",
+            &none,
             false,
             &["read"],
-            &missing
+            Some("read")
         ),
         Decision::Allow
     );
     assert_eq!(
-        decide_scoped(None, "x", &none, false, &[], &missing),
+        decide_scoped(&url(UNLISTED), "x", &none, false, &[], Some("read")),
         Decision::Blocked(WRITES_OFF)
     );
-    // A full grant (nothing missing) never blocks on scope.
+    // A grant carrying every required scope (space or comma separated) never blocks on scope.
     assert_eq!(
         decide_scoped(
-            Some("gmail"),
+            &gmail,
             "search_threads",
             &none,
             false,
-            &["gmail.readonly"],
-            &[]
+            &["gmail.readonly", "gmail.metadata"],
+            Some("gmail.metadata,gmail.readonly")
         ),
+        Decision::Allow
+    );
+}
+
+#[test]
+fn a_required_scope_that_was_never_requested_blocks_the_tool() {
+    // Codex P2 on #863: the connector requested and was granted only "read", so the sealed
+    // record's missing_scopes is empty. A tool that needs "write" (never requested) is still
+    // unavailable, because the check is against the grant, not against missing_scopes.
+    let none = ProbeHints::default();
+    let gmail = url(GMAIL);
+    assert_eq!(
+        decide_scoped(
+            &gmail,
+            "send_message",
+            &none,
+            true,
+            &["write"],
+            Some("read")
+        ),
+        Decision::Blocked(SCOPE_NOT_GRANTED)
+    );
+    // A scope name that only contains a granted one as a substring is not granted.
+    assert_eq!(
+        decide_scoped(
+            &gmail,
+            "search_threads",
+            &none,
+            false,
+            &["gmail.read"],
+            Some("gmail.readonly")
+        ),
+        Decision::Blocked(SCOPE_NOT_GRANTED)
+    );
+    // No stated grant: a known requirement cannot be shown to be met.
+    assert_eq!(
+        decide_scoped(&gmail, "search_threads", &none, false, &["read"], None),
+        Decision::Blocked(SCOPE_NOT_GRANTED)
+    );
+    // No known requirement and no stated grant: the normal decision.
+    assert_eq!(
+        decide_scoped(&gmail, "search_threads", &none, false, &[], None),
         Decision::Allow
     );
 }

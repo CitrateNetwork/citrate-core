@@ -3,14 +3,21 @@
 //! offering or calling a tool; a member turns writes on per server (the server entry's
 //! `allow_write_tools`, `mcp_servers.rs`, default `false`).
 //!
-//! A tool is a read only when the evidence says so:
-//! - a provider with a tool list in the L6-WP07 matrix (live anonymous `tools/list` for Gmail,
-//!   Drive and Hugging Face; the publisher's docs for Notion and Stripe): listed reads are reads,
-//!   anything else (listed write, or not listed) is a write;
-//! - any other server: `readOnlyHint: true` without `destructiveHint: true`.
+//! A tool is a read only when a trusted source says so: the L6-WP07 matrix row whose pinned
+//! endpoint covers the configured server URL (live anonymous `tools/list` for Gmail, Drive and
+//! Hugging Face; the publisher's docs for Notion and Stripe). Listed reads are reads; anything
+//! else (listed write, or not listed) is a write. The row is chosen from the configured server
+//! URL, never from a name the caller or the server supplies.
 //!
-//! `destructiveHint: true` always makes a write, and a tool with no annotations is a write.
+//! A server's own annotations are advisory: they can only make a tool stricter. `readOnlyHint`
+//! never makes a read (the remote server wrote it, so it cannot vouch for itself), and
+//! `destructiveHint: true` always makes a write. On a server outside the matrix every tool is a
+//! write, available only once the member turns writes on for that server.
 
+use url::Url;
+
+use super::discovery::resource_covers;
+use super::flow::split_scopes;
 use crate::mcp_servers::ProbeHints;
 
 /// Read or write.
@@ -35,6 +42,9 @@ pub(crate) const WRITES_OFF: &str =
 /// One provider's tool lists (matrix 2026-11-28).
 pub(crate) struct ProviderTools {
     pub provider: &'static str,
+    /// The provider's published MCP endpoint (checked 2026-11-28 against the publisher's docs).
+    /// The row applies only to a configured server URL at or below it on the same origin.
+    pub server: &'static str,
     pub reads: &'static [&'static str],
     pub writes: &'static [&'static str],
 }
@@ -43,6 +53,7 @@ pub(crate) struct ProviderTools {
 pub(crate) const PROVIDER_TOOLS: &[ProviderTools] = &[
     ProviderTools {
         provider: "gmail",
+        server: "https://gmailmcp.googleapis.com/mcp/v1",
         reads: &[
             "list_drafts",
             "get_draft",
@@ -80,6 +91,7 @@ pub(crate) const PROVIDER_TOOLS: &[ProviderTools] = &[
     },
     ProviderTools {
         provider: "gdrive",
+        server: "https://drivemcp.googleapis.com/mcp/v1",
         reads: &[
             "download_file_content",
             "get_file_metadata",
@@ -102,11 +114,13 @@ pub(crate) const PROVIDER_TOOLS: &[ProviderTools] = &[
     },
     ProviderTools {
         provider: "huggingface",
+        server: "https://huggingface.co/mcp",
         reads: &["hf_whoami", "hub_repo_search", "hub_repo_details", "hf_fs"],
         writes: &[],
     },
     ProviderTools {
         provider: "notion",
+        server: "https://mcp.notion.com/mcp",
         reads: &[
             "notion-search",
             "notion-connector-search",
@@ -121,6 +135,7 @@ pub(crate) const PROVIDER_TOOLS: &[ProviderTools] = &[
     },
     ProviderTools {
         provider: "stripe",
+        server: "https://mcp.stripe.com",
         reads: &[
             "stripe_api_search",
             "stripe_api_details",
@@ -140,34 +155,36 @@ pub(crate) const PROVIDER_TOOLS: &[ProviderTools] = &[
     },
 ];
 
-/// Classify `tool` of `provider` (`None` for a server with no matrix tool list).
-pub(crate) fn classify(provider: Option<&str>, tool: &str, hints: &ProbeHints) -> ToolClass {
+/// The matrix row for the configured server URL: the row whose pinned endpoint covers it (same
+/// scheme, host and port; path at or below). `None` for any other server.
+pub(crate) fn trusted_tools(server: &Url) -> Option<&'static ProviderTools> {
+    PROVIDER_TOOLS.iter().find(|row| {
+        Url::parse(row.server)
+            .map(|pinned| resource_covers(&pinned, server))
+            .unwrap_or(false)
+    })
+}
+
+/// Classify `tool` on the configured server at `server`.
+pub(crate) fn classify(server: &Url, tool: &str, hints: &ProbeHints) -> ToolClass {
     if hints.destructive_hint == Some(true) {
         return ToolClass::Write;
     }
-    if let Some(row) = provider.and_then(|p| PROVIDER_TOOLS.iter().find(|r| r.provider == p)) {
-        return if row.reads.contains(&tool) && !row.writes.contains(&tool) {
-            ToolClass::Read
-        } else {
-            ToolClass::Write
-        };
-    }
-    if hints.read_only_hint == Some(true) {
-        ToolClass::Read
-    } else {
-        ToolClass::Write
+    match trusted_tools(server) {
+        Some(row) if row.reads.contains(&tool) && !row.writes.contains(&tool) => ToolClass::Read,
+        _ => ToolClass::Write,
     }
 }
 
 /// Whether the gateway may offer and call `tool`. `writes_enabled` is the member's per-server
 /// switch; the token's scope plays no part.
 pub(crate) fn decide(
-    provider: Option<&str>,
+    server: &Url,
     tool: &str,
     hints: &ProbeHints,
     writes_enabled: bool,
 ) -> Decision {
-    match classify(provider, tool, hints) {
+    match classify(server, tool, hints) {
         ToolClass::Read => Decision::Allow,
         ToolClass::Write if writes_enabled => Decision::Allow,
         ToolClass::Write => Decision::Blocked(WRITES_OFF),
@@ -178,21 +195,28 @@ pub(crate) fn decide(
 pub(crate) const SCOPE_NOT_GRANTED: &str =
     "this tool needs a permission you did not grant; reconnect the server to grant it";
 
-/// [`decide`] for a limited connector (lead decision 2026-11-28): a tool that needs a scope the
-/// server did not grant is unavailable, whatever else applies. `required` is the tool's scopes as
-/// the gateway knows them (a publisher's tool-to-scope list); `missing` is the sealed record's
-/// `missing_scopes`. A tool with no known scope requirement falls through to [`decide`], and a
-/// call the server then refuses with `insufficient_scope` goes to the step-up notice.
+/// [`decide`] with the tool's known scope requirement (lead decision 2026-11-28): a tool that
+/// needs a scope the token does not carry is unavailable, whatever else applies. `required` is
+/// the tool's scopes as the gateway knows them (a publisher's tool-to-scope list); `granted` is
+/// the sealed record's `scope`, the scopes the server granted. A required scope is checked
+/// against that grant, so a scope that was never requested blocks as surely as one that was
+/// denied (the record's `missing_scopes` only explains a partial consent to the member). When the
+/// server did not state its grant, a known requirement cannot be shown to be met and the tool is
+/// unavailable. A tool with no known requirement falls through to [`decide`], and a call the
+/// server then refuses with `insufficient_scope` goes to the step-up notice.
 pub(crate) fn decide_scoped(
-    provider: Option<&str>,
+    server: &Url,
     tool: &str,
     hints: &ProbeHints,
     writes_enabled: bool,
     required: &[&str],
-    missing: &[String],
+    granted: Option<&str>,
 ) -> Decision {
-    if required.iter().any(|r| missing.iter().any(|m| m == r)) {
-        return Decision::Blocked(SCOPE_NOT_GRANTED);
+    if !required.is_empty() {
+        let have = granted.map(split_scopes).unwrap_or_default();
+        if required.iter().any(|r| !have.contains(r)) {
+            return Decision::Blocked(SCOPE_NOT_GRANTED);
+        }
     }
-    decide(provider, tool, hints, writes_enabled)
+    decide(server, tool, hints, writes_enabled)
 }
