@@ -12,8 +12,14 @@
 // - Only the reviewed remote URLs are mirrored, and only https ones with a streamable-http or sse
 //   transport. If a reviewed URL is no longer upstream, the entry is dropped and listed in the
 //   diff: curation never follows a moved server silently.
-// - Packages must match the reviewed registry type, identifier and exact version; a bump or
-//   `latest` or a range drops the entry until it is reviewed again.
+// - Packages must match the reviewed registry type, identifier and exact version; a bump drops
+//   the entry until it is reviewed again. "Exact" follows each registry: npm one SemVer release,
+//   PyPI one PEP 440 release, OCI an image digest. Ranges, wildcards (`1.x`) and dist-tags
+//   (`latest`, `next`) are never exact.
+// - Upstream records are filtered the same way live and offline (`--from-file` takes a saved
+//   registry response): only `isLatest` records with status `active`; a name with more than one
+//   such record is dropped, never resolved by order.
+// - A registry page is read as a byte stream and cut off at 8 MiB before it is decoded.
 // - Output is deterministic: servers sorted by name, fixed key order, no clock read unless
 //   --issued-at is left out.
 //
@@ -23,6 +29,7 @@
 // Usage:
 //   node tools/mcp-mirror/build.mjs --sequence N --out DIR [--issued-at UNIX] [--previous FILE]
 //        [--curation FILE] [--from-file UPSTREAM.json]
+// --from-file takes a saved registry response (`{ servers: [{ server, _meta }] }`).
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -41,17 +48,107 @@ const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const SHA_RE = /^[0-9a-f]{64}$/;
 const PINNED_RE = /^[A-Za-z0-9][A-Za-z0-9.+_-]{0,63}$/;
 const IDENT_RE = /^[A-Za-z0-9@][A-Za-z0-9@/._:-]{0,213}$/;
+// The same rules as components/src/mcp_subregistry.rs (is_npm_exact, is_pypi_exact, is_oci_digest).
+const SEMVER_ID = "(?:0|[1-9]\\d*|\\d*[A-Za-z-][0-9A-Za-z-]*)";
+const NPM_EXACT_RE = new RegExp(
+  `^(?:0|[1-9]\\d*)\\.(?:0|[1-9]\\d*)\\.(?:0|[1-9]\\d*)(?:-${SEMVER_ID}(?:\\.${SEMVER_ID})*)?(?:\\+[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?$`,
+);
+const PYPI_EXACT_RE = /^(?:\d+!)?\d+(?:\.\d+)*(?:(?:a|b|rc)\d+)?(?:\.post\d+)?(?:\.dev\d+)?(?:\+[a-z0-9]+(?:\.[a-z0-9]+)*)?$/;
+const OCI_DIGEST_RE = /^sha256:[0-9a-f]{64}$/;
 
-/** An https URL with a host, printable ASCII, no credentials and no `{template}` parts. */
-export function isHttpsUrl(u) {
-  if (typeof u !== "string" || u.length > 2048 || !/^[\x21-\x7e]+$/.test(u)) return false;
-  if (!u.startsWith("https://") || /[{}]/.test(u)) return false;
-  const host = u.slice(8).split(/[/?#]/)[0];
-  return host.length > 0 && !host.includes("@");
+/** A DNS hostname of two or more labels; IP literals and single labels are refused. */
+function isDnsHost(h) {
+  const labels = h.split(".");
+  return (
+    h.length <= 253 &&
+    labels.length >= 2 &&
+    labels.every((l) => /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/.test(l)) &&
+    !/^\d+$/.test(labels[labels.length - 1])
+  );
 }
 
+/**
+ * An https URL whose authority parses: a DNS host, no credentials, no IP literal, a port (when
+ * given) in 1..65535. Printable ASCII, no backslash and no `{template}` parts.
+ */
+export function isHttpsUrl(u) {
+  if (typeof u !== "string" || u.length > 2048 || !/^[\x21-\x7e]+$/.test(u)) return false;
+  if (!u.startsWith("https://") || /[{}\\]/.test(u)) return false;
+  const rest = u.slice(8);
+  const end = rest.search(/[/?#]/);
+  const authority = end < 0 ? rest : rest.slice(0, end);
+  if (/[@[\]]/.test(authority)) return false;
+  const colon = authority.indexOf(":");
+  const host = colon < 0 ? authority : authority.slice(0, colon);
+  if (colon >= 0) {
+    const port = authority.slice(colon + 1);
+    if (!/^\d{1,5}$/.test(port) || Number(port) < 1 || Number(port) > 65535) return false;
+  }
+  return isDnsHost(host);
+}
+
+/** The server's own version string (metadata, not what gets installed). */
 function isPinned(v) {
   return typeof v === "string" && PINNED_RE.test(v) && v.toLowerCase() !== "latest";
+}
+
+/** A package version naming exactly one artifact under its registry's rules. */
+export function isExactPin(registryType, v) {
+  if (typeof v !== "string" || v.length > 128) return false;
+  if (registryType === "npm") return NPM_EXACT_RE.test(v);
+  if (registryType === "pypi") return PYPI_EXACT_RE.test(v);
+  if (registryType === "oci") return OCI_DIGEST_RE.test(v);
+  return false;
+}
+
+/** A package identifier; an OCI one names the repository only (no `:tag` or `@digest`). */
+function isPackageIdentifier(registryType, id) {
+  if (typeof id !== "string" || !IDENT_RE.test(id) || id.includes("..")) return false;
+  if (registryType === "oci") return !id.includes("@") && !id.split("/").pop().includes(":");
+  return true;
+}
+
+/**
+ * The latest active `server` records of a registry listing (`servers[]` envelopes). The one
+ * filter for the live fetch and a saved response (`--from-file`).
+ */
+export function latestActiveServers(items) {
+  const out = [];
+  for (const it of items ?? []) {
+    const official = it?._meta?.["io.modelcontextprotocol.registry/official"] ?? {};
+    if (it?.server && official.isLatest !== false && (official.status ?? "active") === "active") out.push(it.server);
+  }
+  return out;
+}
+
+/** The body of `res` as text, read as bytes and cut off once it passes `limit`. */
+export async function readBounded(res, limit = MAX_PAGE_BYTES) {
+  const declared = Number(res.headers?.get?.("content-length"));
+  if (Number.isFinite(declared) && declared > limit) {
+    await res.body?.cancel?.().catch(() => {});
+    throw new Error(`registry page larger than ${limit} bytes`);
+  }
+  const reader = res.body?.getReader?.();
+  if (!reader) throw new Error("registry response has no readable body");
+  const chunks = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > limit) {
+      await reader.cancel().catch(() => {});
+      throw new Error(`registry page larger than ${limit} bytes`);
+    }
+    chunks.push(value);
+  }
+  const buf = new Uint8Array(total);
+  let off = 0;
+  for (const c of chunks) {
+    buf.set(c, off);
+    off += c.byteLength;
+  }
+  return new TextDecoder("utf-8", { fatal: true }).decode(buf);
 }
 
 function isText(s, max) {
@@ -73,14 +170,12 @@ export async function fetchAllServers(fetchImpl, base = REGISTRY_BASE, { search 
     if (cursor) q.set("cursor", cursor);
     const url = `${base}/v0.1/servers?${q}`;
     const res = await fetchImpl(url);
-    if (!res.ok) throw new Error(`registry ${url}: HTTP ${res.status}`);
-    const text = await res.text();
-    if (text.length > MAX_PAGE_BYTES) throw new Error(`registry page larger than ${MAX_PAGE_BYTES} bytes`);
-    const body = JSON.parse(text);
-    for (const it of body.servers ?? []) {
-      const official = it?._meta?.["io.modelcontextprotocol.registry/official"] ?? {};
-      if (it?.server && official.isLatest !== false && (official.status ?? "active") === "active") out.push(it.server);
+    if (!res.ok) {
+      await res.body?.cancel?.().catch(() => {});
+      throw new Error(`registry ${url}: HTTP ${res.status}`);
     }
+    const body = JSON.parse(await readBounded(res, MAX_PAGE_BYTES));
+    out.push(...latestActiveServers(body.servers));
     const next = body.metadata?.nextCursor;
     if (!next) return out;
     if (seen.has(next)) throw new Error(`registry cursor repeated: ${next}`);
@@ -130,10 +225,10 @@ function mirrorEntry(up, c) {
   }
   const packages = [];
   for (const p of c.packages ?? []) {
-    if (!REGISTRY_TYPES.has(p.registryType) || !IDENT_RE.test(p.identifier) || p.identifier.includes("..")) {
+    if (!REGISTRY_TYPES.has(p.registryType) || !isPackageIdentifier(p.registryType, p.identifier)) {
       return { reason: `reviewed package ${p.identifier} is not a supported registry package` };
     }
-    if (!isPinned(p.version)) return { reason: `reviewed package ${p.identifier} is not pinned to an exact version` };
+    if (!isExactPin(p.registryType, p.version)) return { reason: `reviewed package ${p.identifier} is not pinned to an exact version` };
     if (!(up.packages ?? []).some((x) => samePackage(x, p))) {
       return { reason: `package changed (reviewed ${p.identifier}@${p.version} is no longer listed upstream)` };
     }
@@ -169,11 +264,20 @@ export function buildDocument(upstream, curation, { sequence, issuedAt, previous
   if (!(lifetime > 0 && lifetime <= MAX_LIFETIME_SECS)) throw new Error("lifetime out of bounds");
   const entries = curation.entries ?? {};
   const byName = new Map();
-  for (const s of upstream) if (s?.name && !byName.has(s.name)) byName.set(s.name, s);
+  const duplicated = new Set();
+  for (const s of upstream) {
+    if (!s?.name) continue;
+    if (byName.has(s.name)) duplicated.add(s.name);
+    else byName.set(s.name, s);
+  }
   const servers = [];
   const dropped = [];
   for (const name of Object.keys(entries).sort()) {
     const up = byName.get(name);
+    if (duplicated.has(name)) {
+      dropped.push({ name, reason: "more than one latest upstream record" });
+      continue;
+    }
     if (!up) {
       dropped.push({ name, reason: "not listed upstream" });
       continue;
@@ -243,7 +347,7 @@ async function main(argv) {
   const previous = prevPath ? JSON.parse(fs.readFileSync(prevPath, "utf8")) : null;
   const fromFile = arg(argv, "--from-file");
   const upstream = fromFile
-    ? (JSON.parse(fs.readFileSync(fromFile, "utf8")).servers ?? []).map((it) => it.server ?? it)
+    ? latestActiveServers(JSON.parse(fs.readFileSync(fromFile, "utf8")).servers)
     : await fetchCuratedServers(
         (u) => fetch(u, { redirect: "error", signal: AbortSignal.timeout(30_000) }),
         Object.keys(curation.entries ?? {}),
