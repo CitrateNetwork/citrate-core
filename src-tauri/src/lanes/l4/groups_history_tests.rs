@@ -1,0 +1,814 @@
+//! 0.6.0 L4-WP03a: group chat history sealed at rest (D16). Red first: these were written before
+//! `groups_history.rs` and fail without it.
+use super::*;
+use crate::custody::CustodyError;
+use std::collections::HashMap;
+use std::sync::Mutex as StdMutex;
+
+#[derive(Default)]
+struct MemKeyring {
+    store: StdMutex<HashMap<String, Vec<u8>>>,
+}
+
+impl MemKeyring {
+    fn raw(&self) -> Option<Vec<u8>> {
+        self.store.lock().unwrap().get(KEY_ACCOUNT).cloned()
+    }
+}
+
+impl Keyring for MemKeyring {
+    fn get(&self, account: &str) -> std::result::Result<Option<Vec<u8>>, CustodyError> {
+        Ok(self.store.lock().unwrap().get(account).cloned())
+    }
+    fn set(&self, account: &str, secret: &[u8]) -> std::result::Result<(), CustodyError> {
+        self.store
+            .lock()
+            .unwrap()
+            .insert(account.to_string(), secret.to_vec());
+        Ok(())
+    }
+    fn delete(&self, account: &str) -> std::result::Result<(), CustodyError> {
+        self.store.lock().unwrap().remove(account);
+        Ok(())
+    }
+}
+
+struct DeadKeyring;
+
+impl Keyring for DeadKeyring {
+    fn get(&self, _a: &str) -> std::result::Result<Option<Vec<u8>>, CustodyError> {
+        Err(CustodyError::KeyringUnavailable)
+    }
+    fn set(&self, _a: &str, _s: &[u8]) -> std::result::Result<(), CustodyError> {
+        Err(CustodyError::KeyringUnavailable)
+    }
+    fn delete(&self, _a: &str) -> std::result::Result<(), CustodyError> {
+        Err(CustodyError::KeyringUnavailable)
+    }
+}
+
+fn tmp(tag: &str) -> PathBuf {
+    let d = std::env::temp_dir().join(format!("grp-hist-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).expect("dir");
+    d
+}
+
+const G1: &str = "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1";
+const G2: &str = "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2";
+const SECRET: &str = "the orchard gate code is plum-cedar-4417";
+
+fn msg(id: &str, body: &str, ts: u64) -> HistoryMsg {
+    HistoryMsg {
+        id: id.into(),
+        sender: "0x2222222222222222222222222222222222222222".into(),
+        body: body.into(),
+        ts,
+        sent_at: None,
+        received_at: ts,
+    }
+}
+
+fn file(dir: &Path, group: &str) -> PathBuf {
+    dir.join(format!("g-{group}.sealed"))
+}
+
+fn contains(hay: &[u8], needle: &[u8]) -> bool {
+    hay.windows(needle.len()).any(|w| w == needle)
+}
+
+fn all(s: &GroupsHistoryStore<'_>, group: &str) -> Vec<HistoryMsg> {
+    s.load(group, None, MAX_PAGE).expect("load").messages
+}
+
+#[test]
+fn sealed_file_has_no_plaintext_body() {
+    let dir = tmp("plain");
+    let kr = MemKeyring::default();
+    let s = GroupsHistoryStore::new(&dir, &kr);
+    s.append(G1, vec![msg("m1", SECRET, 10)]).expect("append");
+    let bytes = std::fs::read(file(&dir, G1)).expect("file");
+    assert!(bytes.starts_with(b"CITRGHS\0"), "this store's own magic");
+    assert!(!contains(&bytes, SECRET.as_bytes()), "no body in plaintext");
+    assert!(
+        !contains(&bytes, b"plum-cedar"),
+        "no part of the body either"
+    );
+    assert!(!contains(&bytes, b"0x2222"), "no sender in plaintext");
+    // Nothing else in the folder holds it.
+    for e in std::fs::read_dir(&dir).expect("dir") {
+        let b = std::fs::read(e.expect("entry").path()).expect("read");
+        assert!(!contains(&b, SECRET.as_bytes()));
+    }
+    assert_eq!(all(&s, G1), vec![msg("m1", SECRET, 10)]);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(file(&dir, G1))
+            .expect("meta")
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o077, 0, "owner-only file");
+        let mode = std::fs::metadata(&dir).expect("meta").permissions().mode();
+        assert_eq!(mode & 0o077, 0, "owner-only folder");
+    }
+}
+
+#[test]
+fn wrong_key_opens_nothing() {
+    let dir = tmp("wrongkey");
+    let kr = MemKeyring::default();
+    GroupsHistoryStore::new(&dir, &kr)
+        .append(G1, vec![msg("m1", SECRET, 10)])
+        .expect("append");
+    // Another device's key (a fresh keyring holding a different minted key).
+    let other = MemKeyring::default();
+    let o = GroupsHistoryStore::new(tmp("wrongkey-other"), &other);
+    o.append(G2, vec![msg("x", "x", 1)]).expect("mint");
+    let s = GroupsHistoryStore::new(&dir, &other);
+    let err = s.load(G1, None, 10).expect_err("another key opens nothing");
+    assert!(err.contains("does not open"), "{err}");
+    // It is never overwritten either.
+    let before = std::fs::read(file(&dir, G1)).unwrap();
+    assert!(s.append(G1, vec![msg("m2", "y", 11)]).is_err());
+    assert_eq!(std::fs::read(file(&dir, G1)).unwrap(), before);
+    // No key at all while files exist: refused, and no key is minted over them.
+    let empty = MemKeyring::default();
+    let e = GroupsHistoryStore::new(&dir, &empty);
+    assert!(e.load(G1, None, 10).is_err());
+    assert!(e.append(G1, vec![msg("m3", "z", 12)]).is_err());
+    assert!(
+        empty.raw().is_none(),
+        "never mints over history it cannot open"
+    );
+    // An unreachable keychain refuses reads and writes.
+    let d = GroupsHistoryStore::new(&dir, &DeadKeyring);
+    assert!(d.load(G1, None, 10).is_err());
+    assert!(d.append(G1, vec![msg("m4", "z", 13)]).is_err());
+}
+
+#[test]
+fn changed_byte_opens_nothing() {
+    let dir = tmp("tamper");
+    let kr = MemKeyring::default();
+    let s = GroupsHistoryStore::new(&dir, &kr);
+    s.append(G1, vec![msg("m1", SECRET, 10)]).expect("append");
+    let path = file(&dir, G1);
+    let good = std::fs::read(&path).unwrap();
+    for i in [0, 9, 20, good.len() / 2, good.len() - 1] {
+        let mut bad = good.clone();
+        bad[i] ^= 0x01;
+        std::fs::write(&path, &bad).unwrap();
+        assert!(s.load(G1, None, 10).is_err(), "byte {i} changed");
+    }
+    // A file copied to another group's name does not open (the AAD binds the name).
+    std::fs::write(&path, &good).unwrap();
+    std::fs::write(file(&dir, G2), &good).unwrap();
+    assert!(s.load(G2, None, 10).is_err());
+    assert_eq!(all(&s, G1).len(), 1);
+}
+
+#[test]
+fn append_dedups_by_id_and_keeps_ts_order() {
+    let dir = tmp("dedup");
+    let kr = MemKeyring::default();
+    let s = GroupsHistoryStore::new(&dir, &kr);
+    s.append(G1, vec![msg("b", "two", 20), msg("a", "one", 10)])
+        .unwrap();
+    s.append(
+        G1,
+        vec![
+            msg("a", "one again", 10),
+            msg("c", "three", 15),
+            msg("c", "dup", 15),
+        ],
+    )
+    .unwrap();
+    let got = all(&s, G1);
+    let ids: Vec<&str> = got.iter().map(|m| m.id.as_str()).collect();
+    assert_eq!(ids, ["a", "c", "b"]);
+    assert_eq!(got[0].body, "one", "the first copy of an id wins");
+    // Equal times order by id, so the order is total and stable.
+    s.append(G1, vec![msg("z", "z", 15), msg("d", "d", 15)])
+        .unwrap();
+    let ids: Vec<String> = all(&s, G1).into_iter().map(|m| m.id).collect();
+    assert_eq!(ids, ["a", "c", "d", "z", "b"]);
+    // An empty append writes nothing (and mints no key).
+    let kr2 = MemKeyring::default();
+    let dir2 = tmp("dedup-empty");
+    GroupsHistoryStore::new(&dir2, &kr2)
+        .append(G1, vec![])
+        .unwrap();
+    assert!(kr2.raw().is_none());
+    assert!(!file(&dir2, G1).exists());
+    // Malformed messages are refused before anything is written.
+    let mut no_id = msg("", "x", 1);
+    assert!(s.append(G1, vec![no_id.clone()]).is_err());
+    no_id.id = "x".repeat(MAX_ID_BYTES + 1);
+    assert!(s.append(G1, vec![no_id]).is_err());
+    assert!(s
+        .append(G1, vec![msg("big", &"b".repeat(MAX_BODY_BYTES + 1), 1)])
+        .is_err());
+    assert_eq!(all(&s, G1).len(), 5);
+    // Groups are kept apart.
+    s.append(G2, vec![msg("g2", "other room", 1)]).unwrap();
+    assert_eq!(all(&s, G2).len(), 1);
+    assert_eq!(all(&s, G1).len(), 5);
+}
+
+#[test]
+fn cap_5000_per_group_drops_oldest() {
+    let dir = tmp("cap");
+    let kr = MemKeyring::default();
+    let s = GroupsHistoryStore::new(&dir, &kr);
+    let first: Vec<HistoryMsg> = (0..4990)
+        .map(|i| msg(&format!("m{i:05}"), "x", i))
+        .collect();
+    s.append(G1, first).unwrap();
+    let more: Vec<HistoryMsg> = (4990..5020)
+        .map(|i| msg(&format!("m{i:05}"), "x", i))
+        .collect();
+    s.append(G1, more).unwrap();
+    let mut kept = Vec::new();
+    let mut before = None;
+    loop {
+        let p = s.load(G1, before, MAX_PAGE).unwrap();
+        before = p.messages.first().map(|m| m.ts);
+        let more = p.more;
+        kept.splice(0..0, p.messages);
+        if !more {
+            break;
+        }
+    }
+    assert_eq!(kept.len(), MAX_PER_GROUP);
+    assert_eq!(kept[0].id, "m00020", "the 20 oldest went first");
+    assert_eq!(kept[MAX_PER_GROUP - 1].id, "m05019");
+    // The byte cap holds too: huge messages past 32 MiB keep only the newest that fit. (140 x 256
+    // KiB is 35 MiB of JSON; the size is now exact, so 80 no longer passes the cap.)
+    let big = "b".repeat(MAX_BODY_BYTES);
+    let huge: Vec<HistoryMsg> = (0..140)
+        .map(|i| msg(&format!("h{i:03}"), &big, i))
+        .collect();
+    let merged = merge(Vec::new(), huge);
+    assert!(merged.len() < 140);
+    assert!(json_len(&merged) <= MAX_FILE_BYTES);
+    assert_eq!(merged.last().map(|m| m.id.as_str()), Some("h139"));
+}
+
+#[test]
+fn load_before_ts_pages_backwards_with_more_flag() {
+    let dir = tmp("page");
+    let kr = MemKeyring::default();
+    let s = GroupsHistoryStore::new(&dir, &kr);
+    // Nothing yet: an honest empty page, and no key minted by a read.
+    assert_eq!(
+        s.load(G1, None, 10).unwrap(),
+        HistoryPage {
+            messages: vec![],
+            more: false
+        }
+    );
+    assert!(kr.raw().is_none());
+    // 300 messages (the Gherkin's member), ten per drain, each drain stamped with one receipt time.
+    let msgs: Vec<HistoryMsg> = (0..300)
+        .map(|i| {
+            msg(
+                &format!("m{i:03}"),
+                &format!("body {i}"),
+                1000 + (i / 10) * 7,
+            )
+        })
+        .collect();
+    s.append(G1, msgs.clone()).unwrap();
+    let p1 = s.load(G1, None, 25).unwrap();
+    assert!(p1.more);
+    // 25 asked: the page grows to keep the run of equal times at its start whole (30 = 3 drains).
+    assert_eq!(p1.messages.len(), 30);
+    assert_eq!(p1.messages.last().unwrap().id, "m299");
+    assert!(
+        p1.messages.windows(2).all(|w| w[0].ts <= w[1].ts),
+        "oldest first"
+    );
+    let mut seen: Vec<HistoryMsg> = p1.messages.clone();
+    let mut before = p1.messages.first().map(|m| m.ts);
+    let mut pages = 1;
+    loop {
+        let p = s.load(G1, before, 25).unwrap();
+        pages += 1;
+        assert!(p.messages.iter().all(|m| Some(m.ts) < before));
+        before = p.messages.first().map(|m| m.ts);
+        seen.splice(0..0, p.messages.clone());
+        if !p.more {
+            break;
+        }
+    }
+    assert_eq!(
+        seen, msgs,
+        "paging backwards returns every message once, in order"
+    );
+    assert_eq!(pages, 10);
+    // The limit is clamped to 1..=MAX_PAGE.
+    assert_eq!(s.load(G1, None, 0).unwrap().messages.len(), 10);
+    assert!(s.load(G1, None, u32::MAX).unwrap().messages.len() <= MAX_PAGE as usize);
+    // History survives a restart: a new store over the same folder and keychain shows it.
+    let again = GroupsHistoryStore::new(&dir, &kr);
+    assert_eq!(again.load(G1, None, MAX_PAGE).unwrap().messages.len(), 300);
+}
+
+#[test]
+fn erase_group_removes_file() {
+    let dir = tmp("erase");
+    let kr = MemKeyring::default();
+    let s = GroupsHistoryStore::new(&dir, &kr);
+    s.append(G1, vec![msg("m1", SECRET, 10)]).unwrap();
+    s.append(G2, vec![msg("k1", "keep me", 11)]).unwrap();
+    let old_copy = std::fs::read(file(&dir, G1)).unwrap();
+    let key_before = kr.raw().unwrap();
+    s.erase(Some(G1)).unwrap();
+    assert!(!file(&dir, G1).exists());
+    assert!(all(&s, G1).is_empty());
+    // The key rotated: the other group reopens, an old copy of the erased file does not.
+    assert_ne!(kr.raw().unwrap(), key_before);
+    assert_eq!(all(&s, G2), vec![msg("k1", "keep me", 11)]);
+    std::fs::write(file(&dir, G1), &old_copy).unwrap();
+    assert!(
+        s.load(G1, None, 10).is_err(),
+        "an old copy opens with no key on the device"
+    );
+    std::fs::remove_file(file(&dir, G1)).unwrap();
+    // A reseal that stopped half way ({new, prev} in the keychain) is finished by the next call.
+    let ks = KeySet::decode(&kr.raw().unwrap()).unwrap();
+    let next = KeySet {
+        cur: KeyGen::mint(ks.cur.gen + 1),
+        prev: Some(ks.cur),
+    };
+    kr.set(KEY_ACCOUNT, &next.encode()).unwrap();
+    assert_eq!(all(&s, G2).len(), 1);
+    let done = KeySet::decode(&kr.raw().unwrap()).unwrap();
+    assert!(done.prev.is_none(), "the previous key left the keychain");
+    let bytes = std::fs::read(file(&dir, G2)).unwrap();
+    assert_eq!(file_gen_in(&DOMAIN, &bytes), Some(done.cur.gen));
+    // Erasing the last group removes the key; erasing a group with no file is a no-op.
+    s.erase(Some(G1)).unwrap();
+    s.erase(Some(G2)).unwrap();
+    assert!(kr.raw().is_none());
+    // Erase all (sign-out): every file and the key.
+    s.append(G1, vec![msg("n1", "x", 1)]).unwrap();
+    s.append(G2, vec![msg("n2", "y", 2)]).unwrap();
+    s.erase(None).unwrap();
+    assert!(!file(&dir, G1).exists() && !file(&dir, G2).exists());
+    assert!(kr.raw().is_none());
+    // A bad id is refused by erase too.
+    assert!(s.erase(Some("../../etc")).is_err());
+}
+
+#[test]
+fn import_legacy_json_counts_and_rejects_malformed_entries() {
+    let dir = tmp("import");
+    let kr = MemKeyring::default();
+    let s = GroupsHistoryStore::new(&dir, &kr);
+    let legacy = serde_json::json!({
+        G1: [
+            { "id": "a", "groupId": G1, "sender": "0x22", "body": SECRET, "ts": 10 },
+            { "id": "b", "groupId": G1, "sender": "0x22", "body": "two", "ts": 20, "sentAt": 19, "receivedAt": 20 },
+            { "id": "c", "groupId": G2, "sender": "0x22", "body": "names another group", "ts": 30 },
+            { "id": "d", "sender": "0x22", "body": "no ts" },
+            { "id": "e", "sender": 7, "body": "sender not a string", "ts": 40 },
+            { "id": "", "sender": "0x22", "body": "no id", "ts": 50 },
+            { "id": "f", "sender": "0x22", "body": "negative ts", "ts": -1 },
+            "not an object"
+        ],
+        G2: [ { "id": "x", "groupId": G2, "sender": "0x33", "body": "other", "ts": 5 } ],
+        "../../outside": [ { "id": "y", "sender": "0x33", "body": "bad group id", "ts": 5 } ],
+        "b2b2": [ { "id": "z", "sender": "0x33", "body": "short id", "ts": 5 } ],
+        "c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3": "not a list",
+        "d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4": []
+    })
+    .to_string();
+    let r = s.import_legacy(&legacy).unwrap();
+    assert_eq!(
+        r,
+        ImportReport {
+            groups: 2,
+            messages: 3,
+            already: 0,
+            dropped: 0,
+            rejected: 8,
+        }
+    );
+    let g1 = all(&s, G1);
+    assert_eq!(
+        g1.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
+        ["a", "b"]
+    );
+    assert_eq!(
+        g1[0].received_at, 10,
+        "a legacy message's receipt time is its ts"
+    );
+    assert_eq!(g1[1].sent_at, Some(19));
+    assert_eq!(all(&s, G2).len(), 1);
+    // Only the two good groups have files; nothing left the folder.
+    let names: Vec<String> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(names.len(), 2, "{names:?}");
+    assert!(!dir.parent().unwrap().join("outside.sealed").exists());
+    // Importing again adds nothing new (dedup by id), still verifies, and says the messages were
+    // already there.
+    let again = s.import_legacy(&legacy).unwrap();
+    assert_eq!((again.messages, again.already, again.dropped), (3, 3, 0));
+    assert_eq!(all(&s, G1).len(), 2);
+    // Not JSON, or not an object: refused, nothing written.
+    let d2 = tmp("import-bad");
+    let s2 = GroupsHistoryStore::new(&d2, &kr);
+    assert!(s2.import_legacy("{not json").is_err());
+    assert!(s2.import_legacy("[1,2]").is_err());
+    assert_eq!(std::fs::read_dir(&d2).unwrap().count(), 0);
+    // A file that does not open stops the import (it is never overwritten).
+    std::fs::write(file(&d2, G1), b"CITRGHS\0garbage").unwrap();
+    assert!(s2.import_legacy(&legacy).is_err());
+}
+
+#[test]
+fn group_id_must_be_hex() {
+    assert!(valid_group_id(G1));
+    assert!(valid_group_id(&G1.to_ascii_uppercase()));
+    let bads: Vec<String> = vec![
+        String::new(),
+        "../a1".into(),
+        "a1a1".into(),
+        format!("{G1}a"),
+        format!("0x{}", &G1[2..]),
+        format!("{}/", &G1[1..]),
+        format!("{}.", &G1[1..]),
+        format!("{}g", &G1[1..]),
+        format!("{}\u{e9}", &G1[2..]),
+    ];
+    for bad in &bads {
+        assert!(!valid_group_id(bad), "{bad:?}");
+    }
+    let dir = tmp("ids");
+    let kr = MemKeyring::default();
+    let s = GroupsHistoryStore::new(&dir, &kr);
+    assert!(s.append("../../x", vec![msg("a", "b", 1)]).is_err());
+    assert!(s.load("../../x", None, 1).is_err());
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+    // Upper and lower case name the same group (one lower-case file).
+    s.append(&G1.to_ascii_uppercase(), vec![msg("a", "b", 1)])
+        .unwrap();
+    assert_eq!(all(&s, G1).len(), 1);
+    assert!(file(&dir, G1).exists());
+}
+
+#[test]
+fn flag_defaults_on_and_only_off_words_turn_it_off() {
+    assert!(flag_on(None));
+    for on in ["1", "on", "true", "yes", "", "anything"] {
+        assert!(flag_on(Some(on)), "{on:?}");
+    }
+    for off in ["0", "off", "OFF", " false ", "no"] {
+        assert!(!flag_on(Some(off)), "{off:?}");
+    }
+}
+
+// ---- review findings on 7fa86af0 (erase intent, damaged files, exact size, import report) ----
+
+/// A keyring that lets `Some(n)` more writes through, then fails one (a keychain that went away
+/// mid-erase).
+#[derive(Default)]
+struct FlakyKeyring {
+    inner: MemKeyring,
+    pass_then_fail: StdMutex<Option<u32>>,
+    /// The next delete fails.
+    fail_delete: StdMutex<bool>,
+}
+
+impl Keyring for FlakyKeyring {
+    fn get(&self, account: &str) -> std::result::Result<Option<Vec<u8>>, CustodyError> {
+        self.inner.get(account)
+    }
+    fn set(&self, account: &str, secret: &[u8]) -> std::result::Result<(), CustodyError> {
+        let mut n = self.pass_then_fail.lock().unwrap();
+        match *n {
+            Some(0) => {
+                *n = None;
+                return Err(CustodyError::KeyringUnavailable);
+            }
+            Some(k) => *n = Some(k - 1),
+            None => {}
+        }
+        drop(n);
+        self.inner.set(account, secret)
+    }
+    fn delete(&self, account: &str) -> std::result::Result<(), CustodyError> {
+        let mut f = self.fail_delete.lock().unwrap();
+        if *f {
+            *f = false;
+            return Err(CustodyError::KeyringUnavailable);
+        }
+        drop(f);
+        self.inner.delete(account)
+    }
+}
+
+const G3: &str = "c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3";
+
+/// After an erase of G1 (finished now or by the next command): G1 is gone for good, G2 opens, the
+/// keychain holds one key, no marker is left, and an old copy of G1 opens with no key here.
+fn assert_erased(
+    dir: &Path,
+    s: &GroupsHistoryStore<'_>,
+    raw: &dyn Fn() -> Option<Vec<u8>>,
+    old_g1: &[u8],
+) {
+    assert_eq!(all(s, G2), vec![msg("k1", "keep me", 11)]);
+    assert!(all(s, G1).is_empty());
+    assert!(!file(dir, G1).exists());
+    assert!(!dir.join("rotate.pending").exists(), "the marker is gone");
+    let ks = KeySet::decode(&raw().expect("a key")).unwrap();
+    assert!(ks.prev.is_none(), "the previous key left the keychain");
+    std::fs::write(file(dir, G1), old_g1).unwrap();
+    assert!(
+        s.load(G1, None, 10).is_err(),
+        "an old copy of the erased group opens"
+    );
+    std::fs::remove_file(file(dir, G1)).unwrap();
+}
+
+#[test]
+fn every_crash_point_in_an_erase_is_recoverable() {
+    for at in [
+        CrashPoint::MarkerWritten,
+        CrashPoint::FileRemoved,
+        CrashPoint::NewKeyStored,
+        CrashPoint::FirstResealed,
+        CrashPoint::AllResealed,
+        CrashPoint::MarkerRemoved,
+    ] {
+        let dir = tmp(&format!("crash-{}", at as u8));
+        let kr = MemKeyring::default();
+        let s = GroupsHistoryStore::new(&dir, &kr);
+        s.append(G1, vec![msg("m1", SECRET, 10)]).unwrap();
+        s.append(G2, vec![msg("k1", "keep me", 11)]).unwrap();
+        let old_g1 = std::fs::read(file(&dir, G1)).unwrap();
+        CRASH_AT.with(|c| c.set(at as u8));
+        let r = s.erase(Some(G1));
+        CRASH_AT.with(|c| c.set(0));
+        assert!(r.is_err(), "{at:?}: the injected crash stops the erase");
+        // The next command (any of them) finishes the erase before it serves anything.
+        assert_erased(&dir, &s, &|| kr.raw(), &old_g1);
+    }
+}
+
+#[test]
+fn erase_survives_a_keychain_that_fails_mid_rotation() {
+    // 0: storing {new, prev} fails; 1: dropping prev fails.
+    for pass in [0u32, 1] {
+        let dir = tmp(&format!("flaky-{pass}"));
+        let kr = FlakyKeyring::default();
+        let s = GroupsHistoryStore::new(&dir, &kr);
+        s.append(G1, vec![msg("m1", SECRET, 10)]).unwrap();
+        s.append(G2, vec![msg("k1", "keep me", 11)]).unwrap();
+        let old_g1 = std::fs::read(file(&dir, G1)).unwrap();
+        *kr.pass_then_fail.lock().unwrap() = Some(pass);
+        assert!(
+            s.erase(Some(G1)).is_err(),
+            "pass {pass}: the keychain write failed"
+        );
+        assert!(
+            !file(&dir, G1).exists(),
+            "the file went only after the marker was written"
+        );
+        assert_erased(&dir, &s, &|| kr.inner.raw(), &old_g1);
+    }
+}
+
+#[test]
+fn damaged_group_file_never_blocks_the_rotation() {
+    let dir = tmp("damaged-rotation");
+    let kr = MemKeyring::default();
+    let s = GroupsHistoryStore::new(&dir, &kr);
+    s.append(G1, vec![msg("m1", SECRET, 10)]).unwrap();
+    s.append(G2, vec![msg("k1", "keep me", 11)]).unwrap();
+    s.append(G3, vec![msg("c1", "to be damaged", 12)]).unwrap();
+    // G3 keeps an intact header (its key generation) but a changed ciphertext byte.
+    let mut g3 = std::fs::read(file(&dir, G3)).unwrap();
+    let last = g3.len() - 1;
+    g3[last] ^= 0x01;
+    std::fs::write(file(&dir, G3), &g3).unwrap();
+    let old_g1 = std::fs::read(file(&dir, G1)).unwrap();
+    s.erase(Some(G1)).unwrap();
+    assert_erased(&dir, &s, &|| kr.raw(), &old_g1);
+    // The damaged file is left as it was: unreadable, never overwritten.
+    assert_eq!(std::fs::read(file(&dir, G3)).unwrap(), g3);
+    assert!(s.load(G3, None, 10).is_err());
+    // A later erase and append still work.
+    s.erase(Some(G2)).unwrap();
+    assert!(all(&s, G2).is_empty());
+}
+
+#[test]
+fn escape_heavy_messages_stay_under_the_file_cap_and_reopen() {
+    let dir = tmp("escapes");
+    let kr = MemKeyring::default();
+    let s = GroupsHistoryStore::new(&dir, &kr);
+    // A control character is 1 byte in the body and 6 in JSON ("\u0001").
+    let body = "\u{1}".repeat(MAX_BODY_BYTES);
+    for batch in 0..5u64 {
+        let msgs: Vec<HistoryMsg> = (0..10u64)
+            .map(|i| {
+                let n = batch * 10 + i;
+                msg(&format!("e{n:03}"), &body, n)
+            })
+            .collect();
+        s.append(G1, msgs).unwrap();
+        // Every append leaves a file that opens again.
+        let kept = all(&s, G1);
+        assert!(!kept.is_empty());
+        assert!(json_len(&kept) <= MAX_FILE_BYTES, "batch {batch}");
+    }
+    let kept = all(&s, G1);
+    assert!(kept.len() < 50, "the byte cap dropped the oldest");
+    assert_eq!(kept.last().map(|m| m.id.as_str()), Some("e049"));
+}
+
+#[test]
+fn cap_keeps_the_messages_received_last_not_the_latest_claimed_send_time() {
+    let prior: Vec<HistoryMsg> = (0..MAX_PER_GROUP as u64)
+        .map(|i| msg(&format!("p{i:05}"), "x", 1_000_000 + i))
+        .collect();
+    // First delivered now, claiming a send time older than everything kept.
+    let mut late = msg("late", "sent long ago", 5);
+    late.received_at = 2_000_000;
+    let merged = merge(prior, vec![late]);
+    assert_eq!(merged.len(), MAX_PER_GROUP);
+    assert_eq!(merged[0].id, "late", "kept, and shown by its ts");
+    assert!(!merged.iter().any(|m| m.id == "p00000"));
+}
+
+#[test]
+fn import_report_counts_what_reopened() {
+    let dir = tmp("import-report");
+    let kr = MemKeyring::default();
+    let s = GroupsHistoryStore::new(&dir, &kr);
+    // Received last of everything here, so the cap keeps it.
+    s.append(G1, vec![msg("a", "already here", 1_000_000)])
+        .unwrap();
+    let mut rows: Vec<serde_json::Value> = vec![
+        // The same id with other words: the stored copy wins, counted as already there.
+        serde_json::json!({ "id": "a", "sender": "0x22", "body": "conflicting copy", "ts": 1 }),
+        // A repeated id inside the import is refused.
+        serde_json::json!({ "id": "b", "sender": "0x22", "body": "one", "ts": 2 }),
+        serde_json::json!({ "id": "b", "sender": "0x22", "body": "again", "ts": 2 }),
+    ];
+    // Past the per-group cap: the earliest received are left out.
+    rows.extend((0..MAX_PER_GROUP).map(|i| {
+        serde_json::json!({ "id": format!("n{i:05}"), "sender": "0x22", "body": "n", "ts": 10 + i })
+    }));
+    let legacy = serde_json::json!({ G1: rows }).to_string();
+    let r = s.import_legacy(&legacy).unwrap();
+    // a, b and the 5,000 new ones are valid; the cap keeps 5,000 of the 5,002 now in the group.
+    assert_eq!(r.rejected, 1);
+    assert_eq!(r.messages + r.dropped, 2 + MAX_PER_GROUP as u32);
+    assert_eq!(r.messages as usize, MAX_PER_GROUP);
+    assert_eq!(r.already, 1, "a was already there");
+    assert_eq!(
+        r.dropped, 2,
+        "b and n00000 were received earliest and left out"
+    );
+    let ids = all_ids(&s, G1);
+    assert_eq!(ids.len(), MAX_PER_GROUP);
+    assert!(!ids.iter().any(|i| i == "b" || i == "n00000"));
+    let stored_a = all_msgs(&s, G1)
+        .into_iter()
+        .find(|m| m.id == "a")
+        .expect("a kept");
+    assert_eq!(stored_a.body, "already here", "the stored copy wins");
+}
+
+fn all_msgs(s: &GroupsHistoryStore<'_>, group: &str) -> Vec<HistoryMsg> {
+    let mut out = Vec::new();
+    let mut before = None;
+    loop {
+        let p = s.load(group, before, MAX_PAGE).expect("load");
+        before = p.messages.first().map(|m| m.ts);
+        let more = p.more;
+        out.splice(0..0, p.messages);
+        if !more {
+            return out;
+        }
+    }
+}
+
+fn all_ids(s: &GroupsHistoryStore<'_>, group: &str) -> Vec<String> {
+    all_msgs(s, group).into_iter().map(|m| m.id).collect()
+}
+
+// ---- independent crypto review on 1ee8935b ----
+
+#[test]
+fn erasing_the_last_group_never_leaves_its_key_behind() {
+    // A keychain delete that fails, then a crash right after the delete.
+    for case in ["delete-fails", "crash-after-delete"] {
+        let dir = tmp(&format!("last-{case}"));
+        let kr = FlakyKeyring::default();
+        let s = GroupsHistoryStore::new(&dir, &kr);
+        s.append(G1, vec![msg("m1", SECRET, 10)]).unwrap();
+        let old_g1 = std::fs::read(file(&dir, G1)).unwrap();
+        let old_key = kr.inner.raw().unwrap();
+        if case == "delete-fails" {
+            *kr.fail_delete.lock().unwrap() = true;
+        } else {
+            CRASH_AT.with(|c| c.set(CrashPoint::KeyDeleted as u8));
+        }
+        let r = s.erase(Some(G1));
+        CRASH_AT.with(|c| c.set(0));
+        assert!(r.is_err(), "{case}");
+        // The next command recovers; a new group is sealed under a key the erased file never had.
+        s.append(G2, vec![msg("k1", "keep me", 11)]).unwrap();
+        assert_ne!(
+            kr.inner.raw().unwrap(),
+            old_key,
+            "{case}: the old key is gone"
+        );
+        assert!(!dir.join("rotate.pending").exists(), "{case}");
+        std::fs::write(file(&dir, G1), &old_g1).unwrap();
+        assert!(s.load(G1, None, 10).is_err(), "{case}: an old copy opens");
+        std::fs::remove_file(file(&dir, G1)).unwrap();
+        assert_eq!(all(&s, G2).len(), 1);
+    }
+}
+
+#[test]
+fn erase_all_deletes_the_key_before_the_files() {
+    let dir = tmp("erase-all-flaky");
+    let kr = FlakyKeyring::default();
+    let s = GroupsHistoryStore::new(&dir, &kr);
+    s.append(G1, vec![msg("m1", SECRET, 10)]).unwrap();
+    let old_g1 = std::fs::read(file(&dir, G1)).unwrap();
+    *kr.fail_delete.lock().unwrap() = true;
+    assert!(s.erase(None).is_err());
+    // Nothing was removed while the key stayed; the retry erases everything.
+    assert!(file(&dir, G1).exists());
+    s.erase(None).unwrap();
+    assert!(kr.inner.raw().is_none() && !file(&dir, G1).exists());
+    // A later append mints a new key; the old copy does not open with it.
+    s.append(G2, vec![msg("k1", "x", 1)]).unwrap();
+    std::fs::write(file(&dir, G1), &old_g1).unwrap();
+    assert!(s.load(G1, None, 10).is_err());
+}
+
+#[test]
+fn a_folder_posing_as_a_group_file_never_blocks_the_rotation() {
+    let dir = tmp("non-regular");
+    let kr = MemKeyring::default();
+    let s = GroupsHistoryStore::new(&dir, &kr);
+    s.append(G1, vec![msg("m1", SECRET, 10)]).unwrap();
+    s.append(G2, vec![msg("k1", "keep me", 11)]).unwrap();
+    std::fs::create_dir(file(&dir, G3)).unwrap();
+    let old_g1 = std::fs::read(file(&dir, G1)).unwrap();
+    s.erase(Some(G1)).unwrap();
+    assert_erased(&dir, &s, &|| kr.raw(), &old_g1);
+    assert!(
+        s.load(G3, None, 10).is_err(),
+        "a folder is never read as history"
+    );
+}
+
+#[test]
+fn a_marker_that_does_not_open_fails_closed() {
+    let dir = tmp("bad-marker");
+    let kr = MemKeyring::default();
+    let s = GroupsHistoryStore::new(&dir, &kr);
+    s.append(G1, vec![msg("m1", SECRET, 10)]).unwrap();
+    std::fs::write(dir.join("rotate.pending"), b"CITRGHS\0not a marker").unwrap();
+    assert!(s.load(G1, None, 10).is_err());
+    assert!(s.append(G1, vec![msg("m2", "x", 11)]).is_err());
+    // Nothing was resealed or removed.
+    assert!(file(&dir, G1).exists());
+}
+
+#[test]
+fn a_malformed_key_record_fails_closed_and_mints_nothing() {
+    let dir = tmp("bad-key");
+    let kr = MemKeyring::default();
+    let s = GroupsHistoryStore::new(&dir, &kr);
+    s.append(G1, vec![msg("m1", SECRET, 10)]).unwrap();
+    kr.set(KEY_ACCOUNT, b"not a key record").unwrap();
+    assert!(s.load(G1, None, 10).is_err());
+    assert!(s.append(G1, vec![msg("m2", "x", 11)]).is_err());
+    assert_eq!(kr.raw().unwrap(), b"not a key record".to_vec());
+}
+
+#[test]
+fn one_append_is_bounded() {
+    let dir = tmp("append-bound");
+    let kr = MemKeyring::default();
+    let s = GroupsHistoryStore::new(&dir, &kr);
+    let too_many: Vec<HistoryMsg> = (0..=MAX_PER_GROUP as u64)
+        .map(|i| msg(&format!("x{i}"), "x", i))
+        .collect();
+    assert!(s.append(G1, too_many).is_err());
+    assert!(!file(&dir, G1).exists());
+}
