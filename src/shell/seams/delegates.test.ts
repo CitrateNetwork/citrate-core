@@ -120,7 +120,7 @@ const ROWS: Row[] = [
   { method: "everydayInvoke", target: l1Turn.everydayInvoke, args: [] },
   { method: "approveMcpRequest", target: l1Turn.approveMcpRequest, args: [{ id: "mcp-delegate" }] },
   { method: "handleTool", target: l1Turn.handleTool, args: [{ id: "call-delegate", name: "noop", args: {} }, "a-delegate-3", () => {}, { hic: "none" }, new AbortController().signal] },
-  // 07d: store.ts "Board 01 — the worker-terms proposal card" and "Board 07 — a round draft from
+  // 07d: store.ts "Board 01: the worker-terms proposal card" and "Board 07: a round draft from
   // Hermes" -> src/shell/actions/l8/proposals.ts (lane L8).
   { method: "proposeWorkerTerms", target: l8Proposals.proposeWorkerTerms, args: [{ dataClass: "public" }, "m-terms"] },
   { method: "patchProposal", target: l8Proposals.patchProposal, args: ["p-delegate-1", { state: "declined" }] },
