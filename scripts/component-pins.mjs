@@ -348,7 +348,7 @@ export function sourceFingerprint(dir, rev, base) {
   try {
     return JSON.parse(execFileSync(python, ["-I", SOURCE_FP, "--chain", dir, "--rev", rev, "--base", base, "--json"], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }));
   } catch (e) {
-    if (e.status === 2) return null;
+    if (e.status === 3) return null;
     return { error: String((e.stderr || e.message || "").toString().trim()) };
   }
 }

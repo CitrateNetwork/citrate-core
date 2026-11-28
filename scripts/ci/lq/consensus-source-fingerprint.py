@@ -18,7 +18,10 @@ values. This one hashes only the source, read from git objects (no checkout, no 
       "<name> <version> <source|path> <checksum|-> deps=<sorted dependency strings, comma-joined>\\n"
 
 Classes A (rules) and B (node integrity) are read from release/chain-touch.json (LQ-WP04), the one
-source of truth; a file in both is class A. Cargo.lock is the one class A file not hashed by blob:
+source of truth; a file in both is class A. A file in neither, under the directory of a path package
+in the node's Cargo.lock closure (a workspace crate a class A crate links, such as
+crates/citrate-commd-verify for the execution precompile), is promoted to class A and listed in
+`promoted`: code the node links is never outside both fingerprints. Cargo.lock is the one class A file not hashed by blob:
 it is represented by lock_fp, so a lockfile move outside the node's dependency closure (a tool or
 a test-only crate) is not a consensus change, and one inside it is. Paths are git's bytes, mode is
 git's octal mode (a chmod +x moves the value), and submodule entries hash their commit id.
@@ -36,7 +39,8 @@ Usage:
   python3 -I scripts/ci/lq/consensus-source-fingerprint.py --self-test
 
 Exit: 0 ok, 1 fingerprint differs (--require) or the source cannot be fingerprinted (no Cargo.lock,
-no citrate-node package, an ambiguous lock dependency), 2 usage or a rev the checkout does not have.
+no citrate-node package, an ambiguous lock dependency, an unreadable rust-toolchain.toml), 2 usage,
+3 a rev the checkout does not have (the only code scripts/component-pins.mjs treats as "not here").
 The chain checkout is only read (rev-parse, ls-tree, show), never checked out or built.
 """
 import argparse
@@ -78,7 +82,7 @@ def glob_re(glob):
             out += "[^/]*" if ch == "*" else "[^/]" if ch == "?" else re.escape(ch)
     if glob.endswith("/"):
         out += ".*"
-    return re.compile("^" + out + "$", re.S)
+    return re.compile(out, re.S)
 
 
 def matcher(patterns):
@@ -92,7 +96,7 @@ def matcher(patterns):
             exact.add(p)
 
     def m(path):
-        return path in exact or any(path.startswith(p) for p in prefix) or any(g.match(path) for g in globs)
+        return path in exact or any(path.startswith(p) for p in prefix) or any(g.fullmatch(path) for g in globs)
 
     return m
 
@@ -121,7 +125,7 @@ def git(chain, *args):
 def resolve(chain, rev):
     r = subprocess.run(["git", "-C", chain, "rev-parse", "--verify", "--quiet", f"{rev}^{{commit}}"], capture_output=True)
     if r.returncode != 0 or not r.stdout.strip():
-        raise Fail(f"the checkout {chain} does not have the rev {rev} (git -C {chain} fetch origin)", 2)
+        raise Fail(f"the checkout {chain} does not have the rev {rev} (git -C {chain} fetch origin)", 3)
     full = r.stdout.decode().strip()
     return full, git(chain, "rev-parse", f"{full}^{{tree}}").decode().strip()
 
@@ -143,9 +147,11 @@ def show(chain, rev, path):
     return r.stdout if r.returncode == 0 else None
 
 
-def toolchain_of(raw):
-    if raw is None:
+def toolchain_of(raw, present):
+    if raw is None and not present:
         return "unpinned"
+    if raw is None:
+        raise Fail("rust-toolchain.toml is in the tree but cannot be read")
     try:
         return str(tomllib.loads(raw.decode("utf-8"))["toolchain"]["channel"])
     except (KeyError, TypeError, UnicodeDecodeError, tomllib.TOMLDecodeError) as e:
@@ -190,7 +196,30 @@ def lock_fp(raw):
         f"deps={','.join(sorted(p.get('dependencies', [])))}\n"
         for p in (pkgs[i] for i in seen)
     )
-    return "0x" + hashlib.sha256("".join(lines).encode()).hexdigest(), len(lines)
+    names = {pkgs[i]["name"] for i in seen if "source" not in pkgs[i]}
+    return "0x" + hashlib.sha256("".join(lines).encode()).hexdigest(), len(lines), names
+
+
+def package_dirs(chain, rev, entries):
+    """{package name: directory prefix} for every Cargo.toml [package] in the tree."""
+    tomls = [e for e in entries if e[2] == b"Cargo.toml" or e[2].endswith(b"/Cargo.toml")]
+    if not tomls:
+        return {}
+    r = subprocess.run(["git", "-C", chain, "cat-file", "--batch"], input=b"".join(e[1] + b"\n" for e in tomls), capture_output=True)
+    if r.returncode != 0:
+        raise Fail(f"git cat-file --batch: {r.stderr.decode(errors='replace').strip()}")
+    out, buf = {}, r.stdout
+    for _m, _o, path in tomls:
+        header, buf = buf.split(b"\n", 1)
+        size = int(header.split(b" ")[2])
+        body, buf = buf[:size], buf[size + 1:]
+        try:
+            name = tomllib.loads(body.decode("utf-8")).get("package", {}).get("name")
+        except (UnicodeDecodeError, tomllib.TOMLDecodeError):
+            name = None
+        if isinstance(name, str):
+            out[name] = path[: -len(b"Cargo.toml")].decode("utf-8", "surrogateescape")
+    return out
 
 
 def preimage(tag, entries, toolchain, lockv):
@@ -204,8 +233,16 @@ def fingerprint(chain, rev, map_path=DEFAULT_MAP):
     full, tree = resolve(chain, rev)
     entries = tree_entries(chain, full)
     cls = {e[2]: classify(e[2], is_a, is_b) for e in entries}
-    tc = toolchain_of(show(chain, full, TOOLCHAIN.decode()))
-    lfp, lock_pkgs = lock_fp(show(chain, full, LOCK.decode()))
+    tc = toolchain_of(show(chain, full, TOOLCHAIN.decode()), TOOLCHAIN in cls)
+    lfp, lock_pkgs, path_pkgs = lock_fp(show(chain, full, LOCK.decode()))
+    dirs = package_dirs(chain, full, entries)
+    linked = sorted(d for n, d in dirs.items() if n in path_pkgs and d)
+    promoted = set()
+    for p, c in cls.items():
+        ps = p.decode("utf-8", "surrogateescape")
+        if c == "none" and any(ps.startswith(d) for d in linked):
+            cls[p] = "A"
+            promoted.add(next(d for d in linked if ps.startswith(d)))
     a = [e for e in entries if cls[e[2]] == "A" and e[2] != LOCK]
     ab = [e for e in entries if cls[e[2]] in ("A", "B") and e[2] != LOCK]
     sha = lambda b: "0x" + hashlib.sha256(b).hexdigest()  # noqa: E731
@@ -218,6 +255,7 @@ def fingerprint(chain, rev, map_path=DEFAULT_MAP):
         "toolchain": tc,
         "lock_fp": lfp,
         "files": {**counts, "lock_closure_packages": lock_pkgs},
+        "promoted": sorted(promoted),
         "_entries": {e[2]: (e[0], e[1], cls[e[2]]) for e in entries},
     }
 
@@ -291,7 +329,10 @@ dependencies = ["citrate-consensus", "serde"]
 [[package]]
 name = "citrate-consensus"
 version = "0.1.0"
-dependencies = ["serde"]
+dependencies = ["citrate-verify", "serde"]
+[[package]]
+name = "citrate-verify"
+version = "0.1.0"
 [[package]]
 name = "serde"
 version = "1.0.200"
@@ -312,6 +353,9 @@ FIXTURE = {
     "Cargo.toml": "[workspace]\n",
     "rust-toolchain.toml": '[toolchain]\nchannel = "1.96.0"\n',
     "core/consensus/src/lib.rs": "pub const K: u64 = 18;\n",
+    "core/consensus/Cargo.toml": '[package]\nname = "citrate-consensus"\n',
+    "crates/citrate-verify/Cargo.toml": '[package]\nname = "citrate-verify"\n',
+    "crates/citrate-verify/src/lib.rs": "pub fn verify() {}\n",
     "node/src/finality_driver.rs": "fn drive() {}\n",
     "node/src/main.rs": "fn main() {}\n",
     "core/storage/src/db/rocks_db.rs": "const MAX_OPEN_FILES: i32 = 512;\n",
@@ -365,16 +409,22 @@ def self_test():
         case("a Cargo.lock change in the node closure moves rules_fp", {"Cargo.lock": lock(s="c" * 64)}, True, True)
         case("a Cargo.lock change outside the node closure moves nothing", {"Cargo.lock": lock(r="d" * 64)}, False, False)
         case("a docs change moves nothing", {"docs/README.md": "# chain, edited\n"}, False, False)
+        case("a linked crate outside A and B (node lock closure) moves rules_fp", {"crates/citrate-verify/src/lib.rs": "pub fn verify() { x() }\n"}, True, True)
         case("a bench tool change moves nothing", {"tools/citrate-bench/src/main.rs": "fn main() { run() }\n"}, False, False)
 
         head = fp(run("rev-parse", "HEAD"))
 
         def quiet(*argv):
             with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
-                return main(list(argv))
+                try:
+                    return main(list(argv))
+                except SystemExit as e:
+                    return e.code
 
-        if quiet("--chain", d, "--rev", "0" * 40, "--json") != 2:
-            fails.append("a missing rev exits 2")
+        if quiet("--chain", d, "--rev", "0" * 40, "--json") != 3:
+            fails.append("a missing rev exits 3")
+        if quiet("--chain", d, "--bogus") != 2:
+            fails.append("a usage error exits 2, not the missing-rev code")
         if quiet("--chain", d, "--rev", "HEAD", "--base", base, "--require", "node") != 0:
             fails.append("--require node passes for a docs-only/bench-only delta")
         run("checkout", "-q", base)
@@ -386,8 +436,10 @@ def self_test():
         c = compare(fp(brev), b)["changed"]
         if c != {"A": [], "B": ["core/storage/src/db/rocks_db.rs"], "none": []}:
             fails.append(f"compare names the changed class B file, got {c}")
-        if head["files"]["lock_closure_packages"] != 3:
-            fails.append(f"lock closure is citrate-node, citrate-consensus, serde; got {head['files']['lock_closure_packages']}")
+        if head["files"]["lock_closure_packages"] != 4:
+            fails.append(f"lock closure is citrate-node, citrate-consensus, citrate-verify, serde; got {head['files']['lock_closure_packages']}")
+        if head["promoted"] != ["crates/citrate-verify/"]:
+            fails.append(f"the linked crate outside A and B is promoted to A, got {head['promoted']}")
 
     # Ordering and encoding: input order does not matter, and the format is pinned by a golden value.
     e = [(b"100644", b"1" * 40, b"z.rs"), (b"100755", b"2" * 40, "é/a.rs".encode())]

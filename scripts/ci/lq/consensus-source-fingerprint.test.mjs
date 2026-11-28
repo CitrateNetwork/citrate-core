@@ -4,7 +4,7 @@
 // repo and checks every case (identical trees equal; a class B change moves only node_fp; a class A
 // file, glob, mode, toolchain or node-closure Cargo.lock change moves rules_fp; a lock change outside
 // the closure, a docs change and a bench-tool change move nothing; a missing rev exits 2; ordering
-// and encoding are pinned by a golden pre-image). Here: the self-test passes, the usage contract,
+// and encoding are pinned by a golden pre-image; a linked crate outside A and B is promoted to A). Here: the self-test passes, the usage contract,
 // and the committed evidence agrees with itself and with the planset's Gherkin.
 import { describe, expect, it } from "vitest";
 import { spawnSync } from "node:child_process";
@@ -33,9 +33,9 @@ describe("consensus-source-fingerprint.py", () => {
     expect(py(["--chain", REPO, "--rev", "HEAD", "--require", "rules"]).status).toBe(2);
   });
 
-  it("exits 2 for a rev the checkout does not have", () => {
+  it("exits 3 (not the usage code 2) for a rev the checkout does not have", () => {
     const r = py(["--chain", REPO, "--rev", "f".repeat(40)]);
-    expect(r.status).toBe(2);
+    expect(r.status).toBe(3);
     expect(r.stderr).toMatch(/does not have the rev f{40}/);
   });
 });
@@ -71,6 +71,10 @@ describe("committed source fingerprints (release/evidence/chain/<rev12>/)", () =
       expect(e.base.changed.A).toEqual([]);
       expect(e.base.changed.B).toEqual(["core/storage/src/db/rocks_db.rs", "core/storage/src/fd_limit.rs"]);
     }
+  });
+
+  it("promotes the linked crates outside A and B (execution's commd verifier, wallet-core's security crate) to rules", () => {
+    for (const e of [base, main, win]) expect(e.promoted).toEqual(["core/security/", "crates/citrate-commd-fold/", "crates/citrate-commd-verify/"]);
   });
 
   it("the cut's chain rev is the base the evidence compares with", () => {

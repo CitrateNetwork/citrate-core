@@ -29,6 +29,10 @@ python3 -I scripts/ci/lq/consensus-source-fingerprint.py --chain <citrate-chain 
   file of `release/chain-touch.json` (sorted by path bytes), then the rust-toolchain channel, then
   `lock_fp`.
 - `node_fp`: the same over class A plus class B (`citrate-node-src-v1`).
+- `promoted`: directories of workspace crates in the node's Cargo.lock closure that are in neither
+  class (today `core/security/`, `crates/citrate-commd-fold/`, `crates/citrate-commd-verify/`, which
+  execution and wallet-core link). They are hashed as class A, so code the node links is never
+  outside both fingerprints. They belong in class A of `release/chain-touch.json` (LQ-WP04 follow-up).
 - `lock_fp`: sha256 over the Cargo.lock packages reachable from `citrate-node`. Cargo.lock is
   represented only by this value, so a lockfile move outside the node's closure changes nothing.
 - git_sha is not an input: identical trees give identical values. The binary's compiled-in
@@ -41,6 +45,6 @@ Recorded 2026-11-28 (base: the network cut's `chainRev` 68434069):
 
 | Rev | Tree | rules_fp | node_fp vs 68434069 |
 |---|---|---|---|
-| 68434069de70 | c7089dd0 | `0xb49e05e1...8134b37` | (base) |
+| 68434069de70 | c7089dd0 | `0x1ac617a1...0f9b24a` | (base) |
 | 72c8e029b958 | dd550759 | equal | differs: `core/storage/src/db/rocks_db.rs`, `core/storage/src/fd_limit.rs` (class B) |
 | 98c513ec47d8 | dd550759 | equal | same as 72c8e029 (identical tree) |
