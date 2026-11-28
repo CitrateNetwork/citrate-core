@@ -21,6 +21,11 @@ macro_rules! v60_commands_l4 {
             comms::groups_offboard,
             comms::groups_send,
             comms::groups_messages,
+            // L4-WP03: sealed group history (D16).
+            lanes::l4::groups_history::groups_history_load,
+            lanes::l4::groups_history::groups_history_append,
+            lanes::l4::groups_history::groups_history_erase,
+            lanes::l4::groups_history::groups_history_import_legacy,
         ])
     };
 }

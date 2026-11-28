@@ -2,7 +2,43 @@
 // sealed group history, pins and roster names. L4 owns this file and its two impls, src/bridge/tauri/l4.ts and
 // src/bridge/sim/l4.ts (.agentile/v60-ownership.map); no other lane edits or imports them.
 //
-// It starts with no members. Each member L4 adds names its data source (Rule 7) and lands with
-// both impls: the tauri one invokes a registered L4 command, the sim one answers honestly or throws
-// `Unavailable` (src/bridge/types.ts), never an invented value (Rule 1). Types only in this file.
-export interface ConversationsDomain {}
+// Each member L4 adds names its data source (Rule 7) and lands with both impls: the tauri one
+// invokes a registered L4 command, the sim one answers honestly or throws `Unavailable`
+// (src/bridge/types.ts), never an invented value (Rule 1). Types only in this file.
+
+/** One retained group message (L4-WP03, frozen `HistoryMsg`): `GroupMessage` without its group. */
+export interface HistoryMsg {
+  id: string;
+  sender: string;
+  body: string;
+  /** Sort key, ms: the send time when trusted, else the receipt time. */
+  ts: number;
+  sentAt?: number | null;
+  receivedAt: number;
+}
+
+/** A page of one group's history, oldest first; `more` when older messages exist. */
+export interface HistoryPage {
+  messages: HistoryMsg[];
+  more: boolean;
+}
+
+/** What the one-time import of the 0.5.x localStorage history moved and verified. */
+export interface ImportReport {
+  groups: number;
+  messages: number;
+}
+
+export interface ConversationsDomain {
+  /** L4-WP03. Data source: `groups_history_load`, the sealed file
+   *  `<app data>/groups-history/g-<group>.sealed` opened with the key in the OS keyring. Messages
+   *  older than `beforeTs` (all when null), the newest `limit`, oldest first. */
+  historyLoad(group: string, beforeTs: number | null, limit: number): Promise<HistoryPage>;
+  /** L4-WP03. `groups_history_append`: seal drained messages (and this member's echo) into the file. */
+  historyAppend(group: string, messages: HistoryMsg[]): Promise<void>;
+  /** L4-WP03. `groups_history_erase`: one group, or every group and the key (`null`, sign-out). */
+  historyErase(group: string | null): Promise<void>;
+  /** L4-WP03. `groups_history_import_legacy`: move the plain localStorage history into the sealed
+   *  store; resolves only after every written group reopened as written. */
+  historyImportLegacy(json: string): Promise<ImportReport>;
+}
