@@ -567,6 +567,341 @@ fn notices_and_errors_carry_no_credential() {
     }
 }
 
+/// An HTTP seam that holds the first POST to `url` until the test releases it, so a refresh can
+/// be paused after it was sent and before its answer reaches the vault.
+struct Gate {
+    net: Arc<Net>,
+    url: String,
+    entered: Mutex<Option<std::sync::mpsc::Sender<()>>>,
+    release: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
+}
+
+impl super::http::McpHttp for Gate {
+    fn resolve(&self, host: &str, port: u16) -> Result<Vec<std::net::IpAddr>, McpAuthError> {
+        NetHttp(self.net.clone()).resolve(host, port)
+    }
+    fn send(
+        &self,
+        u: &url::Url,
+        pinned: &[std::net::IpAddr],
+        req: super::http::Request<'_>,
+    ) -> Result<super::http::Reply, McpAuthError> {
+        if u.as_str() == self.url {
+            if let Some(entered) = self.entered.lock().unwrap().take() {
+                entered.send(()).unwrap();
+                let release = self.release.lock().unwrap().take().unwrap();
+                release.recv().unwrap();
+            }
+        }
+        NetHttp(self.net.clone()).send(u, pinned, req)
+    }
+}
+
+/// A token manager whose first POST to `url` pauses: `(tokens, notices, entered, release)`.
+fn gated(
+    net: &Arc<Net>,
+    url: &str,
+) -> (
+    Arc<McpTokens>,
+    Notices,
+    std::sync::mpsc::Receiver<()>,
+    std::sync::mpsc::Sender<()>,
+) {
+    let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let gate = Gate {
+        net: net.clone(),
+        url: url.to_string(),
+        entered: Mutex::new(Some(entered_tx)),
+        release: Mutex::new(Some(release_rx)),
+    };
+    let seen: Notices = Arc::default();
+    let s = seen.clone();
+    let sink: AuthRequiredSink = Box::new(move |id: &str, why: &str| {
+        s.lock().unwrap().push((id.to_string(), why.to_string()));
+    });
+    (
+        Arc::new(McpTokens::new(Box::new(gate), sink)),
+        seen,
+        entered_rx,
+        release_tx,
+    )
+}
+
+fn pause() {
+    std::thread::sleep(std::time::Duration::from_millis(100));
+}
+
+#[test]
+fn a_record_replaced_for_another_resource_while_a_caller_waits_is_mismatch() {
+    let net = Net::new();
+    // The refresh in flight is rejected, so it writes nothing.
+    net.on(LINEAR_TOKEN, 400, None, r#"{"error":"invalid_grant"}"#);
+    let (t, _, entered, release) = gated(&net, LINEAR_TOKEN);
+    let v = Arc::new(vault());
+    seed_linear(&v, Some(0), true);
+    let first = {
+        let (t, v) = (t.clone(), v.clone());
+        std::thread::spawn(move || t.bearer(&v, None, "linear", &linear_url()))
+    };
+    entered.recv().unwrap();
+    // A second caller reads the expired record for resource A, then waits on the refresh lock.
+    let waiting = {
+        let (t, v) = (t.clone(), v.clone());
+        std::thread::spawn(move || t.bearer(&v, None, "linear", &linear_url()))
+    };
+    pause();
+    // Meanwhile the connector id is reconnected to another resource with a usable token.
+    seed(
+        &v,
+        "linear",
+        "https://mcp.notion.com/mcp",
+        NOTION_TOKEN,
+        "b",
+        None,
+        true,
+    );
+    release.send(()).unwrap();
+    assert_eq!(
+        first.join().unwrap().unwrap_err(),
+        ConnectorAuthError::ReauthRequired
+    );
+    assert_eq!(
+        waiting.join().unwrap().unwrap_err(),
+        ConnectorAuthError::ResourceMismatch,
+        "B's bearer is never returned for A"
+    );
+    assert_eq!(
+        store::read(&v, "linear").unwrap().access_token.expose(),
+        format!("at-{MARK}-b")
+    );
+}
+
+#[test]
+fn revoke_while_a_refresh_is_paused_leaves_the_slot_cleared() {
+    let net = Net::new();
+    let revoke_url = "https://mcp.linear.app/revoke";
+    net.on(
+        LINEAR_TOKEN,
+        200,
+        None,
+        &token_json("2", true, Some(3600), None),
+    );
+    net.on(revoke_url, 200, None, "{}");
+    let (t, _, entered, release) = gated(&net, LINEAR_TOKEN);
+    let v = Arc::new(vault());
+    seed_linear(&v, Some(0), true);
+    let mut rec = store::read(&v, "linear").unwrap();
+    rec.revocation_endpoint = Some(revoke_url.into());
+    store::write(&v, &rec).unwrap();
+    let refreshing = {
+        let (t, v) = (t.clone(), v.clone());
+        std::thread::spawn(move || t.bearer(&v, None, "linear", &linear_url()))
+    };
+    entered.recv().unwrap();
+    // The refresh has been sent and holds the rotated credentials' answer back.
+    let revoking = {
+        let (t, v) = (t.clone(), v.clone());
+        std::thread::spawn(move || t.revoke(&v, None, "linear"))
+    };
+    pause();
+    assert!(
+        !revoking.is_finished(),
+        "revoke waits for the refresh in flight"
+    );
+    release.send(()).unwrap();
+    assert!(refreshing.join().unwrap().is_ok());
+    assert_eq!(revoking.join().unwrap().unwrap(), Revoked::Confirmed);
+    assert!(
+        store::read(&v, "linear").is_err(),
+        "nothing written back after revoke"
+    );
+    assert_eq!(
+        t.bearer(&v, None, "linear", &linear_url()).unwrap_err(),
+        ConnectorAuthError::NotConnected
+    );
+    // The rotated refresh token is the one revoked at the server.
+    assert_eq!(
+        net.sent_to(revoke_url)[0].field("token"),
+        Some(format!("rt-{MARK}-2").as_str())
+    );
+}
+
+#[test]
+fn a_reconnect_during_a_refresh_is_not_overwritten() {
+    let net = Net::new();
+    net.on(
+        LINEAR_TOKEN,
+        200,
+        None,
+        &token_json("2", true, Some(3600), None),
+    );
+    let (t, _, entered, release) = gated(&net, LINEAR_TOKEN);
+    let v = Arc::new(vault());
+    seed_linear(&v, Some(0), true);
+    let refreshing = {
+        let (t, v) = (t.clone(), v.clone());
+        std::thread::spawn(move || t.bearer(&v, None, "linear", &linear_url()))
+    };
+    entered.recv().unwrap();
+    // A reconnect seals a new record for the same resource while the refresh is in flight.
+    seed(
+        &v,
+        "linear",
+        "https://mcp.linear.app/mcp",
+        LINEAR_TOKEN,
+        "re",
+        None,
+        true,
+    );
+    let mut rec = store::read(&v, "linear").unwrap();
+    rec.connected_at = 2;
+    store::write(&v, &rec).unwrap();
+    release.send(()).unwrap();
+    assert_eq!(
+        refreshing.join().unwrap().unwrap().as_str(),
+        format!("at-{MARK}-re"),
+        "the reconnected record is used"
+    );
+    let rec = store::read(&v, "linear").unwrap();
+    assert_eq!(rec.access_token.expose(), format!("at-{MARK}-re"));
+    assert_eq!(rec.refresh_token.unwrap().expose(), format!("rt-{MARK}-re"));
+}
+
+#[test]
+fn only_an_explicit_invalid_token_challenge_marks_the_record() {
+    let net = Net::new();
+    let (t, seen) = tokens(&net);
+    let v = vault();
+    seed_linear(&v, None, false);
+    for www in [
+        None,
+        Some(r#"Basic realm="x", error="invalid_token""#),
+        Some(r#"Bearer realm="OAuth""#),
+        Some(r#"Bearer error="invalid_request""#),
+    ] {
+        t.unauthorized(&v, "linear", www);
+        let rec = store::read(&v, "linear").unwrap();
+        assert!(!rec.needs_refresh, "{www:?} leaves the record as it is");
+        assert_eq!(
+            t.bearer(&v, None, "linear", &linear_url())
+                .unwrap()
+                .as_str(),
+            format!("at-{MARK}-1"),
+            "{www:?}: still usable"
+        );
+    }
+    assert!(net.sent().is_empty(), "no refresh was forced");
+    assert_eq!(
+        *seen.lock().unwrap(),
+        vec![("linear".to_string(), "unauthorized".to_string())],
+        "one deduplicated notice"
+    );
+}
+
+#[test]
+fn auth_required_notices_are_deduplicated_per_profile() {
+    let net = Net::new();
+    let (t, seen) = tokens(&net);
+    let alice = vault();
+    let bob = vault();
+    seed_linear(&alice, Some(0), false);
+    seed_linear(&bob, Some(0), false);
+    for _ in 0..2 {
+        assert!(t.bearer(&alice, None, "linear", &linear_url()).is_err());
+    }
+    assert!(t.bearer(&bob, None, "linear", &linear_url()).is_err());
+    assert_eq!(
+        *seen.lock().unwrap(),
+        vec![
+            ("linear".to_string(), "expired".to_string()),
+            ("linear".to_string(), "expired".to_string()),
+        ],
+        "each profile gets its own notice, once"
+    );
+    // Clearing one profile's notice leaves the other's in place.
+    t.clear_notice(&alice, "linear");
+    assert!(t.bearer(&bob, None, "linear", &linear_url()).is_err());
+    assert_eq!(seen.lock().unwrap().len(), 2);
+    assert!(t.bearer(&alice, None, "linear", &linear_url()).is_err());
+    assert_eq!(seen.lock().unwrap().len(), 3);
+}
+
+#[test]
+fn relay_revoke_is_confirmed_only_by_an_explicit_revoked_true() {
+    for (answer, expected) in [
+        (
+            r#"{"revoked":false,"upstream_status":400}"#,
+            Revoked::Failed(400),
+        ),
+        (r#"{"revoked":false}"#, Revoked::Failed(0)),
+        ("{}", Revoked::Failed(0)),
+        ("revoked", Revoked::Failed(0)),
+        (
+            r#"{"revoked":true,"upstream_status":200}"#,
+            Revoked::Confirmed,
+        ),
+    ] {
+        let net = Net::new();
+        let (t, _) = tokens(&net);
+        let v = vault();
+        seed_github(&v, None);
+        let relay = Relay::answering(vec![Ok(answer.into())]);
+        assert_eq!(
+            t.revoke(&v, Some(&relay), GITHUB_CONNECTOR).unwrap(),
+            expected,
+            "{answer}"
+        );
+        assert!(
+            store::read(&v, GITHUB_CONNECTOR).is_err(),
+            "{answer}: the slot is cleared whatever the answer"
+        );
+    }
+}
+
+#[test]
+fn a_refresh_with_a_narrowed_scope_marks_the_connector_limited() {
+    let net = Net::new();
+    let (t, _) = tokens(&net);
+    let v = vault();
+    seed_linear(&v, Some(0), true);
+    let mut rec = store::read(&v, "linear").unwrap();
+    rec.scope = Some("read write".into());
+    store::write(&v, &rec).unwrap();
+    net.on(
+        LINEAR_TOKEN,
+        200,
+        None,
+        &token_json("2", true, Some(0), Some("read")),
+    );
+    net.on(
+        LINEAR_TOKEN,
+        200,
+        None,
+        &token_json("3", true, Some(0), None),
+    );
+    net.on(
+        LINEAR_TOKEN,
+        200,
+        None,
+        &token_json("4", true, Some(3600), Some("write read")),
+    );
+    // Narrowed to read: write is missing.
+    let _ = t.bearer(&v, None, "linear", &linear_url());
+    let rec = store::read(&v, "linear").unwrap();
+    assert_eq!(rec.scope.as_deref(), Some("read"));
+    assert_eq!(rec.missing_scopes, vec!["write".to_string()]);
+    assert!(rec.limited());
+    // No scope in the answer: the grant is unchanged.
+    let _ = t.bearer(&v, None, "linear", &linear_url());
+    let rec = store::read(&v, "linear").unwrap();
+    assert_eq!(rec.missing_scopes, vec!["write".to_string()]);
+    // Granted again: no longer limited.
+    assert!(t.bearer(&v, None, "linear", &linear_url()).is_ok());
+    let rec = store::read(&v, "linear").unwrap();
+    assert!(rec.missing_scopes.is_empty() && !rec.limited());
+}
+
 // ------------------------------------------------------------- L6-WP13 (GitHub part)
 
 fn seed_old_github(v: &CustodyVault) {
@@ -619,6 +954,36 @@ fn old_github_slot_cleared_after_success() {
     assert!(finish_github_migration(&v, &Ok(connected(GITHUB_CONNECTOR))).unwrap());
     assert!(v.custody_get(&slot(Service::GitHub)).is_err());
     assert!(store::read(&v, GITHUB_CONNECTOR).is_ok());
+}
+
+#[test]
+fn a_github_id_connected_to_another_resource_keeps_the_old_slot() {
+    let v = vault();
+    seed_old_github(&v);
+    // The github id was connected to an unrelated MCP server.
+    seed(
+        &v,
+        GITHUB_CONNECTOR,
+        "https://mcp.linear.app/mcp",
+        LINEAR_TOKEN,
+        "x",
+        None,
+        true,
+    );
+    let mut other = connected(GITHUB_CONNECTOR);
+    other.resource = "https://mcp.linear.app/mcp".into();
+    assert!(!finish_github_migration(&v, &Ok(other)).unwrap());
+    assert!(v.custody_get(&slot(Service::GitHub)).is_ok());
+    // An outcome that names another resource than the sealed record keeps it too.
+    store::clear(&v, GITHUB_CONNECTOR).unwrap();
+    seed_github(&v, None);
+    let mut mismatched = connected(GITHUB_CONNECTOR);
+    mismatched.resource = "https://mcp.linear.app/mcp".into();
+    assert!(!finish_github_migration(&v, &Ok(mismatched)).unwrap());
+    assert!(v.custody_get(&slot(Service::GitHub)).is_ok());
+    // The configured GitHub MCP endpoint: cleared.
+    assert!(finish_github_migration(&v, &Ok(connected(GITHUB_CONNECTOR))).unwrap());
+    assert!(v.custody_get(&slot(Service::GitHub)).is_err());
 }
 
 #[test]
