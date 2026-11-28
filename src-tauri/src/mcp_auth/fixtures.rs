@@ -42,12 +42,17 @@ impl Keyring for MemKeyring {
 
 /// A fresh, unlocked vault in its own file (one member profile).
 pub(super) fn vault() -> CustodyVault {
+    vault_at().0
+}
+
+/// [`vault`], with the path of its envelope file (tests that tamper with it on disk).
+pub(super) fn vault_at() -> (CustodyVault, std::path::PathBuf) {
     let n: u64 = rand::random();
     let p = std::env::temp_dir().join(format!("citrate-core-wp06-{}-{n:016x}", std::process::id()));
-    let v = CustodyVault::new(Box::new(MemKeyring::default()), p, 30);
+    let v = CustodyVault::new(Box::new(MemKeyring::default()), p.clone(), 30);
     v.init(&mut PASS.to_vec()).unwrap();
     v.unlock(&mut PASS.to_vec()).unwrap();
-    v
+    (v, p)
 }
 
 /// One recorded request.

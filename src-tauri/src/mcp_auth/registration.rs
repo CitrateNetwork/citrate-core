@@ -2,19 +2,23 @@
 //! ("Client Registration Approaches"; lead decision 2026-11-28):
 //!
 //! 1. A pre-registered client, when Citrate has a configured fixed row for the server's issuer
-//!    (rows below; the secret is in the Citrate relay, only the public id is compiled in).
+//!    and the discovered resource is one of that provider's own MCP servers (rows below; the
+//!    secret is in the Citrate relay, only the public id is compiled in). A third-party server
+//!    that names the provider's issuer never gets the row: see [`FixedClient::resources`].
 //! 2. CIMD, when the authorization server advertises `client_id_metadata_document_supported` and
 //!    accepts a public client at its token endpoint ([`public_client_allowed`]). The client id is
 //!    [`super::CIMD_CLIENT_ID`], a public client (`token_endpoint_auth_method: none`).
 //! 3. Dynamic client registration (RFC 7591), when `registration_endpoint` is present. Registered
 //!    once per issuer, sealed in `connection-dcr-<issuer hash>`, reused after. The registration is
 //!    serialized per issuer (lookup, POST and seal under one lock), and a registration whose
-//!    method and secret do not agree is refused before it is sealed and again when it is read.
+//!    method and secret do not agree, or whose redirect URIs leave out the loopback, is refused
+//!    before it is sealed; method and secret are checked again when it is read, and a record
+//!    whose secret has expired (`client_secret_expires_at`) is registered again.
 //!
 //! A fixed row without a compiled client id is skipped; if nothing else applies its reason is
 //! reported.
 
-use super::discovery::{issuers_match, AsMetadata};
+use super::discovery::{issuers_match, resource_covers, AsMetadata};
 use super::http::{self, McpHttp, Request};
 use super::{store, McpAuthError, CIMD_CLIENT_ID, LOOPBACK_REDIRECT};
 use crate::custody::CustodyVault;
@@ -23,6 +27,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
+use url::Url;
 
 /// A fixed client: a provider whose authorization server offers no CIMD and no DCR. The secret
 /// is in the relay deployment (`<PROVIDER>_CLIENT_SECRET`); only the public id is compiled in.
@@ -40,6 +45,22 @@ pub(crate) struct FixedClient {
     /// Endpoints for an issuer that publishes no RFC 8414 metadata. `None` when the issuer
     /// publishes its metadata.
     pub static_endpoints: Option<(&'static str, &'static str)>,
+    /// The provider's own MCP servers: their published PRM `resource`. The row serves a
+    /// discovered resource only when one of these covers it ([`resource_covers`]). Without this
+    /// a hostile MCP server could name the provider's issuer as its authorization server and get
+    /// Citrate's provider client through the relay: the member would see the provider's genuine
+    /// consent screen, and the token (GitHub and Slack ignore the RFC 8707 `resource`) would then
+    /// be sent to the hostile server (a confused deputy).
+    pub resources: &'static [&'static str],
+}
+
+impl FixedClient {
+    /// Whether this row serves the discovered `resource`.
+    pub(crate) fn serves(&self, resource: &Url) -> bool {
+        self.resources
+            .iter()
+            .any(|r| Url::parse(r).is_ok_and(|r| resource_covers(&r, resource)))
+    }
 }
 
 /// The Slack Core app's public OAuth client id (lead, 2026-11-28).
@@ -60,6 +81,8 @@ pub(crate) const FIXED_CLIENTS: &[FixedClient] = &[
             "https://github.com/login/oauth/authorize",
             "https://github.com/login/oauth/access_token",
         )),
+        // The GitHub MCP server's PRM `resource` (provider matrix 2026-11-28).
+        resources: &["https://api.githubcopilot.com/mcp"],
     },
     FixedClient {
         provider: "slack",
@@ -70,6 +93,8 @@ pub(crate) const FIXED_CLIENTS: &[FixedClient] = &[
         redirect_uri: crate::connections::HOSTED_REDIRECT_URI,
         reason: None,
         static_endpoints: None,
+        // The Slack MCP server's PRM `resource` (provider matrix 2026-11-28).
+        resources: &["https://mcp.slack.com"],
     },
     FixedClient {
         provider: "notion",
@@ -84,19 +109,24 @@ pub(crate) const FIXED_CLIENTS: &[FixedClient] = &[
              client; it offers CIMD, which is used",
         ),
         static_endpoints: None,
+        // The Notion MCP server's PRM `resource` (provider matrix 2026-11-28).
+        resources: &["https://mcp.notion.com/mcp"],
     },
 ];
 
-/// The fixed row for `issuer`, if any.
-pub(crate) fn fixed_for(issuer: &str) -> Option<&'static FixedClient> {
+/// The fixed row for `issuer` that serves `resource` ([`FixedClient::serves`]), if any. A row
+/// for the issuer that does not serve the resource is no row: that server is not the provider's.
+pub(crate) fn fixed_for(issuer: &str, resource: &Url) -> Option<&'static FixedClient> {
     FIXED_CLIENTS
         .iter()
-        .find(|r| issuers_match(r.issuer, issuer))
+        .find(|r| issuers_match(r.issuer, issuer) && r.serves(resource))
 }
 
-/// Discovery's fallback: metadata for a fixed-row issuer that publishes none.
-pub(crate) fn fixed_metadata(issuer: &str) -> Option<AsMetadata> {
-    let row = fixed_for(issuer)?;
+/// Discovery's fallback: metadata for a fixed-row issuer that publishes none, only for one of
+/// that provider's own resources. Another resource naming the issuer gets no endpoints, so
+/// discovery refuses it.
+pub(crate) fn fixed_metadata(issuer: &str, resource: &Url) -> Option<AsMetadata> {
+    let row = fixed_for(issuer, resource)?;
     let (authorize, token) = row.static_endpoints?;
     Some(AsMetadata {
         issuer: row.issuer.to_string(),
@@ -139,9 +169,10 @@ pub(crate) fn public_client_allowed(meta: &AsMetadata) -> bool {
     }
 }
 
-/// Pick the path from the metadata alone (no network).
-pub(crate) fn choose(meta: &AsMetadata) -> Result<Choice, McpAuthError> {
-    let row = fixed_for(&meta.issuer);
+/// Pick the path from the metadata and the discovered resource (no network). A fixed row is
+/// used only for a resource it serves; otherwise CIMD or DCR, as for any issuer.
+pub(crate) fn choose(meta: &AsMetadata, resource: &Url) -> Result<Choice, McpAuthError> {
+    let row = fixed_for(&meta.issuer, resource);
     if let Some(row) = row.filter(|r| r.client_id.is_some()) {
         return Ok(Choice::Fixed(row));
     }
@@ -223,6 +254,27 @@ pub(crate) struct DcrRecord {
     pub client_secret: Option<SecretString>,
     pub auth_method: String,
     pub registered_at: u64,
+    /// RFC 7591 section 3.2.1: when the secret expires (seconds since the epoch); `0` or absent
+    /// means never. An expired record is not reused.
+    #[serde(default)]
+    pub client_secret_expires_at: Option<u64>,
+}
+
+impl DcrRecord {
+    /// Whether the secret had expired at `now` (`0` and absent never expire).
+    pub(crate) fn secret_expired(&self, now: u64) -> bool {
+        matches!(self.client_secret_expires_at, Some(t) if t != 0 && t <= now)
+    }
+
+    /// The record as JSON in a zeroizing buffer that never reallocates
+    /// ([`http::json_zeroizing`]).
+    pub(crate) fn sealed_bytes(&self) -> Result<zeroize::Zeroizing<Vec<u8>>, McpAuthError> {
+        let strings = self.issuer.len()
+            + self.client_id.len()
+            + self.auth_method.len()
+            + self.client_secret.as_ref().map_or(0, |s| s.expose().len());
+        http::json_zeroizing(self, strings).map_err(|_| McpAuthError::Vault)
+    }
 }
 
 /// `connection-dcr-<first 16 bytes of sha256(issuer without trailing slash), hex>`.
@@ -232,13 +284,15 @@ pub(crate) fn dcr_slot(issuer: &str) -> String {
     format!("connection-dcr-{}", hex::encode(&digest[..16]))
 }
 
-/// The client for `meta`: CIMD, a reused or new DCR registration, or a fixed relay row.
+/// The client for `meta` and the discovered `resource`: CIMD, a reused or new DCR registration,
+/// or a fixed relay row that serves `resource`.
 pub(crate) fn resolve(
     net: &dyn McpHttp,
     vault: &CustodyVault,
     meta: &AsMetadata,
+    resource: &Url,
 ) -> Result<Client, McpAuthError> {
-    match choose(meta)? {
+    match choose(meta, resource)? {
         Choice::Cimd => Ok(Client::Public {
             kind: "cimd",
             client_id: CIMD_CLIENT_ID.to_string(),
@@ -341,20 +395,46 @@ fn registration_lock(slot: &str) -> Arc<Mutex<()>> {
     map.entry(slot.to_string()).or_default().clone()
 }
 
-/// The sealed, valid registration in `slot` for `issuer`, if any.
+/// Whether `slot` is absent from an unlocked vault. `Vault` when the vault is locked or its
+/// slot list cannot be read: absence is then unknown.
+fn slot_absent(vault: &CustodyVault, slot: &str) -> Result<bool, McpAuthError> {
+    if !vault.is_unlocked() {
+        return Err(McpAuthError::Vault);
+    }
+    let slots = vault.list().map_err(|_| McpAuthError::Vault)?;
+    Ok(!slots.iter().any(|s| s.name == slot))
+}
+
+/// The sealed, usable registration in `slot` for `issuer`: `Ok(None)` when the slot is absent,
+/// or holds a record that is unreadable, for another issuer, fails [`validate_dcr`], or whose
+/// secret has expired (each is replaced by a new registration). A vault read that fails for a
+/// slot that is present (locked, tampered, unavailable) is `Vault`, never "absent": a good
+/// registration is never registered over because the vault could not be read.
 fn reusable(
     vault: &CustodyVault,
     slot: &str,
     issuer: &str,
     advertised: Option<&[String]>,
-) -> Option<DcrRecord> {
-    let bytes = vault.custody_get(slot).ok()?;
-    let rec = serde_json::from_slice::<DcrRecord>(&bytes).ok()?;
-    (issuers_match(&rec.issuer, issuer) && validate_dcr(&rec, advertised).is_ok()).then_some(rec)
+) -> Result<Option<DcrRecord>, McpAuthError> {
+    let bytes = match vault.custody_get(slot) {
+        Ok(b) => b,
+        // `custody_get` answers an absent slot and a locked vault alike (`Denied`, no oracle);
+        // the slot list tells them apart.
+        Err(_) if slot_absent(vault, slot)? => return Ok(None),
+        Err(_) => return Err(McpAuthError::Vault),
+    };
+    let Ok(rec) = serde_json::from_slice::<DcrRecord>(&bytes) else {
+        return Ok(None);
+    };
+    let usable = issuers_match(&rec.issuer, issuer)
+        && validate_dcr(&rec, advertised).is_ok()
+        && !rec.secret_expired(crate::connections::now_unix());
+    Ok(usable.then_some(rec))
 }
 
 /// The sealed registration for `meta.issuer`, or a new one (registered once, then reused). A
-/// sealed record that fails [`validate_dcr`] is not reused: a new registration replaces it.
+/// sealed record that fails [`validate_dcr`] or has expired is not reused: a new registration
+/// replaces it. A vault that cannot be read is `Vault` and nothing is registered.
 pub(crate) fn register_or_reuse(
     net: &dyn McpHttp,
     vault: &CustodyVault,
@@ -371,7 +451,7 @@ pub(crate) fn register_or_reuse(
         &slot,
         &meta.issuer,
         meta.token_auth_methods.as_deref(),
-    ) {
+    )? {
         return Ok(rec);
     }
     let endpoint = meta
@@ -400,9 +480,20 @@ pub(crate) fn register_or_reuse(
         client_secret: Option<SecretString>,
         #[serde(default)]
         token_endpoint_auth_method: Option<String>,
+        #[serde(default)]
+        client_secret_expires_at: Option<u64>,
+        #[serde(default)]
+        redirect_uris: Option<Vec<String>>,
     }
     let ans: Answer =
         serde_json::from_str(&reply.body).map_err(|_| McpAuthError::BadMetadata("registration"))?;
+    // RFC 7591 section 3.2.1: the server may change the registered redirect URIs. The callback
+    // listens on exactly the loopback, so a registration without it could never complete.
+    if let Some(uris) = &ans.redirect_uris {
+        if !uris.iter().any(|u| u == LOOPBACK_REDIRECT) {
+            return Err(McpAuthError::BadMetadata("redirect_uris"));
+        }
+    }
     // RFC 7591 section 3.2.1: the response carries the registered metadata; an omitted method is
     // the one requested. A blank secret is no secret.
     let rec = DcrRecord {
@@ -413,14 +504,19 @@ pub(crate) fn register_or_reuse(
             .token_endpoint_auth_method
             .unwrap_or_else(|| method.to_string()),
         registered_at: crate::connections::now_unix(),
+        client_secret_expires_at: ans.client_secret_expires_at,
     };
     validate_dcr(&rec, meta.token_auth_methods.as_deref())?;
-    let bytes = serde_json::to_vec(&rec).map_err(|_| McpAuthError::Vault)?;
-    store::seal(vault, &slot, bytes)?;
+    let mut bytes = rec.sealed_bytes()?;
+    // Moved out, not copied: `seal` wipes it.
+    store::seal(vault, &slot, std::mem::take(&mut *bytes))?;
     Ok(rec)
 }
 
-/// The sealed, valid DCR record for `issuer` (refresh and revoke of a DCR connection need it).
+/// The sealed, usable DCR record for `issuer` (refresh and revoke of a DCR connection need it).
+/// `None` when absent, unusable, expired, or the vault cannot be read.
 pub(crate) fn sealed_dcr(vault: &CustodyVault, issuer: &str) -> Option<DcrRecord> {
     reusable(vault, &dcr_slot(issuer), issuer, None)
+        .ok()
+        .flatten()
 }
