@@ -20,6 +20,7 @@ import { ACTIVATE_EXPLANATION, activationGate, activationGrantCopy, activationPh
 import { CHAIN_ID_TEXT } from "../network/profile";
 import { SUPPORT_EMAIL } from "../shell/UpdateBanner";
 import { LocalModelControls } from "./LocalModelControls";
+import { LogoutButton } from "../shell/session/LogoutButton";
 import { LOCAL_MODELS, diskTooSmall, gb } from "../shell/localModels";
 
 const fmtI = (n: number) => Math.round(n).toLocaleString("en-US");
@@ -168,6 +169,8 @@ export function Onboarding({ store, s }: { store: Store; s: AppState }) {
           <p style={{ fontSize: 12, lineHeight: 1.55, color: "var(--tx-3)", margin: 0, borderTop: "1px solid var(--line-1)", paddingTop: 14 }}>
             Every stage is resumable. Close the app at any point — it resumes at the first incomplete stage from server and chain truth.
           </p>
+          {/* L3-WP02 (board 01): "Signed in as … Log out" on every step of the spine. */}
+          <LogoutButton store={store} s={s} placement="onboarding" />
         </div>
 
         {/* stage content */}
