@@ -26,4 +26,8 @@ commands.allow = [
   "groups_history_append",
   "groups_history_erase",
   "groups_history_import_legacy",
+  # L4-WP18a: sealed media intake (AR-E7.1).
+  "media_intake_put",
+  "media_intake_get",
+  "media_intake_delete",
 ]
