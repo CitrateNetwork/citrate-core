@@ -444,6 +444,29 @@ fn relay_mode_without_a_session_says_sign_in_and_opens_no_browser() {
     assert_eq!(err, ConnError::NotConfigured);
 }
 
+/// The production relay over an open vault with no Citrate refresh token (signed out, or never
+/// signed in): "sign in", with no request. A locked vault is the vault's answer.
+#[test]
+fn a_signed_out_member_with_an_open_vault_is_told_to_sign_in() {
+    let auth = crate::oidc::AuthManager::new(
+        crate::oidc::AuthorityConfig::production(),
+        Box::new(NoNetwork),
+    );
+    let vault = fresh_vault();
+    let live = relay::AuthorityRelay::new(&auth, &vault);
+    assert_eq!(live.ready(), Err(RelayError::NotSignedIn));
+    assert_eq!(
+        live.post("github", RelayOp::Token, "{}").err(),
+        Some(RelayError::NotSignedIn)
+    );
+    assert_eq!(
+        RelayError::NotSignedIn.into_conn(ConnError::TokenExchange),
+        ConnError::NotSignedIn
+    );
+    vault.lock();
+    assert_eq!(live.ready(), Err(RelayError::Vault));
+}
+
 #[test]
 fn relay_answer_with_an_error_field_is_a_failed_exchange() {
     // GitHub answers a bad code with 200 and an `error` field; the relay passes it through.
