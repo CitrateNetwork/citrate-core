@@ -10,7 +10,7 @@
 //! Carried: system text (top-level and `system` turns), text, `tool_use`, `tool_result`, custom
 //! tools. Dropped: `thinking` blocks and the `thinking` setting (a vendor's opaque state, like
 //! Responses reasoning), and request options the internal request has no field for
-//! (`output_config`, `context_management`, `safeguards`, `metadata`). Refused by name:
+//! (`output_config`, `context_management`, an empty `safeguards`, `metadata`). Refused by name:
 //! images and documents, server tools (`web_search_*`, `bash_*`, ...), `stop_sequences`, a
 //! `tool_choice` other than `auto` or `none` (`none` sends no tools upstream), and a missing or
 //! non-positive `max_tokens`. `disable_parallel_tool_use` keeps only the model's first call. A
@@ -105,6 +105,9 @@ fn tools_allowed(v: &Value) -> Result<bool, String> {
 pub fn enforce_tool_policy(v: &Value, r: &mut ChatResponse) {
     if v.pointer("/tool_choice/type") == Some(&json!("none")) {
         r.tool_calls.clear();
+        if r.finish == FinishReason::ToolCalls {
+            r.finish = FinishReason::Stop;
+        }
     }
     if v.pointer("/tool_choice/disable_parallel_tool_use") == Some(&json!(true)) {
         r.tool_calls.truncate(1);
@@ -176,6 +179,15 @@ pub fn from_messages_body(v: &Value) -> Result<ChatRequest, String> {
         .is_some_and(|a| !a.is_empty())
     {
         return Err("stop_sequences are not supported by this proxy".into());
+    }
+    // An empty list is what Claude Code sends; a requested safeguard would be dropped silently.
+    if v.get("safeguards")
+        .and_then(Value::as_array)
+        .is_some_and(|a| !a.is_empty())
+        || v.get("safeguards")
+            .is_some_and(|x| !x.is_null() && !x.is_array())
+    {
+        return Err("safeguards are not supported by this proxy".into());
     }
     let allow_tools = tools_allowed(v)?;
     let max_tokens = v
@@ -370,7 +382,9 @@ pub fn write_stream_tail(
         event(
             out,
             "content_block_delta",
-            json!({"index": i, "delta": {"type": "input_json_delta", "partial_json": c.arguments}}),
+            // The same input the plain answer carries: a JSON object, `{}` for unparseable text.
+            json!({"index": i, "delta": {"type": "input_json_delta",
+                   "partial_json": tool_input(&c.arguments).to_string()}}),
         )?;
         event(out, "content_block_stop", json!({"index": i}))?;
         st.blocks += 1;

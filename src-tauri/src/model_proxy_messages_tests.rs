@@ -379,3 +379,35 @@ fn messages_errors_use_the_anthropic_shape_and_any_bearer_case() {
         assert_eq!(status_of(&serve(&rig, &req)), 200, "{scheme}");
     }
 }
+
+#[test]
+fn third_review_round_safeguards_stop_reason_and_tool_input() {
+    let base = json!({"max_tokens": 10, "messages": [{"role": "user", "content": "x"}]});
+    let with = |k: &str, x: Value| {
+        let mut v = base.clone();
+        v[k] = x;
+        v
+    };
+    assert!(from_messages_body(&with("safeguards", json!([]))).is_ok(), "an empty list is what Claude Code sends");
+    for bad in [json!([{"type": "x"}]), json!("strict")] {
+        assert!(from_messages_body(&with("safeguards", bad.clone())).unwrap_err().contains("safeguards"), "{bad}");
+    }
+    // tool_choice none clears a returned call and its tool_use stop reason.
+    let call = ToolCall { id: "t".into(), name: "Bash".into(), arguments: "{}".into() };
+    let mut r = ChatResponse { content: "ok".into(), tool_calls: vec![call], usage: None, finish: FinishReason::ToolCalls };
+    enforce_tool_policy(&json!({"tool_choice": {"type": "none"}}), &mut r);
+    assert_eq!(message_json("m", "x", &r)["stop_reason"], "end_turn");
+    // Truncated or invalid arguments stream as the same object the plain answer carries.
+    let bad = ChatResponse {
+        content: String::new(),
+        tool_calls: vec![ToolCall { id: "t2".into(), name: "Bash".into(), arguments: "{\"cmd\": \"l".into() }],
+        usage: None,
+        finish: FinishReason::Length,
+    };
+    let mut out = Vec::new();
+    write_stream_tail(&mut out, &mut StreamState::default(), &bad).unwrap();
+    let evs = sse_events(&String::from_utf8(out).unwrap());
+    let pj = evs.iter().find(|(_, d)| d["delta"]["type"] == "input_json_delta").unwrap().1["delta"]["partial_json"].as_str().unwrap().to_string();
+    let streamed: Value = serde_json::from_str(&pj).expect("partial_json is valid JSON");
+    assert_eq!(streamed, message_json("m", "x", &bad)["content"][0]["input"]);
+}
