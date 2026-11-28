@@ -15,7 +15,9 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::sync::Mutex;
 
-use crate::supervisor::{BackoffPolicy, SidecarSpec, Supervisor, SupervisorConfig};
+use crate::supervisor::{
+    BackoffPolicy, SidecarSpec, Supervisor, SupervisorConfig, SupervisorState,
+};
 
 /// The env var kubo reads for its repo location.
 const IPFS_PATH_ENV: &str = "IPFS_PATH";
@@ -141,6 +143,15 @@ impl IpfsManager {
             sup.stop();
             drop(sup);
         }
+    }
+
+    /// Whether the daemon is supervised-running. V60 SVC-1: the service's `status` reports it.
+    pub fn running(&self) -> bool {
+        let guard = self.sup.lock().unwrap_or_else(|e| e.into_inner());
+        matches!(
+            guard.as_ref().map(|s| s.status().state),
+            Some(SupervisorState::Running)
+        )
     }
 }
 

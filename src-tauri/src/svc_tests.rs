@@ -130,6 +130,7 @@ mod unix {
                     mining_hold: None,
                     sync_state: None,
                     peer_tips: None,
+                    crash_loop: None,
                 },
                 ipfs_running: true,
                 node_hold: None,
