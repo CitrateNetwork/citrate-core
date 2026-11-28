@@ -22,17 +22,17 @@ never reinstall a DMG for a patch.
 Generated with `tauri signer generate` (Ed25519). The keypair lives **outside the
 repo** at `~/.citrate-updater/citrate-core-v2.key{,.pub}` (passphrase-protected;
 the passphrase is in the release maintainer's macOS Keychain as `citrate-core-updater-v2`). The **public** key is
-already pinned in `tauri.conf.json` (`plugins.updater.pubkey`). Add the **private**
-key to repo secrets — never commit it.
+already pinned in `tauri.conf.json` (`plugins.updater.pubkey`). CI reads the **private**
+key from `op://citrate-release/tauri.updater-v2` (section 2), never from a repo secret; never commit it.
 
 @rule8: this key is the trust root for auto-update. Whoever holds it can push an
-update the app will trust. Store it in the org secret manager; the CI secret is the
+update the app will trust. Store it in the org secret manager; the `citrate-release` vault item is the
 only copy CI needs. Losing it means shipping a new pinned pubkey (a hard cutover
 for already-installed apps), so back it up.
 
 **Key handling.** The updater private key must be passphrase-protected (set a strong
 passphrase when running `tauri signer generate`) and stored in the org secret manager
-and the repo secrets below, not on developer machines. Key rotation (including the
+(the `citrate-release` vault, section 2), not in repo secrets and not on developer machines. Key rotation (including the
 pubkey cutover release) follows the private release runbook.
 
 **Signing a local release.** Export the key and passphrase for the build only:
