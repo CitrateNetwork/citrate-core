@@ -430,11 +430,6 @@ def rust_const(src, name):
     return m.group(1)
 
 
-# The node launch variables cold-sync.py sets itself (never taken from node.rs).
-LAUNCH_ENV_NAME = re.compile(r"CITRATE_[A-Z0-9_]{1,64}")
-LAUNCH_ENV_RESERVED = {"CITRATE_METRICS_ADDR"}
-
-
 def launch_constants(node_rs):
     """The sidecar launch constants, read from node.rs so this harness cannot drift from the app."""
     try:
@@ -448,40 +443,17 @@ def launch_constants(node_rs):
     if not re.search(r"fn node_consensus_env\([^{]*\{[^}]*if !network\.is_some_and\(\|n\| n\.node_genesis\.compiled_activations\)", src):
         raise Refused("launch", "node.rs node_consensus_env no longer gates the validator overrides on "
                                 "compiled_activations; update cold-sync.py")
-    # node.rs can be data from the tree under test (lq / chain-agreement runs this file from the base
-    # branch against the PR head's src-tauri). Every value taken from it must be shaped like the
-    # app's, so a head cannot put PATH, a loader variable or a path into the node's launch env.
-    def env_name(name):
-        v = rust_const(src, name)
-        if not LAUNCH_ENV_NAME.fullmatch(v) or v in LAUNCH_ENV_RESERVED:
-            raise Refused("launch", f"node.rs {name} = {v!r} is not a CITRATE_* node variable")
-        return v
-
-    def int_value(name):
-        v = rust_const(src, name)
-        if not re.fullmatch(r"[0-9]{1,12}", v):
-            raise Refused("launch", f"node.rs {name} = {v!r} is not a decimal integer")
-        return v
-
-    key_file = rust_const(src, "NODE_STORAGE_KEY_FILE")
-    if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}", key_file) or ".." in key_file:
-        raise Refused("launch", f"node.rs NODE_STORAGE_KEY_FILE = {key_file!r} is not a plain file name")
-    consts = {
-        "key_file_env": env_name("NODE_STORAGE_KEY_FILE_ENV"),
-        "key_file": key_file,
+    return {
+        "key_file_env": rust_const(src, "NODE_STORAGE_KEY_FILE_ENV"),
+        "key_file": rust_const(src, "NODE_STORAGE_KEY_FILE"),
         "consensus": [
-            (env_name("NODE_BLOCK_V2_ENV"), int_value("NODE_BLOCK_V2_VALUE")),
+            (rust_const(src, "NODE_BLOCK_V2_ENV"), rust_const(src, "NODE_BLOCK_V2_VALUE")),
         ],
-        "activation": (env_name("NODE_VALIDATOR_ACTIVATION_HEIGHT_ENV"),
-                       int_value("NODE_VALIDATOR_ACTIVATION_HEIGHT_VALUE")),
-        "registry_env": env_name("NODE_VALIDATOR_REGISTRY_ENV"),
-        "never_env": env_name("NODE_DAG_PRUNE_RETAIN_ENV"),
+        "activation": (rust_const(src, "NODE_VALIDATOR_ACTIVATION_HEIGHT_ENV"),
+                       rust_const(src, "NODE_VALIDATOR_ACTIVATION_HEIGHT_VALUE")),
+        "registry_env": rust_const(src, "NODE_VALIDATOR_REGISTRY_ENV"),
+        "never_env": rust_const(src, "NODE_DAG_PRUNE_RETAIN_ENV"),
     }
-    names = [consts["key_file_env"], consts["consensus"][0][0], consts["activation"][0],
-             consts["registry_env"], consts["never_env"]]
-    if len(set(names)) != len(names):
-        raise Refused("launch", f"node.rs launch variables are not distinct: {', '.join(names)}")
-    return consts
 
 
 def set_in_section(text, section, key, value):

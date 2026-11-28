@@ -9,7 +9,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
-import { R1007, checkReference, compare, plan, summarize, wrongGenesis } from "./chain-agreement.mjs";
+import { R1007, checkLaunchConstants, checkReference, compare, plan, summarize, wrongGenesis } from "./chain-agreement.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.join(here, "..", "..", "..");
@@ -273,5 +273,37 @@ describe("the cross-arch label", () => {
     const r = compare([summary("x86_64"), summary("aarch64", verdict({ heights: [0, 1000, 2000, 3000, 4000, 5000, 5400] }))]);
     expect(r.label).toMatch(/\(agreement to height 5000\)$/);
     expect(r.heights).toEqual({ x86_64: 5342, aarch64: 5400 });
+  });
+});
+
+// Review fix (P1, round 1): the base's cold-sync.py reads the node launch env from the head's
+// src-tauri/src/node.rs (the base's harness, the head's data). plan refuses a node.rs whose launch
+// constants are not shaped like the app's (CITRATE_* names, a plain key file name, integer values),
+// so a head cannot put PATH, a loader variable or a path into the env of the process that produces
+// the agreement evidence. (cold-sync.py is class C, so the check lives here, in the base's copy.)
+describe("plan shape-checks the node.rs launch constants", () => {
+  const nodeRs = fs.readFileSync(path.join(repo, "src-tauri", "src", "node.rs"), "utf8");
+  const swap = (name, value) => nodeRs.replace(new RegExp(`const ${name}: &str = "[^"]*";`), `const ${name}: &str = "${value}";`);
+
+  it("the app's node.rs is accepted", () => {
+    expect(checkLaunchConstants(nodeRs).consensus).toEqual([["CITRATE_BLOCK_V2", "1"]]);
+  });
+
+  it.each([
+    ["NODE_BLOCK_V2_ENV", "LD_PRELOAD"],
+    ["NODE_BLOCK_V2_ENV", "PATH"],
+    ["NODE_STORAGE_KEY_FILE_ENV", "HOME"],
+    ["NODE_VALIDATOR_REGISTRY_ENV", "DYLD_INSERT_LIBRARIES"],
+    ["NODE_VALIDATOR_ACTIVATION_HEIGHT_ENV", "CITRATE_METRICS_ADDR"],
+    ["NODE_VALIDATOR_REGISTRY_ENV", "CITRATE_BLOCK_V2"],
+    ["NODE_BLOCK_V2_VALUE", "/tmp/x.so"],
+    ["NODE_VALIDATOR_ACTIVATION_HEIGHT_VALUE", "2000; rm"],
+    ["NODE_STORAGE_KEY_FILE", "../../evidence/key"],
+  ])("%s = %s is refused", (name, value) => {
+    expect(() => checkLaunchConstants(swap(name, value))).toThrow(/node\.rs/);
+  });
+
+  it("a node.rs without a constant is refused (fail closed)", () => {
+    expect(() => checkLaunchConstants(nodeRs.replace(/const NODE_BLOCK_V2_ENV: &str = "[^"]*";/, ""))).toThrow(/NODE_BLOCK_V2_ENV/);
   });
 });
