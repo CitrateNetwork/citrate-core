@@ -153,6 +153,11 @@ const cluster = (f, ...extra) => runScript(f, "build-cluster-daemon.sh", ["--clu
 const kubo = (f, ...extra) => runScript(f, "build-component.sh", ["kubo", "--target", HOST, "--out-dir", f.out, ...extra]);
 const installed = (f, name) => path.join(f.out, `${name}-${HOST}`);
 
+const checkRepro = (f, ...extra) =>
+  runScript(f, "check-reproducible.sh", ["cluster-daemon", "--checkout", f.co, "--target", HOST, ...extra], {
+    TMPDIR: path.join(f.root, "tmp"),
+  });
+
 describe.skipIf(!CAN_RUN)("build-component.sh: build at the pin, install only a matching digest", { timeout: 60_000 }, () => {
   it("builds the pinned rev, not the checkout's HEAD, and records the full rev and digest", () => {
     const f = fixture();
@@ -318,14 +323,9 @@ describe.skipIf(!CAN_RUN)("build-component.sh: build at the pin, install only a 
     expect(r.stderr).toMatch(/digest mismatch for kubo/);
     expect(fs.existsSync(installed(f, "ipfs"))).toBe(false);
   });
-});
 
-const checkRepro = (f, ...extra) =>
-  runScript(f, "check-reproducible.sh", ["cluster-daemon", "--checkout", f.co, "--target", HOST, ...extra], {
-    TMPDIR: path.join(f.root, "tmp"),
-  });
-
-describe.skipIf(!CAN_RUN)("check-reproducible.sh: two clean builds in two build roots", { timeout: 60_000 }, () => {
+  // Nested so it shares the block's CAN_RUN guard (git, bash, tar, shasum, curl on the host).
+  describe("check-reproducible.sh: two clean builds in two build roots", () => {
   it("fails when the bytes depend on the build root, and names both digests", () => {
     const f = fixture();
     fs.mkdirSync(path.join(f.root, "tmp"));
@@ -365,4 +365,5 @@ describe.skipIf(!CAN_RUN)("check-reproducible.sh: two clean builds in two build 
     expect(r.status).not.toBe(0);
     expect(r.stderr).toMatch(/only cargo components/);
   });
+});
 });
