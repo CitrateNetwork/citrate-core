@@ -565,6 +565,171 @@ fn packages_must_be_pinned() {
     assert_malformed(refused(&bad_ident), "identifier");
 }
 
+fn accepted(json: &str) {
+    let key = TestKey::generate();
+    verify_subregistry(json.as_bytes(), &sign(&key, json), &root(&key), None, NOW)
+        .unwrap_or_else(|e| panic!("expected accepted, got {e:?}"));
+}
+
+const DIGEST: &str = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+#[test]
+fn npm_pins_are_one_exact_semver_release() {
+    for v in [
+        "1.2.3",
+        "0.4.2",
+        "1.0.0-rc.1",
+        "1.0.0-beta.2+build.7",
+        "10.20.30",
+    ] {
+        accepted(&doc(
+            1,
+            &[package_entry("com.example/pkg", "npm", "@example/pkg", v)],
+        ));
+    }
+    // Wildcards, partial versions and dist-tags all resolve to different releases over time.
+    for v in [
+        "1.x",
+        "1.2.x",
+        "1.2.*",
+        "1",
+        "1.2",
+        "next",
+        "beta",
+        "canary",
+        "x",
+        "v1.2.3",
+        "01.2.3",
+        "1.2.3-01",
+        "1.2.3-",
+        "1.2.3+",
+        "1.2.3-rc..1",
+        "1.2.3.4",
+    ] {
+        let json = doc(
+            1,
+            &[package_entry("com.example/pkg", "npm", "@example/pkg", v)],
+        );
+        assert_malformed(refused(&json), "pinned");
+    }
+}
+
+#[test]
+fn pypi_pins_are_one_exact_pep440_release() {
+    for v in [
+        "1.0",
+        "2.1.0",
+        "1.0a1",
+        "1.0b2",
+        "1.0rc3",
+        "1.0.post1",
+        "1.0.dev4",
+        "1!2.0",
+        "1.0+local.7",
+    ] {
+        accepted(&doc(
+            1,
+            &[package_entry("com.example/pkg", "pypi", "example-pkg", v)],
+        ));
+    }
+    for v in [
+        "next",
+        "1.*",
+        "1.0.*",
+        "==1.0",
+        "~=1.0",
+        "1.0a",
+        "1.0.post",
+        "1.0rc",
+        "a1.0",
+        "1.0+UPPER",
+        "1.0.dev1.post1",
+    ] {
+        let json = doc(
+            1,
+            &[package_entry("com.example/pkg", "pypi", "example-pkg", v)],
+        );
+        assert_malformed(refused(&json), "pinned");
+    }
+}
+
+#[test]
+fn oci_pins_are_digests_and_identifiers_carry_no_tag() {
+    accepted(&doc(
+        1,
+        &[package_entry(
+            "com.example/img",
+            "oci",
+            "ghcr.io/example/mcp",
+            DIGEST,
+        )],
+    ));
+    accepted(&doc(
+        1,
+        &[package_entry(
+            "com.example/img",
+            "oci",
+            "registry.example.com:5000/example/mcp",
+            DIGEST,
+        )],
+    ));
+    // A tag can be re-pushed with different content.
+    for v in ["1.0.0", "latest", "sha256:ABC", "sha256:0123", "sha512:00"] {
+        let json = doc(
+            1,
+            &[package_entry(
+                "com.example/img",
+                "oci",
+                "ghcr.io/example/mcp",
+                v,
+            )],
+        );
+        assert_malformed(refused(&json), "pinned");
+    }
+    for ident in [
+        "ghcr.io/example/mcp:latest",
+        "ghcr.io/example/mcp@sha256:00",
+    ] {
+        let json = doc(1, &[package_entry("com.example/img", "oci", ident, DIGEST)]);
+        assert_malformed(refused(&json), "identifier");
+    }
+}
+
+#[test]
+fn remote_urls_need_a_parsed_dns_host() {
+    for url in [
+        "https://mcp.notion.com/mcp",
+        "https://mcp.notion.com:8443/mcp",
+        "https://mcp.notion.com",
+        "https://mcp.notion.com?x=1",
+    ] {
+        accepted(&doc(
+            1,
+            &[remote_entry("com.notion/mcp", url, "verified_brand")],
+        ));
+    }
+    for url in [
+        "https://:443/mcp",
+        "https://:/mcp",
+        "https://localhost/mcp",
+        "https://127.0.0.1/mcp",
+        "https://[::1]/mcp",
+        "https://mcp.notion.com:0/mcp",
+        "https://mcp.notion.com:65536/mcp",
+        "https://mcp.notion.com:abc/mcp",
+        "https://mcp.notion.com:/mcp",
+        "https://.notion.com/mcp",
+        "https://mcp..notion.com/mcp",
+        "https://-mcp.notion.com/mcp",
+        "https://mcp_x.notion.com/mcp",
+        "https://user:pw@mcp.notion.com/mcp",
+        "https://mcp.notion.com\\\\@evil.example/mcp",
+    ] {
+        let json = doc(1, &[remote_entry("com.notion/mcp", url, "verified_brand")]);
+        assert_malformed(refused(&json), "https");
+    }
+}
+
 #[test]
 fn names_are_registry_names_and_unique() {
     for name in [
