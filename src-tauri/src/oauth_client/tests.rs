@@ -166,9 +166,10 @@ fn capture() -> (Logs, LogSink) {
 /// A v2 (relay) manager with no dev file and a provider seam that must not be called.
 fn relay_mgr() -> (ConnectionManager, Logs) {
     let (logs, sink) = capture();
-    let mgr = ConnectionManager::new(Box::new(NoNetwork), tmp("nodev").join("oauth.dev.json"))
-        .with_v2(true)
-        .with_log(sink);
+    let mgr =
+        ConnectionManager::for_tests(Box::new(NoNetwork), tmp("nodev").join("oauth.dev.json"))
+            .with_v2(true)
+            .with_log(sink);
     (mgr, logs)
 }
 
@@ -255,6 +256,7 @@ fn release_build_ignores_dev_file() {
 }
 
 #[test]
+#[cfg(debug_assertions)]
 fn debug_build_still_reads_dev_file() {
     let dev = tmp("dev");
     std::fs::write(
@@ -420,7 +422,7 @@ fn public_pkce_mode_sends_verifier_only() {
         .lock()
         .unwrap()
         .push_back(Ok(r#"{"access_token":"FIXTURE-WP05-AT"}"#.to_string()));
-    let mgr = ConnectionManager::new(
+    let mgr = ConnectionManager::for_tests(
         Box::new(ProviderHttp(provider.clone())),
         tmp("nodev").join("none"),
     )
@@ -488,7 +490,7 @@ fn not_configured_reason_names_the_missing_registration() {
         .unwrap()
         .iter()
         .any(|l| l.starts_with("connections: notion not configured:") && l.contains("Notion")));
-    let off = ConnectionManager::new(Box::new(NoNetwork), tmp("nodev").join("none"));
+    let off = ConnectionManager::for_tests(Box::new(NoNetwork), tmp("nodev").join("none"));
     assert!(ALL_SERVICES.iter().all(|s| !off.is_configured(*s)));
 }
 
@@ -757,6 +759,7 @@ fn denied_consent_ends_the_flow_cleanly_and_nothing_is_connected() {
 // ---------------------------------------------------------------------------
 
 #[test]
+#[cfg(debug_assertions)]
 fn no_token_or_secret_reaches_an_ipc_payload_or_a_log_line() {
     let (logs, sink) = capture();
     let dev = tmp("dev-ipc");
