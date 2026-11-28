@@ -7,3 +7,5 @@
 /// L4-WP03: group chat history sealed on this device (D16).
 pub(crate) mod groups_history;
 pub(crate) mod hooks;
+/// L4-WP18a: media dropped, pasted or picked into a chat, sealed on this device (AR-E7.1).
+pub(crate) mod media_intake;
