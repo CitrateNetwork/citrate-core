@@ -587,6 +587,52 @@ fn oci_pins_are_digests_and_identifiers_carry_no_tag() {
 }
 
 #[test]
+fn package_identifiers_carry_no_selector_past_the_pin() {
+    for ident in ["files-mcp", "@example/files-mcp", "@a.b/c_d-e.f"] {
+        accepted(&doc(
+            1,
+            &[package_entry("com.example/pkg", "npm", ident, "1.0.0")],
+        ));
+    }
+    for ident in [
+        "foo@latest",
+        "foo@next",
+        "@scope/foo@1.x",
+        "github:org/repo",
+        "npm:other-pkg",
+        "https://evil.example/x.tgz",
+        "org/repo",
+        "@scope",
+        "@scope/",
+        "Foo",
+        "@/foo",
+    ] {
+        let json = doc(
+            1,
+            &[package_entry("com.example/pkg", "npm", ident, "1.0.0")],
+        );
+        assert_malformed(refused(&json), "identifier");
+    }
+    for ident in ["example-pkg", "Example.Pkg_2", "a"] {
+        accepted(&doc(
+            1,
+            &[package_entry("com.example/pkg", "pypi", ident, "1.0")],
+        ));
+    }
+    for ident in [
+        "pkg@https://evil.example/x.whl",
+        "a:b",
+        "a/b",
+        "-pkg",
+        "pkg-",
+        "@pkg",
+    ] {
+        let json = doc(1, &[package_entry("com.example/pkg", "pypi", ident, "1.0")]);
+        assert_malformed(refused(&json), "identifier");
+    }
+}
+
+#[test]
 fn remote_urls_need_a_parsed_dns_host() {
     for url in [
         "https://mcp.notion.com/mcp",
@@ -615,6 +661,13 @@ fn remote_urls_need_a_parsed_dns_host() {
         "https://mcp_x.notion.com/mcp",
         "https://user:pw@mcp.notion.com/mcp",
         "https://mcp.notion.com\\\\@evil.example/mcp",
+        // A WHATWG URL parser reads these hosts as IPv4 127.0.0.1.
+        "https://127.0.0.0x1/mcp",
+        "https://0x7f.0x1/mcp",
+        "https://0177.0.0.0x1/mcp",
+        "https://a.0x/mcp",
+        "https://a.0X7F/mcp",
+        "https://foo.localhost/mcp",
     ] {
         let json = doc(1, &[remote_entry("com.notion/mcp", url, "verified_brand")]);
         assert_malformed(refused(&json), "https");
@@ -630,6 +683,9 @@ fn names_are_registry_names_and_unique() {
         "com notion/mcp",
         "com.notion/mcp/x",
         "-a/b",
+        "io.x/..",
+        "io.x/.",
+        "a../b",
     ] {
         let json = doc(
             1,
@@ -654,6 +710,19 @@ fn curation_fields_are_checked() {
         "\"reviewedAt\":\"yesterday\"",
     );
     assert_malformed(refused(&bad_date), "reviewedAt");
+    for d in [
+        "2026-99-99",
+        "2026-00-10",
+        "2026-13-01",
+        "2026-11-00",
+        "2026-11-32",
+    ] {
+        let out_of_range = good(4).replace(
+            "\"reviewedAt\":\"2026-11-28\"",
+            &format!("\"reviewedAt\":\"{d}\""),
+        );
+        assert_malformed(refused(&out_of_range), "reviewedAt");
+    }
     let bad_sha = good(4).replace(&"cd".repeat(32), &"CD".repeat(32));
     assert_malformed(refused(&bad_sha), "toolSnapshotSha256");
 }
@@ -664,6 +733,13 @@ fn text_fields_are_bounded_and_free_of_control_characters() {
     assert_malformed(refused(&long), "description");
     let ctl = good(4).replace("Server com.notion/mcp", "Server\\u0007");
     assert_malformed(refused(&ctl), "title");
+    // Bidi overrides and zero-width characters can disguise a title in the Marketplace.
+    for esc in ["\\u202e", "\\u200b", "\\u2066", "\\ufeff", "\\u00ad"] {
+        let hidden = good(4).replace("Server com.notion/mcp", &format!("Notion{esc}"));
+        assert_malformed(refused(&hidden), "title");
+        let desc = good(4).replace(DESC, &format!("Search{esc} pages."));
+        assert_malformed(refused(&desc), "description");
+    }
 }
 
 #[test]
