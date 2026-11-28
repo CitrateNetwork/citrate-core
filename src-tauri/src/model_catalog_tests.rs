@@ -277,12 +277,12 @@ fn interrupted_catalog_downloads_are_listed_as_resumable() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     // A tracked partial: 10 of 40 bytes.
-    write_download_marker(&dir, "qwen.gguf", "hf:org/repo/qwen.gguf", 40, None).unwrap();
+    write_download_marker(&dir, "qwen.gguf", "hf:org/repo/qwen.gguf", 40).unwrap();
     std::fs::write(dir.join("qwen.gguf.part"), [0u8; 10]).unwrap();
     // An untracked stray .part (no marker → unknown origin → not offered).
     std::fs::write(dir.join("stray.gguf.part"), [0u8; 5]).unwrap();
     // A marker whose download has not written a byte yet.
-    write_download_marker(&dir, "new.gguf", "hf:org/repo/new.gguf", 100, None).unwrap();
+    write_download_marker(&dir, "new.gguf", "hf:org/repo/new.gguf", 100).unwrap();
 
     let mut got = read_partial_downloads(&dir);
     got.sort_by(|a, b| a.file.cmp(&b.file));
@@ -430,7 +430,7 @@ fn a_refused_catalog_download_leaves_the_running_downloads_marker_as_it_was() {
     std::fs::create_dir_all(&dir).unwrap();
     // A Models download of model A is running: its marker is written and it holds the lock.
     let lock = crate::model::DownloadGuard::acquire(&dir.join("tiny.gguf.part")).expect("lock");
-    write_download_marker(&dir, "tiny.gguf", "hf:org/a/tiny.gguf", 44, None).unwrap();
+    write_download_marker(&dir, "tiny.gguf", "hf:org/a/tiny.gguf", 44).unwrap();
     let before = std::fs::read(marker_path(&dir, "tiny.gguf")).unwrap();
     let body = gguf_body(6);
     let desc = tiny_descriptor("hf:org/b/tiny.gguf", &body);
@@ -442,11 +442,12 @@ fn a_refused_catalog_download_leaves_the_running_downloads_marker_as_it_was() {
 }
 
 /// Whether every resume-marker write in `src` (model_catalog.rs's production part) is the claim
-/// `download_and_verify` runs once it holds the file's download lock.
+/// `download_and_verify` runs once it holds the file's download lock. L5-WP03: every writer counts
+/// (`write_download_marker` and `write_download_marker_pinned`), not only the first.
 fn markers_written_under_the_lock(src: &str) -> Result<(), String> {
     let prod = src.split("#[cfg(test)]\nmod tests").next().unwrap_or(src);
     let calls: Vec<usize> = prod
-        .match_indices("write_download_marker(")
+        .match_indices("write_download_marker")
         .map(|(i, _)| i)
         .filter(|&i| !prod[..i].ends_with("pub fn "))
         .collect();
@@ -507,7 +508,12 @@ impl crate::oidc::HttpClient for Routes {
         self.seen.lock().unwrap_or_else(|e| e.into_inner()).push(url.to_string());
         for (prefix, answer) in &self.routes {
             if url.starts_with(prefix.as_str()) {
-                return answer.clone();
+                return match answer {
+                    Ok(body) => Ok(body.clone()),
+                    Err(crate::oidc::AuthError::Unauthorized) => Err(crate::oidc::AuthError::Unauthorized),
+                    Err(crate::oidc::AuthError::Rejected(code)) => Err(crate::oidc::AuthError::Rejected(*code)),
+                    Err(_) => Err(crate::oidc::AuthError::Network),
+                };
             }
         }
         Err(crate::oidc::AuthError::Network)
@@ -589,11 +595,11 @@ fn resolve_by_id_refuses_a_changed_sha_at_the_same_commit() {
     // The expectation comes from the resume marker the download wrote for that pinned id.
     let dir = catalog_tmp("pinned-marker");
     std::fs::create_dir_all(&dir).unwrap();
-    write_download_marker(&dir, "m.gguf", &id, 1234, Some(&first)).unwrap();
+    write_download_marker_pinned(&dir, "m.gguf", &id, 1234, Some(&first)).unwrap();
     assert_eq!(expected_sha_for(&dir, "m.gguf", &id).as_deref(), Some(first.as_str()));
     // A marker for another id (another commit, or an old unpinned one) sets no expectation.
     assert_eq!(expected_sha_for(&dir, "m.gguf", &format!("hf:{repo}/m.gguf@{COMMIT_A}")), None);
-    write_download_marker(&dir, "old.gguf", "hf:acme/cool-gguf/old.gguf", 9, None).unwrap();
+    write_download_marker(&dir, "old.gguf", "hf:acme/cool-gguf/old.gguf", 9).unwrap();
     assert_eq!(expected_sha_for(&dir, "old.gguf", "hf:acme/cool-gguf/old.gguf"), None);
     // The resume rows still read a marker without a sha (written before 0.6.0).
     assert!(read_partial_downloads(&dir).iter().any(|p| p.file == "old.gguf"));
@@ -835,4 +841,28 @@ fn hf_strings_are_bounded_and_links_are_https_only() {
     assert!(r.info.tags.len() <= 64, "{}", r.info.tags.len());
     assert_eq!(r.info.license.as_deref(), Some("other"));
     assert_eq!(r.commit, COMMIT_B);
+}
+
+#[test]
+fn a_catalog_hit_serializes_as_the_descriptor_plus_companions() {
+    let repo = "acme/vision-gguf";
+    let tree = format!(
+        "[{},{}]",
+        lfs("vision-Q4_0.gguf", &hex64('e'), 40),
+        lfs("mmproj-vision-F16.gguf", &hex64('f'), 6)
+    );
+    let http = Routes::new(vec![(tree_url(repo, COMMIT_B), Ok(tree))]);
+    let hits = hf_files(&http, repo, COMMIT_B, None).expect("tree");
+    let json = serde_json::to_value(&hits[0]).expect("json");
+    // The ModelDescriptor fields stay where the webview reads them (flattened, camelCase).
+    assert_eq!(json["id"], format!("hf:{repo}/vision-Q4_0.gguf@{COMMIT_B}"));
+    assert_eq!(json["revision"], COMMIT_B);
+    assert_eq!(json["sizeBytes"], 40);
+    assert_eq!(json["kind"], "gguf");
+    assert_eq!(json["companions"][0]["path"], "mmproj-vision-F16.gguf");
+    assert_eq!(json["companions"][0]["role"], "mmproj");
+    assert_eq!(json["companions"][0]["sha256"], hex64('f'));
+    // A hit without companions has no companions key (the pre-WP03 descriptor shape).
+    let gh = CatalogHit { model: hits[0].model.clone(), companions: Vec::new() };
+    assert!(serde_json::to_value(&gh).expect("json").get("companions").is_none());
 }
