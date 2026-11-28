@@ -110,7 +110,8 @@ describe("L0-WP08 route registry", () => {
     // registration and capture that navigation. Each one resolves, or is reserved in registry.ts.
     // Names come from: go("<id>") in any quote style (store.go, this.go, a go prop), a *_ROUTE
     // constant, a `route: "<id>"` field (coach ctas, alerts, controls links) outside the bridge,
-    // and the app_navigate tool's allowlist in store.ts.
+    // and the app_navigate tool's allowlist (in actions/l1/turn.ts since L0-WP07c; store.ts is also
+    // scanned so the list is found wherever it lives, and exactly one copy must exist).
     const targets = new Set<string>();
     const lit = /(["'`])([^"'`$]+)\1/.source;
     const patterns = [new RegExp(/\bgo\(\s*/.source + lit, "g"), new RegExp(/\b[A-Z][A-Z0-9_]*_ROUTE\s*=\s*/.source + lit, "g")];
@@ -123,9 +124,11 @@ describe("L0-WP08 route registry", () => {
       // The bridge's `route:` fields are policy routing (ask_first, …), not navigation; places.ts is the table itself.
       if (!rel.startsWith("bridge/") && rel !== "shell/places.ts") for (const m of text.matchAll(field)) targets.add(m[2]);
     }
-    const nav = readFileSync(join(SRC, "shell/store.ts"), "utf8").match(/\[([^\]]*)\]\.indexOf\(args\.route\)/);
-    expect(nav, "app_navigate allowlist").not.toBeNull();
-    for (const m of (nav?.[1] ?? "").matchAll(/["']([^"']+)["']/g)) targets.add(m[1]);
+    const navs = ["shell/actions/l1/turn.ts", "shell/store.ts"].flatMap((f) => [
+      ...readFileSync(join(SRC, f), "utf8").matchAll(/\[([^\]]*)\]\.indexOf\(args\.route\)/g),
+    ]);
+    expect(navs.length, "app_navigate allowlist").toBe(1);
+    for (const m of navs[0][1].matchAll(/["']([^"']+)["']/g)) targets.add(m[1]);
     // The scan reaches every form named above (a single-quoted cta, both route constants, the allowlist).
     for (const t of ["groups", "groups/cluster", "settings/work", "storage", "commissary", "groups/members"]) expect(targets, t).toContain(t);
     expect(targets.size).toBeGreaterThan(20);
