@@ -5,3 +5,5 @@
 //! `commands/l4.rs`. Modules that predate 0.6.0 keep their `mod` line in lib.rs.
 
 pub(crate) mod hooks;
+/// L4-WP18a: media dropped, pasted or picked into a chat, sealed on this device (AR-E7.1).
+pub(crate) mod media_intake;
