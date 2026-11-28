@@ -6,10 +6,12 @@
 
 pub(crate) mod hooks;
 
-// L5-WP02: the capability registry core (tests; a GGUF header writer shared by both suites).
+// L5-WP02: the capability registry core, its tests and a GGUF header writer they share.
 #[cfg(test)]
 mod gguf_fixture;
+pub(crate) mod gguf_meta;
 #[cfg(test)]
 mod gguf_meta_tests;
+pub(crate) mod model_caps;
 #[cfg(test)]
 mod model_caps_tests;

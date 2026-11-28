@@ -607,3 +607,34 @@ fn check_invariants(i: &CapInputs, c: &ModelCapabilities) {
         i.served.as_ref().map(|s| u64::from(s.ctx_size))
     );
 }
+
+#[test]
+fn an_onchain_entry_alone_adds_no_claim() {
+    let entry = crate::model_registry::RegistryModel {
+        id: format!("0x{}", "ab".repeat(32)),
+        name: "gemma-4-E4B".into(),
+        owner: format!("0x{}", "11".repeat(20)),
+        ipfs_cid: "bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi".into(),
+    };
+    let base = CapInputs {
+        id: format!("registry:{}", entry.id),
+        origin: Origin::Registry,
+        as_of_ms: NOW,
+        ..CapInputs::default()
+    };
+    let with = CapInputs {
+        onchain: Some(entry),
+        ..base.clone()
+    };
+    assert!(with.onchain.is_some());
+    let c = derive(&with);
+    assert_eq!(
+        c,
+        derive(&base),
+        "the registry stores a name, owner and CID only"
+    );
+    assert!(CapName::ALL
+        .iter()
+        .all(|cap| c.caps.get(*cap) == CapState::Unknown));
+    assert_eq!(c.origin, Origin::Registry);
+}
