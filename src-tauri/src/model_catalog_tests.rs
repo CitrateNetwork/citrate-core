@@ -49,6 +49,10 @@ fn hex64(c: char) -> String {
     std::iter::repeat_n(c, 64).collect()
 }
 
+/// A commit sha for the fixture repo `acme/cool-gguf`, and its repo facts (`/api/models/{repo}?`).
+const COMMIT_A: &str = "0123456789abcdef0123456789abcdef01234567";
+const INFO_A: &str = r#"{"id":"acme/cool-gguf","sha":"0123456789abcdef0123456789abcdef01234567","gated":false,"tags":["gguf"],"config":{}}"#;
+
 #[test]
 fn pct_encodes_query_reserved_chars_only() {
     assert_eq!(pct("gemma"), "gemma");
@@ -82,26 +86,28 @@ fn hf_search_resolves_gguf_files_and_skips_unverifiable() {
         ]"#
     );
     let http = FixtureHttp::new(&[
-        ("/tree/", tree.as_str()),
+        (format!("/tree/{COMMIT_A}").as_str(), tree.as_str()),
+        ("/models/acme/cool-gguf?", INFO_A),
         ("search=", r#"[{"id":"acme/cool-gguf"}]"#),
     ]);
 
     let out = hf_search(&http, "cool", None).expect("search resolves");
     // Only the one GGUF with a real LFS sha256 survives; README, no-lfs, and bad-oid are dropped.
     assert_eq!(out.len(), 1, "got {out:?}");
-    let d = &out[0];
-    assert_eq!(d.id, "hf:acme/cool-gguf/model-q4.gguf");
+    assert!(out[0].companions.is_empty());
+    let d = &out[0].model;
+    assert_eq!(d.id, format!("hf:acme/cool-gguf/model-q4.gguf@{COMMIT_A}"));
     assert_eq!(d.source, ModelSource::Hf);
     assert_eq!(d.repo, "acme/cool-gguf");
     assert_eq!(d.file, "model-q4.gguf");
-    assert_eq!(d.revision.as_deref(), Some("main"));
+    assert_eq!(d.revision.as_deref(), Some(COMMIT_A));
     assert_eq!(d.size_bytes, 4_590_807_392); // the LFS size, not the pointer size
     assert_eq!(d.sha256, sha.to_lowercase());
     assert_eq!(d.kind, ModelKind::Gguf);
-    // The derived download URL is the HF resolve path for this repo/rev/file.
+    // The derived download URL is the HF resolve path for this repo, at its commit, and file.
     assert_eq!(
-        d.download_url().as_deref(),
-        Some("https://huggingface.co/acme/cool-gguf/resolve/main/model-q4.gguf")
+        d.download_url(),
+        Some(format!("https://huggingface.co/acme/cool-gguf/resolve/{COMMIT_A}/model-q4.gguf"))
     );
 }
 
@@ -185,9 +191,12 @@ fn resolve_by_id_reresolves_a_fresh_descriptor() {
     let tree = format!(
         r#"[{{"path":"model-q4.gguf","size":1,"lfs":{{"oid":"{sha}","size":1234}}}}]"#
     );
-    let http = FixtureHttp::new(&[("/tree/", tree.as_str())]);
+    let http = FixtureHttp::new(&[
+        (format!("/tree/{COMMIT_A}").as_str(), tree.as_str()),
+        ("/models/acme/cool-gguf?", INFO_A),
+    ]);
 
-    // hf id → re-resolves via hf_files, matching by filename.
+    // hf id → re-resolves via hf_files at the repo's commit, matching by filename.
     let d = resolve_by_id(&http, "hf:acme/cool-gguf/model-q4.gguf", None).expect("resolves");
     assert_eq!(d.repo, "acme/cool-gguf");
     assert_eq!(d.file, "model-q4.gguf");
@@ -241,8 +250,11 @@ fn pba_l7b_013_hf_subdirectory_ggufs_resolve_and_select() {
     let tree = format!(
         r#"[{{"path":"Q4/model-q4.gguf","size":1,"lfs":{{"oid":"{sha}","size":99}}}}]"#
     );
-    // Only answers the CORRECT repo tree URL.
-    let http = FixtureHttp::new(&[("/models/acme/cool-gguf/tree/", tree.as_str())]);
+    // Only answers the CORRECT repo's facts and tree URL.
+    let http = FixtureHttp::new(&[
+        (format!("/models/acme/cool-gguf/tree/{COMMIT_A}").as_str(), tree.as_str()),
+        ("/models/acme/cool-gguf?", INFO_A),
+    ]);
     let d = resolve_by_id(&http, "hf:acme/cool-gguf/Q4/model-q4.gguf", None)
         .expect("a sub-directory GGUF resolves against owner/name");
     assert_eq!(d.repo, "acme/cool-gguf");
@@ -265,12 +277,12 @@ fn interrupted_catalog_downloads_are_listed_as_resumable() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     // A tracked partial: 10 of 40 bytes.
-    write_download_marker(&dir, "qwen.gguf", "hf:org/repo/qwen.gguf", 40).unwrap();
+    write_download_marker(&dir, "qwen.gguf", "hf:org/repo/qwen.gguf", 40, None).unwrap();
     std::fs::write(dir.join("qwen.gguf.part"), [0u8; 10]).unwrap();
     // An untracked stray .part (no marker → unknown origin → not offered).
     std::fs::write(dir.join("stray.gguf.part"), [0u8; 5]).unwrap();
     // A marker whose download has not written a byte yet.
-    write_download_marker(&dir, "new.gguf", "hf:org/repo/new.gguf", 100).unwrap();
+    write_download_marker(&dir, "new.gguf", "hf:org/repo/new.gguf", 100, None).unwrap();
 
     let mut got = read_partial_downloads(&dir);
     got.sort_by(|a, b| a.file.cmp(&b.file));
@@ -418,7 +430,7 @@ fn a_refused_catalog_download_leaves_the_running_downloads_marker_as_it_was() {
     std::fs::create_dir_all(&dir).unwrap();
     // A Models download of model A is running: its marker is written and it holds the lock.
     let lock = crate::model::DownloadGuard::acquire(&dir.join("tiny.gguf.part")).expect("lock");
-    write_download_marker(&dir, "tiny.gguf", "hf:org/a/tiny.gguf", 44).unwrap();
+    write_download_marker(&dir, "tiny.gguf", "hf:org/a/tiny.gguf", 44, None).unwrap();
     let before = std::fs::read(marker_path(&dir, "tiny.gguf")).unwrap();
     let body = gguf_body(6);
     let desc = tiny_descriptor("hf:org/b/tiny.gguf", &body);
@@ -468,5 +480,359 @@ fn tripwire_the_models_marker_is_written_only_under_the_download_lock() {
     assert!(guard < claim && claim < f.find("self.final_path().exists()").expect("check"), "lock, claim, check");
 }
 
-// L5-WP01 L5-CATALOG characterization (registry ci/characterization.d/l5.json).
-include!("lanes/l5/characterization/catalog_today_tests.rs");
+// L5-CATALOG characterization (L5-WP01, made stricter by L5-WP03; registry
+// ci/characterization.d/l5.json).
+include!("lanes/l5/characterization/catalog_commit_tests.rs");
+
+// ---- L5-WP03: commit pin, file roles, inspection, no repo code ---------------------------------
+
+/// A fixture client that answers exact URL prefixes in order and records every URL asked for, so a
+/// test can prove what was (and was never) fetched.
+struct Routes {
+    routes: Vec<(String, std::result::Result<String, crate::oidc::AuthError>)>,
+    seen: std::sync::Mutex<Vec<String>>,
+}
+
+impl Routes {
+    fn new(routes: Vec<(String, std::result::Result<String, crate::oidc::AuthError>)>) -> Self {
+        Routes { routes, seen: std::sync::Mutex::new(Vec::new()) }
+    }
+    fn seen(&self) -> Vec<String> {
+        self.seen.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+}
+
+impl crate::oidc::HttpClient for Routes {
+    fn get(&self, url: &str, _bearer: Option<&str>) -> std::result::Result<String, crate::oidc::AuthError> {
+        self.seen.lock().unwrap_or_else(|e| e.into_inner()).push(url.to_string());
+        for (prefix, answer) in &self.routes {
+            if url.starts_with(prefix.as_str()) {
+                return answer.clone();
+            }
+        }
+        Err(crate::oidc::AuthError::Network)
+    }
+    fn post_form(&self, _url: &str, _form: &[(&str, &str)]) -> std::result::Result<String, crate::oidc::AuthError> {
+        Err(crate::oidc::AuthError::Network)
+    }
+}
+
+const COMMIT_B: &str = "89abcdef0123456789abcdef0123456789abcdef";
+
+fn info_url(repo: &str) -> String {
+    format!("https://huggingface.co/api/models/{repo}?")
+}
+
+fn tree_url(repo: &str, commit: &str) -> String {
+    format!("https://huggingface.co/api/models/{repo}/tree/{commit}")
+}
+
+fn lfs(path: &str, sha: &str, size: u64) -> String {
+    format!(r#"{{"type":"file","path":"{path}","size":134,"lfs":{{"oid":"{sha}","size":{size}}}}}"#)
+}
+
+fn plain(path: &str) -> String {
+    format!(r#"{{"type":"file","path":"{path}","size":10,"oid":"abc"}}"#)
+}
+
+fn facts(repo: &str, commit: &str, extra: &str) -> String {
+    format!(r#"{{"id":"{repo}","sha":"{commit}"{extra}}}"#)
+}
+
+#[test]
+fn role_classifier_names_mmproj_draft_adapter() {
+    // Projectors: the `mmproj-*` prefix, any `mmproj` name part, or a header that says so.
+    assert_eq!(classify_role("mmproj-gemma-4-E4B-it-Q8_0.gguf", None), FileRole::Mmproj);
+    assert_eq!(classify_role("Q8/mmproj-model-f16.gguf", None), FileRole::Mmproj);
+    assert_eq!(classify_role("llava-v1.6-mmproj-f16.gguf", None), FileRole::Mmproj);
+    assert_eq!(classify_role("vision.gguf", Some("mmproj")), FileRole::Mmproj);
+    // Draft models: the `mtp-*` prefix.
+    assert_eq!(classify_role("mtp-gemma-4-E4B-it-Q4_0.gguf", None), FileRole::Draft);
+    assert_eq!(classify_role("MTP-gemma-4-E4B-it-Q4_0.gguf", None), FileRole::Draft);
+    // Adapters: `general.type = adapter` in the header.
+    assert_eq!(classify_role("my-lora.gguf", Some("adapter")), FileRole::Adapter);
+    // Weights: everything else that is a GGUF, including a model whose own name ends in `-mtp`
+    // (the owner's 2026-10-01 model: weights with built-in MTP heads, not a draft file).
+    assert_eq!(classify_role("gemma-4-E4B-it-Q4_0.gguf", None), FileRole::Weights);
+    assert_eq!(classify_role("Qwen3.8-27B-GSQ-RCO-IQ2_S-mtp.gguf", None), FileRole::Weights);
+    assert_eq!(classify_role("model.gguf", Some("model")), FileRole::Weights);
+    // Not a GGUF at all: other.
+    for p in ["README.md", "config.json", "model.safetensors", "pytorch_model.bin", "modeling_x.py"] {
+        assert_eq!(classify_role(p, None), FileRole::Other, "{p}");
+    }
+    // The quant tag is read from the file name.
+    assert_eq!(quant_of("gemma-4-E4B-it-Q4_0.gguf").as_deref(), Some("Q4_0"));
+    assert_eq!(quant_of("mmproj-gemma-4-E4B-it-BF16.gguf").as_deref(), Some("BF16"));
+    assert_eq!(quant_of("Qwen3.8-27B-GSQ-RCO-IQ2_S-mtp.gguf").as_deref(), Some("IQ2_S"));
+    assert_eq!(quant_of("llama-3-8b.Q5_K_M.gguf").as_deref(), Some("Q5_K_M"));
+    assert_eq!(quant_of("model.gguf"), None);
+}
+
+#[test]
+fn resolve_by_id_refuses_a_changed_sha_at_the_same_commit() {
+    let repo = "acme/cool-gguf";
+    let first = hex64('a');
+    let now = hex64('b');
+    let id = format!("hf:{repo}/m.gguf@{COMMIT_B}");
+    let http = Routes::new(vec![(
+        tree_url(repo, COMMIT_B),
+        Ok(format!("[{}]", lfs("m.gguf", &now, 1234))),
+    )]);
+    // The download began against `first`; the same commit now reports `now`: refused, honestly.
+    let err = resolve_by_id_expecting(&http, &id, Some(&first), None).expect_err("refused");
+    assert!(err.contains("different checksum"), "{err}");
+    assert!(err.contains(&COMMIT_B[..7]), "{err}");
+    // The same sha resolves; no expectation (a fresh download) resolves too.
+    assert_eq!(resolve_by_id_expecting(&http, &id, Some(&now), None).expect("same").sha256, now);
+    assert_eq!(resolve_by_id(&http, &id, None).expect("fresh").sha256, now);
+
+    // The expectation comes from the resume marker the download wrote for that pinned id.
+    let dir = catalog_tmp("pinned-marker");
+    std::fs::create_dir_all(&dir).unwrap();
+    write_download_marker(&dir, "m.gguf", &id, 1234, Some(&first)).unwrap();
+    assert_eq!(expected_sha_for(&dir, "m.gguf", &id).as_deref(), Some(first.as_str()));
+    // A marker for another id (another commit, or an old unpinned one) sets no expectation.
+    assert_eq!(expected_sha_for(&dir, "m.gguf", &format!("hf:{repo}/m.gguf@{COMMIT_A}")), None);
+    write_download_marker(&dir, "old.gguf", "hf:acme/cool-gguf/old.gguf", 9, None).unwrap();
+    assert_eq!(expected_sha_for(&dir, "old.gguf", "hf:acme/cool-gguf/old.gguf"), None);
+    // The resume rows still read a marker without a sha (written before 0.6.0).
+    assert!(read_partial_downloads(&dir).iter().any(|p| p.file == "old.gguf"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn custom_code_is_flagged_and_never_fetched() {
+    let repo = "acme/custom";
+    let tree = format!(
+        "[{},{},{},{}]",
+        plain("config.json"),
+        plain("modeling_custom.py"),
+        plain("configuration_custom.py"),
+        lfs("custom-Q4_0.gguf", &hex64('c'), 4000)
+    );
+    let auto_map = r#","config":{"auto_map":{"AutoModelForCausalLM":"modeling_custom.CustomForCausalLM"}},"tags":["custom_code"]"#;
+    let http = Routes::new(vec![
+        (info_url(repo), Ok(facts(repo, COMMIT_B, auto_map))),
+        (tree_url(repo, COMMIT_B), Ok(tree.clone())),
+    ]);
+    let ins = inspect(&http, repo, None, false, 1).expect("inspects");
+    assert!(ins.custom_code);
+    assert!(ins.warnings.iter().any(|w| w.contains("code") && w.contains("never")), "{:?}", ins.warnings);
+    for f in ins.files.iter().filter(|f| f.path.ends_with(".py")) {
+        assert_eq!(f.role, FileRole::Other, "{}", f.path);
+    }
+    // Only the repo facts and the tree were read: no `.py` file and no resolve URL, ever.
+    let seen = http.seen();
+    assert_eq!(seen.len(), 2, "{seen:?}");
+    assert!(seen.iter().all(|u| !u.contains(".py") && !u.contains("/resolve/")), "{seen:?}");
+    // The GGUF weights stay the only thing offered.
+    let hits = hf_files(&http, repo, COMMIT_B, None).expect("tree");
+    assert_eq!(hits.iter().map(|h| h.model.file.as_str()).collect::<Vec<_>>(), vec!["custom-Q4_0.gguf"]);
+
+    // Each signal alone is enough: a `.py` in the tree, `config.auto_map`, the `custom_code` tag.
+    let cases = [
+        ("", tree.clone(), true),
+        (r#","config":{"auto_map":{"AutoConfig":"x.Y"}}"#, format!("[{}]", plain("config.json")), true),
+        (r#","tags":["custom_code"]"#, format!("[{}]", plain("config.json")), true),
+        (r#","config":{"model_type":"llama"},"tags":["gguf"]"#, format!("[{}]", plain("config.json")), false),
+    ];
+    for (extra, tree, want) in cases {
+        let http = Routes::new(vec![
+            (info_url(repo), Ok(facts(repo, COMMIT_B, extra))),
+            (tree_url(repo, COMMIT_B), Ok(tree)),
+        ]);
+        assert_eq!(inspect(&http, repo, None, false, 1).expect("inspects").custom_code, want, "{extra}");
+    }
+}
+
+#[test]
+fn pickle_and_bin_files_are_never_descriptors() {
+    let repo = "acme/pickles";
+    let tree = format!(
+        "[{},{},{},{},{}]",
+        lfs("pytorch_model.bin", &hex64('1'), 100),
+        lfs("model.pt", &hex64('2'), 100),
+        lfs("model.ckpt", &hex64('3'), 100),
+        lfs("tokenizer.pkl", &hex64('4'), 100),
+        lfs("model.safetensors", &hex64('5'), 100)
+    );
+    let http = Routes::new(vec![
+        ("https://huggingface.co/api/models?search=".to_string(), Ok(format!(r#"[{{"id":"{repo}"}}]"#))),
+        (info_url(repo), Ok(facts(repo, COMMIT_B, ""))),
+        (tree_url(repo, COMMIT_B), Ok(tree)),
+    ]);
+    assert!(hf_files(&http, repo, COMMIT_B, None).expect("tree").is_empty());
+    assert!(hf_search(&http, "pickles", None).expect("search").is_empty());
+    assert!(resolve_by_id(&http, &format!("hf:{repo}/pytorch_model.bin@{COMMIT_B}"), None).is_err());
+    let ins = inspect(&http, repo, None, false, 1).expect("inspects");
+    assert_eq!(ins.files.len(), 5);
+    assert!(ins.files.iter().all(|f| f.role == FileRole::Other), "{:?}", ins.files);
+    assert!(ins.warnings.iter().any(|w| w.contains("pickle")), "{:?}", ins.warnings);
+    assert!(ins.warnings.iter().any(|w| w.contains("No GGUF weights")), "{:?}", ins.warnings);
+    assert!(http.seen().iter().all(|u| !u.contains("/resolve/")));
+}
+
+#[test]
+fn inspect_without_token_on_gated_repo_says_token_needed() {
+    let repo = "acme/gated";
+    let needs_token = crate::hf_auth::FetchError::Gated { token_sent: false }.to_string();
+    let tree = format!("[{}]", lfs("gated-Q4_0.gguf", &hex64('9'), 99));
+    // A gated repo: its facts and tree read without a token (Hugging Face answers 200), and the
+    // inspection says a token is needed before the download.
+    let http = Routes::new(vec![
+        (info_url(repo), Ok(facts(repo, COMMIT_B, r#","gated":"manual","cardData":{"license":"llama3.2"}"#))),
+        (tree_url(repo, COMMIT_B), Ok(tree.clone())),
+    ]);
+    let ins = inspect(&http, repo, None, false, 1).expect("inspects");
+    assert_eq!(ins.license.gated, Some(true));
+    assert!(ins.warnings.contains(&needs_token), "{:?}", ins.warnings);
+    // With Hugging Face connected the warning says the connected token is used instead.
+    let ins = inspect(&http, repo, None, true, 1).expect("inspects");
+    assert!(!ins.warnings.contains(&needs_token), "{:?}", ins.warnings);
+    assert!(ins.warnings.iter().any(|w| w.contains("connected Hugging Face token")), "{:?}", ins.warnings);
+
+    // A private (or missing) repo: Hugging Face answers 401 or 403 to the facts read.
+    for refusal in [crate::oidc::AuthError::Unauthorized, crate::oidc::AuthError::Rejected(403)] {
+        let http = Routes::new(vec![(info_url(repo), Err(refusal))]);
+        assert_eq!(inspect(&http, repo, None, false, 1).expect_err("gated"), needs_token);
+        assert_eq!(resolve_by_id(&http, &format!("hf:{repo}/gated-Q4_0.gguf"), None).expect_err("gated"), needs_token);
+    }
+}
+
+#[test]
+fn inspect_lists_roles_sizes_licence_and_capabilities() {
+    let repo = "acme/vision-gguf";
+    let tree = format!(
+        "[{},{},{}]",
+        plain("README.md"),
+        lfs("vision-Q4_0.gguf", &hex64('e'), 4_000_000_000),
+        lfs("mmproj-vision-F16.gguf", &hex64('f'), 600_000_000)
+    );
+    let extra = r#","pipeline_tag":"image-text-to-text","gated":false,"cardData":{"license":"apache-2.0"},"gguf":{"architecture":"gemma3","context_length":131072},"tags":["gguf"],"config":{}"#;
+    let http = Routes::new(vec![
+        (info_url(repo), Ok(facts(repo, COMMIT_B, extra))),
+        (tree_url(repo, COMMIT_B), Ok(tree)),
+    ]);
+    let ins = inspect(&http, repo, None, false, 7).expect("inspects");
+    assert_eq!(ins.repo, repo);
+    assert_eq!(ins.commit, COMMIT_B);
+    assert!(!ins.custom_code);
+    let rows: Vec<(&str, FileRole, u64, Option<&str>)> = ins
+        .files
+        .iter()
+        .map(|f| (f.path.as_str(), f.role, f.size_bytes, f.quant.as_deref()))
+        .collect();
+    assert_eq!(
+        rows,
+        vec![
+            ("README.md", FileRole::Other, 10, None),
+            ("vision-Q4_0.gguf", FileRole::Weights, 4_000_000_000, Some("Q4_0")),
+            ("mmproj-vision-F16.gguf", FileRole::Mmproj, 600_000_000, Some("F16")),
+        ]
+    );
+    assert_eq!(ins.files[1].sha256.as_deref(), Some(hex64('e').as_str()));
+    assert_eq!(ins.files[0].sha256, None, "a non-LFS file carries no sha256 claim");
+    assert_eq!(ins.license.spdx.as_deref(), Some("Apache-2.0"));
+    assert_eq!(ins.license.gated, Some(false));
+    // The capability record is WP02's derive over these facts, for the weights at this commit.
+    assert_eq!(ins.caps.id, format!("hf:{repo}/vision-Q4_0.gguf@{COMMIT_B}"));
+    assert_eq!(ins.caps.caps.vision, crate::lanes::l5::model_caps::CapState::Yes);
+    assert_eq!(ins.caps.context.trained_tokens, Some(131_072));
+    assert!(ins.warnings.is_empty(), "{:?}", ins.warnings);
+    // The JSON is the frozen camelCase shape (L5 section 3.1).
+    let json = serde_json::to_value(&ins).expect("json");
+    for k in ["repo", "commit", "files", "license", "caps", "customCode", "warnings"] {
+        assert!(json.get(k).is_some(), "{k}");
+    }
+    assert_eq!(json["files"][2]["role"], "mmproj");
+    assert_eq!(json["files"][1]["sizeBytes"], 4_000_000_000u64);
+}
+
+#[test]
+fn inspect_at_a_revision_reads_that_commit_and_refuses_another() {
+    let repo = "acme/cool-gguf";
+    let at = format!("https://huggingface.co/api/models/{repo}/revision/{COMMIT_B}?");
+    let tree = format!("[{}]", lfs("m-Q4_0.gguf", &hex64('a'), 5));
+    let http = Routes::new(vec![
+        (at.clone(), Ok(facts(repo, COMMIT_B, ""))),
+        (tree_url(repo, COMMIT_B), Ok(tree.clone())),
+    ]);
+    assert_eq!(inspect(&http, repo, Some(COMMIT_B), false, 1).expect("inspects").commit, COMMIT_B);
+    assert!(http.seen()[0].starts_with(&at));
+    // Hugging Face answering for another commit than the one asked for is refused.
+    let http = Routes::new(vec![(at, Ok(facts(repo, COMMIT_A, ""))), (tree_url(repo, COMMIT_A), Ok(tree))]);
+    let err = inspect(&http, repo, Some(COMMIT_B), false, 1).expect_err("another commit");
+    assert!(err.contains("commit"), "{err}");
+}
+
+#[test]
+fn bad_repos_revisions_and_commits_are_refused_before_any_fetch() {
+    let http = Routes::new(vec![]);
+    for repo in ["", "acme", "acme/", "/x", "acme/x/y", "../x", "acme/..", "acme/x?y=1", "acme/x#y", "acme/x y", "acme\\x"] {
+        assert!(inspect(&http, repo, None, false, 1).is_err(), "{repo:?}");
+    }
+    for rev in ["main", "v1.0", &COMMIT_B[..39], &COMMIT_B.to_uppercase(), "../../x"] {
+        assert!(inspect(&http, "acme/x", Some(rev), false, 1).is_err(), "{rev:?}");
+    }
+    assert!(http.seen().is_empty(), "{:?}", http.seen());
+    // Hugging Face answering without a commit (an API shape change) fails resolution honestly.
+    for extra in [r#"{"id":"acme/x"}"#, r#"{"id":"acme/x","sha":"main"}"#, r#"{"id":"acme/x","sha":"0123"}"#] {
+        let http = Routes::new(vec![(info_url("acme/x"), Ok(extra.to_string()))]);
+        let err = resolve_by_id(&http, "hf:acme/x/m.gguf", None).expect_err("no commit");
+        assert!(err.contains("commit"), "{err}");
+        assert_eq!(http.seen().len(), 1, "no tree read without a commit");
+    }
+    // A search hit whose id is not an `owner/name` slug is skipped, never fetched.
+    let http = Routes::new(vec![(
+        "https://huggingface.co/api/models?search=".to_string(),
+        Ok(r#"[{"id":"../../etc"},{"id":"a/b?x=1"}]"#.to_string()),
+    )]);
+    assert!(hf_search(&http, "x", None).expect("search").is_empty());
+    assert_eq!(http.seen().len(), 1);
+    // A tree path that could escape the repo or break the URL is never offered.
+    let tree = format!(
+        "[{},{},{}]",
+        lfs("../evil.gguf", &hex64('1'), 1),
+        lfs("a/./b.gguf", &hex64('2'), 1),
+        lfs("x?y.gguf", &hex64('3'), 1)
+    );
+    let http = Routes::new(vec![(tree_url("acme/x", COMMIT_B), Ok(tree))]);
+    assert!(hf_files(&http, "acme/x", COMMIT_B, None).expect("tree").is_empty());
+    assert!(hf_files(&http, "acme/x", "main", None).is_err(), "a tree is read at a commit only");
+}
+
+#[test]
+fn ids_with_a_commit_map_to_their_file() {
+    assert_eq!(model_file_from_id(&format!("hf:acme/x/m.gguf@{COMMIT_B}")).unwrap(), "m.gguf");
+    assert_eq!(model_file_from_id(&format!("hf:acme/x/Q4/m.gguf@{COMMIT_B}")).unwrap(), "m.gguf");
+    // Back-compat: an id without a commit still maps (resume markers and the Models list).
+    assert_eq!(model_file_from_id("hf:acme/x/m.gguf").unwrap(), "m.gguf");
+    // A suffix that is not a commit is not stripped, and a path that is not a .gguf is malformed.
+    for bad in ["hf:acme/x/m.gguf@main", "hf:acme/x/m.gguf@", "hf:acme/x/m.bin", &format!("hf:acme/x/m.py@{COMMIT_B}")] {
+        assert!(model_file_from_id(bad).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn hf_strings_are_bounded_and_links_are_https_only() {
+    let repo = "acme/noisy";
+    let long = "x".repeat(10_000);
+    let tags: Vec<String> = (0..500).map(|i| format!("\"t{i}\"")).collect();
+    let extra = format!(
+        r#","pipeline_tag":"{long}","cardData":{{"license":"other","license_name":"{long}","license_link":"http://example.com/l"}},"tags":[{}],"gguf":{{"chat_template":"{}"}}"#,
+        tags.join(","),
+        "y".repeat(300 * 1024)
+    );
+    let http = Routes::new(vec![
+        (info_url(repo), Ok(facts(repo, COMMIT_B, &extra))),
+        (tree_url(repo, COMMIT_B), Ok("[]".to_string())),
+    ]);
+    let r = hf_repo(&http, repo, None, None).expect("facts");
+    assert_eq!(r.info.pipeline_tag, None, "an oversized field is dropped, not trusted");
+    assert_eq!(r.info.license_name, None);
+    assert_eq!(r.info.license_link, None, "only an https link is kept");
+    assert_eq!(r.info.chat_template, None, "a template over 256 KiB is dropped");
+    assert!(r.info.tags.len() <= 64, "{}", r.info.tags.len());
+    assert_eq!(r.info.license.as_deref(), Some("other"));
+    assert_eq!(r.commit, COMMIT_B);
+}
