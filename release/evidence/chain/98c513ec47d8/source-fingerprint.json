@@ -2,14 +2,14 @@
   "$comment": "LQ-WP06 source fingerprint (release/evidence/chain/README.md). Recompute: python3 -I scripts/ci/lq/consensus-source-fingerprint.py --chain <citrate-chain checkout> --rev 98c513ec47d8055a4a36ae48a507f62f9b736af0 --base 68434069de707e8454a1313a1f2e20ba449300f5 --json",
   "rev": "98c513ec47d8055a4a36ae48a507f62f9b736af0",
   "tree": "dd5507596108bba52006f9448c23197942a88c6e",
-  "rules_fp": "0x1ac617a17881a2252a1608bd793fb367aabb2eeb1fe3ee4c4f608d1660f9b24a",
-  "node_fp": "0xdb557eddbee63c1314d1ec61a7ae45f197e73abebbaad902fff5b0ef1f2b77c9",
+  "rules_fp": "0x97424a0a30471fb011715cb3b3c6ea2e2a00d5154d330336508622c283829a46",
+  "node_fp": "0x7e4281bf2a487468e8ba96cb72416bac2174b5d7747f53243d2e397c533fd51d",
   "toolchain": "1.96.0",
   "lock_fp": "0x5a3bea448cf244a42a5f5637d2c8d0a682703049ae1b97dbe00166c908b7cefd",
   "files": {
-    "A": 2061,
+    "A": 2062,
     "B": 332,
-    "none": 982,
+    "none": 981,
     "lock_closure_packages": 704
   },
   "promoted": [
@@ -20,8 +20,8 @@
   "base": {
     "rev": "68434069de707e8454a1313a1f2e20ba449300f5",
     "tree": "c7089dd055c8ef565f69df9c05970fe9955f992d",
-    "rules_fp": "0x1ac617a17881a2252a1608bd793fb367aabb2eeb1fe3ee4c4f608d1660f9b24a",
-    "node_fp": "0xf90569628528afbb6b36b33ab67e73e10090ebbf3663df5f9c076da15e4b557e",
+    "rules_fp": "0x97424a0a30471fb011715cb3b3c6ea2e2a00d5154d330336508622c283829a46",
+    "node_fp": "0xbf150bf66c06e87beb3d6a6f3311c2768697ad3f06e228a42f6207411ea2764b",
     "rules_equal": true,
     "node_equal": false,
     "changed": {

@@ -45,6 +45,8 @@
         "Cargo.toml",
         "Cargo.lock",
         "rust-toolchain.toml",
+        "**/.cargo/config",
+        "**/.cargo/config.toml",
         "tools/replay-ref/",
         "tools/mergeset-ref/"
       ]

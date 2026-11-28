@@ -123,6 +123,11 @@ def git(chain, *args):
 
 
 def resolve(chain, rev):
+    # A checkout git cannot read (not a repo, unsafe ownership, broken metadata) is a failure (1),
+    # never "rev not here" (3): only a readable repo without the commit may be skipped by a caller.
+    g = subprocess.run(["git", "-C", chain, "rev-parse", "--git-dir"], capture_output=True)
+    if g.returncode != 0:
+        raise Fail(f"{chain} is not a readable git checkout: {g.stderr.decode(errors='replace').strip()}")
     r = subprocess.run(["git", "-C", chain, "rev-parse", "--verify", "--quiet", f"{rev}^{{commit}}"], capture_output=True)
     if r.returncode != 0 or not r.stdout.strip():
         raise Fail(f"the checkout {chain} does not have the rev {rev} (git -C {chain} fetch origin)", 3)
@@ -138,6 +143,10 @@ def tree_entries(chain, rev):
             continue
         meta, path = rec.split(b"\t", 1)
         mode, _kind, oid = meta.split(b" ")
+        if b"\n" in path:
+            # The pre-image is one "<mode> <oid> <path>\n" line per entry; a newline in a path would
+            # make two trees serialize alike. Refuse it (fail closed).
+            raise Fail(f"a path with a newline is in the tree ({path!r}); refusing to fingerprint")
         out.append((mode, oid, path))
     return out
 
@@ -201,7 +210,10 @@ def lock_fp(raw):
 
 
 def package_dirs(chain, rev, entries):
-    """{package name: directory prefix} for every Cargo.toml [package] in the tree."""
+    """{package name: [directory prefix, ...]} for every Cargo.toml [package] in the tree. A name
+    can have several manifests (a standalone or excluded crate); every one is kept, so a
+    same-named manifest elsewhere can never hide the linked crate's directory (over-inclusion is
+    the safe side)."""
     tomls = [e for e in entries if e[2] == b"Cargo.toml" or e[2].endswith(b"/Cargo.toml")]
     if not tomls:
         return {}
@@ -218,7 +230,7 @@ def package_dirs(chain, rev, entries):
         except (UnicodeDecodeError, tomllib.TOMLDecodeError):
             name = None
         if isinstance(name, str):
-            out[name] = path[: -len(b"Cargo.toml")].decode("utf-8", "surrogateescape")
+            out.setdefault(name, []).append(path[: -len(b"Cargo.toml")].decode("utf-8", "surrogateescape"))
     return out
 
 
@@ -236,7 +248,7 @@ def fingerprint(chain, rev, map_path=DEFAULT_MAP):
     tc = toolchain_of(show(chain, full, TOOLCHAIN.decode()), TOOLCHAIN in cls)
     lfp, lock_pkgs, path_pkgs = lock_fp(show(chain, full, LOCK.decode()))
     dirs = package_dirs(chain, full, entries)
-    linked = sorted(d for n, d in dirs.items() if n in path_pkgs and d)
+    linked = sorted({d for n, ds in dirs.items() if n in path_pkgs for d in ds if d})
     promoted = set()
     for p, c in cls.items():
         ps = p.decode("utf-8", "surrogateescape")
@@ -411,9 +423,9 @@ def self_test():
         case("a docs change moves nothing", {"docs/README.md": "# chain, edited\n"}, False, False)
         case("a linked crate outside A and B (node lock closure) moves rules_fp", {"crates/citrate-verify/src/lib.rs": "pub fn verify() { x() }\n"}, True, True)
         case("a bench tool change moves nothing", {"tools/citrate-bench/src/main.rs": "fn main() { run() }\n"}, False, False)
+        last = run("rev-parse", "HEAD")
         # Review round 3 (P1): Cargo configuration at the chain root picks build flags and sources.
         case("a .cargo/config.toml change moves rules_fp", {".cargo/config.toml": '[build]\nrustflags = ["-C", "x"]\n'}, True, True)
-        last = run("rev-parse", "HEAD")
         # Review round 3 (P1): a standalone manifest sharing a linked crate's name must not hide it.
         run("checkout", "-q", base)
         dup = commit({"zz-standalone/Cargo.toml": '[package]\nname = "citrate-verify"\nversion = "0.0.0"\n'}, "standalone dup")

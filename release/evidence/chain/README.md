@@ -29,6 +29,10 @@ python3 -I scripts/ci/lq/consensus-source-fingerprint.py --chain <citrate-chain 
   file of `release/chain-touch.json` (sorted by path bytes), then the rust-toolchain channel, then
   `lock_fp`.
 - `node_fp`: the same over class A plus class B (`citrate-node-src-v1`).
+- Class A includes `**/.cargo/config` and `**/.cargo/config.toml` (the chain root has
+  `.cargo/config.toml`): Cargo configuration chooses build flags and dependency sources. A path
+  with a newline is refused (the pre-image is one line per entry), and a checkout git cannot read
+  exits 1, never the skip code 3.
 - `promoted`: directories of workspace crates in the node's Cargo.lock closure that are in neither
   class (today `core/security/`, `crates/citrate-commd-fold/`, `crates/citrate-commd-verify/`, which
   execution and wallet-core link). They are hashed as class A, so code the node links is never
@@ -41,10 +45,10 @@ python3 -I scripts/ci/lq/consensus-source-fingerprint.py --chain <citrate-chain 
   `NODE_CONSENSUS_PATHS` (the build-sidecar guard) and refuse a node target rev whose `rules_fp`
   differs from the base's when the sibling chain checkout has both revs (exit 3 = rev not there).
 
-Recorded 2026-11-28 (base: the network cut's `chainRev` 68434069):
+Recorded 2026-11-28, recomputed after review round 3 added the Cargo configuration to class A (base: the network cut's `chainRev` 68434069):
 
 | Rev | Tree | rules_fp | node_fp vs 68434069 |
 |---|---|---|---|
-| 68434069de70 | c7089dd0 | `0x1ac617a1...0f9b24a` | (base) |
+| 68434069de70 | c7089dd0 | `0x97424a0a...3829a46` | (base) |
 | 72c8e029b958 | dd550759 | equal | differs: `core/storage/src/db/rocks_db.rs`, `core/storage/src/fd_limit.rs` (class B) |
 | 98c513ec47d8 | dd550759 | equal | same as 72c8e029 (identical tree) |
