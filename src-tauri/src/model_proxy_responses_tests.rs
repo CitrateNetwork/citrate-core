@@ -254,3 +254,134 @@ fn responses_usage_is_recorded_under_the_route_session() {
     assert!(end.contains("\"tokensIn\":12") && end.contains("\"tokensOut\":5"), "{end}");
     assert!(!rig.log_text().contains(PROMPT), "no content in the log");
 }
+
+/// The events of a stream tail, in order, as (event name, data).
+fn tail_events(st: &mut StreamState, r: &ChatResponse) -> Vec<(String, Value)> {
+    let mut out = Vec::new();
+    write_stream_tail(&mut out, st, "resp_x", "gpt-known", r).unwrap();
+    String::from_utf8(out)
+        .unwrap()
+        .split("\n\n")
+        .filter(|b| !b.is_empty())
+        .map(|b| {
+            let mut l = b.lines();
+            let name = l.next().unwrap().strip_prefix("event: ").unwrap().to_string();
+            let data = serde_json::from_str(l.next().unwrap().strip_prefix("data: ").unwrap()).unwrap();
+            (name, data)
+        })
+        .collect()
+}
+
+fn names(evs: &[(String, Value)]) -> Vec<&str> {
+    evs.iter().map(|(n, _)| n.as_str()).collect()
+}
+
+#[test]
+fn truncated_or_filtered_stream_ends_incomplete() {
+    // A token limit hit mid function call: the call is not presented as ready to run.
+    let cut = ChatResponse {
+        content: String::new(),
+        tool_calls: vec![ToolCall { id: "call_1".into(), name: "shell".into(), arguments: "{\"cmd\":\"rm".into() }],
+        usage: Some(Usage { input_tokens: 3, output_tokens: 50 }),
+        finish: FinishReason::Length,
+    };
+    let evs = tail_events(&mut StreamState::default(), &cut);
+    let n = names(&evs);
+    assert_eq!(n.last(), Some(&"response.incomplete"), "{n:?}");
+    assert!(!n.contains(&"response.completed") && !n.contains(&"response.function_call_arguments.done"), "{n:?}");
+    let done = &evs.iter().find(|(k, _)| k == "response.output_item.done").unwrap().1;
+    assert_eq!(done["item"]["status"], "incomplete");
+    let fin = &evs.last().unwrap().1["response"];
+    assert_eq!((fin["status"].as_str(), fin["incomplete_details"]["reason"].as_str()), (Some("incomplete"), Some("max_output_tokens")));
+    assert_eq!(fin["output"][0]["status"], "incomplete");
+    assert_eq!(response_json("r", "m", &cut)["output"][0]["status"], "incomplete");
+
+    // A content filter after some streamed text.
+    let mut st = StreamState::default();
+    let mut sink = Vec::new();
+    text_delta(&mut sink, &mut st, "partial ").unwrap();
+    let filtered = ChatResponse { content: "partial ".into(), tool_calls: vec![], usage: None, finish: FinishReason::ContentFilter };
+    let evs = tail_events(&mut st, &filtered);
+    assert_eq!(names(&evs).last(), Some(&"response.incomplete"));
+    assert_eq!(evs.last().unwrap().1["response"]["incomplete_details"]["reason"], "content_filter");
+    assert_eq!(evs.iter().find(|(k, _)| k == "response.output_item.done").unwrap().1["item"]["status"], "incomplete");
+}
+
+#[test]
+fn unstreamed_text_and_indexes_match_the_final_response() {
+    // The adapter returned a refusal without streaming it, plus a call: the stream carries the
+    // refusal as message 0 and the call at index 1, as the terminal response does.
+    let r = ChatResponse {
+        content: "I can't help with that".into(),
+        tool_calls: vec![ToolCall { id: "call_2".into(), name: "shell".into(), arguments: "{}".into() }],
+        usage: None,
+        finish: FinishReason::Stop,
+    };
+    let evs = tail_events(&mut StreamState::default(), &r);
+    let delta = evs.iter().find(|(k, _)| k == "response.output_text.delta").expect("refusal streamed");
+    assert_eq!(delta.1["delta"], "I can't help with that");
+    let added: Vec<(u64, String)> = evs
+        .iter()
+        .filter(|(k, _)| k == "response.output_item.added")
+        .map(|(_, d)| (d["output_index"].as_u64().unwrap(), d["item"]["type"].as_str().unwrap().to_string()))
+        .collect();
+    let fin = &evs.last().unwrap().1["response"]["output"];
+    for (i, kind) in &added {
+        assert_eq!(fin[*i as usize]["type"].as_str(), Some(kind.as_str()), "index {i}");
+    }
+    assert_eq!(added.len(), fin.as_array().unwrap().len());
+
+    // Streamed text plus an unstreamed suffix: only the suffix is added, the done text is whole.
+    let mut st = StreamState::default();
+    text_delta(&mut Vec::new(), &mut st, "abc").unwrap();
+    let r = ChatResponse { content: "abcdef".into(), tool_calls: vec![], usage: None, finish: FinishReason::Stop };
+    let evs = tail_events(&mut st, &r);
+    let deltas: Vec<&Value> = evs.iter().filter(|(k, _)| k == "response.output_text.delta").map(|(_, d)| &d["delta"]).collect();
+    assert_eq!(deltas, vec![&json!("def")]);
+    assert_eq!(evs.iter().find(|(k, _)| k == "response.output_text.done").unwrap().1["text"], "abcdef");
+    assert_eq!(names(&evs).last(), Some(&"response.completed"));
+}
+
+#[test]
+fn tool_selection_is_honoured_or_refused() {
+    let tools = json!([{"type": "function", "name": "shell", "parameters": {"type": "object"}}]);
+    let with = |extra: Value| {
+        let mut v = json!({"input": "hi", "tools": tools});
+        for (k, x) in extra.as_object().unwrap() {
+            v[k] = x.clone();
+        }
+        v
+    };
+    assert_eq!(from_responses_body(&with(json!({}))).unwrap().tools.len(), 1);
+    assert_eq!(from_responses_body(&with(json!({"tool_choice": "auto"}))).unwrap().tools.len(), 1);
+    assert!(from_responses_body(&with(json!({"tool_choice": "none"}))).unwrap().tools.is_empty());
+    for bad in [
+        json!({"tool_choice": "required"}),
+        json!({"tool_choice": {"type": "function", "name": "shell"}}),
+    ] {
+        let e = from_responses_body(&with(bad.clone())).unwrap_err();
+        assert!(e.contains("tool_choice"), "{bad}: {e}");
+    }
+    let strict = json!({"input": "hi", "tools": [{"type": "function", "name": "shell", "strict": true, "parameters": {"type": "object"}}]});
+    assert!(from_responses_body(&strict).unwrap_err().contains("strict"));
+
+    // tool_choice none end to end: the vendor sees no tool definition.
+    let rig = Rig::new("resp-toolchoice");
+    let g = rig.proxy.mint_route(rig.route("gpt-known"), rig.gate()).unwrap();
+    let mut v = with(json!({"tool_choice": "none"}));
+    v["input"] = json!(PROMPT);
+    let resp = serve(&rig, &post(g.bearer.expose(), v.to_string().into_bytes(), &[]));
+    assert_eq!(status_of(&resp), 200, "{resp}");
+    assert!(!upstream(&rig).pop().unwrap().to_string().contains("shell"));
+    let resp = serve(&rig, &post(g.bearer.expose(), with(json!({"tool_choice": "required"})).to_string().into_bytes(), &[]));
+    assert_eq!(status_of(&resp), 400, "{resp}");
+    assert_eq!(rig.vendor.calls(), 1, "a refused tool_choice never reaches the vendor");
+
+    // parallel_tool_calls false: one call per turn.
+    let call = |id: &str| ToolCall { id: id.into(), name: "shell".into(), arguments: "{}".into() };
+    let mut r = ChatResponse { content: String::new(), tool_calls: vec![call("a"), call("b")], usage: None, finish: FinishReason::ToolCalls };
+    enforce_tool_policy(&json!({"parallel_tool_calls": true}), &mut r);
+    assert_eq!(r.tool_calls.len(), 2);
+    enforce_tool_policy(&json!({"parallel_tool_calls": false}), &mut r);
+    assert_eq!(r.tool_calls.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), vec!["a"]);
+}

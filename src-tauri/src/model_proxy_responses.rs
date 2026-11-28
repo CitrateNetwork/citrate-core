@@ -6,7 +6,10 @@
 //! binds provider and model; a body may only repeat the route's model. The proxy is stateless:
 //! `previous_response_id`, `conversation` and `store: true` are refused, so an agent sends its full
 //! input each turn. `reasoning` input items (a vendor's opaque state) are dropped for the same
-//! reason. Only `function` tools and text content are carried.
+//! reason. Only `function` tools and text content are carried. Tool selection is honoured or
+//! refused, never dropped: `tool_choice: "none"` sends no tools upstream, `"auto"` is the default,
+//! and any other choice (or a `strict: true` schema) is a 400. `parallel_tool_calls: false` keeps
+//! only the model's first call.
 //!
 //! Which path reaches the vendor: always this translation. For OpenAI the adapter then calls the
 //! vendor's own Responses endpoint on its pinned host (`provider_openai.rs`); every other vendor
@@ -95,12 +98,33 @@ fn input_item(messages: &mut Vec<ChatMessage>, item: &Value) -> Result<(), Strin
     Ok(())
 }
 
+/// Whether the body's `tool_choice` lets the model call tools: `auto` (or absent) yes, `none` no.
+/// Any other choice cannot be carried to every vendor, so it is refused rather than ignored.
+fn tools_allowed(v: &Value) -> Result<bool, String> {
+    match v.get("tool_choice") {
+        None | Some(Value::Null) => Ok(true),
+        Some(Value::String(c)) if c == "auto" => Ok(true),
+        Some(Value::String(c)) if c == "none" => Ok(false),
+        Some(other) => Err(format!(
+            "tool_choice {other} is not supported: use \"auto\" or \"none\""
+        )),
+    }
+}
+
+/// `parallel_tool_calls: false`: at most one call per turn, enforced on the answer.
+pub fn enforce_tool_policy(v: &Value, r: &mut ChatResponse) {
+    if v.get("parallel_tool_calls") == Some(&json!(false)) {
+        r.tool_calls.truncate(1);
+    }
+}
+
 /// A Responses API body → the internal request.
 pub fn from_responses_body(v: &Value) -> Result<ChatRequest, String> {
     let set = |k: &str| v.get(k).is_some_and(|x| !x.is_null());
     if set("previous_response_id") || set("conversation") || v.get("store") == Some(&json!(true)) {
         return Err(STATELESS.into());
     }
+    let allow_tools = tools_allowed(v)?;
     let mut messages = Vec::new();
     if let Some(i) = v
         .get("instructions")
@@ -138,6 +162,9 @@ pub fn from_responses_body(v: &Value) -> Result<ChatRequest, String> {
         .into_iter()
         .flatten()
     {
+        if t.get("strict") == Some(&json!(true)) {
+            return Err("strict function schemas are not supported: send strict false".into());
+        }
         match t.get("type").and_then(Value::as_str) {
             Some("function") => tools.push(ToolDef {
                 name: t
@@ -170,7 +197,7 @@ pub fn from_responses_body(v: &Value) -> Result<ChatRequest, String> {
             .unwrap_or("")
             .to_string(),
         messages,
-        tools,
+        tools: if allow_tools { tools } else { Vec::new() },
         max_tokens: v
             .get("max_output_tokens")
             .and_then(Value::as_u64)
@@ -190,20 +217,40 @@ fn call_item(i: usize, c: &ToolCall, status: &str, arguments: &str) -> Value {
            "arguments": arguments, "status": status})
 }
 
-/// The whole answer as a Responses API `response` object.
-pub fn response_json(id: &str, model: &str, r: &ChatResponse) -> Value {
-    let mut output = Vec::new();
-    if !r.content.is_empty() || r.tool_calls.is_empty() {
-        output.push(message_item(&r.content, "completed"));
-    }
-    for (i, c) in r.tool_calls.iter().enumerate() {
-        output.push(call_item(i, c, "completed", &c.arguments));
-    }
-    let incomplete = match r.finish {
+/// Why the answer stopped short (a token limit or a content filter), if it did.
+fn incomplete_reason(r: &ChatResponse) -> Option<&'static str> {
+    match r.finish {
         FinishReason::Length => Some("max_output_tokens"),
         FinishReason::ContentFilter => Some("content_filter"),
         _ => None,
-    };
+    }
+}
+
+/// The status every output item of `r` carries: a truncated answer's items are `incomplete`.
+fn item_status(r: &ChatResponse) -> &'static str {
+    if incomplete_reason(r).is_some() {
+        "incomplete"
+    } else {
+        "completed"
+    }
+}
+
+/// Whether the answer has a message item (always at output index 0 when it does).
+fn has_message(r: &ChatResponse) -> bool {
+    !r.content.is_empty() || r.tool_calls.is_empty()
+}
+
+/// The whole answer as a Responses API `response` object.
+pub fn response_json(id: &str, model: &str, r: &ChatResponse) -> Value {
+    let mut output = Vec::new();
+    let status = item_status(r);
+    if has_message(r) {
+        output.push(message_item(&r.content, status));
+    }
+    for (i, c) in r.tool_calls.iter().enumerate() {
+        output.push(call_item(i, c, status, &c.arguments));
+    }
+    let incomplete = incomplete_reason(r);
     let created = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
@@ -249,23 +296,31 @@ fn stream_head(
     event(out, st, "response.created", json!({"response": r}))
 }
 
-fn text_delta(out: &mut dyn Write, st: &mut StreamState, t: &str) -> std::io::Result<()> {
-    if !st.text_open {
-        st.text_open = true;
-        event(
-            out,
-            st,
-            "response.output_item.added",
-            json!({"output_index": 0, "item": message_item("", "in_progress")}),
-        )?;
-        event(
-            out,
-            st,
-            "response.content_part.added",
-            json!({"item_id": "msg_0", "output_index": 0, "content_index": 0,
-            "part": {"type": "output_text", "text": "", "annotations": []}}),
-        )?;
+fn open_text(out: &mut dyn Write, st: &mut StreamState) -> std::io::Result<()> {
+    if st.text_open {
+        return Ok(());
     }
+    st.text_open = true;
+    event(
+        out,
+        st,
+        "response.output_item.added",
+        json!({"output_index": 0, "item": message_item("", "in_progress")}),
+    )?;
+    event(
+        out,
+        st,
+        "response.content_part.added",
+        json!({"item_id": "msg_0", "output_index": 0, "content_index": 0,
+        "part": {"type": "output_text", "text": "", "annotations": []}}),
+    )
+}
+
+fn text_delta(out: &mut dyn Write, st: &mut StreamState, t: &str) -> std::io::Result<()> {
+    if t.is_empty() {
+        return Ok(());
+    }
+    open_text(out, st)?;
     st.text.push_str(t);
     event(
         out,
@@ -275,8 +330,11 @@ fn text_delta(out: &mut dyn Write, st: &mut StreamState, t: &str) -> std::io::Re
     )
 }
 
-/// Everything after the text: the text's done events, each function call, then
-/// `response.completed` (the caller writes this only once the usage end record exists).
+/// Everything after the streamed text: any text the adapter returned without streaming it (a
+/// refusal, say), the message's done events, each function call, then the terminal event. The
+/// terminal event is `response.completed`, or `response.incomplete` when a token limit or a
+/// content filter cut the answer short; the caller writes it only once the usage end record
+/// exists. The items streamed here are exactly the final response's output, at the same indexes.
 pub fn write_stream_tail(
     out: &mut dyn Write,
     st: &mut StreamState,
@@ -284,9 +342,22 @@ pub fn write_stream_tail(
     model: &str,
     r: &ChatResponse,
 ) -> std::io::Result<()> {
+    let mut fin = r.clone();
+    if fin.content.is_empty() {
+        fin.content = st.text.clone();
+    }
+    let status = item_status(&fin);
     let mut index = 0;
-    if st.text_open {
-        let text = std::mem::take(&mut st.text);
+    if has_message(&fin) {
+        open_text(out, st)?;
+        if let Some(rest) = fin.content.strip_prefix(st.text.as_str()) {
+            if !rest.is_empty() {
+                let rest = rest.to_string();
+                text_delta(out, st, &rest)?;
+            }
+        }
+        st.text.clear();
+        let text = fin.content.clone();
         event(
             out,
             st,
@@ -304,11 +375,11 @@ pub fn write_stream_tail(
             out,
             st,
             "response.output_item.done",
-            json!({"output_index": 0, "item": message_item(&text, "completed")}),
+            json!({"output_index": 0, "item": message_item(&text, status)}),
         )?;
         index = 1;
     }
-    for (i, c) in r.tool_calls.iter().enumerate() {
+    for (i, c) in fin.tool_calls.iter().enumerate() {
         let (oi, item_id) = (index + i, format!("fc_{i}"));
         event(
             out,
@@ -322,24 +393,33 @@ pub fn write_stream_tail(
             "response.function_call_arguments.delta",
             json!({"item_id": item_id, "output_index": oi, "delta": c.arguments}),
         )?;
-        event(
-            out,
-            st,
-            "response.function_call_arguments.done",
-            json!({"item_id": item_id, "output_index": oi, "arguments": c.arguments}),
-        )?;
+        // A truncated call's arguments are not ready to run: no arguments.done, and the item
+        // closes as incomplete.
+        if status == "completed" {
+            event(
+                out,
+                st,
+                "response.function_call_arguments.done",
+                json!({"item_id": item_id, "output_index": oi, "arguments": c.arguments}),
+            )?;
+        }
         event(
             out,
             st,
             "response.output_item.done",
-            json!({"output_index": oi, "item": call_item(i, c, "completed", &c.arguments)}),
+            json!({"output_index": oi, "item": call_item(i, c, status, &c.arguments)}),
         )?;
     }
+    let terminal = if status == "completed" {
+        "response.completed"
+    } else {
+        "response.incomplete"
+    };
     event(
         out,
         st,
-        "response.completed",
-        json!({"response": response_json(id, model, r)}),
+        terminal,
+        json!({"response": response_json(id, model, &fin)}),
     )
 }
 
@@ -365,7 +445,10 @@ pub fn serve(
             Arc::new(AtomicBool::new(false)),
             &mut |_| {},
         ) {
-            Ok(r) => write_json(out, 200, &response_json(&id, model, &r)),
+            Ok(mut r) => {
+                enforce_tool_policy(body, &mut r);
+                write_json(out, 200, &response_json(&id, model, &r))
+            }
             Err(e) => write_json(out, e.http().0, &error_body(&e)),
         }
         return;
@@ -402,7 +485,8 @@ pub fn serve(
                 json!({"code": kind, "message": e.to_string()}),
             );
         }
-        Ok(r) => {
+        Ok(mut r) => {
+            enforce_tool_policy(body, &mut r);
             if !started {
                 let _ = stream_head(out, &mut st, &id, model);
             }
