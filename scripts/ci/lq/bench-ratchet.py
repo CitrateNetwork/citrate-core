@@ -402,6 +402,19 @@ def self_test():
         bad = os.path.join(d, "ev", "72c8e029b958")
         write_record(rec, bad)
         expect("check refuses a record filed under another rev", any("directory names 72c8e029b958" in e for e in check_dir(bad)))
+        # Honesty: the host's load at each run's start (progress.txt) is in the record, and bench.md
+        # claims "nothing else running" only when no run started with another cargo/rustc process.
+        open(os.path.join(runs_dir, "progress.txt"), "w").write(
+            "".join(f"base-{n}-r{i} start load 1.00 1.00 1.00 others {3 if (n, i) == (8, 1) else 0}\nbase-{n}-r{i} exit 0\n" for i in range(3) for n in (4, 8)))
+        rec2 = build_record(meta, load_runs(runs_dir))
+        r81 = next(r for r in rec2["runs"] if r["signers"] == 8 and r["round"] == 1)
+        expect("each run records its start load and other build processes", r81.get("start_others") == 3 and r81.get("start_load") == "1.00 1.00 1.00")
+        md2 = render_md(rec2)
+        expect("bench.md does not claim an idle host when a run started next to other builds",
+               "nothing else running" not in md2 and "other cargo/rustc processes at the start of 1 of 6 runs" in md2)
+        write_record(rec2, out)
+        expect("a record with start loads still recomputes", check_dir(out) == [])
+        os.remove(os.path.join(runs_dir, "progress.txt"))
         os.remove(os.path.join(runs_dir, "bench-base-8-r2.txt"))
         try:
             load_runs(runs_dir) and summarize(load_runs(runs_dir))
