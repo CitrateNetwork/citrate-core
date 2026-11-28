@@ -54,7 +54,8 @@ ASSUME OtherKinds \cap ClosedListB3 = {}
 
 B3Mutants == {"none", "Covers", "SignsCreation", "SignsValue", "ForeignTarget", "GrantForeign",
               "AnyChain", "RawAck", "Delegation", "ForeignSession", "NoOpsCap", "NoGasCap",
-              "TaintIgnored", "WriteBehind", "CallTimeTargets", "WidenLive"}
+              "TaintIgnored", "WriteBehind", "CallTimeTargets", "WidenLive",
+              "OuterOnly", "ForwardCovered"}
 ASSUME /\ "c40204" \in Chains /\ 0 \in CallValues /\ "plain" \in Selectors
        /\ "create" \notin Contracts /\ "other" \notin Sessions
        /\ CallValues \subseteq Nat /\ Gas \subseteq Nat \ {0} /\ GasCap \in Nat
@@ -119,6 +120,9 @@ CallChecks(rq) ==
     /\ CallTargetOk(rq)                                   \* D2 #4-5 no creation, own targets
     /\ rq.decoded \/ Broken("RawAck")                     \* D2 #6 decodable, never raw-ack
     /\ rq.sel = "plain" \/ Broken("Delegation")           \* D2 #7 no approval/permit/role
+    /\ \/ ~rq.fwd                                         \* D2 #7 no forwarder, whatever it
+       \/ Broken("OuterOnly")                             \*   wraps; OuterOnly: outer selector
+       \/ Broken("ForwardCovered") /\ rq.inner = "plain"  \*   only; ForwardCovered: inner covered
     /\ CallLive(s)                                        \* D2 #8 live, not revoked, unexpired
     /\ cbudget[s].used < CallMaxOps \/ Broken("NoOpsCap") \* D2 #9 max_ops
     /\ CallGas(rq.sess, cbudget[s].gen) + rq.gas <= GasCap \/ Broken("NoGasCap") \* D2 #10
@@ -401,6 +405,12 @@ CallBudgetMonotone ==
                   /\ (cbudget[s].revoked => cbudget'[s].revoked)
                   /\ cbudget'[s].targets = cbudget[s].targets
         /\ deployed \subseteq deployed' ]_varsB3
+
+\* Reachability witness for WebSigningBudgetB3_Deploys.cfg: TLC must find a live budget whose
+\* target set differs from the deploy records (a contract deployed after the grant), so the
+\* two-deploy config exercises the case OnlyOwnDeployedTargets has to hold in.
+W_TargetsAlwaysAllDeployed ==
+    \A s \in CallSlots : CallLive(s) => cbudget[s].targets = deployed
 
 \* Reachability witness (RT-17): TLC must find this violated on the green B-3 constants,
 \* which shows a budgeted call can be auto-signed at all (the invariants are not vacuous).
