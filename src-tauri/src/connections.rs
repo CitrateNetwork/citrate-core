@@ -49,7 +49,7 @@ pub const OAUTH_LOOPBACK_PORT: u16 = 8975;
 pub const CODE_CHALLENGE_METHOD: &str = "S256";
 
 /// An MCP-connectable service.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Service {
     GitHub,
     GoogleDrive,
@@ -886,9 +886,14 @@ pub struct ConnectionManager {
     /// a release build reports `NotConfigured`. On: the compiled provider registry applies.
     v2: bool,
     log: LogSink,
-    /// Serializes refreshes so a rotated refresh token is never sent twice.
-    refresh_lock: std::sync::Mutex<()>,
+    /// One lock per service: serializes that service's refreshes so a rotated refresh token is
+    /// never sent twice, without making a refresh of one service wait on another's network I/O.
+    refresh_locks: RefreshLocks,
 }
+
+/// The per-service refresh locks (see [`ConnectionManager::service_refresh_lock`]).
+type RefreshLocks =
+    std::sync::Mutex<std::collections::HashMap<Service, std::sync::Arc<std::sync::Mutex<()>>>>;
 
 impl ConnectionManager {
     /// The development manager: reads client credentials from the dev file at `creds_path`.
@@ -900,7 +905,7 @@ impl ConnectionManager {
             creds_path,
             v2: false,
             log: stderr_log(),
-            refresh_lock: std::sync::Mutex::new(()),
+            refresh_locks: RefreshLocks::default(),
         }
     }
 
@@ -911,8 +916,21 @@ impl ConnectionManager {
             http,
             v2: false,
             log: stderr_log(),
-            refresh_lock: std::sync::Mutex::new(()),
+            refresh_locks: RefreshLocks::default(),
         }
+    }
+
+    /// `service`'s refresh lock. The map lock is held only to look the entry up, never across a
+    /// refresh, so two services refresh in parallel while two callers of one service queue.
+    pub(in crate::connections) fn service_refresh_lock(
+        &self,
+        service: Service,
+    ) -> std::sync::Arc<std::sync::Mutex<()>> {
+        let mut locks = self
+            .refresh_locks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        locks.entry(service).or_default().clone()
     }
 
     /// Turn the provider registry (`CONNECTIONS_V2`) on or off.

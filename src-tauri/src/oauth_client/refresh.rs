@@ -25,9 +25,10 @@ impl ConnectionManager {
         vault: &CustodyVault,
         relay: Option<&dyn RelayTransport>,
     ) -> std::result::Result<Zeroizing<String>, ConnError> {
-        // One refresh at a time: a second caller waits, then reads the record the first wrote.
-        let _guard = self
-            .refresh_lock
+        // One refresh at a time per service: a second caller for the same service waits, then
+        // reads the record the first wrote. Another service's refresh does not wait on this one.
+        let lock = self.service_refresh_lock(service);
+        let _guard = lock
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let rec = read_record(service, vault)?;

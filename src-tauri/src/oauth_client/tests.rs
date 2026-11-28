@@ -857,6 +857,100 @@ fn refresh_rotates_both_tokens_atomically() {
     );
 }
 
+/// A relay whose first refresh blocks until the test releases it, so a refresh can be held
+/// mid network call. Any later call is counted and refused.
+struct GatedRelay {
+    entered: Mutex<std::sync::mpsc::Sender<()>>,
+    release: Mutex<std::sync::mpsc::Receiver<()>>,
+    calls: std::sync::atomic::AtomicUsize,
+}
+impl RelayTransport for GatedRelay {
+    fn post(
+        &self,
+        _provider: &str,
+        _op: RelayOp,
+        _body: &str,
+    ) -> std::result::Result<Zeroizing<String>, RelayError> {
+        let n = self
+            .calls
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if n > 0 {
+            return Err(RelayError::Network);
+        }
+        self.entered.lock().unwrap().send(()).unwrap();
+        self.release
+            .lock()
+            .unwrap()
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the test releases the refresh");
+        Ok(Zeroizing::new(
+            r#"{"access_token":"FIXTURE-WP05-AT-NEW","expires_in":28800,"refresh_token":"FIXTURE-WP05-RT-NEW"}"#
+                .to_string(),
+        ))
+    }
+}
+
+/// The refresh lock is per service: while GitHub's refresh is blocked inside its relay call,
+/// Notion's valid token is served without waiting, and a second GitHub caller queues, then reads
+/// the rotated record without sending the old refresh token again.
+#[test]
+fn refresh_lock_is_per_service_and_serializes_one_service() {
+    let (mgr, _logs) = relay_mgr();
+    let vault = fresh_vault();
+    seal_expiring(&vault, 1, Some("FIXTURE-WP05-RT-OLD"));
+    record_json(
+        Service::Notion,
+        &vault,
+        serde_json::json!({
+            "access_token": "FIXTURE-WP05-NOTION",
+            "refresh_token": null,
+            "token_type": "bearer",
+            "scope": "",
+            "expires_at": u64::MAX,
+            "connected_at": 1_700_000_000u64,
+        }),
+    );
+    let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let relay = GatedRelay {
+        entered: Mutex::new(entered_tx),
+        release: Mutex::new(release_rx),
+        calls: std::sync::atomic::AtomicUsize::new(0),
+    };
+    let (m, v, r) = (&mgr, &vault, &relay);
+    std::thread::scope(|s| {
+        let first = s.spawn(move || m.fresh_access_token(Service::GitHub, v, Some(r)));
+        entered_rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the GitHub refresh reached the relay");
+        // GitHub's lock is held across that call; Notion is not behind it.
+        let (tx, rx) = std::sync::mpsc::channel();
+        s.spawn(move || tx.send(m.fresh_access_token(Service::Notion, v, None)));
+        let notion = rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("Notion did not wait on GitHub's refresh");
+        assert_eq!(notion.unwrap().as_str(), "FIXTURE-WP05-NOTION");
+        // A second GitHub caller queues behind the first, then sees the rotated record.
+        let second = s.spawn(move || m.fresh_access_token(Service::GitHub, v, Some(r)));
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(!second.is_finished(), "the second GitHub caller waits");
+        release_tx.send(()).unwrap();
+        assert_eq!(
+            first.join().unwrap().unwrap().as_str(),
+            "FIXTURE-WP05-AT-NEW"
+        );
+        assert_eq!(
+            second.join().unwrap().unwrap().as_str(),
+            "FIXTURE-WP05-AT-NEW"
+        );
+    });
+    assert_eq!(
+        relay.calls.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "the old refresh token is sent once"
+    );
+}
+
 #[test]
 fn refresh_once_then_reauth_required() {
     let (mgr, logs) = relay_mgr();
