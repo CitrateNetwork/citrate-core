@@ -5,6 +5,7 @@
 // recorded under the agent's label. Sign-out and removal stop its sessions first.
 
 use super::*;
+use std::path::Path;
 use crate::hermes::agent_auth::{mint_agent_route, AgentHomes, AgentId, ROUTE_TOKEN_ENV};
 use crate::model_provider::{ProviderId, Vendor};
 use crate::model_proxy::tests::Rig;
