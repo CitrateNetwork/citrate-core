@@ -58,6 +58,9 @@ describe("agent card offers", () => {
   it("offer_reason_trimmed_plain_text", () => {
     expect(plainReason("   Connect GitHub   so I can\n\topen the PR.  ")).toBe("Connect GitHub so I can open the PR.");
     expect(plainReason("<b>Click</b> <a href='x'>here</a>")).toBe("Click here");
+    expect(plainReason("<<script>script>alert(1)<</script>/script>ok")).toBe("scriptalert(1)/scriptok");
+    expect(plainReason("<scr<script>ipt>x")).toBe("iptx");
+    for (const s of ["<<b>>", "a<b", "x>y<z", "<<<>>>"]) expect(plainReason(s) ?? "").not.toMatch(/[<>]/);
     expect(plainReason("a\u202Eevil\u0000\u200B")).toBe("aevil");
     expect(plainReason("open \u200B the PR")).toBe("open the PR");
     expect(plainReason("x".repeat(140))).toHaveLength(140);

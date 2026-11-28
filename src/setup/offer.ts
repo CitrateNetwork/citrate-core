@@ -18,12 +18,22 @@ export const REASON_MAX = 140;
 // C0 and C1 controls, zero-width and bidirectional formatting characters.
 const INVISIBLE = /[\u0000-\u001f\u007f-\u009f\u200B-\u200F\u202A-\u202E\u2060-\u2069\uFEFF]/g;
 
-/** The reason as plain text: tags and invisible characters removed, spaces collapsed, trimmed. Null if empty or over 140. */
+/** Drop markup in one pass: everything from a "<" to the next ">" goes, and neither bracket is ever kept. */
+function withoutMarkup(s: string): string {
+  let out = "";
+  let inTag = false;
+  for (const ch of s) {
+    if (ch === "<") inTag = true;
+    else if (ch === ">") inTag = false;
+    else if (!inTag) out += ch;
+  }
+  return out;
+}
+
+/** The reason as plain text: markup and invisible characters removed, spaces collapsed, trimmed. Null if empty or over 140. */
 export function plainReason(raw: unknown): string | null {
   if (typeof raw !== "string") return null;
-  const text = raw
-    .replace(/<[^>]*>/g, "")
-    .replace(/[<>]/g, "")
+  const text = withoutMarkup(raw)
     .replace(/\s+/g, " ")
     .replace(INVISIBLE, "")
     .replace(/ {2,}/g, " ")
