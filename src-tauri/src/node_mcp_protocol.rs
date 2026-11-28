@@ -541,8 +541,12 @@ impl McpCore {
         let outcome =
             tools::reject_unknown(&args, &(def.input_schema)()).and_then(|_| match def.kind {
                 ToolKind::Read => self.read_tool(ctx, name, &args).map(Reply::Value),
-                ToolKind::Signature => self.signature_tool(ctx, name, &args).map(Reply::Request),
-                ToolKind::Action => self.action_tool(ctx, name, &args).map(Reply::Request),
+                ToolKind::Signature => self
+                    .signature_tool(ctx, name, &args)
+                    .map(|r| Reply::Request(Box::new(r))),
+                ToolKind::Action => self
+                    .action_tool(ctx, name, &args)
+                    .map(|r| Reply::Request(Box::new(r))),
                 ToolKind::Budgeted => self.budgeted_tool(ctx, name, &args).map(Reply::Value),
             });
         self.log_call(ctx, "tools/call", Some(name), outcome.is_ok());
@@ -1149,7 +1153,7 @@ pub fn receipt_view(rc: &Value, source: &str) -> Option<Value> {
 /// What a tool call produced: an immediate value (read tools) or a queued request (write tools).
 enum Reply {
     Value(Value),
-    Request(McpRequest),
+    Request(Box<McpRequest>),
 }
 
 /// The server's instructions text (both eras).

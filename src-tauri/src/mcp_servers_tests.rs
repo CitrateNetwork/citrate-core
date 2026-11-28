@@ -1204,3 +1204,25 @@ fn secret_json_is_built_in_one_exact_allocation() {
     assert!(text.len() > 600_000);
     assert_eq!(text.capacity(), text.len(), "sized exactly, never grown");
 }
+
+/// L0-WP10a: the fingerprint an older version stored over plain-text env values is the digest of
+/// the sorted-key text, whatever serde_json's map order is (preserve_order is linked through the
+/// ACP SDK). Otherwise a reviewed server would lose its review in the keychain migration. The
+/// current fingerprint's pin is in canonical_json_tests.rs.
+#[test]
+fn the_legacy_fingerprint_is_the_sorted_key_digest_older_versions_stored() {
+    let s: StoredServer = serde_json::from_value(serde_json::json!({
+        "name": "fs",
+        "transport": "stdio",
+        "command": "npx",
+        "args": ["-y", "@mcp/fs"],
+        "env": {"TOKEN": "s3cret"},
+    }))
+    .expect("stored server");
+    // sha256 of {"allow_write_tools":false,"args":["-y","@mcp/fs"],"command":"npx","cwd":null,
+    // "env":{"TOKEN":"s3cret"},"name":"fs","transport":"stdio","url":null}
+    assert_eq!(
+        legacy_fingerprint(&s),
+        "087917a4af5022ca65f0d29bebe099c66005a4b91532ca7f115e526add19348d"
+    );
+}
