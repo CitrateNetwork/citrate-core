@@ -1649,3 +1649,23 @@ fn a_name_that_starts_like_an_id_is_still_scanned() {
         manifest_findings(&m2, "MIT")
     );
 }
+
+/// L0-WP10a: serde_json's preserve_order is linked (through the ACP SDK), so a parsed row keeps
+/// its source key order. Dedupe still treats rows that differ only in key order as one row, as it
+/// did when every object serialized key-sorted (a row stored by an older version against the same
+/// row collected again).
+#[test]
+fn dedupe_ignores_the_key_order_of_a_row() {
+    let row = |text: &str| Row {
+        source: "sub/rows.jsonl".into(),
+        data: serde_json::from_str(text).expect("json"),
+    };
+    let rows = vec![
+        row(r#"{"q":"when","a":"march","n":{"y":1,"x":2}}"#),
+        row(r#"{"a":"march","n":{"x":2,"y":1},"q":"when"}"#),
+        row(r#"{"q":"when","a":"april"}"#),
+    ];
+    let (kept, removed, _, _) = DatasetStore::run_clean(&rows, &[CleanOp::Dedupe]).unwrap();
+    assert_eq!(removed, 1, "the reordered copy is a duplicate");
+    assert_eq!(kept, vec![rows[0].clone(), rows[2].clone()]);
+}
