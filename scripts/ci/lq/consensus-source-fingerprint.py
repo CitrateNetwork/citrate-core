@@ -337,7 +337,10 @@ LOCK_FIXTURE = """version = 4
 [[package]]
 name = "citrate-node"
 version = "0.4.0"
-dependencies = ["citrate-consensus", "serde"]
+dependencies = ["citrate-consensus", "citrate-storage", "serde"]
+[[package]]
+name = "citrate-storage"
+version = "0.1.0"
 [[package]]
 name = "citrate-consensus"
 version = "0.1.0"
@@ -368,6 +371,9 @@ FIXTURE = {
     "core/consensus/Cargo.toml": '[package]\nname = "citrate-consensus"\n',
     "crates/citrate-verify/Cargo.toml": '[package]\nname = "citrate-verify"\n',
     "crates/citrate-verify/src/lib.rs": "pub fn verify() {}\n",
+    "node/Cargo.toml": '[package]\nname = "citrate-node"\n[features]\ndefault = ["fold"]\n',
+    "core/storage/Cargo.toml": '[package]\nname = "citrate-storage"\n[features]\ndefault = []\n',
+    "scripts/genesis/r1007/inputs.r1007.env": "ROLE=0x01\n",
     "node/src/finality_driver.rs": "fn drive() {}\n",
     "node/src/main.rs": "fn main() {}\n",
     "core/storage/src/db/rocks_db.rs": "const MAX_OPEN_FILES: i32 = 512;\n",
@@ -423,6 +429,13 @@ def self_test():
         case("a docs change moves nothing", {"docs/README.md": "# chain, edited\n"}, False, False)
         case("a linked crate outside A and B (node lock closure) moves rules_fp", {"crates/citrate-verify/src/lib.rs": "pub fn verify() { x() }\n"}, True, True)
         case("a bench tool change moves nothing", {"tools/citrate-bench/src/main.rs": "fn main() { run() }\n"}, False, False)
+        # Independent review (P1): a feature default in the node's or a linked class B crate's
+        # manifest picks consensus code (Cargo.lock does not record features).
+        case("a node feature default change moves rules_fp", {"node/Cargo.toml": '[package]\nname = "citrate-node"\n[features]\ndefault = ["fold", "halo2"]\n'}, True, True)
+        case("a linked class B crate's feature default change moves rules_fp", {"core/storage/Cargo.toml": '[package]\nname = "citrate-storage"\n[features]\ndefault = ["x"]\n'}, True, True)
+        # Independent review (P2): class A code include_str!s the r1007 genesis inputs.
+        case("a scripts/genesis input change moves rules_fp", {"scripts/genesis/r1007/inputs.r1007.env": "ROLE=0x02\n"}, True, True)
+        case("a legacy rust-toolchain file moves rules_fp", {"rust-toolchain": "1.97.0\n"}, True, True)
         last = run("rev-parse", "HEAD")
         # Review round 3 (P1): Cargo configuration at the chain root picks build flags and sources.
         case("a .cargo/config.toml change moves rules_fp", {".cargo/config.toml": '[build]\nrustflags = ["-C", "x"]\n'}, True, True)
@@ -442,6 +455,16 @@ def self_test():
         except Fail as e:
             if e.code != 1:
                 fails.append(f"a path with a newline exits 1, got {e.code}")
+        # Independent review (P2): a closure path package with no manifest in the tree fails closed.
+        run("checkout", "-q", base)
+        run("rm", "-q", "crates/citrate-verify/Cargo.toml")
+        run("commit", "-q", "-m", "no manifest")
+        try:
+            fp(run("rev-parse", "HEAD"))
+            fails.append("a lock-closure path package with no manifest in the tree is refused")
+        except Fail as e:
+            if e.code != 1:
+                fails.append(f"a lock-closure path package with no manifest exits 1, got {e.code}")
         run("checkout", "-q", last)
 
         head = fp(run("rev-parse", "HEAD"))
@@ -458,6 +481,13 @@ def self_test():
         with tempfile.TemporaryDirectory(prefix="lq-src-fp-nogit-") as nogit:
             if quiet("--chain", nogit, "--rev", "0" * 40, "--json") != 1:
                 fails.append("a checkout that is not a readable git repo exits 1 (fail closed), not the missing-rev 3")
+        # Independent review (P2): a plain directory inside another repo is not that repo's checkout.
+        nested = os.path.join(d, "nested-chain")
+        os.makedirs(nested)
+        if quiet("--chain", nested, "--rev", "0" * 40, "--json") != 1:
+            fails.append("a --chain directory nested in another repo (not its own checkout) exits 1, not 3")
+        if quiet("--chain", d, "--rev", "--output=x", "--json") != 2:
+            fails.append("a rev that starts with '-' is a usage error (2)")
         if quiet("--chain", d, "--bogus") != 2:
             fails.append("a usage error exits 2, not the missing-rev code")
         if quiet("--chain", d, "--rev", "HEAD", "--base", base, "--require", "node") != 0:
@@ -471,8 +501,8 @@ def self_test():
         c = compare(fp(brev), b)["changed"]
         if c != {"A": [], "B": ["core/storage/src/db/rocks_db.rs"], "none": []}:
             fails.append(f"compare names the changed class B file, got {c}")
-        if head["files"]["lock_closure_packages"] != 4:
-            fails.append(f"lock closure is citrate-node, citrate-consensus, citrate-verify, serde; got {head['files']['lock_closure_packages']}")
+        if head["files"]["lock_closure_packages"] != 5:
+            fails.append(f"lock closure is citrate-node, citrate-consensus, citrate-storage, citrate-verify, serde; got {head['files']['lock_closure_packages']}")
         if head["promoted"] != ["crates/citrate-verify/"]:
             fails.append(f"the linked crate outside A and B is promoted to A, got {head['promoted']}")
 
@@ -489,7 +519,9 @@ def self_test():
     for p, want_cls in [("node/src/genesis.rs", "A"), ("node/src/main.rs", "B"), ("node/src/finality_sync.rs", "A"),
                         ("core/storage/src/state/trie.rs", "A"), ("core/storage/src/fd_limit.rs", "B"),
                         ("Cargo.lock", "A"), ("tests/load/x.rs", "none"), ("core/consensusX/a.rs", "none"),
-                        (".cargo/config.toml", "A"), (".cargo/config", "A"), ("node/.cargo/config.toml", "A")]:
+                        (".cargo/config.toml", "A"), (".cargo/config", "A"), ("node/.cargo/config.toml", "A"),
+                        ("node/Cargo.toml", "A"), ("node/build.rs", "A"), ("scripts/genesis/r1007/inputs.r1007.env", "A"),
+                        ("rust-toolchain", "A")]:
         if classify(p.encode(), is_a, is_b) != want_cls:
             fails.append(f"classify {p} is {want_cls}")
 

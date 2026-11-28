@@ -3,7 +3,7 @@
 // LQ-WP06: scripts/ci/lq/consensus-source-fingerprint.py. Its --self-test builds a scratch chain
 // repo and checks every case (identical trees equal; a class B change moves only node_fp; a class A
 // file, glob, mode, toolchain or node-closure Cargo.lock change moves rules_fp; a lock change outside
-// the closure, a docs change and a bench-tool change move nothing; a missing rev exits 2; ordering
+// the closure, a docs change and a bench-tool change move nothing; a missing rev exits 3; ordering
 // and encoding are pinned by a golden pre-image; a linked crate outside A and B is promoted to A). Here: the self-test passes, the usage contract,
 // and the committed evidence agrees with itself and with the planset's Gherkin.
 import { describe, expect, it } from "vitest";
