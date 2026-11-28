@@ -195,7 +195,7 @@ fn an_expired_or_replayed_code_passes_the_servers_error_through() {
         cb(&req, "&iss=https://mcp.linear.app"),
     )
     .unwrap_err();
-    assert_eq!(err, McpAuthError::TokenRejected("invalid_grant".into()));
+    assert_eq!(err, McpAuthError::TokenRejected("invalid_grant"));
     assert!(
         !err.to_string().contains(MARK),
         "the description (which echoes the code) is dropped"
@@ -207,11 +207,11 @@ fn an_expired_or_replayed_code_passes_the_servers_error_through() {
     // A code that is not a plain OAuth error code is not passed through.
     assert_eq!(
         parse_grant(400, r#"{"error":"<script>"}"#).unwrap_err(),
-        McpAuthError::TokenRejected("invalid_response".into())
+        McpAuthError::TokenRejected(super::UNKNOWN_OAUTH_ERROR)
     );
     assert_eq!(
         parse_grant(500, "oops").unwrap_err(),
-        McpAuthError::TokenRejected("invalid_response".into())
+        McpAuthError::TokenRejected(super::UNKNOWN_OAUTH_ERROR)
     );
 }
 

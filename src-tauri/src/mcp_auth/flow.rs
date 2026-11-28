@@ -179,13 +179,13 @@ pub(crate) fn parse_grant(status: u16, body: &str) -> Result<Grant, McpAuthError
         return Err(McpAuthError::TokenRejected(oauth_error_code(body)));
     }
     let g: Grant = serde_json::from_str(body)
-        .map_err(|_| McpAuthError::TokenRejected("invalid_response".into()))?;
+        .map_err(|_| McpAuthError::TokenRejected(super::UNKNOWN_OAUTH_ERROR))?;
     let bearer = g
         .token_type
         .as_deref()
         .is_none_or(|t| t.eq_ignore_ascii_case("bearer"));
     if g.access_token.is_blank() || !bearer {
-        return Err(McpAuthError::TokenRejected("invalid_response".into()));
+        return Err(McpAuthError::TokenRejected(super::UNKNOWN_OAUTH_ERROR));
     }
     Ok(g)
 }
@@ -232,7 +232,7 @@ pub(crate) fn relay_err(e: crate::connections::oauth_client::relay::RelayError) 
             McpAuthError::NotConfigured("the Citrate relay has no client for it")
         }
         ConnError::Network => McpAuthError::Network,
-        _ => McpAuthError::TokenRejected("relay_rejected".into()),
+        _ => McpAuthError::TokenRejected("relay_rejected"),
     }
 }
 
