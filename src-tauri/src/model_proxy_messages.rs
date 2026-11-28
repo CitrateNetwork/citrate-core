@@ -11,7 +11,15 @@
 //! tools. Dropped: `thinking` blocks and the `thinking` setting (a vendor's opaque state, like
 //! Responses reasoning), and request options the internal request has no field for
 //! (`output_config`, `context_management`, `safeguards`, `metadata`). Refused by name:
-//! images and documents, server tools (`web_search_*`, `bash_*`, ...), `stop_sequences`.
+//! images and documents, server tools (`web_search_*`, `bash_*`, ...), `stop_sequences`, a
+//! `tool_choice` other than `auto` or `none` (`none` sends no tools upstream), and a missing or
+//! non-positive `max_tokens`. `disable_parallel_tool_use` keeps only the model's first call. A
+//! `tool_result` with `is_error: true` reaches the vendor with its content marked as an error
+//! (the internal request has no error flag), so the failure signal is never lost.
+//!
+//! Usage on the stream: `message_start` is written before the vendor reports usage, so its counts
+//! are zero; the final `message_delta` carries both input and output tokens, as Anthropic's own
+//! `message_delta` usage does.
 //!
 //! A streamed answer is the Messages SSE sequence (`message_start`, `content_block_*`,
 //! `message_delta`); `message_stop` is written only after the call's usage end record is.
@@ -60,6 +68,44 @@ fn text_blocks(v: Option<&Value>) -> Result<String, String> {
     }
 }
 
+/// The marker a failed tool's result carries upstream, since the internal request has no flag.
+pub const TOOL_ERROR_MARK: &str = "[tool error]";
+
+/// A `tool_result` block's content, marked when the tool reported failure (`is_error: true`).
+fn tool_result_text(b: &Value) -> Result<String, String> {
+    let text = text_blocks(b.get("content"))?;
+    if b.get("is_error") != Some(&json!(true)) {
+        return Ok(text);
+    }
+    Ok(if text.is_empty() {
+        TOOL_ERROR_MARK.to_string()
+    } else {
+        format!("{TOOL_ERROR_MARK} {text}")
+    })
+}
+
+/// Whether the body's `tool_choice` lets the model call tools: `auto` (or absent) yes, `none` no.
+/// `any` and a named tool cannot be carried to every vendor, so they are refused, not ignored.
+fn tools_allowed(v: &Value) -> Result<bool, String> {
+    match v.get("tool_choice") {
+        None | Some(Value::Null) => Ok(true),
+        Some(c) => match c.get("type").and_then(Value::as_str) {
+            Some("auto") => Ok(true),
+            Some("none") => Ok(false),
+            _ => Err(format!(
+                "tool_choice {c} is not supported: use type auto or none"
+            )),
+        },
+    }
+}
+
+/// `tool_choice.disable_parallel_tool_use: true`: at most one call per turn, enforced on the answer.
+pub fn enforce_tool_policy(v: &Value, r: &mut ChatResponse) {
+    if v.pointer("/tool_choice/disable_parallel_tool_use") == Some(&json!(true)) {
+        r.tool_calls.truncate(1);
+    }
+}
+
 /// One Messages turn → internal messages (a user turn's tool results come first, as tool messages).
 fn turn(messages: &mut Vec<ChatMessage>, m: &Value) -> Result<(), String> {
     let role = match m.get("role").and_then(Value::as_str) {
@@ -95,7 +141,7 @@ fn turn(messages: &mut Vec<ChatMessage>, m: &Value) -> Result<(), String> {
             }),
             Some("tool_result") if role == Role::User => messages.push(ChatMessage {
                 role: Role::Tool,
-                content: text_blocks(b.get("content"))?,
+                content: tool_result_text(b)?,
                 tool_calls: vec![],
                 tool_call_id: Some(
                     s("tool_use_id")
@@ -126,6 +172,12 @@ pub fn from_messages_body(v: &Value) -> Result<ChatRequest, String> {
     {
         return Err("stop_sequences are not supported by this proxy".into());
     }
+    let allow_tools = tools_allowed(v)?;
+    let max_tokens = v
+        .get("max_tokens")
+        .and_then(Value::as_u64)
+        .filter(|n| *n > 0)
+        .ok_or("max_tokens must be a positive integer")?;
     let mut messages = Vec::new();
     let system = text_blocks(v.get("system"))?;
     if !system.is_empty() {
@@ -179,12 +231,8 @@ pub fn from_messages_body(v: &Value) -> Result<ChatRequest, String> {
             .unwrap_or("")
             .to_string(),
         messages,
-        tools,
-        max_tokens: v
-            .get("max_tokens")
-            .and_then(Value::as_u64)
-            .map(|n| n.min(u64::from(crate::model_proxy::MAX_OUTPUT_TOKENS)) as u32)
-            .unwrap_or(0),
+        tools: if allow_tools { tools } else { Vec::new() },
+        max_tokens: max_tokens.min(u64::from(crate::model_proxy::MAX_OUTPUT_TOKENS)) as u32,
         stream: v.get("stream").and_then(Value::as_bool).unwrap_or(false),
     })
 }
@@ -220,9 +268,26 @@ pub fn message_json(id: &str, model: &str, r: &ChatResponse) -> Value {
            "usage": {"input_tokens": u.input_tokens, "output_tokens": u.output_tokens}})
 }
 
-/// The Anthropic error shape.
-fn error_json(e: &ProxyError) -> Value {
-    json!({"type": "error", "error": {"type": e.http().1, "message": e.to_string()}})
+/// The Anthropic error type for an HTTP status (the names Anthropic clients dispatch on).
+fn anthropic_error_type(status: u16) -> &'static str {
+    match status {
+        400 | 409 | 422 => "invalid_request_error",
+        401 => "authentication_error",
+        403 | 423 => "permission_error",
+        404 => "not_found_error",
+        413 => "request_too_large",
+        429 => "rate_limit_error",
+        503 | 529 => "overloaded_error",
+        _ => "api_error",
+    }
+}
+
+/// The Anthropic error shape, used for every failure on this path (the dispatcher's too). `type`
+/// is Anthropic's name; `code` keeps the proxy's own reason (`provider_halted`, ...).
+pub(crate) fn error_json(e: &ProxyError) -> Value {
+    let (status, code) = e.http();
+    json!({"type": "error", "error": {"type": anthropic_error_type(status), "code": code,
+           "message": e.to_string()}})
 }
 
 /// What a streamed answer has written so far.
@@ -230,6 +295,7 @@ fn error_json(e: &ProxyError) -> Value {
 pub struct StreamState {
     blocks: usize,
     text_open: bool,
+    text: String,
 }
 
 fn event(out: &mut dyn Write, kind: &str, mut data: Value) -> std::io::Result<()> {
@@ -249,6 +315,10 @@ fn stream_head(out: &mut dyn Write, id: &str, model: &str) -> std::io::Result<()
 }
 
 fn text_delta(out: &mut dyn Write, st: &mut StreamState, t: &str) -> std::io::Result<()> {
+    if t.is_empty() {
+        return Ok(());
+    }
+    st.text.push_str(t);
     if !st.text_open {
         st.text_open = true;
         event(
@@ -264,13 +334,21 @@ fn text_delta(out: &mut dyn Write, st: &mut StreamState, t: &str) -> std::io::Re
     )
 }
 
-/// Everything after the text: its stop, each tool_use block, `message_delta`, then `message_stop`
-/// (the caller writes this only once the usage end record exists).
+/// Everything after the streamed text: any text the adapter returned without streaming it (a
+/// non-streaming upstream answer, say), the text block's stop, each tool_use block,
+/// `message_delta`, then `message_stop` (the caller writes this only once the usage end record
+/// exists).
 pub fn write_stream_tail(
     out: &mut dyn Write,
     st: &mut StreamState,
     r: &ChatResponse,
 ) -> std::io::Result<()> {
+    if let Some(rest) = r.content.strip_prefix(st.text.as_str()) {
+        if !rest.is_empty() {
+            let rest = rest.to_string();
+            text_delta(out, st, &rest)?;
+        }
+    }
     if st.text_open {
         event(out, "content_block_stop", json!({"index": st.blocks}))?;
         st.text_open = false;
@@ -301,12 +379,10 @@ pub fn write_stream_tail(
     event(out, "message_stop", json!({}))
 }
 
-/// The route token of a Messages request: `Authorization: Bearer` or `x-api-key`.
+/// The route token of a Messages request: `Authorization: Bearer` (scheme in any case, as on the
+/// other paths) or `x-api-key`.
 pub fn route_token(req: &HttpReq) -> Option<&str> {
-    req.header("authorization")
-        .and_then(|v| v.strip_prefix("Bearer "))
-        .or_else(|| req.header("x-api-key"))
-        .map(str::trim)
+    crate::model_proxy_http::bearer(req).or_else(|| req.header("x-api-key").map(str::trim))
 }
 
 /// Serve one `/v1/messages` call whose guards, route and JSON body the caller has checked.
@@ -341,7 +417,10 @@ pub fn serve(
             Arc::new(AtomicBool::new(false)),
             &mut |_| {},
         ) {
-            Ok(r) => write_json(out, 200, &message_json(&id, model, &r)),
+            Ok(mut r) => {
+                enforce_tool_policy(body, &mut r);
+                write_json(out, 200, &message_json(&id, model, &r))
+            }
             Err(e) => write_json(out, e.http().0, &error_json(&e)),
         }
         return;
@@ -369,7 +448,8 @@ pub fn serve(
         Err(e) if !started => write_json(out, e.http().0, &error_json(&e)),
         // Mid-stream failure (or no usage record): an error event and no message_stop.
         Err(e) => drop(event(out, "error", error_json(&e))),
-        Ok(r) => {
+        Ok(mut r) => {
+            enforce_tool_policy(body, &mut r);
             if !started {
                 let _ = stream_head(out, &id, model);
             }

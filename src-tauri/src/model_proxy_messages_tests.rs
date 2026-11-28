@@ -237,3 +237,134 @@ fn messages_carries_the_system_turns_claude_code_sends() {
     let bad = json!({"messages": [{"role": "system", "content": [{"type": "tool_use", "id": "t", "name": "x", "input": {}}]}]});
     assert!(from_messages_body(&bad).is_err(), "a system turn carries text only");
 }
+
+/// The (event, data) pairs of an SSE body.
+fn sse_events(s: &str) -> Vec<(String, Value)> {
+    s.split("\n\n")
+        .filter_map(|b| {
+            let mut l = b.lines().skip_while(|l| !l.starts_with("event: "));
+            let name = l.next()?.strip_prefix("event: ")?.to_string();
+            let data = serde_json::from_str(l.next()?.strip_prefix("data: ")?).ok()?;
+            Some((name, data))
+        })
+        .collect()
+}
+
+#[test]
+fn unstreamed_text_reaches_the_stream() {
+    // The adapter answered without calling the text callback: the text is still streamed, as a
+    // text block before the tool_use block, and the stream's final usage has both counts.
+    let r = ChatResponse {
+        content: "done".into(),
+        tool_calls: vec![ToolCall { id: "toolu_3".into(), name: "Bash".into(), arguments: "{}".into() }],
+        usage: Some(Usage { input_tokens: 12, output_tokens: 5 }),
+        finish: FinishReason::ToolCalls,
+    };
+    let mut out = Vec::new();
+    write_stream_tail(&mut out, &mut StreamState::default(), &r).unwrap();
+    let evs = sse_events(&String::from_utf8(out).unwrap());
+    let starts: Vec<(u64, &str)> = evs
+        .iter()
+        .filter(|(k, _)| k == "content_block_start")
+        .map(|(_, d)| (d["index"].as_u64().unwrap(), d["content_block"]["type"].as_str().unwrap()))
+        .collect();
+    assert_eq!(starts, vec![(0, "text"), (1, "tool_use")]);
+    let text = evs.iter().find(|(k, d)| k == "content_block_delta" && d["delta"]["type"] == "text_delta").unwrap();
+    assert_eq!(text.1["delta"]["text"], "done");
+    let delta = &evs.iter().find(|(k, _)| k == "message_delta").unwrap().1;
+    assert_eq!((delta["usage"]["input_tokens"].as_u64(), delta["usage"]["output_tokens"].as_u64()), (Some(12), Some(5)));
+
+    // Streamed text plus an unstreamed suffix: only the suffix is added.
+    let mut st = StreamState::default();
+    let mut out = Vec::new();
+    text_delta(&mut out, &mut st, "ab").unwrap();
+    let r = ChatResponse { content: "abcd".into(), tool_calls: vec![], usage: None, finish: FinishReason::Stop };
+    write_stream_tail(&mut out, &mut st, &r).unwrap();
+    let evs = sse_events(&String::from_utf8(out).unwrap());
+    let texts: Vec<&Value> = evs.iter().filter(|(k, _)| k == "content_block_delta").map(|(_, d)| &d["delta"]["text"]).collect();
+    assert_eq!(texts, vec![&json!("ab"), &json!("cd")]);
+    assert_eq!(evs.iter().filter(|(k, _)| k == "content_block_start").count(), 1);
+
+    // End to end on the scripted vendor: the stream's message_delta has the logged counts.
+    let rig = Rig::new("msg-usage");
+    let g = rig.proxy.mint_route(rig.route("gpt-known"), rig.gate()).unwrap();
+    let resp = serve(&rig, &post(g.bearer.expose(), body("gpt-known", true), &[]));
+    let evs = sse_events(&resp);
+    let delta = &evs.iter().find(|(k, _)| k == "message_delta").unwrap().1;
+    assert_eq!((delta["usage"]["input_tokens"].as_u64(), delta["usage"]["output_tokens"].as_u64()), (Some(12), Some(5)), "{resp}");
+}
+
+#[test]
+fn tool_choice_is_honoured_or_refused() {
+    let base = |extra: Value| {
+        let mut v = json!({"max_tokens": 10, "messages": [{"role": "user", "content": "x"}],
+                           "tools": [{"name": "Bash", "input_schema": {"type": "object"}}]});
+        for (k, x) in extra.as_object().unwrap() {
+            v[k] = x.clone();
+        }
+        v
+    };
+    assert_eq!(from_messages_body(&base(json!({}))).unwrap().tools.len(), 1);
+    assert_eq!(from_messages_body(&base(json!({"tool_choice": {"type": "auto"}}))).unwrap().tools.len(), 1);
+    assert!(from_messages_body(&base(json!({"tool_choice": {"type": "none"}}))).unwrap().tools.is_empty());
+    for bad in [json!({"type": "any"}), json!({"type": "tool", "name": "Bash"}), json!("auto")] {
+        let e = from_messages_body(&base(json!({"tool_choice": bad.clone()}))).unwrap_err();
+        assert!(e.contains("tool_choice"), "{bad}: {e}");
+    }
+    // none end to end: the vendor sees no tool; a refused choice never reaches the vendor.
+    let rig = Rig::new("msg-toolchoice");
+    let g = rig.proxy.mint_route(rig.route("gpt-known"), rig.gate()).unwrap();
+    let mut v = base(json!({"tool_choice": {"type": "none"}}));
+    v["messages"] = json!([{"role": "user", "content": PROMPT}]);
+    assert_eq!(status_of(&serve(&rig, &post(g.bearer.expose(), v.to_string().into_bytes(), &[]))), 200);
+    let up = rig.vendor.seen.lock().unwrap().iter().rev().find_map(|s| s.body.clone()).unwrap().to_string();
+    assert!(!up.contains("Bash"), "{up}");
+    let resp = serve(&rig, &post(g.bearer.expose(), base(json!({"tool_choice": {"type": "any"}})).to_string().into_bytes(), &[]));
+    assert_eq!(status_of(&resp), 400);
+    assert_eq!(json_body(&resp)["error"]["type"], "invalid_request_error");
+    assert_eq!(rig.vendor.calls(), 1);
+    // disable_parallel_tool_use: one call per turn.
+    let call = |id: &str| ToolCall { id: id.into(), name: "Bash".into(), arguments: "{}".into() };
+    let mut r = ChatResponse { content: String::new(), tool_calls: vec![call("a"), call("b")], usage: None, finish: FinishReason::ToolCalls };
+    enforce_tool_policy(&json!({"tool_choice": {"type": "auto"}}), &mut r);
+    assert_eq!(r.tool_calls.len(), 2);
+    enforce_tool_policy(&json!({"tool_choice": {"type": "auto", "disable_parallel_tool_use": true}}), &mut r);
+    assert_eq!(r.tool_calls.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), vec!["a"]);
+}
+
+#[test]
+fn tool_result_error_flag_and_max_tokens() {
+    let v = |is_error: bool, content: Value| json!({"max_tokens": 10, "messages": [
+        {"role": "assistant", "content": [{"type": "tool_use", "id": "t1", "name": "Bash", "input": {}}]},
+        {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1", "is_error": is_error, "content": content}]}]});
+    let tool_text = |b: &Value| from_messages_body(b).unwrap().messages[1].content.clone();
+    assert_eq!(tool_text(&v(false, json!("ok"))), "ok");
+    assert_eq!(tool_text(&v(true, json!("exit 1"))), format!("{TOOL_ERROR_MARK} exit 1"));
+    assert_eq!(tool_text(&v(true, json!(""))), TOOL_ERROR_MARK, "an empty failed result still says it failed");
+    for bad in [json!(null), json!(0), json!(-5), json!(1.5), json!("10")] {
+        let mut b = v(false, json!("ok"));
+        b["max_tokens"] = bad.clone();
+        let e = from_messages_body(&b).unwrap_err();
+        assert!(e.contains("max_tokens"), "{bad}: {e}");
+    }
+    let mut b = v(false, json!("ok"));
+    b.as_object_mut().unwrap().remove("max_tokens");
+    assert!(from_messages_body(&b).is_err(), "a missing max_tokens is refused, not defaulted");
+}
+
+#[test]
+fn messages_errors_use_the_anthropic_shape_and_any_bearer_case() {
+    let rig = Rig::new("msg-errshape");
+    let resp = serve(&rig, &post("cmp_nope", body("gpt-known", false), &[]));
+    assert_eq!(status_of(&resp), 401);
+    let b = json_body(&resp);
+    assert_eq!((b["type"].as_str(), b["error"]["type"].as_str()), (Some("error"), Some("authentication_error")), "{b}");
+    let g = rig.proxy.mint_route(rig.route("gpt-known"), rig.gate()).unwrap();
+    let resp = serve(&rig, &post(g.bearer.expose(), b"{not json".to_vec(), &[]));
+    assert_eq!(status_of(&resp), 400);
+    assert_eq!(json_body(&resp)["error"]["type"], "invalid_request_error");
+    for scheme in ["bearer", "BEARER"] {
+        let req = post_with(("authorization", format!("{scheme} {}", g.bearer.expose())), body("gpt-known", false), &[]);
+        assert_eq!(status_of(&serve(&rig, &req)), 200, "{scheme}");
+    }
+}

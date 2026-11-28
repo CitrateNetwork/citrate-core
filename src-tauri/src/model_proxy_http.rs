@@ -194,7 +194,7 @@ pub fn request_allowed(req: &HttpReq, port: u16) -> Result<(), (u16, &'static st
 }
 
 /// The bearer from `Authorization: Bearer …`.
-fn bearer(req: &HttpReq) -> Option<&str> {
+pub(crate) fn bearer(req: &HttpReq) -> Option<&str> {
     let v = req.header("authorization")?;
     let (scheme, tok) = v.split_once(' ')?;
     scheme.eq_ignore_ascii_case("bearer").then(|| tok.trim())
@@ -438,8 +438,16 @@ pub fn serve_one(proxy: &ModelProxy, req: &HttpReq, port: u16, out: &mut dyn Wri
     } else {
         bearer(req)
     };
+    // Each path answers in its own wire's error shape, from the first check on.
+    let shape = |e: &ProxyError| {
+        if path == MESSAGES_PATH {
+            messages::error_json(e)
+        } else {
+            error_body(e)
+        }
+    };
     let Some((token, route)) = presented.and_then(|b| proxy.route_for(b).map(|r| (b, r))) else {
-        return write_json(out, 401, &error_body(&ProxyError::Unauthorized));
+        return write_json(out, 401, &shape(&ProxyError::Unauthorized));
     };
     let body: Value = match serde_json::from_slice(&req.body) {
         Ok(v) => v,
@@ -447,7 +455,7 @@ pub fn serve_one(proxy: &ModelProxy, req: &HttpReq, port: u16, out: &mut dyn Wri
             return write_json(
                 out,
                 400,
-                &error_body(&ProxyError::BadRequest("the body is not JSON".into())),
+                &shape(&ProxyError::BadRequest("the body is not JSON".into())),
             )
         }
     };
