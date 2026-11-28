@@ -116,6 +116,10 @@ pub(crate) enum McpAuthError {
     /// The callback `iss` is missing where required (always for a CIMD or DCR client, which
     /// share one redirect across issuers), or names another issuer (RFC 9207).
     IssMismatch,
+    /// A CIMD or DCR client needs the callback `iss` (RFC 9207), and this authorization server
+    /// does not advertise it: refused before any registration or browser, since the callback
+    /// could never be accepted.
+    IssUnsupported,
     /// The member declined consent.
     Declined,
     /// The server granted none of the requested scopes; the token was revoked, nothing stored.
@@ -168,6 +172,10 @@ impl std::fmt::Display for McpAuthError {
             McpAuthError::IssMismatch => {
                 f.write_str("the callback was not proven to come from this server's sign-in (aborted)")
             }
+            McpAuthError::IssUnsupported => f.write_str(
+                "the authorization server does not support RFC 9207 issuer identification, which \
+                 Citrate Core requires to sign in to it; nothing was opened",
+            ),
             McpAuthError::Declined => {
                 f.write_str("the sign-in was declined; nothing was connected")
             }

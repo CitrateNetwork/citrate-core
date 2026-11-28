@@ -304,7 +304,7 @@ fn a_fixed_client_exchanges_through_the_relay_with_resource_and_no_secret() {
     net.on(GITHUB_PRM_URL, 200, None, GITHUB_PRM);
     let v = vault();
     let d = discover(&NetHttp(net.clone()), &url(GITHUB_MCP), &fixed_metadata).unwrap();
-    let client = resolve(&NetHttp(net.clone()), &v, &d.auth_server).unwrap();
+    let client = resolve(&NetHttp(net.clone()), &v, &d.auth_server, &d.resource).unwrap();
     let req = begin(d, client);
     let q = query(&req.url);
     assert_eq!(
@@ -342,7 +342,8 @@ fn a_fixed_client_exchanges_through_the_relay_with_resource_and_no_secret() {
         resolve(
             &NetHttp(net.clone()),
             &v,
-            &fixed_metadata("https://github.com/login/oauth").unwrap(),
+            &fixed_metadata("https://github.com/login/oauth", &url(GITHUB_MCP)).unwrap(),
+            &url(GITHUB_MCP),
         )
         .unwrap(),
     );
@@ -464,7 +465,7 @@ fn slack_v2_user_takes_the_user_scopes_in_scope_comma_joined() {
         SLACK_AS,
     );
     let d = discover(&NetHttp(net.clone()), &url(SLACK_MCP), &fixed_metadata).unwrap();
-    let client = resolve(&NetHttp(net), &vault(), &d.auth_server).unwrap();
+    let client = resolve(&NetHttp(net), &vault(), &d.auth_server, &d.resource).unwrap();
     assert_eq!(client.kind(), "relay");
     assert_eq!(client.client_id(), "12717982880023.12719622703127");
     let req = begin(d, client);
@@ -658,7 +659,7 @@ fn an_issuer_less_callback_is_never_exchanged_for_a_shared_redirect_client() {
     net.on(GITHUB_MCP, 401, Some(GITHUB_WWW), "");
     net.on(GITHUB_PRM_URL, 200, None, GITHUB_PRM);
     let d = discover(&NetHttp(net.clone()), &url(GITHUB_MCP), &fixed_metadata).unwrap();
-    let client = resolve(&NetHttp(net), &vault(), &d.auth_server).unwrap();
+    let client = resolve(&NetHttp(net), &vault(), &d.auth_server, &d.resource).unwrap();
     let req = begin(d, client);
     assert!(!iss_required(&req));
     assert!(check_callback(&req, cb(&req, "")).is_ok());
@@ -682,7 +683,7 @@ fn the_browser_is_opened_only_on_the_issuers_origin() {
         SLACK_AS,
     );
     let sd = discover(&NetHttp(net.clone()), &url(SLACK_MCP), &fixed_metadata).unwrap();
-    let slack = resolve(&NetHttp(net), &vault(), &sd.auth_server).unwrap();
+    let slack = resolve(&NetHttp(net), &vault(), &sd.auth_server, &sd.resource).unwrap();
     assert_eq!(check_browser_url(&begin(sd, slack)), Ok(()));
     for (endpoint, want) in [
         (
@@ -937,7 +938,13 @@ fn none_granted_revokes_the_refresh_token_then_the_access_token() {
     net3.on(GITHUB_MCP, 401, Some(GITHUB_WWW), "");
     net3.on(GITHUB_PRM_URL, 200, None, GITHUB_PRM);
     let gd = discover(&NetHttp(net3.clone()), &url(GITHUB_MCP), &fixed_metadata).unwrap();
-    let gh = resolve(&NetHttp(net3.clone()), &vault(), &gd.auth_server).unwrap();
+    let gh = resolve(
+        &NetHttp(net3.clone()),
+        &vault(),
+        &gd.auth_server,
+        &gd.resource,
+    )
+    .unwrap();
     let mut gd = gd;
     gd.scopes = vec!["repo".into()];
     let req = begin(gd, gh);
@@ -978,7 +985,7 @@ fn a_fixed_client_rejection_is_relay_rejected_and_stores_nothing() {
     net.on(GITHUB_PRM_URL, 200, None, GITHUB_PRM);
     let v = vault();
     let d = discover(&NetHttp(net.clone()), &url(GITHUB_MCP), &fixed_metadata).unwrap();
-    let client = resolve(&NetHttp(net.clone()), &v, &d.auth_server).unwrap();
+    let client = resolve(&NetHttp(net.clone()), &v, &d.auth_server, &d.resource).unwrap();
     for (relay_answer, want) in [
         (
             RelayError::Rejected(502),
@@ -1061,4 +1068,156 @@ fn a_comma_bearing_scope_is_one_token_for_a_space_delimited_provider() {
     assert!(done.limited);
     assert_eq!(done.missing_scopes, vec!["write".to_string()]);
     assert_eq!(split_scopes("read,archive", " "), vec!["read,archive"]);
+}
+
+// Review #861 P3: the relay bodies carry the code, verifier and tokens; they are serialized from
+// borrowed fields into a buffer presized for the worst case, never through a plain String.
+#[test]
+fn the_relay_bodies_are_built_in_presized_buffers() {
+    // Control characters are the worst case for JSON escaping (six bytes each).
+    let code = format!("{}{MARK}", "\u{1}".repeat(500));
+    let verifier = "\u{2}".repeat(128);
+    let redirect = "https://auth.citrate.ai/oauth/callback";
+    let resource = "https://api.githubcopilot.com/mcp";
+    let body = relay_token_body(&code, &verifier, redirect, resource).unwrap();
+    let strings = code.len() + verifier.len() + redirect.len() + resource.len();
+    assert_eq!(
+        body.capacity(),
+        6 * strings + super::http::JSON_FRAMING,
+        "never grew past the presized buffer"
+    );
+    let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(v["code"], code.as_str());
+    assert_eq!(v["code_verifier"], verifier.as_str());
+    assert_eq!(v["redirect_uri"], redirect);
+    assert_eq!(v["resource"], resource);
+    assert_eq!(v.as_object().unwrap().len(), 4, "no client id or secret");
+
+    let token = format!("{}{MARK}", "\"".repeat(300));
+    let body = relay_revoke_body(&token).unwrap();
+    assert_eq!(body.capacity(), 6 * token.len() + super::http::JSON_FRAMING);
+    let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(v["token"], token.as_str());
+    assert_eq!(v.as_object().unwrap().len(), 1);
+}
+
+// Review #861 P3: the browser origin is the issuer's scheme, host and effective port.
+#[test]
+fn the_browser_url_must_match_the_issuers_port_too() {
+    let (_, d) = linear();
+    for (endpoint, ok) in [
+        ("https://mcp.linear.app/authorize", true),
+        // An explicit default port is the same origin.
+        ("https://mcp.linear.app:443/authorize", true),
+        ("https://mcp.linear.app:8443/authorize", false),
+        ("https://mcp.linear.app:444/authorize", false),
+    ] {
+        let mut x = d.clone();
+        x.auth_server.authorization_endpoint = url::Url::parse(endpoint).unwrap();
+        let got = check_browser_url(&begin(x, cimd()));
+        if ok {
+            assert_eq!(got, Ok(()), "{endpoint}");
+        } else {
+            assert_eq!(
+                got,
+                Err(McpAuthError::BadMetadata("authorization_endpoint")),
+                "{endpoint}"
+            );
+        }
+    }
+    // An issuer on a non-default port: only that port matches.
+    let mut on_port = d.clone();
+    on_port.auth_server.issuer = "https://mcp.linear.app:8443".to_string();
+    for (endpoint, ok) in [
+        ("https://mcp.linear.app:8443/authorize", true),
+        ("https://mcp.linear.app/authorize", false),
+    ] {
+        let mut x = on_port.clone();
+        x.auth_server.authorization_endpoint = url::Url::parse(endpoint).unwrap();
+        assert_eq!(
+            check_browser_url(&begin(x, cimd())).is_ok(),
+            ok,
+            "{endpoint}"
+        );
+    }
+    // The listed authorize host (slack.com for Slack's issuer) follows the same port rule.
+    let net = Net::new();
+    serve(
+        &net,
+        SLACK_MCP,
+        SLACK_WWW,
+        SLACK_PRM_URL,
+        SLACK_PRM,
+        SLACK_AS_URL,
+        SLACK_AS,
+    );
+    let sd = discover(&NetHttp(net.clone()), &url(SLACK_MCP), &fixed_metadata).unwrap();
+    let slack = resolve(&NetHttp(net), &vault(), &sd.auth_server, &sd.resource).unwrap();
+    assert_eq!(check_browser_url(&begin(sd.clone(), slack.clone())), Ok(()));
+    let mut bad = sd;
+    bad.auth_server.authorization_endpoint =
+        url::Url::parse("https://slack.com:8443/oauth/v2_user/authorize").unwrap();
+    assert_eq!(
+        check_browser_url(&begin(bad, slack)),
+        Err(McpAuthError::BadMetadata("authorization_endpoint"))
+    );
+}
+
+// Review #861 P3: a CIMD or DCR client always needs `iss`, so a server that does not advertise
+// RFC 9207 is refused before any registration, listener or browser, not after consent.
+#[test]
+fn a_server_without_rfc_9207_is_refused_before_registration_or_browser() {
+    // Atlassian: CIMD, no RFC 9207.
+    let net = Net::new();
+    serve(
+        &net,
+        ATLASSIAN_MCP,
+        ATLASSIAN_WWW,
+        ATLASSIAN_PRM_URL,
+        ATLASSIAN_PRM,
+        ATLASSIAN_AS_URL,
+        ATLASSIAN_AS,
+    );
+    let err = prepare(&NetHttp(net.clone()), &vault(), &url(ATLASSIAN_MCP)).unwrap_err();
+    assert_eq!(err, McpAuthError::IssUnsupported);
+    assert!(err
+        .to_string()
+        .contains("does not support RFC 9207 issuer identification"));
+    // Stripe: DCR only, no RFC 9207. Nothing is registered.
+    let net = Net::new();
+    serve(
+        &net,
+        STRIPE_MCP,
+        STRIPE_WWW,
+        STRIPE_PRM_URL,
+        STRIPE_PRM,
+        STRIPE_AS_URL,
+        STRIPE_AS,
+    );
+    let v = vault();
+    assert_eq!(
+        prepare(&NetHttp(net.clone()), &v, &url(STRIPE_MCP)).unwrap_err(),
+        McpAuthError::IssUnsupported
+    );
+    assert!(
+        net.sent()
+            .iter()
+            .all(|s| s.kind == "get" || s.kind == "probe"),
+        "no registration POST: {:?}",
+        net.sent().iter().map(|s| s.kind).collect::<Vec<_>>()
+    );
+    assert!(super::registration::sealed_dcr(&v, "https://access.stripe.com/mcp").is_none());
+    // A server that advertises it proceeds (Linear, CIMD).
+    let net = Net::new();
+    serve_linear(&net);
+    let (d, c) = prepare(&NetHttp(net), &vault(), &url(LINEAR_MCP)).unwrap();
+    assert!(d.auth_server.iss_parameter_supported);
+    assert_eq!(c.kind(), "cimd");
+    // A fixed relay client is exempt (GitHub, no RFC 9207).
+    let net = Net::new();
+    net.on(GITHUB_MCP, 401, Some(GITHUB_WWW), "");
+    net.on(GITHUB_PRM_URL, 200, None, GITHUB_PRM);
+    let (d, c) = prepare(&NetHttp(net), &vault(), &url(GITHUB_MCP)).unwrap();
+    assert!(!d.auth_server.iss_parameter_supported);
+    assert_eq!(c.kind(), "relay");
 }

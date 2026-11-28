@@ -5,14 +5,14 @@
 
 use super::discovery::Discovered;
 use super::http::{self, McpHttp, Request};
-use super::registration::{self, Client};
+use super::registration::{self, Choice, Client};
 use super::store::{self, ClientRef, TokenRecord};
 use super::{oauth_error_code, McpAuthError};
 use crate::connections::oauth_client::relay::{RelayOp, RelayTransport};
 use crate::connections::{ct_eq, now_unix, pct, random_state, ConnError, Pkce};
 use crate::custody::CustodyVault;
 use crate::secret::SecretString;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
 /// One authorization in flight. `Debug` shows no secret.
@@ -61,7 +61,8 @@ pub(crate) fn begin(discovered: Discovered, client: Client) -> AuthRequest {
     // A fixed client row may name narrower scopes and the provider's separator (Slack).
     let row_scopes = match &client {
         Client::Relay { .. } => {
-            registration::fixed_for(&discovered.auth_server.issuer).and_then(|row| row.scopes)
+            registration::fixed_for(&discovered.auth_server.issuer, &discovered.resource)
+                .and_then(|row| row.scopes)
         }
         _ => None,
     };
@@ -197,9 +198,10 @@ pub(in crate::connections) fn await_callback(
 
 /// The trust policy for the URL handed to the system browser, enforced before it is opened:
 /// https only, no user info or fragment, no `localhost`, an IP literal only when it is global
-/// ([`http::check_url`], [`http::is_global_ip`]), and the host must be the validated metadata
-/// issuer's host or the authorize host the provider matrix names for that issuer
-/// (`FixedClient::authorize_host`). A metadata document therefore cannot point the browser at an
+/// ([`http::check_url`], [`http::is_global_ip`]), and the origin must be the validated metadata
+/// issuer's origin (scheme, host and effective port), or the authorize host the provider matrix
+/// names for that issuer (`FixedClient::authorize_host`) on the issuer's scheme and port. A
+/// different port on the issuer's host is another server and is refused. A metadata document therefore cannot point the browser at an
 /// unrelated or internal origin by name or by address literal.
 ///
 /// Limit: the browser resolves the name itself and follows the server's redirects; that DNS
@@ -210,18 +212,22 @@ pub(crate) fn check_browser_url(req: &AuthRequest) -> Result<(), McpAuthError> {
     let u = url::Url::parse(&req.url).map_err(|_| McpAuthError::InsecureUrl)?;
     http::check_url(&u)?;
     let issuer = &req.discovered.auth_server.issuer;
-    let issuer_host = url::Url::parse(issuer)
-        .ok()
-        .and_then(|i| i.host_str().map(str::to_ascii_lowercase))
+    let iss = url::Url::parse(issuer).map_err(|_| McpAuthError::BadMetadata("issuer"))?;
+    let issuer_host = iss
+        .host_str()
+        .map(str::to_ascii_lowercase)
         .ok_or(McpAuthError::BadMetadata("issuer"))?;
     let host = u
         .host_str()
         .map(str::to_ascii_lowercase)
         .ok_or(McpAuthError::InsecureUrl)?;
-    let listed = registration::fixed_for(issuer)
+    let same_scheme_and_port = u.scheme() == iss.scheme()
+        && u.port_or_known_default().is_some()
+        && u.port_or_known_default() == iss.port_or_known_default();
+    let listed = registration::fixed_for(issuer, &req.discovered.resource)
         .and_then(|row| row.authorize_host)
         .is_some_and(|h| h.eq_ignore_ascii_case(&host));
-    if host == issuer_host || listed {
+    if same_scheme_and_port && (host == issuer_host || listed) {
         Ok(())
     } else {
         Err(McpAuthError::BadMetadata("authorization_endpoint"))
@@ -324,6 +330,45 @@ pub(crate) fn relay_err(e: crate::connections::oauth_client::relay::RelayError) 
     }
 }
 
+/// The relay token request: `{ code, code_verifier, redirect_uri, resource }`, borrowed.
+#[derive(Serialize)]
+struct RelayTokenRequest<'a> {
+    code: &'a str,
+    code_verifier: &'a str,
+    redirect_uri: &'a str,
+    resource: &'a str,
+}
+
+/// The relay revoke request: `{ token }` (the relay maps it to the provider's own field).
+#[derive(Serialize)]
+struct RelayRevokeRequest<'a> {
+    token: &'a str,
+}
+
+/// The relay token body, serialized from borrowed fields into a presized zeroizing buffer
+/// ([`http::json_zeroizing_str`]): the code and verifier are never copied into a plain string.
+pub(crate) fn relay_token_body(
+    code: &str,
+    code_verifier: &str,
+    redirect_uri: &str,
+    resource: &str,
+) -> Result<Zeroizing<String>, McpAuthError> {
+    http::json_zeroizing_str(
+        &RelayTokenRequest {
+            code,
+            code_verifier,
+            redirect_uri,
+            resource,
+        },
+        code.len() + code_verifier.len() + redirect_uri.len() + resource.len(),
+    )
+}
+
+/// The relay revoke body, built the same way as [`relay_token_body`].
+pub(crate) fn relay_revoke_body(token: &str) -> Result<Zeroizing<String>, McpAuthError> {
+    http::json_zeroizing_str(&RelayRevokeRequest { token }, token.len())
+}
+
 /// Exchange `code` with the request's verifier, the same redirect and the same resource.
 pub(crate) fn exchange(
     net: &dyn McpHttp,
@@ -335,15 +380,7 @@ pub(crate) fn exchange(
     let redirect = req.client.redirect_uri();
     if let Client::Relay { provider, .. } = &req.client {
         let relay = relay.ok_or(McpAuthError::NotSignedIn)?;
-        let body = Zeroizing::new(
-            serde_json::json!({
-                "code": code,
-                "code_verifier": req.verifier.as_str(),
-                "redirect_uri": redirect,
-                "resource": resource,
-            })
-            .to_string(),
-        );
+        let body = relay_token_body(code, req.verifier.as_str(), redirect, resource)?;
         let out = relay
             .post(provider, RelayOp::Token, &body)
             .map_err(relay_err)?;
@@ -430,8 +467,9 @@ fn revoke_unused(
     if let Client::Relay { provider, .. } = &req.client {
         if let Some(relay) = relay {
             for (token, _) in &tokens {
-                let body = Zeroizing::new(serde_json::json!({ "token": token }).to_string());
-                let _ = relay.post(provider, RelayOp::Revoke, &body);
+                if let Ok(body) = relay_revoke_body(token) {
+                    let _ = relay.post(provider, RelayOp::Revoke, &body);
+                }
             }
         }
         return;
@@ -533,6 +571,29 @@ pub(crate) fn complete(
     seal_grant(vault, connector_id, req, grant)
 }
 
+/// Discovery and client selection for `endpoint`, refusing up front what could never complete:
+/// a CIMD or DCR client always needs the callback `iss` ([`iss_required`]), so a server that does
+/// not advertise RFC 9207 is `IssUnsupported` before any registration POST, listener or browser
+/// (the member would otherwise consent and then always fail at the callback). A fixed relay
+/// client is exempt, as in [`iss_required`].
+pub(super) fn prepare(
+    net: &dyn McpHttp,
+    vault: &CustodyVault,
+    endpoint: &url::Url,
+) -> Result<(Discovered, Client), McpAuthError> {
+    let discovered = super::discovery::discover(net, endpoint, &registration::fixed_metadata)?;
+    let meta = &discovered.auth_server;
+    let fixed = matches!(
+        registration::choose(meta, &discovered.resource)?,
+        Choice::Fixed(_)
+    );
+    if !fixed && !meta.iss_parameter_supported {
+        return Err(McpAuthError::IssUnsupported);
+    }
+    let client = registration::resolve(net, vault, meta, &discovered.resource)?;
+    Ok((discovered, client))
+}
+
 /// The whole connect: flag, discovery, registration, browser, callback, exchange, seal.
 /// Blocking; the caller runs it off the main thread.
 pub(crate) fn connect(
@@ -550,8 +611,7 @@ pub(crate) fn connect(
     if !vault.is_unlocked() {
         return Err(McpAuthError::Vault);
     }
-    let discovered = super::discovery::discover(net, endpoint, &registration::fixed_metadata)?;
-    let client = registration::resolve(net, vault, &discovered.auth_server)?;
+    let (discovered, client) = prepare(net, vault, endpoint)?;
     if matches!(client, Client::Relay { .. }) && relay.is_none() {
         return Err(McpAuthError::NotSignedIn);
     }

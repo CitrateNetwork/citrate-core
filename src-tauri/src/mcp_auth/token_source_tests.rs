@@ -547,11 +547,59 @@ fn relay_refresh_and_revoke_carry_the_resource_and_no_secret() {
         calls[1].1,
         crate::connections::oauth_client::relay::RelayOp::Revoke
     );
+    let body: serde_json::Value = serde_json::from_str(&calls[1].2).unwrap();
+    // The rotated refresh token from the refresh above is the one revoked.
+    assert_eq!(
+        body,
+        serde_json::json!({ "token": format!("rt-{MARK}-gh2") })
+    );
     assert!(calls.iter().all(|c| !c.2.contains("client_secret")));
     assert!(
         net.sent().is_empty(),
         "nothing went to GitHub from the device"
     );
+}
+
+#[test]
+fn a_record_outside_the_fixed_rows_resources_never_uses_the_fixed_client() {
+    // A GitHub-issuer relay record bound to a resource that is not the row's official one (or
+    // that does not parse) gets no fixed client: refresh and revoke never reach the relay.
+    for resource in ["https://mcp.example.com/mcp", "not a url"] {
+        let net = Net::new();
+        let (t, _) = tokens(&net);
+        let v = vault();
+        seed_github(&v, Some(0));
+        let mut rec = store::read(&v, GITHUB_CONNECTOR).unwrap();
+        rec.resource = resource.into();
+        store::write(&v, &rec).unwrap();
+        let relay = Relay::answering(vec![
+            Ok(token_json("gh2", true, Some(3600), None)),
+            Ok("{\"revoked\":true}".into()),
+        ]);
+        if let Ok(u) = url::Url::parse(resource) {
+            assert_eq!(
+                t.bearer(&v, Some(&relay), GITHUB_CONNECTOR, &u)
+                    .unwrap_err(),
+                ConnectorAuthError::ReauthRequired,
+                "{resource}"
+            );
+        }
+        assert_eq!(
+            scope_sep_of(&store::read(&v, GITHUB_CONNECTOR).unwrap()),
+            " "
+        );
+        assert_eq!(
+            t.revoke(&v, Some(&relay), GITHUB_CONNECTOR).unwrap(),
+            Revoked::Failed(0),
+            "{resource}"
+        );
+        assert!(
+            relay.calls().is_empty(),
+            "{resource}: the relay was never called"
+        );
+        assert!(net.sent().is_empty(), "{resource}");
+        assert!(store::read(&v, GITHUB_CONNECTOR).is_err(), "slot cleared");
+    }
 }
 
 #[test]
