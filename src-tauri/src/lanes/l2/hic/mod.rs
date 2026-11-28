@@ -8,9 +8,10 @@
 //!
 //! Implemented, not wired: nothing in the running app calls the engine yet. The level store is
 //! L2-WP04, the envelope store L2-WP05, the sandbox launch record L2-WP09; L1's ACP host and MCP
-//! gateway call `engine::HicEngine::decide` once those exist. The module is declared from
-//! `lanes/l2/mod.rs` with `#[path]` so the files keep the lane file's `src-tauri/src/hic/` home;
-//! it is reached as `crate::lanes::l2::hic`.
+//! gateway call `engine::HicEngine::decide` once those exist. The lane file names
+//! `src-tauri/src/hic/` as the home; it lives in L0's per-lane tree instead (`lanes/l2/hic/`,
+//! L0-WP04), because a `#[path]` reaching out of `lanes/l2/` is refused by the kit's K6 source
+//! scan. It is reached as `crate::lanes::l2::hic`.
 #![cfg_attr(not(test), allow(dead_code))]
 
 pub(crate) mod action;

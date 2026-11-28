@@ -6,7 +6,5 @@
 
 pub(crate) mod hooks;
 
-/// The HIC policy engine (L2-WP03). Its files keep the lane file's home, `src-tauri/src/hic/`
-/// (an L2 path in `.agentile/v60-ownership.map`), so it is declared here with `#[path]`.
-#[path = "../../hic/mod.rs"]
+/// The HIC policy engine (L2-WP03).
 pub(crate) mod hic;
