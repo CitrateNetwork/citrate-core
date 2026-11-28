@@ -1252,7 +1252,8 @@ impl ConnectionManager {
 
     /// Forget a service's token with no relay transport (a relay-mode revoke is then recorded
     /// as failed). See [`Self::disconnect_with`]; the command passes the member's session.
-    #[cfg(test)]
+    /// Only the debug-profile dev-file tests call it.
+    #[cfg(all(test, debug_assertions))]
     pub fn disconnect(
         &self,
         service: Service,
