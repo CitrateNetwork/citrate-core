@@ -21,4 +21,8 @@ commands.allow = [
   "groups_offboard",
   "groups_send",
   "groups_messages",
+  # L4-WP18a: sealed media intake (AR-E7.1).
+  "media_intake_put",
+  "media_intake_get",
+  "media_intake_delete",
 ]

@@ -21,6 +21,10 @@ macro_rules! v60_commands_l4 {
             comms::groups_offboard,
             comms::groups_send,
             comms::groups_messages,
+            // L4-WP18a: sealed media intake (AR-E7.1).
+            lanes::l4::media_intake::media_intake_put,
+            lanes::l4::media_intake::media_intake_get,
+            lanes::l4::media_intake::media_intake_delete,
         ])
     };
 }
