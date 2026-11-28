@@ -1982,7 +1982,7 @@ fn l6_wp05_post_json_never_follows_a_redirect() {
     let url = format!("http://{first_addr}/oauth/relay/v1/github/token");
     let out = UreqClient.post_json(&url, Some("FIXTURE-MEMBER-AT"), "{}");
     server.join().unwrap();
-    assert!(out.is_err(), "a 3xx must be an error, got {out:?}");
+    assert_eq!(out, Err(AuthError::Rejected(307)), "a 3xx is refused, not read");
     assert!(
         elsewhere.accept().is_err(),
         "the redirect target must never receive a connection"
