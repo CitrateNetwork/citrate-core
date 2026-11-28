@@ -224,6 +224,10 @@ l2 src/shell/DeployGateCard.tsx
 l2 src/shell/ToolchainCard.tsx
 l2 scripts/build-citrate-fork.sh
 l2 docs/adr/ADR-2026-11-27-*.md
+# L0-WP01g (seam for L2-WP06a, core#844; lead ruling 2026-11-28): the B-3 model's NEW files are L2's.
+# WebSigningBudgetB3.tla EXTENDS WebSigningBudget.tla without editing it; the base module, its
+# configs, README.md and tlc_expect.py stay L0's (fallback row).
+l2 src-tauri/formal/WebSigningBudgetB3*
 
 # --- L3 Shell, onboarding, nav, notifications (L3 section 2.1; cx s7 cohesion rows). ---
 # src/data/seed.ts: COACH_STEPS lines only. Settings.tsx: shell plus account, keys, privacy, app.
