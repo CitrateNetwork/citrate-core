@@ -43,11 +43,17 @@ l0-wp07c src/agent/harness.retire.test.ts
 l0-wp04 src/shell/actions/l3/characterization/lifecycle.characterization.test.ts
 l0-wp04 src-tauri/src/hermes_setup_tests.rs
 
+# L0-WP01d components mount point for lane L6 (lanes/L6_CONNECTIONS_MARKETPLACE.md 2: L6 owns
+# components/src/mcp_subregistry.rs, but the `pub mod` line that mounts it is in L2's lib.rs).
+# One line in lib.rs and the L6 module file as an empty registration point; L6-WP08a (#848) fills it.
+l0-wp01d components/src/lib.rs
+l0-wp01d components/src/mcp_subregistry.rs
+
 # L0-WP09 feature-flag table (lanes/L0_INTEGRATION_SEAMS.md 5, L0-WP09 steps 1 and 2): one
 # `// @flag <ID>` marker line right above each flag const, and the CL-S4 record check delegates to the
 # shared crate::signoff verifier (logic unchanged; the cluster_mesh tests are unchanged).
 l0-wp09 src-tauri/src/hermes_mcp.rs
 l0-wp09 src-tauri/src/cluster_mesh.rs
 # Review on #838: register flags_requiring_signoff_have_a_verified_record in LQ's tripwire registry
-# (one added entry, nothing removed; the owner approves, CODEOWNERS tail rule).
+# (one added entry, nothing removed; the maintainers team approves, CODEOWNERS tail rule).
 l0-wp09 .agentile/coverage/tripwires.json

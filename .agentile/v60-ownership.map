@@ -28,8 +28,19 @@
 # Owner decision 2026-11-28 (#838): every tail path is owned by @CitrateNetwork/maintainers, not by
 # one personal account. Agent PRs are opened from the owner's account and GitHub never lets an author
 # approve their own PR, so a personal pin left those paths with no reviewer who could approve.
-# Code-owner review, two approvals and an independent review are still required on main.
+# Main is gated by required CI and the merge queue; a crypto, signing, money or consensus change also
+# gets one independent review before merge (owner merge policy 2026-11-28).
 #! reviewers * @CitrateNetwork/maintainers
+# LQ guards cannot approve themselves (owner decision 2026-11-28): every LQ workflow, everything
+# under scripts/ci/lq/, the TLC expectation checker and the ADRs decide whether a quality gate passes
+# or what a gate means, so the maintainers team approves every change to them. They are pinned to
+# the team, not to a person: agent PRs are opened as SaulBuilds and GitHub forbids self-approval,
+# so a personal pin would make these PRs unmergeable. The lane rows below still name the lane that
+# edits each file; the team's approval is required after every lane rule.
+#! tail /.github/workflows/lq-*.yml @CitrateNetwork/maintainers
+#! tail /scripts/ci/lq/** @CitrateNetwork/maintainers
+#! tail /src-tauri/formal/tlc_expect.py @CitrateNetwork/maintainers
+#! tail /docs/adr/** @CitrateNetwork/maintainers
 # LQ-WP03 (#789, seam L0-WP01a): the tripwire registry, its rule, its check, the check's own tests and
 # the workflow decide whether a registered tripwire may go (only for a stricter replacement), so a
 # code owner approves every change to them. The lane rows below still name LQ as the lane that edits them.
