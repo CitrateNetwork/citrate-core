@@ -912,6 +912,38 @@ describe("lq / chain-touch: evidence when the node rev is unchanged (pending too
     expect(r.errors.join("\n")).toContain(`evidence missing: ${N}/bench.md`);
   });
 
+  // Review fix (P1): the waiver is for a lockfile or dependency-only chain touch. A change to the
+  // pinned node bytes with the same source.rev (components.json node entry, a node line in
+  // runtime-deps.sha256), a consensus input (rules_paths) or any other class C path needs all four.
+  it.each([
+    ["the node entry's pinned bytes in components.json", (dir) => ({ "release/components.json": components({ digests: { "x86_64-unknown-linux-gnu": "ab".repeat(32) } }) })],
+    ["a node line in runtime-deps.sha256", () => ({ "src-tauri/runtime-deps.sha256": `${"44".repeat(32)}  citrate-x86_64-unknown-linux-gnu-${BASE_REV.slice(0, 12)}\n${"22".repeat(32)}  kubo-x86_64-unknown-linux-gnu\n` })],
+    ["a consensus input (release/network-cut.json)", () => ({ "release/network-cut.json": JSON.stringify({ genesisHash: "0xcf68", chainRev: BASE_REV.slice(0, 8), note: 1 }) })],
+    ["the sidecar build script", () => ({ "scripts/build-sidecar.sh": "#!/bin/sh\necho changed\n" })],
+  ])("node rev unchanged but %s changed: no pending waiver, all four required", async (_what, extra) => {
+    const dir = fixture(noBaseEvidence());
+    const head = lockOnly(dir, { ...agreementOnly(BASE_REV), ...extra(dir) });
+    const r = await check(dir, { branch: L0, labels: ["chain-touch", "consensus-review"], checkRuns: AGREEMENT_GREEN, headSha: head });
+    expect(r.ok).toBe(false);
+    const text = r.errors.join("\n");
+    expect(text).toContain(`evidence missing: ${D}/source-fingerprint.json`);
+    expect(text).toContain(`evidence missing: ${D}/bench.md`);
+    expect(r.notes.join("\n")).not.toMatch(/evidence pending/);
+  });
+
+  it("a Cargo.toml chain-dep line at the unchanged node rev plus the lockfile still gets the waiver", async () => {
+    const dir = fixture(noBaseEvidence());
+    const head = lockOnly(dir, { ...agreementOnly(BASE_REV), "src-tauri/Cargo.toml": tauriToml(BASE_REV).replace("default-features = false", "default-features = false, features = [\"x\"]") });
+    const r = await check(dir, { branch: L0, labels: ["chain-touch"], checkRuns: AGREEMENT_GREEN, headSha: head });
+    expect(r.errors).toEqual([]);
+    expect(r.notes.join("\n")).toMatch(/evidence pending/);
+  });
+
+  it("validateMap does not throw when evidence.required is not a list", () => {
+    const map = JSON.parse(fs.readFileSync(path.join(repo, "release", "chain-touch.json"), "utf8"));
+    expect(() => validateMap({ ...map, evidence: { ...map.evidence, required: { a: 1 } } })).not.toThrow();
+  });
+
   it("the map's pending list is validated: only evidence.required items, never agreement, repo-relative tools", () => {
     const map = JSON.parse(fs.readFileSync(path.join(repo, "release", "chain-touch.json"), "utf8"));
     expect(map.evidence.pending_until_tool).toEqual({ "source-fingerprint.json": FP_TOOL, "bench.md": BENCH_TOOL });
