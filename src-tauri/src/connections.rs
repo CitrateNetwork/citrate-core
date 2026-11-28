@@ -1061,8 +1061,14 @@ impl ConnectionManager {
                 return Err(e);
             }
         };
-        if matches!(plan, ClientPlan::Relay { .. }) && relay.is_none() {
-            return Err(ConnError::NotSignedIn);
+        // Relay mode needs a Citrate session: check it (refreshing a missing in-memory session
+        // from the vault once) before the loopback binds or the browser opens, so a signed-out
+        // member is told to sign in before any consent screen and no code is spent.
+        if matches!(plan, ClientPlan::Relay { .. }) {
+            relay
+                .ok_or(ConnError::NotSignedIn)?
+                .ready()
+                .map_err(|e| e.into_conn(ConnError::NotSignedIn))?;
         }
         let listener = ConnectionListener::bind()?;
         let state = random_state();
