@@ -290,6 +290,12 @@ describe("component-pins check", () => {
     expect(errorsOf(r)).toMatch(/step 'Build · sign · notarize \(macOS arm64\)' signs or publishes but is not guarded/);
   });
 
+  it("refuses a 1Password load of the release vault that runs in a dry run", () => {
+    const r = fixture();
+    edit(r, ".github/workflows/release.yml", "        id: op\n        if: ${{ env.DRY_RUN != 'true' }}\n", "        id: op\n");
+    expect(errorsOf(r)).toMatch(/step 'Load the signing credentials \(1Password, citrate-release\)' signs or publishes but is not guarded/);
+  });
+
   it("refuses a dry-run step that reads a signing secret", () => {
     const r = fixture();
     edit(r, ".github/workflows/release.yml", "      - name: Build the bundle unsigned (dry run)\n        if: ${{ env.DRY_RUN == 'true' }}\n", "      - name: Build the bundle unsigned (dry run)\n        if: ${{ env.DRY_RUN == 'true' }}\n        env:\n          K: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}\n");
@@ -341,6 +347,30 @@ describe("component-pins check", () => {
     lic.components = lic.components.filter((c) => c.id !== "kubo");
     write(r, "release/licences.json", JSON.stringify(lic));
     expect(errorsOf(r)).toMatch(/'kubo' has no entry in release\/licences.json/);
+  });
+
+  it("refuses a component toolchain that is not an exact version", () => {
+    const r = fixture();
+    const m = manifest(r);
+    comp(m, "citrate-node").build.toolchain = "stable";
+    setManifest(r, m);
+    expect(errorsOf(r)).toMatch(/'citrate-node': build.toolchain must be an exact x.y.z version/);
+  });
+
+  it("refuses build.reproducible that is not true or false", () => {
+    const r = fixture();
+    const m = manifest(r);
+    comp(m, "citrate-node").build.reproducible = "yes";
+    setManifest(r, m);
+    expect(errorsOf(r)).toMatch(/'citrate-node': build.reproducible must be true or false/);
+  });
+
+  it("refuses build.reproducible on a component that is not a cargo build", () => {
+    const r = fixture();
+    const m = manifest(r);
+    comp(m, "kubo").build.reproducible = true;
+    setManifest(r, m);
+    expect(errorsOf(r)).toMatch(/'kubo': build.reproducible applies only to cargo builds/);
   });
 
   it("refuses a workspace crate that pins the chain at a rev other than the bundled node's", () => {
