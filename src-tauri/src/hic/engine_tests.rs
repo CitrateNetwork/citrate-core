@@ -779,6 +779,13 @@ fn decide_is_deterministic_for_equal_inputs() {
     let mut other = req.clone();
     other.summary = "a different request".into();
     assert_ne!(id, super::engine::approval_id(&other, NOW));
+    let mut codex = req.clone();
+    codex.harness = Harness::Codex;
+    assert_ne!(
+        id,
+        super::engine::approval_id(&codex, NOW),
+        "the harness is part of the id"
+    );
 }
 
 // ---- sharp edges ----
