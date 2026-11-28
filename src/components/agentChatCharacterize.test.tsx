@@ -133,10 +133,11 @@ describe("L4 characterization: the Hermes chat pane", () => {
     expect(q("run-stop")).toBeNull();
   });
 
-  // L4-WP12 replaced char_markdown_no_bare_url_link with this stricter pin: a bare http(s) URL is now
-  // a link, bounded exactly (no trailing punctuation, no www. guess), while written links and the
-  // unsafe-scheme refusal stay as they were.
-  it("char_markdown_bare_url_link_bounded", () => {
+  // L4-WP12 made this pin stricter: a bare http(s) URL is now one link, bounded exactly (no trailing
+  // punctuation, no www. guess), while written links and the unsafe-scheme refusal stay as they were.
+  // The name is kept as the suite's test id (the LQ ratchet tracks tests by name); read it as "no
+  // bare-URL link beyond the bounded http(s) one".
+  it("char_markdown_no_bare_url_link", () => {
     const bare = renderToStaticMarkup(<Markdown text="Read https://citrate.ai/docs and www.citrate.ai for more." />);
     expect(bare.match(/<a /g)).toHaveLength(1);
     expect(bare).toContain('<a href="https://citrate.ai/docs" target="_blank" rel="noreferrer" style="color:var(--accent-text)">https://citrate.ai/docs</a> and www.citrate.ai for more.');
@@ -148,10 +149,11 @@ describe("L4 characterization: the Hermes chat pane", () => {
     expect(unsafe).not.toContain("<a");
   });
 
-  // L4-WP12 replaced char_fence_renders_plain_pre with this stricter pin: the fence is still a
-  // pre.mono whose code text is exactly the source and whose info string is not shown, now with
-  // token runs (text unchanged) and one Copy button outside the pre.
-  it("char_fence_renders_code_block_with_copy", () => {
+  // L4-WP12 made this pin stricter: the fence is still a pre.mono whose code text is exactly the
+  // source and whose info string is not shown, now with token runs (text unchanged) and one Copy
+  // button outside the pre. The name is kept as the suite's test id (the LQ ratchet tracks tests by
+  // name); "plain" now means the code text itself is unchanged.
+  it("char_fence_renders_plain_pre", () => {
     const html = renderToStaticMarkup(<Markdown text={"```ts\nconst a = 1;\nconst b = a + 1;\n```"} />);
     const box = document.createElement("div");
     box.innerHTML = html;

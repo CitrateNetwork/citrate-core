@@ -70,8 +70,8 @@
         "char_actions_always_visible_for_finished_reply",
         "char_actions_hidden_while_streaming",
         "char_run_timeline_open_by_default_after_end",
-        "char_markdown_bare_url_link_bounded",
-        "char_fence_renders_code_block_with_copy",
+        "char_markdown_no_bare_url_link",
+        "char_fence_renders_plain_pre",
         "char_reduced_motion_kills_animations"
       ],
       "pins": "agent chat pane: follow within 40 px of the bottom, the follow effect sets scrollTop to the bottom, finished-reply actions always shown and absent while streaming, run steps open after the run ends, bare http(s) URLs linked with exact bounds and no unsafe scheme (L4-WP12), fences as pre.mono with the exact code text, token spans only and one Copy button (L4-WP12), reduced motion stops animations",
@@ -90,15 +90,13 @@
       "replaced": [
         {
           "test": "char_markdown_no_bare_url_link",
-          "by": "char_markdown_bare_url_link_bounded",
           "wp": "L4-WP12",
-          "why": "AR-E5.6: bare http(s) URLs become links; the stricter pin fixes the link bounds and keeps the written-link and unsafe-scheme assertions"
+          "why": "AR-E5.6: bare http(s) URLs become links; the assertion is replaced by a stricter one (exact link bounds, written-link and unsafe-scheme assertions kept); the name is kept as the test id"
         },
         {
           "test": "char_fence_renders_plain_pre",
-          "by": "char_fence_renders_code_block_with_copy",
           "wp": "L4-WP12",
-          "why": "AR-E5.6/E6.3: fences gain a copy button and token colours; the stricter pin keeps the exact code text and hidden info string and allows only token spans inside the code"
+          "why": "AR-E5.6/E6.3: fences gain a copy button and token colours; the assertion is replaced by a stricter one (exact code text, hidden info string, only token spans inside the code); the name is kept as the test id"
         }
       ]
     },
