@@ -192,32 +192,62 @@ const strayMarkText = (body: string): string | null => (ANY_MARK.test(body) ? bo
  * The thread a member reads, oldest first: plain messages and Hermes answers at the top level, each
  * with the replies that point at it. A reply whose parent is not in the retained history is shown
  * at the top level, so nothing a member sent goes missing. Control messages never render.
+ *
+ * Replies are matched to parents across the whole batch, not only to messages earlier in it: the
+ * order comes from send times, and a sender whose clock runs a little ahead (inside the trust
+ * window) can make a parent sort after the reply to it (L4-WP04).
  */
 export function threadModel(messages: GroupMessage[]): ThreadItem[] {
-  const items: ThreadItem[] = [];
-  const byRef = new Map<string, ThreadItem>();
+  interface Row {
+    m: GroupMessage;
+    ref: string;
+    reply: { to: string; text: string } | null;
+  }
+  const rows: Row[] = [];
+  const topRefs = new Set<string>();
+  const replyByRef = new Map<string, Row>();
   for (const m of messages) {
     const body = m.body;
     if (isControlMessage(body) || body.startsWith("\u0001")) continue;
     const ref = messageRef(m.sender, body);
     const reply = decodeReply(body);
+    rows.push({ m, ref, reply });
+    if (!reply) topRefs.add(ref);
+    else if (!replyByRef.has(ref)) replyByRef.set(ref, { m, ref, reply });
+  }
+  // A reply attaches to a top-level item: a message, a Hermes answer, or a reply whose own parent is
+  // missing (shown at the top level). A reply to an attached reply stays at the top level.
+  const orphan = new Map<string, boolean>();
+  const isOrphan = (ref: string): boolean => {
+    const known = orphan.get(ref);
+    if (known !== undefined) return known;
+    orphan.set(ref, true); // a reply cycle can never attach
+    const to = (replyByRef.get(ref) as Row).reply!.to;
+    const attaches = topRefs.has(to) || (replyByRef.has(to) && isOrphan(to));
+    orphan.set(ref, !attaches);
+    return !attaches;
+  };
+  const items: ThreadItem[] = [];
+  const byRef = new Map<string, ThreadItem>();
+  for (const { m, ref, reply } of rows) {
     if (reply) {
-      const parent = byRef.get(reply.to);
-      if (parent) {
-        parent.replies.push({ ref, sender: m.sender, text: reply.text });
-        continue;
-      }
+      if (!isOrphan(ref)) continue;
       const item: ThreadItem = { kind: "message", ref, sender: m.sender, text: reply.text, ts: m.ts, replies: [], ...itemTimes(m) };
       items.push(item);
-      byRef.set(ref, item);
+      if (!byRef.has(ref)) byRef.set(ref, item);
       continue;
     }
+    const body = m.body;
     const h = decodeHermes(body);
     const item: ThreadItem = h
       ? { kind: "hermes", ref, device: m.sender, to: h.to, text: h.text, read: h.read, draft: h.draft, ts: m.ts, replies: [], ...itemTimes(m) }
       : { kind: "message", ref, sender: m.sender, text: strayMarkText(body) ?? body, ts: m.ts, replies: [], ...itemTimes(m) };
     if (!byRef.has(ref)) byRef.set(ref, item);
     items.push(item);
+  }
+  for (const { m, ref, reply } of rows) {
+    if (!reply || isOrphan(ref)) continue;
+    byRef.get(reply.to)?.replies.push({ ref, sender: m.sender, text: reply.text });
   }
   return items;
 }

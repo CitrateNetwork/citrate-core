@@ -15,6 +15,10 @@ vi.mock("../../bridge/tauri/invoke", async (orig) => ({
 import { tauriGroups, messageId } from "../../bridge/tauri/comms";
 import { sendTimeTrust, SENT_AT_MAX_AHEAD_MS, SENT_AT_MAX_BEHIND_MS } from "../../bridge/domains";
 import { timeLabel } from "./groupTimes";
+import { encodeReply, messageRef, threadModel } from "./groupEnvelope";
+import { bridge } from "../../bridge";
+import { groupsSlice, reloadMessages } from "../../shell/slices/groups";
+import type { GroupMessage } from "../../bridge/domains";
 
 afterEach(() => {
   vi.useRealTimers();
@@ -185,5 +189,59 @@ describe("L4-WP04 time labels", () => {
   it("an unusable time shows nothing rather than a wrong one", () => {
     expect(timeLabel({ ts: 0 }, false, NOW)).toBeNull();
     expect(timeLabel({ ts: Number.NaN }, false, NOW)).toBeNull();
+  });
+});
+
+// Review findings on e986a321: a sender's claimed send time orders the thread, so it must not decide
+// which drained messages the history cap keeps, nor whether a reply finds its parent.
+describe("L4-WP04 send times never decide retention or threading", () => {
+  const G = "g";
+  const DANA = "0x2222222222222222222222222222222222222222";
+  const ALICE = "0x3333333333333333333333333333333333333333";
+  const row = (id: string, sender: string, body: string, ts: number, receivedAt: number, sentAt: number | null = ts): GroupMessage => ({ id, groupId: G, sender, body, ts, sentAt, receivedAt });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    groupsSlice.set({ groups: [], selectedId: null, roster: [], messages: [], history: {}, names: {}, error: null });
+  });
+
+  it("delayed_first_delivery_into_full_history_is_kept", async () => {
+    // 500 retained messages from the last day, then a message sent two days ago (inside the 30-day
+    // trust window) arrives for the first time. The drain already took it off the relay.
+    const prior = Array.from({ length: 500 }, (_, i) => row(`p${i}`, DANA, `m${i}`, RX - 86_400_000 + i * MIN, RX - 86_400_000 + i * MIN));
+    groupsSlice.set({ groups: [], selectedId: G, roster: [], messages: prior, history: { [G]: prior }, names: {}, error: null });
+    const late = row("late", ALICE, "sent two days ago", RX - 2 * 86_400_000, RX);
+    vi.spyOn(bridge.groups, "messages").mockResolvedValue([late]);
+    await reloadMessages(G);
+    const kept = groupsSlice.get().history[G];
+    expect(kept).toHaveLength(500);
+    // The newly received message survives; the earliest received one is dropped.
+    expect(kept.some((m) => m.id === "late")).toBe(true);
+    expect(kept.some((m) => m.id === "p0")).toBe(false);
+    // Survivors are still shown by ts, so the late one sorts first.
+    expect(kept[0].id).toBe("late");
+    expect(kept.map((m) => m.ts)).toEqual([...kept.map((m) => m.ts)].sort((a, b) => a - b));
+  });
+
+  it("reply_threads_under_parent_that_sorts_after_it", () => {
+    // Alice's clock is two minutes ahead; Bob replies right away. Both pass the trust window, and
+    // the reply sorts first.
+    const parentBody = "Shall we meet at three?";
+    const parent = row("a", ALICE, parentBody, RX + 2 * MIN, RX);
+    const reply = row("b", DANA, encodeReply(messageRef(ALICE, parentBody), "Yes, three works"), RX + 30_000, RX + 30_000);
+    const items = threadModel([reply, parent]);
+    expect(items).toHaveLength(1);
+    expect(items[0].kind === "message" && items[0].text).toBe(parentBody);
+    expect(items[0].replies.map((r) => r.text)).toEqual(["Yes, three works"]);
+  });
+
+  it("reply_to_a_missing_parent_still_shows_and_takes_its_own_replies_in_any_order", () => {
+    const orphanBody = encodeReply("m00000000", "about the old plan");
+    const orphan = row("o", DANA, orphanBody, RX + 2 * MIN, RX);
+    const child = row("c", ALICE, encodeReply(messageRef(DANA, orphanBody), "agreed"), RX, RX);
+    const items = threadModel([child, orphan]);
+    expect(items).toHaveLength(1);
+    expect(items[0].kind === "message" && items[0].text).toBe("about the old plan");
+    expect(items[0].replies.map((r) => r.text)).toEqual(["agreed"]);
   });
 });
