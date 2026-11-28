@@ -11,7 +11,7 @@ use super::gguf_fixture::{gemma4_mmproj, gemma4_weights, gguf, V};
 use super::gguf_meta::{read_from, GgufMeta};
 use super::model_caps::{
     derive, Acceptance, CapInputs, CapMap, CapName, CapSource, CapState, HfModelInfo,
-    ModelCapabilities, NeedAction, Origin, ServedFacts, VendorCaps,
+    ModelCapabilities, ModelOrigin, NeedAction, ServedFacts, VendorCaps,
 };
 
 const NOW: u64 = 1_764_300_000_000;
@@ -29,7 +29,7 @@ fn bare_weights() -> GgufMeta {
 fn local(gguf: GgufMeta) -> CapInputs {
     CapInputs {
         id: "local:gemma-4-E4B-it-Q4_0.gguf".into(),
-        origin: Origin::Local,
+        origin: ModelOrigin::Local,
         as_of_ms: NOW,
         gguf: Some(gguf),
         ..CapInputs::default()
@@ -108,7 +108,7 @@ fn tools_from_the_hf_template_when_no_header_is_read() {
     };
     let c = derive(&CapInputs {
         id: "hf:org/repo/m.gguf@abc".into(),
-        origin: Origin::Catalog,
+        origin: ModelOrigin::Catalog,
         as_of_ms: NOW,
         hf: Some(hf),
         ..CapInputs::default()
@@ -333,7 +333,7 @@ fn vendor(connected: bool) -> VendorCaps {
 fn a_cloud_model_is_usable_only_with_a_connected_key() {
     let cloud = |connected| CapInputs {
         id: "cloud:anthropic/claude".into(),
-        origin: Origin::Cloud,
+        origin: ModelOrigin::Cloud,
         as_of_ms: NOW,
         vendor: Some(vendor(connected)),
         ..CapInputs::default()
@@ -527,9 +527,9 @@ fn derive_never_yields_usable_without_yes_exhaustively() {
                             let inputs = CapInputs {
                                 id: "local:m.gguf".into(),
                                 origin: if v.is_some() && g.is_none() {
-                                    Origin::Cloud
+                                    ModelOrigin::Cloud
                                 } else {
-                                    Origin::Local
+                                    ModelOrigin::Local
                                 },
                                 as_of_ms: NOW,
                                 hf: h.clone(),
@@ -618,7 +618,7 @@ fn an_onchain_entry_alone_adds_no_claim() {
     };
     let base = CapInputs {
         id: format!("registry:{}", entry.id),
-        origin: Origin::Registry,
+        origin: ModelOrigin::Registry,
         as_of_ms: NOW,
         ..CapInputs::default()
     };
@@ -636,5 +636,5 @@ fn an_onchain_entry_alone_adds_no_claim() {
     assert!(CapName::ALL
         .iter()
         .all(|cap| c.caps.get(*cap) == CapState::Unknown));
-    assert_eq!(c.origin, Origin::Registry);
+    assert_eq!(c.origin, ModelOrigin::Registry);
 }

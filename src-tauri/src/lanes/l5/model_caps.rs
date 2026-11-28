@@ -12,7 +12,7 @@
 //! - `usable` is true only for a `yes` that is served now (local) or behind a connected key.
 
 // The frozen v1 interface is whole from the start (L5 section 3.1): the IPC (WP06) and the
-// vendor table (WP05) are its first callers, and some variants (`Origin::Store`,
+// vendor table (WP05) are its first callers, and some variants (`ModelOrigin::Store`,
 // `NeedAction::InstallComponent`, ...) are first produced by later WPs.
 #![allow(dead_code)]
 
@@ -172,7 +172,7 @@ pub struct ModelLicense {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
 #[serde(rename_all = "lowercase")]
-pub enum Origin {
+pub enum ModelOrigin {
     #[default]
     Local,
     Catalog,
@@ -200,7 +200,7 @@ impl CapContext {
 pub struct ModelCapabilities {
     pub schema: u8,
     pub id: String,
-    pub origin: Origin,
+    pub origin: ModelOrigin,
     pub caps: CapMap<CapState>,
     pub usable: CapMap<bool>,
     pub needs: Vec<CapNeed>,
@@ -262,7 +262,7 @@ pub struct ServedFacts {
 #[derive(Debug, Clone, Default)]
 pub struct CapInputs {
     pub id: String,
-    pub origin: Origin,
+    pub origin: ModelOrigin,
     pub as_of_ms: u64,
     pub hf: Option<HfModelInfo>,
     pub gguf: Option<GgufMeta>,
@@ -553,7 +553,7 @@ fn license(i: &CapInputs) -> (ModelLicense, Vec<CapEvidence>) {
         let why = "gated repo: its terms are accepted on Hugging Face".to_string();
         push(CapSource::HfCard, why, url_of(hf));
     }
-    let provider_terms = i.origin == Origin::Cloud && hf.is_none() && i.gguf.is_none();
+    let provider_terms = i.origin == ModelOrigin::Cloud && hf.is_none() && i.gguf.is_none();
     if provider_terms {
         push(
             CapSource::VendorTable,
