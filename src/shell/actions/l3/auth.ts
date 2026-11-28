@@ -19,6 +19,7 @@ import type { AppState } from "../../state";
 import type { Store } from "../../store";
 import { storeInternals } from "../../storeInternals";
 import { readLiveClaim } from "./membership";
+import { classifyRefreshFailure, settleResume } from "../../session/resume";
 
 /**
  * A3-03 — is an entitlement `expiresAt` claim in the past (or anomalous)?
@@ -172,9 +173,13 @@ export async function resumeSession(store: Store): Promise<void> {
     const st = await bridge.auth.refresh();
     internals.applyAuthStatus(st);
     refreshed = true;
-  } catch {
+    // L3-WP02: the gate leaves "Unlocking your session" as soon as the refresh settles.
+    settleResume(store.state.signedIn);
+  } catch (err) {
     // No vaulted refresh token (never signed in) or the refresh was declined —
-    // stay signed out honestly rather than fabricate a session.
+    // stay signed out honestly rather than fabricate a session. L3-WP02: the gate says which
+    // (a declined refresh is "Your session ended"; no sealed token is a plain sign-in).
+    settleResume(false, classifyRefreshFailure(err));
   }
   // Live /userinfo re-check once the session is back, so the freshest entitlement
   // (tier/expiry) is folded. Skipped when there is no session to re-check.
@@ -274,6 +279,7 @@ export async function authLogin(store: Store): Promise<void> {
   const internals = storeInternals(store);
   const st = await bridge.auth.login();
   internals.applyAuthStatus(st);
+  settleResume(store.state.signedIn);
   // The login result may carry only id_token claims (no email/wallet). Fold
   // the live /userinfo immediately so the real identity (email/wallet/tier)
   // is complete on the first render — never a persona fallback for a signed-in
@@ -457,6 +463,8 @@ export async function authLogout(store: Store): Promise<void> {
     authInitials: null,
     walletFromClaim: false,
   });
+  // L3-WP02: a deliberate logout lands on the plain sign-in prompt, with no "session ended" notice.
+  settleResume(false);
   store.save();
 }
 

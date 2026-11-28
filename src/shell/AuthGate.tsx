@@ -1,0 +1,99 @@
+// L3-WP02: the launch auth gate, moved out of App.tsx (lane L3 section 4). It shows the launch
+// resume ("Unlocking your session") until the sealed session is read, then the sign-in prompt,
+// which says why when a session ended or could not be unlocked.
+import { useEffect, useState } from "react";
+import { store } from "./store";
+import { REFRESH_LIFETIME_DAYS, RESUME_BOUND_MS, resumeTimedOut, useAuthResume } from "./session/resume";
+import { LoaderMark } from "../components/LoaderMark";
+import marqueeBlack from "../assets/brand/citrate_marquee_black.svg";
+import { useNetworkLabel } from "./networkCompat";
+
+/**
+ * The launch auth gate (CORE-A3 security). In a Tauri build the app must NEVER
+ * render an authenticated surface (the Shell, or any post-sign-in onboarding
+ * stage) for a signed-out session. The identity fields are not persisted in
+ * webview storage (HIPAA), so a launch renders this gate until the sealed
+ * refresh token is refreshed (resumeSession) or a real authority sign-in folds
+ * a live claim. This closes the hole where a persisted `stage: "done"` booted
+ * straight into the Shell showing the sim persona.
+ */
+export function AuthGate() {
+  // Join 3 V-02 (fed#353): the genesis-checked network name, never the chain id alone.
+  const networkName = useNetworkLabel();
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const { authResume, ended } = useAuthResume();
+  const resuming = authResume === "resuming";
+  // A resume that never settles must not strand the member on "Unlocking" (lane risk note).
+  useEffect(() => {
+    if (!resuming) return;
+    const t = setTimeout(resumeTimedOut, RESUME_BOUND_MS);
+    return () => clearTimeout(t);
+  }, [resuming]);
+  const signIn = async () => {
+    setBusy(true);
+    setErr(null);
+    try {
+      await store.authLogin();
+      // On success `signedIn` flips true and Root re-renders past this gate.
+    } catch {
+      setErr("Sign-in was cancelled or could not be completed. Please try again.");
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div
+      data-register="charter"
+      className="lattice-dots"
+      style={{ height: "100vh", display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 24, background: "var(--srf-0)", padding: "48px 24px", textAlign: "center" }}
+    >
+      <div style={{ width: 140, height: 140 }}>
+        <LoaderMark size={140} />
+      </div>
+      <img src={marqueeBlack} alt="Citrate" style={{ height: 18 }} />
+      <div style={{ maxWidth: 460, display: "flex", flexDirection: "column", gap: 12, alignItems: "center" }}>
+        <div style={{ fontFamily: "var(--font-display)", fontWeight: 400, fontSize: 28, lineHeight: 1.12, letterSpacing: "-0.011em", color: "var(--tx-1)" }}>
+          {resuming ? "Unlocking your session" : "Sign in to continue"}
+        </div>
+        {!resuming && ended && (
+          <div role="status" style={{ fontSize: 13.5, fontWeight: 500, color: "var(--tx-1)" }}>
+            {ended === "ended" ? "Your session ended. Sign in again." : "We could not unlock your session. Sign in again."}
+          </div>
+        )}
+        <p style={{ fontSize: 14.5, lineHeight: 1.6, color: "var(--tx-2)", margin: 0 }}>
+          {resuming
+            ? "Reading your sealed session on this computer and renewing it with auth.citrate.ai."
+            : "Your system browser opens auth.citrate.ai (passkey, email, Google, or sign-in-with-Ethereum). Credentials never touch this app. After you sign in, your session stays sealed on this computer for up to " +
+              REFRESH_LIFETIME_DAYS +
+              " days, in the custody vault your system keychain unlocks, so the next launch does not ask again."}
+        </p>
+      </div>
+      {!busy && !resuming && (
+        <button className="btn btn-primary btn-lg" onClick={signIn}>
+          Continue in your browser
+        </button>
+      )}
+      {busy && (
+        <div className="surface" style={{ display: "flex", alignItems: "center", gap: 16, padding: "16px 20px" }}>
+          <div style={{ width: 40, height: 40, flexShrink: 0 }}>
+            <LoaderMark size={40} />
+          </div>
+          <div style={{ display: "flex", flexDirection: "column", gap: 3, textAlign: "left" }}>
+            <div style={{ fontSize: 14, fontWeight: 500 }}>Waiting for your browser…</div>
+            <div className="mono" style={{ fontSize: 11, color: "var(--tx-3)" }}>auth.citrate.ai · loopback PKCE</div>
+          </div>
+          {/* rc.5 FIX 2: the sign-in is in the system browser; closing that tab sends
+              nothing back, so Cancel ends the wait here. */}
+          <button className="btn btn-ghost btn-sm" onClick={() => void store.cancelSignIn()}>
+            Cancel
+          </button>
+        </div>
+      )}
+      {err && <div style={{ fontSize: 12.5, color: "var(--danger)", maxWidth: 420 }}>{err}</div>}
+      <div className="mono" style={{ fontSize: 10, letterSpacing: ".1em", textTransform: "uppercase", color: "var(--tx-3)" }}>
+        {networkName} · session sealed on this computer
+      </div>
+    </div>
+  );
+}
