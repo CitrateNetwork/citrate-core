@@ -326,7 +326,7 @@ be caught by the invariant it targets. The configs carry EXPECT lines and run in
   the wallet has approved, and D2 #14 refuses a call whose trace leaves the target set or moves
   value.
 - The simulation (D2 #14) is a point-in-time signal. Serializing (D2 #13) makes it see every write
-  of the wallet's own budgeted calls, and refusing delegation (D2 #5) means no storage write can
+  of the wallet's transactions, budgeted or not, and refusing delegation (D2 #5) means no storage write can
   make a budgeted call run code the member did not deploy in the member contract's context (as delegated code). What remains: a target that CALLs an
   address held in storage that a third party can write between the simulation and inclusion can
   reach a contract outside the target set (witness `ReachThirdParty`). That callee runs with the
