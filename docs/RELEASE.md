@@ -22,17 +22,17 @@ never reinstall a DMG for a patch.
 Generated with `tauri signer generate` (Ed25519). The keypair lives **outside the
 repo** at `~/.citrate-updater/citrate-core-v2.key{,.pub}` (passphrase-protected;
 the passphrase is in the release maintainer's macOS Keychain as `citrate-core-updater-v2`). The **public** key is
-already pinned in `tauri.conf.json` (`plugins.updater.pubkey`). Add the **private**
-key to repo secrets — never commit it.
+already pinned in `tauri.conf.json` (`plugins.updater.pubkey`). CI reads the **private**
+key from `op://citrate-release/tauri.updater-v2` (section 2), never from a repo secret; never commit it.
 
 @rule8: this key is the trust root for auto-update. Whoever holds it can push an
-update the app will trust. Store it in the org secret manager; the CI secret is the
+update the app will trust. Store it in the org secret manager; the `citrate-release` vault item is the
 only copy CI needs. Losing it means shipping a new pinned pubkey (a hard cutover
 for already-installed apps), so back it up.
 
 **Key handling.** The updater private key must be passphrase-protected (set a strong
 passphrase when running `tauri signer generate`) and stored in the org secret manager
-and the repo secrets below, not on developer machines. Key rotation (including the
+(the `citrate-release` vault, section 2), not in repo secrets and not on developer machines. Key rotation (including the
 pubkey cutover release) follows the private release runbook.
 
 **Signing a local release.** Export the key and passphrase for the build only:
@@ -45,16 +45,27 @@ key. Artifacts built on other hosts are signed here with `tauri signer sign`, so
 private key never leaves the signing machine.
 
 ### 2. GitHub Actions secrets
+The signing jobs of `release.yml` run in the GitHub environment `release` (required
+reviewer, deployments from `main` and `v*` tags only; a dry run runs outside it). Its
+one environment secret, `OP_SERVICE_ACCOUNT_TOKEN`, is a 1Password service account that
+reads only the `citrate-release` vault; the macOS job loads from it with
+`1password/load-secrets-action` (pinned by commit):
+
+| Variable | Source |
+| --- | --- |
+| `APPLE_CERTIFICATE` | `op://citrate-release/apple.developer-id/developer-id/p12` (written to a temp file, base64 in the build step) |
+| `APPLE_CERTIFICATE_PASSWORD` | `op://citrate-release/apple.developer-id/P12_PASSWORD` |
+| `APPLE_ID` / `APPLE_PASSWORD` / `APPLE_TEAM_ID` | `op://citrate-release/apple.developer-id/<same name>` (app-specific password) |
+| `APPLE_SIGNING_IDENTITY` | `op://citrate-release/apple.developer-id/APPLE_SIGNING_IDENTITY` (text: `Developer ID Application: Larry Klosowski (DDHUG44QC7)`) |
+| `TAURI_SIGNING_PRIVATE_KEY` | `op://citrate-release/tauri.updater-v2/TAURI_SIGNING_PRIVATE_KEY` (the contents of `~/.citrate-updater/citrate-core-v2.key`; macOS and Linux aarch64 jobs) |
+| `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | `op://citrate-release/tauri.updater-v2/TAURI_SIGNING_PRIVATE_KEY_PASSWORD` |
+| `KEYCHAIN_PASSWORD` | not stored: the macOS job generates a random one per run (`openssl rand -hex 24`, masked) for its temporary keychain |
+
+No signing credential is a repository secret. The one remaining repository secret:
+
 | Secret | Value |
 | --- | --- |
-| `TAURI_SIGNING_PRIVATE_KEY` | contents of `~/.citrate-updater/citrate-core-v2.key` |
-| `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | the updater key passphrase |
-| `APPLE_CERTIFICATE` | base64 of the Developer ID Application `.p12` |
-| `APPLE_CERTIFICATE_PASSWORD` | the `.p12` export password |
-| `APPLE_SIGNING_IDENTITY` | `Developer ID Application: Larry Klosowski (DDHUG44QC7)` |
-| `KEYCHAIN_PASSWORD` | any throwaway string (CI builds a temp keychain) |
-| `APPLE_ID` / `APPLE_PASSWORD` / `APPLE_TEAM_ID` | notarization (use an app-specific password) |
-| `CITRATE_CHAIN_READ_TOKEN` | fine-grained PAT, Contents:read on `citrate-chain` |
+| `CITRATE_CHAIN_READ_TOKEN` | fine-grained PAT, Contents:read on `citrate-chain` (not a signing secret; dry-run clone steps only) |
 
 ### 3. Runtime deps prerelease (`runtime-deps`) — digest-pinned (PBA-L7b-005)
 
