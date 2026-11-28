@@ -111,11 +111,44 @@ fn tools_allowed(v: &Value) -> Result<bool, String> {
     }
 }
 
-/// `parallel_tool_calls: false`: at most one call per turn, enforced on the answer.
+/// Tool selection enforced on the answer, not only on the request: with `tool_choice: "none"` no
+/// call reaches the agent even if a vendor returns one; `parallel_tool_calls: false` keeps at most
+/// one call per turn.
 pub fn enforce_tool_policy(v: &Value, r: &mut ChatResponse) {
+    if v.get("tool_choice") == Some(&json!("none")) {
+        r.tool_calls.clear();
+    }
     if v.get("parallel_tool_calls") == Some(&json!(false)) {
         r.tool_calls.truncate(1);
     }
+}
+
+/// `max_output_tokens`: absent means the proxy's default; when present it must be a positive
+/// integer (capped at the proxy's maximum), never silently replaced by the default.
+fn max_output_tokens(v: &Value) -> Result<u32, String> {
+    match v.get("max_output_tokens") {
+        None | Some(Value::Null) => Ok(0),
+        Some(n) => n
+            .as_u64()
+            .filter(|n| *n > 0)
+            .map(|n| n.min(u64::from(crate::model_proxy::MAX_OUTPUT_TOKENS)) as u32)
+            .ok_or_else(|| "max_output_tokens must be a positive integer".to_string()),
+    }
+}
+
+/// `full` with the characters of `streamed` (a subsequence of it) taken out, in order: what the
+/// adapter added without streaming it. `None` when `streamed` is not a subsequence of `full`.
+pub(crate) fn unstreamed_part(full: &str, streamed: &str) -> Option<String> {
+    let mut want = streamed.chars().peekable();
+    let mut rest = String::new();
+    for c in full.chars() {
+        if want.peek() == Some(&c) {
+            want.next();
+        } else {
+            rest.push(c);
+        }
+    }
+    want.peek().is_none().then_some(rest)
 }
 
 /// A Responses API body → the internal request.
@@ -198,11 +231,7 @@ pub fn from_responses_body(v: &Value) -> Result<ChatRequest, String> {
             .to_string(),
         messages,
         tools: if allow_tools { tools } else { Vec::new() },
-        max_tokens: v
-            .get("max_output_tokens")
-            .and_then(Value::as_u64)
-            .map(|n| n.min(u64::from(crate::model_proxy::MAX_OUTPUT_TOKENS)) as u32)
-            .unwrap_or(0),
+        max_tokens: max_output_tokens(v)?,
         stream: v.get("stream").and_then(Value::as_bool).unwrap_or(false),
     })
 }
@@ -326,7 +355,8 @@ fn text_delta(out: &mut dyn Write, st: &mut StreamState, t: &str) -> std::io::Re
         out,
         st,
         "response.output_text.delta",
-        json!({"item_id": "msg_0", "output_index": 0, "content_index": 0, "delta": t}),
+        json!({"item_id": "msg_0", "output_index": 0, "content_index": 0, "delta": t,
+               "logprobs": []}),
     )
 }
 
@@ -343,18 +373,17 @@ pub fn write_stream_tail(
     r: &ChatResponse,
 ) -> std::io::Result<()> {
     let mut fin = r.clone();
-    if fin.content.is_empty() {
-        fin.content = st.text.clone();
-    }
+    // The text clients assemble from the deltas is the text of the done events and the terminal
+    // response: the streamed text, then whatever the adapter added without streaming it (a
+    // refusal fragment, even one that arrived between text fragments).
+    let rest = unstreamed_part(&fin.content, &st.text).unwrap_or_default();
+    fin.content = format!("{}{rest}", st.text);
     let status = item_status(&fin);
     let mut index = 0;
     if has_message(&fin) {
         open_text(out, st)?;
-        if let Some(rest) = fin.content.strip_prefix(st.text.as_str()) {
-            if !rest.is_empty() {
-                let rest = rest.to_string();
-                text_delta(out, st, &rest)?;
-            }
+        if !rest.is_empty() {
+            text_delta(out, st, &rest)?;
         }
         st.text.clear();
         let text = fin.content.clone();
@@ -362,7 +391,8 @@ pub fn write_stream_tail(
             out,
             st,
             "response.output_text.done",
-            json!({"item_id": "msg_0", "output_index": 0, "content_index": 0, "text": text}),
+            json!({"item_id": "msg_0", "output_index": 0, "content_index": 0, "text": text,
+                   "logprobs": []}),
         )?;
         event(
             out,
@@ -400,7 +430,8 @@ pub fn write_stream_tail(
                 out,
                 st,
                 "response.function_call_arguments.done",
-                json!({"item_id": item_id, "output_index": oi, "arguments": c.arguments}),
+                json!({"item_id": item_id, "output_index": oi, "name": c.name,
+                       "arguments": c.arguments}),
             )?;
         }
         event(
