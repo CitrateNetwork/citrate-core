@@ -102,7 +102,7 @@ fn alive_in_group(pgid: u32) -> Vec<u32> {
 }
 
 #[test]
-#[ignore = "needs an installed adapter; run on the build host (see the module docs)"]
+#[ignore = "needs an installed adapter; run on the build host (see the module docs), #936"]
 fn real_adapter_initialize_session_prompt_cancel_cleanup() {
     let id = var("ACP_PROBE_ID");
     let out = PathBuf::from(var("ACP_PROBE_OUT"));
