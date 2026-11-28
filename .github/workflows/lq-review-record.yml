@@ -18,17 +18,20 @@
 # which is L0's map to add; the same holds for every lq-* workflow. The head's --self-test runs in its own token-less job; the enforcement job does not `needs`
 # it (a required job skipped by a failed dependency reads as passing).
 #
+# ADVISORY (LQ-WP18b, owner merge policy 2026-11-28: required reviews removed). The check never fails
+# the job: gaps in the record are a notice, a diff in a D-1 category (crypto, signing, money/payout,
+# secret-key or chain-consensus paths, which still need ONE independent agent review) is a warning
+# annotation, both also in the step summary and the job outputs. It does not run on merge_group, so
+# the merge queue never waits on it.
+#
 # Triggers: `edited` re-runs the check when the body changes (a review record is added after the
-# reviews). merge_group re-checks the queued PR's current body against the group commit's own diff
-# (the group's parent is the base), so a record removed after the PR run is still caught.
+# reviews).
 name: lq-review-record
 
 on:
   pull_request:
     # labeled/unlabeled: finding-fix changes the required skills.
     types: [opened, edited, synchronize, reopened, ready_for_review, labeled, unlabeled]
-  merge_group:
-    types: [checks_requested]
 
 permissions: {}
 
@@ -58,6 +61,9 @@ jobs:
     name: lq / review-record
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    outputs:
+      record: ${{ steps.record.outputs.record }}
+      d1: ${{ steps.record.outputs.d1 }}
     permissions:
       contents: read
       pull-requests: read
@@ -70,18 +76,16 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
-      - name: Check the review record
+      - name: Check the review record (advisory)
+        id: record
+        # Advisory: a crash or an older base copy without --advisory must not fail the job either.
+        continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
-          EVENT: ${{ github.event_name }}
           PR_BASE: ${{ github.event.pull_request.base.sha }}
         run: |
-          set -euo pipefail
-          if [ "$EVENT" = merge_group ]; then
-            BASE=$(git rev-parse HEAD^1)
-          else
-            BASE="$PR_BASE"
-          fi
+          set -uo pipefail
+          BASE="$PR_BASE"
           # The base tip's script judges the change; only the PR that introduces it runs its own.
           if git cat-file -e "$BASE:scripts/ci/lq/review-matrix.mjs" 2>/dev/null; then
             git show "$BASE:scripts/ci/lq/review-matrix.mjs" > "$RUNNER_TEMP/review-matrix.mjs"
@@ -89,4 +93,6 @@ jobs:
             echo "review-matrix.mjs is new in this change; running the head copy"
             cp scripts/ci/lq/review-matrix.mjs "$RUNNER_TEMP/review-matrix.mjs"
           fi
-          node "$RUNNER_TEMP/review-matrix.mjs" check --from-event --base "$BASE" --root "$GITHUB_WORKSPACE"
+          node "$RUNNER_TEMP/review-matrix.mjs" check --advisory --from-event --base "$BASE" --root "$GITHUB_WORKSPACE" \
+            || echo "::notice title=lq / review-record (advisory)::the check exited $? (advisory, not blocking)"
+          exit 0
