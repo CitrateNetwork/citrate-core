@@ -109,11 +109,11 @@ fn gen_envelope(r: &mut Rng) -> Option<Envelope> {
         id: "env-1".into(),
         action_classes: classes,
         scope_roots: vec![PathBuf::from(WT)],
-        max_ops: r.pick(&[0, 2, 100]),
-        ops_used: r.pick(&[0, 1, 99]),
-        max_wall_ms: r.pick(&[0, 60_000]),
-        wall_used_ms: r.pick(&[0, 59_995]),
-        expires_at_ms: r.pick(&[NOW - 1, NOW, NOW + 1, NOW + 60_000]),
+        max_ops: r.pick(&[0, 2, 100, 100]),
+        ops_used: r.pick(&[0, 0, 1, 99]),
+        max_wall_ms: r.pick(&[0, 60_000, 60_000]),
+        wall_used_ms: r.pick(&[0, 0, 59_995]),
+        expires_at_ms: r.pick(&[NOW - 1, NOW, NOW + 1, NOW + 60_000, NOW + 60_000]),
         model_spend_micro_usd: r.pick(&[0, 10, 10_000]),
         model_spent_micro_usd: r.pick(&[0, 8]),
         faucet: r.coin(),
@@ -847,4 +847,188 @@ fn hic2_needs_an_untainted_request_inside_the_envelope() {
             ..
         }
     ));
+}
+
+// ---- the envelope's bounds and the class tables (mutation-testing pass) ----
+
+#[test]
+fn an_envelope_allow_respects_every_bound() {
+    let mut allows = 0;
+    for (drawn, req) in cases(0x483C) {
+        let mut wide = at(LevelRead::Set(HicLevel::Envelope), &drawn);
+        if let Some(env) = wide.envelope.as_mut() {
+            env.action_classes = ActionClass::ALL.to_vec();
+            env.max_ops = env.max_ops.max(100);
+            env.max_wall_ms = 60_000;
+            env.expires_at_ms = NOW + 60_000;
+            env.model_spend_micro_usd = 10_000;
+            env.faucet = true;
+        }
+        for policy in [at(LevelRead::Set(HicLevel::Envelope), &drawn), wide] {
+            let Verdict::Allow {
+                basis: AllowBasis::Envelope { id, remaining },
+                ..
+            } = evaluate(&policy, &req, NOW)
+            else {
+                continue;
+            };
+            allows += 1;
+            let env = policy.envelope.as_ref().expect("an envelope");
+            let class = req.effective_class();
+            assert_eq!(id, env.id);
+            assert!(!req.tainted && req.harness.in_release_set());
+            assert!(class.envelope_eligible() && env.action_classes.contains(&class));
+            assert!(NOW < env.expires_at_ms);
+            let ops = env.ops_used + req.cost.ops.max(1);
+            assert!(ops <= env.max_ops);
+            assert_eq!(remaining, env.max_ops - ops);
+            assert!(env.wall_used_ms + req.cost.wall_ms <= env.max_wall_ms);
+            assert_eq!(req.cost.wei, 0);
+            if class.needs_path() {
+                let p = req.scope.path.as_deref().expect("a path");
+                assert!(env.scope_roots.iter().any(|r| super::action::is_inside(
+                    r,
+                    p,
+                    class.path_is_target()
+                )));
+            }
+            if class == ActionClass::NetEgress {
+                assert!(req
+                    .scope
+                    .host
+                    .as_deref()
+                    .is_some_and(|h| !h.trim().is_empty()));
+            }
+            if class == ActionClass::FaucetRequest {
+                assert!(env.faucet && policy.caps.faucet_available);
+            }
+        }
+    }
+    assert!(allows > 100, "only {allows} envelope allows drawn");
+}
+
+#[test]
+fn envelope_bounds_are_inclusive_at_the_limit_and_refuse_one_past_it() {
+    let env = Envelope {
+        id: "env-b".into(),
+        action_classes: vec![ActionClass::ShellExec, ActionClass::ModelSpend],
+        scope_roots: vec![PathBuf::from(WT)],
+        max_ops: 3,
+        ops_used: 1,
+        max_wall_ms: 100,
+        wall_used_ms: 40,
+        expires_at_ms: NOW + 1,
+        model_spend_micro_usd: 50,
+        model_spent_micro_usd: 20,
+        faucet: false,
+    };
+    let caps = SpendCaps {
+        model_spend_remaining_micro_usd: 30,
+        faucet_available: false,
+    };
+    let mut shell = request(ActionClass::ShellExec);
+    shell.scope.path = Some(PathBuf::from(WT));
+    shell.cost.ops = 2;
+    shell.cost.wall_ms = 60;
+    assert_eq!(
+        env.covers(&shell, ActionClass::ShellExec, &caps, NOW),
+        Some(0)
+    );
+    let mut over = shell.clone();
+    over.cost.ops = 3;
+    assert_eq!(env.covers(&over, ActionClass::ShellExec, &caps, NOW), None);
+    over = shell.clone();
+    over.cost.wall_ms = 61;
+    assert_eq!(env.covers(&over, ActionClass::ShellExec, &caps, NOW), None);
+    let mut spend = request(ActionClass::ModelSpend);
+    spend.cost.micro_usd = 30;
+    assert_eq!(
+        env.covers(&spend, ActionClass::ModelSpend, &caps, NOW),
+        Some(1)
+    );
+    spend.cost.micro_usd = 31;
+    assert_eq!(
+        env.covers(&spend, ActionClass::ModelSpend, &caps, NOW),
+        None
+    );
+    let tight = SpendCaps {
+        model_spend_remaining_micro_usd: 29,
+        faucet_available: false,
+    };
+    spend.cost.micro_usd = 30;
+    assert_eq!(
+        env.covers(&spend, ActionClass::ModelSpend, &tight, NOW),
+        None
+    );
+    assert_eq!(
+        env.covers(&shell, ActionClass::ShellExec, &caps, NOW + 1),
+        None,
+        "expired"
+    );
+    assert_eq!(
+        env.covers(&shell, ActionClass::FsWrite, &caps, NOW),
+        None,
+        "class not listed"
+    );
+}
+
+#[test]
+fn class_tables_match_the_lane_contract() {
+    use ActionClass::*;
+    let set = |f: fn(ActionClass) -> bool| -> Vec<ActionClass> {
+        ActionClass::ALL.iter().copied().filter(|c| f(*c)).collect()
+    };
+    assert_eq!(
+        set(ActionClass::is_read_only),
+        vec![FsRead, McpRead, ChainRead]
+    );
+    assert_eq!(
+        set(ActionClass::is_chain_effect),
+        vec![ChainTxPropose, Publish40204, KeyOp]
+    );
+    assert_eq!(
+        set(ActionClass::is_member_control),
+        vec![GrantChange, HicLevelChange]
+    );
+    assert_eq!(
+        set(ActionClass::envelope_eligible),
+        vec![
+            FsWrite,
+            FsDelete,
+            ShellExec,
+            GitLocal,
+            GitPush,
+            PackageInstall,
+            NetEgress,
+            McpWrite,
+            ModelSpend,
+            DevnetDeploy,
+            DevnetTx,
+            FaucetRequest
+        ]
+    );
+    assert_eq!(
+        set(ActionClass::sandbox_contained),
+        vec![
+            FsWrite,
+            FsDelete,
+            ShellExec,
+            GitLocal,
+            PackageInstall,
+            DevnetDeploy,
+            DevnetTx
+        ]
+    );
+    assert_eq!(set(ActionClass::path_is_target), vec![FsWrite, FsDelete]);
+    assert_eq!(
+        set(ActionClass::needs_path),
+        vec![
+            FsWrite,
+            FsDelete,
+            ShellExec,
+            GitLocal,
+            GitPush,
+            PackageInstall
+        ]
+    );
 }
