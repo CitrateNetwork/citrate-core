@@ -6,9 +6,10 @@
 //! new token. A rotated refresh token replaces the old one in that same put, so the old one is
 //! never sent again. Any failure means "connect again" (`ReauthRequired`); it never loops.
 
-use super::relay::{self, RelayOp, RelayTransport};
+use super::relay::{self, RelayError, RelayOp, RelayTransport};
 use crate::connections::{
-    now_unix, slot, ClientPlan, ConnError, ConnectionManager, SealedRecord, Service,
+    now_unix, put_record, slot, ClientPlan, ConnError, ConnectionManager, SealedRecord, Service,
+    StoredConnection,
 };
 use crate::custody::CustodyVault;
 use zeroize::Zeroizing;
@@ -58,12 +59,17 @@ impl ConnectionManager {
             Err(_) if still_valid => return Ok(current()),
             Err(_) => return Err(ConnError::ReauthRequired),
         };
+        // Set when the relay says the refresh token itself was refused (a 400, or a 2xx answer
+        // carrying no usable token): that token is dead and is forgotten below.
+        let mut refused = false;
+        let relay_mode = matches!(plan, ClientPlan::Relay { .. });
         let body = match &plan {
             ClientPlan::Relay { provider, .. } => match relay {
                 Some(relay) => relay::refresh_body(refresh_token.expose()).and_then(|req| {
-                    relay
-                        .post(provider, RelayOp::Refresh, &req)
-                        .map_err(|e| e.into_conn(ConnError::ReauthRequired))
+                    relay.post(provider, RelayOp::Refresh, &req).map_err(|e| {
+                        refused = e == RelayError::Rejected(400);
+                        e.into_conn(ConnError::ReauthRequired)
+                    })
                 }),
                 None => Err(ConnError::NotSignedIn),
             },
@@ -73,8 +79,10 @@ impl ConnectionManager {
                 &plan.direct_refresh_params(refresh_token.expose()),
             ),
         };
-        let sealed =
-            body.and_then(|body| self.seal_token_response(service, &body, vault, Some(&rec)));
+        let sealed = body.and_then(|body| {
+            self.seal_token_response(service, &body, vault, Some(&rec))
+                .inspect_err(|e| refused |= relay_mode && *e == ConnError::TokenExchange)
+        });
         if let Err(e) = sealed {
             self.log(&format!(
                 "connections: {} refresh via {} failed: {e}",
@@ -84,8 +92,18 @@ impl ConnectionManager {
             if still_valid {
                 return Ok(current());
             }
+            if refused && forget_refresh_token(service, &rec, vault).is_ok() {
+                // Later uses go straight to "connect again" instead of re-sending a dead token.
+                self.log(&format!(
+                    "connections: {} refresh token refused; forgotten until the member connects again",
+                    service.id()
+                ));
+            }
             return Err(match e {
-                ConnError::NotSignedIn | ConnError::RateLimited | ConnError::Vault => e,
+                ConnError::NotSignedIn
+                | ConnError::RateLimited
+                | ConnError::Vault
+                | ConnError::Network => e,
                 _ => ConnError::ReauthRequired,
             });
         }
@@ -118,4 +136,21 @@ pub(in crate::connections) fn read_record(
         .custody_get(&slot(service))
         .map_err(|_| ConnError::NotConnected)?;
     serde_json::from_slice(&bytes).map_err(|_| ConnError::NotConnected)
+}
+
+/// Rewrite `service`'s record without its refresh token (in one vault put), keeping the rest.
+fn forget_refresh_token(
+    service: Service,
+    rec: &SealedRecord,
+    vault: &CustodyVault,
+) -> std::result::Result<(), ConnError> {
+    let record = StoredConnection {
+        access_token: rec.access_token.expose(),
+        refresh_token: None,
+        token_type: rec.token_type.as_deref(),
+        scope: rec.scope.as_deref(),
+        expires_at: rec.expires_at,
+        connected_at: rec.connected_at.unwrap_or_else(now_unix),
+    };
+    put_record(service, &record, vault)
 }

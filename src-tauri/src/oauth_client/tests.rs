@@ -946,6 +946,9 @@ impl RelayTransport for GatedRelay {
                 .to_string(),
         ))
     }
+    fn ready(&self) -> std::result::Result<(), RelayError> {
+        Ok(())
+    }
 }
 
 /// The refresh lock is per service: while GitHub's refresh is blocked inside its relay call,
@@ -1007,6 +1010,104 @@ fn refresh_lock_is_per_service_and_serializes_one_service() {
         1,
         "the old refresh token is sent once"
     );
+}
+
+/// A disconnect that arrives while a refresh is inside its relay call waits for it, then revokes
+/// and clears the slot: the refreshed token is never written back after the disconnect.
+#[test]
+fn a_disconnect_during_a_refresh_waits_and_no_token_comes_back() {
+    let (mgr, _logs) = relay_mgr();
+    let vault = fresh_vault();
+    seal_expiring(&vault, 1, Some("FIXTURE-WP05-RT-OLD"));
+    let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let relay = GatedRelay {
+        entered: Mutex::new(entered_tx),
+        release: Mutex::new(release_rx),
+        calls: std::sync::atomic::AtomicUsize::new(0),
+    };
+    let (m, v, r) = (&mgr, &vault, &relay);
+    std::thread::scope(|s| {
+        let refresh = s.spawn(move || m.fresh_access_token(Service::GitHub, v, Some(r)));
+        entered_rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the refresh reached the relay");
+        let disconnect = s.spawn(move || m.disconnect_with(Service::GitHub, v, Some(r)));
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(
+            !disconnect.is_finished(),
+            "the disconnect waits for the refresh in flight"
+        );
+        release_tx.send(()).unwrap();
+        assert_eq!(
+            refresh.join().unwrap().unwrap().as_str(),
+            "FIXTURE-WP05-AT-NEW"
+        );
+        disconnect.join().unwrap().expect("disconnected");
+    });
+    // The revoke went out after the refresh (second relay call), and the slot stays empty.
+    assert_eq!(relay.calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+    assert!(mgr.status(&vault).iter().all(|s| !s.connected));
+    assert_eq!(
+        mgr.fresh_access_token(Service::GitHub, &vault, None)
+            .unwrap_err(),
+        ConnError::NotConnected
+    );
+}
+
+/// The relay refusing the refresh token (400) means it is dead: it is forgotten so later uses
+/// go straight to "connect again". An outage (502) or a network fault keeps it for next time,
+/// and a network fault says so instead of "connect again".
+#[test]
+fn a_refused_refresh_token_is_forgotten_and_an_outage_keeps_it() {
+    let (mgr, logs) = relay_mgr();
+    let vault = fresh_vault();
+    seal_expiring(&vault, 1, Some("FIXTURE-WP05-RT-OLD"));
+    let refused = FakeRelay::answering(vec![Err(RelayError::Rejected(400))]);
+    assert_eq!(
+        mgr.fresh_access_token(Service::GitHub, &vault, Some(&refused))
+            .unwrap_err(),
+        ConnError::ReauthRequired
+    );
+    assert_eq!(refused.calls().len(), 1);
+    let rec = sealed(Service::GitHub, &vault);
+    assert!(
+        rec["refresh_token"].is_null(),
+        "the dead refresh token is gone"
+    );
+    assert_eq!(rec["access_token"], "FIXTURE-WP05-AT-OLD");
+    assert_eq!(rec["connected_at"], 1_700_000_000u64);
+    assert!(logs
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|l| l.contains("refresh token refused; forgotten")));
+    let again = FakeRelay::default();
+    assert_eq!(
+        mgr.fresh_access_token(Service::GitHub, &vault, Some(&again))
+            .unwrap_err(),
+        ConnError::ReauthRequired
+    );
+    assert!(again.calls().is_empty(), "nothing re-sent");
+
+    for (err, want) in [
+        (RelayError::Rejected(502), ConnError::ReauthRequired),
+        (RelayError::Network, ConnError::Network),
+        (RelayError::RateLimited, ConnError::RateLimited),
+    ] {
+        seal_expiring(&vault, 1, Some("FIXTURE-WP05-RT-OLD"));
+        let relay = FakeRelay::answering(vec![Err(err)]);
+        assert_eq!(
+            mgr.fresh_access_token(Service::GitHub, &vault, Some(&relay))
+                .unwrap_err(),
+            want,
+            "{err:?}"
+        );
+        assert!(
+            !sealed(Service::GitHub, &vault)["refresh_token"].is_null(),
+            "{err:?} keeps the refresh token"
+        );
+    }
 }
 
 #[test]

@@ -68,6 +68,12 @@ impl ConnectionManager {
         vault: &CustodyVault,
         relay: Option<&dyn RelayTransport>,
     ) -> std::result::Result<RevokeOutcome, ConnError> {
+        // The service's refresh lock: a refresh in flight finishes (and seals) before this
+        // reads the record, and none can write a token back after the slot is cleared.
+        let lock = self.service_refresh_lock(service);
+        let _guard = lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let outcome = match super::refresh::read_record(service, vault) {
             Ok(rec) => self.revoke_at_provider(
                 service,

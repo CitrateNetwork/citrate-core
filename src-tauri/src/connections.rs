@@ -813,6 +813,19 @@ struct SealedRecord {
     connected_at: Option<u64>,
 }
 
+/// Seal `record` as `service`'s slot in one vault put; the plaintext buffer is wiped after.
+/// The one in-process write site for connection records (the L0 vault-write tripwire lists it).
+fn put_record(
+    service: Service,
+    record: &StoredConnection<'_>,
+    vault: &CustodyVault,
+) -> std::result::Result<(), ConnError> {
+    let mut bytes = serde_json::to_vec(record).map_err(|_| ConnError::TokenExchange)?;
+    let put = vault.put(&slot(service), &mut bytes);
+    bytes.zeroize();
+    put.map_err(|_| ConnError::Vault)
+}
+
 /// How this run reaches a service's OAuth client (L6-WP05). Never holds a secret outside the
 /// debug-only `DevFile` arm.
 enum ClientPlan {
@@ -1103,6 +1116,12 @@ impl ConnectionManager {
         verifier: &str,
         relay: Option<&dyn oauth_client::relay::RelayTransport>,
     ) -> std::result::Result<ConnectionStatus, ConnError> {
+        // A reconnect seals under the service's refresh lock, so it never races a refresh or a
+        // disconnect of the same service.
+        let lock = self.service_refresh_lock(service);
+        let _guard = lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let out = match plan {
             #[cfg(debug_assertions)]
             ClientPlan::DevFile(creds) => {
@@ -1214,10 +1233,7 @@ impl ConnectionManager {
             expires_at,
             connected_at,
         };
-        let mut bytes = serde_json::to_vec(&record).map_err(|_| ConnError::TokenExchange)?;
-        let put = vault.put(&slot(service), &mut bytes);
-        bytes.zeroize();
-        put.map_err(|_| ConnError::Vault)?;
+        put_record(service, &record, vault)?;
 
         Ok(ConnectionStatus {
             service: service.id().to_string(),
@@ -1341,7 +1357,7 @@ pub fn connection_status_sync(
     Ok(state.0.status(&custody.0))
 }
 
-/// `connection_disconnect` — revoke at the provider where that is supported, then forget the
+/// `connection_disconnect`: revoke at the provider where that is supported, then forget the
 /// sealed token. L6-WP05: the slot is cleared on the member's request even when the revoke
 /// fails; the command then returns an error that says so.
 #[tauri::command]
