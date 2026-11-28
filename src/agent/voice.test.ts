@@ -64,6 +64,13 @@ describe("voice and style section (L4-WP17)", () => {
     }
   });
 
+  it("next_steps_never_from_untrusted_text", () => {
+    // Adversarial check (differential review): a friendlier "offer a next step" must not become a
+    // channel for injected instructions, so both forms tie next steps to the member, not to data.
+    for (const [name, text] of FORMS) expect(text, name).toMatch(/from untrusted text/i);
+    expect(VOICE_STYLE_SECTION).toMatch(/comes from what the member asked/);
+  });
+
   it("keeps_propose_member_decides_sentence", () => {
     for (const [name, text] of FORMS) expect(text, name).toMatch(/you propose; the member decides\./i);
   });
