@@ -103,12 +103,16 @@ mcp_subregistry`).
   "npm" | "pypi" | "oci", identifier, version }`) plus `_meta["ai.citrate/curation"] = { trust:
   "verified_brand" | "curated", reviewedAt: "YYYY-MM-DD", toolSnapshotSha256? }`. Third-party
   servers are allowed, unlike the Store catalog, but only with that curation record. Every remote
-  must be `https://` with a parsed DNS host (no credentials, no IP literal, an explicit port only in
-  1 to 65535). Every package must name exactly one artifact under its registry's rules: npm an
-  exact SemVer release (`1.2.3`, `1.0.0-rc.1`), PyPI an exact PEP 440 release (`1.0`, `1.0rc1`),
-  OCI an image digest (`sha256:<64 hex>`, with no tag or digest in the identifier). Ranges,
-  wildcards (`1.x`) and dist-tags (`latest`, `next`) are refused because they resolve to different
-  releases over time. Unknown fields or trust values, and any entry that breaks a rule, refuse the
+  must be `https://` with a parsed DNS host (no credentials, no IP literal including the hex and
+  octal forms a URL parser reads as IPv4, no `localhost`, an explicit port only in 1 to 65535).
+  Every package must name exactly one artifact under its registry's rules: npm an exact SemVer
+  release (`1.2.3`, `1.0.0-rc.1`), PyPI an exact PEP 440 release (`1.0`, `1.0rc1`), OCI an image
+  digest (`sha256:<64 hex>`). Ranges, wildcards (`1.x`) and dist-tags (`latest`, `next`) are
+  refused because they resolve to different releases over time. The identifier follows its
+  registry's name rules too, so no selector rides in it (`foo@latest`, `npm:other`,
+  `github:org/repo`, `pkg@https://...`, an OCI `:tag` or `@digest`). Titles and descriptions
+  refuse control characters and invisible format characters (bidi overrides, zero-width
+  characters); `reviewedAt` must be a real month and day; names refuse `.` and `..` segments. Unknown fields or trust values, and any entry that breaks a rule, refuse the
   whole document.
 
 What waits on the ceremony: the production key in the slot, the first signed document on the CDN,

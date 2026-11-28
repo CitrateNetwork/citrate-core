@@ -449,7 +449,11 @@ fn is_registry_name(s: &str) -> bool {
         && ns
             .bytes()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'-'));
+    // `.` and `..` segments are refused so a consumer that keys or paths by name never walks up.
+    let ns_ok = ns_ok && !ns.contains("..");
     let server_ok = !server.is_empty()
+        && server != "."
+        && server != ".."
         && server
             .bytes()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b'-'));
@@ -466,24 +470,46 @@ fn is_pinned_version(s: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'+' | b'-' | b'_'))
 }
 
-/// An npm, PyPI or OCI identifier: no spaces, quotes, shell metacharacters or `..`. An OCI
-/// identifier names the repository only: a tag (`:tag` after the last `/`) or a digest (`@`) in it
-/// would bypass the pin in `version`.
+/// A package identifier under its registry's own name rules, so no selector rides in it past the
+/// pin in `version` (`foo@latest`, `npm:other`, `github:org/repo`, `pkg@https://...`):
+/// - npm: `[@scope/]name`, lowercase letters, digits, `.`, `_`, `-`; one `@` only as the scope
+///   prefix, one `/` only after a scope, no `:`.
+/// - PyPI: a PEP 508 name, letters, digits, `.`, `_`, `-`, starting and ending alphanumeric.
+/// - OCI: a repository reference (`host[:port]/path`) with no `@digest` and no `:tag` in the last
+///   segment; the digest belongs in `version`.
 fn is_package_identifier(registry: RegistryType, s: &str) -> bool {
-    let shape = !s.is_empty()
-        && s.len() <= 214
-        && !s.contains("..")
-        && s.bytes()
+    if s.is_empty() || s.len() > 214 || s.contains("..") {
+        return false;
+    }
+    let npm_part = |p: &str| {
+        p.bytes()
             .next()
-            .is_some_and(|c| c.is_ascii_alphanumeric() || c == b'@')
-        && s.bytes().all(|c| {
-            c.is_ascii_alphanumeric() || matches!(c, b'@' | b'/' | b'.' | b'_' | b'-' | b':')
-        });
+            .is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+            && p.bytes().all(|c| {
+                c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'.' | b'_' | b'-')
+            })
+    };
     match registry {
-        RegistryType::Npm | RegistryType::Pypi => shape,
+        RegistryType::Npm => match s.strip_prefix('@') {
+            Some(scoped) => scoped
+                .split_once('/')
+                .is_some_and(|(scope, name)| npm_part(scope) && npm_part(name)),
+            None => npm_part(s),
+        },
+        RegistryType::Pypi => {
+            let b = s.as_bytes();
+            b[0].is_ascii_alphanumeric()
+                && b[b.len() - 1].is_ascii_alphanumeric()
+                && b.iter()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b'-'))
+        }
         RegistryType::Oci => {
             let last = s.rsplit('/').next().unwrap_or("");
-            shape && !s.contains('@') && !last.contains(':')
+            s.bytes().next().is_some_and(|c| c.is_ascii_alphanumeric())
+                && s.bytes().all(|c| {
+                    c.is_ascii_alphanumeric() || matches!(c, b'/' | b'.' | b'_' | b'-' | b':')
+                })
+                && !last.contains(':')
         }
     }
 }
@@ -602,9 +628,22 @@ fn is_dns_host(h: &str) -> bool {
                 && !l.ends_with('-')
                 && l.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
         })
-        && labels
+        && labels.last().is_some_and(|tld| !is_ipv4_number(tld))
+        && !labels
             .last()
-            .is_some_and(|tld| !tld.bytes().all(|c| c.is_ascii_digit()))
+            .is_some_and(|tld| tld.eq_ignore_ascii_case("localhost"))
+}
+
+/// A label a WHATWG URL parser reads as an IPv4 number (decimal, octal `0177`, or hex `0x7f` /
+/// `0x`), which makes the whole host an IPv4 address: `https://127.0.0.0x1/` is loopback.
+fn is_ipv4_number(label: &str) -> bool {
+    match label
+        .strip_prefix("0x")
+        .or_else(|| label.strip_prefix("0X"))
+    {
+        Some(hex) => hex.bytes().all(|c| c.is_ascii_hexdigit()),
+        None => label.bytes().all(|c| c.is_ascii_digit()),
+    }
 }
 
 /// A remote endpoint: `https://<dns host>[:<port>]<path>`, with no credentials, no IP literal and
@@ -634,12 +673,30 @@ fn is_remote_url(s: &str) -> bool {
 
 fn is_date(s: &str) -> bool {
     let b = s.as_bytes();
-    b.len() == 10
+    let shape = b.len() == 10
         && b[4] == b'-'
         && b[7] == b'-'
         && b.iter()
             .enumerate()
-            .all(|(i, c)| i == 4 || i == 7 || c.is_ascii_digit())
+            .all(|(i, c)| i == 4 || i == 7 || c.is_ascii_digit());
+    let two = |i: usize| u32::from(b[i] - b'0') * 10 + u32::from(b[i + 1] - b'0');
+    shape && (1..=12).contains(&two(5)) && (1..=31).contains(&two(8))
+}
+
+/// Invisible format characters (Unicode Cf) that can reorder or hide text in a title: bidi
+/// embeddings, overrides and isolates, zero-width characters, the soft hyphen and the BOM.
+fn is_invisible_format(c: char) -> bool {
+    matches!(
+        c,
+        '\u{00AD}'
+            | '\u{061C}'
+            | '\u{180E}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'..='\u{2064}'
+            | '\u{2066}'..='\u{2069}'
+            | '\u{FEFF}'
+    )
 }
 
 fn is_sha256_hex(s: &str) -> bool {
@@ -653,7 +710,7 @@ fn text_ok(s: &str, max: usize, multiline: bool) -> bool {
         && s.chars().count() <= max
         && !s
             .chars()
-            .any(|c| c.is_control() && !(multiline && c == '\n'))
+            .any(|c| (c.is_control() && !(multiline && c == '\n')) || is_invisible_format(c))
 }
 
 fn validate_entry(e: &ServerEntry) -> Result<(), SubregistryError> {
