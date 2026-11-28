@@ -1,0 +1,74 @@
+#!/usr/bin/env bash
+# created: 2026-11-28 | branch: feat/v60-lq-wp08-bench-ratchet
+# author: Larry Klosowski + Claude Opus 5.5 (LQ-WP08)
+# status: active
+#
+# Runs ON the benchmark host (scripts/ci/lq/bench-host.sh copies it there and starts it). Builds the
+# node per arm and citrate-bench from the base tree, then runs the Rule 6 method (the 2026-11-22 run,
+# citrate-chain benchmarks/2026-11-22-fd-limit-bounded-rocksdb.md): one `citrate devnet` node per
+# run, loopback only, fresh data dir, signed transfers at 300 tx/s for 60 s, interleaved rounds.
+#
+# usage: bench-host-run.sh <workdir> <rounds> "<signer counts>" <python with eth-account>
+#   <workdir>/src-base (and src-head) hold `git archive` trees; writes <workdir>/runs/ and DONE or FAILED.
+# Throwaway signer keys live in a 0600 file under the workdir for one run and are shredded after it.
+set -uo pipefail
+W=$1; ROUNDS=$2; SIGNERS=$3; PY=$4
+PORT=18745 TPS=300 DUR=60 COOL=300 INFLIGHT=16 NOFILE=65536
+RUNS=$W/runs; mkdir -p "$RUNS"
+fail() { echo "FAILED: $*" | tee "$W/FAILED" >&2; exit 1; }
+# shellcheck disable=SC1090
+source ~/.cargo/env
+export CARGO_TARGET_DIR=$W/target CARGO_INCREMENTAL=0
+ARMS=(base); [ -d "$W/src-head" ] && ARMS=(base head)
+
+for arm in "${ARMS[@]}"; do
+  (cd "$W/src-$arm" && cargo build --release --locked -p citrate-node --bin citrate) > "$W/build-$arm.log" 2>&1 \
+    || fail "node build ($arm), see $W/build-$arm.log"
+  cp "$CARGO_TARGET_DIR/release/citrate" "$W/citrate-$arm"
+done
+(cd "$W/src-base/tools/citrate-bench" && cargo build --release --locked) > "$W/build-bench.log" 2>&1 \
+  || fail "citrate-bench build, see $W/build-bench.log"
+cp "$CARGO_TARGET_DIR/release/citrate-bench" "$W/citrate-bench"
+rm -rf "$CARGO_TARGET_DIR"
+(cd "$W" && sha256sum citrate-* > "$W/sha256.txt")
+(cd "$W/src-base" && rustc --version) > "$W/toolchain.txt"
+
+one_run() { # arm signers round
+  local arm=$1 s=$2 r=$3 tag="$1-$2-r$3"
+  local data; data=$(mktemp -d "$W/devnet-$tag.XXXX")
+  local keys=$W/keys-$tag.txt
+  ulimit -n $NOFILE
+  # What else is on the host at the start of this run (recorded, never hidden).
+  echo "$tag start load $(cut -d' ' -f1-3 /proc/loadavg) others $(pgrep -c -x 'cargo|rustc' || true)" >> "$W/progress.txt"
+  "$W/citrate-$arm" --data-dir "$data" --rpc-addr 127.0.0.1:$PORT --p2p-addr 127.0.0.1:$((PORT + 12000)) \
+    --coinbase 0x00000000000000000000000000000000000000c0 devnet > "$W/node-$tag.log" 2>&1 &
+  local node=$!
+  for _ in $(seq 1 120); do
+    curl -s -m 2 -H 'content-type: application/json' -d '{"jsonrpc":"2.0","id":1,"method":"eth_blockNumber","params":[]}' \
+      "http://127.0.0.1:$PORT" | grep -q result && break
+    sleep 1
+  done
+  local rc=0
+  "$PY" "$W/bench-fund.py" "http://127.0.0.1:$PORT" "$s" "$keys" > "$W/fund-$tag.log" 2>&1 || rc=$?
+  if [ $rc -eq 0 ]; then
+    "$W/citrate-bench" bench --rpc-url "http://127.0.0.1:$PORT" --private-keys-file "$keys" --expected-chain-id 1337 \
+      --target-tps $TPS --duration-secs $DUR --cooldown-secs $COOL --per-signer-max-inflight $INFLIGHT \
+      > "$RUNS/bench-$tag.txt" 2>&1 || rc=$?
+  fi
+  shred -u "$keys" 2>/dev/null || rm -f "$keys"
+  kill -INT $node 2>/dev/null; sleep 5; kill -0 $node 2>/dev/null && kill $node; wait $node 2>/dev/null
+  rm -rf "$data"
+  echo "$tag exit $rc" >> "$W/progress.txt"
+  return $rc
+}
+
+# Interleaved: each round runs every signer count on both arms, and the arm order alternates by
+# round, so slow drift on the host does not land on one arm.
+for r in $(seq 0 $((ROUNDS - 1))); do
+  for s in $SIGNERS; do
+    order=("${ARMS[@]}"); [ $((r % 2)) -eq 1 ] && [ ${#ARMS[@]} -eq 2 ] && order=(head base)
+    for arm in "${order[@]}"; do one_run "$arm" "$s" "$r" || fail "run $arm-$s-r$r (see $W/progress.txt, fund/node logs)"; done
+  done
+done
+echo "$(nproc) vCPU, $(free -g | awk '/^Mem:/{print $2}') GB, $(. /etc/os-release && echo "$PRETTY_NAME"), kernel $(uname -r)" > "$W/host_spec.txt"
+date -u +%Y-%m-%dT%H:%M:%SZ > "$W/DONE"
