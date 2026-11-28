@@ -2,7 +2,7 @@
 //!
 //! The document is refused unless the catalog key slot holds a key, the signature is ours and made
 //! for the subregistry (trusted-comment domain `citrate-mcp-subregistry-v1`), the bytes fit the cap,
-//! the document is fresh, it is not older than the one already seen, and every
+//! the document is fresh, it is not older than the one already seen (persisted on disk), and every
 //! entry carries a known Citrate trust value and only https remotes or pinned packages.
 //!
 //! Every signature here comes from a throwaway key generated inside the test. No production key
@@ -14,8 +14,9 @@ use citrate_components::catalog::{
 };
 use citrate_components::key::{app_updater_key_line, ed25519_public_key, TrustRoot};
 use citrate_components::mcp_subregistry::{
-    subregistry_trust_root, subregistry_trust_root_from, verify_subregistry, RegistryType,
-    SeenSubregistry, SubregistryError, Transport, Trust, MAX_SUBREGISTRY_BYTES, SUBREGISTRY_DOMAIN,
+    load_seen, record_seen, subregistry_trust_root, subregistry_trust_root_from, verify_and_record,
+    verify_subregistry, RegistryType, SeenSubregistry, SubregistryError, Transport, Trust,
+    MAX_SUBREGISTRY_BYTES, SUBREGISTRY_DOMAIN,
 };
 use common::*;
 
@@ -333,6 +334,195 @@ fn rollback_refused() {
         digest_hex: sha256_hex(json.as_bytes()),
     };
     assert!(verify_subregistry(json.as_bytes(), &sig, &root(&key), Some(&same), NOW).is_ok());
+}
+
+#[test]
+fn rollback_refused_across_restarts_via_the_persisted_record() {
+    let dir = TempDir::new("subregistry-seen");
+    let seen_path = dir.path().join("mcp-subregistry.seen.json");
+    let key = TestKey::generate();
+
+    let newer = good(7);
+    let v = verify_and_record(
+        newer.as_bytes(),
+        &sign(&key, &newer),
+        &root(&key),
+        &seen_path,
+        NOW,
+    )
+    .expect("first document accepted");
+    assert_eq!(v.document().sequence, 7);
+    // What a fresh process reads back.
+    assert_eq!(
+        load_seen(&seen_path).expect("readable"),
+        Some(SeenSubregistry {
+            sequence: 7,
+            digest_hex: sha256_hex(newer.as_bytes()),
+        })
+    );
+
+    let older = good(6);
+    assert_eq!(
+        verify_and_record(
+            older.as_bytes(),
+            &sign(&key, &older),
+            &root(&key),
+            &seen_path,
+            NOW
+        )
+        .unwrap_err(),
+        SubregistryError::Rollback { seen: 7, got: 6 }
+    );
+    // A refusal never lowers the record.
+    assert_eq!(
+        load_seen(&seen_path).expect("readable").map(|s| s.sequence),
+        Some(7)
+    );
+}
+
+#[test]
+fn a_refused_document_is_never_recorded() {
+    let dir = TempDir::new("subregistry-refused");
+    let seen_path = dir.path().join("seen.json");
+    let key = TestKey::generate();
+    let json = good(3);
+    let err = verify_and_record(
+        json.as_bytes(),
+        &sign(&key, &json),
+        &root(&key),
+        &seen_path,
+        NOW + 30 * DAY,
+    )
+    .unwrap_err();
+    assert_eq!(err, SubregistryError::Expired);
+    assert_eq!(load_seen(&seen_path).expect("readable"), None);
+}
+
+#[test]
+fn a_corrupt_seen_record_fails_closed() {
+    let dir = TempDir::new("subregistry-corrupt");
+    let seen_path = dir.path().join("seen.json");
+    std::fs::write(&seen_path, b"{not json").expect("write");
+    assert!(matches!(
+        load_seen(&seen_path).unwrap_err(),
+        SubregistryError::State(_)
+    ));
+    let key = TestKey::generate();
+    let json = good(1);
+    assert!(matches!(
+        verify_and_record(
+            json.as_bytes(),
+            &sign(&key, &json),
+            &root(&key),
+            &seen_path,
+            NOW
+        )
+        .unwrap_err(),
+        SubregistryError::State(_)
+    ));
+    // The corrupt record is left in place for a person to look at, never silently reset.
+    assert_eq!(std::fs::read(&seen_path).expect("read"), b"{not json");
+}
+
+#[test]
+fn record_seen_never_lowers_the_sequence() {
+    let dir = TempDir::new("subregistry-lower");
+    let seen_path = dir.path().join("seen.json");
+    let high = SeenSubregistry {
+        sequence: 10,
+        digest_hex: "11".repeat(32),
+    };
+    record_seen(&seen_path, &high).expect("written");
+    let low = SeenSubregistry {
+        sequence: 2,
+        digest_hex: "22".repeat(32),
+    };
+    assert_eq!(
+        record_seen(&seen_path, &low).unwrap_err(),
+        SubregistryError::Rollback { seen: 10, got: 2 }
+    );
+    assert_eq!(load_seen(&seen_path).expect("readable"), Some(high));
+}
+
+#[test]
+fn concurrent_writes_leave_the_highest_accepted_sequence_on_disk() {
+    // Regression: the check and the replacement were separate steps, so writers racing from the
+    // same old record could commit 8 then 7 and both succeed. Under the lock, every success is
+    // checked against what is on disk at that moment.
+    for round in 0..8 {
+        let dir = TempDir::new(&format!("subregistry-race-{round}"));
+        let seen_path = dir.path().join("seen.json");
+        record_seen(
+            &seen_path,
+            &SeenSubregistry {
+                sequence: 6,
+                digest_hex: "66".repeat(32),
+            },
+        )
+        .expect("base record");
+        let start = std::sync::Arc::new(std::sync::Barrier::new(24));
+        let handles: Vec<_> = (0..24u64)
+            .map(|i| {
+                let (p, start) = (seen_path.clone(), start.clone());
+                // Sequences 7..=30 in an order that differs every round.
+                let seq = 7 + (i * 7 + round) % 24;
+                std::thread::spawn(move || {
+                    start.wait();
+                    let seen = SeenSubregistry {
+                        sequence: seq,
+                        digest_hex: format!("{seq:064x}"),
+                    };
+                    (seq, record_seen(&p, &seen))
+                })
+            })
+            .collect();
+        let results: Vec<(u64, Result<(), SubregistryError>)> = handles
+            .into_iter()
+            .map(|h| h.join().expect("writer thread"))
+            .collect();
+        for (seq, r) in &results {
+            match r {
+                Ok(()) => {}
+                Err(SubregistryError::Rollback { seen, got }) => {
+                    assert_eq!(got, seq);
+                    assert!(seen > seq, "refused {seq} against a lower record {seen}");
+                }
+                Err(e) => panic!("writer {seq}: {e:?}"),
+            }
+        }
+        let on_disk = load_seen(&seen_path).expect("readable").expect("present");
+        assert_eq!(on_disk.sequence, 30, "round {round}: {results:?}");
+        assert_eq!(on_disk.digest_hex, format!("{:064x}", 30));
+        // Every writer used its own temp file, and none is left behind.
+        let leftovers: Vec<_> = std::fs::read_dir(dir.path())
+            .expect("list")
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.ends_with(".tmp"))
+            .collect();
+        assert!(leftovers.is_empty(), "temp files left: {leftovers:?}");
+    }
+}
+
+#[test]
+fn a_record_that_cannot_be_persisted_is_an_error_not_an_acceptance() {
+    let dir = TempDir::new("subregistry-unwritable");
+    // The parent directory does not exist: nothing can be written, and success is never reported.
+    let seen_path = dir.path().join("missing-dir").join("seen.json");
+    let key = TestKey::generate();
+    let json = good(5);
+    assert!(matches!(
+        verify_and_record(
+            json.as_bytes(),
+            &sign(&key, &json),
+            &root(&key),
+            &seen_path,
+            NOW
+        )
+        .unwrap_err(),
+        SubregistryError::State(_)
+    ));
+    assert!(!seen_path.exists());
 }
 
 // --- Parsing and entry rules. ---
