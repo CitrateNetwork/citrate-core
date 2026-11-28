@@ -28,9 +28,11 @@ mod l6_char {
     /// Every fixture credential the suite seals starts with this, so one substring check covers
     /// them all.
     const FIXTURE_MARK: &str = "FIXTURE-L6-";
+    #[cfg(debug_assertions)]
     const FIXTURE_CLIENT_SECRET: &str = "FIXTURE-L6-CLIENT-SECRET";
 
     /// A provider response carrying both tokens, as Google returns them.
+    #[cfg(debug_assertions)]
     const FULL_TOKEN_RESPONSE: &str = r#"{"access_token":"FIXTURE-L6-ACCESS","refresh_token":"FIXTURE-L6-REFRESH","token_type":"bearer","scope":"repo","expires_in":3600}"#;
 
     /// An HTTP seam that fails the test if any request is made.
@@ -63,6 +65,7 @@ mod l6_char {
 
     /// Run the real code exchange (`exchange_and_store`) over a scripted provider `response` and
     /// return the status the `connection_start` command would carry.
+    #[cfg(debug_assertions)]
     fn exchange(service: Service, response: &str, vault: &CustodyVault) -> ConnectionStatus {
         let creds = ClientCreds {
             client_id: "fixture-l6-client".to_string(),
@@ -166,23 +169,28 @@ mod l6_char {
 
         // The serialized status, on every path that builds one, names no token and carries none.
         let vault = fresh_vault();
-        let mgr = ConnectionManager::new(Box::new(NoNetwork), tmp_dir("status").join("none"));
+        let mgr =
+            ConnectionManager::for_tests(Box::new(NoNetwork), tmp_dir("status").join("none"));
         assert_claim_free("before connect", &mgr.status(&vault));
-        let started: Vec<ConnectionStatus> = ALL_SERVICES
-            .iter()
-            .map(|svc| exchange(*svc, FULL_TOKEN_RESPONSE, &vault))
-            .collect();
-        assert!(started.iter().all(|s| s.connected), "{started:?}");
-        assert_claim_free("connection_start result", &started);
-        let all = mgr.status(&vault);
-        assert!(all.iter().all(|s| s.connected), "{all:?}");
-        assert_claim_free("connection_status, all connected", &all);
-        mgr.disconnect(Service::GitHub, &vault).expect("disconnect");
-        assert_claim_free("after disconnect", &mgr.status(&vault));
-        vault.lock();
-        let locked = mgr.status(&vault);
-        assert!(locked.iter().all(|s| !s.connected), "{locked:?}");
-        assert_claim_free("locked vault", &locked);
+        // The connected half seals through the dev-file exchange, a debug-build path.
+        #[cfg(debug_assertions)]
+        {
+            let started: Vec<ConnectionStatus> = ALL_SERVICES
+                .iter()
+                .map(|svc| exchange(*svc, FULL_TOKEN_RESPONSE, &vault))
+                .collect();
+            assert!(started.iter().all(|s| s.connected), "{started:?}");
+            assert_claim_free("connection_start result", &started);
+            let all = mgr.status(&vault);
+            assert!(all.iter().all(|s| s.connected), "{all:?}");
+            assert_claim_free("connection_status, all connected", &all);
+            mgr.disconnect(Service::GitHub, &vault).expect("disconnect");
+            assert_claim_free("after disconnect", &mgr.status(&vault));
+            vault.lock();
+            let locked = mgr.status(&vault);
+            assert!(locked.iter().all(|s| !s.connected), "{locked:?}");
+            assert_claim_free("locked vault", &locked);
+        }
     }
 
     #[test]
@@ -198,7 +206,7 @@ mod l6_char {
         let _held = TcpListener::bind((Ipv4Addr::LOCALHOST, OAUTH_LOOPBACK_PORT));
         let vault = fresh_vault();
         for creds_path in [dir.join("oauth.dev.json"), empty] {
-            let mgr = ConnectionManager::new(Box::new(NoNetwork), creds_path.clone());
+            let mgr = ConnectionManager::for_tests(Box::new(NoNetwork), creds_path.clone());
             for svc in ALL_SERVICES {
                 assert!(!mgr.is_configured(svc), "{svc:?} at {creds_path:?}");
                 let opened = std::cell::Cell::new(0u32);
@@ -246,6 +254,8 @@ mod l6_char {
 
     #[test]
     fn char_expired_token_never_sent() {
+        // The expired-token half seals through the dev-file exchange, a debug-build path.
+        #[cfg(debug_assertions)]
         super::hup_s0_3b_sealed_access_token_is_none_when_absent_locked_or_expired();
         super::hup_s0_3b_sealed_access_token_is_none_for_an_empty_token();
     }
