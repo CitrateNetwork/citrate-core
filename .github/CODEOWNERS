@@ -192,6 +192,7 @@
 /src/shell/ToolchainCard.tsx @CitrateNetwork/maintainers
 /scripts/build-citrate-fork.sh @CitrateNetwork/maintainers
 /docs/adr/ADR-2026-11-27-*.md @CitrateNetwork/maintainers
+/src-tauri/formal/WebSigningBudgetB3* @CitrateNetwork/maintainers
 
 # l3
 /src/App.tsx @CitrateNetwork/maintainers
