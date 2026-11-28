@@ -13,7 +13,10 @@
 //      as the base branch carries it: a same-named job in any other workflow does not count), and
 //      for a rules delta (rules fingerprint changed from the base's record, no
 //      base record, or a classes.C.rules_paths file changed) the consensus-review label plus an
-//      APPROVE on the head commit from release/consensus-reviewers.json.
+//      APPROVE on the head commit from release/consensus-reviewers.json. When the node rev is
+//      unchanged from the base (a lockfile or dependency-only chain touch), an evidence item named
+//      in evidence.pending_until_tool is printed as pending while its producing tool is absent at
+//      both the base tip and the head; it is required again as soon as the tool exists.
 //   3. A Cargo.lock change that moves any package in the closure of the chain crates is class C.
 //   4. A new or moved citrate-node source.target_revs entry in release/components.json is refused
 //      for 0.6.0 (one node rev on every OS). Removing one is allowed.
@@ -247,6 +250,15 @@ export function validateMap(m) {
   if (!strs(m?.chain_touch_branches)) errs.push("chain_touch_branches must be a list of branch prefixes");
   try { new RegExp(m?.lane_branch_pattern); if (typeof m?.lane_branch_pattern !== "string") throw new Error(); } catch { errs.push("lane_branch_pattern must be a regular expression"); }
   if (typeof m?.evidence?.dir !== "string" || !strs(m?.evidence?.required)) errs.push("evidence.dir and evidence.required are required");
+  const pend = m?.evidence?.pending_until_tool;
+  if (pend !== undefined) {
+    if (!pend || typeof pend !== "object" || Array.isArray(pend)) errs.push("evidence.pending_until_tool must be an object { evidence file: tool path }");
+    else for (const [f, t] of Object.entries(pend)) {
+      if (!(m?.evidence?.required || []).includes(f)) errs.push(`evidence.pending_until_tool ${f}: not an evidence.required item`);
+      if (typeof t !== "string" || !/^[\w./-]+$/.test(t) || t.startsWith("/") || t.split("/").includes("..")) errs.push(`evidence.pending_until_tool ${f}: tool must be a repo-relative path`);
+      if (/^agreement-/.test(f)) errs.push(`evidence.pending_until_tool ${f}: agreement evidence is never pending`);
+    }
+  }
   if (typeof m?.agreement_check !== "string") errs.push("agreement_check is required");
   if (typeof m?.agreement_workflow !== "string" || !/^\.github\/workflows\/[\w.-]+\.ya?ml$/.test(m.agreement_workflow)) errs.push("agreement_workflow must be a .github/workflows/<file>.yml path");
   if (typeof m?.agreement_app?.slug !== "string" || !Number.isInteger(m?.agreement_app?.id)) errs.push("agreement_app must be { slug, id } (the GitHub App that runs the agreement workflow)");
@@ -369,9 +381,22 @@ export async function runCheck(opts) {
       const t = read(`${map.evidence.dir}${rev.slice(0, 12)}/source-fingerprint.json`);
       try { return t === null ? null : JSON.parse(t); } catch { return null; }
     };
+    // Node rev unchanged (a lockfile or dependency-only chain touch): an evidence item whose
+    // producing tool is not built yet (evidence.pending_until_tool, owner decision 2026-11-28) is
+    // reported as pending instead of required, for that rev only. The switch-back is automatic:
+    // once the tool exists at the base tip or the head, the item is required again. A moved node
+    // rev, or any other pinned rev, always needs every evidence.required item.
+    const baseNodeRev = baseNode && HEX40.test(baseNode.rev || "") ? baseNode.rev : null;
+    const nodeUnchanged = !!baseNodeRev && headNode?.rev === baseNodeRev;
+    const pendingTools = map.evidence.pending_until_tool || {};
     for (const rev of revs) {
       const dir = `${map.evidence.dir}${rev.slice(0, 12)}/`;
       for (const f of map.evidence.required) {
+        const tool = pendingTools[f];
+        if (nodeUnchanged && rev === baseNodeRev && tool && readTip(tool) === null && readHead(tool) === null) {
+          notes.push(`evidence pending (tool not built: ${clean(tool)}): ${dir}${f}; node rev ${rev.slice(0, 12)} unchanged`);
+          continue;
+        }
         const t = readHead(dir + f);
         if (t === null) { errors.push(`evidence missing: ${dir}${f}`); continue; }
         if (f.endsWith(".json")) {
@@ -392,7 +417,7 @@ export async function runCheck(opts) {
     const reasons = [];
     const touchedRules = files.filter((f) => (map.classes.C.rules_paths || []).some((p) => matchPath(p, f)));
     if (touchedRules.length) reasons.push(`changes ${touchedRules.map(clean).join(", ")}`);
-    const baseRev = baseNode && HEX40.test(baseNode.rev || "") ? baseNode.rev : null;
+    const baseRev = baseNodeRev;
     for (const rev of revs) {
       if (rev === baseRev) continue;
       const before = baseRev ? fpOf(readBase, baseRev) : null;
