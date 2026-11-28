@@ -53,6 +53,11 @@ l0-wp10a src-tauri/src/mcp_servers.rs
 l0-wp10a src-tauri/src/mcp_servers_tests.rs
 l0-wp10a src-tauri/src/fl_datasets.rs
 l0-wp10a src-tauri/src/fl_datasets_tests.rs
+# The chain-touch agreement evidence for the unchanged node rev 68434069de70 (LQ-owned
+# release/evidence/chain/**, lanes/LQ_NON_REGRESSION_GUARD.md): the two-arch records written by
+# the green lq / chain-agreement run 46195570993 on this PR's head cfeb0064, committed unedited.
+l0-wp10a release/evidence/chain/68434069de70/agreement-x86_64.json
+l0-wp10a release/evidence/chain/68434069de70/agreement-aarch64.json
 
 # L0-WP01d components mount point for lane L6 (lanes/L6_CONNECTIONS_MARKETPLACE.md 2: L6 owns
 # components/src/mcp_subregistry.rs, but the `pub mod` line that mounts it is in L2's lib.rs).
