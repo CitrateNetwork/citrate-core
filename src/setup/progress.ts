@@ -1,19 +1,79 @@
-// L3-WP04a red commit: the progress interface only (bodies land in the green commit).
+// =====================================================================
+// citrate-core: setup card progress (L3-WP04)
+//
+// A card's status comes only from its own `progress`, which reads named state (Rule 7) and does
+// no I/O. This module never trusts it blindly:
+//   - a progress that throws or returns a malformed value reads "unavailable", never "done";
+//   - a progress that names no data source reads "unavailable" (Rule 7);
+//   - "unavailable" always says what is missing and never carries a percentage;
+//   - a card whose prerequisite is not done reads "blocked", unless its own source says done.
+// The pill counts only "done" (setupCount); "running", "blocked" and "unavailable" never count.
+// =====================================================================
 import type { AppState } from "../shell/state";
-import type { CardContext, CardProgress, SetupCardDef } from "./types";
+import { registeredSlices } from "../shell/slices/registry";
+import type { CardContext, CardProgress, CardSlices, CardStatus, SetupCardDef } from "./types";
 
+const STATUSES: readonly CardStatus[] = ["todo", "running", "done", "blocked", "unavailable"];
+
+/** The context every card's progress reads: app state, a snapshot of every registered slice, now. */
 export function cardContext(s: AppState, now: number): CardContext {
-  return { s, slices: {}, now };
+  const slices: Record<string, object> = {};
+  for (const r of registeredSlices()) slices[r.id] = r.slice.get();
+  return { s, slices: slices as CardSlices, now };
 }
+
+const unavailable = (detail: string, source: string): CardProgress => ({ status: "unavailable", detail, source, pct: null });
+
+/** One card's progress, checked. Never throws. */
 export function cardProgress(def: SetupCardDef, ctx: CardContext): CardProgress {
-  return def.progress(ctx);
+  let p: unknown;
+  try {
+    p = def.progress(ctx);
+  } catch (e) {
+    return unavailable(`This step could not read its state (${e instanceof Error ? e.message : String(e)}).`, `${def.id} progress`);
+  }
+  const v = p as Partial<CardProgress> | null;
+  const pctOk = v != null && (v.pct === null || (typeof v.pct === "number" && Number.isFinite(v.pct) && v.pct >= 0 && v.pct <= 1));
+  if (v == null || !STATUSES.includes(v.status as CardStatus) || typeof v.detail !== "string" || typeof v.source !== "string" || !pctOk) {
+    return unavailable("This step reported a state this build does not understand.", `${def.id} progress`);
+  }
+  const source = v.source.trim();
+  if (source === "") return unavailable("This step does not name its data source, so it cannot be shown as done.", `${def.id} progress`);
+  if (v.status === "unavailable") {
+    const detail = v.detail.trim() || `Not available in this build: ${source} did not say what is missing.`;
+    return unavailable(detail, source);
+  }
+  return { status: v.status as CardStatus, detail: v.detail, source, pct: v.pct as number | null };
 }
-export function evaluateCards(_cards: SetupCardDef[], _ctx: CardContext): Map<string, CardProgress> {
-  return new Map();
+
+/** Every card's progress, with "blocked" applied where a prerequisite is not done. */
+export function evaluateCards(cards: SetupCardDef[], ctx: CardContext): Map<string, CardProgress> {
+  const own = new Map(cards.map((c) => [c.id, cardProgress(c, ctx)]));
+  const titles = new Map(cards.map((c) => [c.id, c.title]));
+  const out = new Map<string, CardProgress>();
+  for (const c of cards) {
+    const p = own.get(c.id) as CardProgress;
+    const unmet = (c.requires ?? []).filter((r) => own.get(r)?.status !== "done");
+    if (p.status === "done" || unmet.length === 0) {
+      out.set(c.id, p);
+      continue;
+    }
+    const first = unmet[0];
+    const detail = titles.has(first) ? `Finish "${titles.get(first)}" first.` : `Waits on a step this build does not have (${first}).`;
+    out.set(c.id, { status: "blocked", detail, source: p.source, pct: null });
+  }
+  return out;
 }
-export function setupCount(_cards: SetupCardDef[], _ctx: CardContext): { done: number; total: number } {
-  return { done: 0, total: 0 };
+
+/** How many of `cards` are done, out of how many. */
+export function setupCount(cards: SetupCardDef[], ctx: CardContext): { done: number; total: number } {
+  const all = evaluateCards(cards, ctx);
+  let done = 0;
+  for (const c of cards) if (all.get(c.id)?.status === "done") done++;
+  return { done, total: cards.length };
 }
-export function pillLabel(_c: { done: number; total: number }): string {
-  return "";
+
+/** The header pill text, e.g. "Setup 3/9". */
+export function pillLabel(c: { done: number; total: number }): string {
+  return `Setup ${c.done}/${c.total}`;
 }

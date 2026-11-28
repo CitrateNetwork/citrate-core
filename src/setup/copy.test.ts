@@ -23,12 +23,12 @@ function sourceFiles(dir: string): string[] {
 
 describe("setup card copy", () => {
   it("no_em_dash_in_card_copy", () => {
-    expect(copyProblems("Your node is synced — nice.")).toEqual(["em dash"]);
+    expect(copyProblems("Your node is synced \u2014 nice.")).toEqual(["em dash"]);
     expect(copyProblems("Your node is synced, nice.")).toEqual([]);
-    expect(() => createSetupRegistry().register(card("node-synced", { why: "You get a node — fast." }))).toThrow(/em dash/);
-    expect(() => createSetupRegistry().register(card("node-synced", { teach: { changes: "Starts a service.", learnMore: { label: "More — here", route: "node/status" } } }))).toThrow(/em dash/);
+    expect(() => createSetupRegistry().register(card("node-synced", { why: "You get a node \u2014 fast." }))).toThrow(/em dash/);
+    expect(() => createSetupRegistry().register(card("node-synced", { teach: { changes: "Starts a service.", learnMore: { label: "More \u2014 here", route: "node/status" } } }))).toThrow(/em dash/);
     for (const def of listSetupCards()) expect(cardCopy(def).flatMap(copyProblems), def.id).toEqual([]);
-    for (const f of sourceFiles(SETUP_DIR)) expect(readFileSync(f, "utf8").includes("—"), f).toBe(false);
+    for (const f of sourceFiles(SETUP_DIR)) expect(readFileSync(f, "utf8").includes("\u2014"), f).toBe(false);
   });
 
   it("no_token_reward_or_future_benefit_words", () => {

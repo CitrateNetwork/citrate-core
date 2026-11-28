@@ -58,7 +58,8 @@ describe("agent card offers", () => {
   it("offer_reason_trimmed_plain_text", () => {
     expect(plainReason("   Connect GitHub   so I can\n\topen the PR.  ")).toBe("Connect GitHub so I can open the PR.");
     expect(plainReason("<b>Click</b> <a href='x'>here</a>")).toBe("Click here");
-    expect(plainReason("a‮evil\u0000​")).toBe("aevil");
+    expect(plainReason("a\u202Eevil\u0000\u200B")).toBe("aevil");
+    expect(plainReason("open \u200B the PR")).toBe("open the PR");
     expect(plainReason("x".repeat(140))).toHaveLength(140);
     expect(plainReason("x".repeat(141))).toBeNull();
     expect(plainReason("   ")).toBeNull();
