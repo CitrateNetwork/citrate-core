@@ -18,16 +18,18 @@
 #
 # When it runs: on a pull_request labelled chain-touch, or one that changes this guard itself (so a
 # change to the guard is proven by the guard); on workflow_dispatch and workflow_call always. On any
-# other PR and on merge_group the final job passes with a notice: the agreement gate for a merge is
-# lq / chain-touch on the PR head, which needs this check green there. Not part 1: a macOS leg and
+# other PR and on merge_group the final job is SKIPPED (never a success): the agreement gate for a
+# merge is lq / chain-touch on the PR head, which needs a real, green run of this check there. Not part 1: a macOS leg and
 # the chain state-digest compare (LQ-WP07 part 2).
 #
 # Untrusted input: PR labels, inputs and verdict text reach scripts only through env or files,
 # inputs are shape-checked, and no secret is used (the node asset is a public release download
 # with the job token). The judging scripts (chain-agreement.mjs, component-pins.mjs it imports for
 # the pins, cold-sync.py) are the base branch tip's copies, unpacked by the scope job, which runs no
-# PR code; the head supplies only data (pins, profile, network cut). The r1007 chain id and genesis
-# are constants in the script, so a head that moves them is refused by rules it did not write.
+# PR code; the head supplies only data (pins, profile, network cut, node.rs launch constants, which
+# the base's cold-sync.py shape-checks). The r1007 chain id and genesis are constants in the script,
+# and the reference RPC and bootnodes must equal the base branch's profile (plan --reference), so a
+# head that moves them is refused by rules it did not write.
 name: lq-chain-agreement
 
 on:
@@ -110,6 +112,9 @@ jobs:
             echo "chain-agreement.mjs is new in this change; the head's copies judge it (bootstrap)"
             tar -c "${files[@]}" | tar -x -C "$T"
           fi
+          # The r1007 reference (rpcUrl, bootnodes) is the base branch's, always (plan --reference).
+          mkdir -p "$T/src-tauri-base/network"
+          git show "$base:src-tauri/network/profiles.json" > "$T/src-tauri-base/network/profiles.json"
           echo "run=$run" >> "$GITHUB_OUTPUT"
           echo "why=$why" >> "$GITHUB_OUTPUT"
           echo "lq / chain-agreement: run=$run ($why)"
@@ -162,7 +167,7 @@ jobs:
           echo "T=$T" >> "$GITHUB_ENV"
           echo "OUT=$RUNNER_TEMP/agreement" >> "$GITHUB_ENV"
           # plan prints only shape-checked values (asset name, 64-hex, 40-hex, 0x+32-hex).
-          node "$T/scripts/ci/lq/chain-agreement.mjs" plan --root "$GITHUB_WORKSPACE" --arch "$ARCH" | tee -a "$GITHUB_OUTPUT"
+          node "$T/scripts/ci/lq/chain-agreement.mjs" plan --root "$GITHUB_WORKSPACE" --arch "$ARCH" --reference "$T/src-tauri-base/network/profiles.json" | tee -a "$GITHUB_OUTPUT"
       - name: Stage the runtime-deps node asset, checked against its pin
         id: node
         env:
@@ -224,9 +229,12 @@ jobs:
   chain-agreement:
     name: lq / chain-agreement
     needs: [scope, leg]
-    # Always reports (a skipped required check reads as passed): it fails closed on any leg that
-    # did not succeed and on a missing summary.
-    if: ${{ !cancelled() }}
+    # Reports on every real run and on a failed scope; fails closed on any leg that did not succeed
+    # and on a missing summary. The no-op path (not a chain-touch PR, merge_group) is SKIPPED, never
+    # a success: lq / chain-touch counts only a successful run of this job on the PR head, so a
+    # no-op run from before the chain-touch label was added can never stand in for agreement.
+    # (lq / chain-agreement is not a branch-protection required check; lq / chain-touch requires it.)
+    if: ${{ !cancelled() && (needs.scope.result != 'success' || needs.scope.outputs.run == 'true') }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -240,23 +248,17 @@ jobs:
           LEGS: ${{ needs.leg.result }}
         run: |
           [ "$SCOPE" = success ] || { echo "::error title=lq / chain-agreement::scope job $SCOPE"; exit 1; }
-          if [ "$RUN" != true ]; then
-            echo "::notice title=lq / chain-agreement::not run: $WHY"
-            echo "SKIP=1" >> "$GITHUB_ENV"
-            exit 0
-          fi
+          # Defence in depth: the job-level if skips the no-op path; if it ever runs here, fail.
+          [ "$RUN" = true ] || { echo "::error title=lq / chain-agreement::no-op path reached the verdict job ($WHY)"; exit 1; }
           [ "$LEGS" = success ] || { echo "::error title=lq / chain-agreement::an agreement leg did not succeed ($LEGS)"; exit 1; }
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
-        if: ${{ env.SKIP != '1' }}
         with:
           node-version: 22
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        if: ${{ env.SKIP != '1' }}
         with:
           pattern: lq-agreement-*
           path: ${{ runner.temp }}/in
       - name: Cross-arch compare
-        if: ${{ env.SKIP != '1' }}
         run: |
           set -euo pipefail
           in="$RUNNER_TEMP/in"

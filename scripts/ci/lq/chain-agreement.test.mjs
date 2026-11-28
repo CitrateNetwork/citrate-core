@@ -240,7 +240,7 @@ describe("the r1007 reference endpoint is the base branch's", () => {
   it("the workflow passes the base branch's profiles as the reference", () => {
     const wf = fs.readFileSync(path.join(repo, ".github", "workflows", "lq-chain-agreement.yml"), "utf8");
     const code = wf.split("\n").filter((l) => !/^\s*#/.test(l)).join("\n");
-    expect(code).toMatch(/git archive "\$base"[^\n]*src-tauri\/network\/profiles\.json/);
+    expect(code).toMatch(/git show "\$base:src-tauri\/network\/profiles\.json" > "\$T\/src-tauri-base\/network\/profiles\.json"/);
     expect(code).toMatch(/chain-agreement\.mjs" plan [^\n]*--reference "\$T\/src-tauri-base\/network\/profiles\.json"/);
   });
 });

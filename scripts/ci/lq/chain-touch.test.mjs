@@ -339,6 +339,23 @@ describe("lq / chain-touch: policy 2 (chain-touch PRs carry evidence and review)
     }
   });
 
+  // LQ-WP07 review fix (P1): lq / chain-agreement's no-op path (an unlabelled PR, merge_group) is a
+  // SKIPPED job, never a success. Adding the label to an unchanged head must not find an old green
+  // no-op run: only a real run at this head counts.
+  it("a skipped (no-op) agreement run on the head is not agreement, before or after the label", async () => {
+    const dir = fixture();
+    const head = repin(dir);
+    const skipped = { ...AGREEMENT_GREEN[0], conclusion: "skipped", completed_at: "2026-11-26T00:00:00Z" };
+    const pending = { ...AGREEMENT_GREEN[0], status: "in_progress", conclusion: null, completed_at: null };
+    for (const [runs, want] of [[[skipped], /latest: skipped/], [[skipped, pending], /still running/]]) {
+      const r = await check(dir, { branch: "feat/v60-l0-wp03-one-chain-rev", labels: ["chain-touch"], checkRuns: runs, headSha: head });
+      expect(r.ok).toBe(false);
+      expect(r.errors.join("\n")).toMatch(want);
+    }
+    const real = { ...AGREEMENT_GREEN[0], completed_at: "2026-11-27T00:00:00Z" };
+    expect((await check(dir, { branch: "feat/v60-l0-wp03-one-chain-rev", labels: ["chain-touch"], checkRuns: [skipped, real], headSha: head })).ok).toBe(true);
+  });
+
   it("rules delta without consensus-review approval fails", async () => {
     const dir = fixture();
     const head = repin(dir, "rules-2");
