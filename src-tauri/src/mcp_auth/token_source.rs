@@ -28,7 +28,7 @@ use super::registration::{self, Client};
 use super::store::{self, TokenRecord};
 use super::McpAuthError;
 use crate::connections::now_unix;
-use crate::connections::oauth_client::relay::{RelayOp, RelayTransport};
+use crate::connections::oauth_client::relay::{RelayError, RelayOp, RelayTransport};
 use crate::custody::CustodyVault;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
@@ -113,8 +113,33 @@ struct RelayRefreshRequest<'a> {
 /// The process-wide MCP token manager.
 pub(crate) struct McpTokens {
     net: Box<dyn McpHttp>,
-    notified: Mutex<HashSet<Key>>,
+    /// Notices sent, per vault, connector and record generation (`connected_at`): a reconnect
+    /// seals a new generation, so its own later failure notifies again.
+    notified: Mutex<HashSet<(Key, u64)>>,
     sink: AuthRequiredSink,
+}
+
+/// Why a refresh produced no grant.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Refused {
+    /// Transport failure or timeout: the refresh token is kept for the next try.
+    Unreachable,
+    /// The server refused the refresh token itself (`invalid_grant`, RFC 6749 section 5.2; the
+    /// relay's 400): it is dropped from the record.
+    Dead,
+    /// Anything else (a 5xx or other non-OAuth answer, 429, no client, no relay session): the
+    /// member is asked to reconnect, and the refresh token is kept.
+    Other,
+}
+
+impl Refused {
+    fn of(e: &McpAuthError) -> Refused {
+        match e {
+            McpAuthError::Network | McpAuthError::Timeout => Refused::Unreachable,
+            McpAuthError::TokenRejected("invalid_grant") => Refused::Dead,
+            _ => Refused::Other,
+        }
+    }
 }
 
 /// What a revoke did at the server.
@@ -138,13 +163,14 @@ impl McpTokens {
         }
     }
 
-    /// Ask the member to reconnect, once per vault and connector until the connector works again.
-    fn notify(&self, vault: &CustodyVault, connector_id: &str, reason: &str) {
+    /// Ask the member to reconnect, once per vault, connector and record generation (the
+    /// record's `connected_at`, or 0 when none is readable) until the connector works again.
+    fn notify(&self, vault: &CustodyVault, connector_id: &str, generation: u64, reason: &str) {
         let first = self
             .notified
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .insert(key(vault, connector_id));
+            .insert((key(vault, connector_id), generation));
         if first {
             (self.sink)(connector_id, reason);
         }
@@ -152,10 +178,16 @@ impl McpTokens {
 
     /// The connector works again in this vault (a fresh token): a later failure may notify again.
     pub(crate) fn clear_notice(&self, vault: &CustodyVault, connector_id: &str) {
+        let k = key(vault, connector_id);
         self.notified
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .remove(&key(vault, connector_id));
+            .retain(|(n, _)| *n != k);
+    }
+
+    /// The generation of the record now sealed for this connector (0 when none is readable).
+    fn generation(vault: &CustodyVault, connector_id: &str) -> u64 {
+        store::read(vault, connector_id).map_or(0, |r| r.connected_at)
     }
 
     /// See [`ConnectorTokenSource::bearer_for`].
@@ -185,7 +217,7 @@ impl McpTokens {
             return Ok(token_of(&rec));
         }
         let Some(refresh) = rec.refresh_token.as_ref().filter(|t| !t.is_blank()) else {
-            self.notify(vault, connector_id, "expired");
+            self.notify(vault, connector_id, rec.connected_at, "expired");
             return Err(if rec.needs_refresh {
                 ConnectorAuthError::ReauthRequired
             } else {
@@ -217,9 +249,22 @@ impl McpTokens {
                 }
                 Ok(token_of(&fresh))
             }
-            Err(McpAuthError::Network | McpAuthError::Timeout) => Err(ConnectorAuthError::Network),
-            Err(_) => {
-                self.notify(vault, connector_id, "refresh_rejected");
+            Err(Refused::Unreachable) => Err(ConnectorAuthError::Network),
+            Err(Refused::Dead) => {
+                // The server said this refresh token is no good: forget it (only on the record
+                // it was read from), so later calls ask for a reconnect without re-sending it.
+                if let Ok(mut current) = read(vault, connector_id) {
+                    if same_generation(&current, &rec) {
+                        current.refresh_token = None;
+                        current.needs_refresh = true;
+                        let _ = store::write(vault, &current);
+                    }
+                }
+                self.notify(vault, connector_id, rec.connected_at, "refresh_rejected");
+                Err(ConnectorAuthError::ReauthRequired)
+            }
+            Err(Refused::Other) => {
+                self.notify(vault, connector_id, rec.connected_at, "refresh_rejected");
                 Err(ConnectorAuthError::ReauthRequired)
             }
         }
@@ -232,10 +277,10 @@ impl McpTokens {
         relay: Option<&dyn RelayTransport>,
         rec: &TokenRecord,
         refresh_token: &str,
-    ) -> Result<Grant, McpAuthError> {
-        let client = client_of(vault, rec)?;
+    ) -> Result<Grant, Refused> {
+        let client = client_of(vault, rec).map_err(|_| Refused::Other)?;
         if let Client::Relay { provider, .. } = &client {
-            let relay = relay.ok_or(McpAuthError::NotSignedIn)?;
+            let relay = relay.ok_or(Refused::Other)?;
             // Serialized from borrowed fields into a presized zeroizing buffer: the refresh
             // token is never copied into a plain string.
             let body = http::json_zeroizing_str(
@@ -244,36 +289,48 @@ impl McpTokens {
                     resource: &rec.resource,
                 },
                 refresh_token.len() + rec.resource.len(),
-            )?;
+            )
+            .map_err(|_| Refused::Other)?;
             let out = relay
                 .post(provider, RelayOp::Refresh, &body)
-                .map_err(relay_err)?;
-            return super::flow::parse_grant(200, &out);
+                .map_err(|e| match e {
+                    // The relay's 400 is the provider refusing the grant itself.
+                    RelayError::Rejected(400) => Refused::Dead,
+                    e => Refused::of(&relay_err(e)),
+                })?;
+            return super::flow::parse_grant(200, &out).map_err(|e| Refused::of(&e));
         }
-        let endpoint = http::parse_checked(&rec.token_endpoint)?;
+        let endpoint = http::parse_checked(&rec.token_endpoint).map_err(|_| Refused::Other)?;
         let mut form: Vec<(&str, &str)> = vec![
             ("grant_type", "refresh_token"),
             ("refresh_token", refresh_token),
             ("resource", rec.resource.as_str()),
         ];
         client_fields(&client, &mut form);
-        post_token_form(self.net.as_ref(), &endpoint, &client, &form)
+        post_token_form(self.net.as_ref(), &endpoint, &client, &form).map_err(|e| Refused::of(&e))
     }
 
     /// See [`ConnectorTokenSource::on_unauthorized`].
+    ///
+    /// The 401 carries no token identity, so an `invalid_token` marks whatever record is sealed
+    /// when it arrives: a late 401 from a request that used the old token can mark a record a
+    /// reconnect has just sealed. The cost is one extra refresh (or, without a refresh token, a
+    /// reconnect notice) for that record; no token is sent anywhere it was not before.
     pub(crate) fn unauthorized(&self, vault: &CustodyVault, connector_id: &str, www: Option<&str>) {
         let challenge = www.and_then(parse_www_authenticate);
         match challenge.as_ref().and_then(|c| c.error.as_deref()) {
             Some("invalid_token") => {}
             Some("insufficient_scope") => {
                 // More scope needs the member's consent (step-up); a refresh cannot add scope.
-                self.notify(vault, connector_id, "insufficient_scope");
+                let generation = Self::generation(vault, connector_id);
+                self.notify(vault, connector_id, generation, "insufficient_scope");
                 return;
             }
             // No header, another scheme, or a Bearer challenge without invalid_token: nothing
             // says the token is bad, so the record is left as it is.
             _ => {
-                self.notify(vault, connector_id, "unauthorized");
+                let generation = Self::generation(vault, connector_id);
+                self.notify(vault, connector_id, generation, "unauthorized");
                 return;
             }
         }
@@ -286,7 +343,7 @@ impl McpTokens {
         rec.needs_refresh = true;
         let _ = store::write(vault, &rec);
         if !has_refresh {
-            self.notify(vault, connector_id, "invalid_token");
+            self.notify(vault, connector_id, rec.connected_at, "invalid_token");
         }
     }
 
@@ -311,7 +368,7 @@ impl McpTokens {
             .as_ref()
             .filter(|t| !t.is_blank())
             .unwrap_or(&rec.access_token);
-        let hint = if rec.refresh_token.is_some() {
+        let hint = if rec.refresh_token.as_ref().is_some_and(|t| !t.is_blank()) {
             "refresh_token"
         } else {
             "access_token"

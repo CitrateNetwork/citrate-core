@@ -922,6 +922,171 @@ fn a_refresh_reads_a_comma_joined_scope_for_a_comma_provider() {
 }
 
 #[test]
+fn a_reconnect_after_a_notice_notifies_again_at_its_own_expiry() {
+    let net = Net::new();
+    let (t, seen) = tokens(&net);
+    let v = vault();
+    seed_linear(&v, Some(0), false);
+    for _ in 0..2 {
+        assert_eq!(
+            t.bearer(&v, None, "linear", &linear_url()).unwrap_err(),
+            ConnectorAuthError::Expired
+        );
+    }
+    assert_eq!(seen.lock().unwrap().len(), 1, "one notice per generation");
+    // A reconnect without a refresh token seals a new generation; at its expiry the member is
+    // asked again.
+    seed_linear(&v, Some(0), false);
+    let mut rec = store::read(&v, "linear").unwrap();
+    rec.connected_at = 2;
+    store::write(&v, &rec).unwrap();
+    assert_eq!(
+        t.bearer(&v, None, "linear", &linear_url()).unwrap_err(),
+        ConnectorAuthError::Expired
+    );
+    assert_eq!(
+        *seen.lock().unwrap(),
+        vec![
+            ("linear".to_string(), "expired".to_string()),
+            ("linear".to_string(), "expired".to_string())
+        ]
+    );
+}
+
+#[test]
+fn a_blank_refresh_token_revokes_the_access_token_with_its_own_hint() {
+    let net = Net::new();
+    let revoke_url = "https://mcp.linear.app/revoke";
+    net.on(revoke_url, 200, None, "{}");
+    let (t, _) = tokens(&net);
+    let v = vault();
+    seed_linear(&v, None, false);
+    let mut rec = store::read(&v, "linear").unwrap();
+    rec.refresh_token = Some(SecretString::new(String::new()));
+    rec.revocation_endpoint = Some(revoke_url.into());
+    store::write(&v, &rec).unwrap();
+    assert_eq!(t.revoke(&v, None, "linear").unwrap(), Revoked::Confirmed);
+    let sent = net.sent_to(revoke_url);
+    assert_eq!(
+        sent[0].field("token"),
+        Some(format!("at-{MARK}-1").as_str())
+    );
+    assert_eq!(sent[0].field("token_type_hint"), Some("access_token"));
+}
+
+#[test]
+fn a_refresh_token_the_server_rejected_is_dropped_and_never_resent() {
+    let net = Net::new();
+    net.on(LINEAR_TOKEN, 400, None, r#"{"error":"invalid_grant"}"#);
+    let (t, _) = tokens(&net);
+    let v = vault();
+    seed_linear(&v, Some(0), true);
+    for _ in 0..3 {
+        assert_eq!(
+            t.bearer(&v, None, "linear", &linear_url()).unwrap_err(),
+            ConnectorAuthError::ReauthRequired
+        );
+    }
+    assert_eq!(net.sent_to(LINEAR_TOKEN).len(), 1, "sent once, never again");
+    let rec = store::read(&v, "linear").unwrap();
+    assert!(rec.refresh_token.is_none());
+    assert!(rec.needs_refresh);
+    // Through the relay, its 400 is the same definite rejection.
+    let (t, _) = tokens(&net);
+    let v = vault();
+    seed_github(&v, Some(0));
+    let relay = Relay::answering(vec![Err(
+        crate::connections::oauth_client::relay::RelayError::Rejected(400),
+    )]);
+    let gh = url(GITHUB_MCP_READONLY);
+    for _ in 0..2 {
+        assert_eq!(
+            t.bearer(&v, Some(&relay), GITHUB_CONNECTOR, &gh)
+                .unwrap_err(),
+            ConnectorAuthError::ReauthRequired
+        );
+    }
+    assert_eq!(relay.calls().len(), 1);
+    assert!(store::read(&v, GITHUB_CONNECTOR)
+        .unwrap()
+        .refresh_token
+        .is_none());
+}
+
+#[test]
+fn an_outage_or_a_non_oauth_failure_keeps_the_refresh_token() {
+    let net = Net::new();
+    net.on(LINEAR_TOKEN, 503, None, "unavailable");
+    net.on(LINEAR_TOKEN, 429, None, r#"{"error":"slow_down"}"#);
+    let (t, _) = tokens(&net);
+    let v = vault();
+    seed_linear(&v, Some(0), true);
+    for _ in 0..2 {
+        assert_eq!(
+            t.bearer(&v, None, "linear", &linear_url()).unwrap_err(),
+            ConnectorAuthError::ReauthRequired
+        );
+        assert_eq!(
+            store::read(&v, "linear")
+                .unwrap()
+                .refresh_token
+                .unwrap()
+                .expose(),
+            format!("rt-{MARK}-1"),
+            "kept for the next try"
+        );
+    }
+    assert_eq!(net.sent_to(LINEAR_TOKEN).len(), 2, "each call tries again");
+    // A relay outage keeps it too.
+    let (t, _) = tokens(&net);
+    let v = vault();
+    seed_github(&v, Some(0));
+    let relay = Relay::answering(vec![
+        Err(crate::connections::oauth_client::relay::RelayError::Rejected(502)),
+        Err(crate::connections::oauth_client::relay::RelayError::Network),
+    ]);
+    let gh = url(GITHUB_MCP_READONLY);
+    assert_eq!(
+        t.bearer(&v, Some(&relay), GITHUB_CONNECTOR, &gh)
+            .unwrap_err(),
+        ConnectorAuthError::ReauthRequired
+    );
+    assert_eq!(
+        t.bearer(&v, Some(&relay), GITHUB_CONNECTOR, &gh)
+            .unwrap_err(),
+        ConnectorAuthError::Network
+    );
+    assert_eq!(relay.calls().len(), 2);
+    assert!(store::read(&v, GITHUB_CONNECTOR)
+        .unwrap()
+        .refresh_token
+        .is_some());
+}
+
+#[test]
+fn a_token_record_serializes_without_reallocating() {
+    // Worst case: every byte of every secret escapes to six (`\u00XX`), and many empty scopes.
+    let worst = "\u{1}".repeat(16 * 1024);
+    let v = vault();
+    seed_linear(&v, Some(u64::MAX), true);
+    let mut rec = store::read(&v, "linear").unwrap();
+    rec.access_token = SecretString::new(worst.clone());
+    rec.refresh_token = Some(SecretString::new(worst));
+    rec.missing_scopes = vec![String::new(); 200];
+    rec.revocation_endpoint = Some("\"".repeat(100));
+    rec.connected_at = u64::MAX;
+    let cap = store::record_string_bytes(&rec) * 6 + super::http::JSON_FRAMING;
+    let bytes = store::record_bytes(&rec).unwrap();
+    assert!(bytes.len() <= cap);
+    assert_eq!(bytes.capacity(), cap, "the presized buffer never grew");
+    let back: TokenRecord = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(back.access_token.expose(), rec.access_token.expose());
+    // And the sealed record reads back through the vault.
+    store::write(&v, &rec).unwrap();
+    assert_eq!(store::read(&v, "linear").unwrap().missing_scopes.len(), 200);
+}
+
+#[test]
 fn only_an_explicit_invalid_token_challenge_marks_the_record() {
     let net = Net::new();
     let (t, seen) = tokens(&net);
