@@ -63,8 +63,11 @@ pub fn classify_kind(a: &PendingApproval) -> &'static str {
 /// free at HIC-3). Not called by the running app yet (the engine is not wired).
 #[cfg_attr(not(test), allow(dead_code))]
 pub fn action_class(a: &PendingApproval) -> ActionClass {
-    let _ = classify_kind(a);
-    ActionClass::McpWrite
+    match classify_kind(a) {
+        "chain" => ActionClass::ChainTxPropose,
+        "shell" => ActionClass::ShellExec,
+        _ => ActionClass::McpWrite,
+    }
 }
 
 /// Normalize a batch of approvals to the domain kind vocabulary (`chain|code|shell`) in place — the
