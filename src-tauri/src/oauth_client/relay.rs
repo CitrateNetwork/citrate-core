@@ -168,8 +168,10 @@ fn valid_provider(provider: &str) -> bool {
 }
 
 /// One relay call with the session rule: on a 401 or a missing session, refresh the session
-/// once (unless another caller just did) and retry once. The relay answers 401 at its bearer
-/// check, before it calls the provider, so the retried code or refresh token was never spent.
+/// once (unless another caller just did) and retry once. The relay's own 401 comes from its
+/// bearer check, before it calls the provider, so the retried code or refresh token was not
+/// spent. (A provider 401 the relay passes through, for example `invalid_client`, also takes
+/// this path; client authentication failures do not spend a grant, and the retry is bounded.)
 pub(crate) fn post_with_session<S: RelaySession + ?Sized>(
     session: &S,
     gate: &SessionGate,
@@ -236,6 +238,21 @@ impl RelaySession for AuthorityRelay<'_> {
     }
 
     fn refresh(&self) -> std::result::Result<(), AuthError> {
+        // Answer the two cases that need no request first. `AuthManager::refresh` reports a
+        // missing refresh slot as a custody failure; with the vault open that means there is no
+        // Citrate session to restore, so the member is told to sign in, not that the vault is
+        // locked.
+        if !self.vault.is_unlocked() {
+            return Err(AuthError::Custody);
+        }
+        let has_refresh_token = self
+            .vault
+            .list()
+            .map(|slots| slots.iter().any(|s| s.name == crate::oidc::REFRESH_SLOT))
+            .unwrap_or(true);
+        if !has_refresh_token {
+            return Err(AuthError::NotSignedIn);
+        }
         self.auth.refresh(self.vault).map(|_| ())
     }
 
