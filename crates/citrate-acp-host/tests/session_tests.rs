@@ -752,9 +752,14 @@ fn sign_out_during_start_stops_the_agent_and_publishes_nothing() {
     let abort = Arc::new(AtomicBool::new(false));
     let mut st = start_with(&h, spec(), env, &d);
     st.abort = Some(abort.clone());
-    let a = abort.clone();
+    let (a, seen) = (abort.clone(), pidf.clone());
+    // Sign out once the agent is running (it has written its pid and is now held in initialize).
     let flip = std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(500));
+        let end = Instant::now() + Duration::from_secs(30);
+        while !seen.exists() && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        std::thread::sleep(Duration::from_millis(200));
         a.store(true, SeqCst);
     });
     let t = Instant::now();
