@@ -1,5 +1,5 @@
 // =====================================================================
-// citrate-core — the voice and style section of the agent prompt (0.6.0 L4-WP17, AR-E6.4, F-15)
+// citrate-core: the voice and style section of the agent prompt (0.6.0 L4-WP17, AR-E6.4, F-15)
 //
 // Warmer and plainer than the old three Style lines (harness.ts AGENT_SYSTEM_PROMPT "# Style"),
 // and it offers one or two concrete next steps, while every honesty rule holds: HIC (the agent

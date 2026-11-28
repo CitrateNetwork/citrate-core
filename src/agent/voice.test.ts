@@ -44,8 +44,8 @@ describe("voice and style section (L4-WP17)", () => {
     for (const [name, text] of FORMS) {
       for (const re of BANNED_WORDS) expect(text, `${name} ${re}`).not.toMatch(re);
       expect(text, `${name} exclamation mark`).not.toContain("!");
-      expect(text, `${name} em-dash`).not.toContain("—");
-      expect(text, `${name} en-dash`).not.toContain("–");
+      expect(text, `${name} em-dash`).not.toContain("\u2014");
+      expect(text, `${name} en-dash`).not.toContain("\u2013");
     }
   });
 
