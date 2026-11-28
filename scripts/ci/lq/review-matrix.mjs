@@ -110,6 +110,23 @@ export function requiredSkills(files, opts = {}) {
   return [...seen.values()];
 }
 
+// D-1 categories (owner merge policy 2026-11-28): crypto, signing, money/payout, secret-key or
+// chain-consensus changes still get ONE independent agent review before merge. In advisory mode the
+// check only WARNS when a diff hits one; it never decides the merge.
+const CONSENSUS_PATHS = ["release/network-cut.json", "release/chain-touch.json", "release/components.json", "release/consensus-reviewers.json", "src-tauri/src/node.rs", "src-tauri/src/node_genesis.rs", "src-tauri/src/network_profile.rs", "src-tauri/config/member-node.toml", "src-tauri/network/profiles.json", "src-tauri/runtime-deps.sha256", "scripts/build-sidecar.sh", "scripts/ci/consensus-fingerprint.py"];
+export function d1Categories(files) {
+  const out = [];
+  const rows = requiredRows(files);
+  const hit = (id) => rows.find(({ row }) => row.id === id)?.hits || [];
+  const crypto = hit("crypto");
+  if (crypto.length) out.push({ category: "crypto/signing/secret-key", files: crypto });
+  const money = hit("money-authz-state");
+  if (money.length) out.push({ category: "money/payout/authz", files: money });
+  const consensus = files.filter((f) => CONSENSUS_PATHS.some((g) => globToRegExp(g).test(f)));
+  if (consensus.length) out.push({ category: "chain-consensus", files: consensus });
+  return out;
+}
+
 // "static-analysis:codeql", "trailofbits/Sharp-Edges " -> "codeql", "sharp-edges".
 // A plugin-scoped skill also counts for its plugin: "building-secure-contracts:solana-vulnerability-scanner"
 // satisfies the matrix's "building-secure-contracts" (the plugin has no skill of that bare name).
@@ -284,6 +301,7 @@ function parseArgs(argv) {
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === "--from-event") { o.fromEvent = true; continue; }
+    if (a === "--advisory") { o.advisory = true; continue; }
     if (!flags.has(a)) throw new UsageError(`unknown argument '${clean(a)}'`);
     const v = argv[++i];
     if (v === undefined) throw new UsageError(`${a} needs a value`);
@@ -291,6 +309,26 @@ function parseArgs(argv) {
   }
   if (typeof o.labels === "string") o.labels = o.labels.split(",").map((s) => s.trim()).filter(Boolean);
   return o;
+}
+
+// Advisory mode (owner 2026-11-28: required reviews removed; the merge queue must never wait on a
+// review record). Findings become a notice, D-1 categories a warning annotation, both also in the
+// step summary and as outputs (record=complete|incomplete, d1=<categories>). Always exits 0.
+export function advisoryLines(r, d1) {
+  const lines = [];
+  if (r.ok) lines.push("::notice title=lq / review-record (advisory)::review record complete");
+  else lines.push(`::notice title=lq / review-record (advisory)::${r.errors.length} gap(s) in the review record: ${r.errors.map(clean).join(" | ").slice(0, 900)}`);
+  for (const c of d1) lines.push(`::warning title=D-1 ${c.category}::this change touches ${c.category} paths (${c.files.slice(0, 5).map(clean).join(", ")}${c.files.length > 5 ? ", ..." : ""}): one independent agent review before merge`);
+  return lines;
+}
+
+function advisoryReport(r, d1, env) {
+  for (const l of advisoryLines(r, d1)) console.log(l);
+  const summary = ["### lq / review-record (advisory)", "", r.ok ? "Review record complete." : `Review record gaps (advisory, not blocking):\n${r.errors.map((e) => `- ${clean(e)}`).join("\n")}`, "", d1.length ? `**D-1 categories:** ${d1.map((c) => c.category).join(", ")} (one independent agent review before merge)` : "No D-1 category paths.", ""].join("\n");
+  try { if (env.GITHUB_STEP_SUMMARY) fs.appendFileSync(env.GITHUB_STEP_SUMMARY, `${summary}\n`); } catch { /* advisory: never fail */ }
+  try { if (env.GITHUB_OUTPUT) fs.appendFileSync(env.GITHUB_OUTPUT, `record=${r.ok ? "complete" : "incomplete"}\nd1=${d1.map((c) => c.category).join(",")}\n`); } catch { /* advisory: never fail */ }
+  console.log(r.ok ? "PASS (advisory)" : "ADVISORY: review record incomplete (not blocking)");
+  return 0;
 }
 
 async function main(argv) {
@@ -321,6 +359,7 @@ async function main(argv) {
   if (body === null) throw new UsageError("check needs --body <file> or --from-event");
   const r = evaluate({ files: d.files, body, title, labels, changedLines: d.changedLines });
   for (const [i, b] of r.blocks.entries()) console.log(`  record ${i + 1}: reviewer ${clean(b.reviewer || "?").slice(0, 60)}, context ${clean(b.context || "?").slice(0, 60)}, skills [${b.skills.map(clean).join(", ")}]`);
+  if (o.advisory) return advisoryReport(r, d1Categories(d.files), process.env);
   if (r.ok) { console.log("PASS"); return 0; }
   console.log("REFUSED:");
   for (const e of r.errors) console.log(`  - ${clean(e)}`);
@@ -329,6 +368,7 @@ async function main(argv) {
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   main(process.argv.slice(2)).then((code) => process.exit(code), (e) => {
+    if (process.argv.includes("--advisory")) { console.log(`::notice title=lq / review-record (advisory)::could not evaluate the record: ${clean(e.message).slice(0, 300)}`); process.exit(0); }
     if (e instanceof UsageError) { console.error(`review-matrix: ${clean(e.message)}`); process.exit(2); }
     console.error(`review-matrix: REFUSED (fail closed): ${clean(e.message)}`);
     process.exit(1);
