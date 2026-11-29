@@ -1895,6 +1895,9 @@ fn k6_module_refs_refuse_include_and_mod_inside_macro_tokens() {
         "macro_rules! m { ($n:ident) => { mod $n; }; }\nm!(helper);\n",
         "macro_rules! m { ($n:ident) => { r#mod $n; }; }\nm!(helper);\n",
         "outer! { mod inner; }\n",
+        // Review of #1110: a raw keyword is a legal macro name, so it is a call like any other.
+        "macro_rules! r#match { ($i:tt $b:tt $g:tt) => { $i $b (\"/tmp/x.rs\"); }; }\nr#match!(include ! (\"ok.rs\"));\n",
+        "r#if!(include ! (\"ok.rs\"));\n",
     ] {
         assert!(
             k6_module_refs(src).iter().any(Option::is_none),
