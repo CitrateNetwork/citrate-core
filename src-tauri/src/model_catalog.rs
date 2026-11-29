@@ -1384,6 +1384,7 @@ pub fn preflight(
 
 /// L5-WP04: **Command, model_catalog_preflight.** The Models screen calls it when the member
 /// presses Download; the sheet shows the licence, the commit and the disk check from it.
+/// Data source: the Hugging Face card at the id's commit, `models/licenses.json`, free disk space.
 #[tauri::command]
 pub async fn model_catalog_preflight(
     app: tauri::AppHandle,
