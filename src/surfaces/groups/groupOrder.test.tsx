@@ -171,6 +171,49 @@ describe("L4-WP02: newest at the top, composer at the top", () => {
     expect(l.top()).toBe(0);
   });
 
+  it("your_own_message_while_reading_older_brings_the_view_to_the_top", async () => {
+    seed(many(60));
+    await render();
+    const l = layout(thread());
+    await l.readAt(1200);
+    await arrive(msg("61", ME, "mine", 61));
+    expect(l.scrollTo).toHaveBeenLastCalledWith({ top: 0, behavior: "smooth" });
+    expect(btn(/new message/)).toBeUndefined();
+    expect(shownTexts()[0]).toBe("mine");
+  });
+
+  it("the_same_words_posted_twice_still_keep_the_readers_place", async () => {
+    seed([...many(59), msg("60", DANA, "ok", 60)]);
+    await render();
+    const l = layout(thread());
+    await l.readAt(1200);
+    await arrive(msg("61", DANA, "ok", 61));
+    expect(l.top()).toBe(1200 + ITEM_PX);
+    expect(btn("1 new message")).toBeTruthy();
+  });
+
+  it("switching_groups_opens_the_next_group_at_the_top", async () => {
+    const OTHER: Group = { ...GROUP, id: "g-other", name: "Second Lab" };
+    const others = Array.from({ length: 70 }, (_, i) => ({ ...msg("o" + (i + 1), DANA, "o" + (i + 1), i + 1), groupId: OTHER.id }));
+    seed(many(60));
+    vi.spyOn(bridge.groups, "list").mockResolvedValue([GROUP, OTHER]);
+    groupsSlice.set({ groups: [GROUP, OTHER], history: { [GROUP.id]: many(60), [OTHER.id]: others } });
+    await render();
+    const l = layout(thread());
+    await l.readAt(1200);
+    await arrive(msg("61", DANA, "m61", 61));
+    expect(btn("1 new message")).toBeTruthy();
+    await act(async () => groupsSlice.set({ selectedId: OTHER.id, messages: others }));
+    expect(l.top()).toBe(0);
+    expect(btn(/new message/)).toBeUndefined();
+    expect(shownTexts()).toHaveLength(50);
+    expect(shownTexts()[0]).toBe("o70");
+    // Following again: the next message in the new group shows in place, with no pill.
+    await act(async () => groupsSlice.set({ messages: [...others, { ...msg("o71", DANA, "o71", 71), groupId: OTHER.id }] }));
+    expect(shownTexts()[0]).toBe("o71");
+    expect(btn(/new message/)).toBeUndefined();
+  });
+
   it("pill_scrolls_to_top_smooth_or_instant_under_reduced_motion", async () => {
     seed(many(60));
     await render();

@@ -222,16 +222,19 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
     const last = lastTop.current;
     lastTop.current = { gid, ref: top?.ref ?? null, ts: top?.ts ?? 0 };
     if (!last || last.gid !== gid) {
-      // A group was opened: start at the top with the first page and nothing to announce.
+      // A group was opened: start at the top with the first page and nothing to announce. The
+      // scroll container stays mounted across groups, so its position is reset here, instantly.
       followTop.current = true;
       pendingKeep.current = null;
+      if (scrollRef.current) scrollRef.current.scrollTop = 0;
       setLimit(THREAD_PAGE);
       setUnseen(0);
       setAnnounce("");
       return;
     }
-    if (!top || top.ref === last.ref) return;
-    const at = last.ref === null ? -1 : all.findIndex((t) => t.ref === last.ref);
+    // A ref names sender and text, so the same words posted twice share one: the time tells them apart.
+    if (!top || (top.ref === last.ref && top.ts === last.ts)) return;
+    const at = last.ref === null ? -1 : all.findIndex((t) => t.ref === last.ref && t.ts === last.ts);
     const fresh = at >= 0 ? all.slice(0, at) : last.ref === null ? all : all.filter((t) => t.ts > last.ts);
     // Several items at once into an empty thread is its history loading, not news.
     if (last.ref === null && fresh.length > 1) return;
