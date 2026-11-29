@@ -49,6 +49,15 @@ describe("ShellHeader", () => {
     expect(await axeFindings(m.host)).toEqual([]);
   });
 
+  it("header_shows_the_sync_chip_opening_node_status", async () => {
+    const { ShellHeader } = await load();
+    const m = mount(<ShellHeader store={store} s={{ ...s, node: "synced", height: 12 }} />);
+    const chip = m.host.querySelector<HTMLButtonElement>('button[aria-label^="Node: "]');
+    expect(chip?.textContent).toBe("synced · 12");
+    act(() => chip?.click());
+    expect(go).toHaveBeenCalledWith("node/status");
+  });
+
   it("setup_pill_count_matches_registry", async () => {
     const { ShellHeader, registerSetupCard, card } = await load();
     registerSetupCard(card("node-synced", { order: 1, progress: () => p("done", "Synced.", "local node RPC") }));
