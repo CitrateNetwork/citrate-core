@@ -18,7 +18,7 @@
 //! member can turn it off (`<app data>/cluster/mesh.json`, `cluster_mesh_set_enabled`). The member
 //! sees the honest state either way (`cluster_mesh_status`).
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -150,11 +150,30 @@ fn member_file(app: &tauri::AppHandle) -> Result<PathBuf, String> {
 }
 
 fn member_off(app: &tauri::AppHandle) -> bool {
-    member_file(app)
+    member_file(app).is_ok_and(|p| member_off_at(&p))
+}
+
+/// The member's switch read from `path`: off only when the file says so (missing or unreadable
+/// reads as not off, as before).
+fn member_off_at(path: &Path) -> bool {
+    std::fs::read(path)
         .ok()
-        .and_then(|p| std::fs::read(p).ok())
         .and_then(|b| serde_json::from_slice::<MemberMesh>(&b).ok())
         .is_some_and(|m| m.off)
+}
+
+/// L7 `net_status`: what [`cluster_mesh_status`] says, read from the app data dir instead of an
+/// app handle (the same `<app data>/cluster/mesh.json`), so the network status watcher can read it.
+pub(crate) fn status_at_dir(app_data: Option<&Path>) -> MeshStatus {
+    let off = app_data.is_some_and(|d| member_off_at(&d.join("cluster").join("mesh.json")));
+    let env = std::env::var(ENV_LISTEN).ok();
+    let d = decide(
+        env.as_deref(),
+        TRANSPORT_SIGNED_OFF,
+        MULTI_GROUP_DAEMON,
+        off,
+    );
+    status_for(&d, TRANSPORT_SIGNED_OFF, MULTI_GROUP_DAEMON, off)
 }
 
 /// The decision for this app run (env + build constants + the member's switch).
@@ -570,5 +589,30 @@ mod tests {
             false,
         );
         assert!(s.on && s.note.contains("operator"));
+    }
+
+    /// L7 `net_status`: the member's switch is read from the same file `cluster_mesh_set_enabled`
+    /// writes, and the status equals what `cluster_mesh_status` builds from the same inputs.
+    #[test]
+    fn the_net_status_reads_the_member_switch_from_the_same_file() {
+        let mut r = [0u8; 8];
+        rand::RngCore::fill_bytes(&mut rand::thread_rng(), &mut r);
+        let dir = std::env::temp_dir().join(format!("l7-mesh-status-{}", hex::encode(r)));
+        let file = dir.join("cluster").join("mesh.json");
+        std::fs::create_dir_all(file.parent().expect("parent")).expect("mkdir");
+        assert!(!member_off_at(&file), "no file: not off");
+        std::fs::write(&file, b"not json").expect("write");
+        assert!(!member_off_at(&file), "unreadable: not off");
+        std::fs::write(&file, serde_json::to_vec(&MemberMesh { off: true }).expect("json"))
+            .expect("write");
+        assert!(member_off_at(&file));
+        let env = std::env::var(ENV_LISTEN).ok();
+        let want = |off: bool| {
+            let d = decide(env.as_deref(), TRANSPORT_SIGNED_OFF, MULTI_GROUP_DAEMON, off);
+            status_for(&d, TRANSPORT_SIGNED_OFF, MULTI_GROUP_DAEMON, off)
+        };
+        assert_eq!(status_at_dir(Some(&dir)), want(true));
+        assert_eq!(status_at_dir(None), want(false));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
