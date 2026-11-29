@@ -26,6 +26,8 @@ struct Fx {
     root: PathBuf,
     keys: RefCell<Vec<Vendor>>,
     proxy_running: std::cell::Cell<bool>,
+    /// Agents whose routed launch the runtime refuses (L1 `check_route_served`), for this test.
+    unserved: RefCell<Vec<&'static str>>,
 }
 
 impl Fx {
@@ -41,6 +43,7 @@ impl Fx {
             root: root.canonicalize().expect("canonical temp dir"),
             keys: RefCell::new(Vec::new()),
             proxy_running: std::cell::Cell::new(true),
+            unserved: RefCell::new(Vec::new()),
         }
     }
     fn homes(&self) -> AgentHomes {
@@ -55,26 +58,37 @@ impl Fx {
     fn present(&self, v: Vendor) -> bool {
         self.keys.borrow().contains(&v)
     }
+    fn served(&self, id: &str) -> Result<(), String> {
+        if self.unserved.borrow().contains(&id) {
+            Err(format!("{id} has no proxy wiring yet"))
+        } else {
+            Ok(())
+        }
+    }
     fn list(&self) -> Vec<AgentSignInView> {
         let homes = self.homes();
         let present = |v: Vendor| self.present(v);
+        let served = |id: &str| self.served(id);
         list(&Ctx {
             records: &self.records(),
             homes: &homes,
             key_present: &present,
             proxy_running: self.proxy_running.get(),
+            route_served: &served,
         })
         .expect("list")
     }
     fn start(&self, id: &str, method: &str) -> Result<AgentSignInView, String> {
         let homes = self.homes();
         let present = |v: Vendor| self.present(v);
+        let served = |id: &str| self.served(id);
         start(
             &Ctx {
                 records: &self.records(),
                 homes: &homes,
                 key_present: &present,
                 proxy_running: self.proxy_running.get(),
+                route_served: &served,
             },
             id,
             method,
@@ -83,12 +97,14 @@ impl Fx {
     fn remove(&self, id: &str) -> Result<AgentSignInView, String> {
         let homes = self.homes();
         let present = |v: Vendor| self.present(v);
+        let served = |id: &str| self.served(id);
         remove(
             &Ctx {
                 records: &self.records(),
                 homes: &homes,
                 key_present: &present,
                 proxy_running: self.proxy_running.get(),
+                route_served: &served,
             },
             None,
             id,
@@ -328,6 +344,7 @@ fn a_records_file_with_an_extra_field_is_refused() {
         homes: &homes,
         key_present: &present,
         proxy_running: true,
+        route_served: &|_: &str| Ok(()),
     })
     .expect_err("an unknown field never loads");
     assert!(err.contains("sign-in records"), "{err}");
@@ -454,6 +471,7 @@ fn a_records_parse_error_does_not_echo_file_values() {
         homes: &homes,
         key_present: &present,
         proxy_running: true,
+        route_served: &|_: &str| Ok(()),
     })
     .expect_err("a wrong type never loads");
     assert!(err.contains("sign-in records"), "{err}");
@@ -486,4 +504,77 @@ fn proxy_not_running_is_said_not_read_as_missing_key() {
 
     fx.proxy_running.set(true);
     assert_eq!(fx.view("claude").status, Status::SignedIn);
+}
+
+#[test]
+fn a_proxy_key_sign_in_waits_for_a_routed_launch() {
+    // Codex review on #990: with the key present, a proxy-key agent whose routed launch the runtime
+    // refuses (Claude: `/v1/messages` not served yet; Gemini and goose: no proxy wiring) is not
+    // signed in.
+    let fx = Fx::new();
+    fx.with_key(Vendor::Anthropic);
+    fx.start("claude", "node_proxy_key")
+        .expect("served in this fixture");
+    assert_eq!(fx.view("claude").status, Status::SignedIn);
+    fx.unserved.borrow_mut().push("claude");
+    let v = fx.view("claude");
+    assert_eq!(v.status, Status::NeedsReview, "a recorded method that cannot run");
+    assert_view_copy(&v);
+    let note = v.note.expect("a note");
+    assert!(note.contains("cannot run"), "{note}");
+    let err = fx.start("claude", "node_proxy_key").unwrap_err();
+    assert!(err.contains("cannot run"), "{err}");
+    assert_member_copy(&err);
+    // A served agent is unaffected.
+    fx.with_key(Vendor::OpenAi);
+    assert_eq!(
+        fx.start("codex", "node_proxy_key").expect("codex").status,
+        Status::SignedIn
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn remove_with_a_linked_home_is_refused_not_reported_signed_out() {
+    // Codex review on #990: a home that is a symlink (or not a folder) is not an absent home.
+    let fx = Fx::new();
+    fx.start("codex", "vendor_login").expect("codex");
+    let home = fx.root.join("agents").join("codex").join("home");
+    std::fs::remove_dir_all(&home).expect("drop the real home");
+    let elsewhere = fx.root.join("elsewhere");
+    std::fs::create_dir_all(&elsewhere).expect("target");
+    std::fs::write(elsewhere.join("keep.txt"), "x").expect("file");
+    std::os::unix::fs::symlink(&elsewhere, &home).expect("link");
+    assert!(fx.remove("codex").is_err(), "an unsafe home fails the removal");
+    assert!(
+        elsewhere.join("keep.txt").exists(),
+        "nothing outside the agent folder goes"
+    );
+    assert_eq!(
+        fx.view("codex").status,
+        Status::NeedsReview,
+        "the record stays, marked as a removal that did not finish"
+    );
+}
+
+#[test]
+fn an_unfinished_removal_is_reported_and_a_retry_finishes_it() {
+    // Codex review on #990: the removal is recorded before any cleanup, so a removal cut short
+    // after cleanup is listed as unfinished, never as signed in.
+    let fx = Fx::new();
+    fx.with_key(Vendor::OpenAi);
+    fx.start("codex", "node_proxy_key").expect("codex");
+    let text = std::fs::read_to_string(fx.records()).expect("records");
+    let mut j: serde_json::Value = serde_json::from_str(&text).expect("json");
+    j["agents"]["codex"]["removing"] = true.into();
+    std::fs::write(fx.records(), j.to_string()).expect("write");
+    let v = fx.view("codex");
+    assert_eq!(v.status, Status::NeedsReview);
+    assert_view_copy(&v);
+    assert!(v.note.expect("note").contains("remove it again"));
+    let v = fx.remove("codex").expect("retry");
+    assert_eq!(v.status, Status::SignedOut);
+    assert_eq!(v.active, None);
+    let text = std::fs::read_to_string(fx.records()).expect("records");
+    assert!(!text.contains("codex"), "{text}");
 }
