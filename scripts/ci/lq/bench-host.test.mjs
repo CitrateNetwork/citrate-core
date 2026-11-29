@@ -281,6 +281,13 @@ describe("bench-host.sh refuses a host or method the ratchet would refuse, at st
     expect(called(d)).toBe("");
   });
 
+  it.each(["03", "08"])("--rounds %s (a leading zero) exits 2 before any ssh", (n) => {
+    const d = trap();
+    const r = op(d, ["--rounds", n]);
+    expect(r.status).toBe(2);
+    expect(called(d)).toBe("");
+  });
+
   it.each(["64", "256", "256 64", "64 128", "64 256 512", "64 64 256"])("--signers %j exits 2 before any ssh", (s) => {
     const d = trap();
     const r = op(d, ["--signers", s]);
@@ -305,6 +312,9 @@ describe("bench-host.sh refuses a host or method the ratchet would refuse, at st
     expect(py(["--host", "citrate-core-linux-build", "--signers", "64 256", "--rounds", "3"]).status).toBe(2);
     expect(py(["--host", "citrate-core-linux-build-2", "--signers", "64", "--rounds", "3"]).status).toBe(2);
     expect(py(["--host", "citrate-core-linux-build-2", "--signers", "64 256", "--rounds", "2"]).status).toBe(2);
+    // Review of #1030: a leading zero passed, then "03 rounds" never matched check's order text, and
+    // "08" is an invalid octal number in the host script's arithmetic.
+    for (const r of ["03", "08", "0003", "0"]) expect(py(["--host", "citrate-core-linux-build-2", "--signers", "64 256", "--rounds", r]).status, r).toBe(2);
     const src = fs.readFileSync(path.join(here, "bench-host.sh"), "utf8");
     const pre = src.indexOf("bench-ratchet.py\" preflight");
     expect(pre).toBeGreaterThan(0);
