@@ -12,14 +12,16 @@
 //
 // Data sources (Rule 7):
 //   groups, roster, messages   comms-member-daemon (MLS) via shell/slices/groups
+//   message times              the message's sentAt / receivedAt from groups_messages (groupTimes.ts)
 //   presence                   cluster daemon `cluster_devices` / `cluster_status` (live), else "—"
 //   epoch                      not reported by the comms daemon this app runs: "—" with that reason
 //   Hermes                     the local model (`ai_chat_local`), group context only
+//   thread order (L4-WP02)     the same retained history, newest first (groupThreadView.ts)
 //   rounds                     address book + eth_getCode through fl/groupRoundsLedger.ts
 //   invites                    invites.rs (HaveAnInvite, InvitePanel)
 // The relay only ever sees ciphertext; roles are checked by every member.
 // =====================================================================
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { SurfaceProps } from "../shared";
 import { bridge } from "../../bridge";
 import { Markdown } from "../../components/Markdown";
@@ -30,12 +32,15 @@ import { HaveAnInvite } from "../HaveAnInvite";
 import { RelayStatusChip } from "../RelayStatusChip";
 import { groupsSlice, refreshGroups, selectGroup, reloadMessages, sendMessageTo, groupLabel, mySendAddress, plainText } from "../../shell/slices/groups";
 import { encodeReply, lastLine, messageRef, roleOf, threadModel, type ThreadItem } from "./groupEnvelope";
-import { answerInGroup, mentionsHermes, NOT_READ, ownAnswers, rememberOwnAnswer, type GroupContext, type SendDecision, type SendPreview } from "./groupHermes";
+import { pageNewestFirst, THREAD_PAGE } from "./groupThreadView";
+import { prefersReducedMotion, scrollToEdge, shouldFollowTop } from "../../components/chatLayout";
+import { answerInGroup, isOwnAnswer, mentionsHermes, NOT_READ, ownAnswers, rememberOwnAnswer, type GroupContext, type SendDecision, type SendPreview } from "./groupHermes";
 import { GroupSendCard } from "./GroupSendCard";
 import { scanForDisclosure } from "../../privacy/disclosureScan";
 import { myRoleIn, presenceOf, roleWord } from "./memberRoles";
 import { liveRoundsFor, roundsLine, RoundDraftCard, RoundEventCard, ROUNDS_NOT_LIVE, useRoundsToday, type RoundsToday } from "./RoundCards";
 import { groupAlerts, type GroupAlert } from "./groupAlerts";
+import { timeLabel } from "./groupTimes";
 import { CreateGroupSheet, JoinInviteSheet, KINDS, ShareFileSheet } from "./GroupSheets";
 import { HicBadge } from "../../fl/primitives";
 import { handOffDraft } from "./roundDraftLink";
@@ -86,6 +91,16 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
   const [cluster, setCluster] = useState<ClusterStatus | null>(null);
   const [requests, setRequests] = useState<Record<string, IncomingRequest[]>>({});
   const composer = useRef<HTMLTextAreaElement>(null);
+  // L4-WP02: the newest-first thread. `limit` is how many top-level items show; `unseen` counts
+  // messages that arrived above a member reading older ones; `announce` is the one polite line.
+  const [limit, setLimit] = useState(THREAD_PAGE);
+  const [unseen, setUnseen] = useState(0);
+  const [announce, setAnnounce] = useState("");
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const followTop = useRef(true);
+  const lastTop = useRef<{ gid: string | null; ref: string | null; ts: number } | null>(null);
+  const prevHeight = useRef(0);
+  const pendingKeep = useRef<{ height: number; limit: number } | null>(null);
 
   const selected = st.groups.find((g) => g.id === st.selectedId) ?? null;
   const myWallet = typeof store.identity === "function" ? store.identity().wallet : "";
@@ -194,6 +209,75 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
     return f ? "@" + f.handle : shortAddr(a);
   };
   const thread = useMemo(() => threadModel(st.messages), [st.messages]);
+  const page = useMemo(() => pageNewestFirst(thread, { limit }), [thread, limit]);
+  const senderOf = (t: ThreadItem) => (t.kind === "hermes" ? t.device : t.sender);
+
+  // L4-WP02: when the newest item changes, a member at the top follows it; a member reading older
+  // messages keeps their place (the page grows by the new items, and the scroll position grows by
+  // their height once they are drawn) and gets a pill instead of a jump.
+  useLayoutEffect(() => {
+    const gid = selected?.id ?? null;
+    const all = pageNewestFirst(thread, { limit: Math.max(1, thread.length) }).items;
+    const top = all[0] ?? null;
+    const last = lastTop.current;
+    lastTop.current = { gid, ref: top?.ref ?? null, ts: top?.ts ?? 0 };
+    if (!last || last.gid !== gid) {
+      // A group was opened: start at the top with the first page and nothing to announce. The
+      // scroll container stays mounted across groups, so its position is reset here, instantly.
+      followTop.current = true;
+      pendingKeep.current = null;
+      if (scrollRef.current) scrollRef.current.scrollTop = 0;
+      setLimit(THREAD_PAGE);
+      setUnseen(0);
+      setAnnounce("");
+      return;
+    }
+    // A ref names sender and text, so the same words posted twice share one: the time tells them apart.
+    if (!top || (top.ref === last.ref && top.ts === last.ts)) return;
+    const at = last.ref === null ? -1 : all.findIndex((t) => t.ref === last.ref && t.ts === last.ts);
+    const fresh = at >= 0 ? all.slice(0, at) : last.ref === null ? all : all.filter((t) => t.ts > last.ts);
+    // Several items at once into an empty thread is its history loading, not news.
+    if (last.ref === null && fresh.length > 1) return;
+    const others = fresh.filter((t) => senderOf(t).toLowerCase() !== me);
+    const first = others[0];
+    setAnnounce(!first ? "" : others.length > 1 ? `${others.length} new messages` : `New message from ${first.kind === "hermes" ? "Hermes" : nameOf(first.sender)}`);
+    const el = scrollRef.current;
+    if (followTop.current || others.length === 0) {
+      followTop.current = true;
+      if (el) scrollToEdge(el, "top", { reduced: prefersReducedMotion() });
+      return;
+    }
+    pendingKeep.current = { height: prevHeight.current, limit: limit + fresh.length };
+    setLimit(limit + fresh.length);
+    setUnseen((u) => u + others.length);
+  }, [thread, selected?.id]);
+
+  // Every commit: once the grown page is drawn, move the scroll position by what was added above.
+  useLayoutEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const keep = pendingKeep.current;
+    if (keep) {
+      if (limit !== keep.limit) return;
+      pendingKeep.current = null;
+      el.scrollTop += el.scrollHeight - keep.height;
+    }
+    prevHeight.current = el.scrollHeight;
+  });
+
+  const onThreadScroll = () => {
+    const el = scrollRef.current;
+    if (!el) return;
+    if (!pendingKeep.current) prevHeight.current = el.scrollHeight;
+    followTop.current = shouldFollowTop(el);
+    if (followTop.current && unseen > 0) setUnseen(0);
+  };
+  const jumpToNewest = () => {
+    const el = scrollRef.current;
+    if (el) scrollToEdge(el, "top", { reduced: prefersReducedMotion() });
+    followTop.current = true;
+    setUnseen(0);
+  };
   const gName = selected ? groupLabel(st, selected) : "";
   const kindLabel = selected ? KINDS.find((k) => k.id === selected.kind)?.label ?? selected.kind : "";
   const shownGroups = st.groups.filter((g) => !query.trim() || groupLabel(st, g).toLowerCase().includes(query.trim().toLowerCase()));
@@ -239,7 +323,7 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
     const asker = await mySendAddress();
     const c: GroupContext = { ...at, messages: groupsSlice.get().history[groupId] ?? [], asker };
     setHermes({ kind: "running", groupId });
-    const out = await answerInGroup(groupId, messageRef(asker, text), c, {
+    const out = await answerInGroup(groupId, messageRef(groupId, asker, text), c, {
       inferLocal: (m, ctx) => bridge.chat.inferLocal(m, ctx),
       scan: scanForDisclosure,
       // V6: the send card. The answer waits here until the member decides; nothing is posted first.
@@ -256,7 +340,7 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
           });
         }),
       send: async (gid, body) => {
-        rememberOwnAnswer(messageRef(asker, body));
+        rememberOwnAnswer(messageRef(gid, asker, body));
         setOwn(ownAnswers());
         await sendMessageTo(gid, body, { structured: true });
       },
@@ -293,6 +377,17 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
           ownAnswers: own,
         })
       : [];
+
+  // L4-WP04: the message's time, with whose clock it is in the tooltip. Nothing when it has none.
+  const timeChip = (item: ThreadItem, from: string) => {
+    const label = timeLabel(item, from.toLowerCase() === me, Date.now());
+    if (!label) return null;
+    return (
+      <time className="grp-faint" title={label.title}>
+        {label.text}
+      </time>
+    );
+  };
 
   const roleChip = (addr: string) => {
     const r = roleOf(st.roster, addr);
@@ -341,13 +436,14 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
       const asker = nameOf(item.device);
       // Verified only for an answer this device posted itself; anything else is a message that
       // claims to be a Hermes answer, attributed to the member whose device sent it.
-      const verified = asker === "You" && own.has(item.ref);
+      const verified = asker === "You" && isOwnAnswer(own, item);
       return (
         <article key={item.ref} className="grp-msg" aria-label={verified ? "Hermes reply in group" : "Message posted as a Hermes answer, not verified"} data-testid="group-hermes-reply" data-verified={verified ? "yes" : "no"}>
           <span className="grp-avatar grp-avatar-agent" aria-hidden="true">H</span>
           <div className="grp-msg-body">
             <div className="grp-msg-meta">
               <b style={{ fontWeight: 500 }}>Hermes</b>
+              {timeChip(item, item.device)}
               {verified ? (
                 <span className="grp-faint">on your device · answered because you mentioned it · visible to everyone here</span>
               ) : (
@@ -391,6 +487,7 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
           <div className="grp-msg-meta">
             <b style={{ fontWeight: 500 }}>{nameOf(item.sender)}</b>
             {roleChip(item.sender)}
+            {timeChip(item, item.sender)}
           </div>
           <Markdown text={item.text} />
           {renderReplies(item)}
@@ -490,27 +587,6 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
                 {st.roster.length} {st.roster.length === 1 ? "member" : "members"} · {onlineCount === null ? "online —" : `${onlineCount} online`}
               </button>
             </div>
-            <div className="grp-thread-scroll" aria-live="polite" aria-relevant="additions" data-testid="group-thread">
-              {thread.length === 0 ? (
-                <p className="grp-note" style={{ margin: "auto", textAlign: "center", maxWidth: 360 }}>
-                  Nothing here yet. Messages reach every member of this group, and nobody outside it.
-                </p>
-              ) : (
-                thread.map(renderItem)
-              )}
-              {live.map((r) => (
-                <RoundEventCard key={r.round} r={r} onOpen={() => store.go("groups/rounds/live")} />
-              ))}
-              {hermes.kind === "running" && hermes.groupId === selected.id && <div role="status" className="grp-typing">Hermes is answering on your device.</div>}
-              {busyNote && hermes.kind !== "idle" && hermes.kind !== "failed" && <div role="status" className="grp-faint">{busyNote}</div>}
-              {hermes.kind === "review" && hermes.groupId === selected.id && <GroupSendCard preview={hermes.preview} onDecide={hermes.decide} />}
-              {hermes.kind === "failed" && hermes.groupId === selected.id && (
-                <div role="alert" className="grp-alert">
-                  {hermes.reason}{" "}
-                  <button className="btn btn-ghost btn-sm" onClick={() => setHermes({ kind: "idle" })}>Dismiss</button>
-                </div>
-              )}
-            </div>
             <div className="grp-composer">
               <div className="grp-inline" style={{ flexWrap: "nowrap", alignItems: "flex-end" }}>
                 <button className="btn btn-ghost btn-sm" aria-label="Share a file" title="Share a file" disabled={readOnly} onClick={() => setSheet("share")}>File</button>
@@ -545,6 +621,42 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
                 <button className="btn btn-primary btn-sm" disabled={readOnly || st.sending || !draft.trim()} onClick={() => void send()}>Send</button>
               </div>
               <span className="grp-faint">{HERMES_DISCLOSURE}</span>
+            </div>
+            <div className="sr-only" role="status" data-testid="group-new-message-status">{announce}</div>
+            {hermes.kind !== "idle" && (hermes.groupId === selected.id || (busyNote && hermes.kind !== "failed")) ? (
+              <div className="grp-thread-status">
+                {hermes.kind === "running" && hermes.groupId === selected.id && <div role="status" className="grp-typing">Hermes is answering on your device.</div>}
+                {busyNote && hermes.kind !== "failed" && <div role="status" className="grp-faint">{busyNote}</div>}
+                {hermes.kind === "review" && hermes.groupId === selected.id && <GroupSendCard preview={hermes.preview} onDecide={hermes.decide} />}
+                {hermes.kind === "failed" && hermes.groupId === selected.id && (
+                  <div role="alert" className="grp-alert">
+                    {hermes.reason}{" "}
+                    <button className="btn btn-ghost btn-sm" onClick={() => setHermes({ kind: "idle" })}>Dismiss</button>
+                  </div>
+                )}
+              </div>
+            ) : null}
+            <div className="grp-thread-scroll" ref={scrollRef} onScroll={onThreadScroll} data-testid="group-thread">
+              {unseen > 0 && (
+                <button className="btn btn-sm grp-new-pill" onClick={jumpToNewest}>
+                  {unseen} new {unseen === 1 ? "message" : "messages"}
+                </button>
+              )}
+              {live.map((r) => (
+                <RoundEventCard key={r.round} r={r} onOpen={() => store.go("groups/rounds/live")} />
+              ))}
+              {thread.length === 0 ? (
+                <p className="grp-note" style={{ margin: "auto", textAlign: "center", maxWidth: 360 }}>
+                  Nothing here yet. Messages reach every member of this group, and nobody outside it.
+                </p>
+              ) : (
+                page.items.map(renderItem)
+              )}
+              {page.more && (
+                <button className="btn btn-sm grp-load-older" onClick={() => setLimit((l) => l + THREAD_PAGE)}>
+                  Load older messages
+                </button>
+              )}
             </div>
           </main>
 

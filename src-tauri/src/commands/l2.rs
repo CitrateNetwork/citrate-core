@@ -62,6 +62,15 @@ macro_rules! v60_commands_l2 {
             // HUP-S6.3 — the toolchain switch (off by default; applies at the next Hermes start).
             forge_toolchain::toolchain_settings_get,
             forge_toolchain::toolchain_settings_set,
+            // L2-WP04: per-session HIC level, the setup answer and the kill switch.
+            lanes::l2::hic::ipc::hic_level_get,
+            lanes::l2::hic::ipc::hic_level_raise_control,
+            lanes::l2::hic::ipc::hic_level_lower_prepare,
+            lanes::l2::hic::ipc::hic_level_lower_confirm,
+            lanes::l2::hic::ipc::hic_default_get,
+            lanes::l2::hic::ipc::hic_default_set_prepare,
+            lanes::l2::hic::ipc::hic_default_set_confirm,
+            lanes::l2::hic::ipc::hic_stop_all,
         ])
     };
 }

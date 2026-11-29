@@ -49,6 +49,10 @@
 #! tail /scripts/ci/lq/tripwire-inventory.mjs @CitrateNetwork/maintainers
 #! tail /scripts/ci/lq/tripwire-inventory.test.mjs @CitrateNetwork/maintainers
 #! tail /.github/workflows/lq-tripwires.yml @CitrateNetwork/maintainers
+# Owner decision 2026-11-29 (SVC lane, #984): release/consensus-reviewers.json is the consensus
+# reviewer set lq / chain-touch reads from the base tip for a rules delta. Changing it changes who
+# may approve a consensus change, so the maintainers team approves every change to it.
+#! tail /release/consensus-reviewers.json @CitrateNetwork/maintainers
 # L0-WP09: release/flags.json says which flags need a sign-off record. A PR that set a row's
 # signoff to "none" and flipped the const together would pass the build, so a code owner approves
 # every change. Owner note (2026-11-28): this tightens L0 section 2.2 ("row edits reviewed by L0
@@ -181,6 +185,10 @@ l9 ci/characterization.d/l9.json
 
 # --- L1 Agent runtime (L1 section 3.1; cx s6 agent rows). hermes.rs: build_spec env area. ---
 l1 crates/citrate-acp-host/**
+# L0-WP01q: L1's dev-only ACP test agent crate (the acp-host tests' `acp-test-agent` bin moves here so
+# src-tauri's tests can build it too). Only tests build it: no workspace member may take it as a
+# normal or build dependency, and it is publish = false (scripts/dev-only-crates.test.mjs).
+l1 crates/citrate-acp-test-agent/**
 l1 src-tauri/src/agent_runtime_ipc*.rs
 l1 src-tauri/src/mcp_gateway*.rs
 l1 src-tauri/src/model_proxy*.rs
@@ -280,6 +288,27 @@ l3 src-tauri/src/notify*.rs
 l3 src-tauri/src/tray*.rs
 l3 src-tauri/src/session_unlock*.rs
 l3 src-tauri/src/sensitive_gc*.rs
+# L0-WP01m (seam for L3-WP09, four places and the route table): L3 owns places.ts and PlaceView.tsx
+# since L0-WP08 (lanes/L0_INTEGRATION_SEAMS.md 5, L0-WP08 "ownership to L3 in the map after merge"),
+# so the tests of that table and view are L3's too, including the new places.v060.test.ts. The
+# Hermes surfaces: the L2 lane file 2.2 names L3 for ControlsPanel.tsx and L3-WP04 makes
+# HermesSetupCard a setup card; HermesControls, ControlsRecords and HermesWork (and their tests) are
+# L0's judgment, since no lane file names them and L3-WP09/WP10 re-point their routes (Controls
+# becomes Settings > Agent). Every path here was unclaimed (fallback L0). HermesLearn.tsx and its
+# test stay unclaimed: the L8 lane file 2.2 names L5 for Agent > Learn, and L8-WP16 edits the test.
+# The L0 route
+# registry, its tests (SEAM-ROUTES-REG) and the SEAM-ROUTES fixtures stay L0's (L0-WP02 rule:
+# their updates go through an L0 PR that says why).
+l3 src/shell/places*.test.ts
+l3 src/shell/placeView*.test.tsx
+l3 src/surfaces/hermes/HermesControls.tsx
+l3 src/surfaces/hermes/ControlsPanel.tsx
+l3 src/surfaces/hermes/controlsPanel.test.tsx
+l3 src/surfaces/hermes/ControlsRecords.tsx
+l3 src/surfaces/hermes/controlsRecords.test.tsx
+l3 src/surfaces/hermes/HermesWork.tsx
+l3 src/surfaces/hermes/hermesWork.test.tsx
+l3 src/surfaces/hermes/HermesSetupCard.tsx
 
 # --- L4 Conversations (L4 section 2.1; cx s3 groups rows). comms.rs: MsgView, RosterEntry,
 # groups_messages, groups_roster. ---
@@ -466,6 +495,17 @@ l4,l6 src-tauri/src/social.rs
 l4,l9 src-tauri/src/groups_history*.rs
 l5,l8 src/fl/Adapters.tsx
 l5,l8 src/fl/adapters.test.tsx
+# L0-WP01n (seam for L4-WP02, newest at the top): this L8 snapshot captures L4's group thread
+# (data-testid="group-thread", GroupChat.tsx), and L4-WP02 regenerates it in the same PR (L4 lane 5,
+# WP02: "the reviewer checks that the diff is order and the moved composer only"). Shared so that
+# PR can land; only this one file. groupRoundCardsFlagOff.test.tsx, which writes it, and every other
+# src/fl snapshot stay L8's alone.
+# Owning-lane consent (L8, recorded 2026-11-28): taken from the planset text, not an L8-lead
+# sign-off (none is recorded). The L8 lane file 2.1 owns src/fl/** "fixtures and snapshots", and the
+# L4-WP02 text in the same planset names this regeneration with its review condition. L8 stays a
+# co-owner (an L8 branch still edits it). Obligation on the L4-WP02 PR and its reviewer: state and
+# check that the snapshot diff is order and the moved composer only.
+l4,l8 src/fl/__snapshots__/groupRoundCardsFlagOff.test.tsx.snap
 l0,lq .agentile/coverage/ratchet.json
 
 # --- Bridge domain files (L0-WP05 step 2): src/bridge/domains.ts split into one file per domain.

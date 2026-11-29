@@ -29,6 +29,7 @@ import { ChatHistoryPanel } from "./ChatHistoryPanel";
 import { loadChatHistory } from "../shell/slices/chatHistory";
 import { composerMax, fitComposer, shouldFollow, useFitToViewport } from "./chatLayout";
 import { RunReceipts, RunTimeline } from "./RunTimeline";
+import "./chatBubbles.css";
 import { PolicyProposalCard, SETTINGS_WORK_ROUTE } from "./PolicyProposalCard";
 import { RoundDraftCard } from "./RoundDraftCard";
 import { contextRows, contextSummary } from "../agent/hermesContext";
@@ -262,7 +263,7 @@ export function AgentChat({ store, s }: { store: Store; s: AppState }) {
   const onSend = () => submit(store.chatInputEl ? store.chatInputEl.value : "");
   const steer = () => {
     if (followUp === null) return;
-    store.steerChat(followUp);
+    void store.steerChat(followUp);
     setFollowUp(null);
   };
   const queue = () => {
@@ -353,6 +354,24 @@ export function AgentChat({ store, s }: { store: Store; s: AppState }) {
   const liveRun = [...s.chatMsgs].reverse().find((m) => m.run && m.run.outcome === null)?.run;
   const announce = stepAnnouncement(liveRun ?? [...s.chatMsgs].reverse().find((m) => m.run)?.run);
   const streamingNow = s.chatMsgs.some((m) => m.streaming);
+  // L4-WP13: a message that appears in this thread while it is open fades up once. What is on
+  // screen when the pane opens, or when another thread is restored or branched, does not animate.
+  // The ref is updated during render on purpose: both sets only grow within a thread, so a repeated
+  // or discarded render (StrictMode, concurrent) gives the same answer. Note for WP14/WP15: the
+  // fade's fill mode keeps a transform on a faded row, which makes it a containing block for any
+  // fixed-position menu placed inside it.
+  const seen = useRef<{ thread: string; ids: Set<string>; fade: Set<string> } | null>(null);
+  if (!seen.current || seen.current.thread !== s.chatThreadId) {
+    seen.current = { thread: s.chatThreadId, ids: new Set(s.chatMsgs.map((m) => m.id)), fade: new Set() };
+  } else {
+    for (const m of s.chatMsgs) {
+      if (!seen.current.ids.has(m.id)) {
+        seen.current.ids.add(m.id);
+        seen.current.fade.add(m.id);
+      }
+    }
+  }
+  const fadeIn = seen.current.fade;
   // Only this conversation's queued follow-ups (they are only ever sent here).
   const queued = s.chatQueue.filter((q) => q.threadId === s.chatThreadId);
 
@@ -613,14 +632,26 @@ export function AgentChat({ store, s }: { store: Store; s: AppState }) {
           </div>
         )}
         {s.chatMsgs.map((m) => (
-          <div key={m.id} data-testid={m.who === "You" ? "msg-you" : "msg-agent"} style={{ display: "flex", flexDirection: "column", gap: 5 }}>
+          <div
+            key={m.id}
+            data-testid={m.who === "You" ? "msg-you" : "msg-agent"}
+            data-msg-id={m.id}
+            className={(m.who === "You" ? "chat-msg-you" : "chat-msg-agent") + (fadeIn.has(m.id) ? " cc-fade-up" : "")}
+            style={{ display: "flex", flexDirection: "column", gap: 5 }}
+          >
             <span className="mono" style={{ fontSize: 9.5, letterSpacing: ".13em", textTransform: "uppercase", color: m.who === "You" ? "var(--tx-3)" : "var(--accent-text)" }}>
               {m.who}
+              {m.steer && (
+                <span data-testid="steer-label" style={{ color: "var(--tx-3)", letterSpacing: ".04em", textTransform: "none" }}>
+                  {m.steer === "taken" ? " · steer, taken mid-run" : " · steer, waiting for the next step"}
+                </span>
+              )}
               {m.model && m.who !== "You" && <span style={{ color: "var(--tx-3)", letterSpacing: ".04em", textTransform: "none" }}> · {m.model}</span>}
             </span>
             {m.run && <RunTimeline run={m.run} onStop={m.run.outcome === null ? () => store.stopAgentTurn() : undefined} />}
             {!(m.run && m.streaming && m.text === "") && <div
               data-testid={m.brief ? "brief-card" : undefined}
+              className={m.who === "You" ? "chat-bubble-you" : undefined}
               style={{ fontSize: 13.5, lineHeight: 1.6, color: "var(--tx-1)", overflowWrap: "anywhere", ...(m.brief ? { border: "1px solid var(--line-2)", borderRadius: 8, padding: "10px 12px", background: "var(--srf-1)" } : {}) }}
             >
               {/* HUP-S0.4: agent replies render as markdown while streaming too (no reflow jump at the
@@ -822,7 +853,7 @@ export function AgentChat({ store, s }: { store: Store; s: AppState }) {
           <span style={{ flex: 1, minWidth: 180 }}>
             Hermes is working. Your next message: <i>{followUp}</i>
           </span>
-          <button type="button" className="btn btn-sm btn-primary" data-testid="steer-now" onClick={steer} title="Stops this run and sends your message now">
+          <button type="button" className="btn btn-sm btn-primary" data-testid="steer-now" onClick={steer} title="Hermes takes your message at its next step and keeps working. If it cannot, this run stops and your message goes next.">
             Steer now
           </button>
           <button type="button" className="btn btn-sm" data-testid="queue-after" onClick={queue} title="Sends when this run finishes">

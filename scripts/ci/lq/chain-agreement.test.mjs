@@ -324,9 +324,27 @@ describe("the judge is the default branch, the bound is at least 5000 blocks", (
     expect(scope).not.toMatch(/base="\$PR_BASE"/);
   });
 
-  it("a pull_request to another base branch fails the scope", () => {
+  // LQ hardening (#868 P3): a stacked PR (base is not the default branch) is not judged here: the
+  // scope reports why and the verdict job is SKIPPED (neutral, never a success that lq / chain-touch
+  // could count), instead of a red check on every stacked PR.
+  it("a pull_request to another base branch is skipped with a reason, never run and never green", () => {
     expect(scope).toMatch(/PR_BASE_REF: \$\{\{ github\.event\.pull_request\.base\.ref \}\}/);
-    expect(scope).toMatch(/\[ "\$PR_BASE_REF" = "\$DEFAULT_BRANCH" \] \|\| \{ echo "::error[^\n]*exit 1; \}/);
+    expect(scope).not.toMatch(/\[ "\$PR_BASE_REF" = "\$DEFAULT_BRANCH" \] \|\| \{ echo "::error/);
+    const m = scope.match(/elif \[ "\$EVENT" = pull_request \] && \[ "\$PR_BASE_REF" != "\$DEFAULT_BRANCH" \]; then\n\s+run=false why="([^"]*)"/);
+    expect(m, "stacked-PR branch").toBeTruthy();
+    expect(m[1]).toMatch(/stacked/);
+    expect(m[1]).not.toMatch(/PR_BASE_REF/);
+    // It is decided before the label: a chain-touch label on a stacked PR does not start the legs.
+    expect(scope.indexOf('[ "$PR_BASE_REF" != "$DEFAULT_BRANCH" ]; then')).toBeGreaterThan(0);
+    expect(scope.indexOf('[ "$PR_BASE_REF" != "$DEFAULT_BRANCH" ]; then')).toBeLessThan(scope.indexOf("label chain-touch"));
+  });
+
+  // LQ hardening (#868 P3): no bootstrap fallback to the head's scripts, so it cannot reopen.
+  it("the judging scripts never come from the head: missing on the default branch fails the scope", () => {
+    expect(scope).not.toMatch(/tar -c "\$\{files\[@\]\}"/);
+    expect(scope).not.toMatch(/bootstrap/);
+    expect(scope).toMatch(/git cat-file -e "\$base:scripts\/ci\/lq\/chain-agreement\.mjs" 2>\/dev\/null \|\| \{ echo "::error[^\n]*exit 1; \}/);
+    expect(scope).toMatch(/git archive "\$base" "\$\{files\[@\]\}" \| tar -x -C "\$T"/);
   });
 
   it("a dispatch cannot bound the run below 5000 blocks", () => {

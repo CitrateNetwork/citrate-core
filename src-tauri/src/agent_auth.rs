@@ -374,6 +374,81 @@ impl AgentHomes {
         nf_remove_last(self.base(), &[AGENTS_DIR, id.as_str()])
     }
 
+    /// The text of `<home>/<dirs...>/<file>`, read through handles that never follow a link (a link
+    /// or a non-regular file anywhere on the way is refused); `Ok(None)` when it is missing.
+    pub fn read_in_home(
+        &self,
+        id: &AgentId,
+        dirs: &[&str],
+        file: &str,
+    ) -> Result<Option<String>, AuthError> {
+        let mut names = vec![AGENTS_DIR, id.as_str(), HOME_DIR];
+        names.extend_from_slice(dirs);
+        let full = || [&names[..], &[file]].concat();
+        #[cfg(unix)]
+        {
+            let Some(dir) = nf_open_chain(self.base(), &names, false)? else {
+                return Ok(None);
+            };
+            let c = nofollow::cname(file).map_err(|e| io("a config file name", e))?;
+            match nofollow::read_file_at(&dir, &c) {
+                Ok(b) => Ok(b.and_then(|b| String::from_utf8(b).ok())),
+                Err(e) if nofollow::is_link_or_not_dir(&e) => Err(refused_link(&full())),
+                Err(e) => Err(io("read the agent's config", e)),
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            let Some(dir) = nf_checked_path(self.base(), &names, false)? else {
+                return Ok(None);
+            };
+            let p = dir.join(file);
+            match std::fs::symlink_metadata(&p) {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+                Err(e) => Err(io("read the agent's config", e)),
+                Ok(m) if !m.is_file() => Err(refused_link(&full())),
+                Ok(m) if m.len() > 1 << 20 => Err(io(
+                    "read the agent's config",
+                    std::io::Error::from(std::io::ErrorKind::InvalidData),
+                )),
+                Ok(_) => Ok(std::fs::read_to_string(&p).ok()),
+            }
+        }
+    }
+
+    /// Write `<home>/<dirs...>/<file>` with `bytes` (owner-only), through handles that never follow
+    /// a link: each folder is opened (or made, `0700`) relative to its parent's handle, and the file
+    /// relative to the last one, refused when it is a link, not a regular file, or hard-linked
+    /// elsewhere. Swapping a folder for a link between steps cannot redirect the write out of the
+    /// home.
+    pub fn write_in_home(
+        &self,
+        id: &AgentId,
+        dirs: &[&str],
+        file: &str,
+        bytes: &[u8],
+    ) -> Result<(), AuthError> {
+        let mut names = vec![AGENTS_DIR, id.as_str(), HOME_DIR];
+        names.extend_from_slice(dirs);
+        #[cfg(unix)]
+        {
+            let dir =
+                nf_open_chain(self.base(), &names, true)?.ok_or_else(|| refused_link(&names))?;
+            let c = nofollow::cname(file).map_err(|e| io("a config file name", e))?;
+            nofollow::write_file_at(&dir, &c, bytes).map_err(|e| io("write the agent's config", e))
+        }
+        #[cfg(not(unix))]
+        {
+            let dir =
+                nf_checked_path(self.base(), &names, true)?.ok_or_else(|| refused_link(&names))?;
+            let p = dir.join(file);
+            if std::fs::symlink_metadata(&p).is_ok_and(|m| m.file_type().is_symlink()) {
+                return Err(refused_link(&[&names[..], &[file]].concat()));
+            }
+            crate::atomic_file::replace(&p, bytes).map_err(|e| io("write the agent's config", e))
+        }
+    }
+
     /// `requested` resolved inside `id`'s own home, or refused: outside every home, or inside
     /// another agent's (named). Symlinks are resolved first, so a link out of the home is refused.
     pub fn resolve_in_home(&self, id: &AgentId, requested: &Path) -> Result<PathBuf, AuthError> {
@@ -591,6 +666,96 @@ mod nofollow {
 
     pub(super) fn remove_dir_at(dir: &OwnedFd, name: &CStr) -> io::Result<()> {
         unlink_at(dir, name, libc::AT_REMOVEDIR)
+    }
+
+    /// The most Core reads of an agent's own config file (the agent controls its size).
+    pub(super) const MAX_CONFIG_BYTES: u64 = 1 << 20;
+
+    /// The bytes of the regular file `name` inside `dir`, opened without following a link
+    /// (ELOOP when it is one); `Ok(None)` when it is missing. Never blocks on a FIFO.
+    pub(super) fn read_file_at(dir: &OwnedFd, name: &CStr) -> io::Result<Option<Vec<u8>>> {
+        // SAFETY: `dir` is an open descriptor and `name` a valid C string for the call.
+        let fd = unsafe {
+            libc::openat(
+                dir.as_raw_fd(),
+                name.as_ptr(),
+                libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC,
+            )
+        };
+        let fd = match fd_or_err(fd) {
+            Ok(fd) => fd,
+            Err(e) if e.raw_os_error() == Some(libc::ENOENT) => return Ok(None),
+            Err(e) => return Err(e),
+        };
+        let mut st = std::mem::MaybeUninit::<libc::stat>::uninit();
+        // SAFETY: `fd` is open and `st` is a valid out pointer fstat fills on success.
+        rc(unsafe { libc::fstat(fd.as_raw_fd(), st.as_mut_ptr()) })?;
+        // SAFETY: fstat returned 0, so it wrote the whole struct.
+        let st = unsafe { st.assume_init() };
+        if (st.st_mode & libc::S_IFMT) != libc::S_IFREG {
+            return Err(io::Error::from_raw_os_error(libc::ELOOP));
+        }
+        if st.st_size as u64 > MAX_CONFIG_BYTES {
+            return Err(io::Error::from(io::ErrorKind::InvalidData));
+        }
+        let mut out = Vec::new();
+        io::Read::read_to_end(
+            &mut io::Read::take(std::fs::File::from(fd), MAX_CONFIG_BYTES + 1),
+            &mut out,
+        )?;
+        if out.len() as u64 > MAX_CONFIG_BYTES {
+            return Err(io::Error::from(io::ErrorKind::InvalidData));
+        }
+        Ok(Some(out))
+    }
+
+    /// Write `bytes` as the whole of `name` inside `dir`, without following a link: the file is
+    /// created exclusively (`O_CREAT | O_EXCL | O_NOFOLLOW`, `0600`) or, when it exists, opened
+    /// with `O_NOFOLLOW` (a link there is refused with ELOOP). The open file must be a regular
+    /// file this user owns with exactly one link, so a hard link the agent planted to a file
+    /// outside its home is refused, never truncated; then it is narrowed to `0600`, truncated,
+    /// written and fsynced through that one handle. Not atomic: Core rewrites these configs on
+    /// every launch, so a write cut short is replaced by the next one.
+    pub(super) fn write_file_at(dir: &OwnedFd, name: &CStr, bytes: &[u8]) -> io::Result<()> {
+        // SAFETY: `dir` is open and `name` valid for the call; the mode is the variadic argument.
+        let created = unsafe {
+            libc::openat(
+                dir.as_raw_fd(),
+                name.as_ptr(),
+                libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+                0o600 as libc::c_uint,
+            )
+        };
+        let fd = match fd_or_err(created) {
+            Ok(fd) => fd,
+            Err(e) if e.raw_os_error() == Some(libc::EEXIST) => {
+                // SAFETY: as above.
+                fd_or_err(unsafe {
+                    libc::openat(
+                        dir.as_raw_fd(),
+                        name.as_ptr(),
+                        libc::O_WRONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC,
+                    )
+                })?
+            }
+            Err(e) => return Err(e),
+        };
+        let mut st = std::mem::MaybeUninit::<libc::stat>::uninit();
+        // SAFETY: `fd` is open and `st` is a valid out pointer fstat fills on success.
+        rc(unsafe { libc::fstat(fd.as_raw_fd(), st.as_mut_ptr()) })?;
+        // SAFETY: fstat returned 0, so it wrote the whole struct.
+        let st = unsafe { st.assume_init() };
+        // SAFETY: geteuid has no preconditions.
+        let mine = st.st_uid == unsafe { libc::geteuid() };
+        if (st.st_mode & libc::S_IFMT) != libc::S_IFREG || st.st_nlink != 1 || !mine {
+            return Err(io::Error::from_raw_os_error(libc::ELOOP));
+        }
+        // SAFETY: `fd` is open.
+        rc(unsafe { libc::fchmod(fd.as_raw_fd(), 0o600) })?;
+        let mut f = std::fs::File::from(fd);
+        f.set_len(0)?;
+        io::Write::write_all(&mut f, bytes)?;
+        f.sync_all()
     }
 }
 
@@ -896,6 +1061,9 @@ pub fn sign_out_at(
     id: &str,
 ) -> Result<HomeStatus, AuthError> {
     let id = locked_agent(id)?;
+    // L1-WP03c: the agent's running and starting sessions stop before its routes and home go, and
+    // none starts until the cleanup is done.
+    let (_, _closing) = crate::hermes::agent_runtime::close_agent(id.as_str());
     homes.sign_out_agent(&id, proxy)?;
     Ok(homes.home_status(&id))
 }
@@ -906,7 +1074,11 @@ pub fn remove_at(
     proxy: Option<&ModelProxy>,
     id: &str,
 ) -> Result<bool, AuthError> {
-    homes.remove_agent_dir(&locked_agent(id)?, proxy)
+    let id = locked_agent(id)?;
+    // L1-WP03c: the agent's running and starting sessions stop before its routes and folder go,
+    // and none starts until the cleanup is done.
+    let (_, _closing) = crate::hermes::agent_runtime::close_agent(id.as_str());
+    homes.remove_agent_dir(&id, proxy)
 }
 
 fn homes_for_app<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Result<AgentHomes, String> {

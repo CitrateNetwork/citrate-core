@@ -44,6 +44,8 @@ const OWNED_LEGACY_ACCOUNTS: &[(&str, &str)] = &[
     ("memory-store-key", "Journal and memory key"),
     ("deploy-records-key", "Deploy records key"),
     ("hermes-history-key-v1", "Hermes chat history key"),
+    // L4-WP03a sealed group history (`lanes::l4::groups_history::KEY_ACCOUNT`).
+    ("groups-history-key-v1", "Group chat history key"),
     (
         "comms-member-key-v2",
         "Messaging key (re-derived from your wallet)",
