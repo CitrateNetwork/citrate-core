@@ -1,0 +1,101 @@
+// L3-WP11: the shell header carries the setup pill. Its count comes from the setup registry (only
+// cards whose data source says done count), high-control-only cards are counted only while high
+// control is on (useHighControl), a route action opens through store.go, and with no card
+// registered the header adds nothing to the screen. App.tsx mounts the header above the
+// entitlement banner, which keeps its place above PlaceView (lane L3, L3-WP11 step 3).
+import { act } from "react";
+import { readFileSync } from "node:fs";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { axeFindings, cleanupMounted, mount } from "../a11y/axeHarness";
+import { freshState } from "./state";
+import type { CardProgress } from "../setup/types";
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+const p = (status: CardProgress["status"], detail: string, source: string): CardProgress => ({ status, detail, source, pct: null });
+const s = freshState("p1");
+const go = vi.fn();
+const store = { go };
+
+const button = (name: string) => [...document.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.trim() === name);
+
+beforeEach(() => {
+  localStorage.clear();
+  vi.resetModules();
+  go.mockReset();
+});
+afterEach(() => {
+  cleanupMounted();
+  document.body.innerHTML = "";
+});
+
+async function load() {
+  const { ShellHeader } = await import("./ShellHeader");
+  const { registerSetupCard } = await import("../setup/registry");
+  const { card } = await import("../setup/testCards");
+  const { setHighControl } = await import("./highControl");
+  return { ShellHeader, registerSetupCard, card, setHighControl };
+}
+
+describe("ShellHeader", () => {
+  it("renders_nothing_without_cards", async () => {
+    const { ShellHeader } = await load();
+    const m = mount(<ShellHeader store={store} s={s} />);
+    expect(m.host.querySelector("header")).toBeNull();
+    expect(m.host.textContent).toBe("");
+  });
+
+  it("setup_pill_count_matches_registry", async () => {
+    const { ShellHeader, registerSetupCard, card } = await load();
+    registerSetupCard(card("node-synced", { order: 1, progress: () => p("done", "Synced.", "local node RPC") }));
+    registerSetupCard(card("local-model", { order: 2, progress: () => p("running", "Downloading.", "model status") }));
+    registerSetupCard(card("train-together", { order: 3, progress: () => p("unavailable", "Not in this build.", "L8 round predicate") }));
+    const m = mount(<ShellHeader store={store} s={s} />);
+    const header = m.host.querySelector("header");
+    expect(header).not.toBeNull();
+    expect(button("Setup 1/3")).toBeDefined();
+    expect(await axeFindings(m.host)).toEqual([]);
+  });
+
+  it("high_control_only_cards_follow_useHighControl", async () => {
+    const { ShellHeader, registerSetupCard, card, setHighControl } = await load();
+    registerSetupCard(card("node-synced", { order: 1, progress: () => p("done", "Synced.", "local node RPC") }));
+    registerSetupCard(card("validator-tuning", { order: 2, highControlOnly: true, progress: () => p("todo", "Not set.", "node config") }));
+    mount(<ShellHeader store={store} s={s} />);
+    expect(button("Setup 1/1")).toBeDefined();
+    act(() => setHighControl(true));
+    expect(button("Setup 1/2")).toBeDefined();
+  });
+
+  it("a_route_action_opens_through_store_go", async () => {
+    const { ShellHeader, registerSetupCard, card } = await load();
+    registerSetupCard(
+      card("join-group", {
+        order: 1,
+        title: "Join a group",
+        action: { kind: "route", label: "Open groups", route: "groups/chat" },
+        progress: () => p("todo", "No group yet.", "comms roster"),
+      }),
+    );
+    mount(<ShellHeader store={store} s={s} />);
+    act(() => button("Setup 0/1")?.click());
+    expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+    act(() => button("Open groups")?.click());
+    expect(go).toHaveBeenCalledWith("groups/chat");
+  });
+});
+
+describe("App mounts the header", () => {
+  const flat = readFileSync("src/App.tsx", "utf8").replace(/\{\/\*[\s\S]*?\*\/\}/g, " ").replace(/\s+/g, " ");
+  const shell = flat.slice(flat.indexOf("function Shell("), flat.indexOf("function Root()"));
+
+  it("header_once_in_shell_above_banner_and_placeview", () => {
+    expect(flat.split("<ShellHeader ").length).toBe(2);
+    const header = shell.indexOf("<ShellHeader store={store} s={s} />");
+    const banner = shell.indexOf('data-testid="entitlement-banner"');
+    const view = shell.indexOf("<PlaceView store={store} s={s} />");
+    expect(header).toBeGreaterThan(0);
+    expect(banner).toBeGreaterThan(header);
+    expect(view).toBeGreaterThan(banner);
+  });
+});
