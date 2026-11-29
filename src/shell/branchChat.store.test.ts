@@ -80,6 +80,21 @@ describe("board 01: edit and branch", () => {
     expect(branchHistory(store)?.branchOf).toEqual([]);
   });
 
+  it("a conversation past 16 Hermes sessions names none, rather than dropping the oldest (review on #965)", async () => {
+    for (let i = 0; i < 17; i++) traceHermesSession(store, `s${i}-ab`);
+    await store.branchChat("a1", { includeFrom: true });
+    expect(branchHistory(store)?.branchOf).toEqual([]);
+  });
+
+  it("a long earlier message is clipped by code points, never splitting an emoji", async () => {
+    store.setState({ chatMsgs: [msg("u1", "You", "a" + "😀".repeat(4100)), msg("a1", "Agent", "ok")] });
+    await store.branchChat("a1", { includeFrom: true });
+    const c = branchHistory(store)!.turns[0].content;
+    expect(Array.from(c)).toHaveLength(4000);
+    expect(c.endsWith("…")).toBe(true);
+    expect(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/.test(c)).toBe(false);
+  });
+
   it("Retry sends the answer's member message again in a branch", async () => {
     expect(await store.retryAsBranch("a2")).toBe(true);
     expect(sent).toEqual(["Put my GPU to work on rounds at night."]);

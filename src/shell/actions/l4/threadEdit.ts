@@ -29,6 +29,12 @@ function branches(store: Store) {
   return b;
 }
 
+/** At most 4000 characters (code points, as core counts them), never splitting a surrogate pair. */
+function clipSeed(t: string): string {
+  const cps = Array.from(t);
+  return cps.length > 4000 ? cps.slice(0, 3999).join("") + "…" : t;
+}
+
 /** The seed for a Hermes session opened now: only while that branch is the conversation on screen.
  *  Never put in the system prompt (#693 review). */
 export function branchHistory(store: Store): SessionSeed | null {
@@ -44,7 +50,9 @@ export function traceHermesSession(store: Store, id: string): void {
   if (cur === null) return;
   const ids = cur ?? [];
   if (!ids.includes(id)) ids.push(id);
-  map.set(t, ids.slice(-16));
+  // More sessions than a branch may name (core's MAX_BRANCH_PARENTS): dropping the oldest could
+  // drop a tainted one, so the conversation becomes untraceable instead (fail closed).
+  map.set(t, ids.length > 16 ? null : ids);
 }
 
 /** The conversation `threadId`'s earlier sessions are not known (reopened from History). */
@@ -77,7 +85,7 @@ export async function branchChat(store: Store, fromMsgId: string, opts: { text?:
   const turns: SessionSeedTurn[] = kept
     .filter((m) => !m.error && m.text.trim() !== "" && (m.who === "You" || m.who === "Agent" || m.who === "Hermes"))
     .slice(-40)
-    .map((m) => ({ role: m.who === "You" ? ("user" as const) : ("assistant" as const), content: m.text.length > 4000 ? m.text.slice(0, 3999) + "…" : m.text }));
+    .map((m) => ({ role: m.who === "You" ? ("user" as const) : ("assistant" as const), content: clipSeed(m.text) }));
   const b = branches(store);
   b.seed = turns.length > 0 ? { threadId, seed: { turns, branchOf: (b.sessions.get(fromThread) ?? []).slice() } } : null;
   b.sessions.set(threadId, []);

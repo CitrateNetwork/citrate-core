@@ -139,7 +139,9 @@ export const BRANCH_HISTORY_REFUSED =
 /** An open the sidecar refused because it does not know the `history` key (an older build). */
 export function historyRefused(e: unknown): boolean {
   const m = e instanceof Error ? e.message : String(e);
-  return /\bhistory\b/i.test(m) && /(unknown field|returned 4\d\d)/i.test(m);
+  // An older sidecar's serde refusal names the unknown key; a current sidecar's own refusal of
+  // the content ("history message 3 has role ...") is not this, and is surfaced as an error.
+  return /unknown field `?(history|branchOf)`?/i.test(m);
 }
 
 /** #691 — why a steer was not taken when the bundled Hermes has no steer route or names no run. */

@@ -50,6 +50,8 @@ describe("#691 sidecar provider: a branch opens with its earlier turns", () => {
 
   it("any other open failure is not mistaken for a refused history", () => {
     expect(historyRefused(new Error("hermes control returned 400: unknown field `history`"))).toBe(true);
+    expect(historyRefused(new Error("hermes control returned 400: bad request: unknown field `branchOf`, expected one of `history`"))).toBe(true);
     expect(historyRefused(new Error("hermes control returned 503: emergency stop engaged"))).toBe(false);
+    expect(historyRefused(new Error('hermes control returned 400: history message 3 has role "tool"'))).toBe(false);
   });
 });
