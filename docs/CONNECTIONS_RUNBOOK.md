@@ -88,11 +88,11 @@ describe them as final.
 | 8 | Discord | existing app, public client flag on | `http://127.0.0.1:8975/oauth/callback` | none (public) | pending: new app id not yet in `social.rs` (no WP assigned); no link recorded |
 | 9 | X | native public client (PKCE) | `http://127.0.0.1:8975/oauth/callback` | none (public) | pending: new client id not yet in `social.rs` (no WP assigned); redirect not confirmed on the new app |
 | 10 | LinkedIn | app with "Sign In with LinkedIn using OpenID Connect" | `https://auth.citrate.ai/oauth/linkedin/callback` | identity env `LINKEDIN_CLIENT_SECRET` | pending: relay routes deployed, no link recorded (L6-WP16) |
-| 11 | OpenAI | none for keys (members bring their own); ChatGPT sign-in is Codex's own client | none | none | pending: nothing to register; the L1 provider-key test records the date |
+| 11 | OpenAI | none for keys (members bring their own); ChatGPT sign-in is Codex's own client | none | none | pending: nothing to register; dated when a release build records a run on a member's own key (L1) |
 | 12 | Anthropic | none for keys; subscription sign-in needs Anthropic's approval (Q1) | none | none | pending: nothing to register; Claude Agent ships with API-key sign-in only (L6-Q1) |
-| 13 | Google AI (Gemini) | none for keys; Gemini CLI sign-in uses the CLI's own client | none | none | pending: nothing to register; the L1 provider-key test records the date |
+| 13 | Google AI (Gemini) | none for keys; Gemini CLI sign-in uses the CLI's own client | none | none | pending: nothing to register; dated when a release build records a run on a member's own key (L1) |
 | 14 | xAI | OAuth client for Grok Build, only if xAI offers third-party clients | `http://127.0.0.1:8975/oauth/callback` if a client is offered | relay env if confidential | pending: whether xAI offers third-party clients is not checked in this revision |
-| 15 | Meta | none for keys (`provider_egress.rs` Meta entry) | none | none | pending: nothing to register; the L1 provider-key test records the date |
+| 15 | Meta | none for keys (`provider_egress.rs` Meta entry) | none | none | pending: nothing to register; dated when a release build records a run on a member's own key (L1) |
 | 16 | Cloudflare (L7 detail) | MCP: API server CIMD, product servers DCR; account linking per L7 (AR-E9.3) | `http://127.0.0.1:8975/oauth/callback` (CIMD and DCR) | per L7 | pending: no recorded MCP sign-in; account linking is L7's |
 | 17 | Tailscale (L7 detail) | none for 0.6.0: an OAuth client only for the managed tailnet option (AR-E9.2) | none | per L7 | pending: own tailnet only at launch (owner decision); nothing to register |
 | 18 | Vercel | none: Vercel MCP accepts CIMD without review | `http://127.0.0.1:8975/oauth/callback` (in the CIMD document; nothing to register) | none (public CIMD client) | pending: no recorded MCP sign-in (L6-WP06) |
@@ -136,7 +136,9 @@ describe them as final.
   are restricted. `gmail.compose` can send mail: draft-only is enforced by application code, no
   Google scope provides it.
 - **Secret:** `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` in the relay item once the relay has a
-  Google row (citrate-identity), or the installed-app public use Google allows for Desktop clients.
+  Google row (citrate-identity). Google's installed-app rules treat a Desktop client secret as not
+  confidential, but Citrate Core still embeds no client secret in a build (L6-WP05); the relay is
+  the route, and the Google MCP servers need the secret on the token call.
 - **Status:** configured. Not on the relay; the release registry reads "not configured"
   (`GOOGLE_NOT_REGISTERED`). Verification not submitted.
 
@@ -256,7 +258,7 @@ describe them as final.
 - **Redirect URI:** none.
 - **Scopes:** none.
 - **Secret:** none in Citrate's infrastructure; a member's key stays in that member's keychain.
-- **Status:** nothing to register. Citrate's QA projects have a hard spend limit on.
+- **Status:** nothing to register. Citrate's two OpenAI projects have an enforced hard spend limit.
 
 ### 2.12 Anthropic
 
