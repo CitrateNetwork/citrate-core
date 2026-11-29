@@ -103,6 +103,8 @@ fn rename_no_replace(from: &Path, to: &Path) -> Result<(), String> {
     use std::os::unix::ffi::OsStrExt as _;
     let c = |p: &Path| std::ffi::CString::new(p.as_os_str().as_bytes()).map_err(|e| e.to_string());
     let (f, t) = (c(from)?, c(to)?);
+    // SAFETY: both paths are NUL-terminated CStrings that outlive the call; renameat2 only reads
+    // them, and AT_FDCWD resolves them like rename(2).
     let r = unsafe {
         libc::renameat2(
             libc::AT_FDCWD,
@@ -129,6 +131,8 @@ fn rename_no_replace(from: &Path, to: &Path) -> Result<(), String> {
     use std::os::unix::ffi::OsStrExt as _;
     let c = |p: &Path| std::ffi::CString::new(p.as_os_str().as_bytes()).map_err(|e| e.to_string());
     let (f, t) = (c(from)?, c(to)?);
+    // SAFETY: both paths are NUL-terminated CStrings that outlive the call; renamex_np only reads
+    // them.
     let r = unsafe { libc::renamex_np(f.as_ptr(), t.as_ptr(), libc::RENAME_EXCL) };
     if r == 0 {
         Ok(())
