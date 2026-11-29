@@ -50,6 +50,7 @@ put package-lock.json                     # l0
 put src-tauri/Cargo.toml                  # l0
 put tools/mcp-mirror/package-lock.json    # l6
 put .agentile/sprints/active/v60/SPRINT.md # '*' (always allowed)
+put .agentile/coverage/ratchet.json       # l0,lq
 g add -A && g commit -qm base
 BASE="$(g rev-parse HEAD)"
 
@@ -226,6 +227,21 @@ PR=9001 case_ fail nolane-seam-rows-are-exact fix/691-steer-4 seam success "exac
 edit src/shell/store.ts
 allow "pr-09001 src/shell/store.ts"
 PR=9001 case_ fail nolane-seam-row-key-shape fix/691-steer-4 seam success "allowlist row"
+# Rows already in the base allowlist (staged by an earlier PR) do not count for this PR.
+mkdir -p "$REPO/.agentile"; printf '%s\n' "pr-9001 src/shell/store.ts" >"$REPO/.agentile/v60-seams.allow"
+g add -A && g commit -qm "an earlier PR stages rows for #9001"
+STAGED_BASE="$(g rev-parse HEAD)"
+edit src/shell/store.ts
+g add -A && g commit -qm "#9001 edits the store, adding no rows"
+out="$(LG_LABELS=seam LG_CHARACTERIZATION=success LG_PR=9001 CX_DIFF_ROOT="$REPO" CX_DIFF_HEAD="$(g rev-parse HEAD)" \
+  GITHUB_ACTIONS='' bash "$POLICY/scripts/cx-ownership-check.sh" --guard fix/691-steer-4 "$STAGED_BASE" 2>&1)" && rc=0 || rc=$?
+n=$((n + 1))
+if [[ $rc -ne 0 && "$out" == *"already in the base allowlist"* && "$out" == *"store.ts (owner: l0)"* ]]; then
+  echo "  ok: nolane-seam-staged-rows-do-not-count -> fail"
+else
+  echo "  TEST FAIL: nolane-seam-staged-rows-do-not-count (rc=$rc)"; printf '%s\n' "$out" | sed 's/^/      | /'; fails=$((fails + 1))
+fi
+g reset -q --hard "$BASE"; g clean -qfdx
 # pr-<n> rows are for branches with no lane only: an L0 seam branch uses its WP's rows.
 edit src-tauri/src/cluster_tests.rs
 allow "pr-9001 src-tauri/src/cluster_tests.rs"
@@ -247,6 +263,16 @@ edit Cargo.lock
 AUTHOR='renovate[bot]' case_ fail bot-author-must-match-branch dependabot/cargo/zip-9.0.6 "" "" "Cargo.lock (owner: l0)"
 edit Cargo.lock
 AUTHOR='dependabot[bot]' case_ fail bot-author-alone fix/zip-bump "" "" "Cargo.lock (owner: l0)"
+put ci/characterization.d/package-lock.json "{}"
+AUTHOR='dependabot[bot]' case_ fail bot-no-new-lockfile dependabot/npm_and_yarn/x "" "" "package-lock.json (owner: l0)"
+edit .agentile/coverage/ratchet.json
+AUTHOR='github-actions[bot]' case_ pass bot-lq-record bot/lq-ratchet-0123456789ab "" "" "lane: bot"
+edit .agentile/coverage/ratchet.json src/shell/store.ts
+AUTHOR='github-actions[bot]' case_ fail bot-lq-record-only-ratchet bot/lq-ratchet-0123456789ab "" "" "src/shell/store.ts (owner: l0)"
+edit .agentile/coverage/ratchet.json
+AUTHOR='SaulBuilds' case_ fail bot-lq-record-needs-actions-author bot/lq-ratchet-0123456789ab "" "" "ratchet.json (owner: l0,lq)"
+edit Cargo.lock
+AUTHOR='github-actions[bot]' case_ fail bot-lq-record-no-lockfiles bot/lq-ratchet-0123456789ab "" "" "Cargo.lock (owner: l0)"
 edit src-tauri/addresses/40204.json
 AUTHOR='dependabot[bot]' case_ fail bot-never-frozen dependabot/npm_and_yarn/x "" "" "40204.json (owner: frozen)"
 

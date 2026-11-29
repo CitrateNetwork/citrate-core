@@ -88,9 +88,19 @@ v60_owner() {
   printf '%s' "$owner"
 }
 
-# A bot branch may also change lockfiles, in any directory (L0-WP01o).
-is_lockfile() {
-  case "${1##*/}" in Cargo.lock | package-lock.json) return 0 ;; esac
+# What a bot branch may change beyond the '*' files (L0-WP01o). BOT_KIND is set by --guard.
+#   deps (dependabot/*, renovate/* opened by that bot): an existing Cargo.lock or package-lock.json
+#     (status M: a bot never adds one, so a new file that only looks like a lockfile is refused);
+#   lq-record (bot/lq-ratchet-<12 hex> opened by github-actions[bot], lq-compare.yml's record job):
+#     .agentile/coverage/ratchet.json only.
+BOT_KIND=""
+bot_may_change() { # <file> <status>
+  case "$BOT_KIND" in
+    deps)
+      [[ "$2" == M ]] || return 1
+      case "${1##*/}" in Cargo.lock | package-lock.json) return 0 ;; esac ;;
+    lq-record) [[ "$1" == .agentile/coverage/ratchet.json && "$2" == M ]] && return 0 ;;
+  esac
   return 1
 }
 
@@ -146,7 +156,7 @@ file_allowed() {
     [[ "$lane" == chain ]] && return 0
     if [[ "$lane" == none || "$lane" == bot ]]; then
       [[ -z "$owner" ]] && return 0
-      [[ "$lane" == bot ]] && is_lockfile "$file" && return 0
+      [[ "$lane" == bot ]] && bot_may_change "$file" "$status" && return 0
       if [[ -n "$SEAM_WP" ]]; then
         # The PR adds its own pr-<number> rows to the allowlist, reviewed with the change (as an L0
         # seam PR does); with the exemption on, that one L0 file is allowed too.
@@ -188,9 +198,14 @@ seam_of() {
 # of key $1. Row format: '<key> <path>', key = l0-wpNN[a-z] (an L0 seam WP) or pr-<number> (a PR
 # from a branch with no lane, L0-WP01o; a PR number is never reused), path exact (no globs, no '.' or '..'
 # segments, no leading or trailing '/'). Any malformed row fails the whole file (exit 2).
+# $2 (optional): the base ref. A pr-<number> row counts only when this PR's own diff adds it (it is
+# not in the base's allowlist), so another PR cannot stage rows for it that its reviewer never sees.
 load_seam_allow() {
-  local wp="$1" text row_wp row_path extra n=0
+  local wp="$1" base="${2:-}" text row_wp row_path extra n=0 based=""
   SEAM_PATHS=()
+  if [[ "$wp" == pr-* && -n "$base" ]]; then
+    based="$(cd "$DIFF_ROOT" && git show "$base:$SEAM_ALLOW" 2>/dev/null | awk 'NF >= 2 && $1 !~ /^#/ {print $1 " " $2}')" || based=""
+  fi
   if ! text="$(cd "$DIFF_ROOT" && git show "$DIFF_HEAD:$SEAM_ALLOW" 2>/dev/null)"; then
     echo "seam: $SEAM_ALLOW is not in the judged commit, so no other lane's file is listed"
     return 0
@@ -206,7 +221,13 @@ load_seam_allow() {
       echo "$SEAM_ALLOW:$n: '$row_path' must be an exact path (no globs, no '.' or '..', no leading or trailing '/')" >&2
       return 2
     fi
-    [[ "$row_wp" == "$wp" ]] && SEAM_PATHS+=("$row_path")
+    if [[ "$row_wp" == "$wp" ]]; then
+      if [[ -n "$based" ]] && printf '%s\n' "$based" | grep -Fxq -- "$row_wp $row_path"; then
+        echo "seam: '$row_wp $row_path' is already in the base allowlist; it counts only when this PR adds it"
+        continue
+      fi
+      SEAM_PATHS+=("$row_path")
+    fi
   done <<<"$text"
   echo "seam: $SEAM_ALLOW lists ${#SEAM_PATHS[@]} path(s) for $wp"
 }
@@ -311,7 +332,10 @@ selftest() {
   check fail none src/shell/routes/l6.tsx A
   check fail none src-tauri/addresses/40204.json
   check fail none Cargo.lock
+  BOT_KIND=deps
   check pass bot Cargo.lock
+  check fail bot ci/characterization.d/package-lock.json A # a new "lockfile" is not a bump
+  check fail bot .agentile/coverage/ratchet.json
   check pass bot package-lock.json
   check pass bot tools/mcp-mirror/package-lock.json
   check fail bot package.json
@@ -319,6 +343,11 @@ selftest() {
   check fail bot src/shell/store.ts
   check fail bot src-tauri/addresses/40204.json
   check fail bot src/surfaces/Unclaimed.tsx
+  BOT_KIND=lq-record
+  check pass bot .agentile/coverage/ratchet.json
+  check fail bot Cargo.lock
+  check fail bot .agentile/coverage/tripwires.json
+  BOT_KIND=""
 
   # Branch name -> lane (lane-guard.yml). 1 = not a lane branch (skip), 2 = malformed v60 branch.
   lane_case() { # <want lane|none|bad> <branch>
@@ -376,7 +405,11 @@ guard() {
       # renovate branch opened by that same bot (the author login comes from the API, the branch
       # name alone proves nothing) may also change lockfiles.
       lane=none
-      if [[ "$branch" =~ ^(dependabot|renovate)/ && "$author" == "${BASH_REMATCH[1]}[bot]" ]]; then lane=bot; fi
+      if [[ "$branch" =~ ^(dependabot|renovate)/ && "$author" == "${BASH_REMATCH[1]}[bot]" ]]; then
+        lane=bot; BOT_KIND=deps
+      elif [[ "$branch" =~ ^bot/lq-ratchet-[0-9a-f]{12}$ && "$author" == "github-actions[bot]" ]]; then
+        lane=bot; BOT_KIND=lq-record
+      fi
       # The branch is PR-controlled text and is not printed here (before the command pause).
       echo "no lane: the branch is not a feat/v60-* lane branch; it owns no file (seam rows for its PR aside)"
       ;;
@@ -412,7 +445,7 @@ guard() {
     echo "::stop-commands::$pause"
   fi
   if [[ $seam -eq 1 ]]; then
-    if load_seam_allow "$key"; then SEAM_WP="$key"; else out=2; fi
+    if load_seam_allow "$key" "$base"; then SEAM_WP="$key"; else out=2; fi
   fi
   [[ $out -eq 0 ]] && { check_diff "$lane" "$base" || out=$?; }
   [[ -n "$pause" ]] && echo "::$pause::"
