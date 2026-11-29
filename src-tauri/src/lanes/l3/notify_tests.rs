@@ -84,7 +84,8 @@ fn no_action_buttons_ever() {
         assert!(!src.contains(needle), "notify.rs must not contain {needle:?}");
     }
     let json = serde_json::to_value(req("t", "b", "inbox")).expect("serializes");
-    let keys: Vec<&str> = json.as_object().map(|o| o.keys().map(String::as_str).collect()).unwrap_or_default();
+    let mut keys: Vec<&str> = json.as_object().map(|o| o.keys().map(String::as_str).collect()).unwrap_or_default();
+    keys.sort_unstable();
     assert_eq!(keys, vec!["body", "category", "itemId", "route", "title"]);
 }
 
@@ -112,8 +113,7 @@ fn category_off_and_master_switch() {
     let mut prefs = NotifyPrefs::default();
     prefs.categories.insert(NotifyCategory::AgentTask, false);
     assert_eq!(decide(&prefs, NotifyPermission::Granted, false, &r), NotifyOutcome::CategoryOff);
-    let mut off = NotifyPrefs::default();
-    off.enabled = false;
+    let off = NotifyPrefs { enabled: false, ..Default::default() };
     assert_eq!(decide(&off, NotifyPermission::Granted, false, &r), NotifyOutcome::CategoryOff);
     // A category missing from a saved file counts as on (the default for every category).
     let mut sparse = NotifyPrefs::default();
@@ -125,11 +125,13 @@ fn category_off_and_master_switch() {
 fn prefs_roundtrip_atomic() {
     let dir = scratch("roundtrip");
     assert_eq!(load_prefs(&dir).expect("missing file is the default"), NotifyPrefs::default());
-    let mut p = NotifyPrefs::default();
-    p.enabled = false;
+    let mut p = NotifyPrefs {
+        enabled: false,
+        quiet_hours: QuietHours { enabled: true, start: "22:30".into(), end: "06:45".into() },
+        agent_pings_per_hour: 7,
+        ..Default::default()
+    };
     p.categories.insert(NotifyCategory::Mention, false);
-    p.quiet_hours = QuietHours { enabled: true, start: "22:30".into(), end: "06:45".into() };
-    p.agent_pings_per_hour = 7;
     let saved = save_prefs(&dir, p.clone()).expect("saves");
     assert_eq!(saved, p);
     assert_eq!(load_prefs(&dir).expect("reads back"), p);
@@ -154,13 +156,21 @@ fn prefs_set_checks_quiet_hours_and_ping_cap() {
     let mut p = NotifyPrefs::default();
     p.quiet_hours.end = "7am".into();
     assert!(save_prefs(&dir, p).is_err());
-    let mut p = NotifyPrefs::default();
-    p.agent_pings_per_hour = 40;
+    let p = NotifyPrefs { agent_pings_per_hour: 40, ..Default::default() };
     assert_eq!(save_prefs(&dir, p).expect("clamped").agent_pings_per_hour, AGENT_PINGS_MAX);
     let defaults = NotifyPrefs::default();
     assert_eq!(defaults.agent_pings_per_hour, 4);
     assert_eq!(defaults.quiet_hours, QuietHours { enabled: false, start: "22:00".into(), end: "07:00".into() });
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn this_build_cannot_show_os_notifications() {
+    // Part a has no OS plugin: the permission is Unsupported, so nothing is ever shown and the
+    // caller keeps the item in the inbox. Part b replaces os_permission with the plugin's state.
+    assert_eq!(os_permission(), NotifyPermission::Unsupported);
+    let r = check_request(&req("Done", "Body", "agent/chat")).expect("valid");
+    assert_eq!(decide(&NotifyPrefs::default(), os_permission(), false, &r), NotifyOutcome::Unsupported);
 }
 
 #[test]

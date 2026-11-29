@@ -32,12 +32,15 @@ describe("notification prefs", () => {
   it("tauri_bridge_invokes_only_the_registered_commands", async () => {
     await tauriNotify.prefsGet();
     await tauriNotify.prefsSet(base);
-    expect(vi.mocked(invoke).mock.calls).toEqual([["notify_prefs_get"], ["notify_prefs_set", { prefs: base }]]);
+    const request = { category: "agentTask" as const, title: "Done", body: "b", route: "agent/chat", itemId: "agent:1" };
+    await tauriNotify.post(request);
+    expect(vi.mocked(invoke).mock.calls).toEqual([["notify_prefs_get"], ["notify_prefs_set", { prefs: base }], ["notify_post", { request }]]);
   });
 
   it("sim_bridge_is_unavailable_not_invented", async () => {
     const sim = simNotify({} as never);
     await expect(sim.prefsGet()).rejects.toSatisfy(isUnavailable);
     await expect(sim.prefsSet(base)).rejects.toSatisfy(isUnavailable);
+    await expect(sim.post({ category: "node", title: "t", body: "b", route: "inbox", itemId: "node:1" })).rejects.toSatisfy(isUnavailable);
   });
 });
