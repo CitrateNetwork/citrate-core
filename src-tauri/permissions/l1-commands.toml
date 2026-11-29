@@ -23,6 +23,7 @@ commands.allow = [
   "hermes_node_mcp_trusted",
   "hermes_session_tool_result",
   "hermes_session_stop",
+  "hermes_session_steer",
   "hermes_session_open_unattended",
   "hermes_session_close",
   "hermes_tracks",

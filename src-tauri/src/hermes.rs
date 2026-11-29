@@ -1308,18 +1308,63 @@ impl HermesManager {
 
     /// `POST /sessions/:id/messages` — start one turn (the sidecar answers 409 while busy).
     pub fn session_send(&self, id: &str, text: &str) -> Result<()> {
+        self.session_send_run(id, text).map(|_| ())
+    }
+
+    /// [`Self::session_send`], returning the id the sidecar gave this turn's run (#691: a steer
+    /// for the turn must name it). `None` when the sidecar names none (an older build) or the id
+    /// is malformed.
+    pub fn session_send_run(&self, id: &str, text: &str) -> Result<Option<String>> {
         valid_session_id(id).map_err(|m| HermesError::Control {
             status: 400,
             msg: m,
         })?;
         let bearer = self.bearer()?;
         let body = serde_json::json!({ "text": text }).to_string();
-        Self::check(self.control.post(
+        let resp = Self::check(self.control.post(
             &format!("{}/sessions/{id}/messages", self.control_url()),
             &bearer,
             &body,
         )?)?;
-        Ok(())
+        Ok(serde_json::from_str::<serde_json::Value>(&resp.body)
+            .ok()
+            .and_then(|v| v.get("runId").and_then(|r| r.as_str()).map(str::to_string))
+            .filter(|r| valid_run_id(r)))
+    }
+
+    /// #691: `POST /sessions/:id/steer` — add a member message to the chat turn `run_id` running
+    /// in the session, taken at its next step boundary. Returns how many messages wait. The
+    /// sidecar answers 409 when no running chat turn can take it (idle, a workflow, the turn has
+    /// answered, its queue is full, or `run_id` has ended) and 404 when it has no such route (an
+    /// older sidecar) or session; the chat then sends the message as a new turn.
+    pub fn session_steer(&self, id: &str, run_id: &str, text: &str) -> Result<u64> {
+        valid_session_id(id).map_err(|m| HermesError::Control {
+            status: 400,
+            msg: m,
+        })?;
+        if !valid_run_id(run_id) {
+            return Err(HermesError::Control {
+                status: 400,
+                msg: "a steer must name the run it is for".into(),
+            });
+        }
+        let t = text.trim();
+        if t.is_empty() || t.chars().count() > MAX_STEER_CHARS {
+            return Err(HermesError::Control {
+                status: 400,
+                msg: format!("a steering message must be 1 to {MAX_STEER_CHARS} characters"),
+            });
+        }
+        let bearer = self.bearer()?;
+        let body = serde_json::json!({ "runId": run_id, "text": t }).to_string();
+        let resp = Self::check(self.control.post(
+            &format!("{}/sessions/{id}/steer", self.control_url()),
+            &bearer,
+            &body,
+        )?)?;
+        let v: serde_json::Value =
+            serde_json::from_str(&resp.body).map_err(|e| HermesError::Decode(e.to_string()))?;
+        Ok(v.get("waiting").and_then(|w| w.as_u64()).unwrap_or(0))
     }
 
     /// `GET /sessions/:id/events?after=N&wait_ms=M` — long-poll; `wait_ms` is capped below the
@@ -2353,6 +2398,16 @@ pub async fn hermes_brief_check(
 // HUP-S1.1c — session body builder + commands (ADR loop-in-sidecar)
 // ---------------------------------------------------------------------------
 
+/// #691: a chat run id the sidecar gave a turn (`t-<n>`; it is placed in a request body).
+pub fn valid_run_id(r: &str) -> bool {
+    r.len() <= 32
+        && r.strip_prefix("t-")
+            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// #691: the longest steering message core forwards (the sidecar's own limit).
+pub const MAX_STEER_CHARS: usize = 4_000;
+
 /// A sidecar session id: short, `[A-Za-z0-9-]` only (it is placed in a URL path).
 pub fn valid_session_id(id: &str) -> std::result::Result<(), String> {
     if !id.is_empty()
@@ -2813,19 +2868,20 @@ pub async fn hermes_session_open(
     .await
 }
 
-/// **hermes_session_send** — run one user turn in the session.
+/// **hermes_session_send** — run one user turn in the session. Returns the run id the sidecar
+/// gave the turn (#691: a steer names it), or none from an older sidecar.
 #[tauri::command]
 pub async fn hermes_session_send(
     app: tauri::AppHandle,
     id: String,
     text: String,
-) -> std::result::Result<(), String> {
+) -> std::result::Result<Option<String>, String> {
     let route_dir = crate::chat_route::route_dir(&app)?;
     crate::blocking::off_main(move || {
         // D-11: a cloud session's turn starts only while remote sends are allowed.
         let m = manager(&app)?;
         cloud::check_send(m, &id, &route_dir)?;
-        m.session_send(&id, &text).map_err(|e| e.to_string())
+        m.session_send_run(&id, &text).map_err(|e| e.to_string())
     })
     .await
 }
@@ -2865,6 +2921,25 @@ pub async fn hermes_session_tool_result(
         crate::hermes_headless::LEASES.view_answered(&id, &call_id, std::time::Instant::now());
         manager(&app)?
             .session_tool_result(&id, &call_id, &status, &content)
+            .map_err(|e| e.to_string())
+    })
+    .await
+}
+
+/// **hermes_session_steer** — #691: add the member's message to the running turn `run_id` at its
+/// next step boundary. Returns how many messages wait. Errors carry the sidecar's status (409: no
+/// running chat turn can take it; 404: an older sidecar or a gone session), so the chat can send
+/// the message as a new turn instead.
+#[tauri::command]
+pub async fn hermes_session_steer(
+    app: tauri::AppHandle,
+    id: String,
+    run_id: String,
+    text: String,
+) -> std::result::Result<u64, String> {
+    crate::blocking::off_main(move || {
+        manager(&app)?
+            .session_steer(&id, &run_id, &text)
             .map_err(|e| e.to_string())
     })
     .await
