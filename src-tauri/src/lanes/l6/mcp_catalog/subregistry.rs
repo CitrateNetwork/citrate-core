@@ -19,8 +19,10 @@
 //!
 //! Merge with the pinned list ([`BRAND_SERVERS`]): a pinned row is replaced only by a signed
 //! `verified_brand` record for the same registry name ([`PINNED_REGISTRY_NAMES`]) whose review date
-//! is newer than the row's check date. A signed entry that is not newer is dropped, and so is an
-//! entry with no pinned name that points at a pinned endpoint: neither can shadow a pinned row.
+//! is newer than the row's check date, and that names no endpoint of another pinned row. A signed
+//! entry that is not newer is dropped, and so is an entry with no pinned name that points at an
+//! endpoint the list already names (a pinned row, an override or an earlier entry): nothing can
+//! shadow a pinned row.
 //!
 //! Rule 3: nothing here holds a private key or signs.
 use std::collections::{BTreeMap, BTreeSet};
@@ -140,14 +142,14 @@ fn fetch_refusal(what: &str, e: &ComponentError) -> CatalogRefusal {
     };
     CatalogRefusal {
         code: code.to_string(),
-        message: format!("Signed catalog not fetched: the {what} {e}"),
+        message: format!("Signed catalog not fetched: the {what} could not be downloaded ({e})"),
     }
 }
 
 pub(crate) fn state_refusal(e: impl std::fmt::Display) -> CatalogRefusal {
     CatalogRefusal {
         code: "state".to_string(),
-        message: format!("Signed catalog not available: the copy on this computer: {e}"),
+        message: format!("Signed catalog not available: {e}"),
     }
 }
 
@@ -236,23 +238,27 @@ fn saved_verified(
     let file = match std::fs::File::open(&path) {
         Ok(f) => f,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(state_refusal(e)),
+        Err(e) => return Err(state_refusal(format!("the saved copy: {e}"))),
     };
     let mut raw = Vec::new();
     file.take(MAX_CACHE_BYTES + 1)
         .read_to_end(&mut raw)
-        .map_err(state_refusal)?;
+        .map_err(|e| state_refusal(format!("the saved copy: {e}")))?;
     if raw.len() as u64 > MAX_CACHE_BYTES {
         return Err(state_refusal("the saved copy is too large"));
     }
     let copy: SavedCopy =
         serde_json::from_slice(&raw).map_err(|_| state_refusal("the saved copy is damaged"))?;
-    let seen = load_seen(&dir.join(SEEN_FILE)).map_err(|e| refusal_of(&e))?;
+    // The record is written before the copy, so a copy without a record means the record was
+    // removed: without it there is no rollback check, so the copy is not shown.
+    let seen = load_seen(&dir.join(SEEN_FILE))
+        .map_err(|e| refusal_of(&e))?
+        .ok_or_else(|| state_refusal("the record of the last accepted catalog is missing"))?;
     verify_subregistry(
         copy.document.as_bytes(),
         &copy.signature,
         key,
-        seen.as_ref(),
+        Some(&seen),
         now,
     )
     .map(Some)
@@ -289,7 +295,14 @@ pub(crate) fn load(
             }
         }
         // No good copy: the refusal of the fresh document is the honest reason.
-        Ok(None) | Err(_) => Signed::Refused(fresh),
+        Ok(None) => Signed::Refused(fresh),
+        Err(saved) => Signed::Refused(CatalogRefusal {
+            code: fresh.code,
+            message: format!(
+                "{} The saved copy was not used: {}",
+                fresh.message, saved.message
+            ),
+        }),
     }
 }
 
@@ -354,7 +367,14 @@ fn signed_rows(
         .first()
         .map(|b| b.source.to_string())
         .unwrap_or_else(|| format!("{REGISTRY_SEARCH}{}", e.name));
-    let several = e.remotes.len() + usize::from(!e.packages.is_empty()) > 1;
+    // One row per endpoint: two spellings of one URL (a trailing `/`, a default port) are one row.
+    let mut seen_urls = BTreeSet::new();
+    let remotes: Vec<_> = e
+        .remotes
+        .iter()
+        .filter(|r| seen_urls.insert(normalize_url(&r.url)))
+        .collect();
+    let several = remotes.len() + usize::from(!e.packages.is_empty()) > 1;
     let row = |id: String, url: Option<String>, packages, auth: String, reg: String| {
         McpCatalogEntry {
             entry_id: id,
@@ -380,7 +400,7 @@ fn signed_rows(
         }
     };
     let mut rows = Vec::new();
-    for r in &e.remotes {
+    for r in remotes {
         let url = normalize_url(&r.url);
         let pinned = group.iter().find(|b| normalize_url(b.url) == url);
         let (auth, reg) = match pinned {
@@ -428,30 +448,48 @@ pub(crate) fn merged_entries(
             groups.entry(name).or_default().push(b);
         }
     }
-    let pinned_urls: BTreeSet<String> =
-        BRAND_SERVERS.iter().map(|b| normalize_url(b.url)).collect();
-    // Registry name -> the signed entry that replaces its pinned rows.
+    let urls_of = |e: &ServerEntry| -> Vec<String> {
+        e.remotes.iter().map(|r| normalize_url(&r.url)).collect()
+    };
+    // Registry name -> the signed entry that replaces its pinned rows. An override may move its
+    // own brand's endpoints, never onto an endpoint another pinned row names.
     let mut overrides: BTreeMap<&str, &ServerEntry> = BTreeMap::new();
-    let mut added: Vec<&ServerEntry> = Vec::new();
+    let mut override_urls: BTreeSet<String> = BTreeSet::new();
+    let mut unnamed: Vec<&ServerEntry> = Vec::new();
     for e in &doc.document().servers {
         match groups.get_key_value(e.name.as_str()) {
             Some((name, group)) => {
                 let c = &e.meta.curation;
                 // Dates are YYYY-MM-DD (checked by the verifier), so text order is date order.
                 let newer = group.iter().all(|b| c.reviewed_at.as_str() > b.checked);
-                if c.trust == Trust::VerifiedBrand && newer {
+                let others: BTreeSet<String> = BRAND_SERVERS
+                    .iter()
+                    .filter(|b| !group.iter().any(|g| g.id == b.id))
+                    .map(|b| normalize_url(b.url))
+                    .collect();
+                let urls = urls_of(e);
+                let foreign = urls
+                    .iter()
+                    .any(|u| others.contains(u) || override_urls.contains(u));
+                if c.trust == Trust::VerifiedBrand && newer && !foreign {
+                    override_urls.extend(urls);
                     overrides.insert(name, e);
                 }
             }
-            None => {
-                let shadows = e
-                    .remotes
-                    .iter()
-                    .any(|r| pinned_urls.contains(&normalize_url(&r.url)));
-                if !shadows {
-                    added.push(e);
-                }
-            }
+            None => unnamed.push(e),
+        }
+    }
+    // The endpoints the merged list already names: every pinned row, every override, and each
+    // entry added before. An entry with no pinned name at one of them is dropped, so it never
+    // shadows a brand row or an earlier entry.
+    let mut taken: BTreeSet<String> = BRAND_SERVERS.iter().map(|b| normalize_url(b.url)).collect();
+    taken.extend(override_urls);
+    let mut added: Vec<&ServerEntry> = Vec::new();
+    for e in unnamed {
+        let urls = urls_of(e);
+        if !urls.iter().any(|u| taken.contains(u)) {
+            taken.extend(urls);
+            added.push(e);
         }
     }
     let mut out = Vec::new();

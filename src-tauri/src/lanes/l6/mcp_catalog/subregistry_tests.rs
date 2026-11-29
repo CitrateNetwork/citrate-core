@@ -708,3 +708,194 @@ fn the_saved_copy_lives_under_the_given_store_root_only() {
     );
     let _ = std::fs::remove_dir_all(Path::new(&dir));
 }
+
+// ---- review of #961: shadowing, duplicate endpoints, the saved copy without its record ------
+
+#[test]
+fn a_named_override_cannot_take_another_brands_endpoint() {
+    // A newer verified_brand record for Notion that lists Stripe's pinned endpoint is refused as an
+    // override: Notion stays pinned and Stripe has exactly one row.
+    let v = verify_now(&doc(
+        1,
+        &[remote(
+            "com.notion/mcp",
+            "Notion",
+            &["https://mcp.notion.com/v2/mcp", "https://mcp.stripe.com"],
+            "verified_brand",
+            "2027-02-01",
+        )],
+    ));
+    let e = merged_entries(&v, &none_saved());
+    assert!(e.iter().any(|x| x.entry_id == "brand:notion"));
+    let stripe: Vec<&str> = e
+        .iter()
+        .filter(|x| {
+            x.remote_url.as_deref().map(normalize_url)
+                == Some(normalize_url("https://mcp.stripe.com"))
+        })
+        .map(|x| x.entry_id.as_str())
+        .collect();
+    assert_eq!(stripe, ["brand:stripe"]);
+    assert_eq!(e.len(), BRAND_SERVERS.len());
+}
+
+#[test]
+fn an_unnamed_entry_cannot_take_an_overrides_endpoint_or_an_earlier_entrys() {
+    let v = verify_now(&doc(
+        1,
+        &[
+            remote(
+                "com.notion/mcp",
+                "Notion",
+                &["https://mcp.notion.com/v2/mcp"],
+                "verified_brand",
+                "2027-02-01",
+            ),
+            remote(
+                "io.example/moved-notion",
+                "Notion",
+                &["https://mcp.notion.com/v2/mcp/"],
+                "verified_brand",
+                "2027-02-01",
+            ),
+            remote(
+                "io.example/a",
+                "A",
+                &["https://a.example/mcp"],
+                "curated",
+                "2026-11-28",
+            ),
+            remote(
+                "io.example/b",
+                "B",
+                &["https://a.example/mcp"],
+                "curated",
+                "2026-11-28",
+            ),
+        ],
+    ));
+    let e = merged_entries(&v, &none_saved());
+    assert!(e.iter().any(|x| x.entry_id == "registry:com.notion/mcp"));
+    assert!(!e.iter().any(|x| x.entry_id.contains("moved-notion")));
+    assert!(e.iter().any(|x| x.entry_id == "registry:io.example/a"));
+    assert!(!e.iter().any(|x| x.entry_id == "registry:io.example/b"));
+}
+
+#[test]
+fn two_spellings_of_one_endpoint_are_one_row() {
+    let v = verify_now(&doc(
+        1,
+        &[remote(
+            "io.example/weather",
+            "Weather",
+            &[
+                "https://mcp.weather.example/mcp",
+                "https://mcp.weather.example/mcp/",
+            ],
+            "curated",
+            "2026-11-28",
+        )],
+    ));
+    let e = merged_entries(&v, &none_saved());
+    let w: Vec<&str> = e
+        .iter()
+        .filter(|x| x.entry_id.starts_with("registry:io.example/weather"))
+        .map(|x| x.entry_id.as_str())
+        .collect();
+    assert_eq!(w, ["registry:io.example/weather"]);
+}
+
+#[test]
+fn a_saved_copy_without_its_record_is_not_shown() {
+    let key = TestKey::generate();
+    let dir = tmp("no-record");
+    let f = MemFetcher::default();
+    let json = plain(3);
+    f.serve(&json, &key.sign(json.as_bytes()));
+    verified(load(&dir, &key.root(), &f, NOW));
+    std::fs::remove_file(dir.join(SEEN_FILE)).expect("remove the record");
+    f.offline();
+    let r = refused(load(&dir, &key.root(), &f, NOW));
+    assert_eq!(r.code, "fetch_failed");
+    assert!(r.message.contains("record"), "{}", r.message);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_saved_copy_with_the_records_sequence_but_other_bytes_is_not_shown() {
+    let key = TestKey::generate();
+    let dir = tmp("same-seq");
+    let f = MemFetcher::default();
+    let json = plain(4);
+    f.serve(&json, &key.sign(json.as_bytes()));
+    verified(load(&dir, &key.root(), &f, NOW));
+    // A different document under the same sequence, validly signed, put in place of the copy.
+    let other = doc(
+        4,
+        &[remote(
+            "io.example/other",
+            "Other",
+            &["https://other.example/mcp"],
+            "curated",
+            "2026-11-28",
+        )],
+    );
+    let copy = serde_json::json!({ "document": other, "signature": key.sign(other.as_bytes()) });
+    std::fs::write(dir.join(CACHE_FILE), copy.to_string()).expect("write");
+    f.offline();
+    let r = refused(load(&dir, &key.root(), &f, NOW));
+    assert!(r.message.contains("older"), "{}", r.message);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_too_large_download_says_so_plainly() {
+    let r = refused(load(
+        &tmp("msg"),
+        &TestKey::generate().root(),
+        &UncappedFetcher(vec![b' '; MAX_SUBREGISTRY_BYTES + 1]),
+        NOW,
+    ));
+    assert_eq!(r.code, "too_large");
+    assert!(
+        r.message
+            .starts_with("Signed catalog not fetched: the document could not be downloaded ("),
+        "{}",
+        r.message
+    );
+}
+
+#[test]
+fn two_overrides_cannot_move_onto_one_endpoint() {
+    let v = verify_now(&doc(
+        1,
+        &[
+            remote(
+                "app.linear/linear",
+                "Linear",
+                &["https://shared.example/mcp"],
+                "verified_brand",
+                "2027-02-01",
+            ),
+            remote(
+                "com.notion/mcp",
+                "Notion",
+                &["https://shared.example/mcp"],
+                "verified_brand",
+                "2027-02-01",
+            ),
+        ],
+    ));
+    let e = merged_entries(&v, &none_saved());
+    let at: Vec<&str> = e
+        .iter()
+        .filter(|x| x.remote_url.as_deref() == Some("https://shared.example/mcp"))
+        .map(|x| x.entry_id.as_str())
+        .collect();
+    assert_eq!(at.len(), 1, "{at:?}");
+    // The record that lost keeps its pinned row.
+    assert!(
+        e.iter().any(|x| x.entry_id == "brand:notion")
+            || e.iter().any(|x| x.entry_id == "brand:linear")
+    );
+}

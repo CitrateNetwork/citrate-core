@@ -171,15 +171,18 @@ and with them every runtime proof of the signed path.
   reaches the verifier), the signature with a 4 KiB cap, then `verify_and_record` checks and
   records it, then the copy is saved.
 - **Offline or refused.** When the fetch or the check fails, the saved copy is verified again from
-  disk (signature, fields, expiry, and the record, so a copy older than the record is never shown)
+  disk (signature, fields, expiry, and the record, so a copy older than the record, or a copy whose
+  record is missing, is never shown)
   and shown with a notice that names the reason. With no good copy the view is the pinned list and
   the refusal (`fetch_failed`, `too_large`, `signature_failed`, `invalid`, `expired`, `rollback`,
   `state` or `bad_key`).
 - **Merge with the pinned list.** A pinned row is replaced only by a signed `verified_brand` record
   for the same official registry name (the table `PINNED_REGISTRY_NAMES`, checked against
   `tools/mcp-mirror/curation.json` by a test) whose `reviewedAt` is newer than the row's check
-  date. A record that is not newer, or only `curated`, is dropped. A signed entry with no pinned
-  name that points at a pinned endpoint is dropped too, so nothing shadows a pinned row. Other
+  date, and that names no endpoint of another pinned row. A record that is not newer, or only
+  `curated`, is dropped. A signed entry with no pinned name that points at an endpoint the list
+  already names (a pinned row, an override or an earlier entry) is dropped too, so nothing shadows
+  a pinned row. Two spellings of one endpoint in an entry are one row. Other
   entries are added with their badge (`verified_brand` or `curated`). A signed row at an endpoint no
   pinned row names says `unknown` for sign-in and registration (the record does not carry them;
   L6-WP06 discovers them). Write tools stay off by default on every row.
