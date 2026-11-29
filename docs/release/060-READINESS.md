@@ -58,7 +58,7 @@ sha256. Without `--head` the record is a baseline (run count and ground truth on
 |---|---|
 | Included tx/s | head < base x 0.95 |
 | Avg inclusion latency | head > base x 1.10 |
-| Rejected, timeouts | the head maximum is above the base maximum |
+| Rejected, timeouts, tracker transport errors | the head maximum is above the base maximum |
 | Reverted (simple transfers) | any head run has one |
 | Ground truth (on-chain nonce deltas) | any run's `mined_nonce_delta_total` differs from `included`, or `ground_truth_match` is false |
 | Storage random reads (class B storage change) | head < base x 0.95; a separate measurement, not part of this record yet |

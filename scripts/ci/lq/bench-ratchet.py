@@ -44,7 +44,7 @@ LATENCY_CEIL = 1.10
 THRESHOLDS = {
     "included_tps": f"fail when head median < base median x {TPS_FLOOR}",
     "avg_inclusion_latency_ms": f"fail when head median > base median x {LATENCY_CEIL}",
-    "rpc_rejected, inclusion_timeouts": "fail when the head maximum is above the base maximum",
+    "rpc_rejected, inclusion_timeouts, tracker_transport_errors": "fail when the head maximum is above the base maximum",
     "reverted": "fail when any head run has a reverted transfer",
     "ground_truth": "fail when any run has ground_truth_match false or mined_nonce_delta_total != included",
 }
@@ -108,6 +108,7 @@ def summarize(runs):
                 "avg_inclusion_latency_ms": round(median([r["avg_inclusion_latency_ms"] for r in rs]), 2),
                 "rpc_rejected_max": max(r["rpc_rejected"] for r in rs),
                 "inclusion_timeouts_max": max(r["inclusion_timeouts"] for r in rs),
+                "tracker_transport_errors_max": max(r["tracker_transport_errors"] for r in rs),
             }
     if "base" not in med:
         raise Bad("no base arm runs")
@@ -134,11 +135,11 @@ def verdict(runs, med):
             failures.append(f"{s} signers: {d_tps * 100:+.1f}% included tx/s (limit -5%)")
         if h["avg_inclusion_latency_ms"] > b["avg_inclusion_latency_ms"] * LATENCY_CEIL:
             failures.append(f"{s} signers: {d_lat * 100:+.1f}% avg inclusion latency (limit +10%)")
-        for k, name in (("rpc_rejected_max", "rejected"), ("inclusion_timeouts_max", "timeouts")):
+        for k, name in (("rpc_rejected_max", "rejected"), ("inclusion_timeouts_max", "timeouts"), ("tracker_transport_errors_max", "transport errors")):
             if h[k] > b[k]:
                 failures.append(f"{s} signers: head has {name} up to {h[k]} where base has at most {b[k]}")
     for r in runs:
-        if r["arm"] == "head" and r.get("reverted", 0) > 0:
+        if r["arm"] == "head" and r["reverted"] > 0:
             failures.append(f"{r['signers']} signers round {r['round']}: head has {r['reverted']} reverted simple transfers")
     return {"kind": "compare" if "head" in med else "baseline", "pass": not failures, "failures": failures}
 
@@ -282,6 +283,10 @@ def record_shape_errors(rec):
     """A record that agrees with itself can still not be a real Rule 6 run; refuse the known shapes."""
     errs, seen, shas = [], set(), set()
     for r in rec["runs"]:
+        gone = [k for k in INT_FIELDS + FLOAT_FIELDS + ["ground_truth_match", "signers"] if k not in r]
+        if gone:
+            errs.append(f"run {r.get('file')}: missing {', '.join(gone)}")
+            continue
         k = (r["arm"], r["signers"], r["round"])
         if k in seen:
             errs.append(f"run {k[0]} {k[1]} signers round {k[2]} is listed more than once")
@@ -320,6 +325,9 @@ def check_dir(d):
     errs = []
     if rec.get("version") != SCHEMA:
         return [f"{d}: bench.json version must be {SCHEMA}"]
+    shape = record_shape_errors(rec)
+    if any("missing" in e for e in shape):
+        return [f"{d}: {e}" for e in shape]
     try:
         med = summarize(rec["runs"])
         ver = verdict(rec["runs"], med)
@@ -331,7 +339,7 @@ def check_dir(d):
         errs.append(f"{d}: verdict does not recompute from the runs")
     if rec.get("thresholds") != THRESHOLDS:
         errs.append(f"{d}: thresholds are not the ratchet's")
-    errs += [f"{d}: {e}" for e in record_shape_errors(rec)]
+    errs += [f"{d}: {e}" for e in shape]
     rev12 = os.path.basename(os.path.normpath(d))
     want = (rec.get("head") or rec.get("base") or {}).get("rev", "")
     if not want.startswith(rev12):
@@ -519,6 +527,13 @@ def self_test():
         expect("check refuses a baseline filed under a rev that is not a listed baseline",
                any("baseline" in e for e in tampered(lambda j: j["base"].update(rev="72c8e029b958" + "0" * 28), rev12="72c8e029b958")))
 
+        def drop_reverted(j):
+            for r in j["runs"]:
+                r.pop("reverted", None)
+        expect("check refuses a run without every parsed counter", any("missing" in e for e in tampered(drop_reverted)))
+        tx = [run("base", i) for i in range(3)] + [run("head", i) for i in range(3)]
+        tx[4]["tracker_transport_errors"] = 99
+        expect("head transport errors above the base maximum fail", any("transport errors" in f for f in verdict(tx, summarize(tx))["failures"]))
         rv = [run("base", i) for i in range(3)] + [run("head", i) for i in range(3)]
         rv[3]["reverted"] = 1
         expect("a reverted transfer on the head fails", any("reverted" in f for f in verdict(rv, summarize(rv))["failures"]))
