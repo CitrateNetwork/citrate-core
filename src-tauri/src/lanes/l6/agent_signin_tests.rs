@@ -233,7 +233,8 @@ fn unsupported_method_is_unsupported_not_hidden() {
         assert!(ids.iter().any(|i| i == id), "{id} hidden from {ids:?}");
     }
 
-    // Claude Agent: API key only (owner L6-Q1); the subscription login is listed as unsupported.
+    // Claude Agent: API key only (owner L6-Q1); the subscription login is listed as unsupported,
+    // and the member is pointed at the key instead.
     let c = fx.view("claude");
     assert_eq!(c.methods, vec![Method::NodeProxyKey]);
     let why = c
@@ -241,7 +242,7 @@ fn unsupported_method_is_unsupported_not_hidden() {
         .iter()
         .find(|u| u.method == Method::VendorLogin)
         .expect("vendor login shown as unsupported");
-    assert!(why.reason.contains("L6-Q1"), "{}", why.reason);
+    assert!(why.reason.contains("Settings › Models"), "{}", why.reason);
     fx.with_key(Vendor::Anthropic);
     let err = fx
         .start("claude", "vendor_login")
@@ -324,4 +325,130 @@ fn a_records_file_with_an_extra_field_is_refused() {
     })
     .expect_err("an unknown field never loads");
     assert!(err.contains("sign-in records"), "{err}");
+}
+
+/// Member copy never carries internal governance: no question ids, owner decisions, dates or
+/// release rosters. Provenance stays in code comments.
+fn assert_member_copy(text: &str) {
+    let lower = text.to_ascii_lowercase();
+    for bad in [
+        "owner", "l6-", "l1-", "decision", "0.6.0", "2026", "terms", "wp1", "planset",
+    ] {
+        assert!(
+            !lower.contains(bad),
+            "internal detail {bad:?} in member copy: {text}"
+        );
+    }
+}
+
+fn assert_view_copy(v: &AgentSignInView) {
+    for u in &v.unsupported {
+        assert_member_copy(&u.reason);
+    }
+    if let Some(n) = &v.note {
+        assert_member_copy(n);
+    }
+}
+
+#[test]
+fn member_copy_has_no_internal_references() {
+    let fx = Fx::new();
+    // Every row with no record, then every row in each state the table can reach.
+    for v in fx.list() {
+        assert_view_copy(&v);
+    }
+    for row in AGENTS {
+        for (_, reason) in row.not_offered {
+            assert_member_copy(reason);
+        }
+        if let Some(r) = row.unsupported {
+            assert_member_copy(r);
+        }
+        for m in ["vendor_login", "node_proxy_key", "oauth"] {
+            if let Err(e) = fx.start(row.id, m) {
+                assert_member_copy(&e);
+            }
+        }
+    }
+    for v in Vendor::ALL {
+        fx.with_key(v);
+    }
+    for row in AGENTS {
+        for m in ["vendor_login", "node_proxy_key", "oauth"] {
+            match fx.start(row.id, m) {
+                Ok(v) => assert_view_copy(&v),
+                Err(e) => assert_member_copy(&e),
+            }
+        }
+    }
+    fx.vendor_login_file("codex", ".codex/auth.json");
+    for v in fx.list() {
+        assert_view_copy(&v);
+    }
+    fx.keys.borrow_mut().clear();
+    for v in fx.list() {
+        assert_view_copy(&v);
+    }
+}
+
+#[test]
+fn switch_to_proxy_key_with_vendor_login_left_needs_review() {
+    let fx = Fx::new();
+    fx.with_key(Vendor::OpenAi);
+    fx.start("codex", "vendor_login")
+        .expect("codex vendor login");
+    fx.vendor_login_file("codex", ".codex/auth.json");
+    assert_eq!(fx.view("codex").status, Status::SignedIn);
+
+    // The member switches to the key, but the ChatGPT sign-in file is still in the home: the agent
+    // may sign in with it, so the record alone cannot say signed in with the key.
+    let v = fx.start("codex", "node_proxy_key").expect("switch to key");
+    assert_eq!(v.active, Some(Method::NodeProxyKey));
+    assert_eq!(v.credential_location, CredentialLocation::OsKeychain);
+    assert_eq!(v.status, Status::NeedsReview);
+    let note = v.note.expect("says why");
+    assert!(note.contains("ChatGPT"), "{note}");
+
+    // Once the vendor sign-in is gone, the key alone signs it in.
+    fx.remove("codex").expect("remove");
+    let v = fx.start("codex", "node_proxy_key").expect("key again");
+    assert_eq!(v.status, Status::SignedIn);
+}
+
+#[test]
+fn remove_with_unreadable_records_changes_nothing() {
+    let fx = Fx::new();
+    fx.start("codex", "vendor_login").expect("codex");
+    let codex_file = fx.vendor_login_file("codex", ".codex/auth.json");
+    std::fs::write(fx.records(), "{not json").expect("corrupt the records");
+
+    let err = fx.remove("codex").expect_err("records do not load");
+    assert!(err.contains("sign-in records"), "{err}");
+    assert!(
+        codex_file.exists(),
+        "the agent is not signed out when its record cannot be dropped"
+    );
+    // The error says how to get out of it.
+    assert!(err.contains("remove the file"), "{err}");
+}
+
+#[test]
+fn a_records_parse_error_does_not_echo_file_values() {
+    let fx = Fx::new();
+    // A tampered file: a wrong-typed value an invalid-type error would quote back.
+    std::fs::write(
+        fx.records(),
+        r#"{"version":1,"agents":{"codex":{"active":"vendor_login","setAtMs":"tampered-marker-value"}}}"#,
+    )
+    .expect("write");
+    let homes = fx.homes();
+    let present = |_: Vendor| false;
+    let err = list(&Ctx {
+        records: &fx.records(),
+        homes: &homes,
+        key_present: &present,
+    })
+    .expect_err("a wrong type never loads");
+    assert!(err.contains("sign-in records"), "{err}");
+    assert!(!err.contains("tampered-marker-value"), "{err}");
 }
