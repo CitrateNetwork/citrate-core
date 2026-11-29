@@ -43,19 +43,32 @@ fn char_default_listen_is_all_interfaces_4211() {
 
 #[test]
 fn char_pairing_listener_binds_an_ephemeral_port() {
-    // N8: every interface, a port the OS picks, a new one per listener. WP03 replaces this with a
-    // fixed, documented port on private addresses.
-    let a = crate::fleet::bind_pairing_listener().expect("binds");
-    let b = crate::fleet::bind_pairing_listener().expect("binds");
-    let (aa, ba) = (a.local_addr().expect("addr"), b.local_addr().expect("addr"));
-    assert!(aa.ip().is_unspecified(), "{aa}");
+    // N8, made stricter in L7-WP03. Before WP03 the listener bound every interface on a port the
+    // OS picked. Since WP03 it binds TCP 4210 on private addresses only, and an OS-picked port is
+    // the fallback for an address where 4210 is taken; it is never an unspecified address. The
+    // fixed-port and private-only halves are fleet_tests `the_pairing_listener_prefers_the_fixed_port`
+    // and `the_pairing_listener_never_binds_a_public_or_unspecified_address`.
+    let lo: std::net::IpAddr = "127.0.0.1".parse().expect("ip");
+    let held = std::net::TcpListener::bind((lo, 0)).expect("binds");
+    let taken = held.local_addr().expect("addr").port();
+    let a = crate::fleet::bind_pairing_listeners(&[lo], taken).expect("binds");
+    let b = crate::fleet::bind_pairing_listeners(&[lo], taken).expect("binds");
+    assert!(a.fallback && b.fallback);
+    let (aa, ba) = (a.addrs[0], b.addrs[0]);
+    assert!(!aa.ip().is_unspecified(), "{aa}");
     assert_ne!(aa.port(), 0);
+    assert_ne!(aa.port(), taken);
     assert_ne!(aa.port(), ba.port());
+    let unspecified: std::net::IpAddr = "0.0.0.0".parse().expect("ip");
+    assert!(crate::fleet::bind_pairing_listeners(&[unspecified], 0).is_err());
 }
 
 #[test]
 fn char_pairing_key_is_new_each_run() {
-    // N9: the production issuer is `PairIssuer::new_random()`, once per app run.
+    // N9: before L7-WP02 the production issuer was `PairIssuer::new_random()`, once per app run.
+    // Since WP02 production uses `PairIssuer::from_keyring` and `new_random` is the in-memory
+    // fallback only; the stricter replacement is fleet_pairing_tests
+    // `the_pairing_key_is_the_same_after_restart`. This pin still holds for the fallback.
     assert_ne!(
         PairIssuer::new_random().public_hex(),
         PairIssuer::new_random().public_hex()
@@ -66,7 +79,10 @@ fn char_pairing_key_is_new_each_run() {
 fn char_used_tokens_are_forgotten_by_a_new_issuer() {
     // N9: the outstanding and used sets live in memory. Even with the same key, a new issuer (the
     // next app run) knows neither: a used link no longer reads "already used", and a link issued
-    // before the restart is unknown. WP02 closes this with a persisted ledger.
+    // before the restart is unknown. WP02 closes this with a persisted ledger for the production
+    // issuer (`a_redeemed_token_stays_used_after_restart`,
+    // `an_outstanding_token_survives_restart_and_redeems_once`); this pin still holds for an
+    // in-memory issuer, which is what the keychain fallback is.
     let mut before = PairIssuer::from_seed([7u8; 32]);
     let (_c, used) = before.issue("Studio", None, hints(), NOW).expect("issues");
     let (_c, open) = before.issue("Studio", None, hints(), NOW).expect("issues");

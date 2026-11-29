@@ -67,6 +67,20 @@ export interface PairOffer {
   installQr?: QrMatrix;
   /** This machine is linked, so its DeviceLink travels with the pairing. */
   carriesDeviceLink?: boolean;
+  /**
+   * L7-WP02: the pairing key is held in memory for this run only (the keychain could not be used),
+   * so the link stops working if Citrate Core restarts. Absent from an older core.
+   */
+  ephemeralKey?: boolean;
+  /**
+   * L7-WP02: this link could not be written to the pairing ledger, so it may stop working if
+   * Citrate Core restarts before it is used. Absent from an older core.
+   */
+  ledgerUnsaved?: boolean;
+  /** L7-WP03: the pairing port asked for (4210, TCP, private addresses only). Absent from an older core. */
+  port?: number;
+  /** L7-WP03: that port was taken on some address, which then uses another port (its hint carries it). */
+  portFallback?: boolean;
 }
 
 /** Whether THIS machine has a DeviceLink (from `device_links`). */

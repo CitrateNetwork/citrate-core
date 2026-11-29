@@ -502,6 +502,7 @@ fn vendor(connected: bool) -> VendorCaps {
         context_tokens: Some(200_000),
         source: CapSource::VendorTable,
         detail: "anthropic claude table".into(),
+        url: Some("https://platform.claude.com/docs/en/models/overview".into()),
         connected,
     }
 }
@@ -689,6 +690,7 @@ fn vendor_variants() -> Vec<Option<VendorCaps>> {
                     CapSource::VendorList
                 },
                 detail: format!("vendor row {seed}"),
+                url: None,
                 connected,
             }));
         }

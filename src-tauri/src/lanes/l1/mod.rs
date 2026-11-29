@@ -5,3 +5,5 @@
 //! `commands/l1.rs`. Modules that predate 0.6.0 keep their `mod` line in lib.rs.
 
 pub(crate) mod hooks;
+// L1-WP16a: the Core MCP gateway for ACP sessions (one `citrate` server, per-session bearer).
+pub(crate) mod mcp_gateway;

@@ -1649,3 +1649,653 @@ fn a_name_that_starts_like_an_id_is_still_scanned() {
         manifest_findings(&m2, "MIT")
     );
 }
+
+/// L0-WP10a: serde_json's preserve_order is linked (through the ACP SDK), so a parsed row keeps
+/// its source key order. Dedupe still treats rows that differ only in key order as one row, as it
+/// did when every object serialized key-sorted (a row stored by an older version against the same
+/// row collected again).
+#[test]
+fn dedupe_ignores_the_key_order_of_a_row() {
+    let row = |text: &str| Row {
+        source: "sub/rows.jsonl".into(),
+        data: serde_json::from_str(text).expect("json"),
+    };
+    let rows = vec![
+        row(r#"{"q":"when","a":"march","n":{"y":1,"x":2}}"#),
+        row(r#"{"a":"march","n":{"x":2,"y":1},"q":"when"}"#),
+        row(r#"{"q":"when","a":"april"}"#),
+    ];
+    let (kept, removed, _, _) = DatasetStore::run_clean(&rows, &[CleanOp::Dedupe]).unwrap();
+    assert_eq!(removed, 1, "the reordered copy is a duplicate");
+    assert_eq!(kept, vec![rows[0].clone(), rows[2].clone()]);
+}
+
+/// L0-WP10a (review finding): the rows file is hashed into `contentHash`, so a row's bytes must not
+/// depend on the key order of the line it was read from. The envelope keeps its field order
+/// (`source`, then `data`) and `data` is key-sorted at every depth, the bytes every build wrote
+/// before preserve_order was linked. Expected digest computed outside Rust (Python hashlib.sha256).
+#[test]
+fn row_bytes_and_content_hash_ignore_the_key_order_of_the_source_line() {
+    let row = |text: &str| Row {
+        source: "sub/rows.jsonl".into(),
+        data: serde_json::from_str(text).expect("json"),
+    };
+    let first = r#"{"q":"when","n":{"y":[{"d":1,"c":2}],"x":2},"a":"march"}"#;
+    let second = r#"{"a":"march","q":"when","n":{"x":2,"y":[{"c":2,"d":1}]}}"#;
+    let a = rows_bytes(&[row(first)]).expect("bytes");
+    let b = rows_bytes(&[row(second)]).expect("bytes");
+    let want = "{\"source\":\"sub/rows.jsonl\",\"data\":{\"a\":\"march\",\"n\":{\"x\":2,\"y\":[{\"c\":2,\"d\":1}]},\"q\":\"when\"}}\n";
+    assert_eq!(String::from_utf8(a.clone()).expect("utf8"), want);
+    assert_eq!(a, b, "reordered source keys give the same row bytes");
+    assert_eq!(
+        sha256_hex(&a),
+        "0x8cd283f30c87f4158bf2c4d3b0a3b3bbc64ddfcb8cdf24c61d8b97bf6845bfff",
+        "the contentHash an earlier build gave these rows"
+    );
+}
+
+// ------------------------------------------------------------------------------ L8-WP07
+// Dataset export to the worker mount: one chosen version, plaintext only inside core's own data
+// folder, under a per-round dataset consent, deleted when the round ends or consent is withdrawn.
+
+const ROUND: &str = "0x00000000000000000000000000000000000000000000000000000000000000a1";
+const ROUND_B: &str = "0x00000000000000000000000000000000000000000000000000000000000000b2";
+const ROUND_WORDS: &str = "Train round Orchard builders on this dataset, on this computer only.";
+
+/// The worker mount inside a stand-in for core's data folder (`<app data>/fl-worker/mount`).
+fn mount_in(tag: &str) -> PathBuf {
+    tmp(tag).join("ai.citrate.core").join(WORKER_MOUNT)
+}
+
+fn names_in(dir: &Path) -> Vec<String> {
+    let mut n: Vec<String> = std::fs::read_dir(dir)
+        .expect("mount")
+        .map(|e| e.expect("entry").file_name().to_string_lossy().into_owned())
+        .collect();
+    n.sort();
+    n
+}
+
+/// v1 from the folder, v2 adds a web page under c-2.
+fn two_versions(s: &DatasetStore<'_>, tag: &str) -> (String, VersionView, VersionView) {
+    let (id, out) = make(s, tag);
+    let v2 = s
+        .append(
+            &id,
+            1,
+            new_web_consent(),
+            vec![web_item("https://docs.example.org/a", "page a of the docs")],
+            2_000,
+        )
+        .unwrap();
+    (id, out.version, v2)
+}
+
+#[test]
+fn export_is_exactly_one_version() {
+    let d = tmp("exp-one");
+    let kr = MemKeyring::default();
+    let s = DatasetStore::new(d.join("datasets"), &kr);
+    let (id, v1, v2) = two_versions(&s, "exp-one-src");
+    s.round_consent_grant(&id, ROUND, ROUND_WORDS, 3_000)
+        .unwrap();
+    let mount = mount_in("exp-one-mount");
+    let rec = s.export_for_round(&id, 1, ROUND, &mount, 3_100).unwrap();
+    assert_eq!(rec.version, 1);
+    assert_eq!(rec.round, ROUND);
+    assert_eq!(rec.rows, v1.rows);
+    // Exactly the worker's manifest-v1 layout, nothing else.
+    assert_eq!(
+        names_in(&mount),
+        vec![
+            EXPORT_MANIFEST_FILE.to_string(),
+            EXPORT_ROWS_FILE.to_string()
+        ]
+    );
+    // The manifest is v1's exact bytes; the rows are v1's rows only.
+    let m = std::fs::read(mount.join(EXPORT_MANIFEST_FILE)).unwrap();
+    assert_eq!(m, s.manifest(&id, 1).unwrap().manifest_json.into_bytes());
+    let rows = std::fs::read(mount.join(EXPORT_ROWS_FILE)).unwrap();
+    let parsed = parse_rows(&rows).expect("rows");
+    assert_eq!(parsed.len() as u32, v1.rows);
+    let (_, want) = s.rows_of(&id, 1).unwrap();
+    assert_eq!(parsed, want);
+    assert!(
+        !contains(&rows, b"page a of the docs"),
+        "v2's web page is not in a v1 export"
+    );
+    assert!(v2.rows > v1.rows);
+    // One export per mount: a second export into a full mount is refused and changes nothing.
+    s.round_consent_grant(&id, ROUND_B, ROUND_WORDS, 3_200)
+        .unwrap();
+    let e = s
+        .export_for_round(&id, 2, ROUND_B, &mount, 3_300)
+        .unwrap_err();
+    assert!(e.contains("already holds"), "{e}");
+    assert_eq!(std::fs::read(mount.join(EXPORT_ROWS_FILE)).unwrap(), rows);
+    // A version that does not exist is refused.
+    s.export_end(&id, ROUND, 3_400).unwrap();
+    let e = s
+        .export_for_round(&id, 9, ROUND_B, &mount, 3_500)
+        .unwrap_err();
+    assert!(e.contains("no version 9"), "{e}");
+    assert!(std::fs::symlink_metadata(&mount).is_err());
+    // The stored versions are unchanged by any of this.
+    assert_eq!(s.list().unwrap().datasets[0].versions.len(), 2);
+    assert!(s.list().unwrap().datasets[0].chain_ok);
+}
+
+#[test]
+fn export_hash_equals_content_hash() {
+    let d = tmp("exp-hash");
+    let kr = MemKeyring::default();
+    let s = DatasetStore::new(d.join("datasets"), &kr);
+    let (id, _, v2) = two_versions(&s, "exp-hash-src");
+    s.round_consent_grant(&id, ROUND, ROUND_WORDS, 3_000)
+        .unwrap();
+    let mount = mount_in("exp-hash-mount");
+    let rec = s.export_for_round(&id, 2, ROUND, &mount, 3_100).unwrap();
+    let rows = std::fs::read(mount.join(EXPORT_ROWS_FILE)).unwrap();
+    let manifest = std::fs::read(mount.join(EXPORT_MANIFEST_FILE)).unwrap();
+    assert_eq!(sha256_hex(&rows), v2.content_hash);
+    assert_eq!(keccak_hex(&manifest), v2.manifest_hash);
+    assert_eq!(rec.content_hash, v2.content_hash);
+    assert_eq!(rec.manifest_hash, v2.manifest_hash);
+    // The manifest in the mount parses strictly and names the rows file's hash.
+    let m: Manifest = serde_json::from_slice(&manifest).unwrap();
+    assert_eq!(m.content_hash, sha256_hex(&rows));
+    assert_eq!(m.rows as usize, parse_rows(&rows).unwrap().len());
+    // The export is recorded in the dataset's consent record for that round.
+    let rc = s.round_consents(&id).unwrap();
+    assert_eq!(rc.len(), 1);
+    assert_eq!(rc[0].round, ROUND);
+    assert_eq!(rc[0].exports, vec![rec]);
+}
+
+/// The worker (citrate-compute-pool `training-worker/src/fl/manifest_v1.rs`) and core share one
+/// manifest-v1 vector, byte for byte: core must accept it as its own canonical form and compute
+/// the same hashes, so a schema change on either side fails a test on both.
+#[test]
+fn the_worker_shared_manifest_vector_is_cores_canonical_form() {
+    let manifest = include_bytes!("lanes/l8/fixtures/manifest-v1/manifest.json");
+    let rows = include_bytes!("lanes/l8/fixtures/manifest-v1/rows.jsonl");
+    let vector: serde_json::Value =
+        serde_json::from_slice(include_bytes!("lanes/l8/fixtures/manifest-v1/vector.json"))
+            .unwrap();
+    let m: Manifest = serde_json::from_slice(manifest).unwrap();
+    assert_eq!(serde_json::to_vec(&m).unwrap(), manifest.to_vec());
+    assert_eq!(m.schema, MANIFEST_SCHEMA);
+    assert_eq!(vector["dataset"], m.dataset.as_str());
+    assert_eq!(vector["version"], m.version);
+    assert_eq!(vector["dataClass"], m.data_class.as_str());
+    assert_eq!(vector["contentHash"], sha256_hex(rows).as_str());
+    assert_eq!(vector["manifestHash"], keccak_hex(manifest).as_str());
+    let parsed = parse_rows(rows).expect("core parses the vector's rows");
+    assert_eq!(vector["rows"], parsed.len() as u64);
+    assert_eq!(
+        rows_bytes(&parsed).unwrap(),
+        rows.to_vec(),
+        "core writes these rows byte for byte"
+    );
+}
+
+#[test]
+fn export_refused_without_dataset_consent() {
+    let d = tmp("exp-noconsent");
+    let kr = MemKeyring::default();
+    let s = DatasetStore::new(d.join("datasets"), &kr);
+    let (id, _, _) = two_versions(&s, "exp-noconsent-src");
+    let mount = mount_in("exp-noconsent-mount");
+    let e = s
+        .export_for_round(&id, 1, ROUND, &mount, 3_000)
+        .unwrap_err();
+    assert!(e.contains("consent"), "{e}");
+    assert!(
+        std::fs::symlink_metadata(&mount).is_err(),
+        "nothing written"
+    );
+    // Consent for another round does not cover this one (D-29: consent stays per round).
+    s.round_consent_grant(&id, ROUND_B, ROUND_WORDS, 3_100)
+        .unwrap();
+    let e = s
+        .export_for_round(&id, 1, ROUND, &mount, 3_200)
+        .unwrap_err();
+    assert!(e.contains("consent"), "{e}");
+    assert!(std::fs::symlink_metadata(&mount).is_err());
+    // A withdrawn round consent is no consent.
+    s.round_consent_withdraw(&id, ROUND_B, 3_300).unwrap();
+    let e = s
+        .export_for_round(&id, 1, ROUND_B, &mount, 3_400)
+        .unwrap_err();
+    assert!(e.contains("consent"), "{e}");
+    assert!(std::fs::symlink_metadata(&mount).is_err());
+    // Granting needs a round id and the member's words.
+    assert!(s
+        .round_consent_grant(&id, "round-1", ROUND_WORDS, 1)
+        .is_err());
+    assert!(s.round_consent_grant(&id, ROUND, "  ", 1).is_err());
+    // A round consent in force is not granted twice.
+    s.round_consent_grant(&id, ROUND, ROUND_WORDS, 3_500)
+        .unwrap();
+    assert!(s
+        .round_consent_grant(&id, ROUND, ROUND_WORDS, 3_600)
+        .unwrap_err()
+        .contains("already"));
+    // Upper-case round ids name the same round.
+    let upper = ROUND.to_ascii_uppercase().replacen("0X", "0x", 1);
+    s.export_for_round(&id, 1, &upper, &mount, 3_700).unwrap();
+}
+
+#[test]
+fn export_refused_for_withdrawn_consent_sources() {
+    let d = tmp("exp-withdrawn");
+    let kr = MemKeyring::default();
+    let s = DatasetStore::new(d.join("datasets"), &kr);
+    let (id, v1, _) = two_versions(&s, "exp-withdrawn-src");
+    s.round_consent_grant(&id, ROUND, ROUND_WORDS, 3_000)
+        .unwrap();
+    let w = s.consent_withdraw(&id, "c-2", 3_100).unwrap();
+    let v3 = w.new_version.expect("v3 without the web page");
+    let mount = mount_in("exp-withdrawn-mount");
+    // v2 is kept on disk, but it holds rows under the withdrawn c-2: never exported.
+    let e = s
+        .export_for_round(&id, 2, ROUND, &mount, 3_200)
+        .unwrap_err();
+    assert!(e.contains("withdrawn"), "{e}");
+    assert!(e.contains("c-2"), "{e}");
+    assert!(
+        std::fs::symlink_metadata(&mount).is_err(),
+        "nothing written"
+    );
+    // v3 (and v1) are under c-1 only and export.
+    let rec = s.export_for_round(&id, 3, ROUND, &mount, 3_300).unwrap();
+    assert_eq!(rec.content_hash, v3.content_hash);
+    assert_eq!(rec.rows, v1.rows);
+}
+
+#[test]
+fn export_dir_is_0700_and_outside_agent_reach() {
+    let d = tmp("exp-perm");
+    let kr = MemKeyring::default();
+    let s = DatasetStore::new(d.join("datasets"), &kr);
+    let (id, _, _) = two_versions(&s, "exp-perm-src");
+    s.round_consent_grant(&id, ROUND, ROUND_WORDS, 3_000)
+        .unwrap();
+    // A mount outside core's own data folder (where the agent's file tools reach) is refused.
+    let outside = tmp("exp-perm-outside").join("fl-worker").join("mount");
+    let e = s
+        .export_for_round(&id, 1, ROUND, &outside, 3_100)
+        .unwrap_err();
+    assert!(e.contains("protected"), "{e}");
+    assert!(std::fs::symlink_metadata(&outside).is_err());
+    // A relative mount is refused.
+    let rel = Path::new("ai.citrate.core/fl-worker/mount");
+    assert!(s.export_for_round(&id, 1, ROUND, rel, 3_100).is_err());
+    // The production mounts are inside the default-deny list (extends
+    // the_dataset_store_is_inside_the_agents_default_deny_list).
+    #[allow(unused_mut)]
+    let mut roots = vec![
+        "/Users/m/Library/Application Support/ai.citrate.core/fl-worker/mount",
+        "/home/m/.local/share/ai.citrate.core/fl-worker/mount",
+    ];
+    #[cfg(windows)]
+    roots.push("C:\\Users\\m\\AppData\\Roaming\\ai.citrate.core\\fl-worker\\mount");
+    for p in roots {
+        assert!(dataset_root_is_agent_denied(Path::new(p)), "{p}");
+    }
+    let mount = mount_in("exp-perm-mount");
+    s.export_for_round(&id, 1, ROUND, &mount, 3_200).unwrap();
+    assert!(dataset_root_is_agent_denied(&mount));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&mount), 0o700, "the mount is owner-only");
+        assert_eq!(mode(mount.parent().unwrap()), 0o700);
+        for f in [EXPORT_MANIFEST_FILE, EXPORT_ROWS_FILE] {
+            assert_eq!(mode(&mount.join(f)), 0o400, "{f} is owner read-only");
+        }
+    }
+    #[cfg(not(unix))]
+    for f in [EXPORT_MANIFEST_FILE, EXPORT_ROWS_FILE] {
+        assert!(std::fs::metadata(mount.join(f))
+            .unwrap()
+            .permissions()
+            .readonly());
+    }
+    // No staging folder is left beside the mount.
+    assert_eq!(names_in(mount.parent().unwrap()), vec!["mount".to_string()]);
+    // A mount that is a link is never followed.
+    #[cfg(unix)]
+    {
+        s.export_end(&id, ROUND, 3_300).unwrap();
+        s.round_consent_grant(&id, ROUND_B, ROUND_WORDS, 3_400)
+            .unwrap();
+        let target = tmp("exp-perm-target");
+        let linked = mount_in("exp-perm-link");
+        std::fs::create_dir_all(linked.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&target, &linked).unwrap();
+        let e = s
+            .export_for_round(&id, 1, ROUND_B, &linked, 3_500)
+            .unwrap_err();
+        assert!(e.contains("link"), "{e}");
+        assert!(
+            names_in(&target).is_empty(),
+            "nothing written through the link"
+        );
+    }
+}
+
+#[test]
+fn export_deleted_on_withdraw_and_round_end() {
+    let d = tmp("exp-delete");
+    let kr = MemKeyring::default();
+    let s = DatasetStore::new(d.join("datasets"), &kr);
+    let (id, _, _) = two_versions(&s, "exp-delete-src");
+    let mount = mount_in("exp-delete-mount");
+
+    // 1. The round ends: the mount is deleted and the record says when and why.
+    s.round_consent_grant(&id, ROUND, ROUND_WORDS, 3_000)
+        .unwrap();
+    s.export_for_round(&id, 1, ROUND, &mount, 3_100).unwrap();
+    let ended = s
+        .export_end(&id, ROUND, 3_200)
+        .unwrap()
+        .expect("a live export");
+    assert!(
+        std::fs::symlink_metadata(&mount).is_err(),
+        "deleted at round end"
+    );
+    assert_eq!(ended.deleted_at_ms, Some(3_200));
+    assert_eq!(ended.deleted_because.as_deref(), Some("round-ended"));
+    assert_eq!(
+        s.export_end(&id, ROUND, 3_250).unwrap(),
+        None,
+        "nothing live"
+    );
+
+    // 2. The round consent is withdrawn: the mount is deleted at once and the consent is final.
+    s.export_for_round(&id, 2, ROUND, &mount, 3_300).unwrap();
+    let rc = s.round_consent_withdraw(&id, ROUND, 3_400).unwrap();
+    assert_eq!(rc.withdrawn_at_ms, Some(3_400));
+    assert!(
+        std::fs::symlink_metadata(&mount).is_err(),
+        "deleted on withdraw"
+    );
+    let last = rc.exports.last().unwrap();
+    assert_eq!(last.deleted_at_ms, Some(3_400));
+    assert_eq!(last.deleted_because.as_deref(), Some("consent-withdrawn"));
+    assert!(s.export_for_round(&id, 2, ROUND, &mount, 3_500).is_err());
+
+    // 3. A source consent the exported version uses is withdrawn: the mount is deleted too.
+    s.round_consent_grant(&id, ROUND_B, ROUND_WORDS, 3_600)
+        .unwrap();
+    s.export_for_round(&id, 2, ROUND_B, &mount, 3_700).unwrap();
+    s.consent_withdraw(&id, "c-2", 3_800).unwrap();
+    assert!(
+        std::fs::symlink_metadata(&mount).is_err(),
+        "deleted on source withdraw"
+    );
+    let rc = s.round_consents(&id).unwrap();
+    let b = rc.iter().find(|r| r.round == ROUND_B).unwrap();
+    assert_eq!(
+        b.exports.last().unwrap().deleted_because.as_deref(),
+        Some("consent-withdrawn")
+    );
+
+    // 4. Deleting the dataset deletes its live export.
+    s.export_for_round(&id, 3, ROUND_B, &mount, 3_900).unwrap();
+    s.delete(&id).unwrap();
+    assert!(
+        std::fs::symlink_metadata(&mount).is_err(),
+        "deleted with the dataset"
+    );
+
+    // 5. Conversations: the existing builder writes the trajectory layout; turning training on
+    //    conversations off deletes it, and a manifest export is never mistaken for it.
+    let hermes = tmp("exp-delete-hermes");
+    let cmount = mount_in("exp-delete-conv");
+    let e = export_conversations_for_round(&hermes, &cmount, 10).unwrap_err();
+    assert!(e.contains("off"), "{e}");
+    assert!(std::fs::symlink_metadata(&cmount).is_err());
+    crate::fl_trajectories::save(
+        &hermes,
+        &crate::fl_trajectories::TrajectorySettings {
+            enabled: true,
+            changed_at_ms: Some(1),
+        },
+    )
+    .unwrap();
+    let dir = hermes.join(crate::fl_trajectories::TRAJECTORIES_DIR);
+    std::fs::create_dir_all(&dir).unwrap();
+    let line = serde_json::json!({
+        "messages": [{"role": "user", "content": "prune when"}, {"role": "assistant", "content": "march"}],
+        "metadata": {"verifiers": ["tool_succeeded x"]}
+    })
+    .to_string();
+    std::fs::write(dir.join("s1-100.jsonl"), format!("{line}\n")).unwrap();
+    let c = export_conversations_for_round(&hermes, &cmount, 10).unwrap();
+    assert_eq!(c.examples, 1);
+    assert_eq!(
+        names_in(&cmount),
+        vec![EXPORT_TRAJECTORIES_FILE.to_string()]
+    );
+    let body = std::fs::read(cmount.join(EXPORT_TRAJECTORIES_FILE)).unwrap();
+    assert_eq!(sha256_hex(&body), c.sha256);
+    assert_eq!(
+        body,
+        format!("{line}\n").into_bytes(),
+        "the builder's bytes"
+    );
+    assert!(delete_conversation_export(&cmount).unwrap());
+    assert!(std::fs::symlink_metadata(&cmount).is_err());
+    assert!(
+        !delete_conversation_export(&cmount).unwrap(),
+        "nothing left"
+    );
+    // A dataset export in the mount is not a conversation export and stays.
+    let s2 = DatasetStore::new(d.join("datasets2"), &kr);
+    let (id2, _) = make(&s2, "exp-delete-src2");
+    s2.round_consent_grant(&id2, ROUND, ROUND_WORDS, 4_000)
+        .unwrap();
+    s2.export_for_round(&id2, 1, ROUND, &cmount, 4_100).unwrap();
+    assert!(!delete_conversation_export(&cmount).unwrap());
+    assert_eq!(names_in(&cmount).len(), 2);
+}
+
+/// Sealed at rest is unchanged: an export leaves no plaintext in the store, and the consent
+/// record (with its exports) stays sealed.
+#[test]
+fn an_export_leaves_the_store_sealed() {
+    let d = tmp("exp-sealed");
+    let kr = MemKeyring::default();
+    let s = DatasetStore::new(d.join("datasets"), &kr);
+    let (id, _) = make(&s, "exp-sealed-src");
+    s.round_consent_grant(&id, ROUND, ROUND_WORDS, 3_000)
+        .unwrap();
+    let mount = mount_in("exp-sealed-mount");
+    s.export_for_round(&id, 1, ROUND, &mount, 3_100).unwrap();
+    let store = all_bytes(&d.join("datasets"));
+    assert!(!contains(&store, SECRET.as_bytes()));
+    assert!(!contains(&store, ROUND_WORDS.as_bytes()));
+    assert!(!contains(&store, ROUND.as_bytes()));
+    assert!(contains(
+        &std::fs::read(mount.join(EXPORT_ROWS_FILE)).unwrap(),
+        b"plum-orchard-77"
+    ));
+}
+
+/// Overwrite a sealed file of a dataset (tests only, the file is owner read-only).
+fn damage(path: &Path) {
+    let _ = std::fs::remove_file(path);
+    std::fs::write(path, b"not a sealed file").unwrap();
+}
+
+/// Review of #987, B1: while the keychain cannot be reached, a delete deletes nothing, so the
+/// record of where an export's plaintext is is never lost.
+#[test]
+fn delete_is_refused_while_the_keychain_cannot_be_reached() {
+    let d = tmp("exp-deldead");
+    let kr = MemKeyring::default();
+    let s = DatasetStore::new(d.join("datasets"), &kr);
+    let (id, _) = make(&s, "exp-deldead-src");
+    s.round_consent_grant(&id, ROUND, ROUND_WORDS, 3_000)
+        .unwrap();
+    let mount = mount_in("exp-deldead-mount");
+    s.export_for_round(&id, 1, ROUND, &mount, 3_100).unwrap();
+    let ds_dir = d.join("datasets").join(&id);
+    let dead = DatasetStore::new(d.join("datasets"), &DeadKeyring).with_worker_mount(mount.clone());
+    let e = dead.delete(&id).unwrap_err();
+    assert!(e.contains("keychain"), "{e}");
+    assert!(e.contains("nothing was deleted"), "{e}");
+    assert!(ds_dir.is_dir(), "the dataset stays");
+    assert!(
+        mount.join(EXPORT_ROWS_FILE).is_file(),
+        "the export stays, still recorded"
+    );
+    // A dataset that does not exist is still named as such.
+    assert!(dead
+        .delete("ds-0000000000000000")
+        .unwrap_err()
+        .contains("no dataset"));
+    // Once the keychain answers, the export goes first and then the dataset.
+    s.delete(&id).unwrap();
+    assert!(std::fs::symlink_metadata(&mount).is_err());
+    assert!(!ds_dir.exists());
+}
+
+/// Review of #987, B1: when the export records cannot be read (consent.sealed damaged, or the
+/// key gone), the worker mount is deleted when its manifest names this dataset, anything else
+/// there is left, and without a known mount the delete is refused. With readable records, an
+/// export a crash left unrecorded is found in the mount too.
+#[test]
+fn delete_with_unreadable_export_records_checks_the_worker_mount() {
+    let d = tmp("exp-delrec");
+    let kr = MemKeyring::default();
+    let s = DatasetStore::new(d.join("datasets"), &kr);
+    let (id, _) = make(&s, "exp-delrec-src");
+    s.round_consent_grant(&id, ROUND, ROUND_WORDS, 3_000)
+        .unwrap();
+    let mount = mount_in("exp-delrec-mount");
+    s.export_for_round(&id, 1, ROUND, &mount, 3_100).unwrap();
+    let ds_dir = d.join("datasets").join(&id);
+    damage(&ds_dir.join("consent.sealed"));
+
+    // 1. The mount is not known: refused, both stay.
+    let e = s.delete(&id).unwrap_err();
+    assert!(e.contains("cannot be ruled out"), "{e}");
+    assert!(ds_dir.is_dir());
+    assert!(mount.join(EXPORT_ROWS_FILE).is_file());
+
+    // 2. A mount whose manifest does not parse cannot be told apart from this export: refused.
+    let odd = mount_in("exp-delrec-odd");
+    std::fs::create_dir_all(&odd).unwrap();
+    std::fs::write(odd.join(EXPORT_MANIFEST_FILE), b"{ not json").unwrap();
+    let e = DatasetStore::new(d.join("datasets"), &kr)
+        .with_worker_mount(odd.clone())
+        .delete(&id)
+        .unwrap_err();
+    assert!(e.contains("does not parse"), "{e}");
+    assert!(ds_dir.is_dir());
+
+    // 3. The mount known and naming this dataset: the export goes first, then the dataset.
+    let known = DatasetStore::new(d.join("datasets"), &kr).with_worker_mount(mount.clone());
+    known.delete(&id).unwrap();
+    assert!(
+        std::fs::symlink_metadata(&mount).is_err(),
+        "the export went first"
+    );
+    assert!(!ds_dir.exists(), "then the dataset");
+
+    // 4. A mount naming another dataset is left by a delete whose records cannot be read.
+    let (other, _) = make(&s, "exp-delrec-other");
+    s.round_consent_grant(&other, ROUND, ROUND_WORDS, 3_200)
+        .unwrap();
+    s.export_for_round(&other, 1, ROUND, &mount, 3_300).unwrap();
+    let (plain, _) = make(&s, "exp-delrec-plain");
+    damage(&d.join("datasets").join(&plain).join("consent.sealed"));
+    known.delete(&plain).unwrap();
+    assert!(
+        mount.join(EXPORT_ROWS_FILE).is_file(),
+        "another dataset's export is left"
+    );
+
+    // 5. Readable records, but the export's record was never written (a crash between putting
+    //    it in place and recording it): the mount naming the dataset is still deleted.
+    let keys = s.need_keys().unwrap();
+    let mut doc = s.consent_doc(&keys, &other).unwrap();
+    doc.rounds.clear();
+    s.save_consent(&keys, &other, &doc).unwrap();
+    known.delete(&other).unwrap();
+    assert!(
+        std::fs::symlink_metadata(&mount).is_err(),
+        "the orphan export is deleted"
+    );
+
+    // 6. The key is gone: the records cannot be read, the known mount naming it is deleted.
+    let d3 = tmp("exp-delrec-nokey");
+    let kr3 = MemKeyring::default();
+    let s3 = DatasetStore::new(d3.join("datasets"), &kr3).with_worker_mount(mount.clone());
+    let (id3, _) = make(&s3, "exp-delrec-src3");
+    s3.round_consent_grant(&id3, ROUND, ROUND_WORDS, 4_000)
+        .unwrap();
+    s3.export_for_round(&id3, 1, ROUND, &mount, 4_100).unwrap();
+    kr3.delete(KEY_ACCOUNT).unwrap();
+    s3.delete(&id3).unwrap();
+    assert!(std::fs::symlink_metadata(&mount).is_err());
+    assert!(!d3.join("datasets").join(&id3).exists());
+}
+
+/// Review of #987, B2: a source-consent withdrawal deletes the live export before it reads or
+/// writes any version, so a damaged latest version or a failed write never leaves the plaintext
+/// of the withdrawn rows in the mount. The consent stays in force for the retry.
+#[test]
+fn a_withdrawal_deletes_the_export_before_any_version_read_or_write() {
+    let d = tmp("exp-wdfirst");
+    let kr = MemKeyring::default();
+    let s = DatasetStore::new(d.join("datasets"), &kr);
+    let (id, _, _) = two_versions(&s, "exp-wdfirst-src");
+    s.round_consent_grant(&id, ROUND, ROUND_WORDS, 3_000)
+        .unwrap();
+    let mount = mount_in("exp-wdfirst-mount");
+    s.export_for_round(&id, 2, ROUND, &mount, 3_100).unwrap();
+
+    // 1. The new version cannot be written (a folder where its manifest goes).
+    let blocker = d.join("datasets").join(&id).join("v3.manifest.sealed");
+    std::fs::create_dir_all(&blocker).unwrap();
+    assert!(s.consent_withdraw(&id, "c-2", 3_200).is_err());
+    assert!(
+        std::fs::symlink_metadata(&mount).is_err(),
+        "the plaintext went before the failing write"
+    );
+    let rc = s.round_consents(&id).unwrap();
+    let last = rc[0].exports.last().unwrap();
+    assert_eq!(last.deleted_at_ms, Some(3_200));
+    assert_eq!(last.deleted_because.as_deref(), Some("consent-withdrawn"));
+    let c2 = |s: &DatasetStore<'_>| {
+        s.consent_list(&id)
+            .unwrap()
+            .into_iter()
+            .find(|c| c.id == "c-2")
+            .unwrap()
+    };
+    assert_eq!(c2(&s).withdrawn_at_ms, None, "the consent stays in force");
+    std::fs::remove_dir_all(&blocker).unwrap();
+    let w = s.consent_withdraw(&id, "c-2", 3_300).unwrap();
+    assert_eq!(w.new_version.map(|v| v.version), Some(3), "the retry works");
+    assert_eq!(c2(&s).withdrawn_at_ms, Some(3_300));
+
+    // 2. The latest version is damaged: the read fails, the export is already gone.
+    let (id2, _, _) = two_versions(&s, "exp-wdfirst-src2");
+    s.round_consent_grant(&id2, ROUND, ROUND_WORDS, 4_000)
+        .unwrap();
+    s.export_for_round(&id2, 2, ROUND, &mount, 4_100).unwrap();
+    damage(&d.join("datasets").join(&id2).join("v2.manifest.sealed"));
+    assert!(s.consent_withdraw(&id2, "c-2", 4_200).is_err());
+    assert!(
+        std::fs::symlink_metadata(&mount).is_err(),
+        "a damaged latest version never keeps the plaintext"
+    );
+    let rc = s.round_consents(&id2).unwrap();
+    assert_eq!(rc[0].exports[0].deleted_at_ms, Some(4_200));
+}

@@ -25,13 +25,24 @@ describe("CODEOWNERS is generated from the v60 ownership map", () => {
   it("keeps the owner-pinned sign-off path as the last rule (last match wins)", () => {
     const rules = read(".github/CODEOWNERS").split("\n").filter((l) => l.trim() && !l.startsWith("#"));
     expect(rules[0]).toBe("* @CitrateNetwork/maintainers");
-    expect(rules.at(-1)).toBe("/release/signoffs/ @SaulBuilds");
+    expect(rules.at(-1)).toBe("/release/signoffs/ @CitrateNetwork/maintainers");
+  });
+
+  it("owns every path through the maintainers team, never one personal account", () => {
+    // Owner decision 2026-11-28 (#838): agent PRs are opened from the owner's account and GitHub
+    // never lets an author approve their own PR, so a path pinned to that account alone could not
+    // be approved. Every rule, owner-pinned tail rules included, names the maintainers team.
+    const rules = read(".github/CODEOWNERS").split("\n").filter((l) => l.trim() && !l.startsWith("#"));
+    for (const r of rules) expect(r.split(/\s+/).slice(1), r).toEqual(["@CitrateNetwork/maintainers"]);
+    const { tail } = parseMap(read(".agentile/v60-ownership.map"));
+    expect(tail.length).toBeGreaterThan(0);
+    for (const t of tail) expect(t.owners, t.pattern).toEqual(["@CitrateNetwork/maintainers"]);
   });
 
   it("owner-pins the LQ tripwire registry, its check, its test and its workflow after every lane rule", () => {
     // LQ-WP03: a registered tripwire goes only for a stricter replacement. Whoever can edit the
     // registry, the check, the check's own tests or the workflow can weaken that, so the owner
-    // approves every change to them (GitHub accepts any one listed owner: only @SaulBuilds here).
+    // approves every change to them (owner decision 2026-11-28: the maintainers team).
     const pinned = [
       "/.agentile/coverage/tripwires.json",
       "/.agentile/coverage/TRIPWIRES.md",
@@ -40,15 +51,16 @@ describe("CODEOWNERS is generated from the v60 ownership map", () => {
       "/.github/workflows/lq-tripwires.yml",
     ];
     const rules = read(".github/CODEOWNERS").split("\n").filter((l) => l.trim() && !l.startsWith("#"));
-    const lastLaneRule = rules.findLastIndex((l) => l.endsWith(" @CitrateNetwork/maintainers"));
+    const { tail } = parseMap(read(".agentile/v60-ownership.map"));
+    const tailPaths = new Set(tail.map((t) => t.pattern));
+    const lastLaneRule = rules.findLastIndex((l) => !tailPaths.has(l.split(/\s+/)[0]));
     for (const p of pinned) {
-      const at = rules.indexOf(`${p} @SaulBuilds`);
+      const at = rules.lastIndexOf(`${p} @CitrateNetwork/maintainers`);
       expect(at, p).toBeGreaterThan(lastLaneRule);
       // No later rule for the same path can take it back from the owner.
       expect(rules.slice(at + 1).some((l) => l.split(/\s+/)[0] === p), p).toBe(false);
     }
-    const { tail } = parseMap(read(".agentile/v60-ownership.map"));
-    for (const p of pinned) expect(tail, p).toContainEqual({ pattern: p, owners: ["@SaulBuilds"] });
+    for (const p of pinned) expect(tail, p).toContainEqual({ pattern: p, owners: ["@CitrateNetwork/maintainers"] });
   });
 
   it("pins every LQ guard to the maintainers team after every lane rule, so no LQ check can approve a change to itself", () => {
@@ -69,8 +81,8 @@ describe("CODEOWNERS is generated from the v60 ownership map", () => {
       expect(tailRules, p).toContain(`${p} ${team}`);
       expect(tail, p).toContainEqual({ pattern: p, owners: [team] });
     }
-    // Every tail row names exactly one owner: the team (LQ guards) or the owner (LQ-WP03, MESH-2).
-    for (const l of tailRules) expect([[team], ["@SaulBuilds"]], l).toContainEqual(l.split(/\s+/).slice(1));
+    // Every tail row names exactly one owner, the team (owner decision 2026-11-28, #838): no personal pin.
+    for (const l of tailRules) expect(l.split(/\s+/).slice(1), l).toEqual([team]);
     // For the files that exist today, the last matching rule (GitHub's semantics) is a tail row.
     const re = (pat) => {
       let body = pat.slice(1);
@@ -473,6 +485,38 @@ describe("lane-guard workflow", () => {
       expect(runGuard(tmp, "fix/055-sidecar-flake").ok).toBe(true);
     } finally {
       rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  // L0-WP01o: a branch that is not feat/v60-* is judged as no lane through the real step (the gap
+  // the Steer port went through, #963 to #965); the PR number and author reach the checker.
+  it("a branch with no lane may change only unclaimed files, through the real step", () => {
+    const { tmp, git, put } = scratchPr("lane-guard-nolane-", { baseHasPolicy: true, baseFiles: { "Cargo.lock": "# v1\n" } });
+    try {
+      put("src/shell/store.ts", "export const store = 2;\n");
+      git("add", "-A");
+      git("commit", "-q", "-m", "a fix/ branch edits the L0 store");
+      mergeIntoMain(git);
+      const r = runGuard(tmp, "fix/691-steer-2-chat", undefined, { PR_NUMBER: "964", PR_AUTHOR: "SaulBuilds" });
+      expect(r.ok, r.out).toBe(false);
+      expect(r.out).toContain("src/shell/store.ts (owner: l0)");
+      expect(r.out).not.toContain("does not apply");
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+    const bot = scratchPr("lane-guard-bot-", { baseHasPolicy: true, baseFiles: { "Cargo.lock": "# v1\n" } });
+    try {
+      bot.put("Cargo.lock", "# v2\n");
+      bot.git("add", "-A");
+      bot.git("commit", "-q", "-m", "dependabot bumps a lockfile");
+      mergeIntoMain(bot.git);
+      const ok = runGuard(bot.tmp, "dependabot/cargo/zip-9.0.6", undefined, { PR_NUMBER: "1", PR_AUTHOR: "dependabot[bot]" });
+      expect(ok.ok, ok.out).toBe(true);
+      const human = runGuard(bot.tmp, "dependabot/cargo/zip-9.0.6", undefined, { PR_NUMBER: "1", PR_AUTHOR: "SaulBuilds" });
+      expect(human.ok, human.out).toBe(false);
+      expect(human.out).toContain("Cargo.lock (owner: l0)");
+    } finally {
+      rmSync(bot.tmp, { recursive: true, force: true });
     }
   });
 
