@@ -21,6 +21,7 @@ pub(crate) mod engine;
 pub(crate) mod envelope;
 pub(crate) mod ipc;
 pub(crate) mod level;
+pub(crate) mod quarantine;
 pub(crate) mod record;
 pub(crate) mod sandbox_launch;
 pub(crate) mod store;
