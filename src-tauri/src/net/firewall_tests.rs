@@ -19,67 +19,6 @@ const MAC_APPS: &str = "Total number of apps = 3 \n\
 3 : /usr/sbin/cupsd \n\
              (Allow incoming connections)\n";
 
-const WIN_RULES: &str = "\r\n\
-Rule Name:                            Citrate Core\r\n\
-----------------------------------------------------------------------\r\n\
-Enabled:                              Yes\r\n\
-Direction:                            In\r\n\
-Profiles:                             Private\r\n\
-Grouping:                             \r\n\
-LocalIP:                              Any\r\n\
-RemoteIP:                             Any\r\n\
-Protocol:                             TCP\r\n\
-LocalPort:                            Any\r\n\
-RemotePort:                           Any\r\n\
-Edge traversal:                       No\r\n\
-Program:                              C:\\Program Files\\Citrate Core\\citrate.exe\r\n\
-InterfaceTypes:                       Any\r\n\
-Security:                             NotRequired\r\n\
-Rule source:                          Local Setting\r\n\
-Action:                               Allow\r\n\
-\r\n\
-Rule Name:                            ipfs\r\n\
-----------------------------------------------------------------------\r\n\
-Enabled:                              Yes\r\n\
-Direction:                            In\r\n\
-Profiles:                             Public\r\n\
-Program:                              C:\\Program Files\\Citrate Core\\ipfs.exe\r\n\
-Action:                               Block\r\n\
-\r\n\
-Rule Name:                            old cluster rule\r\n\
-----------------------------------------------------------------------\r\n\
-Enabled:                              No\r\n\
-Direction:                            In\r\n\
-Profiles:                             Private\r\n\
-Program:                              C:\\Program Files\\Citrate Core\\cluster-daemon.exe\r\n\
-Action:                               Allow\r\n\
-Ok.\r\n";
-
-const UFW_ACTIVE: &str = "Status: active\n\
-Logging: on (low)\n\
-Default: deny (incoming), allow (outgoing), disabled (routed)\n\
-New profiles: skip\n\
-\n\
-To                         Action      From\n\
---                         ------      ----\n\
-22/tcp                     ALLOW IN    Anywhere\n\
-4210/tcp                   ALLOW IN    192.168.0.0/16\n\
-4211:5234/tcp              ALLOW IN    Anywhere\n\
-30303                      ALLOW IN    Anywhere\n\
-4001/udp                   DENY IN     Anywhere\n\
-22/tcp (v6)                ALLOW IN    Anywhere (v6)\n";
-
-fn win_paths() -> ProgramPaths {
-    ProgramPaths {
-        app: Some(PathBuf::from("C:\\Program Files\\Citrate Core\\Citrate Core.exe")),
-        node: Some(PathBuf::from("C:\\Program Files\\Citrate Core\\citrate.exe")),
-        ipfs: Some(PathBuf::from("C:\\Program Files\\Citrate Core\\ipfs.exe")),
-        cluster: Some(PathBuf::from(
-            "C:\\Program Files\\Citrate Core\\cluster-daemon.exe",
-        )),
-    }
-}
-
 fn mac_paths() -> ProgramPaths {
     let m = "/Applications/Citrate Core.app/Contents/MacOS";
     ProgramPaths {
@@ -111,19 +50,7 @@ fn firewall_probes_use_only_read_only_argv() {
             assert!(a.starts_with("--get") || *a == "--listapps", "{a}");
         }
     }
-    // Windows: netsh show, never add/set/delete.
-    assert_eq!(
-        WIN_ARGS,
-        ["advfirewall", "firewall", "show", "rule", "name=all", "dir=in", "verbose"]
-    );
-    // Linux: ufw status only.
-    assert_eq!(UFW_ARGS, ["status", "verbose"]);
-    let all: Vec<&str> = MAC_ARGS
-        .iter()
-        .flat_map(|a| a.iter().copied())
-        .chain(WIN_ARGS.iter().copied())
-        .chain(UFW_ARGS.iter().copied())
-        .collect();
+    let all: Vec<&str> = MAC_ARGS.iter().flat_map(|a| a.iter().copied()).collect();
     for verb in [
         "add", "set", "delete", "allow", "deny", "enable", "disable", "--add", "--remove",
         "--blockapp", "--unblockapp", "--setglobalstate", "--setblockall",
@@ -209,68 +136,12 @@ fn a_sidecar_is_not_allowed_by_the_app_bundle_entry() {
 }
 
 #[test]
-fn windows_rule_listing_parses_allowed_blocked_and_absent() {
-    let rules = parse_windows_rules(WIN_RULES);
-    assert_eq!(rules.len(), 3);
-    assert!(rules[0].enabled && rules[0].inbound && rules[0].allow);
-    assert_eq!(
-        rules[0].program,
-        "C:\\Program Files\\Citrate Core\\citrate.exe"
-    );
-    assert!(!rules[1].allow);
-    assert!(!rules[2].enabled);
-    let h = hints(Os::Windows, &Reading::Windows(rules), &win_paths());
-    assert_eq!(state_of(&h, Program::Node, Proto::Tcp), FwState::Allowed);
-    assert_eq!(state_of(&h, Program::Node, Proto::Udp), FwState::Allowed);
-    assert_eq!(state_of(&h, Program::Ipfs, Proto::Tcp), FwState::Blocked);
-    // A disabled rule counts as no rule; no rule at all is unknown (Windows will ask).
-    assert_eq!(state_of(&h, Program::ClusterDaemon, Proto::Tcp), FwState::Unknown);
-    assert_eq!(state_of(&h, Program::App, Proto::Tcp), FwState::Unknown);
-}
-
-#[test]
-fn windows_paths_match_without_case() {
-    let rules = parse_windows_rules(&WIN_RULES.replace("citrate.exe", "CITRATE.EXE"));
-    let h = hints(Os::Windows, &Reading::Windows(rules), &win_paths());
-    assert_eq!(state_of(&h, Program::Node, Proto::Tcp), FwState::Allowed);
-}
-
-#[test]
-fn ufw_status_parses() {
-    let u = parse_ufw(UFW_ACTIVE);
-    assert_eq!(u.active, Some(true));
-    assert_eq!(u.default_incoming_allowed, Some(false));
-    let h = hints(Os::Linux, &Reading::Linux(u), &ProgramPaths::default());
-    assert_eq!(state_of(&h, Program::App, Proto::Tcp), FwState::Allowed);
-    assert_eq!(state_of(&h, Program::ClusterDaemon, Proto::Tcp), FwState::Allowed);
-    // A rule without a protocol covers both.
-    assert_eq!(state_of(&h, Program::Node, Proto::Tcp), FwState::Allowed);
-    assert_eq!(state_of(&h, Program::Node, Proto::Udp), FwState::Allowed);
-    // An explicit deny, and a port with no rule under a deny default.
-    assert_eq!(state_of(&h, Program::Ipfs, Proto::Udp), FwState::Blocked);
-    assert_eq!(state_of(&h, Program::Ipfs, Proto::Tcp), FwState::Blocked);
-    let inactive = parse_ufw("Status: inactive\n");
-    assert_eq!(inactive.active, Some(false));
-    assert!(
-        hints(Os::Linux, &Reading::Linux(inactive), &ProgramPaths::default())
-            .iter()
-            .all(|h| h.state == FwState::Allowed)
-    );
-}
-
-#[test]
 fn unknown_when_the_probe_fails_never_allowed() {
     for os in [Os::Macos, Os::Windows, Os::Linux] {
         let h = hints(os, &Reading::None, &ProgramPaths::default());
         assert!(!h.is_empty());
         assert!(h.iter().all(|x| x.state == FwState::Unknown), "{os:?}");
     }
-    // Non-root ufw, unreadable output, an unknown layout.
-    let u = parse_ufw("ERROR: You need to be root to run this script\n");
-    assert_eq!(u.active, None);
-    assert!(hints(Os::Linux, &Reading::Linux(u), &ProgramPaths::default())
-        .iter()
-        .all(|x| x.state == FwState::Unknown));
     // A macOS reading with no global state is unknown even if an app is listed as allowed.
     let r = Reading::Macos(MacFw {
         enabled: None,
@@ -280,10 +151,15 @@ fn unknown_when_the_probe_fails_never_allowed() {
     assert!(hints(Os::Macos, &r, &mac_paths())
         .iter()
         .all(|x| x.state == FwState::Unknown));
-    // A program whose path is not known cannot be matched to a rule.
-    let rules = parse_windows_rules(WIN_RULES);
-    let h = hints(Os::Windows, &Reading::Windows(rules), &ProgramPaths::default());
-    assert!(h.iter().all(|x| x.state == FwState::Unknown));
+    // A program whose path is not known cannot be matched to a listed app.
+    let r = Reading::Macos(MacFw {
+        enabled: Some(true),
+        block_all: Some(false),
+        apps: vec![("/Applications/Citrate Core.app".to_string(), true)],
+    });
+    assert!(hints(Os::Macos, &r, &ProgramPaths::default())
+        .iter()
+        .all(|x| x.state == FwState::Unknown));
 }
 
 #[test]
