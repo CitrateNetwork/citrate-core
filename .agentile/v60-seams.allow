@@ -94,6 +94,9 @@ l0-wp09 src-tauri/src/oauth_client/mod.rs
 # L0-WP09d (L6-WP06 follow-up): MCP_REMOTE_AUTH gets its row; its `// @flag` marker goes right
 # above the const in L6's mcp_auth/mod.rs and the doc comment names the row. No code change.
 l0-wp09d src-tauri/src/mcp_auth/mod.rs
+# L6-WP18 review (#990): L1's routed-launch check becomes pub(crate) so the sign-in records ask the
+# launch path itself whether a proxy-key sign-in can run (Rule 9). Visibility only.
+l0-wp09d src-tauri/src/agent_runtime_ipc.rs
 
 # L0-WP01l setup rail mount (lanes/L3_SHELL_ONBOARDING_NAV_NOTIFY.md 2.2: "L4 mounts
 # <SetupRailCard /> from src/setup/ in the rail slot"; no L4 WP carries it). Adds the L3 setup
