@@ -54,8 +54,12 @@ python3 -I scripts/ci/lq/consensus-source-fingerprint.py --chain <citrate-chain 
     and the build scripts of class A crates), and file reads inside `macro_rules` macros of registry
     crates (Cargo.lock pins their versions and checksums, not the files a macro names).
   - In every crate the node links, a `macro_rules` body may not contain an include macro, call a
-    metavariable as a macro (`$m!`), declare a file module, or carry a path attribute: rustc
-    resolves those where the macro is invoked.
+    metavariable as a macro (`$m!`, `$($m)::+!`), declare a file module, or carry a path attribute:
+    rustc resolves those where the macro is invoked. Token rules back this up, since macro_rules
+    cannot build a name from pieces: an `include*` name outside an `include*!(literal)` call, a
+    `mod` that is not `mod name;` or `mod name {`, and `path = "..."` outside an attribute are
+    refused, and so is `paste` (it does build identifiers from pieces; the chain does not use it).
+    Proc macros in general remain outside what the lint can see.
   - On 68434069, 72c8e029 and 98c513ec nothing is included beyond class A.
 - `promoted`: directories of workspace crates in the node's Cargo.lock closure that are in neither
   class (today `core/security/`, `crates/citrate-commd-fold/`, `crates/citrate-commd-verify/`, which

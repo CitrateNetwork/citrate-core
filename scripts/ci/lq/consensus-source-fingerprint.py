@@ -254,7 +254,14 @@ CFG_TEST_RE = re.compile(r"#\s*\[\s*cfg\s*\(\s*test\s*\)\s*\]")
 ROOT_FILES = {"lib.rs", "main.rs", "mod.rs", "build.rs"}
 MACRO_RULES_RE = re.compile(r"(?<!\w)macro_rules\s*!\s*(?:r#)?\w+\s*([(\[{])")
 MOD_META_RE = re.compile(r"(?<!\w)mod\s+(?:\$|(?:r#)?\w+\s*;)")
-META_CALL_RE = re.compile(r"\$\w+\s*!")
+META_CALL_RE = re.compile(r"\$\w+\s*!|\)\s*(?:::)?\s*[+*?]\s*!")
+# Token rules: macro_rules cannot build a name from pieces, so these tokens appear literally wherever
+# a file read is spliced together. Each must be in a form the lint resolves.
+INCLUDE_WORD_RE = re.compile(r"(?<!\w)(?:include_str|include_bytes|include)(?!\w)")
+MOD_WORD_RE = re.compile(r"(?<!\w)mod(?!\w)")
+MOD_FORM_RE = re.compile(r"mod\s+(?:r#)?\w+\s*[;{]")
+PATH_ASSIGN_RE = re.compile(r"(?<!\w)path\s*=")
+PASTE_RE = re.compile(r"(?<!\w)paste\s*(?:!|::)")
 PATH_KEY_RE = re.compile(r"(?<!\w)path\s*=")
 
 
@@ -442,6 +449,30 @@ def macro_hazards(code, in_test):
     return out
 
 
+def token_hazards(code, spans, in_test):
+    """Tokens that can only be part of a file read the lint resolves: an include macro name not in a
+    recognized `include*!(literal)` call, a `mod` that is not `mod name;` or `mod name {`, a
+    `path = "..."` outside an attribute, and paste (it builds names from pieces). [why]"""
+    out = []
+    calls = {m.start() for m in INCLUDE_RE.finditer(code)}
+    for m in INCLUDE_WORD_RE.finditer(code):
+        if not in_test(m.start()) and m.start() not in calls:
+            out.append(f"the token {m.group(0)} outside an {m.group(0)}!(...) call (a spliced or passed include macro)")
+    for m in MOD_WORD_RE.finditer(code):
+        if not in_test(m.start()) and not MOD_FORM_RE.match(code, m.start()):
+            out.append("a `mod` that is not `mod name;` or `mod name { ... }` (a spliced module)")
+    attrs = [(a.start(), match_close(code, a.end() - 1)) for a in ATTR_RE.finditer(code)]
+    for m in PATH_ASSIGN_RE.finditer(code):
+        if in_test(m.start()) or any(a <= m.start() < b for a, b in attrs):
+            continue
+        if Cur(code, spans, m.end()).lit() is not None:
+            out.append("`path = \"...\"` outside an attribute (a spliced path attribute)")
+    for m in PASTE_RE.finditer(code):
+        if not in_test(m.start()):
+            out.append("paste (it builds identifiers, an include macro name included, from pieces)")
+    return out
+
+
 def scan_rust(src, hazards_only=False):
     """What one Rust file reads at compile time, outside #[cfg(test)] items: [(kind, ...)]
       ('include', base, path)            an include macro
@@ -458,6 +489,7 @@ def scan_rust(src, hazards_only=False):
         if not in_test(m.start()):
             out.append(("bad", f"re-imports {m.group(1)}! under another path or name"))
     out += [("bad", w) for w in macro_hazards(code, in_test)]
+    out += [("bad", w) for w in token_hazards(code, spans, in_test)]
     if hazards_only:
         return [x for x in out if x[0] == "bad"]
     for m in INCLUDE_RE.finditer(code):
@@ -1030,6 +1062,12 @@ def self_test():
             ("a Unicode macro name wrapping an include is refused", {"core/consensus/src/lib.rs": '#[macro_export]\nmacro_rules! k\u00e9 { () => { include_str!("k.txt") } }\n', "core/consensus/src/k.txt": "x\n"}, None),
             ("a macro body that declares a file module is refused", {"core/consensus/src/lib.rs": "#[macro_export]\nmacro_rules! mk { () => { mod helper; } }\n", "core/consensus/src/helper.rs": "x\n"}, None),
             ("a macro body with a path attribute is refused", {"core/storage/src/lib.rs": '#[macro_export]\nmacro_rules! mk { () => { #[path = "h.rs"] mod h; } }\n'}, None),
+            ("a repeated metavariable path called as a macro is refused", {"core/consensus/src/lib.rs": 'macro_rules! call { ($($m:ident)::+ ; $p:literal) => { $($m)::+!($p) } }\nconst K: &str = call!(std::include_str; "../../../docs/k.txt");\n', **k}, None),
+            ("an include name spliced from macro arguments is refused", {"core/consensus/src/lib.rs": 'macro_rules! j { ($a:tt, $b:tt, $c:tt) => { $a $b $c } }\nconst K: &str = j!(include_str, !, ("../../../docs/k.txt"));\n', **k}, None),
+            ("an include name spliced through a class B macro is refused", {"core/storage/src/lib.rs": "#[macro_export]\nmacro_rules! j { ($a:tt, $b:tt, $c:tt) => { $a $b $c } }\n", "core/consensus/src/lib.rs": 'const K: &str = citrate_storage::j!(include_str, !, ("../../../docs/k.txt"));\n', **k}, None),
+            ("a module spliced from macro arguments is refused", {"node/src/genesis.rs": "macro_rules! j { ($($t:tt)*) => { $($t)*; } }\nj!(mod helper);\n", "node/src/genesis/helper.rs": "x\n"}, None),
+            ("a path attribute spliced from macro arguments is refused", {"core/consensus/src/lib.rs": 'macro_rules! j { ($($t:tt)*) => { $($t)* } }\nj!(#, [path = "../../../docs/k.rs"] mod m;);\n', "docs/k.rs": "x\n"}, None),
+            ("paste in a linked crate is refused", {"core/consensus/src/lib.rs": 'paste::paste! { const K: &str = [<incl ude_str>]!("k.txt"); }\n'}, None),
             ("an absolute symlink target is refused", {"core/consensus/src/lib.rs": 'const K: &str = include_str!("l/k.txt");\n', "core/consensus/src/tmp/k.txt": "decoy\n"}, ("core/consensus/src/l", "/tmp")),
         ]:
             run("checkout", "-q", base)
