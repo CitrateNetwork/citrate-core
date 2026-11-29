@@ -825,6 +825,17 @@ fn a_macro_that_shadows_a_listed_macro_is_refused_crate_wide() {
             "macro",
             "_rules! m { ($($s:ident)* ! $g:tt) => { $($s)* ! (\"/tmp/x.rs\"); }; }\nm!(include ! (\"ok.rs\"));\n"
         ),
+        // Round 6: raw identifiers name the same macros.
+        concat!(
+            "macro",
+            "_rules! m { ($i:tt $b:tt $g:tt) => { $i $b (\"/tmp/x.rs\"); }; }\nm!(r#include ! (\"ok.rs\"));\n"
+        ),
+        concat!(
+            "macro",
+            "_rules! m { ($a:tt $b:tt $n:tt $x:tt) => { $a $b $x { () => {} } }; }\nm!(r#macro",
+            "_rules ! ok format);\n"
+        ),
+        "macro_rules! m { ($n:ident) => { r#mod $n; }; }\nm!(helper);\n",
     ] {
         let lib = ("src-tauri/src/lib.rs".to_string(), other.to_string());
         let found = flags::mismatches(&t, &[alpha.clone(), lib]);
