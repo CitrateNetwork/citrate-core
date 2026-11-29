@@ -13,3 +13,16 @@
   border-radius: 12px 12px 4px 12px;
   padding: 8px 12px;
 }
+
+/* L4-WP14: "Jump to latest" floats over the bottom of the transcript, outside the live log. */
+.chat-jump-anchor { position: relative; height: 0; flex-shrink: 0; }
+.chat-jump-latest {
+  position: absolute;
+  bottom: 8px;
+  left: 50%;
+  transform: translateX(-50%);
+  border-radius: 999px;
+  background: var(--srf-1);
+  border: 1px solid var(--line-2);
+  z-index: 1;
+}
