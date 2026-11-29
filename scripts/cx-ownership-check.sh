@@ -302,6 +302,12 @@ selftest() {
   check fail l4 src/fl/groupRoundCardsFlagOff.test.tsx
   check fail l4 src/fl/__snapshots__/flFoundation.test.tsx.snap A
   check fail l5 src/fl/__snapshots__/groupRoundCardsFlagOff.test.tsx.snap
+  # L0-WP01w (seam for L4-WP16, collapsible step cards): the Hermes chat board test is shared l0,l4
+  # because WP16 changes its "finished run collapses" case; every other src/components test stays put.
+  check pass l4 src/components/hermesChatBoard.test.tsx
+  check pass l0 src/components/hermesChatBoard.test.tsx
+  check fail l4 src/components/hermesChatBranch.test.tsx
+  check fail l1 src/components/hermesChatBoard.test.tsx
   check pass l2 src-tauri/formal/WebSigningBudgetB3.tla A # L0-WP01g: the new B-3 model files
   check pass l2 src-tauri/formal/WebSigningBudgetB3_Deploys.cfg
   check pass l2 src-tauri/formal/WebSigningBudgetB3.md
