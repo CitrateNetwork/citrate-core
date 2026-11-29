@@ -1,7 +1,8 @@
-# Sidecar builds for macOS on GitHub-hosted runners (owner decision 2026-11-29, #1006 / #1038):
-# the macOS pin of a cargo sidecar is built and fingerprinted here, the same way the Linux and
-# Windows legs are (release.yml dry run, release-windows.yml `sidecar`), instead of on the release
-# Mac. Nothing is uploaded to runtime-deps and nothing is signed: this job records the bytes and
+# Sidecar pins built on GitHub-hosted runners (owner decision 2026-11-29, #1006 / #1038): the
+# macOS pin of a cargo sidecar is built and fingerprinted here instead of on the release Mac, and
+# the Linux legs the same way (x86_64 on ubuntu-22.04, the glibc 2.35 floor the build host had;
+# aarch64 on ubuntu-24.04-arm, as release.yml's dry run). Windows stays release-windows.yml's
+# `sidecar` job. Nothing is uploaded to runtime-deps and nothing is signed: this job records the bytes and
 # their provenance as a run artifact, and a reviewed pin PR copies the sha256 into
 # src-tauri/runtime-deps.sha256 and the run into release/components.json `evidence`. The release
 # signing ceremony is unchanged (Tauri signs the externalBin at bundle time).
@@ -15,7 +16,7 @@
 # Runs: workflow_dispatch (component, rev), and on a pull request that changes this file. A pull
 # request run builds the rev REV_IN names, so the first run happens on its own PR, before the file is on the
 # default branch (2026-11-29: hermes at citrate-agent-runtime 7b8d06ff, the pin for core #1006).
-name: sidecar macOS
+name: sidecar pins
 
 on:
   workflow_dispatch:
@@ -30,13 +31,13 @@ on:
         default: ""
   pull_request:
     paths:
-      - ".github/workflows/sidecar-macos.yml"
+      - ".github/workflows/sidecar-pins.yml"
 
 permissions:
   contents: read
 
 concurrency:
-  group: sidecar-macos-${{ github.ref }}
+  group: sidecar-pins-${{ github.ref }}
   cancel-in-progress: false
 
 env:
@@ -49,14 +50,18 @@ env:
 jobs:
   build:
     name: ${{ github.event.inputs.component || 'hermes-sidecar' }} (${{ matrix.target }})
-    # macos-15 is what macos-latest resolves to today; pinned like release.yml, so an image move
-    # never changes a fingerprint silently.
-    runs-on: macos-15
+    # macos-15 is what macos-latest resolves to today; images are pinned like release.yml, so an
+    # image move never changes a fingerprint silently.
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
-        target: [aarch64-apple-darwin, x86_64-apple-darwin]
+        include:
+          - { target: aarch64-apple-darwin, runner: macos-15 }
+          - { target: x86_64-apple-darwin, runner: macos-15 }
+          - { target: x86_64-unknown-linux-gnu, runner: ubuntu-22.04 }
+          - { target: aarch64-unknown-linux-gnu, runner: ubuntu-24.04-arm }
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -64,11 +69,21 @@ jobs:
 
       # The same Xcode release.yml pins (the SDK, clang and strip come from it).
       - name: Select Xcode 16.4
+        if: runner.os == 'macOS'
         run: |
           set -euo pipefail
           sudo xcode-select -s /Applications/Xcode_16.4.app/Contents/Developer
           xcodebuild -version
           echo "macOS SDK $(xcrun --sdk macosx --show-sdk-version)"
+
+      # The packages release.yml's Linux jobs install for the sidecar graphs.
+      - name: Linux build packages
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y libssl-dev pkg-config clang libclang-dev cmake protobuf-compiler
+          ldd --version | head -1
 
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
         with:
@@ -148,9 +163,9 @@ jobs:
           digest="${digests[0]}"
           asset="$NAME-$TARGET-${REV:0:12}"
           (cd out && shasum -a 256 "$asset" > "$asset.sha256")
-          printf '%s  %s  %s@%s  toolchain=%s  sha256=%s  reproduced=2-clean-builds  runner=%s/%s  xcode=%s  run=%s/%s/actions/runs/%s\n' \
+          printf '%s  %s  %s@%s  toolchain=%s  sha256=%s  reproduced=2-clean-builds  runner=%s/%s  sdk=%s  run=%s/%s/actions/runs/%s\n' \
             "$TARGET" "$COMPONENT" "$REPO" "$REV" "$RUST_TOOLCHAIN" "$digest" \
-            "${ImageOS:-macos}" "${ImageVersion:-unknown}" "$(xcodebuild -version | head -1 | tr ' ' '-')" \
+            "${ImageOS:-unknown}" "${ImageVersion:-unknown}" "$(if command -v xcodebuild >/dev/null; then xcodebuild -version | head -1 | tr ' ' '-'; else ldd --version | head -1 | tr ' ' '-'; fi)" \
             "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" > "out/$asset.PROVENANCE.txt"
           (cd out && shasum -a 256 "$asset.PROVENANCE.txt" >> "$asset.sha256")
           {
