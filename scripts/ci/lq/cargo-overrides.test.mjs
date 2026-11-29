@@ -212,3 +212,41 @@ describe("review round 3", () => {
     expect(f.map((x) => x.msg).join("\n")).toContain(`sets ${name},`);
   });
 });
+
+// Review round 4 of #1059 (pool): unknown subcommands and quote joins.
+describe("review round 4: every cargo invocation is locked unless it is read-only", () => {
+  it.each([
+    ["cargo auditable build", wf("cargo auditable build --release")],
+    ["cargo hack build", wf("cargo hack build")],
+    ["cargo zigbuild", wf("cargo zigbuild --release")],
+    ["cargo xtask dist", wf("cargo xtask dist")],
+    ["cargo tarpaulin", wf("cargo tarpaulin")],
+    ["xargs cargo with no visible subcommand", wf("echo build | xargs cargo")],
+    ["ca''rgo", wf("ca''rgo build --release")],
+    ['ca""rgo', wf('ca""rgo build --release')],
+    ["c\\argo", wf("c\\argo build --release")],
+    ["printf -v RUSTFLAGS", wf("printf -v RUSTFLAGS %s -Cx; export RUSTFLAGS")],
+    ["read RUSTFLAGS", wf("read RUSTFLAGS <<< -Cx")],
+    ["a bare export of a listed name", wf("export RUSTFLAGS")],
+    ["declare -x of a listed name", wf("declare -x RUSTC_WRAPPER")],
+    ["perl -pi on Cargo.lock", wf("perl -pi -e 's/a/b/' Cargo.lock")],
+    ["python writing Cargo.lock", wf(`python3 -c "open('Cargo.lock','w')"`)],
+  ])("%s is refused", (_, text) => {
+    expect(at(text).length, text).toBeGreaterThan(0);
+  });
+  it.each([
+    ["cargo fmt", wf("cargo fmt --all -- --check")],
+    ["cargo --version", wf("cargo --version")],
+    ["cargo -V", wf("cargo -V")],
+    ["cargo --list", wf("cargo --list")],
+    ["cargo help", wf("cargo help build")],
+    ["cargo locate-project", wf("cargo locate-project")],
+    ["cargo audit", wf("cargo audit --ignore RUSTSEC-2025-0055")],
+    ["cargo deny", wf("cargo deny check")],
+    ["cargo metadata --no-deps", wf("cargo metadata --no-deps --format-version 1")],
+    ["cargo auditable build --locked", wf("cargo auditable build --release --locked")],
+    ["quoted args stay args", wf('cargo build --locked --features "a b"')],
+  ])("%s passes", (_, text) => {
+    expect(at(text), text).toEqual([]);
+  });
+});
