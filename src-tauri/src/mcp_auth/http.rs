@@ -190,18 +190,88 @@ pub(crate) fn remaining(deadline: Instant) -> Result<Duration, McpAuthError> {
         .ok_or(McpAuthError::Timeout)
 }
 
+/// A cap on resolver threads still running, including those whose caller already timed out.
+/// The system resolver cannot be cancelled, so during a resolver outage every lookup leaves a
+/// thread behind until the OS answers; the cap keeps that from growing without bound.
+pub(crate) struct ResolverGate {
+    running: std::sync::atomic::AtomicUsize,
+    max: usize,
+}
+
+impl ResolverGate {
+    pub(crate) const fn new(max: usize) -> Self {
+        ResolverGate {
+            running: std::sync::atomic::AtomicUsize::new(0),
+            max,
+        }
+    }
+
+    /// Resolver threads running now (finished ones are not counted).
+    pub(crate) fn running(&self) -> usize {
+        self.running.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    fn try_enter(&'static self) -> Option<ResolverSlot> {
+        use std::sync::atomic::Ordering;
+        let mut now = self.running.load(Ordering::SeqCst);
+        loop {
+            if now >= self.max {
+                return None;
+            }
+            match self
+                .running
+                .compare_exchange(now, now + 1, Ordering::SeqCst, Ordering::SeqCst)
+            {
+                Ok(_) => return Some(ResolverSlot(self)),
+                Err(seen) => now = seen,
+            }
+        }
+    }
+}
+
+/// One running resolver thread; released when the thread ends, however late.
+struct ResolverSlot(&'static ResolverGate);
+
+impl Drop for ResolverSlot {
+    fn drop(&mut self) {
+        self.0
+            .running
+            .fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// At most this many resolver threads at once in the process.
+pub(crate) const MAX_RESOLVER_THREADS: usize = 8;
+
+static RESOLVERS: ResolverGate = ResolverGate::new(MAX_RESOLVER_THREADS);
+
 /// Run a blocking resolution `lookup` and wait for it no later than `deadline`. The system
 /// resolver cannot be cancelled, so a stalled lookup is left to finish on its own thread; its
-/// answer is dropped and the caller gets `Timeout` on time.
+/// answer is dropped and the caller gets `Timeout` on time. While [`MAX_RESOLVER_THREADS`]
+/// lookups are still running, a new one is refused (`Network`) without starting a thread.
 pub(crate) fn resolve_within<F>(deadline: Instant, lookup: F) -> Result<Vec<IpAddr>, McpAuthError>
 where
     F: FnOnce() -> Result<Vec<IpAddr>, McpAuthError> + Send + 'static,
 {
+    resolve_within_gate(&RESOLVERS, deadline, lookup)
+}
+
+/// [`resolve_within`] over an explicit gate (tests use their own).
+pub(crate) fn resolve_within_gate<F>(
+    gate: &'static ResolverGate,
+    deadline: Instant,
+    lookup: F,
+) -> Result<Vec<IpAddr>, McpAuthError>
+where
+    F: FnOnce() -> Result<Vec<IpAddr>, McpAuthError> + Send + 'static,
+{
     let left = remaining(deadline)?;
+    let slot = gate.try_enter().ok_or(McpAuthError::Network)?;
     let (tx, rx) = std::sync::mpsc::sync_channel(1);
     std::thread::Builder::new()
         .name("mcp-auth-dns".to_string())
         .spawn(move || {
+            let _slot = slot;
             // The receiver is gone when the deadline passed first; that answer is unused.
             let _ = tx.send(lookup());
         })
@@ -257,10 +327,14 @@ pub(crate) fn basic_auth(client_id: &str, secret: &str) -> Zeroizing<String> {
     raw.extend(url::form_urlencoded::byte_serialize(client_id.as_bytes()));
     raw.push(':');
     raw.extend(url::form_urlencoded::byte_serialize(secret.as_bytes()));
-    Zeroizing::new(format!(
-        "Basic {}",
-        base64::engine::general_purpose::STANDARD.encode(raw.as_bytes())
-    ))
+    // Encode straight into the final, pre-sized, wiping buffer: no intermediate Base64 copy.
+    let encoded = base64::encoded_len(raw.len(), true).unwrap_or(usize::MAX / 2);
+    let mut header = Zeroizing::new(String::with_capacity(
+        "Basic ".len().saturating_add(encoded),
+    ));
+    header.push_str("Basic ");
+    base64::engine::general_purpose::STANDARD.encode_string(raw.as_bytes(), &mut header);
+    header
 }
 
 /// Turn a received response into a [`Reply`]. `read_body` false (the probe) returns the status

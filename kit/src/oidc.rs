@@ -921,9 +921,14 @@ impl HttpClient for UreqClient {
     }
 
     fn post_json(&self, url: &str, bearer: Option<&str>, body: &str) -> Result<String> {
+        // Never follow a redirect (as `rpc.rs` does): this request carries the member's bearer,
+        // and `post_json_to_authority` pins it to the issuer origin. With redirects off ureq
+        // hands the 3xx back as a response, so it is refused below as `Rejected(status)`, never
+        // read as an answer and never a hop to wherever it points.
         let mut req = ureq::post(url)
             .config()
             .timeout_global(Some(OIDC_HTTP_TIMEOUT))
+            .max_redirects(0)
             .build()
             .header("Content-Type", "application/json");
         if let Some(tok) = bearer {
@@ -934,6 +939,9 @@ impl HttpClient for UreqClient {
         // (expired session) and 409 (already linked to another identity) need
         // opposite remedies, and both used to read as "could not reach".
         let mut resp = req.send(body).map_err(|e| classify_ureq(&e))?;
+        if resp.status().is_redirection() {
+            return Err(AuthError::Rejected(resp.status().as_u16()));
+        }
         // A body-read failure IS a transport fault — Network is correct here.
         resp.body_mut()
             .read_to_string()
