@@ -2,7 +2,8 @@
 // pinned before L3-WP01 (sign in, then the HIC choice, then the app) replaces the wizard. A failure
 // here means onboarding changed: update the expectation only together with that reviewed change.
 //
-//   1. The progress spine lists seven stages, s1 to s7, in this order and with these labels.
+//   1. The progress spine lists seven stages, s1 to s7, in this order and with these labels (since
+//      L3-WP01a only for a member persisted mid-wizard on s2..s7).
 //   2. S6 shows the local model step only once the node is genuinely pulling the chain (syncing with
 //      at least one peer) or is validating or synced.
 //   3. S6 Continue goes to S7 for a member with a grant, and into the app for anyone else.
@@ -39,9 +40,11 @@ const SPINE = ["Sign in", "Verify identity", "Free node or membership", "Wallet 
 describe("L3-WP00 characterization: onboarding stages", () => {
   it("seven_stage_spine_labels", () => {
     const src = readFileSync("src/onboarding/Onboarding.tsx", "utf8").replace(/\s+/g, " ");
-    expect(src).toContain('const stageOrder = ["s1", "s2", "s3", "s4", "s5", "s6", "s7"];');
+    // L3-WP01a: the seven-stage spine is the legacy spine, shown only to a member persisted on
+    // s2..s7 (a new member's first run is Sign in, then Control level: src/onboarding/firstRun.ts).
+    expect(src).toContain('const stageOrder = legacy ? ["s1", "s2", "s3", "s4", "s5", "s6", "s7"] : FIRST_RUN_STAGES.map(([id]) => id);');
     expect(src).toContain(
-      'const stages: [string, string][] = [ ["s1", "Sign in"], ["s2", "Verify identity"], ["s3", "Free node or membership"], ["s4", "Wallet ready"], ["s5", "Membership grant"], ["s6", "Node ignition"], ["s7", "Activate validator"], ];',
+      'const legacyStages: [string, string][] = [ ["s1", "Sign in"], ["s2", "Verify identity"], ["s3", "Free node or membership"], ["s4", "Wallet ready"], ["s5", "Membership grant"], ["s6", "Node ignition"], ["s7", "Activate validator"], ];',
     );
     // The rendered spine shows the seven labels in order.
     const text = textOf(renderToStaticMarkup(<Onboarding store={noopStore} s={at()} />));
