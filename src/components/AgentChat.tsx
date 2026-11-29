@@ -7,7 +7,7 @@
 // view over it. Nothing here signs or fabricates a reply (Rule 1/3) — the send path routes
 // through the store's honest provider selection.
 // =====================================================================
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { LoaderMark } from "./LoaderMark";
 import { Markdown } from "./Markdown";
 import { ModelPicker } from "./ModelPicker";
@@ -29,6 +29,7 @@ import { ChatHistoryPanel } from "./ChatHistoryPanel";
 import { loadChatHistory } from "../shell/slices/chatHistory";
 import { composerMax, fitComposer, prefersReducedMotion, scrollToEdge, shouldFollow, useFitToViewport } from "./chatLayout";
 import { RunReceipts, RunTimeline } from "./RunTimeline";
+import { MessageBoundary } from "./MessageBoundary";
 import "./chatBubbles.css";
 import { PolicyProposalCard, SETTINGS_WORK_ROUTE } from "./PolicyProposalCard";
 import { RoundDraftCard } from "./RoundDraftCard";
@@ -55,6 +56,12 @@ export const STARTERS: { t: string; d: string }[] = [
 // backend answers (local llama-server or the gateway), amber for the built-in demo. The label text
 // comes straight from the active provider — honest about what actually replies (Rule 1).
 const DOT_FOR_KIND: Record<string, string> = { local: "#37d67a", real: "#37d67a", demo: "#ffbd10" };
+
+/** Renders `render()` as its own component, so a throw inside it reaches the MessageBoundary
+ *  around it (L4-WP19), not the whole pane. */
+function Deferred({ render }: { render: () => ReactNode }) {
+  return <>{render()}</>;
+}
 
 /** 0.5.4: the composer's compact icon glyphs (16 px, currentColor). */
 function MicGlyph() {
@@ -653,7 +660,9 @@ export function AgentChat({ store, s }: { store: Store; s: AppState }) {
             </p>
           </div>
         )}
+        {/* L4-WP19: each message renders inside its own boundary (the body keeps its indentation). */}
         {s.chatMsgs.map((m) => (
+          <MessageBoundary key={m.id} raw={m.text}><Deferred render={() => (
           <div
             key={m.id}
             data-testid={m.who === "You" ? "msg-you" : "msg-agent"}
@@ -810,6 +819,7 @@ export function AgentChat({ store, s }: { store: Store; s: AppState }) {
               </span>
             )}
           </div>
+          )} /></MessageBoundary>
         ))}
         {chatThinking && !liveRun && (
           <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
