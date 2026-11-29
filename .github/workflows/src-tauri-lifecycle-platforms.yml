@@ -43,22 +43,27 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # Each *_floor is the fewest passed tests a module filter may report (AR-L0-WP01k). A run
+        # fails when a count drops below its floor, when any test fails or is ignored, when cargo
+        # exits non-zero, or when the log does not hold exactly one "test result: ok." summary. A
+        # count above the floor passes with a notice, so a lane that adds tests needs no L0 PR; an
+        # L0 PR raises the floor to lock new tests in. hermes_self_skips stays an exact count.
         include:
           - platform: Windows
             runner: windows-latest
-            shutdown: 2
-            owned: 9
-            comms: 35
-            cluster: 25
-            total: 71
+            shutdown_floor: 2
+            owned_floor: 9
+            comms_floor: 35
+            cluster_floor: 25
+            total_floor: 71
             hermes_self_skips: 1
           - platform: macOS-15
             runner: macos-15
-            shutdown: 5
-            owned: 16
-            comms: 36
-            cluster: 25
-            total: 82
+            shutdown_floor: 5
+            owned_floor: 16
+            comms_floor: 36
+            cluster_floor: 25
+            total_floor: 82
             hermes_self_skips: 2
     env:
       CARGO_NET_GIT_FETCH_WITH_CLI: "true"
@@ -116,9 +121,13 @@ jobs:
             echo "shutdown_coverage_tests: cargo exited with status $cargo_status" >&2
             exit "$cargo_status"
           fi
-          if (( passed <= 0 || passed != ${{ matrix.shutdown }} || failed != 0 || ignored != 0 )); then
-            echo "shutdown_coverage_tests: expected ${{ matrix.shutdown }} passed, 0 failed, 0 ignored; got $passed passed, $failed failed, $ignored ignored" >&2
+          floor=${{ matrix.shutdown_floor }}
+          if (( floor <= 0 || passed < floor || failed != 0 || ignored != 0 )); then
+            echo "shutdown_coverage_tests: expected at least $floor passed, 0 failed, 0 ignored; got $passed passed, $failed failed, $ignored ignored" >&2
             exit 1
+          fi
+          if (( passed > floor )); then
+            echo "::notice::shutdown_coverage_tests: $passed passed, above the floor of $floor (raise the floor in an L0 PR to lock the new tests in)"
           fi
 
           skip_count="$( { grep -Fo 'skipped: set CITRATE_E2E_HERMES_BIN' "$log" || true; } | wc -l | tr -d '[:space:]')"
@@ -157,9 +166,13 @@ jobs:
             echo "owned_cleanup::tests: cargo exited with status $cargo_status" >&2
             exit "$cargo_status"
           fi
-          if (( passed <= 0 || passed != ${{ matrix.owned }} || failed != 0 || ignored != 0 )); then
-            echo "owned_cleanup::tests: expected ${{ matrix.owned }} passed, 0 failed, 0 ignored; got $passed passed, $failed failed, $ignored ignored" >&2
+          floor=${{ matrix.owned_floor }}
+          if (( floor <= 0 || passed < floor || failed != 0 || ignored != 0 )); then
+            echo "owned_cleanup::tests: expected at least $floor passed, 0 failed, 0 ignored; got $passed passed, $failed failed, $ignored ignored" >&2
             exit 1
+          fi
+          if (( passed > floor )); then
+            echo "::notice::owned_cleanup::tests: $passed passed, above the floor of $floor (raise the floor in an L0 PR to lock the new tests in)"
           fi
 
       - name: Test comms lifecycle
@@ -192,9 +205,13 @@ jobs:
             echo "comms::tests: cargo exited with status $cargo_status" >&2
             exit "$cargo_status"
           fi
-          if (( passed <= 0 || passed != ${{ matrix.comms }} || failed != 0 || ignored != 0 )); then
-            echo "comms::tests: expected ${{ matrix.comms }} passed, 0 failed, 0 ignored; got $passed passed, $failed failed, $ignored ignored" >&2
+          floor=${{ matrix.comms_floor }}
+          if (( floor <= 0 || passed < floor || failed != 0 || ignored != 0 )); then
+            echo "comms::tests: expected at least $floor passed, 0 failed, 0 ignored; got $passed passed, $failed failed, $ignored ignored" >&2
             exit 1
+          fi
+          if (( passed > floor )); then
+            echo "::notice::comms::tests: $passed passed, above the floor of $floor (raise the floor in an L0 PR to lock the new tests in)"
           fi
 
       - name: Test cluster lifecycle
@@ -227,9 +244,13 @@ jobs:
             echo "cluster::tests: cargo exited with status $cargo_status" >&2
             exit "$cargo_status"
           fi
-          if (( passed <= 0 || passed != ${{ matrix.cluster }} || failed != 0 || ignored != 0 )); then
-            echo "cluster::tests: expected ${{ matrix.cluster }} passed, 0 failed, 0 ignored; got $passed passed, $failed failed, $ignored ignored" >&2
+          floor=${{ matrix.cluster_floor }}
+          if (( floor <= 0 || passed < floor || failed != 0 || ignored != 0 )); then
+            echo "cluster::tests: expected at least $floor passed, 0 failed, 0 ignored; got $passed passed, $failed failed, $ignored ignored" >&2
             exit 1
+          fi
+          if (( passed > floor )); then
+            echo "::notice::cluster::tests: $passed passed, above the floor of $floor (raise the floor in an L0 PR to lock the new tests in)"
           fi
 
       # 0.5.7 fd-limit lane (review P2): the macOS start-up open-file raise on a real Mac. The
@@ -291,8 +312,9 @@ jobs:
           cluster="$(passed_count "$RUNNER_TEMP/cluster_tests.log")"
           total=$((shutdown + owned + comms + cluster))
 
-          if (( total != ${{ matrix.total }} )); then
-            echo "expected total ${{ matrix.total }} passed tests, got $total" >&2
+          total_floor=${{ matrix.total_floor }}
+          if (( total_floor <= 0 || total < total_floor )); then
+            echo "expected at least $total_floor passed tests in total, got $total" >&2
             exit 1
           fi
 
@@ -306,6 +328,8 @@ jobs:
             echo "| comms::tests | $comms |"
             echo "| cluster::tests | $cluster |"
             echo "| **Total** | **$total** |"
+            echo
+            echo "Floors: shutdown ${{ matrix.shutdown_floor }}, owned ${{ matrix.owned_floor }}, comms ${{ matrix.comms_floor }}, cluster ${{ matrix.cluster_floor }}, total ${{ matrix.total_floor }}"
             echo
             echo "Hermes live tests self-skipped; no live Hermes evidence"
           } >> "$GITHUB_STEP_SUMMARY"
