@@ -15,7 +15,8 @@
 //     The member's own servers are added in the one editor, Hermes › Controls › MCP.
 //   • Foundational models — routes to the real Models + Settings surfaces (no duplicate wiring).
 //   • SaaS tools — NOT WIRED; disabled rows that say so (no connector in this build).
-//   • Webhooks — NOT WIRED; HMAC-signed event posts. A local draft list, flagged as not-yet-delivering.
+//   • Webhooks — L6-WP17a: endpoints saved by core with keychain signing secrets
+//     (marketplace/WebhooksSection.tsx); events are not sent until WP17b, and the section says so.
 //
 // The companion runbook (docs/CONNECTIONS_RUNBOOK.md) is the buildable checklist for turning every
 // "pending backend" row here into a real connection.
@@ -25,6 +26,7 @@ import { SurfaceProps } from "./shared";
 import { bridge } from "../bridge";
 import type { ConnectionInfo, LinkedIdentity, SocialNetwork, SocialVisibility } from "../bridge/domains";
 import { agentToolsFor, connectedLabel, gatewayReport } from "./marketplace/agentTools";
+import { WebhooksSection } from "./marketplace/WebhooksSection";
 
 // CONNECT-S3 — subcopy states the REAL payoff of linking a network: it becomes your face to people
 // you share a group with, and the channel people use to invite you by @handle. Not a friend import.
@@ -61,8 +63,6 @@ export function Connections({ store }: SurfaceProps) {
   const [mcpBusy, setMcpBusy] = useState<string | null>(null);
   const [links, setLinks] = useState<LinkedIdentity[]>([]);
   const [linkBusy, setLinkBusy] = useState<string | null>(null);
-  const [hooks, setHooks] = useState<string[]>([]);
-  const [hookUrl, setHookUrl] = useState("");
 
   const loadMcp = async () => {
     try {
@@ -134,18 +134,6 @@ export function Connections({ store }: SurfaceProps) {
     } catch (e) {
       store.toast(e instanceof Error ? e.message : String(e));
     }
-  };
-
-  const addHook = () => {
-    const u = hookUrl.trim();
-    if (!u) return;
-    if (!/^https:\/\//i.test(u)) {
-      store.toast("Webhook endpoints must be https:// — plain http isn't accepted.");
-      return;
-    }
-    setHooks((h) => (h.includes(u) ? h : [...h, u]));
-    setHookUrl("");
-    store.toast("Endpoint saved as a draft — HMAC-signed delivery turns on when the webhook backend ships.");
   };
 
   // HUP-S10.2: Google Sheets + Calendar are listed in Settings > Connections (with their setup state).
@@ -327,30 +315,8 @@ export function Connections({ store }: SurfaceProps) {
         </div>
       </Section>
 
-      {/* ---- Webhooks (NOT WIRED) ---- */}
-      <Section title="Webhooks" flag="pending backend">
-        <div className="surface" style={{ display: "flex", flexDirection: "column" }}>
-          {hooks.length === 0 ? (
-            <p style={{ fontSize: 12.5, lineHeight: 1.6, color: "var(--tx-3)", margin: 0, padding: 16 }}>
-              No endpoints yet. Add one and the app posts signed event notices — ceremony outcomes, node state changes, cluster health — to your own systems.
-            </p>
-          ) : (
-            hooks.map((u) => (
-              <div key={u} style={{ display: "flex", alignItems: "center", gap: 12, padding: "11px 16px", borderBottom: "1px solid var(--line-1)" }}>
-                <span style={{ flex: 1, minWidth: 0 }}>
-                  <span className="mono" style={{ display: "block", fontSize: 11.5, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{u}</span>
-                  <span className="mono" style={{ display: "block", fontSize: 9.5, color: "var(--tx-3)", marginTop: 1 }}>ceremony · node · cluster · HMAC-signed (draft)</span>
-                </span>
-                <button className="btn btn-ghost btn-sm" onClick={() => setHooks((h) => h.filter((x) => x !== u))} style={{ color: "var(--tx-3)" }}>Remove</button>
-              </div>
-            ))
-          )}
-          <div style={{ display: "flex", gap: 10, padding: "12px 16px", alignItems: "center" }}>
-            <input className="input" value={hookUrl} onChange={(e) => setHookUrl(e.target.value)} placeholder="https://ops.example.com/citrate" style={{ flex: 1 }} onKeyDown={(e) => e.key === "Enter" && addHook()} />
-            <button className="btn btn-secondary btn-sm" onClick={addHook}>Add endpoint</button>
-          </div>
-        </div>
-      </Section>
+      {/* ---- Webhooks (L6-WP17a: saved by core; delivery is WP17b) ---- */}
+      <WebhooksSection store={store} />
     </div>
   );
 }

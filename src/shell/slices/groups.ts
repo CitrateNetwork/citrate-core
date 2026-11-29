@@ -64,6 +64,11 @@ function saveHistory(history: Record<string, GroupMessage[]>): void {
   }
 }
 
+/** When this device received `m` (its own echoed send: when it sent it). History from before send
+ *  times has only `ts`, which was the receipt time. */
+const receiptKey = (m: GroupMessage): number =>
+  typeof m.receivedAt === "number" && Number.isFinite(m.receivedAt) ? m.receivedAt : m.ts || 0;
+
 /** Stable identity for dedup: prefer the daemon-assigned id, else sender+ts+body. */
 const msgKey = (m: GroupMessage): string => m.id || `${m.sender}|${m.ts}|${m.body}`;
 
@@ -78,10 +83,20 @@ function mergeIntoHistory(groupId: string, incoming: GroupMessage[]): void {
   const seen = new Set(prior.map(msgKey));
   const fresh = incoming.filter((m) => !seen.has(msgKey(m)));
   if (!fresh.length) return;
-  const merged = prior
-    .concat(fresh)
-    .sort((a, b) => (a.ts || 0) - (b.ts || 0))
-    .slice(-HISTORY_CAP);
+  // The cap keeps the messages this device received last, never the ones with the latest claimed
+  // send time: a sender's clock must not decide which drained messages survive (the drain already
+  // took them off the relay, so a dropped one is gone). The survivors are then shown by `ts`.
+  const all = prior.concat(fresh);
+  const kept =
+    all.length > HISTORY_CAP
+      ? new Set(
+          all
+            .slice()
+            .sort((a, b) => receiptKey(a) - receiptKey(b))
+            .slice(-HISTORY_CAP),
+        )
+      : null;
+  const merged = (kept ? all.filter((m) => kept.has(m)) : all).sort((a, b) => (a.ts || 0) - (b.ts || 0));
   const history = { ...s.history, [groupId]: merged };
   saveHistory(history);
   const patch: Partial<GroupsState> = { history };

@@ -48,4 +48,7 @@ commands.allow = [
   "mcp_server_enable",
   "mcp_servers_runtime",
   "mcp_catalog_list",
+  "webhooks_list",
+  "webhook_add",
+  "webhook_remove",
 ]
