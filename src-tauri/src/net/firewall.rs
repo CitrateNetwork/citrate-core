@@ -353,9 +353,7 @@ fn parse_ufw_rule(line: &str) -> Option<UfwRule> {
         return None;
     }
     let t: Vec<&str> = line.split_whitespace().collect();
-    let Some(target) = t.first().copied() else {
-        return None;
-    };
+    let target = t.first().copied()?;
     // `30303/tcp on eth0 DENY IN Anywhere`: an interface rule applies to one interface only.
     let (action, dir) = if t.get(1) == Some(&"on") {
         (t.get(3).copied(), t.get(4).copied())
