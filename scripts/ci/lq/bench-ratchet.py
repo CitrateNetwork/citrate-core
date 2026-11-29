@@ -81,6 +81,10 @@ def method_order(rounds, head):
 # Revs whose record may be a baseline (no head arm): the pin the ratchet started from. Any other
 # rev under test needs a compare record against its base.
 BASELINE_REVS = {"68434069de70"}
+# The fixed path bench-host-run.sh builds every arm and the harness at (LQ follow-up to #1019), so one
+# citrate-chain rev builds to one sha256 on the host. A record that names it (method.build_path) is
+# held to that across every record checked together; one without it (older records) is not.
+BUILD_PATH = "/root/swarm/lq-bench-build"
 # The benchmark host (owner decision 2026-11-28). A record from any other host is refused.
 HOSTS = {"citrate-core-linux-build-2"}
 HEX40 = re.compile(r"^[0-9a-f]{40}$")
@@ -377,6 +381,8 @@ def record_shape_errors(rec):
     if off:
         errs.append(f"method is not the Rule 6 method (300 tx/s for 60 s, 64 and 256 signers, cooldown 300 s, 16 in flight, "
                     f"nofile 65536, no deviation): runs {sorted(methods)}, signers {sorted(signers)}")
+    if "build_path" in m and m["build_path"] != BUILD_PATH:
+        errs.append(f"method build_path '{m.get('build_path')}' is not bench-host-run.sh's fixed BUILD_PATH {BUILD_PATH}")
     if m.get("order") != method_order(rounds, rec.get("head") is not None):
         errs.append(f"method order '{m.get('order')}' is not bench-host.sh's for {rounds} rounds")
     for r in rec["runs"]:
@@ -547,9 +553,40 @@ def progress_errors(text, rec):
     return errs
 
 
+def fixed_build_errors(recs):
+    """Across [(dir, record)] built at BUILD_PATH: one node sha256 per citrate-chain rev and one harness
+    sha256 per bench rev. Records without method.build_path are not compared."""
+    errs, node, harness = [], {}, {}
+    for d, rec in recs:
+        m = rec.get("method") or {}
+        if m.get("build_path") != BUILD_PATH:
+            continue
+        for arm in ("base", "head"):
+            b = rec.get(arm)
+            if not b:
+                continue
+            rev, sha = str(b.get("rev")), b.get("sha256")
+            if rev in node and node[rev][0] != sha:
+                errs.append(f"{d}: citrate-chain {rev[:12]} has two node hashes across fixed-path records ({str(node[rev][0])[:12]} in {node[rev][1]}, {str(sha)[:12]} here): the fixed-path build must reproduce")
+            node.setdefault(rev, (sha, d))
+        rev, sha = str(m.get("bench_rev")), m.get("bench_sha256")
+        if rev in harness and harness[rev][0] != sha:
+            errs.append(f"{d}: the harness at citrate-chain {rev[:12]} has two hashes across fixed-path records ({str(harness[rev][0])[:12]} in {harness[rev][1]}, {str(sha)[:12]} here)")
+        harness.setdefault(rev, (sha, d))
+    return errs
+
+
 def check_dirs(dirs):
-    """check_dir for each, and across them: no raw run file or session in two records."""
+    """check_dir for each, and across them: no raw run file or session in two records, and one hash
+    per rev across fixed-path records."""
     errs = [e for d in dirs for e in check_dir(d)]
+    recs = []
+    for d in dirs:
+        try:
+            recs.append((d, json.load(open(os.path.join(d, "bench.json")))))
+        except (OSError, ValueError):
+            pass
+    errs += fixed_build_errors(recs)
     seen_sha, seen_session, seen_fp = {}, {}, {}
     for d in dirs:
         try:

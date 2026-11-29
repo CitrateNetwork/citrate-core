@@ -96,7 +96,7 @@ meta = {"created": open(f"{d}/DONE").read().strip()[:10],
         "host": host, "host_spec": open(f"{d}/host_spec.txt").read().strip(), "toolchain": open(f"{d}/toolchain.txt").read().strip(),
         "base": {"rev": base, "sha256": sb}, "head": {"rev": head, "sha256": sh} if head else None,
         "method": {"target_tps": 300, "duration_secs": 60, "per_signer_max_inflight": 16, "cooldown_secs": 300, "nofile": 65536,
-                   "order": order, "bench_rev": base, "bench_sha256": sbench}}
+                   "order": order, "bench_rev": base, "bench_sha256": sbench, "build_path": "/root/swarm/lq-bench-build"}}
 json.dump(meta, open(f"{d}/meta.json", "w"), indent=2)
 PY
 python3 -I "$here/bench-ratchet.py" record --runs "$LOCAL" --out "$repo/release/evidence/chain/${UNDER:0:12}"
