@@ -515,7 +515,7 @@ fn ending_a_session_closes_its_worktree() {
     let l = prepare_launch(&homes, "codex", &installed(&fx.0), AGENTS_LOCK_JSON, inherited().into_iter(), None).unwrap();
     let (l, placed) = place_launch(&homes, l, &ws, true).unwrap();
     let key = format!("codex:test-{}", N.fetch_add(1, Ordering::SeqCst));
-    lock(&WORK).insert(key.clone(), placed);
+    lock(&*WORK).insert(key.clone(), placed);
     assert_eq!(end_session(&key), Some(Ok(Some(Closed::Removed))));
     assert!(!l.cwd.exists(), "the clean worktree is gone");
     assert_eq!(end_session(&key), None, "ended once");

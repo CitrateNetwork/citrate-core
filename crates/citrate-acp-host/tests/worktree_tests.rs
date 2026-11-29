@@ -293,3 +293,36 @@ fn core_worktree_config_is_refused() {
     let m = WorktreeManager::open(&r).expect("manager");
     assert!(m.create("codex", "aaaa0003").is_err());
 }
+
+#[test]
+fn prune_leaves_the_members_own_stale_worktrees() {
+    let t = Tmp::new("foreign");
+    let r = repo(&t);
+    let other = t.0.join("member-wt");
+    git(&r, &["worktree", "add", "-q", "-b", "member", &other.display().to_string()]);
+    std::fs::remove_dir_all(&other).expect("rm");
+    let m = WorktreeManager::open(&r).expect("manager");
+    assert!(git(&r, &["worktree", "list", "--porcelain"]).contains("member-wt"), "the member's entry was pruned");
+    let wt = worktree(m.create("codex", "aaaa0004").expect("create"));
+    assert_eq!(m.close(&wt).expect("close"), Closed::Removed);
+    assert!(git(&r, &["worktree", "list", "--porcelain"]).contains("member-wt"), "the member's entry was pruned");
+}
+
+#[test]
+fn a_filter_driver_added_in_the_worktree_keeps_it_uninspected() {
+    let t = Tmp::new("wtfilter");
+    let r = repo(&t);
+    let marker = t.0.join("filter-ran");
+    let m = WorktreeManager::open(&r).expect("manager");
+    let wt = worktree(m.create("codex", "aaaa0005").expect("create"));
+    // What an agent could do from inside its worktree: a per-worktree config with a clean filter.
+    git(&r, &["config", "extensions.worktreeConfig", "true"]);
+    git(&wt.path, &["config", "--worktree", "filter.y.clean", &format!("touch {}; cat", marker.display())]);
+    std::fs::write(wt.path.join(".gitattributes"), "*.md filter=y\n").expect("attrs");
+    std::fs::write(wt.path.join("README.md"), "changed\n").expect("edit");
+    match m.close(&wt).expect("close") {
+        Closed::Kept { reason, .. } => assert!(reason.contains("filter"), "{reason}"),
+        Closed::Removed => panic!("removed a worktree it could not inspect"),
+    }
+    assert!(!marker.exists(), "Core ran the agent's filter driver");
+}
