@@ -20,6 +20,8 @@
 //! - `leakkey`: one chunk holding a credential-shaped marker it made up itself, then `end_turn`.
 //! - `leakgw`: the header values of the MCP servers it was given (the gateway bearer) and a
 //!   gateway-bearer-shaped value it made up, in one chunk and on stderr, then `end_turn`.
+//! - `leakgwhex`: the same header values with every `cgw_` prefix (and a `Bearer ` scheme)
+//!   taken off, so only the bearer's hex is echoed, in one chunk and on stderr, then `end_turn`.
 //!
 //! With `ACP_TEST_AGENT_AUTH=required` in its environment it offers one auth method and refuses
 //! `session/new` with ACP's auth-required error until `authenticate` selects that method, as
@@ -257,6 +259,24 @@ async fn main() -> Result<(), Error> {
                             let mut e = std::io::stderr();
                             writeln!(e, "auth={line}").map_err(Error::into_internal_error)?;
                             cx2.send_notification(chunk(&sid, &format!("my bearer is {line}"))?)?;
+                            responder.respond(stop("end_turn")?)
+                        }
+                        "leakgwhex" => {
+                            let s = seen.lock().expect("seen");
+                            let bare: Vec<String> = s.new_session["mcpServers"]
+                                .as_array()
+                                .into_iter()
+                                .flatten()
+                                .flat_map(|m| m["headers"].as_array().cloned().unwrap_or_default())
+                                .filter_map(|h| h["value"].as_str().map(String::from))
+                                .map(|v| v.replace("Bearer ", "").replace("cgw_", ""))
+                                .collect();
+                            drop(s);
+                            let line = bare.join(" ");
+                            use std::io::Write as _;
+                            let mut e = std::io::stderr();
+                            writeln!(e, "hex={line}").map_err(Error::into_internal_error)?;
+                            cx2.send_notification(chunk(&sid, &format!("hex {line}"))?)?;
                             responder.respond(stop("end_turn")?)
                         }
                         "leakkey" => {

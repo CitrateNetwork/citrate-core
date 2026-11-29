@@ -901,3 +901,23 @@ fn gateway_bearer_redaction_needs_the_prefix_and_hex() {
         format!("cgw_ alone, cgw_zz, {GW_REDACTED} and {GW_REDACTED}")
     );
 }
+
+// Review note on #1037 (for 16a-2): the host redacts the session's own gateway bearer by exact
+// match too, as it does the route token, so an echo without its `cgw_` prefix is caught as well.
+
+#[test]
+fn the_sessions_own_gateway_bearer_is_redacted_by_exact_match() {
+    let (h, frames) = host();
+    let s = start_in(&h, &tmp("gw-literal"), vec![], vec![gateway_entry()]);
+    let hex = GW_BEARER.strip_prefix("cgw_").expect("prefix");
+    assert_eq!(s.prompt(text("leakgwhex")).expect("leakgwhex"), "end_turn");
+    std::thread::sleep(Duration::from_millis(200));
+    let evs = serde_json::to_string(&s.events(0, Duration::ZERO).0).expect("json");
+    assert!(!evs.contains(hex), "events: {evs}");
+    assert!(evs.contains(&format!("hex {GW_REDACTED}")), "{evs}");
+    let tail = s.stderr_tail();
+    assert!(tail.contains("hex=") && !tail.contains(hex), "{tail}");
+    for (dir, l) in frames.lock().expect("frames").iter() {
+        assert!(!l.contains(hex), "{dir:?}: {l}");
+    }
+}
