@@ -11,9 +11,11 @@ use serde_json::json;
 
 const OPERATOR: &str = "0x1f5a08c54ef5ae68f098eb056183d6e5ba266a85";
 const ISSUED: u64 = 1_796_001_000;
+/// r1007's chain id, which the golden list is signed for.
+const CHAIN: u64 = 40204;
 /// The coordinator's canonical JSON of the golden body, byte for byte.
-const GOLDEN_CANON: &str = r#"{"issuedAt":1796001000,"rounds":[{"baseModelSha256":"0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","closesAt":1796086400,"configHash":"0xdddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd","dataClass":"conversations","frlClusterId":"0xcccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc","groupHash":null,"kind":"cooperative","leaseHours":6,"loraRank":16,"minParticipants":2,"opensAt":1796000000,"ordinal":7,"roundId":"0x1111111111111111111111111111111111111111111111111111111111111111","startAdapterSha256":"0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","title":"Field notes été \"q\" <b>"},{"baseModelSha256":"0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","closesAt":1796086400,"configHash":"0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff","dataClass":"field-notes","frlClusterId":"0xcccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc","groupHash":"0xeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee","kind":"group","leaseHours":2,"loraRank":8,"minParticipants":3,"opensAt":1796000000,"ordinal":8,"roundId":"0x2222222222222222222222222222222222222222222222222222222222222222","startAdapterSha256":"0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","title":"Group round"}],"v":1}"#;
-const GOLDEN_SIG: &str = "0xcd2d7270b0bd81d6b95d6e3160a30d9c3a6ee96a7c7185a74b7c90d6e67f06192e804d450caa92014756d522eee9533ba31a8603cd5987473bd548830fd9ad271c";
+const GOLDEN_CANON: &str = r#"{"chainId":40204,"issuedAt":1796001000,"rounds":[{"baseModelSha256":"0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","closesAt":1796086400,"configHash":"0xdddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd","dataClass":"conversations","frlClusterId":"0xcccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc","groupHash":null,"kind":"open","leaseHours":6,"loraRank":16,"minParticipants":2,"opensAt":1796000000,"ordinal":7,"roundId":"0x1111111111111111111111111111111111111111111111111111111111111111","startAdapterSha256":"0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","terms":{"sha256":"0x0101010101010101010101010101010101010101010101010101010101010101","url":"https://citrate.ai/rounds/public-1/terms.pdf"},"title":"Field notes été \"q\" <b>"},{"baseModelSha256":"0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","closesAt":1796086400,"configHash":"0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff","dataClass":"field-notes","frlClusterId":"0xcccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc","groupHash":"0xeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee","kind":"group","leaseHours":2,"loraRank":8,"minParticipants":3,"opensAt":1796000000,"ordinal":8,"roundId":"0x2222222222222222222222222222222222222222222222222222222222222222","startAdapterSha256":"0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","terms":null,"title":"Group round"}],"v":1}"#;
+const GOLDEN_SIG: &str = "0xd61a544e73c57114da16c359a1295ae7f12ed6f9d90f3c664f37f0736ddbff486e09eca31f2556471fec3abca1e92dd0948947ab129d6357faa505606e8953f11c";
 
 fn entry(id: &str, kind: &str, group: Option<&str>) -> Value {
     json!({
@@ -32,11 +34,17 @@ fn entry(id: &str, kind: &str, group: Option<&str>) -> Value {
         "frlClusterId": format!("0x{}", "cc".repeat(32)),
         "ordinal": 8,
         "configHash": format!("0x{}", "ff".repeat(32)),
+        "terms": null,
     })
 }
 
 fn golden_body() -> Value {
-    let mut e1 = entry("11", "cooperative", None);
+    // The public round: open, with its published terms (a hash-pinned reference, no amounts).
+    let mut e1 = entry("11", "open", None);
+    e1["terms"] = json!({
+        "url": "https://citrate.ai/rounds/public-1/terms.pdf",
+        "sha256": format!("0x{}", "01".repeat(32)),
+    });
     e1["title"] = json!("Field notes \u{e9}t\u{e9} \"q\" <b>");
     e1["dataClass"] = json!("conversations");
     e1["loraRank"] = json!(16);
@@ -45,7 +53,7 @@ fn golden_body() -> Value {
     e1["ordinal"] = json!(7);
     e1["configHash"] = json!(format!("0x{}", "dd".repeat(32)));
     let e2 = entry("22", "group", Some(&format!("0x{}", "ee".repeat(32))));
-    json!({"v": 1, "rounds": [e1, e2], "issuedAt": ISSUED})
+    json!({"v": 1, "chainId": CHAIN, "rounds": [e1, e2], "issuedAt": ISSUED})
 }
 
 fn key(n: u64) -> SigningKey {
@@ -70,7 +78,7 @@ fn signed(body: &Value) -> Vec<u8> {
 }
 
 fn verify(bytes: &[u8]) -> Result<Catalogue, CatalogueError> {
-    verify_catalogue(bytes, OPERATOR, ISSUED + 30, 0)
+    verify_catalogue(bytes, OPERATOR, CHAIN, ISSUED + 30, 0)
 }
 
 #[test]
@@ -89,7 +97,7 @@ fn parses_v1_catalogue_exactly() {
     let r = &c.rounds[0];
     assert_eq!(r.round_id, format!("0x{}", "11".repeat(32)));
     assert_eq!(r.title, "Field notes \u{e9}t\u{e9} \"q\" <b>");
-    assert_eq!(r.kind, RoundKind::Cooperative);
+    assert_eq!(r.kind, RoundKind::Open);
     assert_eq!(r.group_hash, None);
     assert_eq!(
         (r.lora_rank, r.min_participants, r.lease_hours, r.ordinal),
@@ -121,12 +129,13 @@ fn operator_address_any_case_and_is_validated() {
     assert!(verify_catalogue(
         &b,
         &OPERATOR.to_uppercase().replacen("0X", "0x", 1),
+        CHAIN,
         ISSUED,
         0
     )
     .is_ok());
     assert_eq!(
-        verify_catalogue(&b, "0x1234", ISSUED, 0).unwrap_err(),
+        verify_catalogue(&b, "0x1234", CHAIN, ISSUED, 0).unwrap_err(),
         CatalogueError::BadOperator
     );
 }
@@ -233,14 +242,14 @@ fn only_version_1_and_integers() {
 #[test]
 fn stale_or_future_catalogue_refused() {
     let b = signed(&golden_body());
-    assert!(verify_catalogue(&b, OPERATOR, ISSUED + MAX_AGE_SECS, 0).is_ok());
+    assert!(verify_catalogue(&b, OPERATOR, CHAIN, ISSUED + MAX_AGE_SECS, 0).is_ok());
     assert_eq!(
-        verify_catalogue(&b, OPERATOR, ISSUED + MAX_AGE_SECS + 1, 0).unwrap_err(),
+        verify_catalogue(&b, OPERATOR, CHAIN, ISSUED + MAX_AGE_SECS + 1, 0).unwrap_err(),
         CatalogueError::Stale
     );
-    assert!(verify_catalogue(&b, OPERATOR, ISSUED - MAX_FUTURE_SECS, 0).is_ok());
+    assert!(verify_catalogue(&b, OPERATOR, CHAIN, ISSUED - MAX_FUTURE_SECS, 0).is_ok());
     assert_eq!(
-        verify_catalogue(&b, OPERATOR, ISSUED - MAX_FUTURE_SECS - 1, 0).unwrap_err(),
+        verify_catalogue(&b, OPERATOR, CHAIN, ISSUED - MAX_FUTURE_SECS - 1, 0).unwrap_err(),
         CatalogueError::FromFuture
     );
     assert!(CatalogueError::Stale.reason().contains("clock"));
@@ -359,10 +368,10 @@ fn catalogue_roundtrip_canonical_json() {
 fn an_older_list_than_one_already_accepted_is_refused() {
     let b = signed(&golden_body());
     assert!(
-        verify_catalogue(&b, OPERATOR, ISSUED, ISSUED).is_ok(),
+        verify_catalogue(&b, OPERATOR, CHAIN, ISSUED, ISSUED).is_ok(),
         "the same list again"
     );
-    let e = verify_catalogue(&b, OPERATOR, ISSUED, ISSUED + 1).unwrap_err();
+    let e = verify_catalogue(&b, OPERATOR, CHAIN, ISSUED, ISSUED + 1).unwrap_err();
     assert_eq!(e, CatalogueError::Older);
     assert!(e.reason().contains("older list"));
 }
@@ -464,4 +473,49 @@ fn non_latin_marks_and_format_characters_are_capped_or_stripped() {
         None,
         "braille blank shows nothing"
     );
+}
+
+// ---- WP03c: the chain the list is signed for, and the round terms reference ----
+
+#[test]
+fn a_list_for_another_chain_is_refused() {
+    let b = signed(&golden_body());
+    let e = verify_catalogue(&b, OPERATOR, 1, ISSUED, 0).unwrap_err();
+    assert_eq!(e, CatalogueError::OtherChain);
+    assert_eq!(e.reason(), "the coordinator's list is for another network");
+    // A list without a chainId is not this version's shape.
+    let mut body = golden_body();
+    body.as_object_mut().unwrap().remove("chainId");
+    assert!(matches!(verify(&signed(&body)).unwrap_err(), CatalogueError::Shape(_)));
+}
+
+#[test]
+fn published_terms_are_read_and_unpublished_terms_are_none() {
+    let c = verify(&signed(&golden_body())).expect("verified");
+    assert_eq!(c.chain_id, CHAIN);
+    let t = c.rounds[0].terms.as_ref().expect("the public round's terms are published");
+    assert_eq!(t.url, "https://citrate.ai/rounds/public-1/terms.pdf");
+    assert_eq!(t.sha256, format!("0x{}", "01".repeat(32)));
+    assert_eq!(c.rounds[1].terms, None, "null: terms not published yet");
+    let mut b = golden_body();
+    b["rounds"][0]["terms"]["sha256"] = json!(format!("0x{}", "AB".repeat(32)));
+    let c = verify(&signed(&b)).expect("verified");
+    assert_eq!(c.rounds[0].terms.as_ref().unwrap().sha256, format!("0x{}", "ab".repeat(32)));
+}
+
+#[test]
+fn terms_beyond_a_reference_are_refused_even_when_signed() {
+    for (field, v) in [
+        ("url", json!("http://citrate.ai/t.pdf")),
+        ("url", json!("https://user:pw@citrate.ai/t")),
+        ("url", json!("https:///t")),
+        ("url", json!("https://citrate.ai/a b")),
+        ("url", json!(format!("https://citrate.ai/{}", "a".repeat(600)))),
+        ("sha256", json!("0x1234")),
+        ("amount", json!("100")),
+    ] {
+        let mut b = golden_body();
+        b["rounds"][0]["terms"][field] = v.clone();
+        assert!(verify(&signed(&b)).is_err(), "terms.{field} = {v} accepted");
+    }
 }

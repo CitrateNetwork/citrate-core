@@ -96,6 +96,14 @@ pub struct RoundCatalogEntry {
     pub frl_cluster_id: String,
     pub ordinal: u64,
     pub config_hash: String,
+    pub terms: Option<RoundTerms>,
+}
+
+/// A hash-pinned reference to a round's published terms document (RED skeleton).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoundTerms {
+    pub url: String,
+    pub sha256: String,
 }
 
 #[derive(Deserialize)]
@@ -110,6 +118,7 @@ struct WireCatalogue {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Catalogue {
+    pub chain_id: u64,
     pub rounds: Vec<RoundCatalogEntry>,
     pub issued_at: u64,
 }
@@ -129,6 +138,7 @@ pub enum CatalogueError {
     Stale,
     FromFuture,
     Older,
+    OtherChain,
 }
 
 impl CatalogueError {
@@ -145,6 +155,7 @@ impl CatalogueError {
             Self::FromFuture => {
                 "the coordinator's list is dated in the future; check this computer's clock".into()
             }
+            Self::OtherChain => String::new(),
             Self::Older => {
                 "the coordinator sent an older list than one this computer already has".into()
             }
@@ -412,6 +423,7 @@ fn check_entry(e: &mut RoundCatalogEntry) -> Result<(), String> {
 pub fn verify_catalogue(
     body: &[u8],
     operator: &str,
+    _chain_id: u64,
     now: u64,
     newest_seen: u64,
 ) -> Result<Catalogue, CatalogueError> {
@@ -455,6 +467,7 @@ pub fn verify_catalogue(
         return Err(CatalogueError::Older);
     }
     Ok(Catalogue {
+        chain_id: 0,
         rounds,
         issued_at: wire.issued_at,
     })
