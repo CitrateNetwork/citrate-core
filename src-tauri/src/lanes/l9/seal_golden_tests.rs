@@ -128,6 +128,32 @@ fn golden_groups_history_v1_opens() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// L9-WP14: the next write moves the golden v1 file to version 2 (CPE-1), and every message
+/// (the golden ones and the new one) still loads.
+#[test]
+fn golden_groups_history_v1_rewritten_as_v2_on_next_write() {
+    let (dir, kr) = store_with_fixture("rewrite", &sealed_name(GROUP), &sealed_bytes());
+    let store = GroupsHistoryStore::new(&dir, &kr);
+    let new = HistoryMsg {
+        id: "m-v2-0001".into(),
+        sender: "carol".into(),
+        body: "written after the upgrade".into(),
+        ts: 1_764_500_000_000,
+        sent_at: None,
+        received_at: 1_764_500_000_000,
+    };
+    store.append(GROUP, vec![new.clone()]).expect("append");
+    let b = std::fs::read(dir.join(sealed_name(GROUP))).expect("read rewritten file");
+    assert_eq!(&b[..8], b"CITRGHS\0");
+    assert_eq!(b[8], 2, "rewritten as format version 2");
+    assert_eq!(&b[13..17], b"CPE1");
+    let page = store.load(GROUP, None, 500).expect("the rewritten file opens");
+    let mut want = golden_messages();
+    want.push(new);
+    assert_eq!(page.messages, want);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// The v1 header the migration must recognise: magic, format version 1, key generation 1.
 #[test]
 fn golden_groups_history_v1_header_is_the_v1_envelope() {
