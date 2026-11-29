@@ -1684,7 +1684,10 @@ fn k6_tok_close(toks: &[K6Tok], i: usize) -> usize {
 /// - a macro call whose name is a metavariable (`$m!(…)`): `None`, since `$m` can be `include`
 ///   (this holds whatever `#[cfg]` gates the call: the scan reads every token, on every target);
 /// - an attribute whose body is a macro fragment (`#[$a]`, `#![$a]`, `#[$($t)*]`), or a
-///   `cfg_attr` holding one: `None`, since the fragment can expand to a `path`.
+///   `cfg_attr` holding one: `None`, since the fragment can expand to a `path`;
+/// - `include` or `mod` anywhere inside a macro body or call (`name!(..)`, `macro_rules! n {..}`;
+///   not `if !x {..}`): `None`, since the macro can run `include` on a literal the scan never
+///   reads, or give the `mod` any `#[path]` (core #1020 rounds 5 and 6).
 ///
 /// `include_str!` / `include_bytes!` read a file as data and compile nothing, so they are not
 /// references.
@@ -1696,10 +1699,37 @@ fn k6_module_refs(src: &str) -> Vec<Option<String>> {
         Some(K6Tok::Lit(v)) => v.clone(),
         _ => None,
     };
+    // Which tokens sit inside a macro's tokens: the group after `name!` or `macro_rules! name`
+    // (keyword-`!` forms such as `if !x { .. }` are not calls).
+    const NOT_MACROS: &[&str] =
+        &["if", "while", "match", "return", "in", "else", "let", "break", "for", "as", "yield"];
+    let mut in_macro = vec![false; t.len()];
+    for k in 0..t.len() {
+        let Some(K6Tok::Ident(name)) = t.get(k) else { continue };
+        if NOT_MACROS.contains(&name.as_str()) || !punct(k + 1, '!') {
+            continue;
+        }
+        let open = if matches!(t.get(k + 2), Some(K6Tok::Ident(_))) { k + 3 } else { k + 2 };
+        if punct(open, '(') || punct(open, '[') || punct(open, '{') {
+            let end = k6_tok_close(&t, open);
+            for m in in_macro.iter_mut().take(end).skip(open + 1) {
+                *m = true;
+            }
+        }
+    }
     let mut out = Vec::new();
     for k in 0..t.len() {
+        // A `mod` inside a macro can be given any `#[path]` (its `#` or `path` arriving as tokens).
+        if in_macro[k] && word(k, "mod") {
+            out.push(None);
+            continue;
+        }
         if word(k, "include") {
-            if punct(k + 1, '!') && (punct(k + 2, '(') || punct(k + 2, '[') || punct(k + 2, '{')) {
+            // Inside a macro's tokens even a well-formed call is unresolvable: the macro can take
+            // `include` and run it on another literal (core #1020 rounds 5 and 6).
+            if in_macro[k] {
+                out.push(None);
+            } else if punct(k + 1, '!') && (punct(k + 2, '(') || punct(k + 2, '[') || punct(k + 2, '{')) {
                 out.push(lit(k + 3));
             } else {
                 out.push(None);
@@ -1943,6 +1973,9 @@ fn k6_module_refs_flags_out_of_tree_and_unresolvable_forms() {
             s("../spaced.rs"),
             s("../bracket.rs"),
             s("../brace.rs"),
+            None,
+            None,
+            None,
             None,
             None,
             None,
