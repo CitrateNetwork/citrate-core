@@ -861,6 +861,7 @@ pub enum CoordinatorSource {
     Settings,
     /// The env override is set but invalid: nothing is used (fail closed).
     Invalid,
+    Profile,
     None,
 }
 
@@ -871,6 +872,17 @@ pub struct CoordinatorConfig {
     pub source: CoordinatorSource,
     pub settings_url: Option<String>,
     pub note: Option<String>,
+    pub operator: Option<String>,
+    pub operator_address: Option<String>,
+    pub pending: Option<String>,
+}
+
+pub fn resolve_coordinator_with(
+    fl: &FlRounds,
+    env: Option<&str>,
+    _profile: Result<crate::network_profile::FlCoordinator, String>,
+) -> CoordinatorConfig {
+    resolve_coordinator(fl, env)
 }
 
 /// The URL in effect: a valid env override, else the member's setting.
@@ -883,12 +895,18 @@ pub fn resolve_coordinator(fl: &FlRounds, env: Option<&str>) -> CoordinatorConfi
                 source: CoordinatorSource::Env,
                 settings_url,
                 note: Some(format!("{COORDINATOR_ENV} overrides the setting")),
+                operator: None,
+                operator_address: None,
+                pending: None,
             },
             Err(e) => CoordinatorConfig {
                 url: None,
                 source: CoordinatorSource::Invalid,
                 settings_url,
                 note: Some(format!("{COORDINATOR_ENV} is set but invalid: {e}")),
+                operator: None,
+                operator_address: None,
+                pending: None,
             },
         };
     }
@@ -901,6 +919,9 @@ pub fn resolve_coordinator(fl: &FlRounds, env: Option<&str>) -> CoordinatorConfi
         url: settings_url.clone(),
         settings_url,
         note: None,
+        operator: None,
+        operator_address: None,
+        pending: None,
     }
 }
 
