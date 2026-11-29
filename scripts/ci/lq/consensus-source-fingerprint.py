@@ -612,17 +612,19 @@ def lint_includes(chain, rev, entries, cls, is_a, linked=()):
     # cfg(test) is not set in a normal node build unless a build script or Cargo configuration sets
     # it; then test-only code is compiled in, and nothing is skipped.
     cfg_test_on = []
+    # Any Rust file that names rustc-cfg (a build script, whatever its name or how it builds the
+    # line) can set cfg(test): the chain has none. One git grep over the rev's objects.
+    g = subprocess.run(["git", "-C", chain, "grep", "-l", "-F", "rustc-cfg", rev, "--", "*.rs"], capture_output=True)
+    if g.returncode not in (0, 1):
+        raise Fail(f"git grep rustc-cfg: {g.stderr.decode(errors='replace').strip()}")
+    cfg_test_on += [ln.split(":", 1)[1] for ln in g.stdout.decode("utf-8", "replace").splitlines() if ":" in ln]
     for q, e in by.items():
-        base = q.rsplit("/", 1)[-1]
         if e[0] not in (b"100644", b"100755"):
             continue
-        if base == "build.rs" or (q.split("/")[:1] and base.endswith(".rs") and "/build/" in "/" + q):
+        if re.fullmatch(r"(?:.*/)?\.cargo/config(?:\.toml)?", q, re.I):
+            # Any --cfg or rustflags in Cargo configuration, in any TOML form.
             raw = (show(chain, rev, q) or b"").decode("utf-8", "replace")
-            if re.search(r"rustc-cfg\s*=\s*\\?\"?test\b", raw):
-                cfg_test_on.append(q)
-        elif re.fullmatch(r"(?:.*/)?\.cargo/config(?:\.toml)?", q, re.I):
-            raw = (show(chain, rev, q) or b"").decode("utf-8", "replace")
-            if re.search(r"--cfg(?:\s*=\s*|\"\s*,\s*\")test\b", raw):
+            if re.search(r"--cfg|rustflags", raw, re.I):
                 cfg_test_on.append(q)
     skip_tests = not cfg_test_on
 
@@ -1125,6 +1127,10 @@ def self_test():
             ("a build script that sets cfg(test) disables the cfg(test) skip", {"core/consensus/build.rs": 'fn main() { println!("cargo:rustc-cfg=test"); }\n', "core/consensus/src/lib.rs": '#[cfg(test)]\nmod t { const K: &str = include_str!("../../../docs/none.txt"); }\n'}, None),
             ("cargo config rustflags with --cfg test disable the cfg(test) skip", {".cargo/config.toml": '[build]\nrustflags = ["--cfg", "test"]\n', "core/consensus/src/lib.rs": '#[cfg(test)]\nmod t { const K: &str = include_str!("../../../docs/none.txt"); }\n'}, None),
             ("cargo config rustflags with --cfg=test disable the cfg(test) skip", {".cargo/config": '[target.x86_64-unknown-linux-gnu]\nrustflags = ["--cfg=test"]\n', "core/consensus/src/lib.rs": '#[cfg(test)]\nmod t { const K: &str = include_str!("../../../docs/none.txt"); }\n'}, None),
+            ("literal-string rustflags with --cfg test disable the cfg(test) skip", {".cargo/config.toml": "[build]\nrustflags = ['--cfg', 'test']\n", "core/consensus/src/lib.rs": '#[cfg(test)]\nmod t { const K: &str = include_str!("../../../docs/none.txt"); }\n'}, None),
+            ("string-form rustflags with --cfg test disable the cfg(test) skip", {".cargo/config.toml": '[build]\nrustflags = "--cfg test"\n', "core/consensus/src/lib.rs": '#[cfg(test)]\nmod t { const K: &str = include_str!("../../../docs/none.txt"); }\n'}, None),
+            ("a build script that formats rustc-cfg disables the cfg(test) skip", {"core/consensus/build.rs": 'fn main() { println!("cargo:rustc-cfg={}", "test"); }\n', "core/consensus/src/lib.rs": '#[cfg(test)]\nmod t { const K: &str = include_str!("../../../docs/none.txt"); }\n'}, None),
+            ("a package.build script with rustc-cfg disables the cfg(test) skip", {"core/consensus/Cargo.toml": '[package]\nname = "citrate-consensus"\nbuild = "mk.rs"\n', "core/consensus/mk.rs": 'fn main() { println!("cargo::rustc-cfg=test"); }\n', "core/consensus/src/lib.rs": '#[cfg(test)]\nmod t { const K: &str = include_str!("../../../docs/none.txt"); }\n'}, None),
             ("an absolute symlink target is refused", {"core/consensus/src/lib.rs": 'const K: &str = include_str!("l/k.txt");\n', "core/consensus/src/tmp/k.txt": "decoy\n"}, ("core/consensus/src/l", "/tmp")),
         ]:
             run("checkout", "-q", base)

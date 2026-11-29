@@ -44,8 +44,9 @@ python3 -I scripts/ci/lq/consensus-source-fingerprint.py --chain <citrate-chain 
   before `..` is applied.
   - Not followed: a `#[cfg(test)]` module (`mod name { ... }` or `mod name;`) at item level; a
     cfg(test) on any other item, field or variant, or inside a macro call's arguments (a macro can
-    strip it), skips nothing, and nothing is skipped at all when a build script prints
-    `rustc-cfg=test` or a Cargo configuration's rustflags set `--cfg test`, a crate's root `tests/`, `benches/` and
+    strip it), skips nothing, and nothing is skipped at all when any Rust file in the tree names
+    `rustc-cfg` (a build script, whatever its name) or any Cargo configuration mentions `--cfg` or
+    `rustflags` (none does on these revs), a crate's root `tests/`, `benches/` and
     `examples/` (unless a target or the build script in its parsed Cargo.toml points there), and
     `.rs` files in no package.
   - Refused (exit 1): a target outside the checkout, missing, differing only in letter case, or in a
