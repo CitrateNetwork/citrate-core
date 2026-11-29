@@ -66,7 +66,8 @@ pub(crate) const ROLLED_BACK: NetFlags = NetFlags {
 };
 
 /// Read `<app_data>/net/flags.json`. Returns the flags and, when the file exists but could not be
-/// used as written, a warning in plain words (everything is then rolled back, [`ROLLED_BACK`]).
+/// used as written, a warning in plain words: an unusable file rolls everything back
+/// ([`ROLLED_BACK`]); an unknown key or a file that sets no flag changes nothing.
 pub(crate) fn load_flags(app_data: &Path) -> (NetFlags, Option<String>) {
     let path = app_data.join(FLAGS_DIR).join(FLAGS_FILE);
     let unusable = |why: String| {
