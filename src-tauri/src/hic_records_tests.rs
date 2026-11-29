@@ -421,3 +421,94 @@ fn the_webview_cannot_write_the_hic_engine_kinds() {
         }
     }
 }
+
+// ---- #1038 outbox bound for recorded reads (owner 2026-11-29, L0 with L2) ----
+// Every HIC-0 read the engine allows is recorded (hic.decision, auto_read_only). Reads must never
+// crowd out the records that hold a member's decisions: at most MAX_UNEXPORTED_READS reads wait
+// for export, and past that the OLDEST waiting read is dropped. No other record is ever dropped.
+
+fn read_event(n: u64) -> HicEvent {
+    let mut ev = hic_event("hic.decision", "auto_read_only", None);
+    ev.subject = format!("FsRead in session s1 by codex: read {n}");
+    ev
+}
+
+fn kinds_and_subjects(o: &HicOutbox) -> Vec<(u64, String, String)> {
+    o.records()
+        .expect("the chain verifies")
+        .into_iter()
+        .map(|r| (r.record_id, r.event.decision, r.event.subject))
+        .collect()
+}
+
+#[test]
+fn past_the_read_cap_the_oldest_waiting_read_is_dropped_and_grants_stay() {
+    let (_d, o) = outbox();
+    let o = o.with_read_cap(3);
+    o.append(grant_revoked("g-1"), 1).expect("grant");
+    for n in 1..=3 {
+        o.append(read_event(n), 1 + n).expect("read");
+    }
+    o.append(grant_reset(), 10).expect("grant");
+    o.append(read_event(4), 11).expect("a fourth read drops the oldest");
+    let got = kinds_and_subjects(&o);
+    let subjects: Vec<&str> = got.iter().map(|(_, _, s)| s.as_str()).collect();
+    assert!(!subjects.iter().any(|s| s.ends_with("read 1")), "{subjects:?}");
+    for n in 2..=4 {
+        assert!(subjects.iter().any(|s| s.ends_with(&format!("read {n}"))), "{subjects:?}");
+    }
+    // Both grant records stay; ids only grow (the dropped read leaves a gap), and the chain verifies.
+    assert_eq!(got.iter().filter(|(_, d, _)| d == "approved").count(), 2);
+    let ids: Vec<u64> = got.iter().map(|(id, _, _)| *id).collect();
+    assert!(ids.windows(2).all(|w| w[0] < w[1]), "{ids:?}");
+    assert_eq!(ids, vec![1, 3, 4, 5, 6], "the new read takes the next id");
+    let link = FakeLink::new(200);
+    assert_eq!(o.export(&link), Ok(ExportResult::Exported(5)));
+    assert_eq!(link.sent_ids(), vec![1, 3, 4, 5, 6]);
+}
+
+#[test]
+fn an_exported_read_is_never_dropped() {
+    let (_d, o) = outbox();
+    let o = o.with_read_cap(2);
+    o.append(read_event(1), 1).expect("read");
+    o.export(&FakeLink::new(200)).expect("export");
+    for n in 2..=4 {
+        o.append(read_event(n), n).expect("read");
+    }
+    let subjects: Vec<String> = kinds_and_subjects(&o).into_iter().map(|(_, _, s)| s).collect();
+    assert!(subjects[0].ends_with("read 1"), "exported records are already anchored: {subjects:?}");
+    assert!(!subjects.iter().any(|s| s.ends_with("read 2")), "{subjects:?}");
+    assert_eq!(subjects.len(), 3);
+}
+
+#[test]
+fn reads_never_starve_grant_records() {
+    let (_d, o) = outbox();
+    let o = o.with_bounds(5, RETAIN_EXPORTED).with_read_cap(2);
+    for n in 1..=50 {
+        o.append(read_event(n), n).expect("reads keep being recorded");
+    }
+    for _ in 0..3 {
+        o.append(grant_reset(), 100).expect("a grant change still records");
+    }
+    // The bound still holds for the member's own records, fail closed.
+    assert!(o.append(grant_reset(), 101).is_err());
+    assert!(o.check_writable().is_err());
+    // A read at the cap replaces the oldest waiting read, so it still fits.
+    o.append(read_event(51), 102).expect("the oldest read makes room");
+    assert!(o.append(grant_reset(), 103).is_err());
+    // With no waiting read to drop, a read is refused like any record (the engine denies it).
+    let (_d2, full) = outbox();
+    let full = full.with_bounds(3, RETAIN_EXPORTED).with_read_cap(2);
+    for _ in 0..3 {
+        full.append(grant_reset(), 1).expect("grant");
+    }
+    assert!(full.append(read_event(1), 2).is_err());
+}
+
+#[test]
+fn the_read_cap_is_a_published_bound() {
+    assert_eq!(MAX_UNEXPORTED_READS, 1_000);
+    assert!(MAX_UNEXPORTED_READS < MAX_UNEXPORTED / 2);
+}
