@@ -2,9 +2,11 @@
 //!
 //! [`svc_main`] resolves the app data dir without an app handle, runs the same startup orphan
 //! sweep the app runs, binds the socket, starts kubo and the node, and then loops:
-//! - every [`TICK`] it starts what is wanted and not running (a node start held by a locked
-//!   keyring or by another holder of the chain database is retried here, never crash-looped),
-//!   and runs the mining gate exactly as the app's watchdog does;
+//! - every [`TICK`] it takes the node owner lock (review M1: while the app runs the node, the
+//!   service starts neither the node nor kubo, and waits for the app's handover), starts what is
+//!   wanted and not running (a node start held by a locked keyring or by another holder of the
+//!   chain database is retried here, never crash-looped), and runs the mining gate exactly as the
+//!   app's watchdog does;
 //! - a drain (CORE-D6, before an update) holds the app-wide spawn gate, stops both and waits for
 //!   the children to exit. While drained, a replaced executable makes the service exit
 //!   [`EXIT_RESTART`] so the unit manager starts the new one; a drain that outlives
@@ -120,6 +122,11 @@ impl NodeHost {
         if self.drained_since().is_some() {
             return;
         }
+        // Review M1: the app may still run the node; nothing starts until it hands it over.
+        if let Err(e) = self.node.take_owner() {
+            self.set_hold(Some(e.to_string()));
+            return;
+        }
         if self.want_ipfs.load(Ordering::SeqCst) && !self.ipfs_supervised() {
             if let Err(e) = self.ipfs.start() {
                 eprintln!("[svc] kubo did not start: {e}");
@@ -222,7 +229,23 @@ impl SvcHost for NodeHost {
         }
         citrate_core_kit::fsutil::write_secret_file(&self.paths.coinbase, coinbase.as_bytes())
             .map_err(|e| format!("cannot keep the coinbase: {}", e.kind()))?;
+        let changed = self.node.coinbase().as_deref() != Some(coinbase.as_str());
         self.node.set_coinbase(coinbase);
+        // A producer armed for another address is disarmed (restarted as a follower); the gate
+        // arms it again for the new one on the next tick.
+        if changed {
+            self.node.disarm_mining();
+        }
+        Ok(())
+    }
+
+    fn clear_coinbase(&self) -> Result<(), String> {
+        match std::fs::remove_file(&self.paths.coinbase) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("cannot forget the coinbase: {}", e.kind())),
+        }
+        self.node.clear_coinbase();
         Ok(())
     }
 
@@ -235,6 +258,8 @@ impl SvcHost for NodeHost {
         self.gate.hold(DRAIN_HOLD);
         *self.drained_at.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
         self.stop_all();
+        // The node is stopped: give up the owner lock until a resume (or the next service).
+        self.node.release_owner();
         let still_exiting = self
             .gate
             .wait_until_no_children(crate::update_drain::EXIT_WAIT);
@@ -301,18 +326,55 @@ pub(crate) fn drain_step(
 
 static SIGNALLED: AtomicBool = AtomicBool::new(false);
 
-extern "C" fn on_signal(_sig: libc::c_int) {
-    SIGNALLED.store(true, Ordering::SeqCst);
-}
-
+/// Wait for SIGTERM or SIGINT on a thread of its own and record it (#626 review: tokio's safe
+/// signal API instead of a raw `signal(2)` handler, so no `unsafe`). Registered before it
+/// returns, so a stop that arrives right after start is not missed.
 fn install_signal_handlers() {
-    let handler = on_signal as extern "C" fn(libc::c_int);
-    // SAFETY: the handler only stores to a static atomic, which is async-signal-safe; the
-    // handler address is a valid `extern "C" fn(c_int)` for the life of the process.
-    #[allow(unsafe_code)]
-    unsafe {
-        libc::signal(libc::SIGTERM, handler as libc::sighandler_t);
-        libc::signal(libc::SIGINT, handler as libc::sighandler_t);
+    use tokio::signal::unix::{signal, SignalKind};
+    let (ready_tx, ready_rx) = std::sync::mpsc::channel::<Result<(), String>>();
+    let spawned = std::thread::Builder::new()
+        .name("svc-signals".into())
+        .spawn(move || {
+            let rt = match tokio::runtime::Builder::new_current_thread()
+                .enable_io()
+                .build()
+            {
+                Ok(rt) => rt,
+                Err(e) => {
+                    let _ = ready_tx.send(Err(e.to_string()));
+                    return;
+                }
+            };
+            rt.block_on(async move {
+                let (mut term, mut int) = match (
+                    signal(SignalKind::terminate()),
+                    signal(SignalKind::interrupt()),
+                ) {
+                    (Ok(t), Ok(i)) => (t, i),
+                    (Err(e), _) | (_, Err(e)) => {
+                        let _ = ready_tx.send(Err(e.to_string()));
+                        return;
+                    }
+                };
+                let _ = ready_tx.send(Ok(()));
+                // SIGINT on a task of this runtime, SIGTERM here: either one ends the loop.
+                tokio::spawn(async move {
+                    if int.recv().await.is_some() {
+                        SIGNALLED.store(true, Ordering::SeqCst);
+                    }
+                });
+                if term.recv().await.is_some() {
+                    SIGNALLED.store(true, Ordering::SeqCst);
+                }
+            });
+        });
+    match spawned {
+        Ok(_) => match ready_rx.recv() {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => eprintln!("[svc] cannot wait for stop signals: {e}"),
+            Err(_) => eprintln!("[svc] the signal thread ended before it was ready"),
+        },
+        Err(e) => eprintln!("[svc] cannot start the signal thread: {e}"),
     }
 }
 
@@ -485,7 +547,8 @@ pub fn svc_main() -> i32 {
         paths.data_root.join("node"),
         paths.data_root.join("node").join("crash-records.jsonl"),
         crate::node::NODE_LOCAL_RPC_URL,
-    );
+    )
+    .with_owner_lock(paths.owner.clone());
     let ipfs = IpfsManager::new(
         ipfs_bin,
         paths.data_root.join("ipfs"),

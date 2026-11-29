@@ -34,6 +34,18 @@
 //! - **Attach or fall back:** [`attach`] answers [`Link::Attached`] only when the socket accepts,
 //!   the bearer is valid and `hello` answers with this protocol version. Anything else is
 //!   [`Link::InProcess`] with the reason, and the app runs its supervisors in-process as before.
+//! - **Peers:** both ends check the other end's uid (`SO_PEERCRED` on Linux, `getpeereid` on
+//!   macOS) is this user's. The service directory is created `0700` by the `mkdir` itself, and a
+//!   link or another user's directory there is refused.
+//! - **One owner of the node** (review M1): the app and the service take the same owner lock
+//!   ([`crate::lanes::l0::node_owner`]) before they start a node. When the app first attaches to a
+//!   service it hands its node over ([`hand_over`]): the coinbase first, then it stops its own node
+//!   and kubo and gives up the lock, then the service starts them. The service holds its node start
+//!   while the app owns the lock, so two nodes never run over one data dir.
+//! - **The coinbase follows the wallet** (review M2): at every handover and node start the app
+//!   sends the coinbase it resolves from the wallet, or [`SvcOp::ClearCoinbase`] when there is
+//!   none; locking the wallet ([`node_follow`]) and deleting local data clear it too. A cleared
+//!   service runs its node as a follower, as the in-process node does.
 //!
 //! Unix only. Windows waits for its signing certificate (owner, 2026-11-07); there the app is
 //! always in-process.
@@ -61,6 +73,10 @@ pub const BEARER_FILE: &str = "svc.bearer";
 /// The persisted coinbase (a public address), so a service restarted with the app closed still
 /// mines to it.
 pub const COINBASE_FILE: &str = "coinbase";
+/// The node owner lock (review M1, [`crate::lanes::l0::node_owner`]): the app and the service.
+pub const OWNER_FILE: &str = "node.owner";
+/// The service instance lock: one service per user, even when two start at once.
+pub const INSTANCE_LOCK_FILE: &str = "svc.lock";
 /// The wire protocol version; a service that answers another one is not attached to.
 pub const PROTOCOL_VERSION: u32 = 1;
 /// The service exits with this code when it wants the unit manager to start it again (an update
@@ -85,6 +101,8 @@ pub struct SvcPaths {
     pub socket: PathBuf,
     pub bearer: PathBuf,
     pub coinbase: PathBuf,
+    pub owner: PathBuf,
+    pub instance_lock: PathBuf,
 }
 
 impl SvcPaths {
@@ -96,6 +114,8 @@ impl SvcPaths {
             socket: dir.join(SOCKET_FILE),
             bearer: dir.join(BEARER_FILE),
             coinbase: dir.join(COINBASE_FILE),
+            owner: dir.join(OWNER_FILE),
+            instance_lock: dir.join(INSTANCE_LOCK_FILE),
             dir,
             data_root,
         }
@@ -155,6 +175,9 @@ pub enum SvcOp {
     SetCoinbase {
         coinbase: String,
     },
+    /// Forget the coinbase (the wallet is locked, gone or deleted): the node follows and does not
+    /// produce blocks, as the in-process node does without a wallet.
+    ClearCoinbase,
     /// Run the mining gate now (the app's "arm" button); the service also runs it every 30 s.
     ArmMining,
     /// CORE-D6 drain before an update: hold the spawn gate, stop the node and kubo, wait for the
@@ -261,6 +284,8 @@ pub(crate) fn mint_bearer() -> Zeroizing<String> {
 pub enum BearerRefusal {
     Missing,
     NotARegularFile,
+    /// The directory holding it is a link, another user's, or open to other users.
+    DirNotPrivate,
     NotOwnedByThisUser,
     ReadableByOthers,
     Malformed,
@@ -272,6 +297,9 @@ impl std::fmt::Display for BearerRefusal {
         match self {
             BearerRefusal::Missing => write!(f, "no bearer file"),
             BearerRefusal::NotARegularFile => write!(f, "the bearer file is not a regular file"),
+            BearerRefusal::DirNotPrivate => {
+                write!(f, "the service directory is not private to this user")
+            }
             BearerRefusal::NotOwnedByThisUser => {
                 write!(f, "the bearer file is not owned by this user")
             }
@@ -287,17 +315,74 @@ impl std::fmt::Display for BearerRefusal {
 /// This process's effective uid.
 #[cfg(unix)]
 pub(crate) fn euid() -> u32 {
-    // SAFETY: geteuid takes no arguments, touches no memory and cannot fail (POSIX).
-    #[allow(unsafe_code)]
-    unsafe {
-        libc::geteuid()
-    }
+    nix::unistd::geteuid().as_raw()
 }
 
-/// Read the bearer the service wrote, refusing a file another user could have planted or read.
+/// Create the service directory `0700` by the `mkdir` itself (no window with looser modes), or
+/// check an existing one: a real directory (not a link), owned by this user, and made `0700` if
+/// it is looser.
+#[cfg(unix)]
+pub fn ensure_svc_dir(dir: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
+    if let Some(parent) = dir.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    match std::fs::DirBuilder::new().mode(0o700).create(dir) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(e) => return Err(e),
+    }
+    let meta = std::fs::symlink_metadata(dir)?;
+    if !meta.file_type().is_dir() {
+        return Err(std::io::Error::other(
+            "the service directory is not a directory",
+        ));
+    }
+    if meta.uid() != euid() {
+        return Err(std::io::Error::other(
+            "the service directory is owned by another user",
+        ));
+    }
+    if meta.mode() & 0o077 != 0 {
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(())
+}
+
+/// The uid of the process on the other end of a Unix socket (`SO_PEERCRED`).
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub(crate) fn peer_uid(stream: &std::os::unix::net::UnixStream) -> std::io::Result<u32> {
+    nix::sys::socket::getsockopt(stream, nix::sys::socket::sockopt::PeerCredentials)
+        .map(|c| c.uid())
+        .map_err(std::io::Error::from)
+}
+
+/// The uid of the process on the other end of a Unix socket (`getpeereid`).
+#[cfg(all(unix, not(any(target_os = "linux", target_os = "android"))))]
+pub(crate) fn peer_uid(stream: &std::os::unix::net::UnixStream) -> std::io::Result<u32> {
+    nix::unistd::getpeereid(stream)
+        .map(|(uid, _gid)| uid.as_raw())
+        .map_err(std::io::Error::from)
+}
+
+/// Whether a peer may talk to us: only this user, and an unreadable peer is refused.
+#[cfg(unix)]
+pub(crate) fn peer_allowed(peer: std::io::Result<u32>, me: u32) -> bool {
+    matches!(peer, Ok(uid) if uid == me)
+}
+
+/// Read the bearer the service wrote, refusing a file another user could have planted or read,
+/// or one in a directory that is not private to this user.
 #[cfg(unix)]
 pub fn read_bearer(path: &Path) -> Result<Zeroizing<String>, BearerRefusal> {
     use std::os::unix::fs::MetadataExt;
+    let dir = path.parent().ok_or(BearerRefusal::DirNotPrivate)?;
+    match std::fs::symlink_metadata(dir) {
+        Ok(m) if m.file_type().is_dir() && m.uid() == euid() && m.mode() & 0o077 == 0 => {}
+        Ok(_) => return Err(BearerRefusal::DirNotPrivate),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(BearerRefusal::Missing),
+        Err(e) => return Err(BearerRefusal::Io(e.kind().to_string())),
+    }
     let meta = match std::fs::symlink_metadata(path) {
         Ok(m) => m,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(BearerRefusal::Missing),
@@ -359,6 +444,9 @@ fn round_trip(
     use std::io::Read;
     use std::os::unix::net::UnixStream;
     let stream = UnixStream::connect(socket).map_err(|e| format!("connect: {}", e.kind()))?;
+    if !peer_allowed(peer_uid(&stream), euid()) {
+        return Err("the socket is served by another user".to_string());
+    }
     stream
         .set_read_timeout(Some(timeout))
         .and_then(|_| stream.set_write_timeout(Some(timeout)))
@@ -472,6 +560,9 @@ impl SvcClient {
 pub struct SvcLinkState {
     paths: Option<SvcPaths>,
     cache: std::sync::Mutex<Option<(Link, std::time::Instant)>>,
+    /// The service (pid, start time) the app last handed its node over to (review M1). Held
+    /// while a handover runs, so two commands never hand over at once.
+    handed_to: std::sync::Mutex<Option<(u32, u64)>>,
 }
 
 /// How long one attach decision is reused.
@@ -482,6 +573,7 @@ impl SvcLinkState {
         SvcLinkState {
             paths,
             cache: std::sync::Mutex::new(None),
+            handed_to: std::sync::Mutex::new(None),
         }
     }
 
@@ -515,8 +607,172 @@ impl SvcLinkState {
     }
 }
 
-/// The attached service from a live app, if any (none when the state is not managed).
+/// The attached service from a live app, if any (none when the state is not managed). The first
+/// time the app sees a service (a new pid or start time) it hands its node over ([`hand_over`]);
+/// until that succeeds the app stays in-process and keeps the node owner lock.
 pub(crate) fn attached_client<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Option<SvcClient> {
+    use tauri::Manager;
+    let state = app.try_state::<SvcLinkState>()?;
+    let client = state.client()?;
+    let id = (client.hello.pid, client.hello.started_unix_ms);
+    let mut handed = state
+        .handed_to
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if *handed != Some(id) {
+        if let Err(e) = hand_over(&AppNodes(app), &client) {
+            eprintln!("[svc] the app keeps its node: the handover failed: {e}");
+            drop(handed);
+            state.invalidate();
+            return None;
+        }
+        eprintln!(
+            "[svc] the app handed its node to the background service (pid {})",
+            client.hello.pid
+        );
+        *handed = Some(id);
+    }
+    Some(client)
+}
+
+// ---------------------------------------------------------------------------
+// The handover (review M1) and the coinbase (review M2)
+// ---------------------------------------------------------------------------
+
+/// The app's in-process node and kubo, as the handover sees them.
+pub(crate) trait LocalNodes {
+    fn node_running(&self) -> bool;
+    fn ipfs_running(&self) -> bool;
+    /// Stop the in-process node (if it runs) and give up the node owner lock.
+    fn release_node(&self);
+    fn stop_ipfs(&self);
+    /// The coinbase the wallet resolves to now (`None`: no wallet, or it cannot be opened).
+    fn coinbase(&self) -> Option<String>;
+}
+
+/// One request to the service.
+pub(crate) trait SvcCalls {
+    fn call(&self, op: SvcOp) -> Result<Option<serde_json::Value>, String>;
+}
+
+impl SvcCalls for SvcClient {
+    fn call(&self, op: SvcOp) -> Result<Option<serde_json::Value>, String> {
+        SvcClient::call(self, op)
+    }
+}
+
+/// The coinbase the app vouches for now, or a clear (sent at a handover and with a node start).
+pub(crate) fn coinbase_op(coinbase: Option<String>) -> SvcOp {
+    match coinbase {
+        Some(coinbase) => SvcOp::SetCoinbase { coinbase },
+        None => SvcOp::ClearCoinbase,
+    }
+}
+
+/// Hand the app's node to the service. In order:
+/// 1. the coinbase (or a clear): a service that refuses it gets nothing else, and the app keeps
+///    its node and the owner lock;
+/// 2. the app stops its node and gives up the owner lock, and stops its kubo;
+/// 3. the service starts what the app was running. A start the service refuses (a locked
+///    keyring, a holder of the chain database) is held there with its reason and retried by
+///    its tick, so it is not an error here.
+pub(crate) fn hand_over(local: &dyn LocalNodes, svc: &dyn SvcCalls) -> Result<(), String> {
+    svc.call(coinbase_op(local.coinbase()))?;
+    let node_was = local.node_running();
+    let ipfs_was = local.ipfs_running();
+    local.release_node();
+    if ipfs_was {
+        local.stop_ipfs();
+    }
+    if node_was {
+        if let Err(e) = svc.call(SvcOp::NodeStart) {
+            eprintln!("[svc] the background service holds the node start: {e}");
+        }
+    }
+    if ipfs_was {
+        if let Err(e) = svc.call(SvcOp::IpfsStart) {
+            eprintln!("[svc] the background service did not start kubo: {e}");
+        }
+    }
+    Ok(())
+}
+
+/// Before local data is deleted (which can delete the wallet): the service stops producing and
+/// exits, so nothing runs over the data being deleted and a restarted service has no coinbase.
+pub(crate) fn stop_service_for_delete(svc: &dyn SvcCalls) -> Result<(), String> {
+    svc.call(SvcOp::ClearCoinbase)?;
+    svc.call(SvcOp::Shutdown)?;
+    Ok(())
+}
+
+/// The live app's managers as the handover's local side.
+struct AppNodes<'a, R: tauri::Runtime>(&'a tauri::AppHandle<R>);
+
+impl<R: tauri::Runtime> LocalNodes for AppNodes<'_, R> {
+    fn node_running(&self) -> bool {
+        use tauri::Manager;
+        self.0
+            .try_state::<crate::node::NodeState>()
+            .is_some_and(|s| {
+                s.0.supervisor_slot()
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .is_some()
+            })
+    }
+    fn ipfs_running(&self) -> bool {
+        use tauri::Manager;
+        self.0
+            .try_state::<crate::ipfs::IpfsState>()
+            .is_some_and(|s| {
+                s.0.supervisor_slot()
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .is_some()
+            })
+    }
+    fn release_node(&self) {
+        use tauri::Manager;
+        if let Some(s) = self.0.try_state::<crate::node::NodeState>() {
+            s.0.release_owner();
+        }
+    }
+    fn stop_ipfs(&self) {
+        use tauri::Manager;
+        if let Some(s) = self.0.try_state::<crate::ipfs::IpfsState>() {
+            s.0.stop();
+        }
+    }
+    fn coinbase(&self) -> Option<String> {
+        use tauri::Manager;
+        self.0
+            .try_state::<crate::custody::CustodyState>()
+            .and_then(|c| crate::node::resolve_coinbase(&c.0))
+    }
+}
+
+/// Lock the wallet's block production (review M2): the node, in the app or in the background
+/// service, forgets the coinbase and follows. Called by the app when the member locks the wallet.
+#[tauri::command]
+pub async fn node_follow(app_h: tauri::AppHandle) -> std::result::Result<(), String> {
+    crate::blocking::off_main(move || {
+        use tauri::Manager;
+        if let Some(client) = attached_client(&app_h) {
+            client.call(SvcOp::ClearCoinbase)?;
+            return Ok(());
+        }
+        let st = app_h
+            .try_state::<crate::node::NodeState>()
+            .ok_or_else(|| "internal: managed state unavailable".to_string())?;
+        st.0.clear_coinbase();
+        Ok(())
+    })
+    .await
+}
+
+/// The answering service of a live app without a handover (before local data is deleted, the
+/// app's own sidecars are stopped anyway and the service must stop whatever it holds).
+pub(crate) fn live_client<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Option<SvcClient> {
     use tauri::Manager;
     app.try_state::<SvcLinkState>().and_then(|s| s.client())
 }
@@ -545,8 +801,9 @@ pub(crate) fn restart_if_stale(client: &SvcClient, app_version: &str) -> bool {
     }
 }
 
-/// At app start, off the main thread: decide the link once and log it. A service still running
-/// another app version is told to restart (see [`restart_if_stale`]).
+/// At app start, off the main thread: decide the link once and log it. An attached service gets
+/// the app's coinbase (or a clear) through the handover even when the app never starts a node;
+/// a service still running another app version is told to restart (see [`restart_if_stale`]).
 pub(crate) fn attach_at_start<R: tauri::Runtime>(app: tauri::AppHandle<R>) {
     let spawned = std::thread::Builder::new()
         .name("svc-attach".into())
@@ -556,7 +813,10 @@ pub(crate) fn attach_at_start<R: tauri::Runtime>(app: tauri::AppHandle<R>) {
                 return;
             };
             match state.link() {
-                Link::Attached(client) => {
+                Link::Attached(_) => {
+                    let Some(client) = attached_client(&app) else {
+                        return;
+                    };
                     eprintln!(
                         "[svc] attached to the background service (pid {})",
                         client.hello.pid

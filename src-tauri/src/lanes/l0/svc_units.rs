@@ -7,8 +7,9 @@
 //!   lingering asked for with `loginctl enable-linger` so it runs while the member is logged out.
 //!   A refused linger is reported, not hidden: the service then runs only while logged in.
 //!
-//! The executable in both is the app's own (`citrate-core --svc`, see [`crate::lanes::l0::svc`]): the
-//! AppImage file itself when the app runs from one (`$APPIMAGE`), else the running executable.
+//! The executable in both is the app's own (`citrate-core --svc`, see
+//! [`crate::lanes::l0::svc`]): the AppImage file itself when the app runs from one
+//! (`$APPIMAGE`), else the running executable.
 //!
 //! Every effect goes through a [`CommandRunner`]: the app passes [`SystemRunner`]; the tests
 //! pass a recorder, so no test ever runs `launchctl`, `systemctl` or `loginctl`.

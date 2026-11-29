@@ -27,8 +27,13 @@ fn one_holder_at_a_time_and_a_drop_releases() {
         OwnerLock::try_acquire(&path).unwrap_err(),
         OwnerError::HeldElsewhere
     );
+    // `acquire` waits a moment, then reports the holder too.
+    assert_eq!(
+        OwnerLock::acquire(&path).unwrap_err(),
+        OwnerError::HeldElsewhere
+    );
     drop(first);
-    let again = OwnerLock::try_acquire(&path).expect("released on drop");
+    let again = OwnerLock::acquire(&path).expect("released on drop");
     drop(again);
     let _ = std::fs::remove_dir_all(&root);
 }

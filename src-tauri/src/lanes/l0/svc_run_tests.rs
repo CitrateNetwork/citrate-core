@@ -461,7 +461,7 @@ fn svc_app_entry() {
 fn svc_survives_app_exit() {
     let root = tmp_root("survive");
     let paths = SvcPaths::under(&root);
-    let mut svc = spawn_entry("svc_run::tests::svc_child_entry", CHILD_ENV, &root);
+    let mut svc = spawn_entry("lanes::l0::svc_run::tests::svc_child_entry", CHILD_ENV, &root);
     let client = wait_attached(&paths, Duration::from_secs(20));
     assert_ne!(
         client.hello.pid,
@@ -478,7 +478,7 @@ fn svc_survives_app_exit() {
         std::thread::sleep(Duration::from_millis(100));
     }
     // The app comes and goes.
-    let app = spawn_entry("svc_run::tests::svc_app_entry", APP_ENV, &root);
+    let app = spawn_entry("lanes::l0::svc_run::tests::svc_app_entry", APP_ENV, &root);
     let out = app.wait_with_output().unwrap();
     assert!(out.status.success(), "app child failed: {:?}", out.status);
     let seen = String::from_utf8_lossy(&out.stdout);
@@ -524,7 +524,7 @@ fn svc_survives_app_exit() {
 fn svc_stops_on_sigterm_and_restarts_on_request() {
     let root = tmp_root("sigterm");
     let paths = SvcPaths::under(&root);
-    let mut svc = spawn_entry("svc_run::tests::svc_child_entry", CHILD_ENV, &root);
+    let mut svc = spawn_entry("lanes::l0::svc_run::tests::svc_child_entry", CHILD_ENV, &root);
     let _ = wait_attached(&paths, Duration::from_secs(20));
     let pid = svc.id() as libc::pid_t;
     // SAFETY: kill(2) on our own child's pid with a valid signal number.
@@ -535,7 +535,7 @@ fn svc_stops_on_sigterm_and_restarts_on_request() {
     assert_eq!(status.code(), Some(0));
     assert!(!paths.socket.exists());
 
-    let mut svc = spawn_entry("svc_run::tests::svc_child_entry", CHILD_ENV, &root);
+    let mut svc = spawn_entry("lanes::l0::svc_run::tests::svc_child_entry", CHILD_ENV, &root);
     let c = wait_attached(&paths, Duration::from_secs(20));
     c.call(SvcOp::Restart).unwrap();
     let status = wait_exit(&mut svc, Duration::from_secs(40)).expect("exits on restart");

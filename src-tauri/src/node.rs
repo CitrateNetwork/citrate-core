@@ -289,6 +289,9 @@ pub enum NodeError {
     /// RC52: the existing `node.toml` names another genesis profile than the network's, so the
     /// node would build another block 0. Fail closed: no node starts.
     NodeConfig(String),
+    /// V60 SVC-1 (review M1): another Citrate Core process (the app or the background service)
+    /// owns the node; this one does not start a second node over the same data dir.
+    Owner(crate::lanes::l0::node_owner::OwnerError),
 }
 
 impl std::fmt::Display for NodeError {
@@ -312,6 +315,7 @@ impl std::fmt::Display for NodeError {
             ),
             NodeError::Network(e) => write!(f, "the node was not started: {e}"),
             NodeError::NodeConfig(m) => write!(f, "the node was not started: {m}"),
+            NodeError::Owner(e) => write!(f, "{e}"),
         }
     }
 }
@@ -455,6 +459,12 @@ pub struct NodeManager {
     /// CORE-D2: the liveness watch's last restart (or refused restart) and its reason, shown on the
     /// node's `sidecars_health` row.
     liveness_note: Mutex<Option<String>>,
+    /// V60 SVC-1 (review M1): the node owner lock the app and the background service share
+    /// (`<app data>/svc/node.owner`). `None`: no lock (tests that build a bare manager).
+    owner_lock_path: Option<PathBuf>,
+    /// The held owner lock: taken at the first start, kept across stop and start (arming,
+    /// disarming, liveness restarts), given up only by [`Self::release_owner`] or process exit.
+    owner: Mutex<Option<crate::lanes::l0::node_owner::OwnerLock>>,
     /// Settings › Node "Resource cap · CPU" (`config.cpuCap`, percent): the share of this
     /// computer's cores the node's MAIN tokio runtime may use as worker threads, applied at each
     /// node start. Not capped (no knob in the node at the pinned rev): the RPC runtime's fixed 16
@@ -529,6 +539,8 @@ impl NodeManager {
             node_ports: None,
             key_runtime_dir: key_runtime_dir(),
             liveness_note: Mutex::new(None),
+            owner_lock_path: None,
+            owner: Mutex::new(None),
             cpu_cap_percent: AtomicU32::new(0),
         }
         .with_network(crate::network_profile::active_ready())
@@ -678,6 +690,51 @@ impl NodeManager {
             .unwrap_or_else(|_| MEMBER_NODE_CONFIG.to_string());
         // The template is valid TOML, so its ports read the same before and after rendering.
         crate::node_holder::node_ports_from_config(&cfg)
+    }
+
+    /// V60 SVC-1 (review M1): take the node owner lock at this path before any start.
+    pub fn with_owner_lock(mut self, path: PathBuf) -> Self {
+        self.owner_lock_path = Some(path);
+        self
+    }
+
+    /// Take the node owner lock if this manager does not hold it yet (a no-op without a lock
+    /// path). `Err` while the other Citrate Core process owns the node.
+    pub fn take_owner(&self) -> Result<()> {
+        let Some(path) = &self.owner_lock_path else {
+            return Ok(());
+        };
+        let mut held = self.owner.lock().unwrap_or_else(|e| e.into_inner());
+        if held.is_none() {
+            *held = Some(
+                crate::lanes::l0::node_owner::OwnerLock::acquire(path)
+                    .map_err(NodeError::Owner)?,
+            );
+        }
+        Ok(())
+    }
+
+    /// Whether this manager holds the node owner lock (tests).
+    #[cfg(test)]
+    pub fn owns_node(&self) -> bool {
+        self.owner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_some()
+    }
+
+    /// Stop the node and give up the owner lock (the app's handover to the background service,
+    /// or the service's drain). The next start takes it again.
+    pub fn release_owner(&self) {
+        self.stop();
+        *self.owner.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
+    /// V60 SVC-1 (review M2): forget the coinbase (the wallet is locked, gone or deleted) and
+    /// disarm the producer, so a running node restarts as a plain follower. Idempotent.
+    pub fn clear_coinbase(&self) {
+        *self.coinbase.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        self.disarm_mining();
     }
 
     /// W1.5 — set the coinbase (the member's wallet address) the node mines to.
@@ -1018,6 +1075,9 @@ impl NodeManager {
         if guard.is_some() {
             return Err(NodeError::AlreadyRunning);
         }
+        // V60 SVC-1 (review M1): one owner of the data dir and block production, the app or the
+        // background service. Taken before the data dir is touched.
+        self.take_owner()?;
         // K6: no network set, nothing to sync. Checked before the data dir is touched.
         if let Err(e) = &self.network {
             return Err(NodeError::Network(e.clone()));
@@ -1681,15 +1741,20 @@ pub fn build_node_state<R: Runtime>(app: &AppHandle<R>) -> std::result::Result<N
     let data_dir = data_root.join("node");
     let crash_record_path = data_root.join("node").join("crash-records.jsonl");
     let bin = resolve_node_bin(app)?;
-    Ok(NodeState(NodeManager::new(
-        // LEGACY namespace on purpose: this is the node's at-rest storage key,
-        // not custody. Repointing it would orphan the encrypted node data dir.
-        Box::new(OsKeyring::legacy()),
-        bin,
-        data_dir,
-        crash_record_path,
-        NODE_LOCAL_RPC_URL,
-    )))
+    let owner = crate::lanes::l0::svc::SvcPaths::under(&data_root).owner;
+    Ok(NodeState(
+        NodeManager::new(
+            // LEGACY namespace on purpose: this is the node's at-rest storage key,
+            // not custody. Repointing it would orphan the encrypted node data dir.
+            Box::new(OsKeyring::legacy()),
+            bin,
+            data_dir,
+            crash_record_path,
+            NODE_LOCAL_RPC_URL,
+        )
+        // V60 SVC-1 (review M1): the same owner lock the background service takes.
+        .with_owner_lock(owner),
+    ))
 }
 
 // ---------------------------------------------------------------------------
@@ -1737,9 +1802,8 @@ pub async fn node_start(
     // V60 SVC-1: while the background service runs, it starts the node; the app hands it the
     // coinbase (a public address) and never starts a second node beside it.
     if let Some(client) = crate::lanes::l0::svc::attached_client(&app_h) {
-        if let Some(cb) = coinbase {
-            client.call(crate::lanes::l0::svc::SvcOp::SetCoinbase { coinbase: cb })?;
-        }
+        // Review M2: no wallet to mine to now means the service's node follows.
+        client.call(crate::lanes::l0::svc::coinbase_op(coinbase))?;
         client.call(crate::lanes::l0::svc::SvcOp::NodeStart)?;
         return Ok(());
     }
@@ -1750,7 +1814,7 @@ pub async fn node_start(
 }
 
 /// W1.5: the coinbase to mine to, when the vault is unlocked; `None` starts a plain follower.
-fn resolve_coinbase(custody: &crate::custody::CustodyVault) -> Option<String> {
+pub(crate) fn resolve_coinbase(custody: &crate::custody::CustodyVault) -> Option<String> {
     // W1.5 — arm the producer with a coinbase when the vault is unlocked.
     // Best-effort: a locked or absent wallet just starts a plain follower.
     if let Ok(info) = crate::wallet::address_auto_unlocked(custody) {

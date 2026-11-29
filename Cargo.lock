@@ -963,6 +963,7 @@ dependencies = [
  "libc",
  "minisign-verify",
  "ml-kem",
+ "nix",
  "p256",
  "qrcode",
  "rand 0.8.7",
@@ -982,6 +983,7 @@ dependencies = [
  "tauri-plugin-store",
  "tauri-plugin-updater",
  "tauri-utils",
+ "tokio",
  "toml 0.9.12+spec-1.1.0",
  "ureq",
  "url",
@@ -3262,6 +3264,7 @@ dependencies = [
  "cfg-if",
  "cfg_aliases",
  "libc",
+ "memoffset",
 ]
 
 [[package]]

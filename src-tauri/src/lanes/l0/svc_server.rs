@@ -1,10 +1,15 @@
 //! V60 SVC-1: the service's side of the socket (see [`crate::lanes::l0::svc`] for the protocol).
 //!
-//! [`SvcServer::bind`] refuses to start beside a live service, removes a stale socket, mints the
-//! bearer and writes it `0600` before it listens, and makes the socket `0600` inside the `0700`
-//! service directory. [`SvcServer::serve`] answers one request per connection on its own thread
-//! and dispatches it to an [`SvcHost`]: the real one is [`crate::lanes::l0::svc_run::NodeHost`] (the node and
-//! kubo managers); the tests use a recording host to check the dispatch and the bearer gate.
+//! [`SvcServer::bind`] takes the per-user instance lock first (so two services started at once
+//! never both remove a stale socket and rewrite the bearer), refuses to start beside a live
+//! service, removes a stale socket, mints the bearer and writes it `0600` to a new file that is
+//! renamed into place (a client never reads a partial bearer, and a link at the path is replaced,
+//! never followed) before it listens, and makes the socket `0600` inside the `0700` service
+//! directory. Each connection's peer must be this user (`peer_uid`).
+//!
+//! [`SvcServer::serve`] answers one request per connection on its own thread and dispatches it to
+//! an [`SvcHost`]: the real one is [`crate::lanes::l0::svc_run::NodeHost`] (the node and kubo
+//! managers); the tests use a recording host to check the dispatch and the bearer gate.
 
 #![cfg(unix)]
 
@@ -16,9 +21,10 @@ use std::time::Duration;
 
 use zeroize::Zeroizing;
 
+use crate::lanes::l0::node_owner::{OwnerError, OwnerLock};
 use crate::lanes::l0::svc::{
-    ct_eq, mint_bearer, SvcDrain, SvcHello, SvcOp, SvcPaths, SvcRequest, SvcResponse, SvcStatus,
-    MAX_LINE, PROTOCOL_VERSION,
+    ct_eq, ensure_svc_dir, euid, mint_bearer, peer_allowed, peer_uid, SvcDrain, SvcHello, SvcOp,
+    SvcPaths, SvcRequest, SvcResponse, SvcStatus, MAX_LINE, PROTOCOL_VERSION,
 };
 
 /// What the service does for each operation.
@@ -30,6 +36,8 @@ pub trait SvcHost: Send + Sync {
     fn ipfs_start(&self) -> Result<(), String>;
     fn ipfs_stop(&self);
     fn set_coinbase(&self, coinbase: String) -> Result<(), String>;
+    /// Forget the coinbase; the node follows (review M2).
+    fn clear_coinbase(&self) -> Result<(), String>;
     /// Run the mining gate now; whether it armed.
     fn arm_mining(&self) -> bool;
     fn drain(&self) -> SvcDrain;
@@ -84,6 +92,8 @@ pub struct SvcServer {
     paths: SvcPaths,
     bearer: Zeroizing<String>,
     listener: UnixListener,
+    /// Held for the server's life: the one service of this user.
+    _instance: OwnerLock,
 }
 
 impl std::fmt::Debug for SvcServer {
@@ -121,12 +131,17 @@ fn io(what: &str, e: std::io::Error) -> BindError {
 }
 
 impl SvcServer {
-    /// Bind the socket. Order: private dir, live-service check, stale socket removal, bearer
-    /// written `0600`, bind, socket `0600`. A bind that fails removes the bearer it wrote.
+    /// Bind the socket. Order: private dir, instance lock, live-service check, stale socket
+    /// removal, bearer written `0600` and renamed into place, bind, socket `0600`. A bind that
+    /// fails removes the bearer it wrote.
     pub fn bind(paths: &SvcPaths) -> Result<SvcServer, BindError> {
         use std::os::unix::fs::PermissionsExt;
-        citrate_core_kit::fsutil::ensure_private_dir(&paths.dir)
-            .map_err(|e| io("service directory", e))?;
+        ensure_svc_dir(&paths.dir).map_err(|e| io("service directory", e))?;
+        let instance = match OwnerLock::acquire(&paths.instance_lock) {
+            Ok(l) => l,
+            Err(OwnerError::HeldElsewhere) => return Err(BindError::AlreadyRunning),
+            Err(OwnerError::Io(e)) => return Err(BindError::Io(format!("instance lock: {e}"))),
+        };
         if std::fs::symlink_metadata(&paths.socket).is_ok() {
             if UnixStream::connect(&paths.socket).is_ok() {
                 return Err(BindError::AlreadyRunning);
@@ -135,15 +150,7 @@ impl SvcServer {
             std::fs::remove_file(&paths.socket).map_err(|e| io("stale socket", e))?;
         }
         let bearer = mint_bearer();
-        // Remove whatever is at the bearer path first, so the new bearer is always a new
-        // regular file and never written through a link.
-        match std::fs::remove_file(&paths.bearer) {
-            Ok(()) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(io("old bearer", e)),
-        }
-        citrate_core_kit::fsutil::write_secret_file(&paths.bearer, bearer.as_bytes())
-            .map_err(|e| io("bearer", e))?;
+        write_bearer(&paths.bearer, bearer.as_bytes()).map_err(|e| io("bearer", e))?;
         let listener = match UnixListener::bind(&paths.socket) {
             Ok(l) => l,
             Err(e) => {
@@ -162,6 +169,7 @@ impl SvcServer {
             paths: paths.clone(),
             bearer,
             listener,
+            _instance: instance,
         })
     }
 
@@ -212,6 +220,36 @@ impl SvcServer {
     }
 }
 
+/// Write the bearer to a new `0600` file beside it (created exclusively, never through a link),
+/// flush it to disk, and rename it over the bearer path. A reader sees the old file or the whole
+/// new one; a link at the bearer path is replaced, never followed.
+fn write_bearer(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let tmp = path.with_extension(format!("tmp-{}", std::process::id()));
+    match std::fs::remove_file(&tmp) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
+    fn write_and_rename(tmp: &std::path::Path, path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(tmp)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+        drop(f);
+        std::fs::rename(tmp, path)
+    }
+    let written = write_and_rename(&tmp, path, bytes);
+    if written.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    written
+}
+
 fn write_response(mut stream: &UnixStream, resp: &SvcResponse) -> std::io::Result<()> {
     let mut line = serde_json::to_string(resp).unwrap_or_else(|_| {
         "{\"ok\":false,\"error\":\"the service could not encode its answer\"}".to_string()
@@ -226,6 +264,12 @@ fn handle(stream: UnixStream, host: &dyn SvcHost, control: &Control, bearer: &st
     let _ = stream.set_nonblocking(false);
     let _ = stream.set_read_timeout(Some(READ_TIMEOUT));
     let _ = stream.set_write_timeout(Some(READ_TIMEOUT));
+    // Only this user's processes are served (the directory is 0700 too; this holds even if a
+    // descriptor for the socket reaches another user's process).
+    if !peer_allowed(peer_uid(&stream), euid()) {
+        let _ = write_response(&stream, &SvcResponse::err("unauthorized peer"));
+        return;
+    }
     let mut line = Zeroizing::new(String::new());
     let read = BufReader::new(&stream)
         .take(MAX_LINE as u64)
@@ -272,6 +316,7 @@ pub(crate) fn answer(
             SvcResponse::ok(())
         }
         SvcOp::SetCoinbase { coinbase } => unit(host.set_coinbase(coinbase)),
+        SvcOp::ClearCoinbase => unit(host.clear_coinbase()),
         SvcOp::ArmMining => SvcResponse::ok(host.arm_mining()),
         SvcOp::Drain => SvcResponse::ok(host.drain()),
         SvcOp::Resume => {
