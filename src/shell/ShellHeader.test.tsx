@@ -49,7 +49,7 @@ describe("ShellHeader", () => {
     const { ShellHeader, registerSetupCard, card } = await load();
     registerSetupCard(card("node-synced", { order: 1, progress: () => p("done", "Synced.", "local node RPC") }));
     registerSetupCard(card("local-model", { order: 2, progress: () => p("running", "Downloading.", "model status") }));
-    registerSetupCard(card("train-together", { order: 3, progress: () => p("unavailable", "Not in this build.", "L8 round predicate") }));
+    registerSetupCard(card("fixture-train-together", { order: 3, progress: () => p("unavailable", "Not in this build.", "L8 round predicate") }));
     const m = mount(<ShellHeader store={store} s={s} />);
     const header = m.host.querySelector("header");
     expect(header).not.toBeNull();

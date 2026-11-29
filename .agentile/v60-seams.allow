@@ -195,3 +195,10 @@ l0-wp08a src/fl/groupRoundCardsFlagOff.test.tsx
 l0-wp08a src/fl/__snapshots__/groupRoundCardsFlagOff.test.tsx.snap
 l0-wp08a src/surfaces/connectionsAddServer.test.tsx
 l0-wp08a src/surfaces/connectionsProviderLink.test.tsx
+
+# L0-WP08b (seam for L8-core-D, the public-round Train together view; L3 has no lane agent running): the
+# two L3 tests that register a stand-in setup card named "train-together" rename it to
+# "fixture-train-together", so L8's real trainTogetherCard (registered from src/setup/cards/index.ts,
+# shared with L8 by this seam) never collides with a test card. Test-id renames only.
+l0-wp08b src/shell/ShellHeader.test.tsx
+l0-wp08b src/setup/SetupModal.a11y.test.tsx

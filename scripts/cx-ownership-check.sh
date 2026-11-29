@@ -271,6 +271,15 @@ selftest() {
   check fail l1 src-tauri/permissions/l2-commands.toml
   check pass l1 src-tauri/src/hermes_mcp.rs
   check pass l1 src-tauri/src/model_proxy_http.rs
+  # L0-WP08b (seam for L8): each lane pins its own registered routes in its own route test file, and
+  # L8 shares the setup card list with L3 (it adds its card's import there).
+  check pass l8 src/shell/routes/l8.test.tsx A
+  check fail l3 src/shell/routes/l8.test.tsx A
+  check pass l3 src/shell/routes/l3.test.tsx A
+  check pass l8 src/setup/cards/index.ts
+  check pass l3 src/setup/cards/index.ts
+  check fail l8 src/setup/cards/joinGroup.ts
+  check fail l6 src/setup/cards/index.ts
   # L0-WP01q: L1's dev-only ACP test agent crate (tests build it; no bundle ships it).
   check pass l1 crates/citrate-acp-test-agent/Cargo.toml A
   check pass l1 crates/citrate-acp-test-agent/src/main.rs A

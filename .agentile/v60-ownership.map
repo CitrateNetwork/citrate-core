@@ -91,6 +91,7 @@ l0 src/bridge/sim/l0.ts
 l0 src/shell/state/l0.ts
 l0 src/shell/actions/l0/**
 l0 src/shell/routes/l0.tsx
+l0 src/shell/routes/l0.test.tsx
 l0 ci/characterization.d/l0.json
 l1 src-tauri/src/commands/l1.rs
 l1 src-tauri/src/lanes/l1/**
@@ -101,6 +102,7 @@ l1 src/bridge/sim/l1.ts
 l1 src/shell/state/l1.ts
 l1 src/shell/actions/l1/**
 l1 src/shell/routes/l1.tsx
+l1 src/shell/routes/l1.test.tsx
 l1 ci/characterization.d/l1.json
 l2 src-tauri/src/commands/l2.rs
 l2 src-tauri/src/lanes/l2/**
@@ -111,6 +113,7 @@ l2 src/bridge/sim/l2.ts
 l2 src/shell/state/l2.ts
 l2 src/shell/actions/l2/**
 l2 src/shell/routes/l2.tsx
+l2 src/shell/routes/l2.test.tsx
 l2 ci/characterization.d/l2.json
 l3 src-tauri/src/commands/l3.rs
 l3 src-tauri/src/lanes/l3/**
@@ -121,6 +124,7 @@ l3 src/bridge/sim/l3.ts
 l3 src/shell/state/l3.ts
 l3 src/shell/actions/l3/**
 l3 src/shell/routes/l3.tsx
+l3 src/shell/routes/l3.test.tsx
 l3 ci/characterization.d/l3.json
 l4 src-tauri/src/commands/l4.rs
 l4 src-tauri/src/lanes/l4/**
@@ -131,6 +135,7 @@ l4 src/bridge/sim/l4.ts
 l4 src/shell/state/l4.ts
 l4 src/shell/actions/l4/**
 l4 src/shell/routes/l4.tsx
+l4 src/shell/routes/l4.test.tsx
 l4 ci/characterization.d/l4.json
 l5 src-tauri/src/commands/l5.rs
 l5 src-tauri/src/lanes/l5/**
@@ -141,6 +146,7 @@ l5 src/bridge/sim/l5.ts
 l5 src/shell/state/l5.ts
 l5 src/shell/actions/l5/**
 l5 src/shell/routes/l5.tsx
+l5 src/shell/routes/l5.test.tsx
 l5 ci/characterization.d/l5.json
 l6 src-tauri/src/commands/l6.rs
 l6 src-tauri/src/lanes/l6/**
@@ -151,6 +157,7 @@ l6 src/bridge/sim/l6.ts
 l6 src/shell/state/l6.ts
 l6 src/shell/actions/l6/**
 l6 src/shell/routes/l6.tsx
+l6 src/shell/routes/l6.test.tsx
 l6 ci/characterization.d/l6.json
 l7 src-tauri/src/commands/l7.rs
 l7 src-tauri/src/lanes/l7/**
@@ -161,6 +168,7 @@ l7 src/bridge/sim/l7.ts
 l7 src/shell/state/l7.ts
 l7 src/shell/actions/l7/**
 l7 src/shell/routes/l7.tsx
+l7 src/shell/routes/l7.test.tsx
 l7 ci/characterization.d/l7.json
 l8 src-tauri/src/commands/l8.rs
 l8 src-tauri/src/lanes/l8/**
@@ -171,6 +179,7 @@ l8 src/bridge/sim/l8.ts
 l8 src/shell/state/l8.ts
 l8 src/shell/actions/l8/**
 l8 src/shell/routes/l8.tsx
+l8 src/shell/routes/l8.test.tsx
 l8 ci/characterization.d/l8.json
 l9 src-tauri/src/commands/l9.rs
 l9 src-tauri/src/lanes/l9/**
@@ -181,6 +190,7 @@ l9 src/bridge/sim/l9.ts
 l9 src/shell/state/l9.ts
 l9 src/shell/actions/l9/**
 l9 src/shell/routes/l9.tsx
+l9 src/shell/routes/l9.test.tsx
 l9 ci/characterization.d/l9.json
 
 # --- L1 Agent runtime (L1 section 3.1; cx s6 agent rows). hermes.rs: build_spec env area. ---
@@ -276,6 +286,9 @@ l3 src/shell/ShellHeader*
 l3 src/shell/highControl*
 l3 src/shell/AccountMenu*
 l3 src/setup/**
+# L0-WP08b (seam for L8, core-D Train together): the setup card list is shared with L8, whose PR adds
+# its trainTogetherCard import and loop entry here (L3 keeps the rest; review routes to both).
+l3,l8 src/setup/cards/index.ts
 l3 src/notify/**
 l3 src/data/seed.ts
 l3 src/surfaces/Settings.tsx
