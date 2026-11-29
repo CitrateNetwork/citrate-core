@@ -54,7 +54,7 @@ pub const OAUTH_LOOPBACK_PORT: u16 = 8975;
 pub const CODE_CHALLENGE_METHOD: &str = "S256";
 
 /// An MCP-connectable service.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Service {
     GitHub,
     GoogleDrive,
@@ -818,6 +818,19 @@ struct SealedRecord {
     connected_at: Option<u64>,
 }
 
+/// Seal `record` as `service`'s slot in one vault put; the plaintext buffer is wiped after.
+/// The one in-process write site for connection records (the L0 vault-write tripwire lists it).
+fn put_record(
+    service: Service,
+    record: &StoredConnection<'_>,
+    vault: &CustodyVault,
+) -> std::result::Result<(), ConnError> {
+    let mut bytes = serde_json::to_vec(record).map_err(|_| ConnError::TokenExchange)?;
+    let put = vault.put(&slot(service), &mut bytes);
+    bytes.zeroize();
+    put.map_err(|_| ConnError::Vault)
+}
+
 /// How this run reaches a service's OAuth client (L6-WP05). Never holds a secret outside the
 /// debug-only `DevFile` arm.
 enum ClientPlan {
@@ -891,9 +904,14 @@ pub struct ConnectionManager {
     /// a release build reports `NotConfigured`. On: the compiled provider registry applies.
     v2: bool,
     log: LogSink,
-    /// Serializes refreshes so a rotated refresh token is never sent twice.
-    refresh_lock: std::sync::Mutex<()>,
+    /// One lock per service: serializes that service's refreshes so a rotated refresh token is
+    /// never sent twice, without making a refresh of one service wait on another's network I/O.
+    refresh_locks: RefreshLocks,
 }
+
+/// The per-service refresh locks (see [`ConnectionManager::service_refresh_lock`]).
+type RefreshLocks =
+    std::sync::Mutex<std::collections::HashMap<Service, std::sync::Arc<std::sync::Mutex<()>>>>;
 
 impl ConnectionManager {
     /// The development manager: reads client credentials from the dev file at `creds_path`.
@@ -905,7 +923,7 @@ impl ConnectionManager {
             creds_path,
             v2: false,
             log: stderr_log(),
-            refresh_lock: std::sync::Mutex::new(()),
+            refresh_locks: RefreshLocks::default(),
         }
     }
 
@@ -916,8 +934,35 @@ impl ConnectionManager {
             http,
             v2: false,
             log: stderr_log(),
-            refresh_lock: std::sync::Mutex::new(()),
+            refresh_locks: RefreshLocks::default(),
         }
+    }
+
+    /// `service`'s refresh lock. The map lock is held only to look the entry up, never across a
+    /// refresh, so two services refresh in parallel while two callers of one service queue.
+    pub(in crate::connections) fn service_refresh_lock(
+        &self,
+        service: Service,
+    ) -> std::sync::Arc<std::sync::Mutex<()>> {
+        let mut locks = self
+            .refresh_locks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        locks.entry(service).or_default().clone()
+    }
+
+    /// Tests: the manager this build profile ships. A debug build reads the dev file at
+    /// `creds_path` (a missing path in most tests); a release build has no dev file, so it
+    /// ignores the path. Lets a test that needs no dev file compile and run in both profiles.
+    #[cfg(all(test, debug_assertions))]
+    pub(crate) fn for_tests(http: Box<dyn HttpClient>, creds_path: std::path::PathBuf) -> Self {
+        Self::new(http, creds_path)
+    }
+
+    /// Tests, release profile: see the debug [`Self::for_tests`]; the path is ignored.
+    #[cfg(all(test, not(debug_assertions)))]
+    pub(crate) fn for_tests(http: Box<dyn HttpClient>, _creds_path: std::path::PathBuf) -> Self {
+        Self::release(http)
     }
 
     /// Turn the provider registry (`CONNECTIONS_V2`) on or off.
@@ -1034,8 +1079,14 @@ impl ConnectionManager {
                 return Err(e);
             }
         };
-        if matches!(plan, ClientPlan::Relay { .. }) && relay.is_none() {
-            return Err(ConnError::NotSignedIn);
+        // Relay mode needs a Citrate session: check it (refreshing a missing in-memory session
+        // from the vault once) before the loopback binds or the browser opens, so a signed-out
+        // member is told to sign in before any consent screen and no code is spent.
+        if matches!(plan, ClientPlan::Relay { .. }) {
+            relay
+                .ok_or(ConnError::NotSignedIn)?
+                .ready()
+                .map_err(|e| e.into_conn(ConnError::NotSignedIn))?;
         }
         let listener = ConnectionListener::bind()?;
         let state = random_state();
@@ -1070,6 +1121,12 @@ impl ConnectionManager {
         verifier: &str,
         relay: Option<&dyn oauth_client::relay::RelayTransport>,
     ) -> std::result::Result<ConnectionStatus, ConnError> {
+        // A reconnect seals under the service's refresh lock, so it never races a refresh or a
+        // disconnect of the same service.
+        let lock = self.service_refresh_lock(service);
+        let _guard = lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let out = match plan {
             #[cfg(debug_assertions)]
             ClientPlan::DevFile(creds) => {
@@ -1181,10 +1238,7 @@ impl ConnectionManager {
             expires_at,
             connected_at,
         };
-        let mut bytes = serde_json::to_vec(&record).map_err(|_| ConnError::TokenExchange)?;
-        let put = vault.put(&slot(service), &mut bytes);
-        bytes.zeroize();
-        put.map_err(|_| ConnError::Vault)?;
+        put_record(service, &record, vault)?;
 
         Ok(ConnectionStatus {
             service: service.id().to_string(),
@@ -1225,7 +1279,8 @@ impl ConnectionManager {
 
     /// Forget a service's token with no relay transport (a relay-mode revoke is then recorded
     /// as failed). See [`Self::disconnect_with`]; the command passes the member's session.
-    #[cfg(test)]
+    /// Only the debug-profile dev-file tests call it.
+    #[cfg(all(test, debug_assertions))]
     pub fn disconnect(
         &self,
         service: Service,
@@ -1307,7 +1362,7 @@ pub fn connection_status_sync(
     Ok(state.0.status(&custody.0))
 }
 
-/// `connection_disconnect` — revoke at the provider where that is supported, then forget the
+/// `connection_disconnect`: revoke at the provider where that is supported, then forget the
 /// sealed token. L6-WP05: the slot is cleared on the member's request even when the revoke
 /// fails; the command then returns an error that says so.
 #[tauri::command]
@@ -1374,6 +1429,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(debug_assertions)]
     fn huggingface_oauth_shape() {
         // Commons CX-S1: HF is a standard OAuth2+PKCE provider with a loopback redirect.
         assert_eq!(Service::HuggingFace.id(), "hf");
@@ -1532,7 +1588,9 @@ mod tests {
     use std::collections::HashMap as StdHashMap;
     use std::net::{Ipv4Addr, TcpStream};
     use std::path::PathBuf;
-    use std::sync::{Arc, Mutex as StdMutex};
+    #[cfg(debug_assertions)]
+    use std::sync::Arc;
+    use std::sync::Mutex as StdMutex;
     use std::time::Duration;
 
     const PASS: &[u8] = b"correct horse battery staple";
@@ -1572,13 +1630,17 @@ mod tests {
     }
 
     /// An injected HTTP seam: records the last request and returns a scripted token
-    /// body. Shared via `Arc` so the test can inspect what was sent.
+    /// body. Shared via `Arc` so the test can inspect what was sent. Debug builds only: every
+    /// test that drives it goes through the dev-file exchange.
+    #[cfg(debug_assertions)]
     struct FakeHttp {
         last_url: StdMutex<Option<String>>,
         last_form: StdMutex<Vec<(String, String)>>,
         response: String,
     }
+    #[cfg(debug_assertions)]
     struct SharedHttp(Arc<FakeHttp>);
+    #[cfg(debug_assertions)]
     impl crate::oidc::HttpClient for SharedHttp {
         fn get(
             &self,
@@ -1602,6 +1664,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(debug_assertions)]
     fn parse_dev_credentials_skips_comments_blanks_and_trims() {
         let raw = "# a comment\n\nGITHUB_CLIENT_ID = abc \n  \nNOTION_CLIENT_SECRET=sek\n";
         let m = parse_dev_credentials(raw);
@@ -1614,6 +1677,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(debug_assertions)]
     fn env_prefix_maps_service_to_file_key() {
         assert_eq!(env_prefix(Service::GitHub), "GITHUB");
         assert_eq!(env_prefix(Service::GoogleDrive), "GOOGLE");
@@ -1621,6 +1685,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(debug_assertions)]
     fn creds_reads_id_and_secret_from_file_and_missing_is_not_configured() {
         let mut p = std::env::temp_dir();
         p.push(format!("citrate-conn-creds-{}.json", std::process::id()));
@@ -1655,6 +1720,7 @@ mod tests {
     /// The provider's token response never prints a token in `Debug`, and a response the exchange
     /// cannot use yields an error that carries no part of the body.
     #[test]
+    #[cfg(debug_assertions)]
     fn token_response_debug_and_errors_carry_no_token() {
         let tok: TokenResponse = serde_json::from_str(
             r#"{"access_token":"FIXTURE-ACCESS-VALUE","refresh_token":"FIXTURE-REFRESH-VALUE","scope":"repo"}"#,
@@ -1795,6 +1861,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(debug_assertions)]
     fn exchange_and_store_seals_token_sends_hosted_redirect_and_hides_it_from_status() {
         let fake = Arc::new(FakeHttp {
             last_url: StdMutex::new(None),
@@ -1838,6 +1905,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(debug_assertions)]
     fn status_reflects_stored_then_disconnected() {
         let fake = Arc::new(FakeHttp {
             last_url: StdMutex::new(None),
@@ -1880,6 +1948,7 @@ mod tests {
 
     // HUP-S0.3b: the download path reads the sealed Hugging Face token IN-PROCESS.
 
+    #[cfg(debug_assertions)]
     fn hf_mgr(response: &str) -> ConnectionManager {
         let fake = Arc::new(FakeHttp {
             last_url: StdMutex::new(None),
@@ -1889,6 +1958,7 @@ mod tests {
         ConnectionManager::new(Box::new(SharedHttp(fake)), PathBuf::from("unused"))
     }
 
+    #[cfg(debug_assertions)]
     fn hf_creds() -> ClientCreds {
         ClientCreds {
             client_id: "hf_id".to_string(),
@@ -1897,6 +1967,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(debug_assertions)]
     fn hup_s0_3b_sealed_access_token_reads_the_connected_hf_token() {
         let vault = fresh_vault();
         hf_mgr(r#"{"access_token":"hf_oauth_tok","scope":"read-repos","expires_in":3600}"#)
@@ -1909,6 +1980,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(debug_assertions)]
     fn hup_s0_3b_sealed_access_token_is_none_when_absent_locked_or_expired() {
         let vault = fresh_vault();
         assert!(sealed_access_token(Service::HuggingFace, &vault).is_none());

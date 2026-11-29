@@ -240,6 +240,52 @@ fn a_stalled_resolver_is_cut_off_at_the_deadline() {
     );
 }
 
+#[test]
+fn resolver_threads_stay_bounded_while_lookups_outlive_their_deadlines() {
+    static GATE: http::ResolverGate = http::ResolverGate::new(2);
+    let (release, wait) = std::sync::mpsc::channel::<()>();
+    let wait = Arc::new(Mutex::new(wait));
+    for _ in 0..2 {
+        let wait = wait.clone();
+        let r = http::resolve_within_gate(
+            &GATE,
+            Instant::now() + Duration::from_millis(20),
+            move || {
+                let _ = wait.lock().unwrap().recv();
+                Ok(vec![PUBLIC_IP])
+            },
+        );
+        assert_eq!(r, Err(McpAuthError::Timeout));
+    }
+    // Both stalled threads still run after their callers timed out: the next lookup starts none.
+    assert_eq!(GATE.running(), 2);
+    let started = Arc::new(Mutex::new(false));
+    let flag = started.clone();
+    let r = http::resolve_within_gate(&GATE, Instant::now() + http::TIMEOUT, move || {
+        *flag.lock().unwrap() = true;
+        Ok(vec![PUBLIC_IP])
+    });
+    assert_eq!(r, Err(McpAuthError::Network));
+    assert!(
+        !*started.lock().unwrap(),
+        "no thread was started over the cap"
+    );
+    // Once the resolver answers, the slots are released and lookups run again.
+    release.send(()).unwrap();
+    release.send(()).unwrap();
+    let until = Instant::now() + Duration::from_secs(5);
+    while GATE.running() > 0 && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(GATE.running(), 0);
+    assert_eq!(
+        http::resolve_within_gate(&GATE, Instant::now() + http::TIMEOUT, || Ok(vec![
+            PUBLIC_IP
+        ])),
+        Ok(vec![PUBLIC_IP])
+    );
+}
+
 /// A body that must never be read (an MCP event stream that stays open).
 struct NeverRead(Arc<Mutex<bool>>);
 impl std::io::Read for NeverRead {
