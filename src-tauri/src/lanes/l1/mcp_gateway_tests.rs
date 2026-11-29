@@ -12,13 +12,19 @@ use crate::node_mcp_tools::{all_tools, ToolKind};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 const PORT: u16 = 47_311;
+
+type Hook = Box<dyn Fn() + Send + Sync>;
 
 #[derive(Default)]
 struct Probe {
     effects: AtomicUsize,
+    /// Calls of the Hermes session reads (which the gateway must never reach).
+    hermes_reads: AtomicUsize,
+    /// Run inside `node_status`, while the gateway's call is in flight.
+    during_status: Mutex<Option<Hook>>,
 }
 
 impl Probe {
@@ -30,6 +36,9 @@ impl Probe {
 
 impl NodeBackend for Probe {
     fn node_status(&self) -> Result<Value, String> {
+        if let Some(h) = self.during_status.lock().unwrap().as_ref() {
+            h();
+        }
         Ok(json!({"state": "running", "peers": 2, "height": 7, "syncPct": 100.0}))
     }
     fn rpc_read(&self, _method: &str, _params: Value) -> Result<RpcRead, String> {
@@ -91,6 +100,22 @@ impl NodeBackend for Probe {
     fn contract_abi(&self, _a: &str) -> Result<Value, String> {
         Ok(json!({}))
     }
+    fn hermes_sessions(&self) -> Result<Value, String> {
+        self.hermes_reads.fetch_add(1, Ordering::SeqCst);
+        Ok(json!({"sessions": [{"id": "hs-1", "title": "member's private chat", "busy": false}]}))
+    }
+    fn hermes_events(&self, _s: &str, _after: u64, _wait: u64) -> Result<Value, String> {
+        self.hermes_reads.fetch_add(1, Ordering::SeqCst);
+        Ok(json!({"events": [{"seq": 1, "kind": "message", "text": "private"}], "lastSeq": 1}))
+    }
+}
+
+/// The read tools the gateway offers an ACP agent (catalog order).
+fn offered_reads() -> Vec<String> {
+    all_tools()
+        .filter(|t| t.kind == ToolKind::Read && !t.name.starts_with("hermes_session_"))
+        .map(|t| format!("node__{}", t.name))
+        .collect()
 }
 
 fn gateway() -> (Arc<McpGateway>, Arc<Probe>) {
@@ -150,7 +175,8 @@ fn session_bearer_scoped_to_session() {
     let a = gw.open_session("sess-a").expect("mint a");
     let b = gw.open_session("sess-b").expect("mint b");
     assert_ne!(a.expose(), b.expose());
-    for (bearer, who) in [(&a, "gw:sess-a"), (&b, "gw:sess-b")] {
+    let mut ids = Vec::new();
+    for (bearer, who) in [(&a, "gw:sess-a:"), (&b, "gw:sess-b:")] {
         let r = gw.handle(
             PORT,
             &post(Some(bearer.expose()), &call("node__node_status"), &[]),
@@ -159,7 +185,8 @@ fn session_bearer_scoped_to_session() {
         assert_eq!(body(&r)["result"]["isError"], json!(false));
         // The node core records the caller the gateway resolved from the bearer.
         let newest = gw.core().recent_calls().into_iter().next().expect("logged");
-        assert_eq!(newest.token_id, who);
+        assert!(newest.token_id.starts_with(who), "{}", newest.token_id);
+        ids.push(newest.token_id);
     }
     // Re-minting a session rotates its bearer: the old one stops at once, the other session's
     // bearer is untouched.
@@ -176,6 +203,13 @@ fn session_bearer_scoped_to_session() {
         );
         assert_eq!(r.status, 200);
     }
+    // Each mint has its own caller id (a per-mint nonce), so a re-opened session never shares
+    // the node core's per-caller state (request ownership, the call log) with its earlier bearer.
+    let calls = gw.core().recent_calls();
+    let a2_id = &calls[1].token_id;
+    assert!(a2_id.starts_with("gw:sess-a:"));
+    assert_ne!(a2_id, &ids[0], "a re-mint gets a new caller id");
+    assert_eq!(&calls[0].token_id, &ids[1], "sess-b keeps its caller id");
     // A bearer is the whole credential: a prefix, a suffix, a case change or another scheme is not.
     let s = b.expose();
     let (longer, upper) = (format!("{s}0"), s.to_ascii_uppercase());
@@ -410,10 +444,8 @@ fn write_tools_absent_and_refused() {
     const { assert!(!crate::hermes_mcp::HERMES_NODE_WRITE_TOOLS) };
     let (gw, probe) = gateway();
     let b = gw.open_session("s").expect("mint");
-    let reads: Vec<String> = all_tools()
-        .filter(|t| t.kind == ToolKind::Read)
-        .map(|t| format!("node__{}", t.name))
-        .collect();
+    // Hermes's own session tools are the one exception (P1-1, lead 2026-11-29): below.
+    let reads = offered_reads();
     assert!(!reads.is_empty());
     assert_eq!(listed(&gw, b.expose()), reads);
     let writes: Vec<&str> = all_tools()
@@ -448,13 +480,22 @@ fn write_tools_absent_and_refused() {
                 let req = rpc("tools/call", json!({"name": name, "arguments": args}));
                 let r = gw.handle(PORT, &post(Some(b.expose()), &req, &[]));
                 let v = body(&r);
-                let refused = v.get("error").is_some() || v["result"]["isError"] == json!(true);
-                assert!(refused, "{name:?} was not refused: {v}");
+                assert_eq!(r.status, 200);
+                assert_eq!(v["error"]["code"], json!(-32602), "{name:?}: {v}");
+                assert_eq!(v["error"]["message"], json!("unknown tool"), "{name:?}");
+                assert!(v.get("result").is_none());
             }
         }
     }
-    // Nothing was proposed, queued, deployed or spent.
+    // Nothing was proposed, queued, deployed or spent, and no call reached the node core.
     assert_eq!(probe.effects.load(Ordering::SeqCst), 0);
+    assert!(
+        !gw.core()
+            .recent_calls()
+            .iter()
+            .any(|c| c.method == "tools/call"),
+        "a refused name never reaches the node core"
+    );
     let (pending, _) = gw.core().inbox().list(u64::MAX / 2);
     assert!(pending.is_empty(), "no approval request was queued");
     // A read tool's bare name (without the server) is not a gateway name either.
@@ -488,12 +529,127 @@ fn hermes_http_sidecar_keeps_env_allowlist() {
     assert_eq!(e["args"], json!([crate::node_mcp_http::STDIO_FLAG]));
     assert_eq!(e["env"]["CITRATE_NODE_MCP_PORT"], json!("47204"));
     assert_eq!(e["allow_write_tools"], json!(false));
+    // The gateway is not in Hermes's allowlist: no gateway bearer, no HTTP entry on loopback
+    // (the gateway's only form), and no entry with the gateway's server name.
     let text = v.to_string();
-    assert!(
-        !text.contains(SERVER_NAME),
-        "the gateway is not in Hermes's allowlist"
-    );
     assert!(!text.contains(BEARER_PREFIX));
+    assert!(servers.iter().all(|s| s["name"] != json!(SERVER_NAME)));
+    assert!(servers.iter().all(|s| {
+        let url = s["url"].as_str().unwrap_or("");
+        !(url.contains("127.0.0.1") || url.contains("localhost") || url.contains("[::1]"))
+    }));
+}
+
+#[test]
+fn hermes_session_tools_hidden_from_acp_agents() {
+    // P1-1: an ACP agent must not read the member's Hermes sessions. Hidden from tools/list and
+    // "unknown tool" on call, with a populated Hermes session behind the backend; they come back
+    // only per tool under WP16b HIC policy with an explicit grant.
+    let (gw, probe) = gateway();
+    let b = gw.open_session("acp").expect("mint");
+    let hermes: Vec<&str> = all_tools()
+        .filter(|t| t.name.starts_with("hermes_session_"))
+        .map(|t| t.name)
+        .collect();
+    assert!(hermes.contains(&"hermes_session_list"));
+    assert!(hermes.contains(&"hermes_session_events"));
+    let list = listed(&gw, b.expose());
+    assert!(list.iter().all(|n| !n.contains("hermes_session")), "{list:?}");
+    for t in &hermes {
+        for args in [json!({}), json!({"session": "hs-1", "after": 0, "wait_ms": 0})] {
+            let req = rpc(
+                "tools/call",
+                json!({"name": format!("node__{t}"), "arguments": args}),
+            );
+            let v = body(&gw.handle(PORT, &post(Some(b.expose()), &req, &[])));
+            assert_eq!(v["error"]["code"], json!(-32602), "{t}: {v}");
+            assert_eq!(v["error"]["message"], json!("unknown tool"));
+        }
+    }
+    assert_eq!(probe.hermes_reads.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn bearer_revoked_or_rotated_during_the_call_gets_no_result() {
+    // P2-2 of the review: the re-check after dispatch suppresses the RESULT; the call itself has
+    // already run (a read here). WP18 write tools must check the bearer before any effect.
+    for rotate in [false, true] {
+        let (gw, probe) = gateway();
+        let b = gw.open_session("mid").expect("mint");
+        let weak = Arc::downgrade(&gw);
+        *probe.during_status.lock().unwrap() = Some(Box::new(move || {
+            if let Some(g) = weak.upgrade() {
+                if rotate {
+                    let _ = g.open_session("mid");
+                } else {
+                    g.close_session("mid");
+                }
+            }
+        }));
+        let r = gw.handle(PORT, &post(Some(b.expose()), &call("node__node_status"), &[]));
+        assert_eq!(r.status, 401, "rotate={rotate}");
+        let text = String::from_utf8_lossy(&r.body);
+        assert!(!text.contains("syncPct") && !text.contains("result"), "{text}");
+        // The call did run once (the effect is not undone; it is a read).
+        assert_eq!(gw.core().recent_calls().len(), 1);
+    }
+}
+
+#[test]
+fn json_rpc_envelope_is_validated() {
+    // P3-1: a non-string method or an object/array/bool id is INVALID_REQUEST; 202 is only for a
+    // real notification (string method, no id) or a response (id with result or error).
+    let (gw, probe) = gateway();
+    let b = gw.open_session("env").expect("mint");
+    let send = |v: Value| gw.handle(PORT, &post(Some(b.expose()), &v, &[]));
+    for bad in [
+        json!({"jsonrpc": "2.0", "id": 1, "method": 7}),
+        json!({"jsonrpc": "2.0", "id": 1, "method": null}),
+        json!({"jsonrpc": "2.0", "id": {"a": 1}, "method": "ping"}),
+        json!({"jsonrpc": "2.0", "id": [1], "method": "ping"}),
+        json!({"jsonrpc": "2.0", "id": true, "method": "ping"}),
+        json!({"jsonrpc": "2.0", "id": 1}),
+        json!({"jsonrpc": "2.0"}),
+        json!({}),
+        json!({"jsonrpc": "2.0", "method": 7}),
+    ] {
+        let r = send(bad.clone());
+        assert_eq!(r.status, 200, "{bad}");
+        assert_eq!(body(&r)["error"]["code"], json!(-32600), "{bad}");
+    }
+    for ok202 in [
+        json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+        json!({"jsonrpc": "2.0", "id": 1, "result": {}}),
+        json!({"jsonrpc": "2.0", "id": "x", "error": {"code": 1, "message": "m"}}),
+    ] {
+        assert_eq!(send(ok202.clone()).status, 202, "{ok202}");
+    }
+    for ok in [json!("s"), json!(3), json!(null)] {
+        let r = send(json!({"jsonrpc": "2.0", "id": ok, "method": "ping"}));
+        assert_eq!(body(&r)["id"], ok);
+        assert!(body(&r).get("result").is_some());
+    }
+    assert_eq!(probe.effects.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn content_type_is_an_exact_media_type() {
+    // P3-2: the media type up to ';', trimmed, compared case-insensitively and exactly.
+    let (gw, _) = gateway();
+    let b = gw.open_session("ct").expect("mint");
+    let send = |ct: &str| {
+        gw.handle(
+            PORT,
+            &post(Some(b.expose()), &rpc("ping", json!({})), &[("content-type", ct)]),
+        )
+        .status
+    };
+    for ok in ["application/json", "application/json; charset=utf-8", " Application/JSON ", "APPLICATION/JSON;x=y"] {
+        assert_eq!(send(ok), 200, "{ok:?}");
+    }
+    for bad in ["application/jsonx", "application/json-seq", "application/json5", "text/json", "", "application/ json"] {
+        assert_eq!(send(bad), 415, "{bad:?}");
+    }
 }
 
 #[test]
