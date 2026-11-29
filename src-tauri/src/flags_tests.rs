@@ -976,6 +976,12 @@ fn each_flag_file_is_mounted_by_one_plain_mod_line() {
             "oauth_client",
             Some("oauth_client/mod.rs"),
         ),
+        (
+            "src-tauri/src/mcp_auth/mod.rs",
+            "src-tauri/src/connections.rs",
+            "mcp_auth",
+            Some("mcp_auth/mod.rs"),
+        ),
     ];
     let mut files: Vec<&str> = mounts.iter().map(|m| m.0).collect();
     files.sort();
