@@ -156,6 +156,10 @@ mod unix {
             self.rec(&format!("set_coinbase {c}"));
             Ok(())
         }
+        fn clear_coinbase(&self) -> Result<(), String> {
+            self.rec("clear_coinbase");
+            Ok(())
+        }
         fn arm_mining(&self) -> bool {
             self.rec("arm_mining");
             false
@@ -323,6 +327,7 @@ mod unix {
             "node_stop",
             "ipfs_start",
             "ipfs_stop",
+            "clear_coinbase",
             "arm_mining",
             "drain",
             "resume",
@@ -338,6 +343,7 @@ mod unix {
                 "node_stop",
                 "ipfs_start",
                 "ipfs_stop",
+                "clear_coinbase",
                 "arm_mining",
                 "drain",
                 "resume",
@@ -478,5 +484,246 @@ mod unix {
         let err = with_service_drain(base(), Some(Err("connect: refused".into())));
         assert!(!err.all_stopped);
         assert!(err.still_exiting[0].contains("not drained"));
+    }
+    // -----------------------------------------------------------------------------------------
+    // Review findings (lower): peer uid, a private directory created atomically, the bearer
+    // written atomically, one service per user even when two start at once.
+    // -----------------------------------------------------------------------------------------
+
+    #[test]
+    fn the_peer_uid_is_read_and_only_this_user_is_served() {
+        let (a, _b) = std::os::unix::net::UnixStream::pair().unwrap();
+        let me = euid();
+        assert_eq!(peer_uid(&a).unwrap(), me);
+        assert!(peer_allowed(Ok(me), me));
+        assert!(!peer_allowed(Ok(me.wrapping_add(1)), me));
+        // An unreadable peer is refused (fail closed).
+        assert!(!peer_allowed(
+            Err(std::io::Error::from(std::io::ErrorKind::Unsupported)),
+            me
+        ));
+    }
+
+    #[test]
+    fn the_service_dir_is_created_private_and_a_loose_or_linked_one_is_refused_or_fixed() {
+        let root = tmp_root("dir");
+        let d = root.join("svc");
+        ensure_svc_dir(&d).unwrap();
+        assert_eq!(mode(&d), 0o700);
+        // An existing loose directory is made private.
+        std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o755)).unwrap();
+        ensure_svc_dir(&d).unwrap();
+        assert_eq!(mode(&d), 0o700);
+        // A link in its place is refused, never followed.
+        let real = root.join("elsewhere");
+        std::fs::create_dir(&real).unwrap();
+        let linked = root.join("linked");
+        std::os::unix::fs::symlink(&real, &linked).unwrap();
+        assert!(ensure_svc_dir(&linked).is_err());
+        // A file in its place is refused.
+        let file = root.join("file");
+        std::fs::write(&file, "x").unwrap();
+        assert!(ensure_svc_dir(&file).is_err());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_bearer_in_a_directory_others_can_enter_is_refused() {
+        let root = tmp_root("bdir");
+        let paths = SvcPaths::under(&root);
+        citrate_core_kit::fsutil::write_secret_file(&paths.bearer, mint_bearer().as_bytes())
+            .unwrap();
+        assert!(read_bearer(&paths.bearer).is_ok());
+        std::fs::set_permissions(&paths.dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(
+            read_bearer(&paths.bearer).unwrap_err(),
+            BearerRefusal::DirNotPrivate
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_bearer_is_replaced_atomically_and_never_through_a_link() {
+        let root = tmp_root("batom");
+        let paths = SvcPaths::under(&root);
+        ensure_svc_dir(&paths.dir).unwrap();
+        let outside = root.join("outside");
+        std::fs::write(&outside, "keep").unwrap();
+        std::os::unix::fs::symlink(&outside, &paths.bearer).unwrap();
+        let server = SvcServer::bind(&paths).expect("bind");
+        assert_eq!(std::fs::read_to_string(&outside).unwrap(), "keep");
+        let meta = std::fs::symlink_metadata(&paths.bearer).unwrap();
+        assert!(meta.file_type().is_file());
+        assert_eq!(mode(&paths.bearer), 0o600);
+        assert!(read_bearer(&paths.bearer).is_ok());
+        // No temporary file is left beside it.
+        let names: Vec<String> = std::fs::read_dir(&paths.dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().to_string())
+            .collect();
+        assert!(names.iter().all(|n| !n.contains("tmp")), "{names:?}");
+        drop(server);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Two services started at once: the second waits for nothing and touches nothing. Before the
+    /// instance lock both could see a dead socket, remove it, rewrite the bearer and bind.
+    #[test]
+    fn a_second_service_starting_at_the_same_time_touches_nothing() {
+        let root = tmp_root("race");
+        let paths = SvcPaths::under(&root);
+        ensure_svc_dir(&paths.dir).unwrap();
+        // The first service holds the instance lock and has not bound yet: a socket left by a
+        // service that died, and its bearer, are still on disk.
+        let first = crate::lanes::l0::node_owner::OwnerLock::try_acquire(&paths.instance_lock)
+            .expect("first instance");
+        drop(std::os::unix::net::UnixListener::bind(&paths.socket).unwrap());
+        let old = mint_bearer();
+        citrate_core_kit::fsutil::write_secret_file(&paths.bearer, old.as_bytes()).unwrap();
+        assert_eq!(
+            SvcServer::bind(&paths).unwrap_err(),
+            BindError::AlreadyRunning
+        );
+        assert!(std::fs::symlink_metadata(&paths.socket).is_ok());
+        assert_eq!(*read_bearer(&paths.bearer).unwrap(), *old);
+        drop(first);
+        let second = SvcServer::bind(&paths).expect("binds once the first is gone");
+        drop(second);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // M1: the app hands its node over to the service; M2: the coinbase follows the wallet.
+    // -----------------------------------------------------------------------------------------
+
+    /// The app's side for the handover tests. Test-only.
+    struct FakeLocal {
+        node: bool,
+        ipfs: bool,
+        coinbase: Option<String>,
+        log: Arc<Mutex<Vec<String>>>,
+    }
+    impl LocalNodes for FakeLocal {
+        fn node_running(&self) -> bool {
+            self.node
+        }
+        fn ipfs_running(&self) -> bool {
+            self.ipfs
+        }
+        fn release_node(&self) {
+            self.log.lock().unwrap().push("local release_node".into());
+        }
+        fn stop_ipfs(&self) {
+            self.log.lock().unwrap().push("local stop_ipfs".into());
+        }
+        fn coinbase(&self) -> Option<String> {
+            self.coinbase.clone()
+        }
+    }
+
+    /// The service's side: records each op, refuses the ones listed. Test-only.
+    struct FakeSvc {
+        refuse: Vec<&'static str>,
+        log: Arc<Mutex<Vec<String>>>,
+    }
+    impl SvcCalls for FakeSvc {
+        fn call(&self, op: SvcOp) -> Result<Option<serde_json::Value>, String> {
+            let name = serde_json::to_value(&op).unwrap()["op"]
+                .as_str()
+                .unwrap()
+                .to_string();
+            self.log.lock().unwrap().push(format!("svc {name}"));
+            if self.refuse.contains(&name.as_str()) {
+                return Err("refused".into());
+            }
+            Ok(None)
+        }
+    }
+
+    fn fakes(
+        node: bool,
+        ipfs: bool,
+        coinbase: Option<&str>,
+        refuse: Vec<&'static str>,
+    ) -> (FakeLocal, FakeSvc, Arc<Mutex<Vec<String>>>) {
+        let log = Arc::new(Mutex::new(Vec::new()));
+        (
+            FakeLocal {
+                node,
+                ipfs,
+                coinbase: coinbase.map(str::to_string),
+                log: log.clone(),
+            },
+            FakeSvc {
+                refuse,
+                log: log.clone(),
+            },
+            log,
+        )
+    }
+
+    #[test]
+    fn the_app_hands_a_running_node_over_before_the_service_starts_it() {
+        let cb = "0x00000000000000000000000000000000000000ab";
+        let (local, svc, log) = fakes(true, true, Some(cb), vec![]);
+        hand_over(&local, &svc).unwrap();
+        assert_eq!(
+            log.lock().unwrap().as_slice(),
+            [
+                "svc set_coinbase",
+                "local release_node",
+                "local stop_ipfs",
+                "svc node_start",
+                "svc ipfs_start"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_handover_with_no_wallet_tells_the_service_to_follow() {
+        let (local, svc, log) = fakes(false, false, None, vec![]);
+        hand_over(&local, &svc).unwrap();
+        // Nothing was running in the app: the owner lock is still given up, nothing is started.
+        assert_eq!(
+            log.lock().unwrap().as_slice(),
+            ["svc clear_coinbase", "local release_node"]
+        );
+    }
+
+    #[test]
+    fn a_service_that_refuses_the_coinbase_gets_nothing_and_the_app_keeps_its_node() {
+        let (local, svc, log) = fakes(true, true, None, vec!["clear_coinbase"]);
+        assert!(hand_over(&local, &svc).is_err());
+        assert_eq!(log.lock().unwrap().as_slice(), ["svc clear_coinbase"]);
+    }
+
+    #[test]
+    fn a_failed_start_after_the_handover_is_left_to_the_service() {
+        let (local, svc, log) = fakes(true, false, None, vec!["node_start"]);
+        // The service holds the start with its reason and retries every tick.
+        hand_over(&local, &svc).unwrap();
+        assert_eq!(
+            log.lock().unwrap().as_slice(),
+            ["svc clear_coinbase", "local release_node", "svc node_start"]
+        );
+    }
+
+    /// Wallet removal (local data delete): the service stops mining and stops before the data
+    /// under it is deleted.
+    #[test]
+    fn a_service_is_cleared_and_shut_down_before_local_data_is_deleted() {
+        let (_local, svc, log) = fakes(false, false, None, vec![]);
+        stop_service_for_delete(&svc).unwrap();
+        assert_eq!(
+            log.lock().unwrap().as_slice(),
+            ["svc clear_coinbase", "svc shutdown"]
+        );
+    }
+
+    #[test]
+    fn clear_coinbase_is_on_the_wire() {
+        let back: SvcRequest =
+            serde_json::from_str(r#"{"v":1,"bearer":"x","op":"clear_coinbase"}"#).unwrap();
+        assert_eq!(back.op, SvcOp::ClearCoinbase);
     }
 }

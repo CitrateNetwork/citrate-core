@@ -114,7 +114,8 @@ fn stub_host(root: &std::path::Path, keyring: Box<dyn Keyring>) -> NodeHost {
         "http://127.0.0.1:59998",
     )
     .with_startup_barrier(opened_barrier(), Duration::ZERO)
-    .with_node_ports(Vec::new());
+    .with_node_ports(Vec::new())
+    .with_owner_lock(paths.owner.clone());
     let ipfs = IpfsManager::new(
         stub_ipfs(root),
         root.join("ipfs"),
@@ -235,6 +236,142 @@ fn the_host_starts_both_and_keeps_a_member_stop() {
     // A host built again over the same root picks the coinbase up from disk.
     let again = stub_host(&root, Box::new(MemKeyring::default()));
     assert_eq!(again.status().coinbase.as_deref(), Some(cb.as_str()));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// The app's in-process node over the same data root as the service (the real app builds its
+/// manager with the same owner lock path).
+fn stub_app_node(root: &std::path::Path) -> NodeManager {
+    NodeManager::new(
+        Box::new(MemKeyring::default()),
+        stub_node(),
+        root.join("node"),
+        root.join("node/crash-records.jsonl"),
+        "http://127.0.0.1:59998",
+    )
+    .with_startup_barrier(opened_barrier(), Duration::ZERO)
+    .with_node_ports(Vec::new())
+    .with_owner_lock(SvcPaths::under(root).owner)
+}
+
+/// The app's node as the handover's local side. Test-only.
+struct AppNode<'a>(&'a NodeManager);
+impl crate::lanes::l0::svc::LocalNodes for AppNode<'_> {
+    fn node_running(&self) -> bool {
+        self.0.supervisor_slot().lock().unwrap().is_some()
+    }
+    fn ipfs_running(&self) -> bool {
+        false
+    }
+    fn release_node(&self) {
+        self.0.release_owner();
+    }
+    fn stop_ipfs(&self) {}
+    fn coinbase(&self) -> Option<String> {
+        self.0.coinbase()
+    }
+}
+
+/// The service's real dispatch (`answer`) behind the bearer, without a socket. Test-only.
+struct HostCalls<'a> {
+    host: &'a NodeHost,
+    control: std::sync::Arc<crate::lanes::l0::svc_server::Control>,
+    bearer: String,
+}
+impl<'a> HostCalls<'a> {
+    fn new(host: &'a NodeHost) -> Self {
+        HostCalls {
+            host,
+            control: crate::lanes::l0::svc_server::Control::new(),
+            bearer: "c".repeat(64),
+        }
+    }
+}
+impl crate::lanes::l0::svc::SvcCalls for HostCalls<'_> {
+    fn call(&self, op: SvcOp) -> Result<Option<serde_json::Value>, String> {
+        let req = crate::lanes::l0::svc::SvcRequest {
+            v: PROTOCOL_VERSION,
+            bearer: citrate_core_kit::secret::SecretString::new(self.bearer.clone()),
+            op,
+        };
+        let line = serde_json::to_string(&req).unwrap();
+        let r = crate::lanes::l0::svc_server::answer(&line, self.host, &self.control, &self.bearer);
+        if r.ok {
+            Ok(r.data)
+        } else {
+            Err(r.error.unwrap_or_default())
+        }
+    }
+}
+
+/// M1 (review): the app already runs the node when the service starts. The service holds its
+/// start instead of opening a second node; the handover stops the app's node and the service
+/// starts its own; after it the app cannot start a node beside the service's, even after a stop.
+#[test]
+fn exactly_one_process_owns_the_node_across_a_handover() {
+    let root = tmp_root("owner");
+    let app = stub_app_node(&root);
+    app.start().expect("the app runs its node");
+    let host = stub_host(&root, Box::new(MemKeyring::default()));
+    host.tick();
+    let st = host.status();
+    assert_eq!(st.node.state, "stopped", "{st:?}");
+    let hold = st.node_hold.unwrap_or_default();
+    assert!(hold.contains("another Citrate Core process"), "{hold}");
+    assert!(!host.ipfs.running(), "kubo waits for the node owner too");
+    crate::lanes::l0::svc::hand_over(&AppNode(&app), &HostCalls::new(&host)).unwrap();
+    assert!(
+        app.supervisor_slot().lock().unwrap().is_none(),
+        "the app's node is stopped"
+    );
+    let st = host.status();
+    assert_ne!(st.node.state, "stopped", "{st:?}");
+    assert!(st.node_hold.is_none());
+    assert_eq!(st.coinbase, None, "no wallet: the service follows");
+    assert!(matches!(
+        app.start(),
+        Err(crate::node::NodeError::Owner(_))
+    ));
+    host.node_stop();
+    assert!(app.start().is_err(), "a member Stop keeps the service the owner");
+    host.ipfs_stop();
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// M2 (review): the app can clear the coinbase. It is forgotten on disk and in the node, the
+/// producer is disarmed, and a service started again over the same root follows.
+#[test]
+fn clear_coinbase_forgets_it_on_disk_and_disarms() {
+    let root = tmp_root("clearcb");
+    let host = stub_host(&root, Box::new(MemKeyring::default()));
+    let cb = "0x00000000000000000000000000000000000000ab".to_string();
+    host.set_coinbase(cb.clone()).unwrap();
+    host.node.arm_mining();
+    assert!(host.node.is_mining_armed());
+    host.clear_coinbase().unwrap();
+    assert!(!host.node.is_mining_armed());
+    assert_eq!(host.status().coinbase, None);
+    assert!(!root.join("svc/coinbase").exists());
+    assert!(host.clear_coinbase().is_ok(), "idempotent");
+    let again = stub_host(&root, Box::new(MemKeyring::default()));
+    assert_eq!(again.status().coinbase, None);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// M2 (review): a different coinbase never keeps a producer armed for the old one.
+#[test]
+fn a_new_coinbase_disarms_the_producer_for_the_old_one() {
+    let root = tmp_root("newcb");
+    let host = stub_host(&root, Box::new(MemKeyring::default()));
+    let a = "0x00000000000000000000000000000000000000aa".to_string();
+    let b = "0x00000000000000000000000000000000000000bb".to_string();
+    host.set_coinbase(a.clone()).unwrap();
+    host.node.arm_mining();
+    host.set_coinbase(a).unwrap();
+    assert!(host.node.is_mining_armed(), "the same coinbase changes nothing");
+    host.set_coinbase(b.clone()).unwrap();
+    assert!(!host.node.is_mining_armed());
+    assert_eq!(host.status().coinbase.as_deref(), Some(b.as_str()));
     let _ = std::fs::remove_dir_all(&root);
 }
 

@@ -2180,3 +2180,49 @@ fn the_node_spec_carries_the_cpu_cap_set_before_start() {
     mgr.set_cpu_cap(100);
     assert_eq!(threads(&mgr.build_spec()), None);
 }
+
+// ---------------------------------------------------------------------------
+// V60 SVC-1 review: one owner of the node (M1) and a coinbase that can be cleared (M2)
+// ---------------------------------------------------------------------------
+
+/// M1: a stop followed by a start (arming, disarming, a liveness restart) keeps the owner lock,
+/// so no other process can start a node in the gap; only `release_owner` gives it up.
+#[cfg(unix)]
+#[test]
+fn a_restart_keeps_the_node_owner_lock_and_only_release_gives_it_up() {
+    let owner = tmp_dir("owner-lock").join("svc").join("node.owner");
+    let (a, _fa, _da) = stub_manager("owner-a");
+    let a = a.with_owner_lock(owner.clone());
+    let (b, _fb, _db) = stub_manager("owner-b");
+    let b = b.with_owner_lock(owner.clone());
+    a.start().expect("the first owner starts");
+    assert!(a.owns_node());
+    match b.start() {
+        Err(NodeError::Owner(crate::lanes::l0::node_owner::OwnerError::HeldElsewhere)) => {}
+        other => panic!("a second owner started: {other:?}"),
+    }
+    assert!(b.supervisor_slot().lock().unwrap().is_none());
+    a.stop();
+    assert!(b.start().is_err(), "a stop alone keeps ownership");
+    a.release_owner();
+    assert!(!a.owns_node());
+    b.start().expect("the next owner starts once it is released");
+    b.release_owner();
+}
+
+/// M2: clearing the coinbase disarms the producer and the next spawn is a plain follower.
+#[test]
+fn clear_coinbase_disarms_and_the_next_spawn_follows() {
+    let (m, _f, _d) = stub_manager("clear-cb");
+    m.set_coinbase("0x00000000000000000000000000000000000000ab".into());
+    m.arm_mining();
+    assert!(m.build_spec().args.iter().any(|a| a == "--mine"));
+    m.clear_coinbase();
+    assert!(!m.is_mining_armed());
+    assert_eq!(m.coinbase(), None);
+    let args = m.build_spec().args;
+    assert!(!args.iter().any(|a| a == "--mine" || a == "--coinbase"), "{args:?}");
+    // Idempotent.
+    m.clear_coinbase();
+    assert_eq!(m.coinbase(), None);
+}
