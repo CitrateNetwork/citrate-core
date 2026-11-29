@@ -208,9 +208,11 @@ describe("mcp-mirror.yml hygiene", () => {
     expect(p).toContain('prefix="feat/v60-l6-wp08-mirror-"');
     // The run attempt is in the name, so a re-run pushes a new branch.
     expect(p).toContain('branch="${prefix}$(date -u +%Y%m%d)-r$RUN_NUMBER-a$RUN_ATTEMPT"');
-    const example = "feat/v60-l6-wp08-mirror-20261207-r12-a1";
-    // lane-guard's branch rule (scripts/cx-ownership-check.sh lane_of): lane l6.
-    expect(example).toMatch(/^feat\/v60-(l[0-9]|lq)-wp[0-9]{2}[a-z]?-[a-z0-9][a-z0-9.-]*$/);
+    // lane-guard's own branch rule (scripts/cx-ownership-check.sh --lane-of) reads it as l6.
+    const r = spawnSync("bash", [path.join(repoRoot, "scripts", "cx-ownership-check.sh"), "--lane-of",
+      "feat/v60-l6-wp08-mirror-20261207-r12-a1"], { encoding: "utf8" });
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stdout.trim()).toBe("l6");
   });
 
   it("closes only the bot's own earlier mirror PRs", () => {
