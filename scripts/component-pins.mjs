@@ -336,9 +336,19 @@ export function releaseUploadErrors(text) {
 // **/.cargo/config.toml) cannot be a prefix: it is dropped, so the root-level path is refused here,
 // and a nested one is refused by nodeTargetRevErrors' source fingerprint (class A hashes it).
 export const consensusPrefix = (p) => p.replace(/^(\*\*\/)+/, "").split(/[*?]/)[0];
-export function nodeConsensusPaths(map = path.join(here, "..", "release", "chain-touch.json")) {
+// Also the crates the source fingerprint promotes to class A (linked by the node, in neither class),
+// from every committed record's `promoted` list (release/evidence/chain/<rev12>/source-fingerprint.json).
+export function promotedDirs(evidence = path.join(here, "..", "release", "evidence", "chain")) {
+  const out = [];
+  for (const d of fs.existsSync(evidence) ? fs.readdirSync(evidence).sort() : []) {
+    const t = readIf(path.join(evidence, d, "source-fingerprint.json"));
+    if (t !== null) out.push(...(JSON.parse(t).promoted || []));
+  }
+  return out;
+}
+export function nodeConsensusPaths(map = path.join(here, "..", "release", "chain-touch.json"), evidence = undefined) {
   const a = JSON.parse(fs.readFileSync(map, "utf8")).classes.A.paths;
-  const out = [...new Set(a.map(consensusPrefix))];
+  const out = [...new Set([...a.map(consensusPrefix), ...promotedDirs(evidence)])];
   if (out.some((p) => p === "")) throw new Error(`${map}: a class A path starts with a wildcard; it would match every file`);
   return out;
 }
@@ -380,6 +390,20 @@ export function nodeTargetRevErrors(c, t, tr, root) {
     errors.push(`${at}: consensusFingerprint equals the base's, which a binary of another rev cannot report (the fingerprint hashes git_sha); record what the binary reported`);
   }
   if (tr.rulesSourceFingerprint !== undefined && !/^0x[0-9a-f]{64}$/.test(tr.rulesSourceFingerprint)) errors.push(`${at}: rulesSourceFingerprint must be 0x + 64 hex (consensus-source-fingerprint.py rules_fp)`);
+  // LQ-WP06, the proof CI can check without a chain checkout: the committed source fingerprint of the
+  // target rev against the pinned base, with equal rules (lq / chain-touch recomputes the record).
+  if (HEX40.test(tr.rev || "")) {
+    const recPath = path.join(root, "release", "evidence", "chain", tr.rev.slice(0, 12), "source-fingerprint.json");
+    const text = readIf(recPath);
+    let rec = null;
+    try { rec = text === null ? null : JSON.parse(text); } catch { rec = { unreadable: true }; }
+    if (rec === null) errors.push(`${at}: no committed source fingerprint for ${tr.rev} (release/evidence/chain/${tr.rev.slice(0, 12)}/source-fingerprint.json, consensus-source-fingerprint.py --rev ${tr.rev} --base ${c.source.rev})`);
+    else if (rec.unreadable) errors.push(`${at}: release/evidence/chain/${tr.rev.slice(0, 12)}/source-fingerprint.json is unreadable (fail closed)`);
+    else if (rec.rev !== tr.rev) errors.push(`${at}: the committed source fingerprint is not for ${tr.rev} (it names ${rec.rev})`);
+    else if (!rec.base || rec.base.rev !== c.source.rev) errors.push(`${at}: the committed source fingerprint is not against the base ${c.source.rev} (it names ${rec.base && rec.base.rev})`);
+    else if (rec.base.rules_equal !== true || typeof rec.rules_fp !== "string" || rec.rules_fp !== rec.base.rules_fp) errors.push(`${at}: the committed source fingerprint says the rules differ from the base (${rec.rules_fp} vs ${rec.base.rules_fp}); a per-target rev must be the base's consensus source`);
+    else if (tr.rulesSourceFingerprint !== undefined && tr.rulesSourceFingerprint !== rec.rules_fp) errors.push(`${at}: rulesSourceFingerprint ${tr.rulesSourceFingerprint} is not the committed record's (${rec.rules_fp})`);
+  }
   if (c.source.checkout) {
     const dir = path.join(root, "..", c.source.checkout);
     if (HEX40.test(tr.rev || "") && revContains(dir, c.source.rev, tr.rev) === false) errors.push(`${at}: target rev ${tr.rev} does not descend from the base ${c.source.rev}`);

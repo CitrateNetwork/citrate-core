@@ -58,6 +58,10 @@ function fixture() {
   FILES.forEach(copy);
   for (const n of fs.readdirSync(path.join(repo, "src-tauri")).filter((x) => /^tauri.*\.conf\.json$/.test(x))) copy(`src-tauri/${n}`);
   for (const n of fs.readdirSync(path.join(repo, "scripts")).filter((x) => /^build-.*\.sh$/.test(x))) copy(`scripts/${n}`);
+  // The committed source-fingerprint records (a per-target node rev needs its own).
+  for (const d of fs.readdirSync(path.join(repo, "release/evidence/chain"))) {
+    if (fs.existsSync(path.join(repo, "release/evidence/chain", d, "source-fingerprint.json"))) copy(`release/evidence/chain/${d}/source-fingerprint.json`);
+  }
   return root;
 }
 const read = (root, rel) => fs.readFileSync(path.join(root, rel), "utf8");
@@ -636,6 +640,10 @@ describe("per-target source revs (source.target_revs)", () => {
     n.source.target_revs = { [WIN]: { rev: REV, why: "cfg-only Windows build fix", base: n.source.rev, ...entry } };
     if (pinned) n.artifacts[WIN] = { sha256: "b".repeat(64), evidence: "test" };
     setManifest(r, m);
+    // LQ-WP06: a per-target rev carries its committed source fingerprint against the base.
+    const rec = JSON.parse(read(r, "release/evidence/chain/98c513ec47d8/source-fingerprint.json"));
+    fs.mkdirSync(path.join(r, "release/evidence/chain", REV.slice(0, 12)), { recursive: true });
+    write(r, `release/evidence/chain/${REV.slice(0, 12)}/source-fingerprint.json`, JSON.stringify({ ...rec, rev: REV }));
     return n;
   };
 
@@ -707,7 +715,10 @@ describe("the committed Windows pins", () => {
 describe("LQ-WP06: the node's consensus source (release/chain-touch.json class A)", () => {
   it("NODE_CONSENSUS_PATHS equals chain-touch class A, globs cut to their prefix", () => {
     const a = JSON.parse(fs.readFileSync(path.join(repo, "release/chain-touch.json"), "utf8")).classes.A.paths;
-    expect(NODE_CONSENSUS_PATHS).toEqual([...new Set(a.map((p) => p.replace(/^(\*\*\/)+/, "").split(/[*?]/)[0]))]);
+    const promoted = fs.readdirSync(path.join(repo, "release/evidence/chain")).sort()
+      .map((d) => path.join(repo, "release/evidence/chain", d, "source-fingerprint.json")).filter((f) => fs.existsSync(f))
+      .flatMap((f) => JSON.parse(fs.readFileSync(f, "utf8")).promoted || []);
+    expect(NODE_CONSENSUS_PATHS).toEqual([...new Set([...a.map((p) => p.replace(/^(\*\*\/)+/, "").split(/[*?]/)[0]), ...promoted])]);
     expect(NODE_CONSENSUS_PATHS).not.toContain("");
     for (const p of [".cargo/config", ".cargo/config.toml"]) expect(NODE_CONSENSUS_PATHS).toContain(p);
     for (const p of ["node/src/mergeset.rs", "node/src/canonical_apply.rs", "node/src/finality_", "node/src/producer.rs", "wallet-core/"]) expect(NODE_CONSENSUS_PATHS).toContain(p);
@@ -740,6 +751,10 @@ describe("LQ-WP06: the node's consensus source (release/chain-touch.json class A
 
   it("accepts a target rev whose rules_fp equals the base's (a class B change only)", () => {
     const f = chainFixture();
+    // ...with its committed record, as the tool writes it.
+    const out = execFileSync("python3", ["-I", path.join(repo, "scripts/ci/lq/consensus-source-fingerprint.py"), "--chain", path.join(f.root, "..", "chainfx"), "--rev", f.bOnly, "--base", f.base, "--json"], { encoding: "utf8" });
+    fs.mkdirSync(path.join(f.root, "release/evidence/chain", f.bOnly.slice(0, 12)), { recursive: true });
+    fs.writeFileSync(path.join(f.root, "release/evidence/chain", f.bOnly.slice(0, 12), "source-fingerprint.json"), out);
     expect(nodeTargetRevErrors(f.c, T, { rev: f.bOnly, why: "x", base: f.base }, f.root)).toEqual([]);
   });
 
@@ -753,5 +768,50 @@ describe("LQ-WP06: the node's consensus source (release/chain-touch.json class A
     const f = chainFixture();
     expect(nodeTargetRevErrors(f.c, T, { rev: f.bOnly, why: "x", base: f.base, rulesSourceFingerprint: "0xabc" }, f.root).join("\n")).toMatch(/rulesSourceFingerprint must be 0x \+ 64 hex/);
     expect(nodeTargetRevErrors(f.c, T, { rev: f.bOnly, why: "x", base: f.base, rulesSourceFingerprint: "0x" + "0".repeat(64) }, f.root).join("\n")).toMatch(/is not the target rev's \(0x[0-9a-f]{64}\)/);
+  });
+});
+
+// Independent review of #1005 (P1, P2): CI has no chain checkout, so a per-target node rev must
+// carry committed proof: release/evidence/chain/<rev12>/source-fingerprint.json comparing it with the
+// pinned base, rules equal. And the sidecar guard's prefixes include the crates the fingerprint
+// promotes to class A (linked by the node, in neither class), from every committed record.
+describe("LQ-WP06: per-target node revs carry committed source-fingerprint evidence", () => {
+  const T = "x86_64-pc-windows-msvc";
+  const BASE = "68434069de707e8454a1313a1f2e20ba449300f5";
+  const REV = "98c513ec47d8055a4a36ae48a507f62f9b736af0";
+  const c = { id: "citrate-node", source: { rev: BASE, artifacts: {} }, artifacts: {} };
+  function evRoot(record) {
+    const root = fixture();
+    fs.rmSync(path.join(root, "release/evidence/chain", REV.slice(0, 12), "source-fingerprint.json"), { force: true });
+    if (record !== null) {
+      fs.mkdirSync(path.join(root, "release/evidence/chain", REV.slice(0, 12)), { recursive: true });
+      fs.writeFileSync(path.join(root, "release/evidence/chain", REV.slice(0, 12), "source-fingerprint.json"), JSON.stringify(record));
+    }
+    return root;
+  }
+  const good = () => JSON.parse(fs.readFileSync(path.join(repo, "release/evidence/chain", REV.slice(0, 12), "source-fingerprint.json"), "utf8"));
+
+  it("the committed Windows rev's record is accepted", () => {
+    expect(nodeTargetRevErrors(c, T, { rev: REV, why: "x", base: BASE }, evRoot(good()))).toEqual([]);
+  });
+  it.each([
+    ["no record", null, /no committed source fingerprint/],
+    ["a record for another rev", { ...good(), rev: BASE }, /is not for/],
+    ["a record against another base", { ...good(), base: { ...good().base, rev: REV } }, /against the base/],
+    ["a record whose rules differ", { ...good(), base: { ...good().base, rules_equal: false } }, /rules differ/],
+    ["a record whose rules_fp is not the base's", { ...good(), rules_fp: "0x" + "1".repeat(64) }, /rules differ/],
+  ])("%s is refused", (_what, rec, want) => {
+    expect(nodeTargetRevErrors(c, T, { rev: REV, why: "x", base: BASE }, evRoot(rec)).join("\n")).toMatch(want);
+  });
+  it("a rulesSourceFingerprint that is not the record's is refused", () => {
+    expect(nodeTargetRevErrors(c, T, { rev: REV, why: "x", base: BASE, rulesSourceFingerprint: "0x" + "2".repeat(64) }, evRoot(good())).join("\n")).toMatch(/is not the committed record's/);
+  });
+  it("NODE_CONSENSUS_PATHS includes every committed record's promoted crates", () => {
+    for (const d of fs.readdirSync(path.join(repo, "release/evidence/chain"))) {
+      const f = path.join(repo, "release/evidence/chain", d, "source-fingerprint.json");
+      if (!fs.existsSync(f)) continue;
+      for (const p of JSON.parse(fs.readFileSync(f, "utf8")).promoted || []) expect(NODE_CONSENSUS_PATHS, `${d}: ${p}`).toContain(p);
+    }
+    expect(NODE_CONSENSUS_PATHS).toContain("crates/citrate-commd-verify/");
   });
 });
