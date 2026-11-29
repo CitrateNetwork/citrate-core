@@ -129,6 +129,7 @@
 
 # l1
 /crates/citrate-acp-host/** @CitrateNetwork/maintainers
+/crates/citrate-acp-test-agent/** @CitrateNetwork/maintainers
 /src-tauri/src/agent_runtime_ipc*.rs @CitrateNetwork/maintainers
 /src-tauri/src/mcp_gateway*.rs @CitrateNetwork/maintainers
 /src-tauri/src/model_proxy*.rs @CitrateNetwork/maintainers
@@ -547,5 +548,6 @@
 /scripts/ci/lq/tripwire-inventory.mjs @CitrateNetwork/maintainers
 /scripts/ci/lq/tripwire-inventory.test.mjs @CitrateNetwork/maintainers
 /.github/workflows/lq-tripwires.yml @CitrateNetwork/maintainers
+/release/consensus-reviewers.json @CitrateNetwork/maintainers
 /release/flags.json @CitrateNetwork/maintainers
 /release/signoffs/ @CitrateNetwork/maintainers
