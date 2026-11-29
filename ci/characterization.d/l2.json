@@ -27,6 +27,24 @@
       "lane": "L2",
       "runner": "cargo",
       "package": "citrate-core",
+      "filter": "deploy_gate::tests::",
+      "files": ["src-tauri/src/deploy_gate_tests.rs"],
+      "covers": ["src-tauri/src/deploy_gate.rs", "src-tauri/src/deploy_gate_persist.rs"],
+      "tests": [
+        "not_installed_is_a_fail_for_every_item_never_a_pass",
+        "all_green_real_outputs_give_ready_with_evidence",
+        "a_later_not_ready_record_revokes_an_earlier_ready_for_the_same_hash",
+        "store_is_bounded_and_evicts_the_oldest",
+        "a_not_ready_record_rejects_the_open_ceremonies_for_that_hash"
+      ],
+      "pins": "the 41 D-4 gate tests as they stand at 931231d8: a tool that is not installed or errored is a FAIL for its item, never a pass; all five green real outputs give READY with evidence; records are keyed by keccak256(initcode), the latest evaluation wins and a NOT READY rejects every ceremony still open for that hash; the store keeps at most 64 records, oldest evicted first. L2-WP12 adds persistence around the store and changes none of these.",
+      "keepsGreen": ["src-tauri/src/deploy_gate_persist_tests.rs"]
+    },
+    {
+      "id": "L2-CH-3",
+      "lane": "L2",
+      "runner": "cargo",
+      "package": "citrate-core",
       "filter": "hermes_terminal::tests::",
       "files": ["src-tauri/src/hermes_terminal_tests.rs"],
       "covers": ["src-tauri/src/hermes_terminal.rs"],
