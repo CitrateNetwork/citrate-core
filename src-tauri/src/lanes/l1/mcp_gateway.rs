@@ -551,4 +551,4 @@ fn write_response(mut stream: TcpStream, r: &HttpResponse) -> std::io::Result<()
 
 #[cfg(test)]
 #[path = "mcp_gateway_tests.rs"]
-mod tests;
+pub(crate) mod tests;

@@ -19,7 +19,7 @@ const PORT: u16 = 47_311;
 type Hook = Box<dyn Fn() + Send + Sync>;
 
 #[derive(Default)]
-struct Probe {
+pub(crate) struct Probe {
     effects: AtomicUsize,
     /// Calls of the Hermes session reads (which the gateway must never reach).
     hermes_reads: AtomicUsize,
@@ -121,7 +121,7 @@ fn offered_reads() -> Vec<String> {
 fn gateway() -> (Arc<McpGateway>, Arc<Probe>) {
     let probe = Arc::new(Probe::default());
     let core = Arc::new(McpCore::new(probe.clone(), Arc::new(ApprovalInbox::new())));
-    (Arc::new(McpGateway::new(core)), probe)
+    (Arc::new(McpGateway::new(core, Arc::new(|| true))), probe)
 }
 
 fn post(bearer: Option<&str>, body: &Value, extra: &[(&str, &str)]) -> HttpRequest {
@@ -810,4 +810,134 @@ fn connection_slot_is_returned_when_the_thread_panics() {
     }
     assert_eq!(active.load(Ordering::SeqCst), 0, "every slot came back");
     assert!(Slot::take(&active, 3).is_some());
+}
+
+// L1-WP16a part 2: the node MCP toggle, caller ids across restarts, one session's share of the
+// connections.
+
+fn gateway_with(node_on: Arc<std::sync::atomic::AtomicBool>) -> (Arc<McpGateway>, Arc<Probe>) {
+    let probe = Arc::new(Probe::default());
+    let core = Arc::new(McpCore::new(probe.clone(), Arc::new(ApprovalInbox::new())));
+    let toggle: NodeToggle = Arc::new(move || node_on.load(Ordering::SeqCst));
+    (Arc::new(McpGateway::new(core, toggle)), probe)
+}
+
+fn node_calls(gw: &McpGateway) -> usize {
+    gw.core()
+        .recent_calls()
+        .iter()
+        .filter(|c| c.method == "tools/call")
+        .count()
+}
+
+#[test]
+fn node_tools_follow_the_node_mcp_toggle() {
+    let on = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (gw, probe) = gateway_with(on.clone());
+    let b = gw.open_session("sess-toggle").expect("mint");
+    let refused = |r: &crate::node_mcp_http::HttpResponse| {
+        assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+        let v = body(r);
+        assert_eq!(v["error"]["code"], json!(INVALID_PARAMS), "{v}");
+        assert!(v["result"].is_null(), "no result: {v}");
+    };
+    // Off: no node tool is listed and none is called; the node core never sees the call.
+    assert!(listed(&gw, b.expose()).is_empty(), "off: no node tools");
+    for name in ["node__node_status", "node__wallet_address"] {
+        refused(&gw.handle(PORT, &post(Some(b.expose()), &call(name), &[])));
+    }
+    assert_eq!(node_calls(&gw), 0, "the node core saw no call while off");
+    // On: the read tools, called on the node core.
+    on.store(true, Ordering::SeqCst);
+    assert_eq!(listed(&gw, b.expose()), offered_reads());
+    let r = gw.handle(PORT, &post(Some(b.expose()), &call("node__node_status"), &[]));
+    assert_eq!(body(&r)["result"]["isError"], json!(false));
+    assert_eq!(node_calls(&gw), 1);
+    // Turned off while a call runs: its result is not delivered.
+    let o = on.clone();
+    *probe.during_status.lock().unwrap() = Some(Box::new(move || o.store(false, Ordering::SeqCst)));
+    refused(&gw.handle(PORT, &post(Some(b.expose()), &call("node__node_status"), &[])));
+    assert!(listed(&gw, b.expose()).is_empty());
+    assert_eq!(probe.effects.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn caller_ids_never_repeat_across_restarts() {
+    // Two runs of the app: a new gateway over the same node core, the same session key. The node
+    // core's call log must tell them apart (the mint counter starts again in each run).
+    let probe = Arc::new(Probe::default());
+    let core = Arc::new(McpCore::new(probe, Arc::new(ApprovalInbox::new())));
+    let mut ids = Vec::new();
+    for _run in 0..2 {
+        let gw = McpGateway::new(core.clone(), Arc::new(|| true));
+        let b = gw.open_session("codex:1").expect("mint");
+        let r = gw.handle(PORT, &post(Some(b.expose()), &call("node__node_status"), &[]));
+        assert_eq!(r.status, 200);
+        ids.push(core.recent_calls().into_iter().next().expect("logged").token_id);
+    }
+    assert_ne!(ids[0], ids[1], "two runs, two caller ids");
+    for id in &ids {
+        // gw:<session>:<boot id, 16 hex>.<mint>
+        let rest = id.strip_prefix("gw:codex:1:").unwrap_or_else(|| panic!("{id}"));
+        let (boot, n) = rest.split_once('.').unwrap_or_else(|| panic!("{id}"));
+        assert_eq!(boot.len(), 16, "{id}");
+        assert!(boot.bytes().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()), "{id}");
+        assert!(n.parse::<u64>().is_ok(), "{id}");
+    }
+    // Within one run the boot id is fixed and the mint counter moves on.
+    let gw = McpGateway::new(core.clone(), Arc::new(|| true));
+    let first = gw.open_session("s1").expect("mint");
+    let second = gw.open_session("s2").expect("mint");
+    let mut seen = Vec::new();
+    for b in [&first, &second] {
+        gw.handle(PORT, &post(Some(b.expose()), &call("node__node_status"), &[]));
+        seen.push(core.recent_calls().into_iter().next().expect("logged").token_id);
+    }
+    let boot = |id: &str| id.rsplit(':').next().and_then(|t| t.split('.').next()).map(String::from);
+    assert_eq!(boot(&seen[0]), boot(&seen[1]));
+    assert_ne!(seen[0], seen[1]);
+}
+
+#[test]
+fn one_session_cannot_take_every_connection() {
+    // Review P3-5: at most MAX_PER_SESSION requests of one session run at once; another session
+    // is still served.
+    let (gw, probe) = gateway();
+    let a = gw.open_session("sess-busy").expect("mint");
+    let b = gw.open_session("sess-other").expect("mint");
+    let gate = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
+    let entered = Arc::new(AtomicUsize::new(0));
+    let (g, e) = (gate.clone(), entered.clone());
+    *probe.during_status.lock().unwrap() = Some(Box::new(move || {
+        e.fetch_add(1, Ordering::SeqCst);
+        let (m, cv) = &*g;
+        let mut open = m.lock().unwrap();
+        while !*open {
+            open = cv.wait(open).unwrap();
+        }
+    }));
+    let running: Vec<_> = (0..MAX_PER_SESSION)
+        .map(|_| {
+            let (gw, bearer) = (gw.clone(), a.expose().to_string());
+            std::thread::spawn(move || {
+                gw.handle(PORT, &post(Some(&bearer), &call("node__node_status"), &[]))
+                    .status
+            })
+        })
+        .collect();
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while entered.load(Ordering::SeqCst) < MAX_PER_SESSION && std::time::Instant::now() < end {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_eq!(entered.load(Ordering::SeqCst), MAX_PER_SESSION);
+    let r = gw.handle(PORT, &post(Some(a.expose()), &rpc("tools/list", json!({})), &[]));
+    assert_eq!(r.status, 429, "the busy session waits");
+    assert!(!listed(&gw, b.expose()).is_empty(), "another session is served");
+    let (m, cv) = &*gate;
+    *m.lock().unwrap() = true;
+    cv.notify_all();
+    for t in running {
+        assert_eq!(t.join().unwrap(), 200);
+    }
+    assert!(!listed(&gw, a.expose()).is_empty(), "its slots came back");
 }

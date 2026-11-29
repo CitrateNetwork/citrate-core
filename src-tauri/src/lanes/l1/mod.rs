@@ -7,3 +7,5 @@
 pub(crate) mod hooks;
 // L1-WP16a: the Core MCP gateway for ACP sessions (one `citrate` server, per-session bearer).
 pub(crate) mod mcp_gateway;
+// L1-WP16a part 2: the gateway in every ACP session (start, per-session bearer, revoke, quit).
+pub(crate) mod gateway_sessions;

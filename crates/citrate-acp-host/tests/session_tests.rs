@@ -806,3 +806,95 @@ fn a_cancel_before_a_turn_does_not_mark_the_next_one_cancelled() {
         "an agent exit is a failed turn, not a cancelled one: {r:?}"
     );
 }
+
+// L1-WP16a part 2: the Core MCP gateway bearer (`cgw_` + 64 hex) rides in the `session/new`
+// `mcpServers` headers. The host redacts any gateway bearer in what it shows or keeps: the frames
+// it gives the tap (both ways), events, stderr tails, `initialize` and failure reasons.
+
+const GW_BEARER: &str = "cgw_0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+/// What the host shows in place of a gateway bearer.
+const GW_REDACTED: &str = "[gateway bearer]";
+
+fn gateway_entry() -> Value {
+    json!({"type": "http", "name": "citrate", "url": "http://127.0.0.1:47311/mcp",
+        "headers": [{"name": "Authorization", "value": format!("Bearer {GW_BEARER}")}]})
+}
+
+/// A `cgw_` followed by hex, anywhere in `s`.
+fn has_gateway_bearer(s: &str) -> bool {
+    s.match_indices("cgw_").any(|(i, _)| {
+        s[i + 4..]
+            .bytes()
+            .next()
+            .is_some_and(|b| b.is_ascii_hexdigit())
+    })
+}
+
+#[test]
+fn a_gateway_bearer_never_reaches_events_taps_stderr_or_failure_reasons() {
+    let (h, frames) = host();
+    let d = tmp("gw-bearer");
+    let seen = d.join("seen.json");
+    let env = vec![(
+        "ACP_TEST_AGENT_SEEN".to_string(),
+        seen.display().to_string(),
+    )];
+    let s = start_in(&h, &d, env, vec![gateway_entry()]);
+    // The agent really got the bearer (the scanner does not flag the gateway shape).
+    let got = std::fs::read_to_string(&seen).expect("seen");
+    assert!(got.contains(GW_BEARER), "the agent got its bearer");
+    // What it echoes back is redacted: its report, a chunk, its stderr.
+    let r = report(&s);
+    assert_eq!(
+        r["mcpServers"][0]["headers"][0]["value"],
+        format!("Bearer {GW_REDACTED}")
+    );
+    assert_eq!(s.prompt(text("leakgw")).expect("leakgw"), "end_turn");
+    std::thread::sleep(Duration::from_millis(200));
+    let evs = serde_json::to_string(&s.events(0, Duration::ZERO).0).expect("json");
+    assert!(!has_gateway_bearer(&evs), "events: {evs}");
+    assert!(evs.contains(GW_REDACTED), "{evs}");
+    let tail = s.stderr_tail();
+    assert!(tail.contains("auth=") && !has_gateway_bearer(&tail), "{tail}");
+    // No frame shown to the tap carries a bearer: not the session/new the host wrote, not what the
+    // agent sent back (its own bearer or one it made up).
+    let all = frames.lock().expect("frames").clone();
+    assert!(all
+        .iter()
+        .any(|(d, l)| *d == Direction::ToAgent && l.contains("session/new")));
+    for (dir, l) in &all {
+        assert!(!has_gateway_bearer(l), "{dir:?}: {l}");
+    }
+    // A session/new refused with the bearer echoed in its error: the reason is redacted.
+    let err = h
+        .start(SessionStart {
+            spec: spec(),
+            env: vec![("ACP_TEST_AGENT_NEW_ERROR".into(), "echo".into())],
+            cwd: tmp("gw-bearer-fail"),
+            mcp_servers: vec![gateway_entry()],
+            authenticate: None,
+            abort: None,
+        })
+        .err()
+        .expect("refused");
+    assert!(err.reason.contains("session/new failed"), "{}", err.reason);
+    assert!(!has_gateway_bearer(&err.reason), "{}", err.reason);
+    assert!(err.reason.contains(GW_REDACTED), "{}", err.reason);
+    let init = err.initialize.map(|v| v.to_string()).unwrap_or_default();
+    assert!(!has_gateway_bearer(&init) && !has_gateway_bearer(&err.stderr_tail));
+}
+
+#[test]
+fn gateway_bearer_redaction_needs_the_prefix_and_hex() {
+    // Plain text that only looks near the shape is left alone; a short hex run is still redacted
+    // (a bearer cut by a length limit leaks no part of itself).
+    let (h, _) = host();
+    let entry = json!({"type": "http", "name": "citrate", "url": "http://127.0.0.1:1/mcp",
+        "headers": [{"name": "X-Note", "value": "cgw_ alone, cgw_zz, cgw_beef and cgw_0123"}]});
+    let s2 = start_in(&h, &tmp("gw-shape2"), vec![], vec![entry]);
+    let v = report(&s2)["mcpServers"][0]["headers"][0]["value"].clone();
+    assert_eq!(
+        v,
+        format!("cgw_ alone, cgw_zz, {GW_REDACTED} and {GW_REDACTED}")
+    );
+}
