@@ -26,6 +26,9 @@ import { reachedStep, setJoinFunnelConsent, stepForStage, funnelConsented, setTe
 import { JoinStepsNote } from "./privacy/JoinStepsNote";
 // L3-WP05: registers the setup checklist cards (each names its data source in its own file).
 import { refreshCardSources } from "./setup/cards";
+import { controlLevelSlice } from "./setup/cards/controlLevel";
+import { HicStep } from "./onboarding/HicStep";
+import { finishHicStep, firstRunSlice, needsHicStep } from "./onboarding/firstRun";
 
 const queryClient = new QueryClient();
 
@@ -38,6 +41,9 @@ function Shell({ s }: { s: AppState }) {
   const sideW = s.sidebarCollapsed ? SIDEBAR_COLLAPSED_WIDTH : SIDEBAR_WIDTH;
   // L3-WP05: the control-level card reads core's setup answer once the shell is up.
   useEffect(() => refreshCardSources(), []);
+  // L3-WP01a: the second first-run step, shown once while core's setup answer is unanswered.
+  const controlLevel = controlLevelSlice.use();
+  const firstRun = firstRunSlice.use();
 
   // banner (entitlement): copy + tone are a pure, tested function (entitlementBanner.ts).
   const banner = entitlementBanner(s);
@@ -45,6 +51,8 @@ function Shell({ s }: { s: AppState }) {
   const { bg: bannerBg, bd: bannerBd, fg: bannerFg } = BANNER_TONE_TOKENS[banner.tone];
   const bannerText = banner.text;
   const bannerAction = banner.cta ? banner.action : null;
+
+  if (needsHicStep(controlLevel, firstRun)) return <HicStep onDone={() => finishHicStep(store)} />;
 
   return (
     <div style={{ height: "100vh", display: "grid", gridTemplateColumns: sideW + "px 1fr", overflow: "hidden", transition: "grid-template-columns var(--dur-fast) var(--ease-standard)" }}>

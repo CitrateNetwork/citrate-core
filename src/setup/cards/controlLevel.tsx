@@ -80,7 +80,8 @@ const at = (status: CardProgress["status"], detail: string): CardProgress => ({ 
 
 const reason = (e: unknown) => (e instanceof Error && e.message ? e.message : String(e));
 
-function ControlLevelBody({ onClose }: { onClose: () => void }) {
+/** The chooser; the card's modal and the first-run step (src/onboarding/HicStep.tsx) render it. */
+export function ControlLevelBody({ onClose }: { onClose: () => void }) {
   const uid = useId();
   const st = controlLevelSlice.use();
   const [choice, setChoice] = useState<SettableHicLevel | null>(null);

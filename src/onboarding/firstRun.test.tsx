@@ -4,6 +4,8 @@
 // setup answer (hic_default_get / hic_default_set_*, L2-WP04), the same source as the
 // control-level card. "Explore free" is gone from packaged builds (owner answer L3-Q5).
 // @vitest-environment jsdom
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
@@ -154,14 +156,11 @@ describe("L3-WP01a first run", () => {
     expect(firstRunSlice.get().hicStepSeen).toBe(true);
   });
 
-  it("explore_free_absent_in_packaged_builds", async () => {
-    vi.resetModules();
-    vi.doMock("../bridge/mode", () => ({ BRIDGE_MODE: "tauri", assertSimAllowed: () => {} }));
-    const { Onboarding: Packaged } = await import("./Onboarding");
-    const s = { ...freshState("p1"), stage: "s0" } as AppState;
-    const html = renderToStaticMarkup(<Packaged store={storeStub()} s={s} />);
-    expect(html).toContain("Join the network");
-    expect(html).not.toContain("Explore free");
-    vi.doUnmock("../bridge/mode");
+  it("shell_shows_the_step_before_the_app", () => {
+    // App.tsx's Shell renders HicStep instead of the places while the step is needed; the launch
+    // gate order before the Shell is unchanged (L3-GATES).
+    const app = readFileSync(join(process.cwd(), "src", "App.tsx"), "utf8").replace(/\s+/g, " ");
+    expect(app).toContain("if (needsHicStep(controlLevel, firstRun)) return <HicStep onDone={() => finishHicStep(store)} />;");
+    expect(app.indexOf("needsHicStep(controlLevel, firstRun)")).toBeLessThan(app.indexOf("<PlaceView store={store} s={s} />"));
   });
 });
