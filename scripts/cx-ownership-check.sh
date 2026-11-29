@@ -235,6 +235,13 @@ selftest() {
   check fail l7 release/signoffs/CL-S4.json      # signed records stay L0 (owner-pinned review)
   check pass l8 src/fl/RoundsRoute.tsx
   check fail l8 src-tauri/src/fl_rounds/inner.rs # '*' in fl_*.rs must not cross '/'
+  # L0-WP01n (seam for L4-WP02): the one L8 snapshot that captures L4's group thread is shared
+  # l4,l8; the test that writes it and every other src/fl snapshot stay L8's alone.
+  check pass l4 src/fl/__snapshots__/groupRoundCardsFlagOff.test.tsx.snap
+  check pass l8 src/fl/__snapshots__/groupRoundCardsFlagOff.test.tsx.snap
+  check fail l4 src/fl/groupRoundCardsFlagOff.test.tsx
+  check fail l4 src/fl/__snapshots__/flFoundation.test.tsx.snap A
+  check fail l5 src/fl/__snapshots__/groupRoundCardsFlagOff.test.tsx.snap
   check pass l2 src-tauri/formal/WebSigningBudgetB3.tla A # L0-WP01g: the new B-3 model files
   check pass l2 src-tauri/formal/WebSigningBudgetB3_Deploys.cfg
   check pass l2 src-tauri/formal/WebSigningBudgetB3.md
