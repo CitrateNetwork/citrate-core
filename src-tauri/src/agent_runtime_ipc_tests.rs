@@ -217,7 +217,7 @@ fn lock_launch_args_and_env_follow_the_installed_entry() {
     let l = prepare_launch(&fx.homes(), "gemini", &installed(&fx.0), AGENTS_LOCK_JSON, inherited().into_iter(), None).unwrap();
     assert_eq!(l.spec.args.last().map(String::as_str), Some("--acp"));
     assert!(l.spec.args[0].ends_with("agent-entry.js"));
-    let m = prepare_launch(&fx.homes(), "muse", &installed(&fx.0), AGENTS_LOCK_JSON, inherited().into_iter(), None).unwrap();
+    let m = prepare_launch(&fx.homes(), "muse", &native_script(&fx.0.join("muse-bin"), "exit 0\n"), AGENTS_LOCK_JSON, inherited().into_iter(), None).unwrap();
     assert!(m.env.iter().any(|(k, v)| k == "MUSE_EXPERIMENTAL_ACP" && v == "on"));
 }
 
