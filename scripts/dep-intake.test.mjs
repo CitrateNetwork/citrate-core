@@ -304,6 +304,13 @@ describe("this repo", () => {
 
   // Runs cargo itself (on the CI runner and the build host, as every Rust job here does); metadata
   // with --no-deps --offline needs no network.
+  //
+  // The cost is starting cargo, not the metadata. On the node job's runner the first cargo of the
+  // job (rustup proxy, then cargo, read cold from the runner image while vitest's workers hold
+  // every CPU) took about 1 s typically, 2 to 4.5 s in the slow tail and 5.39 s once, past vitest's
+  // 5 s default (2026-11-28, the PR run of #881). The same call was 330 ms right after it, and 10 to 30 ms
+  // on the warm build host. 30 s covers that start; a cargo that hangs still fails the test.
+  const CARGO_START_MS = 30_000;
   it("cargo reads a synthetic crates/* workspace: a lane crate beside crates/README.md is a member", () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "wp10-ws-"));
     tmpDirs.push(root);
@@ -318,7 +325,7 @@ describe("this repo", () => {
     const r = spawnSync("cargo", ["metadata", "--no-deps", "--format-version", "1", "--offline"], { cwd: root, encoding: "utf8" });
     expect(r.stderr).not.toMatch(/error/);
     expect(JSON.parse(r.stdout).packages.map((p) => p.name)).toEqual(["lane-demo"]);
-  });
+  }, CARGO_START_MS);
 
   it("cargo reads this repo's root workspace with the crates/* glob", () => {
     const r = spawnSync("cargo", ["metadata", "--no-deps", "--format-version", "1", "--offline"], { cwd: repoRoot, encoding: "utf8", maxBuffer: 64 << 20 });
@@ -326,5 +333,5 @@ describe("this repo", () => {
     expect(r.status).toBe(0);
     const names = JSON.parse(r.stdout).packages.map((p) => p.name);
     expect(names).toContain("citrate-core");
-  });
+  }, CARGO_START_MS);
 });
