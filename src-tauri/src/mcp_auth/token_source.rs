@@ -10,6 +10,14 @@
 //!   the old one in the same vault put, so the old one is never sent again. A refresh writes only
 //!   over the record it started from: a record replaced meanwhile (a reconnect) is kept and the
 //!   refreshed grant is dropped.
+//! - A refresh is sent only while the vault is unlocked. If the provider rotated the refresh
+//!   token but its replacement cannot be sealed (the vault locked, or auto-locked, while the
+//!   request was in flight), the old refresh token is recorded as consumed in memory, keyed by
+//!   vault, connector, record generation and a SHA-256 digest of that token. Later calls return
+//!   `ReauthRequired` (one deduplicated notice) and never send it again, so a provider with
+//!   refresh-token reuse detection does not revoke the grant. A reconnect seals another token,
+//!   which the marker does not match. The marker lives for the life of the process: the vault
+//!   is locked when it is needed, so it cannot be sealed.
 //! - Refresh, revoke, 401 marking and the connect flow's seal (`flow::seal_grant`) for one vault
 //!   and connector run under one process-wide lock ([`lifecycle_lock`]), so a revoke never
 //!   returns while a refresh can still write credentials back, and a refresh never writes over a
@@ -30,6 +38,7 @@ use super::McpAuthError;
 use crate::connections::now_unix;
 use crate::connections::oauth_client::relay::{RelayError, RelayOp, RelayTransport};
 use crate::custody::CustodyVault;
+use sha2::{Digest as _, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use zeroize::Zeroizing;
@@ -78,8 +87,9 @@ static LIFECYCLE: LazyLock<Mutex<HashMap<Key, Arc<Mutex<()>>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
 /// The lifecycle lock for this vault and connector: refresh, revoke, 401 marking and the connect
-/// flow's seal take it around their record writes. Never taken while already held: none of
-/// those paths calls another of them under it.
+/// flow's seal take it around their record writes, and the GitHub migration around its check and
+/// legacy-slot deletion. Never taken while already held: none of those paths calls another of
+/// them under it.
 pub(crate) fn lifecycle_lock(vault: &CustodyVault, connector_id: &str) -> Arc<Mutex<()>> {
     let mut map = LIFECYCLE.lock().unwrap_or_else(PoisonError::into_inner);
     map.entry(key(vault, connector_id)).or_default().clone()
@@ -116,7 +126,15 @@ pub(crate) struct McpTokens {
     /// Notices sent, per vault, connector and record generation (`connected_at`): a reconnect
     /// seals a new generation, so its own later failure notifies again.
     notified: Mutex<HashSet<(Key, u64)>>,
+    /// Refresh tokens the provider rotated away whose replacement was never sealed, per vault,
+    /// connector and record generation (`connected_at`, SHA-256 of the consumed token).
+    consumed: Mutex<HashMap<Key, (u64, [u8; 32])>>,
     sink: AuthRequiredSink,
+}
+
+/// SHA-256 of a refresh token: identifies a consumed token without keeping it.
+fn digest(token: &str) -> [u8; 32] {
+    Sha256::digest(token.as_bytes()).into()
 }
 
 /// Why a refresh produced no grant.
@@ -159,6 +177,7 @@ impl McpTokens {
         McpTokens {
             net,
             notified: Mutex::new(HashSet::new()),
+            consumed: Mutex::new(HashMap::new()),
             sink,
         }
     }
@@ -183,6 +202,38 @@ impl McpTokens {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .retain(|(n, _)| *n != k);
+    }
+
+    /// Record that the provider rotated `refresh` away for this record and its replacement was
+    /// not sealed. Called under the connector's lifecycle lock.
+    fn mark_consumed(
+        &self,
+        vault: &CustodyVault,
+        connector_id: &str,
+        generation: u64,
+        refresh: &str,
+    ) {
+        self.consumed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(key(vault, connector_id), (generation, digest(refresh)));
+    }
+
+    /// Whether `refresh`, sealed in `rec`, was already consumed by a rotation that was never
+    /// sealed. A marker for another generation or token (a reconnect sealed since) is dropped.
+    fn is_consumed(&self, vault: &CustodyVault, rec: &TokenRecord, refresh: &str) -> bool {
+        let k = key(vault, &rec.connector_id);
+        let mut map = self.consumed.lock().unwrap_or_else(PoisonError::into_inner);
+        match map.get(&k) {
+            Some(&(generation, d)) if generation == rec.connected_at && d == digest(refresh) => {
+                true
+            }
+            Some(_) => {
+                map.remove(&k);
+                false
+            }
+            None => false,
+        }
     }
 
     /// The generation of the record now sealed for this connector (0 when none is readable).
@@ -225,13 +276,36 @@ impl McpTokens {
             });
         };
         let refresh = Zeroizing::new(refresh.expose().to_string());
+        if self.is_consumed(vault, &rec, &refresh) {
+            // The provider rotated this token away and its replacement was never sealed:
+            // sending it again could trip reuse detection and revoke the whole grant.
+            self.notify(vault, connector_id, rec.connected_at, "refresh_not_saved");
+            return Err(ConnectorAuthError::ReauthRequired);
+        }
+        // Never send a refresh whose answer cannot be sealed: the vault may have auto-locked
+        // since the read above.
+        if !vault.is_unlocked() {
+            return Err(ConnectorAuthError::VaultLocked);
+        }
         match self.refresh(vault, relay, &rec, &refresh) {
             Ok(grant) => {
+                // The provider rotated the refresh token: the sealed one is consumed. If the
+                // replacement cannot be sealed below (the vault locked while the request was in
+                // flight, or the write failed), the old one is marked so it is never sent again.
+                let rotated = grant.refresh_token.as_ref().is_some_and(|t| !t.is_blank());
+                let generation = rec.connected_at;
+                let unsaved = |e: ConnectorAuthError| {
+                    if rotated {
+                        self.mark_consumed(vault, connector_id, generation, &refresh);
+                        self.notify(vault, connector_id, generation, "refresh_not_saved");
+                    }
+                    e
+                };
                 // A reconnect seals under this lock, so it cannot land between this read and the
                 // write below; one that sealed before the lock was taken (or a direct store
                 // write) is caught here: write only over the record this refresh started from.
                 // A replaced record is kept and judged on its own.
-                let current = read(vault, connector_id)?;
+                let current = read(vault, connector_id).map_err(unsaved)?;
                 if !same_generation(&current, &rec) {
                     if !current.serves(resource) {
                         return Err(ConnectorAuthError::ResourceMismatch);
@@ -242,7 +316,8 @@ impl McpTokens {
                     return Err(ConnectorAuthError::Expired);
                 }
                 let fresh = merge(rec, grant);
-                store::write(vault, &fresh).map_err(|_| ConnectorAuthError::VaultLocked)?;
+                store::write(vault, &fresh)
+                    .map_err(|_| unsaved(ConnectorAuthError::VaultLocked))?;
                 self.clear_notice(vault, connector_id);
                 if !usable(&fresh, now_unix()) {
                     return Err(ConnectorAuthError::ReauthRequired);
@@ -413,6 +488,10 @@ impl McpTokens {
         };
         store::clear(vault, connector_id)?;
         self.clear_notice(vault, connector_id);
+        self.consumed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&key(vault, connector_id));
         Ok(outcome)
     }
 }
@@ -525,15 +604,30 @@ fn merge(mut rec: TokenRecord, grant: Grant) -> TokenRecord {
 }
 
 /// The scopes the connection asked for, in order: the granted scope plus the ones it lacked
-/// (`missing_scopes` is the requested set less the granted one). `None` when the connect answer
-/// stated no scope (RFC 6749 section 5.1: everything requested was granted, unnamed).
+/// (`missing_scopes` is the requested set less the granted one).
+///
+/// A record sealed with no `scope` (the connect answer omitted it, RFC 6749 section 5.1, before
+/// the connect flow sealed the requested scopes in its place) has no stored request. For a
+/// fixed client row that names its scopes (Slack) the request is that list, so a narrowed
+/// refresh is still seen. Otherwise `None`: no narrowing is visible, `missing_scopes` stays
+/// empty, and the first scope a refresh states becomes the baseline later refreshes are
+/// compared with. Such a record is unrestricted only as far as its stored state can show.
 fn requested_scopes(rec: &TokenRecord) -> Option<Vec<String>> {
+    let base: Vec<String> = match rec.scope.as_deref() {
+        Some(scope) => split_scopes(scope, scope_sep_of(rec))
+            .into_iter()
+            .map(str::to_string)
+            .collect(),
+        None if rec.client.kind == "relay" => fixed_row_of(rec)?
+            .scopes?
+            .0
+            .iter()
+            .map(|s| (*s).to_string())
+            .collect(),
+        None => return None,
+    };
     let mut out: Vec<String> = Vec::new();
-    for s in split_scopes(rec.scope.as_deref()?, scope_sep_of(rec))
-        .into_iter()
-        .map(str::to_string)
-        .chain(rec.missing_scopes.iter().cloned())
-    {
+    for s in base.into_iter().chain(rec.missing_scopes.iter().cloned()) {
         if !out.contains(&s) {
             out.push(s);
         }

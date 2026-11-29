@@ -530,6 +530,11 @@ pub(crate) fn register_or_reuse(
         client_secret_expires_at: ans.client_secret_expires_at,
     };
     validate_dcr(&rec, meta.token_auth_methods.as_deref())?;
+    // A secret that had expired before it arrived is unusable: refused before anything is sealed
+    // or returned (the cached-record check in [`reusable`] would only register it again).
+    if rec.secret_expired(rec.registered_at) {
+        return Err(McpAuthError::BadMetadata("client_secret_expires_at"));
+    }
     let mut bytes = rec.sealed_bytes()?;
     // Moved out, not copied: `seal` wipes it.
     store::seal(vault, &slot, std::mem::take(&mut *bytes))?;

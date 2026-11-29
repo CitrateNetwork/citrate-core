@@ -117,12 +117,21 @@ impl crate::oidc::HttpClient for NoNetwork {
 struct FakeRelay {
     calls: Mutex<Vec<(String, RelayOp, String)>>,
     answers: Mutex<VecDeque<std::result::Result<String, RelayError>>>,
+    /// What `ready` answers (`None`: a live session).
+    not_ready: Option<RelayError>,
 }
 impl FakeRelay {
     fn answering(answers: Vec<std::result::Result<String, RelayError>>) -> Self {
         FakeRelay {
             calls: Mutex::new(Vec::new()),
             answers: Mutex::new(answers.into()),
+            not_ready: None,
+        }
+    }
+    fn without_session(err: RelayError) -> Self {
+        FakeRelay {
+            not_ready: Some(err),
+            ..FakeRelay::default()
         }
     }
     fn calls(&self) -> Vec<(String, RelayOp, String)> {
@@ -147,6 +156,9 @@ impl RelayTransport for FakeRelay {
             .unwrap_or(Err(RelayError::Network))
             .map(Zeroizing::new)
     }
+    fn ready(&self) -> std::result::Result<(), RelayError> {
+        self.not_ready.map_or(Ok(()), Err)
+    }
 }
 
 type Logs = Arc<Mutex<Vec<String>>>;
@@ -163,9 +175,10 @@ fn capture() -> (Logs, LogSink) {
 /// A v2 (relay) manager with no dev file and a provider seam that must not be called.
 fn relay_mgr() -> (ConnectionManager, Logs) {
     let (logs, sink) = capture();
-    let mgr = ConnectionManager::new(Box::new(NoNetwork), tmp("nodev").join("oauth.dev.json"))
-        .with_v2(true)
-        .with_log(sink);
+    let mgr =
+        ConnectionManager::for_tests(Box::new(NoNetwork), tmp("nodev").join("oauth.dev.json"))
+            .with_v2(true)
+            .with_log(sink);
     (mgr, logs)
 }
 
@@ -254,6 +267,37 @@ fn release_build_ignores_dev_file() {
 }
 
 #[test]
+#[cfg(not(debug_assertions))]
+fn release_build_never_reads_a_dev_file_it_is_pointed_at() {
+    // The behavioural half of the RED test: a release build handed a valid dev file ignores it.
+    let dev = tmp("release-dev");
+    std::fs::write(
+        &dev,
+        "GITHUB_CLIENT_ID=dev-gh-id\nGITHUB_CLIENT_SECRET=FIXTURE-WP05-DEV-SECRET\n",
+    )
+    .unwrap();
+    // The shipped flag (off): not configured, never the dev file, no browser.
+    let off = ConnectionManager::for_tests(Box::new(NoNetwork), dev.clone());
+    assert!(!off.is_configured(Service::GitHub));
+    assert_eq!(
+        off.plan(Service::GitHub).err(),
+        Some(ConnError::NotConfigured)
+    );
+    let vault = fresh_vault();
+    let err = off
+        .connect_with(Service::GitHub, &vault, None, |_| panic!("no browser"))
+        .unwrap_err();
+    assert_eq!(err, ConnError::NotConfigured);
+    // v2 on: the compiled relay row and its public id, never the dev file's.
+    let on = ConnectionManager::for_tests(Box::new(NoNetwork), dev.clone()).with_v2(true);
+    let plan = on.plan(Service::GitHub).expect("the relay row");
+    assert_eq!(plan.mode(), "relay");
+    assert_eq!(plan.client_id(), GITHUB_CLIENT_ID_FOR_TESTS);
+    let _ = std::fs::remove_file(&dev);
+}
+
+#[test]
+#[cfg(debug_assertions)]
 fn debug_build_still_reads_dev_file() {
     let dev = tmp("dev");
     std::fs::write(
@@ -354,6 +398,22 @@ fn relay_mode_without_a_session_says_sign_in_and_opens_no_browser() {
         .unwrap_err();
     assert_eq!(err, ConnError::NotSignedIn);
     assert_eq!(err.to_string(), "Sign in to Citrate to connect");
+    // The production shape: a relay is always passed, and it has no session to offer (none in
+    // memory and none restorable from the vault). Still no listener, no browser, no relay call.
+    for (no_session, want) in [
+        (RelayError::NotSignedIn, ConnError::NotSignedIn),
+        (RelayError::Vault, ConnError::Vault),
+        (RelayError::Network, ConnError::Network),
+    ] {
+        let relay = FakeRelay::without_session(no_session);
+        let err = mgr
+            .connect_with(Service::GitHub, &vault, Some(&relay), |_| {
+                panic!("no browser before a session")
+            })
+            .unwrap_err();
+        assert_eq!(err, want, "{no_session:?}");
+        assert!(relay.calls().is_empty(), "{no_session:?}");
+    }
     // A relay that reports no session maps to the same answer, and nothing is stored.
     let relay = FakeRelay::answering(vec![Err(RelayError::NotSignedIn)]);
     let err = mgr
@@ -381,6 +441,29 @@ fn relay_mode_without_a_session_says_sign_in_and_opens_no_browser() {
         )
         .unwrap_err();
     assert_eq!(err, ConnError::NotConfigured);
+}
+
+/// The production relay over an open vault with no Citrate refresh token (signed out, or never
+/// signed in): "sign in", with no request. A locked vault is the vault's answer.
+#[test]
+fn a_signed_out_member_with_an_open_vault_is_told_to_sign_in() {
+    let auth = crate::oidc::AuthManager::new(
+        crate::oidc::AuthorityConfig::production(),
+        Box::new(NoNetwork),
+    );
+    let vault = fresh_vault();
+    let live = relay::AuthorityRelay::new(&auth, &vault);
+    assert_eq!(live.ready(), Err(RelayError::NotSignedIn));
+    assert_eq!(
+        live.post("github", RelayOp::Token, "{}").err(),
+        Some(RelayError::NotSignedIn)
+    );
+    assert_eq!(
+        RelayError::NotSignedIn.into_conn(ConnError::TokenExchange),
+        ConnError::NotSignedIn
+    );
+    vault.lock();
+    assert_eq!(live.ready(), Err(RelayError::Vault));
 }
 
 #[test]
@@ -419,7 +502,7 @@ fn public_pkce_mode_sends_verifier_only() {
         .lock()
         .unwrap()
         .push_back(Ok(r#"{"access_token":"FIXTURE-WP05-AT"}"#.to_string()));
-    let mgr = ConnectionManager::new(
+    let mgr = ConnectionManager::for_tests(
         Box::new(ProviderHttp(provider.clone())),
         tmp("nodev").join("none"),
     )
@@ -491,7 +574,7 @@ fn not_configured_reason_names_the_missing_registration() {
         .unwrap()
         .iter()
         .any(|l| l.starts_with("connections: gdrive not configured:") && l.contains("Google")));
-    let off = ConnectionManager::new(Box::new(NoNetwork), tmp("nodev").join("none"));
+    let off = ConnectionManager::for_tests(Box::new(NoNetwork), tmp("nodev").join("none"));
     assert!(ALL_SERVICES.iter().all(|s| !off.is_configured(*s)));
 }
 
@@ -861,6 +944,199 @@ fn refresh_rotates_both_tokens_atomically() {
     );
 }
 
+/// A relay whose first refresh blocks until the test releases it, so a refresh can be held
+/// mid network call. Any later call is counted and refused.
+struct GatedRelay {
+    entered: Mutex<std::sync::mpsc::Sender<()>>,
+    release: Mutex<std::sync::mpsc::Receiver<()>>,
+    calls: std::sync::atomic::AtomicUsize,
+}
+impl RelayTransport for GatedRelay {
+    fn post(
+        &self,
+        _provider: &str,
+        _op: RelayOp,
+        _body: &str,
+    ) -> std::result::Result<Zeroizing<String>, RelayError> {
+        let n = self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if n > 0 {
+            return Err(RelayError::Network);
+        }
+        self.entered.lock().unwrap().send(()).unwrap();
+        self.release
+            .lock()
+            .unwrap()
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the test releases the refresh");
+        Ok(Zeroizing::new(
+            r#"{"access_token":"FIXTURE-WP05-AT-NEW","expires_in":28800,"refresh_token":"FIXTURE-WP05-RT-NEW"}"#
+                .to_string(),
+        ))
+    }
+    fn ready(&self) -> std::result::Result<(), RelayError> {
+        Ok(())
+    }
+}
+
+/// The refresh lock is per service: while GitHub's refresh is blocked inside its relay call,
+/// Notion's valid token is served without waiting, and a second GitHub caller queues, then reads
+/// the rotated record without sending the old refresh token again.
+#[test]
+fn refresh_lock_is_per_service_and_serializes_one_service() {
+    let (mgr, _logs) = relay_mgr();
+    let vault = fresh_vault();
+    seal_expiring(&vault, 1, Some("FIXTURE-WP05-RT-OLD"));
+    record_json(
+        Service::Notion,
+        &vault,
+        serde_json::json!({
+            "access_token": "FIXTURE-WP05-NOTION",
+            "refresh_token": null,
+            "token_type": "bearer",
+            "scope": "",
+            "expires_at": u64::MAX,
+            "connected_at": 1_700_000_000u64,
+        }),
+    );
+    let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let relay = GatedRelay {
+        entered: Mutex::new(entered_tx),
+        release: Mutex::new(release_rx),
+        calls: std::sync::atomic::AtomicUsize::new(0),
+    };
+    let (m, v, r) = (&mgr, &vault, &relay);
+    std::thread::scope(|s| {
+        let first = s.spawn(move || m.fresh_access_token(Service::GitHub, v, Some(r)));
+        entered_rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the GitHub refresh reached the relay");
+        // GitHub's lock is held across that call; Notion is not behind it.
+        let (tx, rx) = std::sync::mpsc::channel();
+        s.spawn(move || tx.send(m.fresh_access_token(Service::Notion, v, None)));
+        let notion = rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("Notion did not wait on GitHub's refresh");
+        assert_eq!(notion.unwrap().as_str(), "FIXTURE-WP05-NOTION");
+        // A second GitHub caller queues behind the first, then sees the rotated record.
+        let second = s.spawn(move || m.fresh_access_token(Service::GitHub, v, Some(r)));
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(!second.is_finished(), "the second GitHub caller waits");
+        release_tx.send(()).unwrap();
+        assert_eq!(
+            first.join().unwrap().unwrap().as_str(),
+            "FIXTURE-WP05-AT-NEW"
+        );
+        assert_eq!(
+            second.join().unwrap().unwrap().as_str(),
+            "FIXTURE-WP05-AT-NEW"
+        );
+    });
+    assert_eq!(
+        relay.calls.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "the old refresh token is sent once"
+    );
+}
+
+/// A disconnect that arrives while a refresh is inside its relay call waits for it, then revokes
+/// and clears the slot: the refreshed token is never written back after the disconnect.
+#[test]
+fn a_disconnect_during_a_refresh_waits_and_no_token_comes_back() {
+    let (mgr, _logs) = relay_mgr();
+    let vault = fresh_vault();
+    seal_expiring(&vault, 1, Some("FIXTURE-WP05-RT-OLD"));
+    let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let relay = GatedRelay {
+        entered: Mutex::new(entered_tx),
+        release: Mutex::new(release_rx),
+        calls: std::sync::atomic::AtomicUsize::new(0),
+    };
+    let (m, v, r) = (&mgr, &vault, &relay);
+    std::thread::scope(|s| {
+        let refresh = s.spawn(move || m.fresh_access_token(Service::GitHub, v, Some(r)));
+        entered_rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the refresh reached the relay");
+        let disconnect = s.spawn(move || m.disconnect_with(Service::GitHub, v, Some(r)));
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(
+            !disconnect.is_finished(),
+            "the disconnect waits for the refresh in flight"
+        );
+        release_tx.send(()).unwrap();
+        assert_eq!(
+            refresh.join().unwrap().unwrap().as_str(),
+            "FIXTURE-WP05-AT-NEW"
+        );
+        disconnect.join().unwrap().expect("disconnected");
+    });
+    // The revoke went out after the refresh (second relay call), and the slot stays empty.
+    assert_eq!(relay.calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+    assert!(mgr.status(&vault).iter().all(|s| !s.connected));
+    assert_eq!(
+        mgr.fresh_access_token(Service::GitHub, &vault, None)
+            .unwrap_err(),
+        ConnError::NotConnected
+    );
+}
+
+/// The relay refusing the refresh token (400) means it is dead: it is forgotten so later uses
+/// go straight to "connect again". An outage (502) or a network fault keeps it for next time,
+/// and a network fault says so instead of "connect again".
+#[test]
+fn a_refused_refresh_token_is_forgotten_and_an_outage_keeps_it() {
+    let (mgr, logs) = relay_mgr();
+    let vault = fresh_vault();
+    seal_expiring(&vault, 1, Some("FIXTURE-WP05-RT-OLD"));
+    let refused = FakeRelay::answering(vec![Err(RelayError::Rejected(400))]);
+    assert_eq!(
+        mgr.fresh_access_token(Service::GitHub, &vault, Some(&refused))
+            .unwrap_err(),
+        ConnError::ReauthRequired
+    );
+    assert_eq!(refused.calls().len(), 1);
+    let rec = sealed(Service::GitHub, &vault);
+    assert!(
+        rec["refresh_token"].is_null(),
+        "the dead refresh token is gone"
+    );
+    assert_eq!(rec["access_token"], "FIXTURE-WP05-AT-OLD");
+    assert_eq!(rec["connected_at"], 1_700_000_000u64);
+    assert!(logs
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|l| l.contains("refresh token refused; forgotten")));
+    let again = FakeRelay::default();
+    assert_eq!(
+        mgr.fresh_access_token(Service::GitHub, &vault, Some(&again))
+            .unwrap_err(),
+        ConnError::ReauthRequired
+    );
+    assert!(again.calls().is_empty(), "nothing re-sent");
+
+    for (err, want) in [
+        (RelayError::Rejected(502), ConnError::ReauthRequired),
+        (RelayError::Network, ConnError::Network),
+        (RelayError::RateLimited, ConnError::RateLimited),
+    ] {
+        seal_expiring(&vault, 1, Some("FIXTURE-WP05-RT-OLD"));
+        let relay = FakeRelay::answering(vec![Err(err)]);
+        assert_eq!(
+            mgr.fresh_access_token(Service::GitHub, &vault, Some(&relay))
+                .unwrap_err(),
+            want,
+            "{err:?}"
+        );
+        assert!(
+            !sealed(Service::GitHub, &vault)["refresh_token"].is_null(),
+            "{err:?} keeps the refresh token"
+        );
+    }
+}
+
 #[test]
 fn refresh_once_then_reauth_required() {
     let (mgr, logs) = relay_mgr();
@@ -983,6 +1259,12 @@ fn revoke_clears_slot_even_if_provider_revocation_fails() {
         Err(RelayError::Network),
         Err(RelayError::NotSignedIn),
         Ok(r#"{"error":"provider_rejected","revoked":false,"upstream_status":404}"#.to_string()),
+        // A 2xx that does not say revoked:true is not a confirmed revoke.
+        Ok(r#"{}"#.to_string()),
+        Ok(r#"{"upstream_status":204}"#.to_string()),
+        Ok(r#"{"revoked":null}"#.to_string()),
+        Ok("not json".to_string()),
+        Ok(String::new()),
     ] {
         let (mgr, _logs) = relay_mgr();
         let vault = fresh_vault();
@@ -1010,7 +1292,7 @@ fn the_revoke_attempt_is_recorded_before_the_slot_is_cleared() {
     let vault = Arc::new(fresh_vault());
     let seen: Arc<Mutex<Vec<(String, bool)>>> = Arc::default();
     let (sink_vault, sink_seen) = (vault.clone(), seen.clone());
-    let mgr = ConnectionManager::new(Box::new(NoNetwork), tmp("nodev").join("none"))
+    let mgr = ConnectionManager::for_tests(Box::new(NoNetwork), tmp("nodev").join("none"))
         .with_v2(true)
         .with_log(Box::new(move |line: &str| {
             let present = sink_vault.custody_get(&slot(Service::GitHub)).is_ok();
@@ -1076,6 +1358,7 @@ fn a_locked_vault_refuses_disconnect_without_calling_anyone() {
 // ---------------------------------------------------------------------------
 
 #[test]
+#[cfg(debug_assertions)]
 fn no_token_or_secret_reaches_an_ipc_payload_or_a_log_line() {
     let (logs, sink) = capture();
     let dev = tmp("dev-ipc");
@@ -1205,4 +1488,272 @@ fn the_command_surface_still_returns_only_claim_free_types() {
         // An attribute on a line of its own (a doc comment may name it).
         assert!(!module.lines().any(|l| l.trim() == "#[tauri::command]"));
     }
+}
+
+// ---------------------------------------------------------------------------
+// 05a review: the session rule of the relay client (refresh once, retry once)
+// ---------------------------------------------------------------------------
+
+use crate::oidc::AuthError;
+use relay::{RelaySession, SessionGate};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+/// A scripted Citrate session: POST answers and refresh answers in order, with call counts.
+struct ScriptedSession {
+    posts: Mutex<VecDeque<std::result::Result<String, AuthError>>>,
+    refreshes: Mutex<VecDeque<std::result::Result<(), AuthError>>>,
+    signed_in: bool,
+    post_calls: AtomicUsize,
+    refresh_calls: AtomicUsize,
+    paths: Mutex<Vec<String>>,
+}
+
+impl ScriptedSession {
+    fn new(
+        posts: Vec<std::result::Result<String, AuthError>>,
+        refreshes: Vec<std::result::Result<(), AuthError>>,
+    ) -> Self {
+        ScriptedSession {
+            posts: Mutex::new(posts.into()),
+            refreshes: Mutex::new(refreshes.into()),
+            signed_in: true,
+            post_calls: AtomicUsize::new(0),
+            refresh_calls: AtomicUsize::new(0),
+            paths: Mutex::new(Vec::new()),
+        }
+    }
+
+    fn signed_out(refreshes: Vec<std::result::Result<(), AuthError>>) -> Self {
+        let mut s = ScriptedSession::new(Vec::new(), refreshes);
+        s.signed_in = false;
+        s
+    }
+
+    fn posts(&self) -> usize {
+        self.post_calls.load(Ordering::SeqCst)
+    }
+
+    fn refreshes(&self) -> usize {
+        self.refresh_calls.load(Ordering::SeqCst)
+    }
+}
+
+impl RelaySession for ScriptedSession {
+    fn post_json(&self, path: &str, _body: &str) -> std::result::Result<String, AuthError> {
+        self.post_calls.fetch_add(1, Ordering::SeqCst);
+        self.paths.lock().expect("paths").push(path.to_string());
+        self.posts
+            .lock()
+            .expect("posts")
+            .pop_front()
+            .unwrap_or(Err(AuthError::Network))
+    }
+
+    fn refresh(&self) -> std::result::Result<(), AuthError> {
+        self.refresh_calls.fetch_add(1, Ordering::SeqCst);
+        self.refreshes
+            .lock()
+            .expect("refreshes")
+            .pop_front()
+            .unwrap_or(Err(AuthError::NotSignedIn))
+    }
+
+    fn signed_in(&self) -> bool {
+        self.signed_in
+    }
+}
+
+fn post(s: &ScriptedSession) -> std::result::Result<String, RelayError> {
+    let gate = SessionGate::new();
+    relay::post_with_session(s, &gate, "github", RelayOp::Token, "{}")
+        .map(|b| b.as_str().to_string())
+}
+
+#[test]
+fn relay_refreshes_the_session_once_then_retries_once() {
+    let s = ScriptedSession::new(
+        vec![Err(AuthError::Unauthorized), Ok("{\"ok\":1}".into())],
+        vec![Ok(())],
+    );
+    assert_eq!(post(&s), Ok("{\"ok\":1}".to_string()));
+    assert_eq!((s.posts(), s.refreshes()), (2, 1));
+    assert_eq!(
+        s.paths.lock().expect("paths").as_slice(),
+        [
+            "/oauth/relay/v1/github/token",
+            "/oauth/relay/v1/github/token"
+        ]
+    );
+}
+
+#[test]
+fn relay_second_401_after_a_refresh_is_not_signed_in_and_never_loops() {
+    let s = ScriptedSession::new(
+        vec![Err(AuthError::Unauthorized), Err(AuthError::Unauthorized)],
+        vec![Ok(())],
+    );
+    assert_eq!(post(&s), Err(RelayError::NotSignedIn));
+    assert_eq!((s.posts(), s.refreshes()), (2, 1));
+}
+
+#[test]
+fn relay_failed_session_refresh_sends_nothing_more_and_keeps_its_meaning() {
+    for (refresh_err, want) in [
+        (AuthError::NotSignedIn, RelayError::NotSignedIn),
+        (AuthError::TokenExchange, RelayError::NotSignedIn),
+        (AuthError::Custody, RelayError::Vault),
+        (AuthError::Network, RelayError::Network),
+    ] {
+        let label = format!("{refresh_err:?}");
+        let s = ScriptedSession::new(vec![Err(AuthError::NotSignedIn)], vec![Err(refresh_err)]);
+        assert_eq!(post(&s), Err(want), "{label}");
+        assert_eq!((s.posts(), s.refreshes()), (1, 1), "{label}");
+    }
+    assert_eq!(
+        RelayError::Vault.into_conn(ConnError::TokenExchange),
+        ConnError::Vault
+    );
+}
+
+#[test]
+fn relay_network_429_and_503_are_not_retried() {
+    for (err, want) in [
+        (AuthError::Network, RelayError::Network),
+        (AuthError::Rejected(429), RelayError::RateLimited),
+        (AuthError::Rejected(503), RelayError::NotConfigured),
+        (AuthError::Rejected(502), RelayError::Rejected(502)),
+    ] {
+        let label = format!("{err:?}");
+        let s = ScriptedSession::new(vec![Err(err)], vec![Ok(())]);
+        assert_eq!(post(&s), Err(want), "{label}");
+        assert_eq!((s.posts(), s.refreshes()), (1, 0), "{label}");
+    }
+}
+
+#[test]
+fn relay_refuses_a_provider_name_that_is_not_a_registry_name() {
+    for bad in ["", "git/hub", "GitHub", "%2e%2e", "github/../x", "git hub"] {
+        let s = ScriptedSession::new(vec![Ok("{}".into())], vec![]);
+        let gate = SessionGate::new();
+        let out = relay::post_with_session(&s, &gate, bad, RelayOp::Token, "{}");
+        assert_eq!(out.err(), Some(RelayError::NotConfigured), "{bad:?}");
+        assert_eq!(s.posts(), 0, "{bad:?}");
+    }
+}
+
+/// Two relay calls that both meet an expired session refresh it once between them.
+struct SharedExpiry {
+    refreshed: std::sync::atomic::AtomicBool,
+    first_posts: std::sync::Barrier,
+    refresh_calls: AtomicUsize,
+}
+
+impl RelaySession for SharedExpiry {
+    fn post_json(&self, _path: &str, _body: &str) -> std::result::Result<String, AuthError> {
+        if self.refreshed.load(Ordering::SeqCst) {
+            return Ok("{}".into());
+        }
+        // Both callers are inside their first POST before either sees the 401.
+        self.first_posts.wait();
+        Err(AuthError::Unauthorized)
+    }
+
+    fn refresh(&self) -> std::result::Result<(), AuthError> {
+        self.refresh_calls.fetch_add(1, Ordering::SeqCst);
+        self.refreshed.store(true, Ordering::SeqCst);
+        Ok(())
+    }
+
+    fn signed_in(&self) -> bool {
+        true
+    }
+}
+
+#[test]
+fn concurrent_relay_calls_refresh_the_citrate_session_once() {
+    let session = SharedExpiry {
+        refreshed: std::sync::atomic::AtomicBool::new(false),
+        first_posts: std::sync::Barrier::new(2),
+        refresh_calls: AtomicUsize::new(0),
+    };
+    let gate = SessionGate::new();
+    std::thread::scope(|scope| {
+        let a = scope.spawn(|| {
+            relay::post_with_session(&session, &gate, "github", RelayOp::Refresh, "{}").is_ok()
+        });
+        let b = scope.spawn(|| {
+            relay::post_with_session(&session, &gate, "github", RelayOp::Refresh, "{}").is_ok()
+        });
+        assert!(a.join().expect("a"));
+        assert!(b.join().expect("b"));
+    });
+    assert_eq!(session.refresh_calls.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn relay_ready_refreshes_a_missing_session_once_or_says_sign_in() {
+    let gate = SessionGate::new();
+    let live = ScriptedSession::new(vec![], vec![]);
+    assert_eq!(relay::ensure_session(&live, &gate), Ok(()));
+    assert_eq!(live.refreshes(), 0);
+
+    let restorable = ScriptedSession::signed_out(vec![Ok(())]);
+    assert_eq!(relay::ensure_session(&restorable, &gate), Ok(()));
+    assert_eq!(restorable.refreshes(), 1);
+
+    let gone = ScriptedSession::signed_out(vec![Err(AuthError::NotSignedIn)]);
+    assert_eq!(
+        relay::ensure_session(&gone, &gate),
+        Err(RelayError::NotSignedIn)
+    );
+    let locked = ScriptedSession::signed_out(vec![Err(AuthError::Custody)]);
+    assert_eq!(
+        relay::ensure_session(&locked, &gate),
+        Err(RelayError::Vault)
+    );
+    assert_eq!(gone.posts() + locked.posts(), 0);
+}
+
+fn json_keys(body: &str) -> BTreeSet<String> {
+    let v: serde_json::Value = serde_json::from_str(body).expect("json body");
+    v.as_object().expect("object").keys().cloned().collect()
+}
+
+#[test]
+fn relay_bodies_carry_no_client_id_or_secret() {
+    let token = relay::token_body(
+        "the-code",
+        "the-verifier",
+        "http://127.0.0.1:53682/callback",
+    )
+    .expect("token body");
+    let refresh = relay::refresh_body("FIXTURE-WP05-RT").expect("refresh body");
+    let revoke = relay::revoke_body("FIXTURE-WP05-AT").expect("revoke body");
+    let set = |k: &[&str]| k.iter().map(|s| s.to_string()).collect::<BTreeSet<_>>();
+    assert_eq!(
+        json_keys(&token),
+        set(&["code", "code_verifier", "redirect_uri"])
+    );
+    assert_eq!(json_keys(&refresh), set(&["refresh_token"]));
+    assert_eq!(json_keys(&revoke), set(&["token"]));
+    for body in [token.as_str(), refresh.as_str(), revoke.as_str()] {
+        assert!(!body.contains("client_secret"), "{body}");
+        assert!(!body.contains("client_id"), "{body}");
+    }
+}
+
+#[test]
+fn relay_bodies_with_escape_heavy_values_round_trip() {
+    // Control characters escape to six bytes each; the up-front buffer covers the worst case.
+    let nasty: String = "\u{1}\u{2}\"\\\u{1f}".repeat(40);
+    let body = relay::refresh_body(&nasty).expect("refresh body");
+    let v: serde_json::Value = serde_json::from_str(&body).expect("json");
+    assert_eq!(v["refresh_token"].as_str(), Some(nasty.as_str()));
+    assert!(body.len() <= nasty.len() * 6 + 128);
+}
+
+#[test]
+fn connections_v2_ships_off() {
+    // Turning the flag on takes a deliberate edit here, after a recorded release-build connect.
+    assert!(!std::hint::black_box(CONNECTIONS_V2));
 }
