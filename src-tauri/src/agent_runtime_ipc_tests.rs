@@ -863,3 +863,22 @@ fn the_start_check_uses_the_placed_launch_folder() {
     assert!(e.contains("the launch folder"), "{e}");
     placed.close();
 }
+
+// L1-WP13b part 1 (#1055) pinned this rule with the installer's report; part 3 keeps it under the
+// same name: the lock row decides the runtime, and an installed report of the other kind is refused.
+
+#[test]
+fn the_installed_runtime_must_be_the_one_the_lock_row_names() {
+    let fx = Fx::new();
+    let homes = fx.homes();
+    let prep = |id: &str, inst: &Installed| prepare_launch(&homes, id, inst, AGENTS_LOCK_JSON, inherited().into_iter(), None);
+    let node = installed(&fx, "claude");
+    let l = prep("claude", &node).expect("a Node agent on Core's pinned node runtime");
+    assert_eq!(l.spec.runtime.as_ref().map(|r| r.id.as_str()), Some("node"));
+    let native = installed(&fx, "goose");
+    assert!(prep("goose", &native).expect("a native agent").spec.runtime.is_none());
+    let e = prep("claude", &native).unwrap_err();
+    assert!(e.contains("runs its locked entry script"), "{e}");
+    let e = prep("goose", &Installed::FromLock).unwrap_err();
+    assert!(e.contains("native agent needs its installed binary"), "{e}");
+}
