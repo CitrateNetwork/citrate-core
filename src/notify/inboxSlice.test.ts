@@ -85,9 +85,9 @@ describe("inbox model", () => {
     m.pushItems("node", Array.from({ length: 505 }, (_, i) => item("node", String(i), { at: 10 + i })));
     const items = m.inboxItems();
     expect(items).toHaveLength(500);
-    // The sticky item is kept although it is the oldest; the five oldest non-sticky ones go.
+    // The sticky item is kept although it is the oldest; 506 items, so the six oldest non-sticky go.
     expect(items.some((i) => i.id === "approvals:old")).toBe(true);
-    for (const k of ["0", "1", "2", "3", "4", "5"]) expect(items.some((i) => i.id === "node:" + k), k).toBe(k === "5");
+    for (const k of ["0", "1", "2", "3", "4", "5", "6"]) expect(items.some((i) => i.id === "node:" + k), k).toBe(k === "6");
   });
 
   it("refuses_items_that_break_the_contract", async () => {

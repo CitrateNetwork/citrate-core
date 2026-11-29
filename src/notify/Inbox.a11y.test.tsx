@@ -78,6 +78,9 @@ describe("Inbox", () => {
 
 describe("InboxBell", () => {
   it("counts_unread_and_opens_the_inbox", async () => {
+    // The bell starts the real sources: the waiting item comes from a pending approval.
+    const { agentSlice } = await import("../shell/slices/agent");
+    agentSlice.set({ approvals: [{ id: "x", kind: "shell", summary: "Run npm test" }] });
     const { m, InboxBell } = await load();
     const h = mount(<InboxBell go={go} />);
     const bell = h.host.querySelector<HTMLButtonElement>("button[aria-expanded]");
@@ -87,5 +90,7 @@ describe("InboxBell", () => {
     act(() => m.markAllRead());
     expect(bell?.getAttribute("aria-label")).toBe("Inbox, 0 unread, 1 waiting on you");
     expect(await axeFindings(h.host)).toEqual([]);
+    act(() => agentSlice.set({ approvals: [] }));
+    expect(bell?.getAttribute("aria-label")).toBe("Inbox, 0 unread, 0 waiting on you");
   });
 });
