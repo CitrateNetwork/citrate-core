@@ -356,7 +356,10 @@ export function AgentChat({ store, s }: { store: Store; s: AppState }) {
   const streamingNow = s.chatMsgs.some((m) => m.streaming);
   // L4-WP13: a message that appears in this thread while it is open fades up once. What is on
   // screen when the pane opens, or when another thread is restored or branched, does not animate.
-  // Both sets only grow within a thread, so a repeated render gives the same answer.
+  // The ref is updated during render on purpose: both sets only grow within a thread, so a repeated
+  // or discarded render (StrictMode, concurrent) gives the same answer. Note for WP14/WP15: the
+  // fade's fill mode keeps a transform on a faded row, which makes it a containing block for any
+  // fixed-position menu placed inside it.
   const seen = useRef<{ thread: string; ids: Set<string>; fade: Set<string> } | null>(null);
   if (!seen.current || seen.current.thread !== s.chatThreadId) {
     seen.current = { thread: s.chatThreadId, ids: new Set(s.chatMsgs.map((m) => m.id)), fade: new Set() };

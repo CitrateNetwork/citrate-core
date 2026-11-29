@@ -5,7 +5,7 @@
 //
 // Data source (Rule 7): `AppState.chatMsgs` and `chatThreadId`, as AgentChat renders them today.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act } from "react";
+import { act, StrictMode } from "react";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { createRoot, type Root } from "react-dom/client";
@@ -98,6 +98,18 @@ describe("L4-WP13: agent chat bubbles and motion", () => {
     store.setState({ chatMsgs: [you("older ask", "h1"), agent("older answer", "h2"), you("one more", "h3")] });
     render();
     expect(byId("h3").classList.contains("cc-fade-up")).toBe(true);
+    expect(host.querySelectorAll(".cc-fade-up")).toHaveLength(1);
+  });
+
+  it("the_fade_is_the_same_under_strict_mode_double_render", () => {
+    const strict = () => act(() => root.render(<StrictMode><AgentChat store={store} s={store.state} /></StrictMode>));
+    store.setState({ chatMsgs: [agent("Hello.", "g1")] });
+    strict();
+    store.setState({ chatMsgs: [agent("Hello.", "g1"), you("hi", "u1")] });
+    strict();
+    strict();
+    expect(byId("u1").classList.contains("cc-fade-up")).toBe(true);
+    expect(byId("g1").classList.contains("cc-fade-up")).toBe(false);
     expect(host.querySelectorAll(".cc-fade-up")).toHaveLength(1);
   });
 
