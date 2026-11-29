@@ -361,3 +361,58 @@ fn a_scoped_store_open_is_refused_after_a_restart_between_check_and_open() {
     assert!(matches!(r, Err(HermesError::Restarted)), "{r:?}");
     assert!(rec.posts.lock().unwrap().is_empty(), "nothing reached the restarted sidecar");
 }
+
+// ---------------------------------------------------------------------------------------------
+// #691: a steering message for the running turn (ported from core #731)
+// ---------------------------------------------------------------------------------------------
+
+#[test]
+fn a_steer_posts_to_the_session_steer_route_and_returns_how_many_wait() {
+    let rec = std::sync::Arc::new(Recorder::default());
+    *rec.reply.lock().unwrap() = vec![(202, r#"{"ok":true,"accepted":true,"waiting":2}"#.into())];
+    let m = mgr(rec.clone());
+    assert_eq!(m.session_steer("s1-abc", "t-7", "  also skip Fridays  ").unwrap(), 2);
+    let posts = rec.posts.lock().unwrap();
+    assert!(posts[0].0.ends_with("/sessions/s1-abc/steer"));
+    let sent: serde_json::Value = serde_json::from_str(&posts[0].1).unwrap();
+    assert_eq!(sent["text"], "also skip Fridays");
+    // Matr0xshka on agent-runtime#109: the steer names the run it was written for.
+    assert_eq!(sent["runId"], "t-7");
+}
+
+#[test]
+fn a_refused_steer_carries_the_sidecar_status_and_bad_input_never_reaches_it() {
+    let rec = std::sync::Arc::new(Recorder::default());
+    // Replies pop from the end: the first steer gets the 409, the second the 404.
+    *rec.reply.lock().unwrap() = vec![
+        (404, "".into()),
+        (409, r#"{"error":"no turn is running that can take this message"}"#.into()),
+    ];
+    let m = mgr(rec.clone());
+    let e = m.session_steer("s1-abc", "t-7", "x").unwrap_err().to_string();
+    assert!(e.contains("returned 409"), "{e}");
+    let e = m.session_steer("s1-abc", "t-7", "x").unwrap_err().to_string();
+    assert!(e.contains("returned 404"), "an older sidecar has no steer route: {e}");
+    let before = rec.posts.lock().unwrap().len();
+    assert!(m.session_steer("../x", "t-7", "hi").is_err());
+    assert!(m.session_steer("s1-abc", "t-7", "   ").is_err());
+    assert!(m.session_steer("s1-abc", "", "x").is_err(), "a steer must name its run");
+    assert!(m.session_steer("s1-abc", "../t", "x").is_err());
+    assert!(m.session_steer("s1-abc", "t-", "x").is_err());
+    assert!(m.session_steer("s1-abc", "t-7", &"x".repeat(MAX_STEER_CHARS + 1)).is_err());
+    assert_eq!(rec.posts.lock().unwrap().len(), before, "nothing reached the sidecar");
+}
+
+#[test]
+fn a_send_returns_the_run_id_the_sidecar_gave_its_turn() {
+    let rec = std::sync::Arc::new(Recorder::default());
+    *rec.reply.lock().unwrap() = vec![
+        (202, r#"{"ok":true,"accepted":true}"#.into()),
+        (202, r#"{"ok":true,"accepted":true,"runId":"../bad"}"#.into()),
+        (202, r#"{"ok":true,"accepted":true,"runId":"t-3"}"#.into()),
+    ];
+    let m = mgr(rec.clone());
+    assert_eq!(m.session_send_run("s1-abc", "hi").unwrap().as_deref(), Some("t-3"));
+    assert_eq!(m.session_send_run("s1-abc", "hi").unwrap(), None, "a malformed id is not kept");
+    assert_eq!(m.session_send_run("s1-abc", "hi").unwrap(), None, "an older sidecar names none");
+}

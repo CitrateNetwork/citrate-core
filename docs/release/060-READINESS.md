@@ -58,7 +58,8 @@ sha256. Without `--head` the record is a baseline (run count and ground truth on
 |---|---|
 | Included tx/s | head < base x 0.95 |
 | Avg inclusion latency | head > base x 1.10 |
-| Rejected, timeouts | any head run has one and no base run does |
+| Rejected, timeouts, tracker transport errors | the head maximum is above the base maximum |
+| Reverted (simple transfers) | any head run has one |
 | Ground truth (on-chain nonce deltas) | any run's `mined_nonce_delta_total` differs from `included`, or `ground_truth_match` is false |
 | Storage random reads (class B storage change) | head < base x 0.95; a separate measurement, not part of this record yet |
 
@@ -67,7 +68,11 @@ sha256. Without `--head` the record is a baseline (run count and ground truth on
 `scripts/ci/lq/bench-ratchet.test.mjs` (vitest, the `node` job) runs `bench-ratchet.py --self-test`
 and `bench-ratchet.py check` on every committed `bench.json`: the medians and the verdict must
 recompute from the runs, `bench.md` must be the rendering of `bench.json` byte for byte, the
-directory must name the rev under test, and the verdict must pass.
+directory must name the rev under test, and the verdict must pass. It also refuses a run listed
+twice or two runs with the same file sha256, a binary or harness sha256 that is not 64 hex, head runs
+under a null head, a method other than 300 tx/s for 60 s at 64 and 256 signers unless `method.deviation`
+says why, and a baseline under any rev but 68434069de70 (every later rev needs a compare record).
+Limit: the raw run files are not committed, so `check` cannot re-parse them; their sha256 is recorded.
 
 ### Limits
 
