@@ -16,6 +16,10 @@
 // a link label. Fenced code renders through CodeBlock: a copy button and token colours (once the
 // fence closes), with the code text unchanged.
 //
+// 0.6.0 L4-WP11 (AR-E5.6): `linkPolicy="group"` (a member's group message) appends the link's host
+// to a labelled link, so "[docs](https://evil.example)" reads "docs (evil.example)". The agent
+// chat keeps the default.
+//
 // HUP-S0.4 (2026-09-30): rewritten after the owner's "the text is bad in the agent" report. The
 // previous version italicized snake_case tool names, flattened nested lists, restarted numbered
 // lists after blank lines, had no tables, and LOOPED FOREVER (OOM) on a fence whose language tag had
@@ -26,6 +30,21 @@ import { memo } from "react";
 import { CodeBlock } from "./CodeBlock";
 
 // ---- inline ---------------------------------------------------------------
+
+/** How labelled links read: as written, or with their host (group messages from other members). */
+export type LinkPolicy = "default" | "group";
+// Set for the duration of one synchronous render() call (see render), read by the link maker.
+let linkPolicy: LinkPolicy = "default";
+
+/** The host a link goes to: the URL's host, or the address of a mailto link. */
+function linkHost(href: string): string {
+  if (/^mailto:/i.test(href)) return href.slice("mailto:".length).split("?")[0];
+  try {
+    return new URL(href).host;
+  } catch {
+    return href;
+  }
+}
 
 /** Only allow safe link schemes — never javascript:/data: (which a model could emit). */
 function safeHref(url: string): string | null {
@@ -85,9 +104,13 @@ const PATTERNS: Array<{ re: RegExp; make: Maker }> = [
     re: /\[([^\]\n]+)\]\(([^)\s]+)\)/,
     make: (m, k) => {
       const h = safeHref(m[2]);
+      const host = h && linkPolicy === "group" ? linkHost(h) : "";
+      // The host is added unless the label already is the host or the address.
+      const showHost = host !== "" && m[1].trim() !== host && m[1].trim() !== h;
       return h ? (
         <a key={k} href={h} target="_blank" rel="noreferrer" style={{ color: "var(--accent-text)" }}>
           {inline(m[1], k, true)}
+          {showHost && ` (${host})`}
         </a>
       ) : (
         <span key={k}>{m[0]}</span>
@@ -429,6 +452,12 @@ function render(text: string): ReactNode {
 
 /** Render a markdown string as React elements. Memoized on the text, so finished messages are not
  *  re-parsed while another message streams. */
-export const Markdown = memo(function Markdown({ text }: { text: string }): ReactNode {
-  return render(text);
+export const Markdown = memo(function Markdown({ text, linkPolicy: policy = "default" }: { text: string; linkPolicy?: LinkPolicy }): ReactNode {
+  const prev = linkPolicy;
+  linkPolicy = policy;
+  try {
+    return render(text);
+  } finally {
+    linkPolicy = prev;
+  }
 });
