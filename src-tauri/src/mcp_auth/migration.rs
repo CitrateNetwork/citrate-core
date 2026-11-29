@@ -34,7 +34,8 @@ pub(crate) fn github_needs_migration(vault: &CustodyVault) -> bool {
 /// the GitHub connector id and the sealed record is that connection: readable, bound to the
 /// resource the outcome reports, and serving the configured GitHub MCP endpoint
 /// ([`GITHUB_MCP_READONLY`]). A success under the `github` id for another MCP resource keeps the
-/// old token. Returns whether the old slot was cleared.
+/// old token. Runs under the GitHub connector's lifecycle lock; never call it while holding it.
+/// Returns whether the old slot was cleared.
 pub(crate) fn finish_github_migration(
     vault: &CustodyVault,
     outcome: &Result<Connected, McpAuthError>,
@@ -43,6 +44,13 @@ pub(crate) fn finish_github_migration(
         Ok(c) if c.connector_id == GITHUB_CONNECTOR => c,
         _ => return Ok(false),
     };
+    // Held across the replacement check and the legacy-slot deletion: a revoke (or a refresh,
+    // or a reconnect's seal) of the GitHub connector cannot land between them, so the old token
+    // is never cleared for a record that is already gone.
+    let flight = super::token_source::lifecycle_lock(vault, GITHUB_CONNECTOR);
+    let _guard = flight
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let rec = store::read(vault, GITHUB_CONNECTOR)?;
     let github = url::Url::parse(GITHUB_MCP_READONLY).map_err(|_| McpAuthError::InsecureUrl)?;
     if rec.resource != connected.resource || !rec.serves(&github) {
