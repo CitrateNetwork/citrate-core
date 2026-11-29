@@ -31,7 +31,7 @@ import { HaveAnInvite } from "../HaveAnInvite";
 import { RelayStatusChip } from "../RelayStatusChip";
 import { groupsSlice, refreshGroups, selectGroup, reloadMessages, sendMessageTo, groupLabel, mySendAddress, plainText } from "../../shell/slices/groups";
 import { encodeReply, lastLine, messageRef, roleOf, threadModel, type ThreadItem } from "./groupEnvelope";
-import { answerInGroup, mentionsHermes, NOT_READ, ownAnswers, rememberOwnAnswer, type GroupContext, type SendDecision, type SendPreview } from "./groupHermes";
+import { answerInGroup, isOwnAnswer, mentionsHermes, NOT_READ, ownAnswers, rememberOwnAnswer, type GroupContext, type SendDecision, type SendPreview } from "./groupHermes";
 import { GroupSendCard } from "./GroupSendCard";
 import { scanForDisclosure } from "../../privacy/disclosureScan";
 import { myRoleIn, presenceOf, roleWord } from "./memberRoles";
@@ -241,7 +241,7 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
     const asker = await mySendAddress();
     const c: GroupContext = { ...at, messages: groupsSlice.get().history[groupId] ?? [], asker };
     setHermes({ kind: "running", groupId });
-    const out = await answerInGroup(groupId, messageRef(asker, text), c, {
+    const out = await answerInGroup(groupId, messageRef(groupId, asker, text), c, {
       inferLocal: (m, ctx) => bridge.chat.inferLocal(m, ctx),
       scan: scanForDisclosure,
       // V6: the send card. The answer waits here until the member decides; nothing is posted first.
@@ -258,7 +258,7 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
           });
         }),
       send: async (gid, body) => {
-        rememberOwnAnswer(messageRef(asker, body));
+        rememberOwnAnswer(messageRef(gid, asker, body));
         setOwn(ownAnswers());
         await sendMessageTo(gid, body, { structured: true });
       },
@@ -354,7 +354,7 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
       const asker = nameOf(item.device);
       // Verified only for an answer this device posted itself; anything else is a message that
       // claims to be a Hermes answer, attributed to the member whose device sent it.
-      const verified = asker === "You" && own.has(item.ref);
+      const verified = asker === "You" && isOwnAnswer(own, item);
       return (
         <article key={item.ref} className="grp-msg" aria-label={verified ? "Hermes reply in group" : "Message posted as a Hermes answer, not verified"} data-testid="group-hermes-reply" data-verified={verified ? "yes" : "no"}>
           <span className="grp-avatar grp-avatar-agent" aria-hidden="true">H</span>
