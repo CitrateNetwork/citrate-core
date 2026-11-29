@@ -241,7 +241,7 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
     const asker = await mySendAddress();
     const c: GroupContext = { ...at, messages: groupsSlice.get().history[groupId] ?? [], asker };
     setHermes({ kind: "running", groupId });
-    const out = await answerInGroup(groupId, messageRef(asker, text), c, {
+    const out = await answerInGroup(groupId, messageRef(groupId, asker, text), c, {
       inferLocal: (m, ctx) => bridge.chat.inferLocal(m, ctx),
       scan: scanForDisclosure,
       // V6: the send card. The answer waits here until the member decides; nothing is posted first.
@@ -258,7 +258,7 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
           });
         }),
       send: async (gid, body) => {
-        rememberOwnAnswer(messageRef(asker, body));
+        rememberOwnAnswer(messageRef(gid, asker, body));
         setOwn(ownAnswers());
         await sendMessageTo(gid, body, { structured: true });
       },

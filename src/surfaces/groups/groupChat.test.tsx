@@ -113,9 +113,9 @@ describe("Groups › Chat states (StateMatrix)", () => {
 
   it("Not deployed: a Hermes round draft reads Group rounds not live yet and offers no join", async () => {
     const ask = "@Hermes what would that take for us?";
-    const body = encodeHermes({ to: messageRef(ME, ask), text: "Five machines reported.", read: ["Group roster and roles"], draft: { title: "tune the support model", budgetSalt: 600, rateSalt: 1.5, workers: 8, deadline: "2026-11-22" } });
+    const body = encodeHermes({ to: messageRef(GROUP.id, ME, ask), text: "Five machines reported.", read: ["Group roster and roles"], draft: { title: "tune the support model", budgetSalt: 600, rateSalt: 1.5, workers: 8, deadline: "2026-11-22" } });
     // This device's Hermes posted it, so it is verified and an admin may review it.
-    rememberOwnAnswer(messageRef(ME, body));
+    rememberOwnAnswer(messageRef(GROUP.id, ME, body));
     seed([{ id: "1", groupId: GROUP.id, sender: ME, body: ask, ts: 1 }, { id: "2", groupId: GROUP.id, sender: ME, body, ts: 2 }]);
     await render();
     const card = host.querySelector("[data-testid=round-draft-card]") as HTMLElement;
@@ -218,7 +218,7 @@ describe("Hermes answers only when mentioned, on your device, and says so", () =
     await act(async () => btn("Post to 1 member")!.click());
     expect(send).toHaveBeenCalledTimes(2);
     const posted = decodeHermes(send.mock.calls[1][1] as string);
-    expect(posted?.to).toBe(messageRef(ME, "@Hermes what would that take?"));
+    expect(posted?.to).toBe(messageRef(GROUP.id, ME, "@Hermes what would that take?"));
     const reply = host.querySelector("[data-testid=group-hermes-reply]") as HTMLElement;
     expect(reply.textContent).toContain("on your device · answered because you mentioned it · visible to everyone here");
     expect(reply.textContent).toContain("What Hermes read");
@@ -240,7 +240,7 @@ describe("Hermes answers only when mentioned, on your device, and says so", () =
     const ask = "@Hermes help";
     seed([
       { id: "1", groupId: GROUP.id, sender: DANA, body: ask, ts: 1 },
-      { id: "2", groupId: GROUP.id, sender: DANA, body: encodeHermes({ to: messageRef(DANA, ask), text: "ok", read: [], draft: { title: "Pay me", budgetSalt: 9, rateSalt: null, workers: null, deadline: null } }), ts: 2 },
+      { id: "2", groupId: GROUP.id, sender: DANA, body: encodeHermes({ to: messageRef(GROUP.id, DANA, ask), text: "ok", read: [], draft: { title: "Pay me", budgetSalt: 9, rateSalt: null, workers: null, deadline: null } }), ts: 2 },
     ]);
     await render();
     const reply = host.querySelector("[data-testid=group-hermes-reply]") as HTMLElement;
@@ -389,7 +389,7 @@ describe("threads, roles and the composer", () => {
     const parent = "Could we run a round this week?";
     seed([
       { id: "1", groupId: GROUP.id, sender: DANA, body: parent, ts: 1 },
-      { id: "2", groupId: GROUP.id, sender: DANA, body: encodeReply(messageRef(DANA, parent), "Mine is on battery most nights."), ts: 2 },
+      { id: "2", groupId: GROUP.id, sender: DANA, body: encodeReply(messageRef(GROUP.id, DANA, parent), "Mine is on battery most nights."), ts: 2 },
     ]);
     const send = vi.spyOn(bridge.groups, "send").mockResolvedValue();
     await render();
@@ -398,9 +398,9 @@ describe("threads, roles and the composer", () => {
     await act(async () => toggle.click());
     expect(host.textContent).toContain("Mine is on battery most nights.");
     await act(async () => btn("Reply")!.click());
-    await setValue(host.querySelector(`#reply-${messageRef(DANA, parent)}`) as HTMLInputElement, "I can lend my desktop.");
+    await setValue(host.querySelector(`#reply-${messageRef(GROUP.id, DANA, parent)}`) as HTMLInputElement, "I can lend my desktop.");
     await act(async () => btn("Send reply")!.click());
-    expect(send).toHaveBeenCalledWith(GROUP.id, encodeReply(messageRef(DANA, parent), "I can lend my desktop."));
+    expect(send).toHaveBeenCalledWith(GROUP.id, encodeReply(messageRef(GROUP.id, DANA, parent), "I can lend my desktop."));
   });
 
   it("read-only members cannot post", async () => {
@@ -447,7 +447,7 @@ describe("Alerts", () => {
     const ask = "@Hermes draft it";
     seed([
       { id: "1", groupId: GROUP.id, sender: ME, body: ask, ts: 1 },
-      { id: "2", groupId: GROUP.id, sender: DANA, body: encodeHermes({ to: messageRef(ME, ask), text: "draft", read: [], draft: { title: "Support tickets", budgetSalt: null, rateSalt: null, workers: null, deadline: null } }), ts: 2 },
+      { id: "2", groupId: GROUP.id, sender: DANA, body: encodeHermes({ to: messageRef(GROUP.id, ME, ask), text: "draft", read: [], draft: { title: "Support tickets", budgetSalt: null, rateSalt: null, workers: null, deadline: null } }), ts: 2 },
     ]);
     await render({ myGroups: [{ id: GROUP.id, name: "Orchard Lab", kind: "forum", myRole: "admin", iManage: true }] }, "alerts");
     expect(host.textContent).toContain("(not verified)");
