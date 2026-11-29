@@ -93,14 +93,16 @@ fn looks_secret(t: &str) -> bool {
 
 /// D-11: the key shapes of every governed model vendor (OpenAI/DeepSeek `sk-`, Anthropic `sk-ant-`,
 /// Gemini `AIza`, xAI `xai-`, Meta `LLM_` (and the retired Llama API's `LLM|`), Cognition `cog_`
-/// (and the legacy `apk_`)), the Citrate gateway (`cgk_`), Stripe, and the model proxy's route
-/// tokens (`cmp_`).
+/// (and the legacy `apk_`)), the Citrate gateway (`cgk_`), Stripe, the model proxy's route
+/// tokens (`cmp_`) and the Core MCP gateway's per-session bearers (`cgw_`, L1-WP16a).
 const KEY_PREFIXES: &[&str] = &[
-    "sk-", "sk_live_", "sk_test_", "cgk_", "xai-", "AIza", "apk_", "cog_", "cmp_", "LLM|", "LLM_",
+    "sk-", "sk_live_", "sk_test_", "cgk_", "xai-", "AIza", "apk_", "cog_", "cmp_", "cgw_", "LLM|",
+    "LLM_",
 ];
 
 /// The shapes of keys that must never cross into the Hermes sidecar (every prefix above except
-/// the proxy's own route token, which is what the sidecar holds instead of a key).
+/// Core's own tokens: the proxy's route token, which is what the sidecar holds instead of a key,
+/// and the MCP gateway bearer, which an ACP session carries in its `session/new` headers).
 const VENDOR_KEY_PREFIXES: &[&str] = &[
     "sk-", "sk_live_", "sk_test_", "cgk_", "xai-", "AIza", "apk_", "cog_", "LLM|", "LLM_",
 ];

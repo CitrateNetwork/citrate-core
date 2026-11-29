@@ -48,4 +48,12 @@ commands.allow = [
   "hermes_auto_approve_get",
   "hermes_auto_approve_set",
   "hermes_auto_approve_rules",
+  "hic_level_get",
+  "hic_level_raise_control",
+  "hic_level_lower_prepare",
+  "hic_level_lower_confirm",
+  "hic_default_get",
+  "hic_default_set_prepare",
+  "hic_default_set_confirm",
+  "hic_stop_all",
 ]

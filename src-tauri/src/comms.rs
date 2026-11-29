@@ -606,17 +606,99 @@ struct GroupView {
     id: String,
     name: String,
 }
+/// One decrypted message as the daemon reports it (comms-member-daemon `ipc::MsgView`). The two
+/// times are optional on the wire: the bundled daemon sends only sender and body, and a daemon with
+/// citrate-comms L4-WP06 adds the sender-stamped send time (from inside the MLS plaintext) and this
+/// device's decrypt time.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct MsgView {
     sender: String,
     body: String,
+    #[serde(default)]
+    sent_at_ms: Option<u64>,
+    #[serde(default)]
+    received_at_ms: Option<u64>,
 }
+/// One roster entry as the daemon reports it (comms-member-daemon `ipc::RosterEntry`). The names
+/// are optional on the wire: a daemon with citrate-comms L4-WP05 adds the member's self-set name and
+/// an owner/admin nickname with the comms address of whoever set it.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct RosterEntry {
     address: String,
     role: String,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    nick: Option<String>,
+    #[serde(default)]
+    nick_by: Option<String>,
+}
+
+/// L4-WP04 (FROZEN shape, planset v060 L4 section 3.1): one row of `groups_messages`.
+/// `sent_at_ms` is the sender's claimed send time (null from an older daemon or sender); the
+/// bridge decides whether to trust it. `received_at_ms` is the daemon's decrypt time, else the time
+/// this app read the message.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MsgRow {
+    pub sender: String,
+    pub body: String,
+    pub sent_at_ms: Option<u64>,
+    pub received_at_ms: u64,
+}
+
+/// L4-WP04 (FROZEN shape, planset v060 L4 section 3.1): one row of `groups_roster`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RosterRow {
+    pub address: String,
+    pub role: String,
+    pub name: Option<String>,
+    pub nick: Option<String>,
+    pub nick_by: Option<String>,
+}
+
+/// The daemon's messages as `groups_messages` rows. A missing receive time becomes `now_ms` (this
+/// device read it now); a missing send time stays missing, never invented.
+fn msg_rows(messages: Vec<MsgView>, now_ms: u64) -> Vec<MsgRow> {
+    messages
+        .into_iter()
+        .map(|m| MsgRow {
+            sender: m.sender,
+            body: m.body,
+            sent_at_ms: m.sent_at_ms,
+            received_at_ms: m.received_at_ms.unwrap_or(now_ms),
+        })
+        .collect()
+}
+
+/// The daemon's roster as `groups_roster` rows, field for field.
+fn roster_rows(members: Vec<RosterEntry>) -> Vec<RosterRow> {
+    members
+        .into_iter()
+        .map(|m| RosterRow {
+            address: m.address,
+            role: m.role,
+            name: m.name,
+            nick: m.nick,
+            nick_by: m.nick_by,
+        })
+        .collect()
+}
+
+/// The `(address, role)` view of roster rows that the invite and FL membership checks use.
+fn roster_pairs(rows: Vec<RosterRow>) -> Vec<(String, String)> {
+    rows.into_iter().map(|r| (r.address, r.role)).collect()
+}
+
+/// This device's wall clock in Unix milliseconds (0 if the clock reads before 1970).
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+        .unwrap_or(0)
 }
 
 /// A response from the daemon. `type`-tagged; mirrors comms-member-daemon::ipc::Response.
@@ -1326,26 +1408,31 @@ pub(crate) fn roster_of<R: tauri::Runtime>(
     roster(app, group.to_string())
 }
 
-/// **groups_roster** — the (address, role) roster.
+/// **groups_roster** — the roster: address, role, and (from a newer daemon) name and nickname.
 #[tauri::command]
 pub async fn groups_roster(
     app: tauri::AppHandle,
     group: String,
-) -> std::result::Result<Vec<(String, String)>, String> {
-    roster(&app, group)
+) -> std::result::Result<Vec<RosterRow>, String> {
+    roster_rows_of(&app, group)
+}
+
+fn roster_rows_of<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    group: String,
+) -> std::result::Result<Vec<RosterRow>, String> {
+    match route(app, Request::Roster { group })? {
+        Response::Roster { members } => Ok(roster_rows(members)),
+        Response::Error { message } => Err(message),
+        other => Err(format!("unexpected response: {other:?}")),
+    }
 }
 
 fn roster<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     group: String,
 ) -> std::result::Result<Vec<(String, String)>, String> {
-    match route(app, Request::Roster { group })? {
-        Response::Roster { members } => {
-            Ok(members.into_iter().map(|m| (m.address, m.role)).collect())
-        }
-        Response::Error { message } => Err(message),
-        other => Err(format!("unexpected response: {other:?}")),
-    }
+    roster_rows_of(app, group).map(roster_pairs)
 }
 
 /// Whether `member` is on `group`'s roster (an error when the roster can't be read). Approving an
@@ -1443,16 +1530,15 @@ pub async fn groups_send(
     parse_ok(route(&app, Request::Send { group, text })?)
 }
 
-/// **groups_messages** — drain + decrypt the member's mailbox for a group.
+/// **groups_messages** — drain + decrypt the member's mailbox for a group. Each row carries the
+/// sender's send time when the daemon reports one, and a receive time (the daemon's, else now).
 #[tauri::command]
 pub async fn groups_messages(
     app: tauri::AppHandle,
     group: String,
-) -> std::result::Result<Vec<(String, String)>, String> {
+) -> std::result::Result<Vec<MsgRow>, String> {
     match route(&app, Request::Poll { group })? {
-        Response::Messages { messages } => {
-            Ok(messages.into_iter().map(|m| (m.sender, m.body)).collect())
-        }
+        Response::Messages { messages } => Ok(msg_rows(messages, now_ms())),
         Response::Error { message } => Err(message),
         other => Err(format!("unexpected response: {other:?}")),
     }
