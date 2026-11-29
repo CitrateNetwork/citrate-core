@@ -1,0 +1,80 @@
+# created: 2026-11-29 | branch: feat/v60-lq-wp02c-ratchet-readonly
+# author: Larry Klosowski (LQ lane, LQ-WP02; Claude Opus 5.5)
+# status: active
+#
+# lq record (LQ-WP02, moved out of lq-compare.yml on 2026-11-29): after a SUCCESSFUL "lq ratchet"
+# run for a push to main, when the counted axes moved, put that run's measured ratchet.json on a
+# bot/lq-ratchet-<sha12> branch and open a PR for it. Never a push to main. It is a separate
+# workflow so the required check `lq / ratchet` (lq-ratchet.yml, a ruleset-required workflow) needs
+# read permissions only.
+#
+# workflow_run runs this file from the default branch. The data it uses is the triggering run's
+# own artifact (lq-ratchet-measured, written by the default branch's lq-compare.yml on a main push,
+# so no PR wrote it) and the measured commit (head_sha of that run), checked out as data. No PR
+# text reaches a shell.
+name: lq record
+
+on:
+  workflow_run:
+    workflows: ["lq ratchet"]
+    types: [completed]
+    branches: [main]
+
+permissions: {}
+
+concurrency:
+  group: lq-record-${{ github.event.workflow_run.head_sha }}
+  cancel-in-progress: false
+
+jobs:
+  record:
+    name: record
+    if: ${{ github.event.workflow_run.event == 'push' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.head_repository.full_name == github.repository }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: write
+      actions: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          persist-credentials: true
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: lq-ratchet-measured
+          path: lq-measured
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ github.token }}
+      - name: open the ratchet.json PR when the axes moved
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MEASURED_SHA: ${{ github.event.workflow_run.head_sha }}
+          RUN_URL: ${{ github.event.workflow_run.html_url }}
+        run: |
+          set -euo pipefail
+          [[ "$MEASURED_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error title=lq / record::no measured sha"; exit 1; }
+          f=.agentile/coverage/ratchet.json
+          same() { node -e 'const fs=require("fs");const s=(p)=>{const d=JSON.parse(fs.readFileSync(p,"utf8"));delete d.rev;delete d.measured;return JSON.stringify(d)};process.exit(s(process.argv[1])===s(process.argv[2])?0:1)' "$1" "$2"; }
+          if [ -f "$f" ] && same "$f" lq-measured/lq-head.json; then
+            echo "ratchet.json already matches main; nothing to record."
+            exit 0
+          fi
+          short=${MEASURED_SHA::12}
+          branch="bot/lq-ratchet-$short"
+          mkdir -p "$(dirname "$f")"
+          cp lq-measured/lq-head.json "$f"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add "$f"
+          git commit -s -m "chore(lq): ratchet.json measured at main $short"
+          if ! git push origin "HEAD:refs/heads/$branch"; then
+            echo "::warning title=lq / record::could not push $branch; the measured file is the lq-ratchet-measured artifact of $RUN_URL"
+            exit 0
+          fi
+          if ! gh pr create --base main --head "$branch" \
+              --title "chore(lq): ratchet.json at main $short" \
+              --body "LQ-WP02 record job: the counted axes at main $short (run $RUN_URL). Human-reviewed at sprint close."; then
+            echo "::warning title=lq / record::branch $branch holds the measured ratchet.json, but no PR was opened (this repo's Actions setting may not allow Actions to create PRs)"
+          fi

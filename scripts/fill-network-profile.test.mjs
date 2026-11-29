@@ -446,6 +446,42 @@ describe("check-network-profile.sh (release tripwire, G0)", SLOW, () => {
     expect(run(check, ["--profiles", profiles]).err).toMatch(/unknown keys \['genesisHas'\]/);
   });
 
+  // L0-WP01t: `flCoordinator` is an optional key the release check reads with the Rust rule
+  // (network_profile.rs fl_coordinator): exactly url, operator and operatorAddress; an https URL
+  // with a plain host; a named operator; a non-zero address. Absent or null = not published.
+  it("flCoordinator is optional, and checked like the Rust accessor when present", () => {
+    const ok = { url: "https://coordinator.example.org/fl", operator: "Citrate Inc.", operatorAddress: "0x2655d9fbbe599e75ff6e53790f99ebc9a20c93bf" };
+    for (const value of [undefined, null, ok]) {
+      const d = read();
+      if (value !== undefined) d.profiles["alpha-r1005"].flCoordinator = value;
+      fs.writeFileSync(profiles, JSON.stringify(d, null, 2) + "\n");
+      expect(run(check, ["--profiles", profiles]).err, JSON.stringify(value)).not.toMatch(/flCoordinator|unknown keys/);
+    }
+    for (const bad of [
+      { ...ok, extra: 1 },
+      { url: ok.url, operator: ok.operator },
+      { ...ok, url: "http://coordinator.example.org" },
+      { ...ok, url: "https://@coordinator.example.org" },
+      { ...ok, url: "https://user:pw@coordinator.example.org" },
+      { ...ok, url: "https://coordinator.example.org:99999" },
+      { ...ok, url: "https://:443" },
+      { ...ok, url: "https://coordinator.example.org/?q=1" },
+      { ...ok, url: "https://coordinator.example.org/#f" },
+      { ...ok, url: "https://coordinator.example.org/\u0000" },
+      { ...ok, url: "https://ex\u00e4mple.org" },
+      { ...ok, operator: " " },
+      { ...ok, operator: "Citrate\u202e Inc." },
+      { ...ok, operatorAddress: "0x1234" },
+      { ...ok, operatorAddress: "0x0000000000000000000000000000000000000000" },
+      "https://coordinator.example.org",
+    ]) {
+      const d = read();
+      d.profiles["alpha-r1005"].flCoordinator = bad;
+      fs.writeFileSync(profiles, JSON.stringify(d, null, 2) + "\n");
+      expect(run(check, ["--profiles", profiles]).err, JSON.stringify(bad)).toMatch(/flCoordinator/);
+    }
+  });
+
   // The Python rule (release gate) and the TypeScript rule (the webview's gate) agree.
   const NODE_CHECKPOINT_BAD = "nodeCheckpoint is not {interval, committeeSize, voteDepth} of positive integers";
   const malformed = [
