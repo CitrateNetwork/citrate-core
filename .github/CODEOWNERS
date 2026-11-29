@@ -425,6 +425,9 @@
 # l4,l8
 /src/fl/__snapshots__/groupRoundCardsFlagOff.test.tsx.snap @CitrateNetwork/maintainers
 
+# l0,l4
+/src/components/hermesChatBoard.test.tsx @CitrateNetwork/maintainers
+
 # l0,lq
 /.agentile/coverage/ratchet.json @CitrateNetwork/maintainers
 
@@ -548,5 +551,6 @@
 /scripts/ci/lq/tripwire-inventory.mjs @CitrateNetwork/maintainers
 /scripts/ci/lq/tripwire-inventory.test.mjs @CitrateNetwork/maintainers
 /.github/workflows/lq-tripwires.yml @CitrateNetwork/maintainers
+/release/consensus-reviewers.json @CitrateNetwork/maintainers
 /release/flags.json @CitrateNetwork/maintainers
 /release/signoffs/ @CitrateNetwork/maintainers

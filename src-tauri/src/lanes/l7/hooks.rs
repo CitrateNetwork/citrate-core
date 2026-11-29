@@ -11,7 +11,8 @@
 //! - `on_exit` after the existing sidecar teardown, on `ExitRequested` and again on `Exit`, so
 //!   it must be safe to run twice.
 //!
-//! Each is a registration point and does nothing until L7 adds work here (Rule 1).
+//! `setup` starts the network status watcher (`net://status-changed`, L7 section 3.5) and
+//! `on_exit` stops it (`fleet::net::status`).
 
 use tauri::{App, AppHandle, Builder, Runtime};
 
@@ -21,9 +22,14 @@ pub(crate) fn plugins<R: Runtime>(builder: Builder<R>) -> Builder<R> {
 }
 
 /// L7's start-up step. An error aborts start-up; `lanes::setup_all` names this lane in it.
-pub(crate) fn setup<R: Runtime>(_app: &App<R>) -> Result<(), Box<dyn std::error::Error>> {
+/// Starts the network status watcher; a watcher that cannot start is logged, never fatal.
+pub(crate) fn setup<R: Runtime>(app: &App<R>) -> Result<(), Box<dyn std::error::Error>> {
+    crate::fleet::net::status::start_watch(app.handle().clone());
     Ok(())
 }
 
 /// L7's quit step. Runs after the sidecars are stopped, possibly twice per quit.
-pub(crate) fn on_exit<R: Runtime>(_app: &AppHandle<R>) {}
+/// Stops the network status watcher (idempotent).
+pub(crate) fn on_exit<R: Runtime>(_app: &AppHandle<R>) {
+    crate::fleet::net::status::stop_watch();
+}

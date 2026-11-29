@@ -258,6 +258,27 @@ fn check_doc(doc: &LevelDoc) -> Result<(), String> {
     Ok(())
 }
 
+/// The quarantines a damaged file still shows (core #1007): setting the file aside must never
+/// lift one. Only a well-formed `X` entry under a valid session id is kept; everything else in a
+/// damaged file is dropped (H-9: a read error never widens a permission).
+fn recover_quarantined(bytes: &[u8]) -> BTreeMap<String, LevelEntry> {
+    let Ok(v) = serde_json::from_slice::<serde_json::Value>(bytes) else {
+        return BTreeMap::new();
+    };
+    let Some(sessions) = v.get("sessions").and_then(|s| s.as_object()) else {
+        return BTreeMap::new();
+    };
+    sessions
+        .iter()
+        .filter(|(id, _)| valid_session_id(id))
+        .filter_map(|(id, e)| {
+            let e: LevelEntry = serde_json::from_value(e.clone()).ok()?;
+            (e.level == HicLevel::Quarantined).then(|| (id.clone(), e))
+        })
+        .take(MAX_SESSIONS)
+        .collect()
+}
+
 fn parse_level(s: &str) -> Result<HicLevel, StoreError> {
     HicLevel::parse_setter(s).map_err(|e| {
         StoreError::Refused(match e {
@@ -504,10 +525,16 @@ impl LevelStore {
                 "{e}. Pick HIC-1 or HIC-0 for a session (or stop all) to start a fresh file, then choose again."
             ))),
             Err(LoadError::Damaged(_)) => {
+                let recovered = std::fs::read(self.file())
+                    .map(|b| recover_quarantined(&b))
+                    .unwrap_or_default();
                 let kept = self.dir.join(format!("{LEVELS_FILE}.corrupt-{now_ms}"));
                 std::fs::rename(self.file(), kept)
                     .map_err(|_| StoreError::Io("cannot set the damaged HIC levels aside".into()))?;
-                Ok(LevelDoc::default())
+                Ok(LevelDoc {
+                    sessions: recovered,
+                    ..LevelDoc::default()
+                })
             }
         }
     }
@@ -784,11 +811,13 @@ impl LevelStore {
         self.confirm(id, true, now_ms, rec)
     }
 
-    /// The kill switch: every known session becomes X and the setup answer is withdrawn, so a new
-    /// session runs at HIC-1 until the member answers again. Unconditional: never refused (a store
-    /// or record failure is reported; the caller stops every agent process before this runs). When
-    /// the marks cannot be saved, it reports the error and claims nothing.
-    pub fn stop_all(&self, now_ms: u64, rec: &dyn ChangeRecorder) -> StopAll {
+    /// The kill switch: every known session, and every running session in `live` (the ones the
+    /// caller just stopped, which may have no level of their own), becomes X, and the setup answer
+    /// is withdrawn, so a new session runs at HIC-1 until the member answers again. A malformed id
+    /// in `live` is skipped. Unconditional: never refused (a store or record failure is reported;
+    /// the caller stops every agent process before this runs). When the marks cannot be saved, it
+    /// reports the error and claims nothing.
+    pub fn stop_all(&self, now_ms: u64, rec: &dyn ChangeRecorder, live: &[String]) -> StopAll {
         let _w = write_lock().lock().unwrap_or_else(|e| e.into_inner());
         let mut out = StopAll {
             quarantined: Vec::new(),
@@ -803,6 +832,18 @@ impl LevelStore {
                 return out;
             }
         };
+        // A running session with no entry was at the inherited setup answer (HIC-1 without one).
+        let inherited = doc
+            .default
+            .as_ref()
+            .map_or(HicLevel::ApproveEach, |d| d.level);
+        for id in live.iter().filter(|id| valid_session_id(id)) {
+            doc.sessions.entry(id.clone()).or_insert(LevelEntry {
+                level: inherited,
+                changed_at_ms: now_ms,
+                reason: None,
+            });
+        }
         for (id, e) in doc.sessions.iter_mut() {
             let before = e.level;
             *e = LevelEntry {
