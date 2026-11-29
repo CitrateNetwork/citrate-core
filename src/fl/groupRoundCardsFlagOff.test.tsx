@@ -11,7 +11,12 @@
 // is now the FL hub (src/fl/Matches.tsx) with its sub-tabs; the flag still only swaps in the round
 // cards, and the chat snapshot is unchanged.
 //
-// L8-WP11a (0.6.0): the Rounds snapshot was re-taken on purpose. The root route now shows the
+// L3-WP09 (0.6.0, lifted in L0-WP08a): the Rounds snapshot was re-taken on purpose a third time.
+// The tab is Groups › Train together (groups/train), Cluster moved to Node › Machines, and the
+// round sub-tab strip shows only in high-control mode. Only the tab strip and the surface's
+// data-surface route changed; the surface markup and the chat snapshot are unchanged.
+//
+// L8-WP11a (0.6.0): the Rounds snapshot was re-taken on purpose again. The root route now shows the
 // Train together view (src/fl/together, its round list not read yet in this render) above the
 // Matches content; the Matches markup below it, the tab strips and the chat snapshot are unchanged.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";

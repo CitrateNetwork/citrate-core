@@ -47,15 +47,17 @@ impl HicEvents for Events {
 struct Stopper {
     calls: Mutex<u32>,
     fail: bool,
+    /// The running sessions it reports stopping (`None`: it cannot list them).
+    live: Option<Vec<String>>,
 }
 
 impl SessionStopper for Stopper {
-    fn stop_all_sessions(&self) -> Result<(), String> {
+    fn stop_all_sessions(&self) -> Result<Option<Vec<String>>, String> {
         *self.calls.lock().unwrap_or_else(|e| e.into_inner()) += 1;
         if self.fail {
             Err("Hermes did not stop".into())
         } else {
-            Ok(())
+            Ok(self.live.clone())
         }
     }
 }
@@ -219,6 +221,54 @@ fn approval_event_has_deep_link_and_no_action() {
     assert!(long.summary.len() <= 300);
 }
 
+/// core #1007: a running session at the inherited setup default has no entry of its own; stop
+/// all still marks it X (so resuming it by id keeps it quarantined), and the view reports how
+/// many running sessions were stopped apart from how many were marked.
+#[test]
+fn stop_all_marks_running_sessions_without_a_level_of_their_own() {
+    let s = LevelStore::new(tmp("stop-live"));
+    let rec = Rec::default();
+    let ev = Events::default();
+    let c = s.default_set_prepare("3", NOW).expect("prepare");
+    default_set_confirm(&s, &rec, &ev, &c.id, NOW + 1).expect("answer");
+    raise_control(&s, &rec, &ev, "s1", "1", NOW + 2).expect("s1");
+    let stopper = Stopper {
+        calls: Mutex::new(0),
+        fail: false,
+        live: Some(vec!["s1".into(), "live-a".into(), "bad id!".into()]),
+    };
+    let v = stop_all(&s, &rec, &ev, &stopper, NOW + 3);
+    assert_eq!(v.error, None);
+    assert_eq!(v.stopped_sessions, 2, "s1 and live-a are now X");
+    assert_eq!(
+        v.live_stopped,
+        Some(3),
+        "the stopper stopped three running sessions"
+    );
+    for id in ["s1", "live-a"] {
+        assert_eq!(
+            level_view(&s, Some(id)).level,
+            HicLevel::Quarantined,
+            "{id}"
+        );
+    }
+    // A new session (and a malformed id, never stored) runs at HIC-1 with the answer withdrawn.
+    assert_eq!(level_view(&s, Some("other")).level, HicLevel::ApproveEach);
+    let q = ev
+        .quarantined
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .len();
+    assert_eq!(q, 2);
+    // A stopper that cannot list its sessions says so instead of a guessed count.
+    let none = Stopper {
+        calls: Mutex::new(0),
+        fail: false,
+        live: None,
+    };
+    assert_eq!(stop_all(&s, &rec, &ev, &none, NOW + 4).live_stopped, None);
+}
+
 #[test]
 fn stop_all_quarantines_every_session_and_records_it() {
     let s = LevelStore::new(tmp("stop"));
@@ -234,6 +284,7 @@ fn stop_all_quarantines_every_session_and_records_it() {
     let stopper = Stopper {
         calls: Mutex::new(0),
         fail: false,
+        live: None,
     };
     let v = stop_all(&s, &rec, &ev, &stopper, NOW + 4);
     assert_eq!(v.stopped_sessions, 2);
@@ -329,6 +380,7 @@ fn stop_all_is_unconditional() {
     let stopper = Stopper {
         calls: Mutex::new(0),
         fail: true,
+        live: None,
     };
     let v = stop_all(&s, &Rec::failing(), &ev, &stopper, NOW);
     assert_eq!(*stopper.calls.lock().unwrap_or_else(|e| e.into_inner()), 1);
@@ -345,6 +397,7 @@ fn stop_all_is_unconditional() {
     let ok = Stopper {
         calls: Mutex::new(0),
         fail: false,
+        live: None,
     };
     assert_eq!(stop_all(&off, &Rec::default(), &ev, &ok, NOW).error, None);
     assert_eq!(*ok.calls.lock().unwrap_or_else(|e| e.into_inner()), 1);
@@ -358,12 +411,12 @@ struct OrderStopper<'a> {
 }
 
 impl SessionStopper for OrderStopper<'_> {
-    fn stop_all_sessions(&self) -> Result<(), String> {
+    fn stop_all_sessions(&self) -> Result<Option<Vec<String>>, String> {
         self.seen.lock().unwrap_or_else(|e| e.into_inner()).push((
             level_view(self.store, Some("s1")).level,
             self.rec.kinds().len(),
         ));
-        Ok(())
+        Ok(None)
     }
 }
 
@@ -409,6 +462,7 @@ fn stop_all_announces_nothing_it_could_not_save() {
     let stopper = Stopper {
         calls: Mutex::new(0),
         fail: false,
+        live: None,
     };
     let v = stop_all(&broken, &rec2, &ev2, &stopper, NOW + 5);
     assert_eq!(*stopper.calls.lock().unwrap_or_else(|e| e.into_inner()), 1);
