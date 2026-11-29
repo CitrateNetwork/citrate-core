@@ -130,7 +130,8 @@ fn the_group_port_is_the_cluster_daemons() {
     }
     // Port 0 stays ephemeral, and an overflow falls back to ephemeral, as in the daemon.
     assert_eq!(group_port(0, "group-7f3a"), 0);
-    assert_eq!(group_port(65_000, "group-7f3a"), 0);
+    assert_eq!(group_port(65_000, "group-7f3a"), 65_514);
+    assert_eq!(group_port(65_500, "group-7f3a"), 0);
 }
 
 #[test]
