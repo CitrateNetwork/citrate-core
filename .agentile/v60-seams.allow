@@ -142,4 +142,14 @@ pr-965 src/shell/actions/l4/chatHistory.ts
 pr-965 src/shell/actions/l4/threadEdit.ts
 pr-965 src/shell/branchChat.store.test.ts
 pr-965 src/shell/store.ts
+
+# PR #1015 (fix/flake-oidc-ureq-eintr, a branch with no lane): ureq 3.3.0 -> 3.5.2 retries socket
+# reads interrupted by SIGCHLD (the kidless-token sign-in flake, algesten/ureq#1205). The lock bump,
+# the regenerated third-party notices and licence inventory, the regression test in kit, and one
+# test constant that gained two NextTimeout fields. Keyed to this PR number, so it grants nothing later.
+pr-1015 Cargo.lock
+pr-1015 kit/src/oidc_tests.rs
+pr-1015 release/licences.json
+pr-1015 src-tauri/licenses/THIRD-PARTY-NOTICES.txt
+pr-1015 src-tauri/src/fl_collect_tests.rs
 pr-1086 src-tauri/src/fork_dry_run_tests.rs
