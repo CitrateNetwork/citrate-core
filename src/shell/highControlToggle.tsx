@@ -16,7 +16,7 @@ export function HighControlToggle({ compact = false }: { compact?: boolean }) {
         High-control mode
       </label>
       <span id={`${id}-why`} style={{ fontSize: compact ? 11 : 11.5, color: "var(--tx-3)", lineHeight: 1.5 }}>
-        Shows advanced tabs and setup steps. Off by default, saved on this computer.
+        Shows advanced tabs and setup steps as they are added to this build. Off by default, saved on this computer.
       </span>
     </div>
   );

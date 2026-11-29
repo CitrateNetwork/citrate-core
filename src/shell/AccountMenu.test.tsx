@@ -79,6 +79,12 @@ describe("AccountMenu", () => {
     expect(document.activeElement).toBe(trigger);
   });
 
+  it("panel_sits_below_every_scrim", async () => {
+    const { m } = await open();
+    const panel = m.host.querySelector<HTMLElement>('[role="group"][aria-label="Account"]');
+    expect(Number(panel?.style.zIndex)).toBeLessThan(50);
+  });
+
   it("no_axe_violations_open", async () => {
     const { m } = await open();
     expect(await axeFindings(m.host)).toEqual([]);

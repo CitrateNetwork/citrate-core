@@ -12,6 +12,10 @@ import type { Store } from "./store";
 import { HighControlToggle } from "./highControlToggle";
 import { LogoutButton } from "./session/LogoutButton";
 
+/** Below every scrim (ceremonies, wallet review, update and network gates start at 50), so an open
+ *  menu never sits on top of a signing review. */
+export const HEADER_PANEL_Z = 40;
+
 export type AccountMenuStore = Pick<Store, "identity" | "authLogout" | "setState" | "save">;
 
 export function AccountMenu({ store, s }: { store: AccountMenuStore; s: AppState }) {
@@ -60,7 +64,7 @@ export function AccountMenu({ store, s }: { store: AccountMenuStore; s: AppState
           id={id}
           role="group"
           aria-label="Account"
-          style={{ position: "absolute", right: 0, top: "calc(100% + 6px)", zIndex: 1100, width: 280, padding: 14, display: "flex", flexDirection: "column", gap: 12, background: "var(--bg-1)", border: "1px solid var(--line-1)", borderRadius: 10, boxShadow: "0 8px 24px rgba(0,0,0,.18)" }}
+          style={{ position: "absolute", right: 0, top: "calc(100% + 6px)", zIndex: HEADER_PANEL_Z, width: 280, padding: 14, display: "flex", flexDirection: "column", gap: 12, background: "var(--bg-1)", border: "1px solid var(--line-1)", borderRadius: 10, boxShadow: "0 8px 24px rgba(0,0,0,.18)" }}
         >
           <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
             <span style={{ fontSize: 13, fontWeight: 500 }}>{P.name}</span>
