@@ -6,8 +6,9 @@
 //! - macOS: `socketfilterfw --getglobalstate`, `--getblockall`, `--listapps` (checked on macOS 15:
 //!   "Firewall is enabled. (State = 1)", "... block all state set to enabled.", and per app
 //!   "<n> : <path>" then "(Allow incoming connections)" or "(Block incoming connections)").
-//! - Windows and Linux: not read yet (L7-WP04b adds `netsh ... show rule` and `ufw status`), so
-//!   every state there is unknown; the guidance steps are given either way.
+//! - Windows: `netsh advfirewall firewall show rule name=all dir=in verbose` (English field names;
+//!   any other layout reads as unknown). Not yet run on a Windows machine: fixture-tested only.
+//! - Linux: `ufw status verbose`, which normally needs root; then the state is unknown.
 //!
 //! A state is `allowed` only when the firewall says so (it is off, or a rule lets the program or
 //! port in). Anything not read, not matched or not understood is `unknown`, never `allowed`.
@@ -26,6 +27,20 @@ pub(crate) const MAC_FW: &str = "/usr/libexec/ApplicationFirewall/socketfilterfw
 /// The only argv lists passed to [`MAC_FW`].
 pub(crate) const MAC_ARGS: [&[&str]; 3] =
     [&["--getglobalstate"], &["--getblockall"], &["--listapps"]];
+/// The only argv passed to `netsh`.
+pub(crate) const WIN_ARGS: [&str; 7] = [
+    "advfirewall",
+    "firewall",
+    "show",
+    "rule",
+    "name=all",
+    "dir=in",
+    "verbose",
+];
+/// The only argv passed to `ufw`.
+pub(crate) const UFW_ARGS: [&str; 2] = ["status", "verbose"];
+/// Where `ufw` is looked for (never through PATH).
+const UFW_PATHS: [&str; 2] = ["/usr/sbin/ufw", "/sbin/ufw"];
 /// Deadline per probe command.
 pub(crate) const PROBE_TIMEOUT: Duration = Duration::from_secs(4);
 /// Largest probe output read (a machine with many rules prints a few hundred KiB).
@@ -75,6 +90,13 @@ pub(crate) enum PortSpec {
 }
 
 impl PortSpec {
+    fn bounds(self) -> (u16, u16) {
+        match self {
+            PortSpec::One(p) => (p, p),
+            PortSpec::Range([a, b]) => (a, b),
+        }
+    }
+
     /// The `ufw` spelling (`4210`, `4211:5234`).
     fn ufw(self) -> String {
         match self {
@@ -164,10 +186,37 @@ pub(crate) struct MacFw {
     pub apps: Vec<(String, bool)>,
 }
 
+/// One inbound-relevant Windows firewall rule.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct WinRule {
+    pub program: String,
+    pub enabled: bool,
+    pub inbound: bool,
+    pub allow: bool,
+}
+
+/// A `ufw` rule line: port range, protocol (None = both), allow or deny.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct UfwRule {
+    pub ports: (u16, u16),
+    pub proto: Option<Proto>,
+    pub allow: bool,
+}
+
+/// `ufw status verbose`, as read.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Ufw {
+    pub active: Option<bool>,
+    pub default_incoming_allowed: Option<bool>,
+    pub rules: Vec<UfwRule>,
+}
+
 /// What the probe read on this OS.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Reading {
     Macos(MacFw),
+    Windows(Vec<WinRule>),
+    Linux(Ufw),
     /// Nothing could be read.
     None,
 }
@@ -235,6 +284,50 @@ pub(crate) fn parse_mac_listapps(text: &str) -> Vec<(String, bool)> {
     out
 }
 
+pub(crate) fn parse_windows_rules(text: &str) -> Vec<WinRule> {
+    // RED seam: no behavior.
+    let _ = text;
+    Vec::new()
+}
+
+fn parse_ufw_rule(line: &str) -> Option<UfwRule> {
+    let mut it = line.split_whitespace();
+    let target = it.next()?;
+    if line.contains("(v6)") {
+        // The v6 copy of a v4 rule says nothing new for these hints.
+        return None;
+    }
+    let allow = match it.next()? {
+        "ALLOW" => true,
+        "DENY" | "REJECT" => false,
+        _ => return None,
+    };
+    let (ports, proto) = match target.split_once('/') {
+        Some((p, "tcp")) => (p, Some(Proto::Tcp)),
+        Some((p, "udp")) => (p, Some(Proto::Udp)),
+        Some(_) => return None,
+        None => (target, None),
+    };
+    let ports = match ports.split_once(':') {
+        Some((a, b)) => (a.parse().ok()?, b.parse().ok()?),
+        None => {
+            let p = ports.parse().ok()?;
+            (p, p)
+        }
+    };
+    Some(UfwRule {
+        ports,
+        proto,
+        allow,
+    })
+}
+
+pub(crate) fn parse_ufw(text: &str) -> Ufw {
+    // RED seam: no behavior.
+    let _ = text;
+    Ufw::default()
+}
+
 fn mac_state(fw: &MacFw, program: Program, path: Option<&Path>) -> FwState {
     match (fw.enabled, fw.block_all) {
         (Some(false), _) => return FwState::Allowed,
@@ -253,6 +346,48 @@ fn mac_state(fw: &MacFw, program: Program, path: Option<&Path>) -> FwState {
     match listed {
         Some((_, true)) => FwState::Allowed,
         Some((_, false)) => FwState::Blocked,
+        None => FwState::Unknown,
+    }
+}
+
+fn windows_state(rules: &[WinRule], path: Option<&Path>) -> FwState {
+    let Some(path) = path.and_then(Path::to_str) else {
+        return FwState::Unknown;
+    };
+    let mine = rules
+        .iter()
+        .filter(|r| r.enabled && r.inbound && r.program.eq_ignore_ascii_case(path));
+    let mut state = FwState::Unknown;
+    for r in mine {
+        if !r.allow {
+            return FwState::Blocked;
+        }
+        state = FwState::Allowed;
+    }
+    state
+}
+
+fn ufw_state(u: &Ufw, port: PortSpec, proto: Proto) -> FwState {
+    match u.active {
+        Some(false) => return FwState::Allowed,
+        None => return FwState::Unknown,
+        Some(true) => {}
+    }
+    let (lo, hi) = port.bounds();
+    let rules: Vec<&UfwRule> = u
+        .rules
+        .iter()
+        .filter(|r| r.proto.is_none_or(|p| p == proto) && r.ports.0 <= lo && hi <= r.ports.1)
+        .collect();
+    if rules.iter().any(|r| !r.allow) {
+        return FwState::Blocked;
+    }
+    if !rules.is_empty() {
+        return FwState::Allowed;
+    }
+    match u.default_incoming_allowed {
+        Some(true) => FwState::Allowed,
+        Some(false) => FwState::Blocked,
         None => FwState::Unknown,
     }
 }
@@ -305,6 +440,8 @@ pub(crate) fn hints(os: Os, reading: &Reading, paths: &ProgramPaths) -> Vec<Fire
         for proto in e.protos {
             let state = match reading {
                 Reading::Macos(fw) => mac_state(fw, e.program, paths.of(e.program)),
+                Reading::Windows(rules) => windows_state(rules, paths.of(e.program)),
+                Reading::Linux(u) => ufw_state(u, e.port, *proto),
                 Reading::None => FwState::Unknown,
             };
             let program = program_name(os, e.program);
@@ -368,7 +505,7 @@ fn run_capped(program: &Path, args: &[&str]) -> Option<String> {
     status.filter(|s| s.success()).map(|_| text)
 }
 
-/// Read this OS's firewall. Blocking (up to three 4 s probes on macOS): call off the main thread.
+/// Read this OS's firewall. Blocking (up to three 4 s probes): call off the main thread.
 pub(crate) fn probe(os: Os) -> Reading {
     match os {
         Os::Macos => {
@@ -383,17 +520,31 @@ pub(crate) fn probe(os: Os) -> Reading {
                 apps: l.as_deref().map(parse_mac_listapps).unwrap_or_default(),
             })
         }
-        // The Windows (`netsh ... show rule`) and Linux (`ufw status`) readers are L7-WP04b; until
-        // then those states are unknown, never allowed.
-        Os::Windows | Os::Linux => Reading::None,
+        Os::Windows => {
+            let root = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
+            let netsh = PathBuf::from(root).join("System32").join("netsh.exe");
+            match run_capped(&netsh, &WIN_ARGS) {
+                Some(t) => Reading::Windows(parse_windows_rules(&t)),
+                None => Reading::None,
+            }
+        }
+        Os::Linux => {
+            let Some(ufw) = UFW_PATHS.iter().map(Path::new).find(|p| p.is_file()) else {
+                return Reading::None;
+            };
+            match run_capped(ufw, &UFW_ARGS) {
+                Some(t) => Reading::Linux(parse_ufw(&t)),
+                None => Reading::None,
+            }
+        }
     }
 }
 
 /// **Command: net_firewall_hints** (L7 section 3.1, P(WP04)). Which programs and ports this
 /// machine's firewall should let in for linking machines, and what the firewall says now.
-/// Data source: on macOS the application firewall read through fixed read-only argv
-/// (`socketfilterfw` get/list; Windows and Linux read as unknown until L7-WP04b) and the section
-/// 3.7 port table; program paths from the app's own executable and the bundled sidecar resolvers.
+/// Data source: the OS firewall read through fixed read-only argv (`socketfilterfw` get/list,
+/// `netsh ... show rule`, `ufw status verbose`) and the section 3.7 port table; program paths from
+/// the app's own executable and the bundled sidecar resolvers.
 #[tauri::command]
 pub async fn net_firewall_hints(app: tauri::AppHandle) -> Result<Vec<FirewallHint>, String> {
     crate::blocking::off_main(move || {
