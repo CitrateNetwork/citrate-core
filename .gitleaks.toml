@@ -35,6 +35,6 @@ targetRules = ["generic-api-key"]
 regexes = ['''^FIXTURE-WP06-(AT|GH|RT)$''']
 
 [[allowlists]]
-description = "L0-WP10b (citrate-pqc intake): in Cargo.lock the generic-api-key rule reads the crates.io package name libcrux-sha3 (a public Cryspen crate, listed in a dependencies array after a checksum line) as a secret. The entry applies only to the generic-api-key rule and only to a secret that is exactly that package name; every other value, and every other rule, is still checked. Regex-only on the secret because gitleaks 8.30 with condition AND plus a path allows the whole path."
+description = "L0-WP10b (citrate-pqc intake): in Cargo.lock the generic-api-key rule reads the crates.io package names libcrux-sha3 and libcrux-secrets (public Cryspen crates, listed in a dependencies array after a checksum line) as a secret. The entry applies only to the generic-api-key rule and only to a secret that is exactly one of those two package names; every other value, and every other rule, is still checked. Regex-only on the secret because gitleaks 8.30 with condition AND plus a path allows the whole path."
 targetRules = ["generic-api-key"]
-regexes = ['''^libcrux-sha3$''']
+regexes = ['''^libcrux-(sha3|secrets)$''']
