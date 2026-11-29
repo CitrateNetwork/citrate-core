@@ -23,7 +23,7 @@ import "./index";
 describe("L3 card set A", () => {
   it("registers_the_cards_with_live_sources", () => {
     const ids = listSetupCards().map((c) => c.id);
-    expect(ids).toEqual(expect.arrayContaining(["control-level", "node-synced", "local-model", "agent-voice", "join-group"]));
+    expect(ids).toEqual(expect.arrayContaining(["control-level", "node-synced", "local-model", "agent-voice", "agent-setup-check", "join-group"]));
   });
 
   it("every_card_names_a_source_and_progress_is_pure", async () => {
