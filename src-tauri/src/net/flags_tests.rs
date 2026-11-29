@@ -72,21 +72,22 @@ fn the_flag_set_true_keeps_the_localapi_on() {
 }
 
 #[test]
-fn a_flags_file_that_is_not_json_is_reported_and_keeps_the_default() {
+fn a_flags_file_that_is_not_json_is_reported_and_rolls_back() {
     let d = dir();
     write_flags(d.path(), "net.tailscale.localapi=false");
     let (flags, warn) = load_flags(d.path());
-    assert!(flags.tailscale_localapi);
+    assert_eq!(flags, ROLLED_BACK);
+    assert!(!flags.tailscale_localapi);
     let w = warn.expect("a broken flags file is reported");
     assert!(w.contains(FLAGS_FILE), "names the file: {w}");
 }
 
 #[test]
-fn a_flag_that_is_not_a_boolean_is_reported_and_keeps_the_default() {
+fn a_flag_that_is_not_a_boolean_is_reported_and_turns_the_localapi_off() {
     let d = dir();
     write_flags(d.path(), r#"{"net.tailscale.localapi": "false"}"#);
     let (flags, warn) = load_flags(d.path());
-    assert!(flags.tailscale_localapi);
+    assert!(!flags.tailscale_localapi);
     let w = warn.expect("a wrong-typed flag is reported");
     assert!(w.contains(LOCALAPI_FLAG), "names the flag: {w}");
 }
@@ -100,8 +101,35 @@ fn an_oversized_flags_file_is_refused() {
     );
     write_flags(d.path(), &big);
     let (flags, warn) = load_flags(d.path());
-    assert!(flags.tailscale_localapi);
+    assert_eq!(flags, ROLLED_BACK);
     assert!(warn.is_some());
+}
+
+#[test]
+fn the_nested_form_is_read_the_same_way() {
+    let d = dir();
+    write_flags(d.path(), r#"{"net": {"tailscale": {"localapi": false}}}"#);
+    let (flags, warn) = load_flags(d.path());
+    assert!(!flags.tailscale_localapi);
+    assert!(warn.is_none());
+}
+
+#[test]
+fn a_byte_order_mark_is_skipped() {
+    let d = dir();
+    write_flags(d.path(), "\u{feff}{\"net.tailscale.localapi\": false}");
+    let (flags, warn) = load_flags(d.path());
+    assert!(!flags.tailscale_localapi);
+    assert!(warn.is_none(), "{warn:?}");
+}
+
+#[test]
+fn something_other_than_a_file_at_the_path_is_reported_and_rolls_back() {
+    let d = dir();
+    std::fs::create_dir_all(d.path().join(FLAGS_DIR).join(FLAGS_FILE)).expect("mkdir");
+    let (flags, warn) = load_flags(d.path());
+    assert_eq!(flags, ROLLED_BACK);
+    assert!(warn.expect("reported").contains("not a regular file"));
 }
 
 #[test]

@@ -230,16 +230,19 @@ pub fn pick(
 ) -> (TailscaleReport, TailscaleVia) {
     match local {
         Ok(r) => (r, TailscaleVia::Localapi),
-        Err(_) => {
-            let r = cli();
-            let via = if r.state == TsState::NotInstalled {
-                TailscaleVia::None
-            } else {
-                TailscaleVia::Cli
-            };
-            (r, via)
-        }
+        Err(_) => from_cli(cli),
     }
+}
+
+/// The CLI's reading, and `cli` or `none` (no CLI found) as its source.
+fn from_cli(cli: impl FnOnce() -> TailscaleReport) -> (TailscaleReport, TailscaleVia) {
+    let r = cli();
+    let via = if r.state == TsState::NotInstalled {
+        TailscaleVia::None
+    } else {
+        TailscaleVia::Cli
+    };
+    (r, via)
 }
 
 /// [`pick`], honoring the L7-WP06 rollback flag: with `net.tailscale.localapi=false` the LocalAPI
@@ -252,10 +255,7 @@ pub(crate) fn pick_with(
     if flags.tailscale_localapi {
         pick(local(), cli)
     } else {
-        pick(
-            Err(crate::fleet::net::tailscale_local::LocalApiError::NotFound),
-            cli,
-        )
+        from_cli(cli)
     }
 }
 

@@ -13,10 +13,14 @@
 //! (through `fleet_tailscale::pick_with`); a later reader (the `whois` auto-fill, L7-WP07) must
 //! check this flag too.
 //!
-//! No file is the normal case (every flag at its default). A file that cannot be read, is not a
-//! JSON object, is larger than [`MAX_FLAGS_BYTES`], or holds a flag of the wrong type keeps the
-//! defaults and returns a warning naming the problem, so a typo is visible in the log instead of
-//! silently doing nothing. Unknown keys are ignored.
+//! The nested form `{"net": {"tailscale": {"localapi": false}}}` is read the same way, and a UTF-8
+//! byte order mark is skipped.
+//!
+//! No file is the normal case (every flag at its default). A file that is not a regular file,
+//! cannot be read, is not a JSON object, is larger than [`MAX_FLAGS_BYTES`], or holds a flag of the
+//! wrong type rolls everything back to the older paths ([`ROLLED_BACK`]) and returns a warning
+//! naming the problem: whoever wrote the file meant to turn something off, so a typo fails toward
+//! the proven path, and the log says why. Unknown keys are ignored.
 
 use std::io::Read;
 use std::path::Path;
@@ -45,65 +49,74 @@ impl Default for NetFlags {
     }
 }
 
+/// The flags used when the file exists but cannot be used as written: every L7 path rolled back
+/// to its older one. The file's only job is rolling a path back, so a member or support person who
+/// wrote one meant to turn something off; the older path is the proven one.
+pub(crate) const ROLLED_BACK: NetFlags = NetFlags {
+    tailscale_localapi: false,
+};
+
 /// Read `<app_data>/net/flags.json`. Returns the flags and, when the file exists but could not be
-/// used as written, a warning in plain words (the defaults are kept for anything unusable).
+/// used as written, a warning in plain words (everything is then rolled back, [`ROLLED_BACK`]).
 pub(crate) fn load_flags(app_data: &Path) -> (NetFlags, Option<String>) {
     let path = app_data.join(FLAGS_DIR).join(FLAGS_FILE);
-    let file = match std::fs::File::open(&path) {
-        Ok(f) => f,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (NetFlags::default(), None),
-        Err(e) => {
-            return (
-                NetFlags::default(),
-                Some(format!(
-                    "{FLAGS_DIR}/{FLAGS_FILE} could not be read ({}); using defaults",
-                    e.kind()
-                )),
-            )
-        }
-    };
-    let mut buf = Vec::new();
-    if let Err(e) = file.take(MAX_FLAGS_BYTES as u64 + 1).read_to_end(&mut buf) {
-        return (
-            NetFlags::default(),
+    let unusable = |why: String| {
+        (
+            ROLLED_BACK,
             Some(format!(
-                "{FLAGS_DIR}/{FLAGS_FILE} could not be read ({}); using defaults",
-                e.kind()
+                "{FLAGS_DIR}/{FLAGS_FILE} {why}; using the older paths (LocalAPI off)"
             )),
-        );
+        )
+    };
+    // Only a regular file is opened (a named pipe at this path would block the open).
+    match std::fs::metadata(&path) {
+        Ok(m) if m.is_file() => {}
+        Ok(_) => return unusable("is not a regular file".into()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (NetFlags::default(), None),
+        Err(e) => return unusable(format!("could not be read ({})", e.kind())),
+    }
+    let mut buf = Vec::new();
+    let read = std::fs::File::open(&path)
+        .and_then(|f| f.take(MAX_FLAGS_BYTES as u64 + 1).read_to_end(&mut buf));
+    if let Err(e) = read {
+        return unusable(format!("could not be read ({})", e.kind()));
     }
     if buf.len() > MAX_FLAGS_BYTES {
-        return (
-            NetFlags::default(),
-            Some(format!(
-                "{FLAGS_DIR}/{FLAGS_FILE} is larger than {MAX_FLAGS_BYTES} bytes; using defaults"
-            )),
-        );
+        return unusable(format!("is larger than {MAX_FLAGS_BYTES} bytes"));
     }
     parse_flags(&buf)
 }
 
-/// Parse the flags file's bytes (see the module docs for the format).
+/// Parse the flags file's bytes (see the module docs for the format). A UTF-8 byte order mark
+/// (Windows Notepad) is skipped.
 pub(crate) fn parse_flags(bytes: &[u8]) -> (NetFlags, Option<String>) {
-    let mut flags = NetFlags::default();
+    let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
     let obj = match serde_json::from_slice::<serde_json::Value>(bytes) {
         Ok(serde_json::Value::Object(m)) => m,
         _ => {
             return (
-                flags,
+                ROLLED_BACK,
                 Some(format!(
-                    "{FLAGS_DIR}/{FLAGS_FILE} is not a JSON object like {{\"{LOCALAPI_FLAG}\": false}}; using defaults"
+                    "{FLAGS_DIR}/{FLAGS_FILE} is not a JSON object like {{\"{LOCALAPI_FLAG}\": false}}; \
+                     using the older paths (LocalAPI off)"
                 )),
             )
         }
     };
+    // The flat dotted key, or the same path written as nested objects.
+    let nested = obj
+        .get("net")
+        .and_then(|v| v.get("tailscale"))
+        .and_then(|v| v.get("localapi"));
+    let mut flags = NetFlags::default();
     let mut warn = None;
-    match obj.get(LOCALAPI_FLAG) {
+    match obj.get(LOCALAPI_FLAG).or(nested) {
         None => {}
         Some(serde_json::Value::Bool(b)) => flags.tailscale_localapi = *b,
         Some(_) => {
+            flags.tailscale_localapi = false;
             warn = Some(format!(
-                "{FLAGS_DIR}/{FLAGS_FILE}: {LOCALAPI_FLAG} must be true or false; using the default (true)"
+                "{FLAGS_DIR}/{FLAGS_FILE}: {LOCALAPI_FLAG} must be true or false; turning the LocalAPI off"
             ))
         }
     }
