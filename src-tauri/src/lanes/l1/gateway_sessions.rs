@@ -29,8 +29,8 @@
 use super::mcp_gateway::{self, McpGateway, NodeToggle, RunningGateway, SERVER_NAME};
 use crate::node_mcp::NodeMcpState;
 use crate::node_mcp_approvals::ApprovalInbox;
-use crate::node_mcp_live::LiveBackend;
 use crate::node_mcp_http::MCP_PATH;
+use crate::node_mcp_live::LiveBackend;
 use crate::node_mcp_protocol::McpCore;
 use serde_json::{json, Value};
 use std::collections::HashMap;
