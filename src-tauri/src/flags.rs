@@ -284,7 +284,8 @@ fn is_cfg_test(attrs: &[syn::Attribute]) -> bool {
 /// Crate-wide, on every source's tokens (comments and spacing gone, `r#` read through, strings
 /// are literals): what could change a bare listed macro or a [`USE_CRATES`] path in a flag's
 /// file. A `macro_rules!` with a reserved name (textual scope reaches every module declared
-/// after it) or with a name a macro fills in (`macro_rules! $n`), any `macro_use`,
+/// after it) or with a name a macro fills in (`macro_rules! $n`), a macro called through a
+/// metavariable (`$name!`, which can be `include` or `macro_rules`), any `macro_use`,
 /// `extern crate self`, `extern crate .. as` a [`USE_CRATES`] name, an include of anything but
 /// a literal `.rs` path under `src-tauri/src/` with no `..` and only `[A-Za-z0-9_./-]` (other
 /// text is never scanned; an include in a macro body resolves against the call site's file, so
@@ -304,6 +305,14 @@ pub(crate) fn macro_shadows(sources: &[(String, String)]) -> Vec<String> {
             if let TokenTree::Group(g) = tt {
                 walk(file, g.stream(), out);
                 continue;
+            }
+            // `$i!(..)`: a macro named by a metavariable can be `include` or `macro_rules` from the
+            // caller, run on text this scan never checks (the K6 scan refuses it for the same
+            // reason, commands/mod.rs).
+            if punct(k, '$') && ident(k + 1).is_some() && punct(k + 2, '!') {
+                out.push(format!(
+                    "{file}: a macro called through a metavariable (`$name!`)"
+                ));
             }
             match ident(k).as_deref() {
                 Some("macro_use") => out.push(format!(
@@ -513,7 +522,8 @@ fn path_mount_problems(file: &str, src: &str) -> Vec<String> {
     /// `in_macro`: `ts` is (inside) a macro body or a macro call's tokens, where text this scan
     /// cannot expand turns into items. Review of #1020: B1 (the attribute's `#` arrives as a token)
     /// and B2 (the `path` name arrives in a variable) both build a `#[path]` there, and only a `mod`
-    /// item takes one, so no `mod` and no `path =` is written inside a macro.
+    /// item takes one, so no `mod`, no `path =` and no `${..}` is written inside a macro (a
+    /// `name!(..)` call, a `macro_rules!` body, or a `macro name(..) {..}`).
     fn walk(file: &str, ts: TokenStream, in_macro: bool, out: &mut Vec<String>) {
         let tts: Vec<TokenTree> = ts.into_iter().collect();
         // The group after `name!` or `macro_rules! name`, and the groups of a `macro name(..) {..}`
