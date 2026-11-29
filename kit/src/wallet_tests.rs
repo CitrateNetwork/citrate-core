@@ -1851,6 +1851,38 @@ fn k6_no_module_or_include_reaches_outside_the_scanned_trees() {
     assert!(seen > 30, "positive control: the scan saw the in-tree includes ({seen})");
 }
 
+/// Core #1020 rounds 5 and 6 found the same gap here: a macro can take `include` (or the `!`) from
+/// its caller as plain tokens and run it on a literal the scan never reads, and a macro can emit a
+/// `mod` that carries any `#[path]` (its `#` arriving as a token). Inside a macro body or call,
+/// `include` and `mod` are therefore unresolvable.
+#[test]
+fn k6_module_refs_refuse_include_and_mod_inside_macro_tokens() {
+    for src in [
+        "macro_rules! m { ($i:tt $b:tt $g:tt) => { $i $b (\"/tmp/x.rs\"); }; }\nm!(include ! (\"ok.rs\"));\n",
+        "macro_rules! m { ($($s:ident)* ! $g:tt) => { $($s)* ! (\"/tmp/x.rs\"); }; }\nm!(include ! (\"ok.rs\"));\n",
+        "macro_rules! m { ($i:tt $b:tt $g:tt) => { $i $b (\"/tmp/x.rs\"); }; }\nm!(r#include ! (\"ok.rs\"));\n",
+        "macro_rules! m { ($h:tt) => { $h [path = \"/tmp/x.rs\"] mod helper; }; }\nm!(#);\n",
+        "macro_rules! m { ($n:ident) => { mod $n; }; }\nm!(helper);\n",
+        "macro_rules! m { ($n:ident) => { r#mod $n; }; }\nm!(helper);\n",
+        "outer! { mod inner; }\n",
+    ] {
+        assert!(
+            k6_module_refs(src).iter().any(Option::is_none),
+            "unresolvable: {src}"
+        );
+    }
+    // Not macros: keyword-`!` forms, and an in-tree include at the top level or in a test module.
+    for src in [
+        "fn f(x: bool) { if !x { let _ = 1; } while !x { break; } }\nmod tests { include!(\"t.rs\"); }\n",
+        "#[cfg(test)]\nmod t { include!(\"t_tests.rs\"); }\n",
+    ] {
+        assert!(
+            k6_module_refs(src).iter().all(Option::is_some),
+            "resolvable: {src}"
+        );
+    }
+}
+
 /// The reference finder and resolver used above, on in-memory sources.
 #[test]
 fn k6_module_refs_flags_out_of_tree_and_unresolvable_forms() {
