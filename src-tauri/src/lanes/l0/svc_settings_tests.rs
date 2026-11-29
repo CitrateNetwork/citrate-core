@@ -193,6 +193,39 @@ fn sysfs_power_supplies_are_read() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// #627 review P3: a peripheral's battery (a wireless mouse: `scope` is `Device`) is not the
+/// machine's power supply; a desktop with one still reads as on AC.
+#[test]
+fn a_device_battery_is_not_the_machines() {
+    let root = tmp("sysfs-device");
+    let d = root.join("hidpp_battery_0");
+    std::fs::create_dir_all(&d).unwrap();
+    for (f, v) in [
+        ("type", "Battery"),
+        ("scope", "Device"),
+        ("capacity", "12"),
+        ("status", "Discharging"),
+    ] {
+        std::fs::write(d.join(f), format!("{v}\n")).unwrap();
+    }
+    let s = read_sysfs(&root);
+    assert_eq!(
+        (s.on_ac, s.battery_pct, s.has_battery),
+        (Some(true), None, false)
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// #627 review P1: the local hour comes from safe code (the kit guard pins every
+/// `allow(unsafe_code)` in the app crate; this module adds none).
+#[test]
+fn this_module_adds_no_unsafe() {
+    let src = include_str!("svc_settings.rs");
+    let needle = ["allow(", "unsafe_code)"].concat();
+    assert_eq!(src.matches(needle.as_str()).count(), 0);
+    assert_eq!(src.matches(["mem::", "zeroed"].concat().as_str()).count(), 0);
+}
+
 #[test]
 fn the_local_hour_is_an_hour() {
     assert!(local_hour_now() <= 23);

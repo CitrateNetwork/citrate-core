@@ -93,7 +93,9 @@ describe("background service step", () => {
     expect(host?.querySelector('[data-testid="svc-opt-out"]')?.textContent).toBe(SVC_OPT_OUT_COPY);
   });
 
-  it("turning it off shows the exact sentence and starts the node in the app again", async () => {
+  // #627 review P2: the app's node and kubo come back in Rust (svc_set_enabled), with any failure
+  // in the view's notes; the webview no longer fires a node_start whose error it swallowed.
+  it("turning it off shows the exact sentence; the backend brings the node back", async () => {
     const { io, calls } = scripted(view({ enabled: true, unitInstalled: true }));
     await mount(io, "setup");
     const toggle = host?.querySelector<HTMLInputElement>('[data-testid="svc-toggle"]');
@@ -103,7 +105,7 @@ describe("background service step", () => {
     await act(async () => {
       await new Promise((r) => setTimeout(r, 0));
     });
-    expect(calls.map((c) => c[0])).toEqual(["svc_status", "svc_set_enabled", "node_start"]);
+    expect(calls.map((c) => c[0])).toEqual(["svc_status", "svc_set_enabled"]);
     expect(calls[1][1]).toEqual({ enabled: false });
     expect(host?.querySelector('[data-testid="svc-opt-out"]')?.textContent).toBe(SVC_OPT_OUT_COPY);
   });
