@@ -28,7 +28,7 @@
 //! quarantined (turning the flag off never widens anything). Keyless (Rule 3).
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
 use serde::{Deserialize, Serialize};
@@ -322,11 +322,21 @@ fn confirmation_id() -> String {
     hex::encode(b)
 }
 
+/// How the store puts bytes on disk: the owner-only atomic write in the app.
+pub(crate) type WriteFn = fn(&Path, &[u8]) -> std::io::Result<()>;
+
+/// The owner-only atomic write (`atomic_file::stage_secret` then `commit_staged`).
+fn atomic_write(file: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let staged = crate::atomic_file::stage_secret(file, bytes)?;
+    crate::atomic_file::commit_staged(&staged, file)
+}
+
 /// The member's level store.
 #[derive(Clone, Debug)]
 pub struct LevelStore {
     dir: PathBuf,
     enabled: bool,
+    write: WriteFn,
 }
 
 impl LevelStore {
@@ -335,7 +345,15 @@ impl LevelStore {
         LevelStore {
             dir: dir.into(),
             enabled: true,
+            write: atomic_write,
         }
+    }
+
+    /// The same store writing through `write` (tests drive disk failures with it).
+    #[cfg(test)]
+    pub(crate) fn with_write(mut self, write: WriteFn) -> Self {
+        self.write = write;
+        self
     }
 
     /// The same store with the rollback flag set to `on`.
@@ -440,10 +458,7 @@ impl LevelStore {
     }
 
     fn write_raw(&self, bytes: &[u8]) -> Result<(), StoreError> {
-        let file = self.file();
-        let staged = crate::atomic_file::stage_secret(&file, bytes)
-            .map_err(|_| StoreError::Io("cannot write the HIC levels".into()))?;
-        crate::atomic_file::commit_staged(&staged, &file)
+        (self.write)(&self.file(), bytes)
             .map_err(|_| StoreError::Io("cannot write the HIC levels".into()))
     }
 

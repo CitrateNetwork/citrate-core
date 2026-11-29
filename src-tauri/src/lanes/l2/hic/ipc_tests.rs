@@ -12,7 +12,7 @@ use super::ipc::{
 use super::level::HicLevel;
 use super::record::{KIND_LEVEL_CHANGED, KIND_QUARANTINE};
 use super::store::{LevelSource, LevelStore};
-use super::store_tests::{tmp, Rec};
+use super::store_tests::{never_write, tmp, Rec};
 
 const NOW: u64 = 1_700_000_000_000;
 
@@ -348,4 +348,83 @@ fn stop_all_is_unconditional() {
     };
     assert_eq!(stop_all(&off, &Rec::default(), &ev, &ok, NOW).error, None);
     assert_eq!(*ok.calls.lock().unwrap_or_else(|e| e.into_inner()), 1);
+}
+
+/// A stopper that notes what the store and the records said when it was called.
+struct OrderStopper<'a> {
+    store: &'a LevelStore,
+    rec: &'a Rec,
+    seen: Mutex<Vec<(HicLevel, usize)>>,
+}
+
+impl SessionStopper for OrderStopper<'_> {
+    fn stop_all_sessions(&self) -> Result<(), String> {
+        self.seen.lock().unwrap_or_else(|e| e.into_inner()).push((
+            level_view(self.store, Some("s1")).level,
+            self.rec.kinds().len(),
+        ));
+        Ok(())
+    }
+}
+
+#[test]
+fn stop_all_stops_the_agents_before_it_touches_the_store() {
+    // 04 section 5 (immediate): the agent processes are stopped first, so a slow disk, a held
+    // store lock or a slow record can never keep an agent running.
+    let s = LevelStore::new(tmp("stop-first"));
+    let rec = Rec::default();
+    let ev = Events::default();
+    to_hic3(&s, &rec, &ev, "s1");
+    let recorded = rec.kinds().len();
+    let stopper = OrderStopper {
+        store: &s,
+        rec: &rec,
+        seen: Mutex::new(Vec::new()),
+    };
+    let v = stop_all(&s, &rec, &ev, &stopper, NOW + 4);
+    assert_eq!(v.error, None);
+    assert_eq!(
+        *stopper.seen.lock().unwrap_or_else(|e| e.into_inner()),
+        [(HicLevel::Sandboxed, recorded)],
+        "stopped before any mark or record"
+    );
+    assert_eq!(level_view(&s, Some("s1")).level, HicLevel::Quarantined);
+}
+
+#[test]
+fn stop_all_announces_nothing_it_could_not_save() {
+    // The kill switch never overstates: when the marks cannot be saved, the agents are still
+    // stopped, the error is reported, and no event, count or record claims a quarantine.
+    let dir = tmp("stop-nosave");
+    let s = LevelStore::new(dir.clone());
+    let rec = Rec::default();
+    let ev = Events::default();
+    let c = s.default_set_prepare("3", NOW).expect("prepare");
+    default_set_confirm(&s, &rec, &ev, &c.id, NOW + 1).expect("answer");
+    to_hic3(&s, &rec, &ev, "s1");
+    let before = std::fs::read(s.file()).expect("file");
+    let broken = LevelStore::new(dir).with_write(never_write);
+    let rec2 = Rec::default();
+    let ev2 = Events::default();
+    let stopper = Stopper {
+        calls: Mutex::new(0),
+        fail: false,
+    };
+    let v = stop_all(&broken, &rec2, &ev2, &stopper, NOW + 5);
+    assert_eq!(*stopper.calls.lock().unwrap_or_else(|e| e.into_inner()), 1);
+    assert!(v.error.is_some(), "the store error is reported");
+    assert_eq!(v.stopped_sessions, 0);
+    assert!(ev2
+        .quarantined
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .is_empty());
+    assert!(ev2
+        .changed
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .is_empty());
+    assert!(rec2.kinds().is_empty(), "no record claims a quarantine");
+    assert_eq!(std::fs::read(s.file()).expect("file"), before);
+    assert_eq!(level_view(&s, Some("s1")).level, HicLevel::Sandboxed);
 }

@@ -1,6 +1,6 @@
 //! L2-WP04 level store: fail-closed load, transitions, prepare/confirm, migration, flag.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 
@@ -707,4 +707,127 @@ fn pending_confirmations_are_bounded() {
     assert_eq!(pending_count(&s.file()), MAX_PENDING);
     assert!(s.lower_confirm(&first.id, NOW + 1, &rec).is_err());
     assert_eq!(level(&s, "p0"), HicLevel::ApproveEach);
+}
+
+// ---- lead decision on #955: a failed save never leaves a change in force or claims one ----
+
+/// A disk that writes the file and then fails (the parent folder sync after the rename).
+pub(super) fn write_then_fail(file: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    if let Some(d) = file.parent() {
+        std::fs::create_dir_all(d)?;
+    }
+    std::fs::write(file, bytes)?;
+    Err(std::io::Error::other(
+        "the folder sync failed after the rename",
+    ))
+}
+
+/// A disk that refuses every write.
+pub(super) fn never_write(_file: &Path, _bytes: &[u8]) -> std::io::Result<()> {
+    Err(std::io::Error::other("the disk is full"))
+}
+
+#[test]
+fn a_lowering_whose_save_fails_after_the_rename_is_put_back() {
+    // H-8: a confirmed lowering is in force only once it is recorded. A save that fails after
+    // the new file is already in place must put the old one back, and record nothing.
+    let dir = tmp("save-after-rename");
+    let broken = LevelStore::new(dir.clone()).with_write(write_then_fail);
+    let rec = Rec::default();
+    let c = broken.lower_prepare("s1", "3", NOW).expect("prepare");
+    assert!(matches!(
+        broken.lower_confirm(&c.id, NOW + 1, &rec),
+        Err(StoreError::Io(_))
+    ));
+    assert_eq!(level(&broken, "s1"), HicLevel::ApproveEach, "put back");
+    assert!(
+        !broken.file().exists(),
+        "a file that did not exist is removed again"
+    );
+    assert!(rec.kinds().is_empty(), "nothing recorded");
+
+    // With a stored file: the bytes are put back exactly.
+    let s = LevelStore::new(dir.clone());
+    s.raise_control("s1", "0", NOW + 2, &rec).expect("raise");
+    let before = std::fs::read(s.file()).expect("file");
+    let recorded = rec.kinds().len();
+    let c = broken.lower_prepare("s1", "1", NOW + 3).expect("prepare");
+    assert!(broken.lower_confirm(&c.id, NOW + 4, &rec).is_err());
+    assert_eq!(
+        std::fs::read(s.file()).expect("file"),
+        before,
+        "byte for byte"
+    );
+    assert_eq!(level(&s, "s1"), HicLevel::Observe);
+    assert_eq!(rec.kinds().len(), recorded, "nothing recorded");
+
+    // The setup answer shares the confirmation path.
+    let c = broken.default_set_prepare("3", NOW + 5).expect("prepare");
+    assert!(broken.default_set_confirm(&c.id, NOW + 6, &rec).is_err());
+    assert_eq!(
+        std::fs::read(s.file()).expect("file"),
+        before,
+        "byte for byte"
+    );
+}
+
+/// A recorder that, while the store records a change, reads the session's level from another
+/// thread and notes whether that read had to wait.
+struct ReadDuringRecord {
+    store: LevelStore,
+    reader: Mutex<Option<std::thread::JoinHandle<HicLevel>>>,
+    waited: Mutex<Option<bool>>,
+}
+
+impl ChangeRecorder for ReadDuringRecord {
+    fn record(&self, _ev: HicEvent, _now_ms: u64) -> Result<(), String> {
+        let s = self.store.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let h = std::thread::spawn(move || {
+            let l = s.read(Some("s1")).0.in_force();
+            let _ = tx.send(());
+            l
+        });
+        let waited = rx
+            .recv_timeout(std::time::Duration::from_millis(300))
+            .is_err();
+        *self.waited.lock().unwrap_or_else(|e| e.into_inner()) = Some(waited);
+        *self.reader.lock().unwrap_or_else(|e| e.into_inner()) = Some(h);
+        Err("the outbox is full".into())
+    }
+}
+
+#[test]
+fn a_read_never_sees_a_change_that_is_not_recorded_yet() {
+    // A level read while a confirmation is being recorded waits for it, so it can never see a
+    // lowering that is then put back.
+    let s = store("read-during-record");
+    let rec = ReadDuringRecord {
+        store: s.clone(),
+        reader: Mutex::new(None),
+        waited: Mutex::new(None),
+    };
+    let c = s.lower_prepare("s1", "3", NOW).expect("prepare");
+    assert!(matches!(
+        s.lower_confirm(&c.id, NOW + 1, &rec),
+        Err(StoreError::Record(_))
+    ));
+    let seen = rec
+        .reader
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take()
+        .expect("the reader ran")
+        .join()
+        .expect("the reader finished");
+    assert_eq!(
+        *rec.waited.lock().unwrap_or_else(|e| e.into_inner()),
+        Some(true),
+        "the read waited for the confirmation to finish"
+    );
+    assert_eq!(
+        seen,
+        HicLevel::ApproveEach,
+        "the put-back level, never HIC-3"
+    );
 }
