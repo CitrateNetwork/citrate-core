@@ -4,7 +4,7 @@
 //! `allow_write_tools`, `mcp_servers.rs`, default `false`).
 //!
 //! A tool is a read only when a trusted source says so: the L6-WP07 matrix row whose pinned
-//! endpoint covers the configured server URL (live anonymous `tools/list` for Gmail, Drive and
+//! endpoint is the configured server URL (live anonymous `tools/list` for Gmail, Drive and
 //! Hugging Face; the publisher's docs for Notion and Stripe). Listed reads are reads; anything
 //! else (listed write, or not listed) is a write. The row is chosen from the configured server
 //! URL, never from a name the caller or the server supplies.
@@ -16,7 +16,6 @@
 
 use url::Url;
 
-use super::discovery::resource_covers;
 use super::flow::split_scopes;
 use crate::mcp_servers::ProbeHints;
 
@@ -43,8 +42,12 @@ pub(crate) const WRITES_OFF: &str =
 pub(crate) struct ProviderTools {
     pub provider: &'static str,
     /// The provider's published MCP endpoint (checked 2026-11-28 against the publisher's docs).
-    /// The row applies only to a configured server URL at or below it on the same origin.
+    /// The row applies only to a configured server URL that is this endpoint ([`endpoint_is`]):
+    /// a path below it or a query on it is another endpoint whose tools were never checked.
     pub server: &'static str,
+    /// Other endpoints the publisher documents as serving the same tool contract, each matched
+    /// the same exact way. None of the 2026-11-28 matrix rows documents one.
+    pub variants: &'static [&'static str],
     pub reads: &'static [&'static str],
     pub writes: &'static [&'static str],
 }
@@ -54,6 +57,7 @@ pub(crate) const PROVIDER_TOOLS: &[ProviderTools] = &[
     ProviderTools {
         provider: "gmail",
         server: "https://gmailmcp.googleapis.com/mcp/v1",
+        variants: &[],
         reads: &[
             "list_drafts",
             "get_draft",
@@ -92,6 +96,7 @@ pub(crate) const PROVIDER_TOOLS: &[ProviderTools] = &[
     ProviderTools {
         provider: "gdrive",
         server: "https://drivemcp.googleapis.com/mcp/v1",
+        variants: &[],
         reads: &[
             "download_file_content",
             "get_file_metadata",
@@ -115,12 +120,14 @@ pub(crate) const PROVIDER_TOOLS: &[ProviderTools] = &[
     ProviderTools {
         provider: "huggingface",
         server: "https://huggingface.co/mcp",
+        variants: &[],
         reads: &["hf_whoami", "hub_repo_search", "hub_repo_details", "hf_fs"],
         writes: &[],
     },
     ProviderTools {
         provider: "notion",
         server: "https://mcp.notion.com/mcp",
+        variants: &[],
         reads: &[
             "notion-search",
             "notion-connector-search",
@@ -136,6 +143,7 @@ pub(crate) const PROVIDER_TOOLS: &[ProviderTools] = &[
     ProviderTools {
         provider: "stripe",
         server: "https://mcp.stripe.com",
+        variants: &[],
         reads: &[
             "stripe_api_search",
             "stripe_api_details",
@@ -155,14 +163,46 @@ pub(crate) const PROVIDER_TOOLS: &[ProviderTools] = &[
     },
 ];
 
-/// The matrix row for the configured server URL: the row whose pinned endpoint covers it (same
-/// scheme, host and port; path at or below). `None` for any other server.
-pub(crate) fn trusted_tools(server: &Url) -> Option<&'static ProviderTools> {
-    PROVIDER_TOOLS.iter().find(|row| {
-        Url::parse(row.server)
-            .map(|pinned| resource_covers(&pinned, server))
-            .unwrap_or(false)
+/// Whether the configured server URL `configured` is the pinned endpoint `pinned`: same scheme,
+/// host and effective port (the `url` crate drops a scheme's default port), and the same path
+/// once one trailing slash is removed from each. A configured URL with a query, a fragment or
+/// user info is never a pinned endpoint, and neither is a path below or beside it. This is
+/// stricter than OAuth resource coverage (`discovery::resource_covers`), which lets a token
+/// serve a path below its resource: a token may, but a tool list is only known for the endpoint
+/// it was read from.
+pub(crate) fn endpoint_is(pinned: &Url, configured: &Url) -> bool {
+    fn path(u: &Url) -> &str {
+        let p = u.path();
+        p.strip_suffix('/').unwrap_or(p)
+    }
+    configured.query().is_none()
+        && configured.fragment().is_none()
+        && configured.username().is_empty()
+        && configured.password().is_none()
+        && pinned.scheme() == configured.scheme()
+        && pinned.host_str().is_some()
+        && pinned.host_str() == configured.host_str()
+        && pinned.port_or_known_default() == configured.port_or_known_default()
+        && path(pinned) == path(configured)
+}
+
+/// The row in `table` whose pinned endpoint or listed variant is the configured server URL.
+pub(crate) fn row_for<'a>(table: &'a [ProviderTools], server: &Url) -> Option<&'a ProviderTools> {
+    table.iter().find(|row| {
+        std::iter::once(row.server)
+            .chain(row.variants.iter().copied())
+            .any(|pinned| {
+                Url::parse(pinned)
+                    .map(|pinned| endpoint_is(&pinned, server))
+                    .unwrap_or(false)
+            })
     })
+}
+
+/// The matrix row for the configured server URL ([`row_for`] over [`PROVIDER_TOOLS`]). `None`
+/// for any other server, including a path below or a query on a pinned endpoint.
+pub(crate) fn trusted_tools(server: &Url) -> Option<&'static ProviderTools> {
+    row_for(PROVIDER_TOOLS, server)
 }
 
 /// Classify `tool` on the configured server at `server`.
@@ -202,7 +242,10 @@ pub(crate) const SCOPE_NOT_GRANTED: &str =
 /// against that grant, so a scope that was never requested blocks as surely as one that was
 /// denied (the record's `missing_scopes` only explains a partial consent to the member). When the
 /// server did not state its grant, a known requirement cannot be shown to be met and the tool is
-/// unavailable. A tool with no known requirement falls through to [`decide`], and a call the
+/// unavailable: an unknown grant stays fail-closed here. The exchange is where an omitted grant
+/// is resolved: a token response without `scope` means the requested scopes were granted
+/// (RFC 6749 section 5.1), and the sealed record carries those requested scopes (PR #861), so a
+/// record sealed by that exchange reaches this check with its grant stated. A tool with no known requirement falls through to [`decide`], and a call the
 /// server then refuses with `insufficient_scope` goes to the step-up notice. `scope_sep` is the
 /// provider's scope separator for that record (`token_source::scope_sep_of`: a comma for Slack,
 /// a space otherwise).

@@ -124,7 +124,7 @@ fn the_matrix_row_is_chosen_by_the_configured_server_url_not_by_a_name() {
             "{lookalike}"
         );
     }
-    // The pinned endpoint, a trailing slash or a path below it, picks its own row.
+    // The pinned endpoint, with or without one trailing slash, picks its own row.
     assert_eq!(
         trusted_tools(&url(GMAIL)).map(|r| r.provider),
         Some("gmail")
@@ -132,10 +132,6 @@ fn the_matrix_row_is_chosen_by_the_configured_server_url_not_by_a_name() {
     assert_eq!(
         trusted_tools(&url("https://mcp.stripe.com/")).map(|r| r.provider),
         Some("stripe")
-    );
-    assert_eq!(
-        trusted_tools(&url("https://huggingface.co/mcp?login")).map(|r| r.provider),
-        Some("huggingface")
     );
     // A read listed for one provider is not a read on another provider's server.
     assert_eq!(
@@ -297,4 +293,133 @@ fn a_required_scope_that_was_never_requested_blocks_the_tool() {
         decide_scoped(&gmail, "search_threads", &none, false, &[], None, " "),
         Decision::Allow
     );
+}
+
+#[test]
+fn a_descendant_path_or_query_variant_does_not_inherit_read_classification() {
+    // Codex P2 on #863 (round 2): the matrix names specific endpoints. A path below one, or the
+    // same path with a query, is an endpoint whose tool contract was never checked.
+    let none = ProbeHints::default();
+    for (variant, tool) in [
+        ("https://mcp.stripe.com/v1/other", "stripe_api_read"),
+        (
+            "https://mcp.stripe.com/fixture-tenant/mcp",
+            "get_balance_summary",
+        ),
+        ("https://mcp.stripe.com/?fixture=1", "stripe_api_read"),
+        ("https://mcp.stripe.com?fixture=1", "stripe_api_read"),
+        (
+            "https://gmailmcp.googleapis.com/mcp/v1/extra",
+            "search_threads",
+        ),
+        (
+            "https://gmailmcp.googleapis.com/mcp/v1?alt=fixture",
+            "search_threads",
+        ),
+        (
+            "https://gmailmcp.googleapis.com/mcp/v1/?alt=fixture",
+            "search_threads",
+        ),
+        ("https://huggingface.co/mcp?login", "hub_repo_search"),
+        ("https://huggingface.co/mcp/fixture", "hub_repo_search"),
+        ("https://mcp.notion.com/mcp/sse", "notion-search"),
+        ("https://mcp.notion.com/mcp#fixture", "notion-search"),
+        ("https://fixture-user@mcp.notion.com/mcp", "notion-search"),
+        ("https://mcp.notion.com/mcp//", "notion-search"),
+    ] {
+        let u = url(variant);
+        assert!(trusted_tools(&u).is_none(), "{variant} matched a row");
+        assert_eq!(classify(&u, tool, &none), ToolClass::Write, "{variant}");
+        assert_eq!(
+            decide(&u, tool, &none, false),
+            Decision::Blocked(WRITES_OFF),
+            "{variant}"
+        );
+    }
+}
+
+#[test]
+fn the_exact_endpoint_and_its_default_port_keep_read_classification() {
+    let none = ProbeHints::default();
+    for (exact, provider, tool) in [
+        (GMAIL, "gmail", "search_threads"),
+        (
+            "https://gmailmcp.googleapis.com/mcp/v1/",
+            "gmail",
+            "search_threads",
+        ),
+        (
+            "https://gmailmcp.googleapis.com:443/mcp/v1",
+            "gmail",
+            "search_threads",
+        ),
+        (DRIVE, "gdrive", "search_files"),
+        (HF, "huggingface", "hub_repo_search"),
+        (
+            "https://HuggingFace.co/mcp/",
+            "huggingface",
+            "hub_repo_search",
+        ),
+        (NOTION, "notion", "notion-search"),
+        (STRIPE, "stripe", "stripe_api_read"),
+        ("https://mcp.stripe.com:443/", "stripe", "stripe_api_read"),
+    ] {
+        let u = url(exact);
+        assert_eq!(
+            trusted_tools(&u).map(|r| r.provider),
+            Some(provider),
+            "{exact}"
+        );
+        assert_eq!(classify(&u, tool, &none), ToolClass::Read, "{exact}");
+        assert_eq!(decide(&u, tool, &none, false), Decision::Allow, "{exact}");
+    }
+}
+
+#[test]
+fn a_listed_variant_endpoint_shares_its_rows_classification() {
+    // A publisher-documented variant serving the same tool contract is listed on the row and
+    // matched as exactly as the pinned endpoint; a path below the variant is not.
+    const TABLE: &[ProviderTools] = &[ProviderTools {
+        provider: "fixture",
+        server: "https://mcp.fixture-provider.example/mcp",
+        variants: &["https://mcp.fixture-provider.example/mcp/readonly"],
+        reads: &["fixture_read"],
+        writes: &["fixture_write"],
+    }];
+    for hit in [
+        "https://mcp.fixture-provider.example/mcp",
+        "https://mcp.fixture-provider.example/mcp/readonly",
+        "https://mcp.fixture-provider.example/mcp/readonly/",
+    ] {
+        assert_eq!(
+            row_for(TABLE, &url(hit)).map(|r| r.provider),
+            Some("fixture"),
+            "{hit}"
+        );
+    }
+    for miss in [
+        "https://mcp.fixture-provider.example/mcp/readonly/x",
+        "https://mcp.fixture-provider.example/mcp/readonly?x=1",
+        "https://mcp.fixture-provider.example/mcp/other",
+        "https://mcp.fixture-provider.example:8443/mcp/readonly",
+        "http://mcp.fixture-provider.example/mcp/readonly",
+    ] {
+        assert!(row_for(TABLE, &url(miss)).is_none(), "{miss} matched");
+    }
+}
+
+#[test]
+fn every_listed_variant_is_https_and_resolves_to_its_own_row() {
+    for row in PROVIDER_TOOLS {
+        for v in row.variants {
+            let pinned = Url::parse(v).expect("variant parses");
+            assert_eq!(pinned.scheme(), "https", "{v}");
+            assert!(pinned.query().is_none(), "{v} carries a query");
+            assert_eq!(
+                trusted_tools(&pinned).map(|r| r.provider),
+                Some(row.provider),
+                "{v}"
+            );
+        }
+    }
 }
