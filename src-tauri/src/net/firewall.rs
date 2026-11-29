@@ -240,7 +240,9 @@ fn mac_state(fw: &MacFw, program: Program, path: Option<&Path>) -> FwState {
         (Some(false), _) => return FwState::Allowed,
         (None, _) => return FwState::Unknown,
         (Some(true), Some(true)) => return FwState::Blocked,
-        _ => {}
+        // Block-all unread: it would override an app's allow entry, so nothing is known.
+        (Some(true), None) => return FwState::Unknown,
+        (Some(true), Some(false)) => {}
     }
     let Some(path) = path else {
         return FwState::Unknown;
@@ -288,11 +290,15 @@ fn steps(os: Os, program: &str, port: PortSpec, proto: Proto) -> Vec<String> {
         ],
         Os::Linux => vec![
             format!(
-                "If you use ufw, allow it from your own networks only, for example: sudo ufw allow from 192.168.0.0/16 to any port {} proto {}",
+                "If you use ufw, allow it from your own local network only, for example: sudo ufw allow from 192.168.0.0/16 to any port {} proto {}",
                 port.ufw(),
                 proto_name(proto)
             ),
-            format!("Or, for every source: sudo ufw allow {}/{}", port.ufw(), proto_name(proto)),
+            format!(
+                "And from your tailnet if you use Tailscale: sudo ufw allow from 100.64.0.0/10 to any port {} proto {}",
+                port.ufw(),
+                proto_name(proto)
+            ),
         ],
     }
 }
@@ -308,6 +314,14 @@ pub(crate) fn hints(os: Os, reading: &Reading, paths: &ProgramPaths) -> Vec<Fire
                 Reading::None => FwState::Unknown,
             };
             let program = program_name(os, e.program);
+            let mut steps = steps(os, program, e.port, *proto);
+            if e.program == Program::App {
+                // L7-WP03: a link uses a port the system picks when 4210 is taken, and says so.
+                steps.push(
+                    "If a pairing link says it uses another port (4210 was taken), allow that port instead."
+                        .to_string(),
+                );
+            }
             out.push(FirewallHint {
                 os,
                 program: program.to_string(),
@@ -316,7 +330,7 @@ pub(crate) fn hints(os: Os, reading: &Reading, paths: &ProgramPaths) -> Vec<Fire
                 proto: *proto,
                 why: e.why.to_string(),
                 state,
-                steps: steps(os, program, e.port, *proto),
+                steps,
             });
         }
     }
@@ -324,8 +338,10 @@ pub(crate) fn hints(os: Os, reading: &Reading, paths: &ProgramPaths) -> Vec<Fire
 }
 
 /// Run `program` with `args` (one of the pinned lists), no stdin, a deadline and an output cap.
-/// `None` when it cannot start, times out, or exits non-zero.
-fn run_capped(program: &Path, args: &[&str]) -> Option<String> {
+/// `None` when it cannot start, does not finish or hand over its output within [`PROBE_TIMEOUT`]
+/// (also when another process keeps its stdout open), exits non-zero, fails to read, or prints
+/// more than [`MAX_PROBE_BYTES`].
+pub(crate) fn run_capped(program: &Path, args: &[&str]) -> Option<String> {
     let mut cmd = Command::new(program);
     cmd.args(args)
         .stdin(Stdio::null())
@@ -340,15 +356,18 @@ fn run_capped(program: &Path, args: &[&str]) -> Option<String> {
     }
     let mut child = cmd.spawn().ok()?;
     let out = child.stdout.take();
-    let reader = std::thread::spawn(move || {
+    let (tx, rx) = std::sync::mpsc::channel::<Option<Vec<u8>>>();
+    std::thread::spawn(move || {
         let mut buf = Vec::new();
-        if let Some(r) = out {
-            let _ = std::io::Read::read_to_end(
-                &mut std::io::Read::take(r, MAX_PROBE_BYTES as u64),
+        // One byte over the cap is read, so an output that passes it is seen and refused.
+        let read = out.map(|r| {
+            std::io::Read::read_to_end(
+                &mut std::io::Read::take(r, MAX_PROBE_BYTES as u64 + 1),
                 &mut buf,
-            );
-        }
-        String::from_utf8_lossy(&buf).into_owned()
+            )
+            .is_ok()
+        });
+        let _ = tx.send((read == Some(true)).then_some(buf));
     });
     let started = Instant::now();
     let status = loop {
@@ -364,8 +383,11 @@ fn run_capped(program: &Path, args: &[&str]) -> Option<String> {
             }
         }
     };
-    let text = reader.join().unwrap_or_default();
-    status.filter(|s| s.success()).map(|_| text)
+    status.filter(|s| s.success())?;
+    // The output, within what is left of the deadline (a grandchild may hold the pipe open).
+    let left = PROBE_TIMEOUT.saturating_sub(started.elapsed());
+    let buf = rx.recv_timeout(left).ok().flatten()?;
+    (buf.len() <= MAX_PROBE_BYTES).then(|| String::from_utf8_lossy(&buf).into_owned())
 }
 
 /// Read this OS's firewall. Blocking (up to three 4 s probes on macOS): call off the main thread.
