@@ -722,6 +722,51 @@ fn revoke_unused(
     req: &AuthRequest,
     grant: &Grant,
 ) {
+    revoke_grant(
+        net,
+        relay,
+        &req.client,
+        req.discovered.auth_server.revocation_endpoint.as_ref(),
+        grant,
+    );
+}
+
+/// A token reply for `client` that may be stored: [`parse_grant_for`], except that a 2xx grant
+/// refused for its tokens (stray tokens, a `token_type` the client cannot use) is revoked first
+/// ([`revoke_grant`]), since nothing will store it. The refresh path uses this.
+pub(crate) fn parse_grant_or_revoke(
+    net: &dyn McpHttp,
+    relay: Option<&dyn RelayTransport>,
+    client: &Client,
+    revocation_endpoint: Option<&url::Url>,
+    status: u16,
+    body: &str,
+) -> Result<Grant, McpAuthError> {
+    let g = decode_grant_for(client, status, body)?;
+    let refused = if !g.stray.is_empty() {
+        Some(AMBIGUOUS_GRANT)
+    } else if !accepts_token_type(client, g.token_type.as_deref()) {
+        Some(NOT_BEARER)
+    } else {
+        None
+    };
+    match refused {
+        Some(code) => {
+            revoke_grant(net, relay, client, revocation_endpoint, &g);
+            Err(McpAuthError::TokenRejected(code))
+        }
+        None => Ok(g),
+    }
+}
+
+/// Revoke every token of `grant` best effort, as [`revoke_unused`] describes, for `client`.
+fn revoke_grant(
+    net: &dyn McpHttp,
+    relay: Option<&dyn RelayTransport>,
+    client: &Client,
+    revocation_endpoint: Option<&url::Url>,
+    grant: &Grant,
+) {
     let mut tokens: Vec<(&str, &'static str)> = Vec::with_capacity(2);
     if let Some(rt) = grant.refresh_token.as_ref().filter(|t| !t.is_blank()) {
         tokens.push((rt.expose(), "refresh_token"));
@@ -732,7 +777,7 @@ fn revoke_unused(
         // the hint optional (the server searches every kind).
         tokens.push((t.expose(), ""));
     }
-    if let Client::Relay { provider, .. } = &req.client {
+    if let Client::Relay { provider, .. } = client {
         if let Some(relay) = relay {
             for (token, _) in &tokens {
                 if let Ok(body) = relay_revoke_body(token) {
@@ -742,10 +787,10 @@ fn revoke_unused(
         }
         return;
     }
-    let Some(endpoint) = &req.discovered.auth_server.revocation_endpoint else {
+    let Some(endpoint) = revocation_endpoint else {
         return;
     };
-    let basic = match &req.client {
+    let basic = match client {
         Client::Confidential {
             client_id,
             secret,
@@ -758,7 +803,7 @@ fn revoke_unused(
         if !hint.is_empty() {
             form.push(("token_type_hint", hint));
         }
-        client_fields(&req.client, &mut form);
+        client_fields(client, &mut form);
         let _ = http::send(net, endpoint, Request::PostForm { form: &form, basic });
     }
 }

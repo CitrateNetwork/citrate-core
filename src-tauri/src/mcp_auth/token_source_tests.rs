@@ -1135,7 +1135,16 @@ fn a_2xx_refresh_answer_that_is_not_a_usable_grant_consumes_the_refresh_token() 
             ConnectorAuthError::ReauthRequired
         );
     }
-    assert_eq!(relay.calls().len(), 1);
+    // One refresh, then the refused answer's token is revoked through the relay (review P2);
+    // the old refresh token is never sent again.
+    let calls = relay.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(
+        calls[1].1,
+        crate::connections::oauth_client::relay::RelayOp::Revoke
+    );
+    let b: serde_json::Value = serde_json::from_str(&calls[1].2).unwrap();
+    assert_eq!(b["token"], format!("at-{MARK}-g"));
     assert!(store::read(&v, GITHUB_CONNECTOR)
         .unwrap()
         .refresh_token
