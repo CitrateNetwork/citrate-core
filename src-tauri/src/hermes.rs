@@ -1362,9 +1362,11 @@ impl HermesManager {
             &bearer,
             &body,
         )?)?;
-        let v: serde_json::Value =
-            serde_json::from_str(&resp.body).map_err(|e| HermesError::Decode(e.to_string()))?;
-        Ok(v.get("waiting").and_then(|w| w.as_u64()).unwrap_or(0))
+        // Accepted (2xx): the count is informational, so an unreadable body still means taken.
+        Ok(serde_json::from_str::<serde_json::Value>(&resp.body)
+            .ok()
+            .and_then(|v| v.get("waiting").and_then(|w| w.as_u64()))
+            .unwrap_or(0))
     }
 
     /// `GET /sessions/:id/events?after=N&wait_ms=M` — long-poll; `wait_ms` is capped below the
