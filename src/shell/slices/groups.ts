@@ -226,7 +226,8 @@ export async function eraseAllGroupHistory(): Promise<void> {
     /* storage unavailable: nothing was kept there */
   }
   groupsSlice.set({ history: {}, messages: [], historyLoaded: {}, historyNote: null, legacyImport: "done" });
-  await Promise.allSettled([...appending]);
+  // A legacy import or an append already on its way lands first, so no file outlives the erase.
+  await Promise.allSettled([legacyRun, ...appending]);
   await bridge.conversations.historyErase(null);
 }
 

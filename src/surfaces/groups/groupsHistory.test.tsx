@@ -233,6 +233,35 @@ describe("L4-WP03b: sealed group history in the groups slice", () => {
     expect(order).toEqual(["append", "erase"]);
   });
 
+  it("an_erase_waits_for_a_legacy_import_on_its_way", async () => {
+    localStorage.setItem(HISTORY_KEY, JSON.stringify({ [G1]: [msg("a", "old one", 1)] }));
+    const order: string[] = [];
+    let done: () => void = () => {};
+    vi.spyOn(bridge.conversations, "historyImportLegacy").mockImplementation(
+      () =>
+        new Promise((r) => {
+          done = () => {
+            order.push("import");
+            r(report({ groups: 1, messages: 1 }));
+          };
+        }),
+    );
+    vi.spyOn(bridge.conversations, "historyLoad").mockResolvedValue({ messages: [], more: false });
+    vi.spyOn(bridge.conversations, "historyErase").mockImplementation(async () => {
+      order.push("erase");
+    });
+    const selecting = selectGroup(G1);
+    await flush();
+    const erasing = eraseAllGroupHistory();
+    await flush();
+    expect(order).toEqual([]);
+    done();
+    await erasing;
+    await selecting;
+    expect(order).toEqual(["import", "erase"]);
+    expect(groupsSlice.get().history[G1] ?? []).toEqual([]);
+  });
+
   it("erase_all_wipes_the_store_and_the_memory", async () => {
     vi.spyOn(bridge.conversations, "historyLoad").mockResolvedValue({ messages: [row("s1", "sealed one", 5)], more: false });
     const erase = vi.spyOn(bridge.conversations, "historyErase").mockResolvedValue();
