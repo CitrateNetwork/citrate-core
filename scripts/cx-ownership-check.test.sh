@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # created: 2026-11-27 | branch: feat/v60-l0-wp01b-seam-exemption
-# author: Larry Klosowski (L0 lane, L0-WP01b; Claude Opus 5.5)
+# author: Larry Klosowski (L0 lane, L0-WP01b, L0-WP01o; Claude Opus 5.5)
 # status: active
 #
 # End-to-end tests for lane-guard's decision (`cx-ownership-check.sh --guard`), run by the
