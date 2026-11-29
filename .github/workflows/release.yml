@@ -449,7 +449,7 @@ jobs:
             [ -n "${!v}" ] || { echo "::error::secret $v is not set"; exit 1; }
           done
           # bundle-lite: what the macOS releases ship (no Gemma in the bundle; first-run download).
-          npx tauri build --target aarch64-apple-darwin --config src-tauri/tauri.bundle-lite.conf.json
+          npx tauri build --target aarch64-apple-darwin --config src-tauri/tauri.bundle-lite.conf.json -- --locked
           V="$(node -p 'require("./src-tauri/tauri.conf.json").version')"
           B=target/aarch64-apple-darwin/release/bundle
           dmg=( "$B"/dmg/*_"$V"_aarch64.dmg ); tgz=( "$B"/macos/*.app.tar.gz )
@@ -486,7 +486,7 @@ jobs:
           set -euo pipefail
           npx tauri build --target aarch64-apple-darwin --no-sign \
             --config src-tauri/tauri.bundle-lite.conf.json \
-            --config '{"bundle":{"createUpdaterArtifacts":false}}'
+            --config '{"bundle":{"createUpdaterArtifacts":false}}' -- --locked
           B=target/aarch64-apple-darwin/release/bundle
           {
             echo "### Bundle (dry run, unsigned, not published)"
@@ -769,7 +769,7 @@ jobs:
         run: |
           set -euo pipefail
           APPIMAGE_EXTRACT_AND_RUN=1 NO_STRIP=1 npx tauri build --target "$TRIPLE" \
-            --config src-tauri/tauri.bundle-linux.conf.json
+            --config src-tauri/tauri.bundle-linux.conf.json -- --locked
           V="$(node -p 'require("./src-tauri/tauri.conf.json").version')"
           B="target/$TRIPLE/release/bundle"
           ai=( "$B"/appimage/*_"$V"_*.AppImage ); deb=( "$B"/deb/*_"$V"_*.deb )

@@ -14,7 +14,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { execFileSync, spawnSync } from "node:child_process";
-import { evaluate, normalizeSkill, parseReviewRecord, requiredSkills, selfTest } from "./review-matrix.mjs";
+import { evaluate, eventInputs, normalizeSkill, parseReviewRecord, requiredSkills, selfTest } from "./review-matrix.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const SCRIPT = path.join(here, "review-matrix.mjs");
@@ -308,5 +308,68 @@ describe("advisory mode (LQ-WP18b)", () => {
     expect(code).toMatch(/review-matrix\.mjs" check --advisory --from-event/);
     expect(code).toMatch(/continue-on-error: true/);
     expect(code).toMatch(/\n\s+exit 0\s*$/m);
+  });
+});
+
+// LQ-WP19 part 2: lq / review-record is judged from the default branch (pull_request_target). The
+// trusted tip is checked out, the PR head is fetched by sha into a private ref and only diffed;
+// the head's self-test runs in its own pull_request workflow with no token.
+describe("judged from the default branch (LQ-WP19 part 2)", () => {
+  let dir;
+  afterEach(() => { if (dir) fs.rmSync(dir, { recursive: true, force: true }); dir = undefined; });
+  const WF = path.join(here, "..", "..", "..", ".github", "workflows");
+  const code = (f) => fs.readFileSync(path.join(WF, f), "utf8").split("\n").filter((l) => !/^\s*#/.test(l)).join("\n");
+
+  it("--head diffs a fetched ref without checking it out", () => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), "lq-review-head-"));
+    const git = (...a) => execFileSync("git", a, { cwd: dir, encoding: "utf8" });
+    git("init", "-q", "-b", "main");
+    git("config", "user.email", "t@t"); git("config", "user.name", "t"); git("config", "commit.gpgsign", "false");
+    fs.writeFileSync(path.join(dir, "README.md"), "x\n");
+    git("add", "README.md"); git("commit", "-qm", "base");
+    git("checkout", "-qb", "feat/x");
+    fs.mkdirSync(path.join(dir, ".github/workflows"), { recursive: true });
+    fs.writeFileSync(path.join(dir, ".github/workflows/ci.yml"), "name: ci\n");
+    git("add", ".github/workflows/ci.yml"); git("commit", "-qm", "head");
+    git("update-ref", "refs/lq/judged", "HEAD");
+    git("checkout", "-q", "main");
+    const r = spawnSync(process.execPath, [SCRIPT, "--base", "HEAD", "--head", "refs/lq/judged", "--root", dir], { cwd: dir, encoding: "utf8" });
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stdout).toMatch(/agentic-actions-auditor/);
+    expect(fs.existsSync(path.join(dir, ".github/workflows/ci.yml"))).toBe(false);
+  });
+
+  it("the event inputs of pull_request_target name the PR and its head", () => {
+    const ev = { pull_request: { number: 7, base: { sha: "b".repeat(40) }, head: { sha: "a".repeat(40) } } };
+    expect(eventInputs("pull_request_target", ev)).toEqual({ number: 7, base: "b".repeat(40), headSha: "a".repeat(40) });
+    expect(() => eventInputs("push", ev)).toThrow(/unsupported event/);
+  });
+
+  it("lq-review-record.yml runs on pull_request_target only, checks out the trusted tip and fetches the head by sha", () => {
+    const wf = code("lq-review-record.yml");
+    expect(wf).toMatch(/^\s{2}pull_request_target:/m);
+    expect(wf).not.toMatch(/^\s{2}pull_request:/m);
+    expect(wf).toMatch(/^permissions: \{\}$/m);
+    expect(wf).not.toMatch(/:\s*write\b|write-all|secrets\./);
+    const ref = /\n\s+ref: (.+)\n/.exec(wf)?.[1] ?? "";
+    expect(ref).toMatch(/repository\.default_branch/);
+    expect(ref).not.toMatch(/head|github\.sha/);
+    expect(wf).toMatch(/persist-credentials: false/);
+    expect(wf).toMatch(/"\+\$want:refs\/lq\/judged"/);
+    expect(wf).toMatch(/--head refs\/lq\/judged/);
+    expect(wf).not.toMatch(/npm |npx |cache|upload-artifact|download-artifact/);
+    expect(wf).not.toMatch(/pull_request\.(title|body|head\.ref|head\.label)|github\.head_ref/);
+  });
+
+  it("the head's self-test runs in its own pull_request workflow with only contents: read", () => {
+    const wf = code("lq-review-record-selftest.yml");
+    expect(wf).toMatch(/^\s{2}pull_request:/m);
+    expect(wf).not.toMatch(/pull_request_target|secrets\.|:\s*write\b/);
+    expect(wf).toMatch(/name: lq \/ review-record self-test\n/);
+    expect(wf).toMatch(/review-matrix\.mjs --self-test/);
+  });
+
+  it.each(["lq-review-record.yml", "lq-review-record-selftest.yml"])("%s: every action is pinned by sha", (f) => {
+    for (const m of code(f).matchAll(/uses:\s*(\S+)/g)) expect(m[1]).toMatch(/@[0-9a-f]{40}$/);
   });
 });
