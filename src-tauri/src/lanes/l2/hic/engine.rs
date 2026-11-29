@@ -107,6 +107,15 @@ pub struct SessionPolicy {
 /// Where the engine reads a session's policy.
 pub trait PolicySource: Send + Sync {
     fn policy(&self, session_id: &str, now_ms: u64) -> SessionPolicy;
+    /// Use `req` from envelope `envelope_id`, write-ahead (L2-WP05): `Ok(operations left)` only
+    /// once the use is durable. A source that keeps no envelope refuses.
+    fn consume_envelope(
+        &self,
+        req: &ActionRequest,
+        envelope_id: &str,
+        caps: &SpendCaps,
+        now_ms: u64,
+    ) -> Result<u32, String>;
 }
 
 /// Where the engine writes the record of an `Allow` before returning it (H-8).
@@ -134,6 +143,16 @@ impl PolicySource for NoLevelStore {
             caps: SpendCaps::default(),
         }
     }
+
+    fn consume_envelope(
+        &self,
+        _: &ActionRequest,
+        _: &str,
+        _: &SpendCaps,
+        _: u64,
+    ) -> Result<u32, String> {
+        Err("no envelope store".into())
+    }
 }
 
 /// The engine: a policy source and a recorder.
@@ -151,7 +170,23 @@ impl HicEngine {
     pub fn decide(&self, req: &ActionRequest, now_ms: u64) -> Decision {
         let policy = self.source.policy(&req.session_id, now_ms);
         match evaluate(&policy, req, now_ms) {
-            Verdict::Allow { level, basis } => {
+            Verdict::Allow { level, mut basis } => {
+                // Write-ahead (L2-WP05): the envelope's use is durable before the effect may run.
+                // A use that cannot be made (used up meanwhile, revoked, not written) asks.
+                if let AllowBasis::Envelope { id, remaining } = &mut basis {
+                    match self.source.consume_envelope(req, id, &policy.caps, now_ms) {
+                        Ok(left) => *remaining = left,
+                        Err(e) => {
+                            return Decision::Ask {
+                                approval_id: approval_id(req, now_ms),
+                                route: ApprovalRoute::ControlDecision,
+                                reason: format!(
+                                    "the envelope cannot cover this ({e}), so the member decides"
+                                ),
+                            }
+                        }
+                    }
+                }
                 match self.recorder.record_allow(req, level, &basis, now_ms) {
                     Ok(record_id) => Decision::Allow {
                         record_id,

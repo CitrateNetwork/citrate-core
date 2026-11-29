@@ -18,13 +18,20 @@
 //! else the default. At most one live envelope per session and one default: a new grant replaces
 //! the old one (named in the grant's record).
 //!
-//! **Use** (write-ahead consumption under this store's lock, `hic.envelope_used`, and the
-//! engine's `PolicySource`) follows in the next part. Revoking removes the envelope at once and is
-//! never refused for a record (it only adds control).
+//! **Write-ahead use.** Before the engine returns `Allow{Envelope}` it calls
+//! [`EnvelopeStore::consume`] (through `PolicySource::consume_envelope`): under one lock, the
+//! envelope is re-read, it must still be the one in force for the session, its coverage is
+//! re-checked, the operations, wall time and model spend are added and the sealed file written,
+//! then `hic.envelope_used` is recorded. Only then does the effect run; an effect that later fails
+//! still counts. A write or record that fails uses nothing and the request asks. Exhaustion means
+//! the envelope covers nothing more, so the engine asks (HIC-1). [`HicPolicy`] is the engine's
+//! `PolicySource`: the level from the level store, the envelope from here. Revoking removes the
+//! envelope at once and is never refused for a record (it only adds control).
 //!
-//! The record kinds `hic.envelope_granted` and `hic.envelope_revoked` (`approved`) are accepted
-//! by the sidecar (citrate-agent-runtime #117) but not yet by core's outbox validator (an L0
-//! seam), so today every grant is refused: the store fails closed. Keyless (Rule 3): the key seals a file, it signs nothing.
+//! The record kinds `hic.envelope_granted`, `hic.envelope_revoked` (`approved`) and
+//! `hic.envelope_used` (`auto_within_budget`) are accepted by the sidecar (citrate-agent-runtime
+//! #117) but not yet by core's outbox validator (an L0 seam), so today every grant and every use
+//! is refused: the store fails closed. Keyless (Rule 3): the key seals a file, it signs nothing.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -32,8 +39,12 @@ use std::sync::{Arc, Mutex, OnceLock};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
-use super::envelope::{validate_terms, Envelope, EnvelopeTerms, GrantedRoot, ENVELOPE_CLASSES};
-use super::store::{valid_session_id, ChangeRecorder};
+use super::action::ActionRequest;
+use super::engine::{PolicySource, SessionPolicy};
+use super::envelope::{
+    validate_terms, Envelope, EnvelopeTerms, GrantedRoot, SpendCaps, ENVELOPE_CLASSES,
+};
+use super::store::{valid_session_id, ChangeRecorder, LevelStore};
 use crate::ai::AiKeyring;
 use crate::hic_records::{fit, HicEvent};
 
@@ -47,6 +58,7 @@ const DOC_VERSION: u32 = 1;
 pub const MAX_ENVELOPES: usize = 256;
 pub const KIND_GRANTED: &str = "hic.envelope_granted";
 pub const KIND_REVOKED: &str = "hic.envelope_revoked";
+pub const KIND_USED: &str = "hic.envelope_used";
 
 /// One envelope as stored, and as `hic_envelope_list` shows it (`HicEnvelopeView`).
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
@@ -242,6 +254,13 @@ impl EnvelopeStore {
         }
     }
 
+    /// The same store writing through `write` (tests drive disk failures with it).
+    #[cfg(test)]
+    pub(crate) fn with_write(mut self, write: WriteFn) -> Self {
+        self.write = write;
+        self
+    }
+
     pub fn file(&self) -> PathBuf {
         self.dir.join(ENVELOPES_FILE)
     }
@@ -428,5 +447,106 @@ impl EnvelopeStore {
             .record(revoked_event(&gone, "revoked by the member"), now_ms)
             .err();
         Ok((doc.envelopes, err))
+    }
+
+    /// Consume `req` from envelope `envelope_id`, write-ahead: re-check that it is the envelope in
+    /// force for the request's session and that it covers the request, add the use, write the
+    /// sealed file, record `hic.envelope_used`. `Ok(operations left)` only once all of that held.
+    pub fn consume(
+        &self,
+        req: &ActionRequest,
+        envelope_id: &str,
+        caps: &SpendCaps,
+        now_ms: u64,
+        rec: &dyn ChangeRecorder,
+    ) -> Result<u32, String> {
+        let _w = write_lock();
+        let before = self.raw()?;
+        let mut doc = self.load()?;
+        let live = |e: &&StoredEnvelope| now_ms < e.expires_at_ms;
+        let in_force = doc
+            .envelopes
+            .iter()
+            .filter(live)
+            .find(|e| e.session_id.as_deref() == Some(req.session_id.as_str()))
+            .or_else(|| {
+                doc.envelopes
+                    .iter()
+                    .filter(live)
+                    .find(|e| e.session_id.is_none())
+            })
+            .map(|e| e.id.clone());
+        if in_force.as_deref() != Some(envelope_id) {
+            return Err("the envelope is no longer in force for this session".into());
+        }
+        let slot = doc
+            .envelopes
+            .iter_mut()
+            .find(|e| e.id == envelope_id)
+            .ok_or("no such envelope")?;
+        let remaining = slot
+            .to_envelope()
+            .and_then(|e| e.covers(req, req.effective_class(), caps, now_ms))
+            .ok_or("the envelope does not cover this (used up, expired or outside its terms)")?;
+        slot.ops_used += req.cost.ops.max(1);
+        slot.wall_used_ms += req.cost.wall_ms;
+        slot.model_spent_micro_usd += req.cost.micro_usd;
+        let ev = event(
+            KIND_USED,
+            "auto_within_budget",
+            format!(
+                "{:?} in session {} by {}: {}",
+                req.class, req.session_id, req.agent_id, req.summary
+            ),
+            format!(
+                "{}: {remaining} operations, {} ms left",
+                whose(slot),
+                slot.max_wall_ms - slot.wall_used_ms
+            ),
+            false,
+        );
+        self.save(&doc)?;
+        if let Err(e) = rec.record(ev, now_ms) {
+            return match self.put_back(before) {
+                Ok(()) => Err(format!(
+                    "the use could not be recorded, so nothing was used: {e}"
+                )),
+                Err(u) => Err(format!(
+                    "the use could not be recorded ({e}) or undone ({u})"
+                )),
+            };
+        }
+        Ok(remaining)
+    }
+}
+
+/// The engine's policy source in the app: the level from the level store, the envelope from the
+/// envelope store, uses recorded through `recorder`. Worktree and spend caps stay empty until
+/// L2-WP07/WP09 fill them, so model spend and faucet requests are never covered yet (H-7).
+pub struct HicPolicy {
+    pub levels: LevelStore,
+    pub envelopes: EnvelopeStore,
+    pub recorder: Box<dyn ChangeRecorder + Send + Sync>,
+}
+
+impl PolicySource for HicPolicy {
+    fn policy(&self, session_id: &str, now_ms: u64) -> SessionPolicy {
+        SessionPolicy {
+            level: self.levels.read(Some(session_id)).0,
+            envelope: self.envelopes.envelope_for(session_id, now_ms),
+            worktree: None,
+            caps: SpendCaps::default(),
+        }
+    }
+
+    fn consume_envelope(
+        &self,
+        req: &ActionRequest,
+        envelope_id: &str,
+        caps: &SpendCaps,
+        now_ms: u64,
+    ) -> Result<u32, String> {
+        self.envelopes
+            .consume(req, envelope_id, caps, now_ms, self.recorder.as_ref())
     }
 }

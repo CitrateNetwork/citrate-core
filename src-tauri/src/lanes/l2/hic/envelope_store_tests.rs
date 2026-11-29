@@ -1,13 +1,16 @@
 //! L2-WP05 part 2: the sealed envelope store (`lanes/L2_HIC_SANDBOX_DEPLOY.md` WP05 RED list:
-//! `edited_file_fails_closed_to_no_envelope`, `revoke_is_immediate`; the write-ahead use and
-//! exhaustion tests come with the use, next part).
+//! `ops_and_wall_time_are_consumed_write_ahead`, `exhaustion_escalates_to_hic1`,
+//! `edited_file_fails_closed_to_no_envelope`, `revoke_is_immediate`).
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use super::envelope::{EnvelopeTerms, GrantedRoot};
+use super::action::{ActionClass, ActionCost, ActionRequest, ActionScope, Harness};
+use super::engine::{AllowBasis, ApprovalRoute, Decision, DecisionRecorder, HicEngine};
+use super::envelope::{EnvelopeTerms, GrantedRoot, SpendCaps};
 use super::envelope_store::*;
-use super::store::ChangeRecorder;
+use super::level::HicLevel;
+use super::store::{ChangeRecorder, LevelStore};
 use super::store_tests::tmp;
 use crate::hic_records::{HicEvent, HicOutbox};
 use crate::provider_fixtures_tests::MemKeyring;
@@ -80,10 +83,134 @@ fn granted(
     (s, e.id)
 }
 
+struct Allowed;
+
+impl DecisionRecorder for Allowed {
+    fn record_allow(
+        &self,
+        _: &ActionRequest,
+        _: HicLevel,
+        _: &AllowBasis,
+        _: u64,
+    ) -> Result<String, String> {
+        Ok("rec".into())
+    }
+}
+
+fn req(session: &str, wall_ms: u64) -> ActionRequest {
+    ActionRequest {
+        session_id: session.into(),
+        agent_id: "agent-a".into(),
+        harness: Harness::Hermes,
+        class: ActionClass::ShellExec,
+        scope: ActionScope {
+            path: Some(PathBuf::from(format!("{WORK}/lemon"))),
+            ..Default::default()
+        },
+        cost: ActionCost {
+            ops: 1,
+            wall_ms,
+            ..Default::default()
+        },
+        tainted: false,
+        in_sandbox: false,
+        summary: "cargo fmt".into(),
+    }
+}
+
+fn fail_write(_: &Path, _: &[u8]) -> std::io::Result<()> {
+    Err(std::io::Error::other("disk full"))
+}
+
+/// An engine over a level store with `s1` at HIC-2 and the envelope store in `dir`.
+fn engine(dir: &Path, kr: &MemKeyring) -> HicEngine {
+    let levels = LevelStore::new(dir);
+    let rec = super::store_tests::Rec::default();
+    let c = levels.lower_prepare("s1", "2", NOW).expect("prepare");
+    levels.lower_confirm(&c.id, NOW, &rec).expect("confirm");
+    let policy = HicPolicy {
+        levels,
+        envelopes: EnvelopeStore::open(dir, kr),
+        recorder: Box::new(Rec::default()),
+    };
+    HicEngine::new(Box::new(policy), Box::new(Allowed))
+}
+
+#[test]
+fn ops_and_wall_time_are_consumed_write_ahead() {
+    let (dir, kr) = (tmp("env-wa"), MemKeyring::default());
+    let (s, id) = granted(&dir, &kr, Some("s1"), 3);
+    let rec = Rec::default();
+    assert_eq!(
+        s.consume(&req("s1", 400), &id, &SpendCaps::default(), NOW + 1, &rec),
+        Ok(2)
+    );
+    assert_eq!(rec.kinds(), vec![KIND_USED]);
+    // Durable before the effect: a fresh store over the same file sees the use.
+    let e = EnvelopeStore::open(&dir, &kr)
+        .envelope_for("s1", NOW + 2)
+        .expect("envelope");
+    assert_eq!((e.ops_used, e.wall_used_ms), (1, 400));
+    // Wall time is a bound too: 400 + 700 > 1000.
+    assert!(s
+        .consume(&req("s1", 700), &id, &SpendCaps::default(), NOW + 3, &rec)
+        .is_err());
+    // A use that cannot be written, or recorded, uses nothing.
+    let broken = EnvelopeStore::open(&dir, &kr).with_write(fail_write);
+    assert!(broken
+        .consume(&req("s1", 100), &id, &SpendCaps::default(), NOW + 4, &rec)
+        .is_err());
+    let failing = Rec {
+        fail: true,
+        ..Rec::default()
+    };
+    assert!(s
+        .consume(
+            &req("s1", 100),
+            &id,
+            &SpendCaps::default(),
+            NOW + 5,
+            &failing
+        )
+        .is_err());
+    let e = s.envelope_for("s1", NOW + 6).expect("envelope");
+    assert_eq!((e.ops_used, e.wall_used_ms), (1, 400));
+}
+
+#[test]
+fn exhaustion_escalates_to_hic1() {
+    let (dir, kr) = (tmp("env-ex"), MemKeyring::default());
+    granted(&dir, &kr, None, 2);
+    let eng = engine(&dir, &kr);
+    for left in [1, 0] {
+        match eng.decide(&req("s1", 10), NOW + 10) {
+            Decision::Allow {
+                basis: AllowBasis::Envelope { remaining, .. },
+                ..
+            } => assert_eq!(remaining, left),
+            other => panic!("expected an envelope allow, got {other:?}"),
+        }
+    }
+    assert!(matches!(
+        eng.decide(&req("s1", 10), NOW + 20),
+        Decision::Ask {
+            route: ApprovalRoute::ControlDecision,
+            ..
+        }
+    ));
+    // Outside the scope root asks as well, with budget or not.
+    let mut outside = req("s1", 0);
+    outside.scope.path = Some(PathBuf::from("/etc"));
+    assert!(matches!(
+        eng.decide(&outside, NOW + 21),
+        Decision::Ask { .. }
+    ));
+}
+
 #[test]
 fn edited_file_fails_closed_to_no_envelope() {
     let (dir, kr) = (tmp("env-edit"), MemKeyring::default());
-    let (s, _) = granted(&dir, &kr, Some("s1"), 3);
+    let (s, id) = granted(&dir, &kr, Some("s1"), 3);
     let raw = std::fs::read_to_string(s.file()).expect("read");
     std::fs::write(
         s.file(),
@@ -97,6 +224,15 @@ fn edited_file_fails_closed_to_no_envelope() {
     );
     assert!(s.envelope_for("s1", NOW + 1).is_none());
     assert!(s.list(NOW + 1).is_err());
+    let caps = SpendCaps::default();
+    let one = req("s1", 1);
+    assert!(s
+        .consume(&one, &id, &caps, NOW + 1, &Rec::default())
+        .is_err());
+    assert!(matches!(
+        engine(&dir, &kr).decide(&one, NOW + 1),
+        Decision::Ask { .. }
+    ));
     // An unsealed document is not trusted either.
     let plain = r#"{"version":1,"envelopes":[]}"#;
     std::fs::write(s.file(), plain).expect("write");
@@ -135,6 +271,11 @@ fn revoke_is_immediate() {
     let (dir, kr) = (tmp("env-rv"), MemKeyring::default());
     let (s, id) = granted(&dir, &kr, None, 50);
     assert!(s.envelope_for("s1", NOW + 1).is_some());
+    let eng = engine(&dir, &kr);
+    assert!(matches!(
+        eng.decide(&req("s1", 1), NOW + 1),
+        Decision::Allow { .. }
+    ));
     // Never refused for a record: the revoke holds and the record error is reported.
     let (left, err) = s
         .revoke(
@@ -148,6 +289,10 @@ fn revoke_is_immediate() {
         .expect("revoke");
     assert!(left.is_empty() && err.is_some());
     assert!(s.envelope_for("s1", NOW + 2).is_none());
+    assert!(matches!(
+        eng.decide(&req("s1", 1), NOW + 2),
+        Decision::Ask { .. }
+    ));
     assert!(s.revoke(&id, NOW + 3, &Rec::default()).is_err());
     let (_, id) = granted(&dir, &kr, Some("s1"), 5);
     let rec = Rec::default();
@@ -172,6 +317,11 @@ fn a_session_envelope_wins_and_a_new_grant_replaces_the_old() {
         s.envelope_for("s2", NOW + 1).map(|e| e.id),
         Some(default_id.clone())
     );
+    // The default cannot be spent by s1 while it has its own.
+    let one = req("s1", 1);
+    assert!(s
+        .consume(&one, &default_id, &SpendCaps::default(), NOW + 1, &rec)
+        .is_err());
     let again = s
         .grant(&terms(9), Some("s1"), &grants(), 0, NOW + 2, &rec)
         .expect("grant");
@@ -254,4 +404,18 @@ fn the_file_is_owner_only_and_the_key_is_in_the_keyring() {
             .mode();
         assert_eq!(mode & 0o777, 0o600);
     }
+}
+
+#[test]
+fn todays_outbox_refuses_the_used_kind_so_use_fails_closed() {
+    // Until the L0 seam adds hic.envelope_used, a use cannot be recorded: nothing is used and the
+    // engine asks (HIC-1).
+    let (dir, kr) = (tmp("env-used-outbox"), MemKeyring::default());
+    let (s, id) = granted(&dir, &kr, None, 3);
+    let outbox = HicOutbox::new(tmp("env-used-outbox-dir"));
+    let caps = SpendCaps::default();
+    assert!(s
+        .consume(&req("s1", 1), &id, &caps, NOW + 1, &outbox)
+        .is_err());
+    assert_eq!(s.envelope_for("s1", NOW + 2).map(|e| e.ops_used), Some(0));
 }
