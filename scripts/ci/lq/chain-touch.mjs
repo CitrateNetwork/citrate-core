@@ -773,6 +773,11 @@ export async function contractEvidence(map, files, read, readers = {}) {
       if (baseText !== null && baseText !== headText) {
         const baseJson = parse(baseText);
         const baseRev = revOf(baseJson);
+        // A base copy with no readable rev cannot be told apart from a hand edit: fail closed.
+        if (baseRev === null || !/^[0-9a-f]{7,40}$/.test(baseRev)) {
+          errors.push(`${f}: the base copy has no readable chainRev, so a regeneration cannot be told from a hand edit (fail closed); restore the generated file first`);
+          continue;
+        }
         const sameCommit = baseRev !== null && (baseRev === commit || (/^[0-9a-f]{7,39}$/.test(baseRev) && commit.startsWith(baseRev)));
         if (sameCommit && payload(baseJson) !== payload(headJson)) {
           errors.push(`${f}: ABI contents changed at the same chain commit ${commit.slice(0, 12)} as the base's chainRev ${clean(baseRev).slice(0, 40)}; an ABI change is a scripts/gen-system-abis.mjs run at a new cited chain commit, never a hand edit`);
