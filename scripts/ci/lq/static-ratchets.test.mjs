@@ -580,3 +580,68 @@ describe("static-ratchets: the baseline and the CLI", () => {
     expect(m.crate_roots_without_deny).toEqual(["crates/old-crate/src/lib.rs"]);
   });
 });
+
+describe("static-ratchets: an inner #![cfg(test)] marks only what it applies to (lead decision, #967)", () => {
+  const PROBE = [
+    "",
+    "pub fn later() {} // TODO wire later",
+    "pub fn probe_unfinished() { todo!() }",
+    "#[allow(clippy::unwrap_used)]",
+    "pub fn probe_mock_parse() -> u8 {",
+    '    "1".parse().expect("n")',
+    "}",
+    "",
+  ].join("\n");
+  const SHIELD = "mod probe_shield {\n    #![cfg(test)]\n}\n";
+
+  it("refuses production code in a file whose nested module carries #![cfg(test)]", () => {
+    const r = check((d) => edit(d, "src-tauri/src/config.rs", (s) => `${s}${PROBE}${SHIELD}`));
+    expect(r.code).toBe(1);
+    expect(r.out).toMatch(/Rule 1.*src-tauri\/src\/config\.rs:\d+.*TODO marker added/);
+    expect(r.out).toMatch(/Rule 1.*src-tauri\/src\/config\.rs:\d+.*todo!\( added/);
+    expect(r.out).toMatch(/Rule 1.*src-tauri\/src\/config\.rs:\d+.*probe_mock_parse/);
+    expect(r.out).toMatch(/Rule 8.*src-tauri\/src\/config\.rs:\d+/);
+    expect(r.out).toMatch(/Rule 8.*src-tauri.*1 -> 2/);
+  });
+
+  it("refuses the same probe when the shield module comes first", () => {
+    const r = check((d) => edit(d, "src-tauri/src/config.rs", (s) => `${SHIELD}${s}${PROBE}`));
+    expect(r.code).toBe(1);
+    expect(r.out).toMatch(/Rule 1.*src-tauri\/src\/config\.rs:\d+.*TODO marker added/);
+    expect(r.out).toMatch(/Rule 8.*src-tauri.*1 -> 2/);
+  });
+
+  it("refuses a crate root whose deny is shielded by a nested #![cfg(test)]", () => {
+    const r = check((d) =>
+      edit(d, "templates/renderer/src/lib.rs", (s) => `${s}mod probe_shield {\n    #![cfg(test)]\n}\n#[allow(clippy::unwrap_used)]\npub fn p() -> u8 { "1".parse().unwrap() }\n`),
+    );
+    expect(r.code).toBe(1);
+    expect(r.out).toMatch(/Rule 8.*templates\/renderer\/src\/lib\.rs:\d+/);
+  });
+
+  it("treats the body of a module with an inner #![cfg(test)] as test code", () => {
+    const r = check((d) =>
+      edit(d, "src-tauri/src/config.rs", (s) => `${s}\nmod fixtures {\n    #![cfg(test)]\n    // TODO more fixtures\n    fn mock_node() { todo!() }\n}\n`),
+    );
+    expect(r.out).not.toMatch(/Rule [18]/);
+    expect(r.code).toBe(0);
+  });
+
+  it("still treats a file whose own inner attributes include #![cfg(test)] as test code", () => {
+    const r = check((d) => {
+      edit(d, "src-tauri/src/lib.rs", (s) => `${s}mod probe_only;\n`);
+      write(d, "src-tauri/src/probe_only.rs", "//! Test helpers.\n#![allow(dead_code)]\n#![cfg(test)]\n// TODO more\nfn mock_x() { todo!() }\n");
+    });
+    expect(r.out).not.toMatch(/Rule [18]/);
+    expect(r.code).toBe(0);
+  });
+
+  it("rustTestLines: a nested inner #![cfg(test)] marks only its module's lines", async () => {
+    const mod = await import(SCRIPT);
+    const code = "pub fn a() {}\nmod m {\n    #![cfg(test)]\n    fn b() {}\n}\npub fn c() {}\n";
+    const t = mod.rustTestLines(code);
+    expect([...t].sort((x, y) => x - y)).toEqual([2, 3, 4, 5]);
+    expect(mod.rustTestLines("fn f() {\n    #![cfg(test)]\n}\npub fn g() {}\n").size).toBe(0);
+    expect(mod.rustTestLines("#![deny(warnings)]\n\n#![cfg(test)]\nfn x() {}").size).toBe(4);
+  });
+});
