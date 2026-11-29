@@ -29,7 +29,7 @@
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream, UdpSocket};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -636,14 +636,33 @@ pub(crate) fn unbound_pairing_addrs(bound: &[SocketAddr], wanted: &[IpAddr]) -> 
     out
 }
 
-/// L7-WP03: the bound pairing addresses that are still this machine's private addresses. A
-/// listener on an address that went away stays bound until the server closes, but is not offered.
+/// L7-WP03: the bound pairing addresses that are still this machine's private addresses, in
+/// `wanted` order (the order hints are tried). A listener on an address that went away stays bound
+/// until the server closes, but is not offered.
 pub(crate) fn live_pairing_addrs(bound: &[SocketAddr], wanted: &[IpAddr]) -> Vec<SocketAddr> {
-    bound
-        .iter()
-        .filter(|a| wanted.contains(&a.ip()))
-        .copied()
-        .collect()
+    let mut out: Vec<SocketAddr> = Vec::new();
+    for ip in wanted {
+        for a in bound.iter().filter(|a| a.ip() == *ip) {
+            if !out.contains(a) {
+                out.push(*a);
+            }
+        }
+    }
+    out
+}
+
+/// L7-WP03: one pairing listener the server started, and whether its thread still runs (cleared
+/// by the thread when it stops).
+pub(crate) struct Listening {
+    pub addr: SocketAddr,
+    pub alive: Arc<AtomicBool>,
+}
+
+/// L7-WP03: drop listeners whose thread has stopped and return the addresses still listening. A
+/// stopped listener's address is then bound again by the next rebind instead of being offered.
+pub(crate) fn prune_listening(listening: &mut Vec<Listening>) -> Vec<SocketAddr> {
+    listening.retain(|l| l.alive.load(Ordering::SeqCst));
+    listening.iter().map(|l| l.addr).collect()
 }
 
 /// L7-WP03: listeners for the addresses in `wanted` that are not bound yet, on `port` (or a port
@@ -660,31 +679,36 @@ pub(crate) fn rebind_pairing_listeners(
     bind_pairing_listeners(&new, port).ok()
 }
 
-/// L7-WP03: one `fleet-pair` thread per listener, all sharing `ctx`; each stops once no link is
-/// outstanding. `live` counts the running threads.
-fn spawn_pairing_listeners(
-    listeners: Vec<TcpListener>,
-    issuer: &Arc<Mutex<PairIssuer>>,
+/// L7-WP03: one `fleet-pair` thread per bound listener, all sharing `ctx`; each stops once no link
+/// is outstanding in `ctx.issuer`. `live` counts the running threads; each started listener is
+/// recorded in `out` as it starts (so a later spawn failure keeps the record of earlier ones).
+pub(crate) fn spawn_pairing_listeners(
+    bound: BoundPairing,
     live: &Arc<AtomicUsize>,
     ctx: &Arc<PairCtx>,
+    out: &mut Vec<Listening>,
 ) -> Result<(), String> {
-    for listener in listeners {
-        let (iss, n, c) = (issuer.clone(), live.clone(), ctx.clone());
+    for (listener, addr) in bound.listeners.into_iter().zip(bound.addrs) {
+        let alive = Arc::new(AtomicBool::new(true));
+        let (n, c, a) = (live.clone(), ctx.clone(), alive.clone());
         n.fetch_add(1, Ordering::SeqCst);
         let spawned = std::thread::Builder::new()
             .name("fleet-pair".into())
             .spawn(move || {
                 // Grace so the first link can be issued before the "none open" check.
                 std::thread::sleep(Duration::from_millis(300));
+                let iss = c.issuer.clone();
                 serve_pairing(listener, c, |now| {
                     iss.lock().map(|i| i.outstanding(now) == 0).unwrap_or(true)
                 });
+                a.store(false, Ordering::SeqCst);
                 n.fetch_sub(1, Ordering::SeqCst);
             });
         if let Err(e) = spawned {
             live.fetch_sub(1, Ordering::SeqCst);
             return Err(format!("pairing listener: {e}"));
         }
+        out.push(Listening { addr, alive });
     }
     Ok(())
 }
@@ -701,12 +725,14 @@ struct Runtime {
     server: Option<PairServer>,
 }
 
-/// L7-WP03: the open pairing server: every address it listens on (including ones bound after a
-/// network came up), how many listener threads still run, and its shared state.
+/// L7-WP03: the open pairing server: its listeners (including ones bound after a network came
+/// up), how many listener threads still run, its shared state, and the port the discovery advert
+/// names (the first address the latest link offered).
 struct PairServer {
-    addrs: Vec<SocketAddr>,
+    listening: Vec<Listening>,
     live: Arc<AtomicUsize>,
     ctx: Arc<PairCtx>,
+    advert_port: u16,
 }
 
 fn runtime() -> &'static Mutex<Runtime> {
@@ -810,11 +836,7 @@ fn advert_for(rt: &Runtime, me: &FleetSelf) -> Advert {
         label: me.label.clone(),
         tier: me.tier.clone(),
         role: me.role.clone(),
-        port: rt
-            .server
-            .as_ref()
-            .and_then(|s| s.addrs.first().map(|a| a.port()))
-            .unwrap_or(0),
+        port: rt.server.as_ref().map(|s| s.advert_port).unwrap_or(0),
     }
 }
 
@@ -981,12 +1003,14 @@ pub fn fleet_pair_create_sync(app: tauri::AppHandle) -> Result<PairOffer, String
             if let Ok(mut g) = srv.ctx.me.lock() {
                 g.link_code = link_code.clone();
             }
-            if let Some(b) = rebind_pairing_listeners(&srv.addrs, &addrs, PAIRING_PORT) {
-                spawn_pairing_listeners(b.listeners, &issuer, &srv.live, &srv.ctx)?;
-                srv.addrs.extend(b.addrs);
+            // A listener whose thread stopped is dropped, so its address is bound again here.
+            let listening = prune_listening(&mut srv.listening);
+            if let Some(b) = rebind_pairing_listeners(&listening, &addrs, PAIRING_PORT) {
+                spawn_pairing_listeners(b, &srv.live, &srv.ctx, &mut srv.listening)?;
             }
-            let offered = live_pairing_addrs(&srv.addrs, &addrs);
+            let offered = live_pairing_addrs(&prune_listening(&mut srv.listening), &addrs);
             let fallback = offered.iter().any(|a| a.port() != PAIRING_PORT);
+            srv.advert_port = offered.first().map(|a| a.port()).unwrap_or(0);
             (offered, fallback)
         }
         _ => {
@@ -1008,13 +1032,18 @@ pub fn fleet_pair_create_sync(app: tauri::AppHandle) -> Result<PairOffer, String
                 }),
             });
             let live = Arc::new(AtomicUsize::new(0));
-            spawn_pairing_listeners(b.listeners, &issuer, &live, &ctx)?;
+            let (offered, fallback) = (b.addrs.clone(), b.fallback);
+            let mut listening = Vec::new();
+            let spawned = spawn_pairing_listeners(b, &live, &ctx, &mut listening);
+            // Recorded even when a later spawn failed, so the started listeners are known.
             rt.server = Some(PairServer {
-                addrs: b.addrs.clone(),
+                listening,
                 live,
                 ctx,
+                advert_port: offered.first().map(|a| a.port()).unwrap_or(0),
             });
-            (b.addrs, b.fallback)
+            spawned?;
+            (offered, fallback)
         }
     };
     let hints = build_hints(&bound);

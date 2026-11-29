@@ -777,3 +777,74 @@ fn rebinding_with_no_new_address_binds_nothing() {
     // And a new address that may not be bound (public) is never bound.
     assert!(rebind_pairing_listeners(&bound, &ips(&["8.8.8.8"]), 0).is_none());
 }
+
+#[test]
+fn a_listener_that_stopped_is_bound_again_not_offered() {
+    let lan: SocketAddr = "192.168.1.5:4210".parse().unwrap();
+    let ts: SocketAddr = "100.64.1.10:4210".parse().unwrap();
+    let mut listening = vec![
+        Listening {
+            addr: lan,
+            alive: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        },
+        Listening {
+            addr: ts,
+            alive: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+        },
+    ];
+    // The LAN listener's thread stopped: it is dropped, so the LAN address is unbound again.
+    let now = prune_listening(&mut listening);
+    assert_eq!(now, vec![ts]);
+    assert_eq!(listening.len(), 1);
+    let wanted = ips(&["192.168.1.5", "100.64.1.10"]);
+    assert_eq!(unbound_pairing_addrs(&now, &wanted), ips(&["192.168.1.5"]));
+    assert_eq!(live_pairing_addrs(&now, &wanted), vec![ts]);
+}
+
+#[test]
+fn offered_addresses_follow_the_current_address_order() {
+    let bound = sockets(&["100.64.1.10:4210", "192.168.1.5:4210"]);
+    let wanted = ips(&["192.168.1.5", "100.64.1.10"]);
+    assert_eq!(
+        live_pairing_addrs(&bound, &wanted),
+        sockets(&["192.168.1.5:4210", "100.64.1.10:4210"])
+    );
+}
+
+#[test]
+fn listeners_added_to_a_live_server_share_its_count_and_stop_with_it() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let lo: IpAddr = "127.0.0.1".parse().unwrap();
+    let issuer = Arc::new(Mutex::new(PairIssuer::from_seed([9u8; 32])));
+    let now = now_secs();
+    let (_c, link) = issuer
+        .lock()
+        .unwrap()
+        .issue("Studio", None, vec!["192.168.1.5:4210".into()], now)
+        .unwrap();
+    let ctx = Arc::new(PairCtx {
+        issuer: issuer.clone(),
+        roster_path: tmpdir("rebind-live").join(ROSTER_FILE),
+        me: Mutex::new(me(&"c".repeat(32), "Studio", None)),
+        link_hook: None,
+    });
+    let live = Arc::new(AtomicUsize::new(0));
+    let mut listening = Vec::new();
+    // The first listener, then one added later (the network that came up), on the same server.
+    let first = bind_pairing_listeners(&[lo], free_port()).unwrap();
+    spawn_pairing_listeners(first, &live, &ctx, &mut listening).unwrap();
+    let later = rebind_pairing_listeners(&prune_listening(&mut listening), &[lo], 0);
+    assert!(later.is_none(), "the same address is not bound twice");
+    let added = bind_pairing_listeners(&[lo], 0).unwrap();
+    spawn_pairing_listeners(added, &live, &ctx, &mut listening).unwrap();
+    assert_eq!(live.load(Ordering::SeqCst), 2);
+    assert_eq!(prune_listening(&mut listening).len(), 2);
+    // The link is used: both listeners stop, the count drops to zero, and both are marked stopped.
+    issuer.lock().unwrap().redeem(&link, now).unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while live.load(Ordering::SeqCst) > 0 && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert_eq!(live.load(Ordering::SeqCst), 0);
+    assert!(prune_listening(&mut listening).is_empty());
+}
