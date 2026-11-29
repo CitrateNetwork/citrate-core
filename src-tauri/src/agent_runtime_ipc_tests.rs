@@ -29,6 +29,7 @@ impl Fx {
 
 impl Drop for Fx {
     fn drop(&mut self) {
+        unseal_tree(&self.0);
         let _ = std::fs::remove_dir_all(&self.0);
     }
 }
@@ -417,4 +418,168 @@ fn sign_out_during_a_start_stops_the_starting_agent_and_publishes_nothing() {
     let e = starter.join().unwrap().unwrap_err();
     assert!(e.reason.contains("while starting"), "{}", e.reason);
     assert!(live().map(|m| lock(m).keys().all(|k| !k.starts_with("goose:"))).unwrap_or(true));
+}
+
+// L1-WP13b: a launch runs only files in Core's sealed install folder
+// (`<app data>/agent-installs/`), and a Node agent only on Core's pinned Node runtime, whose hash
+// is the lock's (`release/agents.lock.json` "runtimes"), checked at spawn.
+
+use citrate_acp_host::install::{host_platform, InstallLayout};
+use citrate_acp_host::registry::{locked_launch, locked_runtime, sha256_file};
+
+fn layout(fx: &Fx) -> InstallLayout {
+    InstallLayout::new(&fx.0)
+}
+
+/// Gives the owner write back on a sealed tree so a test can delete it.
+fn unseal_tree(p: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let Ok(m) = std::fs::symlink_metadata(p) else { return };
+        if m.file_type().is_symlink() {
+            return;
+        }
+        let _ = std::fs::set_permissions(p, std::fs::Permissions::from_mode(m.permissions().mode() | 0o700));
+        if m.is_dir() {
+            for e in std::fs::read_dir(p).into_iter().flatten().flatten() {
+                unseal_tree(&e.path());
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = p;
+}
+
+/// Installs Core's Node runtime folder with a stand-in `bin/node` (not Node: its hash is not the
+/// lock's pin, so a spawn through it is refused; prepare_launch never reads the runtime's bytes).
+fn install_node_stand_in(fx: &Fx) -> PathBuf {
+    let lay = layout(fx);
+    let rt = locked_runtime(AGENTS_LOCK_JSON, "node", host_platform().expect("a pinned platform")).unwrap();
+    let dir = lay.runtime_dir("node", &rt.version).unwrap();
+    let node = dir.join(&rt.binary);
+    if !node.exists() {
+        lay.begin(&dir).unwrap();
+        std::fs::create_dir_all(node.parent().unwrap()).unwrap();
+        std::fs::write(&node, b"#!/bin/sh\necho stand-in\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&node, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        lay.seal(&dir).unwrap();
+    }
+    node
+}
+
+/// Installs `id` the way the component updater will (WP13): its pinned file in
+/// `<app data>/agent-installs/agents/<id>/<version>/`, sealed; for a Node agent also the runtime
+/// folder.
+fn install_agent(fx: &Fx, id: &str, body: &[u8]) -> Installed {
+    let lay = layout(fx);
+    let row = locked_launch(AGENTS_LOCK_JSON, id).unwrap();
+    let dir = lay.agent_dir(id, &row.version).unwrap();
+    let node = row.runtime == "node";
+    let file = dir.join(if node { "index.js" } else { id });
+    if !file.exists() {
+        lay.begin(&dir).unwrap();
+        std::fs::write(&file, body).unwrap();
+        #[cfg(unix)]
+        if !node {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        lay.seal(&dir).unwrap();
+    }
+    if node {
+        install_node_stand_in(fx);
+    }
+    Installed { pinned_file: file.clone(), sha256: sha256_file(&file).unwrap() }
+}
+
+#[test]
+fn node_agent_launch_uses_cores_pinned_node_runtime() {
+    let fx = Fx::new();
+    let inst = install_agent(&fx, "claude", b"// entry\n");
+    let l = prepare_launch(&fx.homes(), "claude", &inst, AGENTS_LOCK_JSON, inherited().into_iter(), None).unwrap();
+    let rt = locked_runtime(AGENTS_LOCK_JSON, "node", host_platform().unwrap()).unwrap();
+    let node = layout(&fx).runtime_dir("node", &rt.version).unwrap().join("bin/node");
+    assert_eq!(l.spec.command, node, "the command is Core's Node, never a caller's choice");
+    let pin = l.spec.runtime.as_ref().expect("a Node agent carries the runtime pin");
+    assert_eq!(pin.path, node);
+    assert_eq!(pin.sha256, rt.sha256, "the lock's pin, not the installed file's own hash");
+    assert_eq!(l.spec.args.first(), Some(&inst.pinned_file.display().to_string()));
+    // A native agent runs its own pinned binary with no runtime.
+    let g = install_agent(&fx, "goose", b"#!/bin/sh\n");
+    let lg = prepare_launch(&fx.homes(), "goose", &g, AGENTS_LOCK_JSON, inherited().into_iter(), None).unwrap();
+    assert_eq!(lg.spec.command, g.pinned_file);
+    assert!(lg.spec.runtime.is_none());
+    assert_eq!(lg.spec.args, vec!["acp".to_string()]);
+    // Without Core's Node runtime installed, a Node agent does not launch.
+    let rt_root = layout(&fx).root().join("runtimes");
+    unseal_tree(&rt_root);
+    std::fs::remove_dir_all(&rt_root).unwrap();
+    let e = prepare_launch(&fx.homes(), "claude", &inst, AGENTS_LOCK_JSON, inherited().into_iter(), None).unwrap_err();
+    assert!(e.contains("node"), "{e}");
+}
+
+#[test]
+fn node_runtime_hash_mismatch_refuses_spawn_in_core() {
+    let fx = Fx::new();
+    let marker = fx.0.join("ran");
+    let inst = install_agent(&fx, "gemini", format!("touch {}\n", marker.display()).as_bytes());
+    let l = prepare_launch(&fx.homes(), "gemini", &inst, AGENTS_LOCK_JSON, inherited().into_iter(), None).unwrap();
+    let stand_in = sha256_file(&l.spec.command).unwrap();
+    let pinned = l.spec.runtime.as_ref().unwrap().sha256;
+    let e = start_session(l).unwrap_err();
+    assert!(e.reason.contains(&hex::encode(stand_in)) && e.reason.contains(&hex::encode(pinned)), "{}", e.reason);
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    assert!(!marker.exists(), "nothing was spawned");
+}
+
+#[test]
+fn pinned_file_inside_agent_home_is_refused() {
+    let fx = Fx::new();
+    let homes = fx.homes();
+    let id = AgentId::parse("goose").unwrap();
+    let home = homes.ensure_home(&id).unwrap();
+    let f = home.join("goose");
+    std::fs::write(&f, b"#!/bin/sh\n").unwrap();
+    let inst = Installed { pinned_file: f.clone(), sha256: sha256_file(&f).unwrap() };
+    let e = prepare_launch(&homes, "goose", &inst, AGENTS_LOCK_JSON, inherited().into_iter(), None).unwrap_err();
+    assert!(e.contains("home"), "{e}");
+}
+
+#[test]
+fn launch_outside_the_install_root_is_refused() {
+    let rig = Rig::new("acp-outside");
+    let fx = Fx::new();
+    let f = fx.0.join("codex-acp.js");
+    std::fs::write(&f, b"// not installed by Core\n").unwrap();
+    install_node_stand_in(&fx);
+    let inst = Installed { pinned_file: f.clone(), sha256: sha256_file(&f).unwrap() };
+    let id = AgentId::parse("codex").unwrap();
+    let g = mint_agent_route(&rig.proxy, &id, ProviderId::Vendor(Vendor::OpenAi), "gpt-known", rig.gate()).unwrap();
+    let e = prepare_launch(&fx.homes(), "codex", &inst, AGENTS_LOCK_JSON, inherited().into_iter(), Some(Route { grant: &g, model: "gpt-known" })).unwrap_err();
+    assert!(e.contains("install folder"), "{e}");
+    assert!(all_files(&fx.homes().home(&id)).is_empty(), "refused before any config is written");
+    // Another agent's install folder does not vouch for this one either.
+    let other = install_agent(&fx, "claude", b"// claude entry\n");
+    assert!(prepare_launch(&fx.homes(), "codex", &other, AGENTS_LOCK_JSON, inherited().into_iter(), None).is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn start_session_checks_the_install_folder_again() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let fx = Fx::new();
+    let marker = fx.0.join("ran");
+    let inst = install_agent(&fx, "goose", format!("#!/bin/sh\ntouch {}\n", marker.display()).as_bytes());
+    let l = prepare_launch(&fx.homes(), "goose", &inst, AGENTS_LOCK_JSON, inherited().into_iter(), None).unwrap();
+    // Made writable after the launch was prepared: refused at start, before anything runs.
+    std::fs::set_permissions(&inst.pinned_file, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let e = start_session(l).unwrap_err();
+    assert!(e.reason.contains("writable"), "{}", e.reason);
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    assert!(!marker.exists(), "nothing was spawned");
 }

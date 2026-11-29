@@ -277,3 +277,87 @@ fn refused_and_deferred_agents_are_never_offered() {
         assert!(seen.contains(want), "{want} is recorded");
     }
 }
+
+// L1-WP13b: the Node runtime the Node agents run on is pinned like an agent: the official
+// nodejs.org release, its license, the dated SHASUMS256.txt it was checked against, and per
+// platform the tarball's sha256 plus the sha256 of the `bin/node` inside it (the file Core hashes
+// at spawn).
+
+fn node_runtime() -> serde_json::Value {
+    lock()["runtimes"]
+        .as_array()
+        .expect("runtimes array")
+        .iter()
+        .find(|r| r["id"] == "node")
+        .cloned()
+        .expect("a node runtime row")
+}
+
+#[test]
+fn every_node_runtime_artifact_has_sha256_and_url() {
+    let rt = node_runtime();
+    let version = s(&rt, "version");
+    assert!(version.starts_with("22."), "Node 22 LTS: {version}");
+    assert_eq!(s(&rt, "license"), "MIT");
+    assert_eq!(s(&rt, "binary"), "bin/node");
+    let base = format!("https://nodejs.org/dist/v{version}/");
+    assert_eq!(s(&rt, "source"), base);
+    assert_eq!(s(&rt, "shasums_url"), format!("{base}SHASUMS256.txt"));
+    assert!(is_hex(s(&rt, "shasums_sha256"), 64));
+    let d = s(&rt, "checked_at");
+    assert!(d.len() == 10 && d.as_bytes()[4] == b'-', "{d}");
+    let arts = rt["artifacts"].as_array().expect("artifacts");
+    let mut platforms = BTreeSet::new();
+    for (platform, node_name) in [
+        ("darwin-aarch64", "darwin-arm64"),
+        ("darwin-x86_64", "darwin-x64"),
+        ("linux-x86_64", "linux-x64"),
+        ("linux-aarch64", "linux-arm64"),
+    ] {
+        let a = arts
+            .iter()
+            .find(|a| a["platform"] == platform)
+            .unwrap_or_else(|| panic!("{platform} is pinned"));
+        assert_eq!(
+            s(a, "url"),
+            format!("{base}node-v{version}-{node_name}.tar.gz"),
+            "{platform}: the official tarball"
+        );
+        assert!(is_hex(s(a, "sha256"), 64), "{platform}: tarball sha256");
+        assert!(is_hex(s(a, "binary_sha256"), 64), "{platform}: bin/node sha256");
+        assert_ne!(s(a, "sha256"), s(a, "binary_sha256"));
+        platforms.insert(platform);
+    }
+    assert_eq!(platforms.len(), arts.len(), "no unexpected platform rows");
+}
+
+#[test]
+fn every_node_agent_runs_on_the_pinned_runtime_and_native_rows_need_none() {
+    let rt = node_runtime();
+    for a in agents() {
+        let id = s(&a, "id");
+        let runtime = s(&a, "runtime");
+        assert!(["native", "node"].contains(&runtime), "{id}: {runtime}");
+        let row = citrate_acp_host::registry::locked_launch(LOCK, id).expect("launch row");
+        assert_eq!(row.runtime, runtime, "{id}");
+        if runtime == "node" {
+            for p in ["darwin-aarch64", "darwin-x86_64", "linux-x86_64", "linux-aarch64"] {
+                let pin = citrate_acp_host::registry::locked_runtime(LOCK, "node", p)
+                    .unwrap_or_else(|e| panic!("{id} on {p}: {e}"));
+                assert_eq!(pin.version, s(&rt, "version"));
+            }
+        }
+    }
+    let required: BTreeSet<String> = rt["required_by"]
+        .as_array()
+        .expect("required_by")
+        .iter()
+        .map(|v| v.as_str().expect("id").to_string())
+        .collect();
+    let node_rows: BTreeSet<String> = agents()
+        .iter()
+        .filter(|a| a["runtime"] == "node")
+        .map(|a| s(a, "id").to_string())
+        .collect();
+    assert_eq!(required, node_rows, "required_by lists exactly the Node agents");
+}
