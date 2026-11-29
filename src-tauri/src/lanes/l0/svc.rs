@@ -774,7 +774,9 @@ pub async fn node_follow(app_h: tauri::AppHandle) -> std::result::Result<(), Str
             .try_state::<crate::node::NodeState>()
             .ok_or_else(|| "internal: managed state unavailable".to_string())?;
         st.0.clear_coinbase();
-        if let Some(client) = attached_client(&app_h) {
+        // The answering service, without a handover: a first handover here would resolve the
+        // coinbase and re-open the vault the member just locked (consensus review round 2, P3).
+        if let Some(client) = live_client(&app_h) {
             client.call(SvcOp::ClearCoinbase)?;
         }
         Ok(())
