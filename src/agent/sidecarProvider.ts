@@ -293,6 +293,15 @@ export function createSidecarProvider(
   }
   // #691: the session and run of the chat turn running right now (null between turns), for steering.
   let liveTurn: { id: string; runId: string | null } | null = null;
+  // A chat turn was sent but has no run yet (its session opens, its send is out): a steer waits
+  // for it rather than being refused while the run is visibly starting.
+  let turnsOpening = 0;
+  let liveWaiters: (() => void)[] = [];
+  const liveSettled = () => {
+    const w = liveWaiters;
+    liveWaiters = [];
+    for (const f of w) f();
+  };
 
   /**
    * Long-poll the session's events and act on them until the work ends: a chat turn ends at its
@@ -712,6 +721,7 @@ export function createSidecarProvider(
     }
     persist();
     liveTurn = { id, runId };
+    liveSettled();
     let driven: Awaited<ReturnType<typeof drive>>;
     try {
       driven = await drive(id, opts, null);
@@ -854,7 +864,13 @@ export function createSidecarProvider(
       ? `${options.cloud.name} · ${options.cloud.model} · Hermes sidecar · agentic (cloud, through core)`
       : "local model · Hermes sidecar · agentic",
     send(opts: SendOpts) {
+      turnsOpening += 1;
       const work = previous.catch(() => undefined).then(() => runTurn(opts));
+      // #691: once the turn is over (or failed before its run began), a waiting steer decides.
+      void work.catch(() => undefined).then(() => {
+        turnsOpening -= 1;
+        liveSettled();
+      });
       previous = work;
       // The caller hears about a Stop at once; the drain above finishes in the background.
       return untilStopped(work, opts.signal);
@@ -872,6 +888,7 @@ export function createSidecarProvider(
       const t = text.trim();
       if (!t) return { ok: false, reason: "the message is empty" };
       if (!api.steer) return { ok: false, reason: "this chat's Hermes cannot take messages mid-run" };
+      if (!liveTurn && turnsOpening > 0) await new Promise<void>((r) => liveWaiters.push(r));
       const live = liveTurn;
       if (!live) return { ok: false, reason: "no run is live" };
       if (!live.runId) return { ok: false, reason: STEER_TOO_OLD };
@@ -880,7 +897,9 @@ export function createSidecarProvider(
       } catch (e) {
         const m = e instanceof Error ? e.message : String(e);
         if (/returned 409\b/.test(m)) return { ok: false, reason: "the run was already finishing" };
-        if (/returned 404\b/.test(m)) return { ok: false, reason: STEER_TOO_OLD };
+        // A 404 naming the session: Hermes restarted and the session is gone. Any other 404: the
+        // bundled sidecar has no steer route.
+        if (/returned 404\b/.test(m)) return { ok: false, reason: /no such session/i.test(m) ? "the Hermes session ended" : STEER_TOO_OLD };
         return { ok: false, reason: m };
       }
     },

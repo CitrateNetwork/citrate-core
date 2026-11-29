@@ -66,12 +66,14 @@ describe("#691 sidecar provider: steering the running turn", () => {
     expect(await p.steer!("a")).toEqual({ ok: false, reason: "the run was already finishing" });
     vi.mocked(api.steer!).mockRejectedValueOnce(new Error("hermes control returned 404: "));
     expect(await p.steer!("a")).toEqual({ ok: false, reason: STEER_TOO_OLD });
+    vi.mocked(api.steer!).mockRejectedValueOnce(new Error('hermes control returned 404: {"error":"no such session"}'));
+    expect(await p.steer!("a")).toEqual({ ok: false, reason: "the Hermes session ended" });
     expect(await p.steer!("   ")).toEqual({ ok: false, reason: "the message is empty" });
     release();
     await turn;
     const { api: old } = liveApi([answered]);
     delete old.steer;
-    expect((await createSidecarProvider(old, () => "p", () => []).steer!("a")).ok).toBe(false);
+    expect(await createSidecarProvider(old, () => "p", () => []).steer!("a")).toEqual({ ok: false, reason: "this chat's Hermes cannot take messages mid-run" });
   });
 
   it("a sidecar that names no run for the turn cannot be steered: nothing is posted", async () => {
@@ -82,6 +84,21 @@ describe("#691 sidecar provider: steering the running turn", () => {
     await vi.waitFor(() => expect(api.events).toHaveBeenCalled());
     expect(await p.steer!("a")).toEqual({ ok: false, reason: STEER_TOO_OLD });
     expect(api.steer).not.toHaveBeenCalled();
+    release();
+    await turn;
+  });
+
+  it("a steer typed while the turn is still being sent waits for its run instead of being refused", async () => {
+    const { api, release } = liveApi([answered]);
+    let sent: (v: string) => void = () => undefined;
+    vi.mocked(api.send).mockReturnValueOnce(new Promise<string>((r) => (sent = r)));
+    const p = createSidecarProvider(api, () => "p", () => []);
+    const turn = p.send({ messages: [{ role: "user", content: "x" }], callbacks: cb([]) });
+    await vi.waitFor(() => expect(api.send).toHaveBeenCalled());
+    const steering = p.steer!("also skip Fridays");
+    sent("t-2");
+    expect(await steering).toEqual({ ok: true, waiting: 1 });
+    expect(api.steer).toHaveBeenCalledWith("s1", "t-2", "also skip Fridays");
     release();
     await turn;
   });
