@@ -20,7 +20,7 @@ fn repo_root() -> PathBuf {
 }
 
 /// Every Rust file under `root`'s `src-tauri/src/`, as (repo-relative path, text). A symlink
-/// anywhere in the tree is refused.
+/// anywhere in the tree is refused, and so is a name ending in `.rs` only when case is ignored.
 fn rust_sources(root: &Path) -> Result<Vec<(String, String)>, String> {
     fn walk(dir: &Path, rel: &str, out: &mut Vec<(String, String)>) -> Result<(), String> {
         let mut entries: Vec<PathBuf> = std::fs::read_dir(dir)
@@ -43,6 +43,12 @@ fn rust_sources(root: &Path) -> Result<Vec<(String, String)>, String> {
             }
             if meta.is_dir() {
                 walk(&p, &rel, out)?;
+            } else if name.to_ascii_lowercase().ends_with(".rs") && !name.ends_with(".rs") {
+                // A case-folding file system opens `x.RS` for `#[path = "x.rs"]` (review of
+                // #1020, B4); the scan reads only exact `.rs` names, so refuse the rest.
+                return Err(format!(
+                    "{rel}: a Rust source whose extension is not exactly .rs"
+                ));
             } else if name.ends_with(".rs") {
                 let text = std::fs::read_to_string(&p).map_err(|e| format!("{rel}: {e}"))?;
                 out.push((rel, text));
@@ -1271,7 +1277,8 @@ fn a_source_whose_extension_differs_only_in_case_is_refused() {
         .expect("clock")
         .as_nanos();
     for name in ["alpha.RS", "alpha.Rs", "alpha.rS"] {
-        let root = std::env::temp_dir().join(format!("l0wp09c-case-{}-{nanos}", std::process::id()));
+        let root =
+            std::env::temp_dir().join(format!("l0wp09c-case-{}-{nanos}", std::process::id()));
         let src = root.join("src-tauri/src");
         std::fs::create_dir_all(src.join("sub")).expect("mkdir src");
         std::fs::write(src.join("lib.rs"), b"mod alpha;\n").expect("write lib");

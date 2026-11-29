@@ -381,7 +381,10 @@ pub(crate) fn macro_shadows(sources: &[(String, String)]) -> Vec<String> {
 /// is under src-tauri/src/ (a scanned file's directory or one below it), so a relative path with
 /// no `..` stays there whatever the base. Refused:
 /// - a value that is not a plain string literal (`concat!(..)`, a suffix, a byte string);
-/// - an absolute path, a backslash, or any `..` segment;
+/// - an absolute path, any `..` segment, or a character outside `[A-Za-z0-9_./-]` (a backslash,
+///   a drive or stream `:`);
+/// - inside a macro body or call: a `mod` and a `path =`; anywhere: an attribute holding a `$`
+///   (review of #1020, B1 and B2: text the scan cannot expand must not build a mount);
 /// - a target that is not a `.rs` file (a directory, `.inc`, `.txt`);
 /// - an inner `#![path]`, and a `#[path]` on an inline module (it moves every mount inside it).
 ///
@@ -444,9 +447,10 @@ fn path_mount_problems(file: &str, src: &str) -> Vec<String> {
         }
     }
     /// `rel` joined to `file`'s directory with `.` and empty segments dropped; `None` for an
-    /// absolute path, a backslash, a `..` segment, or a `file` outside src-tauri/src/.
+    /// absolute path, a character outside [`plain_path_chars`], a `..` segment, or a `file`
+    /// outside src-tauri/src/.
     fn resolve_in_tree(file: &str, rel: &str) -> Option<String> {
-        if rel.starts_with('/') || rel.contains('\\') {
+        if rel.starts_with('/') || !plain_path_chars(rel) {
             return None;
         }
         let mut parts: Vec<&str> = file.split('/').collect();
@@ -482,11 +486,58 @@ fn path_mount_problems(file: &str, src: &str) -> Vec<String> {
             )
         })
     }
-    fn walk(file: &str, ts: TokenStream, out: &mut Vec<String>) {
+    /// Whether `tts[k]` is a lone `=` (not `==` or `=>`).
+    fn lone_eq(tts: &[TokenTree], k: usize) -> bool {
+        let Some(TokenTree::Punct(p)) = tts.get(k) else {
+            return false;
+        };
+        p.as_char() == '='
+            && !(p.spacing() == proc_macro2::Spacing::Joint
+                && matches!(tts.get(k + 1), Some(TokenTree::Punct(q)) if matches!(q.as_char(), '=' | '>')))
+    }
+    /// Whether a token stream holds a `$` at any depth.
+    fn has_dollar(ts: TokenStream) -> bool {
+        ts.into_iter().any(|tt| match tt {
+            TokenTree::Punct(p) => p.as_char() == '$',
+            TokenTree::Group(g) => has_dollar(g.stream()),
+            _ => false,
+        })
+    }
+    /// `in_macro`: `ts` is (inside) a macro body or a macro call's tokens, where text this scan
+    /// cannot expand turns into items. Review of #1020: B1 (the attribute's `#` arrives as a token)
+    /// and B2 (the `path` name arrives in a variable) both build a `#[path]` there, and only a `mod`
+    /// item takes one, so no `mod` and no `path =` is written inside a macro.
+    fn walk(file: &str, ts: TokenStream, in_macro: bool, out: &mut Vec<String>) {
         let tts: Vec<TokenTree> = ts.into_iter().collect();
+        // The group after `name!` or `macro_rules! name` holds macro tokens.
+        let mut macro_groups: Vec<usize> = Vec::new();
         for (k, tt) in tts.iter().enumerate() {
+            if let TokenTree::Ident(i) = tt {
+                if matches!(tts.get(k + 1), Some(TokenTree::Punct(b)) if b.as_char() == '!') {
+                    let g = if matches!(tts.get(k + 2), Some(TokenTree::Ident(_))) {
+                        k + 3
+                    } else {
+                        k + 2
+                    };
+                    if matches!(tts.get(g), Some(TokenTree::Group(_))) {
+                        macro_groups.push(g);
+                    }
+                }
+                if in_macro && i == "mod" {
+                    out.push(format!(
+                        "{file}: a `mod` inside a macro body or call (a macro can give it any #[path])"
+                    ));
+                }
+                if in_macro && unraw_text(&i.to_string()) == "path" && lone_eq(&tts, k + 1) {
+                    out.push(format!(
+                        "{file}: a `path =` inside a macro body or call (it can become a #[path])"
+                    ));
+                }
+            }
             match tt {
-                TokenTree::Group(g) => walk(file, g.stream(), out),
+                TokenTree::Group(g) => {
+                    walk(file, g.stream(), in_macro || macro_groups.contains(&k), out)
+                }
                 TokenTree::Punct(p) if p.as_char() == '#' => {
                     let bang =
                         matches!(tts.get(k + 1), Some(TokenTree::Punct(b)) if b.as_char() == '!');
@@ -496,6 +547,11 @@ fn path_mount_problems(file: &str, src: &str) -> Vec<String> {
                     };
                     if g.delimiter() != Delimiter::Bracket {
                         continue;
+                    }
+                    // B2: `#[$m]`, `#[$k = ".."]`, `#[cfg_attr(x, $m)]`: a macro variable inside an
+                    // attribute can be any attribute, a `#[path]` included.
+                    if has_dollar(g.stream()) {
+                        out.push(format!("{file}: an attribute built from a macro variable"));
                     }
                     let mut found = Vec::new();
                     values(g.stream(), &mut found);
@@ -513,17 +569,26 @@ fn path_mount_problems(file: &str, src: &str) -> Vec<String> {
     match src.parse::<TokenStream>() {
         Ok(ts) => {
             let mut out = Vec::new();
-            walk(file, ts, &mut out);
+            walk(file, ts, false, &mut out);
             out
         }
         Err(e) => vec![format!("{file}: does not lex as Rust ({e})")],
     }
 }
 
+/// Whether every character of a mount or include value is in `[A-Za-z0-9_./-]`. Anything else
+/// can mean another file to some compiler host: a backslash or `C:` on Windows, `a.rs:b` (an NTFS
+/// stream), a `~`, a space (review of #1020, B3).
+fn plain_path_chars(rel: &str) -> bool {
+    rel.bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'/' | b'-'))
+}
+
 /// `rel` resolved against the directory of the repo-relative `file`, with `.` and `..` applied;
-/// `None` for an absolute path, a backslash, or a `..` above the repo root.
+/// `None` for an absolute path, a character outside [`plain_path_chars`], or a `..` above the
+/// repo root.
 fn resolve_beside(file: &str, rel: &str) -> Option<String> {
-    if rel.starts_with('/') || rel.contains('\\') {
+    if rel.starts_with('/') || !plain_path_chars(rel) {
         return None;
     }
     let mut parts: Vec<&str> = file.split('/').collect();
