@@ -88,3 +88,10 @@ describe("Train together view", () => {
     expect(h).toContain("fl_payouts_status");
   });
 });
+
+describe("Train together view, list values it cannot read", () => {
+  it("a round time that is not a date renders as not readable, not a crash", () => {
+    const t = text(html({ status: "ready", value: listed([entry({ opensAt: Number.MAX_VALUE })]) }));
+    expect(t).toContain("Opens (date not readable).");
+  });
+});

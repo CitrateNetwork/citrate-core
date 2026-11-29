@@ -204,8 +204,11 @@ describe("flag ON in the app", () => {
     expect(h).toContain('data-testid="group-rounds-card"');
     // Today's book pins both ledgers (#653), so the first render is the code read, not "not live".
     expect(h).toContain('data-reading="loading"');
-    expect(h).not.toContain("Train together");
-    expect(h).not.toContain("reads live");
+    // The surface, not the Groups tab strip: L8-WP11a adds a "Train together" tab there.
+    const surface = h.slice(h.indexOf('data-surface="groups/rounds"'));
+    expect(surface).toContain('data-testid="group-rounds-card"');
+    expect(surface).not.toContain("Train together");
+    expect(surface).not.toContain("reads live");
   });
 
   it("a group's chat reads the round ledgers in its details rail and offers no join (0.5.4 FL design)", () => {
