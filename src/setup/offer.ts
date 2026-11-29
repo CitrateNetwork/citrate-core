@@ -63,7 +63,7 @@ export function activeOffers(): SetupOffer[] {
 }
 
 /** setup_cards_list: what the agent may read about each card. */
-export function agentCardList(cards: SetupCardDef[], ctx: CardContext): { id: string; title: string; status: CardStatus; detail: string }[] {
+export function agentCardList(cards: SetupCardDef[], ctx: CardContext, _all: SetupCardDef[] = cards): { id: string; title: string; status: CardStatus; detail: string }[] {
   const all = evaluateCards(cards, ctx);
   return cards.map((c) => {
     const p = all.get(c.id);

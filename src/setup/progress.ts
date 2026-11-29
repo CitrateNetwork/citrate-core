@@ -48,7 +48,7 @@ export function cardProgress(def: SetupCardDef, ctx: CardContext): CardProgress 
 }
 
 /** Every card's progress, with "blocked" applied where a prerequisite is not done. */
-export function evaluateCards(cards: SetupCardDef[], ctx: CardContext): Map<string, CardProgress> {
+export function evaluateCards(cards: SetupCardDef[], ctx: CardContext, _all: SetupCardDef[] = cards): Map<string, CardProgress> {
   const own = new Map(cards.map((c) => [c.id, cardProgress(c, ctx)]));
   const titles = new Map(cards.map((c) => [c.id, c.title]));
   const out = new Map<string, CardProgress>();
@@ -67,7 +67,7 @@ export function evaluateCards(cards: SetupCardDef[], ctx: CardContext): Map<stri
 }
 
 /** How many of `cards` are done, out of how many. */
-export function setupCount(cards: SetupCardDef[], ctx: CardContext): { done: number; total: number } {
+export function setupCount(cards: SetupCardDef[], ctx: CardContext, _all: SetupCardDef[] = cards): { done: number; total: number } {
   const all = evaluateCards(cards, ctx);
   let done = 0;
   for (const c of cards) if (all.get(c.id)?.status === "done") done++;
