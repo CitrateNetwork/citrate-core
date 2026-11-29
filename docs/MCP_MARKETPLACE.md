@@ -2,7 +2,7 @@
 created: 2026-11-27T19:45:00Z
 branch: feat/v60-l6-wp02-characterization
 author: Larry Klosowski + Claude Opus 5.5
-status: active (pinned brand servers, subregistry verifier and mirror builder implemented; Marketplace UI not built yet)
+status: active (pinned brand servers, subregistry verifier, mirror builder and app client implemented; Marketplace UI not built yet)
 wp: L6-WP02
 ---
 
@@ -153,4 +153,33 @@ mcp_subregistry`).
   whole document.
 
 What waits on the ceremony: the production key in the slot, the first signed document on the CDN,
-and with them every runtime proof of the signed path (L6-WP08c).
+and with them every runtime proof of the signed path.
+
+## Subregistry client (L6-WP08c: wired, runtime proof waits on the first signed document)
+
+`src-tauri/src/lanes/l6/mcp_catalog/subregistry.rs`, reached by `mcp_catalog_list`, tested by
+`subregistry_tests.rs` in the same folder.
+
+- **Data source (Rule 7).** `https://citrate-cdn.nyc3.cdn.digitaloceanspaces.com/downloads/store/v1/mcp-subregistry.json`
+  and its `.minisig`, verified by the components verifier above, plus two files under the Store
+  root (`<app data>/store`): `mcp-subregistry.seen.json` (the anti-rollback record, with its
+  `.lock`) and `mcp-subregistry.cache.json` (the last good copy: the signed bytes and the signature
+  in one file, so they never mismatch).
+- **Order.** The key slot first: while it is empty the view is the pinned brand list with "Signed
+  catalog not available yet: signing key not issued", and nothing is fetched or written. With a
+  key: the document is fetched with the 2 MiB cap (the fetch stops one byte past it, and nothing
+  reaches the verifier), the signature with a 4 KiB cap, then `verify_and_record` checks and
+  records it, then the copy is saved.
+- **Offline or refused.** When the fetch or the check fails, the saved copy is verified again from
+  disk (signature, fields, expiry, and the record, so a copy older than the record is never shown)
+  and shown with a notice that names the reason. With no good copy the view is the pinned list and
+  the refusal (`fetch_failed`, `too_large`, `signature_failed`, `invalid`, `expired`, `rollback`,
+  `state` or `bad_key`).
+- **Merge with the pinned list.** A pinned row is replaced only by a signed `verified_brand` record
+  for the same official registry name (the table `PINNED_REGISTRY_NAMES`, checked against
+  `tools/mcp-mirror/curation.json` by a test) whose `reviewedAt` is newer than the row's check
+  date. A record that is not newer, or only `curated`, is dropped. A signed entry with no pinned
+  name that points at a pinned endpoint is dropped too, so nothing shadows a pinned row. Other
+  entries are added with their badge (`verified_brand` or `curated`). A signed row at an endpoint no
+  pinned row names says `unknown` for sign-in and registration (the record does not carry them;
+  L6-WP06 discovers them). Write tools stay off by default on every row.
