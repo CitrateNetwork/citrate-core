@@ -26,7 +26,7 @@
       "lane": "L3",
       "runner": "vitest",
       "files": ["src/shell/actions/l3/characterization/stages.characterization.test.tsx"],
-      "covers": ["src/onboarding/Onboarding.tsx", "src/shell/store.ts"],
+      "covers": ["src/onboarding/Onboarding.tsx", "src/onboarding/", "src/shell/store.ts"],
       "pins": "seven-stage spine s1..s7 and its labels; the S6 model step is hidden until the node pulls the chain with a peer; S6 Continue goes to S7 with a grant, else into the app; Explore sets done and coachDone; Enter starts the coach unless done",
       "tests": [
         "seven_stage_spine_labels",
