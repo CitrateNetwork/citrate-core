@@ -58,6 +58,13 @@ describe("committed Rule 6 records (release/evidence/chain/<rev12>/bench.json)",
     }
   });
 
+  // Review round 1 of #992 (P1): one raw run (or one bench-host.sh session) can back only one record.
+  it("all records checked together: no raw run file or session is in two records", () => {
+    const r = ratchet(["check", ...records]);
+    expect(r.stderr).toBe("");
+    expect(r.status).toBe(0);
+  });
+
   for (const d of records) {
     it(`${path.basename(d)}: recomputes, renders bench.md byte for byte and passes`, () => {
       const r = ratchet(["check", d]);
