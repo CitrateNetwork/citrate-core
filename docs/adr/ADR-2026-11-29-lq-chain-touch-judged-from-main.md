@@ -36,6 +36,22 @@ matters: the judge's definition comes from the default branch.
   from the API at run time, so after a consensus review the check is re-run: `gh run rerun <id>`, or
   any label, edit or push event.
 
+## Evidence: a pull_request_target check attaches to the PR head
+
+`lq / workflow-guard` (#1023) is a `pull_request_target` workflow in this repo and a required check
+on main since 2026-11-29T20:34Z. Its check runs attach to the PR head sha, not the base:
+
+- On #1022's head 03479277, run 46307194614 failed at 20:33:50Z, before the authorizing label. Run
+  46307298561 passed at 20:35:01Z, after it. The latest run on that sha counted, and #1022 merged
+  through the queue with the check required (merge 0d76cf0f).
+- On #1119's head 175a91fa, run 46313804896 passed.
+- Across 55 head shas the workflow has judged, the main tip carries only the `merge_group` run's
+  check, never a PR's.
+- A new push is a new sha, so an earlier run does not count for it.
+
+Two PRs that share one head sha share its check runs. That is the duplicate-name residual already
+listed under Consequences.
+
 ## Tests superseded (the `lq / ratchet` removed-test axis)
 
 Axis: removed tests. No count axis goes down; the PR adds more tests than it renames.
@@ -84,3 +100,11 @@ Evidence: none recorded yet.
   - Closing both needs a ruleset "required workflow" pinned to main, or a GitHub App check.
 - The `lq / chain-agreement` verdict stays on `pull_request` until its main-defined judge lands
   (LQ-WP19 part 2c).
+- `lq / chain-touch self-test` is not a required check, so a head that breaks its own matcher can
+  still merge. The default branch's copy judges every PR either way.
+- Org ruleset 28352698 (LQ workflows required from main): a workflow on `pull_request_target` must
+  not be in it (lead finding 2026-11-29). The ruleset's copy suppresses the repo's own run, and
+  rulesets do not fire on `labeled`, so label authorization never re-runs.
+  `lq-workflow-guard.yml` was removed for that reason. When this decision lands,
+  `lq-chain-touch.yml` leaves the ruleset too, because it reads labels (`chain-touch`,
+  `consensus-review`). `lq-tripwires.yml` and, after its compare pin, `lq-ratchet.yml` stay.
