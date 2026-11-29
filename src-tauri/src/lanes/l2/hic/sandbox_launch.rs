@@ -149,7 +149,10 @@ fn canonical_prefix(p: &Path) -> PathBuf {
     let mut cur = p;
     loop {
         if let Ok(c) = std::fs::canonicalize(cur) {
-            return rest.iter().rev().fold(c, |acc: PathBuf, part| acc.join(part));
+            return rest
+                .iter()
+                .rev()
+                .fold(c, |acc: PathBuf, part| acc.join(part));
         }
         match (cur.parent(), cur.file_name()) {
             (Some(parent), Some(name)) => {
@@ -206,7 +209,10 @@ pub fn spec_for(paths: &CorePaths, launch: &SessionLaunch) -> Result<SessionSand
     }
     let mut deny_roots: Vec<PathBuf> = paths.app_dirs.clone();
     deny_roots.extend(HOME_DENY.iter().map(|d| paths.home.join(d)));
-    let deny_roots = deny_roots.into_iter().map(|d| canonical_prefix(&d)).collect();
+    let deny_roots = deny_roots
+        .into_iter()
+        .map(|d| canonical_prefix(&d))
+        .collect();
     Ok(SessionSandboxSpec {
         cwd: worktree.clone(),
         worktree,
@@ -281,7 +287,9 @@ pub fn prepare_dirs(spec: &SessionSandboxSpec) -> Result<(), String> {
     }
     private_level(home)?;
     for s in &spec.state_dirs {
-        let runtime_level = s.parent().ok_or("refused: the state folder has no parent")?;
+        let runtime_level = s
+            .parent()
+            .ok_or("refused: the state folder has no parent")?;
         // The app's own cache folder, under the member's home.
         if let Some(cache) = runtime_level.parent() {
             std::fs::create_dir_all(cache)

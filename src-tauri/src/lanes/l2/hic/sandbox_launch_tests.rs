@@ -200,8 +200,15 @@ fn prepare_refuses_a_scratch_root_that_is_not_ours_alone() {
     std::fs::remove_dir(&root).expect("rm");
     std::os::unix::fs::symlink(fx.p("home"), &root).expect("link");
     assert!(prepare_dirs(&s).is_err());
-    assert!(!fx.p("home/s1").exists(), "nothing was made through the link");
-    let mode = std::fs::metadata(fx.p("home")).expect("meta").permissions().mode() & 0o777;
+    assert!(
+        !fx.p("home/s1").exists(),
+        "nothing was made through the link"
+    );
+    let mode = std::fs::metadata(fx.p("home"))
+        .expect("meta")
+        .permissions()
+        .mode()
+        & 0o777;
     assert_ne!(mode, 0o700, "the link target was not chmodded");
     std::fs::remove_file(&root).expect("unlink");
     // A wider mode: refused.
@@ -229,7 +236,11 @@ fn deny_roots_resolve_their_longest_existing_prefix() {
     let w = fx.worktree();
     let s = spec_for(&fx.paths(), &fx.launch(&w)).expect("spec");
     #[cfg(unix)]
-    assert!(s.deny_roots.contains(&fx.p("real-config/gh")), "{:?}", s.deny_roots);
+    assert!(
+        s.deny_roots.contains(&fx.p("real-config/gh")),
+        "{:?}",
+        s.deny_roots
+    );
     assert!(s.deny_roots.contains(&fx.p("home/.codex")));
 }
 
