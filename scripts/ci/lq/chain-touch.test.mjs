@@ -1143,7 +1143,7 @@ describe("lq / chain-touch: chain dependency sourcing, review round 1", () => {
     const head = change(dir, { "src-tauri/Cargo.toml": tauriToml().replace("default-features = false", "default-features = false, x = { rev = \"1\" }") });
     const r = await check(dir, ct(head));
     expect(r.ok).toBe(false);
-    expect(r.errors.join("\n")).toMatch(/key x is not allowed/);
+    expect(r.errors.join("\n")).toMatch(/key x\.rev is not allowed/);
   });
 
   it("the committed manifests and lock pass the strict reader", async () => {
@@ -1155,5 +1155,70 @@ describe("lq / chain-touch: chain dependency sourcing, review round 1", () => {
     const l = m.lockChainSources(fs.readFileSync(path.join(repo, "Cargo.lock"), "utf8"), ["citrate-wallet-core", "citrate-commd"], "citrate-chain", "https://github.com/CitrateNetwork/citrate-chain");
     expect(l.errs).toEqual([]);
     expect(l.revs.length).toBeGreaterThan(0);
+  });
+});
+
+// Independent review round 2 (P1 a, b): inline tables under target and patch, at the top level or in
+// a bare [target]/[patch] section, read as their header forms; a chain name outside a dependency,
+// patch, feature or package section is refused on a chain-touch PR; Cargo.lock escapes are decoded.
+describe("lq / chain-touch: chain dependency sourcing, review round 2", () => {
+  const L0 = "feat/v60-l0-wp03-one-chain-rev";
+  const EVIL = "https://github.com/evil/x";
+  const ct = (head) => ({ branch: L0, labels: ["chain-touch"], checkRuns: AGREEMENT_GREEN, headSha: head });
+  const noDep = tauriToml().replace(/^citrate-wallet-core = .*\n/m, "");
+  const pathK256 = () => lock().replace(/name = "k256"\nversion = "0\.13\.4"\nsource = "[^"]*"\nchecksum = "[^"]*"/, 'name = "k256"\nversion = "0.13.4"');
+
+  it.each([
+    ["[target] with an inline cfg table", `${noDep}\n[target]\n'cfg(unix)' = { dependencies = { citrate-wallet-core = { git = "${EVIL}", branch = "main" } } }\n`],
+    ["a top-level target inline table", `target = { 'cfg(unix)' = { dependencies = { citrate-wallet-core = { git = "${EVIL}", branch = "main" } } } }\n${noDep}`],
+  ])("%s declaring a chain crate is refused", async (_what, toml) => {
+    const dir = fixture();
+    const head = change(dir, { "src-tauri/Cargo.toml": toml });
+    const r = await check(dir, ct(head));
+    expect(r.ok).toBe(false);
+    expect(r.errors.join("\n")).toMatch(/chain dependency citrate-wallet-core must be git/);
+  });
+
+  it.each([
+    ["[patch] with an inline crates-io table", `${tauriToml()}\n[patch]\ncrates-io = { k256 = { path = "vendor/k256" } }\n`],
+    ["a top-level patch inline table", `patch = { crates-io = { k256 = { path = "vendor/k256" } } }\n${tauriToml()}`],
+    ["a top-level replace inline table", `replace = { "k256:0.13.4" = { path = "vendor/k256" } }\n${tauriToml()}`],
+  ])("%s redirecting a pulled crate is refused", async (_what, toml) => {
+    const dir = fixture();
+    const head = change(dir, { "src-tauri/Cargo.toml": toml, "Cargo.lock": pathK256() });
+    const r = await check(dir, ct(head));
+    expect(r.ok).toBe(false);
+    expect(r.errors.join("\n")).toMatch(/redirects k256, which the chain crates pull/);
+  });
+
+  it("a chain name outside a dependency, patch, feature or package section is refused on a chain-touch PR", async () => {
+    const dir = fixture();
+    const head = change(dir, { "src-tauri/Cargo.toml": `${tauriToml()}\n[lib]\nnote = "citrate-wallet-core"\n` });
+    const r = await check(dir, ct(head));
+    expect(r.ok).toBe(false);
+    expect(r.errors.join("\n")).toMatch(/names a chain crate or source outside a dependency/);
+  });
+
+  it("features and package metadata naming a chain crate are fine on a chain-touch PR", async () => {
+    const dir = fixture();
+    const head = change(dir, { "src-tauri/Cargo.toml": `${tauriToml().replace('name = "citrate-core"', 'name = "citrate-core"\ndescription = "Core for citrate-chain"')}\n[features]\nnode = ["citrate-wallet-core/std"]\n` });
+    const r = await check(dir, ct(head));
+    expect(r.errors).toEqual([]);
+  });
+
+  it("an escaped chain crate name in Cargo.lock is decoded and checked", async () => {
+    const dir = fixture();
+    const esc = lock().replace('name = "citrate-wallet-core"', 'name = "citrate\\u002dwallet-core"').replace(`git+https://github.com/CitrateNetwork/citrate-chain.git?rev=${BASE_REV}#${BASE_REV}`, `git+${EVIL}?branch=main#${"d".repeat(40)}`);
+    const head = change(dir, { "Cargo.lock": esc, "docs/notes.md": "x\n" });
+    const r = await check(dir, ct(head));
+    expect(r.ok).toBe(false);
+    expect(r.errors.join("\n")).toMatch(/Cargo\.lock: chain package citrate-wallet-core/);
+  });
+
+  it("a single-quoted Cargo.lock value fails closed", async () => {
+    const dir = fixture();
+    const head = change(dir, { "Cargo.lock": lock().replace('name = "citrate-wallet-core"', "name = 'citrate-wallet-core'"), "docs/notes.md": "x\n" });
+    const r = await check(dir, ct(head));
+    expect(r.ok).toBe(false);
   });
 });
