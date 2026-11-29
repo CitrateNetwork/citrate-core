@@ -258,6 +258,61 @@ fn ufw_status_parses() {
     );
 }
 
+/// A `ufw status verbose` listing with `rules` under a given default incoming policy.
+fn ufw_with(default: &str, rules: &str) -> Ufw {
+    parse_ufw(&format!(
+        "Status: active\nDefault: {default} (incoming), allow (outgoing), disabled (routed)\n\nTo  Action  From\n--  ------  ----\n{rules}"
+    ))
+}
+
+fn mesh_state(u: Ufw) -> FwState {
+    let h = hints(Os::Linux, &Reading::Linux(u), &ProgramPaths::default());
+    state_of(&h, Program::ClusterDaemon, Proto::Tcp)
+}
+
+#[test]
+fn a_rule_covering_part_of_a_range_never_makes_it_allowed() {
+    // One port of the mesh range denied inside an allow for the whole range.
+    let u = ufw_with(
+        "deny",
+        "4300/tcp                   DENY IN     Anywhere\n4211:5234/tcp              ALLOW IN    Anywhere\n",
+    );
+    assert_eq!(mesh_state(u), FwState::Blocked);
+    // An allow for part of the range under a deny default: the rest is blocked.
+    let u = ufw_with("deny", "4211:4500/tcp              ALLOW IN    Anywhere\n");
+    assert_eq!(mesh_state(u), FwState::Blocked);
+    // The same under an allow default: every port is allowed.
+    let u = ufw_with("allow", "4211:4500/tcp              ALLOW IN    Anywhere\n");
+    assert_eq!(mesh_state(u), FwState::Allowed);
+    // A partial allow with an unreadable default: unknown, never allowed.
+    let mut u = ufw_with("deny", "4211:4500/tcp              ALLOW IN    Anywhere\n");
+    u.default_incoming_allowed = None;
+    assert_eq!(mesh_state(u), FwState::Unknown);
+    // A deny that does not touch the range changes nothing.
+    let u = ufw_with(
+        "deny",
+        "6000/tcp                   DENY IN     Anywhere\n4211:5234/tcp              ALLOW IN    Anywhere\n",
+    );
+    assert_eq!(mesh_state(u), FwState::Allowed);
+}
+
+#[test]
+fn ufw_rules_are_first_match_in_listed_order() {
+    // An earlier allow for the whole range wins over a later deny inside it.
+    let u = ufw_with(
+        "deny",
+        "4211:5234/tcp              ALLOW IN    Anywhere\n4300/tcp                   DENY IN     Anywhere\n",
+    );
+    assert_eq!(mesh_state(u), FwState::Allowed);
+    // For one port: an earlier deny wins over a later allow.
+    let u = ufw_with(
+        "allow",
+        "4210/tcp                   DENY IN     Anywhere\n4210/tcp                   ALLOW IN    Anywhere\n",
+    );
+    let h = hints(Os::Linux, &Reading::Linux(u), &ProgramPaths::default());
+    assert_eq!(state_of(&h, Program::App, Proto::Tcp), FwState::Blocked);
+}
+
 #[test]
 fn unknown_when_the_probe_fails_never_allowed() {
     for os in [Os::Macos, Os::Windows, Os::Linux] {
