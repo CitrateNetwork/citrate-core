@@ -4,21 +4,21 @@
 //! A brand remote MCP server (Linear, Notion, GitHub, ...) answers an unauthenticated request with
 //! `401` and a `WWW-Authenticate: Bearer resource_metadata=".."` challenge. This module:
 //!
-//! - [`discovery`]: reads the challenge, fetches the protected resource metadata (RFC 9728) and
+//! - `discovery` (later in this stack): reads the challenge, fetches the protected resource metadata (RFC 9728) and
 //!   the authorization server metadata (RFC 8414 or OpenID discovery, path-inserted forms
 //!   included), through a hardened fetch ([`http`]: https only, no redirects, public addresses
 //!   only, 64 KiB, 10 s);
-//! - [`registration`]: picks the client: the Citrate client metadata document (CIMD) when the
+//! - `registration` (later in this stack): picks the client: the Citrate client metadata document (CIMD) when the
 //!   server advertises it, else dynamic registration (RFC 7591, sealed once per issuer and
 //!   reused), else a fixed pre-registered client whose secret lives in the Citrate relay;
-//! - [`flow`]: runs authorization code + PKCE S256 with `state`, the exact loopback redirect, the
+//! - `flow` (later in this stack): runs authorization code + PKCE S256 with `state`, the exact loopback redirect, the
 //!   RFC 8707 `resource` parameter and the RFC 9207 `iss` check, and seals a token bound to one
-//!   resource ([`store`]);
-//! - [`token_source`]: [`token_source::ConnectorTokenSource`], the only way L1's MCP gateway gets
+//!   resource (`store`);
+//! - `token_source` (later in this stack): `token_source::ConnectorTokenSource`, the only way L1's MCP gateway gets
 //!   a bearer: bound to the resource, refreshed single-flight with rotation, revoked on request;
-//! - [`policy`]: write tools are off by default for every remote server, whatever the token's
+//! - `policy` (later in this stack): write tools are off by default for every remote server, whatever the token's
 //!   scope; a member turns writes on per server;
-//! - [`migration`]: the GitHub part of L6-WP13 (the 0.5.x `connection-github` token stays until
+//! - `migration` (later in this stack): the GitHub part of L6-WP13 (the 0.5.x `connection-github` token stays until
 //!   the GitHub MCP server connection succeeds).
 //!
 //! Data sources (Rule 7): the remote server's `WWW-Authenticate` header and
