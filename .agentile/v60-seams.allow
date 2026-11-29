@@ -98,6 +98,12 @@ l0-wp09d src-tauri/src/mcp_auth/mod.rs
 # launch path itself whether a proxy-key sign-in can run (Rule 9). Visibility only.
 l0-wp09d src-tauri/src/agent_runtime_ipc.rs
 
+# PR #1028 (fix/flake-l4-outside-sealed-private-dir, a branch with no lane): the "outside" file of
+# the media_intake and groups_history traversal tests lives in each test's own folder instead of
+# the shared system temp dir. Test-only. Keyed to this PR number, so it grants nothing later.
+pr-1028 src-tauri/src/lanes/l4/groups_history_tests.rs
+pr-1028 src-tauri/src/lanes/l4/media_intake_tests.rs
+
 # L0-WP01l setup rail mount (lanes/L3_SHELL_ONBOARDING_NAV_NOTIFY.md 2.2: "L4 mounts
 # <SetupRailCard /> from src/setup/ in the rail slot"; no L4 WP carries it). Adds the L3 setup
 # rail card to the Agent chat rail in the L4-owned Dashboard, with high-control mode from

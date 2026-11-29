@@ -102,3 +102,30 @@ evidence of an honest run on `citrate-core-linux-build-2`. It does not prove a r
 operator who rewrites the raw output consistently, fresh signer addresses included. Closing that
 needs the host to sign each run's manifest with a key that never leaves it, which is open for the
 owner.
+
+## Contract source citation (LQ-WP11)
+
+`contracts-source.json` is not a per-rev directory: it names the citrate-chain commits the contract
+files Core ships came from (`release/chain-touch.json` `contract_evidence`). A PR that changes
+`src-tauri/addresses/40204.json`, `src-tauri/addresses/40204.canonical.json`,
+`src-tauri/abis/40204.system-abis.json`, `src-tauri/abis/signatures.json` or the network cut's
+`addressBookSha256` changes this file in the same PR (policy 5 of `scripts/ci/lq/chain-touch.mjs`, check `lq / chain-touch`).
+
+| Section | `chain_commit` | `ref` | What the check recomputes |
+|---|---|---|---|
+| `book` | the chain commit of `contracts/addresses/40204.json` | `v060-contracts-freeze` (the V60-GEN freeze tag must peel to the commit) or `r1007-book` (in `contract_evidence.r1007_commits.book`) | sha256 of the chain book at that commit = `release/network-cut.json` `addressBookSha256` = sha256 of `40204.canonical.json` |
+| `abis` | the chain commit the system ABIs were compiled at | `v060-contracts-freeze`, or `r1007-book` (in `contract_evidence.r1007_commits.abis`) | the `chainRev` of `40204.system-abis.json` and of `signatures.json` is exactly the full 40-hex commit (an abbreviated or prefix rev fails); ABI contents that change at the same commit as the base's fail (a hand edit) |
+
+Recorded 2026-11-28: `book` 02aa3f89 (citrate-chain #466, the r1007 root book, sha256
+`1b908e56...ca96`), `abis` a53bac64 (tag `r1007-genesis`). The chain book is read from the public
+chain repo at the commit (raw file, no token) and the tag with `git ls-remote`; anything that cannot
+be read fails closed. Deleting a contract file fails. Known limit: the check does not recompile the
+ABIs, so it trusts the generator's recorded `chainRev` once that rev moves to a cited commit.
+
+The ABI files committed before this rule carry the short rev `a53bac64`. The ABIs are judged when a
+PR changes an ABI file or the citation's `abis` section (a book-only update leaves them as they are);
+such a PR regenerates them with `scripts/gen-system-abis.mjs --chain-rev <full commit>`; when
+only the rev (and the generated comment that repeats it) changes, the check accepts it as the same
+commit. The embedded `src-tauri/addresses/40204.json` is bound to the canonical copy by the `ci`
+job's `network profile` step (`scripts/check-network-profile.sh --release` regenerates it from
+`40204.canonical.json` and fails on any difference); both scripts are class C.

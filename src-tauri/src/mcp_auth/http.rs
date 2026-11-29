@@ -357,6 +357,22 @@ pub(crate) fn json_zeroizing(
     Ok(buf)
 }
 
+/// [`json_zeroizing`] as a string (a JSON request body), moved without a copy.
+pub(crate) fn json_zeroizing_str(
+    value: &impl serde::Serialize,
+    string_bytes: usize,
+) -> Result<Zeroizing<String>, McpAuthError> {
+    let mut buf = json_zeroizing(value, string_bytes)?;
+    match String::from_utf8(std::mem::take(&mut *buf)) {
+        Ok(s) => Ok(Zeroizing::new(s)),
+        Err(e) => {
+            // serde_json writes UTF-8 only; wipe anyway.
+            zeroize::Zeroize::zeroize(&mut e.into_bytes());
+            Err(McpAuthError::BadMetadata("json"))
+        }
+    }
+}
+
 /// Turn a received response into a [`Reply`]. `read_body` false (the probe) returns the status
 /// and challenge without touching the body; true reads at most [`MAX_BODY`] bytes of text.
 pub(crate) fn read_reply(
