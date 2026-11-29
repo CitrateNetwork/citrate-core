@@ -1228,6 +1228,64 @@ describe("lq / chain-touch: contract change evidence (LQ-WP11)", () => {
     expect(MAP.classes.C.paths).toContain(CE.network_cut.path);
   });
 
+  // Lead decision on #971: chainRev is compared as a full commit, never as a prefix.
+  it("RED: a longer prefix of the same chainRev does not pass a hand edit", async () => {
+    const dir = fixture(contractBase());
+    const cite = JSON.parse(citation());
+    cite.abis.why = "touched";
+    const head = change(dir, { "src-tauri/abis/40204.system-abis.json": abis(R1007_GENESIS.slice(0, 9), { WrappedSALT: [] }), [CE.citation]: JSON.stringify(cite, null, 1) });
+    const r = await run(dir, head);
+    expect(r.ok).toBe(false);
+    expect(contractErrors(r)).toMatch(/40204\.system-abis\.json/);
+    const full = change(dir, { "src-tauri/abis/40204.system-abis.json": abis(R1007_GENESIS, { WrappedSALT: [] }) });
+    const r2 = await run(dir, full);
+    expect(r2.ok).toBe(false);
+    expect(contractErrors(r2)).toContain("src-tauri/abis/40204.system-abis.json: ABI contents changed at the same chain commit");
+  });
+
+  it("RED: an ABI chainRev must be the full cited commit, never an abbreviation", async () => {
+    const dir = fixture(contractBase());
+    const head = change(dir, {
+      "src-tauri/abis/40204.system-abis.json": abis(FREEZE.slice(0, 8), { WrappedSALT: [] }),
+      "src-tauri/abis/signatures.json": sigs(FREEZE.slice(0, 8)),
+      [CE.citation]: citation(undefined, { chain_commit: FREEZE, ref: CE.freeze_tag }),
+    });
+    const r = await run(dir, head);
+    expect(r.ok).toBe(false);
+    expect(contractErrors(r)).toContain(`src-tauri/abis/40204.system-abis.json chainRev ${FREEZE.slice(0, 8)} is not the full cited ABI commit ${FREEZE}`);
+    expect(contractErrors(r)).toContain(`src-tauri/abis/signatures.json chainRev ${FREEZE.slice(0, 8)} is not the full cited ABI commit ${FREEZE}`);
+  });
+
+  it("RED: the ABIs cannot cite the book commit, and the book cannot cite the ABI commit", async () => {
+    const dir = fixture(contractBase());
+    const head = change(dir, {
+      "src-tauri/abis/40204.system-abis.json": abis(R1007_BOOK, { WrappedSALT: [] }),
+      "src-tauri/abis/signatures.json": sigs(R1007_BOOK),
+      [CE.citation]: citation(undefined, { chain_commit: R1007_BOOK, ref: "r1007-book" }),
+    });
+    const r = await run(dir, head);
+    expect(r.ok).toBe(false);
+    expect(contractErrors(r)).toContain(`abis: ${R1007_BOOK.slice(0, 12)} is not an r1007 abis commit`);
+    const head2 = change(dir, { [CE.citation]: citation({ chain_commit: R1007_GENESIS, ref: "r1007-book" }) });
+    expect(contractErrors(await run(dir, head2))).toContain(`book: ${R1007_GENESIS.slice(0, 12)} is not an r1007 book commit`);
+  });
+
+  it("RED: rewriting a short chainRev to the full same commit passes only with the ABI payload unchanged", async () => {
+    const dir = fixture(contractBase());
+    const cite = JSON.parse(citation());
+    cite.abis.why = "full revs";
+    const head = change(dir, {
+      "src-tauri/abis/40204.system-abis.json": abis(R1007_GENESIS),
+      "src-tauri/abis/signatures.json": sigs(R1007_GENESIS),
+      [CE.citation]: JSON.stringify(cite, null, 1),
+    });
+    const r = await run(dir, head);
+    expect(contractErrors(r)).toBe("");
+    expect(r.ok).toBe(true);
+    const head2 = change(dir, { "src-tauri/abis/signatures.json": sigs(R1007_GENESIS, { "0x095ea7b3": [{ s: "approve(address,uint256)" }] }) });
+    expect(contractErrors(await run(dir, head2))).toContain("src-tauri/abis/signatures.json: ABI contents changed at the same chain commit");
+  });
+
   it("validateMap checks the contract_evidence section", () => {
     const bad = (ce) => validateMap({ ...MAP, contract_evidence: { ...CE, ...ce } }).join("; ");
     expect(validateMap(MAP)).toEqual([]);
