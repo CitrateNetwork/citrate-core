@@ -1188,6 +1188,48 @@ fn a_slack_relay_refresh_with_a_user_token_is_accepted() {
 }
 
 #[test]
+fn a_slack_relay_refresh_under_authed_user_is_accepted() {
+    let rec = TokenRecord {
+        v: store::RECORD_V,
+        connector_id: "slack".into(),
+        resource: "https://mcp.slack.com".into(),
+        issuer: "https://mcp.slack.com".into(),
+        token_endpoint: "https://slack.com/api/oauth.v2.user.access".into(),
+        revocation_endpoint: None,
+        client: ClientRef {
+            kind: "relay".into(),
+            client_id: super::registration::SLACK_CLIENT_ID.into(),
+            provider: Some("slack".into()),
+            redirect_uri: crate::connections::HOSTED_REDIRECT_URI.into(),
+        },
+        access_token: SecretString::new(format!("at-{MARK}-a1")),
+        refresh_token: Some(SecretString::new(format!("rt-{MARK}-a1"))),
+        scope: Some("channels:read,users:read".into()),
+        expires_at: Some(0),
+        connected_at: 1,
+        needs_refresh: false,
+        missing_scopes: vec![],
+    };
+    let net = Net::new();
+    let (t, _) = tokens(&net);
+    let v = vault();
+    store::write(&v, &rec).unwrap();
+    let relay = Relay::answering(vec![Ok(slack_authed_user_json(
+        "a2",
+        Some("channels:read,users:read"),
+    ))]);
+    assert_eq!(
+        t.bearer(&v, Some(&relay), "slack", &url("https://mcp.slack.com"))
+            .unwrap()
+            .as_str(),
+        format!("at-{MARK}-a2")
+    );
+    let rec = store::read(&v, "slack").unwrap();
+    assert_eq!(rec.refresh_token.unwrap().expose(), format!("rt-{MARK}-a2"));
+    assert!(rec.missing_scopes.is_empty());
+}
+
+#[test]
 fn only_an_explicit_invalid_token_challenge_marks_the_record() {
     let net = Net::new();
     let (t, seen) = tokens(&net);
