@@ -623,12 +623,23 @@ def lint_includes(chain, rev, entries, cls, is_a, linked=()):
             continue
         if re.fullmatch(r"(?:.*/)?\.cargo/config(?:\.toml)?", q, re.I):
             # A program Cargo runs in the build (a rustc or wrapper, a linker, a runner) is not
-            # hashed, so a config that names one is refused (the chain sets none).
-            cfg_raw = (show(chain, rev, q) or b"").decode("utf-8", "replace")
-            hit = re.search(r"(?im)^\s*(?:build\s*\.\s*)?(rustc|rustc-wrapper|rustc-workspace-wrapper|linker|runner)\s*=", cfg_raw) or \
-                re.search(r"(?i)\b(rustc-wrapper|rustc-workspace-wrapper|linker|runner)\s*=", cfg_raw)
-            if hit:
-                raise Fail(f"{q} sets {hit.group(1)}: a program Cargo runs during the build, which the fingerprint does not hash; refusing to fingerprint")
+            # hashed, so a config that names one is refused (the chain sets none). Parsed as TOML,
+            # so every key spelling reads the same; an unparsable config fails closed.
+            try:
+                cfg_doc = tomllib.loads((show(chain, rev, q) or b"").decode("utf-8"))
+            except (UnicodeDecodeError, tomllib.TOMLDecodeError) as e:
+                raise Fail(f"{q} does not parse as TOML ({e}); refusing to fingerprint")
+            progs = []
+            bld = cfg_doc.get("build")
+            if isinstance(bld, dict):
+                progs += [f"build.{k}" for k in ("rustc", "rustc-wrapper", "rustc-workspace-wrapper") if k in bld]
+            for sect in ("target", "host"):
+                t = cfg_doc.get(sect)
+                if isinstance(t, dict):
+                    tables = [t] + [v for v in t.values() if isinstance(v, dict)]
+                    progs += [f"{sect}...{k}" for tb in tables for k in ("linker", "runner") if k in tb]
+            if progs:
+                raise Fail(f"{q} sets {', '.join(sorted(set(progs)))}: a program Cargo runs during the build, which the fingerprint does not hash; refusing to fingerprint")
             # Any --cfg or rustflags in Cargo configuration, in any TOML form.
             raw = (show(chain, rev, q) or b"").decode("utf-8", "replace")
             if re.search(r"--cfg|rustflags", raw, re.I):
@@ -1140,6 +1151,12 @@ def self_test():
             ("a package.build script with rustc-cfg disables the cfg(test) skip", {"core/consensus/Cargo.toml": '[package]\nname = "citrate-consensus"\nbuild = "mk.rs"\n', "core/consensus/mk.rs": 'fn main() { println!("cargo::rustc-cfg=test"); }\n', "core/consensus/src/lib.rs": '#[cfg(test)]\nmod t { const K: &str = include_str!("../../../docs/none.txt"); }\n'}, None),
             ("a cargo config naming a rustc wrapper is refused", {".cargo/config.toml": '[build]\nrustc-wrapper = "docs/w.sh"\n', "docs/w.sh": "exec \"$@\"\n"}, None),
             ("a cargo config naming a target linker is refused", {".cargo/config.toml": '[target.x86_64-unknown-linux-gnu]\nlinker = "docs/ld.sh"\n'}, None),
+            ("a quoted rustc-wrapper key is refused", {".cargo/config.toml": '[build]\n"rustc-wrapper" = "docs/w.sh"\n'}, None),
+            ("an inline build table with rustc is refused", {".cargo/config.toml": 'build = { rustc = "docs/w.sh" }\n'}, None),
+            ("a dotted quoted build.rustc key is refused", {".cargo/config.toml": 'build."rustc" = "docs/w.sh"\n'}, None),
+            ("a literal-quoted target linker key is refused", {".cargo/config.toml": "[target.x]\n'linker' = 'docs/ld.sh'\n"}, None),
+            ("a host runner is refused", {".cargo/config.toml": '[host]\nrunner = "docs/r.sh"\n'}, None),
+            ("an unparsable cargo config is refused", {".cargo/config.toml": "[build\n"}, None),
             ("an absolute symlink target is refused", {"core/consensus/src/lib.rs": 'const K: &str = include_str!("l/k.txt");\n', "core/consensus/src/tmp/k.txt": "decoy\n"}, ("core/consensus/src/l", "/tmp")),
         ]:
             run("checkout", "-q", base)
