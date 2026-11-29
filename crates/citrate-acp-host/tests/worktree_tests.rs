@@ -663,7 +663,9 @@ fn a_fifo_or_device_at_info_attributes_is_refused_without_blocking() {
 
 fn orphan_reason<'a>(found: &'a [Found], path: &Path) -> Option<&'a str> {
     found.iter().find_map(|f| match f {
-        Found::Orphaned { path: p, reason, .. } if p == path => Some(reason.as_str()),
+        Found::Orphaned {
+            path: p, reason, ..
+        } if p == path => Some(reason.as_str()),
         _ => None,
     })
 }
@@ -683,11 +685,41 @@ fn recover_lists_cores_worktrees_after_a_restart() {
     // The member's own worktrees: one outside Core's folder (never listed), one inside it on a
     // branch of their own, and one on another session's agent branch name.
     let mine = t.0.join("mine");
-    git(&r, &["worktree", "add", "-q", "-b", "mine", mine.to_str().unwrap()]);
+    git(
+        &r,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "mine",
+            mine.to_str().unwrap(),
+        ],
+    );
     let feature = root.join("eeee");
-    git(&r, &["worktree", "add", "-q", "-b", "feature", feature.to_str().unwrap()]);
+    git(
+        &r,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "feature",
+            feature.to_str().unwrap(),
+        ],
+    );
     let misnamed = root.join("ffff");
-    git(&r, &["worktree", "add", "-q", "-b", "agent/codex/gggg", misnamed.to_str().unwrap()]);
+    git(
+        &r,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "agent/codex/gggg",
+            misnamed.to_str().unwrap(),
+        ],
+    );
     // A folder git does not know.
     let junk = root.join("junk");
     std::fs::create_dir_all(&junk).expect("junk");

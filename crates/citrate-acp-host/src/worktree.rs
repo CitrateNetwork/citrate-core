@@ -537,7 +537,9 @@ impl WorktreeManager {
                 match k {
                     "worktree" => path = Some(PathBuf::from(v)),
                     "HEAD" => head = Some(v.to_string()),
-                    "branch" => branch = Some(v.strip_prefix("refs/heads/").unwrap_or(v).to_string()),
+                    "branch" => {
+                        branch = Some(v.strip_prefix("refs/heads/").unwrap_or(v).to_string())
+                    }
                     "detached" => detached = true,
                     "locked" | "prunable" | "bare" => odd = Some(k.to_string()),
                     _ => {}

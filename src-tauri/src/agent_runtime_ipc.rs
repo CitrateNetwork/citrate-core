@@ -536,7 +536,8 @@ pub fn open_session(
     if session(&key).is_none() {
         wait_not_closing(&key);
         let p = lock(&*WORK).remove(&key);
-        let mut reason = format!("{l_id}: stopped while starting (the agent was signed out or removed)");
+        let mut reason =
+            format!("{l_id}: stopped while starting (the agent was signed out or removed)");
         if let Some(c) = p.as_ref().and_then(|p| close_report(&key, p)) {
             reason = format!("{reason}; {}", c.outcome.describe());
         }
@@ -730,7 +731,9 @@ pub fn recover_worktrees(workspace: &Path) -> Result<Vec<Found>, String> {
 
 /// The recovered worktrees of `workspace` in Core's list.
 pub fn recovered_worktrees(workspace: &Path) -> Vec<PathBuf> {
-    let ws = workspace.canonicalize().unwrap_or_else(|_| workspace.to_path_buf());
+    let ws = workspace
+        .canonicalize()
+        .unwrap_or_else(|_| workspace.to_path_buf());
     lock(&*RECOVERED)
         .values()
         .filter(|p| p.mgr.workspace() == ws)
