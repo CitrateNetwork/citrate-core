@@ -763,3 +763,23 @@ fn live_gateway_serves_on_its_own_loopback_port() {
     assert!(!out.contains(b.expose()), "the bearer is never echoed");
     server.stop();
 }
+
+#[test]
+fn connection_slot_is_returned_when_the_thread_panics() {
+    // P2-2: a connection thread that panics must give its slot back, or 32 panics would wedge
+    // the gateway at 503 for good.
+    let active = Arc::new(AtomicUsize::new(0));
+    let slots: Vec<Slot> = (0..3).filter_map(|_| Slot::take(&active, 3)).collect();
+    assert_eq!(slots.len(), 3);
+    assert!(Slot::take(&active, 3).is_none(), "the cap holds");
+    assert_eq!(active.load(Ordering::SeqCst), 3);
+    for s in slots {
+        let h = std::thread::spawn(move || {
+            let _slot = s;
+            panic!("connection handler panicked");
+        });
+        assert!(h.join().is_err());
+    }
+    assert_eq!(active.load(Ordering::SeqCst), 0, "every slot came back");
+    assert!(Slot::take(&active, 3).is_some());
+}
