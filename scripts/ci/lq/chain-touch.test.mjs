@@ -1659,6 +1659,37 @@ describe("lq / chain-touch: evidence is recomputed with the default branch's too
     expect(r.ok).toBe(false);
     expect(r.errors.join("\n")).toMatch(/72c8e029b958 is not on citrate-chain main or a pin\/\* branch/);
   });
+  // #1022 review round 2: citrate-chain's pin/* branches are unprotected, so a rev only on one counts
+  // only when the base's components.json already lists it as a target rev (98c513ec today).
+  it("a rev only on a pin/* branch is refused unless the base lists it in target_revs", async () => {
+    const dir = fixture();
+    const head = repin(dir, "rules-1");
+    const r = await check(dir, ct(head, { recompute: { ...honestRecompute(dir), reachable: (rev) => (rev === NEW_REV ? "pin" : "main") } }));
+    expect(r.ok).toBe(false);
+    expect(r.errors.join("\n")).toMatch(/72c8e029b958 is only on a citrate-chain pin\/\* branch and the base lists it in no target_revs/);
+  });
+  it("a pin/*-only rev the base lists in target_revs is accepted", async () => {
+    const tr = { "x86_64-pc-windows-msvc": { rev: NEW_REV, base: BASE_REV, why: "windows" } };
+    const dir = fixture({ "release/components.json": components({ target_revs: tr }), ...evidence(NEW_REV, "rules-1") });
+    const head = change(dir, { "release/components.json": components({ rev: NEW_REV, target_revs: tr }), "src-tauri/Cargo.toml": tauriToml(NEW_REV) });
+    const r = await check(dir, ct(head, { recompute: { ...honestRecompute(dir), reachable: (rev) => (rev === NEW_REV ? "pin" : "main") } }));
+    expect(r.errors.join("\n")).not.toMatch(/pin\/\* branch/);
+  });
+  it("reachable() uses first-parent history of main (a pre-squash merge's second parent is not on main)", () => {
+    const src = fs.readFileSync(SCRIPT, "utf8");
+    expect(src).toMatch(/"rev-list", "--first-parent", "refs\/remotes\/origin\/main"/);
+  });
+  it("an inherited key name such as __proto__ is refused as an extra key", async () => {
+    const d12 = NEW_REV.slice(0, 12);
+    const dir = fixture();
+    const honest = JSON.parse(JSON.parse(JSON.stringify(evidence(NEW_REV, "rules-1")))[`release/evidence/chain/${d12}/source-fingerprint.json`]);
+    const text = JSON.stringify(honest).replace(/^\{/, '{"__proto__":{},');
+    const head = change(dir, { "release/components.json": components({ rev: NEW_REV }), "src-tauri/Cargo.toml": tauriToml(NEW_REV), ...evidence(NEW_REV, "rules-1"), [`release/evidence/chain/${d12}/source-fingerprint.json`]: text });
+    const h = honestRecompute(dir);
+    const r = await check(dir, ct(head, { recompute: { ...h, fingerprint: (rev, base) => (rev === NEW_REV ? { code: 0, json: honest } : h.fingerprint(rev, base)) } }));
+    expect(r.ok).toBe(false);
+    expect(r.errors.join("\n")).toMatch(/key __proto__ is not the recomputed output's/);
+  });
   it("a recompute without the reachability check fails closed", async () => {
     const dir = fixture();
     const head = repin(dir, "rules-1");
