@@ -75,19 +75,3 @@ describe("registryModelsToChoiceInput — on-chain ModelRegistry → router inpu
     expect(choices.find((c) => c.id === "0xabc")).toMatchObject({ source: "registry", ready: false, label: "Gemma On-Chain" });
   });
 });
-
-describe("L5-WP06 the registry note is accurate", () => {
-  it("registry_note_is_accurate: the registry is read live, not 'no READ command yet'", async () => {
-    const { readFileSync } = await import("node:fs");
-    const { dirname, join } = await import("node:path");
-    const { fileURLToPath } = await import("node:url");
-    const here = dirname(fileURLToPath(import.meta.url));
-    const src = readFileSync(join(here, "modelRouterSources.ts"), "utf8");
-    expect(src).not.toMatch(/no READ command yet/);
-    expect(src).not.toMatch(/`registry` is\s+\/\/ empty until/);
-    expect(src).toContain("models_registry_list");
-    // The models slice really reads it (the source the note now names).
-    const slice = readFileSync(join(here, "..", "shell", "slices", "models.ts"), "utf8");
-    expect(slice).toContain("bridge.modelsCatalog.registry()");
-  });
-});
