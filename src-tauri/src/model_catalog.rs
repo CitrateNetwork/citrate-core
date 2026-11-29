@@ -96,9 +96,12 @@ pub struct RepoFile {
 }
 
 /// The role of a repo file from its name and, when a header was read, its `general.type`: a GGUF
-/// named `mmproj-*` (or with an `mmproj` name part) is a projector, `mtp-*` a draft model, a
-/// header `general.type = adapter` an adapter, any other GGUF weights. Anything that is not a GGUF
-/// (code, pickles, safetensors, docs) is `Other` and is never a descriptor.
+/// named `mmproj-*` (or with an `mmproj` name part) is a projector, one with a `lora` or `adapter`
+/// name part (or a header `general.type = adapter`) an adapter, `mtp-*` a draft model, any other
+/// GGUF weights. A listing has no headers, so an adapter named like weights is caught once its
+/// verified bytes are on disk ([`refuse_non_base`]), before it can be served as a base model.
+/// Anything that is not a GGUF (code, pickles, safetensors, docs) is `Other` and is never a
+/// descriptor.
 pub fn classify_role(path: &str, general_type: Option<&str>) -> FileRole {
     let name = local_file_name(path);
     let Some(stem) = name.strip_suffix(".gguf").map(str::to_ascii_lowercase) else {
@@ -109,8 +112,11 @@ pub fn classify_role(path: &str, general_type: Option<&str>) -> FileRole {
         Some("adapter") => return FileRole::Adapter,
         _ => {}
     }
-    if stem.split(['-', '_', '.']).any(|p| p == "mmproj") {
+    let has_part = |w: &str| stem.split(['-', '_', '.']).any(|p| p == w);
+    if has_part("mmproj") {
         FileRole::Mmproj
+    } else if has_part("lora") || has_part("adapter") {
+        FileRole::Adapter
     } else if stem.starts_with("mtp-") {
         FileRole::Draft
     } else {
@@ -190,24 +196,42 @@ pub fn hf_search(
     Ok(out)
 }
 
-/// Every file of an HF repo at `commit` (a 40-hex sha, never a branch), with its role. A path
-/// that could leave the repo or break a URL is dropped.
+/// The most entries one tree read asks for (Hugging Face's page limit).
+const TREE_PAGE: usize = 1000;
+
+/// An HF repo's files at a commit. `complete` is false when the listing filled a whole page: more
+/// files may follow it, and they were not checked (the HTTP seam reads no `Link` header, so the
+/// next page is never fetched; the inspection and the resolver say so instead of guessing).
+struct TreeListing {
+    files: Vec<RepoFile>,
+    complete: bool,
+}
+
+/// The message for a repo whose listing is a full page (`TREE_PAGE` entries).
+fn incomplete_listing(repo: &str) -> String {
+    format!("Hugging Face lists more than {TREE_PAGE} files for {repo}; only the first {TREE_PAGE} were checked")
+}
+
+/// Every file of an HF repo at `commit` (a 40-hex sha, never a branch), with its role, read
+/// recursively (files in sub-directories included) in one bounded page. A path that could leave
+/// the repo or break a URL is dropped.
 fn hf_tree(
     http: &dyn HttpClient,
     repo: &str,
     commit: &str,
     token: Option<&str>,
-) -> Result<Vec<RepoFile>, String> {
+) -> Result<TreeListing, String> {
     if !valid_repo(repo) || !is_commit(commit) {
         return Err(format!(
             "malformed Hugging Face repo or commit: {repo}@{commit}"
         ));
     }
-    let url = format!("{HF_API}/models/{repo}/tree/{commit}");
+    let url = format!("{HF_API}/models/{repo}/tree/{commit}?recursive=true&limit={TREE_PAGE}");
     let body = http.get(&url, token).map_err(|e| hf_error(&e, token))?;
     let entries: Vec<HfTreeEntry> =
         serde_json::from_str(&body).map_err(|e| format!("HF tree parse error: {e}"))?;
-    Ok(entries
+    let complete = entries.len() < TREE_PAGE;
+    let files = entries
         .into_iter()
         .filter(|e| e.kind != "directory" && safe_path(&e.path))
         .map(|e| {
@@ -227,7 +251,8 @@ fn hf_tree(
                 sha256,
             }
         })
-        .collect())
+        .collect();
+    Ok(TreeListing { files, complete })
 }
 
 /// Resolve an HF repo's GGUF weights at `commit` into descriptors, each with the companions in
@@ -243,7 +268,7 @@ pub fn hf_files(
     Ok(weights_of(
         repo,
         commit,
-        &hf_tree(http, repo, commit, token)?,
+        &hf_tree(http, repo, commit, token)?.files,
     ))
 }
 
@@ -252,7 +277,7 @@ fn weights_of(repo: &str, commit: &str, files: &[RepoFile]) -> Vec<CatalogHit> {
     let dir_of = |p: &str| p.rsplit_once('/').map_or("", |(d, _)| d).to_string();
     files
         .iter()
-        .filter(|f| f.role == FileRole::Weights)
+        .filter(|f| f.role == FileRole::Weights && plain_gguf_name(&local_file_name(&f.path)))
         .filter_map(|f| {
             let sha = f.sha256.clone()?; // no LFS oid → no verifiable sha256 → skip.
             let companions = files
@@ -452,7 +477,7 @@ pub fn inspect(
     as_of_ms: u64,
 ) -> Result<RepoInspection, String> {
     let mut facts = hf_repo(http, repo, revision, None)?;
-    let files = hf_tree(http, repo, &facts.commit, None)?;
+    let TreeListing { files, complete } = hf_tree(http, repo, &facts.commit, None)?;
     let code: Vec<&str> = files
         .iter()
         .map(|f| f.path.as_str())
@@ -479,6 +504,12 @@ pub fn inspect(
         ..CapInputs::default()
     });
     let mut warnings = Vec::new();
+    if !complete {
+        warnings.push(format!(
+            "{}: code or pickle files after them are not counted here, and are never downloaded either.",
+            incomplete_listing(repo)
+        ));
+    }
     if custom_code {
         warnings.push(format!(
             "This repo ships code ({} files, or a config that maps code). Citrate never downloads or runs it; only GGUF weights are offered.",
@@ -556,7 +587,7 @@ pub fn github_releases(
     repo: &str,
     token: Option<&str>,
 ) -> Result<Vec<ModelDescriptor>, String> {
-    if repo.is_empty() || !repo.contains('/') {
+    if !valid_repo(repo) {
         return Err("GitHub source expects an `owner/name` repo".to_string());
     }
     let url = format!("{GH_API}/repos/{repo}/releases?per_page={SEARCH_LIMIT}");
@@ -564,13 +595,13 @@ pub fn github_releases(
     let releases: Vec<GhRelease> =
         serde_json::from_str(&body).map_err(|e| format!("GitHub releases parse error: {e}"))?;
     let mut out = Vec::new();
-    for rel in releases {
+    for rel in releases.into_iter().filter(|r| safe_segment(&r.tag_name)) {
         let has_sidecar = |name: &str| {
             let sidecar = format!("{name}.sha256");
             rel.assets.iter().any(|a| a.name == sidecar)
         };
         for a in &rel.assets {
-            if !a.name.ends_with(".gguf") || !has_sidecar(&a.name) {
+            if !plain_gguf_name(&a.name) || !has_sidecar(&a.name) {
                 continue;
             }
             let sidecar_url = format!(
@@ -635,7 +666,7 @@ pub fn resolve_by_id_expecting(
             None => hf_repo(http, &repo, None, token)?.commit,
         };
         let short = &commit[..7];
-        let files = hf_tree(http, &repo, &commit, token)?;
+        let TreeListing { files, complete } = hf_tree(http, &repo, &commit, token)?;
         let hits = weights_of(&repo, &commit, &files);
         let Some(hit) = hits.into_iter().find(|h| h.model.file == file) else {
             let role = files.iter().find(|f| f.path == file).map(|f| f.role);
@@ -643,6 +674,7 @@ pub fn resolve_by_id_expecting(
                 Some(FileRole::Mmproj) => format!("'{file}' is a vision and audio projector, not a model: it is a companion of its model's weights"),
                 Some(FileRole::Draft) => format!("'{file}' is a draft model, not a chat model: it is a companion of its model's weights"),
                 Some(FileRole::Adapter) => format!("'{file}' is an adapter, not a model"),
+                None if !complete => format!("'{file}' is not listed: {}", incomplete_listing(&repo)),
                 _ => format!("model '{file}' not found in {repo} at commit {short}"),
             });
         };
@@ -681,9 +713,13 @@ pub fn model_file_from_id(id: &str) -> Result<String, String> {
             .ok_or_else(|| format!("malformed hf id: {id}"));
     }
     if let Some(rest) = id.strip_prefix("github:") {
+        // "<owner>/<name>/<file>@<tag>": the file is one plain GGUF file name on every OS and the
+        // tag one URL path segment, so the id never names a path outside the models dir.
         return rest
             .rsplit_once('@')
+            .filter(|(_path, tag)| safe_segment(tag))
             .and_then(|(path, _tag)| path.rsplit_once('/'))
+            .filter(|(repo, file)| valid_repo(repo) && plain_gguf_name(file))
             .map(|(_repo, file)| file.to_string())
             .ok_or_else(|| format!("malformed github id: {id}"));
     }
@@ -720,14 +756,15 @@ fn split_hf_id(rest: &str) -> Option<(String, String)> {
 }
 
 /// L5-WP03: split `"<owner>/<name>/<path.gguf>[@<commit>]"` into (repo, path, commit). Only a
-/// 40-hex suffix is a commit; the path must be a `.gguf` (only weights are ever catalog ids).
+/// 40-hex suffix is a commit; the path must be a `.gguf` (only weights are ever catalog ids) whose
+/// file name is one plain name on every OS ([`plain_gguf_name`]).
 fn split_hf_ref(rest: &str) -> Option<(String, String, Option<String>)> {
     let (body, commit) = match rest.rsplit_once('@') {
         Some((b, c)) if is_commit(c) => (b, Some(c.to_string())),
         _ => (rest, None),
     };
     let (repo, path) = split_hf_id(body)?;
-    (valid_repo(&repo) && safe_path(&path) && path.ends_with(".gguf"))
+    (valid_repo(&repo) && safe_path(&path) && plain_gguf_name(&local_file_name(&path)))
         .then_some((repo, path, commit))
 }
 
@@ -761,6 +798,41 @@ fn safe_path(path: &str) -> bool {
         && !path
             .bytes()
             .any(|b| b.is_ascii_control() || matches!(b, b'?' | b'#' | b'\\' | b'%' | b' '))
+}
+
+/// One plain `.gguf` file name, safe as a single path component on macOS, Linux and Windows: no
+/// separator (`/`, `\`), no drive or stream colon, no control byte, not hidden, not a Windows
+/// device name (`NUL.gguf` and the like), at most 255 bytes.
+fn plain_gguf_name(name: &str) -> bool {
+    const DEVICES: [&str; 6] = ["con", "prn", "aux", "nul", "com", "lpt"];
+    let stem = name.split('.').next().unwrap_or(name).to_ascii_lowercase();
+    let device = DEVICES.iter().any(|d| {
+        stem == *d
+            || (matches!(*d, "com" | "lpt")
+                && stem.len() == 4
+                && stem.starts_with(d)
+                && stem.as_bytes()[3].is_ascii_digit())
+    });
+    !name.is_empty()
+        && name.len() <= 255
+        && name.ends_with(".gguf")
+        && !name.starts_with('.')
+        && !device
+        && !name
+            .bytes()
+            .any(|b| b.is_ascii_control() || matches!(b, b'/' | b'\\' | b':'))
+}
+
+/// One URL path segment (a release tag): non-empty, not `.`/`..`, and no byte that would add a
+/// segment, start a query or fragment, or escape.
+fn safe_segment(seg: &str) -> bool {
+    !seg.is_empty()
+        && seg.len() <= 128
+        && seg != "."
+        && seg != ".."
+        && !seg.bytes().any(|b| {
+            b.is_ascii_control() || matches!(b, b'/' | b'\\' | b'?' | b'#' | b'%' | b' ' | b':')
+        })
 }
 
 /// PBA-L7b-013: the on-disk filename for a catalog file path — its final segment, so a GGUF from
@@ -1047,11 +1119,9 @@ pub async fn model_catalog_download(app: tauri::AppHandle, id: String) -> Result
             .app_data_dir()
             .map_err(|e| e.to_string())?
             .join("models");
-        // L5-WP03: a resumed download keeps the sha256 it began with (its marker); the id is
-        // re-resolved at its commit and refused if that commit now reports another file.
-        let expected = expected_sha_for(&models_dir, &model_file_from_id(&id)?, &id);
-        let desc =
-            resolve_by_id_expecting(&crate::oidc::UreqClient, &id, expected.as_deref(), None)?;
+        // L5-WP03: the id is re-resolved at its commit first; the sha256 a resumed download began
+        // with (its marker) is compared under the file's download lock (`download_tracked`).
+        let desc = resolve_by_id_expecting(&crate::oidc::UreqClient, &id, None, None)?;
         let url = desc
             .download_url()
             .ok_or_else(|| format!("model '{id}' is bundled and has no catalog download URL"))?;
@@ -1112,25 +1182,73 @@ pub(crate) fn download_tracked(
     // Download and verify as one operation under the file's download lock (shared with the
     // Store): a different verified model already saved under this name is never replaced. The
     // marker is written once that lock is held, so a request the lock refuses leaves none (#489).
-    mgr.download_and_verify(
+    // L5-WP03: under the same lock, a partial begun against another sha256 for this id is refused
+    // and kept as it is (never rewritten, never discarded).
+    let mut refused: Option<String> = None;
+    let done = mgr.download_and_verify(
         crate::model::ExistingFile::ResumeUnverified,
         || {
-            write_download_marker_pinned(
-                models_dir,
-                &local_file,
-                id,
-                desc.size_bytes,
-                Some(&desc.sha256)
-                    .filter(|s| !s.is_empty())
-                    .map(String::as_str),
-            )
-            .map_err(crate::model::ModelError::Io)
+            // The refusal's own message is kept aside (`refused`) so it reaches the member as
+            // written, not wrapped as an I/O error.
+            refuse_changed_sha(models_dir, &local_file, id, &desc.sha256)
+                .map_err(|msg| crate::model::ModelError::Io(refused.insert(msg).clone()))
+                .and_then(|()| {
+                    write_download_marker_pinned(
+                        models_dir,
+                        &local_file,
+                        id,
+                        desc.size_bytes,
+                        Some(&desc.sha256)
+                            .filter(|s| !s.is_empty())
+                            .map(String::as_str),
+                    )
+                    .map_err(crate::model::ModelError::Io)
+                })
         },
         on_progress,
-    )
-    .map_err(|e| e.to_string())?;
+    );
+    if let Some(msg) = refused {
+        return Err(msg);
+    }
+    done.map_err(|e| e.to_string())?;
     clear_download_marker(models_dir, &local_file);
-    Ok(())
+    // An adapter or projector named like weights: its verified header says so. It is never
+    // reported as a ready model (and select refuses it as a base).
+    refuse_non_base(&models_dir.join(&local_file))
+}
+
+/// L5-WP03: refuse to continue `file`'s download for `id` when its marker records another sha256
+/// than `sha256` (the commit now reports another file). Read under the file's download lock.
+fn refuse_changed_sha(
+    dir: &std::path::Path,
+    file: &str,
+    id: &str,
+    sha256: &str,
+) -> Result<(), String> {
+    match expected_sha_for(dir, file, id) {
+        Some(prev) if !prev.eq_ignore_ascii_case(sha256) => Err(format!(
+            "the source now reports a different checksum for '{file}' than this download started with; the download is refused. Delete the partial download and start again."
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// L5-WP03: a GGUF whose header says it is an adapter or a projector is never a base model. A
+/// file whose header cannot be read is left to the serve path (it fails there, honestly).
+pub(crate) fn refuse_non_base(path: &std::path::Path) -> Result<(), String> {
+    let name = path
+        .file_name()
+        .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+    let kind = crate::lanes::l5::gguf_meta::read(path).and_then(|m| m.general_type);
+    match kind.as_deref() {
+        Some("adapter") => Err(format!(
+            "'{name}' is an adapter (its GGUF header says so), not a model: it cannot be the base model"
+        )),
+        Some("mmproj") => Err(format!(
+            "'{name}' is a vision and audio projector (its GGUF header says so), not a model: it cannot be the base model"
+        )),
+        _ => Ok(()),
+    }
 }
 
 /// L5-WP03: **Command, model_catalog_inspect.** Inspect a Hugging Face repo at `revision` (a
@@ -1192,6 +1310,8 @@ pub fn model_catalog_select_sync(
     }
     // HUP-S1.6: size the context + GPU offload for the effective tier and the TARGET model.
     let path = models_dir.join(&file);
+    // L5-WP03: an adapter or projector is never served as the base model.
+    refuse_non_base(&path)?;
     let plan = crate::serve_plan::plan_or_unsized(crate::serve_plan::plan_for_model(&app, &path));
     // HUP-S9.4: switching the base while an adapter is loaded drops it (serve.rs), and it is then
     // no longer remembered for a restart either.

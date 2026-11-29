@@ -884,10 +884,24 @@ fn github_ids_and_assets_with_path_syntax_are_refused() {
         "github:o/r/x\0.gguf@v1",
         "github:o/r/m.gguf@../v1",
         "github:o/r/m.gguf@v1\\x",
+        "github:o/r/NUL.gguf@v1",
+        "github:o/r/com1.Q4.gguf@v1",
+        "github:o/r/Lpt9.gguf@v1",
+        "hf:acme/x/a:b.gguf",
+        "hf:acme/x/Q4/CON.gguf@0123456789abcdef0123456789abcdef01234567",
+        "hf:acme/x/aux.gguf",
     ] {
         assert!(model_file_from_id(bad).is_err(), "{bad:?}");
     }
     assert_eq!(model_file_from_id("github:o/r/m.gguf@v1.0").unwrap(), "m.gguf");
+    for ok in ["github:o/r/console.gguf@v1", "github:o/r/com10.gguf@v1", "hf:acme/x/Q4/nully.gguf"] {
+        assert!(model_file_from_id(ok).is_ok(), "{ok:?}");
+    }
+    // An HF tree entry whose file name is not plain on every OS is never offered.
+    let tree = format!("[{},{},{}]", lfs("NUL.gguf", &hex64('1'), 1), lfs("a:b.gguf", &hex64('2'), 1), lfs("ok.gguf", &hex64('3'), 1));
+    let http = Routes::new(vec![(tree_url("acme/x", COMMIT_B), Ok(tree))]);
+    let hits = hf_files(&http, "acme/x", COMMIT_B, None).expect("tree");
+    assert_eq!(hits.iter().map(|h| h.model.file.as_str()).collect::<Vec<_>>(), vec!["ok.gguf"]);
     // A release asset whose name is not a plain file name is skipped, sidecar or not.
     let sha = hex64('c');
     let releases = r#"[{"tag_name":"v1","assets":[
@@ -995,10 +1009,9 @@ fn typed_gguf(ty: &str) -> Vec<u8> {
     b.extend_from_slice(&3u32.to_le_bytes());
     b.extend_from_slice(&0u64.to_le_bytes());
     b.extend_from_slice(&1u64.to_le_bytes());
-    for s in ["general.type"] {
-        b.extend_from_slice(&(s.len() as u64).to_le_bytes());
-        b.extend_from_slice(s.as_bytes());
-    }
+    let key = "general.type";
+    b.extend_from_slice(&(key.len() as u64).to_le_bytes());
+    b.extend_from_slice(key.as_bytes());
     b.extend_from_slice(&8u32.to_le_bytes()); // string
     b.extend_from_slice(&(ty.len() as u64).to_le_bytes());
     b.extend_from_slice(ty.as_bytes());

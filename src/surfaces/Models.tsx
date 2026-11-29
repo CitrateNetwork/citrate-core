@@ -26,7 +26,7 @@ import { tierSlice, isRecommendedModel } from "../shell/slices/tier";
 import type { ModelDescriptor, TierId } from "../bridge/domains";
 import { LocalModelControls } from "../onboarding/LocalModelControls";
 import { LOCAL_MODELS, gb } from "../shell/localModels";
-import { catalogHitDetail, humanBytes, inspectionView, type InspectionView } from "../models/inspect";
+import { catalogHitDetail, humanBytes, inspectionView, latestRequest, type InspectionView } from "../models/inspect";
 
 const SOURCE_LABEL: Record<ModelSourceId, string> = {
   hf: "Hugging Face",
@@ -110,12 +110,16 @@ export function Models({ store, s }: SurfaceProps) {
 
   // L5-WP03: one repo's inspection (files, roles, licence, warnings) under the results.
   const [inspection, setInspection] = useState<{ repo: string; view?: InspectionView; error?: string } | null>(null);
+  // Only the latest request's answer is shown; Close drops a pending one.
+  const [gate] = useState(latestRequest);
   const showDetails = async (repo: string, revision?: string) => {
+    const t = gate.begin();
     setInspection({ repo });
     try {
-      setInspection({ repo, view: inspectionView(await inspectRepo(repo, revision)) });
+      const view = inspectionView(await inspectRepo(repo, revision));
+      if (gate.isCurrent(t)) setInspection({ repo, view });
     } catch (e) {
-      setInspection({ repo, error: e instanceof Error ? e.message : String(e) });
+      if (gate.isCurrent(t)) setInspection({ repo, error: e instanceof Error ? e.message : String(e) });
     }
   };
 
@@ -326,7 +330,7 @@ export function Models({ store, s }: SurfaceProps) {
             <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
               <span style={{ fontWeight: 560 }}>{inspection.view?.title ?? inspection.repo}</span>
               {inspection.view && <span className="mono" style={{ fontSize: 10.5, color: "var(--tx-3)" }}>{inspection.view.commitLine}</span>}
-              <button className="btn btn-ghost btn-sm" style={{ marginLeft: "auto" }} onClick={() => setInspection(null)}>Close</button>
+              <button className="btn btn-ghost btn-sm" style={{ marginLeft: "auto" }} onClick={() => { gate.cancel(); setInspection(null); }}>Close</button>
             </div>
             {!inspection.view && !inspection.error && <span style={{ color: "var(--tx-3)" }}>Reading the repo…</span>}
             {inspection.error && <span style={{ color: "var(--danger)" }}>{inspection.error}</span>}

@@ -75,3 +75,16 @@ export function catalogHitDetail(hit: CatalogHit): string | null {
   }
   return parts.join(" · ");
 }
+
+/** The latest-request gate of the Details panel: `begin` starts a request, `isCurrent` says
+ *  whether its answer may still be shown, `cancel` drops every pending one (Close). */
+export function latestRequest(): { begin: () => number; isCurrent: (t: number) => boolean; cancel: () => void } {
+  let n = 0;
+  return {
+    begin: () => ++n,
+    isCurrent: (t) => t === n,
+    cancel: () => {
+      n += 1;
+    },
+  };
+}
