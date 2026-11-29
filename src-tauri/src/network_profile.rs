@@ -557,6 +557,34 @@ pub fn is_bootnode(s: &str) -> bool {
         && port.parse::<u16>().map(|p| p > 0).unwrap_or(false)
 }
 
+/// An `https://` URL with an ASCII host, no user or password, no query or fragment, and no
+/// character a person would not see (control, whitespace, `\\`, `@`).
+fn fl_coordinator_url_ok(raw: &str) -> bool {
+    if !raw.is_ascii()
+        || raw
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace() || c == '\\' || c == '@')
+    {
+        return false;
+    }
+    let Ok(u) = url::Url::parse(raw) else {
+        return false;
+    };
+    u.scheme() == "https"
+        && u.username().is_empty()
+        && u.password().is_none()
+        && u.query().is_none()
+        && u.fragment().is_none()
+        && u.host_str().is_some_and(|h| !h.is_empty())
+}
+
+/// A control character or a bidirectional override or mark, which would make a shown name read
+/// differently from what it holds.
+fn hidden_char(c: char) -> bool {
+    c.is_control()
+        || matches!(c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+}
+
 /// The active profile's FL coordinator ([`NetworkProfile::fl_coordinator`]); the read-only path
 /// `lanes::l8` uses. Its first caller lands with L8-WP02; until then only tests call it.
 #[cfg_attr(not(test), allow(dead_code))]
@@ -573,17 +601,16 @@ impl NetworkProfile {
         let Some(c) = &self.fl_coordinator else {
             return Err(FL_COORDINATOR_PENDING.to_string());
         };
-        let host = c.url.strip_prefix("https://").unwrap_or_default();
-        if host.is_empty() || host.starts_with('/') || c.url.chars().any(char::is_whitespace) {
+        if !fl_coordinator_url_ok(&c.url) {
             return Err(format!(
-                "{}: flCoordinator.url is not an https URL",
+                "{}: flCoordinator.url is not a plain https URL (a host, no user, query or fragment)",
                 self.id
             ));
         }
         let operator = c.operator.trim();
-        if operator.is_empty() || operator.len() > 120 {
+        if operator.is_empty() || operator.len() > 120 || operator.chars().any(hidden_char) {
             return Err(format!(
-                "{}: flCoordinator.operator is missing or too long",
+                "{}: flCoordinator.operator is missing, too long or holds hidden characters",
                 self.id
             ));
         }
