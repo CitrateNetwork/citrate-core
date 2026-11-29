@@ -49,10 +49,14 @@ pub const CONFIRM_WINDOW_SECS: u64 = crate::agent_grants::CONFIRM_WINDOW_SECS;
 pub const FLAG: &str = "CITRATE_HIC_LEVELS";
 /// The level setup preselects (owner L2-Q1: HIC-3 in the workspace, one tap to tighten).
 pub const SETUP_PRESELECT: HicLevel = HicLevel::Sandboxed;
-/// At most this many sessions are kept; past it the oldest changes are dropped (they then run at
-/// the setup default, or at HIC-1 when the oldest were quarantined and no default is set).
+/// At most this many sessions are kept. Past it an entry is dropped only when its session loses
+/// no control by falling back to the setup default (HIC-1 with no answer); see
+/// [`LevelStore::evict`]. When no entry may be dropped the change is refused.
 pub const MAX_SESSIONS: usize = 4096;
 const MAX_SESSION_ID: usize = 128;
+/// At most this many prepared confirmations are held for one store (one per target, across
+/// session ids); past it the oldest is dropped, and confirming it is refused (start again).
+pub const MAX_PENDING: usize = 64;
 const STOP_ALL_REASON: &str = "the member stopped every agent session (stop all)";
 
 /// One stored level.
@@ -113,6 +117,16 @@ impl std::fmt::Display for StoreError {
             }
         }
     }
+}
+
+/// Why the stored document could not be used.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum LoadError {
+    /// The file was read but is not a valid document (H-9: set aside by a change that only adds
+    /// control).
+    Damaged(String),
+    /// The file could not be read; it is left where it is.
+    Unreadable(String),
 }
 
 /// Where a level change is recorded (core's HIC outbox in the app).
@@ -178,7 +192,11 @@ pub struct LevelChange {
 /// What the kill switch did.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StopAll {
-    pub quarantined: Vec<String>,
+    /// Each session marked X, with the level it had before.
+    pub quarantined: Vec<(String, HicLevel)>,
+    /// The withdrawn setup answer, when it was set to anything but HIC-1 (sessions without a
+    /// level of their own now run at HIC-1).
+    pub default_withdrawn: Option<HicLevel>,
     pub store_error: Option<String>,
     pub record_error: Option<String>,
 }
@@ -230,7 +248,9 @@ fn check_doc(doc: &LevelDoc) -> Result<(), String> {
         return Err("the setup answer cannot be X".into());
     }
     if doc.sessions.len() > MAX_SESSIONS {
-        return Err("too many sessions".into());
+        return Err(format!(
+            "more than {MAX_SESSIONS} sessions have a level of their own"
+        ));
     }
     if doc.sessions.keys().any(|k| !valid_session_id(k)) {
         return Err("a session id is malformed".into());
@@ -343,22 +363,34 @@ impl LevelStore {
 
     /// The stored document. Missing = empty (no setup answer). Unreadable or invalid = an error.
     pub fn load(&self) -> Result<LevelDoc, String> {
+        self.load_detail().map_err(|e| match e {
+            LoadError::Damaged(s) | LoadError::Unreadable(s) => s,
+        })
+    }
+
+    /// [`Self::load`], telling a damaged file (read, but not valid) from one that could not be
+    /// read at all (a transient I/O error, a permission, a folder in its place). Only a damaged
+    /// file is ever set aside; an unreadable one is left where it is.
+    fn load_detail(&self) -> Result<LevelDoc, LoadError> {
         match std::fs::read(self.file()) {
             Ok(bytes) => {
                 let doc: LevelDoc = serde_json::from_slice(&bytes).map_err(|_| {
-                    "the saved HIC levels are not valid, so every session runs at HIC-1".to_string()
+                    LoadError::Damaged(
+                        "the saved HIC levels are not valid, so every session runs at HIC-1"
+                            .to_string(),
+                    )
                 })?;
                 check_doc(&doc).map_err(|e| {
-                    format!(
+                    LoadError::Damaged(format!(
                         "the saved HIC levels are not valid ({e}), so every session runs at HIC-1"
-                    )
+                    ))
                 })?;
                 Ok(doc)
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(LevelDoc::default()),
-            Err(_) => {
-                Err("the saved HIC levels could not be read, so every session runs at HIC-1".into())
-            }
+            Err(_) => Err(LoadError::Unreadable(
+                "the saved HIC levels could not be read, so every session runs at HIC-1".into(),
+            )),
         }
     }
 
@@ -436,13 +468,18 @@ impl LevelStore {
 
     /// The document to change: the stored one, or (only for a change that adds control) a fresh
     /// one after keeping a damaged file beside it.
+    /// A file that could not be read (as opposed to one that is damaged) is never set aside: it
+    /// may hold quarantined sessions and the setup answer, and the next read may succeed.
     fn doc_for_change(&self, adds_control_only: bool, now_ms: u64) -> Result<LevelDoc, StoreError> {
-        match self.load() {
+        match self.load_detail() {
             Ok(d) => Ok(d),
-            Err(e) if !adds_control_only => Err(StoreError::Unreadable(format!(
+            Err(LoadError::Unreadable(e)) => Err(StoreError::Unreadable(format!(
+                "{e}. Nothing was changed; try again."
+            ))),
+            Err(LoadError::Damaged(e)) if !adds_control_only => Err(StoreError::Unreadable(format!(
                 "{e}. Pick HIC-1 or HIC-0 for a session (or stop all) to start a fresh file, then choose again."
             ))),
-            Err(_) => {
+            Err(LoadError::Damaged(_)) => {
                 let kept = self.dir.join(format!("{LEVELS_FILE}.corrupt-{now_ms}"));
                 std::fs::rename(self.file(), kept)
                     .map_err(|_| StoreError::Io("cannot set the damaged HIC levels aside".into()))?;
@@ -471,27 +508,39 @@ impl LevelStore {
             Target::Default => doc.default = Some(entry),
             Target::Session(s) => {
                 doc.sessions.insert(s.clone(), entry);
-                // Past the bound, drop first an entry equal to the setup default (nothing changes
-                // for it), then the oldest. A quarantined session is never dropped: it would
-                // fall back to the default and widen. With only quarantined entries left the
-                // save is refused (`check_doc`).
-                let fallback = doc
-                    .default
-                    .as_ref()
-                    .map_or(HicLevel::ApproveEach, |d| d.level);
-                while doc.sessions.len() > MAX_SESSIONS {
-                    let oldest = doc
-                        .sessions
-                        .iter()
-                        .filter(|(k, e)| *k != s && e.level != HicLevel::Quarantined)
-                        .min_by_key(|(_, e)| (e.level != fallback, e.changed_at_ms))
-                        .map(|(k, _)| k.clone());
-                    match oldest {
-                        Some(k) => doc.sessions.remove(&k),
-                        None => break,
-                    };
-                }
+                Self::evict(doc, s);
             }
+        }
+    }
+
+    /// Past [`MAX_SESSIONS`], drop entries whose session would lose no control by falling back
+    /// to the setup default (HIC-1 with no answer): first an entry equal to the fallback (nothing
+    /// changes for it), then the oldest entry for which the fall back is an instant move (it only
+    /// adds control). Any other entry is kept, like a quarantined one: dropping it would give its
+    /// session more authority (HIC-0 or HIC-1 under an HIC-3 default) or move it between HIC-2
+    /// and HIC-3, without the member's confirmation. With only kept entries left the save is
+    /// refused (`check_doc`).
+    fn evict(doc: &mut LevelDoc, keep: &str) {
+        let fallback = doc
+            .default
+            .as_ref()
+            .map_or(HicLevel::ApproveEach, |d| d.level);
+        while doc.sessions.len() > MAX_SESSIONS {
+            let oldest = doc
+                .sessions
+                .iter()
+                .filter(|(k, _)| *k != keep)
+                .filter_map(|(k, e)| match transition(e.level, fallback) {
+                    Transition::Unchanged => Some((0u8, e.changed_at_ms, k)),
+                    Transition::Instant => Some((1u8, e.changed_at_ms, k)),
+                    Transition::NeedsConfirmation | Transition::Refused => None,
+                })
+                .min()
+                .map(|(_, _, k)| k.clone());
+            match oldest {
+                Some(k) => doc.sessions.remove(&k),
+                None => break,
+            };
         }
     }
 
@@ -584,6 +633,12 @@ impl LevelStore {
         let file = self.file();
         let mut p = pending().lock().unwrap_or_else(|e| e.into_inner());
         p.retain(|x| !(x.file == file && x.target == target));
+        while p.iter().filter(|x| x.file == file).count() >= MAX_PENDING {
+            match p.iter().position(|x| x.file == file) {
+                Some(i) => p.remove(i),
+                None => break,
+            };
+        }
         p.push(Pending {
             id: id.clone(),
             file,
@@ -702,6 +757,7 @@ impl LevelStore {
         let _w = write_lock().lock().unwrap_or_else(|e| e.into_inner());
         let mut out = StopAll {
             quarantined: Vec::new(),
+            default_withdrawn: None,
             store_error: None,
             record_error: None,
         };
@@ -713,14 +769,19 @@ impl LevelStore {
             }
         };
         for (id, e) in doc.sessions.iter_mut() {
+            let before = e.level;
             *e = LevelEntry {
                 level: HicLevel::Quarantined,
                 changed_at_ms: now_ms,
                 reason: Some(STOP_ALL_REASON.into()),
             };
-            out.quarantined.push(id.clone());
+            out.quarantined.push((id.clone(), before));
         }
-        doc.default = None;
+        out.default_withdrawn = doc
+            .default
+            .take()
+            .map(|d| d.level)
+            .filter(|l| *l != HicLevel::ApproveEach);
         pending()
             .lock()
             .unwrap_or_else(|e| e.into_inner())

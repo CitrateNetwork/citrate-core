@@ -622,8 +622,16 @@ fn eviction_never_drops_an_entry_that_would_lose_control() {
     assert!(a.raise_control("new", "0", NOW, &rec).is_err());
     assert_eq!(a.load().expect("load"), doc);
     assert_eq!(level(&a, "k0"), HicLevel::Observe, "the oldest HIC-0 stays");
-    assert_eq!(level(&a, "k1"), HicLevel::ApproveEach, "the oldest HIC-1 stays");
-    assert_eq!(level(&a, "k2"), HicLevel::Envelope, "HIC-2 is not under HIC-3");
+    assert_eq!(
+        level(&a, "k1"),
+        HicLevel::ApproveEach,
+        "the oldest HIC-1 stays"
+    );
+    assert_eq!(
+        level(&a, "k2"),
+        HicLevel::Envelope,
+        "HIC-2 is not under HIC-3"
+    );
     // B: the one entry equal to the default goes, even though it is the newest.
     let b = store("evict-equal");
     let mut doc = LevelDoc {
@@ -637,7 +645,8 @@ fn eviction_never_drops_an_entry_that_would_lose_control() {
     doc.sessions
         .insert("same".into(), at(HicLevel::Sandboxed, u64::MAX / 2));
     write(&b, &doc);
-    b.raise_control("new", "0", NOW, &rec).expect("room is made");
+    b.raise_control("new", "0", NOW, &rec)
+        .expect("room is made");
     let after = b.load().expect("load");
     assert_eq!(after.sessions.len(), MAX_SESSIONS);
     assert!(!after.sessions.contains_key("same"));
@@ -646,7 +655,8 @@ fn eviction_never_drops_an_entry_that_would_lose_control() {
     // oldest of them goes; an older HIC-0 entry is kept.
     let c = store("evict-instant");
     let mut doc = LevelDoc::default();
-    doc.sessions.insert("observe".into(), at(HicLevel::Observe, 0));
+    doc.sessions
+        .insert("observe".into(), at(HicLevel::Observe, 0));
     doc.sessions
         .insert("env".into(), at(HicLevel::Envelope, 10));
     for i in 0..MAX_SESSIONS - 2 {
@@ -654,7 +664,8 @@ fn eviction_never_drops_an_entry_that_would_lose_control() {
             .insert(format!("o{i}"), at(HicLevel::Observe, 20 + i as u64));
     }
     write(&c, &doc);
-    c.raise_control("new", "0", NOW, &rec).expect("room is made");
+    c.raise_control("new", "0", NOW, &rec)
+        .expect("room is made");
     let after = c.load().expect("load");
     assert_eq!(after.sessions.len(), MAX_SESSIONS);
     assert!(!after.sessions.contains_key("env"));
@@ -679,4 +690,21 @@ fn an_unreadable_file_is_never_set_aside() {
         .filter(|e| e.file_name().to_string_lossy().contains(".corrupt-"))
         .count();
     assert_eq!(kept, 0, "nothing set aside");
+}
+
+/// The prepared confirmations of one store are bounded across session ids; the oldest goes
+/// first and can no longer be confirmed.
+#[test]
+fn pending_confirmations_are_bounded() {
+    use super::store::MAX_PENDING;
+    let s = store("pending-bound");
+    let rec = Rec::default();
+    let first = s.lower_prepare("p0", "3", NOW).expect("prepare");
+    for i in 1..MAX_PENDING + 10 {
+        s.lower_prepare(&format!("p{i}"), "3", NOW)
+            .expect("prepare");
+    }
+    assert_eq!(pending_count(&s.file()), MAX_PENDING);
+    assert!(s.lower_confirm(&first.id, NOW + 1, &rec).is_err());
+    assert_eq!(level(&s, "p0"), HicLevel::ApproveEach);
 }
