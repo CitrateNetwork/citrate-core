@@ -61,10 +61,15 @@ export interface HicEnvelopeTerms {
 
 /** `hic://approval-requested` (frozen). A notification built from it shows `summary` and opens
  *  `deepLink`; it never carries an approve or reject action (F-13). */
+/** How an approval is answered: an HIC-1 decision, or a signature in the ceremony. A named type on
+ *  purpose: a string literal written straight after a route field reads as a navigation target to
+ *  the route registry test (src/shell/routes/registry.test.ts). */
+export type HicApprovalRoute = "control" | "ceremony";
+
 export interface HicApprovalRequested {
   approvalId: string;
   sessionId: string;
-  route: "control" | "ceremony";
+  route: HicApprovalRoute;
   summary: string;
   deepLink: string;
 }
