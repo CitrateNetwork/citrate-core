@@ -285,3 +285,47 @@ describe("L4-WP07: names in Groups › Members", () => {
     expect(button(row(ANA), "Nickname")).toBeFalsy();
   });
 });
+
+describe("L4-WP07b: the durable names path", () => {
+  const typeInto = async (el: HTMLInputElement, v: string) => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(el, v);
+    await act(async () => el.dispatchEvent(new Event("input", { bubbles: true })));
+  };
+  it("set_name_uses_groups_set_name_when_the_daemon_has_it", async () => {
+    const setName = vi.spyOn(bridge.groups, "setName").mockResolvedValue();
+    const send = vi.spyOn(bridge.groups, "send").mockResolvedValue();
+    await render();
+    await typeInto(host.querySelector("#grp-my-name") as HTMLInputElement, "Larry");
+    await act(async () => button(board(), "Save name")!.click());
+    expect(setName).toHaveBeenCalledWith(GROUP.id, "Larry");
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it("an_older_daemon_falls_back_to_the_control_message", async () => {
+    vi.spyOn(bridge.groups, "setName").mockRejectedValue(new Error("Names need the 0.6.0 comms daemon; the one this app runs is older."));
+    const setNick = vi.spyOn(bridge.groups, "setNick").mockRejectedValue(new Error("Names need the 0.6.0 comms daemon; the one this app runs is older."));
+    const send = vi.spyOn(bridge.groups, "send").mockResolvedValue();
+    vi.spyOn(bridge.groups, "selfAddress").mockResolvedValue(ME);
+    await render();
+    await typeInto(host.querySelector("#grp-my-name") as HTMLInputElement, "Larry");
+    await act(async () => button(board(), "Save name")!.click());
+    expect(send).toHaveBeenCalledWith(GROUP.id, '\u0001cname1:{"name":"Larry"}');
+    await act(async () => button(row(ANA), "Nickname")!.click());
+    await typeInto(row(ANA).querySelector("input") as HTMLInputElement, "Gardener");
+    await act(async () => button(row(ANA), "Save nickname")!.click());
+    expect(setNick).toHaveBeenCalledWith(GROUP.id, ANA, "Gardener");
+    expect(send).toHaveBeenCalledWith(GROUP.id, `\u0001cnick1:{"subject":"${ANA}","nick":"Gardener"}`);
+  });
+
+  it("a_refusal_from_a_newer_daemon_is_shown_and_not_retried_as_a_control_message", async () => {
+    vi.spyOn(bridge.groups, "setNick").mockRejectedValue(new Error("rbac error: only an owner or admin sets a nickname"));
+    const send = vi.spyOn(bridge.groups, "send").mockResolvedValue();
+    await render();
+    await act(async () => button(row(ANA), "Nickname")!.click());
+    await typeInto(row(ANA).querySelector("input") as HTMLInputElement, "Gardener");
+    await act(async () => button(row(ANA), "Save nickname")!.click());
+    expect(send).not.toHaveBeenCalled();
+    expect(toast).toHaveBeenCalledWith("rbac error: only an owner or admin sets a nickname");
+  });
+});
+

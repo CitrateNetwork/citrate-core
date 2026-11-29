@@ -941,3 +941,40 @@ fn groups_messages_maps_received_at_from_daemon_else_now() {
         "groups_roster returns RosterRow:\n{body}"
     );
 }
+
+// L4-WP07b: durable names. `groups_set_name` / `groups_set_nick` send the comms-member-daemon's
+// `setName` / `setNick` requests (citrate-comms L4-WP05), which sign a NameAssertion with this
+// device's comms key; every member applies it per role. An older daemon is named in plain words.
+#[test]
+fn set_name_and_set_nick_requests_match_the_daemon() {
+    let g = "ab".repeat(32);
+    let v = serde_json::to_value(Request::SetName { group: g.clone(), name: "Ana".into() }).expect("encodes");
+    assert_eq!(v, serde_json::json!({ "op": "setName", "group": g, "name": "Ana" }));
+    let m = "0x2222222222222222222222222222222222222222".to_string();
+    let v = serde_json::to_value(Request::SetNick { group: g.clone(), member: m.clone(), nick: Some("Gardener".into()) }).expect("encodes");
+    assert_eq!(v, serde_json::json!({ "op": "setNick", "group": g, "member": m, "nick": "Gardener" }));
+    // A null nick clears it, and is sent as null (not left out).
+    let v = serde_json::to_value(Request::SetNick { group: g.clone(), member: m.clone(), nick: None }).expect("encodes");
+    assert_eq!(v["nick"], serde_json::Value::Null);
+    assert!(v.as_object().expect("object").contains_key("nick"));
+}
+
+#[test]
+fn an_older_daemon_is_named_for_names_too() {
+    for op in ["setName", "setNick"] {
+        let raw = format!("bad request: unknown variant `{op}`, expected one of `createGroup`, ...");
+        assert_eq!(names_error(raw), NAMES_NEED_NEWER_DAEMON, "{op}");
+    }
+    let refused = "rbac error: only an owner or admin sets a nickname".to_string();
+    assert_eq!(names_error(refused.clone()), refused);
+}
+
+#[test]
+fn the_name_commands_carry_a_data_source_line() {
+    let src = include_str!("comms.rs");
+    for name in ["groups_set_name", "groups_set_nick"] {
+        let at = src.find(&format!("pub async fn {name}(")).unwrap_or_else(|| panic!("{name} is a command"));
+        let head = &src[src[..at].rfind("\n\n").unwrap_or(0)..at];
+        assert!(head.contains("/// Data source:"), "{name} names its data source (Rule 7)");
+    }
+}
