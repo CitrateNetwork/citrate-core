@@ -36,7 +36,8 @@ describe("Connections › Add server", () => {
     const a = host!.querySelector('[data-testid="mcp-add-server-link"]') as HTMLAnchorElement;
     expect(a.getAttribute("href")).toBe("#/settings/mcp");
     await act(async () => a.click());
-    expect(store.state.route).toBe("hermes/controls/details");
+    // L3-WP09: Hermes › Controls is Settings › Agent; Details is settings/agent/details.
+    expect(store.state.route).toBe("settings/agent/details");
     expect(store.state.sSec).toBe("mcp");
   });
 

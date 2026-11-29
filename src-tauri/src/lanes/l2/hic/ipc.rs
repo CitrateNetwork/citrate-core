@@ -92,7 +92,11 @@ pub struct HicDefaultView {
 #[derive(Serialize, Clone, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct StopAllView {
+    /// Sessions this stop marked X: every session with a level of its own and every running
+    /// session the stopper named.
     pub stopped_sessions: usize,
+    /// Running sessions the stopper stopped, or `None` when it cannot list them (core #1007).
+    pub live_stopped: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
 }
@@ -169,7 +173,9 @@ pub trait HicEvents {
 
 /// What stops every agent session (the Hermes sidecar in production).
 pub trait SessionStopper {
-    fn stop_all_sessions(&self) -> Result<(), String>;
+    /// Stops every running agent session. `Ok(Some(ids))` names the sessions it stopped, so they
+    /// are marked X even without a level of their own; `Ok(None)` when it cannot list them.
+    fn stop_all_sessions(&self) -> Result<Option<Vec<String>>, String>;
 }
 
 /// The view of one session (or, with `None`, of a session with no level of its own).
@@ -286,13 +292,16 @@ pub fn stop_all(
     stopper: &dyn SessionStopper,
     now_ms: u64,
 ) -> StopAllView {
-    let stop_error = stopper.stop_all_sessions().err();
+    let (live, stop_error) = match stopper.stop_all_sessions() {
+        Ok(live) => (live, None),
+        Err(e) => (None, Some(e)),
+    };
     let StopAll {
         quarantined,
         default_withdrawn,
         store_error,
         record_error,
-    } = store.stop_all(now_ms, rec);
+    } = store.stop_all(now_ms, rec, live.as_deref().unwrap_or(&[]));
     for (s, before) in &quarantined {
         events.quarantined(&QuarantinedEvent {
             session_id: s.clone(),
@@ -321,6 +330,7 @@ pub fn stop_all(
         .collect::<Vec<_>>();
     StopAllView {
         stopped_sessions: quarantined.len(),
+        live_stopped: live.as_ref().map(Vec::len),
         error: (!error.is_empty()).then(|| error.join("; ")),
     }
 }
@@ -355,10 +365,12 @@ impl ChangeRecorder for AppRecorder<'_> {
 struct HermesStopper<'a>(&'a tauri::AppHandle);
 
 impl SessionStopper for HermesStopper<'_> {
-    fn stop_all_sessions(&self) -> Result<(), String> {
+    /// The Hermes sidecar stops as a whole; it does not list its sessions to Core yet (the L1
+    /// session list), so the running sessions are not named.
+    fn stop_all_sessions(&self) -> Result<Option<Vec<String>>, String> {
         match crate::hermes::existing_manager() {
-            Some(_) => crate::hermes::hermes_stop_sync(self.0.clone()),
-            None => Ok(()),
+            Some(_) => crate::hermes::hermes_stop_sync(self.0.clone()).map(|()| None),
+            None => Ok(Some(Vec::new())),
         }
     }
 }
@@ -484,9 +496,13 @@ pub async fn hic_stop_all(app: tauri::AppHandle) -> Result<StopAllView, String> 
         )),
         // No store path: still stop every agent process (the switch is unconditional).
         Err(e) => {
-            let stop = HermesStopper(&app).stop_all_sessions().err();
+            let (live, stop) = match HermesStopper(&app).stop_all_sessions() {
+                Ok(live) => (live, None),
+                Err(s) => (None, Some(s)),
+            };
             Ok(StopAllView {
                 stopped_sessions: 0,
+                live_stopped: live.as_ref().map(Vec::len),
                 error: Some(match stop {
                     Some(s) => format!("{e}; {s}"),
                     None => e,
