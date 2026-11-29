@@ -21,7 +21,10 @@ Classes A (rules) and B (node integrity) are read from release/chain-touch.json 
 source of truth; a file in both is class A. A file in neither, under the directory of a path package
 in the node's Cargo.lock closure (a workspace crate a class A crate links, such as
 crates/citrate-commd-verify for the execution precompile), is promoted to class A and listed in
-`promoted`: code the node links is never outside both fingerprints. Cargo.lock is the one class A file not hashed by blob:
+`promoted`: code the node links is never outside both fingerprints. A file class A code reads at
+compile time (include macros, #[path] and cfg_attr paths, `mod x;`, a symlink; not inside
+#[cfg(test)] items) is hashed as class A too and listed in `included`; one outside the checkout,
+missing, in a submodule, or named by anything but a literal fails (exit 1). Cargo.lock is the one class A file not hashed by blob:
 it is represented by lock_fp, so a lockfile move outside the node's dependency closure (a tool or
 a test-only crate) is not a consensus change, and one inside it is. Paths are git's bytes, mode is
 git's octal mode (a chmod +x moves the value), and submodule entries hash their commit id.
@@ -237,6 +240,545 @@ def package_dirs(chain, rev, entries):
     return out
 
 
+# --- what class A code reads at compile time ------------------------------------------------------
+# A file that rules code pulls in (include_str!, include_bytes!, include!, a #[path] or cfg_attr path
+# module, a plain `mod x;`, a symlink) is part of the rules: it is hashed as class A. One outside the
+# checkout, missing, in a submodule, or named by anything but a literal is refused.
+IDENT_CH = re.compile(r"\w")  # Unicode identifier characters too
+CLOSE = {"(": ")", "[": "]", "{": "}"}
+INCLUDE_RE = re.compile(r"(?<![A-Za-z0-9_])(include_str|include_bytes|include)\s*!\s*([(\[{])")
+INCLUDE_USE_RE = re.compile(r"(?<![A-Za-z0-9_])use\b[^;]*(?<![A-Za-z0-9_])(include_str|include_bytes|include)(?![A-Za-z0-9_])")
+ATTR_RE = re.compile(r"#\s*!?\s*\[")
+MOD_DECL_RE = re.compile(r"(?<![A-Za-z0-9_])mod\s+(?:r#)?([A-Za-z_][A-Za-z0-9_]*)\s*([;{])")
+CFG_TEST_RE = re.compile(r"#\s*\[\s*cfg\s*\(\s*test\s*\)\s*\]")
+ROOT_FILES = {"lib.rs", "main.rs", "mod.rs", "build.rs"}
+MACRO_RULES_RE = re.compile(r"(?<!\w)macro_rules\s*!\s*(?:r#)?\w+\s*([(\[{])")
+MOD_META_RE = re.compile(r"(?<!\w)mod(?!\w)")
+META_CALL_RE = re.compile(r"\$\w+\s*!|\)\s*(?:::)?\s*[+*?]\s*!")
+# Token rules: macro_rules cannot build a name from pieces, so these tokens appear literally wherever
+# a file read is spliced together. Each must be in a form the lint resolves.
+INCLUDE_WORD_RE = re.compile(r"(?<!\w)(?:include_str|include_bytes|include)(?!\w)")
+MOD_WORD_RE = re.compile(r"(?<!\w)mod(?!\w)")
+MOD_FORM_RE = re.compile(r"mod\s+(?:r#)?\w+\s*[;{]")
+PATH_ASSIGN_RE = re.compile(r"(?<!\w)path\s*=")
+PASTE_RE = re.compile(r"(?<!\w)paste\s*(?:!|::)")
+PATH_KEY_RE = re.compile(r"(?<!\w)path\s*=")
+
+
+def lex(src):
+    """(code, spans): code is src with comments, string and char literals blanked to spaces (same
+    length, newlines kept), so structure can be read without a literal's text faking it; spans maps
+    each string literal's start to (end, value), value None for a prefixed (b, c) literal."""
+    code, spans, i, n = list(src), {}, 0, len(src)
+
+    def blank(a, b):
+        for k in range(a, b):
+            if code[k] != "\n":
+                code[k] = " "
+    while i < n:
+        c = src[i]
+        prev_ident = i > 0 and IDENT_CH.match(src[i - 1])
+        if src.startswith("//", i):
+            j = src.find("\n", i)
+            j = n if j < 0 else j
+            blank(i, j)
+            i = j
+            continue
+        if src.startswith("/*", i):
+            depth, j = 1, i + 2
+            while j < n and depth:
+                if src.startswith("/*", j):
+                    depth, j = depth + 1, j + 2
+                elif src.startswith("*/", j):
+                    depth, j = depth - 1, j + 2
+                else:
+                    j += 1
+            blank(i, j)
+            i = j
+            continue
+        m = None if prev_ident else re.compile(r'([bc]?)r(#*)"').match(src, i)
+        if m:
+            close = '"' + m.group(2)
+            j = src.find(close, m.end())
+            j = n if j < 0 else j + len(close)
+            spans[i] = (j, None if m.group(1) else src[m.end():j - len(close)])
+            blank(i, j)
+            i = j
+            continue
+        m = None if prev_ident else re.compile(r'([bc]?)"').match(src, i)
+        if m:
+            j, val = m.end(), []
+            while j < n and src[j] != '"':
+                if src[j] == "\\" and j + 1 < n:
+                    e = src[j + 1]
+                    val.append({"n": "\n", "t": "\t", "r": "\r", "0": "\0", "\\": "\\", '"': '"', "'": "'"}.get(e, "\\" + e))
+                    j += 2
+                else:
+                    val.append(src[j])
+                    j += 1
+            spans[i] = (j + 1, None if m.group(1) else "".join(val))
+            blank(i, j + 1)
+            i = j + 1
+            continue
+        if c == "'":
+            m = re.compile(r"'(?:\\(?:x[0-9a-fA-F]{2}|u\{[0-9a-fA-F]{1,6}\}|.)|[^\\'\n])'").match(src, i)
+            if m:
+                blank(i, m.end())
+                i = m.end()
+                continue
+        i += 1
+    return "".join(code), spans
+
+
+def match_close(code, i):
+    """Index just past the bracket that closes the one at code[i]."""
+    want, depth = [CLOSE[code[i]]], 1
+    j = i + 1
+    while j < len(code) and want:
+        ch = code[j]
+        if ch in CLOSE:
+            want.append(CLOSE[ch])
+        elif ch == want[-1]:
+            want.pop()
+        elif ch in ")]}":
+            raise Fail(f"unbalanced '{ch}' in Rust source (fail closed)")
+        j += 1
+    if want:
+        raise Fail("unbalanced brackets in Rust source (fail closed)")
+    return j
+
+
+class Cur:
+    """A cursor over lexed code that steps over whitespace but stops at a string literal."""
+
+    def __init__(self, code, spans, pos):
+        self.code, self.spans, self.pos = code, spans, pos
+
+    def ws(self):
+        while self.pos < len(self.code) and self.code[self.pos].isspace() and self.pos not in self.spans:
+            self.pos += 1
+
+    def ch(self, chars):
+        self.ws()
+        if self.pos < len(self.code) and self.code[self.pos] in chars and self.pos not in self.spans:
+            self.pos += 1
+            return self.code[self.pos - 1]
+        return None
+
+    def word(self, w):
+        self.ws()
+        end = self.pos + len(w)
+        if self.code.startswith(w, self.pos) and not (end < len(self.code) and IDENT_CH.match(self.code[end])):
+            self.pos = end
+            return True
+        return False
+
+    def lit(self):
+        self.ws()
+        sp = self.spans.get(self.pos)
+        if sp is None or sp[1] is None:
+            return None
+        self.pos = sp[0]
+        return sp[1]
+
+
+def include_arg(code, spans, pos, opener):
+    """(base, path) for an include macro's argument starting after its opener: ('file', p) for a
+    literal, ('crate'|'out', p) for concat!(env!("CARGO_MANIFEST_DIR"|"OUT_DIR"), p); None otherwise."""
+    c = Cur(code, spans, pos)
+    v = c.lit()
+    if v is not None:
+        c.ch(",")
+        return ("file", v) if c.ch(CLOSE[opener]) else None
+    c = Cur(code, spans, pos)
+    if not (c.word("concat") and c.ch("!")):
+        return None
+    o1 = c.ch("([{")
+    if not (o1 and c.word("env") and c.ch("!")):
+        return None
+    o2 = c.ch("([{")
+    var = c.lit() if o2 else None
+    if var not in ("CARGO_MANIFEST_DIR", "OUT_DIR") or not c.ch(CLOSE[o2]) or not c.ch(","):
+        return None
+    rel = c.lit()
+    c.ch(",")
+    if rel is None or not c.ch(CLOSE[o1]):
+        return None
+    c.ch(",")
+    if not c.ch(CLOSE[opener]):
+        return None
+    return ("crate" if var == "CARGO_MANIFEST_DIR" else "out", rel.lstrip("/"))
+
+
+def test_only_ranges(code):
+    """[(start, end)] of `#[cfg(test)]` modules only (`mod name { ... }` or `mod name;`, after any
+    other attributes and a visibility): compiled only into test builds. A cfg(test) on anything else
+    (a field, a variant, a statement) skips nothing."""
+    out = []
+    # Macro call arguments (`name!(...)`, `[...]`, `{...}`): a macro can strip the attribute before
+    # rustc sees it, so a cfg(test) module inside one is never skipped.
+    calls = []
+    for mc in re.finditer(r"(?<!\w)(?:r#)?\w+\s*!\s*(?:(?:r#)?\w+\s*)?([(\[{])", code):
+        calls.append((mc.end() - 1, match_close(code, mc.end() - 1)))
+    for m in CFG_TEST_RE.finditer(code):
+        if any(a < m.start() < b for a, b in calls):
+            continue
+        j = m.end()
+        while True:
+            k = re.compile(r"\s*").match(code, j).end()
+            a = ATTR_RE.match(code, k)
+            if not a:
+                break
+            j = match_close(code, a.end() - 1)
+        v = re.compile(r"\s*(?:pub(?:\s*\([^)]*\))?\s+)?mod\s+(?:r#)?\w+\s*([;{])").match(code, j)
+        if v:
+            out.append((m.start(), match_close(code, v.end() - 1) if v.group(1) == "{" else v.end()))
+    return out
+
+
+def macro_hazards(code, in_test):
+    """Macro forms whose file reads the lint cannot place: an include macro inside a macro_rules
+    body (rustc resolves it at the outermost call site, in whatever file invokes it), and a
+    `mod $name` a macro declares. [why]"""
+    out = []
+    for m in MACRO_RULES_RE.finditer(code):
+        if in_test(m.start()):
+            continue
+        body = code[m.end():match_close(code, m.end() - 1)]
+        if INCLUDE_RE.search(body):
+            out.append("an include macro inside a macro_rules body (its path is resolved where the macro is invoked)")
+        if META_CALL_RE.search(body):
+            out.append("a macro_rules body that calls a metavariable as a macro (`$m!`, which can be an include macro)")
+        if MOD_META_RE.search(body):
+            out.append("a macro_rules body that declares a module (any `mod`: its files are placed where the macro is invoked)")
+        if ATTR_RE.search(body) and PATH_KEY_RE.search(body):
+            out.append("a macro_rules body with a path attribute (resolved where the macro is invoked)")
+    return out
+
+
+def token_hazards(code, spans, in_test):
+    """Tokens that can only be part of a file read the lint resolves: an include macro name not in a
+    recognized `include*!(literal)` call, a `mod` that is not `mod name;` or `mod name {`, a
+    `path = "..."` outside an attribute, and paste (it builds names from pieces). [why]"""
+    out = []
+    calls = {m.start() for m in INCLUDE_RE.finditer(code)}
+    for m in INCLUDE_WORD_RE.finditer(code):
+        if not in_test(m.start()) and m.start() not in calls:
+            out.append(f"the token {m.group(0)} outside an {m.group(0)}!(...) call (a spliced or passed include macro)")
+    for m in MOD_WORD_RE.finditer(code):
+        if not in_test(m.start()) and not MOD_FORM_RE.match(code, m.start()):
+            out.append("a `mod` that is not `mod name;` or `mod name { ... }` (a spliced module)")
+    attrs = [(a.start(), match_close(code, a.end() - 1)) for a in ATTR_RE.finditer(code)]
+    for m in PATH_ASSIGN_RE.finditer(code):
+        if in_test(m.start()) or any(a <= m.start() < b for a, b in attrs):
+            continue
+        if Cur(code, spans, m.end()).lit() is not None:
+            out.append("`path = \"...\"` outside an attribute (a spliced path attribute)")
+    for m in PASTE_RE.finditer(code):
+        if not in_test(m.start()):
+            out.append("paste (it builds identifiers, an include macro name included, from pieces)")
+    return out
+
+
+def scan_rust(src, hazards_only=False, skip_tests=True):
+    """What one Rust file reads at compile time, outside #[cfg(test)] items: [(kind, ...)]
+      ('include', base, path)            an include macro
+      ('path', path, mods, mod_pos)      a #[path]/cfg_attr path module; mods = enclosing inline mods
+      ('mod', name, mods)                a `mod name;` with no path attribute
+      ('bad', why)                       a form that cannot be resolved (fail closed)"""
+    code, spans = lex(src)
+    tests = test_only_ranges(code) if skip_tests else []
+    in_test = lambda p: any(a <= p < b for a, b in tests)  # noqa: E731
+    inline = [(m.start(), match_close(code, m.end() - 1), m.group(1)) for m in MOD_DECL_RE.finditer(code) if m.group(2) == "{"]
+    mods_at = lambda p: [nm for a, b, nm in sorted(inline) if a < p < b]  # noqa: E731
+    out, path_mods = [], set()
+    for m in INCLUDE_USE_RE.finditer(code):
+        if not in_test(m.start()):
+            out.append(("bad", f"re-imports {m.group(1)}! under another path or name"))
+    out += [("bad", w) for w in macro_hazards(code, in_test)]
+    out += [("bad", w) for w in token_hazards(code, spans, in_test)]
+    if hazards_only:
+        return [x for x in out if x[0] == "bad"]
+    for m in INCLUDE_RE.finditer(code):
+        if in_test(m.start()):
+            continue
+        arg = include_arg(code, spans, m.end(), m.group(2))
+        out.append(("include", *arg) if arg else ("bad", f"{m.group(1)}! with an argument that is not a literal path"))
+    for m in ATTR_RE.finditer(code):
+        if in_test(m.start()):
+            continue
+        end = match_close(code, m.end() - 1)
+        paths = []
+        for pm in re.compile(r"(?<![A-Za-z0-9_])path\s*=").finditer(code, m.end(), end):
+            v = Cur(code, spans, pm.end()).lit()
+            if v is None:
+                out.append(("bad", "a path attribute whose value is not a literal"))
+            else:
+                paths.append(v)
+        if paths:
+            nm = MOD_DECL_RE.search(code, end)
+            if not nm:
+                out.append(("bad", "a path attribute with no mod after it"))
+                continue
+            path_mods.add(nm.start())
+            for v in paths:
+                out.append(("path", v, mods_at(m.start()), nm.start()))
+    for m in MOD_DECL_RE.finditer(code):
+        if m.group(2) == ";" and m.start() not in path_mods and not in_test(m.start()):
+            out.append(("mod", m.group(1), mods_at(m.start())))
+    return out
+
+
+def lint_includes(chain, rev, entries, cls, is_a, linked=()):
+    """Bring into class A every file class A code reads at compile time, transitively, and refuse
+    what cannot be resolved inside the checkout. Returns the included paths. Mutates cls."""
+    by = {e[2].decode("utf-8", "surrogateescape"): e for e in entries}
+    lower = {}
+    for q in by:
+        lower.setdefault(q.lower(), q)
+    crates = {}
+    for q in by:
+        if q == "Cargo.toml" or q.endswith("/Cargo.toml"):
+            raw = show(chain, rev, q) or b""
+            try:
+                doc = tomllib.loads(raw.decode("utf-8"))
+            except (UnicodeDecodeError, tomllib.TOMLDecodeError):
+                doc = {}
+            if isinstance(doc.get("package"), dict):
+                crates[q[: -len("Cargo.toml")].rstrip("/")] = doc
+
+    norm = lambda p: os.path.normpath(p).replace(os.sep, "/")  # noqa: E731
+
+    def targets(crate):
+        """Normalized crate-relative paths of the manifest's explicit targets and build script."""
+        doc, out = crates[crate], []
+        lib = doc.get("lib")
+        if isinstance(lib, dict) and isinstance(lib.get("path"), str):
+            out.append(lib["path"])
+        for k in ("bin", "test", "bench", "example"):
+            for t in doc.get(k, []) if isinstance(doc.get(k), list) else []:
+                if isinstance(t, dict) and isinstance(t.get("path"), str):
+                    out.append(t["path"])
+        b = doc["package"].get("build")
+        if isinstance(b, str):
+            out.append(b)
+        return [norm(t) for t in out]
+
+    def build_script(crate):
+        b = crates[crate]["package"].get("build", "build.rs")
+        if b is False:
+            return None
+        if not isinstance(b, str):
+            b = "build.rs"
+        return norm(posixpath_join(crate, b))
+
+    def crate_of(p):
+        d = os.path.dirname(p)
+        while True:
+            if d in crates:
+                return d
+            if not d:
+                return None
+            d = os.path.dirname(d)
+
+    def resolve(rel, why, depth=0):
+        """A tree path for rel ('..' applied after following each symlink component)."""
+        if rel.startswith("/"):
+            raise Fail(f"{why}: an absolute path ({rel}); refusing to fingerprint")
+        if depth > 32:
+            raise Fail(f"{why}: a symlink loop at {rel}")
+        cur = []
+        for part in rel.split("/"):
+            if part in ("", "."):
+                continue
+            if part == "..":
+                if not cur:
+                    raise Fail(f"{why} points outside the checkout ({rel}); refusing to fingerprint")
+                cur.pop()
+                continue
+            cur.append(part)
+            e = by.get("/".join(cur))
+            if e is not None and e[0] == b"160000":
+                raise Fail(f"{why} reads into the submodule {'/'.join(cur)}; refusing to fingerprint")
+            if e is not None and e[0] == b"120000":
+                link = (show(chain, rev, "/".join(cur)) or b"").decode("utf-8", "surrogateescape")
+                if link.startswith("/"):
+                    raise Fail(f"{why}: symlink {'/'.join(cur)} points at the absolute path {link}; refusing to fingerprint")
+                tgt = resolve("/".join(cur[:-1] + [link]), f"symlink {'/'.join(cur)}", depth + 1)
+                cur = tgt.split("/") if tgt else []
+        return "/".join(cur)
+
+    included, queue, seen = set(), [], set()
+    # cfg(test) is not set in a normal node build unless a build script or Cargo configuration sets
+    # it; then test-only code is compiled in, and nothing is skipped.
+    cfg_test_on = []
+    # Any Rust file that names rustc-cfg (a build script, whatever its name or how it builds the
+    # line) can set cfg(test): the chain has none. One git grep over the rev's objects.
+    g = subprocess.run(["git", "-C", chain, "grep", "-l", "-F", "rustc-cfg", rev, "--", "*.rs"], capture_output=True)
+    if g.returncode not in (0, 1):
+        raise Fail(f"git grep rustc-cfg: {g.stderr.decode(errors='replace').strip()}")
+    cfg_test_on += [ln.split(":", 1)[1] for ln in g.stdout.decode("utf-8", "replace").splitlines() if ":" in ln]
+    for q, e in by.items():
+        if e[0] not in (b"100644", b"100755"):
+            continue
+        if re.fullmatch(r"(?:.*/)?\.cargo/config(?:\.toml)?", q, re.I):
+            # A program Cargo runs in the build (a rustc or wrapper, a linker, a runner) is not
+            # hashed, so a config that names one is refused (the chain sets none). Parsed as TOML,
+            # so every key spelling reads the same; an unparsable config fails closed.
+            try:
+                cfg_doc = tomllib.loads((show(chain, rev, q) or b"").decode("utf-8"))
+            except (UnicodeDecodeError, tomllib.TOMLDecodeError) as e:
+                raise Fail(f"{q} does not parse as TOML ({e}); refusing to fingerprint")
+            progs = []
+            bld = cfg_doc.get("build")
+            if isinstance(bld, dict):
+                progs += [f"build.{k}" for k in ("rustc", "rustc-wrapper", "rustc-workspace-wrapper") if k in bld]
+            for sect in ("target", "host"):
+                t = cfg_doc.get(sect)
+                if isinstance(t, dict):
+                    tables = [t] + [v for v in t.values() if isinstance(v, dict)]
+                    progs += [f"{sect}...{k}" for tb in tables for k in ("linker", "runner") if k in tb]
+            if progs:
+                raise Fail(f"{q} sets {', '.join(sorted(set(progs)))}: a program Cargo runs during the build, which the fingerprint does not hash; refusing to fingerprint")
+            # Any --cfg or rustflags in Cargo configuration, in any TOML form.
+            raw = (show(chain, rev, q) or b"").decode("utf-8", "replace")
+            if re.search(r"--cfg|rustflags", raw, re.I):
+                cfg_test_on.append(q)
+    skip_tests = not cfg_test_on
+
+    def files_at(t):
+        return [q for q in by if q == t or q.startswith(t + "/")]
+
+    def bring(t, why, crate, required=True):
+        under = files_at(t)
+        if not under:
+            if t.lower() in lower or any(q.startswith(t.lower() + "/") for q in lower):
+                raise Fail(f"{why}: {t} is in the tree only with different letter case (a case-insensitive build reads it); refusing to fingerprint")
+            if required:
+                raise Fail(f"{why}: {t} is not in the tree (fail closed)")
+            return False
+        for q in under:
+            e = by[q]
+            if e[0] == b"160000":
+                raise Fail(f"{why}: {q} is a submodule; refusing to fingerprint")
+            if cls.get(e[2]) != "A":
+                cls[e[2]] = "A"
+                included.add(q)
+            if q.endswith(".rs"):
+                queue.append((q, crate, q))
+        return True
+
+    for q, e in sorted(by.items()):
+        if e[0] == b"120000" and (is_a(q) or is_a(q + "/")):
+            cls[e[2]] = "A"
+            link = (show(chain, rev, q) or b"").decode("utf-8", "surrogateescape")
+            if link.startswith("/"):
+                raise Fail(f"symlink {q} points at the absolute path {link}; refusing to fingerprint")
+            bring(resolve("/".join(q.split("/")[:-1] + [link]), f"symlink {q}"), f"symlink {q}", crate_of(q))
+    # A crate the node links (or a class A crate) may not depend on paste under any name: it builds
+    # identifiers, an include macro name included, from pieces.
+    manifests = dict(crates)
+    root_raw = show(chain, rev, "Cargo.toml")
+    if root_raw is not None and "" not in manifests:
+        try:
+            manifests[""] = tomllib.loads(root_raw.decode("utf-8"))
+        except (UnicodeDecodeError, tomllib.TOMLDecodeError):
+            raise Fail("the root Cargo.toml does not parse (fail closed)")
+    for cd, doc in sorted(manifests.items()):
+        man = (cd + "/Cargo.toml") if cd else "Cargo.toml"
+        if cd and not (any((cd + "/").startswith(dd) for dd in linked) or cls[by[man][2]] == "A"):
+            continue
+        def deps(t):
+            for k, v in t.items():
+                if k in ("dependencies", "dev-dependencies", "build-dependencies") and isinstance(v, dict):
+                    for name, spec in v.items():
+                        yield name, spec
+                elif isinstance(v, dict) and k != "package":
+                    yield from deps(v)
+        for name, spec in deps(doc):
+            if name == "paste" or (isinstance(spec, dict) and spec.get("package") == "paste"):
+                raise Fail(f"{man} depends on paste (as {name}); it builds identifiers from pieces, so the include lint cannot see its file reads")
+    # Every crate the node links (class B too): no include wrapper, re-exported include macro or
+    # macro-declared module, since those place a file read in the invoking (class A) code.
+    for q, e in sorted(by.items()):
+        if q.endswith(".rs") and e[0] in (b"100644", b"100755") and any(q.startswith(dd) for dd in linked) and cls[e[2]] != "A":
+            raw = show(chain, rev, q)
+            for item in scan_rust(raw.decode("utf-8", "replace"), hazards_only=True, skip_tests=skip_tests) if raw is not None else []:
+                raise Fail(f"{q} (a crate the node links): {item[1]}; refusing to fingerprint")
+    for q, e in sorted(by.items()):
+        if not q.endswith(".rs") or e[0] != b"100644" and e[0] != b"100755" or cls[e[2]] != "A":
+            continue
+        crate = crate_of(q)
+        if crate is None:
+            continue  # in no package: compiled only if a crate file pulls it in (followed from there)
+        rel = q[len(crate) + 1:] if crate else q
+        top = rel.split("/")[0]
+        if top in ("tests", "benches", "examples") and not any(t.split("/")[0] in (top, "..") for t in targets(crate)):
+            continue  # an integration test, bench or example: not linked into the node
+        queue.append((q, crate, q))
+    while queue:
+        f, crate, modbase = queue.pop()
+        if (f, crate, modbase) in seen:
+            continue
+        seen.add((f, crate, modbase))
+        raw = show(chain, rev, f)
+        if raw is None:
+            continue
+        d = os.path.dirname(modbase)
+        stem_dir = d if os.path.basename(modbase) in ROOT_FILES else posixpath_join(d, os.path.splitext(os.path.basename(modbase))[0])
+        for item in scan_rust(raw.decode("utf-8", "replace"), skip_tests=skip_tests):
+            why = f"{f}: {item[0]}"
+            if item[0] == "bad":
+                raise Fail(f"{f}: {item[1]}; refusing to fingerprint")
+            if item[0] == "include":
+                _, base, p = item
+                if base == "out":
+                    b = build_script(crate) if crate is not None else None
+                    if b is None or b not in by or cls[by[b][2]] != "A":
+                        raise Fail(f"{why} reads OUT_DIR, but its build script ({b}, package.build) is missing or not class A")
+                    continue
+                if crate is None and base == "crate":
+                    raise Fail(f"{why}: CARGO_MANIFEST_DIR outside any crate")
+                t = resolve(posixpath_join(crate if base == "crate" else os.path.dirname(f), p), why)
+                under = files_at(t)
+                if not under:
+                    bring(t, why, crate)
+                for q in under:
+                    if cls.get(by[q][2]) != "A":
+                        cls[by[q][2]] = "A"
+                        included.add(q)
+                    if q.endswith(".rs"):
+                        queue.append((q, crate, modbase))  # include! compiles in the includer's module
+                continue
+            if item[0] == "path":
+                _, p, mods, _pos = item
+                bases = [d, stem_dir] + [posixpath_join(b, "/".join(mods)) for b in (d, stem_dir) if mods]
+            else:
+                _, name, mods = item
+                sub = "/".join(mods + [name])
+                bases = None
+                cands = [f"{posixpath_join(b, sub)}.rs" for b in (d, stem_dir)] + [posixpath_join(b, sub) + "/mod.rs" for b in (d, stem_dir)]
+            if bases is not None:
+                cands = [posixpath_join(b, p) for b in dict.fromkeys(bases)]
+            found = False
+            for cnd in dict.fromkeys(cands):
+                try:
+                    t = resolve(cnd, why)
+                except Fail:
+                    if cnd == cands[0]:
+                        raise
+                    continue
+                if files_at(t) and bring(t, why, crate, required=False):
+                    found = True
+            if not found:
+                bring(resolve(cands[0], why), why, crate)
+    return sorted(included)
+
+
+def posixpath_join(a, b):
+    return b if not a else f"{a}/{b}"
+
+
 def preimage(tag, entries, toolchain, lockv):
     """The hashed bytes. entries: [(mode, oid, path)] bytes; sorted here, so input order is irrelevant."""
     body = b"".join(m + b" " + o + b" " + p + b"\n" for m, o, p in sorted(entries, key=lambda e: e[2]))
@@ -271,6 +813,7 @@ def fingerprint(chain, rev, map_path=DEFAULT_MAP):
         if c == "none" and any(ps.startswith(d) for d in linked):
             cls[p] = "A"
             promoted.add(next(d for d in linked if ps.startswith(d)))
+    included = lint_includes(chain, full, entries, cls, is_a, linked)
     a = [e for e in entries if cls[e[2]] == "A" and e[2] != LOCK]
     ab = [e for e in entries if cls[e[2]] in ("A", "B") and e[2] != LOCK]
     sha = lambda b: "0x" + hashlib.sha256(b).hexdigest()  # noqa: E731
@@ -284,6 +827,7 @@ def fingerprint(chain, rev, map_path=DEFAULT_MAP):
         "lock_fp": lfp,
         "files": {**counts, "lock_closure_packages": lock_pkgs},
         "promoted": sorted(promoted),
+        "included": included,
         "_entries": {e[2]: (e[0], e[1], cls[e[2]]) for e in entries},
     }
 
@@ -481,6 +1025,162 @@ def self_test():
         except Fail as e:
             if e.code != 1:
                 fails.append(f"a lock-closure path package with no manifest exits 1, got {e.code}")
+        run("checkout", "-q", last)
+
+        # LQ hardening (item 4): code in the rules set that pulls in another file (include_str!,
+        # include_bytes!, include!, #[path], a symlink) makes that file part of the rules: it is
+        # hashed as class A (listed in "included"), and one outside the checkout is refused.
+        def inc_case(name, files, rules_moves_on, edit, want_included=None, symlink=None):
+            run("checkout", "-q", base)
+            start = commit(files, f"{name} (start)")
+            if symlink:
+                os.symlink(symlink[1], os.path.join(d, symlink[0]))
+                run("add", "-A")
+                run("commit", "-q", "-m", "link")
+                start = run("rev-parse", "HEAD")
+            s0 = fp(start)
+            if want_included is not None and s0["included"] != want_included:
+                fails.append(f"{name}: included {s0['included']} (want {want_included})")
+            h = fp(commit(edit, f"{name} (edit)"))
+            if (h["rules_fp"] != s0["rules_fp"]) != rules_moves_on:
+                fails.append(f"{name}: rules moved {h['rules_fp'] != s0['rules_fp']} (want {rules_moves_on})")
+        inc_case("an include_str! target outside class A moves rules_fp", {"core/consensus/src/k.rs": 'const K: &str = include_str!("../../../docs/k.txt");\n', "docs/k.txt": "18\n"},
+                 True, {"docs/k.txt": "19\n"}, ["docs/k.txt"])
+        inc_case("an include_bytes! target outside class A moves rules_fp", {"core/consensus/src/w.rs": 'const W: &[u8] = include_bytes!("../../../docs/w.bin");\n', "docs/w.bin": "a"},
+                 True, {"docs/w.bin": "b"}, ["docs/w.bin"])
+        inc_case("an include! target is followed transitively", {"core/consensus/src/i.rs": 'include!("../../../docs/gen.rs");\n', "docs/gen.rs": 'const X: &str = include_str!("deep.txt");\n', "docs/deep.txt": "1\n"},
+                 True, {"docs/deep.txt": "2\n"}, ["docs/deep.txt", "docs/gen.rs"])
+        inc_case("a #[path] module outside class A moves rules_fp", {"core/consensus/src/lib.rs": '#[path = "../../../docs/m.rs"]\nmod m;\npub const K: u64 = 18;\n', "docs/m.rs": "pub fn f() {}\n"},
+                 True, {"docs/m.rs": "pub fn f() { g() }\n"}, ["docs/m.rs"])
+        inc_case("a CARGO_MANIFEST_DIR include resolves from the crate", {"core/consensus/src/v.rs": 'const V: &[u8] = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/vk.bin"));\n', "docs/vk.bin": "a"},
+                 True, {"docs/vk.bin": "b"}, ["docs/vk.bin"])
+        inc_case("an include from an integration test does not widen the rules", {"core/consensus/tests/t.rs": 'const S: &str = include_str!("../../../docs/spec.tla");\n', "docs/spec.tla": "x\n"},
+                 False, {"docs/spec.tla": "y\n"}, [])
+        inc_case("a symlink in class A to a file outside it moves rules_fp", {"docs/real.rs": "pub fn r() {}\n"},
+                 True, {"docs/real.rs": "pub fn r() { s() }\n"}, ["docs/real.rs"], symlink=("core/consensus/src/link.rs", "../../../docs/real.rs"))
+        inc_case("a symlinked directory in class A brings its files in", {"docs/dir/a.rs": "pub fn a() {}\n"},
+                 True, {"docs/dir/a.rs": "pub fn a() { b() }\n"}, ["docs/dir/a.rs"], symlink=("core/consensus/src/dir", "../../../docs/dir"))
+        for name, files, link in [
+            ("an include outside the checkout is refused", {"core/consensus/src/x.rs": 'const X: &str = include_str!("../../../../etc/x");\n'}, None),
+            ("an absolute include path is refused", {"core/consensus/src/x.rs": 'const X: &str = include_str!("/etc/hostname");\n'}, None),
+            ("an include whose path is not a literal is refused", {"core/consensus/src/x.rs": 'const X: &str = include_str!(concat!(env!("HOME"), "/x"));\n'}, None),
+            ("a symlink in class A pointing outside the checkout is refused", {}, ("core/consensus/src/out.rs", "../../../../etc/hostname")),
+        ]:
+            run("checkout", "-q", base)
+            rev = commit(files, name) if files else None
+            if link:
+                os.symlink(link[1], os.path.join(d, link[0]))
+                run("add", "-A")
+                run("commit", "-q", "-m", "out link")
+                rev = run("rev-parse", "HEAD")
+            try:
+                fp(rev)
+                fails.append(f"{name}: not refused")
+            except Fail as e:
+                if e.code != 1:
+                    fails.append(f"{name}: exit {e.code}, want 1")
+        # Independent review of #998 round 1: forms the first lint missed, and its false positives.
+        k = {"docs/k.txt": "18\n"}
+        for name, src in [
+            ("brackets as macro delimiters", 'const K: &str = include_str!["../../../docs/k.txt"];\n'),
+            ("braces as macro delimiters", 'const K: &str = include_str!{"../../../docs/k.txt"};\n'),
+            ("whitespace before the !", 'const K: &str = include_str !("../../../docs/k.txt");\n'),
+            ("a byte raw string that desynced the comment stripper", 'const A: &[u8] = br"\\";\nconst B: &str = "/*";\nconst K: &str = include_str!("../../../docs/k.txt");\nconst C: &str = "*/";\n'),
+            ("a cfg_attr path", '#[cfg_attr(not(test), path = "../../../docs/k.rs")]\nmod m;\n'),
+        ]:
+            files = {"core/consensus/src/lib.rs": src, **k, "docs/k.rs": "pub fn f() {}\n"}
+            edit = {"docs/k.txt": "19\n"} if "k.txt" in src else {"docs/k.rs": "pub fn f() { g() }\n"}
+            inc_case(f"{name} is followed", files, True, edit)
+        inc_case("a linked module named examples is followed", {"core/consensus/src/lib.rs": "mod examples;\n", "core/consensus/src/examples/mod.rs": 'const K: &str = include_str!("../../../../docs/k.txt");\n', **k}, True, {"docs/k.txt": "19\n"})
+        inc_case("a crate whose lib is under tests/ is followed", {"core/consensus/Cargo.toml": '[package]\nname = "citrate-consensus"\n[lib]\npath = "tests/lib.rs"\n', "core/consensus/tests/lib.rs": 'const K: &str = include_str!("../../../docs/k.txt");\n', **k}, True, {"docs/k.txt": "19\n"})
+        inc_case("a symlinked directory followed by .. resolves through the link", {"docs/d/x.txt": "x\n", **k, "core/consensus/src/lib.rs": 'const K: &str = include_str!("lnk/../k.txt");\n'}, True, {"docs/k.txt": "19\n"}, symlink=("core/consensus/src/lnk", "../../../docs/d"))
+        inc_case("CARGO_MANIFEST_DIR in an included file is the compiling crate's", {"core/consensus/src/lib.rs": '#[path = "../../../docs/a/b/m.rs"]\nmod m;\n', "docs/a/b/Cargo.toml": '[package]\nname = "decoy"\n', "docs/a/b/m.rs": 'const V: &[u8] = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../evil.bin"));\n', "evil.bin": "a", "docs/evil.bin": "decoy"}, True, {"evil.bin": "b"})
+        inc_case("a #[path] inside an inline mod block resolves under it", {"core/consensus/src/lib.rs": 'mod a {\n    #[path = "m.rs"]\n    mod m;\n}\n', "core/consensus/src/a/m.rs": 'const K: &str = include_str!("../../../../docs/k.txt");\n', **k}, True, {"docs/k.txt": "19\n"})
+        inc_case("a plain mod declaration into a non-A directory is followed", {"node/src/genesis.rs": "mod helper;\n", "node/src/genesis/helper.rs": "pub fn h() {}\n"}, True, {"node/src/genesis/helper.rs": "pub fn h() { i() }\n"})
+        inc_case("an include inside a #[cfg(test)] mod does not widen the rules (fn form)", {"core/consensus/src/lib.rs": '#[cfg(test)]\nmod t {\n    #[test]\n    fn f() { let _ = include_str!("../../../docs/k.txt"); }\n}\n', **k}, False, {"docs/k.txt": "19\n"}, [])
+        inc_case("an include inside #[cfg(test)] does not widen the rules", {"core/consensus/src/lib.rs": '#[cfg(test)]\nmod tests {\n    const S: &str = include_str!("../../../docs/k.txt");\n}\n', **k}, False, {"docs/k.txt": "19\n"}, [])
+        inc_case("an include written inside a string is not an include", {"core/consensus/src/lib.rs": 'const D: &str = "include_str!(x)";\n'}, False, {"docs/README.md": "# chain, edited again\n"}, [])
+        for name, files, link in [
+            ("a renamed include macro is refused", {"core/consensus/src/lib.rs": 'use std::include_str as inc;\nconst K: &str = inc!("../../../docs/k.txt");\n', **k}, None),
+            ("an include target missing from the tree is refused", {"core/consensus/src/lib.rs": 'const K: &str = include_str!("../../../docs/none.txt");\n'}, None),
+            ("an include target that differs only in case is refused", {"core/consensus/src/lib.rs": 'const K: &str = include_str!("../../../docs/K.txt");\n', **k}, None),
+            ("a mod declaration with no file is refused", {"core/consensus/src/lib.rs": "mod nowhere;\n"}, None),
+        ]:
+            run("checkout", "-q", base)
+            rev = commit(files, name)
+            try:
+                fp(rev)
+                fails.append(f"{name}: not refused")
+            except Fail as e:
+                if e.code != 1:
+                    fails.append(f"{name}: exit {e.code}, want 1")
+        # Independent review of #998 round 2: macros resolve include paths at the call site, and a
+        # wrapper or re-export in any linked crate (class B too) hides one, so they are refused; Cargo
+        # targets and build scripts are read from the parsed manifest; absolute links are refused.
+        inc_case("a lib target under tests/ named with a literal string and ./ is followed", {"core/consensus/Cargo.toml": "[package]\nname = \"citrate-consensus\"\n[lib]\npath = './tests/lib.rs'\n", "core/consensus/tests/lib.rs": 'const K: &str = include_str!("../../../docs/k.txt");\n', **k}, True, {"docs/k.txt": "19\n"})
+        for name, files, link in [
+            ("an include wrapper macro in a linked class B crate is refused", {"core/storage/src/lib.rs": "#[macro_export]\nmacro_rules! inc { ($p:literal) => { include_str!($p) } }\n"}, None),
+            ("an include macro re-exported by a linked class B crate is refused", {"core/storage/src/lib.rs": "pub use core::include_str as inc;\n"}, None),
+            ("an include inside a class A macro body (resolved at the call site) is refused", {"core/consensus/src/lib.rs": '#[macro_export]\nmacro_rules! k { () => { include_str!("k.txt") } }\n', "core/consensus/src/k.txt": "x\n"}, None),
+            ("a macro that declares mod $name is refused", {"node/src/genesis.rs": "macro_rules! m { ($n:ident) => { mod $n; } }\nm!(helper);\n", "node/src/genesis/helper.rs": "x\n"}, None),
+            ("an OUT_DIR include whose build script (package.build) is not class A is refused", {"core/consensus/Cargo.toml": '[package]\nname = "citrate-consensus"\nbuild = "../../docs/b.rs"\n', "core/consensus/build.rs": "fn main() {}\n", "docs/b.rs": "fn main() {}\n", "core/consensus/src/lib.rs": 'include!(concat!(env!("OUT_DIR"), "/gen.rs"));\n'}, None),
+            ("a macro that calls a metavariable as a macro ($m!) is refused", {"core/consensus/src/lib.rs": 'macro_rules! call { ($m:ident, $p:literal) => { $m!($p) } }\nconst K: &str = call!(include_str, "../../../docs/k.txt");\n', **k}, None),
+            ("a raw-identifier macro name wrapping an include is refused", {"core/consensus/src/lib.rs": '#[macro_export]\nmacro_rules! r#k { () => { include_str!("k.txt") } }\n', "core/consensus/src/k.txt": "x\n"}, None),
+            ("a Unicode macro name wrapping an include is refused", {"core/consensus/src/lib.rs": '#[macro_export]\nmacro_rules! k\u00e9 { () => { include_str!("k.txt") } }\n', "core/consensus/src/k.txt": "x\n"}, None),
+            ("a macro body that declares a file module is refused", {"core/consensus/src/lib.rs": "#[macro_export]\nmacro_rules! mk { () => { mod helper; } }\n", "core/consensus/src/helper.rs": "x\n"}, None),
+            ("a macro body with a path attribute is refused", {"core/storage/src/lib.rs": '#[macro_export]\nmacro_rules! mk { () => { #[path = "h.rs"] mod h; } }\n'}, None),
+            ("a repeated metavariable path called as a macro is refused", {"core/consensus/src/lib.rs": 'macro_rules! call { ($($m:ident)::+ ; $p:literal) => { $($m)::+!($p) } }\nconst K: &str = call!(std::include_str; "../../../docs/k.txt");\n', **k}, None),
+            ("an include name spliced from macro arguments is refused", {"core/consensus/src/lib.rs": 'macro_rules! j { ($a:tt, $b:tt, $c:tt) => { $a $b $c } }\nconst K: &str = j!(include_str, !, ("../../../docs/k.txt"));\n', **k}, None),
+            ("an include name spliced through a class B macro is refused", {"core/storage/src/lib.rs": "#[macro_export]\nmacro_rules! j { ($a:tt, $b:tt, $c:tt) => { $a $b $c } }\n", "core/consensus/src/lib.rs": 'const K: &str = citrate_storage::j!(include_str, !, ("../../../docs/k.txt"));\n', **k}, None),
+            ("a module spliced from macro arguments is refused", {"node/src/genesis.rs": "macro_rules! j { ($($t:tt)*) => { $($t)*; } }\nj!(mod helper);\n", "node/src/genesis/helper.rs": "x\n"}, None),
+            ("a path attribute spliced from macro arguments is refused", {"core/consensus/src/lib.rs": 'macro_rules! j { ($($t:tt)*) => { $($t)* } }\nj!(#, [path = "../../../docs/k.rs"] mod m;);\n', "docs/k.rs": "x\n"}, None),
+            ("paste in a linked crate is refused", {"core/consensus/src/lib.rs": 'paste::paste! { const K: &str = [<incl ude_str>]!("k.txt"); }\n'}, None),
+            ("a #[cfg(test)] struct field does not hide a following include", {"core/consensus/src/lib.rs": 'pub const K: S = S { #[cfg(test)] a: 1, b: include_str!("../../../docs/none.txt") };\n'}, None),
+            ("a #[cfg(test)] enum variant does not hide a following mod", {"node/src/genesis.rs": "pub enum E { #[cfg(test)] A, B }\nmod nowhere;\n"}, None),
+            ("a macro body that wraps tokens in an inline mod is refused", {"core/storage/src/lib.rs": "#[macro_export]\nmacro_rules! wrap { ($($t:tt)*) => { mod inner { $($t)* } } }\n"}, None),
+            ("a linked crate that depends on paste under another name is refused", {"core/consensus/Cargo.toml": '[package]\nname = "citrate-consensus"\n[dependencies]\np = { package = "paste", version = "1" }\n'}, None),
+            ("a cfg(test) mod inside a macro call (attribute-stripping macro) is followed", {"core/consensus/src/lib.rs": 'macro_rules! strip { ($h:tt $a:tt $($rest:tt)*) => { $($rest)* } }\nstrip!(#[cfg(test)] mod t { pub const K: &str = include_str!("../../../docs/none.txt"); });\n'}, None),
+            ("a cfg(test) file mod inside a macro call is followed", {"node/src/genesis.rs": "strip!(#[cfg(test)] mod nowhere;);\n"}, None),
+            ("paste through workspace inheritance is refused", {"Cargo.toml": '[workspace]\n[workspace.dependencies]\np = { package = "paste", version = "1" }\n', "core/consensus/Cargo.toml": '[package]\nname = "citrate-consensus"\n[dependencies]\np = { workspace = true }\n'}, None),
+            ("a build script that sets cfg(test) disables the cfg(test) skip", {"core/consensus/build.rs": 'fn main() { println!("cargo:rustc-cfg=test"); }\n', "core/consensus/src/lib.rs": '#[cfg(test)]\nmod t { const K: &str = include_str!("../../../docs/none.txt"); }\n'}, None),
+            ("cargo config rustflags with --cfg test disable the cfg(test) skip", {".cargo/config.toml": '[build]\nrustflags = ["--cfg", "test"]\n', "core/consensus/src/lib.rs": '#[cfg(test)]\nmod t { const K: &str = include_str!("../../../docs/none.txt"); }\n'}, None),
+            ("cargo config rustflags with --cfg=test disable the cfg(test) skip", {".cargo/config": '[target.x86_64-unknown-linux-gnu]\nrustflags = ["--cfg=test"]\n', "core/consensus/src/lib.rs": '#[cfg(test)]\nmod t { const K: &str = include_str!("../../../docs/none.txt"); }\n'}, None),
+            ("literal-string rustflags with --cfg test disable the cfg(test) skip", {".cargo/config.toml": "[build]\nrustflags = ['--cfg', 'test']\n", "core/consensus/src/lib.rs": '#[cfg(test)]\nmod t { const K: &str = include_str!("../../../docs/none.txt"); }\n'}, None),
+            ("string-form rustflags with --cfg test disable the cfg(test) skip", {".cargo/config.toml": '[build]\nrustflags = "--cfg test"\n', "core/consensus/src/lib.rs": '#[cfg(test)]\nmod t { const K: &str = include_str!("../../../docs/none.txt"); }\n'}, None),
+            ("a build script that formats rustc-cfg disables the cfg(test) skip", {"core/consensus/build.rs": 'fn main() { println!("cargo:rustc-cfg={}", "test"); }\n', "core/consensus/src/lib.rs": '#[cfg(test)]\nmod t { const K: &str = include_str!("../../../docs/none.txt"); }\n'}, None),
+            ("a package.build script with rustc-cfg disables the cfg(test) skip", {"core/consensus/Cargo.toml": '[package]\nname = "citrate-consensus"\nbuild = "mk.rs"\n', "core/consensus/mk.rs": 'fn main() { println!("cargo::rustc-cfg=test"); }\n', "core/consensus/src/lib.rs": '#[cfg(test)]\nmod t { const K: &str = include_str!("../../../docs/none.txt"); }\n'}, None),
+            ("a cargo config naming a rustc wrapper is refused", {".cargo/config.toml": '[build]\nrustc-wrapper = "docs/w.sh"\n', "docs/w.sh": "exec \"$@\"\n"}, None),
+            ("a cargo config naming a target linker is refused", {".cargo/config.toml": '[target.x86_64-unknown-linux-gnu]\nlinker = "docs/ld.sh"\n'}, None),
+            ("a quoted rustc-wrapper key is refused", {".cargo/config.toml": '[build]\n"rustc-wrapper" = "docs/w.sh"\n'}, None),
+            ("an inline build table with rustc is refused", {".cargo/config.toml": 'build = { rustc = "docs/w.sh" }\n'}, None),
+            ("a dotted quoted build.rustc key is refused", {".cargo/config.toml": 'build."rustc" = "docs/w.sh"\n'}, None),
+            ("a literal-quoted target linker key is refused", {".cargo/config.toml": "[target.x]\n'linker' = 'docs/ld.sh'\n"}, None),
+            ("a host runner is refused", {".cargo/config.toml": '[host]\nrunner = "docs/r.sh"\n'}, None),
+            ("an unparsable cargo config is refused", {".cargo/config.toml": "[build\n"}, None),
+            ("an absolute symlink target is refused", {"core/consensus/src/lib.rs": 'const K: &str = include_str!("l/k.txt");\n', "core/consensus/src/tmp/k.txt": "decoy\n"}, ("core/consensus/src/l", "/tmp")),
+        ]:
+            run("checkout", "-q", base)
+            rev = commit(files, name)
+            if link:
+                os.symlink(link[1], os.path.join(d, link[0]))
+                run("add", "-A")
+                run("commit", "-q", "-m", "link")
+                rev = run("rev-parse", "HEAD")
+            try:
+                fp(rev)
+                fails.append(f"{name}: not refused")
+            except Fail as e:
+                if e.code != 1:
+                    fails.append(f"{name}: exit {e.code}, want 1")
+        run("checkout", "-q", base)
+        sub = commit({"core/consensus/src/lib.rs": 'const K: &str = include_str!("../../../vendor/x/k.txt");\n'}, "submodule include")
+        run("update-index", "--add", "--cacheinfo", f"160000,{'a' * 40},vendor/x")
+        run("commit", "-q", "-m", "gitlink")
+        try:
+            fp(run("rev-parse", "HEAD"))
+            fails.append("an include into a submodule is refused: not refused")
+        except Fail:
+            pass
         run("checkout", "-q", last)
 
         head = fp(run("rev-parse", "HEAD"))

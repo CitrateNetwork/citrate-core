@@ -8,8 +8,10 @@
     "classes.C.rules_paths: core files that set a consensus input the node reads (genesis, activation heights, the network cut). A change to one is a rules delta: it needs the consensus-review label and an approval from release/consensus-reviewers.json, like a changed rules fingerprint.",
     "classes.C.scoped 'comments': 'toml' compares each line without its TOML comment, so a comment that names a chain crate is not class C (a '#' inside a quoted string is kept). '**/.cargo/config(.toml)' is whole-file class C: a [source] replace-with or [patch] there can swap chain-crate or k256 bytes without moving Cargo.lock. Core has none, and a chain-touch PR may not add or change one either (the check refuses it): allowing one needs a change to this map and the guard first.",
     "classes.C.scoped kind 'cargo-deps' (Cargo.toml): compares every dependency unit whose text, percent-decoded, matches 'match' (an inline entry with its continuation lines, a [*dependencies.<name>] table whole, a dotted-key entry's lines together) and every [patch] or [replace] section whole, comments dropped. On a chain-touch PR each chain dependency in a changed Cargo.toml must be git = canonical_git at a full 40-hex rev (or workspace = true); a branch, tag, path, registry or other URL is refused, and every rev it names needs its evidence.",
+    "evidence recompute (LQ hardening item 3): the head's records are written by the PR author, so lq / chain-touch recomputes each source-fingerprint.json with the default branch's consensus-source-fingerprint.py (and this map) over a citrate-chain clone, compares every field, measures a rules delta from the recomputed values, and runs the default branch's bench-ratchet.py check over every Rule 6 record at the head; bench.json must measure the pinned rev against the base node rev. Without those tools the check fails closed.",
     "agreement_check, agreement_workflow, agreement_app: a check run counts as the agreement run only when it has this name, comes from this GitHub App (github-actions, id 15368) and its check suite is a run of this workflow file on the PR head; the file must be on the base branch and unchanged by the PR. A same-named job in another workflow does not count.",
     "evidence.pending_until_tool (owner decision 2026-11-28): when the node rev in release/components.json equals the base's and every class C path is a Cargo.lock or a Cargo.toml chain-dep line (a lockfile or dependency-only chain touch; a change to the pinned node bytes, a consensus input or any other class C path is not), an evidence item listed here is reported as 'pending: tool not built' while its producing tool (LQ-WP06 source fingerprint, LQ-WP08 bench ratchet) is absent at both the base tip and the head. Once the tool exists the item is required again with no map change. Agreement evidence is never pending; a moved node rev needs every evidence.required item.",
+    "contract_evidence (LQ-WP11): a PR that changes a contract file listed there (or an addressBookSha256 in the network cut) also changes the citation file, which names for the book and for the ABIs a citrate-chain commit and its ref: the V60-GEN freeze tag freeze_tag (the tag must peel to that commit) or r1007-book (the commit must be in that section's r1007_commits list: book 02aa3f89 wrote the r1007 root book, abis a53bac64 is the r1007-genesis tag the ABIs were compiled at; neither vouches for the other section). The check fetches book_path at the book commit from chain_repo, recomputes its sha256 and requires it to equal every network_cut.keys entry in the cut and the sha256 of canonical_copy. Each abis_files entry (both generator outputs, shipped by include_str!) has a chainRev that must be exactly the full 40-hex cited ABI commit (an abbreviated or prefix rev is refused), and its ABI contents may change only when that commit is not the base's (a regeneration, never a hand edit; a base rev that abbreviates the same commit is the same commit), judged when the PR changes an ABI file or the citation's abis section; the ABI bytes are not recompiled (known limit). A contract file deleted at head fails. Anything it cannot fetch or parse fails closed; the tag ls-remote runs with no token and no global or system git config.",
     "chain_touch_branches: the only branch prefixes a chain-touch PR may come from (policy 2). lane_branch_pattern: product-lane branches, refused outright on any class C change (policy 1)."
   ],
   "version": 1,
@@ -82,6 +84,7 @@
         "src-tauri/addresses/40204.json",
         "src-tauri/addresses/40204.canonical.json",
         "src-tauri/abis/40204.system-abis.json",
+        "src-tauri/abis/signatures.json",
         "src-tauri/config/member-node.toml",
         "src-tauri/src/node.rs",
         "src-tauri/src/node_genesis.rs",
@@ -125,11 +128,24 @@
   "node_component": "citrate-node",
   "evidence": {
     "dir": "release/evidence/chain/",
-    "required": ["source-fingerprint.json", "agreement-x86_64.json", "agreement-aarch64.json", "bench.md"],
+    "required": ["source-fingerprint.json", "agreement-x86_64.json", "agreement-aarch64.json", "bench.md", "bench.json"],
     "pending_until_tool": {
       "source-fingerprint.json": "scripts/ci/lq/consensus-source-fingerprint.py",
-      "bench.md": "scripts/ci/lq/bench-ratchet.py"
+      "bench.md": "scripts/ci/lq/bench-ratchet.py",
+      "bench.json": "scripts/ci/lq/bench-ratchet.py"
     }
+  },
+  "contract_evidence": {
+    "why": "LQ-WP11: contracts change only through V60-GEN. A change to a contract address, code hash or ABI that Core ships cites the citrate-chain commit it came from, and the check recomputes the book hash from the chain file at that commit",
+    "files": ["src-tauri/addresses/40204.json", "src-tauri/addresses/40204.canonical.json", "src-tauri/abis/40204.system-abis.json", "src-tauri/abis/signatures.json"],
+    "network_cut": { "path": "release/network-cut.json", "keys": ["addressBookSha256"] },
+    "citation": "release/evidence/chain/contracts-source.json",
+    "chain_repo": "CitrateNetwork/citrate-chain",
+    "book_path": "contracts/addresses/40204.json",
+    "canonical_copy": "src-tauri/addresses/40204.canonical.json",
+    "abis_files": ["src-tauri/abis/40204.system-abis.json", "src-tauri/abis/signatures.json"],
+    "freeze_tag": "v060-contracts-freeze",
+    "r1007_commits": { "book": ["02aa3f89a5da26e9cc81ed55ea479ac348813bd9"], "abis": ["a53bac644665a992bf871831250af7354fd69512"] }
   },
   "agreement_check": "lq / chain-agreement",
   "agreement_workflow": ".github/workflows/lq-chain-agreement.yml",

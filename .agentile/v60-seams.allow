@@ -91,6 +91,18 @@ l0-wp09 .agentile/coverage/tripwires.json
 # #883 (L6-WP05a) added CONNECTIONS_V2 with its `// @flag` marker above the doc comment; the marker
 # moves to the line right above the const and the comment names the row this PR adds. No code change.
 l0-wp09 src-tauri/src/oauth_client/mod.rs
+# L0-WP09d (L6-WP06 follow-up): MCP_REMOTE_AUTH gets its row; its `// @flag` marker goes right
+# above the const in L6's mcp_auth/mod.rs and the doc comment names the row. No code change.
+l0-wp09d src-tauri/src/mcp_auth/mod.rs
+# L6-WP18 review (#990): L1's routed-launch check becomes pub(crate) so the sign-in records ask the
+# launch path itself whether a proxy-key sign-in can run (Rule 9). Visibility only.
+l0-wp09d src-tauri/src/agent_runtime_ipc.rs
+
+# PR #1028 (fix/flake-l4-outside-sealed-private-dir, a branch with no lane): the "outside" file of
+# the media_intake and groups_history traversal tests lives in each test's own folder instead of
+# the shared system temp dir. Test-only. Keyed to this PR number, so it grants nothing later.
+pr-1028 src-tauri/src/lanes/l4/groups_history_tests.rs
+pr-1028 src-tauri/src/lanes/l4/media_intake_tests.rs
 
 # L0-WP01l setup rail mount (lanes/L3_SHELL_ONBOARDING_NAV_NOTIFY.md 2.2: "L4 mounts
 # <SetupRailCard /> from src/setup/ in the rail slot"; no L4 WP carries it). Adds the L3 setup
@@ -98,6 +110,10 @@ l0-wp09 src-tauri/src/oauth_client/mod.rs
 # useHighControl and routes through store.go, plus its render test beside the surface.
 l0-wp01l src/surfaces/Dashboard.tsx
 l0-wp01l src/surfaces/dashboardSetupRail.test.tsx
+
+# PR #939 (branch docs/adr-2026-11-28-l5-catalog-superseded, no lane): the ADR that lets L5-WP03's
+# `lq / ratchet` accept its two renamed L5-CATALOG tests (precedent #915). docs/adr/** is L0's.
+pr-939 docs/adr/ADR-2026-11-28-l5-catalog-superseded.md
 
 # Retroactive (L0-WP01o): the Steer port (#691, PRs #963, #964, #965, branches fix/691-steer-*)
 # merged on 2026-11-29 through the gap L0-WP01o closes: lane-guard let a branch that is not
@@ -142,3 +158,46 @@ pr-965 src/shell/actions/l4/chatHistory.ts
 pr-965 src/shell/actions/l4/threadEdit.ts
 pr-965 src/shell/branchChat.store.test.ts
 pr-965 src/shell/store.ts
+
+# PR #1015 (fix/flake-oidc-ureq-eintr, a branch with no lane): ureq 3.3.0 -> 3.5.2 retries socket
+# reads interrupted by SIGCHLD (the kidless-token sign-in flake, algesten/ureq#1205). The lock bump,
+# the regenerated third-party notices and licence inventory, the regression test in kit, and one
+# test constant that gained two NextTimeout fields. Keyed to this PR number, so it grants nothing later.
+pr-1015 Cargo.lock
+pr-1015 kit/src/oidc_tests.rs
+pr-1015 release/licences.json
+pr-1015 src-tauri/licenses/THIRD-PARTY-NOTICES.txt
+pr-1015 src-tauri/src/fl_collect_tests.rs
+pr-1086 src-tauri/src/fork_dry_run_tests.rs
+
+
+# L0-WP08a lift of L3-WP09 (four places and the Settings gear; reference diff #1035), as the seam
+# #1012 (L0-WP01m) set out (lanes/L0_INTEGRATION_SEAMS.md 5, L0-WP08 step 4: places.ts and
+# PlaceView.tsx are L3's after WP08, so the new table lands through an L0 seam; L0-WP02: the
+# SEAM-ROUTES fixtures change only in an L0-reviewed PR that says why). L3's files are lifted
+# unchanged from feat/v60-l3-wp09-four-places at cde4955c (1b7dd446 fast-forwarded, then the L3
+# review-round-1 commit cde4955c merged):
+l0-wp08a ci/characterization.d/l3.json
+l0-wp08a src/setup/SetupModal.tsx
+l0-wp08a src/setup/SetupPage.tsx
+l0-wp08a src/shell/PlaceView.tsx
+l0-wp08a src/shell/Sidebar.tsx
+l0-wp08a src/shell/actions/l3/characterization/places.characterization.test.ts
+l0-wp08a src/shell/placeView.render.test.tsx
+l0-wp08a src/shell/places.test.ts
+l0-wp08a src/shell/places.ts
+l0-wp08a src/shell/places.v060.test.ts
+l0-wp08a src/shell/sidebarIa.test.tsx
+l0-wp08a src/surfaces/hermes/hermesWork.test.tsx
+l0-wp08a src/surfaces/hermes/ControlsPanel.tsx
+l0-wp08a src/surfaces/hermes/HermesSetupCard.tsx
+l0-wp08a src/shell/placeView.controlsWeb.test.tsx
+# Other lanes' tests that pin the old built-in routes (#1012 "What L3-WP09 still needs from L0"):
+# test-only edits to the new route strings and labels, assertions kept (L8 round sub-tabs and the
+# flag-off snapshot, shared with L4; L6 Connections links to Settings > Agent > Details).
+l0-wp08a src/fl/flFoundation.test.tsx
+l0-wp08a src/fl/groupRoundCards.test.tsx
+l0-wp08a src/fl/groupRoundCardsFlagOff.test.tsx
+l0-wp08a src/fl/__snapshots__/groupRoundCardsFlagOff.test.tsx.snap
+l0-wp08a src/surfaces/connectionsAddServer.test.tsx
+l0-wp08a src/surfaces/connectionsProviderLink.test.tsx

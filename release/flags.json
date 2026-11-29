@@ -32,6 +32,13 @@
       "signoff": "none"
     },
     {
+      "id": "MCP_REMOTE_AUTH",
+      "lane": "L6",
+      "where": "src-tauri/src/mcp_auth/mod.rs",
+      "default": false,
+      "signoff": "none"
+    },
+    {
       "id": "PQC_CLAIMS_ALLOWED",
       "lane": "L9",
       "where": "release/flags.json",
