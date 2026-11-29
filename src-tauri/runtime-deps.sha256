@@ -56,6 +56,10 @@ fa9e1f6c0109aa2507a09d97d02aad84774d5b2ba6d3199f7af7e0fba4c6eaee  bge-base-en-v1
 # same way in a new tree of the same build root, uploaded under this new name (owner-approved, nothing
 # overwritten) and verified by download. The f68d041c asset stays on runtime-deps, no longer staged.
 15c31bb08ea12cdcd2033f28ccf8fb9426756fe2ebc21ee6ab3199a9849bcf70  hermes-aarch64-apple-darwin-aa12b10ee996
+# 2026-11-29 (L0-WP01s, runtime #117, core #1006): hermes moves to citrate-agent-runtime 7b8d06ff. Its macOS
+# pin hermes-aarch64-apple-darwin-7b8d06ffa7c9 is OWED by the release lane (release Mac, build-hermes.sh
+# --print-digest, reproduced, uploaded under this new name, verified by download); the line goes here.
+# The aa12b10e assets (macOS, Linux aarch64, Windows) stay on runtime-deps, no longer staged.
 # 2026-11-08 Linux aarch64 (release.yml release-linux-aarch64, ubuntu-24.04-arm): the bytes 0.5.2
 # shipped for aarch64-unknown-linux-gnu, moved here from inline sha256s in release/components.json
 # (same digests) so release.yml stages them from runtime-deps as it does the macOS ones. Built by the
