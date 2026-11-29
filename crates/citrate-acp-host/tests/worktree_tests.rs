@@ -3,7 +3,9 @@
 //! `agent/<runtime>/<id>` from the current HEAD; closing keeps unmerged or uncommitted work; Core
 //! never runs a command the repository configures (hooks, filter drivers) while it manages them.
 
-use citrate_acp_host::worktree::{new_session_id, valid_session_id, Closed, WorkDir, WorktreeManager};
+use citrate_acp_host::worktree::{
+    new_session_id, valid_session_id, Closed, WorkDir, WorktreeManager,
+};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -32,13 +34,24 @@ fn git(dir: &Path, args: &[&str]) -> String {
     let out = Command::new("git")
         .arg("-C")
         .arg(dir)
-        .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false"])
+        .args([
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+        ])
         .args(args)
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .output()
         .expect("git runs");
-    assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     String::from_utf8_lossy(&out.stdout).trim().to_string()
 }
 
@@ -73,10 +86,16 @@ fn two_sessions_two_worktrees() {
         assert!(wt.path.join("README.md").is_file(), "checked out from HEAD");
         assert_eq!(wt.base_rev, git(&r, &["rev-parse", "HEAD"]));
         assert_eq!(wt.repo_root, r);
-        assert_eq!(git(&wt.path, &["rev-parse", "--abbrev-ref", "HEAD"]), wt.branch);
+        assert_eq!(
+            git(&wt.path, &["rev-parse", "--abbrev-ref", "HEAD"]),
+            wt.branch
+        );
     }
     let listed = git(&r, &["worktree", "list", "--porcelain"]);
-    assert!(listed.contains(&a.path.display().to_string()) && listed.contains(&b.path.display().to_string()));
+    assert!(
+        listed.contains(&a.path.display().to_string())
+            && listed.contains(&b.path.display().to_string())
+    );
 }
 
 #[test]
@@ -87,9 +106,15 @@ fn branch_name_is_namespaced_and_valid() {
     let wt = worktree(m.create("claude", "c0ffee42").expect("create"));
     assert_eq!(wt.branch, "agent/claude/c0ffee42");
     git(&r, &["check-ref-format", "--branch", &wt.branch]);
-    assert!(m.create("claude", "c0ffee42").is_err(), "an id is used once");
+    assert!(
+        m.create("claude", "c0ffee42").is_err(),
+        "an id is used once"
+    );
     for bad_runtime in ["-x", "Claude", "a/b", "..", "", "a b", "\u{0430}gent"] {
-        assert!(m.create(bad_runtime, "dddd3333").is_err(), "runtime {bad_runtime:?} accepted");
+        assert!(
+            m.create(bad_runtime, "dddd3333").is_err(),
+            "runtime {bad_runtime:?} accepted"
+        );
     }
 }
 
@@ -106,7 +131,10 @@ fn non_git_workspace_does_not_create_worktree() {
         }
         WorkDir::Worktree(_) => panic!("a folder without git got a worktree"),
     }
-    assert!(!ws.join(".citrate").exists(), "nothing written in a plain folder");
+    assert!(
+        !ws.join(".citrate").exists(),
+        "nothing written in a plain folder"
+    );
 }
 
 #[test]
@@ -116,8 +144,17 @@ fn workspace_inside_a_parent_repo_is_not_treated_as_git() {
     let sub = r.join("sub");
     std::fs::create_dir_all(&sub).expect("sub");
     let m = WorktreeManager::open(&sub).expect("manager");
-    assert!(matches!(m.create("goose", "ffff5555").expect("create"), WorkDir::Folder { .. }));
-    assert!(git(&r, &["worktree", "list", "--porcelain"]).lines().filter(|l| l.starts_with("worktree ")).count() == 1);
+    assert!(matches!(
+        m.create("goose", "ffff5555").expect("create"),
+        WorkDir::Folder { .. }
+    ));
+    assert!(
+        git(&r, &["worktree", "list", "--porcelain"])
+            .lines()
+            .filter(|l| l.starts_with("worktree "))
+            .count()
+            == 1
+    );
 }
 
 #[test]
@@ -146,7 +183,11 @@ fn close_keeps_unmerged_commits() {
     git(&wt.path, &["add", "work.txt"]);
     git(&wt.path, &["commit", "-q", "-m", "agent work"]);
     match m.close(&wt).expect("close") {
-        Closed::Kept { branch, path, reason } => {
+        Closed::Kept {
+            branch,
+            path,
+            reason,
+        } => {
             assert_eq!(branch, "agent/codex/1234abcd");
             assert_eq!(path, wt.path);
             assert!(reason.contains("1 commit"), "{reason}");
@@ -154,7 +195,10 @@ fn close_keeps_unmerged_commits() {
         Closed::Removed => panic!("unmerged work was removed"),
     }
     assert!(wt.path.join("work.txt").is_file());
-    assert_eq!(git(&r, &["rev-parse", "--verify", "agent/codex/1234abcd"]).len(), 40);
+    assert_eq!(
+        git(&r, &["rev-parse", "--verify", "agent/codex/1234abcd"]).len(),
+        40
+    );
 }
 
 #[test]
@@ -179,8 +223,15 @@ fn close_removes_clean_worktree() {
     let wt = worktree(m.create("codex", "5555aaaa").expect("create"));
     assert_eq!(m.close(&wt).expect("close"), Closed::Removed);
     assert!(!wt.path.exists());
-    assert!(!git(&r, &["branch", "--list", "agent/*"]).contains("5555aaaa"), "branch deleted");
-    assert_eq!(git(&r, &["rev-parse", "--abbrev-ref", "HEAD"]), "main", "the member's checkout untouched");
+    assert!(
+        !git(&r, &["branch", "--list", "agent/*"]).contains("5555aaaa"),
+        "branch deleted"
+    );
+    assert_eq!(
+        git(&r, &["rev-parse", "--abbrev-ref", "HEAD"]),
+        "main",
+        "the member's checkout untouched"
+    );
 }
 
 #[test]
@@ -188,12 +239,27 @@ fn worktree_path_cannot_escape_workspace() {
     let t = Tmp::new("escape");
     let r = repo(&t);
     let m = WorktreeManager::open(&r).expect("manager");
-    let mut bad: Vec<String> = ["..", "../x", "a/b", "/abs", "a\\b", ".", "", "-rf", "ABC", "a..b/", "\u{2215}x", "x\u{0}y"]
-        .iter()
-        .map(|s| s.to_string())
-        .collect();
+    let mut bad: Vec<String> = [
+        "..",
+        "../x",
+        "a/b",
+        "/abs",
+        "a\\b",
+        ".",
+        "",
+        "-rf",
+        "ABC",
+        "a..b/",
+        "\u{2215}x",
+        "x\u{0}y",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
     // Generated: every printable ASCII byte that is not [a-z0-9-] in every position of a short id.
-    for b in (0x20u8..0x7f).filter(|b| !(b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-')) {
+    for b in
+        (0x20u8..0x7f).filter(|b| !(b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-'))
+    {
         let c = b as char;
         bad.push(format!("{c}abc"));
         bad.push(format!("ab{c}c"));
@@ -211,20 +277,35 @@ fn worktree_path_cannot_escape_workspace() {
     let made: std::collections::HashSet<String> = (0..1000).map(|_| new_session_id()).collect();
     assert_eq!(made.len(), 1000, "session ids repeat");
     let root = r.join(".citrate").join("worktrees");
-    for e in std::fs::read_dir(&root).into_iter().flatten().flatten() {
-        panic!("a refused id left {}", e.path().display());
-    }
+    let left: Vec<PathBuf> = std::fs::read_dir(&root)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .collect();
+    assert!(left.is_empty(), "a refused id left {left:?}");
 }
 
 #[test]
 fn stale_worktree_entries_are_pruned_on_start() {
     let t = Tmp::new("prune");
     let r = repo(&t);
-    let wt = worktree(WorktreeManager::open(&r).expect("manager").create("codex", "7777bbbb").expect("create"));
+    let wt = worktree(
+        WorktreeManager::open(&r)
+            .expect("manager")
+            .create("codex", "7777bbbb")
+            .expect("create"),
+    );
     std::fs::remove_dir_all(&wt.path).expect("rm");
-    assert!(git(&r, &["worktree", "list", "--porcelain"]).contains("7777bbbb"), "git still lists it");
+    assert!(
+        git(&r, &["worktree", "list", "--porcelain"]).contains("7777bbbb"),
+        "git still lists it"
+    );
     WorktreeManager::open(&r).expect("manager again");
-    assert!(!git(&r, &["worktree", "list", "--porcelain"]).contains("7777bbbb"), "pruned on open");
+    assert!(
+        !git(&r, &["worktree", "list", "--porcelain"]).contains("7777bbbb"),
+        "pruned on open"
+    );
 }
 
 #[test]
@@ -235,9 +316,18 @@ fn citrate_dir_is_excluded_not_gitignored() {
     worktree(m.create("codex", "8888cccc").expect("create"));
     worktree(m.create("codex", "8888dddd").expect("create"));
     assert!(!r.join(".gitignore").exists(), "no tracked file changes");
-    let exclude = std::fs::read_to_string(r.join(".git").join("info").join("exclude")).expect("exclude");
-    assert_eq!(exclude.lines().filter(|l| l.trim() == "/.citrate/").count(), 1, "{exclude}");
-    assert_eq!(git(&r, &["status", "--porcelain", "--untracked-files=all"]), "", "the member's status stays clean");
+    let exclude =
+        std::fs::read_to_string(r.join(".git").join("info").join("exclude")).expect("exclude");
+    assert_eq!(
+        exclude.lines().filter(|l| l.trim() == "/.citrate/").count(),
+        1,
+        "{exclude}"
+    );
+    assert_eq!(
+        git(&r, &["status", "--porcelain", "--untracked-files=all"]),
+        "",
+        "the member's status stays clean"
+    );
 }
 
 #[cfg(unix)]
@@ -251,7 +341,13 @@ fn planted_symlink_citrate_dir_is_refused() {
     let m = WorktreeManager::open(&r).expect("manager");
     let e = m.create("codex", "9999eeee").expect_err("followed a link");
     assert!(e.contains("link"), "{e}");
-    assert!(std::fs::read_dir(&elsewhere).expect("read").next().is_none(), "nothing written through the link");
+    assert!(
+        std::fs::read_dir(&elsewhere)
+            .expect("read")
+            .next()
+            .is_none(),
+        "nothing written through the link"
+    );
 }
 
 #[cfg(unix)]
@@ -278,9 +374,18 @@ fn repo_filter_driver_refuses_worktree() {
     std::fs::write(r.join(".gitattributes"), "*.md filter=x\n").expect("attrs");
     git(&r, &["add", ".gitattributes"]);
     git(&r, &["commit", "-q", "-m", "attrs"]);
-    git(&r, &["config", "filter.x.smudge", &format!("touch {}; cat", marker.display())]);
+    git(
+        &r,
+        &[
+            "config",
+            "filter.x.smudge",
+            &format!("touch {}; cat", marker.display()),
+        ],
+    );
     let m = WorktreeManager::open(&r).expect("manager");
-    let e = m.create("codex", "aaaa0002").expect_err("ran with a filter driver");
+    let e = m
+        .create("codex", "aaaa0002")
+        .expect_err("ran with a filter driver");
     assert!(e.contains("filter"), "{e}");
     assert!(!marker.exists(), "Core ran the repository's filter driver");
 }
@@ -299,13 +404,29 @@ fn prune_leaves_the_members_own_stale_worktrees() {
     let t = Tmp::new("foreign");
     let r = repo(&t);
     let other = t.0.join("member-wt");
-    git(&r, &["worktree", "add", "-q", "-b", "member", &other.display().to_string()]);
+    git(
+        &r,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "member",
+            &other.display().to_string(),
+        ],
+    );
     std::fs::remove_dir_all(&other).expect("rm");
     let m = WorktreeManager::open(&r).expect("manager");
-    assert!(git(&r, &["worktree", "list", "--porcelain"]).contains("member-wt"), "the member's entry was pruned");
+    assert!(
+        git(&r, &["worktree", "list", "--porcelain"]).contains("member-wt"),
+        "the member's entry was pruned"
+    );
     let wt = worktree(m.create("codex", "aaaa0004").expect("create"));
     assert_eq!(m.close(&wt).expect("close"), Closed::Removed);
-    assert!(git(&r, &["worktree", "list", "--porcelain"]).contains("member-wt"), "the member's entry was pruned");
+    assert!(
+        git(&r, &["worktree", "list", "--porcelain"]).contains("member-wt"),
+        "the member's entry was pruned"
+    );
 }
 
 #[test]
@@ -317,7 +438,15 @@ fn a_filter_driver_added_in_the_worktree_keeps_it_uninspected() {
     let wt = worktree(m.create("codex", "aaaa0005").expect("create"));
     // What an agent could do from inside its worktree: a per-worktree config with a clean filter.
     git(&r, &["config", "extensions.worktreeConfig", "true"]);
-    git(&wt.path, &["config", "--worktree", "filter.y.clean", &format!("touch {}; cat", marker.display())]);
+    git(
+        &wt.path,
+        &[
+            "config",
+            "--worktree",
+            "filter.y.clean",
+            &format!("touch {}; cat", marker.display()),
+        ],
+    );
     std::fs::write(wt.path.join(".gitattributes"), "*.md filter=y\n").expect("attrs");
     std::fs::write(wt.path.join("README.md"), "changed\n").expect("edit");
     match m.close(&wt).expect("close") {

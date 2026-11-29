@@ -564,7 +564,11 @@ pub fn close_agent(id: &str) -> (usize, Closing) {
     // Their worktrees close after the agents stop (a worktree holding work is kept).
     let placed: Vec<Placed> = {
         let mut w = lock(&*WORK);
-        let keys: Vec<String> = w.keys().filter(|k| k.starts_with(&prefix)).cloned().collect();
+        let keys: Vec<String> = w
+            .keys()
+            .filter(|k| k.starts_with(&prefix))
+            .cloned()
+            .collect();
         keys.iter().filter_map(|k| w.remove(k)).collect()
     };
     for p in &placed {

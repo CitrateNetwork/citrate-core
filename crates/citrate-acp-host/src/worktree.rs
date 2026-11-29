@@ -44,7 +44,10 @@ pub struct Worktree {
 pub enum WorkDir {
     Worktree(Worktree),
     /// The workspace folder itself (no git, no commit yet, or no worktree asked for), and why.
-    Folder { path: PathBuf, reason: String },
+    Folder {
+        path: PathBuf,
+        reason: String,
+    },
 }
 
 impl WorkDir {
@@ -128,13 +131,21 @@ fn git_code(dir: &Path, args: &[&str]) -> Result<(i32, String), String> {
         .env("LC_ALL", "C")
         .arg("-C")
         .arg(dir)
-        .args(["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"])
+        .args([
+            "-c",
+            "core.hooksPath=/dev/null",
+            "-c",
+            "core.fsmonitor=false",
+        ])
         .args(["-c", "submodule.recurse=false"])
         .args(args)
         .stdin(std::process::Stdio::null());
     let out = cmd.output().map_err(|e| format!("git did not run: {e}"))?;
     if out.status.success() {
-        return Ok((0, String::from_utf8_lossy(&out.stdout).trim_end().to_string()));
+        return Ok((
+            0,
+            String::from_utf8_lossy(&out.stdout).trim_end().to_string(),
+        ));
     }
     let err = String::from_utf8_lossy(&out.stderr);
     let msg = format!(
@@ -151,14 +162,28 @@ fn git_code(dir: &Path, args: &[&str]) -> Result<(i32, String), String> {
 /// only git's "no such key" answer (exit 1) counts as clean.
 fn check_repo_config(dir: &Path) -> Result<(), String> {
     let lookups: [(&[&str], &str); 2] = [
-        (&["config", "--get-regexp", r"^filter\..*\.(smudge|clean|process)$"], "a filter driver"),
-        (&["config", "--get-regexp", r"^core\.worktree$"], "core.worktree"),
+        (
+            &[
+                "config",
+                "--get-regexp",
+                r"^filter\..*\.(smudge|clean|process)$",
+            ],
+            "a filter driver",
+        ),
+        (
+            &["config", "--get-regexp", r"^core\.worktree$"],
+            "core.worktree",
+        ),
     ];
     for (args, what) in lookups {
         match git_code(dir, args)? {
             (1, _) => {}
             (0, found) => {
-                let key = found.lines().next().and_then(|l| l.split_whitespace().next()).unwrap_or(what);
+                let key = found
+                    .lines()
+                    .next()
+                    .and_then(|l| l.split_whitespace().next())
+                    .unwrap_or(what);
                 return Err(format!(
                     "the repository config sets {key}; Core does not run repository commands or work trees it did not make, so no worktree"
                 ));
@@ -232,12 +257,15 @@ impl WorktreeManager {
             .and_then(|t| PathBuf::from(t).canonicalize().ok());
         // A `.git` of its own also counts, so a repository whose config moves its work tree
         // elsewhere (`core.worktree`) is refused by `create` rather than taken for a plain folder.
-        let is_repo =
-            top.as_deref() == Some(ws.as_path()) || std::fs::symlink_metadata(ws.join(".git")).is_ok();
+        let is_repo = top.as_deref() == Some(ws.as_path())
+            || std::fs::symlink_metadata(ws.join(".git")).is_ok();
         if is_repo {
             prune_own(&ws, &ws.join(WORKTREES_DIR[0]).join(WORKTREES_DIR[1]))?;
         }
-        Ok(WorktreeManager { workspace: ws, is_repo })
+        Ok(WorktreeManager {
+            workspace: ws,
+            is_repo,
+        })
     }
 
     pub fn workspace(&self) -> &Path {
@@ -264,7 +292,10 @@ impl WorktreeManager {
             return Ok(self.folder("the workspace is not a git repository"));
         }
         check_repo_config(&self.workspace)?;
-        let Ok(base_rev) = git(&self.workspace, &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]) else {
+        let Ok(base_rev) = git(
+            &self.workspace,
+            &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"],
+        ) else {
             return Ok(self.folder("the repository has no commit yet"));
         };
         let branch = format!("agent/{runtime}/{id}");
@@ -277,8 +308,13 @@ impl WorktreeManager {
         }
         let p = path.to_string_lossy().into_owned();
         // `p` is absolute, so git never reads it as an option.
-        git(&self.workspace, &["worktree", "add", "-q", "-b", &branch, &p, &base_rev])?;
-        let canon = path.canonicalize().map_err(|e| format!("{}: {e}", path.display()))?;
+        git(
+            &self.workspace,
+            &["worktree", "add", "-q", "-b", &branch, &p, &base_rev],
+        )?;
+        let canon = path
+            .canonicalize()
+            .map_err(|e| format!("{}: {e}", path.display()))?;
         if !canon.starts_with(&root) {
             return Err(format!("{} left the workspace", canon.display()));
         }
@@ -292,7 +328,10 @@ impl WorktreeManager {
 
     /// Adds [`EXCLUDE_LINE`] to the repository's `info/exclude` once.
     fn exclude_citrate_dir(&self) -> Result<(), String> {
-        let rel = git(&self.workspace, &["rev-parse", "--git-path", "info/exclude"])?;
+        let rel = git(
+            &self.workspace,
+            &["rev-parse", "--git-path", "info/exclude"],
+        )?;
         let file = self.workspace.join(rel);
         if std::fs::symlink_metadata(&file).is_ok_and(|m| m.file_type().is_symlink()) {
             return Err(format!("{} is a link; no worktree", file.display()));
@@ -304,7 +343,11 @@ impl WorktreeManager {
         if let Some(dir) = file.parent() {
             std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         }
-        let sep = if text.is_empty() || text.ends_with('\n') { "" } else { "\n" };
+        let sep = if text.is_empty() || text.ends_with('\n') {
+            ""
+        } else {
+            "\n"
+        };
         std::fs::write(&file, format!("{text}{sep}{EXCLUDE_LINE}\n"))
             .map_err(|e| format!("{}: {e}", file.display()))
     }
@@ -314,7 +357,10 @@ impl WorktreeManager {
     pub fn close(&self, wt: &Worktree) -> Result<Closed, String> {
         let root = self.workspace.join(WORKTREES_DIR[0]).join(WORKTREES_DIR[1]);
         if wt.repo_root != self.workspace || wt.path.parent() != Some(root.as_path()) {
-            return Err(format!("{} is not a worktree of this workspace", wt.path.display()));
+            return Err(format!(
+                "{} is not a worktree of this workspace",
+                wt.path.display()
+            ));
         }
         let kept = |reason: String| Closed::Kept {
             branch: wt.branch.clone(),
@@ -323,7 +369,9 @@ impl WorktreeManager {
         };
         if !wt.path.is_dir() {
             prune_own(&self.workspace, &root)?;
-            return Ok(kept("the worktree folder is gone; the branch is kept".into()));
+            return Ok(kept(
+                "the worktree folder is gone; the branch is kept".into(),
+            ));
         }
         // The agent may have changed the shared config, or its worktree's own, while it ran.
         for dir in [&self.workspace, &wt.path] {
@@ -331,18 +379,28 @@ impl WorktreeManager {
                 return Ok(kept(format!("not inspected: {e}")));
             }
         }
-        let dirty = git(&wt.path, &["status", "--porcelain", "--untracked-files=all"])?;
+        let dirty = git(
+            &wt.path,
+            &["status", "--porcelain", "--untracked-files=all"],
+        )?;
         if !dirty.is_empty() {
             return Ok(kept("the worktree has uncommitted changes".into()));
         }
         let own = format!("refs/heads/{}", wt.branch);
         let has_branch = git(&self.workspace, &["rev-parse", "--verify", "--quiet", &own]).is_ok();
+        // `--exclude` patterns are matched as git names the ref for that option: give both forms.
         let exclude = format!("--exclude={own}");
+        let exclude_short = format!("--exclude={}", wt.branch);
         let mut args = vec!["rev-list", "--count", "HEAD"];
         if has_branch {
             args.push(&own);
         }
-        args.extend(["--not", exclude.as_str(), "--branches"]);
+        args.extend([
+            "--not",
+            exclude.as_str(),
+            exclude_short.as_str(),
+            "--branches",
+        ]);
         let unique: u64 = git(&wt.path, &args)?
             .trim()
             .parse()
