@@ -979,4 +979,5 @@ fn set_table_keys(config: &str, table: &str, keys: &[(&str, String)]) -> String 
 mod tests {
     include!("network_profile_tests.rs");
     include!("network_profile_payouts_tests.rs");
+    include!("network_profile_coordinator_tests.rs");
 }
