@@ -49,6 +49,10 @@
 #! tail /scripts/ci/lq/tripwire-inventory.mjs @CitrateNetwork/maintainers
 #! tail /scripts/ci/lq/tripwire-inventory.test.mjs @CitrateNetwork/maintainers
 #! tail /.github/workflows/lq-tripwires.yml @CitrateNetwork/maintainers
+# Owner decision 2026-11-29 (SVC lane, #984): release/consensus-reviewers.json is the consensus
+# reviewer set lq / chain-touch reads from the base tip for a rules delta. Changing it changes who
+# may approve a consensus change, so the maintainers team approves every change to it.
+#! tail /release/consensus-reviewers.json @CitrateNetwork/maintainers
 # L0-WP09: release/flags.json says which flags need a sign-off record. A PR that set a row's
 # signoff to "none" and flipped the const together would pass the build, so a code owner approves
 # every change. Owner note (2026-11-28): this tightens L0 section 2.2 ("row edits reviewed by L0
@@ -181,6 +185,10 @@ l9 ci/characterization.d/l9.json
 
 # --- L1 Agent runtime (L1 section 3.1; cx s6 agent rows). hermes.rs: build_spec env area. ---
 l1 crates/citrate-acp-host/**
+# L0-WP01q: L1's dev-only ACP test agent crate (the acp-host tests' `acp-test-agent` bin moves here so
+# src-tauri's tests can build it too). Only tests build it: no workspace member may take it as a
+# normal or build dependency, and it is publish = false (scripts/dev-only-crates.test.mjs).
+l1 crates/citrate-acp-test-agent/**
 l1 src-tauri/src/agent_runtime_ipc*.rs
 l1 src-tauri/src/mcp_gateway*.rs
 l1 src-tauri/src/model_proxy*.rs
