@@ -123,7 +123,8 @@ pub const GIT_CANDIDATES: [&str; 3] = [
 ];
 
 /// The first [`GIT_CANDIDATES`] entry that is a regular file not writable by group or others
-/// (checked through every link it resolves to).
+/// (the final file only; its parent folders are not checked, and `/usr/bin/git` always exists on
+/// macOS, where it is the system shim).
 fn git_program() -> Result<&'static Path, String> {
     for c in GIT_CANDIDATES {
         let Ok(m) = std::fs::metadata(c) else {
@@ -260,13 +261,46 @@ fn check_repo_config(dir: &Path) -> Result<(), String> {
         }
     }
     let rel = git(dir, &["rev-parse", "--git-path", "info/attributes"])?;
-    match std::fs::read(dir.join(rel)) {
-        Ok(b) if b.iter().all(u8::is_ascii_whitespace) => {}
-        Ok(_) => return refuse("the repository has info/attributes".into()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => return refuse(format!("info/attributes cannot be read ({e})")),
+    match read_small_file(&dir.join(rel)) {
+        Ok(None) => {}
+        Ok(Some(b)) if b.iter().all(u8::is_ascii_whitespace) => {}
+        Ok(Some(_)) => return refuse("the repository has info/attributes".into()),
+        Err(e) => return refuse(format!("info/attributes: {e}")),
     }
     Ok(())
+}
+
+/// The most Core reads of a repository's `info/` file.
+const SMALL_FILE_CAP: u64 = 1 << 20;
+
+/// Reads a regular file of at most [`SMALL_FILE_CAP`] bytes without following a link and without
+/// blocking on a FIFO (opened non-blocking, then checked to be a regular file on the open handle).
+/// `Ok(None)` when it does not exist.
+fn read_small_file(path: &Path) -> Result<Option<Vec<u8>>, String> {
+    use std::io::Read as _;
+    let mut o = std::fs::OpenOptions::new();
+    o.read(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut o, libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    let f = match o.open(path) {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("{} cannot be read ({e})", path.display())),
+    };
+    let m = f
+        .metadata()
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    if !m.is_file() || m.len() > SMALL_FILE_CAP {
+        return Err(format!(
+            "{} is not a regular file of at most {SMALL_FILE_CAP} bytes",
+            path.display()
+        ));
+    }
+    let mut b = Vec::new();
+    f.take(SMALL_FILE_CAP)
+        .read_to_end(&mut b)
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok(Some(b))
 }
 
 /// Prunes stale worktree entries, but only when every stale entry is one of Core's (under
@@ -407,8 +441,8 @@ impl WorktreeManager {
         )?;
         let canon = path.canonicalize().ok().filter(|c| c.starts_with(&root));
         let Some(canon) = canon else {
-            // Undo the registration and the branch; whatever git wrote through a swapped link
-            // stays where it went, and the error names it.
+            // Undo the registration and the branch: `worktree remove --force` deletes the checkout
+            // at the recorded path, or fails (and leaves it) when the link moved again.
             let _ = git(&self.workspace, &["worktree", "remove", "--force", &p]);
             let _ = git(&self.workspace, &["branch", "-D", &branch]);
             return Err(format!("{} left the workspace; undone", path.display()));
@@ -438,11 +472,7 @@ impl WorktreeManager {
                 return Err(format!("{} is a link; no worktree", p.display()));
             }
         }
-        let bytes = match std::fs::read(&file) {
-            Ok(b) => b,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
-            Err(e) => return Err(format!("{}: {e}", file.display())),
-        };
+        let bytes = read_small_file(&file)?.unwrap_or_default();
         if bytes
             .split(|b| *b == b'\n')
             .any(|l| l.trim_ascii() == EXCLUDE_LINE.as_bytes())

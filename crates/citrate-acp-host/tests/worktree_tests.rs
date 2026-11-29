@@ -639,3 +639,21 @@ fn a_git_file_in_the_workspace_is_refused() {
     let made = WorktreeManager::open(&ws).and_then(|m| m.create("codex", "bbbb0009"));
     assert!(made.is_err(), "{made:?}");
 }
+
+#[cfg(unix)]
+#[test]
+fn a_fifo_or_device_at_info_attributes_is_refused_without_blocking() {
+    let t = Tmp::new("fifo");
+    let r = repo(&t);
+    let info = r.join(".git").join("info");
+    std::fs::create_dir_all(&info).expect("info");
+    let attrs = info.join("attributes");
+    std::os::unix::fs::symlink("/dev/zero", &attrs).expect("link");
+    let made = WorktreeManager::open(&r).and_then(|m| m.create("codex", "cccc0001"));
+    assert!(made.is_err(), "{made:?}");
+    std::fs::remove_file(&attrs).expect("rm");
+    let st = Command::new("mkfifo").arg(&attrs).status().expect("mkfifo");
+    assert!(st.success());
+    let made = WorktreeManager::open(&r).and_then(|m| m.create("codex", "cccc0002"));
+    assert!(made.is_err(), "{made:?}");
+}
