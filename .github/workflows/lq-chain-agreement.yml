@@ -63,8 +63,10 @@ on:
 
 permissions: {}
 
+# An edit that does not change the base (title, body) is a no-op in its own group, so it can never
+# cancel a real run; every other event replaces the run in progress.
 concurrency:
-  group: lq-chain-agreement-${{ github.event.pull_request.number || github.ref }}
+  group: lq-chain-agreement-${{ github.event.pull_request.number || github.ref }}-${{ github.event.action == 'edited' && !github.event.changes.base && 'edit' || 'run' }}
   cancel-in-progress: true
 
 jobs:
@@ -89,6 +91,8 @@ jobs:
           EVENT: ${{ github.event_name }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
           PR_BASE_REF: ${{ github.event.pull_request.base.ref }}
+          ACTION: ${{ github.event.action }}
+          BASE_FROM: ${{ github.event.changes.base.ref.from }}
           LABELS_JSON: ${{ toJSON(github.event.pull_request.labels.*.name) }}
         run: |
           set -euo pipefail
@@ -100,6 +104,8 @@ jobs:
           base=$(git rev-parse --verify "refs/remotes/origin/$DEFAULT_BRANCH^{commit}")
           if [ "$EVENT" = merge_group ]; then
             run=false why="merge group: lq / chain-touch requires this check green on each chain-touch PR head"
+          elif [ "$EVENT" = pull_request ] && [ "$ACTION" = edited ] && [ -z "$BASE_FROM" ]; then
+            run=false why="an edit that did not change the base"
           elif [ "$EVENT" = pull_request ] && [ "$PR_BASE_REF" != "$DEFAULT_BRANCH" ]; then
             run=false why="stacked PR (its base is not $DEFAULT_BRANCH): agreement is judged once it targets $DEFAULT_BRANCH"
             echo "::notice title=lq / chain-agreement::$why"

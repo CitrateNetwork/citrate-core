@@ -69,6 +69,8 @@ jobs:
     permissions:
       contents: read
       pull-requests: read
+      # The PR timeline (base changes) for attributing an agreement run (chain-touch.mjs).
+      issues: read
       checks: read
       actions: read
     steps:

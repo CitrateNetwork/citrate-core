@@ -38,7 +38,8 @@
 //   node scripts/ci/lq/chain-touch.mjs check --base <ref> [--labels a,b] [--branch <name>]
 //        [--head <ref>] [--head-sha <sha>] [--reviews <file.json>] [--checks <file.json>]
 //        [--workflow-runs <file.json: { "<check suite id>": [workflow runs] }>] [--root <dir>]
-//        [--pr-number <n>] [--default-branch <name>]   (an agreement run counts only for this PR to that branch)
+//        [--pr-number <n>] [--default-branch <name>] [--repo owner/name] [--pr-created-at <iso>]
+//        [--pr-history <file.json: { baseChanges, branchPrs }>]   (who an agreement run belongs to)
 //   node scripts/ci/lq/chain-touch.mjs check --from-event [--base <ref>]   (GitHub Actions)
 //   node scripts/ci/lq/chain-touch.mjs --self-test
 // Exit: 0 pass, 1 refused (or unreadable input: fail closed), 2 usage (bad flag or unknown ref).
@@ -451,6 +452,21 @@ export async function runCheck(opts) {
     // check suite resolves to a run of agreement_workflow on this head, and only when that workflow
     // file is on the base branch and this PR leaves it as the base has it (the run executes the
     // head's copy).
+    // The PR's history (timeline base changes, every PR ever opened from its head branch): a base
+    // change or a second PR means a run on this head may have executed another base's workflow.
+    let history = null;
+    try { history = typeof opts.prHistory === "function" ? await opts.prHistory() : opts.prHistory ?? null; } catch (e) {
+      errors.push(`PR history unreadable (fail closed): ${clean(e.message).slice(0, 160)}`);
+      history = false;
+    }
+    if (history !== false) {
+      if (!history || !Number.isInteger(history.baseChanges) || !Array.isArray(history.branchPrs)) errors.push("no PR history (timeline base changes, PRs from the head branch): agreement cannot be attributed to this PR (fail closed)");
+      else {
+        if (history.baseChanges > 0) errors.push(`this PR's base was changed (${history.baseChanges}x): an agreement run on its head may have used another base's workflow; open a fresh PR to ${clean(opts.defaultBranch || "the default branch")}`);
+        const others = history.branchPrs.filter((n) => n !== opts.prNumber);
+        if (others.length) errors.push(`another pull request (#${others.slice(0, 5).map((n) => clean(n)).join(", #")}) came from the same head branch: an agreement run on it cannot be attributed to this PR (fail closed; use a fresh branch)`);
+      }
+    }
     const wf = map.agreement_workflow;
     const wfTip = readTip(wf);
     if (wfTip === null) errors.push(`${wf} is not on the base branch: the agreement run must come from a workflow the base already carries (fail closed)`);
@@ -468,7 +484,16 @@ export async function runCheck(opts) {
       // for THIS PR while it targeted the default branch: a pull_request run executes the YAML of
       // the PR's merge ref, so a run for the same head opened against another base (one carrying a
       // rewritten workflow) proves nothing. No PR number or default branch: no run counts.
+      // pull_requests is what GitHub associates with the run when queried (the PR's current base;
+      // closed PRs dropped), so it is a cross-check only. What decides is history that does not
+      // change: the run is on this PR's head branch and repo and was created after the PR (a re-run
+      // keeps its created_at), the PR's base never changed and no other PR ever came from that
+      // branch (checked below), so a pull_request run on that branch can only be this PR's to the
+      // default branch.
+      const created = Date.parse(opts.prCreatedAt ?? "");
       const forThisPr = (w) => Number.isInteger(opts.prNumber) && typeof opts.defaultBranch === "string" && opts.defaultBranch.length > 0
+        && w.head_branch === branchRaw && typeof opts.repo === "string" && w.head_repository?.full_name === opts.repo
+        && Number.isFinite(created) && Date.parse(w.created_at ?? "") > created
         && Array.isArray(w.pull_requests) && w.pull_requests.length > 0
         && w.pull_requests.every((p) => p && p.number === opts.prNumber && p.base?.ref === opts.defaultBranch);
       const fromWorkflow = Array.isArray(wrs) && wrs.length > 0 && wrs.every((w) => w && String(w.path ?? "").replace(/@.*$/, "") === wf && w.head_sha === headSha && w.event === "pull_request" && forThisPr(w));
@@ -478,8 +503,11 @@ export async function runCheck(opts) {
     if (foreign) notes.push(`ignored ${foreign} '${map.agreement_check}' check run(s) not from ${wf} (app ${map.agreement_app.slug}) for this PR to ${clean(opts.defaultBranch || "(unknown default branch)")} on this head`);
     // The latest completed run decides; a cancelled latest run is not green (it never stands aside
     // for an earlier success).
-    const done = runs.filter((r) => r.status === "completed").sort((x, y) => String(x.completed_at).localeCompare(String(y.completed_at)));
-    const lastRun = done[done.length - 1];
+    // A skipped run (a no-op: an edit that did not change the base) never counts and never hides
+    // a real run; with only skipped runs the latest is reported as skipped.
+    const completed = runs.filter((r) => r.status === "completed").sort((x, y) => String(x.completed_at).localeCompare(String(y.completed_at)));
+    const done = completed.filter((r) => r.conclusion !== "skipped");
+    const lastRun = done[done.length - 1] || completed[completed.length - 1];
     if (runs.some((r) => r.status !== "completed")) errors.push(`${map.agreement_check} is still running on head ${headSha.slice(0, 12)}; re-run this check when it is green`);
     else if (!lastRun || lastRun.conclusion !== "success") errors.push(`needs a green ${map.agreement_check} run from ${wf} (app ${map.agreement_app.slug}) on head ${headSha.slice(0, 12)} (${lastRun ? `latest: ${clean(lastRun.conclusion)}` : "none found"})`);
   }
@@ -530,6 +558,15 @@ async function eventContext(env) {
     base,
     prNumber: pr.number,
     defaultBranch: typeof ev.repository?.default_branch === "string" ? ev.repository.default_branch : undefined,
+    repo: gh.repo,
+    prCreatedAt: pr.created_at,
+    prHistory: async () => {
+      const timeline = await gh.paged(`/repos/${gh.repo}/issues/${pr.number}/timeline?per_page=100`);
+      const owner = pr.head?.repo?.owner?.login;
+      if (typeof owner !== "string" || !/^[\w.-]+$/.test(owner)) throw new Error("PR head repository owner unknown");
+      const prs = await gh.paged(`/repos/${gh.repo}/pulls?head=${encodeURIComponent(`${owner}:${pr.head.ref}`)}&state=all&per_page=100`);
+      return { baseChanges: timeline.filter((e) => e && e.event === "base_ref_changed").length, branchPrs: prs.map((p) => p.number) };
+    },
     branch: pr.head.ref,
     labels: (pr.labels || []).map((l) => l.name),
     headSha: pr.head.sha,
@@ -581,7 +618,7 @@ export function selfTest() {
 
 function parseArgs(argv) {
   const o = { labels: [] };
-  const flags = new Set(["--base", "--head", "--head-sha", "--labels", "--branch", "--reviews", "--checks", "--workflow-runs", "--root", "--pr-number", "--default-branch"]);
+  const flags = new Set(["--base", "--head", "--head-sha", "--labels", "--branch", "--reviews", "--checks", "--workflow-runs", "--root", "--pr-number", "--default-branch", "--repo", "--pr-created-at", "--pr-history"]);
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === "--from-event") { o.fromEvent = true; continue; }
@@ -606,13 +643,14 @@ async function main(argv) {
   }
   if (argv[0] !== "check") throw new UsageError("usage: chain-touch.mjs check --base <ref> [--labels a,b] [--branch b] | check --from-event | --self-test");
   const o = parseArgs(argv.slice(1));
-  const ctx = { root: o.root, head: o.head, headSha: o.headSha, labels: o.labels, branch: o.branch, base: o.base, prNumber: o.prNumber === undefined ? undefined : Number(o.prNumber), defaultBranch: o.defaultBranch };
+  const ctx = { root: o.root, head: o.head, headSha: o.headSha, labels: o.labels, branch: o.branch, base: o.base, prNumber: o.prNumber === undefined ? undefined : Number(o.prNumber), defaultBranch: o.defaultBranch, repo: o.repo, prCreatedAt: o.prCreatedAt };
+  if (o.prHistory) ctx.prHistory = readJsonFile(o.prHistory);
   if (o.reviews) ctx.reviews = readJsonFile(o.reviews);
   if (o.checks) ctx.checkRuns = readJsonFile(o.checks);
   if (o.workflowRuns) ctx.workflowRuns = readJsonFile(o.workflowRuns);
   if (o.fromEvent) {
     const ev = await eventContext(process.env);
-    Object.assign(ctx, { branch: ev.branch, labels: ev.labels, headSha: ev.headSha, reviews: ev.reviews, checkRuns: ev.checkRuns, workflowRuns: ev.workflowRuns, prNumber: ev.prNumber, defaultBranch: ev.defaultBranch, base: o.base || ev.base });
+    Object.assign(ctx, { branch: ev.branch, labels: ev.labels, headSha: ev.headSha, reviews: ev.reviews, checkRuns: ev.checkRuns, workflowRuns: ev.workflowRuns, prNumber: ev.prNumber, defaultBranch: ev.defaultBranch, repo: ev.repo, prCreatedAt: ev.prCreatedAt, prHistory: ev.prHistory, base: o.base || ev.base });
   }
   if (!ctx.base) throw new UsageError("check needs --base <ref> (or --from-event)");
   const r = await runCheck(ctx);
