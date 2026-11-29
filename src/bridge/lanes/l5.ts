@@ -21,7 +21,43 @@ export interface MediaDomain {
   /** L5-WP04 `model_license_accept`: the member pressed Accept on the licence sheet. `sheetId` is the
    *  sheet's single-use id; the acceptance is recorded for this repo, commit and licence. */
   acceptLicense(repo: string, commit: string, licenseKey: string, sheetId: string): Promise<LicenseAcceptance>;
+  /** L5-WP06 `model_capabilities_list`: what every reachable model can do. Data source: core's
+   *  derivation over the local GGUF headers, the served model (`ServeState`), the connected
+   *  providers' models (`providers_status` + the pinned vendor table) and the ModelRegistry read. */
+  capabilitiesList(): Promise<ModelCapabilities[]>;
+  /** L5-WP06 `model_capabilities_get`: one model's record; an unknown id is an error. */
+  capabilitiesGet(id: string): Promise<ModelCapabilities>;
 }
+
+/** L5-WP06: the frozen v1 capability record (Rust `lanes::l5::model_caps::ModelCapabilities`). */
+export type CapName = "text" | "vision" | "audioIn" | "audioOut" | "imageGen" | "tools" | "reasoning";
+export type CapState = "yes" | "no" | "unknown";
+export interface CapNeed {
+  cap: CapName;
+  action: "download_companion" | "install_component" | "connect_key" | "accept_license";
+  bytes?: number | null;
+  label: string;
+}
+export interface CapEvidence {
+  source: string;
+  detail: string;
+  asOfMs: number;
+  url?: string | null;
+}
+export interface ModelCapabilities {
+  schema: number;
+  id: string;
+  origin: "local" | "catalog" | "cloud" | "registry" | "store";
+  caps: Record<CapName, CapState>;
+  usable: Record<CapName, boolean>;
+  needs: CapNeed[];
+  context: { trainedTokens: number | null; servedTokens: number | null };
+  license: RepoLicense;
+  evidence: Partial<Record<string, CapEvidence[]>>;
+}
+
+/** L5-WP06: emitted when capability records may have changed (a model switch, a companion). */
+export const CAPS_CHANGED_EVENT = "model://capabilities-changed";
 
 /** L5-WP04: the download preflight (Rust `model_catalog::DownloadPreflight`). */
 export interface DownloadPreflight {

@@ -10,10 +10,10 @@
 //                backstop when no key is sealed (so INV-Router-2's fallback is always ready)
 //   - registry → on-chain-registry models NOT yet local (NOT ready — must pull+verify)
 //
-// NOTE (WP0.2b, tracked): the on-chain model registry currently has only a WRITE path
-// (storage.rs register_model_calldata); there is no READ command yet, so `registry` is
-// empty until a `models_registry_list` chain-read lands. Local + gateway are wired to live
-// data now. The mapping is pure so it is unit-testable without a bridge.
+// The registry source is read live: `models_registry_list` (src-tauri/src/model_registry.rs) reads
+// the on-chain ModelRegistry, and the models slice (src/shell/slices/models.ts) passes its answer
+// here through `bridge.modelsCatalog.registry()`. A registry model stores a name, owner and CID
+// only (L5-WP06). The mapping is pure so it is unit-testable without a bridge.
 import type { ModelDescriptor, AiProviderStatus, ChatRoute, ProviderStatus, RegistryModel } from "../bridge/domains";
 import { enumerateChoices, type EnumerateInput, type ModelChoice } from "./modelRouter";
 
