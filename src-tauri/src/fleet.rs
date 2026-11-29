@@ -712,16 +712,36 @@ pub(crate) fn spawn_pairing_listeners(
     Ok(())
 }
 
-/// L7-WP03b: a pairing listener thread's stop check: stop once no link is outstanding.
-pub(crate) fn pairing_listener_done(issuer: &Mutex<PairIssuer>, _alive: &AtomicBool, now: u64) -> bool {
-    issuer.lock().map(|i| i.outstanding(now) == 0).unwrap_or(true)
+/// L7-WP03b: a pairing listener thread's stop check: stop once no link is outstanding. The
+/// listener is marked stopped (`alive` cleared) inside the same issuer lock that decided it, so a
+/// link issued under that lock ([`offer_on_running_server`]) never offers a listener that has
+/// already decided to stop: either the check ran first and the listener reads as stopped (its
+/// address is bound again), or the link was issued first and the check sees it outstanding.
+pub(crate) fn pairing_listener_done(
+    issuer: &Mutex<PairIssuer>,
+    alive: &AtomicBool,
+    now: u64,
+) -> bool {
+    let Ok(iss) = issuer.lock() else {
+        alive.store(false, Ordering::SeqCst);
+        return true;
+    };
+    let done = iss.outstanding(now) == 0;
+    if done {
+        alive.store(false, Ordering::SeqCst);
+    }
+    drop(iss);
+    done
 }
 
 /// L7-WP03b: on a running pairing server, the addresses a new link offers: listeners whose thread
 /// stopped are dropped, the addresses in `addrs` not listened on are bound and started, and the
 /// result is the listening addresses that are still this machine's, in `addrs` order.
+///
+/// `_held` is the issuer's lock guard, and the caller issues the link before releasing it: no
+/// listener can decide to stop between this choice and the issue ([`pairing_listener_done`]).
 pub(crate) fn offer_on_running_server(
-    _issuer: &PairIssuer,
+    _held: &PairIssuer,
     listening: &mut Vec<Listening>,
     live: &Arc<AtomicUsize>,
     ctx: &Arc<PairCtx>,
@@ -1048,26 +1068,28 @@ pub fn fleet_pair_create_sync(app: tauri::AppHandle) -> Result<PairOffer, String
         crate::fleet::net::private_links::PrivateLinkPolicy::ALL,
         &candidate_ips(primary_lan_ip(), &tailnet),
     );
+    // The machine may have been linked since the listener started.
+    if let Some(srv) = rt.server.as_ref() {
+        if let Ok(mut g) = srv.ctx.me.lock() {
+            g.link_code = link_code.clone();
+        }
+    }
+    // L7-WP03b: the issuer lock is held from choosing the offered addresses until the link is
+    // issued, so no listener can stop in between (see `pairing_listener_done`).
+    let mut iss = issuer
+        .lock()
+        .map_err(|_| "pairing state unavailable".to_string())?;
     let (bound, fallback) = match rt.server.as_mut() {
         Some(srv) if srv.live.load(Ordering::SeqCst) > 0 => {
-            // The machine may have been linked since the listener started.
-            if let Ok(mut g) = srv.ctx.me.lock() {
-                g.link_code = link_code.clone();
-            }
             // A listener whose thread stopped is dropped, so its address is bound again here.
-            let offered = {
-                let iss = issuer
-                    .lock()
-                    .map_err(|_| "pairing state unavailable".to_string())?;
-                offer_on_running_server(
-                    &iss,
-                    &mut srv.listening,
-                    &srv.live,
-                    &srv.ctx,
-                    &addrs,
-                    PAIRING_PORT,
-                )?
-            };
+            let offered = offer_on_running_server(
+                &iss,
+                &mut srv.listening,
+                &srv.live,
+                &srv.ctx,
+                &addrs,
+                PAIRING_PORT,
+            )?;
             let fallback = offered.iter().any(|a| a.port() != PAIRING_PORT);
             srv.advert_port = offered.first().map(|a| a.port()).unwrap_or(0);
             (offered, fallback)
@@ -1114,14 +1136,12 @@ pub fn fleet_pair_create_sync(app: tauri::AppHandle) -> Result<PairOffer, String
         );
     }
     let (claim, link, persistent, unrecorded) = {
-        let mut iss = issuer
-            .lock()
-            .map_err(|_| "pairing state unavailable".to_string())?;
         let (claim, link) = iss
             .issue(&me.label, me.tier.as_deref(), hints.clone(), now_secs())
             .map_err(|e| e.message().to_string())?;
         (claim, link, iss.persistent(), iss.last_issue_unrecorded())
     };
+    drop(iss);
     if let Some(kind) = unrecorded {
         eprintln!("[fleet] pairing ledger: the new link could not be saved ({kind}); it may not survive a restart");
     }
