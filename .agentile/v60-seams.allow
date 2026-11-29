@@ -142,3 +142,7 @@ pr-965 src/shell/actions/l4/chatHistory.ts
 pr-965 src/shell/actions/l4/threadEdit.ts
 pr-965 src/shell/branchChat.store.test.ts
 pr-965 src/shell/store.ts
+
+# PR #939 (branch docs/adr-2026-11-28-l5-catalog-superseded, no lane): the ADR that lets L5-WP03's
+# `lq / ratchet` accept its two renamed L5-CATALOG tests (precedent #915). docs/adr/** is L0's.
+pr-939 docs/adr/ADR-2026-11-28-l5-catalog-superseded.md
