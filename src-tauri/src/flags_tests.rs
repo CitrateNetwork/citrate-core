@@ -19,7 +19,8 @@ fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("..")
 }
 
-/// Every Rust file under `root`'s `src-tauri/src/`, as (repo-relative path, text).
+/// Every Rust file under `root`'s `src-tauri/src/`, as (repo-relative path, text). A symlink
+/// anywhere in the tree is refused.
 fn rust_sources(root: &Path) -> Result<Vec<(String, String)>, String> {
     fn walk(dir: &Path, rel: &str, out: &mut Vec<(String, String)>) -> Result<(), String> {
         let mut entries: Vec<PathBuf> = std::fs::read_dir(dir)
@@ -34,7 +35,13 @@ fn rust_sources(root: &Path) -> Result<Vec<(String, String)>, String> {
                 .ok_or_else(|| format!("{rel}: a file name that is not UTF-8"))?
                 .to_string();
             let rel = format!("{rel}/{name}");
-            if p.is_dir() {
+            // Never followed: a symlink could bring in text the compiler reads from elsewhere,
+            // and a `#[path]` that stays in the tree by its text must stay in it on disk.
+            let meta = std::fs::symlink_metadata(&p).map_err(|e| format!("{rel}: {e}"))?;
+            if meta.file_type().is_symlink() {
+                return Err(format!("{rel}: a symlink under src-tauri/src/"));
+            }
+            if meta.is_dir() {
                 walk(&p, &rel, out)?;
             } else if name.ends_with(".rs") {
                 let text = std::fs::read_to_string(&p).map_err(|e| format!("{rel}: {e}"))?;
@@ -1080,26 +1087,51 @@ fn path_literals_naming(src: &str, rel: &str) -> usize {
 // file's own tokens do not trip the crate-wide scan. ---
 
 /// `#[path]` attributes a flag file's own `mod` items, or a parent's mount line, may not carry:
-/// outside the tree, not a `.rs` file, or not provably inside (a `..` below the file's top level,
-/// where the base directory depends on inline modules or on where a macro expands).
+/// outside the tree, not a `.rs` file, or not provably inside (any `..`: the compiler's base is
+/// the module's directory, which an inline module, an `include!` or a macro can move).
 const REFUSED_MOUNTS: &[&str] = &[
     concat!("#[pa", "th = \"../../outside.rs\"]\nmod helper;\n"),
-    concat!("#[pa", "th = \"../../src-tauri/src/../x.rs\"]\nmod helper;\n"),
+    concat!(
+        "#[pa",
+        "th = \"../../src-tauri/src/../x.rs\"]\nmod helper;\n"
+    ),
     concat!("#[pa", "th = \"../src/x.rs\"]\nmod helper;\n"),
+    concat!("#[pa", "th = \"sub/../alpha_helper.rs\"]\nmod helper;\n"),
     concat!("#[pa", "th = \"/etc/helper.rs\"]\nmod helper;\n"),
     concat!("#[pa", "th = r#\"/etc/helper.rs\"#]\nmod helper;\n"),
-    concat!("#[pa", "th = \"\\u{2e}\\u{2e}/\\u{2e}\\u{2e}/outside.rs\"]\nmod helper;\n"),
+    concat!(
+        "#[pa",
+        "th = \"\\u{2e}\\u{2e}/\\u{2e}\\u{2e}/outside.rs\"]\nmod helper;\n"
+    ),
     concat!("#[pa", "th = \"..\\\\..\\\\outside.rs\"]\nmod helper;\n"),
     concat!("#[pa", "th = \"helper.inc\"]\nmod helper;\n"),
     concat!("#[pa", "th = \"helper\"]\nmod helper;\n"),
-    concat!("#[cfg_attr(not(test), pa", "th = \"../../outside.rs\")]\nmod helper;\n"),
-    concat!("#[cfg(test)]\n#[pa", "th = \"../../outside_tests.rs\"]\nmod tests;\n"),
-    concat!("pub(crate) mod inner {\n    #[pa", "th = \"../../outside.rs\"]\n    mod helper;\n}\n"),
-    concat!("mod inner {\n    #[pa", "th = \"../x.rs\"]\n    mod helper;\n}\n"),
+    concat!(
+        "#[cfg_attr(not(test), pa",
+        "th = \"../../outside.rs\")]\nmod helper;\n"
+    ),
+    concat!(
+        "#[cfg(test)]\n#[pa",
+        "th = \"../../outside_tests.rs\"]\nmod tests;\n"
+    ),
+    concat!(
+        "pub(crate) mod inner {\n    #[pa",
+        "th = \"../../outside.rs\"]\n    mod helper;\n}\n"
+    ),
+    concat!(
+        "mod inner {\n    #[pa",
+        "th = \"../x.rs\"]\n    mod helper;\n}\n"
+    ),
     concat!("#[pa", "th = \"../..\"]\nmod inner {\n    mod helper;\n}\n"),
-    concat!("mod inner {\n    #![pa", "th = \"../..\"]\n    mod helper;\n}\n"),
+    concat!(
+        "mod inner {\n    #![pa",
+        "th = \"../..\"]\n    mod helper;\n}\n"
+    ),
     concat!("#[pa", "th = concat!(\"/etc/\", \"x.rs\")]\nmod helper;\n"),
-    concat!("macro_rules! mount { () => { #[pa", "th = \"/etc/x.rs\"] mod helper; }; }\n"),
+    concat!(
+        "macro_rules! mount { () => { #[pa",
+        "th = \"/etc/x.rs\"] mod helper; }; }\n"
+    ),
 ];
 
 #[test]
@@ -1120,10 +1152,15 @@ fn a_flag_files_path_mount_from_outside_the_tree_is_refused() {
     }
     // In-tree mounts of .rs files stay fine.
     for extra in [
-        concat!("#[cfg(test)]\n#[pa", "th = \"alpha_tests.rs\"]\nmod tests;\n"),
-        concat!("#[pa", "th = \"sub/../alpha_helper.rs\"]\nmod helper;\n"),
+        concat!(
+            "#[cfg(test)]\n#[pa",
+            "th = \"alpha_tests.rs\"]\nmod tests;\n"
+        ),
         concat!("#[pa", "th = \"./alpha/helper.rs\"]\nmod helper;\n"),
-        concat!("mod inner {\n    #[pa", "th = \"helper.rs\"]\n    mod helper;\n}\n"),
+        concat!(
+            "mod inner {\n    #[pa",
+            "th = \"helper.rs\"]\n    mod helper;\n}\n"
+        ),
     ] {
         let src = with(extra);
         assert!(flags::marked_consts(f, &src).is_ok(), "{extra:?}");
@@ -1157,9 +1194,12 @@ fn a_mount_line_that_swaps_in_a_file_from_outside_the_tree_is_refused() {
     let fine = (
         parent.to_string(),
         concat!(
-            "#[pa", "th = \"alpha.rs\"]\nmod alpha;\n",
-            "#[pa", "th = \"oauth_client/mod.rs\"]\npub(crate) mod oauth_client;\n",
-            "#[cfg(test)]\n#[pa", "th = \"lanes/l4/x_tests.rs\"]\nmod x_tests;\n",
+            "#[pa",
+            "th = \"alpha.rs\"]\nmod alpha;\n",
+            "#[pa",
+            "th = \"oauth_client/mod.rs\"]\npub(crate) mod oauth_client;\n",
+            "#[cfg(test)]\n#[pa",
+            "th = \"lanes/l4/x_tests.rs\"]\nmod x_tests;\n",
         )
         .to_string(),
     );
