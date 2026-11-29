@@ -184,11 +184,11 @@ enum CommandsRecord {
     Baseline,
 }
 
-fn commands_record(write: bool, fixture_exists: bool) -> CommandsRecord {
-    if write || !fixture_exists {
-        CommandsRecord::WholeRegistry
-    } else {
+fn commands_record(_write: bool, fixture_exists: bool) -> CommandsRecord {
+    if fixture_exists {
         CommandsRecord::Baseline
+    } else {
+        CommandsRecord::WholeRegistry
     }
 }
 
