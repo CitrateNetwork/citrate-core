@@ -265,6 +265,14 @@ selftest() {
   check fail l1 src-tauri/permissions/l2-commands.toml
   check pass l1 src-tauri/src/hermes_mcp.rs
   check pass l1 src-tauri/src/model_proxy_http.rs
+  # L0-WP01q: L1's dev-only ACP test agent crate (tests build it; no bundle ships it).
+  check pass l1 crates/citrate-acp-test-agent/Cargo.toml A
+  check pass l1 crates/citrate-acp-test-agent/src/main.rs A
+  check pass l1 crates/citrate-acp-test-agent/src/main.rs
+  check fail l0 crates/citrate-acp-test-agent/src/main.rs # L1's now: L0 no longer edits it
+  check fail l2 crates/citrate-acp-test-agent/src/main.rs
+  check fail l1 crates/citrate-other/Cargo.toml A # only the named crate moves; crates/** stays L0
+  check pass l0 crates/citrate-other/Cargo.toml A
   check fail l5 src-tauri/src/model_proxy_http.rs # L5's model rows must not reach L1's proxy
   check pass l2 src-tauri/src/hic/engine.rs
   check pass l2 kit/src/ceremony.rs              # D-12: ceremony code is L2
