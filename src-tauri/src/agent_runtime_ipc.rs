@@ -152,8 +152,9 @@ const PROXY_SERVES: &[&str] = &[
 ];
 
 /// Refuses a routed launch whose agent would call a proxy path Core does not serve yet, rather
-/// than start an agent whose every model call fails.
-fn check_route_served(id: &str) -> Result<(), String> {
+/// than start an agent whose every model call fails. L6's sign-in records (`lanes/l6/agent_signin`)
+/// ask the same question before they report a proxy-key sign-in as usable.
+pub(crate) fn check_route_served(id: &str) -> Result<(), String> {
     match route_path(id) {
         Some(p) if PROXY_SERVES.contains(&p) => Ok(()),
         Some(p) => Err(format!(
