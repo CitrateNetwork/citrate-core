@@ -9,7 +9,7 @@
 //! cluster-daemon-extraction) — this module is now a thin client, mirroring `comms.rs`.
 //!
 //! The cluster never re-derives group membership: citrate-core feeds it the roster (from the comms
-//! member-daemon via `comms::groups_roster`) with `setRoster`, and the daemon reconciles the mesh +
+//! member-daemon via `comms::roster_of`) with `setRoster`, and the daemon reconciles the mesh +
 //! enforces the RBAC boundary. ENV config (never argv — leaks to `ps`): `CITRATE_CLUSTER_SOCKET`,
 //! `CITRATE_CLUSTER_BEARER_FILE` (0600 token file), `CITRATE_CLUSTER_SELF_ADDR` (this member's addr).
 //!
@@ -826,7 +826,9 @@ fn route(app: &tauri::AppHandle, req: Request) -> std::result::Result<Response, 
 /// Push the group's current roster (from the comms member-daemon) to the cluster daemon so it
 /// reconciles the mesh. The cluster is a Group's cluster — no group/roster means no cluster.
 async fn feed_roster(app: &tauri::AppHandle, group: &str) -> std::result::Result<(), String> {
-    let roster = crate::comms::groups_roster(app.clone(), group.to_string()).await?;
+    // The (address, role) roster, read straight from the member-daemon (not the `groups_roster`
+    // command, whose row shape belongs to the UI and grows fields, L4-WP04).
+    let roster = crate::comms::roster_of(app, group)?;
     // HUP-S8.1: send the device links + revocations this machine knows with the roster, so a link
     // and its revocation are applied in the same reconcile: our own first, then other members' links
     // learned over the group relay (device_link_share), within the daemon's caps and IPC line. A
