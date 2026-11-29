@@ -104,6 +104,20 @@ describe("setup celebration", () => {
     expect(document.querySelector("[data-setup-stamp] .cc-stamp")).not.toBeNull();
   });
 
+  it("closing_a_stamp_in_the_modal_keeps_focus_in_the_dialog", async () => {
+    const { harness } = await boot();
+    cleanup = harness.cleanupMounted;
+    const React = await import("react");
+    const { SetupModal } = await import("./SetupModal");
+    const { freshState } = await import("../shell/state");
+    harness.mount(React.createElement(SetupModal, { s: freshState("p1"), highControl: false, go: () => {}, onClose: () => {} }));
+    const ok = document.querySelector<HTMLButtonElement>('button[aria-label="Close: Sync your node is done"]');
+    ok?.focus();
+    React.act(() => ok?.click());
+    expect(stamp()).toBeNull();
+    expect(document.activeElement?.textContent).toBe("Close");
+  });
+
   it("aria_live_polite_announcement", async () => {
     const { harness, render } = await boot();
     cleanup = harness.cleanupMounted;

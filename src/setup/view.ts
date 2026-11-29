@@ -52,6 +52,13 @@ export function setupView(all: SetupCardDef[], ctx: CardContext, opts: { highCon
       offer: offers.find((o) => o.id === def.id) ?? null,
     };
   });
+  // A card waiting on a high-control-only card the member cannot see says how to reach it.
+  const hidden = new Set(all.filter((c) => !shown.includes(c) && c.highControlOnly && !opts.highControl).map((c) => c.id));
+  for (const e of entries) {
+    if (e.p.status !== "blocked") continue;
+    const first = (e.def.requires ?? []).find((r) => evaluated.get(r)?.status !== "done");
+    if (first && hidden.has(first)) e.p = { ...e.p, detail: `${e.p.detail} It shows when high control is on.` };
+  }
   const count = { done: entries.filter((e) => e.p.status === "done").length, total: entries.length };
   const byId = new Map(entries.map((e) => [e.def.id, e]));
   const offered = [...offers]
@@ -75,5 +82,14 @@ export function useSetupView(s: AppState, highControl: boolean): SetupView {
     const offs = registeredSlices().map((r) => r.slice.subscribe(changed));
     return () => offs.forEach((off) => off());
   }, []);
-  return setupView(listSetupCards(), cardContext(s, Date.now()), { highControl, state });
+  // Re-render when the earliest snooze ends, so the card comes back on time.
+  const now = Date.now();
+  const ends = Object.values(state.snoozed).filter((t) => t > now);
+  const soonest = ends.length > 0 ? Math.min(...ends) : null;
+  useEffect(() => {
+    if (soonest === null) return;
+    const t = setTimeout(changed, Math.min(soonest - Date.now() + 50, 2 ** 31 - 1));
+    return () => clearTimeout(t);
+  }, [soonest]);
+  return setupView(listSetupCards(), cardContext(s, now), { highControl, state });
 }

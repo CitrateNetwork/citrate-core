@@ -4,7 +4,7 @@
 // next one or two cards to act on, and a stamp for any card that just finished. "Later" snoozes a
 // card for a day. Mounted by L4 in the Agent surface rail (lane file 2.2).
 // =====================================================================
-import { useState } from "react";
+import { useId, useState } from "react";
 import { Celebration, celebrationLine, useCelebrations } from "./Celebration";
 import { pillLabel } from "./progress";
 import { CardActionButton, SetupModal, type SetupSurfaceProps } from "./SetupModal";
@@ -33,11 +33,12 @@ export function SetupRailCard({ s, highControl, go }: SetupSurfaceProps) {
   const view = useSetupView(s, highControl);
   const { fresh, close } = useCelebrations(view.entries);
   const [open, setOpen] = useState(false);
+  const titleId = useId();
   if (view.count.total === 0) return null;
   return (
-    <section className="surface" aria-labelledby="setup-rail-title" style={{ display: "flex", flexDirection: "column" }}>
+    <section className="surface" aria-labelledby={titleId} style={{ display: "flex", flexDirection: "column" }}>
       <div style={{ display: "flex", alignItems: "center", gap: 10, padding: "12px 16px", borderBottom: "1px solid var(--line-1)" }}>
-        <h2 id="setup-rail-title" style={{ fontSize: 13.5, fontWeight: 500, margin: 0, flex: 1 }}>
+        <h2 id={titleId} style={{ fontSize: 13.5, fontWeight: 500, margin: 0, flex: 1 }}>
           {pillLabel(view.count)}
         </h2>
         <button className="btn btn-ghost btn-sm" aria-haspopup="dialog" aria-expanded={open} onClick={() => setOpen(true)}>

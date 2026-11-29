@@ -132,6 +132,27 @@ describe("setup pill and modal", () => {
     expect(ran).toHaveBeenCalledTimes(1);
   });
 
+  it("dialogs_portal_to_the_body_and_escape_closes_only_the_inner_one", () => {
+    const m = mount(createElement(SetupModal, { s, highControl: false, go, onClose: () => {} }));
+    expect(m.host.contains(dialog())).toBe(false);
+    expect(dialog()?.parentElement?.parentElement).toBe(document.body);
+    const choose = button("Choose");
+    choose?.focus();
+    click(choose);
+    expect(document.querySelectorAll('[role="dialog"]').length).toBe(2);
+    press("Escape");
+    expect(document.querySelectorAll('[role="dialog"]').length).toBe(1);
+    expect(document.activeElement).toBe(button("Choose"));
+  });
+
+  it("a_snoozed_card_can_be_shown_again_and_offers_skip_done_cards", () => {
+    setupSlice.set({ snoozed: { "agent-voice": Date.now() + 60_000 }, offers: [{ id: "local-model", reason: "Ready now.", at: 1 }] });
+    mount(createElement(SetupModal, { s, highControl: false, go, onClose: () => {} }));
+    expect(dialog()?.textContent).not.toContain("Ready now.");
+    click(document.querySelector('button[aria-label="Show Choose your agent\'s voice again"]'));
+    expect(setupSlice.get().snoozed).toEqual({});
+  });
+
   it("hide_and_show_again", () => {
     mount(createElement(SetupModal, { s, highControl: false, go, onClose: () => {} }));
     click(document.querySelector('button[aria-label="Hide Connect GitHub"]'));

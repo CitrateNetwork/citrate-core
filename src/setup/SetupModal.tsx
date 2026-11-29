@@ -5,9 +5,11 @@
 // data source gave, what it gives you (`why`), what it changes on your computer or account
 // (`teach.changes`), and how we know (its source, Rule 7). A bar shows only when progress is
 // measured. Built on ModalDialog: named dialog, focus starts on Close and stays inside, Escape
-// closes, focus returns to the opener.
+// closes, focus returns to the opener. Both dialogs portal to document.body, so an ancestor with
+// a transform (the cc-fade-up panel, a header or rail) never becomes their containing block.
 // =====================================================================
-import { useState } from "react";
+import { useId, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { ModalDialog } from "../shell/ModalDialog";
 import type { AppState } from "../shell/state";
 import { Celebration, celebrationLine, useCelebrations } from "./Celebration";
@@ -60,11 +62,14 @@ export function CardActionButton({ action, title, go, after }: { action: CardAct
           That did not work: {error}
         </span>
       )}
-      {open && Body && (
-        <ModalDialog label={title} onEscape={() => setOpen(false)} focusKey={title} register="charter" zIndex={1210} panelStyle={{ background: "var(--bg-1)", borderRadius: 12, padding: 20, maxWidth: 560, width: "100%", maxHeight: "86vh", overflow: "auto" }}>
-          <Body onClose={() => setOpen(false)} />
-        </ModalDialog>
-      )}
+      {open &&
+        Body &&
+        createPortal(
+          <ModalDialog label={title} onEscape={() => setOpen(false)} focusKey={title} register="charter" zIndex={1210} panelStyle={{ background: "var(--bg-1)", borderRadius: 12, padding: 20, maxWidth: 560, width: "100%", maxHeight: "86vh", overflow: "auto" }}>
+            <Body onClose={() => setOpen(false)} />
+          </ModalDialog>,
+          document.body,
+        )}
     </>
   );
 }
@@ -86,7 +91,7 @@ function CardRow({ e, go, onClose }: { e: SetupEntry; go: (route: string) => voi
           <div style={{ width: `${Math.round(p.pct * 100)}%`, height: "100%", background: "var(--ok)", borderRadius: 2 }} />
         </div>
       )}
-      {e.offer && <p style={{ margin: "4px 0 0", fontSize: 12 }}>Your agent suggests this: {e.offer.reason}</p>}
+      {e.offer && actionable && !e.dismissed && !e.snoozed && <p style={{ margin: "4px 0 0", fontSize: 12 }}>Your agent suggests: {e.offer.reason}</p>}
       <p style={{ margin: "4px 0 0", fontSize: 12, color: "var(--tx-2)" }}>{def.why}</p>
       <p style={{ margin: "2px 0 0", fontSize: 12, color: "var(--tx-2)" }}>What this changes: {def.teach.changes}</p>
       <p className="mono" style={{ margin: "2px 0 0", fontSize: 10.5, color: "var(--tx-3)" }}>How we know: {p.source}</p>
@@ -94,7 +99,7 @@ function CardRow({ e, go, onClose }: { e: SetupEntry; go: (route: string) => voi
         {actionable && !e.dismissed && <CardActionButton action={def.action} title={def.title} go={go} after={onClose} />}
         {def.teach.learnMore && <CardActionButton action={{ kind: "route", ...def.teach.learnMore }} title={def.title} go={go} after={onClose} />}
         {p.status !== "done" &&
-          (e.dismissed ? (
+          (e.dismissed || e.snoozed ? (
             <button className="btn btn-ghost btn-sm" aria-label={`Show ${def.title} again`} onClick={() => setupActions.restore(def.id)}>
               Show again
             </button>
@@ -111,13 +116,20 @@ function CardRow({ e, go, onClose }: { e: SetupEntry; go: (route: string) => voi
 export function SetupModal({ s, highControl, go, onClose }: SetupSurfaceProps & { onClose: () => void }) {
   const view = useSetupView(s, highControl);
   const { fresh, close } = useCelebrations(view.entries);
-  return (
-    <ModalDialog labelledBy="setup-modal-title" onEscape={onClose} focusKey="setup-modal" register="charter" zIndex={1200} panelStyle={{ background: "var(--bg-1)", borderRadius: 12, padding: 20, maxWidth: 640, width: "100%", maxHeight: "86vh", overflow: "auto" }}>
+  const uid = useId();
+  const closeButton = useRef<HTMLButtonElement | null>(null);
+  // Closing a stamp removes the focused button: keep focus inside the dialog.
+  const closeStamp = (id: string) => {
+    close(id);
+    closeButton.current?.focus();
+  };
+  return createPortal(
+    <ModalDialog labelledBy={`${uid}-title`} onEscape={onClose} focusKey="setup-modal" register="charter" zIndex={1200} panelStyle={{ background: "var(--bg-1)", borderRadius: 12, padding: 20, maxWidth: 640, width: "100%", maxHeight: "86vh", overflow: "auto" }}>
       <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-        <h2 id="setup-modal-title" style={{ fontSize: 16, margin: 0, flex: 1 }}>
+        <h2 id={`${uid}-title`} style={{ fontSize: 16, margin: 0, flex: 1 }}>
           Setup, {view.count.done} of {view.count.total} done
         </h2>
-        <button className="btn btn-ghost btn-sm" data-autofocus onClick={onClose}>
+        <button ref={closeButton} className="btn btn-ghost btn-sm" data-autofocus onClick={onClose}>
           Close
         </button>
       </div>
@@ -125,11 +137,11 @@ export function SetupModal({ s, highControl, go, onClose }: SetupSurfaceProps & 
         {fresh.map(celebrationLine).join(" ")}
       </div>
       {fresh.map((e) => (
-        <Celebration key={e.def.id} entry={e} onClose={() => close(e.def.id)} />
+        <Celebration key={e.def.id} entry={e} onClose={() => closeStamp(e.def.id)} />
       ))}
       {view.groups.map((g) => (
-        <section key={g.setup} aria-labelledby={`setup-group-${g.setup}`} style={{ marginTop: 16 }}>
-          <h3 id={`setup-group-${g.setup}`} style={{ fontSize: 12, margin: "0 0 4px", color: "var(--tx-2)" }}>
+        <section key={g.setup} aria-labelledby={`${uid}-${g.setup}`} style={{ marginTop: 16 }}>
+          <h3 id={`${uid}-${g.setup}`} style={{ fontSize: 12, margin: "0 0 4px", color: "var(--tx-2)" }}>
             {g.label}
           </h3>
           <ul style={{ margin: 0, padding: 0 }}>
@@ -139,6 +151,7 @@ export function SetupModal({ s, highControl, go, onClose }: SetupSurfaceProps & 
           </ul>
         </section>
       ))}
-    </ModalDialog>
+    </ModalDialog>,
+    document.body,
   );
 }

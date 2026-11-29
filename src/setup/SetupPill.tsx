@@ -1,6 +1,6 @@
 // =====================================================================
 // citrate-core: the header setup pill (L3-WP04b). "Setup 3/9": the visible cards whose data
-// source says done, out of the visible cards the member has not hidden. Opens the checklist
+// source says done, out of every visible card (a hidden card still counts). Opens the checklist
 // modal. Renders nothing while no card is registered. Mounted by ShellHeader (L3-WP11); L4 may
 // also mount it inside the Agent surface (lane file 2.2).
 // =====================================================================

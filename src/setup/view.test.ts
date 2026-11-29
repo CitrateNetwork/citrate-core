@@ -35,6 +35,16 @@ describe("setup view", () => {
     expect(v.count).toEqual({ done: 0, total: 2 });
   });
 
+  it("a_card_waiting_on_a_hidden_high_control_card_says_how_to_reach_it", () => {
+    const r = createSetupRegistry();
+    r.register(card("pick-rpc", { order: 1, title: "Pick an RPC", highControlOnly: true }));
+    r.register(card("first-deploy", { setup: "build", order: 2, requires: ["pick-rpc"] }));
+    const off = setupView(r.list(), ctxFor(), { highControl: false, state: empty() });
+    expect(off.entries[0].p.detail).toBe('Finish "Pick an RPC" first. It shows when high control is on.');
+    const on = setupView(r.list(), ctxFor(), { highControl: true, state: empty() });
+    expect(on.entries.find((e) => e.def.id === "first-deploy")?.p.detail).toBe('Finish "Pick an RPC" first.');
+  });
+
   it("count_uses_visible_cards_and_a_hidden_card_still_counts", () => {
     const r = createSetupRegistry();
     r.register(card("a-done", { order: 1, progress: () => done() }));
