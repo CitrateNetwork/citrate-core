@@ -223,7 +223,10 @@ fn this_module_adds_no_unsafe() {
     let src = include_str!("svc_settings.rs");
     let needle = ["allow(", "unsafe_code)"].concat();
     assert_eq!(src.matches(needle.as_str()).count(), 0);
-    assert_eq!(src.matches(["mem::", "zeroed"].concat().as_str()).count(), 0);
+    assert_eq!(
+        src.matches(["mem::", "zeroed"].concat().as_str()).count(),
+        0
+    );
 }
 
 #[test]

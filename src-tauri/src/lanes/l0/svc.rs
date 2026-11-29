@@ -791,6 +791,19 @@ pub(crate) fn live_client<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Optio
     app.try_state::<SvcLinkState>().and_then(|s| s.client())
 }
 
+/// The member turned the service off and it is gone: forget the service the node was handed to
+/// and let the app run its own node again ([`crate::node::NodeManager::reclaim`]).
+pub(crate) fn forget_service<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
+    use tauri::Manager;
+    if let Some(s) = app.try_state::<SvcLinkState>() {
+        *s.handed_to.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        s.invalidate();
+    }
+    if let Some(n) = app.try_state::<crate::node::NodeState>() {
+        n.0.reclaim();
+    }
+}
+
 /// Forget the cached link decision of a live app.
 pub(crate) fn invalidate_link<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
     use tauri::Manager;

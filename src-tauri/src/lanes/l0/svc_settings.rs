@@ -7,21 +7,23 @@
 //!
 //! - **Choice:** `<app data>/svc/settings.json` holds `enabled` (absent until the member's first
 //!   setup; the onboarding step then applies the default, on) and the power rules. Turning it on
-//!   writes and loads the unit ([`crate::lanes::l0::svc_units`]) and hands the node and kubo over from the
-//!   app to the service; turning it off drains the service, removes the unit, and the app runs
-//!   them in-process again.
+//!   writes and loads the unit ([`crate::lanes::l0::svc_units`]) and hands the node and kubo over
+//!   from the app to the service; turning it off drains the service, removes the unit, waits for
+//!   it to stop answering, and runs what the service ran (node, kubo) in the app again.
 //! - **Power** (Settings › Node › Power): training only on AC power (default), pause on battery
 //!   below 30 %, an optional nightly window. [`training_allowed`] is the one decision; its power
 //!   reading comes from `pmset -g batt` (macOS) or `/sys/class/power_supply` (Linux). Today no
 //!   training runs from the app (the device worker is not bundled, see `fl_rounds`), so the
-//!   decision is shown in Settings and exported for the worker; it gates nothing yet.
+//!   decision is shown in Settings and the rules are saved in `settings.json`; it gates nothing
+//!   yet. Elsewhere the power state is unknown (never a guessed "on AC").
 
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
 /// The exact opt-out sentence (planset 02 §9, 03 §3.5, F-B1). The webview has the same string in
-/// `src/shell/svcCopy.ts`; `svcCopy.test.ts` and [`OPT_OUT_COPY`]'s test pin both.
+/// `src/shell/svcCopy.ts`; `src/node/backgroundService.test.tsx` and `opt_out_copy_exact` pin
+/// both.
 pub const OPT_OUT_COPY: &str =
     "If the app is closed and the service is off, your node won't produce blocks.";
 
@@ -94,6 +96,11 @@ pub fn load(svc_dir: &Path) -> SvcSettings {
 }
 
 pub fn save(svc_dir: &Path, s: &SvcSettings) -> Result<(), String> {
+    // The same private-directory check as the service (a link or another user's dir is refused).
+    #[cfg(unix)]
+    crate::lanes::l0::svc::ensure_svc_dir(svc_dir)
+        .map_err(|e| format!("service directory: {e}"))?;
+    #[cfg(not(unix))]
     citrate_core_kit::fsutil::ensure_private_dir(svc_dir)
         .map_err(|e| format!("service directory: {}", e.kind()))?;
     let body = serde_json::to_vec_pretty(s).map_err(|e| e.to_string())?;
@@ -156,7 +163,7 @@ pub fn parse_pmset(out: &str) -> PowerState {
     }
 }
 
-#[cfg_attr(target_os = "macos", allow(dead_code))]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 /// Read `/sys/class/power_supply`: a `Mains`/`USB` supply that is `online` means AC; a
 /// `Battery` supply's `capacity` is the charge. No battery and no supply files: a desktop.
 pub fn read_sysfs(root: &Path) -> PowerState {
@@ -175,6 +182,11 @@ pub fn read_sysfs(root: &Path) -> PowerState {
                         .unwrap_or(false);
                     mains_online = Some(mains_online.unwrap_or(false) || online);
                 }
+                // A peripheral's battery (a wireless mouse) is not this machine's supply.
+                "Battery"
+                    if std::fs::read_to_string(p.join("scope"))
+                        .map(|s| s.trim() == "Device")
+                        .unwrap_or(false) => {}
                 "Battery" => {
                     has_battery = true;
                     battery_pct = std::fs::read_to_string(p.join("capacity"))
@@ -220,9 +232,18 @@ pub fn read_power() -> PowerState {
             },
         }
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
     {
         read_sysfs(Path::new("/sys/class/power_supply"))
+    }
+    // No reader here (Windows): unknown, never a guessed "on AC" (#627 review P2).
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        PowerState {
+            on_ac: None,
+            battery_pct: None,
+            has_battery: false,
+        }
     }
 }
 
@@ -273,38 +294,13 @@ pub fn training_allowed(
     }
 }
 
-/// The local hour (0 to 23) from the C library's local time.
+/// The local hour (0 to 23) in the system time zone (chrono, already in the tree: no `unsafe`,
+/// #627 review P1).
 pub(crate) fn local_hour_now() -> u8 {
-    #[cfg(unix)]
-    {
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs() as libc::time_t)
-            .unwrap_or(0);
-        let mut tm: libc::tm = unsafe_zeroed_tm();
-        // SAFETY: localtime_r writes only into `tm`, which outlives the call; `now` is a valid
-        // time_t on the stack.
-        #[allow(unsafe_code)]
-        let ok = unsafe { !libc::localtime_r(&now, &mut tm).is_null() };
-        if ok {
-            return tm.tm_hour.clamp(0, 23) as u8;
-        }
-        0
-    }
-    #[cfg(not(unix))]
-    {
-        0
-    }
-}
-
-#[cfg(unix)]
-fn unsafe_zeroed_tm() -> libc::tm {
-    // SAFETY: libc::tm is a plain C struct of integers (and, on some platforms, a nullable
-    // `const char*` zone pointer); all-zero is a valid value for each field.
-    #[allow(unsafe_code)]
-    unsafe {
-        std::mem::zeroed()
-    }
+    use chrono::Timelike;
+    u8::try_from(chrono::Local::now().hour())
+        .unwrap_or(0)
+        .min(23)
 }
 
 // ---------------------------------------------------------------------------
@@ -435,11 +431,62 @@ fn wait_attached<R: tauri::Runtime>(
     }
 }
 
-/// **svc_set_enabled** — the member's choice (onboarding or Settings › Node).
+/// Wait up to `within` until the service no longer answers its socket.
+fn wait_gone<R: tauri::Runtime>(app: &tauri::AppHandle<R>, within: std::time::Duration) -> bool {
+    let t0 = std::time::Instant::now();
+    loop {
+        crate::lanes::l0::svc::invalidate_link(app);
+        if crate::lanes::l0::svc::live_client(app).is_none() {
+            return true;
+        }
+        if t0.elapsed() >= within {
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    }
+}
+
+/// After the service is gone: run in the app what the service ran (#627 review P2). The node gets
+/// the coinbase the wallet resolves to (as `node_start` does) and starts as a follower; the mining
+/// gate arms it once it has caught up. A failure is a note in the view, never swallowed.
+fn run_in_app_again<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    node: bool,
+    ipfs: bool,
+    notes: &mut Vec<String>,
+) {
+    use tauri::Manager;
+    if node {
+        if let Some(n) = app.try_state::<crate::node::NodeState>() {
+            if let Some(cb) = app
+                .try_state::<crate::custody::CustodyState>()
+                .and_then(|c| crate::node::resolve_coinbase(&c.0))
+            {
+                n.0.set_coinbase(cb);
+            }
+            match n.0.start() {
+                Ok(()) | Err(crate::node::NodeError::AlreadyRunning) => {}
+                Err(e) => notes.push(format!("The node did not start in the app: {e}")),
+            }
+        }
+    }
+    if ipfs {
+        if let Some(i) = app.try_state::<crate::ipfs::IpfsState>() {
+            match i.0.start() {
+                Ok(()) | Err(crate::ipfs::IpfsError::AlreadyRunning) => {}
+                Err(e) => notes.push(format!("IPFS did not start in the app: {e}")),
+            }
+        }
+    }
+}
+
+/// **svc_set_enabled** — the member's choice (onboarding or Settings › Node). The choice is saved
+/// only once its install or removal succeeded, so a failed install leaves the member undecided and
+/// the default is offered again.
 /// - on: write and load the unit, wait for the service and hand the app's node and kubo over to
 ///   it (the coinbase, or a clear, goes first);
-/// - off: drain the service and tell it to exit, remove the unit. The webview then starts the
-///   node in-process again (`node_start`).
+/// - off: drain the service and tell it to exit, remove the unit, wait until it no longer answers,
+///   give the node back to the app (SVC-1 `reclaim`) and run in the app what the service ran.
 #[tauri::command]
 pub async fn svc_set_enabled(app_h: tauri::AppHandle, enabled: bool) -> Result<SvcView, String> {
     crate::blocking::off_main(move || {
@@ -448,13 +495,13 @@ pub async fn svc_set_enabled(app_h: tauri::AppHandle, enabled: bool) -> Result<S
         }
         let root = data_root(&app_h)?;
         let paths = crate::lanes::l0::svc::SvcPaths::under(&root);
-        let mut settings = load(&paths.dir);
-        settings.enabled = Some(enabled);
-        save(&paths.dir, &settings)?;
         let plan = plan(&app_h)?;
         let runner = crate::lanes::l0::svc_units::SystemRunner;
+        let mut settings = load(&paths.dir);
         if enabled {
             let report = crate::lanes::l0::svc_units::install(&plan, &runner)?;
+            settings.enabled = Some(true);
+            save(&paths.dir, &settings)?;
             let mut notes = report.notes.clone();
             match wait_attached(&app_h, std::time::Duration::from_secs(15)) {
                 // `attached_client` handed the node over (`svc::hand_over`, #626 review M1): the
@@ -469,18 +516,34 @@ pub async fn svc_set_enabled(app_h: tauri::AppHandle, enabled: bool) -> Result<S
             }
             view(&app_h, Some(report.runs_logged_out), notes)
         } else {
-            if let Some(client) = crate::lanes::l0::svc::attached_client(&app_h) {
+            let mut notes = Vec::new();
+            // What the service runs, so the app runs the same again. With no service answering,
+            // the app's own node is brought back (it may have been handed over earlier).
+            let (mut node, mut ipfs) = (true, false);
+            // The answering service without a handover (#627 review P3): it is about to exit.
+            if let Some(client) = crate::lanes::l0::svc::live_client(&app_h) {
+                if let Ok(st) = client.status() {
+                    node = st.node.state != "stopped" || st.node_hold.is_some();
+                    ipfs = st.ipfs_running;
+                }
                 // Drain and exit 0: the unit manager does not restart a requested stop.
-                let _ = client.call(crate::lanes::l0::svc::SvcOp::Shutdown);
+                if let Err(e) = client.call(crate::lanes::l0::svc::SvcOp::Shutdown) {
+                    notes.push(format!("The service did not confirm its stop: {e}"));
+                }
             }
             crate::lanes::l0::svc_units::uninstall(&plan, &runner)?;
-            crate::lanes::l0::svc::invalidate_link(&app_h);
-            // The service drained (it gave up the node owner lock) and exits: the app may run its
-            // own node again (SVC-1 `NodeManager::reclaim`); the webview's `node_start` follows.
-            if let Some(n) = tauri::Manager::try_state::<crate::node::NodeState>(&app_h) {
-                n.0.reclaim();
+            settings.enabled = Some(false);
+            save(&paths.dir, &settings)?;
+            if !wait_gone(&app_h, std::time::Duration::from_secs(20)) {
+                notes.push(
+                    "The service is still answering; the node starts in the app once it has exited."
+                        .to_string(),
+                );
             }
-            view(&app_h, None, Vec::new())
+            // Forget the service the node was handed to and let the app run its own again.
+            crate::lanes::l0::svc::forget_service(&app_h);
+            run_in_app_again(&app_h, node, ipfs, &mut notes);
+            view(&app_h, None, notes)
         }
     })
     .await

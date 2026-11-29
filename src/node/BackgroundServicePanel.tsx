@@ -51,10 +51,10 @@ export function BackgroundServicePanel({ io, variant }: BackgroundServicePanelPr
     setBusy(true);
     setError(null);
     try {
+      // Off: the backend stops the service and runs the node and kubo in the app again; a
+      // failure comes back in the view's notes.
       const v = await io.invoke<SvcView>("svc_set_enabled", { enabled });
       setView(v);
-      // Off: the node runs in the app again.
-      if (!enabled) await io.invoke<void>("node_start", {}).catch(() => undefined);
     } catch (e) {
       setError(String(e));
     } finally {
