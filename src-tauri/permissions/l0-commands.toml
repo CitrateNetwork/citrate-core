@@ -159,6 +159,7 @@ commands.allow = [
   "validator_activation_status",
   "validator_activation_forget",
   "node_arm_mining",
+  "node_follow",
   "node_validator_earnings",
   "node_last_crash",
   "device_id",
