@@ -718,3 +718,62 @@ fn the_pairing_port_answers_only_local_network_peers() {
         assert!(!peer_allowed(bad.parse().unwrap()), "{bad}");
     }
 }
+
+// ---- L7-WP03 follow-up: a network that comes up after a link is made ---------------------------
+
+fn ips(v: &[&str]) -> Vec<IpAddr> {
+    v.iter().map(|s| s.parse().unwrap()).collect()
+}
+
+fn sockets(v: &[&str]) -> Vec<SocketAddr> {
+    v.iter().map(|s| s.parse().unwrap()).collect()
+}
+
+#[test]
+fn a_network_that_comes_up_after_the_link_is_bound_next_time() {
+    // The listener started on the LAN only; the tailnet came up afterwards.
+    let bound = sockets(&["192.168.1.5:4210"]);
+    let wanted = ips(&["192.168.1.5", "100.64.1.10"]);
+    assert_eq!(unbound_pairing_addrs(&bound, &wanted), ips(&["100.64.1.10"]));
+}
+
+#[test]
+fn an_address_already_listening_is_not_bound_twice() {
+    let bound = sockets(&["192.168.1.5:4210", "100.64.1.10:51234"]);
+    let wanted = ips(&["100.64.1.10", "192.168.1.5"]);
+    assert!(unbound_pairing_addrs(&bound, &wanted).is_empty());
+}
+
+#[test]
+fn an_address_that_went_away_is_not_offered() {
+    // The LAN went away; its listener is still bound but no hint should send a machine there.
+    let bound = sockets(&["192.168.1.5:4210", "100.64.1.10:4210"]);
+    let wanted = ips(&["100.64.1.10"]);
+    assert_eq!(
+        live_pairing_addrs(&bound, &wanted),
+        sockets(&["100.64.1.10:4210"])
+    );
+}
+
+#[test]
+fn rebinding_binds_only_the_new_address_and_reports_its_port() {
+    let lo: IpAddr = "127.0.0.1".parse().unwrap();
+    let port = free_port();
+    // Nothing bound yet for the loopback address: it is bound on the asked port.
+    let b = rebind_pairing_listeners(&[], &[lo], port)
+        .expect("a new address is bound");
+    assert_eq!(b.addrs, vec![SocketAddr::new(lo, port)]);
+    assert!(!b.fallback);
+    // Once it is bound, a second pass binds nothing (and does not fall back to a random port
+    // because the first listener holds the port).
+    assert!(rebind_pairing_listeners(&b.addrs, &[lo], port).is_none());
+    drop(b);
+}
+
+#[test]
+fn rebinding_with_no_new_address_binds_nothing() {
+    let bound = sockets(&["192.168.1.5:4210"]);
+    assert!(rebind_pairing_listeners(&bound, &ips(&["192.168.1.5"]), 0).is_none());
+    // And a new address that may not be bound (public) is never bound.
+    assert!(rebind_pairing_listeners(&bound, &ips(&["8.8.8.8"]), 0).is_none());
+}
