@@ -22,9 +22,14 @@
 #
 # CODEOWNERS directives. Reviewers come from the federation repos/citrate-core/owners.md (code
 # review: Saul plus one, the maintainers team). 'tail' rules are written last so they always win:
-# the CL-S4 sign-off record, its packet copy and the signer registry need the owner's approval
-# (V60 MESH-2; GitHub accepts any one listed owner, so the security lead's part is their signature
-# in the record, which the build verifies against signers.json).
+# the CL-S4 sign-off record, its packet copy and the signer registry need a code-owner approval
+# (V60 MESH-2; the security lead's part is their signature in the record, which the build verifies
+# against signers.json).
+# Owner decision 2026-11-28 (#838): every tail path is owned by @CitrateNetwork/maintainers, not by
+# one personal account. Agent PRs are opened from the owner's account and GitHub never lets an author
+# approve their own PR, so a personal pin left those paths with no reviewer who could approve.
+# Main is gated by required CI and the merge queue; a crypto, signing, money or consensus change also
+# gets one independent review before merge (owner merge policy 2026-11-28).
 #! reviewers * @CitrateNetwork/maintainers
 # LQ guards cannot approve themselves (owner decision 2026-11-28): every LQ workflow, everything
 # under scripts/ci/lq/, the TLC expectation checker and the ADRs decide whether a quality gate passes
@@ -37,14 +42,20 @@
 #! tail /src-tauri/formal/tlc_expect.py @CitrateNetwork/maintainers
 #! tail /docs/adr/** @CitrateNetwork/maintainers
 # LQ-WP03 (#789, seam L0-WP01a): the tripwire registry, its rule, its check, the check's own tests and
-# the workflow decide whether a registered tripwire may go (only for a stricter replacement), so the
-# owner approves every change to them. The lane rows below still name LQ as the lane that edits them.
-#! tail /.agentile/coverage/tripwires.json @SaulBuilds
-#! tail /.agentile/coverage/TRIPWIRES.md @SaulBuilds
-#! tail /scripts/ci/lq/tripwire-inventory.mjs @SaulBuilds
-#! tail /scripts/ci/lq/tripwire-inventory.test.mjs @SaulBuilds
-#! tail /.github/workflows/lq-tripwires.yml @SaulBuilds
-#! tail /release/signoffs/ @SaulBuilds
+# the workflow decide whether a registered tripwire may go (only for a stricter replacement), so a
+# code owner approves every change to them. The lane rows below still name LQ as the lane that edits them.
+#! tail /.agentile/coverage/tripwires.json @CitrateNetwork/maintainers
+#! tail /.agentile/coverage/TRIPWIRES.md @CitrateNetwork/maintainers
+#! tail /scripts/ci/lq/tripwire-inventory.mjs @CitrateNetwork/maintainers
+#! tail /scripts/ci/lq/tripwire-inventory.test.mjs @CitrateNetwork/maintainers
+#! tail /.github/workflows/lq-tripwires.yml @CitrateNetwork/maintainers
+# L0-WP09: release/flags.json says which flags need a sign-off record. A PR that set a row's
+# signoff to "none" and flipped the const together would pass the build, so a code owner approves
+# every change. Owner note (2026-11-28): this tightens L0 section 2.2 ("row edits reviewed by L0
+# for schema only"). The file stays L0's in this map (a lane's row lands through an L0 PR,
+# reviewed by L0 for schema), and the code-owner approval is added on top.
+#! tail /release/flags.json @CitrateNetwork/maintainers
+#! tail /release/signoffs/ @CitrateNetwork/maintainers
 
 # --- Fallback: anything no row below claims is L0's (integration; other lanes go through a seam). ---
 l0 **
