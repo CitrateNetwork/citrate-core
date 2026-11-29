@@ -280,3 +280,54 @@ describe("script bodies still refuse what they could do", () => {
     expect(at(block(lines)).length).toBeGreaterThan(0);
   });
 });
+
+// Review round 5 of #1059: the script-body scan follows the shell's quoting, and a command word made
+// by expansion (brace, ANSI-C, a variable) is refused.
+describe("review round 5", () => {
+  const block = (lines) => `name: x\njobs:\n  a:\n    steps:\n      - run: |\n${lines.map((l) => `          ${l}`).join("\n")}\n`;
+  it.each([
+    ["an apostrophe in a full-line comment", ["# see node 'docs", "cargo build --release", "# end'"]],
+    ["an apostrophe in a comment tail", ["echo hi # node's cache", "cargo build --release", "echo \"'\""]],
+    ["an apostrophe inside double quotes", ["echo \"node '\"", "cargo build --release", "echo \"'\""]],
+    ["an apostrophe inside a heredoc body", ["cat <<EOF", "node '", "EOF", "cargo build --release", "echo \"'\""]],
+    ["an interpreter word in an earlier command", ["node a.js; echo '", "cargo build --release", "'"]],
+    ["a body that never closes", ["node -e '", "cargo build --release"]],
+    ["a body whose closing line runs another command", ["node -e '", "  x()", "'; cargo build --release"]],
+    ["a one-line body after a build on the same line", ["cargo build --release && node -e 'x'"]],
+    ["a heredoc body (judged as shell)", ["bash <<'EOF'", "cargo build --release", "EOF"]],
+  ])("%s does not hide the build", (_, lines) => {
+    expect(at(block(lines)).length, lines.join("\n")).toBeGreaterThan(0);
+  });
+  it.each([
+    ["brace expansion {cargo,}", wf("{cargo,} build --release")],
+    ["brace expansion {c,}argo", wf("{c,}argo build --release")],
+    ["brace expansion {tauri,x} build", wf("npx {tauri,x} build")],
+    ["ANSI-C $'\\x63argo'", wf("$'\\x63argo' build --release")],
+    ["ANSI-C octal $'\\143argo'", wf("$'\\143argo' build --release")],
+    ['a locale string $"cargo"', wf('$"cargo" build --release')],
+    ["a variable holding cargo", wf("C=cargo; $C build --release")],
+    ["cargo audit fix", wf("cargo audit fix")],
+  ])("%s is refused", (_, text) => {
+    expect(at(text).length, text).toBeGreaterThan(0);
+  });
+  it.each([
+    ["a node body still is data", block(["node -e '", "  const cargo = {};", "'", "echo done"])],
+    ["a heredoc that only prints", block(["cat <<EOF", "hello", "EOF"])],
+    ["a brace expansion of paths", wf("cp a/{x,y}.txt out/")],
+    ["an ANSI-C string as an argument", wf("cargo build --locked --features $'a b'")],
+    ["cargo audit", wf("cargo audit --deny warnings")],
+  ])("%s passes", (_, text) => {
+    expect(at(text), text).toEqual([]);
+  });
+});
+
+describe("the RUSTSEC-2026-0620 text guard can read this script", () => {
+  it("cargo-overrides.mjs never spells the rustc bootstrap variable as one word", async () => {
+    const fs = await import("node:fs");
+    const src = fs.readFileSync(new URL("./cargo-overrides.mjs", import.meta.url), "utf8");
+    expect(src.includes(["RUSTC", "BOOTSTRAP"].join("_"))).toBe(false);
+  });
+  it("the env rule still refuses it", () => {
+    expect(at(wf(`${["RUSTC", "BOOTSTRAP"].join("_")}=1 cargo build --locked`)).length).toBeGreaterThan(0);
+  });
+});
