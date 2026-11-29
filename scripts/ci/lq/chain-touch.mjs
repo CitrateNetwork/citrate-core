@@ -114,10 +114,11 @@ export function pctDecode(s) {
 // ---- Cargo.toml dependency entries -----------------------------------------------------------
 // One TOML statement per logical entry: a key line plus every continuation line (an inline table or
 // array left open, a multi-line string), comments outside strings dropped, whitespace collapsed.
-// A header line is its own statement and sets the section.
+// A header line is its own statement and sets the section. Keys are parsed into their parts (bare,
+// "basic" with escapes decoded, 'literal'), so a quoted or dotted key reads as Cargo reads it.
 export function tomlStatements(text) {
   const out = [];
-  let section = "", cur = null, depth = 0, ml = null;
+  let section = [], cur = null, depth = 0, ml = null;
   for (const raw of String(text ?? "").split(/\r?\n/)) {
     const cont = depth > 0 || ml !== null;
     let line = "";
@@ -142,15 +143,17 @@ export function tomlStatements(text) {
       else if (ch === "}" || ch === "]") depth = Math.max(0, depth - 1);
       line += ch;
     }
-    const t = line.trim().replace(/\s+/g, " ");
+    const t = line.trim();
     if (!t) continue;
-    if (cont && cur) { cur.text += ` ${t}`; continue; }
+    if (cont && cur) { cur.text += ` ${t}`; cur.value = cur.value === null ? null : `${cur.value} ${t}`; continue; }
     if (t.startsWith("[")) {
-      section = t.replace(/^\[+|\]+$/g, "").replace(/\s+/g, "");
-      cur = { section, header: true, key: null, text: t };
+      const inner = t.replace(/^\[\[?/, "").replace(/\]\]?$/, "");
+      section = parseKey(inner) || [`?${inner}`];
+      cur = { section, header: true, path: section, text: t, value: null };
     } else {
-      const k = t.split("=")[0].trim().split(".")[0].replace(/^["']|["']$/g, "");
-      cur = { section, header: false, key: k, text: t };
+      const eq = topLevelIndex(t, "=");
+      const key = eq < 0 ? null : parseKey(t.slice(0, eq));
+      cur = { section, header: false, path: key ? [...section, ...key] : [...section, `?${t}`], keyParts: key, text: t, value: eq < 0 ? null : t.slice(eq + 1).trim() };
     }
     out.push(cur);
   }
@@ -158,60 +161,194 @@ export function tomlStatements(text) {
   return out;
 }
 
-const DEP_TABLES = new Set(["dependencies", "dev-dependencies", "build-dependencies", "dev_dependencies", "build_dependencies"]);
-const sectionParts = (s) => (s.match(/"[^"]*"|'[^']*'|[^.]+/g) || []).map((p) => p.replace(/^["']|["']$/g, ""));
+// The index of the first `ch` outside strings and brackets, or -1.
+function topLevelIndex(s, ch) {
+  let depth = 0;
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    if (c === '"' || c === "'") {
+      const tq = s.startsWith(c.repeat(3), i) ? c.repeat(3) : c;
+      let j = i + tq.length;
+      while (j < s.length && !s.startsWith(tq, j)) j += c === '"' && s[j] === "\\" ? 2 : 1;
+      i = j + tq.length - 1;
+      continue;
+    }
+    if (c === "{" || c === "[") depth++;
+    else if (c === "}" || c === "]") depth--;
+    else if (c === ch && depth === 0) return i;
+  }
+  return -1;
+}
 
-// Dependency units of one Cargo.toml: [patch]/[replace] sections whole, a [*dependencies.<name>]
-// table whole, and in a [*dependencies] table each dependency key's statements together. A unit is
-// chain-sourced when its text (percent-decoded) matches re; redirect units count whatever they name.
+// A TOML basic string's escapes, decoded (\uXXXX, \UXXXXXXXX, \n, \t, \", \\, ...).
+export function tomlUnescape(s) {
+  return String(s).replace(/\\(u[0-9a-fA-F]{4}|U[0-9a-fA-F]{8}|[btnfre"\\])/g, (_, e) => {
+    if (e[0] === "u" || e[0] === "U") { try { return String.fromCodePoint(parseInt(e.slice(1), 16)); } catch { return "?"; } }
+    return { b: "\b", t: "\t", n: "\n", f: "\f", r: "\r", e: "\u001b", '"': '"', "\\": "\\" }[e];
+  });
+}
+
+// A dotted key's parts, or null when it does not parse (the caller fails closed).
+export function parseKey(s) {
+  const parts = [];
+  let i = 0;
+  const ws = () => { while (i < s.length && /\s/.test(s[i])) i++; };
+  for (;;) {
+    ws();
+    if (s[i] === '"') {
+      let j = i + 1;
+      while (j < s.length && s[j] !== '"') j += s[j] === "\\" ? 2 : 1;
+      if (j >= s.length) return null;
+      parts.push(tomlUnescape(s.slice(i + 1, j)));
+      i = j + 1;
+    } else if (s[i] === "'") {
+      const j = s.indexOf("'", i + 1);
+      if (j < 0) return null;
+      parts.push(s.slice(i + 1, j));
+      i = j + 1;
+    } else {
+      const m = /^[A-Za-z0-9_-]+/.exec(s.slice(i));
+      if (!m) return null;
+      parts.push(m[0]);
+      i += m[0].length;
+    }
+    ws();
+    if (i >= s.length) return parts;
+    if (s[i] !== ".") return null;
+    i++;
+  }
+}
+
+// A string value (basic, decoded; or literal), or null when the value is not one string.
+function tomlString(v) {
+  const t = String(v ?? "").trim();
+  if (/^"(?:[^"\\]|\\.)*"$/.test(t)) return tomlUnescape(t.slice(1, -1));
+  if (/^'[^']*'$/.test(t)) return t.slice(1, -1);
+  return null;
+}
+
+// The top-level entries of an inline table "{ k = v, ... }" as [keyParts, raw value], or null.
+function inlineEntries(v) {
+  const t = String(v ?? "").trim();
+  if (!t.startsWith("{") || !t.endsWith("}")) return null;
+  const body = t.slice(1, -1);
+  const out = [];
+  let rest = body;
+  while (rest.trim()) {
+    const comma = topLevelIndex(rest, ",");
+    const item = comma < 0 ? rest : rest.slice(0, comma);
+    rest = comma < 0 ? "" : rest.slice(comma + 1);
+    if (!item.trim()) continue;
+    const eq = topLevelIndex(item, "=");
+    const key = eq < 0 ? null : parseKey(item.slice(0, eq));
+    if (!key) return null;
+    out.push([key, item.slice(eq + 1).trim()]);
+  }
+  return out;
+}
+
+const DEP_TABLES = new Set(["dependencies", "dev-dependencies", "build-dependencies", "dev_dependencies", "build_dependencies"]);
+// Text a matcher reads: TOML escapes and %XX decoded, so neither hides a chain crate or source.
+const plain = (s) => pctDecode(tomlUnescape(s));
+
+// Dependency units of one Cargo.toml, grouped by the dependency they declare (whatever the form:
+// [dependencies] name = {...}, [dependencies.name], dotted dependencies.name.git = ..., a target
+// table): kind "dep" with its name; kind "deps-inline" for a whole `dependencies = { ... }` value;
+// kind "redirect" for a [patch]/[replace] section (or a dotted patch.x = ...) whole; else "other".
+// A unit is chain-sourced when its text, decoded, matches re.
 export function cargoDepUnits(text, re) {
   const units = new Map();
   tomlStatements(text).forEach((st, i) => {
-    const parts = sectionParts(st.section);
-    const di = parts.findIndex((p) => DEP_TABLES.has(p));
+    const p = st.path;
+    const di = p.findIndex((x) => DEP_TABLES.has(x));
     let id, kind, name = null;
-    if (parts[0] === "patch" || parts[0] === "replace") { id = `s:${st.section}`; kind = "redirect"; }
-    else if (di >= 0 && di === parts.length - 2) { id = `s:${st.section}`; kind = "dep"; name = parts[di + 1]; }
-    else if (di >= 0 && di === parts.length - 1 && !st.header) { id = `k:${st.section}\0${st.key}`; kind = "dep"; name = st.key; }
-    else { id = `l:${i}`; kind = "other"; }
-    if (!units.has(id)) units.set(id, { section: st.section, kind, name, statements: [] });
+    if (p[0] === "patch" || p[0] === "replace") {
+      const depth = p[0] === "patch" ? 2 : 1;
+      id = `r:${JSON.stringify(p.slice(0, depth))}`; kind = "redirect";
+    } else if (di >= 0 && p.length > di + 1) {
+      id = `d:${JSON.stringify(p.slice(0, di + 2))}`; kind = "dep"; name = p[di + 1];
+    } else if (di >= 0 && p.length === di + 1 && !st.header) {
+      id = `i:${i}`; kind = "deps-inline";
+    } else { id = `o:${i}`; kind = "other"; }
+    if (!units.has(id)) units.set(id, { kind, name, prefix: kind === "dep" ? p.slice(0, di + 2) : null, statements: [] });
     units.get(id).statements.push(st);
   });
   return [...units.values()].map((u) => {
     const body = u.statements.map((s) => s.text).join("\n");
-    return { ...u, text: body, chain: re.test(pctDecode(body)) };
+    return { ...u, section: u.statements[0].section.join("."), text: body, chain: re.test(plain(body)) };
   });
 }
 
-// Each dependency a unit declares: a dep unit is one; a redirect section holds one per key.
-function depSpecs(unit) {
-  const field = (txt, k) => {
-    const m = txt.match(new RegExp(`(?:^|[\\s{,.])${k}\\s*=\\s*("(?:[^"\\\\]|\\\\.)*"|'[^']*'|true|false)`));
-    return m ? m[1].replace(/^["']|["']$/g, "") : null;
-  };
-  const one = (name, txt) => ({ name: field(txt, "package") || name, txt, git: field(txt, "git"), rev: field(txt, "rev"),
-    other: ["branch", "tag", "path", "registry", "registry-index"].filter((k) => field(txt, k) !== null),
-    workspace: field(txt, "workspace") === "true" });
-  if (unit.kind === "dep") return [one(unit.name, unit.statements.filter((s) => !s.header).map((s) => s.text).join(" "))];
-  if (unit.kind === "redirect") return unit.statements.filter((s) => !s.header).map((s) => one(s.key, s.text));
-  return [];
+// The fields of one dependency unit as Cargo reads them: [key, raw value] pairs relative to the
+// dependency (an inline table's top-level entries, a table's body lines, dotted keys under the name).
+function depFields(u) {
+  const fields = [];
+  for (const st of u.statements) {
+    if (st.header) continue;
+    const rel = st.path.slice(u.prefix.length);
+    if (rel.length === 0) {
+      const t = tomlString(st.value);
+      if (t !== null) { fields.push([["version"], st.value]); continue; }
+      const inl = inlineEntries(st.value);
+      if (!inl) return null;
+      fields.push(...inl);
+    } else fields.push([rel, st.value]);
+  }
+  return fields;
 }
 
-// Sourcing errors and the pinned revs of a Cargo.toml's chain dependencies: each must be the canonical
-// citrate-chain git URL at a full 40-hex rev (or `workspace = true`, which inherits the root's entry).
-export function chainDepSourcing(text, re, canonical) {
+const DEP_KEYS = new Set(["git", "rev", "features", "default-features", "default_features", "optional", "package", "version", "workspace"]);
+
+// Sourcing errors and the pinned revs of a Cargo.toml's chain dependencies (fail closed): each must
+// be exactly git = canonical at a full 40-hex rev, keys only from DEP_KEYS and none dotted; or
+// `workspace = true`, which inherits the root's entry. A chain unit in any other dependency form, and
+// any [patch]/[replace] entry for a chain crate or a crate in `pulled` (the chain crates' lock
+// closure), is refused.
+export function chainDepSourcing(text, re, canonical, pulled = new Set()) {
   const errs = [], revs = [];
   const norm = (u) => String(u).toLowerCase().replace(/\/+$/, "").replace(/\.git$/, "");
   for (const u of cargoDepUnits(text, re)) {
-    if (!u.chain || u.kind === "other") continue;
-    const redirectOfChain = u.kind === "redirect" && re.test(pctDecode(u.section));
-    for (const d of depSpecs(u)) {
-      if (!(redirectOfChain || re.test(pctDecode(d.txt)) || re.test(pctDecode(d.name)))) continue;
-      if (u.kind === "dep" && d.workspace && !d.git && !d.rev && !d.other.length) continue;
-      const ok = d.git !== null && norm(d.git) === norm(canonical) && HEX40.test(d.rev || "") && !d.other.length;
-      if (ok) revs.push(d.rev);
-      else errs.push(`chain dependency ${clean(d.name)} must be git = "${canonical}" at a full 40-hex rev (found ${d.git === null ? "no git" : `git ${clean(d.git)}`}, ${d.rev === null ? "no rev" : `rev ${clean(d.rev)}`}${d.other.length ? `, ${d.other.join(", ")}` : ""}${u.kind === "redirect" ? `, in [${clean(u.section)}]` : ""})`);
+    if (u.kind === "redirect") {
+      for (const st of u.statements) {
+        if (st.header) continue;
+        const crate = String(st.path[st.path[0] === "patch" ? 2 : 1] ?? "?").split(":")[0];
+        const named = plain(st.text).match(re) || re.test(plain(st.section.join(".")));
+        if (named || pulled.has(crate)) errs.push(`[${clean(u.section || "patch")}] redirects ${clean(crate)}, which ${named ? "is a chain crate or source" : "the chain crates pull"}: a chain-touch PR cannot patch or replace it`);
+      }
+      continue;
     }
+    if (!u.chain) continue;
+    if (u.kind === "deps-inline") { errs.push(`chain dependency in a whole inline dependencies table (${clean(u.text).slice(0, 80)}): declare it as name = { git, rev }`); continue; }
+    if (u.kind !== "dep") continue;
+    const f = depFields(u);
+    const label = clean(u.name);
+    if (!f) { errs.push(`chain dependency ${label}: its value does not parse as an inline table (fail closed)`); continue; }
+    const get = (k) => f.filter(([kp]) => kp.length === 1 && kp[0] === k).map(([, v]) => v);
+    const bad = f.filter(([kp]) => kp.length !== 1 || !DEP_KEYS.has(kp[0])).map(([kp]) => kp.join("."));
+    const name = tomlString(get("package")[0]) || u.name;
+    const git = get("git"), rev = get("rev"), ws = get("workspace");
+    const shown = `${clean(name)}`;
+    if (bad.length) { errs.push(`chain dependency ${shown} must be git = "${canonical}" at a full 40-hex rev; key ${bad.map(clean).join(", ")} is not allowed (only ${[...DEP_KEYS].join(", ")})`); continue; }
+    if (ws.length && ws.every((v) => v.trim() === "true") && !git.length && !rev.length) continue;
+    const g = git.length === 1 ? tomlString(git[0]) : null, r = rev.length === 1 ? tomlString(rev[0]) : null;
+    if (g !== null && norm(g) === norm(canonical) && HEX40.test(r || "") && !ws.length) revs.push(r);
+    else errs.push(`chain dependency ${shown} must be git = "${canonical}" at a full 40-hex rev (found ${g === null ? "no git" : `git ${clean(g)}`}, ${r === null ? "no rev" : `rev ${clean(r)}`})`);
+  }
+  return { errs, revs };
+}
+
+// Cargo.lock as resolved: every package in the chain roots or from a chain source (decoded) must come
+// from git+<canonical>[.git]?rev=<40-hex>#<the same rev>. Returns the errors and those revs.
+export function lockChainSources(text, roots, sourceMatch, canonical) {
+  const errs = [], revs = [];
+  const src = new RegExp(sourceMatch, "i");
+  const esc = canonical.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const ok = new RegExp(`^git\\+${esc}(?:\\.git)?\\?rev=([0-9a-f]{40})#([0-9a-f]{40})$`, "i");
+  for (const p of parseLock(text)) {
+    if (!(roots.includes(p.name) || (p.source && src.test(pctDecode(p.source))))) continue;
+    const m = ok.exec(p.source || "");
+    if (m && m[1] === m[2] && m[1] === m[1].toLowerCase()) revs.push(m[1]);
+    else errs.push(`Cargo.lock: chain package ${clean(p.name)} ${clean(p.version)} must come from git+${canonical}?rev=<40-hex>#<same rev> (found ${clean(p.source || "a path or workspace package")})`);
   }
   return { errs, revs };
 }
@@ -508,9 +645,27 @@ export async function runCheck(opts) {
     // path, registry or other URL has no rev the evidence can name.
     const depSpec = (map.classes.C.scoped || []).find((s) => s.path === "**/Cargo.toml" && s.kind === "cargo-deps");
     const depRe = new RegExp(depSpec?.match || "citrate[-_]chain", "i");
+    const canonicalGit = depSpec?.canonical_git || "https://github.com/CitrateNetwork/citrate-chain";
+    // The resolved truth: every chain package in the head Cargo.lock is the canonical repo at a full
+    // rev (whatever the manifests say), and each such rev needs its evidence. `pulled` is the chain
+    // crates' lock closure: a [patch]/[replace] of any of them is refused too.
+    const lockSpec = (map.classes.C.scoped || []).find((s) => s.kind === "lock-closure");
+    let pulled = new Set();
+    if (lockSpec) {
+      const lockText = readHead(lockSpec.path);
+      try {
+        if (lockText === null) throw new Error("missing at head");
+        const ls = lockChainSources(lockText, lockSpec.roots || [], lockSpec.source_match || "citrate-chain", canonicalGit);
+        for (const e of ls.errs) errors.push(e);
+        for (const r of ls.revs) revs.add(r);
+        pulled = new Set(lockClosure(lockText, lockSpec.roots || [], lockSpec.source_match).map((l) => l.split(" ")[0]));
+      } catch (e) {
+        errors.push(`${clean(lockSpec.path)}: unreadable (fail closed): ${clean(e.message).slice(0, 160)}`);
+      }
+    }
     for (const c of classC.filter((x) => matchPath("**/Cargo.toml", x.path))) {
       let src;
-      try { src = chainDepSourcing(readHead(c.path), depRe, depSpec?.canonical_git || "https://github.com/CitrateNetwork/citrate-chain"); } catch (e) {
+      try { src = chainDepSourcing(readHead(c.path), depRe, canonicalGit, pulled); } catch (e) {
         errors.push(`${clean(c.path)}: unreadable (fail closed): ${clean(e.message).slice(0, 160)}`);
         continue;
       }
