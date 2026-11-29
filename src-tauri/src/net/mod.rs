@@ -10,11 +10,12 @@
 //!
 //! - [`flags`] (L7-WP06): rollback flags in `<app data>/net/flags.json`
 //!   (`net.tailscale.localapi=false` forces the Tailscale CLI path).
-//! - [`link_security`] (L7-WP01): no reader in the running app yet; the first is the `net_status`
-//!   command (L7 section 3.1).
+//! - [`link_security`] (L7-WP01): the link vocabulary; read by [`status`].
 //! - [`mesh_addr`] (L7-WP07): a linked machine's PeerId from its DeviceLink, the per-group mesh
 //!   port, the private-link dial address.
 //! - [`private_links`] (L7-WP03): which addresses pairing may listen on (private links only).
+//! - [`status`] (L7 section 3.1, 3.5): the `net_status` command and the `net://status-changed`
+//!   watcher (started and stopped by `lanes/l7/hooks.rs`).
 //! - [`tailscale_local`] (L7-WP06): the read-only Tailscale LocalAPI client, asked first by
 //!   `fleet_tailscale::detect_tailscale_via`.
 
@@ -22,6 +23,7 @@ pub(crate) mod flags;
 pub(crate) mod link_security;
 pub(crate) mod mesh_addr;
 pub(crate) mod private_links;
+pub(crate) mod status;
 pub(crate) mod tailscale_local;
 
 #[cfg(test)]

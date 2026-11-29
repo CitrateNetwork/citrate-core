@@ -27,8 +27,9 @@ import type { AppState } from "../shell/state";
 import { LocalModelAsk } from "./LocalModelAsk";
 import { ChatHistoryPanel } from "./ChatHistoryPanel";
 import { loadChatHistory } from "../shell/slices/chatHistory";
-import { composerMax, fitComposer, shouldFollow, useFitToViewport } from "./chatLayout";
+import { composerMax, fitComposer, prefersReducedMotion, scrollToEdge, shouldFollow, useFitToViewport } from "./chatLayout";
 import { RunReceipts, RunTimeline } from "./RunTimeline";
+import "./chatBubbles.css";
 import { PolicyProposalCard, SETTINGS_WORK_ROUTE } from "./PolicyProposalCard";
 import { RoundDraftCard } from "./RoundDraftCard";
 import { contextRows, contextSummary } from "../agent/hermesContext";
@@ -150,13 +151,21 @@ export function AgentChat({ store, s }: { store: Store; s: AppState }) {
   const fitInput = useCallback(() => fitComposer(store.chatInputEl, inputMax), [store, inputMax]);
   // Follow new messages unless the member scrolled up; sending always jumps back to the latest.
   const follow = useRef(true);
+  // L4-WP14: whether the transcript is at the latest message (drives "Jump to latest"), and a
+  // short window after a jump in which the smooth scroll's own scroll events keep follow on.
+  const [atLatest, setAtLatest] = useState(true);
+  const jumping = useRef(0);
+  const followLatest = () => {
+    follow.current = true;
+    setAtLatest(true);
+  };
   // #690: what the member attached with @ (or the attach button) to the message being typed.
   const [attached, setAttached] = useState<ChatAttachment[]>([]);
   const [mention, setMention] = useState<{ query: string } | null>(null);
   const [mentionItems, setMentionItems] = useState<ChatAttachment[] | null>(null);
   const [mentionErrors, setMentionErrors] = useState<string[]>([]);
   const send = (text: string) => {
-    follow.current = true;
+    followLatest();
     const att = attached;
     setAttached([]);
     return store.sendChat(text, att.length ? { attachments: att } : {});
@@ -253,7 +262,7 @@ export function AgentChat({ store, s }: { store: Store; s: AppState }) {
     if (editing) {
       const id = editing;
       setEditing(null);
-      follow.current = true;
+      followLatest();
       void store.branchChat(id, { text });
       return;
     }
@@ -353,6 +362,24 @@ export function AgentChat({ store, s }: { store: Store; s: AppState }) {
   const liveRun = [...s.chatMsgs].reverse().find((m) => m.run && m.run.outcome === null)?.run;
   const announce = stepAnnouncement(liveRun ?? [...s.chatMsgs].reverse().find((m) => m.run)?.run);
   const streamingNow = s.chatMsgs.some((m) => m.streaming);
+  // L4-WP13: a message that appears in this thread while it is open fades up once. What is on
+  // screen when the pane opens, or when another thread is restored or branched, does not animate.
+  // The ref is updated during render on purpose: both sets only grow within a thread, so a repeated
+  // or discarded render (StrictMode, concurrent) gives the same answer. Note for WP14/WP15: the
+  // fade's fill mode keeps a transform on a faded row, which makes it a containing block for any
+  // fixed-position menu placed inside it.
+  const seen = useRef<{ thread: string; ids: Set<string>; fade: Set<string> } | null>(null);
+  if (!seen.current || seen.current.thread !== s.chatThreadId) {
+    seen.current = { thread: s.chatThreadId, ids: new Set(s.chatMsgs.map((m) => m.id)), fade: new Set() };
+  } else {
+    for (const m of s.chatMsgs) {
+      if (!seen.current.ids.has(m.id)) {
+        seen.current.ids.add(m.id);
+        seen.current.fade.add(m.id);
+      }
+    }
+  }
+  const fadeIn = seen.current.fade;
   // Only this conversation's queued follow-ups (they are only ever sent here).
   const queued = s.chatQueue.filter((q) => q.threadId === s.chatThreadId);
 
@@ -389,8 +416,15 @@ export function AgentChat({ store, s }: { store: Store; s: AppState }) {
   useEffect(() => {
     const el = store.chatScrollEl;
     if (!el || !follow.current) return;
-    el.scrollTop = el.scrollHeight;
+    // Following a stream is instant: a smooth scroll restarted on every chunk would never arrive.
+    scrollToEdge(el, "bottom", { reduced: true });
   }, [s.chatMsgs, store]);
+  const jumpToLatest = () => {
+    const el = store.chatScrollEl;
+    jumping.current = Date.now() + 1000;
+    followLatest();
+    if (el) scrollToEdge(el, "bottom", { reduced: prefersReducedMotion() });
+  };
   // A send (or an accepted brief) clears the composer through the store; shrink it back to fit.
   useEffect(() => {
     fitInput();
@@ -601,7 +635,14 @@ export function AgentChat({ store, s }: { store: Store; s: AppState }) {
         aria-live="polite"
         aria-busy={streamingNow}
         aria-label="Conversation with Hermes"
-        onScroll={(e) => { follow.current = shouldFollow(e.currentTarget); }}
+        // A wheel or touch by the member ends the jump window at once: they are reading again.
+        onWheel={() => { jumping.current = 0; }}
+        onTouchStart={() => { jumping.current = 0; }}
+        onScroll={(e) => {
+          const at = Date.now() < jumping.current || shouldFollow(e.currentTarget);
+          follow.current = at;
+          setAtLatest(at);
+        }}
         style={{ flex: 1, minHeight: 0, overflow: "auto", padding: 16, display: "flex", flexDirection: "column", gap: 16 }}
       >
         {showSuggestions && (
@@ -613,7 +654,13 @@ export function AgentChat({ store, s }: { store: Store; s: AppState }) {
           </div>
         )}
         {s.chatMsgs.map((m) => (
-          <div key={m.id} data-testid={m.who === "You" ? "msg-you" : "msg-agent"} style={{ display: "flex", flexDirection: "column", gap: 5 }}>
+          <div
+            key={m.id}
+            data-testid={m.who === "You" ? "msg-you" : "msg-agent"}
+            data-msg-id={m.id}
+            className={(m.who === "You" ? "chat-msg-you" : "chat-msg-agent") + (fadeIn.has(m.id) ? " cc-fade-up" : "")}
+            style={{ display: "flex", flexDirection: "column", gap: 5 }}
+          >
             <span className="mono" style={{ fontSize: 9.5, letterSpacing: ".13em", textTransform: "uppercase", color: m.who === "You" ? "var(--tx-3)" : "var(--accent-text)" }}>
               {m.who}
               {m.steer && (
@@ -626,6 +673,7 @@ export function AgentChat({ store, s }: { store: Store; s: AppState }) {
             {m.run && <RunTimeline run={m.run} onStop={m.run.outcome === null ? () => store.stopAgentTurn() : undefined} />}
             {!(m.run && m.streaming && m.text === "") && <div
               data-testid={m.brief ? "brief-card" : undefined}
+              className={m.who === "You" ? "chat-bubble-you" : undefined}
               style={{ fontSize: 13.5, lineHeight: 1.6, color: "var(--tx-1)", overflowWrap: "anywhere", ...(m.brief ? { border: "1px solid var(--line-2)", borderRadius: 8, padding: "10px 12px", background: "var(--srf-1)" } : {}) }}
             >
               {/* HUP-S0.4: agent replies render as markdown while streaming too (no reflow jump at the
@@ -774,6 +822,13 @@ export function AgentChat({ store, s }: { store: Store; s: AppState }) {
           </div>
         )}
       </div>
+      {!atLatest && (
+        <div className="chat-jump-anchor">
+          <button type="button" className="btn btn-sm chat-jump-latest" data-testid="chat-jump-latest" aria-label="Jump to latest message" onClick={jumpToLatest}>
+            Jump to latest
+          </button>
+        </div>
+      )}
       {/* rc.5 FIX 4: suggestions and the plan card share one bounded area that scrolls on its own,
           so a tall card can never push the composer out of the pane. */}
       <div data-testid="chat-extras" style={{ flexShrink: 0, maxHeight: "45%", overflow: "auto" }}>
