@@ -89,7 +89,7 @@ export const CONTROL_ROWS: readonly ControlRow[] = [
   },
 ];
 
-/** Where each row's "Details" opens: Hermes › Controls › 2 · Details on a Settings section, or
+/** Where each row's "Details" opens: Settings › Agent › 2 · Details on a Settings section, or
  *  Hermes › Learn for learning (design slice 1). */
 export const CONTROL_DETAILS: Record<ControlId, { route: string; sSec?: string }> = {
   "local-model": { route: "hermes/controls/details", sSec: "ai" },
@@ -310,7 +310,7 @@ export function ControlsPanel({ store, s, io: ioProp, onDetails }: { store: Cont
     ? "Web search needs the desktop app. This preview cannot change it."
     : held
       ? HELD_DURING_START
-      : webErr ?? (web?.searxngFound === false && webOn ? "Search is on, but no SearXNG program is set yet (set it in Hermes › Controls › Details › Web search & decisions)." : null);
+      : webErr ?? (web?.searxngFound === false && webOn ? "Search is on, but no SearXNG program is set yet (set it in Settings › Agent › Details › Web search & decisions)." : null);
 
   const webPending =
     web && web.appliesOnRestart && webStarted !== null && web.settings.searchEnabled !== webStarted
