@@ -86,3 +86,29 @@ fn unverified_companion_is_never_passed() {
     assert!(verified_companion(&dir, "other-Q4_0.gguf").is_none());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn status_names_the_projector_of_the_selected_model() {
+    let dir = tmp("status");
+    let base = crate::model::DEFAULT_PIN.file;
+    let s = super::model_companion::status_of(&dir, base, None);
+    assert_eq!(s.file.as_deref(), Some("mmproj-gemma-4-E4B-it-Q8_0.gguf"));
+    assert_eq!(s.size_bytes, Some(559_874_848));
+    assert!(!s.verified && !s.in_use);
+    // No pinned projector for another model: nothing to offer.
+    let other = super::model_companion::status_of(&dir, "other.gguf", None);
+    assert_eq!((other.file, other.size_bytes, other.verified), (None, None, false));
+    // In use only when the served --mmproj is this verified projector.
+    let c = companion_for(base).expect("pin");
+    std::fs::write(dir.join(c.file), b"GGUF").expect("write");
+    std::fs::write(dir.join(format!("{}.status.json", c.file)), format!(r#"{{"verified":true,"sha256":"{}"}}"#, c.sha256)).expect("status");
+    let s = super::model_companion::status_of(&dir, base, Some(&dir.join(c.file)));
+    assert!(s.verified && s.in_use);
+    assert!(!super::model_companion::status_of(&dir, base, Some(&dir.join("x.gguf"))).in_use);
+    let src = include_str!("model_companion.rs");
+    for c in ["pub async fn model_companion_status(", "pub async fn model_companion_download("] {
+        assert!(src.contains(c), "{c}");
+    }
+    assert!(include_str!("../../../permissions/l5-commands.toml").contains("\"model_companion_download\""));
+    let _ = std::fs::remove_dir_all(&dir);
+}
