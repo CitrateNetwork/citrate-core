@@ -311,6 +311,35 @@ pub struct ServerInput {
     /// The entry being edited (absent = a new entry).
     #[serde(default)]
     pub previous_name: Option<String>,
+    /// L6-WP10: the sign-in this http server uses (a Marketplace install sets it). Absent keeps
+    /// the edited entry's reference, as an absent env value keeps the stored value, so the
+    /// editor, which never sends it, cannot drop it.
+    #[serde(default)]
+    pub auth: Option<AuthRef>,
+}
+
+/// L6-WP10: which connection signs in to a remote server: `{ connectorId }`, naming the custody
+/// vault slot `connection-mcp-<connectorId>` (`mcp_auth::store`). A reference only; no token is
+/// ever stored here.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AuthRef {
+    pub connector_id: String,
+}
+
+/// Why a server with a sign-in reference cannot be checked yet: the dry-run probe would need its
+/// upstream sign-in, which only L1's agent gateway can add. It stays "needs review" until then.
+pub const GATEWAY_CHECK_NEEDED: &str =
+    "Needs review: the check needs the agent gateway, which signs in to this server for the check and is not built yet";
+
+/// L6-WP10: why `s` cannot be checked (so cannot be enabled) in this version, if it cannot.
+pub fn review_blocked(s: &StoredServer) -> Option<&'static str> {
+    s.auth.as_ref().map(|_| GATEWAY_CHECK_NEEDED)
+}
+
+/// Whether `name` is kept for a built-in server (the Marketplace picks another name).
+pub(crate) fn is_reserved_name(name: &str) -> bool {
+    RESERVED_SERVER_NAMES.contains(&name)
 }
 
 /// Env values as versions before RC52 stored them: in plain text in the registry file. Read only
@@ -367,6 +396,10 @@ pub struct StoredServer {
     /// The fingerprint of the entry as it was when the member enabled it after a review.
     #[serde(default)]
     pub reviewed: Option<String>,
+    /// L6-WP10: the sign-in reference (http only). Not written when absent, so an entry saved
+    /// before it existed keeps its exact bytes and fingerprint.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth: Option<AuthRef>,
 }
 
 /// The registry file.
@@ -617,6 +650,9 @@ pub fn validate_input(i: &ServerInput) -> Result<(), Vec<FieldError>> {
     }
     match i.transport.as_str() {
         "stdio" => {
+            if i.auth.is_some() {
+                errs.push(ferr("auth", "a sign-in reference is for http servers"));
+            }
             if has_text(&i.url) {
                 errs.push(ferr("url", "a URL is for http servers"));
             }
@@ -692,6 +728,11 @@ pub fn validate_input(i: &ServerInput) -> Result<(), Vec<FieldError>> {
             }
         }
         "http" => {
+            if let Some(a) = &i.auth {
+                if !crate::connections::mcp_auth::store::valid_connector_id(&a.connector_id) {
+                    errs.push(ferr("auth", "the connection id is not valid"));
+                }
+            }
             if has_text(&i.command) {
                 errs.push(ferr("command", "a command is for stdio servers"));
             }
@@ -732,8 +773,11 @@ pub fn validate_input(i: &ServerInput) -> Result<(), Vec<FieldError>> {
 /// SHA-256 over everything that decides what runs: name, transport, command, args, cwd, URL, env
 /// (names and keychain references), and the write-tools switch. A reference names one immutable
 /// keychain item, so a new value is a new fingerprint. Stored on disk only.
+///
+/// L6-WP10: a sign-in reference is covered too, but only when present, so every entry saved
+/// without one hashes exactly as before (pinned in `lanes/l0/canonical_json_tests.rs`).
 pub fn fingerprint(s: &StoredServer) -> String {
-    let material = serde_json::json!({
+    let mut material = serde_json::json!({
         "name": s.name,
         "transport": s.transport,
         "command": s.command,
@@ -743,6 +787,12 @@ pub fn fingerprint(s: &StoredServer) -> String {
         "env_refs": s.env_refs,
         "allow_write_tools": s.allow_write_tools,
     });
+    if let (Some(a), Some(m)) = (&s.auth, material.as_object_mut()) {
+        m.insert(
+            "auth".into(),
+            serde_json::json!({ "connectorId": a.connector_id }),
+        );
+    }
     // Sorted keys, as every stored `reviewed` value was hashed (crate::lanes::l0::canonical_json).
     hex::encode(Sha256::digest(
         crate::lanes::l0::canonical_json::to_string(&material).as_bytes(),
@@ -921,6 +971,13 @@ pub fn apply_save(
             }
         }
     }
+    let auth = if stdio {
+        None
+    } else {
+        input
+            .auth
+            .or_else(|| prev.as_ref().and_then(|p| p.auth.clone()))
+    };
     let mut next = StoredServer {
         name: input.name,
         transport: input.transport,
@@ -937,6 +994,7 @@ pub fn apply_save(
         allow_write_tools: input.allow_write_tools,
         enabled: false,
         reviewed: None,
+        auth,
     };
     if let Some(p) = &prev {
         // Keep the review only when nothing that runs has changed.
@@ -1005,7 +1063,10 @@ impl ReviewGate {
     /// Record a probe of `s`. Only a successful probe whose every tool is untrusted counts; any
     /// other result clears an earlier one.
     pub fn record(&mut self, s: &StoredServer, r: &ProbeReport) {
-        let good = r.ok && r.tools.iter().all(|t| t.trust == "untrusted");
+        // A server that signs in is checked only through the agent gateway (L6-WP10).
+        let good = review_blocked(s).is_none()
+            && r.ok
+            && r.tools.iter().all(|t| t.trust == "untrusted");
         if good {
             self.probed.insert(s.name.clone(), fingerprint(s));
         } else {
@@ -1484,6 +1545,16 @@ fn store(app: &tauri::AppHandle) -> Result<McpStore, String> {
     Ok(os_store(hermes_dir(app)?))
 }
 
+/// L6-WP10: run `f` on this app's store under the lock every command here holds, so a
+/// Marketplace install never races an edit, a review or an enable.
+pub(crate) fn with_store<T>(
+    app: &tauri::AppHandle,
+    f: impl FnOnce(&McpStore) -> Result<T, String>,
+) -> Result<T, String> {
+    let _g = gate().lock().unwrap_or_else(|e| e.into_inner());
+    f(&store(app)?)
+}
+
 /// At app start: remove spawn-time files an earlier run left (they hold env values), then, off the
 /// main thread, move any plain-text values an older version stored into the keychain. Without a
 /// registry file this touches nothing (no keychain access).
@@ -1604,6 +1675,9 @@ fn mcp_server_review_sync(app: &tauri::AppHandle, name: &str) -> Result<ReviewRe
             .find(|s| s.name == name)
             .ok_or_else(|| "no such server".to_string())?
     };
+    if let Some(why) = review_blocked(&entry) {
+        return Err(why.into());
+    }
     let mgr = crate::hermes::manager_for(app)?;
     if !mgr.is_running() {
         return Err(NOT_RUNNING.into());

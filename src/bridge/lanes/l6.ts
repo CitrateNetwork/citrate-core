@@ -52,7 +52,53 @@ export interface RegistrySearchView {
   source: "registry.modelcontextprotocol.io";
 }
 
+/** L6-WP10: why an install call did not go ahead. `code` is `disabled`, `not_listed`,
+ *  `already_installed`, `install_failed`, `invalid`, `stage_expired`, `changed` or `use_editor`. */
+export interface McpInstallRefusal {
+  code: string;
+  message: string;
+}
+
+/** Exactly one of `ok` / `refused` (core `store_catalog::Outcome`). */
+export interface McpInstallOutcome<T> {
+  ok?: T;
+  refused?: McpInstallRefusal;
+}
+
+/** The install sheet (core `mcp_catalog::install::McpInstallStaged`). */
+export interface McpInstallStaged {
+  stageId: string;
+  entry: McpCatalogEntry;
+  serverName: string;
+  url: string;
+  connectorId: string | null;
+  /** Why the saved server cannot be checked yet (one that signs in waits for the agent gateway). */
+  reviewNote: string | null;
+  /** Unix seconds. */
+  expiresAt: number;
+}
+
+/** The saved server (core `mcp_servers::ServerView`): always turned off and needing review. */
+export interface McpInstalledServer {
+  name: string;
+  transport: "stdio" | "http";
+  command: string | null;
+  args: string[];
+  cwd: string | null;
+  url: string | null;
+  env: { key: string; masked: string }[];
+  allowWriteTools: boolean;
+  enabled: boolean;
+  needsReview: boolean;
+}
+
 export interface McpCatalogDomain {
+  /** `mcp_install_stage`. Data source: the Marketplace catalog (pinned brand list and signed
+   *  subregistry) and the saved MCP servers. Saves nothing and runs nothing. */
+  installStage(entryId: string): Promise<McpInstallOutcome<McpInstallStaged>>;
+  /** `mcp_install_approve`: the member approved the sheet. Saves the remote server turned off for
+   *  the existing review; runs nothing. A package server is refused at stage with `use_editor`. */
+  installApprove(stageId: string): Promise<McpInstallOutcome<McpInstalledServer>>;
   /** `mcp_registry_search`. Data source: the live official MCP Registry listing
    *  (`registry.modelcontextprotocol.io/v0.1/servers`), badged against `mcp_catalog_list`. Lists
    *  only; nothing is installed or run. Rejects with member copy when the registry is unreachable. */
