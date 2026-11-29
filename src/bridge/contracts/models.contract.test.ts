@@ -8,6 +8,7 @@ import { bridge } from "../index";
 const { invokeMock } = vi.hoisted(() => ({ invokeMock: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: invokeMock }));
 import { tauriModelsCatalog } from "../tauri/models";
+import { tauriMedia } from "../tauri/l5";
 
 describe("CX bridge contract — modelsCatalog (frozen CX-S0.2)", () => {
   it("exposes the modelsCatalog domain with exactly its frozen methods", () => {
@@ -47,6 +48,23 @@ describe("CX bridge — tauri modelsCatalog invokes the frozen commands (CX-S1.6
     invokeMock.mockResolvedValueOnce([]);
     await tauriModelsCatalog.search("hf", "gemma");
     expect(invokeMock).toHaveBeenCalledWith("model_catalog_search", { source: "hf", query: "gemma" });
+  });
+
+  it("media.inspectRepo → model_catalog_inspect with { repo, revision } (L5-WP03; revision null when absent)", async () => {
+    invokeMock.mockResolvedValue({});
+    await tauriMedia.inspectRepo("ggml-org/gemma-4-E4B-it-GGUF");
+    expect(invokeMock).toHaveBeenCalledWith("model_catalog_inspect", { repo: "ggml-org/gemma-4-E4B-it-GGUF", revision: null });
+    await tauriMedia.inspectRepo("ggml-org/gemma-4-E4B-it-GGUF", "8903cb408c7df39cde2ed15fac397e6d7be92951");
+    expect(invokeMock).toHaveBeenLastCalledWith("model_catalog_inspect", {
+      repo: "ggml-org/gemma-4-E4B-it-GGUF",
+      revision: "8903cb408c7df39cde2ed15fac397e6d7be92951",
+    });
+  });
+
+  it("sim inspect refuses honestly (no Hugging Face reads in web/dev, Rule 1)", async () => {
+    if (bridge.mode === "sim") {
+      await expect(bridge.media.inspectRepo("acme/x")).rejects.toThrow(/desktop app/);
+    }
   });
 
   it("download → model_catalog_download with { id }", async () => {

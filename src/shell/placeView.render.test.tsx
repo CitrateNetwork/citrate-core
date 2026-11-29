@@ -1,5 +1,6 @@
-// Five-place navigation (0.5.2): each place renders its tab strip and the existing surface for the
-// tab. Tabs with no content yet render an honest "not available yet" state, never invented data.
+// Navigation (0.5.2 five places, 0.6.0 four places, L3-WP09): each place renders its tab strip and
+// the existing surface for the tab. Tabs with no content yet render an honest "not available yet"
+// state, never invented data. High-control-only tabs leave the strip unless high-control mode is on.
 import { describe, expect, it } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import { WagmiProvider } from "wagmi";
@@ -10,14 +11,25 @@ import { Sidebar } from "./Sidebar";
 import { store } from "./store";
 import { freshState, type AppState } from "./state";
 import { locate } from "./places";
+import { setHighControl } from "./highControl";
 import { registeredRoutes, surfaceForRoute } from "./routes/registry";
+
+/** Render with high-control mode on (the toggle comes with L3-WP10), then turn it off again. */
+function withHighControl<T>(f: () => T): T {
+  setHighControl(true);
+  try {
+    return f();
+  } finally {
+    setHighControl(false);
+  }
+}
 
 function at(route: string, patch: Partial<AppState> = {}): AppState {
   const s = freshState("p1");
   return { ...s, stage: "done", route, ...patch };
 }
 
-// The app's real providers (Hermes › Chat reads the chain through wagmi). A static render runs no
+// The app's real providers (Agent › Chat reads the chain through wagmi). A static render runs no
 // effects, so nothing is fetched.
 const html = (route: string, patch: Partial<AppState> = {}) =>
   renderToStaticMarkup(
@@ -69,28 +81,37 @@ function selected(markup: string): string[] {
   return out;
 }
 
-describe("Hermes", () => {
-  it("shows Chat, Journal, Work, Learn, Controls with Chat selected on the old dashboard route", () => {
+describe("Agent", () => {
+  it("shows Chat, Work, Setup with Chat selected on the old dashboard route; Journal and Learn in high-control mode", () => {
     const h = html("dashboard");
-    expect(tabs(h, "place-tabs")).toEqual(["Chat", "Journal", "Work", "Learn", "Controls"]);
+    expect(tabs(h, "place-tabs")).toEqual(["Chat", "Work", "Setup"]);
     expect(selected(h)).toEqual(["Chat"]);
-    expect(h).toContain('data-surface="hermes/chat"');
+    expect(h).toContain('data-surface="agent/chat"');
+    expect(tabs(withHighControl(() => html("dashboard")), "place-tabs")).toEqual(["Chat", "Work", "Setup", "Journal", "Learn"]);
   });
 
   it("Work hosts the Agent surface and Journal the Journal surface", () => {
-    expect(html("agent")).toContain('data-surface="hermes/work"');
+    expect(html("agent")).toContain('data-surface="agent/work"');
     expect(selected(html("agent"))).toEqual(["Work"]);
-    expect(html("journal")).toContain('data-surface="hermes/journal"');
+    expect(html("journal")).toContain('data-surface="agent/journal"');
+    expect(selected(withHighControl(() => html("journal")))).toEqual(["Journal"]);
+  });
+
+  it("Setup is the setup checklist page", () => {
+    const h = html("agent/setup");
+    expect(h).toContain('data-surface="agent/setup"');
+    expect(h).toContain('data-testid="setup-page"');
+    expect(selected(h)).toEqual(["Setup"]);
   });
 
   it("Work composes the Agent surface with daemons and the daemon run log, without the chat or the learning panel", () => {
     const h = html("hermes/work");
-    expect(h).toContain('data-surface="hermes/work"');
+    expect(h).toContain('data-surface="agent/work"');
     expect(h).toContain("Awaiting your review");
     expect(h).toContain('data-testid="daemons-panel"');
     expect(h).toContain('data-testid="daemon-run-log"');
     expect(h).toContain('data-testid="approval-records-link"');
-    // Chat lives on Hermes › Chat, learning on Hermes › Learn, MCP servers on Controls › Details.
+    // Chat lives on Agent › Chat, learning on Agent › Learn, MCP servers on Settings › Agent › Details.
     expect(h).not.toContain('data-testid="agent-chat"');
     expect(h).not.toContain('data-testid="learned-panel"');
     expect(h).not.toContain('data-testid="hermes-mcp-card"');
@@ -103,7 +124,7 @@ describe("Hermes", () => {
     const before = agentSlice.get().approvals;
     agentSlice.set({ approvals: [{ id: "a1", kind: "code", summary: "Write a file" }] });
     try {
-      const h = html("hermes/chat");
+      const h = html("agent/chat");
       expect(h).toMatch(/data-testid="place-tabs"[\s\S]*?Work[\s\S]*?aria-label="1 awaiting your review"/);
     } finally {
       agentSlice.set({ approvals: before });
@@ -112,18 +133,19 @@ describe("Hermes", () => {
 
   it("Learn holds learned skills and Teach Hermes, knowledge import and the training opt-in", () => {
     const h = html("hermes/learn");
-    expect(h).toContain('data-surface="hermes/learn"');
-    expect(h).not.toContain('data-not-available="hermes/learn"');
+    expect(h).toContain('data-surface="agent/learn"');
+    expect(h).not.toContain('data-not-available="agent/learn"');
     expect(h).toContain('data-testid="learned-panel"');
     expect(h).toContain('data-testid="learn-knowledge-import"');
     expect(h).toContain('data-testid="fl-trajectories"');
     expect(h).toContain("Group rounds not live yet");
   });
 
-  it("Controls has three depths as sub-tabs, Switches selected on hermes/controls", () => {
+  it("Settings › Agent (the old Controls) has three depths as sub-tabs, Switches selected on hermes/controls", () => {
     const h = html("hermes/controls");
+    expect(h).toContain('data-surface="settings/agent"');
     expect(tabs(h, "place-subtabs")).toEqual(["1 · Switches", "2 · Details", "3 · Records"]);
-    expect(selected(h)).toEqual(["Controls", "1 · Switches"]);
+    expect(selected(h)).toEqual(["Agent", "1 · Switches"]);
     expect(h.match(/data-testid="hermes-controls"/g)?.length).toBe(1);
     // Depth one is only the switches: no Settings section is mounted under it.
     expect(h).not.toContain("Provider keys");
@@ -131,13 +153,13 @@ describe("Hermes", () => {
 
   it("settings/hermes still opens the switches", () => {
     const h = html("settings/hermes", { sSec: "hermes" });
-    expect(selected(h)).toEqual(["Controls", "1 · Switches"]);
+    expect(selected(h)).toEqual(["Agent", "1 · Switches"]);
     expect(h).toContain('data-testid="hermes-controls"');
   });
 
   it("Details hosts the Settings sections for Hermes, and nothing account-level", () => {
     const h = html("hermes/controls/details", { sSec: "escalation" });
-    expect(selected(h)).toEqual(["Controls", "2 · Details"]);
+    expect(selected(h)).toEqual(["Agent", "2 · Details"]);
     expect(h).not.toContain('data-testid="hermes-controls"');
     for (const label of ["Providers &amp; keys", "Escalation &amp; spend caps", "MCP servers", "Web search &amp; decisions", "Terminal &amp; folders", "Budgets", "Personas &amp; voice"]) expect(h).toContain(label);
     for (const label of ["Account &amp; RBAC", "Memberships &amp; billing", "Node configuration", "Hermes controls"]) expect(h).not.toContain(label);
@@ -156,23 +178,30 @@ describe("Hermes", () => {
 
   it("Records hosts the third depth", () => {
     const h = html("hermes/controls/records");
-    expect(selected(h)).toEqual(["Controls", "3 · Records"]);
+    expect(selected(h)).toEqual(["Agent", "3 · Records"]);
     expect(h).toContain('data-testid="controls-records"');
   });
 });
 
 describe("Groups", () => {
-  it("shows Chat, Rounds, Members, Cluster, with Groups and Alerts under Chat", () => {
+  it("shows Chat, Members, Train together, with Groups and Alerts under Chat", () => {
     const h = html("groups");
-    expect(tabs(h, "place-tabs")).toEqual(["Chat", "Rounds", "Members", "Cluster"]);
+    expect(tabs(h, "place-tabs")).toEqual(["Chat", "Members", "Train together"]);
     expect(tabs(h, "place-subtabs")).toEqual(["Groups", "Alerts"]);
     expect(selected(h)).toEqual(["Chat", "Groups"]);
   });
 
   it("the old Training, Members, Cluster and Alerts routes open their tabs", () => {
-    expect(selected(html("train"))).toEqual(["Rounds", "Matches"]);
+    // The round sub-tabs show only in high-control mode; Matches is the tab itself.
+    expect(selected(html("train"))).toEqual(["Train together"]);
+    expect(tabs(html("train"), "place-subtabs")).toEqual([]);
+    expect(selected(withHighControl(() => html("train")))).toEqual(["Train together", "Matches"]);
+    expect(tabs(withHighControl(() => html("groups/rounds/live")), "place-subtabs")).toEqual(["Matches", "Live round", "Open a round", "Datasets", "Adapters", "Payouts"]);
+    expect(html("groups/rounds/live")).toContain('data-surface="groups/train/live"');
     expect(selected(html("people"))).toEqual(["Members"]);
-    expect(selected(html("cluster"))).toEqual(["Cluster"]);
+    // The cluster view moved to Node › Machines.
+    expect(selected(html("cluster"))).toEqual(["Machines"]);
+    expect(html("groups/cluster")).toContain('data-surface="node/machines"');
     expect(selected(html("comms"))).toEqual(["Chat", "Alerts"]);
     expect(html("comms")).toContain('data-surface="groups/chat/alerts"');
   });
@@ -184,17 +213,18 @@ describe("Groups", () => {
 });
 
 describe("Wallet", () => {
-  it("is the Wallet surface with no tab strip", () => {
+  it("is the Wallet surface, now a Node tab", () => {
     const h = html("wallet");
-    expect(h).toContain('data-surface="wallet"');
-    expect(tabs(h, "place-tabs")).toEqual([]);
+    expect(h).toContain('data-surface="node/wallet"');
+    expect(selected(h)).toEqual(["Wallet"]);
   });
 });
 
 describe("Node", () => {
-  it("shows Status, Services, Storage, Rewards, Advanced with Status selected on the old node route", () => {
+  it("shows Status, Machines, Storage, Wallet with Status selected on the old node route; Services, Rewards, Advanced in high-control mode", () => {
     const h = html("node");
-    expect(tabs(h, "place-tabs")).toEqual(["Status", "Services", "Storage", "Rewards", "Advanced"]);
+    expect(tabs(h, "place-tabs")).toEqual(["Status", "Machines", "Storage", "Wallet"]);
+    expect(tabs(withHighControl(() => html("node")), "place-tabs")).toEqual(["Status", "Machines", "Storage", "Wallet", "Services", "Rewards", "Advanced"]);
     expect(selected(h)).toEqual(["Status"]);
     expect(h).toContain('data-surface="node/status"');
   });
@@ -210,7 +240,9 @@ describe("Node", () => {
 
   it("the earlier node/earnings route opens Rewards", () => {
     const h = html("node/earnings");
-    expect(selected(h)).toEqual(["Rewards"]);
+    // Rewards is high-control only: the direct link still opens it, outside the strip.
+    expect(selected(h)).toEqual([]);
+    expect(selected(withHighControl(() => html("node/earnings")))).toEqual(["Rewards"]);
     expect(h).toContain('data-node-tab="rewards"');
     expect(h).not.toContain(">Earnings<");
   });
@@ -241,10 +273,10 @@ describe("Node", () => {
   });
 });
 
-describe("Store", () => {
-  it("shows Apps and Models; the old commissary and models routes open them", () => {
+describe("Marketplace", () => {
+  it("shows Models and Apps; the old commissary and models routes open them", () => {
     const h = html("commissary");
-    expect(tabs(h, "place-tabs")).toEqual(["Apps", "Models"]);
+    expect(tabs(h, "place-tabs")).toEqual(["Models", "Apps"]);
     expect(selected(h)).toEqual(["Apps"]);
     expect(selected(html("models"))).toEqual(["Models"]);
   });
@@ -262,13 +294,12 @@ describe("Sidebar", () => {
   const side = (route: string, patch: Partial<AppState> = {}) => renderToStaticMarkup(<Sidebar store={store} s={at(route, patch)} />);
   const items = (markup: string) => [...markup.matchAll(/<a[^>]*href="#\/([^"]*)"[^>]*>.*?<span[^>]*>([^<]*)<\/span>/g)].map((m) => [m[1], m[2]]);
 
-  it("lists the five places then Settings, and nothing else", () => {
+  it("lists the four places then the Settings gear, and nothing else", () => {
     expect(items(side("dashboard"))).toEqual([
-      ["hermes/chat", "Hermes"],
+      ["agent/chat", "Agent"],
       ["groups/chat", "Groups"],
-      ["wallet", "Wallet"],
       ["node/status", "Node"],
-      ["store/apps", "Store"],
+      ["marketplace/models", "Marketplace"],
       ["settings", "Settings"],
     ]);
   });
@@ -280,11 +311,12 @@ describe("Sidebar", () => {
   it("highlights the place that holds an old route", () => {
     const h = side("files");
     expect(h).toMatch(/<a[^>]*href="#\/node\/status"[^>]*aria-current="page"/);
-    expect(side("settings/ai")).toMatch(/<a[^>]*href="#\/hermes\/chat"[^>]*aria-current="page"/);
+    expect(side("settings/ai")).toMatch(/<a[^>]*href="#\/settings"[^>]*aria-current="page"/);
+    expect(side("hermes/work")).toMatch(/<a[^>]*href="#\/agent\/chat"[^>]*aria-current="page"/);
   });
 });
 
-describe("Groups › Chat holds the invite screen (#355 on five-place routes)", () => {
+describe("Groups › Chat holds the invite screen (#355 on the place routes)", () => {
   // handleDeepLink's go("groups") lands on the canonical leaf; the Join screen must render there.
   const leaf = locate("groups").route;
 
