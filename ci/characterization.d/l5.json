@@ -35,12 +35,11 @@
       "runner": "cargo",
       "package": "citrate-core",
       "filter": "lq_l5_catalog::",
-      "files": ["src-tauri/src/lanes/l5/characterization/catalog_today_tests.rs"],
+      "files": ["src-tauri/src/lanes/l5/characterization/catalog_commit_tests.rs"],
       "includedBy": "src-tauri/src/model_catalog_tests.rs",
       "covers": ["src-tauri/src/model_catalog.rs"],
-      "pins": "the Models screen catalog resolves Hugging Face search and download-by-id at main, not a commit (E3), and lists every .gguf with an LFS oid as a model, including the mmproj projector and the draft model (E4)",
-      "tests": ["catalog_resolves_at_main_today", "catalog_lists_mmproj_as_a_model_today"],
-      "supersededBy": ["L5-WP03"]
+      "pins": "L5-WP03 (stricter than the L5-WP01 pins it replaced, ADR docs/adr/ADR-2026-11-28-l5-catalog-superseded.md): the Models screen catalog reads a Hugging Face repo's commit sha first and resolves search and download-by-id at that commit, never main (E3), and offers only weights as models, with the mmproj projector and the mtp draft models attached as companions (E4); fixture = the real ggml-org/gemma-4-E4B-it-GGUF facts and tree at 8903cb40",
+      "tests": ["catalog_resolves_at_the_commit_sha", "search_offers_only_weights_and_attaches_companions"]
     },
     {
       "id": "L5-MEDIA",
