@@ -147,7 +147,8 @@ pr-965 src/shell/store.ts
 # #1012 (L0-WP01m) set out (lanes/L0_INTEGRATION_SEAMS.md 5, L0-WP08 step 4: places.ts and
 # PlaceView.tsx are L3's after WP08, so the new table lands through an L0 seam; L0-WP02: the
 # SEAM-ROUTES fixtures change only in an L0-reviewed PR that says why). L3's files are lifted
-# unchanged from feat/v60-l3-wp09-four-places at 1b7dd446 (its commits, fast-forwarded):
+# unchanged from feat/v60-l3-wp09-four-places at cde4955c (1b7dd446 fast-forwarded, then the L3
+# review-round-1 commit cde4955c merged):
 l0-wp08a ci/characterization.d/l3.json
 l0-wp08a src/setup/SetupModal.tsx
 l0-wp08a src/setup/SetupPage.tsx
@@ -160,6 +161,9 @@ l0-wp08a src/shell/places.ts
 l0-wp08a src/shell/places.v060.test.ts
 l0-wp08a src/shell/sidebarIa.test.tsx
 l0-wp08a src/surfaces/hermes/hermesWork.test.tsx
+l0-wp08a src/surfaces/hermes/ControlsPanel.tsx
+l0-wp08a src/surfaces/hermes/HermesSetupCard.tsx
+l0-wp08a src/shell/placeView.controlsWeb.test.tsx
 # Other lanes' tests that pin the old built-in routes (#1012 "What L3-WP09 still needs from L0"):
 # test-only edits to the new route strings and labels, assertions kept (L8 round sub-tabs and the
 # flag-off snapshot, shared with L4; L6 Connections links to Settings > Agent > Details).
