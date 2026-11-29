@@ -14,4 +14,7 @@ export const tauriAcp: AcpDomain = {
   removeAgent(id) {
     return invoke<boolean>("agent_runtime_remove", { id });
   },
+  sessionSteer(id, runId, text) {
+    return invoke<number>("hermes_session_steer", { id, runId, text });
+  },
 };
