@@ -13,3 +13,6 @@ import { nodeSyncedCard } from "./nodeSynced";
 export const L3_CARDS_A = [nodeSyncedCard, localModelCard, agentVoiceCard, joinGroupCard];
 
 for (const def of L3_CARDS_A) registerSetupCard(def);
+
+// L3-WP06 (owner sign-off 2026-11-29): the money-path cards, read-only status plus links.
+import "./money";

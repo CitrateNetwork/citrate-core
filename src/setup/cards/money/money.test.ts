@@ -101,11 +101,16 @@ describe("money cards, owner constraints", () => {
     .filter((f) => !f.includes(".test."))
     .map((f) => readFileSync(`${dir}/${f}`, "utf8"))
     .join("\n");
+  // Code only: comments and doc lines may name the flows they link to.
+  const code = src.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
 
   it("no_new_payment_or_signing_path", () => {
-    for (const call of ["becomeMember", "renewMembership", "onS3Pay", "onS5Begin", "requestValidatorActivation", "linkWallet", "bridge.", "invoke(", "checkout"]) {
-      expect(src, call).not.toContain(call);
+    for (const call of ["becomeMember", "renewMembership", "onS3Pay", "onS5Begin", "requestValidatorActivation", "linkWallet", "bridge.", "invoke(", "MembershipCheckout", "SignatureCeremony"]) {
+      expect(code, call).not.toContain(call);
     }
+    expect(code).not.toMatch(/checkout\s*\(/i);
+    // The only store calls are the identity check and its poll, the banner's existing pair.
+    expect([...code.matchAll(/store\.(\w+)\(/g)].map((m) => m[1]).sort()).toEqual(["onS2Start", "startEntitlementPoll"]);
   });
 
   it("no_reward_or_future_benefit_wording_and_no_em_dash", () => {
