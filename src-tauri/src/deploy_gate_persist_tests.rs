@@ -468,7 +468,8 @@ fn a_sealed_record_that_does_not_verify_means_no_records() {
     assert_eq!(store.len(), 0, "duplicate hash");
 
     // Positive control: the same helper with only good records loads them.
-    persist::write_records_for_test(&d.gate_dir(), &kr, &[rec.clone()]).expect("seals");
+    persist::write_records_for_test(&d.gate_dir(), &kr, std::slice::from_ref(&rec))
+        .expect("seals");
     let (store, outcome) = boot(&d, &kr, T0 + HOUR_MS);
     assert_eq!(outcome, LoadOutcome::Loaded { kept: 1, dropped: 0 });
     assert_eq!(store.len(), 1);

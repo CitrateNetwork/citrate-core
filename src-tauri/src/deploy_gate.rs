@@ -27,8 +27,14 @@
 //! pre-computed verdict. Every verdict here comes from a deterministic parser (planset
 //! red-team correction 4), and these parsers are the one source of truth for a deploy verdict
 //! (retro A27): [`crate::deploy_gate_toolchain`] hands over the raw reports of Hermes's
-//! toolchain runs, never the runtime's own step verdicts. Records live in memory only: a restart
-//! forgets them and the gate must run again.
+//! toolchain runs, never the runtime's own step verdicts.
+//!
+//! **Persistence (L2-WP12).** At start-up lane L2's setup hook attaches [`persist`] to the managed
+//! store: the records are sealed to `<app data>/deploy-gate/records.sealed` by
+//! [`GateStore::record_and_revoke`] under the store lock, and re-verified on load (binding hash
+//! recomputed, READY only when every item passed, at most [`GATE_RECORD_MAX_AGE_MS`] old). A file
+//! that does not open or verify means no records. Open deploy ceremonies are never persisted.
+//! With `CITRATE_GATE_PERSIST` off the records live in memory only and a restart forgets them.
 //!
 //! Rule 3: nothing here signs or holds a key. `contract_deploy` consults [`GateStore`] and
 //! only then opens a PENDING SignatureCeremony.
@@ -38,10 +44,17 @@ use std::sync::Mutex;
 use serde::{Deserialize, Serialize};
 use sha2::Digest as _;
 
+/// L2-WP12: the sealed file the store's records survive a restart in.
+#[path = "deploy_gate_persist.rs"]
+pub(crate) mod persist;
+
 /// The smallest Medusa call budget the gate accepts. Lower budgets are a FAIL even when met.
 pub const MIN_MEDUSA_CALL_BUDGET: u64 = 10_000;
 /// How many gate records are kept (oldest evicted first).
 pub const MAX_GATE_RECORDS: usize = 64;
+/// How long a saved record stays in force after a restart (owner question Q-7 is open; the lane
+/// file's placeholder is 7 days). Older records are dropped on load and the gate must run again.
+pub const GATE_RECORD_MAX_AGE_MS: u64 = 7 * 24 * 60 * 60 * 1000;
 /// Domain separator of [`binding_hash`].
 const BINDING_DOMAIN: &[u8] = b"citrate.deploygate.v1";
 /// Raw tool output larger than this is refused as evidence (keeps the store bounded).
@@ -266,10 +279,19 @@ fn canonical_compiler(c: &CompilerSettings) -> Result<String, String> {
 
 /// `0x` + keccak256(domain ‖ keccak256(initcode) ‖ keccak256(canonical compiler settings)).
 pub fn binding_hash(initcode: &[u8], compiler: &CompilerSettings) -> Result<String, String> {
+    binding_from_digest(&keccak(initcode), compiler)
+}
+
+/// [`binding_hash`] from the init code's keccak256 (the record's `initcode_hash`), so a saved
+/// record's binding can be recomputed without its init code.
+pub(crate) fn binding_from_digest(
+    initcode_digest: &[u8; 32],
+    compiler: &CompilerSettings,
+) -> Result<String, String> {
     let settings = canonical_compiler(compiler)?;
     let mut buf = Vec::with_capacity(BINDING_DOMAIN.len() + 64);
     buf.extend_from_slice(BINDING_DOMAIN);
-    buf.extend_from_slice(&keccak(initcode));
+    buf.extend_from_slice(initcode_digest);
     buf.extend_from_slice(&keccak(settings.as_bytes()));
     Ok(format!("0x{}", hex::encode(keccak(&buf))))
 }
@@ -1159,6 +1181,8 @@ struct StoreInner {
     order: VecDeque<String>,
     /// Ceremony ids opened (through [`GateStore::open_ceremony`]) per init-code hash.
     open: HashMap<String, VecDeque<String>>,
+    /// L2-WP12: where the records are sealed, once start-up attached it. `None` is memory only.
+    persist: Option<persist::GatePersistence>,
 }
 
 /// Open ceremonies remembered per hash. Past this bound the oldest is revoked (rejected), never
@@ -1203,7 +1227,10 @@ impl GateStore {
     /// Store `rec` (replacing any record for its hash). If it is NOT READY, call `revoke` with
     /// every ceremony id still open for that hash, while the store lock is held, so no ceremony
     /// for that hash can be opened or left open against a stale READY. Records evicted by the
-    /// size bound have their open ceremonies revoked too.
+    /// size bound have their open ceremonies revoked too. With persistence attached, the records
+    /// are then sealed to disk under the same lock (the only writer of the file); `Err` then
+    /// means a NOT READY could not be made durable and the older file could not be cleared
+    /// (memory and the revocations are already applied).
     pub fn record_and_revoke(
         &self,
         rec: GateRecord,
@@ -1228,7 +1255,44 @@ impl GateStore {
                 }
             }
         }
+        let inner = &*g;
+        if let Some(p) = inner.persist.as_ref() {
+            let recs: Vec<&GateRecord> = inner
+                .order
+                .iter()
+                .filter_map(|k| inner.records.get(k))
+                .collect();
+            p.save(&recs, not_ready)?;
+        }
         Ok(())
+    }
+
+    /// L2-WP12: attach persistence and load the saved records (re-verified, within their
+    /// lifetime at `now_ms`). Records already in memory are newer and win; loaded records only
+    /// fill free slots, newest first, so no in-memory record (or its open ceremony) is evicted.
+    /// Every load outcome other than `Loaded` adds no record.
+    pub fn attach_persistence(
+        &self,
+        p: persist::GatePersistence,
+        now_ms: u64,
+    ) -> Result<persist::LoadOutcome, String> {
+        let mut g = self.lock()?;
+        let (loaded, outcome) = p.load(now_ms);
+        let free = MAX_GATE_RECORDS.saturating_sub(g.order.len());
+        let fresh: Vec<GateRecord> = loaded
+            .into_iter()
+            .filter(|r| !g.records.contains_key(&r.initcode_hash))
+            .collect();
+        let skip = fresh.len().saturating_sub(free);
+        let mut order: VecDeque<String> = VecDeque::with_capacity(MAX_GATE_RECORDS);
+        for r in fresh.into_iter().skip(skip) {
+            order.push_back(r.initcode_hash.clone());
+            g.records.insert(r.initcode_hash.clone(), r);
+        }
+        order.extend(g.order.drain(..));
+        g.order = order;
+        g.persist = Some(p);
+        Ok(outcome)
     }
 
     /// Store `rec` with nothing to revoke (tests and callers without a ceremony).
