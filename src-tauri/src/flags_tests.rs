@@ -20,7 +20,8 @@ fn repo_root() -> PathBuf {
 }
 
 /// Every Rust file under `root`'s `src-tauri/src/`, as (repo-relative path, text). A symlink
-/// anywhere in the tree is refused, and so is a name ending in `.rs` only when case is ignored.
+/// anywhere in the tree is refused, and so is a file name outside `[A-Za-z0-9_.-]` or one ending
+/// in `.rs` only when case is ignored (a case-folding file system could open it for a `.rs` name).
 fn rust_sources(root: &Path) -> Result<Vec<(String, String)>, String> {
     fn walk(dir: &Path, rel: &str, out: &mut Vec<(String, String)>) -> Result<(), String> {
         let mut entries: Vec<PathBuf> = std::fs::read_dir(dir)
@@ -798,6 +799,17 @@ fn a_macro_that_shadows_a_listed_macro_is_refused_crate_wide() {
             "#[macro_export]\nmacro",
             "_rules! inc { () => { include!(\"../x.rs\"); }; }\n"
         ),
+        // Third review: a macro called through a metavariable (`$i!`) takes `include` or
+        // `macro_rules` from its caller and runs it on a literal the scan never checks.
+        concat!(
+            "macro",
+            "_rules! m { ($i:ident $($r:tt)*) => { $i!(\"/tmp/x.rs\"); }; }\nm!(include!(\"x.rs\"));\n"
+        ),
+        concat!(
+            "macro",
+            "_rules! m { ($d:ident) => { $d! format { () => {} } }; }\nm!(macro",
+            "_rules);\n"
+        ),
     ] {
         let lib = ("src-tauri/src/lib.rs".to_string(), other.to_string());
         let found = flags::mismatches(&t, &[alpha.clone(), lib]);
@@ -806,6 +818,21 @@ fn a_macro_that_shadows_a_listed_macro_is_refused_crate_wide() {
             "{other:?}: {found:?}"
         );
     }
+    // Third review: from a file two levels down, `../x.rs` is still in the tree by the scan's
+    // reading, but a macro body's include resolves at the call site; `..` is refused anyway.
+    let deep = (
+        "src-tauri/src/a/b.rs".to_string(),
+        concat!(
+            "#[macro_export]\nmacro",
+            "_rules! inc { () => { include!(\"../x.rs\"); }; }\n"
+        )
+        .to_string(),
+    );
+    let found = flags::mismatches(&t, &[alpha.clone(), deep]);
+    assert!(
+        found.iter().any(|m| m.contains("src-tauri/src/a/b.rs")),
+        "{found:?}"
+    );
     let fine = (
         "src-tauri/src/lib.rs".to_string(),
         concat!(
