@@ -5,9 +5,9 @@ use std::sync::Mutex;
 use super::engine::ApprovalRoute;
 use super::ipc::{
     approval_requested, default_set_confirm, default_view, level_view, lower_confirm,
-    raise_control, stop_all, HicApprovalRequested, HicEvents, LevelChangedEvent, QuarantinedEvent,
-    SessionStopper, APPROVAL_LINK_PREFIX, EVENT_APPROVAL_REQUESTED, EVENT_LEVEL_CHANGED,
-    EVENT_QUARANTINED,
+    raise_control, stop_all, valid_approval_id, HicApprovalRequested, HicEvents, LevelChangedEvent,
+    QuarantinedEvent, SessionStopper, APPROVAL_LINK_PREFIX, EVENT_APPROVAL_REQUESTED,
+    EVENT_LEVEL_CHANGED, EVENT_QUARANTINED,
 };
 use super::level::HicLevel;
 use super::record::{KIND_LEVEL_CHANGED, KIND_QUARANTINE};
@@ -180,7 +180,7 @@ fn approval_event_has_deep_link_and_no_action() {
         (ApprovalRoute::ControlDecision, "control"),
         (ApprovalRoute::SignatureCeremony, "ceremony"),
     ] {
-        let ev = approval_requested("hic-0123abcd", "s1", route, "write src/lib.rs");
+        let ev = approval_requested("hic-0123abcd", "s1", route, "write src/lib.rs").expect("ok");
         assert_eq!(ev.deep_link, format!("{APPROVAL_LINK_PREFIX}hic-0123abcd"));
         assert_eq!(ev.deep_link, "citrate://approvals/hic-0123abcd");
         let json = serde_json::to_value(&ev).expect("json");
@@ -199,7 +199,8 @@ fn approval_event_has_deep_link_and_no_action() {
     }
     // The sink takes the event as built; nothing is added on the way to the webview.
     let sink = Events::default();
-    let ev = approval_requested("hic-2", "s1", ApprovalRoute::SignatureCeremony, "publish");
+    let ev =
+        approval_requested("hic-2", "s1", ApprovalRoute::SignatureCeremony, "publish").expect("ok");
     sink.approval_requested(&ev);
     assert_eq!(
         *sink.approvals.lock().unwrap_or_else(|e| e.into_inner()),
@@ -213,7 +214,8 @@ fn approval_event_has_deep_link_and_no_action() {
         "s1",
         ApprovalRoute::ControlDecision,
         &"a".repeat(900),
-    );
+    )
+    .expect("ok");
     assert!(long.summary.len() <= 300);
 }
 
@@ -262,6 +264,58 @@ fn stop_all_quarantines_every_session_and_records_it() {
         q.iter().map(|e| e.session_id.as_str()).collect::<Vec<_>>(),
         ["s1", "s2"]
     );
+    // Section 3.4: each mark is also a level change by "quarantine", and so is the withdrawn
+    // setup answer (sessions without a level of their own now run at HIC-1).
+    let changed = ev.changed.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let by_quarantine: Vec<_> = changed.iter().filter(|c| c.by == "quarantine").collect();
+    assert_eq!(
+        by_quarantine
+            .iter()
+            .map(|c| (c.session_id.as_deref(), c.from, c.to))
+            .collect::<Vec<_>>(),
+        [
+            (Some("s1"), HicLevel::ApproveEach, HicLevel::Quarantined),
+            (Some("s2"), HicLevel::Observe, HicLevel::Quarantined),
+            (None, HicLevel::Sandboxed, HicLevel::ApproveEach),
+        ]
+    );
+    // A second stop all marks nothing new: no level change for an already quarantined session.
+    let before = changed.len();
+    stop_all(&s, &rec, &ev, &stopper, NOW + 6);
+    assert_eq!(
+        ev.changed.lock().unwrap_or_else(|e| e.into_inner()).len(),
+        before
+    );
+}
+
+/// The Rust link builder takes the same ids the TS parser accepts (`parseApprovalDeepLink`),
+/// and builds no link from any other id.
+#[test]
+fn approval_link_ids_match_the_ts_parser() {
+    for ok in ["a", "hic-0123abcd", "A_b-9", &"z".repeat(128)] {
+        assert!(valid_approval_id(ok), "{ok}");
+        let ev = approval_requested(ok, "s1", ApprovalRoute::ControlDecision, "x").expect("ok");
+        assert_eq!(ev.deep_link, format!("{APPROVAL_LINK_PREFIX}{ok}"));
+    }
+    for bad in [
+        "",
+        &"z".repeat(129),
+        "a/b",
+        "a?x=1",
+        "a#b",
+        "a b",
+        "a%2Fb",
+        "a.b",
+        "a:b",
+        "\u{e9}",
+        "../x",
+    ] {
+        assert!(!valid_approval_id(bad), "{bad}");
+        assert!(
+            approval_requested(bad, "s1", ApprovalRoute::ControlDecision, "x").is_err(),
+            "{bad}"
+        );
+    }
 }
 
 #[test]

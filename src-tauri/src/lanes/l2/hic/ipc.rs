@@ -126,14 +126,29 @@ pub struct HicApprovalRequested {
     pub deep_link: String,
 }
 
+/// An approval id a deep link may carry: 1 to 128 of `A-Z a-z 0-9 _ -` (the same rule as
+/// `parseApprovalDeepLink` in `src/agent/hic.ts`), so the link needs no encoding and a link
+/// built here always parses there.
+pub fn valid_approval_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 128
+        && id
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
+}
+
 /// The approval event for an `Ask` (called by the wiring WP that surfaces engine asks, L2-WP07).
+/// Refused for an id outside [`valid_approval_id`]: no link is built from one.
 pub fn approval_requested(
     approval_id: &str,
     session_id: &str,
     route: ApprovalRoute,
     summary: &str,
-) -> HicApprovalRequested {
-    HicApprovalRequested {
+) -> Result<HicApprovalRequested, String> {
+    if !valid_approval_id(approval_id) {
+        return Err("the approval id is malformed".into());
+    }
+    Ok(HicApprovalRequested {
         approval_id: approval_id.to_string(),
         session_id: session_id.to_string(),
         route: match route {
@@ -142,7 +157,7 @@ pub fn approval_requested(
         },
         summary: crate::hic_records::fit(summary, 300),
         deep_link: format!("{APPROVAL_LINK_PREFIX}{approval_id}"),
-    }
+    })
 }
 
 /// Where events go (the app's webview in production).
@@ -271,13 +286,30 @@ pub fn stop_all(
 ) -> StopAllView {
     let StopAll {
         quarantined,
+        default_withdrawn,
         store_error,
         record_error,
     } = store.stop_all(now_ms, rec);
-    for s in &quarantined {
+    for (s, before) in &quarantined {
         events.quarantined(&QuarantinedEvent {
             session_id: s.clone(),
             reason: "stopped by the member (stop all)".into(),
+        });
+        if *before != HicLevel::Quarantined {
+            events.level_changed(&LevelChangedEvent {
+                session_id: Some(s.clone()),
+                from: *before,
+                to: HicLevel::Quarantined,
+                by: "quarantine",
+            });
+        }
+    }
+    if let Some(from) = default_withdrawn {
+        events.level_changed(&LevelChangedEvent {
+            session_id: None,
+            from,
+            to: HicLevel::ApproveEach,
+            by: "quarantine",
         });
     }
     let stop_error = stopper.stop_all_sessions().err();
