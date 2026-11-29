@@ -160,7 +160,9 @@ export interface AgentHarnessDomain {
    *  model proxy, never a key; refused under Local model only, with no preferred model, and when the
    *  provider is not connected in Settings › Models. Returns the session id. */
   sessionOpenCloud(systemPrompt: string, toolsJson: string, persona?: SessionPersonaChoice | null): Promise<string>;
-  sessionSend(id: string, text: string): Promise<void>;
+  /** Resolves with the run id the sidecar gave the turn (#691: a steer names it), or null from an
+   *  older sidecar. */
+  sessionSend(id: string, text: string): Promise<string | null>;
   /** Long-poll the session's events after sequence `after` (waits up to `waitMs` for new ones). */
   sessionEvents(id: string, after: number, waitMs: number): Promise<SessionEventsPage>;
   /** Hand back a core-hosted tool's result after core's own gates ran it. */

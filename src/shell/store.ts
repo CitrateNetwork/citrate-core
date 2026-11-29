@@ -1399,6 +1399,8 @@ export class Store {
                   ? h.sessionOpen(p, t, persona)
                   : h.sessionOpen(p, t),
             send: (id, text) => h.sessionSend(id, text),
+            // #691: a member message for the running turn, taken at its next step boundary.
+            steer: (id, runId, text) => bridge.acp.sessionSteer(id, runId, text),
             events: (id, after, waitMs) => h.sessionEvents(id, after, waitMs),
             // HUP-S1.1: the session's last sequence number (an `after` past every event reads none).
             position: (id) => h.sessionEvents(id, Number.MAX_SAFE_INTEGER, 0).then((p) => p.lastSeq),
@@ -3424,8 +3426,9 @@ export class Store {
     return l1Turn.queueChat(this, text, attachments);
   }
 
-  /** Steer now: stop the live run and send this message as soon as it has ended (actions/l1/turn.ts). */
-  steerChat(text: string): void {
+  /** Steer now (#691): Hermes takes the message into the running turn; when it cannot, the run
+   *  stops and the message goes next (actions/l1/turn.ts). */
+  steerChat(text: string): Promise<void> {
     return l1Turn.steerChat(this, text);
   }
 

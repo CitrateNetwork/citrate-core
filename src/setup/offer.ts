@@ -62,11 +62,11 @@ export function activeOffers(): SetupOffer[] {
   return [...setupSlice.get().offers];
 }
 
-/** setup_cards_list: what the agent may read about each card. */
-export function agentCardList(cards: SetupCardDef[], ctx: CardContext): { id: string; title: string; status: CardStatus; detail: string }[] {
-  const all = evaluateCards(cards, ctx);
+/** setup_cards_list: what the agent may read about each card (prerequisites read from `all`). */
+export function agentCardList(cards: SetupCardDef[], ctx: CardContext, all: SetupCardDef[] = cards): { id: string; title: string; status: CardStatus; detail: string }[] {
+  const evaluated = evaluateCards(cards, ctx, all);
   return cards.map((c) => {
-    const p = all.get(c.id);
+    const p = evaluated.get(c.id);
     return { id: c.id, title: c.title, status: p?.status ?? "unavailable", detail: p?.detail ?? "" };
   });
 }
