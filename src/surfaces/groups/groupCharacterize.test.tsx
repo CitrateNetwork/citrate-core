@@ -219,14 +219,15 @@ describe("L4 characterization: retained history", () => {
   it("char_history_persisted_to_localstorage_key_v1", async () => {
     seed();
     vi.spyOn(bridge.groups, "messages").mockResolvedValue([msg("rx1", DANA, "kept on this device", 10)]);
+    const append = vi.spyOn(bridge.conversations, "historyAppend").mockResolvedValue();
     await reloadMessages(GROUP.id);
-    const raw = localStorage.getItem(HISTORY_KEY);
-    expect(raw).not.toBeNull();
-    const saved = JSON.parse(raw!) as Record<string, GroupMessage[]>;
-    expect(Object.keys(saved)).toEqual([GROUP.id]);
-    expect(saved[GROUP.id]).toEqual([msg("rx1", DANA, "kept on this device", 10)]);
-    // Plain JSON under one key for every group; no other key is written.
-    expect(Array.from({ length: localStorage.length }, (_, i) => localStorage.key(i))).toEqual([HISTORY_KEY]);
+    // L4-WP03b replaced this pin with a stricter one (D16, history_never_in_localstorage; the name is
+    // kept as the test id, ci/characterization.d/l4.json "replaced"): the drained message goes to
+    // the sealed store, and nothing at all is written to localStorage.
+    expect(localStorage.getItem(HISTORY_KEY)).toBeNull();
+    expect(localStorage.length).toBe(0);
+    expect(append).toHaveBeenCalledWith(GROUP.id, [{ id: "rx1", sender: DANA, body: "kept on this device", ts: 10, sentAt: null, receivedAt: 10 }]);
+    expect(groupsSlice.get().history[GROUP.id]).toEqual([msg("rx1", DANA, "kept on this device", 10)]);
   });
 
   it("char_history_cap_500", async () => {
@@ -239,7 +240,8 @@ describe("L4 characterization: retained history", () => {
     // The oldest message is the one dropped.
     expect(kept[0].body).toBe("m1");
     expect(kept[499].body).toBe("m500");
-    expect((JSON.parse(localStorage.getItem(HISTORY_KEY)!) as Record<string, GroupMessage[]>)[GROUP.id]).toHaveLength(500);
+    // 500 is the in-memory window since L4-WP03b; nothing is kept in localStorage.
+    expect(localStorage.getItem(HISTORY_KEY)).toBeNull();
   });
 
   it("char_ts_is_receipt_time", async () => {
