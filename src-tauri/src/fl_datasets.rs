@@ -301,6 +301,10 @@ pub struct Manifest {
 #[serde(deny_unknown_fields)]
 pub struct Row {
     pub source: String,
+    /// Written key-sorted: the rows file is hashed into `contentHash`, and serde_json's
+    /// preserve_order (linked through the ACP SDK) would otherwise write the source key order,
+    /// so the same row read from a reordered line would hash differently (L0-WP10a).
+    #[serde(serialize_with = "crate::lanes::l0::canonical_json::serialize_sorted")]
     pub data: serde_json::Value,
 }
 
@@ -1643,7 +1647,9 @@ impl<'a> DatasetStore<'a> {
                 CleanOp::Dedupe => {
                     let mut seen = BTreeSet::new();
                     cur.retain(|(i, r)| {
-                        let key = r.data.to_string();
+                        // Sorted keys: rows differing only in key order are duplicates, as
+                        // they were before serde_json's preserve_order was linked (L0-WP10a).
+                        let key = crate::lanes::l0::canonical_json::to_string(&r.data);
                         if seen.insert(key) {
                             true
                         } else {
