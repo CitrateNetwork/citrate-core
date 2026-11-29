@@ -55,7 +55,22 @@ fn installed(dir: &Path) -> Installed {
         args_prefix: vec![prog.display().to_string()],
         pinned_file: prog.clone(),
         sha256: citrate_acp_host::registry::sha256_file(&prog).unwrap(),
+        // Never spawned in these tests: the pin is checked at spawn, not at prepare.
+        runtime: Some(RuntimePin { id: "node".into(), path: PathBuf::from("/usr/bin/node"), sha256: [0u8; 32], preload: None }),
     }
+}
+
+/// `/bin/sh` pinned as the interpreter of a spawned test launch (L1-WP13b part 1).
+fn sh_runtime() -> Option<RuntimePin> {
+    Some(RuntimePin { id: "sh".into(), path: PathBuf::from("/bin/sh"), sha256: citrate_acp_host::registry::sha256_file(Path::new("/bin/sh")).unwrap(), preload: None })
+}
+
+/// A native agent binary for a spawned test: a shebang script that is its own pinned file.
+fn native_script(path: &Path, body: &str) -> Installed {
+    use std::os::unix::fs::PermissionsExt as _;
+    std::fs::write(path, format!("#!/bin/sh\n{body}")).unwrap();
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    Installed { command: path.to_path_buf(), args_prefix: vec![], pinned_file: path.to_path_buf(), sha256: citrate_acp_host::registry::sha256_file(path).unwrap(), runtime: None }
 }
 
 fn all_files(dir: &Path) -> Vec<(PathBuf, String)> {
@@ -99,7 +114,7 @@ fn spawned_env_is_exactly_the_prepared_env() {
     let out = fx.0.join("env.txt");
     let script = fx.0.join("env.sh");
     std::fs::write(&script, format!("/usr/bin/env > {}\n", out.display())).unwrap();
-    let spec = AgentSpec { id: "codex".into(), command: PathBuf::from("/bin/sh"), args: vec![script.display().to_string()], pinned_file: script.clone(), sha256: citrate_acp_host::registry::sha256_file(&script).unwrap() };
+    let spec = AgentSpec { id: "codex".into(), command: PathBuf::from("/bin/sh"), args: vec![script.display().to_string()], pinned_file: script.clone(), sha256: citrate_acp_host::registry::sha256_file(&script).unwrap(), runtime: sh_runtime() };
     // The host's own checked launch (pin, cleared environment, new process group), on Tauri's
     // tokio runtime.
     tauri::async_runtime::block_on(async {
@@ -274,7 +289,7 @@ fn live_claude_agent_through_core_host_and_proxy() {
     let model = "claude-sonnet-5-5";
     let g = mint_agent_route(&proxy, &id, ProviderId::Vendor(Vendor::Anthropic), model, fx.0.join("route")).unwrap();
     let homes = fx.homes();
-    let inst = Installed { command: PathBuf::from(&node), args_prefix: vec![entry.display().to_string()], pinned_file: entry.clone(), sha256: citrate_acp_host::registry::sha256_file(&entry).unwrap() };
+    let inst = Installed { command: PathBuf::from(&node), args_prefix: vec![entry.display().to_string()], pinned_file: entry.clone(), sha256: citrate_acp_host::registry::sha256_file(&entry).unwrap(), runtime: Some(RuntimePin { id: "node".into(), path: PathBuf::from(&node), sha256: citrate_acp_host::registry::sha256_file(Path::new(&node)).unwrap(), preload: None }) };
     let node_dir = Path::new(&node).parent().unwrap().display().to_string();
     let inh = vec![("PATH".to_string(), format!("{node_dir}:/usr/bin:/bin")), ("LANG".into(), "C.UTF-8".into())];
     // Unchecked: this run is against a proxy build that serves /v1/messages (L1-WP12).
@@ -396,8 +411,7 @@ fn sign_out_during_a_start_stops_the_starting_agent_and_publishes_nothing() {
     let homes = fx.homes();
     let pidf = fx.0.join("pid");
     let script = fx.0.join("slow-agent.sh");
-    std::fs::write(&script, format!("echo $$ > {}\nexec sleep 300\n", pidf.display())).unwrap();
-    let inst = Installed { command: PathBuf::from("/bin/sh"), args_prefix: vec![script.display().to_string()], pinned_file: script.clone(), sha256: citrate_acp_host::registry::sha256_file(&script).unwrap() };
+    let inst = native_script(&script, &format!("echo $$ > {}\nexec sleep 300\n", pidf.display()));
     let l = prepare_launch(&homes, "goose", &inst, AGENTS_LOCK_JSON, inherited().into_iter(), None).unwrap();
     let starter = std::thread::spawn(move || start_session(l));
     let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
@@ -499,8 +513,7 @@ fn a_failed_start_removes_its_clean_worktree() {
     let homes = fx.homes();
     let (_w, ws) = workspace_repo("ws");
     let script = fx.0.join("exits.sh");
-    std::fs::write(&script, "exit 0\n").unwrap();
-    let inst = Installed { command: PathBuf::from("/bin/sh"), args_prefix: vec![script.display().to_string()], pinned_file: script.clone(), sha256: citrate_acp_host::registry::sha256_file(&script).unwrap() };
+    let inst = native_script(&script, "exit 0\n");
     let l = prepare_launch(&homes, "goose", &inst, AGENTS_LOCK_JSON, inherited().into_iter(), None).unwrap();
     assert!(open_session(&homes, l, &ws, true).is_err(), "an agent that exits is not a session");
     let left: Vec<_> = std::fs::read_dir(ws.join(".citrate").join("worktrees")).unwrap().flatten().map(|e| e.path()).collect();
@@ -519,4 +532,38 @@ fn ending_a_session_closes_its_worktree() {
     assert_eq!(end_session(&key), Some(Ok(Some(Closed::Removed))));
     assert!(!l.cwd.exists(), "the clean worktree is gone");
     assert_eq!(end_session(&key), None, "ended once");
+}
+
+// L1-WP13b part 1: the interpreter is pinned. The installed runtime must be the one the lock row
+// names: none for a native row, the named runtime for a Node row; a mismatch is refused.
+
+#[test]
+fn the_installed_runtime_must_be_the_one_the_lock_row_names() {
+    let fx = Fx::new();
+    let homes = fx.homes();
+    let prep = |id: &str, inst: &Installed| prepare_launch(&homes, id, inst, AGENTS_LOCK_JSON, inherited().into_iter(), None);
+    let node = installed(&fx.0);
+    prep("claude", &node).expect("a Node agent on the pinned node runtime");
+    let e = prep("claude", &Installed { runtime: None, ..node.clone() }).unwrap_err();
+    assert!(e.contains("node") && e.contains("none is installed"), "{e}");
+    let mut other = node.clone();
+    other.runtime.as_mut().unwrap().id = "deno".into();
+    let e = prep("claude", &other).unwrap_err();
+    assert!(e.contains("deno") && e.contains("node"), "{e}");
+    let e = prep("goose", &node).unwrap_err();
+    assert!(e.contains("native"), "{e}");
+    let bin = native_script(&fx.0.join("goose-bin"), "exit 0\n");
+    prep("goose", &bin).expect("a native agent runs its own binary");
+}
+
+#[test]
+fn a_spawn_with_an_unpinned_interpreter_is_refused() {
+    let fx = Fx::new();
+    let script = fx.0.join("entry.sh");
+    let marker = fx.0.join("ran");
+    std::fs::write(&script, format!("touch {}\n", marker.display())).unwrap();
+    let spec = AgentSpec { id: "codex".into(), command: PathBuf::from("/bin/sh"), args: vec![script.display().to_string()], pinned_file: script.clone(), sha256: citrate_acp_host::registry::sha256_file(&script).unwrap(), runtime: None };
+    let e = tauri::async_runtime::block_on(async { citrate_acp_host::process::launch(&spec, &[], &fx.0, &host_config().scan).map(|_| ()) }).unwrap_err();
+    assert!(e.contains("no pinned runtime"), "{e}");
+    assert!(!marker.exists(), "nothing ran");
 }
