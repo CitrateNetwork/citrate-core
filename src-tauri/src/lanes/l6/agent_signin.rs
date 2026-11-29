@@ -48,9 +48,16 @@ fn records_guard() -> std::sync::MutexGuard<'static, ()> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-/// Why Grok Build and Muse Code have no sign-in in 0.6.0.
-const NOT_IN_060_SET: &str =
-    "Not in the 0.6.0 agent set (owner decision 2026-11-28: Hermes, Codex, Claude Agent, Gemini CLI, goose)";
+/// Why Grok Build and Muse Code have no sign-in in this release. Provenance (kept out of member
+/// copy): the owner's 2026-11-28 0.6.0 ACP set is Hermes, Codex, Claude Agent, Gemini CLI and
+/// goose; Grok Build and Muse Code are conditional on a later decision, not dropped.
+const NOT_IN_THIS_RELEASE: &str =
+    "Sign-in for this agent is not available in this version of Core yet";
+
+/// Why Claude subscription sign-in is not offered. Provenance (kept out of member copy): owner
+/// answer L6-Q1, Anthropic API key only, pending the vendor's approval for third-party products.
+const CLAUDE_LOGIN_NOT_OFFERED: &str =
+    "Claude subscription sign-in is not available in Core; use an Anthropic API key in Settings › Models";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -130,10 +137,7 @@ pub(crate) const AGENTS: &[AgentRow] = &[
         id: "claude",
         vendor: "anthropic",
         offered: &[Method::NodeProxyKey],
-        not_offered: &[(
-            Method::VendorLogin,
-            "Claude subscription sign-in is not offered: Anthropic's Agent SDK terms need its approval for third-party products (owner L6-Q1: Anthropic API key only)",
-        )],
+        not_offered: &[(Method::VendorLogin, CLAUDE_LOGIN_NOT_OFFERED)],
         key: KeyNeed::One(Vendor::Anthropic),
         login_name: "",
         unsupported: None,
@@ -161,21 +165,21 @@ pub(crate) const AGENTS: &[AgentRow] = &[
         vendor: "xai",
         offered: &[],
         not_offered: &[
-            (Method::Oauth, NOT_IN_060_SET),
-            (Method::NodeProxyKey, NOT_IN_060_SET),
+            (Method::Oauth, NOT_IN_THIS_RELEASE),
+            (Method::NodeProxyKey, NOT_IN_THIS_RELEASE),
         ],
         key: KeyNeed::One(Vendor::Xai),
         login_name: "",
-        unsupported: Some(NOT_IN_060_SET),
+        unsupported: Some(NOT_IN_THIS_RELEASE),
     },
     AgentRow {
         id: "muse",
         vendor: "meta",
         offered: &[],
-        not_offered: &[(Method::NodeProxyKey, NOT_IN_060_SET)],
+        not_offered: &[(Method::NodeProxyKey, NOT_IN_THIS_RELEASE)],
         key: KeyNeed::One(Vendor::Meta),
         login_name: "",
-        unsupported: Some(NOT_IN_060_SET),
+        unsupported: Some(NOT_IN_THIS_RELEASE),
     },
 ];
 
@@ -229,6 +233,9 @@ pub(crate) struct Ctx<'a> {
     pub(crate) homes: &'a AgentHomes,
     /// Whether `provider-key:<vendor>` is in the keychain. Presence only.
     pub(crate) key_present: &'a dyn Fn(Vendor) -> bool,
+    /// Whether the in-process model proxy answered. When it did not, no key presence is known, so
+    /// a proxy-key agent reads `needs_review` with a proxy note instead of a missing-key note.
+    pub(crate) proxy_running: bool,
 }
 
 impl Ctx<'_> {
@@ -276,8 +283,10 @@ fn load(path: &Path) -> Result<Records, String> {
     }
     let bytes =
         std::fs::read(path).map_err(|e| format!("Agent sign-in records unreadable: {e}"))?;
-    let r: Records = serde_json::from_slice(&bytes)
-        .map_err(|e| format!("Agent sign-in records do not parse: {e}"))?;
+    // The parse error is not echoed: an invalid-type error quotes the file's value.
+    let r: Records = serde_json::from_slice(&bytes).map_err(|_| {
+        "Agent sign-in records do not parse; remove the file to reset the records".to_string()
+    })?;
     if r.version != RECORDS_VERSION {
         return Err(format!(
             "Agent sign-in records version {} is not {RECORDS_VERSION}",
@@ -335,10 +344,26 @@ fn view(ctx: &Ctx<'_>, aid: &AgentId, row: &AgentRow, rec: Option<&Record>) -> A
         v.note = Some("The recorded sign-in method is no longer offered; pick another".into());
         return v;
     }
+    let own_login = ctx.homes.home_status(aid).own_login_present;
     match rec.active {
         Method::NodeProxyKey => {
             v.credential_location = CredentialLocation::OsKeychain;
-            if ctx.key_ok(row.key) {
+            if !ctx.proxy_running {
+                v.status = Status::NeedsReview;
+                v.note = Some(
+                    "The node's model proxy is not running, so the key cannot be checked; restart Core"
+                        .into(),
+                );
+            } else if own_login == Some(true) {
+                // A vendor sign-in left in the home from an earlier vendor_login: the agent may
+                // still use it, so the record alone does not say which credential it signs in with.
+                v.status = Status::NeedsReview;
+                v.note = Some(format!(
+                    "This agent's own {} sign-in is still in its folder and it may use that \
+                     instead of your key; remove the sign-in, then pick the key again",
+                    row.login_name
+                ));
+            } else if ctx.key_ok(row.key) {
                 v.status = Status::SignedIn;
                 v.note = Some(format!(
                     "Uses your {} key through the node's model proxy; the key stays in the OS keychain",
@@ -352,10 +377,17 @@ fn view(ctx: &Ctx<'_>, aid: &AgentId, row: &AgentRow, rec: Option<&Record>) -> A
                 ));
             }
         }
-        Method::VendorLogin | Method::Oauth => {
+        // Unreachable today (no row offers `oauth`, and an unoffered record returns above). The
+        // spec keeps an OAuth credential in the OS keychain, so it is reported there.
+        Method::Oauth => {
+            v.credential_location = CredentialLocation::OsKeychain;
+            v.status = Status::NeedsReview;
+            v.note = Some("This sign-in method is not available in this version of Core".into());
+        }
+        Method::VendorLogin => {
             v.credential_location = CredentialLocation::AppDataVendorFile;
             let kept = "kept in this agent's own folder in Core's app data";
-            match ctx.homes.home_status(aid).own_login_present {
+            match own_login {
                 Some(true) => {
                     v.status = Status::SignedIn;
                     v.note = Some(format!("Signed in with {}; {kept}", row.login_name));
@@ -408,6 +440,11 @@ pub(crate) fn start(ctx: &Ctx<'_>, id: &str, method: &str) -> Result<AgentSignIn
     }
     match m {
         Method::NodeProxyKey => {
+            if !ctx.proxy_running {
+                return Err(
+                    "The node's model proxy is not running; restart Core and try again".into(),
+                );
+            }
             if !ctx.key_ok(row.key) {
                 return Err(format!(
                     "Add your {} key in Settings › Models first",
@@ -415,9 +452,10 @@ pub(crate) fn start(ctx: &Ctx<'_>, id: &str, method: &str) -> Result<AgentSignIn
                 ));
             }
         }
-        Method::VendorLogin | Method::Oauth => {
+        Method::VendorLogin => {
             ctx.homes.ensure_home(&aid).map_err(String::from)?;
         }
+        Method::Oauth => return Err("unsupported: not offered for this agent".into()),
     }
     let _guard = records_guard();
     let mut recs = load(ctx.records)?;
@@ -434,19 +472,26 @@ pub(crate) fn start(ctx: &Ctx<'_>, id: &str, method: &str) -> Result<AgentSignIn
 
 /// `agent_signin_remove`: sign the agent out through L1 (its routes revoked, its own home emptied
 /// when it has one), then drop its record. The keychain is never touched.
+///
+/// Emptying the home is L1's sign-out: for every agent with a home, including a proxy-key agent
+/// such as Claude Agent after a launch, the whole home goes (its settings and sessions too), not
+/// only a credential. The Agents tab copy (WP11a) must say so.
+///
+/// The records file is read before anything is signed out, so a records file that does not load
+/// refuses the removal with nothing changed.
 pub(crate) fn remove(
     ctx: &Ctx<'_>,
     proxy: Option<&ModelProxy>,
     id: &str,
 ) -> Result<AgentSignInView, String> {
     let (aid, row) = known(id)?;
+    let _guard = records_guard();
+    let mut recs = load(ctx.records)?;
     if ctx.homes.home_status(&aid).home_exists {
         agent_auth::sign_out_at(ctx.homes, proxy, row.id).map_err(String::from)?;
     } else {
         agent_auth::revoke_agent_routes(proxy, &aid);
     }
-    let _guard = records_guard();
-    let mut recs = load(ctx.records)?;
     if recs.agents.remove(row.id).is_some() {
         save(ctx.records, &recs)?;
     }
@@ -472,6 +517,7 @@ fn with_app<T: Send + 'static>(
                 records: &records,
                 homes: &homes,
                 key_present: &present,
+                proxy_running: proxy.is_some(),
             },
             proxy.as_deref(),
         )

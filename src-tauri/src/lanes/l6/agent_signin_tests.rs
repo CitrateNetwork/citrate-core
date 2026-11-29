@@ -25,6 +25,7 @@ fn fake_login() -> String {
 struct Fx {
     root: PathBuf,
     keys: RefCell<Vec<Vendor>>,
+    proxy_running: std::cell::Cell<bool>,
 }
 
 impl Fx {
@@ -39,6 +40,7 @@ impl Fx {
         Fx {
             root: root.canonicalize().expect("canonical temp dir"),
             keys: RefCell::new(Vec::new()),
+            proxy_running: std::cell::Cell::new(true),
         }
     }
     fn homes(&self) -> AgentHomes {
@@ -60,6 +62,7 @@ impl Fx {
             records: &self.records(),
             homes: &homes,
             key_present: &present,
+            proxy_running: self.proxy_running.get(),
         })
         .expect("list")
     }
@@ -71,6 +74,7 @@ impl Fx {
                 records: &self.records(),
                 homes: &homes,
                 key_present: &present,
+                proxy_running: self.proxy_running.get(),
             },
             id,
             method,
@@ -84,6 +88,7 @@ impl Fx {
                 records: &self.records(),
                 homes: &homes,
                 key_present: &present,
+                proxy_running: self.proxy_running.get(),
             },
             None,
             id,
@@ -322,6 +327,7 @@ fn a_records_file_with_an_extra_field_is_refused() {
         records: &fx.records(),
         homes: &homes,
         key_present: &present,
+        proxy_running: true,
     })
     .expect_err("an unknown field never loads");
     assert!(err.contains("sign-in records"), "{err}");
@@ -447,8 +453,37 @@ fn a_records_parse_error_does_not_echo_file_values() {
         records: &fx.records(),
         homes: &homes,
         key_present: &present,
+        proxy_running: true,
     })
     .expect_err("a wrong type never loads");
     assert!(err.contains("sign-in records"), "{err}");
     assert!(!err.contains("tampered-marker-value"), "{err}");
+}
+
+#[test]
+fn proxy_not_running_is_said_not_read_as_missing_key() {
+    let fx = Fx::new();
+    fx.with_key(Vendor::Anthropic);
+    fx.start("claude", "node_proxy_key").expect("claude key");
+
+    // The proxy is down: key presence is unknown, and the note says that, not "no key".
+    fx.proxy_running.set(false);
+    let v = fx.view("claude");
+    assert_eq!(v.status, Status::NeedsReview);
+    let note = v.note.expect("a note");
+    assert!(note.contains("model proxy is not running"), "{note}");
+    assert!(!note.contains("No Anthropic key"), "{note}");
+    assert_member_copy(&note);
+
+    // A start that needs the key is refused with the same reason.
+    let err = fx
+        .start("claude", "node_proxy_key")
+        .expect_err("refused while the proxy is down");
+    assert!(err.contains("model proxy is not running"), "{err}");
+
+    // A vendor login does not need the proxy.
+    assert!(fx.start("codex", "vendor_login").is_ok());
+
+    fx.proxy_running.set(true);
+    assert_eq!(fx.view("claude").status, Status::SignedIn);
 }
