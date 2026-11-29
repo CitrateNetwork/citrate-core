@@ -133,8 +133,10 @@ describe("L4-WP07: group display names", () => {
     expect(cleanName("A\u2028na\u2029")).toBe("Ana");
     expect(cleanName("\u3164")).toBeNull();
     expect(cleanName("\u115F\u1160")).toBeNull();
-    // At most two combining marks per character.
-    expect(cleanName("a\u0301\u0302\u0303\u0304b")).toBe("a\u0301\u0302b".normalize("NFC"));
+    // At most three combining marks in a row; ordinary Vietnamese and Devanagari stay as written.
+    expect(cleanName("a\u0301\u0302\u0303\u0304\u0305b")).toBe("a\u0301\u0302\u0303b".normalize("NFC"));
+    expect(cleanName("Nguy\u1ec5n")).toBe("Nguy\u1ec5n");
+    expect(cleanName("\u0915\u094d\u0937\u093f")).toBe("\u0915\u094d\u0937\u093f");
   });
 
   it("a_name_that_collides_shows_the_address_in_the_sub_line", () => {

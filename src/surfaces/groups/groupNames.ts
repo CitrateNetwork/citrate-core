@@ -20,15 +20,44 @@ import { canNick } from "./memberRoles";
 
 export const NAME_MAX = 40;
 
-// C0/C1 controls, bidi embeddings, overrides and isolates, zero-width and BOM characters.
-const UNSAFE = /[\u0000-\u001f\u007f-\u009f​-‏‪-‮⁠-⁤⁦-⁩﻿]/g;
+// C0/C1 controls, the soft hyphen, the Arabic letter mark, Hangul fillers, the Mongolian vowel
+// separator, zero-width, line and paragraph separators, bidi embeddings, overrides and isolates,
+// invisible operators and the BOM: characters that hide, reorder or blank a name.
+const UNSAFE = /[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u115f\u1160\u180e\u200b-\u200f\u2028-\u202e\u2060-\u2064\u2066-\u2069\u3164\ufeff\uffa0]/g;
+// More than three combining marks in a row only stacks (and overflows the row). Three keeps every
+// script's ordinary sequences (Vietnamese, Thai, Devanagari) intact.
+const MARK_RUN = /(\p{M}{3})\p{M}+/gu;
+// Look-alike letters (Cyrillic, Greek, small capitals) folded to the Latin letter they imitate, so
+// the checks below see what a reader sees. Full-width forms are folded by NFKC first.
+const CONFUSABLE: Record<string, string> = { "\u0430": "a", "\u0435": "e", "\u043e": "o", "\u0440": "p", "\u0441": "c", "\u0443": "y", "\u0445": "x", "\u0456": "i", "\u0458": "j", "\u0455": "s", "\u0501": "d", "\u051b": "q", "\u051d": "w", "\u04bb": "h", "\u0432": "b", "\u03bf": "o", "\u03b1": "a", "\u03b5": "e", "\u03b9": "i", "\u03bd": "v", "\u03c5": "u", "\u03c1": "p", "\u03c4": "t", "\u03ba": "k", "\u03c7": "x", "\u0391": "a", "\u0392": "b", "\u0395": "e", "\u039f": "o", "\u03a5": "y", "\u03a7": "x", "\u0131": "i", "\u0261": "g", "\u1d00": "a", "\u1d07": "e", "\u1d0f": "o", "\u1d1c": "u" };
+const QUOTES = /["\u201c\u201d\u201e\u201f\u2033\u02ba\u02dd\u030b]/;
+// Words that read as a role, the agent or a verification, and "you" (the viewer's own label).
+const RESERVED = /(^|[^a-z])(you|owner|admin|admins|member|guest|readonly|read-only|agent|hermes|verified|moderator)([^a-z]|$)/;
 
-/** A name as shown: NFC, unsafe characters removed, trimmed, 1 to 40 characters; else null. */
+/** What a reader sees, for the checks: NFKC, lower case, look-alikes folded, spacing collapsed. */
+function skeleton(v: string): string {
+  const k = v.normalize("NFKC").toLowerCase();
+  return [...k].map((c) => CONFUSABLE[c] ?? c).join("").replace(/\s+/g, " ").trim();
+}
+
+/** Whether `v` could read as another label: "You", an @handle, a quoted nickname, a role or reserved
+ *  word, or an address (0x plus hex, or 40 hex). */
+function shapedLikeLabel(v: string): boolean {
+  const k = skeleton(v);
+  const tight = k.replace(/ /g, "");
+  if (k.startsWith("@") || QUOTES.test(k)) return true;
+  if (RESERVED.test(k) || RESERVED.test(tight)) return true;
+  return /0x[0-9a-f]{4,}/.test(tight) || /[0-9a-f]{40}/.test(tight);
+}
+
+/** A name as shown: unsafe characters removed, at most three marks in a row, NFC, spacing
+ *  collapsed, 1 to 40 characters, and not shaped like another label; else null. */
 export function cleanName(raw: unknown): string | null {
   if (typeof raw !== "string") return null;
-  const v = raw.normalize("NFC").replace(UNSAFE, "").trim();
+  const v = raw.normalize("NFD").replace(UNSAFE, "").replace(MARK_RUN, "$1").normalize("NFC").replace(/\s+/g, " ").trim();
   const len = [...v].length;
-  return len >= 1 && len <= NAME_MAX ? v : null;
+  if (len < 1 || len > NAME_MAX) return null;
+  return shapedLikeLabel(v) ? null : v;
 }
 
 export const encodeName = (name: string): string => NAME_MSG_PREFIX + JSON.stringify({ name });
@@ -108,10 +137,25 @@ export function displayNameOf(
   const face = ctx.faces[a];
   const handle = face ? `@${face.handle}` : "";
   const subParts: string[] = [];
+  // Two members with the same name (or a name equal to another member's handle) show their
+  // addresses, so a look-alike is visible without hovering.
+  const collides = (v: string): boolean => {
+    const k = v.toLowerCase();
+    const others = new Set<string>([...ctx.roster.map((r) => r.address.toLowerCase()), ...ctx.assertions.names.keys()]);
+    others.delete(a);
+    for (const o of others) {
+      const seatO = ctx.roster.find((r) => r.address.toLowerCase() === o);
+      const nameO = cleanName(seatO?.name) ?? ctx.assertions.names.get(o) ?? null;
+      const handleO = ctx.faces[o]?.handle;
+      if ((nameO && nameO.toLowerCase() === k) || (handleO && handleO.toLowerCase() === k)) return true;
+    }
+    return false;
+  };
   if (nick) subParts.push(`nickname set by ${ctx.me && nick.by === ctx.me ? "you" : shortAddr(nick.by)}`);
   if (name || nick) {
     if (face) subParts.push(`${handle} on ${face.network}`);
     const primary = name && nick ? `${name} "${nick.nick}"` : name ? name : `"${(nick as { nick: string }).nick}"`;
+    if ((name && collides(name)) || (nick && collides(nick.nick))) subParts.push(shortAddr(address));
     const source = rosterName || rosterNickOk ? "roster" : "control";
     return { primary, sub: subParts.join(" · "), source };
   }
