@@ -960,11 +960,24 @@ fn one_session_cannot_take_every_connection() {
             })
         })
         .collect();
+    // The probe runs one hook at a time, so the others wait inside the core holding their slot.
+    let held = || {
+        gw.running
+            .lock()
+            .unwrap()
+            .get("sess-busy")
+            .copied()
+            .unwrap_or(0)
+    };
     let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    while entered.load(Ordering::SeqCst) < MAX_PER_SESSION && std::time::Instant::now() < end {
+    while held() < MAX_PER_SESSION && std::time::Instant::now() < end {
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
-    assert_eq!(entered.load(Ordering::SeqCst), MAX_PER_SESSION);
+    assert_eq!(held(), MAX_PER_SESSION);
+    assert!(
+        entered.load(Ordering::SeqCst) >= 1,
+        "a call is inside the node core"
+    );
     let r = gw.handle(
         PORT,
         &post(Some(a.expose()), &rpc("tools/list", json!({})), &[]),

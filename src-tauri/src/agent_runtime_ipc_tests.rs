@@ -671,7 +671,7 @@ fn bearer_revoked_on_session_close() {
     }
     // A start that fails at session/new: its bearer never outlives the failure.
     let (r, seen, _c) = start_seen("acpgw-fail", &[("ACP_TEST_AGENT_NEW_ERROR", "echo")]);
-    let e = r.err().expect("refused");
+    let e = r.expect_err("refused");
     assert!(e.reason.contains("session/new failed") && !has_gateway_bearer(&e.reason), "{}", e.reason);
     let (url, bearer) = url_and_bearer(&seen);
     assert_eq!(gateway_post(&url, &bearer).0, 401, "revoked when the start fails");

@@ -175,7 +175,9 @@ fn the_node_toggle_is_the_node_mcp_switch_and_fails_closed() {
     assert!(node_toggle_of(&state), "on");
     std::fs::write(&cfg, r#"{"enabled": false}"#).expect("write");
     assert!(!node_toggle_of(&state));
-    for unreadable in ["", "not json", r#"{"enabled": "yes"}"#, "[true]"] {
+    // The same parse the 47204 listener uses (serde also reads `[true]` as the struct's tuple
+    // form, so that counts as on for both).
+    for unreadable in ["", "not json", r#"{"enabled": "yes"}"#, r#"{"enabled": 1}"#] {
         std::fs::write(&cfg, unreadable).expect("write");
         assert!(!node_toggle_of(&state), "unreadable {unreadable:?}: off");
     }
