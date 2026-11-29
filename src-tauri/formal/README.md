@@ -54,11 +54,11 @@ named action is never taken, unless the module marks it `\* COVERAGE-EXEMPT:`.
 `python3 src-tauri/formal/tlc_expect.py --self-test` checks both scripts. Set `TLA_JAR_SHA256` to
 pin the jar.
 
-CI (`.github/workflows/tla-models.yml`, SCL-S13.4, LQ-WP09) checks every spec with a config that
-carries an `EXPECT` line, on tla2tools.jar v1.7.4 (TLC 2.19) pinned by SHA-256. A plan job runs the
-self-tests, the frame lint over every module here and `tlc_expect.py --plan-only` (a named spec
-with no configs, or a config of a checked spec without an `EXPECT` line or with a directive that
-does not resolve, fails before TLC runs). It then picks the specs the change touches from the
+CI (`.github/workflows/tla-models.yml`, SCL-S13.4, LQ-WP09) checks every module here, on
+tla2tools.jar v1.7.4 (TLC 2.19) pinned by SHA-256. A plan job runs the self-tests, the frame lint
+over every module here and `tlc_expect.py --all-specs --plan-only` (a module with no `EXPECT`
+config that no checked module `EXTENDS`, or a config without an `EXPECT` line or with a directive
+that does not resolve, fails before TLC runs). It then picks the specs the change touches from the
 code-path map below (`--select`), and one job per spec runs them. A pull request, a push and a
 merge group run the default tier; the nightly schedule and a manual run add `TIER: nightly`
 configs. To bump TLC, change `TLA_VERSION` and `TLA_JAR_SHA256` together after a local run of the
@@ -252,7 +252,9 @@ formal-methods row is open), and every signature is still HIC-1. The spec is the
   exemption on 2026-09-30 (ADR sign-off block), so this config checks the accepted reading;
   the other configs keep the strict rule, which is the stronger property.
 - `WebSigningBudget_Live.cfg`: liveness (`FallThroughLive`) without symmetry, smaller bounds.
-- `WebSigningBudget_mutants.py`: the mutation check (below).
+- `WebSigningBudget_MutM01.cfg` to `_MutM23.cfg`: the mutation check (below), one config per
+  mutant (LQ-WP09; it was `WebSigningBudget_mutants.py`). `_X402`, `_O3` and `_Live` are
+  `TIER: nightly`: the scheduled job runs them, a pull request does not.
 
 ## What is modelled
 

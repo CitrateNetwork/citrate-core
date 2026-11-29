@@ -3,8 +3,9 @@ name: tla models
 # SCL-S13.4 (core#345, sprint-scl-s1-theory), widened by LQ-WP09: TLC in CI for every spec in
 # src-tauri/formal. tlc_expect.py checks each config against its EXPECT line: green configs must
 # pass with every named action taken (-coverage), each mutant must fail on its named property,
-# and each reachability witness must be violated. `--plan-only` fails before TLC if a config of a
-# checked spec has no EXPECT line or a directive that does not resolve.
+# and each reachability witness must be violated. `--all-specs --plan-only` fails before TLC if a
+# module has no EXPECT configs and no module with them EXTENDS it, or if a config has no EXPECT
+# line or a directive that does not resolve.
 #
 # Which specs run (LQ-WP09; the code-path map in src-tauri/formal/README.md is the one source):
 #   - pull_request, push, merge_group: the specs whose own files or mapped sources the change
@@ -127,8 +128,8 @@ jobs:
           # shellcheck disable=SC2086
           python3 tla_frame_lint.py $specs
 
-      - name: Every spec with EXPECT configs plans, every directive resolves (no TLC)
-        run: python3 src-tauri/formal/tlc_expect.py --all --plan-only
+      - name: Every module has EXPECT configs and every directive resolves (no TLC)
+        run: python3 src-tauri/formal/tlc_expect.py --all-specs --plan-only
 
       - name: Select the specs this change runs
         id: select
