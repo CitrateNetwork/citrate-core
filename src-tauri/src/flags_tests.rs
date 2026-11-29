@@ -759,6 +759,10 @@ fn a_macro_that_shadows_a_listed_macro_is_refused_crate_wide() {
         "macro_rules! def { ($n:ident) => { macro_rules! $n { () => {}; } }; }\ndef!(trace);\n",
         "include!(\"../review_macros.inc\");\n",
         "include!(concat!(env!(\"OUT_DIR\"), \"/gen.rs\"));\n",
+        // Review round 4: a renamed include, and a .rs include outside the scanned tree.
+        "use std::include as inc;\ninc!(\"x.inc\");\n",
+        "include!(\"../review_out.rs\");\n",
+        "include!(\"/etc/x.rs\");\n",
     ] {
         let lib = ("src-tauri/src/lib.rs".to_string(), other.to_string());
         let found = flags::mismatches(&t, &[alpha.clone(), lib]);
@@ -933,6 +937,137 @@ fn the_release_check_is_compiled_into_every_build() {
         .collect();
     assert_eq!(calls.len(), 1, "one release_values! call");
     assert!(calls[0].attrs.is_empty(), "the call has no cfg");
+}
+
+/// Review round 4 (#974): each flag file is mounted by one plain `mod` line in its parent, so no
+/// wrapper module or path swap can give the file a scope the source check does not see. A new
+/// Rust flag file adds its line here.
+#[test]
+fn each_flag_file_is_mounted_by_one_plain_mod_line() {
+    // (flag file, parent file, module name, the one `#[path]` it may carry)
+    let mounts = [
+        (
+            "src-tauri/src/hermes_mcp.rs",
+            "src-tauri/src/lib.rs",
+            "hermes_mcp",
+            None,
+        ),
+        (
+            "src-tauri/src/cluster_mesh.rs",
+            "src-tauri/src/lib.rs",
+            "cluster_mesh",
+            None,
+        ),
+        (
+            "src-tauri/src/oauth_client/mod.rs",
+            "src-tauri/src/connections.rs",
+            "oauth_client",
+            Some("oauth_client/mod.rs"),
+        ),
+    ];
+    let mut files: Vec<&str> = mounts.iter().map(|m| m.0).collect();
+    files.sort();
+    let t = table();
+    let mut wheres: Vec<&str> = t
+        .flags
+        .iter()
+        .filter(|r| !r.table_only())
+        .map(|r| r.where_.as_str())
+        .collect();
+    wheres.sort();
+    wheres.dedup();
+    assert_eq!(files, wheres, "one mount per Rust flag file");
+    for (file, parent, name, path) in mounts {
+        let src = std::fs::read_to_string(repo_root().join(parent)).expect("read parent");
+        let parsed = syn::parse_file(&src).expect("parent parses");
+        let decls: Vec<&syn::ItemMod> = parsed
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                syn::Item::Mod(m) if m.ident == name => Some(m),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(decls.len(), 1, "{parent} declares mod {name} once ({file})");
+        let d = decls[0];
+        assert!(d.content.is_none(), "{name} is its own file");
+        for a in &d.attrs {
+            if a.path().is_ident("doc") {
+                continue;
+            }
+            let ok_path = matches!((&a.meta, path),
+                (syn::Meta::NameValue(nv), Some(want)) if nv.path.is_ident("path")
+                    && matches!(&nv.value, syn::Expr::Lit(l)
+                        if matches!(&l.lit, syn::Lit::Str(s) if s.value() == want)));
+            assert!(
+                ok_path,
+                "mod {name} in {parent} carries only its own #[path]"
+            );
+        }
+        // No `path = ".."` anywhere in the crate (cfg_attr included) names the flag file, beyond
+        // its own mount: a wrapper module could otherwise mount it a second time.
+        let rel = file.trim_start_matches("src-tauri/src/");
+        let named: usize = sources()
+            .iter()
+            .map(|(_, text)| path_literals_naming(text, rel))
+            .sum();
+        assert_eq!(
+            named,
+            usize::from(path.is_some()),
+            "#[path] attributes that name {rel}"
+        );
+    }
+}
+
+/// How many `path = "<literal>"` token runs in `src` could name `rel` (a path under
+/// src-tauri/src/): the literal's last component is `rel`'s file name and, for a `mod.rs`, its
+/// component before it (when there is one) is `rel`'s directory. Fails closed on `.` and `..`.
+fn path_literals_naming(src: &str, rel: &str) -> usize {
+    use proc_macro2::TokenTree;
+    fn walk(ts: proc_macro2::TokenStream, want: &[&str], n: &mut usize) {
+        let tts: Vec<TokenTree> = ts.into_iter().collect();
+        for (k, tt) in tts.iter().enumerate() {
+            if let TokenTree::Group(g) = tt {
+                walk(g.stream(), want, n);
+                continue;
+            }
+            let is_path = matches!(tt, TokenTree::Ident(i) if i == "path");
+            let eq = matches!(tts.get(k + 1), Some(TokenTree::Punct(p)) if p.as_char() == '=');
+            let Some(TokenTree::Literal(l)) = tts.get(k + 2) else {
+                continue;
+            };
+            if !(is_path && eq) {
+                continue;
+            }
+            let text = l.to_string();
+            let lit = text
+                .trim_start_matches('r')
+                .trim_matches('#')
+                .trim_matches('"');
+            let comps: Vec<&str> = lit
+                .split(['/', '\\'])
+                .filter(|c| !c.is_empty() && *c != ".")
+                .collect();
+            let last = comps.last().copied().unwrap_or("");
+            let hit = match want {
+                [.., dir, "mod.rs"] => {
+                    last == "mod.rs"
+                        && comps
+                            .len()
+                            .checked_sub(2)
+                            .and_then(|j| comps.get(j))
+                            .is_none_or(|c| c == dir || *c == "..")
+                }
+                [.., name] => last == *name,
+                [] => false,
+            };
+            *n += usize::from(hit || comps.contains(&".."));
+        }
+    }
+    let want: Vec<&str> = rel.split('/').collect();
+    let mut n = 0;
+    walk(src.parse().expect("source lexes"), &want, &mut n);
+    n
 }
 
 /// The Gherkin above on a scratch tree: a flipped flag fails without a verified record.

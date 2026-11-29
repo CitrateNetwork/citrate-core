@@ -282,9 +282,9 @@ fn is_cfg_test(attrs: &[syn::Attribute]) -> bool {
 /// are literals): what could change a bare listed macro or a [`USE_CRATES`] path in a flag's
 /// file. A `macro_rules!` with a reserved name (textual scope reaches every module declared
 /// after it) or with a name a macro fills in (`macro_rules! $n`), any `macro_use`,
-/// `extern crate self`, `extern crate .. as` a [`USE_CRATES`] name, and an include of anything
-/// but a literal `.rs` path (other text is never scanned). A source that does not lex is
-/// refused.
+/// `extern crate self`, `extern crate .. as` a [`USE_CRATES`] name, an include of anything but
+/// a literal `.rs` path under `src-tauri/src/` (other text is never scanned), and `include`
+/// used other than as a call. A source that does not lex is refused.
 pub(crate) fn macro_shadows(sources: &[(String, String)]) -> Vec<String> {
     fn walk(file: &str, tokens: proc_macro2::TokenStream, out: &mut Vec<String>) {
         use proc_macro2::TokenTree;
@@ -314,9 +314,13 @@ pub(crate) fn macro_shadows(sources: &[(String, String)]) -> Vec<String> {
                         "{file}: a macro_rules! whose name is not written out (a macro that defines macros)"
                     )),
                 },
-                // Included text is only scanned when it is one of the `.rs` sources (kit's K6 test
-                // keeps every include inside the source tree): refuse any other target.
-                Some("include") if punct(k + 1, '!') => {
+                // Included text is scanned only when it is one of the sources: a literal `.rs`
+                // path that stays under src-tauri/src/. `include` not followed by `!` is a rename
+                // (`use std::include as inc;`) that would hide later calls from this scan.
+                Some("include") if !punct(k + 1, '!') => out.push(format!(
+                    "{file}: `include` used other than as a call (a renamed include)"
+                )),
+                Some("include") => {
                     let target = match tts.get(k + 2) {
                         Some(TokenTree::Group(g)) => {
                             let inner: Vec<TokenTree> = g.stream().into_iter().collect();
@@ -327,12 +331,14 @@ pub(crate) fn macro_shadows(sources: &[(String, String)]) -> Vec<String> {
                         }
                         _ => None,
                     };
-                    let rs = target
+                    let in_tree = target
                         .as_deref()
-                        .is_some_and(|t| t.starts_with('"') && t.ends_with(".rs\""));
-                    if !rs {
+                        .and_then(|t| t.strip_prefix('"')?.strip_suffix('"'))
+                        .and_then(|t| resolve_beside(file, t))
+                        .is_some_and(|p| p.starts_with("src-tauri/src/") && p.ends_with(".rs"));
+                    if !in_tree {
                         out.push(format!(
-                            "{file}: an include of something other than a literal .rs path"
+                            "{file}: an include of something other than a literal .rs path under src-tauri/src/"
                         ));
                     }
                 }
@@ -360,6 +366,26 @@ pub(crate) fn macro_shadows(sources: &[(String, String)]) -> Vec<String> {
         }
     }
     out
+}
+
+/// `rel` resolved against the directory of the repo-relative `file`, with `.` and `..` applied;
+/// `None` for an absolute path, a backslash, or a `..` above the repo root.
+fn resolve_beside(file: &str, rel: &str) -> Option<String> {
+    if rel.starts_with('/') || rel.contains('\\') {
+        return None;
+    }
+    let mut parts: Vec<&str> = file.split('/').collect();
+    parts.pop();
+    for seg in rel.split('/') {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                parts.pop()?;
+            }
+            s => parts.push(s),
+        }
+    }
+    Some(parts.join("/"))
 }
 
 fn unraw_text(s: &str) -> String {
