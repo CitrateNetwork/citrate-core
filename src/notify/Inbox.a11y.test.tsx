@@ -1,0 +1,91 @@
+// L3-WP15: the inbox panel and its bell (design board 08). A list with real list semantics, a
+// filter for all, waiting and mentions, keyboard reachable rows that open the surface where the
+// member acts, and a polite live region that announces new waiting items. The bell counts unread
+// items and says how many wait on the member.
+import { act } from "react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { axeFindings, cleanupMounted, mount } from "../a11y/axeHarness";
+import type { InboxItem } from "./types";
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+const item = (sourceId: string, key: string, patch: Partial<InboxItem> = {}): InboxItem => ({
+  id: `${sourceId}:${key}`, kind: "node", title: "Storage failed", detail: "Storage failed (exit 1).", at: 1_000, route: "node/services", sourceId, sticky: false, read: false, ...patch,
+});
+const go = vi.fn();
+
+beforeEach(() => {
+  localStorage.clear();
+  vi.resetModules();
+  go.mockReset();
+});
+afterEach(() => {
+  cleanupMounted();
+  document.body.innerHTML = "";
+});
+
+async function load() {
+  const m = await import("./inboxSlice");
+  const { Inbox } = await import("./Inbox");
+  const { InboxBell } = await import("./InboxBell");
+  m.pushItems("approvals", [item("approvals", "x", { kind: "waiting", sticky: true, title: "Your agent asks to run a command", route: "hermes/work", at: 3_000 })]);
+  m.pushItems("node", [item("node", "n", { at: 2_000 })]);
+  return { m, Inbox, InboxBell };
+}
+
+describe("Inbox", () => {
+  it("lists_items_newest_first_with_list_semantics_and_no_axe_violations", async () => {
+    const { Inbox } = await load();
+    const h = mount(<Inbox go={go} />);
+    const rows = [...h.host.querySelectorAll('ul[aria-label="Inbox items"] > li')];
+    expect(rows.map((r) => r.querySelector("button")?.textContent)).toEqual([expect.stringContaining("Your agent asks to run a command"), expect.stringContaining("Storage failed")]);
+    expect(await axeFindings(h.host)).toEqual([]);
+  });
+
+  it("filter_waiting_shows_only_waiting_items", async () => {
+    const { Inbox } = await load();
+    const h = mount(<Inbox go={go} />);
+    const waiting = [...h.host.querySelectorAll<HTMLButtonElement>("button[aria-pressed]")].find((b) => b.textContent?.startsWith("Waiting on you"));
+    act(() => waiting?.click());
+    expect(waiting?.getAttribute("aria-pressed")).toBe("true");
+    expect(h.host.querySelectorAll('ul[aria-label="Inbox items"] > li')).toHaveLength(1);
+  });
+
+  it("a_row_opens_its_route_and_marks_it_read_without_removing_a_waiting_item", async () => {
+    const { m, Inbox } = await load();
+    const h = mount(<Inbox go={go} />);
+    const first = h.host.querySelector<HTMLButtonElement>('ul[aria-label="Inbox items"] > li button');
+    act(() => first?.click());
+    expect(go).toHaveBeenCalledWith("hermes/work");
+    expect(m.inboxItems().find((i) => i.id === "approvals:x")).toMatchObject({ read: true });
+  });
+
+  it("empty_inbox_says_so", async () => {
+    const { Inbox } = await import("./Inbox");
+    const h = mount(<Inbox go={go} />);
+    expect(h.host.textContent).toContain("Nothing here yet.");
+  });
+
+  it("announces_new_waiting_items_politely", async () => {
+    const { m, Inbox } = await load();
+    const h = mount(<Inbox go={go} />);
+    const live = h.host.querySelector('[aria-live="polite"]');
+    expect(live?.textContent).toBe("");
+    act(() => m.pushItems("approvals", [item("approvals", "x", { kind: "waiting", sticky: true, route: "hermes/work" }), item("approvals", "y", { kind: "waiting", sticky: true, route: "hermes/work" })]));
+    expect(live?.textContent).toBe("1 new item waiting on you.");
+  });
+});
+
+describe("InboxBell", () => {
+  it("counts_unread_and_opens_the_inbox", async () => {
+    const { m, InboxBell } = await load();
+    const h = mount(<InboxBell go={go} />);
+    const bell = h.host.querySelector<HTMLButtonElement>("button[aria-expanded]");
+    expect(bell?.getAttribute("aria-label")).toBe("Inbox, 2 unread, 1 waiting on you");
+    act(() => bell?.click());
+    expect(h.host.querySelector('ul[aria-label="Inbox items"]')).not.toBeNull();
+    act(() => m.markAllRead());
+    expect(bell?.getAttribute("aria-label")).toBe("Inbox, 0 unread, 1 waiting on you");
+    expect(await axeFindings(h.host)).toEqual([]);
+  });
+});
