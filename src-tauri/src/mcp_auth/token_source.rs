@@ -30,7 +30,9 @@
 //!   `"revoked": true` answer is a confirmed revoke) and clears the slot whatever the answer.
 
 use super::discovery::parse_www_authenticate;
-use super::flow::{client_fields, post_token_form, relay_err, split_scopes, Grant};
+use super::flow::{
+    client_fields, parse_grant_for, relay_err, send_token_form, split_scopes, Grant,
+};
 use super::http::{self, McpHttp, Request};
 use super::registration::{self, Client};
 use super::store::{self, TokenRecord};
@@ -145,6 +147,11 @@ enum Refused {
     /// The server refused the refresh token itself (`invalid_grant`, RFC 6749 section 5.2; the
     /// relay's 400): it is dropped from the record.
     Dead,
+    /// A 2xx answer that is not a usable grant (not JSON, a blank access token, a `token_type`
+    /// that is not accepted, `flow::accepts_token_type`). The provider may have rotated the
+    /// refresh token while answering, so the sealed one is treated as consumed: dropped from the
+    /// record, and marked so it is never sent again even if that write fails.
+    Unparsed,
     /// Anything else (a 5xx or other non-OAuth answer, 429, no client, no relay session): the
     /// member is asked to reconnect, and the refresh token is kept.
     Other,
@@ -325,9 +332,13 @@ impl McpTokens {
                 Ok(token_of(&fresh))
             }
             Err(Refused::Unreachable) => Err(ConnectorAuthError::Network),
-            Err(Refused::Dead) => {
-                // The server said this refresh token is no good: forget it (only on the record
-                // it was read from), so later calls ask for a reconnect without re-sending it.
+            Err(e @ (Refused::Dead | Refused::Unparsed)) => {
+                // The server said this refresh token is no good, or answered 2xx with nothing
+                // usable (it may have rotated the token): forget it (only on the record it was
+                // read from), so later calls ask for a reconnect without re-sending it.
+                if e == Refused::Unparsed {
+                    self.mark_consumed(vault, connector_id, rec.connected_at, &refresh);
+                }
                 if let Ok(mut current) = read(vault, connector_id) {
                     if same_generation(&current, &rec) {
                         current.refresh_token = None;
@@ -335,7 +346,12 @@ impl McpTokens {
                         let _ = store::write(vault, &current);
                     }
                 }
-                self.notify(vault, connector_id, rec.connected_at, "refresh_rejected");
+                let reason = if e == Refused::Unparsed {
+                    "refresh_unusable"
+                } else {
+                    "refresh_rejected"
+                };
+                self.notify(vault, connector_id, rec.connected_at, reason);
                 Err(ConnectorAuthError::ReauthRequired)
             }
             Err(Refused::Other) => {
@@ -373,7 +389,9 @@ impl McpTokens {
                     RelayError::Rejected(400) => Refused::Dead,
                     e => Refused::of(&relay_err(e)),
                 })?;
-            return super::flow::parse_grant(200, &out).map_err(|e| Refused::of(&e));
+            // The relay answers 200 only with the provider's 2xx: anything it carries that is
+            // not a usable grant means the provider may already have rotated the token.
+            return super::flow::parse_grant_for(&client, 200, &out).map_err(|_| Refused::Unparsed);
         }
         let endpoint = http::parse_checked(&rec.token_endpoint).map_err(|_| Refused::Other)?;
         let mut form: Vec<(&str, &str)> = vec![
@@ -382,7 +400,16 @@ impl McpTokens {
             ("resource", rec.resource.as_str()),
         ];
         client_fields(&client, &mut form);
-        post_token_form(self.net.as_ref(), &endpoint, &client, &form).map_err(|e| Refused::of(&e))
+        let reply = send_token_form(self.net.as_ref(), &endpoint, &client, &form)
+            .map_err(|e| Refused::of(&e))?;
+        let ok = (200..300).contains(&reply.status);
+        parse_grant_for(&client, reply.status, &reply.body).map_err(|e| {
+            if ok {
+                Refused::Unparsed
+            } else {
+                Refused::of(&e)
+            }
+        })
     }
 
     /// See [`ConnectorTokenSource::on_unauthorized`].

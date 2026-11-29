@@ -1087,6 +1087,107 @@ fn a_token_record_serializes_without_reallocating() {
 }
 
 #[test]
+fn a_2xx_refresh_answer_that_is_not_a_usable_grant_consumes_the_refresh_token() {
+    let net = Net::new();
+    // The provider answers 200 with a rotated refresh token but a type that is not Bearer.
+    net.on(
+        LINEAR_TOKEN,
+        200,
+        None,
+        &format!(
+            r#"{{"access_token":"at-{MARK}-2","refresh_token":"rt-{MARK}-2","token_type":"mac"}}"#
+        ),
+    );
+    let (t, seen) = tokens(&net);
+    let v = vault();
+    seed_linear(&v, Some(0), true);
+    for _ in 0..3 {
+        assert_eq!(
+            t.bearer(&v, None, "linear", &linear_url()).unwrap_err(),
+            ConnectorAuthError::ReauthRequired
+        );
+    }
+    let sent = net.sent_to(LINEAR_TOKEN);
+    assert_eq!(sent.len(), 1, "the old refresh token is never sent again");
+    assert_eq!(
+        sent[0].field("refresh_token"),
+        Some(format!("rt-{MARK}-1").as_str())
+    );
+    let rec = store::read(&v, "linear").unwrap();
+    assert!(rec.refresh_token.is_none());
+    assert!(rec.needs_refresh);
+    assert_eq!(
+        *seen.lock().unwrap(),
+        vec![("linear".to_string(), "refresh_unusable".to_string())]
+    );
+    // The same through the relay: a 200 that is not a usable grant.
+    let (t, _) = tokens(&net);
+    let v = vault();
+    seed_github(&v, Some(0));
+    let relay = Relay::answering(vec![Ok(format!(
+        r#"{{"access_token":"at-{MARK}-g","token_type":"user"}}"#
+    ))]);
+    let gh = url(GITHUB_MCP_READONLY);
+    for _ in 0..2 {
+        assert_eq!(
+            t.bearer(&v, Some(&relay), GITHUB_CONNECTOR, &gh)
+                .unwrap_err(),
+            ConnectorAuthError::ReauthRequired
+        );
+    }
+    assert_eq!(relay.calls().len(), 1);
+    assert!(store::read(&v, GITHUB_CONNECTOR)
+        .unwrap()
+        .refresh_token
+        .is_none());
+}
+
+#[test]
+fn a_slack_relay_refresh_with_a_user_token_is_accepted() {
+    let rec = TokenRecord {
+        v: store::RECORD_V,
+        connector_id: "slack".into(),
+        resource: "https://mcp.slack.com".into(),
+        issuer: "https://mcp.slack.com".into(),
+        token_endpoint: "https://slack.com/api/oauth.v2.user.access".into(),
+        revocation_endpoint: None,
+        client: ClientRef {
+            kind: "relay".into(),
+            client_id: super::registration::SLACK_CLIENT_ID.into(),
+            provider: Some("slack".into()),
+            redirect_uri: crate::connections::HOSTED_REDIRECT_URI.into(),
+        },
+        access_token: SecretString::new(format!("at-{MARK}-s1")),
+        refresh_token: Some(SecretString::new(format!("rt-{MARK}-s1"))),
+        scope: Some("channels:read,users:read".into()),
+        expires_at: Some(0),
+        connected_at: 1,
+        needs_refresh: false,
+        missing_scopes: vec![],
+    };
+    let net = Net::new();
+    let (t, _) = tokens(&net);
+    let v = vault();
+    store::write(&v, &rec).unwrap();
+    let relay = Relay::answering(vec![Ok(slack_token_json(
+        "s2",
+        Some("channels:read,users:read"),
+    ))]);
+    assert_eq!(
+        t.bearer(&v, Some(&relay), "slack", &url("https://mcp.slack.com"))
+            .unwrap()
+            .as_str(),
+        format!("at-{MARK}-s2")
+    );
+    let rec = store::read(&v, "slack").unwrap();
+    assert_eq!(rec.refresh_token.unwrap().expose(), format!("rt-{MARK}-s2"));
+    assert!(
+        rec.missing_scopes.is_empty(),
+        "comma-joined scope understood"
+    );
+}
+
+#[test]
 fn only_an_explicit_invalid_token_challenge_marks_the_record() {
     let net = Net::new();
     let (t, seen) = tokens(&net);
