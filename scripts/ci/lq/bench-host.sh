@@ -32,6 +32,9 @@ done
 # A host name or ssh alias only: never an option (-o...), a user, a port, a path or shell text, since
 # it reaches ssh and scp as an argument.
 [[ $HOST =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,252}$ ]] || { echo "bench-host: --host must be a host name or ssh alias (letters, digits, '.', '_', '-')" >&2; exit 2; }
+# The host and method check accepts, asked of bench-ratchet.py (their one source) before any ssh, so
+# a run that would be refused at the end is refused at the start.
+python3 -I "$here/bench-ratchet.py" preflight --host "$HOST" --signers "$SIGNERS" --rounds "$ROUNDS" || exit 2
 [ -s "$here/bench-requirements.txt" ] || { echo "bench-host: scripts/ci/lq/bench-requirements.txt is missing" >&2; exit 2; }
 [ ! -e "$HOME/citrate-swarm/PAUSE" ] || { echo "bench-host: PAUSE is set; not starting" >&2; exit 2; }
 res() { git -C "$CHAIN" rev-parse --verify --quiet "$1^{commit}" || { echo "bench-host: $CHAIN has no rev $1" >&2; exit 2; }; }
