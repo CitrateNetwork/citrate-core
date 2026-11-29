@@ -837,7 +837,7 @@ fn plain_gguf_name(name: &str) -> bool {
 /// would add a segment, start a query or fragment, escape, or split a catalog id (`@`).
 fn safe_segment(seg: &str) -> bool {
     !seg.is_empty()
-        && seg.len() <= 128
+        && seg.len() <= 255
         && seg != "."
         && seg != ".."
         && !seg.bytes().any(|b| {
@@ -1251,6 +1251,11 @@ fn refuse_changed_sha(
         Some(prev) if !prev.eq_ignore_ascii_case(sha256) => {
             let _ = std::fs::remove_file(dir.join(format!("{file}.part")));
             crate::model::remove_part_meta(dir, file);
+            // A stale download that was renamed to its final name but never verified goes too;
+            // a verified file is never touched here.
+            if !crate::model::is_file_ready(dir, file) {
+                let _ = std::fs::remove_file(dir.join(file));
+            }
             clear_download_marker(dir, file);
             Err(format!(
                 "the source now reports a different checksum for '{file}' than this download started with, so nothing was continued and its partial bytes were discarded. Start the download again to fetch the file the source reports now."
