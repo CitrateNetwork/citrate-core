@@ -161,3 +161,114 @@ describe("AgentChat toolchain action", () => {
     expect(html).toContain("Open toolchain settings");
   });
 });
+
+// L4-WP14 (AR-E6.1): reading back while Hermes streams. The view stays put and "Jump to latest"
+// appears; pressing it scrolls smoothly to the bottom (instantly under reduced motion) and follow
+// resumes; sending always returns to the latest.
+describe("L4-WP14: Jump to latest", () => {
+  let host: HTMLDivElement;
+  let root: Root;
+  beforeEach(() => {
+    host = document.createElement("div");
+    document.body.appendChild(host);
+    store.setState({ ...freshState("p1"), chatMsgs: msgs(20), chatStatus: "ready" });
+    root = createRoot(host);
+  });
+  afterEach(() => {
+    act(() => root.unmount());
+    host.remove();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+  const render = () => act(() => root.render(<AgentChat store={store} s={store.state} />));
+  const jumpBtn = () => host.querySelector('[data-testid="chat-jump-latest"]') as HTMLButtonElement | null;
+  /** jsdom has no layout: a 2000 px transcript in a 400 px pane, with a settable scrollTop. */
+  function layout() {
+    const el = host.querySelector('[data-testid="chat-messages"]') as HTMLElement;
+    let top = 1600;
+    let height = 2000;
+    Object.defineProperty(el, "scrollHeight", { configurable: true, get: () => height });
+    Object.defineProperty(el, "clientHeight", { configurable: true, get: () => 400 });
+    Object.defineProperty(el, "scrollTop", { configurable: true, get: () => top, set: (v: number) => { top = v; } });
+    const scrollTo = vi.fn((o: ScrollToOptions) => {
+      top = o.top ?? top;
+    });
+    (el as unknown as { scrollTo: typeof scrollTo }).scrollTo = scrollTo;
+    const scrollAt = (px: number) => act(() => {
+      top = px;
+      el.dispatchEvent(new Event("scroll"));
+    });
+    return { el, scrollTo, scrollAt, top: () => top, grow: (px: number) => { height += px; } };
+  }
+  const stream = (text: string) => {
+    store.setState({ chatMsgs: [...msgs(20), { id: "live", who: "Hermes", text, chips: [], streaming: true } as ChatMsg] });
+    render();
+  };
+
+  it("jump_to_latest_hidden_when_following", () => {
+    render();
+    layout();
+    stream("Working");
+    expect(jumpBtn()).toBeNull();
+  });
+
+  it("jump_to_latest_shown_after_scroll_up", () => {
+    render();
+    const l = layout();
+    l.scrollAt(900);
+    l.grow(200);
+    stream("Working on the next step");
+    // The view stays put while the reply streams.
+    expect(l.top()).toBe(900);
+    const b = jumpBtn()!;
+    expect(b.getAttribute("aria-label")).toBe("Jump to latest message");
+    expect(b.textContent).toBe("Jump to latest");
+    // It is not inside the live log (so appearing is not announced as conversation).
+    expect(l.el.contains(b)).toBe(false);
+  });
+
+  it("jump_scrolls_smooth_then_follows", () => {
+    render();
+    const l = layout();
+    l.scrollAt(900);
+    stream("one");
+    act(() => jumpBtn()!.click());
+    expect(l.scrollTo).toHaveBeenLastCalledWith({ top: 2000, behavior: "smooth" });
+    expect(jumpBtn()).toBeNull();
+    // Follow resumed: the next streamed chunk keeps the view at the bottom.
+    l.grow(300);
+    stream("one two");
+    expect(l.top()).toBe(2300);
+  });
+
+  it("reduced_motion_scrolls_instant", () => {
+    vi.stubGlobal("matchMedia", (q: string) => ({ matches: q === "(prefers-reduced-motion: reduce)" }));
+    render();
+    const l = layout();
+    l.scrollAt(900);
+    stream("one");
+    act(() => jumpBtn()!.click());
+    expect(l.scrollTo).toHaveBeenLastCalledWith({ top: 2000, behavior: "auto" });
+  });
+
+  it("send_always_returns_to_latest", async () => {
+    vi.spyOn(store, "sendChat").mockResolvedValue(undefined as never);
+    render();
+    const l = layout();
+    l.scrollAt(900);
+    stream("one");
+    expect(jumpBtn()).not.toBeNull();
+    const input = host.querySelector('[data-testid="chat-composer"] textarea') as HTMLTextAreaElement;
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(input, "next question");
+    act(() => input.dispatchEvent(new Event("input", { bubbles: true })));
+    store.setState({ chatMsgs: store.state.chatMsgs.map((m) => (m.id === "live" ? { ...m, streaming: false } : m)) });
+    render();
+    await act(async () => (host.querySelector('[data-testid="chat-send"]') as HTMLButtonElement).click());
+    expect(jumpBtn()).toBeNull();
+    l.grow(100);
+    store.setState({ chatMsgs: [...store.state.chatMsgs, { id: "q2", who: "You", text: "next question", chips: [], streaming: false } as ChatMsg] });
+    render();
+    expect(l.top()).toBe(2100);
+  });
+});
+
