@@ -27,7 +27,7 @@ while [ $# -gt 0 ]; do
   esac
 done
 [ -n "$CHAIN" ] && [ -n "$BASE" ] || usage
-[[ $ROUNDS =~ ^[0-9]+$ ]] && [ "$ROUNDS" -ge 3 ] || { echo "bench-host: --rounds must be >= 3 (the ratchet's minimum)" >&2; exit 2; }
+[[ $ROUNDS =~ ^[1-9][0-9]*$ ]] && [ "$ROUNDS" -ge 3 ] || { echo "bench-host: --rounds must be >= 3 (the ratchet's minimum)" >&2; exit 2; }
 [[ $SIGNERS =~ ^[1-9][0-9]*(\ [1-9][0-9]*)*$ ]] && [[ $WAIT =~ ^[0-9]+$ ]] || usage
 # A host name or ssh alias only: never an option (-o...), a user, a port, a path or shell text, since
 # it reaches ssh and scp as an argument.

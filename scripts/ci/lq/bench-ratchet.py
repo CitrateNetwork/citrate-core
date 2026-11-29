@@ -631,7 +631,7 @@ def preflight_errors(host, signers, rounds):
         errs.append(f"--host {host} is not a benchmark host (check accepts only {', '.join(sorted(HOSTS))})")
     if signers.split(" ") != [str(n) for n in SIGNER_ORDER]:
         errs.append(f'--signers must be "{" ".join(map(str, SIGNER_ORDER))}" (the Rule 6 method; check refuses any other)')
-    if not re.fullmatch(r"[0-9]+", rounds) or int(rounds) < MIN_RUNS:
+    if not re.fullmatch(r"[1-9][0-9]*", rounds) or int(rounds) < MIN_RUNS:
         errs.append(f"--rounds must be >= {MIN_RUNS} (the ratchet's minimum)")
     return errs
 
