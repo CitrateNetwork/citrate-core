@@ -1127,3 +1127,17 @@ fn preflight_names_the_licence_and_offers_a_sheet_only_when_needed() {
     assert_eq!(p.need_bytes, 1_000 + crate::lanes::l5::model_license::DISK_MARGIN_BYTES);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn the_licence_gate_needs_a_pinned_revision() {
+    // An acceptance is bound to a commit: a descriptor without one (never produced by the
+    // resolver, which pins every HF id) is refused rather than bound to an empty commit.
+    let mut d = tiny_descriptor("hf:org/repo/tiny.gguf", &gguf_body(1));
+    d.revision = None;
+    let err = pinned_revision(&d).expect_err("no revision");
+    assert!(err.contains("pinned"), "{err}");
+    d.revision = Some(COMMIT_B.to_string());
+    assert_eq!(pinned_revision(&d).expect("pinned"), COMMIT_B);
+    let src = include_str!("model_catalog.rs");
+    assert!(!src.contains("desc.revision.clone().unwrap_or_default()"), "no empty-commit fallback");
+}

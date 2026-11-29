@@ -9,7 +9,7 @@
 //! a byte is requested. The acceptance is bound to the repo, the commit and the licence: a new
 //! commit or another licence asks again. It is recorded only through [`accept`], which needs the
 //! single-use sheet id [`offer`] minted for the sheet the member saw (the Store install pattern,
-//! `store_catalog.rs`); no agent or MCP tool maps to it.
+//! `store_catalog.rs`); it is reachable from the webview only, and no agent or MCP tool maps to it.
 
 use super::model_caps::{self, Acceptance, CapInputs, HfModelInfo, ModelLicense, ModelOrigin};
 use serde::{Deserialize, Serialize};
@@ -204,8 +204,8 @@ pub fn accept(
     Ok(acc)
 }
 
-/// **Command, model_license_accept.** The member accepted the licence sheet `sheet_id`. Member
-/// click only: the id comes from `model_catalog_preflight`, and no agent tool maps here.
+/// **Command, model_license_accept.** The member accepted the licence sheet `sheet_id`. Webview
+/// only (the id comes from `model_catalog_preflight`); no agent or MCP tool maps here.
 #[tauri::command]
 pub async fn model_license_accept(
     app: tauri::AppHandle,
