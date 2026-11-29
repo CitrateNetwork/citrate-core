@@ -10,6 +10,9 @@
 // FL design (0.5.4, core #683): the Rounds snapshot was re-taken on purpose again. Groups › Rounds
 // is now the FL hub (src/fl/Matches.tsx) with its sub-tabs; the flag still only swaps in the round
 // cards, and the chat snapshot is unchanged.
+//
+// #896 (PR #1029): only the chat snapshot was re-taken for accessible, focusable transcript
+// semantics; the FL flag behaviour and Rounds snapshot remain unchanged.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import { WagmiProvider } from "wagmi";

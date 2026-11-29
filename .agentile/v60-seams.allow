@@ -145,3 +145,5 @@ pr-965 src/shell/store.ts
 # #1029 no-lane seam authorization.
 pr-1029 src/surfaces/groups/GroupChat.tsx
 pr-1029 src/surfaces/groups/groupChat.test.tsx
+pr-1029 src/fl/groupRoundCardsFlagOff.test.tsx
+pr-1029 src/fl/__snapshots__/groupRoundCardsFlagOff.test.tsx.snap
