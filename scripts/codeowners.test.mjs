@@ -28,6 +28,13 @@ describe("CODEOWNERS is generated from the v60 ownership map", () => {
     expect(rules.at(-1)).toBe("/release/signoffs/ @CitrateNetwork/maintainers");
   });
 
+  it("owner-pins the consensus reviewer set (owner decision 2026-11-29, L0-WP01u)", () => {
+    // lq / chain-touch takes the approver of a rules delta from release/consensus-reviewers.json
+    // at the base tip, so whoever edits that file decides who may approve a consensus change.
+    const rules = read(".github/CODEOWNERS").split("\n").filter((l) => l.trim() && !l.startsWith("#"));
+    expect(rules).toContain("/release/consensus-reviewers.json @CitrateNetwork/maintainers");
+  });
+
   it("owns every path through the maintainers team, never one personal account", () => {
     // Owner decision 2026-11-28 (#838): agent PRs are opened from the owner's account and GitHub
     // never lets an author approve their own PR, so a path pinned to that account alone could not
@@ -137,6 +144,14 @@ describe("CODEOWNERS is generated from the v60 ownership map", () => {
     const withoutSeeds = map.split("\n").filter((l) => !l.startsWith("create:")).join("\n");
     expect(generate(map)).toBe(generate(withoutSeeds));
     expect(() => parseMap("#! reviewers * @o/t\ncreate:l11 src/a.ts\n")).toThrow();
+  });
+
+  // One subshell per map row (about 470 per run) made every lane-guard case here slow enough to
+  // pass vitest's 5 s timeout on a loaded runner: 24 of 24 runs at 8 in parallel on the build host.
+  it("the checker converts the map's globs without a subshell per row", () => {
+    const src = read("scripts/cx-ownership-check.sh");
+    expect(src).not.toMatch(/\$\(\s*glob_to_ere\b/);
+    expect(src).toMatch(/^\s*glob_to_ere "\$pat"$/m);
   });
 
   it("the ownership matcher selftest passes for the cx and v60 maps", () => {
