@@ -483,6 +483,9 @@ pub struct NodeManager {
     /// The held owner lock: taken at the first start, kept across stop and start (arming,
     /// disarming, liveness restarts), given up only by [`Self::release_owner`] or process exit.
     owner: Mutex<Option<crate::lanes::l0::node_owner::OwnerLock>>,
+    /// V60 SVC-1 (consensus review P2-2): the app handed its node to the background service; every
+    /// start is refused until [`Self::reclaim`] (the service is gone). Read under the sup mutex.
+    handed_off: AtomicBool,
     /// V60 SVC-1: refuse to mint a storage key when the keyring has none but the data dir already
     /// holds encrypted data (the background service: a "no entry" there can be spurious).
     refuse_mint_over_data: bool,
@@ -563,6 +566,7 @@ impl NodeManager {
             owner_lock_path: None,
             owner: Mutex::new(None),
             refuse_mint_over_data: false,
+            handed_off: AtomicBool::new(false),
             cpu_cap_percent: AtomicU32::new(0),
         }
         .with_network(crate::network_profile::active_ready())
@@ -753,11 +757,37 @@ impl NodeManager {
             .is_some()
     }
 
-    /// Stop the node and give up the owner lock (the app's handover to the background service,
-    /// or the service's drain). The next start takes it again.
+    /// Stop the node (which disarms it) and give up the owner lock (the service's drain). The
+    /// next start takes it again.
     pub fn release_owner(&self) {
         self.stop();
         *self.owner.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
+    /// The app hands its node to the background service (consensus review P2-1/P2-2): from now
+    /// on every start is refused (set under the sup mutex, so a start racing this one either ran
+    /// before and is stopped here, or sees the flag), the node stops, the producer is disarmed,
+    /// the coinbase is forgotten (a later in-process start resolves it from the wallet again)
+    /// and the owner lock is given up. [`Self::reclaim`] undoes the refusal.
+    pub fn hand_off(&self) {
+        let sup = {
+            let mut guard = self.sup.lock().unwrap_or_else(|e| e.into_inner());
+            self.handed_off.store(true, Ordering::SeqCst);
+            guard.take()
+        };
+        if let Some(sup) = sup {
+            sup.stop();
+            drop(sup);
+        }
+        self.remove_storage_key_file();
+        self.mining_armed.store(false, Ordering::Relaxed);
+        *self.coinbase.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        *self.owner.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
+    /// The background service is gone: the app may run its own node again.
+    pub fn reclaim(&self) {
+        self.handed_off.store(false, Ordering::SeqCst);
     }
 
     /// V60 SVC-1 (review M2): forget the coinbase (the wallet is locked, gone or deleted) and
@@ -773,7 +803,17 @@ impl NodeManager {
     /// while the node is already running takes effect on the next restart — callers
     /// that want it live now should stop+start.
     pub fn set_coinbase(&self, addr: String) {
-        *self.coinbase.lock().unwrap_or_else(|e| e.into_inner()) = Some(addr);
+        let changed = {
+            let mut cb = self.coinbase.lock().unwrap_or_else(|e| e.into_inner());
+            let changed = cb.as_deref() != Some(addr.as_str());
+            *cb = Some(addr);
+            changed
+        };
+        // The cached gate verdict was read for the old coinbase (consensus review P3-2). Taken
+        // after the coinbase guard is dropped: `mining_gate` holds the cache while it reads it.
+        if changed {
+            *self.gate_cache.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        }
     }
 
     /// The currently-configured coinbase address, if any.
@@ -805,7 +845,7 @@ impl NodeManager {
         }
         let running = self.sup.lock().unwrap_or_else(|e| e.into_inner()).is_some();
         if running {
-            self.stop();
+            self.stop_keeping_arm();
             // Best-effort respawn under the mining spec; a failed restart leaves
             // the node stopped (the supervisor status reports it honestly).
             let _ = self.start();
@@ -893,7 +933,7 @@ impl NodeManager {
         }
         let running = self.sup.lock().unwrap_or_else(|e| e.into_inner()).is_some();
         if running {
-            self.stop();
+            self.stop_keeping_arm();
             let _ = self.start();
         }
     }
@@ -1108,6 +1148,12 @@ impl NodeManager {
         if guard.is_some() {
             return Err(NodeError::AlreadyRunning);
         }
+        // V60 SVC-1 (consensus review P2-2): the app handed this node to the background service.
+        if self.handed_off.load(Ordering::SeqCst) {
+            return Err(NodeError::Owner(
+                crate::lanes::l0::node_owner::OwnerError::HeldElsewhere,
+            ));
+        }
         // V60 SVC-1 (review M1): one owner of the data dir and block production, the app or the
         // background service. Taken before the data dir is touched.
         self.take_owner()?;
@@ -1191,7 +1237,18 @@ impl NodeManager {
     /// Stop the node: graceful supervisor release (SIGTERM → grace → SIGKILL),
     /// dropping the supervisor so no orphan remains. Idempotent — stopping an
     /// already-stopped node is a no-op.
+    ///
+    /// V60 SVC-1 (consensus review P1-1): a stop disarms the producer, so the next start spawns
+    /// a follower and only the mining gate arms it again once the node has caught up. A node
+    /// stopped for hours must never start with `--mine`. Only the arm/disarm respawn keeps the
+    /// arm ([`Self::stop_keeping_arm`]).
     pub fn stop(&self) {
+        self.stop_keeping_arm();
+        self.mining_armed.store(false, Ordering::Relaxed);
+    }
+
+    /// The stop inside the arm/disarm respawn: the arm state is the one just set.
+    fn stop_keeping_arm(&self) {
         let sup = {
             let mut guard = self.sup.lock().unwrap_or_else(|e| e.into_inner());
             guard.take()
