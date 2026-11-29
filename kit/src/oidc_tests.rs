@@ -1958,3 +1958,33 @@ fn l6_wp05_post_json_to_authority_sends_the_bearer_to_the_issuer_only() {
     );
     assert_eq!(rec.calls.lock().unwrap().len(), 1, "an expired bearer was not sent");
 }
+
+/// L6-WP05 (P3): the real `UreqClient::post_json` never follows a redirect, so the bearer that
+/// `post_json_to_authority` pins to the issuer cannot be carried to a host a 3xx names. Proven
+/// over two real loopback sockets: the first answers 307 to the second, which must never be hit.
+#[test]
+fn l6_wp05_post_json_never_follows_a_redirect() {
+    let elsewhere = TcpListener::bind("127.0.0.1:0").unwrap();
+    let elsewhere_addr = elsewhere.local_addr().unwrap();
+    elsewhere.set_nonblocking(true).unwrap();
+    let first = TcpListener::bind("127.0.0.1:0").unwrap();
+    let first_addr = first.local_addr().unwrap();
+    let server = std::thread::spawn(move || {
+        let (mut sock, _) = first.accept().unwrap();
+        let mut buf = [0u8; 4096];
+        let _ = sock.read(&mut buf).unwrap();
+        let resp = format!(
+            "HTTP/1.1 307 Temporary Redirect\r\nLocation: http://{elsewhere_addr}/steal\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        );
+        let _ = sock.write_all(resp.as_bytes());
+    });
+
+    let url = format!("http://{first_addr}/oauth/relay/v1/github/token");
+    let out = UreqClient.post_json(&url, Some("FIXTURE-MEMBER-AT"), "{}");
+    server.join().unwrap();
+    assert_eq!(out, Err(AuthError::Rejected(307)), "a 3xx is refused, not read");
+    assert!(
+        elsewhere.accept().is_err(),
+        "the redirect target must never receive a connection"
+    );
+}

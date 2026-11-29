@@ -128,7 +128,7 @@
 /ci/characterization.d/l9.json @CitrateNetwork/maintainers
 
 # l1
-/acp-host/** @CitrateNetwork/maintainers
+/crates/citrate-acp-host/** @CitrateNetwork/maintainers
 /src-tauri/src/agent_runtime_ipc*.rs @CitrateNetwork/maintainers
 /src-tauri/src/mcp_gateway*.rs @CitrateNetwork/maintainers
 /src-tauri/src/model_proxy*.rs @CitrateNetwork/maintainers
@@ -192,9 +192,12 @@
 /src/shell/ToolchainCard.tsx @CitrateNetwork/maintainers
 /scripts/build-citrate-fork.sh @CitrateNetwork/maintainers
 /docs/adr/ADR-2026-11-27-*.md @CitrateNetwork/maintainers
+/src-tauri/formal/WebSigningBudgetB3* @CitrateNetwork/maintainers
 
 # l3
 /src/App.tsx @CitrateNetwork/maintainers
+/src/shell/places.ts @CitrateNetwork/maintainers
+/src/shell/PlaceView.tsx @CitrateNetwork/maintainers
 /src/onboarding/** @CitrateNetwork/maintainers
 /src/shell/Chrome.tsx @CitrateNetwork/maintainers
 /src/shell/Sidebar.tsx @CitrateNetwork/maintainers
@@ -480,8 +483,6 @@
 /src/shell/slices/registry.ts @CitrateNetwork/maintainers
 /src/shell/slices/createSlice.ts @CitrateNetwork/maintainers
 /src/shell/routes/registry.ts @CitrateNetwork/maintainers
-/src/shell/places.ts @CitrateNetwork/maintainers
-/src/shell/PlaceView.tsx @CitrateNetwork/maintainers
 /release/flags.json @CitrateNetwork/maintainers
 /release/budgets.json @CitrateNetwork/maintainers
 /release/components.json @CitrateNetwork/maintainers
@@ -518,10 +519,16 @@
 /src-tauri/network/profiles.json @CitrateNetwork/maintainers
 
 # Owner-pinned paths (map '#! tail'), written last so no lane rule above overrides them.
+# LQ guards: the LQ workflows, scripts/ci/lq/, the TLC expectation checker and the ADRs need the
+# maintainers team, so no LQ check can approve a change to itself (owner decision 2026-11-28).
 # LQ-WP03: the tripwire registry, its rule, its check and tests, and its workflow; no tripwire
 # weakens without the owner. V60 MESH-2: the CL-S4 sign-off record, the packet copy and the signer
 # registry need the owner's approval; the security lead's part is their signature in the record,
 # checked against signers.json.
+/.github/workflows/lq-*.yml @CitrateNetwork/maintainers
+/scripts/ci/lq/** @CitrateNetwork/maintainers
+/src-tauri/formal/tlc_expect.py @CitrateNetwork/maintainers
+/docs/adr/** @CitrateNetwork/maintainers
 /.agentile/coverage/tripwires.json @SaulBuilds
 /.agentile/coverage/TRIPWIRES.md @SaulBuilds
 /scripts/ci/lq/tripwire-inventory.mjs @SaulBuilds
