@@ -142,7 +142,7 @@ impl Bearers {
         let mut raw = zeroize::Zeroizing::new([0u8; 32]);
         rand::rngs::OsRng.fill_bytes(&mut *raw);
         let mut hexed = zeroize::Zeroizing::new([0u8; 64]);
-        hex::encode_to_slice(&*raw, &mut *hexed).map_err(|e| format!("gateway: {e}"))?;
+        hex::encode_to_slice(raw.as_slice(), &mut *hexed).map_err(|e| format!("gateway: {e}"))?;
         let mut text = String::with_capacity(BEARER_PREFIX.len() + hexed.len());
         text.push_str(BEARER_PREFIX);
         text.push_str(std::str::from_utf8(&*hexed).map_err(|e| format!("gateway: {e}"))?);
