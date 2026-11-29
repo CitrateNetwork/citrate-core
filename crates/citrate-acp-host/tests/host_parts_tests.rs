@@ -31,6 +31,7 @@ fn sh_runtime() -> Option<RuntimePin> {
         id: "sh".into(),
         path: PathBuf::from("/bin/sh"),
         sha256: sha256_file(std::path::Path::new("/bin/sh")).expect("hash sh"),
+        preload: None,
     })
 }
 

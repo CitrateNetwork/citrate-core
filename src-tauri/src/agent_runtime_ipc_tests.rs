@@ -77,7 +77,9 @@ fn agent_home_isolation_in_the_launch() {
         let v = get(k).unwrap_or_else(|| panic!("{k} set"));
         assert!(Path::new(&v).starts_with(&home), "{k}={v} inside the agent's home");
     }
-    assert_eq!(get("PATH").as_deref(), Some("/usr/bin:/bin"));
+    // The inherited PATH, behind Core's Node (claude is a Node agent; fix round P1-2).
+    let node_bin = layout(&fx).runtime_dir("node", "22.23.5").unwrap().join("bin");
+    assert_eq!(get("PATH"), Some(format!("{}:/usr/bin:/bin", node_bin.display())));
     for k in ["ANTHROPIC_API_KEY", "SOME_TOOL", "SSH_AUTH_SOCK", ROUTE_TOKEN_ENV] {
         assert!(get(k).is_none(), "{k} never reaches the agent");
     }

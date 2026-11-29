@@ -139,6 +139,7 @@ fn real_adapter_initialize_session_prompt_cancel_cleanup() {
                 id: "node".into(),
                 path: PathBuf::from(var("ACP_PROBE_CMD")),
                 sha256: parse_sha256(&h).expect("runtime sha256"),
+                preload: None,
             }),
     };
     let frames: Arc<Mutex<Vec<Value>>> = Arc::default();

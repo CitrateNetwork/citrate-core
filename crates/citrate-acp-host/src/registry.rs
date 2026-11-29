@@ -26,12 +26,30 @@ pub struct AgentSpec {
     pub runtime: Option<RuntimePin>,
 }
 
+/// A file the launch runs or loads, with the sha256 it must have at spawn.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PinnedFile {
+    pub path: PathBuf,
+    pub sha256: [u8; 32],
+}
+
 /// A pinned interpreter: the launch's command must be this file, and it must hash to `sha256`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RuntimePin {
     /// The lock's runtime id (`node`).
     pub id: String,
     pub path: PathBuf,
+    pub sha256: [u8; 32],
+    /// A script the runtime loads first (`--require <path>` before the entry script), pinned too:
+    /// Core's Node preload that drops the home's global module folders.
+    pub preload: Option<PinnedFile>,
+}
+
+/// A Node agent's entry script from its lock row: its path inside the installed package and the
+/// sha256 of that file in the pinned package.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LockedEntry {
+    pub path: String,
     pub sha256: [u8; 32],
 }
 
@@ -56,6 +74,16 @@ pub struct LockedLaunch {
     pub cmd: String,
     pub args: Vec<String>,
     pub env: Vec<(String, String)>,
+    /// The entry script an interpreter runs (`entry` in the row), if the row names one.
+    pub entry: Option<LockedEntry>,
+}
+
+/// A plain relative path (no root, `.` or `..`), as the lock writes paths inside a package.
+fn plain_relative(p: &str) -> bool {
+    !p.is_empty()
+        && Path::new(p)
+            .components()
+            .all(|c| matches!(c, std::path::Component::Normal(_)))
 }
 
 /// `id`'s launch row in an `agents.lock.json` document; refused when the lock has no such row, or
@@ -104,6 +132,23 @@ pub fn locked_launch(lock_json: &str, id: &str) -> Result<LockedLaunch, String> 
             .ok_or_else(|| bad("launch.env holds a value that is not a string"))?,
         Some(_) => return Err(bad("launch.env is not an object")),
     };
+    let entry = match row.get("entry") {
+        None => None,
+        Some(e) => {
+            let path = e["path"]
+                .as_str()
+                .filter(|p| plain_relative(p))
+                .ok_or_else(|| bad("entry.path is not a plain relative path"))?;
+            let sha256 = e["sha256"]
+                .as_str()
+                .ok_or_else(|| bad("entry has no sha256"))
+                .and_then(parse_sha256)?;
+            Some(LockedEntry {
+                path: path.to_string(),
+                sha256,
+            })
+        }
+    };
     Ok(LockedLaunch {
         id: id.to_string(),
         version: version.to_string(),
@@ -111,6 +156,7 @@ pub fn locked_launch(lock_json: &str, id: &str) -> Result<LockedLaunch, String> 
         cmd: cmd.to_string(),
         args,
         env,
+        entry,
     })
 }
 
@@ -131,12 +177,7 @@ pub fn locked_runtime(lock_json: &str, id: &str, platform: &str) -> Result<Locke
         .ok_or_else(|| bad("no version"))?;
     let binary = row["binary"]
         .as_str()
-        .filter(|b| {
-            !b.is_empty()
-                && Path::new(b)
-                    .components()
-                    .all(|c| matches!(c, std::path::Component::Normal(_)))
-        })
+        .filter(|b| plain_relative(b))
         .ok_or_else(|| bad("binary is not a plain relative path"))?;
     let art = row["artifacts"]
         .as_array()
@@ -177,8 +218,8 @@ pub fn parse_sha256(hex_str: &str) -> Result<[u8; 32], String> {
 }
 
 /// The file a launch actually runs that the pin must cover. A native agent (no runtime): the
-/// command itself. An interpreter launch: the command must be the pinned runtime and the first
-/// argument (absolute) the pinned file. Anything else is refused, so a valid pin for one file can
+/// command itself. An interpreter launch: the command must be the pinned runtime, followed by
+/// `--require <preload>` when the runtime has a pinned preload, then (absolute) the pinned file. Anything else is refused, so a valid pin for one file can
 /// never vouch for a launch that runs another, and no interpreter runs unpinned.
 pub fn check_binding(spec: &AgentSpec) -> Result<(), String> {
     let canon = |p: &Path| std::fs::canonicalize(p).ok();
@@ -203,10 +244,23 @@ pub fn check_binding(spec: &AgentSpec) -> Result<(), String> {
             rt.path.display()
         ));
     }
-    match spec.args.first() {
-        Some(first) if Path::new(first).is_absolute() && same(Path::new(first), &spec.pinned_file) => {
-            Ok(())
+    let mut args = spec.args.iter().map(Path::new);
+    if let Some(pre) = &rt.preload {
+        let flag = args.next();
+        let file = args.next();
+        let bound = flag == Some(Path::new("--require"))
+            && file.is_some_and(|f| f.is_absolute() && same(f, &pre.path));
+        if !bound {
+            return Err(format!(
+                "{}: the {} runtime must load its pinned preload {} first; not started",
+                spec.id,
+                rt.id,
+                pre.path.display()
+            ));
         }
+    }
+    match args.next() {
+        Some(first) if first.is_absolute() && same(first, &spec.pinned_file) => Ok(()),
         _ => Err(format!(
             "{}: the pin covers {}, but the {} runtime is not given it as its entry script; not started",
             spec.id,
@@ -231,8 +285,8 @@ fn check_hash(id: &str, what: &str, path: &Path, want: &[u8; 32]) -> Result<(), 
     Ok(())
 }
 
-/// Refuses unless `spec.pinned_file` hashes to `spec.sha256`, the runtime (if any) hashes to its
-/// pin, and the launch runs exactly those files ([`check_binding`]). Each reason names both values.
+/// Refuses unless `spec.pinned_file` hashes to `spec.sha256`, the runtime and its preload (if any)
+/// hash to their pins, and the launch runs exactly those files ([`check_binding`]). Each reason names both values.
 pub fn verify_pin(spec: &AgentSpec) -> Result<(), String> {
     check_hash(&spec.id, "pinned file", &spec.pinned_file, &spec.sha256)?;
     if let Some(rt) = &spec.runtime {
@@ -242,6 +296,14 @@ pub fn verify_pin(spec: &AgentSpec) -> Result<(), String> {
             &rt.path,
             &rt.sha256,
         )?;
+        if let Some(pre) = &rt.preload {
+            check_hash(
+                &spec.id,
+                &format!("{} preload", rt.id),
+                &pre.path,
+                &pre.sha256,
+            )?;
+        }
     }
     check_binding(spec)
 }
