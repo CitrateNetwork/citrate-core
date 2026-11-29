@@ -89,14 +89,16 @@ fn messages_maps_to_chat_request_and_back() {
     assert_eq!(r.tools[0].name, "f");
     assert_eq!(r.max_tokens, crate::model_proxy::MAX_OUTPUT_TOKENS);
     assert!(r.stream);
-    for bad in [
-        json!({"messages": []}),
-        json!({"messages": [{"role": "tool", "content": "x"}]}),
-        json!({"messages": [{"role": "user", "content": [{"type": "image", "source": {}}]}]}),
-        json!({"messages": [{"role": "user", "content": "x"}], "tools": [{"type": "web_search_20250305", "name": "web_search"}]}),
-        json!({"messages": [{"role": "user", "content": "x"}], "stop_sequences": ["END"]}),
+    // Each body is otherwise valid (max_tokens set), so each fails on the refusal it names.
+    for (bad, why) in [
+        (json!({"max_tokens": 10, "messages": []}), "1 to 4096"),
+        (json!({"max_tokens": 10, "messages": [{"role": "tool", "content": "x"}]}), "role"),
+        (json!({"max_tokens": 10, "messages": [{"role": "user", "content": [{"type": "image", "source": {}}]}]}), "image"),
+        (json!({"max_tokens": 10, "messages": [{"role": "user", "content": "x"}], "tools": [{"type": "web_search_20250305", "name": "web_search"}]}), "server tool"),
+        (json!({"max_tokens": 10, "messages": [{"role": "user", "content": "x"}], "stop_sequences": ["END"]}), "stop_sequences"),
     ] {
-        assert!(from_messages_body(&bad).is_err(), "{bad}");
+        let e = from_messages_body(&bad).unwrap_err();
+        assert!(e.contains(why), "{bad}: {e}");
     }
     let rig = Rig::new("msg-plain");
     let g = rig.proxy.mint_route(rig.route("gpt-known"), rig.gate()).unwrap();
