@@ -118,7 +118,11 @@ fn a_dropped_or_released_lease_revokes_its_bearer() {
     assert_eq!(s.release_agent("goose"), 2);
     assert_eq!(status(&s, port, &bearers[0]), 401);
     assert_eq!(status(&s, port, &bearers[1]), 401);
-    assert_eq!(status(&s, port, &bearers[2]), 200, "another agent's session is untouched");
+    assert_eq!(
+        status(&s, port, &bearers[2]),
+        200,
+        "another agent's session is untouched"
+    );
     // A prefix of another agent's id is not that agent.
     let (lease, entry) = s.lease("goose-2").expect("lease");
     s.keep("goose-2:s9", lease);
@@ -178,11 +182,7 @@ fn the_node_toggle_is_the_node_mcp_switch_and_fails_closed() {
     std::fs::remove_file(&cfg).expect("rm");
     std::fs::create_dir_all(&cfg).expect("a folder where the file should be");
     assert!(!node_toggle_of(&state), "unreadable (a folder): off");
-    let no_dir = NodeMcpState::new(
-        Arc::new(Probe::default()),
-        TokenStore::in_memory(),
-        None,
-    );
+    let no_dir = NodeMcpState::new(Arc::new(Probe::default()), TokenStore::in_memory(), None);
     assert!(!node_toggle_of(&no_dir), "no app data folder: off");
     let _ = std::fs::remove_dir_all(&dir);
 }

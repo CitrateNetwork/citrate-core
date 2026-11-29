@@ -850,13 +850,19 @@ fn node_tools_follow_the_node_mcp_toggle() {
     // On: the read tools, called on the node core.
     on.store(true, Ordering::SeqCst);
     assert_eq!(listed(&gw, b.expose()), offered_reads());
-    let r = gw.handle(PORT, &post(Some(b.expose()), &call("node__node_status"), &[]));
+    let r = gw.handle(
+        PORT,
+        &post(Some(b.expose()), &call("node__node_status"), &[]),
+    );
     assert_eq!(body(&r)["result"]["isError"], json!(false));
     assert_eq!(node_calls(&gw), 1);
     // Turned off while a call runs: its result is not delivered.
     let o = on.clone();
     *probe.during_status.lock().unwrap() = Some(Box::new(move || o.store(false, Ordering::SeqCst)));
-    refused(&gw.handle(PORT, &post(Some(b.expose()), &call("node__node_status"), &[])));
+    refused(&gw.handle(
+        PORT,
+        &post(Some(b.expose()), &call("node__node_status"), &[]),
+    ));
     assert!(listed(&gw, b.expose()).is_empty());
     assert_eq!(probe.effects.load(Ordering::SeqCst), 0);
 }
@@ -871,17 +877,32 @@ fn caller_ids_never_repeat_across_restarts() {
     for _run in 0..2 {
         let gw = McpGateway::new(core.clone(), Arc::new(|| true));
         let b = gw.open_session("codex:1").expect("mint");
-        let r = gw.handle(PORT, &post(Some(b.expose()), &call("node__node_status"), &[]));
+        let r = gw.handle(
+            PORT,
+            &post(Some(b.expose()), &call("node__node_status"), &[]),
+        );
         assert_eq!(r.status, 200);
-        ids.push(core.recent_calls().into_iter().next().expect("logged").token_id);
+        ids.push(
+            core.recent_calls()
+                .into_iter()
+                .next()
+                .expect("logged")
+                .token_id,
+        );
     }
     assert_ne!(ids[0], ids[1], "two runs, two caller ids");
     for id in &ids {
         // gw:<session>:<boot id, 16 hex>.<mint>
-        let rest = id.strip_prefix("gw:codex:1:").unwrap_or_else(|| panic!("{id}"));
+        let rest = id
+            .strip_prefix("gw:codex:1:")
+            .unwrap_or_else(|| panic!("{id}"));
         let (boot, n) = rest.split_once('.').unwrap_or_else(|| panic!("{id}"));
         assert_eq!(boot.len(), 16, "{id}");
-        assert!(boot.bytes().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()), "{id}");
+        assert!(
+            boot.bytes()
+                .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()),
+            "{id}"
+        );
         assert!(n.parse::<u64>().is_ok(), "{id}");
     }
     // Within one run the boot id is fixed and the mint counter moves on.
@@ -890,10 +911,24 @@ fn caller_ids_never_repeat_across_restarts() {
     let second = gw.open_session("s2").expect("mint");
     let mut seen = Vec::new();
     for b in [&first, &second] {
-        gw.handle(PORT, &post(Some(b.expose()), &call("node__node_status"), &[]));
-        seen.push(core.recent_calls().into_iter().next().expect("logged").token_id);
+        gw.handle(
+            PORT,
+            &post(Some(b.expose()), &call("node__node_status"), &[]),
+        );
+        seen.push(
+            core.recent_calls()
+                .into_iter()
+                .next()
+                .expect("logged")
+                .token_id,
+        );
     }
-    let boot = |id: &str| id.rsplit(':').next().and_then(|t| t.split('.').next()).map(String::from);
+    let boot = |id: &str| {
+        id.rsplit(':')
+            .next()
+            .and_then(|t| t.split('.').next())
+            .map(String::from)
+    };
     assert_eq!(boot(&seen[0]), boot(&seen[1]));
     assert_ne!(seen[0], seen[1]);
 }
@@ -930,9 +965,15 @@ fn one_session_cannot_take_every_connection() {
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
     assert_eq!(entered.load(Ordering::SeqCst), MAX_PER_SESSION);
-    let r = gw.handle(PORT, &post(Some(a.expose()), &rpc("tools/list", json!({})), &[]));
+    let r = gw.handle(
+        PORT,
+        &post(Some(a.expose()), &rpc("tools/list", json!({})), &[]),
+    );
     assert_eq!(r.status, 429, "the busy session waits");
-    assert!(!listed(&gw, b.expose()).is_empty(), "another session is served");
+    assert!(
+        !listed(&gw, b.expose()).is_empty(),
+        "another session is served"
+    );
     let (m, cv) = &*gate;
     *m.lock().unwrap() = true;
     cv.notify_all();

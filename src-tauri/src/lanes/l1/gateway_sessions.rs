@@ -147,7 +147,11 @@ impl GatewaySessions {
         let prefix = format!("{agent}:");
         let gone: Vec<Lease> = {
             let mut m = lock(&self.leases);
-            let keys: Vec<String> = m.keys().filter(|k| k.starts_with(&prefix)).cloned().collect();
+            let keys: Vec<String> = m
+                .keys()
+                .filter(|k| k.starts_with(&prefix))
+                .cloned()
+                .collect();
             keys.iter().filter_map(|k| m.remove(k)).collect()
         };
         gone.len()

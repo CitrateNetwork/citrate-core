@@ -855,7 +855,10 @@ fn a_gateway_bearer_never_reaches_events_taps_stderr_or_failure_reasons() {
     assert!(!has_gateway_bearer(&evs), "events: {evs}");
     assert!(evs.contains(GW_REDACTED), "{evs}");
     let tail = s.stderr_tail();
-    assert!(tail.contains("auth=") && !has_gateway_bearer(&tail), "{tail}");
+    assert!(
+        tail.contains("auth=") && !has_gateway_bearer(&tail),
+        "{tail}"
+    );
     // No frame shown to the tap carries a bearer: not the session/new the host wrote, not what the
     // agent sent back (its own bearer or one it made up).
     let all = frames.lock().expect("frames").clone();
