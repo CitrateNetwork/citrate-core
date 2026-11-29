@@ -168,3 +168,4 @@ pr-1015 kit/src/oidc_tests.rs
 pr-1015 release/licences.json
 pr-1015 src-tauri/licenses/THIRD-PARTY-NOTICES.txt
 pr-1015 src-tauri/src/fl_collect_tests.rs
+pr-1086 src-tauri/src/fork_dry_run_tests.rs
