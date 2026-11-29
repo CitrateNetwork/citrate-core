@@ -572,3 +572,59 @@ fn a_crashed_removal_does_not_block_the_next_one() {
     assert!(!dir.exists());
     unseal_for_cleanup(&d);
 }
+
+// Independent review of #1039 (launch/pin/TOCTOU).
+
+/// P2-1: `remove` never follows a linked id folder out of the install tree.
+#[cfg(unix)]
+#[test]
+fn remove_never_follows_a_linked_id_folder() {
+    let d = tmp("rm-link");
+    let layout = InstallLayout::new(&d);
+    let ok = layout.agent_dir("goose", "1").expect("dir");
+    let s = layout.begin(&ok).expect("begin");
+    std::fs::write(s.path().join("goose"), b"bin").expect("bin");
+    s.commit().expect("commit");
+    let outside = d.join("outside");
+    std::fs::create_dir_all(outside.join("1")).expect("outside");
+    std::fs::write(outside.join("1/keep"), b"member data").expect("keep");
+    std::os::unix::fs::symlink(&outside, layout.root().join("agents/evil")).expect("link");
+    let e = layout
+        .remove(&layout.agent_dir("evil", "1").expect("dir"))
+        .unwrap_err();
+    assert!(e.contains("not a plain folder"), "{e}");
+    assert!(outside.join("1/keep").exists(), "nothing outside is deleted");
+    layout.remove(&ok).expect("a plain version folder is removed");
+    assert!(!ok.exists());
+    unseal_for_cleanup(&d);
+}
+
+/// P2-1 at commit: a shared parent swapped for a link after `begin` is refused, and nothing
+/// lands outside the tree.
+#[cfg(unix)]
+#[test]
+fn commit_refuses_a_parent_swapped_for_a_link() {
+    let d = tmp("commit-link");
+    let layout = InstallLayout::new(&d);
+    let dir = layout.agent_dir("claude", "1").expect("dir");
+    let s = layout.begin(&dir).expect("begin");
+    std::fs::write(s.path().join("index.js"), b"x").expect("entry");
+    let outside = d.join("outside");
+    std::fs::create_dir_all(&outside).expect("outside");
+    let parent = layout.root().join("agents/claude");
+    std::fs::remove_dir(&parent).expect("rm parent");
+    std::os::unix::fs::symlink(&outside, &parent).expect("link");
+    let e = s.commit().unwrap_err();
+    assert!(e.contains("not a plain folder"), "{e}");
+    assert_eq!(std::fs::read_dir(&outside).expect("outside").count(), 0);
+    unseal_for_cleanup(&d);
+}
+
+/// P3-4: ids are lowercase, so two ids never share a folder on a case-insensitive disk.
+#[test]
+fn ids_are_lowercase_versions_may_not_be() {
+    let layout = InstallLayout::new(Path::new("/nonexistent"));
+    assert!(layout.agent_dir("Claude", "1").is_err());
+    assert!(layout.runtime_dir("Node", "22.23.5").is_err());
+    assert!(layout.agent_dir("claude", "1.0.0-RC1").is_ok());
+}
