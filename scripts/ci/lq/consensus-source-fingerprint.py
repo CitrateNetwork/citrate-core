@@ -622,6 +622,13 @@ def lint_includes(chain, rev, entries, cls, is_a, linked=()):
         if e[0] not in (b"100644", b"100755"):
             continue
         if re.fullmatch(r"(?:.*/)?\.cargo/config(?:\.toml)?", q, re.I):
+            # A program Cargo runs in the build (a rustc or wrapper, a linker, a runner) is not
+            # hashed, so a config that names one is refused (the chain sets none).
+            cfg_raw = (show(chain, rev, q) or b"").decode("utf-8", "replace")
+            hit = re.search(r"(?im)^\s*(?:build\s*\.\s*)?(rustc|rustc-wrapper|rustc-workspace-wrapper|linker|runner)\s*=", cfg_raw) or \
+                re.search(r"(?i)\b(rustc-wrapper|rustc-workspace-wrapper|linker|runner)\s*=", cfg_raw)
+            if hit:
+                raise Fail(f"{q} sets {hit.group(1)}: a program Cargo runs during the build, which the fingerprint does not hash; refusing to fingerprint")
             # Any --cfg or rustflags in Cargo configuration, in any TOML form.
             raw = (show(chain, rev, q) or b"").decode("utf-8", "replace")
             if re.search(r"--cfg|rustflags", raw, re.I):
@@ -1131,6 +1138,8 @@ def self_test():
             ("string-form rustflags with --cfg test disable the cfg(test) skip", {".cargo/config.toml": '[build]\nrustflags = "--cfg test"\n', "core/consensus/src/lib.rs": '#[cfg(test)]\nmod t { const K: &str = include_str!("../../../docs/none.txt"); }\n'}, None),
             ("a build script that formats rustc-cfg disables the cfg(test) skip", {"core/consensus/build.rs": 'fn main() { println!("cargo:rustc-cfg={}", "test"); }\n', "core/consensus/src/lib.rs": '#[cfg(test)]\nmod t { const K: &str = include_str!("../../../docs/none.txt"); }\n'}, None),
             ("a package.build script with rustc-cfg disables the cfg(test) skip", {"core/consensus/Cargo.toml": '[package]\nname = "citrate-consensus"\nbuild = "mk.rs"\n', "core/consensus/mk.rs": 'fn main() { println!("cargo::rustc-cfg=test"); }\n', "core/consensus/src/lib.rs": '#[cfg(test)]\nmod t { const K: &str = include_str!("../../../docs/none.txt"); }\n'}, None),
+            ("a cargo config naming a rustc wrapper is refused", {".cargo/config.toml": '[build]\nrustc-wrapper = "docs/w.sh"\n', "docs/w.sh": "exec \"$@\"\n"}, None),
+            ("a cargo config naming a target linker is refused", {".cargo/config.toml": '[target.x86_64-unknown-linux-gnu]\nlinker = "docs/ld.sh"\n'}, None),
             ("an absolute symlink target is refused", {"core/consensus/src/lib.rs": 'const K: &str = include_str!("l/k.txt");\n', "core/consensus/src/tmp/k.txt": "decoy\n"}, ("core/consensus/src/l", "/tmp")),
         ]:
             run("checkout", "-q", base)

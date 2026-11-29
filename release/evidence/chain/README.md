@@ -54,9 +54,16 @@ python3 -I scripts/ci/lq/consensus-source-fingerprint.py --chain <citrate-chain 
     `concat!(env!("CARGO_MANIFEST_DIR"), "...")`, resolved from the compiling crate, and `OUT_DIR`
     when the crate's build script, `package.build` or build.rs, is class A). In any crate the node
     links (class B too): an include macro re-exported or wrapped in a `macro_rules` body (see below).
-  - Not seen: what a build script or proc macro reads at build time (class A holds `node/build.rs`
-    and the build scripts of class A crates), and file reads inside `macro_rules` macros of registry
-    crates (Cargo.lock pins their versions and checksums, not the files a macro names).
+  - Not seen (documented limits):
+    - Build scripts are arbitrary programs: what one reads or emits at build time, including a
+      `rustc-cfg` line assembled so its text never appears (class A holds `node/build.rs` and the
+      build scripts of class A crates, so adding or changing one is visible in review).
+    - Proc macros in general, including identifier builders like `paste`.
+    - File reads inside `macro_rules` macros of registry crates (Cargo.lock pins their versions and
+      checksums, not the files a macro names).
+    - Environment rustflags (`RUSTFLAGS`, `CARGO_ENCODED_RUSTFLAGS`), owned by the binary recompute.
+  - Refused: a Cargo configuration that sets `rustc`, `rustc-wrapper`, `rustc-workspace-wrapper`,
+    `linker` or `runner` (a program Cargo runs during the build is not hashed; the chain sets none).
   - In every crate the node links, a `macro_rules` body may not contain an include macro, call a
     metavariable as a macro (`$m!`, `$($m)::+!`), contain any `mod`, or carry a path attribute:
     rustc resolves those where the macro is invoked. Token rules back this up, since macro_rules
@@ -64,9 +71,7 @@ python3 -I scripts/ci/lq/consensus-source-fingerprint.py --chain <citrate-chain 
     `mod` that is not `mod name;` or `mod name {`, and `path = "..."` outside an attribute are
     refused, and so is `paste`, in code or as a dependency of a linked or class A crate (or the workspace root) under any name
     (it builds identifiers from pieces; no workspace crate uses it, registry crates in the lock do).
-    Proc macros in general remain outside what the lint can see, and so do rustflags from the
-    environment (`RUSTFLAGS`, `CARGO_ENCODED_RUSTFLAGS`), which belong with the build-flag inputs the
-    binary recompute (`scripts/ci/consensus-fingerprint.py`) checks.
+    Proc macros and environment rustflags are among the limits listed above.
   - On 68434069, 72c8e029 and 98c513ec nothing is included beyond class A.
 - `promoted`: directories of workspace crates in the node's Cargo.lock closure that are in neither
   class (today `core/security/`, `crates/citrate-commd-fold/`, `crates/citrate-commd-verify/`, which
