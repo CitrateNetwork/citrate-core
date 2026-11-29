@@ -20,8 +20,8 @@
 # this guard (the run exercises the workflow; the default branch's scripts still judge it, so the
 # head's script changes are proven by their tests, not by this run); on workflow_dispatch and
 # workflow_call always (evidence gathering only: lq / chain-touch counts only pull_request runs).
-# A pull_request to any other base fails. On any
-# other PR and on merge_group the final job is SKIPPED (never a success): the agreement gate for a
+# A pull_request to any other base (a stacked PR) is not judged: the scope says so and the final job
+# is SKIPPED, as on any other PR and on merge_group (never a success): the agreement gate for a
 # merge is lq / chain-touch on the PR head, which needs a real, green run of this check there. Not part 1: a macOS leg and
 # the chain state-digest compare (LQ-WP07 part 2).
 #
@@ -37,7 +37,7 @@ name: lq-chain-agreement
 
 on:
   pull_request:
-    types: [opened, synchronize, reopened, labeled, unlabeled]
+    types: [opened, synchronize, reopened, edited, labeled, unlabeled]
   merge_group:
     types: [checks_requested]
   workflow_dispatch:
@@ -63,9 +63,12 @@ on:
 
 permissions: {}
 
+# An edit that does not change the base (title, body) is a no-op in its own group that cancels
+# nothing (not a real run, not another no-op: a cancelled no-op would read as the latest result);
+# every other event replaces the real run in progress.
 concurrency:
-  group: lq-chain-agreement-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  group: lq-chain-agreement-${{ github.event.pull_request.number || github.ref }}-${{ github.event.action == 'edited' && !github.event.changes.base && 'edit' || 'run' }}
+  cancel-in-progress: ${{ !(github.event.action == 'edited' && !github.event.changes.base) }}
 
 jobs:
   scope:
@@ -89,6 +92,8 @@ jobs:
           EVENT: ${{ github.event_name }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
           PR_BASE_REF: ${{ github.event.pull_request.base.ref }}
+          ACTION: ${{ github.event.action }}
+          BASE_FROM: ${{ github.event.changes.base.ref.from }}
           LABELS_JSON: ${{ toJSON(github.event.pull_request.labels.*.name) }}
         run: |
           set -euo pipefail
@@ -100,8 +105,12 @@ jobs:
           base=$(git rev-parse --verify "refs/remotes/origin/$DEFAULT_BRANCH^{commit}")
           if [ "$EVENT" = merge_group ]; then
             run=false why="merge group: lq / chain-touch requires this check green on each chain-touch PR head"
+          elif [ "$EVENT" = pull_request ] && [ "$ACTION" = edited ] && [ -z "$BASE_FROM" ]; then
+            run=false why="an edit that did not change the base"
+          elif [ "$EVENT" = pull_request ] && [ "$PR_BASE_REF" != "$DEFAULT_BRANCH" ]; then
+            run=false why="stacked PR (its base is not $DEFAULT_BRANCH): agreement is judged once it targets $DEFAULT_BRANCH"
+            echo "::notice title=lq / chain-agreement::$why"
           elif [ "$EVENT" = pull_request ]; then
-            [ "$PR_BASE_REF" = "$DEFAULT_BRANCH" ] || { echo "::error title=lq / chain-agreement::a pull_request to a branch other than $DEFAULT_BRANCH is not judged here"; exit 1; }
             if printf '%s' "$LABELS_JSON" | jq -e 'index("chain-touch") != null' > /dev/null; then
               why="label chain-touch"
             elif git diff --name-only "$base...HEAD" | grep -qxE '\.github/workflows/lq-chain-agreement\.yml|scripts/ci/lq/chain-agreement(\.test)?\.mjs'; then
@@ -113,13 +122,10 @@ jobs:
           T="$RUNNER_TEMP/trusted"
           mkdir -p "$T"
           files=(scripts/ci/lq/chain-agreement.mjs scripts/component-pins.mjs scripts/e2e/cold-sync.py)
-          if git cat-file -e "$base:scripts/ci/lq/chain-agreement.mjs" 2>/dev/null; then
-            git archive "$base" "${files[@]}" | tar -x -C "$T"
-            echo "judging scripts from $(git rev-parse --short=12 "$base")"
-          else
-            echo "chain-agreement.mjs is not on $DEFAULT_BRANCH yet; the head's copies judge it (bootstrap, only until this guard lands)"
-            tar -c "${files[@]}" | tar -x -C "$T"
-          fi
+          # Always the default branch tip's copies: never the head's (fail closed when absent).
+          git cat-file -e "$base:scripts/ci/lq/chain-agreement.mjs" 2>/dev/null || { echo "::error title=lq / chain-agreement::scripts/ci/lq/chain-agreement.mjs is not on $DEFAULT_BRANCH; the head's copy never judges (fail closed)"; exit 1; }
+          git archive "$base" "${files[@]}" | tar -x -C "$T"
+          echo "judging scripts from $(git rev-parse --short=12 "$base")"
           # The r1007 reference (rpcUrl, bootnodes) is the default branch tip's, always (plan --reference).
           mkdir -p "$T/src-tauri-base/network"
           git show "$base:src-tauri/network/profiles.json" > "$T/src-tauri-base/network/profiles.json"

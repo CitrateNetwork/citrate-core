@@ -139,6 +139,14 @@ describe("CODEOWNERS is generated from the v60 ownership map", () => {
     expect(() => parseMap("#! reviewers * @o/t\ncreate:l11 src/a.ts\n")).toThrow();
   });
 
+  // One subshell per map row (about 470 per run) made every lane-guard case here slow enough to
+  // pass vitest's 5 s timeout on a loaded runner: 24 of 24 runs at 8 in parallel on the build host.
+  it("the checker converts the map's globs without a subshell per row", () => {
+    const src = read("scripts/cx-ownership-check.sh");
+    expect(src).not.toMatch(/\$\(\s*glob_to_ere\b/);
+    expect(src).toMatch(/^\s*glob_to_ere "\$pat"$/m);
+  });
+
   it("the ownership matcher selftest passes for the cx and v60 maps", () => {
     const out = execFileSync("bash", ["scripts/cx-ownership-check.sh", "--selftest"], { cwd: repo, encoding: "utf8" });
     expect(out).toContain("SELFTEST: PASS");
@@ -485,6 +493,38 @@ describe("lane-guard workflow", () => {
       expect(runGuard(tmp, "fix/055-sidecar-flake").ok).toBe(true);
     } finally {
       rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  // L0-WP01o: a branch that is not feat/v60-* is judged as no lane through the real step (the gap
+  // the Steer port went through, #963 to #965); the PR number and author reach the checker.
+  it("a branch with no lane may change only unclaimed files, through the real step", () => {
+    const { tmp, git, put } = scratchPr("lane-guard-nolane-", { baseHasPolicy: true, baseFiles: { "Cargo.lock": "# v1\n" } });
+    try {
+      put("src/shell/store.ts", "export const store = 2;\n");
+      git("add", "-A");
+      git("commit", "-q", "-m", "a fix/ branch edits the L0 store");
+      mergeIntoMain(git);
+      const r = runGuard(tmp, "fix/691-steer-2-chat", undefined, { PR_NUMBER: "964", PR_AUTHOR: "SaulBuilds" });
+      expect(r.ok, r.out).toBe(false);
+      expect(r.out).toContain("src/shell/store.ts (owner: l0)");
+      expect(r.out).not.toContain("does not apply");
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+    const bot = scratchPr("lane-guard-bot-", { baseHasPolicy: true, baseFiles: { "Cargo.lock": "# v1\n" } });
+    try {
+      bot.put("Cargo.lock", "# v2\n");
+      bot.git("add", "-A");
+      bot.git("commit", "-q", "-m", "dependabot bumps a lockfile");
+      mergeIntoMain(bot.git);
+      const ok = runGuard(bot.tmp, "dependabot/cargo/zip-9.0.6", undefined, { PR_NUMBER: "1", PR_AUTHOR: "dependabot[bot]" });
+      expect(ok.ok, ok.out).toBe(true);
+      const human = runGuard(bot.tmp, "dependabot/cargo/zip-9.0.6", undefined, { PR_NUMBER: "1", PR_AUTHOR: "SaulBuilds" });
+      expect(human.ok, human.out).toBe(false);
+      expect(human.out).toContain("Cargo.lock (owner: l0)");
+    } finally {
+      rmSync(bot.tmp, { recursive: true, force: true });
     }
   });
 

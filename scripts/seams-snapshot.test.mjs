@@ -178,3 +178,36 @@ describe(".gitleaks.toml (the L6-WP05 fixture-label exception)", () => {
     }
   });
 });
+
+describe(".gitleaks.toml (the L6-WP06 fixture-label exception)", () => {
+  // The 3 labels gitleaks generic-api-key flags in the #861, #862 and #863 commit ranges. Same
+  // rules as the L6-WP05 entry: an exact list, one rule, no character class.
+  const LABELS = ["AT", "GH", "RT"];
+  const entry = () => {
+    const toml = readFileSync(join(ROOT, ".gitleaks.toml"), "utf8");
+    return toml.split("[[allowlists]]").find((e) => e.includes("L6-WP06"));
+  };
+  const regexOf = (e) => {
+    const m = e.match(/^regexes = \['''(.*)'''\]$/m);
+    expect(m).not.toBeNull();
+    return m[1];
+  };
+
+  it("applies to generic-api-key only and lists the labels with no character class", () => {
+    const e = entry();
+    expect(e).toBeDefined();
+    expect(e).toMatch(/^targetRules = \["generic-api-key"\]$/m);
+    expect(e).not.toMatch(/^(paths|regexTarget|stopwords|commits) =/m);
+    const re = regexOf(e);
+    expect(re).not.toMatch(/[[\]{}*+.]/);
+    expect(re).toBe(`^FIXTURE-WP06-(${LABELS.join("|")})$`);
+  });
+
+  it("matches every listed label and nothing else with the same prefix", () => {
+    const re = new RegExp(regexOf(entry()));
+    for (const l of LABELS) expect(re.test(`FIXTURE-WP06-${l}`)).toBe(true);
+    for (const v of ["FIXTURE-WP06-", "FIXTURE-WP06-AT-2", "FIXTURE-WP06-ATX", "xFIXTURE-WP06-AT", "FIXTURE-WP06-at", "FIXTURE-WP05-AT", "FIXTURE-WP06-RT-a8F3kL9mQ2xZ7pR4"]) {
+      expect(re.test(v)).toBe(false);
+    }
+  });
+});

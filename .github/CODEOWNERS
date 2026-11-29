@@ -129,6 +129,7 @@
 
 # l1
 /crates/citrate-acp-host/** @CitrateNetwork/maintainers
+/crates/citrate-acp-test-agent/** @CitrateNetwork/maintainers
 /src-tauri/src/agent_runtime_ipc*.rs @CitrateNetwork/maintainers
 /src-tauri/src/mcp_gateway*.rs @CitrateNetwork/maintainers
 /src-tauri/src/model_proxy*.rs @CitrateNetwork/maintainers
@@ -221,6 +222,16 @@
 /src-tauri/src/tray*.rs @CitrateNetwork/maintainers
 /src-tauri/src/session_unlock*.rs @CitrateNetwork/maintainers
 /src-tauri/src/sensitive_gc*.rs @CitrateNetwork/maintainers
+/src/shell/places*.test.ts @CitrateNetwork/maintainers
+/src/shell/placeView*.test.tsx @CitrateNetwork/maintainers
+/src/surfaces/hermes/HermesControls.tsx @CitrateNetwork/maintainers
+/src/surfaces/hermes/ControlsPanel.tsx @CitrateNetwork/maintainers
+/src/surfaces/hermes/controlsPanel.test.tsx @CitrateNetwork/maintainers
+/src/surfaces/hermes/ControlsRecords.tsx @CitrateNetwork/maintainers
+/src/surfaces/hermes/controlsRecords.test.tsx @CitrateNetwork/maintainers
+/src/surfaces/hermes/HermesWork.tsx @CitrateNetwork/maintainers
+/src/surfaces/hermes/hermesWork.test.tsx @CitrateNetwork/maintainers
+/src/surfaces/hermes/HermesSetupCard.tsx @CitrateNetwork/maintainers
 
 # l4
 /src/surfaces/groups/** @CitrateNetwork/maintainers
@@ -410,6 +421,9 @@
 # l5,l8
 /src/fl/Adapters.tsx @CitrateNetwork/maintainers
 /src/fl/adapters.test.tsx @CitrateNetwork/maintainers
+
+# l4,l8
+/src/fl/__snapshots__/groupRoundCardsFlagOff.test.tsx.snap @CitrateNetwork/maintainers
 
 # l0,lq
 /.agentile/coverage/ratchet.json @CitrateNetwork/maintainers

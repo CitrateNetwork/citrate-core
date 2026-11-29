@@ -228,7 +228,7 @@ describe("L4-WP04 send times never decide retention or threading", () => {
     // the reply sorts first.
     const parentBody = "Shall we meet at three?";
     const parent = row("a", ALICE, parentBody, RX + 2 * MIN, RX);
-    const reply = row("b", DANA, encodeReply(messageRef(ALICE, parentBody), "Yes, three works"), RX + 30_000, RX + 30_000);
+    const reply = row("b", DANA, encodeReply(messageRef(G, ALICE, parentBody), "Yes, three works"), RX + 30_000, RX + 30_000);
     const items = threadModel([reply, parent]);
     expect(items).toHaveLength(1);
     expect(items[0].kind === "message" && items[0].text).toBe(parentBody);
@@ -238,7 +238,7 @@ describe("L4-WP04 send times never decide retention or threading", () => {
   it("reply_to_a_missing_parent_still_shows_and_takes_its_own_replies_in_any_order", () => {
     const orphanBody = encodeReply("m00000000", "about the old plan");
     const orphan = row("o", DANA, orphanBody, RX + 2 * MIN, RX);
-    const child = row("c", ALICE, encodeReply(messageRef(DANA, orphanBody), "agreed"), RX, RX);
+    const child = row("c", ALICE, encodeReply(messageRef(G, DANA, orphanBody), "agreed"), RX, RX);
     const items = threadModel([child, orphan]);
     expect(items).toHaveLength(1);
     expect(items[0].kind === "message" && items[0].text).toBe("about the old plan");
@@ -246,8 +246,8 @@ describe("L4-WP04 send times never decide retention or threading", () => {
   });
 
   it("reply_cycles_never_hide_a_message", () => {
-    // Refs are 32-bit hashes, so a crafted collision can make replies point at each other. Every
-    // message in a cycle still shows, and a reply to a cycle member threads under it.
+    // Forced refs (refOf) make replies point at each other, as a crafted collision of the old 32-bit
+    // refs could. Every message in a cycle still shows, and a reply to a cycle member threads under it.
     const shown = (items: ReturnType<typeof threadModel>) =>
       items.flatMap((i) => [i.kind === "message" ? i.text : "", ...i.replies.map((r) => r.text)]).filter(Boolean).sort();
     for (const n of [2, 3, 4]) {
@@ -255,9 +255,9 @@ describe("L4-WP04 send times never decide retention or threading", () => {
       const refs = Array.from({ length: n }, (_, i) => `m${(0xc0 + n * 16 + i).toString(16).padStart(8, "0")}`);
       const bodies = refs.map((_, i) => encodeReply(refs[(i + 1) % n], `cycle ${n} part ${i}`));
       const child = encodeReply(refs[0], `answer to part 0 of ${n}`);
-      const refOf = (_s: string, body: string) => {
-        const i = bodies.indexOf(body);
-        return i >= 0 ? refs[i] : messageRef(_s, body);
+      const refOf = (m: Pick<GroupMessage, "groupId" | "sender" | "body">) => {
+        const i = bodies.indexOf(m.body);
+        return i >= 0 ? refs[i] : messageRef(m.groupId, m.sender, m.body);
       };
       const msgs = [...bodies, child].map((b, i) => row(`c${n}-${i}`, DANA, b, RX + i, RX + i));
       for (const order of [msgs, [...msgs].reverse()]) {

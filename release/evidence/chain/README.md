@@ -37,6 +37,42 @@ python3 -I scripts/ci/lq/consensus-source-fingerprint.py --chain <citrate-chain 
   manifest in the tree, or a `--chain` directory that is not the top of its own checkout, exits 1. A path
   with a newline is refused (the pre-image is one line per entry), and a checkout git cannot read
   exits 1, never the skip code 3.
+- `included`: files that class A code reads at compile time, hashed as class A and followed
+  transitively. That covers `include_str!`, `include_bytes!` and `include!` with any delimiter, a
+  `#[path]` or `cfg_attr(..., path = ...)` module (inline `mod` blocks included), a plain `mod x;`,
+  and a symlink inside class A or standing where a class A directory would be. Symlinks are followed
+  before `..` is applied.
+  - Not followed: a `#[cfg(test)]` module (`mod name { ... }` or `mod name;`) at item level; a
+    cfg(test) on any other item, field or variant, or inside a macro call's arguments (a macro can
+    strip it), skips nothing, and nothing is skipped at all when any Rust file in the tree names
+    `rustc-cfg` (a build script, whatever its name) or any Cargo configuration mentions `--cfg` or
+    `rustflags` (none does on these revs), a crate's root `tests/`, `benches/` and
+    `examples/` (unless a target or the build script in its parsed Cargo.toml points there), and
+    `.rs` files in no package.
+  - Refused (exit 1): a target outside the checkout, missing, differing only in letter case, or in a
+    submodule; an absolute path or absolute symlink; an argument that is not a literal (other than
+    `concat!(env!("CARGO_MANIFEST_DIR"), "...")`, resolved from the compiling crate, and `OUT_DIR`
+    when the crate's build script, `package.build` or build.rs, is class A). In any crate the node
+    links (class B too): an include macro re-exported or wrapped in a `macro_rules` body (see below).
+  - Not seen (documented limits):
+    - Build scripts are arbitrary programs: what one reads or emits at build time, including a
+      `rustc-cfg` line assembled so its text never appears (class A holds `node/build.rs` and the
+      build scripts of class A crates, so adding or changing one is visible in review).
+    - Proc macros in general, including identifier builders like `paste`.
+    - File reads inside `macro_rules` macros of registry crates (Cargo.lock pins their versions and
+      checksums, not the files a macro names).
+    - Environment rustflags (`RUSTFLAGS`, `CARGO_ENCODED_RUSTFLAGS`), owned by the binary recompute.
+  - Refused: a Cargo configuration that sets `rustc`, `rustc-wrapper`, `rustc-workspace-wrapper`,
+    `linker` or `runner` (a program Cargo runs during the build is not hashed; the chain sets none).
+  - In every crate the node links, a `macro_rules` body may not contain an include macro, call a
+    metavariable as a macro (`$m!`, `$($m)::+!`), contain any `mod`, or carry a path attribute:
+    rustc resolves those where the macro is invoked. Token rules back this up, since macro_rules
+    cannot build a name from pieces: an `include*` name outside an `include*!(literal)` call, a
+    `mod` that is not `mod name;` or `mod name {`, and `path = "..."` outside an attribute are
+    refused, and so is `paste`, in code or as a dependency of a linked or class A crate (or the workspace root) under any name
+    (it builds identifiers from pieces; no workspace crate uses it, registry crates in the lock do).
+    Proc macros and environment rustflags are among the limits listed above.
+  - On 68434069, 72c8e029 and 98c513ec nothing is included beyond class A.
 - `promoted`: directories of workspace crates in the node's Cargo.lock closure that are in neither
   class (today `core/security/`, `crates/citrate-commd-fold/`, `crates/citrate-commd-verify/`, which
   execution and wallet-core link). They are hashed as class A, so code the node links is never
@@ -49,7 +85,7 @@ python3 -I scripts/ci/lq/consensus-source-fingerprint.py --chain <citrate-chain 
   `NODE_CONSENSUS_PATHS` (the build-sidecar guard) and refuse a node target rev whose `rules_fp`
   differs from the base's when the sibling chain checkout has both revs (exit 3 = rev not there).
 
-Recorded 2026-11-28, recomputed after the review rounds widened class A (Cargo configuration, node manifest and build script, genesis inputs, linked crate manifests) (base: the network cut's `chainRev` 68434069):
+Recorded 2026-11-28, recomputed after the review rounds widened class A (the 2026-11-29 include lint adds nothing on these revs; the records gain an empty `included` list) (Cargo configuration, node manifest and build script, genesis inputs, linked crate manifests) (base: the network cut's `chainRev` 68434069):
 
 | Rev | Tree | rules_fp | node_fp vs 68434069 |
 |---|---|---|---|

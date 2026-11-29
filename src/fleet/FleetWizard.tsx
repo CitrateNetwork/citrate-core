@@ -315,6 +315,11 @@ export function FleetWizardView({
                       {EPHEMERAL_KEY_NOTE}
                     </span>
                   )}
+                  {s.offer.ledgerUnsaved && !s.offer.ephemeralKey && (
+                    <span style={note} data-testid="fleet-ledger-unsaved">
+                      {LEDGER_UNSAVED_NOTE}
+                    </span>
+                  )}
                 </div>
               </div>
             ) : null}
@@ -600,3 +605,7 @@ export function FleetWizard({
 /** L7-WP02: said when the keychain could not hold the pairing key. */
 export const EPHEMERAL_KEY_NOTE =
   "This machine could not use its keychain, so this link stops working if Citrate Core restarts before it is used.";
+
+/** L7-WP02: shown when the pairing ledger could not save the link (`PairOffer.ledgerUnsaved`). */
+export const LEDGER_UNSAVED_NOTE =
+  "This machine could not save the link, so it may stop working if Citrate Core restarts before it is used.";
