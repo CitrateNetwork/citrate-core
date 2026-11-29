@@ -641,7 +641,8 @@ fn revoke_unused(
     }
 }
 
-/// Seal `grant` for `connector_id`, bound to the request's resource and issuer.
+/// Seal `grant` for `connector_id`, bound to the request's resource and issuer. The write takes
+/// the connector's lifecycle lock (`token_source::lifecycle_lock`).
 pub(crate) fn seal_grant(
     vault: &CustodyVault,
     connector_id: &str,
@@ -679,7 +680,15 @@ pub(crate) fn seal_grant(
         needs_refresh: false,
         missing_scopes: missing_scopes.clone(),
     };
-    store::write(vault, &rec)?;
+    // Under the connector's lifecycle lock (shared with refresh and revoke): a refresh in flight
+    // finishes first and then this record replaces its result, never the other way round.
+    {
+        let lock = super::token_source::lifecycle_lock(vault, connector_id);
+        let _guard = lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        store::write(vault, &rec)?;
+    }
     Ok(Connected {
         connector_id: connector_id.to_string(),
         resource: rec.resource.clone(),
