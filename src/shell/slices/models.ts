@@ -12,6 +12,7 @@ import { createSlice } from "./createSlice";
 import { bridge } from "../../bridge";
 import type { CatalogHit, ModelDeleted, ModelDeleteState, ModelDescriptor, PartialDownload, ProviderStatus, RegistryModel, RepoInspection } from "../../bridge/domains";
 import { refreshTier } from "./tier";
+import type { DownloadPreflight } from "../../bridge/lanes/l5";
 
 export type ModelSourceId = "hf" | "github";
 
@@ -188,6 +189,29 @@ export async function searchModels(source: ModelSourceId, query: string): Promis
  *  caller shows the result or the error (`model_catalog_inspect`). */
 export function inspectRepo(repo: string, revision?: string): Promise<RepoInspection> {
   return bridge.media.inspectRepo(repo, revision);
+}
+
+/** L5-WP04: what the download of `id` needs (licence, sheet token, disk), or `null` with the
+ *  reason on the error banner (`model_catalog_preflight`). */
+export async function preflightDownload(id: string): Promise<DownloadPreflight | null> {
+  modelsSlice.set({ error: null });
+  try {
+    return await bridge.media.preflight(id);
+  } catch (e) {
+    modelsSlice.set({ error: message(e) });
+    return null;
+  }
+}
+
+/** L5-WP04: the member accepted the licence sheet; `false` with the reason on the error banner. */
+export async function acceptLicense(repo: string, commit: string, licenseKey: string, token: string): Promise<boolean> {
+  try {
+    await bridge.media.acceptLicense(repo, commit, licenseKey, token);
+    return true;
+  } catch (e) {
+    modelsSlice.set({ error: message(e) });
+    return false;
+  }
 }
 
 /** Download + verify a catalog model by id, then refresh the local list so it appears. */

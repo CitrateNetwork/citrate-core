@@ -2,11 +2,17 @@
 // L5 adds here invokes one registered L5 command (src-tauri/src/commands/l5.rs) through
 // `./invoke`.
 import type { RepoInspection } from "../domains/modelsCatalog";
-import type { MediaDomain } from "../lanes/l5";
+import type { DownloadPreflight, LicenseAcceptance, MediaDomain } from "../lanes/l5";
 import { invoke } from "./invoke";
 
 export const tauriMedia: MediaDomain = {
   inspectRepo(repo, revision) {
     return invoke<RepoInspection>("model_catalog_inspect", { repo, revision: revision ?? null });
+  },
+  preflight(id) {
+    return invoke<DownloadPreflight>("model_catalog_preflight", { id });
+  },
+  acceptLicense(repo, commit, licenseKey, token) {
+    return invoke<LicenseAcceptance>("model_license_accept", { repo, commit, licenseKey, token });
   },
 };

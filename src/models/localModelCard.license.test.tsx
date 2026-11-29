@@ -6,7 +6,7 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { renderToStaticMarkup } from "react-dom/server";
-import { LocalModelCard } from "./Models";
+import { LocalModelCard } from "../surfaces/Models";
 import { LOCAL_MODELS } from "../shell/localModels";
 import { freshState } from "../shell/state";
 import type { Store } from "../shell/store";
