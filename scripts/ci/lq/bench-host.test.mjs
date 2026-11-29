@@ -255,3 +255,47 @@ describe("review round 2", () => {
     expect(failed.slice(0, failed.indexOf("exit 1"))).toMatch(/rm -rf [^\n]*\$W\/venv/);
   });
 });
+
+// LQ follow-up (#1019 review): node builds on the bench host did not reproduce, because each run built
+// under its own session dir. Every arm and the harness now build at one fixed path, so one rev gives
+// one hash, and bench-ratchet.py check can require that across records that say so (build_path).
+describe("one fixed build path, so one rev gives one binary hash", () => {
+  const run = () => fs.readFileSync(path.join(here, "bench-host-run.sh"), "utf8");
+  const op = () => fs.readFileSync(path.join(here, "bench-host.sh"), "utf8");
+  const py = (code) => spawnSync("python3", ["-I", "-c", `import sys, json; sys.path.insert(0, ${JSON.stringify(here)}); import importlib.util as u; s = u.spec_from_file_location("br", ${JSON.stringify(path.join(here, "bench-ratchet.py"))}); m = u.module_from_spec(s); s.loader.exec_module(m); ${code}`], { encoding: "utf8" });
+
+  it("bench-host-run.sh builds each arm and the harness under /root/swarm/lq-bench-build, fresh each time", () => {
+    const r = run();
+    expect(r).toMatch(/^B=\/root\/swarm\/lq-bench-build$/m);
+    expect(r).toMatch(/CARGO_TARGET_DIR=\$B\/target/);
+    expect(r).not.toMatch(/CARGO_TARGET_DIR=\$W/);
+    // git in a build script never finds a repository above the build dir (the stamp is the same on every run).
+    expect(r).toMatch(/GIT_CEILING_DIRECTORIES=\$B\b/);
+    expect(r).toMatch(/fresh\(\) \{ rm -rf "\$B"; mkdir -p "\$B"; cp -a "\$W\/src-\$1" "\$B\/src"; \}/);
+    expect(r).toMatch(/fresh "\$arm"\n\s+\(cd "\$B\/src" && cargo build --release --locked -p citrate-node --bin citrate\)/);
+    expect(r).toMatch(/fresh base\n\(cd "\$B\/src\/tools\/citrate-bench" && cargo build --release --locked\)/);
+    // The fixed dir is removed after the builds and on every exit.
+    expect(r.slice(r.indexOf("on_exit() {"), r.indexOf("trap on_exit EXIT"))).toMatch(/rm -rf "\$B"/);
+  });
+
+  it("bench-host.sh records the build path in the method, the one bench-ratchet.py knows", () => {
+    expect(op()).toMatch(/"build_path": "\/root\/swarm\/lq-bench-build"/);
+    expect(py("print(m.BUILD_PATH)").stdout.trim()).toBe("/root/swarm/lq-bench-build");
+  });
+
+  it("check refuses two hashes for one rev across fixed-path records, and ignores records without the path", () => {
+    const rec = (base, bsha, head, hsha, fixed = true) => ({ base: { rev: base, sha256: bsha }, head: head ? { rev: head, sha256: hsha } : null, method: { bench_rev: base, bench_sha256: "c".repeat(64), ...(fixed ? { build_path: "/root/swarm/lq-bench-build" } : {}) } });
+    const A = "a".repeat(40), B = "b".repeat(40), C = "e".repeat(40);
+    const errs = (recs) => JSON.parse(py(`print(json.dumps(m.fixed_build_errors(json.loads(sys.argv[1]))))`.replace("sys.argv[1]", JSON.stringify(JSON.stringify(recs)))).stdout);
+    expect(errs([["d1", rec(A, "1".repeat(64), B, "2".repeat(64))], ["d2", rec(B, "2".repeat(64), C, "3".repeat(64))]])).toEqual([]);
+    expect(errs([["d1", rec(A, "1".repeat(64), B, "2".repeat(64))], ["d2", rec(B, "9".repeat(64), C, "3".repeat(64))]]).join("\n")).toMatch(/bbbbbbbbbbbb has two node hashes across fixed-path records/);
+    expect(errs([["d1", rec(A, "1".repeat(64), B, "2".repeat(64))], ["d2", rec(B, "9".repeat(64), C, "3".repeat(64), false)]])).toEqual([]);
+    const harness = [["d1", rec(A, "1".repeat(64), B, "2".repeat(64))], ["d2", { ...rec(A, "1".repeat(64), C, "3".repeat(64)), method: { bench_rev: A, bench_sha256: "d".repeat(64), build_path: "/root/swarm/lq-bench-build" } }]];
+    expect(errs(harness).join("\n")).toMatch(/harness .* has two hashes/);
+  });
+
+  it("a build_path other than the fixed one is a method deviation", () => {
+    expect(py(`print(m.BUILD_PATH != "/tmp/x")`).stdout.trim()).toBe("True");
+    expect(fs.readFileSync(path.join(here, "bench-ratchet.py"), "utf8")).toMatch(/build_path.*is not .*BUILD_PATH|BUILD_PATH.*build_path/);
+  });
+});
