@@ -62,7 +62,8 @@ function runScripts() {
   for (const l of lines) {
     const m = /^(\s*)(?:- )?run:\s*(.*)$/.exec(l);
     if (m) {
-      inRun = m[2].trim() === "|" || m[2].trim() === "";
+      // A block scalar (literal or folded, any chomping) or a script on the next lines.
+      inRun = /^[|>][+-]?$/.test(m[2].trim()) || m[2].trim() === "";
       runIndent = m[1].length;
       if (!inRun) out.push(m[2]);
       continue;
@@ -100,7 +101,8 @@ describe("mcp-mirror.yml exists and runs the L6-WP08b builder", () => {
 
   it("runs tools/mcp-mirror/build.mjs from the build job only", () => {
     expect(job("build")).toContain("node tools/mcp-mirror/build.mjs");
-    expect(job("propose")).not.toMatch(/\bnode\b|\bnpm\b|\bnpx\b/);
+    // The job with the write token runs no repo code: no runtime, no repo script.
+    expect(job("propose")).not.toMatch(/\bnode\b|\bnpm\b|\bnpx\b|setup-node|bash scripts\/|\.\/scripts\/|\.\/tools\/|tools\/mcp-mirror\/build/);
   });
 
   it("numbers the document one past the last merged one and diffs against it", () => {
@@ -202,13 +204,37 @@ describe("mcp-mirror.yml hygiene", () => {
   });
 
   it("pushes an L6 lane branch, so lane-guard judges the diff PR as L6's", () => {
-    expect(src).toMatch(/branch="feat\/v60-l6-wp08-mirror-/);
+    const p = job("propose");
+    expect(p).toContain('prefix="feat/v60-l6-wp08-mirror-"');
+    // The run attempt is in the name, so a re-run pushes a new branch.
+    expect(p).toContain('branch="${prefix}$(date -u +%Y%m%d)-r$RUN_NUMBER-a$RUN_ATTEMPT"');
+    const example = "feat/v60-l6-wp08-mirror-20261207-r12-a1";
+    // lane-guard's branch rule (scripts/cx-ownership-check.sh lane_of): lane l6.
+    expect(example).toMatch(/^feat\/v60-(l[0-9]|lq)-wp[0-9]{2}[a-z]?-[a-z0-9][a-z0-9.-]*$/);
   });
 
   it("closes only the bot's own earlier mirror PRs", () => {
     const p = job("propose");
-    expect(p).toContain("feat/v60-l6-wp08-mirror-");
-    expect(p).toContain("github-actions");
+    expect(p).toContain("select(.headRefName | startswith($prefix))");
+    expect(p).toContain("select(.headRefName != $keep)");
+    expect(p).toContain('select(.author.is_bot == true and (.author.login | test("^(app/)?github-actions(\\\\[bot\\\\])?$")))');
+  });
+
+  it("deletes only stale branches the bot itself committed, never the current one", () => {
+    const p = job("propose");
+    expect(p).toContain('[ "$b" = "$branch" ] && continue');
+    expect(p).toContain('[ "$open" = 0 ] || continue');
+    expect(p).toContain('[ "$who" = "$bot_email $bot_email" ] || continue');
+  });
+
+  it("refuses to propose when main moved past the sequence it built", () => {
+    const p = job("propose");
+    expect(p).toContain("git fetch -q --depth=1 origin main");
+    expect(p).toContain('if [ "$SEQ" -ne $((main_seq + 1)) ]; then');
+  });
+
+  it("downloads the artifact outside the workspace", () => {
+    expect(job("propose")).toMatch(/name: mcp-mirror\n {10}path: \$\{\{ runner\.temp \}\}\/mirror\n/);
   });
 });
 

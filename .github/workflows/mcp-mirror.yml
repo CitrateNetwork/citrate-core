@@ -125,27 +125,55 @@ jobs:
           SEQ: ${{ needs.build.outputs.sequence }}
           REPO: ${{ github.repository }}
           RUN_NUMBER: ${{ github.run_number }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
           SERVER_URL: ${{ github.server_url }}
         run: |
           set -euo pipefail
           [[ "$SEQ" =~ ^[0-9]{1,15}$ ]] || exit 1
           [[ "$RUN_NUMBER" =~ ^[0-9]{1,12}$ ]] || exit 1
+          [[ "$RUN_ATTEMPT" =~ ^[0-9]{1,4}$ ]] || exit 1
+          prefix="feat/v60-l6-wp08-mirror-"
+          bot_email="41898282+github-actions[bot]@users.noreply.github.com"
           dest=tools/mcp-mirror/unsigned
+          gh auth setup-git
+          # The sequence must still be one past main's document: a mirror PR merged while this run
+          # was building would otherwise leave two PRs with the same sequence.
+          git fetch -q --depth=1 origin main
+          if main_doc=$(git show "FETCH_HEAD:$dest/mcp-subregistry.json" 2>/dev/null); then
+            main_seq=$(jq -er '.sequence' <<<"$main_doc")
+          else
+            main_seq=0
+          fi
+          if [ "$SEQ" -ne $((main_seq + 1)) ]; then
+            echo "::error::main moved to sequence $main_seq while this run built $SEQ; run it again"; exit 1
+          fi
+          # Delete the bot's earlier mirror branches that have no open PR (left when a PR could not
+          # be opened). Only branches whose tip the bot itself committed are touched.
+          prune_branches() {
+            git ls-remote --heads origin "refs/heads/${prefix}*" | while read -r sha ref; do
+              b=${ref#refs/heads/}
+              [ "$b" = "$branch" ] && continue
+              [[ "$b" =~ ^feat/v60-l6-wp08-mirror-[0-9]{8}-r[0-9]+-a[0-9]+$ ]] || continue
+              open=$(gh pr list --repo "$REPO" --state open --head "$b" --json number --jq 'length')
+              [ "$open" = 0 ] || continue
+              who=$(gh api "repos/$REPO/commits/$sha" --jq '[.commit.author.email, .commit.committer.email] | join(" ")')
+              [ "$who" = "$bot_email $bot_email" ] || continue
+              git push -q origin --delete "$b" || echo "::warning::could not delete stale branch $b"
+            done
+          }
           mkdir -p "$dest"
           cp "$RUNNER_TEMP/mirror/mcp-subregistry.json" "$RUNNER_TEMP/mirror/mcp-subregistry.diff.txt" "$dest/"
           # An L6 lane branch: lane-guard checks the PR changes only L6's tools/mcp-mirror/ files.
-          branch="feat/v60-l6-wp08-mirror-$(date -u +%Y%m%d)-r$RUN_NUMBER"
+          # The attempt is in the name so "re-run" pushes a new branch instead of failing.
+          branch="${prefix}$(date -u +%Y%m%d)-r$RUN_NUMBER-a$RUN_ATTEMPT"
           git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git config user.email "$bot_email"
           git switch -c "$branch"
+          # Always a change: the sequence and issued_at move on every run.
           git add -- "$dest/mcp-subregistry.json" "$dest/mcp-subregistry.diff.txt"
-          if git diff --cached --quiet; then
-            echo "No change to the unsigned document."; exit 0
-          fi
           git commit -q -s -m "AR-L6-WP08: MCP subregistry mirror, sequence $SEQ (unsigned)" \
             -m "Built by the weekly mcp mirror workflow from the official MCP Registry and tools/mcp-mirror/curation.json. Not signed: the owner signs the merged document offline with the catalog key."
-          gh auth setup-git
-          git push origin "$branch"
+          git push -q origin "$branch"
           body="$RUNNER_TEMP/body.md"
           {
             echo "Weekly MCP subregistry mirror (L6-WP08 step 2), sequence $SEQ. **Unsigned.**"
@@ -156,31 +184,34 @@ jobs:
             echo
             echo "Checks: events from the workflow token do not start other workflows. Close and reopen this PR to run the required checks."
             echo
-            echo "Diff (first 200 lines; the full diff is \`tools/mcp-mirror/unsigned/mcp-subregistry.diff.txt\`):"
+            echo "Diff (first 200 lines, at most 60000 bytes; the full diff is \`tools/mcp-mirror/unsigned/mcp-subregistry.diff.txt\`):"
             echo
             echo '~~~~text'
-            head -n 200 "$dest/mcp-subregistry.diff.txt" | tr -d '`~'
+            head -n 200 "$dest/mcp-subregistry.diff.txt" | head -c 60000 | tr -d '`~'
+            echo
             echo '~~~~'
           } >"$body"
           if ! url=$(gh pr create --repo "$REPO" --base main --head "$branch" \
             --title "AR-L6-WP08: MCP subregistry mirror, sequence $SEQ (unsigned)" --body-file "$body"); then
             {
-              echo "The branch \`$branch\` is pushed, but this token may not open PRs (repository setting"
-              echo "\"Allow GitHub Actions to create and approve pull requests\" is off)."
+              echo "The branch \`$branch\` is pushed, but the PR could not be opened (see the log above; while the"
+              echo "repository setting \"Allow GitHub Actions to create and approve pull requests\" is off, this token may not)."
               echo "Open it by hand: $SERVER_URL/$REPO/compare/main...$branch"
             } >>"$GITHUB_STEP_SUMMARY"
+            prune_branches || echo "::warning::stale branch cleanup failed"
             echo "::error::gh pr create failed; the compare link is in the job summary"
             exit 1
           fi
           echo "Opened $url" >>"$GITHUB_STEP_SUMMARY"
           # Close the bot's earlier mirror PRs: only the newest unsigned document is reviewed.
-          gh pr list --repo "$REPO" --state open --limit 100 --json number,headRefName,author,url \
-            | jq -r --arg keep "$branch" '.[]
-                | select(.headRefName | startswith("feat/v60-l6-wp08-mirror-"))
+          gh pr list --repo "$REPO" --state open --limit 100 --json number,headRefName,author \
+            | jq -r --arg keep "$branch" --arg prefix "$prefix" '.[]
+                | select(.headRefName | startswith($prefix))
                 | select(.headRefName != $keep)
-                | select(.author.login == "app/github-actions" or .author.login == "github-actions[bot]")
+                | select(.author.is_bot == true and (.author.login | test("^(app/)?github-actions(\\[bot\\])?$")))
                 | .number' \
             | while read -r n; do
                 [[ "$n" =~ ^[0-9]+$ ]] || continue
                 gh pr close "$n" --repo "$REPO" --delete-branch --comment "Superseded by $url."
               done
+          prune_branches || echo "::warning::stale branch cleanup failed"
