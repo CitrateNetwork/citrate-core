@@ -3,8 +3,8 @@
 //!
 //! Some HIC events are decided in core, not in the agent sidecar: folder-grant changes and the
 //! full-access confirmation (`agent_grants`), escalation spend (`escalation`), the in-app faucet
-//! switch and its calls (`faucet`, HUP-S6.5), and the member's
-//! answer on an approval card (a ceremony or an agent tool call, decided in the webview's
+//! switch and its calls (`faucet`, HUP-S6.5), the HIC engine's decisions, level changes and
+//! quarantines (`lanes::l2::hic`, #1006), and the member's answer on an approval card (a ceremony or an agent tool call, decided in the webview's
 //! ceremony sheet). Each becomes one record in core's **outbox**, a hash-chained, append-only
 //! JSONL file under `<app_local_data>/hermes/hic-outbox/` (the agent's default-deny list covers
 //! Citrate Core's app data), and is then copied to the sidecar's `POST /records/core`, which writes
@@ -70,9 +70,11 @@ pub struct HicEvidence {
 pub struct HicEvent {
     /// `grant.folder_added`, `grant.revoked`, `grant.reset`, `grant.full_access_confirmed`,
     /// `escalation.spend`, `ceremony.approval`, `agent.tool_approval`, `faucet.budget_granted`,
-    /// `faucet.budget_revoked`, `faucet.topup` (HUP-S6.5).
+    /// `faucet.budget_revoked`, `faucet.topup` (HUP-S6.5), `hic.decision`, `hic.level_changed`,
+    /// `hic.quarantine` (the HIC engine, L2-WP04).
     pub kind: String,
-    /// `approved`, `denied`, `auto_within_budget`.
+    /// `approved`, `denied`, `auto_within_budget`; for `hic.decision` also `auto_read_only` and
+    /// `auto_in_sandbox`.
     pub decision: String,
     pub subject: String,
     pub reason: String,
@@ -162,6 +164,17 @@ pub fn validate(ev: &HicEvent) -> Result<(), String> {
         // HUP-S6.5 (faucet ADR D4.3): the member's faucet switch, and each faucet call.
         "faucet.budget_granted" | "faucet.budget_revoked" => &["approved"],
         "faucet.topup" => &["approved", "auto_within_budget"],
+        // #1006 (L0 seam for L2-WP04): the HIC engine's records. An `Allow` is recorded before it
+        // runs, with its basis (a read, inside an envelope's budget, inside the sandbox) or the
+        // member's answer; a level change and a quarantine are recorded as approved.
+        "hic.decision" => &[
+            "auto_read_only",
+            "auto_within_budget",
+            "auto_in_sandbox",
+            "approved",
+            "denied",
+        ],
+        "hic.level_changed" | "hic.quarantine" => &["approved"],
         other => return Err(format!("unknown decision kind {other:?}")),
     };
     if !allowed.contains(&ev.decision.as_str()) {
