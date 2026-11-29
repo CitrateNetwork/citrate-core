@@ -221,6 +221,24 @@ impl RelayTransport for Relay {
     }
 }
 
+/// The Citrate relay's Slack token answer: the allowlisted fields of Slack's
+/// `oauth.v2.user.access` reply, rebuilt (citrate-identity `src/oauth-relay/slack.ts`), a user
+/// token with `token_type` `user`. Tokens carry [`MARK`], never a real Slack prefix.
+pub(super) fn slack_token_json(tag: &str, scope: Option<&str>) -> String {
+    let mut v = serde_json::json!({
+        "app_id": "A0CM5JALP3R",
+        "token_type": "user",
+        "access_token": format!("at-{MARK}-{tag}"),
+        "refresh_token": format!("rt-{MARK}-{tag}"),
+        "expires_in": 43200,
+        "is_enterprise_install": false,
+    });
+    if let Some(s) = scope {
+        v["scope"] = s.into();
+    }
+    v.to_string()
+}
+
 /// A token answer whose tokens carry [`MARK`].
 pub(super) fn token_json(
     tag: &str,
