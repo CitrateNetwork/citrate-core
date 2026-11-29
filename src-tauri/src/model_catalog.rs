@@ -1286,6 +1286,7 @@ pub(crate) fn refuse_non_base(path: &std::path::Path) -> Result<(), String> {
 /// L5-WP03: **Command, model_catalog_inspect.** Inspect a Hugging Face repo at `revision` (a
 /// 40-hex commit) or its current commit: files with roles, the licence, the capability record,
 /// custom code and warnings. Reads the repo facts and tree only (no token, no file download).
+/// Data source: the Hugging Face API repo facts and tree at the commit (no token).
 #[tauri::command]
 pub async fn model_catalog_inspect(
     app: tauri::AppHandle,
