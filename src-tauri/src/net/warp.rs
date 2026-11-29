@@ -23,9 +23,12 @@ pub(crate) const WARP_V4: (Ipv4Addr, u8) = (Ipv4Addr::new(100, 96, 0, 0), 12);
 
 /// The address is in WARP's default device range.
 pub(crate) fn in_warp_range(ip: IpAddr) -> bool {
-    // RED seam: never WARP.
-    let _ = (ip, WARP_V4);
-    false
+    let IpAddr::V4(v) = ip else {
+        return false;
+    };
+    let (base, len) = WARP_V4;
+    let mask = u32::MAX << (32 - u32::from(len));
+    u32::from(v) & mask == u32::from(base) & mask
 }
 
 /// The private link `ip` is on, knowing which addresses Tailscale reports as its own: tailnet for
