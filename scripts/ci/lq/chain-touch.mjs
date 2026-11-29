@@ -58,6 +58,7 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -321,7 +322,8 @@ async function fetchChainFile(repo, commit, file) {
 // The commit a chain tag peels to, or null when the tag is not on the chain repo.
 async function chainTagCommit(repo, tag) {
   const out = execFileSync("git", ["ls-remote", "--tags", `https://github.com/${repo}.git`, `refs/tags/${tag}`, `refs/tags/${tag}^{}`], {
-    encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 30000, env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
+    // Outside the checkout, so its .git/config (insteadOf, sshCommand) has no say in where this goes.
+    cwd: os.tmpdir(), encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 30000, env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
   });
   const refs = new Map(out.split("\n").filter(Boolean).map((l) => l.split("\t")).map(([sha, ref]) => [ref, sha]));
   return refs.get(`refs/tags/${tag}^{}`) || refs.get(`refs/tags/${tag}`) || null;
