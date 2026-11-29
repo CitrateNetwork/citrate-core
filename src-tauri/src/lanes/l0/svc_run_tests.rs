@@ -353,7 +353,10 @@ fn exactly_one_process_owns_the_node_across_a_handover() {
         Some(cb.as_str()),
         "the coinbase went first"
     );
-    assert!(!host.node.is_mining_armed(), "the service's gate arms it, not the handover");
+    assert!(
+        !host.node.is_mining_armed(),
+        "the service's gate arms it, not the handover"
+    );
     assert!(matches!(app.start(), Err(crate::node::NodeError::Owner(_))));
     // Consensus review P2-1: the app's manager keeps no coinbase or arm for a later fallback.
     assert_eq!(app.coinbase(), None);
@@ -499,7 +502,7 @@ fn wait_exit(child: &mut Child, within: Duration) -> Option<std::process::ExitSt
 
 /// The service child: runs [`run_service`] over the stub host and exits with its code.
 #[test]
-#[ignore = "entry point for svc_survives_app_exit; does nothing unless CITRATE_SVC_TEST_CHILD_ROOT is set"]
+#[ignore = "re-executed entry point of the SVC-1 process tests (#984); does nothing unless CITRATE_SVC_TEST_CHILD_ROOT is set"]
 fn svc_child_entry() {
     let Some(root) = std::env::var_os(CHILD_ENV).map(PathBuf::from) else {
         return;
@@ -517,7 +520,7 @@ fn svc_child_entry() {
 /// The "app" child: attaches, reads the node's status the way `node_status` does, prints it, and
 /// exits (the app window closing and the app quitting).
 #[test]
-#[ignore = "entry point for svc_survives_app_exit; does nothing unless CITRATE_SVC_TEST_APP_ROOT is set"]
+#[ignore = "re-executed entry point of the SVC-1 process tests (#984); does nothing unless CITRATE_SVC_TEST_APP_ROOT is set"]
 fn svc_app_entry() {
     let Some(root) = std::env::var_os(APP_ENV).map(PathBuf::from) else {
         return;

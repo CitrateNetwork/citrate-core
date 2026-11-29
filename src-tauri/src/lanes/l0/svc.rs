@@ -50,6 +50,7 @@
 //! Unix only. Windows waits for its signing certificate (owner, 2026-11-07); there the app is
 //! always in-process.
 
+#[cfg(unix)]
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -280,6 +281,7 @@ pub(crate) fn mint_bearer() -> Zeroizing<String> {
 }
 
 /// Why a bearer file is refused.
+#[cfg_attr(not(unix), allow(dead_code))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BearerRefusal {
     Missing,
@@ -613,7 +615,17 @@ impl SvcLinkState {
 pub(crate) fn attached_client<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Option<SvcClient> {
     use tauri::Manager;
     let state = app.try_state::<SvcLinkState>()?;
-    let client = state.client()?;
+    let Some(client) = state.client() else {
+        // The service is gone (or no longer answers): the app may run its own node again.
+        let mut handed = state.handed_to.lock().unwrap_or_else(|e| e.into_inner());
+        if handed.take().is_some() {
+            if let Some(n) = app.try_state::<crate::node::NodeState>() {
+                n.0.reclaim();
+            }
+            eprintln!("[svc] the background service is gone; the app runs the node again");
+        }
+        return None;
+    };
     let id = (client.hello.pid, client.hello.started_unix_ms);
     let mut handed = state.handed_to.lock().unwrap_or_else(|e| e.into_inner());
     if *handed != Some(id) {
@@ -640,7 +652,9 @@ pub(crate) fn attached_client<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> O
 pub(crate) trait LocalNodes {
     fn node_running(&self) -> bool;
     fn ipfs_running(&self) -> bool;
-    /// Stop the in-process node (if it runs) and give up the node owner lock.
+    /// Stop the in-process node (if it runs), forget its coinbase and arm, give up the node owner
+    /// lock, and refuse in-process starts until the service is gone
+    /// ([`crate::node::NodeManager::hand_off`]).
     fn release_node(&self);
     fn stop_ipfs(&self);
     /// The coinbase the wallet resolves to now (`None`: no wallet, or it cannot be opened).
@@ -731,7 +745,7 @@ impl<R: tauri::Runtime> LocalNodes for AppNodes<'_, R> {
     fn release_node(&self) {
         use tauri::Manager;
         if let Some(s) = self.0.try_state::<crate::node::NodeState>() {
-            s.0.release_owner();
+            s.0.hand_off();
         }
     }
     fn stop_ipfs(&self) {
@@ -754,14 +768,15 @@ impl<R: tauri::Runtime> LocalNodes for AppNodes<'_, R> {
 pub async fn node_follow(app_h: tauri::AppHandle) -> std::result::Result<(), String> {
     crate::blocking::off_main(move || {
         use tauri::Manager;
-        if let Some(client) = attached_client(&app_h) {
-            client.call(SvcOp::ClearCoinbase)?;
-            return Ok(());
-        }
+        // The app's own manager forgets it too (consensus review P2-1), so a later fallback to
+        // in-process never mines to it.
         let st = app_h
             .try_state::<crate::node::NodeState>()
             .ok_or_else(|| "internal: managed state unavailable".to_string())?;
         st.0.clear_coinbase();
+        if let Some(client) = attached_client(&app_h) {
+            client.call(SvcOp::ClearCoinbase)?;
+        }
         Ok(())
     })
     .await
