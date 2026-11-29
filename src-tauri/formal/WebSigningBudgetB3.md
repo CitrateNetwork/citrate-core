@@ -182,7 +182,15 @@ plugin, on chain it runs `evil`. `WebSigningBudgetB3Serial.tla` `EXTENDS WebSign
 plain contract `k3` so budgeted calls still happen; `FALSE` in the defence-in-depth configs
 (`_MutNoSerial`, `_MutNoSim`, `_MutSimOnLatest`, `_MutStorageDelegation`, `_ReachThirdParty`,
 `_ReachEnvBranch`), which check the guards below that refusal as if a calling target had got
-through. `CrashS` keeps the allocator's reservations (`known`). With the refusal on, `_ThirdParty`
+through. Two of them are green (re-review P2-C): `_DefenceInDepth` (the design config with the
+refusal off) and `_DefenceInDepthThirdParty` (also third-party writes on), so the lower guards are
+checked positively, not only through mutants; in the `RefuseCalling = TRUE` configs
+`RanAsSimulated`, `NoOutOfSetCallee` and `NoUnseenDelegatedCode` hold by the abstraction (no
+grantable target holds an address). `Pointing` stands for every target that can CALL out: a
+target that CALLs a fixed address is refused by ADR D2 #5 too and has no separate model
+counterpart (re-review P3-m). `Broadcast` is the first send only; a rebroadcast resends what
+the node may already hold and changes no modelled state, so "stops rebroadcast" in ADR D7 is
+stated in the ADR, not modelled (P3-l). `CrashS` keeps the allocator's reservations (`known`). With the refusal on, `_ThirdParty`
 also checks `RanAsSimulated` and `NoOutOfSetCallee`. `_ReachEnvBranch` is violated by how the
 residual is encoded (`RanSet` adds `"evil"` for an `EnvReading` target), not derived.
 
@@ -197,7 +205,8 @@ that reads block context branches to a callee its simulation did not see). Both 
 
 `python3 src-tauri/formal/tlc_expect.py WebSigningBudgetB3Serial --markdown`, same TLC and jar
 as above, build host 2, 2026-11-29, after the second independent review's P2-1, P2-2 and P2-3
-fixes: **19 of 19 configs match**, every action taken in a green config, frame lint clean,
+fixes and the re-review's P2-C (two green defence-in-depth configs): **21 of 21 configs
+match**, every action taken in a green config, frame lint clean,
 `--self-test` ok. Red first, on the design config `WebSigningBudgetB3Serial` with each new guard
 broken: reservations in memory only violated `UniqueNonces` (48,433 distinct states), calling
 targets allowed violated `NoCallingTargetRan` (27,215), and sending after a revoke violated
@@ -211,22 +220,24 @@ counterexample found ends the run); the verdicts and the green counts are stable
 | `WebSigningBudgetB3Serial` | no error | no error | 514,680 | 25 |
 | `WebSigningBudgetB3Serial_ThirdParty` | no error | no error | 2,058,720 | 27 |
 | `WebSigningBudgetB3Serial_CallFilterAlone` | no error | no error | 2,536,992 | 27 |
-| `WebSigningBudgetB3Serial_MutCallingTargets` | violated NoCallingTargetRan | violated NoCallingTargetRan | 28,703 | 11 |
-| `WebSigningBudgetB3Serial_MutGrantDelegating` | violated NoDelegatingGrant | violated NoDelegatingGrant | 601 | 7 |
-| `WebSigningBudgetB3Serial_MutMemberNoLock` | violated CallSignedOnSettledWallet | violated CallSignedOnSettledWallet | 15,283 | 10 |
-| `WebSigningBudgetB3Serial_MutNoSerial` | violated RanAsSimulated | violated RanAsSimulated | 179,715 | 16 |
-| `WebSigningBudgetB3Serial_MutNoSim` | violated NoOutOfSetCallee | violated NoOutOfSetCallee | 124,204 | 17 |
-| `WebSigningBudgetB3Serial_MutNodeNonce` | violated UniqueNonces | violated UniqueNonces | 12,625 | 10 |
-| `WebSigningBudgetB3Serial_MutNodeNonceLocked` | violated UniqueNonces | violated UniqueNonces | 24,078 | 11 |
-| `WebSigningBudgetB3Serial_MutPrepareNoLock` | violated CallSignedOnSettledWallet | violated CallSignedOnSettledWallet | 12,486 | 10 |
-| `WebSigningBudgetB3Serial_MutRebroadcastAfterStop` | violated NoSendAfterStop | violated NoSendAfterStop | 39,518 | 12 |
-| `WebSigningBudgetB3Serial_MutSimOnLatest` | violated NoUnseenDelegatedCode | violated NoUnseenDelegatedCode | 439,729 | 17 |
-| `WebSigningBudgetB3Serial_MutStorageDelegation` | violated NoUnseenDelegatedCode | violated NoUnseenDelegatedCode | 60,262 | 12 |
-| `WebSigningBudgetB3Serial_MutVolatileAlloc` | violated UniqueNonces | violated UniqueNonces | 43,383 | 12 |
-| `WebSigningBudgetB3Serial_ReachCallAfterMember` | violated W_NoCallAfterMember | violated W_NoCallAfterMember | 38,796 | 12 |
-| `WebSigningBudgetB3Serial_ReachEnvBranch` | violated NoOutOfSetCallee | violated NoOutOfSetCallee | 11,124 | 10 |
-| `WebSigningBudgetB3Serial_ReachThirdParty` | violated NoOutOfSetCallee | violated NoOutOfSetCallee | 41,359 | 12 |
-| `WebSigningBudgetB3Serial_ReachTwoMined` | violated W_AtMostOneCallMined | violated W_AtMostOneCallMined | 257,395 | 17 |
+| `WebSigningBudgetB3Serial_DefenceInDepth` | no error | no error | 1,360,128 | 25 |
+| `WebSigningBudgetB3Serial_DefenceInDepthThirdParty` | no error | no error | 5,885,952 | 28 |
+| `WebSigningBudgetB3Serial_MutCallingTargets` | violated NoCallingTargetRan | violated NoCallingTargetRan | 23,256 | 10 |
+| `WebSigningBudgetB3Serial_MutGrantDelegating` | violated NoDelegatingGrant | violated NoDelegatingGrant | 649 | 7 |
+| `WebSigningBudgetB3Serial_MutMemberNoLock` | violated CallSignedOnSettledWallet | violated CallSignedOnSettledWallet | 14,712 | 10 |
+| `WebSigningBudgetB3Serial_MutNoSerial` | violated RanAsSimulated | violated RanAsSimulated | 167,804 | 16 |
+| `WebSigningBudgetB3Serial_MutNoSim` | violated NoOutOfSetCallee | violated NoOutOfSetCallee | 108,671 | 17 |
+| `WebSigningBudgetB3Serial_MutNodeNonce` | violated UniqueNonces | violated UniqueNonces | 14,254 | 10 |
+| `WebSigningBudgetB3Serial_MutNodeNonceLocked` | violated UniqueNonces | violated UniqueNonces | 20,586 | 12 |
+| `WebSigningBudgetB3Serial_MutPrepareNoLock` | violated CallSignedOnSettledWallet | violated CallSignedOnSettledWallet | 10,290 | 9 |
+| `WebSigningBudgetB3Serial_MutRebroadcastAfterStop` | violated NoSendAfterStop | violated NoSendAfterStop | 41,243 | 12 |
+| `WebSigningBudgetB3Serial_MutSimOnLatest` | violated NoUnseenDelegatedCode | violated NoUnseenDelegatedCode | 512,076 | 17 |
+| `WebSigningBudgetB3Serial_MutStorageDelegation` | violated NoUnseenDelegatedCode | violated NoUnseenDelegatedCode | 65,318 | 12 |
+| `WebSigningBudgetB3Serial_MutVolatileAlloc` | violated UniqueNonces | violated UniqueNonces | 41,033 | 11 |
+| `WebSigningBudgetB3Serial_ReachCallAfterMember` | violated W_NoCallAfterMember | violated W_NoCallAfterMember | 41,404 | 13 |
+| `WebSigningBudgetB3Serial_ReachEnvBranch` | violated NoOutOfSetCallee | violated NoOutOfSetCallee | 10,133 | 11 |
+| `WebSigningBudgetB3Serial_ReachThirdParty` | violated NoOutOfSetCallee | violated NoOutOfSetCallee | 42,316 | 11 |
+| `WebSigningBudgetB3Serial_ReachTwoMined` | violated W_AtMostOneCallMined | violated W_AtMostOneCallMined | 221,610 | 17 |
 
 Abstractions: one wallet and one session (per-wallet and per-grant serialization coincide
 here; the ADR picks per wallet). The member's own HIC-1 transactions are modelled as nonce takers
