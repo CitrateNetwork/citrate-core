@@ -95,9 +95,30 @@ struct RawProfile {
     /// book. Absent = none pinned.
     #[serde(default)]
     fl_code_pins: Option<RawFlCodePins>,
+    /// L0-WP01t (seam for L8): the network's federated-learning coordinator. Absent = not
+    /// published for this network yet (an owner item, L8-WP25); not a network value, so a profile
+    /// without it is still ready.
+    #[serde(default)]
+    fl_coordinator: Option<FlCoordinator>,
     #[serde(default)]
     pending: BTreeMap<String, String>,
 }
+
+/// The network's FL coordinator as a profile publishes it (`flCoordinator`). Read it only through
+/// [`NetworkProfile::fl_coordinator`] or [`active_fl_coordinator`], which check every value.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FlCoordinator {
+    /// The coordinator's base URL (`https://`).
+    pub url: String,
+    /// Who runs it, as shown to people.
+    pub operator: String,
+    /// The operator's address on the network (`0x` + 40 hex, returned lowercase).
+    pub operator_address: String,
+}
+
+/// Why [`NetworkProfile::fl_coordinator`] has nothing to return when a profile publishes none.
+pub const FL_COORDINATOR_PENDING: &str = "coordinator not published for this network yet";
 
 /// `flCodePins`: one entry per FL contract, each named exactly as in the address book.
 #[derive(Debug, Clone, serde::Deserialize)]
@@ -208,6 +229,9 @@ pub struct NetworkProfile {
     /// G-SEC PAY-11: the FL contract pins, one per contract in [`FL_CONTRACT_NAMES`] order; empty
     /// when the profile has no `flCodePins`.
     pub fl_code_pins: Vec<FlCodePin>,
+    /// The FL coordinator as written (unchecked); private: [`Self::fl_coordinator`] is the only
+    /// way out.
+    fl_coordinator: Option<FlCoordinator>,
     /// For each unset field: what sets it.
     pub pending: BTreeMap<String, String>,
 }
@@ -410,6 +434,7 @@ fn parse(json: &str) -> Result<(String, Vec<NetworkProfile>), ProfileError> {
             }),
             payouts_open: p.payouts_open,
             fl_code_pins: p.fl_code_pins.map(fl_pins_in_order).unwrap_or_default(),
+            fl_coordinator: p.fl_coordinator,
             pending: p.pending,
         })
         .collect();
@@ -532,7 +557,49 @@ pub fn is_bootnode(s: &str) -> bool {
         && port.parse::<u16>().map(|p| p > 0).unwrap_or(false)
 }
 
+/// The active profile's FL coordinator ([`NetworkProfile::fl_coordinator`]); the read-only path
+/// `lanes::l8` uses. Its first caller lands with L8-WP02; until then only tests call it.
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn active_fl_coordinator() -> Result<FlCoordinator, String> {
+    active().map_err(|e| e.to_string())?.fl_coordinator()
+}
+
 impl NetworkProfile {
+    /// The FL coordinator this network publishes, every value checked: an `https://` URL with a
+    /// host, a named operator, and a non-zero operator address (lowercased). `Err` carries why
+    /// not: [`FL_COORDINATOR_PENDING`] when the profile publishes none.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn fl_coordinator(&self) -> Result<FlCoordinator, String> {
+        let Some(c) = &self.fl_coordinator else {
+            return Err(FL_COORDINATOR_PENDING.to_string());
+        };
+        let host = c.url.strip_prefix("https://").unwrap_or_default();
+        if host.is_empty() || host.starts_with('/') || c.url.chars().any(char::is_whitespace) {
+            return Err(format!(
+                "{}: flCoordinator.url is not an https URL",
+                self.id
+            ));
+        }
+        let operator = c.operator.trim();
+        if operator.is_empty() || operator.len() > 120 {
+            return Err(format!(
+                "{}: flCoordinator.operator is missing or too long",
+                self.id
+            ));
+        }
+        let operator_address = check_address(&c.operator_address).ok_or_else(|| {
+            format!(
+                "{}: flCoordinator.operatorAddress is not an address",
+                self.id
+            )
+        })?;
+        Ok(FlCoordinator {
+            url: c.url.clone(),
+            operator: operator.to_string(),
+            operator_address,
+        })
+    }
+
     /// The unset fields, each with what sets it (`"not recorded"` when `pending` has no entry).
     pub fn missing(&self) -> Vec<(String, String)> {
         let mut out = Vec::new();
