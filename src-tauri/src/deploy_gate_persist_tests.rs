@@ -432,6 +432,12 @@ fn a_sealed_record_that_does_not_verify_means_no_records() {
     let d = TestDir::new("verify");
     let kr = SharedKeyring::default();
     let rec = evaluate(&green(), T0).expect("evaluates");
+    // A valid record for another init code, sealed next to each bad one: the file is refused
+    // whole, and each bad record is judged on its own check (its hash is not a duplicate).
+    let mut other_inputs = green();
+    other_inputs.constructor_args_hex = Some(format!("0x{:064x}", 7));
+    let other = evaluate(&other_inputs, T0).expect("evaluates");
+    assert_ne!(other.initcode_hash, rec.initcode_hash);
 
     let mut wrong_binding = rec.clone();
     wrong_binding.compiler.optimizer_runs += 1;
@@ -454,7 +460,7 @@ fn a_sealed_record_that_does_not_verify_means_no_records() {
         ("missing-item", missing_item),
         ("bad-hash", bad_hash),
     ] {
-        persist::write_records_for_test(&d.gate_dir(), &kr, &[rec.clone(), bad])
+        persist::write_records_for_test(&d.gate_dir(), &kr, &[other.clone(), bad])
             .expect("seals");
         let (store, outcome) = boot(&d, &kr, T0 + HOUR_MS);
         assert!(matches!(outcome, LoadOutcome::Unreadable(_)), "{what}: {outcome:?}");
@@ -468,11 +474,11 @@ fn a_sealed_record_that_does_not_verify_means_no_records() {
     assert_eq!(store.len(), 0, "duplicate hash");
 
     // Positive control: the same helper with only good records loads them.
-    persist::write_records_for_test(&d.gate_dir(), &kr, std::slice::from_ref(&rec))
+    persist::write_records_for_test(&d.gate_dir(), &kr, &[other.clone(), rec.clone()])
         .expect("seals");
     let (store, outcome) = boot(&d, &kr, T0 + HOUR_MS);
-    assert_eq!(outcome, LoadOutcome::Loaded { kept: 1, dropped: 0 });
-    assert_eq!(store.len(), 1);
+    assert_eq!(outcome, LoadOutcome::Loaded { kept: 2, dropped: 0 });
+    assert_eq!(store.len(), 2);
 }
 
 #[test]
