@@ -77,6 +77,7 @@
       "tests": [
         "coach_groups_step_claims_model_running",
         "coach_shows_only_after_onboarding_with_no_ceremony_queued",
+        "no_coach_overlay_mounts",
         "toast_renders_its_text_only_when_set"
       ],
       "supersededBy": ["L3-WP04", "L3-WP07"]

@@ -6,6 +6,8 @@
 // The coach's Groups step claims "you already have a model running" even when the member skipped
 // the model or it is still downloading. That false copy is pinned ON PURPOSE, so L3-WP07 has to
 // change this expectation deliberately when it fixes the copy (AR-E4.6, F-11).
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { describe, it, expect } from "vitest";
 import type { ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -50,6 +52,14 @@ describe("L3-WP00 characterization: coach and toast", () => {
     const queued = done({ coach: 0 });
     queued.queue = [{} as AppState["queue"][number]];
     expect(html(queued)).toBe("");
+  });
+
+  it("no_coach_overlay_mounts", () => {
+    // L3-WP07: the coach overlay is retired; the setup cards (src/setup/) carry its steps.
+    const app = readFileSync(join(process.cwd(), "src", "App.tsx"), "utf8");
+    const chrome = readFileSync(join(process.cwd(), "src", "shell", "Chrome.tsx"), "utf8");
+    expect(app).not.toMatch(/<Coach\b/);
+    expect(chrome).not.toMatch(/export function Coach\b/);
   });
 
   it("toast_renders_its_text_only_when_set", () => {
