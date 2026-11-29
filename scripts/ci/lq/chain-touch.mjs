@@ -18,7 +18,10 @@
 //      line (a lockfile or dependency-only chain touch), an evidence item named
 //      in evidence.pending_until_tool is printed as pending while its producing tool is absent at
 //      both the base tip and the head; it is required again as soon as the tool exists.
-//   3. A Cargo.lock change that moves any package in the closure of the chain crates is class C.
+//   3. A Cargo.lock change that moves any package in the closure of the chain crates is class C, and
+//      so is a Cargo.toml change in how a chain crate is sourced (classes.C.scoped kind cargo-deps:
+//      any dependency form, and every [patch]/[replace] redirect). On a chain-touch PR every chain
+//      dependency in a changed Cargo.toml is the canonical git URL at a full rev, or it is refused.
 //   4. A new or moved citrate-node source.target_revs entry in release/components.json is refused
 //      for 0.6.0 (one node rev on every OS). Removing one is allowed.
 //
@@ -81,6 +84,10 @@ export function matchPath(pattern, file) {
   return globToRegExp(pattern).test(file);
 }
 
+// Class C matching ignores case: the macOS and Windows release builders use case-insensitive
+// filesystems, where .Cargo/config.toml is Cargo's .cargo/config.toml.
+export const matchPathCI = (pattern, file) => matchPath(String(pattern).toLowerCase(), String(file).toLowerCase());
+
 // The part of one TOML line before its comment. A '#' inside a basic ("...") or literal ('...')
 // string is not a comment. Unbalanced quotes keep the whole line (the strict side).
 export function stripTomlComment(line) {
@@ -96,6 +103,287 @@ export function stripTomlComment(line) {
 }
 
 const scopedLines = (s, text) => (text ?? "").split(/\r?\n/).map((l) => (s.comments === "toml" ? stripTomlComment(l) : l));
+
+// %XX decoded until stable, so an encoded URL or name cannot hide a chain source from the matcher.
+export function pctDecode(s) {
+  let cur = String(s);
+  for (let i = 0; i < 4; i++) {
+    const next = cur.replace(/%([0-9a-f]{2})/gi, (_, h) => String.fromCharCode(parseInt(h, 16)));
+    if (next === cur) break;
+    cur = next;
+  }
+  return cur;
+}
+
+// ---- Cargo.toml dependency entries -----------------------------------------------------------
+// One TOML statement per logical entry: a key line plus every continuation line (an inline table or
+// array left open, a multi-line string), comments outside strings dropped, whitespace collapsed.
+// A header line is its own statement and sets the section. Keys are parsed into their parts (bare,
+// "basic" with escapes decoded, 'literal'), so a quoted or dotted key reads as Cargo reads it.
+export function tomlStatements(text) {
+  const out = [];
+  let section = [], cur = null, depth = 0, ml = null;
+  for (const raw of String(text ?? "").split(/\r?\n/)) {
+    const cont = depth > 0 || ml !== null;
+    let line = "";
+    for (let i = 0; i < raw.length; i++) {
+      const ch = raw[i];
+      if (ml) {
+        if (raw.startsWith(ml, i)) { line += ml; i += 2; ml = null; }
+        else if (ml === '"""' && ch === "\\") { line += raw.slice(i, i + 2); i++; }
+        else line += ch;
+        continue;
+      }
+      if (raw.startsWith('"""', i) || raw.startsWith("'''", i)) { ml = raw.slice(i, i + 3); line += ml; i += 2; continue; }
+      if (ch === '"' || ch === "'") {
+        let j = i + 1;
+        while (j < raw.length && raw[j] !== ch) j += ch === '"' && raw[j] === "\\" ? 2 : 1;
+        line += raw.slice(i, j + 1);
+        i = j;
+        continue;
+      }
+      if (ch === "#") break;
+      if (ch === "{" || ch === "[") depth++;
+      else if (ch === "}" || ch === "]") depth = Math.max(0, depth - 1);
+      line += ch;
+    }
+    const t = line.trim();
+    if (!t) continue;
+    if (cont && cur) { cur.text += ` ${t}`; cur.value = cur.value === null ? null : `${cur.value} ${t}`; continue; }
+    if (t.startsWith("[")) {
+      const inner = t.replace(/^\[\[?/, "").replace(/\]\]?$/, "");
+      section = parseKey(inner) || [`?${inner}`];
+      cur = { section, header: true, path: section, text: t, value: null };
+    } else {
+      const eq = topLevelIndex(t, "=");
+      const key = eq < 0 ? null : parseKey(t.slice(0, eq));
+      cur = { section, header: false, path: key ? [...section, ...key] : [...section, `?${t}`], keyParts: key, text: t, value: eq < 0 ? null : t.slice(eq + 1).trim() };
+    }
+    out.push(cur);
+  }
+  if (ml !== null || depth > 0) throw new Error("Cargo.toml: unterminated string, table or array (fail closed)");
+  return out;
+}
+
+// The index of the first `ch` outside strings and brackets, or -1.
+function topLevelIndex(s, ch) {
+  let depth = 0;
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    if (c === '"' || c === "'") {
+      const tq = s.startsWith(c.repeat(3), i) ? c.repeat(3) : c;
+      let j = i + tq.length;
+      while (j < s.length && !s.startsWith(tq, j)) j += c === '"' && s[j] === "\\" ? 2 : 1;
+      i = j + tq.length - 1;
+      continue;
+    }
+    if (c === "{" || c === "[") depth++;
+    else if (c === "}" || c === "]") depth--;
+    else if (c === ch && depth === 0) return i;
+  }
+  return -1;
+}
+
+// A TOML basic string's escapes, decoded (\uXXXX, \UXXXXXXXX, \n, \t, \", \\, ...).
+export function tomlUnescape(s) {
+  return String(s).replace(/\\(u[0-9a-fA-F]{4}|U[0-9a-fA-F]{8}|[btnfre"\\])/g, (_, e) => {
+    if (e[0] === "u" || e[0] === "U") { try { return String.fromCodePoint(parseInt(e.slice(1), 16)); } catch { return "?"; } }
+    return { b: "\b", t: "\t", n: "\n", f: "\f", r: "\r", e: "\u001b", '"': '"', "\\": "\\" }[e];
+  });
+}
+
+// A dotted key's parts, or null when it does not parse (the caller fails closed).
+export function parseKey(s) {
+  const parts = [];
+  let i = 0;
+  const ws = () => { while (i < s.length && /\s/.test(s[i])) i++; };
+  for (;;) {
+    ws();
+    if (s[i] === '"') {
+      let j = i + 1;
+      while (j < s.length && s[j] !== '"') j += s[j] === "\\" ? 2 : 1;
+      if (j >= s.length) return null;
+      parts.push(tomlUnescape(s.slice(i + 1, j)));
+      i = j + 1;
+    } else if (s[i] === "'") {
+      const j = s.indexOf("'", i + 1);
+      if (j < 0) return null;
+      parts.push(s.slice(i + 1, j));
+      i = j + 1;
+    } else {
+      const m = /^[A-Za-z0-9_-]+/.exec(s.slice(i));
+      if (!m) return null;
+      parts.push(m[0]);
+      i += m[0].length;
+    }
+    ws();
+    if (i >= s.length) return parts;
+    if (s[i] !== ".") return null;
+    i++;
+  }
+}
+
+// A string value (basic, decoded; or literal), or null when the value is not one string.
+function tomlString(v) {
+  const t = String(v ?? "").trim();
+  if (/^"(?:[^"\\]|\\.)*"$/.test(t)) return tomlUnescape(t.slice(1, -1));
+  if (/^'[^']*'$/.test(t)) return t.slice(1, -1);
+  return null;
+}
+
+// The top-level entries of an inline table "{ k = v, ... }" as [keyParts, raw value], or null.
+function inlineEntries(v) {
+  const t = String(v ?? "").trim();
+  if (!t.startsWith("{") || !t.endsWith("}")) return null;
+  const body = t.slice(1, -1);
+  const out = [];
+  let rest = body;
+  while (rest.trim()) {
+    const comma = topLevelIndex(rest, ",");
+    const item = comma < 0 ? rest : rest.slice(0, comma);
+    rest = comma < 0 ? "" : rest.slice(comma + 1);
+    if (!item.trim()) continue;
+    const eq = topLevelIndex(item, "=");
+    const key = eq < 0 ? null : parseKey(item.slice(0, eq));
+    if (!key) return null;
+    out.push([key, item.slice(eq + 1).trim()]);
+  }
+  return out;
+}
+
+const DEP_TABLES = new Set(["dependencies", "dev-dependencies", "build-dependencies", "dev_dependencies", "build_dependencies"]);
+// Text a matcher reads: TOML escapes and %XX decoded, so neither hides a chain crate or source.
+const plain = (s) => pctDecode(tomlUnescape(s));
+
+// Every value of a Cargo.toml as a leaf: its full key path (header plus key, with each inline table
+// expanded into its keys) and the raw value. `target = { 'cfg(x)' = { dependencies = { a = {...} } } }`,
+// `[target] 'cfg(x)' = {...}` and `[target.'cfg(x)'.dependencies.a]` give the same leaves. Arrays
+// are not expanded. A value that opens an inline table but does not parse fails closed.
+export function tomlLeaves(text) {
+  const out = [];
+  const expand = (pathParts, value, section) => {
+    const v = String(value ?? "").trim();
+    if (v.startsWith("{")) {
+      const inl = inlineEntries(v);
+      if (!inl) throw new Error(`Cargo.toml: inline table at ${pathParts.join(".")} does not parse (fail closed)`);
+      if (!inl.length) out.push({ section, path: pathParts, value: "{}" });
+      for (const [k, sub] of inl) expand([...pathParts, ...k], sub, section);
+      return;
+    }
+    out.push({ section, path: pathParts, value: v });
+  };
+  for (const st of tomlStatements(text)) {
+    if (st.header) continue;
+    if (!st.keyParts) throw new Error(`Cargo.toml: a line that is not key = value (${clean(st.text).slice(0, 60)}) (fail closed)`);
+    expand(st.path, st.value, st.section);
+  }
+  return out.map((l) => ({ ...l, text: `${l.path.map((x) => JSON.stringify(x)).join(".")} = ${l.value}` }));
+}
+
+// Dependency units of one Cargo.toml, from its leaves: kind "dep" (every leaf under
+// <...>.<dependencies table>.<name>, whatever the form), kind "redirect" (every leaf under
+// patch.<registry> or replace), kind "deps-inline" (a dependencies table whose value is not a table),
+// else "other". A unit is chain-sourced when its text, decoded, matches re.
+export function cargoDepUnits(text, re) {
+  const units = new Map();
+  tomlLeaves(text).forEach((l, i) => {
+    const p = l.path;
+    const di = p.findIndex((x) => DEP_TABLES.has(x));
+    let id, kind, name = null, prefix = null;
+    if (p[0] === "patch" || p[0] === "replace") {
+      const depth = p[0] === "patch" ? 2 : 1;
+      prefix = p.slice(0, depth);
+      id = `r:${JSON.stringify(prefix)}`; kind = "redirect";
+    } else if (di >= 0 && p.length > di + 1) {
+      prefix = p.slice(0, di + 2);
+      id = `d:${JSON.stringify(prefix)}`; kind = "dep"; name = p[di + 1];
+    } else if (di >= 0) {
+      id = `i:${i}`; kind = "deps-inline";
+    } else { id = `o:${i}`; kind = "other"; }
+    if (!units.has(id)) units.set(id, { kind, name, prefix, leaves: [] });
+    units.get(id).leaves.push(l);
+  });
+  return [...units.values()].map((u) => {
+    const body = u.leaves.map((l) => l.text).join("\n");
+    return { ...u, section: u.leaves[0].section.join("."), text: body, chain: re.test(plain(body)) };
+  });
+}
+
+// The fields of one dependency unit, relative to the dependency: [key parts, raw value].
+function depFields(u) {
+  return u.leaves.map((l) => {
+    const rel = l.path.slice(u.prefix.length);
+    if (rel.length) return [rel, l.value];
+    return tomlString(l.value) !== null ? [["version"], l.value] : [["(value)"], l.value];
+  });
+}
+
+const DEP_KEYS = new Set(["git", "rev", "features", "default-features", "default_features", "optional", "package", "version", "workspace"]);
+// Sections where naming a chain crate is not a dependency declaration: feature lists and package
+// metadata (descriptions, keywords). Anything else that names one on a chain-touch PR is refused.
+const NAMING_OK = (p) => ["features", "package", "badges", "bin", "lib", "example", "test", "bench"].includes(p[0]) || (p[0] === "workspace" && (p[1] === "package" || p[1] === "metadata"));
+
+// Sourcing errors and the pinned revs of a Cargo.toml's chain dependencies (fail closed): each must
+// be exactly git = canonical at a full 40-hex rev, keys only from DEP_KEYS and none nested; or
+// `workspace = true`, which inherits the root's entry. Any [patch]/[replace] entry for a chain crate
+// or for a crate in `pulled` (the chain crates' lock closure) is refused, and so is a chain name in
+// any other place than a dependency, patch, feature or package section.
+export function chainDepSourcing(text, re, canonical, pulled = new Set()) {
+  const errs = [], revs = [];
+  const norm = (u) => String(u).toLowerCase().replace(/\/+$/, "").replace(/\.git$/, "");
+  for (const u of cargoDepUnits(text, re)) {
+    if (u.kind === "redirect") {
+      // One entry per key under patch.<registry> / replace; the crate it patches is its `package`
+      // value when present (Cargo patches the crate `package` names), else its key.
+      const entries = new Map();
+      for (const l of u.leaves) {
+        const alias = String(l.path[u.prefix.length] ?? "?");
+        if (!entries.has(alias)) entries.set(alias, []);
+        entries.get(alias).push(l);
+      }
+      for (const [alias, ls] of entries) {
+        const pkg = ls.find((l) => l.path.length === u.prefix.length + 2 && l.path[u.prefix.length + 1] === "package");
+        const crate = (pkg ? tomlString(pkg.value) : null) ?? alias.split(":")[0];
+        const named = ls.some((l) => re.test(plain(l.text))) || re.test(plain(crate));
+        if (named || pulled.has(crate)) errs.push(`[${clean(u.prefix.join("."))}] redirects ${clean(crate)}, which ${named ? "is a chain crate or source" : "the chain crates pull"}: a chain-touch PR cannot patch or replace it`);
+      }
+      continue;
+    }
+    if (!u.chain) continue;
+    if (u.kind === "other") {
+      if (!NAMING_OK(u.leaves[0].path)) errs.push(`${clean(u.leaves[0].path.join("."))} names a chain crate or source outside a dependency, patch, feature or package section (fail closed)`);
+      continue;
+    }
+    if (u.kind === "deps-inline") { errs.push(`chain dependency in a dependencies value that is not a table (${clean(u.text).slice(0, 80)}) (fail closed)`); continue; }
+    const f = depFields(u);
+    const get = (k) => f.filter(([kp]) => kp.length === 1 && kp[0] === k).map(([, v]) => v);
+    const bad = f.filter(([kp]) => kp.length !== 1 || !DEP_KEYS.has(kp[0])).map(([kp]) => kp.join("."));
+    const shown = clean(tomlString(get("package")[0]) || u.name);
+    if (bad.length) { errs.push(`chain dependency ${shown} must be git = "${canonical}" at a full 40-hex rev; key ${bad.map(clean).join(", ")} is not allowed (only ${[...DEP_KEYS].join(", ")})`); continue; }
+    const git = get("git"), rev = get("rev"), ws = get("workspace");
+    if (ws.length === 1 && ws[0].trim() === "true" && !git.length && !rev.length) continue;
+    const g = git.length === 1 ? tomlString(git[0]) : null, r = rev.length === 1 ? tomlString(rev[0]) : null;
+    if (g !== null && norm(g) === norm(canonical) && HEX40.test(r || "") && !ws.length) revs.push(r);
+    else errs.push(`chain dependency ${shown} must be git = "${canonical}" at a full 40-hex rev (found ${g === null ? "no git" : `git ${clean(g)}`}, ${r === null ? "no rev" : `rev ${clean(r)}`})`);
+  }
+  return { errs, revs };
+}
+
+// Cargo.lock as resolved: every package in the chain roots or from a chain source (decoded) must come
+// from git+<canonical>[.git]?rev=<40-hex>#<the same rev>. Returns the errors and those revs.
+export function lockChainSources(text, roots, sourceMatch, canonical) {
+  const errs = [], revs = [];
+  const src = new RegExp(sourceMatch, "i");
+  const esc = canonical.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const ok = new RegExp(`^git\\+${esc}(?:\\.git)?\\?rev=([0-9a-f]{40})#([0-9a-f]{40})$`, "i");
+  for (const p of parseLock(text)) {
+    if (!(roots.includes(p.name) || (p.source && src.test(pctDecode(p.source))))) continue;
+    const m = ok.exec(p.source || "");
+    if (m && m[1] === m[2] && m[1] === m[1].toLowerCase()) revs.push(m[1]);
+    else errs.push(`Cargo.lock: chain package ${clean(p.name)} ${clean(p.version)} must come from git+${canonical}?rev=<40-hex>#<same rev> (found ${clean(p.source || "a path or workspace package")})`);
+  }
+  return { errs, revs };
+}
 
 // ---- git -------------------------------------------------------------------------------------
 
@@ -123,6 +411,19 @@ function changedFiles(root, base, head) {
   return git(root, ["diff", "--name-only", "--no-renames", "-z", base, head]).split("\0").filter(Boolean);
 }
 
+// Changed paths that are a symlink at base or head (git mode 120000): git records a directory
+// symlink as one entry, so the files a build reads through it match no path in the map.
+export function symlinkChanges(root, base, head) {
+  const out = new Set();
+  const parts = git(root, ["diff", "--raw", "--no-renames", "--no-abbrev", "-z", base, head]).split("\0");
+  for (let i = 0; i + 1 < parts.length; i += 2) {
+    const m = /^:(\d{6}) (\d{6}) /.exec(parts[i]);
+    // 120000 symlink, 160000 gitlink (a submodule pointer a recursive clone fills in).
+    if (m && ["120000", "160000"].some((x) => m[1] === x || m[2] === x)) out.add(parts[i + 1]);
+  }
+  return out;
+}
+
 // ---- Cargo.lock ------------------------------------------------------------------------------
 
 export function parseLock(text) {
@@ -134,9 +435,9 @@ export function parseLock(text) {
     const line = raw.trim();
     if (inDeps) {
       if (line === "]") { inDeps = false; continue; }
-      const m = line.match(/^"([^"]+)",?$/);
+      const m = line.match(/^"((?:[^"\\]|\\.)+)",?$/);
       if (!m) throw new Error(`Cargo.lock: bad dependency line '${clean(line).slice(0, 80)}'`);
-      cur.dependencies.push(m[1]);
+      cur.dependencies.push(tomlUnescape(m[1]));
       continue;
     }
     if (line === "[[package]]") {
@@ -146,11 +447,11 @@ export function parseLock(text) {
     }
     if (line.startsWith("[")) { cur = null; continue; }
     if (!cur || line === "" || line.startsWith("#")) continue;
-    const kv = line.match(/^(name|version|source|checksum)\s*=\s*"([^"]*)"$/);
-    if (kv) { cur[kv[1]] = kv[2]; continue; }
+    const kv = line.match(/^(name|version|source|checksum)\s*=\s*"((?:[^"\\]|\\.)*)"$/);
+    if (kv) { cur[kv[1]] = tomlUnescape(kv[2]); continue; }
     if (/^dependencies\s*=\s*\[\s*$/.test(line)) { inDeps = true; continue; }
     const inline = line.match(/^dependencies\s*=\s*\[(.*)\]$/);
-    if (inline) { cur.dependencies.push(...quoted(inline[1])); continue; }
+    if (inline) { cur.dependencies.push(...quoted(inline[1]).map(tomlUnescape)); continue; }
   }
   if (inDeps) throw new Error("Cargo.lock: unterminated dependencies list");
   for (const p of pk) if (!p.name || !p.version) throw new Error("Cargo.lock: a [[package]] without name or version");
@@ -173,7 +474,7 @@ export function lockClosure(text, roots, sourceMatch) {
   const byName = new Map();
   for (const p of pk) byName.set(p.name, [...(byName.get(p.name) || []), p]);
   const src = sourceMatch ? new RegExp(sourceMatch, "i") : null;
-  const queue = pk.filter((p) => roots.includes(p.name) || (src && p.source && src.test(p.source)));
+  const queue = pk.filter((p) => roots.includes(p.name) || (src && p.source && src.test(pctDecode(p.source))));
   const seen = new Set();
   while (queue.length) {
     const p = queue.pop();
@@ -209,6 +510,15 @@ function scopedChange(s, baseText, headText) {
       if (a.join("\n") === b.join("\n")) return null;
       return `${a.length} matching line(s) at base, ${b.length} at head, contents differ`;
     }
+    if (s.kind === "cargo-deps") {
+      // Every dependency unit that names a chain crate or source, and every [patch]/[replace]
+      // section: any change in how a chain crate (or a crate it pulls) is sourced is class C.
+      const re = new RegExp(s.match, "i");
+      const pick = (t) => (t === null ? [] : cargoDepUnits(t, re).filter((u) => u.chain || u.kind === "redirect").map((u) => `${u.section}\t${u.text}`).sort());
+      const a = pick(baseText), b = pick(headText);
+      if (a.join("\n") === b.join("\n")) return null;
+      return `chain dependency sourcing changed (${a.length} unit(s) at base, ${b.length} at head)`;
+    }
     if (s.kind === "json-entry") {
       const a = canonical(jsonEntry(baseText, s)), b = canonical(jsonEntry(headText, s));
       return a === b ? null : `${s.array}[${s.key}=${s.value}] changed`;
@@ -226,13 +536,16 @@ function scopedChange(s, baseText, headText) {
   }
 }
 
-export function classify(map, files, readBase, readHead) {
+export const SYMLINK_WHY = "a symlink or submodule entry can point a build at files whose paths match nothing in the map (core has none; ask L0 if one is needed)";
+
+export function classify(map, files, readBase, readHead, symlinks = new Set()) {
   const C = map.classes.C;
   const out = [];
   for (const f of files) {
-    if (C.paths.some((p) => matchPath(p, f))) { out.push({ path: f, why: C.why }); continue; }
+    if (symlinks.has(f)) { out.push({ path: f, why: SYMLINK_WHY, symlink: true }); continue; }
+    if (C.paths.some((p) => matchPathCI(p, f))) { out.push({ path: f, why: C.why }); continue; }
     for (const s of C.scoped || []) {
-      if (!matchPath(s.path, f)) continue;
+      if (!matchPathCI(s.path, f)) continue;
       const detail = scopedChange(s, readBase(f), readHead(f));
       if (detail) { out.push({ path: f, why: s.why || C.why, detail }); break; }
     }
@@ -264,6 +577,12 @@ export function validateMap(m) {
   if (typeof m?.agreement_workflow !== "string" || !/^\.github\/workflows\/[\w.-]+\.ya?ml$/.test(m.agreement_workflow)) errs.push("agreement_workflow must be a .github/workflows/<file>.yml path");
   if (typeof m?.agreement_app?.slug !== "string" || !Number.isInteger(m?.agreement_app?.id)) errs.push("agreement_app must be { slug, id } (the GitHub App that runs the agreement workflow)");
   for (const s of C?.scoped || []) if (s.comments !== undefined && s.comments !== "toml") errs.push(`classes.C.scoped ${s.path}: comments must be "toml"`);
+  for (const s of C?.scoped || []) {
+    if (s.kind !== "cargo-deps") continue;
+    if (typeof s.match !== "string" || !s.match) errs.push(`classes.C.scoped ${s.path}: cargo-deps needs match`);
+    if (typeof s.canonical_git !== "string" || !/^https:\/\/github\.com\/[\w.-]+\/[\w.-]+$/.test(s.canonical_git)) errs.push(`classes.C.scoped ${s.path}: cargo-deps needs canonical_git (https://github.com/<owner>/<repo>)`);
+  }
+  if ((C?.scoped || []).some((s) => s.path === "**/Cargo.toml" && s.kind !== "cargo-deps")) errs.push('classes.C.scoped **/Cargo.toml must be kind "cargo-deps" (a line match misses table-form dependencies and redirects)');
   if (typeof m?.labels?.chain_touch !== "string" || typeof m?.labels?.consensus_review !== "string") errs.push("labels.chain_touch and labels.consensus_review are required");
   if (typeof m?.node_component !== "string") errs.push("node_component is required");
   for (const s of C?.scoped || []) { try { if (s.match) new RegExp(s.match, "i"); if (s.source_match) new RegExp(s.source_match, "i"); } catch { errs.push(`classes.C.scoped ${s.path}: bad regular expression`); } }
@@ -338,7 +657,7 @@ export async function runCheck(opts) {
   if (mapErrs.length) { for (const e of mapErrs) errors.push(`${MAP_PATH}: ${e} (fail closed)`); return res(); }
 
   const files = changedFiles(root, base, head);
-  const classC = classify(map, files, readBase, readHead);
+  const classC = classify(map, files, readBase, readHead, symlinkChanges(root, base, head));
   const branchRaw = String(opts.branch || "");
   const branch = clean(branchRaw);
   const labels = new Set((opts.labels || []).map(String));
@@ -369,14 +688,46 @@ export async function runCheck(opts) {
     const revs = new Set();
     if (headNode && HEX40.test(headNode.rev || "")) revs.add(headNode.rev);
     else errors.push(`release/components.json: ${map.node_component} source.rev missing or not a 40-hex rev at head (fail closed)`);
-    const depRe = new RegExp((map.classes.C.scoped || []).find((s) => s.path === "**/Cargo.toml")?.match || "citrate-chain", "i");
-    for (const c of classC.filter((x) => matchPath("**/Cargo.toml", x.path))) {
-      for (const line of scopedLines({ comments: "toml" }, readHead(c.path)).filter((l) => depRe.test(l))) {
-        const m = line.match(/\brev\s*=\s*"([^"]*)"/);
-        if (!m) continue;
-        if (HEX40.test(m[1])) revs.add(m[1]);
-        else errors.push(`${clean(c.path)}: chain git dependency rev '${clean(m[1])}' must be a full 40-hex rev`);
+    // Every chain dependency in a changed Cargo.toml, in any form (inline, table, dotted keys, a
+    // [patch]/[replace] redirect): the canonical git URL at a full rev, or refused. A branch, tag,
+    // path, registry or other URL has no rev the evidence can name.
+    const depSpec = (map.classes.C.scoped || []).find((s) => s.path === "**/Cargo.toml" && s.kind === "cargo-deps");
+    const depRe = new RegExp(depSpec?.match || "citrate[-_]chain", "i");
+    const canonicalGit = depSpec?.canonical_git || "https://github.com/CitrateNetwork/citrate-chain";
+    // The resolved truth: every chain package in the head Cargo.lock is the canonical repo at a full
+    // rev (whatever the manifests say), and each such rev needs its evidence. `pulled` is the chain
+    // crates' lock closure: a [patch]/[replace] of any of them is refused too.
+    const lockSpec = (map.classes.C.scoped || []).find((s) => s.kind === "lock-closure");
+    let pulled = new Set();
+    if (lockSpec) {
+      const lockText = readHead(lockSpec.path);
+      try {
+        if (lockText === null) throw new Error("missing at head");
+        const ls = lockChainSources(lockText, lockSpec.roots || [], lockSpec.source_match || "citrate-chain", canonicalGit);
+        for (const e of ls.errs) errors.push(e);
+        for (const r of ls.revs) revs.add(r);
+        pulled = new Set(lockClosure(lockText, lockSpec.roots || [], lockSpec.source_match).map((l) => l.split(" ")[0]));
+      } catch (e) {
+        errors.push(`${clean(lockSpec.path)}: unreadable (fail closed): ${clean(e.message).slice(0, 160)}`);
       }
+    }
+    // Cargo configuration can patch, replace or vendor any source (a vendored [source] replacement
+    // keeps Cargo.lock's checksums) and set cfg flags or build-script env for the chain crates, none
+    // of which the lockfile shows. Core has none; a chain-touch PR may not add or change one.
+    for (const c of classC.filter((x) => x.symlink)) {
+      errors.push(`${clean(c.path)}: a symlink (${SYMLINK_WHY}); a chain-touch PR cannot add, change or remove one`);
+    }
+    for (const c of classC.filter((x) => !x.symlink && (matchPathCI("**/.cargo/config", x.path) || matchPathCI("**/.cargo/config.toml", x.path)))) {
+      errors.push(`${clean(c.path)}: Cargo configuration can redirect or rebuild chain crates without moving Cargo.lock; a chain-touch PR cannot change it (it needs a release/chain-touch.json change first)`);
+    }
+    for (const c of classC.filter((x) => !x.symlink && matchPathCI("**/Cargo.toml", x.path))) {
+      let src;
+      try { src = chainDepSourcing(readHead(c.path), depRe, canonicalGit, pulled); } catch (e) {
+        errors.push(`${clean(c.path)}: unreadable (fail closed): ${clean(e.message).slice(0, 160)}`);
+        continue;
+      }
+      for (const e of src.errs) errors.push(`${clean(c.path)}: ${e}`);
+      for (const r of src.revs) revs.add(r);
     }
     const fpOf = (read, rev) => {
       const t = read(`${map.evidence.dir}${rev.slice(0, 12)}/source-fingerprint.json`);
@@ -391,7 +742,7 @@ export async function runCheck(opts) {
     // Dependency-only: every class C path is a lockfile or a Cargo.toml chain-dep line. A change to
     // the pinned node bytes (the components.json node entry, a runtime-deps node line), a consensus
     // input (rules_paths) or any other class C path is not, and needs every evidence item.
-    const dependencyOnly = classC.length > 0 && classC.every((c) => matchPath("Cargo.lock", c.path) || matchPath("**/Cargo.lock", c.path) || matchPath("**/Cargo.toml", c.path));
+    const dependencyOnly = classC.length > 0 && classC.every((c) => !c.symlink && (matchPath("Cargo.lock", c.path) || matchPath("**/Cargo.lock", c.path) || matchPath("**/Cargo.toml", c.path)));
     const nodeUnchanged = !!baseNodeRev && headNode?.rev === baseNodeRev && dependencyOnly;
     const pendingTools = map.evidence.pending_until_tool || {};
     for (const rev of revs) {
@@ -420,7 +771,7 @@ export async function runCheck(opts) {
     // Rules delta: compared with the BASE commit's fingerprint record for the base node rev, so a
     // PR cannot plant the record it is compared with.
     const reasons = [];
-    const touchedRules = files.filter((f) => (map.classes.C.rules_paths || []).some((p) => matchPath(p, f)));
+    const touchedRules = files.filter((f) => (map.classes.C.rules_paths || []).some((p) => matchPathCI(p, f)));
     if (touchedRules.length) reasons.push(`changes ${touchedRules.map(clean).join(", ")}`);
     const baseRev = baseNodeRev;
     for (const rev of revs) {

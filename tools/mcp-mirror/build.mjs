@@ -192,7 +192,7 @@ export async function fetchAllServers(fetchImpl, base = REGISTRY_BASE, { search 
     out.push(...latestActiveServers(body.servers));
     const next = body.metadata?.nextCursor;
     if (!next) return out;
-    if (seen.has(next)) throw new Error(`registry cursor repeated: ${next}`);
+    if (seen.has(next)) throw new Error(`registry cursor repeated: ${JSON.stringify(next)}`);
     seen.add(next);
     cursor = next;
   }
@@ -375,7 +375,9 @@ async function main(argv) {
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   main(process.argv.slice(2)).catch((e) => {
-    process.stderr.write(`mcp-mirror: ${e.message}\n`);
+    // One line: the message can quote registry data, and a CI log reads a line that starts with
+    // `::` as a workflow command.
+    process.stderr.write(`mcp-mirror: ${String(e.message).replace(/[\r\n\u2028\u2029]+/g, " ")}\n`);
     process.exit(1);
   });
 }

@@ -105,6 +105,9 @@ pub(crate) struct ScriptedVendor {
     pub during_call: Mutex<Option<Hook>>,
     /// When set, a non-streamed answer is this JSON text instead of the scripted reply.
     pub raw_reply: Mutex<Option<String>>,
+    /// When set, an answer on the Responses path is this text (JSON, or SSE when streamed)
+    /// instead of the scripted reply.
+    pub raw_responses: Mutex<Option<String>>,
 }
 
 impl ScriptedVendor {
@@ -117,6 +120,7 @@ impl ScriptedVendor {
             status: Mutex::new(None),
             during_call: Mutex::new(None),
             raw_reply: Mutex::new(None),
+            raw_responses: Mutex::new(None),
         })
     }
     pub(crate) fn calls(&self) -> usize {
@@ -209,6 +213,18 @@ impl ScriptedVendor {
         stream: bool,
         status: u16,
     ) -> Result<InboundResponse, ProviderError> {
+        if let Some(raw) = self.raw_responses.lock().unwrap().clone() {
+            let ct = if stream {
+                "text/event-stream"
+            } else {
+                "application/json"
+            };
+            return Ok(InboundResponse {
+                status,
+                content_type: ct.into(),
+                body: Box::new(Trickle::new(raw)),
+            });
+        }
         let usage = self
             .usage
             .map(|(p, c)| json!({"input_tokens": p, "output_tokens": c}))
