@@ -412,8 +412,16 @@ impl LevelStore {
         }
     }
 
-    /// The level for a session (`None`: the setup default) and where it comes from.
+    /// The level for a session (`None`: the setup default) and where it comes from. Taken under
+    /// the writer lock, so a read never sees a change that is still being recorded (and may yet
+    /// be put back).
     pub fn read(&self, session: Option<&str>) -> (LevelRead, LevelSource, Option<u64>) {
+        let _w = write_lock().lock().unwrap_or_else(|e| e.into_inner());
+        self.read_held(session)
+    }
+
+    /// [`Self::read`] for a caller that already holds the writer lock.
+    fn read_held(&self, session: Option<&str>) -> (LevelRead, LevelSource, Option<u64>) {
         let doc = match self.load() {
             Ok(d) => d,
             Err(e) => return (LevelRead::Unreadable(e), LevelSource::Fallback, None),
@@ -447,8 +455,9 @@ impl LevelStore {
         }
     }
 
+    /// The level in force for `target`; the caller holds the writer lock.
     fn in_force(&self, target: &Target) -> HicLevel {
-        self.read(target.session_id()).0.in_force()
+        self.read_held(target.session_id()).0.in_force()
     }
 
     fn save(&self, doc: &LevelDoc) -> Result<(), StoreError> {
@@ -623,6 +632,7 @@ impl LevelStore {
         now_ms: u64,
     ) -> Result<HicLevelConfirmation, StoreError> {
         self.refuse_if_off()?;
+        let _w = write_lock().lock().unwrap_or_else(|e| e.into_inner());
         self.doc_for_change(false, now_ms)?;
         let from = self.in_force(&target);
         match (transition(from, to), &target) {
@@ -679,6 +689,9 @@ impl LevelStore {
         rec: &dyn ChangeRecorder,
     ) -> Result<LevelChange, StoreError> {
         self.refuse_if_off()?;
+        // The writer lock is taken before the confirmation is consumed, so stop all cannot
+        // clear the pending list between the two and have this confirmation survive it.
+        let _w = write_lock().lock().unwrap_or_else(|e| e.into_inner());
         let file = self.file();
         let p = {
             let mut list = pending().lock().unwrap_or_else(|e| e.into_inner());
@@ -695,7 +708,6 @@ impl LevelStore {
                 "the confirmation timed out; start again".into(),
             ));
         }
-        let _w = write_lock().lock().unwrap_or_else(|e| e.into_inner());
         let mut doc = self.doc_for_change(false, now_ms)?;
         if self.in_force(&p.target) != p.from {
             return Err(StoreError::Refused(
@@ -704,7 +716,14 @@ impl LevelStore {
         }
         let raw = self.raw()?;
         Self::set_entry(&mut doc, &p.target, p.to, now_ms);
-        self.save(&doc)?;
+        // H-8: in force only once recorded. A save can fail after the new file is in place (the
+        // folder sync after the rename), so every failed save puts the old file back too.
+        if let Err(e) = self.save(&doc) {
+            return Err(match self.put_back(raw) {
+                Ok(()) => e,
+                Err(b) => StoreError::Io(format!("{e}; {b}")),
+            });
+        }
         if let Err(e) = rec.record(
             record::level_changed_event(p.target.subject(), p.from, p.to, "member"),
             now_ms,
@@ -767,7 +786,8 @@ impl LevelStore {
 
     /// The kill switch: every known session becomes X and the setup answer is withdrawn, so a new
     /// session runs at HIC-1 until the member answers again. Unconditional: never refused (a store
-    /// or record failure is reported, the caller still stops every agent process).
+    /// or record failure is reported; the caller stops every agent process before this runs). When
+    /// the marks cannot be saved, it reports the error and claims nothing.
     pub fn stop_all(&self, now_ms: u64, rec: &dyn ChangeRecorder) -> StopAll {
         let _w = write_lock().lock().unwrap_or_else(|e| e.into_inner());
         let mut out = StopAll {
@@ -802,7 +822,12 @@ impl LevelStore {
             .unwrap_or_else(|e| e.into_inner())
             .retain(|x| x.file != self.file());
         if let Err(e) = self.save(&doc) {
+            // Nothing was marked: report the error and claim no quarantine (no events, no count,
+            // no record). The caller has already stopped every agent process.
+            out.quarantined.clear();
+            out.default_withdrawn = None;
             out.store_error = Some(e.to_string());
+            return out;
         }
         let ev = record::quarantine_event(
             "every session (stop all)",

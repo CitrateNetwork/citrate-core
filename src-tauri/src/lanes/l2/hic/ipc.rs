@@ -276,7 +276,9 @@ pub fn default_set_confirm(
     Ok(default_view(store))
 }
 
-/// `hic_stop_all`'s body: mark, announce, then stop every agent process whatever the store said.
+/// `hic_stop_all`'s body: stop every agent process first (04 section 5, immediate), then mark,
+/// record and announce what was saved. A slow disk, a held store lock or a slow record never
+/// delays the stop.
 pub fn stop_all(
     store: &LevelStore,
     rec: &dyn ChangeRecorder,
@@ -284,6 +286,7 @@ pub fn stop_all(
     stopper: &dyn SessionStopper,
     now_ms: u64,
 ) -> StopAllView {
+    let stop_error = stopper.stop_all_sessions().err();
     let StopAll {
         quarantined,
         default_withdrawn,
@@ -312,7 +315,6 @@ pub fn stop_all(
             by: "quarantine",
         });
     }
-    let stop_error = stopper.stop_all_sessions().err();
     let error = [store_error, record_error, stop_error]
         .into_iter()
         .flatten()
