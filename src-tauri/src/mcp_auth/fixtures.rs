@@ -216,6 +216,9 @@ impl RelayTransport for Relay {
             .unwrap_or(Err(RelayError::Network))
             .map(Zeroizing::new)
     }
+    fn ready(&self) -> Result<(), RelayError> {
+        Ok(())
+    }
 }
 
 /// A token answer whose tokens carry [`MARK`].

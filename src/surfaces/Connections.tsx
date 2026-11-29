@@ -91,7 +91,8 @@ export function Connections({ store }: SurfaceProps) {
     } catch (e) {
       // L6-WP05: a disconnect whose provider revoke failed still removed the token here; the
       // message says so, and the reload below shows the row disconnected.
-      store.toast("Couldn't update the connection: " + (e instanceof Error ? e.message : String(e)));
+      const msg = e instanceof Error ? e.message : String(e);
+      store.toast(msg.startsWith("Disconnected on this device") ? msg : "Couldn't update the connection: " + msg);
     } finally {
       await loadMcp();
       setMcpBusy(null);
