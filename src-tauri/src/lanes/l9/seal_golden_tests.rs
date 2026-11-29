@@ -145,20 +145,59 @@ fn golden_groups_history_v1_header_is_the_v1_envelope() {
     );
 }
 
+/// The v1 layout: a 13-byte header (magic, version, key generation), then three parts, each a
+/// 4-byte big-endian length and its bytes: KEM ciphertext, wrapped DEK (nonce, DEK, tag),
+/// payload (nonce, ciphertext, tag). Returns each part's (start, len) after its length prefix.
+fn v1_parts(b: &[u8]) -> Vec<(usize, usize)> {
+    let mut i = 13;
+    let mut parts = Vec::new();
+    while i < b.len() {
+        let n = u32::from_be_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]) as usize;
+        parts.push((i + 4, n));
+        i += 4 + n;
+    }
+    assert_eq!(i, b.len(), "parts end exactly at the end of the file");
+    parts
+}
+
+fn assert_does_not_open(dir: &Path, kr: &FixtureKeyring, group: &str, what: &str) {
+    let err = GroupsHistoryStore::new(dir, kr)
+        .load(group, None, 500)
+        .expect_err(what);
+    assert!(
+        err.contains("does not open"),
+        "{what}: unexpected error {err}"
+    );
+}
+
 #[test]
 fn golden_groups_history_v1_any_changed_byte_does_not_open() {
     let good = sealed_bytes();
-    // A spread of positions: header, KEM ciphertext, wrapped DEK, payload, final tag byte.
-    for i in [0usize, 8, 12, 13, 100, 1100, good.len() / 2, good.len() - 1] {
+    let parts = v1_parts(&good);
+    assert_eq!(parts.len(), 3, "KEM ciphertext, wrapped DEK, payload");
+    assert_eq!(parts[0].1, 1088, "ML-KEM-768 ciphertext");
+    assert_eq!(parts[1].1, 12 + 32 + 16, "wrapped DEK: nonce, DEK, tag");
+    let (kem, wrap, pay) = (parts[0], parts[1], parts[2]);
+    // Every region the crypto covers: header (AAD), KEM ciphertext, the DEK wrap's nonce, body
+    // and tag, the payload's nonce, body and tag.
+    let positions = [
+        8,                   // format version (header, in the AAD)
+        12,                  // key generation (header, in the AAD)
+        kem.0,               // KEM ciphertext, first byte
+        kem.0 + kem.1 - 1,   // KEM ciphertext, last byte
+        wrap.0,              // DEK-wrap nonce
+        wrap.0 + 12,         // wrapped DEK
+        wrap.0 + wrap.1 - 1, // DEK-wrap tag
+        pay.0,               // payload nonce
+        pay.0 + 12,          // payload ciphertext, first byte
+        pay.0 + pay.1 / 2,   // payload ciphertext, middle
+        pay.0 + pay.1 - 1,   // payload tag
+    ];
+    for i in positions {
         let mut bad = good.clone();
         bad[i] ^= 0x01;
         let (dir, kr) = store_with_fixture("tamper", &sealed_name(GROUP), &bad);
-        assert!(
-            GroupsHistoryStore::new(&dir, &kr)
-                .load(GROUP, None, 500)
-                .is_err(),
-            "byte {i} changed must not open"
-        );
+        assert_does_not_open(&dir, &kr, GROUP, &format!("byte {i} changed must not open"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
@@ -166,11 +205,11 @@ fn golden_groups_history_v1_any_changed_byte_does_not_open() {
 #[test]
 fn golden_groups_history_v1_is_bound_to_its_group() {
     let (dir, kr) = store_with_fixture("moved", &sealed_name(OTHER_GROUP), &sealed_bytes());
-    assert!(
-        GroupsHistoryStore::new(&dir, &kr)
-            .load(OTHER_GROUP, None, 500)
-            .is_err(),
-        "a file renamed to another group must not open (AAD binds the group)"
+    assert_does_not_open(
+        &dir,
+        &kr,
+        OTHER_GROUP,
+        "a file renamed to another group must not open (AAD binds the group)",
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -179,7 +218,7 @@ fn golden_groups_history_v1_is_bound_to_its_group() {
 /// `CITRATE_WRITE_SEAL_GOLDEN=1 cargo test -p citrate-core --lib write_groups_history_v1_golden -- --ignored`.
 /// Never regenerate: the point of the fixture is that it was written by the v1 code.
 #[test]
-#[ignore = "writes fixtures/pqc/groups-history-v1 once; never regenerate"]
+#[ignore = "writes fixtures/pqc/groups-history-v1 once; never regenerate, #1057"]
 fn write_groups_history_v1_golden() {
     assert_eq!(
         std::env::var("CITRATE_WRITE_SEAL_GOLDEN").as_deref(),
