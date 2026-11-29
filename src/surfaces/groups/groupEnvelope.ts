@@ -53,9 +53,22 @@ export interface HermesEnvelope {
   draft: RoundDraft | null;
 }
 
+/** The message times a top-level item keeps for its meta line (L4-WP04); absent on retained history
+ *  from before send times. */
+export interface ItemTimes {
+  sentAt?: number | null;
+  receivedAt?: number;
+}
+
 export type ThreadItem =
-  | { kind: "message"; ref: string; sender: string; text: string; ts: number; replies: ReplyItem[] }
-  | { kind: "hermes"; ref: string; device: string; to: string; text: string; read: string[]; draft: RoundDraft | null; ts: number; replies: ReplyItem[] };
+  | ({ kind: "message"; ref: string; sender: string; text: string; ts: number; replies: ReplyItem[] } & ItemTimes)
+  | ({ kind: "hermes"; ref: string; device: string; to: string; text: string; read: string[]; draft: RoundDraft | null; ts: number; replies: ReplyItem[] } & ItemTimes);
+
+/** The times of `m` that are present (none are added for history that never had them). */
+const itemTimes = (m: GroupMessage): ItemTimes => ({
+  ...(m.sentAt !== undefined ? { sentAt: m.sentAt } : {}),
+  ...(m.receivedAt !== undefined ? { receivedAt: m.receivedAt } : {}),
+});
 
 export interface ReplyItem {
   ref: string;
@@ -179,32 +192,85 @@ const strayMarkText = (body: string): string | null => (ANY_MARK.test(body) ? bo
  * The thread a member reads, oldest first: plain messages and Hermes answers at the top level, each
  * with the replies that point at it. A reply whose parent is not in the retained history is shown
  * at the top level, so nothing a member sent goes missing. Control messages never render.
+ *
+ * Replies are matched to parents across the whole batch, not only to messages earlier in it: the
+ * order comes from send times, and a sender whose clock runs a little ahead (inside the trust
+ * window) can make a parent sort after the reply to it (L4-WP04). `refOf` is the message ref
+ * (`messageRef`); tests pass their own to build ref collisions, which a 32-bit ref allows.
  */
-export function threadModel(messages: GroupMessage[]): ThreadItem[] {
-  const items: ThreadItem[] = [];
-  const byRef = new Map<string, ThreadItem>();
+export function threadModel(messages: GroupMessage[], refOf: (sender: string, body: string) => string = messageRef): ThreadItem[] {
+  interface Row {
+    m: GroupMessage;
+    ref: string;
+    reply: { to: string; text: string } | null;
+  }
+  const rows: Row[] = [];
+  const topRefs = new Set<string>();
+  const replyByRef = new Map<string, Row>();
   for (const m of messages) {
     const body = m.body;
     if (isControlMessage(body) || body.startsWith("\u0001")) continue;
-    const ref = messageRef(m.sender, body);
+    const ref = refOf(m.sender, body);
     const reply = decodeReply(body);
-    if (reply) {
-      const parent = byRef.get(reply.to);
-      if (parent) {
-        parent.replies.push({ ref, sender: m.sender, text: reply.text });
-        continue;
+    rows.push({ m, ref, reply });
+    if (!reply) topRefs.add(ref);
+    else if (!replyByRef.has(ref)) replyByRef.set(ref, { m, ref, reply });
+  }
+  // A reply attaches to a top-level item: a message, a Hermes answer, or a reply whose own parent is
+  // missing (shown at the top level). A reply to an attached reply stays at the top level.
+  const orphan = new Map<string, boolean>();
+  // Replies that point at each other in a cycle (only possible with a crafted ref collision) can
+  // never attach: every member of a cycle is shown at the top level, decided before anything else,
+  // so no answer below depends on a guess that later changes.
+  const settled = new Set<string>();
+  for (const start of replyByRef.keys()) {
+    const path: string[] = [];
+    const at = new Map<string, number>();
+    let ref: string | undefined = start;
+    while (ref !== undefined && replyByRef.has(ref) && !settled.has(ref)) {
+      const seen = at.get(ref);
+      if (seen !== undefined) {
+        for (const c of path.slice(seen)) orphan.set(c, true);
+        break;
       }
-      const item: ThreadItem = { kind: "message", ref, sender: m.sender, text: reply.text, ts: m.ts, replies: [] };
+      at.set(ref, path.length);
+      path.push(ref);
+      ref = (replyByRef.get(ref) as Row).reply!.to;
+    }
+    for (const c of path) settled.add(c);
+  }
+  const isOrphan = (ref: string): boolean => {
+    const known = orphan.get(ref);
+    if (known !== undefined) return known;
+    const to = (replyByRef.get(ref) as Row).reply!.to;
+    const attaches = topRefs.has(to) || (replyByRef.has(to) && isOrphan(to));
+    orphan.set(ref, !attaches);
+    return !attaches;
+  };
+  const items: ThreadItem[] = [];
+  const byRef = new Map<string, ThreadItem>();
+  for (const { m, ref, reply } of rows) {
+    if (reply) {
+      if (!isOrphan(ref)) continue;
+      const item: ThreadItem = { kind: "message", ref, sender: m.sender, text: reply.text, ts: m.ts, replies: [], ...itemTimes(m) };
       items.push(item);
-      byRef.set(ref, item);
+      if (!byRef.has(ref)) byRef.set(ref, item);
       continue;
     }
+    const body = m.body;
     const h = decodeHermes(body);
     const item: ThreadItem = h
-      ? { kind: "hermes", ref, device: m.sender, to: h.to, text: h.text, read: h.read, draft: h.draft, ts: m.ts, replies: [] }
-      : { kind: "message", ref, sender: m.sender, text: strayMarkText(body) ?? body, ts: m.ts, replies: [] };
+      ? { kind: "hermes", ref, device: m.sender, to: h.to, text: h.text, read: h.read, draft: h.draft, ts: m.ts, replies: [], ...itemTimes(m) }
+      : { kind: "message", ref, sender: m.sender, text: strayMarkText(body) ?? body, ts: m.ts, replies: [], ...itemTimes(m) };
     if (!byRef.has(ref)) byRef.set(ref, item);
     items.push(item);
+  }
+  for (const { m, ref, reply } of rows) {
+    if (!reply || isOrphan(ref)) continue;
+    const parent = byRef.get(reply.to);
+    if (parent) parent.replies.push({ ref, sender: m.sender, text: reply.text });
+    // Never reached by the rules above; kept so that a reply can never go missing.
+    else items.push({ kind: "message", ref, sender: m.sender, text: reply.text, ts: m.ts, replies: [], ...itemTimes(m) });
   }
   return items;
 }

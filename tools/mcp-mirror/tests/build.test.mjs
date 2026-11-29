@@ -441,3 +441,32 @@ test("the checked-in curation overlay is valid", () => {
     for (const p of c.packages ?? []) assert.ok(isExactPin(p.registryType, p.version), `${name}: ${p.version}`);
   }
 });
+
+// L6-WP08 step 2 (weekly CI run): registry text in an error never starts a line, so a CI log cannot
+// read it as a workflow command (`::error::`, `::add-mask::`).
+test("registry text in errors stays on one line", async () => {
+  const loop = fakeFetch({
+    "": { servers: [], metadata: { nextCursor: "a\n::error::injected" } },
+    "a\n::error::injected": { servers: [], metadata: { nextCursor: "a\n::error::injected" } },
+  });
+  await assert.rejects(fetchAllServers(loop.impl, REGISTRY_BASE), (e) => {
+    assert.match(e.message, /cursor repeated/);
+    assert.ok(!/[\r\n]/.test(e.message), e.message);
+    return true;
+  });
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "mcp-mirror-err-"));
+  const bad = path.join(dir, "upstream.json");
+  fs.writeFileSync(bad, '{"servers": [\n::error::injected\n');
+  let stderr = "";
+  try {
+    execFileSync(process.execPath, [TOOL, "--sequence", "1", "--out", path.join(dir, "out"), "--from-file", bad], {
+      stdio: ["ignore", "ignore", "pipe"],
+    });
+  } catch (e) {
+    stderr = String(e.stderr);
+  }
+  assert.match(stderr, /^mcp-mirror: /);
+  assert.equal(stderr.split("\n").filter((l) => l !== "").length, 1, stderr);
+  assert.ok(!/^::/m.test(stderr), stderr);
+  fs.rmSync(dir, { recursive: true, force: true });
+});

@@ -360,8 +360,8 @@ pub fn write_stream_tail(
     st: &mut StreamState,
     r: &ChatResponse,
 ) -> std::io::Result<()> {
-    // Whatever the adapter added without streaming it, even between streamed fragments, is
-    // appended, so the deltas carry all of the answer's text.
+    // Whatever the adapter added after the streamed text without streaming it is appended, so the
+    // deltas carry all of the answer's text (`serve` refuses text that does not continue it).
     let rest = crate::model_proxy_http::responses::unstreamed_part(&r.content, &st.text)
         .unwrap_or_default();
     if !rest.is_empty() {
@@ -412,9 +412,7 @@ pub fn usable(r: &ChatResponse, streamed: &str) -> Result<(), ProxyError> {
     }) {
         return bad("a tool call's arguments are not a complete JSON object");
     }
-    if !streamed.is_empty()
-        && crate::model_proxy_http::responses::unstreamed_part(&r.content, streamed).is_none()
-    {
+    if !crate::model_proxy_http::responses::stream_consistent(r, streamed) {
         return bad("the streamed text does not match the provider's answer");
     }
     Ok(())
