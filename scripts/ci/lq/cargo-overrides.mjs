@@ -22,6 +22,11 @@
 //     already picks its toolchain with the pinned toolchain action;
 //   - no mention of .cargo/config (a workflow never writes one).
 //
+// Script bodies: a multi-line single-quoted body handed to node, python, perl, ruby, jq or awk is data
+// to the shell, so its identifiers are not commands; it is still refused when it runs cargo or names
+// Cargo.lock. A cargo with dynamic arguments (`cargo "${args[@]}"`, lq-regression.yml) cannot be
+// judged and is a finding (the plan there passes --locked; the line stays a standing base warning).
+//
 // Known edges (documented, not checked): a script a workflow runs (scripts/build-sidecar.sh has its
 // own --locked tests), a cargo action step (`uses:` with a `command:` input; none today), an env
 // map built from an expression (`env: ${{ fromJSON(...) }}`), and a
@@ -37,7 +42,8 @@ import { fileURLToPath } from "node:url";
 
 export const isWorkflowPath = (p) => /^\.github\/workflows\/[^/]+\.ya?ml$/.test(p);
 
-const BUILD_SUBS = new Set(["build", "test", "clippy", "check", "run", "install", "doc", "rustc", "bench", "package", "publish", "fetch", "vendor", "fix", "nextest", "llvm-cov"]);
+// Subcommands that build nothing and resolve nothing; every other one needs --locked or --frozen.
+const READ_ONLY = new Set(["fmt", "version", "help", "locate-project", "audit", "deny", "pkgid", "verify-project", "search", "report"]);
 const LOCK_FLAGS = new Set(["--locked", "--frozen"]);
 // cargo's built-in aliases (review of #1059: `cargo b` slipped through).
 const ALIASES = { b: "build", c: "check", t: "test", r: "run", d: "doc" };
@@ -50,6 +56,9 @@ const ENV_NAMES = String.raw`(?:RUSTFLAGS|CARGO_ENCODED_RUSTFLAGS|RUSTDOCFLAGS|C
 // are case-sensitive. A read ($NAME, ${NAME:-x}, env.NAME) is no assignment.
 const ENV_KEY = new RegExp(String.raw`(?:^\s*(?:-\s+)?|[{,]\s*)["']?${ENV_NAMES}["']?\s*:(?:\s|$)`, "i");
 const ENV_SH = new RegExp(String.raw`(?<![\w$.:])(?<!\$\{)["']?${ENV_NAMES}\+?=(?!=)`);
+// A declaration that sets or exports a listed name without `NAME=`: printf -v, read, a bare export,
+// declare/typeset -x (review round 4).
+const ENV_DECL = new RegExp(String.raw`(?:\bprintf\s+-v\s+|\bread\s+(?:-\w+\s+)*|\bexport\s+(?:-\w+\s+)*|\b(?:declare|typeset)\s+-\w*x\w*\s+)${ENV_NAMES}`);
 const ENV_PS = new RegExp(String.raw`\$env:${ENV_NAMES}\s*\+?=(?!=)|SetEnvironmentVariable\(\s*["']${ENV_NAMES}["']|(?:Set|New)-Item\b[^;\n]*\benv:\\?${ENV_NAMES}\b`, "i");
 const CARGO_WORD = /^(?:.*[\/\\])?cargo(?:\.exe)?$/i;
 const TAURI_WORD = /^(?:(?:.*\/)?tauri|@tauri-apps\/cli(?:@\S*)?)$/;
@@ -79,7 +88,27 @@ function unquoteScalar(v) {
 // cargo or tauri word anywhere in a segment is judged, whatever precedes it (if, then, do, !, {,
 // timeout N, time -p, &, sudo, ...). A message segment (echo, printf, Write-Host) is skipped unless
 // the line pipes into a shell or eval; a $(...) inside it is its own segment and is judged.
-const segmentsOf = (s) => s.replace(/["'`]/g, " ").replace(/\$\(|[()]/g, " ; ").split(/;|&&|\|\||\||&|\n/).map((x) => x.trim().split(/\s+/).filter(Boolean));
+const segmentsOf = (s) => s.replace(/\\(.)/g, "$1").replace(/["']/g, "").replace(/`/g, " ").replace(/\$\(|[()]/g, " ; ").split(/;|&&|\|\||\||&|\n/).map((x) => x.trim().split(/\s+/).filter(Boolean));
+
+/** Line numbers inside a multi-line single-quoted script body handed to an interpreter
+ *  (node -e '...', python -c '...', jq '...', awk '...'), within a run block. Such a body is
+ *  data to the shell; a body handed to a shell (bash -c '...') is not in the set. The state ends
+ *  with the run block, so a quote elsewhere in the YAML cannot hide a later line. */
+function scriptBodyLines(text) {
+  const data = new Set();
+  let runIndent = null, inData = false;
+  String(text || "").split("\n").forEach((line, i) => {
+    const ind = line.match(/^\s*/)[0].length;
+    if (runIndent !== null && line.trim() && ind <= runIndent) { runIndent = null; inData = false; }
+    const run = /^(\s*)(?:-\s+)?run:\s*[|>][-+]?\s*$/.exec(line);
+    if (run) { runIndent = line.indexOf("run:"); inData = false; return; }
+    if (runIndent === null) return;
+    if (inData) { data.add(i + 1); if (line.includes("'")) inData = false; return; }
+    const quotes = (line.match(/'/g) || []).length;
+    if (quotes % 2 === 1 && /\b(?:node|python[\d.]*|perl|ruby|jq|awk|deno|bun)\b[^']*'[^']*$/.test(line)) inData = true;
+  });
+  return data;
+}
 
 /** The logical lines of a workflow: full-line comments dropped, backslash (bash) and backtick
  *  (PowerShell) continuations joined, each with its first line number. */
@@ -113,10 +142,18 @@ function cargoErrors(tokens) {
     break;
   }
   if (sub && ALIASES[sub]) sub = ALIASES[sub];
-  if (sub === "metadata" && !own.includes("--no-deps") && !own.some((t) => LOCK_FLAGS.has(t))) errs.push("cargo metadata without --no-deps or --locked can rewrite a stale Cargo.lock");
-  if (sub === "tree" && !own.some((t) => LOCK_FLAGS.has(t) || t === "--offline")) errs.push("cargo tree without --locked can rewrite a stale Cargo.lock");
-  if (sub && LOCK_WRITERS.has(sub)) errs.push(`cargo ${sub} rewrites Cargo.lock or the manifests (a build after it is not the committed lock)`);
-  if (sub && BUILD_SUBS.has(sub) && !own.some((t) => LOCK_FLAGS.has(t))) errs.push(`cargo ${sub} without --locked or --frozen (the build must use Cargo.lock as committed)`);
+  const locked = own.some((t) => LOCK_FLAGS.has(t));
+  if (sub === "metadata") { if (!own.includes("--no-deps") && !locked) errs.push("cargo metadata without --no-deps or --locked can rewrite a stale Cargo.lock"); return errs; }
+  if (sub === "tree") { if (!locked && !own.includes("--offline")) errs.push("cargo tree without --locked can rewrite a stale Cargo.lock"); return errs; }
+  if (sub && LOCK_WRITERS.has(sub)) { errs.push(`cargo ${sub} rewrites Cargo.lock or the manifests (a build after it is not the committed lock)`); return errs; }
+  // Fail closed (review round 4): every cargo invocation needs --locked or --frozen, except the
+  // read-only ones; a cargo with no visible subcommand (xargs cargo) is refused unless it only asks
+  // for the version or the command list.
+  if (!sub) {
+    if (!own.some((t) => ["-V", "--version", "--list", "-h", "--help"].includes(t))) errs.push("cargo with no visible subcommand (the command it runs cannot be judged)");
+    return errs;
+  }
+  if (!READ_ONLY.has(sub) && !locked) errs.push(`cargo ${sub} without --locked or --frozen (the build must use Cargo.lock as committed)`);
   return errs;
 }
 
@@ -137,9 +174,16 @@ export function cargoFindings(files) {
   const out = [];
   for (const { path: file, text } of files) {
     if (!isWorkflowPath(file)) continue;
+    const bodies = scriptBodyLines(text);
     for (const { line, text: raw } of logicalLines(text)) {
       const add = (msg) => out.push({ file, line, msg });
-      const env = ENV_KEY.exec(raw) || ENV_SH.exec(raw) || ENV_PS.exec(raw);
+      if (bodies.has(line)) {
+        // Data to the shell, but the interpreter can still run cargo or write the lock.
+        if (/\bcargo\b/.test(raw) && /\b(?:exec(?:Sync|File|FileSync)?|spawn(?:Sync)?|subprocess|os\.system|popen|system)\b/.test(raw)) add("a script body runs cargo (it cannot be judged; run cargo from the shell with --locked)");
+        if (/\bCargo\.lock\b/.test(raw)) add("a script body names Cargo.lock (a write cannot be told from a read; read it from the shell)");
+        continue;
+      }
+      const env = ENV_KEY.exec(raw) || ENV_SH.exec(raw) || ENV_PS.exec(raw) || ENV_DECL.exec(raw);
       if (env) add(`sets ${(new RegExp(ENV_NAMES, "i").exec(env[0]) || [""])[0]}, which changes what cargo or rustc build`);
       if (/\.cargo\/config/.test(raw)) add("names .cargo/config (a workflow never writes cargo config; the repo's own is the only one)");
       // The command text of the line: a run: value (block, quoted or in a flow-map step), or a plain
@@ -155,6 +199,8 @@ export function cargoFindings(files) {
       // A message (echo, printf, Write-Host/Output) names commands without running them, unless the
       // line pipes it into a shell or eval (review: `echo "cargo build" | bash`).
       const runsText = /\|\s*(?:sudo\s+)?(?:ba|z|da)?sh\b|\|\s*(?:pwsh|iex|Invoke-Expression)\b|\beval\b/i.test(cmd);
+      // A script that edits files in place, or any python on a line naming the lock (review round 4).
+      if (/\bCargo\.lock\b/.test(cmd) && (/\bperl\b[^;&|\n]*\s-\w*i/.test(cmd) || /\bpython(?:\d(?:\.\d+)?)?\b/.test(cmd))) add("writes or removes Cargo.lock (a build after it is not the committed lock)");
       if (/[^-]>\s*\S*Cargo\.lock\b/.test(cmd)) add("writes or removes Cargo.lock (a build after it is not the committed lock)");
       for (const tokens of segmentsOf(cmd)) {
         // A copy or link writes only its last path argument (copying the lock out is a read).
