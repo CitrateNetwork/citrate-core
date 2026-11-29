@@ -84,6 +84,10 @@ export function matchPath(pattern, file) {
   return globToRegExp(pattern).test(file);
 }
 
+// Class C matching ignores case: the macOS and Windows release builders use case-insensitive
+// filesystems, where .Cargo/config.toml is Cargo's .cargo/config.toml.
+export const matchPathCI = (pattern, file) => matchPath(String(pattern).toLowerCase(), String(file).toLowerCase());
+
 // The part of one TOML line before its comment. A '#' inside a basic ("...") or literal ('...')
 // string is not a comment. Unbalanced quotes keep the whole line (the strict side).
 export function stripTomlComment(line) {
@@ -407,6 +411,18 @@ function changedFiles(root, base, head) {
   return git(root, ["diff", "--name-only", "--no-renames", "-z", base, head]).split("\0").filter(Boolean);
 }
 
+// Changed paths that are a symlink at base or head (git mode 120000): git records a directory
+// symlink as one entry, so the files a build reads through it match no path in the map.
+export function symlinkChanges(root, base, head) {
+  const out = new Set();
+  const parts = git(root, ["diff", "--raw", "--no-renames", "--no-abbrev", "-z", base, head]).split("\0");
+  for (let i = 0; i + 1 < parts.length; i += 2) {
+    const m = /^:(\d{6}) (\d{6}) /.exec(parts[i]);
+    if (m && (m[1] === "120000" || m[2] === "120000")) out.add(parts[i + 1]);
+  }
+  return out;
+}
+
 // ---- Cargo.lock ------------------------------------------------------------------------------
 
 export function parseLock(text) {
@@ -519,13 +535,16 @@ function scopedChange(s, baseText, headText) {
   }
 }
 
-export function classify(map, files, readBase, readHead) {
+export const SYMLINK_WHY = "a symlink can point a build at any file without that file's path matching the map (core has none)";
+
+export function classify(map, files, readBase, readHead, symlinks = new Set()) {
   const C = map.classes.C;
   const out = [];
   for (const f of files) {
-    if (C.paths.some((p) => matchPath(p, f))) { out.push({ path: f, why: C.why }); continue; }
+    if (symlinks.has(f)) { out.push({ path: f, why: SYMLINK_WHY, symlink: true }); continue; }
+    if (C.paths.some((p) => matchPathCI(p, f))) { out.push({ path: f, why: C.why }); continue; }
     for (const s of C.scoped || []) {
-      if (!matchPath(s.path, f)) continue;
+      if (!matchPathCI(s.path, f)) continue;
       const detail = scopedChange(s, readBase(f), readHead(f));
       if (detail) { out.push({ path: f, why: s.why || C.why, detail }); break; }
     }
@@ -637,7 +656,7 @@ export async function runCheck(opts) {
   if (mapErrs.length) { for (const e of mapErrs) errors.push(`${MAP_PATH}: ${e} (fail closed)`); return res(); }
 
   const files = changedFiles(root, base, head);
-  const classC = classify(map, files, readBase, readHead);
+  const classC = classify(map, files, readBase, readHead, symlinkChanges(root, base, head));
   const branchRaw = String(opts.branch || "");
   const branch = clean(branchRaw);
   const labels = new Set((opts.labels || []).map(String));
@@ -694,10 +713,13 @@ export async function runCheck(opts) {
     // Cargo configuration can patch, replace or vendor any source (a vendored [source] replacement
     // keeps Cargo.lock's checksums) and set cfg flags or build-script env for the chain crates, none
     // of which the lockfile shows. Core has none; a chain-touch PR may not add or change one.
-    for (const c of classC.filter((x) => matchPath("**/.cargo/config", x.path) || matchPath("**/.cargo/config.toml", x.path))) {
+    for (const c of classC.filter((x) => x.symlink)) {
+      errors.push(`${clean(c.path)}: a symlink (${SYMLINK_WHY}); a chain-touch PR cannot add, change or remove one`);
+    }
+    for (const c of classC.filter((x) => !x.symlink && (matchPathCI("**/.cargo/config", x.path) || matchPathCI("**/.cargo/config.toml", x.path)))) {
       errors.push(`${clean(c.path)}: Cargo configuration can redirect or rebuild chain crates without moving Cargo.lock; a chain-touch PR cannot change it (it needs a release/chain-touch.json change first)`);
     }
-    for (const c of classC.filter((x) => matchPath("**/Cargo.toml", x.path))) {
+    for (const c of classC.filter((x) => !x.symlink && matchPathCI("**/Cargo.toml", x.path))) {
       let src;
       try { src = chainDepSourcing(readHead(c.path), depRe, canonicalGit, pulled); } catch (e) {
         errors.push(`${clean(c.path)}: unreadable (fail closed): ${clean(e.message).slice(0, 160)}`);
@@ -719,7 +741,7 @@ export async function runCheck(opts) {
     // Dependency-only: every class C path is a lockfile or a Cargo.toml chain-dep line. A change to
     // the pinned node bytes (the components.json node entry, a runtime-deps node line), a consensus
     // input (rules_paths) or any other class C path is not, and needs every evidence item.
-    const dependencyOnly = classC.length > 0 && classC.every((c) => matchPath("Cargo.lock", c.path) || matchPath("**/Cargo.lock", c.path) || matchPath("**/Cargo.toml", c.path));
+    const dependencyOnly = classC.length > 0 && classC.every((c) => !c.symlink && (matchPath("Cargo.lock", c.path) || matchPath("**/Cargo.lock", c.path) || matchPath("**/Cargo.toml", c.path)));
     const nodeUnchanged = !!baseNodeRev && headNode?.rev === baseNodeRev && dependencyOnly;
     const pendingTools = map.evidence.pending_until_tool || {};
     for (const rev of revs) {
@@ -748,7 +770,7 @@ export async function runCheck(opts) {
     // Rules delta: compared with the BASE commit's fingerprint record for the base node rev, so a
     // PR cannot plant the record it is compared with.
     const reasons = [];
-    const touchedRules = files.filter((f) => (map.classes.C.rules_paths || []).some((p) => matchPath(p, f)));
+    const touchedRules = files.filter((f) => (map.classes.C.rules_paths || []).some((p) => matchPathCI(p, f)));
     if (touchedRules.length) reasons.push(`changes ${touchedRules.map(clean).join(", ")}`);
     const baseRev = baseNodeRev;
     for (const rev of revs) {

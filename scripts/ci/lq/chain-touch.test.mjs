@@ -1263,3 +1263,46 @@ describe("lq / chain-touch: chain dependency sourcing, review round 3", () => {
     expect(r.errors).toEqual([]);
   });
 });
+
+// Independent review round 4 (P1, P2): a symlinked .cargo directory (git records one entry; Cargo
+// follows it) and a .Cargo directory (case-insensitive filesystems on the macOS and Windows release
+// builders) reached Cargo configuration without matching the map. Core has no symlinks: any added or
+// changed symlink is class C, and class C paths match case-insensitively.
+describe("lq / chain-touch: symlinks and case variants", () => {
+  const lane = "feat/v60-l1-wp09-hermes";
+  const linkChange = (dir, link, target, files) => {
+    write(dir, files);
+    fs.symlinkSync(target, path.join(dir, link));
+    git(dir, "add", "-A");
+    git(dir, "commit", "-q", "-m", "link");
+  };
+
+  it.each([
+    [".cargo", "cfg", { "cfg/config.toml": '[source.crates-io]\nreplace-with = "v"\n[source.v]\ndirectory = "vendor"\n', "vendor/k256/src/lib.rs": "x\n" }],
+    ["src-tauri/.cargo", "../build/cargo", { "build/cargo/config.toml": '[patch.crates-io]\nk256 = { path = "vendor/k256" }\n' }],
+    ["docs/link", "../src-tauri/src/node.rs", {}],
+  ])("a new symlink %s is class C, and a lane PR with it is refused", async (link, target, files) => {
+    const dir = fixture();
+    linkChange(dir, link, target, files);
+    const r = await check(dir, { branch: lane });
+    expect(r.classC.map((c) => c.path)).toContain(link);
+    expect(r.ok).toBe(false);
+  });
+
+  it("a chain-touch PR that adds a symlink is refused too", async () => {
+    const dir = fixture();
+    linkChange(dir, ".cargo", "cfg", { "cfg/config.toml": "[build]\n" });
+    const head = git(dir, "rev-parse", "HEAD").trim();
+    const r = await check(dir, { branch: "feat/v60-l0-wp03-one-chain-rev", labels: ["chain-touch"], checkRuns: AGREEMENT_GREEN, headSha: head });
+    expect(r.ok).toBe(false);
+    expect(r.errors.join("\n")).toMatch(/\.cargo: a symlink/);
+  });
+
+  it.each([".Cargo/config.toml", "src-tauri/.CARGO/Config", "Scripts/Build-Sidecar.sh"])("%s matches class C case-insensitively", async (f) => {
+    const dir = fixture();
+    change(dir, { [f]: '[source.crates-io]\nreplace-with = "v"\n' });
+    const r = await check(dir, { branch: lane });
+    expect(r.classC.map((c) => c.path)).toContain(f);
+    expect(r.ok).toBe(false);
+  });
+});
