@@ -471,10 +471,11 @@ l5,l8 src/fl/adapters.test.tsx
 # WP02: "the reviewer checks that the diff is order and the moved composer only"). Shared so that
 # PR can land; only this one file. groupRoundCardsFlagOff.test.tsx, which writes it, and every other
 # src/fl snapshot stay L8's alone.
-# Owning-lane consent (L8, recorded 2026-11-28): the L8 lane file 2.1 owns src/fl/** "fixtures and
-# snapshots", and the L4-WP02 text in the same planset names this regeneration with its review
-# condition. L8 stays a co-owner (an L8 branch still edits it), and the L4-WP02 PR states the diff
-# is order and the moved composer only.
+# Owning-lane consent (L8, recorded 2026-11-28): taken from the planset text, not an L8-lead
+# sign-off (none is recorded). The L8 lane file 2.1 owns src/fl/** "fixtures and snapshots", and the
+# L4-WP02 text in the same planset names this regeneration with its review condition. L8 stays a
+# co-owner (an L8 branch still edits it). Obligation on the L4-WP02 PR and its reviewer: state and
+# check that the snapshot diff is order and the moved composer only.
 l4,l8 src/fl/__snapshots__/groupRoundCardsFlagOff.test.tsx.snap
 l0,lq .agentile/coverage/ratchet.json
 
