@@ -50,8 +50,8 @@
 //! The prefix is not a vendor-key or route-token shape, so the ACP host's outbound scan passes
 //! it in `session/new` headers.
 //!
-//! **Data source (Rule 7).** The node MCP core of [`crate::node_mcp::NodeMcpState`] (the live
-//! backend `node_mcp_live.rs`: the node, the chain RPC, memory, the cluster daemon), the tool
+//! **Data source (Rule 7).** A node MCP core ([`McpCore`]) over the live backend
+//! `node_mcp_live.rs` (the node, the chain RPC, memory, the cluster daemon), the tool
 //! catalog `node_mcp_tools::all_tools`, and this registry (memory only, never on disk).
 //!
 //! Part 2 (`gateway_sessions.rs`) starts it with the first ACP session, puts the `citrate` entry

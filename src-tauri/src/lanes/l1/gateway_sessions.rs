@@ -14,8 +14,11 @@
 //!   agent by `close_agent` (sign-out, removal). Quit revokes them all.
 //! - The node tools follow the member's node MCP switch ([`node_toggle_of`]).
 //!
-//! Data sources (Rule 7): the node MCP core of the managed [`NodeMcpState`] (its live backend
-//! `node_mcp_live.rs`), and the member's node MCP switch, `<app data>/node-mcp/config.json`
+//! Data sources (Rule 7): the live node backend `node_mcp_live::LiveBackend` (the node, the chain
+//! RPC, memory, the cluster daemon) under a node MCP core of the gateway's own. Its call log and
+//! approval inbox are not the member's node MCP ones, so an agent cannot push external clients'
+//! calls out of the member's recent-calls view (review P3-4); the inbox stays empty, since the
+//! gateway's caller is read-only. And the member's node MCP switch, `<app data>/node-mcp/config.json`
 //! `enabled`, read through [`NodeMcpState::enabled`] (the switch Settings' `node_mcp_set_enabled`
 //! writes and the 47204 listener follows). Bearers and leases are memory only.
 //!
@@ -25,6 +28,8 @@
 
 use super::mcp_gateway::{self, McpGateway, NodeToggle, RunningGateway, SERVER_NAME};
 use crate::node_mcp::NodeMcpState;
+use crate::node_mcp_approvals::ApprovalInbox;
+use crate::node_mcp_live::LiveBackend;
 use crate::node_mcp_http::MCP_PATH;
 use crate::node_mcp_protocol::McpCore;
 use serde_json::{json, Value};
@@ -187,18 +192,23 @@ pub(crate) fn node_toggle_of(state: &NodeMcpState) -> bool {
     state.enabled()
 }
 
-/// `hooks::setup`: the gateway over the managed node MCP state's core, its node tools following
-/// the member's switch. Without that state no session gets a gateway (its start is refused).
+/// `hooks::setup`: the gateway over the live node backend, its node tools following the member's
+/// switch. The live backend needs the app's own runtime; under any other runtime no session gets a
+/// gateway (its start is refused).
 pub(crate) fn install_from_app<R: Runtime>(app: &AppHandle<R>) {
-    let Some(state) = app.try_state::<NodeMcpState>() else {
+    let Some(wry) = (app as &dyn std::any::Any).downcast_ref::<tauri::AppHandle>() else {
         return;
     };
+    let core = Arc::new(McpCore::new(
+        Arc::new(LiveBackend::new(wry.clone())),
+        Arc::new(ApprovalInbox::new()),
+    ));
     let h = app.clone();
     let node_on: NodeToggle = Arc::new(move || {
         h.try_state::<NodeMcpState>()
             .is_some_and(|s| node_toggle_of(s.inner()))
     });
-    install(state.core(), node_on);
+    install(core, node_on);
 }
 
 /// [`GatewaySessions::lease`] on the app's gateway.
