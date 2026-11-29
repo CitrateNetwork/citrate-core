@@ -11,11 +11,13 @@ import { ChatPlan } from "./chatPlan";
 import { TurnStopped, untilStopped, usageEventOf, type SteerResult, type ChatProvider, type ReattachResult, type SendOpts, type ToolCall, type ToolCallMeta, type TurnActivityEvent, type WorkflowRunOpts } from "./harness";
 import type { McpPendingView, SessionPersonaChoice, ShellPendingView } from "../bridge/domains";
 import type { WorkflowRunView } from "./learn";
+import type { SessionSeedTurn } from "../bridge/lanes/l1";
 
 /** The session calls this provider needs (bridge.agentHarness in the app; a fake in tests). */
 export interface SidecarSessionApi {
   /** `persona` is passed only when the member chose one (HUP-S3.3). */
-  open(systemPrompt: string, toolsJson: string, persona?: SessionPersonaChoice): Promise<string>;
+  /** `history` and `branchOf` are passed only for a branched conversation (#691, #693 review). */
+  open(systemPrompt: string, toolsJson: string, persona?: SessionPersonaChoice, history?: SessionSeedTurn[], branchOf?: string[]): Promise<string>;
   /** Resolves with the run id the sidecar gave the turn (a steer must name it), or null/undefined
    *  from an older sidecar. */
   send(id: string, text: string): Promise<string | null | void>;
@@ -116,6 +118,30 @@ export interface SidecarProviderOptions {
   /** D-11: the session runs on a cloud model through the core proxy (absent = the local model).
    *  Sets the provider's kind to `sidecar-cloud` and names the model in its label. */
   cloud?: { name: string; model: string };
+  /** #691 (#693 review): the earlier turns a new session opens with (a branched conversation);
+   *  null or empty = a fresh conversation. Read each time a session is opened. */
+  history?: () => SessionSeed | null;
+}
+
+/** #691 (#693 review): a branch's earlier turns, and (Matr0xshka on agent-runtime#109) the sidecar
+ *  sessions they came from, so the sidecar starts the branch with their taint. Empty `branchOf` =
+ *  not traceable, which the sidecar treats as tainted. */
+export interface SessionSeed {
+  turns: SessionSeedTurn[];
+  branchOf: string[];
+}
+
+/** Said when the bundled Hermes refuses a branch's earlier turns (it is too old to take them). The
+ *  branch then starts without them; they are never put in the system prompt. */
+export const BRANCH_HISTORY_REFUSED =
+  "This branch starts without its earlier messages: the bundled Hermes could not take them. Ask again with the context you need.";
+
+/** An open the sidecar refused because it does not know the `history` key (an older build). */
+export function historyRefused(e: unknown): boolean {
+  const m = e instanceof Error ? e.message : String(e);
+  // An older sidecar's serde refusal names the unknown key; a current sidecar's own refusal of
+  // the content ("history message 3 has role ...") is not this, and is surfaced as an error.
+  return /unknown field `?(history|branchOf)`?/i.test(m);
 }
 
 /** #691 — why a steer was not taken when the bundled Hermes has no steer route or names no run. */
@@ -281,10 +307,26 @@ export function createSidecarProvider(
     }
   }
 
+  // #691: a notice from opening a session, said by the turn that opened it.
+  let openNotice: string | null = null;
   async function ensureSession(): Promise<string> {
     if (!sessionId) {
       const p = persona();
-      sessionId = p ? await api.open(systemPrompt(), JSON.stringify(tools()), p) : await api.open(systemPrompt(), JSON.stringify(tools()));
+      const seed = options.history?.() ?? null;
+      const prompt = systemPrompt();
+      const toolsJson = JSON.stringify(tools());
+      if (seed && seed.turns.length > 0) {
+        try {
+          sessionId = await api.open(prompt, toolsJson, p ?? undefined, seed.turns, seed.branchOf);
+        } catch (e) {
+          if (!historyRefused(e)) throw e;
+          // An older sidecar: open without them, and say so (never in the system prompt).
+          sessionId = p ? await api.open(prompt, toolsJson, p) : await api.open(prompt, toolsJson);
+          openNotice = BRANCH_HISTORY_REFUSED;
+        }
+      } else {
+        sessionId = p ? await api.open(prompt, toolsJson, p) : await api.open(prompt, toolsJson);
+      }
       lastSeq = 0;
       started.clear();
       persist();
@@ -720,6 +762,8 @@ export function createSidecarProvider(
       runId = (await api.send(id, text)) || null;
     }
     persist();
+    if (openNotice) callbacks.onActivity?.({ kind: "notice", text: openNotice });
+    openNotice = null;
     liveTurn = { id, runId };
     liveSettled();
     let driven: Awaited<ReturnType<typeof drive>>;

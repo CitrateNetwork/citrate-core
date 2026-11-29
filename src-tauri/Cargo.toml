@@ -227,3 +227,11 @@ citrate-templates = { path = "../templates/renderer" }
 blake2 = "0.10"
 # RC52 G8: the golden signature tests use minisign-verify too; since 0.5.4 it is a normal
 # dependency (see [dependencies], the update policy).
+# L0-WP09b test-only: flags_tests reads each `// @flag` file's syntax tree, so a second
+# declaration of a flag's name is found whatever its spelling (whitespace, comments, `r#`). The
+# syn 2 already in Cargo.lock (no new crates); parsing only, no proc-macro.
+syn = { version = "2", default-features = false, features = ["full", "parsing", "visit"] }
+# L0-WP09b test-only: the token walk beside the syn check (macro calls nested in other macros'
+# tokens; the crate-wide macro_rules and extern crate scan). The proc-macro2 already in Cargo.lock
+# (no new crates).
+proc-macro2 = { version = "1", default-features = false }

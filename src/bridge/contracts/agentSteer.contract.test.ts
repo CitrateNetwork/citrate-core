@@ -31,3 +31,17 @@ describe("#691 bridge contract: steering the running turn", () => {
     await expect(bridge.acp.sessionSteer("s1-ab", "t-1", "x")).rejects.toThrow(/unavailable/);
   });
 });
+
+describe("#691 bridge contract: a branch opens its session with its earlier turns", () => {
+  it("invokes the local or the cloud open with the history and the sessions it came from", async () => {
+    invokeMock.mockReset();
+    invokeMock.mockResolvedValue("s9");
+    const history = [{ role: "user" as const, content: "Network status" }];
+    expect(await tauriAcp.sessionOpenBranch(false, "sys", "[]", { persona: "builder" }, history, ["s1-ab"])).toBe("s9");
+    await tauriAcp.sessionOpenBranch(true, "sys", "[]", null, history, []);
+    expect(invokeMock.mock.calls).toEqual([
+      ["hermes_session_open", { systemPrompt: "sys", toolsJson: "[]", persona: "builder", history, branchOf: ["s1-ab"] }],
+      ["hermes_session_open_cloud", { systemPrompt: "sys", toolsJson: "[]", history, branchOf: [] }],
+    ]);
+  });
+});

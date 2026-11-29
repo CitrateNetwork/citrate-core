@@ -6,4 +6,7 @@
 
 // L0-WP10a: sorted-key JSON for hashed or compared bytes (serde_json preserve_order is linked).
 pub(crate) mod canonical_json;
+// L0-WP09b: every build checks its Rust feature-flag values against release/flags.json (not
+// cfg(test): the release profile is the build that matters).
+pub(crate) mod flag_values;
 pub(crate) mod hooks;

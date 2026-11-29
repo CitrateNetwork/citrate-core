@@ -34,12 +34,19 @@
 //! acceptance). Until then nothing in the app calls into this module, hence the dead-code allow.
 #![allow(dead_code)]
 
+pub(crate) mod discovery;
 pub(crate) mod http;
+pub(crate) mod registration;
+pub(crate) mod store;
 
+#[cfg(test)]
+mod discovery_tests;
 #[cfg(test)]
 mod fixtures;
 #[cfg(test)]
 mod http_tests;
+#[cfg(test)]
+mod registration_tests;
 
 /// The MCP remote authorization flag (lanes/L6 WP06). Off until a release build has a recorded
 /// connect through L1's gateway (runtime-proven). Off: `connect` refuses with `Disabled` before

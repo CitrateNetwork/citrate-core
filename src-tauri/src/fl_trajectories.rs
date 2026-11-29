@@ -236,6 +236,14 @@ pub(crate) fn collect_verified(hermes_dir: &Path, max: u32) -> Result<Verified, 
     })
 }
 
+/// The bytes of a round training file: one verified line each, newline-terminated. Shared with
+/// the worker-mount export (`fl_datasets::export_conversations_for_round`, L8-WP07).
+pub(crate) fn round_dataset_body(lines: &[String]) -> String {
+    let mut body = lines.join("\n");
+    body.push('\n');
+    body
+}
+
 /// Assemble the newest verified, redacted turns (at most `max`) into one new training file for
 /// a round. Refuses, before reading or writing anything, when the switch is off.
 pub fn build_round_dataset(
@@ -249,8 +257,7 @@ pub fn build_round_dataset(
         skipped_lines: skipped,
         over_cap,
     } = collect_verified(hermes_dir, max)?;
-    let mut body = lines.join("\n");
-    body.push('\n');
+    let body = round_dataset_body(&lines);
     let out_dir = hermes_dir.join(DATASETS_DIR);
     std::fs::create_dir_all(&out_dir).map_err(|e| e.to_string())?;
     let path = out_dir.join(format!("{now_ms}.jsonl"));
@@ -454,12 +461,16 @@ pub async fn trajectories_settings_set(
     delete_recorded: Option<bool>,
 ) -> Result<TrajectoryStatus, String> {
     crate::blocking::off_main(move || {
-        set(
+        let st = set(
             &hermes_dir(&app)?,
             enabled,
             delete_recorded.unwrap_or(false),
             now_ms(),
-        )
+        )?;
+        if !enabled {
+            delete_worker_conversation_export(&app)?;
+        }
+        Ok(st)
     })
     .await
 }
@@ -471,7 +482,27 @@ pub async fn trajectories_settings_set(
 pub async fn trajectories_consent_revoke(
     app: tauri::AppHandle,
 ) -> Result<TrajectoryStatus, String> {
-    crate::blocking::off_main(move || revoke(&hermes_dir(&app)?, now_ms())).await
+    crate::blocking::off_main(move || {
+        let st = revoke(&hermes_dir(&app)?, now_ms())?;
+        delete_worker_conversation_export(&app)?;
+        Ok(st)
+    })
+    .await
+}
+
+/// Switching training on conversations off also deletes a conversation export in the worker
+/// mount at once (L8-WP07). A dataset version's export there is left to its own dataset.
+fn delete_worker_conversation_export<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+) -> Result<(), String> {
+    let mount = crate::fl_datasets::worker_mount_dir(app)?;
+    crate::fl_datasets::delete_conversation_export(&mount)
+        .map(|_| ())
+        .map_err(|e| {
+            format!(
+                "training on your conversations is off, but its round export was not deleted: {e}"
+            )
+        })
 }
 
 /// **trajectories_dataset_build**: assemble the newest verified turns into one training file
