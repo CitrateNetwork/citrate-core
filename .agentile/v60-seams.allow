@@ -142,3 +142,6 @@ pr-965 src/shell/actions/l4/chatHistory.ts
 pr-965 src/shell/actions/l4/threadEdit.ts
 pr-965 src/shell/branchChat.store.test.ts
 pr-965 src/shell/store.ts
+# #1029 no-lane seam authorization.
+pr-1029 src/surfaces/groups/GroupChat.tsx
+pr-1029 src/surfaces/groups/groupChat.test.tsx
