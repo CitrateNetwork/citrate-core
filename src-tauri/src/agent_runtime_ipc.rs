@@ -524,13 +524,31 @@ pub fn start_session(l: Launch) -> Result<String, Box<StartFailure>> {
         authenticate: None,
         abort: Some(pending.flag.clone()),
     })?;
-    // Publish, or find the start aborted, under the same lock sign-out marks the agent under.
-    let aborted = {
+    // An agent that exits on its own loses its bearer then, not only at end_session; if it has
+    // exited already, the bearer is revoked here.
+    started.on_exit(lease.revoker());
+    // Publish, or find the start aborted, under the same lock sign-out marks the agent under; the
+    // session and its lease are published together (end_session removes both under this lock).
+    let key = format!("{}:{}", started.runtime_id(), started.acp_session_id());
+    let (s, why) = {
         let st = lock(&reg.starting);
         if pending.flag.load(SeqCst) {
-            Some(started)
+            (started, stopped(&agent))
+        } else if lock(&reg.live).contains_key(&key) {
+            // The ACP id as shown (redacted) is the key: a second session under one key would
+            // replace the first and revoke its bearer.
+            (
+                started,
+                Box::new(StartFailure {
+                    reason: format!(
+                        "{agent}: the agent answered a session id that is already in use; not started"
+                    ),
+                    initialize: None,
+                    auth_required: false,
+                    stderr_tail: String::new(),
+                }),
+            )
         } else {
-            let key = format!("{}:{}", started.runtime_id(), started.acp_session_id());
             lock(&reg.live).insert(key.clone(), Arc::new(started));
             gateway_sessions::keep(&key, lease);
             drop(st);
@@ -538,13 +556,12 @@ pub fn start_session(l: Launch) -> Result<String, Box<StartFailure>> {
             return Ok(key);
         }
     };
-    if let Some(s) = aborted {
-        // Signed out or removed after the agent answered but before the session was published.
-        // Stop it before the flag goes, so the waiting sign-out resumes only once it is gone.
-        s.shutdown();
-    }
+    // Signed out or removed after the agent answered but before the session was published, or a
+    // duplicate key. Stop it before the flag goes, so a waiting sign-out resumes only once it is
+    // gone. The lease drops with this frame (its bearer is revoked).
+    s.shutdown();
     drop(pending);
-    Err(stopped(&agent))
+    Err(why)
 }
 
 /// Where a placed session works, and the manager that made its worktree.
@@ -650,8 +667,14 @@ pub fn open_session(
 /// Stops session `key` and closes its worktree. `None` when no such session is known;
 /// `Some(Ok(None))` for a session that worked in the plain folder.
 pub fn end_session(key: &str) -> Option<Result<Option<Closed>, String>> {
-    gateway_sessions::release(key);
-    let s = live().and_then(|m| lock(m).remove(key));
+    // Under the lock a start publishes its session and lease under: either both are published
+    // and both go here, or neither is yet and this session is unknown.
+    let s = REGISTRY.get().and_then(|r| r.as_ref().ok()).and_then(|reg| {
+        let _st = lock(&reg.starting);
+        let s = lock(&reg.live).remove(key);
+        gateway_sessions::release(key);
+        s
+    });
     if let Some(s) = &s {
         s.shutdown();
     }

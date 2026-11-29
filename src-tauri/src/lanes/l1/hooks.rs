@@ -30,6 +30,7 @@ pub(crate) fn setup<R: Runtime>(app: &App<R>) -> Result<(), Box<dyn std::error::
 
 /// L1's quit step. Runs after the sidecars are stopped, possibly twice per quit.
 /// L1-WP16a: stops the gateway for good and revokes every session bearer (idempotent).
-pub(crate) fn on_exit<R: Runtime>(_app: &AppHandle<R>) {
-    super::gateway_sessions::shutdown();
+/// Under any other runtime than the app's own it does nothing, as `setup` installs nothing there.
+pub(crate) fn on_exit<R: Runtime>(app: &AppHandle<R>) {
+    super::gateway_sessions::shutdown_from_app(app);
 }

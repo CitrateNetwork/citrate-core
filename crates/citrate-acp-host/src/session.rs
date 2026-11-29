@@ -229,6 +229,9 @@ pub struct AcpHost {
     cfg: Arc<HostConfig>,
 }
 
+/// Hooks to run once when the agent's process exits: `Some` until then, `None` after.
+type ExitHooks = Arc<Mutex<Option<Vec<Box<dyn FnOnce() + Send>>>>>;
+
 pub struct Session {
     id: String,
     acp_session: String,
@@ -238,6 +241,7 @@ pub struct Session {
     cmd: mpsc::UnboundedSender<Cmd>,
     turn: Arc<TurnState>,
     exited: Arc<AtomicBool>,
+    exit_hooks: ExitHooks,
     closed: AtomicBool,
     rt: tokio::runtime::Handle,
     /// Signal requests (true: SIGKILL, false: SIGTERM) to the one task that owns the process
@@ -347,8 +351,9 @@ impl AcpHost {
         self.rt.spawn(process::pump_stderr(stderr, ring.clone()));
         let events = Arc::new(EventLog::default());
         let exited = Arc::new(AtomicBool::new(false));
+        let exit_hooks: ExitHooks = Arc::new(Mutex::new(Some(Vec::new())));
         let (sig_tx, mut sig_rx) = mpsc::unbounded_channel::<bool>();
-        let (ev, ex) = (events.clone(), exited.clone());
+        let (ev, ex, hooks) = (events.clone(), exited.clone(), exit_hooks.clone());
         self.rt.spawn(async move {
             // The one owner of the agent's process group. Every signal goes out from here, and only
             // while the leader is unreaped, so its id (the group id) cannot have been reused. Right
@@ -372,6 +377,11 @@ impl AcpHost {
             ex.store(true, SeqCst);
             ev.push("exited", exit_body(status));
             process::signal_group(pid, true);
+            // After the exit is recorded; each hook once, outside the lock.
+            let fire = hooks.lock().unwrap_or_else(|p| p.into_inner()).take();
+            for f in fire.into_iter().flatten() {
+                f();
+            }
         });
         let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
         let (ready_tx, ready_rx) = oneshot::channel();
@@ -411,6 +421,7 @@ impl AcpHost {
             cmd: cmd_tx,
             turn,
             exited,
+            exit_hooks,
             closed: AtomicBool::new(false),
             rt: self.rt.handle().clone(),
             signal: sig_tx,
@@ -777,6 +788,20 @@ impl Session {
                 .1;
         }
         Ok(())
+    }
+
+    /// Runs `f` once when the agent's process exits, for any reason (its own exit, a close, a
+    /// kill), after the exit is in the event log; at once, on this thread, if it has exited
+    /// already. Core revokes the session's gateway bearer here (L1-WP16a).
+    pub fn on_exit(&self, f: Box<dyn FnOnce() + Send>) {
+        let mut g = self.exit_hooks.lock().unwrap_or_else(|p| p.into_inner());
+        match g.as_mut() {
+            Some(v) => v.push(f),
+            None => {
+                drop(g);
+                f();
+            }
+        }
     }
 
     /// Stop the agent: SIGTERM to its group, up to 2 s to exit, then SIGKILL.

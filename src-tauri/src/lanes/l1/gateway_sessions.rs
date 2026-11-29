@@ -64,6 +64,15 @@ impl Lease {
     pub(crate) fn key(&self) -> &str {
         &self.key
     }
+
+    /// Revokes this lease's bearer when called, for the session's exit hook (an agent that exits
+    /// on its own). The lease's own drop later revokes it again, which is a no-op.
+    pub(crate) fn revoker(&self) -> Box<dyn FnOnce() + Send> {
+        let (gw, key) = (self.gw.clone(), self.key.clone());
+        Box::new(move || {
+            gw.close_session(&key);
+        })
+    }
 }
 
 impl Drop for Lease {
@@ -236,7 +245,15 @@ pub(crate) fn release_agent(agent: &str) -> usize {
     GATEWAY.get().map_or(0, |g| g.release_agent(agent))
 }
 
-/// [`GatewaySessions::shutdown`] on the app's gateway (`hooks::on_exit`).
+/// `hooks::on_exit`: quit stops the app's gateway, under the app's own runtime only, as
+/// [`install_from_app`] installs it only there (a mock runtime's quit leaves it alone).
+pub(crate) fn shutdown_from_app<R: Runtime>(app: &AppHandle<R>) {
+    if (app as &dyn std::any::Any).is::<tauri::AppHandle>() {
+        shutdown();
+    }
+}
+
+/// [`GatewaySessions::shutdown`] on the app's gateway.
 pub(crate) fn shutdown() {
     if let Some(g) = GATEWAY.get() {
         g.shutdown();
