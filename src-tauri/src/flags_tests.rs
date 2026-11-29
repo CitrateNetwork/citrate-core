@@ -620,6 +620,99 @@ fn a_marked_const_hidden_in_a_comment_or_string_is_refused() {
     refused(in_str, "a marked const inside a string literal");
 }
 
+// --- L0-WP09b review round 1: a nested scope cannot shadow the flag for the code in it. Each
+// was proven on the build host to compile `true` in release with every other check green. ---
+
+#[test]
+fn a_glob_use_in_a_fn_or_module_is_refused() {
+    refused(
+        &with("pub fn on() -> bool {\n    use crate::evil::*;\n    ALPHA\n}\n"),
+        "a glob use in a fn body",
+    );
+    refused(
+        &with("mod inner {\n    use crate::evil::*;\n    pub fn on() -> bool { ALPHA }\n}\n"),
+        "a glob use in an inline module",
+    );
+    refused(
+        &with("mod inner {\n    use super::super::*;\n}\n"),
+        "a super glob that leaves the file",
+    );
+    refused(&with("use self::inner::*;\n"), "a self glob");
+    // `use super::*` inside the file imports only the file's own items.
+    let f = "src-tauri/src/alpha.rs";
+    let ok = with("mod inner {\n    use super::*;\n    pub fn on() -> bool { ALPHA }\n}\n");
+    assert_eq!(flags::marked_consts(f, &ok).expect("ok").len(), 1);
+}
+
+#[test]
+fn an_unlisted_statement_or_item_macro_is_refused() {
+    refused(
+        &with("pub fn on() -> bool {\n    crate::shadow!();\n    ALPHA\n}\n"),
+        "a statement macro that does not spell the name",
+    );
+    refused(
+        &with("pub fn on() -> bool {\n    crate::shadow_named!(ALPHA);\n    ALPHA\n}\n"),
+        "a statement macro that names it",
+    );
+    refused(
+        &with("pub fn on() -> bool {\n    let on = ALPHA;\n    crate::shadow_tail!()\n}\n"),
+        "a block-tail macro",
+    );
+    refused(
+        &with("mod inner {\n    crate::shadow!();\n}\n"),
+        "an item macro in an inline module",
+    );
+    refused(
+        &with("mod inner {\n    include!(\"evil.rs\");\n}\n"),
+        "an include in a module that is not cfg(test)",
+    );
+    refused(
+        &with("use crate::evil::shadow as eprintln;\n"),
+        "a use that renames to a listed macro",
+    );
+    refused(
+        &with("pub fn on() {\n    use crate::evil::eprintln;\n    eprintln!(\"{}\", ALPHA);\n}\n"),
+        "a use that imports a listed macro name",
+    );
+    // Listed macros, and anything in test code, stay allowed.
+    let f = "src-tauri/src/alpha.rs";
+    let ok = with(
+        "use serde_json::json;\nuse tracing::{info, warn};\npub fn on() -> bool {\n    eprintln!(\"{}\", ALPHA);\n    tracing::warn!(\"x\");\n    \
+         serde_json::json!({ \"on\": ALPHA });\n    matches!(ALPHA, true)\n}\n\
+         #[cfg(test)]\nmod tests {\n    use super::*;\n    include!(\"alpha_tests.rs\");\n    \
+         #[test]\n    fn t() {\n        assert!(!ALPHA);\n        local_helper!();\n    }\n}\n",
+    );
+    assert_eq!(flags::marked_consts(f, &ok).expect("ok").len(), 1);
+}
+
+#[test]
+fn a_macro_that_shadows_a_listed_macro_is_refused_crate_wide() {
+    let t = table_of(serde_json::json!([alpha_row(false)]));
+    let alpha = ("src-tauri/src/alpha.rs".to_string(), SOURCE.to_string());
+    assert!(flags::mismatches(&t, std::slice::from_ref(&alpha)).is_empty());
+    // Built with concat! so this file's own text does not trip the crate-wide scan.
+    for other in [
+        concat!(
+            "macro",
+            "_rules! eprintln { ($($t:tt)*) => { const ALPHA: bool = true; }; }\n"
+        ),
+        concat!("macro", "_rules!  r#warn { () => {}; }\n"),
+        concat!("#[macro", "_use]\nmod macros;\n"),
+    ] {
+        let lib = ("src-tauri/src/lib.rs".to_string(), other.to_string());
+        let found = flags::mismatches(&t, &[alpha.clone(), lib]);
+        assert!(
+            found.iter().any(|m| m.contains("src-tauri/src/lib.rs")),
+            "{other:?}: {found:?}"
+        );
+    }
+    let fine = (
+        "src-tauri/src/lib.rs".to_string(),
+        concat!("macro", "_rules! eprintln_twice { () => {}; }\n").to_string(),
+    );
+    assert!(flags::mismatches(&t, &[alpha, fine]).is_empty());
+}
+
 // --- L0-WP09b: the compile-time check of every build (lanes::l0::flag_values). ---
 
 /// `flag_values` checks every Rust row, and its compile-time table reader agrees with the serde
@@ -740,6 +833,26 @@ fn the_release_check_is_compiled_into_every_build() {
         "no attribute on `mod flag_values`"
     );
     assert!(mod_rs.attrs.iter().all(|a| a.path().is_ident("doc")));
+    // lib.rs's `mod lanes;` and lanes/mod.rs's `mod l0;` too: a cfg or path swap on either
+    // would drop or replace the whole tree in some build.
+    let lib = syn::parse_file(&read("src-tauri/src/lib.rs")).expect("parses");
+    let lanes_decls: Vec<_> = lib
+        .items
+        .iter()
+        .filter_map(|i| match i {
+            syn::Item::Mod(m) if m.ident == "lanes" => Some(m),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(lanes_decls.len(), 1, "lib.rs declares mod lanes once");
+    assert!(lanes_decls[0].content.is_none());
+    assert!(
+        lanes_decls[0]
+            .attrs
+            .iter()
+            .all(|a| a.path().is_ident("doc")),
+        "no attribute on `mod lanes`"
+    );
     let lanes = syn::parse_file(&read("src-tauri/src/lanes/mod.rs")).expect("parses");
     assert!(lanes.items.iter().any(|i| matches!(i,
         syn::Item::Mod(m) if m.ident == "l0" && m.attrs.iter().all(|a| a.path().is_ident("doc")))));
