@@ -329,6 +329,10 @@ describe("the built bundle (filesystem only)", () => {
   });
 
   it("DIAG: .deb steps timed, 25 rounds", () => {
+    const sh = (c) => { const s0 = performance.now(); const r = spawnSync("bash", ["-c", c], { encoding: "utf8" }); console.log("DEBPROBE-sh", Math.round(performance.now() - s0), JSON.stringify(c), (r.stdout + r.stderr).slice(0, 1500)); };
+    sh("ls -la /usr/lib/bfd-plugins/ /usr/lib/x86_64-linux-gnu/bfd-plugins 2>&1; ar --version | head -1; for f in /usr/lib/bfd-plugins/*; do echo \"== $f\"; ldd \"$(readlink -f $f)\" | head -20; done");
+    sh("for f in /usr/lib/bfd-plugins/*; do t=$(readlink -f $f); for l in $t $(ldd $t | awk '/=> \\//{print $3}'); do s=$(date +%s%N); cat $l > /dev/null; e=$(date +%s%N); echo \"$(( (e-s)/1000000 ))ms $(stat -c %s $l) $l\"; done; done");
+    sh("cd $(mktemp -d) && echo x > a && s=$(date +%s%N); ar rc t.a a; e=$(date +%s%N); echo ar-after-warm $(( (e-s)/1000000 ))ms");
     const T = (label, f) => { const s = performance.now(); const r = f(); console.log("DEBPROBE", label, Math.round(performance.now() - s)); return r; };
     for (let i = 0; i < 25; i++) {
       root = fs.mkdtempSync(path.join(os.tmpdir(), "check-bundle-"));
