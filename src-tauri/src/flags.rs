@@ -101,14 +101,18 @@ impl Row {
 ///   the same name that shadows the const for the code below it), except `use super::*` (or
 ///   `super::super::*`, and so on) that stays inside the file: no more hops than inline modules;
 /// - an item-level macro call that mentions the name;
-/// - outside `#[cfg(test)]` code, a macro call in item or statement position that is not on
-///   [`SAFE_MACROS`] (a macro defined elsewhere can expand to a same-name item without spelling
-///   the name here, and a statement macro's items are visible to the whole block), which also
-///   refuses an `include` outside a `#[cfg(test)]` module, and a `use` that imports or renames
-///   anything to one of those macro names.
+/// - outside `#[cfg(test)]` modules and items, any macro call (item, statement or expression
+///   position, and any call nested in another macro's tokens) other than a bare name on
+///   [`SAFE_MACROS`]: a macro defined elsewhere can expand to a same-name item without spelling
+///   the name here. This also refuses an `include` outside a `#[cfg(test)]` module;
+/// - a `use` that binds a reserved name ([`reserved`]) (a listed macro, `test`, `cfg`, `cfg_attr`, or a
+///   crate a `use` may import a listed macro from), except `use <crate>::<listed macro>` from
+///   [`USE_CRATES`], and a module or `extern crate` named like one of those crates;
+/// - syntax `syn` keeps only as raw tokens (`Item::Verbatim`, such as a `macro` 2.0 item).
 ///
-/// [`macro_shadows`] refuses, crate-wide, a `macro_rules!` with one of those names and any
-/// macro-use attribute, so a listed name always means the standard or listed crate's macro.
+/// [`macro_shadows`] refuses, crate-wide, what could change a bare listed name or a
+/// `USE_CRATES` path: a `macro_rules!` with a reserved name ([`reserved`]), any macro-use attribute,
+/// `extern crate self`, and an `extern crate .. as` one of those crates.
 ///
 /// With the marked const unconditional and the only binding, every build compiles the module's
 /// `NAME` to that one const. `lanes::l0::flag_values` then checks the compiled value itself.
@@ -167,10 +171,9 @@ fn declaration_problem(src: &str, name: &str, value: bool) -> Option<String> {
     None
 }
 
-/// The macros a flag's file may call in item or statement position outside `#[cfg(test)]` code:
-/// standard macros that expand to no item, plus logging and `serde_json::json`. Called bare or
-/// as `<crate>::<name>` for a crate in [`SAFE_MACRO_CRATES`]. A lane that needs another one adds
-/// it here (L0 review).
+/// The macros a flag's file may call outside `#[cfg(test)]` code, by bare name only: standard
+/// macros that expand to no item, plus `serde_json::json` (imported by `use`). A lane that
+/// needs another one adds it here (L0 review).
 pub(crate) const SAFE_MACROS: &[&str] = &[
     "assert",
     "assert_eq",
@@ -197,15 +200,61 @@ pub(crate) const SAFE_MACROS: &[&str] = &[
     "error",
 ];
 
-/// The crates a listed macro may be called through (`tracing::warn!`, `serde_json::json!`).
-const SAFE_MACRO_CRATES: &[&str] = &["std", "core", "alloc", "serde_json", "tracing", "log"];
+/// The crates a flag's file may `use` a listed macro from (`use serde_json::json;`).
+const USE_CRATES: &[&str] = &["std", "core", "alloc", "serde_json"];
+
+/// Names whose meaning a flag's file relies on: no `use` in it rebinds them, and no
+/// `macro_rules!` anywhere in the crate takes them.
+fn reserved(n: &str) -> bool {
+    SAFE_MACROS.contains(&n) || USE_CRATES.contains(&n) || ["test", "cfg", "cfg_attr"].contains(&n)
+}
 
 fn safe_macro(path: &syn::Path) -> bool {
-    let segs: Vec<String> = path.segments.iter().map(|s| unraw(&s.ident)).collect();
-    match segs.as_slice() {
-        [m] => path.leading_colon.is_none() && SAFE_MACROS.contains(&m.as_str()),
-        [c, m] => SAFE_MACRO_CRATES.contains(&c.as_str()) && SAFE_MACROS.contains(&m.as_str()),
-        _ => false,
+    path.leading_colon.is_none()
+        && path.segments.len() == 1
+        && path
+            .segments
+            .first()
+            .is_some_and(|s| SAFE_MACROS.contains(&unraw(&s.ident).as_str()))
+}
+
+/// Every macro call nested in `tokens` (`a::b ! (..)`), as its path text. `!=` is not a call.
+fn nested_calls(tokens: proc_macro2::TokenStream, out: &mut Vec<String>) {
+    use proc_macro2::{Spacing, TokenTree};
+    let tts: Vec<TokenTree> = tokens.into_iter().collect();
+    for (k, tt) in tts.iter().enumerate() {
+        match tt {
+            TokenTree::Group(g) => nested_calls(g.stream(), out),
+            TokenTree::Punct(p) if p.as_char() == '!' && p.spacing() == Spacing::Alone => {
+                let called = matches!(tts.get(k + 1), Some(TokenTree::Group(_)));
+                let before = k.checked_sub(1).and_then(|j| tts.get(j));
+                // `if !(..)`, `return !(..)`: a keyword before `!` makes it a unary not.
+                const UNARY_AFTER: &[&str] = &[
+                    "if", "while", "return", "match", "in", "break", "else", "yield",
+                ];
+                if let (true, Some(TokenTree::Ident(last))) = (called, before) {
+                    if UNARY_AFTER.contains(&last.to_string().as_str()) {
+                        continue;
+                    }
+                    // Walk back over `ident :: ident :: ...`.
+                    let mut segs = vec![unraw_text(&last.to_string())];
+                    let mut j = k - 1;
+                    while j >= 3 {
+                        let colons = matches!((&tts[j - 1], &tts[j - 2]),
+                            (TokenTree::Punct(a), TokenTree::Punct(b)) if a.as_char() == ':' && b.as_char() == ':');
+                        match (&tts[j - 3], colons) {
+                            (TokenTree::Ident(i), true) => {
+                                segs.insert(0, unraw_text(&i.to_string()));
+                                j -= 3;
+                            }
+                            _ => break,
+                        }
+                    }
+                    out.push(segs.join("::"));
+                }
+            }
+            _ => {}
+        }
     }
 }
 
@@ -233,38 +282,63 @@ fn is_cfg_test(attrs: &[syn::Attribute]) -> bool {
     })
 }
 
-/// Crate-wide: a `macro_rules!` named like one of [`SAFE_MACROS`], or any macro-use attribute,
-/// could change what a listed macro call in a flag's file expands to. Read as text over every
-/// source (comments and strings included, failing closed; this file and its tests build the
-/// two needles with `concat!` so they do not match themselves).
+/// Crate-wide, on every source's tokens (comments and spacing gone, `r#` read through, strings
+/// are literals): what could change a bare listed macro or a [`USE_CRATES`] path in a flag's
+/// file. A `macro_rules!` with a reserved name (textual scope reaches every module declared
+/// after it), any `macro_use`, `extern crate self`, and `extern crate .. as` a [`USE_CRATES`]
+/// name. A source that does not lex is refused.
 pub(crate) fn macro_shadows(sources: &[(String, String)]) -> Vec<String> {
-    const MACRO_USE: &str = concat!("macro", "_use");
-    const MACRO_RULES: &str = concat!("macro", "_rules!");
-    let is_word = |c: char| c.is_ascii_alphanumeric() || c == '_';
-    let mut out = Vec::new();
-    for (file, src) in sources {
-        if src.contains(MACRO_USE) {
-            out.push(format!(
-                "{file}: a {MACRO_USE} attribute can shadow a macro a flag's file calls"
-            ));
-        }
-        let mut rest = src.as_str();
-        while let Some(at) = rest.find(MACRO_RULES) {
-            rest = &rest[at + MACRO_RULES.len()..];
-            let name: String = rest
-                .trim_start()
-                .trim_start_matches("r#")
-                .chars()
-                .take_while(|c| is_word(*c))
-                .collect();
-            if SAFE_MACROS.contains(&name.as_str()) {
-                out.push(format!(
-                    "{file}: macro_rules! {name} shadows a macro a flag's file may call"
-                ));
+    fn walk(file: &str, tokens: proc_macro2::TokenStream, out: &mut Vec<String>) {
+        use proc_macro2::TokenTree;
+        let tts: Vec<TokenTree> = tokens.into_iter().collect();
+        let ident = |k: usize| match tts.get(k) {
+            Some(TokenTree::Ident(i)) => Some(unraw_text(&i.to_string())),
+            _ => None,
+        };
+        let punct =
+            |k: usize, c: char| matches!(tts.get(k), Some(TokenTree::Punct(p)) if p.as_char() == c);
+        for (k, tt) in tts.iter().enumerate() {
+            if let TokenTree::Group(g) = tt {
+                walk(file, g.stream(), out);
+                continue;
+            }
+            match ident(k).as_deref() {
+                Some("macro_use") => out.push(format!(
+                    "{file}: a macro_use attribute can shadow a macro a flag's file calls"
+                )),
+                Some("macro_rules") if punct(k + 1, '!') => {
+                    if let Some(n) = ident(k + 2).filter(|n| reserved(n)) {
+                        out.push(format!("{file}: macro_rules! {n} takes a reserved name"));
+                    }
+                }
+                Some("extern") if ident(k + 1).as_deref() == Some("crate") => {
+                    let krate = ident(k + 2);
+                    let alias = (ident(k + 3).as_deref() == Some("as"))
+                        .then(|| ident(k + 4))
+                        .flatten();
+                    let to_reserved = alias.as_deref().is_some_and(|a| USE_CRATES.contains(&a));
+                    if krate.as_deref() == Some("self") || to_reserved {
+                        out.push(format!(
+                            "{file}: an extern crate that can stand in for a crate a flag's file uses"
+                        ));
+                    }
+                }
+                _ => {}
             }
         }
     }
+    let mut out = Vec::new();
+    for (file, src) in sources {
+        match src.parse::<proc_macro2::TokenStream>() {
+            Ok(t) => walk(file, t, &mut out),
+            Err(e) => out.push(format!("{file}: does not lex as Rust ({e})")),
+        }
+    }
     out
+}
+
+fn unraw_text(s: &str) -> String {
+    s.strip_prefix("r#").unwrap_or(s).to_string()
 }
 
 /// `cfg` or `cfg_attr`.
@@ -295,6 +369,28 @@ fn tokens_mention(mac: &syn::Macro, name: &str) -> bool {
         .any(|w| w == name)
 }
 
+/// Why a macro call outside test code is refused: the call itself or one nested in its tokens is
+/// not a bare listed macro.
+fn unsafe_call(mac: &syn::Macro) -> Option<String> {
+    if !safe_macro(&mac.path) {
+        return Some(format!(
+            "a macro {}! that is not in SAFE_MACROS",
+            path_text(&mac.path)
+        ));
+    }
+    let mut nested = Vec::new();
+    nested_calls(mac.tokens.clone(), &mut nested);
+    nested
+        .into_iter()
+        .find(|p| !(SAFE_MACROS.contains(&p.as_str())))
+        .map(|p| {
+            format!(
+                "a macro {p}! nested in {}! that is not in SAFE_MACROS",
+                path_text(&mac.path)
+            )
+        })
+}
+
 /// Every binding of `name` in a file, each but the first top-level const recorded in `found`.
 struct Bindings<'a> {
     name: &'a str,
@@ -312,18 +408,19 @@ impl Bindings<'_> {
         }
     }
 
-    /// A `use` that binds a listed macro's name to anything but that macro of a listed crate
-    /// (`use serde_json::json;` is fine, `use crate::x::shadow as eprintln;` is not).
+    /// A `use` that binds a reserved name to anything but a listed macro of a [`USE_CRATES`]
+    /// crate (`use serde_json::json;` is fine, `use crate::x::shadow as eprintln;` and
+    /// `use tauri::command as test;` are not).
     fn use_macro_names(&mut self, prefix: &mut Vec<String>, t: &syn::UseTree) {
         let check = |this: &mut Self, path: Vec<String>, bound: String| {
-            if !SAFE_MACROS.contains(&bound.as_str()) {
+            if !reserved(&bound) {
                 return;
             }
             let ok = matches!(path.as_slice(),
-                [c, n] if SAFE_MACRO_CRATES.contains(&c.as_str()) && *n == bound);
+                [c, n] if USE_CRATES.contains(&c.as_str()) && *n == bound && SAFE_MACROS.contains(&n.as_str()));
             if !ok {
                 this.found
-                    .push(format!("a use that binds the macro name {bound}"));
+                    .push(format!("a use that binds the reserved name {bound}"));
             }
         };
         match t {
@@ -349,17 +446,6 @@ impl Bindings<'_> {
                 check(self, path, unraw(&r.rename));
             }
             syn::UseTree::Glob(_) => {}
-        }
-    }
-
-    /// A macro call in statement or block-tail position: its items would be visible to the whole
-    /// block. Outside test code only listed macros may be called there.
-    fn block_macro(&mut self, mac: &syn::Macro) {
-        if self.test == 0 && !safe_macro(&mac.path) {
-            self.found.push(format!(
-                "a statement macro {}! that is not in SAFE_MACROS",
-                path_text(&mac.path)
-            ));
         }
     }
 }
@@ -394,7 +480,8 @@ impl<'ast> syn::visit::Visit<'ast> for Bindings<'_> {
     }
     fn visit_item_fn(&mut self, i: &'ast syn::ItemFn) {
         self.note(&i.sig.ident, "a fn");
-        let test = is_cfg_test(&i.attrs) || i.attrs.iter().any(|a| a.path().is_ident("test"));
+        // Only `#[cfg(test)]`: a `#[test]` attribute could be a `use .. as test` of another one.
+        let test = is_cfg_test(&i.attrs);
         self.test += usize::from(test);
         syn::visit::visit_item_fn(self, i);
         self.test -= usize::from(test);
@@ -421,6 +508,10 @@ impl<'ast> syn::visit::Visit<'ast> for Bindings<'_> {
     }
     fn visit_item_mod(&mut self, i: &'ast syn::ItemMod) {
         self.note(&i.ident, "a module");
+        if USE_CRATES.contains(&unraw(&i.ident).as_str()) {
+            self.found
+                .push(format!("a module named {}", unraw(&i.ident)));
+        }
         let test = is_cfg_test(&i.attrs);
         self.depth += 1;
         self.test += usize::from(test);
@@ -432,6 +523,11 @@ impl<'ast> syn::visit::Visit<'ast> for Bindings<'_> {
         self.note(&i.ident, "an extern crate");
         if let Some((_, r)) = &i.rename {
             self.note(r, "an extern crate rename");
+        }
+        let bound = i.rename.as_ref().map_or(&i.ident, |(_, r)| r);
+        if i.ident == "self" || USE_CRATES.contains(&unraw(bound).as_str()) {
+            self.found
+                .push("an extern crate that can stand in for a used crate".into());
         }
         syn::visit::visit_item_extern_crate(self, i);
     }
@@ -452,13 +548,22 @@ impl<'ast> syn::visit::Visit<'ast> for Bindings<'_> {
     fn visit_use_rename(&mut self, i: &'ast syn::UseRename) {
         self.note(&i.rename, "a use ... as");
     }
-    fn visit_stmt(&mut self, s: &'ast syn::Stmt) {
-        match s {
-            syn::Stmt::Macro(m) => self.block_macro(&m.mac),
-            syn::Stmt::Expr(syn::Expr::Macro(m), _) => self.block_macro(&m.mac),
-            _ => {}
+    fn visit_macro(&mut self, m: &'ast syn::Macro) {
+        // Every macro call outside test code, in any position, item calls included (see
+        // `visit_item_macro`, which skips `macro_rules!` definitions).
+        if self.test == 0 {
+            if let Some(why) = unsafe_call(m) {
+                self.found.push(why);
+            }
         }
-        syn::visit::visit_stmt(self, s);
+        syn::visit::visit_macro(self, m);
+    }
+    fn visit_item(&mut self, i: &'ast syn::Item) {
+        if matches!(i, syn::Item::Verbatim(_)) {
+            self.found
+                .push("syntax syn cannot read (a macro 2.0 item or similar)".into());
+        }
+        syn::visit::visit_item(self, i);
     }
     fn visit_item_macro(&mut self, i: &'ast syn::ItemMacro) {
         if let Some(id) = &i.ident {
@@ -468,15 +573,11 @@ impl<'ast> syn::visit::Visit<'ast> for Bindings<'_> {
             self.found
                 .push("an item-level macro call that names it".into());
         }
-        let definition = i.mac.path.is_ident("macro_rules");
-        if !definition && self.test == 0 && !safe_macro(&i.mac.path) {
-            // `include` lands here too: outside a `#[cfg(test)]` module it is refused.
-            self.found.push(format!(
-                "an item macro {}! that is not in SAFE_MACROS",
-                path_text(&i.mac.path)
-            ));
+        // A `macro_rules!` definition expands nothing here; its calls are checked where they
+        // are made. Every other item macro (`include` too) goes through `visit_macro`.
+        if !i.mac.path.is_ident("macro_rules") {
+            syn::visit::visit_item_macro(self, i);
         }
-        syn::visit::visit_item_macro(self, i);
     }
     fn visit_impl_item_const(&mut self, i: &'ast syn::ImplItemConst) {
         self.note(&i.ident, "an associated const");

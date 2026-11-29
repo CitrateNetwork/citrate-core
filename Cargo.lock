@@ -963,6 +963,7 @@ dependencies = [
  "minisign-verify",
  "ml-kem",
  "p256",
+ "proc-macro2",
  "qrcode",
  "rand 0.8.7",
  "rlp",

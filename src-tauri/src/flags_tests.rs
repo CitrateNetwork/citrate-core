@@ -674,11 +674,56 @@ fn an_unlisted_statement_or_item_macro_is_refused() {
         &with("pub fn on() {\n    use crate::evil::eprintln;\n    eprintln!(\"{}\", ALPHA);\n}\n"),
         "a use that imports a listed macro name",
     );
-    // Listed macros, and anything in test code, stay allowed.
+    // Review round 2: a path through a crate name, a call nested in a listed macro's tokens or
+    // in an expression or closure, and a `test` attribute rebound by a `use`.
+    refused(
+        &with("pub fn on() {\n    alloc::info!();\n}\n"),
+        "a listed name through a crate path",
+    );
+    refused(
+        &with("pub fn on() {\n    tracing::warn!(\"x\");\n}\n"),
+        "a listed name through tracing",
+    );
+    refused(
+        &with("pub fn on() -> bool {\n    matches!({ crate::shadow!(); ALPHA }, true)\n}\n"),
+        "a call nested in a listed macro",
+    );
+    refused(
+        &with(
+            "pub fn on() -> bool {\n    eprintln!(\"{}\", { r#shadow!(); ALPHA });\n    true\n}\n",
+        ),
+        "a raw-named call nested in a listed macro",
+    );
+    refused(
+        &with("pub fn on() -> bool {\n    let f = || crate::shadow_tail!();\n    f()\n}\n"),
+        "a macro in a closure body",
+    );
+    refused(
+        &with("pub fn on() -> bool {\n    if crate::shadow_expr!() { ALPHA } else { false }\n}\n"),
+        "a macro in expression position",
+    );
+    refused(
+        &with(
+            "mod inner {\n    use tauri::command as test;\n    #[test]\n    \
+             pub(crate) fn f() -> bool {\n        crate::shadow!();\n        ALPHA\n    }\n}\n",
+        ),
+        "a use that rebinds test, and a #[test] fn outside cfg(test)",
+    );
+    refused(
+        &with("use crate::evil::x as cfg_attr;\n"),
+        "a use that rebinds cfg_attr",
+    );
+    refused(
+        &with("mod serde_json {}\n"),
+        "a module named like a used crate",
+    );
+    refused(&with("extern crate self as alloc;\n"), "extern crate self");
+    // Listed macros, unary nots, and anything in `#[cfg(test)]` code stay allowed.
     let f = "src-tauri/src/alpha.rs";
     let ok = with(
-        "use serde_json::json;\nuse tracing::{info, warn};\npub fn on() -> bool {\n    eprintln!(\"{}\", ALPHA);\n    tracing::warn!(\"x\");\n    \
-         serde_json::json!({ \"on\": ALPHA });\n    matches!(ALPHA, true)\n}\n\
+        "use serde_json::{json, Value};\npub fn on() -> bool {\n    eprintln!(\"{}\", ALPHA);\n    \
+         let _v: Value = json!({ \"on\": ALPHA, \"list\": vec![format!(\"{}\", 1)] });\n    \
+         assert!(!(ALPHA && true));\n    if !(ALPHA) { return !(false); }\n    matches!(ALPHA, true)\n}\n\
          #[cfg(test)]\nmod tests {\n    use super::*;\n    include!(\"alpha_tests.rs\");\n    \
          #[test]\n    fn t() {\n        assert!(!ALPHA);\n        local_helper!();\n    }\n}\n",
     );
@@ -698,6 +743,13 @@ fn a_macro_that_shadows_a_listed_macro_is_refused_crate_wide() {
         ),
         concat!("macro", "_rules!  r#warn { () => {}; }\n"),
         concat!("#[macro", "_use]\nmod macros;\n"),
+        // Review round 2: spacing and comments the old text scan missed, and crate stand-ins.
+        "macro_rules ! trace { () => {}; }\n",
+        "macro_rules! /* c */ debug { () => {}; }\n",
+        "macro_rules! test { () => {}; }\n",
+        "extern crate self as alloc;\n",
+        "extern crate other as serde_json;\n",
+        "fn broken( {\n",
     ] {
         let lib = ("src-tauri/src/lib.rs".to_string(), other.to_string());
         let found = flags::mismatches(&t, &[alpha.clone(), lib]);
