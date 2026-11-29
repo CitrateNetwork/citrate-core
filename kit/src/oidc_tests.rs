@@ -1862,6 +1862,75 @@ fn post_form_sends_accept_application_json() {
     assert!(req.contains("content-type: application/x-www-form-urlencoded"));
 }
 
+// The kidless-token flake (2026-11-28, merge queue): a member's token exchange could fail with
+// `TokenExchange` (or `Network` on discovery) because a socket read was interrupted by a signal.
+// ureq sets socket timeouts (SO_RCVTIMEO), and Linux never restarts such a read after a signal,
+// even with SA_RESTART; ureq before 3.5.0 handed the EINTR back as an error (fixed upstream in
+// algesten/ureq#1205). The signal is SIGCHLD from an exiting child: on the build host only SIGCHLD
+// reached the process (ftrace), and it is delivered rather than dropped when a thread has signals
+// blocked at that moment (glibc's posix_spawn blocks them in the spawning thread), so the
+// supervisor spawning and reaping sidecars can interrupt an in-flight sign-in or refresh.
+// Here: children are spawned and reaped on other threads while the real UreqClient posts to a
+// loopback server that answers after a short delay, so the read is in flight when SIGCHLD lands.
+#[cfg(unix)]
+#[test]
+fn post_form_survives_sigchld_from_children_spawned_on_other_threads() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    const CALLS: usize = 60;
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let served = Arc::new(AtomicBool::new(false));
+    let server = {
+        let served = served.clone();
+        std::thread::spawn(move || {
+            // Serve until the client is done (a failed call must not leave this thread waiting).
+            while !served.load(Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok((mut sock, _)) => {
+                        sock.set_nonblocking(false).unwrap();
+                        let _ = read_http(&mut sock);
+                        // Long enough for several children to exit while the client waits in recv.
+                        std::thread::sleep(std::time::Duration::from_millis(25));
+                        write_resp(&mut sock, 200, "application/json", "{}");
+                    }
+                    Err(_) => std::thread::sleep(std::time::Duration::from_millis(2)),
+                }
+            }
+        })
+    };
+    let stop = Arc::new(AtomicBool::new(false));
+    let spawners: Vec<_> = ["/usr/bin/false", "/bin/false", "/nonexistent/citrate-core-test-binary"]
+        .into_iter()
+        .map(|bin| {
+            let stop = stop.clone();
+            std::thread::spawn(move || {
+                while !stop.load(Ordering::Relaxed) {
+                    if let Ok(mut c) = std::process::Command::new(bin)
+                        .stdin(std::process::Stdio::null())
+                        .stdout(std::process::Stdio::null())
+                        .stderr(std::process::Stdio::null())
+                        .spawn()
+                    {
+                        let _ = c.wait();
+                    }
+                }
+            })
+        })
+        .collect();
+    let url = format!("http://{addr}/token");
+    let failures: Vec<_> = (0..CALLS)
+        .filter_map(|i| UreqClient.post_form(&url, &[("grant_type", "authorization_code")]).err().map(|e| (i, e)))
+        .collect();
+    stop.store(true, Ordering::Relaxed);
+    served.store(true, Ordering::Relaxed);
+    for s in spawners {
+        s.join().unwrap();
+    }
+    server.join().unwrap();
+    assert!(failures.is_empty(), "post_form failed while children were exiting: {failures:?}");
+}
+
 /// 0.6.0 L6-WP05: records what `post_json_to_authority` sent.
 #[derive(Default)]
 struct RecordingJson {
