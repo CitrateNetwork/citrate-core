@@ -33,7 +33,7 @@
         "char_send_card_before_post",
         "char_role_grant_request_shape"
       ],
-      "pins": "group chat: thread oldest first with the composer below it, replies folded oldest first, verified handle else short address, a 4 s drain poll, history sealed on this device and never in localStorage, a 500-message memory window (L4-WP03b), ts is receipt time, control and U+0001 bodies never shown or given to Hermes, the Hermes disclosure line and send card before any post, the role-grant request shape",
+      "pins": "group chat: thread newest first with the composer above it (L4-WP02), replies folded oldest first, verified handle else short address, a 4 s drain poll, history sealed on this device and never in localStorage, a 500-message memory window (L4-WP03b), ts is receipt time, control and U+0001 bodies never shown or given to Hermes, the Hermes disclosure line and send card before any post, the role-grant request shape",
       "keepsGreen": [
         "src/surfaces/groups/groupChat.test.tsx",
         "src/surfaces/groups/groupChatModel.test.ts",
@@ -50,6 +50,16 @@
         "L4-WP20"
       ],
       "replaced": [
+        {
+          "test": "char_thread_renders_oldest_first",
+          "wp": "L4-WP02",
+          "why": "AR-E5.1: the thread shows newest first; the assertion is replaced by a stricter one (exact newest-first order on screen, retained history still oldest first by receipt time); the name is kept as the test id"
+        },
+        {
+          "test": "char_composer_below_thread",
+          "wp": "L4-WP02",
+          "why": "AR-E5.1: the composer is above the thread; the assertion is replaced by a stricter one (composer before the thread in both directions, still a sibling outside it); the name is kept as the test id"
+        },
         {
           "test": "char_history_persisted_to_localstorage_key_v1",
           "wp": "L4-WP03",
