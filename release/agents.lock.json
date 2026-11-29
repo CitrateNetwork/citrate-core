@@ -1,5 +1,5 @@
 {
-  "$comment": "L1-WP13a (planset v060, lanes/L1_AGENT_RUNTIME.md WP13): the ACP agents Core can run, pinned with dated evidence. Every row was checked on checked_at against the publisher's own source (npm registry, GitHub release, the ACP registry entry at evidence.acp_registry.commit). Nothing here is installable yet: delivery is a signed component download after the W0 signing ceremony (owner answer L1-Q2), and every row stays vetted=vetting until its citrate-security record (L1-WP15) says otherwise. sha256 values are of the artifact named by url; npm_integrity is the registry's own dist.integrity, re-computed locally for the npm tarballs on checked_at. Ids are the AgentId values agent_auth.rs knows (one LAYOUTS row each). Owner decisions 2026-11-28: delivery per row; Muse Code is a vendor download (the member downloads Meta's binary, Citrate does not redistribute); Grok Build ships xAI's published binary, never built from source, with its npm postinstall never run; OpenCode and Cline are not in 0.6.0; openclaw and oh-my-opencode are refused. vetting_record names the citrate-security record (security #199).",
+  "$comment": "L1-WP13a (planset v060, lanes/L1_AGENT_RUNTIME.md WP13): the ACP agents Core can run, pinned with dated evidence. Every row was checked on checked_at against the publisher's own source (npm registry, GitHub release, the ACP registry entry at evidence.acp_registry.commit). Nothing here is installable yet: delivery is a signed component download after the W0 signing ceremony (owner answer L1-Q2), and every row stays vetted=vetting until its citrate-security record (L1-WP15) says otherwise. sha256 values are of the artifact named by url; npm_integrity is the registry's own dist.integrity, re-computed locally for the npm tarballs on checked_at. Ids are the AgentId values agent_auth.rs knows (one LAYOUTS row each). Owner decisions 2026-11-28: delivery per row; Muse Code is a vendor download (the member downloads Meta's binary, Citrate does not redistribute); Grok Build ships xAI's published binary, never built from source, with its npm postinstall never run; OpenCode and Cline are not in 0.6.0; openclaw and oh-my-opencode are refused. vetting_record names the citrate-security record (security #199). runtimes (L1-WP13b) pins the Node runtime that every row with runtime=node runs on: Core launches such an agent only as <pinned node> <pinned entry script>, both hash-checked at spawn, both inside the sealed install folder <app data>/agent-installs/.",
   "version": 1,
   "checked_at": "2026-11-27",
   "evidence": {
@@ -24,6 +24,60 @@
       "url": "https://crates.io/crates/agent-client-protocol/5.6.1"
     }
   },
+  "runtimes": [
+    {
+      "id": "node",
+      "label": "Node.js",
+      "version": "22.23.5",
+      "lts": "Jod",
+      "released": "2026-11-11",
+      "license": "MIT",
+      "source": "https://nodejs.org/dist/v22.23.5/",
+      "checked_at": "2026-11-28",
+      "shasums_url": "https://nodejs.org/dist/v22.23.5/SHASUMS256.txt",
+      "shasums_sha256": "658770bd465343e4bf441d22e89e7d944244b37041695f3f2a85b53d1a84b53f",
+      "shasums_signature": "SHASUMS256.txt.asc and SHASUMS256.txt.sig verified on checked_at with release key 5BE8A3F6C8A5C01D106C0AD820B1A390B168D356 (Antoine du Hamel), taken from github.com/nodejs/release-keys at commit 481637f813e912c4aa3622d7964ab426c97b8e8d",
+      "binary": "bin/node",
+      "binary_evidence": "sha256 is the tarball's line in SHASUMS256.txt. binary_sha256 is bin/node extracted from that tarball, after the tarball matched, computed on checked_at on the Linux build host (the binary was not run).",
+      "required_by": [
+        "codex",
+        "claude",
+        "gemini"
+      ],
+      "engines_evidence": "npm engines.node on checked_at: @agentclientprotocol/claude-agent-acp 0.113.0 >=22; @google/gemini-cli 0.71.1 >=20; @agentclientprotocol/codex-acp 2.12.1 declares none (its @openai/codex 0.172.0 dependency says >=16). Node 22 meets all three. The 22 line was chosen by the L1 brief (L1-Q3); it is in maintenance LTS until its end of life on 2027-04-30 (github.com/nodejs/Release schedule.json), and the newer LTS lines 24 (Krypton) and 26 (Lithium) also meet these ranges, so a move to 24 is a pin bump, not a code change.",
+      "artifacts": [
+        {
+          "platform": "darwin-aarch64",
+          "url": "https://nodejs.org/dist/v22.23.5/node-v22.23.5-darwin-arm64.tar.gz",
+          "sha256": "e7131995759b61a0170b646010d2ad35a5d37b4cb0d471f3e8317eac6f742f3d",
+          "binary_sha256": "ff9365ccf73e95b7ac69867418124973addde63043650c0db96bd6a722c53cd8"
+        },
+        {
+          "platform": "darwin-x86_64",
+          "url": "https://nodejs.org/dist/v22.23.5/node-v22.23.5-darwin-x64.tar.gz",
+          "sha256": "c53383238206b9ae4db23c5d8a63645e2e753bec8ab51a49cc81939aa64e9422",
+          "binary_sha256": "25cc84c694014b6c97991915ce3916c331344d7f8f15f73544ae59c05b0778db"
+        },
+        {
+          "platform": "linux-x86_64",
+          "url": "https://nodejs.org/dist/v22.23.5/node-v22.23.5-linux-x64.tar.gz",
+          "sha256": "c54118104acc524633b5abe106bbf44a53126ec8b4e5fa105cb92b5d7de8a1a1",
+          "binary_sha256": "2f822d544601dfff107f57d945b649d15c5bf6302595735a6bd9cdc7ee9669bd"
+        },
+        {
+          "platform": "linux-aarch64",
+          "url": "https://nodejs.org/dist/v22.23.5/node-v22.23.5-linux-arm64.tar.gz",
+          "sha256": "8bd3dc69eee8f3f226315a80d7d1d4faccf217a4c8fae500168ac2e38f3bdba3",
+          "binary_sha256": "bb71f797d1b3d156d012c59b152c413cf7d4940156cafcde28f1731201ceaf1c"
+        }
+      ],
+      "installable": false,
+      "installable_reason": "signed component download waits on the W0 signing ceremony (L1-Q2, L1-Q3); installed to <app data>/agent-installs/runtimes/node/22.23.5/ and sealed read-only",
+      "notes": [
+        "codex-acp also drives the native @openai/codex binary, which this runtime pin does not cover; its pin is the agent row's npm_integrity per platform."
+      ]
+    }
+  ],
   "agents": [
     {
       "id": "hermes",

@@ -61,7 +61,11 @@ fn env() -> Vec<(String, String)> {
 #[cfg(unix)]
 fn mode(p: &Path) -> u32 {
     use std::os::unix::fs::PermissionsExt as _;
-    std::fs::symlink_metadata(p).expect("meta").permissions().mode() & 0o7777
+    std::fs::symlink_metadata(p)
+        .expect("meta")
+        .permissions()
+        .mode()
+        & 0o7777
 }
 
 #[cfg(unix)]
@@ -161,7 +165,10 @@ fn node_agent_launch_requires_the_pinned_node_runtime() {
     std::thread::sleep(Duration::from_millis(100));
     assert!(!marker.exists(), "nothing ran before the good launch");
     spawn_ok(&good, &d).expect("the pinned pair launches");
-    assert!(marker.exists(), "the entry script ran through the pinned runtime");
+    assert!(
+        marker.exists(),
+        "the entry script ran through the pinned runtime"
+    );
     let _ = n.layout;
     unseal_for_cleanup(&d);
 }
@@ -226,8 +233,14 @@ const LOCK: &str = r#"{"version":1,
 
 #[test]
 fn lock_rows_name_their_runtime_and_the_runtime_pin_per_platform() {
-    assert_eq!(locked_launch(LOCK, "claude").expect("claude").runtime, "node");
-    assert_eq!(locked_launch(LOCK, "goose").expect("goose").runtime, "native");
+    assert_eq!(
+        locked_launch(LOCK, "claude").expect("claude").runtime,
+        "node"
+    );
+    assert_eq!(
+        locked_launch(LOCK, "goose").expect("goose").runtime,
+        "native"
+    );
     assert!(
         locked_launch(LOCK, "noruntime")
             .unwrap_err()
@@ -235,7 +248,10 @@ fn lock_rows_name_their_runtime_and_the_runtime_pin_per_platform() {
         "a row without its runtime is malformed, never assumed"
     );
     let rt = locked_runtime(LOCK, "node", "linux-x86_64").expect("node");
-    assert_eq!((rt.version.as_str(), rt.binary.as_str()), ("22.23.5", "bin/node"));
+    assert_eq!(
+        (rt.version.as_str(), rt.binary.as_str()),
+        ("22.23.5", "bin/node")
+    );
     assert_eq!(
         hex::encode(rt.sha256),
         "2f822d544601dfff107f57d945b649d15c5bf6302595735a6bd9cdc7ee9669bd",
@@ -251,7 +267,13 @@ fn lock_rows_name_their_runtime_and_the_runtime_pin_per_platform() {
     );
     if let Some(p) = host_platform() {
         assert!(
-            ["darwin-aarch64", "darwin-x86_64", "linux-x86_64", "linux-aarch64"].contains(&p),
+            [
+                "darwin-aarch64",
+                "darwin-x86_64",
+                "linux-x86_64",
+                "linux-aarch64"
+            ]
+            .contains(&p),
             "{p}"
         );
     }
@@ -274,7 +296,10 @@ fn install_tree_is_read_only_after_install() {
         assert!(layout.agent_dir("codex", bad).is_err(), "version {bad:?}");
     }
     layout.begin(&dir).expect("begin");
-    assert!(layout.begin(&dir).is_err(), "a version folder is never rewritten");
+    assert!(
+        layout.begin(&dir).is_err(),
+        "a version folder is never rewritten"
+    );
     std::fs::create_dir(dir.join("lib")).expect("lib");
     std::fs::write(dir.join("lib/index.js"), b"//").expect("js");
     std::fs::write(dir.join("tool"), b"#!/bin/sh\n").expect("tool");
@@ -283,10 +308,19 @@ fn install_tree_is_read_only_after_install() {
     set_mode(&dir.join("data"), 0o666);
     std::os::unix::fs::symlink("lib/index.js", dir.join("link")).expect("inner link");
     layout.seal(&dir).expect("seal");
-    for p in [dir.clone(), dir.join("lib"), d.join("agent-installs/agents/codex"), d.join("agent-installs/agents")] {
+    for p in [
+        dir.clone(),
+        dir.join("lib"),
+        d.join("agent-installs/agents/codex"),
+        d.join("agent-installs/agents"),
+    ] {
         assert_eq!(mode(&p), 0o555, "{}", p.display());
     }
-    assert_eq!(mode(&dir.join("tool")), 0o555, "executables stay executable");
+    assert_eq!(
+        mode(&dir.join("tool")),
+        0o555,
+        "executables stay executable"
+    );
     assert_eq!(mode(&dir.join("lib/index.js")), 0o444);
     assert_eq!(mode(&dir.join("data")), 0o444);
     assert!(
@@ -303,14 +337,20 @@ fn install_tree_is_read_only_after_install() {
     let dir3 = layout.agent_dir("codex", "2.14.0").expect("dir3");
     layout.begin(&dir3).expect("begin 3");
     std::os::unix::fs::symlink("/etc/passwd", dir3.join("out")).expect("link");
-    assert!(layout.seal(&dir3).is_err(), "an absolute link out is refused");
+    assert!(
+        layout.seal(&dir3).is_err(),
+        "an absolute link out is refused"
+    );
     unseal_for_cleanup(&d);
 }
 
 #[cfg(unix)]
 fn nix_is_root() -> bool {
     std::fs::read_to_string("/proc/self/status")
-        .map(|s| s.lines().any(|l| l.starts_with("Uid:") && l.split_whitespace().nth(1) == Some("0")))
+        .map(|s| {
+            s.lines()
+                .any(|l| l.starts_with("Uid:") && l.split_whitespace().nth(1) == Some("0"))
+        })
         .unwrap_or(false)
 }
 
@@ -327,14 +367,20 @@ fn launch_outside_the_install_root_is_refused() {
     let loose = d.join("index.js");
     std::fs::copy(&n.entry, &loose).expect("copy");
     set_mode(&loose, 0o444);
-    let e = n.layout.check_launchable(&n.agent_dir, &loose, &[]).unwrap_err();
+    let e = n
+        .layout
+        .check_launchable(&n.agent_dir, &loose, &[])
+        .unwrap_err();
     assert!(e.contains("install folder"), "{e}");
     // Another agent's install folder does not vouch for this one.
     let rt_dir = n.layout.runtime_dir("node", "22.23.5").expect("rt");
     assert!(n.layout.check_launchable(&rt_dir, &n.entry, &[]).is_err());
     // `..` never climbs back in.
     let sneaky = n.agent_dir.join("..").join("0.113.0").join("index.js");
-    assert!(n.layout.check_launchable(&n.agent_dir, &sneaky, &[]).is_err());
+    assert!(n
+        .layout
+        .check_launchable(&n.agent_dir, &sneaky, &[])
+        .is_err());
     // A `within` folder outside the install root is refused outright.
     assert!(n.layout.check_launchable(&d, &loose, &[]).is_err());
     unseal_for_cleanup(&d);
@@ -365,7 +411,12 @@ fn symlink_in_install_path_is_refused() {
     std::os::unix::fs::symlink(d2.join("elsewhere"), d2.join("agent-installs")).expect("root link");
     let l2 = InstallLayout::new(&d2);
     let dir2 = l2.agent_dir("goose", "1.61.1").expect("dir2");
-    assert!(l2.begin(&dir2).is_err() || l2.check_launchable(&dir2, &dir2.join("goose"), &[]).is_err());
+    assert!(
+        l2.begin(&dir2).is_err()
+            || l2
+                .check_launchable(&dir2, &dir2.join("goose"), &[])
+                .is_err()
+    );
     unseal_for_cleanup(&d);
     unseal_for_cleanup(&d2);
 }
@@ -408,7 +459,11 @@ fn pinned_file_inside_agent_home_is_refused() {
     let n = node_install(&d, &marker);
     let e = n
         .layout
-        .check_launchable(&n.agent_dir, &n.entry, &[("the launch folder", n.agent_dir.as_path())])
+        .check_launchable(
+            &n.agent_dir,
+            &n.entry,
+            &[("the launch folder", n.agent_dir.as_path())],
+        )
         .unwrap_err();
     assert!(e.contains("the launch folder"), "{e}");
     let e = n

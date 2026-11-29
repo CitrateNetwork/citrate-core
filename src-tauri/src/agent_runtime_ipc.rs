@@ -3,7 +3,8 @@
 //! `lanes/L1_AGENT_RUNTIME.md` WP03 (session manager in the app) and WP14 step 2 (the route written
 //! into the agent's own config inside its home).
 //!
-//! Data sources (Rule 7): `release/agents.lock.json` (launch rows), the agent's home under
+//! Data sources (Rule 7): `release/agents.lock.json` (launch rows and the pinned Node runtime),
+//! the install folder `<app data>/agent-installs/` (`citrate_acp_host::install`), the agent's home under
 //! `<app data>/agents/<id>/home` (`agent_auth::AgentHomes`), the in-process model proxy (route
 //! tokens, `agent_auth::mint_agent_route`), and the agent process's own ACP stdio.
 //!
@@ -16,8 +17,9 @@
 
 use crate::hermes::agent_auth::{self, AgentHomes, AgentId, ROUTE_TOKEN_ENV};
 use crate::model_proxy::ProxyGrant;
+use citrate_acp_host::install::{host_platform, InstallLayout};
 use citrate_acp_host::permission::DenyByDefault;
-use citrate_acp_host::registry::{locked_launch, AgentSpec};
+use citrate_acp_host::registry::{locked_launch, locked_runtime, AgentSpec, RuntimePin};
 use citrate_acp_host::{AcpHost, HostConfig, Session, SessionStart, StartFailure};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -33,13 +35,12 @@ pub const AGENTS_LOCK_JSON: &str = include_str!("../../release/agents.lock.json"
 /// so the token sits in one variable and in no file.
 pub const PRINTENV: &str = "/usr/bin/printenv";
 
-/// Where an installed agent's program is (WP13 installs it; the pin is checked again at spawn).
+/// An installed agent's pinned file (WP13 installs it; the pin is checked again at spawn): a native
+/// agent's binary, or a Node agent's entry script, in its folder under
+/// `<app data>/agent-installs/agents/<id>/<version>/`. What runs it is not the caller's choice:
+/// the binary itself, or Core's pinned Node runtime for a lock row with `runtime: "node"`.
 #[derive(Debug, Clone)]
 pub struct Installed {
-    /// An absolute program path (the agent's own binary, or the pinned Node runtime).
-    pub command: PathBuf,
-    /// Arguments before the lock row's (a Node agent's entry script).
-    pub args_prefix: Vec<String>,
     pub pinned_file: PathBuf,
     pub sha256: [u8; 32],
 }
@@ -50,12 +51,44 @@ pub struct Route<'a> {
     pub model: &'a str,
 }
 
-/// Everything a session needs to start.
+/// Everything a session needs to start. Only [`prepare_launch`] makes one, so every launch has
+/// passed the install-folder checks, and [`start_session`] runs them again just before the spawn.
 #[derive(Debug)]
 pub struct Launch {
-    pub spec: AgentSpec,
-    pub env: Vec<(String, String)>,
-    pub cwd: PathBuf,
+    spec: AgentSpec,
+    env: Vec<(String, String)>,
+    cwd: PathBuf,
+    confine: Confine,
+}
+
+/// The install-folder check of one launch, kept so it runs again at start.
+#[derive(Debug)]
+struct Confine {
+    layout: InstallLayout,
+    agent_dir: PathBuf,
+    runtime_dir: Option<PathBuf>,
+    /// The folders the agent works in: its home and the launch folder.
+    deny: Vec<(&'static str, PathBuf)>,
+}
+
+impl Launch {
+    /// Refuses unless the pinned file is in the agent's own install folder and the runtime (if
+    /// any) in its runtime folder, sealed, with no symlink, and outside the agent's home and cwd.
+    fn check_confined(&self) -> Result<(), String> {
+        let c = &self.confine;
+        let deny: Vec<(&str, &std::path::Path)> =
+            c.deny.iter().map(|(l, p)| (*l, p.as_path())).collect();
+        c.layout
+            .check_launchable(&c.agent_dir, &self.spec.pinned_file, &deny)?;
+        match (&c.runtime_dir, &self.spec.runtime) {
+            (Some(dir), Some(rt)) => c.layout.check_launchable(dir, &rt.path, &deny),
+            (None, None) => Ok(()),
+            _ => Err(format!(
+                "{}: the launch and its lock row disagree on the runtime; not started",
+                self.spec.id
+            )),
+        }
+    }
 }
 
 /// The host configuration Core runs with: Core's vendor-key check on every outbound frame, prompt,
@@ -192,10 +225,63 @@ fn prepare_launch_unchecked(
 ) -> Result<Launch, String> {
     let row = locked_launch(lock_json, id)?;
     let agent = AgentId::parse(id).map_err(|e| e.to_string())?;
+    let home = homes.home(&agent);
+    // The install-folder checks come first: nothing is written (route config) for a launch that
+    // would be refused.
+    let layout = InstallLayout::new(homes.app_data());
+    let agent_dir = layout.agent_dir(id, &row.version)?;
+    let (command, runtime, runtime_dir, mut args) = if row.runtime == "native" {
+        (installed.pinned_file.clone(), None, None, vec![])
+    } else {
+        let platform = host_platform().ok_or_else(|| {
+            format!(
+                "{id}: no {} runtime is pinned for this platform",
+                row.runtime
+            )
+        })?;
+        let rt = locked_runtime(lock_json, &row.runtime, platform)?;
+        let dir = layout.runtime_dir(&rt.id, &rt.version)?;
+        let path = dir.join(&rt.binary);
+        let pin = RuntimePin {
+            id: rt.id,
+            path: path.clone(),
+            sha256: rt.sha256,
+        };
+        (
+            path,
+            Some(pin),
+            Some(dir),
+            vec![installed.pinned_file.display().to_string()],
+        )
+    };
+    args.extend(row.args);
+    let spec = AgentSpec {
+        id: id.to_string(),
+        command,
+        args,
+        pinned_file: installed.pinned_file.clone(),
+        sha256: installed.sha256,
+        runtime,
+    };
+    let confine = Confine {
+        layout,
+        agent_dir,
+        runtime_dir,
+        deny: vec![
+            ("the agent's home", home.clone()),
+            ("the launch folder", home.clone()),
+        ],
+    };
+    let mut launch = Launch {
+        spec,
+        env: vec![],
+        cwd: home,
+        confine,
+    };
+    launch.check_confined()?;
     let mut env = homes
         .launch_env(&agent, inherited, route.as_ref().map(|r| r.grant))
         .map_err(|e| e.to_string())?;
-    let home = homes.home(&agent);
     let mut set = |k: String, v: String| {
         env.retain(|(n, _)| !n.eq_ignore_ascii_case(&k));
         env.push((k, v));
@@ -209,21 +295,9 @@ fn prepare_launch_unchecked(
         }
     }
     agent_auth::check_env(&env).map_err(|e| e.to_string())?;
-    let mut args = installed.args_prefix.clone();
-    args.extend(row.args);
-    agent_auth::check_argv(&args).map_err(|e| e.to_string())?;
-    let spec = AgentSpec {
-        id: id.to_string(),
-        command: installed.command.clone(),
-        args,
-        pinned_file: installed.pinned_file.clone(),
-        sha256: installed.sha256,
-    };
-    Ok(Launch {
-        spec,
-        env,
-        cwd: home,
-    })
+    agent_auth::check_argv(&launch.spec.args).map_err(|e| e.to_string())?;
+    launch.env = env;
+    Ok(launch)
 }
 
 struct Registry {
@@ -310,6 +384,17 @@ pub fn start_session(l: Launch) -> Result<String, Box<StartFailure>> {
         })
     })?;
     let agent = l.spec.id.clone();
+    // Again just before the spawn: the tree may have changed since the launch was prepared. The
+    // host then hashes the pinned file and runtime and spawns by path; a same-user process could
+    // still swap a file in that window, which the L2-WP09 sandbox closes (not on main yet).
+    l.check_confined().map_err(|reason| {
+        Box::new(StartFailure {
+            reason,
+            initialize: None,
+            auth_required: false,
+            stderr_tail: String::new(),
+        })
+    })?;
     let stopped = |agent: &str| {
         Box::new(StartFailure {
             reason: format!(

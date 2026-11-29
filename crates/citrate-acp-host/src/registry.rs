@@ -1,6 +1,9 @@
 //! Agent specs and their pins (L1-WP03 step 2). A spec names the program Core runs and the file
-//! whose sha256 must equal the reviewed pin; nothing is spawned until that check passes.
-//! Data source: `release/agents.lock.json` (WP13) rows, read by [`locked_launch`].
+//! whose sha256 must equal the reviewed pin; nothing is spawned until that check passes. A Node
+//! agent's interpreter is pinned too (L1-WP13b): its command must be the pinned runtime, whose own
+//! sha256 is checked at spawn.
+//! Data source: `release/agents.lock.json` (WP13) rows, read by [`locked_launch`], and its
+//! `runtimes` section, read by [`locked_runtime`].
 
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -18,6 +21,29 @@ pub struct AgentSpec {
     /// The file the pin covers: the native binary, or a Node agent's installed entry script.
     pub pinned_file: PathBuf,
     pub sha256: [u8; 32],
+    /// The pinned interpreter that runs `pinned_file` (a Node agent), or `None` for a native agent,
+    /// whose command must then be the pinned file itself.
+    pub runtime: Option<RuntimePin>,
+}
+
+/// A pinned interpreter: the launch's command must be this file, and it must hash to `sha256`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RuntimePin {
+    /// The lock's runtime id (`node`).
+    pub id: String,
+    pub path: PathBuf,
+    pub sha256: [u8; 32],
+}
+
+/// One runtime's pin for one platform, from the lock's `runtimes` section.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LockedRuntime {
+    pub id: String,
+    pub version: String,
+    /// The interpreter's path inside its install folder (`bin/node`), plain components only.
+    pub binary: String,
+    /// The sha256 of that binary as extracted from the pinned artifact (not the archive's).
+    pub sha256: [u8; 32],
 }
 
 /// The launch row of one locked agent: its command, arguments and fixed environment.
@@ -25,13 +51,15 @@ pub struct AgentSpec {
 pub struct LockedLaunch {
     pub id: String,
     pub version: String,
+    /// `native`, or the id of the lock runtime that runs the agent (`node`).
+    pub runtime: String,
     pub cmd: String,
     pub args: Vec<String>,
     pub env: Vec<(String, String)>,
 }
 
 /// `id`'s launch row in an `agents.lock.json` document; refused when the lock has no such row, or
-/// when the row is malformed: a missing or empty `version` or `launch.cmd`, an `args` that is not
+/// when the row is malformed: a missing or empty `version`, `runtime` or `launch.cmd`, an `args` that is not
 /// an array of strings, or an `env` that is not an object of string values. A malformed row never
 /// becomes a different launch (for example one missing its mode argument).
 pub fn locked_launch(lock_json: &str, id: &str) -> Result<LockedLaunch, String> {
@@ -46,6 +74,10 @@ pub fn locked_launch(lock_json: &str, id: &str) -> Result<LockedLaunch, String> 
         .as_str()
         .filter(|v| !v.is_empty())
         .ok_or_else(|| bad("no version"))?;
+    let runtime = row["runtime"]
+        .as_str()
+        .filter(|r| !r.is_empty())
+        .ok_or_else(|| bad("no runtime"))?;
     let launch = row["launch"]
         .as_object()
         .ok_or_else(|| bad("launch is not an object"))?;
@@ -75,9 +107,50 @@ pub fn locked_launch(lock_json: &str, id: &str) -> Result<LockedLaunch, String> 
     Ok(LockedLaunch {
         id: id.to_string(),
         version: version.to_string(),
+        runtime: runtime.to_string(),
         cmd: cmd.to_string(),
         args,
         env,
+    })
+}
+
+/// Runtime `id`'s pin for `platform` (a lock platform key such as `linux-x86_64`), from the lock's
+/// `runtimes` section; refused when there is no such runtime or platform row, or when its version,
+/// binary path or `binary_sha256` is missing or malformed.
+pub fn locked_runtime(lock_json: &str, id: &str, platform: &str) -> Result<LockedRuntime, String> {
+    let lock: Value =
+        serde_json::from_str(lock_json).map_err(|e| format!("agents.lock.json: {e}"))?;
+    let row = lock["runtimes"]
+        .as_array()
+        .and_then(|rows| rows.iter().find(|r| r["id"].as_str() == Some(id)))
+        .ok_or_else(|| format!("runtime \"{id}\" is not in agents.lock.json"))?;
+    let bad = |what: &str| format!("runtime {id}: malformed lock row: {what}");
+    let version = row["version"]
+        .as_str()
+        .filter(|v| !v.is_empty())
+        .ok_or_else(|| bad("no version"))?;
+    let binary = row["binary"]
+        .as_str()
+        .filter(|b| {
+            !b.is_empty()
+                && Path::new(b)
+                    .components()
+                    .all(|c| matches!(c, std::path::Component::Normal(_)))
+        })
+        .ok_or_else(|| bad("binary is not a plain relative path"))?;
+    let art = row["artifacts"]
+        .as_array()
+        .and_then(|a| a.iter().find(|x| x["platform"].as_str() == Some(platform)))
+        .ok_or_else(|| format!("runtime {id} {version} has no pin for {platform}"))?;
+    let sha256 = art["binary_sha256"]
+        .as_str()
+        .ok_or_else(|| bad("no binary_sha256"))
+        .and_then(parse_sha256)?;
+    Ok(LockedRuntime {
+        id: id.to_string(),
+        version: version.to_string(),
+        binary: binary.to_string(),
+        sha256,
     })
 }
 
@@ -103,48 +176,72 @@ pub fn parse_sha256(hex_str: &str) -> Result<[u8; 32], String> {
         .map_err(|_| format!("not a sha256: {hex_str:?}"))
 }
 
-/// The file a launch actually runs that the pin must cover: the command itself (a native agent),
-/// or the first argument (an interpreter such as the pinned Node runtime running the agent's entry
-/// script). Refused when `pinned_file` is neither, so a valid pin for one file can never vouch for
-/// a launch that runs another.
+/// The file a launch actually runs that the pin must cover. A native agent (no runtime): the
+/// command itself. An interpreter launch: the command must be the pinned runtime and the first
+/// argument (absolute) the pinned file. Anything else is refused, so a valid pin for one file can
+/// never vouch for a launch that runs another, and no interpreter runs unpinned.
 pub fn check_binding(spec: &AgentSpec) -> Result<(), String> {
     let canon = |p: &Path| std::fs::canonicalize(p).ok();
-    let pinned = canon(&spec.pinned_file);
-    let runs_pinned = |p: &Path| pinned.is_some() && canon(p) == pinned;
-    if runs_pinned(&spec.command) {
-        return Ok(());
-    }
-    if let Some(first) = spec.args.first() {
-        if Path::new(first).is_absolute() && runs_pinned(Path::new(first)) {
+    let same = |a: &Path, b: &Path| canon(a).is_some() && canon(a) == canon(b);
+    let Some(rt) = &spec.runtime else {
+        if same(&spec.command, &spec.pinned_file) {
             return Ok(());
         }
-    }
-    Err(format!(
-        "{}: the pin covers {}, but the launch runs {}; not started",
-        spec.id,
-        spec.pinned_file.display(),
-        spec.command.display()
-    ))
-}
-
-/// Refuses unless `spec.pinned_file` is what the launch runs ([`check_binding`]) and hashes to
-/// `spec.sha256`. The reason names both values.
-pub fn verify_pin(spec: &AgentSpec) -> Result<(), String> {
-    let got = sha256_file(&spec.pinned_file).map_err(|e| {
-        format!(
-            "{}: cannot read pinned file {}: {e}",
-            spec.id,
-            spec.pinned_file.display()
-        )
-    })?;
-    if got != spec.sha256 {
         return Err(format!(
-            "{}: {} has sha256 {}, which does not match the pinned {}; not started",
+            "{}: the pin covers {}, but the launch runs {} with no pinned runtime; not started",
             spec.id,
             spec.pinned_file.display(),
-            hex::encode(got),
-            hex::encode(spec.sha256)
+            spec.command.display()
         ));
+    };
+    if !rt.path.is_absolute() || !same(&spec.command, &rt.path) {
+        return Err(format!(
+            "{}: the launch runs {}, not the pinned {} runtime {}; not started",
+            spec.id,
+            spec.command.display(),
+            rt.id,
+            rt.path.display()
+        ));
+    }
+    match spec.args.first() {
+        Some(first) if Path::new(first).is_absolute() && same(Path::new(first), &spec.pinned_file) => {
+            Ok(())
+        }
+        _ => Err(format!(
+            "{}: the pin covers {}, but the {} runtime is not given it as its entry script; not started",
+            spec.id,
+            spec.pinned_file.display(),
+            rt.id
+        )),
+    }
+}
+
+/// `path`'s sha256 must be `want`; the reason names both values.
+fn check_hash(id: &str, what: &str, path: &Path, want: &[u8; 32]) -> Result<(), String> {
+    let got = sha256_file(path)
+        .map_err(|e| format!("{id}: cannot read {what} {}: {e}", path.display()))?;
+    if &got != want {
+        return Err(format!(
+            "{id}: {what} {} has sha256 {}, which does not match the pinned {}; not started",
+            path.display(),
+            hex::encode(got),
+            hex::encode(want)
+        ));
+    }
+    Ok(())
+}
+
+/// Refuses unless `spec.pinned_file` hashes to `spec.sha256`, the runtime (if any) hashes to its
+/// pin, and the launch runs exactly those files ([`check_binding`]). Each reason names both values.
+pub fn verify_pin(spec: &AgentSpec) -> Result<(), String> {
+    check_hash(&spec.id, "pinned file", &spec.pinned_file, &spec.sha256)?;
+    if let Some(rt) = &spec.runtime {
+        check_hash(
+            &spec.id,
+            &format!("{} runtime", rt.id),
+            &rt.path,
+            &rt.sha256,
+        )?;
     }
     check_binding(spec)
 }
