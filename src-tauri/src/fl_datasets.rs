@@ -936,7 +936,6 @@ pub struct DatasetStore<'a> {
     keyring: &'a dyn Keyring,
     /// The worker's dataset mount (`<app data>/fl-worker/mount`), when known. A delete checks it
     /// for an export of the dataset that its own record does not name (L8-WP07).
-    #[allow(dead_code)]
     worker_mount: Option<PathBuf>,
 }
 
@@ -1956,12 +1955,37 @@ impl<'a> DatasetStore<'a> {
         let keys = self.need_keys()?;
         let rec = self.record(&keys, id)?;
         let mut doc = self.consent_doc(&keys, id)?;
+        let already = doc
+            .records
+            .iter()
+            .find(|c| c.id == consent_id)
+            .ok_or_else(|| format!("no consent record {consent_id}"))?
+            .withdrawn_at_ms
+            .is_some();
+        // L8-WP07 (review of #987, B2): a live round export of a version with sources under this
+        // consent is deleted first, before anything that can fail reads or writes a version (a
+        // damaged latest version, a full disk). Its record is saved with the consent itself still
+        // as it was, so a failure later in this call leaves the plaintext gone and the consent in
+        // force for the retry.
+        let live_under = self.live_exports_under(&keys, id, &doc, consent_id);
+        let mut not_deleted = None;
+        let mut ended_any = false;
+        for (r, e) in &live_under {
+            match end_export(&mut doc.rounds[*r].exports[*e], now_ms, WHY_WITHDRAWN) {
+                Ok(()) => ended_any = true,
+                Err(err) => {
+                    not_deleted.get_or_insert(err);
+                }
+            }
+        }
+        if ended_any {
+            self.save_consent(&keys, id, &doc)?;
+        }
         let c = doc
             .records
             .iter_mut()
             .find(|c| c.id == consent_id)
             .ok_or_else(|| format!("no consent record {consent_id}"))?;
-        let already = c.withdrawn_at_ms.is_some();
         if !already {
             c.withdrawn_at_ms = Some(now_ms);
         }
@@ -1974,8 +1998,6 @@ impl<'a> DatasetStore<'a> {
             .filter(|s| s.consent_ref == consent_id)
             .map(|s| s.id.clone())
             .collect();
-        // L8-WP07: a live round export of a version with sources under this consent is deleted.
-        let live_under = self.live_exports_under(&keys, id, &doc, consent_id);
         // Review of #715 (P1): the withdrawal and the version without its sources are one change.
         // The version is written first and the withdrawal recorded only after, so a failure leaves
         // the consent in force (retry works). A withdrawal recorded by an earlier build whose
@@ -2026,12 +2048,6 @@ impl<'a> DatasetStore<'a> {
             )?;
             Some(self.view(&keys, id, &v)?)
         };
-        let mut not_deleted = None;
-        for (r, e) in &live_under {
-            if let Err(err) = end_export(&mut doc.rounds[*r].exports[*e], now_ms, WHY_WITHDRAWN) {
-                not_deleted.get_or_insert(err);
-            }
-        }
         if !already || !live_under.is_empty() {
             self.save_consent(&keys, id, &doc)?;
         }
@@ -2277,22 +2293,17 @@ impl<'a> DatasetStore<'a> {
     pub fn delete(&self, id: &str) -> Result<(), String> {
         let _one = STORE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let dir = self.ds_dir(id)?;
-        // L8-WP07: a live round export goes first. If it cannot be deleted the dataset stays, so
-        // the record of where its plaintext is is never lost.
-        if let Ok(Some(keys)) = self.keys(false) {
-            if let Ok(doc) = self.consent_doc(&keys, id) {
-                for rc in &doc.rounds {
-                    for e in rc.exports.iter().filter(|e| e.deleted_at_ms.is_none()) {
-                        remove_mount(Path::new(&e.mount)).map_err(|err| {
-                            format!(
-                                "the round export of this dataset could not be deleted ({err}); \
-                                 nothing was deleted"
-                            )
-                        })?;
-                    }
-                }
+        match std::fs::symlink_metadata(&dir) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Err(format!("no dataset {id}"))
             }
+            Err(e) => return Err(format!("the dataset could not be deleted: {}", e.kind())),
+            Ok(_) => {}
         }
+        // L8-WP07: a live round export goes first. If it cannot be deleted, or the store cannot
+        // tell whether one exists, the dataset stays, so the record of where its plaintext is is
+        // never lost.
+        self.end_exports_for_delete(id)?;
         match std::fs::remove_dir_all(&dir) {
             Ok(()) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
@@ -2548,11 +2559,56 @@ fn end_export(e: &mut ExportRecord, now_ms: u64, why: &str) -> Result<(), String
     Ok(())
 }
 
+/// Largest `manifest.json` read from the worker mount to tell whose export it is.
+const MOUNT_MANIFEST_READ_MAX: u64 = 16 * 1024 * 1024;
+
+/// Delete the worker mount when its `manifest.json` names dataset `id`: an export of it that its
+/// own record does not name (the record cannot be read, or a crash came between putting the
+/// export in place and recording it). `Ok(false)` when the mount is absent or holds anything
+/// else. Fails closed when the mount's manifest cannot be read or parsed, since it cannot then
+/// be told apart from this dataset's export.
+fn remove_mount_naming(mount: &Path, id: &str) -> Result<bool, String> {
+    use std::io::Read as _;
+    check_mount_path(mount)?;
+    match std::fs::symlink_metadata(mount) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(format!("the worker mount cannot be read: {}", e.kind())),
+        // A link (never followed) or a file is not an export core wrote.
+        Ok(m) if !m.is_dir() => return Ok(false),
+        Ok(_) => {}
+    }
+    let path = mount.join(EXPORT_MANIFEST_FILE);
+    let unreadable = |why: String| format!("the worker mount's manifest {why}");
+    match std::fs::symlink_metadata(&path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(unreadable(format!("cannot be read: {}", e.kind()))),
+        Ok(m) if !m.is_file() => return Err(unreadable("is not a file".into())),
+        Ok(_) => {}
+    }
+    let mut raw = Zeroizing::new(Vec::new());
+    std::fs::File::open(&path)
+        .and_then(|f| f.take(MOUNT_MANIFEST_READ_MAX).read_to_end(&mut raw))
+        .map_err(|e| unreadable(format!("cannot be read: {}", e.kind())))?;
+    let named = serde_json::from_slice::<serde_json::Value>(&raw).map_err(|_| {
+        unreadable("does not parse, so it cannot be told apart from this export".into())
+    })?;
+    if named.get("dataset").and_then(|d| d.as_str()) != Some(id) {
+        return Ok(false);
+    }
+    remove_mount(mount)
+}
+
 /// The newest verified Hermes conversations (the existing round builder,
 /// [`crate::fl_trajectories::collect_verified`]) written into the worker mount as the trajectory
 /// layout. Refused, before anything is read or written, while training on conversations is off.
 /// The round's own consent (D-29, `fl_consent.json`) is checked by the caller that starts the
 /// worker; turning the switch off deletes this export ([`delete_conversation_export`]).
+///
+/// Not yet recorded anywhere, and it does not take `STORE_LOCK`. It is safe today only because
+/// [`write_mount`] stages beside the mount and renames into place, and refuses a mount that
+/// already holds an export, so two writers cannot mix files. WP06/WP10 must record each
+/// conversation export (under `fl_consent.json`) and serialize it with the dataset exports
+/// before a worker relies on it.
 // WP06 (the worker) and WP10 (one consent) call this in-process; it has no command.
 #[cfg_attr(not(test), allow(dead_code))]
 pub fn export_conversations_for_round(
@@ -2641,6 +2697,55 @@ impl<'a> DatasetStore<'a> {
             }
         }
         out
+    }
+
+    /// Delete every live round export of dataset `id` before the dataset itself goes (review of
+    /// #987, B1). Fails closed: while the keychain cannot be reached nothing is deleted (the
+    /// member unlocks it and tries again). When the export records cannot be read at all (the
+    /// key is gone or malformed, or `consent.sealed` is damaged), the worker mount is deleted
+    /// when its manifest names this dataset, and the delete is refused when the mount is not
+    /// known. With readable records the mount is checked too, for an export whose record a crash
+    /// left unwritten.
+    fn end_exports_for_delete(&self, id: &str) -> Result<(), String> {
+        let refused = |why: String| format!("{why}; nothing was deleted");
+        let stored = self.keyring.get(KEY_ACCOUNT).map_err(|_| {
+            refused(
+                "the keychain is not reachable, so this dataset's round exports cannot be \
+                 checked. Unlock it and try again"
+                    .into(),
+            )
+        })?;
+        let doc = stored
+            .map(Zeroizing::new)
+            .and_then(|raw| KeySet::decode(&raw).ok())
+            .and_then(|keys| self.consent_doc(&keys, id).ok());
+        if let Some(doc) = &doc {
+            for e in doc
+                .rounds
+                .iter()
+                .flat_map(|r| &r.exports)
+                .filter(|e| e.deleted_at_ms.is_none())
+            {
+                remove_mount(Path::new(&e.mount)).map_err(|err| {
+                    refused(format!(
+                        "the round export of this dataset could not be deleted ({err})"
+                    ))
+                })?;
+            }
+        }
+        match (&self.worker_mount, &doc) {
+            (Some(mount), _) => remove_mount_naming(mount, id).map(|_| ()).map_err(|err| {
+                refused(format!(
+                    "the worker folder could not be checked for an export of this dataset ({err})"
+                ))
+            }),
+            (None, Some(_)) => Ok(()),
+            (None, None) => Err(refused(
+                "this dataset's round export records cannot be read and the worker folder is \
+                 not known, so an export of it cannot be ruled out"
+                    .into(),
+            )),
+        }
     }
 
     /// The member's per-round dataset consents and their exports, oldest first.

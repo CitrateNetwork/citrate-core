@@ -236,8 +236,6 @@ pub(crate) fn collect_verified(hermes_dir: &Path, max: u32) -> Result<Verified, 
     })
 }
 
-/// Assemble the newest verified, redacted turns (at most `max`) into one new training file for
-/// a round. Refuses, before reading or writing anything, when the switch is off.
 /// The bytes of a round training file: one verified line each, newline-terminated. Shared with
 /// the worker-mount export (`fl_datasets::export_conversations_for_round`, L8-WP07).
 pub(crate) fn round_dataset_body(lines: &[String]) -> String {
@@ -246,6 +244,8 @@ pub(crate) fn round_dataset_body(lines: &[String]) -> String {
     body
 }
 
+/// Assemble the newest verified, redacted turns (at most `max`) into one new training file for
+/// a round. Refuses, before reading or writing anything, when the switch is off.
 pub fn build_round_dataset(
     hermes_dir: &Path,
     max: u32,
