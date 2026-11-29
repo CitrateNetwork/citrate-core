@@ -518,7 +518,11 @@ fn a_proxy_key_sign_in_waits_for_a_routed_launch() {
     assert_eq!(fx.view("claude").status, Status::SignedIn);
     fx.unserved.borrow_mut().push("claude");
     let v = fx.view("claude");
-    assert_eq!(v.status, Status::NeedsReview, "a recorded method that cannot run");
+    assert_eq!(
+        v.status,
+        Status::NeedsReview,
+        "a recorded method that cannot run"
+    );
     assert_view_copy(&v);
     let note = v.note.expect("a note");
     assert!(note.contains("cannot run"), "{note}");
@@ -545,7 +549,10 @@ fn remove_with_a_linked_home_is_refused_not_reported_signed_out() {
     std::fs::create_dir_all(&elsewhere).expect("target");
     std::fs::write(elsewhere.join("keep.txt"), "x").expect("file");
     std::os::unix::fs::symlink(&elsewhere, &home).expect("link");
-    assert!(fx.remove("codex").is_err(), "an unsafe home fails the removal");
+    assert!(
+        fx.remove("codex").is_err(),
+        "an unsafe home fails the removal"
+    );
     assert!(
         elsewhere.join("keep.txt").exists(),
         "nothing outside the agent folder goes"

@@ -59,8 +59,7 @@ const PROXY_LAUNCH_NOT_READY: &str =
     "This version of Core cannot run this agent with your key; pick another method";
 
 /// A removal whose cleanup did not finish.
-const REMOVAL_UNFINISHED: &str =
-    "Removing this sign-in did not finish; remove it again";
+const REMOVAL_UNFINISHED: &str = "Removing this sign-in did not finish; remove it again";
 
 /// Why Claude subscription sign-in is not offered. Provenance (kept out of member copy): owner
 /// answer L6-Q1, Anthropic API key only, pending the vendor's approval for third-party products.
