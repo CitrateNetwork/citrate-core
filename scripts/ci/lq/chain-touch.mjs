@@ -308,7 +308,11 @@ function validateContractEvidence(ce) {
   else for (const f of ce.abis_files) if (!Array.isArray(ce.files) || !ce.files.includes(f)) errs.push(`contract_evidence.abis_files: ${f} is not in contract_evidence.files`);
   if (typeof ce.chain_repo !== "string" || !/^[\w.-]+\/[\w.-]+$/.test(ce.chain_repo)) errs.push("contract_evidence.chain_repo must be owner/name");
   if (typeof ce.freeze_tag !== "string" || !/^[\w.-]+$/.test(ce.freeze_tag)) errs.push("contract_evidence.freeze_tag must be a tag name");
-  if (!Array.isArray(ce.r1007_book_commits) || !ce.r1007_book_commits.every((c) => HEX40.test(String(c)))) errs.push("contract_evidence.r1007_book_commits must be full 40-hex commits");
+  // One list per section: the r1007 book commit can vouch only for the book, the ABI commit only for the ABIs.
+  const rc = ce.r1007_commits;
+  if (!rc || typeof rc !== "object" || Array.isArray(rc) || Object.keys(rc).sort().join(",") !== "abis,book") errs.push("contract_evidence.r1007_commits must be { book: [...], abis: [...] }");
+  else for (const k of ["book", "abis"]) if (!Array.isArray(rc[k]) || !rc[k].length || !rc[k].every((c) => HEX40.test(String(c)))) errs.push(`contract_evidence.r1007_commits.${k} must be a list of full 40-hex commits`);
+  if (ce.r1007_book_commits !== undefined) errs.push("contract_evidence.r1007_book_commits is replaced by r1007_commits { book, abis }");
   return errs;
 }
 
@@ -393,7 +397,7 @@ export async function contractEvidence(map, files, read, readers = {}) {
       if (!tagged) { errors.push(`${ce.citation} ${k}: ${ce.freeze_tag} is not a tag on ${ce.chain_repo} yet (V60-GEN has not frozen); cite an r1007 book commit or wait for the freeze`); continue; }
       if (tagged !== commit) { errors.push(`${ce.citation} ${k}: ${ce.freeze_tag} peels to ${clean(String(tagged)).slice(0, 12)}, not the cited ${commit.slice(0, 12)}`); continue; }
     } else if (s.ref === R1007_REF) {
-      if (!ce.r1007_book_commits.includes(commit)) { errors.push(`${ce.citation} ${k}: ${commit.slice(0, 12)} is not an r1007 book commit (release/chain-touch.json contract_evidence.r1007_book_commits)`); continue; }
+      if (!ce.r1007_commits[k].includes(commit)) { errors.push(`${ce.citation} ${k}: ${commit.slice(0, 12)} is not an r1007 ${k} commit (release/chain-touch.json contract_evidence.r1007_commits.${k})`); continue; }
     } else {
       errors.push(`${ce.citation} ${k}: ref must be ${ce.freeze_tag} or ${R1007_REF} (got '${clean(String(s.ref)).slice(0, 40)}')`);
       continue;
@@ -425,21 +429,38 @@ export async function contractEvidence(map, files, read, readers = {}) {
   }
 
   // The ABIs: each generated file records the chain rev it was compiled at (scripts/gen-system-abis.mjs).
-  // That rev must be the cited ABI commit, and bytes that change while the rev stays the base's are a
-  // hand edit, not a regeneration. The ABI bytes themselves are not recompiled here.
-  if (checked.abis) {
+  // That rev must be the full 40-hex cited ABI commit, compared exactly: an abbreviated rev, or any
+  // other prefix of it, is refused. Bytes that change at the same chain commit as the base's are a hand
+  // edit, not a regeneration; the base's rev is the same commit when it equals the cited one or, for a
+  // file written before full revs, abbreviates it. Only the rev itself (and the generated comment that
+  // repeats it) may then change. The ABI bytes themselves are not recompiled here.
+  // A PR that changes neither an ABI file nor the citation's abis section claims nothing new about the
+  // ABIs (a book-only update), so they are judged when one of those changes.
+  let baseAbis = null;
+  try { baseAbis = JSON.parse(read.base(ce.citation) ?? "null")?.abis ?? null; } catch { baseAbis = null; }
+  const abisTouched = ce.abis_files.some((f) => files.includes(f)) || canonical(baseAbis) !== canonical(cite.abis);
+  if (checked.abis && !abisTouched) notes.push(`contract evidence: the ABI files and the citation's abis section are the base's; nothing to re-check`);
+  if (checked.abis && abisTouched) {
     const { commit, ref } = checked.abis;
-    const revOf = (text) => { try { const r = JSON.parse(text ?? "null")?.chainRev; return typeof r === "string" ? r : null; } catch { return null; } };
+    const parse = (text) => { try { const j = JSON.parse(text ?? "null"); return j && typeof j === "object" && !Array.isArray(j) ? j : null; } catch { return null; } };
+    const revOf = (j) => (typeof j?.chainRev === "string" ? j.chainRev : null);
+    const payload = (j) => { const { chainRev: _r, _comment: _c, ...rest } = j; return canonical(rest); };
     for (const f of ce.abis_files) {
       const headText = read.head(f);
-      const rev = revOf(headText);
-      if (rev === null || !/^[0-9a-f]{8,40}$/.test(rev) || !commit.startsWith(rev)) { errors.push(`${f} chainRev ${clean(String(rev)).slice(0, 40)} is not the cited ABI commit ${commit.slice(0, 12)}`); continue; }
+      const headJson = parse(headText);
+      const rev = revOf(headJson);
+      if (rev !== commit) { errors.push(`${f} chainRev ${clean(String(rev)).slice(0, 40)} is not the full cited ABI commit ${commit}; regenerate it with scripts/gen-system-abis.mjs --chain-rev ${commit}`); continue; }
       const baseText = files.includes(f) ? read.base(f) : null;
-      if (baseText !== null && baseText !== headText && revOf(baseText) === rev) {
-        errors.push(`${f}: ABI contents changed but chainRev ${rev} is the base's; an ABI change is a scripts/gen-system-abis.mjs run at a new cited chain commit, never a hand edit`);
-        continue;
+      if (baseText !== null && baseText !== headText) {
+        const baseJson = parse(baseText);
+        const baseRev = revOf(baseJson);
+        const sameCommit = baseRev !== null && (baseRev === commit || (/^[0-9a-f]{7,39}$/.test(baseRev) && commit.startsWith(baseRev)));
+        if (sameCommit && payload(baseJson) !== payload(headJson)) {
+          errors.push(`${f}: ABI contents changed at the same chain commit ${commit.slice(0, 12)} as the base's chainRev ${clean(baseRev).slice(0, 40)}; an ABI change is a scripts/gen-system-abis.mjs run at a new cited chain commit, never a hand edit`);
+          continue;
+        }
       }
-      notes.push(`contract evidence: ${f} chainRev ${rev} names the cited ABI commit ${commit.slice(0, 12)} (${ref}); the ABI bytes are not recompiled by this check`);
+      notes.push(`contract evidence: ${f} chainRev ${rev} is the cited ABI commit (${ref}); the ABI bytes are not recompiled by this check`);
     }
   }
   return { errors, notes, touched };

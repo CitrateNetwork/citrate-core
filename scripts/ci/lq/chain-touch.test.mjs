@@ -997,7 +997,8 @@ describe("lq / chain-touch: contract change evidence (LQ-WP11)", () => {
   const MAP = JSON.parse(fs.readFileSync(path.join(repo, "release", "chain-touch.json"), "utf8"));
   const CE = MAP.contract_evidence;
   // The r1007 commits come from the map, so a V60-GEN re-cite does not have to edit these cases.
-  const [R1007_BOOK, R1007_GENESIS] = CE.r1007_book_commits;
+  const [R1007_BOOK] = CE.r1007_commits.book;
+  const [R1007_GENESIS] = CE.r1007_commits.abis;
   const FREEZE = "f00dfeed0000000000000000000000000000c0de";
   const sha = (s) => createHash("sha256").update(s).digest("hex");
   const BOOK = '{\n "chainId": 40204,\n "contracts": { "ModelRegistry": "0x1111111111111111111111111111111111111111" }\n}\n';
@@ -1081,7 +1082,7 @@ describe("lq / chain-touch: contract change evidence (LQ-WP11)", () => {
     const dir = fixture(contractBase());
     const head = v60Book(dir, { [CE.citation]: citation({ chain_commit: FREEZE, ref: "r1007-book" }) });
     const r = await run(dir, head);
-    expect(contractErrors(r)).toContain(`book: ${FREEZE.slice(0, 12)} is not an r1007 book commit (release/chain-touch.json contract_evidence.r1007_book_commits)`);
+    expect(contractErrors(r)).toContain(`book: ${FREEZE.slice(0, 12)} is not an r1007 book commit (release/chain-touch.json contract_evidence.r1007_commits.book)`);
   });
 
   it("an unknown ref, a short commit or a missing section fails", async () => {
@@ -1099,12 +1100,12 @@ describe("lq / chain-touch: contract change evidence (LQ-WP11)", () => {
     const dir = fixture(contractBase());
     const head = change(dir, { "src-tauri/abis/40204.system-abis.json": abis("deadbeef", { WrappedSALT: [] }), [CE.citation]: citation(undefined, { chain_commit: FREEZE, ref: CE.freeze_tag }) });
     const r = await run(dir, head);
-    expect(contractErrors(r)).toContain(`src-tauri/abis/40204.system-abis.json chainRev deadbeef is not the cited ABI commit ${FREEZE.slice(0, 12)}`);
-    const head2 = change(dir, { "src-tauri/abis/40204.system-abis.json": abis(FREEZE.slice(0, 8), { WrappedSALT: [] }), "src-tauri/abis/signatures.json": sigs(FREEZE.slice(0, 8)) });
+    expect(contractErrors(r)).toContain(`src-tauri/abis/40204.system-abis.json chainRev deadbeef is not the full cited ABI commit ${FREEZE}`);
+    const head2 = change(dir, { "src-tauri/abis/40204.system-abis.json": abis(FREEZE, { WrappedSALT: [] }), "src-tauri/abis/signatures.json": sigs(FREEZE) });
     const ok = await run(dir, head2);
     expect(contractErrors(ok)).toBe("");
     const notes = ok.notes.join("\n");
-    expect(notes).toContain(`contract evidence: src-tauri/abis/40204.system-abis.json chainRev ${FREEZE.slice(0, 8)} names the cited ABI commit ${FREEZE.slice(0, 12)} (${CE.freeze_tag}); the ABI bytes are not recompiled by this check`);
+    expect(notes).toContain(`contract evidence: src-tauri/abis/40204.system-abis.json chainRev ${FREEZE} is the cited ABI commit (${CE.freeze_tag}); the ABI bytes are not recompiled by this check`);
     expect(notes).not.toMatch(/compiled at chain/);
   });
 
@@ -1115,7 +1116,7 @@ describe("lq / chain-touch: contract change evidence (LQ-WP11)", () => {
     const head = change(dir, { "src-tauri/abis/40204.system-abis.json": abis("a53bac64", { WrappedSALT: [] }), [CE.citation]: JSON.stringify(cite, null, 1) });
     const r = await run(dir, head);
     expect(r.ok).toBe(false);
-    expect(contractErrors(r)).toContain("src-tauri/abis/40204.system-abis.json: ABI contents changed but chainRev a53bac64 is the base's");
+    expect(contractErrors(r)).toContain(`src-tauri/abis/40204.system-abis.json chainRev a53bac64 is not the full cited ABI commit ${R1007_GENESIS}`);
     expect(r.notes.join("\n")).not.toMatch(/40204\.system-abis\.json chainRev a53bac64 names/);
   });
 
@@ -1125,11 +1126,11 @@ describe("lq / chain-touch: contract change evidence (LQ-WP11)", () => {
     const r = await run(dir, head);
     expect(r.ok).toBe(false);
     expect(r.errors.join("\n")).toContain("contract change without a chain source reference (src-tauri/abis/signatures.json)");
-    expect(contractErrors(r)).toContain("src-tauri/abis/signatures.json: ABI contents changed but chainRev a53bac64 is the base's");
+    expect(contractErrors(r)).toContain(`src-tauri/abis/signatures.json chainRev a53bac64 is not the full cited ABI commit ${R1007_GENESIS}`);
     // Both ABI files are checked against the cited commit, not just the system ABIs.
     const dir2 = fixture(contractBase());
-    const head2 = change(dir2, { "src-tauri/abis/40204.system-abis.json": abis(FREEZE.slice(0, 8), { WrappedSALT: [] }), [CE.citation]: citation(undefined, { chain_commit: FREEZE, ref: CE.freeze_tag }) });
-    expect(contractErrors(await run(dir2, head2))).toContain(`src-tauri/abis/signatures.json chainRev a53bac64 is not the cited ABI commit ${FREEZE.slice(0, 12)}`);
+    const head2 = change(dir2, { "src-tauri/abis/40204.system-abis.json": abis(FREEZE, { WrappedSALT: [] }), [CE.citation]: citation(undefined, { chain_commit: FREEZE, ref: CE.freeze_tag }) });
+    expect(contractErrors(await run(dir2, head2))).toContain(`src-tauri/abis/signatures.json chainRev a53bac64 is not the full cited ABI commit ${FREEZE}`);
   });
 
   it("RED: deleting a contract file fails closed, even with the citation changed", async () => {
@@ -1216,12 +1217,15 @@ describe("lq / chain-touch: contract change evidence (LQ-WP11)", () => {
     for (const k of ["book", "abis"]) {
       expect([CE.freeze_tag, "r1007-book"]).toContain(cite[k].ref);
       expect(cite[k].chain_commit).toMatch(/^[0-9a-f]{40}$/);
-      if (cite[k].ref === "r1007-book") expect(CE.r1007_book_commits).toContain(cite[k].chain_commit);
+      if (cite[k].ref === "r1007-book") expect(CE.r1007_commits[k]).toContain(cite[k].chain_commit);
     }
     expect(CE.abis_files).toEqual(expect.arrayContaining(["src-tauri/abis/40204.system-abis.json", "src-tauri/abis/signatures.json"]));
     for (const f of CE.abis_files) {
       const abiFile = JSON.parse(fs.readFileSync(path.join(repo, f), "utf8"));
-      expect(cite.abis.chain_commit.startsWith(abiFile.chainRev), f).toBe(true);
+      // The rule at a citation change is the full commit; the files committed before it carry the
+      // short rev, which the next citation change regenerates (release/evidence/chain/README.md).
+      if (abiFile.chainRev.length !== 40) expect(abiFile.chainRev, f).toBe(cite.abis.chain_commit.slice(0, 8));
+      else expect(abiFile.chainRev, f).toBe(cite.abis.chain_commit);
       expect(CE.files, f).toContain(f);
     }
     for (const f of CE.files) expect(MAP.classes.C.paths, f).toContain(f);
@@ -1286,10 +1290,25 @@ describe("lq / chain-touch: contract change evidence (LQ-WP11)", () => {
     expect(contractErrors(await run(dir, head2))).toContain("src-tauri/abis/signatures.json: ABI contents changed at the same chain commit");
   });
 
+  it("a citation abis edit alone re-checks the committed ABI files, and a book-only update does not", async () => {
+    const dir = fixture(contractBase());
+    const cite = JSON.parse(citation());
+    cite.abis.why = "re-cited";
+    const head = change(dir, { [CE.citation]: JSON.stringify(cite, null, 1) });
+    const r = await run(dir, head);
+    expect(contractErrors(r)).toContain(`src-tauri/abis/40204.system-abis.json chainRev a53bac64 is not the full cited ABI commit ${R1007_GENESIS}`);
+    const dir2 = fixture(contractBase());
+    const ok = await run(dir2, v60Book(dir2));
+    expect(ok.notes.join("\n")).toContain("the ABI files and the citation's abis section are the base's");
+  });
+
   it("validateMap checks the contract_evidence section", () => {
     const bad = (ce) => validateMap({ ...MAP, contract_evidence: { ...CE, ...ce } }).join("; ");
     expect(validateMap(MAP)).toEqual([]);
-    expect(bad({ r1007_book_commits: ["02aa3f89"] })).toMatch(/r1007_book_commits must be full 40-hex commits/);
+    expect(bad({ r1007_commits: { book: ["02aa3f89"], abis: CE.r1007_commits.abis } })).toMatch(/r1007_commits.book must be a list of full 40-hex commits/);
+    expect(bad({ r1007_commits: { book: CE.r1007_commits.book } })).toMatch(/r1007_commits must be \{ book: \[\.\.\.\], abis: \[\.\.\.\] \}/);
+    expect(bad({ r1007_commits: [...CE.r1007_commits.book, ...CE.r1007_commits.abis] })).toMatch(/r1007_commits must be/);
+    expect(bad({ r1007_book_commits: [...CE.r1007_commits.book] })).toMatch(/r1007_book_commits is replaced by r1007_commits/);
     expect(bad({ chain_repo: "a b" })).toMatch(/chain_repo must be owner\/name/);
     expect(bad({ freeze_tag: "x;y" })).toMatch(/freeze_tag must be a tag name/);
     expect(bad({ book_path: "../x" })).toMatch(/book_path must be a repo-relative path/);
