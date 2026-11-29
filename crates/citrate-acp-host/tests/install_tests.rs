@@ -5,7 +5,9 @@
 //! (`<app data>/agent-installs/`) is made read-only after an install, and a launch is refused when
 //! the pinned file or the runtime is outside it, behind a symlink, writable by mode bits, or inside
 //! a folder the agent works in. Here `/bin/sh` copied into the install folder stands in for Node
-//! (it runs a script the same way); no real agent or Node runs.
+//! (it runs a script the same way); no real agent or Node runs. Unix only: the checks under test
+//! are mode bits, symlinks and hard links.
+#![cfg(unix)]
 
 use citrate_acp_host::install::{host_platform, InstallLayout};
 use citrate_acp_host::process::{self, SecretScan};

@@ -190,6 +190,9 @@ impl InstallLayout {
     /// refused, and so is a `dir` that is not an install folder.
     pub fn seal(&self, dir: &Path) -> Result<(), String> {
         let parts = self.parts(dir)?;
+        if !meta(dir)?.is_dir() {
+            return Err(format!("{} is not a plain folder; refused", dir.display()));
+        }
         seal_tree(dir, dir)?;
         let mut p = self.root.clone();
         for part in &parts[..parts.len() - 1] {
@@ -202,9 +205,10 @@ impl InstallLayout {
     /// Refuses unless `file` may be launched from the install folder `within` (an
     /// [`Self::agent_dir`] or [`Self::runtime_dir`]): `file` is not inside any of `deny` (the
     /// agent's home, the launch folder; the reason names which), lies lexically below `within`,
-    /// is a regular file, and neither it nor any folder between it and the root is a symlink,
-    /// writable by mode bits or owned by another user; the root itself must not be a symlink or
-    /// writable by group or others.
+    /// is a regular file with one name and no setuid, setgid or sticky bit, and neither it nor any
+    /// folder between it and the root is a symlink, writable by mode bits or owned by another user;
+    /// the root itself must not be a symlink or writable by group or others. Mode bits only: ACLs
+    /// (macOS `chmod +a`, Windows) are not read.
     pub fn check_launchable(
         &self,
         within: &Path,
@@ -257,8 +261,20 @@ impl InstallLayout {
             #[cfg(unix)]
             check_owner(&p, &m)?;
         }
-        if !meta(file)?.is_file() {
+        let m = meta(file)?;
+        if !m.is_file() {
             return refuse("it is not a regular file".into());
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+            // A second name elsewhere shares the inode, so the file is not only the folder's.
+            if m.nlink() != 1 {
+                return refuse(format!("it has {} hard links", m.nlink()));
+            }
+            if m.permissions().mode() & 0o7000 != 0 {
+                return refuse("it has a setuid, setgid or sticky bit".into());
+            }
         }
         Ok(())
     }
