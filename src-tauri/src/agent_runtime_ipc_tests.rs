@@ -73,9 +73,12 @@ fn sh_runtime() -> Option<RuntimePin> {
 
 /// A native agent binary for a spawned test: a shebang script that is its own pinned file.
 fn native_script(path: &Path, body: &str) -> Installed {
-    use std::os::unix::fs::PermissionsExt as _;
     std::fs::write(path, format!("#!/bin/sh\n{body}")).unwrap();
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
     Installed { command: path.to_path_buf(), args_prefix: vec![], pinned_file: path.to_path_buf(), sha256: citrate_acp_host::registry::sha256_file(path).unwrap(), runtime: None }
 }
 
