@@ -9,8 +9,9 @@
 // These render Connections and assert, at the static-markup level:
 //   1. The section states the REAL payoff — face + invite-by-@handle.
 //   2. The explicit no-import disclaimer is present (Rule 1: X/Discord don't expose followers).
-//   3. The false "pending backend" flag was removed from the social section (only the genuinely
-//      not-wired SaaS + Webhooks sections keep it → exactly 2 occurrences remain, down from 3).
+//   3. The false "pending backend" flag was removed from the social section. L6-WP17a: Webhooks is
+//      saved by core now, so it drops the flag too and says "saved, not sent yet" instead; only the
+//      SaaS section keeps "pending backend" (exactly 1, down from 2).
 import { describe, it, expect } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 
@@ -49,9 +50,11 @@ describe("Connections — CONNECT-S3 social repositioning honesty", () => {
 
   it("removes the false 'pending backend' flag from the wired social section", () => {
     const html = render();
-    // The flag legitimately remains on SaaS tools + Webhooks (still not wired) → exactly 2, down from
-    // 3 when Social identity wrongly carried it too.
+    // The flag legitimately remains on SaaS tools only (still not wired) → exactly 1. It was 3 when
+    // Social identity wrongly carried it, and 2 until L6-WP17a wired the webhook store.
     const occurrences = html.split("pending backend").length - 1;
-    expect(occurrences).toBe(2);
+    expect(occurrences).toBe(1);
+    // Webhooks states its real state: saved, nothing sent yet.
+    expect(html).toContain("saved, not sent yet");
   });
 });

@@ -102,6 +102,7 @@ fn refuses_loopback_link_local_and_metadata_ips() {
         "https://[::]/",
         "https://[::ffff:127.0.0.1]/",
         "https://[::ffff:169.254.169.254]/",
+        "https://[::7f00:1]/",
         "https://[64:ff9b::7f00:1]/",
         "https://[fe80::1]/",
         "https://[fd00:ec2::254]/",
