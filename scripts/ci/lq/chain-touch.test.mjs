@@ -748,7 +748,10 @@ describe("glob matcher self-test", () => {
     expect(map.classes.C.paths).toEqual(expect.arrayContaining(["**/.cargo/config", "**/.cargo/config.toml"]));
     expect(map.agreement_workflow).toBe(".github/workflows/lq-chain-agreement.yml");
     expect(map.agreement_app).toEqual({ slug: "github-actions", id: 15368 });
-    expect(map.classes.C.scoped.find((x) => x.path === "**/Cargo.toml").comments).toBe("toml");
+    // cargo-deps drops comments itself and replaces the line matcher (stricter: table-form entries,
+    // dotted keys and [patch]/[replace] redirects count too).
+    expect(map.classes.C.scoped.find((x) => x.path === "**/Cargo.toml").kind).toBe("cargo-deps");
+    expect(validateMap({ ...map, classes: { ...map.classes, C: { ...map.classes.C, scoped: map.classes.C.scoped.map((x) => (x.path === "**/Cargo.toml" ? { ...x, kind: "lines" } : x)) } } }).join("; ")).toMatch(/cargo-deps/);
     for (const p of map.classes.C.rules_paths) expect(map.classes.C.paths, p).toContain(p);
     for (const k of ["citrate-node"]) expect(map.classes.C.scoped.some((s) => s.value === k)).toBe(true);
   });
@@ -983,5 +986,93 @@ describe("lq / chain-touch: evidence when the node rev is unchanged (pending too
     expect(withPend({ "other.json": "scripts/x.py" })).toMatch(/not an evidence.required item/);
     expect(withPend({ "bench.md": "../x.py" })).toMatch(/repo-relative path/);
     expect(withPend(["bench.md"])).toMatch(/must be an object/);
+  });
+});
+
+// LQ hardening (lane 5 review, item 2): every change to how a chain crate is sourced is class C, and
+// a chain-touch PR's chain dependencies must be the canonical citrate-chain git repo at a full rev.
+// The line matcher alone missed a table-form dependency's body lines (git, rev, branch below a
+// [dependencies.<crate>] header), a renamed dependency's git line, [patch] and [replace] redirects and
+// percent-encoded URLs; and the evidence step skipped every chain dependency without `rev =`.
+describe("lq / chain-touch: chain dependency sourcing (Cargo.toml)", () => {
+  const L0 = "feat/v60-l0-wp03-one-chain-rev";
+  const GIT = "https://github.com/CitrateNetwork/citrate-chain.git";
+  const tableToml = (body) => `[package]\nname = "citrate-core"\n\n[dependencies]\nserde = "1"\n\n[dependencies.citrate-wallet-core]\ngit = "${GIT}"\n${body}\ndefault-features = false\n`;
+  const renamed = (git, rev = BASE_REV) => `[package]\nname = "citrate-core"\n\n[dependencies]\nserde = "1"\n\n[dependencies.wc]\npackage = "citrate-wallet-core"\ngit = "${git}"\nrev = "${rev}"\n`;
+  const lane = "feat/v60-l1-wp09-hermes";
+
+  it.each([
+    ["a table-form dependency moves its rev line", tableToml(`rev = "${BASE_REV}"`), tableToml(`rev = "${NEW_REV}"`)],
+    ["a table-form dependency switches rev to branch", tableToml(`rev = "${BASE_REV}"`), tableToml('branch = "main"')],
+    ["a renamed dependency changes only its git URL", renamed(GIT), renamed("https://github.com/someone/citrate-fork.git")],
+    ["a dotted-key dependency changes its rev", `[package]\nname = "c"\n[dependencies]\nwc.package = "citrate-wallet-core"\nwc.git = "${GIT}"\nwc.rev = "${BASE_REV}"\n`, `[package]\nname = "c"\n[dependencies]\nwc.package = "citrate-wallet-core"\nwc.git = "${GIT}"\nwc.rev = "${NEW_REV}"\n`],
+    ["a multi-line inline table changes its rev", `[package]\nname = "c"\n[dependencies]\ncitrate-wallet-core = {\n  git = "${GIT}",\n  rev = "${BASE_REV}",\n}\n`, `[package]\nname = "c"\n[dependencies]\ncitrate-wallet-core = {\n  git = "${GIT}",\n  rev = "${NEW_REV}",\n}\n`],
+    ["a [patch] section redirects the chain repo to a path", tauriToml(), `${tauriToml()}\n[patch."${GIT}"]\ncitrate-wallet-core = { path = "../wallet-core" }\n`],
+    ["a [patch.crates-io] redirect of a signing crate", tauriToml(), `${tauriToml()}\n[patch.crates-io]\nk256 = { path = "vendor/k256" }\n`],
+    ["a [replace] entry", tauriToml(), `${tauriToml()}\n[replace]\n"k256:0.13.4" = { git = "https://example.invalid/k256" }\n`],
+    ["a percent-encoded chain URL on a renamed dependency", renamed(GIT), renamed("https://github.com/CitrateNetwork/%63itrate-chain.git", NEW_REV)],
+    ["a path dependency on a chain crate", tauriToml(), tauriToml().replace(`{ git = "${GIT}", rev = "${BASE_REV}", default-features = false }`, '{ path = "../../citrate-chain/wallet-core", default-features = false }')],
+  ])("%s is class C", async (_what, before, after) => {
+    const dir = fixture({ "src-tauri/Cargo.toml": before });
+    change(dir, { "src-tauri/Cargo.toml": after });
+    const r = await check(dir, { branch: lane });
+    expect(r.classC.map((c) => c.path)).toContain("src-tauri/Cargo.toml");
+    expect(r.ok).toBe(false);
+  });
+
+  it("formatting a non-chain dependency table is still not class C", async () => {
+    const dir = fixture({ "src-tauri/Cargo.toml": `${tauriToml()}\n[dependencies.tokio]\nversion = "1"\n` });
+    change(dir, { "src-tauri/Cargo.toml": `${tauriToml()}\n[dependencies.tokio]\nversion = "1.40"\nfeatures = ["rt"]\n` });
+    const r = await check(dir, { branch: lane });
+    expect(r.classC).toEqual([]);
+    expect(r.ok).toBe(true);
+  });
+
+  it.each([
+    ["branch =", tauriToml().replace(`rev = "${BASE_REV}"`, 'branch = "main"')],
+    ["tag =", tauriToml().replace(`rev = "${BASE_REV}"`, 'tag = "v0.4.0"')],
+    ["no rev at all", tauriToml().replace(`, rev = "${BASE_REV}"`, "")],
+    ["a path source", tauriToml().replace(`git = "${GIT}", rev = "${BASE_REV}"`, 'path = "../../citrate-chain/wallet-core"')],
+    ["another git URL", tauriToml().replace(GIT, "https://github.com/someone/citrate-chain.git")],
+    ["a registry version", tauriToml().replace(`{ git = "${GIT}", rev = "${BASE_REV}", default-features = false }`, '"0.4"')],
+    ["a short rev", tauriToml().replace(`rev = "${BASE_REV}"`, `rev = "${BASE_REV.slice(0, 12)}"`)],
+  ])("a chain-touch PR whose chain dependency uses %s is refused, even with full evidence", async (_what, toml) => {
+    const dir = fixture();
+    const head = change(dir, { "src-tauri/Cargo.toml": toml, ...evidence(BASE_REV, "rules-1") });
+    const r = await check(dir, { branch: L0, labels: ["chain-touch"], checkRuns: AGREEMENT_GREEN, headSha: head });
+    expect(r.ok).toBe(false);
+    expect(r.errors.join("\n")).toMatch(/src-tauri\/Cargo\.toml: chain dependency citrate-wallet-core must be git = "https:\/\/github\.com\/CitrateNetwork\/citrate-chain" at a full 40-hex rev/);
+  });
+
+  it("a [patch] that redirects a chain crate is refused on a chain-touch PR", async () => {
+    const dir = fixture();
+    const head = change(dir, { "src-tauri/Cargo.toml": `${tauriToml()}\n[patch."${GIT}"]\ncitrate-wallet-core = { path = "../wallet-core" }\n`, ...evidence(BASE_REV, "rules-1") });
+    const r = await check(dir, { branch: L0, labels: ["chain-touch"], checkRuns: AGREEMENT_GREEN, headSha: head });
+    expect(r.ok).toBe(false);
+    expect(r.errors.join("\n")).toMatch(/chain dependency citrate-wallet-core must be git/);
+  });
+
+  it("a table-form chain dependency at a new rev needs that rev's evidence", async () => {
+    const dir = fixture({ "src-tauri/Cargo.toml": tableToml(`rev = "${BASE_REV}"`) });
+    const head = change(dir, { "src-tauri/Cargo.toml": tableToml(`rev = "${NEW_REV}"`), ...evidence(BASE_REV, "rules-1") });
+    const r = await check(dir, { branch: L0, labels: ["chain-touch"], checkRuns: AGREEMENT_GREEN, headSha: head });
+    expect(r.ok).toBe(false);
+    expect(r.errors.join("\n")).toContain(`evidence missing: release/evidence/chain/${NEW_REV.slice(0, 12)}/source-fingerprint.json`);
+  });
+
+  it("the canonical git + full rev form at the evidenced rev still passes", async () => {
+    const dir = fixture({ "src-tauri/Cargo.toml": tableToml(`rev = "${BASE_REV}"`) });
+    const head = repin(dir, "rules-1");
+    change(dir, { "src-tauri/Cargo.toml": tableToml(`rev = "${NEW_REV}"`) });
+    const sha = git(dir, "rev-parse", "HEAD").trim();
+    const r = await check(dir, { branch: L0, labels: ["chain-touch"], checkRuns: AGREEMENT_GREEN, headSha: sha });
+    expect(head).toBeTruthy();
+    expect(r.errors).toEqual([]);
+    expect(r.ok).toBe(true);
+  });
+
+  it("a percent-encoded chain source in Cargo.lock is in the closure", () => {
+    const enc = lock().replace("github.com/CitrateNetwork/citrate-chain.git?rev", "github.com/CitrateNetwork/%63itrate-chain.git?rev").replace('"citrate-wallet-core",\n "serde"', '"serde"').replace('name = "citrate-wallet-core"', 'name = "wc-renamed"');
+    expect(lockClosure(enc, [], "citrate-chain").map((l) => l.split(" ")[0])).toContain("wc-renamed");
   });
 });

@@ -18,7 +18,10 @@
 //      line (a lockfile or dependency-only chain touch), an evidence item named
 //      in evidence.pending_until_tool is printed as pending while its producing tool is absent at
 //      both the base tip and the head; it is required again as soon as the tool exists.
-//   3. A Cargo.lock change that moves any package in the closure of the chain crates is class C.
+//   3. A Cargo.lock change that moves any package in the closure of the chain crates is class C, and
+//      so is a Cargo.toml change in how a chain crate is sourced (classes.C.scoped kind cargo-deps:
+//      any dependency form, and every [patch]/[replace] redirect). On a chain-touch PR every chain
+//      dependency in a changed Cargo.toml is the canonical git URL at a full rev, or it is refused.
 //   4. A new or moved citrate-node source.target_revs entry in release/components.json is refused
 //      for 0.6.0 (one node rev on every OS). Removing one is allowed.
 //
@@ -97,6 +100,122 @@ export function stripTomlComment(line) {
 
 const scopedLines = (s, text) => (text ?? "").split(/\r?\n/).map((l) => (s.comments === "toml" ? stripTomlComment(l) : l));
 
+// %XX decoded until stable, so an encoded URL or name cannot hide a chain source from the matcher.
+export function pctDecode(s) {
+  let cur = String(s);
+  for (let i = 0; i < 4; i++) {
+    const next = cur.replace(/%([0-9a-f]{2})/gi, (_, h) => String.fromCharCode(parseInt(h, 16)));
+    if (next === cur) break;
+    cur = next;
+  }
+  return cur;
+}
+
+// ---- Cargo.toml dependency entries -----------------------------------------------------------
+// One TOML statement per logical entry: a key line plus every continuation line (an inline table or
+// array left open, a multi-line string), comments outside strings dropped, whitespace collapsed.
+// A header line is its own statement and sets the section.
+export function tomlStatements(text) {
+  const out = [];
+  let section = "", cur = null, depth = 0, ml = null;
+  for (const raw of String(text ?? "").split(/\r?\n/)) {
+    const cont = depth > 0 || ml !== null;
+    let line = "";
+    for (let i = 0; i < raw.length; i++) {
+      const ch = raw[i];
+      if (ml) {
+        if (raw.startsWith(ml, i)) { line += ml; i += 2; ml = null; }
+        else if (ml === '"""' && ch === "\\") { line += raw.slice(i, i + 2); i++; }
+        else line += ch;
+        continue;
+      }
+      if (raw.startsWith('"""', i) || raw.startsWith("'''", i)) { ml = raw.slice(i, i + 3); line += ml; i += 2; continue; }
+      if (ch === '"' || ch === "'") {
+        let j = i + 1;
+        while (j < raw.length && raw[j] !== ch) j += ch === '"' && raw[j] === "\\" ? 2 : 1;
+        line += raw.slice(i, j + 1);
+        i = j;
+        continue;
+      }
+      if (ch === "#") break;
+      if (ch === "{" || ch === "[") depth++;
+      else if (ch === "}" || ch === "]") depth = Math.max(0, depth - 1);
+      line += ch;
+    }
+    const t = line.trim().replace(/\s+/g, " ");
+    if (!t) continue;
+    if (cont && cur) { cur.text += ` ${t}`; continue; }
+    if (t.startsWith("[")) {
+      section = t.replace(/^\[+|\]+$/g, "").replace(/\s+/g, "");
+      cur = { section, header: true, key: null, text: t };
+    } else {
+      const k = t.split("=")[0].trim().split(".")[0].replace(/^["']|["']$/g, "");
+      cur = { section, header: false, key: k, text: t };
+    }
+    out.push(cur);
+  }
+  if (ml !== null || depth > 0) throw new Error("Cargo.toml: unterminated string, table or array (fail closed)");
+  return out;
+}
+
+const DEP_TABLES = new Set(["dependencies", "dev-dependencies", "build-dependencies", "dev_dependencies", "build_dependencies"]);
+const sectionParts = (s) => (s.match(/"[^"]*"|'[^']*'|[^.]+/g) || []).map((p) => p.replace(/^["']|["']$/g, ""));
+
+// Dependency units of one Cargo.toml: [patch]/[replace] sections whole, a [*dependencies.<name>]
+// table whole, and in a [*dependencies] table each dependency key's statements together. A unit is
+// chain-sourced when its text (percent-decoded) matches re; redirect units count whatever they name.
+export function cargoDepUnits(text, re) {
+  const units = new Map();
+  tomlStatements(text).forEach((st, i) => {
+    const parts = sectionParts(st.section);
+    const di = parts.findIndex((p) => DEP_TABLES.has(p));
+    let id, kind, name = null;
+    if (parts[0] === "patch" || parts[0] === "replace") { id = `s:${st.section}`; kind = "redirect"; }
+    else if (di >= 0 && di === parts.length - 2) { id = `s:${st.section}`; kind = "dep"; name = parts[di + 1]; }
+    else if (di >= 0 && di === parts.length - 1 && !st.header) { id = `k:${st.section}\0${st.key}`; kind = "dep"; name = st.key; }
+    else { id = `l:${i}`; kind = "other"; }
+    if (!units.has(id)) units.set(id, { section: st.section, kind, name, statements: [] });
+    units.get(id).statements.push(st);
+  });
+  return [...units.values()].map((u) => {
+    const body = u.statements.map((s) => s.text).join("\n");
+    return { ...u, text: body, chain: re.test(pctDecode(body)) };
+  });
+}
+
+// Each dependency a unit declares: a dep unit is one; a redirect section holds one per key.
+function depSpecs(unit) {
+  const field = (txt, k) => {
+    const m = txt.match(new RegExp(`(?:^|[\\s{,.])${k}\\s*=\\s*("(?:[^"\\\\]|\\\\.)*"|'[^']*'|true|false)`));
+    return m ? m[1].replace(/^["']|["']$/g, "") : null;
+  };
+  const one = (name, txt) => ({ name: field(txt, "package") || name, txt, git: field(txt, "git"), rev: field(txt, "rev"),
+    other: ["branch", "tag", "path", "registry", "registry-index"].filter((k) => field(txt, k) !== null),
+    workspace: field(txt, "workspace") === "true" });
+  if (unit.kind === "dep") return [one(unit.name, unit.statements.filter((s) => !s.header).map((s) => s.text).join(" "))];
+  if (unit.kind === "redirect") return unit.statements.filter((s) => !s.header).map((s) => one(s.key, s.text));
+  return [];
+}
+
+// Sourcing errors and the pinned revs of a Cargo.toml's chain dependencies: each must be the canonical
+// citrate-chain git URL at a full 40-hex rev (or `workspace = true`, which inherits the root's entry).
+export function chainDepSourcing(text, re, canonical) {
+  const errs = [], revs = [];
+  const norm = (u) => String(u).toLowerCase().replace(/\/+$/, "").replace(/\.git$/, "");
+  for (const u of cargoDepUnits(text, re)) {
+    if (!u.chain || u.kind === "other") continue;
+    const redirectOfChain = u.kind === "redirect" && re.test(pctDecode(u.section));
+    for (const d of depSpecs(u)) {
+      if (!(redirectOfChain || re.test(pctDecode(d.txt)) || re.test(pctDecode(d.name)))) continue;
+      if (u.kind === "dep" && d.workspace && !d.git && !d.rev && !d.other.length) continue;
+      const ok = d.git !== null && norm(d.git) === norm(canonical) && HEX40.test(d.rev || "") && !d.other.length;
+      if (ok) revs.push(d.rev);
+      else errs.push(`chain dependency ${clean(d.name)} must be git = "${canonical}" at a full 40-hex rev (found ${d.git === null ? "no git" : `git ${clean(d.git)}`}, ${d.rev === null ? "no rev" : `rev ${clean(d.rev)}`}${d.other.length ? `, ${d.other.join(", ")}` : ""}${u.kind === "redirect" ? `, in [${clean(u.section)}]` : ""})`);
+    }
+  }
+  return { errs, revs };
+}
+
 // ---- git -------------------------------------------------------------------------------------
 
 function git(root, args) {
@@ -173,7 +292,7 @@ export function lockClosure(text, roots, sourceMatch) {
   const byName = new Map();
   for (const p of pk) byName.set(p.name, [...(byName.get(p.name) || []), p]);
   const src = sourceMatch ? new RegExp(sourceMatch, "i") : null;
-  const queue = pk.filter((p) => roots.includes(p.name) || (src && p.source && src.test(p.source)));
+  const queue = pk.filter((p) => roots.includes(p.name) || (src && p.source && src.test(pctDecode(p.source))));
   const seen = new Set();
   while (queue.length) {
     const p = queue.pop();
@@ -208,6 +327,15 @@ function scopedChange(s, baseText, headText) {
       const a = pick(baseText), b = pick(headText);
       if (a.join("\n") === b.join("\n")) return null;
       return `${a.length} matching line(s) at base, ${b.length} at head, contents differ`;
+    }
+    if (s.kind === "cargo-deps") {
+      // Every dependency unit that names a chain crate or source, and every [patch]/[replace]
+      // section: any change in how a chain crate (or a crate it pulls) is sourced is class C.
+      const re = new RegExp(s.match, "i");
+      const pick = (t) => (t === null ? [] : cargoDepUnits(t, re).filter((u) => u.chain || u.kind === "redirect").map((u) => `${u.section}\t${u.text}`).sort());
+      const a = pick(baseText), b = pick(headText);
+      if (a.join("\n") === b.join("\n")) return null;
+      return `chain dependency sourcing changed (${a.length} unit(s) at base, ${b.length} at head)`;
     }
     if (s.kind === "json-entry") {
       const a = canonical(jsonEntry(baseText, s)), b = canonical(jsonEntry(headText, s));
@@ -264,6 +392,12 @@ export function validateMap(m) {
   if (typeof m?.agreement_workflow !== "string" || !/^\.github\/workflows\/[\w.-]+\.ya?ml$/.test(m.agreement_workflow)) errs.push("agreement_workflow must be a .github/workflows/<file>.yml path");
   if (typeof m?.agreement_app?.slug !== "string" || !Number.isInteger(m?.agreement_app?.id)) errs.push("agreement_app must be { slug, id } (the GitHub App that runs the agreement workflow)");
   for (const s of C?.scoped || []) if (s.comments !== undefined && s.comments !== "toml") errs.push(`classes.C.scoped ${s.path}: comments must be "toml"`);
+  for (const s of C?.scoped || []) {
+    if (s.kind !== "cargo-deps") continue;
+    if (typeof s.match !== "string" || !s.match) errs.push(`classes.C.scoped ${s.path}: cargo-deps needs match`);
+    if (typeof s.canonical_git !== "string" || !/^https:\/\/github\.com\/[\w.-]+\/[\w.-]+$/.test(s.canonical_git)) errs.push(`classes.C.scoped ${s.path}: cargo-deps needs canonical_git (https://github.com/<owner>/<repo>)`);
+  }
+  if ((C?.scoped || []).some((s) => s.path === "**/Cargo.toml" && s.kind !== "cargo-deps")) errs.push('classes.C.scoped **/Cargo.toml must be kind "cargo-deps" (a line match misses table-form dependencies and redirects)');
   if (typeof m?.labels?.chain_touch !== "string" || typeof m?.labels?.consensus_review !== "string") errs.push("labels.chain_touch and labels.consensus_review are required");
   if (typeof m?.node_component !== "string") errs.push("node_component is required");
   for (const s of C?.scoped || []) { try { if (s.match) new RegExp(s.match, "i"); if (s.source_match) new RegExp(s.source_match, "i"); } catch { errs.push(`classes.C.scoped ${s.path}: bad regular expression`); } }
@@ -369,14 +503,19 @@ export async function runCheck(opts) {
     const revs = new Set();
     if (headNode && HEX40.test(headNode.rev || "")) revs.add(headNode.rev);
     else errors.push(`release/components.json: ${map.node_component} source.rev missing or not a 40-hex rev at head (fail closed)`);
-    const depRe = new RegExp((map.classes.C.scoped || []).find((s) => s.path === "**/Cargo.toml")?.match || "citrate-chain", "i");
+    // Every chain dependency in a changed Cargo.toml, in any form (inline, table, dotted keys, a
+    // [patch]/[replace] redirect): the canonical git URL at a full rev, or refused. A branch, tag,
+    // path, registry or other URL has no rev the evidence can name.
+    const depSpec = (map.classes.C.scoped || []).find((s) => s.path === "**/Cargo.toml" && s.kind === "cargo-deps");
+    const depRe = new RegExp(depSpec?.match || "citrate[-_]chain", "i");
     for (const c of classC.filter((x) => matchPath("**/Cargo.toml", x.path))) {
-      for (const line of scopedLines({ comments: "toml" }, readHead(c.path)).filter((l) => depRe.test(l))) {
-        const m = line.match(/\brev\s*=\s*"([^"]*)"/);
-        if (!m) continue;
-        if (HEX40.test(m[1])) revs.add(m[1]);
-        else errors.push(`${clean(c.path)}: chain git dependency rev '${clean(m[1])}' must be a full 40-hex rev`);
+      let src;
+      try { src = chainDepSourcing(readHead(c.path), depRe, depSpec?.canonical_git || "https://github.com/CitrateNetwork/citrate-chain"); } catch (e) {
+        errors.push(`${clean(c.path)}: unreadable (fail closed): ${clean(e.message).slice(0, 160)}`);
+        continue;
       }
+      for (const e of src.errs) errors.push(`${clean(c.path)}: ${e}`);
+      for (const r of src.revs) revs.add(r);
     }
     const fpOf = (read, rev) => {
       const t = read(`${map.evidence.dir}${rev.slice(0, 12)}/source-fingerprint.json`);
