@@ -252,8 +252,10 @@ ATTR_RE = re.compile(r"#\s*!?\s*\[")
 MOD_DECL_RE = re.compile(r"(?<![A-Za-z0-9_])mod\s+(?:r#)?([A-Za-z_][A-Za-z0-9_]*)\s*([;{])")
 CFG_TEST_RE = re.compile(r"#\s*\[\s*cfg\s*\(\s*test\s*\)\s*\]")
 ROOT_FILES = {"lib.rs", "main.rs", "mod.rs", "build.rs"}
-MACRO_RULES_RE = re.compile(r"(?<![A-Za-z0-9_])macro_rules\s*!\s*[A-Za-z_][A-Za-z0-9_]*\s*([(\[{])")
-MOD_META_RE = re.compile(r"(?<![A-Za-z0-9_])mod\s+\$")
+MACRO_RULES_RE = re.compile(r"(?<!\w)macro_rules\s*!\s*(?:r#)?\w+\s*([(\[{])")
+MOD_META_RE = re.compile(r"(?<!\w)mod\s+(?:\$|(?:r#)?\w+\s*;)")
+META_CALL_RE = re.compile(r"\$\w+\s*!")
+PATH_KEY_RE = re.compile(r"(?<!\w)path\s*=")
 
 
 def lex(src):
@@ -431,8 +433,12 @@ def macro_hazards(code, in_test):
         body = code[m.end():match_close(code, m.end() - 1)]
         if INCLUDE_RE.search(body):
             out.append("an include macro inside a macro_rules body (its path is resolved where the macro is invoked)")
+        if META_CALL_RE.search(body):
+            out.append("a macro_rules body that calls a metavariable as a macro (`$m!`, which can be an include macro)")
         if MOD_META_RE.search(body):
-            out.append("a macro_rules body that declares `mod $name` (the module file cannot be placed)")
+            out.append("a macro_rules body that declares a file module (`mod $name;` or `mod name;`, placed where the macro is invoked)")
+        if ATTR_RE.search(body) and PATH_KEY_RE.search(body):
+            out.append("a macro_rules body with a path attribute (resolved where the macro is invoked)")
     return out
 
 
@@ -1019,6 +1025,11 @@ def self_test():
             ("an include inside a class A macro body (resolved at the call site) is refused", {"core/consensus/src/lib.rs": '#[macro_export]\nmacro_rules! k { () => { include_str!("k.txt") } }\n', "core/consensus/src/k.txt": "x\n"}, None),
             ("a macro that declares mod $name is refused", {"node/src/genesis.rs": "macro_rules! m { ($n:ident) => { mod $n; } }\nm!(helper);\n", "node/src/genesis/helper.rs": "x\n"}, None),
             ("an OUT_DIR include whose build script (package.build) is not class A is refused", {"core/consensus/Cargo.toml": '[package]\nname = "citrate-consensus"\nbuild = "../../docs/b.rs"\n', "core/consensus/build.rs": "fn main() {}\n", "docs/b.rs": "fn main() {}\n", "core/consensus/src/lib.rs": 'include!(concat!(env!("OUT_DIR"), "/gen.rs"));\n'}, None),
+            ("a macro that calls a metavariable as a macro ($m!) is refused", {"core/consensus/src/lib.rs": 'macro_rules! call { ($m:ident, $p:literal) => { $m!($p) } }\nconst K: &str = call!(include_str, "../../../docs/k.txt");\n', **k}, None),
+            ("a raw-identifier macro name wrapping an include is refused", {"core/consensus/src/lib.rs": '#[macro_export]\nmacro_rules! r#k { () => { include_str!("k.txt") } }\n', "core/consensus/src/k.txt": "x\n"}, None),
+            ("a Unicode macro name wrapping an include is refused", {"core/consensus/src/lib.rs": '#[macro_export]\nmacro_rules! k\u00e9 { () => { include_str!("k.txt") } }\n', "core/consensus/src/k.txt": "x\n"}, None),
+            ("a macro body that declares a file module is refused", {"core/consensus/src/lib.rs": "#[macro_export]\nmacro_rules! mk { () => { mod helper; } }\n", "core/consensus/src/helper.rs": "x\n"}, None),
+            ("a macro body with a path attribute is refused", {"core/storage/src/lib.rs": '#[macro_export]\nmacro_rules! mk { () => { #[path = "h.rs"] mod h; } }\n'}, None),
             ("an absolute symlink target is refused", {"core/consensus/src/lib.rs": 'const K: &str = include_str!("l/k.txt");\n', "core/consensus/src/tmp/k.txt": "decoy\n"}, ("core/consensus/src/l", "/tmp")),
         ]:
             run("checkout", "-q", base)

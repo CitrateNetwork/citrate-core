@@ -49,10 +49,13 @@ python3 -I scripts/ci/lq/consensus-source-fingerprint.py --chain <citrate-chain 
     submodule; an absolute path or absolute symlink; an argument that is not a literal (other than
     `concat!(env!("CARGO_MANIFEST_DIR"), "...")`, resolved from the compiling crate, and `OUT_DIR`
     when the crate's build script, `package.build` or build.rs, is class A). In any crate the node
-    links (class B too): an include macro re-exported or wrapped in a `macro_rules` body (rustc
-    resolves it where the macro is invoked), and a macro that declares `mod $name`.
-  - Not seen: what a build script or proc macro reads at build time. Class A holds `node/build.rs`
-    and the build scripts of class A crates.
+    links (class B too): an include macro re-exported or wrapped in a `macro_rules` body (see below).
+  - Not seen: what a build script or proc macro reads at build time (class A holds `node/build.rs`
+    and the build scripts of class A crates), and file reads inside `macro_rules` macros of registry
+    crates (Cargo.lock pins their versions and checksums, not the files a macro names).
+  - In every crate the node links, a `macro_rules` body may not contain an include macro, call a
+    metavariable as a macro (`$m!`), declare a file module, or carry a path attribute: rustc
+    resolves those where the macro is invoked.
   - On 68434069, 72c8e029 and 98c513ec nothing is included beyond class A.
 - `promoted`: directories of workspace crates in the node's Cargo.lock closure that are in neither
   class (today `core/security/`, `crates/citrate-commd-fold/`, `crates/citrate-commd-verify/`, which
