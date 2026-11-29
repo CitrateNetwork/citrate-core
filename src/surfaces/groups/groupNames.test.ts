@@ -106,6 +106,47 @@ describe("L4-WP07: group display names", () => {
     expect(view(RAVI, [m(RAVI, encodeName("x".repeat(41)))]).primary).toBe("0x3333…3333");
   });
 
+  it("a_name_cannot_take_the_shape_of_another_label", () => {
+    // "You", a verified handle, an admin nickname and an address are labels this display uses.
+    for (const bad of ["You", "you", " YOU ", "@alice", 'Bob "Owner"', "0x8f3a…91c2", "0x8f3a...91c2", "0x" + "ab".repeat(20)]) {
+      expect(cleanName(bad), bad).toBeNull();
+    }
+    expect(view(RAVI, [m(RAVI, encodeName("You"))]).primary).toBe("0x3333…3333");
+    expect(view(RAVI, [m(MAYA, encodeNick(RAVI, "@ravi"))]).primary).toBe("0x3333…3333");
+    // Role words, reserved words, look-alike letters, full-width forms and spacing do not get around it.
+    for (const bad of [
+      "Bob (admin)", "The Owner", "Hermes", "verified Ana", "Read-only Rui", "Y o u", "Y\u043Eu", "\uFF20alice", "\u201CBoss\u201D",
+      "\uFF59\uFF4F\uFF55", "0X8F3A91C2", "0x\u0430b12cd34", "ab".repeat(20), "Mr 0xdeadbeef",
+    ]) {
+      expect(cleanName(bad), bad).toBeNull();
+    }
+    // Whitespace is collapsed.
+    expect(cleanName("Ana\u00a0\u00a0  Lee")).toBe("Ana Lee");
+    // Ordinary names stay.
+    expect(cleanName("Young")).toBe("Young");
+    expect(cleanName("Ana @ home")).toBe("Ana @ home");
+    expect(cleanName("0xford")).toBe("0xford");
+  });
+
+  it("invisible_and_reordering_characters_and_mark_runs_are_removed", () => {
+    expect(cleanName("A\u061Cna\u180E\u00AD")).toBe("Ana");
+    expect(cleanName("A\u2028na\u2029")).toBe("Ana");
+    expect(cleanName("\u3164")).toBeNull();
+    expect(cleanName("\u115F\u1160")).toBeNull();
+    // At most two combining marks per character.
+    expect(cleanName("a\u0301\u0302\u0303\u0304b")).toBe("a\u0301\u0302b".normalize("NFC"));
+  });
+
+  it("a_name_that_collides_shows_the_address_in_the_sub_line", () => {
+    const faces = { [BEN.toLowerCase()]: face(BEN, "ravi") };
+    // Ravi and Ben both call themselves "Ravi"; and Ben's handle is @ravi too.
+    const history = [m(RAVI, encodeName("Ravi")), m(BEN, encodeName("Ravi"))];
+    expect(view(RAVI, history, roster(), faces).sub).toContain("0x3333…3333");
+    expect(view(BEN, history, roster(), faces).sub).toContain("0x4444…4444");
+    // No collision, no suffix.
+    expect(view(RAVI, [m(RAVI, encodeName("Ravi"))]).sub).not.toContain("0x3333");
+  });
+
   it("typed_prefix_stripped_by_plainText", () => {
     const typed = NAME_MSG_PREFIX + JSON.stringify({ name: "Owner" });
     const sent = plainText(typed);
