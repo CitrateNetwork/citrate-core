@@ -49,7 +49,6 @@ fn unseal_for_cleanup(p: &Path) {
     let _ = p;
 }
 
-
 #[cfg(unix)]
 fn mode(p: &Path) -> u32 {
     use std::os::unix::fs::PermissionsExt as _;
@@ -71,7 +70,6 @@ fn set_mode(p: &Path, m: u32) {
 struct NodeInstall {
     layout: InstallLayout,
     agent_dir: PathBuf,
-    node: PathBuf,
     entry: PathBuf,
 }
 
@@ -82,7 +80,6 @@ fn node_install(d: &Path, marker: &Path) -> NodeInstall {
     std::fs::create_dir(s.path().join("bin")).expect("bin");
     std::fs::copy("/bin/sh", s.path().join("bin/node")).expect("copy sh");
     s.commit().expect("commit runtime");
-    let node = rt_dir.join("bin").join("node");
     let agent_dir = layout.agent_dir("claude", "0.113.0").expect("agent dir");
     let s = layout.begin(&agent_dir).expect("begin agent");
     std::fs::write(
@@ -95,7 +92,6 @@ fn node_install(d: &Path, marker: &Path) -> NodeInstall {
     NodeInstall {
         layout,
         agent_dir,
-        node,
         entry,
     }
 }
@@ -106,10 +102,15 @@ fn the_node_preload_text_and_its_pin_agree() {
     let pre = d.join("preload.cjs");
     std::fs::write(&pre, NODE_PRELOAD_JS).expect("preload");
     let got: [u8; 32] = Sha256::digest(std::fs::read(&pre).expect("read")).into();
-    assert_eq!(got, node_preload_sha256(), "the pin is the sha256 of the compiled-in text");
+    assert_eq!(
+        got,
+        node_preload_sha256(),
+        "the pin is the sha256 of the compiled-in text"
+    );
     assert_eq!(NODE_PRELOAD_PATH, "citrate/preload.cjs");
     assert!(
-        NODE_PRELOAD_JS.contains("Module._initPaths()") && NODE_PRELOAD_JS.contains("delete env.HOME"),
+        NODE_PRELOAD_JS.contains("Module._initPaths()")
+            && NODE_PRELOAD_JS.contains("delete env.HOME"),
         "it recomputes the global module folders without HOME"
     );
 }
@@ -484,7 +485,6 @@ fn an_aborted_install_leaves_nothing_and_remove_deletes_a_version() {
     );
     unseal_for_cleanup(&d);
 }
-
 
 /// Runtime evidence for P1-2, on the Linux build host only: `ACP_TEST_NODE` = the pinned Node
 /// 22.23.5 `bin/node` from the nodejs.org tarball. A module planted in the agent's home
