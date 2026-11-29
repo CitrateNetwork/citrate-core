@@ -39,6 +39,18 @@ async function load() {
 }
 
 describe("ShellHeader", () => {
+  it("renders_nothing_without_cards", async () => {
+    // The setup pill slot renders nothing while no card is registered: the header's children are
+    // the sync chip (L3-WP11b) and the account menu (L3-WP10 made the menu permanent, so the
+    // header itself now always mounts).
+    const { ShellHeader } = await load();
+    const m = mount(<ShellHeader store={store} s={s} />);
+    const header = m.host.querySelector("header");
+    expect(header?.children.length).toBe(2);
+    expect(header?.querySelector('button[aria-label^="Node: "]')).not.toBeNull();
+    expect(m.host.textContent).not.toMatch(/Setup \d/);
+  });
+
   it("without_cards_shows_only_the_account_menu", async () => {
     const { ShellHeader } = await load();
     const m = mount(<ShellHeader store={store} s={s} />);

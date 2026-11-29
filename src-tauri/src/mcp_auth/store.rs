@@ -70,6 +70,10 @@ pub(crate) struct TokenRecord {
     /// Set by a `401 invalid_token`: the next use refreshes once before sending anything.
     #[serde(default)]
     pub needs_refresh: bool,
+    /// Requested scopes the server did not grant (lead decision 2026-11-28: the connector is
+    /// "limited", the member sees this list, and tools needing one of these are unavailable).
+    #[serde(default)]
+    pub missing_scopes: Vec<String>,
 }
 
 impl std::fmt::Debug for TokenRecord {
@@ -84,6 +88,11 @@ impl std::fmt::Debug for TokenRecord {
 }
 
 impl TokenRecord {
+    /// Connected with fewer scopes than requested.
+    pub(crate) fn limited(&self) -> bool {
+        !self.missing_scopes.is_empty()
+    }
+
     /// Whether this record's token may be sent to `requested`: the requested URL is the bound
     /// resource or below it on the same origin ([`super::discovery::resource_covers`]).
     pub(crate) fn serves(&self, requested: &Url) -> bool {
@@ -119,8 +128,37 @@ pub(crate) fn seal(
 /// Seal a token record.
 pub(crate) fn write(vault: &CustodyVault, rec: &TokenRecord) -> Result<(), McpAuthError> {
     let slot = token_slot(&rec.connector_id)?;
-    let bytes = serde_json::to_vec(rec).map_err(|_| McpAuthError::Vault)?;
-    seal(vault, &slot, bytes)
+    let mut bytes = record_bytes(rec)?;
+    seal(vault, &slot, std::mem::take(&mut *bytes))
+}
+
+/// The record as JSON in a presized zeroizing buffer ([`super::http::json_zeroizing`]), so
+/// serializing never reallocates and leaves an unwiped copy of a token behind.
+pub(crate) fn record_bytes(rec: &TokenRecord) -> Result<zeroize::Zeroizing<Vec<u8>>, McpAuthError> {
+    super::http::json_zeroizing(rec, record_string_bytes(rec)).map_err(|_| McpAuthError::Vault)
+}
+
+/// The string bytes [`record_bytes`] sizes for: every string in the record, plus one per
+/// `missing_scopes` entry (its quotes and comma, at most 3 bytes, within the 6x allowance).
+pub(crate) fn record_string_bytes(rec: &TokenRecord) -> usize {
+    let opt = |s: &Option<String>| s.as_ref().map_or(0, String::len);
+    rec.connector_id.len()
+        + rec.resource.len()
+        + rec.issuer.len()
+        + rec.token_endpoint.len()
+        + opt(&rec.revocation_endpoint)
+        + rec.client.kind.len()
+        + rec.client.client_id.len()
+        + opt(&rec.client.provider)
+        + rec.client.redirect_uri.len()
+        + rec.access_token.expose().len()
+        + rec.refresh_token.as_ref().map_or(0, |t| t.expose().len())
+        + opt(&rec.scope)
+        + rec
+            .missing_scopes
+            .iter()
+            .map(|m| m.len() + 1)
+            .sum::<usize>()
 }
 
 /// Read a token record. `Vault` when locked (a read never forces an unlock), `NotConnected` when
