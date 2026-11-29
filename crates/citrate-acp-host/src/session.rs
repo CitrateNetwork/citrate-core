@@ -58,11 +58,39 @@ pub const ROUTE_TOKEN_REDACTED: &str = "[route token]";
 /// What the host shows in place of agent text that Core's scanner flags as a credential.
 pub const CREDENTIAL_REDACTED: &str = "[redacted: credential shape]";
 
-/// Redacts what the agent sends back (frames shown to the tap, events, errors, `initialize`,
-/// stderr) before anything outside the host sees it: the session's route token by exact match,
-/// and any text Core's scanner flags as a whole. It works per string: a token the agent splits
-/// across two updates, or escapes inside a JSON string of a raw tap line, is not recognised (the
-/// agent holds its own token; this keeps it out of what Core shows and stores, best effort).
+/// Every Core MCP gateway bearer starts with this (Core's `mcp_gateway::BEARER_PREFIX`; a Core
+/// test keeps the two equal). The bearer rides in the `session/new` `mcpServers` headers.
+pub const GATEWAY_BEARER_PREFIX: &str = "cgw_";
+/// What the host shows in place of a gateway bearer.
+pub const GATEWAY_BEARER_REDACTED: &str = "[gateway bearer]";
+
+/// `s` with every gateway bearer (the prefix and the hex run after it, of any length, so a bearer
+/// cut short by a length limit is still caught) replaced by [`GATEWAY_BEARER_REDACTED`].
+fn redact_gateway_bearers(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(i) = rest.find(GATEWAY_BEARER_PREFIX) {
+        let after = &rest[i + GATEWAY_BEARER_PREFIX.len()..];
+        let run = after.bytes().take_while(u8::is_ascii_hexdigit).count();
+        out.push_str(&rest[..i]);
+        out.push_str(if run > 0 {
+            GATEWAY_BEARER_REDACTED
+        } else {
+            GATEWAY_BEARER_PREFIX
+        });
+        rest = &after[run..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Redacts what the host shows or keeps (frames shown to the tap in both directions, events,
+/// errors and failure reasons, `initialize`, stderr) before anything outside the host sees it:
+/// the session's route token by exact match, any gateway bearer (L1-WP16a: the `session/new`
+/// frame carries the session's own, and an agent may echo it), and any text Core's scanner flags
+/// as a whole. It works per string: a token the agent splits across two updates, or escapes
+/// inside a JSON string of a raw tap line, is not recognised (the agent holds its own token; this
+/// keeps it out of what Core shows and stores, best effort).
 #[derive(Clone)]
 struct Redact {
     token: Option<String>,
@@ -75,6 +103,7 @@ impl Redact {
             Some(t) => s.replace(t.as_str(), ROUTE_TOKEN_REDACTED),
             None => s.to_string(),
         };
+        let s = redact_gateway_bearers(&s);
         if (self.scan)(&s) {
             CREDENTIAL_REDACTED.to_string()
         } else {
@@ -310,13 +339,14 @@ impl AcpHost {
         });
         let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
         let (ready_tx, ready_rx) = oneshot::channel();
-        let inbound_tap: Option<WireTap> = self.cfg.tap.clone().map(|t| {
+        // Both directions: the frames Core writes carry the gateway bearer (`session/new`).
+        let tap: Option<WireTap> = self.cfg.tap.clone().map(|t| {
             let r = redact.clone();
             Arc::new(move |d, line: &str| t(d, &r.text(line))) as WireTap
         });
         let transport = ByteStreams::new(
-            ScannedWriter::new(stdin.compat_write(), scan.clone(), self.cfg.tap.clone()),
-            TappedReader::new(stdout.compat(), inbound_tap),
+            ScannedWriter::new(stdin.compat_write(), scan.clone(), tap.clone()),
+            TappedReader::new(stdout.compat(), tap),
         );
         let turn = Arc::new(TurnState::default());
         let mcp = Value::Array(s.mcp_servers);

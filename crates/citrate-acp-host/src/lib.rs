@@ -17,5 +17,5 @@ pub mod worktree;
 
 pub use session::{
     AcpHost, HostConfig, Session, SessionStart, StartFailure, CREDENTIAL_REDACTED,
-    ROUTE_TOKEN_REDACTED,
+    GATEWAY_BEARER_PREFIX, GATEWAY_BEARER_REDACTED, ROUTE_TOKEN_REDACTED,
 };

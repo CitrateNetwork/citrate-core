@@ -7,7 +7,9 @@
 //! `<app data>/agents/<id>/home` (`agent_auth::AgentHomes`), the in-process model proxy (route
 //! tokens, `agent_auth::mint_agent_route`), the agent process's own ACP stdio, and (L1-WP04) the
 //! member's workspace repository, where each session gets its own git worktree
-//! (`citrate_acp_host::worktree`).
+//! (`citrate_acp_host::worktree`), and (L1-WP16a) the Core MCP gateway, the one MCP server of
+//! every session, with a bearer of its own revoked on every way the session closes
+//! (`lanes::l1::gateway_sessions`).
 //!
 //! Not wired to a Tauri command yet: an agent is runnable only once the component updater installs
 //! it (WP13; "not installable in this build" until the signing ceremony), so the `agent_session_*`
@@ -17,6 +19,7 @@
 #![cfg_attr(not(test), allow(dead_code))]
 
 use crate::hermes::agent_auth::{self, AgentHomes, AgentId, ROUTE_TOKEN_ENV};
+use crate::lanes::l1::gateway_sessions;
 use crate::model_proxy::ProxyGrant;
 use citrate_acp_host::permission::DenyByDefault;
 use citrate_acp_host::registry::{locked_launch, AgentSpec};
@@ -346,11 +349,20 @@ pub fn start_session(l: Launch) -> Result<String, Box<StartFailure>> {
             flag,
         }
     };
+    // The session's gateway bearer: revoked when `lease` drops (a failed or aborted start).
+    let (lease, gateway) = gateway_sessions::lease(&agent).map_err(|reason| {
+        Box::new(StartFailure {
+            reason,
+            initialize: None,
+            auth_required: false,
+            stderr_tail: String::new(),
+        })
+    })?;
     let started = reg.host.start(SessionStart {
         spec: l.spec,
         env: l.env,
         cwd: l.cwd,
-        mcp_servers: vec![],
+        mcp_servers: vec![gateway],
         authenticate: None,
         abort: Some(pending.flag.clone()),
     })?;
@@ -362,6 +374,7 @@ pub fn start_session(l: Launch) -> Result<String, Box<StartFailure>> {
         } else {
             let key = format!("{}:{}", started.runtime_id(), started.acp_session_id());
             lock(&reg.live).insert(key.clone(), Arc::new(started));
+            gateway_sessions::keep(&key, lease);
             drop(st);
             drop(pending);
             return Ok(key);
@@ -479,6 +492,7 @@ pub fn open_session(
 /// Stops session `key` and closes its worktree. `None` when no such session is known;
 /// `Some(Ok(None))` for a session that worked in the plain folder.
 pub fn end_session(key: &str) -> Option<Result<Option<Closed>, String>> {
+    gateway_sessions::release(key);
     let s = live().and_then(|m| lock(m).remove(key));
     if let Some(s) = &s {
         s.shutdown();
@@ -584,6 +598,7 @@ pub fn close_agent(id: &str) -> (usize, Closing) {
             .collect();
         keys.iter().filter_map(|k| map.remove(k)).collect()
     };
+    gateway_sessions::release_agent(id);
     for s in &gone {
         s.shutdown();
     }

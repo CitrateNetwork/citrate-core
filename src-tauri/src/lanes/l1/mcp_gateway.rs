@@ -28,14 +28,23 @@
 //! the node core sees it, and the node core refuses writes for a read-only caller as a second
 //! check. Write tools wait for WP18 (owner sign-off) and per-tool HIC policy for WP16b.
 //!
+//! **The node MCP toggle (part 2).** While the member's node MCP switch is off, the `node` tools
+//! are absent from `tools/list` and `tools/call` on them is refused before the node core sees it
+//! (a call during which the switch goes off gets no result). The switch is read on every request
+//! through a [`NodeToggle`]; the app's reads `<app data>/node-mcp/config.json` `enabled`
+//! (`gateway_sessions::node_toggle_of`), and anything it cannot read counts as off.
+//!
 //! **Bearers.** `cgw_` + 64 hex (32 bytes from the OS CSPRNG), returned once as a
 //! [`SecretString`]. Minting builds the plaintext only in wiped buffers; copies made later by
 //! whoever holds it (an HTTP request header read by the server, a `session/new` frame) are not
 //! wiped by this module. The registry keeps only `SHA-256(bearer)` and a per-mint nonce per
 //! session, compares in constant time against every live record, holds at most [`MAX_SESSIONS`]
 //! (refuses, never evicts), and revokes on [`McpGateway::close_session`]. The node core sees the
-//! caller as `gw:<session>:<nonce>`, so a re-minted session never shares per-caller state with its
-//! earlier bearer. A call whose session closes, or whose bearer rotates, while it runs gets 401
+//! caller as `gw:<session>:<boot>.<nonce>`: `boot` is 8 random bytes (16 hex) drawn once per
+//! gateway, so caller ids from two runs of the app never collide in a log, and the per-mint nonce
+//! keeps a re-minted session from sharing per-caller state with its earlier bearer. One session
+//! runs at most [`MAX_PER_SESSION`] requests at once (429 after), so it cannot take every
+//! connection. A call whose session closes, or whose bearer rotates, while it runs gets 401
 //! instead of its result: this suppresses the result, not the effect (every tool here is a read).
 //! WP18 write tools must check the bearer before any effect. Bearers are never logged or echoed.
 //! The prefix is not a vendor-key or route-token shape, so the ACP host's outbound scan passes
@@ -45,10 +54,10 @@
 //! backend `node_mcp_live.rs`: the node, the chain RPC, memory, the cluster daemon), the tool
 //! catalog `node_mcp_tools::all_tools`, and this registry (memory only, never on disk).
 //!
-//! Implemented, not wired: part 2 starts the gateway with the first ACP session, injects the
-//! `citrate` entry into `session/new` (`agent_runtime_ipc.rs`), revokes on session close and stops
-//! the server in `hooks::on_exit`. Member servers (`mcp_servers.rs`) and L6 marketplace installs
-//! are later slices. The node MCP server on 47204 is unchanged.
+//! Part 2 (`gateway_sessions.rs`) starts it with the first ACP session, puts the `citrate` entry
+//! into `session/new`, revokes on session close and stops it at quit. Member servers
+//! (`mcp_servers.rs`) and L6 marketplace installs are later slices. The node MCP server on 47204 is
+//! unchanged.
 #![cfg_attr(not(test), allow(dead_code))]
 
 use crate::node_mcp_http::{read_request, HttpRequest, HttpResponse, DEFAULT_PORT, MCP_PATH};
@@ -62,8 +71,12 @@ use sha2::{Digest, Sha256};
 use std::io::Write;
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
+
+/// Whether the member's node MCP switch is on, read on every request (false when unreadable).
+pub(crate) type NodeToggle = Arc<dyn Fn() -> bool + Send + Sync>;
 
 /// The one MCP server name every ACP session sees.
 pub(crate) const SERVER_NAME: &str = "citrate";
@@ -80,6 +93,11 @@ const MAX_NAME_LEN: usize = 128;
 const MAX_SERVER_LEN: usize = 32;
 const MAX_SESSION_KEY: usize = 128;
 const MAX_CONNECTIONS: usize = 32;
+/// The most requests one session runs at once (review P3-5: one agent's calls cannot starve the
+/// other sessions of the [`MAX_CONNECTIONS`]).
+pub(crate) const MAX_PER_SESSION: usize = 4;
+/// Why a node tool is refused while the member's node MCP switch is off.
+const NODE_OFF: &str = "node tools are off: the member's node MCP setting is off";
 const SOCKET_TIMEOUT: Duration = Duration::from_secs(15);
 /// Shown as the caller in the node core's call log (never on a card: the caller is read-only).
 const CALLER_LABEL: &str = "Agent session (gateway)";
@@ -151,6 +169,8 @@ struct Record {
 struct Bearers {
     records: Mutex<Vec<Record>>,
     mints: AtomicU64,
+    /// 16 hex, drawn at the first mint: this gateway's run in every caller id.
+    boot: OnceLock<String>,
 }
 
 impl Bearers {
@@ -168,6 +188,13 @@ impl Bearers {
         rand::rngs::OsRng
             .try_fill_bytes(&mut *raw)
             .map_err(|e| format!("gateway: no randomness for a bearer: {e}"))?;
+        if self.boot.get().is_none() {
+            let mut b = [0u8; 8];
+            rand::rngs::OsRng
+                .try_fill_bytes(&mut b)
+                .map_err(|e| format!("gateway: no randomness for a boot id: {e}"))?;
+            let _ = self.boot.set(hex::encode(b));
+        }
         let mut hexed = zeroize::Zeroizing::new([0u8; 64]);
         hex::encode_to_slice(raw.as_slice(), &mut *hexed).map_err(|e| format!("gateway: {e}"))?;
         let mut text = String::with_capacity(BEARER_PREFIX.len() + hexed.len());
@@ -192,14 +219,16 @@ impl Bearers {
         Ok(bearer)
     }
 
-    /// The caller `presented` belongs to (`gw:<session>:<nonce>`) and its session key. Every
-    /// record is compared, with no early exit.
+    /// The caller `presented` belongs to (`gw:<session>:<boot>.<nonce>`) and its session key.
+    /// Every record is compared, with no early exit.
     fn verify(&self, presented: &str) -> Option<(String, String)> {
         let digest: [u8; 32] = Sha256::digest(presented.as_bytes()).into();
+        let boot = self.boot.get().map(String::as_str).unwrap_or("");
         let mut hit = None;
         for r in self.lock().iter() {
             if ct_eq(&r.digest, &digest) {
-                hit = Some((format!("gw:{}:{}", r.session, r.nonce), r.session.clone()));
+                let caller = format!("gw:{}:{boot}.{}", r.session, r.nonce);
+                hit = Some((caller, r.session.clone()));
             }
         }
         hit
@@ -213,10 +242,31 @@ impl Bearers {
     }
 }
 
-/// The gateway: the node MCP core it calls in process and the session bearers.
+/// The gateway: the node MCP core it calls in process, the member's node MCP switch, the session
+/// bearers and each session's running requests.
 pub(crate) struct McpGateway {
     core: Arc<McpCore>,
+    node_on: NodeToggle,
     bearers: Bearers,
+    running: Mutex<HashMap<String, usize>>,
+}
+
+/// One running request of a session, given back when dropped.
+struct Running<'a> {
+    gw: &'a McpGateway,
+    session: String,
+}
+
+impl Drop for Running<'_> {
+    fn drop(&mut self) {
+        let mut g = self.gw.running.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(n) = g.get_mut(&self.session) {
+            *n = n.saturating_sub(1);
+            if *n == 0 {
+                g.remove(&self.session);
+            }
+        }
+    }
 }
 
 fn rpc_result(id: &Value, result: Value) -> Value {
@@ -254,11 +304,31 @@ fn host_ok(host: &str, port: u16) -> bool {
 }
 
 impl McpGateway {
-    pub(crate) fn new(core: Arc<McpCore>) -> Self {
+    pub(crate) fn new(core: Arc<McpCore>, node_on: NodeToggle) -> Self {
         McpGateway {
             core,
+            node_on,
             bearers: Bearers::default(),
+            running: Mutex::new(HashMap::new()),
         }
+    }
+
+    fn node_on(&self) -> bool {
+        (self.node_on)()
+    }
+
+    /// A running-request slot of `session`, or `None` when it runs [`MAX_PER_SESSION`] already.
+    fn enter(&self, session: &str) -> Option<Running<'_>> {
+        let mut g = self.running.lock().unwrap_or_else(|e| e.into_inner());
+        let n = g.entry(session.to_string()).or_insert(0);
+        if *n >= MAX_PER_SESSION {
+            return None;
+        }
+        *n += 1;
+        Some(Running {
+            gw: self,
+            session: session.to_string(),
+        })
     }
 
     pub(crate) fn core(&self) -> &Arc<McpCore> {
@@ -307,6 +377,9 @@ impl McpGateway {
                 "Bearer realm=\"citrate-gateway\"".into(),
             ));
             return r;
+        };
+        let Some(_running) = self.enter(&caller.1) else {
+            return plain(429, "this session has too many requests running; retry");
         };
         let json_ct = req
             .headers
@@ -384,6 +457,7 @@ impl McpGateway {
                 )
             }
             "ping" => rpc_result(&id, json!({})),
+            "tools/list" if !self.node_on() => rpc_result(&id, json!({"tools": []})),
             "tools/list" => {
                 let ask = json!({"jsonrpc": "2.0", "id": id, "method": "tools/list"});
                 let mut reply = self.core.dispatch(&ctx, &ask)?;
@@ -413,6 +487,9 @@ impl McpGateway {
                 let Some(def) = name.and_then(node_read_tool) else {
                     return Some(rpc_error(&id, INVALID_PARAMS, "unknown tool"));
                 };
+                if !self.node_on() {
+                    return Some(rpc_error(&id, INVALID_PARAMS, NODE_OFF));
+                }
                 let args = params
                     .and_then(|p| p.get("arguments"))
                     .cloned()
@@ -420,7 +497,12 @@ impl McpGateway {
                 // Rebuilt from the catalog's own name: nothing else of the client's message passes.
                 let ask = json!({"jsonrpc": "2.0", "id": id, "method": "tools/call",
                     "params": {"name": def.name, "arguments": args}});
-                self.core.dispatch(&ctx, &ask)?
+                let reply = self.core.dispatch(&ctx, &ask)?;
+                // Switched off while the call ran: the result is not delivered (it was a read).
+                if !self.node_on() {
+                    return Some(rpc_error(&id, INVALID_PARAMS, NODE_OFF));
+                }
+                reply
             }
             _ => rpc_error(&id, METHOD_NOT_FOUND, "method not found"),
         })

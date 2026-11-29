@@ -83,6 +83,12 @@ impl NodeMcpState {
         &self.shared
     }
 
+    /// The server's core (backend, inbox, call log), for the L1-WP16a gateway, which calls it in
+    /// process with a read-only caller. Nothing about the 47204 listener changes.
+    pub(crate) fn core(&self) -> Arc<McpCore> {
+        self.shared.core.clone()
+    }
+
     fn config_path(&self) -> Option<PathBuf> {
         self.dir.as_ref().map(|d| d.join("config.json"))
     }
