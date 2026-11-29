@@ -398,7 +398,7 @@ pub(crate) fn macro_shadows(sources: &[(String, String)]) -> Vec<String> {
 /// - an absolute path, any `..` segment, or a character outside `[A-Za-z0-9_./-]` (a backslash,
 ///   a drive or stream `:`);
 /// - inside a macro body or call (`name!(..)`, `macro_rules! name {..}`, `macro name(..) {..}`; not
-///   `if !x {..}`): a `mod`, a `path =` and a `${..}` expression; anywhere: an attribute holding a
+///   `if !x {..}`): a `mod`, a `path =`, a `${..}` expression, and an `include` or `macro_rules`; anywhere: an attribute holding a
 ///   `$` (review of #1020, B1 and B2: text the scan cannot expand must not build a mount). The
 ///   `mod` rule alone closes the stable forms; the other two are kept as narrower guards;
 /// - a target that is not a `.rs` file (a directory, `.inc`, `.txt`);
@@ -561,6 +561,15 @@ fn path_mount_problems(file: &str, src: &str) -> Vec<String> {
                     if matches!(tts.get(g), Some(TokenTree::Group(_))) {
                         macro_groups.push(g);
                     }
+                }
+                // Round 5: a macro can take `include` or `macro_rules` from its caller as plain
+                // tokens (with the `!` or the name as another token) and run it on its own text,
+                // so neither is written inside a macro body or call. Every include in the tree is
+                // a direct `include!` in a test module, and every macro_rules is top level.
+                if in_macro && (i == "include" || i == "macro_rules") {
+                    out.push(format!(
+                        "{file}: `{i}` inside a macro body or call (the macro can run it on text the scan never reads)"
+                    ));
                 }
                 if in_macro && i == "mod" {
                     out.push(format!(
