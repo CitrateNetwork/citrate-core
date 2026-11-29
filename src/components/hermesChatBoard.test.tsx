@@ -181,6 +181,10 @@ describe("board 01 Hermes chat", () => {
     store.setState({ chatMsgs: [you("Network status"), agent({ text: "Your node is synced.", run: doneRun(), model: "Local 8B" })] });
     render();
     expect(q("run-timeline")?.textContent).toContain("Worked for 6.0 s");
+    // L4-WP16: a finished run starts collapsed; opening it shows every step, closing hides them.
+    expect(qa("run-step")).toHaveLength(0);
+    expect(q("run-toggle")?.getAttribute("aria-expanded")).toBe("false");
+    act(() => q("run-toggle")!.click());
     expect(qa("run-step")).toHaveLength(4);
     act(() => q("run-toggle")!.click());
     expect(qa("run-step")).toHaveLength(0);
@@ -189,6 +193,17 @@ describe("board 01 Hermes chat", () => {
     expect(receipts[0]).toContain("Read this node's status");
     expect(receipts[0]).toContain("at block 1,204,311 (this node)");
     expect(host.textContent).toContain("Agent · Local 8B");
+  });
+
+  it("L4-WP16: a refused step stays visible while the finished run is collapsed", () => {
+    let r = liveRun();
+    r = runToolEnd(r, "c1", "fl_round_plan", "denied", "declined: not allowed here", 3300);
+    store.setState({ chatMsgs: [you("Plan a round"), agent({ text: "I could not plan it.", run: runEnd(r, "answered", 6000) })] });
+    render();
+    expect(q("run-toggle")?.getAttribute("aria-expanded")).toBe("false");
+    const shown = qa("run-step");
+    expect(shown.map((s) => s.dataset.state)).toEqual(["refused"]);
+    expect(q("run-timeline")?.textContent).toContain("not allowed here");
   });
 
   it("Unavailable: a chain read that does not report its block shows a dash with the reason, never 0", () => {
