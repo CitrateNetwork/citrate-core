@@ -609,6 +609,128 @@ fn slack_v2_user_takes_the_user_scopes_in_scope_comma_joined() {
     );
 }
 
+fn slack_request() -> (Arc<Net>, AuthRequest) {
+    let net = Net::new();
+    serve(
+        &net,
+        SLACK_MCP,
+        SLACK_WWW,
+        SLACK_PRM_URL,
+        SLACK_PRM,
+        SLACK_AS_URL,
+        SLACK_AS,
+    );
+    let d = discover(&NetHttp(net.clone()), &url(SLACK_MCP), &fixed_metadata).unwrap();
+    let client = resolve(&NetHttp(net.clone()), &vault(), &d.auth_server, &d.resource).unwrap();
+    (net, begin(d, client))
+}
+
+#[test]
+fn a_slack_relay_user_token_connects() {
+    let (net, req) = slack_request();
+    let v = vault();
+    let relay = Relay::answering(vec![Ok(slack_token_json(
+        "s",
+        Some("search:read.public,channels:read,channels:history,users:read"),
+    ))]);
+    let done = complete(
+        &NetHttp(net.clone()),
+        &v,
+        Some(&relay),
+        "slack",
+        &req,
+        cb(&req, ""),
+    )
+    .unwrap();
+    assert_eq!(done.client_kind, "relay");
+    assert!(!done.limited);
+    let rec = store::read(&v, "slack").unwrap();
+    assert_eq!(rec.access_token.expose(), format!("at-{MARK}-s"));
+    assert_eq!(relay.calls().len(), 1, "no revoke for a stored grant");
+    // The same answer is not a usable type for any other client.
+    assert!(parse_grant(200, &slack_token_json("s", None)).is_err());
+    assert!(parse_grant_for(&cimd(), 200, &slack_token_json("s", None)).is_err());
+    assert!(parse_grant_for(&req.client, 200, &slack_token_json("s", None)).is_ok());
+}
+
+#[test]
+fn a_user_token_type_for_another_client_is_refused_and_revoked() {
+    // GitHub's fixed relay row: a "user" answer is not a Bearer token for it.
+    let net = Net::new();
+    net.on(GITHUB_MCP, 401, Some(GITHUB_WWW), "");
+    net.on(GITHUB_PRM_URL, 200, None, GITHUB_PRM);
+    let v = vault();
+    let d = discover(&NetHttp(net.clone()), &url(GITHUB_MCP), &fixed_metadata).unwrap();
+    let client = resolve(&NetHttp(net.clone()), &v, &d.auth_server, &d.resource).unwrap();
+    let req = begin(d, client);
+    let relay = Relay::answering(vec![
+        Ok(slack_token_json("gh", Some("repo"))),
+        Ok("{\"revoked\":true}".into()),
+        Ok("{\"revoked\":true}".into()),
+    ]);
+    let err = complete(
+        &NetHttp(net.clone()),
+        &v,
+        Some(&relay),
+        "github",
+        &req,
+        cb(&req, ""),
+    )
+    .unwrap_err();
+    assert_eq!(err, McpAuthError::TokenRejected(NOT_BEARER));
+    assert!(store::read(&v, "github").is_err(), "nothing stored");
+    let calls = relay.calls();
+    assert_eq!(calls.len(), 3);
+    assert_eq!(
+        calls[1].1,
+        crate::connections::oauth_client::relay::RelayOp::Revoke
+    );
+    let first: serde_json::Value = serde_json::from_str(&calls[1].2).unwrap();
+    let second: serde_json::Value = serde_json::from_str(&calls[2].2).unwrap();
+    assert_eq!(first["token"], format!("rt-{MARK}-gh"), "refresh first");
+    assert_eq!(second["token"], format!("at-{MARK}-gh"), "then access");
+    // A direct client's non-Bearer 2xx is revoked at its revocation endpoint the same way.
+    let net = Net::new();
+    serve(
+        &net,
+        NOTION_MCP,
+        NOTION_WWW,
+        NOTION_PRM_URL,
+        NOTION_PRM,
+        NOTION_AS_URL,
+        NOTION_AS,
+    );
+    let notion_token = "https://mcp.notion.com/token";
+    net.on(
+        notion_token,
+        200,
+        None,
+        &format!(
+            r#"{{"access_token":"at-{MARK}-m","refresh_token":"rt-{MARK}-m","token_type":"mac"}}"#
+        ),
+    );
+    let d = discover(&NetHttp(net.clone()), &url(NOTION_MCP), &fixed_metadata).unwrap();
+    let req = begin(d, cimd());
+    let err = complete(
+        &NetHttp(net.clone()),
+        &v,
+        None,
+        "notion",
+        &req,
+        cb(&req, "&iss=https://mcp.notion.com"),
+    )
+    .unwrap_err();
+    assert_eq!(err, McpAuthError::TokenRejected(NOT_BEARER));
+    assert!(store::read(&v, "notion").is_err());
+    let posts = net.sent_to(notion_token);
+    assert_eq!(posts.len(), 3, "exchange, then two revokes");
+    assert_eq!(posts[1].field("token_type_hint"), Some("refresh_token"));
+    assert_eq!(
+        posts[2].field("token"),
+        Some(format!("at-{MARK}-m").as_str())
+    );
+}
+
 #[test]
 fn a_granted_subset_is_stored_as_limited_with_the_missing_scopes() {
     let (net, d) = linear();
