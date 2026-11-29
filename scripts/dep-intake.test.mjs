@@ -363,9 +363,29 @@ describe("token-pasting macros (flags and K6 scans)", () => {
     ].join("\n");
 
   it("refuses paste or pastey as a direct dependency of a scanned crate, in any lock form", () => {
-    expect(scannedTokenPasting(lock(["paste"]))).toEqual(["citrate-core depends on paste directly"]);
-    expect(scannedTokenPasting(lock(["serde"], ["pastey 0.2.3"]))).toEqual(["citrate-core-kit depends on pastey directly"]);
+    expect(scannedTokenPasting(lock(["paste"]))).toEqual(["citrate-core depends on paste directly (reached from citrate-core)"]);
+    expect(scannedTokenPasting(lock(["serde"], ["pastey 0.2.3"]))).toEqual(["citrate-core-kit depends on pastey directly (reached from citrate-core-kit)"]);
     expect(scannedTokenPasting(lock(["paste 1.0.15 (registry+https://github.com/rust-lang/crates.io-index)"]))).toHaveLength(1);
+  });
+
+  it("a workspace crate the scanned crates depend on is judged too (it could re-export paste)", () => {
+    const text = lock(["citrate-components"]) + [
+      "[[package]]",
+      'name = "citrate-components"',
+      'version = "0.1.0"',
+      "dependencies = [",
+      ' "citrate-templates",',
+      "]",
+      "",
+      "[[package]]",
+      'name = "citrate-templates"',
+      'version = "0.1.0"',
+      "dependencies = [",
+      ' "paste",',
+      "]",
+      "",
+    ].join("\n");
+    expect(scannedTokenPasting(text)).toEqual(["citrate-templates depends on paste directly (reached from citrate-core)"]);
   });
 
   it("a transitive copy inside another crate is fine", () => {
