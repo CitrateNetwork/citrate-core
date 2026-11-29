@@ -1141,7 +1141,7 @@ pub async fn model_catalog_download(app: tauri::AppHandle, id: String) -> Result
         // L5-WP04: the licence (read at the commit) and the free space are checked before any
         // byte is requested; a licence that needs acceptance refuses until the member accepts.
         let license = license_for(&crate::oidc::UreqClient, &desc)?;
-        let commit = desc.revision.clone().unwrap_or_default();
+        let commit = pinned_revision(&desc)?;
         model_license::require_accepted(&models_dir, &desc.repo, &commit, &license)?;
         model_license::disk_preflight(
             crate::model::disk_free(&models_dir),
@@ -1328,6 +1328,15 @@ fn license_for(http: &dyn HttpClient, desc: &ModelDescriptor) -> Result<ModelLic
     }
 }
 
+/// The commit (or release tag) an acceptance is bound to. Every resolved descriptor carries one;
+/// one without it is refused, never bound to an empty commit that later revisions would share.
+fn pinned_revision(desc: &ModelDescriptor) -> Result<String, String> {
+    desc.revision
+        .clone()
+        .filter(|r| !r.is_empty())
+        .ok_or_else(|| format!("'{}' has no pinned revision, so its licence cannot be checked", desc.file))
+}
+
 /// The bytes still to download for `desc` (its size less a partial already on disk).
 fn remaining_bytes(dir: &std::path::Path, desc: &ModelDescriptor) -> u64 {
     let part = dir.join(format!("{}.part", local_file_name(&desc.file)));
@@ -1346,7 +1355,7 @@ pub fn preflight(
 ) -> Result<DownloadPreflight, String> {
     let desc = resolve_by_id_expecting(http, id, None, None)?;
     let license = license_for(http, &desc)?;
-    let commit = desc.revision.clone().unwrap_or_default();
+    let commit = pinned_revision(&desc)?;
     let license_key = model_license::license_key(&license);
     let sheet_id = model_license::require_accepted(dir, &desc.repo, &commit, &license)
         .is_err()
