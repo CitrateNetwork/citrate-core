@@ -120,6 +120,36 @@
       "supersededBy": [
         "L4-WP08"
       ]
+    },
+    {
+      "id": "L4-CH-4",
+      "lane": "L4",
+      "runner": "cargo",
+      "package": "citrate-core",
+      "filter": "comms::tests::",
+      "files": [
+        "src-tauri/src/comms_tests.rs"
+      ],
+      "covers": [
+        "src-tauri/src/comms.rs"
+      ],
+      "tests": [
+        "a_role_change_is_a_grant_role_request_with_the_daemon_role_name",
+        "owner_and_agent_are_not_grantable_from_the_role_control",
+        "groups_assign_role_routes_a_grant_role_request",
+        "add_member_request_serializes_and_added_response_parses",
+        "an_older_daemon_is_named_instead_of_a_serde_error",
+        "member_ipc_authenticates_and_round_trips_a_request",
+        "spec_env_carries_socket_bearerpath_seedpath_domain_never_inline",
+        "comms_seed_fails_closed_when_wallet_not_ready",
+        "ipc_round_trip_is_bounded_against_a_silent_daemon"
+      ],
+      "pins": "comms member-daemon bridge (surface mls-join-roles): role changes are GrantRole requests with the daemon's role names and owner/agent are never grantable from the role control; add-member and older-daemon answers parse or are named, never a raw serde error; member IPC is authenticated and bounded against a silent daemon; the daemon env carries socket, bearer and seed paths only, never inline secrets; the comms seed fails closed without a ready wallet",
+      "supersededBy": [
+        "L4-WP04",
+        "L4-WP05",
+        "L4-WP06"
+      ]
     }
   ],
   "supersedesByWp": {
@@ -130,10 +160,15 @@
       "L4-CH-1"
     ],
     "L4-WP04": [
-      "L4-CH-1"
+      "L4-CH-1",
+      "L4-CH-4"
+    ],
+    "L4-WP05": [
+      "L4-CH-4"
     ],
     "L4-WP06": [
-      "L4-CH-1"
+      "L4-CH-1",
+      "L4-CH-4"
     ],
     "L4-WP07": [
       "L4-CH-1"
