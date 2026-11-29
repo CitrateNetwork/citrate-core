@@ -2,8 +2,11 @@
 // row line (the commit and the companions). The inspection comes from `model_catalog_inspect`
 // (src-tauri/src/model_catalog.rs); these tests drive the pure view over its JSON shape.
 import { describe, it, expect } from "vitest";
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import type { CatalogHit, RepoInspection } from "../bridge/domains";
-import { catalogHitDetail, humanBytes, inspectionView, roleLabel } from "./inspect";
+import { catalogHitDetail, humanBytes, inspectionView, latestRequest, roleLabel } from "./inspect";
 
 const COMMIT = "8903cb408c7df39cde2ed15fac397e6d7be92951";
 
@@ -89,5 +92,55 @@ describe("catalogHitDetail (L5-WP03)", () => {
     expect(humanBytes(4_590_807_392)).toBe("4.6 GB");
     expect(humanBytes(15_053_092_064)).toBe("15 GB");
     expect(humanBytes(648)).toBe("1 MB");
+  });
+});
+
+describe("L5-WP03 the Details panel shows only the latest inspection", () => {
+  // Models.tsx opens one inspection at a time: Details on A then B, A answering last, must leave
+  // B shown; Close while a request is pending must not let its answer reopen the panel.
+  const deferred = <T,>() => {
+    let resolve!: (v: T) => void;
+    const promise = new Promise<T>((r) => (resolve = r));
+    return { promise, resolve };
+  };
+
+  it("an older answer that arrives last is dropped", async () => {
+    const gate = latestRequest();
+    const shown: string[] = [];
+    const a = deferred<string>();
+    const b = deferred<string>();
+    const run = async (p: Promise<string>) => {
+      const t = gate.begin();
+      const v = await p;
+      if (gate.isCurrent(t)) shown.push(v);
+    };
+    const ra = run(a.promise);
+    const rb = run(b.promise);
+    b.resolve("B");
+    await rb;
+    a.resolve("A");
+    await ra;
+    expect(shown).toEqual(["B"]);
+  });
+
+  it("closing while a request is pending drops its answer", async () => {
+    const gate = latestRequest();
+    const a = deferred<string>();
+    const t = gate.begin();
+    gate.cancel();
+    a.resolve("A");
+    await a.promise;
+    expect(gate.isCurrent(t)).toBe(false);
+    expect(gate.isCurrent(gate.begin())).toBe(true);
+  });
+});
+
+describe("L5-WP03 Models.tsx gates the Details panel", () => {
+  it("every inspection answer and Close go through the latest-request gate", () => {
+    const src = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "..", "surfaces", "Models.tsx"), "utf8");
+    const show = src.slice(src.indexOf("const showDetails"), src.indexOf("const runSearch"));
+    expect(show).toContain("begin()");
+    expect(show.match(/isCurrent\(/g)?.length ?? 0).toBeGreaterThanOrEqual(2);
+    expect(src).toMatch(/onClick=\{\(\) => \{[^}]*cancel\(\)[^}]*setInspection\(null\)/);
   });
 });

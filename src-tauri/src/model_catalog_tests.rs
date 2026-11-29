@@ -866,3 +866,180 @@ fn a_catalog_hit_serializes_as_the_descriptor_plus_companions() {
     let gh = CatalogHit { model: hits[0].model.clone(), companions: Vec::new() };
     assert!(serde_json::to_value(&gh).expect("json").get("companions").is_none());
 }
+
+// ---- L5-WP03 review fixes: path syntax, recursive tree, adapters, the lock, ------------------
+
+#[test]
+fn github_ids_and_assets_with_path_syntax_are_refused() {
+    // A GitHub asset segment is one plain file name on every OS: a backslash, a drive or a
+    // rooted path (Windows), a hidden file or a traversal never maps to a file in the models dir.
+    for bad in [
+        "github:o/r/..\\evil.gguf@v1",
+        "github:o/r/C:\\evil.gguf@v1",
+        "github:o/r/C:evil.gguf@v1",
+        "github:o/r/\\\\srv\\share\\evil.gguf@v1",
+        "github:o/r/.hidden.gguf@v1",
+        "github:o/r/evil.bin@v1",
+        "github:o/r/..@v1",
+        "github:o/r/x\0.gguf@v1",
+        "github:o/r/m.gguf@../v1",
+        "github:o/r/m.gguf@v1\\x",
+    ] {
+        assert!(model_file_from_id(bad).is_err(), "{bad:?}");
+    }
+    assert_eq!(model_file_from_id("github:o/r/m.gguf@v1.0").unwrap(), "m.gguf");
+    // A release asset whose name is not a plain file name is skipped, sidecar or not.
+    let sha = hex64('c');
+    let releases = r#"[{"tag_name":"v1","assets":[
+        {"name":"..\\evil.gguf","size":1},{"name":"..\\evil.gguf.sha256","size":1},
+        {"name":"C:evil.gguf","size":1},{"name":"C:evil.gguf.sha256","size":1},
+        {"name":"ok.gguf","size":1},{"name":"ok.gguf.sha256","size":1}
+    ]},{"tag_name":"../v2","assets":[{"name":"t.gguf","size":1},{"name":"t.gguf.sha256","size":1}]}]"#;
+    let http = FixtureHttp::new(&[("releases/download/", sha.as_str()), ("api.github.com", releases)]);
+    let out = github_releases(&http, "o/r", None).expect("resolves");
+    assert_eq!(out.iter().map(|d| d.file.as_str()).collect::<Vec<_>>(), vec!["ok.gguf"]);
+}
+
+#[test]
+fn tripwire_the_download_reads_no_marker_before_the_id_resolves() {
+    // The download command resolves the id first; the marker is read only under the file's
+    // download lock (download_tracked's claim), never from a name taken from the raw id.
+    let src = include_str!("model_catalog.rs");
+    let f = &src[src.find("pub async fn model_catalog_download(").expect("fn")..];
+    let f = &f[..f.find("\n}\n").expect("ends")];
+    assert!(!f.contains("expected_sha_for("), "no marker read in the command body");
+    assert!(!f.contains("model_file_from_id("), "no file name from the raw id");
+    let t = &src[src.find("pub(crate) fn download_tracked(").expect("fn")..];
+    let t = &t[..t.find("\n}\n").expect("ends")];
+    let claim = t.find("|| {").expect("claim");
+    let check = t.find("refuse_changed_sha(").expect("check under the lock");
+    let write = t.find("write_download_marker_pinned(").expect("write");
+    assert!(claim < check && check < write, "lock, check, then write");
+}
+
+#[test]
+fn a_changed_sha_is_refused_under_the_lock_and_the_partial_is_kept() {
+    let dir = catalog_tmp("changed-sha");
+    std::fs::create_dir_all(&dir).unwrap();
+    let body = gguf_body(7);
+    let desc = tiny_descriptor("hf:org/repo/tiny.gguf@0123456789abcdef0123456789abcdef01234567", &body);
+    // Another request began this file against another sha and left its partial behind.
+    let other = hex64('d');
+    write_download_marker_pinned(&dir, "tiny.gguf", &desc.id, body.len() as u64, Some(&other)).unwrap();
+    std::fs::write(dir.join("tiny.gguf.part"), &body[..8]).unwrap();
+    let marker = std::fs::read(marker_path(&dir, "tiny.gguf")).unwrap();
+    let probe = MarkerProbe { dir: dir.clone(), body: body.clone(), seen: Default::default() };
+    let err = download_tracked(&dir, &desc.id, &desc, Box::new(probe), |_, _| {}).unwrap_err();
+    assert!(err.contains("different checksum"), "{err}");
+    assert_eq!(std::fs::read(marker_path(&dir, "tiny.gguf")).ok(), Some(marker), "marker untouched");
+    assert_eq!(std::fs::read(dir.join("tiny.gguf.part")).ok(), Some(body[..8].to_vec()), "partial untouched");
+    // The same sha resumes and verifies.
+    write_download_marker_pinned(&dir, "tiny.gguf", &desc.id, body.len() as u64, Some(&desc.sha256)).unwrap();
+    let probe = MarkerProbe { dir: dir.clone(), body, seen: Default::default() };
+    download_tracked(&dir, &desc.id, &desc, Box::new(probe), |_, _| {}).expect("same sha resumes");
+    assert!(crate::model::is_file_ready(&dir, "tiny.gguf"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn tree_page_url(repo: &str, commit: &str) -> String {
+    format!("https://huggingface.co/api/models/{repo}/tree/{commit}?recursive=true&limit=1000")
+}
+
+#[test]
+fn the_tree_is_read_recursively_at_the_commit() {
+    let repo = "acme/nested";
+    // A recursive listing names the directory and every file under it.
+    let tree = format!(
+        r#"[{{"type":"directory","path":"Q4","size":0}},{},{},{}]"#,
+        lfs("Q4/nested-Q4_0.gguf", &hex64('a'), 10),
+        lfs("Q4/mmproj-nested-F16.gguf", &hex64('b'), 5),
+        plain("code/sub/modeling_x.py")
+    );
+    let http = Routes::new(vec![
+        (info_url(repo), Ok(facts(repo, COMMIT_B, ""))),
+        (tree_page_url(repo, COMMIT_B), Ok(tree)),
+    ]);
+    let hits = hf_files(&http, repo, COMMIT_B, None).expect("tree");
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].model.file, "Q4/nested-Q4_0.gguf");
+    assert_eq!(hits[0].companions.len(), 1);
+    let d = resolve_by_id(&http, &format!("hf:{repo}/Q4/nested-Q4_0.gguf@{COMMIT_B}"), None).expect("nested");
+    assert_eq!(d.sha256, hex64('a'));
+    let ins = inspect(&http, repo, None, false, 1).expect("inspects");
+    assert!(ins.custom_code, "a .py in a subdirectory is code");
+    assert!(http.seen().iter().filter(|u| u.contains("/tree/")).all(|u| u == &tree_page_url(repo, COMMIT_B)), "{:?}", http.seen());
+}
+
+#[test]
+fn a_full_tree_page_is_reported_incomplete() {
+    let repo = "acme/huge";
+    let mut entries: Vec<String> = (0..999).map(|i| plain(&format!("shard/f{i}.json"))).collect();
+    entries.push(lfs("huge-Q4_0.gguf", &hex64('a'), 10));
+    let http = Routes::new(vec![
+        (info_url(repo), Ok(facts(repo, COMMIT_B, ""))),
+        (tree_page_url(repo, COMMIT_B), Ok(format!("[{}]", entries.join(",")))),
+    ]);
+    // A full page may have more files after it: the inspection says it could not check them all.
+    let ins = inspect(&http, repo, None, false, 1).expect("inspects");
+    assert!(ins.warnings.iter().any(|w| w.contains("more than 1000 files")), "{:?}", ins.warnings);
+    // A file the page does not list is "not listed", not "not found".
+    let err = resolve_by_id(&http, &format!("hf:{repo}/later.gguf@{COMMIT_B}"), None).expect_err("not listed");
+    assert!(err.contains("more than 1000 files"), "{err}");
+    // A file on the page still resolves.
+    assert!(resolve_by_id(&http, &format!("hf:{repo}/huge-Q4_0.gguf@{COMMIT_B}"), None).is_ok());
+}
+
+/// A GGUF v3 header whose only key is `general.type = <ty>` (tensor count 0).
+fn typed_gguf(ty: &str) -> Vec<u8> {
+    let mut b = b"GGUF".to_vec();
+    b.extend_from_slice(&3u32.to_le_bytes());
+    b.extend_from_slice(&0u64.to_le_bytes());
+    b.extend_from_slice(&1u64.to_le_bytes());
+    for s in ["general.type"] {
+        b.extend_from_slice(&(s.len() as u64).to_le_bytes());
+        b.extend_from_slice(s.as_bytes());
+    }
+    b.extend_from_slice(&8u32.to_le_bytes()); // string
+    b.extend_from_slice(&(ty.len() as u64).to_le_bytes());
+    b.extend_from_slice(ty.as_bytes());
+    b
+}
+
+#[test]
+fn an_adapter_named_like_weights_is_never_offered_or_served() {
+    // Adapter names: a `lora` or `adapter` name part.
+    for p in ["gemma-lora-F16.gguf", "my_adapter-Q8_0.gguf", "Q4/x.LoRA.gguf"] {
+        assert_eq!(classify_role(p, None), FileRole::Adapter, "{p}");
+    }
+    assert_eq!(classify_role("explorer-Q4_0.gguf", None), FileRole::Weights);
+    let repo = "acme/lora";
+    let tree = format!("[{}]", lfs("gemma-lora-F16.gguf", &hex64('a'), 10));
+    let http = Routes::new(vec![(tree_page_url(repo, COMMIT_B), Ok(tree))]);
+    assert!(hf_files(&http, repo, COMMIT_B, None).expect("tree").is_empty());
+    let err = resolve_by_id(&http, &format!("hf:{repo}/gemma-lora-F16.gguf@{COMMIT_B}"), None).expect_err("adapter");
+    assert!(err.contains("adapter"), "{err}");
+
+    // An adapter whose file name looks like weights: its header says so once its bytes are
+    // verified, and the download reports it as an adapter, never as a ready model to select.
+    let dir = catalog_tmp("adapter-header");
+    std::fs::create_dir_all(&dir).unwrap();
+    let body = typed_gguf("adapter");
+    let desc = tiny_descriptor("hf:org/repo/tiny.gguf", &body);
+    let probe = MarkerProbe { dir: dir.clone(), body: body.clone(), seen: Default::default() };
+    let err = download_tracked(&dir, &desc.id, &desc, Box::new(probe), |_, _| {}).unwrap_err();
+    assert!(err.contains("adapter"), "{err}");
+    assert!(!marker_path(&dir, "tiny.gguf").exists());
+    // Selecting it as the base model is refused by its header; weights and an untyped GGUF pass.
+    let err = refuse_non_base(&dir.join("tiny.gguf")).unwrap_err();
+    assert!(err.contains("adapter"), "{err}");
+    std::fs::write(dir.join("p.gguf"), typed_gguf("mmproj")).unwrap();
+    assert!(refuse_non_base(&dir.join("p.gguf")).unwrap_err().contains("projector"));
+    std::fs::write(dir.join("w.gguf"), typed_gguf("model")).unwrap();
+    assert!(refuse_non_base(&dir.join("w.gguf")).is_ok());
+    std::fs::write(dir.join("u.gguf"), gguf_body(1)).unwrap();
+    assert!(refuse_non_base(&dir.join("u.gguf")).is_ok(), "an unreadable header is left to the serve path");
+    let src = include_str!("model_catalog.rs");
+    let sel = &src[src.find("pub fn model_catalog_select_sync(").expect("fn")..];
+    assert!(sel[..sel.find("\n}\n").expect("ends")].contains("refuse_non_base("), "select checks the header");
+    let _ = std::fs::remove_dir_all(&dir);
+}

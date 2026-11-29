@@ -77,7 +77,7 @@ mod lq_l5_catalog {
     }
 
     fn tree_at_commit() -> String {
-        format!("https://huggingface.co/api/models/{REPO}/tree/{COMMIT}")
+        format!("https://huggingface.co/api/models/{REPO}/tree/{COMMIT}?recursive=true&limit=1000")
     }
 
     impl HttpClient for Recording {
