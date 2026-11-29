@@ -21,6 +21,9 @@ macro_rules! v60_commands_l4 {
             comms::groups_offboard,
             comms::groups_send,
             comms::groups_messages,
+            // L4-WP07b: durable names (citrate-comms L4-WP05).
+            comms::groups_set_name,
+            comms::groups_set_nick,
             // L4-WP03: sealed group history (D16).
             lanes::l4::groups_history::groups_history_load,
             lanes::l4::groups_history::groups_history_append,
