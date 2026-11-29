@@ -1,33 +1,37 @@
-//! CX-S6.4 (lane s6) — the Hermes code-task routing surface, under the HIC model.
+//! CX-S6.4 (lane s6), revised by L2-WP03: the Hermes code-task routing surface, under the HIC model.
 //!
-//! HIC (Human In Control) is the federation-wide, normative standard (citrate-quorum
-//! `04_HIC_MODEL.md`): HIC-0 observes, **HIC-1 pauses every action for the human**, HIC-2 is
-//! budgeted autonomy under a grant, HIC-X is ungoverned/quarantined. A Hermes agent is keyless and
-//! runs each effect at **HIC-1** — the human decides every one. The two effect shapes differ only in
-//! the MECHANISM of that HIC-1 decision:
+//! HIC (Human In Control) is the federation-wide, normative standard: citrate-federation
+//! `.agentile/planset/2026-07-22-citrate-quorum/04_HIC_MODEL.md` as amended by
+//! `ADR-2026-11-27-hic3-sandboxed-autonomy.md`. HIC-0 observes (read only, propose nothing),
+//! **HIC-1 pauses every action for the human**, HIC-2 is budgeted autonomy inside an envelope,
+//! HIC-3 is sandboxed autonomy (free inside the OS sandbox and the session worktree; nothing leaves
+//! until the human reviews it), and HIC-X is a quarantine Core detects, never a setting.
 //!
-//! - a **chain effect** (carries `to` + `data`) → the [`SignatureCeremony`](crate::ceremony) (S6.3):
-//!   the HIC-1 decision is a real signature the human makes; the agent holds no key.
-//! - a **code / shell task** (a WASM-capsule skill or an `agent-code` tool: file ops, shell_exec) →
-//!   a HIC-1 **control decision** (`/approvals/approve|reject`): the human lets it proceed or aborts
-//!   it. No signature is involved, and there is NO auto-run for code — the only budgeted-autonomy
-//!   (HIC-2) relaxation in this design is chain-only (SessionBudget). Every code/shell task stops for
-//!   an explicit human decision. The capsule sandbox (wasmtime 64 MiB + the armed epoch deadline) is
-//!   the isolation; HIC-1 is the authorization.
+//! The policy engine that decides by level is `crate::lanes::l2::hic` (L2-WP03). It is implemented
+//! but not wired: until the level store (L2-WP04) and its callers land, a Hermes agent is keyless
+//! and runs each effect at **HIC-1**, the human deciding every one. The two effect shapes differ
+//! only in the MECHANISM of that HIC-1 decision:
 //!
-//! This module is the single place that classifies an approval into the frozen `AgentHarnessDomain`
-//! kind (`"chain" | "code" | "shell"`) and its HIC-1 resolution route, so the surface + UI agree.
+//! - a **chain effect** (carries `to` + `data`) goes to the [`SignatureCeremony`](crate::ceremony)
+//!   (S6.3): the decision is a real signature the human makes; the agent holds no key. That stays
+//!   true at every level (04 L-1): the engine never allows a chain effect.
+//! - a **code / shell task** (a WASM-capsule skill or an `agent-code` tool: file ops, shell_exec)
+//!   is an HIC-1 **control decision** (`/approvals/approve|reject`): the human lets it proceed or
+//!   aborts it. No signature is involved and, today, nothing auto-runs. The capsule sandbox
+//!   (wasmtime 64 MiB + the armed epoch deadline) is the isolation; HIC-1 is the authorization.
 //!
-//! NOTE FOR FUTURE DEVELOPERS — terminology. **HIC-1 is this federation's standard for what the
-//! wider industry (and some upstream/vendored code, e.g. agent-core's `hitl` module) calls
-//! "human-in-the-loop" (HITL).** We use **HIC (Human In Control)** deliberately: it centers the
-//! human's authority over the action, not a "loop" the human is a cog in — and it avoids a term we
-//! find both belittling and, written down, uncomfortably close to another word. When you see "HITL"
-//! anywhere, read it as HIC-1 and prefer HIC in new code, docs, and UI. The graded model
-//! (HIC-0 observe · HIC-1 every action stops for the human · HIC-2 budgeted autonomy under a grant ·
-//! HIC-X ungoverned/quarantined) is normative federation-wide — see citrate-quorum `04_HIC_MODEL.md`.
+//! This module classifies an approval into the frozen `AgentHarnessDomain` kind
+//! (`"chain" | "code" | "shell"`), which the UI reads to pick its HIC-1 control, and maps that kind
+//! to the engine's `ActionClass` ([`action_class`]).
+//!
+//! NOTE FOR FUTURE DEVELOPERS: terminology. **HIC-1 is this federation's standard for what the
+//! wider industry (and some upstream or vendored code, e.g. agent-core's `hitl` module) calls
+//! "human-in-the-loop".** We use **HIC (Human In Control)** deliberately: it centers the human's
+//! authority over the action, not a "loop" the human is a cog in. When you see the other term
+//! anywhere, read it as HIC-1 and prefer HIC in new code, docs and UI.
 
 use super::PendingApproval;
+use crate::lanes::l2::hic::action::ActionClass;
 
 /// The `AgentHarnessDomain` kind for an approval — and, by that kind, its HIC-1 route:
 ///
@@ -35,11 +39,12 @@ use super::PendingApproval;
 ///   SignatureCeremony (S6.3).
 /// - `"shell"` / `"code"` → the human's HIC-1 decision is an explicit **approve/reject** (no
 ///   signature); a task naming a shell tool is surfaced as `shell` so the UI can warn louder
-///   (shell_exec is the highest-risk `agent-code` tool). There is no auto-run for code — the only
-///   budgeted-autonomy (HIC-2) relaxation in this design is chain-only (SessionBudget).
+///   (shell_exec is the highest-risk `agent-code` tool). Nothing auto-runs today: the engine's
+///   HIC-2 envelope and HIC-3 sandbox paths are not wired yet (L2-WP04 onward).
 ///
 /// The UI reads this single string to pick the right HIC-1 control; the route is derivable from it,
-/// so it is the one source of truth (no parallel Rust enum to drift).
+/// so it is the one source of truth. The engine's class is derived from it ([`action_class`]),
+/// never stored beside it.
 pub fn classify_kind(a: &PendingApproval) -> &'static str {
     if a.to.is_some() && a.data.is_some() {
         return "chain";
@@ -49,6 +54,19 @@ pub fn classify_kind(a: &PendingApproval) -> &'static str {
         "shell"
     } else {
         "code"
+    }
+}
+
+/// The engine's class for an approval's kind: `chain` is a chain transaction proposal (always the
+/// ceremony), `shell` a shell command, and `code` any other agent tool, judged as an MCP write
+/// because the kind does not say what the tool touches (the strictest non-chain class: it is never
+/// free at HIC-3). Not called by the running app yet (the engine is not wired).
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn action_class(a: &PendingApproval) -> ActionClass {
+    match classify_kind(a) {
+        "chain" => ActionClass::ChainTxPropose,
+        "shell" => ActionClass::ShellExec,
+        _ => ActionClass::McpWrite,
     }
 }
 
@@ -102,6 +120,23 @@ mod tests {
             "code",
             "HIC-1 control decision (approve/reject)"
         );
+    }
+
+    #[test]
+    fn each_kind_maps_to_the_engine_class() {
+        let chain = approval("cap::eth-send", Some("0xabc"), Some("0x01"));
+        assert_eq!(action_class(&chain), ActionClass::ChainTxPropose);
+        assert_eq!(
+            action_class(&approval("shell_exec", None, None)),
+            ActionClass::ShellExec
+        );
+        assert_eq!(
+            action_class(&approval("file_write", None, None)),
+            ActionClass::McpWrite
+        );
+        // A `to` without `data` is not a chain effect by kind; it stays the strict code class.
+        let half = approval("cap::eth-send", Some("0xabc"), None);
+        assert_eq!(action_class(&half), ActionClass::McpWrite);
     }
 
     #[test]

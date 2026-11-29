@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "owner": "L2",
+  "base": "2e45f2da",
+  "about": "L2 characterization suites for lane L2 (HIC, sandbox and deploy), planset v060 lanes/L2_HIC_SANDBOX_DEPLOY.md section 4. Each suite pins today's behavior before an L2 work package changes the code around it. A later L2 PR that changes a pinned behavior names the suite and test it supersedes and replaces the assertion only with a stricter one, in a commit that says why.",
+  "suites": [
+    {
+      "id": "L2-CH-1",
+      "lane": "L2",
+      "runner": "cargo",
+      "package": "citrate-core",
+      "filter": "hermes::agent_tools::tests::",
+      "files": ["src-tauri/src/agent_tools.rs"],
+      "covers": ["src-tauri/src/agent_tools.rs"],
+      "tests": [
+        "a_chain_effect_is_classified_chain",
+        "a_shell_task_is_flagged_shell",
+        "a_plain_code_task_is_classified_code",
+        "normalize_rewrites_the_coarse_risk_level_to_the_domain_kind"
+      ],
+      "pins": "an approval carrying both to and data is the chain kind (signed in the SignatureCeremony); an id naming shell, exec or bash is the shell kind; any other approval is the code kind; normalize_kinds rewrites the sidecar's coarse risk level to that domain kind in place (L2-WP03 keeps classify_kind as the UI kind and only maps it to the engine's ActionClass)",
+      "keepsGreen": ["src-tauri/src/hermes_tests.rs"],
+      "supersededBy": ["L2-WP07"]
+    }
+  ]
+}

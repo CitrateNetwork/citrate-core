@@ -1,7 +1,7 @@
 // HUP-S8.2/S8.3 (US-8.1) — the fleet wizard view, one static render per state. Written red-first.
 import { describe, it, expect } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
-import { FleetWizardView, type FleetWizardHandlers } from "./FleetWizard";
+import { EPHEMERAL_KEY_NOTE, FleetWizardView, type FleetWizardHandlers } from "./FleetWizard";
 import { initialWizard, reduce, type WizardState, type WizardAction } from "./wizard";
 import type { FleetProbe, PairOffer, TailscaleView } from "../bridge/tauri/fleet";
 import { sampleReport } from "../shell/slices/tierTestReport";
@@ -173,6 +173,32 @@ describe("FleetWizardView", () => {
     expect(html).toContain("Tailscale is connected");
     expect(html).toContain("100.64.1.10");
     expect(html).toContain("linux-box");
+  });
+
+  it("pair step says when the link will not survive a restart (L7-WP02)", () => {
+    const show = (o: PairOffer) => render(st({ type: "probed", probe }, { type: "goto", step: "pair" }, { type: "offer", offer: o }));
+    expect(show({ ...offer, ephemeralKey: true })).toContain(EPHEMERAL_KEY_NOTE);
+    expect(show({ ...offer, ephemeralKey: false })).not.toContain('data-testid="fleet-ephemeral-key"');
+    expect(show(offer)).not.toContain('data-testid="fleet-ephemeral-key"');
+  });
+
+  it("connect step says where the Tailscale status was read from and shows MagicDNS names (L7-WP06)", () => {
+    const report: TailscaleView["report"] = {
+      state: "running",
+      version: "1.90",
+      selfHost: "studio",
+      selfIps: ["100.64.1.10"],
+      peers: [{ hostName: "linux-box", dnsName: "linux-box.example.ts.net", userLogin: "member@example.com", os: "linux", ips: ["100.64.1.11"], online: true }],
+    };
+    const viaCli = render(st({ type: "goto", step: "connect" }, { type: "tailscale", view: { report, guidance: [], via: "cli" } }));
+    expect(viaCli).toContain("Read through the Tailscale app.");
+    expect(viaCli).toContain("linux-box.example.ts.net");
+    const viaLocal = render(st({ type: "goto", step: "connect" }, { type: "tailscale", view: { report, guidance: [], via: "localapi" } }));
+    expect(viaLocal).toContain("Read from the Tailscale service on this machine.");
+    // Not found: nothing is claimed about where it was read; an older core without `via` says nothing either.
+    for (const view of [{ report, guidance: [], via: "none" as const }, { report, guidance: [] }]) {
+      expect(render(st({ type: "goto", step: "connect" }, { type: "tailscale", view }))).not.toContain('data-testid="fleet-ts-via"');
+    }
   });
 
   it("done step lists devices and says, per machine, whether its device link came across", () => {
