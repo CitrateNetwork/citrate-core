@@ -115,7 +115,8 @@ fn stub_host(root: &std::path::Path, keyring: Box<dyn Keyring>) -> NodeHost {
     )
     .with_startup_barrier(opened_barrier(), Duration::ZERO)
     .with_node_ports(Vec::new())
-    .with_owner_lock(paths.owner.clone());
+    .with_owner_lock(paths.owner.clone())
+    .refusing_mint_over_existing_data();
     let ipfs = IpfsManager::new(
         stub_ipfs(root),
         root.join("ipfs"),
@@ -336,6 +337,59 @@ fn exactly_one_process_owns_the_node_across_a_handover() {
     assert!(app.start().is_err(), "a member Stop keeps the service the owner");
     host.ipfs_stop();
     let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Under the service a keyring can answer "no entry" without meaning it (Linux before the
+/// member logs in, another Secret Service collection). Over a data dir that already holds
+/// encrypted node data that is a hold, never a fresh key (a new key would make the chain data
+/// unreadable); over a fresh dir it is a first run. (#626 review round 1, P2-1.)
+#[test]
+fn a_spurious_no_entry_never_mints_over_encrypted_data() {
+    struct Shared(std::sync::Arc<MemKeyring>);
+    impl Keyring for Shared {
+        fn get(&self, a: &str) -> Result<Option<Vec<u8>>, CustodyError> {
+            self.0.get(a)
+        }
+        fn set(&self, a: &str, s: &[u8]) -> Result<(), CustodyError> {
+            self.0.set(a, s)
+        }
+        fn delete(&self, a: &str) -> Result<(), CustodyError> {
+            self.0.delete(a)
+        }
+    }
+    let root = tmp_root("nomint");
+    let ring = std::sync::Arc::new(MemKeyring::default());
+    std::fs::create_dir_all(root.join("node")).unwrap();
+    std::fs::write(
+        root.join("node/encryption.meta"),
+        br#"{"cipher":"aes-256-gcm"}"#,
+    )
+    .unwrap();
+    let host = stub_host(&root, Box::new(Shared(ring.clone())));
+    host.tick();
+    let st = host.status();
+    assert_eq!(st.node.state, "stopped");
+    let hold = st.node_hold.unwrap_or_default();
+    assert!(hold.contains("waiting for the keyring"), "{hold}");
+    assert!(ring.0.lock().unwrap().is_empty(), "no key was minted");
+    host.ipfs_stop();
+    // A RocksDB file alone counts as data too.
+    let root2 = tmp_root("nomint2");
+    std::fs::create_dir_all(root2.join("node")).unwrap();
+    std::fs::write(root2.join("node/CURRENT"), "MANIFEST-000001\n").unwrap();
+    assert!(crate::node::holds_encrypted_data(&root2.join("node")));
+    // A fresh data dir is a first run: the key is minted and the node starts.
+    let root3 = tmp_root("mint");
+    let ring3 = std::sync::Arc::new(MemKeyring::default());
+    let fresh = stub_host(&root3, Box::new(Shared(ring3.clone())));
+    fresh.tick();
+    assert_ne!(fresh.status().node.state, "stopped");
+    assert!(!ring3.0.lock().unwrap().is_empty(), "a first run mints the key");
+    fresh.node_stop();
+    fresh.ipfs_stop();
+    for r in [root, root2, root3] {
+        let _ = std::fs::remove_dir_all(&r);
+    }
 }
 
 /// M2 (review): the app can clear the coinbase. It is forgotten on disk and in the node, the
