@@ -54,7 +54,7 @@ pub const OAUTH_LOOPBACK_PORT: u16 = 8975;
 pub const CODE_CHALLENGE_METHOD: &str = "S256";
 
 /// An MCP-connectable service.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Service {
     GitHub,
     GoogleDrive,
@@ -516,20 +516,25 @@ impl ConnectionListener {
         timeout: Duration,
         expected_state: &str,
     ) -> std::result::Result<CallbackParams, ConnError> {
-        match self.wait_for_flow_callback(timeout, expected_state)? {
-            FlowCallback::Code(cb) => Ok(cb),
-            FlowCallback::Error(_) => Err(ConnError::Declined),
-        }
+        self.wait_with(timeout, |target| {
+            match classify_callback(target, expected_state) {
+                Served::Code(cb) => Some((Ok(cb), CallbackPage::Authorized)),
+                Served::Declined => Some((Err(ConnError::Declined), CallbackPage::NotAuthorized)),
+                Served::Foreign => None,
+            }
+        })?
     }
 
-    /// [`Self::wait_for_callback`], keeping what an error callback said (L6-WP06): the MCP
-    /// flow tells a declined consent (`access_denied`) from a provider failure and checks the
-    /// RFC 9207 `iss` on both outcomes, so neither the `error` nor the `iss` is dropped here.
-    fn wait_for_flow_callback(
+    /// The listener loop behind [`Self::wait_for_callback`], with the request classifier passed
+    /// in (L6-WP06): `classify` maps a request target to the flow's outcome and the page shown,
+    /// or `None` for anything that is not this flow's callback (answered 400; the wait goes on).
+    /// The MCP flow passes its own parser (`mcp_auth::flow::parse_callback`), so it keeps a
+    /// callback's `error`, `iss` and any repeated field for its own checks.
+    fn wait_with<T>(
         self,
         timeout: Duration,
-        expected_state: &str,
-    ) -> std::result::Result<FlowCallback, ConnError> {
+        classify: impl Fn(&str) -> Option<(T, CallbackPage)>,
+    ) -> std::result::Result<T, ConnError> {
         self.listener
             .set_nonblocking(true)
             .map_err(|_| ConnError::Network)?;
@@ -540,8 +545,8 @@ impl ConnectionListener {
                     stream
                         .set_nonblocking(false)
                         .map_err(|_| ConnError::Network)?;
-                    if let Some(cb) = Self::serve_callback(stream, expected_state) {
-                        return Ok(cb);
+                    if let Some(out) = Self::serve_callback(stream, &classify) {
+                        return Ok(out);
                     }
                     // Not our callback — keep listening until the deadline.
                     if Instant::now() >= deadline {
@@ -559,24 +564,25 @@ impl ConnectionListener {
         }
     }
 
-    /// Parse the request; if it is THE callback (`code` + the expected `state`) write a
-    /// minimal close-the-tab page and return it; if it is the provider's error callback for
-    /// this flow, say nothing was connected and return it (with its `error` and `iss`);
-    /// otherwise answer 400 and return `None`.
-    fn serve_callback(mut stream: TcpStream, expected_state: &str) -> Option<FlowCallback> {
+    /// Parse the request; if `classify` says it is THE callback, write the minimal
+    /// close-the-tab page it names and return the outcome; otherwise answer 400.
+    fn serve_callback<T>(
+        mut stream: TcpStream,
+        classify: &impl Fn(&str) -> Option<(T, CallbackPage)>,
+    ) -> Option<T> {
         let served = match Self::read_request(&mut stream) {
-            Ok(target) => classify_flow_callback(&target, expected_state),
+            Ok(target) => classify(&target),
             Err(_) => None,
         };
-        let (status, body) = match &served {
-            Some(FlowCallback::Code(_)) => (
+        let (status, body) = match served.as_ref().map(|(_, page)| page) {
+            Some(CallbackPage::Authorized) => (
                 "200 OK",
                 "<!doctype html><meta charset=utf-8><title>Citrate Core</title>\
                  <body style=\"font-family:system-ui;padding:3rem;text-align:center\">\
                  <p>Connection authorized. You can close this tab and return to \
                  Citrate Core.</p>",
             ),
-            Some(FlowCallback::Error(_)) => (
+            Some(CallbackPage::NotAuthorized) => (
                 "200 OK",
                 "<!doctype html><meta charset=utf-8><title>Citrate Core</title>\
                  <body style=\"font-family:system-ui;padding:3rem;text-align:center\">\
@@ -593,7 +599,7 @@ impl ConnectionListener {
         );
         let _ = stream.write_all(resp.as_bytes());
         let _ = stream.flush();
-        served
+        served.map(|(out, _)| out)
     }
 
     /// Read the first request line and return its target (path and query).
@@ -615,88 +621,58 @@ impl ConnectionListener {
     }
 }
 
+/// The page the loopback shows for the flow's own callback (L6-WP06).
+enum CallbackPage {
+    /// A code came back.
+    Authorized,
+    /// The provider's error, or a callback the flow refuses: nothing is connected.
+    NotAuthorized,
+}
+
 /// What one request to the loopback turned out to be (L6-WP05).
-#[cfg(test)]
 enum Served {
     /// The flow's own callback with a code.
-    Code(#[allow(dead_code)] CallbackParams),
+    Code(CallbackParams),
     /// The provider's error callback for this flow (the member declined consent).
     Declined,
     /// Anything else: a drive-by, a wrong `state`, a malformed request.
     Foreign,
 }
 
-/// The flow's own callback, as the listener hands it over (L6-WP06): a code, or the provider's
-/// error with its `error` identifier and `iss` kept.
-enum FlowCallback {
-    Code(CallbackParams),
-    Error(CallbackDenial),
-}
-
 /// Classify a callback target against the flow's `state` (constant-time compare on both the
 /// code and the error path, so a page that does not know `state` cannot end the flow).
-#[cfg(test)]
 fn classify_callback(target: &str, expected_state: &str) -> Served {
-    match classify_flow_callback(target, expected_state) {
-        Some(FlowCallback::Code(cb)) => Served::Code(cb),
-        Some(FlowCallback::Error(_)) => Served::Declined,
-        None => Served::Foreign,
-    }
-}
-
-/// The flow's callback in `target`, or `None` for anything else (a drive-by, a wrong `state`,
-/// a malformed request). `state` is compared in constant time on both outcomes.
-fn classify_flow_callback(target: &str, expected_state: &str) -> Option<FlowCallback> {
     if let Ok(cb) = parse_callback_target(target) {
-        return ct_eq(cb.state.as_bytes(), expected_state.as_bytes())
-            .then_some(FlowCallback::Code(cb));
+        if ct_eq(cb.state.as_bytes(), expected_state.as_bytes()) {
+            return Served::Code(cb);
+        }
+        return Served::Foreign;
     }
-    parse_callback_error(target)
-        .filter(|d| ct_eq(d.state.as_bytes(), expected_state.as_bytes()))
-        .map(FlowCallback::Error)
-}
-
-/// A provider error callback (RFC 6749 4.1.2.1): its `state`, the raw `error` identifier (the
-/// MCP flow maps it to a fixed value with `mcp_auth::sanitize_code` before any use) and the
-/// RFC 9207 `iss`, when sent. `Debug` shows none of them.
-#[derive(Clone, PartialEq, Eq)]
-struct CallbackDenial {
-    state: String,
-    error: String,
-    iss: Option<String>,
-}
-
-impl std::fmt::Debug for CallbackDenial {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("CallbackDenial")
-            .field("error", &"<redacted>")
-            .finish()
+    match parse_callback_denial(target) {
+        Some(state) if ct_eq(state.as_bytes(), expected_state.as_bytes()) => Served::Declined,
+        _ => Served::Foreign,
     }
 }
 
-/// The provider error callback in `target` (`?error=access_denied&state=..`), when the target is
-/// one: an `error`, a `state`, and no `code`.
-fn parse_callback_error(target: &str) -> Option<CallbackDenial> {
+/// The `state` of a provider error callback (`?error=access_denied&state=..`, RFC 6749
+/// 4.1.2.1), when the target is one: an `error`, a `state`, and no `code`.
+fn parse_callback_denial(target: &str) -> Option<String> {
     let parsed = url::Url::parse("http://127.0.0.1/")
         .and_then(|base| base.join(target))
         .ok()?;
-    let mut error = None;
+    let mut error = false;
     let mut code = false;
     let mut state = None;
-    let mut iss = None;
     for (k, v) in parsed.query_pairs() {
         match k.as_ref() {
-            "error" => error = Some(v.into_owned()),
+            "error" => error = !v.is_empty(),
             "code" => code = true,
             "state" => state = Some(v.into_owned()),
-            "iss" => iss = Some(v.into_owned()),
             _ => {}
         }
     }
-    match (error, state) {
-        (Some(error), Some(state)) if !error.is_empty() && !code && !state.is_empty() => {
-            Some(CallbackDenial { state, error, iss })
-        }
+    match state {
+        Some(st) if error && !code && !st.is_empty() => Some(st),
         _ => None,
     }
 }
@@ -707,8 +683,6 @@ fn parse_callback_error(target: &str) -> Option<CallbackDenial> {
 struct CallbackParams {
     code: String,
     state: String,
-    /// L6-WP06: the RFC 9207 `iss` response parameter, when the server sent one.
-    iss: Option<String>,
 }
 
 impl std::fmt::Debug for CallbackParams {
@@ -729,18 +703,16 @@ fn parse_callback_target(target: &str) -> std::result::Result<CallbackParams, Co
         .map_err(|_| ConnError::StateMismatch)?;
     let mut code = None;
     let mut state = None;
-    let mut iss = None;
     for (k, v) in parsed.query_pairs() {
         match k.as_ref() {
             "code" => code = Some(v.into_owned()),
             "state" => state = Some(v.into_owned()),
-            "iss" => iss = Some(v.into_owned()),
             _ => {}
         }
     }
     match (code, state) {
         (Some(code), Some(state)) if !code.is_empty() && !state.is_empty() => {
-            Ok(CallbackParams { code, state, iss })
+            Ok(CallbackParams { code, state })
         }
         _ => Err(ConnError::StateMismatch),
     }
@@ -873,6 +845,19 @@ struct SealedRecord {
     connected_at: Option<u64>,
 }
 
+/// Seal `record` as `service`'s slot in one vault put; the plaintext buffer is wiped after.
+/// The one in-process write site for connection records (the L0 vault-write tripwire lists it).
+fn put_record(
+    service: Service,
+    record: &StoredConnection<'_>,
+    vault: &CustodyVault,
+) -> std::result::Result<(), ConnError> {
+    let mut bytes = serde_json::to_vec(record).map_err(|_| ConnError::TokenExchange)?;
+    let put = vault.put(&slot(service), &mut bytes);
+    bytes.zeroize();
+    put.map_err(|_| ConnError::Vault)
+}
+
 /// How this run reaches a service's OAuth client (L6-WP05). Never holds a secret outside the
 /// debug-only `DevFile` arm.
 enum ClientPlan {
@@ -946,9 +931,14 @@ pub struct ConnectionManager {
     /// a release build reports `NotConfigured`. On: the compiled provider registry applies.
     v2: bool,
     log: LogSink,
-    /// Serializes refreshes so a rotated refresh token is never sent twice.
-    refresh_lock: std::sync::Mutex<()>,
+    /// One lock per service: serializes that service's refreshes so a rotated refresh token is
+    /// never sent twice, without making a refresh of one service wait on another's network I/O.
+    refresh_locks: RefreshLocks,
 }
+
+/// The per-service refresh locks (see [`ConnectionManager::service_refresh_lock`]).
+type RefreshLocks =
+    std::sync::Mutex<std::collections::HashMap<Service, std::sync::Arc<std::sync::Mutex<()>>>>;
 
 impl ConnectionManager {
     /// The development manager: reads client credentials from the dev file at `creds_path`.
@@ -960,7 +950,7 @@ impl ConnectionManager {
             creds_path,
             v2: false,
             log: stderr_log(),
-            refresh_lock: std::sync::Mutex::new(()),
+            refresh_locks: RefreshLocks::default(),
         }
     }
 
@@ -971,8 +961,35 @@ impl ConnectionManager {
             http,
             v2: false,
             log: stderr_log(),
-            refresh_lock: std::sync::Mutex::new(()),
+            refresh_locks: RefreshLocks::default(),
         }
+    }
+
+    /// `service`'s refresh lock. The map lock is held only to look the entry up, never across a
+    /// refresh, so two services refresh in parallel while two callers of one service queue.
+    pub(in crate::connections) fn service_refresh_lock(
+        &self,
+        service: Service,
+    ) -> std::sync::Arc<std::sync::Mutex<()>> {
+        let mut locks = self
+            .refresh_locks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        locks.entry(service).or_default().clone()
+    }
+
+    /// Tests: the manager this build profile ships. A debug build reads the dev file at
+    /// `creds_path` (a missing path in most tests); a release build has no dev file, so it
+    /// ignores the path. Lets a test that needs no dev file compile and run in both profiles.
+    #[cfg(all(test, debug_assertions))]
+    pub(crate) fn for_tests(http: Box<dyn HttpClient>, creds_path: std::path::PathBuf) -> Self {
+        Self::new(http, creds_path)
+    }
+
+    /// Tests, release profile: see the debug [`Self::for_tests`]; the path is ignored.
+    #[cfg(all(test, not(debug_assertions)))]
+    pub(crate) fn for_tests(http: Box<dyn HttpClient>, _creds_path: std::path::PathBuf) -> Self {
+        Self::release(http)
     }
 
     /// Turn the provider registry (`CONNECTIONS_V2`) on or off.
@@ -1089,8 +1106,14 @@ impl ConnectionManager {
                 return Err(e);
             }
         };
-        if matches!(plan, ClientPlan::Relay { .. }) && relay.is_none() {
-            return Err(ConnError::NotSignedIn);
+        // Relay mode needs a Citrate session: check it (refreshing a missing in-memory session
+        // from the vault once) before the loopback binds or the browser opens, so a signed-out
+        // member is told to sign in before any consent screen and no code is spent.
+        if matches!(plan, ClientPlan::Relay { .. }) {
+            relay
+                .ok_or(ConnError::NotSignedIn)?
+                .ready()
+                .map_err(|e| e.into_conn(ConnError::NotSignedIn))?;
         }
         let listener = ConnectionListener::bind()?;
         let state = random_state();
@@ -1125,6 +1148,12 @@ impl ConnectionManager {
         verifier: &str,
         relay: Option<&dyn oauth_client::relay::RelayTransport>,
     ) -> std::result::Result<ConnectionStatus, ConnError> {
+        // A reconnect seals under the service's refresh lock, so it never races a refresh or a
+        // disconnect of the same service.
+        let lock = self.service_refresh_lock(service);
+        let _guard = lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let out = match plan {
             #[cfg(debug_assertions)]
             ClientPlan::DevFile(creds) => {
@@ -1236,10 +1265,7 @@ impl ConnectionManager {
             expires_at,
             connected_at,
         };
-        let mut bytes = serde_json::to_vec(&record).map_err(|_| ConnError::TokenExchange)?;
-        let put = vault.put(&slot(service), &mut bytes);
-        bytes.zeroize();
-        put.map_err(|_| ConnError::Vault)?;
+        put_record(service, &record, vault)?;
 
         Ok(ConnectionStatus {
             service: service.id().to_string(),
@@ -1280,7 +1306,8 @@ impl ConnectionManager {
 
     /// Forget a service's token with no relay transport (a relay-mode revoke is then recorded
     /// as failed). See [`Self::disconnect_with`]; the command passes the member's session.
-    #[cfg(test)]
+    /// Only the debug-profile dev-file tests call it.
+    #[cfg(all(test, debug_assertions))]
     pub fn disconnect(
         &self,
         service: Service,
@@ -1362,7 +1389,7 @@ pub fn connection_status_sync(
     Ok(state.0.status(&custody.0))
 }
 
-/// `connection_disconnect` — revoke at the provider where that is supported, then forget the
+/// `connection_disconnect`: revoke at the provider where that is supported, then forget the
 /// sealed token. L6-WP05: the slot is cleared on the member's request even when the revoke
 /// fails; the command then returns an error that says so.
 #[tauri::command]
@@ -1429,6 +1456,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(debug_assertions)]
     fn huggingface_oauth_shape() {
         // Commons CX-S1: HF is a standard OAuth2+PKCE provider with a loopback redirect.
         assert_eq!(Service::HuggingFace.id(), "hf");
@@ -1587,7 +1615,9 @@ mod tests {
     use std::collections::HashMap as StdHashMap;
     use std::net::{Ipv4Addr, TcpStream};
     use std::path::PathBuf;
-    use std::sync::{Arc, Mutex as StdMutex};
+    #[cfg(debug_assertions)]
+    use std::sync::Arc;
+    use std::sync::Mutex as StdMutex;
     use std::time::Duration;
 
     const PASS: &[u8] = b"correct horse battery staple";
@@ -1627,13 +1657,17 @@ mod tests {
     }
 
     /// An injected HTTP seam: records the last request and returns a scripted token
-    /// body. Shared via `Arc` so the test can inspect what was sent.
+    /// body. Shared via `Arc` so the test can inspect what was sent. Debug builds only: every
+    /// test that drives it goes through the dev-file exchange.
+    #[cfg(debug_assertions)]
     struct FakeHttp {
         last_url: StdMutex<Option<String>>,
         last_form: StdMutex<Vec<(String, String)>>,
         response: String,
     }
+    #[cfg(debug_assertions)]
     struct SharedHttp(Arc<FakeHttp>);
+    #[cfg(debug_assertions)]
     impl crate::oidc::HttpClient for SharedHttp {
         fn get(
             &self,
@@ -1657,6 +1691,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(debug_assertions)]
     fn parse_dev_credentials_skips_comments_blanks_and_trims() {
         let raw = "# a comment\n\nGITHUB_CLIENT_ID = abc \n  \nNOTION_CLIENT_SECRET=sek\n";
         let m = parse_dev_credentials(raw);
@@ -1669,6 +1704,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(debug_assertions)]
     fn env_prefix_maps_service_to_file_key() {
         assert_eq!(env_prefix(Service::GitHub), "GITHUB");
         assert_eq!(env_prefix(Service::GoogleDrive), "GOOGLE");
@@ -1676,6 +1712,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(debug_assertions)]
     fn creds_reads_id_and_secret_from_file_and_missing_is_not_configured() {
         let mut p = std::env::temp_dir();
         p.push(format!("citrate-conn-creds-{}.json", std::process::id()));
@@ -1710,6 +1747,7 @@ mod tests {
     /// The provider's token response never prints a token in `Debug`, and a response the exchange
     /// cannot use yields an error that carries no part of the body.
     #[test]
+    #[cfg(debug_assertions)]
     fn token_response_debug_and_errors_carry_no_token() {
         let tok: TokenResponse = serde_json::from_str(
             r#"{"access_token":"FIXTURE-ACCESS-VALUE","refresh_token":"FIXTURE-REFRESH-VALUE","scope":"repo"}"#,
@@ -1850,6 +1888,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(debug_assertions)]
     fn exchange_and_store_seals_token_sends_hosted_redirect_and_hides_it_from_status() {
         let fake = Arc::new(FakeHttp {
             last_url: StdMutex::new(None),
@@ -1893,6 +1932,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(debug_assertions)]
     fn status_reflects_stored_then_disconnected() {
         let fake = Arc::new(FakeHttp {
             last_url: StdMutex::new(None),
@@ -1935,6 +1975,7 @@ mod tests {
 
     // HUP-S0.3b: the download path reads the sealed Hugging Face token IN-PROCESS.
 
+    #[cfg(debug_assertions)]
     fn hf_mgr(response: &str) -> ConnectionManager {
         let fake = Arc::new(FakeHttp {
             last_url: StdMutex::new(None),
@@ -1944,6 +1985,7 @@ mod tests {
         ConnectionManager::new(Box::new(SharedHttp(fake)), PathBuf::from("unused"))
     }
 
+    #[cfg(debug_assertions)]
     fn hf_creds() -> ClientCreds {
         ClientCreds {
             client_id: "hf_id".to_string(),
@@ -1952,6 +1994,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(debug_assertions)]
     fn hup_s0_3b_sealed_access_token_reads_the_connected_hf_token() {
         let vault = fresh_vault();
         hf_mgr(r#"{"access_token":"hf_oauth_tok","scope":"read-repos","expires_in":3600}"#)
@@ -1964,6 +2007,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(debug_assertions)]
     fn hup_s0_3b_sealed_access_token_is_none_when_absent_locked_or_expired() {
         let vault = fresh_vault();
         assert!(sealed_access_token(Service::HuggingFace, &vault).is_none());

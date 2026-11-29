@@ -723,3 +723,118 @@ fn an_unavailable_issuer_never_gets_the_fixed_fallback() {
         "https://mcp.linear.app/token"
     );
 }
+
+// Codex #859 round 2 P2 (1): an issuer identifier with a query is refused (RFC 8414 section 2).
+
+#[test]
+fn an_issuer_with_a_query_is_refused_before_any_authorization_server_request() {
+    for issuer in [
+        "https://mcp.linear.app?tenant=a",
+        "https://mcp.linear.app/?",
+    ] {
+        let net = Net::new();
+        net.on(LINEAR_MCP, 401, Some(LINEAR_WWW), "");
+        net.on(
+            LINEAR_PRM_URL,
+            200,
+            None,
+            &format!(
+                r#"{{"resource":"https://mcp.linear.app/mcp","authorization_servers":["{issuer}"]}}"#
+            ),
+        );
+        // The queryless issuer's documents are served: they must never be fetched for it.
+        net.on(LINEAR_AS_URL, 200, None, LINEAR_AS);
+        net.on(LINEAR_OIDC_URL, 200, None, LINEAR_AS);
+        let never = |_: &str, _: &url::Url| -> Option<AsMetadata> {
+            panic!("fixed metadata looked up for a query-bearing issuer")
+        };
+        assert_eq!(
+            discover(&NetHttp(net.clone()), &url(LINEAR_MCP), &never).unwrap_err(),
+            McpAuthError::BadMetadata("authorization_servers"),
+            "{issuer}"
+        );
+        let urls: Vec<String> = net.sent().into_iter().map(|s| s.url).collect();
+        assert_eq!(
+            urls,
+            vec![LINEAR_MCP.to_string(), LINEAR_PRM_URL.to_string()],
+            "no authorization server request for {issuer}"
+        );
+    }
+}
+
+// Codex #859 round 2 P2 (2): one complete Bearer challenge, never parameters of two mixed.
+
+const REALM_A_PRM: &str = "https://mcp.linear.app/.well-known/oauth-protected-resource/mcp";
+const REALM_B_PRM: &str = "https://other.example.com/.well-known/oauth-protected-resource";
+
+#[test]
+fn two_bearer_challenges_are_parsed_apart_and_one_is_selected_whole() {
+    // Both carry metadata: the first wins, with its own scope (not the second's).
+    let two = format!(
+        r#"Bearer realm="a", resource_metadata="{REALM_A_PRM}", scope="read write", Bearer realm="b", resource_metadata="{REALM_B_PRM}", scope="admin""#
+    );
+    let c = parse_www_authenticate(&two).unwrap();
+    assert_eq!(c.resource_metadata.as_deref(), Some(REALM_A_PRM));
+    assert_eq!(c.scope.as_deref(), Some("read write"));
+    // The first Bearer has no metadata URL: the first one that does is selected whole, so the
+    // first challenge's scope is not carried over.
+    let first_bare = format!(
+        r#"Bearer realm="a", scope="admin", Bearer realm="b", resource_metadata="{REALM_A_PRM}", scope="read write""#
+    );
+    let c = parse_www_authenticate(&first_bare).unwrap();
+    assert_eq!(c.resource_metadata.as_deref(), Some(REALM_A_PRM));
+    assert_eq!(c.scope.as_deref(), Some("read write"));
+    // A second challenge's scope never fills a gap in the selected one.
+    let gap = format!(
+        r#"Bearer resource_metadata="{REALM_A_PRM}", Bearer resource_metadata="{REALM_B_PRM}", scope="admin""#
+    );
+    let c = parse_www_authenticate(&gap).unwrap();
+    assert_eq!(c.resource_metadata.as_deref(), Some(REALM_A_PRM));
+    assert_eq!(c.scope, None);
+    // No Bearer carries metadata: the first Bearer, whole.
+    let c = parse_www_authenticate(
+        r#"Basic realm="x", Bearer scope="one", error="invalid_token", Bearer scope="two""#,
+    )
+    .unwrap();
+    assert_eq!(c.scope.as_deref(), Some("one"));
+    assert_eq!(c.error.as_deref(), Some("invalid_token"));
+    assert_eq!(c.resource_metadata, None);
+    // Another scheme between two Bearers keeps its parameters to itself.
+    let c = parse_www_authenticate(&format!(
+        r#"Bearer scope="one", DPoP resource_metadata="{REALM_B_PRM}", scope="dpop""#
+    ))
+    .unwrap();
+    assert_eq!(c.scope.as_deref(), Some("one"));
+    assert_eq!(c.resource_metadata, None);
+}
+
+#[test]
+fn discovery_uses_the_selected_challenge_for_both_metadata_url_and_scope() {
+    // Two Bearer challenges (as two joined fields) with distinct metadata URLs and scopes: the
+    // first carries metadata, so its PRM is fetched and its scope is requested.
+    let www = format!(
+        r#"Bearer realm="a", resource_metadata="{REALM_A_PRM}", scope="read write", Bearer realm="b", resource_metadata="{REALM_B_PRM}", scope="admin""#
+    );
+    let net = Net::new();
+    net.on(LINEAR_MCP, 401, Some(&www), "");
+    net.on(LINEAR_PRM_URL, 200, None, LINEAR_PRM);
+    net.on(LINEAR_AS_URL, 200, None, LINEAR_AS);
+    let d = discover_on(&net, LINEAR_MCP).unwrap();
+    assert_eq!(d.scopes, vec!["read", "write"]);
+    assert!(
+        net.sent_to(REALM_B_PRM).is_empty(),
+        "realm b's metadata fetched"
+    );
+    // The first Bearer lacks a metadata URL: the second is selected whole (its URL and its
+    // scope), and the first challenge's scope is not applied to the second's server.
+    let www = format!(
+        r#"Bearer realm="b", scope="admin", Bearer realm="a", resource_metadata="{REALM_A_PRM}", scope="read write""#
+    );
+    let net = Net::new();
+    net.on(LINEAR_MCP, 401, Some(&www), "");
+    net.on(LINEAR_PRM_URL, 200, None, LINEAR_PRM);
+    net.on(LINEAR_AS_URL, 200, None, LINEAR_AS);
+    let d = discover_on(&net, LINEAR_MCP).unwrap();
+    assert_eq!(d.scopes, vec!["read", "write"]);
+    assert_eq!(net.sent_to(REALM_A_PRM).len(), 1);
+}

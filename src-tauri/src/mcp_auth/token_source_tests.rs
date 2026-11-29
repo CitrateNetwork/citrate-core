@@ -1452,6 +1452,10 @@ impl crate::connections::oauth_client::relay::RelayTransport for PausedRelay {
         }
         self.inner.post(provider, op, body)
     }
+
+    fn ready(&self) -> Result<(), crate::connections::oauth_client::relay::RelayError> {
+        self.inner.ready()
+    }
 }
 
 // ------------------------------------------------------------- L6-WP13 (GitHub part)

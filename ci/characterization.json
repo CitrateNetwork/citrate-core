@@ -10,7 +10,7 @@
       "runner": "cargo",
       "package": "citrate-core",
       "filter": "seams_tests::",
-      "covers": ["src-tauri/src/lib.rs", "src-tauri/src/commands/**", "src-tauri/permissions/l*-commands.toml", "src-tauri/capabilities/default.json"],
+      "covers": ["src-tauri/src/lib.rs", "src-tauri/src/commands/**", "src-tauri/src/lanes/**", "src-tauri/permissions/l*-commands.toml", "src-tauri/capabilities/default.json"],
       "fixtures": ["src-tauri/tests/fixtures/seams/commands.a826e441.txt", "src-tauri/tests/fixtures/seams/lib-mods.a826e441.txt"]
     },
     {
@@ -60,8 +60,38 @@
       "lane": "L0",
       "runner": "vitest",
       "files": ["src/shell/seams/routes.characterization.test.tsx"],
-      "covers": ["src/shell/PlaceView.tsx", "src/shell/places.ts"],
+      "covers": ["src/shell/PlaceView.tsx", "src/shell/places.ts", "src/shell/routes/**"],
       "fixtures": ["fixtures/seams/routes-surfaces.a826e441.json", "fixtures/seams/routes-resolve.a826e441.json"]
+    },
+    {
+      "id": "SEAM-FLAGS",
+      "lane": "L0",
+      "runner": "cargo",
+      "package": "citrate-core",
+      "filter": "flags_tests::",
+      "covers": ["release/flags.json", "src-tauri/src/flags.rs", "src-tauri/src/signoff.rs", "src-tauri/src/hermes_mcp.rs", "src-tauri/src/cluster_mesh.rs", "release/signoffs/**"]
+    },
+    {
+      "id": "SEAM-FLAGS-CL-S4",
+      "lane": "L0",
+      "runner": "cargo",
+      "package": "citrate-core",
+      "filter": "cluster_mesh::",
+      "covers": ["src-tauri/src/signoff.rs", "src-tauri/src/cluster_mesh.rs", "release/signoffs/**"]
+    },
+    {
+      "id": "SEAM-FLAGS-TS",
+      "lane": "L0",
+      "runner": "vitest",
+      "files": ["src/shell/flags.test.ts"],
+      "covers": ["release/flags.json", "scripts/gen-flags.mjs", "src/shell/flags.gen.ts", "src/shell/flags.ts", ".github/CODEOWNERS"]
+    },
+    {
+      "id": "SEAM-ROUTES-REG",
+      "lane": "L0",
+      "runner": "vitest",
+      "files": ["src/shell/routes/registry.test.ts", "src/shell/routes/bootstrap.test.tsx"],
+      "covers": ["src/shell/PlaceView.tsx", "src/shell/places.ts", "src/shell/routes/**"]
     },
     {
       "id": "SEAM-SNAPSHOT-LIB",

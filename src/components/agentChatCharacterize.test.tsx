@@ -133,17 +133,26 @@ describe("L4 characterization: the Hermes chat pane", () => {
     expect(q("run-stop")).toBeNull();
   });
 
+  // L4-WP12 made this pin stricter: a bare http(s) URL is now one link, bounded exactly (no trailing
+  // punctuation, no www. guess), while written links and the unsafe-scheme refusal stay as they were.
+  // The name is kept as the suite's test id (the LQ ratchet tracks tests by name); read it as "no
+  // bare-URL link beyond the bounded http(s) one".
   it("char_markdown_no_bare_url_link", () => {
     const bare = renderToStaticMarkup(<Markdown text="Read https://citrate.ai/docs and www.citrate.ai for more." />);
-    expect(bare).not.toContain("<a");
-    expect(bare).toContain("https://citrate.ai/docs");
+    expect(bare.match(/<a /g)).toHaveLength(1);
+    expect(bare).toContain('<a href="https://citrate.ai/docs" target="_blank" rel="noreferrer" style="color:var(--accent-text)">https://citrate.ai/docs</a> and www.citrate.ai for more.');
     // Only a written [label](url) link with a safe scheme becomes a link.
     const written = renderToStaticMarkup(<Markdown text="Read [the docs](https://citrate.ai/docs)." />);
     expect(written).toContain('<a href="https://citrate.ai/docs" target="_blank" rel="noreferrer"');
-    const unsafe = renderToStaticMarkup(<Markdown text="[x](javascript:alert(1))" />);
+    expect(written.match(/<a /g)).toHaveLength(1);
+    const unsafe = renderToStaticMarkup(<Markdown text="[x](javascript:alert(1)) javascript:alert(1) data:text/html,x" />);
     expect(unsafe).not.toContain("<a");
   });
 
+  // L4-WP12 made this pin stricter: the fence is still a pre.mono whose code text is exactly the
+  // source and whose info string is not shown, now with token runs (text unchanged) and one Copy
+  // button outside the pre. The name is kept as the suite's test id (the LQ ratchet tracks tests by
+  // name); "plain" now means the code text itself is unchanged.
   it("char_fence_renders_plain_pre", () => {
     const html = renderToStaticMarkup(<Markdown text={"```ts\nconst a = 1;\nconst b = a + 1;\n```"} />);
     const box = document.createElement("div");
@@ -151,13 +160,21 @@ describe("L4 characterization: the Hermes chat pane", () => {
     const pre = box.querySelector("pre")!;
     expect(pre.className).toBe("mono");
     const code = pre.querySelector("code")!;
-    // No language class, no highlighting markup and no copy button: the text as written.
-    expect(code.className).toBe("");
-    expect(code.children).toHaveLength(0);
+    expect(code.getAttribute("data-lang")).toBe("typescript");
     expect(code.textContent).toBe("const a = 1;\nconst b = a + 1;");
-    expect(box.querySelector("button")).toBeNull();
-    // The info string ("ts") is not shown either.
-    expect(box.textContent).toBe(code.textContent);
+    expect(pre.textContent).toBe(code.textContent);
+    // Only token spans inside the code, never other markup.
+    for (const el of Array.from(code.querySelectorAll("*"))) {
+      expect(el.tagName).toBe("SPAN");
+      expect(el.getAttribute("data-tok")).toMatch(/^(keyword|string|comment|number)$/);
+    }
+    expect(code.querySelectorAll('[data-tok="keyword"]').length).toBe(2);
+    const buttons = box.querySelectorAll("button");
+    expect(buttons).toHaveLength(1);
+    expect(buttons[0].textContent).toBe("Copy");
+    expect(buttons[0].closest("pre")).toBeNull();
+    // The info string ("ts") is not shown.
+    expect(box.textContent).toBe(code.textContent + "Copy");
   });
 
   it("char_reduced_motion_kills_animations", () => {

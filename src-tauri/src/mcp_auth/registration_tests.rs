@@ -742,6 +742,25 @@ fn an_expired_dcr_secret_is_registered_again_and_zero_never_expires() {
     assert!(sealed.secret_expired(now + 3600));
 }
 
+// Review #860 round 2: a fresh registration whose secret has already expired is refused.
+
+#[test]
+fn a_fresh_registration_whose_secret_already_expired_is_refused_and_nothing_is_sealed() {
+    let issuer = "https://api.supabase.com";
+    let sb = meta(SUPABASE_AS, issuer);
+    let now = crate::connections::now_unix();
+    for expires in [1, now.saturating_sub(60)] {
+        let doc = format!(
+            r#"{{"client_id":"sb-stale","client_secret":"cs-{MARK}","token_endpoint_auth_method":"client_secret_post","client_secret_expires_at":{expires}}}"#
+        );
+        assert_eq!(
+            refused(&doc, SUPABASE_REG, &sb, issuer),
+            McpAuthError::BadMetadata("client_secret_expires_at"),
+            "expiry {expires}"
+        );
+    }
+}
+
 // Review #860 P3: the server's registered redirect URIs must include the exact loopback.
 
 #[test]

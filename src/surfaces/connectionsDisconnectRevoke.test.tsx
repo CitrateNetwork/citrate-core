@@ -54,5 +54,7 @@ describe("Connections › Disconnect when the provider revoke fails", () => {
     const shown = toast.mock.calls[0]?.[0] ?? "";
     expect(shown).toContain("GitHub did not confirm it revoked access");
     expect(shown).not.toContain("—");
+    // The message stands alone: no "Couldn't update" prefix in front of "Disconnected".
+    expect(shown).toBe(REVOKE_FAILED);
   });
 });

@@ -68,6 +68,12 @@ impl ConnectionManager {
         vault: &CustodyVault,
         relay: Option<&dyn RelayTransport>,
     ) -> std::result::Result<RevokeOutcome, ConnError> {
+        // The service's refresh lock: a refresh in flight finishes (and seals) before this
+        // reads the record, and none can write a token back after the slot is cleared.
+        let lock = self.service_refresh_lock(service);
+        let _guard = lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let outcome = match super::refresh::read_record(service, vault) {
             Ok(rec) => self.revoke_at_provider(
                 service,
@@ -171,15 +177,21 @@ fn revoke_answer(body: &str) -> RevokeOutcome {
         #[serde(default)]
         upstream_status: Option<u16>,
     }
+    // Only an explicit `revoked: true` is a confirmed revoke. A 2xx whose body is empty, is not
+    // JSON, or omits `revoked` is not proof the provider ended the grant, so it is reported.
     match serde_json::from_str::<Answer>(body) {
         Ok(Answer {
+            revoked: Some(true),
+            ..
+        }) => RevokeOutcome::Revoked,
+        Ok(Answer {
             revoked: Some(false),
-            upstream_status,
-        }) => RevokeOutcome::Failed(match upstream_status {
-            Some(s) => format!("the provider answered HTTP {s}"),
-            None => "the provider did not confirm".to_string(),
-        }),
-        // A 2xx from the relay is a confirmed revoke.
-        _ => RevokeOutcome::Revoked,
+            upstream_status: Some(s),
+        }) => RevokeOutcome::Failed(format!("the provider answered HTTP {s}")),
+        Ok(Answer {
+            revoked: Some(false),
+            upstream_status: None,
+        }) => RevokeOutcome::Failed("the provider did not confirm".to_string()),
+        _ => RevokeOutcome::Failed("the relay did not confirm the revoke".to_string()),
     }
 }
