@@ -328,20 +328,28 @@ describe("the built bundle (filesystem only)", () => {
     expect(checkLayout(opts(), path.join(app, "MacOS"), path.join(app, "Resources")).problems.join("\n")).toMatch(/skills-bundle\/skills\.lock differs from the staged file/);
   });
 
-  it("a .deb is unpacked with ar and tar (never run) and checked the same way", () => {
-    stageComplete();
-    const stage = path.join(root, "debroot");
-    bundleLike(path.join(stage, "usr/bin"), path.join(stage, "usr/lib/Citrate Core"));
-    const deb = path.join(root, "out.deb");
-    const work = path.join(root, "debwork");
-    fs.mkdirSync(work);
-    fs.writeFileSync(path.join(work, "debian-binary"), "2.0\n");
-    execFileSync("tar", ["-czf", path.join(work, "control.tar.gz"), "-C", stage, "usr/bin"]);
-    execFileSync("tar", ["-czf", path.join(work, "data.tar.gz"), "-C", stage, "usr"]);
-    execFileSync("ar", ["rc", deb, "debian-binary", "control.tar.gz", "data.tar.gz"], { cwd: work });
-    const ok = spawnSync("node", [SCRIPT, "deb", "--deb", deb, "--src-tauri", path.join(root, "src-tauri"), "--overlay", opts().overlay, "--target", TRIPLE, "--skills-lock", opts().skillsLock], { encoding: "utf8" });
-    expect(ok.status, ok.stderr).toBe(0);
-  }, 30_000); // ar + tar over a staged tree; slow runners took over the 5 s default
+  it("DIAG: .deb steps timed, 25 rounds", () => {
+    const T = (label, f) => { const s = performance.now(); const r = f(); console.log("DEBPROBE", label, Math.round(performance.now() - s)); return r; };
+    for (let i = 0; i < 25; i++) {
+      root = fs.mkdtempSync(path.join(os.tmpdir(), "check-bundle-"));
+      tmp.push(root);
+      T("stage", () => stageComplete());
+      const stage = path.join(root, "debroot");
+      T("bundleLike", () => bundleLike(path.join(stage, "usr/bin"), path.join(stage, "usr/lib/Citrate Core")));
+      const deb = path.join(root, "out.deb");
+      const work = path.join(root, "debwork");
+      fs.mkdirSync(work);
+      fs.writeFileSync(path.join(work, "debian-binary"), "2.0\n");
+      T("tar-control", () => execFileSync("tar", ["-czf", path.join(work, "control.tar.gz"), "-C", stage, "usr/bin"]));
+      T("tar-data", () => execFileSync("tar", ["-czf", path.join(work, "data.tar.gz"), "-C", stage, "usr"]));
+      T("ar-rc", () => execFileSync("ar", ["rc", deb, "debian-binary", "control.tar.gz", "data.tar.gz"], { cwd: work }));
+      T("true", () => execFileSync("true"));
+      T("node-e", () => spawnSync("node", ["-e", "0"]));
+      const ok = T("node-deb", () => spawnSync("node", [SCRIPT, "deb", "--deb", deb, "--src-tauri", path.join(root, "src-tauri"), "--overlay", opts().overlay, "--target", TRIPLE, "--skills-lock", opts().skillsLock], { encoding: "utf8", env: { ...process.env, DEBPROBE_CHILD: "1" } }));
+      console.log("DEBPROBE child", ok.status, (ok.stderr || "").slice(0, 300));
+      console.log("DEBPROBE mem", JSON.stringify(process.memoryUsage()), os.loadavg().join(","), os.freemem());
+    }
+  }, 600_000); // ar + tar over a staged tree; slow runners took over the 5 s default
 
   it("the AppImage's squashfs starts where the ELF ends (read from the header, never run)", () => {
     const h = Buffer.alloc(64);

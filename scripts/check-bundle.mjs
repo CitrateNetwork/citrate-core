@@ -451,10 +451,14 @@ function inspect(cmd, rest, o, staged, usage, keepScratch) {
       const ar = path.join(scratch, "ar");
       fs.mkdirSync(ar);
       fs.mkdirSync(root);
+      const __t0 = performance.now();
       execFileSync("ar", ["x", path.resolve(file)], { cwd: ar });
+      if (process.env.DEBPROBE_CHILD) console.error(`DEBPROBE-child ar-x ${Math.round(performance.now() - __t0)}`);
       const data = fs.readdirSync(ar).find((n) => n.startsWith("data.tar"));
       if (!data) return { what: cmd, problems: [`${file} has no data.tar member`], ok: "" };
+      const __t1 = performance.now();
       execFileSync("tar", ["-xf", path.join(ar, data), "-C", root]);
+      if (process.env.DEBPROBE_CHILD) console.error(`DEBPROBE-child tar-x ${Math.round(performance.now() - __t1)}`);
     } else {
       const fd = fs.openSync(path.resolve(file), "r");
       const head = Buffer.alloc(64);
