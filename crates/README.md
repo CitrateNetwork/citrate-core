@@ -29,4 +29,5 @@ to its lane.
 Dev-only crates: a crate that only tests build, such as L1's ACP test agent
 (`crates/citrate-acp-test-agent`), is listed in `DEV_ONLY` in `scripts/dev-only-crates.test.mjs`. No
 workspace member may take it as a normal or build dependency (`[dev-dependencies]` only), and it is
-`publish = false`, so no bundle ships it.
+`publish = false`. That check reads Cargo manifests only; nothing in the release bundle
+(`tauri.conf.json` `externalBin`, the release scripts) names it.

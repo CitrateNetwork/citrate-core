@@ -3,7 +3,8 @@
 // L0-WP01q: a dev-only crate under crates/ (L1's ACP test agent, `crates/citrate-acp-test-agent`)
 // is something tests build and no bundle ships. No workspace member may take it as a normal or a
 // build dependency (a `[dev-dependencies]` entry is the only way in), and the crate itself is
-// `publish = false`. The crate does not exist yet; L1 moves its test agent there. Until then the
+// `publish = false`. This checks Cargo manifests only; bundling (tauri.conf.json externalBin,
+// release scripts) is guarded by their own checks. The crate does not exist yet; L1 moves its test agent there. Until then the
 // tree check passes with nothing to check, and the synthetic cases below show the checker refuses.
 import { describe, expect, it } from "vitest";
 import fs from "node:fs";
@@ -42,8 +43,9 @@ export function devOnlyViolations(file, toml) {
     }
     if (!isShippingSection(section)) continue;
     for (const name of DEV_ONLY) {
-      // `name = ..`, `"name" = ..`, or another key with `package = "name"` (a renamed dependency).
-      const key = new RegExp(`^["']?${name}["']?\\s*=`);
+      // `name = ..`, `"name" = ..`, a dotted key (`name.path = ..`, `name.workspace = true`), or
+      // another key with `package = "name"` (a renamed dependency).
+      const key = new RegExp(`^["']?${name}["']?\\s*(=|\\.)`);
       const pkg = new RegExp(`package\\s*=\\s*["']${name}["']`);
       if (key.test(line) || pkg.test(line)) out.push(`${file}: ${name} in [${section}]`);
     }
@@ -51,9 +53,19 @@ export function devOnlyViolations(file, toml) {
   return out;
 }
 
-/** The manifests of every workspace member: the root's listed members, and each crates/* dir. */
+/** The root Cargo.toml `members` list, read from the file (one source: the root manifest). */
+function rootMembers() {
+  const toml = fs.readFileSync(path.join(repoRoot, "Cargo.toml"), "utf8");
+  const m = /^members = \[([^\]]*)\]$/m.exec(toml);
+  if (!m) throw new Error("the root Cargo.toml has no one-line members list");
+  return [...m[1].matchAll(/"([^"]+)"/g)].map((x) => x[1]);
+}
+
+/** The manifests of every workspace member: the root's listed members, with `crates/*` expanded. */
 function memberManifests() {
-  const fixed = ["src-tauri", "kit", "templates/renderer", "components"];
+  const members = rootMembers();
+  if (!members.includes("crates/*")) throw new Error("the root members list lost crates/*");
+  const fixed = members.filter((m) => !m.includes("*"));
   const crates = fs
     .readdirSync(path.join(repoRoot, "crates"), { withFileTypes: true })
     .filter((e) => e.isDirectory())
@@ -72,6 +84,8 @@ describe("dev-only crates (L0-WP01q)", () => {
       '[dependencies]\nagent = { package = "citrate-acp-test-agent", path = "x" }\n',
       '[dependencies.citrate-acp-test-agent]\npath = "x"\n',
       '[target."cfg(windows)".build-dependencies]\ncitrate-acp-test-agent = "0.1"\n',
+      '[dependencies]\ncitrate-acp-test-agent.path = "x"\n',
+      '[dependencies]\ncitrate-acp-test-agent.workspace = true\n',
     ]) {
       expect(devOnlyViolations("x/Cargo.toml", toml), toml).toHaveLength(1);
     }
@@ -90,7 +104,9 @@ describe("dev-only crates (L0-WP01q)", () => {
 
   it("no workspace member ships a dev-only crate", () => {
     const manifests = memberManifests();
+    expect(rootMembers()).toEqual(expect.arrayContaining(["src-tauri", "kit", "crates/*"]));
     expect(manifests).toContain("src-tauri/Cargo.toml");
+    expect(manifests).toContain("crates/citrate-acp-host/Cargo.toml");
     const found = manifests.flatMap((f) =>
       devOnlyViolations(f, fs.readFileSync(path.join(repoRoot, f), "utf8")),
     );
