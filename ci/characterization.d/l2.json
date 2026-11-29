@@ -21,6 +21,24 @@
       "pins": "an approval carrying both to and data is the chain kind (signed in the SignatureCeremony); an id naming shell, exec or bash is the shell kind; any other approval is the code kind; normalize_kinds rewrites the sidecar's coarse risk level to that domain kind in place (L2-WP03 keeps classify_kind as the UI kind and only maps it to the engine's ActionClass)",
       "keepsGreen": ["src-tauri/src/hermes_tests.rs"],
       "supersededBy": ["L2-WP07"]
+    },
+    {
+      "id": "L2-CH-2",
+      "lane": "L2",
+      "runner": "cargo",
+      "package": "citrate-core",
+      "filter": "deploy_gate::tests::",
+      "files": ["src-tauri/src/deploy_gate_tests.rs"],
+      "covers": ["src-tauri/src/deploy_gate.rs", "src-tauri/src/deploy_gate_persist.rs"],
+      "tests": [
+        "not_installed_is_a_fail_for_every_item_never_a_pass",
+        "all_green_real_outputs_give_ready_with_evidence",
+        "a_later_not_ready_record_revokes_an_earlier_ready_for_the_same_hash",
+        "store_is_bounded_and_evicts_the_oldest",
+        "a_not_ready_record_rejects_the_open_ceremonies_for_that_hash"
+      ],
+      "pins": "the 41 D-4 gate tests as they stand at 931231d8: a tool that is not installed or errored is a FAIL for its item, never a pass; all five green real outputs give READY with evidence; records are keyed by keccak256(initcode), the latest evaluation wins and a NOT READY rejects every ceremony still open for that hash; the store keeps at most 64 records, oldest evicted first. L2-WP12 adds persistence around the store and changes none of these.",
+      "keepsGreen": ["src-tauri/src/deploy_gate_persist_tests.rs"]
     }
   ]
 }
