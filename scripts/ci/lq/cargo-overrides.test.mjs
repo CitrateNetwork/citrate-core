@@ -104,3 +104,49 @@ describe("scope and report", () => {
     expect(selfTest().failures).toEqual([]);
   });
 });
+
+// Review of #1059: every one of these got an unlocked or overridden build through with no finding.
+describe("review bypasses are refused", () => {
+  it.each([
+    ["a double-quoted run scalar", 'name: x\njobs:\n  a:\n    steps:\n      - run: "cargo build --release"\n'],
+    ["a single-quoted run scalar", "name: x\njobs:\n  a:\n    steps:\n      - run: 'cargo build --release'\n"],
+    ["cargo b", wf("cargo b --release")],
+    ["cargo t", wf("cargo t")],
+    ["cargo r", wf("cargo r")],
+    ["cargo update before a locked build", wf("cargo update && cargo build --locked")],
+    ["cargo generate-lockfile", wf("cargo generate-lockfile && cargo build --locked")],
+    ["cargo add", wf("cargo add serde && cargo build --locked")],
+    ["rm Cargo.lock", wf("rm Cargo.lock && cargo build --release --locked")],
+    ["a write over Cargo.lock", wf("cp /tmp/x Cargo.lock && cargo build --locked")],
+    ["a trailing comment naming --locked", wf("cargo build --release # --locked")],
+    ["a tauri trailing comment", wf("npx tauri build # -- --locked")],
+    ["a quoted env key", wf("cargo build --locked", '    env:\n      "RUSTFLAGS": -Cx\n')],
+    ["an env flow map", wf("cargo build --locked", "    env: {RUSTFLAGS: -Cx}\n")],
+    ["RUSTFLAGS+=", wf("RUSTFLAGS+=' -Cx'\ncargo build --locked")],
+    ["PowerShell SetEnvironmentVariable", wf("[Environment]::SetEnvironmentVariable('RUSTFLAGS', '-Cx')")],
+    ["PowerShell Set-Item env:", wf("Set-Item -Path env:RUSTC_WRAPPER -Value x")],
+    ["PowerShell New-Item Env:", wf("New-Item -Path Env:\\RUSTFLAGS -Value x")],
+    ["a lowercase PowerShell name", wf("$env:rustflags = '-Cx'")],
+    ["a flow-map step", "name: x\njobs:\n  a:\n    steps:\n      - { name: b, run: cargo build }\n"],
+    ["a quoted run key", 'name: x\njobs:\n  a:\n    steps:\n      - "run": cargo build\n'],
+    ["sudo cargo", wf("sudo cargo build")],
+    ["nice cargo", wf("nice -n 5 cargo build")],
+    ["a path-qualified cargo", wf("~/.cargo/bin/cargo build")],
+    ["an absolute cargo", wf("/usr/bin/cargo build")],
+    ["rustup run", wf("rustup run stable cargo build")],
+    ["bash -c", wf("bash -c 'cargo build --release'")],
+    ["npm run tauri -- build", wf("npm run tauri -- build")],
+    ["npx @tauri-apps/cli build", wf("npx @tauri-apps/cli build")],
+  ])("%s", (_, text) => {
+    expect(at(text).length, text).toBeGreaterThan(0);
+  });
+  it.each([
+    ["a locked build in a quoted scalar", 'name: x\njobs:\n  a:\n    steps:\n      - run: "cargo build --release --locked"\n'],
+    ["a comment after a locked build", wf("cargo build --locked # release")],
+    ["bash -c with a locked build", wf("bash -c 'cargo build --locked'")],
+    ["npm run tauri -- build -- --locked", wf("npm run tauri -- build -- --locked")],
+    ["reading Cargo.lock", wf("sha256sum Cargo.lock")],
+  ])("%s passes", (_, text) => {
+    expect(at(text)).toEqual([]);
+  });
+});
