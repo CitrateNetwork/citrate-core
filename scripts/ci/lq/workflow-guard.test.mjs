@@ -49,7 +49,7 @@ describe("red fixture: a PR that edits lq-chain-touch.yml to always pass", () =>
     for (const extra of [[], ["--labels", LABEL]]) {
       const r = run(dir, "--branch", "feat/v60-l1-wp04-hermes", ...extra);
       expect(r.status, r.stdout).toBe(1);
-      expect(r.stdout).toMatch(/lq-chain-touch\.yml: guard file changed/);
+      expect(r.stdout).toMatch(/lq-chain-touch\.yml: workflow file changed/);
     }
   });
   it("is refused on an LQ branch without the label, from a fork, or when a bot applied the label", () => {

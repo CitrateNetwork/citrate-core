@@ -5,14 +5,15 @@
 # lq / workflow-guard (LQ-WP19, lead decision 2026-11-29; required on main). A pull_request workflow
 # runs the PR's own copy, so a PR that edits a judging workflow could post its own green check. This
 # check is defined on the default branch and judged by the default branch's script:
-# scripts/ci/lq/workflow-guard.mjs (what counts as a workflow-sensitive change, and the
-# `lq-workflow-change` label + LQ/L0 lane branch rule that authorizes one).
+# scripts/ci/lq/workflow-guard.mjs (any change under .github/workflows/ or .github/actions/ is
+# workflow-sensitive; the `lq-workflow-change` label, applied after the head was pushed, plus the LQ/L0
+# lane branch rule authorizes one).
 #
 # pull_request_target rules for this file (agentic-actions-auditor, pwn-request class):
 #   - The PR head is NEVER checked out, built, installed or run. The checkout is the trusted tip (the
 #     default branch on a PR; the queue's base_sha in a merge group). The head's objects are fetched
 #     into a private ref and read only through `git diff` and `git show <sha>:<path>`.
-#   - No secrets. The token is read-only (contents, pull-requests, issues) and reaches only the
+#   - No secrets. The token is read-only (contents, pull-requests, issues, checks) and reaches only the
 #     one-shot fetch (as an http header in env, never on disk) and the script's REST reads.
 #   - PR title, body, branch and labels never reach a shell: the script reads them from the API at
 #     run time; the run: blocks below use env only, never ${{ }}.
@@ -46,6 +47,8 @@ jobs:
       contents: read
       pull-requests: read
       issues: read
+      # The head commit's check suites: when it was first pushed (the label must be newer).
+      checks: read
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -63,16 +66,16 @@ jobs:
         run: |
           set -euo pipefail
           if [ "$EVENT" = merge_group ]; then
-            want="$MQ_HEAD"; src="$MQ_HEAD"
+            want="$MQ_HEAD"
           else
             [[ "$PR_NUMBER" =~ ^[0-9]+$ ]] || { echo "::error title=lq / workflow-guard::no PR number"; exit 1; }
-            want="$PR_HEAD"; src="refs/pull/$PR_NUMBER/head"
+            want="$PR_HEAD"
           fi
           [[ "$want" =~ ^[0-9a-f]{40}$ ]] || { echo "::error title=lq / workflow-guard::no head sha in the event"; exit 1; }
           auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
           GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader \
             GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth" \
-            git fetch --no-tags --no-recurse-submodules --quiet origin "+$src:refs/lq/judged"
+            git fetch --no-tags --no-recurse-submodules --quiet origin "+$want:refs/lq/judged"
           got=$(git rev-parse --verify "refs/lq/judged^{commit}")
           [ "$got" = "$want" ] || { echo "::error title=lq / workflow-guard::fetched $got, the event names $want; the newer event re-runs"; exit 1; }
       - name: Judge with the base's script
