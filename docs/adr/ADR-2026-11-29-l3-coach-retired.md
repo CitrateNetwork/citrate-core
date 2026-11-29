@@ -44,9 +44,10 @@ Removed tests and what replaces each:
     over `src/setup/**` and `src/data/seed.ts`.
   - `coach_shows_only_after_onboarding_with_no_ceremony_queued` is replaced by
     `no_coach_overlay_mounts` in the same suite: there is no overlay left to show.
-- `src/surfaces/truthNotRunning.test.tsx`: `the first-run coach does not describe finality or
-  earnings as live` is renamed `the first-run setup cards do not describe finality or earnings as
-  live`, with the same three assertions over the registered setup cards' copy.
+- `src/surfaces/truthNotRunning.test.tsx`:
+  - `the first-run coach does not describe finality or earnings as live` is renamed
+    `the first-run setup cards do not describe finality or earnings as live`, with the same three
+    assertions over the registered setup cards' copy.
 
 The old names would state something that no longer exists (a coach), so the names change rather
 than the assertions being kept under a misleading name.
