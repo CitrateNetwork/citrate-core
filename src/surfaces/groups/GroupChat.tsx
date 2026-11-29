@@ -454,6 +454,7 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
         </nav>
         {noGroups && <p className="grp-note">Groups you create or join show here. Reach stays in your groups.</p>}
         {st.error && <div role="alert" className="grp-alert">{st.error}</div>}
+        {st.historyNote && <p className="grp-note" data-testid="group-history-note">{st.historyNote}</p>}
       </aside>
 
       {view === "alerts" ? (
