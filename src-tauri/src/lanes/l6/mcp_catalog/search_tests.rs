@@ -71,7 +71,8 @@ fn item(name: &str, remote: Option<&str>, package: Option<(&str, &str)>) -> serd
         s["remotes"] = serde_json::json!([{ "type": "streamable-http", "url": u }]);
     }
     if let Some((id, v)) = package {
-        s["packages"] = serde_json::json!([{ "registryType": "npm", "identifier": id, "version": v }]);
+        s["packages"] =
+            serde_json::json!([{ "registryType": "npm", "identifier": id, "version": v }]);
     }
     serde_json::json!({
         "server": s,
@@ -79,7 +80,12 @@ fn item(name: &str, remote: Option<&str>, package: Option<(&str, &str)>) -> serd
     })
 }
 
-fn known(id: &str, trust: TrustBadge, url: Option<&str>, packages: Vec<serde_json::Value>) -> McpCatalogEntry {
+fn known(
+    id: &str,
+    trust: TrustBadge,
+    url: Option<&str>,
+    packages: Vec<serde_json::Value>,
+) -> McpCatalogEntry {
     McpCatalogEntry {
         entry_id: id.to_string(),
         name: id.to_string(),
@@ -112,18 +118,34 @@ fn query_is_encoded_and_bounded() {
     assert_eq!(u.path(), "/v0.1/servers");
     assert!(u.fragment().is_none());
     let q: Vec<(String, String)> = u.query_pairs().into_owned().collect();
-    assert!(q.contains(&("search".into(), "post gres&x=1#y".into())), "{q:?}");
-    assert!(q.contains(&("limit".into(), PAGE_LIMIT.to_string())), "{q:?}");
+    assert!(
+        q.contains(&("search".into(), "post gres&x=1#y".into())),
+        "{q:?}"
+    );
+    assert!(
+        q.contains(&("limit".into(), PAGE_LIMIT.to_string())),
+        "{q:?}"
+    );
     assert_eq!(q.iter().filter(|(k, _)| k == "search").count(), 1);
 
     // Over 128 characters, empty, or with control characters: refused before any request.
-    for bad in ["x".repeat(MAX_QUERY_CHARS + 1), "   ".to_string(), "a\u{0}b".to_string()] {
+    for bad in [
+        "x".repeat(MAX_QUERY_CHARS + 1),
+        "   ".to_string(),
+        "a\u{0}b".to_string(),
+    ] {
         let net = Script::ok(&page(&[], None));
-        assert!(search(&net, &bad, None, &[], &installed()).is_err(), "{bad:?}");
+        assert!(
+            search(&net, &bad, None, &[], &installed()).is_err(),
+            "{bad:?}"
+        );
         assert!(net.asked().is_empty(), "nothing sent for {bad:?}");
     }
     let net = Script::ok(&page(&[], None));
-    assert!(search(&net, &"é".repeat(MAX_QUERY_CHARS), None, &[], &installed()).is_ok(), "chars, not bytes");
+    assert!(
+        search(&net, &"é".repeat(MAX_QUERY_CHARS), None, &[], &installed()).is_ok(),
+        "chars, not bytes"
+    );
     // The cursor is passed through encoded and bounded the same way.
     let net = Script::ok(&page(&[], None));
     search(&net, "a", Some("c1&search=evil"), &[], &installed()).unwrap();
@@ -132,7 +154,14 @@ fn query_is_encoded_and_bounded() {
     assert!(q.contains(&("cursor".into(), "c1&search=evil".into())));
     assert_eq!(q.iter().filter(|(k, _)| k == "search").count(), 1);
     let net = Script::ok(&page(&[], None));
-    assert!(search(&net, "a", Some(&"c".repeat(MAX_CURSOR_CHARS + 1)), &[], &installed()).is_err());
+    assert!(search(
+        &net,
+        "a",
+        Some(&"c".repeat(MAX_CURSOR_CHARS + 1)),
+        &[],
+        &installed()
+    )
+    .is_err());
     assert!(net.asked().is_empty());
 }
 
@@ -141,22 +170,46 @@ fn results_badged_registry_unreviewed_unless_in_subregistry() {
     let body = page(
         &[
             item("com.linear/mcp", Some("https://mcp.linear.app/mcp/"), None),
-            item("io.example/curated", Some("https://curated.example.com/mcp"), None),
+            item(
+                "io.example/curated",
+                Some("https://curated.example.com/mcp"),
+                None,
+            ),
             item("io.example/pkg", None, Some(("@example/pkg", "2.0.0"))),
-            item("io.example/pkg-other", None, Some(("@example/pkg", "2.0.1"))),
+            item(
+                "io.example/pkg-other",
+                None,
+                Some(("@example/pkg", "2.0.1")),
+            ),
             // Same registry name as a pinned brand, another URL: not verified.
-            item("com.linear/mcp-impostor", Some("https://linear.example.net/mcp"), None),
+            item(
+                "com.linear/mcp-impostor",
+                Some("https://linear.example.net/mcp"),
+                None,
+            ),
         ],
         Some("next-1"),
     );
     let catalog = vec![
-        known("brand:linear", TrustBadge::VerifiedBrand, Some("https://mcp.linear.app/mcp"), vec![]),
-        known("registry:io.example/curated", TrustBadge::Curated, Some("https://curated.example.com/mcp"), vec![]),
+        known(
+            "brand:linear",
+            TrustBadge::VerifiedBrand,
+            Some("https://mcp.linear.app/mcp"),
+            vec![],
+        ),
+        known(
+            "registry:io.example/curated",
+            TrustBadge::Curated,
+            Some("https://curated.example.com/mcp"),
+            vec![],
+        ),
         known(
             "registry:io.example/pkg",
             TrustBadge::Curated,
             None,
-            vec![serde_json::json!({ "registryType": "npm", "identifier": "@example/pkg", "version": "2.0.0" })],
+            vec![
+                serde_json::json!({ "registryType": "npm", "identifier": "@example/pkg", "version": "2.0.0" }),
+            ],
         ),
     ];
     let net = Script::ok(&body);
@@ -167,27 +220,68 @@ fn results_badged_registry_unreviewed_unless_in_subregistry() {
         v.entries
             .iter()
             .find(|e| e.entry_id == format!("search:{name}"))
-            .unwrap_or_else(|| panic!("{name} missing: {:?}", v.entries.iter().map(|e| &e.entry_id).collect::<Vec<_>>()))
+            .unwrap_or_else(|| {
+                panic!(
+                    "{name} missing: {:?}",
+                    v.entries.iter().map(|e| &e.entry_id).collect::<Vec<_>>()
+                )
+            })
             .trust
     };
-    assert_eq!(badge("com.linear/mcp"), TrustBadge::VerifiedBrand, "pinned URL (trailing slash ignored)");
+    assert_eq!(
+        badge("com.linear/mcp"),
+        TrustBadge::VerifiedBrand,
+        "pinned URL (trailing slash ignored)"
+    );
     assert_eq!(badge("io.example/curated"), TrustBadge::Curated);
-    assert_eq!(badge("io.example/pkg"), TrustBadge::Curated, "same reviewed package pin");
-    assert_eq!(badge("io.example/pkg-other"), TrustBadge::RegistryUnreviewed, "another version is not reviewed");
-    assert_eq!(badge("com.linear/mcp-impostor"), TrustBadge::RegistryUnreviewed);
-    let unreviewed = v.entries.iter().find(|e| e.trust == TrustBadge::RegistryUnreviewed).unwrap();
+    assert_eq!(
+        badge("io.example/pkg"),
+        TrustBadge::Curated,
+        "same reviewed package pin"
+    );
+    assert_eq!(
+        badge("io.example/pkg-other"),
+        TrustBadge::RegistryUnreviewed,
+        "another version is not reviewed"
+    );
+    assert_eq!(
+        badge("com.linear/mcp-impostor"),
+        TrustBadge::RegistryUnreviewed
+    );
+    let unreviewed = v
+        .entries
+        .iter()
+        .find(|e| e.trust == TrustBadge::RegistryUnreviewed)
+        .unwrap();
     assert_eq!(unreviewed.reviewed_at, None, "nobody reviewed it");
     assert_eq!(unreviewed.auth, "unknown");
     // Deleted or superseded registry records are not listed.
-    let mut gone = item("io.example/gone", Some("https://gone.example.com/mcp"), None);
+    let mut gone = item(
+        "io.example/gone",
+        Some("https://gone.example.com/mcp"),
+        None,
+    );
     gone["_meta"]["io.modelcontextprotocol.registry/official"]["status"] = "deleted".into();
     let mut old = item("io.example/old", Some("https://old.example.com/mcp"), None);
     old["_meta"]["io.modelcontextprotocol.registry/official"]["isLatest"] = false.into();
     let net = Script::ok(&page(&[gone, old], None));
-    assert!(search(&net, "example", None, &catalog, &installed()).unwrap().entries.is_empty());
+    assert!(search(&net, "example", None, &catalog, &installed())
+        .unwrap()
+        .entries
+        .is_empty());
     // A plain-http remote is never offered.
-    let net = Script::ok(&page(&[item("io.example/http", Some("http://insecure.example.com/mcp"), None)], None));
-    assert!(search(&net, "example", None, &catalog, &installed()).unwrap().entries.is_empty());
+    let net = Script::ok(&page(
+        &[item(
+            "io.example/http",
+            Some("http://insecure.example.com/mcp"),
+            None,
+        )],
+        None,
+    ));
+    assert!(search(&net, "example", None, &catalog, &installed())
+        .unwrap()
+        .entries
+        .is_empty());
 }
 
 #[test]
@@ -196,7 +290,11 @@ fn response_size_capped() {
     let err = search(&net, "big", None, &[], &installed()).unwrap_err();
     assert!(err.contains("larger than"), "{err}");
     // Every text field from the registry is bounded before it reaches the view.
-    let mut long = item("io.example/long", Some("https://long.example.com/mcp"), None);
+    let mut long = item(
+        "io.example/long",
+        Some("https://long.example.com/mcp"),
+        None,
+    );
     long["server"]["description"] = "d".repeat(10_000).into();
     long["server"]["title"] = "t".repeat(10_000).into();
     let net = Script::ok(&page(&[long], None));
@@ -205,10 +303,22 @@ fn response_size_capped() {
     assert!(v.entries[0].name.chars().count() <= MAX_TEXT_CHARS);
     // At most one page of rows, whatever the registry sends.
     let many: Vec<_> = (0..200)
-        .map(|i| item(&format!("io.example/s{i}"), Some(&format!("https://s{i}.example.com/mcp")), None))
+        .map(|i| {
+            item(
+                &format!("io.example/s{i}"),
+                Some(&format!("https://s{i}.example.com/mcp")),
+                None,
+            )
+        })
         .collect();
     let net = Script::ok(&page(&many, None));
-    assert!(search(&net, "s", None, &[], &installed()).unwrap().entries.len() <= MAX_ROWS);
+    assert!(
+        search(&net, "s", None, &[], &installed())
+            .unwrap()
+            .entries
+            .len()
+            <= MAX_ROWS
+    );
 }
 
 #[test]
@@ -225,7 +335,10 @@ fn offline_returns_honest_error() {
     let net = Script::with(Ok((503, "busy".into())));
     let err = search(&net, "x", None, &[], &installed()).unwrap_err();
     assert!(err.contains("503"), "{err}");
-    assert!(!err.contains("busy"), "the server's text is not echoed: {err}");
+    assert!(
+        !err.contains("busy"),
+        "the server's text is not echoed: {err}"
+    );
     let net = Script::ok("<html>not json</html>");
     let err = search(&net, "x", None, &[], &installed()).unwrap_err();
     assert!(err.contains("not understood"), "{err}");
@@ -234,7 +347,14 @@ fn offline_returns_honest_error() {
 #[test]
 fn no_package_command_executed_during_search() {
     // A package result is listed with its pin and nothing else: no install, no command line.
-    let net = Script::ok(&page(&[item("io.example/pkg", None, Some(("@example/pkg", "2.0.0")))], None));
+    let net = Script::ok(&page(
+        &[item(
+            "io.example/pkg",
+            None,
+            Some(("@example/pkg", "2.0.0")),
+        )],
+        None,
+    ));
     let v = search(&net, "pkg", None, &[], &installed()).unwrap();
     assert_eq!(v.entries.len(), 1);
     assert_eq!(v.entries[0].remote_url, None);

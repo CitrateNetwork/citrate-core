@@ -63,7 +63,9 @@ fn bounded(s: &str, what: &str, max: usize) -> Result<String, String> {
 /// The listing URL for `q` and `cursor`, every value form-encoded by the URL builder.
 pub(crate) fn search_url(q: &str, cursor: Option<&str>) -> Result<url::Url, String> {
     let q = bounded(q, "search", MAX_QUERY_CHARS)?;
-    let cursor = cursor.map(|c| bounded(c, "cursor", MAX_CURSOR_CHARS)).transpose()?;
+    let cursor = cursor
+        .map(|c| bounded(c, "cursor", MAX_CURSOR_CHARS))
+        .transpose()?;
     let mut u = url::Url::parse(REGISTRY_SERVERS).map_err(|_| UNREACHABLE.to_string())?;
     {
         let mut pairs = u.query_pairs_mut();
@@ -89,7 +91,10 @@ fn error_text(e: &McpAuthError) -> String {
 }
 
 fn cut(s: &str) -> String {
-    s.chars().filter(|c| !c.is_control()).take(MAX_TEXT_CHARS).collect()
+    s.chars()
+        .filter(|c| !c.is_control())
+        .take(MAX_TEXT_CHARS)
+        .collect()
 }
 
 fn str_at<'a>(v: &'a serde_json::Value, key: &str) -> Option<&'a str> {
@@ -124,7 +129,9 @@ fn package_match<'a>(
     catalog.iter().find(|e| {
         let id = e.entry_id.strip_prefix("registry:").unwrap_or("");
         let id = id.strip_suffix("#packages").unwrap_or(id);
-        id == name && !e.packages.is_empty() && e.packages.iter().filter_map(pin).collect::<BTreeSet<_>>() == want
+        id == name
+            && !e.packages.is_empty()
+            && e.packages.iter().filter_map(pin).collect::<BTreeSet<_>>() == want
     })
 }
 
@@ -134,9 +141,13 @@ pub(crate) fn rows_of(
     catalog: &[McpCatalogEntry],
     installed: &Result<BTreeSet<String>, String>,
 ) -> Result<(Vec<McpCatalogEntry>, Option<String>), String> {
-    let not_understood = || "Search unavailable: the registry's answer was not understood".to_string();
+    let not_understood =
+        || "Search unavailable: the registry's answer was not understood".to_string();
     let page: serde_json::Value = serde_json::from_str(body).map_err(|_| not_understood())?;
-    let items = page.get("servers").and_then(serde_json::Value::as_array).ok_or_else(not_understood)?;
+    let items = page
+        .get("servers")
+        .and_then(serde_json::Value::as_array)
+        .ok_or_else(not_understood)?;
     let next = page
         .pointer("/metadata/nextCursor")
         .and_then(serde_json::Value::as_str)
@@ -145,8 +156,12 @@ pub(crate) fn rows_of(
     let mut rows = Vec::new();
     for it in items {
         let official = it.pointer("/_meta/io.modelcontextprotocol.registry~1official");
-        let status = official.and_then(|o| str_at(o, "status")).unwrap_or("active");
-        let latest = official.and_then(|o| o.get("isLatest")).and_then(serde_json::Value::as_bool);
+        let status = official
+            .and_then(|o| str_at(o, "status"))
+            .unwrap_or("active");
+        let latest = official
+            .and_then(|o| o.get("isLatest"))
+            .and_then(serde_json::Value::as_bool);
         if status != "active" || latest == Some(false) {
             continue;
         }
@@ -161,10 +176,13 @@ pub(crate) fn rows_of(
             .pointer("/repository/url")
             .and_then(serde_json::Value::as_str)
             .filter(|u| u.starts_with("https://") && u.len() <= 2048)
-            .map_or_else(|| {
-                let q: String = url::form_urlencoded::byte_serialize(name.as_bytes()).collect();
-                format!("{REGISTRY_SERVERS}?search={q}")
-            }, str::to_string);
+            .map_or_else(
+                || {
+                    let q: String = url::form_urlencoded::byte_serialize(name.as_bytes()).collect();
+                    format!("{REGISTRY_SERVERS}?search={q}")
+                },
+                str::to_string,
+            );
         let mut seen = BTreeSet::new();
         let remotes: Vec<&str> = s
             .get("remotes")
@@ -188,29 +206,46 @@ pub(crate) fn rows_of(
             })
             .collect();
         let several = remotes.len() + usize::from(!packages.is_empty()) > 1;
-        let row = |id: String, url: Option<&str>, pkgs: Vec<serde_json::Value>, known: Option<&McpCatalogEntry>| {
+        let row = |id: String,
+                   url: Option<&str>,
+                   pkgs: Vec<serde_json::Value>,
+                   known: Option<&McpCatalogEntry>| {
             McpCatalogEntry {
                 entry_id: id,
                 name: title.clone(),
                 summary: summary.clone(),
                 publisher: publisher.clone(),
                 trust: known.map_or(TrustBadge::RegistryUnreviewed, |k| k.trust),
-                installed: url.and_then(|u| installed.as_ref().ok().map(|s| s.contains(&normalize_url(u)))),
+                installed: url.and_then(|u| {
+                    installed
+                        .as_ref()
+                        .ok()
+                        .map(|s| s.contains(&normalize_url(u)))
+                }),
                 remote_url: url.map(str::to_string),
                 packages: pkgs,
                 auth: known.map_or_else(|| "unknown".to_string(), |k| k.auth.clone()),
                 reviewed_at: known.and_then(|k| k.reviewed_at.clone()),
                 source_url: source_url.clone(),
-                registration: known.map_or_else(|| "unknown".to_string(), |k| k.registration.clone()),
+                registration: known
+                    .map_or_else(|| "unknown".to_string(), |k| k.registration.clone()),
                 write_tools_default: false,
             }
         };
         for u in &remotes {
-            let id = if several { format!("search:{name}@{}", normalize_url(u)) } else { format!("search:{name}") };
+            let id = if several {
+                format!("search:{name}@{}", normalize_url(u))
+            } else {
+                format!("search:{name}")
+            };
             rows.push(row(id, Some(u), Vec::new(), remote_match(catalog, u)));
         }
         if !packages.is_empty() {
-            let id = if several { format!("search:{name}#packages") } else { format!("search:{name}") };
+            let id = if several {
+                format!("search:{name}#packages")
+            } else {
+                format!("search:{name}")
+            };
             let known = package_match(catalog, name, &packages);
             rows.push(row(id, None, packages, known));
         }
@@ -234,7 +269,10 @@ pub(crate) fn search(
     let url = search_url(q, cursor)?;
     let reply = http::send(net, &url, Request::Get).map_err(|e| error_text(&e))?;
     if reply.status != 200 {
-        return Err(format!("Search unavailable: the official MCP Registry answered HTTP {}", reply.status));
+        return Err(format!(
+            "Search unavailable: the official MCP Registry answered HTTP {}",
+            reply.status
+        ));
     }
     let (entries, next_cursor) = rows_of(&reply.body, catalog, installed)?;
     Ok(RegistrySearchView {
