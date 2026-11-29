@@ -51,6 +51,7 @@ describe("flags.gen.ts", () => {
     expect(flag("TRANSPORT_SIGNED_OFF")).toBe(false);
     expect(flag("MULTI_GROUP_DAEMON")).toBe(true);
     expect(flag("CONNECTIONS_V2")).toBe(false);
+    expect(flag("MCP_REMOTE_AUTH")).toBe(false);
     expect(flag("PQC_CLAIMS_ALLOWED")).toBe(false);
   });
 
