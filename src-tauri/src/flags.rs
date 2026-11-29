@@ -286,8 +286,10 @@ fn is_cfg_test(attrs: &[syn::Attribute]) -> bool {
 /// file. A `macro_rules!` with a reserved name (textual scope reaches every module declared
 /// after it) or with a name a macro fills in (`macro_rules! $n`), any `macro_use`,
 /// `extern crate self`, `extern crate .. as` a [`USE_CRATES`] name, an include of anything but
-/// a literal `.rs` path under `src-tauri/src/` (other text is never scanned), and `include`
-/// used other than as a call. A source that does not lex is refused.
+/// a literal `.rs` path under `src-tauri/src/` with no `..` and only `[A-Za-z0-9_./-]` (other
+/// text is never scanned; an include in a macro body resolves against the call site's file, so
+/// the scan takes no `..`), and `include` used other than as a call. A source that does not lex
+/// is refused.
 pub(crate) fn macro_shadows(sources: &[(String, String)]) -> Vec<String> {
     fn walk(file: &str, tokens: proc_macro2::TokenStream, out: &mut Vec<String>) {
         use proc_macro2::TokenTree;
@@ -337,6 +339,9 @@ pub(crate) fn macro_shadows(sources: &[(String, String)]) -> Vec<String> {
                     let in_tree = target
                         .as_deref()
                         .and_then(|t| t.strip_prefix('"')?.strip_suffix('"'))
+                        // rustc resolves an include! written in a macro body against the call
+                        // site's file, which the scan cannot know, so no `..` is taken.
+                        .filter(|t| !t.split('/').any(|seg| seg == ".."))
                         .and_then(|t| resolve_beside(file, t))
                         .is_some_and(|p| p.starts_with("src-tauri/src/") && p.ends_with(".rs"));
                     if !in_tree {
@@ -383,8 +388,10 @@ pub(crate) fn macro_shadows(sources: &[(String, String)]) -> Vec<String> {
 /// - a value that is not a plain string literal (`concat!(..)`, a suffix, a byte string);
 /// - an absolute path, any `..` segment, or a character outside `[A-Za-z0-9_./-]` (a backslash,
 ///   a drive or stream `:`);
-/// - inside a macro body or call: a `mod` and a `path =`; anywhere: an attribute holding a `$`
-///   (review of #1020, B1 and B2: text the scan cannot expand must not build a mount);
+/// - inside a macro body or call (`name!(..)`, `macro_rules! name {..}`, `macro name(..) {..}`; not
+///   `if !x {..}`): a `mod`, a `path =` and a `${..}` expression; anywhere: an attribute holding a
+///   `$` (review of #1020, B1 and B2: text the scan cannot expand must not build a mount). The
+///   `mod` rule alone closes the stable forms; the other two are kept as narrower guards;
 /// - a target that is not a `.rs` file (a directory, `.inc`, `.txt`);
 /// - an inner `#![path]`, and a `#[path]` on an inline module (it moves every mount inside it).
 ///
@@ -509,11 +516,33 @@ fn path_mount_problems(file: &str, src: &str) -> Vec<String> {
     /// item takes one, so no `mod` and no `path =` is written inside a macro.
     fn walk(file: &str, ts: TokenStream, in_macro: bool, out: &mut Vec<String>) {
         let tts: Vec<TokenTree> = ts.into_iter().collect();
-        // The group after `name!` or `macro_rules! name` holds macro tokens.
+        // The group after `name!` or `macro_rules! name`, and the groups of a `macro name(..) {..}`
+        // (decl_macro), hold macro tokens. `if !x { .. }` and the like are not macro calls.
+        const NOT_MACROS: &[&str] = &[
+            "if", "while", "match", "return", "in", "else", "let", "break", "yield", "for", "as",
+        ];
         let mut macro_groups: Vec<usize> = Vec::new();
         for (k, tt) in tts.iter().enumerate() {
+            if in_macro
+                && matches!(tt, TokenTree::Punct(p) if p.as_char() == '$')
+                && matches!(tts.get(k + 1), Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Brace)
+            {
+                out.push(format!(
+                    "{file}: a `${{..}}` macro expression (it can build any token, `mod` included)"
+                ));
+            }
             if let TokenTree::Ident(i) = tt {
-                if matches!(tts.get(k + 1), Some(TokenTree::Punct(b)) if b.as_char() == '!') {
+                if i == "macro" && matches!(tts.get(k + 1), Some(TokenTree::Ident(_))) {
+                    for g in [k + 2, k + 3] {
+                        if matches!(tts.get(g), Some(TokenTree::Group(_))) {
+                            macro_groups.push(g);
+                        }
+                    }
+                }
+                let keyword = NOT_MACROS.iter().any(|w| i == w);
+                if !keyword
+                    && matches!(tts.get(k + 1), Some(TokenTree::Punct(b)) if b.as_char() == '!')
+                {
                     let g = if matches!(tts.get(k + 2), Some(TokenTree::Ident(_))) {
                         k + 3
                     } else {

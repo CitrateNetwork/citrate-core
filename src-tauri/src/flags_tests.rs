@@ -1215,7 +1215,12 @@ fn a_flag_files_path_mount_from_outside_the_tree_is_refused() {
         ),
         concat!("#[pa", "th = \"./alpha/helper.rs\"]\nmod helper;\n"),
         // `if !x { .. }` and `while !x { .. }` are not macro calls.
-        concat!("fn f(x: bool) { let mut pa", "th = 0; if !x { pa", "th = 1; } while !x { let _ = pa", "th; break; } }\n"),
+        concat!(
+            "fn f(x: bool) { let mut pa",
+            "th = 0; if !x { pa",
+            "th = 1; } while !x { let _ = pa",
+            "th; break; } }\n"
+        ),
         concat!(
             "mod inner {\n    #[pa",
             "th = \"helper.rs\"]\n    mod helper;\n}\n"
@@ -1302,7 +1307,13 @@ fn a_source_whose_extension_differs_only_in_case_is_refused() {
         .as_nanos();
     // Re-review: U+017F folds to `s` on APFS, so `alpha.r\u{17f}` opens as `alpha.rs`; any name
     // outside [A-Za-z0-9_.-] is refused.
-    for name in ["alpha.RS", "alpha.Rs", "alpha.rS", "alpha.r\u{17f}", "al pha.rs"] {
+    for name in [
+        "alpha.RS",
+        "alpha.Rs",
+        "alpha.rS",
+        "alpha.r\u{17f}",
+        "al pha.rs",
+    ] {
         let root =
             std::env::temp_dir().join(format!("l0wp09c-case-{}-{nanos}", std::process::id()));
         let src = root.join("src-tauri/src");
