@@ -1,6 +1,6 @@
 ---
 created: 2026-11-29
-branch: feat/v60-l0-wp01lq-adr-chain-touch-judge
+branch: feat/v60-l0-wp01z-adr-chain-touch-judge
 author: Larry Klosowski
 status: proposed
 planset: 2026-11-07-v060 (lanes/LQ_NON_REGRESSION_GUARD.md LQ-WP04, LQ-WP19 part 2)
@@ -26,9 +26,10 @@ matters: the judge's definition comes from the default branch.
   - Stale heads: on `pull_request_target` the script reads the PR's live head with
     `GET /repos/{repo}/pulls/{n}` at run time and refuses a judged commit that is not that
     `head.sha`. The event payload's `head.sha` is not enough: `refs/lq/judged` is fetched from that
-    same field, so comparing the two can never fail (review of #1075, finding 2). Until #1075 makes
-    the live-head comparison and tests it with a stale event against a moved head, this ADR does not
-    claim stale heads are refused.
+    same field, so comparing the two can never fail (review of #1075, finding 2). #1075 at
+    `849075cb` does this: `chain-touch.mjs` reads the live head from `GET /pulls/{n}` and refuses a
+    mismatch. `eventContext` (reading the event) is tested; the CLI refusal of a stale head has no
+    dedicated test yet, so this ADR claims the comparison, not a tested refusal.
   - No PR code is checked out, installed or run in that workflow.
 - The head's `--self-test` moves to `lq-chain-touch-selftest.yml` (`pull_request`, `contents: read`,
   no token use). It judges nothing.
@@ -48,6 +49,11 @@ on main since 2026-11-29T20:34Z. Its check runs attach to the PR head sha, not t
 - Across 55 head shas the workflow has judged, the main tip carries only the `merge_group` run's
   check, never a PR's.
 - A new push is a new sha, so an earlier run does not count for it.
+
+So the three points the first review of #1075 asked for (finding 1) are shown: (a) the
+`pull_request_target` check run's `head_sha` is the PR head; (b) it satisfies the required check for
+that PR only; (c) after a new push, the old run no longer counts. The trusted job therefore posts
+under the workflow's own job name, and no API-posted verdict is needed.
 
 Two PRs that share one head sha share its check runs. That is the duplicate-name residual already
 listed under Consequences.
@@ -69,25 +75,6 @@ Axis: removed tests. No count axis goes down; the PR adds more tests than it ren
   name. It now finds the self-test job in `lq-chain-touch-selftest.yml`.
 - `judges a merge group only for the default branch, against the group's parent` keeps its name. The
   parent is now `refs/lq/judged^1`.
-
-## Precondition: how a `pull_request_target` check attaches (not yet evidenced)
-
-This repo has never run a `pull_request_target` workflow. For that event `GITHUB_SHA` and
-`GITHUB_REF` are the base branch's, so it is not yet shown that the `lq / chain-touch` check run
-lands on the PR head (review of #1075, finding 1). This ADR stays `proposed`, and #1075 stays a
-draft, until a throwaway workflow on this repo (or a scratch repo with the same ruleset: the check
-required by name, plus a merge queue) shows the following, with the run ids recorded here:
-
-- (a) the `pull_request_target` check run's `head_sha` is the PR head;
-- (b) it satisfies the required check for that PR only: a red run on PR B is not hidden by a green
-  run on PR A at the same base;
-- (c) after a new push, the old run no longer counts.
-
-If (a) fails, the trusted job posts its verdict on the PR head through the API instead (a check
-run with `checks: write`, or a commit status with `statuses: write`) under a distinct name, and that
-name becomes the required check. This ADR is then amended to say so.
-
-Evidence: none recorded yet.
 
 ## Consequences
 
