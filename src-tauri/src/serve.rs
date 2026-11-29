@@ -197,6 +197,9 @@ pub struct LlamaServerManager {
     /// HUP-S9.4: a LoRA adapter passed as `--lora`. Set only through `fl_rounds` after the eval
     /// gate accepted that exact file; cleared whenever the base model changes.
     lora: Mutex<Option<PathBuf>>,
+    /// L5-WP07: the vision projector passed as `--mmproj`: only a projector verified against its
+    /// pin, set for its own base model; cleared whenever the base model changes.
+    mmproj: Mutex<Option<PathBuf>>,
 }
 
 impl LlamaServerManager {
@@ -221,6 +224,7 @@ impl LlamaServerManager {
             api_key: mint_api_key(),
             plan: Mutex::new(crate::serve_plan::ServePlan::not_sized()),
             lora: Mutex::new(None),
+            mmproj: Mutex::new(None),
         }
     }
 
@@ -298,6 +302,40 @@ impl LlamaServerManager {
         Ok(())
     }
 
+    /// L5-WP07: set (or clear) the vision projector passed as `--mmproj`.
+    pub fn set_mmproj(&self, path: Option<PathBuf>) {
+        *self.mmproj.lock().unwrap_or_else(|e| e.into_inner()) = path;
+    }
+
+    /// L5-WP07: set the projector only if `expected_model_file` (the base it is pinned to) is
+    /// still the selected model, checked under the model lock (as for an adapter).
+    pub fn set_mmproj_for_model(
+        &self,
+        path: PathBuf,
+        expected_model_file: &str,
+    ) -> std::result::Result<(), String> {
+        let guard = self.model_path.lock().unwrap_or_else(|e| e.into_inner());
+        let current = guard
+            .file_name()
+            .map(|f| f.to_string_lossy().to_string())
+            .unwrap_or_default();
+        if current != expected_model_file {
+            return Err(format!(
+                "the selected model is {current}, not the projector's base {expected_model_file}; nothing was set"
+            ));
+        }
+        self.set_mmproj(Some(path));
+        Ok(())
+    }
+
+    /// L5-WP07: the vision projector the server is (or will be) started with.
+    pub fn mmproj(&self) -> Option<PathBuf> {
+        self.mmproj
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
     /// HUP-S9.4: the LoRA adapter the server is (or will be) started with.
     pub fn lora(&self) -> Option<PathBuf> {
         self.lora.lock().unwrap_or_else(|e| e.into_inner()).clone()
@@ -332,6 +370,11 @@ impl LlamaServerManager {
             "--no-webui".to_string(),
             "--no-slots".to_string(),
         ];
+        // L5-WP07: the verified vision projector of the selected base, only when one is set.
+        if let Some(mmproj) = self.mmproj() {
+            args.push("--mmproj".to_string());
+            args.push(mmproj.to_string_lossy().to_string());
+        }
         // HUP-S1.6: offload to the GPU only when the plan says so (Apple Silicon, or a probed GPU
         // the model fits in). Otherwise no flag: the existing CPU behaviour.
         if let Some(n) = plan.gpu_layers {
@@ -492,6 +535,8 @@ impl LlamaServerManager {
             // HUP-S9.4: an adapter belongs to the base model it was trained on.
             if *guard != new_path {
                 self.set_lora(None);
+                // L5-WP07: a projector belongs to its base model too.
+                self.set_mmproj(None);
             }
             *guard = new_path;
         }
@@ -517,6 +562,7 @@ impl LlamaServerManager {
         }
         if *guard != fallback {
             self.set_lora(None);
+            self.set_mmproj(None);
             *guard = fallback;
         }
         true
