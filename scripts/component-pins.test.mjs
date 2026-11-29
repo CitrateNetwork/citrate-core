@@ -18,6 +18,8 @@ import {
   requirementByteErrors,
   requirementRevErrors,
   revContains,
+  NODE_CONSENSUS_PATHS,
+  nodeTargetRevErrors,
   revFor,
   stagedRequirementErrors,
 } from "./component-pins.mjs";
@@ -699,5 +701,57 @@ describe("the committed Windows pins", () => {
     expect(tr.consensusFingerprint).not.toBe(tr.baseEquivalentFingerprint);
     expect(n.artifacts["x86_64-pc-windows-msvc"].runtime_deps_asset).toBe(`citrate-x86_64-pc-windows-msvc-${tr.rev.slice(0, 12)}`);
     expect(check(repo)).toEqual([]);
+  });
+});
+
+describe("LQ-WP06: the node's consensus source (release/chain-touch.json class A)", () => {
+  it("NODE_CONSENSUS_PATHS equals chain-touch class A, globs cut to their prefix", () => {
+    const a = JSON.parse(fs.readFileSync(path.join(repo, "release/chain-touch.json"), "utf8")).classes.A.paths;
+    expect(NODE_CONSENSUS_PATHS).toEqual([...new Set(a.map((p) => p.replace(/^(\*\*\/)+/, "").split(/[*?]/)[0]))]);
+    expect(NODE_CONSENSUS_PATHS).not.toContain("");
+    for (const p of [".cargo/config", ".cargo/config.toml"]) expect(NODE_CONSENSUS_PATHS).toContain(p);
+    for (const p of ["node/src/mergeset.rs", "node/src/canonical_apply.rs", "node/src/finality_", "node/src/producer.rs", "wallet-core/"]) expect(NODE_CONSENSUS_PATHS).toContain(p);
+  });
+
+  // A sibling chain checkout with a base and targets: rules_fp is computed from git objects.
+  const env = { ...process.env, GIT_CONFIG_GLOBAL: os.devnull, GIT_CONFIG_NOSYSTEM: "1", GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" };
+  const LOCK = 'version = 4\n[[package]]\nname = "citrate-node"\nversion = "0.4.0"\n';
+  function chainFixture() {
+    const root = fixture();
+    const dir = path.join(root, "..", "chainfx");
+    fs.mkdirSync(dir);
+    const git = (...a) => execFileSync("git", ["-C", dir, ...a], { env, encoding: "utf8" }).trim();
+    const commit = (files, msg) => {
+      for (const [p, body] of Object.entries(files)) {
+        fs.mkdirSync(path.dirname(path.join(dir, p)), { recursive: true });
+        fs.writeFileSync(path.join(dir, p), body);
+      }
+      git("add", "-A");
+      git("commit", "-q", "-m", msg);
+      return git("rev-parse", "HEAD");
+    };
+    git("init", "-q");
+    const base = commit({ "Cargo.lock": LOCK, "node/Cargo.toml": '[package]\nname = "citrate-node"\n', "rust-toolchain.toml": '[toolchain]\nchannel = "1.96.0"\n', "core/consensus/src/lib.rs": "a\n", "core/storage/src/fd_limit.rs": "a\n" }, "base");
+    const bOnly = commit({ "core/storage/src/fd_limit.rs": "cfg(unix)\n" }, "class B");
+    const aMove = commit({ "node/src/mergeset.rs": "changed\n" }, "class A");
+    return { root, base, bOnly, aMove, c: { id: "citrate-node", source: { rev: base, checkout: "chainfx" }, artifacts: {} } };
+  }
+  const T = "x86_64-pc-windows-msvc";
+
+  it("accepts a target rev whose rules_fp equals the base's (a class B change only)", () => {
+    const f = chainFixture();
+    expect(nodeTargetRevErrors(f.c, T, { rev: f.bOnly, why: "x", base: f.base }, f.root)).toEqual([]);
+  });
+
+  it("refuses a target rev whose rules_fp differs from the base, naming the class A file", () => {
+    const f = chainFixture();
+    const e = nodeTargetRevErrors(f.c, T, { rev: f.aMove, why: "x", base: f.base }, f.root).join("\n");
+    expect(e).toMatch(/changes the consensus source relative to the base .*class A: node\/src\/mergeset.rs/);
+  });
+
+  it("refuses a recorded rulesSourceFingerprint that is malformed or not the target rev's", () => {
+    const f = chainFixture();
+    expect(nodeTargetRevErrors(f.c, T, { rev: f.bOnly, why: "x", base: f.base, rulesSourceFingerprint: "0xabc" }, f.root).join("\n")).toMatch(/rulesSourceFingerprint must be 0x \+ 64 hex/);
+    expect(nodeTargetRevErrors(f.c, T, { rev: f.bOnly, why: "x", base: f.base, rulesSourceFingerprint: "0x" + "0".repeat(64) }, f.root).join("\n")).toMatch(/is not the target rev's \(0x[0-9a-f]{64}\)/);
   });
 });
