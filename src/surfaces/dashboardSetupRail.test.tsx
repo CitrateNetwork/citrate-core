@@ -14,13 +14,22 @@ vi.mock("../components/AgentChat", () => ({ AgentChat: () => null }));
 vi.mock("../widgets/WidgetsPanel", () => ({ WidgetsPanel: () => <div data-testid="widgets-panel" /> }));
 vi.mock("../daemons/DaemonsPanel", () => ({ DaemonsPanel: () => null }));
 
-import { Dashboard } from "./Dashboard";
-import { store } from "../shell/store";
-import { freshState } from "../shell/state";
-import { setHighControl } from "../shell/highControl";
-import { registerSetupCard } from "../setup/registry";
-import { card } from "../setup/testCards";
 import type { CardProgress } from "../setup/types";
+
+// Each test loads a fresh module graph, so the setup registry starts empty in every test and the
+// tests pass in any order.
+async function load() {
+  const { Dashboard } = await import("./Dashboard");
+  const { store } = await import("../shell/store");
+  const { freshState } = await import("../shell/state");
+  const { setHighControl } = await import("../shell/highControl");
+  const { registerSetupCard } = await import("../setup/registry");
+  const { card } = await import("../setup/testCards");
+  store.setState({ ...freshState("p1") });
+  setHighControl(false);
+  const render = () => act(() => root.render(<Dashboard store={store} s={store.state} />));
+  return { store, setHighControl, registerSetupCard, card, render };
+}
 
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -29,8 +38,8 @@ const p = (status: CardProgress["status"], detail: string, source: string): Card
 let host: HTMLDivElement;
 let root: Root;
 beforeEach(() => {
-  store.setState({ ...freshState("p1") });
-  setHighControl(false);
+  localStorage.clear();
+  vi.resetModules();
   host = document.createElement("div");
   document.body.appendChild(host);
   root = createRoot(host);
@@ -40,18 +49,21 @@ afterEach(() => {
   document.body.innerHTML = "";
 });
 
-const render = () => act(() => root.render(<Dashboard store={store} s={store.state} />));
 const rail = () => host.querySelector('[data-testid="hermes-rail"]');
 const railCard = () => rail()?.querySelector('[data-testid="setup-rail-slot"]');
 
 describe("Dashboard rail: setup rail card", () => {
-  it("rail_without_cards_is_unchanged", () => {
+  it("rail_without_cards_is_unchanged", async () => {
+    const { render } = await load();
     render();
     expect(rail()).not.toBeNull();
-    expect(railCard()?.textContent ?? "").toBe("");
+    const slot = railCard();
+    expect(slot).not.toBeNull();
+    expect(slot?.childElementCount).toBe(0);
   });
 
-  it("rail_shows_the_next_card_and_routes_through_store_go", () => {
+  it("rail_shows_the_next_card_and_routes_through_store_go", async () => {
+    const { store, setHighControl, registerSetupCard, card, render } = await load();
     registerSetupCard(
       card("rail-join-group", {
         order: 1,
@@ -73,7 +85,9 @@ describe("Dashboard rail: setup rail card", () => {
     go.mockRestore();
   });
 
-  it("a_collapsed_rail_hides_the_card", () => {
+  it("a_collapsed_rail_hides_the_card", async () => {
+    const { store, registerSetupCard, card, render } = await load();
+    registerSetupCard(card("rail-node", { progress: () => p("todo", "Not synced.", "node_status") }));
     store.setState({ hermesRailCollapsed: true });
     render();
     expect(host.querySelector('[data-testid="setup-rail-slot"]')).toBeNull();
