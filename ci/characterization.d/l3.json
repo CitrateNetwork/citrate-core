@@ -73,10 +73,8 @@
       "runner": "vitest",
       "files": ["src/shell/actions/l3/characterization/coach.characterization.test.tsx"],
       "covers": ["src/shell/Chrome.tsx", "src/data/seed.ts"],
-      "pins": "the coach's Groups step claims a running model whatever the model state (false copy pinned on purpose); the coach shows only after onboarding with no ceremony queued; the toast renders its plain text only when set",
+      "pins": "L3-WP07 retired the coach overlay (its Groups step claimed a running model whatever the model state): no Coach mounts in App.tsx and Chrome.tsx exports none; the toast renders its plain text only when set (docs/adr/ADR-2026-11-29-l3-coach-retired.md)",
       "tests": [
-        "coach_groups_step_claims_model_running",
-        "coach_shows_only_after_onboarding_with_no_ceremony_queued",
         "no_coach_overlay_mounts",
         "toast_renders_its_text_only_when_set"
       ],
