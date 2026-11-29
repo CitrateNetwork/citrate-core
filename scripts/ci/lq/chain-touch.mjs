@@ -23,9 +23,8 @@
 //      for 0.6.0 (one node rev on every OS). Removing one is allowed.
 //
 // The map and the reviewer set are read from the base branch TIP (--base), so a PR cannot change its
-// own guard and a long-lived branch is judged by the current map (a PR that adds the map, when the
-// base has none, is checked with its own copy; the reviewer set never falls back to the head, so a
-// rules delta fails closed until the base carries it). The diff, and the base node rev a rules delta is measured
+// own guard and a long-lived branch is judged by the current map. Neither falls back to the head's
+// copy: a map or reviewer set missing on the base fails closed. The diff, and the base node rev a rules delta is measured
 // from, use the merge-base of the tip and the head. The check never
 // writes: it reads git, the event payload and the read-only GitHub API. Anything it cannot read
 // (map, lockfile, components.json, API) fails closed.
@@ -324,14 +323,9 @@ export async function runCheck(opts) {
   const notes = [];
   const res = (extra) => ({ ok: errors.length === 0, errors, notes, base, head, classC: [], rulesDelta: false, ...extra });
 
-  // The map: the base branch tip's copy; the head's only when the base has none (the PR that
-  // introduces it).
-  let mapText = readTip(MAP_PATH);
-  if (mapText === null) {
-    mapText = readHead(MAP_PATH);
-    if (mapText === null) { errors.push(`${MAP_PATH} missing at base and head (fail closed)`); return res(); }
-    notes.push(`${MAP_PATH} is new in this change; checked with the head copy`);
-  }
+  // The map: the base branch tip's copy, never the head's (no bootstrap fallback that could reopen).
+  const mapText = readTip(MAP_PATH);
+  if (mapText === null) { errors.push(`${MAP_PATH} is not on the base branch (fail closed): the head's copy never judges`); return res(); }
   let map;
   try { map = JSON.parse(mapText); } catch (e) { errors.push(`${MAP_PATH} unreadable (fail closed): ${clean(e.message)}`); return res(); }
   const mapErrs = validateMap(map);

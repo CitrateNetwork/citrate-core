@@ -667,6 +667,16 @@ describe("lq / chain-touch: fail closed and self-protection", () => {
     expect(r.errors.join("\n")).toMatch(/consensus-reviewers\.json is not on the base branch/);
   });
 
+  // LQ hardening (item 5): the map's bootstrap fallback (the head's copy when the base had none)
+  // could reopen if the map ever left the default branch; it is gone, so a head-only map is refused.
+  it("a map only the head carries is refused (no bootstrap fallback)", async () => {
+    const dir = fixture({ "release/chain-touch.json": null });
+    change(dir, { "release/chain-touch.json": fs.readFileSync(path.join(repo, "release", "chain-touch.json"), "utf8"), "docs/notes.md": "x\n" });
+    const r = await check(dir, { branch: "feat/v60-l1-wp01-docs" });
+    expect(r.ok).toBe(false);
+    expect(r.errors.join("\n")).toMatch(/release\/chain-touch\.json is not on the base branch \(fail closed\)/);
+  });
+
   it("a map missing at base and head fails closed", async () => {
     const dir = fixture({ "release/chain-touch.json": null });
     change(dir, { "docs/notes.md": "x\n" });
@@ -801,12 +811,31 @@ describe("lq-chain-touch.yml (agentic-actions-auditor: untrusted PR metadata)", 
     expect(runs).toMatch(/chain-touch\.mjs/);
     expect(runs).not.toMatch(/\$\{\{/);
   });
-  it("runs the base commit's copy of the check script", () => {
-    expect(wf).toMatch(/git show "\$BASE:scripts\/ci\/lq\/chain-touch\.mjs"/);
+  // LQ hardening (lane 5 review, items 1 and 5): the judge is always the default branch tip (the
+  // #868 pattern), never the PR's own base (a PR to a stale or forged branch would be judged by that
+  // branch's script and map), and never the head's copy (no bootstrap fallback that could reopen).
+  const code = wf.split("\n").filter((l) => !/^\s*#/.test(l)).join("\n");
+  it("runs the default branch tip's copy of the check script, for every event", () => {
+    expect(code).toMatch(/DEFAULT_BRANCH: \$\{\{ github\.event\.repository\.default_branch \}\}/);
+    expect(code).toMatch(/TIP=\$\(git rev-parse --verify "refs\/remotes\/origin\/\$DEFAULT_BRANCH\^\{commit\}"\)/);
+    expect(code).toMatch(/git show "\$TIP:scripts\/ci\/lq\/chain-touch\.mjs" > "\$RUNNER_TEMP\/chain-touch\.mjs"/);
+    expect(code).not.toMatch(/git show "\$BASE:scripts/);
   });
-  it("judges a PR by the base branch tip (the script takes the merge-base for the diff itself)", () => {
-    expect(wf).toMatch(/BASE="\$PR_BASE"/);
-    expect(wf).not.toMatch(/git merge-base/);
+  it("has no head-copy fallback: a script missing on the default branch fails closed", () => {
+    expect(code).not.toMatch(/cp scripts\/ci\/lq\/chain-touch\.mjs/);
+    expect(code).not.toMatch(/running the head copy/);
+    expect(code).toMatch(/git cat-file -e "\$TIP:scripts\/ci\/lq\/chain-touch\.mjs" 2>\/dev\/null \|\| \{ echo "::error[^\n]*exit 1; \}/);
+  });
+  it("compares a PR with the default branch tip, never the PR's chosen base (the script takes the merge-base)", () => {
+    expect(code).toMatch(/BASE="\$TIP"/);
+    expect(code).not.toMatch(/PR_BASE: \$\{\{ github\.event\.pull_request\.base\.sha \}\}/);
+    expect(code).not.toMatch(/BASE="\$PR_BASE"/);
+    expect(code).not.toMatch(/git merge-base/);
+  });
+  it("judges a merge group only for the default branch, against the group's parent", () => {
+    expect(code).toMatch(/MQ_BASE_REF: \$\{\{ github\.event\.merge_group\.base_ref \}\}/);
+    expect(code).toMatch(/\[ "\$MQ_BASE_REF" = "refs\/heads\/\$DEFAULT_BRANCH" \] \|\| \{ echo "::error[^\n]*exit 1; \}/);
+    expect(code).toMatch(/BASE=\$\(git rev-parse HEAD\^1\)/);
   });
   it("can resolve a check run to its workflow run, read-only", () => {
     expect(wf).toMatch(/^\s+actions: read$/m);
