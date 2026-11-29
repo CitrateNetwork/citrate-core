@@ -69,6 +69,11 @@ macro_rules! v60_commands_l6 {
             // L6-WP07: the Marketplace MCP catalog. The verified brand servers pinned in the binary;
             // the signed section says "signing key not issued" until the key ceremony.
             lanes::l6::mcp_catalog::mcp_catalog_list,
+            // L6-WP18: vendor agent sign-in records for L1's picker and ACP `authenticate`. No
+            // command returns a key or a token; remove signs the agent out through L1.
+            lanes::l6::agent_signin::agent_signin_list,
+            lanes::l6::agent_signin::agent_signin_start,
+            lanes::l6::agent_signin::agent_signin_remove,
             // L6-WP17a: webhook endpoints, saved with their signing secrets in the keychain; the
             // secret is returned once by webhook_add. Delivery is WP17b.
             lanes::l6::webhooks::webhooks_list,
