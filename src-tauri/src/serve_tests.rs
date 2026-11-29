@@ -580,3 +580,46 @@ fn llama_server_file_name_carries_the_platform_exe_suffix() {
 
 // L5-WP01 L5-ARGV characterization (registry ci/characterization.d/l5.json).
 include!("lanes/l5/characterization/serve_argv_tests.rs");
+
+// ---- L5-WP07: the vision projector (`--mmproj`) ------------------------------------------------
+
+#[test]
+fn mmproj_is_passed_only_when_verified_and_matching_base() {
+    let dir = std::env::temp_dir().join(format!("citrate-serve-mmproj-{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&dir);
+    let mgr = LlamaServerManager::new(sleep_bin(), dir.join("base-a.gguf"), dir.join("crash.jsonl"), 18097);
+    // No projector: the argv is exactly today's (no --mmproj anywhere).
+    assert!(!mgr.spawn_args_for_test().iter().any(|a| a == "--mmproj"));
+    let proj = dir.join("mmproj-a.gguf");
+    // A projector for another base is refused and nothing is set.
+    assert!(mgr.set_mmproj_for_model(proj.clone(), "base-b.gguf").is_err());
+    assert_eq!(mgr.mmproj(), None);
+    mgr.set_mmproj_for_model(proj.clone(), "base-a.gguf").expect("same base");
+    assert_eq!(mgr.mmproj(), Some(proj.clone()));
+    let args = mgr.spawn_args_for_test();
+    let i = args.iter().position(|a| a == "--mmproj").expect("--mmproj");
+    assert_eq!(args[i + 1], proj.to_string_lossy());
+    assert!(args.iter().position(|a| a == "--no-slots").expect("no-slots") < i, "after --no-slots");
+    mgr.set_mmproj(None);
+    assert!(!mgr.spawn_args_for_test().iter().any(|a| a == "--mmproj"));
+}
+
+#[test]
+fn base_switch_drops_a_mismatched_mmproj() {
+    let dir = std::env::temp_dir().join(format!("citrate-serve-mmproj-switch-{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&dir);
+    let mgr = LlamaServerManager::new(sleep_bin(), dir.join("base-a.gguf"), dir.join("crash.jsonl"), 18098);
+    mgr.set_mmproj_for_model(dir.join("mmproj-a.gguf"), "base-a.gguf").expect("set");
+    // The selected model is deleted and the fallback selected: the projector goes with it.
+    assert!(mgr.forget_model_if(&dir.join("base-a.gguf"), dir.join("base-b.gguf")));
+    assert_eq!(mgr.mmproj(), None);
+    // A switch through select drops it too (select fails here on readiness, before any switch,
+    // so the drop is checked on the selection path that does switch).
+    mgr.set_mmproj_for_model(dir.join("mmproj-b.gguf"), "base-b.gguf").expect("set");
+    assert!(mgr.select_model(dir.join("base-c.gguf"), false).is_err(), "not ready: nothing switches");
+    assert_eq!(mgr.mmproj(), Some(dir.join("mmproj-b.gguf")), "a refused select keeps it");
+    let src = include_str!("serve.rs");
+    let sel = &src[src.find("fn select_inner(").expect("fn")..];
+    let sel = &sel[..sel.find("\n    }\n").expect("ends")];
+    assert!(sel.contains("self.set_mmproj(None)"), "a base switch drops the projector");
+}
