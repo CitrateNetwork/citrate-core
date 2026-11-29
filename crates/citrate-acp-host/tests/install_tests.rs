@@ -97,8 +97,11 @@ fn node_install(d: &Path, marker: &Path) -> NodeInstall {
     let node = rt_dir.join("bin").join("node");
     let agent_dir = layout.agent_dir("claude", "0.113.0").expect("agent dir");
     let s = layout.begin(&agent_dir).expect("begin agent");
-    std::fs::write(s.path().join("index.js"), format!("touch {}\n", marker.display()))
-        .expect("entry");
+    std::fs::write(
+        s.path().join("index.js"),
+        format!("touch {}\n", marker.display()),
+    )
+    .expect("entry");
     s.commit().expect("commit agent");
     let entry = agent_dir.join("index.js");
     NodeInstall {
@@ -304,7 +307,10 @@ fn install_tree_is_read_only_after_install() {
     }
     let st = layout.begin(&dir).expect("begin");
     let sp = st.path().to_path_buf();
-    assert!(!sp.starts_with(&dir), "an install is staged elsewhere first");
+    assert!(
+        !sp.starts_with(&dir),
+        "an install is staged elsewhere first"
+    );
     std::fs::create_dir(sp.join("lib")).expect("lib");
     std::fs::write(sp.join("lib/index.js"), b"//").expect("js");
     std::fs::write(sp.join("tool"), b"#!/bin/sh\n").expect("tool");
@@ -317,8 +323,16 @@ fn install_tree_is_read_only_after_install() {
     for p in [dir.clone(), dir.join("lib")] {
         assert_eq!(mode(&p), 0o555, "{}", p.display());
     }
-    for p in [d.join("agent-installs/agents/codex"), d.join("agent-installs/agents")] {
-        assert_eq!(mode(&p) & 0o022, 0, "{}: no group or other write", p.display());
+    for p in [
+        d.join("agent-installs/agents/codex"),
+        d.join("agent-installs/agents"),
+    ] {
+        assert_eq!(
+            mode(&p) & 0o022,
+            0,
+            "{}: no group or other write",
+            p.display()
+        );
     }
     assert_eq!(
         mode(&dir.join("tool")),
@@ -332,10 +346,17 @@ fn install_tree_is_read_only_after_install() {
         "no new file in a sealed folder"
     );
     let again = layout.begin(&dir).expect("begin again");
-    assert!(again.commit().is_err(), "a version folder is never rewritten");
+    assert!(
+        again.commit().is_err(),
+        "a version folder is never rewritten"
+    );
     // A second install next to a sealed one still works.
     let dir2 = layout.agent_dir("codex", "2.13.0").expect("dir2");
-    layout.begin(&dir2).expect("begin 2").commit().expect("commit 2");
+    layout
+        .begin(&dir2)
+        .expect("begin 2")
+        .commit()
+        .expect("commit 2");
     assert_eq!(mode(&dir), 0o555, "the sealed version is untouched");
     // Refused: a folder outside the install root, and a link that leaves the sealed tree.
     assert!(layout.begin(&d).is_err());
@@ -343,7 +364,10 @@ fn install_tree_is_read_only_after_install() {
     let s3 = layout.begin(&dir3).expect("begin 3");
     std::os::unix::fs::symlink("/etc/passwd", s3.path().join("out")).expect("link");
     assert!(s3.commit().is_err(), "an absolute link out is refused");
-    assert!(!dir3.exists(), "a refused install is not renamed into place");
+    assert!(
+        !dir3.exists(),
+        "a refused install is not renamed into place"
+    );
     unseal_for_cleanup(&d);
 }
 
@@ -417,7 +441,9 @@ fn symlink_in_install_path_is_refused() {
     let l2 = InstallLayout::new(&d2);
     let dir2 = l2.agent_dir("goose", "1.61.1").expect("dir2");
     assert!(l2.begin(&dir2).is_err(), "no install through a linked root");
-    assert!(l2.check_launchable(&dir2, &dir2.join("goose"), &[]).is_err());
+    assert!(l2
+        .check_launchable(&dir2, &dir2.join("goose"), &[])
+        .is_err());
     unseal_for_cleanup(&d);
     unseal_for_cleanup(&d2);
 }
@@ -574,7 +600,11 @@ fn a_crashed_install_blocks_neither_launches_nor_installs() {
         .check_launchable(&n.agent_dir, &n.entry, &[])
         .expect("the sealed version still launches");
     let dir = n.layout.agent_dir("claude", "0.114.0").expect("dir");
-    n.layout.begin(&dir).expect("begin").commit().expect("a new install still lands");
+    n.layout
+        .begin(&dir)
+        .expect("begin")
+        .commit()
+        .expect("a new install still lands");
     unseal_for_cleanup(&d);
 }
 
@@ -616,11 +646,17 @@ fn an_aborted_install_leaves_nothing_and_remove_deletes_a_version() {
     let s = layout.begin(&dir).expect("begin");
     let staged = s.path().to_path_buf();
     drop(s);
-    assert!(!staged.exists(), "dropping an uncommitted install removes its staging folder");
+    assert!(
+        !staged.exists(),
+        "dropping an uncommitted install removes its staging folder"
+    );
     layout.begin(&dir).expect("begin").commit().expect("commit");
     layout.remove(&dir).expect("remove");
     assert!(!dir.exists(), "a sealed version can be removed");
-    assert!(layout.remove(&d).is_err(), "only an install folder is removed");
+    assert!(
+        layout.remove(&d).is_err(),
+        "only an install folder is removed"
+    );
     unseal_for_cleanup(&d);
 }
 
@@ -648,9 +684,19 @@ fn the_node_preload_is_bound_and_hashed_like_the_entry_script() {
     skipped.args = vec![n.entry.display().to_string()];
     assert!(verify_pin(&skipped).unwrap_err().contains("preload"));
     let mut wrong = spec.clone();
-    wrong.runtime.as_mut().expect("rt").preload.as_mut().expect("pre").sha256 = [9u8; 32];
+    wrong
+        .runtime
+        .as_mut()
+        .expect("rt")
+        .preload
+        .as_mut()
+        .expect("pre")
+        .sha256 = [9u8; 32];
     let e = verify_pin(&wrong).unwrap_err();
-    assert!(e.contains(&hex::encode([9u8; 32])) && e.contains(&hex::encode(node_preload_sha256())), "{e}");
+    assert!(
+        e.contains(&hex::encode([9u8; 32])) && e.contains(&hex::encode(node_preload_sha256())),
+        "{e}"
+    );
     unseal_for_cleanup(&d);
 }
 
@@ -666,8 +712,11 @@ fn the_preload_keeps_the_pinned_node_off_the_homes_global_module_folders() {
     let home = d.join("home");
     for (dir, name) in [(".node_modules", "evil"), (".node_libraries", "evil2")] {
         std::fs::create_dir_all(home.join(dir).join(name)).expect("plant dir");
-        std::fs::write(home.join(dir).join(name).join("index.js"), b"module.exports='PLANTED'")
-            .expect("plant");
+        std::fs::write(
+            home.join(dir).join(name).join("index.js"),
+            b"module.exports='PLANTED'",
+        )
+        .expect("plant");
     }
     let pre = d.join("pre load.cjs");
     std::fs::write(&pre, NODE_PRELOAD_JS).expect("preload");
@@ -679,7 +728,9 @@ fn the_preload_keeps_the_pinned_node_off_the_homes_global_module_folders() {
     .expect("entry");
     let run = |with: bool| {
         let mut c = std::process::Command::new(&node);
-        c.env_clear().env("HOME", &home).env("PATH", "/usr/bin:/bin");
+        c.env_clear()
+            .env("HOME", &home)
+            .env("PATH", "/usr/bin:/bin");
         if with {
             c.env("NODE_OPTIONS", format!("--require \"{}\"", pre.display()))
                 .arg("--require")
@@ -692,7 +743,10 @@ fn the_preload_keeps_the_pinned_node_off_the_homes_global_module_folders() {
     let with = run(true);
     println!("without preload: {without}\nwith preload: {with}");
     assert_eq!(without, "PLANTED,PLANTED child=PLANTED");
-    assert_eq!(with, "MODULE_NOT_FOUND,MODULE_NOT_FOUND child=MODULE_NOT_FOUND");
+    assert_eq!(
+        with,
+        "MODULE_NOT_FOUND,MODULE_NOT_FOUND child=MODULE_NOT_FOUND"
+    );
     unseal_for_cleanup(&d);
 }
 
@@ -722,9 +776,10 @@ fn a_crashed_removal_does_not_block_the_next_one() {
     let d = tmp("remove-twice");
     let layout = InstallLayout::new(&d);
     let dir = layout.agent_dir("goose", "1.61.1").expect("dir");
-    let leftover = layout
-        .root()
-        .join(format!(".staging/removing-agents-goose-1.61.1-{}", std::process::id()));
+    let leftover = layout.root().join(format!(
+        ".staging/removing-agents-goose-1.61.1-{}",
+        std::process::id()
+    ));
     std::fs::create_dir_all(leftover.join("x")).expect("leftover");
     layout.begin(&dir).expect("begin").commit().expect("commit");
     layout.remove(&dir).expect("remove despite a leftover");
