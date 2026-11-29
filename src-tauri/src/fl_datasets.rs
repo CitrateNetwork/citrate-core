@@ -1964,7 +1964,7 @@ impl<'a> DatasetStore<'a> {
             .map(|s| s.id.clone())
             .collect();
         // L8-WP07: a live round export of a version with sources under this consent is deleted.
-        let live_under = self.live_exports_under(&keys, id, &doc, consent_id)?;
+        let live_under = self.live_exports_under(&keys, id, &doc, consent_id);
         // Review of #715 (P1): the withdrawal and the version without its sources are one change.
         // The version is written first and the withdrawal recorded only after, so a failure leaves
         // the consent in force (retry works). A withdrawal recorded by an earlier build whose
@@ -2601,31 +2601,35 @@ pub fn worker_mount_dir<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Result<
 
 impl<'a> DatasetStore<'a> {
     /// Every live export (round consent index, export index) of a version with sources under
-    /// `consent_id`.
+    /// `consent_id`. A version that does not open counts as under it: a withdrawal (which lowers
+    /// authority) is never blocked by a damaged file, and deleting plaintext is the safe side.
     fn live_exports_under(
         &self,
         keys: &KeySet,
         id: &str,
         doc: &ConsentDoc,
         consent_id: &str,
-    ) -> Result<Vec<(usize, usize)>, String> {
+    ) -> Vec<(usize, usize)> {
         let mut out = Vec::new();
         for (r, rc) in doc.rounds.iter().enumerate() {
             for (i, e) in rc.exports.iter().enumerate() {
                 if e.deleted_at_ms.is_some() {
                     continue;
                 }
-                let v = self.version(keys, id, e.version)?;
-                if v.manifest
-                    .sources
-                    .iter()
-                    .any(|s| s.consent_ref == consent_id)
-                {
+                let under = match self.version(keys, id, e.version) {
+                    Ok(v) => v
+                        .manifest
+                        .sources
+                        .iter()
+                        .any(|s| s.consent_ref == consent_id),
+                    Err(_) => true,
+                };
+                if under {
                     out.push((r, i));
                 }
             }
         }
-        Ok(out)
+        out
     }
 
     /// The member's per-round dataset consents and their exports, oldest first.
