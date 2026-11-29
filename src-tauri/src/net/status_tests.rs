@@ -231,7 +231,7 @@ fn the_first_reading_is_emitted() {
     assert!(watch_step(&mut last, s.clone(), |x| emitted
         .borrow_mut()
         .push(x.clone())));
-    assert_eq!(emitted.borrow().as_slice(), &[s.clone()]);
+    assert_eq!(emitted.borrow().as_slice(), std::slice::from_ref(&s));
     assert_eq!(last, Some(s));
 }
 
