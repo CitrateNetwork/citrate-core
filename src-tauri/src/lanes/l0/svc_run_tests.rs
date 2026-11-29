@@ -34,6 +34,20 @@ impl Keyring for MemKeyring {
     }
 }
 
+/// One keyring seen by two managers (the app and the service share the OS keyring). Test-only.
+struct Shared(std::sync::Arc<MemKeyring>);
+impl Keyring for Shared {
+    fn get(&self, a: &str) -> Result<Option<Vec<u8>>, CustodyError> {
+        self.0.get(a)
+    }
+    fn set(&self, a: &str, s: &[u8]) -> Result<(), CustodyError> {
+        self.0.set(a, s)
+    }
+    fn delete(&self, a: &str) -> Result<(), CustodyError> {
+        self.0.delete(a)
+    }
+}
+
 /// A keyring that is not reachable (Linux before login). Test-only.
 struct LockedKeyring;
 impl Keyring for LockedKeyring {
@@ -240,11 +254,11 @@ fn the_host_starts_both_and_keeps_a_member_stop() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
-/// The app's in-process node over the same data root as the service (the real app builds its
-/// manager with the same owner lock path).
-fn stub_app_node(root: &std::path::Path) -> NodeManager {
+/// The app's in-process node over the same data root and keyring as the service (the real app
+/// builds its manager with the same owner lock path and the same OS keyring entry).
+fn stub_app_node(root: &std::path::Path, keyring: Box<dyn Keyring>) -> NodeManager {
     NodeManager::new(
-        Box::new(MemKeyring::default()),
+        keyring,
         stub_node(),
         root.join("node"),
         root.join("node/crash-records.jsonl"),
@@ -311,9 +325,10 @@ impl crate::lanes::l0::svc::SvcCalls for HostCalls<'_> {
 #[test]
 fn exactly_one_process_owns_the_node_across_a_handover() {
     let root = tmp_root("owner");
-    let app = stub_app_node(&root);
+    let ring = std::sync::Arc::new(MemKeyring::default());
+    let app = stub_app_node(&root, Box::new(Shared(ring.clone())));
     app.start().expect("the app runs its node");
-    let host = stub_host(&root, Box::new(MemKeyring::default()));
+    let host = stub_host(&root, Box::new(Shared(ring)));
     host.tick();
     let st = host.status();
     assert_eq!(st.node.state, "stopped", "{st:?}");
@@ -345,18 +360,6 @@ fn exactly_one_process_owns_the_node_across_a_handover() {
 /// unreadable); over a fresh dir it is a first run. (#626 review round 1, P2-1.)
 #[test]
 fn a_spurious_no_entry_never_mints_over_encrypted_data() {
-    struct Shared(std::sync::Arc<MemKeyring>);
-    impl Keyring for Shared {
-        fn get(&self, a: &str) -> Result<Option<Vec<u8>>, CustodyError> {
-            self.0.get(a)
-        }
-        fn set(&self, a: &str, s: &[u8]) -> Result<(), CustodyError> {
-            self.0.set(a, s)
-        }
-        fn delete(&self, a: &str) -> Result<(), CustodyError> {
-            self.0.delete(a)
-        }
-    }
     let root = tmp_root("nomint");
     let ring = std::sync::Arc::new(MemKeyring::default());
     std::fs::create_dir_all(root.join("node")).unwrap();
