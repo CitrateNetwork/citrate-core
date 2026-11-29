@@ -12,6 +12,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { CARGO_HOST_ONLY_REASON, cargoAllowedHere } from "./lib/cargo-host.mjs";
 import { cargoLockPackages, cargoPathCrates, checkIntake, fedRepo, federationPins, npmLockPackages, sourceOrigin } from "./dep-intake.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -302,9 +303,11 @@ describe("this repo", () => {
     }
   });
 
+  // Skipped on the Mac (CARGO_HOST_ONLY_REASON): cargo never starts there; CI and the build hosts run them.
+  if (!cargoAllowedHere()) console.warn(`dep-intake: 2 cargo metadata cases skipped: ${CARGO_HOST_ONLY_REASON}`);
   // Runs cargo itself (on the CI runner and the build host, as every Rust job here does); metadata
   // with --no-deps --offline needs no network.
-  it("cargo reads a synthetic crates/* workspace: a lane crate beside crates/README.md is a member", () => {
+  it.skipIf(!cargoAllowedHere())("cargo reads a synthetic crates/* workspace: a lane crate beside crates/README.md is a member", () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "wp10-ws-"));
     tmpDirs.push(root);
     const toml = fs.readFileSync(path.join(repoRoot, "Cargo.toml"), "utf8");
@@ -320,7 +323,7 @@ describe("this repo", () => {
     expect(JSON.parse(r.stdout).packages.map((p) => p.name)).toEqual(["lane-demo"]);
   });
 
-  it("cargo reads this repo's root workspace with the crates/* glob", () => {
+  it.skipIf(!cargoAllowedHere())("cargo reads this repo's root workspace with the crates/* glob", () => {
     const r = spawnSync("cargo", ["metadata", "--no-deps", "--format-version", "1", "--offline"], { cwd: repoRoot, encoding: "utf8", maxBuffer: 64 << 20 });
     expect(r.stderr).not.toMatch(/error/);
     expect(r.status).toBe(0);
