@@ -111,15 +111,29 @@ export const SCANNED_CRATES = ["citrate-core", "citrate-core-kit"];
 export const TOKEN_PASTING = ["paste", "pastey"];
 
 /**
- * A scanned crate (workspace, no source) that depends on a token-pasting macro directly: the flags
- * and K6 scans could not see an `include` or `mod` it builds (core #1020 review). A copy inside
- * another crate is that crate's business and never reaches the scanned sources.
+ * A workspace crate (no source) the scanned crates reach through workspace dependencies, itself
+ * included, that depends on a token-pasting macro directly. A registry crate's own use stays inside
+ * that crate; a workspace crate the team controls could re-export it (`pub use paste::paste;`), so
+ * every workspace crate in the scanned crates' closure is judged (core #1107 review).
  */
 export function scannedTokenPasting(lockText) {
+  const workspace = new Map();
+  for (const e of cargoLockEntries(lockText)) if (!e.source) workspace.set(e.name, e);
   const out = [];
-  for (const e of cargoLockEntries(lockText)) {
-    if (e.source || !SCANNED_CRATES.includes(e.name)) continue;
-    for (const d of e.deps ?? []) if (TOKEN_PASTING.includes(d)) out.push(`${e.name} depends on ${d} directly`);
+  for (const root of SCANNED_CRATES) {
+    const seen = new Set();
+    const todo = workspace.has(root) ? [root] : [];
+    while (todo.length) {
+      const name = todo.shift();
+      if (seen.has(name)) continue;
+      seen.add(name);
+      for (const d of workspace.get(name).deps ?? []) {
+        if (TOKEN_PASTING.includes(d)) {
+          const msg = `${name} depends on ${d} directly (reached from ${root})`;
+          if (!out.includes(msg)) out.push(msg);
+        } else if (workspace.has(d)) todo.push(d);
+      }
+    }
   }
   return out;
 }
