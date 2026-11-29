@@ -328,6 +328,30 @@ pub(crate) const NOT_BEARER: &str = "token_type_not_bearer";
 /// null or other type is [`NOT_BEARER`]: the sealed record keeps no type, so only a confirmed
 /// bearer token is ever stored and sent as `Authorization: Bearer`.
 pub(crate) fn parse_grant(status: u16, body: &str) -> Result<Grant, McpAuthError> {
+    let g = decode_grant(status, body)?;
+    if !bearer_type(g.token_type.as_deref()) {
+        return Err(McpAuthError::TokenRejected(NOT_BEARER));
+    }
+    Ok(g)
+}
+
+/// [`parse_grant`] for a reply to `client`: the same checks, with [`accepts_token_type`] in place
+/// of the strict Bearer check.
+pub(crate) fn parse_grant_for(
+    client: &Client,
+    status: u16,
+    body: &str,
+) -> Result<Grant, McpAuthError> {
+    let g = decode_grant(status, body)?;
+    if !accepts_token_type(client, g.token_type.as_deref()) {
+        return Err(McpAuthError::TokenRejected(NOT_BEARER));
+    }
+    Ok(g)
+}
+
+/// A token reply decoded, its `token_type` not yet checked: a non-2xx is the server's OAuth
+/// `error` code; a 2xx must be JSON with a non-empty access token.
+pub(crate) fn decode_grant(status: u16, body: &str) -> Result<Grant, McpAuthError> {
     if !(200..300).contains(&status) {
         return Err(McpAuthError::TokenRejected(oauth_error_code(body)));
     }
@@ -336,14 +360,28 @@ pub(crate) fn parse_grant(status: u16, body: &str) -> Result<Grant, McpAuthError
     if g.access_token.is_blank() {
         return Err(McpAuthError::TokenRejected(super::UNKNOWN_OAUTH_ERROR));
     }
-    let bearer = g
-        .token_type
-        .as_deref()
-        .is_some_and(|t| t.eq_ignore_ascii_case("bearer"));
-    if !bearer {
-        return Err(McpAuthError::TokenRejected(NOT_BEARER));
-    }
     Ok(g)
+}
+
+fn bearer_type(token_type: Option<&str>) -> bool {
+    token_type.is_some_and(|t| t.eq_ignore_ascii_case("bearer"))
+}
+
+/// The fixed relay provider whose token answer is a Slack user token, `token_type` `user`
+/// (citrate-identity `docs/OAUTH_RELAY.md`: the relay passes only Slack user tokens and refuses
+/// any other type). Slack's MCP server takes that token as a Bearer.
+const SLACK_USER_TOKEN_PROVIDER: &str = "slack";
+
+/// Whether a token answer for `client` may be stored and sent as `Authorization: Bearer`: an
+/// explicit `Bearer` (any case) for every client, and `user` only for the Slack relay row.
+pub(crate) fn accepts_token_type(client: &Client, token_type: Option<&str>) -> bool {
+    if bearer_type(token_type) {
+        return true;
+    }
+    matches!(
+        client,
+        Client::Relay { provider, .. } if *provider == SLACK_USER_TOKEN_PROVIDER
+    ) && token_type.is_some_and(|t| t.eq_ignore_ascii_case("user"))
 }
 
 /// The form fields every token request carries for `client` (client id and, for a confidential
@@ -360,13 +398,24 @@ pub(crate) fn client_fields<'a>(client: &'a Client, form: &mut Vec<(&'static str
     }
 }
 
-/// Post a token-endpoint form (direct clients) and parse the grant.
+/// Post a token-endpoint form (direct clients) and parse the grant for `client`.
 pub(crate) fn post_token_form(
     net: &dyn McpHttp,
     token_endpoint: &url::Url,
     client: &Client,
     form: &[(&str, &str)],
 ) -> Result<Grant, McpAuthError> {
+    let reply = send_token_form(net, token_endpoint, client, form)?;
+    parse_grant_for(client, reply.status, &reply.body)
+}
+
+/// Post a token-endpoint form (direct clients); the reply is not parsed.
+pub(crate) fn send_token_form(
+    net: &dyn McpHttp,
+    token_endpoint: &url::Url,
+    client: &Client,
+    form: &[(&str, &str)],
+) -> Result<http::Reply, McpAuthError> {
     let basic = match client {
         Client::Confidential {
             client_id,
@@ -375,8 +424,7 @@ pub(crate) fn post_token_form(
         } => Some((client_id.as_str(), secret.expose())),
         _ => None,
     };
-    let reply = http::send(net, token_endpoint, Request::PostForm { form, basic })?;
-    parse_grant(reply.status, &reply.body)
+    http::send(net, token_endpoint, Request::PostForm { form, basic })
 }
 
 /// Map a relay failure for an MCP flow.
@@ -440,8 +488,25 @@ pub(crate) fn relay_revoke_body(token: &str) -> Result<Zeroizing<String>, McpAut
     http::json_zeroizing_str(&RelayRevokeRequest { token }, token.len())
 }
 
-/// Exchange `code` with the request's verifier, the same redirect and the same resource.
+/// Exchange `code` with the request's verifier, the same redirect and the same resource. A 2xx
+/// grant whose `token_type` cannot be used ([`accepts_token_type`]) is refused, and the tokens
+/// it minted are revoked best effort ([`revoke_unused`]) since nothing will store them.
 pub(crate) fn exchange(
+    net: &dyn McpHttp,
+    relay: Option<&dyn RelayTransport>,
+    req: &AuthRequest,
+    code: &str,
+) -> Result<Grant, McpAuthError> {
+    let grant = exchange_unchecked(net, relay, req, code)?;
+    if !accepts_token_type(&req.client, grant.token_type.as_deref()) {
+        revoke_unused(net, relay, req, &grant);
+        return Err(McpAuthError::TokenRejected(NOT_BEARER));
+    }
+    Ok(grant)
+}
+
+/// The exchange request and a decoded 2xx answer, `token_type` unchecked.
+fn exchange_unchecked(
     net: &dyn McpHttp,
     relay: Option<&dyn RelayTransport>,
     req: &AuthRequest,
@@ -455,7 +520,7 @@ pub(crate) fn exchange(
         let out = relay
             .post(provider, RelayOp::Token, &body)
             .map_err(relay_err)?;
-        return parse_grant(200, &out);
+        return decode_grant(200, &out);
     }
     let mut form: Vec<(&str, &str)> = vec![
         ("grant_type", "authorization_code"),
@@ -465,12 +530,13 @@ pub(crate) fn exchange(
         ("resource", resource),
     ];
     client_fields(&req.client, &mut form);
-    post_token_form(
+    let reply = send_token_form(
         net,
         &req.discovered.auth_server.token_endpoint,
         &req.client,
         &form,
-    )
+    )?;
+    decode_grant(reply.status, &reply.body)
 }
 
 /// The outcome of a connect, free of any secret.
@@ -525,7 +591,8 @@ pub(crate) fn granted_scope(req: &AuthRequest, grant: &Grant) -> Option<String> 
     })
 }
 
-/// Best-effort revoke of a grant that will not be stored (none of the scopes were granted):
+/// Best-effort revoke of a grant that will not be stored (none of the scopes were granted, or a
+/// `token_type` that cannot be used):
 /// the refresh token first, when there is one (RFC 7009 section 2.1: a server that supports
 /// refresh token revocation should then drop the access tokens of that grant too), then the
 /// access token. Each is a separate request with its `token_type_hint`; a fixed client revokes
