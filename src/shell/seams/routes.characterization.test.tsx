@@ -42,9 +42,9 @@ describe("SEAM-ROUTES: route to surface", () => {
     expect([...CANONICAL_ROUTES].sort()).toEqual([...BUILTIN_CANONICAL_ROUTES, ...registeredRoutes()].sort());
     const rel = `fixtures/seams/routes-surfaces.${SEAMS_BASE}.json`;
     expect(checkSnapshot(rel, table)).toEqual([]);
-    // Mutation: a route that renders another component is named.
-    const moved = { ...table, wallet: { component: "Dashboard", props: {} } };
-    expect(diffFixture(rel, moved)).toEqual(['~ wallet.component: "Wallet" -> "Dashboard"']);
+    // Mutation: a route that renders another component is named (Wallet is node/wallet since L3-WP09).
+    const moved = { ...table, "node/wallet": { component: "Dashboard", props: {} } };
+    expect(diffFixture(rel, moved)).toEqual(['~ node/wallet.component: "Wallet" -> "Dashboard"']);
   });
 
   it("every_routable_string_resolves_as_before", () => {
