@@ -155,7 +155,10 @@ plugin, on chain it runs `evil`. `WebSigningBudgetB3Serial.tla` `EXTENDS WebSign
   address points to at that moment and may rewrite it. `ThirdPartyWrite` lets anyone write a held
   address at any time when `ThirdPartyWrites` is on.
 - After the Codex review of core#844 at df9b8b60: `MemberSign` (the member's own HIC-1
-  transaction, under the budget lock, nonce from the one per-wallet allocator, ADR D2 #13),
+  transaction, under the budget lock, nonce from the one per-wallet allocator, ADR D2 #13) and,
+  after the independent review, `MemberPrepare` (the split path, a parked unsent transaction,
+  the same lock and allocator; in the green configs it is the same transition as `MemberSign`,
+  so its coverage comes from the mutant `PrepareNoLock`),
   `Broadcast` (a signed transaction the node has not seen until then), `MineMember`, and nonce
   order across both kinds (`issued`, `finalN`); `GrantFilterOk` (no `Delegating` contract at
   grant); `EnvReading` (targets that read block context may branch away from the simulation).
@@ -186,6 +189,8 @@ as above, build host 2, 2026-11-29, after the independent review's P1-3 fix (the
 path `MemberPrepare` under the lock): **15 of 15 configs match**, every action taken in a green
 config, frame lint clean. Red step first: with `MemberPrepare` outside the lock, the three green
 configs were violated on `CallSignedOnSettledWallet` (5,985, 16,577 and 11,888 distinct states).
+State counts on violated configs vary between runs with several TLC workers (the first
+counterexample found ends the run); the verdicts and the green counts are stable.
 
 | Config | Expected | TLC result | Distinct states | Depth |
 |---|---|---|---|---|
