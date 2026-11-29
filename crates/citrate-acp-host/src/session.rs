@@ -383,7 +383,7 @@ impl AcpHost {
         let (reason, initialize, auth_required) = match ready {
             Ok(Ok(Ok((init, sid)))) => {
                 session.initialize = redact.value(init);
-                session.acp_session = sid;
+                session.acp_session = redact.text(&sid);
                 return Ok(session);
             }
             Ok(Ok(Err(e))) => (
@@ -566,7 +566,8 @@ async fn drive<O, I>(
                         })?;
                     }
                     Cmd::Cancel => {
-                        turn.cancelling.store(true, SeqCst);
+                        // `cancel()` already marked the turn under the start lock; marking it again
+                        // here could land after a newer turn reset the flag.
                         cx.send_notification(cast::<CancelNotification>(json!({"sessionId": sid}))?)?;
                     }
                 }
@@ -638,7 +639,13 @@ impl Session {
             let mut exited_at: Option<Instant> = None;
             loop {
                 tokio::select! {
-                    r = &mut rx => return r.unwrap_or_else(|_| Err(EXITED_MID_TURN.into())),
+                    r = &mut rx => {
+                        // The reply can be dropped without an answer (the connection ended with the
+                        // prompt queued): end the turn here too, so the session takes the next one.
+                        let r = r.unwrap_or_else(|_| Err(EXITED_MID_TURN.into()));
+                        end_turn(&events, &turn, &r, false);
+                        return r;
+                    }
                     _ = tokio::time::sleep(Duration::from_millis(100)) => {
                         if !exited.load(SeqCst) {
                             continue;
@@ -671,8 +678,9 @@ impl Session {
 
     /// `session/cancel`; if the turn has not ended within the grace, the agent's process group is
     /// killed and the turn ends `cancelled`.
-    /// The cancel and its deadline belong to the turn running when it was called: a later turn is
-    /// never killed by it.
+    /// The cancel and its deadline belong to the turn running when it was called: the kill is
+    /// decided under the turn-start lock for that turn only. The SIGKILL itself is delivered by the
+    /// process-group owner task just after, so a turn started in that instant can still be cut short.
     pub fn cancel(&self) -> Result<(), String> {
         // Read the turn and mark it cancelling under the start lock, so a turn that starts right
         // now is either the one cancelled (it started first) or untouched (its start resets the
