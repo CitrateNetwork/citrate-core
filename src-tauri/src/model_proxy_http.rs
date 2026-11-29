@@ -21,6 +21,19 @@ use std::sync::Arc;
 use std::time::Duration;
 
 pub const CHAT_PATH: &str = "/v1/chat/completions";
+/// L1-WP10: the OpenAI Responses API path (Codex), served by [`responses`].
+pub const RESPONSES_PATH: &str = "/v1/responses";
+
+/// L1-WP10 (v060) — `/v1/responses`. Declared here (L1 owns this file) until L0-WP04 lands the
+/// lane module tree.
+#[path = "model_proxy_responses.rs"]
+pub(crate) mod responses;
+/// L1-WP12: the Anthropic Messages API path (Claude Agent), served by [`messages`].
+pub const MESSAGES_PATH: &str = "/v1/messages";
+
+/// L1-WP12 (v060) — `/v1/messages`, declared here for the same reason as [`responses`].
+#[path = "model_proxy_messages.rs"]
+pub(crate) mod messages;
 /// Header naming the conversation a call belongs to (recorded in the usage log).
 pub const CONVERSATION_HEADER: &str = "x-citrate-conversation";
 const MAX_HEADER_BYTES: usize = 16 * 1024;
@@ -181,7 +194,7 @@ pub fn request_allowed(req: &HttpReq, port: u16) -> Result<(), (u16, &'static st
 }
 
 /// The bearer from `Authorization: Bearer …`.
-fn bearer(req: &HttpReq) -> Option<&str> {
+pub(crate) fn bearer(req: &HttpReq) -> Option<&str> {
     let v = req.header("authorization")?;
     let (scheme, tok) = v.split_once(' ')?;
     scheme.eq_ignore_ascii_case("bearer").then(|| tok.trim())
@@ -349,12 +362,12 @@ pub fn completion_json(model: &str, r: &ChatResponse) -> Value {
     out
 }
 
-fn error_body(e: &ProxyError) -> Value {
+pub(crate) fn error_body(e: &ProxyError) -> Value {
     let (_, kind) = e.http();
     json!({"error": {"type": kind, "message": e.to_string()}})
 }
 
-fn write_json(out: &mut dyn Write, status: u16, body: &Value) {
+pub(crate) fn write_json(out: &mut dyn Write, status: u16, body: &Value) {
     let b = body.to_string();
     let _ = write!(
         out,
@@ -394,14 +407,23 @@ fn sse(out: &mut dyn Write, v: &Value) -> std::io::Result<()> {
 
 /// Serve one parsed request, writing the whole HTTP answer to `out`.
 pub fn serve_one(proxy: &ModelProxy, req: &HttpReq, port: u16, out: &mut dyn Write) {
+    // Claude Code posts to `/v1/messages?beta=true`; that one query is the Messages path too.
+    let path = match req.path.as_str() {
+        "/v1/messages?beta=true" => MESSAGES_PATH,
+        p => p,
+    };
+    // The Messages path answers in the Anthropic error shape from its first check on.
+    let refusal = |kind: &str, anthropic: &str, msg: &str| {
+        if path == MESSAGES_PATH {
+            json!({"type": "error", "error": {"type": anthropic, "code": kind, "message": msg}})
+        } else {
+            json!({"error": {"type": kind, "message": msg}})
+        }
+    };
     if let Err((status, msg)) = request_allowed(req, port) {
-        return write_json(
-            out,
-            status,
-            &json!({"error": {"type": "forbidden", "message": msg}}),
-        );
+        return write_json(out, status, &refusal("forbidden", "permission_error", msg));
     }
-    if req.path != CHAT_PATH {
+    if ![CHAT_PATH, RESPONSES_PATH, MESSAGES_PATH].contains(&path) {
         return write_json(
             out,
             404,
@@ -412,11 +434,24 @@ pub fn serve_one(proxy: &ModelProxy, req: &HttpReq, port: u16, out: &mut dyn Wri
         return write_json(
             out,
             405,
-            &json!({"error": {"type": "method", "message": "POST only"}}),
+            &refusal("method", "invalid_request_error", "POST only"),
         );
     }
-    let Some((token, route)) = bearer(req).and_then(|b| proxy.route_for(b).map(|r| (b, r))) else {
-        return write_json(out, 401, &error_body(&ProxyError::Unauthorized));
+    let presented = if path == MESSAGES_PATH {
+        messages::route_token(req)
+    } else {
+        bearer(req)
+    };
+    // Each path answers in its own wire's error shape, from the first check on.
+    let shape = |e: &ProxyError| {
+        if path == MESSAGES_PATH {
+            messages::error_json(e)
+        } else {
+            error_body(e)
+        }
+    };
+    let Some((token, route)) = presented.and_then(|b| proxy.route_for(b).map(|r| (b, r))) else {
+        return write_json(out, 401, &shape(&ProxyError::Unauthorized));
     };
     let body: Value = match serde_json::from_slice(&req.body) {
         Ok(v) => v,
@@ -424,10 +459,18 @@ pub fn serve_one(proxy: &ModelProxy, req: &HttpReq, port: u16, out: &mut dyn Wri
             return write_json(
                 out,
                 400,
-                &error_body(&ProxyError::BadRequest("the body is not JSON".into())),
+                &shape(&ProxyError::BadRequest("the body is not JSON".into())),
             )
         }
     };
+    if path == MESSAGES_PATH {
+        let conversation = req.header(CONVERSATION_HEADER).map(str::to_string);
+        return messages::serve(proxy, req, token, &route.model, &body, conversation, out);
+    }
+    if path == RESPONSES_PATH {
+        let conversation = req.header(CONVERSATION_HEADER).map(str::to_string);
+        return responses::serve(proxy, token, &route.model, &body, conversation, out);
+    }
     let chat = match from_openai_body(&body) {
         Ok(c) => c,
         Err(m) => return write_json(out, 400, &error_body(&ProxyError::BadRequest(m))),

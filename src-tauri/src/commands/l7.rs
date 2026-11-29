@@ -42,6 +42,9 @@ macro_rules! v60_commands_l7 {
             device_link_share::device_links_ingest,
             cluster_mesh::cluster_mesh_status,
             cluster_mesh::cluster_mesh_set_enabled,
+            // L7 section 3.1: this machine's network now (read-only); `net://status-changed`
+            // carries the same shape when it changes.
+            fleet::net::status::net_status,
         ])
     };
 }

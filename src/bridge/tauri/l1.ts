@@ -14,4 +14,12 @@ export const tauriAcp: AcpDomain = {
   removeAgent(id) {
     return invoke<boolean>("agent_runtime_remove", { id });
   },
+  sessionSteer(id, runId, text) {
+    return invoke<number>("hermes_session_steer", { id, runId, text });
+  },
+  sessionOpenBranch(cloud, systemPrompt, toolsJson, persona, history, branchOf) {
+    // The persona travels as for a plain open (HUP-S3.3); core checks the history and its parents.
+    const extra = persona ? ("persona" in persona ? { persona: persona.persona } : { customPersona: persona.customPersona }) : {};
+    return invoke<string>(cloud ? "hermes_session_open_cloud" : "hermes_session_open", { systemPrompt, toolsJson, ...extra, history, branchOf });
+  },
 };

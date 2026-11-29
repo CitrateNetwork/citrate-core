@@ -1,5 +1,5 @@
 # created: 2026-11-27 | branch: feat/v60-l0-wp01b-seam-exemption
-# author: Larry Klosowski (L0 lane, L0-WP01b; Claude Opus 5.5)
+# author: Larry Klosowski (L0 lane, L0-WP01b, L0-WP01o; Claude Opus 5.5)
 # status: active
 #
 # L0 seam allowlist: condition (c) of the lane-guard seam exemption (swarm lead decision
@@ -8,9 +8,15 @@
 # when that exact path is listed here for its WP, in the same PR, so the list is reviewed with the
 # change. Read from the judged commit by `cx-ownership-check.sh --guard`. Only L0 edits this file.
 #
-# Row format:  <wp> <path>     wp: l0-wp01 .. l0-wp10, with an optional letter (l0-wp01b)
+# Branches with no lane (L0-WP01o): a PR whose branch is not feat/v60-* owns no file. With the label
+# `seam` and the characterization job green, it may change a path listed here under `pr-<its PR
+# number>`, plus this file to add those rows. PR numbers are never reused, so a merged PR's rows
+# grant nothing to a later PR.
+#
+# Row format:  <key> <path>    key: l0-wp01 .. l0-wp10, with an optional letter (l0-wp01b), or
+#                              pr-<number> for a PR from a branch with no lane
 #   - path is exact: no globs, no '.' or '..' segments, no leading or trailing '/'.
-#   - rows apply to their own WP only; a follow-up (l0-wp03a) lists its own paths.
+#   - rows apply to their own key only; a follow-up (l0-wp03a) lists its own paths.
 #   - frozen paths stay frozen whatever is listed.
 #   - one malformed row fails the guard for every seam PR, so keep the file clean.
 # Each WP's block names the lane-file section it comes from (lanes/L0_INTEGRATION_SEAMS.md 5).
@@ -43,8 +49,123 @@ l0-wp07c src/agent/harness.retire.test.ts
 l0-wp04 src/shell/actions/l3/characterization/lifecycle.characterization.test.ts
 l0-wp04 src-tauri/src/hermes_setup_tests.rs
 
+# L0-WP10a dependency intake (lanes/L0_INTEGRATION_SEAMS.md 5, L0-WP10): the ACP SDK
+# (agent-client-protocol =5.6.1) hard-requires serde_json's preserve_order, which cargo unifies
+# across the app. Hashed or compared JSON moves to sorted-key text
+# (src-tauri/src/lanes/l0/canonical_json.rs) so stored fingerprints and dedupe keys stay as earlier
+# versions wrote them, and one enum gets a documented large_enum_variant allow. Each edit has a
+# test pinning the earlier bytes.
+l0-wp10a src-tauri/src/mcp_servers.rs
+l0-wp10a src-tauri/src/mcp_servers_tests.rs
+l0-wp10a src-tauri/src/fl_datasets.rs
+l0-wp10a src-tauri/src/fl_datasets_tests.rs
+# The chain-touch agreement evidence for the unchanged node rev 68434069de70 (LQ-owned
+# release/evidence/chain/**, lanes/LQ_NON_REGRESSION_GUARD.md): the two-arch records written by
+# the green lq / chain-agreement run 46195570993 on this PR's head cfeb0064, committed unedited.
+l0-wp10a release/evidence/chain/68434069de70/agreement-x86_64.json
+l0-wp10a release/evidence/chain/68434069de70/agreement-aarch64.json
+
 # L0-WP01d components mount point for lane L6 (lanes/L6_CONNECTIONS_MARKETPLACE.md 2: L6 owns
 # components/src/mcp_subregistry.rs, but the `pub mod` line that mounts it is in L2's lib.rs).
 # One line in lib.rs and the L6 module file as an empty registration point; L6-WP08a (#848) fills it.
 l0-wp01d components/src/lib.rs
 l0-wp01d components/src/mcp_subregistry.rs
+
+# L0-WP07e store action extraction, local model (lanes/L0_INTEGRATION_SEAMS.md 5, L0-WP07): the L3
+# test that calls Store.prototype.verifyModel on a stub Store binds the stub's internals view, which
+# the moved verifyModel reads for stopModelPoll. Test-only edit; its assertions are unchanged.
+l0-wp07e src/onboarding/modelStep.test.tsx
+# L0-WP07f store action extraction, onboarding (lanes/L0_INTEGRATION_SEAMS.md 5, L0-WP07): the core#584
+# checkout tripwire reads onS3Pay's guard order from actions/l3/onboarding.ts, where onS3Pay moved,
+# and checks the Store method is its one-line delegate. Test-only edit; the order checked is unchanged.
+l0-wp07f src/onboarding/checkoutInFlight.test.tsx
+
+# L0-WP09 feature-flag table (lanes/L0_INTEGRATION_SEAMS.md 5, L0-WP09 steps 1 and 2): one
+# `// @flag <ID>` marker line right above each flag const, and the CL-S4 record check delegates to the
+# shared crate::signoff verifier (logic unchanged; the cluster_mesh tests are unchanged).
+l0-wp09 src-tauri/src/hermes_mcp.rs
+l0-wp09 src-tauri/src/cluster_mesh.rs
+# Review on #838: register flags_requiring_signoff_have_a_verified_record in LQ's tripwire registry
+# (one added entry, nothing removed; the maintainers team approves, CODEOWNERS tail rule).
+l0-wp09 .agentile/coverage/tripwires.json
+# #883 (L6-WP05a) added CONNECTIONS_V2 with its `// @flag` marker above the doc comment; the marker
+# moves to the line right above the const and the comment names the row this PR adds. No code change.
+l0-wp09 src-tauri/src/oauth_client/mod.rs
+# L0-WP09d (L6-WP06 follow-up): MCP_REMOTE_AUTH gets its row; its `// @flag` marker goes right
+# above the const in L6's mcp_auth/mod.rs and the doc comment names the row. No code change.
+l0-wp09d src-tauri/src/mcp_auth/mod.rs
+# L6-WP18 review (#990): L1's routed-launch check becomes pub(crate) so the sign-in records ask the
+# launch path itself whether a proxy-key sign-in can run (Rule 9). Visibility only.
+l0-wp09d src-tauri/src/agent_runtime_ipc.rs
+
+# PR #1028 (fix/flake-l4-outside-sealed-private-dir, a branch with no lane): the "outside" file of
+# the media_intake and groups_history traversal tests lives in each test's own folder instead of
+# the shared system temp dir. Test-only. Keyed to this PR number, so it grants nothing later.
+pr-1028 src-tauri/src/lanes/l4/groups_history_tests.rs
+pr-1028 src-tauri/src/lanes/l4/media_intake_tests.rs
+
+# L0-WP01l setup rail mount (lanes/L3_SHELL_ONBOARDING_NAV_NOTIFY.md 2.2: "L4 mounts
+# <SetupRailCard /> from src/setup/ in the rail slot"; no L4 WP carries it). Adds the L3 setup
+# rail card to the Agent chat rail in the L4-owned Dashboard, with high-control mode from
+# useHighControl and routes through store.go, plus its render test beside the surface.
+l0-wp01l src/surfaces/Dashboard.tsx
+l0-wp01l src/surfaces/dashboardSetupRail.test.tsx
+
+# PR #939 (branch docs/adr-2026-11-28-l5-catalog-superseded, no lane): the ADR that lets L5-WP03's
+# `lq / ratchet` accept its two renamed L5-CATALOG tests (precedent #915). docs/adr/** is L0's.
+pr-939 docs/adr/ADR-2026-11-28-l5-catalog-superseded.md
+
+# Retroactive (L0-WP01o): the Steer port (#691, PRs #963, #964, #965, branches fix/691-steer-*)
+# merged on 2026-11-29 through the gap L0-WP01o closes: lane-guard let a branch that is not
+# feat/v60-* through with a notice, so its edits to L0 files (store.ts, state.ts, slices/
+# chatHistory.ts, sidecarProvider.ts, runTimeline.ts, learnLauncher.ts, tauri/invoke.ts and
+# fallback-L0 tests), L1 files and L4 files (AgentChat.tsx, actions/l4/threadEdit.ts and
+# chatHistory.ts) had no seam. Each PR's full merged file list is recorded here as it merged, so the
+# record is complete and cx-ownership-check.test.sh replays each PR green with these rows (and red
+# under any other PR number). Being keyed to merged PR numbers, the rows grant nothing new.
+pr-963 src-tauri/permissions/l1-commands.toml
+pr-963 src-tauri/src/commands/l1.rs
+pr-963 src-tauri/src/hermes.rs
+pr-963 src-tauri/src/hermes_session_tests.rs
+pr-963 src/agent/harness.ts
+pr-963 src/agent/learnLauncher.ts
+pr-963 src/agent/sidecarProvider.steer.test.ts
+pr-963 src/agent/sidecarProvider.ts
+pr-963 src/bridge/contracts/agentSteer.contract.test.ts
+pr-963 src/bridge/domains/agentHarness.ts
+pr-963 src/bridge/lanes/l1.ts
+pr-963 src/bridge/sim/l1.ts
+pr-963 src/bridge/tauri/agent.ts
+pr-963 src/bridge/tauri/invoke.ts
+pr-963 src/bridge/tauri/l1.ts
+pr-964 src/agent/runTimeline.ts
+pr-964 src/components/AgentChat.tsx
+pr-964 src/components/hermesChatBoard.test.tsx
+pr-964 src/shell/actions/l1/turn.ts
+pr-964 src/shell/slices/chatHistory.ts
+pr-964 src/shell/state.ts
+pr-964 src/shell/steerMidRun.store.test.ts
+pr-964 src/shell/store.ts
+pr-965 src-tauri/src/hermes.rs
+pr-965 src-tauri/src/hermes_session_tests.rs
+pr-965 src/agent/sidecarProvider.branch.test.ts
+pr-965 src/agent/sidecarProvider.ts
+pr-965 src/bridge/contracts/agentSteer.contract.test.ts
+pr-965 src/bridge/lanes/l1.ts
+pr-965 src/bridge/sim/l1.ts
+pr-965 src/bridge/tauri/l1.ts
+pr-965 src/shell/actions/l4/chatHistory.ts
+pr-965 src/shell/actions/l4/threadEdit.ts
+pr-965 src/shell/branchChat.store.test.ts
+pr-965 src/shell/store.ts
+
+# PR #1015 (fix/flake-oidc-ureq-eintr, a branch with no lane): ureq 3.3.0 -> 3.5.2 retries socket
+# reads interrupted by SIGCHLD (the kidless-token sign-in flake, algesten/ureq#1205). The lock bump,
+# the regenerated third-party notices and licence inventory, the regression test in kit, and one
+# test constant that gained two NextTimeout fields. Keyed to this PR number, so it grants nothing later.
+pr-1015 Cargo.lock
+pr-1015 kit/src/oidc_tests.rs
+pr-1015 release/licences.json
+pr-1015 src-tauri/licenses/THIRD-PARTY-NOTICES.txt
+pr-1015 src-tauri/src/fl_collect_tests.rs
+pr-1086 src-tauri/src/fork_dry_run_tests.rs

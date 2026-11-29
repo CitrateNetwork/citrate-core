@@ -6,7 +6,8 @@
 //! 2. **Discovery (opt-in).** mDNS lists other machines running Citrate Core
 //!    (`fleet_mdns.rs`). Off by default, off again at the next start.
 //! 3. **Pairing by link or QR.** A short-lived, single-use, signed link (`fleet_pairing.rs`).
-//!    While a link is open this app listens on an ephemeral TCP port; the other machine opens the
+//!    While a link is open this app listens on TCP [`PAIRING_PORT`] (L7-WP03) on its private
+//!    addresses only (a port the OS picks where that one is taken); the other machine opens the
 //!    link, verifies it, connects to one of its address hints and presents it. The issuer redeems
 //!    it (once), and both sides record each other in their local fleet roster with tier + role.
 //! 4. **Connectivity (S8.3).** When the other machine cannot be reached, read-only Tailscale
@@ -28,7 +29,7 @@
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream, UdpSocket};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -50,6 +51,9 @@ pub(crate) mod net;
 
 /// The local fleet roster, in the app data dir.
 pub const ROSTER_FILE: &str = "fleet.json";
+/// L7-WP03: the documented pairing port (TCP), bound on private addresses only. Owner-approved
+/// 2026-11-26 (10_OWNER_QUESTIONS L7-Q1..4).
+pub const PAIRING_PORT: u16 = 4210;
 /// Most devices the local roster keeps.
 pub const MAX_DEVICES: usize = 64;
 /// Connect deadline per address hint when joining.
@@ -286,7 +290,8 @@ pub fn hint_ip_allowed(ip: IpAddr) -> bool {
 }
 
 /// Peers the pairing port answers: this machine and the local networks [`hint_ip_allowed`] covers.
-/// The listener binds every interface (LAN and tailnet), so anything else is dropped unanswered.
+/// The listeners bind only private addresses (L7-WP03); this accept-time check is the second
+/// layer, so anything else that reaches them is dropped unanswered.
 pub fn peer_allowed(ip: IpAddr) -> bool {
     ip.is_loopback() || hint_ip_allowed(ip)
 }
@@ -531,13 +536,27 @@ pub fn join_link_with(
     Err(JoinError::Unreachable(tried))
 }
 
-/// `ip:port` hints: this machine's primary LAN address, then tailnet IPv4s. Deduped, capped.
-pub fn build_hints(lan: Option<IpAddr>, tailnet: &[String], port: u16) -> Vec<String> {
-    let mut ips: Vec<IpAddr> = lan.into_iter().collect();
-    ips.extend(tailnet.iter().filter_map(|s| s.parse::<IpAddr>().ok()));
+/// The addresses this machine may be reached at: its primary LAN address, then tailnet IPv4s.
+/// Deduped, in order; unparseable entries dropped.
+pub fn candidate_ips(lan: Option<IpAddr>, tailnet: &[String]) -> Vec<IpAddr> {
+    let mut ips: Vec<IpAddr> = Vec::new();
+    for ip in lan
+        .into_iter()
+        .chain(tailnet.iter().filter_map(|s| s.parse::<IpAddr>().ok()))
+    {
+        if !ips.contains(&ip) {
+            ips.push(ip);
+        }
+    }
+    ips
+}
+
+/// `ip:port` hints, one per bound pairing address (L7-WP03: each address carries the port it is
+/// actually bound on). Deduped, capped.
+pub fn build_hints(bound: &[SocketAddr]) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
-    for ip in ips {
-        let h = SocketAddr::new(ip, port).to_string();
+    for a in bound {
+        let h = a.to_string();
         if !out.contains(&h) && out.len() < crate::fleet_pairing::MAX_HINTS {
             out.push(h);
         }
@@ -553,22 +572,167 @@ fn primary_lan_ip() -> Option<IpAddr> {
     (!ip.is_loopback() && !ip.is_unspecified()).then_some(ip)
 }
 
-/// The pairing listener: every interface, a port the OS picks (the answering side still drops
-/// peers [`peer_allowed`] refuses). One place, so the characterization suite pins it (L7-WP01) and
-/// L7-WP03 changes it to the fixed port on private addresses.
-pub(crate) fn bind_pairing_listener() -> Result<TcpListener, String> {
-    TcpListener::bind("0.0.0.0:0").map_err(|e| format!("pairing listener: {e}"))
+/// L7-WP03: the pairing listeners that are bound, and whether any of them is not on the port asked.
+pub(crate) struct BoundPairing {
+    pub listeners: Vec<TcpListener>,
+    pub addrs: Vec<SocketAddr>,
+    /// `port` was taken on at least one address, so that address uses a port the OS picked.
+    pub fallback: bool,
+}
+
+/// L7-WP03: one listener per address on `port`, or on a port the OS picks for an address where
+/// `port` is taken. An unspecified address, or one [`peer_allowed`] would not answer, is never
+/// bound; an address that cannot be bound for another reason is skipped. Production passes only
+/// `net::private_links::private_listen_addrs` output. Err when nothing could be bound.
+pub(crate) fn bind_pairing_listeners(addrs: &[IpAddr], port: u16) -> Result<BoundPairing, String> {
+    let mut b = BoundPairing {
+        listeners: Vec::new(),
+        addrs: Vec::new(),
+        fallback: false,
+    };
+    for ip in addrs {
+        if ip.is_unspecified() || !peer_allowed(*ip) {
+            continue;
+        }
+        let l = match TcpListener::bind(SocketAddr::new(*ip, port)) {
+            Ok(l) => l,
+            Err(e) if e.kind() == std::io::ErrorKind::AddrInUse && port != 0 => {
+                match TcpListener::bind(SocketAddr::new(*ip, 0)) {
+                    Ok(l) => {
+                        b.fallback = true;
+                        l
+                    }
+                    Err(_) => continue,
+                }
+            }
+            Err(_) => continue,
+        };
+        let Ok(a) = l.local_addr() else {
+            continue;
+        };
+        b.addrs.push(a);
+        b.listeners.push(l);
+    }
+    if b.listeners.is_empty() {
+        return Err(
+            "This machine has no network address to pair on. Connect to a network \
+                    (or Tailscale) and try again."
+                .into(),
+        );
+    }
+    Ok(b)
+}
+
+/// L7-WP03: the addresses in `wanted` (this machine's private addresses now) that no pairing
+/// listener is bound on yet, in `wanted` order. A network that came up after the listener started
+/// (the tailnet, a second LAN) shows up here.
+pub(crate) fn unbound_pairing_addrs(bound: &[SocketAddr], wanted: &[IpAddr]) -> Vec<IpAddr> {
+    let mut out: Vec<IpAddr> = Vec::new();
+    for ip in wanted {
+        if !bound.iter().any(|a| a.ip() == *ip) && !out.contains(ip) {
+            out.push(*ip);
+        }
+    }
+    out
+}
+
+/// L7-WP03: the bound pairing addresses that are still this machine's private addresses, in
+/// `wanted` order (the order hints are tried). A listener on an address that went away stays bound
+/// until the server closes, but is not offered.
+pub(crate) fn live_pairing_addrs(bound: &[SocketAddr], wanted: &[IpAddr]) -> Vec<SocketAddr> {
+    let mut out: Vec<SocketAddr> = Vec::new();
+    for ip in wanted {
+        for a in bound.iter().filter(|a| a.ip() == *ip) {
+            if !out.contains(a) {
+                out.push(*a);
+            }
+        }
+    }
+    out
+}
+
+/// L7-WP03: one pairing listener the server started, and whether its thread still runs (cleared
+/// by the thread when it stops).
+pub(crate) struct Listening {
+    pub addr: SocketAddr,
+    pub alive: Arc<AtomicBool>,
+}
+
+/// L7-WP03: drop listeners whose thread has stopped and return the addresses still listening. A
+/// stopped listener's address is then bound again by the next rebind instead of being offered.
+pub(crate) fn prune_listening(listening: &mut Vec<Listening>) -> Vec<SocketAddr> {
+    listening.retain(|l| l.alive.load(Ordering::SeqCst));
+    listening.iter().map(|l| l.addr).collect()
+}
+
+/// L7-WP03: listeners for the addresses in `wanted` that are not bound yet, on `port` (or a port
+/// the OS picks where `port` is taken). None when there is no new address that could be bound.
+pub(crate) fn rebind_pairing_listeners(
+    bound: &[SocketAddr],
+    wanted: &[IpAddr],
+    port: u16,
+) -> Option<BoundPairing> {
+    let new = unbound_pairing_addrs(bound, wanted);
+    if new.is_empty() {
+        return None;
+    }
+    bind_pairing_listeners(&new, port).ok()
+}
+
+/// L7-WP03: one `fleet-pair` thread per bound listener, all sharing `ctx`; each stops once no link
+/// is outstanding in `ctx.issuer`. `live` counts the running threads; each started listener is
+/// recorded in `out` as it starts (so a later spawn failure keeps the record of earlier ones).
+pub(crate) fn spawn_pairing_listeners(
+    bound: BoundPairing,
+    live: &Arc<AtomicUsize>,
+    ctx: &Arc<PairCtx>,
+    out: &mut Vec<Listening>,
+) -> Result<(), String> {
+    for (listener, addr) in bound.listeners.into_iter().zip(bound.addrs) {
+        let alive = Arc::new(AtomicBool::new(true));
+        let (n, c, a) = (live.clone(), ctx.clone(), alive.clone());
+        n.fetch_add(1, Ordering::SeqCst);
+        let spawned = std::thread::Builder::new()
+            .name("fleet-pair".into())
+            .spawn(move || {
+                // Grace so the first link can be issued before the "none open" check.
+                std::thread::sleep(Duration::from_millis(300));
+                let iss = c.issuer.clone();
+                serve_pairing(listener, c, |now| {
+                    iss.lock().map(|i| i.outstanding(now) == 0).unwrap_or(true)
+                });
+                a.store(false, Ordering::SeqCst);
+                n.fetch_sub(1, Ordering::SeqCst);
+            });
+        if let Err(e) = spawned {
+            live.fetch_sub(1, Ordering::SeqCst);
+            return Err(format!("pairing listener: {e}"));
+        }
+        out.push(Listening { addr, alive });
+    }
+    Ok(())
 }
 
 // ---- runtime state + commands ---------------------------------------------------------------
 
 struct Runtime {
-    issuer: Arc<Mutex<PairIssuer>>,
+    /// L7-WP02: built on first use from the keychain and the ledger (see [`issuer_for`]).
+    issuer: Option<Arc<Mutex<PairIssuer>>>,
     /// Random per-run mDNS instance id (not the roster id, so adverts are not linkable).
     instance_id: String,
     discovery: Option<Discovery>,
-    /// The open pairing server: its port and its stop flag.
-    server: Option<(u16, Arc<AtomicBool>, Arc<PairCtx>)>,
+    /// The open pairing server.
+    server: Option<PairServer>,
+}
+
+/// L7-WP03: the open pairing server: its listeners (including ones bound after a network came
+/// up), how many listener threads still run, its shared state, and the port the discovery advert
+/// names (the first address the latest link offered).
+struct PairServer {
+    listening: Vec<Listening>,
+    live: Arc<AtomicUsize>,
+    ctx: Arc<PairCtx>,
+    advert_port: u16,
 }
 
 fn runtime() -> &'static Mutex<Runtime> {
@@ -577,7 +741,7 @@ fn runtime() -> &'static Mutex<Runtime> {
         let mut r = [0u8; 8];
         rand::rngs::OsRng.fill_bytes(&mut r);
         Mutex::new(Runtime {
-            issuer: Arc::new(Mutex::new(PairIssuer::new_random())),
+            issuer: None,
             instance_id: hex::encode(r),
             discovery: None,
             server: None,
@@ -589,6 +753,42 @@ fn lock_rt() -> Result<std::sync::MutexGuard<'static, Runtime>, String> {
     runtime()
         .lock()
         .map_err(|_| "fleet state unavailable".to_string())
+}
+
+/// L7-WP02: the pairing issuer for this run. The key comes from the keychain and the token sets
+/// from `<app data>/fleet-pair-ledger.json`, so a link survives a restart and stays single use.
+/// If the keychain cannot be used, an in-memory key for this run, which the pairing offer reports
+/// (`ephemeralKey`), never silently: the second value is a warning naming the keychain error, for
+/// the log. It never carries key material (the errors from `PairIssuer::from_keyring` are the
+/// keychain's own message or a fixed text).
+pub(crate) fn pairing_issuer(
+    keyring: &dyn crate::custody::Keyring,
+    ledger: &Path,
+) -> (PairIssuer, Option<String>) {
+    match PairIssuer::from_keyring(keyring, ledger) {
+        Ok(i) => (i, None),
+        Err(e) => (
+            PairIssuer::new_random(),
+            Some(format!(
+                "{e}; pairing uses a key held in memory for this run, so open links stop working \
+                 if Citrate Core restarts"
+            )),
+        ),
+    }
+}
+
+fn issuer_for(rt: &mut Runtime, roster: &Path) -> Arc<Mutex<PairIssuer>> {
+    rt.issuer
+        .get_or_insert_with(|| {
+            let ledger = roster.with_file_name(crate::fleet_pairing::LEDGER_FILE);
+            let keyring = crate::custody::OsKeyring::legacy();
+            let (issuer, warn) = pairing_issuer(&keyring, &ledger);
+            if let Some(w) = warn {
+                eprintln!("[fleet] pairing key: {w}");
+            }
+            Arc::new(Mutex::new(issuer))
+        })
+        .clone()
 }
 
 fn default_label() -> String {
@@ -616,6 +816,13 @@ pub struct FleetSelf {
 pub struct FleetProbe {
     pub device: FleetSelf,
     pub tier: crate::tier::TierReport,
+}
+
+/// The app data dir, for L7's `net/flags.json` (None when the OS gives no app data dir; the
+/// flags then keep their defaults).
+fn app_data_dir(app: &tauri::AppHandle) -> Option<PathBuf> {
+    use tauri::Manager;
+    app.path().app_data_dir().ok()
 }
 
 fn roster_path(app: &tauri::AppHandle) -> Result<PathBuf, String> {
@@ -654,7 +861,7 @@ fn advert_for(rt: &Runtime, me: &FleetSelf) -> Advert {
         label: me.label.clone(),
         tier: me.tier.clone(),
         role: me.role.clone(),
-        port: rt.server.as_ref().map(|s| s.0).unwrap_or(0),
+        port: rt.server.as_ref().map(|s| s.advert_port).unwrap_or(0),
     }
 }
 
@@ -691,8 +898,8 @@ pub fn fleet_set_label_sync(app: tauri::AppHandle, label: String) -> Result<Flee
         if let Some(d) = &rt.discovery {
             d.set_advert(advert_for(&rt, &me));
         }
-        if let Some((_, _, ctx)) = &rt.server {
-            if let Ok(mut g) = ctx.me.lock() {
+        if let Some(srv) = &rt.server {
+            if let Ok(mut g) = srv.ctx.me.lock() {
                 g.label = me.label.clone();
             }
         }
@@ -782,6 +989,17 @@ pub struct PairOffer {
     pub install_qr: QrMatrix,
     /// Whether this machine's DeviceLink travels with the pairing (it is linked).
     pub carries_device_link: bool,
+    /// L7-WP02: the pairing key is held in memory for this run only (the keychain could not be
+    /// used), so this link stops working if Citrate Core restarts.
+    pub ephemeral_key: bool,
+    /// L7-WP02: this link could not be written to the pairing ledger, so it may stop working if
+    /// Citrate Core restarts before it is used.
+    pub ledger_unsaved: bool,
+    /// L7-WP03: the pairing port asked for ([`PAIRING_PORT`]).
+    pub port: u16,
+    /// L7-WP03: that port was taken on some address, so that address uses a port the OS picked
+    /// (its hint carries the real one).
+    pub port_fallback: bool,
 }
 
 /// **Command — fleet_pair_create.** Open a pairing link (and QR). Starts the pairing listener
@@ -797,23 +1015,37 @@ pub fn fleet_pair_create_sync(app: tauri::AppHandle) -> Result<PairOffer, String
     let (me, _) = self_view(&app)?;
     // HUP-S8.1: this machine's link code (if linked) rides in the pairing reply.
     let link_code = crate::device_link::own_link_code(&app);
-    let tailnet =
-        crate::fleet_tailscale::tailnet_ipv4s(&crate::fleet_tailscale::detect_tailscale());
+    let tailnet = crate::fleet_tailscale::tailnet_ipv4s(&crate::fleet_tailscale::detect_tailscale(
+        app_data_dir(&app).as_deref(),
+    ));
     let mut rt = lock_rt()?;
-    let port = match &rt.server {
-        Some((port, running, ctx)) if running.load(Ordering::SeqCst) => {
+    let issuer = issuer_for(&mut rt, &path);
+    // L7-WP03: private addresses only (LAN, tailnet), on the documented port. Read on every
+    // link, so a network that came up since the listener started is bound and offered.
+    let addrs = crate::fleet::net::private_links::private_listen_addrs(
+        crate::fleet::net::private_links::PrivateLinkPolicy::ALL,
+        &candidate_ips(primary_lan_ip(), &tailnet),
+    );
+    let (bound, fallback) = match rt.server.as_mut() {
+        Some(srv) if srv.live.load(Ordering::SeqCst) > 0 => {
             // The machine may have been linked since the listener started.
-            if let Ok(mut g) = ctx.me.lock() {
+            if let Ok(mut g) = srv.ctx.me.lock() {
                 g.link_code = link_code.clone();
             }
-            *port
+            // A listener whose thread stopped is dropped, so its address is bound again here.
+            let listening = prune_listening(&mut srv.listening);
+            if let Some(b) = rebind_pairing_listeners(&listening, &addrs, PAIRING_PORT) {
+                spawn_pairing_listeners(b, &srv.live, &srv.ctx, &mut srv.listening)?;
+            }
+            let offered = live_pairing_addrs(&prune_listening(&mut srv.listening), &addrs);
+            let fallback = offered.iter().any(|a| a.port() != PAIRING_PORT);
+            srv.advert_port = offered.first().map(|a| a.port()).unwrap_or(0);
+            (offered, fallback)
         }
         _ => {
-            let listener = bind_pairing_listener()?;
-            let port = listener.local_addr().map_err(|e| e.to_string())?.port();
-            let running = Arc::new(AtomicBool::new(true));
+            let b = bind_pairing_listeners(&addrs, PAIRING_PORT)?;
             let ctx = Arc::new(PairCtx {
-                issuer: rt.issuer.clone(),
+                issuer: issuer.clone(),
                 roster_path: path.clone(),
                 me: Mutex::new(DeviceSelf {
                     device_id: me.device_id.clone(),
@@ -828,23 +1060,22 @@ pub fn fleet_pair_create_sync(app: tauri::AppHandle) -> Result<PairOffer, String
                     })
                 }),
             });
-            let (iss, flag, c) = (rt.issuer.clone(), running.clone(), ctx.clone());
-            std::thread::Builder::new()
-                .name("fleet-pair".into())
-                .spawn(move || {
-                    // Grace so the first link can be issued before the "none open" check.
-                    std::thread::sleep(Duration::from_millis(300));
-                    serve_pairing(listener, c, |now| {
-                        iss.lock().map(|i| i.outstanding(now) == 0).unwrap_or(true)
-                    });
-                    flag.store(false, Ordering::SeqCst);
-                })
-                .map_err(|e| format!("pairing listener: {e}"))?;
-            rt.server = Some((port, running, ctx));
-            port
+            let live = Arc::new(AtomicUsize::new(0));
+            let (offered, fallback) = (b.addrs.clone(), b.fallback);
+            let mut listening = Vec::new();
+            let spawned = spawn_pairing_listeners(b, &live, &ctx, &mut listening);
+            // Recorded even when a later spawn failed, so the started listeners are known.
+            rt.server = Some(PairServer {
+                listening,
+                live,
+                ctx,
+                advert_port: offered.first().map(|a| a.port()).unwrap_or(0),
+            });
+            spawned?;
+            (offered, fallback)
         }
     };
-    let hints = build_hints(primary_lan_ip(), &tailnet, port);
+    let hints = build_hints(&bound);
     if hints.is_empty() {
         return Err(
             "This machine has no network address to pair on. Connect to a network \
@@ -852,12 +1083,18 @@ pub fn fleet_pair_create_sync(app: tauri::AppHandle) -> Result<PairOffer, String
                 .into(),
         );
     }
-    let (claim, link) = rt
-        .issuer
-        .lock()
-        .map_err(|_| "pairing state unavailable".to_string())?
-        .issue(&me.label, me.tier.as_deref(), hints.clone(), now_secs())
-        .map_err(|e| e.message().to_string())?;
+    let (claim, link, persistent, unrecorded) = {
+        let mut iss = issuer
+            .lock()
+            .map_err(|_| "pairing state unavailable".to_string())?;
+        let (claim, link) = iss
+            .issue(&me.label, me.tier.as_deref(), hints.clone(), now_secs())
+            .map_err(|e| e.message().to_string())?;
+        (claim, link, iss.persistent(), iss.last_issue_unrecorded())
+    };
+    if let Some(kind) = unrecorded {
+        eprintln!("[fleet] pairing ledger: the new link could not be saved ({kind}); it may not survive a restart");
+    }
     if let Some(d) = &rt.discovery {
         d.set_advert(advert_for(&rt, &me));
     }
@@ -869,6 +1106,10 @@ pub fn fleet_pair_create_sync(app: tauri::AppHandle) -> Result<PairOffer, String
         install_url: INSTALL_URL.to_string(),
         install_qr: qr_matrix(INSTALL_URL)?,
         carries_device_link: link_code.is_some(),
+        ephemeral_key: !persistent,
+        ledger_unsaved: unrecorded.is_some(),
+        port: PAIRING_PORT,
+        port_fallback: fallback,
     })
 }
 
@@ -987,11 +1228,16 @@ pub fn fleet_pair_join_sync(app: tauri::AppHandle, link: String) -> Result<JoinR
     let mut roster = ensure_roster_saved(&path)?;
     let (me, _) = self_view(&app)?;
     // A link this app minted is refused before any connection.
-    let own_pub = lock_rt()?
-        .issuer
-        .lock()
-        .map(|i| i.public_hex())
-        .map_err(|_| "pairing state unavailable".to_string())?;
+    let own_pub = {
+        let path = roster_path(&app)?;
+        let mut rt = lock_rt()?;
+        let issuer = issuer_for(&mut rt, &path);
+        drop(rt);
+        issuer
+            .lock()
+            .map(|i| i.public_hex())
+            .map_err(|_| "pairing state unavailable".to_string())?
+    };
     if verify_link(link.trim(), now_secs()).is_ok_and(|c| c.issuer_pub == own_pub) {
         return Ok(join_result(Err(JoinError::Refused(PairError::SameDevice))));
     }
@@ -1024,14 +1270,21 @@ pub fn fleet_pair_join_sync(app: tauri::AppHandle, link: String) -> Result<JoinR
 pub struct TailscaleView {
     pub report: TailscaleReport,
     pub guidance: Vec<GuidanceStep>,
+    /// L7-WP06: where the report was read from (the LocalAPI, the CLI, or neither).
+    pub via: crate::fleet_tailscale::TailscaleVia,
 }
 
 /// **Command — fleet_tailscale.** Read-only Tailscale status + guidance for the wizard's
 /// reachability (`lan_peers` found by discovery; `unreachable` after a failed join).
 #[tauri::command]
-pub async fn fleet_tailscale(lan_peers: u32, unreachable: bool) -> Result<TailscaleView, String> {
+pub async fn fleet_tailscale(
+    app_h: tauri::AppHandle,
+    lan_peers: u32,
+    unreachable: bool,
+) -> Result<TailscaleView, String> {
     crate::blocking::off_main(move || {
-        let report = crate::fleet_tailscale::detect_tailscale();
+        let (report, via) =
+            crate::fleet_tailscale::detect_tailscale_via(app_data_dir(&app_h).as_deref());
         let guidance = crate::fleet_tailscale::guidance(
             &report,
             &Reach {
@@ -1039,7 +1292,11 @@ pub async fn fleet_tailscale(lan_peers: u32, unreachable: bool) -> Result<Tailsc
                 unreachable,
             },
         );
-        Ok(TailscaleView { report, guidance })
+        Ok(TailscaleView {
+            report,
+            guidance,
+            via,
+        })
     })
     .await
 }

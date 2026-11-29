@@ -8,8 +8,17 @@
 // Supported: ATX headings, fenced code (``` or ~~~, any info string, indented up to 3 spaces,
 // unclosed = code to the end so a mid-stream fence renders as code), blockquotes, GFM tables,
 // nested unordered/ordered lists (one list across blank lines; `start` honoured), thematic breaks,
-// paragraphs; inline `code`, [links](http/https/mailto), ***bold italic***, **bold**/__bold__,
-// *italic*/_italic_ (never inside snake_case words), ~~strike~~.
+// paragraphs; inline `code`, [links](http/https/mailto), bare http(s) URLs, ***bold italic***,
+// **bold**/__bold__, *italic*/_italic_ (never inside snake_case words), ~~strike~~.
+//
+// 0.6.0 L4-WP12 (AR-E5.6, E6.3): a bare http(s) URL becomes a link (trailing sentence punctuation
+// stays text; a closing paren stays only when balanced), never inside inline code and never inside
+// a link label. Fenced code renders through CodeBlock: a copy button and token colours (once the
+// fence closes), with the code text unchanged.
+//
+// 0.6.0 L4-WP11 (AR-E5.6): `linkPolicy="group"` (a member's group message) appends the link's host
+// to a labelled link, so "[docs](https://evil.example)" reads "docs (evil.example)". The agent
+// chat keeps the default.
 //
 // HUP-S0.4 (2026-09-30): rewritten after the owner's "the text is bad in the agent" report. The
 // previous version italicized snake_case tool names, flattened nested lists, restarted numbered
@@ -18,8 +27,24 @@
 // =====================================================================
 import type { ReactNode } from "react";
 import { memo } from "react";
+import { CodeBlock } from "./CodeBlock";
 
 // ---- inline ---------------------------------------------------------------
+
+/** How labelled links read: as written, or with their host (group messages from other members). */
+export type LinkPolicy = "default" | "group";
+// Set for the duration of one synchronous render() call (see render), read by the link maker.
+let linkPolicy: LinkPolicy = "default";
+
+/** The host a link goes to: the URL's host, or the address of a mailto link. */
+function linkHost(href: string): string {
+  if (/^mailto:/i.test(href)) return href.slice("mailto:".length).split("?")[0];
+  try {
+    return new URL(href).host;
+  } catch {
+    return href;
+  }
+}
 
 /** Only allow safe link schemes — never javascript:/data: (which a model could emit). */
 function safeHref(url: string): string | null {
@@ -27,7 +52,40 @@ function safeHref(url: string): string | null {
   return /^(https?:\/\/|mailto:)/i.test(u) ? u : null;
 }
 
-type Maker = (m: RegExpExecArray, k: string) => ReactNode;
+/** A bare URL without the sentence punctuation after it: `.,;:!?'"` always, `)` unless it closes a `(` inside
+ *  the URL (https://en.wikipedia.org/wiki/Foo_(bar)). The markup characters `*_~` are kept: a URL may end in
+ *  one (https://example.org/files/report_), and an emphasis span around a URL opens before it, so the
+ *  emphasis pattern wins on index and the URL is parsed inside it. */
+function trimUrl(url: string): string {
+  // Paren counts are taken once and kept up to date, so a long run of ")" stays linear.
+  let open = 0;
+  let close = 0;
+  for (const c of url) {
+    if (c === "(") open++;
+    else if (c === ")") close++;
+  }
+  let end = url.length;
+  while (end > 0) {
+    const last = url[end - 1];
+    if (".,;:!?'\"".includes(last)) end--;
+    else if (last === ")" && open < close) {
+      end--;
+      close--;
+    } else break;
+  }
+  return url.slice(0, end);
+}
+
+/** A maker returns the node, and optionally how much of the match it used (the rest is re-read as
+ *  text). `inLink` is true inside a link label, where no further link may start (no nested <a>). */
+interface Split {
+  split: true;
+  node: ReactNode;
+  len: number;
+}
+type Made = ReactNode | Split;
+const isSplit = (x: Made): x is Split => typeof x === "object" && x !== null && (x as Partial<Split>).split === true;
+type Maker = (m: RegExpExecArray, k: string, inLink: boolean) => Made;
 
 // Order matters only for ties at the same index: code is opaque, then links, then the emphasis
 // family from widest marker to narrowest. Emphasis requires non-space just inside the markers and
@@ -46,44 +104,107 @@ const PATTERNS: Array<{ re: RegExp; make: Maker }> = [
     re: /\[([^\]\n]+)\]\(([^)\s]+)\)/,
     make: (m, k) => {
       const h = safeHref(m[2]);
+      const host = h && linkPolicy === "group" ? linkHost(h) : "";
+      // The host is added unless the label already is the host or the address.
+      const showHost = host !== "" && m[1].trim() !== host && m[1].trim() !== h;
       return h ? (
         <a key={k} href={h} target="_blank" rel="noreferrer" style={{ color: "var(--accent-text)" }}>
-          {inline(m[1], k)}
+          {inline(m[1], k, true)}
+          {showHost && ` (${host})`}
         </a>
       ) : (
         <span key={k}>{m[0]}</span>
       );
     },
   },
-  { re: /\*\*\*(?=\S)([^\n]+?)(?<=\S)\*\*\*/, make: (m, k) => <strong key={k}><em>{inline(m[1], k)}</em></strong> },
-  { re: /\*\*(?=\S)([^\n]+?)(?<=\S)\*\*/, make: (m, k) => <strong key={k}>{inline(m[1], k)}</strong> },
-  { re: /(?<![\p{L}\p{N}_])__(?=\S)([^\n]+?)(?<=\S)__(?![\p{L}\p{N}_])/u, make: (m, k) => <strong key={k}>{inline(m[1], k)}</strong> },
-  { re: /~~(?=\S)([^~\n]+?)(?<=\S)~~/, make: (m, k) => <del key={k}>{inline(m[1], k)}</del> },
-  { re: /(?<![\p{L}\p{N}*])\*(?=\S)([^*\n]+?)(?<=\S)\*(?![\p{L}\p{N}*])/u, make: (m, k) => <em key={k}>{inline(m[1], k)}</em> },
-  { re: /(?<![\p{L}\p{N}_])_(?=\S)([^_\n]+?)(?<=\S)_(?![\p{L}\p{N}_])/u, make: (m, k) => <em key={k}>{inline(m[1], k)}</em> },
+  {
+    // A bare URL: http or https only (javascript:, data:, file: and the rest never match), not
+    // inside a word, up to whitespace or a character that cannot end a link in text.
+    re: /(?<![\p{L}\p{N}_])https?:\/\/[^\s<>`]+/iu,
+    make: (m, k, inLink) => {
+      const url = trimUrl(m[0]);
+      const h = !inLink && /^https?:\/\/[^/?#\s]/i.test(url) ? safeHref(url) : null;
+      if (!h) return { split: true, node: m[0], len: m[0].length };
+      return {
+        split: true,
+        node: (
+          <a key={k} href={h} target="_blank" rel="noreferrer" style={{ color: "var(--accent-text)" }}>
+            {url}
+          </a>
+        ),
+        len: url.length,
+      };
+    },
+  },
+  { re: /\*\*\*(?=\S)([^\n]+?)(?<=\S)\*\*\*/, make: (m, k, l) => <strong key={k}><em>{inline(m[1], k, l)}</em></strong> },
+  { re: /\*\*(?=\S)([^\n]+?)(?<=\S)\*\*/, make: (m, k, l) => <strong key={k}>{inline(m[1], k, l)}</strong> },
+  { re: /(?<![\p{L}\p{N}_])__(?=\S)([^\n]+?)(?<=\S)__(?![\p{L}\p{N}_])/u, make: (m, k, l) => <strong key={k}>{inline(m[1], k, l)}</strong> },
+  { re: /~~(?=\S)([^~\n]+?)(?<=\S)~~/, make: (m, k, l) => <del key={k}>{inline(m[1], k, l)}</del> },
+  { re: /(?<![\p{L}\p{N}*])\*(?=\S)([^*\n]+?)(?<=\S)\*(?![\p{L}\p{N}*])/u, make: (m, k, l) => <em key={k}>{inline(m[1], k, l)}</em> },
+  { re: /(?<![\p{L}\p{N}_])_(?=\S)([^_\n]+?)(?<=\S)_(?![\p{L}\p{N}_])/u, make: (m, k, l) => <em key={k}>{inline(m[1], k, l)}</em> },
 ];
 
-/** Parse inline markup into React nodes (a flat list with stable keys). */
-function inline(text: string, keyPrefix: string): ReactNode[] {
+/** A pattern's first match in the unread text, with its offset in the whole text. */
+interface Hit {
+  abs: number;
+  m: RegExpExecArray;
+}
+
+/** The same patterns, sticky: "does this pattern match right at the start of the unread text?". */
+const STICKY = PATTERNS.map((p) => new RegExp(p.re.source, p.re.flags + "y"));
+
+/** Parse inline markup into React nodes (a flat list with stable keys).
+ *
+ *  One forward pass: each pattern's next match is kept and reused until the text it covers is
+ *  read, so a paragraph of many bare URLs (or any many-span line) costs each pattern about one
+ *  scan of the text, not one scan per span. The unread text is always read as if it began there
+ *  (as the slice-per-span version did): a kept match is still the first one, because every start
+ *  position after the cut sees the same text on both sides; only the position at the cut itself
+ *  can differ (a lookbehind now sees the start), and that one position is checked with STICKY. */
+function inline(text: string, keyPrefix: string, inLink = false): ReactNode[] {
   const out: ReactNode[] = [];
-  let rest = text;
+  let base = 0;
   let i = 0;
-  while (rest.length) {
-    let best: { idx: number; len: number; node: ReactNode } | null = null;
-    for (const p of PATTERNS) {
-      const m = p.re.exec(rest);
-      if (m && m[0].length > 0 && (best === null || m.index < best.idx)) {
-        best = { idx: m.index, len: m[0].length, node: p.make(m, `${keyPrefix}-i${i}`) };
-      }
+  const scan = (j: number, from: number): Hit | null => {
+    const re = PATTERNS[j].re;
+    const m = re.exec(from === 0 ? text : text.slice(from));
+    return m && m[0].length > 0 ? { abs: from + m.index, m } : null;
+  };
+  const next: Array<Hit | null> = PATTERNS.map((_, j) => scan(j, 0));
+  while (base < text.length) {
+    // Earliest match wins; a tie goes to the pattern listed first.
+    let bj = -1;
+    for (let j = 0; j < next.length; j++) {
+      const h = next[j];
+      if (h && (bj < 0 || h.abs < (next[bj] as Hit).abs)) bj = j;
     }
-    if (!best) {
-      out.push(rest);
+    if (bj < 0) {
+      out.push(base === 0 ? text : text.slice(base));
       break;
     }
-    if (best.idx > 0) out.push(rest.slice(0, best.idx));
-    out.push(best.node);
-    rest = rest.slice(best.idx + best.len);
+    const { abs, m } = next[bj] as Hit;
+    const made = PATTERNS[bj].make(m, `${keyPrefix}-i${i}`, inLink);
+    // A maker may use less of the match, never none of it (the progress guarantee).
+    const len = isSplit(made) ? Math.max(1, Math.min(made.len, m[0].length)) : m[0].length;
+    if (abs > base) out.push(text.slice(base, abs));
+    out.push(isSplit(made) ? made.node : made);
+    base = abs + len;
     i++;
+    if (base >= text.length) break;
+    const rest = text.slice(base);
+    for (let j = 0; j < next.length; j++) {
+      const h = next[j];
+      if (h && h.abs < base) {
+        // Its match overlapped the text just read: look again from the cut.
+        next[j] = scan(j, base);
+        continue;
+      }
+      // Still ahead of the cut (or none left): valid unless the pattern now matches right at the cut.
+      const st = STICKY[j];
+      st.lastIndex = 0;
+      const at = st.exec(rest);
+      if (at && at[0].length > 0) next[j] = { abs: base, m: at };
+    }
   }
   return out;
 }
@@ -223,12 +344,11 @@ function render(text: string): ReactNode {
         buf.push(lines[i]);
         i++;
       }
+      // An unclosed fence is a reply still streaming: plain text until the fence closes, so a long
+      // block is not re-tokenized on every streamed chunk.
+      const closed = i < lines.length;
       i++; // closing fence (or past the end)
-      blocks.push(
-        <pre key={k()} className="mono" style={{ background: "var(--srf-2)", border: "1px solid var(--line-1)", borderRadius: 8, padding: "10px 12px", overflowX: "auto", fontSize: 12.5, lineHeight: 1.5, margin: "2px 0" }}>
-          <code>{buf.join("\n")}</code>
-        </pre>,
-      );
+      blocks.push(<CodeBlock key={k()} lang={closed ? fence[2] : ""} code={buf.join("\n")} />);
       continue;
     }
 
@@ -332,6 +452,12 @@ function render(text: string): ReactNode {
 
 /** Render a markdown string as React elements. Memoized on the text, so finished messages are not
  *  re-parsed while another message streams. */
-export const Markdown = memo(function Markdown({ text }: { text: string }): ReactNode {
-  return render(text);
+export const Markdown = memo(function Markdown({ text, linkPolicy: policy = "default" }: { text: string; linkPolicy?: LinkPolicy }): ReactNode {
+  const prev = linkPolicy;
+  linkPolicy = policy;
+  try {
+    return render(text);
+  } finally {
+    linkPolicy = prev;
+  }
 });

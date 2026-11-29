@@ -5,3 +5,18 @@
 //! `commands/l5.rs`. Modules that predate 0.6.0 keep their `mod` line in lib.rs.
 
 pub(crate) mod hooks;
+
+// L5-WP02: the capability registry core, its tests and a GGUF header writer they share.
+#[cfg(test)]
+mod gguf_fixture;
+pub(crate) mod gguf_meta;
+#[cfg(test)]
+mod gguf_meta_tests;
+pub(crate) mod model_caps;
+#[cfg(test)]
+mod model_caps_tests;
+
+// L5-WP05: the vendor capability table and the listed-model rule.
+pub(crate) mod model_caps_vendor;
+#[cfg(test)]
+mod model_caps_vendor_tests;

@@ -33,7 +33,7 @@
         "char_send_card_before_post",
         "char_role_grant_request_shape"
       ],
-      "pins": "group chat: thread oldest first with the composer below it, replies folded oldest first, verified handle else short address, a 4 s drain poll, history as plain JSON under citrate.groups.history.v1 capped at 500, ts is receipt time, control and U+0001 bodies never shown or given to Hermes, the Hermes disclosure line and send card before any post, the role-grant request shape",
+      "pins": "group chat: thread newest first with the composer above it (L4-WP02), replies folded oldest first, verified handle else short address, a 4 s drain poll, history sealed on this device and never in localStorage, a 500-message memory window (L4-WP03b), ts is receipt time, control and U+0001 bodies never shown or given to Hermes, the Hermes disclosure line and send card before any post, the role-grant request shape",
       "keepsGreen": [
         "src/surfaces/groups/groupChat.test.tsx",
         "src/surfaces/groups/groupChatModel.test.ts",
@@ -48,6 +48,28 @@
         "L4-WP10",
         "L4-WP11",
         "L4-WP20"
+      ],
+      "replaced": [
+        {
+          "test": "char_thread_renders_oldest_first",
+          "wp": "L4-WP02",
+          "why": "AR-E5.1: the thread shows newest first; the assertion is replaced by a stricter one (exact newest-first order on screen, retained history still oldest first by receipt time); the name is kept as the test id"
+        },
+        {
+          "test": "char_composer_below_thread",
+          "wp": "L4-WP02",
+          "why": "AR-E5.1: the composer is above the thread; the assertion is replaced by a stricter one (composer before the thread in both directions, still a sibling outside it); the name is kept as the test id"
+        },
+        {
+          "test": "char_history_persisted_to_localstorage_key_v1",
+          "wp": "L4-WP03",
+          "why": "D16 (L4-WP03b): history is sealed (WP03a store) and never in localStorage; the assertion is replaced by the stricter history_never_in_localstorage (nothing written to localStorage, the exact sealed append, the memory copy); the name is kept as the test id"
+        },
+        {
+          "test": "char_history_cap_500",
+          "wp": "L4-WP03",
+          "why": "D16 (L4-WP03b): 500 is now the in-memory window; every 500 assertion is kept and the localStorage copy is asserted absent; the name is kept as the test id"
+        }
       ]
     },
     {
@@ -74,10 +96,11 @@
         "char_fence_renders_plain_pre",
         "char_reduced_motion_kills_animations"
       ],
-      "pins": "agent chat pane: follow within 40 px of the bottom, the follow effect sets scrollTop to the bottom, finished-reply actions always shown and absent while streaming, run steps open after the run ends, no bare-URL links, fences as plain pre with no copy button, reduced motion stops animations",
+      "pins": "agent chat pane: follow within 40 px of the bottom, the follow effect sets scrollTop to the bottom, finished-reply actions always shown and absent while streaming, run steps open after the run ends, bare http(s) URLs linked with exact bounds and no unsafe scheme (L4-WP12), fences as pre.mono with the exact code text, token spans only and one Copy button (L4-WP12), reduced motion stops animations",
       "keepsGreen": [
         "src/components/hermesChatBoard.test.tsx",
-        "src/components/Markdown.test.tsx"
+        "src/components/Markdown.test.tsx",
+        "src/components/codeTokens.test.ts"
       ],
       "supersededBy": [
         "L4-WP12",
@@ -85,6 +108,18 @@
         "L4-WP14",
         "L4-WP15",
         "L4-WP16"
+      ],
+      "replaced": [
+        {
+          "test": "char_markdown_no_bare_url_link",
+          "wp": "L4-WP12",
+          "why": "AR-E5.6: bare http(s) URLs become links; the assertion is replaced by a stricter one (exact link bounds, written-link and unsafe-scheme assertions kept); the name is kept as the test id"
+        },
+        {
+          "test": "char_fence_renders_plain_pre",
+          "wp": "L4-WP12",
+          "why": "AR-E5.6/E6.3: fences gain a copy button and token colours; the assertion is replaced by a stricter one (exact code text, hidden info string, only token spans inside the code); the name is kept as the test id"
+        }
       ]
     },
     {
@@ -107,6 +142,36 @@
       "supersededBy": [
         "L4-WP08"
       ]
+    },
+    {
+      "id": "L4-CH-4",
+      "lane": "L4",
+      "runner": "cargo",
+      "package": "citrate-core",
+      "filter": "comms::tests::",
+      "files": [
+        "src-tauri/src/comms_tests.rs"
+      ],
+      "covers": [
+        "src-tauri/src/comms.rs"
+      ],
+      "tests": [
+        "a_role_change_is_a_grant_role_request_with_the_daemon_role_name",
+        "owner_and_agent_are_not_grantable_from_the_role_control",
+        "groups_assign_role_routes_a_grant_role_request",
+        "add_member_request_serializes_and_added_response_parses",
+        "an_older_daemon_is_named_instead_of_a_serde_error",
+        "member_ipc_authenticates_and_round_trips_a_request",
+        "spec_env_carries_socket_bearerpath_seedpath_domain_never_inline",
+        "comms_seed_fails_closed_when_wallet_not_ready",
+        "ipc_round_trip_is_bounded_against_a_silent_daemon"
+      ],
+      "pins": "comms member-daemon bridge (surface mls-join-roles): role changes are GrantRole requests with the daemon's role names and owner/agent are never grantable from the role control; add-member and older-daemon answers parse or are named, never a raw serde error; member IPC is authenticated and bounded against a silent daemon; the daemon env carries socket, bearer and seed paths only, never inline secrets; the comms seed fails closed without a ready wallet",
+      "supersededBy": [
+        "L4-WP04",
+        "L4-WP05",
+        "L4-WP06"
+      ]
     }
   ],
   "supersedesByWp": {
@@ -117,10 +182,15 @@
       "L4-CH-1"
     ],
     "L4-WP04": [
-      "L4-CH-1"
+      "L4-CH-1",
+      "L4-CH-4"
+    ],
+    "L4-WP05": [
+      "L4-CH-4"
     ],
     "L4-WP06": [
-      "L4-CH-1"
+      "L4-CH-1",
+      "L4-CH-4"
     ],
     "L4-WP07": [
       "L4-CH-1"

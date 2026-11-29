@@ -1,0 +1,44 @@
+{
+  "version": 1,
+  "tool": "lq chain-agreement",
+  "arch": "x86_64",
+  "rev": "68434069de707e8454a1313a1f2e20ba449300f5",
+  "chainId": 40204,
+  "genesisHash": "0xcf68634502b4fca1e977ac8dd35aa006bb40c04208d5cd55f1c2b508bba96631",
+  "consensusFingerprint": "0xa2f16115438794f0410b187c99a14e34",
+  "node_sha256": "65617d817c6cf3eea505c3cef47f9f893116ac57d017fff5a80b2564fde8feaa",
+  "height": 5273,
+  "label": "agreement to height 5273",
+  "sampled": [
+    {
+      "height": 0,
+      "hash": "0xcf68634502b4fca1e977ac8dd35aa006bb40c04208d5cd55f1c2b508bba96631"
+    },
+    {
+      "height": 1000,
+      "hash": "0x7af49cbf012f59f2e9b46e2a96d95e3a10dcd2aa5e53cc765edaf5783fbf88f4"
+    },
+    {
+      "height": 2000,
+      "hash": "0x7fe3892306d53c5f56535ceee3c96318e6d1c9fd953d61c14b8709601979efb4"
+    },
+    {
+      "height": 3000,
+      "hash": "0xfa5a5e9a5b4abc6c6d5cacece6d795fbd7d4c026416d23c10584f229045555c7"
+    },
+    {
+      "height": 4000,
+      "hash": "0x372783896c6b10d3babb3aa75c1792dfaa2134d39960461b4b2e4bc9ece8aed0"
+    },
+    {
+      "height": 5000,
+      "hash": "0x37597f4eafc1fdc9de2bbff0a832b01e3205b557fd20c21911f1712d63f7de8e"
+    },
+    {
+      "height": 5273,
+      "hash": "0xfea142fdc76539cd2e7d0bccb698d75e9262a53a8d2f45e767df24e3f566a708"
+    }
+  ],
+  "negative": "wrong genesis refused (endpoint and node)",
+  "run": "https://github.com/CitrateNetwork/citrate-core/actions/runs/46195570993"
+}

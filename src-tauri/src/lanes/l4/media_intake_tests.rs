@@ -1,0 +1,459 @@
+//! 0.6.0 L4-WP18a: the sealed media intake store (AR-E7.1). Red first: these were written before
+//! `media_intake.rs` and fail without it.
+use super::*;
+use crate::custody::CustodyError;
+use std::collections::HashMap;
+use std::sync::Mutex as StdMutex;
+
+#[derive(Default)]
+struct MemKeyring {
+    store: StdMutex<HashMap<String, Vec<u8>>>,
+}
+
+impl MemKeyring {
+    fn has_key(&self) -> bool {
+        self.store.lock().unwrap().contains_key(KEY_ACCOUNT)
+    }
+}
+
+impl Keyring for MemKeyring {
+    fn get(&self, account: &str) -> std::result::Result<Option<Vec<u8>>, CustodyError> {
+        Ok(self.store.lock().unwrap().get(account).cloned())
+    }
+    fn set(&self, account: &str, secret: &[u8]) -> std::result::Result<(), CustodyError> {
+        self.store
+            .lock()
+            .unwrap()
+            .insert(account.to_string(), secret.to_vec());
+        Ok(())
+    }
+    fn delete(&self, account: &str) -> std::result::Result<(), CustodyError> {
+        self.store.lock().unwrap().remove(account);
+        Ok(())
+    }
+}
+
+struct DeadKeyring;
+
+impl Keyring for DeadKeyring {
+    fn get(&self, _a: &str) -> std::result::Result<Option<Vec<u8>>, CustodyError> {
+        Err(CustodyError::KeyringUnavailable)
+    }
+    fn set(&self, _a: &str, _s: &[u8]) -> std::result::Result<(), CustodyError> {
+        Err(CustodyError::KeyringUnavailable)
+    }
+    fn delete(&self, _a: &str) -> std::result::Result<(), CustodyError> {
+        Err(CustodyError::KeyringUnavailable)
+    }
+}
+
+fn tmp(tag: &str) -> PathBuf {
+    let d = std::env::temp_dir().join(format!("media-intake-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).expect("dir");
+    d
+}
+
+const SECRET: &[u8] = b"the greenhouse alarm code is quince-harbor-2291";
+/// sha256("the greenhouse alarm code is quince-harbor-2291"), computed independently.
+fn secret_sha() -> String {
+    use sha2::{Digest as _, Sha256};
+    hex::encode(Sha256::digest(SECRET))
+}
+
+fn contains(hay: &[u8], needle: &[u8]) -> bool {
+    hay.windows(needle.len()).any(|w| w == needle)
+}
+
+/// Every regular file in `dir` (one level), with its bytes.
+fn files(dir: &Path) -> Vec<(String, Vec<u8>)> {
+    let mut out: Vec<(String, Vec<u8>)> = std::fs::read_dir(dir)
+        .map(|rd| {
+            rd.filter_map(Result::ok)
+                .filter(|e| e.file_type().map(|t| t.is_file()).unwrap_or(false))
+                .map(|e| {
+                    (
+                        e.file_name().to_string_lossy().to_string(),
+                        std::fs::read(e.path()).unwrap(),
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    out.sort();
+    out
+}
+
+fn put_bytes(s: &MediaStore<'_>, name: &str, bytes: &[u8]) -> MediaRef {
+    s.put(name, "text/plain", None, Some(bytes.to_vec()))
+        .expect("put")
+}
+
+// ---- the named red tests (lane file L4-WP18) ----
+
+#[test]
+fn put_returns_sha256_and_size() {
+    let dir = tmp("sha");
+    let kr = MemKeyring::default();
+    let s = MediaStore::new(&dir, &kr);
+    let r = put_bytes(&s, "note.txt", SECRET);
+    assert_eq!(r.sha256, secret_sha());
+    assert_eq!(r.bytes, SECRET.len() as u64);
+    assert!(!r.by_reference, "a small file is copied, not referenced");
+    assert!(valid_blob_id(&r.blob_id));
+    // The frozen MediaRef shape on the wire (camelCase, no extra field for a copy).
+    let v = serde_json::to_value(&r).unwrap();
+    let mut keys: Vec<&str> = v.as_object().unwrap().keys().map(|k| k.as_str()).collect();
+    keys.sort();
+    assert_eq!(keys, ["blobId", "bytes", "sha256"]);
+}
+
+#[test]
+fn sealed_blob_has_no_plaintext() {
+    let dir = tmp("plain");
+    let kr = MemKeyring::default();
+    let s = MediaStore::new(&dir, &kr);
+    put_bytes(&s, "greenhouse-alarm-notes.txt", SECRET);
+    let on_disk = files(&dir);
+    assert!(!on_disk.is_empty(), "something was written");
+    for (name, bytes) in &on_disk {
+        assert!(!contains(bytes, SECRET), "{name} holds the plaintext");
+        assert!(
+            !contains(bytes, b"greenhouse-alarm-notes"),
+            "{name} holds the file name in the clear"
+        );
+        assert!(
+            bytes.starts_with(b"CITRMED\0"),
+            "{name} is not a media file"
+        );
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o700, "the media folder is owner-only");
+        for (name, _) in &on_disk {
+            let m = std::fs::metadata(dir.join(name))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(m, 0o600, "{name} is owner-only");
+        }
+    }
+}
+
+#[test]
+fn get_after_restart() {
+    let dir = tmp("restart");
+    let kr = MemKeyring::default();
+    let id = {
+        let s = MediaStore::new(&dir, &kr);
+        put_bytes(&s, "a.txt", SECRET).blob_id
+    };
+    // A new store over the same folder and keyring: the app was restarted.
+    let s = MediaStore::new(&dir, &kr);
+    assert_eq!(&s.get(&id).unwrap()[..], SECRET);
+    // A different device key opens nothing.
+    let other = MemKeyring::default();
+    let foreign = MediaStore::new(&dir, &other);
+    assert!(foreign.get(&id).is_err());
+}
+
+#[test]
+fn delete_removes() {
+    let dir = tmp("delete");
+    let kr = MemKeyring::default();
+    let s = MediaStore::new(&dir, &kr);
+    let a = put_bytes(&s, "a.txt", b"first");
+    let b = put_bytes(&s, "b.txt", b"second");
+    s.delete(&a.blob_id).unwrap();
+    assert!(s.get(&a.blob_id).is_err(), "a deleted blob does not open");
+    assert_eq!(&s.get(&b.blob_id).unwrap()[..], b"second");
+    assert!(kr.has_key(), "the key stays while a blob remains");
+    // Deleting twice is not an error.
+    s.delete(&a.blob_id).unwrap();
+    s.delete(&b.blob_id).unwrap();
+    assert!(files(&dir).is_empty(), "every file of both blobs is gone");
+    assert!(!kr.has_key(), "the last delete erases the key too");
+}
+
+#[test]
+fn over_limit_returns_reference_not_copy() {
+    let dir = tmp("ref");
+    let src = tmp("ref-src").join("field-recording.wav");
+    let body: Vec<u8> = (0..4096u32).map(|i| (i % 251) as u8).collect();
+    std::fs::write(&src, &body).unwrap();
+    let kr = MemKeyring::default();
+    let s = MediaStore::new(&dir, &kr).with_copy_limit(1024);
+    let r = s
+        .put(
+            "field-recording.wav",
+            "audio/wav",
+            Some(src.to_str().unwrap()),
+            None,
+        )
+        .unwrap();
+    assert!(
+        r.by_reference,
+        "a file over the copy limit is kept by reference"
+    );
+    assert_eq!(r.bytes, body.len() as u64);
+    use sha2::{Digest as _, Sha256};
+    assert_eq!(r.sha256, hex::encode(Sha256::digest(&body)));
+    // The wire shape says so.
+    let v = serde_json::to_value(&r).unwrap();
+    assert_eq!(v["byReference"], serde_json::json!(true));
+    // No copy of the content was made: nothing on disk is the size of the file or contains it.
+    for (name, bytes) in files(&dir) {
+        assert!(!contains(&bytes, &body[..256]), "{name} holds a copy");
+        assert!(bytes.len() < body.len(), "{name} is as large as the file");
+    }
+    // Opening a reference says what it is, and never reads a large file into memory.
+    let err = s.get(&r.blob_id).unwrap_err();
+    assert!(err.contains("kept by reference"), "{err}");
+    // A file under the limit, by path, is copied.
+    let small = tmp("ref-small").join("small.bin");
+    std::fs::write(&small, b"tiny").unwrap();
+    let c = s
+        .put("small.bin", "", Some(small.to_str().unwrap()), None)
+        .unwrap();
+    assert!(!c.by_reference);
+    assert_eq!(&s.get(&c.blob_id).unwrap()[..], b"tiny");
+}
+
+#[test]
+fn blob_id_is_hex_only() {
+    // The store sits two levels inside this test's own folder, so the file planted "outside" it
+    // (where a traversal would land) is private to the test. It used to be planted next to the
+    // store in the system temp dir itself and stayed there, where groups_history's import test
+    // asserts that no such file exists.
+    let root = tmp("hex");
+    let dir = root.join("outer").join("store");
+    std::fs::create_dir_all(&dir).expect("dir");
+    let kr = MemKeyring::default();
+    let s = MediaStore::new(&dir, &kr);
+    put_bytes(&s, "a.txt", SECRET);
+    // Plant a file outside the store that a traversal would reach.
+    std::fs::write(dir.parent().unwrap().join("outside.sealed"), b"x").unwrap();
+    for bad in [
+        "../outside",
+        "..",
+        "",
+        "b-../../outside",
+        "/etc/passwd",
+        "ABCDEF0123456789ABCDEF0123456789",
+        "abcdef0123456789abcdef012345678",
+        "abcdef0123456789abcdef0123456789a",
+        "abcdef0123456789abcdef012345678g",
+        "abcdef0123456789abcdef01234567\u{0}9",
+    ] {
+        assert!(!valid_blob_id(bad), "{bad:?} accepted");
+        assert!(s.get(bad).is_err(), "get {bad:?}");
+        assert!(s.delete(bad).is_err(), "delete {bad:?}");
+    }
+    assert!(dir.parent().unwrap().join("outside.sealed").exists());
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+// ---- characterization and edges ----
+
+#[test]
+fn exactly_one_source_is_required() {
+    let dir = tmp("source");
+    let kr = MemKeyring::default();
+    let s = MediaStore::new(&dir, &kr);
+    assert!(s.put("a", "", None, None).is_err());
+    let p = tmp("source-src").join("a.txt");
+    std::fs::write(&p, b"a").unwrap();
+    assert!(s
+        .put("a", "", Some(p.to_str().unwrap()), Some(b"a".to_vec()))
+        .is_err());
+}
+
+#[test]
+fn any_name_and_mime_is_kept_never_refused() {
+    let dir = tmp("names");
+    let kr = MemKeyring::default();
+    let s = MediaStore::new(&dir, &kr);
+    let long = "x".repeat(10_000);
+    for (name, mime) in [
+        ("", ""),
+        ("no-extension", "application/x-whatever"),
+        ("contract.sol", "not a mime type at all \u{7}"),
+        (long.as_str(), "image/png"),
+        ("archive.zip", "application/zip"),
+    ] {
+        let r = s.put(name, mime, None, Some(b"payload".to_vec()));
+        assert!(r.is_ok(), "{name:?} / {mime:?} was refused: {r:?}");
+    }
+}
+
+#[test]
+fn pasted_bytes_over_the_limit_are_refused_with_a_reason() {
+    let dir = tmp("paste-big");
+    let kr = MemKeyring::default();
+    let s = MediaStore::new(&dir, &kr).with_copy_limit(8);
+    let err = s
+        .put("shot.png", "image/png", None, Some(vec![7u8; 9]))
+        .unwrap_err();
+    assert!(err.contains("Add files"), "{err}");
+    assert!(files(&dir).is_empty());
+}
+
+#[test]
+fn a_protected_location_is_never_read() {
+    let dir = tmp("deny");
+    let ssh = tmp("deny-src").join(".ssh");
+    std::fs::create_dir_all(&ssh).unwrap();
+    let key = ssh.join("id_ed25519");
+    std::fs::write(&key, b"protected-location fixture, not a key").unwrap();
+    let kr = MemKeyring::default();
+    let s = MediaStore::new(&dir, &kr);
+    let err = s
+        .put("id_ed25519", "", Some(key.to_str().unwrap()), None)
+        .unwrap_err();
+    assert!(err.contains("credentials"), "{err}");
+    assert!(files(&dir).is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_symlink_into_a_protected_location_is_never_read() {
+    let dir = tmp("deny-link");
+    let src = tmp("deny-link-src");
+    let ssh = src.join(".ssh");
+    std::fs::create_dir_all(&ssh).unwrap();
+    std::fs::write(ssh.join("id_rsa"), b"protected-location fixture, not a key").unwrap();
+    let link = src.join("holiday.png");
+    std::os::unix::fs::symlink(ssh.join("id_rsa"), &link).unwrap();
+    let kr = MemKeyring::default();
+    let s = MediaStore::new(&dir, &kr);
+    assert!(s
+        .put(
+            "holiday.png",
+            "image/png",
+            Some(link.to_str().unwrap()),
+            None
+        )
+        .is_err());
+}
+
+#[test]
+fn a_folder_is_not_a_file() {
+    let dir = tmp("folder");
+    let kr = MemKeyring::default();
+    let s = MediaStore::new(&dir, &kr);
+    let f = tmp("folder-src");
+    assert!(s.put("f", "", Some(f.to_str().unwrap()), None).is_err());
+}
+
+#[test]
+fn a_changed_byte_or_a_renamed_file_opens_nothing() {
+    let dir = tmp("tamper");
+    let kr = MemKeyring::default();
+    let s = MediaStore::new(&dir, &kr);
+    let a = put_bytes(&s, "a.txt", b"alpha");
+    let b = put_bytes(&s, "b.txt", b"bravo");
+    // Swap the two blobs' content files: the AAD binds each to its own id.
+    let pa = dir.join(format!("b-{}.sealed", a.blob_id));
+    let pb = dir.join(format!("b-{}.sealed", b.blob_id));
+    let (ba, bb) = (std::fs::read(&pa).unwrap(), std::fs::read(&pb).unwrap());
+    std::fs::write(&pa, &bb).unwrap();
+    std::fs::write(&pb, &ba).unwrap();
+    assert!(s.get(&a.blob_id).is_err());
+    assert!(s.get(&b.blob_id).is_err());
+    // Restore one and flip a byte.
+    let mut flipped = ba.clone();
+    let last = flipped.len() - 1;
+    flipped[last] ^= 1;
+    std::fs::write(&pa, &flipped).unwrap();
+    assert!(s.get(&a.blob_id).is_err());
+}
+
+#[test]
+fn blobs_without_their_key_are_refused_and_no_key_is_minted_over_them() {
+    let dir = tmp("nokey");
+    let kr = MemKeyring::default();
+    let s = MediaStore::new(&dir, &kr);
+    put_bytes(&s, "a.txt", SECRET);
+    let empty = MemKeyring::default();
+    let s2 = MediaStore::new(&dir, &empty);
+    assert!(s2.put("b.txt", "", None, Some(b"b".to_vec())).is_err());
+    assert!(
+        !empty.has_key(),
+        "no key was minted over blobs it cannot open"
+    );
+}
+
+#[test]
+fn an_unreachable_keyring_refuses_everything() {
+    let dir = tmp("dead");
+    let s = MediaStore::new(&dir, &DeadKeyring);
+    let err = s.put("a", "", None, Some(b"a".to_vec())).unwrap_err();
+    assert!(err.contains("keychain"), "{err}");
+    assert!(s.get("0123456789abcdef0123456789abcdef").is_err());
+    assert!(files(&dir).is_empty());
+}
+
+#[test]
+fn disk_errors_name_their_reason() {
+    assert_eq!(io_reason(std::io::ErrorKind::StorageFull), "disk full");
+    assert_eq!(
+        io_reason(std::io::ErrorKind::PermissionDenied),
+        "permission denied"
+    );
+    // The message the chip shows is built from this reason.
+    let e = std::io::Error::from(std::io::ErrorKind::StorageFull);
+    assert_eq!(
+        save_error(&e),
+        "could not be saved on this device (disk full)"
+    );
+}
+
+#[test]
+fn flag_is_on_unless_switched_off() {
+    assert!(flag_on(None));
+    assert!(flag_on(Some("1")));
+    assert!(flag_on(Some("on")));
+    for off in ["0", "off", "false", "no", " OFF "] {
+        assert!(!flag_on(Some(off)), "{off:?}");
+    }
+}
+
+#[test]
+fn the_copy_limit_is_the_owner_value() {
+    // Owner answer L4-Q3 (10_OWNER_QUESTIONS.md): 512 MB per file.
+    assert_eq!(COPY_LIMIT, 512 * 1024 * 1024);
+}
+
+#[test]
+fn names_lose_control_and_bidi_characters() {
+    // U+202E would show "gpj.exe" as "exe.jpg".
+    assert_eq!(clean_name("photo\u{202e}gpj.exe"), "photogpj.exe");
+    assert_eq!(clean_name("a\u{0}b\u{7}c\u{2066}d"), "abcd");
+    assert_eq!(clean_name("   "), "unnamed");
+    assert_eq!(clean_name(&"é".repeat(400)).chars().count(), MAX_NAME_CHARS);
+    assert_eq!(clean_mime(" Image/PNG "), "image/png");
+    assert_eq!(clean_mime("text/plain; charset=utf-8"), GENERIC_MIME);
+    assert_eq!(clean_mime("../../x"), GENERIC_MIME);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_fifo_is_refused_without_blocking() {
+    let dir = tmp("fifo");
+    let fifo = tmp("fifo-src").join("pipe");
+    let made = std::process::Command::new("mkfifo")
+        .arg(&fifo)
+        .status()
+        .expect("mkfifo");
+    assert!(made.success());
+    let kr = MemKeyring::default();
+    let s = MediaStore::new(&dir, &kr);
+    // Opening a FIFO for reading would block until a writer comes; the check comes first.
+    let err = s
+        .put("pipe", "", Some(fifo.to_str().unwrap()), None)
+        .unwrap_err();
+    assert!(err.contains("not a file"), "{err}");
+}

@@ -11,7 +11,7 @@
 //! - `on_exit` after the existing sidecar teardown, on `ExitRequested` and again on `Exit`, so
 //!   it must be safe to run twice.
 //!
-//! Each is a registration point and does nothing until L2 adds work here (Rule 1).
+//! Each is a registration point; `setup` restores the D-4 gate records (L2-WP12).
 
 use tauri::{App, AppHandle, Builder, Runtime};
 
@@ -21,7 +21,11 @@ pub(crate) fn plugins<R: Runtime>(builder: Builder<R>) -> Builder<R> {
 }
 
 /// L2's start-up step. An error aborts start-up; `lanes::setup_all` names this lane in it.
-pub(crate) fn setup<R: Runtime>(_app: &App<R>) -> Result<(), Box<dyn std::error::Error>> {
+///
+/// L2-WP12: attach persistence to the D-4 gate store lib.rs manages and restore the saved gate
+/// records. It never fails start-up: every problem leaves the store memory only, as before.
+pub(crate) fn setup<R: Runtime>(app: &App<R>) -> Result<(), Box<dyn std::error::Error>> {
+    crate::deploy_gate::persist::attach_at_startup(app.handle());
     Ok(())
 }
 

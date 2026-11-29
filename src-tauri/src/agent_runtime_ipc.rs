@@ -1,0 +1,663 @@
+//! L1-WP03c (v060) — the ACP host inside Core: one [`AcpHost`] for the app, the live sessions, and
+//! the launch of a pinned agent in its own home with at most one route. Planset v060
+//! `lanes/L1_AGENT_RUNTIME.md` WP03 (session manager in the app) and WP14 step 2 (the route written
+//! into the agent's own config inside its home).
+//!
+//! Data sources (Rule 7): `release/agents.lock.json` (launch rows), the agent's home under
+//! `<app data>/agents/<id>/home` (`agent_auth::AgentHomes`), the in-process model proxy (route
+//! tokens, `agent_auth::mint_agent_route`), the agent process's own ACP stdio, and (L1-WP04) the
+//! member's workspace repository, where each session gets its own git worktree
+//! (`citrate_acp_host::worktree`).
+//!
+//! Not wired to a Tauri command yet: an agent is runnable only once the component updater installs
+//! it (WP13; "not installable in this build" until the signing ceremony), so the `agent_session_*`
+//! commands land with the install path. Sign-out and removal already stop the agent's sessions.
+//! Until then only sign-out and removal call into this module outside its tests, hence the
+//! dead-code allowance below (the same one `agent_auth.rs` carries for the same reason).
+#![cfg_attr(not(test), allow(dead_code))]
+
+use crate::hermes::agent_auth::{self, AgentHomes, AgentId, ROUTE_TOKEN_ENV};
+use crate::model_proxy::ProxyGrant;
+use citrate_acp_host::permission::DenyByDefault;
+use citrate_acp_host::registry::{
+    host_platform, locked_launch, locked_runtime, AgentSpec, RuntimePin,
+};
+use citrate_acp_host::worktree::{new_worktree_id, Closed, WorkDir, WorktreeManager};
+use citrate_acp_host::{AcpHost, HostConfig, Session, SessionStart, StartFailure};
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+use std::sync::{Arc, Condvar, LazyLock, Mutex, OnceLock};
+use std::time::Duration;
+
+/// The reviewed agents lock, compiled in (the same file `agent_auth::locked_agent` reads).
+pub const AGENTS_LOCK_JSON: &str = include_str!("../../release/agents.lock.json");
+
+/// The command Claude Code runs to read its key: it prints the route token from the environment,
+/// so the token sits in one variable and in no file.
+pub const PRINTENV: &str = "/usr/bin/printenv";
+
+/// Where an installed agent's program is (WP13 installs it; the pin is checked again at spawn).
+#[derive(Debug, Clone)]
+pub struct Installed {
+    /// An absolute program path (the agent's own binary, or the pinned Node runtime).
+    pub command: PathBuf,
+    /// Arguments before the lock row's (a Node agent's entry script).
+    pub args_prefix: Vec<String>,
+    pub pinned_file: PathBuf,
+    pub sha256: [u8; 32],
+    /// The interpreter's pin when `command` is one (a Node agent runs on the pinned Node, L1-WP13b):
+    /// required when the lock row names a runtime, refused for a native row, and hash-checked at
+    /// spawn with the entry script. Part 3 of L1-WP13b derives it from the lock and Core's sealed
+    /// install folder instead of the installer's report.
+    pub runtime: Option<RuntimePin>,
+}
+
+/// The model route of one session: the proxy grant and the model it is bound to.
+pub struct Route<'a> {
+    pub grant: &'a ProxyGrant,
+    pub model: &'a str,
+}
+
+/// Everything a session needs to start.
+#[derive(Debug)]
+pub struct Launch {
+    pub spec: AgentSpec,
+    pub env: Vec<(String, String)>,
+    /// The process's folder and the ACP `session/new` `cwd`: the agent's home from
+    /// [`prepare_launch`], the session's worktree or workspace after [`place_launch`].
+    pub cwd: PathBuf,
+}
+
+/// The host configuration Core runs with: Core's vendor-key check on every outbound frame, prompt,
+/// argument and env value; `CITRATE_ROUTE_TOKEN` as the one route variable (guarded by exact match
+/// per session); every permission request denied until L2's HIC policy lands (WP06).
+pub fn host_config() -> HostConfig {
+    HostConfig {
+        client_name: "citrate-core".into(),
+        client_version: env!("CARGO_PKG_VERSION").into(),
+        scan: Arc::new(crate::telemetry::has_vendor_key_shape),
+        policy: Arc::new(DenyByDefault),
+        tap: None,
+        init_timeout: Duration::from_secs(90),
+        cancel_grace: Duration::from_secs(5),
+        route_env: Some(ROUTE_TOKEN_ENV.into()),
+    }
+}
+
+/// The route written into the agent's own config inside its home (never the token itself), and the
+/// extra variables that point the agent at the proxy.
+/// Every config read and write goes through [`AgentHomes::read_in_home`] and
+/// [`AgentHomes::write_in_home`], which open each folder relative to its parent's handle without
+/// following a link, so an agent that swaps a folder for a link cannot redirect the write.
+fn wire_route(
+    homes: &AgentHomes,
+    agent: &AgentId,
+    route: &Route<'_>,
+) -> Result<Vec<(String, String)>, String> {
+    match agent.as_str() {
+        "claude" => {
+            let mut s: Value = homes
+                .read_in_home(agent, &[".claude"], "settings.json")
+                .map_err(|e| e.to_string())?
+                .and_then(|t| serde_json::from_str(&t).ok())
+                .filter(Value::is_object)
+                .unwrap_or_else(|| json!({}));
+            // The agent may have written its own `env` block (for example ANTHROPIC_BASE_URL) that
+            // would send the route token elsewhere; Core's launch environment decides that.
+            if let Some(m) = s.as_object_mut() {
+                m.remove("env");
+            }
+            s["apiKeyHelper"] = json!(format!("{PRINTENV} {ROUTE_TOKEN_ENV}"));
+            let text = serde_json::to_string_pretty(&s).map_err(|e| e.to_string())?;
+            homes
+                .write_in_home(agent, &[".claude"], "settings.json", text.as_bytes())
+                .map_err(|e| e.to_string())?;
+            let base = route.grant.base_url.trim_end_matches("/v1").to_string();
+            let mut env = vec![("ANTHROPIC_BASE_URL".to_string(), base)];
+            for k in [
+                "ANTHROPIC_MODEL",
+                "ANTHROPIC_SMALL_FAST_MODEL",
+                "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+            ] {
+                env.push((k.to_string(), route.model.to_string()));
+            }
+            Ok(env)
+        }
+        "codex" => {
+            let cfg = format!(
+                "# Written by Citrate Core: Codex reaches its model through the Core proxy.\nmodel = {m}\nmodel_provider = \"citrate\"\n\n[model_providers.citrate]\nname = \"Citrate Core\"\nbase_url = {b}\nenv_key = \"{ROUTE_TOKEN_ENV}\"\nwire_api = \"responses\"\n",
+                m = toml_str(route.model),
+                b = toml_str(&route.grant.base_url),
+            );
+            homes
+                .write_in_home(agent, &[".codex"], "config.toml", cfg.as_bytes())
+                .map_err(|e| e.to_string())?;
+            Ok(vec![])
+        }
+        other => Err(format!(
+            "{other} has no proxy wiring yet; it can use only its own sign-in"
+        )),
+    }
+}
+
+/// The model wire each routed agent speaks, and the proxy path it calls.
+fn route_path(id: &str) -> Option<&'static str> {
+    match id {
+        "claude" => Some("/v1/messages"),
+        "codex" => Some("/v1/responses"),
+        _ => None,
+    }
+}
+
+/// The paths the in-process proxy serves today (`model_proxy_http`): Chat Completions and, since
+/// L1-WP10, Responses. `/v1/messages` (L1-WP12) joins this list when it lands.
+const PROXY_SERVES: &[&str] = &[
+    crate::model_proxy_http::CHAT_PATH,
+    crate::model_proxy_http::RESPONSES_PATH,
+];
+
+/// Refuses a routed launch whose agent would call a proxy path Core does not serve yet, rather
+/// than start an agent whose every model call fails. L6's sign-in records (`lanes/l6/agent_signin`)
+/// ask the same question before they report a proxy-key sign-in as usable.
+pub(crate) fn check_route_served(id: &str) -> Result<(), String> {
+    match route_path(id) {
+        Some(p) if PROXY_SERVES.contains(&p) => Ok(()),
+        Some(p) => Err(format!(
+            "{id} reaches its model at {p}, which the Core proxy does not serve yet; it can use only its own sign-in"
+        )),
+        None => Err(format!(
+            "{id} has no proxy wiring yet; it can use only its own sign-in"
+        )),
+    }
+}
+
+fn toml_str(s: &str) -> String {
+    format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
+}
+
+/// The launch of `id` from its lock row: its home-only environment (`AgentHomes::launch_env`), the
+/// lock row's fixed variables, and, with a route, the route wired into the agent's own config.
+pub fn prepare_launch(
+    homes: &AgentHomes,
+    id: &str,
+    installed: &Installed,
+    lock_json: &str,
+    inherited: impl Iterator<Item = (String, String)>,
+    route: Option<Route<'_>>,
+) -> Result<Launch, String> {
+    if route.is_some() {
+        check_route_served(id)?;
+    }
+    prepare_launch_unchecked(homes, id, installed, lock_json, inherited, route)
+}
+
+/// [`prepare_launch`] without the served-path check: the wiring itself, for its tests and the
+/// build-host live run against a proxy that serves the agent's path.
+fn prepare_launch_unchecked(
+    homes: &AgentHomes,
+    id: &str,
+    installed: &Installed,
+    lock_json: &str,
+    inherited: impl Iterator<Item = (String, String)>,
+    route: Option<Route<'_>>,
+) -> Result<Launch, String> {
+    let row = locked_launch(lock_json, id)?;
+    let agent = AgentId::parse(id).map_err(|e| e.to_string())?;
+    check_runtime_matches_row(id, &row.runtime, installed.runtime.as_ref(), lock_json)?;
+    let mut env = homes
+        .launch_env(&agent, inherited, route.as_ref().map(|r| r.grant))
+        .map_err(|e| e.to_string())?;
+    let home = homes.home(&agent);
+    let mut set = |k: String, v: String| {
+        env.retain(|(n, _)| !n.eq_ignore_ascii_case(&k));
+        env.push((k, v));
+    };
+    for (k, v) in row.env {
+        set(k, v);
+    }
+    if let Some(r) = &route {
+        for (k, v) in wire_route(homes, &agent, r)? {
+            set(k, v);
+        }
+    }
+    agent_auth::check_env(&env).map_err(|e| e.to_string())?;
+    let mut args = installed.args_prefix.clone();
+    args.extend(row.args);
+    agent_auth::check_argv(&args).map_err(|e| e.to_string())?;
+    let spec = AgentSpec {
+        id: id.to_string(),
+        command: installed.command.clone(),
+        args,
+        pinned_file: installed.pinned_file.clone(),
+        sha256: installed.sha256,
+        runtime: installed.runtime.clone(),
+    };
+    Ok(Launch {
+        spec,
+        env,
+        cwd: home,
+    })
+}
+
+/// The installed agent's runtime must be the one its lock row names: none for a `native` row, and
+/// for any other row a pin whose id is that runtime and whose hash is the lock's pin for this
+/// platform. A mismatch is refused, never reshaped.
+fn check_runtime_matches_row(
+    id: &str,
+    row_runtime: &str,
+    installed: Option<&RuntimePin>,
+    lock_json: &str,
+) -> Result<(), String> {
+    match (row_runtime, installed) {
+        ("native", None) => Ok(()),
+        ("native", Some(rt)) => Err(format!(
+            "{id}: the lock runs it as a native binary, not on the {} runtime; not started",
+            rt.id
+        )),
+        (want, None) => Err(format!(
+            "{id}: the lock runs it on the pinned {want} runtime, and none is installed; not started"
+        )),
+        (want, Some(rt)) if rt.id != want => Err(format!(
+            "{id}: the lock runs it on {want}, not on {}; not started",
+            rt.id
+        )),
+        (want, Some(rt)) => {
+            let platform = host_platform()
+                .ok_or_else(|| format!("{id}: no {want} runtime is pinned for this platform"))?;
+            let pin = locked_runtime(lock_json, want, platform)?;
+            if rt.sha256 == pin.sha256 {
+                Ok(())
+            } else {
+                Err(format!(
+                    "{id}: the installed {want} runtime has sha256 {}, not the lock's {}; not started",
+                    hex::encode(rt.sha256),
+                    hex::encode(pin.sha256)
+                ))
+            }
+        }
+    }
+}
+
+struct Registry {
+    host: AcpHost,
+    live: Mutex<HashMap<String, Arc<Session>>>,
+    /// Starts in flight and agents being cleaned up. A start registers (or is refused because its
+    /// agent is closing) and publishes its session (or finds it aborted) under this lock; sign-out
+    /// and removal mark the agent closing and set the pending starts' abort flags under it.
+    starting: Mutex<Starts>,
+    /// Signalled whenever a start leaves `starting`.
+    started: Condvar,
+}
+
+#[derive(Default)]
+struct Starts {
+    /// The abort flag of every start still in `initialize`/`session/new`, per agent id.
+    pending: HashMap<String, Vec<Arc<AtomicBool>>>,
+    /// Agents whose sign-out or removal is running (a count: two may overlap). No start of a
+    /// closing agent registers.
+    closing: HashMap<String, usize>,
+}
+
+/// One registered start; dropping it (also on a panic in the host) takes its flag out and wakes a
+/// waiting sign-out, so no flag is ever left behind.
+struct PendingStart {
+    reg: &'static Registry,
+    agent: String,
+    flag: Arc<AtomicBool>,
+}
+
+impl Drop for PendingStart {
+    fn drop(&mut self) {
+        let mut st = lock(&self.reg.starting);
+        if let Some(v) = st.pending.get_mut(&self.agent) {
+            v.retain(|a| !Arc::ptr_eq(a, &self.flag));
+            if v.is_empty() {
+                st.pending.remove(&self.agent);
+            }
+        }
+        drop(st);
+        self.reg.started.notify_all();
+    }
+}
+
+/// How long sign-out and removal wait for the agent's pending starts to stop.
+const PENDING_START_WAIT: Duration = Duration::from_secs(10);
+
+static REGISTRY: OnceLock<Result<Registry, String>> = OnceLock::new();
+
+fn registry() -> Result<&'static Registry, String> {
+    REGISTRY
+        .get_or_init(|| {
+            Ok(Registry {
+                host: AcpHost::new(host_config()).map_err(|e| format!("acp host: {e}"))?,
+                live: Mutex::new(HashMap::new()),
+                starting: Mutex::new(Starts::default()),
+                started: Condvar::new(),
+            })
+        })
+        .as_ref()
+        .map_err(Clone::clone)
+}
+
+fn live() -> Option<&'static Mutex<HashMap<String, Arc<Session>>>> {
+    REGISTRY
+        .get()
+        .and_then(|r| r.as_ref().ok())
+        .map(|r| &r.live)
+}
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+/// Start a session; answers its key (`<agent id>:<ACP session id>`). Blocks until the agent has
+/// answered `initialize` and `session/new`, so it runs off the main thread.
+pub fn start_session(l: Launch) -> Result<String, Box<StartFailure>> {
+    let reg = registry().map_err(|reason| {
+        Box::new(StartFailure {
+            reason,
+            initialize: None,
+            auth_required: false,
+            stderr_tail: String::new(),
+        })
+    })?;
+    let agent = l.spec.id.clone();
+    let stopped = |agent: &str| {
+        Box::new(StartFailure {
+            reason: format!(
+                "{agent}: stopped while starting (the agent was signed out or removed)"
+            ),
+            initialize: None,
+            auth_required: false,
+            stderr_tail: String::new(),
+        })
+    };
+    let pending = {
+        let mut st = lock(&reg.starting);
+        if st.closing.get(&agent).is_some_and(|n| *n > 0) {
+            return Err(Box::new(StartFailure {
+                reason: format!("{agent}: is being signed out or removed; not started"),
+                initialize: None,
+                auth_required: false,
+                stderr_tail: String::new(),
+            }));
+        }
+        let flag = Arc::new(AtomicBool::new(false));
+        st.pending
+            .entry(agent.clone())
+            .or_default()
+            .push(flag.clone());
+        PendingStart {
+            reg,
+            agent: agent.clone(),
+            flag,
+        }
+    };
+    let started = reg.host.start(SessionStart {
+        spec: l.spec,
+        env: l.env,
+        cwd: l.cwd,
+        mcp_servers: vec![],
+        authenticate: None,
+        abort: Some(pending.flag.clone()),
+    })?;
+    // Publish, or find the start aborted, under the same lock sign-out marks the agent under.
+    let aborted = {
+        let st = lock(&reg.starting);
+        if pending.flag.load(SeqCst) {
+            Some(started)
+        } else {
+            let key = format!("{}:{}", started.runtime_id(), started.acp_session_id());
+            lock(&reg.live).insert(key.clone(), Arc::new(started));
+            drop(st);
+            drop(pending);
+            return Ok(key);
+        }
+    };
+    if let Some(s) = aborted {
+        // Signed out or removed after the agent answered but before the session was published.
+        // Stop it before the flag goes, so the waiting sign-out resumes only once it is gone.
+        s.shutdown();
+    }
+    drop(pending);
+    Err(stopped(&agent))
+}
+
+/// Where a placed session works, and the manager that made its worktree.
+#[derive(Debug)]
+pub struct Placed {
+    pub work: WorkDir,
+    mgr: WorktreeManager,
+}
+
+impl Placed {
+    /// Closes the worktree (kept when it holds work); `None` for a session in the plain folder.
+    pub fn close(&self) -> Option<Result<Closed, String>> {
+        match &self.work {
+            WorkDir::Worktree(wt) => Some(self.mgr.close(wt)),
+            WorkDir::Folder { .. } => None,
+        }
+    }
+}
+
+/// The worktree of every session [`open_session`] started, by session key.
+static WORK: LazyLock<Mutex<HashMap<String, Placed>>> = LazyLock::new(Default::default);
+
+/// Moves a prepared launch from the agent's home into the member's workspace (L1-WP04): with
+/// `worktree`, a new worktree on `agent/<id>/<session>` when the workspace is a git repository
+/// with a commit; otherwise the workspace folder itself. `HOME` and the agent's config stay in its
+/// home. Refused when the workspace is, holds, or sits inside Core's app data folder (the agent
+/// homes live there).
+pub fn place_launch(
+    homes: &AgentHomes,
+    mut l: Launch,
+    workspace: &Path,
+    worktree: bool,
+) -> Result<(Launch, Placed), String> {
+    let agent = AgentId::parse(&l.spec.id).map_err(|e| e.to_string())?;
+    let ws = workspace
+        .canonicalize()
+        .map_err(|e| format!("workspace {}: {e}", workspace.display()))?;
+    // `<app data>/agents/<id>` is two levels below the app data folder.
+    // Fails closed: an app data folder that cannot be resolved is not compared by its raw path
+    // (on macOS `/var` and `/private/var` would never match).
+    let app = homes
+        .agent_dir(&agent)
+        .parent()
+        .and_then(Path::parent)
+        .and_then(|a| a.canonicalize().ok())
+        .ok_or("Core's data folder cannot be resolved; not started")?;
+    if ws.starts_with(&app) || app.starts_with(&ws) {
+        return Err(format!(
+            "the workspace {} overlaps Core's data folder; not started",
+            ws.display()
+        ));
+    }
+    let mgr = WorktreeManager::open(&ws)?;
+    let work = if worktree {
+        mgr.create(agent.as_str(), &new_worktree_id())?
+    } else {
+        WorkDir::Folder {
+            path: mgr.workspace().to_path_buf(),
+            reason: "no worktree was asked for".into(),
+        }
+    };
+    l.cwd = work.path().to_path_buf();
+    Ok((l, Placed { work, mgr }))
+}
+
+/// [`place_launch`], then [`start_session`]. A start that fails closes its worktree again (a clean
+/// one is removed). Answers the session key and where it works.
+pub fn open_session(
+    homes: &AgentHomes,
+    l: Launch,
+    workspace: &Path,
+    worktree: bool,
+) -> Result<(String, WorkDir), Box<StartFailure>> {
+    let (l, placed) = place_launch(homes, l, workspace, worktree).map_err(|reason| {
+        Box::new(StartFailure {
+            reason,
+            initialize: None,
+            auth_required: false,
+            stderr_tail: String::new(),
+        })
+    })?;
+    let key = match start_session(l) {
+        Ok(key) => key,
+        Err(e) => {
+            let _ = placed.close();
+            return Err(e);
+        }
+    };
+    let work = placed.work.clone();
+    lock(&*WORK).insert(key.clone(), placed);
+    // Signed out or removed between the start and the line above: close what close_agent missed,
+    // once that sign-out has stopped the agent (it holds the agent closing until then).
+    if session(&key).is_none() {
+        wait_not_closing(&key);
+        let p = lock(&*WORK).remove(&key);
+        if let Some(p) = p {
+            let _ = p.close();
+        }
+    }
+    Ok((key, work))
+}
+
+/// Stops session `key` and closes its worktree. `None` when no such session is known;
+/// `Some(Ok(None))` for a session that worked in the plain folder.
+pub fn end_session(key: &str) -> Option<Result<Option<Closed>, String>> {
+    let s = live().and_then(|m| lock(m).remove(key));
+    if let Some(s) = &s {
+        s.shutdown();
+    }
+    // The map's lock is released before git runs.
+    let placed = lock(&*WORK).remove(key);
+    match placed {
+        Some(p) => Some(p.close().transpose()),
+        None => s.map(|_| Ok(None)),
+    }
+}
+
+/// Waits (up to [`PENDING_START_WAIT`] plus the stop grace) while the agent of session `key` is
+/// being signed out or removed.
+fn wait_not_closing(key: &str) {
+    let Ok(reg) = registry() else { return };
+    let agent = key.split(':').next().unwrap_or(key);
+    let end = std::time::Instant::now() + PENDING_START_WAIT + Duration::from_secs(5);
+    while lock(&reg.starting)
+        .closing
+        .get(agent)
+        .is_some_and(|n| *n > 0)
+        && std::time::Instant::now() < end
+    {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+pub fn session(key: &str) -> Option<Arc<Session>> {
+    live()?
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .get(key)
+        .cloned()
+}
+
+/// Held by sign-out and removal across their cleanup: while it lives no start of the agent
+/// registers, so nothing starts between the sessions stopping and the routes and home going.
+pub struct Closing {
+    reg: Option<&'static Registry>,
+    agent: String,
+}
+
+impl Drop for Closing {
+    fn drop(&mut self) {
+        let Some(reg) = self.reg else { return };
+        let mut st = lock(&reg.starting);
+        if let Some(n) = st.closing.get_mut(&self.agent) {
+            *n = n.saturating_sub(1);
+            if *n == 0 {
+                st.closing.remove(&self.agent);
+            }
+        }
+    }
+}
+
+/// Stop every session of one agent (sign-out, removal) and keep new ones from starting until the
+/// returned [`Closing`] is dropped. The agent is marked closing, its pending starts' abort flags
+/// are set, and this waits (up to [`PENDING_START_WAIT`]) until each has stopped its agent's
+/// process group; then its live sessions are stopped. Answers how many live sessions were stopped.
+pub fn close_agent(id: &str) -> (usize, Closing) {
+    // Get or create: a first start may be creating the registry right now, and its agent must be
+    // marked closing before that start can register.
+    let Ok(reg) = registry() else {
+        return (
+            0,
+            Closing {
+                reg: None,
+                agent: id.to_string(),
+            },
+        );
+    };
+    {
+        let mut st = lock(&reg.starting);
+        *st.closing.entry(id.to_string()).or_default() += 1;
+        for a in st.pending.get(id).into_iter().flatten() {
+            a.store(true, SeqCst);
+        }
+        let end = std::time::Instant::now() + PENDING_START_WAIT;
+        while st.pending.get(id).is_some_and(|v| !v.is_empty()) {
+            let left = end.saturating_duration_since(std::time::Instant::now());
+            if left.is_zero() {
+                break;
+            }
+            st = reg
+                .started
+                .wait_timeout(st, left)
+                .unwrap_or_else(|p| p.into_inner())
+                .0;
+        }
+    }
+    let closing = Closing {
+        reg: Some(reg),
+        agent: id.to_string(),
+    };
+    let prefix = format!("{id}:");
+    let gone: Vec<Arc<Session>> = {
+        let mut map = lock(&reg.live);
+        let keys: Vec<String> = map
+            .keys()
+            .filter(|k| k.starts_with(&prefix))
+            .cloned()
+            .collect();
+        keys.iter().filter_map(|k| map.remove(k)).collect()
+    };
+    for s in &gone {
+        s.shutdown();
+    }
+    // Their worktrees close after the agents stop (a worktree holding work is kept).
+    let placed: Vec<Placed> = {
+        let mut w = lock(&*WORK);
+        let keys: Vec<String> = w
+            .keys()
+            .filter(|k| k.starts_with(&prefix))
+            .cloned()
+            .collect();
+        keys.iter().filter_map(|k| w.remove(k)).collect()
+    };
+    for p in &placed {
+        let _ = p.close();
+    }
+    (gone.len(), closing)
+}
+
+/// [`close_agent`] without holding the agent closed afterwards.
+pub fn close_agent_sessions(id: &str) -> usize {
+    close_agent(id).0
+}
+
+#[cfg(test)]
+mod tests {
+    include!("agent_runtime_ipc_tests.rs");
+}
