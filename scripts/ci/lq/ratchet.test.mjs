@@ -1042,7 +1042,8 @@ describe("workflow wiring (tripwires)", () => {
     expect(job).toMatch(/permissions:\n\s+contents: read\n\s+pull-requests: read\n/);
     expect(lr).not.toMatch(/:\s*write\b/);
   });
-  it("lq-ratchet-record.yml records only after a successful main push run, from that run's artifact, and opens a PR rather than pushing to main", () => {
+  it("the record job runs only on a push to main and opens a PR rather than pushing to main", () => {
+    // Now lq-ratchet-record.yml: only after a successful main push run, from that run's artifact.
     const rec = fs.readFileSync(path.join(repo, ".github/workflows/lq-ratchet-record.yml"), "utf8");
     expect(rec).toMatch(/\non:\n  workflow_run:\n\s+workflows: \["lq ratchet"\]\n\s+types: \[completed\]\n\s+branches: \[main\]/);
     expect(rec).toMatch(/github\.event\.workflow_run\.event == 'push'/);
