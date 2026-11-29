@@ -92,6 +92,7 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
   // L4-WP20: files dropped on the thread, and why a drop was not taken.
   const [preset, setPreset] = useState<SharePreset[]>([]);
   const [dropNote, setDropNote] = useState<string | null>(null);
+  const threadRef = useRef<HTMLElement>(null);
   const [draft, setDraft] = useState("");
   const [open, setOpen] = useState<Record<string, boolean>>({});
   const [replyTo, setReplyTo] = useState<string | null>(null);
@@ -152,7 +153,17 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
       try {
         const { getCurrentWebview } = await import("@tauri-apps/api/webview");
         const u = await getCurrentWebview().onDragDropEvent((event) => {
-          if (event.payload.type === "drop") takeDrop(event.payload.paths.map((p) => ({ name: p.split(/[\\/]/).pop() || p, path: p })));
+          if (event.payload.type !== "drop") return;
+          // The event is window wide: only a drop over the thread opens this group's sheet.
+          const el = threadRef.current;
+          const at = event.payload.position;
+          if (el && at) {
+            const r = el.getBoundingClientRect();
+            const x = at.x / (window.devicePixelRatio || 1);
+            const y = at.y / (window.devicePixelRatio || 1);
+            if (x < r.left || x > r.right || y < r.top || y > r.bottom) return;
+          }
+          takeDrop(event.payload.paths.map((p) => ({ name: p.split(/[\\/]/).pop() || p, path: p })));
         });
         if (cancelled) u();
         else un = u;
@@ -637,11 +648,14 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
       ) : (
         <>
           <main
+            ref={threadRef}
             className="grp-thread"
             aria-labelledby="thread-h"
             onDragOver={(e) => e.preventDefault()}
             onDrop={(e) => {
               e.preventDefault();
+              // On the desktop the webview's drag and drop event takes the drop (it has the paths).
+              if (bridge.mode === "tauri") return;
               const files = Array.from(e.dataTransfer?.files ?? []).map((f) => ({ name: f.name, path: null }));
               takeDrop(files);
             }}

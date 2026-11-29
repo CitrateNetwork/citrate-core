@@ -131,13 +131,18 @@ function mergeIntoHistory(groupId: string, incoming: GroupMessage[], opts: { sea
   // Seal what is new to this device (drained or echoed); history read from the store is not
   // written back. A refusal is shown, and nothing falls back to localStorage.
   if (opts.seal !== false) {
-    // L4-WP20: a live message that mentions or answers me is activity (history read back is not).
-    emitGroupActivity(groupId, fresh, prior, selfAddrCache ?? "");
     const write = bridge.conversations.historyAppend(groupId, fresh.map(toHistoryMsg)).catch((e) => {
       groupsSlice.set({ historyNote: historyNoteFor(e) });
     });
     appending.add(write);
     void write.finally(() => appending.delete(write));
+    // L4-WP20: a live message that mentions or answers me is activity (history read back is not).
+    // After the seal is on its way, and contained: activity can never cost a drained message.
+    try {
+      emitGroupActivity(groupId, fresh, prior, selfAddrCache ?? "");
+    } catch {
+      /* activity is best effort; the history above is what must not be lost */
+    }
   }
 }
 

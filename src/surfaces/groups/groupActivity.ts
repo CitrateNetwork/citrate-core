@@ -98,6 +98,13 @@ export function emitGroupActivity(groupId: string, fresh: GroupMessage[], histor
     const key = `${a.groupId}|${a.ref}`;
     if (emitted.has(key)) continue;
     emitted.add(key);
-    for (const fn of listeners) fn(a);
+    for (const fn of listeners) {
+      // One subscriber that throws never stops the others (or the merge that called this).
+      try {
+        fn(a);
+      } catch {
+        /* the subscriber's own failure */
+      }
+    }
   }
 }
