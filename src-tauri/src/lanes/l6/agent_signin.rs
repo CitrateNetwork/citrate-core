@@ -586,8 +586,9 @@ fn with_app<T: Send + 'static>(
     })
 }
 
-/// `agent_signin_list`. Data source: the method table, keychain presence of
-/// `provider-key:<vendor>`, vendor sign-in file presence in each agent's home, the records file.
+/// `agent_signin_list`.
+/// Data source: the method table, keychain presence of `provider-key:<vendor>`, vendor sign-in
+/// file presence in each agent's home, the records file, and L1's routed-launch check.
 #[tauri::command]
 pub(crate) async fn agent_signin_list(
     app: tauri::AppHandle,
@@ -595,8 +596,9 @@ pub(crate) async fn agent_signin_list(
     with_app(app, |ctx, _| list(ctx)).await
 }
 
-/// `agent_signin_start { agentId, method }`. Data source: as `agent_signin_list`; writes the
-/// records file and, for a vendor login, the agent's empty home.
+/// `agent_signin_start { agentId, method }`. Writes the records file and, for a vendor login,
+/// the agent's empty home.
+/// Data source: as `agent_signin_list`.
 #[tauri::command]
 pub(crate) async fn agent_signin_start(
     app: tauri::AppHandle,
@@ -606,8 +608,8 @@ pub(crate) async fn agent_signin_start(
     with_app(app, move |ctx, _| start(ctx, &agent_id, &method)).await
 }
 
-/// `agent_signin_remove { agentId }`. Data source: as `agent_signin_list`, plus the in-process
-/// model proxy (the agent's routes are revoked).
+/// `agent_signin_remove { agentId }`. Revokes the agent's routes and signs it out through L1.
+/// Data source: as `agent_signin_list`, plus the in-process model proxy and L1's ACP host.
 #[tauri::command]
 pub(crate) async fn agent_signin_remove(
     app: tauri::AppHandle,
