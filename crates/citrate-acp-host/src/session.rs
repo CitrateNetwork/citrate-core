@@ -84,16 +84,43 @@ fn redact_gateway_bearers(s: &str) -> String {
     out
 }
 
+/// The gateway bearers in the `session/new` MCP servers (every `cgw_` and its hex run, of at
+/// least 16 hex, in any string of the entries): this session's own, redacted by exact match.
+fn gateway_bearers(servers: &[Value]) -> Vec<String> {
+    fn walk(v: &Value, out: &mut Vec<String>) {
+        match v {
+            Value::String(s) => {
+                for (i, _) in s.match_indices(GATEWAY_BEARER_PREFIX) {
+                    let after = &s[i + GATEWAY_BEARER_PREFIX.len()..];
+                    let run = after.bytes().take_while(u8::is_ascii_hexdigit).count();
+                    if run >= 16 {
+                        out.push(s[i..i + GATEWAY_BEARER_PREFIX.len() + run].to_string());
+                    }
+                }
+            }
+            Value::Array(a) => a.iter().for_each(|x| walk(x, out)),
+            Value::Object(m) => m.values().for_each(|x| walk(x, out)),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    servers.iter().for_each(|v| walk(v, &mut out));
+    out
+}
+
 /// Redacts what the host shows or keeps (frames shown to the tap in both directions, events,
 /// errors and failure reasons, `initialize`, stderr) before anything outside the host sees it:
-/// the session's route token by exact match, any gateway bearer (L1-WP16a: the `session/new`
-/// frame carries the session's own, and an agent may echo it), and any text Core's scanner flags
-/// as a whole. It works per string: a token the agent splits across two updates, or escapes
+/// the session's route token by exact match, the session's own gateway bearer by exact match
+/// (whole, or its hex alone without the prefix), any other gateway bearer by shape (L1-WP16a: the
+/// `session/new` frame carries the session's own, and an agent may echo it), and any text Core's
+/// scanner flags as a whole. It works per string: a token the agent splits across two updates, or escapes
 /// inside a JSON string of a raw tap line, is not recognised (the agent holds its own token; this
 /// keeps it out of what Core shows and stores, best effort).
 #[derive(Clone)]
 struct Redact {
     token: Option<String>,
+    /// This session's gateway bearers (from its `session/new` MCP servers).
+    bearers: Vec<String>,
     scan: SecretScan,
 }
 
@@ -103,6 +130,13 @@ impl Redact {
             Some(t) => s.replace(t.as_str(), ROUTE_TOKEN_REDACTED),
             None => s.to_string(),
         };
+        let mut s = s;
+        for b in &self.bearers {
+            s = s.replace(b.as_str(), GATEWAY_BEARER_REDACTED);
+            if let Some(hex) = b.strip_prefix(GATEWAY_BEARER_PREFIX) {
+                s = s.replace(hex, GATEWAY_BEARER_REDACTED);
+            }
+        }
         let s = redact_gateway_bearers(&s);
         if (self.scan)(&s) {
             CREDENTIAL_REDACTED.to_string()
@@ -284,6 +318,7 @@ impl AcpHost {
             .filter(|v| !v.is_empty());
         let redact = Redact {
             token: token.clone(),
+            bearers: gateway_bearers(&s.mcp_servers),
             scan: self.cfg.scan.clone(),
         };
         let base = self.cfg.scan.clone();
