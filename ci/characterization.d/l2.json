@@ -21,6 +21,23 @@
       "pins": "an approval carrying both to and data is the chain kind (signed in the SignatureCeremony); an id naming shell, exec or bash is the shell kind; any other approval is the code kind; normalize_kinds rewrites the sidecar's coarse risk level to that domain kind in place (L2-WP03 keeps classify_kind as the UI kind and only maps it to the engine's ActionClass)",
       "keepsGreen": ["src-tauri/src/hermes_tests.rs"],
       "supersededBy": ["L2-WP07"]
+    },
+    {
+      "id": "L2-CH-2",
+      "lane": "L2",
+      "runner": "cargo",
+      "package": "citrate-core",
+      "filter": "hermes_terminal::tests::",
+      "files": ["src-tauri/src/hermes_terminal_tests.rs"],
+      "covers": ["src-tauri/src/hermes_terminal.rs"],
+      "tests": [
+        "a_new_install_has_terminal_commands_off",
+        "off_pins_the_variable_empty_so_an_inherited_value_cannot_turn_it_on",
+        "a_corrupt_or_unreadable_setting_counts_as_off"
+      ],
+      "pins": "a new install has terminal commands off; off pins CITRATE_HERMES_SHELL_RUN empty so an inherited value cannot turn it on; a corrupt or unreadable setting counts as off (L2-WP04 keeps this file as the HIC-1 switch and only adds the hicLevel field to the get view)",
+      "keepsGreen": ["src-tauri/src/hermes_terminal_tests.rs"],
+      "supersededBy": ["L2-WP07"]
     }
   ]
 }

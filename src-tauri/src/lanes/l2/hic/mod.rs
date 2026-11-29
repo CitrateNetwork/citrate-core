@@ -22,3 +22,7 @@ pub(crate) mod record;
 
 #[cfg(test)]
 mod engine_tests;
+#[cfg(test)]
+mod ipc_tests;
+#[cfg(test)]
+mod store_tests;
