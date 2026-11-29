@@ -698,9 +698,8 @@ pub(crate) fn spawn_pairing_listeners(
                 // Grace so the first link can be issued before the "none open" check.
                 std::thread::sleep(Duration::from_millis(300));
                 let iss = c.issuer.clone();
-                serve_pairing(listener, c, |now| {
-                    iss.lock().map(|i| i.outstanding(now) == 0).unwrap_or(true)
-                });
+                let done = a.clone();
+                serve_pairing(listener, c, |now| pairing_listener_done(&iss, &done, now));
                 a.store(false, Ordering::SeqCst);
                 n.fetch_sub(1, Ordering::SeqCst);
             });
@@ -711,6 +710,29 @@ pub(crate) fn spawn_pairing_listeners(
         out.push(Listening { addr, alive });
     }
     Ok(())
+}
+
+/// L7-WP03b: a pairing listener thread's stop check: stop once no link is outstanding.
+pub(crate) fn pairing_listener_done(issuer: &Mutex<PairIssuer>, _alive: &AtomicBool, now: u64) -> bool {
+    issuer.lock().map(|i| i.outstanding(now) == 0).unwrap_or(true)
+}
+
+/// L7-WP03b: on a running pairing server, the addresses a new link offers: listeners whose thread
+/// stopped are dropped, the addresses in `addrs` not listened on are bound and started, and the
+/// result is the listening addresses that are still this machine's, in `addrs` order.
+pub(crate) fn offer_on_running_server(
+    _issuer: &PairIssuer,
+    listening: &mut Vec<Listening>,
+    live: &Arc<AtomicUsize>,
+    ctx: &Arc<PairCtx>,
+    addrs: &[IpAddr],
+    port: u16,
+) -> Result<Vec<SocketAddr>, String> {
+    let now_listening = prune_listening(listening);
+    if let Some(b) = rebind_pairing_listeners(&now_listening, addrs, port) {
+        spawn_pairing_listeners(b, live, ctx, listening)?;
+    }
+    Ok(live_pairing_addrs(&prune_listening(listening), addrs))
 }
 
 // ---- runtime state + commands ---------------------------------------------------------------
@@ -1033,11 +1055,19 @@ pub fn fleet_pair_create_sync(app: tauri::AppHandle) -> Result<PairOffer, String
                 g.link_code = link_code.clone();
             }
             // A listener whose thread stopped is dropped, so its address is bound again here.
-            let listening = prune_listening(&mut srv.listening);
-            if let Some(b) = rebind_pairing_listeners(&listening, &addrs, PAIRING_PORT) {
-                spawn_pairing_listeners(b, &srv.live, &srv.ctx, &mut srv.listening)?;
-            }
-            let offered = live_pairing_addrs(&prune_listening(&mut srv.listening), &addrs);
+            let offered = {
+                let iss = issuer
+                    .lock()
+                    .map_err(|_| "pairing state unavailable".to_string())?;
+                offer_on_running_server(
+                    &iss,
+                    &mut srv.listening,
+                    &srv.live,
+                    &srv.ctx,
+                    &addrs,
+                    PAIRING_PORT,
+                )?
+            };
             let fallback = offered.iter().any(|a| a.port() != PAIRING_PORT);
             srv.advert_port = offered.first().map(|a| a.port()).unwrap_or(0);
             (offered, fallback)
