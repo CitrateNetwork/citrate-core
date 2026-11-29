@@ -85,6 +85,19 @@ describe("L4-WP20: group activity events", () => {
     expect(events).toEqual([]);
   });
 
+  it("a_throwing_subscriber_never_costs_the_sealed_history", async () => {
+    const append = vi.spyOn(bridge.conversations, "historyAppend").mockResolvedValue();
+    const boom = onGroupActivity(() => {
+      throw new Error("inbox crashed");
+    });
+    await drain(msg("t1", DANA, "@larry still sealed?", 50));
+    boom();
+    expect(append).toHaveBeenCalledWith(G, [expect.objectContaining({ id: "t1", body: "@larry still sealed?" })]);
+    // The other subscriber still got the event, and the message is in the history.
+    expect(events.map((e) => e.preview)).toEqual(["@larry still sealed?"]);
+    expect(groupsSlice.get().history[G].map((m) => m.id)).toContain("t1");
+  });
+
   it("event_has_no_action_field", async () => {
     await drain(msg("1", DANA, "@larry approve this?", 10));
     expect(Object.keys(events[0]).sort()).toEqual(["at", "from", "groupId", "kind", "preview", "ref"]);

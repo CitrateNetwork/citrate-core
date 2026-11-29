@@ -350,6 +350,16 @@ describe("L4-WP20: drop a file on a group", () => {
     expect(send).not.toHaveBeenCalled();
   });
 
+  it("on_the_desktop_the_dom_drop_is_left_to_the_webview_event", async () => {
+    seed([msg("1", DANA, "hello", 1)]);
+    const mode = vi.spyOn(bridge, "mode", "get").mockReturnValue("tauri" as never);
+    await render();
+    await dropOn(thread(), ["plan.pdf"]);
+    // The desktop path comes from the webview event (with the file path); a DOM drop adds nothing.
+    expect(host.querySelector("[data-testid=share-preset]")).toBeNull();
+    mode.mockRestore();
+  });
+
   it("read_only_member_drop_explains_cannot_share", async () => {
     seed([msg("1", DANA, "hello", 1)]);
     groupsSlice.set({ roster: [{ address: DANA, role: "owner" }, { address: ME, role: "guest" }] });
