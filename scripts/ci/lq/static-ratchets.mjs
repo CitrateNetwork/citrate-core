@@ -226,14 +226,46 @@ export function codeOnly(text, lang) {
   return out.join("");
 }
 
-/** 1-based line numbers of a Rust file that belong to #[cfg(test)] items (all of them for a file
- *  with an inner #![cfg(test)]). Reads code-only text, so braces in strings never count. */
+/** 1-based line numbers of a Rust file that belong to #[cfg(test)] items. Reads code-only text,
+ *  so braces in strings never count. An inner #![cfg(test)] marks the whole file only when it is
+ *  one of the file's own inner attributes (nothing but whitespace and other inner attributes comes
+ *  before it). Anywhere else it marks the body of its enclosing `mod name { ... }`, and when that
+ *  enclosing item is not a module it marks nothing, so one nested attribute never hides the
+ *  production code around it. */
 export function rustTestLines(code) {
   const lines = code.split("\n");
   const test = new Set();
-  if (/^\s*#!\[cfg\(\s*test\s*\)\]/m.test(code)) {
+  const lineOf = (idx) => code.slice(0, idx).split("\n").length;
+  if (/^(?:\s*#!\[[^\]]*\])*\s*#!\[cfg\(\s*test\s*\)\]/.test(code)) {
     for (let k = 1; k <= lines.length; k++) test.add(k);
     return test;
+  }
+  for (const m of code.matchAll(/#!\[cfg\(\s*test\s*\)\]/g)) {
+    let depth = 0;
+    let open = -1;
+    for (let k = m.index - 1; k >= 0; k--) {
+      if (code[k] === "}") depth++;
+      else if (code[k] === "{") {
+        if (depth === 0) {
+          open = k;
+          break;
+        }
+        depth--;
+      }
+    }
+    if (open < 0) continue;
+    const head = /\bmod\s+[A-Za-z_]\w*\s*$/.exec(code.slice(0, open));
+    if (!head) continue;
+    depth = 0;
+    let close = code.length;
+    for (let k = open; k < code.length; k++) {
+      if (code[k] === "{") depth++;
+      else if (code[k] === "}" && --depth === 0) {
+        close = k;
+        break;
+      }
+    }
+    for (let k = lineOf(head.index); k <= lineOf(close); k++) test.add(k);
   }
   const attr = /#\[cfg\(\s*(?:all\(\s*)?test\b[^\]]*\]/;
   for (let i = 0; i < lines.length; i++) {
