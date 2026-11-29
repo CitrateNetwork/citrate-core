@@ -34,7 +34,7 @@ import { type FlNetworkState, type PayoutsGateStatus, readFlNetworkState } from 
 import { type MarketView, machineFrom, readMarket } from "../../../fl/market";
 import { type OpenBinding, type RoundDraft, loadRoundDraft } from "../../../fl/roundDraft";
 import { RUN_USAGE, parseRunCommand } from "../../../agent/trackWorkflows";
-import { type RunOutcome, type RunRecord, newRun, runDraft, runEnd, runModelTime, runThink, runToolEnd, runToolStart } from "../../../agent/runTimeline";
+import { type RunOutcome, type RunRecord, newRun, runDraft, runEnd, runModelTime, runSteered, runThink, runToolEnd, runToolStart } from "../../../agent/runTimeline";
 import type { TokenMeter } from "../../../daemons/tokenMeter";
 import { WIDGET_QUERIES, isWidgetQuery } from "../../../widgets/catalog";
 import { type WorkerTerms, loadWorkerTerms } from "../../../fl/workerTerms";
@@ -539,6 +539,8 @@ export async function sendChat(store: Store, text: string, opts: { attachments?:
   };
   ensure();
   let turnOutcome: RunOutcome = "failed";
+  // #691: a steer typed now goes into this run.
+  steerState(store).liveAsstId = asstId;
   // HUP-S0.6: coalesce streamed tokens — one render per ~frame instead of one full-app render
   // per token (Root subscribes to the whole state).
   let pending = "";
@@ -629,6 +631,12 @@ export async function sendChat(store: Store, text: string, opts: { attachments?:
             clock = ev.at;
             return;
           }
+          if (ev.kind === "steered") {
+            // #691: Hermes took a member message into this run.
+            runPatch((r) => runSteered(r, ev.text, evNow()));
+            steerTaken(store, ev.text);
+            return;
+          }
           if (ev.kind === "tool_start") {
             if (!stopped()) runPatch((r) => runToolStart(r, ev.callId, ev.tool, evNow(), "events"));
             return;
@@ -714,7 +722,11 @@ export async function sendChat(store: Store, text: string, opts: { attachments?:
     }
   }
   if (internals.turnAbort === ac) internals.turnAbort = null;
+  const steers = steerState(store);
+  if (steers.liveAsstId === asstId) steers.liveAsstId = null;
   patch((m) => ({ ...m, streaming: false, run: m.run ? runEnd(m.run, turnOutcome, Date.now()) : m.run }));
+  // #691: a steer Hermes accepted but never took (the run ended first) goes next, as a message.
+  resendUntakenSteers(store, asstId, turnOutcome);
   store.setState({ chatStatus: "ready" });
   store.scrollChat();
   store.save();
@@ -755,19 +767,139 @@ export function queueChat(store: Store, text: string, attachments: ChatAttachmen
   if (store.chatInputEl) store.chatInputEl.value = "";
 }
 
+/** #691: said when Hermes cannot take a steer mid-run, so the run stops and it goes next. */
+export const STEER_NOT_TAKEN = "Hermes could not take your message mid-run";
+
+/** #691: a steer sent for one run of one conversation. */
+interface PendingSteer {
+  text: string;
+  /** The reply of the run it was sent into. */
+  asstId: string;
+  threadId: string;
+  /** Its transcript message, once shown. */
+  msgId: string | null;
+  /** Hermes took it (its `steered` event), possibly before the request returned. */
+  taken: boolean;
+  /** The steer request has not returned yet. */
+  inFlight: boolean;
+}
+
+/** #691: per Store, the reply of the chat turn running now (null between turns) and the steers
+ *  sent into it that Hermes has not taken yet. Never persisted. */
+const STEERS = new WeakMap<Store, { liveAsstId: string | null; pending: PendingSteer[] }>();
+function steerState(store: Store): { liveAsstId: string | null; pending: PendingSteer[] } {
+  let st = STEERS.get(store);
+  if (!st) {
+    st = { liveAsstId: null, pending: [] };
+    STEERS.set(store, st);
+  }
+  return st;
+}
+
 /**
- * Steer now: stop the live run and send this message as soon as it has ended. Hermes's loop takes
- * no message in the middle of a run (core #691), so steering is Stop plus the next turn; what the
- * run did before the stop stays in the transcript with its steps.
+ * Steer now (#691): Hermes takes the message into the running turn at its next step boundary
+ * (sidecar `POST /sessions/:id/steer`), and the run keeps going. When it cannot (no sidecar loop,
+ * an older bundled sidecar, the run already finishing), the run stops and the message goes as the
+ * next turn, and a toast says so. What a stopped run did stays in the transcript.
  */
-export function steerChat(store: Store, text: string): void {
-  const internals = storeInternals(store);
+export async function steerChat(store: Store, text: string): Promise<void> {
   const t = (text || "").trim();
   if (!t) return;
-  store.setState((s) => ({ chatQueue: [{ id: "q" + ++internals.queueSeq, text: t, steer: true, threadId: s.chatThreadId }, ...s.chatQueue.filter((q) => !q.steer)] }));
   if (store.chatInputEl) store.chatInputEl.value = "";
+  const st = steerState(store);
+  const provider = store.provider;
+  const asstId = st.liveAsstId;
+  // Everything after the await acts only on the conversation and run the steer was typed in.
+  const threadId = store.state.chatThreadId;
+  if (store.chatRunLive() && provider?.steer && asstId) {
+    // Registered before the request, so a `steered` event that beats the response is not lost.
+    const p: PendingSteer = { text: t, asstId, threadId, msgId: null, taken: false, inFlight: true };
+    st.pending.push(p);
+    const r = await provider.steer(t);
+    p.inFlight = false;
+    const sameRun = st.liveAsstId === asstId;
+    if (r.ok && (p.taken || sameRun)) {
+      // Shown before the reply it steers: taken already, or waiting for the next step.
+      if (p.taken) forgetSteer(store, p);
+      showSteer(store, p, p.taken ? "taken" : "sent");
+      return;
+    }
+    forgetSteer(store, p);
+    if (p.taken) return;
+    if (store.state.chatThreadId !== threadId) {
+      // The member moved to another conversation meanwhile (that switch clears the queue): the
+      // text is never moved there, and they are told it was not sent.
+      store.toast("The run ended before Hermes took your message, and you had moved to another conversation, so it was not sent.");
+      return;
+    }
+    if (r.ok || !sameRun) {
+      // The run ended (perhaps the conversation changed) while the request was out, without taking
+      // it: it goes next in its own conversation only, and nothing else is stopped.
+      queueSteerNext(store, threadId, t);
+      return;
+    }
+    store.toast(`${STEER_NOT_TAKEN} (${r.reason}), so this run stops and your message goes next.`);
+  }
+  queueSteerNext(store, threadId, t);
   if (store.chatRunLive()) store.stopAgentTurn();
-  else internals.drainChatQueue("answered");
+}
+
+/** Put `t` first in conversation `threadId`'s queue (sent only there), and send it now when that
+ *  conversation is on screen and idle. */
+function queueSteerNext(store: Store, threadId: string, t: string): void {
+  const internals = storeInternals(store);
+  store.setState((s) => ({ chatQueue: [{ id: "q" + ++internals.queueSeq, text: t, steer: true, threadId }, ...s.chatQueue.filter((q) => !(q.steer && q.threadId === threadId))] }));
+  if (store.state.chatThreadId === threadId && store.state.chatStatus === "ready") internals.drainChatQueue("answered");
+}
+
+/** Put an accepted steer in the transcript, before the reply it steers. */
+function showSteer(store: Store, p: PendingSteer, state: "sent" | "taken"): void {
+  if (store.state.chatThreadId !== p.threadId) return;
+  const msg: ChatMsg = { id: "m" + ++storeInternals(store).mid, who: "You", text: p.text, chips: [], streaming: false, steer: state };
+  p.msgId = msg.id;
+  store.setState((s) => {
+    const i = s.chatMsgs.findIndex((m) => m.id === p.asstId);
+    const msgs = s.chatMsgs.slice();
+    msgs.splice(i < 0 ? msgs.length : i, 0, msg);
+    return { chatMsgs: msgs };
+  });
+}
+
+function forgetSteer(store: Store, p: PendingSteer): void {
+  const st = steerState(store);
+  st.pending = st.pending.filter((x) => x !== p);
+}
+
+/** Hermes took a steer (its `steered` event): mark the first waiting one with that text. It may
+ *  arrive before the steer request has returned; the entry then records it. */
+function steerTaken(store: Store, text: string): void {
+  const st = steerState(store);
+  const p = st.pending.find((x) => !x.taken && x.text === text.trim() && x.asstId === st.liveAsstId);
+  if (!p) return;
+  p.taken = true;
+  if (p.msgId === null) return;
+  forgetSteer(store, p);
+  const id = p.msgId;
+  store.setState((s) => ({ chatMsgs: s.chatMsgs.map((m) => (m.id === id ? { ...m, steer: "taken" as const } : m)) }));
+}
+
+/** The run `asstId` ended before Hermes took these steers: they leave the transcript and go next,
+ *  as ordinary messages in their own conversation, so nothing the member sent is lost or shown as
+ *  taken when it was not. After a Stop they wait in the queue like any follow-up (the member
+ *  sends or drops them). A steer whose request is still out is decided when it returns. */
+function resendUntakenSteers(store: Store, asstId: string, outcome: RunOutcome): void {
+  const internals = storeInternals(store);
+  const st = steerState(store);
+  const mine = st.pending.filter((p) => p.asstId === asstId && !p.inFlight);
+  st.pending = st.pending.filter((p) => !mine.includes(p));
+  const left = mine.filter((p) => !p.taken);
+  if (left.length === 0) return;
+  const ids = new Set(left.map((p) => p.msgId).filter((x): x is string => x !== null));
+  store.setState((s) => ({
+    chatMsgs: s.chatMsgs.filter((m) => !ids.has(m.id)),
+    chatQueue: [...left.map((p) => ({ id: "q" + ++internals.queueSeq, text: p.text, steer: outcome !== "stopped", threadId: p.threadId })), ...s.chatQueue],
+  }));
+  store.toast(outcome === "stopped" ? "The run stopped before Hermes took your message. It waits below: send it or drop it." : "The run ended before Hermes took your message, so it goes now as a new message.");
 }
 
 /** Take a queued follow-up back out (it is not sent). */

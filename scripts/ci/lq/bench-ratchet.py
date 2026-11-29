@@ -44,13 +44,20 @@ LATENCY_CEIL = 1.10
 THRESHOLDS = {
     "included_tps": f"fail when head median < base median x {TPS_FLOOR}",
     "avg_inclusion_latency_ms": f"fail when head median > base median x {LATENCY_CEIL}",
-    "rpc_rejected, inclusion_timeouts": "fail when any head run is > 0 and every base run is 0",
+    "rpc_rejected, inclusion_timeouts, tracker_transport_errors": "fail when the head maximum is above the base maximum",
+    "reverted": "fail when any head run has a reverted transfer",
     "ground_truth": "fail when any run has ground_truth_match false or mined_nonce_delta_total != included",
 }
 INT_FIELDS = ["attempted", "signed_ok", "rpc_accepted", "rpc_rejected", "included", "reverted",
               "inclusion_timeouts", "tracker_transport_errors", "mined_nonce_delta_total",
               "target_tps", "duration_secs"]
 FLOAT_FIELDS = ["included_tps", "avg_inclusion_latency_ms", "effective_tps"]
+# The Rule 6 method (2026-11-22): check refuses another one unless the record declares a deviation.
+SPEC_METHOD = {"target_tps": 300, "duration_secs": 60, "signers": {64, 256}}
+# Revs whose record may be a baseline (no head arm): the pin the ratchet started from. Any other
+# rev under test needs a compare record against its base.
+BASELINE_REVS = {"68434069de70"}
+HEX64 = re.compile(r"^[0-9a-f]{64}$")
 RUN_FILE = re.compile(r"^bench-(base|head)-(\d+)-r(\d+)\.txt$")
 
 
@@ -101,6 +108,7 @@ def summarize(runs):
                 "avg_inclusion_latency_ms": round(median([r["avg_inclusion_latency_ms"] for r in rs]), 2),
                 "rpc_rejected_max": max(r["rpc_rejected"] for r in rs),
                 "inclusion_timeouts_max": max(r["inclusion_timeouts"] for r in rs),
+                "tracker_transport_errors_max": max(r["tracker_transport_errors"] for r in rs),
             }
     if "base" not in med:
         raise Bad("no base arm runs")
@@ -127,9 +135,12 @@ def verdict(runs, med):
             failures.append(f"{s} signers: {d_tps * 100:+.1f}% included tx/s (limit -5%)")
         if h["avg_inclusion_latency_ms"] > b["avg_inclusion_latency_ms"] * LATENCY_CEIL:
             failures.append(f"{s} signers: {d_lat * 100:+.1f}% avg inclusion latency (limit +10%)")
-        for k, name in (("rpc_rejected_max", "rejected"), ("inclusion_timeouts_max", "timeouts")):
-            if h[k] > 0 and b[k] == 0:
-                failures.append(f"{s} signers: head has {name} ({h[k]}) where base has none")
+        for k, name in (("rpc_rejected_max", "rejected"), ("inclusion_timeouts_max", "timeouts"), ("tracker_transport_errors_max", "transport errors")):
+            if h[k] > b[k]:
+                failures.append(f"{s} signers: head has {name} up to {h[k]} where base has at most {b[k]}")
+    for r in runs:
+        if r["arm"] == "head" and r["reverted"] > 0:
+            failures.append(f"{r['signers']} signers round {r['round']}: head has {r['reverted']} reverted simple transfers")
     return {"kind": "compare" if "head" in med else "baseline", "pass": not failures, "failures": failures}
 
 
@@ -234,7 +245,7 @@ def render_md(rec):
           f"at most {m['per_signer_max_inflight']} in flight per signer, {m['cooldown_secs']} s cooldown.",
           f"- Signers: throwaway keys funded from the devnet's prefunded dev account; the key file is shredded after each run.",
           f"- Open-file limit: soft and hard {m['nofile']}.",
-          f"- Order: {m['order']}.", "", "## Runs", "",
+          f"- Order: {m['order']}."] + ([f"- **Deviation from the Rule 6 method:** {m['deviation']}."] if m.get("deviation") else []) + ["", "## Runs", "",
           "| Arm | Signers | Round | Attempted / included | Rejected | Timeouts | Included tx/s | Avg inclusion latency | Ground truth | Start load (others) |",
           "|---|---:|---:|---:|---:|---:|---:|---:|---|---|"]
     for r in rec["runs"]:
@@ -268,6 +279,42 @@ def write_record(rec, out):
         f.write(render_md(rec))
 
 
+def record_shape_errors(rec):
+    """A record that agrees with itself can still not be a real Rule 6 run; refuse the known shapes."""
+    errs, seen, shas = [], set(), set()
+    for r in rec["runs"]:
+        gone = [k for k in INT_FIELDS + FLOAT_FIELDS + ["ground_truth_match", "signers"] if k not in r]
+        if gone:
+            errs.append(f"run {r.get('file')}: missing {', '.join(gone)}")
+            continue
+        k = (r["arm"], r["signers"], r["round"])
+        if k in seen:
+            errs.append(f"run {k[0]} {k[1]} signers round {k[2]} is listed more than once")
+        seen.add(k)
+        if not HEX64.match(str(r.get("file_sha256", ""))):
+            errs.append(f"run {r.get('file')}: file_sha256 is not 64 hex")
+        elif r["file_sha256"] in shas:
+            errs.append(f"run {r.get('file')}: the same file sha256 as another run (a copied run)")
+        shas.add(r.get("file_sha256"))
+    for arm in ("base", "head"):
+        b = rec.get(arm)
+        if b is not None and not HEX64.match(str(b.get("sha256", ""))):
+            errs.append(f"{arm} binary sha256 is not 64 hex")
+    if not HEX64.match(str(rec.get("method", {}).get("bench_sha256", ""))):
+        errs.append("harness sha256 is not 64 hex")
+    if (rec.get("head") is None) != (not any(r["arm"] == "head" for r in rec["runs"])):
+        errs.append("head and the head runs disagree")
+    m = rec.get("method", {})
+    signers = {r["signers"] for r in rec["runs"]}
+    methods = {(r["target_tps"], r["duration_secs"]) for r in rec["runs"]}
+    off = (methods != {(SPEC_METHOD["target_tps"], SPEC_METHOD["duration_secs"])} or signers != SPEC_METHOD["signers"]
+           or m.get("target_tps") != SPEC_METHOD["target_tps"] or m.get("duration_secs") != SPEC_METHOD["duration_secs"])
+    if off and not str(m.get("deviation", "")).strip():
+        errs.append(f"method is not the Rule 6 method (300 tx/s for 60 s, 64 and 256 signers): runs {sorted(methods)}, "
+                    f"signers {sorted(signers)}; declare method.deviation to record another")
+    return errs
+
+
 def check_dir(d):
     """Errors for one committed evidence dir (empty when it recomputes and passes)."""
     try:
@@ -278,6 +325,9 @@ def check_dir(d):
     errs = []
     if rec.get("version") != SCHEMA:
         return [f"{d}: bench.json version must be {SCHEMA}"]
+    shape = record_shape_errors(rec)
+    if any("missing" in e for e in shape):
+        return [f"{d}: {e}" for e in shape]
     try:
         med = summarize(rec["runs"])
         ver = verdict(rec["runs"], med)
@@ -289,10 +339,13 @@ def check_dir(d):
         errs.append(f"{d}: verdict does not recompute from the runs")
     if rec.get("thresholds") != THRESHOLDS:
         errs.append(f"{d}: thresholds are not the ratchet's")
+    errs += [f"{d}: {e}" for e in shape]
     rev12 = os.path.basename(os.path.normpath(d))
     want = (rec.get("head") or rec.get("base") or {}).get("rev", "")
     if not want.startswith(rev12):
         errs.append(f"{d}: the directory names {rev12} but the record's rev under test is {want[:12]}")
+    if rec.get("head") is None and rev12 not in BASELINE_REVS:
+        errs.append(f"{d}: a baseline (no head arm) is accepted only for {', '.join(sorted(BASELINE_REVS))}; {rev12} needs a compare record against its base")
     if md != render_md(rec):
         errs.append(f"{d}: bench.md is not the rendering of bench.json (regenerate with bench-ratchet.py record)")
     if not ver["pass"]:
@@ -395,7 +448,7 @@ def self_test():
     runs = [run("base", i) for i in range(3)] + [run("head", 0, delta=17999), run("head", 1), run("head", 2)]
     expect("a nonce delta that differs from included fails even when the harness says match", not verdict(runs, summarize(runs))["pass"])
     runs = [run("base", i) for i in range(3)] + [run("head", 0, timeouts=2), run("head", 1), run("head", 2)]
-    expect("head timeouts where base has none fail", any("timeouts (2)" in f for f in verdict(runs, summarize(runs))["failures"]))
+    expect("head timeouts where base has none fail", any("timeouts up to 2" in f for f in verdict(runs, summarize(runs))["failures"]))
     runs = [run("base", 0, rejected=1), run("base", 1), run("base", 2)] + [run("head", i, rejected=1) for i in range(3)]
     expect("rejected on both arms is not a new failure", verdict(runs, summarize(runs))["pass"])
     try:
@@ -421,7 +474,8 @@ def self_test():
         meta = {"created": "2026-11-28", "host": "h", "host_spec": "16 vCPU", "toolchain": "rustc 1.96.0",
                 "base": {"rev": "68434069de707e8454a1313a1f2e20ba449300f5", "sha256": "a" * 64}, "head": None,
                 "method": {"target_tps": 300, "duration_secs": 60, "per_signer_max_inflight": 16, "cooldown_secs": 300,
-                           "nofile": 65536, "order": "r0..r2, signers 4 then 8", "bench_rev": "x", "bench_sha256": "b" * 64}}
+                           "nofile": 65536, "order": "r0..r2, signers 4 then 8", "bench_rev": "x", "bench_sha256": "b" * 64,
+                           "deviation": "self-test fixture: 4 and 8 signers"}}
         json.dump(meta, open(os.path.join(runs_dir, "meta.json"), "w"))
         rec = build_record(meta, load_runs(runs_dir))
         write_record(rec, out)
@@ -436,6 +490,56 @@ def self_test():
         j["medians"]["base"]["4"]["included_tps"] = 999.0
         json.dump(j, open(os.path.join(out, "bench.json"), "w"))
         expect("check refuses medians that do not recompute", any("medians do not recompute" in e for e in check_dir(out)))
+        # Independent review (P2-1, P2-3, P3-1): check refuses records that agree with themselves but
+        # are not a real Rule 6 run of the method.
+        def tampered(edit, rev12="68434069de70"):
+            t = os.path.join(d, "tamper", rev12)
+            write_record(rec, t)
+            j = json.load(open(os.path.join(t, "bench.json")))
+            edit(j)
+            j["medians"] = summarize(j["runs"])
+            j["verdict"] = verdict(j["runs"], j["medians"])
+            json.dump(j, open(os.path.join(t, "bench.json"), "w"))
+            open(os.path.join(t, "bench.md"), "w").write(render_md(j))
+            return check_dir(t)
+
+        def dup_round(j):
+            r0 = next(r for r in j["runs"] if r["signers"] == 4 and r["round"] == 0)
+            j["runs"] = [r for r in j["runs"] if not (r["signers"] == 4 and r["round"] != 0)] + [dict(r0), dict(r0)]
+        expect("check refuses a run counted twice (same arm, signers, round)", any("more than once" in e for e in tampered(dup_round)))
+
+        def dup_sha(j):
+            for r in j["runs"]:
+                r["file_sha256"] = "c" * 64
+        expect("check refuses two runs with the same file sha256", any("same file sha256" in e for e in tampered(dup_sha)))
+
+        def no_deviation(j):
+            j["method"].pop("deviation", None)
+        expect("check refuses an off-spec method without a declared deviation", any("method" in e for e in tampered(no_deviation)))
+
+        def short_sha(j):
+            j["base"]["sha256"] = ""
+        expect("check refuses a binary sha256 that is not 64 hex", any("sha256" in e for e in tampered(short_sha)))
+
+        def head_mismatch(j):
+            j["runs"] += [dict(r, arm="head", file=r["file"].replace("base", "head"), file_sha256=f"{i:064x}") for i, r in enumerate(j["runs"])]
+        expect("check refuses head runs in a record whose head is null", any("head" in e for e in tampered(head_mismatch)))
+        expect("check refuses a baseline filed under a rev that is not a listed baseline",
+               any("baseline" in e for e in tampered(lambda j: j["base"].update(rev="72c8e029b958" + "0" * 28), rev12="72c8e029b958")))
+
+        def drop_reverted(j):
+            for r in j["runs"]:
+                r.pop("reverted", None)
+        expect("check refuses a run without every parsed counter", any("missing" in e for e in tampered(drop_reverted)))
+        tx = [run("base", i) for i in range(3)] + [run("head", i) for i in range(3)]
+        tx[4]["tracker_transport_errors"] = 99
+        expect("head transport errors above the base maximum fail", any("transport errors" in f for f in verdict(tx, summarize(tx))["failures"]))
+        rv = [run("base", i) for i in range(3)] + [run("head", i) for i in range(3)]
+        rv[3]["reverted"] = 1
+        expect("a reverted transfer on the head fails", any("reverted" in f for f in verdict(rv, summarize(rv))["failures"]))
+        rt = [run("base", 0, timeouts=1), run("base", 1), run("base", 2), run("head", 0, timeouts=1000), run("head", 1), run("head", 2)]
+        expect("head timeouts above the base maximum fail even when a base run had one", any("timeouts" in f for f in verdict(rt, summarize(rt))["failures"]))
+
         bad = os.path.join(d, "ev", "72c8e029b958")
         write_record(rec, bad)
         expect("check refuses a record filed under another rev", any("directory names 72c8e029b958" in e for e in check_dir(bad)))
