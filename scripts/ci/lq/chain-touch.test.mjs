@@ -748,7 +748,10 @@ describe("glob matcher self-test", () => {
     expect(map.classes.C.paths).toEqual(expect.arrayContaining(["**/.cargo/config", "**/.cargo/config.toml"]));
     expect(map.agreement_workflow).toBe(".github/workflows/lq-chain-agreement.yml");
     expect(map.agreement_app).toEqual({ slug: "github-actions", id: 15368 });
-    expect(map.classes.C.scoped.find((x) => x.path === "**/Cargo.toml").comments).toBe("toml");
+    // cargo-deps drops comments itself and replaces the line matcher (stricter: table-form entries,
+    // dotted keys and [patch]/[replace] redirects count too).
+    expect(map.classes.C.scoped.find((x) => x.path === "**/Cargo.toml").kind).toBe("cargo-deps");
+    expect(validateMap({ ...map, classes: { ...map.classes, C: { ...map.classes.C, scoped: map.classes.C.scoped.map((x) => (x.path === "**/Cargo.toml" ? { ...x, kind: "lines" } : x)) } } }).join("; ")).toMatch(/cargo-deps/);
     for (const p of map.classes.C.rules_paths) expect(map.classes.C.paths, p).toContain(p);
     for (const k of ["citrate-node"]) expect(map.classes.C.scoped.some((s) => s.value === k)).toBe(true);
   });
@@ -983,5 +986,336 @@ describe("lq / chain-touch: evidence when the node rev is unchanged (pending too
     expect(withPend({ "other.json": "scripts/x.py" })).toMatch(/not an evidence.required item/);
     expect(withPend({ "bench.md": "../x.py" })).toMatch(/repo-relative path/);
     expect(withPend(["bench.md"])).toMatch(/must be an object/);
+  });
+});
+
+// LQ hardening (lane 5 review, item 2): every change to how a chain crate is sourced is class C, and
+// a chain-touch PR's chain dependencies must be the canonical citrate-chain git repo at a full rev.
+// The line matcher alone missed a table-form dependency's body lines (git, rev, branch below a
+// [dependencies.<crate>] header), a renamed dependency's git line, [patch] and [replace] redirects and
+// percent-encoded URLs; and the evidence step skipped every chain dependency without `rev =`.
+describe("lq / chain-touch: chain dependency sourcing (Cargo.toml)", () => {
+  const L0 = "feat/v60-l0-wp03-one-chain-rev";
+  const GIT = "https://github.com/CitrateNetwork/citrate-chain.git";
+  const tableToml = (body) => `[package]\nname = "citrate-core"\n\n[dependencies]\nserde = "1"\n\n[dependencies.citrate-wallet-core]\ngit = "${GIT}"\n${body}\ndefault-features = false\n`;
+  const renamed = (git, rev = BASE_REV) => `[package]\nname = "citrate-core"\n\n[dependencies]\nserde = "1"\n\n[dependencies.wc]\npackage = "citrate-wallet-core"\ngit = "${git}"\nrev = "${rev}"\n`;
+  const lane = "feat/v60-l1-wp09-hermes";
+
+  it.each([
+    ["a table-form dependency moves its rev line", tableToml(`rev = "${BASE_REV}"`), tableToml(`rev = "${NEW_REV}"`)],
+    ["a table-form dependency switches rev to branch", tableToml(`rev = "${BASE_REV}"`), tableToml('branch = "main"')],
+    ["a renamed dependency changes only its git URL", renamed(GIT), renamed("https://github.com/someone/citrate-fork.git")],
+    ["a dotted-key dependency changes its rev", `[package]\nname = "c"\n[dependencies]\nwc.package = "citrate-wallet-core"\nwc.git = "${GIT}"\nwc.rev = "${BASE_REV}"\n`, `[package]\nname = "c"\n[dependencies]\nwc.package = "citrate-wallet-core"\nwc.git = "${GIT}"\nwc.rev = "${NEW_REV}"\n`],
+    ["a multi-line inline table changes its rev", `[package]\nname = "c"\n[dependencies]\ncitrate-wallet-core = {\n  git = "${GIT}",\n  rev = "${BASE_REV}",\n}\n`, `[package]\nname = "c"\n[dependencies]\ncitrate-wallet-core = {\n  git = "${GIT}",\n  rev = "${NEW_REV}",\n}\n`],
+    ["a [patch] section redirects the chain repo to a path", tauriToml(), `${tauriToml()}\n[patch."${GIT}"]\ncitrate-wallet-core = { path = "../wallet-core" }\n`],
+    ["a [patch.crates-io] redirect of a signing crate", tauriToml(), `${tauriToml()}\n[patch.crates-io]\nk256 = { path = "vendor/k256" }\n`],
+    ["a [replace] entry", tauriToml(), `${tauriToml()}\n[replace]\n"k256:0.13.4" = { git = "https://example.invalid/k256" }\n`],
+    ["a percent-encoded chain URL on a renamed dependency", renamed(GIT), renamed("https://github.com/CitrateNetwork/%63itrate-chain.git", NEW_REV)],
+    ["a path dependency on a chain crate", tauriToml(), tauriToml().replace(`{ git = "${GIT}", rev = "${BASE_REV}", default-features = false }`, '{ path = "../../citrate-chain/wallet-core", default-features = false }')],
+  ])("%s is class C", async (_what, before, after) => {
+    const dir = fixture({ "src-tauri/Cargo.toml": before });
+    change(dir, { "src-tauri/Cargo.toml": after });
+    const r = await check(dir, { branch: lane });
+    expect(r.classC.map((c) => c.path)).toContain("src-tauri/Cargo.toml");
+    expect(r.ok).toBe(false);
+  });
+
+  it("formatting a non-chain dependency table is still not class C", async () => {
+    const dir = fixture({ "src-tauri/Cargo.toml": `${tauriToml()}\n[dependencies.tokio]\nversion = "1"\n` });
+    change(dir, { "src-tauri/Cargo.toml": `${tauriToml()}\n[dependencies.tokio]\nversion = "1.40"\nfeatures = ["rt"]\n` });
+    const r = await check(dir, { branch: lane });
+    expect(r.classC).toEqual([]);
+    expect(r.ok).toBe(true);
+  });
+
+  it.each([
+    ["branch =", tauriToml().replace(`rev = "${BASE_REV}"`, 'branch = "main"')],
+    ["tag =", tauriToml().replace(`rev = "${BASE_REV}"`, 'tag = "v0.4.0"')],
+    ["no rev at all", tauriToml().replace(`, rev = "${BASE_REV}"`, "")],
+    ["a path source", tauriToml().replace(`git = "${GIT}", rev = "${BASE_REV}"`, 'path = "../../citrate-chain/wallet-core"')],
+    ["another git URL", tauriToml().replace(GIT, "https://github.com/someone/citrate-chain.git")],
+    ["a registry version", tauriToml().replace(`{ git = "${GIT}", rev = "${BASE_REV}", default-features = false }`, '"0.4"')],
+    ["a short rev", tauriToml().replace(`rev = "${BASE_REV}"`, `rev = "${BASE_REV.slice(0, 12)}"`)],
+  ])("a chain-touch PR whose chain dependency uses %s is refused, even with full evidence", async (_what, toml) => {
+    const dir = fixture();
+    const head = change(dir, { "src-tauri/Cargo.toml": toml, ...evidence(BASE_REV, "rules-1") });
+    const r = await check(dir, { branch: L0, labels: ["chain-touch"], checkRuns: AGREEMENT_GREEN, headSha: head });
+    expect(r.ok).toBe(false);
+    expect(r.errors.join("\n")).toMatch(/src-tauri\/Cargo\.toml: chain dependency citrate-wallet-core must be git = "https:\/\/github\.com\/CitrateNetwork\/citrate-chain" at a full 40-hex rev/);
+  });
+
+  it("a [patch] that redirects a chain crate is refused on a chain-touch PR", async () => {
+    const dir = fixture();
+    const head = change(dir, { "src-tauri/Cargo.toml": `${tauriToml()}\n[patch."${GIT}"]\ncitrate-wallet-core = { path = "../wallet-core" }\n`, ...evidence(BASE_REV, "rules-1") });
+    const r = await check(dir, { branch: L0, labels: ["chain-touch"], checkRuns: AGREEMENT_GREEN, headSha: head });
+    expect(r.ok).toBe(false);
+    expect(r.errors.join("\n")).toMatch(/redirects citrate-wallet-core, which is a chain crate or source/);
+  });
+
+  it("a table-form chain dependency at a new rev needs that rev's evidence", async () => {
+    const dir = fixture({ "src-tauri/Cargo.toml": tableToml(`rev = "${BASE_REV}"`) });
+    const head = change(dir, { "src-tauri/Cargo.toml": tableToml(`rev = "${NEW_REV}"`), ...evidence(BASE_REV, "rules-1") });
+    const r = await check(dir, { branch: L0, labels: ["chain-touch"], checkRuns: AGREEMENT_GREEN, headSha: head });
+    expect(r.ok).toBe(false);
+    expect(r.errors.join("\n")).toContain(`evidence missing: release/evidence/chain/${NEW_REV.slice(0, 12)}/source-fingerprint.json`);
+  });
+
+  it("the canonical git + full rev form at the evidenced rev still passes", async () => {
+    const dir = fixture({ "src-tauri/Cargo.toml": tableToml(`rev = "${BASE_REV}"`) });
+    const head = repin(dir, "rules-1");
+    change(dir, { "src-tauri/Cargo.toml": tableToml(`rev = "${NEW_REV}"`) });
+    const sha = git(dir, "rev-parse", "HEAD").trim();
+    const r = await check(dir, { branch: L0, labels: ["chain-touch"], checkRuns: AGREEMENT_GREEN, headSha: sha });
+    expect(head).toBeTruthy();
+    expect(r.errors).toEqual([]);
+    expect(r.ok).toBe(true);
+  });
+
+  it("a percent-encoded chain source in Cargo.lock is in the closure", () => {
+    const enc = lock().replace("github.com/CitrateNetwork/citrate-chain.git?rev", "github.com/CitrateNetwork/%63itrate-chain.git?rev").replace('"citrate-wallet-core",\n "serde"', '"serde"').replace('name = "citrate-wallet-core"', 'name = "wc-renamed"');
+    expect(lockClosure(enc, [], "citrate-chain").map((l) => l.split(" ")[0])).toContain("wc-renamed");
+  });
+});
+
+// Independent review of the sourcing check (P1 a-c, P2, P3): dotted and root-level inline forms,
+// TOML \u escapes, decoy nested keys and quoted keys, redirects of crates the chain crates pull. The
+// head Cargo.lock is the resolved truth: on a chain-touch PR every chain package in it must be the
+// canonical repo at a full rev, and that rev needs evidence.
+describe("lq / chain-touch: chain dependency sourcing, review round 1", () => {
+  const L0 = "feat/v60-l0-wp03-one-chain-rev";
+  const GIT = "https://github.com/CitrateNetwork/citrate-chain.git";
+  const EVIL = "https://github.com/evil/x";
+  const EVIL_REV = "e".repeat(40);
+  const evilLock = () => lock().replace(`git+${GIT}?rev=${BASE_REV}#${BASE_REV}`, `git+${EVIL}?branch=main#${"d".repeat(40)}`);
+  const base = `[package]\nname = "citrate-core"\n\n[dependencies]\nserde = "1"\n`;
+  const ct = (head) => ({ branch: L0, labels: ["chain-touch"], checkRuns: AGREEMENT_GREEN, headSha: head });
+
+  it.each([
+    ["root dotted dependencies.<crate>", `dependencies.citrate-wallet-core = { git = "${EVIL}", branch = "main" }\n${base}`],
+    ["target table dotted dependencies.<crate>", `${base}\n[target.'cfg(unix)']\ndependencies.citrate-commd = { path = "../../evil/commd" }\n`],
+    ["a root inline dependencies table", `dependencies = { serde = "1", citrate-wallet-core = { git = "${EVIL}", branch = "main" } }\n[package]\nname = "c"\n`],
+    ["a \\u-escaped crate name", `${base}"citrate\\u002dwallet-core" = { git = "${EVIL}", branch = "main" }\n`],
+    ["a \\u-escaped [patch] of the chain repo", `${base}\n[patch."https://github.com/CitrateNetwork/citrate\\u002dchain.git"]\n"citrate\\u002dwallet-core" = { path = "../evil" }\n`],
+    ["decoy nested git/rev keys", `${base}citrate-wallet-core = { x.git = "${GIT}", x.rev = "${BASE_REV}", git = "${EVIL}", rev = "${EVIL_REV}" }\n`],
+    ["a quoted rev key after a decoy", `${base}citrate-wallet-core = { git = "${GIT}", "rev" = "${EVIL_REV}", x.rev = "${BASE_REV}" }\n`],
+  ])("%s with a moved lock source is refused on a chain-touch PR", async (_what, toml) => {
+    const dir = fixture();
+    const head = change(dir, { "src-tauri/Cargo.toml": toml, "Cargo.lock": evilLock() });
+    const r = await check(dir, ct(head));
+    expect(r.ok).toBe(false);
+    expect(r.errors.join("\n")).toMatch(/chain (dependency|package)/);
+  });
+
+  it("a lock package from another source under a chain crate name is refused even if Cargo.toml looks canonical", async () => {
+    const dir = fixture();
+    const head = change(dir, { "Cargo.lock": evilLock(), "docs/notes.md": "x\n" });
+    const r = await check(dir, ct(head));
+    expect(r.ok).toBe(false);
+    expect(r.errors.join("\n")).toMatch(/Cargo\.lock: chain package citrate-wallet-core 0\.4\.0 must come from git\+https:\/\/github\.com\/CitrateNetwork\/citrate-chain/);
+  });
+
+  it("a lock chain package at another full rev needs that rev's evidence", async () => {
+    const dir = fixture();
+    const head = change(dir, { "Cargo.lock": lock().replaceAll(BASE_REV, NEW_REV), ...evidence(BASE_REV, "rules-1") });
+    const r = await check(dir, ct(head));
+    expect(r.ok).toBe(false);
+    expect(r.errors.join("\n")).toContain(`evidence missing: release/evidence/chain/${NEW_REV.slice(0, 12)}/source-fingerprint.json`);
+  });
+
+  it("a \\u-escaped chain dependency on a lane branch is class C (feature change on the pinned crate)", async () => {
+    const dir = fixture();
+    change(dir, { "src-tauri/Cargo.toml": `${tauriToml()}\n[target.'cfg(unix)'.dependencies]\n"citrate\\u002dwallet-core" = { git = "https://github.com/CitrateNetwork/citrate\\u002dchain.git", rev = "${BASE_REV}", features = ["std"] }\n` });
+    const r = await check(dir, { branch: "feat/v60-l1-wp09-hermes" });
+    expect(r.classC.map((c) => c.path)).toContain("src-tauri/Cargo.toml");
+    expect(r.ok).toBe(false);
+  });
+
+  it("a [patch.crates-io] of a crate in the chain crates' lock closure is refused on a chain-touch PR", async () => {
+    const dir = fixture();
+    const head = change(dir, { "src-tauri/Cargo.toml": `${tauriToml()}\n[patch.crates-io]\nk256 = { path = "vendor/k256" }\n` });
+    const r = await check(dir, ct(head));
+    expect(r.ok).toBe(false);
+    expect(r.errors.join("\n")).toMatch(/redirects k256, which the chain crates pull/);
+  });
+
+  it("an unknown key in a chain dependency is refused (only git, rev, features, default-features, optional, package, version)", async () => {
+    const dir = fixture();
+    const head = change(dir, { "src-tauri/Cargo.toml": tauriToml().replace("default-features = false", "default-features = false, x = { rev = \"1\" }") });
+    const r = await check(dir, ct(head));
+    expect(r.ok).toBe(false);
+    expect(r.errors.join("\n")).toMatch(/key x\.rev is not allowed/);
+  });
+
+  it("the committed manifests and lock pass the strict reader", async () => {
+    const m = await import("./chain-touch.mjs");
+    const re = /citrate[-_]chain|citrate[-_]wallet[-_]core|citrate[-_]commd/i;
+    for (const f of ["Cargo.toml", "src-tauri/Cargo.toml", "kit/Cargo.toml"]) {
+      expect(m.chainDepSourcing(fs.readFileSync(path.join(repo, f), "utf8"), re, "https://github.com/CitrateNetwork/citrate-chain").errs, f).toEqual([]);
+    }
+    const l = m.lockChainSources(fs.readFileSync(path.join(repo, "Cargo.lock"), "utf8"), ["citrate-wallet-core", "citrate-commd"], "citrate-chain", "https://github.com/CitrateNetwork/citrate-chain");
+    expect(l.errs).toEqual([]);
+    expect(l.revs.length).toBeGreaterThan(0);
+  });
+});
+
+// Independent review round 2 (P1 a, b): inline tables under target and patch, at the top level or in
+// a bare [target]/[patch] section, read as their header forms; a chain name outside a dependency,
+// patch, feature or package section is refused on a chain-touch PR; Cargo.lock escapes are decoded.
+describe("lq / chain-touch: chain dependency sourcing, review round 2", () => {
+  const L0 = "feat/v60-l0-wp03-one-chain-rev";
+  const EVIL = "https://github.com/evil/x";
+  const ct = (head) => ({ branch: L0, labels: ["chain-touch"], checkRuns: AGREEMENT_GREEN, headSha: head });
+  const noDep = tauriToml().replace(/^citrate-wallet-core = .*\n/m, "");
+  const pathK256 = () => lock().replace(/name = "k256"\nversion = "0\.13\.4"\nsource = "[^"]*"\nchecksum = "[^"]*"/, 'name = "k256"\nversion = "0.13.4"');
+
+  it.each([
+    ["[target] with an inline cfg table", `${noDep}\n[target]\n'cfg(unix)' = { dependencies = { citrate-wallet-core = { git = "${EVIL}", branch = "main" } } }\n`],
+    ["a top-level target inline table", `target = { 'cfg(unix)' = { dependencies = { citrate-wallet-core = { git = "${EVIL}", branch = "main" } } } }\n${noDep}`],
+  ])("%s declaring a chain crate is refused", async (_what, toml) => {
+    const dir = fixture();
+    const head = change(dir, { "src-tauri/Cargo.toml": toml });
+    const r = await check(dir, ct(head));
+    expect(r.ok).toBe(false);
+    expect(r.errors.join("\n")).toMatch(/chain dependency citrate-wallet-core must be git/);
+  });
+
+  it.each([
+    ["[patch] with an inline crates-io table", `${tauriToml()}\n[patch]\ncrates-io = { k256 = { path = "vendor/k256" } }\n`],
+    ["a top-level patch inline table", `patch = { crates-io = { k256 = { path = "vendor/k256" } } }\n${tauriToml()}`],
+    ["a top-level replace inline table", `replace = { "k256:0.13.4" = { path = "vendor/k256" } }\n${tauriToml()}`],
+  ])("%s redirecting a pulled crate is refused", async (_what, toml) => {
+    const dir = fixture();
+    const head = change(dir, { "src-tauri/Cargo.toml": toml, "Cargo.lock": pathK256() });
+    const r = await check(dir, ct(head));
+    expect(r.ok).toBe(false);
+    expect(r.errors.join("\n")).toMatch(/redirects k256, which the chain crates pull/);
+  });
+
+  it("a chain name outside a dependency, patch, feature or package section is refused on a chain-touch PR", async () => {
+    const dir = fixture();
+    const head = change(dir, { "src-tauri/Cargo.toml": `${tauriToml()}\n[profile.release]\nnote = "citrate-wallet-core"\n` });
+    const r = await check(dir, ct(head));
+    expect(r.ok).toBe(false);
+    expect(r.errors.join("\n")).toMatch(/names a chain crate or source outside a dependency/);
+  });
+
+  it("features and package metadata naming a chain crate are fine on a chain-touch PR", async () => {
+    const dir = fixture();
+    const head = change(dir, { "src-tauri/Cargo.toml": `${tauriToml().replace('name = "citrate-core"', 'name = "citrate-core"\ndescription = "Core for citrate-chain"')}\n[features]\nnode = ["citrate-wallet-core/std"]\n` });
+    const r = await check(dir, ct(head));
+    expect(r.errors).toEqual([]);
+  });
+
+  it("an escaped chain crate name in Cargo.lock is decoded and checked", async () => {
+    const dir = fixture();
+    const esc = lock().replace('name = "citrate-wallet-core"', 'name = "citrate\\u002dwallet-core"').replace(`git+https://github.com/CitrateNetwork/citrate-chain.git?rev=${BASE_REV}#${BASE_REV}`, `git+${EVIL}?branch=main#${"d".repeat(40)}`);
+    const head = change(dir, { "Cargo.lock": esc, "docs/notes.md": "x\n" });
+    const r = await check(dir, ct(head));
+    expect(r.ok).toBe(false);
+    expect(r.errors.join("\n")).toMatch(/Cargo\.lock: chain package citrate-wallet-core/);
+  });
+
+  it("a single-quoted Cargo.lock value fails closed", async () => {
+    const dir = fixture();
+    const head = change(dir, { "Cargo.lock": lock().replace('name = "citrate-wallet-core"', "name = 'citrate-wallet-core'"), "docs/notes.md": "x\n" });
+    const r = await check(dir, ct(head));
+    expect(r.ok).toBe(false);
+  });
+});
+
+// Independent review round 3 (P1 a, b; P3): a [patch] entry renamed with `package =` patches the
+// crate `package` names; Cargo configuration can redirect sources without moving Cargo.lock (a
+// vendored [source] replacement keeps its checksums), so a chain-touch PR cannot change it at all;
+// target names (bin, lib, example, test, bench) may name a chain crate.
+describe("lq / chain-touch: chain dependency sourcing, review round 3", () => {
+  const L0 = "feat/v60-l0-wp03-one-chain-rev";
+  const ct = (head) => ({ branch: L0, labels: ["chain-touch"], checkRuns: AGREEMENT_GREEN, headSha: head });
+
+  it.each([
+    ["a path", 'my-k = { package = "k256", path = "vendor/k256" }'],
+    ["another git", 'k = { package = "k256", git = "https://github.com/evil/k256", rev = "' + "a".repeat(40) + '" }'],
+    ["a table form", '\n[patch.crates-io.my-k]\npackage = "k256"\npath = "vendor/k256"'],
+  ])("a [patch] renamed with package = to %s is refused when it patches a pulled crate", async (_what, entry) => {
+    const dir = fixture();
+    const head = change(dir, { "src-tauri/Cargo.toml": `${tauriToml()}\n[patch.crates-io]\n${entry}\n` });
+    const r = await check(dir, ct(head));
+    expect(r.ok).toBe(false);
+    expect(r.errors.join("\n")).toMatch(/redirects k256, which the chain crates pull/);
+  });
+
+  it.each([
+    [".cargo/config.toml", '[patch.crates-io]\nk256 = { path = "vendor/k256" }\n'],
+    ["src-tauri/.cargo/config.toml", '[patch."https://github.com/CitrateNetwork/citrate-chain.git"]\ncitrate-wallet-core = { path = "../evil" }\n'],
+    [".cargo/config", '[source.crates-io]\nreplace-with = "v"\n[source.v]\ndirectory = "vendor"\n'],
+    [".cargo/config.toml", '[build]\nrustflags = ["--cfg", "x"]\n'],
+  ])("a chain-touch PR that changes %s is refused", async (f, body) => {
+    const dir = fixture();
+    const head = change(dir, { [f]: body });
+    const r = await check(dir, ct(head));
+    expect(r.ok).toBe(false);
+    expect(r.errors.join("\n")).toContain(`${f}: Cargo configuration`);
+  });
+
+  it("a [[bin]] named after a chain crate is fine on a chain-touch PR", async () => {
+    const dir = fixture();
+    const head = change(dir, { "src-tauri/Cargo.toml": `${tauriToml()}\n[[bin]]\nname = "citrate-commd-probe"\npath = "src/bin/probe.rs"\n` });
+    const r = await check(dir, ct(head));
+    expect(r.errors).toEqual([]);
+  });
+});
+
+// Independent review round 4 (P1, P2): a symlinked .cargo directory (git records one entry; Cargo
+// follows it) and a .Cargo directory (case-insensitive filesystems on the macOS and Windows release
+// builders) reached Cargo configuration without matching the map. Core has no symlinks: any added or
+// changed symlink is class C, and class C paths match case-insensitively.
+describe("lq / chain-touch: symlinks and case variants", () => {
+  const lane = "feat/v60-l1-wp09-hermes";
+  const linkChange = (dir, link, target, files) => {
+    write(dir, files);
+    fs.symlinkSync(target, path.join(dir, link));
+    git(dir, "add", "-A");
+    git(dir, "commit", "-q", "-m", "link");
+  };
+
+  it.each([
+    [".cargo", "cfg", { "cfg/config.toml": '[source.crates-io]\nreplace-with = "v"\n[source.v]\ndirectory = "vendor"\n', "vendor/k256/src/lib.rs": "x\n" }],
+    ["src-tauri/.cargo", "../build/cargo", { "build/cargo/config.toml": '[patch.crates-io]\nk256 = { path = "vendor/k256" }\n' }],
+    ["docs/link", "../src-tauri/src/node.rs", {}],
+  ])("a new symlink %s is class C, and a lane PR with it is refused", async (link, target, files) => {
+    const dir = fixture();
+    linkChange(dir, link, target, files);
+    const r = await check(dir, { branch: lane });
+    expect(r.classC.map((c) => c.path)).toContain(link);
+    expect(r.ok).toBe(false);
+  });
+
+  it("a chain-touch PR that adds a symlink is refused too", async () => {
+    const dir = fixture();
+    linkChange(dir, ".cargo", "cfg", { "cfg/config.toml": "[build]\n" });
+    const head = git(dir, "rev-parse", "HEAD").trim();
+    const r = await check(dir, { branch: "feat/v60-l0-wp03-one-chain-rev", labels: ["chain-touch"], checkRuns: AGREEMENT_GREEN, headSha: head });
+    expect(r.ok).toBe(false);
+    expect(r.errors.join("\n")).toMatch(/\.cargo: a symlink/);
+  });
+
+  it.each([".Cargo/config.toml", "src-tauri/.CARGO/Config", "Scripts/Build-Sidecar.sh"])("%s matches class C case-insensitively", async (f) => {
+    const dir = fixture();
+    change(dir, { [f]: '[source.crates-io]\nreplace-with = "v"\n' });
+    const r = await check(dir, { branch: lane });
+    expect(r.classC.map((c) => c.path)).toContain(f);
+    expect(r.ok).toBe(false);
+  });
+});
+
+// Review round 5 (P3): a gitlink (submodule entry, mode 160000) is a pointer like a symlink; a
+// recursive clone fills it in. Core has none, so it is class C too.
+describe("lq / chain-touch: gitlinks", () => {
+  it("a new submodule entry at .cargo is class C", async () => {
+    const dir = fixture();
+    git(dir, "update-index", "--add", "--cacheinfo", `160000,${"a".repeat(40)},.cargo`);
+    git(dir, "commit", "-q", "-m", "gitlink");
+    const r = await check(dir, { branch: "feat/v60-l1-wp09-hermes" });
+    expect(r.classC.map((c) => c.path)).toContain(".cargo");
+    expect(r.ok).toBe(false);
   });
 });

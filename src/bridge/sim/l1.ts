@@ -17,5 +17,6 @@ export function simAcp(_host: SimHost): AcpDomain {
     removeAgent: no("removeAgent"),
     // #691: no sidecar in the preview, so no running turn to steer (the chat sends it next).
     sessionSteer: no("sessionSteer"),
+    sessionOpenBranch: no("sessionOpenBranch"),
   };
 }

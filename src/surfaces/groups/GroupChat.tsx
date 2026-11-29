@@ -12,6 +12,7 @@
 //
 // Data sources (Rule 7):
 //   groups, roster, messages   comms-member-daemon (MLS) via shell/slices/groups
+//   message times              the message's sentAt / receivedAt from groups_messages (groupTimes.ts)
 //   presence                   cluster daemon `cluster_devices` / `cluster_status` (live), else "—"
 //   epoch                      not reported by the comms daemon this app runs: "—" with that reason
 //   Hermes                     the local model (`ai_chat_local`), group context only
@@ -30,12 +31,13 @@ import { HaveAnInvite } from "../HaveAnInvite";
 import { RelayStatusChip } from "../RelayStatusChip";
 import { groupsSlice, refreshGroups, selectGroup, reloadMessages, sendMessageTo, groupLabel, mySendAddress, plainText } from "../../shell/slices/groups";
 import { encodeReply, lastLine, messageRef, roleOf, threadModel, type ThreadItem } from "./groupEnvelope";
-import { answerInGroup, mentionsHermes, NOT_READ, ownAnswers, rememberOwnAnswer, type GroupContext, type SendDecision, type SendPreview } from "./groupHermes";
+import { answerInGroup, isOwnAnswer, mentionsHermes, NOT_READ, ownAnswers, rememberOwnAnswer, type GroupContext, type SendDecision, type SendPreview } from "./groupHermes";
 import { GroupSendCard } from "./GroupSendCard";
 import { scanForDisclosure } from "../../privacy/disclosureScan";
 import { myRoleIn, presenceOf, roleWord } from "./memberRoles";
 import { liveRoundsFor, roundsLine, RoundDraftCard, RoundEventCard, ROUNDS_NOT_LIVE, useRoundsToday, type RoundsToday } from "./RoundCards";
 import { groupAlerts, type GroupAlert } from "./groupAlerts";
+import { timeLabel } from "./groupTimes";
 import { CreateGroupSheet, JoinInviteSheet, KINDS, ShareFileSheet } from "./GroupSheets";
 import { HicBadge } from "../../fl/primitives";
 import { handOffDraft } from "./roundDraftLink";
@@ -239,7 +241,7 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
     const asker = await mySendAddress();
     const c: GroupContext = { ...at, messages: groupsSlice.get().history[groupId] ?? [], asker };
     setHermes({ kind: "running", groupId });
-    const out = await answerInGroup(groupId, messageRef(asker, text), c, {
+    const out = await answerInGroup(groupId, messageRef(groupId, asker, text), c, {
       inferLocal: (m, ctx) => bridge.chat.inferLocal(m, ctx),
       scan: scanForDisclosure,
       // V6: the send card. The answer waits here until the member decides; nothing is posted first.
@@ -256,7 +258,7 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
           });
         }),
       send: async (gid, body) => {
-        rememberOwnAnswer(messageRef(asker, body));
+        rememberOwnAnswer(messageRef(gid, asker, body));
         setOwn(ownAnswers());
         await sendMessageTo(gid, body, { structured: true });
       },
@@ -293,6 +295,17 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
           ownAnswers: own,
         })
       : [];
+
+  // L4-WP04: the message's time, with whose clock it is in the tooltip. Nothing when it has none.
+  const timeChip = (item: ThreadItem, from: string) => {
+    const label = timeLabel(item, from.toLowerCase() === me, Date.now());
+    if (!label) return null;
+    return (
+      <time className="grp-faint" title={label.title}>
+        {label.text}
+      </time>
+    );
+  };
 
   const roleChip = (addr: string) => {
     const r = roleOf(st.roster, addr);
@@ -341,13 +354,14 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
       const asker = nameOf(item.device);
       // Verified only for an answer this device posted itself; anything else is a message that
       // claims to be a Hermes answer, attributed to the member whose device sent it.
-      const verified = asker === "You" && own.has(item.ref);
+      const verified = asker === "You" && isOwnAnswer(own, item);
       return (
         <article key={item.ref} className="grp-msg" aria-label={verified ? "Hermes reply in group" : "Message posted as a Hermes answer, not verified"} data-testid="group-hermes-reply" data-verified={verified ? "yes" : "no"}>
           <span className="grp-avatar grp-avatar-agent" aria-hidden="true">H</span>
           <div className="grp-msg-body">
             <div className="grp-msg-meta">
               <b style={{ fontWeight: 500 }}>Hermes</b>
+              {timeChip(item, item.device)}
               {verified ? (
                 <span className="grp-faint">on your device · answered because you mentioned it · visible to everyone here</span>
               ) : (
@@ -391,6 +405,7 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
           <div className="grp-msg-meta">
             <b style={{ fontWeight: 500 }}>{nameOf(item.sender)}</b>
             {roleChip(item.sender)}
+            {timeChip(item, item.sender)}
           </div>
           <Markdown text={item.text} />
           {renderReplies(item)}
