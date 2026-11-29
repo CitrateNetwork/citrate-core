@@ -862,26 +862,6 @@ export function Settings({ store, s, sections, heading = "Settings" }: { store: 
                 </span>
               </span>
             </div>
-            <div className="surface" style={{ padding: 18, display: "flex", flexDirection: "column", gap: 12 }}>
-              <span className="eyebrow">Gateway key · inference</span>
-              {/* Q-A.1 (Rule 1) — no backend mints, rotates, or revokes a gateway
-                  key in this build. Honest DISABLED state, not a fabricated `cgk_`
-                  string or an apology-on-click. */}
-              <p style={{ fontSize: 12.5, color: "var(--tx-2)", margin: 0 }}>
-                Gateway keys are minted server-side by the membership service against a live entitlement. That path is not available in this build.
-              </p>
-              <span style={{ display: "flex", gap: 10 }}>
-                <button className="btn btn-secondary btn-sm" disabled style={{ opacity: 0.5, cursor: "not-allowed" }} aria-disabled="true">
-                  Issue key
-                </button>
-                <button className="btn btn-ghost btn-sm" disabled style={{ opacity: 0.5, cursor: "not-allowed" }} aria-disabled="true">
-                  Rotate
-                </button>
-                <button className="btn btn-ghost btn-sm" disabled style={{ opacity: 0.5, cursor: "not-allowed" }} aria-disabled="true">
-                  Revoke
-                </button>
-              </span>
-            </div>
             <div className="surface" style={{ padding: 18, display: "flex", flexDirection: "column", gap: 8 }}>
               <span className="eyebrow">Memory socket</span>
               <span
@@ -972,13 +952,11 @@ export function Settings({ store, s, sections, heading = "Settings" }: { store: 
               </div>
               <div style={{ display: "flex", alignItems: "center", gap: 12, borderBottom: "1px solid var(--line-1)", paddingBottom: 10 }}>
                 <span style={{ flex: 1 }}>
-                  <span style={{ display: "block", fontSize: 13, fontWeight: 500 }}>Machine attestation</span>
+                  <span style={{ display: "block", fontSize: 13, fontWeight: 500 }}>Device label</span>
+                  {/* L3-WP18: s.deviceId comes from state/core.ts (derived from the profile name). */}
                   <span className="mono" style={{ display: "block", fontSize: 10.5, color: "var(--tx-3)", marginTop: 2 }}>
-                    {s.deviceId} · hardware-backed device attestation is not available in this build
+                    {s.deviceId} · a label this app makes from your profile, not a hardware attestation
                   </span>
-                </span>
-                <span className="mono" style={{ fontSize: 10, color: "var(--warn)" }}>
-                  NOT AVAILABLE
                 </span>
               </div>
               <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
