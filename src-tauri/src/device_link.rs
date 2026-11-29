@@ -689,9 +689,11 @@ pub(crate) fn import_paired_code(
 /// code. Parsing only, no signature check: callers keep it only after [`import_paired_code`] said
 /// [`PairedLink::Added`] for the same code (L7-WP05, `fleet::record_paired_link`).
 pub(crate) fn code_device_address(code: &str) -> Option<String> {
-    // RED seam: parses nothing yet.
-    let _ = (code, MAX_CODE_LEN);
-    None
+    if code.len() > MAX_CODE_LEN {
+        return None;
+    }
+    let w: DeviceLinkWire = serde_json::from_str(code.trim()).ok()?;
+    Some(w.body().ok()?.device)
 }
 
 /// This machine's active link code, if it has one (the same text `device_link_export` returns).

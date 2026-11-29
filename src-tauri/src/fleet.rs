@@ -196,9 +196,10 @@ pub fn save_roster(path: &Path, r: &RosterFile) -> Result<(), String> {
 /// any other outcome leaves none, so an unverified code never names a machine.
 pub(crate) fn record_paired_link(dev: &mut FleetDevice, outcome: PairedLink, code: Option<&str>) {
     dev.device_link = Some(outcome).filter(|r| *r != PairedLink::None);
-    // RED seam: no address is recorded yet.
-    let _ = (code, crate::device_link::code_device_address);
-    dev.device_address = None;
+    dev.device_address = match outcome {
+        PairedLink::Added => code.and_then(crate::device_link::code_device_address),
+        _ => None,
+    };
 }
 
 pub fn upsert(r: &mut RosterFile, d: FleetDevice) {
