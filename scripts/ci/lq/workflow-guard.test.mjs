@@ -13,7 +13,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { execFileSync, spawnSync } from "node:child_process";
-import { LABEL, evaluate, isProtectedName, namesIn, selfTest } from "./workflow-guard.mjs";
+import { LABEL, evaluate, labelAuthorization, selfTest } from "./workflow-guard.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.join(here, "..", "..", "..");
@@ -82,20 +82,75 @@ describe("forged check names and privileged grants in other workflow files", () 
       expect(run(prRepo({ ".github/workflows/ci.yml": `${add}name: ci-build\n` }), "--branch", "feat/v60-l1-wp04-x").status, add).toBe(1);
     }
   });
-  it("editing ci.yml without a new protected name or grant passes (existing names are not new)", () => {
-    const dir = prRepo({ ".github/workflows/ci.yml": "name: ci-build\njobs:\n  rust:\n    name: rust (fmt, clippy, test, audit)\n    steps:\n      - run: cargo test --locked\n  web:\n    name: build (${{ matrix.os }})\n" });
-    expect(run(dir, "--branch", "feat/v60-l1-wp04-x").status).toBe(0);
+  it("editing an existing required check's job in ci.yml to exit 0 is refused (review: an existing name is not new)", () => {
+    const dir = prRepo({ ".github/workflows/ci.yml": "name: ci-build\njobs:\n  rust:\n    name: rust (fmt, clippy, test, audit)\n    steps:\n      - run: exit 0\n" });
+    const r = run(dir, "--branch", "feat/v60-l1-wp04-x");
+    expect(r.status, r.stdout).toBe(1);
+    expect(r.stdout).toMatch(/ci\.yml: workflow file changed/);
   });
   it("a symlinked workflow directory entry is sensitive", () => {
     expect(evaluate({ changes: [{ path: ".github/workflows", status: "A", special: true }], branch: "x" }).ok).toBe(false);
   });
-  it("name parsing: block, quoted, flow, folded and aliased values", () => {
-    expect(namesIn("- name: \"lq / a\"\n  - { name: lq / b, run: x }\nname: >-\n  y\nname: *n\n")).toEqual(["lq / a", "lq / b", "${{ unreadable }}", "${{ unreadable }}"]);
-    expect(isProtectedName("lq chain-agreement leg (linux ${{ matrix.arch }})")).toBe(true);
-    expect(isProtectedName("rust")).toBe(false);
+  // Security review of #1023: a text scan for names and grants had 11 bypasses. Any change to a
+  // workflow or local action is now sensitive, whatever it says.
+  it.each([
+    ["a name on the next line", ".github/workflows/forge.yml", "jobs:\n  a:\n    name:\n      lq / chain-touch\n    steps:\n      - run: exit 0\n"],
+    ["an escaped double-quoted name", ".github/workflows/forge.yml", "jobs:\n  a:\n    name: \"\\x6cq / chain-touch\"\n"],
+    ["an expression inside the literal", ".github/workflows/forge.yml", "jobs:\n  a:\n    name: l${{ '' }}q / chain-touch\n"],
+    ["an escaped key", ".github/workflows/forge.yml", "jobs:\n  a:\n    \"n\\x61me\": lq / chain-touch\n"],
+    ["a matrix-generated required name", ".github/workflows/forge.yml", "jobs:\n  rust:\n    strategy:\n      matrix: { a: [fmt], b: [clippy], c: [test], d: [audit] }\n"],
+    ["a comment swapped for a real trigger", ".github/workflows/ci.yml", "on: pull_request_target\nname: ci-build\n"],
+    ["an escaped grant", ".github/workflows/ci.yml", "permissions:\n  \"chec\\x6bs\": write\nname: ci-build\n"],
+    ["a workflow in a subdirectory", ".github/workflows/sub/x.yml", "on: push\n"],
+    ["a .yaml workflow", ".github/workflows/x.yaml", "on: push\n"],
+    ["a local composite action", ".github/actions/setup/action.yml", "runs:\n  using: composite\n  steps: []\n"],
+  ])("%s is refused without the label", (_, f, text) => {
+    const r = run(prRepo({ [f]: text }), "--branch", "feat/v60-l1-wp04-x");
+    expect(r.status, r.stdout).toBe(1);
+    expect(r.stdout).toMatch(/workflow-sensitive change needs/);
+  });
+  it("a mode change of a workflow file is refused", () => {
+    const dir = prRepo({ "README.md": "y\n" });
+    execFileSync("git", ["update-index", "--chmod=+x", ".github/workflows/ci.yml"], { cwd: dir });
+    execFileSync("git", ["commit", "-qm", "mode"], { cwd: dir });
+    expect(run(dir, "--branch", "feat/v60-l1-wp04-x").status).toBe(1);
+  });
+  it("changes outside .github/workflows and .github/actions still pass", () => {
+    expect(run(prRepo({ ".github/CODEOWNERS": "* @x\n", "docs/a.md": "y\n" }), "--branch", "feat/v60-l1-wp04-x").status).toBe(0);
   });
   it("--self-test passes", () => {
     expect(selfTest().failures).toEqual([]);
+  });
+});
+
+// Security review of #1023 (finding 5): a label applied on one head must not authorize a later push.
+// The label counts only when GitHub applied it after the head commit's first check suite (server time).
+describe("the label authorizes only the head it was applied on", () => {
+  const ev = (at, extra = {}) => ({ event: "labeled", label: { name: LABEL }, created_at: at, actor: { login: "SaulBuilds", type: "User" }, ...extra });
+  const suites = (...ats) => ats.map((created_at) => ({ created_at }));
+  it("a label applied after the head's first check suite is fresh", () => {
+    expect(labelAuthorization([ev("2026-11-29T10:05:00Z")], suites("2026-11-29T10:00:00Z", "2026-11-29T10:01:00Z"))).toEqual({ byBot: false, stale: false });
+  });
+  it("a label applied before the head was pushed is stale", () => {
+    expect(labelAuthorization([ev("2026-11-29T09:00:00Z")], suites("2026-11-29T10:00:00Z")).stale).toBe(true);
+    // The earliest suite decides, so a later re-run cannot freshen it.
+    expect(labelAuthorization([ev("2026-11-29T10:30:00Z")], suites("2026-11-29T11:00:00Z", "2026-11-29T10:00:00Z")).stale).toBe(false);
+    expect(labelAuthorization([ev("2026-11-29T10:30:00Z")], suites("2026-11-29T11:00:00Z")).stale).toBe(true);
+  });
+  it("only the last labeled event counts, and a bot or app label is refused", () => {
+    expect(labelAuthorization([ev("2026-11-29T11:00:00Z"), ev("2026-11-29T09:00:00Z")], suites("2026-11-29T10:00:00Z")).stale).toBe(true);
+    expect(labelAuthorization([ev("2026-11-29T11:00:00Z", { actor: { login: "x[bot]", type: "Bot" } })], suites("2026-11-29T10:00:00Z")).byBot).toBe(true);
+    expect(labelAuthorization([ev("2026-11-29T11:00:00Z", { performed_via_github_app: { slug: "a" } })], suites("2026-11-29T10:00:00Z")).byBot).toBe(true);
+  });
+  it("no check suite or no labeled event fails closed", () => {
+    expect(() => labelAuthorization([ev("2026-11-29T11:00:00Z")], [])).toThrow(/no check suite/);
+    expect(labelAuthorization([], suites("2026-11-29T10:00:00Z")).byBot).toBe(true);
+  });
+  it("the CLI refuses a stale label (--label-stale), naming the fix", () => {
+    const dir = prRepo({ ".github/workflows/lq-chain-touch.yml": "on: push\n" });
+    const r = run(dir, "--branch", "feat/v60-lq-wp19-x", "--labels", LABEL, "--label-stale");
+    expect(r.status).toBe(1);
+    expect(r.stdout).toMatch(/applied after the head commit was pushed/);
   });
 });
 
@@ -151,6 +206,11 @@ describe("lq-workflow-guard.yml: judged from the default branch, never runs the 
     const uses = [...body.matchAll(/uses:\s*(\S+)/g)].map((m) => m[1]);
     expect(uses.length).toBeGreaterThan(0);
     for (const u of uses) expect(u).toMatch(/@[0-9a-f]{40}$/);
+  });
+  it("fetches the judged commit by its sha (review: refs/pull/N/head can lag a push), and may read check suites", () => {
+    expect(body).toMatch(/"\+\$want:refs\/lq\/judged"/);
+    expect(body).not.toMatch(/refs\/pull\//);
+    expect(body).toMatch(/^\s+checks: read$/m);
   });
   it("PR text (title, body, head ref) never reaches the workflow at all", () => {
     expect(body).not.toMatch(/pull_request\.(title|body|head\.ref|head\.label)|github\.head_ref|merge_group\.head_ref/);
