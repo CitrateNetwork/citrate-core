@@ -428,12 +428,15 @@ fn a_pairing_offer_names_the_port_and_any_fallback() {
         },
         carries_device_link: false,
         ephemeral_key: false,
+        ledger_unsaved: true,
         port: PAIRING_PORT,
         port_fallback: true,
     })
     .unwrap();
     assert_eq!(v["port"], 4210);
     assert_eq!(v["portFallback"], true);
+    // L7-WP02 review: a link the ledger could not save says so.
+    assert_eq!(v["ledgerUnsaved"], true);
 }
 
 // ---- review additions: the issuer validates what arrives on the wire --------------------------

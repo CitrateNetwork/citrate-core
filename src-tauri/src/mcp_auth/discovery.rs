@@ -302,9 +302,10 @@ fn confirms_absence(status: u16) -> bool {
     matches!(status, 404 | 410)
 }
 
-/// Discover `endpoint`. `fallback_metadata` supplies the metadata for an issuer whose server
-/// publishes none at the well-known URLs (a fixed client row, see `registration`); it is asked
-/// only when every specification URL confirmed absence ([`confirms_absence`]). A network error,
+/// Discover `endpoint`. `fallback_metadata(issuer, resource)` supplies the metadata for an issuer
+/// whose server publishes none at the well-known URLs (a fixed client row, see `registration`,
+/// which answers only for that provider's own resource); it is asked only when every
+/// specification URL confirmed absence ([`confirms_absence`]). A network error,
 /// a timeout or any other status at one of them means the issuer is unavailable: discovery then
 /// fails with that error (an HTTP status becomes `Network`) and never substitutes fixed
 /// endpoints for a document it could not check.
@@ -314,7 +315,7 @@ fn confirms_absence(status: u16) -> bool {
 pub(crate) fn discover(
     net: &dyn McpHttp,
     endpoint: &Url,
-    fallback_metadata: &dyn Fn(&str) -> Option<AsMetadata>,
+    fallback_metadata: &dyn Fn(&str, &Url) -> Option<AsMetadata>,
 ) -> Result<Discovered, McpAuthError> {
     http::check_url(endpoint)?;
     // Status and challenge only; the body is dropped unread.
@@ -379,7 +380,7 @@ pub(crate) fn discover(
     let auth_server = match (meta, unavailable) {
         (Some(m), _) => m,
         (None, Some(e)) => return Err(e),
-        (None, None) => fallback_metadata(as_url.as_str())
+        (None, None) => fallback_metadata(as_url.as_str(), &resource)
             .ok_or(McpAuthError::BadMetadata("authorization server metadata"))?,
     };
     let scopes = match challenge.and_then(|c| c.scope) {

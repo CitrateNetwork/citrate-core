@@ -28,10 +28,10 @@ const msg = (sender: string, body: string, i = 0): GroupMessage => ({ id: `g:${i
 describe("thread replies ride the MLS messages as readable text with a reply line", () => {
   it("a reply threads under the message it points at", () => {
     const parent = msg(DANA, "Could we run a round on our ticket logs?", 1);
-    const reply = msg(ME, encodeReply(messageRef(DANA, parent.body), "I can lend my desktop on Tuesday."), 2);
+    const reply = msg(ME, encodeReply(messageRef("g", DANA, parent.body), "I can lend my desktop on Tuesday."), 2);
     const t = threadModel([parent, reply]);
     expect(t).toHaveLength(1);
-    expect(t[0].replies).toEqual([{ ref: messageRef(ME, reply.body), sender: ME, text: "I can lend my desktop on Tuesday." }]);
+    expect(t[0].replies).toEqual([{ ref: messageRef("g", ME, reply.body), sender: ME, text: "I can lend my desktop on Tuesday." }]);
   });
   it("a reply whose parent is not retained still shows, at the top level", () => {
     const reply = msg(ME, encodeReply("m00000000", "orphan"), 1);
@@ -55,9 +55,9 @@ describe("thread replies ride the MLS messages as readable text with a reply lin
     expect(threadModel([msg(DANA, "\u0001cbind1:{}"), msg(DANA, "\u0001cdlink1:x"), msg(DANA, "\u0001cfuture9:x")])).toEqual([]);
   });
   it("refs are stable and depend on sender and body", () => {
-    expect(messageRef(DANA, "hi")).toBe(messageRef(DANA.toUpperCase().replace("0X", "0x"), "hi"));
-    expect(messageRef(DANA, "hi")).not.toBe(messageRef(ME, "hi"));
-    expect(messageRef(DANA, "hi")).toMatch(/^m[0-9a-f]{8}$/);
+    expect(messageRef("g", DANA, "hi")).toBe(messageRef("g", DANA.toUpperCase().replace("0X", "0x"), "hi"));
+    expect(messageRef("g", DANA, "hi")).not.toBe(messageRef("g", ME, "hi"));
+    expect(messageRef("g", DANA, "hi")).toMatch(/^r[0-9a-f]{32}$/);
   });
 });
 
@@ -81,7 +81,7 @@ describe("nothing a member types can carry a structure line", () => {
 
 describe("Hermes answers are readable text, attributed to the device that sent them", () => {
   it("round-trips, with the device taken from the authenticated sender", () => {
-    const body = encodeHermes({ to: messageRef(ME, "@Hermes what would that take?"), text: "Five machines reported.", read: ["Group roster and roles"], draft: null });
+    const body = encodeHermes({ to: messageRef("g", ME, "@Hermes what would that take?"), text: "Five machines reported.", read: ["Group roster and roles"], draft: null });
     expect(body.startsWith(HERMES_HEADER)).toBe(true);
     expect(body).not.toMatch(/[{}"]/);
     const t = threadModel([msg(DANA, body)]);
@@ -280,7 +280,7 @@ describe("round words (UI truth contract v1.2, #676), from Lane 1's FL network s
 });
 
 describe("alerts point at the screen where you act", () => {
-  const draftBody = encodeHermes({ to: messageRef(ME, "@Hermes draft it"), text: "Here is a draft.", read: [], draft: { title: "Support tickets", budgetSalt: 600, rateSalt: null, workers: null, deadline: null } });
+  const draftBody = encodeHermes({ to: messageRef("g", ME, "@Hermes draft it"), text: "Here is a draft.", read: [], draft: { title: "Support tickets", budgetSalt: 600, rateSalt: null, workers: null, deadline: null } });
   const history = { g: [msg(ME, "@Hermes draft it", 1), msg(DANA, draftBody, 2)] };
   it("a draft alerts owners and admins only, and Hermes answers to your message alert you, both marked not verified", () => {
     const asAdmin = groupAlerts({ groups: [{ id: "g", name: "Orchard Lab" }], history, roles: { g: "admin" }, requests: {}, me: ME });
@@ -294,7 +294,7 @@ describe("alerts point at the screen where you act", () => {
   });
   it("only a draft this device's Hermes posted gets the HIC-1 review alert", () => {
     const own = encodeHermes({ to: "m00000000", text: "d", read: [], draft: { title: "Mine", budgetSalt: null, rateSalt: null, workers: null, deadline: null } });
-    const a = groupAlerts({ groups: [{ id: "g", name: "Orchard Lab" }], history: { g: [msg(ME, own)] }, roles: { g: "owner" }, requests: {}, me: ME, ownAnswers: new Set([messageRef(ME, own)]) });
+    const a = groupAlerts({ groups: [{ id: "g", name: "Orchard Lab" }], history: { g: [msg(ME, own)] }, roles: { g: "owner" }, requests: {}, me: ME, ownAnswers: new Set([messageRef("g", ME, own)]) });
     expect(a).toEqual([expect.objectContaining({ kind: "draft", tag: "HIC-1" })]);
   });
   it("invite requests open Members", () => {
