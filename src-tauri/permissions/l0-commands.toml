@@ -223,6 +223,7 @@ commands.allow = [
   # V60 SVC-2: the background service (onboarding step, Settings › Node).
   "svc_status",
   "svc_set_enabled",
+  "svc_upgrade_default",
   "svc_power_set",
   "svc_power_status",
   "diagnostics_logs_export",

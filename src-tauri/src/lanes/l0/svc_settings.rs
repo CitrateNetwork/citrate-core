@@ -83,6 +83,13 @@ pub struct SvcSettings {
     pub power: PowerPolicy,
 }
 
+/// Owner decision 2026-11-29: the service is on for every member. A member who finished
+/// onboarding before 0.6.0 and never chose gets it turned on once at upgrade
+/// ([`svc_upgrade_default`]); an explicit "off" (or "on") is the member's and is kept.
+pub fn upgrade_default_due(s: &SvcSettings) -> bool {
+    s.enabled.is_none()
+}
+
 pub fn settings_path(svc_dir: &Path) -> PathBuf {
     svc_dir.join(SETTINGS_FILE)
 }
@@ -501,22 +508,7 @@ pub async fn svc_set_enabled(app_h: tauri::AppHandle, enabled: bool) -> Result<S
         let runner = crate::lanes::l0::svc_units::SystemRunner;
         let mut settings = load(&paths.dir);
         if enabled {
-            let report = crate::lanes::l0::svc_units::install(&plan, &runner)?;
-            settings.enabled = Some(true);
-            save(&paths.dir, &settings)?;
-            let mut notes = report.notes.clone();
-            match wait_attached(&app_h, std::time::Duration::from_secs(15)) {
-                // `attached_client` handed the node over (`svc::hand_over`, #626 review M1): the
-                // coinbase (or a clear) first, then the app's node and kubo stopped and gave up
-                // the owner lock, then the service started them. A start the service holds (a
-                // locked keyring) is retried by its tick and shown in its status.
-                Some(_client) => {}
-                None => notes.push(
-                    "The service was installed but did not answer yet; the node keeps running in the app until it does."
-                        .to_string(),
-                ),
-            }
-            view(&app_h, Some(report.runs_logged_out), notes)
+            turn_on(&app_h, &paths, &plan, &runner, &mut settings)
         } else {
             let mut notes = Vec::new();
             // What the service runs, so the app runs the same again. With no service answering,
@@ -551,6 +543,57 @@ pub async fn svc_set_enabled(app_h: tauri::AppHandle, enabled: bool) -> Result<S
             }
             view(&app_h, None, notes)
         }
+    })
+    .await
+}
+
+/// Install and load the unit, save the choice, and wait for the service; the first
+/// `attached_client` call hands the node over (SVC-1 `svc::hand_over`).
+fn turn_on<R: tauri::Runtime>(
+    app_h: &tauri::AppHandle<R>,
+    paths: &crate::lanes::l0::svc::SvcPaths,
+    plan: &crate::lanes::l0::svc_units::UnitPlan,
+    runner: &crate::lanes::l0::svc_units::SystemRunner,
+    settings: &mut SvcSettings,
+) -> Result<SvcView, String> {
+    let report = crate::lanes::l0::svc_units::install(plan, runner)?;
+    settings.enabled = Some(true);
+    save(&paths.dir, settings)?;
+    let mut notes = report.notes.clone();
+    match wait_attached(app_h, std::time::Duration::from_secs(15)) {
+        // `attached_client` handed the node over (`svc::hand_over`, #626 review M1): the coinbase
+        // (or a clear) first, then the app's node and kubo stopped and gave up the owner lock,
+        // then the service started them. A start the service holds (a locked keyring) is retried
+        // by its tick and shown in its status.
+        Some(_client) => {}
+        None => notes.push(
+            "The service was installed but did not answer yet; the node keeps running in the app until it does."
+                .to_string(),
+        ),
+    }
+    view(app_h, Some(report.runs_logged_out), notes)
+}
+
+/// **svc_upgrade_default** — owner decision 2026-11-29: at the first start after the upgrade, a
+/// member who finished onboarding before 0.6.0 and never chose gets the service turned on once.
+/// Returns the view when it was turned on now (the app then shows the exact opt-out sentence
+/// once), `None` when nothing was due (a choice already made, an explicit "off" included, or a
+/// platform without the service). A failed install saves nothing, so it is tried again at the
+/// next start. Data source: `<app data>/svc/settings.json`, then the unit and the socket.
+#[tauri::command]
+pub async fn svc_upgrade_default(app_h: tauri::AppHandle) -> Result<Option<SvcView>, String> {
+    crate::blocking::off_main(move || {
+        if !supported() {
+            return Ok(None);
+        }
+        let paths = crate::lanes::l0::svc::SvcPaths::under(data_root(&app_h)?);
+        let mut settings = load(&paths.dir);
+        if !upgrade_default_due(&settings) {
+            return Ok(None);
+        }
+        let plan = plan(&app_h)?;
+        let runner = crate::lanes::l0::svc_units::SystemRunner;
+        turn_on(&app_h, &paths, &plan, &runner, &mut settings).map(Some)
     })
     .await
 }

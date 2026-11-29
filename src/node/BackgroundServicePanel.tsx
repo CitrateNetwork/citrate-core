@@ -4,6 +4,9 @@
 // On by default (owner, 2026-11-07): during setup, a member who has not chosen yet gets the
 // service turned on when the step first shows. Turning it off shows the exact opt-out sentence
 // and the app runs the node in-process again. Settings › Node adds the power rules.
+// Owner decision 2026-11-29: also on for members who onboarded before 0.6.0, turned on once at
+// upgrade (`BackgroundServiceUpgrade`, shown once with the exact opt-out sentence); an explicit
+// earlier "off" is honoured.
 // Data sources: `svc_status` / `svc_set_enabled` / `svc_power_status` / `svc_power_set` (Rust).
 // =====================================================================
 import { useEffect, useRef, useState } from "react";
@@ -224,4 +227,77 @@ function PowerRules({ policy, power, onSave }: { policy: PowerPolicy; power: Pow
       </span>
     </div>
   );
+}
+
+/**
+ * Owner decision 2026-11-29: the service is on for every member. At the first start after the
+ * upgrade, a member who finished onboarding before 0.6.0 and never chose gets it turned on once
+ * (`svc_upgrade_default`, Rust); this notice then shows, once, what that means and the exact
+ * opt-out sentence, with a way to turn it off. An explicit earlier "off" is honoured in Rust.
+ */
+export function BackgroundServiceUpgradeNotice({ io }: { io: SvcIo }) {
+  const [view, setView] = useState<SvcView | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    if (io.mode !== "tauri") return;
+    let live = true;
+    io.invoke<SvcView | null>("svc_upgrade_default", {})
+      .then((v) => live && setView(v))
+      .catch((e) => live && setError(String(e)));
+    return () => {
+      live = false;
+    };
+  }, [io]);
+  if (!view) return null;
+  const turnOff = async () => {
+    setBusy(true);
+    try {
+      await io.invoke<SvcView>("svc_set_enabled", { enabled: false });
+      setView(null);
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="surface" data-testid="svc-upgrade-notice" role="status" style={{ position: "fixed", right: 16, bottom: 16, maxWidth: 420, zIndex: 50, padding: 16, display: "flex", flexDirection: "column", gap: 8 }}>
+      <span className="eyebrow">{SVC_STEP_TITLE}</span>
+      <span style={{ fontSize: 13 }}>{SVC_ON_COPY}</span>
+      <span data-testid="svc-upgrade-opt-out" style={{ fontSize: 13, color: "var(--tx-2)" }}>
+        {SVC_OPT_OUT_COPY}
+      </span>
+      {view.notes.map((n) => (
+        <span key={n} style={{ fontSize: 12, color: "var(--tx-2)" }}>
+          {n}
+        </span>
+      ))}
+      {error && <span style={{ fontSize: 12, color: "var(--err, var(--tx-1))" }}>{error}</span>}
+      <div style={{ display: "flex", gap: 8 }}>
+        <button className="btn btn-sm" data-testid="svc-upgrade-ok" disabled={busy} onClick={() => setView(null)}>
+          OK
+        </button>
+        <button className="btn btn-sm btn-ghost" data-testid="svc-upgrade-turn-off" disabled={busy} onClick={() => void turnOff()}>
+          Turn off
+        </button>
+      </div>
+      <span className="mono" style={{ fontSize: 10.5, color: "var(--tx-3)" }}>
+        You can change this any time in Settings › Node. Data sources: service settings file · unit file · the service&apos;s status over its local socket
+      </span>
+    </div>
+  );
+}
+
+/** The upgrade notice over the app's IO (loaded once); renders nothing until the IO is ready. */
+export function BackgroundServiceUpgrade() {
+  const [io, setIo] = useState<SvcIo | null>(null);
+  useEffect(() => {
+    let live = true;
+    void desktopSvcIo().then((x) => live && setIo(x));
+    return () => {
+      live = false;
+    };
+  }, []);
+  return io ? <BackgroundServiceUpgradeNotice io={io} /> : null;
 }

@@ -83,6 +83,8 @@ const LONG: Record<string, number> = {
   // V60 SVC-2: turning the background service on writes and loads the unit, waits up to 15 s for
   // it to answer, then hands the node over; off drains it (30 s exit wait, 45 s socket bound).
   svc_set_enabled: 120_000,
+  // V60 SVC-2 (owner 2026-11-29): the once-at-upgrade turn-on, the same install and wait.
+  svc_upgrade_default: 120_000,
   // HUP-S1.1c: session calls; events is a long-poll capped at 20 s Rust-side.
   hermes_session_open: 45_000,
   hermes_session_open_cloud: 45_000,

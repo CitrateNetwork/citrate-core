@@ -224,6 +224,7 @@ macro_rules! v60_commands_l0 {
             // V60 SVC-2: the background service (onboarding step, Settings › Node, power rules).
             lanes::l0::svc_settings::svc_status,
             lanes::l0::svc_settings::svc_set_enabled,
+            lanes::l0::svc_settings::svc_upgrade_default,
             lanes::l0::svc_settings::svc_power_set,
             lanes::l0::svc_settings::svc_power_status,
             // W1.4 — the REAL validator earnings: rewardsOf(proposerPubkey) on the
