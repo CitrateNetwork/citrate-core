@@ -418,3 +418,105 @@ fn sign_out_during_a_start_stops_the_starting_agent_and_publishes_nothing() {
     assert!(e.reason.contains("while starting"), "{}", e.reason);
     assert!(live().map(|m| lock(m).keys().all(|k| !k.starts_with("goose:"))).unwrap_or(true));
 }
+
+// L1-WP04: the session works in its own worktree inside the member's workspace (or in the
+// workspace folder itself), never in the agent's home; HOME stays the agent's home.
+
+/// A git workspace with one commit, outside Core's app data folder.
+fn workspace_repo(name: &str) -> (Fx, PathBuf) {
+    let t = Fx::new();
+    let ws = t.0.join(name);
+    std::fs::create_dir_all(&ws).unwrap();
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&ws)
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false"])
+            .args(args)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    };
+    git(&["init", "-q", "-b", "main"]);
+    std::fs::write(ws.join("README.md"), "hi\n").unwrap();
+    git(&["add", "README.md"]);
+    git(&["commit", "-q", "-m", "first"]);
+    (t, ws)
+}
+
+fn env_of<'a>(l: &'a Launch, k: &str) -> Option<&'a str> {
+    l.env.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str())
+}
+
+#[test]
+fn a_session_works_in_its_worktree_and_keeps_its_home() {
+    let fx = Fx::new();
+    let homes = fx.homes();
+    let (_w, ws) = workspace_repo("ws");
+    let l = prepare_launch(&homes, "codex", &installed(&fx.0), AGENTS_LOCK_JSON, inherited().into_iter(), None).unwrap();
+    let home = homes.home(&AgentId::parse("codex").unwrap());
+    assert_eq!(l.cwd, home, "prepare_launch alone still starts in the home");
+    let (l, placed) = place_launch(&homes, l, &ws, true).unwrap();
+    let WorkDir::Worktree(wt) = &placed.work else { panic!("no worktree: {:?}", placed.work) };
+    assert_eq!(l.cwd, wt.path, "the session's folder is its worktree");
+    assert!(wt.path.starts_with(ws.join(".citrate").join("worktrees")));
+    assert!(wt.branch.starts_with("agent/codex/"), "{}", wt.branch);
+    assert!(!l.cwd.starts_with(&fx.0), "never inside Core's app data");
+    assert_eq!(env_of(&l, "HOME"), Some(home.to_str().unwrap()), "HOME stays the agent's home");
+    placed.close();
+}
+
+#[test]
+fn without_a_worktree_the_session_works_in_the_workspace_folder() {
+    let fx = Fx::new();
+    let homes = fx.homes();
+    let (_w, ws) = workspace_repo("ws");
+    let l = prepare_launch(&homes, "codex", &installed(&fx.0), AGENTS_LOCK_JSON, inherited().into_iter(), None).unwrap();
+    let (l, placed) = place_launch(&homes, l, &ws, false).unwrap();
+    assert!(matches!(placed.work, WorkDir::Folder { .. }), "{:?}", placed.work);
+    assert_eq!(l.cwd, ws.canonicalize().unwrap());
+    assert!(!ws.join(".citrate").exists(), "no worktree made");
+}
+
+#[test]
+fn a_workspace_overlapping_cores_app_data_is_refused() {
+    let fx = Fx::new();
+    let homes = fx.homes();
+    let codex = AgentId::parse("codex").unwrap();
+    homes.ensure_home(&codex).unwrap();
+    for ws in [fx.0.clone(), homes.home(&codex), fx.0.parent().unwrap().to_path_buf()] {
+        let l = prepare_launch(&homes, "codex", &installed(&fx.0), AGENTS_LOCK_JSON, inherited().into_iter(), None).unwrap();
+        let e = place_launch(&homes, l, &ws, true).err().unwrap_or_else(|| panic!("{} accepted", ws.display()));
+        assert!(e.contains("Core's data folder"), "{e}");
+    }
+}
+
+#[test]
+fn a_failed_start_removes_its_clean_worktree() {
+    let fx = Fx::new();
+    let homes = fx.homes();
+    let (_w, ws) = workspace_repo("ws");
+    let script = fx.0.join("exits.sh");
+    std::fs::write(&script, "exit 0\n").unwrap();
+    let inst = Installed { command: PathBuf::from("/bin/sh"), args_prefix: vec![script.display().to_string()], pinned_file: script.clone(), sha256: citrate_acp_host::registry::sha256_file(&script).unwrap() };
+    let l = prepare_launch(&homes, "goose", &inst, AGENTS_LOCK_JSON, inherited().into_iter(), None).unwrap();
+    assert!(open_session(&homes, l, &ws, true).is_err(), "an agent that exits is not a session");
+    let left: Vec<_> = std::fs::read_dir(ws.join(".citrate").join("worktrees")).unwrap().flatten().map(|e| e.path()).collect();
+    assert!(left.is_empty(), "left {left:?}");
+}
+
+#[test]
+fn ending_a_session_closes_its_worktree() {
+    let fx = Fx::new();
+    let homes = fx.homes();
+    let (_w, ws) = workspace_repo("ws");
+    let l = prepare_launch(&homes, "codex", &installed(&fx.0), AGENTS_LOCK_JSON, inherited().into_iter(), None).unwrap();
+    let (l, placed) = place_launch(&homes, l, &ws, true).unwrap();
+    let key = format!("codex:test-{}", N.fetch_add(1, Ordering::SeqCst));
+    lock(&WORK).insert(key.clone(), placed);
+    assert_eq!(end_session(&key), Some(Ok(Some(Closed::Removed))));
+    assert!(!l.cwd.exists(), "the clean worktree is gone");
+    assert_eq!(end_session(&key), None, "ended once");
+}
