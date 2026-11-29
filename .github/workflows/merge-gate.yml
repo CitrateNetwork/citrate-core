@@ -100,7 +100,13 @@ jobs:
           # Per check name, over ALL runs on this commit: wait while any run is
           # pending; otherwise judge the most recent non-cancelled result. A run
           # cancelled because a duplicate superseded it is ignored; a check whose
-          # every run was cancelled counts as a failure.
+          # every run was cancelled counts as a failure, but only once nothing else
+          # on the commit is pending. The replacement run of a superseded workflow
+          # can register that name late: a job with `needs:` (lq / regression-suite,
+          # lq / tripwires) gets its check run only when the jobs it needs finish. On
+          # 2026-11-29 a label on #1029 restarted lq-regression and lq-tripwires; the
+          # cancelled first runs were the only runs of those names for minutes, and
+          # the gate failed 10 s after the cancel while the replacements were running.
           #
           # A run is finished when it has a conclusion. GitHub sets the conclusion only when a run
           # completes, but it can leave `status` at "in_progress" on a run that has finished: on
@@ -119,7 +125,8 @@ jobs:
           while :; do
             json=$(gh api --paginate "repos/$REPO/commits/$SHA/check-runs?per_page=100&filter=all" \
                      --jq '.check_runs[]' | jq -s '{check_runs: .}')
-            failed=$(jq -r "$summary | map(select(.pending == 0) | select(.last as \$l | \$l == null or ([\"failure\",\"timed_out\",\"action_required\",\"startup_failure\",\"stale\"] | index(\$l) != null))) | map(.name) | join(\", \")" <<<"$json")
+            failed=$(jq -r "$summary | map(select(.pending == 0) | select(.last as \$l | [\"failure\",\"timed_out\",\"action_required\",\"startup_failure\",\"stale\"] | index(\$l) != null)) | map(.name) | join(\", \")" <<<"$json")
+            cancelled=$(jq -r "$summary | map(select(.pending == 0 and .last == null)) | map(.name) | join(\", \")" <<<"$json")
             pending=$(jq "$summary | map(select(.pending > 0)) | length" <<<"$json")
             if [ -n "$failed" ]; then
               echo "::error::failing checks on $SHA: $failed"
@@ -129,6 +136,12 @@ jobs:
               stable=$((stable + 1))
               # Two consecutive quiet polls: nothing late-registering.
               if [ "$stable" -ge 2 ]; then
+                # Nothing is pending, so no replacement run is coming: a check whose every run
+                # was cancelled never produced a result, and the gate fails closed.
+                if [ -n "$cancelled" ]; then
+                  echo "::error::every run of these checks on $SHA was cancelled: $cancelled"
+                  exit 1
+                fi
                 # Fail closed in the merge queue: a group commit with no other check means the
                 # repo's CI workflows lack a merge_group trigger, and a pass would be vacuous.
                 total=$(jq "$summary | length" <<<"$json")
