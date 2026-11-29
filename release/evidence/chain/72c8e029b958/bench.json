@@ -25,7 +25,8 @@
   "thresholds": {
     "included_tps": "fail when head median < base median x 0.95",
     "avg_inclusion_latency_ms": "fail when head median > base median x 1.1",
-    "rpc_rejected, inclusion_timeouts": "fail when any head run is > 0 and every base run is 0",
+    "rpc_rejected, inclusion_timeouts, tracker_transport_errors": "fail when the head maximum is above the base maximum",
+    "reverted": "fail when any head run has a reverted transfer",
     "ground_truth": "fail when any run has ground_truth_match false or mined_nonce_delta_total != included"
   },
   "runs": [
@@ -325,14 +326,16 @@
         "included_tps": 282.37,
         "avg_inclusion_latency_ms": 3862.52,
         "rpc_rejected_max": 0,
-        "inclusion_timeouts_max": 0
+        "inclusion_timeouts_max": 0,
+        "tracker_transport_errors_max": 0
       },
       "256": {
         "runs": 3,
         "included_tps": 282.88,
         "avg_inclusion_latency_ms": 3848.67,
         "rpc_rejected_max": 0,
-        "inclusion_timeouts_max": 0
+        "inclusion_timeouts_max": 0,
+        "tracker_transport_errors_max": 0
       }
     },
     "head": {
@@ -341,14 +344,16 @@
         "included_tps": 282.11,
         "avg_inclusion_latency_ms": 3850.84,
         "rpc_rejected_max": 0,
-        "inclusion_timeouts_max": 0
+        "inclusion_timeouts_max": 0,
+        "tracker_transport_errors_max": 0
       },
       "256": {
         "runs": 3,
         "included_tps": 278.65,
         "avg_inclusion_latency_ms": 3862.31,
         "rpc_rejected_max": 0,
-        "inclusion_timeouts_max": 0
+        "inclusion_timeouts_max": 0,
+        "tracker_transport_errors_max": 0
       }
     }
   },
