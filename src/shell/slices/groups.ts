@@ -327,6 +327,9 @@ export function plainText(body: string): string {
   return body.replace(CONTROL_CHARS, "");
 }
 
+/** Optimistic echoes sent in this app run (see `sendMessageTo`). */
+let echoSeq = 0;
+
 /**
  * Send `body` to `groupId` (not necessarily the selected group): echo it locally at once, relay it,
  * then drain. Rejects when the relay refused it (the reason is also in `error`), so a caller that
@@ -345,8 +348,9 @@ export async function sendMessageTo(groupId: string, body: string, opts: { struc
   const me = await selfAddress();
   const ts = Date.now();
   const optimistic: GroupMessage = {
-    // ts in the id keeps two identical messages distinct (otherwise dedup would collapse them to one).
-    id: `local-${me}-${ts}`,
+    // ts and a per-run count keep two messages distinct (otherwise dedup would collapse them to one),
+    // even two sent in the same millisecond (L4-WP10: a pin replace is an unpin, then a pin).
+    id: `local-${me}-${ts}-${++echoSeq}`,
     groupId,
     sender: me,
     body: text,

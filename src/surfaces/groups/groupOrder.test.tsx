@@ -442,18 +442,23 @@ describe("L4-WP10: pins, owner or admin, at most 3, re-broadcast", () => {
       const body = JSON.parse(snapshots()[0].slice(PINS_SNAPSHOT_PREFIX.length)) as { v: number; pins: { ref: string; text: string; author: string; pinnedBy: string }[] };
       expect(body.v).toBe(1);
       expect(body.pins).toEqual([expect.objectContaining({ ref: ref("p1"), text: "p1", author: DANA, pinnedBy: DANA })]);
-      // Another joiner, same version: not sent again.
+      // Two more joiners while one wait is pending: one more snapshot covers both. A member who just
+      // joined cannot read the earlier snapshot (MLS), so the same version is sent again for them.
+      const carl = "0x8888888888888888888888888888888888888888";
       await act(async () => groupsSlice.set({ roster: [...roster, { address: BEN, role: "member" }, { address: MAYA, role: "member" }] }));
+      await advance(5_000);
+      await act(async () => groupsSlice.set({ roster: [...roster, { address: BEN, role: "member" }, { address: MAYA, role: "member" }, { address: carl, role: "member" }] }));
       await advance(31_000);
-      expect(snapshots()).toHaveLength(1);
+      expect(snapshots()).toHaveLength(2);
+      expect(JSON.parse(snapshots()[1].slice(PINS_SNAPSHOT_PREFIX.length)).v).toBe(1);
       // A new version, a new joiner, and another admin's snapshot of that version arrives first.
       const v2 = [...groupsSlice.get().messages, posts[1], msg("pin1", DANA, encodePin("pin", ref("p2"), 2), 20)];
       await act(async () => groupsSlice.set({ messages: v2, history: { [GROUP.id]: v2 } }));
-      await act(async () => groupsSlice.set({ roster: [...roster, { address: BEN, role: "member" }, { address: MAYA, role: "member" }, { address: "0x7777777777777777777777777777777777777777", role: "member" }] }));
+      await act(async () => groupsSlice.set({ roster: [...roster, { address: BEN, role: "member" }, { address: MAYA, role: "member" }, { address: carl, role: "member" }, { address: "0x7777777777777777777777777777777777777777", role: "member" }] }));
       const theirs = [...v2, msg("snap", DANA, encodePinsSnapshot(2, ["p1", "p2"].map((t) => ({ ref: ref(t), text: t, author: DANA, pinnedBy: DANA, at: 1 }))), 30)];
       await act(async () => groupsSlice.set({ messages: theirs, history: { [GROUP.id]: theirs } }));
       await advance(31_000);
-      expect(snapshots()).toHaveLength(1);
+      expect(snapshots()).toHaveLength(2);
     } finally {
       vi.useRealTimers();
     }

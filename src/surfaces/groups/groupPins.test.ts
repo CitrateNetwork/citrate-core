@@ -110,7 +110,10 @@ describe("L4-WP10: pins", () => {
     const s = applyPins([...h, newer], ROSTER);
     expect(s.v).toBe(3);
     expect(s.snapV).toBe(3);
-    expect(s.pins).toEqual([{ ref: "rz", text: "from the snapshot", author: OWNER, pinnedBy: OWNER, at: 5 }]);
+    // This device does not have "rz": the text and author are the snapshot sender's quote, and say so.
+    expect(s.pins).toEqual([{ ref: "rz", text: "from the snapshot", author: OWNER, pinnedBy: OWNER, at: 5, quotedBy: OWNER }]);
+    // The local-only provenance is never sent on.
+    expect(JSON.parse(encodePinsSnapshot(3, s.pins).slice(PINS_SNAPSHOT_PREFIX.length)).pins[0]).not.toHaveProperty("quotedBy");
     // A snapshot older than the state that arrives late changes nothing the newer pins decided.
     const rb = ref(BEN, "b");
     const honest = [post(BEN, "a", 1), post(BEN, "b", 1), pin(MAYA, ra, 1, 2), pin(MAYA, rb, 2, 3)];
@@ -121,7 +124,7 @@ describe("L4-WP10: pins", () => {
     expect(kept.snapV).toBe(1);
     // The snapshot's text gives way to the message itself when this device has it (authenticated).
     const local = applyPins([post(BEN, "a", 1), msg(MAYA, encodePinsSnapshot(1, [rec(ra, "forged words", { author: OWNER })]), 2)], ROSTER);
-    expect(local.pins[0]).toMatchObject({ ref: ra, text: "a", author: BEN });
+    expect(local.pins[0]).toEqual({ ref: ra, text: "a", author: BEN, pinnedBy: MAYA, at: 1 });
   });
 
   it("snapshot_from_member_ignored", () => {
@@ -133,7 +136,7 @@ describe("L4-WP10: pins", () => {
   it("snapshot_text_clipped_280_and_control_stripped", () => {
     expect(PIN_TEXT_MAX).toBe(280);
     const long = "w".repeat(400);
-    const dirty = "a\u0000b\u0001c‮d​e⁦f\nnext\tline";
+    const dirty = "a\u0000b\u0001c\u202ed\u200be\u2066f\nnext\tline";
     const s = applyPins([msg(MAYA, encodePinsSnapshot(1, [rec("r1", long), rec("r2", dirty)]), 1)], ROSTER);
     expect([...s.pins[0].text]).toHaveLength(280);
     expect(s.pins[1].text).toBe("abcdef next line");
