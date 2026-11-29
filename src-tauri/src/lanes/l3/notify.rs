@@ -27,7 +27,15 @@ pub(crate) const PREFS_FILE: &str = "prefs.json";
 /// The first route segments a notification may open: the app's places (the 0.5.9 ids and the
 /// four-place ids, both resolved by `resolveRoute` in src/shell/places.ts) and the inbox.
 const ROUTE_PLACES: &[&str] = &[
-    "agent", "hermes", "groups", "node", "marketplace", "store", "wallet", "settings", "inbox",
+    "agent",
+    "hermes",
+    "groups",
+    "node",
+    "marketplace",
+    "store",
+    "wallet",
+    "settings",
+    "inbox",
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -121,13 +129,18 @@ pub(crate) fn validate_route(route: &str) -> Result<String, String> {
         && route.len() <= 64
         && segments.len() <= 3
         && segments.iter().all(|s| {
-            !s.is_empty() && s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+            !s.is_empty()
+                && s.bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
         });
     if !well_formed {
         return Err("the route is not an app route".to_string());
     }
     if !ROUTE_PLACES.contains(&segments[0]) {
-        return Err(format!("the route does not start with an app place: {}", segments[0]));
+        return Err(format!(
+            "the route does not start with an app place: {}",
+            segments[0]
+        ));
     }
     Ok(route.to_string())
 }
@@ -163,7 +176,9 @@ pub(crate) fn plain_text(input: &str, max: usize) -> String {
 fn item_id_ok(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 128
-        && id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b':' | b'-'))
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b':' | b'-'))
 }
 
 /// The request as it may reach the OS, or `Rejected` with the reason.
@@ -201,7 +216,9 @@ pub(crate) fn decide(
     match permission {
         NotifyPermission::Granted => {}
         // Never asked is not granted. The prompt comes only from the member's Allow in the app.
-        NotifyPermission::Denied | NotifyPermission::NotAsked => return NotifyOutcome::PermissionDenied,
+        NotifyPermission::Denied | NotifyPermission::NotAsked => {
+            return NotifyOutcome::PermissionDenied
+        }
         NotifyPermission::Unsupported => return NotifyOutcome::Unsupported,
     }
     if window_focused {
@@ -212,7 +229,13 @@ pub(crate) fn decide(
 
 fn hh_mm_ok(t: &str) -> bool {
     let b = t.as_bytes();
-    if b.len() != 5 || b[2] != b':' || !b.iter().enumerate().all(|(i, c)| i == 2 || c.is_ascii_digit()) {
+    if b.len() != 5
+        || b[2] != b':'
+        || !b
+            .iter()
+            .enumerate()
+            .all(|(i, c)| i == 2 || c.is_ascii_digit())
+    {
         return false;
     }
     let h = u32::from(b[0] - b'0') * 10 + u32::from(b[1] - b'0');
@@ -241,13 +264,16 @@ pub(crate) fn load_prefs(dir: &Path) -> Result<NotifyPrefs, String> {
             .map_err(|e| format!("the notification settings file could not be read: {e}"))
             .and_then(normalized),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(NotifyPrefs::default()),
-        Err(e) => Err(format!("the notification settings file could not be read: {e}")),
+        Err(e) => Err(format!(
+            "the notification settings file could not be read: {e}"
+        )),
     }
 }
 
 pub(crate) fn save_prefs(dir: &Path, prefs: NotifyPrefs) -> Result<NotifyPrefs, String> {
     let p = normalized(prefs)?;
-    std::fs::create_dir_all(dir).map_err(|e| format!("could not create the settings folder: {e}"))?;
+    std::fs::create_dir_all(dir)
+        .map_err(|e| format!("could not create the settings folder: {e}"))?;
     let bytes = serde_json::to_vec_pretty(&p).map_err(|e| e.to_string())?;
     crate::atomic_file::replace(&dir.join(PREFS_FILE), &bytes)
         .map_err(|e| format!("could not save the notification settings: {e}"))?;
@@ -272,7 +298,10 @@ pub async fn notify_prefs_get(app: tauri::AppHandle) -> Result<NotifyPrefs, Stri
 /// **notify_prefs_set**: save the member's notification choices (Settings, Notifications).
 /// Data source: writes `<app local data>/notify/prefs.json` with `atomic_file::replace`.
 #[tauri::command]
-pub async fn notify_prefs_set(app: tauri::AppHandle, prefs: NotifyPrefs) -> Result<NotifyPrefs, String> {
+pub async fn notify_prefs_set(
+    app: tauri::AppHandle,
+    prefs: NotifyPrefs,
+) -> Result<NotifyPrefs, String> {
     crate::blocking::off_main(move || save_prefs(&notify_dir(&app)?, prefs)).await
 }
 
@@ -291,7 +320,10 @@ fn main_window_focused<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> bool {
 
 /// Check, clean and decide one notification. Nothing reaches the OS in this build: the outcome
 /// says why (`Unsupported` until part b), and the caller keeps the item in the inbox.
-pub(crate) fn post<R: tauri::Runtime>(app: &tauri::AppHandle<R>, req: &NotifyRequest) -> NotifyOutcome {
+pub(crate) fn post<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    req: &NotifyRequest,
+) -> NotifyOutcome {
     let req = match check_request(req) {
         Ok(r) => r,
         Err(outcome) => return outcome,
@@ -308,7 +340,10 @@ pub(crate) fn post<R: tauri::Runtime>(app: &tauri::AppHandle<R>, req: &NotifyReq
 /// Data source: the request, `<app local data>/notify/prefs.json`, the main window's focus and
 /// the OS permission (none in this build: `Unsupported`).
 #[tauri::command]
-pub async fn notify_post(app: tauri::AppHandle, request: NotifyRequest) -> Result<NotifyOutcome, String> {
+pub async fn notify_post(
+    app: tauri::AppHandle,
+    request: NotifyRequest,
+) -> Result<NotifyOutcome, String> {
     crate::blocking::off_main(move || Ok(post(&app, &request))).await
 }
 

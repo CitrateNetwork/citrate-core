@@ -42,11 +42,22 @@ fn request_rejects_route_outside_allowlist() {
     ] {
         assert!(validate_route(bad).is_err(), "{bad:?} must be refused");
         assert!(
-            matches!(check_request(&req("Done", "Body", bad)), Err(NotifyOutcome::Rejected { .. })),
+            matches!(
+                check_request(&req("Done", "Body", bad)),
+                Err(NotifyOutcome::Rejected { .. })
+            ),
             "{bad:?}"
         );
     }
-    for good in ["agent/chat", "inbox", "groups/chat", "node/status", "settings/notifications", "marketplace/mcp", "hermes/chat"] {
+    for good in [
+        "agent/chat",
+        "inbox",
+        "groups/chat",
+        "node/status",
+        "settings/notifications",
+        "marketplace/mcp",
+        "hermes/chat",
+    ] {
         assert_eq!(validate_route(good).as_deref(), Ok(good), "{good}");
     }
 }
@@ -68,11 +79,17 @@ fn title_and_body_capped_and_control_chars_stripped() {
     let long_title = check_request(&req(&"t".repeat(200), "b", "inbox")).expect("valid");
     assert_eq!(long_title.title.chars().count(), TITLE_MAX);
     // Nothing left after cleaning is refused, not shown blank.
-    assert!(matches!(check_request(&req("\u{0001}\u{200B} ", "b", "inbox")), Err(NotifyOutcome::Rejected { .. })));
+    assert!(matches!(
+        check_request(&req("\u{0001}\u{200B} ", "b", "inbox")),
+        Err(NotifyOutcome::Rejected { .. })
+    ));
     // The item id is a plain source-scoped key.
     let mut bad_id = req("t", "b", "inbox");
     bad_id.item_id = "agent:<script>".to_string();
-    assert!(matches!(check_request(&bad_id), Err(NotifyOutcome::Rejected { .. })));
+    assert!(matches!(
+        check_request(&bad_id),
+        Err(NotifyOutcome::Rejected { .. })
+    ));
 }
 
 #[test]
@@ -80,11 +97,23 @@ fn no_action_buttons_ever() {
     // The module has no way to attach an action (approve, sign, reply) to a notification: no
     // builder call, no field. A notification only ever opens the app on its route.
     let src = include_str!("notify.rs");
-    for needle in [".action(", "action_type", "actions:", "ActionType", "register_action_types"] {
-        assert!(!src.contains(needle), "notify.rs must not contain {needle:?}");
+    for needle in [
+        ".action(",
+        "action_type",
+        "actions:",
+        "ActionType",
+        "register_action_types",
+    ] {
+        assert!(
+            !src.contains(needle),
+            "notify.rs must not contain {needle:?}"
+        );
     }
     let json = serde_json::to_value(req("t", "b", "inbox")).expect("serializes");
-    let mut keys: Vec<&str> = json.as_object().map(|o| o.keys().map(String::as_str).collect()).unwrap_or_default();
+    let mut keys: Vec<&str> = json
+        .as_object()
+        .map(|o| o.keys().map(String::as_str).collect())
+        .unwrap_or_default();
     keys.sort_unstable();
     assert_eq!(keys, vec!["body", "category", "itemId", "route", "title"]);
 }
@@ -93,18 +122,33 @@ fn no_action_buttons_ever() {
 fn suppressed_when_window_focused() {
     let prefs = NotifyPrefs::default();
     let r = check_request(&req("Done", "Body", "agent/chat")).expect("valid");
-    assert_eq!(decide(&prefs, NotifyPermission::Granted, true, &r), NotifyOutcome::SuppressedFocused);
-    assert_eq!(decide(&prefs, NotifyPermission::Granted, false, &r), NotifyOutcome::Shown);
+    assert_eq!(
+        decide(&prefs, NotifyPermission::Granted, true, &r),
+        NotifyOutcome::SuppressedFocused
+    );
+    assert_eq!(
+        decide(&prefs, NotifyPermission::Granted, false, &r),
+        NotifyOutcome::Shown
+    );
 }
 
 #[test]
 fn permission_denied_outcome() {
     let prefs = NotifyPrefs::default();
     let r = check_request(&req("Done", "Body", "agent/chat")).expect("valid");
-    assert_eq!(decide(&prefs, NotifyPermission::Denied, false, &r), NotifyOutcome::PermissionDenied);
+    assert_eq!(
+        decide(&prefs, NotifyPermission::Denied, false, &r),
+        NotifyOutcome::PermissionDenied
+    );
     // Never asked is not granted: nothing is shown and nothing prompts from here.
-    assert_eq!(decide(&prefs, NotifyPermission::NotAsked, false, &r), NotifyOutcome::PermissionDenied);
-    assert_eq!(decide(&prefs, NotifyPermission::Unsupported, false, &r), NotifyOutcome::Unsupported);
+    assert_eq!(
+        decide(&prefs, NotifyPermission::NotAsked, false, &r),
+        NotifyOutcome::PermissionDenied
+    );
+    assert_eq!(
+        decide(&prefs, NotifyPermission::Unsupported, false, &r),
+        NotifyOutcome::Unsupported
+    );
 }
 
 #[test]
@@ -112,22 +156,41 @@ fn category_off_and_master_switch() {
     let r = check_request(&req("Done", "Body", "agent/chat")).expect("valid");
     let mut prefs = NotifyPrefs::default();
     prefs.categories.insert(NotifyCategory::AgentTask, false);
-    assert_eq!(decide(&prefs, NotifyPermission::Granted, false, &r), NotifyOutcome::CategoryOff);
-    let off = NotifyPrefs { enabled: false, ..Default::default() };
-    assert_eq!(decide(&off, NotifyPermission::Granted, false, &r), NotifyOutcome::CategoryOff);
+    assert_eq!(
+        decide(&prefs, NotifyPermission::Granted, false, &r),
+        NotifyOutcome::CategoryOff
+    );
+    let off = NotifyPrefs {
+        enabled: false,
+        ..Default::default()
+    };
+    assert_eq!(
+        decide(&off, NotifyPermission::Granted, false, &r),
+        NotifyOutcome::CategoryOff
+    );
     // A category missing from a saved file counts as on (the default for every category).
     let mut sparse = NotifyPrefs::default();
     sparse.categories.clear();
-    assert_eq!(decide(&sparse, NotifyPermission::Granted, false, &r), NotifyOutcome::Shown);
+    assert_eq!(
+        decide(&sparse, NotifyPermission::Granted, false, &r),
+        NotifyOutcome::Shown
+    );
 }
 
 #[test]
 fn prefs_roundtrip_atomic() {
     let dir = scratch("roundtrip");
-    assert_eq!(load_prefs(&dir).expect("missing file is the default"), NotifyPrefs::default());
+    assert_eq!(
+        load_prefs(&dir).expect("missing file is the default"),
+        NotifyPrefs::default()
+    );
     let mut p = NotifyPrefs {
         enabled: false,
-        quiet_hours: QuietHours { enabled: true, start: "22:30".into(), end: "06:45".into() },
+        quiet_hours: QuietHours {
+            enabled: true,
+            start: "22:30".into(),
+            end: "06:45".into(),
+        },
         agent_pings_per_hour: 7,
         ..Default::default()
     };
@@ -156,11 +219,24 @@ fn prefs_set_checks_quiet_hours_and_ping_cap() {
     let mut p = NotifyPrefs::default();
     p.quiet_hours.end = "7am".into();
     assert!(save_prefs(&dir, p).is_err());
-    let p = NotifyPrefs { agent_pings_per_hour: 40, ..Default::default() };
-    assert_eq!(save_prefs(&dir, p).expect("clamped").agent_pings_per_hour, AGENT_PINGS_MAX);
+    let p = NotifyPrefs {
+        agent_pings_per_hour: 40,
+        ..Default::default()
+    };
+    assert_eq!(
+        save_prefs(&dir, p).expect("clamped").agent_pings_per_hour,
+        AGENT_PINGS_MAX
+    );
     let defaults = NotifyPrefs::default();
     assert_eq!(defaults.agent_pings_per_hour, 4);
-    assert_eq!(defaults.quiet_hours, QuietHours { enabled: false, start: "22:00".into(), end: "07:00".into() });
+    assert_eq!(
+        defaults.quiet_hours,
+        QuietHours {
+            enabled: false,
+            start: "22:00".into(),
+            end: "07:00".into()
+        }
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -170,7 +246,10 @@ fn this_build_cannot_show_os_notifications() {
     // caller keeps the item in the inbox. Part b replaces os_permission with the plugin's state.
     assert_eq!(os_permission(), NotifyPermission::Unsupported);
     let r = check_request(&req("Done", "Body", "agent/chat")).expect("valid");
-    assert_eq!(decide(&NotifyPrefs::default(), os_permission(), false, &r), NotifyOutcome::Unsupported);
+    assert_eq!(
+        decide(&NotifyPrefs::default(), os_permission(), false, &r),
+        NotifyOutcome::Unsupported
+    );
 }
 
 #[test]
@@ -180,10 +259,16 @@ fn frozen_wire_shapes() {
     assert_eq!(prefs["agentPingsPerHour"], 4);
     assert_eq!(prefs["quietHours"]["start"], "22:00");
     assert_eq!(prefs["categories"]["agentPing"], true);
-    assert_eq!(serde_json::to_value(NotifyOutcome::QueuedQuietHours).expect("s"), serde_json::json!({ "kind": "queuedQuietHours" }));
+    assert_eq!(
+        serde_json::to_value(NotifyOutcome::QueuedQuietHours).expect("s"),
+        serde_json::json!({ "kind": "queuedQuietHours" })
+    );
     assert_eq!(
         serde_json::to_value(NotifyOutcome::Rejected { reason: "r".into() }).expect("s"),
         serde_json::json!({ "kind": "rejected", "reason": "r" })
     );
-    assert_eq!(serde_json::to_value(NotifyPermission::NotAsked).expect("s"), serde_json::json!("notAsked"));
+    assert_eq!(
+        serde_json::to_value(NotifyPermission::NotAsked).expect("s"),
+        serde_json::json!("notAsked")
+    );
 }
