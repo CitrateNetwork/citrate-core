@@ -243,24 +243,35 @@ describe("L4 characterization: retained history", () => {
   });
 
   it("char_ts_is_receipt_time", async () => {
+    // Superseded by L4-WP04 (supersedesByWp L4-WP04 -> L4-CH-1): groups_messages now returns MsgRow
+    // objects instead of (sender, body) tuples. The pinned behaviour is kept and made stricter: a
+    // daemon that sends no send time (today's bundled one) still gives every message this device's
+    // receipt time as ts, and now also an explicit null sentAt, so no send time is ever invented.
     vi.useFakeTimers();
     vi.setSystemTime(1_700_000_000_000);
     invokeMock.mockResolvedValue([
-      [DANA, "one"],
-      [CARL, "two"],
+      { sender: DANA, body: "one" },
+      { sender: CARL, body: "two" },
     ]);
     const rows = await tauriGroups.messages(GROUP.id);
     expect(invokeMock).toHaveBeenCalledWith("groups_messages", { group: GROUP.id });
-    // The daemon gives (sender, body) only: every message in a drain gets this device's receipt
-    // time, never a send time.
     expect(rows.map((r) => r.ts)).toEqual([1_700_000_000_000, 1_700_000_000_000]);
     expect(rows.map((r) => [r.sender, r.body, r.groupId])).toEqual([
       [DANA, "one", GROUP.id],
       [CARL, "two", GROUP.id],
     ]);
+    expect(rows.map((r) => [r.sentAt, r.receivedAt])).toEqual([
+      [null, 1_700_000_000_000],
+      [null, 1_700_000_000_000],
+    ]);
     vi.setSystemTime(1_700_000_005_000);
     const later = await tauriGroups.messages(GROUP.id);
     expect(later[0].ts).toBe(1_700_000_005_000);
+    // The Rust side stamps receivedAtMs with this device's clock when the daemon has none; the
+    // bridge keeps that receipt time as ts.
+    invokeMock.mockResolvedValue([{ sender: DANA, body: "three", sentAtMs: null, receivedAtMs: 1_700_000_004_000 }]);
+    const stamped = await tauriGroups.messages(GROUP.id);
+    expect([stamped[0].ts, stamped[0].sentAt, stamped[0].receivedAt]).toEqual([1_700_000_004_000, null, 1_700_000_004_000]);
   });
 });
 

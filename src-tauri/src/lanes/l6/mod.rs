@@ -11,3 +11,5 @@ pub(crate) mod mcp_catalog;
 pub(crate) mod agent_signin;
 #[cfg(test)]
 mod agent_signin_tests;
+// L6-WP17: webhook endpoints (17a store; 17b delivery).
+pub(crate) mod webhooks;
