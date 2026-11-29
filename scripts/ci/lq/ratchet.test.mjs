@@ -1029,11 +1029,33 @@ describe("workflow wiring (tripwires)", () => {
     const job = wf.slice(wf.indexOf("\n  ratchet:"), wf.indexOf("\n  record:"));
     expect(job).toContain(`git ${DIFF_ARGS.join(" ")} "$base" HEAD -- ${DIFF_PATHS.map((p) => `'${p}'`).join(" ")} > lq.diff`);
   });
-  it("the record job runs only on a push to main and opens a PR rather than pushing to main", () => {
-    const job = wf.slice(wf.indexOf("\n  record:"));
-    expect(job).toMatch(/if: \$\{\{ github\.event_name == 'push' && github\.ref == 'refs\/heads\/main' \}\}/);
-    expect(job).not.toMatch(/git push[^\n]*\bmain\b/);
-    expect(job).toMatch(/gh pr create/);
+  // OPS 2026-11-29: as a ruleset-required workflow, lq-ratchet.yml hit startup_failure because the
+  // `lq` caller granted contents/pull-requests write (for the main-push record job) under the
+  // read-only org default. The record job moves to lq-ratchet-record.yml (workflow_run on a main
+  // push of "lq ratchet"); the caller and lq-compare.yml need read only.
+  it("lq-compare.yml has no record job and asks for no write permission", () => {
+    expect(wf).not.toMatch(/\n  record:/);
+    expect(wf).not.toMatch(/:\s*write\b/);
+  });
+  it("lq-ratchet.yml's `lq` caller grants read only", () => {
+    const job = lr.slice(lr.indexOf("\n  lq:"));
+    expect(job).toMatch(/permissions:\n\s+contents: read\n\s+pull-requests: read\n/);
+    expect(lr).not.toMatch(/:\s*write\b/);
+  });
+  it("lq-ratchet-record.yml records only after a successful main push run, from that run's artifact, and opens a PR rather than pushing to main", () => {
+    const rec = fs.readFileSync(path.join(repo, ".github/workflows/lq-ratchet-record.yml"), "utf8");
+    expect(rec).toMatch(/\non:\n  workflow_run:\n\s+workflows: \["lq ratchet"\]\n\s+types: \[completed\]\n\s+branches: \[main\]/);
+    expect(rec).toMatch(/github\.event\.workflow_run\.event == 'push'/);
+    expect(rec).toMatch(/github\.event\.workflow_run\.conclusion == 'success'/);
+    expect(rec).toMatch(/github\.event\.workflow_run\.head_branch == 'main'/);
+    expect(rec).toMatch(/run-id: \$\{\{ github\.event\.workflow_run\.id \}\}/);
+    expect(rec).toMatch(/name: lq-ratchet-measured/);
+    // The commit it records is the measured one, never a later main.
+    expect(rec).toMatch(/ref: \$\{\{ github\.event\.workflow_run\.head_sha \}\}/);
+    expect(rec).not.toMatch(/git push[^\n]*\bmain\b/);
+    expect(rec).toMatch(/gh pr create/);
+    expect(rec).toMatch(/^permissions: \{\}$/m);
+    expect(rec).not.toMatch(/\$\{\{[^}]*(body|title|head_ref|display_title|head_commit)[^}]*\}\}/);
   });
 });
 
