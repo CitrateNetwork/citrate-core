@@ -176,12 +176,13 @@ describe("review round 2: any cargo or tauri word on a command line is judged", 
     ["curl -o Cargo.lock", wf("curl -sL -o Cargo.lock https://x")],
     ["a lowercase YAML env key", wf("cargo build --locked", "    env:\n      rustflags: -Cx\n")],
     ["npx @tauri-apps/cli@2 build", wf("npx --yes @tauri-apps/cli@2 build")],
-    ["a message naming an unlocked cargo build", wf("echo 'cargo build is in a message only'")],
+    ["a message piped into a shell", wf("echo 'cargo build --release' | sh")],
   ])("%s is refused", (_, text) => {
     expect(at(text).length, text).toBeGreaterThan(0);
   });
   it.each([
     ["echo naming RUSTC: in a message", wf('echo "RUSTC: $(rustc -V)"')],
+    ["a message naming cargo fetch", wf('echo "a git credential is on disk after cargo fetch; refusing" >&2')],
     ["cargo metadata --no-deps", wf("cargo metadata --no-deps --format-version 1")],
     ["a path filter naming Cargo.lock", 'on:\n  pull_request:\n    paths:\n      - "Cargo.lock"\n'],
     ["timeout with a locked build", wf("timeout 600 cargo build --release --locked")],

@@ -77,8 +77,8 @@ function unquoteScalar(v) {
 // Fail closed (review round 2 of #1059): quotes are dropped rather than skipped, so a command inside
 // `bash -lc "..."`, `eval "..."`, "$(...)" or `echo "..." | bash` is read like any other, and every
 // cargo or tauri word anywhere in a segment is judged, whatever precedes it (if, then, do, !, {,
-// timeout N, time -p, &, sudo, ...). A message that names `cargo build` without --locked is refused
-// too; write it some other way.
+// timeout N, time -p, &, sudo, ...). A message segment (echo, printf, Write-Host) is skipped unless
+// the line pipes into a shell or eval; a $(...) inside it is its own segment and is judged.
 const segmentsOf = (s) => s.replace(/["'`]/g, " ").replace(/\$\(|[()]/g, " ; ").split(/;|&&|\|\||\||\n/).map((x) => x.trim().split(/\s+/).filter(Boolean));
 
 /** The logical lines of a workflow: full-line comments dropped, backslash (bash) and backtick
@@ -152,7 +152,11 @@ export function cargoFindings(files) {
       else cmd = raw;
       if (cmd === null) continue;
       cmd = stripComment(cmd);
+      // A message (echo, printf, Write-Host/Output) names commands without running them, unless the
+      // line pipes it into a shell or eval (review: `echo "cargo build" | bash`).
+      const runsText = /\|\s*(?:sudo\s+)?(?:ba|z|da)?sh\b|\|\s*(?:pwsh|iex|Invoke-Expression)\b|\beval\b/i.test(cmd);
       for (const tokens of segmentsOf(cmd)) {
+        if (!runsText && /^(?:echo|printf|Write-Host|Write-Output)$/i.test(tokens[0] || "")) continue;
         const lockNamed = tokens.some((x) => /(^|\/)Cargo\.lock$/.test(x));
         if (lockNamed && (tokens.some((x) => WRITERS.has(x.toLowerCase()) || /^-[ioO]$/.test(x)) || /[^-]>\s*\S*Cargo\.lock/.test(cmd))) add("writes or removes Cargo.lock (a build after it is not the committed lock)");
         for (let i = 0; i < tokens.length; i++) {
