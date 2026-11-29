@@ -791,3 +791,18 @@ fn sign_out_during_start_stops_the_agent_and_publishes_nothing() {
         "the starting agent is gone"
     );
 }
+
+#[test]
+fn a_cancel_before_a_turn_does_not_mark_the_next_one_cancelled() {
+    // Independent review of 2f7b4578: the drive task re-marked the turn cancelling when it handled
+    // the queued cancel, after the next turn had reset the flag, so that turn's exit read as
+    // "cancelled". Only cancel() marks it now.
+    let (h, _) = host();
+    let s = start_in(&h, &tmp("stalecancel"), vec![], vec![]);
+    s.cancel().expect("cancel with no turn running");
+    let r = s.prompt(text("exit"));
+    assert!(
+        matches!(&r, Err(e) if e.contains("exited")),
+        "an agent exit is a failed turn, not a cancelled one: {r:?}"
+    );
+}
