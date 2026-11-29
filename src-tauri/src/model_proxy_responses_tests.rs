@@ -467,3 +467,31 @@ fn tool_choice_none_drops_a_vendor_call_at_the_endpoint() {
         assert!(resp.contains("call_v"), "stream={stream}: {resp}");
     }
 }
+
+#[test]
+fn interleaved_refusal_ends_the_stream_with_an_error_at_the_endpoint() {
+    // The vendor streams "Hi", a refusal "No way" (never passed to the text callback), then "ok":
+    // the final text does not continue the streamed text, so the stream ends with an error event.
+    let ev = |kind: &str, extra: Value| {
+        let mut d = extra;
+        d["type"] = json!(kind);
+        format!("event: {kind}\ndata: {d}\n\n")
+    };
+    let response = json!({"object": "response", "status": "completed", "output": [],
+        "usage": {"input_tokens": 3, "output_tokens": 2}, "incomplete_details": null});
+    let script = [
+        ev("response.output_text.delta", json!({"delta": "Hi"})),
+        ev("response.refusal.delta", json!({"delta": "No way"})),
+        ev("response.output_text.delta", json!({"delta": "ok"})),
+        ev("response.completed", json!({"response": response})),
+    ]
+    .concat();
+    let rig = Rig::new("resp-interleaved");
+    *rig.vendor.raw_responses.lock().unwrap() = Some(script);
+    let g = rig.proxy.mint_route(rig.route("gpt-known"), rig.gate()).unwrap();
+    let resp = serve(&rig, &post(g.bearer.expose(), body("gpt-known", true), &[]));
+    assert_eq!(status_of(&resp), 200, "{resp}");
+    let last = resp.trim_end().rsplit("\n\n").next().unwrap();
+    assert!(last.starts_with("event: error\n"), "{last}");
+    assert!(!resp.contains("response.completed") && !resp.contains("response.incomplete"), "{resp}");
+}

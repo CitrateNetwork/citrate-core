@@ -146,7 +146,7 @@ pub(crate) fn unstreamed_part(full: &str, streamed: &str) -> Option<String> {
 
 /// Whether a streamed answer can end as a reply: its final text continues what was streamed.
 pub(crate) fn stream_consistent(r: &ChatResponse, streamed: &str) -> bool {
-    streamed.is_empty() || r.content.is_empty() || unstreamed_part(&r.content, streamed).is_some()
+    streamed.is_empty() || unstreamed_part(&r.content, streamed).is_some()
 }
 
 /// A Responses API body → the internal request.
