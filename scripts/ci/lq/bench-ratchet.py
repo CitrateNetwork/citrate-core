@@ -134,7 +134,10 @@ def raw_facts(text):
         raise Bad("the loaded-signers, measured duration or mode line is missing")
     idx = [int(x) for x in re.findall(r"^\s*signer\[(\d+)\] signed = \d+$", text, re.M)]
     addrs = re.findall(r"^\s*(0x[0-9a-fA-F]{40})\s+balance=\d+ wei\s+starting_nonce=\d+$", text, re.M)
-    samples = re.findall(r"^\s*sample\[\d+\] nonce=\d+ hash=(0x[0-9a-f]{64}) ", text, re.M)
+    sample_lines = re.findall(r"^\s*sample\[.*$", text, re.M)
+    samples = [h.lower() for h in re.findall(r"^\s*sample\[\d+\] nonce=\d+ hash=(0x[0-9a-fA-F]{64}) \(len=\d+ bytes\)$", text, re.M)]
+    if len(samples) != len(sample_lines):
+        raise Bad("a sample[...] line is not citrate-bench's (nonce, 0x + 64 hex hash, length)")
     return {"addresses": [a.lower() for a in addrs], "samples": samples, "session": s.group(1), "base12": s.group(2), "head12": s.group(3), "arm": s.group(4), "signers": int(s.group(5)),
             "round": int(s.group(6)), "loaded": int(loaded.group(1)), "indexes": idx, "duration_s": float(dur.group(1)),
             "rpc_url": cool.group(1), "cooldown_secs": int(cool.group(2))}
@@ -471,8 +474,8 @@ def raw_errors(d, rec):
         # Each run funds fresh throwaway signers and prints sample tx hashes: no two runs share one.
         if len(facts["addresses"]) != r["signers"] or len(set(facts["addresses"])) != r["signers"]:
             errs.append(f"run {name}: {len(set(facts['addresses']))} distinct signer addresses listed, {r['signers']} signers")
-        if not facts["samples"]:
-            errs.append(f"run {name}: no sample transaction hashes")
+        if len(facts["samples"]) != 3 or len(set(facts["samples"])) != 3:
+            errs.append(f"run {name}: {len(set(facts['samples']))} distinct sample transaction hashes, citrate-bench prints 3")
         for a in set(facts["addresses"]) | set(facts["samples"]):
             if a in fingerprints and fingerprints[a] != name:
                 errs.append(f"run {name} shares signer address or transaction {a[:14]}... with {fingerprints[a]} (a copied run)")
@@ -872,6 +875,9 @@ def self_test():
                     src = open(os.path.join(rd, f.replace("head", "base"))).read()
                     open(os.path.join(rd, f), "w").write(src.replace("/keys-base-", "/keys-head-"))
         case("check refuses head runs copied from base runs (same signers and transactions)", head_from_base, "a copied run", regen=rehash)
+        case("check refuses a sample line that is not citrate-bench's (an uppercased hash dropping out of the fingerprints)",
+             raw_edit("bench-head-64-r0.txt", "  sample[0] nonce=0 hash=0x", "  sample[0] nonce=0 hash=0X"), "sample", regen=rehash)
+        case("check refuses a run with an extra sample line", raw_edit("bench-head-64-r0.txt", "  sample[0]", "  sample[9] nonce=0 hash=0x" + "e" * 64 + " (len=103 bytes)\n  sample[0]"), "sample", regen=rehash)
         expect("check refuses a record whose runs reuse another record's signers under a new session",
                any("another record" in e for e in check_dirs([cmp_out, (lambda t: (write_record(crec, t, cmp_dir),
                    [open(os.path.join(t, "runs", f), "w").write(b.replace("72c8e029b958-20261128T201037Z", "deadbeef0001-20261129T101037Z"))
