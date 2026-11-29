@@ -195,6 +195,18 @@ fn macos_states_parse() {
 }
 
 #[test]
+fn an_unread_block_all_state_is_unknown_even_with_an_allow_entry() {
+    let r = Reading::Macos(MacFw {
+        enabled: Some(true),
+        block_all: None,
+        apps: vec![("/Applications/Citrate Core.app".to_string(), true)],
+    });
+    assert!(hints(Os::Macos, &r, &mac_paths())
+        .iter()
+        .all(|h| h.state == FwState::Unknown));
+}
+
+#[test]
 fn a_sidecar_is_not_allowed_by_the_app_bundle_entry() {
     let apps = vec![("/Applications/Citrate Core.app".to_string(), true)];
     let r = Reading::Macos(MacFw {
@@ -398,15 +410,80 @@ fn the_windows_hint_says_private_networks_only() {
 }
 
 #[test]
-fn the_linux_hint_names_the_ufw_port_form() {
+fn the_linux_hint_names_the_ufw_port_form_from_own_networks_only() {
     let h = hints(Os::Linux, &Reading::None, &ProgramPaths::default());
     let mesh = h
         .iter()
         .find(|x| x.program_id == Program::ClusterDaemon)
         .expect("mesh");
-    assert!(mesh.steps.iter().any(|s| s.contains("4211:5234/tcp")), "{:?}", mesh.steps);
+    assert!(
+        mesh.steps.iter().any(|s| s.contains("port 4211:5234 proto tcp")),
+        "{:?}",
+        mesh.steps
+    );
     let pair = h.iter().find(|x| x.program_id == Program::App).expect("app");
-    assert!(pair.steps.iter().any(|s| s.contains("4210/tcp")));
+    assert!(pair.steps.iter().any(|s| s.contains("port 4210 proto tcp")));
+    // Every ufw command is scoped to a source network; none opens a port to every source.
+    for x in &h {
+        for s in x.steps.iter().filter(|s| s.contains("sudo ufw")) {
+            assert!(s.contains("allow from 192.168.0.0/16") || s.contains("allow from 100.64.0.0/10"), "{s}");
+        }
+    }
+}
+
+#[test]
+fn the_pairing_hint_says_to_use_a_fallback_port() {
+    for os in [Os::Macos, Os::Windows, Os::Linux] {
+        let h = hints(os, &Reading::None, &ProgramPaths::default());
+        let pair = h.iter().find(|x| x.program_id == Program::App).expect("app");
+        assert!(pair.steps.iter().any(|s| s.contains("another port")), "{os:?}");
+        let mesh = h
+            .iter()
+            .find(|x| x.program_id == Program::ClusterDaemon)
+            .expect("mesh");
+        assert!(!mesh.steps.iter().any(|s| s.contains("another port")));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_probe_that_succeeds_gives_its_output_and_a_failing_one_nothing() {
+    let sh = Path::new("/bin/sh");
+    assert_eq!(run_capped(sh, &["-c", "echo hello"]).as_deref(), Some("hello\n"));
+    assert_eq!(run_capped(sh, &["-c", "echo partial; exit 3"]), None);
+    assert_eq!(run_capped(Path::new("/nonexistent/tool"), &[]), None);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_probe_that_outlives_the_deadline_gives_nothing_in_time() {
+    let t = std::time::Instant::now();
+    assert_eq!(run_capped(Path::new("/bin/sh"), &["-c", "sleep 30"]), None);
+    assert!(t.elapsed() < PROBE_TIMEOUT + std::time::Duration::from_secs(3), "{:?}", t.elapsed());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_grandchild_holding_stdout_does_not_hang_the_probe() {
+    // The shell exits at once, but the background sleep keeps the pipe open.
+    let t = std::time::Instant::now();
+    assert_eq!(
+        run_capped(Path::new("/bin/sh"), &["-c", "echo ok; sleep 30 &"]),
+        None
+    );
+    assert!(t.elapsed() < PROBE_TIMEOUT + std::time::Duration::from_secs(3), "{:?}", t.elapsed());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_probe_whose_output_passes_the_cap_gives_nothing() {
+    let over = format!("head -c {} /dev/zero", MAX_PROBE_BYTES + 10);
+    assert_eq!(run_capped(Path::new("/bin/sh"), &["-c", &over]), None);
+    let at = format!("head -c {} /dev/zero", MAX_PROBE_BYTES);
+    assert_eq!(
+        run_capped(Path::new("/bin/sh"), &["-c", &at]).map(|s| s.len()),
+        Some(MAX_PROBE_BYTES)
+    );
 }
 
 #[test]
