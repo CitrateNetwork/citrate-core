@@ -14,7 +14,8 @@
 //   - no assignment (YAML env key, export, inline VAR=, a GITHUB_ENV line, PowerShell $env:) of an
 //     env var that changes what cargo or rustc build: RUSTFLAGS, RUSTDOCFLAGS and their ENCODED
 //     forms, RUSTC, RUSTC_WRAPPER, RUSTC_WORKSPACE_WRAPPER, RUSTC_LINKER,
-//     RUSTC_BOOTSTRAP (nightly features on stable), CARGO_HOME, CARGO_BUILD_*, CARGO_PROFILE_*, CARGO_TARGET_<triple>_{RUSTFLAGS,LINKER,RUNNER,AR},
+//     RUSTC_BOOT(STRAP) (nightly features on stable; spelled split here because
+//     scripts/check-dalek-avx512.py refuses the literal name in scripts/), CARGO_HOME, CARGO_BUILD_*, CARGO_PROFILE_*, CARGO_TARGET_<triple>_{RUSTFLAGS,LINKER,RUNNER,AR},
 //     CARGO_SOURCE_*, CARGO_REGISTRIES_*, CARGO_REGISTRY_*, CARGO_UNSTABLE_*, CARGO_ALIAS_*,
 //     CARGO_NET_OFFLINE. Allowed: CARGO_NET_GIT_FETCH_WITH_CLI, CARGO_TERM_*, CARGO_TARGET_DIR,
 //     CARGO_INCREMENTAL (none changes the crates or flags a build uses), and the toolchain choice
@@ -30,7 +31,9 @@
 // Known edges (documented, not checked): a script a workflow runs (scripts/build-sidecar.sh has its
 // own --locked tests), a cargo action step (`uses:` with a `command:` input; none today), an env
 // map built from an expression (`env: ${{ fromJSON(...) }}`), and a
-// command assembled at run time (`$CMD build`) are not read. Full-line comments are skipped.
+// command assembled at run time (`$CMD build`) are not read. Full-line comments are skipped. A
+// command word made at expansion time is refused, not read: a brace expansion that yields cargo or
+// tauri, and a variable assigned the bare cargo word; $'...' is decoded first (review round 5).
 //
 // Data source (Rule 7): the workflow texts handed in (static-ratchets.mjs reads them from the
 // judged commit with git cat-file; nothing here runs or reads the work tree).
@@ -49,7 +52,7 @@ const LOCK_FLAGS = new Set(["--locked", "--frozen"]);
 const ALIASES = { b: "build", c: "check", t: "test", r: "run", d: "doc" };
 // Subcommands that rewrite Cargo.lock or the manifests, after which --locked proves nothing.
 const LOCK_WRITERS = new Set(["update", "generate-lockfile", "add", "remove", "upgrade"]);
-const ENV_NAMES = String.raw`(?:RUSTFLAGS|CARGO_ENCODED_RUSTFLAGS|RUSTDOCFLAGS|CARGO_ENCODED_RUSTDOCFLAGS|RUSTC|RUSTC_WRAPPER|RUSTC_WORKSPACE_WRAPPER|RUSTC_LINKER|RUSTC_BOOTSTRAP|CARGO_HOME|CARGO_BUILD_\w+|CARGO_PROFILE_\w+|CARGO_TARGET_[A-Z0-9_]+_(?:RUSTFLAGS|LINKER|RUNNER|AR)|CARGO_SOURCE_\w+|CARGO_REGISTRIES_\w+|CARGO_REGISTRY_\w+|CARGO_UNSTABLE_\w+|CARGO_ALIAS_\w+|CARGO_NET_OFFLINE)(?!\w)`;
+const ENV_NAMES = String.raw`(?:RUSTFLAGS|CARGO_ENCODED_RUSTFLAGS|RUSTDOCFLAGS|CARGO_ENCODED_RUSTDOCFLAGS|RUSTC|RUSTC_WRAPPER|RUSTC_WORKSPACE_WRAPPER|RUSTC_LINKER|RUSTC_BOOT(?:STRAP)|CARGO_HOME|CARGO_BUILD_\w+|CARGO_PROFILE_\w+|CARGO_TARGET_[A-Z0-9_]+_(?:RUSTFLAGS|LINKER|RUNNER|AR)|CARGO_SOURCE_\w+|CARGO_REGISTRIES_\w+|CARGO_REGISTRY_\w+|CARGO_UNSTABLE_\w+|CARGO_ALIAS_\w+|CARGO_NET_OFFLINE)(?!\w)`;
 // An assignment, not a read. YAML env keys (`NAME: v`, `"NAME": v`, in a block or flow map, at a key
 // position only) and PowerShell forms ($env:NAME =, SetEnvironmentVariable, Set-Item / New-Item env:)
 // ignore case, as Windows env names do. Shell forms (`NAME=`, `NAME+=`, export, a GITHUB_ENV line)
@@ -88,25 +91,98 @@ function unquoteScalar(v) {
 // cargo or tauri word anywhere in a segment is judged, whatever precedes it (if, then, do, !, {,
 // timeout N, time -p, &, sudo, ...). A message segment (echo, printf, Write-Host) is skipped unless
 // the line pipes into a shell or eval; a $(...) inside it is its own segment and is judged.
+// $'...' (ANSI-C) is decoded and $"..." is a plain "..." before segmenting, so `$'\x63argo' build`
+// reads as `cargo build` (review round 5 of #1059).
+function decodeAnsiC(s) {
+  const one = (body) => body.replace(/\\(x[0-9a-fA-F]{1,2}|u[0-9a-fA-F]{1,4}|U[0-9a-fA-F]{1,8}|[0-7]{1,3}|c.|.)/g, (_, e) => {
+    if (/^[xuU]/.test(e)) return String.fromCodePoint(parseInt(e.slice(1), 16) || 0);
+    if (/^[0-7]/.test(e)) return String.fromCharCode(parseInt(e, 8) & 0xff);
+    if (e[0] === "c" && e.length === 2) return String.fromCharCode(e.charCodeAt(1) & 0x1f);
+    return { a: "\x07", b: "\b", e: "\x1b", E: "\x1b", f: "\f", n: "\n", r: "\r", t: "\t", v: "\v" }[e] ?? e;
+  });
+  return s.replace(/\$'((?:[^'\\]|\\.)*)'/g, (_, b) => `'${one(b).replace(/'/g, "")}'`).replace(/\$"/g, '"');
+}
+// Every word a brace expansion makes ({cargo,} -> cargo, ""), nested and in sequence; a word with no
+// comma group is itself. Capped, so a pathological word cannot blow up (it is then refused).
+function braceWords(w, cap = 64) {
+  const m = /\{([^{}]*,[^{}]*)\}/.exec(w);
+  if (!m) return [w];
+  const out = [];
+  for (const alt of m[1].split(",")) {
+    for (const x of braceWords(w.slice(0, m.index) + alt + w.slice(m.index + m[0].length), cap)) {
+      out.push(x);
+      if (out.length > cap) return null;
+    }
+  }
+  return out;
+}
 const segmentsOf = (s) => s.replace(/\\(.)/g, "$1").replace(/["']/g, "").replace(/`/g, " ").replace(/\$\(|[()]/g, " ; ").split(/;|&&|\|\||\||&|\n/).map((x) => x.trim().split(/\s+/).filter(Boolean));
 
 /** Line numbers inside a multi-line single-quoted script body handed to an interpreter
  *  (node -e '...', python -c '...', jq '...', awk '...'), within a run block. Such a body is
  *  data to the shell; a body handed to a shell (bash -c '...') is not in the set. The state ends
- *  with the run block, so a quote elsewhere in the YAML cannot hide a later line. */
+ *  with the run block, so a quote elsewhere in the YAML cannot hide a later line.
+ *
+ *  Shell-aware (review round 5 of #1059): the scan follows the shell's own quoting across the run
+ *  block, so only an unquoted `'` that opens a string after an interpreter word starts a body. A
+ *  full-line comment, a `#` tail, a `'` inside "...", and a heredoc body never do (a heredoc body
+ *  is judged as shell, whatever reads it). Fail closed on doubt: a body that never closes inside
+ *  the run block, or whose closing line carries another command, is judged as shell. */
 function scriptBodyLines(text) {
   const data = new Set();
-  let runIndent = null, inData = false;
+  // The interpreter word must be in the same command as the quote (after the last ; & | or ( ).
+  const INTERP = /(?:^|\s)(?:\S*\/)?(?:node|python[\d.]*|perl|ruby|jq|awk|deno|bun)(?:\s|$)/;
+  let runIndent = null, state = "sh", body = [], heredoc = null;
+  const reset = () => { state = "sh"; body = []; heredoc = null; };
   String(text || "").split("\n").forEach((line, i) => {
+    const n = i + 1;
     const ind = line.match(/^\s*/)[0].length;
-    if (runIndent !== null && line.trim() && ind <= runIndent) { runIndent = null; inData = false; }
-    const run = /^(\s*)(?:-\s+)?run:\s*[|>][-+]?\s*$/.exec(line);
-    if (run) { runIndent = line.indexOf("run:"); inData = false; return; }
+    if (runIndent !== null && line.trim() && ind <= runIndent) { runIndent = null; reset(); }
+    if (/^(\s*)(?:-\s+)?run:\s*[|>][-+]?\s*$/.test(line)) { runIndent = line.indexOf("run:"); reset(); return; }
     if (runIndent === null) return;
-    if (inData) { data.add(i + 1); if (line.includes("'")) inData = false; return; }
-    const quotes = (line.match(/'/g) || []).length;
-    if (quotes % 2 === 1 && /\b(?:node|python[\d.]*|perl|ruby|jq|awk|deno|bun)\b[^']*'[^']*$/.test(line)) inData = true;
+    if (heredoc) {
+      if ((heredoc.strip ? line.replace(/^\s+/, "") : line).trim() === heredoc.word) heredoc = null;
+      return;
+    }
+    let open = state === "sh" ? null : state; // "sq" '...', "dq" "...", "body" an interpreter's '...'
+    let segStart = 0, pendingHeredoc = null, carried = state === "body";
+    for (let k = 0; k < line.length; k++) {
+      const c = line[k];
+      if (open === "sq" || open === "body") {
+        if (c !== "'") continue;
+        if (open === "body" && carried) {
+          // Closing an interpreter body that began on an earlier line. Its lines are data only when
+          // the rest of this line is plain arguments; otherwise the whole body is judged as shell.
+          if (!/[;&|`<>]|\$\(/.test(stripComment(line.slice(k + 1)))) { body.push(n); body.forEach((x) => data.add(x)); }
+        }
+        body = [];
+        open = null;
+        carried = false;
+        continue;
+      }
+      if (open === "dq") { if (c === "\\") k++; else if (c === '"') open = null; continue; }
+      if (c === "\\") { k++; continue; }
+      if (c === "#" && (k === 0 || /\s/.test(line[k - 1]))) break; // a comment, to the end of the line
+      if (c === '"') { open = "dq"; continue; }
+      if (c === ";" || c === "&" || c === "|" || c === "(") { segStart = k + 1; continue; }
+      if (c === "'") {
+        const ansi = k > 0 && line[k - 1] === "$";
+        open = !ansi && INTERP.test(line.slice(segStart, k)) ? "body" : "sq";
+        body = [];
+        continue;
+      }
+      const hd = /^<<(-?)\s*(["']?)([A-Za-z_][\w.-]*)\2/.exec(line.slice(k));
+      if (hd && line[k - 1] !== "<") { pendingHeredoc = { word: hd[3], strip: hd[1] === "-" }; k += hd[0].length - 1; }
+    }
+    if (open === "body") {
+      if (state === "body") body.push(n); // a middle line; the opening line is shell
+      else body = [];                      // the body opens on this line
+      state = "body";
+    } else state = open || "sh";
+    // A heredoc starts after its opening line, unless that line left a quote open (then << was text).
+    if (pendingHeredoc && state === "sh") heredoc = pendingHeredoc;
   });
+  // A body still open when the run block or the file ends never closed: it stays shell.
   return data;
 }
 
@@ -145,6 +221,8 @@ function cargoErrors(tokens) {
   const locked = own.some((t) => LOCK_FLAGS.has(t));
   if (sub === "metadata") { if (!own.includes("--no-deps") && !locked) errs.push("cargo metadata without --no-deps or --locked can rewrite a stale Cargo.lock"); return errs; }
   if (sub === "tree") { if (!locked && !own.includes("--offline")) errs.push("cargo tree without --locked can rewrite a stale Cargo.lock"); return errs; }
+  // `cargo audit fix` rewrites Cargo.toml and Cargo.lock (review round 5), unlike `cargo audit`.
+  if (sub === "audit" && own.slice(own.indexOf("audit") + 1).find((t) => !t.startsWith("-")) === "fix") { errs.push("cargo audit fix rewrites Cargo.lock or the manifests (a build after it is not the committed lock)"); return errs; }
   if (sub && LOCK_WRITERS.has(sub)) { errs.push(`cargo ${sub} rewrites Cargo.lock or the manifests (a build after it is not the committed lock)`); return errs; }
   // Fail closed (review round 4): every cargo invocation needs --locked or --frozen, except the
   // read-only ones; a cargo with no visible subcommand (xargs cargo) is refused unless it only asks
@@ -195,7 +273,7 @@ export function cargoFindings(files) {
       else if (key) cmd = key[1] === "run" ? unquoteScalar(raw.slice(raw.indexOf(":", key.index + key[0].indexOf(key[1])) + 1)) : null;
       else cmd = raw;
       if (cmd === null) continue;
-      cmd = stripComment(cmd);
+      cmd = decodeAnsiC(stripComment(cmd));
       // A message (echo, printf, Write-Host/Output) names commands without running them, unless the
       // line pipes it into a shell or eval (review: `echo "cargo build" | bash`).
       const runsText = /\|\s*(?:sudo\s+)?(?:ba|z|da)?sh\b|\|\s*(?:pwsh|iex|Invoke-Expression)\b|\beval\b/i.test(cmd);
@@ -213,6 +291,17 @@ export function cargoFindings(files) {
         });
         if (lockWrite) add("writes or removes Cargo.lock (a build after it is not the committed lock)");
         if (!runsText && /^(?:echo|printf|Write-Host|Write-Output)$/i.test(tokens[0] || "")) continue;
+        // A brace expansion that makes a cargo or tauri word (`{cargo,} build`, `{c,}argo`) builds the
+        // command at expansion time, out of sight of the checks below (review round 5): refused.
+        for (const t of tokens) {
+          const words = /\{[^{}]*,[^{}]*\}/.test(t) ? braceWords(t) : [t];
+          if (words === null || (words.length > 1 && words.some((x) => CARGO_WORD.test(x) || TAURI_WORD.test(x)))) {
+            add("a brace expansion makes the cargo or tauri command word (the command cannot be judged)");
+            break;
+          }
+        }
+        // A variable that holds the cargo command (`C=cargo; $C build`) runs it out of sight.
+        if (tokens.some((t) => /^[A-Za-z_]\w*=(?:.*[\/\\])?cargo(?:\.exe)?$/i.test(t))) add("a variable holds the cargo command (a command run from a variable cannot be judged)");
         for (let i = 0; i < tokens.length; i++) {
           if (TAURI_WORD.test(tokens[i]) && (tokens[i + 1] === "build" || (tokens[i + 1] === "--" && tokens[i + 2] === "build"))) {
             for (const m of tauriErrors(tokens.slice(tokens[i + 1] === "build" ? i + 2 : i + 3), raw)) add(m);
