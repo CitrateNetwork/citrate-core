@@ -20,7 +20,7 @@
 //! so a replayed old list cannot bring back rounds the operator has withdrawn.
 //!
 //! **Display.** Titles are free text from the operator: control and bidirectional-override
-//! characters are stripped, edges trimmed, and the result cut to [`MAX_TITLE_CHARS`] characters.
+//! characters ([`is_bidi_control`]) are stripped, edges trimmed, and the result cut to [`MAX_TITLE_CHARS`] characters.
 //!
 //! **Group rounds** are listed only to members of the group: an entry's `groupHash` must equal
 //! `keccak256(32-byte MLS group id)` of a group the member is in (`fl_market::group_hash`, the
@@ -118,7 +118,9 @@ impl CatalogueError {
                 "the coordinator's list is not signed by Citrate's key for this network".into()
             }
             Self::BadOperator => "this network's coordinator key is not a valid address".into(),
-            Self::Stale => "the coordinator's list is out of date; check this computer's clock".into(),
+            Self::Stale => {
+                "the coordinator's list is out of date; check this computer's clock".into()
+            }
             Self::FromFuture => {
                 "the coordinator's list is dated in the future; check this computer's clock".into()
             }
@@ -140,8 +142,9 @@ fn keccak(parts: &[&[u8]]) -> [u8; 32] {
 
 /// Canonical JSON of `v` (module header). Refuses non-integer numbers.
 pub fn canonical_json(v: &Value) -> Result<String, String> {
-    let _ = (v, write_canonical);
-    Ok(String::new())
+    let mut out = String::new();
+    write_canonical(v, &mut out)?;
+    Ok(out)
 }
 
 fn write_canonical(v: &Value, out: &mut String) -> Result<(), String> {
@@ -198,7 +201,9 @@ fn norm_address(s: &str) -> Option<String> {
 /// Recover the signer of `digest`: 65 bytes, `v` 27 or 28, low `s`.
 fn recover(digest: &[u8; 32], sig_hex: &str) -> Result<String, CatalogueError> {
     use k256::ecdsa::{RecoveryId, Signature, VerifyingKey};
-    let h = sig_hex.strip_prefix("0x").ok_or(CatalogueError::BadSignature)?;
+    let h = sig_hex
+        .strip_prefix("0x")
+        .ok_or(CatalogueError::BadSignature)?;
     let raw = hex::decode(h).map_err(|_| CatalogueError::BadSignature)?;
     if raw.len() != 65 || !(raw[64] == 27 || raw[64] == 28) {
         return Err(CatalogueError::BadSignature);
@@ -215,13 +220,26 @@ fn recover(digest: &[u8; 32], sig_hex: &str) -> Result<String, CatalogueError> {
     Ok(format!("0x{}", hex::encode(&addr[12..])))
 }
 
-/// Unicode bidirectional controls (marks, embeddings, overrides, isolates), stripped from titles.
+/// Characters stripped from titles beside the C0/C1 controls: Unicode bidirectional controls
+/// (marks, embeddings, overrides, isolates), zero-width characters, line and paragraph
+/// separators, and the byte-order mark. None of them shows, and the bidi ones can reorder what
+/// does.
 pub fn is_bidi_control(c: char) -> bool {
-    matches!(c, '\u{200e}' | '\u{200f}' | '\u{061c}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+    matches!(
+        c,
+        '\u{061c}'
+            | '\u{200b}'..='\u{200f}'
+            | '\u{2028}'..='\u{202e}'
+            | '\u{2060}'..='\u{2069}'
+            | '\u{feff}'
+    )
 }
 
 fn display_title(t: &str) -> Option<String> {
-    let kept: String = t.chars().filter(|c| !c.is_control() && !is_bidi_control(*c)).collect();
+    let kept: String = t
+        .chars()
+        .filter(|c| !c.is_control() && !is_bidi_control(*c))
+        .collect();
     let out: String = kept.trim().chars().take(MAX_TITLE_CHARS).collect();
     let out = out.trim_end().to_string();
     (!out.is_empty()).then_some(out)
@@ -234,7 +252,8 @@ fn is_b32(s: &str) -> bool {
 
 fn valid_data_class(s: &str) -> bool {
     (1..=48).contains(&s.len())
-        && s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        && s.bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
         && !s.starts_with('-')
         && !s.ends_with('-')
 }
@@ -277,16 +296,68 @@ fn check_entry(e: &mut RoundCatalogEntry) -> Result<(), String> {
 
 /// Verify a `GET /v1/rounds` body against the network's `operator` address at time `now`
 /// (Unix seconds). Returns every round, or an error and no rounds.
-pub fn verify_catalogue(body: &[u8], operator: &str, now: u64) -> Result<Catalogue, CatalogueError> {
-    let _ = (body, operator, now, check_entry, norm_address, recover, CATALOGUE_VERSION);
-    Err(CatalogueError::NotJson)
+pub fn verify_catalogue(
+    body: &[u8],
+    operator: &str,
+    now: u64,
+) -> Result<Catalogue, CatalogueError> {
+    let operator = norm_address(operator).ok_or(CatalogueError::BadOperator)?;
+    if body.len() > MAX_CATALOGUE_BYTES {
+        return Err(CatalogueError::TooLarge);
+    }
+    let mut v: Value = serde_json::from_slice(body).map_err(|_| CatalogueError::NotJson)?;
+    let obj = v.as_object_mut().ok_or(CatalogueError::Unsigned)?;
+    let sig = match obj.remove("sig") {
+        Some(Value::String(s)) => s,
+        _ => return Err(CatalogueError::Unsigned),
+    };
+    let digest = envelope_digest(&v).map_err(CatalogueError::NotCanonical)?;
+    if recover(&digest, &sig)? != operator {
+        return Err(CatalogueError::WrongSigner);
+    }
+    let wire: WireCatalogue =
+        serde_json::from_value(v).map_err(|e| CatalogueError::Shape(e.to_string()))?;
+    if wire.v != CATALOGUE_VERSION {
+        return Err(CatalogueError::Version);
+    }
+    let mut seen = BTreeSet::new();
+    let mut rounds = wire.rounds;
+    for e in &mut rounds {
+        check_entry(e).map_err(CatalogueError::Shape)?;
+        if !seen.insert(e.round_id.clone()) {
+            return Err(CatalogueError::Shape(format!(
+                "round {} is listed twice",
+                e.round_id
+            )));
+        }
+    }
+    if wire.issued_at.saturating_add(MAX_AGE_SECS) < now {
+        return Err(CatalogueError::Stale);
+    }
+    if wire.issued_at > now.saturating_add(MAX_FUTURE_SECS) {
+        return Err(CatalogueError::FromFuture);
+    }
+    Ok(Catalogue {
+        rounds,
+        issued_at: wire.issued_at,
+    })
 }
 
 /// The rounds this member may see: every non-group round, and a group round only when its
 /// `groupHash` is the hash of one of `member_group_ids` (hex MLS group ids from comms).
 pub fn rounds_for_member(c: &Catalogue, member_group_ids: &[String]) -> Vec<RoundCatalogEntry> {
-    let _ = (c, member_group_ids);
-    Vec::new()
+    let mine: BTreeSet<String> = member_group_ids
+        .iter()
+        .filter_map(|g| crate::fl_market::group_hash(g))
+        .collect();
+    c.rounds
+        .iter()
+        .filter(|r| match r.kind {
+            RoundKind::Group => r.group_hash.as_ref().is_some_and(|g| mine.contains(g)),
+            RoundKind::Cooperative | RoundKind::Open => true,
+        })
+        .cloned()
+        .collect()
 }
 
 #[cfg(test)]

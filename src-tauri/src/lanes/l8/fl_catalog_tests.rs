@@ -91,23 +91,38 @@ fn parses_v1_catalogue_exactly() {
     assert_eq!(r.title, "Field notes \u{e9}t\u{e9} \"q\" <b>");
     assert_eq!(r.kind, RoundKind::Cooperative);
     assert_eq!(r.group_hash, None);
-    assert_eq!((r.lora_rank, r.min_participants, r.lease_hours, r.ordinal), (16, 2, 6, 7));
+    assert_eq!(
+        (r.lora_rank, r.min_participants, r.lease_hours, r.ordinal),
+        (16, 2, 6, 7)
+    );
     assert_eq!(r.data_class, "conversations");
     assert_eq!(c.rounds[1].kind, RoundKind::Group);
-    assert_eq!(c.rounds[1].group_hash.as_deref(), Some(&*format!("0x{}", "ee".repeat(32))));
+    assert_eq!(
+        c.rounds[1].group_hash.as_deref(),
+        Some(&*format!("0x{}", "ee".repeat(32)))
+    );
 }
 
 #[test]
 fn canonical_json_matches_the_coordinator_bytes() {
-    assert_eq!(canonical_json(&golden_body()).expect("canonical"), GOLDEN_CANON);
-    assert!(canonical_json(&json!({"x": 1.5})).is_err(), "floats have no single spelling");
+    assert_eq!(
+        canonical_json(&golden_body()).expect("canonical"),
+        GOLDEN_CANON
+    );
+    assert!(
+        canonical_json(&json!({"x": 1.5})).is_err(),
+        "floats have no single spelling"
+    );
 }
 
 #[test]
 fn operator_address_any_case_and_is_validated() {
     let b = signed(&golden_body());
     assert!(verify_catalogue(&b, &OPERATOR.to_uppercase().replacen("0X", "0x", 1), ISSUED).is_ok());
-    assert_eq!(verify_catalogue(&b, "0x1234", ISSUED).unwrap_err(), CatalogueError::BadOperator);
+    assert_eq!(
+        verify_catalogue(&b, "0x1234", ISSUED).unwrap_err(),
+        CatalogueError::BadOperator
+    );
 }
 
 #[test]
@@ -117,7 +132,10 @@ fn bad_signature_lists_nothing() {
     env["rounds"][0]["title"] = json!("Free money");
     let e = verify(&serde_json::to_vec(&env).unwrap()).unwrap_err();
     assert_eq!(e, CatalogueError::WrongSigner);
-    assert_eq!(e.reason(), "the coordinator's list is not signed by Citrate's key for this network");
+    assert_eq!(
+        e.reason(),
+        "the coordinator's list is not signed by Citrate's key for this network"
+    );
     // Signed by a different key.
     let other = serde_json::to_vec(&sign_with(&golden_body(), &key(0x7002))).unwrap();
     assert_eq!(verify(&other).unwrap_err(), CatalogueError::WrongSigner);
@@ -134,13 +152,27 @@ fn malformed_signatures_refused() {
     };
     let mut no_sig = env.clone();
     no_sig.as_object_mut().unwrap().remove("sig");
-    assert_eq!(verify(&serde_json::to_vec(&no_sig).unwrap()).unwrap_err(), CatalogueError::Unsigned);
+    assert_eq!(
+        verify(&serde_json::to_vec(&no_sig).unwrap()).unwrap_err(),
+        CatalogueError::Unsigned
+    );
     assert_eq!(with(json!(42)), CatalogueError::Unsigned);
-    assert_eq!(with(json!(&sig[2..])), CatalogueError::BadSignature, "no 0x");
-    assert_eq!(with(json!(&sig[..sig.len() - 2])), CatalogueError::BadSignature, "64 bytes");
+    assert_eq!(
+        with(json!(&sig[2..])),
+        CatalogueError::BadSignature,
+        "no 0x"
+    );
+    assert_eq!(
+        with(json!(&sig[..sig.len() - 2])),
+        CatalogueError::BadSignature,
+        "64 bytes"
+    );
     // v as a bare recovery id (0/1) is not the coordinator's wire form.
     let v = u8::from_str_radix(&sig[sig.len() - 2..], 16).unwrap();
-    assert_eq!(with(json!(format!("{}{:02x}", &sig[..sig.len() - 2], v - 27))), CatalogueError::BadSignature);
+    assert_eq!(
+        with(json!(format!("{}{:02x}", &sig[..sig.len() - 2], v - 27))),
+        CatalogueError::BadSignature
+    );
     // The high-s twin of a valid signature (same signer) is refused: one spelling only.
     let raw = hex::decode(&sig[2..]).unwrap();
     let s = k256::ecdsa::Signature::from_slice(&raw[..64]).unwrap();
@@ -148,17 +180,26 @@ fn malformed_signatures_refused() {
     let high = k256::ecdsa::Signature::from_scalars(*r_, -*s_).unwrap();
     let mut twin = high.to_bytes().to_vec();
     twin.push(if v == 27 { 28 } else { 27 });
-    assert_eq!(with(json!(format!("0x{}", hex::encode(twin)))), CatalogueError::BadSignature);
+    assert_eq!(
+        with(json!(format!("0x{}", hex::encode(twin)))),
+        CatalogueError::BadSignature
+    );
 }
 
 #[test]
 fn unknown_fields_refused() {
     let mut b = golden_body();
     b["extra"] = json!(1);
-    assert!(matches!(verify(&signed(&b)).unwrap_err(), CatalogueError::Shape(_)));
+    assert!(matches!(
+        verify(&signed(&b)).unwrap_err(),
+        CatalogueError::Shape(_)
+    ));
     let mut b = golden_body();
     b["rounds"][1]["payout"] = json!("0x01");
-    assert!(matches!(verify(&signed(&b)).unwrap_err(), CatalogueError::Shape(_)));
+    assert!(matches!(
+        verify(&signed(&b)).unwrap_err(),
+        CatalogueError::Shape(_)
+    ));
 }
 
 #[test]
@@ -177,16 +218,25 @@ fn only_version_1_and_integers() {
     // A float cannot be canonicalised, so it cannot be signed or checked.
     let mut env = sign_with(&golden_body(), &key(0x7001));
     env["rounds"][0]["loraRank"] = json!(16.0);
-    assert!(matches!(verify(&serde_json::to_vec(&env).unwrap()).unwrap_err(), CatalogueError::NotCanonical(_)));
+    assert!(matches!(
+        verify(&serde_json::to_vec(&env).unwrap()).unwrap_err(),
+        CatalogueError::NotCanonical(_)
+    ));
 }
 
 #[test]
 fn stale_or_future_catalogue_refused() {
     let b = signed(&golden_body());
     assert!(verify_catalogue(&b, OPERATOR, ISSUED + MAX_AGE_SECS).is_ok());
-    assert_eq!(verify_catalogue(&b, OPERATOR, ISSUED + MAX_AGE_SECS + 1).unwrap_err(), CatalogueError::Stale);
+    assert_eq!(
+        verify_catalogue(&b, OPERATOR, ISSUED + MAX_AGE_SECS + 1).unwrap_err(),
+        CatalogueError::Stale
+    );
     assert!(verify_catalogue(&b, OPERATOR, ISSUED - MAX_FUTURE_SECS).is_ok());
-    assert_eq!(verify_catalogue(&b, OPERATOR, ISSUED - MAX_FUTURE_SECS - 1).unwrap_err(), CatalogueError::FromFuture);
+    assert_eq!(
+        verify_catalogue(&b, OPERATOR, ISSUED - MAX_FUTURE_SECS - 1).unwrap_err(),
+        CatalogueError::FromFuture
+    );
     assert!(CatalogueError::Stale.reason().contains("clock"));
 }
 
@@ -209,7 +259,10 @@ fn entry_fields_are_checked_even_when_signed() {
     }
     let mut b = golden_body();
     b["rounds"][0]["groupHash"] = json!(format!("0x{}", "ee".repeat(32)));
-    assert!(verify(&signed(&b)).is_err(), "a cooperative round with a groupHash");
+    assert!(
+        verify(&signed(&b)).is_err(),
+        "a cooperative round with a groupHash"
+    );
     let mut b = golden_body();
     let dup = b["rounds"][0].clone();
     b["rounds"].as_array_mut().unwrap().push(dup);
@@ -219,7 +272,10 @@ fn entry_fields_are_checked_even_when_signed() {
 #[test]
 fn free_text_title_bounded_and_control_chars_stripped() {
     let mut b = golden_body();
-    b["rounds"][0]["title"] = json!(format!("  A\u{7}B\u{202e}C\u{200f}\n{}  ", "x".repeat(300)));
+    b["rounds"][0]["title"] = json!(format!(
+        "  A\u{7}B\u{202e}C\u{200f}\u{200b}\u{feff}\u{2028}\n{}  ",
+        "x".repeat(300)
+    ));
     let c = verify(&signed(&b)).expect("verified");
     let t = &c.rounds[0].title;
     assert!(t.starts_with("ABC"), "{t:?}");
@@ -227,7 +283,10 @@ fn free_text_title_bounded_and_control_chars_stripped() {
     assert!(!t.chars().any(|ch| ch.is_control() || is_bidi_control(ch)));
     let mut b = golden_body();
     b["rounds"][0]["title"] = json!("\u{7}\u{202e} ");
-    assert!(verify(&signed(&b)).is_err(), "a title with nothing left to show");
+    assert!(
+        verify(&signed(&b)).is_err(),
+        "a title with nothing left to show"
+    );
 }
 
 #[test]
@@ -241,10 +300,19 @@ fn group_rounds_listed_only_for_member_groups() {
     let coop = format!("0x{}", "11".repeat(32));
     let group = format!("0x{}", "22".repeat(32));
     assert_eq!(ids(rounds_for_member(&c, &[])), vec![coop.clone()]);
-    assert_eq!(ids(rounds_for_member(&c, &["cd".repeat(32)])), vec![coop.clone()]);
-    assert_eq!(ids(rounds_for_member(&c, &[mls.clone()])), vec![coop.clone(), group.clone()]);
+    assert_eq!(
+        ids(rounds_for_member(&c, &["cd".repeat(32)])),
+        vec![coop.clone()]
+    );
+    assert_eq!(
+        ids(rounds_for_member(&c, std::slice::from_ref(&mls))),
+        vec![coop.clone(), group.clone()]
+    );
     // The raw group id is not its hash: a member cannot match by listing the hash itself.
-    assert_eq!(ids(rounds_for_member(&c, &[gh[2..].to_string()])), vec![coop]);
+    assert_eq!(
+        ids(rounds_for_member(&c, &[gh[2..].to_string()])),
+        vec![coop]
+    );
 }
 
 /// Property, enumerated (256 seeded cases, a fixed xorshift stream): canonical JSON is a fixed
@@ -268,8 +336,15 @@ fn catalogue_roundtrip_canonical_json() {
         let mut keys: Vec<(String, Value)> = b.as_object().unwrap().clone().into_iter().collect();
         keys.reverse();
         let shuffled = Value::Object(keys.into_iter().collect());
-        assert_eq!(canonical_json(&shuffled).expect("shuffled"), c, "case {case}");
+        assert_eq!(
+            canonical_json(&shuffled).expect("shuffled"),
+            c,
+            "case {case}"
+        );
         let env = sign_with(&b, &key(0x7001));
-        assert!(verify(&serde_json::to_vec(&env).unwrap()).is_ok(), "case {case}");
+        assert!(
+            verify(&serde_json::to_vec(&env).unwrap()).is_ok(),
+            "case {case}"
+        );
     }
 }
