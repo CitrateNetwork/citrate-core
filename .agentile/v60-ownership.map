@@ -81,6 +81,7 @@ create:l0 src/bridge/sim/l*.ts
 create:l0 src/shell/state/l*.ts
 create:l0 src/shell/actions/l*/**
 create:l0 src/shell/routes/l*.tsx
+create:l0 src/shell/launch/l*.ts
 create:l0 ci/characterization.d/l*.json
 l0 src-tauri/src/commands/l0.rs
 l0 src-tauri/src/lanes/l0/**
