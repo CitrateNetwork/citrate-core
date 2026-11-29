@@ -801,7 +801,15 @@ export async function runCheck(opts) {
                 else withBase = j.base.rev;
               }
               if (!rc.reachable) { errors.push(`cannot tell whether ${rev.slice(0, 12)} is on citrate-chain main or a pin/* branch: the recompute has no reachability check (fail closed)`); ok = false; }
-              else if (!(await rc.reachable(rev))) { errors.push(`${rev.slice(0, 12)} is not on citrate-chain main or a pin/* branch (a pull request head or an unmerged commit cannot be pinned)`); ok = false; }
+              else {
+                // "main": on the first-parent history of chain main. "pin": only on a pin/* branch,
+                // which citrate-chain does not protect, so it counts only when the base already lists
+                // it as a per-target node rev (98c513ec, the Windows node). Anything else is refused.
+                const where = await rc.reachable(rev);
+                const baseTargets = Object.values(baseNode?.target_revs || {}).map((v) => (v && typeof v === "object" ? v.rev : v));
+                if (where === "pin" && !baseTargets.includes(rev)) { errors.push(`${rev.slice(0, 12)} is only on a citrate-chain pin/* branch and the base lists it in no target_revs (pin/* is unprotected; land it on chain main)`); ok = false; }
+                else if (where !== "main" && where !== "pin") { errors.push(`${rev.slice(0, 12)} is not on citrate-chain main or a pin/* branch (a pull request head or an unmerged commit cannot be pinned)`); ok = false; }
+              }
               const r = ok ? await fpRecompute(rev, withBase) : null;
               if (ok && (!r || r.code !== 0 || !r.json)) errors.push(`cannot recompute the source fingerprint of ${rev.slice(0, 12)} (exit ${r ? r.code : "none"}${r && r.code === 3 ? ": the citrate-chain clone does not have the rev" : ""}): ${clean(r?.stderr || "").slice(0, 160)} (fail closed)`);
               else if (ok) {
@@ -809,7 +817,7 @@ export async function runCheck(opts) {
                 const want = { ...r.json }, got = { ...j };
                 delete want.$comment; delete got.$comment;
                 for (const k of [...new Set([...Object.keys(want), ...Object.keys(got)])].sort()) {
-                  if (!(k in want)) { errors.push(`evidence ${dir}${f}: key ${clean(k)} is not the recomputed output's (the tool does not print it)`); continue; }
+                  if (!Object.hasOwn(want, k)) { errors.push(`evidence ${dir}${f}: key ${clean(k)} is not the recomputed output's (the tool does not print it)`); continue; }
                   if (k === "base" && want.base && got.base && typeof got.base === "object") {
                     for (const bk of [...new Set([...Object.keys(want.base), ...Object.keys(got.base)])].sort()) {
                       if (canonical(got.base[bk]) !== canonical(want.base[bk])) errors.push(`evidence ${dir}${f}: base.${clean(bk)} ${clean(canonical(got.base[bk]) ?? "(missing)").slice(0, 80)} is not the recomputed ${clean(canonical(want.base[bk]) ?? "(missing)").slice(0, 80)}`);
@@ -1093,6 +1101,7 @@ const readJsonFile = (f) => JSON.parse(fs.readFileSync(f, "utf8"));
 export function toolRecompute(o, root) {
   const need = (k) => { if (!o[k]) throw new UsageError(`--${k.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)} is required with the recompute flags`); return o[k]; };
   let cloned = false;
+  let firstParent = null;
   const chain = () => {
     const dir = need("chain");
     if (cloned || fs.existsSync(path.join(dir, ".git"))) { cloned = true; return dir; }
@@ -1115,13 +1124,20 @@ export function toolRecompute(o, root) {
     bench: (dirs) => py([need("benchTool"), "check", ...dirs]),
     // On citrate-chain main, or on a pin/* branch (98c513ec, the Windows node, is on
     // pin/windows-0.5.9-node). Branches take a push to the chain repo; a fork PR head does not.
+    // "main" when the rev is on the first-parent history of main (a pre-squash merge's second parent,
+    // an unreviewed PR-branch commit, is not), "pin" when it is only on a pin/* branch, else false.
     reachable: (rev) => {
       if (!/^[0-9a-f]{40}$/.test(rev)) return false;
       const dir = chain();
+      if (firstParent === null) {
+        const r = spawnSync("git", ["-C", dir, "rev-list", "--first-parent", "refs/remotes/origin/main"], { encoding: "utf8", maxBuffer: 256 * 1024 * 1024 });
+        if (r.status !== 0) throw new Error("cannot list citrate-chain main's first-parent history (fail closed)");
+        firstParent = new Set(r.stdout.split("\n").filter(Boolean));
+      }
+      if (firstParent.has(rev)) return "main";
       const isAnc = (ref) => spawnSync("git", ["-C", dir, "merge-base", "--is-ancestor", rev, ref], { stdio: "ignore" }).status === 0;
-      if (isAnc("refs/remotes/origin/main")) return true;
       const pins = spawnSync("git", ["-C", dir, "for-each-ref", "--format=%(refname)", "refs/remotes/origin/pin/"], { encoding: "utf8" }).stdout || "";
-      return pins.split("\n").filter(Boolean).some(isAnc);
+      return pins.split("\n").filter(Boolean).some(isAnc) ? "pin" : false;
     },
   };
 }

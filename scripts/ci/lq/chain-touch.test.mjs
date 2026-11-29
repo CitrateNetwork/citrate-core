@@ -130,7 +130,7 @@ function honestRecompute(dir) {
       const b = rec(base);
       return { code: 0, json: { ...out, base: own && own.rev === base ? own : { rev: base, rules_fp: b?.rules_fp, node_fp: b?.node_fp, rules_equal: b?.rules_fp === r.rules_fp, node_equal: b?.node_fp === r.node_fp } } };
     },
-    reachable: () => true,
+    reachable: () => "main",
     bench: () => ({ code: 0, stderr: "" }),
   };
 }
@@ -1655,7 +1655,7 @@ describe("lq / chain-touch: evidence is recomputed with the default branch's too
   it("a pinned rev not on chain main or a pin/* branch is refused", async () => {
     const dir = fixture();
     const head = repin(dir, "rules-1");
-    const r = await check(dir, ct(head, { recompute: { ...honestRecompute(dir), reachable: (rev) => rev !== NEW_REV } }));
+    const r = await check(dir, ct(head, { recompute: { ...honestRecompute(dir), reachable: (rev) => (rev !== NEW_REV ? "main" : false) } }));
     expect(r.ok).toBe(false);
     expect(r.errors.join("\n")).toMatch(/72c8e029b958 is not on citrate-chain main or a pin\/\* branch/);
   });
