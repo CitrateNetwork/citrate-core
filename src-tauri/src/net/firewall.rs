@@ -193,14 +193,53 @@ pub(crate) struct WinRule {
     pub enabled: bool,
     pub inbound: bool,
     pub allow: bool,
+    /// `Profiles:` as printed (`Private`, `Domain,Private,Public`, `Any`).
+    pub profiles: String,
 }
 
-/// A `ufw` rule line: port range, protocol (None = both), allow or deny.
+impl WinRule {
+    /// The rule applies on a Private network (the profile the guidance asks for).
+    fn covers_private(&self) -> bool {
+        self.profiles
+            .split(',')
+            .map(str::trim)
+            .any(|p| p == "Private" || p == "Any" || p == "All")
+    }
+}
+
+/// What an inbound `ufw` rule line does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum UfwKind {
+    /// `ALLOW IN` or `LIMIT IN` (an allow with rate limiting).
+    Allow,
+    /// `DENY IN` or `REJECT IN`.
+    Deny,
+    /// A rule line this reader does not understand (an app profile, `Anywhere`, an interface rule,
+    /// an unknown action or target). It may decide any port, so it never lets one read allowed.
+    Opaque,
+}
+
+/// An inbound `ufw` rule line: its ports (a list of ranges), protocol (None = both) and kind.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct UfwRule {
-    pub ports: (u16, u16),
+    pub ports: Vec<(u16, u16)>,
     pub proto: Option<Proto>,
-    pub allow: bool,
+    pub kind: UfwKind,
+}
+
+impl UfwRule {
+    fn opaque() -> Self {
+        Self {
+            ports: Vec::new(),
+            proto: None,
+            kind: UfwKind::Opaque,
+        }
+    }
+
+    fn matches(&self, port: u16, proto: Proto) -> bool {
+        self.proto.is_none_or(|x| x == proto)
+            && self.ports.iter().any(|(a, b)| *a <= port && port <= *b)
+    }
 }
 
 /// `ufw status verbose`, as read.
@@ -298,6 +337,7 @@ pub(crate) fn parse_windows_rules(text: &str) -> Vec<WinRule> {
             "Direction" => cur.iter_mut().for_each(|r| r.inbound = v == "In"),
             "Program" => cur.iter_mut().for_each(|r| r.program = v.to_string()),
             "Action" => cur.iter_mut().for_each(|r| r.allow = v == "Allow"),
+            "Profiles" => cur.iter_mut().for_each(|r| r.profiles = v.to_string()),
             _ => {}
         }
     }
@@ -305,40 +345,64 @@ pub(crate) fn parse_windows_rules(text: &str) -> Vec<WinRule> {
     out
 }
 
+/// One line of the rules table. `None`: a line that says nothing about inbound traffic on this
+/// machine's IPv4 rules (a `(v6)` copy, an `OUT` or `FWD` rule). Anything else that is not
+/// understood is [`UfwKind::Opaque`].
 fn parse_ufw_rule(line: &str) -> Option<UfwRule> {
-    let mut it = line.split_whitespace();
-    let target = it.next()?;
     if line.contains("(v6)") {
-        // The v6 copy of a v4 rule says nothing new for these hints.
         return None;
     }
-    let allow = match it.next()? {
-        "ALLOW" => true,
-        "DENY" | "REJECT" => false,
-        _ => return None,
+    let t: Vec<&str> = line.split_whitespace().collect();
+    let Some(target) = t.first().copied() else {
+        return None;
+    };
+    // `30303/tcp on eth0 DENY IN Anywhere`: an interface rule applies to one interface only.
+    let (action, dir) = if t.get(1) == Some(&"on") {
+        (t.get(3).copied(), t.get(4).copied())
+    } else {
+        (t.get(1).copied(), t.get(2).copied())
+    };
+    match dir {
+        Some("OUT") | Some("FWD") => return None,
+        _ => {}
+    }
+    if t.get(1) == Some(&"on") {
+        return Some(UfwRule::opaque());
+    }
+    let kind = match action {
+        Some("ALLOW") | Some("LIMIT") => UfwKind::Allow,
+        Some("DENY") | Some("REJECT") => UfwKind::Deny,
+        _ => return Some(UfwRule::opaque()),
     };
     let (ports, proto) = match target.split_once('/') {
         Some((p, "tcp")) => (p, Some(Proto::Tcp)),
         Some((p, "udp")) => (p, Some(Proto::Udp)),
-        Some(_) => return None,
+        Some(_) => return Some(UfwRule::opaque()),
         None => (target, None),
     };
-    let ports = match ports.split_once(':') {
-        Some((a, b)) => (a.parse().ok()?, b.parse().ok()?),
-        None => {
-            let p = ports.parse().ok()?;
-            (p, p)
+    let mut ranges = Vec::new();
+    for part in ports.split(',') {
+        let r = match part.split_once(':') {
+            Some((a, b)) => a.parse().ok().zip(b.parse().ok()),
+            None => part.parse().ok().map(|p| (p, p)),
+        };
+        match r {
+            Some(r) => ranges.push(r),
+            // An app profile name (`OpenSSH`), `Anywhere`, or anything else.
+            None => return Some(UfwRule::opaque()),
         }
-    };
+    }
     Some(UfwRule {
-        ports,
+        ports: ranges,
         proto,
-        allow,
+        kind,
     })
 }
 
 pub(crate) fn parse_ufw(text: &str) -> Ufw {
     let mut u = Ufw::default();
+    // Rule lines follow the `--  ------  ----` header.
+    let mut in_rules = false;
     for line in text.lines() {
         let l = line.trim();
         if let Some(s) = l.strip_prefix("Status:") {
@@ -356,8 +420,12 @@ pub(crate) fn parse_ufw(text: &str) -> Ufw {
                 } else {
                     None
                 };
-        } else if let Some(r) = parse_ufw_rule(l) {
-            u.rules.push(r);
+        } else if l.starts_with("--") {
+            in_rules = true;
+        } else if in_rules && !l.is_empty() {
+            if let Some(r) = parse_ufw_rule(l) {
+                u.rules.push(r);
+            }
         }
     }
     u
@@ -399,15 +467,19 @@ fn windows_state(rules: &[WinRule], path: Option<&Path>) -> FwState {
         if !r.allow {
             return FwState::Blocked;
         }
-        state = FwState::Allowed;
+        // An allow only for Public or Domain does not let the program in on a Private network.
+        if r.covers_private() {
+            state = FwState::Allowed;
+        }
     }
     state
 }
 
 /// ufw decides each port by the first listed rule that matches it (protocol and port), else the
-/// default incoming policy. A range is allowed only when every port in it is allowed, blocked when
-/// any port is blocked, and unknown otherwise; so a rule covering part of a range never makes the
-/// whole range read as allowed.
+/// default incoming policy. A rule this reader does not understand ([`UfwKind::Opaque`]) listed
+/// before the deciding rule may have decided it instead: then an allow or an allowing default reads
+/// unknown, and a deny stays blocked. A range is allowed only when every port in it is allowed,
+/// blocked when any port is blocked, and unknown otherwise.
 fn ufw_state(u: &Ufw, port: PortSpec, proto: Proto) -> FwState {
     match u.active {
         Some(false) => return FwState::Allowed,
@@ -422,14 +494,25 @@ fn ufw_state(u: &Ufw, port: PortSpec, proto: Proto) -> FwState {
     let (lo, hi) = port.bounds();
     let mut all_allowed = true;
     for p in lo..=hi {
-        let first = u
-            .rules
-            .iter()
-            .find(|r| r.proto.is_none_or(|x| x == proto) && r.ports.0 <= p && p <= r.ports.1);
-        let state = match first {
-            Some(r) if r.allow => FwState::Allowed,
-            Some(_) => FwState::Blocked,
-            None => default,
+        let mut opaque_before = false;
+        let mut decided = None;
+        for r in &u.rules {
+            match r.kind {
+                UfwKind::Opaque => opaque_before = true,
+                UfwKind::Allow if r.matches(p, proto) => {
+                    decided = Some(FwState::Allowed);
+                    break;
+                }
+                UfwKind::Deny if r.matches(p, proto) => {
+                    decided = Some(FwState::Blocked);
+                    break;
+                }
+                _ => {}
+            }
+        }
+        let state = match decided.unwrap_or(default) {
+            FwState::Allowed if opaque_before => FwState::Unknown,
+            s => s,
         };
         match state {
             FwState::Blocked => return FwState::Blocked,
