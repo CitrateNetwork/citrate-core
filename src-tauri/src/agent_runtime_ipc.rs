@@ -106,11 +106,13 @@ impl Launch {
     }
 }
 
-/// Refuses a `NODE_*` variable (any case) for a Node agent other than Core's own `NODE_OPTIONS`:
-/// `NODE_OPTIONS`, `NODE_PATH` and the rest steer what the pinned runtime loads.
-fn check_node_env(id: &str, env: &[(String, String)], ours: &str) -> Result<(), String> {
+/// Refuses a `NODE_*` variable (any case) for a Node agent other than Core's own `NODE_OPTIONS`
+/// (`ours`; `None` refuses every one): `NODE_OPTIONS`, `NODE_PATH` and the rest steer what the
+/// pinned runtime loads.
+fn check_node_env(id: &str, env: &[(String, String)], ours: Option<&str>) -> Result<(), String> {
     match env.iter().find(|(k, v)| {
-        k.to_ascii_uppercase().starts_with("NODE_") && !(k == "NODE_OPTIONS" && v == ours)
+        k.to_ascii_uppercase().starts_with("NODE_")
+            && !(k == "NODE_OPTIONS" && Some(v.as_str()) == ours)
     }) {
         Some((k, _)) => Err(format!(
             "{id}: {k} would steer the pinned Node runtime; NODE_* variables are refused"
@@ -315,7 +317,7 @@ fn prepare_launch_unchecked(
             }
         };
     if node_env.is_some() {
-        check_node_env(id, &row.env, "")?;
+        check_node_env(id, &row.env, None)?;
     }
     args.extend(row.args.clone());
     let spec = AgentSpec {
@@ -363,7 +365,7 @@ fn prepare_launch_unchecked(
             env.retain(|(n, _)| !n.eq_ignore_ascii_case(k));
             env.push((k.to_string(), v));
         }
-        check_node_env(id, &env, opts)?;
+        check_node_env(id, &env, Some(opts))?;
     }
     agent_auth::check_env(&env).map_err(|e| e.to_string())?;
     agent_auth::check_argv(&launch.spec.args).map_err(|e| e.to_string())?;

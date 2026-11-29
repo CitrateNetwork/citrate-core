@@ -191,6 +191,14 @@ fn make_dir(p: &Path) -> Result<(), String> {
     set_mode(p, &meta(p)?, 0o755)
 }
 
+/// A fresh suffix for a staging name (with the pid, never reused by a later install or removal).
+fn nanos() -> u128 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or_default()
+}
+
 /// Holds the install lock (one install or removal at a time) until dropped.
 struct InstallLock {
     _file: std::fs::File,
@@ -378,6 +386,8 @@ impl InstallLayout {
     /// Starts an install of `dir` (from [`Self::agent_dir`] or [`Self::runtime_dir`]): takes the
     /// install lock, makes the shared parents, and answers a fresh staging folder under
     /// `<root>/.staging`. A staging folder left by a crash is never reused and blocks nothing.
+    /// The lock is held until the [`Staging`] is committed, aborted or dropped, so a second
+    /// `begin` (in any thread or process) waits for it: never hold two at once.
     pub fn begin(&self, dir: &Path) -> Result<Staging, String> {
         let parts = self.parts(dir)?;
         let lock = self.open_root()?;
@@ -388,16 +398,12 @@ impl InstallLayout {
         }
         let staging = self.root.join(STAGING);
         Self::plain_dir(&staging)?;
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or_default();
         let name = parts
             .iter()
             .map(|s| s.to_string_lossy())
             .collect::<Vec<_>>()
             .join("-");
-        let tmp = staging.join(format!("{name}-{}-{nanos}", std::process::id()));
+        let tmp = staging.join(format!("{name}-{}-{}", std::process::id(), nanos()));
         make_dir(&tmp)?;
         Ok(Staging {
             tmp,
@@ -425,7 +431,11 @@ impl InstallLayout {
             .map(|s| s.to_string_lossy())
             .collect::<Vec<_>>()
             .join("-");
-        let tmp = staging.join(format!("removing-{name}-{}", std::process::id()));
+        let tmp = staging.join(format!(
+            "removing-{name}-{}-{}",
+            std::process::id(),
+            nanos()
+        ));
         std::fs::rename(dir, &tmp).map_err(io(dir))?;
         remove_tree(&tmp)
     }
@@ -566,6 +576,18 @@ fn seal_tree(top: &Path, p: &Path) -> Result<(), String> {
     }
     if !ft.is_file() {
         return Err(format!("{} is not a file or folder; refused", p.display()));
+    }
+    // The mode is set through the inode, so a second name elsewhere would change too.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        if m.nlink() != 1 {
+            return Err(format!(
+                "{} has {} hard links; refused",
+                p.display(),
+                m.nlink()
+            ));
+        }
     }
     set_mode(p, &m, if is_exec(&m) { 0o555 } else { 0o444 })
 }
