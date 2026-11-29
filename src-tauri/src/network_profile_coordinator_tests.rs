@@ -4,22 +4,29 @@
 
 const ADDR: &str = "0x2655D9fbbe599e75ff6e53790f99ebc9a20c93bf";
 
-/// The embedded profiles with `coordinator` spliced into the active profile (`null` = no key).
-fn with_coordinator(coordinator: &str) -> NetworkProfile {
+/// The embedded profiles with `"flCoordinator": <coordinator>` spliced into every profile that
+/// names the 40204 address book (the active one among them); `None` = no key at all.
+fn with_coordinator_json(coordinator: Option<&str>) -> NetworkProfile {
     let marker = "\"addressBook\": \"addresses/40204.json\"";
-    let json = if coordinator == "null" {
-        PROFILES_JSON.to_string()
-    } else {
+    let json = if let Some(coordinator) = coordinator {
         PROFILES_JSON.replace(marker, &format!("\"flCoordinator\": {coordinator},\n{marker}"))
+    } else {
+        PROFILES_JSON.to_string()
     };
     let (active, all) = parse(&json).expect("parses");
     all.into_iter().find(|p| p.id == active).expect("active")
 }
 
+fn with_coordinator(coordinator: &str) -> NetworkProfile {
+    with_coordinator_json(Some(coordinator))
+}
+
 #[test]
 fn a_profile_without_a_coordinator_parses_as_none_with_the_pending_reason() {
-    let p = with_coordinator("null");
+    let p = with_coordinator_json(None);
     assert_eq!(p.fl_coordinator, None);
+    // An explicit null reads the same as no key.
+    assert_eq!(with_coordinator("null").fl_coordinator, None);
     assert_eq!(p.fl_coordinator(), Err(FL_COORDINATOR_PENDING.to_string()));
     assert_eq!(
         FL_COORDINATOR_PENDING,
@@ -56,31 +63,48 @@ fn a_malformed_coordinator_is_refused() {
         let json = PROFILES_JSON.replace(marker, &format!("\"flCoordinator\": {bad},\n{marker}"));
         assert!(matches!(parse(&json), Err(ProfileError::Malformed(_))), "{bad}");
     }
-    // Values that only look set are refused by the accessor.
-    for (url, operator, address) in [
-        ("http://c.example.org", "x", ADDR),
-        ("https://", "x", ADDR),
-        ("https://c.example.org", " ", ADDR),
-        ("https://c.example.org", "x", "0x1234"),
-        ("https://c.example.org", "x", "0x0000000000000000000000000000000000000000"),
+    // Values that only look set are refused by the accessor, naming the field.
+    for (url, operator, address, field) in [
+        ("http://c.example.org", "x", ADDR, "url"),
+        ("https://", "x", ADDR, "url"),
+        ("https://@c.example.org", "x", ADDR, "url"),
+        ("https://user:pw@c.example.org", "x", ADDR, "url"),
+        ("https://c.example.org:99999", "x", ADDR, "url"),
+        ("https://:443", "x", ADDR, "url"),
+        ("https://c.example.org/?q=1", "x", ADDR, "url"),
+        ("https://c.example.org/#f", "x", ADDR, "url"),
+        ("https://c.example.org/\\u0000", "x", ADDR, "url"),
+        ("https://c.example.org\\\\x", "x", ADDR, "url"),
+        ("https://ex\\u00e4mple.org", "x", ADDR, "url"),
+        ("https://c.example.org", " ", ADDR, "operator"),
+        ("https://c.example.org", "Citrate\\u202e Inc.", ADDR, "operator"),
+        ("https://c.example.org", "Citrate\\u0007", ADDR, "operator"),
+        ("https://c.example.org", "x", "0x1234", "operatorAddress"),
+        ("https://c.example.org", "x", "0x0000000000000000000000000000000000000000", "operatorAddress"),
     ] {
         let p = with_coordinator(&format!(
             r#"{{"url": "{url}", "operator": "{operator}", "operatorAddress": "{address}"}}"#
         ));
-        assert!(p.fl_coordinator().is_err(), "{url} {operator:?} {address}");
+        let err = p.fl_coordinator().expect_err(url);
+        assert!(err.contains(&format!("flCoordinator.{field}")), "{url} {operator:?} {address}: {err}");
     }
 }
 
 #[test]
 fn the_accessor_is_the_only_exported_path() {
     let src = include_str!("network_profile.rs");
-    let field = src
+    // The field inside `pub struct NetworkProfile { .. }` (not the private raw struct's).
+    let start = src.find("pub struct NetworkProfile {").expect("the struct");
+    let body = &src[start..start + src[start..].find("\n}").expect("its end")];
+    let fields: Vec<&str> = body
         .lines()
-        .find(|l| l.trim_start().contains("fl_coordinator: Option<FlCoordinator>"))
-        .expect("the field exists");
+        .filter(|l| l.contains("fl_coordinator:"))
+        .collect();
+    assert_eq!(fields.len(), 1, "{fields:?}");
     assert!(
-        !field.trim_start().starts_with("pub"),
-        "the field stays private: {field}"
+        !fields[0].trim_start().starts_with("pub"),
+        "the field stays private: {}",
+        fields[0]
     );
     assert!(src.contains("pub fn fl_coordinator(&self) -> Result<FlCoordinator, String>"));
     assert!(src.contains("pub fn active_fl_coordinator() -> Result<FlCoordinator, String>"));
