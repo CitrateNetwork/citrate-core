@@ -54,11 +54,15 @@ named action is never taken, unless the module marks it `\* COVERAGE-EXEMPT:`.
 `python3 src-tauri/formal/tlc_expect.py --self-test` checks both scripts. Set `TLA_JAR_SHA256` to
 pin the jar.
 
-CI (`.github/workflows/tla-models.yml`, SCL-S13.4) runs `tlc_expect.py --all`: every spec with a
-config that carries an `EXPECT` line, on tla2tools.jar v1.7.4 (TLC 2.19) pinned by SHA-256. A named
-spec with no configs, or a config of a checked spec without an `EXPECT` line, fails before TLC runs.
-The job also runs the self-tests and the frame lint over every module here. To bump TLC, change
-`TLA_VERSION` and `TLA_JAR_SHA256` together after a local run of the full suite.
+CI (`.github/workflows/tla-models.yml`, SCL-S13.4, LQ-WP09) checks every spec with a config that
+carries an `EXPECT` line, on tla2tools.jar v1.7.4 (TLC 2.19) pinned by SHA-256. A plan job runs the
+self-tests, the frame lint over every module here and `tlc_expect.py --plan-only` (a named spec
+with no configs, or a config of a checked spec without an `EXPECT` line or with a directive that
+does not resolve, fails before TLC runs). It then picks the specs the change touches from the
+code-path map below (`--select`), and one job per spec runs them. A pull request, a push and a
+merge group run the default tier; the nightly schedule and a manual run add `TIER: nightly`
+configs. To bump TLC, change `TLA_VERSION` and `TLA_JAR_SHA256` together after a local run of the
+full suite.
 
 `scripts/run-tlc.sh <Spec> all` exits non-zero for these two specs by design (mutants and
 witnesses fail); use `tlc_expect.py` for them.
@@ -79,6 +83,35 @@ rest. The spec text is unchanged; the config carries the patch:
 `tlc_expect.py --all-specs` checks every module in this directory: a module either has configs,
 each with an `EXPECT` line, or is checked through a module that `EXTENDS` it and has them
 (`MCDeviceLinkShare` for `DeviceLinkShare`). Anything else fails before TLC runs.
+### Code-path map: which change runs which model (LQ-WP09)
+
+A pull request or merge group that changes a spec's own files (`<Spec>.tla`, `<Spec>.cfg`,
+`<Spec>_*.cfg`) or a source file in its row runs that spec's configs. A change to `tlc_expect.py`,
+`tla_frame_lint.py`, any other file here except this README, or `tla-models.yml` runs every spec.
+The scheduled run checks every spec, `TIER: nightly` configs included. `tlc_expect.py --self-test`
+fails if a module has no row, a row names a file that does not exist, or `tla-models.yml` does not
+list a row's file in its `pull_request` and `push` paths. The lane is the one that reviews the
+spec's `EXPECT` lines (LQ-WP09 step 4).
+
+<!-- tla-code-paths:begin -->
+| Spec | Mirrored source | Lane |
+|---|---|---|
+| `AgentLoop` | `src/agent/sidecarProvider.ts` (the loop itself is `citrate-agent-loop` in citrate-agent-runtime; LQ-WP10) | L1 |
+| `AnchorSettle` | `src-tauri/src/chain_agent.rs`, `kit/src/ceremony/anchor.rs` | L0 |
+| `AppExitCoordinator` | `src-tauri/src/lib.rs` (the exit arms; the coordinator is not in code yet, SCL-S12) | L0 |
+| `ComponentSwap` | `components/src/install.rs`, `components/src/manifest.rs` | L0 |
+| `ConsentGate` | `src-tauri/src/telemetry.rs` | L2, L8 |
+| `DaemonBudget` | `src-tauri/src/daemons.rs`, `src/daemons/runner.ts`, `src/daemons/turn.ts` | L1 |
+| `DeployGate` | `src-tauri/src/deploy_gate.rs`, `src-tauri/src/contract_deploy.rs` | L2 |
+| `DeviceLinkShare` | `src-tauri/src/device_link_share.rs` | L7 |
+| `FlRoundGate` | `src-tauri/src/fl_rounds.rs` | L8 |
+| `MCDeviceLinkShare` | `src-tauri/src/device_link_share.rs` (the model of `DeviceLinkShare`) | L7 |
+| `MemoryPack` | `src-tauri/src/docs_ingest.rs`, `src-tauri/src/memory.rs` | L4 |
+| `ModelRouter` | `src/agent/modelRouter.ts` | L1, L5 |
+| `SidecarSupervisor` | `kit/src/supervisor.rs`, `src-tauri/src/node.rs` | L0 |
+| `SpendBudget` | `src-tauri/src/escalation.rs` | L2 |
+| `WebSigningBudget` | `kit/src/web_budget.rs`, `kit/src/siwe.rs`, `kit/src/ceremony.rs`, `src-tauri/src/web_budgets.rs`, `src-tauri/src/web_signin.rs` | L2 |
+<!-- tla-code-paths:end -->
 
 ## C1.0b invariants and the Rust tests they mirror
 

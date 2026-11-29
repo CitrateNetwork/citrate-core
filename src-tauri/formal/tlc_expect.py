@@ -34,7 +34,10 @@ Usage: python3 src-tauri/formal/tlc_expect.py <Spec> [<Spec> ...] [--markdown] [
        python3 src-tauri/formal/tlc_expect.py --all [--markdown]   (every spec with EXPECT configs)
        python3 src-tauri/formal/tlc_expect.py --all-specs [--markdown]
             (every module in the directory: each one has EXPECT configs of its own or is EXTENDed
-            by a module that has them, else the run fails before TLC)
+            by a module that has them, else the run fails before TLC; CI)
+       python3 src-tauri/formal/tlc_expect.py --all-specs --plan-only   (the checks before TLC only)
+       python3 src-tauri/formal/tlc_expect.py --select <file of changed paths>
+            (JSON list of the specs those changes run, from the code-path map in README.md)
        python3 src-tauri/formal/tlc_expect.py --self-test
 Env:   JAVA (default: Homebrew openjdk, then `java`), TLA_JAR (default ~/.tla/tla2tools.jar),
        TLA_JAR_SHA256 (optional: refuse to run unless the jar has this digest; CI pins it).
@@ -52,6 +55,7 @@ JAVA = os.environ.get("JAVA") or next(
     (c for c in ("/opt/homebrew/opt/openjdk/bin/java", shutil.which("java")) if c and os.path.exists(c)),
     "java")
 JAR = os.environ.get("TLA_JAR") or os.path.expanduser("~/.tla/tla2tools.jar")
+WORKFLOW = os.path.join(os.path.dirname(os.path.dirname(FORMAL)), ".github", "workflows", "tla-models.yml")
 
 
 def expectation(cfg_path):
@@ -286,7 +290,7 @@ def all_specs(formal=FORMAL):
     A module with configs runs them (plan() then requires an EXPECT line on each). A module with no
     config of its own is checked only through a module that EXTENDS or INSTANCEs it and has
     EXPECT configs (MCDeviceLinkShare for DeviceLinkShare); anything else is an error."""
-    mods = sorted(os.path.basename(f)[:-4] for f in glob.glob(os.path.join(formal, "*.tla")))
+    mods = modules(formal)
     owners = {cfg_spec(p, formal) for p in glob.glob(os.path.join(formal, "*.cfg"))} - {None}
     specs, errors = sorted(owners), []
     checked = set(discover_specs(formal))
@@ -295,6 +299,84 @@ def all_specs(formal=FORMAL):
             errors.append(f"{m}: no EXPECT config, and no checked module EXTENDS it "
                           "(--all-specs checks every module)")
     return specs, errors
+
+
+def modules(formal=FORMAL):
+    return sorted(os.path.basename(f)[:-4] for f in glob.glob(os.path.join(formal, "*.tla")))
+
+
+def code_paths(formal=FORMAL):
+    """The code-path map in README.md -> ({module: [repo paths]}, errors).
+
+    One row per module; each names at least one file that exists, relative to the repo root."""
+    repo = os.path.dirname(os.path.dirname(formal))
+    text = open(os.path.join(formal, "README.md")).read()
+    m = re.search(r"<!-- tla-code-paths:begin -->(.*?)<!-- tla-code-paths:end -->", text, re.S)
+    if not m:
+        return {}, ["code-path map: README.md has no tla-code-paths block"]
+    rows, errors = {}, []
+    for line in m.group(1).splitlines():
+        cells = [c.strip() for c in line.strip().strip("|").split("|")]
+        if len(cells) < 2 or not (sm := re.fullmatch(r"`(\w+)`", cells[0])):
+            continue
+        spec, paths = sm.group(1), [p for p in re.findall(r"`([^`]+)`", cells[1]) if "/" in p]
+        if spec in rows:
+            errors.append(f"code-path map: two rows for {spec}")
+        rows[spec] = paths
+        if not paths:
+            errors.append(f"code-path map: {spec} names no source file")
+        for p in paths:
+            if ".." in p.split("/") or not os.path.isfile(os.path.join(repo, p)):
+                errors.append(f"code-path map: {spec}: {p} is not a file in the repo")
+    mods = modules(formal)
+    errors += [f"code-path map: no row for {m}" for m in mods if m not in rows]
+    errors += [f"code-path map: {s} is not a module here" for s in rows if s not in mods]
+    return rows, errors
+
+
+def workflow_paths(path=WORKFLOW):
+    """tla-models.yml's `paths:` lists -> {"pull_request": set, "push": set} (absent: empty)."""
+    got, event, in_paths = {"pull_request": set(), "push": set()}, None, False
+    for line in open(path):
+        indent, item = len(line) - len(line.lstrip()), line.strip()
+        if not item or item.startswith("#"):
+            continue
+        if indent == 2 and item.endswith(":"):
+            event, in_paths = item[:-1], False
+        elif indent <= 2:
+            event, in_paths = None, False
+        elif event in got and indent == 4:
+            in_paths = item == "paths:"
+        elif event in got and in_paths and (m := re.fullmatch(r"- [\"']?([^\"']+)[\"']?", item)):
+            got[event].add(m.group(1))
+    return got
+
+
+def select(changed, formal=FORMAL):
+    """The specs a change runs: its own files, its mapped sources, or every spec for tooling.
+
+    Specs are the ones with EXPECT configs (`--all`); `--all-specs --plan-only` fails if any
+    module is not among them or checked through one of them."""
+    specs, mods = discover_specs(formal), modules(formal)
+    rows = code_paths(formal)[0]
+    runs = lambda m: {s for s in specs if s == m or m in extended(s, formal)}
+    out = set()
+    for p in changed:
+        if p == ".github/workflows/tla-models.yml":
+            return specs
+        if p.startswith("src-tauri/formal/"):
+            name = p[len("src-tauri/formal/"):]
+            if name == "README.md":
+                continue
+            stem, ext = os.path.splitext(name)
+            owner = stem if ext == ".tla" else cfg_spec(name, formal) if ext == ".cfg" else None
+            if owner not in mods or not runs(owner):
+                return specs  # tooling, or a module that is gone: run everything
+            out |= runs(owner)
+        for m, paths in rows.items():
+            if p in paths:
+                out |= runs(m)
+    return sorted(out)
 
 
 def plan_self_test():
@@ -330,7 +412,59 @@ def plan_self_test():
         good = any("M_Mut" in e for e in errors)
         ok = ok and good
         print(f"{'ok  ' if good else 'FAIL'} plan: a config of a checked spec with no EXPECT line: got {errors}")
-    return directive_self_test() and all_specs_self_test() and ok
+    return directive_self_test() and all_specs_self_test() and code_path_self_test() and ok
+
+
+def code_path_self_test():
+    ok = True
+    def check(name, good, got):
+        nonlocal ok
+        ok = ok and good
+        print(f"{'ok  ' if good else 'FAIL'} code paths: {name}: got {got}")
+    rows, errors = code_paths()
+    check("the code-path map names an existing source file per spec",
+          not errors and set(rows) == set(modules()) and all(rows.values()), errors or sorted(rows))
+    wf = workflow_paths()
+    missing = sorted({p for ps in rows.values() for p in ps} - (wf["pull_request"] & wf["push"]))
+    check("tla-models.yml lists every mapped file in its pull_request and push paths",
+          bool(rows) and not missing, missing)
+    with tempfile.TemporaryDirectory() as root:
+        d = os.path.join(root, "src-tauri", "formal")
+        os.makedirs(os.path.join(root, "src"))
+        os.makedirs(d)
+        w = lambda f, t: open(os.path.join(root, f), "w").write(t)
+        w("src/a.rs", "")
+        w("src/b.rs", "")
+        for m, body in (("A", ""), ("B", ""), ("Inner", ""), ("MCInner", "EXTENDS Inner\n")):
+            w(f"src-tauri/formal/{m}.tla", f"---- MODULE {m} ----\n{body}====\n")
+        for c in ("A", "A_MutM01", "B", "MCInner"):
+            w(f"src-tauri/formal/{c}.cfg", "\\* EXPECT: pass\n")
+        row = lambda m, p: f"| `{m}` | {p} | L0 |\n"
+        table = ("<!-- tla-code-paths:begin -->\n| Spec | Mirrored source | Lane |\n|---|---|---|\n"
+                 + row("A", "`src/a.rs` (see `citrate-x`)") + row("B", "`src/b.rs`")
+                 + row("Inner", "`src/b.rs`") + row("MCInner", "`src/b.rs`") + "<!-- tla-code-paths:end -->\n")
+        w("src-tauri/formal/README.md", table)
+        check("a complete map in a temp tree has no errors", code_paths(d)[1] == [], code_paths(d)[1])
+        cases = [
+            ("a mapped source runs its spec", ["src/a.rs"], ["A"]),
+            ("a source two rows name runs both, via the wrapper", ["src/b.rs"], ["B", "MCInner"]),
+            ("a mutant config runs its spec", ["src-tauri/formal/A_MutM01.cfg"], ["A"]),
+            ("an extended module runs its wrapper", ["src-tauri/formal/Inner.tla"], ["MCInner"]),
+            ("the README alone runs nothing", ["src-tauri/formal/README.md"], []),
+            ("an unmapped file runs nothing", ["src/c.rs", "docs/x.md"], []),
+            ("the runner runs every spec", ["src-tauri/formal/tlc_expect.py"], ["A", "B", "MCInner"]),
+            ("a deleted module runs every spec", ["src-tauri/formal/Gone.tla"], ["A", "B", "MCInner"]),
+            ("the workflow runs every spec", [".github/workflows/tla-models.yml"], ["A", "B", "MCInner"]),
+        ]
+        for name, changed, want in cases:
+            got = select(changed, d)
+            check(f"select: {name}", got == want, got)
+        w("src-tauri/formal/README.md", table.replace(row("B", "`src/b.rs`"), row("B", "`src/gone.rs`"))
+          .replace(row("Inner", "`src/b.rs`"), ""))
+        errors = code_paths(d)[1]
+        check("a row naming a missing file, and a module with no row, are errors",
+              any("src/gone.rs" in e for e in errors) and any("no row for Inner" in e for e in errors), errors)
+    return ok
 
 
 def all_specs_self_test():
@@ -429,6 +563,11 @@ def tlc_version():
 def main(argv):
     if argv == ["--self-test"]:
         return 0 if self_test() else 1
+    if argv[:1] == ["--select"] and len(argv) == 2:
+        # One changed path per line (the workflow's git diff) -> the specs to run, as JSON.
+        changed = [l.strip() for l in open(argv[1]) if l.strip()]
+        print(json.dumps(select(changed)))
+        return 0
     markdown = "--markdown" in argv
     nightly = "--tier" in argv
     if nightly:
@@ -453,6 +592,9 @@ def main(argv):
         print(f"PLAN {e}")
     if errors:
         return 1
+    if "--plan-only" in argv:
+        print(f"plan: {len(specs)} specs, {sum(len(v) for v in plans.values())} configs, no errors")
+        return 0
     pin = os.environ.get("TLA_JAR_SHA256")
     digest = hashlib.sha256(open(JAR, "rb").read()).hexdigest()
     if pin and digest != pin.lower():
