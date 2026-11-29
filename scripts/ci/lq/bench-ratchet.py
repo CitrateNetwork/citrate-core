@@ -133,7 +133,9 @@ def raw_facts(text):
     if not (loaded and dur and cool):
         raise Bad("the loaded-signers, measured duration or mode line is missing")
     idx = [int(x) for x in re.findall(r"^\s*signer\[(\d+)\] signed = \d+$", text, re.M)]
-    return {"session": s.group(1), "base12": s.group(2), "head12": s.group(3), "arm": s.group(4), "signers": int(s.group(5)),
+    addrs = re.findall(r"^\s*(0x[0-9a-fA-F]{40})\s+balance=\d+ wei\s+starting_nonce=\d+$", text, re.M)
+    samples = re.findall(r"^\s*sample\[\d+\] nonce=\d+ hash=(0x[0-9a-f]{64}) ", text, re.M)
+    return {"addresses": [a.lower() for a in addrs], "samples": samples, "session": s.group(1), "base12": s.group(2), "head12": s.group(3), "arm": s.group(4), "signers": int(s.group(5)),
             "round": int(s.group(6)), "loaded": int(loaded.group(1)), "indexes": idx, "duration_s": float(dur.group(1)),
             "rpc_url": cool.group(1), "cooldown_secs": int(cool.group(2))}
 
@@ -409,6 +411,8 @@ def provenance_errors(rec):
             errs.append(f"{arm} rev is not a full 40-hex rev")
     if rec.get("head") is not None and rec["head"].get("rev") == (rec.get("base") or {}).get("rev"):
         errs.append("base and head are the same rev: a compare record needs two")
+    if rec.get("head") is not None and rec["head"].get("sha256") == (rec.get("base") or {}).get("sha256"):
+        errs.append("base and head are the same binary (sha256): a compare record needs two builds")
     if rec.get("method", {}).get("bench_rev") != (rec.get("base") or {}).get("rev"):
         errs.append("method.bench_rev is not the base rev (bench-host.sh builds the harness from the base tree)")
     return errs
@@ -438,7 +442,7 @@ def raw_errors(d, rec):
     read = lambda f: open(os.path.join(rd, f), encoding="utf-8", errors="replace").read()  # noqa: E731
     base12 = str((rec.get("base") or {}).get("rev", ""))[:12]
     head12 = str((rec.get("head") or {}).get("rev", ""))[:12] or None
-    sessions = set()
+    sessions, fingerprints = set(), {}
     loads = start_loads(rd)
     m = rec.get("method", {})
     for r in rec["runs"]:
@@ -464,6 +468,16 @@ def raw_errors(d, rec):
         if diff:
             errs.append(f"run {name} differs from its raw file in {', '.join(diff)}")
         sessions.add(facts["session"])
+        # Each run funds fresh throwaway signers and prints sample tx hashes: no two runs share one.
+        if len(facts["addresses"]) != r["signers"] or len(set(facts["addresses"])) != r["signers"]:
+            errs.append(f"run {name}: {len(set(facts['addresses']))} distinct signer addresses listed, {r['signers']} signers")
+        if not facts["samples"]:
+            errs.append(f"run {name}: no sample transaction hashes")
+        for a in set(facts["addresses"]) | set(facts["samples"]):
+            if a in fingerprints and fingerprints[a] != name:
+                errs.append(f"run {name} shares signer address or transaction {a[:14]}... with {fingerprints[a]} (a copied run)")
+                break
+            fingerprints[a] = name
         if (facts["base12"], facts["head12"]) != (base12, head12):
             errs.append(f"run {name}: its key file is in session {facts['session']}, not one for base {base12}" + (f" and head {head12}" if head12 else " alone"))
         if (facts["arm"], facts["signers"], facts["round"]) != (r["arm"], r["signers"], r["round"]):
@@ -533,7 +547,7 @@ def progress_errors(text, rec):
 def check_dirs(dirs):
     """check_dir for each, and across them: no raw run file or session in two records."""
     errs = [e for d in dirs for e in check_dir(d)]
-    seen_sha, seen_session = {}, {}
+    seen_sha, seen_session, seen_fp = {}, {}, {}
     for d in dirs:
         try:
             rec = json.load(open(os.path.join(d, "bench.json")))
@@ -545,12 +559,18 @@ def check_dirs(dirs):
                 errs.append(f"{d}: run {r.get('file')} is the same raw file as one in another record ({seen_sha[sha]})")
             seen_sha.setdefault(sha, d)
             try:
-                sess = raw_facts(open(os.path.join(d, RAW_DIR, r.get("file", "")), encoding="utf-8", errors="replace").read())["session"]
+                facts = raw_facts(open(os.path.join(d, RAW_DIR, r.get("file", "")), encoding="utf-8", errors="replace").read())
             except (OSError, Bad):
                 continue
+            sess = facts["session"]
             if sess in seen_session and seen_session[sess] != d:
                 errs.append(f"{d}: session {sess} is also another record's ({seen_session[sess]})")
             seen_session.setdefault(sess, d)
+            for a in set(facts["addresses"]) | set(facts["samples"]):
+                if a in seen_fp and seen_fp[a] != d:
+                    errs.append(f"{d}: run {r.get('file')} shares signer address or transaction {a[:14]}... with another record ({seen_fp[a]})")
+                    break
+                seen_fp.setdefault(a, d)
     return errs
 
 
@@ -640,8 +660,11 @@ def summary_text(signers=4, tps=282.0, lat=3861.0, rejected=0, timeouts=0, gt=Tr
     delta = included if delta is None else delta
     sig = "".join(f"  signer[{i}] signed = 10\n" for i in range(signers))
     dur = included / tps if tps > 0 else 60.0
+    seed = hashlib.sha256(f"{session}/{arm}/{signers}/{rnd}".encode()).hexdigest()
+    addrs = "".join(f"  0x{hashlib.sha256(f'{seed}{i}'.encode()).hexdigest()[:40]}  balance=1 wei  starting_nonce=0\n" for i in range(signers))
+    samples = "".join(f"  sample[{i}] nonce=0 hash=0x{hashlib.sha256(f'{seed}s{i}'.encode()).hexdigest()} (len=103 bytes)\n" for i in range(3))
     return (f"preflight ok: chain_id = 1337\nloading signers from plaintext private-keys file: /root/swarm/{session}/keys-{arm}-{signers}-r{rnd}.txt\n"
-            f"loaded {signers} signer(s)\nworkload = simple_transfer\n\nstarting bench\n  rpc_url               = http://127.0.0.1:18745\n"
+            f"loaded {signers} signer(s)\n{addrs}workload = simple_transfer\n\nstarting bench\n  rpc_url               = http://127.0.0.1:18745\n"
             f"  target_tps            = 300\n  duration_secs         = 60\n  receipt_timeout_secs  = 60\n\n"
             f"mode               = Broadcast {{ rpc_url: \"http://127.0.0.1:18745\", concurrency_cap: 500, cooldown_secs: {cooldown} }}\n"
             f"duration           = {dur:.3f}s\nattempted          = {included}\n"
@@ -649,7 +672,7 @@ def summary_text(signers=4, tps=282.0, lat=3861.0, rejected=0, timeouts=0, gt=Tr
             f"{sig}-- broadcast --\n  rpc_accepted             = {included - rejected}\n  rpc_rejected             = {rejected}\n"
             f"  included                 = {included}\n  reverted                 = 0\n  inclusion_timeouts       = {timeouts}\n"
             f"  tracker_transport_errors = 0\n  avg_inclusion_latency_ms = {lat:.2f}\n  mined_nonce_delta_total  = {delta}\n"
-            f"  ground_truth_match       = {'true' if gt else 'false'}\n  included_tps             = {tps:.2f}\n")
+            f"  ground_truth_match       = {'true' if gt else 'false'}\n  included_tps             = {tps:.2f}\n{samples}")
 
 
 def run(arm, rnd, **kw):
@@ -841,6 +864,20 @@ def self_test():
             j["runs"][0]["arm"] = "third"
             json.dump(j, open(os.path.join(t, "bench.json"), "w"))
         case("check refuses an arm that is not base or head", third_arm, "is not base or head")
+        # Review round 2 of #992: content fingerprints (fresh signers, sample tx hashes) per run.
+        def head_from_base(t):
+            rd = os.path.join(t, "runs")
+            for f in os.listdir(rd):
+                if f.startswith("bench-head-"):
+                    src = open(os.path.join(rd, f.replace("head", "base"))).read()
+                    open(os.path.join(rd, f), "w").write(src.replace("/keys-base-", "/keys-head-"))
+        case("check refuses head runs copied from base runs (same signers and transactions)", head_from_base, "a copied run", regen=rehash)
+        expect("check refuses a record whose runs reuse another record's signers under a new session",
+               any("another record" in e for e in check_dirs([cmp_out, (lambda t: (write_record(crec, t, cmp_dir),
+                   [open(os.path.join(t, "runs", f), "w").write(b.replace("72c8e029b958-20261128T201037Z", "deadbeef0001-20261129T101037Z"))
+                    for f, b in [(f, open(os.path.join(t, "runs", f)).read()) for f in os.listdir(os.path.join(t, "runs")) if RUN_FILE.match(f)]], t)[2])(os.path.join(d, "reuse", "deadbeef0001"))])))
+        expect("check refuses a compare record whose base and head are the same binary",
+               any("same binary" in e for e in provenance_errors(dict(crec, head=dict(crec["head"], sha256=crec["base"]["sha256"])))))
         expect("check refuses the same raw runs in two records", any("another record" in e for e in check_dirs([cmp_out, os.path.join(d, "case", "1", "72c8e029b958")])) if False else
                any("another record" in e for e in check_dirs([cmp_out, (lambda t: (write_record(crec, t, cmp_dir), t)[1])(os.path.join(d, "dup", "72c8e029b958"))])))
 
