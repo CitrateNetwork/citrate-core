@@ -1334,7 +1334,12 @@ fn pinned_revision(desc: &ModelDescriptor) -> Result<String, String> {
     desc.revision
         .clone()
         .filter(|r| !r.is_empty())
-        .ok_or_else(|| format!("'{}' has no pinned revision, so its licence cannot be checked", desc.file))
+        .ok_or_else(|| {
+            format!(
+                "'{}' has no pinned revision, so its licence cannot be checked",
+                desc.file
+            )
+        })
 }
 
 /// The bytes still to download for `desc` (its size less a partial already on disk).
