@@ -94,35 +94,82 @@ pub(crate) fn begin(discovered: Discovered, client: Client) -> AuthRequest {
     }
 }
 
-/// What came back on the loopback. `Debug` redacts the code.
+/// What came back on the loopback. It has no `Debug`: the code is a bearer secret until
+/// exchanged.
 pub(crate) struct Callback {
     pub code: Option<Zeroizing<String>>,
+    /// `None` when absent or repeated: a repeated `state` binds the callback to no request.
     pub state: Option<String>,
     pub iss: Option<String>,
     pub error: Option<String>,
+    /// The callback carries both outcomes (a `code` and an `error`), or repeats `iss`, `code` or
+    /// `error`: it is refused by [`check_callback`] before any token request.
+    ambiguous: bool,
 }
 
-/// Parse a callback target (`/oauth/callback?..`).
+/// Parse a callback target (`/oauth/callback?..`). The one parser for the MCP flow: the loopback
+/// listener ([`await_callback`]) and the tests both go through it.
+///
+/// Each of `state`, `iss`, `code` and `error` may appear at most once, and `code` and `error`
+/// never together (RFC 6749 sections 4.1.2 and 4.1.2.1 define them as two exclusive answers, each
+/// parameter once). A repeated `state` leaves `state` unset (the callback is for no request); any
+/// other repeat, or both outcomes, marks the callback ambiguous. Neither silently keeps one of
+/// two values.
 pub(crate) fn parse_callback(target: &str) -> Callback {
     let mut cb = Callback {
         code: None,
         state: None,
         iss: None,
         error: None,
+        ambiguous: false,
     };
     let Ok(parsed) = url::Url::parse("http://127.0.0.1/").and_then(|b| b.join(target)) else {
         return cb;
     };
+    let (mut n_code, mut n_state, mut n_iss, mut n_error) = (0u32, 0u32, 0u32, 0u32);
     for (k, v) in parsed.query_pairs() {
         match k.as_ref() {
-            "code" if !v.is_empty() => cb.code = Some(Zeroizing::new(v.into_owned())),
-            "state" => cb.state = Some(v.into_owned()),
-            "iss" => cb.iss = Some(v.into_owned()),
-            "error" => cb.error = Some(v.into_owned()),
+            "code" => {
+                n_code += 1;
+                if !v.is_empty() {
+                    cb.code = Some(Zeroizing::new(v.into_owned()));
+                }
+            }
+            "state" => {
+                n_state += 1;
+                cb.state = Some(v.into_owned());
+            }
+            "iss" => {
+                n_iss += 1;
+                cb.iss = Some(v.into_owned());
+            }
+            "error" => {
+                n_error += 1;
+                cb.error = Some(v.into_owned());
+            }
             _ => {}
         }
     }
+    if n_state > 1 {
+        cb.state = None;
+    }
+    cb.ambiguous = n_code > 1 || n_iss > 1 || n_error > 1 || (n_code > 0 && n_error > 0);
     cb
+}
+
+impl Callback {
+    /// Whether this callback is for the flow whose `state` is `expected` (one `state`, equal in
+    /// constant time). The listener answers anything else with a 400 and keeps waiting.
+    pub(crate) fn is_for(&self, expected: &str) -> bool {
+        self.state
+            .as_deref()
+            .is_some_and(|s| ct_eq(s.as_bytes(), expected.as_bytes()))
+    }
+
+    /// An unambiguous code answer (the listener shows "authorized" only for this).
+    fn is_code(&self) -> bool {
+        !self.ambiguous && self.error.is_none() && self.code.is_some()
+    }
 }
 
 /// Whether the callback must carry the RFC 9207 `iss` for `req`.
@@ -142,7 +189,8 @@ pub(crate) fn iss_required(req: &AuthRequest) -> bool {
 }
 
 /// Check a callback against its request, on both outcomes (a code or a provider error):
-/// `state` (constant-time), then `iss`, then the provider's error. `iss` must be present when
+/// `state` (constant-time), then that the callback is unambiguous ([`parse_callback`]), then
+/// `iss`, then the provider's error. `iss` must be present when
 /// [`iss_required`]; whenever present it must equal the metadata `issuer` exactly (a callback
 /// from another provider fails). Only `access_denied` is the member declining; any other error
 /// becomes a fixed OAuth identifier ([`super::sanitize_code`]), never the text the server sent.
@@ -153,6 +201,9 @@ pub(crate) fn check_callback(
     match &cb.state {
         Some(s) if ct_eq(s.as_bytes(), req.state.as_bytes()) => {}
         _ => return Err(McpAuthError::StateMismatch),
+    }
+    if cb.ambiguous {
+        return Err(McpAuthError::AmbiguousCallback);
     }
     let issuer = &req.discovered.auth_server.issuer;
     match cb.iss.as_deref() {
@@ -169,27 +220,30 @@ pub(crate) fn check_callback(
     cb.code.ok_or(McpAuthError::StateMismatch)
 }
 
-/// Wait on the loopback for this flow's callback, keeping the provider's `error` identifier and
-/// `iss` on both outcomes so [`check_callback`] validates them.
+/// Wait on the loopback for this flow's callback. Every request is parsed by [`parse_callback`];
+/// the first one carrying this flow's `state` ([`Callback::is_for`]) ends the wait and is handed
+/// to [`check_callback`] whole (its `error`, `iss` and ambiguity kept). Anything else gets a 400
+/// and the listener keeps waiting.
 pub(in crate::connections) fn await_callback(
     listener: crate::connections::ConnectionListener,
     timeout: std::time::Duration,
     state: &str,
 ) -> Result<Callback, McpAuthError> {
-    use crate::connections::FlowCallback;
-    match listener.wait_for_flow_callback(timeout, state) {
-        Ok(FlowCallback::Code(p)) => Ok(Callback {
-            code: Some(Zeroizing::new(p.code)),
-            state: Some(p.state),
-            iss: p.iss,
-            error: None,
-        }),
-        Ok(FlowCallback::Error(d)) => Ok(Callback {
-            code: None,
-            state: Some(d.state),
-            iss: d.iss,
-            error: Some(d.error),
-        }),
+    use crate::connections::CallbackPage;
+    let classify = |target: &str| {
+        let cb = parse_callback(target);
+        if !cb.is_for(state) {
+            return None;
+        }
+        let page = if cb.is_code() {
+            CallbackPage::Authorized
+        } else {
+            CallbackPage::NotAuthorized
+        };
+        Some((cb, page))
+    };
+    match listener.wait_with(timeout, classify) {
+        Ok(cb) => Ok(cb),
         Err(ConnError::Timeout) => Err(McpAuthError::Timeout),
         Err(ConnError::StateMismatch) => Err(McpAuthError::StateMismatch),
         Err(_) => Err(McpAuthError::Network),
@@ -201,13 +255,19 @@ pub(in crate::connections) fn await_callback(
 /// ([`http::check_url`], [`http::is_global_ip`]), and the origin must be the validated metadata
 /// issuer's origin (scheme, host and effective port), or the authorize host the provider matrix
 /// names for that issuer (`FixedClient::authorize_host`) on the issuer's scheme and port. A
-/// different port on the issuer's host is another server and is refused. A metadata document therefore cannot point the browser at an
-/// unrelated or internal origin by name or by address literal.
+/// different port on the issuer's host is another server and is refused. A metadata document
+/// therefore cannot point the browser at an unrelated or internal origin by name or by address
+/// literal.
 ///
-/// Limit: the browser resolves the name itself and follows the server's redirects; that DNS
-/// answer and those redirects are outside Citrate Core's control. What this check guarantees is
-/// that the browser is only ever pointed at the issuer's own origin (or its listed authorize
-/// host), so where it ends up is the issuer's choice, as with any browser sign-in.
+/// Trust boundary: the system browser resolves the host name itself and follows the server's
+/// redirects. Citrate Core does not see that DNS answer or those redirects, and does not apply
+/// its public-address policy to the browser's connections (discovery applies it only to Core's
+/// own metadata fetches). What this check guarantees is narrower: the only origins ever opened
+/// are the validated issuer's own origin and the authorize host the provider matrix lists for
+/// that issuer. Where the browser ends up from there (including a name that resolves to a
+/// private address on the member's network) is decided by that issuer's DNS and the browser's
+/// own TLS and network policy, as with any browser sign-in. Nothing the browser reaches is
+/// trusted by Core: only the loopback callback is, and it is checked by [`check_callback`].
 pub(crate) fn check_browser_url(req: &AuthRequest) -> Result<(), McpAuthError> {
     let u = url::Url::parse(&req.url).map_err(|_| McpAuthError::InsecureUrl)?;
     http::check_url(&u)?;
@@ -257,20 +317,31 @@ impl std::fmt::Debug for Grant {
     }
 }
 
+/// The fixed code a successful token reply without an explicit Bearer `token_type` is refused
+/// with ([`parse_grant`]).
+pub(crate) const NOT_BEARER: &str = "token_type_not_bearer";
+
 /// Parse a token endpoint reply: a non-2xx passes the server's OAuth `error` code through
-/// (`invalid_grant` for an expired or replayed code); a 2xx must hold a non-empty bearer token.
+/// (`invalid_grant` for an expired or replayed code); a 2xx must hold a non-empty access token
+/// and an explicit `token_type` of `Bearer` (RFC 6749 section 5.1 makes `token_type` required;
+/// RFC 6750 section 4 compares it ASCII case-insensitively, GitHub sends `bearer`). An absent,
+/// null or other type is [`NOT_BEARER`]: the sealed record keeps no type, so only a confirmed
+/// bearer token is ever stored and sent as `Authorization: Bearer`.
 pub(crate) fn parse_grant(status: u16, body: &str) -> Result<Grant, McpAuthError> {
     if !(200..300).contains(&status) {
         return Err(McpAuthError::TokenRejected(oauth_error_code(body)));
     }
     let g: Grant = serde_json::from_str(body)
         .map_err(|_| McpAuthError::TokenRejected(super::UNKNOWN_OAUTH_ERROR))?;
+    if g.access_token.is_blank() {
+        return Err(McpAuthError::TokenRejected(super::UNKNOWN_OAUTH_ERROR));
+    }
     let bearer = g
         .token_type
         .as_deref()
-        .is_none_or(|t| t.eq_ignore_ascii_case("bearer"));
-    if g.access_token.is_blank() || !bearer {
-        return Err(McpAuthError::TokenRejected(super::UNKNOWN_OAUTH_ERROR));
+        .is_some_and(|t| t.eq_ignore_ascii_case("bearer"));
+    if !bearer {
+        return Err(McpAuthError::TokenRejected(NOT_BEARER));
     }
     Ok(g)
 }
@@ -443,6 +514,17 @@ pub(crate) fn missing_from(req: &AuthRequest, grant: &Grant) -> Option<Vec<Strin
     )
 }
 
+/// The scope to seal for `grant`: the server's `scope` when it sent one, else the scopes this
+/// request asked for, joined with the provider's separator (RFC 6749 section 5.1: an omitted
+/// `scope` means the requested scope was granted). The sealed scope is therefore always what was
+/// granted, so a later refresh that answers with less can be compared against it. `None` only
+/// when nothing was requested and the server named nothing.
+pub(crate) fn granted_scope(req: &AuthRequest, grant: &Grant) -> Option<String> {
+    grant.scope.clone().or_else(|| {
+        (!req.discovered.scopes.is_empty()).then(|| req.discovered.scopes.join(req.scope_sep))
+    })
+}
+
 /// Best-effort revoke of a grant that will not be stored (none of the scopes were granted):
 /// the refresh token first, when there is one (RFC 7009 section 2.1: a server that supports
 /// refresh token revocation should then drop the access tokens of that grant too), then the
@@ -502,6 +584,7 @@ pub(crate) fn seal_grant(
     let now = now_unix();
     let auth = &req.discovered.auth_server;
     let missing_scopes = missing_from(req, &grant).unwrap_or_default();
+    let scope = granted_scope(req, &grant);
     let rec = TokenRecord {
         v: store::RECORD_V,
         connector_id: connector_id.to_string(),
@@ -523,7 +606,7 @@ pub(crate) fn seal_grant(
         },
         access_token: grant.access_token,
         refresh_token: grant.refresh_token.filter(|t| !t.is_blank()),
-        scope: grant.scope.clone(),
+        scope: scope.clone(),
         expires_at: grant.expires_in.map(|e| now.saturating_add(e)),
         connected_at: now,
         needs_refresh: false,
@@ -534,7 +617,7 @@ pub(crate) fn seal_grant(
         connector_id: connector_id.to_string(),
         resource: rec.resource.clone(),
         client_kind: req.client.kind(),
-        scope: grant.scope,
+        scope,
         limited: !missing_scopes.is_empty(),
         missing_scopes,
     })

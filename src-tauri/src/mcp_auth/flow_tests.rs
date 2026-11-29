@@ -292,9 +292,132 @@ fn missing_scopes_are_reported_without_failing_the_connect() {
 #[test]
 fn a_non_bearer_or_empty_token_is_refused() {
     assert!(parse_grant(200, r#"{"access_token":"x","token_type":"mac"}"#).is_err());
-    assert!(parse_grant(200, r#"{"access_token":"  "}"#).is_err());
+    assert!(parse_grant(200, r#"{"access_token":"  ","token_type":"bearer"}"#).is_err());
     assert!(parse_grant(200, r#"{"token_type":"bearer"}"#).is_err());
     assert!(parse_grant(200, r#"{"access_token":"x","token_type":"bearer"}"#).is_ok());
+}
+
+// Codex #861 P2: a successful token reply must name its type, and it must be Bearer (ASCII
+// case-insensitive); a missing, null or other type is refused with a fixed code.
+#[test]
+fn a_token_reply_without_an_explicit_bearer_type_is_refused() {
+    for body in [
+        r#"{"access_token":"FIXTURE-WP06-AT"}"#,
+        r#"{"access_token":"FIXTURE-WP06-AT","token_type":null}"#,
+        r#"{"access_token":"FIXTURE-WP06-AT","token_type":"mac"}"#,
+        r#"{"access_token":"FIXTURE-WP06-AT","token_type":"DPoP"}"#,
+        r#"{"access_token":"FIXTURE-WP06-AT","token_type":""}"#,
+    ] {
+        assert_eq!(
+            parse_grant(200, body).unwrap_err(),
+            McpAuthError::TokenRejected(NOT_BEARER),
+            "{body}"
+        );
+    }
+    for t in ["Bearer", "bearer", "BEARER"] {
+        let body = format!(r#"{{"access_token":"FIXTURE-WP06-AT","token_type":"{t}"}}"#);
+        assert!(parse_grant(200, &body).is_ok(), "{t}");
+    }
+    // Through a whole exchange: nothing is stored.
+    let (net, d) = linear();
+    let v = vault();
+    net.on(
+        LINEAR_TOKEN,
+        200,
+        None,
+        r#"{"access_token":"FIXTURE-WP06-AT","refresh_token":"FIXTURE-WP06-RT"}"#,
+    );
+    let req = begin(d, cimd());
+    let err = complete(
+        &NetHttp(net),
+        &v,
+        None,
+        "linear",
+        &req,
+        cb(&req, "&iss=https://mcp.linear.app"),
+    )
+    .unwrap_err();
+    assert_eq!(err, McpAuthError::TokenRejected(NOT_BEARER));
+    assert_eq!(
+        store::read(&v, "linear").unwrap_err(),
+        McpAuthError::NotConnected
+    );
+}
+
+// The relay passes GitHub's answer through unchanged, and GitHub sends a lowercase `bearer`.
+#[test]
+fn githubs_lowercase_bearer_type_is_accepted() {
+    let body = r#"{"access_token":"FIXTURE-WP06-GH","token_type":"bearer","scope":"repo"}"#;
+    let g = parse_grant(200, body).unwrap();
+    assert_eq!(g.token_type.as_deref(), Some("bearer"));
+}
+
+// RFC 6749 section 5.1: an omitted `scope` means the requested scope was granted, so the record
+// seals the requested scopes as granted (a later refresh answering with less is then a
+// narrowing that can be computed against it).
+#[test]
+fn an_omitted_scope_seals_the_requested_scopes_as_granted() {
+    let (net, d) = linear();
+    let v = vault();
+    net.on(LINEAR_TOKEN, 200, None, &token_json("1", true, None, None));
+    let req = begin(d, cimd());
+    assert_eq!(req.discovered.scopes, vec!["read", "write"]);
+    let done = complete(
+        &NetHttp(net),
+        &v,
+        None,
+        "linear",
+        &req,
+        cb(&req, "&iss=https://mcp.linear.app"),
+    )
+    .unwrap();
+    assert_eq!(done.scope.as_deref(), Some("read write"));
+    assert!(done.missing_scopes.is_empty() && !done.limited);
+    let rec = store::read(&v, "linear").unwrap();
+    assert_eq!(rec.scope.as_deref(), Some("read write"));
+    assert!(rec.missing_scopes.is_empty() && !rec.limited());
+    // A server that names its scope still has its own answer sealed.
+    let (net, d) = linear();
+    net.on(
+        LINEAR_TOKEN,
+        200,
+        None,
+        &token_json("2", false, None, Some("read")),
+    );
+    let req = begin(d, cimd());
+    complete(
+        &NetHttp(net),
+        &v,
+        None,
+        "linear",
+        &req,
+        cb(&req, "&iss=https://mcp.linear.app"),
+    )
+    .unwrap();
+    assert_eq!(
+        store::read(&v, "linear").unwrap().scope.as_deref(),
+        Some("read")
+    );
+}
+
+// An omitted scope on a provider with its own separator (Slack, comma) is sealed in that format.
+#[test]
+fn an_omitted_scope_is_sealed_with_the_providers_separator() {
+    let (_, d) = linear();
+    let mut req = begin(d, cimd());
+    req.scope_sep = ",";
+    let g = parse_grant(
+        200,
+        r#"{"access_token":"FIXTURE-WP06-AT","token_type":"Bearer"}"#,
+    )
+    .unwrap();
+    assert_eq!(granted_scope(&req, &g).as_deref(), Some("read,write"));
+    req.discovered.scopes.clear();
+    assert_eq!(
+        granted_scope(&req, &g),
+        None,
+        "nothing asked, nothing named"
+    );
 }
 
 #[test]
@@ -441,15 +564,13 @@ fn connect_is_refused_while_the_flag_is_off() {
 }
 
 #[test]
-fn the_loopback_parser_keeps_iss_and_callbacks_without_it_still_parse() {
-    let p = crate::connections::parse_callback_target(
-        "/oauth/callback?code=c&state=s&iss=https%3A%2F%2Fmcp.linear.app",
-    )
-    .unwrap();
+fn the_mcp_callback_parser_keeps_iss_and_callbacks_without_it_still_parse() {
+    let p = parse_callback("/oauth/callback?code=c&state=s&iss=https%3A%2F%2Fmcp.linear.app");
     assert_eq!(p.iss.as_deref(), Some("https://mcp.linear.app"));
-    let old = crate::connections::parse_callback_target("/oauth/callback?code=c&state=s").unwrap();
+    assert!(p.is_for("s"));
+    let old = parse_callback("/oauth/callback?code=c&state=s");
     assert_eq!(old.iss, None);
-    assert_eq!(old.code, "c");
+    assert_eq!(old.code.as_deref().map(String::as_str), Some("c"));
 }
 
 #[test]
@@ -776,6 +897,15 @@ fn over_listener(
     v: &crate::custody::CustodyVault,
     targets: &[&str],
 ) -> (Result<Connected, McpAuthError>, Vec<String>, Arc<Net>) {
+    over_listener_within(v, targets, std::time::Duration::from_secs(10))
+}
+
+/// [`over_listener`] with the listener's `timeout`.
+fn over_listener_within(
+    v: &crate::custody::CustodyVault,
+    targets: &[&str],
+    timeout: std::time::Duration,
+) -> (Result<Connected, McpAuthError>, Vec<String>, Arc<Net>) {
     let (net, d) = linear();
     net.on(
         LINEAR_TOKEN,
@@ -796,7 +926,7 @@ fn over_listener(
             .map(|t| hit_loopback(port, t))
             .collect::<Vec<_>>()
     });
-    let out = await_callback(listener, std::time::Duration::from_secs(10), &req.state)
+    let out = await_callback(listener, timeout, &req.state)
         .and_then(|cb| complete(&NetHttp(net.clone()), v, None, "linear", &req, cb));
     (out, h.join().unwrap(), net)
 }
@@ -859,6 +989,105 @@ fn the_loopback_listener_keeps_error_and_iss_for_the_flow() {
     );
     assert!(out.is_ok(), "{out:?}");
     assert_eq!(net.sent_to(LINEAR_TOKEN).len(), 1, "exchanged once");
+}
+
+// Codex #861 round 2 P2: one parser serves the listener and the tests. A callback for this flow
+// that carries both outcomes, or repeats `iss`, `code` or `error`, is refused before any token
+// request; a repeated `state` is for no request.
+#[test]
+fn an_ambiguous_callback_is_refused_before_any_token_request() {
+    let iss = "iss=https%3A%2F%2Fmcp.linear.app";
+    let other = "iss=https%3A%2F%2Fmcp.notion.com";
+    let v = vault();
+    for target in [
+        format!("/oauth/callback?code=code-{MARK}&error=access_denied&state={{state}}&{iss}"),
+        format!("/oauth/callback?error=access_denied&code=code-{MARK}&state={{state}}&{iss}"),
+        format!("/oauth/callback?code=&error=server_error&state={{state}}&{iss}"),
+        format!("/oauth/callback?code=code-{MARK}&state={{state}}&{iss}&{other}"),
+        format!("/oauth/callback?code=code-{MARK}&state={{state}}&{other}&{iss}"),
+        format!("/oauth/callback?code=code-{MARK}&state={{state}}&{iss}&{iss}"),
+        format!("/oauth/callback?code=code-{MARK}-a&code=code-{MARK}-b&state={{state}}&{iss}"),
+        format!("/oauth/callback?error=access_denied&error=server_error&state={{state}}&{iss}"),
+    ] {
+        let (out, statuses, net) = over_listener(&v, &[&target]);
+        assert_eq!(
+            out.unwrap_err(),
+            McpAuthError::AmbiguousCallback,
+            "{target}"
+        );
+        assert!(statuses[0].contains("200"), "{target}: {statuses:?}");
+        assert!(
+            net.sent_to(LINEAR_TOKEN).is_empty(),
+            "{target}: no token request"
+        );
+        assert!(
+            net.sent().iter().all(|r| !r.url.contains("/token")),
+            "{target}: nothing sent to any token endpoint"
+        );
+    }
+    assert_eq!(
+        store::read(&v, "linear").unwrap_err(),
+        McpAuthError::NotConnected
+    );
+    // A repeated `state` binds the callback to no request: 400, the listener keeps waiting, and
+    // the flow times out with nothing exchanged.
+    let (out, statuses, net) = over_listener_within(
+        &v,
+        &[&format!(
+            "/oauth/callback?code=code-{MARK}&state={{state}}&state={{state}}&{iss}"
+        )],
+        std::time::Duration::from_millis(1500),
+    );
+    assert_eq!(out.unwrap_err(), McpAuthError::Timeout);
+    assert!(statuses[0].contains("400"), "{statuses:?}");
+    assert!(net.sent_to(LINEAR_TOKEN).is_empty());
+    // A drive-by that does not know `state` cannot end the flow by being ambiguous; the real
+    // callback after it completes, and is exchanged once.
+    let (out, statuses, net) = over_listener(
+        &v,
+        &[
+            &format!("/oauth/callback?code=x&error=access_denied&state=guess&{iss}"),
+            &format!("/oauth/callback?code=code-{MARK}&state={{state}}&{iss}"),
+        ],
+    );
+    assert!(out.is_ok(), "{out:?}");
+    assert!(statuses[0].contains("400"), "{statuses:?}");
+    assert_eq!(net.sent_to(LINEAR_TOKEN).len(), 1);
+}
+
+#[test]
+fn check_callback_refuses_ambiguity_after_state_and_before_iss() {
+    let (_, d) = linear();
+    let req = begin(d, cimd());
+    let both = parse_callback(&format!(
+        "/oauth/callback?code=c&error=access_denied&state={}&iss=https://mcp.linear.app",
+        req.state
+    ));
+    assert_eq!(
+        check_callback(&req, both).unwrap_err(),
+        McpAuthError::AmbiguousCallback
+    );
+    // Ambiguity is not reported to a callback that is not for this flow.
+    let foreign = parse_callback("/oauth/callback?code=c&error=access_denied&state=other");
+    assert_eq!(
+        check_callback(&req, foreign).unwrap_err(),
+        McpAuthError::StateMismatch
+    );
+    let twice = parse_callback(&format!(
+        "/oauth/callback?code=c&state={0}&state={0}&iss=https://mcp.linear.app",
+        req.state
+    ));
+    assert!(!twice.is_for(&req.state));
+    assert_eq!(
+        check_callback(&req, twice).unwrap_err(),
+        McpAuthError::StateMismatch
+    );
+    // One of each is fine, in any order.
+    let ok = parse_callback(&format!(
+        "/oauth/callback?iss=https://mcp.linear.app&state={}&code=c",
+        req.state
+    ));
+    assert_eq!(check_callback(&req, ok).unwrap().as_str(), "c");
 }
 
 // Codex #861 P2: when none of the scopes are granted, the refresh token is revoked too.

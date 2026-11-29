@@ -109,6 +109,10 @@ pub(crate) enum McpAuthError {
     RegistrationRejected(u16),
     /// The callback `state` did not match.
     StateMismatch,
+    /// The callback for this flow carries both a `code` and an `error`, or repeats `iss`, `code`
+    /// or `error` (RFC 6749 section 4.1.2: each once, one outcome): refused before any token
+    /// request.
+    AmbiguousCallback,
     /// The callback `iss` is missing where required (always for a CIMD or DCR client, which
     /// share one redirect across issuers), or names another issuer (RFC 9207).
     IssMismatch,
@@ -165,6 +169,9 @@ impl std::fmt::Display for McpAuthError {
                 write!(f, "the server refused client registration (HTTP {s})")
             }
             McpAuthError::StateMismatch => f.write_str("callback state mismatch (sign-in aborted)"),
+            McpAuthError::AmbiguousCallback => {
+                f.write_str("the sign-in callback was malformed (sign-in aborted)")
+            }
             McpAuthError::IssMismatch => {
                 f.write_str("the callback was not proven to come from this server's sign-in (aborted)")
             }
