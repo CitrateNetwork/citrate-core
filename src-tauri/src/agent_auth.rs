@@ -232,6 +232,10 @@ pub struct HomeStatus {
     /// agent keeps it, or does not offer its own sign-in).
     pub own_login_present: Option<bool>,
     pub own_login_offered: bool,
+    /// After a sign-out: what closing each of the agent's session worktrees did (#1018). Left out
+    /// when none was closed.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub worktrees: Vec<crate::hermes::agent_runtime::WorktreeClose>,
 }
 
 /// Every agent's folder under `<app data>/agents`.
@@ -345,6 +349,7 @@ impl AgentHomes {
             home_exists,
             own_login_present,
             own_login_offered: layout.own_login,
+            worktrees: Vec::new(),
         }
     }
 
@@ -1063,9 +1068,11 @@ pub fn sign_out_at(
     let id = locked_agent(id)?;
     // L1-WP03c: the agent's running and starting sessions stop before its routes and home go, and
     // none starts until the cleanup is done.
-    let (_, _closing) = crate::hermes::agent_runtime::close_agent(id.as_str());
+    let (stopped, _closing) = crate::hermes::agent_runtime::close_agent(id.as_str());
     homes.sign_out_agent(&id, proxy)?;
-    Ok(homes.home_status(&id))
+    let mut status = homes.home_status(&id);
+    status.worktrees = stopped.worktrees;
+    Ok(status)
 }
 
 /// Remove one agent's folder (uninstall cleanup). Answers whether anything was removed.
@@ -1074,11 +1081,22 @@ pub fn remove_at(
     proxy: Option<&ModelProxy>,
     id: &str,
 ) -> Result<bool, AuthError> {
+    remove_at_reporting(homes, proxy, id).map(|(removed, _)| removed)
+}
+
+/// [`remove_at`], also answering what closing each of the agent's session worktrees did (#1018).
+/// The `agent_runtime_remove` command still answers the boolean; widening it is an IPC change for
+/// the session commands' wiring.
+pub fn remove_at_reporting(
+    homes: &AgentHomes,
+    proxy: Option<&ModelProxy>,
+    id: &str,
+) -> Result<(bool, Vec<crate::hermes::agent_runtime::WorktreeClose>), AuthError> {
     let id = locked_agent(id)?;
     // L1-WP03c: the agent's running and starting sessions stop before its routes and folder go,
     // and none starts until the cleanup is done.
-    let (_, _closing) = crate::hermes::agent_runtime::close_agent(id.as_str());
-    homes.remove_agent_dir(&id, proxy)
+    let (stopped, _closing) = crate::hermes::agent_runtime::close_agent(id.as_str());
+    Ok((homes.remove_agent_dir(&id, proxy)?, stopped.worktrees))
 }
 
 fn homes_for_app<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Result<AgentHomes, String> {
