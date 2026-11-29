@@ -773,6 +773,7 @@ impl NodeManager {
         let sup = {
             let mut guard = self.sup.lock().unwrap_or_else(|e| e.into_inner());
             self.handed_off.store(true, Ordering::SeqCst);
+            self.mining_armed.store(false, Ordering::SeqCst);
             guard.take()
         };
         if let Some(sup) = sup {
@@ -780,7 +781,6 @@ impl NodeManager {
             drop(sup);
         }
         self.remove_storage_key_file();
-        self.mining_armed.store(false, Ordering::Relaxed);
         *self.coinbase.lock().unwrap_or_else(|e| e.into_inner()) = None;
         *self.owner.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
@@ -845,10 +845,10 @@ impl NodeManager {
         }
         let running = self.sup.lock().unwrap_or_else(|e| e.into_inner()).is_some();
         if running {
-            self.stop_keeping_arm();
+            self.stop_inner(true);
             // Best-effort respawn under the mining spec; a failed restart leaves
             // the node stopped (the supervisor status reports it honestly).
-            let _ = self.start();
+            let _ = self.start_inner(true);
         }
     }
 
@@ -933,8 +933,8 @@ impl NodeManager {
         }
         let running = self.sup.lock().unwrap_or_else(|e| e.into_inner()).is_some();
         if running {
-            self.stop_keeping_arm();
-            let _ = self.start();
+            self.stop_inner(true);
+            let _ = self.start_inner(true);
         }
     }
 
@@ -1140,6 +1140,14 @@ impl NodeManager {
     /// another process holds the chain database lock or a node port; then the genesis gate,
     /// whose reset takes the database lock itself before deleting anything.
     pub fn start(&self) -> Result<()> {
+        self.start_inner(false)
+    }
+
+    /// [`Self::start`]; `keep_arm` only for the arm/disarm respawn. Every other start spawns a
+    /// follower (consensus review round 2, P2): an arm set while the node was stopped (the app's
+    /// gate reads 127.0.0.1:8545, which can be the background service's node) never reaches a
+    /// spawn, so only the mining gate's arm of a running node produces blocks.
+    fn start_inner(&self, keep_arm: bool) -> Result<()> {
         // Waited on without holding `sup`, so status polls are never blocked by it.
         if !self.admission.wait_open(self.admission_wait) {
             return Err(NodeError::StartupCleanupPending);
@@ -1153,6 +1161,11 @@ impl NodeManager {
             return Err(NodeError::Owner(
                 crate::lanes::l0::node_owner::OwnerError::HeldElsewhere,
             ));
+        }
+        // Consensus review round 2, P2: a start (not the arm respawn) is a follower. Under sup,
+        // after the already-running check, so a redundant start never disarms a running node.
+        if !keep_arm {
+            self.mining_armed.store(false, Ordering::SeqCst);
         }
         // V60 SVC-1 (review M1): one owner of the data dir and block production, the app or the
         // background service. Taken before the data dir is touched.
@@ -1241,16 +1254,21 @@ impl NodeManager {
     /// V60 SVC-1 (consensus review P1-1): a stop disarms the producer, so the next start spawns
     /// a follower and only the mining gate arms it again once the node has caught up. A node
     /// stopped for hours must never start with `--mine`. Only the arm/disarm respawn keeps the
-    /// arm ([`Self::stop_keeping_arm`]).
+    /// arm ([`Self::stop_inner`] with `keep_arm`).
     pub fn stop(&self) {
-        self.stop_keeping_arm();
-        self.mining_armed.store(false, Ordering::Relaxed);
+        self.stop_inner(false);
     }
 
-    /// The stop inside the arm/disarm respawn: the arm state is the one just set.
-    fn stop_keeping_arm(&self) {
+    /// Stop the node. Unless `keep_arm` (the arm/disarm respawn, whose arm state was just set),
+    /// the producer is disarmed in the same sup critical section as the supervisor is taken
+    /// (consensus review round 2, P1): `start` reads the flag under sup too, so a stop racing an
+    /// arm respawn never leaves a `--mine` child behind a flag that says not armed.
+    fn stop_inner(&self, keep_arm: bool) {
         let sup = {
             let mut guard = self.sup.lock().unwrap_or_else(|e| e.into_inner());
+            if !keep_arm {
+                self.mining_armed.store(false, Ordering::SeqCst);
+            }
             guard.take()
         };
         if let Some(sup) = sup {
