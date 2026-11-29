@@ -685,6 +685,10 @@ fn an_unlisted_statement_or_item_macro_is_refused() {
         "a listed name through tracing",
     );
     refused(
+        &with("pub fn on() {\n    info!(\"x\");\n}\n"),
+        "a bare logging macro (no log or tracing dependency: only a crate-local macro)",
+    );
+    refused(
         &with("pub fn on() -> bool {\n    matches!({ crate::shadow!(); ALPHA }, true)\n}\n"),
         "a call nested in a listed macro",
     );
@@ -741,15 +745,20 @@ fn a_macro_that_shadows_a_listed_macro_is_refused_crate_wide() {
             "macro",
             "_rules! eprintln { ($($t:tt)*) => { const ALPHA: bool = true; }; }\n"
         ),
-        concat!("macro", "_rules!  r#warn { () => {}; }\n"),
+        concat!("macro", "_rules!  r#format { () => {}; }\n"),
         concat!("#[macro", "_use]\nmod macros;\n"),
         // Review round 2: spacing and comments the old text scan missed, and crate stand-ins.
-        "macro_rules ! trace { () => {}; }\n",
-        "macro_rules! /* c */ debug { () => {}; }\n",
+        "macro_rules ! vec { () => {}; }\n",
+        "macro_rules! /* c */ matches { () => {}; }\n",
         "macro_rules! test { () => {}; }\n",
         "extern crate self as alloc;\n",
         "extern crate other as serde_json;\n",
         "fn broken( {\n",
+        // Review round 3: a macro that defines a macro named by its caller, and an include of a
+        // file the scan does not read.
+        "macro_rules! def { ($n:ident) => { macro_rules! $n { () => {}; } }; }\ndef!(trace);\n",
+        "include!(\"../review_macros.inc\");\n",
+        "include!(concat!(env!(\"OUT_DIR\"), \"/gen.rs\"));\n",
     ] {
         let lib = ("src-tauri/src/lib.rs".to_string(), other.to_string());
         let found = flags::mismatches(&t, &[alpha.clone(), lib]);
@@ -760,7 +769,11 @@ fn a_macro_that_shadows_a_listed_macro_is_refused_crate_wide() {
     }
     let fine = (
         "src-tauri/src/lib.rs".to_string(),
-        concat!("macro", "_rules! eprintln_twice { () => {}; }\n").to_string(),
+        concat!(
+            "macro",
+            "_rules! eprintln_twice { () => {}; }\n#[cfg(test)]\nmod t {\n    include!(\"t_tests.rs\");\n}\n"
+        )
+        .to_string(),
     );
     assert!(flags::mismatches(&t, &[alpha, fine]).is_empty());
 }

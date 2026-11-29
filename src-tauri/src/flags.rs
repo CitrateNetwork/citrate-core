@@ -172,8 +172,9 @@ fn declaration_problem(src: &str, name: &str, value: bool) -> Option<String> {
 }
 
 /// The macros a flag's file may call outside `#[cfg(test)]` code, by bare name only: standard
-/// macros that expand to no item, plus `serde_json::json` (imported by `use`). A lane that
-/// needs another one adds it here (L0 review).
+/// macros that expand to no item, plus `serde_json::json` (imported by `use`). No logging
+/// macros: citrate-core depends on neither `log` nor `tracing`, so a bare `info!` could only be
+/// a crate-local macro. A lane that needs another one adds it here (L0 review).
 pub(crate) const SAFE_MACROS: &[&str] = &[
     "assert",
     "assert_eq",
@@ -193,11 +194,6 @@ pub(crate) const SAFE_MACROS: &[&str] = &[
     "vec",
     "matches",
     "json",
-    "trace",
-    "debug",
-    "info",
-    "warn",
-    "error",
 ];
 
 /// The crates a flag's file may `use` a listed macro from (`use serde_json::json;`).
@@ -285,8 +281,10 @@ fn is_cfg_test(attrs: &[syn::Attribute]) -> bool {
 /// Crate-wide, on every source's tokens (comments and spacing gone, `r#` read through, strings
 /// are literals): what could change a bare listed macro or a [`USE_CRATES`] path in a flag's
 /// file. A `macro_rules!` with a reserved name (textual scope reaches every module declared
-/// after it), any `macro_use`, `extern crate self`, and `extern crate .. as` a [`USE_CRATES`]
-/// name. A source that does not lex is refused.
+/// after it) or with a name a macro fills in (`macro_rules! $n`), any `macro_use`,
+/// `extern crate self`, `extern crate .. as` a [`USE_CRATES`] name, and an include of anything
+/// but a literal `.rs` path (other text is never scanned). A source that does not lex is
+/// refused.
 pub(crate) fn macro_shadows(sources: &[(String, String)]) -> Vec<String> {
     fn walk(file: &str, tokens: proc_macro2::TokenStream, out: &mut Vec<String>) {
         use proc_macro2::TokenTree;
@@ -306,9 +304,36 @@ pub(crate) fn macro_shadows(sources: &[(String, String)]) -> Vec<String> {
                 Some("macro_use") => out.push(format!(
                     "{file}: a macro_use attribute can shadow a macro a flag's file calls"
                 )),
-                Some("macro_rules") if punct(k + 1, '!') => {
-                    if let Some(n) = ident(k + 2).filter(|n| reserved(n)) {
+                Some("macro_rules") if punct(k + 1, '!') => match ident(k + 2) {
+                    Some(n) if reserved(&n) => {
                         out.push(format!("{file}: macro_rules! {n} takes a reserved name"));
+                    }
+                    Some(_) => {}
+                    // `macro_rules! $n` in a macro-defining macro: the name is chosen by a caller.
+                    None => out.push(format!(
+                        "{file}: a macro_rules! whose name is not written out (a macro that defines macros)"
+                    )),
+                },
+                // Included text is only scanned when it is one of the `.rs` sources (kit's K6 test
+                // keeps every include inside the source tree): refuse any other target.
+                Some("include") if punct(k + 1, '!') => {
+                    let target = match tts.get(k + 2) {
+                        Some(TokenTree::Group(g)) => {
+                            let inner: Vec<TokenTree> = g.stream().into_iter().collect();
+                            match inner.as_slice() {
+                                [TokenTree::Literal(l)] => Some(l.to_string()),
+                                _ => None,
+                            }
+                        }
+                        _ => None,
+                    };
+                    let rs = target
+                        .as_deref()
+                        .is_some_and(|t| t.starts_with('"') && t.ends_with(".rs\""));
+                    if !rs {
+                        out.push(format!(
+                            "{file}: an include of something other than a literal .rs path"
+                        ));
                     }
                 }
                 Some("extern") if ident(k + 1).as_deref() == Some("crate") => {
