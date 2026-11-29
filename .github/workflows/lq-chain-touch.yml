@@ -105,4 +105,16 @@ jobs:
           # The default branch tip's script judges the change, always (fail closed when it is absent).
           git cat-file -e "$TIP:scripts/ci/lq/chain-touch.mjs" 2>/dev/null || { echo "::error title=lq / chain-touch::scripts/ci/lq/chain-touch.mjs is not on $DEFAULT_BRANCH; the head's copy never judges (fail closed)"; exit 1; }
           git show "$TIP:scripts/ci/lq/chain-touch.mjs" > "$RUNNER_TEMP/chain-touch.mjs"
-          node "$RUNNER_TEMP/chain-touch.mjs" check --from-event --base "$BASE" --root "$GITHUB_WORKSPACE"
+          # The evidence recompute (LQ hardening item 3): the default branch's fingerprint and bench
+          # tools and map, never the head's; the script clones citrate-chain only when a record
+          # needs it. Passed once the default branch's script reads these flags.
+          T="$RUNNER_TEMP/trusted" && mkdir -p "$T"
+          recompute=()
+          if grep -q -- '"--fingerprint-tool"' "$RUNNER_TEMP/chain-touch.mjs"; then
+            git show "$TIP:scripts/ci/lq/consensus-source-fingerprint.py" > "$T/consensus-source-fingerprint.py"
+            git show "$TIP:scripts/ci/lq/bench-ratchet.py" > "$T/bench-ratchet.py"
+            git show "$TIP:release/chain-touch.json" > "$T/chain-touch.json"
+            recompute=(--chain "$RUNNER_TEMP/citrate-chain" --chain-url https://github.com/CitrateNetwork/citrate-chain.git
+              --fingerprint-tool "$T/consensus-source-fingerprint.py" --bench-tool "$T/bench-ratchet.py" --map-file "$T/chain-touch.json")
+          fi
+          node "$RUNNER_TEMP/chain-touch.mjs" check --from-event --base "$BASE" --root "$GITHUB_WORKSPACE" "${recompute[@]}"

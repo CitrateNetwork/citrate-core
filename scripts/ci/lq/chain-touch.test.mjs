@@ -107,6 +107,25 @@ function evidence(rev, rules) {
     [`${d}/agreement-x86_64.json`]: JSON.stringify({ rev, arch: "x86_64" }),
     [`${d}/agreement-aarch64.json`]: JSON.stringify({ rev, arch: "aarch64" }),
     [`${d}/bench.md`]: "---\ncreated: 2026-11-27\nbranch: feat/v60-l0-wp03\nauthor: test\nstatus: final\n---\n\n# bench\n",
+    [`${d}/bench.json`]: JSON.stringify(rev === BASE_REV ? { version: 1, base: { rev }, head: null } : { version: 1, base: { rev: BASE_REV }, head: { rev } }),
+  };
+}
+
+// The trusted tools' recompute as the workflow wires it (default branch copies, a citrate-chain
+// clone). The default here recomputes what the head records say (an honest record); a case passes
+// its own to model a record that does not recompute.
+function honestRecompute(dir) {
+  const rec = (rev) => {
+    try { return JSON.parse(git(dir, "show", `HEAD:release/evidence/chain/${rev.slice(0, 12)}/source-fingerprint.json`)); } catch { return null; }
+  };
+  return {
+    fingerprint: (rev, base) => {
+      const r = rec(rev);
+      if (!r) return { code: 1, stderr: "no such rev" };
+      const b = base ? rec(base) : null;
+      return { code: 0, json: base ? { ...r, base: r.base || { rev: base, rules_fp: b?.rules_fp, node_fp: b?.node_fp, rules_equal: b?.rules_fp === r.rules_fp, node_equal: b?.node_fp === r.node_fp } } : r };
+    },
+    bench: () => ({ code: 0, stderr: "" }),
   };
 }
 
@@ -165,7 +184,7 @@ async function check(dir, ctx) {
   const wr = ctx.workflowRuns || WORKFLOW_RUNS;
   // "HEAD" and "BRANCH" stand for the commit and branch under test.
   const workflowRuns = typeof wr === "function" ? wr : async (id) => (wr[id] || []).map((w) => ({ ...w, head_sha: w.head_sha === "HEAD" ? headSha : w.head_sha, head_branch: w.head_branch === "BRANCH" ? ctx.branch : w.head_branch }));
-  return runCheck({ root: dir, base: "base", head: "HEAD", labels: [], reviews: [], checkRuns: [], prNumber: PR_NUMBER, defaultBranch: "main", repo: "CitrateNetwork/citrate-core", prCreatedAt: PR_CREATED, prHistory: PR_HISTORY, ...ctx, workflowRuns });
+  return runCheck({ root: dir, base: "base", head: "HEAD", labels: [], reviews: [], checkRuns: [], prNumber: PR_NUMBER, defaultBranch: "main", repo: "CitrateNetwork/citrate-core", prCreatedAt: PR_CREATED, prHistory: PR_HISTORY, recompute: honestRecompute(dir), ...ctx, workflowRuns });
 }
 
 // A full L0 re-pin: node rev and the chain dep move to NEW_REV with evidence.
@@ -1020,7 +1039,7 @@ describe("lq / chain-touch: evidence when the node rev is unchanged (pending too
 
   it("the map's pending list is validated: only evidence.required items, never agreement, repo-relative tools", () => {
     const map = JSON.parse(fs.readFileSync(path.join(repo, "release", "chain-touch.json"), "utf8"));
-    expect(map.evidence.pending_until_tool).toEqual({ "source-fingerprint.json": FP_TOOL, "bench.md": BENCH_TOOL });
+    expect(map.evidence.pending_until_tool).toEqual({ "source-fingerprint.json": FP_TOOL, "bench.md": BENCH_TOOL, "bench.json": BENCH_TOOL });
     const withPend = (p) => validateMap({ ...map, evidence: { ...map.evidence, pending_until_tool: p } }).join("; ");
     expect(withPend({ "agreement-x86_64.json": "scripts/x.py" })).toMatch(/agreement evidence is never pending/);
     expect(withPend({ "other.json": "scripts/x.py" })).toMatch(/not an evidence.required item/);
@@ -1518,5 +1537,106 @@ describe("lq / chain-touch: GitHub API paging fails closed", () => {
   });
   it("refuses a next link off the API host", async () => {
     await expect(collectPages(pages(3, () => "https://evil.example/x?page=2"), `${API}/x?page=1`, (b) => b, API, 5)).rejects.toThrow(/next page link/);
+  });
+});
+
+// LQ hardening item 3: a head's evidence is written by the PR author, so the check recomputes it
+// with the default branch's tools: the source fingerprint (consensus-source-fingerprint.py over a
+// citrate-chain clone) must equal the record, a rules delta is measured from the recomputed values,
+// and bench.json must pass the default branch's bench-ratchet.py check and name the right revs.
+describe("lq / chain-touch: evidence is recomputed with the default branch's tools", () => {
+  const L0 = "feat/v60-l0-wp03-one-chain-rev";
+  const ct = (head, extra = {}) => ({ branch: L0, labels: ["chain-touch"], checkRuns: AGREEMENT_GREEN, headSha: head, ...extra });
+  const lying = (dir, edit) => {
+    const h = honestRecompute(dir);
+    return { ...h, fingerprint: (rev, base) => { const r = h.fingerprint(rev, base); return r.code ? r : { ...r, json: edit(structuredClone(r.json), rev) }; } };
+  };
+
+  it("an honest re-pin with recomputed evidence passes", async () => {
+    const dir = fixture();
+    const head = repin(dir, "rules-1");
+    const r = await check(dir, ct(head));
+    expect(r.errors).toEqual([]);
+  });
+
+  it.each([["rules_fp"], ["node_fp"], ["tree"], ["lock_fp"], ["toolchain"]])("a record whose %s does not recompute is refused", async (k) => {
+    const dir = fixture();
+    const head = repin(dir, "rules-1");
+    const r = await check(dir, ct(head, { recompute: lying(dir, (j, rev) => (rev === NEW_REV ? { ...j, [k]: "recomputed-other" } : j)) }));
+    expect(r.ok).toBe(false);
+    expect(r.errors.join("\n")).toMatch(new RegExp(`source-fingerprint\\.json: ${k} .* is not the recomputed`));
+  });
+
+  it("a record that copies the base's rules_fp is a rules delta when the recompute differs", async () => {
+    const dir = fixture();
+    const head = repin(dir, "rules-1");
+    const r = await check(dir, ct(head, { recompute: lying(dir, (j, rev) => (rev === NEW_REV ? { ...j, rules_fp: "rules-2", base: { ...j.base, rules_equal: false } } : j)) }));
+    expect(r.ok).toBe(false);
+    expect(r.rulesDelta).toBe(true);
+    expect(r.errors.join("\n")).toMatch(/consensus-review/);
+  });
+
+  it("a rev the citrate-chain clone does not have fails closed", async () => {
+    const dir = fixture();
+    const head = repin(dir, "rules-1");
+    const h = honestRecompute(dir);
+    const r = await check(dir, ct(head, { recompute: { ...h, fingerprint: (rev, base) => (rev === NEW_REV ? { code: 3, stderr: "the checkout does not have the rev" } : h.fingerprint(rev, base)) } }));
+    expect(r.ok).toBe(false);
+    expect(r.errors.join("\n")).toMatch(/cannot recompute the source fingerprint of 72c8e029b958 .*fail closed/);
+  });
+
+  it("without the trusted tools a chain-touch PR fails closed", async () => {
+    const dir = fixture();
+    const head = repin(dir, "rules-1");
+    const r = await check(dir, ct(head, { recompute: undefined }));
+    expect(r.ok).toBe(false);
+    expect(r.errors.join("\n")).toMatch(/recomputed in CI .*--chain .*--fingerprint-tool .*fail closed/);
+  });
+
+  it("bench.json is required next to bench.md", async () => {
+    const dir = fixture();
+    const head = change(dir, { "release/components.json": components({ rev: NEW_REV }), "src-tauri/Cargo.toml": tauriToml(NEW_REV), ...evidence(NEW_REV, "rules-1"), [`release/evidence/chain/${NEW_REV.slice(0, 12)}/bench.json`]: null });
+    const r = await check(dir, ct(head));
+    expect(r.ok).toBe(false);
+    expect(r.errors.join("\n")).toContain(`evidence missing: release/evidence/chain/${NEW_REV.slice(0, 12)}/bench.json`);
+  });
+
+  it("a bench record the trusted check refuses is refused", async () => {
+    const dir = fixture();
+    const head = repin(dir, "rules-1");
+    const r = await check(dir, ct(head, { recompute: { ...honestRecompute(dir), bench: () => ({ code: 1, stderr: "bench-ratchet: x: the sha256 of runs/bench-head-64-r0.txt is not the record's file_sha256" }) } }));
+    expect(r.ok).toBe(false);
+    expect(r.errors.join("\n")).toMatch(/bench-ratchet\.py check \(default branch\) refused/);
+  });
+
+  it.each([
+    ["a bench record for another head rev", { version: 1, base: { rev: BASE_REV }, head: { rev: BASE_REV.replace(/^./, "0") } }, /is not a Rule 6 run of 72c8e029b958/],
+    ["a bench record against another base", { version: 1, base: { rev: NEW_REV }, head: { rev: NEW_REV } }, /against the base 68434069de70/],
+    ["a baseline in place of a compare record", { version: 1, base: { rev: NEW_REV }, head: null }, /against the base 68434069de70/],
+  ])("%s is refused", async (_what, bench, want) => {
+    const dir = fixture();
+    const head = change(dir, { "release/components.json": components({ rev: NEW_REV }), "src-tauri/Cargo.toml": tauriToml(NEW_REV), ...evidence(NEW_REV, "rules-1"), [`release/evidence/chain/${NEW_REV.slice(0, 12)}/bench.json`]: JSON.stringify(bench) });
+    const r = await check(dir, ct(head));
+    expect(r.ok).toBe(false);
+    expect(r.errors.join("\n")).toMatch(want);
+  });
+
+  it("the CLI never clones the chain for a change that needs no recompute", () => {
+    const dir = fixture();
+    change(dir, { "docs/notes.md": "x\n" });
+    const p = spawnSync(process.execPath, [SCRIPT, "check", "--root", dir, "--base", "base", "--branch", "feat/v60-l1-wp01-docs", "--chain", path.join(dir, "..", "no-chain-here"), "--chain-url", "https://example.invalid/none.git", "--fingerprint-tool", "/nonexistent.py", "--bench-tool", "/nonexistent.py", "--map-file", "/nonexistent.json"], { encoding: "utf8" });
+    expect(p.status, p.stdout + p.stderr).toBe(0);
+    expect(fs.existsSync(path.join(dir, "..", "no-chain-here"))).toBe(false);
+  });
+
+  it("lq-chain-touch.yml passes the default branch's tools and map, never the head's", () => {
+    const wf = fs.readFileSync(path.join(repo, ".github", "workflows", "lq-chain-touch.yml"), "utf8");
+    const code = wf.split("\n").filter((l) => !/^\s*#/.test(l)).join("\n");
+    for (const f of ["scripts/ci/lq/consensus-source-fingerprint.py", "scripts/ci/lq/bench-ratchet.py", "release/chain-touch.json"]) {
+      expect(code).toContain(`git show "$TIP:${f}"`);
+    }
+    expect(code).toMatch(/--chain "\$RUNNER_TEMP\/citrate-chain" --chain-url https:\/\/github\.com\/CitrateNetwork\/citrate-chain\.git/);
+    expect(code).not.toMatch(/--fingerprint-tool scripts\//);
+    expect(code).not.toMatch(/--bench-tool scripts\//);
   });
 });
