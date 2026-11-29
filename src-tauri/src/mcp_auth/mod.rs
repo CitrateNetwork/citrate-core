@@ -41,11 +41,10 @@ mod fixtures;
 #[cfg(test)]
 mod http_tests;
 
-// @flag MCP_REMOTE_AUTH
 /// The MCP remote authorization flag (lanes/L6 WP06). Off until a release build has a recorded
 /// connect through L1's gateway (runtime-proven). Off: `connect` refuses with `Disabled` before
-/// any network call. Row for `release/flags.json` when L0-WP09 lands it: lane L6, default false,
-/// sign-off none.
+/// any network call. Its `release/flags.json` row (lane L6, default false, sign-off none) and the
+/// `@flag` marker land together in an L0 seam, since the flag table's tests need both at once.
 pub(crate) const MCP_REMOTE_AUTH: bool = false;
 
 /// Whether MCP remote authorization is on for this run. A debug build can turn it on with
