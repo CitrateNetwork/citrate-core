@@ -285,9 +285,24 @@ pub(crate) fn parse_mac_listapps(text: &str) -> Vec<(String, bool)> {
 }
 
 pub(crate) fn parse_windows_rules(text: &str) -> Vec<WinRule> {
-    // RED seam: no behavior.
-    let _ = text;
-    Vec::new()
+    let mut out = Vec::new();
+    let mut cur: Option<WinRule> = None;
+    for line in text.lines() {
+        let Some((k, v)) = line.split_once(':') else {
+            continue;
+        };
+        let (k, v) = (k.trim(), v.trim());
+        match k {
+            "Rule Name" => out.extend(cur.replace(WinRule::default())),
+            "Enabled" => cur.iter_mut().for_each(|r| r.enabled = v == "Yes"),
+            "Direction" => cur.iter_mut().for_each(|r| r.inbound = v == "In"),
+            "Program" => cur.iter_mut().for_each(|r| r.program = v.to_string()),
+            "Action" => cur.iter_mut().for_each(|r| r.allow = v == "Allow"),
+            _ => {}
+        }
+    }
+    out.extend(cur);
+    out
 }
 
 fn parse_ufw_rule(line: &str) -> Option<UfwRule> {
@@ -323,9 +338,29 @@ fn parse_ufw_rule(line: &str) -> Option<UfwRule> {
 }
 
 pub(crate) fn parse_ufw(text: &str) -> Ufw {
-    // RED seam: no behavior.
-    let _ = text;
-    Ufw::default()
+    let mut u = Ufw::default();
+    for line in text.lines() {
+        let l = line.trim();
+        if let Some(s) = l.strip_prefix("Status:") {
+            u.active = match s.trim() {
+                "active" => Some(true),
+                "inactive" => Some(false),
+                _ => None,
+            };
+        } else if let Some(d) = l.strip_prefix("Default:") {
+            u.default_incoming_allowed =
+                if d.contains("deny (incoming)") || d.contains("reject (incoming)") {
+                    Some(false)
+                } else if d.contains("allow (incoming)") {
+                    Some(true)
+                } else {
+                    None
+                };
+        } else if let Some(r) = parse_ufw_rule(l) {
+            u.rules.push(r);
+        }
+    }
+    u
 }
 
 fn mac_state(fw: &MacFw, program: Program, path: Option<&Path>) -> FwState {

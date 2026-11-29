@@ -28,7 +28,9 @@ If nobody can sign in on the Linux box, run the daemon-level version first (citr
 * Citrate Core from `release/0.5.0-hermes-upskill` with `hup/n5-fleet-rest` merged (or that branch),
   packaged for the OS. Set `CITRATE_CLUSTER_BIN=<path to the cluster-daemon above>` if the package
   does not bundle it yet.
-* Open TCP 4001 inbound (Linux: `sudo ufw allow 4001/tcp`; macOS: allow the firewall prompt).
+* Allow the programs and ports in [NETWORK_PORTS_AND_FIREWALL.md](NETWORK_PORTS_AND_FIREWALL.md)
+  (macOS and Windows: allow the prompt, Private networks only on Windows; Linux with ufw: the
+  commands there). For this test's operator listen address also allow TCP 4001 inbound.
 
 ## Environment (set before launching the app; the cross-machine mesh is off by default)
 
