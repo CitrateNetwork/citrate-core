@@ -27,8 +27,10 @@
 //      the ABIs, a citrate-chain commit and its ref: the V60-GEN freeze tag (which must peel to that
 //      commit on the chain repo) or r1007-book (one of the map's r1007 book commits). The check
 //      fetches the chain book at the book commit, recomputes its sha256, and requires it to equal
-//      the cut's addressBookSha256 and the sha256 of the canonical copy at head; the ABI file's
-//      chainRev must be the cited ABI commit.
+//      every network_cut key (addressBookSha256) and the sha256 of the canonical copy at head. Each
+//      ABI file's chainRev must be the cited ABI commit, and an ABI file whose bytes change while its
+//      chainRev stays the base's fails (a hand edit; a regeneration moves chainRev). A contract file
+//      deleted at head fails. The ABI bytes are not recompiled here (known limit).
 //
 // The map and the reviewer set are read from the base branch TIP (--base), so a PR cannot change its
 // own guard and a long-lived branch is judged by the current map (a PR that adds the map, when the
@@ -300,7 +302,10 @@ function validateContractEvidence(ce) {
   if (!strs(ce.files)) errs.push("contract_evidence.files must be a list of paths");
   const nc = ce.network_cut;
   if (!nc || !repoRel(nc.path) || !strs(nc.keys)) errs.push("contract_evidence.network_cut must be { path, keys }");
-  for (const k of ["citation", "book_path", "canonical_copy", "abis_file"]) if (!repoRel(ce[k])) errs.push(`contract_evidence.${k} must be a repo-relative path`);
+  if (nc && Array.isArray(nc.keys) && !nc.keys.every((k) => typeof k === "string" && /^\w+$/.test(k))) errs.push("contract_evidence.network_cut.keys must be JSON key names");
+  for (const k of ["citation", "book_path", "canonical_copy"]) if (!repoRel(ce[k])) errs.push(`contract_evidence.${k} must be a repo-relative path`);
+  if (!Array.isArray(ce.abis_files) || !ce.abis_files.length || !ce.abis_files.every(repoRel)) errs.push("contract_evidence.abis_files must be a list of repo-relative paths");
+  else for (const f of ce.abis_files) if (!Array.isArray(ce.files) || !ce.files.includes(f)) errs.push(`contract_evidence.abis_files: ${f} is not in contract_evidence.files`);
   if (typeof ce.chain_repo !== "string" || !/^[\w.-]+\/[\w.-]+$/.test(ce.chain_repo)) errs.push("contract_evidence.chain_repo must be owner/name");
   if (typeof ce.freeze_tag !== "string" || !/^[\w.-]+$/.test(ce.freeze_tag)) errs.push("contract_evidence.freeze_tag must be a tag name");
   if (!Array.isArray(ce.r1007_book_commits) || !ce.r1007_book_commits.every((c) => HEX40.test(String(c)))) errs.push("contract_evidence.r1007_book_commits must be full 40-hex commits");
@@ -319,11 +324,18 @@ async function fetchChainFile(repo, commit, file) {
   return Buffer.from(await r.arrayBuffer());
 }
 
+// The environment for the chain ls-remote: PATH only from the caller, no token (GH_TOKEN,
+// GITHUB_TOKEN), no global, system or GIT_CONFIG_PARAMETERS config (an insteadOf or a credential
+// helper there has no say in where this goes or what it sends), and no prompt.
+export function chainGitEnv(env = process.env) {
+  return { PATH: env.PATH || "/usr/bin:/bin", HOME: os.tmpdir(), GIT_TERMINAL_PROMPT: "0", GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
+}
+
 // The commit a chain tag peels to, or null when the tag is not on the chain repo.
 async function chainTagCommit(repo, tag) {
   const out = execFileSync("git", ["ls-remote", "--tags", `https://github.com/${repo}.git`, `refs/tags/${tag}`, `refs/tags/${tag}^{}`], {
-    // Outside the checkout, so its .git/config (insteadOf, sshCommand) has no say in where this goes.
-    cwd: os.tmpdir(), encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 30000, env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
+    // Outside the checkout, so its .git/config (insteadOf, sshCommand) has no say either.
+    cwd: os.tmpdir(), encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 30000, env: chainGitEnv(),
   });
   const refs = new Map(out.split("\n").filter(Boolean).map((l) => l.split("\t")).map(([sha, ref]) => [ref, sha]));
   return refs.get(`refs/tags/${tag}^{}`) || refs.get(`refs/tags/${tag}`) || null;
@@ -354,6 +366,7 @@ export async function contractEvidence(map, files, read, readers = {}) {
   const chainFile = readers.chainFile || fetchChainFile;
   const chainTag = readers.chainTag || chainTagCommit;
   if (!cited) errors.push(`contract change without a chain source reference (${touched.map(clean).join(", ")}): cite the chain commit and ${ce.freeze_tag} or the r1007 book commit in ${ce.citation}, changed in this PR`);
+  for (const f of files) if (ce.files.some((p) => matchPath(p, f)) && read.head(f) === null) errors.push(`${clean(f)} deleted at head: contract files are regenerated, never removed (fail closed)`);
 
   const text = read.head(ce.citation);
   if (text === null) { errors.push(`${ce.citation} missing at head (fail closed)`); return { errors, notes, touched }; }
@@ -396,24 +409,38 @@ export async function contractEvidence(map, files, read, readers = {}) {
       errors.push(`${ce.book_path} at chain ${commit.slice(0, 12)} cannot be fetched (fail closed): ${clean(e.message).slice(0, 160)}`);
     }
     if (digest) {
-      let want = null;
-      try { want = JSON.parse(read.head(ce.network_cut.path) ?? "null")?.addressBookSha256 ?? null; } catch { want = null; }
+      let cutJson = null;
+      try { cutJson = JSON.parse(read.head(ce.network_cut.path) ?? "null"); } catch { cutJson = null; }
       const copy = read.headBytes(ce.canonical_copy);
       const copyDigest = copy === null ? null : sha256(copy);
       let bad = false;
-      if (want !== digest) { bad = true; errors.push(`book hash mismatch: ${ce.book_path} at chain ${commit.slice(0, 12)} is sha256 ${digest}, ${ce.network_cut.path} addressBookSha256 is ${clean(String(want))}`); }
+      // Every key the map names is a book hash in the cut; none is skipped.
+      for (const k of ce.network_cut.keys) {
+        const want = cutJson?.[k] ?? null;
+        if (want !== digest) { bad = true; errors.push(`book hash mismatch: ${ce.book_path} at chain ${commit.slice(0, 12)} is sha256 ${digest}, ${ce.network_cut.path} ${k} is ${clean(String(want)).slice(0, 80)}`); }
+      }
       if (copyDigest !== digest) { bad = true; errors.push(`book hash mismatch: ${ce.canonical_copy} at head is sha256 ${copyDigest ?? "(missing)"}, not the chain book ${digest}; regenerate it with scripts/sync-addresses.py from that commit`); }
-      if (!bad) notes.push(`contract evidence: ${ce.book_path} at chain ${commit.slice(0, 12)} (${ref}) = addressBookSha256 ${digest} = ${ce.canonical_copy}`);
+      if (!bad) notes.push(`contract evidence: ${ce.book_path} at chain ${commit.slice(0, 12)} (${ref}) = ${ce.network_cut.keys.join(" = ")} ${digest} = ${ce.canonical_copy}`);
     }
   }
 
-  // The ABIs: compiled at the cited commit (the generator records the chain rev it compiled).
+  // The ABIs: each generated file records the chain rev it was compiled at (scripts/gen-system-abis.mjs).
+  // That rev must be the cited ABI commit, and bytes that change while the rev stays the base's are a
+  // hand edit, not a regeneration. The ABI bytes themselves are not recompiled here.
   if (checked.abis) {
     const { commit, ref } = checked.abis;
-    let rev = null;
-    try { rev = JSON.parse(read.head(ce.abis_file) ?? "null")?.chainRev ?? null; } catch { rev = null; }
-    if (typeof rev !== "string" || !/^[0-9a-f]{8,40}$/.test(rev) || !commit.startsWith(rev)) errors.push(`${ce.abis_file} chainRev ${clean(String(rev)).slice(0, 40)} is not the cited ABI commit ${commit.slice(0, 12)}`);
-    else notes.push(`contract evidence: ${ce.abis_file} compiled at chain ${rev} (${ref})`);
+    const revOf = (text) => { try { const r = JSON.parse(text ?? "null")?.chainRev; return typeof r === "string" ? r : null; } catch { return null; } };
+    for (const f of ce.abis_files) {
+      const headText = read.head(f);
+      const rev = revOf(headText);
+      if (rev === null || !/^[0-9a-f]{8,40}$/.test(rev) || !commit.startsWith(rev)) { errors.push(`${f} chainRev ${clean(String(rev)).slice(0, 40)} is not the cited ABI commit ${commit.slice(0, 12)}`); continue; }
+      const baseText = files.includes(f) ? read.base(f) : null;
+      if (baseText !== null && baseText !== headText && revOf(baseText) === rev) {
+        errors.push(`${f}: ABI contents changed but chainRev ${rev} is the base's; an ABI change is a scripts/gen-system-abis.mjs run at a new cited chain commit, never a hand edit`);
+        continue;
+      }
+      notes.push(`contract evidence: ${f} chainRev ${rev} names the cited ABI commit ${commit.slice(0, 12)} (${ref}); the ABI bytes are not recompiled by this check`);
+    }
   }
   return { errors, notes, touched };
 }

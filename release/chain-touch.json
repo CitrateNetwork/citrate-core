@@ -9,7 +9,7 @@
     "classes.C.scoped 'comments': 'toml' compares each line without its TOML comment, so a comment that names a chain crate is not class C (a '#' inside a quoted string is kept). '**/.cargo/config(.toml)' is whole-file class C: a [source] replace-with or [patch] there can swap chain-crate or k256 bytes without moving Cargo.lock.",
     "agreement_check, agreement_workflow, agreement_app: a check run counts as the agreement run only when it has this name, comes from this GitHub App (github-actions, id 15368) and its check suite is a run of this workflow file on the PR head; the file must be on the base branch and unchanged by the PR. A same-named job in another workflow does not count.",
     "evidence.pending_until_tool (owner decision 2026-11-28): when the node rev in release/components.json equals the base's and every class C path is a Cargo.lock or a Cargo.toml chain-dep line (a lockfile or dependency-only chain touch; a change to the pinned node bytes, a consensus input or any other class C path is not), an evidence item listed here is reported as 'pending: tool not built' while its producing tool (LQ-WP06 source fingerprint, LQ-WP08 bench ratchet) is absent at both the base tip and the head. Once the tool exists the item is required again with no map change. Agreement evidence is never pending; a moved node rev needs every evidence.required item.",
-    "contract_evidence (LQ-WP11): a PR that changes a contract file listed there (or an addressBookSha256 in the network cut) also changes the citation file, which names for the book and for the ABIs a citrate-chain commit and its ref: the V60-GEN freeze tag freeze_tag (the tag must peel to that commit) or r1007-book (the commit must be one of r1007_book_commits: 02aa3f89 wrote the r1007 root book, a53bac64 is the r1007-genesis tag the ABIs were compiled at). The check fetches book_path at the book commit from chain_repo, recomputes its sha256 and requires it to equal the network cut addressBookSha256 and the sha256 of canonical_copy; the ABI file chainRev must be the cited ABI commit. Anything it cannot fetch or parse fails closed.",
+    "contract_evidence (LQ-WP11): a PR that changes a contract file listed there (or an addressBookSha256 in the network cut) also changes the citation file, which names for the book and for the ABIs a citrate-chain commit and its ref: the V60-GEN freeze tag freeze_tag (the tag must peel to that commit) or r1007-book (the commit must be one of r1007_book_commits: 02aa3f89 wrote the r1007 root book, a53bac64 is the r1007-genesis tag the ABIs were compiled at). The check fetches book_path at the book commit from chain_repo, recomputes its sha256 and requires it to equal every network_cut.keys entry in the cut and the sha256 of canonical_copy. Each abis_files entry (both generator outputs, shipped by include_str!) has a chainRev that must be the cited ABI commit, and its bytes may change only when that chainRev moves off the base's (a regeneration, never a hand edit); the ABI bytes are not recompiled (known limit). A contract file deleted at head fails. Anything it cannot fetch or parse fails closed; the tag ls-remote runs with no token and no global or system git config.",
     "chain_touch_branches: the only branch prefixes a chain-touch PR may come from (policy 2). lane_branch_pattern: product-lane branches, refused outright on any class C change (policy 1)."
   ],
   "version": 1,
@@ -82,6 +82,7 @@
         "src-tauri/addresses/40204.json",
         "src-tauri/addresses/40204.canonical.json",
         "src-tauri/abis/40204.system-abis.json",
+        "src-tauri/abis/signatures.json",
         "src-tauri/config/member-node.toml",
         "src-tauri/src/node.rs",
         "src-tauri/src/node_genesis.rs",
@@ -133,13 +134,13 @@
   },
   "contract_evidence": {
     "why": "LQ-WP11: contracts change only through V60-GEN. A change to a contract address, code hash or ABI that Core ships cites the citrate-chain commit it came from, and the check recomputes the book hash from the chain file at that commit",
-    "files": ["src-tauri/addresses/40204.json", "src-tauri/addresses/40204.canonical.json", "src-tauri/abis/40204.system-abis.json"],
+    "files": ["src-tauri/addresses/40204.json", "src-tauri/addresses/40204.canonical.json", "src-tauri/abis/40204.system-abis.json", "src-tauri/abis/signatures.json"],
     "network_cut": { "path": "release/network-cut.json", "keys": ["addressBookSha256"] },
     "citation": "release/evidence/chain/contracts-source.json",
     "chain_repo": "CitrateNetwork/citrate-chain",
     "book_path": "contracts/addresses/40204.json",
     "canonical_copy": "src-tauri/addresses/40204.canonical.json",
-    "abis_file": "src-tauri/abis/40204.system-abis.json",
+    "abis_files": ["src-tauri/abis/40204.system-abis.json", "src-tauri/abis/signatures.json"],
     "freeze_tag": "v060-contracts-freeze",
     "r1007_book_commits": ["02aa3f89a5da26e9cc81ed55ea479ac348813bd9", "a53bac644665a992bf871831250af7354fd69512"]
   },
