@@ -107,7 +107,7 @@ const BASE_FILES = {
 
 // A repository at base, and its base sha. `change(dir)` edits the work tree; the head is then
 // committed and the CLI runs on base..HEAD.
-function repoWith(change) {
+function repoWith(change, baseChange = () => {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "lq-static-"));
   tmp.push(dir);
   git(dir, "init", "-q", "-b", "main");
@@ -115,6 +115,7 @@ function repoWith(change) {
   git(dir, "config", "user.name", "t");
   git(dir, "config", "commit.gpgsign", "false");
   for (const [rel, text] of Object.entries(BASE_FILES)) write(dir, rel, text);
+  baseChange(dir);
   git(dir, "add", "-A");
   git(dir, "commit", "-q", "-m", "base");
   const base = git(dir, "rev-parse", "HEAD");
@@ -124,8 +125,8 @@ function repoWith(change) {
   return { dir, base };
 }
 
-function check(change) {
-  const { dir, base } = repoWith(change);
+function check(change, baseChange) {
+  const { dir, base } = repoWith(change, baseChange);
   const r = spawnSync("node", [SCRIPT, "check", "--root", dir, "--base", base, "--head", "HEAD"], {
     encoding: "utf8",
     env: { ...process.env, GITHUB_ACTIONS: "" },
@@ -187,6 +188,25 @@ describe("static-ratchets: Rule 1 (no TODOs, mocks or stubs in production paths)
     expect(r.code).toBe(0);
   });
 
+  it("treats the file of a #[cfg(test)] mod declaration as test code, for Rule 1 and the expect count", () => {
+    const r = check((d) => {
+      edit(d, "src-tauri/src/lib.rs", (s) => `${s}#[cfg(test)]\nmod scan_tripwire;\n#[cfg(test)]\n#[path = "probe/odd.rs"]\nmod odd;\n`);
+      write(d, "src-tauri/src/scan_tripwire.rs", '// TODO more\nfn f() { std::fs::read("x").expect("read"); }\n');
+      write(d, "src-tauri/src/probe/odd.rs", "fn mock_probe() { todo!() }\n");
+    });
+    expect(r.out).not.toMatch(/Rule [18]/);
+    expect(r.code).toBe(0);
+  });
+
+  it("does not treat a commented-out #[cfg(test)] mod declaration as one", () => {
+    const r = check((d) => {
+      edit(d, "src-tauri/src/lib.rs", (s) => `${s}// #[cfg(test)] mod later;\nmod later;\n`);
+      write(d, "src-tauri/src/later.rs", "pub fn f() {} // TODO\n");
+    });
+    expect(r.code).toBe(1);
+    expect(r.out).toMatch(/Rule 1.*src-tauri\/src\/later\.rs:1/);
+  });
+
   it("fails a production line after a #[cfg(test)] module closes", () => {
     const r = check((d) =>
       edit(d, "src-tauri/src/config.rs", (s) => `${s}\n#[cfg(test)]\nmod tests {\n    fn a() { let _ = "{"; }\n}\n\npub fn after() {} // TODO\n`),
@@ -237,6 +257,25 @@ describe("static-ratchets: Rule 1 (no TODOs, mocks or stubs in production paths)
     expect(r.out).toMatch(/sim bridge.*src\/bridge\/tauri\/models\.ts:1/);
   });
 
+  it("requires src/bridge/index.ts to return the Tauri bridge before it builds the sim one", () => {
+    const shaped = (body) =>
+      `import { BRIDGE_MODE } from "./mode";\nimport { createSimBridge } from "./sim";\nfunction assemble() {\n${body}}\n`;
+    const ok = check((d) =>
+      write(d, "src/bridge/index.ts", shaped('  if (BRIDGE_MODE === "tauri") {\n    return { mode: BRIDGE_MODE };\n  }\n  return createSimBridge();\n')),
+    );
+    expect(ok.out).not.toMatch(/sim bridge/);
+    expect(ok.code).toBe(0);
+    const bad = check((d) =>
+      write(d, "src/bridge/index.ts", shaped('  const sim = createSimBridge();\n  if (BRIDGE_MODE === "tauri") {\n    return { mode: BRIDGE_MODE };\n  }\n  return sim;\n')),
+    );
+    expect(bad.code).toBe(1);
+    expect(bad.out).toMatch(/sim bridge.*src\/bridge\/index\.ts:4/);
+    const noReturn = check((d) =>
+      write(d, "src/bridge/index.ts", shaped('  if (BRIDGE_MODE === "tauri") {\n    log();\n  }\n  return createSimBridge();\n')),
+    );
+    expect(noReturn.code).toBe(1);
+  });
+
   it("refuses a production file outside the bridge composition that imports the sim", () => {
     const r = check((d) => write(d, "src/shell/useSim.ts", 'import { createSimBridge } from "../bridge/sim/index";\nexport const s = createSimBridge;\n'));
     expect(r.code).toBe(1);
@@ -265,7 +304,7 @@ describe("static-ratchets: Rule 8 (unwrap deny on every crate root, expect never
     const bad = check((d) => crate(d, "pub fn n() {}\n"));
     expect(bad.code).toBe(1);
     expect(bad.out).toMatch(/Rule 8.*crates\/new-crate\/src\/lib\.rs/);
-    expect(bad.out).not.toMatch(/old-crate/);
+    expect(bad.out).not.toMatch(/Rule 8.*old-crate/);
     const ok = check((d) => crate(d, `${DENY}\npub fn n() {}\n`));
     expect(ok.code).toBe(0);
   });
@@ -369,6 +408,20 @@ describe("static-ratchets: Rule 7 (data source line) and the IPC surface", () =>
 });
 
 describe("static-ratchets: the baseline and the CLI", () => {
+  it("warns, and does not refuse, a tree finding the base already has", () => {
+    const r = check(
+      (d) => write(d, "src/shell/other.ts", "export const x = 1;\n"),
+      (d) => {
+        edit(d, "src-tauri/src/config.rs", (s) => s.replace("/// Data source: the app config file on disk (config.toml).\n", ""));
+        write(d, "crates/new-crate/Cargo.toml", '[package]\nname = "new-crate"\n');
+        write(d, "crates/new-crate/src/lib.rs", "pub fn n() {}\n");
+      },
+    );
+    expect(r.out).toMatch(/warning \(already at the base, not this change\): Rule 7: .*config_read/);
+    expect(r.out).toMatch(/warning \(already at the base, not this change\): Rule 8: crates\/new-crate/);
+    expect(r.code).toBe(0);
+  });
+
   it("refuses a PR that grows a grandfathered list", () => {
     const r = check((d) =>
       edit(d, "scripts/ci/lq/static-ratchets.baseline.json", (s) =>
