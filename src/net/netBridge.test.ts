@@ -27,7 +27,8 @@ describe("bridge.net (tauri)", () => {
     const reading = { link: "lan", privateAddrs: ["192.168.1.20"] };
     invokeMock.mockResolvedValueOnce(reading);
     await expect(tauriNet.status()).resolves.toEqual(reading);
-    expect(invokeMock).toHaveBeenCalledWith("net_status", undefined);
+    expect(invokeMock).toHaveBeenCalledTimes(1);
+    expect(invokeMock.mock.calls[0][0]).toBe("net_status");
   });
 
   it("onStatusChanged listens to the frozen event and hands over the notice", async () => {

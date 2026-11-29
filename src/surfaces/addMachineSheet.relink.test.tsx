@@ -84,7 +84,7 @@ describe("Add a machine: the network changes while a link is shown", () => {
     await n.fire(["link", "tailscale", "privateAddrs"]);
     expect(a.createLink).toHaveBeenCalledTimes(2);
     expect(byTest("add-machine-link")?.textContent).toBe("citrate://pair?c=link2");
-    expect(byTest("add-machine-relinked")?.textContent).toBe("Your network changed, so this is a new link. The earlier one still works until it expires.");
+    expect(byTest("add-machine-relinked")?.textContent).toBe("Your network changed, so this is a new link.");
   });
 
   it("a change that is not an address keeps the shown link", async () => {

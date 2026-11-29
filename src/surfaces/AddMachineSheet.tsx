@@ -22,6 +22,9 @@ import type { NetDomain } from "../bridge/lanes/l7";
 import { CODE_MISMATCH, isGroupSeed, joinOutcome, joinedThisOffer } from "./clusterBoard";
 import { pairingPortNote } from "../net/pairingPort";
 
+/** Shown when the link was remade because this machine's network changed (L7-WP03). */
+export const RELINKED = "Your network changed, so this is a new link.";
+
 /** How often the roster is re-read while this device waits for the other machine. */
 export const ROSTER_POLL_MS = 3000;
 
@@ -97,7 +100,7 @@ function RemoveMachine({ api, id, label, onRemoved }: { api: FleetApi; id: strin
   );
 }
 
-function AddSide({ api, groupSeed, onPaired, mesh, nowSecs = () => Date.now() / 1000 }: AddMachineSheetProps) {
+function AddSide({ api, groupSeed, onPaired, mesh, net, nowSecs = () => Date.now() / 1000 }: AddMachineSheetProps) {
   const [offer, setOffer] = useState<{ o: PairOffer; issuedAt: number } | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [joined, setJoined] = useState<FleetDevice[]>([]);
@@ -105,10 +108,13 @@ function AddSide({ api, groupSeed, onPaired, mesh, nowSecs = () => Date.now() / 
   const [seed, setSeed] = useState<ClusterGroupSeed | null>(null);
   const [seedErr, setSeedErr] = useState<string | null>(null);
   const [round, setRound] = useState(0);
+  const [relinked, setRelinked] = useState(false);
   const before = useRef<Set<string> | null>(null);
   const clock = useRef(nowSecs);
   clock.current = nowSecs;
   const [, tick] = useState(0);
+  const shown = useRef<{ offer: typeof offer; joined: number }>({ offer: null, joined: 0 });
+  shown.current = { offer, joined: joined.length };
 
   useEffect(() => {
     let live = true;
@@ -116,6 +122,7 @@ function AddSide({ api, groupSeed, onPaired, mesh, nowSecs = () => Date.now() / 
     setErr(null);
     setJoined([]);
     setCopied(false);
+    setRelinked(false);
     void (async () => {
       try {
         before.current = new Set((await api.roster()).map((d) => d.id));
@@ -137,6 +144,40 @@ function AddSide({ api, groupSeed, onPaired, mesh, nowSecs = () => Date.now() / 
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [api, round]);
+
+  // L7-WP03: a private address that came up (or went away) while this link is shown. Core binds
+  // and offers the current addresses on every new link, so make one, keeping the first link's
+  // issue time so a machine that used either link is still recognised. Not after expiry (the
+  // member chooses Make a new link) and not once a machine joined.
+  useEffect(() => {
+    if (!net) return;
+    let live = true;
+    let off: (() => void) | null = null;
+    void net
+      .onStatusChanged((n) => {
+        const cur = shown.current;
+        if (!live || !n.changed.includes("privateAddrs")) return;
+        if (!cur.offer || cur.joined > 0 || cur.offer.o.expiresAt <= clock.current()) return;
+        void api
+          .createLink()
+          .then((o) => {
+            if (!live) return;
+            setOffer((prev) => (prev ? { o, issuedAt: prev.issuedAt } : prev));
+            setCopied(false);
+            setRelinked(true);
+          })
+          .catch(() => {});
+      })
+      .then((u) => {
+        if (live) off = u;
+        else u();
+      })
+      .catch(() => {});
+    return () => {
+      live = false;
+      off?.();
+    };
+  }, [net, api]);
 
   const expired = !!offer && offer.o.expiresAt <= nowSecs();
 
@@ -193,6 +234,11 @@ function AddSide({ api, groupSeed, onPaired, mesh, nowSecs = () => Date.now() / 
               {pairingPortNote(offer.o) && (
                 <span style={note} data-testid="add-machine-port">
                   {pairingPortNote(offer.o)}
+                </span>
+              )}
+              {relinked && (
+                <span style={note} data-testid="add-machine-relinked">
+                  {RELINKED}
                 </span>
               )}
             </div>
