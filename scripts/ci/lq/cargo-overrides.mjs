@@ -43,7 +43,7 @@ const LOCK_FLAGS = new Set(["--locked", "--frozen"]);
 const ALIASES = { b: "build", c: "check", t: "test", r: "run", d: "doc" };
 // Subcommands that rewrite Cargo.lock or the manifests, after which --locked proves nothing.
 const LOCK_WRITERS = new Set(["update", "generate-lockfile", "add", "remove", "upgrade"]);
-const ENV_NAMES = String.raw`(?:RUSTFLAGS|CARGO_ENCODED_RUSTFLAGS|RUSTDOCFLAGS|CARGO_ENCODED_RUSTDOCFLAGS|RUSTC|RUSTC_WRAPPER|RUSTC_WORKSPACE_WRAPPER|RUSTC_LINKER|RUSTC_BOOTSTRAP|CARGO_HOME|CARGO_BUILD_\w+|CARGO_PROFILE_\w+|CARGO_TARGET_[A-Z0-9_]+_(?:RUSTFLAGS|LINKER|RUNNER|AR)|CARGO_SOURCE_\w+|CARGO_REGISTRIES_\w+|CARGO_REGISTRY_\w+|CARGO_UNSTABLE_\w+|CARGO_ALIAS_\w+|CARGO_NET_OFFLINE)`;
+const ENV_NAMES = String.raw`(?:RUSTFLAGS|CARGO_ENCODED_RUSTFLAGS|RUSTDOCFLAGS|CARGO_ENCODED_RUSTDOCFLAGS|RUSTC|RUSTC_WRAPPER|RUSTC_WORKSPACE_WRAPPER|RUSTC_LINKER|RUSTC_BOOTSTRAP|CARGO_HOME|CARGO_BUILD_\w+|CARGO_PROFILE_\w+|CARGO_TARGET_[A-Z0-9_]+_(?:RUSTFLAGS|LINKER|RUNNER|AR)|CARGO_SOURCE_\w+|CARGO_REGISTRIES_\w+|CARGO_REGISTRY_\w+|CARGO_UNSTABLE_\w+|CARGO_ALIAS_\w+|CARGO_NET_OFFLINE)(?!\w)`;
 // An assignment, not a read. YAML env keys (`NAME: v`, `"NAME": v`, in a block or flow map, at a key
 // position only) and PowerShell forms ($env:NAME =, SetEnvironmentVariable, Set-Item / New-Item env:)
 // ignore case, as Windows env names do. Shell forms (`NAME=`, `NAME+=`, export, a GITHUB_ENV line)
@@ -79,7 +79,7 @@ function unquoteScalar(v) {
 // cargo or tauri word anywhere in a segment is judged, whatever precedes it (if, then, do, !, {,
 // timeout N, time -p, &, sudo, ...). A message segment (echo, printf, Write-Host) is skipped unless
 // the line pipes into a shell or eval; a $(...) inside it is its own segment and is judged.
-const segmentsOf = (s) => s.replace(/["'`]/g, " ").replace(/\$\(|[()]/g, " ; ").split(/;|&&|\|\||\||\n/).map((x) => x.trim().split(/\s+/).filter(Boolean));
+const segmentsOf = (s) => s.replace(/["'`]/g, " ").replace(/\$\(|[()]/g, " ; ").split(/;|&&|\|\||\||&|\n/).map((x) => x.trim().split(/\s+/).filter(Boolean));
 
 /** The logical lines of a workflow: full-line comments dropped, backslash (bash) and backtick
  *  (PowerShell) continuations joined, each with its first line number. */
@@ -155,16 +155,29 @@ export function cargoFindings(files) {
       // A message (echo, printf, Write-Host/Output) names commands without running them, unless the
       // line pipes it into a shell or eval (review: `echo "cargo build" | bash`).
       const runsText = /\|\s*(?:sudo\s+)?(?:ba|z|da)?sh\b|\|\s*(?:pwsh|iex|Invoke-Expression)\b|\beval\b/i.test(cmd);
+      if (/[^-]>\s*\S*Cargo\.lock\b/.test(cmd)) add("writes or removes Cargo.lock (a build after it is not the committed lock)");
       for (const tokens of segmentsOf(cmd)) {
+        // A copy or link writes only its last path argument (copying the lock out is a read).
+        const isLock = (x) => /(^|\/)Cargo\.lock$/.test(x);
+        const paths = tokens.filter((x) => !x.startsWith("-"));
+        const lockWrite = tokens.some(isLock) && tokens.some((x, i) => {
+          const w = x.toLowerCase();
+          if (["cp", "mv", "install", "ln"].includes(w)) return isLock(paths[paths.length - 1] || "");
+          return WRITERS.has(w) || /^-[ioO]$/.test(x);
+        });
+        if (lockWrite) add("writes or removes Cargo.lock (a build after it is not the committed lock)");
         if (!runsText && /^(?:echo|printf|Write-Host|Write-Output)$/i.test(tokens[0] || "")) continue;
-        const lockNamed = tokens.some((x) => /(^|\/)Cargo\.lock$/.test(x));
-        if (lockNamed && (tokens.some((x) => WRITERS.has(x.toLowerCase()) || /^-[ioO]$/.test(x)) || /[^-]>\s*\S*Cargo\.lock/.test(cmd))) add("writes or removes Cargo.lock (a build after it is not the committed lock)");
         for (let i = 0; i < tokens.length; i++) {
           if (TAURI_WORD.test(tokens[i]) && (tokens[i + 1] === "build" || (tokens[i + 1] === "--" && tokens[i + 2] === "build"))) {
             for (const m of tauriErrors(tokens.slice(tokens[i + 1] === "build" ? i + 2 : i + 3), raw)) add(m);
             break;
           }
-          if (CARGO_WORD.test(tokens[i])) for (const m of cargoErrors(["cargo", ...tokens.slice(i + 1)])) add(m);
+          if (CARGO_WORD.test(tokens[i])) {
+            // This command's own words: up to the next cargo or tauri word.
+            let end = tokens.length;
+            for (let j = i + 1; j < tokens.length; j++) if (CARGO_WORD.test(tokens[j]) || TAURI_WORD.test(tokens[j])) { end = j; break; }
+            for (const m of cargoErrors(["cargo", ...tokens.slice(i + 1, end)])) add(m);
+          }
         }
       }
     }
