@@ -157,7 +157,7 @@ describe("L4 characterization: the group thread", () => {
 
   it("char_replies_oldest_first_in_fold", async () => {
     const parent = "Could we run a round this week?";
-    const to = messageRef(DANA, parent);
+    const to = messageRef(GROUP.id, DANA, parent);
     const messages = [
       msg("1", DANA, parent, 1),
       msg("2", ME, encodeReply(to, "reply one"), 2),
@@ -326,7 +326,7 @@ describe("L4 characterization: what is never shown, and Hermes", () => {
     await act(async () => btn("Post to 1 member")!.click());
     expect(send).toHaveBeenCalledTimes(2);
     const posted = decodeHermes(send.mock.calls[1][1] as string);
-    expect(posted?.to).toBe(messageRef(ME, ask));
+    expect(posted?.to).toBe(messageRef(GROUP.id, ME, ask));
     expect(posted?.text).toBe("Five machines reported hardware.");
     expect(host.querySelector("[data-testid=group-send-card]")).toBeNull();
   });
