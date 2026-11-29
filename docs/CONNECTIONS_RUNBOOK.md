@@ -459,3 +459,19 @@ From the L6-WP07 matrix; each needs an owner action before it can be a Core bran
 A WP that changes a redirect URI, a registration or a relay row edits this file in the same PR; the
 lint fails if a redirect here no longer matches the code. The WP that proves a row at runtime writes
 the date and its evidence (PR, run or recording) in the Verified column.
+
+## 9. Engineering rules carried over from the 2026-08-29 draft
+
+Rev 4 is a portal runbook; these rules from the earlier draft still bind the code and move to their
+own docs as the WPs land:
+
+- A provider token never enters the webview or app state; only connect facts (`connected`, scope,
+  time) cross the bridge, and tokens live in the custody vault slot `connection-<id>`.
+- A connection grants reach, not autonomy: every write (post, create, send) a connected tool
+  proposes stops at the member's approval. Google Sheets appends use `valueInputOption=RAW`, so no
+  formula runs.
+- Webhooks (until `docs/WEBHOOKS.md`, L6-WP17, owns this): https endpoints only; each post signed
+  with HMAC-SHA256 over the body under a per-endpoint secret shown once and sealed in the keychain,
+  sent as `X-Citrate-Signature` with a timestamp and a replay window.
+- Social identity binding follows `docs/adr/ADR-2026-08-30-social-identity-privacy-model.md`; a
+  self-asserted handle is never shown as verified.
