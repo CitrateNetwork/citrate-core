@@ -21,7 +21,9 @@ Classes A (rules) and B (node integrity) are read from release/chain-touch.json 
 source of truth; a file in both is class A. A file in neither, under the directory of a path package
 in the node's Cargo.lock closure (a workspace crate a class A crate links, such as
 crates/citrate-commd-verify for the execution precompile), is promoted to class A and listed in
-`promoted`: code the node links is never outside both fingerprints. Cargo.lock is the one class A file not hashed by blob:
+`promoted`: code the node links is never outside both fingerprints. A file class A code reads at
+compile time (include_str!, include_bytes!, include!, #[path], a symlink) is hashed as class A too
+and listed in `included`; one outside the checkout, or a non-literal include, fails (exit 1). Cargo.lock is the one class A file not hashed by blob:
 it is represented by lock_fp, so a lockfile move outside the node's dependency closure (a tool or
 a test-only crate) is not a consensus change, and one inside it is. Paths are git's bytes, mode is
 git's octal mode (a chmod +x moves the value), and submodule entries hash their commit id.
@@ -237,6 +239,183 @@ def package_dirs(chain, rev, entries):
     return out
 
 
+# Code that reads another file at compile time. In class A that file is part of the rules.
+INCLUDE_RE = re.compile(r"\b(include_str|include_bytes|include)!\s*\(")
+PATH_ATTR_RE = re.compile(r"#\s*\[\s*path\s*=\s*")
+LIT_RE = re.compile(r'\s*(?:r(#*)"(.*?)"\1|"((?:[^"\\]|\\.)*)")', re.S)
+ENV_CONCAT_RE = re.compile(r'\s*concat!\s*\(\s*env!\s*\(\s*"(CARGO_MANIFEST_DIR|OUT_DIR)"\s*\)\s*,\s*"((?:[^"\\]|\\.)*)"\s*\)', re.S)
+# Not linked into the node binary: integration tests, benches and examples of a crate.
+NOT_LINKED = {"tests", "benches", "examples"}
+
+
+def strip_comments(src):
+    """Rust source with // and /* */ comments blanked (strings, raw strings and char literals kept)."""
+    out, i, n = [], 0, len(src)
+    while i < n:
+        c = src[i]
+        if src.startswith("//", i):
+            j = src.find("\n", i)
+            i = n if j < 0 else j
+            continue
+        if src.startswith("/*", i):
+            depth, i = 1, i + 2
+            while i < n and depth:
+                if src.startswith("/*", i):
+                    depth, i = depth + 1, i + 2
+                elif src.startswith("*/", i):
+                    depth, i = depth - 1, i + 2
+                else:
+                    i += 1
+            out.append(" ")
+            continue
+        m = re.compile(r'r(#*)"').match(src, i) if c == "r" and (i == 0 or not (src[i - 1].isalnum() or src[i - 1] == "_")) else None
+        if m:
+            end = src.find('"' + m.group(1), m.end())
+            end = n if end < 0 else end + 1 + len(m.group(1))
+            out.append(src[i:end])
+            i = end
+            continue
+        if c == '"':
+            j = i + 1
+            while j < n and src[j] != '"':
+                j += 2 if src[j] == "\\" else 1
+            out.append(src[i:j + 1])
+            i = j + 1
+            continue
+        if c == "'":
+            m = re.compile(r"'(?:\\.[^']*|[^'\\])'").match(src, i)
+            if m:
+                out.append(m.group(0))
+                i = m.end()
+                continue
+        out.append(c)
+        i += 1
+    return "".join(out)
+
+
+def include_targets(src):
+    """[(kind, path or None, base)] for each include macro and #[path] in comment-free source: base
+    is 'file' (relative to the file's directory), 'crate' (CARGO_MANIFEST_DIR) or 'out' (OUT_DIR).
+    A macro whose argument is anything else is ('bad', text, None)."""
+    out = []
+    for m in INCLUDE_RE.finditer(src):
+        rest = src[m.end():]
+        lit = LIT_RE.match(rest)
+        env = ENV_CONCAT_RE.match(rest)
+        if lit and re.match(r"\s*\)", rest[lit.end():]):
+            out.append((m.group(1), lit.group(2) if lit.group(2) is not None else lit.group(3), "file"))
+        elif env and re.match(r"\s*\)", rest[env.end():]):
+            out.append((m.group(1), env.group(2).lstrip("/"), "crate" if env.group(1) == "CARGO_MANIFEST_DIR" else "out"))
+        else:
+            out.append(("bad", rest[:60].strip(), None))
+    for m in PATH_ATTR_RE.finditer(src):
+        lit = LIT_RE.match(src, m.end())
+        if not lit:
+            out.append(("bad", src[m.end():m.end() + 60].strip(), None))
+        else:
+            out.append(("path", lit.group(2) if lit.group(2) is not None else lit.group(3), "file"))
+    return out
+
+
+def lint_includes(chain, rev, entries, cls, is_a):
+    """Bring into class A every file class A code reads at compile time (include_str!, include_bytes!,
+    include!, #[path], a symlink), transitively; refuse one outside the checkout or not a literal.
+    Returns (included paths, missing paths). Mutates cls."""
+    by = {e[2].decode("utf-8", "surrogateescape"): e for e in entries}
+    norm = lambda p: os.path.normpath(p).replace(os.sep, "/")  # noqa: E731
+
+    def inside(target, why):
+        if target.startswith("/") or norm(target) in ("..", ".") or norm(target).startswith("../"):
+            raise Fail(f"{why} points outside the checkout ({target}); refusing to fingerprint")
+        return norm(target)
+
+    def follow(p, why, depth=0):
+        """The tree path p resolves to through symlinks in its own components."""
+        if depth > 16:
+            raise Fail(f"{why}: symlink loop at {p}")
+        parts = p.split("/")
+        for k in range(1, len(parts) + 1):
+            pre = "/".join(parts[:k])
+            e = by.get(pre)
+            if e is not None and e[0] == b"120000":
+                link = show(chain, rev, pre) or b""
+                tgt = inside(posixpath_join(os.path.dirname(pre), link.decode("utf-8", "surrogateescape")), f"symlink {pre}")
+                return follow("/".join([tgt] + parts[k:]), why, depth + 1)
+        return p
+
+    included, missing = set(), set()
+
+    def bring(target, why, queue):
+        t = follow(target, why)
+        under = [q for q in by if q == t or q.startswith(t + "/")]
+        if not under:
+            missing.add(t)
+            return
+        for q in under:
+            if by[q][0] == b"120000":
+                bring(q, f"symlink {q}", queue)
+                continue
+            qb = q.encode("utf-8", "surrogateescape")
+            if cls.get(qb) != "A":
+                cls[qb] = "A"
+                included.add(q)
+                if q.endswith(".rs"):
+                    queue.append(q)
+
+    def crate_dir(p):
+        d = os.path.dirname(p)
+        while True:
+            if (d + "/Cargo.toml" if d else "Cargo.toml") in by:
+                return d
+            if not d:
+                raise Fail(f"{p}: no Cargo.toml above it for CARGO_MANIFEST_DIR")
+            d = os.path.dirname(d)
+
+    queue = sorted(p for p, e in by.items() if p.endswith(".rs") and e[0] != b"120000" and cls[e[2]] == "A"
+                   and not NOT_LINKED.intersection(p.split("/")[:-1]))
+    # A symlink inside class A (or one that stands where a class A directory would be).
+    for p, e in sorted(by.items()):
+        if e[0] == b"120000" and (is_a(p) or is_a(p + "/")):
+            cls[e[2]] = "A"
+            link = (show(chain, rev, p) or b"").decode("utf-8", "surrogateescape")
+            bring(inside(posixpath_join(os.path.dirname(p), link), f"symlink {p}"), f"symlink {p}", queue)
+    seen = set()
+    while queue:
+        f = queue.pop()
+        if f in seen:
+            continue
+        seen.add(f)
+        raw = show(chain, rev, f)
+        if raw is None:
+            continue
+        for kind, arg, base in include_targets(strip_comments(raw.decode("utf-8", "replace"))):
+            why = f"{f}: {kind}"
+            if kind == "bad":
+                raise Fail(f"{why}! with an argument that is not a literal path ({arg!r}); refusing to fingerprint")
+            if base == "out":
+                b = crate_dir(f)
+                build = (b + "/build.rs") if b else "build.rs"
+                if build not in by or cls[by[build][2]] != "A":
+                    raise Fail(f"{why}! reads OUT_DIR, but {build} (which writes it) is not class A")
+                continue
+            if arg.startswith("/"):
+                raise Fail(f"{why} uses an absolute path ({arg}); refusing to fingerprint")
+            root = crate_dir(f) if base == "crate" else os.path.dirname(f)
+            target = inside(posixpath_join(root, arg), why)
+            if kind == "path":
+                # A #[path] in a non-mod file may resolve beside it or in its module directory.
+                stem = os.path.join(os.path.dirname(f), os.path.splitext(os.path.basename(f))[0])
+                alt = norm(posixpath_join(stem, arg))
+                if alt != target and not alt.startswith("../") and any(q == alt for q in by):
+                    bring(alt, why, queue)
+            bring(target, why, queue)
+    return sorted(included), sorted(missing - set(by))
+
+
+def posixpath_join(a, b):
+    return b if not a else f"{a}/{b}"
+
+
 def preimage(tag, entries, toolchain, lockv):
     """The hashed bytes. entries: [(mode, oid, path)] bytes; sorted here, so input order is irrelevant."""
     body = b"".join(m + b" " + o + b" " + p + b"\n" for m, o, p in sorted(entries, key=lambda e: e[2]))
@@ -271,6 +450,7 @@ def fingerprint(chain, rev, map_path=DEFAULT_MAP):
         if c == "none" and any(ps.startswith(d) for d in linked):
             cls[p] = "A"
             promoted.add(next(d for d in linked if ps.startswith(d)))
+    included, include_missing = lint_includes(chain, full, entries, cls, is_a)
     a = [e for e in entries if cls[e[2]] == "A" and e[2] != LOCK]
     ab = [e for e in entries if cls[e[2]] in ("A", "B") and e[2] != LOCK]
     sha = lambda b: "0x" + hashlib.sha256(b).hexdigest()  # noqa: E731
@@ -284,6 +464,8 @@ def fingerprint(chain, rev, map_path=DEFAULT_MAP):
         "lock_fp": lfp,
         "files": {**counts, "lock_closure_packages": lock_pkgs},
         "promoted": sorted(promoted),
+        "included": included,
+        "include_missing": include_missing,
         "_entries": {e[2]: (e[0], e[1], cls[e[2]]) for e in entries},
     }
 
@@ -481,6 +663,60 @@ def self_test():
         except Fail as e:
             if e.code != 1:
                 fails.append(f"a lock-closure path package with no manifest exits 1, got {e.code}")
+        run("checkout", "-q", last)
+
+        # LQ hardening (item 4): code in the rules set that pulls in another file (include_str!,
+        # include_bytes!, include!, #[path], a symlink) makes that file part of the rules: it is
+        # hashed as class A (listed in "included"), and one outside the checkout is refused.
+        def inc_case(name, files, rules_moves_on, edit, want_included=None, symlink=None):
+            run("checkout", "-q", base)
+            start = commit(files, f"{name} (start)")
+            if symlink:
+                os.symlink(symlink[1], os.path.join(d, symlink[0]))
+                run("add", "-A")
+                run("commit", "-q", "-m", "link")
+                start = run("rev-parse", "HEAD")
+            s0 = fp(start)
+            if want_included is not None and s0["included"] != want_included:
+                fails.append(f"{name}: included {s0['included']} (want {want_included})")
+            h = fp(commit(edit, f"{name} (edit)"))
+            if (h["rules_fp"] != s0["rules_fp"]) != rules_moves_on:
+                fails.append(f"{name}: rules moved {h['rules_fp'] != s0['rules_fp']} (want {rules_moves_on})")
+        inc_case("an include_str! target outside class A moves rules_fp", {"core/consensus/src/k.rs": 'const K: &str = include_str!("../../../docs/k.txt");\n', "docs/k.txt": "18\n"},
+                 True, {"docs/k.txt": "19\n"}, ["docs/k.txt"])
+        inc_case("an include_bytes! target outside class A moves rules_fp", {"core/consensus/src/w.rs": 'const W: &[u8] = include_bytes!("../../../docs/w.bin");\n', "docs/w.bin": "a"},
+                 True, {"docs/w.bin": "b"}, ["docs/w.bin"])
+        inc_case("an include! target is followed transitively", {"core/consensus/src/i.rs": 'include!("../../../docs/gen.rs");\n', "docs/gen.rs": 'const X: &str = include_str!("deep.txt");\n', "docs/deep.txt": "1\n"},
+                 True, {"docs/deep.txt": "2\n"}, ["docs/deep.txt", "docs/gen.rs"])
+        inc_case("a #[path] module outside class A moves rules_fp", {"core/consensus/src/lib.rs": '#[path = "../../../docs/m.rs"]\nmod m;\npub const K: u64 = 18;\n', "docs/m.rs": "pub fn f() {}\n"},
+                 True, {"docs/m.rs": "pub fn f() { g() }\n"}, ["docs/m.rs"])
+        inc_case("a CARGO_MANIFEST_DIR include resolves from the crate", {"core/consensus/src/v.rs": 'const V: &[u8] = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/vk.bin"));\n', "docs/vk.bin": "a"},
+                 True, {"docs/vk.bin": "b"}, ["docs/vk.bin"])
+        inc_case("an include from an integration test does not widen the rules", {"core/consensus/tests/t.rs": 'const S: &str = include_str!("../../../docs/spec.tla");\n', "docs/spec.tla": "x\n"},
+                 False, {"docs/spec.tla": "y\n"}, [])
+        inc_case("a symlink in class A to a file outside it moves rules_fp", {"docs/real.rs": "pub fn r() {}\n"},
+                 True, {"docs/real.rs": "pub fn r() { s() }\n"}, ["docs/real.rs"], symlink=("core/consensus/src/link.rs", "../../../docs/real.rs"))
+        inc_case("a symlinked directory in class A brings its files in", {"docs/dir/a.rs": "pub fn a() {}\n"},
+                 True, {"docs/dir/a.rs": "pub fn a() { b() }\n"}, ["docs/dir/a.rs"], symlink=("core/consensus/src/dir", "../../../docs/dir"))
+        for name, files, link in [
+            ("an include outside the checkout is refused", {"core/consensus/src/x.rs": 'const X: &str = include_str!("../../../../etc/x");\n'}, None),
+            ("an absolute include path is refused", {"core/consensus/src/x.rs": 'const X: &str = include_str!("/etc/hostname");\n'}, None),
+            ("an include whose path is not a literal is refused", {"core/consensus/src/x.rs": 'const X: &str = include_str!(concat!(env!("HOME"), "/x"));\n'}, None),
+            ("a symlink in class A pointing outside the checkout is refused", {}, ("core/consensus/src/out.rs", "../../../../etc/hostname")),
+        ]:
+            run("checkout", "-q", base)
+            rev = commit(files, name) if files else None
+            if link:
+                os.symlink(link[1], os.path.join(d, link[0]))
+                run("add", "-A")
+                run("commit", "-q", "-m", "out link")
+                rev = run("rev-parse", "HEAD")
+            try:
+                fp(rev)
+                fails.append(f"{name}: not refused")
+            except Fail as e:
+                if e.code != 1:
+                    fails.append(f"{name}: exit {e.code}, want 1")
         run("checkout", "-q", last)
 
         head = fp(run("rev-parse", "HEAD"))

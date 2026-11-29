@@ -37,6 +37,16 @@ python3 -I scripts/ci/lq/consensus-source-fingerprint.py --chain <citrate-chain 
   manifest in the tree, or a `--chain` directory that is not the top of its own checkout, exits 1. A path
   with a newline is refused (the pre-image is one line per entry), and a checkout git cannot read
   exits 1, never the skip code 3.
+- `included`: files that class A code reads at compile time (`include_str!`, `include_bytes!`,
+  `include!`, a `#[path]` module, a symlink inside class A or standing where a class A directory
+  would be), followed transitively and hashed as class A. Includes from a crate's `tests/`,
+  `benches/` and `examples/` are not followed (not linked into the node). An include outside the
+  checkout, an absolute path, a symlink out of the checkout, or an argument that is not a literal
+  (other than `concat!(env!("CARGO_MANIFEST_DIR"), "...")`, and `OUT_DIR` when the crate's build.rs
+  is class A) exits 1. `include_missing`: targets not in the tree (a build of that code would fail).
+  Today `node/src/cold_resync.rs` (class A) includes `node/src/main.rs` in a test, which includes
+  `node/config/testnet-beta.toml`, so both are hashed as rules; `core/genesis/genesis_model.rs`
+  (a standalone reference file) names `assets/genesis_model.onnx`, which is not in the tree.
 - `promoted`: directories of workspace crates in the node's Cargo.lock closure that are in neither
   class (today `core/security/`, `crates/citrate-commd-fold/`, `crates/citrate-commd-verify/`, which
   execution and wallet-core link). They are hashed as class A, so code the node links is never
@@ -49,7 +59,7 @@ python3 -I scripts/ci/lq/consensus-source-fingerprint.py --chain <citrate-chain 
   `NODE_CONSENSUS_PATHS` (the build-sidecar guard) and refuse a node target rev whose `rules_fp`
   differs from the base's when the sibling chain checkout has both revs (exit 3 = rev not there).
 
-Recorded 2026-11-28, recomputed after the review rounds widened class A (Cargo configuration, node manifest and build script, genesis inputs, linked crate manifests) (base: the network cut's `chainRev` 68434069):
+Recorded 2026-11-28, recomputed after the review rounds widened class A, and again on 2026-11-29 when the include lint brought `node/src/main.rs` and `node/config/testnet-beta.toml` into the rules (rules_fp `0x6762ef82...`, still equal on all three revs; node_fp unchanged) (Cargo configuration, node manifest and build script, genesis inputs, linked crate manifests) (base: the network cut's `chainRev` 68434069):
 
 | Rev | Tree | rules_fp | node_fp vs 68434069 |
 |---|---|---|---|
