@@ -21,14 +21,16 @@
 // model family" is not machine-verifiable and is not enforced here.
 //
 // Data sources (Rule 7): `git diff --name-only` and `--numstat` from the merge-base of --base and
-// HEAD; the PR body, title and labels from the read-only REST API at run time (event mode), so an
+// --head; the PR body, title and labels from the read-only REST API at run time (event mode), so an
 // edit followed by a re-run is judged on the current body.
 //
 // Usage:
-//   node scripts/ci/lq/review-matrix.mjs --base <ref> [--root <dir>] [--title t] [--labels a,b]
+//   node scripts/ci/lq/review-matrix.mjs --base <ref> [--head <ref>] [--root <dir>] [--title t] [--labels a,b]
 //        prints the required skills and why
 //   node scripts/ci/lq/review-matrix.mjs check --base <ref> --body <file> [--root] [--title] [--labels]
-//   node scripts/ci/lq/review-matrix.mjs check --from-event [--base <ref>]   (GitHub Actions)
+//   node scripts/ci/lq/review-matrix.mjs check --from-event [--base <ref>] [--head <ref>]   (GitHub Actions)
+// --head (default HEAD) is diffed, never checked out: the pull_request_target workflow passes the PR
+// head it fetched into refs/lq/judged.
 //   node scripts/ci/lq/review-matrix.mjs --self-test
 // Exit: 0 pass, 1 refused (or unreadable input: fail closed), 2 usage.
 //
@@ -251,6 +253,19 @@ export function diffOf(root, base, head = "HEAD") {
 
 // ---- GitHub (event mode) ---------------------------------------------------------------------
 
+// The PR number, the base to diff against and the head sha the event names. pull_request_target
+// (LQ-WP19 part 2) is judged by the default branch's workflow and script; its diff base is the
+// trusted checkout the workflow passes as --base, and the head must be the commit it fetched.
+export function eventInputs(name, ev) {
+  if (name === "pull_request" || name === "pull_request_target") return { number: ev.pull_request?.number, base: ev.pull_request?.base?.sha, headSha: ev.pull_request?.head?.sha };
+  if (name === "merge_group") {
+    const m = /\/pr-(\d+)-[0-9a-f]+$/.exec(ev.merge_group?.head_ref || "");
+    if (!m) throw new Error("merge_group head_ref names no PR (fail closed)");
+    return { number: Number(m[1]), base: "HEAD^1", headSha: ev.merge_group?.head_sha }; // the group commit's parent: main plus the entries ahead
+  }
+  throw new UsageError(`unsupported event '${clean(name)}'`);
+}
+
 async function eventContext(env) {
   const name = env.GITHUB_EVENT_NAME;
   if (!env.GITHUB_EVENT_PATH) throw new UsageError("--from-event needs GITHUB_EVENT_PATH");
@@ -260,20 +275,13 @@ async function eventContext(env) {
   const repo = env.GITHUB_REPOSITORY || "";
   if (!token) throw new Error("no GH_TOKEN for the read-only GitHub API (fail closed)");
   if (!/^[\w.-]+\/[\w.-]+$/.test(repo)) throw new Error("GITHUB_REPOSITORY is not owner/name");
-  let number, base;
-  if (name === "pull_request") { number = ev.pull_request?.number; base = ev.pull_request?.base?.sha; }
-  else if (name === "merge_group") {
-    const m = /\/pr-(\d+)-[0-9a-f]+$/.exec(ev.merge_group?.head_ref || "");
-    if (!m) throw new Error("merge_group head_ref names no PR (fail closed)");
-    number = Number(m[1]);
-    base = "HEAD^1"; // the group commit's parent: main plus the entries ahead of this one
-  } else throw new UsageError(`unsupported event '${clean(name)}'`);
+  const { number, base, headSha } = eventInputs(name, ev);
   if (!Number.isInteger(number)) throw new Error("event has no pull request (fail closed)");
   // The body is read at run time, not from the event payload, so a re-run sees the current record.
   const r = await fetch(`${apiUrl}/repos/${repo}/pulls/${number}`, { headers: { Authorization: `Bearer ${token}`, Accept: "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28" } });
   if (!r.ok) throw new Error(`GitHub API ${r.status} reading the pull request (fail closed)`);
   const pr = await r.json();
-  return { number, base, body: pr.body || "", title: pr.title || "", labels: (pr.labels || []).map((l) => l.name) };
+  return { number, base, headSha: pr.head?.sha || headSha, body: pr.body || "", title: pr.title || "", labels: (pr.labels || []).map((l) => l.name) };
 }
 
 // ---- self-test -------------------------------------------------------------------------------
@@ -297,7 +305,7 @@ export function selfTest() {
 
 function parseArgs(argv) {
   const o = { labels: [] };
-  const flags = new Set(["--base", "--root", "--body", "--title", "--labels"]);
+  const flags = new Set(["--base", "--head", "--root", "--body", "--title", "--labels"]);
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === "--from-event") { o.fromEvent = true; continue; }
@@ -342,15 +350,18 @@ async function main(argv) {
   const isCheck = argv[0] === "check";
   const o = parseArgs(isCheck ? argv.slice(1) : argv);
   const root = o.root || process.cwd();
-  let body = null, title = o.title || "", labels = o.labels, base = o.base, pr = null;
+  let body = null, title = o.title || "", labels = o.labels, base = o.base, pr = null, evHead = null;
   if (o.fromEvent) {
     const ev = await eventContext(process.env);
     ({ body, title, labels } = ev);
     base = o.base || ev.base;
     pr = ev.number;
+    evHead = ev.headSha || null;
   } else if (o.body) body = fs.readFileSync(o.body, "utf8");
   if (!base) throw new UsageError("usage: review-matrix.mjs --base <ref> | check --base <ref> --body <file> | check --from-event | --self-test");
-  const d = diffOf(root, base);
+  const d = diffOf(root, base, o.head || "HEAD");
+  // The judged commit must be the PR head now; a newer push has its own run (fail closed).
+  if (evHead && o.head && gitIn(root)("rev-parse", "--verify", `${o.head}^{commit}`).trim() !== evHead) throw new Error(`the PR head is now ${clean(evHead).slice(0, 12)}, not the judged commit; the newer event re-runs`);
   const required = requiredSkills(d.files, { title, labels, changedLines: d.changedLines });
   console.log(`lq / review-record: ${pr ? `PR #${pr} ` : ""}merge-base ${d.mergeBase.slice(0, 12)}; ${d.files.length} changed file(s), ${d.changedLines} line(s)`);
   console.log("required skills:");
