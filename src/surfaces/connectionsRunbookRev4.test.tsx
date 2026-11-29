@@ -132,6 +132,7 @@ describe("CONNECTIONS_RUNBOOK rev 4 (L6-WP21)", () => {
   it("every portal row has its own section with the required fields", () => {
     const rows = portalRows(runbook);
     const sections = body(runbook).split(/\n(?=### 2\.\d+ )/).slice(1);
+    expect(rows.length).toBe(21);
     expect(sections.length).toBe(rows.length);
     sections.forEach((s, i) => {
       expect(s.startsWith(`### 2.${i + 1} `), s.slice(0, 40)).toBe(true);
