@@ -63,11 +63,12 @@ on:
 
 permissions: {}
 
-# An edit that does not change the base (title, body) is a no-op in its own group, so it can never
-# cancel a real run; every other event replaces the run in progress.
+# An edit that does not change the base (title, body) is a no-op in its own group that cancels
+# nothing (not a real run, not another no-op: a cancelled no-op would read as the latest result);
+# every other event replaces the real run in progress.
 concurrency:
   group: lq-chain-agreement-${{ github.event.pull_request.number || github.ref }}-${{ github.event.action == 'edited' && !github.event.changes.base && 'edit' || 'run' }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ !(github.event.action == 'edited' && !github.event.changes.base) }}
 
 jobs:
   scope:

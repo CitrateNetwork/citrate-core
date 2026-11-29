@@ -39,7 +39,7 @@
 //        [--head <ref>] [--head-sha <sha>] [--reviews <file.json>] [--checks <file.json>]
 //        [--workflow-runs <file.json: { "<check suite id>": [workflow runs] }>] [--root <dir>]
 //        [--pr-number <n>] [--default-branch <name>] [--repo owner/name] [--pr-created-at <iso>]
-//        [--pr-history <file.json: { baseChanges, branchPrs }>]   (who an agreement run belongs to)
+//        [--pr-history <file.json: { lastBaseChangeAt, branchPrs }>]   (who an agreement run belongs to)
 //   node scripts/ci/lq/chain-touch.mjs check --from-event [--base <ref>]   (GitHub Actions)
 //   node scripts/ci/lq/chain-touch.mjs --self-test
 // Exit: 0 pass, 1 refused (or unreadable input: fail closed), 2 usage (bad flag or unknown ref).
@@ -312,6 +312,26 @@ function latestApprovals(reviews, headSha) {
 
 const asFn = (v) => (typeof v === "function" ? v : async () => v || []);
 
+// An agreement run must be created this long after the PR's last base change.
+export const BASE_CHANGE_MARGIN_MS = 5 * 60 * 1000;
+// Timeline events that change (or try to change) a PR's base: a manual retarget, and GitHub's
+// automatic one when a stacked PR's parent merges and its branch is deleted.
+const BASE_EVENTS = new Set(["base_ref_changed", "automatic_base_change_succeeded", "automatic_base_change_failed"]);
+
+// { lastBaseChangeAt: ISO time or null, branchPrs: [numbers] } from the PR timeline and the PRs
+// opened from its head branch (state all). A base change event without a time fails closed.
+export function historyFromTimeline(timeline, branchPulls) {
+  if (!Array.isArray(timeline) || !Array.isArray(branchPulls)) throw new Error("timeline or branch pulls not a list");
+  let last = null;
+  for (const e of timeline) {
+    if (!e || !BASE_EVENTS.has(e.event)) continue;
+    const t = Date.parse(e.created_at ?? "");
+    if (!Number.isFinite(t)) throw new Error(`a ${clean(e.event)} event has no time (fail closed)`);
+    if (last === null || t > Date.parse(last)) last = e.created_at;
+  }
+  return { lastBaseChangeAt: last, branchPrs: branchPulls.map((p) => p?.number) };
+}
+
 export async function runCheck(opts) {
   const root = opts.root || process.cwd();
   const head = resolveRef(root, opts.head || "HEAD");
@@ -452,21 +472,27 @@ export async function runCheck(opts) {
     // check suite resolves to a run of agreement_workflow on this head, and only when that workflow
     // file is on the base branch and this PR leaves it as the base has it (the run executes the
     // head's copy).
-    // The PR's history (timeline base changes, every PR ever opened from its head branch): a base
-    // change or a second PR means a run on this head may have executed another base's workflow.
-    let history = null;
+    // The PR's history (its last base change of any kind, every PR ever opened from its head
+    // branch): a run from before a base change, or from another PR on the branch, may have executed
+    // another base's workflow. Unreadable history: no run counts.
+    let history = null, notAfter = Date.parse(opts.prCreatedAt ?? "");
     try { history = typeof opts.prHistory === "function" ? await opts.prHistory() : opts.prHistory ?? null; } catch (e) {
       errors.push(`PR history unreadable (fail closed): ${clean(e.message).slice(0, 160)}`);
       history = false;
     }
     if (history !== false) {
-      if (!history || !Number.isInteger(history.baseChanges) || !Array.isArray(history.branchPrs)) errors.push("no PR history (timeline base changes, PRs from the head branch): agreement cannot be attributed to this PR (fail closed)");
-      else {
-        if (history.baseChanges > 0) errors.push(`this PR's base was changed (${history.baseChanges}x): an agreement run on its head may have used another base's workflow; open a fresh PR to ${clean(opts.defaultBranch || "the default branch")}`);
+      const changed = history ? history.lastBaseChangeAt : undefined;
+      if (!history || !Array.isArray(history.branchPrs) || !(changed === null || Number.isFinite(Date.parse(changed ?? "")))) {
+        errors.push("no PR history (last base change, PRs from the head branch): agreement cannot be attributed to this PR (fail closed)");
+        notAfter = NaN;
+      } else {
+        // The run the base change itself starts may still use the old merge ref (GitHub recomputes
+        // it asynchronously), so the margin.
+        if (changed !== null) notAfter = Math.max(notAfter, Date.parse(changed) + BASE_CHANGE_MARGIN_MS);
         const others = history.branchPrs.filter((n) => n !== opts.prNumber);
-        if (others.length) errors.push(`another pull request (#${others.slice(0, 5).map((n) => clean(n)).join(", #")}) came from the same head branch: an agreement run on it cannot be attributed to this PR (fail closed; use a fresh branch)`);
+        if (others.length) errors.push(`another pull request (#${others.slice(0, 5).map((n) => clean(n)).join(", #")}) came from the same head branch: an agreement run on it cannot be attributed to this PR (fail closed; open the PR from a fresh branch)`);
       }
-    }
+    } else notAfter = NaN;
     const wf = map.agreement_workflow;
     const wfTip = readTip(wf);
     if (wfTip === null) errors.push(`${wf} is not on the base branch: the agreement run must come from a workflow the base already carries (fail closed)`);
@@ -490,7 +516,7 @@ export async function runCheck(opts) {
       // keeps its created_at), the PR's base never changed and no other PR ever came from that
       // branch (checked below), so a pull_request run on that branch can only be this PR's to the
       // default branch.
-      const created = Date.parse(opts.prCreatedAt ?? "");
+      const created = notAfter;
       const forThisPr = (w) => Number.isInteger(opts.prNumber) && typeof opts.defaultBranch === "string" && opts.defaultBranch.length > 0
         && w.head_branch === branchRaw && typeof opts.repo === "string" && w.head_repository?.full_name === opts.repo
         && Number.isFinite(created) && Date.parse(w.created_at ?? "") > created
@@ -509,7 +535,10 @@ export async function runCheck(opts) {
     const done = completed.filter((r) => r.conclusion !== "skipped");
     const lastRun = done[done.length - 1] || completed[completed.length - 1];
     if (runs.some((r) => r.status !== "completed")) errors.push(`${map.agreement_check} is still running on head ${headSha.slice(0, 12)}; re-run this check when it is green`);
-    else if (!lastRun || lastRun.conclusion !== "success") errors.push(`needs a green ${map.agreement_check} run from ${wf} (app ${map.agreement_app.slug}) on head ${headSha.slice(0, 12)} (${lastRun ? `latest: ${clean(lastRun.conclusion)}` : "none found"})`);
+    else if (!lastRun || lastRun.conclusion !== "success") {
+      const since = history && history.lastBaseChangeAt ? `; this PR's base changed at ${clean(history.lastBaseChangeAt)}, so only a run created after that (plus ${BASE_CHANGE_MARGIN_MS / 60000} min) counts: push a commit or re-apply the chain-touch label (a re-run keeps the old run's time)` : "";
+      errors.push(`needs a green ${map.agreement_check} run from ${wf} (app ${map.agreement_app.slug}) on head ${headSha.slice(0, 12)} (${lastRun ? `latest: ${clean(lastRun.conclusion)}` : "none found"})${since}`);
+    }
   }
 
   return res({ classC, rulesDelta, files, branch, labels: [...labels].map(clean) });
@@ -565,7 +594,7 @@ async function eventContext(env) {
       const owner = pr.head?.repo?.owner?.login;
       if (typeof owner !== "string" || !/^[\w.-]+$/.test(owner)) throw new Error("PR head repository owner unknown");
       const prs = await gh.paged(`/repos/${gh.repo}/pulls?head=${encodeURIComponent(`${owner}:${pr.head.ref}`)}&state=all&per_page=100`);
-      return { baseChanges: timeline.filter((e) => e && e.event === "base_ref_changed").length, branchPrs: prs.map((p) => p.number) };
+      return historyFromTimeline(timeline, prs);
     },
     branch: pr.head.ref,
     labels: (pr.labels || []).map((l) => l.name),
