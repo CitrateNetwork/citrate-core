@@ -28,12 +28,12 @@ impl Fx {
             "home/.ssh",
             "home/.citrate/node",
             "appdata",
-            "tmp",
             "cache",
             "tools",
         ] {
             std::fs::create_dir_all(base.join(p)).expect("mkdir");
         }
+        private_dir(&base.join("tmp"));
         std::fs::write(
             base.join("ws/.citrate/worktrees/s1/.git"),
             format!("gitdir: {}\n", base.join("ws/.git/worktrees/s1").display()),
@@ -68,6 +68,17 @@ impl Fx {
             read_roots: vec![self.p("tools")],
         }
     }
+}
+
+/// A folder made owner-only from the start (mode 0700 on Unix).
+fn private_dir(p: &std::path::Path) {
+    let mut b = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt as _;
+        b.mode(0o700);
+    }
+    b.create(p).expect("private dir");
 }
 
 #[test]
@@ -162,7 +173,8 @@ fn prepare_makes_a_fresh_private_scratch_home() {
     let fx = Fx::new();
     let w = fx.worktree();
     let s = spec_for(&fx.paths(), &fx.launch(&w)).expect("spec");
-    std::fs::create_dir_all(s.scratch_home.join("old")).expect("stale");
+    private_dir(&s.scratch_home);
+    std::fs::create_dir(s.scratch_home.join("old")).expect("stale");
     prepare_dirs(&s).expect("prepare");
     assert!(s.scratch_home.is_dir() && !s.scratch_home.join("old").exists());
     assert!(s.state_dirs[0].is_dir());
@@ -174,6 +186,51 @@ fn prepare_makes_a_fresh_private_scratch_home() {
             assert_eq!(mode, 0o700, "{}", d.display());
         }
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn prepare_refuses_a_scratch_root_that_is_not_ours_alone() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let fx = Fx::new();
+    let w = fx.worktree();
+    let s = spec_for(&fx.paths(), &fx.launch(&w)).expect("spec");
+    let root = fx.p("tmp");
+    // A link in place of the scratch root: refused, and its target is left alone.
+    std::fs::remove_dir(&root).expect("rm");
+    std::os::unix::fs::symlink(fx.p("home"), &root).expect("link");
+    assert!(prepare_dirs(&s).is_err());
+    assert!(!fx.p("home/s1").exists(), "nothing was made through the link");
+    let mode = std::fs::metadata(fx.p("home")).expect("meta").permissions().mode() & 0o777;
+    assert_ne!(mode, 0o700, "the link target was not chmodded");
+    std::fs::remove_file(&root).expect("unlink");
+    // A wider mode: refused.
+    std::fs::create_dir(&root).expect("dir");
+    std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    assert!(prepare_dirs(&s).is_err());
+    // Owned by another user (only checkable as root): refused.
+    std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).expect("chmod");
+    // SAFETY: geteuid has no preconditions.
+    if unsafe { libc::geteuid() } == 0 {
+        // SAFETY: chown on a path this test made; the error is checked.
+        let c = std::ffi::CString::new(root.as_os_str().as_encoded_bytes()).expect("cstr");
+        assert_eq!(unsafe { libc::chown(c.as_ptr(), 65534, 65534) }, 0);
+        assert!(prepare_dirs(&s).is_err(), "another user's scratch root");
+    }
+}
+
+#[test]
+fn deny_roots_resolve_their_longest_existing_prefix() {
+    let fx = Fx::new();
+    // ~/.config is a link: a deny root below it still names the real place.
+    std::fs::create_dir_all(fx.p("real-config")).expect("dir");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(fx.p("real-config"), fx.p("home/.config")).expect("link");
+    let w = fx.worktree();
+    let s = spec_for(&fx.paths(), &fx.launch(&w)).expect("spec");
+    #[cfg(unix)]
+    assert!(s.deny_roots.contains(&fx.p("real-config/gh")), "{:?}", s.deny_roots);
+    assert!(s.deny_roots.contains(&fx.p("home/.codex")));
 }
 
 #[cfg(unix)]
