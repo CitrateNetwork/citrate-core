@@ -1,9 +1,9 @@
-//! V60 SVC-1: the service's side of the socket (see [`crate::svc`] for the protocol).
+//! V60 SVC-1: the service's side of the socket (see [`crate::lanes::l0::svc`] for the protocol).
 //!
 //! [`SvcServer::bind`] refuses to start beside a live service, removes a stale socket, mints the
 //! bearer and writes it `0600` before it listens, and makes the socket `0600` inside the `0700`
 //! service directory. [`SvcServer::serve`] answers one request per connection on its own thread
-//! and dispatches it to an [`SvcHost`]: the real one is [`crate::svc_run::NodeHost`] (the node and
+//! and dispatches it to an [`SvcHost`]: the real one is [`crate::lanes::l0::svc_run::NodeHost`] (the node and
 //! kubo managers); the tests use a recording host to check the dispatch and the bearer gate.
 
 #![cfg(unix)]
@@ -16,7 +16,7 @@ use std::time::Duration;
 
 use zeroize::Zeroizing;
 
-use crate::svc::{
+use crate::lanes::l0::svc::{
     ct_eq, mint_bearer, SvcDrain, SvcHello, SvcOp, SvcPaths, SvcRequest, SvcResponse, SvcStatus,
     MAX_LINE, PROTOCOL_VERSION,
 };
@@ -279,7 +279,7 @@ pub(crate) fn answer(
             SvcResponse::ok(())
         }
         SvcOp::Restart => {
-            control.request_exit(crate::svc::EXIT_RESTART);
+            control.request_exit(crate::lanes::l0::svc::EXIT_RESTART);
             SvcResponse::ok(())
         }
         SvcOp::Shutdown => {

@@ -1701,12 +1701,12 @@ pub async fn node_status(app_h: tauri::AppHandle) -> std::result::Result<NodeSta
     // HUP-S0.1: the blocking body runs on the blocking pool, never the main thread.
     crate::blocking::off_main(move || {
         // V60 SVC-1: while the background service runs the node, its status is the service's.
-        if let Some(client) = crate::svc::attached_client(&app_h) {
+        if let Some(client) = crate::lanes::l0::svc::attached_client(&app_h) {
             match client.status() {
                 Ok(s) => return Ok(s.node),
                 Err(e) => {
                     eprintln!("[node] background service status failed: {e}");
-                    crate::svc::invalidate_link(&app_h);
+                    crate::lanes::l0::svc::invalidate_link(&app_h);
                 }
             }
         }
@@ -1736,11 +1736,11 @@ pub async fn node_start(
     let coinbase = resolve_coinbase(&custody.0);
     // V60 SVC-1: while the background service runs, it starts the node; the app hands it the
     // coinbase (a public address) and never starts a second node beside it.
-    if let Some(client) = crate::svc::attached_client(&app_h) {
+    if let Some(client) = crate::lanes::l0::svc::attached_client(&app_h) {
         if let Some(cb) = coinbase {
-            client.call(crate::svc::SvcOp::SetCoinbase { coinbase: cb })?;
+            client.call(crate::lanes::l0::svc::SvcOp::SetCoinbase { coinbase: cb })?;
         }
-        client.call(crate::svc::SvcOp::NodeStart)?;
+        client.call(crate::lanes::l0::svc::SvcOp::NodeStart)?;
         return Ok(());
     }
     if let Some(cb) = coinbase {
@@ -2003,8 +2003,8 @@ pub async fn node_arm_mining(
     state: State<'_, NodeState>,
 ) -> std::result::Result<bool, String> {
     // V60 SVC-1: the service's node is armed by the service (it also runs the gate every 30 s).
-    if let Some(client) = crate::svc::attached_client(&app_h) {
-        let armed = client.call(crate::svc::SvcOp::ArmMining)?;
+    if let Some(client) = crate::lanes::l0::svc::attached_client(&app_h) {
+        let armed = client.call(crate::lanes::l0::svc::SvcOp::ArmMining)?;
         return Ok(armed.and_then(|v| v.as_bool()).unwrap_or(false));
     }
     // `Result` is required for an async command that borrows `State<'_>`; the
@@ -2017,8 +2017,8 @@ pub async fn node_stop(app_h: tauri::AppHandle) -> std::result::Result<(), Strin
     // HUP-S0.1: the blocking body runs on the blocking pool, never the main thread.
     crate::blocking::off_main(move || {
         // V60 SVC-1: a member Stop reaches the service's node (and is kept there until a Start).
-        if let Some(client) = crate::svc::attached_client(&app_h) {
-            client.call(crate::svc::SvcOp::NodeStop)?;
+        if let Some(client) = crate::lanes::l0::svc::attached_client(&app_h) {
+            client.call(crate::lanes::l0::svc::SvcOp::NodeStop)?;
             return Ok(());
         }
         let st0 = tauri::Manager::try_state::<NodeState>(&app_h)

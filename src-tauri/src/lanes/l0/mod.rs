@@ -7,3 +7,11 @@
 // L0-WP10a: sorted-key JSON for hashed or compared bytes (serde_json preserve_order is linked).
 pub(crate) mod canonical_json;
 pub(crate) mod hooks;
+// V60 SVC-1: the background service (`citrate-core --svc`), its socket, and its unit files
+// (node supervision is L0's, owner decision D-12).
+pub(crate) mod svc;
+#[cfg(unix)]
+pub(crate) mod svc_run;
+#[cfg(unix)]
+pub(crate) mod svc_server;
+pub(crate) mod svc_units;

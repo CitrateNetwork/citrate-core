@@ -10,7 +10,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
-use crate::svc::{attach, Link, SvcOp};
+use crate::lanes::l0::svc::{attach, Link, SvcOp};
 
 /// The env var that turns a re-run of this binary into the service child.
 const CHILD_ENV: &str = "CITRATE_SVC_TEST_CHILD_ROOT";
@@ -260,7 +260,7 @@ fn spawn_entry(entry: &str, env: &str, root: &std::path::Path) -> Child {
         .unwrap()
 }
 
-fn wait_attached(paths: &SvcPaths, within: Duration) -> crate::svc::SvcClient {
+fn wait_attached(paths: &SvcPaths, within: Duration) -> crate::lanes::l0::svc::SvcClient {
     let t0 = Instant::now();
     loop {
         if let Link::Attached(c) = attach(paths) {
@@ -373,7 +373,7 @@ fn svc_survives_app_exit() {
     assert_ne!(again.status().unwrap().node.state, "stopped");
     // Turning the service off: drain, exit 0, socket and bearer gone.
     let report = again.call(SvcOp::Shutdown).unwrap().unwrap();
-    let report: crate::svc::SvcDrain = serde_json::from_value(report).unwrap();
+    let report: crate::lanes::l0::svc::SvcDrain = serde_json::from_value(report).unwrap();
     assert!(report.still_exiting.is_empty(), "{report:?}");
     let status = wait_exit(&mut svc, Duration::from_secs(40)).expect("the service exits");
     assert_eq!(status.code(), Some(0));

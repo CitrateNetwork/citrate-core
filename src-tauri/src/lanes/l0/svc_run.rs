@@ -1,4 +1,4 @@
-//! V60 SVC-1: the service process, `citrate-core --svc` (see [`crate::svc`]).
+//! V60 SVC-1: the service process, `citrate-core --svc` (see [`crate::lanes::l0::svc`]).
 //!
 //! [`svc_main`] resolves the app data dir without an app handle, runs the same startup orphan
 //! sweep the app runs, binds the socket, starts kubo and the node, and then loops:
@@ -26,8 +26,8 @@ use citrate_core_kit::supervisor::SpawnGate;
 
 use crate::ipfs::IpfsManager;
 use crate::node::NodeManager;
-use crate::svc::{SvcDrain, SvcHello, SvcPaths, SvcStatus, EXIT_RESTART, PROTOCOL_VERSION};
-use crate::svc_server::{Control, SvcHost, SvcServer};
+use crate::lanes::l0::svc::{SvcDrain, SvcHello, SvcPaths, SvcStatus, EXIT_RESTART, PROTOCOL_VERSION};
+use crate::lanes::l0::svc_server::{Control, SvcHost, SvcServer};
 
 /// How often the service starts what is wanted and runs the mining gate (the app's watchdog
 /// period).
@@ -331,7 +331,7 @@ pub fn run_service(
     install_signal_handlers();
     let server = match SvcServer::bind(paths) {
         Ok(s) => s,
-        Err(crate::svc_server::BindError::AlreadyRunning) => {
+        Err(crate::lanes::l0::svc_server::BindError::AlreadyRunning) => {
             eprintln!("[svc] another background service is running for this user; exiting");
             return 0;
         }
@@ -356,7 +356,7 @@ pub fn run_service(
             return 1;
         }
     };
-    let watched = crate::svc::exe_to_watch(
+    let watched = crate::lanes::l0::svc::exe_to_watch(
         std::env::var_os("APPIMAGE").map(PathBuf::from),
         std::env::current_exe().ok(),
     );
@@ -438,7 +438,7 @@ pub(crate) fn headless_log_dir(data_root: &Path) -> PathBuf {
     #[cfg(target_os = "macos")]
     {
         if let Some(home) = dirs::home_dir() {
-            return home.join("Library/Logs").join(crate::svc::APP_IDENTIFIER);
+            return home.join("Library/Logs").join(crate::lanes::l0::svc::APP_IDENTIFIER);
         }
     }
     data_root.join("logs")

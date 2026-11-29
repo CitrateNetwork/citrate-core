@@ -545,6 +545,34 @@ pub(crate) fn restart_if_stale(client: &SvcClient, app_version: &str) -> bool {
     }
 }
 
+/// At app start, off the main thread: decide the link once and log it. A service still running
+/// another app version is told to restart (see [`restart_if_stale`]).
+pub(crate) fn attach_at_start<R: tauri::Runtime>(app: tauri::AppHandle<R>) {
+    let spawned = std::thread::Builder::new()
+        .name("svc-attach".into())
+        .spawn(move || {
+            use tauri::Manager;
+            let Some(state) = app.try_state::<SvcLinkState>() else {
+                return;
+            };
+            match state.link() {
+                Link::Attached(client) => {
+                    eprintln!(
+                        "[svc] attached to the background service (pid {})",
+                        client.hello.pid
+                    );
+                    if restart_if_stale(&client, env!("CARGO_PKG_VERSION")) {
+                        state.invalidate();
+                    }
+                }
+                Link::InProcess(why) => eprintln!("[svc] node and kubo run in the app: {why}"),
+            }
+        });
+    if let Err(e) = spawned {
+        eprintln!("[svc] the attach thread did not start: {e}");
+    }
+}
+
 /// Build the link state from the app data dir.
 pub(crate) fn build_link_state<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> SvcLinkState {
     use tauri::Manager;

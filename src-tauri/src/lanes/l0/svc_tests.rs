@@ -91,7 +91,7 @@ fn exe_to_watch_prefers_an_absolute_appimage() {
 #[cfg(unix)]
 mod unix {
     use super::*;
-    use crate::svc_server::{answer, BindError, Control, SvcHost, SvcServer};
+    use crate::lanes::l0::svc_server::{answer, BindError, Control, SvcHost, SvcServer};
     use std::os::unix::fs::PermissionsExt;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex};

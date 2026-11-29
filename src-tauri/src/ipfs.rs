@@ -199,8 +199,8 @@ pub async fn ipfs_start(app_h: tauri::AppHandle) -> std::result::Result<(), Stri
     // HUP-S0.1: the blocking body runs on the blocking pool, never the main thread.
     crate::blocking::off_main(move || {
         // V60 SVC-1: while the background service runs, kubo is the service's.
-        if let Some(client) = crate::svc::attached_client(&app_h) {
-            client.call(crate::svc::SvcOp::IpfsStart)?;
+        if let Some(client) = crate::lanes::l0::svc::attached_client(&app_h) {
+            client.call(crate::lanes::l0::svc::SvcOp::IpfsStart)?;
             return Ok(());
         }
         let st0 = tauri::Manager::try_state::<IpfsState>(&app_h)

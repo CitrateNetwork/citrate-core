@@ -7,7 +7,7 @@
 //!   lingering asked for with `loginctl enable-linger` so it runs while the member is logged out.
 //!   A refused linger is reported, not hidden: the service then runs only while logged in.
 //!
-//! The executable in both is the app's own (`citrate-core --svc`, see [`crate::svc`]): the
+//! The executable in both is the app's own (`citrate-core --svc`, see [`crate::lanes::l0::svc`]): the
 //! AppImage file itself when the app runs from one (`$APPIMAGE`), else the running executable.
 //!
 //! Every effect goes through a [`CommandRunner`]: the app passes [`SystemRunner`]; the tests
@@ -26,8 +26,8 @@ pub const LAUNCH_AGENT_LABEL: &str = "ai.citrate.svc";
 /// The systemd user unit name.
 pub const SYSTEMD_UNIT: &str = "citrate-svc.service";
 
-const PLIST_TEMPLATE: &str = include_str!("../svc/ai.citrate.svc.plist");
-const SYSTEMD_TEMPLATE: &str = include_str!("../svc/citrate-svc.service");
+const PLIST_TEMPLATE: &str = include_str!("../../../svc/ai.citrate.svc.plist");
+const SYSTEMD_TEMPLATE: &str = include_str!("../../../svc/citrate-svc.service");
 
 /// Escape text for an XML element.
 pub(crate) fn xml_escape(s: &str) -> String {
@@ -96,7 +96,7 @@ pub fn render_systemd(exe: &Path) -> Result<String, String> {
 /// The executable the unit runs: `$APPIMAGE` when absolute (the AppImage's own binaries are in
 /// a mount that exists only while it runs), else the running executable.
 pub fn service_exe(appimage: Option<PathBuf>, current_exe: Option<PathBuf>) -> Option<PathBuf> {
-    crate::svc::exe_to_watch(appimage, current_exe)
+    crate::lanes::l0::svc::exe_to_watch(appimage, current_exe)
 }
 
 /// Runs a program (the unit manager's CLI).
