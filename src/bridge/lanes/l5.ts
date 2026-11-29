@@ -56,8 +56,10 @@ export interface ModelCapabilities {
   evidence: Partial<Record<string, CapEvidence[]>>;
 }
 
-/** L5-WP06: emitted when capability records may have changed (a model switch, a companion). */
-export const CAPS_CHANGED_EVENT = "model://capabilities-changed";
+/** L5-WP06: the event name core emits when capability records may have changed (a model switch,
+ *  a companion); Rust `model_caps_ipc::CAPS_CHANGED_EVENT`. A type, since this file declares
+ *  types only (L0-WP05). */
+export type CapsChangedEvent = "model://capabilities-changed";
 
 /** L5-WP04: the download preflight (Rust `model_catalog::DownloadPreflight`). */
 export interface DownloadPreflight {
