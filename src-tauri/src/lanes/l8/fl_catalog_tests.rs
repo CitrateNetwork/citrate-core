@@ -70,7 +70,7 @@ fn signed(body: &Value) -> Vec<u8> {
 }
 
 fn verify(bytes: &[u8]) -> Result<Catalogue, CatalogueError> {
-    verify_catalogue(bytes, OPERATOR, ISSUED + 30)
+    verify_catalogue(bytes, OPERATOR, ISSUED + 30, 0)
 }
 
 #[test]
@@ -118,9 +118,15 @@ fn canonical_json_matches_the_coordinator_bytes() {
 #[test]
 fn operator_address_any_case_and_is_validated() {
     let b = signed(&golden_body());
-    assert!(verify_catalogue(&b, &OPERATOR.to_uppercase().replacen("0X", "0x", 1), ISSUED).is_ok());
+    assert!(verify_catalogue(
+        &b,
+        &OPERATOR.to_uppercase().replacen("0X", "0x", 1),
+        ISSUED,
+        0
+    )
+    .is_ok());
     assert_eq!(
-        verify_catalogue(&b, "0x1234", ISSUED).unwrap_err(),
+        verify_catalogue(&b, "0x1234", ISSUED, 0).unwrap_err(),
         CatalogueError::BadOperator
     );
 }
@@ -227,14 +233,14 @@ fn only_version_1_and_integers() {
 #[test]
 fn stale_or_future_catalogue_refused() {
     let b = signed(&golden_body());
-    assert!(verify_catalogue(&b, OPERATOR, ISSUED + MAX_AGE_SECS).is_ok());
+    assert!(verify_catalogue(&b, OPERATOR, ISSUED + MAX_AGE_SECS, 0).is_ok());
     assert_eq!(
-        verify_catalogue(&b, OPERATOR, ISSUED + MAX_AGE_SECS + 1).unwrap_err(),
+        verify_catalogue(&b, OPERATOR, ISSUED + MAX_AGE_SECS + 1, 0).unwrap_err(),
         CatalogueError::Stale
     );
-    assert!(verify_catalogue(&b, OPERATOR, ISSUED - MAX_FUTURE_SECS).is_ok());
+    assert!(verify_catalogue(&b, OPERATOR, ISSUED - MAX_FUTURE_SECS, 0).is_ok());
     assert_eq!(
-        verify_catalogue(&b, OPERATOR, ISSUED - MAX_FUTURE_SECS - 1).unwrap_err(),
+        verify_catalogue(&b, OPERATOR, ISSUED - MAX_FUTURE_SECS - 1, 0).unwrap_err(),
         CatalogueError::FromFuture
     );
     assert!(CatalogueError::Stale.reason().contains("clock"));
@@ -280,7 +286,7 @@ fn free_text_title_bounded_and_control_chars_stripped() {
     let t = &c.rounds[0].title;
     assert!(t.starts_with("ABC"), "{t:?}");
     assert_eq!(t.chars().count(), MAX_TITLE_CHARS);
-    assert!(!t.chars().any(|ch| ch.is_control() || is_bidi_control(ch)));
+    assert!(!t.chars().any(|ch| ch.is_control() || is_invisible(ch)));
     let mut b = golden_body();
     b["rounds"][0]["title"] = json!("\u{7}\u{202e} ");
     assert!(
@@ -299,18 +305,18 @@ fn group_rounds_listed_only_for_member_groups() {
     let ids = |v: Vec<RoundCatalogEntry>| v.into_iter().map(|r| r.round_id).collect::<Vec<_>>();
     let coop = format!("0x{}", "11".repeat(32));
     let group = format!("0x{}", "22".repeat(32));
-    assert_eq!(ids(rounds_for_member(&c, &[])), vec![coop.clone()]);
+    assert_eq!(ids(rounds_for_member(&c, &[], ISSUED)), vec![coop.clone()]);
     assert_eq!(
-        ids(rounds_for_member(&c, &["cd".repeat(32)])),
+        ids(rounds_for_member(&c, &["cd".repeat(32)], ISSUED)),
         vec![coop.clone()]
     );
     assert_eq!(
-        ids(rounds_for_member(&c, std::slice::from_ref(&mls))),
+        ids(rounds_for_member(&c, std::slice::from_ref(&mls), ISSUED)),
         vec![coop.clone(), group.clone()]
     );
     // The raw group id is not its hash: a member cannot match by listing the hash itself.
     assert_eq!(
-        ids(rounds_for_member(&c, &[gh[2..].to_string()])),
+        ids(rounds_for_member(&c, &[gh[2..].to_string()], ISSUED)),
         vec![coop]
     );
 }
@@ -347,4 +353,89 @@ fn catalogue_roundtrip_canonical_json() {
             "case {case}"
         );
     }
+}
+
+#[test]
+fn an_older_list_than_one_already_accepted_is_refused() {
+    let b = signed(&golden_body());
+    assert!(
+        verify_catalogue(&b, OPERATOR, ISSUED, ISSUED).is_ok(),
+        "the same list again"
+    );
+    let e = verify_catalogue(&b, OPERATOR, ISSUED, ISSUED + 1).unwrap_err();
+    assert_eq!(e, CatalogueError::Older);
+    assert!(e.reason().contains("older list"));
+}
+
+#[test]
+fn closed_rounds_are_not_shown() {
+    let c = verify(&signed(&golden_body())).expect("verified");
+    let all = format!("0x{}", "11".repeat(32));
+    let closes = c.rounds[0].closes_at;
+    assert_eq!(rounds_for_member(&c, &[], closes - 1).len(), 1);
+    assert!(rounds_for_member(&c, &[], closes)
+        .iter()
+        .all(|r| r.round_id != all));
+}
+
+#[test]
+fn every_hash_is_lowercased() {
+    let mut b = golden_body();
+    for f in [
+        "roundId",
+        "baseModelSha256",
+        "startAdapterSha256",
+        "frlClusterId",
+        "configHash",
+        "groupHash",
+    ] {
+        let v = b["rounds"][1][f].as_str().unwrap().to_string();
+        b["rounds"][1][f] = json!(format!("0x{}", v[2..].to_ascii_uppercase()));
+    }
+    let r = &verify(&signed(&b)).expect("verified").rounds[1];
+    for h in [
+        &r.round_id,
+        &r.base_model_sha256,
+        &r.start_adapter_sha256,
+        &r.frl_cluster_id,
+        &r.config_hash,
+    ] {
+        assert_eq!(*h, h.to_ascii_lowercase());
+    }
+    assert_eq!(
+        r.group_hash.clone().unwrap(),
+        format!("0x{}", "ee".repeat(32))
+    );
+}
+
+fn shown(title: &str) -> Option<String> {
+    let mut b = golden_body();
+    b["rounds"][0]["title"] = json!(title);
+    verify(&signed(&b)).ok().map(|c| c.rounds[0].title.clone())
+}
+
+#[test]
+fn invisible_characters_and_mark_floods_are_not_shown() {
+    // Tag characters (hidden text), soft hyphen, variation selector, grapheme joiner, Hangul and
+    // Mongolian fillers, an interlinear annotation anchor.
+    let hidden = "A\u{e0049}\u{e0047}\u{e004e}B\u{ad}C\u{fe0f}D\u{34f}E\u{3164}F\u{180e}G\u{fff9}H";
+    assert_eq!(shown(hidden).as_deref(), Some("ABCDEFGH"));
+    // A title of marks alone, or of fillers alone, has nothing to show.
+    assert_eq!(shown(&"\u{301}".repeat(120)), None);
+    assert_eq!(shown("\u{3164}\u{115f} \u{ad}"), None);
+    // Leading marks dropped; at most MAX_MARKS on a letter.
+    assert_eq!(
+        shown("\u{301}\u{301}e\u{301}\u{302}\u{303}\u{304}x").as_deref(),
+        Some("e\u{301}\u{302}x")
+    );
+}
+
+#[test]
+fn truncation_keeps_a_letter_with_its_marks() {
+    // 119 letters, then an e with an accent: the e and its accent go together or not at all.
+    let t = format!("{}e\u{301}tail", "x".repeat(119));
+    let out = shown(&t).expect("shown");
+    assert_eq!(out, "x".repeat(119));
+    let t = format!("{}e\u{301}", "x".repeat(118));
+    assert_eq!(shown(&t).expect("shown"), t);
 }

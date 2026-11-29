@@ -13,18 +13,34 @@
 //! reads that same parsed value. So whatever a JSON parser does with odd input (duplicate keys,
 //! say), what is shown is exactly what was signed. `sig` is EIP-191 over
 //! `keccak256(canonical JSON without sig)`: 65 bytes `r || s || v`, `v` 27 or 28, low `s` only,
-//! so each catalogue has one accepted spelling.
+//! so each signed body has one accepted signature value. The raw bytes and the `sig` string can
+//! still be spelled several ways (whitespace, `\u` escapes, hex case), so nothing may key a cache
+//! or a seen-list on them; key on `issuedAt` and the parsed rounds.
 //!
 //! **Freshness.** The coordinator stamps `issuedAt` when it serves the list. A list older than
 //! [`MAX_AGE_SECS`] or more than [`MAX_FUTURE_SECS`] ahead of this computer's clock is refused,
-//! so a replayed old list cannot bring back rounds the operator has withdrawn.
+//! and so is a list older than the newest one this computer has already accepted for the network
+//! (`newest_seen`, kept by the caller per profile). Within the first hour, before a newer list
+//! has been seen, a captured list still verifies: freshness bounds replay, it does not end it.
 //!
-//! **Display.** Titles are free text from the operator: control and bidirectional-override
-//! characters ([`is_bidi_control`]) are stripped, edges trimmed, and the result cut to [`MAX_TITLE_CHARS`] characters.
+//! **Network binding.** The signed body names no chain or network. A list verifies on any
+//! network whose profile names the same operator address, so every network's profile must name
+//! its own operator key (a WP25 runbook rule) until the body carries a `chainId`.
 //!
-//! **Group rounds** are listed only to members of the group: an entry's `groupHash` must equal
+//! **Display.** Titles are free text from the operator. Control characters and the invisible
+//! and reordering characters of [`is_invisible`] are stripped, combining marks are capped (none
+//! leading a title, at most [`MAX_MARKS`] on one letter), edges are trimmed, and the result is cut
+//! to [`MAX_TITLE_CHARS`] characters without parting a letter from its marks. A title with no
+//! visible letter left is refused.
+//!
+//! **Group rounds** are shown only to members of the group: an entry's `groupHash` must equal
 //! `keccak256(32-byte MLS group id)` of a group the member is in (`fl_market::group_hash`, the
-//! same rule the WorkMarket group offers use).
+//! same rule the WorkMarket group offers use). This is display filtering, not confidentiality:
+//! `/v1/rounds` is public, so anyone can read a group round's title and hash. Closed rounds
+//! (`closesAt` not after now) are not shown.
+//!
+//! **Size.** [`MAX_CATALOGUE_BYTES`] is checked on a body already in memory; the HTTP read
+//! (WP03b) must cap the read itself at the same size.
 //!
 //! The HTTP read and the `fl_together_rounds` command come with the profile's operator address
 //! (WP02); this slice (WP03a) is the verifier they call. Until then nothing outside the tests
@@ -108,6 +124,7 @@ pub enum CatalogueError {
     Shape(String),
     Stale,
     FromFuture,
+    Older,
 }
 
 impl CatalogueError {
@@ -123,6 +140,9 @@ impl CatalogueError {
             }
             Self::FromFuture => {
                 "the coordinator's list is dated in the future; check this computer's clock".into()
+            }
+            Self::Older => {
+                "the coordinator sent an older list than one this computer already has".into()
             }
             Self::TooLarge => "the coordinator's list is too large".into(),
             Self::NotJson | Self::NotCanonical(_) | Self::Version | Self::Shape(_) => {
@@ -220,27 +240,76 @@ fn recover(digest: &[u8; 32], sig_hex: &str) -> Result<String, CatalogueError> {
     Ok(format!("0x{}", hex::encode(&addr[12..])))
 }
 
-/// Characters stripped from titles beside the C0/C1 controls: Unicode bidirectional controls
-/// (marks, embeddings, overrides, isolates), zero-width characters, line and paragraph
-/// separators, and the byte-order mark. None of them shows, and the bidi ones can reorder what
-/// does.
-pub fn is_bidi_control(c: char) -> bool {
+/// Most combining marks kept on one letter.
+pub const MAX_MARKS: usize = 2;
+
+/// Characters stripped from titles beside the C0/C1 controls: format characters and
+/// default-ignorable code points (bidi marks, embeddings, overrides and isolates, zero-width
+/// characters, the soft hyphen, variation selectors, Hangul and Mongolian fillers, tag
+/// characters, interlinear annotation marks, the byte-order mark), and the line and paragraph
+/// separators. None of them shows; the bidi ones can reorder what does, and tag characters can
+/// carry hidden text an agent would read. Hand ranges, since this crate has no Unicode tables.
+pub fn is_invisible(c: char) -> bool {
     matches!(
         c,
-        '\u{061c}'
+        '\u{00ad}'
+            | '\u{034f}'
+            | '\u{061c}'
+            | '\u{115f}'..='\u{1160}'
+            | '\u{17b4}'..='\u{17b5}'
+            | '\u{180b}'..='\u{180f}'
             | '\u{200b}'..='\u{200f}'
             | '\u{2028}'..='\u{202e}'
-            | '\u{2060}'..='\u{2069}'
+            | '\u{2060}'..='\u{206f}'
+            | '\u{3164}'
+            | '\u{fe00}'..='\u{fe0f}'
             | '\u{feff}'
+            | '\u{ffa0}'
+            | '\u{fff0}'..='\u{fffb}'
+            | '\u{1bca0}'..='\u{1bca3}'
+            | '\u{1d173}'..='\u{1d17a}'
+            | '\u{e0000}'..='\u{e0fff}'
+    )
+}
+
+/// Combining marks in the main combining blocks (diacritics, extended, supplement, for symbols,
+/// half marks). Marks outside them count as letters, which only makes the cap looser.
+fn is_combining(c: char) -> bool {
+    matches!(
+        c,
+        '\u{0300}'..='\u{036f}'
+            | '\u{1ab0}'..='\u{1aff}'
+            | '\u{1dc0}'..='\u{1dff}'
+            | '\u{20d0}'..='\u{20ff}'
+            | '\u{fe20}'..='\u{fe2f}'
     )
 }
 
 fn display_title(t: &str) -> Option<String> {
-    let kept: String = t
-        .chars()
-        .filter(|c| !c.is_control() && !is_bidi_control(*c))
-        .collect();
-    let out: String = kept.trim().chars().take(MAX_TITLE_CHARS).collect();
+    // Letters with their kept marks: no mark before the first letter, at most MAX_MARKS after one.
+    let mut clusters: Vec<Vec<char>> = Vec::new();
+    for c in t.chars().filter(|c| !c.is_control() && !is_invisible(*c)) {
+        if is_combining(c) {
+            if let Some(last) = clusters.last_mut() {
+                if last.len() <= MAX_MARKS && !last[0].is_whitespace() {
+                    last.push(c);
+                }
+            }
+        } else {
+            clusters.push(vec![c]);
+        }
+    }
+    let start = clusters.iter().position(|g| !g[0].is_whitespace())?;
+    let end = clusters.iter().rposition(|g| !g[0].is_whitespace())? + 1;
+    let mut out = String::new();
+    let mut n = 0;
+    for g in &clusters[start..end] {
+        if n + g.len() > MAX_TITLE_CHARS {
+            break;
+        }
+        n += g.len();
+        out.extend(g);
+    }
     let out = out.trim_end().to_string();
     (!out.is_empty()).then_some(out)
 }
@@ -288,18 +357,29 @@ fn check_entry(e: &mut RoundCatalogEntry) -> Result<(), String> {
         return Err(bad("opensAt is not before closesAt"));
     }
     e.title = display_title(&e.title).ok_or_else(|| bad("the title has nothing to show"))?;
-    // One spelling for comparisons (group filter, duplicates, later lookups).
-    e.round_id = e.round_id.to_ascii_lowercase();
+    // One spelling for every hash, so comparisons with locally computed hashes (group filter,
+    // duplicates, model and adapter checks later) never miss on case.
+    for h in [
+        &mut e.round_id,
+        &mut e.base_model_sha256,
+        &mut e.start_adapter_sha256,
+        &mut e.frl_cluster_id,
+        &mut e.config_hash,
+    ] {
+        *h = h.to_ascii_lowercase();
+    }
     e.group_hash = e.group_hash.as_ref().map(|g| g.to_ascii_lowercase());
     Ok(())
 }
 
 /// Verify a `GET /v1/rounds` body against the network's `operator` address at time `now`
-/// (Unix seconds). Returns every round, or an error and no rounds.
+/// (Unix seconds). `newest_seen` is the `issuedAt` of the newest list already accepted for this
+/// network (0 for none); an older list is refused. Returns every round, or an error and no rounds.
 pub fn verify_catalogue(
     body: &[u8],
     operator: &str,
     now: u64,
+    newest_seen: u64,
 ) -> Result<Catalogue, CatalogueError> {
     let operator = norm_address(operator).ok_or(CatalogueError::BadOperator)?;
     if body.len() > MAX_CATALOGUE_BYTES {
@@ -337,21 +417,30 @@ pub fn verify_catalogue(
     if wire.issued_at > now.saturating_add(MAX_FUTURE_SECS) {
         return Err(CatalogueError::FromFuture);
     }
+    if wire.issued_at < newest_seen {
+        return Err(CatalogueError::Older);
+    }
     Ok(Catalogue {
         rounds,
         issued_at: wire.issued_at,
     })
 }
 
-/// The rounds this member may see: every non-group round, and a group round only when its
-/// `groupHash` is the hash of one of `member_group_ids` (hex MLS group ids from comms).
-pub fn rounds_for_member(c: &Catalogue, member_group_ids: &[String]) -> Vec<RoundCatalogEntry> {
+/// The rounds this member is shown at `now`: every open non-group round, and an open group round
+/// only when its `groupHash` is the hash of one of `member_group_ids` (hex MLS group ids from
+/// comms). A round whose `closesAt` is not after `now` is not shown.
+pub fn rounds_for_member(
+    c: &Catalogue,
+    member_group_ids: &[String],
+    now: u64,
+) -> Vec<RoundCatalogEntry> {
     let mine: BTreeSet<String> = member_group_ids
         .iter()
         .filter_map(|g| crate::fl_market::group_hash(g))
         .collect();
     c.rounds
         .iter()
+        .filter(|r| r.closes_at > now)
         .filter(|r| match r.kind {
             RoundKind::Group => r.group_hash.as_ref().is_some_and(|g| mine.contains(g)),
             RoundKind::Cooperative | RoundKind::Open => true,
