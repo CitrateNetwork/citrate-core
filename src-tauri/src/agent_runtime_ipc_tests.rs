@@ -843,7 +843,7 @@ fn a_workspace_holding_the_install_folder_is_refused() {
     let fx = Fx::new();
     let homes = fx.homes();
     let l = prepare_launch(&homes, "codex", &installed(&fx, "codex"), AGENTS_LOCK_JSON, inherited().into_iter(), None).unwrap();
-    let e = place_launch(&homes, l, layout(&fx).root(), false).err().expect("refused");
+    let e = place_launch(&homes, l, layout(&fx).root(), false).expect_err("refused");
     assert!(e.contains("Core's data folder"), "{e}");
 }
 

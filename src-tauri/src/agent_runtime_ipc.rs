@@ -19,8 +19,8 @@
 
 use crate::hermes::agent_auth::{self, AgentHomes, AgentId, ROUTE_TOKEN_ENV};
 use crate::model_proxy::ProxyGrant;
-use citrate_acp_host::permission::DenyByDefault;
 use citrate_acp_host::install::{node_preload_sha256, InstallLayout, NODE_PRELOAD_PATH};
+use citrate_acp_host::permission::DenyByDefault;
 use citrate_acp_host::registry::{
     host_platform, locked_launch, locked_runtime, AgentSpec, PinnedFile, RuntimePin,
 };
@@ -81,16 +81,6 @@ struct Confine {
 }
 
 impl Launch {
-    /// The agent spec the host checks and spawns.
-    pub fn spec(&self) -> &AgentSpec {
-        &self.spec
-    }
-
-    /// The process's folder (the agent's home, or the session's worktree or workspace).
-    pub fn cwd(&self) -> &Path {
-        &self.cwd
-    }
-
     /// Refuses unless the pinned file is in the agent's own install folder and the runtime and
     /// its preload (if any) in the runtime folder, sealed, with no symlink, and outside the agent's
     /// home and the folder the launch runs in now (`cwd`, which a worktree may have replaced).
