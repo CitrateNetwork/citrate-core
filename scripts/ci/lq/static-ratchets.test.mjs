@@ -645,3 +645,41 @@ describe("static-ratchets: an inner #![cfg(test)] marks only what it applies to 
     expect(mod.rustTestLines("#![deny(warnings)]\n\n#![cfg(test)]\nfn x() {}").size).toBe(4);
   });
 });
+
+describe("static-ratchets: an outer #[cfg(test)] on a field, variant or arm marks only that (lead decision, #967)", () => {
+  const AFTER = "// TODO wire later\npub fn probe_mock_parse() -> u32 {\n    todo!()\n}\n";
+
+  it("refuses production code after a struct whose field carries #[cfg(test)]", () => {
+    const r = check((d) => edit(d, "src-tauri/src/config.rs", (s) => `${s}\npub struct Pq {\n    #[cfg(test)]\n    a: u8,\n}\n${AFTER}`));
+    expect(r.code).toBe(1);
+    expect(r.out).toMatch(/Rule 1.*src-tauri\/src\/config\.rs:\d+.*TODO marker added/);
+    expect(r.out).toMatch(/Rule 1.*src-tauri\/src\/config\.rs:\d+.*todo!\( added/);
+    expect(r.out).toMatch(/Rule 1.*src-tauri\/src\/config\.rs:\d+.*probe_mock_parse/);
+  });
+
+  it("refuses production code after a last field with no trailing comma, a tuple field, a variant or a match arm", () => {
+    for (const shape of [
+      "pub struct Pq {\n    b: u8,\n    #[cfg(test)]\n    a: u8\n}\n",
+      "pub struct Tp(#[cfg(test)] u8, u16);\n",
+      "pub enum Ev {\n    #[cfg(test)]\n    A,\n    B,\n}\n",
+      "pub fn arm(x: u8) -> u8 {\n    match x {\n        #[cfg(test)]\n        0 => 1,\n        _ => 2,\n    }\n}\n",
+    ]) {
+      const r = check((d) => edit(d, "src-tauri/src/config.rs", (s) => `${s}\n${shape}${AFTER}`));
+      expect(r.code, shape).toBe(1);
+      expect(r.out, shape).toMatch(/Rule 1.*src-tauri\/src\/config\.rs:\d+.*TODO marker added/);
+    }
+  });
+
+  it("still treats a #[cfg(test)] fn or impl with commas in its signature as test code", () => {
+    const r = check((d) =>
+      edit(
+        d,
+        "src-tauri/src/config.rs",
+        (s) =>
+          `${s}\n#[cfg(test)]\nfn helper(a: u8, b: u8) -> Result<(u8, u8), String> {\n    // TODO more\n    Ok((a, b))\n}\n#[cfg(test)]\nimpl<A, B> From<(A, B)> for Box<u8> {\n    fn from(_: (A, B)) -> Self { let mock_x = 1; todo!() }\n}\n`,
+      ),
+    );
+    expect(r.out).not.toMatch(/Rule [18]/);
+    expect(r.code).toBe(0);
+  });
+});
