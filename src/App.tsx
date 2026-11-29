@@ -24,6 +24,8 @@ import { entitlementBanner, BANNER_TONE_TOKENS } from "./shell/entitlementBanner
 import { runBannerAction } from "./shell/actions/l3/membership";
 import { reachedStep, setJoinFunnelConsent, stepForStage, funnelConsented, setTelemetryConsent } from "./privacy/joinFunnel";
 import { JoinStepsNote } from "./privacy/JoinStepsNote";
+// L3-WP05: registers the setup checklist cards (each names its data source in its own file).
+import "./setup/cards";
 
 const queryClient = new QueryClient();
 
