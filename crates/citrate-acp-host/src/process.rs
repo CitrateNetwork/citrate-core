@@ -48,6 +48,37 @@ pub fn check_launch(
     Ok(())
 }
 
+/// Refuses environment variables that steer what the launched program loads, which the pin does
+/// not cover: dynamic-loader variables (`LD_*`, `DYLD_*`, any case) for every agent, and for an
+/// agent on a pinned runtime every `NODE_*` variable except Core's own `NODE_OPTIONS` line that
+/// loads the runtime's pinned preload (`--require "<preload>"`, exactly).
+pub fn check_loader_env(spec: &AgentSpec, env: &[(String, String)]) -> Result<(), String> {
+    let ours = spec
+        .runtime
+        .as_ref()
+        .and_then(|rt| rt.preload.as_ref())
+        .map(|p| format!("--require \"{}\"", p.path.display()));
+    for (k, v) in env {
+        let up = k.to_ascii_uppercase();
+        if up.starts_with("LD_") || up.starts_with("DYLD_") {
+            return Err(format!(
+                "{}: {k} would steer the dynamic loader; refused",
+                spec.id
+            ));
+        }
+        if spec.runtime.is_some()
+            && up.starts_with("NODE_")
+            && !(k == "NODE_OPTIONS" && ours.as_deref() == Some(v.as_str()))
+        {
+            return Err(format!(
+                "{}: {k} would steer the pinned runtime; refused",
+                spec.id
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// The one public way to start an agent: refuses before anything is spawned unless the pin covers
 /// what the launch runs and matches ([`crate::registry::verify_pin`]) and no environment entry or
 /// argument carries a credential shape ([`check_launch`]); then spawns `spec.command spec.args` in
@@ -59,6 +90,7 @@ pub fn launch(
     scan: &SecretScan,
 ) -> Result<tokio::process::Child, String> {
     crate::registry::verify_pin(spec)?;
+    check_loader_env(spec, env)?;
     check_launch(env, &spec.args, scan)?;
     spawn(&spec.command, &spec.args, env, cwd)
         .map_err(|e| format!("{}: spawn failed: {e}", spec.id))

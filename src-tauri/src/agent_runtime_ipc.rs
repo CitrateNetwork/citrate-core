@@ -19,7 +19,9 @@
 use crate::hermes::agent_auth::{self, AgentHomes, AgentId, ROUTE_TOKEN_ENV};
 use crate::model_proxy::ProxyGrant;
 use citrate_acp_host::permission::DenyByDefault;
-use citrate_acp_host::registry::{locked_launch, AgentSpec, RuntimePin};
+use citrate_acp_host::registry::{
+    host_platform, locked_launch, locked_runtime, AgentSpec, RuntimePin,
+};
 use citrate_acp_host::worktree::{new_worktree_id, Closed, WorkDir, WorktreeManager};
 use citrate_acp_host::{AcpHost, HostConfig, Session, SessionStart, StartFailure};
 use serde_json::{json, Value};
@@ -202,7 +204,7 @@ fn prepare_launch_unchecked(
 ) -> Result<Launch, String> {
     let row = locked_launch(lock_json, id)?;
     let agent = AgentId::parse(id).map_err(|e| e.to_string())?;
-    check_runtime_matches_row(id, &row.runtime, installed.runtime.as_ref())?;
+    check_runtime_matches_row(id, &row.runtime, installed.runtime.as_ref(), lock_json)?;
     let mut env = homes
         .launch_env(&agent, inherited, route.as_ref().map(|r| r.grant))
         .map_err(|e| e.to_string())?;
@@ -239,11 +241,13 @@ fn prepare_launch_unchecked(
 }
 
 /// The installed agent's runtime must be the one its lock row names: none for a `native` row, and
-/// for any other row a pin whose id is that runtime. A mismatch is refused, never reshaped.
+/// for any other row a pin whose id is that runtime and whose hash is the lock's pin for this
+/// platform. A mismatch is refused, never reshaped.
 fn check_runtime_matches_row(
     id: &str,
     row_runtime: &str,
     installed: Option<&RuntimePin>,
+    lock_json: &str,
 ) -> Result<(), String> {
     match (row_runtime, installed) {
         ("native", None) => Ok(()),
@@ -258,7 +262,20 @@ fn check_runtime_matches_row(
             "{id}: the lock runs it on {want}, not on {}; not started",
             rt.id
         )),
-        _ => Ok(()),
+        (want, Some(rt)) => {
+            let platform = host_platform()
+                .ok_or_else(|| format!("{id}: no {want} runtime is pinned for this platform"))?;
+            let pin = locked_runtime(lock_json, want, platform)?;
+            if rt.sha256 == pin.sha256 {
+                Ok(())
+            } else {
+                Err(format!(
+                    "{id}: the installed {want} runtime has sha256 {}, not the lock's {}; not started",
+                    hex::encode(rt.sha256),
+                    hex::encode(pin.sha256)
+                ))
+            }
+        }
     }
 }
 

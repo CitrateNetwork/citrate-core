@@ -81,6 +81,7 @@ pub struct LockedLaunch {
 /// A plain relative path (no root, `.` or `..`), as the lock writes paths inside a package.
 fn plain_relative(p: &str) -> bool {
     !p.is_empty()
+        && !p.contains('\\')
         && Path::new(p)
             .components()
             .all(|c| matches!(c, std::path::Component::Normal(_)))
@@ -238,6 +239,15 @@ pub fn parse_sha256(hex_str: &str) -> Result<[u8; 32], String> {
 /// `--require <preload>` when the runtime has a pinned preload, then (absolute) the pinned file. Anything else is refused, so a valid pin for one file can
 /// never vouch for a launch that runs another, and no interpreter runs unpinned.
 pub fn check_binding(spec: &AgentSpec) -> Result<(), String> {
+    // A bare or relative command would be resolved through PATH or the spawn folder, not the
+    // file the pin was checked against.
+    if !spec.command.is_absolute() {
+        return Err(format!(
+            "{}: the agent command must be an absolute path, not {}; not started",
+            spec.id,
+            spec.command.display()
+        ));
+    }
     let canon = |p: &Path| std::fs::canonicalize(p).ok();
     let same = |a: &Path, b: &Path| canon(a).is_some() && canon(a) == canon(b);
     let Some(rt) = &spec.runtime else {
