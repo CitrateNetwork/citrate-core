@@ -54,6 +54,14 @@ fn records_guard() -> std::sync::MutexGuard<'static, ()> {
 const NOT_IN_THIS_RELEASE: &str =
     "Sign-in for this agent is not available in this version of Core yet";
 
+/// A proxy-key sign-in whose routed launch the runtime refuses today.
+const PROXY_LAUNCH_NOT_READY: &str =
+    "This version of Core cannot run this agent with your key; pick another method";
+
+/// A removal whose cleanup did not finish.
+const REMOVAL_UNFINISHED: &str =
+    "Removing this sign-in did not finish; remove it again";
+
 /// Why Claude subscription sign-in is not offered. Provenance (kept out of member copy): owner
 /// answer L6-Q1, Anthropic API key only, pending the vendor's approval for third-party products.
 const CLAUDE_LOGIN_NOT_OFFERED: &str =
@@ -209,6 +217,10 @@ pub(crate) struct AgentSignInView {
 struct Record {
     active: Method,
     set_at_ms: u64,
+    /// Set (and saved) before a removal's cleanup starts, cleared with the record when it ends: a
+    /// removal cut short is listed as unfinished, never as signed in.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    removing: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -236,6 +248,9 @@ pub(crate) struct Ctx<'a> {
     /// Whether the in-process model proxy answered. When it did not, no key presence is known, so
     /// a proxy-key agent reads `needs_review` with a proxy note instead of a missing-key note.
     pub(crate) proxy_running: bool,
+    /// Whether the runtime would launch this agent with a proxy route (L1
+    /// `agent_runtime::check_route_served`): a proxy-key sign-in is usable only then.
+    pub(crate) route_served: &'a dyn Fn(&str) -> Result<(), String>,
 }
 
 impl Ctx<'_> {
@@ -339,6 +354,11 @@ fn view(ctx: &Ctx<'_>, aid: &AgentId, row: &AgentRow, rec: Option<&Record>) -> A
         return v;
     };
     v.active = Some(rec.active);
+    if rec.removing {
+        v.status = Status::NeedsReview;
+        v.note = Some(REMOVAL_UNFINISHED.into());
+        return v;
+    }
     if !row.offered.contains(&rec.active) {
         v.status = Status::NeedsReview;
         v.note = Some("The recorded sign-in method is no longer offered; pick another".into());
@@ -363,6 +383,9 @@ fn view(ctx: &Ctx<'_>, aid: &AgentId, row: &AgentRow, rec: Option<&Record>) -> A
                      instead of your key; remove the sign-in, then pick the key again",
                     row.login_name
                 ));
+            } else if (ctx.route_served)(row.id).is_err() {
+                v.status = Status::NeedsReview;
+                v.note = Some(PROXY_LAUNCH_NOT_READY.into());
             } else if ctx.key_ok(row.key) {
                 v.status = Status::SignedIn;
                 v.note = Some(format!(
@@ -445,6 +468,9 @@ pub(crate) fn start(ctx: &Ctx<'_>, id: &str, method: &str) -> Result<AgentSignIn
                     "The node's model proxy is not running; restart Core and try again".into(),
                 );
             }
+            if (ctx.route_served)(row.id).is_err() {
+                return Err(PROXY_LAUNCH_NOT_READY.into());
+            }
             if !ctx.key_ok(row.key) {
                 return Err(format!(
                     "Add your {} key in Settings › Models first",
@@ -464,6 +490,7 @@ pub(crate) fn start(ctx: &Ctx<'_>, id: &str, method: &str) -> Result<AgentSignIn
         Record {
             active: m,
             set_at_ms: now_ms(),
+            removing: false,
         },
     );
     save(ctx.records, &recs)?;
@@ -477,8 +504,15 @@ pub(crate) fn start(ctx: &Ctx<'_>, id: &str, method: &str) -> Result<AgentSignIn
 /// such as Claude Agent after a launch, the whole home goes (its settings and sessions too), not
 /// only a credential. The Agents tab copy (WP11a) must say so.
 ///
-/// The records file is read before anything is signed out, so a records file that does not load
-/// refuses the removal with nothing changed.
+/// The records file is read, and the record marked `removing` and saved, before anything is
+/// signed out: a records file that does not load or save refuses the removal with nothing
+/// changed, and a removal cut short after that is listed as unfinished until a retry ends it.
+///
+/// Only a home that is genuinely absent (some level of `agents/<id>/home` not there, every level
+/// above it a real folder) skips L1's sign-out; the agent's sessions are still closed and its
+/// routes revoked. Any other home, a symlink or a file at any level included, goes through
+/// `sign_out_at`, which refuses what it cannot open safely, so the removal fails instead of
+/// answering signed out.
 pub(crate) fn remove(
     ctx: &Ctx<'_>,
     proxy: Option<&ModelProxy>,
@@ -487,15 +521,43 @@ pub(crate) fn remove(
     let (aid, row) = known(id)?;
     let _guard = records_guard();
     let mut recs = load(ctx.records)?;
-    if ctx.homes.home_status(&aid).home_exists {
-        agent_auth::sign_out_at(ctx.homes, proxy, row.id).map_err(String::from)?;
-    } else {
+    if let Some(rec) = recs.agents.get_mut(row.id) {
+        if !rec.removing {
+            rec.removing = true;
+            save(ctx.records, &recs)?;
+        }
+    }
+    if home_absent(ctx.homes, &aid)? {
+        let (_, _closing) = crate::hermes::agent_runtime::close_agent(aid.as_str());
         agent_auth::revoke_agent_routes(proxy, &aid);
+    } else {
+        agent_auth::sign_out_at(ctx.homes, proxy, row.id).map_err(String::from)?;
     }
     if recs.agents.remove(row.id).is_some() {
         save(ctx.records, &recs)?;
     }
     Ok(view(ctx, &aid, row, None))
+}
+
+/// Whether the agent's home is genuinely absent: walking `agents`, `<id>`, `home` below core's app
+/// data, some level is not there and every level before it is a real folder (metadata only, no
+/// link followed at that level). A link or a non-folder at any level is not absent; a metadata
+/// error other than "not found" is an error.
+fn home_absent(homes: &AgentHomes, aid: &AgentId) -> Result<bool, String> {
+    let home = homes.home(aid);
+    let agent_dir = homes.agent_dir(aid);
+    let Some(agents) = agent_dir.parent() else {
+        return Ok(false);
+    };
+    for level in [agents, agent_dir.as_path(), home.as_path()] {
+        match std::fs::symlink_metadata(level) {
+            Ok(m) if m.is_dir() => {}
+            Ok(_) => return Ok(false),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(true),
+            Err(e) => return Err(format!("This agent's folder cannot be checked: {e}")),
+        }
+    }
+    Ok(false)
 }
 
 fn with_app<T: Send + 'static>(
@@ -518,6 +580,7 @@ fn with_app<T: Send + 'static>(
                 homes: &homes,
                 key_present: &present,
                 proxy_running: proxy.is_some(),
+                route_served: &crate::hermes::agent_runtime::check_route_served,
             },
             proxy.as_deref(),
         )
