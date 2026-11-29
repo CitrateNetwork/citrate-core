@@ -24,7 +24,8 @@
 //!   which refuses every earlier link (fail closed). The ledger keeps at most [`MAX_USED`] used
 //!   nonces (the soonest to expire are dropped first); a dropped used nonce is not outstanding
 //!   either, so its link is refused as unknown instead of "already used". A link whose issue could
-//!   not be written still works in this run and is reported ([`PairIssuer::last_issue_unrecorded`]).
+//!   not be written still works in this run and is reported ([`PairIssuer::last_issue_unrecorded`]);
+//!   it survives a restart only if a later write (the next issue or redeem) succeeds first.
 //!
 //! **Same-user tampering (a known limit, pinned by
 //! `a_same_user_ledger_edit_can_reopen_a_used_link_only_until_it_expires`).** The ledger is
@@ -33,7 +34,9 @@
 //! the link expires ([`PAIR_TTL_SECS`] after it was made). It cannot mint a link (that needs the
 //! pairing key in the keychain) or extend one (the expiry is inside the signed claim), and entries
 //! no real link could have (a far-future expiry, more than [`MAX_OUTSTANDING`] outstanding) are
-//! dropped on load, so an edit cannot hold pairing shut either. A program
+//! dropped on load, as are nonces that are not 32 hex characters, so an edit cannot hold pairing
+//! shut for longer than a link lives (about 12 minutes per edit, the lifetime plus clock skew). A
+//! program
 //! that can already write this user's app data can also edit the fleet roster directly, so a MAC
 //! on the ledger alone would not raise the bar; this is recorded rather than defended here.
 //!
@@ -489,8 +492,9 @@ impl PairIssuer {
     /// [`Self::from_keyring`] at wall-clock `now`. Ledger entries no real link could have (an
     /// expiry further out than a link's lifetime plus clock skew, or more outstanding links than
     /// [`MAX_OUTSTANDING`]) mean the file was edited: such entries are dropped, and too many
-    /// outstanding links empty the ledger (fail closed), so an edited ledger cannot hold pairing
-    /// shut or keep a nonce for longer than a link lives.
+    /// outstanding links empty the ledger (fail closed). Nonces that are not 32 hex characters are
+    /// dropped too. So an edited ledger cannot hold pairing shut, or keep a nonce, for longer than a
+    /// link lives.
     pub(crate) fn from_keyring_at(
         keyring: &dyn Keyring,
         ledger: &Path,
@@ -500,8 +504,11 @@ impl PairIssuer {
         let mut me = Self::from_seed_ref(&seed);
         let (mut outstanding, mut used) = read_ledger(ledger);
         let latest = now.saturating_add(PAIR_TTL_SECS + CLOCK_SKEW_SECS);
-        outstanding.retain(|_, e| *e <= latest);
-        used.retain(|_, e| *e <= latest);
+        let real = |n: &String, e: &u64| {
+            *e <= latest && n.len() == 32 && n.bytes().all(|b| b.is_ascii_hexdigit())
+        };
+        outstanding.retain(|n, e| real(n, e));
+        used.retain(|n, e| real(n, e));
         if outstanding.len() > MAX_OUTSTANDING {
             outstanding.clear();
             used.clear();
@@ -519,8 +526,8 @@ impl PairIssuer {
     }
 
     /// L7-WP02: why the most recently issued link could not be written to the ledger (`None` when
-    /// it was written, or for an in-memory issuer). Such a link works until Citrate Core restarts,
-    /// then is refused as unknown.
+    /// it was written, or for an in-memory issuer). Such a link works in this run; after a restart
+    /// it is refused as unknown unless a later ledger write saved it first.
     pub fn last_issue_unrecorded(&self) -> Option<std::io::ErrorKind> {
         self.last_issue_unrecorded
     }
@@ -572,7 +579,7 @@ impl PairIssuer {
         self.outstanding
             .insert(claim.nonce.clone(), claim.expires_at);
         // If this write fails the link still works in this run, and after a restart it is unknown
-        // (refused), never redeemable twice. The failure is kept for the offer to report.
+        // (refused) unless a later write saved it, never redeemable twice. The failure is kept for the offer to report.
         cap_used(&mut self.used);
         self.last_issue_unrecorded = match &self.ledger {
             Some(p) => write_ledger(p, &self.outstanding, &self.used)

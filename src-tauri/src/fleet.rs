@@ -897,8 +897,8 @@ pub struct PairOffer {
     /// L7-WP02: the pairing key is held in memory for this run only (the keychain could not be
     /// used), so this link stops working if Citrate Core restarts.
     pub ephemeral_key: bool,
-    /// L7-WP02: this link could not be written to the pairing ledger, so it works until Citrate
-    /// Core restarts and is refused after that.
+    /// L7-WP02: this link could not be written to the pairing ledger, so it may stop working if
+    /// Citrate Core restarts before it is used.
     pub ledger_unsaved: bool,
     /// L7-WP03: the pairing port asked for ([`PAIRING_PORT`]).
     pub port: u16,
@@ -1002,7 +1002,7 @@ pub fn fleet_pair_create_sync(app: tauri::AppHandle) -> Result<PairOffer, String
         (claim, link, iss.persistent(), iss.last_issue_unrecorded())
     };
     if let Some(kind) = unrecorded {
-        eprintln!("[fleet] pairing ledger: the new link could not be saved ({kind}); it works until restart");
+        eprintln!("[fleet] pairing ledger: the new link could not be saved ({kind}); it may not survive a restart");
     }
     if let Some(d) = &rt.discovery {
         d.set_advert(advert_for(&rt, &me));

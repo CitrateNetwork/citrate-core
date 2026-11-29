@@ -608,4 +608,4 @@ export const EPHEMERAL_KEY_NOTE =
 
 /** L7-WP02: shown when the pairing ledger could not save the link (`PairOffer.ledgerUnsaved`). */
 export const LEDGER_UNSAVED_NOTE =
-  "This machine could not save the link, so it stops working if Citrate Core restarts before it is used.";
+  "This machine could not save the link, so it may stop working if Citrate Core restarts before it is used.";

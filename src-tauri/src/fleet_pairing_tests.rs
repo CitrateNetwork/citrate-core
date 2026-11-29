@@ -668,6 +668,14 @@ fn an_edited_ledger_cannot_hold_pairing_shut() {
     let mut iss = PairIssuer::from_keyring_at(&kr, &d.ledger(), NOW).unwrap();
     assert_eq!(iss.outstanding(NOW), 0);
     assert!(iss.issue("Studio", Some("T2"), hints(), NOW).is_ok());
+    // Nonces that are not 32 hex characters (padding meant to push writes over the size cap) are
+    // dropped on load.
+    let mut outstanding = serde_json::Map::new();
+    outstanding.insert("x".repeat(4096), (NOW + 10).into());
+    let edited = serde_json::json!({ "v": 1, "outstanding": outstanding, "used": {} });
+    std::fs::write(d.ledger(), serde_json::to_vec(&edited).unwrap()).unwrap();
+    let mut iss = PairIssuer::from_keyring_at(&kr, &d.ledger(), NOW).unwrap();
+    assert_eq!(iss.outstanding(NOW), 0);
     // A real ledger (expiries within a link's lifetime) loads as written.
     let (claim, link) = issue(&mut iss);
     drop(iss);

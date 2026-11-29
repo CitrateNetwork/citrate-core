@@ -73,8 +73,8 @@ export interface PairOffer {
    */
   ephemeralKey?: boolean;
   /**
-   * L7-WP02: this link could not be written to the pairing ledger, so it works until Citrate Core
-   * restarts and is refused after that. Absent from an older core.
+   * L7-WP02: this link could not be written to the pairing ledger, so it may stop working if
+   * Citrate Core restarts before it is used. Absent from an older core.
    */
   ledgerUnsaved?: boolean;
   /** L7-WP03: the pairing port asked for (4210, TCP, private addresses only). Absent from an older core. */
