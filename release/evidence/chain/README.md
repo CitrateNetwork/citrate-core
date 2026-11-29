@@ -56,3 +56,21 @@ Recorded 2026-11-28, recomputed after the review rounds widened class A (Cargo c
 | 68434069de70 | c7089dd0 | `0x36f3f779...b728faf` | (base) |
 | 72c8e029b958 | dd550759 | equal | differs: `core/storage/src/db/rocks_db.rs`, `core/storage/src/fd_limit.rs` (class B) |
 | 98c513ec47d8 | dd550759 | equal | same as 72c8e029 (identical tree) |
+
+## Contract source citation (LQ-WP11)
+
+`contracts-source.json` is not a per-rev directory: it names the citrate-chain commits the contract
+files Core ships came from (`release/chain-touch.json` `contract_evidence`). A PR that changes
+`src-tauri/addresses/40204.json`, `src-tauri/addresses/40204.canonical.json`,
+`src-tauri/abis/40204.system-abis.json` or the network cut's `addressBookSha256` changes this file in
+the same PR (policy 5 of `scripts/ci/lq/chain-touch.mjs`, check `lq / chain-touch`).
+
+| Section | `chain_commit` | `ref` | What the check recomputes |
+|---|---|---|---|
+| `book` | the chain commit of `contracts/addresses/40204.json` | `v060-contracts-freeze` (the V60-GEN freeze tag must peel to the commit) or `r1007-book` (one of `contract_evidence.r1007_book_commits`) | sha256 of the chain book at that commit = `release/network-cut.json` `addressBookSha256` = sha256 of `40204.canonical.json` |
+| `abis` | the chain commit the system ABIs were compiled at | same | `40204.system-abis.json` `chainRev` is a prefix of the commit |
+
+Recorded 2026-11-28: `book` 02aa3f89 (citrate-chain #466, the r1007 root book, sha256
+`1b908e56...ca96`), `abis` a53bac64 (tag `r1007-genesis`). The chain book is read from the public
+chain repo at the commit (raw file, no token) and the tag with `git ls-remote`; anything that cannot
+be read fails closed.

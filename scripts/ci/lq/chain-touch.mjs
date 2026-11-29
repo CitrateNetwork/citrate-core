@@ -21,6 +21,14 @@
 //   3. A Cargo.lock change that moves any package in the closure of the chain crates is class C.
 //   4. A new or moved citrate-node source.target_revs entry in release/components.json is refused
 //      for 0.6.0 (one node rev on every OS). Removing one is allowed.
+//   5. Contracts change only through V60-GEN (LQ-WP11): a PR that changes a contract_evidence file
+//      (the address books and the system ABIs) or the network cut's addressBookSha256 also changes
+//      the citation (release/evidence/chain/contracts-source.json). It names, for the book and for
+//      the ABIs, a citrate-chain commit and its ref: the V60-GEN freeze tag (which must peel to that
+//      commit on the chain repo) or r1007-book (one of the map's r1007 book commits). The check
+//      fetches the chain book at the book commit, recomputes its sha256, and requires it to equal
+//      the cut's addressBookSha256 and the sha256 of the canonical copy at head; the ABI file's
+//      chainRev must be the cited ABI commit.
 //
 // The map and the reviewer set are read from the base branch TIP (--base), so a PR cannot change its
 // own guard and a long-lived branch is judged by the current map (a PR that adds the map, when the
@@ -31,6 +39,8 @@
 // (map, lockfile, components.json, API) fails closed.
 //
 // Data sources (Rule 7): `git diff --name-only <merge-base>..HEAD`; `git show <ref>:<path>`;
+// for policy 5, the chain book at the cited commit (raw.githubusercontent.com, public repo, no
+// token) and the freeze tag (`git ls-remote` on the chain repo);
 // release/chain-touch.json; release/consensus-reviewers.json; the PR's labels, reviews, the head's
 // check runs and the workflow run behind each one's check suite (GitHub REST, read-only token). Cargo.lock closures come from the lockfile's own
 // resolved graph (every [[package]] and its dependency list), which needs no registry or git fetch.
@@ -46,6 +56,7 @@
 // Zero dependencies: node built-ins and git.
 
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -114,6 +125,14 @@ function resolveRef(root, ref) {
 export function readAt(root, sha, file) {
   try {
     return git(root, ["show", `${sha}:${file}`]);
+  } catch {
+    return null;
+  }
+}
+
+function readBytesAt(root, sha, file) {
+  try {
+    return execFileSync("git", ["show", `${sha}:${file}`], { cwd: root, stdio: ["ignore", "pipe", "pipe"], maxBuffer: 512 * 1024 * 1024 });
   } catch {
     return null;
   }
@@ -267,7 +286,134 @@ export function validateMap(m) {
   if (typeof m?.labels?.chain_touch !== "string" || typeof m?.labels?.consensus_review !== "string") errs.push("labels.chain_touch and labels.consensus_review are required");
   if (typeof m?.node_component !== "string") errs.push("node_component is required");
   for (const s of C?.scoped || []) { try { if (s.match) new RegExp(s.match, "i"); if (s.source_match) new RegExp(s.source_match, "i"); } catch { errs.push(`classes.C.scoped ${s.path}: bad regular expression`); } }
+  if (m?.contract_evidence !== undefined) errs.push(...validateContractEvidence(m.contract_evidence));
   return errs;
+}
+
+const repoRel = (t) => typeof t === "string" && /^[\w./-]+$/.test(t) && !t.startsWith("/") && !t.split("/").includes("..");
+
+function validateContractEvidence(ce) {
+  const errs = [];
+  const strs = (v) => Array.isArray(v) && v.length > 0 && v.every((x) => typeof x === "string" && x.length);
+  if (!ce || typeof ce !== "object" || Array.isArray(ce)) return ["contract_evidence must be an object"];
+  if (!strs(ce.files)) errs.push("contract_evidence.files must be a list of paths");
+  const nc = ce.network_cut;
+  if (!nc || !repoRel(nc.path) || !strs(nc.keys)) errs.push("contract_evidence.network_cut must be { path, keys }");
+  for (const k of ["citation", "book_path", "canonical_copy", "abis_file"]) if (!repoRel(ce[k])) errs.push(`contract_evidence.${k} must be a repo-relative path`);
+  if (typeof ce.chain_repo !== "string" || !/^[\w.-]+\/[\w.-]+$/.test(ce.chain_repo)) errs.push("contract_evidence.chain_repo must be owner/name");
+  if (typeof ce.freeze_tag !== "string" || !/^[\w.-]+$/.test(ce.freeze_tag)) errs.push("contract_evidence.freeze_tag must be a tag name");
+  if (!Array.isArray(ce.r1007_book_commits) || !ce.r1007_book_commits.every((c) => HEX40.test(String(c)))) errs.push("contract_evidence.r1007_book_commits must be full 40-hex commits");
+  return errs;
+}
+
+// ---- policy 5: contract change evidence (LQ-WP11) -------------------------------------------
+
+export const R1007_REF = "r1007-book";
+const sha256 = (buf) => createHash("sha256").update(buf).digest("hex");
+
+// The chain book bytes at a commit, from the public chain repo (no token, nothing written).
+async function fetchChainFile(repo, commit, file) {
+  const r = await fetch(`https://raw.githubusercontent.com/${repo}/${commit}/${file}`, { redirect: "error", signal: AbortSignal.timeout(30000) });
+  if (!r.ok) throw new Error(`HTTP ${r.status}`);
+  return Buffer.from(await r.arrayBuffer());
+}
+
+// The commit a chain tag peels to, or null when the tag is not on the chain repo.
+async function chainTagCommit(repo, tag) {
+  const out = execFileSync("git", ["ls-remote", "--tags", `https://github.com/${repo}.git`, `refs/tags/${tag}`, `refs/tags/${tag}^{}`], {
+    encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 30000, env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
+  });
+  const refs = new Map(out.split("\n").filter(Boolean).map((l) => l.split("\t")).map(([sha, ref]) => [ref, sha]));
+  return refs.get(`refs/tags/${tag}^{}`) || refs.get(`refs/tags/${tag}`) || null;
+}
+
+// What this change touches that the policy covers: contract files, and network-cut keys that moved.
+function contractTouches(ce, files, readBase, readHead) {
+  const hits = files.filter((f) => ce.files.some((p) => matchPath(p, f)));
+  const nc = ce.network_cut;
+  if (files.includes(nc.path)) {
+    try {
+      const a = JSON.parse(readBase(nc.path) ?? "null"), b = JSON.parse(readHead(nc.path) ?? "null");
+      for (const k of nc.keys) if (canonical(a?.[k]) !== canonical(b?.[k])) hits.push(`${nc.path} ${k}`);
+    } catch {
+      hits.push(`${nc.path} (unreadable at base or head, fail closed)`);
+    }
+  }
+  return hits;
+}
+
+export async function contractEvidence(map, files, read, readers = {}) {
+  const ce = map.contract_evidence;
+  const errors = [], notes = [];
+  if (!ce) return { errors, notes, touched: [] };
+  const touched = contractTouches(ce, files, read.base, read.head);
+  const cited = files.includes(ce.citation);
+  if (!touched.length && !cited) return { errors, notes, touched };
+  const chainFile = readers.chainFile || fetchChainFile;
+  const chainTag = readers.chainTag || chainTagCommit;
+  if (!cited) errors.push(`contract change without a chain source reference (${touched.map(clean).join(", ")}): cite the chain commit and ${ce.freeze_tag} or the r1007 book commit in ${ce.citation}, changed in this PR`);
+
+  const text = read.head(ce.citation);
+  if (text === null) { errors.push(`${ce.citation} missing at head (fail closed)`); return { errors, notes, touched }; }
+  let cite;
+  try { cite = JSON.parse(text); if (!cite || typeof cite !== "object" || Array.isArray(cite)) throw new Error("not an object"); } catch (e) {
+    errors.push(`${ce.citation} unreadable (fail closed): ${clean(e.message).slice(0, 160)}`);
+    return { errors, notes, touched };
+  }
+  if (cite.version !== 1) errors.push(`${ce.citation}: version must be 1`);
+
+  // Each section names a full chain commit and a ref that vouches for it.
+  const checked = {};
+  for (const k of ["book", "abis"]) {
+    const s = cite[k];
+    if (!s || typeof s !== "object") { errors.push(`${ce.citation} ${k}: missing`); continue; }
+    const commit = String(s.chain_commit ?? "");
+    if (!HEX40.test(commit)) { errors.push(`${ce.citation} ${k}: chain_commit must be a full 40-hex citrate-chain commit`); continue; }
+    if (s.ref === ce.freeze_tag) {
+      let tagged;
+      try { tagged = await chainTag(ce.chain_repo, ce.freeze_tag); } catch (e) {
+        errors.push(`${ce.citation} ${k}: ${ce.freeze_tag} on ${ce.chain_repo} cannot be read (fail closed): ${clean(e.message).slice(0, 160)}`);
+        continue;
+      }
+      if (!tagged) { errors.push(`${ce.citation} ${k}: ${ce.freeze_tag} is not a tag on ${ce.chain_repo} yet (V60-GEN has not frozen); cite an r1007 book commit or wait for the freeze`); continue; }
+      if (tagged !== commit) { errors.push(`${ce.citation} ${k}: ${ce.freeze_tag} peels to ${clean(String(tagged)).slice(0, 12)}, not the cited ${commit.slice(0, 12)}`); continue; }
+    } else if (s.ref === R1007_REF) {
+      if (!ce.r1007_book_commits.includes(commit)) { errors.push(`${ce.citation} ${k}: ${commit.slice(0, 12)} is not an r1007 book commit (release/chain-touch.json contract_evidence.r1007_book_commits)`); continue; }
+    } else {
+      errors.push(`${ce.citation} ${k}: ref must be ${ce.freeze_tag} or ${R1007_REF} (got '${clean(String(s.ref)).slice(0, 40)}')`);
+      continue;
+    }
+    checked[k] = { commit, ref: s.ref };
+  }
+
+  // The book: recomputed from the chain file at the cited commit, against the cut and the copy.
+  if (checked.book) {
+    const { commit, ref } = checked.book;
+    let digest = null;
+    try { digest = sha256(await chainFile(ce.chain_repo, commit, ce.book_path)); } catch (e) {
+      errors.push(`${ce.book_path} at chain ${commit.slice(0, 12)} cannot be fetched (fail closed): ${clean(e.message).slice(0, 160)}`);
+    }
+    if (digest) {
+      let want = null;
+      try { want = JSON.parse(read.head(ce.network_cut.path) ?? "null")?.addressBookSha256 ?? null; } catch { want = null; }
+      const copy = read.headBytes(ce.canonical_copy);
+      const copyDigest = copy === null ? null : sha256(copy);
+      let bad = false;
+      if (want !== digest) { bad = true; errors.push(`book hash mismatch: ${ce.book_path} at chain ${commit.slice(0, 12)} is sha256 ${digest}, ${ce.network_cut.path} addressBookSha256 is ${clean(String(want))}`); }
+      if (copyDigest !== digest) { bad = true; errors.push(`book hash mismatch: ${ce.canonical_copy} at head is sha256 ${copyDigest ?? "(missing)"}, not the chain book ${digest}; regenerate it with scripts/sync-addresses.py from that commit`); }
+      if (!bad) notes.push(`contract evidence: ${ce.book_path} at chain ${commit.slice(0, 12)} (${ref}) = addressBookSha256 ${digest} = ${ce.canonical_copy}`);
+    }
+  }
+
+  // The ABIs: compiled at the cited commit (the generator records the chain rev it compiled).
+  if (checked.abis) {
+    const { commit, ref } = checked.abis;
+    let rev = null;
+    try { rev = JSON.parse(read.head(ce.abis_file) ?? "null")?.chainRev ?? null; } catch { rev = null; }
+    if (typeof rev !== "string" || !/^[0-9a-f]{8,40}$/.test(rev) || !commit.startsWith(rev)) errors.push(`${ce.abis_file} chainRev ${clean(String(rev)).slice(0, 40)} is not the cited ABI commit ${commit.slice(0, 12)}`);
+    else notes.push(`contract evidence: ${ce.abis_file} compiled at chain ${rev} (${ref})`);
+  }
+  return { errors, notes, touched };
 }
 
 // ---- policies --------------------------------------------------------------------------------
@@ -350,6 +496,12 @@ export async function runCheck(opts) {
 
   // Policy 4: one node rev on every OS.
   if (files.includes("release/components.json")) errors.push(...targetRevErrors(readBase("release/components.json"), readHead("release/components.json"), map.node_component));
+
+  // Policy 5: contracts change only through V60-GEN, with the chain commit cited and the book hash
+  // recomputed from it.
+  const ce = await contractEvidence(map, files, { base: readBase, head: readHead, headBytes: (f) => readBytesAt(root, head, f) }, { chainFile: opts.chainFile, chainTag: opts.chainTag });
+  errors.push(...ce.errors);
+  notes.push(...ce.notes);
 
   // Policies 1 and 2 (routing).
   for (const c of classC) {
