@@ -412,8 +412,8 @@ fn view<R: tauri::Runtime>(
     })
 }
 
-/// **svc_status** — the service's state for Settings › Node and the onboarding step. Data
-/// sources: `svc/settings.json`, the unit file's presence, and the service's own `status` over
+/// **svc_status** — the service's state for Settings › Node and the onboarding step.
+/// Data source: `svc/settings.json`, the unit file's presence, and the service's own `status` over
 /// its socket.
 #[tauri::command]
 pub async fn svc_status(app_h: tauri::AppHandle) -> Result<SvcView, String> {
@@ -496,6 +496,9 @@ fn run_in_app_again<R: tauri::Runtime>(
 ///   it (the coinbase, or a clear, goes first);
 /// - off: drain the service and tell it to exit, remove the unit, wait until it no longer answers,
 ///   give the node back to the app (SVC-1 `reclaim`) and run in the app what the service ran.
+///
+/// Data source: `<app data>/svc/settings.json`, the unit manager (launchctl / systemctl), the
+/// service's status over its socket, and the app's node and kubo managers.
 #[tauri::command]
 pub async fn svc_set_enabled(app_h: tauri::AppHandle, enabled: bool) -> Result<SvcView, String> {
     crate::blocking::off_main(move || {
@@ -579,7 +582,8 @@ fn turn_on<R: tauri::Runtime>(
 /// Returns the view when it was turned on now (the app then shows the exact opt-out sentence
 /// once), `None` when nothing was due (a choice already made, an explicit "off" included, or a
 /// platform without the service). A failed install saves nothing, so it is tried again at the
-/// next start. Data source: `<app data>/svc/settings.json`, then the unit and the socket.
+/// next start.
+/// Data source: `<app data>/svc/settings.json`, then the unit and the socket.
 #[tauri::command]
 pub async fn svc_upgrade_default(app_h: tauri::AppHandle) -> Result<Option<SvcView>, String> {
     crate::blocking::off_main(move || {
@@ -599,6 +603,7 @@ pub async fn svc_upgrade_default(app_h: tauri::AppHandle) -> Result<Option<SvcVi
 }
 
 /// **svc_power_set** — save Settings › Node › Power.
+/// Data source: `<app data>/svc/settings.json` (the saved policy).
 #[tauri::command]
 pub async fn svc_power_set(
     app_h: tauri::AppHandle,
@@ -625,8 +630,9 @@ pub struct PowerView {
     pub source: &'static str,
 }
 
-/// **svc_power_status** — data sources: `pmset -g batt` (macOS) or `/sys/class/power_supply`
-/// (Linux), and the saved policy.
+/// **svc_power_status** — the power state now and the training decision.
+/// Data source: `pmset -g batt` (macOS) or `/sys/class/power_supply` (Linux), and the saved
+/// policy in `<app data>/svc/settings.json`.
 #[tauri::command]
 pub async fn svc_power_status(app_h: tauri::AppHandle) -> Result<PowerView, String> {
     crate::blocking::off_main(move || {
