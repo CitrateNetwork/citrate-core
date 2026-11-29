@@ -211,6 +211,8 @@ describe("board 01 Hermes chat", () => {
     r = runEnd(runToolEnd(r, "c", "staking_status", "ok", "{}", 2), "answered", 3);
     store.setState({ height: 1204311, chatMsgs: [agent({ text: "x", run: r })] });
     render();
+    // L4-WP16: a finished run starts collapsed; open it to read the step.
+    act(() => q("run-toggle")!.click());
     const step = qa("run-step")[0];
     expect(step.querySelector('[data-unknown="true"]')?.textContent).toContain("this read does not report the block it ran at");
     // The local node height is never stamped on a read that did not run there.
@@ -223,6 +225,7 @@ describe("board 01 Hermes chat", () => {
     r = runEnd(runToolEnd(r, "c", "mcp__fs__read", "ok", "x", 5), "answered", 9);
     store.setState({ chatMsgs: [agent({ text: "x", run: r })] });
     render();
+    act(() => q("run-toggle")!.click());
     const d = qa("run-step-duration")[0];
     expect(d.textContent).toContain("—");
     expect(d.textContent).toContain("start and end arrived together");
