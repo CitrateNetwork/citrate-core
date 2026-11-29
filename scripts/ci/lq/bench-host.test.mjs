@@ -217,3 +217,40 @@ describe("one run at a time, and no silent hangs or substitutions", () => {
     expect(run()).toMatch(/ulimit -n \$NOFILE \|\| \{ echo "bench: cannot raise the open-file limit to \$NOFILE/);
   });
 });
+
+// Review round 2 (P3): children never inherit the lock fd (an orphan would hold the lock and the port
+// after a SIGKILL); the harness is re-hashed right before it starts and the RUNNING node's bytes
+// (/proc/<pid>/exe) are hashed; a failed run removes its venv.
+describe("review round 2", () => {
+  const run = () => fs.readFileSync(path.join(here, "bench-host-run.sh"), "utf8");
+  it("every child the run starts closes fd 9", () => {
+    const r = run();
+    for (const re of [/cargo build --release --locked -p citrate-node --bin citrate\) 9>&- >/, /\(cd "\$W\/src-base\/tools\/citrate-bench" && cargo build --release --locked\) 9>&- >/,
+      /devnet 9>&- > "\$W\/node-\$tag\.log" 2>&1 &/, /"\$PY" "\$W\/bench-fund\.py" [^\n]* 9>&- >/, /"\$W\/citrate-bench" bench [^\n]*\\\n[^\n]*\\\n\s+9>&- >/]) expect(r, String(re)).toMatch(re);
+  });
+  it("the harness is re-hashed right before it starts, and the running node's bytes are hashed", () => {
+    const body = run().slice(run().indexOf("one_run() {"));
+    const bench = body.indexOf('"$W/citrate-bench" bench');
+    const last = body.lastIndexOf('verify_binary "$W/citrate-bench"', bench);
+    expect(last).toBeGreaterThan(body.indexOf("bench-fund.py"));
+    expect(body).toMatch(/verify_running \$NODE_PID citrate-\$arm/);
+  });
+  it("verify_running hashes /proc/<pid>/exe against sha256.txt", () => {
+    const d = sandbox("");
+    fs.writeFileSync(path.join(d, "citrate-base"), "bytes\n");
+    fs.writeFileSync(path.join(d, "swapped"), "other\n");
+    const sum = spawnSync("bash", ["-c", `cd "${d}" && (sha256sum citrate-base 2>/dev/null || shasum -a 256 citrate-base)`], { encoding: "utf8" }).stdout;
+    fs.writeFileSync(path.join(d, "sha256.txt"), sum);
+    fs.mkdirSync(path.join(d, "proc", "100"), { recursive: true });
+    fs.symlinkSync(path.join(d, "citrate-base"), path.join(d, "proc", "100", "exe"));
+    fs.mkdirSync(path.join(d, "proc", "101"), { recursive: true });
+    fs.symlinkSync(path.join(d, "swapped"), path.join(d, "proc", "101", "exe"));
+    expect(lib(d, `W="${d}"; verify_running 100 citrate-base`).status).toBe(0);
+    expect(lib(d, `W="${d}"; verify_running 101 citrate-base`).stderr).toMatch(/pid 101 runs bytes that are not citrate-base/);
+  });
+  it("a failed run removes its venv", () => {
+    const op = fs.readFileSync(path.join(here, "bench-host.sh"), "utf8");
+    const failed = op.slice(op.indexOf('if ssh_ "test -e $W/FAILED || test ! -e $W/DONE"'));
+    expect(failed.slice(0, failed.indexOf("exit 1"))).toMatch(/rm -rf [^\n]*\$W\/venv/);
+  });
+});

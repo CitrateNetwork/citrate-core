@@ -80,7 +80,7 @@ scp -q "$HOST:$W/runs/*" "$HOST:$W/sha256.txt" "$HOST:$W/toolchain.txt" "$HOST:$
 scp -q "$HOST:$W/host_spec.txt" "$HOST:$W/DONE" "$LOCAL/" 2>/dev/null || true
 if ssh_ "test -e $W/FAILED || test ! -e $W/DONE"; then
   ssh_ "cat $W/FAILED 2>/dev/null || echo 'FAILED: the run is gone without a verdict'; tail -20 $W/run.log"
-  ssh_ "for f in $W/keys-*; do test -e \$f && shred -u \$f; done; rm -rf $W/target $W/src-base $W/src-head $W/devnet-*"
+  ssh_ "for f in $W/keys-*; do test -e \$f && shred -u \$f; done; rm -rf $W/target $W/src-base $W/src-head $W/devnet-* $W/venv"
   echo "bench-host: the host run failed; partial results in $LOCAL; logs left in $HOST:$W" >&2
   exit 1
 fi

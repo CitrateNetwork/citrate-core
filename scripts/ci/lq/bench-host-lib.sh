@@ -50,6 +50,18 @@ verify_binary() {
   fi
 }
 
+# Fails unless the bytes pid $1 is running (/proc/<pid>/exe) have the sha256 recorded for binary $2
+# in $W/sha256.txt: the check is on what runs, not on a path.
+verify_running() {
+  local want got
+  want=$(awk -v f="$2" '$2 == f { print $1 }' "$W/sha256.txt" 2>/dev/null)
+  got=$( (sha256sum "${LQ_PROC:-/proc}/$1/exe" 2>/dev/null || shasum -a 256 "${LQ_PROC:-/proc}/$1/exe" 2>/dev/null) | cut -d' ' -f1)
+  if [ -z "$want" ] || [ "$got" != "$want" ]; then
+    echo "bench: pid $1 runs bytes that are not $2 (sha256 ${got:-unreadable}, recorded ${want:-none})" >&2
+    return 1
+  fi
+}
+
 # Removes every throwaway signer key file (keys-*) in workdir $1, overwriting it first.
 shred_keys() {
   local f

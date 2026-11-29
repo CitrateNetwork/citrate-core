@@ -45,11 +45,13 @@ export CARGO_TARGET_DIR=$W/target CARGO_INCREMENTAL=0
 ARMS=(base); [ -d "$W/src-head" ] && ARMS=(base head)
 
 for arm in "${ARMS[@]}"; do
-  (cd "$W/src-$arm" && cargo build --release --locked -p citrate-node --bin citrate) > "$W/build-$arm.log" 2>&1 \
+  # 9>&- on every child: none inherits the lock, so an orphan (after a SIGKILL of this script) never
+  # holds it.
+  (cd "$W/src-$arm" && cargo build --release --locked -p citrate-node --bin citrate) 9>&- > "$W/build-$arm.log" 2>&1 \
     || fail "node build ($arm), see $W/build-$arm.log"
   cp "$CARGO_TARGET_DIR/release/citrate" "$W/citrate-$arm"
 done
-(cd "$W/src-base/tools/citrate-bench" && cargo build --release --locked) > "$W/build-bench.log" 2>&1 \
+(cd "$W/src-base/tools/citrate-bench" && cargo build --release --locked) 9>&- > "$W/build-bench.log" 2>&1 \
   || fail "citrate-bench build, see $W/build-bench.log"
 cp "$CARGO_TARGET_DIR/release/citrate-bench" "$W/citrate-bench"
 rm -rf "$CARGO_TARGET_DIR"
@@ -69,7 +71,7 @@ one_run() { # arm signers round
   # What else is on the host at the start of this run (recorded, never hidden).
   echo "$tag start load $(cut -d' ' -f1-3 /proc/loadavg) others $(pgrep -c -x 'cargo|rustc' || true)" >> "$W/progress.txt"
   "$W/citrate-$arm" --data-dir "$data" --rpc-addr 127.0.0.1:$PORT --p2p-addr 127.0.0.1:$((PORT + 12000)) \
-    --coinbase 0x00000000000000000000000000000000000000c0 devnet > "$W/node-$tag.log" 2>&1 &
+    --coinbase 0x00000000000000000000000000000000000000c0 devnet 9>&- > "$W/node-$tag.log" 2>&1 &
   NODE_PID=$!
   local up=0
   for _ in $(seq 1 120); do
@@ -79,13 +81,15 @@ one_run() { # arm signers round
   done
   [ $up -eq 1 ] || { echo "bench: node did not answer on 127.0.0.1:$PORT within 120 s ($tag)" >&2; stop_node; rm -rf "$data"; return 1; }
   # The answering node is this run's: its pid owns the port and runs this arm's binary.
-  assert_port_ours $PORT $NODE_PID "$W/citrate-$arm" || { stop_node; rm -rf "$data"; return 1; }
+  assert_port_ours $PORT $NODE_PID "$W/citrate-$arm" && verify_running $NODE_PID citrate-$arm || { stop_node; rm -rf "$data"; return 1; }
   local rc=0
-  "$PY" "$W/bench-fund.py" "http://127.0.0.1:$PORT" "$s" "$keys" > "$W/fund-$tag.log" 2>&1 || rc=$?
+  "$PY" "$W/bench-fund.py" "http://127.0.0.1:$PORT" "$s" "$keys" 9>&- > "$W/fund-$tag.log" 2>&1 || rc=$?
+  # The harness bytes are re-checked right before it starts.
+  [ $rc -ne 0 ] || verify_binary "$W/citrate-bench" || rc=1
   if [ $rc -eq 0 ]; then
     "$W/citrate-bench" bench --rpc-url "http://127.0.0.1:$PORT" --private-keys-file "$keys" --expected-chain-id 1337 \
       --target-tps $TPS --duration-secs $DUR --cooldown-secs $COOL --per-signer-max-inflight $INFLIGHT \
-      > "$RUNS/bench-$tag.txt" 2>&1 || rc=$?
+      9>&- > "$RUNS/bench-$tag.txt" 2>&1 || rc=$?
     # Still the same node at the end, so no other process answered part of the run.
     [ $rc -ne 0 ] || assert_port_ours $PORT $NODE_PID "$W/citrate-$arm" || rc=1
   fi
