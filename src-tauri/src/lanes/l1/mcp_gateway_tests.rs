@@ -130,7 +130,10 @@ fn body(r: &crate::node_mcp_http::HttpResponse) -> Value {
 }
 
 fn listed(gw: &McpGateway, bearer: &str) -> Vec<String> {
-    let r = gw.handle(PORT, &post(Some(bearer), &rpc("tools/list", json!({})), &[]));
+    let r = gw.handle(
+        PORT,
+        &post(Some(bearer), &rpc("tools/list", json!({})), &[]),
+    );
     assert_eq!(r.status, 200);
     body(&r)["result"]["tools"]
         .as_array()
@@ -148,7 +151,10 @@ fn session_bearer_scoped_to_session() {
     let b = gw.open_session("sess-b").expect("mint b");
     assert_ne!(a.expose(), b.expose());
     for (bearer, who) in [(&a, "gw:sess-a"), (&b, "gw:sess-b")] {
-        let r = gw.handle(PORT, &post(Some(bearer.expose()), &call("node__node_status"), &[]));
+        let r = gw.handle(
+            PORT,
+            &post(Some(bearer.expose()), &call("node__node_status"), &[]),
+        );
         assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
         assert_eq!(body(&r)["result"]["isError"], json!(false));
         // The node core records the caller the gateway resolved from the bearer.
@@ -158,10 +164,16 @@ fn session_bearer_scoped_to_session() {
     // Re-minting a session rotates its bearer: the old one stops at once, the other session's
     // bearer is untouched.
     let a2 = gw.open_session("sess-a").expect("re-mint a");
-    let r = gw.handle(PORT, &post(Some(a.expose()), &call("node__node_status"), &[]));
+    let r = gw.handle(
+        PORT,
+        &post(Some(a.expose()), &call("node__node_status"), &[]),
+    );
     assert_eq!(r.status, 401);
     for bearer in [&a2, &b] {
-        let r = gw.handle(PORT, &post(Some(bearer.expose()), &call("node__node_status"), &[]));
+        let r = gw.handle(
+            PORT,
+            &post(Some(bearer.expose()), &call("node__node_status"), &[]),
+        );
         assert_eq!(r.status, 200);
     }
     // A bearer is the whole credential: a prefix, a suffix, a case change or another scheme is not.
@@ -180,7 +192,11 @@ fn session_bearer_scoped_to_session() {
     let basic = format!("Basic {s}");
     let r = gw.handle(
         PORT,
-        &post(None, &call("node__node_status"), &[("authorization", basic.as_str())]),
+        &post(
+            None,
+            &call("node__node_status"),
+            &[("authorization", basic.as_str())],
+        ),
     );
     assert_eq!(r.status, 401);
     let r = gw.handle(PORT, &post(None, &call("node__node_status"), &[]));
@@ -243,7 +259,10 @@ fn namespacing_is_injective() {
             ),
         }
     }
-    assert!(accepted > 5_000, "the property ran on real inputs ({accepted})");
+    assert!(
+        accepted > 5_000,
+        "the property ran on real inputs ({accepted})"
+    );
     // Names the gateway could never have produced do not split.
     for bad in [
         "node",
@@ -279,7 +298,11 @@ fn origin_header_refused() {
     ] {
         let r = gw.handle(
             PORT,
-            &post(Some(b.expose()), &call("node__node_status"), &[("origin", origin.as_str())]),
+            &post(
+                Some(b.expose()),
+                &call("node__node_status"),
+                &[("origin", origin.as_str())],
+            ),
         );
         assert_eq!(r.status, 403, "{origin:?}");
         assert!(!r
@@ -287,7 +310,10 @@ fn origin_header_refused() {
             .iter()
             .any(|(k, _)| k.to_ascii_lowercase().starts_with("access-control-")));
     }
-    assert!(gw.core().recent_calls().is_empty(), "nothing reached the node core");
+    assert!(
+        gw.core().recent_calls().is_empty(),
+        "nothing reached the node core"
+    );
     assert_eq!(probe.effects.load(Ordering::SeqCst), 0);
 }
 
@@ -308,7 +334,11 @@ fn host_header_must_be_loopback() {
     ] {
         let r = gw.handle(
             PORT,
-            &post(Some(b.expose()), &call("node__node_status"), &[("host", host.as_str())]),
+            &post(
+                Some(b.expose()),
+                &call("node__node_status"),
+                &[("host", host.as_str())],
+            ),
         );
         assert_eq!(r.status, 421, "{host:?}");
     }
@@ -322,7 +352,11 @@ fn host_header_must_be_loopback() {
     ] {
         let r = gw.handle(
             PORT,
-            &post(Some(b.expose()), &call("node__node_status"), &[("host", host.as_str())]),
+            &post(
+                Some(b.expose()),
+                &call("node__node_status"),
+                &[("host", host.as_str())],
+            ),
         );
         assert_eq!(r.status, 200, "{host:?}");
     }
@@ -341,16 +375,27 @@ fn bearer_revoked_on_session_close() {
     let a = gw.open_session("sess-a").expect("mint a");
     let b = gw.open_session("sess-b").expect("mint b");
     assert_eq!(
-        gw.handle(PORT, &post(Some(a.expose()), &call("node__node_status"), &[])).status,
+        gw.handle(
+            PORT,
+            &post(Some(a.expose()), &call("node__node_status"), &[])
+        )
+        .status,
         200
     );
     assert!(gw.close_session("sess-a"));
     assert!(!gw.close_session("sess-a"), "closing twice is a no-op");
     for req in [call("node__node_status"), rpc("tools/list", json!({}))] {
-        assert_eq!(gw.handle(PORT, &post(Some(a.expose()), &req, &[])).status, 401);
+        assert_eq!(
+            gw.handle(PORT, &post(Some(a.expose()), &req, &[])).status,
+            401
+        );
     }
     assert_eq!(
-        gw.handle(PORT, &post(Some(b.expose()), &call("node__node_status"), &[])).status,
+        gw.handle(
+            PORT,
+            &post(Some(b.expose()), &call("node__node_status"), &[])
+        )
+        .status,
         200,
         "the other session keeps its bearer"
     );
@@ -376,7 +421,10 @@ fn write_tools_absent_and_refused() {
         .map(|t| t.name)
         .collect();
     for kind in [ToolKind::Signature, ToolKind::Action, ToolKind::Budgeted] {
-        assert!(all_tools().any(|t| t.kind == kind), "{kind:?} not in catalog");
+        assert!(
+            all_tools().any(|t| t.kind == kind),
+            "{kind:?} not in catalog"
+        );
     }
     for w in &writes {
         let upper = w.to_ascii_uppercase();
@@ -392,7 +440,11 @@ fn write_tools_absent_and_refused() {
             format!("\u{ff4e}ode__{w}"),
             format!("citrate__{w}"),
         ] {
-            for args in [json!({}), json!({"to": "0x01", "bytecode": "0x00"}), json!(null)] {
+            for args in [
+                json!({}),
+                json!({"to": "0x01", "bytecode": "0x00"}),
+                json!(null),
+            ] {
                 let req = rpc("tools/call", json!({"name": name, "arguments": args}));
                 let r = gw.handle(PORT, &post(Some(b.expose()), &req, &[]));
                 let v = body(&r);
@@ -437,7 +489,10 @@ fn hermes_http_sidecar_keeps_env_allowlist() {
     assert_eq!(e["env"]["CITRATE_NODE_MCP_PORT"], json!("47204"));
     assert_eq!(e["allow_write_tools"], json!(false));
     let text = v.to_string();
-    assert!(!text.contains(SERVER_NAME), "the gateway is not in Hermes's allowlist");
+    assert!(
+        !text.contains(SERVER_NAME),
+        "the gateway is not in Hermes's allowlist"
+    );
     assert!(!text.contains(BEARER_PREFIX));
 }
 
@@ -475,21 +530,52 @@ fn json_rpc_framing_is_bounded_and_strict() {
         gw.handle(PORT, &r)
     };
     assert_eq!(send(b"{not json", "application/json").status, 400);
-    assert_eq!(send(b"[{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}]", "application/json").status, 400);
-    assert_eq!(send(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}", "text/plain").status, 415);
+    assert_eq!(
+        send(
+            b"[{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}]",
+            "application/json"
+        )
+        .status,
+        400
+    );
+    assert_eq!(
+        send(
+            b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}",
+            "text/plain"
+        )
+        .status,
+        415
+    );
     let deep = format!("{}{}", "[".repeat(10_000), "]".repeat(10_000));
     assert_eq!(send(deep.as_bytes(), "application/json").status, 400);
     // A notification gets 202 and no body; an unknown method is METHOD_NOT_FOUND.
-    let r = send(b"{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}", "application/json");
+    let r = send(
+        b"{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}",
+        "application/json",
+    );
     assert_eq!(r.status, 202);
-    let r = gw.handle(PORT, &post(Some(b.expose()), &rpc("resources/list", json!({})), &[]));
+    let r = gw.handle(
+        PORT,
+        &post(Some(b.expose()), &rpc("resources/list", json!({})), &[]),
+    );
     assert_eq!(body(&r)["error"]["code"], json!(-32601));
-    let r = gw.handle(PORT, &post(Some(b.expose()), &rpc("tasks/get", json!({"taskId": "x"})), &[]));
+    let r = gw.handle(
+        PORT,
+        &post(
+            Some(b.expose()),
+            &rpc("tasks/get", json!({"taskId": "x"})),
+            &[],
+        ),
+    );
     assert_eq!(body(&r)["error"]["code"], json!(-32601));
     // initialize names the gateway, not the node server.
     let r = gw.handle(
         PORT,
-        &post(Some(b.expose()), &rpc("initialize", json!({"protocolVersion": "2025-06-18"})), &[]),
+        &post(
+            Some(b.expose()),
+            &rpc("initialize", json!({"protocolVersion": "2025-06-18"})),
+            &[],
+        ),
     );
     let v = body(&r);
     assert_eq!(v["result"]["serverInfo"]["name"], json!(SERVER_NAME));
