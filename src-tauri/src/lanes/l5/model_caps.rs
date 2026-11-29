@@ -248,6 +248,8 @@ pub struct VendorCaps {
     pub context_tokens: Option<u64>,
     pub source: CapSource,
     pub detail: String,
+    /// The vendor documentation page a table row cites (`None` for a listing).
+    pub url: Option<String>,
     /// The member's key for this provider is connected.
     pub connected: bool,
 }
@@ -418,7 +420,7 @@ pub fn derive(i: &CapInputs) -> ModelCapabilities {
             .into_iter()
             .filter(|c| v.caps.get(*c) != CapState::Unknown)
         {
-            let ev = d.ev(v.source, v.detail.clone(), None);
+            let ev = d.ev(v.source, v.detail.clone(), v.url.clone());
             d.claim(cap, v.caps.get(cap), false, ev);
         }
     }
