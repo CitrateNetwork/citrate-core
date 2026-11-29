@@ -37,6 +37,7 @@
 #![allow(dead_code)]
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -200,6 +201,13 @@ pub struct LlamaServerManager {
     /// L5-WP07: the vision projector passed as `--mmproj`: only a projector verified against its
     /// pin, set for its own base model; cleared whenever the base model changes.
     mmproj: Mutex<Option<PathBuf>>,
+    /// L5-WP07: the `--mmproj` the live supervisor was started with (none while stopped).
+    launched_mmproj: Mutex<Option<PathBuf>>,
+    /// L5-WP07: serializes select, stop and a projector restart, so a restart never undoes a
+    /// selection made meanwhile.
+    switch: Mutex<()>,
+    /// L5-WP07: bumped whenever the selected model path changes.
+    selection_gen: AtomicU64,
 }
 
 impl LlamaServerManager {
@@ -225,6 +233,9 @@ impl LlamaServerManager {
             plan: Mutex::new(crate::serve_plan::ServePlan::not_sized()),
             lora: Mutex::new(None),
             mmproj: Mutex::new(None),
+            launched_mmproj: Mutex::new(None),
+            switch: Mutex::new(()),
+            selection_gen: AtomicU64::new(0),
         }
     }
 
@@ -308,12 +319,13 @@ impl LlamaServerManager {
     }
 
     /// L5-WP07: set the projector only if `expected_model_file` (the base it is pinned to) is
-    /// still the selected model, checked under the model lock (as for an adapter).
+    /// still the selected model, checked under the model lock (as for an adapter). Returns the
+    /// selection generation it was set under (for [`Self::restart_if_selection`]).
     pub fn set_mmproj_for_model(
         &self,
         path: PathBuf,
         expected_model_file: &str,
-    ) -> std::result::Result<(), String> {
+    ) -> std::result::Result<u64, String> {
         let guard = self.model_path.lock().unwrap_or_else(|e| e.into_inner());
         let current = guard
             .file_name()
@@ -325,7 +337,44 @@ impl LlamaServerManager {
             ));
         }
         self.set_mmproj(Some(path));
-        Ok(())
+        Ok(self.selection_gen.load(Ordering::SeqCst))
+    }
+
+    /// L5-WP07: the projector the RUNNING server was started with; none while stopped, starting
+    /// or backing off.
+    pub fn served_mmproj(&self) -> Option<PathBuf> {
+        if !self.is_running() {
+            return None;
+        }
+        self.launched_mmproj
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    /// L5-WP07: restart a supervised server so it picks up a new `--mmproj`, only while the
+    /// selection is still generation `gen` (nothing switched since the projector was set).
+    /// Serialized with select and stop; `ready` is re-checked on the selected path under that
+    /// lock. Returns whether it restarted (false: nothing supervised, or the selection moved on,
+    /// and the server is left as it is).
+    pub fn restart_if_selection(
+        &self,
+        gen: u64,
+        ready: impl FnOnce(&std::path::Path) -> bool,
+        plan: crate::serve_plan::ServePlan,
+    ) -> Result<bool> {
+        let _switch = self.switch.lock().unwrap_or_else(|e| e.into_inner());
+        if self.selection_gen.load(Ordering::SeqCst) != gen {
+            return Ok(false);
+        }
+        if self.sup.lock().unwrap_or_else(|e| e.into_inner()).is_none() {
+            return Ok(false);
+        }
+        if !ready(&self.current_model_path()) {
+            return Err(ServeError::ModelNotReady);
+        }
+        self.stop_inner();
+        self.start_inner(true, Some(plan)).map(|()| true)
     }
 
     /// L5-WP07: the vision projector the server is (or will be) started with.
@@ -349,6 +398,12 @@ impl LlamaServerManager {
     /// The grounded `llama-server` argv: `-m <model> --host 127.0.0.1 --port <p>
     /// --ctx-size <n> [-ngl <layers>]`. Loopback-only bind.
     fn spawn_args(&self) -> Vec<String> {
+        self.spawn_args_with(self.mmproj().as_deref())
+    }
+
+    /// The argv with `mmproj` as the projector (read once by the caller, so the one launched is
+    /// the one recorded).
+    fn spawn_args_with(&self, mmproj: Option<&std::path::Path>) -> Vec<String> {
         let plan = self.plan();
         let model_path = self.model_path.lock().unwrap_or_else(|e| e.into_inner());
         let mut args = vec![
@@ -371,7 +426,7 @@ impl LlamaServerManager {
             "--no-slots".to_string(),
         ];
         // L5-WP07: the verified vision projector of the selected base, only when one is set.
-        if let Some(mmproj) = self.mmproj() {
+        if let Some(mmproj) = mmproj {
             args.push("--mmproj".to_string());
             args.push(mmproj.to_string_lossy().to_string());
         }
@@ -391,12 +446,12 @@ impl LlamaServerManager {
 
     /// The argv actually handed to the supervisor. Production is always the
     /// grounded llama-server argv; a test may override it (long-lived stub).
-    fn effective_spawn_args(&self) -> Vec<String> {
+    fn effective_spawn_args(&self, mmproj: Option<&std::path::Path>) -> Vec<String> {
         #[cfg(test)]
         if let Some(args) = &self.spawn_args_override {
             return args.clone();
         }
-        self.spawn_args()
+        self.spawn_args_with(mmproj)
     }
 
     /// Test hook: expose the argv for the structural CLI proof.
@@ -409,11 +464,11 @@ impl LlamaServerManager {
     /// treated as a crash by the supervisor (restart under the bounded backoff),
     /// so a wedged server recovers. No env / no secret (the local model needs no
     /// key).
-    fn build_spec(&self) -> SidecarSpec {
+    fn build_spec(&self, mmproj: Option<&std::path::Path>) -> SidecarSpec {
         let mut spec = SidecarSpec::new(
             "llama-server",
             self.bin.clone(),
-            self.effective_spawn_args(),
+            self.effective_spawn_args(mmproj),
         );
         // PBA-L7b-001: the per-session API key goes to the child through its ENV (llama.cpp's
         // `LLAMA_API_KEY` == `--api-key`), never argv. `/health` stays public in llama.cpp, so
@@ -470,7 +525,14 @@ impl LlamaServerManager {
         if let Some(plan) = plan {
             self.set_plan(plan);
         }
-        let spec = self.build_spec();
+        // L5-WP07: the projector is read once; the one in the argv is the one recorded as launched
+        // (the supervisor's own restarts reuse this spec).
+        let mmproj = self.mmproj();
+        let spec = self.build_spec(mmproj.as_deref());
+        *self
+            .launched_mmproj
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = mmproj;
         let mut config = SupervisorConfig::new(spec, self.crash_record_path.clone());
         // CORE-D3: after the retry budget is spent, one more try per slow-retry period.
         config.slow_retry = crate::services::slow_retry_every();
@@ -486,6 +548,15 @@ impl LlamaServerManager {
     /// Stop the sidecar: graceful supervisor release (SIGTERM → grace → SIGKILL,
     /// no orphan). Idempotent.
     pub fn stop(&self) {
+        let _switch = self.switch.lock().unwrap_or_else(|e| e.into_inner());
+        self.stop_inner();
+    }
+
+    fn stop_inner(&self) {
+        *self
+            .launched_mmproj
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = None;
         let sup = {
             let mut guard = self.sup.lock().unwrap_or_else(|e| e.into_inner());
             guard.take()
@@ -529,11 +600,13 @@ impl LlamaServerManager {
         if !model_ready {
             return Err(ServeError::ModelNotReady);
         }
-        self.stop();
+        let _switch = self.switch.lock().unwrap_or_else(|e| e.into_inner());
+        self.stop_inner();
         {
             let mut guard = self.model_path.lock().unwrap_or_else(|e| e.into_inner());
             // HUP-S9.4: an adapter belongs to the base model it was trained on.
             if *guard != new_path {
+                self.selection_gen.fetch_add(1, Ordering::SeqCst);
                 self.set_lora(None);
                 // L5-WP07: a projector belongs to its base model too.
                 self.set_mmproj(None);
@@ -561,6 +634,7 @@ impl LlamaServerManager {
             return false;
         }
         if *guard != fallback {
+            self.selection_gen.fetch_add(1, Ordering::SeqCst);
             self.set_lora(None);
             self.set_mmproj(None);
             *guard = fallback;
