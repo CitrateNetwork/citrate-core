@@ -800,6 +800,13 @@ pub struct FleetProbe {
     pub tier: crate::tier::TierReport,
 }
 
+/// The app data dir, for L7's `net/flags.json` (None when the OS gives no app data dir; the
+/// flags then keep their defaults).
+fn app_data_dir(app: &tauri::AppHandle) -> Option<PathBuf> {
+    use tauri::Manager;
+    app.path().app_data_dir().ok()
+}
+
 fn roster_path(app: &tauri::AppHandle) -> Result<PathBuf, String> {
     use tauri::Manager;
     let dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
@@ -987,8 +994,9 @@ pub fn fleet_pair_create_sync(app: tauri::AppHandle) -> Result<PairOffer, String
     let (me, _) = self_view(&app)?;
     // HUP-S8.1: this machine's link code (if linked) rides in the pairing reply.
     let link_code = crate::device_link::own_link_code(&app);
-    let tailnet =
-        crate::fleet_tailscale::tailnet_ipv4s(&crate::fleet_tailscale::detect_tailscale());
+    let tailnet = crate::fleet_tailscale::tailnet_ipv4s(&crate::fleet_tailscale::detect_tailscale(
+        app_data_dir(&app).as_deref(),
+    ));
     let mut rt = lock_rt()?;
     let issuer = issuer_for(&mut rt, &path);
     // L7-WP03: private addresses only (LAN, tailnet), on the documented port. Read on every
@@ -1244,9 +1252,14 @@ pub struct TailscaleView {
 /// **Command — fleet_tailscale.** Read-only Tailscale status + guidance for the wizard's
 /// reachability (`lan_peers` found by discovery; `unreachable` after a failed join).
 #[tauri::command]
-pub async fn fleet_tailscale(lan_peers: u32, unreachable: bool) -> Result<TailscaleView, String> {
+pub async fn fleet_tailscale(
+    app_h: tauri::AppHandle,
+    lan_peers: u32,
+    unreachable: bool,
+) -> Result<TailscaleView, String> {
     crate::blocking::off_main(move || {
-        let (report, via) = crate::fleet_tailscale::detect_tailscale_via();
+        let (report, via) =
+            crate::fleet_tailscale::detect_tailscale_via(app_data_dir(&app_h).as_deref());
         let guidance = crate::fleet_tailscale::guidance(
             &report,
             &Reach {
