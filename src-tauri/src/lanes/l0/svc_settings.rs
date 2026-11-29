@@ -458,11 +458,13 @@ fn run_in_app_again<R: tauri::Runtime>(
     use tauri::Manager;
     if node {
         if let Some(n) = app.try_state::<crate::node::NodeState>() {
-            if let Some(cb) = app
+            match app
                 .try_state::<crate::custody::CustodyState>()
                 .and_then(|c| crate::node::resolve_coinbase(&c.0))
             {
-                n.0.set_coinbase(cb);
+                Some(cb) => n.0.set_coinbase(cb),
+                // No wallet to mine to: no older coinbase is kept (review round 2, P3-1).
+                None => n.0.clear_coinbase(),
             }
             match n.0.start() {
                 Ok(()) | Err(crate::node::NodeError::AlreadyRunning) => {}
@@ -534,15 +536,19 @@ pub async fn svc_set_enabled(app_h: tauri::AppHandle, enabled: bool) -> Result<S
             crate::lanes::l0::svc_units::uninstall(&plan, &runner)?;
             settings.enabled = Some(false);
             save(&paths.dir, &settings)?;
-            if !wait_gone(&app_h, std::time::Duration::from_secs(20)) {
+            if wait_gone(&app_h, std::time::Duration::from_secs(20)) {
+                // Forget the service the node was handed to and let the app run its own again.
+                crate::lanes::l0::svc::forget_service(&app_h);
+                run_in_app_again(&app_h, node, ipfs, &mut notes);
+            } else {
+                // Still answering (review round 2, P2): the link keeps it as the service the node
+                // was handed to, so nothing hands the node back to it. Once it is gone the app
+                // takes the node back (`attached_client` reclaims it) and Start runs it here.
                 notes.push(
-                    "The service is still answering; the node starts in the app once it has exited."
+                    "The service has not exited yet. Once it has, start the node from Node; it runs in the app."
                         .to_string(),
                 );
             }
-            // Forget the service the node was handed to and let the app run its own again.
-            crate::lanes::l0::svc::forget_service(&app_h);
-            run_in_app_again(&app_h, node, ipfs, &mut notes);
             view(&app_h, None, notes)
         }
     })
