@@ -9,9 +9,48 @@
 // the branched message is sent with store.sendChat. Unchanged.
 
 import type { ChatAttachment } from "../../../agent/chatAttachments";
+import type { SessionSeed } from "../../../agent/sidecarProvider";
+import type { SessionSeedTurn } from "../../../bridge/lanes/l1";
 import { expireOpenProposal, newThreadId } from "../../slices/chatHistory";
 import type { Store } from "../../store";
 import { storeInternals } from "../../storeInternals";
+
+/** #691 (core #731), per Store: the earlier turns a branch carries into its Hermes sessions, and
+ *  (Matr0xshka on agent-runtime#109) the Hermes sessions each conversation used, in order. `null`
+ *  = a conversation whose earlier sessions are not known (reopened from History): a branch of it
+ *  names none, so the sidecar starts the branch tainted (fail closed). Never persisted. */
+const BRANCHES = new WeakMap<Store, { seed: { threadId: string; seed: SessionSeed } | null; sessions: Map<string, string[] | null> }>();
+function branches(store: Store) {
+  let b = BRANCHES.get(store);
+  if (!b) {
+    b = { seed: null, sessions: new Map() };
+    BRANCHES.set(store, b);
+  }
+  return b;
+}
+
+/** The seed for a Hermes session opened now: only while that branch is the conversation on screen.
+ *  Never put in the system prompt (#693 review). */
+export function branchHistory(store: Store): SessionSeed | null {
+  const s = branches(store).seed;
+  return s && s.threadId === store.state.chatThreadId ? s.seed : null;
+}
+
+/** Record that the conversation on screen uses Hermes session `id`. */
+export function traceHermesSession(store: Store, id: string): void {
+  const map = branches(store).sessions;
+  const t = store.state.chatThreadId;
+  const cur = map.get(t);
+  if (cur === null) return;
+  const ids = cur ?? [];
+  if (!ids.includes(id)) ids.push(id);
+  map.set(t, ids.slice(-16));
+}
+
+/** The conversation `threadId`'s earlier sessions are not known (reopened from History). */
+export function untraceableThread(store: Store, threadId: string): void {
+  branches(store).sessions.set(threadId, null);
+}
 
 /**
  * Branch the conversation into a new thread. The original stays in History unchanged. The new
@@ -33,6 +72,15 @@ export async function branchChat(store: Store, fromMsgId: string, opts: { text?:
   const fromThread = store.state.chatThreadId;
   const kept = msgs.slice(0, opts.includeFrom ? idx + 1 : idx).filter((m) => !m.streaming);
   const threadId = newThreadId();
+  // #691: at most 40 earlier messages of at most 4000 characters (core's and the sidecar's limits),
+  // and the sessions they came from (none when not traceable): the sidecar reads their taint.
+  const turns: SessionSeedTurn[] = kept
+    .filter((m) => !m.error && m.text.trim() !== "" && (m.who === "You" || m.who === "Agent" || m.who === "Hermes"))
+    .slice(-40)
+    .map((m) => ({ role: m.who === "You" ? ("user" as const) : ("assistant" as const), content: m.text.length > 4000 ? m.text.slice(0, 3999) + "…" : m.text }));
+  const b = branches(store);
+  b.seed = turns.length > 0 ? { threadId, seed: { turns, branchOf: (b.sessions.get(fromThread) ?? []).slice() } } : null;
+  b.sessions.set(threadId, []);
   // A branch never carries an open proposal: its card is expired there (Hermes proposes again).
   store.setState({
     chatMsgs: kept.map((m) => ({
@@ -48,15 +96,10 @@ export async function branchChat(store: Store, fromMsgId: string, opts: { text?:
   internals.threadParents.set(threadId, { threadId: fromThread, atIndex: opts.includeFrom ? idx + 1 : idx });
   if (store.chatInputEl) store.chatInputEl.value = "";
   await store.rebuildProvider();
-  // Earlier messages are never put in the system prompt. The in-app loops send them as earlier
-  // turns; a Hermes sidecar session starts the branch without them (core #731 passes them as
-  // session history once the bundled sidecar accepts it), and the member is told so.
-  const sidecar = store.activeProviderKind() === "sidecar" || store.activeProviderKind() === "sidecar-cloud";
-  store.toast(
-    sidecar && kept.some((m) => m.who === "You")
-      ? "Branched into a new chat. The original stays in History. Hermes starts this branch without the earlier messages."
-      : "Branched into a new chat. The original stays in History.",
-  );
+  // Earlier messages are never put in the system prompt: the in-app loops send them as earlier
+  // turns, and a Hermes sidecar session opens with them as `history` (branchHistory). A sidecar
+  // that cannot take history says so when the session opens.
+  store.toast("Branched into a new chat. The original stays in History.");
   // An edited or retried message keeps what was attached to the original (unless given anew).
   const from = msgs[idx];
   const attachments = opts.attachments ?? (from.who === "You" ? from.attachments : undefined);

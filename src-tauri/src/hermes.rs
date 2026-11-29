@@ -2407,6 +2407,73 @@ pub fn valid_run_id(r: &str) -> bool {
 
 /// #691: the longest steering message core forwards (the sidecar's own limit).
 pub const MAX_STEER_CHARS: usize = 4_000;
+/// #693 review: at most this many earlier messages seed a branched session (the sidecar's limit).
+pub const MAX_SEED_MESSAGES: usize = 40;
+/// Longest seeded message (characters; the sidecar's limit).
+pub const MAX_SEED_CHARS: usize = 4_000;
+/// Matr0xshka on agent-runtime#109: at most this many sessions a branch traces its turns to.
+pub const MAX_BRANCH_PARENTS: usize = 16;
+
+/// One earlier message of a conversation the member branched, from the webview.
+#[derive(Debug, Clone, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SeedTurnInput {
+    pub role: String,
+    pub content: String,
+}
+
+/// #693 review: put a branched conversation's earlier turns into a session body as `history`
+/// (normal earlier turns, never the system prompt). Only `user` and `assistant`, at most
+/// [`MAX_SEED_MESSAGES`] messages of at most [`MAX_SEED_CHARS`] characters; anything else is
+/// refused and nothing is opened. `None` or empty leaves the body unchanged.
+///
+/// `branch_of` names the sidecar sessions those turns came from. The sidecar reads their taint
+/// and starts the branch with it; an empty or absent list means they cannot be traced, and the
+/// sidecar starts the branch tainted (fail closed).
+pub fn with_session_history(
+    body: &str,
+    history: Option<&[SeedTurnInput]>,
+    branch_of: Option<&[String]>,
+) -> std::result::Result<String, String> {
+    let Some(h) = history.filter(|h| !h.is_empty()) else {
+        return Ok(body.to_string());
+    };
+    let parents = branch_of.unwrap_or(&[]);
+    if parents.len() > MAX_BRANCH_PARENTS {
+        return Err(format!(
+            "a branch names at most {MAX_BRANCH_PARENTS} earlier sessions"
+        ));
+    }
+    for p in parents {
+        valid_session_id(p)?;
+    }
+    if h.len() > MAX_SEED_MESSAGES {
+        return Err(format!(
+            "a branch carries at most {MAX_SEED_MESSAGES} earlier messages"
+        ));
+    }
+    let mut turns = Vec::with_capacity(h.len());
+    for (i, m) in h.iter().enumerate() {
+        if m.role != "user" && m.role != "assistant" {
+            return Err(format!(
+                "earlier message {i} has role {:?}; only user and assistant are carried",
+                m.role
+            ));
+        }
+        if m.content.chars().count() > MAX_SEED_CHARS {
+            return Err(format!(
+                "earlier message {i} is longer than {MAX_SEED_CHARS} characters"
+            ));
+        }
+        turns.push(serde_json::json!({ "role": m.role, "content": m.content }));
+    }
+    let mut v: serde_json::Value =
+        serde_json::from_str(body).map_err(|e| format!("session body: {e}"))?;
+    let obj = v.as_object_mut().ok_or("session body must be an object")?;
+    obj.insert("history".into(), serde_json::Value::Array(turns));
+    obj.insert("branchOf".into(), serde_json::json!(parents));
+    Ok(v.to_string())
+}
 
 /// A sidecar session id: short, `[A-Za-z0-9-]` only (it is placed in a URL path).
 pub fn valid_session_id(id: &str) -> std::result::Result<(), String> {
@@ -2787,6 +2854,10 @@ pub async fn hermes_session_open_cloud(
     tools_json: String,
     persona: Option<String>,
     custom_persona: Option<personas::CustomPersonaInput>,
+    // #693 review: a branched conversation's earlier turns (absent = a fresh conversation).
+    history: Option<Vec<SeedTurnInput>>,
+    // Matr0xshka on agent-runtime#109: the sessions those turns came from (their taint carries).
+    branch_of: Option<Vec<String>>,
 ) -> std::result::Result<String, String> {
     let route_dir = crate::chat_route::route_dir(&app)?;
     crate::blocking::off_main(move || {
@@ -2806,8 +2877,9 @@ pub async fn hermes_session_open_cloud(
             &system_prompt,
             &tools_json,
             |body| {
+                let body = with_session_history(body, history.as_deref(), branch_of.as_deref())?;
                 let body = personas::with_session_persona(
-                    body,
+                    &body,
                     persona.as_deref(),
                     custom_persona.as_ref(),
                 )?;
@@ -2834,6 +2906,10 @@ pub async fn hermes_session_open(
     // the body is unchanged.
     persona: Option<String>,
     custom_persona: Option<personas::CustomPersonaInput>,
+    // #693 review: a branched conversation's earlier turns (absent = a fresh conversation).
+    history: Option<Vec<SeedTurnInput>>,
+    // Matr0xshka on agent-runtime#109: the sessions those turns came from (their taint carries).
+    branch_of: Option<Vec<String>>,
 ) -> std::result::Result<String, String> {
     crate::blocking::off_main(move || {
         let serve = tauri::Manager::try_state::<crate::serve::ServeState>(&app)
@@ -2852,6 +2928,7 @@ pub async fn hermes_session_open(
             &serve.0.current_model_file(),
             serve.0.ctx_size(),
         )?;
+        let body = with_session_history(&body, history.as_deref(), branch_of.as_deref())?;
         let body =
             personas::with_session_persona(&body, persona.as_deref(), custom_persona.as_ref())?;
         // HUP-S2.1: the member's folder grants travel with the session (an unreadable grant file
