@@ -361,3 +361,29 @@ fn every_node_agent_runs_on_the_pinned_runtime_and_native_rows_need_none() {
         .collect();
     assert_eq!(required, node_rows, "required_by lists exactly the Node agents");
 }
+
+// Fix round on #1011 (P2-1): a Node agent's entry script and its hash come from the lock, taken
+// from the pinned npm tarball, never from the caller.
+
+#[test]
+fn every_node_agent_pins_its_entry_script_from_its_package() {
+    for a in agents() {
+        let id = s(&a, "id");
+        let row = citrate_acp_host::registry::locked_launch(LOCK, id).expect("row");
+        if s(&a, "runtime") != "node" {
+            assert!(a.get("entry").is_none() && row.entry.is_none(), "{id}: native rows run their binary");
+            continue;
+        }
+        let e = &a["entry"];
+        let path = s(e, "path");
+        assert!(
+            std::path::Path::new(path).components().all(|c| matches!(c, std::path::Component::Normal(_))),
+            "{id}: {path} is a plain relative path"
+        );
+        assert!(is_hex(s(e, "sha256"), 64), "{id}: entry sha256");
+        assert!(!s(e, "evidence").trim().is_empty(), "{id}: entry evidence");
+        let got = row.entry.expect("entry parsed");
+        assert_eq!(got.path, path);
+        assert_eq!(hex::encode(got.sha256), s(e, "sha256"));
+    }
+}

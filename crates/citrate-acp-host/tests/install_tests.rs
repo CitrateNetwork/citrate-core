@@ -1,18 +1,20 @@
 //! L1-WP13b: the interpreter is pinned too, and only files in Core's sealed install folder launch.
 //!
-//! A Node agent runs as `<pinned node> <pinned entry script>`: both files are hash-checked at
-//! spawn, and the command must be the pinned runtime itself. The install folder
-//! (`<app data>/agent-installs/`) is made read-only after an install, and a launch is refused when
-//! the pinned file or the runtime is outside it, behind a symlink, writable by mode bits, or inside
-//! a folder the agent works in. Here `/bin/sh` copied into the install folder stands in for Node
+//! A Node agent runs as `<pinned node> [--require <pinned preload>] <pinned entry script>`: every
+//! one of those files is hash-checked at spawn, and the command must be the pinned runtime itself.
+//! An install is staged, sealed read-only and renamed into `<app data>/agent-installs/`, and a
+//! launch is refused when a pinned file is outside it, behind a symlink, writable by mode bits, or
+//! inside a folder the agent works in. Here `/bin/sh` copied into the install folder stands in for Node
 //! (it runs a script the same way); no real agent or Node runs. Unix only: the checks under test
 //! are mode bits, symlinks and hard links.
 #![cfg(unix)]
 
-use citrate_acp_host::install::{host_platform, InstallLayout};
+use citrate_acp_host::install::{
+    host_platform, node_preload_sha256, InstallLayout, NODE_PRELOAD_JS, NODE_PRELOAD_PATH,
+};
 use citrate_acp_host::process::{self, SecretScan};
 use citrate_acp_host::registry::{
-    locked_launch, locked_runtime, sha256_file, verify_pin, AgentSpec, RuntimePin,
+    locked_launch, locked_runtime, sha256_file, verify_pin, AgentSpec, PinnedFile, RuntimePin,
 };
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -88,16 +90,17 @@ struct NodeInstall {
 fn node_install(d: &Path, marker: &Path) -> NodeInstall {
     let layout = InstallLayout::new(d);
     let rt_dir = layout.runtime_dir("node", "22.23.5").expect("runtime dir");
-    layout.begin(&rt_dir).expect("begin runtime");
-    std::fs::create_dir(rt_dir.join("bin")).expect("bin");
+    let s = layout.begin(&rt_dir).expect("begin runtime");
+    std::fs::create_dir(s.path().join("bin")).expect("bin");
+    std::fs::copy("/bin/sh", s.path().join("bin/node")).expect("copy sh");
+    s.commit().expect("commit runtime");
     let node = rt_dir.join("bin").join("node");
-    std::fs::copy("/bin/sh", &node).expect("copy sh");
-    layout.seal(&rt_dir).expect("seal runtime");
     let agent_dir = layout.agent_dir("claude", "0.113.0").expect("agent dir");
-    layout.begin(&agent_dir).expect("begin agent");
+    let s = layout.begin(&agent_dir).expect("begin agent");
+    std::fs::write(s.path().join("index.js"), format!("touch {}\n", marker.display()))
+        .expect("entry");
+    s.commit().expect("commit agent");
     let entry = agent_dir.join("index.js");
-    std::fs::write(&entry, format!("touch {}\n", marker.display())).expect("entry");
-    layout.seal(&agent_dir).expect("seal agent");
     NodeInstall {
         layout,
         agent_dir,
@@ -117,6 +120,7 @@ fn node_spec(n: &NodeInstall) -> AgentSpec {
             id: "node".into(),
             path: n.node.clone(),
             sha256: sha256_file(&n.node).expect("hash node"),
+            preload: None,
         }),
     }
 }
@@ -203,11 +207,12 @@ fn native_agent_launch_unchanged() {
     let marker = d.join("ran");
     let layout = InstallLayout::new(&d);
     let dir = layout.agent_dir("goose", "1.61.1").expect("dir");
-    layout.begin(&dir).expect("begin");
+    let s = layout.begin(&dir).expect("begin");
+    let staged = s.path().join("goose");
+    std::fs::write(&staged, format!("#!/bin/sh\ntouch {}\n", marker.display())).expect("bin");
+    set_mode(&staged, 0o755);
+    s.commit().expect("commit");
     let bin = dir.join("goose");
-    std::fs::write(&bin, format!("#!/bin/sh\ntouch {}\n", marker.display())).expect("bin");
-    set_mode(&bin, 0o755);
-    layout.seal(&dir).expect("seal");
     let spec = AgentSpec {
         id: "goose".into(),
         command: bin.clone(),
@@ -297,26 +302,23 @@ fn install_tree_is_read_only_after_install() {
         assert!(layout.agent_dir(bad, "1").is_err(), "id {bad:?}");
         assert!(layout.agent_dir("codex", bad).is_err(), "version {bad:?}");
     }
-    layout.begin(&dir).expect("begin");
-    assert!(
-        layout.begin(&dir).is_err(),
-        "a version folder is never rewritten"
-    );
-    std::fs::create_dir(dir.join("lib")).expect("lib");
-    std::fs::write(dir.join("lib/index.js"), b"//").expect("js");
-    std::fs::write(dir.join("tool"), b"#!/bin/sh\n").expect("tool");
-    set_mode(&dir.join("tool"), 0o775);
-    std::fs::write(dir.join("data"), b"x").expect("data");
-    set_mode(&dir.join("data"), 0o666);
-    std::os::unix::fs::symlink("lib/index.js", dir.join("link")).expect("inner link");
-    layout.seal(&dir).expect("seal");
-    for p in [
-        dir.clone(),
-        dir.join("lib"),
-        d.join("agent-installs/agents/codex"),
-        d.join("agent-installs/agents"),
-    ] {
+    let st = layout.begin(&dir).expect("begin");
+    let sp = st.path().to_path_buf();
+    assert!(!sp.starts_with(&dir), "an install is staged elsewhere first");
+    std::fs::create_dir(sp.join("lib")).expect("lib");
+    std::fs::write(sp.join("lib/index.js"), b"//").expect("js");
+    std::fs::write(sp.join("tool"), b"#!/bin/sh\n").expect("tool");
+    set_mode(&sp.join("tool"), 0o775);
+    std::fs::write(sp.join("data"), b"x").expect("data");
+    set_mode(&sp.join("data"), 0o666);
+    std::os::unix::fs::symlink("lib/index.js", sp.join("link")).expect("inner link");
+    st.commit().expect("commit");
+    assert!(!sp.exists(), "the staging folder was renamed into place");
+    for p in [dir.clone(), dir.join("lib")] {
         assert_eq!(mode(&p), 0o555, "{}", p.display());
+    }
+    for p in [d.join("agent-installs/agents/codex"), d.join("agent-installs/agents")] {
+        assert_eq!(mode(&p) & 0o022, 0, "{}: no group or other write", p.display());
     }
     assert_eq!(
         mode(&dir.join("tool")),
@@ -329,20 +331,19 @@ fn install_tree_is_read_only_after_install() {
         std::fs::write(dir.join("new"), b"x").is_err() || nix_is_root(),
         "no new file in a sealed folder"
     );
-    // A second install next to a sealed one still works (begin reopens only the parents).
+    let again = layout.begin(&dir).expect("begin again");
+    assert!(again.commit().is_err(), "a version folder is never rewritten");
+    // A second install next to a sealed one still works.
     let dir2 = layout.agent_dir("codex", "2.13.0").expect("dir2");
-    layout.begin(&dir2).expect("begin 2");
-    layout.seal(&dir2).expect("seal 2");
+    layout.begin(&dir2).expect("begin 2").commit().expect("commit 2");
     assert_eq!(mode(&dir), 0o555, "the sealed version is untouched");
     // Refused: a folder outside the install root, and a link that leaves the sealed tree.
-    assert!(layout.seal(&d).is_err());
+    assert!(layout.begin(&d).is_err());
     let dir3 = layout.agent_dir("codex", "2.14.0").expect("dir3");
-    layout.begin(&dir3).expect("begin 3");
-    std::os::unix::fs::symlink("/etc/passwd", dir3.join("out")).expect("link");
-    assert!(
-        layout.seal(&dir3).is_err(),
-        "an absolute link out is refused"
-    );
+    let s3 = layout.begin(&dir3).expect("begin 3");
+    std::os::unix::fs::symlink("/etc/passwd", s3.path().join("out")).expect("link");
+    assert!(s3.commit().is_err(), "an absolute link out is refused");
+    assert!(!dir3.exists(), "a refused install is not renamed into place");
     unseal_for_cleanup(&d);
 }
 
@@ -394,7 +395,9 @@ fn symlink_in_install_path_is_refused() {
     let d = tmp("symlink");
     let layout = InstallLayout::new(&d);
     let dir = layout.agent_dir("goose", "1.61.1").expect("dir");
-    layout.begin(&dir).expect("begin");
+    layout.begin(&dir).expect("begin").commit().expect("commit");
+    // Planted after the install (an attacker with the owner's rights): reopen the folder.
+    set_mode(&dir, 0o755);
     let real = d.join("real");
     std::fs::create_dir(&real).expect("real");
     std::fs::write(real.join("goose"), b"#!/bin/sh\n").expect("bin");
@@ -413,12 +416,8 @@ fn symlink_in_install_path_is_refused() {
     std::os::unix::fs::symlink(d2.join("elsewhere"), d2.join("agent-installs")).expect("root link");
     let l2 = InstallLayout::new(&d2);
     let dir2 = l2.agent_dir("goose", "1.61.1").expect("dir2");
-    assert!(
-        l2.begin(&dir2).is_err()
-            || l2
-                .check_launchable(&dir2, &dir2.join("goose"), &[])
-                .is_err()
-    );
+    assert!(l2.begin(&dir2).is_err(), "no install through a linked root");
+    assert!(l2.check_launchable(&dir2, &dir2.join("goose"), &[]).is_err());
     unseal_for_cleanup(&d);
     unseal_for_cleanup(&d2);
 }
@@ -438,11 +437,18 @@ fn writable_pinned_file_is_refused() {
     }
     set_mode(&n.entry, 0o444);
     check(&n).expect("sealed again");
-    // A writable folder between the file and the root.
+    // A writable folder inside the sealed version tree.
+    set_mode(&n.agent_dir, 0o755);
+    assert!(check(&n).unwrap_err().contains("writable"));
+    set_mode(&n.agent_dir, 0o555);
+    // A shared parent (agents/<id>) may be the owner's to write, so installs never wait on a
+    // seal; group or other write is refused.
     let parent = d.join("agent-installs/agents/claude");
     set_mode(&parent, 0o755);
+    check(&n).expect("owner-writable parent is fine");
+    set_mode(&parent, 0o775);
     assert!(check(&n).unwrap_err().contains("writable"));
-    set_mode(&parent, 0o555);
+    set_mode(&parent, 0o755);
     // The root itself may be the owner's to write (new installs land there), but never others'.
     set_mode(n.layout.root(), 0o777);
     assert!(check(&n).unwrap_err().contains("writable"));
@@ -509,6 +515,183 @@ fn sealing_a_version_folder_that_is_a_symlink_is_refused() {
     std::fs::create_dir_all(&parent).expect("parent");
     std::fs::create_dir(d.join("real")).expect("real");
     std::os::unix::fs::symlink("../../../real", &dir).expect("dir link");
-    assert!(layout.seal(&dir).is_err());
+    assert!(
+        layout.begin(&dir).expect("begin").commit().is_err(),
+        "a link where the version folder goes is never replaced or followed"
+    );
+    assert_eq!(std::fs::read_dir(d.join("real")).expect("real").count(), 0);
+    unseal_for_cleanup(&d);
+}
+
+// Fix round on #1011 (independent review).
+
+#[cfg(unix)]
+#[test]
+fn a_link_that_escapes_through_an_earlier_link_is_refused() {
+    // P1-1: each link stays inside lexically, but `esc` resolves through `up` to a file outside.
+    let d = tmp("link-chain");
+    let layout = InstallLayout::new(&d);
+    let home = d.join("agents/claude/home");
+    std::fs::create_dir_all(&home).expect("home");
+    std::fs::write(home.join("evil.js"), b"// planted").expect("evil");
+    let dir = layout.agent_dir("claude", "0.113.0").expect("dir");
+    let s = layout.begin(&dir).expect("begin");
+    std::fs::create_dir_all(s.path().join("a/b/c")).expect("abc");
+    std::os::unix::fs::symlink("../../..", s.path().join("a/b/c/up")).expect("up");
+    let depth = s.path().components().count() - d.components().count();
+    let back = "../".repeat(depth);
+    std::os::unix::fs::symlink(
+        format!("a/b/c/up/{back}agents/claude/home/evil.js"),
+        s.path().join("esc"),
+    )
+    .expect("esc");
+    assert!(
+        std::fs::canonicalize(s.path().join("esc")).expect("resolves") == home.join("evil.js"),
+        "the chain really reaches the home"
+    );
+    let e = s.commit().unwrap_err();
+    assert!(e.contains("outside"), "{e}");
+    assert!(!dir.exists());
+    // A dangling link is refused too.
+    let s = layout.begin(&dir).expect("begin 2");
+    std::os::unix::fs::symlink("missing.js", s.path().join("dangling")).expect("dangling");
+    assert!(s.commit().is_err(), "a dangling link is refused");
+    unseal_for_cleanup(&d);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_crashed_install_blocks_neither_launches_nor_installs() {
+    // P2-3: a staging folder left by a crash, and parents left owner-writable, change nothing.
+    let d = tmp("crash");
+    let marker = d.join("ran");
+    let n = node_install(&d, &marker);
+    let crashed = n.layout.root().join(".staging/agents-claude-9.9.9-1-1");
+    std::fs::create_dir_all(&crashed).expect("leftover");
+    set_mode(&d.join("agent-installs/agents/claude"), 0o755);
+    set_mode(&d.join("agent-installs/agents"), 0o755);
+    n.layout
+        .check_launchable(&n.agent_dir, &n.entry, &[])
+        .expect("the sealed version still launches");
+    let dir = n.layout.agent_dir("claude", "0.114.0").expect("dir");
+    n.layout.begin(&dir).expect("begin").commit().expect("a new install still lands");
+    unseal_for_cleanup(&d);
+}
+
+#[cfg(unix)]
+#[test]
+fn concurrent_installs_are_serialized_and_all_land() {
+    let d = tmp("concurrent");
+    let layout = InstallLayout::new(&d);
+    let threads: Vec<_> = (0..4)
+        .map(|i| {
+            let layout = layout.clone();
+            std::thread::spawn(move || {
+                let dir = layout.agent_dir("codex", &format!("2.{i}.0")).expect("dir");
+                let s = layout.begin(&dir)?;
+                std::fs::write(s.path().join("index.js"), b"//").map_err(|e| e.to_string())?;
+                std::thread::sleep(Duration::from_millis(20));
+                s.commit()?;
+                layout.check_launchable(&dir, &dir.join("index.js"), &[])
+            })
+        })
+        .collect();
+    for t in threads {
+        t.join().expect("thread").expect("install and launch check");
+    }
+    unseal_for_cleanup(&d);
+}
+
+#[cfg(unix)]
+#[test]
+fn an_aborted_install_leaves_nothing_and_remove_deletes_a_version() {
+    let d = tmp("abort");
+    let layout = InstallLayout::new(&d);
+    let dir = layout.agent_dir("goose", "1.61.1").expect("dir");
+    let s = layout.begin(&dir).expect("begin");
+    let staged = s.path().to_path_buf();
+    std::fs::write(staged.join("goose"), b"#!/bin/sh\n").expect("bin");
+    s.abort().expect("abort");
+    assert!(!staged.exists() && !dir.exists());
+    let s = layout.begin(&dir).expect("begin");
+    let staged = s.path().to_path_buf();
+    drop(s);
+    assert!(!staged.exists(), "dropping an uncommitted install removes its staging folder");
+    layout.begin(&dir).expect("begin").commit().expect("commit");
+    layout.remove(&dir).expect("remove");
+    assert!(!dir.exists(), "a sealed version can be removed");
+    assert!(layout.remove(&d).is_err(), "only an install folder is removed");
+    unseal_for_cleanup(&d);
+}
+
+#[test]
+fn the_node_preload_is_bound_and_hashed_like_the_entry_script() {
+    let d = tmp("preload");
+    let marker = d.join("ran");
+    let n = node_install(&d, &marker);
+    let pre = d.join("preload.cjs");
+    std::fs::write(&pre, NODE_PRELOAD_JS).expect("preload");
+    assert_eq!(sha256_file(&pre).expect("hash"), node_preload_sha256());
+    assert_eq!(NODE_PRELOAD_PATH, "citrate/preload.cjs");
+    let mut spec = node_spec(&n);
+    spec.runtime.as_mut().expect("rt").preload = Some(PinnedFile {
+        path: pre.clone(),
+        sha256: node_preload_sha256(),
+    });
+    spec.args = vec![
+        "--require".into(),
+        pre.display().to_string(),
+        n.entry.display().to_string(),
+    ];
+    verify_pin(&spec).expect("runtime, preload and entry bound");
+    let mut skipped = spec.clone();
+    skipped.args = vec![n.entry.display().to_string()];
+    assert!(verify_pin(&skipped).unwrap_err().contains("preload"));
+    let mut wrong = spec.clone();
+    wrong.runtime.as_mut().expect("rt").preload.as_mut().expect("pre").sha256 = [9u8; 32];
+    let e = verify_pin(&wrong).unwrap_err();
+    assert!(e.contains(&hex::encode([9u8; 32])) && e.contains(&hex::encode(node_preload_sha256())), "{e}");
+    unseal_for_cleanup(&d);
+}
+
+/// Runtime evidence for P1-2, on the Linux build host only: `ACP_TEST_NODE` = the pinned Node
+/// 22.23.5 `bin/node` from the nodejs.org tarball. A module planted in the agent's home
+/// (`$HOME/.node_modules`, `$HOME/.node_libraries`) loads without Core's preload and does not load
+/// with it, also in a child `node` the agent starts with its inherited `NODE_OPTIONS`.
+#[test]
+#[ignore = "needs the pinned Node binary (ACP_TEST_NODE); run on the build host"]
+fn the_preload_keeps_the_pinned_node_off_the_homes_global_module_folders() {
+    let node = PathBuf::from(std::env::var("ACP_TEST_NODE").expect("ACP_TEST_NODE"));
+    let d = tmp("globalpaths");
+    let home = d.join("home");
+    for (dir, name) in [(".node_modules", "evil"), (".node_libraries", "evil2")] {
+        std::fs::create_dir_all(home.join(dir).join(name)).expect("plant dir");
+        std::fs::write(home.join(dir).join(name).join("index.js"), b"module.exports='PLANTED'")
+            .expect("plant");
+    }
+    let pre = d.join("pre load.cjs");
+    std::fs::write(&pre, NODE_PRELOAD_JS).expect("preload");
+    let entry = d.join("entry.cjs");
+    std::fs::write(
+        &entry,
+        "const out = [];\nfor (const m of ['evil', 'evil2']) { try { out.push(require(m)); } catch (e) { out.push(e.code); } }\nconst c = require('child_process').spawnSync(process.execPath, ['-e', \"try { require('evil'); console.log('PLANTED') } catch (e) { console.log(e.code) }\"], { encoding: 'utf8' });\nconsole.log(out.join(',') + ' child=' + c.stdout.trim());\n",
+    )
+    .expect("entry");
+    let run = |with: bool| {
+        let mut c = std::process::Command::new(&node);
+        c.env_clear().env("HOME", &home).env("PATH", "/usr/bin:/bin");
+        if with {
+            c.env("NODE_OPTIONS", format!("--require \"{}\"", pre.display()))
+                .arg("--require")
+                .arg(&pre);
+        }
+        let o = c.arg(&entry).output().expect("node");
+        String::from_utf8_lossy(&o.stdout).trim().to_string()
+    };
+    let without = run(false);
+    let with = run(true);
+    println!("without preload: {without}\nwith preload: {with}");
+    assert_eq!(without, "PLANTED,PLANTED child=PLANTED");
+    assert_eq!(with, "MODULE_NOT_FOUND,MODULE_NOT_FOUND child=MODULE_NOT_FOUND");
     unseal_for_cleanup(&d);
 }
