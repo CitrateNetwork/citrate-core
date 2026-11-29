@@ -150,8 +150,28 @@ fn destructive_always_wins_over_the_matrix() {
         classify(&url(HF), "hub_repo_search", &ProbeHints::default()),
         ToolClass::Read
     );
+    // An explicit readOnlyHint: false says the tool may modify state: a write, even when the
+    // matrix lists it as a read.
     assert_eq!(
         classify(&url(HF), "hub_repo_search", &hints(Some(false), None)),
+        ToolClass::Write
+    );
+    assert_eq!(
+        decide(
+            &url(HF),
+            "hub_repo_search",
+            &hints(Some(false), None),
+            false
+        ),
+        Decision::Blocked(WRITES_OFF)
+    );
+    // readOnlyHint: true never makes a read of a tool the matrix does not list as one.
+    assert_eq!(
+        classify(&url(HF), "not_a_listed_tool", &hints(Some(true), None)),
+        ToolClass::Write
+    );
+    assert_eq!(
+        classify(&url(HF), "hub_repo_search", &hints(Some(true), None)),
         ToolClass::Read
     );
 }

@@ -10,8 +10,9 @@
 //! URL, never from a name the caller or the server supplies.
 //!
 //! A server's own annotations are advisory: they can only make a tool stricter. `readOnlyHint`
-//! never makes a read (the remote server wrote it, so it cannot vouch for itself), and
-//! `destructiveHint: true` always makes a write. On a server outside the matrix every tool is a
+//! never makes a read (the remote server wrote it, so it cannot vouch for itself), while an
+//! explicit `readOnlyHint: false` (the tool may modify state, MCP tool annotations) and
+//! `destructiveHint: true` each always make a write. On a server outside the matrix every tool is a
 //! write, available only once the member turns writes on for that server.
 
 use url::Url;
@@ -205,9 +206,11 @@ pub(crate) fn trusted_tools(server: &Url) -> Option<&'static ProviderTools> {
     row_for(PROVIDER_TOOLS, server)
 }
 
-/// Classify `tool` on the configured server at `server`.
+/// Classify `tool` on the configured server at `server`. The server's own annotations only
+/// make it stricter: `readOnlyHint: false` (it may modify state) or `destructiveHint: true` is a
+/// write whatever the matrix says.
 pub(crate) fn classify(server: &Url, tool: &str, hints: &ProbeHints) -> ToolClass {
-    if hints.destructive_hint == Some(true) {
+    if hints.destructive_hint == Some(true) || hints.read_only_hint == Some(false) {
         return ToolClass::Write;
     }
     match trusted_tools(server) {
