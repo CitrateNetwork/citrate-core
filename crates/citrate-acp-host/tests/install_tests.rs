@@ -593,8 +593,13 @@ fn remove_never_follows_a_linked_id_folder() {
         .remove(&layout.agent_dir("evil", "1").expect("dir"))
         .unwrap_err();
     assert!(e.contains("not a plain folder"), "{e}");
-    assert!(outside.join("1/keep").exists(), "nothing outside is deleted");
-    layout.remove(&ok).expect("a plain version folder is removed");
+    assert!(
+        outside.join("1/keep").exists(),
+        "nothing outside is deleted"
+    );
+    layout
+        .remove(&ok)
+        .expect("a plain version folder is removed");
     assert!(!ok.exists());
     unseal_for_cleanup(&d);
 }

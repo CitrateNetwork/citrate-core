@@ -115,7 +115,11 @@ fn rename_no_replace(from: &Path, to: &Path) -> Result<(), String> {
     if r == 0 {
         Ok(())
     } else {
-        Err(format!("{}: {}", to.display(), std::io::Error::last_os_error()))
+        Err(format!(
+            "{}: {}",
+            to.display(),
+            std::io::Error::last_os_error()
+        ))
     }
 }
 
@@ -129,7 +133,11 @@ fn rename_no_replace(from: &Path, to: &Path) -> Result<(), String> {
     if r == 0 {
         Ok(())
     } else {
-        Err(format!("{}: {}", to.display(), std::io::Error::last_os_error()))
+        Err(format!(
+            "{}: {}",
+            to.display(),
+            std::io::Error::last_os_error()
+        ))
     }
 }
 
