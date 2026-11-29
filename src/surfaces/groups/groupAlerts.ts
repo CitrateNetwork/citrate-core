@@ -11,7 +11,8 @@
 // this network today, so none are made up.
 // =====================================================================
 import type { GroupMessage, GroupRole, IncomingRequest } from "../../bridge/domains";
-import { decodeHermes, messageRef } from "./groupEnvelope";
+import { decodeHermes, inThread, legacyMessageRef, messageKey, messageRef, refResolver } from "./groupEnvelope";
+import { isOwnAnswer } from "./groupHermes";
 
 export interface GroupAlert {
   key: string;
@@ -44,20 +45,26 @@ export function groupAlerts(i: AlertInput): GroupAlert[] {
   for (const g of i.groups) {
     const msgs = i.history[g.id] ?? [];
     const role = i.roles[g.id] ?? null;
-    const mine = new Set(msgs.filter((m) => m.sender.toLowerCase() === me).map((m) => messageRef(m.sender, m.body)));
+    // A Hermes answer points at a message by ref; the resolver names a message only when exactly one
+    // has that ref (L4-WP04b), so a colliding message cannot make an answer look like it is to you.
+    // Over the messages the thread shows, so alerts and the thread agree on what a ref names.
+    const resolve = refResolver(msgs.filter(inThread));
+    const isMine = (m: GroupMessage) => m.sender.toLowerCase() === me;
+    const mine = new Set(msgs.filter(isMine).map(messageKey));
     for (const m of msgs) {
       const h = decodeHermes(m.body);
       if (!h) continue;
-      const ref = messageRef(m.sender, m.body);
+      const ref = messageRef(g.id, m.sender, m.body);
       if (h.draft && (role === "owner" || role === "admin")) {
-        const verified = m.sender.toLowerCase() === me && (i.ownAnswers?.has(ref) ?? false);
+        const verified = isMine(m) && isOwnAnswer(i.ownAnswers, { ref, legacyRef: legacyMessageRef(m.sender, m.body) });
         out.push(
           verified
             ? { key: "d" + g.id + ref, kind: "draft", tag: "HIC-1", text: `${g.name} has a round draft waiting for an owner or admin to review: ${h.draft.title}`, groupId: g.id, route: "groups/chat" }
             : { key: "d" + g.id + ref, kind: "draft", tag: "Hermes", text: `${short(m.sender)} posted a round draft as a Hermes answer in ${g.name} (not verified): ${h.draft.title}`, groupId: g.id, route: "groups/chat" },
         );
       }
-      if (mine.has(h.to) && m.sender.toLowerCase() !== me) {
+      const to = resolve(h.to);
+      if (to !== undefined && mine.has(to) && !isMine(m)) {
         out.push({ key: "a" + g.id + ref, kind: "answer", tag: "Hermes", text: `${short(m.sender)} posted a Hermes answer to your message in ${g.name} (not verified)`, groupId: g.id, route: "groups/chat" });
       }
     }

@@ -51,6 +51,13 @@ export function ownAnswers(): Set<string> {
   return new Set(loadOwn());
 }
 
+/** Whether `own` (from `ownAnswers`) holds a Hermes answer by either of its refs: answers posted
+ *  before 0.6.0 were remembered under the old "m" ref (L4-WP04b). Callers also require that the
+ *  answer's sender is this member, so an old-ref collision can only ever be with yourself. */
+export function isOwnAnswer(own: Set<string> | undefined, refs: { ref: string; legacyRef: string }): boolean {
+  return !!own && (own.has(refs.ref) || own.has(refs.legacyRef));
+}
+
 /** Does a message mention Hermes? `@Hermes` as a word, any case. */
 export function mentionsHermes(text: string): boolean {
   return /(^|[^\w@])@hermes\b/i.test(text);

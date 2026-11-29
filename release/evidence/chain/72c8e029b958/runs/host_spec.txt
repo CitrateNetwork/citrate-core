@@ -1,0 +1,1 @@
+16 vCPU, 31 GB, Ubuntu 24.04.5 LTS, kernel 6.8.0-147-generic

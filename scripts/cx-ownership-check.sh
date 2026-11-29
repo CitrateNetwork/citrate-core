@@ -9,6 +9,7 @@
 #     scripts/cx-ownership-check.sh --map v60 <lane> [base-ref]
 #     scripts/cx-ownership-check.sh --lane-of <branch>     # feat/v60-l<N>-wpNN-<slug> -> l<N>
 #     scripts/cx-ownership-check.sh --guard <branch> <base-ref>  # lane-guard.yml's whole decision
+#         (env LG_LABELS, LG_CHARACTERIZATION, LG_PR = the PR number, LG_AUTHOR = the PR author login)
 #     scripts/cx-ownership-check.sh --seam-of <branch>     # feat/v60-l0-wp03-<slug> -> l0-wp03
 #     scripts/cx-ownership-check.sh --selftest             # unit-checks the matcher, no git
 #
@@ -17,6 +18,7 @@
 # .github/CODEOWNERS by scripts/gen-codeowners.mjs).
 set -euo pipefail
 # lane-guard-api: 2 (lane-guard.yml calls --guard when the base's copy of this script carries this line)
+# lane-guard-api 2 since L0-WP01o: --guard also judges branches with no lane and reads LG_PR, LG_AUTHOR.
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # The checkout whose diff is judged. lane-guard runs the base's copy of this script and map from a
@@ -86,6 +88,22 @@ v60_owner() {
   printf '%s' "$owner"
 }
 
+# What a bot branch may change beyond the '*' files (L0-WP01o). BOT_KIND is set by --guard.
+#   deps (dependabot/*, renovate/* opened by that bot): an existing Cargo.lock or package-lock.json
+#     (status M: a bot never adds one, so a new file that only looks like a lockfile is refused);
+#   lq-record (bot/lq-ratchet-<12 hex> opened by github-actions[bot], lq-compare.yml's record job):
+#     .agentile/coverage/ratchet.json only.
+BOT_KIND=""
+bot_may_change() { # <file> <status>
+  case "$BOT_KIND" in
+    deps)
+      [[ "$2" == M ]] || return 1
+      case "${1##*/}" in Cargo.lock | package-lock.json) return 0 ;; esac ;;
+    lq-record) [[ "$1" == .agentile/coverage/ratchet.json && "$2" == M ]] && return 0 ;;
+  esac
+  return 1
+}
+
 # 'create:<lanes> <glob>' rows: those lanes may ADD a matching file absent at the base (L0 seeding
 # another lane's registration point, section 2.2). Editing or deleting it stays with its owner.
 v60_may_create() {
@@ -124,7 +142,10 @@ lane_of() {
 # allowed by any of the lane's globs plus the always-allowed '*' globs. The status is not used.
 # v60: the owner is the last matching row (see v60_owner); '*' rows are always allowed; a 'create:'
 # row also allows an added file; frozen files are allowed to no lane; 'chain' may touch any file
-# that is not frozen.
+# that is not frozen. 'none' (a branch with no lane, L0-WP01o) owns nothing: it may touch only the
+# '*' process files and a file no row claims (the fallback 'l0 **' row claims every other file for
+# L0), 'bot' (a dependabot or renovate branch opened by that bot) also lockfiles, and either one a
+# file the seam allowlist lists for its PR number when the no-lane seam exemption holds.
 file_allowed() {
   local lane="$1" file="$2" status="${3:-M}" l pat owner p
   ALLOWED_BY=""
@@ -133,6 +154,19 @@ file_allowed() {
     owner="$(v60_owner "$file")"
     [[ "$owner" == frozen ]] && return 1
     [[ "$lane" == chain ]] && return 0
+    if [[ "$lane" == none || "$lane" == bot ]]; then
+      [[ -z "$owner" ]] && return 0
+      [[ "$lane" == bot ]] && bot_may_change "$file" "$status" && return 0
+      if [[ -n "$SEAM_WP" ]]; then
+        # The PR adds its own pr-<number> rows to the allowlist, reviewed with the change (as an L0
+        # seam PR does); with the exemption on, that one L0 file is allowed too.
+        [[ "$file" == "$SEAM_ALLOW" ]] && { ALLOWED_BY=seam; return 0; }
+        for p in ${SEAM_PATHS[@]+"${SEAM_PATHS[@]}"}; do
+          [[ "$file" == "$p" ]] && { ALLOWED_BY=seam; return 0; }
+        done
+      fi
+      return 1
+    fi
     [[ ",$owner," == *",$lane,"* ]] && return 0
     [[ "$status" == A ]] && v60_may_create "$lane" "$file" && return 0
     # The seam exemption: only an L0 branch, only exact listed paths, never a frozen one (above).
@@ -161,11 +195,17 @@ seam_of() {
 }
 
 # Reads $SEAM_ALLOW from the judged commit (never the work tree) into SEAM_PATHS, keeping the rows
-# of WP $1. Row format: '<wp> <path>', wp = l0-wpNN[a-z], path exact (no globs, no '.' or '..'
+# of key $1. Row format: '<key> <path>', key = l0-wpNN[a-z] (an L0 seam WP) or pr-<number> (a PR
+# from a branch with no lane, L0-WP01o; a PR number is never reused), path exact (no globs, no '.' or '..'
 # segments, no leading or trailing '/'). Any malformed row fails the whole file (exit 2).
+# $2 (optional): the base ref. A pr-<number> row counts only when this PR's own diff adds it (it is
+# not in the base's allowlist), so another PR cannot stage rows for it that its reviewer never sees.
 load_seam_allow() {
-  local wp="$1" text row_wp row_path extra n=0
+  local wp="$1" base="${2:-}" text row_wp row_path extra n=0 based=""
   SEAM_PATHS=()
+  if [[ "$wp" == pr-* && -n "$base" ]]; then
+    based="$(cd "$DIFF_ROOT" && git show "$base:$SEAM_ALLOW" 2>/dev/null | awk 'NF >= 2 && $1 !~ /^#/ {print $1 " " $2}')" || based=""
+  fi
   if ! text="$(cd "$DIFF_ROOT" && git show "$DIFF_HEAD:$SEAM_ALLOW" 2>/dev/null)"; then
     echo "seam: $SEAM_ALLOW is not in the judged commit, so no other lane's file is listed"
     return 0
@@ -173,15 +213,21 @@ load_seam_allow() {
   while read -r row_wp row_path extra || [[ -n "${row_wp:-}" ]]; do
     n=$((n + 1))
     [[ -z "${row_wp:-}" || "${row_wp:0:1}" == "#" ]] && continue
-    if [[ ! "$row_wp" =~ ^l0-wp(0[1-9]|10)[a-z]?$ || -z "${row_path:-}" || -n "${extra:-}" ]]; then
-      echo "$SEAM_ALLOW:$n: allowlist row must be '<l0-wpNN[a-z]> <path>'" >&2; return 2
+    if [[ ! "$row_wp" =~ ^(l0-wp(0[1-9]|10)[a-z]?|pr-[1-9][0-9]*)$ || -z "${row_path:-}" || -n "${extra:-}" ]]; then
+      echo "$SEAM_ALLOW:$n: allowlist row must be '<l0-wpNN[a-z] | pr-<number>> <path>'" >&2; return 2
     fi
     if [[ "$row_path" == *[\*\?\[]* || "$row_path" == /* || "$row_path" == */ ||
       "/$row_path/" == */./* || "/$row_path/" == */../* || "$row_path" == *//* ]]; then
       echo "$SEAM_ALLOW:$n: '$row_path' must be an exact path (no globs, no '.' or '..', no leading or trailing '/')" >&2
       return 2
     fi
-    [[ "$row_wp" == "$wp" ]] && SEAM_PATHS+=("$row_path")
+    if [[ "$row_wp" == "$wp" ]]; then
+      if [[ -n "$based" ]] && printf '%s\n' "$based" | grep -Fxq -- "$row_wp $row_path"; then
+        echo "seam: '$row_wp $row_path' is already in the base allowlist; it counts only when this PR adds it"
+        continue
+      fi
+      SEAM_PATHS+=("$row_path")
+    fi
   done <<<"$text"
   echo "seam: $SEAM_ALLOW lists ${#SEAM_PATHS[@]} path(s) for $wp"
 }
@@ -235,6 +281,13 @@ selftest() {
   check fail l7 release/signoffs/CL-S4.json      # signed records stay L0 (owner-pinned review)
   check pass l8 src/fl/RoundsRoute.tsx
   check fail l8 src-tauri/src/fl_rounds/inner.rs # '*' in fl_*.rs must not cross '/'
+  # L0-WP01n (seam for L4-WP02): the one L8 snapshot that captures L4's group thread is shared
+  # l4,l8; the test that writes it and every other src/fl snapshot stay L8's alone.
+  check pass l4 src/fl/__snapshots__/groupRoundCardsFlagOff.test.tsx.snap
+  check pass l8 src/fl/__snapshots__/groupRoundCardsFlagOff.test.tsx.snap
+  check fail l4 src/fl/groupRoundCardsFlagOff.test.tsx
+  check fail l4 src/fl/__snapshots__/flFoundation.test.tsx.snap A
+  check fail l5 src/fl/__snapshots__/groupRoundCardsFlagOff.test.tsx.snap
   check pass l2 src-tauri/formal/WebSigningBudgetB3.tla A # L0-WP01g: the new B-3 model files
   check pass l2 src-tauri/formal/WebSigningBudgetB3_Deploys.cfg
   check pass l2 src-tauri/formal/WebSigningBudgetB3.md
@@ -250,6 +303,29 @@ selftest() {
   check fail l0 src/shell/PlaceView.tsx
   check pass l0 src/shell/routes/registry.ts     # the registry stays L0
   check fail l3 src/shell/routes/l6.tsx          # a lane route file is its own lane's
+  # L0-WP01m (seam for L3-WP09): the tests of L3's route table and PlaceView, and the Hermes
+  # surfaces L3 moves under Agent and Settings, are L3's; HermesLearn.tsx stays unclaimed (L5's per
+  # the L8 lane file 2.2), and the L0 route registry and its tests stay L0's.
+  check pass l3 src/shell/places.test.ts
+  check pass l3 src/shell/places.v060.test.ts A
+  check pass l3 src/shell/placeView.render.test.tsx
+  check pass l3 src/shell/placeView.settingsSections.test.tsx
+  check pass l3 src/shell/placeView.controlsWeb.test.tsx
+  check pass l3 src/surfaces/hermes/HermesControls.tsx
+  check pass l3 src/surfaces/hermes/ControlsPanel.tsx
+  check pass l3 src/surfaces/hermes/controlsPanel.test.tsx
+  check pass l3 src/surfaces/hermes/hermesWork.test.tsx
+  check pass l3 src/surfaces/hermes/HermesWork.tsx
+  check pass l3 src/surfaces/hermes/ControlsRecords.tsx
+  check pass l3 src/surfaces/hermes/controlsRecords.test.tsx
+  check pass l3 src/surfaces/hermes/HermesSetupCard.tsx
+  check fail l0 src/shell/places.test.ts         # moved to L3: L0 no longer edits it
+  check fail l4 src/shell/placeView.render.test.tsx
+  check fail l3 src/surfaces/hermes/HermesLearn.tsx
+  check fail l3 src/surfaces/hermes/hermesLearn.test.tsx # L8-WP16 edits it; Agent > Learn is L5's
+  check fail l3 src/shell/routes/registry.test.ts
+  check fail l3 src/shell/routes/bootstrap.test.tsx
+  check fail l3 fixtures/seams/routes-resolve.a826e441.json
   check fail l0 src-tauri/addresses/40204.json   # frozen: no lane branch may touch it
   check fail l1 .agentile/v60-ownership.map      # only L0 edits the map
   check pass l0 .agentile/v60-seams.allow        # the seam allowlist is L0's (fallback row)
@@ -275,6 +351,33 @@ selftest() {
   check fail chain src-tauri/addresses/40204.json
   check fail chain src-tauri/network/profiles.json
   check pass chain src-tauri/src/node_pin.rs
+  # No lane (L0-WP01o): a branch that is not feat/v60-* owns no file. It may change the '*' process
+  # files only (the fallback row gives every unclaimed path to L0); frozen files never; no seed
+  # grant. A bot branch (dependabot or renovate, opened by that bot) may also change lockfiles.
+  check fail none src/surfaces/Unclaimed.tsx     # unclaimed paths are L0's (fallback row)
+  check fail none src/agent/sidecarProvider.ts   # the Steer port's fallback-L0 edits (#963)
+  check pass none .agentile/sprints/active/v60/SPRINT.md
+  check fail none src/shell/store.ts
+  check fail none src/shell/actions/l4/pins.ts
+  check fail none src/shell/routes/l6.tsx A
+  check fail none src-tauri/addresses/40204.json
+  check fail none Cargo.lock
+  BOT_KIND=deps
+  check pass bot Cargo.lock
+  check fail bot ci/characterization.d/package-lock.json A # a new "lockfile" is not a bump
+  check fail bot .agentile/coverage/ratchet.json
+  check pass bot package-lock.json
+  check pass bot tools/mcp-mirror/package-lock.json
+  check fail bot package.json
+  check fail bot src-tauri/Cargo.toml
+  check fail bot src/shell/store.ts
+  check fail bot src-tauri/addresses/40204.json
+  check fail bot src/surfaces/Unclaimed.tsx
+  BOT_KIND=lq-record
+  check pass bot .agentile/coverage/ratchet.json
+  check fail bot Cargo.lock
+  check fail bot .agentile/coverage/tripwires.json
+  BOT_KIND=""
 
   # Branch name -> lane (lane-guard.yml). 1 = not a lane branch (skip), 2 = malformed v60 branch.
   lane_case() { # <want lane|none|bad> <branch>
@@ -319,29 +422,48 @@ selftest() {
 # into; the judged commit is CX_DIFF_HEAD in CX_DIFF_ROOT. Exit 0 pass, non-zero fail.
 guard() {
   local branch="${1:?--guard needs a branch}" base="${2:?--guard needs a base ref}" lane rc=0 wp=""
-  local labelled=0
+  local labelled=0 pr="${LG_PR:-}" author="${LG_AUTHOR:-}"
   # LG_LABELS: the PR's labels, one per line (lane-guard.yml reads them from the API at run time).
   if printf '%s\n' "${LG_LABELS:-}" | grep -Fxq seam; then labelled=1; fi
   wp="$(seam_of "$branch")" || wp=""
-  if [[ $labelled -eq 1 && -z "$wp" ]]; then
-    echo "::error::label 'seam' is reserved for L0 seam branches feat/v60-l0-wp01..wp10[a-z]-<slug>; remove it"
-    return 1
-  fi
   lane="$(lane_of "$branch")" || rc=$?
   case "$rc" in
     0) ;;
-    1) echo "Not a v60 lane branch: lane-guard does not apply."; return 0 ;;
+    1)
+      # L0-WP01o: every branch is judged. One that is not feat/v60-* has no lane and owns no file:
+      # only the '*' process files, unless a seam (pr-<number> rows) lists the path. A dependabot or
+      # renovate branch opened by that same bot (the author login comes from the API, the branch
+      # name alone proves nothing) may also change lockfiles.
+      lane=none
+      if [[ "$branch" =~ ^(dependabot|renovate)/ && "$author" == "${BASH_REMATCH[1]}[bot]" ]]; then
+        lane=bot; BOT_KIND=deps
+      elif [[ "$branch" =~ ^bot/lq-ratchet-[0-9a-f]{12}$ && "$author" == "github-actions[bot]" ]]; then
+        lane=bot; BOT_KIND=lq-record
+      fi
+      # The branch is PR-controlled text and is not printed here (before the command pause).
+      echo "no lane: the branch is not a feat/v60-* lane branch; it owns no file (seam rows for its PR aside)"
+      ;;
     *) echo "::error::v60 branch name must be feat/v60-l<N>-wpNN-<slug> (L0_INTEGRATION_SEAMS 3.6)"; return 1 ;;
   esac
+  if [[ $labelled -eq 1 && -z "$wp" && "$lane" != none && "$lane" != bot ]]; then
+    echo "::error::label 'seam' is reserved for L0 seam branches feat/v60-l0-wp01..wp10[a-z]-<slug> and branches with no lane; remove it"
+    return 1
+  fi
   echo "lane: $lane"
   use_map v60
+  # The seam key: the WP for an L0 seam branch, pr-<number> for a branch with no lane.
+  local key=""
+  if [[ -n "$wp" ]]; then key="$wp"
+  elif [[ "$lane" == none || "$lane" == bot ]] && [[ "$pr" =~ ^[1-9][0-9]*$ ]]; then key="pr-$pr"; fi
   # (a) branch, (b) label, (d) characterization green; (c) is the allowlist, applied per file.
   local seam=0
-  if [[ -n "$wp" ]]; then
+  if [[ -n "$wp" || ( $labelled -eq 1 && ( "$lane" == none || "$lane" == bot ) ) ]]; then
     if [[ $labelled -eq 0 ]]; then
       echo "seam: $wp has no 'seam' label, so other lanes' files are not exempt"
+    elif [[ -z "$key" ]]; then
+      echo "::warning::seam: exemption withheld: no PR number for a branch with no lane"
     elif [[ "${LG_CHARACTERIZATION:-}" != success ]]; then
-      echo "::warning::seam: exemption withheld for $wp: the seam characterization job is not green (${LG_CHARACTERIZATION:-no result})"
+      echo "::warning::seam: exemption withheld for $key: the seam characterization job is not green (${LG_CHARACTERIZATION:-no result})"
     else
       seam=1
     fi
@@ -353,7 +475,7 @@ guard() {
     echo "::stop-commands::$pause"
   fi
   if [[ $seam -eq 1 ]]; then
-    if load_seam_allow "$wp"; then SEAM_WP="$wp"; else out=2; fi
+    if load_seam_allow "$key" "$base"; then SEAM_WP="$key"; else out=2; fi
   fi
   [[ $out -eq 0 ]] && { check_diff "$lane" "$base" || out=$?; }
   [[ -n "$pause" ]] && echo "::$pause::"
@@ -403,7 +525,11 @@ check_diff() {
     echo "OWNERSHIP VIOLATION — lane '$lane' touched files it does not own (race risk):" >&2
     printf '  %s\n' "${offenders[@]}" >&2
     if [[ "$MAP_NAME" == v60 ]]; then
-      echo "Fix: move the change into the owning lane, or ask L0 for a seam PR (L0_INTEGRATION_SEAMS §2)." >&2
+      if [[ "$lane" == none || "$lane" == bot ]]; then
+        echo "Fix: use the owning lane's feat/v60-l<N>-wpNN-<slug> branch, or carry the 'seam' label with .agentile/v60-seams.allow rows 'pr-<this PR number> <path>' (L0-WP01o)." >&2
+      else
+        echo "Fix: move the change into the owning lane, or ask L0 for a seam PR (L0_INTEGRATION_SEAMS §2)." >&2
+      fi
     else
       echo "Fix: move the change into the owning lane, or open a serialized spine-PR (01 §5.2)." >&2
     fi
