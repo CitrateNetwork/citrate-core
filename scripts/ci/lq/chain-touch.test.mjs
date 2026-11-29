@@ -11,7 +11,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { execFileSync, spawnSync } from "node:child_process";
-import { historyFromTimeline, lockClosure, matchPath, parseLock, runCheck, selfTest, stripTomlComment, validateMap } from "./chain-touch.mjs";
+import { collectPages, historyFromTimeline, lockClosure, matchPath, parseLock, runCheck, selfTest, stripTomlComment, validateMap } from "./chain-touch.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.join(here, "..", "..", "..");
@@ -1164,5 +1164,25 @@ describe("lq / chain-touch: agreement runs and the PR's history", () => {
     const wf = fs.readFileSync(path.join(repo, ".github", "workflows", "lq-chain-touch.yml"), "utf8");
     expect(wf).toMatch(/^\s+issues: read$/m);
     expect(wf).not.toMatch(/:\s*write\b/);
+  });
+});
+
+// Round 4 (P2): the API helper stopped after 20 pages without saying so; the timeline is oldest
+// first, so a padded timeline hid the newest base change. More pages than the cap, or a next link
+// off the API host, fail closed.
+describe("lq / chain-touch: GitHub API paging fails closed", () => {
+  const API = "https://api.github.com";
+  const pages = (n, nextFor = (i) => `${API}/x?page=${i + 2}`) => async (u) => {
+    const i = Number(new URL(u, API).searchParams.get("page") || 1) - 1;
+    return { body: [i], next: i + 1 < n ? nextFor(i) : undefined };
+  };
+  it("collects every page under the cap", async () => {
+    expect(await collectPages(pages(3), `${API}/x?page=1`, (b) => b, API, 5)).toEqual([0, 1, 2]);
+  });
+  it("refuses when more pages remain after the cap", async () => {
+    await expect(collectPages(pages(6), `${API}/x?page=1`, (b) => b, API, 5)).rejects.toThrow(/more than 5 pages/);
+  });
+  it("refuses a next link off the API host", async () => {
+    await expect(collectPages(pages(3, () => "https://evil.example/x?page=2"), `${API}/x?page=1`, (b) => b, API, 5)).rejects.toThrow(/next page link/);
   });
 });

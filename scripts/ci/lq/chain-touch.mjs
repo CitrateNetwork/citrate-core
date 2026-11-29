@@ -546,6 +546,21 @@ export async function runCheck(opts) {
 
 // ---- GitHub (event mode) ---------------------------------------------------------------------
 
+// Every page of a list endpoint. A list longer than maxPages, or a next link off the API host,
+// fails closed: a truncated timeline would hide its newest events.
+export async function collectPages(get, url, pick, baseUrl, maxPages = 50) {
+  const out = [];
+  let u = url;
+  for (let i = 0; u && i < maxPages; i++) {
+    const { body, next } = await get(u);
+    out.push(...pick(body));
+    if (next && !next.startsWith(`${baseUrl}/`)) throw new Error("GitHub API next page link is not on the API host (fail closed)");
+    u = next || null;
+  }
+  if (u) throw new Error(`GitHub API list has more than ${maxPages} pages (fail closed)`);
+  return out;
+}
+
 function api(env) {
   const token = env.GH_TOKEN || env.GITHUB_TOKEN;
   const baseUrl = (env.GITHUB_API_URL || "https://api.github.com").replace(/\/$/, "");
@@ -557,11 +572,7 @@ function api(env) {
     if (!r.ok) throw new Error(`GitHub API ${r.status} on ${url.replace(baseUrl, "").split("?")[0]} (fail closed)`);
     return { body: await r.json(), next: (r.headers.get("link") || "").match(/<([^>]+)>;\s*rel="next"/)?.[1] };
   };
-  const paged = async (url, pick = (b) => b) => {
-    const out = [];
-    for (let i = 0, u = url; u && i < 20; i++) { const { body, next } = await get(u); out.push(...pick(body)); u = next && next.startsWith(baseUrl) ? next : null; }
-    return out;
-  };
+  const paged = (url, pick = (b) => b) => collectPages(get, url, pick, baseUrl);
   return { repo, get: async (u) => (await get(u)).body, paged };
 }
 
