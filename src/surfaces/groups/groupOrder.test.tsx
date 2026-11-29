@@ -5,15 +5,30 @@
 // Data source (Rule 7): the shipped `groupsSlice` retained history fed by `bridge.groups.messages`
 // (comms-member-daemon `groups_messages`); spied here as in groupChat.test.tsx.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { GroupChat } from "./GroupChat";
 import { type RoundsToday } from "./RoundCards";
 import { bridge } from "../../bridge";
+import { encodeReply, messageRef } from "./groupEnvelope";
 import { freshState } from "../../shell/state";
 import { groupsSlice, reloadMessages } from "../../shell/slices/groups";
 import type { Store } from "../../shell/store";
 import type { Group, GroupMember, GroupMessage } from "../../bridge/domains";
+
+// L4-WP11: a message whose rendering throws (the marker below) must stay inside its boundary.
+vi.mock("../../components/Markdown", async (orig) => {
+  const real = await orig<typeof import("../../components/Markdown")>();
+  return {
+    ...real,
+    Markdown: (p: { text: string; linkPolicy?: "default" | "group" }) => {
+      if (p.text.includes("RENDER-THROWS")) throw new Error("render failed");
+      return <real.Markdown {...p} />;
+    },
+  };
+});
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -55,7 +70,7 @@ beforeEach(() => {
   vi.spyOn(bridge.contracts, "codeSize").mockResolvedValue(100);
   host = document.createElement("div");
   document.body.appendChild(host);
-  root = createRoot(host);
+  root = createRoot(host, { onCaughtError: () => {} });
 });
 afterEach(async () => {
   await act(async () => root.unmount());
@@ -270,3 +285,63 @@ describe("L4-WP07: names in the thread", () => {
   });
 });
 
+describe("L4-WP11: quiet reply actions, the message boundary, link honesty", () => {
+  const sheet = () => readFileSync(join(__dirname, "groups.css"), "utf8");
+  const parent = "Could we run a round this week?";
+  const withReply = () => [msg("1", DANA, parent, 1), msg("2", DANA, encodeReply(messageRef(GROUP.id, DANA, parent), "Mine is free."), 2)];
+
+  it("reply_action_hidden_until_hover_or_focus", async () => {
+    seed(withReply());
+    await render();
+    const reply = btn("Reply")!;
+    // An icon button in the message's quiet action group, named for screen readers.
+    expect(reply.closest(".grp-actions")).not.toBeNull();
+    expect(reply.querySelector("svg")?.getAttribute("width")).toBe("14");
+    expect(reply.querySelector("svg")?.getAttribute("aria-hidden")).toBe("true");
+    const css = sheet();
+    expect(css).toMatch(/\.grp-actions \{[^}]*opacity: 0/);
+    expect(css).toMatch(/\.grp-msg:hover \.grp-actions,\s*\.grp-msg:focus-within \.grp-actions \{[^}]*opacity: 1/);
+    // Touch screens have no hover: the actions are always shown there.
+    expect(css).toMatch(/@media \(hover: none\) \{\s*\.grp-actions \{[^}]*opacity: 1/);
+  });
+
+  it("reply_action_reachable_by_keyboard", async () => {
+    seed(withReply());
+    await render();
+    const reply = btn("Reply")!;
+    expect(reply.tagName).toBe("BUTTON");
+    expect(reply.getAttribute("tabindex")).toBeNull();
+    reply.focus();
+    expect(document.activeElement).toBe(reply);
+    // Hidden by opacity only, never removed from the tab order.
+    const rule = sheet().match(/\.grp-actions \{[^}]*\}/)?.[0] ?? "";
+    expect(rule).not.toMatch(/display: none|visibility: hidden/);
+    await act(async () => reply.click());
+    expect(host.querySelector(`#reply-${messageRef(GROUP.id, DANA, parent)}`)).not.toBeNull();
+  });
+
+  it("reply_count_visible_without_hover", async () => {
+    seed(withReply());
+    await render();
+    const count = btn("1 reply")!;
+    expect(count.classList.contains("grp-reply-count")).toBe(true);
+    expect(count.closest(".grp-actions")).toBeNull();
+    expect(sheet()).not.toMatch(/\.grp-reply-count \{[^}]*opacity: 0/);
+  });
+
+  it("throwing_message_contained_by_boundary", async () => {
+    seed([msg("1", DANA, "before", 1), msg("2", DANA, "RENDER-THROWS here", 2), msg("3", DANA, "after", 3)]);
+    await render();
+    const box = host.querySelector("[data-testid=message-boundary]") as HTMLElement;
+    expect(box.textContent).toContain("This message could not be shown. Its text is kept.");
+    expect(shownTexts()).toEqual(["after", "before"]);
+  });
+
+  it("group_link_shows_host", async () => {
+    seed([msg("1", DANA, "[docs](https://evil.example/path)", 1)]);
+    await render();
+    const a = thread().querySelector("a") as HTMLAnchorElement;
+    expect(a.textContent).toBe("docs (evil.example)");
+    expect(a.getAttribute("href")).toBe("https://evil.example/path");
+  });
+});
