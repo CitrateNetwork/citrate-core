@@ -146,7 +146,17 @@ struct MemberMesh {
 }
 
 fn member_file(app: &tauri::AppHandle) -> Result<PathBuf, String> {
-    Ok(crate::device_link::store_path(app)?.with_file_name("mesh.json"))
+    use tauri::Manager;
+    Ok(member_file_at(
+        &app.path().app_data_dir().map_err(|e| e.to_string())?,
+    ))
+}
+
+/// `<app data>/cluster/mesh.json`, beside `device_link::store_path`'s `device-links.json`. The one
+/// place this path is built: [`member_file`] (the switch's reader and writer) and [`status_at_dir`]
+/// both use it.
+fn member_file_at(app_data: &Path) -> PathBuf {
+    app_data.join("cluster").join("mesh.json")
 }
 
 fn member_off(app: &tauri::AppHandle) -> bool {
@@ -165,7 +175,7 @@ fn member_off_at(path: &Path) -> bool {
 /// L7 `net_status`: what [`cluster_mesh_status`] says, read from the app data dir instead of an
 /// app handle (the same `<app data>/cluster/mesh.json`), so the network status watcher can read it.
 pub(crate) fn status_at_dir(app_data: Option<&Path>) -> MeshStatus {
-    let off = app_data.is_some_and(|d| member_off_at(&d.join("cluster").join("mesh.json")));
+    let off = app_data.is_some_and(|d| member_off_at(&member_file_at(d)));
     let env = std::env::var(ENV_LISTEN).ok();
     let d = decide(
         env.as_deref(),
@@ -598,7 +608,8 @@ mod tests {
         let mut r = [0u8; 8];
         rand::RngCore::fill_bytes(&mut rand::thread_rng(), &mut r);
         let dir = std::env::temp_dir().join(format!("l7-mesh-status-{}", hex::encode(r)));
-        let file = dir.join("cluster").join("mesh.json");
+        let file = member_file_at(&dir);
+        assert_eq!(file, dir.join("cluster").join("mesh.json"));
         std::fs::create_dir_all(file.parent().expect("parent")).expect("mkdir");
         assert!(!member_off_at(&file), "no file: not off");
         std::fs::write(&file, b"not json").expect("write");

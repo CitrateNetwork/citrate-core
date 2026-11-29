@@ -29,8 +29,7 @@
 //! window may call. Section 3.5 froze the payload as `NetStatus`; L7 narrows it to the notice for
 //! that reason. It is the seam L7-WP03 left: a pairing sheet that sees `privateAddrs` among the
 //! changed fields while a link is shown makes a new link (`fleet_pair_create`), which binds and
-//! offers the new network. That listener lands with the `bridge.net` members in the next L7
-//! change; until then nothing in the UI listens.
+//! offers the new network (the Add a machine sheet, through `bridge.net.onStatusChanged`).
 
 use std::net::IpAddr;
 use std::path::Path;
@@ -190,6 +189,14 @@ pub(crate) fn changed_fields(prev: Option<&NetStatus>, next: &NetStatus) -> Vec<
         .collect()
 }
 
+/// [`read_now`] for the watcher: a reading that panics is logged and skipped (nothing is emitted
+/// for it), so one bad reading never ends the watcher thread.
+fn read_guarded(app_data: Option<&Path>) -> Option<NetStatus> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| read_now(app_data)))
+        .map_err(|_| eprintln!("[net] status reading failed; skipped"))
+        .ok()
+}
+
 /// One watcher step: when `next` differs from the last emitted reading, emit the notice naming
 /// the changed fields and remember `next`. Returns whether it emitted.
 pub(crate) fn watch_step(
@@ -206,10 +213,11 @@ pub(crate) fn watch_step(
     true
 }
 
-/// The watcher loop: read, emit on change, wait [`WATCH_INTERVAL`], until `stop` is set.
+/// The watcher loop: read, emit on change, wait [`WATCH_INTERVAL`], until `stop` is set. A
+/// reading of `None` (it failed) is skipped.
 pub(crate) fn run_watch(
     stop: &AtomicBool,
-    mut read: impl FnMut() -> NetStatus,
+    mut read: impl FnMut() -> Option<NetStatus>,
     mut emit: impl FnMut(&StatusNotice),
     mut wait: impl FnMut(Duration),
 ) {
@@ -219,7 +227,10 @@ pub(crate) fn run_watch(
         if stop.load(Ordering::SeqCst) {
             return;
         }
-        watch_step(&mut last, next, &mut emit);
+        // A failed reading is skipped: nothing is emitted and the last reading stays.
+        if let Some(next) = next {
+            watch_step(&mut last, next, &mut emit);
+        }
         wait(WATCH_INTERVAL);
     }
 }
@@ -242,7 +253,7 @@ pub(crate) fn start_watch<R: tauri::Runtime>(app: tauri::AppHandle<R>) {
             let dir = app.path().app_data_dir().ok();
             run_watch(
                 &WATCH_STOP,
-                || read_now(dir.as_deref()),
+                || read_guarded(dir.as_deref()),
                 |n| {
                     if let Err(e) = app.emit_to(STATUS_EVENT_WINDOW, STATUS_EVENT, n) {
                         eprintln!("[net] status event: {e}");

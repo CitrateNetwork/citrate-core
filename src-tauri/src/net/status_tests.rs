@@ -355,7 +355,7 @@ fn the_watch_reads_until_stopped_and_waits_between_readings() {
             reads.set(reads.get() + 1);
             // The LAN address changes on the second reading, then stays.
             let lan = if reads.get() == 1 { "10.0.0.7" } else { "10.0.0.8" };
-            build(reading(TailscaleReport::not_installed(), Some(lan), mesh_off()))
+            Some(build(reading(TailscaleReport::not_installed(), Some(lan), mesh_off())))
         },
         |_| emitted.set(emitted.get() + 1),
         |d| {
@@ -373,6 +373,33 @@ fn the_watch_reads_until_stopped_and_waits_between_readings() {
 }
 
 #[test]
+fn a_failed_reading_is_skipped_and_the_watch_goes_on() {
+    let stop = AtomicBool::new(false);
+    let reads = Cell::new(0u32);
+    let emitted = RefCell::new(Vec::new());
+    run_watch(
+        &stop,
+        || {
+            reads.set(reads.get() + 1);
+            match reads.get() {
+                1 => Some(build(reading(TailscaleReport::not_installed(), Some("10.0.0.7"), mesh_off()))),
+                2 => None,
+                _ => Some(build(reading(TailscaleReport::not_installed(), Some("10.0.0.7"), mesh_off()))),
+            }
+        },
+        |n: &StatusNotice| emitted.borrow_mut().push(n.clone()),
+        |_| {
+            if reads.get() == 3 {
+                stop.store(true, Ordering::SeqCst);
+            }
+        },
+    );
+    assert_eq!(reads.get(), 3);
+    // Only the first reading is emitted: the failure emits nothing, and the third equals the first.
+    assert_eq!(emitted.borrow().len(), 1);
+}
+
+#[test]
 fn a_stopped_watch_reads_nothing() {
     let stop = AtomicBool::new(true);
     let reads = Cell::new(0u32);
@@ -380,7 +407,7 @@ fn a_stopped_watch_reads_nothing() {
         &stop,
         || {
             reads.set(reads.get() + 1);
-            build(reading(TailscaleReport::not_installed(), None, mesh_off()))
+            Some(build(reading(TailscaleReport::not_installed(), None, mesh_off())))
         },
         |_: &StatusNotice| panic!("nothing is emitted after stop"),
         |_| panic!("no wait after stop"),
