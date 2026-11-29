@@ -98,12 +98,22 @@ l0-wp09d src-tauri/src/mcp_auth/mod.rs
 # launch path itself whether a proxy-key sign-in can run (Rule 9). Visibility only.
 l0-wp09d src-tauri/src/agent_runtime_ipc.rs
 
+# PR #1028 (fix/flake-l4-outside-sealed-private-dir, a branch with no lane): the "outside" file of
+# the media_intake and groups_history traversal tests lives in each test's own folder instead of
+# the shared system temp dir. Test-only. Keyed to this PR number, so it grants nothing later.
+pr-1028 src-tauri/src/lanes/l4/groups_history_tests.rs
+pr-1028 src-tauri/src/lanes/l4/media_intake_tests.rs
+
 # L0-WP01l setup rail mount (lanes/L3_SHELL_ONBOARDING_NAV_NOTIFY.md 2.2: "L4 mounts
 # <SetupRailCard /> from src/setup/ in the rail slot"; no L4 WP carries it). Adds the L3 setup
 # rail card to the Agent chat rail in the L4-owned Dashboard, with high-control mode from
 # useHighControl and routes through store.go, plus its render test beside the surface.
 l0-wp01l src/surfaces/Dashboard.tsx
 l0-wp01l src/surfaces/dashboardSetupRail.test.tsx
+
+# PR #939 (branch docs/adr-2026-11-28-l5-catalog-superseded, no lane): the ADR that lets L5-WP03's
+# `lq / ratchet` accept its two renamed L5-CATALOG tests (precedent #915). docs/adr/** is L0's.
+pr-939 docs/adr/ADR-2026-11-28-l5-catalog-superseded.md
 
 # Retroactive (L0-WP01o): the Steer port (#691, PRs #963, #964, #965, branches fix/691-steer-*)
 # merged on 2026-11-29 through the gap L0-WP01o closes: lane-guard let a branch that is not
@@ -158,3 +168,4 @@ pr-1015 kit/src/oidc_tests.rs
 pr-1015 release/licences.json
 pr-1015 src-tauri/licenses/THIRD-PARTY-NOTICES.txt
 pr-1015 src-tauri/src/fl_collect_tests.rs
+pr-1086 src-tauri/src/fork_dry_run_tests.rs

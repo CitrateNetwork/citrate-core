@@ -206,6 +206,7 @@ pub fn accept(
 
 /// **Command, model_license_accept.** The member accepted the licence sheet `sheet_id`. Webview
 /// only (the id comes from `model_catalog_preflight`); no agent or MCP tool maps here.
+/// Data source: the pending sheet ids in memory and `models/licenses.json`.
 #[tauri::command]
 pub async fn model_license_accept(
     app: tauri::AppHandle,
