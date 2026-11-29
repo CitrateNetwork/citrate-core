@@ -44,7 +44,8 @@ python3 -I scripts/ci/lq/consensus-source-fingerprint.py --chain <citrate-chain 
   before `..` is applied.
   - Not followed: a `#[cfg(test)]` module (`mod name { ... }` or `mod name;`) at item level; a
     cfg(test) on any other item, field or variant, or inside a macro call's arguments (a macro can
-    strip it), skips nothing, a crate's root `tests/`, `benches/` and
+    strip it), skips nothing, and nothing is skipped at all when a build script prints
+    `rustc-cfg=test` or a Cargo configuration's rustflags set `--cfg test`, a crate's root `tests/`, `benches/` and
     `examples/` (unless a target or the build script in its parsed Cargo.toml points there), and
     `.rs` files in no package.
   - Refused (exit 1): a target outside the checkout, missing, differing only in letter case, or in a
@@ -62,7 +63,9 @@ python3 -I scripts/ci/lq/consensus-source-fingerprint.py --chain <citrate-chain 
     `mod` that is not `mod name;` or `mod name {`, and `path = "..."` outside an attribute are
     refused, and so is `paste`, in code or as a dependency of a linked or class A crate (or the workspace root) under any name
     (it builds identifiers from pieces; no workspace crate uses it, registry crates in the lock do).
-    Proc macros in general remain outside what the lint can see.
+    Proc macros in general remain outside what the lint can see, and so do rustflags from the
+    environment (`RUSTFLAGS`, `CARGO_ENCODED_RUSTFLAGS`), which belong with the build-flag inputs the
+    binary recompute (`scripts/ci/consensus-fingerprint.py`) checks.
   - On 68434069, 72c8e029 and 98c513ec nothing is included beyond class A.
 - `promoted`: directories of workspace crates in the node's Cargo.lock closure that are in neither
   class (today `core/security/`, `crates/citrate-commd-fold/`, `crates/citrate-commd-verify/`, which

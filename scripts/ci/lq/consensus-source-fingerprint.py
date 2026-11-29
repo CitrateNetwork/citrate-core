@@ -480,14 +480,14 @@ def token_hazards(code, spans, in_test):
     return out
 
 
-def scan_rust(src, hazards_only=False):
+def scan_rust(src, hazards_only=False, skip_tests=True):
     """What one Rust file reads at compile time, outside #[cfg(test)] items: [(kind, ...)]
       ('include', base, path)            an include macro
       ('path', path, mods, mod_pos)      a #[path]/cfg_attr path module; mods = enclosing inline mods
       ('mod', name, mods)                a `mod name;` with no path attribute
       ('bad', why)                       a form that cannot be resolved (fail closed)"""
     code, spans = lex(src)
-    tests = test_only_ranges(code)
+    tests = test_only_ranges(code) if skip_tests else []
     in_test = lambda p: any(a <= p < b for a, b in tests)  # noqa: E731
     inline = [(m.start(), match_close(code, m.end() - 1), m.group(1)) for m in MOD_DECL_RE.finditer(code) if m.group(2) == "{"]
     mods_at = lambda p: [nm for a, b, nm in sorted(inline) if a < p < b]  # noqa: E731
@@ -609,6 +609,22 @@ def lint_includes(chain, rev, entries, cls, is_a, linked=()):
         return "/".join(cur)
 
     included, queue, seen = set(), [], set()
+    # cfg(test) is not set in a normal node build unless a build script or Cargo configuration sets
+    # it; then test-only code is compiled in, and nothing is skipped.
+    cfg_test_on = []
+    for q, e in by.items():
+        base = q.rsplit("/", 1)[-1]
+        if e[0] not in (b"100644", b"100755"):
+            continue
+        if base == "build.rs" or (q.split("/")[:1] and base.endswith(".rs") and "/build/" in "/" + q):
+            raw = (show(chain, rev, q) or b"").decode("utf-8", "replace")
+            if re.search(r"rustc-cfg\s*=\s*\\?\"?test\b", raw):
+                cfg_test_on.append(q)
+        elif re.fullmatch(r"(?:.*/)?\.cargo/config(?:\.toml)?", q, re.I):
+            raw = (show(chain, rev, q) or b"").decode("utf-8", "replace")
+            if re.search(r"--cfg(?:\s*=\s*|\"\s*,\s*\")test\b", raw):
+                cfg_test_on.append(q)
+    skip_tests = not cfg_test_on
 
     def files_at(t):
         return [q for q in by if q == t or q.startswith(t + "/")]
@@ -667,7 +683,7 @@ def lint_includes(chain, rev, entries, cls, is_a, linked=()):
     for q, e in sorted(by.items()):
         if q.endswith(".rs") and e[0] in (b"100644", b"100755") and any(q.startswith(dd) for dd in linked) and cls[e[2]] != "A":
             raw = show(chain, rev, q)
-            for item in scan_rust(raw.decode("utf-8", "replace"), hazards_only=True) if raw is not None else []:
+            for item in scan_rust(raw.decode("utf-8", "replace"), hazards_only=True, skip_tests=skip_tests) if raw is not None else []:
                 raise Fail(f"{q} (a crate the node links): {item[1]}; refusing to fingerprint")
     for q, e in sorted(by.items()):
         if not q.endswith(".rs") or e[0] != b"100644" and e[0] != b"100755" or cls[e[2]] != "A":
@@ -690,7 +706,7 @@ def lint_includes(chain, rev, entries, cls, is_a, linked=()):
             continue
         d = os.path.dirname(modbase)
         stem_dir = d if os.path.basename(modbase) in ROOT_FILES else posixpath_join(d, os.path.splitext(os.path.basename(modbase))[0])
-        for item in scan_rust(raw.decode("utf-8", "replace")):
+        for item in scan_rust(raw.decode("utf-8", "replace"), skip_tests=skip_tests):
             why = f"{f}: {item[0]}"
             if item[0] == "bad":
                 raise Fail(f"{f}: {item[1]}; refusing to fingerprint")
@@ -1106,6 +1122,9 @@ def self_test():
             ("a cfg(test) mod inside a macro call (attribute-stripping macro) is followed", {"core/consensus/src/lib.rs": 'macro_rules! strip { ($h:tt $a:tt $($rest:tt)*) => { $($rest)* } }\nstrip!(#[cfg(test)] mod t { pub const K: &str = include_str!("../../../docs/none.txt"); });\n'}, None),
             ("a cfg(test) file mod inside a macro call is followed", {"node/src/genesis.rs": "strip!(#[cfg(test)] mod nowhere;);\n"}, None),
             ("paste through workspace inheritance is refused", {"Cargo.toml": '[workspace]\n[workspace.dependencies]\np = { package = "paste", version = "1" }\n', "core/consensus/Cargo.toml": '[package]\nname = "citrate-consensus"\n[dependencies]\np = { workspace = true }\n'}, None),
+            ("a build script that sets cfg(test) disables the cfg(test) skip", {"core/consensus/build.rs": 'fn main() { println!("cargo:rustc-cfg=test"); }\n', "core/consensus/src/lib.rs": '#[cfg(test)]\nmod t { const K: &str = include_str!("../../../docs/none.txt"); }\n'}, None),
+            ("cargo config rustflags with --cfg test disable the cfg(test) skip", {".cargo/config.toml": '[build]\nrustflags = ["--cfg", "test"]\n', "core/consensus/src/lib.rs": '#[cfg(test)]\nmod t { const K: &str = include_str!("../../../docs/none.txt"); }\n'}, None),
+            ("cargo config rustflags with --cfg=test disable the cfg(test) skip", {".cargo/config": '[target.x86_64-unknown-linux-gnu]\nrustflags = ["--cfg=test"]\n', "core/consensus/src/lib.rs": '#[cfg(test)]\nmod t { const K: &str = include_str!("../../../docs/none.txt"); }\n'}, None),
             ("an absolute symlink target is refused", {"core/consensus/src/lib.rs": 'const K: &str = include_str!("l/k.txt");\n', "core/consensus/src/tmp/k.txt": "decoy\n"}, ("core/consensus/src/l", "/tmp")),
         ]:
             run("checkout", "-q", base)
