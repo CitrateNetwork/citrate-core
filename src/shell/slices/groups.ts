@@ -130,9 +130,18 @@ function mergeIntoHistory(groupId: string, incoming: GroupMessage[], opts: { sea
   // Seal what is new to this device (drained or echoed); history read from the store is not
   // written back. A refusal is shown, and nothing falls back to localStorage.
   if (opts.seal !== false) {
-    bridge.conversations.historyAppend(groupId, fresh.map(toHistoryMsg)).catch((e) => groupsSlice.set({ historyNote: historyNoteFor(e) }));
+    const write = bridge.conversations.historyAppend(groupId, fresh.map(toHistoryMsg)).catch((e) => {
+      groupsSlice.set({ historyNote: historyNoteFor(e) });
+    });
+    appending.add(write);
+    void write.finally(() => appending.delete(write));
   }
 }
+
+/** Appends still on their way to the store (an erase waits for them, so none lands after it). */
+const appending = new Set<Promise<void>>();
+/** Bumped by an erase: a load that started before it never puts erased messages back. */
+let historyEpoch = 0;
 
 /** The legacy value's entry count, as the store counts it (each array row is one entry). */
 function legacyEntries(raw: string): { count: number; parsed: Record<string, unknown> } | null {
@@ -155,6 +164,7 @@ let legacyRun: Promise<void> = Promise.resolve();
 function importLegacyOnce(): Promise<void> {
   if (groupsSlice.get().legacyImport !== "unchecked") return legacyRun;
   groupsSlice.set({ legacyImport: "checking" });
+  const epoch = historyEpoch;
   legacyRun = (async () => {
     let raw: string | null = null;
     try {
@@ -175,7 +185,7 @@ function importLegacyOnce(): Promise<void> {
     } catch (e) {
       groupsSlice.set({ historyNote: `The earlier group history could not be moved into the sealed store (${message(e)}), so the old copy is kept on this device.` });
     }
-    if (!legacy) return;
+    if (!legacy || epoch !== historyEpoch) return;
     for (const [gid, rows] of Object.entries(legacy.parsed)) {
       if (!Array.isArray(rows)) continue;
       const ok = rows.filter((m): m is GroupMessage => !!m && typeof m === "object" && typeof (m as GroupMessage).body === "string" && typeof (m as GroupMessage).sender === "string" && typeof (m as GroupMessage).ts === "number");
@@ -190,18 +200,34 @@ async function loadSealedHistory(groupId: string): Promise<void> {
   await importLegacyOnce();
   if (groupsSlice.get().historyLoaded[groupId]) return;
   groupsSlice.set((s) => ({ historyLoaded: { ...s.historyLoaded, [groupId]: true } }));
+  const epoch = historyEpoch;
   try {
     const page = await bridge.conversations.historyLoad(groupId, null, HISTORY_CAP);
+    if (epoch !== historyEpoch) return;
     mergeIntoHistory(groupId, page.messages.map((h) => fromHistoryMsg(groupId, h)), { seal: false });
   } catch (e) {
-    groupsSlice.set({ historyNote: historyNoteFor(e) });
+    if (epoch !== historyEpoch) return;
+    // Not loaded: the next select tries again (a keyring that was briefly unreachable).
+    groupsSlice.set((s) => {
+      const historyLoaded = { ...s.historyLoaded };
+      delete historyLoaded[groupId];
+      return { historyLoaded, historyNote: historyNoteFor(e) };
+    });
   }
 }
 
-/** Sign-out (L3 E4.3): erase every group's sealed history and the key, and clear memory. */
+/** Sign-out (L3 E4.3): erase every group's sealed history and the key, the 0.5.x plain copy if
+ *  one was kept, and memory. Appends already on their way land first, so none outlives the erase. */
 export async function eraseAllGroupHistory(): Promise<void> {
+  historyEpoch += 1;
+  try {
+    if (typeof localStorage !== "undefined") localStorage.removeItem(HISTORY_KEY);
+  } catch {
+    /* storage unavailable: nothing was kept there */
+  }
+  groupsSlice.set({ history: {}, messages: [], historyLoaded: {}, historyNote: null, legacyImport: "done" });
+  await Promise.allSettled([...appending]);
   await bridge.conversations.historyErase(null);
-  groupsSlice.set({ history: {}, messages: [], historyLoaded: {} });
 }
 
 // The member's own comms address, cached — used to attribute an optimistic echo of a sent message so

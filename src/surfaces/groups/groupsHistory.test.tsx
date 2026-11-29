@@ -149,6 +149,90 @@ describe("L4-WP03b: sealed group history in the groups slice", () => {
     expect(historyWrites()).toEqual([]);
   });
 
+  it("the_import_check_counts_dropped_and_rejected_entries", async () => {
+    // Three entries: one kept, one past the cap, one malformed. All accounted for, so the key goes.
+    const legacy = JSON.stringify({ [G1]: [msg("a", "kept", 1), msg("b", "capped", 2), { id: "" }], [G2]: "not a list" });
+    localStorage.setItem(HISTORY_KEY, legacy);
+    vi.spyOn(bridge.conversations, "historyImportLegacy").mockResolvedValue(report({ groups: 1, messages: 1, dropped: 1, rejected: 1 }));
+    vi.spyOn(bridge.conversations, "historyLoad").mockResolvedValue({ messages: [], more: false });
+    await selectGroup(G1);
+    expect(localStorage.getItem(HISTORY_KEY)).toBeNull();
+    expect(groupsSlice.get().historyNote).toBeNull();
+  });
+
+  it("two_first_loads_at_once_read_the_store_once", async () => {
+    const load = vi.spyOn(bridge.conversations, "historyLoad").mockResolvedValue({ messages: [row("s1", "sealed one", 5)], more: false });
+    await Promise.all([selectGroup(G1), selectGroup(G1)]);
+    expect(load).toHaveBeenCalledTimes(1);
+    expect(groupsSlice.get().messages.map((m) => m.body)).toEqual(["sealed one"]);
+  });
+
+  it("a_failed_load_is_tried_again_on_the_next_select", async () => {
+    const load = vi
+      .spyOn(bridge.conversations, "historyLoad")
+      .mockRejectedValueOnce(new Error("the OS keyring is not reachable"))
+      .mockResolvedValueOnce({ messages: [row("s1", "sealed one", 5)], more: false });
+    await selectGroup(G1);
+    expect(groupsSlice.get().messages).toEqual([]);
+    await selectGroup(G1);
+    expect(load).toHaveBeenCalledTimes(2);
+    expect(groupsSlice.get().messages.map((m) => m.body)).toEqual(["sealed one"]);
+  });
+
+  it("erase_all_also_removes_a_kept_plain_copy", async () => {
+    const legacy = JSON.stringify({ [G1]: [msg("a", "old one", 1)] });
+    localStorage.setItem(HISTORY_KEY, legacy);
+    vi.spyOn(bridge.conversations, "historyImportLegacy").mockRejectedValue(new Error("the OS keyring is not reachable"));
+    vi.spyOn(bridge.conversations, "historyLoad").mockRejectedValue(new Error("the OS keyring is not reachable"));
+    const erase = vi.spyOn(bridge.conversations, "historyErase").mockResolvedValue();
+    await selectGroup(G1);
+    expect(localStorage.getItem(HISTORY_KEY)).toBe(legacy);
+    await eraseAllGroupHistory();
+    expect(erase).toHaveBeenCalledWith(null);
+    expect(localStorage.getItem(HISTORY_KEY)).toBeNull();
+    expect(groupsSlice.get().messages).toEqual([]);
+    expect(groupsSlice.get().historyNote).toBeNull();
+  });
+
+  it("a_load_in_flight_during_erase_never_puts_messages_back", async () => {
+    let answer: (v: { messages: HistoryMsg[]; more: boolean }) => void = () => {};
+    vi.spyOn(bridge.conversations, "historyLoad").mockReturnValue(new Promise((r) => (answer = r)));
+    vi.spyOn(bridge.conversations, "historyErase").mockResolvedValue();
+    const selecting = selectGroup(G1);
+    await flush();
+    await eraseAllGroupHistory();
+    answer({ messages: [row("s1", "erased already", 5)], more: false });
+    await selecting;
+    expect(groupsSlice.get().history[G1] ?? []).toEqual([]);
+  });
+
+  it("an_erase_waits_for_appends_already_on_their_way", async () => {
+    vi.spyOn(bridge.conversations, "historyLoad").mockResolvedValue({ messages: [], more: false });
+    const order: string[] = [];
+    let landed: () => void = () => {};
+    vi.spyOn(bridge.conversations, "historyAppend").mockImplementation(
+      () =>
+        new Promise<void>((r) => {
+          landed = () => {
+            order.push("append");
+            r();
+          };
+        }),
+    );
+    vi.spyOn(bridge.conversations, "historyErase").mockImplementation(async () => {
+      order.push("erase");
+    });
+    await selectGroup(G1);
+    vi.spyOn(bridge.groups, "messages").mockResolvedValue([msg("rx1", "drained", 10)]);
+    await reloadMessages(G1);
+    const erasing = eraseAllGroupHistory();
+    await flush();
+    expect(order).toEqual([]);
+    landed();
+    await erasing;
+    expect(order).toEqual(["append", "erase"]);
+  });
+
   it("erase_all_wipes_the_store_and_the_memory", async () => {
     vi.spyOn(bridge.conversations, "historyLoad").mockResolvedValue({ messages: [row("s1", "sealed one", 5)], more: false });
     const erase = vi.spyOn(bridge.conversations, "historyErase").mockResolvedValue();
