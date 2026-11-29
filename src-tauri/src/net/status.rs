@@ -21,11 +21,16 @@
 //!   post-quantum: `classify` with `PqState::Missing`.
 //!
 //! The watcher started by L7's setup hook reads every [`WATCH_INTERVAL`] and emits
-//! [`STATUS_EVENT`] to the main window with the new `NetStatus` whenever the reading differs from
-//! the last one emitted (the first reading is emitted too). It is the seam L7-WP03 left: a pairing
-//! sheet that sees `privateAddrs` change while a link is shown makes a new link
-//! (`fleet_pair_create`), which binds and offers the new network. That listener lands with the
-//! `bridge.net` members in the next L7 change; until then nothing in the UI listens.
+//! [`STATUS_EVENT`] whenever the reading differs from the last one emitted (the first reading is
+//! emitted too). The event carries a [`StatusNotice`], the names of the fields that changed, and
+//! no network data: Tauri delivers an event to every webview's listeners registered for any
+//! target, pop-outs included (`capabilities/popout.json` allows `listen`), while the reading itself
+//! (tailnet machine names, owner logins, addresses) stays behind `net_status`, which only the main
+//! window may call. Section 3.5 froze the payload as `NetStatus`; L7 narrows it to the notice for
+//! that reason. It is the seam L7-WP03 left: a pairing sheet that sees `privateAddrs` among the
+//! changed fields while a link is shown makes a new link (`fleet_pair_create`), which binds and
+//! offers the new network. That listener lands with the `bridge.net` members in the next L7
+//! change; until then nothing in the UI listens.
 
 use std::net::IpAddr;
 use std::path::Path;
@@ -42,9 +47,29 @@ use crate::fleet_tailscale::{TailscaleReport, TailscaleVia};
 /// The event the watcher emits (L7 section 3.5, frozen).
 pub(crate) const STATUS_EVENT: &str = "net://status-changed";
 
-/// The one window the event goes to. The payload names tailnet machines and their owners' logins,
-/// and pop-out windows may listen to events (`capabilities/popout.json`), so it is never broadcast.
+/// The window the event is addressed to. Addressing does not keep it from other webviews (a
+/// listener registered for any target receives it), which is why [`StatusNotice`] carries no data.
 pub(crate) const STATUS_EVENT_WINDOW: &str = "main";
+
+/// Every `NetStatus` field, by its wire name, in wire order.
+pub(crate) const FIELDS: [&str; 9] = [
+    "link",
+    "tailscale",
+    "tailscaleVia",
+    "warp",
+    "privateAddrs",
+    "pairingPort",
+    "mesh",
+    "meshLinkSecurity",
+    "note",
+];
+
+/// What `net://status-changed` carries: the wire names of the `NetStatus` fields that changed,
+/// in wire order. Never an address, a machine name or a login.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct StatusNotice {
+    pub changed: Vec<&'static str>,
+}
 
 /// How often the watcher reads. Each reading may start `tailscale status --json` when the LocalAPI
 /// does not answer, so this bounds those runs to one per interval.
@@ -142,17 +167,41 @@ pub(crate) fn read_now(app_data: Option<&Path>) -> NetStatus {
     })
 }
 
-/// One watcher step: emit `next` when it differs from the last emitted reading, and remember it.
-/// Returns whether it emitted.
+/// The fields of `next` that differ from `prev` (every field when there is no `prev`).
+pub(crate) fn changed_fields(prev: Option<&NetStatus>, next: &NetStatus) -> Vec<&'static str> {
+    let Some(p) = prev else {
+        return FIELDS.to_vec();
+    };
+    let diffs = [
+        p.link != next.link,
+        p.tailscale != next.tailscale,
+        p.tailscale_via != next.tailscale_via,
+        p.warp != next.warp,
+        p.private_addrs != next.private_addrs,
+        p.pairing_port != next.pairing_port,
+        p.mesh != next.mesh,
+        p.mesh_link_security != next.mesh_link_security,
+        p.note != next.note,
+    ];
+    FIELDS
+        .iter()
+        .zip(diffs)
+        .filter_map(|(f, d)| d.then_some(*f))
+        .collect()
+}
+
+/// One watcher step: when `next` differs from the last emitted reading, emit the notice naming
+/// the changed fields and remember `next`. Returns whether it emitted.
 pub(crate) fn watch_step(
     last: &mut Option<NetStatus>,
     next: NetStatus,
-    emit: impl FnOnce(&NetStatus),
+    emit: impl FnOnce(&StatusNotice),
 ) -> bool {
-    if last.as_ref() == Some(&next) {
+    let changed = changed_fields(last.as_ref(), &next);
+    if changed.is_empty() {
         return false;
     }
-    emit(&next);
+    emit(&StatusNotice { changed });
     *last = Some(next);
     true
 }
@@ -161,7 +210,7 @@ pub(crate) fn watch_step(
 pub(crate) fn run_watch(
     stop: &AtomicBool,
     mut read: impl FnMut() -> NetStatus,
-    mut emit: impl FnMut(&NetStatus),
+    mut emit: impl FnMut(&StatusNotice),
     mut wait: impl FnMut(Duration),
 ) {
     let mut last = None;
@@ -194,8 +243,8 @@ pub(crate) fn start_watch<R: tauri::Runtime>(app: tauri::AppHandle<R>) {
             run_watch(
                 &WATCH_STOP,
                 || read_now(dir.as_deref()),
-                |s| {
-                    if let Err(e) = app.emit_to(STATUS_EVENT_WINDOW, STATUS_EVENT, s) {
+                |n| {
+                    if let Err(e) = app.emit_to(STATUS_EVENT_WINDOW, STATUS_EVENT, n) {
                         eprintln!("[net] status event: {e}");
                     }
                 },
@@ -215,6 +264,7 @@ pub(crate) fn stop_watch() {
 /// **Command: net_status** (L7 section 3.1). This machine's network now; read-only.
 /// Data source: Tailscale LocalAPI or `tailscale status --json` (read-only), the primary LAN
 /// address, and `<app data>/cluster/mesh.json` with the mesh build flags (see the module notes).
+/// Only the main window holds this command (`permissions/l7-commands.toml`).
 #[tauri::command]
 pub async fn net_status(app: tauri::AppHandle) -> Result<NetStatus, String> {
     use tauri::Manager;

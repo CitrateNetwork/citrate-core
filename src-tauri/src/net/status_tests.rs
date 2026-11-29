@@ -72,9 +72,32 @@ fn the_event_name_is_the_frozen_one() {
 }
 
 #[test]
-fn the_event_goes_to_the_main_window_only() {
-    // The main window is the only one holding the L7 commands; pop-outs may listen to events, so
-    // the status (tailnet machine names, owner logins) is sent to the main window by label.
+fn the_event_carries_no_network_data() {
+    // Tauri delivers an event to every webview's any-target listeners, pop-outs included, so the
+    // notice names changed fields only: no machine name, login or address.
+    let s = build(reading(
+        ts(TsState::Running, &["100.101.102.103"]),
+        Some("192.168.1.20"),
+        mesh_on(),
+    ));
+    let mut last = None;
+    let sent = RefCell::new(None);
+    assert!(watch_step(&mut last, s, |n| *sent.borrow_mut() =
+        Some(serde_json::to_value(n).expect("serializes"))));
+    let v = sent.into_inner().expect("emitted");
+    assert_eq!(v.as_object().expect("object").len(), 1);
+    for name in v["changed"].as_array().expect("list") {
+        assert!(FIELDS.contains(&name.as_str().expect("a string")), "{name}");
+    }
+    let text = v.to_string();
+    for secret in ["laptop", "member@example.com", "studio", "100.", "192.168", "ts.net"] {
+        assert!(!text.contains(secret), "{secret} in {text}");
+    }
+}
+
+#[test]
+fn the_full_reading_is_main_window_only() {
+    // `net_status` is in the L7 ACL, which only the main window's capability holds.
     assert_eq!(STATUS_EVENT_WINDOW, "main");
     let cap: serde_json::Value =
         serde_json::from_str(include_str!("../../capabilities/default.json")).expect("json");
@@ -84,12 +107,28 @@ fn the_event_goes_to_the_main_window_only() {
         .expect("list")
         .iter()
         .any(|p| p == "l7-commands"));
+    let acl = include_str!("../../permissions/l7-commands.toml");
+    assert!(acl.contains("\"net_status\""));
     let popout: serde_json::Value =
         serde_json::from_str(include_str!("../../capabilities/popout.json")).expect("json");
-    let windows = popout["windows"].as_array().expect("list");
-    assert!(!windows.iter().any(|w| w == STATUS_EVENT_WINDOW));
-    let src = include_str!("status.rs");
-    assert!(!src.contains(&[".emit(", "STATUS_EVENT"].concat()));
+    let perms = popout["permissions"].as_array().expect("list");
+    assert!(!perms.iter().any(|p| p == "l7-commands"));
+}
+
+#[test]
+fn the_field_names_are_the_wire_names() {
+    let s = build(reading(TailscaleReport::not_installed(), None, mesh_off()));
+    let v = serde_json::to_value(&s).expect("serializes");
+    let mut wire: Vec<&str> = v
+        .as_object()
+        .expect("object")
+        .keys()
+        .map(String::as_str)
+        .collect();
+    let mut fields = FIELDS.to_vec();
+    wire.sort();
+    fields.sort();
+    assert_eq!(wire, fields);
 }
 
 #[test]
@@ -228,10 +267,15 @@ fn the_first_reading_is_emitted() {
     let mut last = None;
     let emitted = RefCell::new(Vec::new());
     let s = build(reading(TailscaleReport::not_installed(), None, mesh_off()));
-    assert!(watch_step(&mut last, s.clone(), |x| emitted
+    assert!(watch_step(&mut last, s.clone(), |n| emitted
         .borrow_mut()
-        .push(x.clone())));
-    assert_eq!(emitted.borrow().as_slice(), std::slice::from_ref(&s));
+        .push(n.clone())));
+    assert_eq!(
+        emitted.borrow().as_slice(),
+        &[StatusNotice {
+            changed: FIELDS.to_vec()
+        }]
+    );
     assert_eq!(last, Some(s));
 }
 
@@ -245,8 +289,12 @@ fn an_unchanged_reading_is_not_emitted_again() {
 }
 
 #[test]
-fn a_network_that_comes_up_is_emitted_with_its_address() {
-    let before = build(reading(TailscaleReport::not_installed(), Some("10.0.0.7"), mesh_off()));
+fn a_network_that_comes_up_names_private_addrs() {
+    let before = build(reading(
+        TailscaleReport::not_installed(),
+        Some("10.0.0.7"),
+        mesh_off(),
+    ));
     let after = build(reading(
         ts(TsState::Running, &["100.101.102.103"]),
         Some("10.0.0.7"),
@@ -254,23 +302,45 @@ fn a_network_that_comes_up_is_emitted_with_its_address() {
     ));
     let mut last = Some(before);
     let emitted = RefCell::new(Vec::new());
-    assert!(watch_step(&mut last, after, |x| emitted
+    assert!(watch_step(&mut last, after, |n| emitted
         .borrow_mut()
-        .push(x.clone())));
+        .push(n.clone())));
     let got = emitted.borrow();
     assert_eq!(got.len(), 1);
-    assert_eq!(got[0].private_addrs, vec!["10.0.0.7", "100.101.102.103"]);
-    assert_eq!(got[0].link, LinkKind::TailnetOwn);
+    assert_eq!(
+        got[0].changed,
+        vec!["link", "tailscale", "tailscaleVia", "privateAddrs", "note"]
+    );
+    // The reading remembered has the new address.
+    let kept = last.expect("kept");
+    assert_eq!(kept.private_addrs, vec!["10.0.0.7", "100.101.102.103"]);
+    assert_eq!(kept.link, LinkKind::TailnetOwn);
 }
 
 #[test]
-fn a_mesh_change_alone_is_emitted() {
+fn a_mesh_change_alone_names_only_the_mesh() {
     let before = build(reading(TailscaleReport::not_installed(), None, mesh_off()));
     let after = build(reading(TailscaleReport::not_installed(), None, mesh_on()));
     let mut last = Some(before);
-    let n = Cell::new(0);
-    assert!(watch_step(&mut last, after, |_| n.set(n.get() + 1)));
-    assert_eq!(n.get(), 1);
+    let emitted = RefCell::new(Vec::new());
+    assert!(watch_step(&mut last, after, |n| emitted
+        .borrow_mut()
+        .push(n.clone())));
+    assert_eq!(emitted.borrow()[0].changed, vec!["mesh"]);
+}
+
+#[test]
+fn a_peer_coming_online_names_only_tailscale() {
+    let before = build(reading(
+        ts(TsState::Running, &["100.101.102.103"]),
+        Some("10.0.0.7"),
+        mesh_off(),
+    ));
+    let mut peer_off = ts(TsState::Running, &["100.101.102.103"]);
+    peer_off.peers[0].online = false;
+    let after = build(reading(peer_off, Some("10.0.0.7"), mesh_off()));
+    assert_eq!(changed_fields(Some(&before), &after), vec!["tailscale"]);
+    assert!(changed_fields(Some(&after), &after).is_empty());
 }
 
 #[test]
@@ -312,7 +382,7 @@ fn a_stopped_watch_reads_nothing() {
             reads.set(reads.get() + 1);
             build(reading(TailscaleReport::not_installed(), None, mesh_off()))
         },
-        |_| panic!("nothing is emitted after stop"),
+        |_: &StatusNotice| panic!("nothing is emitted after stop"),
         |_| panic!("no wait after stop"),
     );
     assert_eq!(reads.get(), 0);
