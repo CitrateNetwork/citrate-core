@@ -14,7 +14,7 @@ import { UNKNOWN_INVITE } from "./GroupSheets";
 import { rememberOwnAnswer } from "./groupHermes";
 import { bridge } from "../../bridge";
 import { freshState, type AppState } from "../../shell/state";
-import { groupsSlice } from "../../shell/slices/groups";
+import { groupsSlice, reloadMessages } from "../../shell/slices/groups";
 import type { Store } from "../../shell/store";
 import type { Group, GroupMember, GroupMessage, MyInviteRequest } from "../../bridge/domains";
 import type { DisclosureScan } from "./groupHermes";
@@ -496,5 +496,40 @@ describe("the group send card shows the round draft it will post (Codex review o
     );
     expect(html).toContain("Round draft: Tune the support model (no SALT moved)");
     expect(html).toContain("Budget: 600 SALT.");
+  });
+});
+
+// L4-WP04 (AR-E5.4): the meta line carries the message's time, and says whose clock it is.
+describe("send times in the thread (L4-WP04)", () => {
+  const at = (h: number, m: number) => new Date(2026, 10, 28, h, m).getTime();
+  const times = () =>
+    [...host.querySelectorAll("[data-testid=group-message] .grp-msg-meta time")].map((t) => [t.textContent, t.getAttribute("title")]);
+
+  it("an older daemon: the time is labelled received, by this device", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(at(15, 0));
+    seed([{ id: "1", groupId: GROUP.id, sender: DANA, body: "hello", ts: at(14, 32), sentAt: null, receivedAt: at(14, 32) }]);
+    await render();
+    expect(times()).toEqual([["received 14:32", "received by this device"]]);
+    vi.useRealTimers();
+  });
+
+  it("a newer daemon: the send time shows, sent by their device", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(at(15, 0));
+    seed([{ id: "1", groupId: GROUP.id, sender: DANA, body: "hello", ts: at(14, 31), sentAt: at(14, 31), receivedAt: at(14, 32) }]);
+    await render();
+    expect(times()).toEqual([["14:31", "sent by their device"]]);
+    vi.useRealTimers();
+  });
+
+  it("drained messages order by a trusted send time, not by arrival", async () => {
+    seed();
+    vi.spyOn(bridge.groups, "messages").mockResolvedValue([
+      { id: "a", groupId: GROUP.id, sender: DANA, body: "second", ts: at(14, 33), sentAt: at(14, 33), receivedAt: at(14, 34) },
+      { id: "b", groupId: GROUP.id, sender: DANA, body: "first", ts: at(14, 31), sentAt: at(14, 31), receivedAt: at(14, 34) },
+    ]);
+    await reloadMessages(GROUP.id);
+    expect(groupsSlice.get().history[GROUP.id].map((m) => m.body)).toEqual(["first", "second"]);
   });
 });
