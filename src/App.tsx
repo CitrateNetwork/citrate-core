@@ -8,6 +8,7 @@ import { AppState } from "./shell/state";
 import { bridge } from "./bridge";
 import { Onboarding } from "./onboarding/Onboarding";
 import { AccessPassGate } from "./onboarding/AccessPassGate";
+import { BackgroundServiceUpgrade } from "./node/BackgroundServicePanel";
 import { accessPassStatus } from "./onboarding/accessPass";
 import { Sidebar, ROUTES, SIDEBAR_WIDTH, SIDEBAR_COLLAPSED_WIDTH } from "./shell/Sidebar";
 import { useLayoutShortcut } from "./shell/layoutShortcuts";
@@ -160,6 +161,9 @@ function Root() {
         <Coach store={store} s={s} />
         <DemoPanel store={store} s={s} />
         <Toast s={s} />
+        {/* V60 SVC-2 (owner 2026-11-29): the background service turned on once at upgrade for a
+            member who onboarded before 0.6.0 and never chose; shown once with the opt-out. */}
+        {onboarded && !needsAuth && <BackgroundServiceUpgrade />}
         {/* 0.5.2 Join — one-time note for a pre-0.5.2 telemetry opt-in (the report gained joinSteps). */}
         <JoinStepsNote
           telemetry={s.telemetry}

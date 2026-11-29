@@ -20,3 +20,5 @@ pub(crate) mod svc_run;
 #[cfg(unix)]
 pub(crate) mod svc_server;
 pub(crate) mod svc_units;
+// V60 SVC-2: the member's choice (onboarding, Settings › Node) and the power rules.
+pub(crate) mod svc_settings;
