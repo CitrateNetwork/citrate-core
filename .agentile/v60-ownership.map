@@ -506,6 +506,13 @@ l5,l8 src/fl/adapters.test.tsx
 # co-owner (an L8 branch still edits it). Obligation on the L4-WP02 PR and its reviewer: state and
 # check that the snapshot diff is order and the moved composer only.
 l4,l8 src/fl/__snapshots__/groupRoundCardsFlagOff.test.tsx.snap
+# L0-WP01w (seam for L4-WP16, collapsible tool-step cards): the Hermes chat board test pins how a
+# finished run's step card behaves (its "Success: a finished run collapses" case), which L4-WP16
+# changes (finished runs start collapsed; a refused or failed step stays visible). The L4 lane file
+# names this update (L4-WP16 "Updated: hermesChatBoard.test.tsx ... keeps its assertions and adds the
+# refused-step visibility check"). Shared so that PR can land; only this one file. L0 stays a
+# co-owner; hermesChatBranch and every other src/components test keep their owners.
+l0,l4 src/components/hermesChatBoard.test.tsx
 l0,lq .agentile/coverage/ratchet.json
 
 # --- Bridge domain files (L0-WP05 step 2): src/bridge/domains.ts split into one file per domain.

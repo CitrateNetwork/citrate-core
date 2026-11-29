@@ -9,7 +9,9 @@ use citrate_acp_host::permission::{
 use citrate_acp_host::process::{
     self, Direction, ScannedWriter, SecretScan, StderrRing, TappedReader, WireTap, STDERR_CAP,
 };
-use citrate_acp_host::registry::{locked_launch, parse_sha256, sha256_file, verify_pin, AgentSpec};
+use citrate_acp_host::registry::{
+    locked_launch, parse_sha256, sha256_file, verify_pin, AgentSpec, RuntimePin,
+};
 use futures::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use serde_json::json;
 use std::path::PathBuf;
@@ -23,6 +25,16 @@ fn tmp(name: &str) -> PathBuf {
     d
 }
 
+/// `/bin/sh` pinned as the interpreter (WP13b: an interpreter launch needs its runtime pinned).
+fn sh_runtime() -> Option<RuntimePin> {
+    Some(RuntimePin {
+        id: "sh".into(),
+        path: PathBuf::from("/bin/sh"),
+        sha256: sha256_file(std::path::Path::new("/bin/sh")).expect("hash sh"),
+        preload: None,
+    })
+}
+
 /// A `/bin/sh <script>` launch whose pin covers the script (the interpreter-and-entry-script form).
 fn sh_spec(dir: &std::path::Path, body: &str) -> AgentSpec {
     let f = dir.join("agent.sh");
@@ -33,6 +45,7 @@ fn sh_spec(dir: &std::path::Path, body: &str) -> AgentSpec {
         args: vec![f.display().to_string()],
         pinned_file: f.clone(),
         sha256: sha256_file(&f).expect("hash"),
+        runtime: sh_runtime(),
     }
 }
 
@@ -41,9 +54,9 @@ fn scan() -> SecretScan {
 }
 
 const LOCK: &str = r#"{"version":1,"agents":[
- {"id":"codex","version":"2.12.1","launch":{"cmd":"codex-acp","args":[],"env":{}}},
- {"id":"muse","version":"1.4.24","launch":{"cmd":"muse","args":["acp"],"env":{"MUSE_EXPERIMENTAL_ACP":"on"}}},
- {"id":"broken","version":"1","launch":{"args":[]}}]}"#;
+ {"id":"codex","version":"2.12.1","runtime":"node","launch":{"cmd":"codex-acp","args":[],"env":{}}},
+ {"id":"muse","version":"1.4.24","runtime":"native","launch":{"cmd":"muse","args":["acp"],"env":{"MUSE_EXPERIMENTAL_ACP":"on"}}},
+ {"id":"broken","version":"1","runtime":"native","launch":{"args":[]}}]}"#;
 
 #[test]
 fn lock_row_gives_the_launch_command_args_and_env() {
@@ -80,6 +93,7 @@ fn pin_check_passes_only_on_the_exact_hash() {
         args: vec![],
         pinned_file: f.clone(),
         sha256: good,
+        runtime: None,
     };
     verify_pin(&spec).expect("matches");
     std::fs::write(&f, b"#!/bin/sh\necho changed\n").expect("write");
@@ -347,6 +361,7 @@ fn a_valid_pin_for_another_file_does_not_vouch_for_the_launch() {
         args: vec![],
         pinned_file: pinned.clone(),
         sha256,
+        runtime: None,
     };
     let e = verify_pin(&native).unwrap_err();
     assert!(
@@ -360,6 +375,7 @@ fn a_valid_pin_for_another_file_does_not_vouch_for_the_launch() {
         args: vec![other.display().to_string()],
         pinned_file: pinned.clone(),
         sha256,
+        runtime: sh_runtime(),
     };
     assert!(verify_pin(&script).unwrap_err().contains("the pin covers"));
     // A relative first argument is never taken as the entry script.
@@ -467,30 +483,39 @@ fn malformed_lock_rows_are_refused_not_reshaped() {
     let lock = |row: &str| format!(r#"{{"version":1,"agents":[{row}]}}"#);
     for (row, what) in [
         (
-            r#"{"id":"a","version":"1","launch":{"cmd":"x","args":["acp",7]}}"#,
+            r#"{"id":"a","version":"1","runtime":"native","launch":{"cmd":"x","args":["acp",7]}}"#,
             "launch.args",
         ),
         (
-            r#"{"id":"a","version":"1","launch":{"cmd":"x","args":"acp"}}"#,
+            r#"{"id":"a","version":"1","runtime":"native","launch":{"cmd":"x","args":"acp"}}"#,
             "launch.args",
         ),
         (
-            r#"{"id":"a","version":"1","launch":{"cmd":"x","env":{"K":1}}}"#,
+            r#"{"id":"a","version":"1","runtime":"native","launch":{"cmd":"x","env":{"K":1}}}"#,
             "launch.env",
         ),
         (
-            r#"{"id":"a","version":"1","launch":{"cmd":"x","env":["K"]}}"#,
+            r#"{"id":"a","version":"1","runtime":"native","launch":{"cmd":"x","env":["K"]}}"#,
             "launch.env",
         ),
-        (r#"{"id":"a","launch":{"cmd":"x"}}"#, "version"),
-        (r#"{"id":"a","version":"","launch":{"cmd":"x"}}"#, "version"),
-        (r#"{"id":"a","version":"1","launch":[]}"#, "launch"),
+        (
+            r#"{"id":"a","runtime":"native","launch":{"cmd":"x"}}"#,
+            "version",
+        ),
+        (
+            r#"{"id":"a","version":"","runtime":"native","launch":{"cmd":"x"}}"#,
+            "version",
+        ),
+        (
+            r#"{"id":"a","version":"1","runtime":"native","launch":[]}"#,
+            "launch",
+        ),
     ] {
         let e = locked_launch(&lock(row), "a").unwrap_err();
         assert!(e.contains(what), "{row}: {e}");
     }
     let ok = locked_launch(
-        &lock(r#"{"id":"a","version":"1","launch":{"cmd":"x"}}"#),
+        &lock(r#"{"id":"a","version":"1","runtime":"native","launch":{"cmd":"x"}}"#),
         "a",
     )
     .expect("args and env may be absent");

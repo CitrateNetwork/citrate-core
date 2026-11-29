@@ -307,6 +307,7 @@ impl AcpHost {
             )));
         }
         verify_pin(&s.spec).map_err(fail)?;
+        process::check_loader_env(&s.spec, &s.env).map_err(fail)?;
         let (route, rest): (Vec<_>, Vec<_>) = s
             .env
             .iter()

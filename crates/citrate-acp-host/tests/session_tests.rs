@@ -36,6 +36,7 @@ fn spec() -> AgentSpec {
         // Hashed once per test binary: the debug-built agent is large and sha2 is unoptimized here.
         sha256: *AGENT_SHA256
             .get_or_init(|| sha256_file(Path::new(AGENT)).expect("hash test agent")),
+        runtime: None,
     }
 }
 
