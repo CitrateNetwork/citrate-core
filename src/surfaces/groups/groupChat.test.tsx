@@ -410,6 +410,13 @@ describe("threads, roles and the composer", () => {
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
     await act(async () => toggle.click());
     expect(host.textContent).toContain("Mine is on battery most nights.");
+    // L4-WP02: a second reply lands after the first inside the fold (oldest first), even though
+    // the thread itself reads newest first.
+    await act(async () => {
+      const later = { id: "3", groupId: GROUP.id, sender: ME, body: encodeReply(messageRef(GROUP.id, DANA, parent), "Mine too."), ts: 3 };
+      groupsSlice.set({ messages: [...groupsSlice.get().messages, later] });
+    });
+    expect([...host.querySelectorAll("[aria-label=Replies] [role=listitem]")].map((r) => r.textContent)).toEqual(["0x2222…2222 Mine is on battery most nights.", "You Mine too."]);
     await act(async () => btn("Reply")!.click());
     await setValue(host.querySelector(`#reply-${messageRef(GROUP.id, DANA, parent)}`) as HTMLInputElement, "I can lend my desktop.");
     await act(async () => btn("Send reply")!.click());
