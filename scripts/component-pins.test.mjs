@@ -18,7 +18,7 @@ import {
   requirementByteErrors,
   requirementRevErrors,
   revContains,
-  NODE_CONSENSUS_PATHS,
+  nodeConsensusPaths,
   nodeTargetRevErrors,
   revFor,
   stagedRequirementErrors,
@@ -713,15 +713,15 @@ describe("the committed Windows pins", () => {
 });
 
 describe("LQ-WP06: the node's consensus source (release/chain-touch.json class A)", () => {
-  it("NODE_CONSENSUS_PATHS equals chain-touch class A, globs cut to their prefix", () => {
+  it("nodeConsensusPaths() equals chain-touch class A, globs cut to their prefix", () => {
     const a = JSON.parse(fs.readFileSync(path.join(repo, "release/chain-touch.json"), "utf8")).classes.A.paths;
     const promoted = fs.readdirSync(path.join(repo, "release/evidence/chain")).sort()
       .map((d) => path.join(repo, "release/evidence/chain", d, "source-fingerprint.json")).filter((f) => fs.existsSync(f))
       .flatMap((f) => JSON.parse(fs.readFileSync(f, "utf8")).promoted || []);
-    expect(NODE_CONSENSUS_PATHS).toEqual([...new Set([...a.map((p) => p.replace(/^(\*\*\/)+/, "").split(/[*?]/)[0]), ...promoted])]);
-    expect(NODE_CONSENSUS_PATHS).not.toContain("");
-    for (const p of [".cargo/config", ".cargo/config.toml"]) expect(NODE_CONSENSUS_PATHS).toContain(p);
-    for (const p of ["node/src/mergeset.rs", "node/src/canonical_apply.rs", "node/src/finality_", "node/src/producer.rs", "wallet-core/"]) expect(NODE_CONSENSUS_PATHS).toContain(p);
+    expect(nodeConsensusPaths()).toEqual([...new Set([...a.map((p) => p.replace(/^(\*\*\/)+/, "").split(/[*?]/)[0]), ...promoted])]);
+    expect(nodeConsensusPaths()).not.toContain("");
+    for (const p of [".cargo/config", ".cargo/config.toml"]) expect(nodeConsensusPaths()).toContain(p);
+    for (const p of ["node/src/mergeset.rs", "node/src/canonical_apply.rs", "node/src/finality_", "node/src/producer.rs", "wallet-core/"]) expect(nodeConsensusPaths()).toContain(p);
   });
 
   // A sibling chain checkout with a base and targets: rules_fp is computed from git objects.
@@ -806,12 +806,28 @@ describe("LQ-WP06: per-target node revs carry committed source-fingerprint evide
   it("a rulesSourceFingerprint that is not the record's is refused", () => {
     expect(nodeTargetRevErrors(c, T, { rev: REV, why: "x", base: BASE, rulesSourceFingerprint: "0x" + "2".repeat(64) }, evRoot(good())).join("\n")).toMatch(/is not the committed record's/);
   });
-  it("NODE_CONSENSUS_PATHS includes every committed record's promoted crates", () => {
+  it("nodeConsensusPaths() includes every committed record's promoted crates", () => {
     for (const d of fs.readdirSync(path.join(repo, "release/evidence/chain"))) {
       const f = path.join(repo, "release/evidence/chain", d, "source-fingerprint.json");
       if (!fs.existsSync(f)) continue;
-      for (const p of JSON.parse(fs.readFileSync(f, "utf8")).promoted || []) expect(NODE_CONSENSUS_PATHS, `${d}: ${p}`).toContain(p);
+      for (const p of JSON.parse(fs.readFileSync(f, "utf8")).promoted || []) expect(nodeConsensusPaths(), `${d}: ${p}`).toContain(p);
     }
-    expect(NODE_CONSENSUS_PATHS).toContain("crates/citrate-commd-verify/");
+    expect(nodeConsensusPaths()).toContain("crates/citrate-commd-verify/");
+  });
+});
+
+// Review of #1005 round 2 (P3): a malformed promoted list is refused with the file named, and only the
+// command that needs the list reads the evidence.
+describe("node-consensus-paths reads the evidence only when asked", () => {
+  it("refuses a promoted value that is not a list of directory paths, naming the file", () => {
+    const root = fixture();
+    const f = path.join(root, "release/evidence/chain/98c513ec47d8/source-fingerprint.json");
+    fs.writeFileSync(f, JSON.stringify({ ...JSON.parse(fs.readFileSync(f, "utf8")), promoted: "core/x/" }));
+    expect(() => nodeConsensusPaths(path.join(repo, "release/chain-touch.json"), path.join(root, "release/evidence/chain"))).toThrow(/98c513ec47d8\/source-fingerprint\.json: promoted must be a list/);
+  });
+  it("the module computes the list only when asked (no import-time read of the evidence)", async () => {
+    const mod = await import("./component-pins.mjs");
+    expect(mod.NODE_CONSENSUS_PATHS).toBeUndefined();
+    expect(fs.readFileSync(path.join(repo, "scripts/component-pins.mjs"), "utf8")).toMatch(/process\.stdout\.write\(nodeConsensusPaths\(\)\.join/);
   });
 });

@@ -341,8 +341,13 @@ export const consensusPrefix = (p) => p.replace(/^(\*\*\/)+/, "").split(/[*?]/)[
 export function promotedDirs(evidence = path.join(here, "..", "release", "evidence", "chain")) {
   const out = [];
   for (const d of fs.existsSync(evidence) ? fs.readdirSync(evidence).sort() : []) {
-    const t = readIf(path.join(evidence, d, "source-fingerprint.json"));
-    if (t !== null) out.push(...(JSON.parse(t).promoted || []));
+    const f = path.join(evidence, d, "source-fingerprint.json");
+    const t = readIf(f);
+    if (t === null) continue;
+    let p;
+    try { p = JSON.parse(t).promoted ?? []; } catch (e) { throw new Error(`${f}: unreadable (${e.message})`); }
+    if (!Array.isArray(p) || !p.every((x) => typeof x === "string" && /^[\w.-]+(\/[\w.-]+)*\/$/.test(x))) throw new Error(`${f}: promoted must be a list of directory paths ending in /`);
+    out.push(...p);
   }
   return out;
 }
@@ -352,7 +357,7 @@ export function nodeConsensusPaths(map = path.join(here, "..", "release", "chain
   if (out.some((p) => p === "")) throw new Error(`${map}: a class A path starts with a wildcard; it would match every file`);
   return out;
 }
-export const NODE_CONSENSUS_PATHS = nodeConsensusPaths();
+// Computed when asked (node-consensus-paths), so one bad evidence file cannot break the other commands.
 const SOURCE_FP = path.join(here, "ci", "lq", "consensus-source-fingerprint.py");
 // LQ-WP06 source fingerprint of rev against base (scripts/ci/lq/consensus-source-fingerprint.py):
 // the parsed JSON, null when the checkout does not have both revs (lenient like revContains), or
@@ -700,7 +705,7 @@ function main(argv) {
       return;
     }
     if (cmd === "node-consensus-paths") {
-      process.stdout.write(NODE_CONSENSUS_PATHS.join("\n") + "\n");
+      process.stdout.write(nodeConsensusPaths().join("\n") + "\n");
       return;
     }
     if (cmd === "rev") {
