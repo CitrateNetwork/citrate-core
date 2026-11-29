@@ -205,7 +205,7 @@ fn spawn_args_are_the_grounded_llama_server_cli() {
 #[test]
 fn health_check_carries_the_cold_start_grace() {
     let (mgr, _dir) = stub_manager("grace");
-    let spec = mgr.build_spec();
+    let spec = mgr.build_spec(None);
     let hc = spec
         .health_check
         .expect("the llama-server sidecar must have a health check");
@@ -419,7 +419,7 @@ fn select_model_repoints_the_m_flag_and_respawns() {
 #[test]
 fn pba_l7b_001_spawn_spec_carries_a_per_session_api_key_in_env_not_argv() {
     let (mgr, _dir) = stub_manager("apikey");
-    let spec = mgr.build_spec();
+    let spec = mgr.build_spec(None);
     let key = spec
         .env
         .iter()
@@ -622,4 +622,92 @@ fn base_switch_drops_a_mismatched_mmproj() {
     let sel = &src[src.find("fn select_inner(").expect("fn")..];
     let sel = &sel[..sel.find("\n    }\n").expect("ends")];
     assert!(sel.contains("self.set_mmproj(None)"), "a base switch drops the projector");
+}
+
+fn wait_running(mgr: &LlamaServerManager) -> bool {
+    for _ in 0..100 {
+        if mgr.is_running() {
+            return true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    false
+}
+
+/// L5-WP07 review (#1151): "in use" is what the RUNNING server was started with, never only the
+/// configured projector.
+#[test]
+fn served_mmproj_is_the_running_servers_projector_only() {
+    let (mgr, dir) = stub_manager("mmproj-served");
+    let mgr = mgr
+        .with_spawn_args(long_lived_args())
+        .with_health_interval(std::time::Duration::from_secs(3600));
+    let proj = dir.join("projectors").join("mmproj-a.gguf");
+    mgr.set_mmproj_for_model(proj.clone(), "model.gguf").expect("same base");
+    // Configured but stopped: not served.
+    assert_eq!(mgr.served_mmproj(), None);
+    mgr.start_if_ready(true).expect("starts");
+    assert!(wait_running(&mgr), "stub reaches Running");
+    assert_eq!(mgr.served_mmproj(), Some(proj.clone()));
+    // Configured after the start: the running process still has none of it until a restart.
+    mgr.set_mmproj(None);
+    assert_eq!(mgr.served_mmproj(), Some(proj), "the launched argv, not the setting");
+    mgr.stop();
+    assert_eq!(mgr.served_mmproj(), None, "stopped: nothing served");
+}
+
+/// L5-WP07 review (#1151): the projector restart never undoes a model switch made after the
+/// projector was set, and does nothing when no server is supervised.
+#[test]
+fn projector_restart_leaves_a_newer_selection_alone() {
+    let (mgr, dir) = stub_manager("mmproj-restart");
+    let mgr = mgr
+        .with_spawn_args(long_lived_args())
+        .with_health_interval(std::time::Duration::from_secs(3600));
+    let proj = dir.join("projectors").join("mmproj-a.gguf");
+    // Nothing supervised: no restart, no readiness check, nothing started.
+    let gen = mgr.set_mmproj_for_model(proj.clone(), "model.gguf").expect("set");
+    let restarted = mgr
+        .restart_if_selection(gen, |_| panic!("not asked"), sized(8_192, None))
+        .expect("ok");
+    assert!(!restarted && !mgr.is_running());
+    // Supervised, same selection: restarts with the projector.
+    mgr.start_if_ready(true).expect("starts");
+    assert!(wait_running(&mgr));
+    let restarted = mgr
+        .restart_if_selection(gen, |p| p == dir.join("model.gguf"), sized(8_192, None))
+        .expect("restart");
+    assert!(restarted);
+    assert!(wait_running(&mgr));
+    assert_eq!(mgr.served_mmproj(), Some(proj.clone()));
+    // A not-ready selected model is refused before anything stops.
+    assert!(matches!(
+        mgr.restart_if_selection(gen, |_| false, sized(8_192, None)),
+        Err(ServeError::ModelNotReady)
+    ));
+    assert!(mgr.is_running(), "a refused restart leaves the server running");
+    // The selection moves on (here: the model is deleted and the fallback selected): a restart
+    // for the old generation is a no-op and the server is left as it is.
+    let gen2 = mgr.set_mmproj_for_model(proj, "model.gguf").expect("set again");
+    assert_eq!(gen2, gen, "no switch in between: same generation");
+    assert!(mgr.forget_model_if(&dir.join("model.gguf"), dir.join("other.gguf")));
+    let restarted = mgr
+        .restart_if_selection(gen, |_| panic!("not asked"), sized(8_192, None))
+        .expect("ok");
+    assert!(!restarted);
+    assert!(mgr.is_running(), "the server is not stopped by a stale restart");
+    mgr.stop();
+}
+
+#[test]
+fn select_stop_and_projector_restart_share_one_switch_lock() {
+    let src = include_str!("serve.rs");
+    let body = |name: &str| {
+        let f = &src[src.find(name).expect("fn")..];
+        f[..f.find("\n    }\n").expect("ends")].to_string()
+    };
+    for f in ["fn select_inner(", "pub fn stop(&self)", "pub fn restart_if_selection("] {
+        assert!(body(f).contains("self.switch.lock()"), "{f} takes the switch lock");
+    }
+    assert!(body("fn select_inner(").contains("self.stop_inner()"), "no re-entrant lock");
 }

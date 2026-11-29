@@ -157,3 +157,107 @@ fn status_names_the_projector_of_the_selected_model() {
         .contains("\"model_companion_download\""));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// L5-WP07 review (#1151): a projector replaced or corrupted after its verify, with its status
+/// record left in place, is never passed to llama-server: the bytes are hashed against the pin
+/// right before use.
+#[test]
+fn a_replaced_projector_is_never_launched() {
+    use sha2::{Digest, Sha256};
+    let dir = tmp("replaced");
+    let p = dir.join("x.gguf");
+    let body = b"GGUF projector bytes".to_vec();
+    std::fs::write(&p, &body).expect("write");
+    let sha = hex::encode(Sha256::digest(&body));
+    assert!(super::model_companion::bytes_match(
+        &p,
+        body.len() as u64,
+        &sha
+    ));
+    // Same length, other bytes: refused.
+    std::fs::write(&p, b"GGUF projector bytez").expect("write");
+    assert!(!super::model_companion::bytes_match(
+        &p,
+        body.len() as u64,
+        &sha
+    ));
+    // Other length: refused before hashing.
+    std::fs::write(&p, b"GGUF").expect("write");
+    assert!(!super::model_companion::bytes_match(
+        &p,
+        body.len() as u64,
+        &sha
+    ));
+    assert!(!super::model_companion::bytes_match(
+        &dir.join("missing.gguf"),
+        4,
+        &sha
+    ));
+    // The pinned projector with a status record verified against the pin, but four bytes on disk:
+    // the status alone would accept it; the launch check does not.
+    let e4b = companion_for(crate::model::DEFAULT_PIN.file).expect("pin");
+    std::fs::write(dir.join(e4b.file), b"GGUF").expect("write");
+    std::fs::write(
+        dir.join(format!("{}.status.json", e4b.file)),
+        format!(r#"{{"verified":true,"sha256":"{}"}}"#, e4b.sha256),
+    )
+    .expect("status");
+    assert!(verified_companion(&dir, crate::model::DEFAULT_PIN.file).is_some());
+    assert!(
+        super::model_companion::launch_companion(&dir, crate::model::DEFAULT_PIN.file).is_none()
+    );
+    let src = include_str!("model_companion.rs");
+    let dl = &src[src
+        .find("pub async fn model_companion_download(")
+        .expect("fn")..];
+    assert!(
+        dl.contains("launch_companion(&dir, &base)"),
+        "the download command hashes first"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// L5-WP07 review (#1151): projectors are kept in `models/projectors/`, so a verified one is
+/// never listed as a local model, and no local model id can name it.
+#[test]
+fn a_projector_is_never_listed_or_selectable_as_a_model() {
+    let models = tmp("listing");
+    let pdir = super::model_companion::companion_dir(&models);
+    assert_eq!(pdir, models.join("projectors"));
+    std::fs::create_dir_all(&pdir).expect("dir");
+    let e4b = companion_for(crate::model::DEFAULT_PIN.file).expect("pin");
+    for d in [&models, &pdir] {
+        let f = if **d == models {
+            "base-Q4_0.gguf"
+        } else {
+            e4b.file
+        };
+        std::fs::write(d.join(f), b"GGUF").expect("write");
+        std::fs::write(
+            d.join(format!("{f}.status.json")),
+            br#"{"verified":true,"sha256":"00"}"#,
+        )
+        .expect("status");
+    }
+    let listed: Vec<String> = crate::model_catalog::read_local_models(&models)
+        .expect("list")
+        .into_iter()
+        .map(|d| d.file)
+        .collect();
+    assert_eq!(listed, vec!["base-Q4_0.gguf".to_string()]);
+    let id = format!(
+        "local:{}/{}",
+        super::model_companion::PROJECTOR_DIR,
+        e4b.file
+    );
+    assert!(crate::model_catalog::model_file_from_id(&id).is_err());
+    let src = include_str!("model_companion.rs");
+    let dl = &src[src
+        .find("pub async fn model_companion_download(")
+        .expect("fn")..];
+    assert!(
+        dl.contains("companion_dir(&models)"),
+        "downloads go to the projector folder"
+    );
+    let _ = std::fs::remove_dir_all(&models);
+}
