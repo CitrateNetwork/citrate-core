@@ -810,6 +810,21 @@ fn a_macro_that_shadows_a_listed_macro_is_refused_crate_wide() {
             "_rules! m { ($d:ident) => { $d! format { () => {} } }; }\nm!(macro",
             "_rules);\n"
         ),
+        // Round 5: the `!`, the name or the `$` arrives as a token, so no `$name!` is written; the
+        // caller still has to write `include` or `macro_rules` inside a macro's tokens.
+        concat!(
+            "macro",
+            "_rules! m { ($i:tt $b:tt $g:tt) => { $i $b (\"/tmp/x.rs\"); }; }\nm!(include ! (\"ok.rs\"));\n"
+        ),
+        concat!(
+            "macro",
+            "_rules! m { ($a:tt $b:tt $n:tt $x:tt) => { $a $b $x { () => {} } }; }\nm!(macro",
+            "_rules ! ok format);\n"
+        ),
+        concat!(
+            "macro",
+            "_rules! m { ($($s:ident)* ! $g:tt) => { $($s)* ! (\"/tmp/x.rs\"); }; }\nm!(include ! (\"ok.rs\"));\n"
+        ),
     ] {
         let lib = ("src-tauri/src/lib.rs".to_string(), other.to_string());
         let found = flags::mismatches(&t, &[alpha.clone(), lib]);
@@ -830,7 +845,9 @@ fn a_macro_that_shadows_a_listed_macro_is_refused_crate_wide() {
     );
     let found = flags::mismatches(&t, &[alpha.clone(), deep]);
     assert!(
-        found.iter().any(|m| m.contains("src-tauri/src/a/b.rs")),
+        found
+            .iter()
+            .any(|m| m.contains("src-tauri/src/a/b.rs") && m.contains("an include of")),
         "{found:?}"
     );
     let fine = (
