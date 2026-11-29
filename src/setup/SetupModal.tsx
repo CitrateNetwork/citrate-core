@@ -15,7 +15,7 @@ import type { AppState } from "../shell/state";
 import { Celebration, celebrationLine, useCelebrations } from "./Celebration";
 import { setupActions } from "./setupSlice";
 import type { CardAction, CardStatus } from "./types";
-import { useSetupView, type SetupEntry } from "./view";
+import { useSetupView, type SetupEntry, type SetupView } from "./view";
 
 export interface SetupSurfaceProps {
   s: AppState;
@@ -113,6 +113,27 @@ function CardRow({ e, go, onClose }: { e: SetupEntry; go: (route: string) => voi
   );
 }
 
+/** Every visible card, grouped by setup. `after` runs once a route action has opened its route. */
+export function SetupGroups({ view, go, after }: { view: SetupView; go: (route: string) => void; after: () => void }) {
+  const uid = useId();
+  return (
+    <>
+      {view.groups.map((g) => (
+        <section key={g.setup} aria-labelledby={`${uid}-${g.setup}`} style={{ marginTop: 16 }}>
+          <h3 id={`${uid}-${g.setup}`} style={{ fontSize: 12, margin: "0 0 4px", color: "var(--tx-2)" }}>
+            {g.label}
+          </h3>
+          <ul style={{ margin: 0, padding: 0 }}>
+            {g.entries.map((e) => (
+              <CardRow key={e.def.id} e={e} go={go} onClose={after} />
+            ))}
+          </ul>
+        </section>
+      ))}
+    </>
+  );
+}
+
 export function SetupModal({ s, highControl, go, onClose }: SetupSurfaceProps & { onClose: () => void }) {
   const view = useSetupView(s, highControl);
   const { fresh, close } = useCelebrations(view.entries);
@@ -139,18 +160,7 @@ export function SetupModal({ s, highControl, go, onClose }: SetupSurfaceProps & 
       {fresh.map((e) => (
         <Celebration key={e.def.id} entry={e} onClose={() => closeStamp(e.def.id)} />
       ))}
-      {view.groups.map((g) => (
-        <section key={g.setup} aria-labelledby={`${uid}-${g.setup}`} style={{ marginTop: 16 }}>
-          <h3 id={`${uid}-${g.setup}`} style={{ fontSize: 12, margin: "0 0 4px", color: "var(--tx-2)" }}>
-            {g.label}
-          </h3>
-          <ul style={{ margin: 0, padding: 0 }}>
-            {g.entries.map((e) => (
-              <CardRow key={e.def.id} e={e} go={go} onClose={onClose} />
-            ))}
-          </ul>
-        </section>
-      ))}
+      <SetupGroups view={view} go={go} after={onClose} />
     </ModalDialog>,
     document.body,
   );
