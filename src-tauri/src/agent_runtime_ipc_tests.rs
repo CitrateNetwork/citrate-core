@@ -700,6 +700,71 @@ fn bearer_revoked_on_session_close() {
     assert_eq!(gateway_post(&url, &bearer).0, 401, "revoked when the start fails");
 }
 
+// L1-WP16a part 2, review of 2c8523d0 (the Codex watcher's P2/P3 notes): a bearer never outlives
+// its session, whichever way the session ends, and two sessions never share a key.
+
+#[test]
+fn end_session_during_publication_leaves_no_live_bearer() {
+    test_gateway();
+    let (r, seen, _fx) = start_seen("acpgw-race", &[]);
+    let key = r.unwrap_or_else(|e| panic!("start: {}", e.reason));
+    let (url, bearer) = url_and_bearer(&seen);
+    assert_eq!(gateway_post(&url, &bearer).0, 200);
+    // A start publishes its session and keeps its lease under `starting`; end_session must wait
+    // for that lock, or it can run between the two and miss the lease.
+    let reg = registry().unwrap();
+    let held = lock(&reg.starting);
+    let done = Arc::new(AtomicBool::new(false));
+    let t = {
+        let (key, done) = (key.clone(), done.clone());
+        std::thread::spawn(move || {
+            end_session(&key);
+            done.store(true, Ordering::SeqCst);
+        })
+    };
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(!done.load(Ordering::SeqCst), "end_session ran while a start held the publication lock");
+    drop(held);
+    t.join().unwrap();
+    assert_eq!(gateway_post(&url, &bearer).0, 401, "revoked once the session ended");
+}
+
+#[test]
+fn an_agent_that_exits_on_its_own_loses_its_bearer() {
+    test_gateway();
+    let (r, seen, _fx) = start_seen("acpgw-exit", &[]);
+    let key = r.unwrap_or_else(|e| panic!("start: {}", e.reason));
+    let (url, bearer) = url_and_bearer(&seen);
+    assert_eq!(gateway_post(&url, &bearer).0, 200);
+    let sess = session(&key).expect("live");
+    // The test agent exits mid-turn on "exit"; nobody calls end_session.
+    let _ = sess.prompt(vec![json!({"type": "text", "text": "exit"})]);
+    let end = std::time::Instant::now() + Duration::from_secs(5);
+    while gateway_post(&url, &bearer).0 != 401 && std::time::Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(gateway_post(&url, &bearer).0, 401, "revoked when the agent's process exited");
+    drop(sess);
+    end_session(&key);
+}
+
+#[test]
+fn two_sessions_whose_ids_redact_alike_never_share_a_key() {
+    test_gateway();
+    // Both ids show as the same text once the host redacts a cgw_ run in them.
+    let (r1, seen1, _a) = start_seen("acpgw-dup", &[("ACP_TEST_AGENT_SESSION_ID", "s-cgw_aa")]);
+    let k1 = r1.unwrap_or_else(|e| panic!("start: {}", e.reason));
+    let (url, b1) = url_and_bearer(&seen1);
+    let (r2, seen2, _b) = start_seen("acpgw-dup", &[("ACP_TEST_AGENT_SESSION_ID", "s-cgw_bb")]);
+    let e = r2.expect_err("a second session under the same key is refused");
+    assert!(e.reason.contains("already"), "{}", e.reason);
+    let (_, b2) = url_and_bearer(&seen2);
+    assert_eq!(gateway_post(&url, &b1).0, 200, "the first session keeps its bearer");
+    assert_eq!(gateway_post(&url, &b2).0, 401, "the refused start's bearer is revoked");
+    assert!(session(&k1).is_some(), "the first session is still the one under its key");
+    end_session(&k1);
+}
+
 // L1-WP13b: a launch runs only files in Core's sealed install folder
 // (`<app data>/agent-installs/`), and a Node agent only on Core's pinned Node runtime, whose hash
 // is the lock's (`release/agents.lock.json` "runtimes"), checked at spawn.

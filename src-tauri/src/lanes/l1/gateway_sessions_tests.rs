@@ -188,3 +188,15 @@ fn the_node_toggle_is_the_node_mcp_switch_and_fails_closed() {
     assert!(!node_toggle_of(&no_dir), "no app data folder: off");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// Review of 2c8523d0 (P2): setup installs no gateway under a mock runtime, so quit under one must
+// not stop the process-wide gateway either (a test that runs the lane hooks would otherwise stop
+// the gateway another test installed).
+#[test]
+fn quit_under_a_mock_runtime_leaves_the_apps_gateway_running() {
+    install(core(), Arc::new(|| true));
+    let app = tauri::test::mock_app();
+    crate::lanes::l1::hooks::on_exit(app.handle());
+    let (lease, _) = super::lease("mockquit").expect("the gateway still serves after a mock quit");
+    drop(lease);
+}

@@ -922,3 +922,39 @@ fn the_sessions_own_gateway_bearer_is_redacted_by_exact_match() {
         assert!(!l.contains(hex), "{dir:?}: {l}");
     }
 }
+
+// L1-WP16a part 2 (review of 2c8523d0): Core revokes a session's gateway bearer when the agent
+// exits on its own, through the session's exit hooks. A hook runs once, after the exit is
+// recorded; one registered after the exit runs at once.
+#[test]
+fn exit_hooks_run_once_when_the_agent_exits() {
+    let (h, _) = host();
+    let s = start_in(&h, &tmp("exithook"), vec![], vec![]);
+    let runs = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let seen_exited = Arc::new(AtomicBool::new(false));
+    {
+        let (runs, seen) = (runs.clone(), seen_exited.clone());
+        s.on_exit(Box::new(move || {
+            runs.fetch_add(1, SeqCst);
+            seen.store(true, SeqCst);
+        }));
+    }
+    assert_eq!(runs.load(SeqCst), 0, "not before the exit");
+    assert!(s.prompt(text("exit")).is_err());
+    let end = Instant::now() + Duration::from_secs(5);
+    while runs.load(SeqCst) == 0 && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(runs.load(SeqCst), 1, "ran at the exit");
+    assert!(
+        s.events(0, Duration::ZERO).0.iter().any(|e| e.kind == "exited"),
+        "the exit is recorded by the time the hook runs"
+    );
+    // Registered after the exit: runs at once, on the caller's thread.
+    let late = Arc::new(AtomicBool::new(false));
+    let l2 = late.clone();
+    s.on_exit(Box::new(move || l2.store(true, SeqCst)));
+    assert!(late.load(SeqCst), "a late hook runs at once");
+    s.shutdown();
+    assert_eq!(runs.load(SeqCst), 1, "never twice");
+}
