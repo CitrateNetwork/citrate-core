@@ -94,10 +94,15 @@ describe("merge-gate ci: which checks are still pending", () => {
     expect(judge([run("lane-guard", "in_progress", "failure")])).toEqual({ failed: "lane-guard", pending: 0, cancelled: "" });
   });
 
-  it("the latest finished run decides; a run cancelled by a duplicate is ignored; all-cancelled is held back", () => {
+  it("the latest finished run decides; a run cancelled by a duplicate is ignored; all-cancelled fails", () => {
     expect(judge([run("node (typecheck, build)", "completed", "failure", "2026-11-28T20:00:00Z"), run("node (typecheck, build)", "completed", "success", "2026-11-28T21:00:00Z")])).toEqual({ failed: "", pending: 0, cancelled: "" });
     expect(judge([run("node (typecheck, build)", "completed", "success", "2026-11-28T20:00:00Z"), run("node (typecheck, build)", "completed", "cancelled", "2026-11-28T21:00:00Z")])).toEqual({ failed: "", pending: 0, cancelled: "" });
+    // One poll holds an all-cancelled check back (a replacement may still register)...
     expect(judge([run("node (typecheck, build)", "completed", "cancelled")])).toEqual({ failed: "", pending: 0, cancelled: "node (typecheck, build)" });
+    // ...and the gate fails on it once nothing else is pending.
+    const g = gate([[run("node (typecheck, build)", "completed", "cancelled")]]);
+    expect(g.code).toBe(1);
+    expect(g.out).toContain("every run of these checks on e78e677f was cancelled: node (typecheck, build)");
   });
 
   it("a rerun still in progress keeps the check pending, whatever the earlier attempt said", () => {
