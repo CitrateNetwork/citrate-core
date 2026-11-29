@@ -473,3 +473,40 @@ fn pinned_file_inside_agent_home_is_refused() {
     assert!(e.contains("the agent's home"), "{e}");
     unseal_for_cleanup(&d);
 }
+
+// Self-review (security pass) on the first green commit.
+
+#[cfg(unix)]
+#[test]
+fn a_hard_link_or_a_setuid_bit_on_the_pinned_file_is_refused() {
+    let d = tmp("hardlink");
+    let marker = d.join("ran");
+    let n = node_install(&d, &marker);
+    let check = |n: &NodeInstall| n.layout.check_launchable(&n.agent_dir, &n.entry, &[]);
+    // A second name outside the install folder (for example in the agent's home) shares the
+    // inode, so the file is no longer only the install folder's.
+    let other = d.join("other-name.js");
+    std::fs::hard_link(&n.entry, &other).expect("hard link");
+    let e = check(&n).unwrap_err();
+    assert!(e.contains("link"), "{e}");
+    std::fs::remove_file(&other).expect("unlink");
+    check(&n).expect("one name again");
+    set_mode(&n.entry, 0o4555);
+    assert!(check(&n).is_err(), "setuid is refused");
+    set_mode(&n.entry, 0o444);
+    unseal_for_cleanup(&d);
+}
+
+#[cfg(unix)]
+#[test]
+fn sealing_a_version_folder_that_is_a_symlink_is_refused() {
+    let d = tmp("seal-link");
+    let layout = InstallLayout::new(&d);
+    let dir = layout.agent_dir("goose", "1.61.1").expect("dir");
+    let parent = dir.parent().expect("parent").to_path_buf();
+    std::fs::create_dir_all(&parent).expect("parent");
+    std::fs::create_dir(d.join("real")).expect("real");
+    std::os::unix::fs::symlink("../../../real", &dir).expect("dir link");
+    assert!(layout.seal(&dir).is_err());
+    unseal_for_cleanup(&d);
+}
