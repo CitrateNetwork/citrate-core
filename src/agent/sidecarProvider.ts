@@ -8,15 +8,21 @@
 // =====================================================================
 import { parseFileChange, isFileTool } from "./fileChanges";
 import { ChatPlan } from "./chatPlan";
-import { TurnStopped, untilStopped, usageEventOf, type ChatProvider, type ReattachResult, type SendOpts, type ToolCall, type ToolCallMeta, type TurnActivityEvent, type WorkflowRunOpts } from "./harness";
+import { TurnStopped, untilStopped, usageEventOf, type SteerResult, type ChatProvider, type ReattachResult, type SendOpts, type ToolCall, type ToolCallMeta, type TurnActivityEvent, type WorkflowRunOpts } from "./harness";
 import type { McpPendingView, SessionPersonaChoice, ShellPendingView } from "../bridge/domains";
 import type { WorkflowRunView } from "./learn";
+import type { SessionSeedTurn } from "../bridge/lanes/l1";
 
 /** The session calls this provider needs (bridge.agentHarness in the app; a fake in tests). */
 export interface SidecarSessionApi {
   /** `persona` is passed only when the member chose one (HUP-S3.3). */
-  open(systemPrompt: string, toolsJson: string, persona?: SessionPersonaChoice): Promise<string>;
-  send(id: string, text: string): Promise<void>;
+  /** `history` and `branchOf` are passed only for a branched conversation (#691, #693 review). */
+  open(systemPrompt: string, toolsJson: string, persona?: SessionPersonaChoice, history?: SessionSeedTurn[], branchOf?: string[]): Promise<string>;
+  /** Resolves with the run id the sidecar gave the turn (a steer must name it), or null/undefined
+   *  from an older sidecar. */
+  send(id: string, text: string): Promise<string | null | void>;
+  /** #691 — add a member message to the session's running turn (absent = steering unsupported). */
+  steer?(id: string, runId: string, text: string): Promise<number>;
   events(id: string, after: number, waitMs: number): Promise<{ events: { seq: number; event: Record<string, unknown> }[]; lastSeq: number; busy: boolean; pendingCoreCalls?: string[] }>;
   toolResult(id: string, callId: string, status: "ok" | "denied" | "error", content: string): Promise<void>;
   stop(id: string): Promise<void>;
@@ -112,7 +118,34 @@ export interface SidecarProviderOptions {
   /** D-11: the session runs on a cloud model through the core proxy (absent = the local model).
    *  Sets the provider's kind to `sidecar-cloud` and names the model in its label. */
   cloud?: { name: string; model: string };
+  /** #691 (#693 review): the earlier turns a new session opens with (a branched conversation);
+   *  null or empty = a fresh conversation. Read each time a session is opened. */
+  history?: () => SessionSeed | null;
 }
+
+/** #691 (#693 review): a branch's earlier turns, and (Matr0xshka on agent-runtime#109) the sidecar
+ *  sessions they came from, so the sidecar starts the branch with their taint. Empty `branchOf` =
+ *  not traceable, which the sidecar treats as tainted. */
+export interface SessionSeed {
+  turns: SessionSeedTurn[];
+  branchOf: string[];
+}
+
+/** Said when the bundled Hermes refuses a branch's earlier turns (it is too old to take them). The
+ *  branch then starts without them; they are never put in the system prompt. */
+export const BRANCH_HISTORY_REFUSED =
+  "This branch starts without its earlier messages: the bundled Hermes could not take them. Ask again with the context you need.";
+
+/** An open the sidecar refused because it does not know the `history` key (an older build). */
+export function historyRefused(e: unknown): boolean {
+  const m = e instanceof Error ? e.message : String(e);
+  // An older sidecar's serde refusal names the unknown key; a current sidecar's own refusal of
+  // the content ("history message 3 has role ...") is not this, and is surfaced as an error.
+  return /unknown field `?(history|branchOf)`?/i.test(m);
+}
+
+/** #691 — why a steer was not taken when the bundled Hermes has no steer route or names no run. */
+export const STEER_TOO_OLD = "the bundled Hermes is too old to take messages mid-run";
 
 /** HUP-S1.1 — said when the saved session is gone because Hermes restarted. */
 export const SESSION_GONE_NOTICE =
@@ -274,16 +307,43 @@ export function createSidecarProvider(
     }
   }
 
+  // #691: a notice from opening a session, said by the turn that opened it.
+  let openNotice: string | null = null;
   async function ensureSession(): Promise<string> {
     if (!sessionId) {
       const p = persona();
-      sessionId = p ? await api.open(systemPrompt(), JSON.stringify(tools()), p) : await api.open(systemPrompt(), JSON.stringify(tools()));
+      const seed = options.history?.() ?? null;
+      const prompt = systemPrompt();
+      const toolsJson = JSON.stringify(tools());
+      if (seed && seed.turns.length > 0) {
+        try {
+          sessionId = await api.open(prompt, toolsJson, p ?? undefined, seed.turns, seed.branchOf);
+        } catch (e) {
+          if (!historyRefused(e)) throw e;
+          // An older sidecar: open without them, and say so (never in the system prompt).
+          sessionId = p ? await api.open(prompt, toolsJson, p) : await api.open(prompt, toolsJson);
+          openNotice = BRANCH_HISTORY_REFUSED;
+        }
+      } else {
+        sessionId = p ? await api.open(prompt, toolsJson, p) : await api.open(prompt, toolsJson);
+      }
       lastSeq = 0;
       started.clear();
       persist();
     }
     return sessionId;
   }
+  // #691: the session and run of the chat turn running right now (null between turns), for steering.
+  let liveTurn: { id: string; runId: string | null } | null = null;
+  // A chat turn was sent but has no run yet (its session opens, its send is out): a steer waits
+  // for it rather than being refused while the run is visibly starting.
+  let turnsOpening = 0;
+  let liveWaiters: (() => void)[] = [];
+  const liveSettled = () => {
+    const w = liveWaiters;
+    liveWaiters = [];
+    for (const f of w) f();
+  };
 
   /**
    * Long-poll the session's events and act on them until the work ends: a chat turn ends at its
@@ -532,6 +592,10 @@ export function createSidecarProvider(
             callbacks.onStatus("thinking");
             const step = Number(ev.step);
             if (Number.isFinite(step)) callbacks.onActivity?.({ kind: "step", step });
+          } else if (type === "steered") {
+            // #691: a member message the loop took into this turn.
+            const step = Number(ev.step);
+            callbacks.onActivity?.({ kind: "steered", step: Number.isFinite(step) ? step : planStep, text: String(ev.text ?? "") });
           } else if (type === "usage") {
             // HUP-S7.6 (US-7.4 AC1): the model server's own usage for one model call.
             const usage = usageEventOf(ev);
@@ -685,18 +749,30 @@ export function createSidecarProvider(
       lastSeq = await catchUp(id, callbacks);
       if (sessionId === null) id = await ensureSession();
     }
+    // #691: the id the sidecar gave this turn's run; a steer names it (Matr0xshka on #109).
+    let runId: string | null = null;
     try {
-      await api.send(id, text);
+      runId = (await api.send(id, text)) || null;
     } catch (e) {
       if (!isSessionGone(e)) throw e;
       // HUP-S1.1: Hermes restarted since the last turn. Say so, and continue in a new session.
       dropSession(id);
       callbacks.onActivity?.({ kind: "notice", text: SESSION_GONE_NOTICE });
       id = await ensureSession();
-      await api.send(id, text);
+      runId = (await api.send(id, text)) || null;
     }
     persist();
-    const { final, failure, stopping } = await drive(id, opts, null);
+    if (openNotice) callbacks.onActivity?.({ kind: "notice", text: openNotice });
+    openNotice = null;
+    liveTurn = { id, runId };
+    liveSettled();
+    let driven: Awaited<ReturnType<typeof drive>>;
+    try {
+      driven = await drive(id, opts, null);
+    } finally {
+      liveTurn = null;
+    }
+    const { final, failure, stopping } = driven;
     if (stopping) throw new TurnStopped();
     if (failure) {
       callbacks.onStatus("error");
@@ -832,7 +908,13 @@ export function createSidecarProvider(
       ? `${options.cloud.name} · ${options.cloud.model} · Hermes sidecar · agentic (cloud, through core)`
       : "local model · Hermes sidecar · agentic",
     send(opts: SendOpts) {
+      turnsOpening += 1;
       const work = previous.catch(() => undefined).then(() => runTurn(opts));
+      // #691: once the turn is over (or failed before its run began), a waiting steer decides.
+      void work.catch(() => undefined).then(() => {
+        turnsOpening -= 1;
+        liveSettled();
+      });
       previous = work;
       // The caller hears about a Stop at once; the drain above finishes in the background.
       return untilStopped(work, opts.signal);
@@ -845,6 +927,25 @@ export function createSidecarProvider(
     },
     reattach(opts: WorkflowRunOpts) {
       return reattachSaved(opts);
+    },
+    async steer(text: string): Promise<SteerResult> {
+      const t = text.trim();
+      if (!t) return { ok: false, reason: "the message is empty" };
+      if (!api.steer) return { ok: false, reason: "this chat's Hermes cannot take messages mid-run" };
+      if (!liveTurn && turnsOpening > 0) await new Promise<void>((r) => liveWaiters.push(r));
+      const live = liveTurn;
+      if (!live) return { ok: false, reason: "no run is live" };
+      if (!live.runId) return { ok: false, reason: STEER_TOO_OLD };
+      try {
+        return { ok: true, waiting: await api.steer(live.id, live.runId, t) };
+      } catch (e) {
+        const m = e instanceof Error ? e.message : String(e);
+        if (/returned 409\b/.test(m)) return { ok: false, reason: "the run was already finishing" };
+        // A 404 naming the session: Hermes restarted and the session is gone. Any other 404: the
+        // bundled sidecar has no steer route.
+        if (/returned 404\b/.test(m)) return { ok: false, reason: /no such session/i.test(m) ? "the Hermes session ended" : STEER_TOO_OLD };
+        return { ok: false, reason: m };
+      }
     },
     // #756 review: the chat replaced this provider. Once its current turn or run ends, close its
     // session in the sidecar, so a cloud session's route in core's proxy does not stay live. The

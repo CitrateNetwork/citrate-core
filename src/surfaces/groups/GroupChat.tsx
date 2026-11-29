@@ -12,6 +12,7 @@
 //
 // Data sources (Rule 7):
 //   groups, roster, messages   comms-member-daemon (MLS) via shell/slices/groups
+//   message times              the message's sentAt / receivedAt from groups_messages (groupTimes.ts)
 //   presence                   cluster daemon `cluster_devices` / `cluster_status` (live), else "—"
 //   epoch                      not reported by the comms daemon this app runs: "—" with that reason
 //   Hermes                     the local model (`ai_chat_local`), group context only
@@ -36,6 +37,7 @@ import { scanForDisclosure } from "../../privacy/disclosureScan";
 import { myRoleIn, presenceOf, roleWord } from "./memberRoles";
 import { liveRoundsFor, roundsLine, RoundDraftCard, RoundEventCard, ROUNDS_NOT_LIVE, useRoundsToday, type RoundsToday } from "./RoundCards";
 import { groupAlerts, type GroupAlert } from "./groupAlerts";
+import { timeLabel } from "./groupTimes";
 import { CreateGroupSheet, JoinInviteSheet, KINDS, ShareFileSheet } from "./GroupSheets";
 import { HicBadge } from "../../fl/primitives";
 import { handOffDraft } from "./roundDraftLink";
@@ -294,6 +296,17 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
         })
       : [];
 
+  // L4-WP04: the message's time, with whose clock it is in the tooltip. Nothing when it has none.
+  const timeChip = (item: ThreadItem, from: string) => {
+    const label = timeLabel(item, from.toLowerCase() === me, Date.now());
+    if (!label) return null;
+    return (
+      <time className="grp-faint" title={label.title}>
+        {label.text}
+      </time>
+    );
+  };
+
   const roleChip = (addr: string) => {
     const r = roleOf(st.roster, addr);
     return r ? <span className="fl-chip">{roleWord(r)}</span> : null;
@@ -348,6 +361,7 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
           <div className="grp-msg-body">
             <div className="grp-msg-meta">
               <b style={{ fontWeight: 500 }}>Hermes</b>
+              {timeChip(item, item.device)}
               {verified ? (
                 <span className="grp-faint">on your device · answered because you mentioned it · visible to everyone here</span>
               ) : (
@@ -391,6 +405,7 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
           <div className="grp-msg-meta">
             <b style={{ fontWeight: 500 }}>{nameOf(item.sender)}</b>
             {roleChip(item.sender)}
+            {timeChip(item, item.sender)}
           </div>
           <Markdown text={item.text} />
           {renderReplies(item)}

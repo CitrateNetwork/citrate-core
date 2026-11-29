@@ -1,7 +1,7 @@
 //! CORE-A3 (0.5.3) — **durable deploy records**, encrypted per project.
 //!
-//! Before this, what the app knew about a deploy lived only in memory: the D-4 gate store keeps at
-//! most [`crate::deploy_gate::MAX_GATE_RECORDS`] records and forgets them on restart. A deploy
+//! Before this, what the app knew about a deploy lived only in the D-4 gate store, which keeps at
+//! most [`crate::deploy_gate::MAX_GATE_RECORDS`] records for at most a lifetime (L2-WP12). A deploy
 //! record keeps, for one confirmed contract creation of one hello-mint project:
 //!
 //! | field | data source |
@@ -290,8 +290,8 @@ pub(crate) fn assemble(
     }
     let initcode_hash = crate::deploy_gate::initcode_hash(&chain.initcode);
     let rec = gate.get(&initcode_hash).ok_or(
-        "this build has no deploy-gate record in this session (the app restarted since the \
-         deploy); run the gate again on the same build, then save the record",
+        "this build has no deploy-gate record (the gate was not run on it, or its saved record \
+         is past its lifetime); run the gate again on the same build, then save the record",
     )?;
     if rec.verdict != Verdict::Ready {
         return Err("the gate's latest evaluation of this build is NOT READY".to_string());
@@ -576,7 +576,7 @@ fn records_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
 
 /// **deploy_record_save** — keep a durable, encrypted record of a confirmed hello-mint deploy.
 /// Data sources: `eth_getTransactionReceipt` and `eth_getTransactionByHash` on the 40204 RPC, the
-/// project's forge artifact, the in-memory D-4 gate store (`DeployGateState`) and `forge
+/// project's forge artifact, the D-4 gate store (`DeployGateState`) and `forge
 /// verify-contract --show-standard-json-input`. Writes `<app data>/deploy-records/<id>.sealed`
 /// (key in the OS keyring). Signs nothing.
 #[tauri::command]
