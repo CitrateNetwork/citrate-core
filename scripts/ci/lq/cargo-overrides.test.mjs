@@ -39,7 +39,6 @@ describe("every cargo build and tauri build is locked", () => {
     "npx tauri build --target x --config a.json -- --locked",
     "npx tauri build --no-sign \\\n  --config a.json \\\n  --config '{\"bundle\":{}}' -- --locked",
     "cmake --build b --config Release",
-    "echo 'cargo build is in a message only'",
   ])("%j passes", (cmd) => {
     expect(at(wf(cmd))).toEqual([]);
   });
@@ -148,5 +147,46 @@ describe("review bypasses are refused", () => {
     ["reading Cargo.lock", wf("sha256sum Cargo.lock")],
   ])("%s passes", (_, text) => {
     expect(at(text)).toEqual([]);
+  });
+});
+
+// Review round 2 of #1059: the scan is fail closed. Every cargo or tauri word on a command line is
+// judged, inside quotes, $(...), eval and bash -c bodies too, whatever precedes it.
+describe("review round 2: any cargo or tauri word on a command line is judged", () => {
+  it.each([
+    ["if cargo build", wf("if cargo build --release; then echo ok; fi")],
+    ["for ... do cargo build", wf("for i in 1; do cargo build --release; done")],
+    ["! cargo build", wf("! cargo build --release")],
+    ["{ cargo build; }", wf("{ cargo build --release; }")],
+    ["timeout 600 cargo build", wf("timeout 600 cargo build --release")],
+    ["time -p cargo build", wf("time -p cargo build")],
+    ["bash -lc", wf('bash -lc "cargo build --release"')],
+    ["bash -ec", wf('bash -ec "cargo build --release"')],
+    ["eval", wf('eval "cargo build --release"')],
+    ["a substitution in double quotes", wf('echo "$(cargo build --release)"')],
+    ["piped to bash", wf('echo "cargo build" | bash')],
+    ["PowerShell & cargo", wf("& cargo build --release")],
+    ["PowerShell & \"cargo\"", wf('& "cargo" build')],
+    ["cargo.exe", wf("cargo.exe build")],
+    ["cargo nextest", wf("cargo nextest run")],
+    ["cargo llvm-cov", wf("cargo llvm-cov")],
+    ["cargo metadata before a locked build", wf("cargo metadata --format-version 1 && cargo build --locked")],
+    ["cargo tree", wf("cargo tree")],
+    ["git checkout onto Cargo.lock", wf("git checkout other -- Cargo.lock")],
+    ["curl -o Cargo.lock", wf("curl -sL -o Cargo.lock https://x")],
+    ["a lowercase YAML env key", wf("cargo build --locked", "    env:\n      rustflags: -Cx\n")],
+    ["npx @tauri-apps/cli@2 build", wf("npx --yes @tauri-apps/cli@2 build")],
+    ["a message naming an unlocked cargo build", wf("echo 'cargo build is in a message only'")],
+  ])("%s is refused", (_, text) => {
+    expect(at(text).length, text).toBeGreaterThan(0);
+  });
+  it.each([
+    ["echo naming RUSTC: in a message", wf('echo "RUSTC: $(rustc -V)"')],
+    ["cargo metadata --no-deps", wf("cargo metadata --no-deps --format-version 1")],
+    ["a path filter naming Cargo.lock", 'on:\n  pull_request:\n    paths:\n      - "Cargo.lock"\n'],
+    ["timeout with a locked build", wf("timeout 600 cargo build --release --locked")],
+    ["a tauri --config JSON before -- --locked", wf("npx tauri build --config '{\"bundle\":{\"createUpdaterArtifacts\":false}}' -- --locked")],
+  ])("%s passes", (_, text) => {
+    expect(at(text), text).toEqual([]);
   });
 });
