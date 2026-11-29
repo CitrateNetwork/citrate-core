@@ -242,18 +242,47 @@ pub fn pick(
     }
 }
 
-/// Read Tailscale's status, read-only: the LocalAPI first, then `tailscale status --json`.
+/// [`pick`], honoring the L7-WP06 rollback flag: with `net.tailscale.localapi=false` the LocalAPI
+/// is never contacted (`local` is not called) and the CLI answers.
+pub(crate) fn pick_with(
+    flags: crate::fleet::net::flags::NetFlags,
+    local: impl FnOnce() -> Result<TailscaleReport, crate::fleet::net::tailscale_local::LocalApiError>,
+    cli: impl FnOnce() -> TailscaleReport,
+) -> (TailscaleReport, TailscaleVia) {
+    if flags.tailscale_localapi {
+        pick(local(), cli)
+    } else {
+        pick(
+            Err(crate::fleet::net::tailscale_local::LocalApiError::NotFound),
+            cli,
+        )
+    }
+}
+
+/// Read Tailscale's status, read-only: the LocalAPI first (unless the rollback flag in
+/// `<app_data>/net/flags.json` turns it off), then `tailscale status --json`.
 /// Blocking: call off the main thread.
-pub fn detect_tailscale_via() -> (TailscaleReport, TailscaleVia) {
-    pick(
-        crate::fleet::net::tailscale_local::status(),
+pub fn detect_tailscale_via(app_data: Option<&Path>) -> (TailscaleReport, TailscaleVia) {
+    let flags = match app_data {
+        Some(dir) => {
+            let (flags, warn) = crate::fleet::net::flags::load_flags(dir);
+            if let Some(w) = warn {
+                eprintln!("[fleet] tailscale: {w}");
+            }
+            flags
+        }
+        None => crate::fleet::net::flags::NetFlags::default(),
+    };
+    pick_with(
+        flags,
+        crate::fleet::net::tailscale_local::status,
         detect_tailscale_cli,
     )
 }
 
 /// [`detect_tailscale_via`] without the source.
-pub fn detect_tailscale() -> TailscaleReport {
-    detect_tailscale_via().0
+pub fn detect_tailscale(app_data: Option<&Path>) -> TailscaleReport {
+    detect_tailscale_via(app_data).0
 }
 
 /// Run `tailscale status --json` (read-only) and report. Blocking: call off the main thread.

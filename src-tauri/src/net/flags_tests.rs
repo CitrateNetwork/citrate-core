@@ -1,0 +1,151 @@
+// L7-WP06 rollback flag tests. Written red-first, then brought green.
+
+use super::*;
+
+use std::cell::Cell;
+
+use crate::fleet::net::tailscale_local::LocalApiError;
+use crate::fleet_tailscale::{TailscaleReport, TailscaleVia, TsState};
+
+struct Dir(std::path::PathBuf);
+
+impl Dir {
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for Dir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn dir() -> Dir {
+    let mut r = [0u8; 8];
+    rand::RngCore::fill_bytes(&mut rand::thread_rng(), &mut r);
+    let d = std::env::temp_dir().join(format!("l7-net-flags-{}", hex::encode(r)));
+    std::fs::create_dir_all(&d).expect("mkdir");
+    Dir(d)
+}
+
+fn rep(state: TsState) -> TailscaleReport {
+    TailscaleReport {
+        state,
+        version: None,
+        self_host: None,
+        self_ips: Vec::new(),
+        peers: Vec::new(),
+    }
+}
+
+fn write_flags(root: &Path, body: &str) {
+    let d = root.join(FLAGS_DIR);
+    std::fs::create_dir_all(&d).expect("mkdir net");
+    std::fs::write(d.join(FLAGS_FILE), body).expect("write flags");
+}
+
+#[test]
+fn with_no_flags_file_the_localapi_is_used() {
+    let d = dir();
+    let (flags, warn) = load_flags(d.path());
+    assert!(flags.tailscale_localapi);
+    assert!(warn.is_none(), "a missing file is the normal case, not a warning");
+}
+
+#[test]
+fn the_rollback_flag_turns_the_localapi_off() {
+    let d = dir();
+    write_flags(d.path(), r#"{"net.tailscale.localapi": false}"#);
+    let (flags, warn) = load_flags(d.path());
+    assert!(!flags.tailscale_localapi);
+    assert!(warn.is_none());
+}
+
+#[test]
+fn the_flag_set_true_keeps_the_localapi_on() {
+    let d = dir();
+    write_flags(d.path(), r#"{"net.tailscale.localapi": true, "net.other": 1}"#);
+    let (flags, warn) = load_flags(d.path());
+    assert!(flags.tailscale_localapi);
+    assert!(warn.is_none(), "unknown keys are ignored");
+}
+
+#[test]
+fn a_flags_file_that_is_not_json_is_reported_and_keeps_the_default() {
+    let d = dir();
+    write_flags(d.path(), "net.tailscale.localapi=false");
+    let (flags, warn) = load_flags(d.path());
+    assert!(flags.tailscale_localapi);
+    let w = warn.expect("a broken flags file is reported");
+    assert!(w.contains(FLAGS_FILE), "names the file: {w}");
+}
+
+#[test]
+fn a_flag_that_is_not_a_boolean_is_reported_and_keeps_the_default() {
+    let d = dir();
+    write_flags(d.path(), r#"{"net.tailscale.localapi": "false"}"#);
+    let (flags, warn) = load_flags(d.path());
+    assert!(flags.tailscale_localapi);
+    let w = warn.expect("a wrong-typed flag is reported");
+    assert!(w.contains(LOCALAPI_FLAG), "names the flag: {w}");
+}
+
+#[test]
+fn an_oversized_flags_file_is_refused() {
+    let d = dir();
+    let big = format!(
+        r#"{{"net.tailscale.localapi": false, "pad": "{}"}}"#,
+        "x".repeat(MAX_FLAGS_BYTES)
+    );
+    write_flags(d.path(), &big);
+    let (flags, warn) = load_flags(d.path());
+    assert!(flags.tailscale_localapi);
+    assert!(warn.is_some());
+}
+
+#[test]
+fn with_the_flag_off_the_localapi_is_never_asked_and_the_cli_answers() {
+    let asked = Cell::new(false);
+    let (r, via) = crate::fleet_tailscale::pick_with(
+        NetFlags {
+            tailscale_localapi: false,
+        },
+        || {
+            asked.set(true);
+            Ok(rep(TsState::Running))
+        },
+        || rep(TsState::Stopped),
+    );
+    assert!(!asked.get(), "the LocalAPI must not be contacted");
+    assert_eq!(via, TailscaleVia::Cli);
+    assert_eq!(r.state, TsState::Stopped);
+}
+
+#[test]
+fn with_the_flag_on_the_localapi_is_asked_first() {
+    let cli_ran = Cell::new(false);
+    let (r, via) = crate::fleet_tailscale::pick_with(
+        NetFlags::default(),
+        || Ok(rep(TsState::Running)),
+        || {
+            cli_ran.set(true);
+            rep(TsState::Stopped)
+        },
+    );
+    assert!(!cli_ran.get());
+    assert_eq!(via, TailscaleVia::Localapi);
+    assert_eq!(r.state, TsState::Running);
+}
+
+#[test]
+fn with_the_flag_off_and_no_cli_the_source_is_none() {
+    let (_, via) = crate::fleet_tailscale::pick_with(
+        NetFlags {
+            tailscale_localapi: false,
+        },
+        || Err(LocalApiError::NotFound),
+        TailscaleReport::not_installed,
+    );
+    assert_eq!(via, TailscaleVia::None);
+}
