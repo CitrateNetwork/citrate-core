@@ -1,0 +1,86 @@
+// L3-WP10 / L3-WP11 step 2: the account menu in the shell header. It names who is signed in
+// (store.identity()), carries the high-control toggle (src/shell/highControl.ts, the only UI that
+// turns the mode on besides Settings › App) and Log out (L3-WP02 LogoutButton). A disclosure: the
+// button says whether it is open, Escape closes it and puts focus back on the button.
+import { act } from "react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { axeFindings, cleanupMounted, mount } from "../a11y/axeHarness";
+import { freshState, type AppState } from "./state";
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+const identity = { name: "Dana Okafor", initials: "DO", email: "dana@example.org", sub: "s", wallet: "0x1", tier: "pilot", role: "member", org: null, real: true };
+const store = { identity: () => identity, authLogout: vi.fn(async () => {}), setState: vi.fn(), save: vi.fn(), go: vi.fn() };
+const s: AppState = { ...freshState("p1"), signedIn: true, authEmail: identity.email, stage: "done" };
+
+beforeEach(() => {
+  localStorage.clear();
+  vi.resetModules();
+  store.authLogout.mockClear();
+});
+afterEach(() => {
+  cleanupMounted();
+  document.body.innerHTML = "";
+});
+
+async function open() {
+  const { AccountMenu } = await import("./AccountMenu");
+  const hc = await import("./highControl");
+  const m = mount(<AccountMenu store={store} s={s} />);
+  const trigger = m.host.querySelector<HTMLButtonElement>("button[aria-expanded]");
+  expect(trigger).not.toBeNull();
+  act(() => trigger?.click());
+  return { m, trigger: trigger as HTMLButtonElement, hc };
+}
+
+describe("AccountMenu", () => {
+  it("closed_until_opened_and_names_the_member", async () => {
+    const { AccountMenu } = await import("./AccountMenu");
+    const m = mount(<AccountMenu store={store} s={s} />);
+    const trigger = m.host.querySelector<HTMLButtonElement>("button[aria-expanded]");
+    expect(trigger?.getAttribute("aria-expanded")).toBe("false");
+    expect(trigger?.getAttribute("aria-label")).toBe("Account: Dana Okafor");
+    expect(m.host.querySelector('[role="switch"]')).toBeNull();
+    act(() => trigger?.click());
+    expect(trigger?.getAttribute("aria-expanded")).toBe("true");
+    expect(m.host.textContent).toContain("Dana Okafor");
+    expect(m.host.textContent).toContain("dana@example.org");
+  });
+
+  it("account_menu_has_logout", async () => {
+    const { m } = await open();
+    const logout = m.host.querySelector<HTMLButtonElement>('[data-logout="app"]');
+    expect(logout?.textContent).toBe("Log out");
+    await act(async () => logout?.click());
+    expect(store.authLogout).toHaveBeenCalledTimes(1);
+  });
+
+  it("high_control_toggle_turns_the_mode_on_and_off", async () => {
+    const { m, hc } = await open();
+    const sw = m.host.querySelector<HTMLInputElement>('[role="switch"]');
+    expect(sw?.checked).toBe(false);
+    expect(hc.highControl()).toBe(false);
+    act(() => sw?.click());
+    expect(hc.highControl()).toBe(true);
+    expect(sw?.checked).toBe(true);
+    expect(JSON.parse(localStorage.getItem("citrate-core.v60.l3.highcontrol") ?? "{}")).toEqual({ on: true });
+    act(() => sw?.click());
+    expect(hc.highControl()).toBe(false);
+  });
+
+  it("escape_closes_and_returns_focus", async () => {
+    const { m, trigger } = await open();
+    const sw = m.host.querySelector<HTMLInputElement>('[role="switch"]');
+    sw?.focus();
+    act(() => {
+      sw?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    });
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+    expect(document.activeElement).toBe(trigger);
+  });
+
+  it("no_axe_violations_open", async () => {
+    const { m } = await open();
+    expect(await axeFindings(m.host)).toEqual([]);
+  });
+});

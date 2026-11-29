@@ -1,7 +1,7 @@
 // L3-WP11: the shell header carries the setup pill. Its count comes from the setup registry (only
 // cards whose data source says done count), high-control-only cards are counted only while high
 // control is on (useHighControl), a route action opens through store.go, and with no card
-// registered the header adds nothing to the screen. App.tsx mounts the header above the
+// registered the header shows only the account menu (L3-WP10). App.tsx mounts the header above the
 // entitlement banner, which keeps its place above PlaceView (lane L3, L3-WP11 step 3).
 import { act } from "react";
 import { readFileSync } from "node:fs";
@@ -15,7 +15,8 @@ import type { CardProgress } from "../setup/types";
 const p = (status: CardProgress["status"], detail: string, source: string): CardProgress => ({ status, detail, source, pct: null });
 const s = freshState("p1");
 const go = vi.fn();
-const store = { go };
+const identity = { name: "Dana Okafor", initials: "DO", email: "dana@example.org", sub: "s", wallet: "0x1", tier: "pilot", role: "member", org: null, real: true };
+const store = { go, identity: () => identity, authLogout: async () => {}, setState: () => {}, save: () => {} };
 
 const button = (name: string) => [...document.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.trim() === name);
 
@@ -38,11 +39,14 @@ async function load() {
 }
 
 describe("ShellHeader", () => {
-  it("renders_nothing_without_cards", async () => {
+  it("without_cards_shows_only_the_account_menu", async () => {
     const { ShellHeader } = await load();
     const m = mount(<ShellHeader store={store} s={s} />);
-    expect(m.host.querySelector("header")).toBeNull();
-    expect(m.host.textContent).toBe("");
+    // L3-WP10: the account menu (and its high-control toggle) is always in the header.
+    expect(m.host.querySelector("header")).not.toBeNull();
+    expect(m.host.querySelector('button[aria-label="Account: Dana Okafor"]')).not.toBeNull();
+    expect([...m.host.querySelectorAll("button")].some((b) => /^Setup /.test(b.textContent ?? ""))).toBe(false);
+    expect(await axeFindings(m.host)).toEqual([]);
   });
 
   it("setup_pill_count_matches_registry", async () => {
