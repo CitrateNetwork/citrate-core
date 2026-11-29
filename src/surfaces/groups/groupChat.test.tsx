@@ -106,9 +106,12 @@ describe("group thread auto-follow", () => {
   type ResizeEntry = { callback: ResizeObserverCallback; elements: Set<Element>; observer: FakeResizeObserver };
   const scrollProperties: ScrollProperty[] = ["scrollHeight", "clientHeight", "scrollTop"];
   const resizeEntries: ResizeEntry[] = [];
+  const revealedMessageRefs: string[] = [];
+  const messageScrollTops = new Map<string, number>();
   let geometry: { scrollHeight: number; clientHeight: number; scrollTop: number };
   let originalDescriptors: Record<ScrollProperty, PropertyDescriptor | undefined>;
   let originalResizeObserver: PropertyDescriptor | undefined;
+  let originalScrollIntoView: PropertyDescriptor | undefined;
 
   class FakeResizeObserver {
     readonly entry: ResizeEntry;
@@ -137,9 +140,22 @@ describe("group thread auto-follow", () => {
 
   beforeEach(() => {
     resizeEntries.length = 0;
+    revealedMessageRefs.length = 0;
+    messageScrollTops.clear();
     geometry = { scrollHeight: 1_000, clientHeight: 400, scrollTop: 0 };
     originalResizeObserver = Object.getOwnPropertyDescriptor(globalThis, "ResizeObserver");
+    originalScrollIntoView = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollIntoView");
     Object.defineProperty(globalThis, "ResizeObserver", { configurable: true, writable: true, value: FakeResizeObserver });
+    Object.defineProperty(HTMLElement.prototype, "scrollIntoView", {
+      configurable: true,
+      value(this: HTMLElement) {
+        const ref = this.dataset.messageRef;
+        if (!ref) return;
+        revealedMessageRefs.push(ref);
+        const top = messageScrollTops.get(ref);
+        if (top !== undefined) geometry.scrollTop = top;
+      },
+    });
     originalDescriptors = {
       scrollHeight: Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollHeight"),
       clientHeight: Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientHeight"),
@@ -178,6 +194,8 @@ describe("group thread auto-follow", () => {
     }
     if (originalResizeObserver) Object.defineProperty(globalThis, "ResizeObserver", originalResizeObserver);
     else Reflect.deleteProperty(globalThis, "ResizeObserver");
+    if (originalScrollIntoView) Object.defineProperty(HTMLElement.prototype, "scrollIntoView", originalScrollIntoView);
+    else Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
   });
 
   const threadViewport = () => host.querySelector("[data-testid=group-thread]") as HTMLDivElement;
@@ -226,6 +244,126 @@ describe("group thread auto-follow", () => {
     expect(jumpControl()).toBeNull();
   });
 
+  it("reveals a pinned arrival inserted into the middle and stops following from that position", async () => {
+    const messages = [message("1", "First"), message("3", "Previously newest")];
+    const incoming = message("2", "Inserted middle");
+    const incomingRef = messageRef(GROUP.id, DANA, incoming.body);
+    messageScrollTops.set(incomingRef, 300);
+    seed(messages);
+    await render();
+
+    const ordered = [messages[0], incoming, messages[1]];
+    await act(async () => groupsSlice.set({ messages: ordered, history: { [GROUP.id]: ordered } }));
+
+    expect(revealedMessageRefs).toEqual([incomingRef]);
+    expect(threadViewport().scrollTop).toBe(300);
+    expect(host.querySelector(`[data-message-ref="${incomingRef}"]`)?.textContent).toContain("Inserted middle");
+    expect(jumpControl()).toBeNull();
+
+    const later = message("4", "Later arrival");
+    geometry.scrollHeight = 1_120;
+    await act(async () => groupsSlice.set({ messages: [...ordered, later], history: { [GROUP.id]: [...ordered, later] } }));
+    expect(threadViewport().scrollTop).toBe(300);
+    expect(jumpControl()?.textContent).toBe("New message");
+  });
+
+  it("jumps a detached transcript to the actual arrival inserted into the middle", async () => {
+    const messages = [message("1", "First"), message("3", "Previously newest")];
+    const incoming = message("2", "Detached middle arrival");
+    const incomingRef = messageRef(GROUP.id, DANA, incoming.body);
+    messageScrollTops.set(incomingRef, 320);
+    seed(messages);
+    await render();
+    await userScroll(200);
+
+    const ordered = [messages[0], incoming, messages[1]];
+    await act(async () => groupsSlice.set({ messages: ordered, history: { [GROUP.id]: ordered } }));
+    expect(revealedMessageRefs).toEqual([]);
+    expect(jumpControl()?.textContent).toBe("New message");
+
+    await act(async () => jumpControl()?.click());
+    expect(revealedMessageRefs).toEqual([incomingRef]);
+    expect(threadViewport().scrollTop).toBe(320);
+    expect(document.activeElement).toBe(threadViewport());
+    expect(jumpControl()).toBeNull();
+  });
+
+  it("expands a collapsed parent and reveals a pinned reply arrival", async () => {
+    const parent = message("1", "Parent near the start");
+    const newest = message("3", "Previously newest");
+    const replyBody = encodeReply(messageRef(GROUP.id, DANA, parent.body), "Collapsed reply arrival");
+    const reply = message("2", replyBody);
+    const replyRef = messageRef(GROUP.id, DANA, replyBody);
+    messageScrollTops.set(replyRef, 260);
+    seed([parent, newest]);
+    await render();
+
+    const ordered = [parent, reply, newest];
+    await act(async () => groupsSlice.set({ messages: ordered, history: { [GROUP.id]: ordered } }));
+
+    expect(btn("Hide replies")?.getAttribute("aria-expanded")).toBe("true");
+    expect(revealedMessageRefs).toEqual([replyRef]);
+    expect(threadViewport().scrollTop).toBe(260);
+    expect(host.querySelector(`[data-message-ref="${replyRef}"]`)?.textContent).toContain("Collapsed reply arrival");
+    expect(jumpControl()).toBeNull();
+  });
+
+  it("expands a collapsed parent and reveals its detached reply arrival from New message", async () => {
+    const parent = message("1", "Off-screen parent");
+    const newest = message("3", "Previously newest");
+    const replyBody = encodeReply(messageRef(GROUP.id, DANA, parent.body), "Detached collapsed reply");
+    const reply = message("2", replyBody);
+    const replyRef = messageRef(GROUP.id, DANA, replyBody);
+    messageScrollTops.set(replyRef, 140);
+    seed([parent, newest]);
+    await render();
+    await userScroll(220);
+
+    const ordered = [parent, reply, newest];
+    await act(async () => groupsSlice.set({ messages: ordered, history: { [GROUP.id]: ordered } }));
+    expect(btn("1 reply")?.getAttribute("aria-expanded")).toBe("false");
+    expect(revealedMessageRefs).toEqual([]);
+    expect(jumpControl()?.textContent).toBe("New message");
+
+    await act(async () => jumpControl()?.click());
+
+    expect(btn("Hide replies")?.getAttribute("aria-expanded")).toBe("true");
+    expect(revealedMessageRefs).toEqual([replyRef]);
+    expect(threadViewport().scrollTop).toBe(140);
+    expect(document.activeElement).toBe(threadViewport());
+    expect(jumpControl()).toBeNull();
+  });
+
+  it("uses the latest reply map when a collapsed reply arrives during wheel intent", async () => {
+    vi.useFakeTimers();
+    try {
+      const parent = message("1", "Wheel-intent parent");
+      const newest = message("3", "Previously newest");
+      const replyBody = encodeReply(messageRef(GROUP.id, DANA, parent.body), "Wheel-intent collapsed reply");
+      const reply = message("2", replyBody);
+      const replyRef = messageRef(GROUP.id, DANA, replyBody);
+      messageScrollTops.set(replyRef, 180);
+      seed([parent, newest]);
+      await render();
+      const viewport = threadViewport();
+      geometry.scrollTop = 590;
+      await act(async () => viewport.dispatchEvent(new WheelEvent("wheel", { bubbles: true, deltaY: -120 })));
+
+      const ordered = [parent, reply, newest];
+      await act(async () => groupsSlice.set({ messages: ordered, history: { [GROUP.id]: ordered } }));
+      expect(btn("1 reply")?.getAttribute("aria-expanded")).toBe("false");
+      expect(revealedMessageRefs).toEqual([]);
+
+      await act(async () => vi.advanceTimersByTime(300));
+
+      expect(btn("Hide replies")?.getAttribute("aria-expanded")).toBe("true");
+      expect(revealedMessageRefs).toEqual([replyRef]);
+      expect(viewport.scrollTop).toBe(180);
+      expect(jumpControl()).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
   it("resolves an upward wheel arrival by following when intent expires near the bottom", async () => {
     vi.useFakeTimers();
     try {
@@ -850,9 +988,11 @@ describe("V6: the @Hermes send card and the private-information check", () => {
 describe("threads, roles and the composer", () => {
   it("replies collapse under their message and a reply is sent as a reply message", async () => {
     const parent = "Could we run a round this week?";
+    const reply = encodeReply(messageRef(GROUP.id, DANA, parent), "Mine is on battery most nights.");
+    const replyRef = messageRef(GROUP.id, DANA, reply);
     seed([
       { id: "1", groupId: GROUP.id, sender: DANA, body: parent, ts: 1 },
-      { id: "2", groupId: GROUP.id, sender: DANA, body: encodeReply(messageRef(GROUP.id, DANA, parent), "Mine is on battery most nights."), ts: 2 },
+      { id: "2", groupId: GROUP.id, sender: DANA, body: reply, ts: 2 },
     ]);
     const send = vi.spyOn(bridge.groups, "send").mockResolvedValue();
     await render();
@@ -860,6 +1000,7 @@ describe("threads, roles and the composer", () => {
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
     await act(async () => toggle.click());
     expect(host.textContent).toContain("Mine is on battery most nights.");
+    expect([...host.querySelectorAll<HTMLElement>("[data-message-ref]")].some((element) => element.dataset.messageRef === replyRef)).toBe(true);
     await act(async () => btn("Reply")!.click());
     await setValue(host.querySelector(`#reply-${messageRef(GROUP.id, DANA, parent)}`) as HTMLInputElement, "I can lend my desktop.");
     await act(async () => btn("Send reply")!.click());
