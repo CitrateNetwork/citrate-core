@@ -186,7 +186,7 @@ fn secret_only_in_keychain_never_in_file() {
     // Removing the endpoint removes its keychain item.
     store.remove(&added.endpoint.id).expect("remove");
     assert!(
-        secrets.items().get(&account).is_none(),
+        !secrets.items().contains_key(&account),
         "remove deletes the keychain item"
     );
     assert!(store.list().expect("list").is_empty());
