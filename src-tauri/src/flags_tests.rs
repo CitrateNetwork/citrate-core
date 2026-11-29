@@ -588,6 +588,10 @@ fn a_macro_generated_twin_is_refused() {
         &with("#[cfg(not(test))]\ninclude!(\"alpha_release.rs\");\n"),
         "an include! of another file",
     );
+    // A test module that includes its tests file adds items to that module, not the flag's.
+    let f = "src-tauri/src/alpha.rs";
+    let tests = with("#[cfg(test)]\nmod tests {\n    include!(\"alpha_tests.rs\");\n}\n");
+    assert_eq!(flags::marked_consts(f, &tests).expect("ok").len(), 1);
 }
 
 #[test]
@@ -614,6 +618,143 @@ fn a_marked_const_hidden_in_a_comment_or_string_is_refused() {
     refused(hidden, "a marked const inside a block comment");
     let in_str = "pub const S: &str = \"\n// @flag ALPHA\npub const ALPHA: bool = false;\n\";\n";
     refused(in_str, "a marked const inside a string literal");
+}
+
+// --- L0-WP09b: the compile-time check of every build (lanes::l0::flag_values). ---
+
+/// `flag_values` checks every Rust row, and its compile-time table reader agrees with the serde
+/// parse on every row, so the release build's check is the table's.
+#[test]
+fn the_release_check_covers_every_rust_row() {
+    use crate::lanes::l0::flag_values::{table_default, TableDefault, CHECKED, TABLE};
+    let t = table();
+    let mut rust_rows: Vec<(&str, bool)> = t
+        .flags
+        .iter()
+        .filter(|r| !r.table_only())
+        .map(|r| (r.id.as_str(), r.default))
+        .collect();
+    rust_rows.sort();
+    let mut checked = CHECKED.to_vec();
+    checked.sort();
+    assert_eq!(
+        checked, rust_rows,
+        "flag_values lists every Rust row, at its default"
+    );
+    for r in &t.flags {
+        assert_eq!(
+            table_default(TABLE, r.id.as_bytes()),
+            TableDefault::Value(r.default),
+            "{}",
+            r.id
+        );
+    }
+    assert_eq!(table_default(TABLE, b"NOT_A_FLAG"), TableDefault::NoRow);
+}
+
+#[test]
+fn the_compile_time_table_reader_refuses_what_the_parser_refuses() {
+    use crate::lanes::l0::flag_values::{table_default, TableDefault};
+    let read = |text: &str| table_default(text.as_bytes(), b"ALPHA");
+    let row = |extra: &str| {
+        format!(
+            r#"{{"version": 1, "flags": [{{"id": "BETA", "default": true}}, {{"lane": "L1", "id": "ALPHA"{extra}}}]}}"#
+        )
+    };
+    assert_eq!(
+        read(&row(r#", "default": false"#)),
+        TableDefault::Value(false)
+    );
+    assert_eq!(
+        read(&row(",\n\t\"default\"\n:\ntrue\n")),
+        TableDefault::Value(true)
+    );
+    assert_eq!(
+        read(&row(r#", "where": "a {[ \" ]} b", "default": true"#)),
+        TableDefault::Value(true),
+        "brackets and quotes inside a string are text"
+    );
+    assert_eq!(read(&row("")), TableDefault::Malformed, "no default");
+    assert_eq!(
+        read(&row(r#", "default": "true""#)),
+        TableDefault::Malformed,
+        "a string"
+    );
+    assert_eq!(
+        read(&row(r#", "default": 1"#)),
+        TableDefault::Malformed,
+        "a number"
+    );
+    assert_eq!(
+        read(&row(r#", "default": false, "default": true"#)),
+        TableDefault::Malformed,
+        "default twice"
+    );
+    assert_eq!(
+        read(&row(r#", "id": "ALPHA", "default": true"#)),
+        TableDefault::Malformed,
+        "id twice"
+    );
+    assert_eq!(read(&row(r#", "default": tru"#)), TableDefault::Malformed);
+    let two = r#"{"version": 1, "flags": [{"id": "ALPHA", "default": false}, {"id": "ALPHA", "default": false}]}"#;
+    assert_eq!(read(two), TableDefault::TwoRows);
+    let escaped = r#"{"version": 1, "flags": [{"id": "ALPH\u0041", "default": true}]}"#;
+    assert_eq!(
+        read(escaped),
+        TableDefault::NoRow,
+        "an escaped id never matches"
+    );
+    let nested = r#"{"version": 1, "flags": [{"id": "ALPHA", "x": {"default": true}}]}"#;
+    assert_eq!(
+        read(nested),
+        TableDefault::Malformed,
+        "a nested default is not the row's"
+    );
+    assert_eq!(
+        read(r#"{"version": 1, "flags": [{"id": "ALPHA", "default": true}]"#),
+        TableDefault::Malformed,
+        "unclosed"
+    );
+    assert_eq!(read(r#"{"flags": [{"id": "ALPHA"#), TableDefault::Malformed);
+    assert_eq!(read(r#"{"version": 1, "flags": []}"#), TableDefault::NoRow);
+}
+
+/// The compile-time check is in every build: `flag_values` is declared with no `cfg`, and nothing
+/// in it is conditional.
+#[test]
+fn the_release_check_is_compiled_into_every_build() {
+    let read =
+        |rel: &str| std::fs::read_to_string(repo_root().join(rel)).expect("read lane l0 source");
+    let mod_rs = syn::parse_file(&read("src-tauri/src/lanes/l0/mod.rs")).expect("parses");
+    let decl = mod_rs
+        .items
+        .iter()
+        .find_map(|i| match i {
+            syn::Item::Mod(m) if m.ident == "flag_values" => Some(m),
+            _ => None,
+        })
+        .expect("lanes/l0/mod.rs declares flag_values");
+    assert!(decl.content.is_none(), "flag_values is its own file");
+    assert!(
+        decl.attrs.iter().all(|a| a.path().is_ident("doc")),
+        "no attribute on `mod flag_values`"
+    );
+    assert!(mod_rs.attrs.iter().all(|a| a.path().is_ident("doc")));
+    let lanes = syn::parse_file(&read("src-tauri/src/lanes/mod.rs")).expect("parses");
+    assert!(lanes.items.iter().any(|i| matches!(i,
+        syn::Item::Mod(m) if m.ident == "l0" && m.attrs.iter().all(|a| a.path().is_ident("doc")))));
+    let values = syn::parse_file(&read("src-tauri/src/lanes/l0/flag_values.rs")).expect("parses");
+    assert!(values.attrs.iter().all(|a| a.path().is_ident("doc")));
+    let calls: Vec<_> = values
+        .items
+        .iter()
+        .filter_map(|i| match i {
+            syn::Item::Macro(m) if m.mac.path.is_ident("release_values") => Some(m),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(calls.len(), 1, "one release_values! call");
+    assert!(calls[0].attrs.is_empty(), "the call has no cfg");
 }
 
 /// The Gherkin above on a scratch tree: a flipped flag fails without a verified record.

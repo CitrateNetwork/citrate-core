@@ -86,36 +86,240 @@ impl Row {
     }
 }
 
-/// How many times the code lines of `lines` declare `const <name>`, followed by any whitespace
-/// (line breaks included) and then `:`. Comment lines are skipped, so prose that quotes the
-/// declaration is not counted, but a twin split across lines (`const NAME` then `: bool` on the
-/// next line) is.
-fn const_declarations(lines: &[&str], name: &str) -> usize {
-    let code: String = lines
+/// Why the parsed file `src` does not bind `name` exactly once, as the marked const of `value`,
+/// or `None` when it does. The check reads the syntax tree (`syn`), so whitespace, comments and
+/// raw identifiers (`r#NAME`) make no difference, and text inside comments or strings is not code.
+///
+/// It refuses, for the name `name`:
+/// - a file-level `#![cfg]` or `#![cfg_attr]` (the whole module can drop out of a build);
+/// - any attribute but a doc comment on the marked const (a `cfg` or `cfg_attr` there, also when
+///   written above the marker line, decides whether the const exists in a build);
+/// - a marked const that is not a top-level `const NAME: bool = <literal>;` of `value`;
+/// - any other binding of the name anywhere in the file: const, static, fn, type, module, `use`
+///   or `pub use` (plain or renamed), macro, associated const, generic const or pattern;
+/// - a glob `use` at the top level (it supplies the name to any build that drops the const);
+/// - an item-level macro call that mentions the name, or an `include!` at the file's top level
+///   (either can generate a twin the source does not spell out). An `include!` inside an inline
+///   module (`mod tests { include!("x_tests.rs"); }`) adds items to that module only, not the
+///   flag's.
+///
+/// With the marked const unconditional and the only binding, every build compiles the module's
+/// `NAME` to that one const. `lanes::l0::flag_values` then checks the compiled value itself.
+fn declaration_problem(src: &str, name: &str, value: bool) -> Option<String> {
+    use syn::visit::Visit;
+    let file = match syn::parse_file(src) {
+        Ok(f) => f,
+        Err(e) => return Some(format!("does not parse as Rust ({e})")),
+    };
+    if file.attrs.iter().any(is_cfg) {
+        return Some("the file carries #![cfg] or #![cfg_attr]".into());
+    }
+    let mut seen = Bindings {
+        name,
+        found: Vec::new(),
+        depth: 0,
+    };
+    seen.visit_file(&file);
+    if !seen.found.is_empty() {
+        return Some(format!(
+            "{name} has another declaration or mention: {}",
+            seen.found.join(", ")
+        ));
+    }
+    let marked: Vec<&syn::ItemConst> = file
+        .items
         .iter()
-        .filter(|l| !l.trim_start().starts_with("//"))
-        .flat_map(|l| [*l, "\n"])
+        .filter_map(|i| match i {
+            syn::Item::Const(c) if unraw(&c.ident) == name => Some(c),
+            _ => None,
+        })
         .collect();
-    let is_word = |c: char| c.is_ascii_alphanumeric() || c == '_';
-    let needle = format!("const {name}");
-    let mut count = 0;
-    let mut from = 0;
-    while let Some(off) = code[from..].find(&needle) {
-        let at = from + off;
-        let end = at + needle.len();
-        from = end;
-        if code[..at].chars().next_back().is_some_and(is_word) {
-            continue;
-        }
-        let rest = &code[end..];
-        if rest.chars().next().is_some_and(is_word) {
-            continue;
-        }
-        if rest.trim_start().starts_with(':') {
-            count += 1;
+    let [c] = marked.as_slice() else {
+        return Some(format!("{name} is not declared once as a top-level const"));
+    };
+    if c.attrs.iter().any(|a| !a.path().is_ident("doc")) {
+        return Some(format!(
+            "the const {name} carries an attribute other than a doc comment"
+        ));
+    }
+    let is_bool =
+        matches!(&*c.ty, syn::Type::Path(t) if t.qself.is_none() && t.path.is_ident("bool"));
+    let lit = match &*c.expr {
+        syn::Expr::Lit(l) if l.attrs.is_empty() => match &l.lit {
+            syn::Lit::Bool(b) => Some(b.value),
+            _ => None,
+        },
+        _ => None,
+    };
+    if !is_bool || lit != Some(value) || !c.generics.params.is_empty() {
+        return Some(format!(
+            "the const {name} the compiler sees is not `{name}: bool = {value}`"
+        ));
+    }
+    let glob = file
+        .items
+        .iter()
+        .any(|i| matches!(i, syn::Item::Use(u) if has_glob(&u.tree)));
+    glob.then(|| "the file has a top-level glob use".to_string())
+}
+
+/// `cfg` or `cfg_attr`.
+fn is_cfg(a: &syn::Attribute) -> bool {
+    a.path().is_ident("cfg") || a.path().is_ident("cfg_attr")
+}
+
+fn unraw(i: &syn::Ident) -> String {
+    use syn::ext::IdentExt;
+    i.unraw().to_string()
+}
+
+fn has_glob(t: &syn::UseTree) -> bool {
+    match t {
+        syn::UseTree::Glob(_) => true,
+        syn::UseTree::Path(p) => has_glob(&p.tree),
+        syn::UseTree::Group(g) => g.items.iter().any(has_glob),
+        syn::UseTree::Name(_) | syn::UseTree::Rename(_) => false,
+    }
+}
+
+/// Whether a macro's tokens name `name` (as an identifier, raw or not, or inside a literal:
+/// failing closed on a string that spells it is fine in a flag's file).
+fn tokens_mention(mac: &syn::Macro, name: &str) -> bool {
+    mac.tokens
+        .to_string()
+        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .any(|w| w == name)
+}
+
+/// Every binding of `name` in a file, each but the first top-level const recorded in `found`.
+struct Bindings<'a> {
+    name: &'a str,
+    found: Vec<String>,
+    /// How many inline modules deep the visit is (0: the file's own module).
+    depth: usize,
+}
+
+impl Bindings<'_> {
+    fn note(&mut self, i: &syn::Ident, what: &str) {
+        if unraw(i) == self.name {
+            self.found.push(what.to_string());
         }
     }
-    count
+}
+
+impl<'ast> syn::visit::Visit<'ast> for Bindings<'_> {
+    fn visit_file(&mut self, f: &'ast syn::File) {
+        // The top-level const of this name is the candidate; `declaration_problem` checks it.
+        // Every other item is visited in full, the candidate's type and value too.
+        let mut candidate = false;
+        for item in &f.items {
+            match item {
+                syn::Item::Const(c) if unraw(&c.ident) == self.name && !candidate => {
+                    candidate = true;
+                    for a in &c.attrs {
+                        self.visit_attribute(a);
+                    }
+                    self.visit_generics(&c.generics);
+                    self.visit_type(&c.ty);
+                    self.visit_expr(&c.expr);
+                }
+                _ => self.visit_item(item),
+            }
+        }
+    }
+    fn visit_item_const(&mut self, i: &'ast syn::ItemConst) {
+        self.note(&i.ident, "a second const");
+        syn::visit::visit_item_const(self, i);
+    }
+    fn visit_item_static(&mut self, i: &'ast syn::ItemStatic) {
+        self.note(&i.ident, "a static");
+        syn::visit::visit_item_static(self, i);
+    }
+    fn visit_item_fn(&mut self, i: &'ast syn::ItemFn) {
+        self.note(&i.sig.ident, "a fn");
+        syn::visit::visit_item_fn(self, i);
+    }
+    fn visit_item_struct(&mut self, i: &'ast syn::ItemStruct) {
+        self.note(&i.ident, "a struct");
+        syn::visit::visit_item_struct(self, i);
+    }
+    fn visit_item_enum(&mut self, i: &'ast syn::ItemEnum) {
+        self.note(&i.ident, "an enum");
+        syn::visit::visit_item_enum(self, i);
+    }
+    fn visit_item_union(&mut self, i: &'ast syn::ItemUnion) {
+        self.note(&i.ident, "a union");
+        syn::visit::visit_item_union(self, i);
+    }
+    fn visit_item_type(&mut self, i: &'ast syn::ItemType) {
+        self.note(&i.ident, "a type alias");
+        syn::visit::visit_item_type(self, i);
+    }
+    fn visit_item_trait(&mut self, i: &'ast syn::ItemTrait) {
+        self.note(&i.ident, "a trait");
+        syn::visit::visit_item_trait(self, i);
+    }
+    fn visit_item_mod(&mut self, i: &'ast syn::ItemMod) {
+        self.note(&i.ident, "a module");
+        self.depth += 1;
+        syn::visit::visit_item_mod(self, i);
+        self.depth -= 1;
+    }
+    fn visit_item_extern_crate(&mut self, i: &'ast syn::ItemExternCrate) {
+        self.note(&i.ident, "an extern crate");
+        if let Some((_, r)) = &i.rename {
+            self.note(r, "an extern crate rename");
+        }
+        syn::visit::visit_item_extern_crate(self, i);
+    }
+    fn visit_use_name(&mut self, i: &'ast syn::UseName) {
+        self.note(&i.ident, "a use");
+    }
+    fn visit_use_rename(&mut self, i: &'ast syn::UseRename) {
+        self.note(&i.rename, "a use ... as");
+    }
+    fn visit_item_macro(&mut self, i: &'ast syn::ItemMacro) {
+        if let Some(id) = &i.ident {
+            self.note(id, "a macro_rules name");
+        }
+        let include = i
+            .mac
+            .path
+            .segments
+            .last()
+            .is_some_and(|s| s.ident == "include");
+        if include && self.depth == 0 {
+            self.found.push("a top-level include!".into());
+        } else if tokens_mention(&i.mac, self.name) {
+            self.found
+                .push("an item-level macro call that names it".into());
+        }
+        syn::visit::visit_item_macro(self, i);
+    }
+    fn visit_impl_item_const(&mut self, i: &'ast syn::ImplItemConst) {
+        self.note(&i.ident, "an associated const");
+        syn::visit::visit_impl_item_const(self, i);
+    }
+    fn visit_trait_item_const(&mut self, i: &'ast syn::TraitItemConst) {
+        self.note(&i.ident, "a trait const");
+        syn::visit::visit_trait_item_const(self, i);
+    }
+    fn visit_foreign_item_static(&mut self, i: &'ast syn::ForeignItemStatic) {
+        self.note(&i.ident, "an extern static");
+        syn::visit::visit_foreign_item_static(self, i);
+    }
+    fn visit_foreign_item_fn(&mut self, i: &'ast syn::ForeignItemFn) {
+        self.note(&i.sig.ident, "an extern fn");
+        syn::visit::visit_foreign_item_fn(self, i);
+    }
+    fn visit_const_param(&mut self, i: &'ast syn::ConstParam) {
+        self.note(&i.ident, "a const generic");
+        syn::visit::visit_const_param(self, i);
+    }
+    fn visit_pat_ident(&mut self, i: &'ast syn::PatIdent) {
+        self.note(&i.ident, "a pattern binding");
+        syn::visit::visit_pat_ident(self, i);
+    }
 }
 
 fn is_ident(s: &str) -> bool {
@@ -223,8 +427,9 @@ fn looks_like_marker(line: &str) -> bool {
 }
 
 /// The flags marked in one file. A marker is exactly `// @flag <ID>`, sits right above
-/// `const <ID>: bool = <literal>;` with the same id, and that id is declared only once in the file
-/// (no `cfg` twin the table cannot see). A malformed marker is refused, never skipped.
+/// `const <ID>: bool = <literal>;` with the same id, and the file's syntax tree binds that id only
+/// there, with no `cfg` on it ([`declaration_problem`]). A malformed marker is refused, never
+/// skipped.
 pub(crate) fn marked_consts(file: &str, src: &str) -> Result<Vec<Marked>, String> {
     let lines: Vec<&str> = src.lines().collect();
     let mut out: Vec<Marked> = Vec::new();
@@ -247,11 +452,13 @@ pub(crate) fn marked_consts(file: &str, src: &str) -> Result<Vec<Marked>, String
         if name != id {
             return Err(format!("{at}: `{MARKER} {id}` marks const {name}"));
         }
-        // Count declarations in code lines only. A comment that quotes `const NAME:` is not a
-        // twin; a cfg twin is always code. (Counting comments too would fail closed on prose.)
-        let count = const_declarations(&lines, name);
-        if count != 1 {
-            return Err(format!("{file}: {name} is declared {count} times"));
+        if out.iter().any(|m| m.id == name) {
+            return Err(format!("{at}: {name} is marked twice"));
+        }
+        // The syntax tree, not the text, decides what the compiler sees: one unconditional
+        // top-level const of this value, and no other binding of the name in the file.
+        if let Some(why) = declaration_problem(src, name, value) {
+            return Err(format!("{file}: {why}"));
         }
         out.push(Marked {
             file: file.to_string(),

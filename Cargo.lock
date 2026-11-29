@@ -971,6 +971,7 @@ dependencies = [
  "sha2",
  "sha3",
  "socket2",
+ "syn 2.0.118",
  "tauri",
  "tauri-build",
  "tauri-plugin-deep-link",
