@@ -25,3 +25,8 @@ it still needs a row in `release/dep-intake.json` with its licence and supply-ch
 
 Ownership: `crates/**` falls to L0 in `.agentile/v60-ownership.map` until a seam PR assigns a crate
 to its lane.
+
+Dev-only crates: a crate that only tests build, such as L1's ACP test agent
+(`crates/citrate-acp-test-agent`), is listed in `DEV_ONLY` in `scripts/dev-only-crates.test.mjs`. No
+workspace member may take it as a normal or build dependency (`[dev-dependencies]` only), and it is
+`publish = false`, so no bundle ships it.

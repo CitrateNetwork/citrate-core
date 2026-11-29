@@ -181,6 +181,10 @@ l9 ci/characterization.d/l9.json
 
 # --- L1 Agent runtime (L1 section 3.1; cx s6 agent rows). hermes.rs: build_spec env area. ---
 l1 crates/citrate-acp-host/**
+# L0-WP01q: L1's dev-only ACP test agent crate (the acp-host tests' `acp-test-agent` bin moves here so
+# src-tauri's tests can build it too). Tests build it and no bundle ships it: no workspace member may
+# take it as a normal or build dependency, and it is publish = false (scripts/dev-only-crates.test.mjs).
+l1 crates/citrate-acp-test-agent/**
 l1 src-tauri/src/agent_runtime_ipc*.rs
 l1 src-tauri/src/mcp_gateway*.rs
 l1 src-tauri/src/model_proxy*.rs
