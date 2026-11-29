@@ -197,7 +197,10 @@ impl WorkerTerms {
             }
             Hours::Window { .. } => {}
         }
-        if self.max_hours_per_day.is_some_and(|h| !(1..=24).contains(&h)) {
+        if self
+            .max_hours_per_day
+            .is_some_and(|h| !(1..=24).contains(&h))
+        {
             return Some("Hours a day must be 1 to 24".into());
         }
         if self.data_classes.len() > MAX_DATA_CLASSES {
