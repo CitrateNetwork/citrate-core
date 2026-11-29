@@ -191,3 +191,24 @@ describe("review round 2: any cargo or tauri word on a command line is judged", 
     expect(at(text), text).toEqual([]);
   });
 });
+
+// Review round 3 of #1059.
+describe("review round 3", () => {
+  it.each([
+    ["a lone & runs two commands", wf("cargo build --release & cargo test --locked")],
+    ["a later --locked on another command does not count", wf("cargo build --release & echo --locked")],
+    ["a later --locked after another cargo word does not count", wf("cargo build --release; cargo test --locked")],
+    ["echo redirected onto Cargo.lock", wf('echo "" > Cargo.lock && cargo build --locked')],
+    ["printf redirected onto a nested Cargo.lock", wf("printf x > src-tauri/Cargo.lock")],
+  ])("%s is refused", (_, text) => {
+    expect(at(text).length, text).toBeGreaterThan(0);
+  });
+  it("copying the lock out is not a write", () => {
+    expect(at(wf('cp Cargo.lock "$RUNNER_TEMP/"'))).toEqual([]);
+    expect(at(wf("cp /tmp/x Cargo.lock")).length).toBeGreaterThan(0);
+  });
+  it.each([["RUSTC_WRAPPER: x", "RUSTC_WRAPPER"], ["RUSTC_BOOTSTRAP=1 cargo build --locked", "RUSTC_BOOTSTRAP"]])("%s names %s", (line, name) => {
+    const f = at(wf("true", `    env: {${line.includes(":") ? line : "X: y"}}\n`).replace("true", line.includes(":") ? "true" : line));
+    expect(f.map((x) => x.msg).join("\n")).toContain(`sets ${name},`);
+  });
+});
