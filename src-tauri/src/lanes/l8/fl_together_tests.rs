@@ -80,16 +80,39 @@ fn read(http: &Fake, floor: &mut u64) -> TogetherRounds {
 fn no_coordinator_published_lists_nothing_and_says_why() {
     let http = fake(Ok(vec![]));
     let mut floor = 0;
-    let r = read_rounds(&http, Err("coordinator not published for this network yet".into()), Ok(CHAIN), &mut floor, &[], NOW);
-    assert_eq!(r, TogetherRounds::NotPublished { reason: "coordinator not published for this network yet".into() });
-    assert_eq!(http.1.get(), 0, "nothing is fetched without a published coordinator");
+    let r = read_rounds(
+        &http,
+        Err("coordinator not published for this network yet".into()),
+        Ok(CHAIN),
+        &mut floor,
+        &[],
+        NOW,
+    );
+    assert_eq!(
+        r,
+        TogetherRounds::NotPublished {
+            reason: "coordinator not published for this network yet".into()
+        }
+    );
+    assert_eq!(
+        http.1.get(),
+        0,
+        "nothing is fetched without a published coordinator"
+    );
 }
 
 #[test]
 fn a_network_without_a_chain_id_lists_nothing() {
     let http = fake(Ok(vec![]));
     let mut floor = 0;
-    let r = read_rounds(&http, coordinator(), Err("this network is not ready".into()), &mut floor, &[], NOW);
+    let r = read_rounds(
+        &http,
+        coordinator(),
+        Err("this network is not ready".into()),
+        &mut floor,
+        &[],
+        NOW,
+    );
     assert!(matches!(r, TogetherRounds::NetworkNotReady { .. }));
     assert_eq!(http.1.get(), 0);
 }
@@ -97,7 +120,10 @@ fn a_network_without_a_chain_id_lists_nothing() {
 #[test]
 fn an_unreachable_coordinator_is_named_with_its_operator() {
     let mut floor = 0;
-    let r = read(&fake(Err("could not reach the coordinator (timeout)".into())), &mut floor);
+    let r = read(
+        &fake(Err("could not reach the coordinator (timeout)".into())),
+        &mut floor,
+    );
     assert_eq!(
         r,
         TogetherRounds::Unreachable {
@@ -137,14 +163,26 @@ fn the_public_round_is_listed_first_and_group_rounds_wait_for_membership() {
         ),
         0x7001,
     );
-    let TogetherRounds::Listed { operator, rounds, issued_at, .. } = read(&fake(Ok(body)), &mut floor) else {
+    let TogetherRounds::Listed {
+        operator,
+        rounds,
+        issued_at,
+        ..
+    } = read(&fake(Ok(body)), &mut floor)
+    else {
         panic!("listed");
     };
     assert_eq!(operator, "Citrate");
     assert_eq!(issued_at, NOW - 30);
-    let ids: Vec<String> = rounds.iter().map(|r| r.round_id[2..4].to_string()).collect();
+    let ids: Vec<String> = rounds
+        .iter()
+        .map(|r| r.round_id[2..4].to_string())
+        .collect();
     assert_eq!(ids, ["44", "11", "33"], "open rounds first (by opening time), then cooperative; no group round without a member group");
-    assert!(rounds.iter().all(|r| r.terms.is_none()), "terms not published yet");
+    assert!(
+        rounds.iter().all(|r| r.terms.is_none()),
+        "terms not published yet"
+    );
     assert_eq!(floor, NOW - 30, "the floor moves to the accepted list");
 }
 
@@ -153,10 +191,16 @@ fn the_floor_only_rises_and_an_older_list_is_refused() {
     let mut floor = NOW - 10;
     let older = signed(list(vec![entry("11", "open", 1)], NOW - 20), 0x7001);
     let r = read(&fake(Ok(older)), &mut floor);
-    assert!(matches!(r, TogetherRounds::NotTrusted { ref reason, .. } if reason.contains("older list")), "{r:?}");
+    assert!(
+        matches!(r, TogetherRounds::NotTrusted { ref reason, .. } if reason.contains("older list")),
+        "{r:?}"
+    );
     assert_eq!(floor, NOW - 10);
     let newer = signed(list(vec![entry("11", "open", 1)], NOW - 5), 0x7001);
-    assert!(matches!(read(&fake(Ok(newer)), &mut floor), TogetherRounds::Listed { .. }));
+    assert!(matches!(
+        read(&fake(Ok(newer)), &mut floor),
+        TogetherRounds::Listed { .. }
+    ));
     assert_eq!(floor, NOW - 5);
 }
 
@@ -166,7 +210,10 @@ fn a_list_for_another_chain_lists_nothing() {
     let mut body = list(vec![entry("11", "open", 1)], NOW - 30);
     body["chainId"] = json!(1);
     let r = read(&fake(Ok(signed(body, 0x7001))), &mut floor);
-    assert!(matches!(r, TogetherRounds::NotTrusted { ref reason, .. } if reason.contains("another network")), "{r:?}");
+    assert!(
+        matches!(r, TogetherRounds::NotTrusted { ref reason, .. } if reason.contains("another network")),
+        "{r:?}"
+    );
 }
 
 #[test]
@@ -182,11 +229,18 @@ fn the_floor_file_round_trips_per_network_and_a_bad_file_reads_as_none() {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let mode = std::fs::metadata(dir.join("catalogue-floor.json")).expect("meta").permissions().mode();
+        let mode = std::fs::metadata(dir.join("catalogue-floor.json"))
+            .expect("meta")
+            .permissions()
+            .mode();
         assert_eq!(mode & 0o077, 0, "owner-only");
     }
     std::fs::write(dir.join("catalogue-floor.json"), b"{not json").expect("corrupt");
-    assert_eq!(f.get("r1007"), 0, "a corrupt file is no floor (freshness still bounds replay)");
+    assert_eq!(
+        f.get("r1007"),
+        0,
+        "a corrupt file is no floor (freshness still bounds replay)"
+    );
     f.raise("r1007", 120).expect("rewritten");
     assert_eq!(f.get("r1007"), 120);
     let _ = std::fs::remove_dir_all(&dir);

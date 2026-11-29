@@ -109,15 +109,54 @@ fn kind_rank(k: RoundKind) -> u8 {
 /// The decision, from its inputs. `floor` is this network's replay floor; it rises to an
 /// accepted list's `issuedAt` and never moves for a refused one.
 pub fn read_rounds(
-    _http: &dyn CatalogueHttp,
-    _coordinator: Result<Coordinator, String>,
-    _chain_id: Result<u64, String>,
-    _floor: &mut u64,
-    _member_group_ids: &[String],
-    _now: u64,
+    http: &dyn CatalogueHttp,
+    coordinator: Result<Coordinator, String>,
+    chain_id: Result<u64, String>,
+    floor: &mut u64,
+    member_group_ids: &[String],
+    now: u64,
 ) -> TogetherRounds {
-    let _ = (kind_rank, rounds_for_member, verify_catalogue);
-    TogetherRounds::NotPublished { reason: String::new() }
+    let c = match coordinator {
+        Ok(c) => c,
+        Err(reason) => return TogetherRounds::NotPublished { reason },
+    };
+    let chain_id = match chain_id {
+        Ok(id) => id,
+        Err(reason) => return TogetherRounds::NetworkNotReady { reason },
+    };
+    let body = match http.get_rounds(&c.url) {
+        Ok(b) => b,
+        Err(reason) => {
+            return TogetherRounds::Unreachable {
+                operator: c.operator,
+                reason,
+            }
+        }
+    };
+    let cat = match verify_catalogue(&body, &c.operator_address, chain_id, now, *floor) {
+        Ok(cat) => cat,
+        Err(e) => {
+            return TogetherRounds::NotTrusted {
+                operator: c.operator,
+                reason: e.reason(),
+            }
+        }
+    };
+    *floor = (*floor).max(cat.issued_at);
+    let mut rounds = rounds_for_member(&cat, member_group_ids, now);
+    rounds.sort_by(|a, b| {
+        (kind_rank(a.kind), a.opens_at, &a.round_id).cmp(&(
+            kind_rank(b.kind),
+            b.opens_at,
+            &b.round_id,
+        ))
+    });
+    TogetherRounds::Listed {
+        operator: c.operator,
+        coordinator_url: c.url,
+        issued_at: cat.issued_at,
+        rounds,
+    }
 }
 
 /// The replay floor per network profile id: `{"<profile id>": issuedAt, ...}`.
@@ -139,9 +178,8 @@ impl FloorFile {
 
     /// The floor for `profile`, 0 when none is saved or the file does not parse (the 1 h
     /// freshness window still bounds replay then).
-    pub fn get(&self, _profile: &str) -> u64 {
-        let _ = self.load();
-        0
+    pub fn get(&self, profile: &str) -> u64 {
+        self.load().get(profile).copied().unwrap_or(0)
     }
 
     /// Raise `profile`'s floor to `issued_at` (never lower it), written atomically, owner-only.
