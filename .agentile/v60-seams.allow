@@ -91,6 +91,18 @@ l0-wp09 .agentile/coverage/tripwires.json
 # #883 (L6-WP05a) added CONNECTIONS_V2 with its `// @flag` marker above the doc comment; the marker
 # moves to the line right above the const and the comment names the row this PR adds. No code change.
 l0-wp09 src-tauri/src/oauth_client/mod.rs
+# L0-WP09d (L6-WP06 follow-up): MCP_REMOTE_AUTH gets its row; its `// @flag` marker goes right
+# above the const in L6's mcp_auth/mod.rs and the doc comment names the row. No code change.
+l0-wp09d src-tauri/src/mcp_auth/mod.rs
+# L6-WP18 review (#990): L1's routed-launch check becomes pub(crate) so the sign-in records ask the
+# launch path itself whether a proxy-key sign-in can run (Rule 9). Visibility only.
+l0-wp09d src-tauri/src/agent_runtime_ipc.rs
+
+# PR #1028 (fix/flake-l4-outside-sealed-private-dir, a branch with no lane): the "outside" file of
+# the media_intake and groups_history traversal tests lives in each test's own folder instead of
+# the shared system temp dir. Test-only. Keyed to this PR number, so it grants nothing later.
+pr-1028 src-tauri/src/lanes/l4/groups_history_tests.rs
+pr-1028 src-tauri/src/lanes/l4/media_intake_tests.rs
 
 # L0-WP01l setup rail mount (lanes/L3_SHELL_ONBOARDING_NAV_NOTIFY.md 2.2: "L4 mounts
 # <SetupRailCard /> from src/setup/ in the rail slot"; no L4 WP carries it). Adds the L3 setup
@@ -142,6 +154,16 @@ pr-965 src/shell/actions/l4/chatHistory.ts
 pr-965 src/shell/actions/l4/threadEdit.ts
 pr-965 src/shell/branchChat.store.test.ts
 pr-965 src/shell/store.ts
+
+# PR #1015 (fix/flake-oidc-ureq-eintr, a branch with no lane): ureq 3.3.0 -> 3.5.2 retries socket
+# reads interrupted by SIGCHLD (the kidless-token sign-in flake, algesten/ureq#1205). The lock bump,
+# the regenerated third-party notices and licence inventory, the regression test in kit, and one
+# test constant that gained two NextTimeout fields. Keyed to this PR number, so it grants nothing later.
+pr-1015 Cargo.lock
+pr-1015 kit/src/oidc_tests.rs
+pr-1015 release/licences.json
+pr-1015 src-tauri/licenses/THIRD-PARTY-NOTICES.txt
+pr-1015 src-tauri/src/fl_collect_tests.rs
 
 # L0-WP01s HIC record kinds in the outbox validator (#1006, seam for L2-WP04; L2-WP03/04 lane file):
 # the two L2 tests that pin "the outbox refuses the new kinds" flip to assert the records, and the

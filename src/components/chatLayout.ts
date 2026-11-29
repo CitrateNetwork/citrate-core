@@ -23,6 +23,31 @@ export function shouldFollow(el: { scrollHeight: number; scrollTop: number; clie
   return el.scrollHeight - el.scrollTop - el.clientHeight < 40;
 }
 
+/** L4-WP02: a newest-at-the-top list follows only while the member is within ~40 px of the top. */
+export function shouldFollowTop(el: { scrollTop: number }): boolean {
+  return el.scrollTop < 40;
+}
+
+/** The member asked the system for less motion. False where media queries are unavailable. */
+export function prefersReducedMotion(): boolean {
+  try {
+    return typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
+  } catch {
+    return false;
+  }
+}
+
+/** Scroll `el` to its top or bottom edge: smooth, or instant under reduced motion. */
+export function scrollToEdge(
+  el: { scrollTop: number; scrollHeight: number; scrollTo?: (o: ScrollToOptions) => void },
+  edge: "top" | "bottom",
+  opts: { reduced: boolean },
+): void {
+  const top = edge === "top" ? 0 : el.scrollHeight;
+  if (typeof el.scrollTo === "function") el.scrollTo({ top, behavior: opts.reduced ? "auto" : "smooth" });
+  else el.scrollTop = top;
+}
+
 function scrollParent(el: HTMLElement): HTMLElement | null {
   for (let p = el.parentElement; p; p = p.parentElement) {
     const o = (p.style.overflowY || p.style.overflow || getComputedStyle(p).overflowY || "").toLowerCase();
