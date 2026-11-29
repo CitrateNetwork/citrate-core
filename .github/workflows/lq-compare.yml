@@ -170,13 +170,15 @@ jobs:
           echo "PRs considered: ${prs:-none}"
       # LQ-WP17: Rules 1, 5, 7 and 8 and the IPC surface (scripts/ci/lq/static-ratchets.mjs). It
       # reads git objects only (the merge base and the head commit, by sha) and runs before any PR
-      # code runs in this job. Its result is kept and judged at the end, so a refusal here still
-      # shows the test-count comparison below.
+      # code runs in this job. A refusal fails this step, and so the job, before PR code runs: no
+      # later step can turn it back into a pass. The two steps below still run after it, so a
+      # refusal here also shows the test-count comparison.
       - name: static ratchets (Rules 1, 5, 7, 8; IPC surface)
         id: static
-        continue-on-error: true
         run: node "$LQ_STATIC" check --root . --base "$LQ_BASE_SHA" --head "$LQ_HEAD_SHA"
       - name: measure the head
+        id: measure
+        if: ${{ !cancelled() && (success() || steps.static.outcome == 'failure') }}
         env:
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha || github.sha }}
         run: |
@@ -185,16 +187,10 @@ jobs:
             --rev "$HEAD_SHA" --out lq-head.json
           cat lq-head.json
       - name: compare with the merge base
+        if: ${{ !cancelled() && (success() || (steps.static.outcome == 'failure' && steps.measure.outcome == 'success')) }}
         run: |
           node "$LQ_SCRIPT" compare --root . --base "$LQ_BASE_FILE" --head lq-head.json \
             --diff lq.diff --labels-json "$(cat lq-labels.json)" --pr-body lq-body.md
-      - name: the static ratchets passed
-        if: ${{ !cancelled() && steps.static.outcome != 'success' }}
-        env:
-          OUTCOME: ${{ steps.static.outcome }}
-        run: |
-          echo "::error title=lq / ratchet::static ratchets $OUTCOME (Rules 1, 5, 7, 8 or the IPC surface; the findings are in the static ratchets step)"
-          exit 1
       - name: keep the measurement
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

@@ -24,8 +24,11 @@
 //           status in its YAML frontmatter.
 //   Rule 7  Every registered command's function carries a `/// Data source: ...` doc line, except
 //           the commands grandfathered by name in the baseline (static-ratchets.baseline.json).
-//   Rule 8  No added production line carries a lint attribute that lifts the deny
-//           (allow/expect/warn of clippy::unwrap_used, clippy::all or clippy::restriction).
+//   Rule 8  No added line carries a lint attribute that lifts the deny (allow/expect/warn of
+//           clippy::unwrap_used, clippy::all or clippy::restriction, inner or outer, on one line or
+//           split over several) in any production Rust file: the three app roots above and every
+//           workspace member's src/ (templates/renderer, crates/*), minus test code as above.
+//           `cfg_attr(test, allow(...))` is allowed (it applies to test builds only).
 //           Every crate root of a workspace member (src/lib.rs, src/main.rs, src/bin/*.rs) carries
 //           #![cfg_attr(not(test), deny(clippy::unwrap_used))] (or a plain #![deny(...)]) as code,
 //           not in a comment; the five roots of LQ section 4.5 always, any other root unless it is
@@ -43,6 +46,18 @@
 // checks judge the whole head tree; a tree finding the base already has is printed as a warning, not
 // a refusal, so one bad merge to main cannot refuse every open PR (the merge queue runs this check on
 // every group, so main should never carry one).
+//
+// Known edges (documented, not checked):
+//   - Rule 1 identifiers are the names a line declares or imports (const/let/var/function/class/
+//     type/enum/namespace, destructuring, imports; Rust fn/struct/enum/trait/type/mod/const/static/
+//     let/use). Function parameters, struct fields, object keys and class members are not read.
+//     src/sim/rewards (a production path) is the likeliest place an allowlist entry is needed.
+//   - Rule 7 grandfathering is by command name (the last path segment), so a new command that
+//     reuses a grandfathered name is not asked for a data source line. Tauri resolves commands by
+//     that same name, so two registrations of one name do not both reach the app.
+//   - The sim import scan reads relative specifiers in import/export ... from, import("...") and
+//     import(`...`) without ${}. A computed specifier or a tsconfig path alias (none today) is not
+//     followed.
 //
 // Data sources (Rule 7): `git diff` and `git cat-file --batch` over the base and head commits.
 // Nothing here runs PR code or reads the work tree.
@@ -71,6 +86,9 @@ export const REQUIRED_ROOTS = [
   "templates/renderer/src/lib.rs",
 ];
 const RUST_PROD_ROOTS = ["src-tauri/src/", "kit/src/", "components/src/"];
+// A lint attribute (inner or outer, on one line or several) that lifts the unwrap deny. Read on
+// code-only text, so the words in a comment or a string do not count.
+const LIFT_RE = /#!?\[\s*(?:cfg_attr\s*\([^\]]*?,\s*)?(?:allow|expect|warn)\s*\([^)\]]*?\bclippy\s*::\s*(?:unwrap_used|all|restriction)\b[^\]]*\]/g;
 const SIM_DIR = "src/bridge/sim";
 const SIM_COMPOSITION = new Set(["src/bridge/index.ts", "src/bridge/cx.ts", "src/bridge/lanes/index.ts"]);
 const REMOVED_FILE = "src-tauri/src/removed_commands_tests.rs";
@@ -194,7 +212,9 @@ export function codeOnly(text, lang) {
       let j = i + 1;
       while (j < n && text[j] !== c) {
         if (text[j] === "\\") j++;
-        else if (c !== "`" && text[j] === "\n") break; // an unterminated literal ends at the line
+        // A TS quote literal cannot span lines, so an unterminated one ends at the line. Rust
+        // string literals (and TS template literals) may hold literal newlines.
+        else if (lang === "ts" && c !== "`" && text[j] === "\n") break;
         j++;
       }
       blank(i, j + 1);
@@ -417,7 +437,8 @@ function listPaths(body) {
     .map((l) => l.split("//")[0])
     .flatMap((l) => l.split(","))
     .map((s) => s.trim())
-    .filter((s) => s.includes("::"));
+    // A path (`module::command`) or a bare name (a command brought in with `use`).
+    .filter((s) => /^(?:[A-Za-z_]\w*::)*[A-Za-z_]\w*$/.test(s));
 }
 
 function aclNames(t) {
@@ -511,25 +532,82 @@ function parseBaseline(text, where) {
 
 // ---- the check -----------------------------------------------------------------------------------
 
-/** Added lines per path, as [{line, text}] in head line numbers (git diff -U0). */
-function addedLines(root, base, head) {
+/** The path in a `+++ ` diff header (the text after `+++ `), or null for /dev/null. git appends a
+ *  tab when the path has a space in it, and C-quotes a path with a control character, a quote or
+ *  a backslash (core.quotePath=false keeps other bytes as they are). Throws on a header it cannot
+ *  read, so a path is never silently skipped. */
+export function parseDiffPath(rest) {
+  if (rest === "/dev/null") return null;
+  let p;
+  if (rest.startsWith('"')) {
+    const bytes = [];
+    let i = 1;
+    for (; i < rest.length && rest[i] !== '"'; i++) {
+      if (rest[i] !== "\\") {
+        const cp = rest.codePointAt(i);
+        bytes.push(...Buffer.from(String.fromCodePoint(cp), "utf8"));
+        if (cp > 0xffff) i++;
+        continue;
+      }
+      const e = rest[++i];
+      const simple = { a: 7, b: 8, t: 9, n: 10, v: 11, f: 12, r: 13, '"': 34, "\\": 92 };
+      if (e in simple) bytes.push(simple[e]);
+      else if (/^[0-7]{3}$/.test(rest.slice(i, i + 3))) {
+        bytes.push(parseInt(rest.slice(i, i + 3), 8));
+        i += 2;
+      } else throw new Error(`unreadable quoted path in a diff header: ${safe(rest)}`);
+    }
+    if (rest[i] !== '"') throw new Error(`unterminated quoted path in a diff header: ${safe(rest)}`);
+    p = Buffer.from(bytes).toString("utf8");
+  } else p = rest.endsWith("\t") ? rest.slice(0, -1) : rest;
+  if (!p.startsWith("b/")) throw new Error(`diff header path without the b/ prefix: ${safe(rest)}`);
+  return p.slice(2);
+}
+
+/** Added lines per path, as [{line, text}] in head line numbers (git diff -U0). Hunk bodies are
+ *  read by the line counts in their @@ header, so a content line that starts with `+++ ` or
+ *  `--- ` is never taken for a file header. Every path read must be one `changed` lists: a
+ *  header this parser misreads fails closed instead of skipping the file. */
+function addedLines(root, base, head, changed) {
   // Explicit prefixes: a runner's diff.noprefix or diff.mnemonicPrefix config cannot move the paths.
   const diff = git(root, ["diff", "--no-color", "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/", "-U0", "-M", base, head, "--"]).toString("utf8");
+  const known = new Set(changed.map((c) => c.path));
   const out = new Map();
   let file = null;
   let ln = 0;
+  let oldLeft = 0;
+  let newLeft = 0;
   for (const l of diff.split("\n")) {
-    if (l.startsWith("+++ ")) {
-      file = l === "+++ /dev/null" ? null : l.slice(6);
-      if (file !== null && !out.has(file)) out.set(file, []);
+    if (oldLeft > 0 || newLeft > 0) {
+      if (l.startsWith("\\")) continue; // "\ No newline at end of file"
+      if (l.startsWith("+") && newLeft > 0) {
+        if (file !== null) out.get(file).push({ line: ln, text: l.slice(1) });
+        ln++;
+        newLeft--;
+      } else if (l.startsWith("-") && oldLeft > 0) oldLeft--;
+      else if (l.startsWith(" ") && oldLeft > 0 && newLeft > 0) {
+        ln++;
+        oldLeft--;
+        newLeft--;
+      } else throw new Error(`diff hunk ended early in ${safe(file ?? "a deleted file")}`);
+      continue;
+    }
+    if (l.startsWith("diff --git ")) file = null;
+    else if (l.startsWith("+++ ")) {
+      file = parseDiffPath(l.slice(4));
+      if (file !== null) {
+        if (!known.has(file)) throw new Error(`diff header path is not a changed file: ${safe(file)}`);
+        if (!out.has(file)) out.set(file, []);
+      }
     } else if (l.startsWith("@@")) {
-      const m = /\+(\d+)/.exec(l);
-      ln = m ? Number(m[1]) : 0;
-    } else if (file !== null && l.startsWith("+")) {
-      out.get(file).push({ line: ln, text: l.slice(1) });
-      ln++;
+      const m = /^@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/.exec(l);
+      if (!m) throw new Error(`unreadable hunk header: ${safe(l)}`);
+      oldLeft = m[1] === undefined ? 1 : Number(m[1]);
+      ln = Number(m[2]);
+      newLeft = m[3] === undefined ? 1 : Number(m[3]);
     }
   }
+  if (oldLeft > 0 || newLeft > 0) throw new Error(`diff ended inside a hunk of ${safe(file ?? "a deleted file")}`);
   return out;
 }
 
@@ -590,7 +668,7 @@ function treeFindings(t, baseline) {
   const tsFiles = H.files.filter(isTsProd);
   H.load(tsFiles);
   // Bounded, so a file with many `import` words and no `;` cannot make the scan quadratic.
-  const specRe = /\b(import|export)\s+(type\s+)?[^;]{0,4000}?\bfrom\s*(["'])([^"']{1,400})\3|\bimport\(\s*(["'])([^"']{1,400})\5\s*\)/g;
+  const specRe = /\b(import|export)\s+(type\s+)?[^;]{0,4000}?\bfrom\s*(["'])([^"']{1,400})\3|\bimport\(\s*(["'`])([^"'`$]{1,400})\5\s*\)/g;
   for (const f of tsFiles) {
     if (f.startsWith(`${SIM_DIR}/`) || SIM_COMPOSITION.has(f)) continue;
     const text = H.read(f);
@@ -669,7 +747,7 @@ export function check({ root, base, head }) {
 
   // Rule 1 and Rule 5 (diff).
   const changed = changedFiles(root, base, head);
-  const added = addedLines(root, base, head);
+  const added = addedLines(root, base, head, changed);
   for (const { status, path: p } of changed) {
     if ((status === "A" || status === "R" || status === "C") && isProd(H, p) && !p.startsWith(`${SIM_DIR}/`)) {
       const name = p.slice(p.lastIndexOf("/") + 1);
@@ -695,14 +773,35 @@ export function check({ root, base, head }) {
       if (marker) add("Rule 1", p, line, `${marker[1]} marker added: ${safe(text.trim())}`);
       const mac = /\b(todo|unimplemented)!\s*\(/.exec(c);
       if (mac) add("Rule 1", p, line, `${mac[1]}!( added: ${safe(text.trim())}`);
-      if (lang === "rs" && /\b(?:allow|expect|warn)\s*\([^)]*\bclippy::(?:unwrap_used|all|restriction)\b/.test(c)) {
-        add("Rule 8", p, line, `a lint attribute that lifts the unwrap deny was added: ${safe(text.trim())}`);
-      }
       if (!p.startsWith(`${SIM_DIR}/`)) {
         for (const id of declaredIds(c, lang)) {
           if (/mock|stub|fake/i.test(id)) add("Rule 1", p, line, `new identifier ${safe(id)} (mock, stub or fake) in a production path`);
         }
       }
+    }
+  }
+
+  // Rule 8: no added lint attribute lifts the unwrap deny in any production Rust file of a
+  // workspace member (its src/ minus test code) or of the three app roots. Read on the whole file,
+  // so an attribute split over lines is found when any of its lines is added.
+  const hm = members(H);
+  const liftScope = (p) =>
+    p.endsWith(".rs") && (RUST_PROD_ROOTS.some((r) => p.startsWith(r)) || hm.some((m) => p.startsWith(`${m}/src/`))) && !isRustTest(H, p);
+  for (const [p, lines] of added) {
+    if (!lines.length || !liftScope(p)) continue;
+    const code = codeOnly(H.read(p) ?? "", "rs");
+    const test = rustTestLines(code);
+    const addedAt = new Set(lines.map((x) => x.line));
+    for (const m of code.matchAll(LIFT_RE)) {
+      const first = code.slice(0, m.index).split("\n").length;
+      const last = first + (m[0].match(/\n/g) ?? []).length;
+      // `cfg_attr(test, allow(...))` applies to test builds only, where the deny is off anyway.
+      if (/^#!?\[\s*cfg_attr\s*\(\s*test\s*,/.test(m[0])) continue;
+      let hit = 0;
+      for (let k = first; k <= last && !hit; k++) if (addedAt.has(k) && !test.has(k)) hit = k;
+      if (!hit) continue;
+      const shown = (H.read(p) ?? "").split("\n").slice(first - 1, last).join(" ").replace(/\s+/g, " ").trim();
+      add("Rule 8", p, first, `a lint attribute that lifts the unwrap deny was added: ${safe(shown)}`);
     }
   }
 
@@ -713,7 +812,6 @@ export function check({ root, base, head }) {
   for (const f of treeFindings(H, baseline)) (atBase.has(key(f)) ? warnings : findings).push(f);
 
   // Rule 8: the .expect( count per member crate never goes up.
-  const hm = members(H);
   const bCounts = expectCounts(B, members(B));
   const hCounts = expectCounts(H, hm);
   for (const [m, n] of Object.entries(hCounts)) {
@@ -800,6 +898,7 @@ export function selfTest() {
     w("src/shell/mockClient.ts", "export const c = 1;\n");
     w("src-tauri/src/b.rs", "pub fn later() {\n    todo!()\n}\npub fn p() -> u8 {\n    \"1\".parse().expect(\"n\")\n}\n");
     w("kit/src/lib.rs", "pub fn k() {}\n");
+    w("templates/renderer/src/lib.rs", `${deny}#[allow(clippy::unwrap_used)]\npub fn r() {}\n`);
     w("docs/new.md", "# no frontmatter\n");
     w("src-tauri/src/commands/l0.rs", laneSrc(["one", "three"]));
     w("src-tauri/src/a.rs", "/// Data source: x.\n#[tauri::command]\npub fn one() {}\n\n#[tauri::command]\npub fn three() {}\n");
@@ -814,6 +913,7 @@ export function selfTest() {
       ["Rule 1", "src-tauri/src/b.rs", /todo!\(/],
       ["Rule 8", "src-tauri", /expect\( count 0 -> 1/],
       ["Rule 8", "kit/src/lib.rs", /unwrap_used/],
+      ["Rule 8", "templates/renderer/src/lib.rs", /lifts the unwrap deny/],
       ["Rule 5", "docs/new.md", /created, branch, author, status/],
       ["Rule 7", "src-tauri/src/a.rs", /three/],
       ["IPC", "src-tauri/permissions", /three.*ACL/],

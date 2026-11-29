@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "rev": "cd3d62ce5e26534f4da83e5b9129cbcea162789c",
+  "rev": "fcf3d671f73429168340f0181b8ddac34dc6fb72",
   "note": "LQ-WP17 grandfathered names. Lists only shrink (static-ratchets.mjs refuses a PR that grows one). Regenerate with `static-ratchets.mjs baseline --rev <main sha> --out <this file>` and keep only removals.",
   "rule7_grandfathered_commands": [
     "abi_signature_lookup",
@@ -277,6 +277,7 @@
     "hermes_session_open_cloud",
     "hermes_session_open_unattended",
     "hermes_session_send",
+    "hermes_session_steer",
     "hermes_session_stop",
     "hermes_session_tool_result",
     "hermes_setup_check",
