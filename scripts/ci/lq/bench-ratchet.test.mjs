@@ -47,6 +47,17 @@ describe("committed Rule 6 records (release/evidence/chain/<rev12>/bench.json)",
     expect(records.length).toBeGreaterThan(0);
   });
 
+  // Independent review (P1): a bench.md with frontmatter alone was accepted as Rule 6 evidence. Every
+  // evidence dir with a bench.md has the bench.json it renders, with the raw runs check re-parses.
+  it("every bench.md is the rendering of a bench.json with its raw runs", () => {
+    const mds = fs.readdirSync(EVIDENCE).filter((d) => fs.existsSync(path.join(EVIDENCE, d, "bench.md")));
+    expect(mds.length).toBeGreaterThan(0);
+    for (const d of mds) {
+      expect(fs.existsSync(path.join(EVIDENCE, d, "bench.json")), d).toBe(true);
+      expect(fs.existsSync(path.join(EVIDENCE, d, "runs")), d).toBe(true);
+    }
+  });
+
   for (const d of records) {
     it(`${path.basename(d)}: recomputes, renders bench.md byte for byte and passes`, () => {
       const r = ratchet(["check", d]);

@@ -14,7 +14,7 @@ One directory per citrate-chain rev Core ships or considers, named by its first 
 |---|---|---|
 | `source-fingerprint.json` | LQ-WP06, `scripts/ci/lq/consensus-source-fingerprint.py` | which consensus source (class A) and node source (class A plus B) the rev is, independent of git_sha |
 | `agreement-<arch>.json` | LQ-WP07, `lq / chain-agreement` | a node built from the rev agrees with r1007 block hashes to a stated height |
-| `bench.md`, `bench.json` | LQ-WP08, the Rule 6 benchmark ratchet | throughput and latency against the base rev, within the thresholds |
+| `bench.md`, `bench.json`, `runs/` | LQ-WP08, the Rule 6 benchmark ratchet | throughput and latency against the base rev, within the thresholds; `runs/` is the raw citrate-bench output and `progress.txt` the run script wrote, which `bench-ratchet.py check` re-hashes and re-parses into the record |
 
 Every file is a record of a run. A value is never typed in by hand; each JSON names the command
 that recomputes it.

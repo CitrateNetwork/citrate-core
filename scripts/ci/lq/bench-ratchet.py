@@ -23,7 +23,12 @@ Usage:
                                                           -> <out>/bench.json, <out>/bench.md
   bench-ratchet.py check <evidence dir>...                recompute every committed record: the
                                                           medians, the verdict and bench.md must
-                                                          match bench.json; the verdict must pass
+                                                          match bench.json; the verdict must pass;
+                                                          <dir>/runs/ (the raw citrate-bench output,
+                                                          copied there by record) must re-hash and
+                                                          re-parse to the runs; the host must be a
+                                                          benchmark host, base and head two full
+                                                          revs, and every run's counters plausible
   bench-ratchet.py --self-test
 Exit: 0 pass, 1 a threshold or ground-truth failure (or a committed record that does not
 recompute), 2 usage or unusable input (fewer than 3 runs per arm, a summary that does not parse).
@@ -57,6 +62,10 @@ SPEC_METHOD = {"target_tps": 300, "duration_secs": 60, "signers": {64, 256}}
 # Revs whose record may be a baseline (no head arm): the pin the ratchet started from. Any other
 # rev under test needs a compare record against its base.
 BASELINE_REVS = {"68434069de70"}
+# The benchmark host (owner decision 2026-11-28). A record from any other host is refused.
+HOSTS = {"citrate-core-linux-build-2"}
+HEX40 = re.compile(r"^[0-9a-f]{40}$")
+RAW_DIR = "runs"
 HEX64 = re.compile(r"^[0-9a-f]{64}$")
 RUN_FILE = re.compile(r"^bench-(base|head)-(\d+)-r(\d+)\.txt$")
 
@@ -271,8 +280,16 @@ def render_md(rec):
     return "\n".join(L)
 
 
-def write_record(rec, out):
+def write_record(rec, out, runs_dir=None):
+    """bench.json and bench.md, and (from runs_dir) the raw run files and progress.txt in <out>/runs/,
+    which check re-hashes and re-parses."""
     os.makedirs(out, exist_ok=True)
+    if runs_dir is not None:
+        rd = os.path.join(out, RAW_DIR)
+        os.makedirs(rd, exist_ok=True)
+        for name in [r["file"] for r in rec["runs"]] + (["progress.txt"] if os.path.exists(os.path.join(runs_dir, "progress.txt")) else []):
+            with open(os.path.join(runs_dir, name), "rb") as src, open(os.path.join(rd, name), "wb") as dst:
+                dst.write(src.read())
     with open(os.path.join(out, "bench.json"), "w") as f:
         f.write(json.dumps(rec, indent=2) + "\n")
     with open(os.path.join(out, "bench.md"), "w") as f:
@@ -315,6 +332,78 @@ def record_shape_errors(rec):
     return errs
 
 
+def plausibility_errors(rec):
+    """Counters no real run of citrate-bench can produce."""
+    errs = []
+    for r in rec["runs"]:
+        tag = f"run {r.get('arm')} {r.get('signers')} signers round {r.get('round')}"
+        if not (r["included"] <= r["rpc_accepted"] and r["rpc_accepted"] + r["rpc_rejected"] <= r["signed_ok"] <= r["attempted"]):
+            errs.append(f"{tag}: counters out of order (included {r['included']} <= rpc_accepted {r['rpc_accepted']}, "
+                        f"accepted + rejected <= signed_ok {r['signed_ok']} <= attempted {r['attempted']})")
+        if r["included_tps"] > r["target_tps"] * 1.05:
+            errs.append(f"{tag}: included tx/s {r['included_tps']} is above the offered {r['target_tps']} (+5%)")
+        if r["included_tps"] * r["duration_secs"] > r["included"] * 1.01:
+            errs.append(f"{tag}: included tx/s {r['included_tps']} is above included / duration ({r['included']} / {r['duration_secs']} s)")
+        offered = r["target_tps"] * r["duration_secs"]
+        if abs(r["attempted"] - offered) > 0.05 * offered:
+            errs.append(f"{tag}: attempted {r['attempted']} is not the offered rate x duration ({offered}, +-5%)")
+    return errs
+
+
+def provenance_errors(rec):
+    """Where the record says it came from: the benchmark host, full revs, two different revs."""
+    errs = []
+    if rec.get("host") not in HOSTS:
+        errs.append(f"host '{rec.get('host')}' is not a benchmark host ({', '.join(sorted(HOSTS))})")
+    for arm in ("base", "head"):
+        b = rec.get(arm)
+        if b is not None and not HEX40.match(str(b.get("rev", ""))):
+            errs.append(f"{arm} rev is not a full 40-hex rev")
+    if rec.get("head") is not None and rec["head"].get("rev") == (rec.get("base") or {}).get("rev"):
+        errs.append("base and head are the same rev: a compare record needs two")
+    return errs
+
+
+def raw_errors(d, rec):
+    """The committed raw citrate-bench output in <d>/runs/: every listed run is there with its sha256,
+    parses to the record's counters, and the start loads are progress.txt's."""
+    rd = os.path.join(d, RAW_DIR)
+    if not os.path.isdir(rd):
+        return [f"{RAW_DIR}/ (the raw citrate-bench output, committed with the record) is missing"]
+    errs = []
+    listed = {r["file"] for r in rec["runs"]}
+    extra = sorted(n for n in os.listdir(rd) if RUN_FILE.match(n) and n not in listed)
+    if extra:
+        errs.append(f"{RAW_DIR}/ has run files the record does not list: {', '.join(extra)}")
+    loads = start_loads(rd)
+    for r in rec["runs"]:
+        name = r["file"]
+        if name != f"bench-{r['arm']}-{r['signers']}-r{r['round']}.txt":
+            errs.append(f"run {name}: the file name is not bench-<arm>-<signers>-r<round>.txt for this run")
+            continue
+        p = os.path.join(rd, name)
+        if not os.path.isfile(p):
+            errs.append(f"{RAW_DIR}/{name} is missing")
+            continue
+        raw = open(p, "rb").read()
+        if hashlib.sha256(raw).hexdigest() != r["file_sha256"]:
+            errs.append(f"the sha256 of {RAW_DIR}/{name} is not the record's file_sha256")
+            continue
+        try:
+            parsed = parse_summary(raw.decode("utf-8", "replace"))
+        except Bad as e:
+            errs.append(f"{RAW_DIR}/{name}: {e}")
+            continue
+        diff = sorted(k for k, v in parsed.items() if r.get(k) != v)
+        if diff:
+            errs.append(f"run {name} differs from its raw file in {', '.join(diff)}")
+        ld = loads.get((r["arm"], r["signers"], r["round"]))
+        got = (r["start_load"], r["start_others"]) if "start_load" in r or "start_others" in r else None
+        if got != ld:
+            errs.append(f"run {name}: start load {got} is not {RAW_DIR}/progress.txt's {ld}")
+    return errs
+
+
 def check_dir(d):
     """Errors for one committed evidence dir (empty when it recomputes and passes)."""
     try:
@@ -340,6 +429,7 @@ def check_dir(d):
     if rec.get("thresholds") != THRESHOLDS:
         errs.append(f"{d}: thresholds are not the ratchet's")
     errs += [f"{d}: {e}" for e in shape]
+    errs += [f"{d}: {e}" for e in provenance_errors(rec) + plausibility_errors(rec) + raw_errors(d, rec)]
     rev12 = os.path.basename(os.path.normpath(d))
     want = (rec.get("head") or rec.get("base") or {}).get("rev", "")
     if not want.startswith(rev12):
@@ -374,7 +464,7 @@ def main(argv=None):
         if a.cmd == "record":
             meta = json.load(open(os.path.join(a.runs, "meta.json")))
             rec = build_record(meta, load_runs(a.runs))
-            write_record(rec, a.out)
+            write_record(rec, a.out, a.runs)
             print(f"bench-ratchet: {rec['verdict']['kind']} {'pass' if rec['verdict']['pass'] else 'FAIL'}; wrote {a.out}/bench.json, bench.md")
             for f in rec["verdict"]["failures"]:
                 print(f"bench-ratchet: {f}", file=sys.stderr)
@@ -471,15 +561,56 @@ def self_test():
         for i in range(3):
             for n in (4, 8):
                 open(os.path.join(runs_dir, f"bench-base-{n}-r{i}.txt"), "w").write(summary_text(signers=n, tps=280.0 + i))
-        meta = {"created": "2026-11-28", "host": "h", "host_spec": "16 vCPU", "toolchain": "rustc 1.96.0",
+        meta = {"created": "2026-11-28", "host": "citrate-core-linux-build-2", "host_spec": "16 vCPU", "toolchain": "rustc 1.96.0",
                 "base": {"rev": "68434069de707e8454a1313a1f2e20ba449300f5", "sha256": "a" * 64}, "head": None,
                 "method": {"target_tps": 300, "duration_secs": 60, "per_signer_max_inflight": 16, "cooldown_secs": 300,
                            "nofile": 65536, "order": "r0..r2, signers 4 then 8", "bench_rev": "x", "bench_sha256": "b" * 64,
                            "deviation": "self-test fixture: 4 and 8 signers"}}
         json.dump(meta, open(os.path.join(runs_dir, "meta.json"), "w"))
         rec = build_record(meta, load_runs(runs_dir))
-        write_record(rec, out)
+        write_record(rec, out, runs_dir)
         expect("record then check passes", check_dir(out) == [])
+        expect("record copies the raw runs next to the record", sorted(os.listdir(os.path.join(out, "runs"))) == sorted(r["file"] for r in rec["runs"]))
+        # Independent review (P1): check proves the record against its raw citrate-bench output and
+        # refuses records no real run of the method on the benchmark host could produce.
+        def raw_case(name, edit, want):
+            t = os.path.join(d, "raw", name, "68434069de70")
+            write_record(rec, t, runs_dir)
+            edit(t)
+            errs = check_dir(t)
+            expect(name, any(want in e for e in errs))
+        raw_case("check refuses a record without its raw runs", lambda t: __import__("shutil").rmtree(os.path.join(t, "runs")), "raw citrate-bench output")
+        raw_case("check refuses a run whose raw file was edited",
+                 lambda t: open(os.path.join(t, "runs", "bench-base-4-r0.txt"), "a").write("x\n"), "sha256 of runs/bench-base-4-r0.txt")
+        raw_case("check refuses a raw run file the record does not list",
+                 lambda t: open(os.path.join(t, "runs", "bench-base-4-r9.txt"), "w").write(summary_text(signers=4)), "does not list")
+
+        def json_edit(fn):
+            def go(t):
+                j = json.load(open(os.path.join(t, "bench.json")))
+                fn(j)
+                j["medians"] = summarize(j["runs"])
+                j["verdict"] = verdict(j["runs"], j["medians"])
+                json.dump(j, open(os.path.join(t, "bench.json"), "w"))
+                open(os.path.join(t, "bench.md"), "w").write(render_md(j))
+            return go
+        raw_case("check refuses a run whose fields differ from its raw file",
+                 json_edit(lambda j: j["runs"][0].update(included_tps=j["runs"][0]["included_tps"] + 5)), "differs from its raw file")
+        raw_case("check refuses a host outside the benchmark host list", json_edit(lambda j: j.update(host="anything-at-all")), "host")
+        raw_case("check refuses a start load that is not the raw progress.txt",
+                 json_edit(lambda j: j["runs"][0].update(start_load="0.00 0.00 0.00", start_others=0)), "start load")
+
+        def plaus(**kw):
+            r0 = run("base", 0)
+            r0.update(kw)
+            return plausibility_errors({"runs": [r0]})
+        expect("plausible: a real run's counters pass", plausibility_errors({"runs": [run("base", 0, tps=282.0)]}) == [])
+        expect("implausible: included above attempted", any("included" in e for e in plaus(included=18002, mined_nonce_delta_total=18002)))
+        expect("implausible: included tx/s above the offered rate", any("offered" in e for e in plaus(included_tps=320.0)))
+        expect("implausible: included tx/s above included / duration", any("included / duration" in e for e in plaus(included=9000, rpc_accepted=9000, mined_nonce_delta_total=9000, included_tps=282.0)))
+        expect("implausible: attempted far from the offered rate x duration", any("attempted" in e for e in plaus(attempted=1000, signed_ok=1000, rpc_accepted=1000, included=1000, mined_nonce_delta_total=1000, included_tps=10.0)))
+        cmp = dict(rec, head={"rev": rec["base"]["rev"], "sha256": "c" * 64})
+        expect("check refuses a compare record whose base and head are the same rev", any("same rev" in e for e in provenance_errors(cmp)))
         expect("bench.md has Rule-5 frontmatter", open(os.path.join(out, "bench.md")).read().startswith(
             "---\ncreated: 2026-11-28\nbranch: feat/v60-lq-wp08-bench-ratchet\nauthor: Larry Klosowski\nstatus: "))
         md = open(os.path.join(out, "bench.md")).read()
@@ -553,7 +684,7 @@ def self_test():
         md2 = render_md(rec2)
         expect("bench.md does not claim an idle host when a run started next to other builds",
                "nothing else running" not in md2 and "other cargo/rustc processes at the start of 1 of 6 runs" in md2)
-        write_record(rec2, out)
+        write_record(rec2, out, runs_dir)
         expect("a record with start loads still recomputes", check_dir(out) == [])
         os.remove(os.path.join(runs_dir, "progress.txt"))
         os.remove(os.path.join(runs_dir, "bench-base-8-r2.txt"))
