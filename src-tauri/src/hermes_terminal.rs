@@ -21,6 +21,13 @@
 //! **Applies at once.** Changing the switch restarts a running Hermes so the next conversation
 //! has (or no longer has) the tool; a stopped Hermes picks it up when it starts.
 //!
+//! **HIC levels (L2-WP04).** This file stays the HIC-1 switch: the sidecar's `shell_run` follows
+//! `enabled` and nothing else. [`hermes_terminal_get`] also reports `hicLevel`, the level a new
+//! agent session runs at (`crate::lanes::l2::hic::store`), so Settings can show the two together.
+//! At HIC-2 and HIC-3 terminal commands inside the workspace become part of the level once the
+//! sidecar consults it (L2-WP07); until then `enabled` alone decides, and the view never claims
+//! more. `hermes_terminal_set` keeps working until L3 removes it from the UI.
+//!
 //! Nothing here runs a command, signs or holds a key (Rule 3); the env carries only `1` or empty.
 
 use std::path::{Path, PathBuf};
@@ -101,6 +108,9 @@ pub struct TerminalStatus {
     /// True when a running Hermes was restarted to apply the change.
     pub restarted: bool,
     pub load_error: Option<String>,
+    /// The HIC level a new agent session runs at (L2-WP04); `None` when not looked up.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hic_level: Option<crate::lanes::l2::hic::level::HicLevel>,
 }
 
 /// Store `enabled` and, when it changed, run `restart` (which restarts Hermes only if it is
@@ -120,6 +130,7 @@ pub fn apply(
                 enabled,
                 restarted: false,
                 load_error: None,
+                hic_level: None,
             });
         }
     }
@@ -141,6 +152,7 @@ pub fn apply(
         enabled,
         restarted,
         load_error: None,
+        hic_level: None,
     })
 }
 
@@ -165,16 +177,21 @@ fn hermes_dir<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Result<PathBuf, S
 pub async fn hermes_terminal_get(app: tauri::AppHandle) -> Result<TerminalStatus, String> {
     crate::blocking::off_main(move || {
         let dir = hermes_dir(&app)?;
+        let hic_level = crate::lanes::l2::hic::store::LevelStore::for_app(&app)
+            .ok()
+            .map(|s| crate::lanes::l2::hic::ipc::level_view(&s, None).level);
         Ok(match load(&dir) {
             Ok(s) => TerminalStatus {
                 enabled: s.enabled,
                 restarted: false,
                 load_error: None,
+                hic_level,
             },
             Err(e) => TerminalStatus {
                 enabled: false,
                 restarted: false,
                 load_error: Some(e),
+                hic_level,
             },
         })
     })
