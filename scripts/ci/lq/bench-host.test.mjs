@@ -116,7 +116,7 @@ describe("signer keys are shredded on every exit path", () => {
     const abort = op.slice(op.indexOf("abort() {"), op.indexOf("\n}\n", op.indexOf("abort() {")));
     expect(abort).toMatch(/kill -TERM/);
     expect(abort).toMatch(/keys-\*/);
-    const failed = op.slice(op.indexOf('if ssh_ "test -e $W/FAILED"'));
+    const failed = op.slice(op.indexOf('if ssh_ "test -e $W/FAILED || test ! -e $W/DONE"'));
     expect(failed.slice(0, failed.indexOf("exit 1"))).toMatch(/shred -u/);
   });
 });
@@ -151,13 +151,69 @@ describe("the funding helper's packages are hash-pinned", () => {
     expect(op).toMatch(/pip install -q --require-hashes --only-binary=:all: --no-deps -r \$W\/bench-requirements\.txt/);
     expect(op).not.toMatch(/pip install[^\n]*==/);
     expect(op).toMatch(/scp -q [^\n]*"\$here\/bench-requirements\.txt"/);
-    // The venv is keyed by the file's hash, so a venv filled by an earlier, unpinned install is never reused.
-    expect(op).toMatch(/VENV=\/root\/swarm\/lq-bench-venv-\$\{REQ_SHA:0:12\}/);
+    // The venv is fresh per run (in $W), so nothing an earlier install left is reused.
+    expect(op).toMatch(/VENV=\$W\/venv/);
   });
 
   it("bench-host.sh copies the shared library next to the run script", () => {
     const op = fs.readFileSync(path.join(here, "bench-host.sh"), "utf8");
     expect(op).toMatch(/scp -q [^\n]*"\$here\/bench-host-lib\.sh"/);
     expect(spawnSync("bash", ["-n", LIB]).status).toBe(0);
+  });
+});
+
+// Independent review (P2, P3): one benchmark at a time on the host (a host-wide lock, and the idle
+// check sees another run's nodes), the operator never waits forever on a run that died without a
+// verdict, each node binary is re-hashed before it starts, the venv is fresh per run, and a refused
+// open-file limit fails the run instead of being recorded as 65536.
+describe("one run at a time, and no silent hangs or substitutions", () => {
+  const run = () => fs.readFileSync(path.join(here, "bench-host-run.sh"), "utf8");
+  const op = () => fs.readFileSync(path.join(here, "bench-host.sh"), "utf8");
+
+  it("bench-host-run.sh holds a host-wide lock for the whole run", () => {
+    expect(run()).toMatch(/^exec 9> ?\/root\/swarm\/lq-bench\.lock$/m);
+    expect(run()).toMatch(/^flock -n 9 \|\| fail "another Rule 6 run holds \/root\/swarm\/lq-bench\.lock"$/m);
+    expect(run().indexOf("flock -n 9")).toBeLessThan(run().indexOf("cargo build"));
+  });
+
+  it("the idle check counts another run's nodes and harness", () => {
+    expect(op()).toMatch(/pgrep -c -x 'cargo\|rustc\|citrate\|citrate-bench\|citrate-base\|citrate-head'/);
+    expect(op()).toMatch(/pgrep -c -f '\[b\]ench-host-run\.sh'/);
+  });
+
+  it("a run that exits without DONE writes FAILED, and the operator stops polling a dead run", () => {
+    const fn = run().slice(run().indexOf("on_exit() {"), run().indexOf("\n}\n", run().indexOf("on_exit() {")));
+    expect(fn).toMatch(/\[ -e "\$W\/DONE" \] \|\| \[ -e "\$W\/FAILED" \] \|\| echo "FAILED: the run exited/);
+    expect(op()).toMatch(/kill -0 \\\$\(cat \$W\/run\.pid\)/);
+  });
+
+  it("each node binary is re-hashed against sha256.txt before it starts", () => {
+    const body = run().slice(run().indexOf("one_run() {"));
+    const verify = body.indexOf('verify_binary "$W/citrate-$arm"');
+    expect(verify).toBeGreaterThan(0);
+    expect(verify).toBeLessThan(body.indexOf('"$W/citrate-$arm" --data-dir'));
+    expect(body.indexOf('verify_binary "$W/citrate-bench"')).toBeLessThan(body.indexOf('"$W/citrate-bench" bench'));
+  });
+
+  it("verify_binary passes on the recorded hash and fails on any other", () => {
+    const d = sandbox("");
+    fs.writeFileSync(path.join(d, "citrate-base"), "bytes\n");
+    const sum = spawnSync("bash", ["-c", `cd "${d}" && (sha256sum citrate-base 2>/dev/null || shasum -a 256 citrate-base)`], { encoding: "utf8" }).stdout;
+    fs.writeFileSync(path.join(d, "sha256.txt"), sum);
+    expect(lib(d, `W="${d}"; verify_binary "${d}/citrate-base"`).status).toBe(0);
+    fs.writeFileSync(path.join(d, "citrate-base"), "other\n");
+    const r = lib(d, `W="${d}"; verify_binary "${d}/citrate-base"`);
+    expect(r.status).toBe(1);
+    expect(r.stderr).toMatch(/citrate-base changed since it was built/);
+  });
+
+  it("the venv is created fresh in the run's workdir", () => {
+    expect(op()).toMatch(/^VENV=\$W\/venv$/m);
+    expect(op()).toMatch(/ssh_ "python3 -m venv \$VENV && /);
+    expect(op()).not.toMatch(/lq-bench-venv/);
+  });
+
+  it("a refused open-file limit fails the run", () => {
+    expect(run()).toMatch(/ulimit -n \$NOFILE \|\| \{ echo "bench: cannot raise the open-file limit to \$NOFILE/);
   });
 });

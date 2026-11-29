@@ -28,11 +28,17 @@ stop_node() {
 on_exit() {
   stop_node
   shred_keys "$W"
+  # A run that ends without a verdict (a signal, an error) still leaves one, so the operator's
+  # poll ends.
+  [ -e "$W/DONE" ] || [ -e "$W/FAILED" ] || echo "FAILED: the run exited before it finished (signal or error)" > "$W/FAILED"
 }
 trap on_exit EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 fail() { echo "FAILED: $*" | tee "$W/FAILED" >&2; exit 1; }
+# One Rule 6 run at a time on the host, for the whole run (builds included).
+exec 9>/root/swarm/lq-bench.lock
+flock -n 9 || fail "another Rule 6 run holds /root/swarm/lq-bench.lock"
 # shellcheck disable=SC1090
 source ~/.cargo/env
 export CARGO_TARGET_DIR=$W/target CARGO_INCREMENTAL=0
@@ -54,7 +60,9 @@ one_run() { # arm signers round
   local arm=$1 s=$2 r=$3 tag="$1-$2-r$3"
   local data; data=$(mktemp -d "$W/devnet-$tag.XXXX")
   local keys=$W/keys-$tag.txt
-  ulimit -n $NOFILE
+  ulimit -n $NOFILE || { echo "bench: cannot raise the open-file limit to $NOFILE" >&2; return 1; }
+  # The binaries are the ones built for this run (sha256.txt), unchanged since.
+  verify_binary "$W/citrate-$arm" && verify_binary "$W/citrate-bench" || return 1
   # Nothing may already listen on the run's ports: a node left behind or another job's would answer
   # in place of this run's node.
   assert_port_free $PORT && assert_port_free $((PORT + 12000)) || return 1

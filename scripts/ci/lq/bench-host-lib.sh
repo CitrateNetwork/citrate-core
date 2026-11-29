@@ -37,6 +37,19 @@ assert_port_ours() {
   fi
 }
 
+# Fails unless binary $1 still has the sha256 recorded for it in $W/sha256.txt at build time (the
+# host is shared; nothing may swap a binary between the build and a run).
+verify_binary() {
+  local name want got
+  name=$(basename "$1")
+  want=$(awk -v f="$name" '$2 == f { print $1 }' "$W/sha256.txt" 2>/dev/null)
+  got=$( (sha256sum "$1" 2>/dev/null || shasum -a 256 "$1" 2>/dev/null) | cut -d' ' -f1)
+  if [ -z "$want" ] || [ "$got" != "$want" ]; then
+    echo "bench: $name changed since it was built (sha256 ${got:-unreadable}, recorded ${want:-none})" >&2
+    return 1
+  fi
+}
+
 # Removes every throwaway signer key file (keys-*) in workdir $1, overwriting it first.
 shred_keys() {
   local f

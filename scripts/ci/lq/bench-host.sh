@@ -17,10 +17,6 @@
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd); repo=$(cd "$here/../../.." && pwd)
 HOST=citrate-core-linux-build-2 WAIT=0 ROUNDS=3 SIGNERS="64 256" CHAIN="" BASE="" HEAD=""
-# The funding helper's packages: hash-pinned wheels only (bench-requirements.txt), into a venv keyed
-# by that file's hash, so a venv an earlier unpinned install filled is never reused.
-REQ_SHA=$( (sha256sum "$here/bench-requirements.txt" 2>/dev/null || shasum -a 256 "$here/bench-requirements.txt") | cut -d' ' -f1)
-VENV=/root/swarm/lq-bench-venv-${REQ_SHA:0:12}
 usage() { sed -n '12,16p' "$0" >&2; exit 2; }
 while [ $# -gt 0 ]; do
   case $1 in
@@ -36,19 +32,23 @@ done
 # A host name or ssh alias only: never an option (-o...), a user, a port, a path or shell text, since
 # it reaches ssh and scp as an argument.
 [[ $HOST =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,252}$ ]] || { echo "bench-host: --host must be a host name or ssh alias (letters, digits, '.', '_', '-')" >&2; exit 2; }
-[[ $REQ_SHA =~ ^[0-9a-f]{64}$ ]] || { echo "bench-host: cannot hash bench-requirements.txt" >&2; exit 2; }
+[ -s "$here/bench-requirements.txt" ] || { echo "bench-host: scripts/ci/lq/bench-requirements.txt is missing" >&2; exit 2; }
 [ ! -e "$HOME/citrate-swarm/PAUSE" ] || { echo "bench-host: PAUSE is set; not starting" >&2; exit 2; }
 res() { git -C "$CHAIN" rev-parse --verify --quiet "$1^{commit}" || { echo "bench-host: $CHAIN has no rev $1" >&2; exit 2; }; }
 BASE=$(res "$BASE"); [ -z "$HEAD" ] || HEAD=$(res "$HEAD")
 UNDER=${HEAD:-$BASE}; ID=lq-bench-${BASE:0:12}${HEAD:+-${HEAD:0:12}}-$(date -u +%Y%m%dT%H%M%SZ)
 W=/root/swarm/$ID; LOCAL=$repo/.bench-runs/$ID
+# The funding helper's packages: hash-pinned wheels only (bench-requirements.txt), into a venv made
+# fresh for this run, so nothing an earlier install left is reused.
+VENV=$W/venv
 ssh_() { ssh -o BatchMode=yes "$HOST" "$@"; }
 
 # The host must have room and be idle at the start (a shared host can get busy mid-run; each run's
 # start load is recorded in progress.txt and carried into the record).
 ssh_ 'test ! -e /root/DISK_LOW' || { echo "bench-host: $HOST has /root/DISK_LOW" >&2; exit 2; }
 # --wait-idle <minutes>: poll every minute until the host is idle, up to that long.
-busy() { ssh_ "pgrep -c -x 'cargo|rustc|citrate|citrate-bench' || true"; }
+# Builds, nodes (another run's citrate-base/head included) and another run's harness all count.
+busy() { ssh_ "a=\$(pgrep -c -x 'cargo|rustc|citrate|citrate-bench|citrate-base|citrate-head'); b=\$(pgrep -c -f '[b]ench-host-run.sh'); echo \$(( \${a:-0} + \${b:-0} ))"; }
 busy=$(busy); waited=0
 while [ "$busy" != 0 ] && [ "$waited" -lt "$WAIT" ]; do sleep 60; waited=$((waited + 1)); busy=$(busy); done
 [ "$busy" = 0 ] || { echo "bench-host: $HOST is busy ($busy cargo/rustc/citrate processes); Rule 6 needs it idle" >&2; exit 2; }
@@ -56,7 +56,7 @@ while [ "$busy" != 0 ] && [ "$waited" -lt "$WAIT" ]; do sleep 60; waited=$((wait
 echo "bench-host: $ID on $HOST (base ${BASE:0:12}${HEAD:+, head ${HEAD:0:12}}; $ROUNDS rounds; signers $SIGNERS)"
 ssh_ "mkdir -p $W"
 scp -q "$here/bench-requirements.txt" "$HOST:$W/"
-ssh_ "{ test -x $VENV/bin/python || python3 -m venv $VENV; } && $VENV/bin/pip install -q --require-hashes --only-binary=:all: --no-deps -r $W/bench-requirements.txt"
+ssh_ "python3 -m venv $VENV && $VENV/bin/pip install -q --require-hashes --only-binary=:all: --no-deps -r $W/bench-requirements.txt"
 git -C "$CHAIN" archive --format=tar "$BASE" | ssh_ "mkdir -p $W/src-base && tar -x -C $W/src-base"
 [ -z "$HEAD" ] || git -C "$CHAIN" archive --format=tar "$HEAD" | ssh_ "mkdir -p $W/src-head && tar -x -C $W/src-head"
 scp -q "$here/bench-host-run.sh" "$here/bench-host-lib.sh" "$here/bench-fund.py" "$HOST:$W/"
@@ -72,13 +72,14 @@ trap abort INT TERM
 # setsid: the run is its own process group, so the abort above stops the node and the bench with it.
 ssh_ "setsid nohup bash $W/bench-host-run.sh $W $ROUNDS '$SIGNERS' $VENV/bin/python > $W/run.log 2>&1 < /dev/null & echo \$! > $W/run.pid"
 echo "bench-host: started; polling $HOST:$W (builds then runs; about 1 h for 2 arms x 3 rounds x 2 signer counts)"
-while ! ssh_ "test -e $W/DONE || test -e $W/FAILED"; do sleep 60; ssh_ "tail -1 $W/progress.txt 2>/dev/null" || true; done
+# Until a verdict, or until the run is gone (it then has no DONE, which counts as a failure).
+while ! ssh_ "test -e $W/DONE || test -e $W/FAILED || ! kill -0 \$(cat $W/run.pid) 2>/dev/null"; do sleep 60; ssh_ "tail -1 $W/progress.txt 2>/dev/null" || true; done
 
 mkdir -p "$LOCAL"
 scp -q "$HOST:$W/runs/*" "$HOST:$W/sha256.txt" "$HOST:$W/toolchain.txt" "$HOST:$W/progress.txt" "$LOCAL/" 2>/dev/null || true
 scp -q "$HOST:$W/host_spec.txt" "$HOST:$W/DONE" "$LOCAL/" 2>/dev/null || true
-if ssh_ "test -e $W/FAILED"; then
-  ssh_ "cat $W/FAILED; tail -20 $W/run.log"
+if ssh_ "test -e $W/FAILED || test ! -e $W/DONE"; then
+  ssh_ "cat $W/FAILED 2>/dev/null || echo 'FAILED: the run is gone without a verdict'; tail -20 $W/run.log"
   ssh_ "for f in $W/keys-*; do test -e \$f && shred -u \$f; done; rm -rf $W/target $W/src-base $W/src-head $W/devnet-*"
   echo "bench-host: the host run failed; partial results in $LOCAL; logs left in $HOST:$W" >&2
   exit 1
