@@ -113,6 +113,26 @@ describe("control-level card", () => {
     act(() => root.unmount());
   });
 
+  it("a_confirm_reply_it_cannot_read_keeps_the_chooser_open", async () => {
+    vi.spyOn(bridge.hic, "defaultGet").mockResolvedValue(view());
+    vi.spyOn(bridge.hic, "defaultSetPrepare").mockResolvedValue({ id: "c2", from: "1", to: "0", expiresAtMs: Date.now() + 1000, consequences: ["Reads only.", "Reads only."] });
+    vi.spyOn(bridge.hic, "defaultSetConfirm").mockResolvedValue({ answered: "yes" } as unknown as HicDefaultView);
+    if (controlLevelCard.action.kind !== "modal") throw new Error("modal expected");
+    const Body = controlLevelCard.action.body;
+    const onClose = vi.fn();
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    await act(async () => root.render(<Body onClose={onClose} />));
+    const click = async (label: RegExp) => act(async () => [...host.querySelectorAll("button")].find((b) => label.test(b.textContent ?? ""))?.click());
+    await click(/Review/);
+    await click(/Confirm/);
+    expect(onClose).not.toHaveBeenCalled();
+    expect(host.querySelector('[role="alert"]')?.textContent).toMatch(/could not be read/);
+    expect(controlLevelSlice.get().view?.answered).toBe(false);
+    act(() => root.unmount());
+  });
+
   it("a_refused_change_says_so_and_saves_nothing", async () => {
     vi.spyOn(bridge.hic, "defaultGet").mockResolvedValue(view());
     vi.spyOn(bridge.hic, "defaultSetPrepare").mockRejectedValue(new Error("level 3 needs an enforced sandbox"));

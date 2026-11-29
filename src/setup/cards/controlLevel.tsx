@@ -104,7 +104,10 @@ function ControlLevelBody({ onClose }: { onClose: () => void }) {
   const confirm = () =>
     run(async () => {
       if (!pending) return;
-      store(await bridge.hic.defaultSetConfirm(pending.id), Date.now());
+      const raw = await bridge.hic.defaultSetConfirm(pending.id);
+      // A reply this build cannot read keeps the chooser open with the reason, never "done".
+      if (!parseHicDefaultView(raw)) throw new Error("its reply could not be read");
+      store(raw, Date.now());
       onClose();
     });
   return (
@@ -115,8 +118,8 @@ function ControlLevelBody({ onClose }: { onClose: () => void }) {
             From {levelName(pending.from)} to {levelName(pending.to)}. Core says this changes:
           </p>
           <ul style={{ margin: 0, paddingLeft: 18, fontSize: 12.5 }}>
-            {pending.consequences.map((c) => (
-              <li key={c}>{c}</li>
+            {pending.consequences.map((c, i) => (
+              <li key={i}>{c}</li>
             ))}
           </ul>
           <p style={{ margin: 0, fontSize: 12, color: "var(--tx-2)" }}>Confirm within two minutes, or review it again.</p>
