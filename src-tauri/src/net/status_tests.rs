@@ -202,11 +202,51 @@ fn a_tailnet_that_is_not_running_is_not_the_link() {
 fn a_cgnat_lan_address_without_tailscale_is_a_lan_link_not_a_tailnet() {
     let s = build(reading(
         TailscaleReport::not_installed(),
-        Some("100.96.0.4"),
+        Some("100.70.0.4"),
         mesh_off(),
     ));
+    // CGNAT outside WARP's range (100.96.0.0/12 is WARP: see the WARP tests) and not Tailscale's.
     assert_eq!(s.link, LinkKind::Lan);
-    assert_eq!(s.private_addrs, vec!["100.96.0.4"]);
+    assert_eq!(s.private_addrs, vec!["100.70.0.4"]);
+}
+
+#[test]
+fn a_warp_address_on_the_primary_route_is_the_warp_link() {
+    let s = build(reading(
+        TailscaleReport::not_installed(),
+        Some("100.100.12.7"),
+        mesh_on(),
+    ));
+    assert_eq!(s.link, LinkKind::Warp);
+    assert_eq!(
+        s.warp,
+        WarpView {
+            present: true,
+            ips: vec!["100.100.12.7".to_string()]
+        }
+    );
+    assert!(s.note.contains("WARP"), "{}", s.note);
+    // Still never post-quantum.
+    assert_eq!(s.mesh_link_security, LinkSecurity::ClassicalE2e);
+}
+
+#[test]
+fn a_tailscale_address_in_the_warp_range_is_tailnet_not_warp() {
+    let s = build(reading(
+        ts(TsState::Running, &["100.101.102.103"]),
+        Some("192.168.1.20"),
+        mesh_off(),
+    ));
+    assert_eq!(s.link, LinkKind::TailnetOwn);
+    assert!(!s.warp.present);
+    // Tailscale stopped: its address is still Tailscale's, never reported as WARP.
+    let s = build(reading(
+        ts(TsState::Stopped, &["100.101.102.103"]),
+        Some("100.101.102.103"),
+        mesh_off(),
+    ));
+    assert!(!s.warp.present);
+    assert_eq!(s.link, LinkKind::Lan);
 }
 
 #[test]

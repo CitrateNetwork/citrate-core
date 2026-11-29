@@ -15,8 +15,9 @@
 //! - The member's link choice (`net_choose_link`, L7-WP08) does not exist, so `link` is the best
 //!   private link this machine has: its own tailnet when Tailscale is running with an address,
 //!   else the local network, else `none`.
-//! - Cloudflare WARP detection is L7-WP17. Until then `warp.present` is `false`, and a WARP
-//!   address (inside 100.64.0.0/10) counts as a local-network address here.
+//! - Cloudflare WARP (L7-WP17 part a, `net::warp`): an address in WARP's default device range that
+//!   Tailscale does not claim is a WARP address; `warp.present` says whether one is among this
+//!   machine's addresses. A custom WARP range, or WARP off the primary route, is not seen yet.
 //! - The PQ session layer (L7-WP12, L9) is not on any link, so the mesh is never reported as
 //!   post-quantum: `classify` with `PqState::Missing`.
 //!
@@ -119,8 +120,18 @@ pub(crate) fn build(r: NetReading) -> NetStatus {
             .iter()
             .any(|t| t.parse::<IpAddr>().ok() == Some(*ip))
     };
+    // Every address Tailscale reports as its own, in any state: WARP's range overlaps Tailscale's.
+    let tailscale_ips: Vec<IpAddr> = r
+        .tailscale
+        .self_ips
+        .iter()
+        .filter_map(|s| s.parse().ok())
+        .collect();
+    let warp = super::warp::warp_view(&addrs, &tailscale_ips);
     let link = if addrs.iter().any(from_tailscale) {
         LinkKind::TailnetOwn
+    } else if warp.present {
+        LinkKind::Warp
     } else if !addrs.is_empty() {
         // Every address here is on a private range (`private_listen_addrs`).
         LinkKind::Lan
@@ -136,6 +147,10 @@ pub(crate) fn build(r: NetReading) -> NetStatus {
         LinkKind::TailnetOwn => "This machine is on your tailnet (Tailscale), a private link to \
             your other machines on it."
             .to_string(),
+        LinkKind::Warp => "This machine is on Cloudflare WARP. Your other machines in the same \
+            Zero Trust organization can reach it when the organization allows device-to-device \
+            traffic."
+            .to_string(),
         LinkKind::Lan => "This machine has a local network address only. Machines on other \
             networks need a private link such as Tailscale."
             .to_string(),
@@ -145,7 +160,7 @@ pub(crate) fn build(r: NetReading) -> NetStatus {
         link,
         tailscale: r.tailscale,
         tailscale_via: r.via,
-        warp: WarpView::default(),
+        warp,
         private_addrs: addrs.iter().map(IpAddr::to_string).collect(),
         pairing_port: crate::fleet::PAIRING_PORT,
         mesh: r.mesh,
