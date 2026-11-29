@@ -106,8 +106,7 @@ describe("group thread auto-follow", () => {
   type ResizeEntry = { callback: ResizeObserverCallback; elements: Set<Element>; observer: FakeResizeObserver };
   const scrollProperties: ScrollProperty[] = ["scrollHeight", "clientHeight", "scrollTop"];
   const resizeEntries: ResizeEntry[] = [];
-  const revealedMessageRefs: string[] = [];
-  const revealedMessageIdentities: string[] = [];
+  const revealedMessageTokens: string[] = [];
   const messageScrollTops = new Map<string, number>();
   let geometry: { scrollHeight: number; clientHeight: number; scrollTop: number };
   let originalDescriptors: Record<ScrollProperty, PropertyDescriptor | undefined>;
@@ -141,8 +140,7 @@ describe("group thread auto-follow", () => {
 
   beforeEach(() => {
     resizeEntries.length = 0;
-    revealedMessageRefs.length = 0;
-    revealedMessageIdentities.length = 0;
+    revealedMessageTokens.length = 0;
     messageScrollTops.clear();
     geometry = { scrollHeight: 1_000, clientHeight: 400, scrollTop: 0 };
     originalResizeObserver = Object.getOwnPropertyDescriptor(globalThis, "ResizeObserver");
@@ -151,12 +149,10 @@ describe("group thread auto-follow", () => {
     Object.defineProperty(HTMLElement.prototype, "scrollIntoView", {
       configurable: true,
       value(this: HTMLElement) {
-        const ref = this.dataset.messageRef;
-        const identity = this.dataset.messageIdentity;
-        if (ref) revealedMessageRefs.push(ref);
-        if (identity) revealedMessageIdentities.push(identity);
-        if (!ref && !identity) return;
-        const top = (identity ? messageScrollTops.get(identity) : undefined) ?? (ref ? messageScrollTops.get(ref) : undefined);
+        const token = this.dataset.messageToken;
+        if (!token) return;
+        revealedMessageTokens.push(token);
+        const top = messageScrollTops.get(token);
         if (top !== undefined) geometry.scrollTop = top;
       },
     });
@@ -205,6 +201,7 @@ describe("group thread auto-follow", () => {
   const threadViewport = () => host.querySelector("[data-testid=group-thread]") as HTMLDivElement;
   const jumpControl = () => host.querySelector('button[aria-label="Jump to newest messages"]') as HTMLButtonElement | null;
   const message = (id: string, body: string, groupId = GROUP.id): GroupMessage => ({ id, groupId, sender: DANA, body, ts: Number(id.replace(/\D/g, "")) || 1 });
+  const messageToken = (value: GroupMessage, occurrence = 0) => `${messageRef(value.groupId, value.sender, value.body)}.${occurrence}`;
   const userScroll = async (top: number, input: "wheel" | "key" = "wheel") => {
     const viewport = threadViewport();
     await act(async () => {
@@ -251,17 +248,17 @@ describe("group thread auto-follow", () => {
   it("reveals a pinned arrival inserted into the middle and stops following from that position", async () => {
     const messages = [message("1", "First"), message("3", "Previously newest")];
     const incoming = message("2", "Inserted middle");
-    const incomingRef = messageRef(GROUP.id, DANA, incoming.body);
-    messageScrollTops.set(incomingRef, 300);
+    const incomingToken = messageToken(incoming);
+    messageScrollTops.set(incomingToken, 300);
     seed(messages);
     await render();
 
     const ordered = [messages[0], incoming, messages[1]];
     await act(async () => groupsSlice.set({ messages: ordered, history: { [GROUP.id]: ordered } }));
 
-    expect(revealedMessageRefs).toEqual([incomingRef]);
+    expect(revealedMessageTokens).toEqual([incomingToken]);
     expect(threadViewport().scrollTop).toBe(300);
-    expect(host.querySelector(`[data-message-ref="${incomingRef}"]`)?.textContent).toContain("Inserted middle");
+    expect(host.querySelector(`[data-message-token="${incomingToken}"]`)?.textContent).toContain("Inserted middle");
     expect(jumpControl()).toBeNull();
 
     const later = message("4", "Later arrival");
@@ -274,19 +271,19 @@ describe("group thread auto-follow", () => {
   it("jumps a detached transcript to the actual arrival inserted into the middle", async () => {
     const messages = [message("1", "First"), message("3", "Previously newest")];
     const incoming = message("2", "Detached middle arrival");
-    const incomingRef = messageRef(GROUP.id, DANA, incoming.body);
-    messageScrollTops.set(incomingRef, 320);
+    const incomingToken = messageToken(incoming);
+    messageScrollTops.set(incomingToken, 320);
     seed(messages);
     await render();
     await userScroll(200);
 
     const ordered = [messages[0], incoming, messages[1]];
     await act(async () => groupsSlice.set({ messages: ordered, history: { [GROUP.id]: ordered } }));
-    expect(revealedMessageRefs).toEqual([]);
+    expect(revealedMessageTokens).toEqual([]);
     expect(jumpControl()?.textContent).toBe("New message");
 
     await act(async () => jumpControl()?.click());
-    expect(revealedMessageRefs).toEqual([incomingRef]);
+    expect(revealedMessageTokens).toEqual([incomingToken]);
     expect(threadViewport().scrollTop).toBe(320);
     expect(document.activeElement).toBe(threadViewport());
     expect(jumpControl()).toBeNull();
@@ -297,21 +294,23 @@ describe("group thread auto-follow", () => {
     const newest = message("4", "Previously newest");
     const firstArrival = message("2", "First batched middle arrival");
     const secondArrival = message("3", "Second batched middle arrival");
-    messageScrollTops.set(firstArrival.id, 240);
-    messageScrollTops.set(secondArrival.id, 360);
+    const firstToken = messageToken(firstArrival);
+    const secondToken = messageToken(secondArrival);
+    messageScrollTops.set(firstToken, 240);
+    messageScrollTops.set(secondToken, 360);
     seed([first, newest]);
     await render();
 
     const ordered = [first, firstArrival, secondArrival, newest];
     await act(async () => groupsSlice.set({ messages: ordered, history: { [GROUP.id]: ordered } }));
 
-    expect(revealedMessageIdentities).toEqual([firstArrival.id]);
+    expect(revealedMessageTokens).toEqual([firstToken]);
     expect(threadViewport().scrollTop).toBe(240);
     expect(jumpControl()?.textContent).toBe("New message");
 
     await act(async () => jumpControl()?.click());
 
-    expect(revealedMessageIdentities).toEqual([firstArrival.id, secondArrival.id]);
+    expect(revealedMessageTokens).toEqual([firstToken, secondToken]);
     expect(threadViewport().scrollTop).toBe(360);
     expect(jumpControl()).toBeNull();
   });
@@ -321,46 +320,82 @@ describe("group thread auto-follow", () => {
     const newest = message("4", "Previously newest");
     const firstArrival = message("2", "Near-bottom middle arrival");
     const secondArrival = message("3", "Still queued middle arrival");
-    messageScrollTops.set(firstArrival.id, 590);
-    messageScrollTops.set(secondArrival.id, 340);
+    const firstToken = messageToken(firstArrival);
+    const secondToken = messageToken(secondArrival);
+    messageScrollTops.set(firstToken, 590);
+    messageScrollTops.set(secondToken, 340);
     seed([first, newest]);
     await render();
 
     const ordered = [first, firstArrival, secondArrival, newest];
     await act(async () => groupsSlice.set({ messages: ordered, history: { [GROUP.id]: ordered } }));
-    expect(revealedMessageIdentities).toEqual([firstArrival.id]);
+    expect(revealedMessageTokens).toEqual([firstToken]);
     expect(jumpControl()?.textContent).toBe("New message");
 
     await programmaticScroll(600);
     await triggerResize();
 
     expect(threadViewport().scrollTop).toBe(600);
-    expect(revealedMessageIdentities).toEqual([firstArrival.id]);
+    expect(revealedMessageTokens).toEqual([firstToken]);
     expect(jumpControl()?.textContent).toBe("New message");
 
     await act(async () => jumpControl()?.click());
 
-    expect(revealedMessageIdentities).toEqual([firstArrival.id, secondArrival.id]);
+    expect(revealedMessageTokens).toEqual([firstToken, secondToken]);
     expect(threadViewport().scrollTop).toBe(340);
     expect(jumpControl()).toBeNull();
   });
 
   it("targets the newly arrived DOM node when an older message has the same body", async () => {
-    const older = message("1", "Identical body");
-    const newest = message("3", "Previously newest");
-    const duplicateArrival = message("2", "Identical body");
-    const sharedRef = messageRef(GROUP.id, DANA, older.body);
-    messageScrollTops.set(duplicateArrival.id, 280);
+    const older = message("daemon-old-1", "Identical body");
+    const newest = message("daemon-newest-3", "Previously newest");
+    const duplicateArrival = message("daemon-new-2", "Identical body");
+    const olderToken = messageToken(older);
+    const duplicateToken = messageToken(duplicateArrival, 1);
+    messageScrollTops.set(duplicateToken, 280);
     seed([older, newest]);
     await render();
 
     const ordered = [older, duplicateArrival, newest];
     await act(async () => groupsSlice.set({ messages: ordered, history: { [GROUP.id]: ordered } }));
 
-    const duplicates = [...host.querySelectorAll<HTMLElement>(`[data-message-ref="${sharedRef}"]`)];
-    expect(duplicates.map((element) => element.dataset.messageIdentity)).toEqual([older.id, duplicateArrival.id]);
-    expect(revealedMessageIdentities).toEqual([duplicateArrival.id]);
+    const duplicates = [...host.querySelectorAll<HTMLElement>("[data-message-token]")].filter((element) => element.textContent?.includes("Identical body"));
+    expect(duplicates.map((element) => element.dataset.messageToken)).toEqual([olderToken, duplicateToken]);
+    expect(olderToken).not.toBe(duplicateToken);
+    for (const token of [olderToken, duplicateToken]) {
+      expect(token).toMatch(/^r[0-9a-f]{32}\.\d+$/);
+      expect(token).not.toContain(older.id);
+      expect(token).not.toContain(duplicateArrival.id);
+      expect(token).not.toContain(DANA);
+      expect(token).not.toContain(older.body);
+    }
+    expect(revealedMessageTokens).toEqual([duplicateToken]);
     expect(threadViewport().scrollTop).toBe(280);
+  });
+
+  it("prunes and bounds detached arrivals to the retained 500-message history", async () => {
+    const initial = message("initial-1", "Initial message");
+    seed([initial]);
+    await render();
+    await userScroll(100);
+
+    const firstHistory = Array.from({ length: 500 }, (_, index) => message(`flood-${1000 + index}`, `Flood message ${1000 + index}`));
+    await act(async () => groupsSlice.set({ messages: firstHistory, history: { [GROUP.id]: firstHistory } }));
+    expect(jumpControl()?.textContent).toBe("New message");
+
+    const stillRetained = firstHistory.slice(250);
+    const replacements = Array.from({ length: 250 }, (_, index) => message(`flood-${1500 + index}`, `Flood message ${1500 + index}`));
+    const nextHistory = [...stillRetained, ...replacements];
+    const firstActionableToken = messageToken(stillRetained[0]);
+    messageScrollTops.set(firstActionableToken, 180);
+    await act(async () => groupsSlice.set({ messages: nextHistory, history: { [GROUP.id]: nextHistory } }));
+
+    await act(async () => jumpControl()?.click());
+
+    expect(revealedMessageTokens).toEqual([firstActionableToken]);
+    expect(threadViewport().scrollTop).toBe(180);
+    expect(jumpControl()?.textContent).toBe("New message");
+    expect(host.querySelectorAll("[data-message-token]")).toHaveLength(500);
   });
 
   it("expands a collapsed parent and reveals a pinned reply arrival", async () => {
@@ -368,8 +403,8 @@ describe("group thread auto-follow", () => {
     const newest = message("3", "Previously newest");
     const replyBody = encodeReply(messageRef(GROUP.id, DANA, parent.body), "Collapsed reply arrival");
     const reply = message("2", replyBody);
-    const replyRef = messageRef(GROUP.id, DANA, replyBody);
-    messageScrollTops.set(replyRef, 260);
+    const replyToken = messageToken(reply);
+    messageScrollTops.set(replyToken, 260);
     seed([parent, newest]);
     await render();
 
@@ -377,9 +412,9 @@ describe("group thread auto-follow", () => {
     await act(async () => groupsSlice.set({ messages: ordered, history: { [GROUP.id]: ordered } }));
 
     expect(btn("Hide replies")?.getAttribute("aria-expanded")).toBe("true");
-    expect(revealedMessageRefs).toEqual([replyRef]);
+    expect(revealedMessageTokens).toEqual([replyToken]);
     expect(threadViewport().scrollTop).toBe(260);
-    expect(host.querySelector(`[data-message-ref="${replyRef}"]`)?.textContent).toContain("Collapsed reply arrival");
+    expect(host.querySelector(`[data-message-token="${replyToken}"]`)?.textContent).toContain("Collapsed reply arrival");
     expect(jumpControl()).toBeNull();
   });
 
@@ -388,8 +423,8 @@ describe("group thread auto-follow", () => {
     const newest = message("2", "Previous latest message");
     const replyBody = encodeReply(messageRef(GROUP.id, DANA, parent.body), "Latest collapsed reply");
     const reply = message("3", replyBody);
-    const replyRef = messageRef(GROUP.id, DANA, replyBody);
-    messageScrollTops.set(reply.id, 210);
+    const replyToken = messageToken(reply);
+    messageScrollTops.set(replyToken, 210);
     seed([parent, newest]);
     await render();
 
@@ -397,8 +432,7 @@ describe("group thread auto-follow", () => {
     await act(async () => groupsSlice.set({ messages: ordered, history: { [GROUP.id]: ordered } }));
 
     expect(btn("Hide replies")?.getAttribute("aria-expanded")).toBe("true");
-    expect(revealedMessageIdentities).toEqual([reply.id]);
-    expect(revealedMessageRefs).toEqual([replyRef]);
+    expect(revealedMessageTokens).toEqual([replyToken]);
     expect(threadViewport().scrollTop).toBe(210);
     expect(jumpControl()).toBeNull();
   });
@@ -408,8 +442,8 @@ describe("group thread auto-follow", () => {
     const newest = message("3", "Previously newest");
     const replyBody = encodeReply(messageRef(GROUP.id, DANA, parent.body), "Detached collapsed reply");
     const reply = message("2", replyBody);
-    const replyRef = messageRef(GROUP.id, DANA, replyBody);
-    messageScrollTops.set(replyRef, 140);
+    const replyToken = messageToken(reply);
+    messageScrollTops.set(replyToken, 140);
     seed([parent, newest]);
     await render();
     await userScroll(220);
@@ -417,13 +451,13 @@ describe("group thread auto-follow", () => {
     const ordered = [parent, reply, newest];
     await act(async () => groupsSlice.set({ messages: ordered, history: { [GROUP.id]: ordered } }));
     expect(btn("1 reply")?.getAttribute("aria-expanded")).toBe("false");
-    expect(revealedMessageRefs).toEqual([]);
+    expect(revealedMessageTokens).toEqual([]);
     expect(jumpControl()?.textContent).toBe("New message");
 
     await act(async () => jumpControl()?.click());
 
     expect(btn("Hide replies")?.getAttribute("aria-expanded")).toBe("true");
-    expect(revealedMessageRefs).toEqual([replyRef]);
+    expect(revealedMessageTokens).toEqual([replyToken]);
     expect(threadViewport().scrollTop).toBe(140);
     expect(document.activeElement).toBe(threadViewport());
     expect(jumpControl()).toBeNull();
@@ -436,8 +470,8 @@ describe("group thread auto-follow", () => {
       const newest = message("3", "Previously newest");
       const replyBody = encodeReply(messageRef(GROUP.id, DANA, parent.body), "Wheel-intent collapsed reply");
       const reply = message("2", replyBody);
-      const replyRef = messageRef(GROUP.id, DANA, replyBody);
-      messageScrollTops.set(replyRef, 180);
+      const replyToken = messageToken(reply);
+      messageScrollTops.set(replyToken, 180);
       seed([parent, newest]);
       await render();
       const viewport = threadViewport();
@@ -447,12 +481,12 @@ describe("group thread auto-follow", () => {
       const ordered = [parent, reply, newest];
       await act(async () => groupsSlice.set({ messages: ordered, history: { [GROUP.id]: ordered } }));
       expect(btn("1 reply")?.getAttribute("aria-expanded")).toBe("false");
-      expect(revealedMessageRefs).toEqual([]);
+      expect(revealedMessageTokens).toEqual([]);
 
       await act(async () => vi.advanceTimersByTime(300));
 
       expect(btn("Hide replies")?.getAttribute("aria-expanded")).toBe("true");
-      expect(revealedMessageRefs).toEqual([replyRef]);
+      expect(revealedMessageTokens).toEqual([replyToken]);
       expect(viewport.scrollTop).toBe(180);
       expect(jumpControl()).toBeNull();
     } finally {
@@ -1095,7 +1129,7 @@ describe("threads, roles and the composer", () => {
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
     await act(async () => toggle.click());
     expect(host.textContent).toContain("Mine is on battery most nights.");
-    expect([...host.querySelectorAll<HTMLElement>("[data-message-ref]")].some((element) => element.dataset.messageRef === replyRef)).toBe(true);
+    expect([...host.querySelectorAll<HTMLElement>("[data-message-token]")].some((element) => element.dataset.messageToken === `${replyRef}.0`)).toBe(true);
     await act(async () => btn("Reply")!.click());
     await setValue(host.querySelector(`#reply-${messageRef(GROUP.id, DANA, parent)}`) as HTMLInputElement, "I can lend my desktop.");
     await act(async () => btn("Send reply")!.click());

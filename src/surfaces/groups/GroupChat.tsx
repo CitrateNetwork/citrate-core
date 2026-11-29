@@ -49,6 +49,7 @@ const shortAddr = (a: string): string => (!a ? "—" : a.length > 12 ? `${a.slic
 const initials = (s: string): string => (s.replace(/^0x/, "").slice(0, 2) || "··").toUpperCase();
 const SCROLL_INTENT_MS = 300;
 const ARROW_SCROLL_PX = 40;
+const MAX_RETAINED_MESSAGES = 500;
 const isUpwardIntentKey = (key: string, shift: boolean): boolean => key === "ArrowUp" || key === "PageUp" || key === "Home" || (key === " " && shift);
 const isDownwardKey = (key: string, shift: boolean): boolean => key === "ArrowDown" || key === "PageDown" || key === "End" || (key === " " && !shift);
 const keyboardScrollTop = (el: HTMLElement, key: string, shift: boolean): number | null => {
@@ -65,6 +66,16 @@ const keyboardScrollTop = (el: HTMLElement, key: string, shift: boolean): number
   return Math.max(0, Math.min(max, next));
 };
 const messageIdentity = (m: { id: string; sender: string; body: string; ts: number }): string => m.id || `${m.sender}|${m.ts}|${m.body}`;
+const mergeArrivalQueue = (current: string[], incoming: string[], visible: ReadonlySet<string>): string[] => {
+  const seen = new Set<string>();
+  const merged: string[] = [];
+  for (const identity of [...current, ...incoming]) {
+    if (!visible.has(identity) || seen.has(identity)) continue;
+    seen.add(identity);
+    merged.push(identity);
+  }
+  return merged.length > MAX_RETAINED_MESSAGES ? merged.slice(-MAX_RETAINED_MESSAGES) : merged;
+};
 const isContiguousSuffix = (all: string[], arrivals: string[]): boolean => {
   if (arrivals.length === 0 || arrivals.length > all.length) return false;
   const start = all.length - arrivals.length;
@@ -131,6 +142,7 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
   const unseenArrivals = useRef<string[]>([]);
   const deferredArrival = useRef<{ identity: string; smooth: boolean; groupId: string; view: "groups" | "alerts" } | null>(null);
   const followArrivalsLatest = useRef<(identities: string[]) => void>(() => {});
+  const visibleMessageIdsLatest = useRef<ReadonlySet<string>>(new Set());
   const messageSnapshot = useRef<{ element: HTMLElement; groupId: string; view: "groups" | "alerts"; ids: Set<string> } | null>(null);
   const [newContent, setNewContent] = useState(false);
 
@@ -244,7 +256,9 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
   const thread = useMemo(() => threadModel(st.messages), [st.messages]);
   const visibleMessages = useMemo(() => st.messages.filter((m) => !isControlMessage(m.body) && !m.body.startsWith("\u0001")), [st.messages]);
   const visibleMessageIds = useMemo(() => visibleMessages.map(messageIdentity), [visibleMessages]);
-  const { renderedIdentities, replyParentByIdentity, topLevelIdentities } = useMemo(() => {
+  const visibleMessageIdSet = useMemo(() => new Set(visibleMessageIds), [visibleMessageIds]);
+  visibleMessageIdsLatest.current = visibleMessageIdSet;
+  const { renderedTokens, tokenByIdentity, replyParentByIdentity, topLevelIdentities } = useMemo(() => {
     const identitiesByRef = new Map<string, string[]>();
     for (const message of visibleMessages) {
       const ref = messageRef(message.groupId, message.sender, message.body);
@@ -253,7 +267,8 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
       else identitiesByRef.set(ref, [messageIdentity(message)]);
     }
     const occurrences = new Map<string, number>();
-    const identities = new Map<object, string>();
+    const tokens = new Map<object, string>();
+    const tokensByIdentity = new Map<string, string>();
     const parents = new Map<string, string>();
     const topLevel = new Set<string>();
     const assign = (value: object, ref: string, parentRef?: string) => {
@@ -261,7 +276,9 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
       occurrences.set(ref, occurrence + 1);
       const identity = identitiesByRef.get(ref)?.[occurrence];
       if (!identity) return undefined;
-      identities.set(value, identity);
+      const token = `${ref}.${occurrence}`;
+      tokens.set(value, token);
+      tokensByIdentity.set(identity, token);
       if (parentRef) parents.set(identity, parentRef);
       return identity;
     };
@@ -270,7 +287,7 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
       if (identity) topLevel.add(identity);
       for (const reply of item.replies) assign(reply, reply.ref, item.ref);
     }
-    return { renderedIdentities: identities, replyParentByIdentity: parents, topLevelIdentities: topLevel };
+    return { renderedTokens: tokens, tokenByIdentity: tokensByIdentity, replyParentByIdentity: parents, topLevelIdentities: topLevel };
   }, [thread, visibleMessages]);
   const gName = selected ? groupLabel(st, selected) : "";
   const kindLabel = selected ? KINDS.find((k) => k.id === selected.kind)?.label ?? selected.kind : "";
@@ -289,8 +306,10 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
     const el = threadScroll.current;
     const content = threadContent.current;
     if (!el || !content) return false;
-    const targets = Array.from(content.querySelectorAll<HTMLElement>("[data-message-identity]"));
-    const target = targets.find((candidate) => candidate.dataset.messageIdentity === identity);
+    const token = tokenByIdentity.get(identity);
+    if (!token) return false;
+    const targets = Array.from(content.querySelectorAll<HTMLElement>("[data-message-token]"));
+    const target = targets.find((candidate) => candidate.dataset.messageToken === token);
     if (!target) return false;
     if (!replyParentByIdentity.has(identity) && target === targets[targets.length - 1]) {
       follow.current = true;
@@ -310,7 +329,7 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
     else if (targetRect.bottom > viewportRect.bottom) el.scrollTop += targetRect.bottom - viewportRect.bottom;
     follow.current = shouldFollow(el);
     return true;
-  }, [replyParentByIdentity, toBottom]);
+  }, [replyParentByIdentity, toBottom, tokenByIdentity]);
   const revealArrival = useCallback((identity: string, smooth = false): boolean => {
     if (revealMountedArrival(identity, smooth)) return true;
     const parent = replyParentByIdentity.get(identity);
@@ -327,7 +346,7 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
   const followArrivals = useCallback((identities: string[]) => {
     if (identities.length === 0) return;
     if (unseenArrivals.current.length > 0 || deferredArrival.current !== null) {
-      unseenArrivals.current = [...unseenArrivals.current, ...identities];
+      unseenArrivals.current = mergeArrivalQueue(unseenArrivals.current, identities, visibleMessageIdSet);
       follow.current = false;
       setNewContent(true);
       return;
@@ -339,12 +358,12 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
       return;
     }
     const [target, ...remaining] = identities;
-    unseenArrivals.current = [...unseenArrivals.current, ...remaining];
+    unseenArrivals.current = mergeArrivalQueue(unseenArrivals.current, remaining, visibleMessageIdSet);
     const revealed = revealArrival(target);
     const queueRemains = !revealed || unseenArrivals.current.length > 0;
     if (queueRemains) follow.current = false;
     setNewContent(queueRemains);
-  }, [revealArrival, toBottom, topLevelIdentities, visibleMessageIds]);
+  }, [revealArrival, toBottom, topLevelIdentities, visibleMessageIds, visibleMessageIdSet]);
   followArrivalsLatest.current = followArrivals;
   const clearIntentTimer = useCallback(() => {
     if (intentTimer.current !== null) clearTimeout(intentTimer.current);
@@ -365,7 +384,7 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
       followArrivalsLatest.current(targets);
     } else {
       follow.current = false;
-      unseenArrivals.current = [...unseenArrivals.current, ...targets];
+      unseenArrivals.current = mergeArrivalQueue(unseenArrivals.current, targets, visibleMessageIdsLatest.current);
       setNewContent(true);
     }
   }, []);
@@ -391,7 +410,7 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
     if (unseenArrivals.current.length > 0 || deferredArrival.current !== null) {
       follow.current = false;
       if (pendingArrivals.current.length > 0) {
-        unseenArrivals.current = [...unseenArrivals.current, ...pendingArrivals.current];
+        unseenArrivals.current = mergeArrivalQueue(unseenArrivals.current, pendingArrivals.current, visibleMessageIdsLatest.current);
         pendingArrivals.current = [];
       }
       setNewContent(true);
@@ -401,7 +420,7 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
       if (!atBottom) {
         follow.current = false;
         if (pendingArrivals.current.length > 0) {
-          unseenArrivals.current = [...unseenArrivals.current, ...pendingArrivals.current];
+          unseenArrivals.current = mergeArrivalQueue(unseenArrivals.current, pendingArrivals.current, visibleMessageIdsLatest.current);
           pendingArrivals.current = [];
           setNewContent(true);
         }
@@ -421,7 +440,7 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
       unseenArrivals.current = [];
       setNewContent(false);
     } else if (!follow.current && pendingArrivals.current.length > 0) {
-      unseenArrivals.current = [...unseenArrivals.current, ...pendingArrivals.current];
+      unseenArrivals.current = mergeArrivalQueue(unseenArrivals.current, pendingArrivals.current, visibleMessageIdsLatest.current);
       pendingArrivals.current = [];
       setNewContent(true);
     }
@@ -492,12 +511,14 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
       setNewContent(false);
       toBottom();
     } else {
+      pendingArrivals.current = mergeArrivalQueue([], pendingArrivals.current, visibleMessageIdSet);
+      unseenArrivals.current = mergeArrivalQueue([], unseenArrivals.current, visibleMessageIdSet);
       const added = visibleMessageIds.filter((identity) => !previous.ids.has(identity));
       if (added.length > 0) {
         if (!follow.current) {
-          unseenArrivals.current = [...unseenArrivals.current, ...added];
+          unseenArrivals.current = mergeArrivalQueue(unseenArrivals.current, added, visibleMessageIdSet);
           setNewContent(true);
-        } else if (userScrollActive()) pendingArrivals.current = [...pendingArrivals.current, ...added];
+        } else if (userScrollActive()) pendingArrivals.current = mergeArrivalQueue(pendingArrivals.current, added, visibleMessageIdSet);
         else {
           followArrivalsLatest.current(added);
         }
@@ -514,7 +535,8 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
     if (!el) return;
     clearIntent();
     pointerHeld.current = false;
-    const [target, ...remaining] = unseenArrivals.current;
+    const actionable = mergeArrivalQueue([], unseenArrivals.current, visibleMessageIdsLatest.current);
+    const [target, ...remaining] = actionable;
     pendingArrivals.current = [];
     unseenArrivals.current = remaining;
     let revealed = true;
@@ -658,10 +680,10 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
         {shown && n > 0 && (
           <div className="grp-replies" role="list" aria-label="Replies">
             {item.replies.map((r) => {
-              const identity = renderedIdentities.get(r);
-              if (!identity) return null;
+              const token = renderedTokens.get(r);
+              if (!token) return null;
               return (
-                <span key={identity} role="listitem" data-message-identity={identity} data-message-ref={r.ref} style={{ fontSize: 12.5 }}>
+                <span key={token} role="listitem" data-message-token={token} style={{ fontSize: 12.5 }}>
                   <b style={{ fontWeight: 500 }}>{nameOf(r.sender)}</b> {r.text}
                 </span>
               );
@@ -680,15 +702,15 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
   };
 
   const renderItem = (item: ThreadItem) => {
-    const identity = renderedIdentities.get(item);
-    if (!identity) return null;
+    const token = renderedTokens.get(item);
+    if (!token) return null;
     if (item.kind === "hermes") {
       const asker = nameOf(item.device);
       // Verified only for an answer this device posted itself; anything else is a message that
       // claims to be a Hermes answer, attributed to the member whose device sent it.
       const verified = asker === "You" && isOwnAnswer(own, item);
       return (
-        <article key={identity} className="grp-msg" aria-label={verified ? "Hermes reply in group" : "Message posted as a Hermes answer, not verified"} data-testid="group-hermes-reply" data-message-identity={identity} data-message-ref={item.ref} data-verified={verified ? "yes" : "no"}>
+        <article key={token} className="grp-msg" aria-label={verified ? "Hermes reply in group" : "Message posted as a Hermes answer, not verified"} data-testid="group-hermes-reply" data-message-token={token} data-verified={verified ? "yes" : "no"}>
           <span className="grp-avatar grp-avatar-agent" aria-hidden="true">H</span>
           <div className="grp-msg-body">
             <div className="grp-msg-meta">
@@ -731,7 +753,7 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
     }
     const isAgent = roleOf(st.roster, item.sender) === "agent";
     return (
-      <div key={identity} className="grp-msg" data-testid="group-message" data-message-identity={identity} data-message-ref={item.ref}>
+      <div key={token} className="grp-msg" data-testid="group-message" data-message-token={token}>
         <span className={"grp-avatar" + (isAgent ? " grp-avatar-agent" : "")} aria-hidden="true">{initials(nameOf(item.sender).replace(/^@/, ""))}</span>
         <div className="grp-msg-body">
           <div className="grp-msg-meta">
