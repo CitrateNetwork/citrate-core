@@ -745,7 +745,7 @@ fn an_issuer_with_a_query_is_refused_before_any_authorization_server_request() {
         // The queryless issuer's documents are served: they must never be fetched for it.
         net.on(LINEAR_AS_URL, 200, None, LINEAR_AS);
         net.on(LINEAR_OIDC_URL, 200, None, LINEAR_AS);
-        let never = |_: &str| -> Option<AsMetadata> {
+        let never = |_: &str, _: &url::Url| -> Option<AsMetadata> {
             panic!("fixed metadata looked up for a query-bearing issuer")
         };
         assert_eq!(
