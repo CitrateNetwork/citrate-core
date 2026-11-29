@@ -1419,7 +1419,7 @@ fn now_secs() -> u64 {
         .unwrap_or(0)
 }
 
-fn store_root<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Result<PathBuf, String> {
+pub(crate) fn store_root<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Result<PathBuf, String> {
     use tauri::Manager as _;
     Ok(app
         .path()
