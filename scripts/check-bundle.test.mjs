@@ -3,7 +3,7 @@
 // scripts/check-bundle.mjs: every daemon, sidecar, resource and prompt an overlay names ships, both
 // staged before the build and inside the built bundle (.app, .deb, AppImage), checked from the
 // filesystem only. Nothing here ever runs a bundled binary.
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { createHash } from "node:crypto";
 import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
@@ -293,6 +293,24 @@ function bundleLike(binDir, resDir, { skip = [], change = {} } = {}) {
 }
 
 describe("the built bundle (filesystem only)", () => {
+  // The first `ar` a CI job runs is slow for a reason outside this gate: GNU ar (2.46 on the
+  // ubuntu-latest image) loads every BFD plugin in /usr/lib/bfd-plugins, and the image ships three
+  // LLVMgold.so, each linked to its own libLLVM.so (llvm-20, -21, -22). Reading those libraries off
+  // the runner's cold disk took 1.4-2.1 s each (measured on the runner, #952); that first `ar` took
+  // 5-10 s, once 33 s, and timed the .deb case out (#912's queue entry). Every later `ar` in the same
+  // job took about 50 ms. Pay that one-time cost here, in a hook with its own bound, so the .deb
+  // case's budget below covers this gate's work and nothing else.
+  beforeAll(() => {
+    const d = fs.mkdtempSync(path.join(os.tmpdir(), "check-bundle-ar-warm-"));
+    try {
+      fs.writeFileSync(path.join(d, "m"), "x");
+      execFileSync("ar", ["rc", "w.a", "m"], { cwd: d });
+      execFileSync("ar", ["t", "w.a"], { cwd: d });
+    } finally {
+      fs.rmSync(d, { recursive: true, force: true });
+    }
+  }, 120_000);
+
   it("a .app with everything staged passes; signing may change a Mach-O, not a resource", () => {
     stageComplete();
     const app = path.join(root, "out/Citrate Core.app/Contents");
@@ -341,7 +359,7 @@ describe("the built bundle (filesystem only)", () => {
     execFileSync("ar", ["rc", deb, "debian-binary", "control.tar.gz", "data.tar.gz"], { cwd: work });
     const ok = spawnSync("node", [SCRIPT, "deb", "--deb", deb, "--src-tauri", path.join(root, "src-tauri"), "--overlay", opts().overlay, "--target", TRIPLE, "--skills-lock", opts().skillsLock], { encoding: "utf8" });
     expect(ok.status, ok.stderr).toBe(0);
-  }, 30_000); // ar + tar over a staged tree; slow runners took over the 5 s default
+  }, 30_000); // five ar/tar runs and a node child; ar's one-time plugin load is paid in beforeAll above
 
   it("the AppImage's squashfs starts where the ELF ends (read from the header, never run)", () => {
     const h = Buffer.alloc(64);
