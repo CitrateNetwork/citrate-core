@@ -9,7 +9,7 @@
 export const SALT_SENTENCE = "Contributions to this round may be eligible for SALT under the round's published terms.";
 
 export const TT = {
-  title: "Train together",
+  title: "Rounds on this network",
   lead: "Training rounds listed by this network's coordinator, the public Citrate round first.",
   reading: "Reading the round list from this network's coordinator.",
   failed: "The round list could not be read:",

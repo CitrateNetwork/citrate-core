@@ -11,7 +11,8 @@ import type { CardProgress, SetupCardDef } from "../../setup/types";
 import { TT } from "./copy";
 import { publicRound, readTrainTogether } from "./trainTogetherSlice";
 
-export const TRAIN_TOGETHER_ROUTE = "groups/train-together";
+/** Groups > Train together (core #1047): RoundsRoute renders its root as groups/rounds, with this view on top. */
+export const TRAIN_TOGETHER_ROUTE = "groups/train";
 export const TRAIN_TOGETHER_CARD_SOURCE = "fl_together_rounds, as last read by Train together (slice l8.trainTogether)";
 
 const at = (status: CardProgress["status"], detail: string): CardProgress => ({ status, detail, source: TRAIN_TOGETHER_CARD_SOURCE, pct: null });

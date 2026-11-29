@@ -10,6 +10,10 @@
 // FL design (0.5.4, core #683): the Rounds snapshot was re-taken on purpose again. Groups › Rounds
 // is now the FL hub (src/fl/Matches.tsx) with its sub-tabs; the flag still only swaps in the round
 // cards, and the chat snapshot is unchanged.
+//
+// L8-WP11a (0.6.0): the Rounds snapshot was re-taken on purpose. The root route now shows the
+// Train together view (src/fl/together, its round list not read yet in this render) above the
+// Matches content; the Matches markup below it, the tab strips and the chat snapshot are unchanged.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import { WagmiProvider } from "wagmi";
