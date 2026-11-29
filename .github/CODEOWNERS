@@ -523,6 +523,8 @@
 /scripts/codeowners.test.mjs @CitrateNetwork/maintainers
 /.agentile/v60-ownership.map @CitrateNetwork/maintainers
 /.agentile/v60/unfinished.json @CitrateNetwork/maintainers
+/scripts/unfinished-registry.mjs @CitrateNetwork/maintainers
+/scripts/unfinished.tripwire.test.mjs @CitrateNetwork/maintainers
 /ci/characterization.json @CitrateNetwork/maintainers
 /.github/CODEOWNERS @CitrateNetwork/maintainers
 /.github/workflows/ci.yml @CitrateNetwork/maintainers
