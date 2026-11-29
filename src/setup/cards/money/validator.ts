@@ -21,7 +21,7 @@ export const activateValidatorCard: SetupCardDef = {
   ownerLane: "L3",
   eyebrow: "Node",
   title: "Activate your validator",
-  why: "Your node can join the validator set once your bond grant is on chain.",
+  why: "Activation needs a bond grant on chain. Node › Status shows what is still needed.",
   teach: { changes: "Opens Node › Status. Activating there is one transaction you approve in the Signature Ceremony." },
   order: 90,
   requires: ["bond-grant"],

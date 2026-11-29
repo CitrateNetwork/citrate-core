@@ -120,6 +120,14 @@ describe("money cards, owner constraints", () => {
     for (const c of L3_MONEY_CARDS) expect(c.agentOfferable, c.id).toBe(false);
   });
 
+  it("copy_lint_catches_grant_promises", async () => {
+    const { copyProblems } = await import("../../copy");
+    // The two lines review round 1 found (they implied a grant follows membership).
+    expect(copyProblems("It lands on chain after membership.")).toContain("grant promise wording");
+    expect(copyProblems("Membership grants are held until your identity check is done.")).toContain("grant promise wording");
+    for (const c of L3_MONEY_CARDS) expect([c.title, c.why, c.teach.changes].flatMap(copyProblems), c.id).toEqual([]);
+  });
+
   it("registers_the_four_cards", async () => {
     const { listSetupCards } = await import("../../registry");
     await import("./index");
