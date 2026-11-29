@@ -486,21 +486,30 @@ fn a_list_for_another_chain_is_refused() {
     // A list without a chainId is not this version's shape.
     let mut body = golden_body();
     body.as_object_mut().unwrap().remove("chainId");
-    assert!(matches!(verify(&signed(&body)).unwrap_err(), CatalogueError::Shape(_)));
+    assert!(matches!(
+        verify(&signed(&body)).unwrap_err(),
+        CatalogueError::Shape(_)
+    ));
 }
 
 #[test]
 fn published_terms_are_read_and_unpublished_terms_are_none() {
     let c = verify(&signed(&golden_body())).expect("verified");
     assert_eq!(c.chain_id, CHAIN);
-    let t = c.rounds[0].terms.as_ref().expect("the public round's terms are published");
+    let t = c.rounds[0]
+        .terms
+        .as_ref()
+        .expect("the public round's terms are published");
     assert_eq!(t.url, "https://citrate.ai/rounds/public-1/terms.pdf");
     assert_eq!(t.sha256, format!("0x{}", "01".repeat(32)));
     assert_eq!(c.rounds[1].terms, None, "null: terms not published yet");
     let mut b = golden_body();
     b["rounds"][0]["terms"]["sha256"] = json!(format!("0x{}", "AB".repeat(32)));
     let c = verify(&signed(&b)).expect("verified");
-    assert_eq!(c.rounds[0].terms.as_ref().unwrap().sha256, format!("0x{}", "ab".repeat(32)));
+    assert_eq!(
+        c.rounds[0].terms.as_ref().unwrap().sha256,
+        format!("0x{}", "ab".repeat(32))
+    );
 }
 
 #[test]
@@ -510,7 +519,10 @@ fn terms_beyond_a_reference_are_refused_even_when_signed() {
         ("url", json!("https://user:pw@citrate.ai/t")),
         ("url", json!("https:///t")),
         ("url", json!("https://citrate.ai/a b")),
-        ("url", json!(format!("https://citrate.ai/{}", "a".repeat(600)))),
+        (
+            "url",
+            json!(format!("https://citrate.ai/{}", "a".repeat(600))),
+        ),
         ("sha256", json!("0x1234")),
         ("amount", json!("100")),
     ] {
