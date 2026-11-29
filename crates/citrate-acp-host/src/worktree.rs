@@ -3,16 +3,20 @@
 //! HEAD; closing it keeps any commit that is on no other branch and any uncommitted change.
 //!
 //! Data source (Rule 7): the workspace's own git repository, read and changed only through the
-//! `git` program (`git worktree`, `rev-parse`, `rev-list`, `status`, `config`), run with the
-//! repository named explicitly, an environment cleared down to `PATH`, no system or global config,
-//! and the repository's hooks and fsmonitor switched off on the command line.
+//! `git` program at a fixed system path ([`GIT_CANDIDATES`]) (`git worktree`, `rev-parse`,
+//! `rev-list`, `status`, `ls-files`, `config`), run with the repository named explicitly, an
+//! environment cleared to a fixed `PATH`, no system or global config, and hooks, fsmonitor and
+//! submodule recursion switched off on the command line.
 //!
-//! Core runs git outside any agent sandbox, so it never runs a command the repository configures:
-//! hooks and fsmonitor are overridden on every call, and a repository whose config sets a filter
-//! driver (`filter.<name>.smudge`, `.clean`, `.process`) or redirects the work tree
-//! (`core.worktree`) gets no worktree. An agent can write that config through its own worktree;
-//! the check runs again before every git call Core makes after the agent has run (close). Keeping
-//! the shared git config out of the agent's reach is the sandbox's job (L2-WP09).
+//! Core runs git outside any agent sandbox, in a repository an agent can write, so it acts only on
+//! a repository whose local and per-worktree config holds nothing but the keys in
+//! [`allowed_key`] (no include, `includeIf`, hook, filter, driver, program or work-tree key) and
+//! whose `info/attributes` is empty; the check runs in the workspace before a worktree is made and
+//! again in the workspace and the agent's worktree before close. That narrows, but does not close,
+//! the window between a check and the git command after it: an agent process still alive (one that
+//! left its process group) can change the config in between. Keeping the shared `.git` out of the
+//! agent's reach is the L2-WP09 sandbox's job, and the session commands must not be wired to this
+//! module before that sandbox lands.
 
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
@@ -111,6 +115,37 @@ pub fn new_worktree_id() -> String {
     hex::encode(&s.finalize()[..8])
 }
 
+/// Where Core looks for git, in order: system paths only, never the inherited `PATH`.
+pub const GIT_CANDIDATES: [&str; 3] = [
+    "/usr/bin/git",
+    "/opt/homebrew/bin/git",
+    "/usr/local/bin/git",
+];
+
+/// The first [`GIT_CANDIDATES`] entry that is a regular file not writable by group or others
+/// (checked through every link it resolves to).
+fn git_program() -> Result<&'static Path, String> {
+    for c in GIT_CANDIDATES {
+        let Ok(m) = std::fs::metadata(c) else {
+            continue;
+        };
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            if m.permissions().mode() & 0o022 != 0 {
+                continue;
+            }
+        }
+        if m.is_file() {
+            return Ok(Path::new(c));
+        }
+    }
+    Err("git is not installed at a system path; no worktree".into())
+}
+
+/// The only `PATH` git runs with (its own helpers live next to it or under its exec path).
+const GIT_PATH_ENV: &str = "/usr/bin:/bin:/opt/homebrew/bin:/usr/local/bin";
+
 /// Runs `git -C <dir> <args>` with a cleared environment and the repository's commands off.
 fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
     match git_code(dir, args)? {
@@ -121,9 +156,9 @@ fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
 
 /// [`git`] that answers the exit code with stdout (0) or the error text (any other code).
 fn git_code(dir: &Path, args: &[&str]) -> Result<(i32, String), String> {
-    let mut cmd = Command::new("git");
+    let mut cmd = Command::new(git_program()?);
     cmd.env_clear()
-        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+        .env("PATH", GIT_PATH_ENV)
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_TERMINAL_PROMPT", "0")
@@ -157,39 +192,79 @@ fn git_code(dir: &Path, args: &[&str]) -> Result<(i32, String), String> {
     Ok((out.status.code().unwrap_or(-1), msg))
 }
 
-/// Refuses a repository whose config (as git reads it in `dir`, includes and that worktree's own
-/// `config.worktree` too) would make git run a configured command or work elsewhere. Fails closed:
-/// only git's "no such key" answer (exit 1) counts as clean.
-fn check_repo_config(dir: &Path) -> Result<(), String> {
-    let lookups: [(&[&str], &str); 2] = [
-        (
-            &[
-                "config",
-                "--get-regexp",
-                r"^filter\..*\.(smudge|clean|process)$",
-            ],
-            "a filter driver",
-        ),
-        (
-            &["config", "--get-regexp", r"^core\.worktree$"],
-            "core.worktree",
-        ),
+/// The local and per-worktree config keys a repository may hold for Core to act on it. Anything
+/// else (an include, `includeIf`, `hook.*`, `filter.*`, a diff or merge driver, a program, an
+/// alias, `core.worktree`, `core.fsmonitor`, `core.hooksPath`, ...) makes Core refuse.
+pub fn allowed_key(key: &str) -> bool {
+    const EXACT: [&str; 22] = [
+        "core.repositoryformatversion",
+        "core.filemode",
+        "core.bare",
+        "core.logallrefupdates",
+        "core.ignorecase",
+        "core.precomposeunicode",
+        "core.symlinks",
+        "core.autocrlf",
+        "core.eol",
+        "core.safecrlf",
+        "extensions.worktreeconfig",
+        "extensions.objectformat",
+        "extensions.refstorage",
+        "init.defaultbranch",
+        "user.name",
+        "user.email",
+        "user.signingkey",
+        "commit.gpgsign",
+        "tag.gpgsign",
+        "pull.rebase",
+        "pull.ff",
+        "push.autosetupremote",
     ];
-    for (args, what) in lookups {
-        match git_code(dir, args)? {
-            (1, _) => {}
-            (0, found) => {
-                let key = found
-                    .lines()
-                    .next()
-                    .and_then(|l| l.split_whitespace().next())
-                    .unwrap_or(what);
-                return Err(format!(
-                    "the repository config sets {key}; Core does not run repository commands or work trees it did not make, so no worktree"
-                ));
-            }
-            (_, err) => return Err(format!("cannot read the repository config: {err}")),
+    let k = key.to_ascii_lowercase();
+    if EXACT.contains(&k.as_str()) {
+        return true;
+    }
+    // `<section>.<subsection>.<variable>`: the subsection may hold dots, the variable never does.
+    let (Some((section, _)), Some((_, var))) = (k.split_once('.'), k.rsplit_once('.')) else {
+        return false;
+    };
+    match section {
+        "remote" => ["url", "pushurl", "fetch", "tagopt", "prune"].contains(&var),
+        "branch" => ["remote", "merge", "rebase", "pushremote"].contains(&var),
+        _ => false,
+    }
+}
+
+/// Refuses a repository Core must not run git in: any local or per-worktree config key outside
+/// [`allowed_key`] (as git reads the config in `dir`, so that worktree's own `config.worktree`
+/// counts), or a non-empty `info/attributes`. Fails closed on anything git cannot read.
+fn check_repo_config(dir: &Path) -> Result<(), String> {
+    let refuse = |what: String| {
+        Err(format!(
+            "{what}; Core runs git only in a repository whose config holds no includes, hooks, filters, drivers or programs, so no worktree"
+        ))
+    };
+    let list = git(dir, &["config", "--list", "--show-scope", "-z"])?;
+    // `-z --show-scope`: `<scope> NUL <key> LF <value> NUL` per entry (no LF without a value).
+    let mut fields = list.split('\0');
+    while let Some(scope) = fields.next().filter(|f| !f.is_empty()) {
+        let Some(entry) = fields.next() else {
+            return refuse("the repository config could not be read".into());
+        };
+        let key = entry.split('\n').next().unwrap_or(entry);
+        match scope {
+            // Core's own `-c` overrides.
+            "command" => {}
+            "local" | "worktree" if allowed_key(key) => {}
+            _ => return refuse(format!("the repository config sets {key} ({scope})")),
         }
+    }
+    let rel = git(dir, &["rev-parse", "--git-path", "info/attributes"])?;
+    match std::fs::read(dir.join(rel)) {
+        Ok(b) if b.iter().all(u8::is_ascii_whitespace) => {}
+        Ok(_) => return refuse("the repository has info/attributes".into()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return refuse(format!("info/attributes cannot be read ({e})")),
     }
     Ok(())
 }
@@ -250,15 +325,31 @@ impl WorktreeManager {
         if !ws.is_dir() {
             return Err(format!("workspace {} is not a folder", ws.display()));
         }
-        // The workspace counts as a repository only when it is the repository's top level: a
-        // folder inside a larger repository (a home folder kept in git) never gets its worktrees.
-        let top = git(&ws, &["rev-parse", "--show-toplevel"])
-            .ok()
-            .and_then(|t| PathBuf::from(t).canonicalize().ok());
-        // A `.git` of its own also counts, so a repository whose config moves its work tree
-        // elsewhere (`core.worktree`) is refused by `create` rather than taken for a plain folder.
-        let is_repo = top.as_deref() == Some(ws.as_path())
-            || std::fs::symlink_metadata(ws.join(".git")).is_ok();
+        // The workspace counts as a repository only when it has a `.git` folder of its own and is
+        // that repository's top level: a folder inside a larger repository (a home folder kept in
+        // git) is a plain folder. A `.git` that is a file or a link (it can point at any repository)
+        // or a top level elsewhere (`core.worktree`) is refused.
+        let is_repo = match std::fs::symlink_metadata(ws.join(".git")) {
+            Err(_) => false,
+            Ok(m) if m.is_dir() => {
+                let top = git(&ws, &["rev-parse", "--show-toplevel"])
+                    .ok()
+                    .and_then(|t| PathBuf::from(t).canonicalize().ok());
+                if top.as_deref() != Some(ws.as_path()) {
+                    return Err(format!(
+                        "{} is not the top level of its repository; no worktree",
+                        ws.display()
+                    ));
+                }
+                true
+            }
+            Ok(_) => {
+                return Err(format!(
+                    "{}/.git is not a folder; no worktree",
+                    ws.display()
+                ))
+            }
+        };
         if is_repo {
             prune_own(&ws, &ws.join(WORKTREES_DIR[0]).join(WORKTREES_DIR[1]))?;
         }
@@ -307,17 +398,21 @@ impl WorktreeManager {
             return Err(format!("{} already exists; no worktree", path.display()));
         }
         let p = path.to_string_lossy().into_owned();
+        // Checked again right before git follows the path (narrows a swap to a link).
+        ensure_real_dirs(&self.workspace, &WORKTREES_DIR)?;
         // `p` is absolute, so git never reads it as an option.
         git(
             &self.workspace,
             &["worktree", "add", "-q", "-b", &branch, &p, &base_rev],
         )?;
-        let canon = path
-            .canonicalize()
-            .map_err(|e| format!("{}: {e}", path.display()))?;
-        if !canon.starts_with(&root) {
-            return Err(format!("{} left the workspace", canon.display()));
-        }
+        let canon = path.canonicalize().ok().filter(|c| c.starts_with(&root));
+        let Some(canon) = canon else {
+            // Undo the registration and the branch; whatever git wrote through a swapped link
+            // stays where it went, and the error names it.
+            let _ = git(&self.workspace, &["worktree", "remove", "--force", &p]);
+            let _ = git(&self.workspace, &["branch", "-D", &branch]);
+            return Err(format!("{} left the workspace; undone", path.display()));
+        };
         Ok(WorkDir::Worktree(Worktree {
             repo_root: self.workspace.clone(),
             path: canon,
@@ -333,22 +428,39 @@ impl WorktreeManager {
             &["rev-parse", "--git-path", "info/exclude"],
         )?;
         let file = self.workspace.join(rel);
-        if std::fs::symlink_metadata(&file).is_ok_and(|m| m.file_type().is_symlink()) {
-            return Err(format!("{} is a link; no worktree", file.display()));
+        let info = file
+            .parent()
+            .ok_or_else(|| format!("{} has no folder", file.display()))?;
+        // The workspace's `.git` is a real folder (checked at open); `info` and the file must not
+        // be links either.
+        for p in [info, file.as_path()] {
+            if std::fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_symlink()) {
+                return Err(format!("{} is a link; no worktree", p.display()));
+            }
         }
-        let text = std::fs::read_to_string(&file).unwrap_or_default();
-        if text.lines().any(|l| l.trim() == EXCLUDE_LINE) {
+        let bytes = match std::fs::read(&file) {
+            Ok(b) => b,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+            Err(e) => return Err(format!("{}: {e}", file.display())),
+        };
+        if bytes
+            .split(|b| *b == b'\n')
+            .any(|l| l.trim_ascii() == EXCLUDE_LINE.as_bytes())
+        {
             return Ok(());
         }
-        if let Some(dir) = file.parent() {
-            std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-        }
-        let sep = if text.is_empty() || text.ends_with('\n') {
+        std::fs::create_dir_all(info).map_err(|e| format!("{}: {e}", info.display()))?;
+        let sep = if bytes.is_empty() || bytes.ends_with(b"\n") {
             ""
         } else {
             "\n"
         };
-        std::fs::write(&file, format!("{text}{sep}{EXCLUDE_LINE}\n"))
+        use std::io::Write as _;
+        std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&file)
+            .and_then(|mut f| f.write_all(format!("{sep}{EXCLUDE_LINE}\n").as_bytes()))
             .map_err(|e| format!("{}: {e}", file.display()))
     }
 
@@ -379,10 +491,25 @@ impl WorktreeManager {
                 return Ok(kept(format!("not inspected: {e}")));
             }
         }
+        // A submodule is never entered (its own config is not checked), and `worktree remove`
+        // refuses one anyway: such a worktree is kept.
+        let staged = git(&wt.path, &["ls-files", "--stage"])?;
+        if staged.lines().any(|l| l.starts_with("160000 ")) {
+            return Ok(kept("the worktree holds a submodule".into()));
+        }
         let dirty = git(
             &wt.path,
-            &["status", "--porcelain", "--untracked-files=all"],
+            &[
+                "status",
+                "--porcelain",
+                "--untracked-files=all",
+                "--ignored=matching",
+                "--ignore-submodules=all",
+            ],
         )?;
+        if dirty.lines().any(|l| l.starts_with("!! ")) {
+            return Ok(kept("the worktree holds ignored files".into()));
+        }
         if !dirty.is_empty() {
             return Ok(kept("the worktree has uncommitted changes".into()));
         }

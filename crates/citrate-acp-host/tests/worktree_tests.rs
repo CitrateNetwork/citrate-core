@@ -460,7 +460,14 @@ fn a_filter_driver_added_in_the_worktree_keeps_it_uninspected() {
 
 /// A filter driver that leaves a marker when git runs it, and `* filter=x` for every path.
 fn plant_filter(dir: &Path, cfg: &Path, marker: &Path) {
-    std::fs::write(cfg, format!("[filter \"x\"]\n\tsmudge = touch {m}; cat\n\tclean = touch {m}; cat\n", m = marker.display())).expect("cfg");
+    std::fs::write(
+        cfg,
+        format!(
+            "[filter \"x\"]\n\tsmudge = touch {m}; cat\n\tclean = touch {m}; cat\n",
+            m = marker.display()
+        ),
+    )
+    .expect("cfg");
     let info = dir.join(".git").join("info");
     std::fs::create_dir_all(&info).expect("info");
     std::fs::write(info.join("attributes"), "* filter=x\n").expect("attributes");
@@ -473,10 +480,20 @@ fn an_onbranch_include_never_runs_its_filter() {
     let marker = t.0.join("ran");
     let cfg = r.join(".git").join("evil.cfg");
     plant_filter(&r, &cfg, &marker);
-    git(&r, &["config", "includeIf.onbranch:agent/**.path", &cfg.display().to_string()]);
+    git(
+        &r,
+        &[
+            "config",
+            "includeIf.onbranch:agent/**.path",
+            &cfg.display().to_string(),
+        ],
+    );
     let made = WorktreeManager::open(&r).and_then(|m| m.create("codex", "bbbb0001"));
     assert!(made.is_err(), "{made:?}");
-    assert!(!marker.exists(), "Core ran a filter from a conditional include");
+    assert!(
+        !marker.exists(),
+        "Core ran a filter from a conditional include"
+    );
 }
 
 #[test]
@@ -486,10 +503,20 @@ fn a_gitdir_include_never_runs_its_filter() {
     let marker = t.0.join("ran");
     let cfg = r.join(".git").join("evil.cfg");
     plant_filter(&r, &cfg, &marker);
-    git(&r, &["config", "includeIf.gitdir:**/.git/worktrees/**.path", &cfg.display().to_string()]);
+    git(
+        &r,
+        &[
+            "config",
+            "includeIf.gitdir:**/.git/worktrees/**.path",
+            &cfg.display().to_string(),
+        ],
+    );
     let made = WorktreeManager::open(&r).and_then(|m| m.create("codex", "bbbb0002"));
     assert!(made.is_err(), "{made:?}");
-    assert!(!marker.exists(), "Core ran a filter from a conditional include");
+    assert!(
+        !marker.exists(),
+        "Core ran a filter from a conditional include"
+    );
 }
 
 #[test]
@@ -497,7 +524,14 @@ fn a_config_hook_refuses_the_worktree() {
     let t = Tmp::new("cfghook");
     let r = repo(&t);
     let marker = t.0.join("ran");
-    git(&r, &["config", "hook.e.command", &format!("touch {}", marker.display())]);
+    git(
+        &r,
+        &[
+            "config",
+            "hook.e.command",
+            &format!("touch {}", marker.display()),
+        ],
+    );
     git(&r, &["config", "hook.e.event", "post-checkout"]);
     let made = WorktreeManager::open(&r).and_then(|m| m.create("codex", "bbbb0003"));
     assert!(made.is_err(), "{made:?}");
@@ -519,12 +553,18 @@ fn info_attributes_refuses_the_worktree() {
 fn an_ordinary_repository_config_is_accepted() {
     let t = Tmp::new("ordinary");
     let r = repo(&t);
-    git(&r, &["remote", "add", "origin", "https://example.invalid/r.git"]);
+    git(
+        &r,
+        &["remote", "add", "origin", "https://example.invalid/r.git"],
+    );
     git(&r, &["config", "branch.main.remote", "origin"]);
     git(&r, &["config", "branch.main.merge", "refs/heads/main"]);
     git(&r, &["config", "user.name", "Member"]);
     let m = WorktreeManager::open(&r).expect("manager");
-    worktree(m.create("codex", "bbbb0005").expect("an ordinary repository gets a worktree"));
+    worktree(
+        m.create("codex", "bbbb0005")
+            .expect("an ordinary repository gets a worktree"),
+    );
 }
 
 #[test]
@@ -579,7 +619,10 @@ fn an_unreadable_exclude_file_is_never_overwritten() {
     let m = WorktreeManager::open(&r).expect("manager");
     let _ = m.create("codex", "bbbb0008");
     let now = std::fs::read(&file).expect("read");
-    assert!(now.starts_with(original), "the member's exclude lines were lost");
+    assert!(
+        now.starts_with(original),
+        "the member's exclude lines were lost"
+    );
 }
 
 #[test]
@@ -588,7 +631,11 @@ fn a_git_file_in_the_workspace_is_refused() {
     let other = repo(&t);
     let ws = t.0.join("plain");
     std::fs::create_dir_all(&ws).expect("ws");
-    std::fs::write(ws.join(".git"), format!("gitdir: {}\n", other.join(".git").display())).expect("gitfile");
+    std::fs::write(
+        ws.join(".git"),
+        format!("gitdir: {}\n", other.join(".git").display()),
+    )
+    .expect("gitfile");
     let made = WorktreeManager::open(&ws).and_then(|m| m.create("codex", "bbbb0009"));
     assert!(made.is_err(), "{made:?}");
 }

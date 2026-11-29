@@ -412,14 +412,19 @@ pub fn place_launch(
         .canonicalize()
         .map_err(|e| format!("workspace {}: {e}", workspace.display()))?;
     // `<app data>/agents/<id>` is two levels below the app data folder.
-    if let Some(app) = homes.agent_dir(&agent).parent().and_then(Path::parent) {
-        let app = app.canonicalize().unwrap_or_else(|_| app.to_path_buf());
-        if ws.starts_with(&app) || app.starts_with(&ws) {
-            return Err(format!(
-                "the workspace {} overlaps Core's data folder; not started",
-                ws.display()
-            ));
-        }
+    // Fails closed: an app data folder that cannot be resolved is not compared by its raw path
+    // (on macOS `/var` and `/private/var` would never match).
+    let app = homes
+        .agent_dir(&agent)
+        .parent()
+        .and_then(Path::parent)
+        .and_then(|a| a.canonicalize().ok())
+        .ok_or("Core's data folder cannot be resolved; not started")?;
+    if ws.starts_with(&app) || app.starts_with(&ws) {
+        return Err(format!(
+            "the workspace {} overlaps Core's data folder; not started",
+            ws.display()
+        ));
     }
     let mgr = WorktreeManager::open(&ws)?;
     let work = if worktree {
@@ -459,9 +464,12 @@ pub fn open_session(
     };
     let work = placed.work.clone();
     lock(&*WORK).insert(key.clone(), placed);
-    // Signed out or removed between the start and the line above: close what close_agent missed.
+    // Signed out or removed between the start and the line above: close what close_agent missed,
+    // once that sign-out has stopped the agent (it holds the agent closing until then).
     if session(&key).is_none() {
-        if let Some(p) = lock(&*WORK).remove(&key) {
+        wait_not_closing(&key);
+        let p = lock(&*WORK).remove(&key);
+        if let Some(p) = p {
             let _ = p.close();
         }
     }
@@ -475,9 +483,27 @@ pub fn end_session(key: &str) -> Option<Result<Option<Closed>, String>> {
     if let Some(s) = &s {
         s.shutdown();
     }
-    match lock(&*WORK).remove(key) {
+    // The map's lock is released before git runs.
+    let placed = lock(&*WORK).remove(key);
+    match placed {
         Some(p) => Some(p.close().transpose()),
         None => s.map(|_| Ok(None)),
+    }
+}
+
+/// Waits (up to [`PENDING_START_WAIT`] plus the stop grace) while the agent of session `key` is
+/// being signed out or removed.
+fn wait_not_closing(key: &str) {
+    let Ok(reg) = registry() else { return };
+    let agent = key.split(':').next().unwrap_or(key);
+    let end = std::time::Instant::now() + PENDING_START_WAIT + Duration::from_secs(5);
+    while lock(&reg.starting)
+        .closing
+        .get(agent)
+        .is_some_and(|n| *n > 0)
+        && std::time::Instant::now() < end
+    {
+        std::thread::sleep(Duration::from_millis(20));
     }
 }
 
