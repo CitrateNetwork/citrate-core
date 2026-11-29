@@ -234,6 +234,22 @@ fn every_backend_slot_is_refused_on_the_invoke_path() {
     assert!(is_backend_reserved_slot(
         citrate_core_kit::wallet::WALLET_ENTROPY_SLOT
     ));
+    // L6-WP06: the MCP token records and the DCR client registrations `mcp_auth/store.rs::seal`
+    // writes, from the functions that name them.
+    use crate::connections::mcp_auth::{registration::dcr_slot, store::token_slot};
+    for id in ["linear", "github", "slack", "notion"] {
+        let slot = token_slot(id).expect("a valid connector id");
+        assert!(slot.starts_with("connection-mcp-"), "{slot}");
+        assert!(is_backend_reserved_slot(&slot), "{slot} must be reserved");
+    }
+    for issuer in ["https://mcp.linear.app", "https://example.com/tenant/"] {
+        let slot = dcr_slot(issuer);
+        assert!(slot.starts_with("connection-dcr-"), "{slot}");
+        assert!(is_backend_reserved_slot(&slot), "{slot} must be reserved");
+    }
+    for bare in ["connection-mcp-", "connection-dcr-"] {
+        assert!(is_backend_reserved_slot(bare), "{bare} must be reserved");
+    }
 }
 
 #[test]

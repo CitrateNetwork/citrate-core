@@ -90,8 +90,8 @@ fn the_event_carries_no_network_data() {
         assert!(FIELDS.contains(&name.as_str().expect("a string")), "{name}");
     }
     let text = v.to_string();
-    for secret in ["laptop", "member@example.com", "studio", "100.", "192.168", "ts.net"] {
-        assert!(!text.contains(secret), "{secret} in {text}");
+    for needle in ["laptop", "member@example.com", "studio", "100.", "192.168", "ts.net"] {
+        assert!(!text.contains(needle), "{needle} in {text}");
     }
 }
 
