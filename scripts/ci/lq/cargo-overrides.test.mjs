@@ -7,7 +7,7 @@
 // LQ-WP17b: scripts/ci/lq/cargo-overrides.mjs, a tree rule of lq / ratchet's static part. A workflow
 // builds Rust exactly as Cargo.lock and the checked-in cargo config say: every cargo build-type
 // command and every `tauri build` is --locked (or --frozen), and no workflow passes cargo --config,
-// -Z, a +toolchain, a runner swap, a build-changing env override or a .cargo/config write.
+// -Z, a runner swap, a build-changing env override or a .cargo/config write.
 import { describe, expect, it } from "vitest";
 import { cargoFindings, selfTest } from "./cargo-overrides.mjs";
 
@@ -54,7 +54,6 @@ describe("no cargo config, toolchain or runner override", () => {
     ["cargo --config net.offline=true build --locked", /--config/],
     ["npx tauri build -- --locked --config patch.x.y=1", /--config/],
     ["cargo build --locked -Zbuild-std", /-Z/],
-    ["cargo +nightly build --locked", /toolchain/],
     ["npx tauri build --runner cross -- --locked", /runner/],
     ["npx tauri build -r cross -- --locked", /runner/],
     ["npx tauri build --config '{\"build\":{\"runner\":\"x\"}}' -- --locked", /runner/],
@@ -74,8 +73,8 @@ describe("no build-changing env override or .cargo/config write", () => {
     ["a target linker", wf("export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=evil")],
     ["a source replacement", wf("export CARGO_SOURCE_CRATES_IO_REPLACE_WITH=mirror")],
     ["a registry", wf("export CARGO_REGISTRIES_X_INDEX=https://x")],
-    ["a toolchain", wf("export RUSTUP_TOOLCHAIN=nightly")],
     ["CARGO_HOME", wf("export CARGO_HOME=/tmp/h")],
+    ["RUSTC_BOOTSTRAP", wf("RUSTC_BOOTSTRAP=1 cargo build --locked")],
     ["a .cargo/config write", wf("printf '[build]\\n' > .cargo/config.toml")],
     ["a ~/.cargo/config write", wf("cat >> ~/.cargo/config <<X\nX")],
   ])("%s is refused", (_, text) => {
@@ -86,6 +85,7 @@ describe("no build-changing env override or .cargo/config write", () => {
     ["CARGO_TERM_COLOR", wf("cargo build --locked", "    env:\n      CARGO_TERM_COLOR: never\n")],
     ["CARGO_TARGET_DIR", wf("cargo build --locked", "    env:\n      CARGO_TARGET_DIR: ${{ github.workspace }}/target\n")],
     ["CARGO_INCREMENTAL", wf("cargo build --locked", "    env:\n      CARGO_INCREMENTAL: \"0\"\n")],
+    ["a pinned toolchain (no rust-toolchain.toml; the toolchain action picks it)", wf("cargo +1.98.1 build --locked", "    env:\n      RUSTUP_TOOLCHAIN: \"1.98.1\"\n")],
     ["reading CARGO_HOME", wf('cargo_home="${CARGO_HOME:-$HOME/.cargo}"\nls "$CARGO_HOME"')],
     ["a comment naming RUSTFLAGS", "# RUSTFLAGS: never set here\n" + wf("cargo build --locked")],
   ])("%s passes", (_, text) => {
