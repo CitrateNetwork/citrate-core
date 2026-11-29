@@ -59,6 +59,17 @@
 .grp-msg { display: flex; gap: 10px; }
 .grp-msg-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; font-size: 13px; line-height: 1.55; overflow-wrap: anywhere; }
 .grp-msg-meta { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; font-size: 12px; }
+/* L4-WP11: reply actions stay out of the way: 14 px icon buttons shown on hover or keyboard focus
+   (opacity only, so they stay in the tab order), always shown where there is no hover. The reply
+   count stays visible as a quiet text link. */
+.grp-actions { display: inline-flex; gap: 2px; opacity: 0; transition: opacity var(--dur-fast) var(--ease-standard); }
+.grp-msg:hover .grp-actions, .grp-msg:focus-within .grp-actions { opacity: 1; }
+@media (hover: none) {
+  .grp-actions { opacity: 1; }
+}
+.grp-act { display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; padding: 0; border: none; border-radius: var(--r-1); background: transparent; color: var(--tx-3); cursor: pointer; }
+.grp-act:hover, .grp-act:focus-visible { color: var(--tx-1); background: var(--srf-2); }
+.grp-reply-count { border: none; background: transparent; padding: 0; font-size: 12px; color: var(--tx-2); cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
 .grp-replies { margin: 4px 0 0; padding: 6px 0 0 12px; border-left: 2px solid var(--line-1); display: flex; flex-direction: column; gap: 6px; }
 .grp-dialog-scrim { position: fixed; inset: 0; background: rgba(14, 15, 12, .45); display: flex; align-items: center; justify-content: center; z-index: 50; padding: 16px; }
 .grp-dialog { width: min(520px, 100%); max-height: calc(100vh - 32px); overflow-y: auto; background: var(--srf-1); color: var(--tx-1); border: 1px solid var(--line-1); border-radius: var(--r-2); padding: 18px 20px; display: flex; flex-direction: column; gap: 14px; }
