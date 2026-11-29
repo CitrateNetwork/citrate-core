@@ -43,6 +43,13 @@ fn rust_sources(root: &Path) -> Result<Vec<(String, String)>, String> {
             }
             if meta.is_dir() {
                 walk(&p, &rel, out)?;
+            } else if !name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
+            {
+                // A case-folding file system can map a non-ASCII name onto a `.rs` one (U+017F
+                // folds to `s` on APFS); only plain names are read (re-review of #1020).
+                return Err(format!("{rel}: a name outside [A-Za-z0-9_.-]"));
             } else if name.to_ascii_lowercase().ends_with(".rs") && !name.ends_with(".rs") {
                 // A case-folding file system opens `x.RS` for `#[path = "x.rs"]` (review of
                 // #1020, B4); the scan reads only exact `.rs` names, so refuse the rest.
@@ -784,6 +791,13 @@ fn a_macro_that_shadows_a_listed_macro_is_refused_crate_wide() {
         "include!(\"C:/x.rs\");\n",
         "include!(\"x.rs:y.rs\");\n",
         "include!(\"x y.rs\");\n",
+        // Re-review: rustc resolves an include! written in a macro body against the call site's
+        // file, so a `..` cannot be resolved by the scan; every `..` is refused.
+        "include!(\"sub/../x.rs\");\n",
+        concat!(
+            "#[macro_export]\nmacro",
+            "_rules! inc { () => { include!(\"../x.rs\"); }; }\n"
+        ),
     ] {
         let lib = ("src-tauri/src/lib.rs".to_string(), other.to_string());
         let found = flags::mismatches(&t, &[alpha.clone(), lib]);
@@ -1167,6 +1181,14 @@ const REFUSED_MOUNTS: &[&str] = &[
     concat!("#[pa", "th = \"x.rs:y.rs\"]\nmod helper;\n"),
     concat!("#[pa", "th = \"hel per.rs\"]\nmod helper;\n"),
     concat!("#[pa", "th = \"~/x.rs\"]\nmod helper;\n"),
+    // Re-review of #1020: `macro name(..) {..}` (decl_macro) and `${..}` expressions are macro
+    // text too, and a body that names no `mod` still builds one through `if !x { .. }`-shaped
+    // tokens only when it is a macro, which keyword guards keep apart.
+    concat!(
+        "macro m($h:tt) { $h [pa",
+        "th = \"/tmp/x.rs\"] mod helper; }\n"
+    ),
+    "macro_rules! m { () => { ${concat(mo, d)} helper; }; }\n",
 ];
 
 #[test]
@@ -1192,6 +1214,8 @@ fn a_flag_files_path_mount_from_outside_the_tree_is_refused() {
             "th = \"alpha_tests.rs\"]\nmod tests;\n"
         ),
         concat!("#[pa", "th = \"./alpha/helper.rs\"]\nmod helper;\n"),
+        // `if !x { .. }` and `while !x { .. }` are not macro calls.
+        concat!("fn f(x: bool) { let mut pa", "th = 0; if !x { pa", "th = 1; } while !x { let _ = pa", "th; break; } }\n"),
         concat!(
             "mod inner {\n    #[pa",
             "th = \"helper.rs\"]\n    mod helper;\n}\n"
@@ -1276,7 +1300,9 @@ fn a_source_whose_extension_differs_only_in_case_is_refused() {
         .duration_since(std::time::UNIX_EPOCH)
         .expect("clock")
         .as_nanos();
-    for name in ["alpha.RS", "alpha.Rs", "alpha.rS"] {
+    // Re-review: U+017F folds to `s` on APFS, so `alpha.r\u{17f}` opens as `alpha.rs`; any name
+    // outside [A-Za-z0-9_.-] is refused.
+    for name in ["alpha.RS", "alpha.Rs", "alpha.rS", "alpha.r\u{17f}", "al pha.rs"] {
         let root =
             std::env::temp_dir().join(format!("l0wp09c-case-{}-{nanos}", std::process::id()));
         let src = root.join("src-tauri/src");
