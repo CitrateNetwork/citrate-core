@@ -122,7 +122,10 @@ jobs:
             exit "$cargo_status"
           fi
           floor=${{ matrix.shutdown_floor }}
-          if (( floor <= 0 || passed < floor || failed != 0 || ignored != 0 )); then
+          # A floor that is not a plain positive integer (08, 1.5, 35abc, empty) fails closed: bash
+          # would treat it as an arithmetic error, which an if (( )) reads as false.
+          [[ "$floor" =~ ^[1-9][0-9]*$ ]] || { echo "floor is not a positive integer: '$floor'" >&2; exit 1; }
+          if (( passed < floor || failed != 0 || ignored != 0 )); then
             echo "shutdown_coverage_tests: expected at least $floor passed, 0 failed, 0 ignored; got $passed passed, $failed failed, $ignored ignored" >&2
             exit 1
           fi
@@ -131,7 +134,9 @@ jobs:
           fi
 
           skip_count="$( { grep -Fo 'skipped: set CITRATE_E2E_HERMES_BIN' "$log" || true; } | wc -l | tr -d '[:space:]')"
-          if (( skip_count != ${{ matrix.hermes_self_skips }} )); then
+          skips=${{ matrix.hermes_self_skips }}
+          [[ "$skips" =~ ^(0|[1-9][0-9]*)$ ]] || { echo "hermes_self_skips is not a whole number: '$skips'" >&2; exit 1; }
+          if (( skip_count != skips )); then
             echo "shutdown_coverage_tests: expected ${{ matrix.hermes_self_skips }} Hermes self-skips, found $skip_count" >&2
             exit 1
           fi
@@ -167,7 +172,10 @@ jobs:
             exit "$cargo_status"
           fi
           floor=${{ matrix.owned_floor }}
-          if (( floor <= 0 || passed < floor || failed != 0 || ignored != 0 )); then
+          # A floor that is not a plain positive integer (08, 1.5, 35abc, empty) fails closed: bash
+          # would treat it as an arithmetic error, which an if (( )) reads as false.
+          [[ "$floor" =~ ^[1-9][0-9]*$ ]] || { echo "floor is not a positive integer: '$floor'" >&2; exit 1; }
+          if (( passed < floor || failed != 0 || ignored != 0 )); then
             echo "owned_cleanup::tests: expected at least $floor passed, 0 failed, 0 ignored; got $passed passed, $failed failed, $ignored ignored" >&2
             exit 1
           fi
@@ -206,7 +214,10 @@ jobs:
             exit "$cargo_status"
           fi
           floor=${{ matrix.comms_floor }}
-          if (( floor <= 0 || passed < floor || failed != 0 || ignored != 0 )); then
+          # A floor that is not a plain positive integer (08, 1.5, 35abc, empty) fails closed: bash
+          # would treat it as an arithmetic error, which an if (( )) reads as false.
+          [[ "$floor" =~ ^[1-9][0-9]*$ ]] || { echo "floor is not a positive integer: '$floor'" >&2; exit 1; }
+          if (( passed < floor || failed != 0 || ignored != 0 )); then
             echo "comms::tests: expected at least $floor passed, 0 failed, 0 ignored; got $passed passed, $failed failed, $ignored ignored" >&2
             exit 1
           fi
@@ -245,7 +256,10 @@ jobs:
             exit "$cargo_status"
           fi
           floor=${{ matrix.cluster_floor }}
-          if (( floor <= 0 || passed < floor || failed != 0 || ignored != 0 )); then
+          # A floor that is not a plain positive integer (08, 1.5, 35abc, empty) fails closed: bash
+          # would treat it as an arithmetic error, which an if (( )) reads as false.
+          [[ "$floor" =~ ^[1-9][0-9]*$ ]] || { echo "floor is not a positive integer: '$floor'" >&2; exit 1; }
+          if (( passed < floor || failed != 0 || ignored != 0 )); then
             echo "cluster::tests: expected at least $floor passed, 0 failed, 0 ignored; got $passed passed, $failed failed, $ignored ignored" >&2
             exit 1
           fi
@@ -313,7 +327,8 @@ jobs:
           total=$((shutdown + owned + comms + cluster))
 
           total_floor=${{ matrix.total_floor }}
-          if (( total_floor <= 0 || total < total_floor )); then
+          [[ "$total_floor" =~ ^[1-9][0-9]*$ ]] || { echo "total floor is not a positive integer: '$total_floor'" >&2; exit 1; }
+          if (( total < total_floor )); then
             echo "expected at least $total_floor passed tests in total, got $total" >&2
             exit 1
           fi
