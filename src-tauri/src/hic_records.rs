@@ -21,7 +21,10 @@
 //!   escalation does not start when the outbox cannot take a record; an outbox whose chain does
 //!   not verify takes nothing and exports nothing.
 //! - Bound: at most [`MAX_UNEXPORTED`] records wait for export; past that, new events are refused
-//!   (fail closed) until Hermes runs and takes them.
+//!   (fail closed) until Hermes runs and takes them. Within it, at most [`MAX_UNEXPORTED_READS`]
+//!   recorded reads (the HIC engine's HIC-0 allows) wait; past that the oldest waiting read is
+//!   dropped and the chain re-linked over the gap (owner 2026-11-29, #1038). No other record is
+//!   ever dropped, so reads never crowd out a member's decisions.
 //! - Retention: exported records beyond the newest [`RETAIN_EXPORTED`] are dropped from the
 //!   outbox (the sidecar's records directory and the anchor keep them); the rewritten file starts
 //!   with a base line naming the last dropped record, so the chain still verifies.
@@ -53,6 +56,15 @@ pub const EXPORT_BATCH: usize = 100;
 pub const MAX_UNEXPORTED: u64 = 10_000;
 /// Exported records kept in the outbox. Pending owner sign-off.
 pub const RETAIN_EXPORTED: u64 = 5_000;
+/// At most this many recorded reads (`hic.decision` with `auto_read_only`, the HIC engine's HIC-0
+/// allows) wait for export; past it the oldest waiting read is dropped (owner 2026-11-29, #1038).
+/// No other record is ever dropped, so reads can never crowd out a member's own decisions.
+pub const MAX_UNEXPORTED_READS: u64 = 1_000;
+
+/// A record of a read the HIC engine allowed (the only kind the read cap may drop).
+fn is_read(ev: &HicEvent) -> bool {
+    ev.kind == "hic.decision" && ev.decision == "auto_read_only"
+}
 
 /// One evidence reference.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -221,6 +233,7 @@ pub struct HicOutbox {
     dir: PathBuf,
     max_unexported: u64,
     retain_exported: u64,
+    max_unexported_reads: u64,
     lock: Mutex<()>,
 }
 
@@ -230,6 +243,7 @@ impl HicOutbox {
             dir: dir.into(),
             max_unexported: MAX_UNEXPORTED,
             retain_exported: RETAIN_EXPORTED,
+            max_unexported_reads: MAX_UNEXPORTED_READS,
             lock: Mutex::new(()),
         }
     }
@@ -239,6 +253,13 @@ impl HicOutbox {
     pub fn with_bounds(mut self, max_unexported: u64, retain_exported: u64) -> Self {
         self.max_unexported = max_unexported;
         self.retain_exported = retain_exported;
+        self
+    }
+
+    /// Another read cap (tests).
+    #[cfg(test)]
+    pub fn with_read_cap(mut self, max_unexported_reads: u64) -> Self {
+        self.max_unexported_reads = max_unexported_reads;
         self
     }
 
@@ -322,7 +343,8 @@ impl HicOutbox {
             let r: HicRecord = serde_json::from_str(line)
                 .map_err(|_| format!("outbox line {} is not a record", n + 1))?;
             let expect = hash_of(r.record_id, r.at_ms, &r.prev_hash, &r.event)?;
-            if r.record_id != last_id + 1 || r.prev_hash != last_hash || r.hash != expect {
+            // Ids only grow; a gap is a read the read cap dropped (the chain is re-linked over it).
+            if r.record_id <= last_id || r.prev_hash != last_hash || r.hash != expect {
                 return Err(format!(
                     "the outbox chain is broken at record {}",
                     r.record_id
@@ -347,16 +369,19 @@ impl HicOutbox {
         validate(&ev)?;
         let _g = self.guard();
         std::fs::create_dir_all(&self.dir).map_err(|e| format!("outbox: {}", e.kind()))?;
-        let (base, records) = self.chain_locked()?;
+        let (base, mut records) = self.chain_locked()?;
+        let exported = self.read_u64(CURSOR_FILE)?;
+        if is_read(&ev) {
+            records = self.drop_oldest_reads_locked(&base, records, exported)?;
+        }
         let (last_id, last_hash) = records
             .last()
             .map(|r| (r.record_id, r.hash.clone()))
-            .unwrap_or(base);
-        let exported = self.read_u64(CURSOR_FILE)?;
-        if last_id.saturating_sub(exported) >= self.max_unexported {
+            .unwrap_or_else(|| base.clone());
+        let waiting = records.iter().filter(|r| r.record_id > exported).count() as u64;
+        if waiting >= self.max_unexported {
             return Err(format!(
-                "{} decision records are waiting for the Hermes agent; start Hermes so they can be recorded",
-                last_id.saturating_sub(exported)
+                "{waiting} decision records are waiting for the Hermes agent; start Hermes so they can be recorded"
             ));
         }
         let ev = HicEvent {
@@ -387,12 +412,69 @@ impl HicOutbox {
         Ok(r)
     }
 
+    /// The retained chain with the oldest waiting reads removed so that one more read fits under
+    /// the read cap, re-linked from the first removed record on and written back atomically. Only
+    /// records not yet exported are ever touched: exported ones are already with the sidecar.
+    fn drop_oldest_reads_locked(
+        &self,
+        base: &(u64, String),
+        records: Vec<HicRecord>,
+        exported: u64,
+    ) -> Result<Vec<HicRecord>, String> {
+        let waiting_reads: Vec<u64> = records
+            .iter()
+            .filter(|r| r.record_id > exported && is_read(&r.event))
+            .map(|r| r.record_id)
+            .collect();
+        let excess = (waiting_reads.len() as u64 + 1).saturating_sub(self.max_unexported_reads);
+        if excess == 0 {
+            return Ok(records);
+        }
+        let dropped: std::collections::BTreeSet<u64> =
+            waiting_reads.into_iter().take(excess as usize).collect();
+        let mut kept: Vec<HicRecord> = Vec::with_capacity(records.len());
+        let mut relink = false;
+        for mut r in records {
+            if dropped.contains(&r.record_id) {
+                relink = true;
+                continue;
+            }
+            if relink {
+                let prev = kept
+                    .last()
+                    .map(|k| k.hash.clone())
+                    .unwrap_or_else(|| base.1.clone());
+                r.prev_hash = prev;
+                r.hash = hash_of(r.record_id, r.at_ms, &r.prev_hash, &r.event)?;
+            }
+            kept.push(r);
+        }
+        let mut text = Vec::new();
+        if base.0 != 0 || base.1 != GENESIS {
+            text.extend(
+                serde_json::to_vec(&BaseLine {
+                    base_record_id: base.0,
+                    base_hash: base.1.clone(),
+                })
+                .map_err(|e| e.to_string())?,
+            );
+            text.push(b'\n');
+        }
+        for r in &kept {
+            text.extend(serde_json::to_vec(r).map_err(|e| e.to_string())?);
+            text.push(b'\n');
+        }
+        self.write_atomic(OUTBOX_FILE, &text)?;
+        Ok(kept)
+    }
+
     /// Whether an event could be appended now (an escalation checks this before it starts).
     pub fn check_writable(&self) -> Result<(), String> {
         let _g = self.guard();
-        let (base, records) = self.chain_locked()?;
-        let last = records.last().map(|r| r.record_id).unwrap_or(base.0);
-        if last.saturating_sub(self.read_u64(CURSOR_FILE)?) >= self.max_unexported {
+        let (_, records) = self.chain_locked()?;
+        let exported = self.read_u64(CURSOR_FILE)?;
+        let waiting = records.iter().filter(|r| r.record_id > exported).count() as u64;
+        if waiting >= self.max_unexported {
             return Err("too many decision records are waiting for the Hermes agent".into());
         }
         Ok(())

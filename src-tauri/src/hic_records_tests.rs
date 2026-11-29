@@ -450,12 +450,19 @@ fn past_the_read_cap_the_oldest_waiting_read_is_dropped_and_grants_stay() {
         o.append(read_event(n), 1 + n).expect("read");
     }
     o.append(grant_reset(), 10).expect("grant");
-    o.append(read_event(4), 11).expect("a fourth read drops the oldest");
+    o.append(read_event(4), 11)
+        .expect("a fourth read drops the oldest");
     let got = kinds_and_subjects(&o);
     let subjects: Vec<&str> = got.iter().map(|(_, _, s)| s.as_str()).collect();
-    assert!(!subjects.iter().any(|s| s.ends_with("read 1")), "{subjects:?}");
+    assert!(
+        !subjects.iter().any(|s| s.ends_with("read 1")),
+        "{subjects:?}"
+    );
     for n in 2..=4 {
-        assert!(subjects.iter().any(|s| s.ends_with(&format!("read {n}"))), "{subjects:?}");
+        assert!(
+            subjects.iter().any(|s| s.ends_with(&format!("read {n}"))),
+            "{subjects:?}"
+        );
     }
     // Both grant records stay; ids only grow (the dropped read leaves a gap), and the chain verifies.
     assert_eq!(got.iter().filter(|(_, d, _)| d == "approved").count(), 2);
@@ -476,9 +483,18 @@ fn an_exported_read_is_never_dropped() {
     for n in 2..=4 {
         o.append(read_event(n), n).expect("read");
     }
-    let subjects: Vec<String> = kinds_and_subjects(&o).into_iter().map(|(_, _, s)| s).collect();
-    assert!(subjects[0].ends_with("read 1"), "exported records are already anchored: {subjects:?}");
-    assert!(!subjects.iter().any(|s| s.ends_with("read 2")), "{subjects:?}");
+    let subjects: Vec<String> = kinds_and_subjects(&o)
+        .into_iter()
+        .map(|(_, _, s)| s)
+        .collect();
+    assert!(
+        subjects[0].ends_with("read 1"),
+        "exported records are already anchored: {subjects:?}"
+    );
+    assert!(
+        !subjects.iter().any(|s| s.ends_with("read 2")),
+        "{subjects:?}"
+    );
     assert_eq!(subjects.len(), 3);
 }
 
@@ -487,16 +503,19 @@ fn reads_never_starve_grant_records() {
     let (_d, o) = outbox();
     let o = o.with_bounds(5, RETAIN_EXPORTED).with_read_cap(2);
     for n in 1..=50 {
-        o.append(read_event(n), n).expect("reads keep being recorded");
+        o.append(read_event(n), n)
+            .expect("reads keep being recorded");
     }
     for _ in 0..3 {
-        o.append(grant_reset(), 100).expect("a grant change still records");
+        o.append(grant_reset(), 100)
+            .expect("a grant change still records");
     }
     // The bound still holds for the member's own records, fail closed.
     assert!(o.append(grant_reset(), 101).is_err());
     assert!(o.check_writable().is_err());
     // A read at the cap replaces the oldest waiting read, so it still fits.
-    o.append(read_event(51), 102).expect("the oldest read makes room");
+    o.append(read_event(51), 102)
+        .expect("the oldest read makes room");
     assert!(o.append(grant_reset(), 103).is_err());
     // With no waiting read to drop, a read is refused like any record (the engine denies it).
     let (_d2, full) = outbox();
@@ -509,6 +528,6 @@ fn reads_never_starve_grant_records() {
 
 #[test]
 fn the_read_cap_is_a_published_bound() {
-    assert_eq!(MAX_UNEXPORTED_READS, 1_000);
-    assert!(MAX_UNEXPORTED_READS < MAX_UNEXPORTED / 2);
+    const { assert!(MAX_UNEXPORTED_READS == 1_000) };
+    const { assert!(MAX_UNEXPORTED_READS < MAX_UNEXPORTED / 2) };
 }
