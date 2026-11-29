@@ -129,6 +129,7 @@ describe("#691 steering in place", () => {
     expect(store.newChat()).toBe(true);
     const other = store.state.chatThreadId;
     const stop = vi.spyOn(store, "stopAgentTurn");
+    const toast = vi.spyOn(store, "toast");
     resolveSteer({ ok: false, reason: "the run is finishing", code: 409 } as unknown as SteerResult);
     await steering;
     expect(stop).not.toHaveBeenCalled();
@@ -136,7 +137,24 @@ describe("#691 steering in place", () => {
     expect(store.state.chatQueue.filter((q) => q.threadId === other)).toEqual([]);
     expect(store.state.chatMsgs.some((m) => m.text.includes("private text"))).toBe(false);
     expect(sent).toEqual(["Network status"]);
-    expect(store.state.chatQueue.filter((q) => q.threadId === orig).map((q) => q.text)).toEqual(["private text for the first chat"]);
+    // Review on #964: switching cleared the first chat's queue, so it is not left there unseen;
+    // the member is told it was not sent.
+    expect(store.state.chatQueue.filter((q) => q.threadId === orig)).toEqual([]);
+    expect(toast.mock.calls.some((c) => String(c[0]).includes("so it was not sent"))).toBe(true);
+  });
+
+  it("a steer waiting when the member stops the run waits in the queue; nothing starts by itself", async () => {
+    store.provider = provider(async () => ({ ok: true, waiting: 1 }));
+    const turn = store.sendChat("Network status");
+    await vi.waitFor(() => expect(callbacks).not.toBeNull());
+    await store.steerChat("and peers");
+    expect(store.state.chatMsgs.filter((m) => m.steer === "sent").map((m) => m.text)).toEqual(["and peers"]);
+    store.stopAgentTurn();
+    await turn;
+    await vi.waitFor(() => expect(store.state.chatStatus).toBe("ready"));
+    expect(sent).toEqual(["Network status"]);
+    expect(store.state.chatMsgs.filter((m) => m.steer)).toEqual([]);
+    expect(store.state.chatQueue.map((q) => [q.text, q.steer])).toEqual([["and peers", false]]);
   });
 
   it("race 2b: accepted by the sidecar for a run that has since ended: not queued again", async () => {
