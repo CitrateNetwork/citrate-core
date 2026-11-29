@@ -12,9 +12,10 @@
 //! - The mesh: `cluster_mesh::status_at_dir` (the same answer as `cluster_mesh_status`).
 //!
 //! What is not read yet, and how it is reported:
-//! - The member's link choice (`net_choose_link`, L7-WP08) does not exist, so `link` is the best
-//!   private link this machine has: its own tailnet when Tailscale is running with an address,
-//!   else the local network, else `none`.
+//! - The member's link choice (`net_choose_link`, L7-WP08, `net/link.json`): `link` is that choice
+//!   when there is one, else the best private link this machine has (its own tailnet when
+//!   Tailscale is running with an address, else WARP, else the local network, else `none`). When
+//!   the choice is not up, the note says so; the mesh link security always follows what is up.
 //! - Cloudflare WARP (L7-WP17 part a, `net::warp`): an address in WARP's default device range that
 //!   Tailscale does not claim is a WARP address; `warp.present` says whether one is among this
 //!   machine's addresses. A custom WARP range, or WARP off the primary route, is not seen yet.
@@ -106,6 +107,8 @@ pub(crate) struct NetReading {
     pub via: TailscaleVia,
     pub lan: Option<IpAddr>,
     pub mesh: MeshStatus,
+    /// The member's link choice (`net/link.json`, L7-WP08), if any.
+    pub choice: Option<LinkKind>,
 }
 
 /// The status a reading gives.
@@ -128,7 +131,8 @@ pub(crate) fn build(r: NetReading) -> NetStatus {
         .filter_map(|s| s.parse().ok())
         .collect();
     let warp = super::warp::warp_view(&addrs, &tailscale_ips);
-    let link = if addrs.iter().any(from_tailscale) {
+    // The link that is up on this machine now; `link` reports the member's choice when there is one.
+    let active = if addrs.iter().any(from_tailscale) {
         LinkKind::TailnetOwn
     } else if warp.present {
         LinkKind::Warp
@@ -138,12 +142,14 @@ pub(crate) fn build(r: NetReading) -> NetStatus {
     } else {
         LinkKind::None
     };
+    let link = r.choice.unwrap_or(active);
+    // The mesh runs over what is up, whatever was chosen.
     let mesh_link_security = if r.mesh.on {
-        classify(link, &PqState::Missing)
+        classify(active, &PqState::Missing)
     } else {
         LinkSecurity::None
     };
-    let note = match link {
+    let up_note = match active {
         LinkKind::TailnetOwn => "This machine is on your tailnet (Tailscale), a private link to \
             your other machines on it."
             .to_string(),
@@ -155,6 +161,27 @@ pub(crate) fn build(r: NetReading) -> NetStatus {
             networks need a private link such as Tailscale."
             .to_string(),
         _ => "No private link is set up on this machine.".to_string(),
+    };
+    let note = match r.choice {
+        Some(c) if c != active => {
+            let chosen = match c {
+                LinkKind::TailnetOwn => "your own Tailscale",
+                LinkKind::Warp => "Cloudflare WARP",
+                LinkKind::Lan => "the same local network",
+                LinkKind::TailnetManaged => "the Citrate-managed network",
+                LinkKind::None => "no link",
+            };
+            let why = match c {
+                LinkKind::TailnetOwn => {
+                    "Tailscale is not running or not signed in on this machine."
+                }
+                LinkKind::Warp => "No WARP address was found on this machine.",
+                LinkKind::Lan => "No local network address was found on this machine.",
+                _ => "It is not set up on this machine.",
+            };
+            format!("You chose {chosen}, but it is not up yet. {why}")
+        }
+        _ => up_note,
     };
     NetStatus {
         link,
@@ -178,6 +205,7 @@ pub(crate) fn read_now(app_data: Option<&Path>) -> NetStatus {
         via,
         lan: crate::fleet::primary_lan_ip(),
         mesh: crate::cluster_mesh::status_at_dir(app_data),
+        choice: app_data.and_then(super::link_choice::load_choice),
     })
 }
 
@@ -297,6 +325,23 @@ pub async fn net_status(app: tauri::AppHandle) -> Result<NetStatus, String> {
     crate::blocking::off_main(move || {
         let dir = app.path().app_data_dir().ok();
         Ok(read_now(dir.as_deref()))
+    })
+    .await
+}
+
+/// **Command: net_choose_link** (L7 section 3.1, P(WP08)). Save the member's link choice and
+/// return the status with it. `none` clears the choice; the Citrate-managed network is refused.
+/// Data source: `<app data>/net/link.json` (written here), then the same reading as `net_status`.
+#[tauri::command]
+pub async fn net_choose_link(app: tauri::AppHandle, kind: LinkKind) -> Result<NetStatus, String> {
+    use tauri::Manager;
+    crate::blocking::off_main(move || {
+        let dir = app
+            .path()
+            .app_data_dir()
+            .map_err(|_| "This machine has no app data folder.".to_string())?;
+        super::link_choice::save_choice(&dir, kind)?;
+        Ok(read_now(Some(&dir)))
     })
     .await
 }

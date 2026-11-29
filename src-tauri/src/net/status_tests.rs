@@ -63,6 +63,7 @@ fn reading(tailscale: TailscaleReport, lan: Option<&str>, mesh: MeshStatus) -> N
         via,
         lan: lan.map(|s| s.parse().expect("ip")),
         mesh,
+        choice: None,
     }
 }
 
@@ -257,6 +258,35 @@ fn a_public_or_loopback_address_is_never_private_and_gives_no_link() {
         assert_eq!(s.link, LinkKind::None, "{lan}");
         assert_eq!(s.note, "No private link is set up on this machine.");
     }
+}
+
+#[test]
+fn the_members_choice_is_the_link_and_the_note_says_when_it_is_not_up() {
+    // Chosen and up.
+    let mut r = reading(ts(TsState::Running, &["100.101.102.103"]), Some("192.168.1.20"), mesh_on());
+    r.choice = Some(LinkKind::TailnetOwn);
+    let s = build(r);
+    assert_eq!(s.link, LinkKind::TailnetOwn);
+    assert!(s.note.contains("tailnet"), "{}", s.note);
+    // Chosen, not up: the choice is reported, the note says why, the mesh follows what is up.
+    let mut r = reading(ts(TsState::NeedsLogin, &[]), Some("192.168.1.20"), mesh_on());
+    r.choice = Some(LinkKind::TailnetOwn);
+    let s = build(r);
+    assert_eq!(s.link, LinkKind::TailnetOwn);
+    assert_eq!(
+        s.note,
+        "You chose your own Tailscale, but it is not up yet. Tailscale is not running or not \
+         signed in on this machine."
+    );
+    assert_eq!(s.private_addrs, vec!["192.168.1.20"]);
+    assert_eq!(s.mesh_link_security, LinkSecurity::ClassicalE2e);
+    // Chosen WARP with no WARP address.
+    let mut r = reading(TailscaleReport::not_installed(), None, mesh_on());
+    r.choice = Some(LinkKind::Warp);
+    let s = build(r);
+    assert_eq!(s.link, LinkKind::Warp);
+    assert!(s.note.contains("No WARP address"), "{}", s.note);
+    assert_eq!(s.mesh_link_security, LinkSecurity::None);
 }
 
 #[test]

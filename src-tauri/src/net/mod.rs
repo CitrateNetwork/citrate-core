@@ -10,6 +10,7 @@
 //!
 //! - [`flags`] (L7-WP06): rollback flags in `<app data>/net/flags.json`
 //!   (`net.tailscale.localapi=false` forces the Tailscale CLI path).
+//! - [`link_choice`] (L7-WP08): the member's link choice, `net/link.json` (`net_choose_link`).
 //! - [`link_security`] (L7-WP01): the link vocabulary; read by [`status`].
 //! - [`private_links`] (L7-WP03): which addresses pairing may listen on (private links only).
 //! - [`status`] (L7 section 3.1, 3.5): the `net_status` command and the `net://status-changed`
@@ -19,6 +20,7 @@
 //!   `fleet_tailscale::detect_tailscale_via`.
 
 pub(crate) mod flags;
+pub(crate) mod link_choice;
 pub(crate) mod link_security;
 pub(crate) mod private_links;
 pub(crate) mod status;
