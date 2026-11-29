@@ -251,15 +251,23 @@ fn custom_host_rules_unchanged() {
 fn cores_fixed_loopback_ports_are_refused_as_local_endpoints() {
     let d = Dir::new("core-fixed");
     let store = LocalEndpoints::new(&d.0);
-    for port in [8545u16, 47204, 19700, 19600, 18080, 18085, 8787, 8788, 8975, 4210] {
+    for port in [
+        8545u16, 47204, 19700, 19600, 18080, 18085, 8787, 8788, 8975, 4210,
+    ] {
         for host in ["127.0.0.1", "[::1]", "localhost"] {
             let url = format!("http://{host}:{port}/v1");
             let e = check_local_host(&url).unwrap_err();
             assert!(e.contains("Core's own"), "{url}: {e}");
-            assert!(store.add("local-a", &url, &["m".to_string()]).is_err(), "{url}");
+            assert!(
+                store.add("local-a", &url, &["m".to_string()]).is_err(),
+                "{url}"
+            );
         }
     }
-    assert!(check_local_host("http://127.0.0.1:11434").is_ok(), "a member's own server still is");
+    assert!(
+        check_local_host("http://127.0.0.1:11434").is_ok(),
+        "a member's own server still is"
+    );
 }
 
 #[test]
@@ -272,15 +280,23 @@ fn a_port_core_binds_at_run_time_is_refused_even_after_confirmation() {
         .map(|a| a.port())
         .expect("free port");
     let url = format!("http://127.0.0.1:{port}");
-    store.add("local-late", &url, &["m".to_string()]).expect("add");
+    store
+        .add("local-late", &url, &["m".to_string()])
+        .expect("add");
     store.confirm("local-late", &url).expect("confirm");
     assert!(store.target("local-late").is_ok());
     // Core later binds that port for one of its own services: the confirmed endpoint stops working.
     let guard = register_core_port(port);
-    assert!(store.target("local-late").unwrap_err().contains("Core's own"));
+    assert!(store
+        .target("local-late")
+        .unwrap_err()
+        .contains("Core's own"));
     assert!(check_local_host(&url).is_err());
     drop(guard);
-    assert!(store.target("local-late").is_ok(), "released when Core no longer binds it");
+    assert!(
+        store.target("local-late").is_ok(),
+        "released when Core no longer binds it"
+    );
 }
 
 #[test]
@@ -293,7 +309,10 @@ fn the_model_proxy_registers_its_port() {
         std::sync::Arc::new(crate::provider_egress::PinnedHttp),
     ));
     let port = crate::model_proxy_http::start(proxy).expect("proxy");
-    assert!(core_ports().contains(&port), "the model proxy's port is Core's own");
+    assert!(
+        core_ports().contains(&port),
+        "the model proxy's port is Core's own"
+    );
     let e = check_local_host(&format!("http://127.0.0.1:{port}/v1")).unwrap_err();
     assert!(e.contains("Core's own"), "{e}");
 }

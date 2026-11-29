@@ -39,13 +39,19 @@ use std::sync::{Mutex, OnceLock};
 const CORE_FIXED_PORTS: [(u16, &str); 10] = [
     (8545, "the node RPC (node.rs)"),
     (crate::node_mcp_http::DEFAULT_PORT, "the node MCP server"),
-    (19700, "the Hermes control port (hermes::HERMES_CONTROL_ADDR)"),
+    (
+        19700,
+        "the Hermes control port (hermes::HERMES_CONTROL_ADDR)",
+    ),
     (19600, "node-agent supervision (agent::SUPERVISION_ADDR)"),
     (crate::serve::DEFAULT_LLAMA_PORT, "Core's llama-server"),
     (crate::embed_serve::EMBED_PORT, "Core's embedder"),
     (8787, "comms"),
     (8788, "comms"),
-    (crate::connections::OAUTH_LOOPBACK_PORT, "the OAuth sign-in loopback"),
+    (
+        crate::connections::OAUTH_LOOPBACK_PORT,
+        "the OAuth sign-in loopback",
+    ),
     (crate::fleet::PAIRING_PORT, "device pairing"),
 ];
 
