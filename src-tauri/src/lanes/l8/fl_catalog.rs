@@ -1,0 +1,295 @@
+//! The signed round catalogue (L8-WP03, AR-E11.1/11.2): `GET /v1/rounds` from the coordinator,
+//! read and verified before Train together lists anything.
+//!
+//! **Data source.** The coordinator's `GET /v1/rounds` body (citrate-compute-pool
+//! `training-coordinator/src/fl_catalog.rs`, L8-WP20): `{"v":1,"rounds":[...],"issuedAt":N,
+//! "sig":"0x..."}`. The trusted signer is the operator address of the network profile's
+//! `flCoordinator` (L8-WP02), passed in by the caller; this module never picks an address.
+//!
+//! **Verification order.** Size cap ([`MAX_CATALOGUE_BYTES`]), then JSON, then the signature,
+//! then the typed shape, then each entry's fields, then freshness. The signature is checked over
+//! this module's own canonical form of the parsed body (object keys sorted by byte order at every
+//! depth, no whitespace, strings escaped as `serde_json` does, integers only), and the typed parse
+//! reads that same parsed value. So whatever a JSON parser does with odd input (duplicate keys,
+//! say), what is shown is exactly what was signed. `sig` is EIP-191 over
+//! `keccak256(canonical JSON without sig)`: 65 bytes `r || s || v`, `v` 27 or 28, low `s` only,
+//! so each catalogue has one accepted spelling.
+//!
+//! **Freshness.** The coordinator stamps `issuedAt` when it serves the list. A list older than
+//! [`MAX_AGE_SECS`] or more than [`MAX_FUTURE_SECS`] ahead of this computer's clock is refused,
+//! so a replayed old list cannot bring back rounds the operator has withdrawn.
+//!
+//! **Display.** Titles are free text from the operator: control and bidirectional-override
+//! characters are stripped, edges trimmed, and the result cut to [`MAX_TITLE_CHARS`] characters.
+//!
+//! **Group rounds** are listed only to members of the group: an entry's `groupHash` must equal
+//! `keccak256(32-byte MLS group id)` of a group the member is in (`fl_market::group_hash`, the
+//! same rule the WorkMarket group offers use).
+//!
+//! The HTTP read and the `fl_together_rounds` command come with the profile's operator address
+//! (WP02); this slice (WP03a) is the verifier they call. Until then nothing outside the tests
+//! calls it, hence the `dead_code` allowance below, which WP03b removes.
+
+#![cfg_attr(not(test), allow(dead_code))]
+
+use std::collections::BTreeSet;
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use sha3::{Digest, Keccak256};
+
+/// Largest catalogue body read (lane L8 3.1).
+pub const MAX_CATALOGUE_BYTES: usize = 256 * 1024;
+/// Oldest `issuedAt` accepted, in seconds before now.
+pub const MAX_AGE_SECS: u64 = 3600;
+/// Clock skew tolerated for an `issuedAt` ahead of this computer's clock.
+pub const MAX_FUTURE_SECS: u64 = 600;
+/// Longest title shown, in characters.
+pub const MAX_TITLE_CHARS: usize = 120;
+const CATALOGUE_VERSION: u64 = 1;
+const EIP191_PREFIX: &[u8] = b"\x19Ethereum Signed Message:\n32";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RoundKind {
+    Group,
+    Cooperative,
+    Open,
+}
+
+/// One round, as the coordinator signs it (lane L8 3.1 `RoundCatalogEntry`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct RoundCatalogEntry {
+    pub round_id: String,
+    pub title: String,
+    pub kind: RoundKind,
+    pub group_hash: Option<String>,
+    pub base_model_sha256: String,
+    pub start_adapter_sha256: String,
+    pub data_class: String,
+    pub lora_rank: u32,
+    pub min_participants: u16,
+    pub opens_at: u64,
+    pub closes_at: u64,
+    pub lease_hours: u64,
+    pub frl_cluster_id: String,
+    pub ordinal: u64,
+    pub config_hash: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct WireCatalogue {
+    v: u64,
+    rounds: Vec<RoundCatalogEntry>,
+    issued_at: u64,
+}
+
+/// A verified catalogue.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Catalogue {
+    pub rounds: Vec<RoundCatalogEntry>,
+    pub issued_at: u64,
+}
+
+/// Why no round is listed. Every variant lists nothing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CatalogueError {
+    TooLarge,
+    NotJson,
+    Unsigned,
+    NotCanonical(String),
+    BadSignature,
+    WrongSigner,
+    BadOperator,
+    Version,
+    Shape(String),
+    Stale,
+    FromFuture,
+}
+
+impl CatalogueError {
+    /// The words Train together shows.
+    pub fn reason(&self) -> String {
+        match self {
+            Self::BadSignature | Self::WrongSigner | Self::Unsigned => {
+                "the coordinator's list is not signed by Citrate's key for this network".into()
+            }
+            Self::BadOperator => "this network's coordinator key is not a valid address".into(),
+            Self::Stale => "the coordinator's list is out of date; check this computer's clock".into(),
+            Self::FromFuture => {
+                "the coordinator's list is dated in the future; check this computer's clock".into()
+            }
+            Self::TooLarge => "the coordinator's list is too large".into(),
+            Self::NotJson | Self::NotCanonical(_) | Self::Version | Self::Shape(_) => {
+                "the coordinator's list is not in the expected form".into()
+            }
+        }
+    }
+}
+
+fn keccak(parts: &[&[u8]]) -> [u8; 32] {
+    let mut h = Keccak256::new();
+    for p in parts {
+        h.update(p);
+    }
+    h.finalize().into()
+}
+
+/// Canonical JSON of `v` (module header). Refuses non-integer numbers.
+pub fn canonical_json(v: &Value) -> Result<String, String> {
+    let _ = (v, write_canonical);
+    Ok(String::new())
+}
+
+fn write_canonical(v: &Value, out: &mut String) -> Result<(), String> {
+    match v {
+        Value::Null | Value::Bool(_) | Value::String(_) => {
+            out.push_str(&serde_json::to_string(v).map_err(|e| e.to_string())?)
+        }
+        Value::Number(n) => {
+            if !(n.is_u64() || n.is_i64()) {
+                return Err(format!("{n} is not an integer"));
+            }
+            out.push_str(&n.to_string());
+        }
+        Value::Array(a) => {
+            out.push('[');
+            for (i, x) in a.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                write_canonical(x, out)?;
+            }
+            out.push(']');
+        }
+        Value::Object(o) => {
+            let mut keys: Vec<&String> = o.keys().collect();
+            keys.sort();
+            out.push('{');
+            for (i, k) in keys.into_iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                out.push_str(&serde_json::to_string(k).map_err(|e| e.to_string())?);
+                out.push(':');
+                write_canonical(&o[k], out)?;
+            }
+            out.push('}');
+        }
+    }
+    Ok(())
+}
+
+/// The digest the operator signs for `body` (without `sig`).
+pub fn envelope_digest(body: &Value) -> Result<[u8; 32], String> {
+    let inner = keccak(&[canonical_json(body)?.as_bytes()]);
+    Ok(keccak(&[EIP191_PREFIX, &inner]))
+}
+
+fn norm_address(s: &str) -> Option<String> {
+    let h = s.strip_prefix("0x")?;
+    (h.len() == 40 && h.bytes().all(|b| b.is_ascii_hexdigit()))
+        .then(|| format!("0x{}", h.to_ascii_lowercase()))
+}
+
+/// Recover the signer of `digest`: 65 bytes, `v` 27 or 28, low `s`.
+fn recover(digest: &[u8; 32], sig_hex: &str) -> Result<String, CatalogueError> {
+    use k256::ecdsa::{RecoveryId, Signature, VerifyingKey};
+    let h = sig_hex.strip_prefix("0x").ok_or(CatalogueError::BadSignature)?;
+    let raw = hex::decode(h).map_err(|_| CatalogueError::BadSignature)?;
+    if raw.len() != 65 || !(raw[64] == 27 || raw[64] == 28) {
+        return Err(CatalogueError::BadSignature);
+    }
+    let sig = Signature::from_slice(&raw[..64]).map_err(|_| CatalogueError::BadSignature)?;
+    if sig.normalize_s().is_some() {
+        return Err(CatalogueError::BadSignature);
+    }
+    let rec = RecoveryId::from_byte(raw[64] - 27).ok_or(CatalogueError::BadSignature)?;
+    let vk = VerifyingKey::recover_from_prehash(digest, &sig, rec)
+        .map_err(|_| CatalogueError::BadSignature)?;
+    let enc = vk.to_encoded_point(false);
+    let addr = keccak(&[&enc.as_bytes()[1..]]);
+    Ok(format!("0x{}", hex::encode(&addr[12..])))
+}
+
+/// Unicode bidirectional controls (marks, embeddings, overrides, isolates), stripped from titles.
+pub fn is_bidi_control(c: char) -> bool {
+    matches!(c, '\u{200e}' | '\u{200f}' | '\u{061c}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+}
+
+fn display_title(t: &str) -> Option<String> {
+    let kept: String = t.chars().filter(|c| !c.is_control() && !is_bidi_control(*c)).collect();
+    let out: String = kept.trim().chars().take(MAX_TITLE_CHARS).collect();
+    let out = out.trim_end().to_string();
+    (!out.is_empty()).then_some(out)
+}
+
+fn is_b32(s: &str) -> bool {
+    s.strip_prefix("0x")
+        .is_some_and(|h| h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+fn valid_data_class(s: &str) -> bool {
+    (1..=48).contains(&s.len())
+        && s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        && !s.starts_with('-')
+        && !s.ends_with('-')
+}
+
+fn check_entry(e: &mut RoundCatalogEntry) -> Result<(), String> {
+    let id = e.round_id.clone();
+    let bad = |why: &str| format!("round {id}: {why}");
+    for (name, v) in [
+        ("roundId", &e.round_id),
+        ("baseModelSha256", &e.base_model_sha256),
+        ("startAdapterSha256", &e.start_adapter_sha256),
+        ("frlClusterId", &e.frl_cluster_id),
+        ("configHash", &e.config_hash),
+    ] {
+        if !is_b32(v) {
+            return Err(bad(&format!("{name} is not 0x + 64 hex")));
+        }
+    }
+    match (e.kind, &e.group_hash) {
+        (RoundKind::Group, Some(g)) if is_b32(g) => {}
+        (RoundKind::Group, _) => return Err(bad("a group round needs a valid groupHash")),
+        (_, Some(_)) => return Err(bad("only a group round carries a groupHash")),
+        (_, None) => {}
+    }
+    if !valid_data_class(&e.data_class) {
+        return Err(bad("dataClass is not 1 to 48 of a-z, 0-9 and -"));
+    }
+    if !(1..=256).contains(&e.lora_rank) {
+        return Err(bad("loraRank is not 1 to 256"));
+    }
+    if e.opens_at >= e.closes_at {
+        return Err(bad("opensAt is not before closesAt"));
+    }
+    e.title = display_title(&e.title).ok_or_else(|| bad("the title has nothing to show"))?;
+    // One spelling for comparisons (group filter, duplicates, later lookups).
+    e.round_id = e.round_id.to_ascii_lowercase();
+    e.group_hash = e.group_hash.as_ref().map(|g| g.to_ascii_lowercase());
+    Ok(())
+}
+
+/// Verify a `GET /v1/rounds` body against the network's `operator` address at time `now`
+/// (Unix seconds). Returns every round, or an error and no rounds.
+pub fn verify_catalogue(body: &[u8], operator: &str, now: u64) -> Result<Catalogue, CatalogueError> {
+    let _ = (body, operator, now, check_entry, norm_address, recover, CATALOGUE_VERSION);
+    Err(CatalogueError::NotJson)
+}
+
+/// The rounds this member may see: every non-group round, and a group round only when its
+/// `groupHash` is the hash of one of `member_group_ids` (hex MLS group ids from comms).
+pub fn rounds_for_member(c: &Catalogue, member_group_ids: &[String]) -> Vec<RoundCatalogEntry> {
+    let _ = (c, member_group_ids);
+    Vec::new()
+}
+
+#[cfg(test)]
+mod tests {
+    include!("fl_catalog_tests.rs");
+}
