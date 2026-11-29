@@ -34,6 +34,9 @@ export const nodeSyncedCard: SetupCardDef = {
         return at("done", "Your node is in step with the network.");
       case "off":
         return at("todo", s.nodeIntent === "stopped" ? "The node is stopped. Start it from Node status." : "The node is not running yet.");
+      case "paused":
+        // The store stops polling while paused, so the last sync line would be stale.
+        return at("todo", "Sync is paused.");
       case "error":
         return at("unavailable", "The node reported a problem. Node status shows what it said.");
       default:

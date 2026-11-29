@@ -1,5 +1,5 @@
-// L3-WP05: importing the card set registers every L3 card with a real data source (Rule 7), in the
-// order the lane file gives, and each card's progress is pure (no bridge call).
+// L3-WP05: importing the card set registers every L3 card with a real data source (Rule 7), and
+// each card's progress is pure (no bridge call).
 import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 

@@ -21,7 +21,7 @@ export const localModelCard: SetupCardDef = {
   ownerLane: "L3",
   eyebrow: "Agent",
   title: "Get a local model",
-  why: "Chat runs on this computer, and what you type stays here.",
+  why: "Chat can run on this computer instead of a cloud model.",
   teach: { changes: "Downloads the model file to this computer and checks it before first use." },
   order: 20,
   agentOfferable: true,
