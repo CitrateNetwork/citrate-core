@@ -172,6 +172,8 @@ fn gather(app: &tauri::AppHandle) -> CapSources {
 }
 
 /// **Command, model_capabilities_list.** Every reachable model's capability record.
+/// Data source: the models dir and GGUF headers, `ServeState`, `providers_status` with the vendor
+/// table, and the ModelRegistry read.
 #[tauri::command]
 pub async fn model_capabilities_list(
     app: tauri::AppHandle,
@@ -180,6 +182,7 @@ pub async fn model_capabilities_list(
 }
 
 /// **Command, model_capabilities_get.** One model's record; an unknown id is an error.
+/// Data source: the same sources as `model_capabilities_list`.
 #[tauri::command]
 pub async fn model_capabilities_get(
     app: tauri::AppHandle,
