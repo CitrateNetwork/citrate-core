@@ -272,7 +272,7 @@
       "federation": {
         "rev": "7b8d06ffa7c9617038b2a8998facec3c64204828",
         "status": "match",
-        "note": "FEDPR (Rule 12, merges before this) pins [repos.citrate-agent-runtime] and the citrate-core externalBin:hermes row at 7b8d06ff: main with #117 (core #1006: /records/core accepts hic.decision, hic.level_changed, hic.quarantine and the L2-WP05 hic.envelope_* kinds; agent-records gains the hic-0 and hic-3 tiers), #119 (RUSTSEC-2026-0620 time-box), #113 (wasmtime 49.0.7, url 2.5.9), #98 and #112 (Windows sandbox spike crate, not in the sidecar). Prev aa12b10e (shipped in 0.5.4 to 0.5.9)."
+        "note": "citrate-federation#712 (Rule 12, merges before this) pins [repos.citrate-agent-runtime] and the citrate-core externalBin:hermes row at 7b8d06ff: main with #117 (core #1006: /records/core accepts hic.decision, hic.level_changed, hic.quarantine and the L2-WP05 hic.envelope_* kinds; agent-records gains the hic-0 and hic-3 tiers), #119 (RUSTSEC-2026-0620 time-box), #113 (wasmtime 49.0.7, url 2.5.9), #98 and #112 (Windows sandbox spike crate, not in the sidecar). Prev aa12b10e (shipped in 0.5.4 to 0.5.9)."
       },
       "build": {
         "kind": "cargo",
