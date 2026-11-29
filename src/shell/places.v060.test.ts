@@ -5,7 +5,11 @@
 import { describe, expect, it } from "vitest";
 import { CANONICAL_ROUTES, NAV_PLACES, PLACES, ROUTABLE, locate, registerFor, resolveRoute, visibleSubTabs, visibleTabs } from "./places";
 import { surfaceFor } from "./PlaceView";
-import { Dashboard } from "../surfaces";
+import { Cluster, Commissary, Dashboard, Models, Wallet } from "../surfaces";
+import { HermesControls } from "../surfaces/hermes/HermesControls";
+import { HermesWork } from "../surfaces/hermes/HermesWork";
+import { RoundsRoute } from "../fl/RoundsRoute";
+import { SetupPage } from "../setup/SetupPage";
 import type { Store } from "./store";
 import type { AppState } from "./state";
 
@@ -95,6 +99,31 @@ describe("L3-WP09 four places", () => {
       expect(el, r).toBeTruthy();
       // Only Agent › Chat is the Dashboard; any other route landing there fell through the switch.
       if (r !== "agent/chat") expect(el?.type, r).not.toBe(Dashboard);
+    }
+  });
+
+  it("moved_routes_keep_their_surface_and_its_0_5_x_route", () => {
+    const store = { go() {} } as unknown as Store;
+    const s = { sSec: "account" } as AppState;
+    const el = (r: string) => surfaceFor(r, store, s) as { type: unknown; props: { route?: string } };
+    const want: [string, unknown, string | undefined][] = [
+      ["agent/work", HermesWork, undefined],
+      ["agent/setup", SetupPage, undefined],
+      ["node/machines", Cluster, undefined],
+      ["node/wallet", Wallet, undefined],
+      ["marketplace/apps", Commissary, undefined],
+      ["marketplace/models", Models, undefined],
+      // HermesControls and RoundsRoute key their view on the 0.5.x route; PlaceView maps it back.
+      ["settings/agent", HermesControls, "hermes/controls"],
+      ["settings/agent/details", HermesControls, "hermes/controls/details"],
+      ["settings/agent/records", HermesControls, "hermes/controls/records"],
+      ["groups/train", RoundsRoute, "groups/rounds"],
+      ["groups/train/live", RoundsRoute, "groups/rounds/live"],
+      ["groups/train/payouts", RoundsRoute, "groups/rounds/payouts"],
+    ];
+    for (const [r, type, route] of want) {
+      expect(el(r).type, r).toBe(type);
+      expect(el(r).props.route, r).toBe(route);
     }
   });
 
