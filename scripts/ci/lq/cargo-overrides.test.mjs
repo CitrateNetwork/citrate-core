@@ -250,3 +250,33 @@ describe("review round 4: every cargo invocation is locked unless it is read-onl
     expect(at(text), text).toEqual([]);
   });
 });
+
+// Round 4 follow-up: a multi-line single-quoted script body handed to node/python/jq/awk is data,
+// so its identifiers are not commands; a body handed to a shell is still read.
+describe("multi-line script bodies", () => {
+  const block = (lines) => `name: x\njobs:\n  a:\n    steps:\n      - run: |\n${lines.map((l) => `          ${l}`).join("\n")}\n`;
+  it("an inline node script that names cargo is data", () => {
+    expect(at(block(["node -e '", "  const cargo = {};", "  // cargo with no filter: refuse it", "'", "echo done"]))).toEqual([]);
+  });
+  it("a multi-line bash -c body is still read", () => {
+    expect(at(block(["bash -c '", "  cargo build --release", "'"])).length).toBeGreaterThan(0);
+  });
+  it("the quote state ends with the run block (a stray quote in a step name cannot hide a later build)", () => {
+    const text = "name: x\njobs:\n  a:\n    steps:\n      - name: it's\n        run: |\n          node -e '\n          '\n      - run: cargo build --release\n";
+    expect(at(text).length).toBeGreaterThan(0);
+  });
+  it("after the body closes, the rest of the block is read again", () => {
+    expect(at(block(["node -e '", "  x()", "'", "cargo build --release"])).length).toBeGreaterThan(0);
+  });
+});
+
+describe("script bodies still refuse what they could do", () => {
+  const block = (lines) => `name: x\njobs:\n  a:\n    steps:\n      - run: |\n${lines.map((l) => `          ${l}`).join("\n")}\n`;
+  it.each([
+    ["a node body that runs cargo", ["node -e '", '  require("child_process").execSync("cargo build --release");', "'"]],
+    ["a python body that runs cargo", ["python3 -c '", "import subprocess; subprocess.run([\"cargo\", \"build\"])", "'"]],
+    ["a node body that names Cargo.lock", ["node -e '", '  require("fs").writeFileSync("Cargo.lock", "")', "'"]],
+  ])("%s is refused", (_, lines) => {
+    expect(at(block(lines)).length).toBeGreaterThan(0);
+  });
+});
