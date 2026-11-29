@@ -1230,6 +1230,68 @@ fn a_slack_relay_refresh_under_authed_user_is_accepted() {
 }
 
 #[test]
+fn a_refused_relay_refresh_answer_is_revoked() {
+    // Independent review (P2): a refresh answer that is refused (tokens in two places, or a type
+    // the client cannot use) is revoked through the relay like a refused exchange, not dropped.
+    let rec = TokenRecord {
+        v: store::RECORD_V,
+        connector_id: "slack".into(),
+        resource: "https://mcp.slack.com".into(),
+        issuer: "https://mcp.slack.com".into(),
+        token_endpoint: "https://slack.com/api/oauth.v2.user.access".into(),
+        revocation_endpoint: None,
+        client: ClientRef {
+            kind: "relay".into(),
+            client_id: super::registration::SLACK_CLIENT_ID.into(),
+            provider: Some("slack".into()),
+            redirect_uri: crate::connections::HOSTED_REDIRECT_URI.into(),
+        },
+        access_token: SecretString::new(format!("at-{MARK}-r1")),
+        refresh_token: Some(SecretString::new(format!("rt-{MARK}-r1"))),
+        scope: Some("users:read".into()),
+        expires_at: Some(0),
+        connected_at: 1,
+        needs_refresh: false,
+        missing_scopes: vec![],
+    };
+    let mut both: serde_json::Value =
+        serde_json::from_str(&slack_token_json("r2", Some("users:read"))).unwrap();
+    both["authed_user"] = serde_json::json!({
+        "id": "U1",
+        "token_type": "user",
+        "access_token": format!("at-{MARK}-r2n"),
+    });
+    let net = Net::new();
+    let (t, _) = tokens(&net);
+    let v = vault();
+    store::write(&v, &rec).unwrap();
+    let ok = || Ok::<String, _>("{\"revoked\":true}".into());
+    let relay = Relay::answering(vec![Ok(both.to_string()), ok(), ok(), ok()]);
+    assert!(t
+        .bearer(&v, Some(&relay), "slack", &url("https://mcp.slack.com"))
+        .is_err());
+    let revoked: Vec<String> = relay.calls()[1..]
+        .iter()
+        .map(|c| {
+            let b: serde_json::Value = serde_json::from_str(&c.2).unwrap();
+            b["token"].as_str().unwrap().to_string()
+        })
+        .collect();
+    assert_eq!(
+        revoked,
+        vec![
+            format!("rt-{MARK}-r2"),
+            format!("at-{MARK}-r2"),
+            format!("at-{MARK}-r2n"),
+        ]
+    );
+    assert!(
+        store::read(&v, "slack").unwrap().refresh_token.is_none(),
+        "the refused refresh still asks for a reconnect"
+    );
+}
+
+#[test]
 fn only_an_explicit_invalid_token_challenge_marks_the_record() {
     let net = Net::new();
     let (t, seen) = tokens(&net);
