@@ -328,32 +328,20 @@ describe("the built bundle (filesystem only)", () => {
     expect(checkLayout(opts(), path.join(app, "MacOS"), path.join(app, "Resources")).problems.join("\n")).toMatch(/skills-bundle\/skills\.lock differs from the staged file/);
   });
 
-  it("DIAG: .deb steps timed, 25 rounds", () => {
-    const sh = (c) => { const s0 = performance.now(); const r = spawnSync("bash", ["-c", c], { encoding: "utf8" }); console.log("DEBPROBE-sh", Math.round(performance.now() - s0), JSON.stringify(c), (r.stdout + r.stderr).slice(0, 1500)); };
-    sh("ls -la /usr/lib/bfd-plugins/ /usr/lib/x86_64-linux-gnu/bfd-plugins 2>&1; ar --version | head -1; for f in /usr/lib/bfd-plugins/*; do echo \"== $f\"; ldd \"$(readlink -f $f)\" | head -20; done");
-    sh("for f in /usr/lib/bfd-plugins/*; do t=$(readlink -f $f); for l in $t $(ldd $t | awk '/=> \\//{print $3}'); do s=$(date +%s%N); cat $l > /dev/null; e=$(date +%s%N); echo \"$(( (e-s)/1000000 ))ms $(stat -c %s $l) $l\"; done; done");
-    sh("cd $(mktemp -d) && echo x > a && s=$(date +%s%N); ar rc t.a a; e=$(date +%s%N); echo ar-after-warm $(( (e-s)/1000000 ))ms");
-    const T = (label, f) => { const s = performance.now(); const r = f(); console.log("DEBPROBE", label, Math.round(performance.now() - s)); return r; };
-    for (let i = 0; i < 25; i++) {
-      root = fs.mkdtempSync(path.join(os.tmpdir(), "check-bundle-"));
-      tmp.push(root);
-      T("stage", () => stageComplete());
-      const stage = path.join(root, "debroot");
-      T("bundleLike", () => bundleLike(path.join(stage, "usr/bin"), path.join(stage, "usr/lib/Citrate Core")));
-      const deb = path.join(root, "out.deb");
-      const work = path.join(root, "debwork");
-      fs.mkdirSync(work);
-      fs.writeFileSync(path.join(work, "debian-binary"), "2.0\n");
-      T("tar-control", () => execFileSync("tar", ["-czf", path.join(work, "control.tar.gz"), "-C", stage, "usr/bin"]));
-      T("tar-data", () => execFileSync("tar", ["-czf", path.join(work, "data.tar.gz"), "-C", stage, "usr"]));
-      T("ar-rc", () => execFileSync("ar", ["rc", deb, "debian-binary", "control.tar.gz", "data.tar.gz"], { cwd: work }));
-      T("true", () => execFileSync("true"));
-      T("node-e", () => spawnSync("node", ["-e", "0"]));
-      const ok = T("node-deb", () => spawnSync("node", [SCRIPT, "deb", "--deb", deb, "--src-tauri", path.join(root, "src-tauri"), "--overlay", opts().overlay, "--target", TRIPLE, "--skills-lock", opts().skillsLock], { encoding: "utf8", env: { ...process.env, DEBPROBE_CHILD: "1" } }));
-      console.log("DEBPROBE child", ok.status, (ok.stderr || "").slice(0, 300));
-      console.log("DEBPROBE mem", JSON.stringify(process.memoryUsage()), os.loadavg().join(","), os.freemem());
-    }
-  }, 600_000); // ar + tar over a staged tree; slow runners took over the 5 s default
+  it("a .deb is unpacked with ar and tar (never run) and checked the same way", () => {
+    stageComplete();
+    const stage = path.join(root, "debroot");
+    bundleLike(path.join(stage, "usr/bin"), path.join(stage, "usr/lib/Citrate Core"));
+    const deb = path.join(root, "out.deb");
+    const work = path.join(root, "debwork");
+    fs.mkdirSync(work);
+    fs.writeFileSync(path.join(work, "debian-binary"), "2.0\n");
+    execFileSync("tar", ["-czf", path.join(work, "control.tar.gz"), "-C", stage, "usr/bin"]);
+    execFileSync("tar", ["-czf", path.join(work, "data.tar.gz"), "-C", stage, "usr"]);
+    execFileSync("ar", ["rc", deb, "debian-binary", "control.tar.gz", "data.tar.gz"], { cwd: work });
+    const ok = spawnSync("node", [SCRIPT, "deb", "--deb", deb, "--src-tauri", path.join(root, "src-tauri"), "--overlay", opts().overlay, "--target", TRIPLE, "--skills-lock", opts().skillsLock], { encoding: "utf8" });
+    expect(ok.status, ok.stderr).toBe(0);
+  }, 30_000); // ar + tar over a staged tree; slow runners took over the 5 s default
 
   it("the AppImage's squashfs starts where the ELF ends (read from the header, never run)", () => {
     const h = Buffer.alloc(64);
