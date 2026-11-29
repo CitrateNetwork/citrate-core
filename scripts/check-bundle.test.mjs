@@ -296,9 +296,9 @@ describe("the built bundle (filesystem only)", () => {
   // The first `ar` a CI job runs is slow for a reason outside this gate: GNU ar (2.46 on the
   // ubuntu-latest image) loads every BFD plugin in /usr/lib/bfd-plugins, and the image ships three
   // LLVMgold.so, each linked to its own libLLVM.so (llvm-20, -21, -22). Reading those libraries off
-  // the runner's cold disk took 1.4-2.1 s each (measured on the runner, #952); that first `ar` took
-  // 5-10 s, once 33 s, and timed the .deb case out (#912's queue entry). Every later `ar` in the same
-  // job took about 50 ms. Pay that one-time cost here, in a hook with its own bound, so the .deb
+  // the runner's cold disk took 1.4-2.1 s each (measured on the runner, #952): the job's first `ar`
+  // took 7.3 s there, the .deb case took 5-10 s on 14 of 35 CI runs, and once hit its 30 s timeout
+  // (#912's queue entry). Every later `ar` in the same job took about 50 ms. Pay that one-time cost here, in a hook with its own bound, so the .deb
   // case's budget below covers this gate's work and nothing else.
   beforeAll(() => {
     const d = fs.mkdtempSync(path.join(os.tmpdir(), "check-bundle-ar-warm-"));
