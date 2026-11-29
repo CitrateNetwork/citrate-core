@@ -16,3 +16,7 @@
 # prototype's join page. It was never a real key; it was replaced by the placeholder "SAMPLE-not-a-real-key0".
 # The history commit is still in the PR range, so its one finding is listed here.
 89bddc814e4cafa9c7605a0364c55b46077cfc9f:design/CitrateCore.dc.html:generic-api-key:5527
+
+# L5-WP04 (#1093, 1297d4e1): the licence-sheet test fixture's single-use sheet id, bytes 00..ff as
+# hex, under its first field name acceptToken (later renamed sheetId). A UI fixture, not a credential.
+1297d4e10724c35d8ab8b86da8ce23878a88d5f1:src/models/licenseSheet.test.tsx:generic-api-key:20
