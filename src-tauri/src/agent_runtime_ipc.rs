@@ -19,7 +19,9 @@
 use crate::hermes::agent_auth::{self, AgentHomes, AgentId, ROUTE_TOKEN_ENV};
 use crate::model_proxy::ProxyGrant;
 use citrate_acp_host::permission::DenyByDefault;
-use citrate_acp_host::registry::{locked_launch, AgentSpec};
+use citrate_acp_host::registry::{
+    host_platform, locked_launch, locked_runtime, AgentSpec, RuntimePin,
+};
 use citrate_acp_host::worktree::{new_worktree_id, Closed, WorkDir, WorktreeManager};
 use citrate_acp_host::{AcpHost, HostConfig, Session, SessionStart, StartFailure};
 use serde_json::{json, Value};
@@ -45,6 +47,11 @@ pub struct Installed {
     pub args_prefix: Vec<String>,
     pub pinned_file: PathBuf,
     pub sha256: [u8; 32],
+    /// The interpreter's pin when `command` is one (a Node agent runs on the pinned Node, L1-WP13b):
+    /// required when the lock row names a runtime, refused for a native row, and hash-checked at
+    /// spawn with the entry script. Part 3 of L1-WP13b derives it from the lock and Core's sealed
+    /// install folder instead of the installer's report.
+    pub runtime: Option<RuntimePin>,
 }
 
 /// The model route of one session: the proxy grant and the model it is bound to.
@@ -198,6 +205,7 @@ fn prepare_launch_unchecked(
 ) -> Result<Launch, String> {
     let row = locked_launch(lock_json, id)?;
     let agent = AgentId::parse(id).map_err(|e| e.to_string())?;
+    check_runtime_matches_row(id, &row.runtime, installed.runtime.as_ref(), lock_json)?;
     let mut env = homes
         .launch_env(&agent, inherited, route.as_ref().map(|r| r.grant))
         .map_err(|e| e.to_string())?;
@@ -224,12 +232,52 @@ fn prepare_launch_unchecked(
         args,
         pinned_file: installed.pinned_file.clone(),
         sha256: installed.sha256,
+        runtime: installed.runtime.clone(),
     };
     Ok(Launch {
         spec,
         env,
         cwd: home,
     })
+}
+
+/// The installed agent's runtime must be the one its lock row names: none for a `native` row, and
+/// for any other row a pin whose id is that runtime and whose hash is the lock's pin for this
+/// platform. A mismatch is refused, never reshaped.
+fn check_runtime_matches_row(
+    id: &str,
+    row_runtime: &str,
+    installed: Option<&RuntimePin>,
+    lock_json: &str,
+) -> Result<(), String> {
+    match (row_runtime, installed) {
+        ("native", None) => Ok(()),
+        ("native", Some(rt)) => Err(format!(
+            "{id}: the lock runs it as a native binary, not on the {} runtime; not started",
+            rt.id
+        )),
+        (want, None) => Err(format!(
+            "{id}: the lock runs it on the pinned {want} runtime, and none is installed; not started"
+        )),
+        (want, Some(rt)) if rt.id != want => Err(format!(
+            "{id}: the lock runs it on {want}, not on {}; not started",
+            rt.id
+        )),
+        (want, Some(rt)) => {
+            let platform = host_platform()
+                .ok_or_else(|| format!("{id}: no {want} runtime is pinned for this platform"))?;
+            let pin = locked_runtime(lock_json, want, platform)?;
+            if rt.sha256 == pin.sha256 {
+                Ok(())
+            } else {
+                Err(format!(
+                    "{id}: the installed {want} runtime has sha256 {}, not the lock's {}; not started",
+                    hex::encode(rt.sha256),
+                    hex::encode(pin.sha256)
+                ))
+            }
+        }
+    }
 }
 
 struct Registry {
