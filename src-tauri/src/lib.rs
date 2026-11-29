@@ -371,6 +371,15 @@ pub fn node_mcp_stdio_main() -> i32 {
 /// The flag `main` checks for the stdio shim (shared with Hermes's built-in `node` entry).
 pub const NODE_MCP_STDIO_FLAG: &str = node_mcp_http::STDIO_FLAG;
 
+/// V60 SVC-1: the flag `main` checks to run as the background service (see `lanes::l0::svc`).
+pub const SVC_FLAG: &str = lanes::l0::svc::SVC_FLAG;
+
+/// V60 SVC-1: `citrate-core --svc`, the background service. Runs without starting the app.
+#[cfg(unix)]
+pub fn svc_main() -> i32 {
+    lanes::l0::svc_run::svc_main()
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     // Linux black-window guard (#237, DGX GB10 report): WebKitGTK's DMA-BUF renderer and GPU
