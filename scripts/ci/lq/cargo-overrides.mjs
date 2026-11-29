@@ -37,25 +37,25 @@ import { fileURLToPath } from "node:url";
 
 export const isWorkflowPath = (p) => /^\.github\/workflows\/[^/]+\.ya?ml$/.test(p);
 
-const BUILD_SUBS = new Set(["build", "test", "clippy", "check", "run", "install", "doc", "rustc", "bench", "package", "publish", "fetch", "vendor"]);
+const BUILD_SUBS = new Set(["build", "test", "clippy", "check", "run", "install", "doc", "rustc", "bench", "package", "publish", "fetch", "vendor", "fix", "nextest", "llvm-cov"]);
 const LOCK_FLAGS = new Set(["--locked", "--frozen"]);
 // cargo's built-in aliases (review of #1059: `cargo b` slipped through).
 const ALIASES = { b: "build", c: "check", t: "test", r: "run", d: "doc" };
 // Subcommands that rewrite Cargo.lock or the manifests, after which --locked proves nothing.
 const LOCK_WRITERS = new Set(["update", "generate-lockfile", "add", "remove", "upgrade"]);
-// Words that run the next word as the command.
-const WRAPPERS = new Set(["env", "exec", "time", "command", "sudo", "nohup", "nice", "ionice", "stdbuf", "xargs"]);
 const ENV_NAMES = String.raw`(?:RUSTFLAGS|CARGO_ENCODED_RUSTFLAGS|RUSTDOCFLAGS|CARGO_ENCODED_RUSTDOCFLAGS|RUSTC|RUSTC_WRAPPER|RUSTC_WORKSPACE_WRAPPER|RUSTC_LINKER|RUSTC_BOOTSTRAP|CARGO_HOME|CARGO_BUILD_\w+|CARGO_PROFILE_\w+|CARGO_TARGET_[A-Z0-9_]+_(?:RUSTFLAGS|LINKER|RUNNER|AR)|CARGO_SOURCE_\w+|CARGO_REGISTRIES_\w+|CARGO_REGISTRY_\w+|CARGO_UNSTABLE_\w+|CARGO_ALIAS_\w+|CARGO_NET_OFFLINE)`;
-// An assignment, not a read: `NAME=`, `NAME+=`, `NAME: v` or `"NAME": v` (a YAML key, block or flow
-// map), `$env:NAME =`, PowerShell's SetEnvironmentVariable / Set-Item / New-Item on env:. A read
-// ($NAME, ${NAME:-x}, env.NAME) is preceded by $, ${ or . and is no assignment. PowerShell and Windows
-// env names are case-insensitive, so those forms are matched ignoring case.
-const ENV_SET = new RegExp(String.raw`(?<![\w$.:])(?<!\$\{)["']?${ENV_NAMES}["']?(?:\+?=(?!=)|\s*:(?:\s|$))`);
-const ENV_SET_PS = new RegExp(String.raw`\$env:${ENV_NAMES}\s*\+?=(?!=)|SetEnvironmentVariable\(\s*["']${ENV_NAMES}["']|(?:Set|New)-Item\b[^;\n]*\benv:\\?${ENV_NAMES}\b`, "i");
+// An assignment, not a read. YAML env keys (`NAME: v`, `"NAME": v`, in a block or flow map, at a key
+// position only) and PowerShell forms ($env:NAME =, SetEnvironmentVariable, Set-Item / New-Item env:)
+// ignore case, as Windows env names do. Shell forms (`NAME=`, `NAME+=`, export, a GITHUB_ENV line)
+// are case-sensitive. A read ($NAME, ${NAME:-x}, env.NAME) is no assignment.
+const ENV_KEY = new RegExp(String.raw`(?:^\s*(?:-\s+)?|[{,]\s*)["']?${ENV_NAMES}["']?\s*:(?:\s|$)`, "i");
+const ENV_SH = new RegExp(String.raw`(?<![\w$.:])(?<!\$\{)["']?${ENV_NAMES}\+?=(?!=)`);
+const ENV_PS = new RegExp(String.raw`\$env:${ENV_NAMES}\s*\+?=(?!=)|SetEnvironmentVariable\(\s*["']${ENV_NAMES}["']|(?:Set|New)-Item\b[^;\n]*\benv:\\?${ENV_NAMES}\b`, "i");
+const CARGO_WORD = /^(?:.*[\/\\])?cargo(?:\.exe)?$/i;
+const TAURI_WORD = /^(?:(?:.*\/)?tauri|@tauri-apps\/cli(?:@\S*)?)$/;
+// Commands that write a file named on their line (review: rm, cp onto, curl -o, git checkout -- ...).
+const WRITERS = new Set(["rm", "mv", "cp", "tee", "truncate", "ln", "dd", "install", "touch", "curl", "wget", "checkout", "restore", "set-content", "out-file", "copy-item", "move-item", "remove-item", "new-item"]);
 
-// Shell segments end at ; && || | ( ) and newlines; quoted text is blanked so a message that names
-// a command is not one (the flag outside the quotes stays visible).
-const blankQuotes = (s) => s.replace(/'[^']*'|"(?:[^"\\]|\\.)*"/g, "Q");
 // Text from an unquoted ` #` to the end of the line is a shell comment (review: `cargo build # --locked`).
 function stripComment(s) {
   let q = null;
@@ -74,9 +74,12 @@ function unquoteScalar(v) {
   if (/^'(?:[^']|'')*'$/.test(t)) return t.slice(1, -1).replace(/''/g, "'");
   return v;
 }
-// The commands inside `bash -c '...'` / `sh -c "..."`, scanned as their own lines.
-const shellC = (s) => [...s.matchAll(/\b(?:ba|z|da)?sh\s+-c\s+(['"])(.*?)\1/g)].map((m) => m[2]);
-const segments = (s) => s.split(/;|&&|\|\||\||\(|\)|`/);
+// Fail closed (review round 2 of #1059): quotes are dropped rather than skipped, so a command inside
+// `bash -lc "..."`, `eval "..."`, "$(...)" or `echo "..." | bash` is read like any other, and every
+// cargo or tauri word anywhere in a segment is judged, whatever precedes it (if, then, do, !, {,
+// timeout N, time -p, &, sudo, ...). A message that names `cargo build` without --locked is refused
+// too; write it some other way.
+const segmentsOf = (s) => s.replace(/["'`]/g, " ").replace(/\$\(|[()]/g, " ; ").split(/;|&&|\|\||\||\n/).map((x) => x.trim().split(/\s+/).filter(Boolean));
 
 /** The logical lines of a workflow: full-line comments dropped, backslash (bash) and backtick
  *  (PowerShell) continuations joined, each with its first line number. */
@@ -110,6 +113,8 @@ function cargoErrors(tokens) {
     break;
   }
   if (sub && ALIASES[sub]) sub = ALIASES[sub];
+  if (sub === "metadata" && !own.includes("--no-deps") && !own.some((t) => LOCK_FLAGS.has(t))) errs.push("cargo metadata without --no-deps or --locked can rewrite a stale Cargo.lock");
+  if (sub === "tree" && !own.some((t) => LOCK_FLAGS.has(t) || t === "--offline")) errs.push("cargo tree without --locked can rewrite a stale Cargo.lock");
   if (sub && LOCK_WRITERS.has(sub)) errs.push(`cargo ${sub} rewrites Cargo.lock or the manifests (a build after it is not the committed lock)`);
   if (sub && BUILD_SUBS.has(sub) && !own.some((t) => LOCK_FLAGS.has(t))) errs.push(`cargo ${sub} without --locked or --frozen (the build must use Cargo.lock as committed)`);
   return errs;
@@ -134,11 +139,10 @@ export function cargoFindings(files) {
     if (!isWorkflowPath(file)) continue;
     for (const { line, text: raw } of logicalLines(text)) {
       const add = (msg) => out.push({ file, line, msg });
-      const env = ENV_SET.exec(raw) || ENV_SET_PS.exec(raw);
-      if (env) add(`sets ${env[0].replace(/^\$env:|^\W*|["']/gi, "").replace(/\s*\+?[=:(].*$/, "").replace(/^.*env:\\?/i, "").trim()}, which changes what cargo or rustc build`);
+      const env = ENV_KEY.exec(raw) || ENV_SH.exec(raw) || ENV_PS.exec(raw);
+      if (env) add(`sets ${(new RegExp(ENV_NAMES, "i").exec(env[0]) || [""])[0]}, which changes what cargo or rustc build`);
       if (/\.cargo\/config/.test(raw)) add("names .cargo/config (a workflow never writes cargo config; the repo's own is the only one)");
-      if (/(?:\b(?:rm|mv|cp|tee|truncate|ln)\b|\bsed\s+-i|>)[^;&|\n]*\bCargo\.lock\b/.test(stripComment(raw))) add("writes or removes Cargo.lock (a build after it is not the committed lock)");
-      // The command text of the line: a run: value (block, quoted or in a flow-map step), a plain shell
+      // The command text of the line: a run: value (block, quoted or in a flow-map step), or a plain
       // line inside a run block; any other YAML mapping line (a step name, an if:, a with:) is not one.
       let cmd = null;
       const flow = /[{,]\s*["']?run["']?\s*:\s*("(?:[^"\\]|\\.)*"|'(?:[^']|'')*'|[^,}]+)/.exec(raw);
@@ -148,19 +152,15 @@ export function cargoFindings(files) {
       else cmd = raw;
       if (cmd === null) continue;
       cmd = stripComment(cmd);
-      for (const text2 of [cmd, ...shellC(cmd)]) {
-        for (const seg of segments(blankQuotes(text2))) {
-          const tokens = seg.trim().split(/\s+/).filter(Boolean).map((x) => x.replace(/^\\/, ""));
-          // Leading VAR=value words and wrappers (sudo, nice -n N, env, rustup run <tc>) do not hide it.
-          for (;;) {
-            if (tokens.length && (/^[A-Za-z_]\w*\+?=/.test(tokens[0]) || WRAPPERS.has(tokens[0]))) { tokens.shift(); while (tokens.length && /^-/.test(tokens[0])) { const f = tokens.shift(); if (/^-(n|u|g|p)$/.test(f)) tokens.shift(); } continue; }
-            if (tokens[0] === "rustup" && tokens[1] === "run") { tokens.splice(0, 3); continue; }
+      for (const tokens of segmentsOf(cmd)) {
+        const lockNamed = tokens.some((x) => /(^|\/)Cargo\.lock$/.test(x));
+        if (lockNamed && (tokens.some((x) => WRITERS.has(x.toLowerCase()) || /^-[ioO]$/.test(x)) || /[^-]>\s*\S*Cargo\.lock/.test(cmd))) add("writes or removes Cargo.lock (a build after it is not the committed lock)");
+        for (let i = 0; i < tokens.length; i++) {
+          if (TAURI_WORD.test(tokens[i]) && (tokens[i + 1] === "build" || (tokens[i + 1] === "--" && tokens[i + 2] === "build"))) {
+            for (const m of tauriErrors(tokens.slice(tokens[i + 1] === "build" ? i + 2 : i + 3), raw)) add(m);
             break;
           }
-          const isTauri = (x) => x === "tauri" || x === "@tauri-apps/cli" || /(^|\/)tauri$/.test(x);
-          const t = tokens.findIndex((x, i) => isTauri(x) && (tokens[i + 1] === "build" || (tokens[i + 1] === "--" && tokens[i + 2] === "build")));
-          if (t >= 0) { const at = tokens[t + 1] === "build" ? t + 2 : t + 3; for (const m of tauriErrors(tokens.slice(at), raw)) add(m); continue; }
-          if (tokens.length && /(^|\/)cargo$/.test(tokens[0])) { tokens[0] = "cargo"; for (const m of cargoErrors(tokens)) add(m); }
+          if (CARGO_WORD.test(tokens[i])) for (const m of cargoErrors(["cargo", ...tokens.slice(i + 1)])) add(m);
         }
       }
     }
