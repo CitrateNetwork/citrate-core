@@ -142,10 +142,10 @@ fn check_owner(p: &Path, m: &std::fs::Metadata) -> Result<(), String> {
     if m.uid() == me || m.uid() == 0 {
         Ok(())
     } else {
+        // The uids stay out of the reason (it reaches logs).
         Err(format!(
-            "{} is owned by uid {}, not by this user (uid {me}) or root; not started",
-            p.display(),
-            m.uid()
+            "{} is owned by a user other than this one or root; not started",
+            p.display()
         ))
     }
 }
