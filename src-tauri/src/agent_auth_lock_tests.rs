@@ -363,7 +363,8 @@ fn every_node_agent_runs_on_the_pinned_runtime_and_native_rows_need_none() {
 }
 
 // Fix round on #1011 (P2-1): a Node agent's entry script and its hash come from the lock, taken
-// from the pinned npm tarball, never from the caller.
+// from the pinned npm tarball (part 3 of WP13b makes the app use them; until then the installer
+// reports them).
 
 #[test]
 fn every_node_agent_pins_its_entry_script_from_its_package() {

@@ -263,3 +263,81 @@ fn a_runtime_preload_is_bound_and_hashed_like_the_entry_script() {
         "{e}"
     );
 }
+
+// Independent review of #1055 (launch/pin/TOCTOU).
+
+/// P2-1: a bare or relative command is refused by the pin check itself (the public
+/// `process::launch` path too), never resolved through `PATH` or the working folder.
+#[test]
+fn a_bare_or_relative_command_is_refused() {
+    let d = tmp("relative");
+    let marker = d.join("ran");
+    let n = node_install(&d, &marker);
+    let mut bare = node_spec(&n);
+    bare.command = PathBuf::from("node");
+    bare.runtime.as_mut().expect("rt").path = PathBuf::from("node");
+    assert!(verify_pin(&bare).unwrap_err().contains("absolute"));
+    let native = AgentSpec {
+        id: "goose".into(),
+        command: PathBuf::from("runtime/bin/node"),
+        args: vec![],
+        pinned_file: n.node.clone(),
+        sha256: sha256_file(&n.node).expect("hash"),
+        runtime: None,
+    };
+    assert!(verify_pin(&native).unwrap_err().contains("absolute"));
+    assert!(spawn_ok(&bare, &d).is_err() && spawn_ok(&native, &d).is_err());
+    assert!(!marker.exists());
+}
+
+/// P2-3: loader variables are refused at launch for every agent, and for an agent on a pinned
+/// runtime every `NODE_*` variable except Core's exact `NODE_OPTIONS` preload line.
+#[test]
+fn loader_and_runtime_variables_are_refused_at_launch() {
+    let d = tmp("loader-env");
+    let marker = d.join("ran");
+    let n = node_install(&d, &marker);
+    let spec = node_spec(&n);
+    let launch_with = |k: &str, v: &str| {
+        let mut e = env();
+        e.push((k.to_string(), v.to_string()));
+        let rt = tokio::runtime::Runtime::new().expect("rt");
+        rt.block_on(async { process::launch(&spec, &e, &d, &scan()).map(|_| ()) })
+    };
+    for (k, v) in [
+        ("LD_PRELOAD", "/tmp/x.so"),
+        ("ld_library_path", "/tmp"),
+        ("DYLD_INSERT_LIBRARIES", "/tmp/x.dylib"),
+        ("NODE_OPTIONS", "--require /tmp/evil.js"),
+        ("NODE_PATH", "/tmp"),
+        ("node_options", "--import /tmp/evil.mjs"),
+    ] {
+        let e = launch_with(k, v).unwrap_err();
+        assert!(e.contains(k), "{k}: {e}");
+    }
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(!marker.exists(), "nothing was spawned");
+    // With a pinned preload, Core's own NODE_OPTIONS line (and only it) is accepted.
+    let pre = d.join("runtime/preload.cjs");
+    std::fs::write(&pre, "// preload\n").expect("preload");
+    let mut with_pre = node_spec(&n);
+    with_pre.runtime.as_mut().expect("rt").preload = Some(citrate_acp_host::registry::PinnedFile {
+        path: pre.clone(),
+        sha256: sha256_file(&pre).expect("hash"),
+    });
+    let ours = format!("--require \"{}\"", pre.display());
+    assert!(process::check_loader_env(&with_pre, &[("NODE_OPTIONS".into(), ours.clone())]).is_ok());
+    assert!(process::check_loader_env(&with_pre, &[("NODE_OPTIONS".into(), format!("{ours} --inspect"))]).is_err());
+    assert!(process::check_loader_env(&spec, &[("NODE_OPTIONS".into(), ours)]).is_err(), "no preload pinned, no NODE_OPTIONS");
+}
+
+/// P3-3: a lock path with a backslash is refused (a path escape on a future Windows row).
+#[test]
+fn lock_paths_with_backslashes_are_refused() {
+    let lock = r#"{"version":1,
+ "runtimes":[{"id":"node","version":"1","binary":"bin\\node","artifacts":[
+   {"platform":"linux-x86_64","url":"https://example.invalid/x","sha256":"00","binary_sha256":"2f822d544601dfff107f57d945b649d15c5bf6302595735a6bd9cdc7ee9669bd"}]}],
+ "agents":[{"id":"a","version":"1","runtime":"node","entry":{"path":"dist\\..\\..\\x.js","sha256":"2f822d544601dfff107f57d945b649d15c5bf6302595735a6bd9cdc7ee9669bd"},"launch":{"cmd":"x"}}]}"#;
+    assert!(locked_launch(lock, "a").unwrap_err().contains("entry.path"));
+    assert!(locked_runtime(lock, "node", "linux-x86_64").unwrap_err().contains("binary"));
+}

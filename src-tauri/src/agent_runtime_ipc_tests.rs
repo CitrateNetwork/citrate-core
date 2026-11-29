@@ -55,9 +55,15 @@ fn installed(dir: &Path) -> Installed {
         args_prefix: vec![prog.display().to_string()],
         pinned_file: prog.clone(),
         sha256: citrate_acp_host::registry::sha256_file(&prog).unwrap(),
-        // Never spawned in these tests: the pin is checked at spawn, not at prepare.
-        runtime: Some(RuntimePin { id: "node".into(), path: PathBuf::from("/usr/bin/node"), sha256: [0u8; 32], preload: None }),
+        // Never spawned in these tests: the lock's own Node pin, with a path the installer reports.
+        runtime: Some(RuntimePin { id: "node".into(), path: PathBuf::from("/usr/bin/node"), sha256: lock_node_sha256(), preload: None }),
     }
+}
+
+/// The lock's Node `bin/node` pin for this platform.
+fn lock_node_sha256() -> [u8; 32] {
+    let p = citrate_acp_host::registry::host_platform().expect("a pinned platform");
+    citrate_acp_host::registry::locked_runtime(AGENTS_LOCK_JSON, "node", p).unwrap().sha256
 }
 
 /// `/bin/sh` pinned as the interpreter of a spawned test launch (L1-WP13b part 1).
@@ -550,6 +556,11 @@ fn the_installed_runtime_must_be_the_one_the_lock_row_names() {
     other.runtime.as_mut().unwrap().id = "deno".into();
     let e = prep("claude", &other).unwrap_err();
     assert!(e.contains("deno") && e.contains("node"), "{e}");
+    // #1055 review P2-5: the runtime's hash must be the lock's pin for this platform.
+    let mut unpinned = node.clone();
+    unpinned.runtime.as_mut().unwrap().sha256 = [7u8; 32];
+    let e = prep("claude", &unpinned).unwrap_err();
+    assert!(e.contains(&hex::encode([7u8; 32])) && e.contains(&hex::encode(lock_node_sha256())), "{e}");
     let e = prep("goose", &node).unwrap_err();
     assert!(e.contains("native"), "{e}");
     let bin = native_script(&fx.0.join("goose-bin"), "exit 0\n");
