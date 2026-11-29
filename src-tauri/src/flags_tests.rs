@@ -774,6 +774,10 @@ fn a_macro_that_shadows_a_listed_macro_is_refused_crate_wide() {
         "use std::include as inc;\ninc!(\"x.inc\");\n",
         "include!(\"../review_out.rs\");\n",
         "include!(\"/etc/x.rs\");\n",
+        // Review of #1020, B3: the include resolver refuses what the #[path] resolver refuses.
+        "include!(\"C:/x.rs\");\n",
+        "include!(\"x.rs:y.rs\");\n",
+        "include!(\"x y.rs\");\n",
     ] {
         let lib = ("src-tauri/src/lib.rs".to_string(), other.to_string());
         let found = flags::mismatches(&t, &[alpha.clone(), lib]);
@@ -1132,6 +1136,31 @@ const REFUSED_MOUNTS: &[&str] = &[
         "macro_rules! mount { () => { #[pa",
         "th = \"/etc/x.rs\"] mod helper; }; }\n"
     ),
+    // Review of #1020, B1: the attribute's `#` reaches the body as a macro token.
+    concat!(
+        "macro_rules! m { ($h:tt) => { $h [pa",
+        "th = \"/tmp/x.rs\"] mod helper; }; }\nm!(#);\n"
+    ),
+    // B2: the `path` name arrives in a macro variable, whole or as the key.
+    concat!(
+        "macro_rules! m { ($m:meta) => { #[$m] mod helper; }; }\nm!(pa",
+        "th = \"/tmp/x.rs\");\n"
+    ),
+    concat!(
+        "macro_rules! m { ($k:ident) => { #[$k = \"/tmp/x.rs\"] mod helper; }; }\nm!(pa",
+        "th);\n"
+    ),
+    // B1 and B2 share a root: only a `mod` item takes `#[path]`, so no macro emits one.
+    "macro_rules! m { ($n:ident) => { mod $n; }; }\nm!(helper);\n",
+    concat!(
+        "macro_rules! m { () => { #[pa",
+        "th = \"helper.rs\"] mod helper; }; }\nm!();\n"
+    ),
+    // B3: a `:` (a Windows drive, an NTFS stream) or any other character outside [A-Za-z0-9_./-].
+    concat!("#[pa", "th = \"C:/x.rs\"]\nmod helper;\n"),
+    concat!("#[pa", "th = \"x.rs:y.rs\"]\nmod helper;\n"),
+    concat!("#[pa", "th = \"hel per.rs\"]\nmod helper;\n"),
+    concat!("#[pa", "th = \"~/x.rs\"]\nmod helper;\n"),
 ];
 
 #[test]
@@ -1230,6 +1259,27 @@ fn a_symlink_under_src_tauri_src_is_refused() {
     symlink(&outside, src.join("alpha")).expect("dir link");
     assert!(rust_sources(&root).is_err(), "a symlinked directory");
     std::fs::remove_dir_all(&root).expect("cleanup");
+}
+
+/// Review of #1020, B4: on a case-folding file system `#[path = "x.rs"]` opens `x.RS`, which a
+/// walk that reads only `*.rs` would skip. A name that ends in `.rs` when case is ignored, but not
+/// exactly, is refused.
+#[test]
+fn a_source_whose_extension_differs_only_in_case_is_refused() {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("clock")
+        .as_nanos();
+    for name in ["alpha.RS", "alpha.Rs", "alpha.rS"] {
+        let root = std::env::temp_dir().join(format!("l0wp09c-case-{}-{nanos}", std::process::id()));
+        let src = root.join("src-tauri/src");
+        std::fs::create_dir_all(src.join("sub")).expect("mkdir src");
+        std::fs::write(src.join("lib.rs"), b"mod alpha;\n").expect("write lib");
+        assert_eq!(rust_sources(&root).map(|s| s.len()), Ok(1));
+        std::fs::write(src.join("sub").join(name), SOURCE).expect("write odd case");
+        assert!(rust_sources(&root).is_err(), "{name}");
+        std::fs::remove_dir_all(&root).expect("cleanup");
+    }
 }
 
 /// The Gherkin above on a scratch tree: a flipped flag fails without a verified record.
