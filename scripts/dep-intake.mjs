@@ -64,6 +64,7 @@ function cargoLockEntries(lockText) {
     if (section === "deps") {
       if (line === "]") section = "package";
       else if (!/^ "[^"\\]*",$/.test(line)) throw bad(" (in dependencies)");
+      else (cur.deps ??= []).push(line.slice(2, -2).split(" ")[0]);
     } else if (line === "") {
       // blank lines separate entries
     } else if (line === "[[package]]" || line === "[[patch.unused]]") {
@@ -102,6 +103,25 @@ export function cargoLockPackages(lockText) {
     pkgs.get(key).add(e.source);
   }
   return pkgs;
+}
+
+/** Crates whose sources the token scans read (flags.rs: src-tauri/src; K6: kit/src and src-tauri/src). */
+export const SCANNED_CRATES = ["citrate-core", "citrate-core-kit"];
+/** Proc macros that build identifiers from pieces, which a token scan cannot see. */
+export const TOKEN_PASTING = ["paste", "pastey"];
+
+/**
+ * A scanned crate (workspace, no source) that depends on a token-pasting macro directly: the flags
+ * and K6 scans could not see an `include` or `mod` it builds (core #1020 review). A copy inside
+ * another crate is that crate's business and never reaches the scanned sources.
+ */
+export function scannedTokenPasting(lockText) {
+  const out = [];
+  for (const e of cargoLockEntries(lockText)) {
+    if (e.source || !SCANNED_CRATES.includes(e.name)) continue;
+    for (const d of e.deps ?? []) if (TOKEN_PASTING.includes(d)) out.push(`${e.name} depends on ${d} directly`);
+  }
+  return out;
 }
 
 /** The CitrateNetwork repo a Cargo.lock source comes from, lowercased and without .git; null for any other source. */
@@ -296,6 +316,7 @@ function main(argv) {
     throw e instanceof Usage ? e : new Usage(`release/components.json: ${e.message}`);
   }
   const errors = checkIntake({ intake, base, head, ciYml, pins, today: new Date().toISOString().slice(0, 10) });
+  errors.push(...scannedTokenPasting(lockText).map((e) => `${e}: a token-pasting macro builds names the flags and K6 scans cannot see`));
   for (const e of errors) console.error(`dep-intake: ${e}`);
   if (errors.length === 0) console.log(`dep-intake: ok (${head.cargo.size} crates, ${head.npm.size} npm packages, ${intake.rows.length} intake rows${opt.base ? `, base ${opt.base}` : ""})`);
   return errors.length === 0 ? 0 : 1;
