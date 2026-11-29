@@ -488,6 +488,38 @@ describe("lane-guard workflow", () => {
     }
   });
 
+  // L0-WP01o: a branch that is not feat/v60-* is judged as no lane through the real step (the gap
+  // the Steer port went through, #963 to #965); the PR number and author reach the checker.
+  it("a branch with no lane may change only unclaimed files, through the real step", () => {
+    const { tmp, git, put } = scratchPr("lane-guard-nolane-", { baseHasPolicy: true, baseFiles: { "Cargo.lock": "# v1\n" } });
+    try {
+      put("src/shell/store.ts", "export const store = 2;\n");
+      git("add", "-A");
+      git("commit", "-q", "-m", "a fix/ branch edits the L0 store");
+      mergeIntoMain(git);
+      const r = runGuard(tmp, "fix/691-steer-2-chat", undefined, { PR_NUMBER: "964", PR_AUTHOR: "SaulBuilds" });
+      expect(r.ok, r.out).toBe(false);
+      expect(r.out).toContain("src/shell/store.ts (owner: l0)");
+      expect(r.out).not.toContain("does not apply");
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+    const bot = scratchPr("lane-guard-bot-", { baseHasPolicy: true, baseFiles: { "Cargo.lock": "# v1\n" } });
+    try {
+      bot.put("Cargo.lock", "# v2\n");
+      bot.git("add", "-A");
+      bot.git("commit", "-q", "-m", "dependabot bumps a lockfile");
+      mergeIntoMain(bot.git);
+      const ok = runGuard(bot.tmp, "dependabot/cargo/zip-9.0.6", undefined, { PR_NUMBER: "1", PR_AUTHOR: "dependabot[bot]" });
+      expect(ok.ok, ok.out).toBe(true);
+      const human = runGuard(bot.tmp, "dependabot/cargo/zip-9.0.6", undefined, { PR_NUMBER: "1", PR_AUTHOR: "SaulBuilds" });
+      expect(human.ok, human.out).toBe(false);
+      expect(human.out).toContain("Cargo.lock (owner: l0)");
+    } finally {
+      rmSync(bot.tmp, { recursive: true, force: true });
+    }
+  });
+
   it("bootstrap: a base with no v60 policy yet uses the PR's own map and checker, and says so", () => {
     const { tmp, git, policy, put } = scratchPr("lane-guard-boot-", { baseHasPolicy: false });
     try {
