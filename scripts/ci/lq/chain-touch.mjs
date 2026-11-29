@@ -38,6 +38,7 @@
 //   node scripts/ci/lq/chain-touch.mjs check --base <ref> [--labels a,b] [--branch <name>]
 //        [--head <ref>] [--head-sha <sha>] [--reviews <file.json>] [--checks <file.json>]
 //        [--workflow-runs <file.json: { "<check suite id>": [workflow runs] }>] [--root <dir>]
+//        [--pr-number <n>] [--default-branch <name>]   (an agreement run counts only for this PR to that branch)
 //   node scripts/ci/lq/chain-touch.mjs check --from-event [--base <ref>]   (GitHub Actions)
 //   node scripts/ci/lq/chain-touch.mjs --self-test
 // Exit: 0 pass, 1 refused (or unreadable input: fail closed), 2 usage (bad flag or unknown ref).
@@ -463,14 +464,21 @@ export async function runCheck(opts) {
       const fromApp = r.app?.slug === map.agreement_app.slug && r.app?.id === map.agreement_app.id;
       const wrs = fromApp && Number.isInteger(suite) ? await workflowRunsFor(suite) : [];
       // Only a pull_request run counts: the workflow judges a pull_request with the default
-      // branch's scripts and refuses one to any other base; a dispatch or a call is evidence
-      // gathering, not the gate.
-      const fromWorkflow = Array.isArray(wrs) && wrs.length > 0 && wrs.every((w) => w && String(w.path ?? "").replace(/@.*$/, "") === wf && w.head_sha === headSha && w.event === "pull_request");
+      // branch's scripts; a dispatch or a call is evidence gathering, not the gate. And only a run
+      // for THIS PR while it targeted the default branch: a pull_request run executes the YAML of
+      // the PR's merge ref, so a run for the same head opened against another base (one carrying a
+      // rewritten workflow) proves nothing. No PR number or default branch: no run counts.
+      const forThisPr = (w) => Number.isInteger(opts.prNumber) && typeof opts.defaultBranch === "string" && opts.defaultBranch.length > 0
+        && Array.isArray(w.pull_requests) && w.pull_requests.length > 0
+        && w.pull_requests.every((p) => p && p.number === opts.prNumber && p.base?.ref === opts.defaultBranch);
+      const fromWorkflow = Array.isArray(wrs) && wrs.length > 0 && wrs.every((w) => w && String(w.path ?? "").replace(/@.*$/, "") === wf && w.head_sha === headSha && w.event === "pull_request" && forThisPr(w));
       if (fromWorkflow) runs.push(r);
       else foreign++;
     }
-    if (foreign) notes.push(`ignored ${foreign} '${map.agreement_check}' check run(s) not from ${wf} (app ${map.agreement_app.slug}) on this head`);
-    const done = runs.filter((r) => r.status === "completed" && r.conclusion !== "cancelled").sort((x, y) => String(x.completed_at).localeCompare(String(y.completed_at)));
+    if (foreign) notes.push(`ignored ${foreign} '${map.agreement_check}' check run(s) not from ${wf} (app ${map.agreement_app.slug}) for this PR to ${clean(opts.defaultBranch || "(unknown default branch)")} on this head`);
+    // The latest completed run decides; a cancelled latest run is not green (it never stands aside
+    // for an earlier success).
+    const done = runs.filter((r) => r.status === "completed").sort((x, y) => String(x.completed_at).localeCompare(String(y.completed_at)));
     const lastRun = done[done.length - 1];
     if (runs.some((r) => r.status !== "completed")) errors.push(`${map.agreement_check} is still running on head ${headSha.slice(0, 12)}; re-run this check when it is green`);
     else if (!lastRun || lastRun.conclusion !== "success") errors.push(`needs a green ${map.agreement_check} run from ${wf} (app ${map.agreement_app.slug}) on head ${headSha.slice(0, 12)} (${lastRun ? `latest: ${clean(lastRun.conclusion)}` : "none found"})`);
@@ -520,6 +528,8 @@ async function eventContext(env) {
   if (!pr || !pr.head || !HEX40.test(pr.head.sha || "") || !Number.isInteger(pr.number)) throw new Error("event has no pull request (fail closed)");
   return {
     base,
+    prNumber: pr.number,
+    defaultBranch: typeof ev.repository?.default_branch === "string" ? ev.repository.default_branch : undefined,
     branch: pr.head.ref,
     labels: (pr.labels || []).map((l) => l.name),
     headSha: pr.head.sha,
@@ -571,7 +581,7 @@ export function selfTest() {
 
 function parseArgs(argv) {
   const o = { labels: [] };
-  const flags = new Set(["--base", "--head", "--head-sha", "--labels", "--branch", "--reviews", "--checks", "--workflow-runs", "--root"]);
+  const flags = new Set(["--base", "--head", "--head-sha", "--labels", "--branch", "--reviews", "--checks", "--workflow-runs", "--root", "--pr-number", "--default-branch"]);
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === "--from-event") { o.fromEvent = true; continue; }
@@ -596,13 +606,13 @@ async function main(argv) {
   }
   if (argv[0] !== "check") throw new UsageError("usage: chain-touch.mjs check --base <ref> [--labels a,b] [--branch b] | check --from-event | --self-test");
   const o = parseArgs(argv.slice(1));
-  const ctx = { root: o.root, head: o.head, headSha: o.headSha, labels: o.labels, branch: o.branch, base: o.base };
+  const ctx = { root: o.root, head: o.head, headSha: o.headSha, labels: o.labels, branch: o.branch, base: o.base, prNumber: o.prNumber === undefined ? undefined : Number(o.prNumber), defaultBranch: o.defaultBranch };
   if (o.reviews) ctx.reviews = readJsonFile(o.reviews);
   if (o.checks) ctx.checkRuns = readJsonFile(o.checks);
   if (o.workflowRuns) ctx.workflowRuns = readJsonFile(o.workflowRuns);
   if (o.fromEvent) {
     const ev = await eventContext(process.env);
-    Object.assign(ctx, { branch: ev.branch, labels: ev.labels, headSha: ev.headSha, reviews: ev.reviews, checkRuns: ev.checkRuns, workflowRuns: ev.workflowRuns, base: o.base || ev.base });
+    Object.assign(ctx, { branch: ev.branch, labels: ev.labels, headSha: ev.headSha, reviews: ev.reviews, checkRuns: ev.checkRuns, workflowRuns: ev.workflowRuns, prNumber: ev.prNumber, defaultBranch: ev.defaultBranch, base: o.base || ev.base });
   }
   if (!ctx.base) throw new UsageError("check needs --base <ref> (or --from-event)");
   const r = await runCheck(ctx);

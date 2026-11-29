@@ -14,7 +14,11 @@
 # its own guard or pick the branch that judges it. A PR is compared with the default branch tip (the
 # script takes the merge-base for the diff and reads the map from that tip), whatever base it names;
 # a stacked PR is judged as if it targeted the default branch. A merge group is judged only for the
-# default branch, against the group's parent (the default branch plus the entries ahead of it).
+# default branch, against the group's parent (the default branch plus the entries ahead of it): the
+# script is still the default branch tip's, but the map, reviewer set and agreement workflow it reads
+# are the group parent's, so an entry ahead that changes them governs the entries behind it.
+# `edited` re-runs the check when a PR's base changes; an agreement run counts only for this PR
+# while it targeted the default branch (chain-touch.mjs).
 #
 # The enforcement job runs no code from the PR head: the head's --self-test runs in its own job on
 # its own runner, with no token, so head code cannot poison $GITHUB_PATH, $GITHUB_ENV or the
@@ -28,7 +32,7 @@ name: lq-chain-touch
 
 on:
   pull_request:
-    types: [opened, synchronize, reopened, labeled, unlabeled, ready_for_review]
+    types: [opened, synchronize, reopened, edited, labeled, unlabeled, ready_for_review]
   pull_request_review:
     types: [submitted, edited, dismissed]
   merge_group:
