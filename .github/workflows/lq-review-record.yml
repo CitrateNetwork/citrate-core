@@ -10,7 +10,7 @@
 #
 # Judged from the default branch (LQ-WP19 part 2, 2026-11-29): this workflow runs on
 # pull_request_target, so GitHub takes this file from the default branch, never the PR's copy, and
-# it runs the default branch's review-matrix.mjs. Same rules as lq-workflow-guard.yml:
+# it runs the default branch's review-matrix.mjs. Same rules as lq-workflow-guard.yml (#1023):
 #   - The PR head is NEVER checked out, built, installed or run. The checkout is the default branch
 #     tip; the head's objects are fetched by sha into refs/lq/judged and only diffed (the
 #     .gitattributes, config and hooks are the trusted checkout's).
@@ -68,10 +68,16 @@ jobs:
         continue-on-error: true
         env:
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           want="$PR_HEAD"
+          # The PR's own base (a stacked PR is diffed against its base branch, not main); the
+          # default branch tip when the base commit is not fetched.
+          base=HEAD
+          if [[ "$PR_BASE" =~ ^[0-9a-f]{40}$ ]] && git cat-file -e "$PR_BASE^{commit}" 2>/dev/null; then base="$PR_BASE"; fi
+          echo "base=$base" >> "$GITHUB_OUTPUT"
           [[ "$want" =~ ^[0-9a-f]{40}$ ]] || { echo "::notice title=lq / review-record (advisory)::no head sha in the event"; exit 1; }
           auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
           GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader \
@@ -84,10 +90,11 @@ jobs:
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
+          BASE: ${{ steps.fetch.outputs.base }}
         run: |
           set -uo pipefail
           # The default branch's script (the trusted checkout), copied out of the work tree.
           cp scripts/ci/lq/review-matrix.mjs "$RUNNER_TEMP/review-matrix.mjs"
-          node "$RUNNER_TEMP/review-matrix.mjs" check --advisory --from-event --base HEAD --head refs/lq/judged --root "$GITHUB_WORKSPACE" \
+          node "$RUNNER_TEMP/review-matrix.mjs" check --advisory --from-event --base "$BASE" --head refs/lq/judged --root "$GITHUB_WORKSPACE" \
             || echo "::notice title=lq / review-record (advisory)::the check exited $? (advisory, not blocking)"
           exit 0
