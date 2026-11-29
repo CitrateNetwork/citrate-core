@@ -59,7 +59,7 @@ fn tmp(tag: &str) -> PathBuf {
 
 fn unhex(s: &str) -> Vec<u8> {
     let s = s.trim();
-    assert!(s.len() % 2 == 0, "odd hex length");
+    assert!(s.len().is_multiple_of(2), "odd hex length");
     (0..s.len())
         .step_by(2)
         .map(|i| u8::from_str_radix(&s[i..i + 2], 16).expect("hex"))
@@ -135,11 +135,14 @@ fn golden_groups_history_v1_header_is_the_v1_envelope() {
     assert_eq!(&b[..8], b"CITRGHS\0", "groups-history domain magic");
     assert_eq!(b[8], 1, "envelope format version 1");
     assert_eq!(&b[9..13], &1u32.to_be_bytes(), "key generation 1");
-    let record = unhex(
-        &std::fs::read_to_string(fixture_dir().join("keyring-record.hex")).expect("record"),
-    );
+    let record =
+        unhex(&std::fs::read_to_string(fixture_dir().join("keyring-record.hex")).expect("record"));
     assert_eq!(&record[..4], b"HHK1", "keyring record magic");
-    assert_eq!(record.len(), 4 + 4 + 64 + 1, "one key generation, no previous key");
+    assert_eq!(
+        record.len(),
+        4 + 4 + 64 + 1,
+        "one key generation, no previous key"
+    );
 }
 
 #[test]
@@ -193,7 +196,10 @@ fn write_groups_history_v1_golden() {
     let sealed = std::fs::read(dir.join(sealed_name(GROUP))).expect("sealed file");
     std::fs::write(out.join(sealed_name(GROUP)), sealed).expect("write sealed");
     let record = kr.get(KEY_ACCOUNT).expect("get").expect("key minted");
-    std::fs::write(out.join("keyring-record.hex"), format!("{}\n", hex(&record)))
-        .expect("write record");
+    std::fs::write(
+        out.join("keyring-record.hex"),
+        format!("{}\n", hex(&record)),
+    )
+    .expect("write record");
     let _ = std::fs::remove_dir_all(&dir);
 }
