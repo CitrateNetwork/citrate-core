@@ -792,20 +792,29 @@ export async function runCheck(opts) {
           if (f === "source-fingerprint.json") {
             if (!rc) needRc(`${dir}${f}`);
             else {
-              const withBase = baseNodeRev && rev !== baseNodeRev ? baseNodeRev : null;
-              const r = await fpRecompute(rev, withBase);
-              if (!r || r.code !== 0 || !r.json) errors.push(`cannot recompute the source fingerprint of ${rev.slice(0, 12)} (exit ${r ? r.code : "none"}${r && r.code === 3 ? ": the citrate-chain clone does not have the rev" : ""}): ${clean(r?.stderr || "").slice(0, 160)} (fail closed)`);
-              else {
-                for (const k of ["rev", "tree", "rules_fp", "node_fp", "toolchain", "lock_fp"]) {
-                  if (j[k] !== r.json[k]) errors.push(`evidence ${dir}${f}: ${k} ${clean(String(j[k]))} is not the recomputed ${clean(String(r.json[k]))}`);
-                }
-                for (const k of ["promoted", "included"]) {
-                  if (j[k] !== undefined && canonical(j[k]) !== canonical(r.json[k])) errors.push(`evidence ${dir}${f}: ${k} is not the recomputed list`);
-                }
-                if (j.base !== undefined) {
-                  for (const k of ["rev", "rules_fp", "node_fp", "rules_equal", "node_equal"]) {
-                    if (canonical(j.base?.[k]) !== canonical(r.json.base?.[k])) errors.push(`evidence ${dir}${f}: base.${k} is not the recomputed value`);
-                  }
+              // A moved rev is recomputed against the base node rev. The base node rev's own record
+              // keeps the base section it was made with, so it is recomputed against that base.
+              let withBase = baseNodeRev && rev !== baseNodeRev ? baseNodeRev : null;
+              let ok = true;
+              if (!withBase && j.base !== undefined) {
+                if (typeof j.base?.rev !== "string" || !/^[0-9a-f]{40}$/.test(j.base.rev)) { errors.push(`evidence ${dir}${f}: base.rev is not a full citrate-chain commit (40 hex)`); ok = false; }
+                else withBase = j.base.rev;
+              }
+              if (!rc.reachable) { errors.push(`cannot tell whether ${rev.slice(0, 12)} is on citrate-chain main or a pin/* branch: the recompute has no reachability check (fail closed)`); ok = false; }
+              else if (!(await rc.reachable(rev))) { errors.push(`${rev.slice(0, 12)} is not on citrate-chain main or a pin/* branch (a pull request head or an unmerged commit cannot be pinned)`); ok = false; }
+              const r = ok ? await fpRecompute(rev, withBase) : null;
+              if (ok && (!r || r.code !== 0 || !r.json)) errors.push(`cannot recompute the source fingerprint of ${rev.slice(0, 12)} (exit ${r ? r.code : "none"}${r && r.code === 3 ? ": the citrate-chain clone does not have the rev" : ""}): ${clean(r?.stderr || "").slice(0, 160)} (fail closed)`);
+              else if (ok) {
+                // Every field the tool prints, nested ones included, and nothing it does not print.
+                const want = { ...r.json }, got = { ...j };
+                delete want.$comment; delete got.$comment;
+                for (const k of [...new Set([...Object.keys(want), ...Object.keys(got)])].sort()) {
+                  if (!(k in want)) { errors.push(`evidence ${dir}${f}: key ${clean(k)} is not the recomputed output's (the tool does not print it)`); continue; }
+                  if (k === "base" && want.base && got.base && typeof got.base === "object") {
+                    for (const bk of [...new Set([...Object.keys(want.base), ...Object.keys(got.base)])].sort()) {
+                      if (canonical(got.base[bk]) !== canonical(want.base[bk])) errors.push(`evidence ${dir}${f}: base.${clean(bk)} ${clean(canonical(got.base[bk]) ?? "(missing)").slice(0, 80)} is not the recomputed ${clean(canonical(want.base[bk]) ?? "(missing)").slice(0, 80)}`);
+                    }
+                  } else if (canonical(got[k]) !== canonical(want[k])) errors.push(`evidence ${dir}${f}: ${clean(k)} ${clean(canonical(got[k]) ?? "(missing)").slice(0, 80)} is not the recomputed ${clean(canonical(want[k]) ?? "(missing)").slice(0, 80)}`);
                 }
               }
             }
@@ -1079,8 +1088,8 @@ function parseArgs(argv) {
 const readJsonFile = (f) => JSON.parse(fs.readFileSync(f, "utf8"));
 
 // The recompute the workflow wires: the default branch's tools (never the head's), run with -I, and
-// a citrate-chain clone made only when a record needs it (all branches and pull request heads, so a
-// rev reachable only from a chain PR is found).
+// a citrate-chain clone made only when a record needs it (its branches only: a pinned rev must be on
+// main or a pin/* branch, never only on a pull request head, #1022 review finding 2).
 export function toolRecompute(o, root) {
   const need = (k) => { if (!o[k]) throw new UsageError(`--${k.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)} is required with the recompute flags`); return o[k]; };
   let cloned = false;
@@ -1090,7 +1099,6 @@ export function toolRecompute(o, root) {
     const url = need("chainUrl");
     if (!/^https:\/\/github\.com\/[\w.-]+\/[\w.-]+(\.git)?$/.test(url)) throw new Error("--chain-url must be an https://github.com/<owner>/<repo> URL");
     execFileSync("git", ["clone", "--quiet", "--no-checkout", url, dir], { stdio: ["ignore", "ignore", "pipe"] });
-    execFileSync("git", ["-C", dir, "fetch", "--quiet", "origin", "+refs/pull/*/head:refs/remotes/origin/pull/*"], { stdio: ["ignore", "ignore", "pipe"] });
     cloned = true;
     return dir;
   };
@@ -1105,6 +1113,16 @@ export function toolRecompute(o, root) {
       try { return { ...r, json: JSON.parse(r.stdout) }; } catch (e) { return { ...r, code: 1, stderr: `unparsable output: ${e.message}` }; }
     },
     bench: (dirs) => py([need("benchTool"), "check", ...dirs]),
+    // On citrate-chain main, or on a pin/* branch (98c513ec, the Windows node, is on
+    // pin/windows-0.5.9-node). Branches take a push to the chain repo; a fork PR head does not.
+    reachable: (rev) => {
+      if (!/^[0-9a-f]{40}$/.test(rev)) return false;
+      const dir = chain();
+      const isAnc = (ref) => spawnSync("git", ["-C", dir, "merge-base", "--is-ancestor", rev, ref], { stdio: "ignore" }).status === 0;
+      if (isAnc("refs/remotes/origin/main")) return true;
+      const pins = spawnSync("git", ["-C", dir, "for-each-ref", "--format=%(refname)", "refs/remotes/origin/pin/"], { encoding: "utf8" }).stdout || "";
+      return pins.split("\n").filter(Boolean).some(isAnc);
+    },
   };
 }
 

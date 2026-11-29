@@ -103,7 +103,8 @@ const fingerprint = (rev, rules) => JSON.stringify({ rev, tree: "t", rules_fp: r
 function evidence(rev, rules) {
   const d = `release/evidence/chain/${rev.slice(0, 12)}`;
   return {
-    [`${d}/source-fingerprint.json`]: fingerprint(rev, rules),
+    // A moved rev's record carries the base section the tool prints with --base.
+    [`${d}/source-fingerprint.json`]: rev === BASE_REV ? fingerprint(rev, rules) : JSON.stringify({ ...JSON.parse(fingerprint(rev, rules)), base: { rev: BASE_REV, rules_fp: "rules-1", node_fp: `n-${BASE_REV.slice(0, 6)}`, rules_equal: rules === "rules-1", node_equal: false } }),
     [`${d}/agreement-x86_64.json`]: JSON.stringify({ rev, arch: "x86_64" }),
     [`${d}/agreement-aarch64.json`]: JSON.stringify({ rev, arch: "aarch64" }),
     [`${d}/bench.md`]: "---\ncreated: 2026-11-27\nbranch: feat/v60-l0-wp03\nauthor: test\nstatus: final\n---\n\n# bench\n",
@@ -1631,20 +1632,20 @@ describe("lq / chain-touch: evidence is recomputed with the default branch's too
   it("a dependency-only PR passes when the base node rev's record has a base section", async () => {
     const d12 = NEW_REV.slice(0, 12);
     const withBase = JSON.stringify({ ...JSON.parse(fingerprint(NEW_REV, "rules-1")), base: { rev: BASE_REV, rules_fp: "rules-1", node_fp: `n-${BASE_REV.slice(0, 6)}`, rules_equal: true, node_equal: false } });
-    const dir = fixture({ "release/components.json": components({ rev: NEW_REV }), "src-tauri/Cargo.toml": tauriToml(NEW_REV), ...evidence(NEW_REV, "rules-1"), [`release/evidence/chain/${d12}/source-fingerprint.json`]: withBase });
+    const dir = fixture({ "release/components.json": components({ rev: NEW_REV }), "src-tauri/Cargo.toml": tauriToml(NEW_REV), "src-tauri/runtime-deps.sha256": `${"11".repeat(32)}  citrate-x86_64-unknown-linux-gnu-${d12}\n`, "Cargo.lock": lock().replaceAll(BASE_REV, NEW_REV), "scripts/ci/lq/consensus-source-fingerprint.py": "# tool\n", "scripts/ci/lq/bench-ratchet.py": "# tool\n", ...evidence(NEW_REV, "rules-1"), [`release/evidence/chain/${d12}/source-fingerprint.json`]: withBase });
     const seen = [];
     const h = honestRecompute(dir);
-    const head = change(dir, { "Cargo.lock": lock("0.13.5") });
+    const head = change(dir, { "Cargo.lock": lock("0.13.5").replaceAll(BASE_REV, NEW_REV) });
     const r = await check(dir, ct(head, { recompute: { ...h, fingerprint: (rev, base) => { seen.push([rev, base]); return h.fingerprint(rev, base); } } }));
     expect(r.errors).toEqual([]);
-    expect(seen).toContainEqual([NEW_REV, BASE_REV]);
+    expect(seen, JSON.stringify(r.notes)).toContainEqual([NEW_REV, BASE_REV]);
   });
 
   it("a base section whose rev is not a full sha is refused", async () => {
     const d12 = NEW_REV.slice(0, 12);
     const bad = JSON.stringify({ ...JSON.parse(fingerprint(NEW_REV, "rules-1")), base: { rev: "--upload-pack=x" } });
-    const dir = fixture({ "release/components.json": components({ rev: NEW_REV }), "src-tauri/Cargo.toml": tauriToml(NEW_REV), ...evidence(NEW_REV, "rules-1"), [`release/evidence/chain/${d12}/source-fingerprint.json`]: bad });
-    const head = change(dir, { "Cargo.lock": lock("0.13.5") });
+    const dir = fixture({ "release/components.json": components({ rev: NEW_REV }), "src-tauri/Cargo.toml": tauriToml(NEW_REV), "src-tauri/runtime-deps.sha256": `${"11".repeat(32)}  citrate-x86_64-unknown-linux-gnu-${d12}\n`, "Cargo.lock": lock().replaceAll(BASE_REV, NEW_REV), "scripts/ci/lq/consensus-source-fingerprint.py": "# tool\n", "scripts/ci/lq/bench-ratchet.py": "# tool\n", ...evidence(NEW_REV, "rules-1"), [`release/evidence/chain/${d12}/source-fingerprint.json`]: bad });
+    const head = change(dir, { "Cargo.lock": lock("0.13.5").replaceAll(BASE_REV, NEW_REV) });
     const r = await check(dir, ct(head));
     expect(r.ok).toBe(false);
     expect(r.errors.join("\n")).toMatch(/base\.rev is not a full citrate-chain commit/);
@@ -1702,9 +1703,13 @@ describe("lq / chain-touch: evidence is recomputed with the default branch's too
   it("lq-chain-touch.yml passes the default branch's tools and map, never the head's", () => {
     const wf = fs.readFileSync(path.join(repo, ".github", "workflows", "lq-chain-touch.yml"), "utf8");
     const code = wf.split("\n").filter((l) => !/^\s*#/.test(l)).join("\n");
-    for (const f of ["scripts/ci/lq/consensus-source-fingerprint.py", "scripts/ci/lq/bench-ratchet.py", "release/chain-touch.json"]) {
+    for (const f of ["scripts/ci/lq/consensus-source-fingerprint.py", "scripts/ci/lq/bench-ratchet.py"]) {
       expect(code).toContain(`git show "$TIP:${f}"`);
     }
+    // The map is the one the guard reads (#1022 review finding 4): the tip on a PR, the group's
+    // parent in the merge queue; never the head's.
+    expect(code).toContain('MAPREF="$TIP"; [ "$EVENT" != merge_group ] || MAPREF="$BASE"');
+    expect(code).toContain('git show "$MAPREF:release/chain-touch.json"');
     expect(code).toMatch(/--chain "\$RUNNER_TEMP\/citrate-chain" --chain-url https:\/\/github\.com\/CitrateNetwork\/citrate-chain\.git/);
     expect(code).not.toMatch(/--fingerprint-tool scripts\//);
     expect(code).not.toMatch(/--bench-tool scripts\//);

@@ -113,7 +113,10 @@ jobs:
           if grep -q -- '"--fingerprint-tool"' "$RUNNER_TEMP/chain-touch.mjs"; then
             git show "$TIP:scripts/ci/lq/consensus-source-fingerprint.py" > "$T/consensus-source-fingerprint.py"
             git show "$TIP:scripts/ci/lq/bench-ratchet.py" > "$T/bench-ratchet.py"
-            git show "$TIP:release/chain-touch.json" > "$T/chain-touch.json"
+            # The map the guard itself reads: the group's parent in the merge queue (an entry ahead
+            # may change the class lists), the default branch tip on a PR (#1022 review finding 4).
+            MAPREF="$TIP"; [ "$EVENT" != merge_group ] || MAPREF="$BASE"
+            git show "$MAPREF:release/chain-touch.json" > "$T/chain-touch.json"
             recompute=(--chain "$RUNNER_TEMP/citrate-chain" --chain-url https://github.com/CitrateNetwork/citrate-chain.git
               --fingerprint-tool "$T/consensus-source-fingerprint.py" --bench-tool "$T/bench-ratchet.py" --map-file "$T/chain-touch.json")
           fi
