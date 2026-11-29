@@ -77,10 +77,9 @@ pub const MAX_MIME_BYTES: usize = 127;
 /// The feature flag (default on). Off, every put refuses and the chat keeps a file as a name only.
 pub const FLAG: &str = "CITRATE_MEDIA_INTAKE";
 
-const DOMAIN: SealDomain = SealDomain {
-    magic: b"CITRMED\0",
-    hkdf_info: b"citrate.core.media.kek.v1",
-};
+/// Magic `CITRMED\0`, label `citrate.core.media.kek.v1` (kept with every other domain in
+/// `lanes::l9::pqc_seal`).
+const DOMAIN: SealDomain = crate::lanes::l9::pqc_seal::MEDIA_INTAKE;
 const RECORD_PREFIX: &str = "m-";
 const BLOB_PREFIX: &str = "b-";
 const EXT: &str = "sealed";

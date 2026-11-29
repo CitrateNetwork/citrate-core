@@ -147,7 +147,9 @@ fn golden_groups_history_v1_rewritten_as_v2_on_next_write() {
     assert_eq!(&b[..8], b"CITRGHS\0");
     assert_eq!(b[8], 2, "rewritten as format version 2");
     assert_eq!(&b[13..17], b"CPE1");
-    let page = store.load(GROUP, None, 500).expect("the rewritten file opens");
+    let page = store
+        .load(GROUP, None, 500)
+        .expect("the rewritten file opens");
     let mut want = golden_messages();
     want.push(new);
     assert_eq!(page.messages, want);
