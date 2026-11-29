@@ -305,7 +305,7 @@ auto-sign critical sections.
 | `WebSigningBudget_Siwe.cfg` (3 nonces, review fix, 2026-10-01Z) | 21,454,563 | 5,077,204 | 26 | 54 s | no error |
 | `WebSigningBudget_X402.cfg` | 381,276,329 | 95,058,700 | 31 | 16 min 50 s | no error |
 
-Mutation check, `python3 src-tauri/formal/WebSigningBudget_mutants.py` (about 40 s): **23 of
+Mutation check, recorded with the former `WebSigningBudget_mutants.py`, now `tlc_expect.py WebSigningBudget` (about 40 s): **23 of
 23 mutants caught**, each by the invariant it targets, with counterexamples of 4 to 15 states.
 M13's trace is the race the dedicated lock exists for: Decide (auto-sign holds the lock),
 Revoke commits, Sign. One bound note from the first pass: with `max_count` 2 and only 2
@@ -403,7 +403,7 @@ TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802), `scripts/run-tlc.sh DeployGa
 `scripts/run-tlc.sh DeployGate DeployGate_Reach`: `NeverSigns` violated as expected
 (a signing trace exists).
 
-Mutation check (`python3 src-tauri/formal/DeployGate_mutants.py`), all 7 killed:
+Mutation check (recorded with the former `DeployGate_mutants.py`, now `tlc_expect.py DeployGate`), all 7 killed:
 
 | Mutant | Break | Caught by |
 |---|---|---|
@@ -455,7 +455,7 @@ Model of daemons inside a budget: `src-tauri/src/daemons.rs` (`DaemonBook`), the
 Run (2026-10-01, TLC2 2.19, `scripts/run-tlc.sh DaemonBudget`): **no error**, 11,655,489 states
 generated, 909,376 distinct, depth 23, 9 s wall clock.
 
-Mutation check (`python3 src-tauri/formal/DaemonBudget_mutants.py`), all 10 killed:
+Mutation check (recorded with the former `DaemonBudget_mutants.py`, now `tlc_expect.py DaemonBudget`), all 10 killed:
 
 | Mutant | Break | Caught by |
 |---|---|---|
@@ -525,7 +525,7 @@ The first draft of this model found a gap: re-gating a served adapter as ACCEPT 
 from a different base left it loaded. The fix is `must_unload_after_gate` (mutant M09 below is
 that first draft).
 
-Mutation check (`python3 src-tauri/formal/FlRoundGate_mutants.py`), all 13 killed:
+Mutation check (recorded with the former `FlRoundGate_mutants.py`, now `tlc_expect.py FlRoundGate`), all 13 killed:
 
 | Mutant | Break | Caught by |
 |---|---|---|
@@ -592,7 +592,7 @@ tests in `escalation_tests.rs` mirror each invariant.
 | `SpendBudget.cfg` | 51,284,760 | 6,926,616 | 6 min 10 s | no error |
 | `SpendBudget_TwoEndpoints.cfg` | 1,898,882 | 243,840 | 3 s | no error |
 
-Mutation check, `python3 src-tauri/formal/SpendBudget_mutants.py` (about 25 s): **11 of 11
+Mutation check, recorded with the former `SpendBudget_mutants.py`, now `tlc_expect.py SpendBudget` (about 25 s): **11 of 11
 mutants caught**, each by the invariant or property it targets.
 
 ## Abstractions
@@ -635,7 +635,7 @@ Policy and runbook: `docs/COMPONENT_UPDATER.md`.
 
 `scripts/run-tlc.sh ComponentSwap all`: `ComponentSwap.cfg` 265 states generated, 130 distinct,
 depth 12, no error; `ComponentSwap_Wide.cfg` 1119 generated, 517 distinct, depth 14, no error.
-`python3 src-tauri/formal/ComponentSwap_mutants.py`: 9 of 9 mutants killed (M01..M09).
+Recorded with the former `ComponentSwap_mutants.py`, now `tlc_expect.py ComponentSwap`: 9 of 9 mutants killed (M01..M09).
 
 # AnchorSettle (HUP-S7.3, core half)
 
@@ -668,7 +668,7 @@ successful receipt.
 `scripts/run-tlc.sh AnchorSettle`: **No error found**, 8,271 states generated, 3,146 distinct,
 depth 24.
 
-Mutation check (`python3 src-tauri/formal/AnchorSettle_mutants.py`), all 7 killed:
+Mutation check (recorded with the former `AnchorSettle_mutants.py`, now `tlc_expect.py AnchorSettle`), all 7 killed:
 
 | Mutant | Break | Caught by |
 |---|---|---|
