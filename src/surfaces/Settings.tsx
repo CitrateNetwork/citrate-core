@@ -146,10 +146,12 @@ interface AiPreset {
   defaultModel: string;
   keyPlaceholder: string;
   note: string;
+  /** L3-WP18: where the key comes from, shown while no key is sealed. */
+  hint?: string;
 }
 const AI_PRESETS: AiPreset[] = [
   { id: "openai", name: "OpenAI", fixedBaseUrl: "https://api.openai.com/v1", defaultModel: "gpt-4o-mini", keyPlaceholder: "sk-…", note: "api.openai.com · sk- key" },
-  { id: "gateway", name: "Citrate gateway", fixedBaseUrl: "https://infer.citrate.ai/v1", defaultModel: "citrate-default", keyPlaceholder: "cgk_…", note: "infer.citrate.ai · cgk_ key" },
+  { id: "gateway", name: "Citrate gateway", fixedBaseUrl: "https://infer.citrate.ai/v1", defaultModel: "citrate-default", keyPlaceholder: "cgk_…", note: "infer.citrate.ai · cgk_ key", hint: "Get a cgk_ key on the gateway page of your membership site, then add it here." },
   { id: "custom", name: "OpenAI-compatible endpoint", fixedBaseUrl: null, defaultModel: "", keyPlaceholder: "bearer key", note: "any https /v1 endpoint · bearer key" },
 ];
 
@@ -351,6 +353,7 @@ export function Settings({ store, s, sections, heading = "Settings" }: { store: 
       id: p.id,
       name: p.name,
       note: p.note,
+      hint: configured ? null : (p.hint ?? null),
       fixedBaseUrl: p.fixedBaseUrl,
       defaultModel: p.defaultModel,
       configured,
@@ -448,10 +451,9 @@ export function Settings({ store, s, sections, heading = "Settings" }: { store: 
         ? rpcHost + " · reachable · block " + rpcProbe.block
         : rpcHost + " · unreachable";
 
-  // Q-A.1 (Rule 1) — gateway-key issuance/rotation/revocation has NO backend in
-  // this build (the real key is minted server-side by core-membership against a
-  // live entitlement). The whole cluster is now an honest DISABLED state, not a
-  // set of buttons that toast an excuse or hand out a fabricated `cgk_` string.
+  // L3-WP18: the app has no path to mint, rotate or revoke a gateway key. A member gets one on the
+  // membership site (core-membership POST /api/gateway-key, its gateway page) and pastes it into
+  // the "Citrate gateway" AI provider below; the disabled Issue / Rotate / Revoke card is removed.
 
   // ---------- keys & security ----------
   const lockOpts = [15, 30, 60].map((m) => ({
@@ -742,6 +744,7 @@ export function Settings({ store, s, sections, heading = "Settings" }: { store: 
                     <span className="mono" style={{ display: "block", fontSize: 10.5, color: ai.keyColor, marginTop: 1 }}>
                       {ai.keyLine}
                     </span>
+                    {ai.hint && <span style={{ display: "block", fontSize: 11, color: "var(--tx-3)", marginTop: 2 }}>{ai.hint}</span>}
                   </span>
                   {ai.editing && (
                     <AiProviderEditor

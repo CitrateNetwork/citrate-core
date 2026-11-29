@@ -1,8 +1,9 @@
 // L3-WP18 (AR-E12 on L3 surfaces): two "not available in this build" spots in Settings either read
 // a real source or are gone (lanes/L3 section L3-WP18).
-//   - API: "Gateway key · inference" with disabled Issue / Rotate / Revoke. No service mints,
-//     rotates or revokes a gateway key for this app; a member pastes a cgk_ key in the AI
-//     providers list instead. The section is removed, not faked.
+//   - API: "Gateway key · inference" with disabled Issue / Rotate / Revoke. The app itself has no
+//     path to mint, rotate or revoke a key; the member gets one on the membership site
+//     (core-membership's gateway page) and pastes it in the AI providers list. The card is
+//     removed, not faked, and the provider row says where the key comes from.
 //   - Keys & security: "Machine attestation ... not available in this build". The row showed
 //     s.deviceId, which state/core.ts derives from the profile name; it says what that is now.
 import { describe, expect, it } from "vitest";
@@ -26,6 +27,11 @@ describe("L3-WP18 Settings unfinished spots", () => {
     expect(out).not.toContain("Gateway key · inference");
     expect(out).not.toContain("Issue key");
     expect(out).not.toMatch(/not available in this build/i);
+  });
+
+  it("gateway_provider_row_says_where_the_key_comes_from", () => {
+    const { out } = html("ai");
+    expect(out).toContain("Get a cgk_ key on the gateway page of your membership site, then add it here.");
   });
 
   it("device_attestation_reads_real_source_or_is_absent", () => {
