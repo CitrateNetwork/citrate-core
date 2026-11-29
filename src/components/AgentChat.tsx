@@ -56,7 +56,6 @@ export const STARTERS: { t: string; d: string }[] = [
 // comes straight from the active provider — honest about what actually replies (Rule 1).
 const DOT_FOR_KIND: Record<string, string> = { local: "#37d67a", real: "#37d67a", demo: "#ffbd10" };
 
-/** 0.5.4: the composer's compact icon glyphs (16 px, currentColor). */
 // L4-WP15: the 14 px message action icons. Decorative: each button carries its name as text.
 function ActIcon({ d }: { d: string }) {
   return (
@@ -82,6 +81,7 @@ function Act({ icon, label, tip, ...rest }: { icon: keyof typeof ICON; label: st
   );
 }
 
+/** 0.5.4: the composer's compact icon glyphs (16 px, currentColor). */
 function MicGlyph() {
   return (
     <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden focusable="false">
