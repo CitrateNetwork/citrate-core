@@ -27,7 +27,7 @@ import type { AppState } from "../shell/state";
 import { LocalModelAsk } from "./LocalModelAsk";
 import { ChatHistoryPanel } from "./ChatHistoryPanel";
 import { loadChatHistory } from "../shell/slices/chatHistory";
-import { composerMax, fitComposer, shouldFollow, useFitToViewport } from "./chatLayout";
+import { composerMax, fitComposer, prefersReducedMotion, scrollToEdge, shouldFollow, useFitToViewport } from "./chatLayout";
 import { RunReceipts, RunTimeline } from "./RunTimeline";
 import "./chatBubbles.css";
 import { PolicyProposalCard, SETTINGS_WORK_ROUTE } from "./PolicyProposalCard";
@@ -151,13 +151,21 @@ export function AgentChat({ store, s }: { store: Store; s: AppState }) {
   const fitInput = useCallback(() => fitComposer(store.chatInputEl, inputMax), [store, inputMax]);
   // Follow new messages unless the member scrolled up; sending always jumps back to the latest.
   const follow = useRef(true);
+  // L4-WP14: whether the transcript is at the latest message (drives "Jump to latest"), and a
+  // short window after a jump in which the smooth scroll's own scroll events keep follow on.
+  const [atLatest, setAtLatest] = useState(true);
+  const jumping = useRef(0);
+  const followLatest = () => {
+    follow.current = true;
+    setAtLatest(true);
+  };
   // #690: what the member attached with @ (or the attach button) to the message being typed.
   const [attached, setAttached] = useState<ChatAttachment[]>([]);
   const [mention, setMention] = useState<{ query: string } | null>(null);
   const [mentionItems, setMentionItems] = useState<ChatAttachment[] | null>(null);
   const [mentionErrors, setMentionErrors] = useState<string[]>([]);
   const send = (text: string) => {
-    follow.current = true;
+    followLatest();
     const att = attached;
     setAttached([]);
     return store.sendChat(text, att.length ? { attachments: att } : {});
@@ -254,7 +262,7 @@ export function AgentChat({ store, s }: { store: Store; s: AppState }) {
     if (editing) {
       const id = editing;
       setEditing(null);
-      follow.current = true;
+      followLatest();
       void store.branchChat(id, { text });
       return;
     }
@@ -408,8 +416,15 @@ export function AgentChat({ store, s }: { store: Store; s: AppState }) {
   useEffect(() => {
     const el = store.chatScrollEl;
     if (!el || !follow.current) return;
-    el.scrollTop = el.scrollHeight;
+    // Following a stream is instant: a smooth scroll restarted on every chunk would never arrive.
+    scrollToEdge(el, "bottom", { reduced: true });
   }, [s.chatMsgs, store]);
+  const jumpToLatest = () => {
+    const el = store.chatScrollEl;
+    jumping.current = Date.now() + 1000;
+    followLatest();
+    if (el) scrollToEdge(el, "bottom", { reduced: prefersReducedMotion() });
+  };
   // A send (or an accepted brief) clears the composer through the store; shrink it back to fit.
   useEffect(() => {
     fitInput();
@@ -620,7 +635,11 @@ export function AgentChat({ store, s }: { store: Store; s: AppState }) {
         aria-live="polite"
         aria-busy={streamingNow}
         aria-label="Conversation with Hermes"
-        onScroll={(e) => { follow.current = shouldFollow(e.currentTarget); }}
+        onScroll={(e) => {
+          const at = Date.now() < jumping.current || shouldFollow(e.currentTarget);
+          follow.current = at;
+          setAtLatest(at);
+        }}
         style={{ flex: 1, minHeight: 0, overflow: "auto", padding: 16, display: "flex", flexDirection: "column", gap: 16 }}
       >
         {showSuggestions && (
@@ -800,6 +819,13 @@ export function AgentChat({ store, s }: { store: Store; s: AppState }) {
           </div>
         )}
       </div>
+      {!atLatest && (
+        <div className="chat-jump-anchor">
+          <button type="button" className="btn btn-sm chat-jump-latest" data-testid="chat-jump-latest" aria-label="Jump to latest message" onClick={jumpToLatest}>
+            Jump to latest
+          </button>
+        </div>
+      )}
       {/* rc.5 FIX 4: suggestions and the plan card share one bounded area that scrolls on its own,
           so a tall card can never push the composer out of the pane. */}
       <div data-testid="chat-extras" style={{ flexShrink: 0, maxHeight: "45%", overflow: "auto" }}>
