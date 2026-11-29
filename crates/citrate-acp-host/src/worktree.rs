@@ -25,7 +25,7 @@ pub const WORKTREES_DIR: [&str; 2] = [".citrate", "worktrees"];
 /// The line added to the repository's `info/exclude` (never to a tracked `.gitignore`).
 pub const EXCLUDE_LINE: &str = "/.citrate/";
 
-/// The longest session id.
+/// The longest worktree id.
 pub const MAX_ID_LEN: usize = 64;
 
 /// A session's worktree.
@@ -73,7 +73,7 @@ pub enum Closed {
 }
 
 /// `[a-z0-9]` then up to 63 of `[a-z0-9-]`: safe as a path segment and in a branch name.
-pub fn valid_session_id(id: &str) -> bool {
+pub fn valid_worktree_id(id: &str) -> bool {
     let b = id.as_bytes();
     !b.is_empty()
         && b.len() <= MAX_ID_LEN
@@ -93,9 +93,9 @@ fn valid_runtime(id: &str) -> bool {
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'-')
 }
 
-/// A fresh 16-hex session id (unique, not secret): the time, the process, a counter and the
+/// A fresh 16-hex worktree id (unique, not secret): the time, the process, a counter and the
 /// standard library's per-process random hash keys, through sha256.
-pub fn new_session_id() -> String {
+pub fn new_worktree_id() -> String {
     use std::hash::{BuildHasher as _, Hasher as _};
     static COUNT: AtomicU64 = AtomicU64::new(0);
     let mut h = std::collections::hash_map::RandomState::new().build_hasher();
@@ -285,8 +285,8 @@ impl WorktreeManager {
         if !valid_runtime(runtime) {
             return Err(format!("{runtime:?} is not a runtime id"));
         }
-        if !valid_session_id(id) {
-            return Err(format!("{id:?} is not a session id"));
+        if !valid_worktree_id(id) {
+            return Err(format!("{id:?} is not a worktree id"));
         }
         if !self.is_repo {
             return Ok(self.folder("the workspace is not a git repository"));

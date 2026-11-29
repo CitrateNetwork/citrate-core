@@ -20,7 +20,7 @@ use crate::hermes::agent_auth::{self, AgentHomes, AgentId, ROUTE_TOKEN_ENV};
 use crate::model_proxy::ProxyGrant;
 use citrate_acp_host::permission::DenyByDefault;
 use citrate_acp_host::registry::{locked_launch, AgentSpec};
-use citrate_acp_host::worktree::{new_session_id, Closed, WorkDir, WorktreeManager};
+use citrate_acp_host::worktree::{new_worktree_id, Closed, WorkDir, WorktreeManager};
 use citrate_acp_host::{AcpHost, HostConfig, Session, SessionStart, StartFailure};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -423,7 +423,7 @@ pub fn place_launch(
     }
     let mgr = WorktreeManager::open(&ws)?;
     let work = if worktree {
-        mgr.create(agent.as_str(), &new_session_id())?
+        mgr.create(agent.as_str(), &new_worktree_id())?
     } else {
         WorkDir::Folder {
             path: mgr.workspace().to_path_buf(),

@@ -4,7 +4,7 @@
 //! never runs a command the repository configures (hooks, filter drivers) while it manages them.
 
 use citrate_acp_host::worktree::{
-    new_session_id, valid_session_id, Closed, WorkDir, WorktreeManager,
+    new_worktree_id, valid_worktree_id, Closed, WorkDir, WorktreeManager,
 };
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -267,15 +267,15 @@ fn worktree_path_cannot_escape_workspace() {
     }
     bad.push("a".repeat(65));
     for id in &bad {
-        assert!(!valid_session_id(id), "{id:?} is valid");
+        assert!(!valid_worktree_id(id), "{id:?} is valid");
         assert!(m.create("codex", id).is_err(), "{id:?} created");
     }
     for _ in 0..200 {
-        let id = new_session_id();
-        assert!(valid_session_id(&id), "{id:?}");
+        let id = new_worktree_id();
+        assert!(valid_worktree_id(&id), "{id:?}");
     }
-    let made: std::collections::HashSet<String> = (0..1000).map(|_| new_session_id()).collect();
-    assert_eq!(made.len(), 1000, "session ids repeat");
+    let made: std::collections::HashSet<String> = (0..1000).map(|_| new_worktree_id()).collect();
+    assert_eq!(made.len(), 1000, "worktree ids repeat");
     let root = r.join(".citrate").join("worktrees");
     let left: Vec<PathBuf> = std::fs::read_dir(&root)
         .into_iter()
