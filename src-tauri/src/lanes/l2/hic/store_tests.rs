@@ -399,19 +399,31 @@ fn a_failed_record_puts_a_lowering_back_and_never_blocks_a_raise() {
 }
 
 #[test]
-fn todays_outbox_refuses_the_new_kind_so_lowering_fails_closed() {
-    // Until the L0 seam adds `hic.level_changed` to the outbox validator, a lowering cannot be
-    // recorded and is refused; adding control still works.
+fn the_outbox_records_a_lowering_a_setup_answer_and_a_quarantine() {
+    // #1006: the L0 seam added the HIC kinds to the outbox validator (and the sidecar's
+    // /records/core takes them), so a lowering, a setup answer and a stop-all are recorded.
     let s = store("outbox");
     let outbox = HicOutbox::new(tmp("outbox-dir"));
     let c = s.lower_prepare("s1", "3", NOW).expect("prepare");
-    assert!(matches!(
-        s.lower_confirm(&c.id, NOW + 1, &outbox),
-        Err(StoreError::Record(_))
-    ));
-    assert_eq!(level(&s, "s1"), HicLevel::ApproveEach);
-    assert!(s.raise_control("s1", "0", NOW + 2, &outbox).is_ok());
-    assert_eq!(level(&s, "s1"), HicLevel::Observe);
+    s.lower_confirm(&c.id, NOW + 1, &outbox)
+        .expect("a recorded lowering");
+    assert_eq!(level(&s, "s1"), HicLevel::Sandboxed);
+    let d = s.default_set_prepare("2", NOW + 2).expect("prepare the answer");
+    s.default_set_confirm(&d.id, NOW + 3, &outbox)
+        .expect("a recorded setup answer");
+    let stop = s.stop_all(NOW + 4, &outbox);
+    assert_eq!(stop.record_error, None);
+    assert_eq!(level(&s, "s1"), HicLevel::Quarantined);
+    let kinds: Vec<String> = outbox
+        .records()
+        .expect("the chain verifies")
+        .into_iter()
+        .map(|r| r.event.kind)
+        .collect();
+    assert_eq!(
+        kinds,
+        ["hic.level_changed", "hic.level_changed", "hic.quarantine"]
+    );
 }
 
 #[test]

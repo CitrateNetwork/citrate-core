@@ -334,3 +334,71 @@ fn recent_reads_newest_first_capped_and_fails_closed_on_a_broken_chain() {
     std::fs::write(&file, text.replacen("/home/m/a", "/home/m/b", 1)).unwrap();
     assert!(o.recent(10).unwrap_err().contains("broken"));
 }
+
+// ---- #1006 (L0 seam for L2-WP04): the HIC engine's record kinds ----
+
+fn hic_event(kind: &str, decision: &str, outcome: Option<&str>) -> HicEvent {
+    HicEvent {
+        kind: kind.to_string(),
+        decision: decision.to_string(),
+        subject: "session s1".to_string(),
+        reason: "HIC-2: inside the sandbox and the session worktree".to_string(),
+        outcome: outcome.map(str::to_string),
+        outcome_detail: None,
+        evidence: Vec::new(),
+    }
+}
+
+#[test]
+fn the_hic_engine_kinds_validate_with_their_decisions_only() {
+    for d in [
+        "auto_read_only",
+        "auto_within_budget",
+        "auto_in_sandbox",
+        "approved",
+    ] {
+        validate(&hic_event("hic.decision", d, None)).unwrap_or_else(|e| panic!("{d}: {e}"));
+    }
+    validate(&hic_event("hic.decision", "denied", None)).expect("a denial");
+    validate(&hic_event("hic.level_changed", "approved", Some("completed"))).expect("a level change");
+    validate(&hic_event("hic.quarantine", "approved", Some("completed"))).expect("a quarantine");
+    // A level change and a quarantine are Core's own, recorded as approved; nothing else.
+    for kind in ["hic.level_changed", "hic.quarantine"] {
+        for d in ["denied", "auto_read_only", "auto_within_budget", "auto_in_sandbox"] {
+            assert!(validate(&hic_event(kind, d, None)).is_err(), "{kind} {d}");
+        }
+    }
+    // The engine's automatic bases belong to hic.decision only.
+    for d in ["auto_read_only", "auto_in_sandbox"] {
+        let mut ev = grant_revoked("g-1");
+        ev.decision = d.into();
+        assert!(validate(&ev).is_err(), "grant.revoked {d}");
+        let mut ev = hic_event("escalation.spend", d, None);
+        ev.outcome = None;
+        assert!(validate(&ev).is_err(), "escalation.spend {d}");
+    }
+    // The shared rules still hold: a denial has no outcome, and an unknown spelling is refused.
+    assert!(validate(&hic_event("hic.decision", "denied", Some("completed"))).is_err());
+    assert!(validate(&hic_event("hic.Decision", "auto_read_only", None)).is_err());
+    assert!(validate(&hic_event("hic.decision", "auto_read_only ", None)).is_err());
+}
+
+#[test]
+fn the_outbox_stores_and_exports_the_hic_engine_kinds() {
+    let (_d, o) = outbox();
+    o.append(hic_event("hic.decision", "auto_in_sandbox", None), 1).expect("decision");
+    o.append(hic_event("hic.level_changed", "approved", Some("completed")), 2).expect("level");
+    o.append(hic_event("hic.quarantine", "approved", Some("completed")), 3).expect("quarantine");
+    let link = FakeLink::new(200);
+    assert_eq!(o.export(&link), Ok(ExportResult::Exported(3)));
+    assert_eq!(link.sent_ids(), vec![1, 2, 3]);
+}
+
+#[test]
+fn the_webview_cannot_write_the_hic_engine_kinds() {
+    for kind in ["hic.decision", "hic.level_changed", "hic.quarantine"] {
+        for d in ["approved", "auto_read_only", "auto_in_sandbox"] {
+            assert!(card_event(kind, d, "x", "y").is_err(), "{kind} {d}");
+        }
+    }
+}

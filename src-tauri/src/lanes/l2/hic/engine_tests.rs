@@ -674,11 +674,10 @@ fn h8_allow_only_after_record_written() {
     assert!(allows > 300, "only {allows} allows drawn");
 }
 
-/// The real outbox (hic_records): it does not take the engine's kinds yet, so an `Allow` fails
-/// closed as `RecordFailed` and nothing is appended. When an L0 seam adds the kinds to the
-/// validator and the sidecar, this test changes to expect the record.
+/// The real outbox (hic_records): since the #1006 seam it takes the engine's kinds, so an `Allow`
+/// is recorded before it is returned (H-8), and each kind validates.
 #[test]
-fn h8_the_outbox_refuses_the_new_kinds_so_allow_fails_closed() {
+fn h8_the_outbox_records_each_allow_before_it_is_returned() {
     let dir = std::env::temp_dir().join(format!("core-hic-engine-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let outbox = crate::hic_records::HicOutbox::new(dir.join("hic-outbox"));
@@ -688,18 +687,10 @@ fn h8_the_outbox_refuses_the_new_kinds_so_allow_fails_closed() {
     );
     let read = request(ActionClass::FsRead);
     let d = e.decide(&read, NOW);
-    assert!(
-        matches!(
-            d,
-            Decision::Deny {
-                code: DenyCode::RecordFailed,
-                ..
-            }
-        ),
-        "{d:?}"
-    );
+    assert!(matches!(d, Decision::Allow { .. }), "{d:?}");
     for ev in [
         super::record::decision_event(&read, HicLevel::Sandboxed, &AllowBasis::Sandbox),
+        super::record::decision_event(&read, HicLevel::Sandboxed, &AllowBasis::ReadOnly),
         super::record::level_changed_event(
             "s1",
             HicLevel::ApproveEach,
@@ -708,9 +699,13 @@ fn h8_the_outbox_refuses_the_new_kinds_so_allow_fails_closed() {
         ),
         super::record::quarantine_event("s1", "agent ran outside its sandbox"),
     ] {
-        assert!(crate::hic_records::validate(&ev).is_err(), "{}", ev.kind);
+        crate::hic_records::validate(&ev).unwrap_or_else(|err| panic!("{}: {err}", ev.kind));
     }
-    assert!(!dir.join("hic-outbox").join("outbox.jsonl").exists());
+    let recorded = crate::hic_records::HicOutbox::new(dir.join("hic-outbox"))
+        .records()
+        .expect("the chain verifies");
+    assert_eq!(recorded.len(), 1);
+    assert_eq!(recorded[0].event.kind, "hic.decision");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

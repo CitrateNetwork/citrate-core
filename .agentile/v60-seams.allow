@@ -142,3 +142,10 @@ pr-965 src/shell/actions/l4/chatHistory.ts
 pr-965 src/shell/actions/l4/threadEdit.ts
 pr-965 src/shell/branchChat.store.test.ts
 pr-965 src/shell/store.ts
+
+# L0-WP01s HIC record kinds in the outbox validator (#1006, seam for L2-WP04; L2-WP03/04 lane file):
+# the two L2 tests that pin "the outbox refuses the new kinds" flip to assert the records, and the
+# L2 record module's doc stops saying the kinds are refused. Test and doc edits only.
+l0-wp01s src-tauri/src/lanes/l2/hic/store_tests.rs
+l0-wp01s src-tauri/src/lanes/l2/hic/engine_tests.rs
+l0-wp01s src-tauri/src/lanes/l2/hic/record.rs
