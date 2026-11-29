@@ -29,11 +29,27 @@ pub(crate) struct Challenge {
 /// Parse the `Bearer` challenge out of a `WWW-Authenticate` value. Other schemes and unknown
 /// parameters (Figma's `authorization_uri`, quirk 7) are ignored. `None` when there is no
 /// `Bearer` challenge.
+///
+/// Each challenge is parsed on its own (the transport joins repeated `WWW-Authenticate` fields
+/// with commas, so one value can carry several), and exactly one complete `Bearer` challenge is
+/// selected: the first that carries `resource_metadata`, else the first. Its `scope` and
+/// `resource_metadata` therefore always come from the same challenge; parameters of two
+/// challenges are never mixed.
 pub(crate) fn parse_www_authenticate(value: &str) -> Option<Challenge> {
+    let bearers: Vec<Challenge> = parse_challenges(value)
+        .into_iter()
+        .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("bearer"))
+        .map(|(_, c)| c)
+        .collect();
+    let with_metadata = bearers.iter().position(|c| c.resource_metadata.is_some());
+    let pick = with_metadata.unwrap_or(0);
+    bearers.into_iter().nth(pick)
+}
+
+/// Every challenge in a `WWW-Authenticate` value, in order, as (scheme, parameters).
+fn parse_challenges(value: &str) -> Vec<(String, Challenge)> {
     let mut rest = value.trim();
-    let mut in_bearer = false;
-    let mut found = false;
-    let mut out = Challenge::default();
+    let mut out: Vec<(String, Challenge)> = Vec::new();
     while !rest.is_empty() {
         rest = rest.trim_start_matches([',', ' ', '\t']);
         // A token: either a scheme name or a parameter name.
@@ -67,11 +83,12 @@ pub(crate) fn parse_www_authenticate(value: &str) -> Option<Challenge> {
                 let e = v.find(',').unwrap_or(v.len());
                 (v[..e].trim().to_string(), &v[e..])
             };
-            if in_bearer {
+            // A parameter belongs to the challenge it follows; one before any scheme is dropped.
+            if let Some((_, current)) = out.last_mut() {
                 match token.to_ascii_lowercase().as_str() {
-                    "resource_metadata" => out.resource_metadata = Some(value),
-                    "scope" => out.scope = Some(value),
-                    "error" => out.error = Some(value),
+                    "resource_metadata" => current.resource_metadata = Some(value),
+                    "scope" => current.scope = Some(value),
+                    "error" => current.error = Some(value),
                     _ => {}
                 }
             }
@@ -80,13 +97,12 @@ pub(crate) fn parse_www_authenticate(value: &str) -> Option<Challenge> {
             if token.is_empty() {
                 break;
             }
-            // A new scheme starts.
-            in_bearer = token.eq_ignore_ascii_case("bearer");
-            found |= in_bearer;
+            // A new challenge starts.
+            out.push((token.to_string(), Challenge::default()));
             rest = after;
         }
     }
-    found.then_some(out)
+    out
 }
 
 /// The comparison key of a resource or endpoint URL: lowercase scheme and host (the `url` crate
@@ -333,6 +349,13 @@ pub(crate) fn discover(
         .first()
         .ok_or(McpAuthError::BadMetadata("authorization_servers"))?;
     let as_parsed = http::parse_checked(as_url)?;
+    // RFC 8414 section 2: an issuer identifier has no query (and no fragment, which
+    // `parse_checked` already refuses). The metadata URLs drop the query, so a query-bearing
+    // issuer would borrow the queryless issuer's document; refuse it before any request to the
+    // authorization server and before any fixed-metadata lookup.
+    if as_parsed.query().is_some() {
+        return Err(McpAuthError::BadMetadata("authorization_servers"));
+    }
     let mut meta = None;
     // The first sign that the issuer is unavailable rather than publishing nothing.
     let mut unavailable = None;
