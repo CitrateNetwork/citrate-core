@@ -233,3 +233,16 @@ fn this_module_adds_no_unsafe() {
 fn the_local_hour_is_an_hour() {
     assert!(local_hour_now() <= 23);
 }
+
+/// Owner decision 2026-11-29: the service is on for every member, including those who finished
+/// onboarding before 0.6.0. At upgrade it is turned on once for a member who never chose; an
+/// explicit earlier "off" is honoured, and a member who chose "on" is left alone.
+#[test]
+fn the_upgrade_default_is_due_only_for_an_undecided_member() {
+    let mut s = SvcSettings::default();
+    assert!(upgrade_default_due(&s), "never chose: turned on at upgrade");
+    s.enabled = Some(false);
+    assert!(!upgrade_default_due(&s), "an explicit opt-out is honoured");
+    s.enabled = Some(true);
+    assert!(!upgrade_default_due(&s), "already on: nothing to do");
+}
