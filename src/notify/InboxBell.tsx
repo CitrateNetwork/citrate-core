@@ -1,7 +1,8 @@
 // =====================================================================
 // citrate-core: the inbox bell (L3-WP15; mounted in the shell header by L3-WP11). Counts unread
 // items and the ones waiting on the member (./inboxSlice.ts, from registered sources only), and
-// opens the inbox in a panel. Mounting it starts the registered sources once.
+// opens the inbox in a panel (z-index 40, below every scrim, so it never covers a signing review).
+// It announces new waiting items. Mounting it starts the registered sources once.
 // =====================================================================
 import { useEffect, useId, useRef, useState } from "react";
 import { inboxCounts, startInbox, useInboxItems } from "./inboxSlice";
@@ -13,7 +14,21 @@ export function InboxBell({ go }: { go: (route: string) => void }) {
   const id = useId();
   const trigger = useRef<HTMLButtonElement | null>(null);
   const wrap = useRef<HTMLDivElement | null>(null);
-  const { unread, waiting } = inboxCounts(useInboxItems());
+  const items = useInboxItems();
+  const { unread, waiting } = inboxCounts(items);
+  // A polite announcement of new waiting items, here because the bell is always mounted.
+  const [announce, setAnnounce] = useState("");
+  const seen = useRef<Set<string> | null>(null);
+  useEffect(() => {
+    const ids = items.filter((i) => i.kind === "waiting").map((i) => i.id);
+    if (seen.current === null) {
+      seen.current = new Set(ids);
+      return;
+    }
+    const fresh = ids.filter((id) => !seen.current?.has(id));
+    seen.current = new Set(ids);
+    if (fresh.length > 0) setAnnounce(`${fresh.length} new item${fresh.length === 1 ? "" : "s"} waiting on you.`);
+  }, [items]);
   useEffect(() => startInbox(), []);
   useEffect(() => {
     if (!open) return;
@@ -35,6 +50,9 @@ export function InboxBell({ go }: { go: (route: string) => void }) {
         }
       }}
     >
+      <div aria-live="polite" className="sr-only">
+        {announce}
+      </div>
       <button
         ref={trigger}
         type="button"
@@ -55,7 +73,7 @@ export function InboxBell({ go }: { go: (route: string) => void }) {
         )}
       </button>
       {open && (
-        <div id={id} style={{ position: "absolute", right: 0, top: "calc(100% + 6px)", zIndex: 1100, width: 360, maxHeight: "70vh", overflow: "auto", padding: 14, background: "var(--bg-1)", border: "1px solid var(--line-1)", borderRadius: 10, boxShadow: "0 8px 24px rgba(0,0,0,.18)" }}>
+        <div id={id} style={{ position: "absolute", right: 0, top: "calc(100% + 6px)", zIndex: 40, width: 360, maxHeight: "70vh", overflow: "auto", padding: 14, background: "var(--bg-1)", border: "1px solid var(--line-1)", borderRadius: 10, boxShadow: "0 8px 24px rgba(0,0,0,.18)" }}>
           <Inbox
             go={(r) => {
               setOpen(false);

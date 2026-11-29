@@ -66,17 +66,31 @@ describe("Inbox", () => {
     expect(h.host.textContent).toContain("Nothing here yet.");
   });
 
-  it("announces_new_waiting_items_politely", async () => {
-    const { m, Inbox } = await load();
-    const h = mount(<Inbox go={go} />);
+  it("announces_new_waiting_items_politely_while_the_panel_is_closed", async () => {
+    // The bell runs the real approvals source: drive it through agentSlice.
+    const { agentSlice } = await import("../shell/slices/agent");
+    agentSlice.set({ approvals: [{ id: "x", kind: "shell", summary: "Run npm test" }] });
+    const { InboxBell } = await import("./InboxBell");
+    const h = mount(<InboxBell go={go} />);
+    expect(h.host.querySelector('ul[aria-label="Inbox items"]')).toBeNull();
     const live = h.host.querySelector('[aria-live="polite"]');
-    expect(live?.textContent).toBe("");
-    act(() => m.pushItems("approvals", [item("approvals", "x", { kind: "waiting", sticky: true, route: "hermes/work" }), item("approvals", "y", { kind: "waiting", sticky: true, route: "hermes/work" })]));
+    // The approval already waiting when the bell starts is announced once.
     expect(live?.textContent).toBe("1 new item waiting on you.");
+    act(() => agentSlice.set({ approvals: [{ id: "x", kind: "shell", summary: "Run npm test" }, { id: "y", kind: "code", summary: "Edit a file" }] }));
+    expect(live?.textContent).toBe("1 new item waiting on you.");
+    act(() => agentSlice.set({ approvals: [] }));
   });
 });
 
 describe("InboxBell", () => {
+  it("panel_sits_below_every_scrim", async () => {
+    const { InboxBell } = await load();
+    const h = mount(<InboxBell go={go} />);
+    act(() => h.host.querySelector<HTMLButtonElement>("button[aria-expanded]")?.click());
+    const panel = h.host.querySelector<HTMLElement>("[id]:has(> section[aria-label='Inbox'])") ?? h.host.querySelector<HTMLElement>("section[aria-label='Inbox']")?.parentElement;
+    expect(Number(panel?.style.zIndex)).toBeLessThan(50);
+  });
+
   it("counts_unread_and_opens_the_inbox", async () => {
     // The bell starts the real sources: the waiting item comes from a pending approval.
     const { agentSlice } = await import("../shell/slices/agent");

@@ -104,6 +104,37 @@ describe("inbox model", () => {
     expect(m.inboxItems().map((i) => i.id)).toEqual(["node:ok"]);
   });
 
+  it("only_a_core_backed_source_posts_waiting_items", async () => {
+    const m = await load();
+    m.pushItems("agent", [
+      item("agent", "w", { kind: "waiting", sticky: true }), // an agent ping can never wait on you
+      item("agent", "s", { kind: "agent", sticky: true }), // sticky without waiting
+      item("agent", "k", { kind: "urgent" as InboxItem["kind"] }), // not an InboxKind
+      item("agent", "b", { sticky: "yes" as unknown as boolean }),
+      item("agent", "ok", { kind: "agent" }),
+    ]);
+    expect(m.inboxItems().map((i) => i.id)).toEqual(["agent:ok"]);
+    m.pushItems("approvals", [item("approvals", "nw", { kind: "waiting", sticky: false })]);
+    expect(m.inboxItems().map((i) => i.id)).toEqual(["agent:ok"]);
+  });
+
+  it("sticky_items_are_capped_per_source", async () => {
+    const m = await load();
+    m.pushItems("approvals", Array.from({ length: m.MAX_STICKY_PER_SOURCE + 20 }, (_, i) => item("approvals", String(i), { kind: "waiting", sticky: true })));
+    expect(m.inboxItems()).toHaveLength(m.MAX_STICKY_PER_SOURCE);
+  });
+
+  it("routes_must_be_real_routes_not_object_keys", async () => {
+    const m = await load();
+    m.pushItems("node", [item("node", "a", { route: "constructor" }), item("node", "b", { route: "toString" }), item("node", "c", { route: "https://example.org" })]);
+    expect(m.inboxItems()).toEqual([]);
+  });
+
+  it("source_ids_cannot_overlap", async () => {
+    const m = await load();
+    expect(() => m.registerInboxSource({ id: "node:x", start: () => () => {} })).toThrow(/no ":"/);
+  });
+
   it("read_state_is_kept_on_this_device_ids_only", async () => {
     const m = await load();
     m.pushItems("mentions", [item("mentions", "m", { kind: "mention", title: "Ada: see the round", route: "groups/chat" })]);

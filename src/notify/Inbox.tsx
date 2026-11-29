@@ -2,10 +2,10 @@
 // citrate-core: the in-app inbox (L3-WP15, design board 08). Every item a registered source
 // reported (./inboxSlice.ts), newest first, with a filter for all, waiting and mentions. A row
 // opens the surface where the member acts (its route, through `go`) and marks the item read; a
-// waiting item stays until its source resolves it. A polite live region announces new waiting
-// items. Times are the source's.
+// waiting item stays until its source resolves it. Times are the source's. New waiting items are
+// announced by the bell (always mounted), not here.
 // =====================================================================
-import { useEffect, useRef, useState } from "react";
+import { useState } from "react";
 import { filterItems, inboxCounts, markAllRead, markRead, useInboxItems } from "./inboxSlice";
 import type { InboxFilter } from "./types";
 
@@ -20,18 +20,6 @@ const when = (at: number) => new Date(at).toLocaleString(undefined, { month: "sh
 export function Inbox({ go }: { go: (route: string) => void }) {
   const items = useInboxItems();
   const [filter, setFilter] = useState<InboxFilter>("all");
-  const [announce, setAnnounce] = useState("");
-  const seen = useRef<Set<string> | null>(null);
-  useEffect(() => {
-    const waiting = items.filter((i) => i.kind === "waiting").map((i) => i.id);
-    if (seen.current === null) {
-      seen.current = new Set(waiting);
-      return;
-    }
-    const fresh = waiting.filter((id) => !seen.current?.has(id));
-    seen.current = new Set(waiting);
-    if (fresh.length > 0) setAnnounce(`${fresh.length} new item${fresh.length === 1 ? "" : "s"} waiting on you.`);
-  }, [items]);
   const shown = filterItems(items, filter);
   const { unread } = inboxCounts(items);
   return (
@@ -46,9 +34,6 @@ export function Inbox({ go }: { go: (route: string) => void }) {
         <button type="button" className="btn btn-ghost btn-sm" disabled={unread === 0} onClick={() => markAllRead()}>
           Mark all read
         </button>
-      </div>
-      <div aria-live="polite" className="sr-only">
-        {announce}
       </div>
       {shown.length === 0 ? (
         <p style={{ margin: 0, fontSize: 12.5, color: "var(--tx-2)" }}>Nothing here yet.</p>

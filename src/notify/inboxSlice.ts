@@ -11,10 +11,16 @@
 // =====================================================================
 import { createSlice } from "../shell/slices/createSlice";
 import { registerSlice } from "../shell/slices/registry";
-import { resolveRoute } from "../shell/places";
-import type { InboxFilter, InboxItem, InboxSource } from "./types";
+import { ROUTABLE, resolveRoute } from "../shell/places";
+import type { InboxFilter, InboxItem, InboxKind, InboxSource } from "./types";
 
 export const MAX_ITEMS = 500;
+/** At most this many sticky items per source (sticky items are exempt from MAX_ITEMS). */
+export const MAX_STICKY_PER_SOURCE = 200;
+const KINDS: readonly InboxKind[] = ["waiting", "mention", "agent", "setup", "node", "done"];
+/** Only core-backed sources may post "waiting" (sticky) items: the approvals queue today, the
+ *  ceremony queue next. An agent ping can never land in "Waiting on you" (lane WP14). */
+export const WAITING_SOURCES: readonly string[] = ["approvals"];
 const MARKUP = /[<>]/;
 
 interface InboxState {
@@ -46,7 +52,13 @@ function valid(sourceId: string, i: InboxItem): boolean {
     typeof i.at === "number" &&
     Number.isFinite(i.at) &&
     typeof i.route === "string" &&
-    resolveRoute(i.route) !== null
+    ROUTABLE.includes(i.route) &&
+    resolveRoute(i.route) !== null &&
+    KINDS.includes(i.kind) &&
+    typeof i.sticky === "boolean" &&
+    // waiting and sticky go together, and only from a core-backed source.
+    (i.kind === "waiting") === i.sticky &&
+    (!i.sticky || WAITING_SOURCES.includes(sourceId))
   );
 }
 
@@ -68,7 +80,12 @@ export function pushItems(sourceId: string, pushed: InboxItem[]): void {
   inboxSlice.set((st) => {
     const read = new Set(st.readIds);
     const incoming = new Map<string, InboxItem>();
-    for (const i of Array.isArray(pushed) ? pushed : []) if (valid(sourceId, i)) incoming.set(i.id, { ...i, read: read.has(i.id) || i.read === true });
+    let sticky = 0;
+    for (const i of Array.isArray(pushed) ? pushed : []) {
+      if (!valid(sourceId, i)) continue;
+      if (i.sticky && !incoming.has(i.id) && ++sticky > MAX_STICKY_PER_SOURCE) continue;
+      incoming.set(i.id, { ...i, read: read.has(i.id) || i.read === true });
+    }
     const kept = st.items.filter((i) => i.sourceId !== sourceId || (!i.sticky && !incoming.has(i.id)));
     return { items: cap([...kept, ...incoming.values()]).sort(newestFirst) };
   });
@@ -111,6 +128,7 @@ const started = new Set<string>();
 
 /** A lane adds an inbox source. Throws on a duplicate id. */
 export function registerInboxSource(src: InboxSource): void {
+  if (!/^[a-z0-9][a-z0-9-]*$/.test(src.id)) throw new Error(`inbox source id "${src.id}" must be lowercase letters, digits and "-" (no ":")`);
   if (sources.some((s) => s.id === src.id)) throw new Error(`inbox source "${src.id}" is already registered`);
   sources.push(src);
 }
