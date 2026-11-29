@@ -332,15 +332,15 @@ fn a_routed_launch_is_refused_until_the_proxy_serves_the_agents_path() {
     let codex = AgentId::parse("codex").unwrap();
     let gc = mint_agent_route(&rig.proxy, &codex, ProviderId::Vendor(Vendor::OpenAi), "gpt-known", rig.gate()).unwrap();
     assert!(prepare_launch(&fx.homes(), "codex", &installed(&fx.0), AGENTS_LOCK_JSON, inherited().into_iter(), Some(Route { grant: &gc, model: "gpt-known" })).is_ok());
-    for (id, path) in [("claude", "/v1/messages")] {
-        let agent = AgentId::parse(id).unwrap();
-        let g = mint_agent_route(&rig.proxy, &agent, ProviderId::Vendor(Vendor::OpenAi), "gpt-known", rig.gate()).unwrap();
-        let e = prepare_launch(&fx.homes(), id, &installed(&fx.0), AGENTS_LOCK_JSON, inherited().into_iter(), Some(Route { grant: &g, model: "gpt-known" })).unwrap_err();
-        assert!(e.contains(path) && e.contains("does not serve"), "{id}: {e}");
-        assert!(all_files(&fx.homes().home(&agent)).is_empty(), "{id}: nothing written for a refused route");
-        // Its own sign-in (no route) still launches.
-        assert!(prepare_launch(&fx.homes(), id, &installed(&fx.0), AGENTS_LOCK_JSON, inherited().into_iter(), None).is_ok());
-    }
+    // Claude's /v1/messages (L1-WP12) is not served yet: refused, nothing written.
+    let (id, path) = ("claude", "/v1/messages");
+    let agent = AgentId::parse(id).unwrap();
+    let g = mint_agent_route(&rig.proxy, &agent, ProviderId::Vendor(Vendor::OpenAi), "gpt-known", rig.gate()).unwrap();
+    let e = prepare_launch(&fx.homes(), id, &installed(&fx.0), AGENTS_LOCK_JSON, inherited().into_iter(), Some(Route { grant: &g, model: "gpt-known" })).unwrap_err();
+    assert!(e.contains(path) && e.contains("does not serve"), "{id}: {e}");
+    assert!(all_files(&fx.homes().home(&agent)).is_empty(), "{id}: nothing written for a refused route");
+    // Its own sign-in (no route) still launches.
+    assert!(prepare_launch(&fx.homes(), id, &installed(&fx.0), AGENTS_LOCK_JSON, inherited().into_iter(), None).is_ok());
 }
 
 #[cfg(unix)]
