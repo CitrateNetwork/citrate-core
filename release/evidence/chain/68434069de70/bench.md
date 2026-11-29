@@ -50,7 +50,8 @@ Thresholds:
 
 - included_tps: fail when head median < base median x 0.95
 - avg_inclusion_latency_ms: fail when head median > base median x 1.1
-- rpc_rejected, inclusion_timeouts: fail when any head run is > 0 and every base run is 0
+- rpc_rejected, inclusion_timeouts, tracker_transport_errors: fail when the head maximum is above the base maximum
+- reverted: fail when any head run has a reverted transfer
 - ground_truth: fail when any run has ground_truth_match false or mined_nonce_delta_total != included
 
 The offered rate is the limit on a devnet, so these numbers are a regression floor for this host and method, not a capacity claim. Storage random reads (the threshold for a class B storage change) are not part of this record.
