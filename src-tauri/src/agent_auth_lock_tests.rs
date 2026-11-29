@@ -362,6 +362,20 @@ fn every_node_agent_runs_on_the_pinned_runtime_and_native_rows_need_none() {
     assert_eq!(required, node_rows, "required_by lists exactly the Node agents");
 }
 
+// #1055 re-check: no lock row sets a variable the host refuses at launch (loader and runtime
+// steering variables), so a row can never be the way one gets in.
+#[test]
+fn no_lock_row_env_sets_a_loader_or_runtime_variable() {
+    for a in agents() {
+        let id = s(&a, "id");
+        let row = citrate_acp_host::registry::locked_launch(LOCK, id).expect("row");
+        for (k, _) in &row.env {
+            assert!(!citrate_acp_host::process::refused_loader_var(k), "{id}: {k}");
+            assert!(!(row.runtime != "native" && k.to_ascii_uppercase().starts_with("NODE_")), "{id}: {k}");
+        }
+    }
+}
+
 // Fix round on #1011 (P2-1): a Node agent's entry script and its hash come from the lock, taken
 // from the pinned npm tarball (part 3 of WP13b makes the app use them; until then the installer
 // reports them).

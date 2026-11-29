@@ -311,6 +311,12 @@ fn loader_and_runtime_variables_are_refused_at_launch() {
         ("NODE_OPTIONS", "--require /tmp/evil.js"),
         ("NODE_PATH", "/tmp"),
         ("node_options", "--import /tmp/evil.mjs"),
+        ("OPENSSL_CONF", "/tmp/evil.cnf"),
+        ("OPENSSL_MODULES", "/tmp"),
+        ("OPENSSL_ENGINES", "/tmp"),
+        ("GCONV_PATH", "/tmp"),
+        ("GLIBC_TUNABLES", "glibc.malloc.check=3"),
+        ("LOCPATH", "/tmp"),
     ] {
         let e = launch_with(k, v).unwrap_err();
         assert!(e.contains(k), "{k}: {e}");

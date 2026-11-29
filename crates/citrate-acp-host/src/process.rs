@@ -48,8 +48,23 @@ pub fn check_launch(
     Ok(())
 }
 
+/// Variables that make the dynamic loader, glibc or OpenSSL load code or data from a path the pin
+/// does not cover: `LD_*` and `DYLD_*` (any case), and the named ones below.
+pub fn refused_loader_var(name: &str) -> bool {
+    const NAMED: [&str; 6] = [
+        "OPENSSL_CONF",
+        "OPENSSL_MODULES",
+        "OPENSSL_ENGINES",
+        "GCONV_PATH",
+        "GLIBC_TUNABLES",
+        "LOCPATH",
+    ];
+    let up = name.to_ascii_uppercase();
+    up.starts_with("LD_") || up.starts_with("DYLD_") || NAMED.contains(&up.as_str())
+}
+
 /// Refuses environment variables that steer what the launched program loads, which the pin does
-/// not cover: dynamic-loader variables (`LD_*`, `DYLD_*`, any case) for every agent, and for an
+/// not cover: [`refused_loader_var`] names (`LD_*`, `DYLD_*`, OpenSSL and glibc paths) for every agent, and for an
 /// agent on a pinned runtime every `NODE_*` variable except Core's own `NODE_OPTIONS` line that
 /// loads the runtime's pinned preload (`--require "<preload>"`, exactly).
 pub fn check_loader_env(spec: &AgentSpec, env: &[(String, String)]) -> Result<(), String> {
@@ -60,9 +75,9 @@ pub fn check_loader_env(spec: &AgentSpec, env: &[(String, String)]) -> Result<()
         .map(|p| format!("--require \"{}\"", p.path.display()));
     for (k, v) in env {
         let up = k.to_ascii_uppercase();
-        if up.starts_with("LD_") || up.starts_with("DYLD_") {
+        if refused_loader_var(k) {
             return Err(format!(
-                "{}: {k} would steer the dynamic loader; refused",
+                "{}: {k} would steer the dynamic loader or a library the agent loads; refused",
                 spec.id
             ));
         }
