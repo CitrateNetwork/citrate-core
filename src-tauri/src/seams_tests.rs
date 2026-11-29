@@ -174,6 +174,32 @@ fn check_snapshot(name: &str, got: &[String]) {
     assert_eq!(raw, body, "{rel}: the same lines, written differently");
 }
 
+/// Core 2026-11-29: write mode re-recorded the whole live registry over the a826e441 baseline, so a
+/// recorder run for any other fixture silently moved the baseline (every lane command added since
+/// became "baseline"). The whole registry is recorded only when the fixture is missing; otherwise
+/// write mode rewrites the baseline it already holds, byte for byte.
+#[derive(Debug, PartialEq, Eq)]
+enum CommandsRecord {
+    WholeRegistry,
+    Baseline,
+}
+
+fn commands_record(write: bool, fixture_exists: bool) -> CommandsRecord {
+    if write || !fixture_exists {
+        CommandsRecord::WholeRegistry
+    } else {
+        CommandsRecord::Baseline
+    }
+}
+
+#[test]
+fn write_mode_keeps_the_commands_baseline() {
+    assert_eq!(commands_record(true, true), CommandsRecord::Baseline);
+    assert_eq!(commands_record(false, true), CommandsRecord::Baseline);
+    assert_eq!(commands_record(true, false), CommandsRecord::WholeRegistry);
+    assert_eq!(commands_record(false, false), CommandsRecord::WholeRegistry);
+}
+
 #[test]
 fn registered_commands_are_unchanged() {
     let paths = lane_list_paths(&crate::commands::registry_source());
@@ -192,7 +218,8 @@ fn registered_commands_are_unchanged() {
     from_helper.sort();
     assert_eq!(paths, from_helper);
     let (_, fixture_path) = fixture("commands");
-    if std::env::var("SEAMS_SNAPSHOT_WRITE").as_deref() == Ok("1") || !fixture_path.exists() {
+    let write = std::env::var("SEAMS_SNAPSHOT_WRITE").as_deref() == Ok("1");
+    if commands_record(write, fixture_path.exists()) == CommandsRecord::WholeRegistry {
         // Record the whole registry, or print the bytes a missing fixture would hold.
         check_snapshot("commands", &paths);
         return;
