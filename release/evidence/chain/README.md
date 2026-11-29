@@ -14,7 +14,7 @@ One directory per citrate-chain rev Core ships or considers, named by its first 
 |---|---|---|
 | `source-fingerprint.json` | LQ-WP06, `scripts/ci/lq/consensus-source-fingerprint.py` | which consensus source (class A) and node source (class A plus B) the rev is, independent of git_sha |
 | `agreement-<arch>.json` | LQ-WP07, `lq / chain-agreement` | a node built from the rev agrees with r1007 block hashes to a stated height |
-| `bench.md`, `bench.json` | LQ-WP08, the Rule 6 benchmark ratchet | throughput and latency against the base rev, within the thresholds |
+| `bench.md`, `bench.json`, `runs/` | LQ-WP08, the Rule 6 benchmark ratchet | throughput and latency against the base rev, within the thresholds; `runs/` is the raw citrate-bench output plus the host's `progress.txt`, `sha256.txt`, `toolchain.txt`, `host_spec.txt` and `DONE`, which `bench-ratchet.py check` re-hashes and re-parses into the record (session, arm, signers and round from each key-file path; fresh signer addresses and sample transactions unique across records) |
 
 Every file is a record of a run. A value is never typed in by hand; each JSON names the command
 that recomputes it.
@@ -56,6 +56,16 @@ Recorded 2026-11-28, recomputed after the review rounds widened class A (Cargo c
 | 68434069de70 | c7089dd0 | `0x36f3f779...b728faf` | (base) |
 | 72c8e029b958 | dd550759 | equal | differs: `core/storage/src/db/rocks_db.rs`, `core/storage/src/fd_limit.rs` (class B) |
 | 98c513ec47d8 | dd550759 | equal | same as 72c8e029 (identical tree) |
+
+## What a Rule 6 record proves
+
+`bench-ratchet.py check` ties every number in `bench.json` to the raw output in `runs/`. It also
+refuses a run reused under another rev or arm, any number edited without its raw line, and any
+method other than Rule 6's. But `runs/` is text the operator copies back from the host: a record is
+evidence of an honest run on `citrate-core-linux-build-2`. It does not prove a run against an
+operator who rewrites the raw output consistently, fresh signer addresses included. Closing that
+needs the host to sign each run's manifest with a key that never leaves it, which is open for the
+owner.
 
 ## Contract source citation (LQ-WP11)
 
