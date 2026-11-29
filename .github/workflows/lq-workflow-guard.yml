@@ -1,0 +1,93 @@
+# created: 2026-11-29 | branch: feat/v60-lq-wp19-judge-from-main
+# author: Larry Klosowski (LQ lane, LQ-WP19; Claude Opus 5.5)
+# status: active
+#
+# lq / workflow-guard (LQ-WP19, lead decision 2026-11-29; required on main). A pull_request workflow
+# runs the PR's own copy, so a PR that edits a judging workflow could post its own green check. This
+# check is defined on the default branch and judged by the default branch's script:
+# scripts/ci/lq/workflow-guard.mjs (what counts as a workflow-sensitive change, and the
+# `lq-workflow-change` label + LQ/L0 lane branch rule that authorizes one).
+#
+# pull_request_target rules for this file (agentic-actions-auditor, pwn-request class):
+#   - The PR head is NEVER checked out, built, installed or run. The checkout is the trusted tip (the
+#     default branch on a PR; the queue's base_sha in a merge group). The head's objects are fetched
+#     into a private ref and read only through `git diff` and `git show <sha>:<path>`.
+#   - No secrets. The token is read-only (contents, pull-requests, issues) and reaches only the
+#     one-shot fetch (as an http header in env, never on disk) and the script's REST reads.
+#   - PR title, body, branch and labels never reach a shell: the script reads them from the API at
+#     run time; the run: blocks below use env only, never ${{ }}.
+#   - No cache, no artifact, no third-party action beyond checkout (pinned by SHA).
+#
+# merge_group: the queue requires every required check, and pull_request_target does not fire there.
+# The group run's definition comes from the group commit, which the PR-side run of this check has
+# already judged; it still checks out the base, runs the base's script and judges the entry's diff
+# (the group commit against its parent).
+name: lq-workflow-guard
+
+on:
+  pull_request_target:
+    # edited: a base-branch change or a retarget re-judges; labeled/unlabeled: the authorizing label.
+    types: [opened, synchronize, reopened, edited, labeled, unlabeled, ready_for_review]
+  merge_group:
+    types: [checks_requested]
+
+permissions: {}
+
+concurrency:
+  group: lq-workflow-guard-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  guard:
+    name: lq / workflow-guard
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
+      issues: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          # Trusted code only: the default branch tip, or the merge queue's base. Never the PR head.
+          ref: ${{ github.event_name == 'merge_group' && github.event.merge_group.base_sha || github.event.repository.default_branch }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Fetch the judged commit's objects (no checkout)
+        env:
+          EVENT: ${{ github.event_name }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          MQ_HEAD: ${{ github.event.merge_group.head_sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT" = merge_group ]; then
+            want="$MQ_HEAD"; src="$MQ_HEAD"
+          else
+            [[ "$PR_NUMBER" =~ ^[0-9]+$ ]] || { echo "::error title=lq / workflow-guard::no PR number"; exit 1; }
+            want="$PR_HEAD"; src="refs/pull/$PR_NUMBER/head"
+          fi
+          [[ "$want" =~ ^[0-9a-f]{40}$ ]] || { echo "::error title=lq / workflow-guard::no head sha in the event"; exit 1; }
+          auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
+          GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader \
+            GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth" \
+            git fetch --no-tags --no-recurse-submodules --quiet origin "+$src:refs/lq/judged"
+          got=$(git rev-parse --verify "refs/lq/judged^{commit}")
+          [ "$got" = "$want" ] || { echo "::error title=lq / workflow-guard::fetched $got, the event names $want; the newer event re-runs"; exit 1; }
+      - name: Judge with the base's script
+        env:
+          EVENT: ${{ github.event_name }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # The base's script from the checked-out trusted tip; a merge-group entry is its own diff.
+          if [ ! -f scripts/ci/lq/workflow-guard.mjs ]; then
+            # Only the merge group of the PR that introduces this check can get here (on a PR the
+            # definition and the script both come from the default branch, and deleting either is
+            # itself a guarded change).
+            [ "$EVENT" = merge_group ] || { echo "::error title=lq / workflow-guard::the guard script is missing on the default branch (fail closed)"; exit 1; }
+            echo "::notice title=lq / workflow-guard::the guard is not on the base yet (the PR that adds it)"; exit 0
+          fi
+          if [ "$EVENT" = merge_group ]; then base=$(git rev-parse refs/lq/judged^1); else base=HEAD; fi
+          node scripts/ci/lq/workflow-guard.mjs check --from-event --base "$base" --head refs/lq/judged --root "$GITHUB_WORKSPACE"
