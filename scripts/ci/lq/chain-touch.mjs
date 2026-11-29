@@ -1205,20 +1205,27 @@ function api(env) {
   return { repo, get: async (u) => (await get(u)).body, paged };
 }
 
-async function eventContext(env) {
+export async function eventContext(env) {
   const name = env.GITHUB_EVENT_NAME;
   if (!env.GITHUB_EVENT_PATH) throw new UsageError("--from-event needs GITHUB_EVENT_PATH");
   const ev = JSON.parse(fs.readFileSync(env.GITHUB_EVENT_PATH, "utf8"));
   const gh = api(env);
   let pr, base;
-  if (name === "pull_request" || name === "pull_request_target" || name === "pull_request_review") {
+  if (name === "pull_request_target") {
+    // The event payload's head is the field the workflow fetched by, so comparing with it proves
+    // nothing (#1075 review). The PR's live head, labels and branch come from the API at run time.
+    const n = ev.pull_request?.number;
+    if (!Number.isInteger(n)) throw new Error("pull_request_target event names no PR (fail closed)");
+    pr = await gh.get(`/repos/${gh.repo}/pulls/${n}`);
+    base = pr?.base?.sha;
+  } else if (name === "pull_request" || name === "pull_request_review") {
     pr = ev.pull_request;
     base = pr?.base?.sha;
   } else if (name === "merge_group") {
     const m = /\/pr-(\d+)-[0-9a-f]+$/.exec(ev.merge_group?.head_ref || "");
     if (!m) throw new Error("merge_group head_ref names no PR (fail closed)");
     pr = await gh.get(`/repos/${gh.repo}/pulls/${m[1]}`);
-    base = "HEAD^1"; // the group commit's parent: main plus the entries ahead of this one
+    base = "refs/lq/judged^1"; // the group commit's parent: main plus the entries ahead of this one (the checkout is base_sha)
   } else {
     throw new UsageError(`unsupported event '${clean(name)}'`);
   }
