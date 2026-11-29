@@ -907,6 +907,8 @@ fn github_ids_and_assets_with_path_syntax_are_refused() {
         assert!(model_file_from_id(bad).is_err(), "{bad:?}");
     }
     assert_eq!(model_file_from_id("github:o/r/m.gguf@v1.0").unwrap(), "m.gguf");
+    let long = format!("github:o/r/{}.gguf@v1", "a".repeat(200));
+    assert!(model_file_from_id(&long).is_ok(), "a 205-byte asset name is a plain name");
     for ok in ["github:o/r/console.gguf@v1", "github:o/r/com10.gguf@v1", "hf:acme/x/Q4/nully.gguf"] {
         assert!(model_file_from_id(ok).is_ok(), "{ok:?}");
     }
@@ -958,6 +960,9 @@ fn a_changed_sha_is_refused_under_the_lock_and_the_stale_partial_discarded() {
     let other = hex64('d');
     write_download_marker_pinned(&dir, "tiny.gguf", &desc.id, body.len() as u64, Some(&other)).unwrap();
     std::fs::write(dir.join("tiny.gguf.part"), &body[..8]).unwrap();
+    // An unverified final file from that stale download (renamed, never verified) goes too; a
+    // verified file never does (the next test shows the verified fast path is untouched).
+    std::fs::write(dir.join("tiny.gguf"), b"stale").unwrap();
     let seen = std::sync::Arc::new(std::sync::Mutex::new(None));
     let probe = MarkerProbe { dir: dir.clone(), body: body.clone(), seen: seen.clone() };
     let err = download_tracked(&dir, &desc.id, &desc, Box::new(probe), |_, _| {}).unwrap_err();
@@ -968,6 +973,7 @@ fn a_changed_sha_is_refused_under_the_lock_and_the_stale_partial_discarded() {
     // never continued and never verified against the new sha.
     assert!(!marker_path(&dir, "tiny.gguf").exists(), "stale marker discarded");
     assert!(!dir.join("tiny.gguf.part").exists(), "stale partial discarded");
+    assert!(!dir.join("tiny.gguf").exists(), "stale unverified final file discarded");
     assert!(!crate::model::is_file_ready(&dir, "tiny.gguf"));
     // The next attempt starts fresh and verifies.
     let probe = MarkerProbe { dir: dir.clone(), body, seen: Default::default() };
