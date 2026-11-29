@@ -60,6 +60,6 @@ describe("train-together card", () => {
 
   it("routes to the Train together view", () => {
     expect(trainTogetherCard.action).toEqual({ kind: "route", label: "Open Train together", route: TRAIN_TOGETHER_ROUTE });
-    expect(TRAIN_TOGETHER_ROUTE).toBe("groups/train-together");
+    expect(TRAIN_TOGETHER_ROUTE).toBe("groups/train");
   });
 });
