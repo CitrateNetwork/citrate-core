@@ -287,6 +287,52 @@ describe("static-ratchets: Rule 1 (no TODOs, mocks or stubs in production paths)
     expect(noReturn.code).toBe(1);
   });
 
+  it("refuses a template-literal dynamic import of the sim", () => {
+    const r = check((d) => write(d, "src/shell/lazySim.ts", "export const load = () => import(`../bridge/sim`);\n"));
+    expect(r.code).toBe(1);
+    expect(r.out).toMatch(/sim bridge.*src\/shell\/lazySim\.ts:1/);
+  });
+
+  it("does not end a file's diff at an added line that starts with '++ ' (review #967)", () => {
+    const r = check((d) =>
+      edit(d, "src/shell/agentHeader.tsx", (s) =>
+        s.replace("  return null;", "  let probeI = 0;\n  probeI++;\n++ probeI;\n// TODO wire later\nexport const mockThing = 1;\n  return null;"),
+      ),
+    );
+    expect(r.code).toBe(1);
+    expect(r.out).toMatch(/Rule 1.*agentHeader\.tsx:5.*TODO/);
+    expect(r.out).toMatch(/Rule 1.*agentHeader\.tsx:6.*mockThing/);
+  });
+
+  it("does not end a file's diff at a removed line that starts with '-- '", () => {
+    const r = check(
+      (d) => edit(d, "src/shell/agentHeader.tsx", (s) => s.replace("-- x;\n", "").replace("  return null;", "  // TODO wire later\n  return null;")),
+      (d) => edit(d, "src/shell/agentHeader.tsx", (s) => s.replace("  return null;", "  let x = 1;\n-- x;\n  return null;")),
+    );
+    expect(r.code).toBe(1);
+    expect(r.out).toMatch(/Rule 1.*agentHeader\.tsx:\d+.*TODO wire later/);
+  });
+
+  it("reads the path of a file whose name has a space or a quote in it", () => {
+    const space = check((d) => write(d, "src/shell/with space.ts", "export const a = 1; // TODO wire later\n"));
+    expect(space.code).toBe(1);
+    expect(space.out).toMatch(/Rule 1: src\/shell\/with space\.ts:1/);
+    const quote = check((d) => write(d, 'src/shell/odd"name.ts', "export const a = 1; // FIXME\n"));
+    expect(quote.code).toBe(1);
+    expect(quote.out).toMatch(/Rule 1: src\/shell\/odd"name\.ts:1/);
+    const tsx = check((d) => write(d, "src/shell/a b/view.tsx", "export const mockView = 1;\n"));
+    expect(tsx.code).toBe(1);
+    expect(tsx.out).toMatch(/Rule 1: src\/shell\/a b\/view\.tsx:1.*mockView/);
+  });
+
+  it("keeps a Rust string literal with a newline in it as a string (no false #[cfg(test)] item)", () => {
+    const r = check((d) =>
+      edit(d, "src-tauri/src/config.rs", (s) => `${s}\npub const S: &str = "one\n#[cfg(test)] mod m {\ntwo";\npub fn after() {} // TODO wire later\n`),
+    );
+    expect(r.code).toBe(1);
+    expect(r.out).toMatch(/Rule 1.*src-tauri\/src\/config\.rs:\d+.*TODO wire later/);
+  });
+
   it("refuses a production file outside the bridge composition that imports the sim", () => {
     const r = check((d) => write(d, "src/shell/useSim.ts", 'import { createSimBridge } from "../bridge/sim/index";\nexport const s = createSimBridge;\n'));
     expect(r.code).toBe(1);
@@ -331,6 +377,37 @@ describe("static-ratchets: Rule 8 (unwrap deny on every crate root, expect never
     expect(root.out).toMatch(/Rule 8.*kit\/src\/lib\.rs:4/);
     const ok = check((d) => edit(d, "src-tauri/src/config_tests.rs", (s) => `${s}#[allow(clippy::unwrap_used)]\nfn u() {}\n`));
     expect(ok.code).toBe(0);
+  });
+
+  it("fails a lifted unwrap deny in templates/renderer/src and in a crates/* member (review #967)", () => {
+    const lift = "#[allow(clippy::unwrap_used)]\npub fn u() -> u8 {\n    \"1\".parse().unwrap()\n}\n";
+    const renderer = check((d) => edit(d, "templates/renderer/src/lib.rs", (s) => `${s}${lift}`));
+    expect(renderer.code).toBe(1);
+    expect(renderer.out).toMatch(/Rule 8.*templates\/renderer\/src\/lib\.rs:3.*lifts the unwrap deny/);
+    const member = check((d) => edit(d, "crates/old-crate/src/lib.rs", (s) => `${s}${lift}`));
+    expect(member.code).toBe(1);
+    expect(member.out).toMatch(/Rule 8.*crates\/old-crate\/src\/lib\.rs:2.*lifts the unwrap deny/);
+    const nested = check((d) => write(d, "crates/old-crate/src/deep/mod.rs", `#![allow(clippy::restriction)]\npub fn d() {}\n`));
+    expect(nested.code).toBe(1);
+    expect(nested.out).toMatch(/Rule 8.*crates\/old-crate\/src\/deep\/mod\.rs:1/);
+  });
+
+  it("fails a lifted unwrap deny written with spaces or split over lines", () => {
+    const spaced = check((d) => edit(d, "src-tauri/src/config.rs", (s) => `${s}\n#[allow(clippy :: unwrap_used)]\npub fn p() {}\n`));
+    expect(spaced.code).toBe(1);
+    expect(spaced.out).toMatch(/Rule 8.*src-tauri\/src\/config\.rs:14.*lifts the unwrap deny/);
+    const split = check((d) => edit(d, "kit/src/lib.rs", (s) => `${s}#[allow(\n    dead_code,\n    clippy::unwrap_used\n)]\npub fn q() {}\n`));
+    expect(split.code).toBe(1);
+    expect(split.out).toMatch(/Rule 8.*kit\/src\/lib\.rs:\d+.*lifts the unwrap deny/);
+  });
+
+  it("passes a lifted unwrap deny in a crates/* member's tests/ directory or #[cfg(test)] module", () => {
+    const r = check((d) => {
+      write(d, "crates/old-crate/tests/it.rs", "#![allow(clippy::unwrap_used)]\n#[test]\nfn t() {}\n");
+      edit(d, "crates/old-crate/src/lib.rs", (s) => `${s}#[cfg(test)]\nmod tests {\n    #![allow(clippy::unwrap_used)]\n}\n`);
+    });
+    expect(r.out).not.toMatch(/lifts the unwrap deny/);
+    expect(r.code).toBe(0);
   });
 
   it("fails a new production .expect( and names the crate and the counts", () => {
@@ -414,6 +491,16 @@ describe("static-ratchets: Rule 7 (data source line) and the IPC surface", () =>
     expect(r.out).not.toMatch(/Rule 7.*legacy_read/);
   });
 
+  it("reads a bare (no module path) entry in a lane list as a registered command", () => {
+    const r = check((d) => {
+      edit(d, "src-tauri/src/commands/l0.rs", (s) => s.replace("config::legacy_read,", "config::legacy_read,\n            config_size,"));
+      edit(d, "src-tauri/src/config.rs", (s) => `${s}\n#[tauri::command]\npub fn config_size() -> u64 {\n    0\n}\n`);
+    });
+    expect(r.code).toBe(1);
+    expect(r.out).toMatch(/IPC.*config_size.*ACL/);
+    expect(r.out).toMatch(/Rule 7.*config_size/);
+  });
+
   it("fails a removed command that is not added to REMOVED in removed_commands_tests.rs", () => {
     const remove = (d) => {
       edit(d, "src-tauri/src/commands/l0.rs", (s) => s.replace("            config::legacy_read,\n", ""));
@@ -454,6 +541,20 @@ describe("static-ratchets: the baseline and the CLI", () => {
     );
     expect(r.code).toBe(1);
     expect(r.out).toMatch(/baseline.*config_size/);
+  });
+
+  it("refuses a PR that deletes the baseline", () => {
+    const r = check((d) => fs.rmSync(path.join(d, "scripts/ci/lq/static-ratchets.baseline.json")));
+    expect(r.code).toBe(1);
+    expect(r.out).toMatch(/baseline: scripts\/ci\/lq\/static-ratchets\.baseline\.json: the baseline is deleted/);
+  });
+
+  it("fails closed when a diff path cannot be matched to a changed file", async () => {
+    const mod = await import(SCRIPT);
+    expect(mod.parseDiffPath('"b/src/a\\tb.ts"')).toBe("src/a\tb.ts");
+    expect(mod.parseDiffPath("b/src/with space.ts\t")).toBe("src/with space.ts");
+    expect(mod.parseDiffPath("/dev/null")).toBe(null);
+    expect(() => mod.parseDiffPath('"b/unterminated')).toThrow();
   });
 
   it("exits 2 on a usage error and on an unknown base", () => {
