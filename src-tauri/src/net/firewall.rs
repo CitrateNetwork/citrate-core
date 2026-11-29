@@ -402,28 +402,43 @@ fn windows_state(rules: &[WinRule], path: Option<&Path>) -> FwState {
     state
 }
 
+/// ufw decides each port by the first listed rule that matches it (protocol and port), else the
+/// default incoming policy. A range is allowed only when every port in it is allowed, blocked when
+/// any port is blocked, and unknown otherwise; so a rule covering part of a range never makes the
+/// whole range read as allowed.
 fn ufw_state(u: &Ufw, port: PortSpec, proto: Proto) -> FwState {
     match u.active {
         Some(false) => return FwState::Allowed,
         None => return FwState::Unknown,
         Some(true) => {}
     }
-    let (lo, hi) = port.bounds();
-    let rules: Vec<&UfwRule> = u
-        .rules
-        .iter()
-        .filter(|r| r.proto.is_none_or(|p| p == proto) && r.ports.0 <= lo && hi <= r.ports.1)
-        .collect();
-    if rules.iter().any(|r| !r.allow) {
-        return FwState::Blocked;
-    }
-    if !rules.is_empty() {
-        return FwState::Allowed;
-    }
-    match u.default_incoming_allowed {
+    let default = match u.default_incoming_allowed {
         Some(true) => FwState::Allowed,
         Some(false) => FwState::Blocked,
         None => FwState::Unknown,
+    };
+    let (lo, hi) = port.bounds();
+    let mut all_allowed = true;
+    for p in lo..=hi {
+        let first = u
+            .rules
+            .iter()
+            .find(|r| r.proto.is_none_or(|x| x == proto) && r.ports.0 <= p && p <= r.ports.1);
+        let state = match first {
+            Some(r) if r.allow => FwState::Allowed,
+            Some(_) => FwState::Blocked,
+            None => default,
+        };
+        match state {
+            FwState::Blocked => return FwState::Blocked,
+            FwState::Unknown => all_allowed = false,
+            FwState::Allowed => {}
+        }
+    }
+    if all_allowed {
+        FwState::Allowed
+    } else {
+        FwState::Unknown
     }
 }
 
