@@ -23,7 +23,7 @@ pub const ACCEPT_TTL_MS: u64 = 15 * 60 * 1000;
 /// Free space a download needs beyond its own bytes.
 pub const DISK_MARGIN_BYTES: u64 = 256 * 1024 * 1024;
 /// The record is read only up to this size; a larger file accepts nothing (fail closed).
-const MAX_FILE_BYTES: u64 = 256 * 1024;
+const MAX_FILE_BYTES: u64 = 1024 * 1024;
 /// At most this many acceptances are kept (the oldest go first).
 const MAX_ROWS: usize = 1024;
 /// At most this many sheets are open at once (the oldest id goes first).
