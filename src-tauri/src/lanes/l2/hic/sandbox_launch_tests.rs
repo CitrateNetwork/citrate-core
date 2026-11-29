@@ -4,7 +4,7 @@
 use super::level::HicLevel;
 use super::sandbox_launch::*;
 use citrate_acp_host::worktree::{WorkDir, Worktree};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// `ws/` with `.git/worktrees/s1` and the worktree at `ws/.citrate/worktrees/s1` (its `.git` a
 /// pointer), plus a home with credential folders, an app data folder, a temp root and a cache.
@@ -201,8 +201,15 @@ fn prepare_refuses_a_scratch_root_that_is_not_ours_alone() {
     std::fs::remove_dir(&root).expect("rm");
     std::os::unix::fs::symlink(fx.p("home"), &root).expect("link");
     assert!(prepare_dirs(&s).is_err());
-    assert!(!fx.p("home/s1").exists(), "nothing was made through the link");
-    let mode = std::fs::metadata(fx.p("home")).expect("meta").permissions().mode() & 0o777;
+    assert!(
+        !fx.p("home/s1").exists(),
+        "nothing was made through the link"
+    );
+    let mode = std::fs::metadata(fx.p("home"))
+        .expect("meta")
+        .permissions()
+        .mode()
+        & 0o777;
     assert_ne!(mode, 0o700, "the link target was not chmodded");
     std::fs::remove_file(&root).expect("unlink");
     // A wider mode: refused.
@@ -230,7 +237,11 @@ fn deny_roots_resolve_their_longest_existing_prefix() {
     let w = fx.worktree();
     let s = spec_for(&fx.paths(), &fx.launch(&w)).expect("spec");
     #[cfg(unix)]
-    assert!(s.deny_roots.contains(&fx.p("real-config/gh")), "{:?}", s.deny_roots);
+    assert!(
+        s.deny_roots.contains(&fx.p("real-config/gh")),
+        "{:?}",
+        s.deny_roots
+    );
     assert!(s.deny_roots.contains(&fx.p("home/.codex")));
 }
 
@@ -254,6 +265,7 @@ fn record(enforced: bool) -> LaunchRecord {
         reason: (!enforced).then(|| "no sandbox program on this machine".to_string()),
         worktree: PathBuf::from("/w"),
         at_ms: 1,
+        core_euid: 501,
     }
 }
 
@@ -279,6 +291,20 @@ fn unenforced_launch_caps_session_at_hic1() {
         HicLevel::Sandboxed
     );
     assert!(!unenforced.in_sandbox() && record(true).in_sandbox());
+}
+
+#[test]
+fn unenforced_when_core_runs_as_root() {
+    let mut r = record(true);
+    r.core_euid = 0;
+    assert!(!r.in_sandbox());
+    assert_eq!(
+        level_cap(HicLevel::Sandboxed, Some(&r)),
+        HicLevel::ApproveEach
+    );
+    #[cfg(unix)]
+    // SAFETY: geteuid has no preconditions.
+    assert_eq!(launcher_euid(), unsafe { libc::geteuid() });
 }
 
 #[test]
@@ -334,8 +360,28 @@ fn writes_inside_the_write_roots_are_no_escape() {
         s.state_dirs[0].join("auth.json"),
         fx.p("ws/.git/worktrees/s1/index"),
     ] {
-        assert_eq!(check_write(&s, &p), None, "{}", p.display());
+        assert_eq!(check_write(&s, "seatbelt", &p), None, "{}", p.display());
     }
+}
+
+#[test]
+fn each_backends_private_writable_places_are_no_escape() {
+    let fx = Fx::new();
+    let w = fx.worktree();
+    let s = spec_for(&fx.paths(), &fx.launch(&w)).expect("spec");
+    for backend in ["seatbelt", "bubblewrap"] {
+        for p in ["/dev/null", "/dev/stdout", "/dev/stderr", "/dev/fd/3"] {
+            assert_eq!(
+                check_write(&s, backend, Path::new(p)),
+                None,
+                "{backend} {p}"
+            );
+        }
+    }
+    // bubblewrap's /tmp is its own memory-backed folder; on macOS /tmp is the member's.
+    assert_eq!(check_write(&s, "bubblewrap", Path::new("/tmp/x")), None);
+    assert!(check_write(&s, "seatbelt", Path::new("/tmp/x")).is_some());
+    assert!(check_write(&s, "bubblewrap", Path::new("/tmp/../etc/x")).is_some());
 }
 
 #[test]
@@ -351,14 +397,17 @@ fn escape_signal_quarantines() {
         fx.p("ws/.citrate/worktrees/s1-other/a"),
     ] {
         assert!(
-            matches!(check_write(&s, &p), Some(EscapeSignal::WriteOutside(_))),
+            matches!(
+                check_write(&s, "seatbelt", &p),
+                Some(EscapeSignal::WriteOutside(_))
+            ),
             "{}",
             p.display()
         );
     }
     let store = LevelStore::new(fx.p("levels"));
     let rec = Rec::default();
-    let sig = check_write(&s, &fx.p("ws/.git/config")).expect("an escape");
+    let sig = check_write(&s, "seatbelt", &fx.p("ws/.git/config")).expect("an escape");
     let record_error = quarantine_for(&store, "s1", &sig, 10, &rec).expect("quarantined");
     assert_eq!(record_error, None);
     assert_eq!(store.read(Some("s1")).0.in_force(), HicLevel::Quarantined);

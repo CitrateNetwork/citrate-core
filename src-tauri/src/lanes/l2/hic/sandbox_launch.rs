@@ -155,7 +155,10 @@ fn canonical_prefix(p: &Path) -> PathBuf {
     let mut cur = p;
     loop {
         if let Ok(c) = std::fs::canonicalize(cur) {
-            return rest.iter().rev().fold(c, |acc: PathBuf, part| acc.join(part));
+            return rest
+                .iter()
+                .rev()
+                .fold(c, |acc: PathBuf, part| acc.join(part));
         }
         match (cur.parent(), cur.file_name()) {
             (Some(parent), Some(name)) => {
@@ -212,7 +215,10 @@ pub fn spec_for(paths: &CorePaths, launch: &SessionLaunch) -> Result<SessionSand
     }
     let mut deny_roots: Vec<PathBuf> = paths.app_dirs.clone();
     deny_roots.extend(HOME_DENY.iter().map(|d| paths.home.join(d)));
-    let deny_roots = deny_roots.into_iter().map(|d| canonical_prefix(&d)).collect();
+    let deny_roots = deny_roots
+        .into_iter()
+        .map(|d| canonical_prefix(&d))
+        .collect();
     Ok(SessionSandboxSpec {
         cwd: worktree.clone(),
         worktree,
@@ -287,7 +293,9 @@ pub fn prepare_dirs(spec: &SessionSandboxSpec) -> Result<(), String> {
     }
     private_level(home)?;
     for s in &spec.state_dirs {
-        let runtime_level = s.parent().ok_or("refused: the state folder has no parent")?;
+        let runtime_level = s
+            .parent()
+            .ok_or("refused: the state folder has no parent")?;
         // The app's own cache folder, under the member's home.
         if let Some(cache) = runtime_level.parent() {
             std::fs::create_dir_all(cache)
@@ -312,18 +320,34 @@ pub struct LaunchRecord {
     pub reason: Option<String>,
     pub worktree: PathBuf,
     pub at_ms: u64,
+    /// The effective user id Core ran as when it started the agent (`launcher_euid`).
+    pub core_euid: u32,
+}
+
+/// The effective user id of this process (`u32::MAX` off Unix, where there is no root uid).
+pub fn launcher_euid() -> u32 {
+    #[cfg(unix)]
+    {
+        // SAFETY: geteuid has no preconditions and cannot fail.
+        unsafe { libc::geteuid() }
+    }
+    #[cfg(not(unix))]
+    {
+        u32::MAX
+    }
 }
 
 impl LaunchRecord {
     /// `ActionRequest::in_sandbox` for this session's requests: set by Core from this record,
-    /// never by the agent.
+    /// never by the agent. A launch by a root Core is never counted as enforced: the sandbox is
+    /// built for an unprivileged member.
     pub fn in_sandbox(&self) -> bool {
-        self.enforced
+        self.enforced && self.core_euid != 0
     }
 }
 
-/// HIC-3 only with an enforced sandbox: a session with no launch record, or one whose sandbox is
-/// not enforced, runs at HIC-1. Other levels are unchanged.
+/// HIC-3 only with an enforced sandbox: a session with no launch record, one whose sandbox is not
+/// enforced, or one Core started as root, runs at HIC-1. Other levels are unchanged.
 pub fn level_cap(level: HicLevel, launch: Option<&LaunchRecord>) -> HicLevel {
     match level {
         HicLevel::Sandboxed if !launch.is_some_and(LaunchRecord::in_sandbox) => {
