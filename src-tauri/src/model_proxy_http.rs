@@ -407,18 +407,22 @@ fn sse(out: &mut dyn Write, v: &Value) -> std::io::Result<()> {
 
 /// Serve one parsed request, writing the whole HTTP answer to `out`.
 pub fn serve_one(proxy: &ModelProxy, req: &HttpReq, port: u16, out: &mut dyn Write) {
-    if let Err((status, msg)) = request_allowed(req, port) {
-        return write_json(
-            out,
-            status,
-            &json!({"error": {"type": "forbidden", "message": msg}}),
-        );
-    }
     // Claude Code posts to `/v1/messages?beta=true`; that one query is the Messages path too.
     let path = match req.path.as_str() {
         "/v1/messages?beta=true" => MESSAGES_PATH,
         p => p,
     };
+    // The Messages path answers in the Anthropic error shape from its first check on.
+    let refusal = |kind: &str, anthropic: &str, msg: &str| {
+        if path == MESSAGES_PATH {
+            json!({"type": "error", "error": {"type": anthropic, "code": kind, "message": msg}})
+        } else {
+            json!({"error": {"type": kind, "message": msg}})
+        }
+    };
+    if let Err((status, msg)) = request_allowed(req, port) {
+        return write_json(out, status, &refusal("forbidden", "permission_error", msg));
+    }
     if ![CHAT_PATH, RESPONSES_PATH, MESSAGES_PATH].contains(&path) {
         return write_json(
             out,
@@ -430,7 +434,7 @@ pub fn serve_one(proxy: &ModelProxy, req: &HttpReq, port: u16, out: &mut dyn Wri
         return write_json(
             out,
             405,
-            &json!({"error": {"type": "method", "message": "POST only"}}),
+            &refusal("method", "invalid_request_error", "POST only"),
         );
     }
     let presented = if path == MESSAGES_PATH {

@@ -25,7 +25,7 @@
 //! `message_delta`); `message_stop` is written only after the call's usage end record is.
 
 use crate::model_provider::{
-    ChatMessage, ChatRequest, ChatResponse, FinishReason, Role, ToolCall, ToolDef,
+    ChatMessage, ChatRequest, ChatResponse, FinishReason, ProviderError, Role, ToolCall, ToolDef,
 };
 use crate::model_proxy::{ModelProxy, ProxyError};
 use crate::model_proxy_http::{write_json, HttpReq};
@@ -399,6 +399,27 @@ pub fn write_stream_tail(
     event(out, "message_stop", json!({}))
 }
 
+/// Whether an answer can be delivered as a Messages reply. Refused (an error, never a reply or a
+/// `message_stop`): a tool call whose arguments are not a complete JSON object (truncated at the
+/// token limit, say), since an agent could run it with input the model never finished; and, on a
+/// stream, text that does not contain what was already streamed.
+pub fn usable(r: &ChatResponse, streamed: &str) -> Result<(), ProxyError> {
+    let bad = |m| Err(ProxyError::Provider(ProviderError::BadResponse(m)));
+    if r.tool_calls.iter().any(|c| {
+        serde_json::from_str::<Value>(&c.arguments)
+            .map(|v| !v.is_object())
+            .unwrap_or(true)
+    }) {
+        return bad("a tool call's arguments are not a complete JSON object");
+    }
+    if !streamed.is_empty()
+        && crate::model_proxy_http::responses::unstreamed_part(&r.content, streamed).is_none()
+    {
+        return bad("the streamed text does not match the provider's answer");
+    }
+    Ok(())
+}
+
 /// The route token of a Messages request: `Authorization: Bearer` (scheme in any case, as on the
 /// other paths) or `x-api-key`.
 pub fn route_token(req: &HttpReq) -> Option<&str> {
@@ -439,7 +460,10 @@ pub fn serve(
         ) {
             Ok(mut r) => {
                 enforce_tool_policy(body, &mut r);
-                write_json(out, 200, &message_json(&id, model, &r))
+                match usable(&r, "") {
+                    Ok(()) => write_json(out, 200, &message_json(&id, model, &r)),
+                    Err(e) => write_json(out, e.http().0, &error_json(&e)),
+                }
             }
             Err(e) => write_json(out, e.http().0, &error_json(&e)),
         }
@@ -470,10 +494,16 @@ pub fn serve(
         Err(e) => drop(event(out, "error", error_json(&e))),
         Ok(mut r) => {
             enforce_tool_policy(body, &mut r);
-            if !started {
-                let _ = stream_head(out, &id, model);
+            match usable(&r, &st.text) {
+                Err(e) if !started => write_json(out, e.http().0, &error_json(&e)),
+                Err(e) => drop(event(out, "error", error_json(&e))),
+                Ok(()) => {
+                    if !started {
+                        let _ = stream_head(out, &id, model);
+                    }
+                    let _ = write_stream_tail(out, &mut st, &r);
+                }
             }
-            let _ = write_stream_tail(out, &mut st, &r);
         }
     }
 }

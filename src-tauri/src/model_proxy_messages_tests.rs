@@ -397,17 +397,34 @@ fn third_review_round_safeguards_stop_reason_and_tool_input() {
     let mut r = ChatResponse { content: "ok".into(), tool_calls: vec![call], usage: None, finish: FinishReason::ToolCalls };
     enforce_tool_policy(&json!({"tool_choice": {"type": "none"}}), &mut r);
     assert_eq!(message_json("m", "x", &r)["stop_reason"], "end_turn");
-    // Truncated or invalid arguments stream as the same object the plain answer carries.
-    let bad = ChatResponse {
-        content: String::new(),
-        tool_calls: vec![ToolCall { id: "t2".into(), name: "Bash".into(), arguments: "{\"cmd\": \"l".into() }],
-        usage: None,
-        finish: FinishReason::Length,
-    };
-    let mut out = Vec::new();
-    write_stream_tail(&mut out, &mut StreamState::default(), &bad).unwrap();
-    let evs = sse_events(&String::from_utf8(out).unwrap());
-    let pj = evs.iter().find(|(_, d)| d["delta"]["type"] == "input_json_delta").unwrap().1["delta"]["partial_json"].as_str().unwrap().to_string();
-    let streamed: Value = serde_json::from_str(&pj).expect("partial_json is valid JSON");
-    assert_eq!(streamed, message_json("m", "x", &bad)["content"][0]["input"]);
+    // Truncated or non-object arguments are never delivered as a tool call, plain or streamed.
+    for args in ["{\"cmd\": \"l", "[1]", "7", ""] {
+        let bad = ChatResponse {
+            content: String::new(),
+            tool_calls: vec![ToolCall { id: "t2".into(), name: "Bash".into(), arguments: args.into() }],
+            usage: None,
+            finish: FinishReason::Length,
+        };
+        assert!(usable(&bad, "").is_err(), "{args:?}");
+    }
+    let ok = ChatResponse { content: "ab".into(), tool_calls: vec![], usage: None, finish: FinishReason::Stop };
+    assert!(usable(&ok, "ab").is_ok() && usable(&ok, "").is_ok());
+    // Streamed text the final answer does not contain: an error, not a message_stop.
+    assert!(usable(&ok, "zz").is_err());
+}
+
+#[test]
+fn messages_guard_and_method_refusals_use_the_anthropic_shape() {
+    let rig = Rig::new("msg-guardshape");
+    let g = rig.proxy.mint_route(rig.route("gpt-known"), rig.gate()).unwrap();
+    let resp = serve(&rig, &post(g.bearer.expose(), body("gpt-known", false), &[("origin", "https://evil.example")]));
+    assert_eq!(status_of(&resp), 403);
+    let b = json_body(&resp);
+    assert_eq!((b["type"].as_str(), b["error"]["type"].as_str()), (Some("error"), Some("permission_error")), "{b}");
+    let mut get = post(g.bearer.expose(), body("gpt-known", false), &[]);
+    get.method = "GET".into();
+    let resp = serve(&rig, &get);
+    assert_eq!(status_of(&resp), 405);
+    assert_eq!(json_body(&resp)["error"]["type"], "invalid_request_error");
+    assert_eq!(rig.vendor.calls(), 0);
 }
