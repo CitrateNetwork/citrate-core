@@ -12,7 +12,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chainGitEnv, collectPages, contractEvidence, historyFromTimeline, lockClosure, matchPath, parseLock, runCheck, selfTest, stripTomlComment, validateMap } from "./chain-touch.mjs";
+import { chainGitEnv, collectPages, contractEvidence, eventContext, historyFromTimeline, lockClosure, matchPath, parseLock, runCheck, selfTest, stripTomlComment, validateMap } from "./chain-touch.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.join(here, "..", "..", "..");
@@ -2114,5 +2114,33 @@ describe("lq / chain-touch: evidence is recomputed with the default branch's too
     expect(code).toMatch(/--chain "\$RUNNER_TEMP\/citrate-chain" --chain-url https:\/\/github\.com\/CitrateNetwork\/citrate-chain\.git/);
     expect(code).not.toMatch(/--fingerprint-tool scripts\//);
     expect(code).not.toMatch(/--bench-tool scripts\//);
+  });
+});
+
+// #1075 review item 2: on pull_request_target the head to compare with is the PR's LIVE head (from
+// the API), not the event payload's, which is the same field the workflow fetched by.
+describe("pull_request_target: the live PR head, not the event payload", () => {
+  const sha = (c) => c.repeat(40);
+  const run = async (event, pr) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "lq-ct-ev-"));
+    tmps.push(dir);
+    const evPath = path.join(dir, "event.json");
+    fs.writeFileSync(evPath, JSON.stringify(event));
+    const realFetch = globalThis.fetch;
+    const seen = [];
+    globalThis.fetch = async (u) => { seen.push(String(u)); return { ok: true, json: async () => pr, headers: { get: () => null } }; };
+    try {
+      return { ctx: await eventContext({ GITHUB_EVENT_NAME: "pull_request_target", GITHUB_EVENT_PATH: evPath, GH_TOKEN: "t", GITHUB_REPOSITORY: "CitrateNetwork/citrate-core" }), seen };
+    } finally { globalThis.fetch = realFetch; }
+  };
+  const live = (head) => ({ number: 7, created_at: "2026-11-29T00:00:00Z", head: { sha: head, ref: "feat/v60-l0-wp03-x", repo: { owner: { login: "CitrateNetwork" } } }, base: { sha: sha("b") }, labels: [{ name: "chain-touch" }] });
+  it("reads the PR from the API and returns its live head and labels", async () => {
+    const { ctx, seen } = await run({ pull_request: { number: 7, head: { sha: sha("a") }, base: { sha: sha("b") }, labels: [] }, repository: { default_branch: "main" } }, live(sha("c")));
+    expect(seen.some((u) => /\/repos\/CitrateNetwork\/citrate-core\/pulls\/7$/.test(u))).toBe(true);
+    expect(ctx.headSha).toBe(sha("c"));
+    expect(ctx.labels).toEqual(["chain-touch"]);
+  });
+  it("a merge group's fallback base is the group commit's parent, never the checkout's", async () => {
+    expect(fs.readFileSync(SCRIPT, "utf8")).toMatch(/base = "refs\/lq\/judged\^1"/);
   });
 });
