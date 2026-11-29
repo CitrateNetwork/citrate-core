@@ -21,6 +21,7 @@ import { createSlice } from "./createSlice";
 import { bridge } from "../../bridge";
 import { Unavailable } from "../../bridge/types";
 import type { HistoryMsg } from "../../bridge/lanes/l4";
+import { emitGroupActivity } from "../../surfaces/groups/groupActivity";
 import type { Group, GroupMember, GroupMessage, GroupRole } from "../../bridge/domains";
 
 export interface GroupsState {
@@ -130,6 +131,8 @@ function mergeIntoHistory(groupId: string, incoming: GroupMessage[], opts: { sea
   // Seal what is new to this device (drained or echoed); history read from the store is not
   // written back. A refusal is shown, and nothing falls back to localStorage.
   if (opts.seal !== false) {
+    // L4-WP20: a live message that mentions or answers me is activity (history read back is not).
+    emitGroupActivity(groupId, fresh, prior, selfAddrCache ?? "");
     const write = bridge.conversations.historyAppend(groupId, fresh.map(toHistoryMsg)).catch((e) => {
       groupsSlice.set({ historyNote: historyNoteFor(e) });
     });
