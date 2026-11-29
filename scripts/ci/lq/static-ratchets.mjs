@@ -271,24 +271,39 @@ export function rustTestLines(code) {
   for (let i = 0; i < lines.length; i++) {
     const m = attr.exec(lines[i]);
     if (!m) continue;
+    // The item ends at its closing brace, or before any brace opens at a `;`, a `,` outside the
+    // signature's brackets (a field, a variant, a match arm, a tuple field) or a `}`/`)` that closes
+    // the enclosing body (a last field with no trailing comma). So an attribute on a field never
+    // marks the code after its struct, enum or match.
     let depth = 0;
+    let nest = 0;
     let opened = false;
     let j = i;
     for (; j < lines.length; j++) {
       const seg = j === i ? lines[i].slice(m.index + m[0].length) : lines[j];
       test.add(j + 1);
       let done = false;
-      for (const ch of seg) {
+      for (let q = 0; q < seg.length; q++) {
+        const ch = seg[q];
         if (ch === "{") {
           depth++;
           opened = true;
         } else if (ch === "}") {
           depth--;
-          if (opened && depth <= 0) {
+          if (depth <= 0 && (opened || depth < 0)) {
             done = true;
             break;
           }
-        } else if (ch === ";" && !opened) {
+        } else if (opened) {
+          continue;
+        } else if (ch === "(" || ch === "[" || (ch === "<" && seg[q + 1] !== "=")) {
+          nest++;
+        } else if (ch === ")" || ch === "]" || (ch === ">" && seg[q - 1] !== "-" && seg[q - 1] !== "=")) {
+          if (--nest < 0) {
+            done = true;
+            break;
+          }
+        } else if (ch === ";" || (ch === "," && nest <= 0)) {
           done = true;
           break;
         }
