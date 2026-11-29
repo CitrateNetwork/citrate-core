@@ -121,7 +121,6 @@ fn node_agent_launch_requires_the_pinned_node_runtime() {
     );
 }
 
-
 #[cfg(unix)]
 #[test]
 fn node_runtime_hash_mismatch_refuses_spawn() {
@@ -141,7 +140,6 @@ fn node_runtime_hash_mismatch_refuses_spawn() {
     std::thread::sleep(Duration::from_millis(100));
     assert!(!marker.exists(), "nothing was spawned");
 }
-
 
 #[test]
 fn native_agent_launch_unchanged() {
