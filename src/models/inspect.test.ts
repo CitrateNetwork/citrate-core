@@ -6,7 +6,7 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { CatalogHit, RepoInspection } from "../bridge/domains";
-import { catalogHitDetail, humanBytes, inspectionView, latestRequest, roleLabel } from "./inspect";
+import { catalogHitDetail, humanBytes, inspectionView, latestRequest, localFileName, roleLabel } from "./inspect";
 
 const COMMIT = "8903cb408c7df39cde2ed15fac397e6d7be92951";
 
@@ -142,5 +142,14 @@ describe("L5-WP03 Models.tsx gates the Details panel", () => {
     expect(show).toContain("begin()");
     expect(show.match(/isCurrent\(/g)?.length ?? 0).toBeGreaterThanOrEqual(2);
     expect(src).toMatch(/onClick=\{\(\) => \{[^}]*cancel\(\)[^}]*setInspection\(null\)/);
+  });
+});
+
+describe("L5-WP03 a nested search hit shows as installed", () => {
+  it("matches the local file by its final path segment", () => {
+    const src = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "..", "surfaces", "Models.tsx"), "utf8");
+    expect(src).toContain("installedFiles.has(localFileName(m.file))");
+    expect(localFileName("Q4/x.gguf")).toBe("x.gguf");
+    expect(localFileName("x.gguf")).toBe("x.gguf");
   });
 });

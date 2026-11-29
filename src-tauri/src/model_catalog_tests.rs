@@ -335,6 +335,9 @@ fn local_ids_are_a_single_plain_gguf_filename() {
         "local:x.bin",
         "local:..",
         "local:x\0.gguf",
+        "local:C:evil.gguf",
+        "local:x.gguf:ads.gguf",
+        "local:NUL.gguf",
     ] {
         assert!(model_file_from_id(bad).is_err(), "{bad:?}");
     }
@@ -887,6 +890,16 @@ fn github_ids_and_assets_with_path_syntax_are_refused() {
         "github:o/r/NUL.gguf@v1",
         "github:o/r/com1.Q4.gguf@v1",
         "github:o/r/Lpt9.gguf@v1",
+        "github:o/r/CON .gguf@v1",
+        "github:o/r/nul..gguf@v1",
+        "github:o/r/CONIN$.gguf@v1",
+        "github:o/r/a|b.gguf@v1",
+        "github:o/r/a*b.gguf@v1",
+        "github:o/r/a?b.gguf@v1",
+        "github:o/r/a#b.gguf@v1",
+        "github:o/r/a%2fb.gguf@v1",
+        "github:o/r/a b.gguf@v1",
+        "github:o/r/m.gguf@v1@x",
         "hf:acme/x/a:b.gguf",
         "hf:acme/x/Q4/CON.gguf@0123456789abcdef0123456789abcdef01234567",
         "hf:acme/x/aux.gguf",
@@ -916,6 +929,10 @@ fn github_ids_and_assets_with_path_syntax_are_refused() {
 
 #[test]
 fn tripwire_the_download_reads_no_marker_before_the_id_resolves() {
+    // The catalog transport also refuses a Content-Range total other than the pinned size.
+    let src0 = include_str!("model_catalog.rs");
+    let cmd0 = &src0[src0.find("pub async fn model_catalog_download(").expect("fn")..];
+    assert!(cmd0[..cmd0.find("\n}\n").expect("ends")].contains(".with_expected_total(desc.size_bytes)"));
     // The download command resolves the id first; the marker is read only under the file's
     // download lock (download_tracked's claim), never from a name taken from the raw id.
     let src = include_str!("model_catalog.rs");
@@ -932,7 +949,7 @@ fn tripwire_the_download_reads_no_marker_before_the_id_resolves() {
 }
 
 #[test]
-fn a_changed_sha_is_refused_under_the_lock_and_the_partial_is_kept() {
+fn a_changed_sha_is_refused_under_the_lock_and_the_stale_partial_discarded() {
     let dir = catalog_tmp("changed-sha");
     std::fs::create_dir_all(&dir).unwrap();
     let body = gguf_body(7);
@@ -941,16 +958,20 @@ fn a_changed_sha_is_refused_under_the_lock_and_the_partial_is_kept() {
     let other = hex64('d');
     write_download_marker_pinned(&dir, "tiny.gguf", &desc.id, body.len() as u64, Some(&other)).unwrap();
     std::fs::write(dir.join("tiny.gguf.part"), &body[..8]).unwrap();
-    let marker = std::fs::read(marker_path(&dir, "tiny.gguf")).unwrap();
-    let probe = MarkerProbe { dir: dir.clone(), body: body.clone(), seen: Default::default() };
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(None));
+    let probe = MarkerProbe { dir: dir.clone(), body: body.clone(), seen: seen.clone() };
     let err = download_tracked(&dir, &desc.id, &desc, Box::new(probe), |_, _| {}).unwrap_err();
     assert!(err.contains("different checksum"), "{err}");
-    assert_eq!(std::fs::read(marker_path(&dir, "tiny.gguf")).ok(), Some(marker), "marker untouched");
-    assert_eq!(std::fs::read(dir.join("tiny.gguf.part")).ok(), Some(body[..8].to_vec()), "partial untouched");
-    // The same sha resumes and verifies.
-    write_download_marker_pinned(&dir, "tiny.gguf", &desc.id, body.len() as u64, Some(&desc.sha256)).unwrap();
+    assert!(err.contains("Start the download again"), "{err}");
+    assert_eq!(*seen.lock().unwrap(), None, "refused before any byte is requested");
+    // The old bytes belong to another file: they are discarded with their marker, under the lock,
+    // never continued and never verified against the new sha.
+    assert!(!marker_path(&dir, "tiny.gguf").exists(), "stale marker discarded");
+    assert!(!dir.join("tiny.gguf.part").exists(), "stale partial discarded");
+    assert!(!crate::model::is_file_ready(&dir, "tiny.gguf"));
+    // The next attempt starts fresh and verifies.
     let probe = MarkerProbe { dir: dir.clone(), body, seen: Default::default() };
-    download_tracked(&dir, &desc.id, &desc, Box::new(probe), |_, _| {}).expect("same sha resumes");
+    download_tracked(&dir, &desc.id, &desc, Box::new(probe), |_, _| {}).expect("a fresh attempt verifies");
     assert!(crate::model::is_file_ready(&dir, "tiny.gguf"));
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -1042,7 +1063,11 @@ fn an_adapter_named_like_weights_is_never_offered_or_served() {
     let err = download_tracked(&dir, &desc.id, &desc, Box::new(probe), |_, _| {}).unwrap_err();
     assert!(err.contains("adapter"), "{err}");
     assert!(!marker_path(&dir, "tiny.gguf").exists());
-    // Selecting it as the base model is refused by its header; weights and an untyped GGUF pass.
+    assert!(!crate::model::is_file_ready(&dir, "tiny.gguf"), "never left as a ready model");
+    assert!(!dir.join("tiny.gguf").exists(), "the adapter's bytes are removed");
+    assert!(read_local_models(&dir).expect("local").is_empty());
+    // Selecting one as the base model is refused by its header; weights and an untyped GGUF pass.
+    std::fs::write(dir.join("tiny.gguf"), &body).unwrap();
     let err = refuse_non_base(&dir.join("tiny.gguf")).unwrap_err();
     assert!(err.contains("adapter"), "{err}");
     std::fs::write(dir.join("p.gguf"), typed_gguf("mmproj")).unwrap();
