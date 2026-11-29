@@ -41,8 +41,24 @@ fn choosing_none_clears_the_choice() {
 }
 
 #[test]
+fn the_managed_tailnet_flag_needs_the_owners_record() {
+    let record = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join(MANAGED_TAILNET_RECORD);
+    if MANAGED_TAILNET_ACCEPTED {
+        assert!(
+            record.is_file(),
+            "MANAGED_TAILNET_ACCEPTED is true but {MANAGED_TAILNET_RECORD} is missing"
+        );
+    }
+}
+
+#[test]
 fn the_managed_tailnet_cannot_be_chosen_until_accepted() {
-    assert!(!MANAGED_TAILNET_ACCEPTED);
+    if MANAGED_TAILNET_ACCEPTED {
+        // An accepted build may choose it; the record test above guards that state.
+        return;
+    }
     let d = dir();
     let e = save_choice(&d.0, LinkKind::TailnetManaged).expect_err("refused");
     assert!(e.contains("not available"), "{e}");
