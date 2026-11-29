@@ -421,7 +421,8 @@ def self_test():
         meta = {"created": "2026-11-28", "host": "h", "host_spec": "16 vCPU", "toolchain": "rustc 1.96.0",
                 "base": {"rev": "68434069de707e8454a1313a1f2e20ba449300f5", "sha256": "a" * 64}, "head": None,
                 "method": {"target_tps": 300, "duration_secs": 60, "per_signer_max_inflight": 16, "cooldown_secs": 300,
-                           "nofile": 65536, "order": "r0..r2, signers 4 then 8", "bench_rev": "x", "bench_sha256": "b" * 64}}
+                           "nofile": 65536, "order": "r0..r2, signers 4 then 8", "bench_rev": "x", "bench_sha256": "b" * 64,
+                           "deviation": "self-test fixture: 4 and 8 signers"}}
         json.dump(meta, open(os.path.join(runs_dir, "meta.json"), "w"))
         rec = build_record(meta, load_runs(runs_dir))
         write_record(rec, out)
@@ -436,6 +437,49 @@ def self_test():
         j["medians"]["base"]["4"]["included_tps"] = 999.0
         json.dump(j, open(os.path.join(out, "bench.json"), "w"))
         expect("check refuses medians that do not recompute", any("medians do not recompute" in e for e in check_dir(out)))
+        # Independent review (P2-1, P2-3, P3-1): check refuses records that agree with themselves but
+        # are not a real Rule 6 run of the method.
+        def tampered(edit, rev12="68434069de70"):
+            t = os.path.join(d, "tamper", rev12)
+            write_record(rec, t)
+            j = json.load(open(os.path.join(t, "bench.json")))
+            edit(j)
+            j["medians"] = summarize(j["runs"])
+            j["verdict"] = verdict(j["runs"], j["medians"])
+            json.dump(j, open(os.path.join(t, "bench.json"), "w"))
+            open(os.path.join(t, "bench.md"), "w").write(render_md(j))
+            return check_dir(t)
+
+        def dup_round(j):
+            r0 = next(r for r in j["runs"] if r["signers"] == 4 and r["round"] == 0)
+            j["runs"] = [r for r in j["runs"] if not (r["signers"] == 4 and r["round"] != 0)] + [dict(r0), dict(r0)]
+        expect("check refuses a run counted twice (same arm, signers, round)", any("more than once" in e for e in tampered(dup_round)))
+
+        def dup_sha(j):
+            for r in j["runs"]:
+                r["file_sha256"] = "c" * 64
+        expect("check refuses two runs with the same file sha256", any("same file sha256" in e for e in tampered(dup_sha)))
+
+        def no_deviation(j):
+            j["method"].pop("deviation", None)
+        expect("check refuses an off-spec method without a declared deviation", any("method" in e for e in tampered(no_deviation)))
+
+        def short_sha(j):
+            j["base"]["sha256"] = ""
+        expect("check refuses a binary sha256 that is not 64 hex", any("sha256" in e for e in tampered(short_sha)))
+
+        def head_mismatch(j):
+            j["runs"] += [dict(r, arm="head", file=r["file"].replace("base", "head"), file_sha256=f"{i:064x}") for i, r in enumerate(j["runs"])]
+        expect("check refuses head runs in a record whose head is null", any("head" in e for e in tampered(head_mismatch)))
+        expect("check refuses a baseline filed under a rev that is not a listed baseline",
+               any("baseline" in e for e in tampered(lambda j: j["base"].update(rev="72c8e029b958" + "0" * 28), rev12="72c8e029b958")))
+
+        rv = [run("base", i) for i in range(3)] + [run("head", i) for i in range(3)]
+        rv[3]["reverted"] = 1
+        expect("a reverted transfer on the head fails", any("reverted" in f for f in verdict(rv, summarize(rv))["failures"]))
+        rt = [run("base", 0, timeouts=1), run("base", 1), run("base", 2), run("head", 0, timeouts=1000), run("head", 1), run("head", 2)]
+        expect("head timeouts above the base maximum fail even when a base run had one", any("timeouts" in f for f in verdict(rt, summarize(rt))["failures"]))
+
         bad = os.path.join(d, "ev", "72c8e029b958")
         write_record(rec, bad)
         expect("check refuses a record filed under another rev", any("directory names 72c8e029b958" in e for e in check_dir(bad)))
