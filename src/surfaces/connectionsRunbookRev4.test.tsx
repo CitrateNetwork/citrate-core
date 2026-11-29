@@ -51,6 +51,11 @@ const HOMESTEAD_URIS = [
   "http://127.0.0.1:8717/oauth/callback",
 ];
 
+/** A string as a literal inside a RegExp. */
+function escapeRe(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&");
+}
+
 function frontmatter(doc: string): Record<string, string> {
   const m = doc.match(/^---\n([\s\S]*?)\n---\n/);
   if (!m) return {};
@@ -164,14 +169,21 @@ describe("CONNECTIONS_RUNBOOK rev 4 (L6-WP21)", () => {
     expect(runbook).toContain(CIMD_CLIENT_ID);
     expect(runbook).toContain(SUBREGISTRY_URL);
     expect(runbook).toContain(LINKEDIN_CALLBACK);
+    const ops = RELAY_OPS.map(escapeRe).join("|");
     const relayForm = new RegExp(
-      `^https://auth\\.citrate\\.ai${RELAY_PATH_PREFIX.replace(/\//g, "\\/")}/(\\{provider\\}|[a-z]+)/(${RELAY_OPS.join("|")}|\\{(${RELAY_OPS.join("|")})(,(${RELAY_OPS.join("|")}))*\\})$`,
+      `^https://auth\\.citrate\\.ai${escapeRe(RELAY_PATH_PREFIX)}/(\\{provider\\}|[a-z]+)/(${ops}|\\{(${ops})(,(${ops}))*\\})$`,
     );
     for (const u of uris(runbook)) {
-      if (/^http:\/\/localhost/.test(u)) throw new Error(`localhost is not the registered loopback: ${u}`);
-      if (u.startsWith("http://127.0.0.1")) {
+      // Classify by the parsed host, never by a string prefix (a prefix also matches
+      // auth.citrate.ai.example or 127.0.0.1.example).
+      const host = new URL(u).hostname;
+      if (host === "localhost") throw new Error(`localhost is not the registered loopback: ${u}`);
+      if (host !== "auth.citrate.ai" && /^auth\.citrate\.ai\b/.test(host)) {
+        throw new Error(`look-alike of auth.citrate.ai: ${u}`);
+      }
+      if (host === "127.0.0.1") {
         expect([OAUTH_REDIRECT_URI, ...HOMESTEAD_URIS], u).toContain(u);
-      } else if (u.startsWith("https://auth.citrate.ai")) {
+      } else if (host === "auth.citrate.ai") {
         const ok = u === HOSTED_REDIRECT_URI || u === LINKEDIN_CALLBACK || relayForm.test(u);
         expect(ok, `auth.citrate.ai URI not in code: ${u}`).toBe(true);
       }
