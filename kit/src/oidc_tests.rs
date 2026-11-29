@@ -1872,6 +1872,8 @@ fn post_form_sends_accept_application_json() {
 // supervisor spawning and reaping sidecars can interrupt an in-flight sign-in or refresh.
 // Here: children are spawned and reaped on other threads while the real UreqClient posts to a
 // loopback server that answers after a short delay, so the read is in flight when SIGCHLD lands.
+// It discriminates on Linux (CI); on macOS a default-ignored SIGCHLD does not interrupt the read,
+// so it passes there with either ureq.
 #[cfg(unix)]
 #[test]
 fn post_form_survives_sigchld_from_children_spawned_on_other_threads() {
@@ -1900,19 +1902,32 @@ fn post_form_survives_sigchld_from_children_spawned_on_other_threads() {
         })
     };
     let stop = Arc::new(AtomicBool::new(false));
-    let spawners: Vec<_> = ["/usr/bin/false", "/bin/false", "/nonexistent/citrate-core-test-binary"]
+    // `false` (wherever this OS keeps it) twice, and a missing binary (on Linux a spawn that fails
+    // after the fork, as the supervisor's spawn-failure tests do).
+    let falses = ["/usr/bin/false", "/bin/false"].into_iter().filter(|p| std::path::Path::new(p).exists());
+    let bins: Vec<&'static str> = falses.clone().chain(falses).take(2).chain(["/nonexistent/citrate-core-test-binary"]).collect();
+    let spawners: Vec<_> = bins
         .into_iter()
         .map(|bin| {
             let stop = stop.clone();
             std::thread::spawn(move || {
                 while !stop.load(Ordering::Relaxed) {
-                    if let Ok(mut c) = std::process::Command::new(bin)
+                    let spawned = match std::process::Command::new(bin)
                         .stdin(std::process::Stdio::null())
                         .stdout(std::process::Stdio::null())
                         .stderr(std::process::Stdio::null())
                         .spawn()
                     {
-                        let _ = c.wait();
+                        Ok(mut c) => {
+                            let _ = c.wait();
+                            true
+                        }
+                        Err(_) => false,
+                    };
+                    // macOS reports a missing binary without creating a process: do not spin there.
+                    // On Linux the failed spawn did fork a child (and its SIGCHLD), so keep going.
+                    if !spawned && cfg!(not(target_os = "linux")) {
+                        std::thread::sleep(std::time::Duration::from_millis(1));
                     }
                 }
             })
