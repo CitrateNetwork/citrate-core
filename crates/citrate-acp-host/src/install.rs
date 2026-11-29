@@ -15,8 +15,10 @@
 //! read-only (folders `0555`, files `0444`, or `0555` when they were executable) and renames it
 //! into place; a version folder is never rewritten. [`InstallLayout::check_launchable`] refuses a
 //! launch whose file is outside its install folder, is or sits under a symlink, is writable by mode
-//! bits (or any folder of its sealed version tree is; the shared parents may be the owner's to
-//! write, never group's or others'), or lies inside a folder the agent works in.
+//! bits (or any folder on its way inside the sealed version tree is; the shared parents may be the
+//! owner's to write, never group's or others'), or lies inside a folder the agent works in. Ids are
+//! lowercase, and the shared parents (`<root>`, `agents|runtimes`, `<id>`) must be plain folders,
+//! never links, at begin, commit and remove; the commit rename never replaces anything.
 //!
 //! What is hash-checked at spawn (`registry::verify_pin`, with the runtime pin of L1-WP13b part 1):
 //! a native agent's binary, or a Node agent's entry script, Core's Node binary and Core's preload. The rest of an installed tree is
@@ -82,6 +84,74 @@ fn component(what: &str, s: &str) -> Result<(), String> {
         Ok(())
     } else {
         Err(format!("{what} {s:?} is not a plain path component"))
+    }
+}
+
+/// An agent or runtime id: a plain component in lowercase, so two ids never share a folder on a
+/// case-insensitive disk.
+fn id_component(what: &str, s: &str) -> Result<(), String> {
+    component(what, s)?;
+    if s.bytes().any(|b| b.is_ascii_uppercase()) {
+        return Err(format!("{what} {s:?} must be lowercase"));
+    }
+    Ok(())
+}
+
+/// Renames `from` to `to`, refused (never replacing) when anything is at `to`.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn rename_no_replace(from: &Path, to: &Path) -> Result<(), String> {
+    use std::os::unix::ffi::OsStrExt as _;
+    let c = |p: &Path| std::ffi::CString::new(p.as_os_str().as_bytes()).map_err(|e| e.to_string());
+    let (f, t) = (c(from)?, c(to)?);
+    let r = unsafe {
+        libc::renameat2(
+            libc::AT_FDCWD,
+            f.as_ptr(),
+            libc::AT_FDCWD,
+            t.as_ptr(),
+            libc::RENAME_NOREPLACE,
+        )
+    };
+    if r == 0 {
+        Ok(())
+    } else {
+        Err(format!("{}: {}", to.display(), std::io::Error::last_os_error()))
+    }
+}
+
+/// Renames `from` to `to`, refused (never replacing) when anything is at `to`.
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+fn rename_no_replace(from: &Path, to: &Path) -> Result<(), String> {
+    use std::os::unix::ffi::OsStrExt as _;
+    let c = |p: &Path| std::ffi::CString::new(p.as_os_str().as_bytes()).map_err(|e| e.to_string());
+    let (f, t) = (c(from)?, c(to)?);
+    let r = unsafe { libc::renamex_np(f.as_ptr(), t.as_ptr(), libc::RENAME_EXCL) };
+    if r == 0 {
+        Ok(())
+    } else {
+        Err(format!("{}: {}", to.display(), std::io::Error::last_os_error()))
+    }
+}
+
+/// Elsewhere: a check, then the rename (launches are refused off Linux and macOS's checks anyway).
+#[cfg(not(any(
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos",
+    target_os = "ios"
+)))]
+fn rename_no_replace(from: &Path, to: &Path) -> Result<(), String> {
+    if std::fs::symlink_metadata(to).is_ok() {
+        return Err(format!("{}: already exists", to.display()));
+    }
+    std::fs::rename(from, to).map_err(|e| format!("{}: {e}", to.display()))
+}
+
+/// `p` exists and is a plain folder (not a link, not a file).
+fn existing_plain_dir(p: &Path) -> Result<(), String> {
+    match std::fs::symlink_metadata(p) {
+        Ok(m) if m.is_dir() => Ok(()),
+        _ => Err(format!("{} is not a plain folder; refused", p.display())),
     }
 }
 
@@ -237,6 +307,8 @@ pub struct InstallLayout {
 pub struct Staging {
     tmp: PathBuf,
     dest: PathBuf,
+    /// The root and the shared parents of `dest`, checked again just before the rename.
+    parents: Vec<PathBuf>,
     done: bool,
     _lock: InstallLock,
 }
@@ -261,7 +333,11 @@ impl Staging {
         for e in std::fs::read_dir(&self.tmp).map_err(io(&self.tmp))? {
             seal_tree(&self.tmp, &e.map_err(io(&self.tmp))?.path())?;
         }
-        std::fs::rename(&self.tmp, &self.dest).map_err(io(&self.dest))?;
+        // A shared parent swapped for a link since `begin` would carry the tree outside.
+        for p in &self.parents {
+            existing_plain_dir(p)?;
+        }
+        rename_no_replace(&self.tmp, &self.dest)?;
         self.done = true;
         set_mode(&self.dest, &meta(&self.dest)?, 0o555)
     }
@@ -312,14 +388,14 @@ impl InstallLayout {
 
     /// `<root>/agents/<id>/<version>`.
     pub fn agent_dir(&self, id: &str, version: &str) -> Result<PathBuf, String> {
-        component("agent id", id)?;
+        id_component("agent id", id)?;
         component("version", version)?;
         Ok(self.root.join(AGENTS).join(id).join(version))
     }
 
     /// `<root>/runtimes/<runtime>/<version>`.
     pub fn runtime_dir(&self, runtime: &str, version: &str) -> Result<PathBuf, String> {
-        component("runtime", runtime)?;
+        id_component("runtime", runtime)?;
         component("version", version)?;
         Ok(self.root.join(RUNTIMES).join(runtime).join(version))
     }
@@ -334,6 +410,17 @@ impl InstallLayout {
                 self.root.display()
             )),
         }
+    }
+
+    /// The root and the shared parents of an install folder (`[root, root/kind, root/kind/id]`).
+    fn parents(&self, parts: &[&std::ffi::OsStr]) -> Vec<PathBuf> {
+        let mut out = vec![self.root.clone()];
+        let mut p = self.root.clone();
+        for part in &parts[..2] {
+            p.push(part);
+            out.push(p.clone());
+        }
+        out
     }
 
     /// The root (created `0755` if missing; refused if it is a link), and the install lock.
@@ -392,6 +479,7 @@ impl InstallLayout {
         Ok(Staging {
             tmp,
             dest: dir.to_path_buf(),
+            parents: self.parents(&parts),
             done: false,
             _lock: lock,
         })
@@ -402,6 +490,10 @@ impl InstallLayout {
     pub fn remove(&self, dir: &Path) -> Result<(), String> {
         let parts = self.parts(dir)?;
         let _lock = self.open_root()?;
+        // Never through a linked parent: the folder removed must be the one under the root.
+        for p in self.parents(&parts) {
+            existing_plain_dir(&p)?;
+        }
         let m = meta(dir)?;
         if !m.is_dir() {
             return Err(format!("{} is not a plain folder; refused", dir.display()));
@@ -420,7 +512,7 @@ impl InstallLayout {
             std::process::id(),
             nanos()
         ));
-        std::fs::rename(dir, &tmp).map_err(io(dir))?;
+        rename_no_replace(dir, &tmp)?;
         remove_tree(&tmp)
     }
 
