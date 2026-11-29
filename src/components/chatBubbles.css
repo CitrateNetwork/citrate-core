@@ -1,0 +1,15 @@
+/* =====================================================================
+   citrate-core — agent chat bubbles (0.6.0 L4-WP13, AR-E6.1, F-15, design board 02).
+   The member's messages sit right-aligned in a filled bubble; the agent's sit on the page, left,
+   under its name. Colours are the register tokens (no new tokens). Motion is the shared
+   .cc-fade-up (tokens.css), which the tokens.css reduced-motion rule stops; this sheet adds none.
+   ===================================================================== */
+.chat-msg-you { align-items: flex-end; }
+.chat-msg-agent { align-items: stretch; }
+.chat-bubble-you {
+  max-width: min(78%, 640px);
+  background: var(--srf-2);
+  border: 1px solid var(--line-1);
+  border-radius: 12px 12px 4px 12px;
+  padding: 8px 12px;
+}

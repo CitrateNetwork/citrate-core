@@ -196,6 +196,23 @@ describe("release-linux-aarch64: pinned staging and the package checks", () => {
   });
 });
 
+// LQ follow-up (2026-11-29): a release builds exactly what Cargo.lock says. Every `tauri build` in
+// release.yml and release-windows.yml passes --locked to cargo (after `--`), and none swaps the
+// runner, so a lock that does not match Cargo.toml fails the build instead of being re-resolved.
+describe("release builds are --locked", () => {
+  const win = fs.readFileSync(path.join(repo, ".github", "workflows", "release-windows.yml"), "utf8");
+  // One logical command per `tauri build`: the line plus its backslash continuations.
+  const builds = (text) => [...text.matchAll(/npx (?:--no-install )?tauri build(?:[^\n]*\\\n)*[^\n]*/g)].map((m) => m[0]);
+  it.each([["release.yml", () => wf], ["release-windows.yml", () => win]])("%s: every tauri build passes -- --locked and keeps cargo as the runner", (_, text) => {
+    const b = builds(text());
+    expect(b.length).toBeGreaterThan(0);
+    for (const cmd of b) {
+      expect(cmd, cmd).toMatch(/\s--\s+(?:[^\n]*\s)?--locked\b/);
+      expect(cmd, cmd).not.toMatch(/\s(?:-r|--runner)\b/);
+    }
+  });
+});
+
 describe("ci.yml", () => {
   // The RUSTSEC-2026-0387 ignore expires on a date: a repo with no pushes must still run the
   // guard, or the expiry passes unseen.
