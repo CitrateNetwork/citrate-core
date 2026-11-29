@@ -21,9 +21,10 @@ import type { ClusterGroupSeed, MeshStatus } from "../bridge/domains";
 import type { NetDomain } from "../bridge/lanes/l7";
 import { CODE_MISMATCH, isGroupSeed, joinOutcome, joinedThisOffer } from "./clusterBoard";
 import { pairingPortNote } from "../net/pairingPort";
+import { MAX_RELINKS, addressesChanged } from "../net/relink";
 
 /** Shown when the link was remade because this machine's network changed (L7-WP03). */
-export const RELINKED = "Your network changed, so this is a new link.";
+export const RELINKED = "Your network changed, so this is a new link. If you already sent the earlier link, send this one instead.";
 
 /** How often the roster is re-read while this device waits for the other machine. */
 export const ROSTER_POLL_MS = 3000;
@@ -46,9 +47,10 @@ export interface AddMachineSheetProps {
   nowSecs?: () => number;
   /** The cross-machine mesh status: a group link can't reach anyone while it is off. */
   mesh?: MeshStatus | null;
-  /** Core's network status events (`bridge.net`): a new private address while a link is shown
-   *  makes a new link that offers it (L7-WP03). Omitted: the shown link stays as made. */
-  net?: Pick<NetDomain, "onStatusChanged">;
+  /** Core's network status (`bridge.net`): when core says the private addresses changed and its
+   *  reading shows addresses the shown link does not carry, a new link offers them (L7-WP03).
+   *  Omitted: the shown link stays as made. */
+  net?: Pick<NetDomain, "onStatusChanged" | "status">;
 }
 
 export function AddMachineSheet(p: AddMachineSheetProps) {
@@ -101,7 +103,8 @@ function RemoveMachine({ api, id, label, onRemoved }: { api: FleetApi; id: strin
 }
 
 function AddSide({ api, groupSeed, onPaired, mesh, net, nowSecs = () => Date.now() / 1000 }: AddMachineSheetProps) {
-  const [offer, setOffer] = useState<{ o: PairOffer; issuedAt: number } | null>(null);
+  // `until`: the first link's expiry this round; links are remade only before it (L7-WP03).
+  const [offer, setOffer] = useState<{ o: PairOffer; issuedAt: number; until: number } | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [joined, setJoined] = useState<FleetDevice[]>([]);
   const [copied, setCopied] = useState(false);
@@ -113,8 +116,10 @@ function AddSide({ api, groupSeed, onPaired, mesh, net, nowSecs = () => Date.now
   const clock = useRef(nowSecs);
   clock.current = nowSecs;
   const [, tick] = useState(0);
-  const shown = useRef<{ offer: typeof offer; joined: number }>({ offer: null, joined: 0 });
-  shown.current = { offer, joined: joined.length };
+  const shown = useRef<{ offer: typeof offer; joined: number; round: number }>({ offer: null, joined: 0, round: 0 });
+  shown.current = { offer, joined: joined.length, round };
+  // One remake at a time; a notice that arrives meanwhile is checked once it ends.
+  const relink = useRef({ busy: false, again: false, count: 0 });
 
   useEffect(() => {
     let live = true;
@@ -123,6 +128,7 @@ function AddSide({ api, groupSeed, onPaired, mesh, net, nowSecs = () => Date.now
     setJoined([]);
     setCopied(false);
     setRelinked(false);
+    relink.current = { busy: false, again: false, count: 0 };
     void (async () => {
       try {
         before.current = new Set((await api.roster()).map((d) => d.id));
@@ -134,7 +140,7 @@ function AddSide({ api, groupSeed, onPaired, mesh, net, nowSecs = () => Date.now
         // early so clock rounding never drops the machine that really used it.
         const issuedAt = Math.floor(clock.current()) - 5;
         const o = await api.createLink();
-        if (live) setOffer({ o, issuedAt });
+        if (live) setOffer({ o, issuedAt, until: o.expiresAt });
       } catch (e) {
         if (live) setErr(msg(e));
       }
@@ -145,28 +151,53 @@ function AddSide({ api, groupSeed, onPaired, mesh, net, nowSecs = () => Date.now
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [api, round]);
 
-  // L7-WP03: a private address that came up (or went away) while this link is shown. Core binds
-  // and offers the current addresses on every new link, so make one, keeping the first link's
-  // issue time so a machine that used either link is still recognised. Not after expiry (the
-  // member chooses Make a new link) and not once a machine joined.
+  // L7-WP03: a private address that came up (or went away) while this link is shown. The notice
+  // only says which fields changed (and any window could send one), so core's reading decides:
+  // a new link is made only when its addresses differ from the shown link's. Core binds and offers
+  // the current addresses on every new link; the first link's issue time is kept so a machine that
+  // used either link is recognised. Not after the first link's expiry, not once a machine joined,
+  // at most MAX_RELINKS times a round, one at a time, and never over a newer round's link.
   useEffect(() => {
     if (!net) return;
     let live = true;
     let off: (() => void) | null = null;
+    const eligible = () => {
+      const cur = shown.current;
+      return !!cur.offer && cur.joined === 0 && clock.current() < cur.offer.until && relink.current.count < MAX_RELINKS;
+    };
+    const check = async (): Promise<void> => {
+      const r = relink.current;
+      if (r.busy) {
+        r.again = true;
+        return;
+      }
+      if (!eligible()) return;
+      r.busy = true;
+      const round0 = shown.current.round;
+      try {
+        const now = await net.status();
+        const cur = shown.current;
+        if (!live || cur.round !== round0 || !cur.offer || !eligible()) return;
+        if (!addressesChanged(now.privateAddrs, cur.offer.o.hints)) return;
+        r.count += 1;
+        const o = await api.createLink();
+        if (!live || shown.current.round !== round0) return;
+        setOffer((prev) => (prev ? { o, issuedAt: prev.issuedAt, until: prev.until } : prev));
+        setCopied(false);
+        setRelinked(true);
+      } catch {
+        // The shown link stays; a later change is checked again.
+      } finally {
+        r.busy = false;
+        if (r.again && live) {
+          r.again = false;
+          void check();
+        }
+      }
+    };
     void net
       .onStatusChanged((n) => {
-        const cur = shown.current;
-        if (!live || !n.changed.includes("privateAddrs")) return;
-        if (!cur.offer || cur.joined > 0 || cur.offer.o.expiresAt <= clock.current()) return;
-        void api
-          .createLink()
-          .then((o) => {
-            if (!live) return;
-            setOffer((prev) => (prev ? { o, issuedAt: prev.issuedAt } : prev));
-            setCopied(false);
-            setRelinked(true);
-          })
-          .catch(() => {});
+        if (live && n.changed.includes("privateAddrs")) void check();
       })
       .then((u) => {
         if (live) off = u;
