@@ -20,15 +20,17 @@
 //   invites                    invites.rs (HaveAnInvite, InvitePanel)
 // The relay only ever sees ciphertext; roles are checked by every member.
 // =====================================================================
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { SurfaceProps } from "../shared";
 import { bridge } from "../../bridge";
+import { shouldFollow } from "../../components/chatLayout";
 import { Markdown } from "../../components/Markdown";
 import type { ClusterMemberDevices, ClusterStatus, IncomingRequest, ResolvedIdentity } from "../../bridge/domains";
 import { SOCIAL_BINDING_MSG_PREFIX } from "../../bridge/domains";
 import { ingestDeviceLinkMessages, isDeviceLinkMessage } from "../../fleet/deviceLinkShare";
 import { HaveAnInvite } from "../HaveAnInvite";
 import { RelayStatusChip } from "../RelayStatusChip";
+import { isControlMessage } from "../groupControlMessages";
 import { groupsSlice, refreshGroups, selectGroup, reloadMessages, sendMessageTo, groupLabel, mySendAddress, plainText } from "../../shell/slices/groups";
 import { encodeReply, lastLine, messageRef, roleOf, threadModel, type ThreadItem } from "./groupEnvelope";
 import { answerInGroup, isOwnAnswer, mentionsHermes, NOT_READ, ownAnswers, rememberOwnAnswer, type GroupContext, type SendDecision, type SendPreview } from "./groupHermes";
@@ -45,6 +47,32 @@ import "./groups.css";
 
 const shortAddr = (a: string): string => (!a ? "—" : a.length > 12 ? `${a.slice(0, 6)}…${a.slice(-4)}` : a);
 const initials = (s: string): string => (s.replace(/^0x/, "").slice(0, 2) || "··").toUpperCase();
+const SCROLL_INTENT_MS = 300;
+const ARROW_SCROLL_PX = 40;
+const isUpwardIntentKey = (key: string, shift: boolean): boolean => key === "ArrowUp" || key === "PageUp" || key === "Home" || (key === " " && shift);
+const isDownwardKey = (key: string, shift: boolean): boolean => key === "ArrowDown" || key === "PageDown" || key === "End" || (key === " " && !shift);
+const keyboardScrollTop = (el: HTMLElement, key: string, shift: boolean): number | null => {
+  const page = Math.max(1, Math.floor(el.clientHeight * 0.9));
+  const max = Math.max(0, el.scrollHeight - el.clientHeight);
+  let next: number;
+  if (key === "ArrowUp") next = el.scrollTop - ARROW_SCROLL_PX;
+  else if (key === "ArrowDown") next = el.scrollTop + ARROW_SCROLL_PX;
+  else if (key === "PageUp" || (key === " " && shift)) next = el.scrollTop - page;
+  else if (key === "PageDown" || (key === " " && !shift)) next = el.scrollTop + page;
+  else if (key === "Home") next = 0;
+  else if (key === "End") next = max;
+  else return null;
+  return Math.max(0, Math.min(max, next));
+};
+const messageIdentity = (m: { id: string; sender: string; body: string; ts: number }): string => m.id || `${m.sender}|${m.ts}|${m.body}`;
+
+function prefersReducedMotion(): boolean {
+  try {
+    return typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  } catch {
+    return false;
+  }
+}
 
 /** Why the epoch shows "—". */
 export const EPOCH_UNKNOWN = "The comms daemon this app runs does not report the MLS epoch yet.";
@@ -88,8 +116,18 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
   const [cluster, setCluster] = useState<ClusterStatus | null>(null);
   const [requests, setRequests] = useState<Record<string, IncomingRequest[]>>({});
   const composer = useRef<HTMLTextAreaElement>(null);
+  const threadScroll = useRef<HTMLElement>(null);
+  const threadContent = useRef<HTMLDivElement>(null);
+  const follow = useRef(true);
+  const pointerHeld = useRef(false);
+  const intentUntil = useRef(0);
+  const intentTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingArrival = useRef(false);
+  const messageSnapshot = useRef<{ element: HTMLElement; groupId: string; view: "groups" | "alerts"; ids: Set<string> } | null>(null);
+  const [newContent, setNewContent] = useState(false);
 
   const selected = st.groups.find((g) => g.id === st.selectedId) ?? null;
+  const selectedId = selected?.id ?? "";
   const myWallet = typeof store.identity === "function" ? store.identity().wallet : "";
   const me = (s.commsAddr || myWallet || s.walletAddr || "").toLowerCase();
   const navRole = selected ? s.myGroups.find((g) => g.id === selected.id)?.myRole : null;
@@ -202,6 +240,157 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
   const onlineCount = devices ? st.roster.filter((r) => presenceOf(r.address, devices, "").seen === "online").length : null;
   const live = selected ? liveRoundsFor(selected.id) : [];
   const drafts = thread.filter((t): t is Extract<ThreadItem, { kind: "hermes" }> => t.kind === "hermes" && !!t.draft);
+  const visibleMessageIds = useMemo(
+    () => st.messages.filter((m) => !isControlMessage(m.body) && !m.body.startsWith("\u0001")).map(messageIdentity),
+    [st.messages],
+  );
+
+  const userScrollActive = useCallback(() => pointerHeld.current || Date.now() < intentUntil.current, []);
+  const toBottom = useCallback((smooth = false) => {
+    const el = threadScroll.current;
+    if (!el) return;
+    if (smooth && typeof el.scrollTo === "function" && !prefersReducedMotion()) el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+    else el.scrollTop = el.scrollHeight;
+  }, []);
+  const clearIntentTimer = useCallback(() => {
+    if (intentTimer.current !== null) clearTimeout(intentTimer.current);
+    intentTimer.current = null;
+  }, []);
+  const clearIntent = useCallback(() => {
+    clearIntentTimer();
+    intentUntil.current = 0;
+  }, [clearIntentTimer]);
+  const resolveIntentExpiry = useCallback(() => {
+    intentTimer.current = null;
+    intentUntil.current = 0;
+    const el = threadScroll.current;
+    if (!el || pointerHeld.current || !pendingArrival.current) return;
+    pendingArrival.current = false;
+    if (shouldFollow(el)) {
+      follow.current = true;
+      setNewContent(false);
+      toBottom();
+    } else {
+      follow.current = false;
+      setNewContent(true);
+    }
+  }, [toBottom]);
+  const startIntent = useCallback(() => {
+    clearIntentTimer();
+    intentUntil.current = Date.now() + SCROLL_INTENT_MS;
+    intentTimer.current = setTimeout(resolveIntentExpiry, SCROLL_INTENT_MS);
+  }, [clearIntentTimer, resolveIntentExpiry]);
+  const resolveAfterNativeScroll = useCallback(() => {
+    clearIntent();
+    if (pendingArrival.current) intentTimer.current = setTimeout(resolveIntentExpiry, 0);
+  }, [clearIntent, resolveIntentExpiry]);
+  const followToBottom = useCallback(() => {
+    if (!follow.current || userScrollActive()) return;
+    toBottom();
+  }, [toBottom, userScrollActive]);
+  const recordScroll = useCallback((el: HTMLElement, userIntent: boolean) => {
+    const atBottom = shouldFollow(el);
+    if (userIntent) {
+      if (!atBottom) {
+        follow.current = false;
+        if (pendingArrival.current) {
+          pendingArrival.current = false;
+          setNewContent(true);
+        }
+      } else if (!pointerHeld.current) {
+        follow.current = true;
+        clearIntent();
+        pendingArrival.current = false;
+        setNewContent(false);
+      }
+      return;
+    }
+    if (atBottom) {
+      follow.current = true;
+      clearIntent();
+      pendingArrival.current = false;
+      setNewContent(false);
+    } else if (!follow.current && pendingArrival.current) {
+      pendingArrival.current = false;
+      setNewContent(true);
+    }
+  }, [clearIntent]);
+
+  useEffect(() => () => clearIntentTimer(), [clearIntentTimer]);
+
+  // Observe both boxes: viewport resizes and content reflow keep the end visible only while pinned.
+  useLayoutEffect(() => {
+    const list = threadScroll.current;
+    const content = threadContent.current;
+    if (!list || !content || !selectedId || view !== "groups") return;
+    followToBottom();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => followToBottom());
+    observer.observe(list);
+    observer.observe(content);
+    return () => observer.disconnect();
+  }, [followToBottom, selectedId, view]);
+
+  // A held pointer covers scrollbar dragging and text selection until release.
+  useLayoutEffect(() => {
+    const release = () => {
+      if (!pointerHeld.current) return;
+      pointerHeld.current = false;
+      clearIntent();
+      const el = threadScroll.current;
+      if (!el) return;
+      if (pendingArrival.current && follow.current) {
+        pendingArrival.current = false;
+        setNewContent(false);
+        toBottom();
+        return;
+      }
+      recordScroll(el, false);
+    };
+    window.addEventListener("pointerup", release);
+    window.addEventListener("pointercancel", release);
+    return () => {
+      window.removeEventListener("pointerup", release);
+      window.removeEventListener("pointercancel", release);
+    };
+  }, [clearIntent, recordScroll, toBottom]);
+
+  // Message identity, not geometry or list length, determines whether unread content arrived.
+  useLayoutEffect(() => {
+    const el = threadScroll.current;
+    if (!el || !selectedId) return;
+    const previous = messageSnapshot.current;
+    const opened = previous === null || previous.element !== el || previous.groupId !== selectedId || previous.view !== view;
+    if (opened) {
+      clearIntent();
+      pointerHeld.current = false;
+      follow.current = true;
+      pendingArrival.current = false;
+      setNewContent(false);
+      toBottom();
+    } else {
+      const added = visibleMessageIds.some((id) => !previous.ids.has(id));
+      if (added) {
+        if (!follow.current) setNewContent(true);
+        else if (userScrollActive()) pendingArrival.current = true;
+      }
+      followToBottom();
+    }
+
+    messageSnapshot.current = { element: el, groupId: selectedId, view, ids: new Set(visibleMessageIds) };
+  });
+
+  const jumpToNewest = () => {
+    const el = threadScroll.current;
+    if (!el) return;
+    clearIntent();
+    pointerHeld.current = false;
+    follow.current = true;
+    pendingArrival.current = false;
+    toBottom(true);
+    el.focus({ preventScroll: true });
+    setNewContent(false);
+  };
 
   const send = async () => {
     if (!selected || readOnly) return;
@@ -505,27 +694,70 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
                 {st.roster.length} {st.roster.length === 1 ? "member" : "members"} · {onlineCount === null ? "online —" : `${onlineCount} online`}
               </button>
             </div>
-            <div className="grp-thread-scroll" aria-live="polite" aria-relevant="additions" data-testid="group-thread">
-              {thread.length === 0 ? (
-                <p className="grp-note" style={{ margin: "auto", textAlign: "center", maxWidth: 360 }}>
-                  Nothing here yet. Messages reach every member of this group, and nobody outside it.
-                </p>
-              ) : (
-                thread.map(renderItem)
-              )}
-              {live.map((r) => (
-                <RoundEventCard key={r.round} r={r} onOpen={() => store.go("groups/rounds/live")} />
-              ))}
-              {hermes.kind === "running" && hermes.groupId === selected.id && <div role="status" className="grp-typing">Hermes is answering on your device.</div>}
-              {busyNote && hermes.kind !== "idle" && hermes.kind !== "failed" && <div role="status" className="grp-faint">{busyNote}</div>}
-              {hermes.kind === "review" && hermes.groupId === selected.id && <GroupSendCard preview={hermes.preview} onDecide={hermes.decide} />}
-              {hermes.kind === "failed" && hermes.groupId === selected.id && (
-                <div role="alert" className="grp-alert">
-                  {hermes.reason}{" "}
-                  <button className="btn btn-ghost btn-sm" onClick={() => setHermes({ kind: "idle" })}>Dismiss</button>
-                </div>
-              )}
-            </div>
+            <section
+              ref={threadScroll}
+              className="grp-thread-scroll"
+              aria-live="polite"
+              aria-relevant="additions"
+              aria-label={`${gName} conversation`}
+              role="log"
+              // biome-ignore lint/a11y/noNoninteractiveTabindex: Keyboard users need to reach and scroll the conversation log.
+              tabIndex={0}
+              data-testid="group-thread"
+              onScroll={(e) => {
+                recordScroll(e.currentTarget, userScrollActive());
+              }}
+              onWheel={(e) => {
+                if (e.deltaY < 0) startIntent();
+                else if (e.deltaY > 0) resolveAfterNativeScroll();
+              }}
+              onKeyDown={(e) => {
+                if (e.target !== e.currentTarget) return;
+                const next = keyboardScrollTop(e.currentTarget, e.key, e.shiftKey);
+                if (next === null) return;
+                e.preventDefault();
+                if (isUpwardIntentKey(e.key, e.shiftKey)) startIntent();
+                else if (isDownwardKey(e.key, e.shiftKey)) clearIntent();
+                e.currentTarget.scrollTop = next;
+                recordScroll(e.currentTarget, true);
+              }}
+              onTouchStart={startIntent}
+              onTouchMove={startIntent}
+              onPointerDown={() => {
+                clearIntent();
+                pointerHeld.current = true;
+              }}
+              style={{ overscrollBehavior: "contain" }}
+            >
+              <div ref={threadContent} data-testid="group-thread-content" style={{ minHeight: "100%", display: "flex", flexDirection: "column", gap: 14 }}>
+                {thread.length === 0 ? (
+                  <p className="grp-note" style={{ margin: "auto", textAlign: "center", maxWidth: 360 }}>
+                    Nothing here yet. Messages reach every member of this group, and nobody outside it.
+                  </p>
+                ) : (
+                  thread.map(renderItem)
+                )}
+                {live.map((r) => (
+                  <RoundEventCard key={r.round} r={r} onOpen={() => store.go("groups/rounds/live")} />
+                ))}
+                {hermes.kind === "running" && hermes.groupId === selected.id && <div role="status" className="grp-typing">Hermes is answering on your device.</div>}
+                {busyNote && hermes.kind !== "idle" && hermes.kind !== "failed" && <div role="status" className="grp-faint">{busyNote}</div>}
+                {hermes.kind === "review" && hermes.groupId === selected.id && <GroupSendCard preview={hermes.preview} onDecide={hermes.decide} />}
+                {hermes.kind === "failed" && hermes.groupId === selected.id && (
+                  <div role="alert" className="grp-alert">
+                    {hermes.reason}{" "}
+                    <button className="btn btn-ghost btn-sm" onClick={() => setHermes({ kind: "idle" })}>Dismiss</button>
+                  </div>
+                )}
+              </div>
+            </section>
+            {newContent && (
+              <div className="grp-inline" style={{ justifyContent: "center" }}>
+                <button type="button" className="btn btn-secondary btn-sm" aria-label="Jump to newest messages" onClick={jumpToNewest}>
+                  New message
+                </button>
+              </div>
+            )}
             <div className="grp-composer">
               <div className="grp-inline" style={{ flexWrap: "nowrap", alignItems: "flex-end" }}>
                 <button className="btn btn-ghost btn-sm" aria-label="Share a file" title="Share a file" disabled={readOnly} onClick={() => setSheet("share")}>File</button>
@@ -634,4 +866,3 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
     </div>
   );
 }
-
