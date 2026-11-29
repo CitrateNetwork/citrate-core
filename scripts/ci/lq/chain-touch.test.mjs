@@ -1306,3 +1306,16 @@ describe("lq / chain-touch: symlinks and case variants", () => {
     expect(r.ok).toBe(false);
   });
 });
+
+// Review round 5 (P3): a gitlink (submodule entry, mode 160000) is a pointer like a symlink; a
+// recursive clone fills it in. Core has none, so it is class C too.
+describe("lq / chain-touch: gitlinks", () => {
+  it("a new submodule entry at .cargo is class C", async () => {
+    const dir = fixture();
+    git(dir, "update-index", "--add", "--cacheinfo", `160000,${"a".repeat(40)},.cargo`);
+    git(dir, "commit", "-q", "-m", "gitlink");
+    const r = await check(dir, { branch: "feat/v60-l1-wp09-hermes" });
+    expect(r.classC.map((c) => c.path)).toContain(".cargo");
+    expect(r.ok).toBe(false);
+  });
+});

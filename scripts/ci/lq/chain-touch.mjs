@@ -418,7 +418,8 @@ export function symlinkChanges(root, base, head) {
   const parts = git(root, ["diff", "--raw", "--no-renames", "--no-abbrev", "-z", base, head]).split("\0");
   for (let i = 0; i + 1 < parts.length; i += 2) {
     const m = /^:(\d{6}) (\d{6}) /.exec(parts[i]);
-    if (m && (m[1] === "120000" || m[2] === "120000")) out.add(parts[i + 1]);
+    // 120000 symlink, 160000 gitlink (a submodule pointer a recursive clone fills in).
+    if (m && ["120000", "160000"].some((x) => m[1] === x || m[2] === x)) out.add(parts[i + 1]);
   }
   return out;
 }
@@ -535,7 +536,7 @@ function scopedChange(s, baseText, headText) {
   }
 }
 
-export const SYMLINK_WHY = "a symlink can point a build at any file without that file's path matching the map (core has none)";
+export const SYMLINK_WHY = "a symlink or submodule entry can point a build at files whose paths match nothing in the map (core has none; ask L0 if one is needed)";
 
 export function classify(map, files, readBase, readHead, symlinks = new Set()) {
   const C = map.classes.C;
