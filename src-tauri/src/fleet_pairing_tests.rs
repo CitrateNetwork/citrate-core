@@ -453,19 +453,160 @@ fn ledger_entries_expire_and_are_pruned() {
     assert!(text.contains(&fresh.nonce), "{text}");
 }
 
+/// The comms key's keychain account (owned by `comms.rs`, private there): the wallet-derived
+/// CONNECT-S5 key. Named here only to seed one keychain with all three keys.
+const COMMS_ACCOUNT_FOR_TEST: &str = "comms-member-key-v2";
+
+/// The 32-byte x coordinate of a secp256k1 key's public point, for a byte-level comparison with
+/// the 32-byte ed25519 pairing public key.
+fn secp_pub_x(seed: &[u8]) -> Vec<u8> {
+    let sk = k256::ecdsa::SigningKey::from_slice(seed).unwrap();
+    let point = sk.verifying_key().to_encoded_point(true);
+    point.as_bytes()[1..].to_vec()
+}
+
 #[test]
 fn the_pairing_key_is_not_the_device_key_or_comms_key() {
     assert_eq!(PAIRING_KEY_ACCOUNT, "fleet-pairing-key-v1");
     assert_ne!(PAIRING_KEY_ACCOUNT, crate::device_link::DEVICE_KEY_ACCOUNT);
-    assert!(!PAIRING_KEY_ACCOUNT.contains("comms"));
+    assert_ne!(PAIRING_KEY_ACCOUNT, COMMS_ACCOUNT_FOR_TEST);
     let d = TempDir::new("own-account");
     let kr = MemKeyring::default();
+    // One keychain holding the device key (minted the way the app mints it) and a comms key.
+    let device_hex =
+        crate::device_link::load_or_mint_device_seed(&kr, crate::device_link::mint_device_seed)
+            .unwrap();
+    let device_seed = hex::decode(device_hex.as_str()).unwrap();
+    // Test-only copy out of the Zeroizing wrapper.
+    let comms_seed: [u8; 32] = *crate::device_link::mint_device_seed();
+    kr.set(COMMS_ACCOUNT_FOR_TEST, &comms_seed).unwrap();
     let iss = PairIssuer::from_keyring(&kr, &d.ledger()).unwrap();
     let store = kr.store.lock().unwrap();
-    assert_eq!(store.keys().collect::<Vec<_>>(), [PAIRING_KEY_ACCOUNT]);
-    // The pairing public key is ed25519 over the stored seed, nothing shared with another key.
+    // Minting the pairing key wrote only its own account and left the other two as they were.
+    let mut accounts: Vec<&str> = store.keys().map(String::as_str).collect();
+    accounts.sort();
+    let mut want = [
+        COMMS_ACCOUNT_FOR_TEST,
+        crate::device_link::DEVICE_KEY_ACCOUNT,
+        PAIRING_KEY_ACCOUNT,
+    ];
+    want.sort();
+    assert_eq!(accounts, want);
+    assert_eq!(store[crate::device_link::DEVICE_KEY_ACCOUNT], device_seed);
+    assert_eq!(store[COMMS_ACCOUNT_FOR_TEST], comms_seed.to_vec());
+    // The pairing public key is ed25519 over its own stored seed.
     let seed: [u8; 32] = store[PAIRING_KEY_ACCOUNT].as_slice().try_into().unwrap();
     assert_eq!(PairIssuer::from_seed(seed).public_hex(), iss.public_hex());
+    // Different secret material from both other keys.
+    assert_ne!(seed.as_slice(), device_seed.as_slice());
+    assert_ne!(seed, comms_seed);
+    // And a different public key: not either key's secp256k1 public x coordinate, and not the
+    // ed25519 key either seed would give if it were reused as a pairing seed.
+    let pairing_pub = hex::decode(iss.public_hex()).unwrap();
+    assert_ne!(pairing_pub, secp_pub_x(&device_seed));
+    assert_ne!(pairing_pub, secp_pub_x(&comms_seed));
+    let device_as_pairing: [u8; 32] = device_seed.as_slice().try_into().unwrap();
+    assert_ne!(PairIssuer::from_seed(device_as_pairing).public_hex(), iss.public_hex());
+    assert_ne!(PairIssuer::from_seed(comms_seed).public_hex(), iss.public_hex());
+}
+
+#[test]
+fn a_keychain_fallback_names_the_error_and_never_the_key() {
+    let d = TempDir::new("fallback-warning");
+    // An unreachable keychain: the warning names the keychain error.
+    let (iss, warn) = crate::fleet::pairing_issuer(&DeadKeyring, &d.ledger());
+    assert!(!iss.persistent());
+    let w = warn.expect("a fallback is reported");
+    assert!(w.contains("keyring unavailable"), "{w}");
+    assert!(w.contains("this run"), "says the key is temporary: {w}");
+    // A stored value of the wrong length: named, and its bytes never appear in the warning.
+    let kr = MemKeyring::default();
+    let stored = [0xA7u8; 16];
+    kr.set(PAIRING_KEY_ACCOUNT, &stored).unwrap();
+    let (iss, warn) = crate::fleet::pairing_issuer(&kr, &d.ledger());
+    assert!(!iss.persistent());
+    let w = warn.expect("a fallback is reported");
+    assert!(w.contains("not 32 bytes"), "{w}");
+    assert!(!w.to_lowercase().contains(&hex::encode(stored)), "{w}");
+    assert!(!w.contains(&iss.public_hex()), "{w}");
+    // A working keychain: no warning.
+    let (iss, warn) = crate::fleet::pairing_issuer(&MemKeyring::default(), &d.ledger());
+    assert!(iss.persistent());
+    assert!(warn.is_none());
+}
+
+#[test]
+fn an_issue_that_cannot_be_recorded_is_reported() {
+    let d = TempDir::new("issue-unrecorded");
+    let kr = MemKeyring::default();
+    let mut iss = PairIssuer::from_keyring(&kr, &d.ledger()).unwrap();
+    let _ = issue(&mut iss);
+    assert_eq!(iss.last_issue_unrecorded(), None);
+    // The ledger path is blocked: the link is still made (it works in this run), and reported.
+    std::fs::remove_file(d.ledger()).unwrap();
+    std::fs::create_dir_all(d.ledger().join("block")).unwrap();
+    let (_c, link) = issue(&mut iss);
+    assert!(iss.last_issue_unrecorded().is_some());
+    // Once the ledger can be written again, the next link clears the report.
+    std::fs::remove_dir_all(d.ledger()).unwrap();
+    let _ = issue(&mut iss);
+    assert_eq!(iss.last_issue_unrecorded(), None);
+    // The unrecorded link redeems once in this run.
+    assert!(iss.redeem(&link, NOW + 1).is_ok());
+    // An in-memory issuer has no ledger, so nothing is unrecorded (ephemeralKey says it instead).
+    let mut mem = issuer();
+    let _ = issue(&mut mem);
+    assert_eq!(mem.last_issue_unrecorded(), None);
+}
+
+#[test]
+fn the_ledger_is_capped_on_write() {
+    let d = TempDir::new("ledger-cap");
+    let kr = MemKeyring::default();
+    let mut iss = PairIssuer::from_keyring(&kr, &d.ledger()).unwrap();
+    let mut links = Vec::new();
+    // Many more redeems inside one link lifetime than the cap.
+    for i in 0..(MAX_USED as u64 + 40) {
+        let (_c, link) = iss.issue("Studio", Some("T2"), hints(), NOW + i).unwrap();
+        iss.redeem(&link, NOW + i).unwrap();
+        links.push(link);
+    }
+    let (_c, open) = iss.issue("Studio", Some("T2"), hints(), NOW + 300).unwrap();
+    let len = std::fs::metadata(d.ledger()).unwrap().len();
+    assert!(len <= MAX_LEDGER_BYTES, "{len}");
+    let v: serde_json::Value = serde_json::from_slice(&std::fs::read(d.ledger()).unwrap()).unwrap();
+    assert!(v["used"].as_object().unwrap().len() <= MAX_USED);
+    // The capped file still reads back after a restart: the newest used link stays used, the
+    // open link redeems, and a used link dropped by the cap is still refused (unknown).
+    drop(iss);
+    let mut after = PairIssuer::from_keyring(&kr, &d.ledger()).unwrap();
+    let newest = links.last().unwrap();
+    assert_eq!(after.redeem(newest, NOW + 301), Err(PairError::AlreadyUsed));
+    assert_eq!(after.redeem(&links[0], NOW + 301), Err(PairError::UnknownToken));
+    assert!(after.redeem(&open, NOW + 301).is_ok());
+}
+
+#[test]
+fn a_same_user_ledger_edit_can_reopen_a_used_link_only_until_it_expires() {
+    // Documented limit (module docs, "Same-user tampering"): the ledger is owner-only but not
+    // authenticated, so a program running as the same OS user can move a used nonce back to
+    // outstanding. That reopens that one link, and only for the rest of its 10 minutes.
+    let d = TempDir::new("same-user-edit");
+    let kr = MemKeyring::default();
+    let mut iss = PairIssuer::from_keyring(&kr, &d.ledger()).unwrap();
+    let (claim, link) = issue(&mut iss);
+    iss.redeem(&link, NOW + 1).unwrap();
+    drop(iss);
+    let mut outstanding = serde_json::Map::new();
+    outstanding.insert(claim.nonce.clone(), claim.expires_at.into());
+    let edited = serde_json::json!({ "v": 1, "outstanding": outstanding, "used": {} });
+    std::fs::write(d.ledger(), serde_json::to_vec(&edited).unwrap()).unwrap();
+    let mut reopened = PairIssuer::from_keyring(&kr, &d.ledger()).unwrap();
+    assert!(reopened.redeem(&link, NOW + 2).is_ok());
+    drop(reopened);
+    std::fs::write(d.ledger(), serde_json::to_vec(&edited).unwrap()).unwrap();
+    let mut late = PairIssuer::from_keyring(&kr, &d.ledger()).unwrap();
+    assert_eq!(late.redeem(&link, claim.expires_at), Err(PairError::Expired));
 }
 
 #[test]
@@ -479,8 +620,8 @@ fn a_keychain_failure_is_an_error_not_a_silent_key() {
     assert_eq!(kr.get(PAIRING_KEY_ACCOUNT).unwrap().unwrap(), vec![1u8; 16]);
     // The in-memory fallback says it is not persistent.
     assert!(!PairIssuer::new_random().persistent());
-    assert!(!crate::fleet::pairing_issuer(&DeadKeyring, &d.ledger()).persistent());
-    assert!(crate::fleet::pairing_issuer(&MemKeyring::default(), &d.ledger()).persistent());
+    assert!(!crate::fleet::pairing_issuer(&DeadKeyring, &d.ledger()).0.persistent());
+    assert!(crate::fleet::pairing_issuer(&MemKeyring::default(), &d.ledger()).0.persistent());
 }
 
 #[test]
@@ -499,4 +640,37 @@ fn a_redeem_that_cannot_be_recorded_is_refused_and_the_token_stays_open() {
     assert_eq!(iss.redeem(&link, NOW + 2).unwrap(), claim);
     assert_eq!(iss.redeem(&link, NOW + 3), Err(PairError::AlreadyUsed));
     assert!(!PairError::Unavailable.message().is_empty());
+}
+
+#[test]
+fn an_edited_ledger_cannot_hold_pairing_shut() {
+    let d = TempDir::new("edited-dos");
+    let kr = MemKeyring::default();
+    // Far-future entries (no real link lives that long) are dropped on load.
+    let mut outstanding = serde_json::Map::new();
+    for i in 0..MAX_OUTSTANDING {
+        outstanding.insert(format!("{i:032x}"), u64::MAX.into());
+    }
+    let mut used = serde_json::Map::new();
+    used.insert(format!("{:032x}", 99), u64::MAX.into());
+    let edited = serde_json::json!({ "v": 1, "outstanding": outstanding, "used": used });
+    std::fs::write(d.ledger(), serde_json::to_vec(&edited).unwrap()).unwrap();
+    let mut iss = PairIssuer::from_keyring_at(&kr, &d.ledger(), NOW).unwrap();
+    assert_eq!(iss.outstanding(NOW), 0);
+    assert!(iss.issue("Studio", Some("T2"), hints(), NOW).is_ok());
+    // More outstanding links than an issuer ever holds: the ledger is treated as unreadable.
+    let mut outstanding = serde_json::Map::new();
+    for i in 0..(MAX_OUTSTANDING + 1) {
+        outstanding.insert(format!("{i:032x}"), (NOW + 10).into());
+    }
+    let edited = serde_json::json!({ "v": 1, "outstanding": outstanding, "used": {} });
+    std::fs::write(d.ledger(), serde_json::to_vec(&edited).unwrap()).unwrap();
+    let mut iss = PairIssuer::from_keyring_at(&kr, &d.ledger(), NOW).unwrap();
+    assert_eq!(iss.outstanding(NOW), 0);
+    assert!(iss.issue("Studio", Some("T2"), hints(), NOW).is_ok());
+    // A real ledger (expiries within a link's lifetime) loads as written.
+    let (claim, link) = issue(&mut iss);
+    drop(iss);
+    let mut again = PairIssuer::from_keyring_at(&kr, &d.ledger(), NOW + 1).unwrap();
+    assert_eq!(again.redeem(&link, NOW + 1).unwrap(), claim);
 }

@@ -666,9 +666,23 @@ fn lock_rt() -> Result<std::sync::MutexGuard<'static, Runtime>, String> {
 /// L7-WP02: the pairing issuer for this run. The key comes from the keychain and the token sets
 /// from `<app data>/fleet-pair-ledger.json`, so a link survives a restart and stays single use.
 /// If the keychain cannot be used, an in-memory key for this run, which the pairing offer reports
-/// (`ephemeralKey`), never silently.
-pub(crate) fn pairing_issuer(keyring: &dyn crate::custody::Keyring, ledger: &Path) -> PairIssuer {
-    PairIssuer::from_keyring(keyring, ledger).unwrap_or_else(|_| PairIssuer::new_random())
+/// (`ephemeralKey`), never silently: the second value is a warning naming the keychain error, for
+/// the log. It never carries key material (the errors from `PairIssuer::from_keyring` are the
+/// keychain's own message or a fixed text).
+pub(crate) fn pairing_issuer(
+    keyring: &dyn crate::custody::Keyring,
+    ledger: &Path,
+) -> (PairIssuer, Option<String>) {
+    match PairIssuer::from_keyring(keyring, ledger) {
+        Ok(i) => (i, None),
+        Err(e) => (
+            PairIssuer::new_random(),
+            Some(format!(
+                "{e}; pairing uses a key held in memory for this run, so open links stop working \
+                 if Citrate Core restarts"
+            )),
+        ),
+    }
 }
 
 fn issuer_for(rt: &mut Runtime, roster: &Path) -> Arc<Mutex<PairIssuer>> {
@@ -676,7 +690,11 @@ fn issuer_for(rt: &mut Runtime, roster: &Path) -> Arc<Mutex<PairIssuer>> {
         .get_or_insert_with(|| {
             let ledger = roster.with_file_name(crate::fleet_pairing::LEDGER_FILE);
             let keyring = crate::custody::OsKeyring::legacy();
-            Arc::new(Mutex::new(pairing_issuer(&keyring, &ledger)))
+            let (issuer, warn) = pairing_issuer(&keyring, &ledger);
+            if let Some(w) = warn {
+                eprintln!("[fleet] pairing key: {w}");
+            }
+            Arc::new(Mutex::new(issuer))
         })
         .clone()
 }
@@ -879,6 +897,9 @@ pub struct PairOffer {
     /// L7-WP02: the pairing key is held in memory for this run only (the keychain could not be
     /// used), so this link stops working if Citrate Core restarts.
     pub ephemeral_key: bool,
+    /// L7-WP02: this link could not be written to the pairing ledger, so it works until Citrate
+    /// Core restarts and is refused after that.
+    pub ledger_unsaved: bool,
     /// L7-WP03: the pairing port asked for ([`PAIRING_PORT`]).
     pub port: u16,
     /// L7-WP03: that port was taken on some address, so that address uses a port the OS picked
@@ -971,15 +992,18 @@ pub fn fleet_pair_create_sync(app: tauri::AppHandle) -> Result<PairOffer, String
                 .into(),
         );
     }
-    let (claim, link, persistent) = {
+    let (claim, link, persistent, unrecorded) = {
         let mut iss = issuer
             .lock()
             .map_err(|_| "pairing state unavailable".to_string())?;
         let (claim, link) = iss
             .issue(&me.label, me.tier.as_deref(), hints.clone(), now_secs())
             .map_err(|e| e.message().to_string())?;
-        (claim, link, iss.persistent())
+        (claim, link, iss.persistent(), iss.last_issue_unrecorded())
     };
+    if let Some(kind) = unrecorded {
+        eprintln!("[fleet] pairing ledger: the new link could not be saved ({kind}); it works until restart");
+    }
     if let Some(d) = &rt.discovery {
         d.set_advert(advert_for(&rt, &me));
     }
@@ -992,6 +1016,7 @@ pub fn fleet_pair_create_sync(app: tauri::AppHandle) -> Result<PairOffer, String
         install_qr: qr_matrix(INSTALL_URL)?,
         carries_device_link: link_code.is_some(),
         ephemeral_key: !persistent,
+        ledger_unsaved: unrecorded.is_some(),
         port: PAIRING_PORT,
         port_fallback: fallback,
     })
