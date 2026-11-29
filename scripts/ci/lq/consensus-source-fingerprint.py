@@ -253,7 +253,7 @@ MOD_DECL_RE = re.compile(r"(?<![A-Za-z0-9_])mod\s+(?:r#)?([A-Za-z_][A-Za-z0-9_]*
 CFG_TEST_RE = re.compile(r"#\s*\[\s*cfg\s*\(\s*test\s*\)\s*\]")
 ROOT_FILES = {"lib.rs", "main.rs", "mod.rs", "build.rs"}
 MACRO_RULES_RE = re.compile(r"(?<!\w)macro_rules\s*!\s*(?:r#)?\w+\s*([(\[{])")
-MOD_META_RE = re.compile(r"(?<!\w)mod\s+(?:\$|(?:r#)?\w+\s*;)")
+MOD_META_RE = re.compile(r"(?<!\w)mod(?!\w)")
 META_CALL_RE = re.compile(r"\$\w+\s*!|\)\s*(?:::)?\s*[+*?]\s*!")
 # Token rules: macro_rules cannot build a name from pieces, so these tokens appear literally wherever
 # a file read is spliced together. Each must be in a form the lint resolves.
@@ -411,7 +411,9 @@ def include_arg(code, spans, pos, opener):
 
 
 def test_only_ranges(code):
-    """[(start, end)] of items under exactly #[cfg(test)] (compiled only into test builds)."""
+    """[(start, end)] of `#[cfg(test)]` modules only (`mod name { ... }` or `mod name;`, after any
+    other attributes and a visibility): compiled only into test builds. A cfg(test) on anything else
+    (a field, a variant, a statement) skips nothing."""
     out = []
     for m in CFG_TEST_RE.finditer(code):
         j = m.end()
@@ -421,11 +423,9 @@ def test_only_ranges(code):
             if not a:
                 break
             j = match_close(code, a.end() - 1)
-        k = j
-        while k < len(code) and code[k] not in "{;":
-            k = match_close(code, k) if code[k] in "([" else k + 1
-        if k < len(code):
-            out.append((m.start(), match_close(code, k) if code[k] == "{" else k + 1))
+        v = re.compile(r"\s*(?:pub(?:\s*\([^)]*\))?\s+)?mod\s+(?:r#)?\w+\s*([;{])").match(code, j)
+        if v:
+            out.append((m.start(), match_close(code, v.end() - 1) if v.group(1) == "{" else v.end()))
     return out
 
 
@@ -443,7 +443,7 @@ def macro_hazards(code, in_test):
         if META_CALL_RE.search(body):
             out.append("a macro_rules body that calls a metavariable as a macro (`$m!`, which can be an include macro)")
         if MOD_META_RE.search(body):
-            out.append("a macro_rules body that declares a file module (`mod $name;` or `mod name;`, placed where the macro is invoked)")
+            out.append("a macro_rules body that declares a module (any `mod`: its files are placed where the macro is invoked)")
         if ATTR_RE.search(body) and PATH_KEY_RE.search(body):
             out.append("a macro_rules body with a path attribute (resolved where the macro is invoked)")
     return out
@@ -632,6 +632,22 @@ def lint_includes(chain, rev, entries, cls, is_a, linked=()):
             if link.startswith("/"):
                 raise Fail(f"symlink {q} points at the absolute path {link}; refusing to fingerprint")
             bring(resolve("/".join(q.split("/")[:-1] + [link]), f"symlink {q}"), f"symlink {q}", crate_of(q))
+    # A crate the node links (or a class A crate) may not depend on paste under any name: it builds
+    # identifiers, an include macro name included, from pieces.
+    for cd, doc in sorted(crates.items()):
+        man = (cd + "/Cargo.toml") if cd else "Cargo.toml"
+        if not (any((cd + "/").startswith(dd) for dd in linked) or cls[by[man][2]] == "A"):
+            continue
+        def deps(t):
+            for k, v in t.items():
+                if k in ("dependencies", "dev-dependencies", "build-dependencies") and isinstance(v, dict):
+                    for name, spec in v.items():
+                        yield name, spec
+                elif isinstance(v, dict) and k != "package":
+                    yield from deps(v)
+        for name, spec in deps(doc):
+            if name == "paste" or (isinstance(spec, dict) and spec.get("package") == "paste"):
+                raise Fail(f"{man} depends on paste (as {name}); it builds identifiers from pieces, so the include lint cannot see its file reads")
     # Every crate the node links (class B too): no include wrapper, re-exported include macro or
     # macro-declared module, since those place a file read in the invoking (class A) code.
     for q, e in sorted(by.items()):
@@ -1031,6 +1047,7 @@ def self_test():
         inc_case("CARGO_MANIFEST_DIR in an included file is the compiling crate's", {"core/consensus/src/lib.rs": '#[path = "../../../docs/a/b/m.rs"]\nmod m;\n', "docs/a/b/Cargo.toml": '[package]\nname = "decoy"\n', "docs/a/b/m.rs": 'const V: &[u8] = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../evil.bin"));\n', "evil.bin": "a", "docs/evil.bin": "decoy"}, True, {"evil.bin": "b"})
         inc_case("a #[path] inside an inline mod block resolves under it", {"core/consensus/src/lib.rs": 'mod a {\n    #[path = "m.rs"]\n    mod m;\n}\n', "core/consensus/src/a/m.rs": 'const K: &str = include_str!("../../../../docs/k.txt");\n', **k}, True, {"docs/k.txt": "19\n"})
         inc_case("a plain mod declaration into a non-A directory is followed", {"node/src/genesis.rs": "mod helper;\n", "node/src/genesis/helper.rs": "pub fn h() {}\n"}, True, {"node/src/genesis/helper.rs": "pub fn h() { i() }\n"})
+        inc_case("an include inside a #[cfg(test)] mod does not widen the rules (fn form)", {"core/consensus/src/lib.rs": '#[cfg(test)]\nmod t {\n    #[test]\n    fn f() { let _ = include_str!("../../../docs/k.txt"); }\n}\n', **k}, False, {"docs/k.txt": "19\n"}, [])
         inc_case("an include inside #[cfg(test)] does not widen the rules", {"core/consensus/src/lib.rs": '#[cfg(test)]\nmod tests {\n    const S: &str = include_str!("../../../docs/k.txt");\n}\n', **k}, False, {"docs/k.txt": "19\n"}, [])
         inc_case("an include written inside a string is not an include", {"core/consensus/src/lib.rs": 'const D: &str = "include_str!(x)";\n'}, False, {"docs/README.md": "# chain, edited again\n"}, [])
         for name, files, link in [
@@ -1068,6 +1085,10 @@ def self_test():
             ("a module spliced from macro arguments is refused", {"node/src/genesis.rs": "macro_rules! j { ($($t:tt)*) => { $($t)*; } }\nj!(mod helper);\n", "node/src/genesis/helper.rs": "x\n"}, None),
             ("a path attribute spliced from macro arguments is refused", {"core/consensus/src/lib.rs": 'macro_rules! j { ($($t:tt)*) => { $($t)* } }\nj!(#, [path = "../../../docs/k.rs"] mod m;);\n', "docs/k.rs": "x\n"}, None),
             ("paste in a linked crate is refused", {"core/consensus/src/lib.rs": 'paste::paste! { const K: &str = [<incl ude_str>]!("k.txt"); }\n'}, None),
+            ("a #[cfg(test)] struct field does not hide a following include", {"core/consensus/src/lib.rs": 'pub const K: S = S { #[cfg(test)] a: 1, b: include_str!("../../../docs/none.txt") };\n'}, None),
+            ("a #[cfg(test)] enum variant does not hide a following mod", {"node/src/genesis.rs": "pub enum E { #[cfg(test)] A, B }\nmod nowhere;\n"}, None),
+            ("a macro body that wraps tokens in an inline mod is refused", {"core/storage/src/lib.rs": "#[macro_export]\nmacro_rules! wrap { ($($t:tt)*) => { mod inner { $($t)* } } }\n"}, None),
+            ("a linked crate that depends on paste under another name is refused", {"core/consensus/Cargo.toml": '[package]\nname = "citrate-consensus"\n[dependencies]\np = { package = "paste", version = "1" }\n'}, None),
             ("an absolute symlink target is refused", {"core/consensus/src/lib.rs": 'const K: &str = include_str!("l/k.txt");\n', "core/consensus/src/tmp/k.txt": "decoy\n"}, ("core/consensus/src/l", "/tmp")),
         ]:
             run("checkout", "-q", base)

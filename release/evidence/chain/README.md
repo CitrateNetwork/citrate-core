@@ -42,7 +42,8 @@ python3 -I scripts/ci/lq/consensus-source-fingerprint.py --chain <citrate-chain 
   `#[path]` or `cfg_attr(..., path = ...)` module (inline `mod` blocks included), a plain `mod x;`,
   and a symlink inside class A or standing where a class A directory would be. Symlinks are followed
   before `..` is applied.
-  - Not followed: items under exactly `#[cfg(test)]`, a crate's root `tests/`, `benches/` and
+  - Not followed: a `#[cfg(test)]` module (`mod name { ... }` or `mod name;`; a cfg(test) on any
+    other item, field or variant skips nothing), a crate's root `tests/`, `benches/` and
     `examples/` (unless a target or the build script in its parsed Cargo.toml points there), and
     `.rs` files in no package.
   - Refused (exit 1): a target outside the checkout, missing, differing only in letter case, or in a
@@ -54,11 +55,12 @@ python3 -I scripts/ci/lq/consensus-source-fingerprint.py --chain <citrate-chain 
     and the build scripts of class A crates), and file reads inside `macro_rules` macros of registry
     crates (Cargo.lock pins their versions and checksums, not the files a macro names).
   - In every crate the node links, a `macro_rules` body may not contain an include macro, call a
-    metavariable as a macro (`$m!`, `$($m)::+!`), declare a file module, or carry a path attribute:
+    metavariable as a macro (`$m!`, `$($m)::+!`), contain any `mod`, or carry a path attribute:
     rustc resolves those where the macro is invoked. Token rules back this up, since macro_rules
     cannot build a name from pieces: an `include*` name outside an `include*!(literal)` call, a
     `mod` that is not `mod name;` or `mod name {`, and `path = "..."` outside an attribute are
-    refused, and so is `paste` (it does build identifiers from pieces; the chain does not use it).
+    refused, and so is `paste`, in code or as a dependency of a linked or class A crate under any name
+    (it builds identifiers from pieces; no workspace crate uses it, registry crates in the lock do).
     Proc macros in general remain outside what the lint can see.
   - On 68434069, 72c8e029 and 98c513ec nothing is included beyond class A.
 - `promoted`: directories of workspace crates in the node's Cargo.lock closure that are in neither
