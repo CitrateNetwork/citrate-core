@@ -401,7 +401,8 @@ fn a_marker_must_name_its_flag() {
         assert!(flags::marked_consts(f, &src).is_err(), "{bad:?} is refused");
     }
     // Doc comments may mention the marker; they are not markers.
-    let doc = format!("/// a `// @flag <ID>` line marks a flag\n//! @flag X\n{SOURCE}");
+    // (Inner doc first: Rust refuses an inner doc comment after an outer one.)
+    let doc = format!("//! @flag X\n/// a `// @flag <ID>` line marks a flag\n{SOURCE}");
     assert_eq!(flags::marked_consts(f, &doc).expect("ok").len(), 1);
 }
 
@@ -489,6 +490,130 @@ fn a_malformed_table_is_refused() {
         .is_err(),
         "two flags on one record"
     );
+}
+
+// --- L0-WP09b: a second declaration of a marked name is refused in any spelling. Each source
+// below is the marked const plus one more item that would bind `ALPHA` in some build; the checker
+// must refuse every one, whatever whitespace, comments or raw identifiers it is written with. ---
+
+/// `SOURCE` plus `extra` after it.
+fn with(extra: &str) -> String {
+    format!("{SOURCE}{extra}")
+}
+
+fn refused(src: &str, why: &str) {
+    let f = "src-tauri/src/alpha.rs";
+    assert!(
+        flags::marked_consts(f, src).is_err(),
+        "{why} is refused:\n{src}"
+    );
+}
+
+#[test]
+fn a_twin_with_two_spaces_after_const_is_refused() {
+    refused(
+        &with("#[cfg(not(test))]\npub const  ALPHA: bool = true;\n"),
+        "two spaces after const",
+    );
+}
+
+#[test]
+fn a_twin_with_a_tab_after_const_is_refused() {
+    refused(
+        &with("#[cfg(not(test))]\npub const\tALPHA: bool = true;\n"),
+        "a tab after const",
+    );
+}
+
+#[test]
+fn a_raw_identifier_twin_is_refused() {
+    refused(
+        &with("#[cfg(not(test))]\npub const r#ALPHA: bool = true;\n"),
+        "const r#ALPHA",
+    );
+}
+
+#[test]
+fn a_twin_with_an_inline_block_comment_is_refused() {
+    refused(
+        &with("#[cfg(not(test))]\npub const /* release */ ALPHA: bool = true;\n"),
+        "a block comment between const and the name",
+    );
+    refused(
+        &with("#[cfg(not(test))]\npub const ALPHA /* c */ : bool = true;\n"),
+        "a block comment between the name and its type",
+    );
+}
+
+#[test]
+fn a_use_of_another_const_under_the_flag_name_is_refused() {
+    refused(
+        &with("#[cfg(not(test))]\npub use crate::other::ON as ALPHA;\n"),
+        "pub use ... as ALPHA",
+    );
+    refused(
+        &with("#[cfg(not(test))]\npub use crate::other::ALPHA;\n"),
+        "pub use ...::ALPHA",
+    );
+    refused(
+        &with("#[cfg(not(test))]\nuse crate::other::{ON as r#ALPHA};\n"),
+        "use {ON as r#ALPHA}",
+    );
+    refused(&with("pub use crate::other::*;\n"), "a glob re-export");
+}
+
+#[test]
+fn a_static_or_other_item_under_the_flag_name_is_refused() {
+    refused(
+        &with("#[cfg(not(test))]\npub static ALPHA: bool = true;\n"),
+        "static ALPHA",
+    );
+    refused(
+        &with("mod inner {\n    pub const ALPHA: bool = true;\n}\n"),
+        "a const in an inline module",
+    );
+    refused(&with("#[allow(dead_code)]\nfn ALPHA() {}\n"), "fn ALPHA");
+}
+
+#[test]
+fn a_macro_generated_twin_is_refused() {
+    refused(
+        &with(
+            "macro_rules! flag {\n    ($n:ident) => { pub const $n: bool = true; };\n}\n\
+             #[cfg(not(test))]\nflag!(ALPHA);\n",
+        ),
+        "an item macro that names ALPHA",
+    );
+    refused(
+        &with("#[cfg(not(test))]\ninclude!(\"alpha_release.rs\");\n"),
+        "an include! of another file",
+    );
+}
+
+#[test]
+fn a_cfg_on_or_near_the_marked_const_is_refused() {
+    let f = "src-tauri/src/alpha.rs";
+    let above_marker = SOURCE.replace("// @flag ALPHA\n", "#[cfg(test)]\n// @flag ALPHA\n");
+    refused(&above_marker, "#[cfg(test)] above the marker");
+    let attr = SOURCE.replace(
+        "// @flag ALPHA\n",
+        "#[cfg_attr(test, doc = \"x\")]\n// @flag ALPHA\n",
+    );
+    refused(&attr, "#[cfg_attr] on the marked const");
+    let file_cfg = format!("#![cfg(test)]\n{SOURCE}");
+    refused(&file_cfg, "#![cfg] on the whole file");
+    // A doc comment on the marked const is fine.
+    assert_eq!(flags::marked_consts(f, SOURCE).expect("ok").len(), 1);
+}
+
+#[test]
+fn a_marked_const_hidden_in_a_comment_or_string_is_refused() {
+    // The marker and its const sit in a block comment; the live const says something else.
+    let hidden =
+        "/*\n// @flag ALPHA\npub const ALPHA: bool = false;\n*/\npub const r#ALPHA: bool = true;\n";
+    refused(hidden, "a marked const inside a block comment");
+    let in_str = "pub const S: &str = \"\n// @flag ALPHA\npub const ALPHA: bool = false;\n\";\n";
+    refused(in_str, "a marked const inside a string literal");
 }
 
 /// The Gherkin above on a scratch tree: a flipped flag fails without a verified record.
