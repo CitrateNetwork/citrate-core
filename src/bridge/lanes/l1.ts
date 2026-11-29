@@ -26,4 +26,10 @@ export interface AcpDomain {
   /** `agent_runtime_remove`: the uninstall cleanup (routes revoked, the agent's folder deleted).
    *  Resolves whether anything was removed. */
   removeAgent(id: string): Promise<boolean>;
+  /** #691 `hermes_session_steer`: add the member's message to the running Hermes turn `runId` of
+   *  sidecar session `id`, taken at its next step boundary. Data source: the bundled Hermes
+   *  sidecar's `POST /sessions/:id/steer` (citrate-agent-runtime#109). Resolves with how many
+   *  messages wait; rejects with the sidecar's status in the message ("returned 409": no running
+   *  chat turn can take it; "returned 404": an older sidecar without the route). */
+  sessionSteer(id: string, runId: string, text: string): Promise<number>;
 }

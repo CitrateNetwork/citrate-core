@@ -619,14 +619,14 @@ fn fixed_linear() -> AsMetadata {
 const LINEAR_OIDC_URL: &str = "https://mcp.linear.app/.well-known/openid-configuration";
 
 /// A Linear PRM whose issuer metadata URLs answer as scripted.
-fn linear_with_as(net: &Net, oauth: Option<u16>, oidc: Option<u16>) {
+fn linear_with_as(net: &Net, well_known_status: Option<u16>, oidc_status: Option<u16>) {
     net.on(LINEAR_MCP, 401, Some(LINEAR_WWW), "");
     net.on(LINEAR_PRM_URL, 200, None, LINEAR_PRM);
-    if let Some(s) = oauth {
+    if let Some(s) = well_known_status {
         let body = if s == 200 { LINEAR_AS } else { "" };
         net.on(LINEAR_AS_URL, s, None, body);
     }
-    if let Some(s) = oidc {
+    if let Some(s) = oidc_status {
         let body = if s == 200 { LINEAR_AS } else { "" };
         net.on(LINEAR_OIDC_URL, s, None, body);
     }
@@ -635,9 +635,11 @@ fn linear_with_as(net: &Net, oauth: Option<u16>, oidc: Option<u16>) {
 #[test]
 fn absent_issuer_metadata_uses_the_fixed_fallback() {
     // 404 (the scripted network's default for an unknown URL) and 410 confirm absence.
-    for (oauth, oidc) in [(None, None), (Some(410), Some(404)), (Some(404), Some(410))] {
+    for (well_known_status, oidc_status) in
+        [(None, None), (Some(410), Some(404)), (Some(404), Some(410))]
+    {
         let net = Net::new();
-        linear_with_as(&net, oauth, oidc);
+        linear_with_as(&net, well_known_status, oidc_status);
         let asked = Cell::new(0);
         let fallback = |issuer: &str, resource: &url::Url| {
             asked.set(asked.get() + 1);
@@ -650,7 +652,11 @@ fn absent_issuer_metadata_uses_the_fixed_fallback() {
             Some(fixed_linear())
         };
         let d = discover(&NetHttp(net.clone()), &url(LINEAR_MCP), &fallback).unwrap();
-        assert_eq!(d.auth_server, fixed_linear(), "{oauth:?} {oidc:?}");
+        assert_eq!(
+            d.auth_server,
+            fixed_linear(),
+            "{well_known_status:?} {oidc_status:?}"
+        );
         assert_eq!(asked.get(), 1);
         // Both specification URLs were tried first.
         assert_eq!(net.sent_to(LINEAR_AS_URL).len(), 1);
@@ -687,7 +693,7 @@ fn an_unavailable_issuer_never_gets_the_fixed_fallback() {
         panic!("fallback asked for an unavailable issuer")
     };
     // A 5xx, an unfollowed redirect, a 401 or 429 at either URL: unavailable, not absent.
-    for (oauth, oidc) in [
+    for (well_known_status, oidc_status) in [
         (Some(503), Some(503)),
         (Some(500), None),
         (None, Some(502)),
@@ -696,11 +702,11 @@ fn an_unavailable_issuer_never_gets_the_fixed_fallback() {
         (Some(404), Some(429)),
     ] {
         let net = Net::new();
-        linear_with_as(&net, oauth, oidc);
+        linear_with_as(&net, well_known_status, oidc_status);
         assert_eq!(
             discover(&NetHttp(net), &url(LINEAR_MCP), &never).unwrap_err(),
             McpAuthError::Network,
-            "{oauth:?} {oidc:?}"
+            "{well_known_status:?} {oidc_status:?}"
         );
     }
     // A network error or timeout at the issuer is that error.
