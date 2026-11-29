@@ -2124,3 +2124,178 @@ fn an_export_leaves_the_store_sealed() {
         b"plum-orchard-77"
     ));
 }
+
+/// Overwrite a sealed file of a dataset (tests only, the file is owner read-only).
+fn damage(path: &Path) {
+    let _ = std::fs::remove_file(path);
+    std::fs::write(path, b"not a sealed file").unwrap();
+}
+
+/// Review of #987, B1: while the keychain cannot be reached, a delete deletes nothing, so the
+/// record of where an export's plaintext is is never lost.
+#[test]
+fn delete_is_refused_while_the_keychain_cannot_be_reached() {
+    let d = tmp("exp-deldead");
+    let kr = MemKeyring::default();
+    let s = DatasetStore::new(d.join("datasets"), &kr);
+    let (id, _) = make(&s, "exp-deldead-src");
+    s.round_consent_grant(&id, ROUND, ROUND_WORDS, 3_000)
+        .unwrap();
+    let mount = mount_in("exp-deldead-mount");
+    s.export_for_round(&id, 1, ROUND, &mount, 3_100).unwrap();
+    let ds_dir = d.join("datasets").join(&id);
+    let dead = DatasetStore::new(d.join("datasets"), &DeadKeyring).with_worker_mount(mount.clone());
+    let e = dead.delete(&id).unwrap_err();
+    assert!(e.contains("keychain"), "{e}");
+    assert!(e.contains("nothing was deleted"), "{e}");
+    assert!(ds_dir.is_dir(), "the dataset stays");
+    assert!(
+        mount.join(EXPORT_ROWS_FILE).is_file(),
+        "the export stays, still recorded"
+    );
+    // A dataset that does not exist is still named as such.
+    assert!(dead
+        .delete("ds-0000000000000000")
+        .unwrap_err()
+        .contains("no dataset"));
+    // Once the keychain answers, the export goes first and then the dataset.
+    s.delete(&id).unwrap();
+    assert!(std::fs::symlink_metadata(&mount).is_err());
+    assert!(!ds_dir.exists());
+}
+
+/// Review of #987, B1: when the export records cannot be read (consent.sealed damaged, or the
+/// key gone), the worker mount is deleted when its manifest names this dataset, anything else
+/// there is left, and without a known mount the delete is refused. With readable records, an
+/// export a crash left unrecorded is found in the mount too.
+#[test]
+fn delete_with_unreadable_export_records_checks_the_worker_mount() {
+    let d = tmp("exp-delrec");
+    let kr = MemKeyring::default();
+    let s = DatasetStore::new(d.join("datasets"), &kr);
+    let (id, _) = make(&s, "exp-delrec-src");
+    s.round_consent_grant(&id, ROUND, ROUND_WORDS, 3_000)
+        .unwrap();
+    let mount = mount_in("exp-delrec-mount");
+    s.export_for_round(&id, 1, ROUND, &mount, 3_100).unwrap();
+    let ds_dir = d.join("datasets").join(&id);
+    damage(&ds_dir.join("consent.sealed"));
+
+    // 1. The mount is not known: refused, both stay.
+    let e = s.delete(&id).unwrap_err();
+    assert!(e.contains("cannot be ruled out"), "{e}");
+    assert!(ds_dir.is_dir());
+    assert!(mount.join(EXPORT_ROWS_FILE).is_file());
+
+    // 2. A mount whose manifest does not parse cannot be told apart from this export: refused.
+    let odd = mount_in("exp-delrec-odd");
+    std::fs::create_dir_all(&odd).unwrap();
+    std::fs::write(odd.join(EXPORT_MANIFEST_FILE), b"{ not json").unwrap();
+    let e = DatasetStore::new(d.join("datasets"), &kr)
+        .with_worker_mount(odd.clone())
+        .delete(&id)
+        .unwrap_err();
+    assert!(e.contains("does not parse"), "{e}");
+    assert!(ds_dir.is_dir());
+
+    // 3. The mount known and naming this dataset: the export goes first, then the dataset.
+    let known = DatasetStore::new(d.join("datasets"), &kr).with_worker_mount(mount.clone());
+    known.delete(&id).unwrap();
+    assert!(
+        std::fs::symlink_metadata(&mount).is_err(),
+        "the export went first"
+    );
+    assert!(!ds_dir.exists(), "then the dataset");
+
+    // 4. A mount naming another dataset is left by a delete whose records cannot be read.
+    let (other, _) = make(&s, "exp-delrec-other");
+    s.round_consent_grant(&other, ROUND, ROUND_WORDS, 3_200)
+        .unwrap();
+    s.export_for_round(&other, 1, ROUND, &mount, 3_300).unwrap();
+    let (plain, _) = make(&s, "exp-delrec-plain");
+    damage(&d.join("datasets").join(&plain).join("consent.sealed"));
+    known.delete(&plain).unwrap();
+    assert!(
+        mount.join(EXPORT_ROWS_FILE).is_file(),
+        "another dataset's export is left"
+    );
+
+    // 5. Readable records, but the export's record was never written (a crash between putting
+    //    it in place and recording it): the mount naming the dataset is still deleted.
+    let keys = s.need_keys().unwrap();
+    let mut doc = s.consent_doc(&keys, &other).unwrap();
+    doc.rounds.clear();
+    s.save_consent(&keys, &other, &doc).unwrap();
+    known.delete(&other).unwrap();
+    assert!(
+        std::fs::symlink_metadata(&mount).is_err(),
+        "the orphan export is deleted"
+    );
+
+    // 6. The key is gone: the records cannot be read, the known mount naming it is deleted.
+    let d3 = tmp("exp-delrec-nokey");
+    let kr3 = MemKeyring::default();
+    let s3 = DatasetStore::new(d3.join("datasets"), &kr3).with_worker_mount(mount.clone());
+    let (id3, _) = make(&s3, "exp-delrec-src3");
+    s3.round_consent_grant(&id3, ROUND, ROUND_WORDS, 4_000)
+        .unwrap();
+    s3.export_for_round(&id3, 1, ROUND, &mount, 4_100).unwrap();
+    kr3.delete(KEY_ACCOUNT).unwrap();
+    s3.delete(&id3).unwrap();
+    assert!(std::fs::symlink_metadata(&mount).is_err());
+    assert!(!d3.join("datasets").join(&id3).exists());
+}
+
+/// Review of #987, B2: a source-consent withdrawal deletes the live export before it reads or
+/// writes any version, so a damaged latest version or a failed write never leaves the plaintext
+/// of the withdrawn rows in the mount. The consent stays in force for the retry.
+#[test]
+fn a_withdrawal_deletes_the_export_before_any_version_read_or_write() {
+    let d = tmp("exp-wdfirst");
+    let kr = MemKeyring::default();
+    let s = DatasetStore::new(d.join("datasets"), &kr);
+    let (id, _, _) = two_versions(&s, "exp-wdfirst-src");
+    s.round_consent_grant(&id, ROUND, ROUND_WORDS, 3_000)
+        .unwrap();
+    let mount = mount_in("exp-wdfirst-mount");
+    s.export_for_round(&id, 2, ROUND, &mount, 3_100).unwrap();
+
+    // 1. The new version cannot be written (a folder where its manifest goes).
+    let blocker = d.join("datasets").join(&id).join("v3.manifest.sealed");
+    std::fs::create_dir_all(&blocker).unwrap();
+    assert!(s.consent_withdraw(&id, "c-2", 3_200).is_err());
+    assert!(
+        std::fs::symlink_metadata(&mount).is_err(),
+        "the plaintext went before the failing write"
+    );
+    let rc = s.round_consents(&id).unwrap();
+    let last = rc[0].exports.last().unwrap();
+    assert_eq!(last.deleted_at_ms, Some(3_200));
+    assert_eq!(last.deleted_because.as_deref(), Some("consent-withdrawn"));
+    let c2 = |s: &DatasetStore<'_>| {
+        s.consent_list(&id)
+            .unwrap()
+            .into_iter()
+            .find(|c| c.id == "c-2")
+            .unwrap()
+    };
+    assert_eq!(c2(&s).withdrawn_at_ms, None, "the consent stays in force");
+    std::fs::remove_dir_all(&blocker).unwrap();
+    let w = s.consent_withdraw(&id, "c-2", 3_300).unwrap();
+    assert_eq!(w.new_version.map(|v| v.version), Some(3), "the retry works");
+    assert_eq!(c2(&s).withdrawn_at_ms, Some(3_300));
+
+    // 2. The latest version is damaged: the read fails, the export is already gone.
+    let (id2, _, _) = two_versions(&s, "exp-wdfirst-src2");
+    s.round_consent_grant(&id2, ROUND, ROUND_WORDS, 4_000)
+        .unwrap();
+    s.export_for_round(&id2, 2, ROUND, &mount, 4_100).unwrap();
+    damage(&d.join("datasets").join(&id2).join("v2.manifest.sealed"));
+    assert!(s.consent_withdraw(&id2, "c-2", 4_200).is_err());
+    assert!(
+        std::fs::symlink_metadata(&mount).is_err(),
+        "a damaged latest version never keeps the plaintext"
+    );
+    let rc = s.round_consents(&id2).unwrap();
+    assert_eq!(rc[0].exports[0].deleted_at_ms, Some(4_200));
+}

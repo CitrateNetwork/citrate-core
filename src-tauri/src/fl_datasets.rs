@@ -934,6 +934,10 @@ static STORE_LOCK: Mutex<()> = Mutex::new(());
 pub struct DatasetStore<'a> {
     dir: PathBuf,
     keyring: &'a dyn Keyring,
+    /// The worker's dataset mount (`<app data>/fl-worker/mount`), when known. A delete checks it
+    /// for an export of the dataset that its own record does not name (L8-WP07).
+    #[allow(dead_code)]
+    worker_mount: Option<PathBuf>,
 }
 
 struct Version {
@@ -947,7 +951,14 @@ impl<'a> DatasetStore<'a> {
         Self {
             dir: dir.into(),
             keyring,
+            worker_mount: None,
         }
+    }
+
+    /// The store, told where the worker's dataset mount is ([`worker_mount_dir`]).
+    pub fn with_worker_mount(mut self, mount: PathBuf) -> Self {
+        self.worker_mount = Some(mount);
+        self
     }
 
     fn unreachable() -> String {
@@ -3267,7 +3278,11 @@ fn with_store<T: Send + 'static>(
     crate::blocking::off_main(move || {
         let keyring = crate::custody::OsKeyring::legacy();
         let dir = datasets_dir(&app)?;
-        f(&DatasetStore::new(dir, &keyring), &app)
+        let mut store = DatasetStore::new(dir, &keyring);
+        if let Ok(mount) = worker_mount_dir(&app) {
+            store = store.with_worker_mount(mount);
+        }
+        f(&store, &app)
     })
 }
 
