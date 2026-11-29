@@ -1,0 +1,244 @@
+// =====================================================================
+// citrate-core — the composer's media tray and its intake (0.6.0 L4-WP18c, AR-E7.1, F-16).
+//
+// Files reach a message three ways: the "Add files" picker (the OS dialog, by path), a drop on the
+// desktop window (the webview's drag-drop event, by path) and a paste into the message box (bytes).
+// Each becomes a chip through `intakeFiles` (WP18b): none is refused for its type, and a file that
+// could not be kept is still a chip with the reason. Nothing is sent from here: the composer takes
+// the chips with `take()` when it sends.
+//
+// Data source (Rule 7): the OS file picker (`@tauri-apps/plugin-dialog`), the webview drag-drop
+// event (`@tauri-apps/api/webview`, real file paths) and the clipboard's files; every chip's blob
+// id, sha256 and size come from the sealed store (`bridge.conversations.mediaPut`,
+// `media_intake_put`). Removing a chip before the send deletes its blob (`media_intake_delete`).
+// =====================================================================
+import { useCallback, useEffect, useRef, useState, type ClipboardEvent as ReactClipboardEvent } from "react";
+import { bridge } from "../bridge";
+import { isUnavailable } from "../bridge/types";
+import { intakeFiles, type IntakeFile, type MediaAttachment, type MediaPut } from "./mediaIntake";
+import { MediaChip } from "./MediaChip";
+import type { CapsView } from "./mediaFit";
+
+/** What the drop zone says (and the screen reader hears) while files are dragged over the window. */
+export const DROP_PROMPT = "Drop files to add them to this message";
+
+/** The webview's drag-drop event, reduced to what the tray reads. */
+export type DropEvent = { type: "enter" | "over" | "leave" } | { type: "drop"; paths: string[] };
+
+export interface MediaIntakeDeps {
+  put: MediaPut;
+  del: (blobId: string) => Promise<void>;
+  /** Opens the OS picker; the chosen paths, or none when cancelled. */
+  pick: () => Promise<string[]>;
+  /** Listens for drags on the desktop window; resolves to the unlisten call. */
+  subscribeDrop: (fn: (e: DropEvent) => void) => Promise<() => void>;
+}
+
+/** The sim says why it keeps no media; a chip shows that reason, not the bridge's wording. */
+function reasonOf(e: unknown): unknown {
+  if (isUnavailable(e)) {
+    const m = (e as Error).message;
+    const sep = " \u2014 "; // Unavailable's "... unavailable in this build <sep> <detail>"
+    const i = m.indexOf(sep);
+    return new Error(i >= 0 ? m.slice(i + sep.length) : m);
+  }
+  return e;
+}
+
+const desktopDeps: MediaIntakeDeps = {
+  put: (name, mime, path, bytes) => bridge.conversations.mediaPut(name, mime, path, bytes),
+  del: (blobId) => bridge.conversations.mediaDelete(blobId),
+  async pick() {
+    if (bridge.mode !== "tauri") return [];
+    const { open } = await import("@tauri-apps/plugin-dialog");
+    const picked = await open({ multiple: true, directory: false });
+    if (picked === null) return [];
+    return Array.isArray(picked) ? picked : [picked];
+  },
+  async subscribeDrop(fn) {
+    // The browser preview has no desktop drag-drop (and a DOM drop carries no path).
+    if (bridge.mode !== "tauri") return () => {};
+    const { getCurrentWebview } = await import("@tauri-apps/api/webview");
+    return getCurrentWebview().onDragDropEvent((event) => {
+      const p = event.payload;
+      if (p.type === "drop") fn({ type: "drop", paths: p.paths });
+      else fn({ type: p.type });
+    });
+  },
+};
+
+/** The last part of a path, either separator. */
+function baseName(path: string): string {
+  const parts = path.split(/[\\/]/).filter(Boolean);
+  return parts.length ? parts[parts.length - 1] : path;
+}
+
+/** A picked or dropped path: Rust reads it, the webview never does. */
+function pathFile(path: string): IntakeFile {
+  return {
+    name: baseName(path),
+    type: "",
+    size: 0,
+    path,
+    read: () => Promise.reject(new Error("a picked file is read by the sealed store, not here")),
+  };
+}
+
+/** A pasted file: its bytes are read here and sealed by the store. */
+function clipFile(f: File): IntakeFile {
+  return { name: f.name || "pasted file", type: f.type, size: f.size, read: () => readBytes(f) };
+}
+
+/** A Blob's bytes (`arrayBuffer`, or FileReader where a webview lacks it). */
+function readBytes(f: Blob): Promise<Uint8Array> {
+  if (typeof f.arrayBuffer === "function") return f.arrayBuffer().then((b) => new Uint8Array(b));
+  return new Promise((resolve, reject) => {
+    const r = new FileReader();
+    r.onload = () => resolve(new Uint8Array(r.result as ArrayBuffer));
+    r.onerror = () => reject(r.error ?? new Error("the pasted file could not be read"));
+    r.readAsArrayBuffer(f);
+  });
+}
+
+export function useMediaIntake(deps: MediaIntakeDeps = desktopDeps) {
+  const [items, setItems] = useState<MediaAttachment[]>([]);
+  const [busy, setBusy] = useState(0);
+  const [dragging, setDragging] = useState(false);
+  const itemsRef = useRef<MediaAttachment[]>([]);
+  itemsRef.current = items;
+  const depsRef = useRef(deps);
+  depsRef.current = deps;
+
+  const addFiles = useCallback(async (files: IntakeFile[], source: MediaAttachment["source"]) => {
+    if (files.length === 0) return;
+    setBusy((b) => b + files.length);
+    try {
+      const put: MediaPut = (name, mime, path, bytes) => depsRef.current.put(name, mime, path, bytes).catch((e: unknown) => Promise.reject(reasonOf(e)));
+      const chips = await intakeFiles(files, source, put);
+      setItems((cur) => cur.concat(chips));
+    } finally {
+      setBusy((b) => b - files.length);
+    }
+  }, []);
+
+  const addPaths = useCallback((paths: string[], source: MediaAttachment["source"]) => addFiles(paths.map(pathFile), source), [addFiles]);
+
+  const pickFiles = useCallback(async () => {
+    let paths: string[] = [];
+    try {
+      paths = await depsRef.current.pick();
+    } catch {
+      // The dialog could not open; nothing was chosen.
+      return;
+    }
+    await addPaths(paths, "picker");
+  }, [addPaths]);
+
+  const onPaste = useCallback(
+    (e: ReactClipboardEvent<HTMLElement>) => {
+      const files = Array.from(e.clipboardData?.files ?? []);
+      if (files.length === 0) return; // plain text pastes as text
+      e.preventDefault();
+      void addFiles(files.map(clipFile), "paste");
+    },
+    [addFiles],
+  );
+
+  const remove = useCallback((a: MediaAttachment) => {
+    setItems((cur) => cur.filter((x) => x.id !== a.id));
+    // A chip that never reached the store has no blob to delete.
+    if (a.blobId !== null) void depsRef.current.del(a.blobId).catch(() => {});
+  }, []);
+
+  /** Hands the chips to the message being sent and empties the tray (the blobs stay). */
+  const take = useCallback((): MediaAttachment[] => {
+    const out = itemsRef.current;
+    itemsRef.current = [];
+    setItems([]);
+    return out;
+  }, []);
+
+  useEffect(() => {
+    let un: (() => void) | null = null;
+    let live = true;
+    depsRef.current
+      .subscribeDrop((e) => {
+        if (e.type === "drop") {
+          setDragging(false);
+          void addPaths(e.paths, "drop");
+        } else {
+          setDragging(e.type !== "leave");
+        }
+      })
+      .then(
+        (u) => {
+          if (live) un = u;
+          else u();
+        },
+        () => {
+          // No desktop drag-drop here; the picker and paste still work.
+        },
+      );
+    return () => {
+      live = false;
+      if (un) un();
+    };
+  }, [addPaths]);
+
+  return { items, busy, dragging, addFiles, addPaths, pickFiles, onPaste, remove, take };
+}
+
+const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
+
+/** What the polite live region says about the tray. */
+export function trayAnnouncement(items: number, busy: number, dragging: boolean): string {
+  if (dragging) return DROP_PROMPT;
+  if (busy > 0) return `Adding ${plural(busy, "file")}`;
+  if (items > 0) return `${plural(items, "file")} attached`;
+  return "";
+}
+
+export interface MediaTrayProps {
+  items: MediaAttachment[];
+  busy: number;
+  dragging: boolean;
+  model: string;
+  caps: CapsView | null;
+  load?: (blobId: string) => Promise<Uint8Array>;
+  onRemove: (a: MediaAttachment) => void;
+}
+
+/** The chips above the message box, the drop zone while dragging, and the live announcement. */
+export function MediaTray({ items, busy, dragging, model, caps, load, onRemove }: MediaTrayProps) {
+  const announce = trayAnnouncement(items.length, busy, dragging);
+  return (
+    <>
+      <div role="status" aria-live="polite" className="sr-only" data-testid="media-announce">
+        {announce}
+      </div>
+      {dragging && (
+        <div data-testid="media-drop-zone" className="media-drop-zone" style={{ border: "1px dashed var(--line-2)", borderRadius: 8, padding: "10px 12px", textAlign: "center", color: "var(--tx-2)", fontSize: 12.5 }}>
+          {DROP_PROMPT}
+        </div>
+      )}
+      {items.length > 0 && (
+        <div data-testid="media-tray" style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+          {items.map((a) => (
+            <MediaChip key={a.id} a={a} model={model} caps={caps} load={load} onRemove={onRemove} />
+          ))}
+        </div>
+      )}
+    </>
+  );
+}
+
+/** The composer's "Add files" action (the @ button keeps attaching context). */
+export function AddFilesButton({ onClick, disabled }: { onClick: () => void; disabled?: boolean }) {
+  return (
+    <button type="button" className="btn btn-icon btn-ghost" data-testid="media-add-files" aria-label="Add files" data-tip="Add files (or drop or paste them)" disabled={disabled} onClick={onClick}>
+      <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <path d="M10.5 4.5 5.8 9.2a1.4 1.4 0 0 0 2 2l5-5a2.8 2.8 0 0 0-4-4l-5 5a4.2 4.2 0 0 0 6 6l4.2-4.2" />
+      </svg>
+    </button>
+  );
+}
