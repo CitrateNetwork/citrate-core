@@ -107,6 +107,7 @@ describe("group thread auto-follow", () => {
   const scrollProperties: ScrollProperty[] = ["scrollHeight", "clientHeight", "scrollTop"];
   const resizeEntries: ResizeEntry[] = [];
   const revealedMessageRefs: string[] = [];
+  const revealedMessageIdentities: string[] = [];
   const messageScrollTops = new Map<string, number>();
   let geometry: { scrollHeight: number; clientHeight: number; scrollTop: number };
   let originalDescriptors: Record<ScrollProperty, PropertyDescriptor | undefined>;
@@ -141,6 +142,7 @@ describe("group thread auto-follow", () => {
   beforeEach(() => {
     resizeEntries.length = 0;
     revealedMessageRefs.length = 0;
+    revealedMessageIdentities.length = 0;
     messageScrollTops.clear();
     geometry = { scrollHeight: 1_000, clientHeight: 400, scrollTop: 0 };
     originalResizeObserver = Object.getOwnPropertyDescriptor(globalThis, "ResizeObserver");
@@ -150,9 +152,11 @@ describe("group thread auto-follow", () => {
       configurable: true,
       value(this: HTMLElement) {
         const ref = this.dataset.messageRef;
-        if (!ref) return;
-        revealedMessageRefs.push(ref);
-        const top = messageScrollTops.get(ref);
+        const identity = this.dataset.messageIdentity;
+        if (ref) revealedMessageRefs.push(ref);
+        if (identity) revealedMessageIdentities.push(identity);
+        if (!ref && !identity) return;
+        const top = (identity ? messageScrollTops.get(identity) : undefined) ?? (ref ? messageScrollTops.get(ref) : undefined);
         if (top !== undefined) geometry.scrollTop = top;
       },
     });
@@ -288,6 +292,77 @@ describe("group thread auto-follow", () => {
     expect(jumpControl()).toBeNull();
   });
 
+  it("reveals every middle arrival from one batch without silently acknowledging the rest", async () => {
+    const first = message("1", "First");
+    const newest = message("4", "Previously newest");
+    const firstArrival = message("2", "First batched middle arrival");
+    const secondArrival = message("3", "Second batched middle arrival");
+    messageScrollTops.set(firstArrival.id, 240);
+    messageScrollTops.set(secondArrival.id, 360);
+    seed([first, newest]);
+    await render();
+
+    const ordered = [first, firstArrival, secondArrival, newest];
+    await act(async () => groupsSlice.set({ messages: ordered, history: { [GROUP.id]: ordered } }));
+
+    expect(revealedMessageIdentities).toEqual([firstArrival.id]);
+    expect(threadViewport().scrollTop).toBe(240);
+    expect(jumpControl()?.textContent).toBe("New message");
+
+    await act(async () => jumpControl()?.click());
+
+    expect(revealedMessageIdentities).toEqual([firstArrival.id, secondArrival.id]);
+    expect(threadViewport().scrollTop).toBe(360);
+    expect(jumpControl()).toBeNull();
+  });
+
+  it("keeps a remaining batch arrival unread across at-bottom scroll and layout handling", async () => {
+    const first = message("1", "First");
+    const newest = message("4", "Previously newest");
+    const firstArrival = message("2", "Near-bottom middle arrival");
+    const secondArrival = message("3", "Still queued middle arrival");
+    messageScrollTops.set(firstArrival.id, 590);
+    messageScrollTops.set(secondArrival.id, 340);
+    seed([first, newest]);
+    await render();
+
+    const ordered = [first, firstArrival, secondArrival, newest];
+    await act(async () => groupsSlice.set({ messages: ordered, history: { [GROUP.id]: ordered } }));
+    expect(revealedMessageIdentities).toEqual([firstArrival.id]);
+    expect(jumpControl()?.textContent).toBe("New message");
+
+    await programmaticScroll(600);
+    await triggerResize();
+
+    expect(threadViewport().scrollTop).toBe(600);
+    expect(revealedMessageIdentities).toEqual([firstArrival.id]);
+    expect(jumpControl()?.textContent).toBe("New message");
+
+    await act(async () => jumpControl()?.click());
+
+    expect(revealedMessageIdentities).toEqual([firstArrival.id, secondArrival.id]);
+    expect(threadViewport().scrollTop).toBe(340);
+    expect(jumpControl()).toBeNull();
+  });
+
+  it("targets the newly arrived DOM node when an older message has the same body", async () => {
+    const older = message("1", "Identical body");
+    const newest = message("3", "Previously newest");
+    const duplicateArrival = message("2", "Identical body");
+    const sharedRef = messageRef(GROUP.id, DANA, older.body);
+    messageScrollTops.set(duplicateArrival.id, 280);
+    seed([older, newest]);
+    await render();
+
+    const ordered = [older, duplicateArrival, newest];
+    await act(async () => groupsSlice.set({ messages: ordered, history: { [GROUP.id]: ordered } }));
+
+    const duplicates = [...host.querySelectorAll<HTMLElement>(`[data-message-ref="${sharedRef}"]`)];
+    expect(duplicates.map((element) => element.dataset.messageIdentity)).toEqual([older.id, duplicateArrival.id]);
+    expect(revealedMessageIdentities).toEqual([duplicateArrival.id]);
+    expect(threadViewport().scrollTop).toBe(280);
+  });
+
   it("expands a collapsed parent and reveals a pinned reply arrival", async () => {
     const parent = message("1", "Parent near the start");
     const newest = message("3", "Previously newest");
@@ -305,6 +380,26 @@ describe("group thread auto-follow", () => {
     expect(revealedMessageRefs).toEqual([replyRef]);
     expect(threadViewport().scrollTop).toBe(260);
     expect(host.querySelector(`[data-message-ref="${replyRef}"]`)?.textContent).toContain("Collapsed reply arrival");
+    expect(jumpControl()).toBeNull();
+  });
+
+  it("expands and reveals a collapsed reply that is the latest raw arrival", async () => {
+    const parent = message("1", "Parent before the newest message");
+    const newest = message("2", "Previous latest message");
+    const replyBody = encodeReply(messageRef(GROUP.id, DANA, parent.body), "Latest collapsed reply");
+    const reply = message("3", replyBody);
+    const replyRef = messageRef(GROUP.id, DANA, replyBody);
+    messageScrollTops.set(reply.id, 210);
+    seed([parent, newest]);
+    await render();
+
+    const ordered = [parent, newest, reply];
+    await act(async () => groupsSlice.set({ messages: ordered, history: { [GROUP.id]: ordered } }));
+
+    expect(btn("Hide replies")?.getAttribute("aria-expanded")).toBe("true");
+    expect(revealedMessageIdentities).toEqual([reply.id]);
+    expect(revealedMessageRefs).toEqual([replyRef]);
+    expect(threadViewport().scrollTop).toBe(210);
     expect(jumpControl()).toBeNull();
   });
 
