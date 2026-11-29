@@ -244,4 +244,30 @@ describe("L4-WP04 send times never decide retention or threading", () => {
     expect(items[0].kind === "message" && items[0].text).toBe("about the old plan");
     expect(items[0].replies.map((r) => r.text)).toEqual(["agreed"]);
   });
+
+  it("reply_cycles_never_hide_a_message", () => {
+    // Refs are 32-bit hashes, so a crafted collision can make replies point at each other. Every
+    // message in a cycle still shows, and a reply to a cycle member threads under it.
+    const shown = (items: ReturnType<typeof threadModel>) =>
+      items.flatMap((i) => [i.kind === "message" ? i.text : "", ...i.replies.map((r) => r.text)]).filter(Boolean).sort();
+    for (const n of [2, 3, 4]) {
+      // Reply i points at ref r(i+1 mod n); refOf maps each reply body to its chosen ref.
+      const refs = Array.from({ length: n }, (_, i) => `m${(0xc0 + n * 16 + i).toString(16).padStart(8, "0")}`);
+      const bodies = refs.map((_, i) => encodeReply(refs[(i + 1) % n], `cycle ${n} part ${i}`));
+      const child = encodeReply(refs[0], `answer to part 0 of ${n}`);
+      const refOf = (_s: string, body: string) => {
+        const i = bodies.indexOf(body);
+        return i >= 0 ? refs[i] : messageRef(_s, body);
+      };
+      const msgs = [...bodies, child].map((b, i) => row(`c${n}-${i}`, DANA, b, RX + i, RX + i));
+      for (const order of [msgs, [...msgs].reverse()]) {
+        const items = threadModel(order, refOf);
+        expect(shown(items), `n=${n}`).toEqual([...bodies.map((_, i) => `cycle ${n} part ${i}`), `answer to part 0 of ${n}`].sort());
+        // Every cycle member is top-level; the child threads under part 0.
+        expect(items.filter((i) => i.kind === "message" && i.text.startsWith(`cycle ${n}`))).toHaveLength(n);
+        const p0 = items.find((i) => i.kind === "message" && i.text === `cycle ${n} part 0`)!;
+        expect(p0.replies.map((r) => r.text)).toEqual([`answer to part 0 of ${n}`]);
+      }
+    }
+  });
 });

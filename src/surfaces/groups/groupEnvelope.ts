@@ -195,9 +195,10 @@ const strayMarkText = (body: string): string | null => (ANY_MARK.test(body) ? bo
  *
  * Replies are matched to parents across the whole batch, not only to messages earlier in it: the
  * order comes from send times, and a sender whose clock runs a little ahead (inside the trust
- * window) can make a parent sort after the reply to it (L4-WP04).
+ * window) can make a parent sort after the reply to it (L4-WP04). `refOf` is the message ref
+ * (`messageRef`); tests pass their own to build ref collisions, which a 32-bit ref allows.
  */
-export function threadModel(messages: GroupMessage[]): ThreadItem[] {
+export function threadModel(messages: GroupMessage[], refOf: (sender: string, body: string) => string = messageRef): ThreadItem[] {
   interface Row {
     m: GroupMessage;
     ref: string;
@@ -209,7 +210,7 @@ export function threadModel(messages: GroupMessage[]): ThreadItem[] {
   for (const m of messages) {
     const body = m.body;
     if (isControlMessage(body) || body.startsWith("\u0001")) continue;
-    const ref = messageRef(m.sender, body);
+    const ref = refOf(m.sender, body);
     const reply = decodeReply(body);
     rows.push({ m, ref, reply });
     if (!reply) topRefs.add(ref);
@@ -218,10 +219,29 @@ export function threadModel(messages: GroupMessage[]): ThreadItem[] {
   // A reply attaches to a top-level item: a message, a Hermes answer, or a reply whose own parent is
   // missing (shown at the top level). A reply to an attached reply stays at the top level.
   const orphan = new Map<string, boolean>();
+  // Replies that point at each other in a cycle (only possible with a crafted ref collision) can
+  // never attach: every member of a cycle is shown at the top level, decided before anything else,
+  // so no answer below depends on a guess that later changes.
+  const settled = new Set<string>();
+  for (const start of replyByRef.keys()) {
+    const path: string[] = [];
+    const at = new Map<string, number>();
+    let ref: string | undefined = start;
+    while (ref !== undefined && replyByRef.has(ref) && !settled.has(ref)) {
+      const seen = at.get(ref);
+      if (seen !== undefined) {
+        for (const c of path.slice(seen)) orphan.set(c, true);
+        break;
+      }
+      at.set(ref, path.length);
+      path.push(ref);
+      ref = (replyByRef.get(ref) as Row).reply!.to;
+    }
+    for (const c of path) settled.add(c);
+  }
   const isOrphan = (ref: string): boolean => {
     const known = orphan.get(ref);
     if (known !== undefined) return known;
-    orphan.set(ref, true); // a reply cycle can never attach
     const to = (replyByRef.get(ref) as Row).reply!.to;
     const attaches = topRefs.has(to) || (replyByRef.has(to) && isOrphan(to));
     orphan.set(ref, !attaches);
@@ -247,7 +267,10 @@ export function threadModel(messages: GroupMessage[]): ThreadItem[] {
   }
   for (const { m, ref, reply } of rows) {
     if (!reply || isOrphan(ref)) continue;
-    byRef.get(reply.to)?.replies.push({ ref, sender: m.sender, text: reply.text });
+    const parent = byRef.get(reply.to);
+    if (parent) parent.replies.push({ ref, sender: m.sender, text: reply.text });
+    // Never reached by the rules above; kept so that a reply can never go missing.
+    else items.push({ kind: "message", ref, sender: m.sender, text: reply.text, ts: m.ts, replies: [], ...itemTimes(m) });
   }
   return items;
 }
