@@ -20,3 +20,8 @@ mod model_caps_tests;
 pub(crate) mod model_caps_vendor;
 #[cfg(test)]
 mod model_caps_vendor_tests;
+
+// L5-WP06: the capability list over every reachable model, its commands and event.
+pub(crate) mod model_caps_ipc;
+#[cfg(test)]
+mod model_caps_ipc_tests;
