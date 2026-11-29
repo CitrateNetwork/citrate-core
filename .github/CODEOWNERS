@@ -517,6 +517,8 @@
 /scripts/ci/linux-native-acceptance.sh @CitrateNetwork/maintainers
 /scripts/cx-ownership-check.sh @CitrateNetwork/maintainers
 /scripts/cx-copy-lint.sh @CitrateNetwork/maintainers
+/scripts/cx-copy-lint.test.mjs @CitrateNetwork/maintainers
+/scripts/cx-copy-strings.mjs @CitrateNetwork/maintainers
 /scripts/gen-codeowners.mjs @CitrateNetwork/maintainers
 /scripts/codeowners.test.mjs @CitrateNetwork/maintainers
 /.agentile/v60-ownership.map @CitrateNetwork/maintainers
