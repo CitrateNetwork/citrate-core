@@ -130,14 +130,22 @@ describe("L4 characterization: the Hermes chat pane", () => {
     expect(q("msg-branch")).toBeNull();
   });
 
+  // L4-WP16 replaced this pin with a stricter one (AR-E6.3): a finished run now starts collapsed to
+  // its quiet line, and opening it shows every step; the name is kept as the test id
+  // (ci/characterization.d/l4.json "replaced").
   it("char_run_timeline_open_by_default_after_end", () => {
     store.setState({ chatMsgs: [you("Network status"), agent({ text: "Your node is synced.", run: doneRun() })] });
     render();
     const toggle = q("run-toggle")!;
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(toggle.textContent).toBe("Show steps");
+    expect(host.querySelector('ol[aria-label="Steps"]')).toBeNull();
+    expect(q("run-summary")?.textContent).toMatch(/^4 steps · /);
+    expect(q("run-stop")).toBeNull();
+    act(() => toggle.click());
     expect(toggle.getAttribute("aria-expanded")).toBe("true");
     expect(toggle.textContent).toBe("Hide steps");
     expect(qa("run-step")).toHaveLength(4);
-    expect(q("run-stop")).toBeNull();
   });
 
   // L4-WP12 made this pin stricter: a bare http(s) URL is now one link, bounded exactly (no trailing
