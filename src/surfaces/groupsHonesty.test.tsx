@@ -10,6 +10,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { Groups } from "./Groups";
 import { freshState } from "../shell/state";
 import type { Store } from "../shell/store";
+import { groupsSlice } from "../shell/slices/groups";
 
 const stubStore = { toast: () => {}, identity: () => ({ wallet: "" }) } as unknown as Store;
 const html = renderToStaticMarkup(<Groups store={stubStore} s={freshState("p1")} />);
@@ -30,6 +31,24 @@ describe("Groups honesty — scoped reach, honest-empty, relay-enforced RBAC", (
   it("is truthful about who checks roles (GC-2: every member checks a signed grant; the relay sees only ciphertext)", () => {
     expect(html.toLowerCase()).toContain("checked by every member");
     expect(html.toLowerCase()).not.toContain("enforced at the relay");
+  });
+
+  it("empty_state_has_composer_first_when_group_selected", () => {
+    // L4-WP02: with a group open and no messages, the composer comes first and the honest empty
+    // note (no fabricated message) sits below it.
+    const GROUP = { id: "0x" + "cd".repeat(16), name: "Garden club", owner: "0x" + "11".repeat(20), kind: "channel" as const, members: [] };
+    groupsSlice.set({ groups: [GROUP], selectedId: GROUP.id, roster: [], messages: [], history: {} });
+    try {
+      const open = renderToStaticMarkup(<Groups store={stubStore} s={freshState("p1")} />);
+      const composerAt = open.indexOf('class="grp-composer"');
+      const threadAt = open.indexOf('data-testid="group-thread"');
+      expect(composerAt).toBeGreaterThan(-1);
+      expect(threadAt).toBeGreaterThan(composerAt);
+      expect(open.slice(threadAt)).toContain("Nothing here yet.");
+      expect(open).not.toContain('data-testid="group-message"');
+    } finally {
+      groupsSlice.set({ groups: [], selectedId: null, roster: [], messages: [], history: {} });
+    }
   });
 
   it("promises no guaranteed privacy/unbreakability — states the concrete property (ciphertext-only relay)", () => {

@@ -479,3 +479,37 @@ fn mcp_server_env_items_are_listed_and_deleted_with_local_data() {
     execute_plan(&plan, &kc);
     assert!(!kc.has(LEGACY_SERVICE, &account));
 }
+
+// L0-WP01t (seam for L4-WP03b): the sealed group history key (L4-WP03a) is an app-owned keychain
+// entry, so "delete my local data" lists it and deletes it with the rest. The account name is the
+// one the store uses, so the two can never drift apart.
+#[test]
+fn the_sealed_group_history_key_is_listed_and_deleted() {
+    let account = crate::lanes::l4::groups_history::KEY_ACCOUNT;
+    assert_eq!(account, "groups-history-key-v1");
+    let kc = FakeKeychain::with(&[("ai.citrate.core", account)]);
+    // The sealed files sit in the data dir's groups-history folder, which goes with the rest.
+    let data = tmp_root("gh").join(BUNDLE_ID);
+    let folder = data.join("groups-history");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join(format!("g-{}.sealed", "ab".repeat(32))), b"sealed").unwrap();
+    let plan = build_plan(
+        &AppRoots {
+            data_dir: data,
+            others: vec![],
+        },
+        &kc,
+        DeleteOptions::default(),
+    );
+    assert_eq!(entry(&plan, "groups-history").action, Action::Delete);
+    let k = plan
+        .keychain
+        .iter()
+        .find(|k| k.service == "ai.citrate.core" && k.account == account)
+        .unwrap_or_else(|| panic!("the group history key is not in the plan: {:#?}", plan.keychain));
+    assert_eq!(k.present, Some(true));
+    assert_eq!(k.action, Action::Delete);
+    let report = execute_plan(&plan, &kc);
+    assert!(!kc.has("ai.citrate.core", account), "the key survived the delete: {report:?}");
+    assert!(!folder.exists(), "the sealed history folder survived the delete: {report:?}");
+}
