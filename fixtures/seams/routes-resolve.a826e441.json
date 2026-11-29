@@ -1,6 +1,21 @@
 {
   "agent": {
-    "route": "hermes/work"
+    "route": "agent/work"
+  },
+  "agent/chat": {
+    "route": "agent/chat"
+  },
+  "agent/journal": {
+    "route": "agent/journal"
+  },
+  "agent/learn": {
+    "route": "agent/learn"
+  },
+  "agent/setup": {
+    "route": "agent/setup"
+  },
+  "agent/work": {
+    "route": "agent/work"
   },
   "alf": {
     "route": "groups/alf"
@@ -9,10 +24,10 @@
     "route": "node/storage/backup"
   },
   "cluster": {
-    "route": "groups/cluster"
+    "route": "node/machines"
   },
   "commissary": {
-    "route": "store/apps"
+    "route": "marketplace/apps"
   },
   "comms": {
     "route": "groups/chat/alerts"
@@ -24,7 +39,7 @@
     "route": "settings/connections"
   },
   "dashboard": {
-    "route": "hermes/chat"
+    "route": "agent/chat"
   },
   "files": {
     "route": "node/storage/files"
@@ -42,7 +57,7 @@
     "route": "groups/chat/alerts"
   },
   "groups/cluster": {
-    "route": "groups/cluster"
+    "route": "node/machines"
   },
   "groups/community": {
     "route": "groups/community"
@@ -51,103 +66,130 @@
     "route": "groups/members"
   },
   "groups/rounds": {
-    "route": "groups/rounds"
+    "route": "groups/train"
   },
   "groups/rounds/adapters": {
-    "route": "groups/rounds/adapters"
+    "route": "groups/train/adapters"
   },
   "groups/rounds/datasets": {
-    "route": "groups/rounds/datasets"
+    "route": "groups/train/datasets"
   },
   "groups/rounds/live": {
-    "route": "groups/rounds/live"
+    "route": "groups/train/live"
   },
   "groups/rounds/matches": {
-    "route": "groups/rounds"
+    "route": "groups/train"
   },
   "groups/rounds/open": {
-    "route": "groups/rounds/open"
+    "route": "groups/train/open"
   },
   "groups/rounds/payouts": {
-    "route": "groups/rounds/payouts"
+    "route": "groups/train/payouts"
+  },
+  "groups/train": {
+    "route": "groups/train"
+  },
+  "groups/train/adapters": {
+    "route": "groups/train/adapters"
+  },
+  "groups/train/datasets": {
+    "route": "groups/train/datasets"
+  },
+  "groups/train/live": {
+    "route": "groups/train/live"
+  },
+  "groups/train/open": {
+    "route": "groups/train/open"
+  },
+  "groups/train/payouts": {
+    "route": "groups/train/payouts"
   },
   "hermes": {
-    "route": "hermes/chat"
+    "route": "agent/chat"
   },
   "hermes/chat": {
-    "route": "hermes/chat"
+    "route": "agent/chat"
   },
   "hermes/controls": {
-    "route": "hermes/controls"
+    "route": "settings/agent"
   },
   "hermes/controls/budgets": {
     "patch": {
       "sSec": "budgets"
     },
-    "route": "hermes/controls/details"
+    "route": "settings/agent/details"
   },
   "hermes/controls/details": {
-    "route": "hermes/controls/details"
+    "route": "settings/agent/details"
   },
   "hermes/controls/escalation": {
     "patch": {
       "sSec": "escalation"
     },
-    "route": "hermes/controls/details"
+    "route": "settings/agent/details"
   },
   "hermes/controls/mcp": {
     "patch": {
       "sSec": "mcp"
     },
-    "route": "hermes/controls/details"
+    "route": "settings/agent/details"
   },
   "hermes/controls/models": {
     "patch": {
       "sSec": "models"
     },
-    "route": "hermes/controls/details"
+    "route": "settings/agent/details"
   },
   "hermes/controls/personas": {
     "patch": {
       "sSec": "personas"
     },
-    "route": "hermes/controls/details"
+    "route": "settings/agent/details"
   },
   "hermes/controls/providers": {
     "patch": {
       "sSec": "ai"
     },
-    "route": "hermes/controls/details"
+    "route": "settings/agent/details"
   },
   "hermes/controls/records": {
-    "route": "hermes/controls/records"
+    "route": "settings/agent/records"
   },
   "hermes/controls/terminal": {
     "patch": {
       "sSec": "terminal"
     },
-    "route": "hermes/controls/details"
+    "route": "settings/agent/details"
   },
   "hermes/controls/web": {
     "patch": {
       "sSec": "web"
     },
-    "route": "hermes/controls/details"
+    "route": "settings/agent/details"
   },
   "hermes/journal": {
-    "route": "hermes/journal"
+    "route": "agent/journal"
   },
   "hermes/learn": {
-    "route": "hermes/learn"
+    "route": "agent/learn"
   },
   "hermes/work": {
-    "route": "hermes/work"
+    "route": "agent/work"
   },
   "journal": {
-    "route": "hermes/journal"
+    "route": "agent/journal"
+  },
+  "marketplace": {
+    "route": "marketplace/models"
+  },
+  "marketplace/apps": {
+    "route": "marketplace/apps"
+  },
+  "marketplace/models": {
+    "route": "marketplace/models"
   },
   "models": {
-    "route": "store/models"
+    "route": "marketplace/models"
   },
   "node": {
     "route": "node/status"
@@ -157,6 +199,9 @@
   },
   "node/earnings": {
     "route": "node/rewards"
+  },
+  "node/machines": {
+    "route": "node/machines"
   },
   "node/rewards": {
     "route": "node/rewards"
@@ -182,6 +227,9 @@
   "node/storage/pins": {
     "route": "node/storage/pins"
   },
+  "node/wallet": {
+    "route": "node/wallet"
+  },
   "people": {
     "route": "groups/members"
   },
@@ -197,11 +245,20 @@
     },
     "route": "settings"
   },
+  "settings/agent": {
+    "route": "settings/agent"
+  },
+  "settings/agent/details": {
+    "route": "settings/agent/details"
+  },
+  "settings/agent/records": {
+    "route": "settings/agent/records"
+  },
   "settings/ai": {
     "patch": {
       "sSec": "ai"
     },
-    "route": "hermes/controls/details"
+    "route": "settings/agent/details"
   },
   "settings/api": {
     "patch": {
@@ -225,7 +282,7 @@
     "patch": {
       "sSec": "budgets"
     },
-    "route": "hermes/controls/details"
+    "route": "settings/agent/details"
   },
   "settings/connections": {
     "route": "settings/connections"
@@ -234,13 +291,13 @@
     "patch": {
       "sSec": "escalation"
     },
-    "route": "hermes/controls/details"
+    "route": "settings/agent/details"
   },
   "settings/hermes": {
     "patch": {
       "sSec": "hermes"
     },
-    "route": "hermes/controls"
+    "route": "settings/agent"
   },
   "settings/keys": {
     "patch": {
@@ -252,13 +309,13 @@
     "patch": {
       "sSec": "mcp"
     },
-    "route": "hermes/controls/details"
+    "route": "settings/agent/details"
   },
   "settings/models": {
     "patch": {
       "sSec": "models"
     },
-    "route": "hermes/controls/details"
+    "route": "settings/agent/details"
   },
   "settings/node": {
     "patch": {
@@ -270,7 +327,7 @@
     "patch": {
       "sSec": "personas"
     },
-    "route": "hermes/controls/details"
+    "route": "settings/agent/details"
   },
   "settings/privacy": {
     "patch": {
@@ -282,13 +339,13 @@
     "patch": {
       "sSec": "terminal"
     },
-    "route": "hermes/controls/details"
+    "route": "settings/agent/details"
   },
   "settings/web": {
     "patch": {
       "sSec": "web"
     },
-    "route": "hermes/controls/details"
+    "route": "settings/agent/details"
   },
   "settings/work": {
     "route": "settings/work"
@@ -297,18 +354,18 @@
     "route": "node/storage/memory"
   },
   "store": {
-    "route": "store/apps"
+    "route": "marketplace/apps"
   },
   "store/apps": {
-    "route": "store/apps"
+    "route": "marketplace/apps"
   },
   "store/models": {
-    "route": "store/models"
+    "route": "marketplace/models"
   },
   "train": {
-    "route": "groups/rounds"
+    "route": "groups/train"
   },
   "wallet": {
-    "route": "wallet"
+    "route": "node/wallet"
   }
 }

@@ -270,6 +270,11 @@ impl AgentHomes {
         self.root.parent().unwrap_or(&self.root)
     }
 
+    /// Core's app data folder these homes live in (the install folder, WP13b, sits beside them).
+    pub fn app_data(&self) -> &Path {
+        self.base()
+    }
+
     /// The environment the agent process starts with (after [`apply_env`] clears the inherited
     /// one): the allowed launch variables, the home and its folders, and at most one route.
     pub fn launch_env(

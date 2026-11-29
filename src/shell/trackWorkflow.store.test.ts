@@ -131,8 +131,8 @@ describe("track workflows from chat", () => {
     // The message carries a way there.
     expect(m.toolchainHelp).toBe(true);
     store.openToolchainSettings();
-    // Five-place navigation: the old "agent" id opens Hermes › Work.
-    expect(store.state.route).toBe("hermes/work");
+    // Four places (L3-WP09): the old "agent" id opens Agent › Work.
+    expect(store.state.route).toBe("agent/work");
     expect(store.state.agentTabRequest).toBe("contracts");
     expect(m.error).not.toContain("which is off in this app");
     probe.mockRestore();

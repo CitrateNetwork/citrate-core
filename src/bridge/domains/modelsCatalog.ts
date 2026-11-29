@@ -14,6 +14,45 @@ export interface ModelDescriptor {
   kind: "gguf" | "safetensors";
 }
 
+/** L5-WP03: what a file in a Hugging Face model repo is for (Rust `model_catalog::FileRole`). */
+export type RepoFileRole = "weights" | "mmproj" | "draft" | "adapter" | "other";
+
+/** L5-WP03: one file of a repo at a commit. `sha256` is the LFS oid, null for a file kept in git. */
+export interface RepoFile {
+  path: string;
+  sizeBytes: number;
+  sha256: string | null;
+  role: RepoFileRole;
+  quant: string | null;
+}
+
+/** L5-WP03: a search result. `model` fields are flattened in; it is always weights, pinned to the
+ *  repo's commit (`revision`, and `id` ends `@<commit>`). `companions` are the projector and draft
+ *  files beside it at that commit, never offered on their own. */
+export type CatalogHit = ModelDescriptor & { companions?: RepoFile[] };
+
+/** L5-WP03: the licence facts (Rust `model_caps::ModelLicense`). */
+export interface RepoLicense {
+  spdx: string | null;
+  name: string | null;
+  url: string | null;
+  gated: boolean | null;
+  acceptance: "not_needed" | "needed" | "accepted";
+}
+
+/** L5-WP03: a Hugging Face repo inspected at one commit (`model_catalog_inspect`, L5 section 3.1;
+ *  read through `bridge.media.inspectRepo`).
+ *  `caps` is the frozen v1 `ModelCapabilities` record; its TS type lands with L5-WP06. */
+export interface RepoInspection {
+  repo: string;
+  commit: string;
+  files: RepoFile[];
+  license: RepoLicense;
+  caps: Record<string, unknown>;
+  customCode: boolean;
+  warnings: string[];
+}
+
 /** C-16 — model catalog & switcher (local + HF + GitHub). Wired in CX-S1. */
 /** HUP-S0.3 — an interrupted catalog download (survives an app restart; resumable). */
 export interface PartialDownload {
@@ -49,8 +88,9 @@ export interface ModelsCatalogDomain {
   local(): Promise<ModelDescriptor[]>;
   /** HUP-S0.3 — interrupted catalog downloads that can be resumed. */
   partials(): Promise<PartialDownload[]>;
-  /** Search downloadable models from a connected source (HF Hub / GitHub Releases). */
-  search(source: "hf" | "github", query: string): Promise<ModelDescriptor[]>;
+  /** Search downloadable models from a connected source (HF Hub / GitHub Releases). Hugging Face
+   *  hits are weights only, pinned to a commit, with their companions (L5-WP03). */
+  search(source: "hf" | "github", query: string): Promise<CatalogHit[]>;
   /** Download + verify a descriptor; resolves on Ready. `onProgress` (0–100) fires as the
    *  bytes stream, so a multi-GB GGUF shows a real progress bar instead of a silent block. */
   download(id: string, onProgress?: (pct: number) => void): Promise<void>;
