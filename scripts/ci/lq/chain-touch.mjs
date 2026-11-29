@@ -317,7 +317,7 @@ function depFields(u) {
 const DEP_KEYS = new Set(["git", "rev", "features", "default-features", "default_features", "optional", "package", "version", "workspace"]);
 // Sections where naming a chain crate is not a dependency declaration: feature lists and package
 // metadata (descriptions, keywords). Anything else that names one on a chain-touch PR is refused.
-const NAMING_OK = (p) => p[0] === "features" || p[0] === "package" || p[0] === "badges" || (p[0] === "workspace" && (p[1] === "package" || p[1] === "metadata"));
+const NAMING_OK = (p) => ["features", "package", "badges", "bin", "lib", "example", "test", "bench"].includes(p[0]) || (p[0] === "workspace" && (p[1] === "package" || p[1] === "metadata"));
 
 // Sourcing errors and the pinned revs of a Cargo.toml's chain dependencies (fail closed): each must
 // be exactly git = canonical at a full 40-hex rev, keys only from DEP_KEYS and none nested; or
@@ -329,15 +329,19 @@ export function chainDepSourcing(text, re, canonical, pulled = new Set()) {
   const norm = (u) => String(u).toLowerCase().replace(/\/+$/, "").replace(/\.git$/, "");
   for (const u of cargoDepUnits(text, re)) {
     if (u.kind === "redirect") {
-      const seen = new Set();
+      // One entry per key under patch.<registry> / replace; the crate it patches is its `package`
+      // value when present (Cargo patches the crate `package` names), else its key.
+      const entries = new Map();
       for (const l of u.leaves) {
-        const crate = String(l.path[u.prefix.length] ?? "?").split(":")[0];
-        if (seen.has(crate)) continue;
-        const named = re.test(plain(l.text));
-        if (named || pulled.has(crate)) {
-          seen.add(crate);
-          errs.push(`[${clean(u.prefix.join("."))}] redirects ${clean(crate)}, which ${named ? "is a chain crate or source" : "the chain crates pull"}: a chain-touch PR cannot patch or replace it`);
-        }
+        const alias = String(l.path[u.prefix.length] ?? "?");
+        if (!entries.has(alias)) entries.set(alias, []);
+        entries.get(alias).push(l);
+      }
+      for (const [alias, ls] of entries) {
+        const pkg = ls.find((l) => l.path.length === u.prefix.length + 2 && l.path[u.prefix.length + 1] === "package");
+        const crate = (pkg ? tomlString(pkg.value) : null) ?? alias.split(":")[0];
+        const named = ls.some((l) => re.test(plain(l.text))) || re.test(plain(crate));
+        if (named || pulled.has(crate)) errs.push(`[${clean(u.prefix.join("."))}] redirects ${clean(crate)}, which ${named ? "is a chain crate or source" : "the chain crates pull"}: a chain-touch PR cannot patch or replace it`);
       }
       continue;
     }
@@ -686,6 +690,12 @@ export async function runCheck(opts) {
       } catch (e) {
         errors.push(`${clean(lockSpec.path)}: unreadable (fail closed): ${clean(e.message).slice(0, 160)}`);
       }
+    }
+    // Cargo configuration can patch, replace or vendor any source (a vendored [source] replacement
+    // keeps Cargo.lock's checksums) and set cfg flags or build-script env for the chain crates, none
+    // of which the lockfile shows. Core has none; a chain-touch PR may not add or change one.
+    for (const c of classC.filter((x) => matchPath("**/.cargo/config", x.path) || matchPath("**/.cargo/config.toml", x.path))) {
+      errors.push(`${clean(c.path)}: Cargo configuration can redirect or rebuild chain crates without moving Cargo.lock; a chain-touch PR cannot change it (it needs a release/chain-touch.json change first)`);
     }
     for (const c of classC.filter((x) => matchPath("**/Cargo.toml", x.path))) {
       let src;

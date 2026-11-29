@@ -1193,7 +1193,7 @@ describe("lq / chain-touch: chain dependency sourcing, review round 2", () => {
 
   it("a chain name outside a dependency, patch, feature or package section is refused on a chain-touch PR", async () => {
     const dir = fixture();
-    const head = change(dir, { "src-tauri/Cargo.toml": `${tauriToml()}\n[lib]\nnote = "citrate-wallet-core"\n` });
+    const head = change(dir, { "src-tauri/Cargo.toml": `${tauriToml()}\n[profile.release]\nnote = "citrate-wallet-core"\n` });
     const r = await check(dir, ct(head));
     expect(r.ok).toBe(false);
     expect(r.errors.join("\n")).toMatch(/names a chain crate or source outside a dependency/);
@@ -1220,5 +1220,46 @@ describe("lq / chain-touch: chain dependency sourcing, review round 2", () => {
     const head = change(dir, { "Cargo.lock": lock().replace('name = "citrate-wallet-core"', "name = 'citrate-wallet-core'"), "docs/notes.md": "x\n" });
     const r = await check(dir, ct(head));
     expect(r.ok).toBe(false);
+  });
+});
+
+// Independent review round 3 (P1 a, b; P3): a [patch] entry renamed with `package =` patches the
+// crate `package` names; Cargo configuration can redirect sources without moving Cargo.lock (a
+// vendored [source] replacement keeps its checksums), so a chain-touch PR cannot change it at all;
+// target names (bin, lib, example, test, bench) may name a chain crate.
+describe("lq / chain-touch: chain dependency sourcing, review round 3", () => {
+  const L0 = "feat/v60-l0-wp03-one-chain-rev";
+  const ct = (head) => ({ branch: L0, labels: ["chain-touch"], checkRuns: AGREEMENT_GREEN, headSha: head });
+
+  it.each([
+    ["a path", 'my-k = { package = "k256", path = "vendor/k256" }'],
+    ["another git", 'k = { package = "k256", git = "https://github.com/evil/k256", rev = "' + "a".repeat(40) + '" }'],
+    ["a table form", '\n[patch.crates-io.my-k]\npackage = "k256"\npath = "vendor/k256"'],
+  ])("a [patch] renamed with package = to %s is refused when it patches a pulled crate", async (_what, entry) => {
+    const dir = fixture();
+    const head = change(dir, { "src-tauri/Cargo.toml": `${tauriToml()}\n[patch.crates-io]\n${entry}\n` });
+    const r = await check(dir, ct(head));
+    expect(r.ok).toBe(false);
+    expect(r.errors.join("\n")).toMatch(/redirects k256, which the chain crates pull/);
+  });
+
+  it.each([
+    [".cargo/config.toml", '[patch.crates-io]\nk256 = { path = "vendor/k256" }\n'],
+    ["src-tauri/.cargo/config.toml", '[patch."https://github.com/CitrateNetwork/citrate-chain.git"]\ncitrate-wallet-core = { path = "../evil" }\n'],
+    [".cargo/config", '[source.crates-io]\nreplace-with = "v"\n[source.v]\ndirectory = "vendor"\n'],
+    [".cargo/config.toml", '[build]\nrustflags = ["--cfg", "x"]\n'],
+  ])("a chain-touch PR that changes %s is refused", async (f, body) => {
+    const dir = fixture();
+    const head = change(dir, { [f]: body });
+    const r = await check(dir, ct(head));
+    expect(r.ok).toBe(false);
+    expect(r.errors.join("\n")).toContain(`${f}: Cargo configuration`);
+  });
+
+  it("a [[bin]] named after a chain crate is fine on a chain-touch PR", async () => {
+    const dir = fixture();
+    const head = change(dir, { "src-tauri/Cargo.toml": `${tauriToml()}\n[[bin]]\nname = "citrate-commd-probe"\npath = "src/bin/probe.rs"\n` });
+    const r = await check(dir, ct(head));
+    expect(r.errors).toEqual([]);
   });
 });
