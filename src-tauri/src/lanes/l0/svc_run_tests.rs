@@ -34,6 +34,20 @@ impl Keyring for MemKeyring {
     }
 }
 
+/// One keyring seen by two managers (the app and the service share the OS keyring). Test-only.
+struct Shared(std::sync::Arc<MemKeyring>);
+impl Keyring for Shared {
+    fn get(&self, a: &str) -> Result<Option<Vec<u8>>, CustodyError> {
+        self.0.get(a)
+    }
+    fn set(&self, a: &str, s: &[u8]) -> Result<(), CustodyError> {
+        self.0.set(a, s)
+    }
+    fn delete(&self, a: &str) -> Result<(), CustodyError> {
+        self.0.delete(a)
+    }
+}
+
 /// A keyring that is not reachable (Linux before login). Test-only.
 struct LockedKeyring;
 impl Keyring for LockedKeyring {
@@ -240,11 +254,11 @@ fn the_host_starts_both_and_keeps_a_member_stop() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
-/// The app's in-process node over the same data root as the service (the real app builds its
-/// manager with the same owner lock path).
-fn stub_app_node(root: &std::path::Path) -> NodeManager {
+/// The app's in-process node over the same data root and keyring as the service (the real app
+/// builds its manager with the same owner lock path and the same OS keyring entry).
+fn stub_app_node(root: &std::path::Path, keyring: Box<dyn Keyring>) -> NodeManager {
     NodeManager::new(
-        Box::new(MemKeyring::default()),
+        keyring,
         stub_node(),
         root.join("node"),
         root.join("node/crash-records.jsonl"),
@@ -311,9 +325,10 @@ impl crate::lanes::l0::svc::SvcCalls for HostCalls<'_> {
 #[test]
 fn exactly_one_process_owns_the_node_across_a_handover() {
     let root = tmp_root("owner");
-    let app = stub_app_node(&root);
+    let ring = std::sync::Arc::new(MemKeyring::default());
+    let app = stub_app_node(&root, Box::new(Shared(ring.clone())));
     app.start().expect("the app runs its node");
-    let host = stub_host(&root, Box::new(MemKeyring::default()));
+    let host = stub_host(&root, Box::new(Shared(ring)));
     host.tick();
     let st = host.status();
     assert_eq!(st.node.state, "stopped", "{st:?}");
@@ -329,12 +344,12 @@ fn exactly_one_process_owns_the_node_across_a_handover() {
     assert_ne!(st.node.state, "stopped", "{st:?}");
     assert!(st.node_hold.is_none());
     assert_eq!(st.coinbase, None, "no wallet: the service follows");
-    assert!(matches!(
-        app.start(),
-        Err(crate::node::NodeError::Owner(_))
-    ));
+    assert!(matches!(app.start(), Err(crate::node::NodeError::Owner(_))));
     host.node_stop();
-    assert!(app.start().is_err(), "a member Stop keeps the service the owner");
+    assert!(
+        app.start().is_err(),
+        "a member Stop keeps the service the owner"
+    );
     host.ipfs_stop();
     let _ = std::fs::remove_dir_all(&root);
 }
@@ -345,18 +360,6 @@ fn exactly_one_process_owns_the_node_across_a_handover() {
 /// unreadable); over a fresh dir it is a first run. (#626 review round 1, P2-1.)
 #[test]
 fn a_spurious_no_entry_never_mints_over_encrypted_data() {
-    struct Shared(std::sync::Arc<MemKeyring>);
-    impl Keyring for Shared {
-        fn get(&self, a: &str) -> Result<Option<Vec<u8>>, CustodyError> {
-            self.0.get(a)
-        }
-        fn set(&self, a: &str, s: &[u8]) -> Result<(), CustodyError> {
-            self.0.set(a, s)
-        }
-        fn delete(&self, a: &str) -> Result<(), CustodyError> {
-            self.0.delete(a)
-        }
-    }
     let root = tmp_root("nomint");
     let ring = std::sync::Arc::new(MemKeyring::default());
     std::fs::create_dir_all(root.join("node")).unwrap();
@@ -384,7 +387,10 @@ fn a_spurious_no_entry_never_mints_over_encrypted_data() {
     let fresh = stub_host(&root3, Box::new(Shared(ring3.clone())));
     fresh.tick();
     assert_ne!(fresh.status().node.state, "stopped");
-    assert!(!ring3.0.lock().unwrap().is_empty(), "a first run mints the key");
+    assert!(
+        !ring3.0.lock().unwrap().is_empty(),
+        "a first run mints the key"
+    );
     fresh.node_stop();
     fresh.ipfs_stop();
     for r in [root, root2, root3] {
@@ -422,7 +428,10 @@ fn a_new_coinbase_disarms_the_producer_for_the_old_one() {
     host.set_coinbase(a.clone()).unwrap();
     host.node.arm_mining();
     host.set_coinbase(a).unwrap();
-    assert!(host.node.is_mining_armed(), "the same coinbase changes nothing");
+    assert!(
+        host.node.is_mining_armed(),
+        "the same coinbase changes nothing"
+    );
     host.set_coinbase(b.clone()).unwrap();
     assert!(!host.node.is_mining_armed());
     assert_eq!(host.status().coinbase.as_deref(), Some(b.as_str()));
@@ -515,7 +524,11 @@ fn svc_app_entry() {
 fn svc_survives_app_exit() {
     let root = tmp_root("survive");
     let paths = SvcPaths::under(&root);
-    let mut svc = spawn_entry("lanes::l0::svc_run::tests::svc_child_entry", CHILD_ENV, &root);
+    let mut svc = spawn_entry(
+        "lanes::l0::svc_run::tests::svc_child_entry",
+        CHILD_ENV,
+        &root,
+    );
     let client = wait_attached(&paths, Duration::from_secs(20));
     assert_ne!(
         client.hello.pid,
@@ -578,7 +591,11 @@ fn svc_survives_app_exit() {
 fn svc_stops_on_sigterm_and_restarts_on_request() {
     let root = tmp_root("sigterm");
     let paths = SvcPaths::under(&root);
-    let mut svc = spawn_entry("lanes::l0::svc_run::tests::svc_child_entry", CHILD_ENV, &root);
+    let mut svc = spawn_entry(
+        "lanes::l0::svc_run::tests::svc_child_entry",
+        CHILD_ENV,
+        &root,
+    );
     let _ = wait_attached(&paths, Duration::from_secs(20));
     let pid = svc.id() as libc::pid_t;
     // SAFETY: kill(2) on our own child's pid with a valid signal number.
@@ -589,7 +606,11 @@ fn svc_stops_on_sigterm_and_restarts_on_request() {
     assert_eq!(status.code(), Some(0));
     assert!(!paths.socket.exists());
 
-    let mut svc = spawn_entry("lanes::l0::svc_run::tests::svc_child_entry", CHILD_ENV, &root);
+    let mut svc = spawn_entry(
+        "lanes::l0::svc_run::tests::svc_child_entry",
+        CHILD_ENV,
+        &root,
+    );
     let c = wait_attached(&paths, Duration::from_secs(20));
     c.call(SvcOp::Restart).unwrap();
     let status = wait_exit(&mut svc, Duration::from_secs(40)).expect("exits on restart");

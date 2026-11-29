@@ -74,7 +74,7 @@ export const tauriAgentHarness: AgentHarnessDomain = {
     return invoke<string>("hermes_session_open_cloud", { systemPrompt, toolsJson, ...extra });
   },
   async sessionSend(id, text) {
-    await invoke("hermes_session_send", { id, text });
+    return (await invoke<string | null>("hermes_session_send", { id, text })) ?? null;
   },
   sessionEvents(id, after, waitMs) {
     return invoke<SessionEventsPage>("hermes_session_events", { id, after, waitMs });
