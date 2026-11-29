@@ -224,6 +224,10 @@ fn secret_returned_once() {
         .expect("add");
     assert_ne!(other.secret_once.to_string(), secret);
     assert_ne!(other.endpoint.id, added.endpoint.id);
+    assert!(
+        !format!("{added:?}").contains(&secret),
+        "Debug output never prints the secret"
+    );
 }
 
 #[test]

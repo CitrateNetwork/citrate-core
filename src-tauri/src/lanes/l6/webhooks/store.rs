@@ -66,6 +66,16 @@ pub(crate) struct WebhookAdded {
     pub(crate) secret_once: Zeroizing<String>,
 }
 
+/// Debug never prints the secret.
+impl std::fmt::Debug for WebhookAdded {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WebhookAdded")
+            .field("endpoint", &self.endpoint)
+            .field("secret_once", &"<redacted>")
+            .finish()
+    }
+}
+
 fn ser_secret<S: serde::Serializer>(v: &Zeroizing<String>, s: S) -> Result<S::Ok, S::Error> {
     s.serialize_str(v)
 }
