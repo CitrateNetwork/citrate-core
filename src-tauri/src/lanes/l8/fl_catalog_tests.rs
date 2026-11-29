@@ -439,3 +439,29 @@ fn truncation_keeps_a_letter_with_its_marks() {
     let t = format!("{}e\u{301}", "x".repeat(118));
     assert_eq!(shown(&t).expect("shown"), t);
 }
+
+#[test]
+fn non_latin_marks_and_format_characters_are_capped_or_stripped() {
+    assert_eq!(
+        shown(&format!("A{}", "\u{64b}".repeat(50))).map(|t| t.chars().count()),
+        Some(3)
+    );
+    assert_eq!(
+        shown(&format!("A{}", "\u{5b4}".repeat(50))).map(|t| t.chars().count()),
+        Some(3)
+    );
+    assert_eq!(
+        shown(&format!("A{}", "\u{489}".repeat(20))).map(|t| t.chars().count()),
+        Some(3)
+    );
+    assert_eq!(shown(&"\u{64b}".repeat(120)), None);
+    assert_eq!(
+        shown("Ok\u{600}\u{6dd}\u{70f}\u{8e2}\u{13430}\u{13437}").as_deref(),
+        Some("Ok")
+    );
+    assert_eq!(
+        shown("\u{2800}\u{2800}"),
+        None,
+        "braille blank shows nothing"
+    );
+}

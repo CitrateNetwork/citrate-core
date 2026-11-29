@@ -20,7 +20,10 @@
 //! **Freshness.** The coordinator stamps `issuedAt` when it serves the list. A list older than
 //! [`MAX_AGE_SECS`] or more than [`MAX_FUTURE_SECS`] ahead of this computer's clock is refused,
 //! and so is a list older than the newest one this computer has already accepted for the network
-//! (`newest_seen`, kept by the caller per profile). Within the first hour, before a newer list
+//! (`newest_seen`). The caller (WP03b) persists it per profile as
+//! `max(newest_seen, accepted.issued_at)`. A coordinator clock up to [`MAX_FUTURE_SECS`] fast
+//! raises that floor, so after its clock is corrected its lists are refused as older for up to
+//! that long. Within the first hour, before a newer list
 //! has been seen, a captured list still verifies: freshness bounds replay, it does not end it.
 //!
 //! **Network binding.** The signed body names no chain or network. A list verifies on any
@@ -31,7 +34,8 @@
 //! and reordering characters of [`is_invisible`] are stripped, combining marks are capped (none
 //! leading a title, at most [`MAX_MARKS`] on one letter), edges are trimmed, and the result is cut
 //! to [`MAX_TITLE_CHARS`] characters without parting a letter from its marks. A title with no
-//! visible letter left is refused.
+//! letter left (outside the listed mark ranges) is refused. These are hand ranges for the common
+//! cases, not full Unicode tables.
 //!
 //! **Group rounds** are shown only to members of the group: an entry's `groupHash` must equal
 //! `keccak256(32-byte MLS group id)` of a group the member is in (`fl_market::group_hash`, the
@@ -248,36 +252,66 @@ pub const MAX_MARKS: usize = 2;
 /// characters, the soft hyphen, variation selectors, Hangul and Mongolian fillers, tag
 /// characters, interlinear annotation marks, the byte-order mark), and the line and paragraph
 /// separators. None of them shows; the bidi ones can reorder what does, and tag characters can
-/// carry hidden text an agent would read. Hand ranges, since this crate has no Unicode tables.
+/// carry hidden text an agent would read. The braille blank (U+2800) is stripped too: it shows
+/// as nothing. Stripping the zero-width joiner splits joined emoji into their parts, an accepted
+/// cost. Hand ranges, since this crate has no Unicode tables.
 pub fn is_invisible(c: char) -> bool {
     matches!(
         c,
         '\u{00ad}'
             | '\u{034f}'
+            | '\u{0600}'..='\u{0605}'
             | '\u{061c}'
+            | '\u{06dd}'
+            | '\u{070f}'
+            | '\u{0890}'..='\u{0891}'
+            | '\u{08e2}'
             | '\u{115f}'..='\u{1160}'
             | '\u{17b4}'..='\u{17b5}'
             | '\u{180b}'..='\u{180f}'
             | '\u{200b}'..='\u{200f}'
             | '\u{2028}'..='\u{202e}'
             | '\u{2060}'..='\u{206f}'
+            | '\u{2800}'
             | '\u{3164}'
             | '\u{fe00}'..='\u{fe0f}'
             | '\u{feff}'
             | '\u{ffa0}'
             | '\u{fff0}'..='\u{fffb}'
+            | '\u{110bd}'
+            | '\u{110cd}'
+            | '\u{13430}'..='\u{1343f}'
             | '\u{1bca0}'..='\u{1bca3}'
             | '\u{1d173}'..='\u{1d17a}'
             | '\u{e0000}'..='\u{e0fff}'
     )
 }
 
-/// Combining marks in the main combining blocks (diacritics, extended, supplement, for symbols,
-/// half marks). Marks outside them count as letters, which only makes the cap looser.
+/// Combining marks: the combining blocks (diacritics, extended, supplement, for symbols, half
+/// marks) and the common Cyrillic, Hebrew, Arabic, Thai and kana marks. A mark outside these
+/// ranges counts as a letter, so the cap is looser for it and a title of such marks alone is
+/// shown.
 fn is_combining(c: char) -> bool {
     matches!(
         c,
         '\u{0300}'..='\u{036f}'
+            | '\u{0483}'..='\u{0489}'
+            | '\u{0591}'..='\u{05bd}'
+            | '\u{05bf}'
+            | '\u{05c1}'..='\u{05c2}'
+            | '\u{05c4}'..='\u{05c5}'
+            | '\u{05c7}'
+            | '\u{0610}'..='\u{061a}'
+            | '\u{064b}'..='\u{065f}'
+            | '\u{0670}'
+            | '\u{06d6}'..='\u{06dc}'
+            | '\u{06df}'..='\u{06e4}'
+            | '\u{06e7}'..='\u{06e8}'
+            | '\u{06ea}'..='\u{06ed}'
+            | '\u{0e31}'
+            | '\u{0e34}'..='\u{0e3a}'
+            | '\u{0e47}'..='\u{0e4e}'
+            | '\u{3099}'..='\u{309a}'
             | '\u{1ab0}'..='\u{1aff}'
             | '\u{1dc0}'..='\u{1dff}'
             | '\u{20d0}'..='\u{20ff}'
