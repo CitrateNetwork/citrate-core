@@ -368,6 +368,7 @@ fn now_ms() -> u64 {
 }
 
 /// **hic_level_get**: a session's level (or, without `sessionId`, a new session's).
+/// Data source: the level store `<app data>/agent/hic-levels.json` ([`LevelStore`]).
 #[tauri::command]
 pub async fn hic_level_get(
     app: tauri::AppHandle,
@@ -381,6 +382,7 @@ pub async fn hic_level_get(
 }
 
 /// **hic_level_raise_control**: add control at once (to HIC-0, or to HIC-1 from 2 or 3).
+/// Data source: the level store `<app data>/agent/hic-levels.json` ([`LevelStore`]); records to core's HIC outbox.
 #[tauri::command]
 pub async fn hic_level_raise_control(
     app: tauri::AppHandle,
@@ -402,6 +404,7 @@ pub async fn hic_level_raise_control(
 }
 
 /// **hic_level_lower_prepare**: what a move that adds authority changes, and its one-shot id.
+/// Data source: the level store `<app data>/agent/hic-levels.json` ([`LevelStore`]) and the in-memory pending confirmations.
 #[tauri::command]
 pub async fn hic_level_lower_prepare(
     app: tauri::AppHandle,
@@ -417,6 +420,7 @@ pub async fn hic_level_lower_prepare(
 }
 
 /// **hic_level_lower_confirm**: the member confirmed; written, recorded, announced.
+/// Data source: the level store `<app data>/agent/hic-levels.json` ([`LevelStore`]); records to core's HIC outbox.
 #[tauri::command]
 pub async fn hic_level_lower_confirm(
     app: tauri::AppHandle,
@@ -430,12 +434,14 @@ pub async fn hic_level_lower_confirm(
 }
 
 /// **hic_default_get**: the setup answer.
+/// Data source: the level store `<app data>/agent/hic-levels.json` ([`LevelStore`]).
 #[tauri::command]
 pub async fn hic_default_get(app: tauri::AppHandle) -> Result<HicDefaultView, String> {
     crate::blocking::off_main(move || Ok(default_view(&LevelStore::for_app(&app)?))).await
 }
 
 /// **hic_default_set_prepare**: the setup answer's confirmation.
+/// Data source: the level store `<app data>/agent/hic-levels.json` ([`LevelStore`]) and the in-memory pending confirmations.
 #[tauri::command]
 pub async fn hic_default_set_prepare(
     app: tauri::AppHandle,
@@ -450,6 +456,7 @@ pub async fn hic_default_set_prepare(
 }
 
 /// **hic_default_set_confirm**: the member confirmed the setup answer.
+/// Data source: the level store `<app data>/agent/hic-levels.json` ([`LevelStore`]); records to core's HIC outbox.
 #[tauri::command]
 pub async fn hic_default_set_confirm(
     app: tauri::AppHandle,
@@ -463,6 +470,8 @@ pub async fn hic_default_set_confirm(
 }
 
 /// **hic_stop_all**: the kill switch (04 section 5): immediate, unconditional, recorded.
+/// Data source: the Hermes sidecar (stopped first), then the level store
+/// `<app data>/agent/hic-levels.json` ([`LevelStore`]); records to core's HIC outbox.
 #[tauri::command]
 pub async fn hic_stop_all(app: tauri::AppHandle) -> Result<StopAllView, String> {
     crate::blocking::off_main(move || match LevelStore::for_app(&app) {
