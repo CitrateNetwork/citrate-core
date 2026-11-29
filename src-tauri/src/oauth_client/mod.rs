@@ -65,11 +65,11 @@ pub struct ProviderSetup {
     pub reason: Option<&'static str>,
 }
 
-// @flag CONNECTIONS_V2
 /// The connections v2 flag (lanes/L6 WP05): the provider registry and relay mode. Off until a
 /// release build has a recorded relay connect (runtime-proven); off means "not configured",
-/// never the dev file. Row for `release/flags.json` when L0-WP09 lands it: lane L6, default
-/// false, sign-off none.
+/// never the dev file. Its row in `release/flags.json` (L0-WP09): lane L6, default false,
+/// sign-off none.
+// @flag CONNECTIONS_V2
 pub(crate) const CONNECTIONS_V2: bool = false;
 
 /// Whether connections v2 is on for this run. A debug build can turn it on with

@@ -126,8 +126,13 @@ describe("Groups › Chat states (StateMatrix)", () => {
     expect(card.textContent).toContain("Hermes cannot press these buttons");
     expect([...card.querySelectorAll("button")].map((b) => b.textContent)).toEqual(["Review draft"]);
     await act(async () => card.querySelector("button")!.click());
-    await act(async () => {});
-    expect(go).toHaveBeenCalledWith("groups/rounds/open");
+    // Review hands the draft to Open a round through a dynamic import (roundDraftLink's
+    // import.meta.glob of src/fl/roundDraft.ts, which pulls in viem), then navigates. A module
+    // load is real I/O, not one microtask: it can settle after the single act() flush (it does on
+    // every local run on macOS), so wait for the navigation itself instead of counting ticks.
+    await vi.waitFor(() => expect(go).toHaveBeenCalledWith("groups/rounds/open"));
+    // The draft was handed over (this build has roundDraft.ts), so no "could not take" toast.
+    expect(toast).not.toHaveBeenCalled();
     expect(host.textContent).not.toMatch(/\bJoin round\b|Deployed · dormant/);
     expect(host.querySelector("[data-testid=rail-rounds]")?.textContent).toContain("Group rounds not live yet. Both ledgers are deployed, no rounds.");
   });
