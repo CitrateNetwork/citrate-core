@@ -2,13 +2,13 @@
   "$comment": "LQ-WP06 source fingerprint (release/evidence/chain/README.md). Recompute: python3 -I scripts/ci/lq/consensus-source-fingerprint.py --chain <citrate-chain checkout> --rev 72c8e029b958b284b6300256f4dfb2e06761276e --base 68434069de707e8454a1313a1f2e20ba449300f5 --json",
   "rev": "72c8e029b958b284b6300256f4dfb2e06761276e",
   "tree": "dd5507596108bba52006f9448c23197942a88c6e",
-  "rules_fp": "0x6762ef8252bfd6515a32abc5b6af6a8cec0640bbfc39c9ac75db9c8e64a53a99",
+  "rules_fp": "0x36f3f77928fc5818797260b5ad7b443cb44bef232b79a43d162a7bb5fb728faf",
   "node_fp": "0xe0984c9d9dd4f59fbfff1ffaee1442776ddde4763d62c6596f3b85a2db20fdef",
   "toolchain": "1.96.0",
   "lock_fp": "0x5a3bea448cf244a42a5f5637d2c8d0a682703049ae1b97dbe00166c908b7cefd",
   "files": {
-    "A": 2110,
-    "B": 321,
+    "A": 2108,
+    "B": 323,
     "none": 944,
     "lock_closure_packages": 704
   },
@@ -17,17 +17,11 @@
     "crates/citrate-commd-fold/",
     "crates/citrate-commd-verify/"
   ],
-  "included": [
-    "node/config/testnet-beta.toml",
-    "node/src/main.rs"
-  ],
-  "include_missing": [
-    "assets/genesis_model.onnx"
-  ],
+  "included": [],
   "base": {
     "rev": "68434069de707e8454a1313a1f2e20ba449300f5",
     "tree": "c7089dd055c8ef565f69df9c05970fe9955f992d",
-    "rules_fp": "0x6762ef8252bfd6515a32abc5b6af6a8cec0640bbfc39c9ac75db9c8e64a53a99",
+    "rules_fp": "0x36f3f77928fc5818797260b5ad7b443cb44bef232b79a43d162a7bb5fb728faf",
     "node_fp": "0xa5dd66dc87dfa72b3cfb955c84c037014dc2e6f5f00e71ec0c779c258e07a905",
     "rules_equal": true,
     "node_equal": false,
