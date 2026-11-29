@@ -1589,6 +1589,12 @@ enum K6Tok {
 /// one token (so nothing inside a literal or a comment is structure), raw identifiers (`r#x`)
 /// read as their name, and everything else is an identifier or a single punctuation character.
 fn k6_tokens(src: &str) -> Vec<K6Tok> {
+    k6_tokens_raw(src).0
+}
+
+/// [`k6_tokens`], with whether each token was written as a raw identifier (`r#x`): a raw keyword
+/// can name a macro (`r#match!`), so the keyword exemption in [`k6_module_refs`] skips raw ones.
+fn k6_tokens_raw(src: &str) -> (Vec<K6Tok>, Vec<bool>) {
     let (code, shape) = k6_lex(src);
     let n = shape.len();
     let ident = |c: char| c.is_alphanumeric() || c == '_';
@@ -1602,6 +1608,7 @@ fn k6_tokens(src: &str) -> Vec<K6Tok> {
         k
     };
     let mut out = Vec::new();
+    let mut raw: Vec<bool> = Vec::new();
     let mut i = 0;
     while i < n {
         let c = shape[i];
@@ -1647,13 +1654,16 @@ fn k6_tokens(src: &str) -> Vec<K6Tok> {
                 while j < n && ident(shape[j]) {
                     j += 1;
                 }
+                raw.resize(out.len(), false);
+                raw.push(true);
                 out.push(K6Tok::Ident(shape[s2..j].iter().collect()));
                 i = j;
             }
             _ => out.push(K6Tok::Ident(w)),
         }
     }
-    out
+    raw.resize(out.len(), false);
+    (out, raw)
 }
 
 /// From an opening bracket token at `i`, the index of its matching closer (`toks.len()` if none).
@@ -1686,13 +1696,17 @@ fn k6_tok_close(toks: &[K6Tok], i: usize) -> usize {
 /// - an attribute whose body is a macro fragment (`#[$a]`, `#![$a]`, `#[$($t)*]`), or a
 ///   `cfg_attr` holding one: `None`, since the fragment can expand to a `path`;
 /// - `include` or `mod` anywhere inside a macro body or call (`name!(..)`, `macro_rules! n {..}`;
-///   not `if !x {..}`): `None`, since the macro can run `include` on a literal the scan never
-///   reads, or give the `mod` any `#[path]` (core #1020 rounds 5 and 6).
+///   not `if !x {..}`, but `r#if!(..)` is a call): `None`, since the macro can run `include` on a
+///   literal the scan never reads, or give the `mod` any `#[path]` (core #1020 rounds 5 and 6).
+///
+/// Out of reach of any token rule: a proc macro (an attribute, a derive, or a token-pasting macro
+/// such as `paste`) can rewrite or build tokens. Those come only through a dependency, which
+/// `scripts/dep-intake.mjs` (core #1107) refuses for paste and pastey.
 ///
 /// `include_str!` / `include_bytes!` read a file as data and compile nothing, so they are not
 /// references.
 fn k6_module_refs(src: &str) -> Vec<Option<String>> {
-    let t = k6_tokens(src);
+    let (t, raw) = k6_tokens_raw(src);
     let punct = |k: usize, p: char| matches!(t.get(k), Some(K6Tok::Punct(c)) if *c == p);
     let word = |k: usize, w: &str| matches!(t.get(k), Some(K6Tok::Ident(x)) if x == w);
     let lit = |k: usize| match t.get(k) {
@@ -1704,9 +1718,10 @@ fn k6_module_refs(src: &str) -> Vec<Option<String>> {
     const NOT_MACROS: &[&str] =
         &["if", "while", "match", "return", "in", "else", "let", "break", "for", "as", "yield"];
     let mut in_macro = vec![false; t.len()];
-    for k in 0..t.len() {
-        let Some(K6Tok::Ident(name)) = t.get(k) else { continue };
-        if NOT_MACROS.contains(&name.as_str()) || !punct(k + 1, '!') {
+    for (k, (tok, &is_raw)) in t.iter().zip(&raw).enumerate() {
+        let K6Tok::Ident(name) = tok else { continue };
+        // A raw keyword (`r#match!`) is a macro name, not the keyword.
+        if (!is_raw && NOT_MACROS.contains(&name.as_str())) || !punct(k + 1, '!') {
             continue;
         }
         let open = if matches!(t.get(k + 2), Some(K6Tok::Ident(_))) { k + 3 } else { k + 2 };
@@ -1718,16 +1733,16 @@ fn k6_module_refs(src: &str) -> Vec<Option<String>> {
         }
     }
     let mut out = Vec::new();
-    for k in 0..t.len() {
+    for (k, &inside) in in_macro.iter().enumerate() {
         // A `mod` inside a macro can be given any `#[path]` (its `#` or `path` arriving as tokens).
-        if in_macro[k] && word(k, "mod") {
+        if inside && word(k, "mod") {
             out.push(None);
             continue;
         }
         if word(k, "include") {
             // Inside a macro's tokens even a well-formed call is unresolvable: the macro can take
             // `include` and run it on another literal (core #1020 rounds 5 and 6).
-            if in_macro[k] {
+            if inside {
                 out.push(None);
             } else if punct(k + 1, '!') && (punct(k + 2, '(') || punct(k + 2, '[') || punct(k + 2, '{')) {
                 out.push(lit(k + 3));
