@@ -401,7 +401,7 @@ fn stop_all_announces_nothing_it_could_not_save() {
     let ev = Events::default();
     let c = s.default_set_prepare("3", NOW).expect("prepare");
     default_set_confirm(&s, &rec, &ev, &c.id, NOW + 1).expect("answer");
-    to_hic3(&s, &rec, &ev, "s1");
+    raise_control(&s, &rec, &ev, "s1", "1", NOW + 2).expect("s1");
     let before = std::fs::read(s.file()).expect("file");
     let broken = LevelStore::new(dir).with_write(never_write);
     let rec2 = Rec::default();
@@ -426,5 +426,6 @@ fn stop_all_announces_nothing_it_could_not_save() {
         .is_empty());
     assert!(rec2.kinds().is_empty(), "no record claims a quarantine");
     assert_eq!(std::fs::read(s.file()).expect("file"), before);
-    assert_eq!(level_view(&s, Some("s1")).level, HicLevel::Sandboxed);
+    assert_eq!(level_view(&s, Some("s1")).level, HicLevel::ApproveEach);
+    assert_eq!(level_view(&s, Some("new")).level, HicLevel::Sandboxed);
 }
