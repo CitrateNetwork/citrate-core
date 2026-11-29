@@ -21,6 +21,11 @@ pub(crate) mod model_caps_vendor;
 #[cfg(test)]
 mod model_caps_vendor_tests;
 
+// L5-WP04: the licence gate, the acceptance record and the download preflight.
+pub(crate) mod model_license;
+#[cfg(test)]
+mod model_license_tests;
+
 // L5-WP06: the capability list over every reachable model, its commands and event.
 pub(crate) mod model_caps_ipc;
 #[cfg(test)]

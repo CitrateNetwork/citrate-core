@@ -17,6 +17,11 @@ macro_rules! v60_commands_l5 {
             model_catalog::model_catalog_search,
             model_catalog::model_catalog_download,
             model_catalog::model_catalog_select,
+            // L5-WP03: inspect a Hugging Face repo at a commit (files, roles, licence, caps).
+            model_catalog::model_catalog_inspect,
+            // L5-WP04: the download preflight (licence, sheet id, disk) and the member's accept.
+            model_catalog::model_catalog_preflight,
+            lanes::l5::model_license::model_license_accept,
             // L5-WP06: the capability record of every reachable model.
             lanes::l5::model_caps_ipc::model_capabilities_list,
             lanes::l5::model_caps_ipc::model_capabilities_get,
