@@ -517,7 +517,7 @@ jobs:
           set -euo pipefail
           npx tauri build --no-sign \
             --config src-tauri/tauri.bundle-windows.conf.json \
-            --config '{"bundle":{"createUpdaterArtifacts":false}}'
+            --config '{"bundle":{"createUpdaterArtifacts":false}}' -- --locked
 
       - name: Collect the installer, sha256s and the build record
         id: collect
