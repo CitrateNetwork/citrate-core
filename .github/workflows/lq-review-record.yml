@@ -1,5 +1,5 @@
 # created: 2026-11-28 | branch: feat/v60-lq-wp18-review-record
-# author: Larry Klosowski (LQ lane, LQ-WP18; Claude Opus 5.5)
+# author: Larry Klosowski (LQ lane, LQ-WP18, LQ-WP19 part 2; Claude Opus 5.5)
 # status: active
 #
 # lq / review-record (LQ-WP18, planset 2026-11-07-v060 lanes/LQ_NON_REGRESSION_GUARD.md): the PR
@@ -8,15 +8,18 @@
 # (no survivors) on a money, authz or state-machine path. Matrix and rules:
 # scripts/ci/lq/review-matrix.mjs.
 #
-# Untrusted input: the PR body, title, labels and paths are read by the script from the read-only
-# API and git, never expanded into a shell or an expression in run:. No privileged base-branch
-# trigger (no pull_request_target), no secrets, no write permission. The script that judges is the
-# base branch tip's copy (the head's only in the PR that introduces it), so a PR cannot edit its own
-# rule through the script. It can through this file: on pull_request and merge_group GitHub runs the
-# PR's own copy of the workflow, so a PR that edits it judges itself. The control for that is owner
-# review of .github/workflows/lq-*.yml and scripts/ci/lq/** (a CODEOWNERS tail row, as LQ-WP03 has),
-# which is L0's map to add; the same holds for every lq-* workflow. The head's --self-test runs in its own token-less job; the enforcement job does not `needs`
-# it (a required job skipped by a failed dependency reads as passing).
+# Judged from the default branch (LQ-WP19 part 2, 2026-11-29): this workflow runs on
+# pull_request_target, so GitHub takes this file from the default branch, never the PR's copy, and
+# it runs the default branch's review-matrix.mjs. Same rules as lq-workflow-guard.yml (#1023):
+#   - The PR head is NEVER checked out, built, installed or run. The checkout is the default branch
+#     tip; the head's objects are fetched by sha into refs/lq/judged and only diffed (the
+#     .gitattributes, config and hooks are the trusted checkout's).
+#   - No secrets. The token is read-only (contents, pull-requests) and reaches only the one-shot
+#     fetch (as an http header in env, never on disk) and the script's REST read of the PR body.
+#   - PR title, body, branch and labels never reach a shell: the script reads them from the API at
+#     run time; the run: blocks use env only, never ${{ }}.
+#   - No cache, no artifact. The head's --self-test runs in lq-review-record-selftest.yml (pull_request,
+#     no token).
 #
 # ADVISORY (LQ-WP18b, owner merge policy 2026-11-28: required reviews removed). The check never fails
 # the job: gaps in the record are a notice, a diff in a D-1 category (crypto, signing, money/payout,
@@ -29,7 +32,7 @@
 name: lq-review-record
 
 on:
-  pull_request:
+  pull_request_target:
     # labeled/unlabeled: finding-fix changes the required skills.
     types: [opened, edited, synchronize, reopened, ready_for_review, labeled, unlabeled]
 
@@ -40,23 +43,6 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  self-test:
-    name: lq / review-record self-test
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
-          persist-credentials: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
-        with:
-          node-version: 22
-      - name: Self-test (matrix, record parser, independence rule)
-        run: node scripts/ci/lq/review-matrix.mjs --self-test
-
   review-record:
     name: lq / review-record
     runs-on: ubuntu-latest
@@ -70,29 +56,45 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          # Trusted code only: the default branch tip. Never the PR head.
+          ref: ${{ github.event.repository.default_branch }}
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
+      - name: Fetch the PR head's objects (no checkout)
+        id: fetch
+        continue-on-error: true
+        env:
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          want="$PR_HEAD"
+          # The PR's own base (a stacked PR is diffed against its base branch, not main); the
+          # default branch tip when the base commit is not fetched.
+          base=HEAD
+          if [[ "$PR_BASE" =~ ^[0-9a-f]{40}$ ]] && git cat-file -e "$PR_BASE^{commit}" 2>/dev/null; then base="$PR_BASE"; fi
+          echo "base=$base" >> "$GITHUB_OUTPUT"
+          [[ "$want" =~ ^[0-9a-f]{40}$ ]] || { echo "::notice title=lq / review-record (advisory)::no head sha in the event"; exit 1; }
+          auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
+          GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader \
+            GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth" \
+            git fetch --no-tags --no-recurse-submodules --quiet origin "+$want:refs/lq/judged"
       - name: Check the review record (advisory)
         id: record
-        # Advisory: a crash or an older base copy without --advisory must not fail the job either.
+        if: ${{ steps.fetch.outcome == 'success' }}
+        # Advisory: a crash must not fail the job either.
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
-          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          BASE: ${{ steps.fetch.outputs.base }}
         run: |
           set -uo pipefail
-          BASE="$PR_BASE"
-          # The base tip's script judges the change; only the PR that introduces it runs its own.
-          if git cat-file -e "$BASE:scripts/ci/lq/review-matrix.mjs" 2>/dev/null; then
-            git show "$BASE:scripts/ci/lq/review-matrix.mjs" > "$RUNNER_TEMP/review-matrix.mjs"
-          else
-            echo "review-matrix.mjs is new in this change; running the head copy"
-            cp scripts/ci/lq/review-matrix.mjs "$RUNNER_TEMP/review-matrix.mjs"
-          fi
-          node "$RUNNER_TEMP/review-matrix.mjs" check --advisory --from-event --base "$BASE" --root "$GITHUB_WORKSPACE" \
+          # The default branch's script (the trusted checkout), copied out of the work tree.
+          cp scripts/ci/lq/review-matrix.mjs "$RUNNER_TEMP/review-matrix.mjs"
+          node "$RUNNER_TEMP/review-matrix.mjs" check --advisory --from-event --base "$BASE" --head refs/lq/judged --root "$GITHUB_WORKSPACE" \
             || echo "::notice title=lq / review-record (advisory)::the check exited $? (advisory, not blocking)"
           exit 0

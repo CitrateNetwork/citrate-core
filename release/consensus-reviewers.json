@@ -1,0 +1,10 @@
+{
+  "$comment": [
+    "LQ-WP04 consensus reviewer set (planset 2026-11-07-v060, lanes/LQ_NON_REGRESSION_GUARD.md section 4.1, policy 2c). A chain-touch PR with a rules delta (a changed rules source fingerprint, or a release/chain-touch.json classes.C.rules_paths file changed) needs the consensus-review label and an APPROVE on its head commit from one of these GitHub logins. lq / chain-touch reads this file from the base branch tip only, so a PR cannot name its own approver.",
+    "Owner decision 2026-11-29: the consensus reviewer is Matr0xshka, an agent account operated from the owner's Mac; it approves only on owner instruction, and each approval body states what was measured. Agent PRs are opened as SaulBuilds, which GitHub never lets approve its own PR, so the author account is not listed. L0's file; the maintainers team approves every change to it (.agentile/v60-ownership.map tail row, .github/CODEOWNERS)."
+  ],
+  "version": 1,
+  "reviewers": [
+    "Matr0xshka"
+  ]
+}
