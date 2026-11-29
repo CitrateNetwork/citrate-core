@@ -141,9 +141,9 @@ export function Models({ store, s }: SurfaceProps) {
     else void downloadModel(p.id);
   };
   const acceptSheet = async (p: DownloadPreflight) => {
-    if (p.acceptToken == null) return;
+    if (p.sheetId == null) return;
     setAccepting(true);
-    const ok = await acceptLicense(p.repo, p.commit, p.licenseKey, p.acceptToken);
+    const ok = await acceptLicense(p.repo, p.commit, p.licenseKey, p.sheetId);
     setAccepting(false);
     setSheet(null);
     if (ok) void downloadModel(p.id);

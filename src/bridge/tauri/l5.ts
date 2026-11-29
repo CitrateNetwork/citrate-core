@@ -12,7 +12,7 @@ export const tauriMedia: MediaDomain = {
   preflight(id) {
     return invoke<DownloadPreflight>("model_catalog_preflight", { id });
   },
-  acceptLicense(repo, commit, licenseKey, token) {
-    return invoke<LicenseAcceptance>("model_license_accept", { repo, commit, licenseKey, token });
+  acceptLicense(repo, commit, licenseKey, sheetId) {
+    return invoke<LicenseAcceptance>("model_license_accept", { repo, commit, licenseKey, sheetId });
   },
 };

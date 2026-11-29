@@ -1289,7 +1289,7 @@ pub(crate) fn refuse_non_base(path: &std::path::Path) -> Result<(), String> {
 }
 
 /// L5-WP04: what the download of a catalog id needs before a byte is requested: the licence at
-/// its commit (and the sheet's single-use token when it needs acceptance), the gated-repo note
+/// its commit (and the sheet's single-use id when it needs acceptance), the gated-repo note
 /// and the disk check. Read-only: the repo facts and tree, the acceptance record, free space.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -1301,8 +1301,9 @@ pub struct DownloadPreflight {
     pub size_bytes: u64,
     pub license: ModelLicense,
     pub license_key: String,
-    /// Present only when the licence needs the member's acceptance and it is not recorded yet.
-    pub accept_token: Option<String>,
+    /// The licence sheet's single-use id, present only when the licence needs the member's
+    /// acceptance and it is not recorded yet.
+    pub sheet_id: Option<String>,
     pub gated_note: Option<String>,
     pub free_bytes: Option<u64>,
     pub need_bytes: u64,
@@ -1342,7 +1343,7 @@ pub fn preflight(
     let license = license_for(http, &desc)?;
     let commit = desc.revision.clone().unwrap_or_default();
     let license_key = model_license::license_key(&license);
-    let accept_token = model_license::require_accepted(dir, &desc.repo, &commit, &license)
+    let sheet_id = model_license::require_accepted(dir, &desc.repo, &commit, &license)
         .is_err()
         .then(|| model_license::offer(&desc.repo, &commit, &license_key, now_ms));
     let remaining = remaining_bytes(dir, &desc);
@@ -1358,7 +1359,7 @@ pub fn preflight(
         size_bytes: desc.size_bytes,
         license,
         license_key,
-        accept_token,
+        sheet_id,
     })
 }
 

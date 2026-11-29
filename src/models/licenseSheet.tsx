@@ -1,5 +1,5 @@
 // L5-WP04: the licence sheet of a catalog download. Pure over core's `model_catalog_preflight`
-// (src-tauri/src/model_catalog.rs): the licence at the repo's commit, the single-use token when the
+// (src-tauri/src/model_catalog.rs): the licence at the repo's commit, the single-use sheet id when the
 // member must accept it, the gated-repo note and the disk check. Nothing here invents a fact.
 import type { DownloadPreflight } from "../bridge/lanes/l5";
 
@@ -16,7 +16,7 @@ export interface LicenseSheetView {
 
 /** Whether the Download press must show the sheet first: a licence to accept or too little disk. */
 export function needsSheet(p: DownloadPreflight): boolean {
-  return p.acceptToken != null || p.diskError != null;
+  return p.sheetId != null || p.diskError != null;
 }
 
 export function licenseSheetView(p: DownloadPreflight): LicenseSheetView {
@@ -28,7 +28,7 @@ export function licenseSheetView(p: DownloadPreflight): LicenseSheetView {
     commitLine: `${p.repo} at commit ${p.commit.slice(0, 7)}`,
     gatedNote: p.gatedNote,
     diskError: p.diskError ? p.diskError.replace(/^DiskFull:\s*/, "") : null,
-    canAccept: p.acceptToken != null && p.diskError == null,
+    canAccept: p.sheetId != null && p.diskError == null,
   };
 }
 
@@ -61,7 +61,7 @@ export function LicenseSheet({
       </span>
       {v.gatedNote && <span style={{ color: "var(--tx-2)" }}>{v.gatedNote}</span>}
       {v.diskError && <span style={{ color: "var(--danger)" }}>{v.diskError}</span>}
-      {preflight.acceptToken != null && (
+      {preflight.sheetId != null && (
         <span style={{ color: "var(--tx-2)" }}>
           Nothing downloads until you accept. Your acceptance is recorded for this repo at this commit only.
         </span>

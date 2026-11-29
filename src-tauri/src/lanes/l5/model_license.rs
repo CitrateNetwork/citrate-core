@@ -8,7 +8,7 @@
 //! A licence outside the open SPDX set (and any gated repo) needs the member's acceptance before
 //! a byte is requested. The acceptance is bound to the repo, the commit and the licence: a new
 //! commit or another licence asks again. It is recorded only through [`accept`], which needs the
-//! single-use token [`offer`] minted for the sheet the member saw (the Store install pattern,
+//! single-use sheet id [`offer`] minted for the sheet the member saw (the Store install pattern,
 //! `store_catalog.rs`); no agent or MCP tool maps to it.
 
 use super::model_caps::{self, Acceptance, CapInputs, HfModelInfo, ModelLicense, ModelOrigin};
@@ -18,7 +18,7 @@ use std::sync::Mutex;
 
 /// The acceptance record in the models dir.
 pub const LICENSES_FILE: &str = "licenses.json";
-/// How long the sheet's token stays usable.
+/// How long a sheet id stays usable.
 pub const ACCEPT_TTL_MS: u64 = 15 * 60 * 1000;
 /// Free space a download needs beyond its own bytes.
 pub const DISK_MARGIN_BYTES: u64 = 256 * 1024 * 1024;
@@ -26,7 +26,7 @@ pub const DISK_MARGIN_BYTES: u64 = 256 * 1024 * 1024;
 const MAX_FILE_BYTES: u64 = 256 * 1024;
 /// At most this many acceptances are kept (the oldest go first).
 const MAX_ROWS: usize = 1024;
-/// At most this many sheets are open at once (the oldest token goes first).
+/// At most this many sheets are open at once (the oldest id goes first).
 const MAX_PENDING: usize = 64;
 
 /// One recorded acceptance: this licence, for this repo, at this commit.
@@ -128,7 +128,7 @@ fn gb(bytes: u64) -> String {
 }
 
 struct Pending {
-    token: String,
+    sheet_id: String,
     repo: String,
     commit: String,
     license_key: String,
@@ -137,30 +137,30 @@ struct Pending {
 
 static PENDING: Mutex<Vec<Pending>> = Mutex::new(Vec::new());
 
-/// Mint the single-use token for the licence sheet of `repo` at `commit` under `license_key`.
+/// Mint the single-use sheet id (a random nonce, not a credential) for the licence sheet of `repo` at `commit` under `license_key`.
 pub fn offer(repo: &str, commit: &str, license_key: &str, now_ms: u64) -> String {
-    let token = hex::encode(rand::random::<[u8; 16]>());
+    let sheet_id = hex::encode(rand::random::<[u8; 16]>());
     let mut p = PENDING.lock().unwrap_or_else(|e| e.into_inner());
     p.retain(|x| now_ms < x.offered_at_ms.saturating_add(ACCEPT_TTL_MS));
     if p.len() >= MAX_PENDING {
         p.remove(0);
     }
     p.push(Pending {
-        token: token.clone(),
+        sheet_id: sheet_id.clone(),
         repo: repo.to_string(),
         commit: commit.to_string(),
         license_key: license_key.to_string(),
         offered_at_ms: now_ms,
     });
-    token
+    sheet_id
 }
 
-/// The member pressed Accept on the sheet for `token`: record the acceptance. The token is
-/// spent whatever happens next; it must be unexpired and minted for exactly this repo, commit
-/// and licence.
+/// The member pressed Accept on the sheet `sheet_id`: record the acceptance. The id is spent
+/// whatever happens next; it must be unexpired and minted for exactly this repo, commit and
+/// licence.
 pub fn accept(
     dir: &Path,
-    token: &str,
+    sheet_id: &str,
     repo: &str,
     commit: &str,
     license_key: &str,
@@ -168,7 +168,9 @@ pub fn accept(
 ) -> Result<LicenseAcceptance, String> {
     let taken = {
         let mut p = PENDING.lock().unwrap_or_else(|e| e.into_inner());
-        let i = p.iter().position(|x| !token.is_empty() && x.token == token);
+        let i = p
+            .iter()
+            .position(|x| !sheet_id.is_empty() && x.sheet_id == sheet_id);
         i.map(|i| p.remove(i))
     };
     let ok = taken.is_some_and(|x| {
@@ -178,7 +180,10 @@ pub fn accept(
             && x.license_key == license_key
     });
     if !ok {
-        return Err("This licence sheet is no longer valid. Open the download again to see the licence.".to_string());
+        return Err(
+            "This licence sheet is no longer valid. Open the download again to see the licence."
+                .to_string(),
+        );
     }
     let acc = LicenseAcceptance {
         repo: repo.to_string(),
@@ -199,15 +204,15 @@ pub fn accept(
     Ok(acc)
 }
 
-/// **Command, model_license_accept.** The member accepted the licence sheet for `token`. Member
-/// click only: the token comes from `model_catalog_preflight`, and no agent tool maps here.
+/// **Command, model_license_accept.** The member accepted the licence sheet `sheet_id`. Member
+/// click only: the id comes from `model_catalog_preflight`, and no agent tool maps here.
 #[tauri::command]
 pub async fn model_license_accept(
     app: tauri::AppHandle,
     repo: String,
     commit: String,
     license_key: String,
-    token: String,
+    sheet_id: String,
 ) -> Result<LicenseAcceptance, String> {
     crate::blocking::off_main(move || {
         use tauri::Manager;
@@ -219,7 +224,7 @@ pub async fn model_license_accept(
         let now_ms = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_millis() as u64);
-        accept(&dir, &token, &repo, &commit, &license_key, now_ms)
+        accept(&dir, &sheet_id, &repo, &commit, &license_key, now_ms)
     })
     .await
 }

@@ -191,7 +191,7 @@ export function inspectRepo(repo: string, revision?: string): Promise<RepoInspec
   return bridge.media.inspectRepo(repo, revision);
 }
 
-/** L5-WP04: what the download of `id` needs (licence, sheet token, disk), or `null` with the
+/** L5-WP04: what the download of `id` needs (licence, sheet id, disk), or `null` with the
  *  reason on the error banner (`model_catalog_preflight`). */
 export async function preflightDownload(id: string): Promise<DownloadPreflight | null> {
   modelsSlice.set({ error: null });
@@ -204,9 +204,9 @@ export async function preflightDownload(id: string): Promise<DownloadPreflight |
 }
 
 /** L5-WP04: the member accepted the licence sheet; `false` with the reason on the error banner. */
-export async function acceptLicense(repo: string, commit: string, licenseKey: string, token: string): Promise<boolean> {
+export async function acceptLicense(repo: string, commit: string, licenseKey: string, sheetId: string): Promise<boolean> {
   try {
-    await bridge.media.acceptLicense(repo, commit, licenseKey, token);
+    await bridge.media.acceptLicense(repo, commit, licenseKey, sheetId);
     return true;
   } catch (e) {
     modelsSlice.set({ error: message(e) });

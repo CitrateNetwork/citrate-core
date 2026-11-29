@@ -1,6 +1,6 @@
 // L5-WP04: the licence sheet the Models screen shows when the member presses Download. Its data
 // is core's `model_catalog_preflight` (src-tauri/src/model_catalog.rs): the licence at the repo's
-// commit, the sheet's single-use token when acceptance is needed, and the disk check.
+// commit, the sheet's single-use id when acceptance is needed, and the disk check.
 import { describe, it, expect } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { DownloadPreflight } from "../bridge/lanes/l5";
@@ -17,7 +17,7 @@ function pre(over: Partial<DownloadPreflight> = {}): DownloadPreflight {
     sizeBytes: 4_000_000_000,
     license: { spdx: null, name: "acme-community", url: "https://example.com/l", gated: false, acceptance: "needed" },
     licenseKey: "acme-community",
-    acceptToken: "00112233445566778899aabbccddeeff",
+    sheetId: "00112233445566778899aabbccddeeff",
     gatedNote: null,
     freeBytes: 50_000_000_000,
     needBytes: 4_268_435_456,
@@ -45,7 +45,7 @@ describe("L5-WP04 licence sheet", () => {
   });
 
   it("an open licence with enough disk needs no sheet; too little disk does, without Accept", () => {
-    const open = pre({ license: { spdx: "Apache-2.0", name: null, url: "https://spdx.org/licenses/Apache-2.0.html", gated: false, acceptance: "not_needed" }, licenseKey: "Apache-2.0", acceptToken: null });
+    const open = pre({ license: { spdx: "Apache-2.0", name: null, url: "https://spdx.org/licenses/Apache-2.0.html", gated: false, acceptance: "not_needed" }, licenseKey: "Apache-2.0", sheetId: null });
     expect(needsSheet(open)).toBe(false);
     expect(needsSheet(pre())).toBe(true);
     const full = { ...open, diskError: "DiskFull: this download needs 4.3 GB free (4.0 GB for the file and 256 MB to spare); the disk has 1.0 GB free." };

@@ -18,9 +18,9 @@ export interface MediaDomain {
    *  requested. Data source: the Hugging Face card at the id's commit (licence, link, gated), the
    *  member's acceptances (`models/licenses.json`) and the free space of the models disk. */
   preflight(id: string): Promise<DownloadPreflight>;
-  /** L5-WP04 `model_license_accept`: the member pressed Accept on the licence sheet. `token` is the
-   *  sheet's single-use `acceptToken`; the acceptance is recorded for this repo, commit and licence. */
-  acceptLicense(repo: string, commit: string, licenseKey: string, token: string): Promise<LicenseAcceptance>;
+  /** L5-WP04 `model_license_accept`: the member pressed Accept on the licence sheet. `sheetId` is the
+   *  sheet's single-use id; the acceptance is recorded for this repo, commit and licence. */
+  acceptLicense(repo: string, commit: string, licenseKey: string, sheetId: string): Promise<LicenseAcceptance>;
 }
 
 /** L5-WP04: the download preflight (Rust `model_catalog::DownloadPreflight`). */
@@ -33,7 +33,7 @@ export interface DownloadPreflight {
   license: RepoLicense;
   licenseKey: string;
   /** Present only when the licence needs the member's acceptance and none is recorded. */
-  acceptToken: string | null;
+  sheetId: string | null;
   gatedNote: string | null;
   freeBytes: number | null;
   needBytes: number;

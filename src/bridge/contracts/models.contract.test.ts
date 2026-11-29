@@ -70,7 +70,7 @@ describe("CX bridge — tauri modelsCatalog invokes the frozen commands (CX-S1.6
       repo: "acme/x",
       commit: "89abcdef0123456789abcdef0123456789abcdef",
       licenseKey: "acme-community",
-      token: "00ff",
+      sheetId: "00ff",
     });
   });
 
