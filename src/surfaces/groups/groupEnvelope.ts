@@ -71,7 +71,7 @@ export interface ItemTimes {
 
 export type ThreadItem =
   | ({ kind: "message"; ref: string; sender: string; text: string; ts: number; replies: ReplyItem[] } & ItemTimes)
-  | ({ kind: "hermes"; ref: string; device: string; to: string; text: string; read: string[]; draft: RoundDraft | null; ts: number; replies: ReplyItem[] } & ItemTimes);
+  | ({ kind: "hermes"; ref: string; legacyRef: string; device: string; to: string; text: string; read: string[]; draft: RoundDraft | null; ts: number; replies: ReplyItem[] } & ItemTimes);
 
 /** The times of `m` that are present (none are added for history that never had them). */
 const itemTimes = (m: GroupMessage): ItemTimes => ({
@@ -125,6 +125,10 @@ export function messageRef(groupId: string, sender: string, body: string): strin
   }
   return "r" + sha256(bytes, "hex").slice(2, 34);
 }
+
+/** Whether a message is part of the thread: control messages and bodies that start with U+0001
+ *  never render, so they are never a reply's parent either. */
+export const inThread = (m: Pick<GroupMessage, "body">): boolean => !isControlMessage(m.body) && !m.body.startsWith("\u0001");
 
 const refOfMessage = (m: RefInput) => messageRef(m.groupId, m.sender, m.body);
 
@@ -272,9 +276,8 @@ export function threadModel(messages: GroupMessage[], refOf: (m: RefInput) => st
   }
   const rows: Row[] = [];
   for (const m of messages) {
-    const body = m.body;
-    if (isControlMessage(body) || body.startsWith("\u0001")) continue;
-    rows.push({ m, ref: refOf(m), key: messageKey(m), reply: decodeReply(body) });
+    if (!inThread(m)) continue;
+    rows.push({ m, ref: refOf(m), key: messageKey(m), reply: decodeReply(m.body) });
   }
   const resolve = refResolver(
     rows.map((r) => r.m),
@@ -333,7 +336,7 @@ export function threadModel(messages: GroupMessage[], refOf: (m: RefInput) => st
     const body = m.body;
     const h = decodeHermes(body);
     const item: ThreadItem = h
-      ? { kind: "hermes", ref, device: m.sender, to: h.to, text: h.text, read: h.read, draft: h.draft, ts: m.ts, replies: [], ...itemTimes(m) }
+      ? { kind: "hermes", ref, legacyRef: legacyMessageRef(m.sender, body), device: m.sender, to: h.to, text: h.text, read: h.read, draft: h.draft, ts: m.ts, replies: [], ...itemTimes(m) }
       : { kind: "message", ref, sender: m.sender, text: strayMarkText(body) ?? body, ts: m.ts, replies: [], ...itemTimes(m) };
     if (!byKey.has(key)) byKey.set(key, item);
     items.push(item);

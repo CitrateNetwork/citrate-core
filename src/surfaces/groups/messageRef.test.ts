@@ -213,4 +213,17 @@ describe("Hermes answers this device remembered under the old ref", () => {
     // The old ref names two messages now, so it names neither.
     expect(alerts([mine, forged, answer(parentRef)])).toHaveLength(0);
   });
+
+  it("a hidden message that collides with mine does not hide an answer to it (alerts read what the thread reads)", () => {
+    // A body starting with U+0001 never renders, so it cannot be a parent in the thread either.
+    const hidden = row("h", MALLORY, collide(MALLORY, "\u0001hidden ", parentRef), 2);
+    expect(legacyMessageRef(MALLORY, hidden.body)).toBe(parentRef);
+    const mine = row("1", DANA, PARENT, 1);
+    const answer = row("3", ALICE, encodeHermes({ to: parentRef, text: "t", read: [], draft: null }), 3);
+    const alerts = groupAlerts({ groups: [{ id: G, name: "Orchard Lab" }], history: { [G]: [mine, hidden, answer] }, roles: { [G]: "member" }, requests: {}, me: DANA }).filter((x) => x.kind === "answer");
+    expect(alerts).toHaveLength(1);
+    // And in the thread, an old-format reply to that ref still threads under mine.
+    const items = threadModel([mine, hidden, row("r", ALICE, encodeReply(parentRef, "Yes"), 4)]);
+    expect(items.find((i) => i.kind === "message" && i.sender === DANA)!.replies.map((r) => r.text)).toEqual(["Yes"]);
+  });
 });

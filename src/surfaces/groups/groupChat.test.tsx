@@ -9,7 +9,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { GroupChat, EPOCH_UNKNOWN, HERMES_DISCLOSURE } from "./GroupChat";
 import { RoundEventCard, RoundDraftCard, type RoundsToday } from "./RoundCards";
-import { encodeHermes, messageRef, decodeHermes, encodeReply } from "./groupEnvelope";
+import { encodeHermes, legacyMessageRef, messageRef, decodeHermes, encodeReply } from "./groupEnvelope";
 import { UNKNOWN_INVITE } from "./GroupSheets";
 import { rememberOwnAnswer } from "./groupHermes";
 import { bridge } from "../../bridge";
@@ -135,6 +135,19 @@ describe("Groups › Chat states (StateMatrix)", () => {
     expect(toast).not.toHaveBeenCalled();
     expect(host.textContent).not.toMatch(/\bJoin round\b|Deployed · dormant/);
     expect(host.querySelector("[data-testid=rail-rounds]")?.textContent).toContain("Group rounds not live yet. Both ledgers are deployed, no rounds.");
+  });
+
+  it("an answer this device remembered under its pre-0.6.0 ref still reads verified in the thread (L4-WP04b)", async () => {
+    const ask = "@Hermes what would that take for us?";
+    const body = encodeHermes({ to: legacyMessageRef(ME, ask), text: "Five machines reported.", read: ["Group roster and roles"], draft: { title: "tune the support model", budgetSalt: 600, rateSalt: 1.5, workers: 8, deadline: "2026-11-22" } });
+    // hermesPosted.v1 entries written before 0.6.0 hold the old "m" ref.
+    rememberOwnAnswer(legacyMessageRef(ME, body));
+    seed([{ id: "1", groupId: GROUP.id, sender: ME, body: ask, ts: 1 }, { id: "2", groupId: GROUP.id, sender: ME, body, ts: 2 }]);
+    await render();
+    const reply = host.querySelector("[data-testid=group-hermes-reply]") as HTMLElement;
+    expect(reply.dataset.verified).toBe("yes");
+    const card = host.querySelector("[data-testid=round-draft-card]") as HTMLElement;
+    expect([...card.querySelectorAll("button")].map((b) => b.textContent)).toEqual(["Review draft"]);
   });
 
   it("Pending: a pending invite this device sent shows in the list", async () => {
