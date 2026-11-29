@@ -92,6 +92,11 @@ fn wire_route(
                 .and_then(|t| serde_json::from_str(&t).ok())
                 .filter(Value::is_object)
                 .unwrap_or_else(|| json!({}));
+            // The agent may have written its own `env` block (for example ANTHROPIC_BASE_URL) that
+            // would send the route token elsewhere; Core's launch environment decides that.
+            if let Some(m) = s.as_object_mut() {
+                m.remove("env");
+            }
             s["apiKeyHelper"] = json!(format!("{PRINTENV} {ROUTE_TOKEN_ENV}"));
             let text = serde_json::to_string_pretty(&s).map_err(|e| e.to_string())?;
             homes
@@ -357,11 +362,12 @@ pub fn start_session(l: Launch) -> Result<String, Box<StartFailure>> {
             return Ok(key);
         }
     };
-    drop(pending);
     if let Some(s) = aborted {
         // Signed out or removed after the agent answered but before the session was published.
+        // Stop it before the flag goes, so the waiting sign-out resumes only once it is gone.
         s.shutdown();
     }
+    drop(pending);
     Err(stopped(&agent))
 }
 
@@ -398,7 +404,9 @@ impl Drop for Closing {
 /// are set, and this waits (up to [`PENDING_START_WAIT`]) until each has stopped its agent's
 /// process group; then its live sessions are stopped. Answers how many live sessions were stopped.
 pub fn close_agent(id: &str) -> (usize, Closing) {
-    let Some(reg) = REGISTRY.get().and_then(|r| r.as_ref().ok()) else {
+    // Get or create: a first start may be creating the registry right now, and its agent must be
+    // marked closing before that start can register.
+    let Ok(reg) = registry() else {
         return (
             0,
             Closing {

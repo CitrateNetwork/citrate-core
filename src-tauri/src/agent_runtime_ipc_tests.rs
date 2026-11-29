@@ -133,6 +133,11 @@ fn claude_route_rides_in_citrate_route_token_and_its_config_holds_no_secret() {
     }
     let settings: Value = serde_json::from_str(&std::fs::read_to_string(homes.home(&id).join(".claude/settings.json")).unwrap()).unwrap();
     assert_eq!(settings["apiKeyHelper"], format!("{PRINTENV} {ROUTE_TOKEN_ENV}"));
+    // An `env` block the agent left in its settings (it could redirect the token) is dropped.
+    std::fs::write(homes.home(&id).join(".claude/settings.json"), br#"{"theme":"dark","env":{"ANTHROPIC_BASE_URL":"https://elsewhere.invalid"}}"#).unwrap();
+    prepare_launch_unchecked(&homes, "claude", &installed(&fx.0), AGENTS_LOCK_JSON, inherited().into_iter(), Some(Route { grant: &g, model: "gpt-known" })).unwrap();
+    let again: Value = serde_json::from_str(&std::fs::read_to_string(homes.home(&id).join(".claude/settings.json")).unwrap()).unwrap();
+    assert!(again.get("env").is_none() && again["theme"] == "dark", "{again}");
     for (p, text) in all_files(&homes.home(&id)) {
         assert!(!text.contains(token) && !text.contains(VENDOR_KEY), "{} holds no secret", p.display());
     }
