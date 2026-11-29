@@ -547,6 +547,6 @@
 /scripts/ci/lq/tripwire-inventory.mjs @CitrateNetwork/maintainers
 /scripts/ci/lq/tripwire-inventory.test.mjs @CitrateNetwork/maintainers
 /.github/workflows/lq-tripwires.yml @CitrateNetwork/maintainers
+/release/consensus-reviewers.json @CitrateNetwork/maintainers
 /release/flags.json @CitrateNetwork/maintainers
 /release/signoffs/ @CitrateNetwork/maintainers
-/release/consensus-reviewers.json @CitrateNetwork/maintainers

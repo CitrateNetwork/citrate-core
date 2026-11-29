@@ -49,6 +49,10 @@
 #! tail /scripts/ci/lq/tripwire-inventory.mjs @CitrateNetwork/maintainers
 #! tail /scripts/ci/lq/tripwire-inventory.test.mjs @CitrateNetwork/maintainers
 #! tail /.github/workflows/lq-tripwires.yml @CitrateNetwork/maintainers
+# Owner decision 2026-11-29 (SVC lane, #984): release/consensus-reviewers.json is the consensus
+# reviewer set lq / chain-touch reads from the base tip for a rules delta. Changing it changes who
+# may approve a consensus change, so the maintainers team approves every change to it.
+#! tail /release/consensus-reviewers.json @CitrateNetwork/maintainers
 # L0-WP09: release/flags.json says which flags need a sign-off record. A PR that set a row's
 # signoff to "none" and flipped the const together would pass the build, so a code owner approves
 # every change. Owner note (2026-11-28): this tightens L0 section 2.2 ("row edits reviewed by L0
@@ -56,10 +60,6 @@
 # reviewed by L0 for schema), and the code-owner approval is added on top.
 #! tail /release/flags.json @CitrateNetwork/maintainers
 #! tail /release/signoffs/ @CitrateNetwork/maintainers
-# Owner decision 2026-11-29 (SVC lane, #984): release/consensus-reviewers.json is the consensus
-# reviewer set lq / chain-touch reads from the base tip for a rules delta. Changing it changes who
-# may approve a consensus change, so the maintainers team approves every change to it.
-#! tail /release/consensus-reviewers.json @CitrateNetwork/maintainers
 
 # --- Fallback: anything no row below claims is L0's (integration; other lanes go through a seam). ---
 l0 **
