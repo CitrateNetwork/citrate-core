@@ -117,12 +117,17 @@ jobs:
           # sets for a nightly compiler; every toolchain here is a pinned stable release. Verified
           # against the 4.1.3 source and by building it on stable (the docstring of
           # scripts/check-dalek-avx512.py has the evidence and the one stable-channel path, which
-          # the guard refuses). The fix, 5.1.0, needs ed25519-dalek 3, a semver-major move that
+          # the guard refuses; scripts/probe-dalek-backend.py checks the built rlib). The fix, 5.1.0, needs ed25519-dalek 3, a semver-major move that
           # citrate-wallet-core at the pinned chain rev has not made. EXPIRES 2027-02-28 (added
           # 2026-11-29). The guard fails CI on a 5.0.x row, an unpinned or nightly toolchain, a
           # build setting that compiles that backend, or after that day. Tracking: #1042.
           python3 scripts/check-dalek-avx512.py --self-test
           python3 scripts/check-dalek-avx512.py
+          # Second layer, independent of reading the files: build curve25519-dalek 4.x with this
+          # job's toolchain, config and environment and fail if its rlib holds the IFMA backend
+          # (or its build script saw a nightly compiler). The self-test forces the backend on.
+          python3 scripts/probe-dalek-backend.py --self-test
+          python3 scripts/probe-dalek-backend.py
           cargo audit --ignore RUSTSEC-2025-0055 \
             --ignore RUSTSEC-2026-0367 --ignore RUSTSEC-2026-0368 --ignore RUSTSEC-2026-0369 \
             --ignore RUSTSEC-2026-0429 --ignore RUSTSEC-2026-0545 --ignore RUSTSEC-2026-0548 \
