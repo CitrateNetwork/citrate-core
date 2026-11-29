@@ -635,6 +635,9 @@ export function AgentChat({ store, s }: { store: Store; s: AppState }) {
         aria-live="polite"
         aria-busy={streamingNow}
         aria-label="Conversation with Hermes"
+        // A wheel or touch by the member ends the jump window at once: they are reading again.
+        onWheel={() => { jumping.current = 0; }}
+        onTouchStart={() => { jumping.current = 0; }}
         onScroll={(e) => {
           const at = Date.now() < jumping.current || shouldFollow(e.currentTarget);
           follow.current = at;

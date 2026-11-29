@@ -241,6 +241,19 @@ describe("L4-WP14: Jump to latest", () => {
     expect(l.top()).toBe(2300);
   });
 
+  it("a_wheel_during_the_jump_lets_the_member_read_again", () => {
+    render();
+    const l = layout();
+    l.scrollAt(900);
+    stream("one");
+    act(() => jumpBtn()!.click());
+    act(() => {
+      l.el.dispatchEvent(new WheelEvent("wheel", { bubbles: true }));
+    });
+    l.scrollAt(700);
+    expect(jumpBtn()).not.toBeNull();
+  });
+
   it("reduced_motion_scrolls_instant", () => {
     vi.stubGlobal("matchMedia", (q: string) => ({ matches: q === "(prefers-reduced-motion: reduce)" }));
     render();
