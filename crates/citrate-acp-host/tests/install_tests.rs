@@ -695,3 +695,39 @@ fn the_preload_keeps_the_pinned_node_off_the_homes_global_module_folders() {
     assert_eq!(with, "MODULE_NOT_FOUND,MODULE_NOT_FOUND child=MODULE_NOT_FOUND");
     unseal_for_cleanup(&d);
 }
+
+// Fix round, self-review (security pass).
+
+#[test]
+fn a_hard_link_in_a_staged_tree_is_refused_and_its_other_name_is_left_alone() {
+    // Sealing changes the mode through the inode, so a hard link in a package would make Core
+    // chmod a file outside the install folder.
+    let d = tmp("seal-hardlink");
+    let outside = d.join("outside.txt");
+    std::fs::write(&outside, b"keep").expect("outside");
+    set_mode(&outside, 0o644);
+    let layout = InstallLayout::new(&d);
+    let dir = layout.agent_dir("goose", "1.61.1").expect("dir");
+    let s = layout.begin(&dir).expect("begin");
+    std::fs::hard_link(&outside, s.path().join("inner.txt")).expect("hard link");
+    let e = s.commit().unwrap_err();
+    assert!(e.contains("hard link"), "{e}");
+    assert_eq!(mode(&outside), 0o644, "the other name's mode is untouched");
+    assert!(!dir.exists());
+    unseal_for_cleanup(&d);
+}
+
+#[test]
+fn a_crashed_removal_does_not_block_the_next_one() {
+    let d = tmp("remove-twice");
+    let layout = InstallLayout::new(&d);
+    let dir = layout.agent_dir("goose", "1.61.1").expect("dir");
+    let leftover = layout
+        .root()
+        .join(format!(".staging/removing-agents-goose-1.61.1-{}", std::process::id()));
+    std::fs::create_dir_all(leftover.join("x")).expect("leftover");
+    layout.begin(&dir).expect("begin").commit().expect("commit");
+    layout.remove(&dir).expect("remove despite a leftover");
+    assert!(!dir.exists());
+    unseal_for_cleanup(&d);
+}

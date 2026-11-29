@@ -696,11 +696,11 @@ fn node_variables_from_the_lock_row_are_refused_for_a_node_agent() {
     // P3: NODE_OPTIONS, NODE_PATH and every other NODE_* name would steer the pinned runtime.
     let fx = Fx::new();
     let inst = install_agent(&fx, "claude", b"// entry\n");
-    for k in ["NODE_OPTIONS", "NODE_PATH", "node_extra_ca_certs"] {
+    for (k, val) in [("NODE_OPTIONS", "/tmp/x"), ("NODE_PATH", "/tmp/x"), ("node_extra_ca_certs", "/tmp/x"), ("NODE_OPTIONS", "")] {
         let mut v: Value = serde_json::from_str(AGENTS_LOCK_JSON).unwrap();
         for a in v["agents"].as_array_mut().unwrap() {
             if a["id"] == "claude" {
-                a["launch"]["env"] = json!({ k: "/tmp/x" });
+                a["launch"]["env"] = json!({ k: val });
             }
         }
         let e = prepare_launch(&fx.homes(), "claude", &inst, &v.to_string(), inherited().into_iter(), None).unwrap_err();
