@@ -234,20 +234,29 @@ pub fn parse_sha256(hex_str: &str) -> Result<[u8; 32], String> {
         .map_err(|_| format!("not a sha256: {hex_str:?}"))
 }
 
+/// A bare or relative command would be resolved through PATH or the spawn folder, not the file
+/// the pin was checked against: refused.
+fn check_absolute(spec: &AgentSpec) -> Result<(), String> {
+    if spec.command.is_absolute() {
+        return Ok(());
+    }
+    Err(format!(
+        "{}: the agent command must be an absolute path, not {}; not started",
+        spec.id,
+        spec.command.display()
+    ))
+}
+
 /// The file a launch actually runs that the pin must cover. A native agent (no runtime): the
 /// command itself. An interpreter launch: the command must be the pinned runtime, followed by
-/// `--require <preload>` when the runtime has a pinned preload, then (absolute) the pinned file. Anything else is refused, so a valid pin for one file can
-/// never vouch for a launch that runs another, and no interpreter runs unpinned.
+/// `--require <preload>` when the runtime has a pinned preload, then (absolute) the pinned file.
+/// The command must be absolute. Anything else is refused, so a valid pin for one file can never
+/// vouch for a launch that runs another, and no interpreter named on the command line runs
+/// unpinned. Not covered here: a native pinned file that is a `#!` script runs the interpreter its
+/// first line names, which is not pinned; native agents ship as executables from their pinned
+/// archives, and the installer (WP13) must refuse a script there.
 pub fn check_binding(spec: &AgentSpec) -> Result<(), String> {
-    // A bare or relative command would be resolved through PATH or the spawn folder, not the
-    // file the pin was checked against.
-    if !spec.command.is_absolute() {
-        return Err(format!(
-            "{}: the agent command must be an absolute path, not {}; not started",
-            spec.id,
-            spec.command.display()
-        ));
-    }
+    check_absolute(spec)?;
     let canon = |p: &Path| std::fs::canonicalize(p).ok();
     let same = |a: &Path, b: &Path| canon(a).is_some() && canon(a) == canon(b);
     let Some(rt) = &spec.runtime else {
@@ -314,6 +323,7 @@ fn check_hash(id: &str, what: &str, path: &Path, want: &[u8; 32]) -> Result<(), 
 /// Refuses unless `spec.pinned_file` hashes to `spec.sha256`, the runtime and its preload (if any)
 /// hash to their pins, and the launch runs exactly those files ([`check_binding`]). Each reason names both values.
 pub fn verify_pin(spec: &AgentSpec) -> Result<(), String> {
+    check_absolute(spec)?;
     check_hash(&spec.id, "pinned file", &spec.pinned_file, &spec.sha256)?;
     if let Some(rt) = &spec.runtime {
         check_hash(

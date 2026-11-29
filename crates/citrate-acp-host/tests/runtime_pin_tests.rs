@@ -327,8 +327,15 @@ fn loader_and_runtime_variables_are_refused_at_launch() {
     });
     let ours = format!("--require \"{}\"", pre.display());
     assert!(process::check_loader_env(&with_pre, &[("NODE_OPTIONS".into(), ours.clone())]).is_ok());
-    assert!(process::check_loader_env(&with_pre, &[("NODE_OPTIONS".into(), format!("{ours} --inspect"))]).is_err());
-    assert!(process::check_loader_env(&spec, &[("NODE_OPTIONS".into(), ours)]).is_err(), "no preload pinned, no NODE_OPTIONS");
+    assert!(process::check_loader_env(
+        &with_pre,
+        &[("NODE_OPTIONS".into(), format!("{ours} --inspect"))]
+    )
+    .is_err());
+    assert!(
+        process::check_loader_env(&spec, &[("NODE_OPTIONS".into(), ours)]).is_err(),
+        "no preload pinned, no NODE_OPTIONS"
+    );
 }
 
 /// P3-3: a lock path with a backslash is refused (a path escape on a future Windows row).
@@ -339,5 +346,7 @@ fn lock_paths_with_backslashes_are_refused() {
    {"platform":"linux-x86_64","url":"https://example.invalid/x","sha256":"00","binary_sha256":"2f822d544601dfff107f57d945b649d15c5bf6302595735a6bd9cdc7ee9669bd"}]}],
  "agents":[{"id":"a","version":"1","runtime":"node","entry":{"path":"dist\\..\\..\\x.js","sha256":"2f822d544601dfff107f57d945b649d15c5bf6302595735a6bd9cdc7ee9669bd"},"launch":{"cmd":"x"}}]}"#;
     assert!(locked_launch(lock, "a").unwrap_err().contains("entry.path"));
-    assert!(locked_runtime(lock, "node", "linux-x86_64").unwrap_err().contains("binary"));
+    assert!(locked_runtime(lock, "node", "linux-x86_64")
+        .unwrap_err()
+        .contains("binary"));
 }
