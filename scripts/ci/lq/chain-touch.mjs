@@ -1004,7 +1004,7 @@ async function eventContext(env) {
   const ev = JSON.parse(fs.readFileSync(env.GITHUB_EVENT_PATH, "utf8"));
   const gh = api(env);
   let pr, base;
-  if (name === "pull_request" || name === "pull_request_review") {
+  if (name === "pull_request" || name === "pull_request_target" || name === "pull_request_review") {
     pr = ev.pull_request;
     base = pr?.base?.sha;
   } else if (name === "merge_group") {
@@ -1163,6 +1163,12 @@ async function main(argv) {
     Object.assign(ctx, { branch: ev.branch, labels: ev.labels, headSha: ev.headSha, reviews: ev.reviews, checkRuns: ev.checkRuns, workflowRuns: ev.workflowRuns, prNumber: ev.prNumber, defaultBranch: ev.defaultBranch, repo: ev.repo, prCreatedAt: ev.prCreatedAt, prHistory: ev.prHistory, base: o.base || ev.base });
   }
   if (!ctx.base) throw new UsageError("check needs --base <ref> (or --from-event)");
+  // pull_request_target (LQ-WP19 part 2): the judged commit is the head the workflow fetched; it must
+  // still be the PR's head (a newer push has its own run).
+  if (o.fromEvent && process.env.GITHUB_EVENT_NAME === "pull_request_target" && o.head) {
+    const judged = execFileSync("git", ["rev-parse", "--verify", `${o.head}^{commit}`], { cwd: o.root || process.cwd(), encoding: "utf8" }).trim();
+    if (judged !== ctx.headSha) throw new Error(`the judged commit ${judged.slice(0, 12)} is not the PR head ${clean(String(ctx.headSha)).slice(0, 12)}; the newer event re-runs (fail closed)`);
+  }
   const r = await runCheck(ctx);
   console.log(`lq / chain-touch: base ${r.base.slice(0, 12)} head ${r.head.slice(0, 12)} branch ${clean(ctx.branch || "(none)")} labels [${(ctx.labels || []).map(clean).join(", ")}]`);
   console.log(`  changed files: ${(r.files || []).length}; class C: ${r.classC.length ? r.classC.map((c) => clean(c.path)).join(", ") : "none"}`);

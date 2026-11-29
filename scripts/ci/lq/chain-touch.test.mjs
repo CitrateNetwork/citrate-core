@@ -850,7 +850,7 @@ describe("lq-chain-touch.yml (agentic-actions-auditor: untrusted PR metadata)", 
     expect(body).not.toMatch(/npm |npx |cache|upload-artifact|download-artifact|--self-test/);
   });
   it("the head's --self-test runs in its own pull_request workflow with contents: read only", () => {
-    const st = fs.readFileSync(path.join(repo, ".github", "workflows", "lq-chain-touch-selftest.yml"), "utf8");
+    const st = fs.readFileSync(path.join(repo, ".github", "workflows", "lq-chain-touch-selftest.yml"), "utf8").split("\n").filter((l) => !/^\s*#/.test(l)).join("\n");
     expect(st).toMatch(/^\s{2}pull_request:/m);
     expect(st).not.toMatch(/pull_request_target|secrets\.|:\s*write\b/);
     expect(st).toMatch(/name: lq \/ chain-touch self-test\n/);
@@ -909,7 +909,9 @@ describe("lq-chain-touch.yml (agentic-actions-auditor: untrusted PR metadata)", 
     const [enforceId, eb] = enforce[0];
     expect(eb).not.toMatch(/--self-test/);
     expect([...eb.matchAll(/\bnode\s+(\S+)/g)].map((m) => m[1])).toEqual(['"$RUNNER_TEMP/chain-touch.mjs"']);
-    const self = Object.entries(jobs).filter(([id, b]) => id !== enforceId && /node scripts\/ci\/lq\/chain-touch\.mjs --self-test/.test(b));
+    // LQ-WP19 part 2: the self-test is in its own pull_request workflow, not next to the judge.
+    const selfJobs = workflowJobs(fs.readFileSync(path.join(repo, ".github", "workflows", "lq-chain-touch-selftest.yml"), "utf8"));
+    const self = Object.entries(selfJobs).filter(([id, b]) => /node scripts\/ci\/lq\/chain-touch\.mjs --self-test/.test(b));
     expect(self.length).toBe(1);
     const [selfId, sb] = self[0];
     expect(sb).not.toMatch(/GH_TOKEN|github\.token/);
