@@ -145,4 +145,16 @@ describe("setup progress", () => {
     expect(ctx.now).toBe(42);
     expect(ctx.slices["l3.setup"]).toBeDefined();
   });
+  it("a_prerequisite_in_another_setup_is_named_when_evaluated_over_the_full_list", () => {
+    const r = createSetupRegistry();
+    r.register(card("node-synced", { setup: "first-run", order: 1, progress: () => todo("local node RPC") }));
+    r.register(card("pick-rpc", { setup: "first-run", order: 2, highControlOnly: true, progress: () => done("rpc settings") }));
+    r.register(card("first-deploy", { setup: "build", order: 3, requires: ["node-synced"], progress: () => todo("deploy records") }));
+    r.register(card("verify-deploy", { setup: "build", order: 4, requires: ["pick-rpc"], progress: () => todo("deploy records") }));
+    const out = evaluateCards(r.list("build"), ctxFor(), r.list());
+    expect(out.get("first-deploy")).toEqual({ status: "blocked", detail: 'Finish "Card node-synced" first.', source: "deploy records", pct: null });
+    expect(out.get("verify-deploy")?.status).toBe("todo");
+    expect([...out.keys()]).toEqual(["first-deploy", "verify-deploy"]);
+    expect(setupCount(r.list("build"), ctxFor(), r.list())).toEqual({ done: 0, total: 2 });
+  });
 });

@@ -1,0 +1,217 @@
+# created: 2026-11-29 | branch: feat/v60-l0-wp01j-mcp-mirror-weekly
+# author: Larry Klosowski (L0 lane, L0-WP01j seam for L6-WP08 step 2; Claude Opus 5.5)
+# status: active
+#
+# mcp mirror (L6-WP08 step 2, planset v060 lanes/L6_CONNECTIONS_MARKETPLACE.md): once a week, run
+# the L6-WP08b builder (tools/mcp-mirror/build.mjs) against the official MCP Registry and the
+# reviewed overlay (tools/mcp-mirror/curation.json), and open a PR that updates the UNSIGNED
+# document and its human diff under tools/mcp-mirror/unsigned/.
+#
+# Data source (Rule 7): GET https://registry.modelcontextprotocol.io/v0.1/servers (read by the
+# builder), tools/mcp-mirror/curation.json, and the last merged document in
+# tools/mcp-mirror/unsigned/ (the previous sequence and the diff base).
+#
+# This workflow never signs. It reads no secret and has no key. The owner reviews the PR, merges
+# it, signs the merged document offline with the catalog key (subregistry domain
+# citrate-mcp-subregistry-v1), and uploads it with its .minisig to the CDN (docs/MCP_MARKETPLACE.md).
+#
+# Least privilege: no permission at the top level. `build` runs repo code and reads the registry
+# (untrusted input) with a read-only token. `propose` holds the only write token (contents and
+# pull-requests: push one new branch, open one PR, close the bot's earlier mirror PRs); it runs no
+# repo code, only git, gh and jq on the checked artifact. Triggers are schedule and manual dispatch
+# only, so no PR-controlled code ever runs here.
+#
+# Two GitHub limits the reviewer should know (owner items, never worked around here):
+# - The repository setting "Allow GitHub Actions to create and approve pull requests" must be on
+#   for `gh pr create` to succeed with this token. While it is off, the branch is still pushed and
+#   the job fails with the compare link in its summary, so a maintainer can open the PR by hand.
+# - Events made with this token do not start other workflows, so the required checks do not run on
+#   the bot's PR until a maintainer closes and reopens it (or pushes to it).
+name: mcp mirror
+
+on:
+  schedule:
+    # Mondays 06:17 UTC. The builder issues a document valid for 14 days, so a weekly run leaves
+    # a week to review and sign before the published one expires.
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: mcp-mirror
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: mcp mirror build (unsigned)
+    # Only main's builder and overlay (a dispatch from another branch builds nothing).
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    outputs:
+      sequence: ${{ steps.build.outputs.sequence }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+      - name: Build the unsigned document and the diff
+        id: build
+        run: |
+          set -euo pipefail
+          prev=tools/mcp-mirror/unsigned/mcp-subregistry.json
+          out="$RUNNER_TEMP/mirror"
+          if [ -f "$prev" ]; then
+            last=$(jq -er '.sequence | select(type == "number" and . >= 0 and . == floor)' "$prev")
+            seq=$((last + 1))
+            node tools/mcp-mirror/build.mjs --sequence "$seq" --out "$out" --previous "$prev"
+          else
+            # The first document: nothing has been merged or signed yet.
+            seq=1
+            node tools/mcp-mirror/build.mjs --sequence "$seq" --out "$out"
+          fi
+          echo "sequence=$seq" >>"$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: mcp-mirror
+          path: ${{ runner.temp }}/mirror/
+          if-no-files-found: error
+          retention-days: 14
+
+  propose:
+    name: mcp mirror propose (diff PR)
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: mcp-mirror
+          path: ${{ runner.temp }}/mirror
+      - name: Check the artifact (the unsigned document and the diff, nothing else)
+        env:
+          SEQ: ${{ needs.build.outputs.sequence }}
+        run: |
+          set -euo pipefail
+          [[ "$SEQ" =~ ^[0-9]{1,15}$ ]] || { echo "::error::bad sequence"; exit 1; }
+          dir="$RUNNER_TEMP/mirror"
+          names=$(cd "$dir" && find . -mindepth 1 -printf '%P\n' | LC_ALL=C sort | tr '\n' ' ')
+          if [ "$names" != "mcp-subregistry.diff.txt mcp-subregistry.json " ]; then
+            echo "::error::unexpected artifact contents"; exit 1
+          fi
+          # The verifier's cap (2 MiB) and a bound on the diff.
+          [ "$(stat -c %s "$dir/mcp-subregistry.json")" -le 2097152 ] || { echo "::error::document too large"; exit 1; }
+          [ "$(stat -c %s "$dir/mcp-subregistry.diff.txt")" -le 1048576 ] || { echo "::error::diff too large"; exit 1; }
+          jq -e --argjson seq "$SEQ" '.schema == 1 and .sequence == $seq and (.servers | type == "array")' \
+            "$dir/mcp-subregistry.json" >/dev/null || { echo "::error::not an unsigned v1 document"; exit 1; }
+          # Never a signature: no signature comment line in either file.
+          if grep -qE '^(untrusted|trusted) comment:' "$dir/mcp-subregistry.json" "$dir/mcp-subregistry.diff.txt"; then
+            echo "::error::the artifact holds signature material; this workflow never signs"; exit 1
+          fi
+      - name: Push a branch and open the diff PR
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SEQ: ${{ needs.build.outputs.sequence }}
+          REPO: ${{ github.repository }}
+          RUN_NUMBER: ${{ github.run_number }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+          SERVER_URL: ${{ github.server_url }}
+        run: |
+          set -euo pipefail
+          [[ "$SEQ" =~ ^[0-9]{1,15}$ ]] || exit 1
+          [[ "$RUN_NUMBER" =~ ^[0-9]{1,12}$ ]] || exit 1
+          [[ "$RUN_ATTEMPT" =~ ^[0-9]{1,4}$ ]] || exit 1
+          prefix="feat/v60-l6-wp08-mirror-"
+          bot_email="41898282+github-actions[bot]@users.noreply.github.com"
+          dest=tools/mcp-mirror/unsigned
+          gh auth setup-git
+          # The sequence must still be one past main's document: a mirror PR merged while this run
+          # was building would otherwise leave two PRs with the same sequence.
+          git fetch -q --depth=1 origin main
+          if main_doc=$(git show "FETCH_HEAD:$dest/mcp-subregistry.json" 2>/dev/null); then
+            main_seq=$(jq -er '.sequence' <<<"$main_doc")
+          else
+            main_seq=0
+          fi
+          if [ "$SEQ" -ne $((main_seq + 1)) ]; then
+            echo "::error::main moved to sequence $main_seq while this run built $SEQ; run it again"; exit 1
+          fi
+          # Delete the bot's earlier mirror branches that have no open PR (left when a PR could not
+          # be opened). Only branches whose tip the bot itself committed are touched.
+          prune_branches() {
+            git ls-remote --heads origin "refs/heads/${prefix}*" | while read -r sha ref; do
+              b=${ref#refs/heads/}
+              [ "$b" = "$branch" ] && continue
+              [[ "$b" =~ ^feat/v60-l6-wp08-mirror-[0-9]{8}-r[0-9]+-a[0-9]+$ ]] || continue
+              open=$(gh pr list --repo "$REPO" --state open --head "$b" --json number --jq 'length')
+              [ "$open" = 0 ] || continue
+              who=$(gh api "repos/$REPO/commits/$sha" --jq '[.commit.author.email, .commit.committer.email] | join(" ")')
+              [ "$who" = "$bot_email $bot_email" ] || continue
+              git push -q origin --delete "$b" || echo "::warning::could not delete stale branch $b"
+            done
+          }
+          mkdir -p "$dest"
+          cp "$RUNNER_TEMP/mirror/mcp-subregistry.json" "$RUNNER_TEMP/mirror/mcp-subregistry.diff.txt" "$dest/"
+          # An L6 lane branch: lane-guard checks the PR changes only L6's tools/mcp-mirror/ files.
+          # The attempt is in the name so "re-run" pushes a new branch instead of failing.
+          branch="${prefix}$(date -u +%Y%m%d)-r$RUN_NUMBER-a$RUN_ATTEMPT"
+          git config user.name "github-actions[bot]"
+          git config user.email "$bot_email"
+          git switch -c "$branch"
+          # Always a change: the sequence and issued_at move on every run.
+          git add -- "$dest/mcp-subregistry.json" "$dest/mcp-subregistry.diff.txt"
+          git commit -q -s -m "AR-L6-WP08: MCP subregistry mirror, sequence $SEQ (unsigned)" \
+            -m "Built by the weekly mcp mirror workflow from the official MCP Registry and tools/mcp-mirror/curation.json. Not signed: the owner signs the merged document offline with the catalog key."
+          git push -q origin "$branch"
+          body="$RUNNER_TEMP/body.md"
+          {
+            echo "Weekly MCP subregistry mirror (L6-WP08 step 2), sequence $SEQ. **Unsigned.**"
+            echo
+            echo "Data source (Rule 7): \`GET https://registry.modelcontextprotocol.io/v0.1/servers\`, \`tools/mcp-mirror/curation.json\`, and the last merged \`tools/mcp-mirror/unsigned/mcp-subregistry.json\`."
+            echo
+            echo "Owner steps after review and merge: sign \`tools/mcp-mirror/unsigned/mcp-subregistry.json\` offline with the catalog key (trusted comment \`citrate-mcp-subregistry-v1\`), upload it and its \`.minisig\` to \`downloads/store/v1/\` on the CDN, then flush the CDN. The app refuses a document whose sequence is lower than the last one it accepted."
+            echo
+            echo "Checks: events from the workflow token do not start other workflows. Close and reopen this PR to run the required checks."
+            echo
+            echo "Diff (first 200 lines, at most 60000 bytes; the full diff is \`tools/mcp-mirror/unsigned/mcp-subregistry.diff.txt\`):"
+            echo
+            echo '~~~~text'
+            head -n 200 "$dest/mcp-subregistry.diff.txt" | head -c 60000 | tr -d '`~'
+            echo
+            echo '~~~~'
+          } >"$body"
+          if ! url=$(gh pr create --repo "$REPO" --base main --head "$branch" \
+            --title "AR-L6-WP08: MCP subregistry mirror, sequence $SEQ (unsigned)" --body-file "$body"); then
+            {
+              echo "The branch \`$branch\` is pushed, but the PR could not be opened (see the log above; while the"
+              echo "repository setting \"Allow GitHub Actions to create and approve pull requests\" is off, this token may not)."
+              echo "Open it by hand: $SERVER_URL/$REPO/compare/main...$branch"
+            } >>"$GITHUB_STEP_SUMMARY"
+            prune_branches || echo "::warning::stale branch cleanup failed"
+            echo "::error::gh pr create failed; the compare link is in the job summary"
+            exit 1
+          fi
+          echo "Opened $url" >>"$GITHUB_STEP_SUMMARY"
+          # Close the bot's earlier mirror PRs: only the newest unsigned document is reviewed.
+          gh pr list --repo "$REPO" --state open --limit 100 --json number,headRefName,author \
+            | jq -r --arg keep "$branch" --arg prefix "$prefix" '.[]
+                | select(.headRefName | startswith($prefix))
+                | select(.headRefName != $keep)
+                | select(.author.is_bot == true and (.author.login | test("^(app/)?github-actions(\\[bot\\])?$")))
+                | .number' \
+            | while read -r n; do
+                [[ "$n" =~ ^[0-9]+$ ]] || continue
+                gh pr close "$n" --repo "$REPO" --delete-branch --comment "Superseded by $url."
+              done
+          prune_branches || echo "::warning::stale branch cleanup failed"
