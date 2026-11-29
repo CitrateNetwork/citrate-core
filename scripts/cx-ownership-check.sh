@@ -250,6 +250,29 @@ selftest() {
   check fail l0 src/shell/PlaceView.tsx
   check pass l0 src/shell/routes/registry.ts     # the registry stays L0
   check fail l3 src/shell/routes/l6.tsx          # a lane route file is its own lane's
+  # L0-WP01m (seam for L3-WP09): the tests of L3's route table and PlaceView, and the Hermes
+  # surfaces L3 moves under Agent and Settings, are L3's; HermesLearn.tsx stays unclaimed (L5's per
+  # the L8 lane file 2.2), and the L0 route registry and its tests stay L0's.
+  check pass l3 src/shell/places.test.ts
+  check pass l3 src/shell/places.v060.test.ts A
+  check pass l3 src/shell/placeView.render.test.tsx
+  check pass l3 src/shell/placeView.settingsSections.test.tsx
+  check pass l3 src/shell/placeView.controlsWeb.test.tsx
+  check pass l3 src/surfaces/hermes/HermesControls.tsx
+  check pass l3 src/surfaces/hermes/ControlsPanel.tsx
+  check pass l3 src/surfaces/hermes/controlsPanel.test.tsx
+  check pass l3 src/surfaces/hermes/hermesWork.test.tsx
+  check pass l3 src/surfaces/hermes/HermesWork.tsx
+  check pass l3 src/surfaces/hermes/ControlsRecords.tsx
+  check pass l3 src/surfaces/hermes/controlsRecords.test.tsx
+  check pass l3 src/surfaces/hermes/HermesSetupCard.tsx
+  check fail l0 src/shell/places.test.ts         # moved to L3: L0 no longer edits it
+  check fail l4 src/shell/placeView.render.test.tsx
+  check fail l3 src/surfaces/hermes/HermesLearn.tsx
+  check fail l3 src/surfaces/hermes/hermesLearn.test.tsx # L8-WP16 edits it; Agent > Learn is L5's
+  check fail l3 src/shell/routes/registry.test.ts
+  check fail l3 src/shell/routes/bootstrap.test.tsx
+  check fail l3 fixtures/seams/routes-resolve.a826e441.json
   check fail l0 src-tauri/addresses/40204.json   # frozen: no lane branch may touch it
   check fail l1 .agentile/v60-ownership.map      # only L0 edits the map
   check pass l0 .agentile/v60-seams.allow        # the seam allowlist is L0's (fallback row)

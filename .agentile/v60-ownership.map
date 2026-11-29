@@ -280,6 +280,27 @@ l3 src-tauri/src/notify*.rs
 l3 src-tauri/src/tray*.rs
 l3 src-tauri/src/session_unlock*.rs
 l3 src-tauri/src/sensitive_gc*.rs
+# L0-WP01m (seam for L3-WP09, four places and the route table): L3 owns places.ts and PlaceView.tsx
+# since L0-WP08 (lanes/L0_INTEGRATION_SEAMS.md 5, L0-WP08 "ownership to L3 in the map after merge"),
+# so the tests of that table and view are L3's too, including the new places.v060.test.ts. The
+# Hermes surfaces: the L2 lane file 2.2 names L3 for ControlsPanel.tsx and L3-WP04 makes
+# HermesSetupCard a setup card; HermesControls, ControlsRecords and HermesWork (and their tests) are
+# L0's judgment, since no lane file names them and L3-WP09/WP10 re-point their routes (Controls
+# becomes Settings > Agent). Every path here was unclaimed (fallback L0). HermesLearn.tsx and its
+# test stay unclaimed: the L8 lane file 2.2 names L5 for Agent > Learn, and L8-WP16 edits the test.
+# The L0 route
+# registry, its tests (SEAM-ROUTES-REG) and the SEAM-ROUTES fixtures stay L0's (L0-WP02 rule:
+# their updates go through an L0 PR that says why).
+l3 src/shell/places*.test.ts
+l3 src/shell/placeView*.test.tsx
+l3 src/surfaces/hermes/HermesControls.tsx
+l3 src/surfaces/hermes/ControlsPanel.tsx
+l3 src/surfaces/hermes/controlsPanel.test.tsx
+l3 src/surfaces/hermes/ControlsRecords.tsx
+l3 src/surfaces/hermes/controlsRecords.test.tsx
+l3 src/surfaces/hermes/HermesWork.tsx
+l3 src/surfaces/hermes/hermesWork.test.tsx
+l3 src/surfaces/hermes/HermesSetupCard.tsx
 
 # --- L4 Conversations (L4 section 2.1; cx s3 groups rows). comms.rs: MsgView, RosterEntry,
 # groups_messages, groups_roster. ---
