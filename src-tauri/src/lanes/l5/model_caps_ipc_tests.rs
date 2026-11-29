@@ -69,7 +69,10 @@ fn list_covers_local_cloud_registry() {
     let gemma = &all[0];
     assert_eq!(gemma.caps.text, CapState::Yes);
     assert!(gemma.usable.text, "served text is usable");
-    assert!(!gemma.usable.vision, "no projector served: vision is not usable");
+    assert!(
+        !gemma.usable.vision,
+        "no projector served: vision is not usable"
+    );
     assert_eq!(gemma.context.served_tokens, Some(8192));
     // The same weights, not served: nothing is usable yet.
     assert!(!all[1].usable.text);
@@ -77,9 +80,15 @@ fn list_covers_local_cloud_registry() {
     // The connected provider's listed model says text.
     assert_eq!(all[2].caps.text, CapState::Yes);
     // A registry entry stores a name, owner and CID only: no capability is claimed for it.
-    assert!(all[3].evidence.values().all(|e| e.iter().all(|ev| !ev.detail.is_empty())));
+    assert!(all[3]
+        .evidence
+        .values()
+        .all(|e| e.iter().all(|ev| !ev.detail.is_empty())));
     assert_eq!(all[3].caps.text, CapState::Unknown);
-    assert_eq!(cloud_id(&ProviderId::Vendor(Vendor::OpenAi), "gpt-4.1"), "cloud:openai:gpt-4.1");
+    assert_eq!(
+        cloud_id(&ProviderId::Vendor(Vendor::OpenAi), "gpt-4.1"),
+        "cloud:openai:gpt-4.1"
+    );
 }
 
 #[test]
@@ -99,11 +108,20 @@ fn a_served_projector_makes_vision_usable() {
 #[test]
 fn get_unknown_id_is_an_error() {
     let s = sources();
-    for id in ["", "local:nope.gguf", "cloud:openai:none", "registry:0xdef", "bundled:x"] {
+    for id in [
+        "",
+        "local:nope.gguf",
+        "cloud:openai:none",
+        "registry:0xdef",
+        "bundled:x",
+    ] {
         let err = get(&s, id).expect_err("unknown");
         assert!(err.contains("no model"), "{id}: {err}");
     }
-    assert_eq!(get(&s, "registry:0xabc").expect("known").origin, ModelOrigin::Registry);
+    assert_eq!(
+        get(&s, "registry:0xabc").expect("known").origin,
+        ModelOrigin::Registry
+    );
 }
 
 #[test]
@@ -122,6 +140,9 @@ fn event_fires_after_select_and_companion() {
     let cmds = include_str!("../../commands/l5.rs");
     for c in ["model_capabilities_list", "model_capabilities_get"] {
         assert!(perms.contains(&format!("\"{c}\"")), "{c}");
-        assert!(cmds.contains(&format!("lanes::l5::model_caps_ipc::{c},")), "{c}");
+        assert!(
+            cmds.contains(&format!("lanes::l5::model_caps_ipc::{c},")),
+            "{c}"
+        );
     }
 }

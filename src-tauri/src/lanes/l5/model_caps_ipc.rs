@@ -110,7 +110,11 @@ fn gather(app: &tauri::AppHandle) -> CapSources {
     let models_dir = app.path().app_data_dir().ok().map(|d| d.join("models"));
     let local = models_dir
         .as_deref()
-        .and_then(|d| crate::model_catalog::read_local_models(d).ok().map(|m| (d.to_path_buf(), m)))
+        .and_then(|d| {
+            crate::model_catalog::read_local_models(d)
+                .ok()
+                .map(|m| (d.to_path_buf(), m))
+        })
         .map(|(dir, models)| {
             models
                 .into_iter()
