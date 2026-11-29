@@ -139,6 +139,14 @@ describe("CODEOWNERS is generated from the v60 ownership map", () => {
     expect(() => parseMap("#! reviewers * @o/t\ncreate:l11 src/a.ts\n")).toThrow();
   });
 
+  // One subshell per map row (about 470 per run) made every lane-guard case here slow enough to
+  // pass vitest's 5 s timeout on a loaded runner: 24 of 24 runs at 8 in parallel on the build host.
+  it("the checker converts the map's globs without a subshell per row", () => {
+    const src = read("scripts/cx-ownership-check.sh");
+    expect(src).not.toMatch(/\$\(\s*glob_to_ere\b/);
+    expect(src).toMatch(/^\s*glob_to_ere "\$pat"$/m);
+  });
+
   it("the ownership matcher selftest passes for the cx and v60 maps", () => {
     const out = execFileSync("bash", ["scripts/cx-ownership-check.sh", "--selftest"], { cwd: repo, encoding: "utf8" });
     expect(out).toContain("SELFTEST: PASS");

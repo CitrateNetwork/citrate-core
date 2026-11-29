@@ -48,6 +48,10 @@ use_map() { # cx | v60
 }
 
 # v60 globs follow CODEOWNERS: '**' spans '/', '*' and '?' stay inside one path segment.
+# Sets GLOB_ERE (no output): load_v60 converts every map row, and a $(...) per row forked one
+# subshell per row (about 470 per run, most of a lane-guard run's time; on a loaded CI runner
+# the lane-guard tests in scripts/codeowners.test.mjs ran past vitest's 5 s timeout).
+GLOB_ERE=""
 glob_to_ere() {
   local g="$1" re="" c i n=${#1}
   for ((i = 0; i < n; i++)); do
@@ -59,7 +63,7 @@ glob_to_ere() {
       *) re+="$c" ;;
     esac
   done
-  printf '%s' "$re"
+  GLOB_ERE="$re"
 }
 
 load_v60() {
@@ -71,10 +75,12 @@ load_v60() {
     # CODEOWNERS reads 'dir/' as the directory, this matcher as a literal path: refuse the form.
     [[ "$pat" == */ ]] && { echo "v60 map: glob '$pat' ends in '/'; write '${pat}**'" >&2; return 2; }
     if [[ "$l" == create:* ]]; then # seed grant: never an owner, see v60_may_create
-      V60_CREATE_LANES+=("${l#create:}"); V60_CREATE_RES+=("^$(glob_to_ere "$pat")\$")
+      glob_to_ere "$pat"
+      V60_CREATE_LANES+=("${l#create:}"); V60_CREATE_RES+=("^${GLOB_ERE}\$")
       continue
     fi
-    V60_LANES+=("$l"); V60_RES+=("^$(glob_to_ere "$pat")\$")
+    glob_to_ere "$pat"
+    V60_LANES+=("$l"); V60_RES+=("^${GLOB_ERE}\$")
   done < "$MAP"
 }
 
