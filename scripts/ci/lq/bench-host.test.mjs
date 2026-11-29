@@ -226,7 +226,7 @@ describe("review round 2", () => {
   const run = () => fs.readFileSync(path.join(here, "bench-host-run.sh"), "utf8");
   it("every child the run starts closes fd 9", () => {
     const r = run();
-    for (const re of [/cargo build --release --locked -p citrate-node --bin citrate\) 9>&- >/, /\(cd "\$W\/src-base\/tools\/citrate-bench" && cargo build --release --locked\) 9>&- >/,
+    for (const re of [/cargo build --release --locked -p citrate-node --bin citrate\) 9>&- >/, /\(cd "\$B\/src\/tools\/citrate-bench" && cargo build --release --locked\) 9>&- >/,
       /devnet 9>&- > "\$W\/node-\$tag\.log" 2>&1 &/, /"\$PY" "\$W\/bench-fund\.py" [^\n]* 9>&- >/, /"\$W\/citrate-bench" bench [^\n]*\\\n[^\n]*\\\n\s+9>&- >/]) expect(r, String(re)).toMatch(re);
   });
   it("the harness is re-hashed right before it starts, and the running node's bytes are hashed", () => {
@@ -275,7 +275,9 @@ describe("one fixed build path, so one rev gives one binary hash", () => {
     expect(r).toMatch(/fresh "\$arm"\n\s+\(cd "\$B\/src" && cargo build --release --locked -p citrate-node --bin citrate\)/);
     expect(r).toMatch(/fresh base\n\(cd "\$B\/src\/tools\/citrate-bench" && cargo build --release --locked\)/);
     // The fixed dir is removed after the builds and on every exit.
-    expect(r.slice(r.indexOf("on_exit() {"), r.indexOf("trap on_exit EXIT"))).toMatch(/rm -rf "\$B"/);
+    expect(r.slice(r.indexOf("on_exit() {"), r.indexOf("trap on_exit EXIT"))).toMatch(/\[ -z "\$HAVE_LOCK" \] \|\| rm -rf "\$B"/);
+    // Only after this run took the lock: a run refused by the lock never removes another run's build.
+    expect(r.indexOf("HAVE_LOCK=1")).toBeGreaterThan(r.indexOf("flock -n 9"));
   });
 
   it("bench-host.sh records the build path in the method, the one bench-ratchet.py knows", () => {
