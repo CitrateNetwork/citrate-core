@@ -9,7 +9,8 @@
 //
 // Production paths: src/** minus *.test.*; src-tauri/src, kit/src and components/src minus
 // *_tests.rs / tests.rs files, tests/ directories, #[cfg(test)] items and the files of modules
-// declared `#[cfg(test)] mod name;`. On those paths:
+// declared `#[cfg(test)] mod name;`. A file that a module declaration without #[cfg(test)] loads is
+// production whatever its name (`mod helper_tests;`, `#[path = "x_tests.rs"] mod x;`). On those paths:
 //
 //   Rule 1  No added line with a TODO, FIXME or XXX marker, todo!( or unimplemented!(. No new file,
 //           and no identifier declared or imported on an added line, whose name contains mock, stub
@@ -23,7 +24,9 @@
 //           status in its YAML frontmatter.
 //   Rule 7  Every registered command's function carries a `/// Data source: ...` doc line, except
 //           the commands grandfathered by name in the baseline (static-ratchets.baseline.json).
-//   Rule 8  Every crate root of a workspace member (src/lib.rs, src/main.rs, src/bin/*.rs) carries
+//   Rule 8  No added production line carries a lint attribute that lifts the deny
+//           (allow/expect/warn of clippy::unwrap_used, clippy::all or clippy::restriction).
+//           Every crate root of a workspace member (src/lib.rs, src/main.rs, src/bin/*.rs) carries
 //           #![cfg_attr(not(test), deny(clippy::unwrap_used))] (or a plain #![deny(...)]) as code,
 //           not in a comment; the five roots of LQ section 4.5 always, any other root unless it is
 //           grandfathered in the baseline. The count of .expect( calls on production lines never
@@ -258,10 +261,6 @@ function isRustTestFile(p) {
   return /(^|_)tests?\.rs$/.test(base) || /\/(tests|benches|examples)\//.test(p);
 }
 
-function isRustProd(p) {
-  return RUST_PROD_ROOTS.some((r) => p.startsWith(r)) && p.endsWith(".rs") && !isRustTestFile(p);
-}
-
 /** Rust files that are test code because a parent declares them `#[cfg(test)] mod name;`
  *  (optionally with #[path = "..."]), and every file under such a module's directory. Read
  *  line-anchored from the raw text, so a commented-out declaration does not count. */
@@ -272,12 +271,31 @@ function rustTestModuleFiles(t) {
   const decl = /^[ \t]*#\[cfg\(\s*(?:all\(\s*)?test\b[^\]]*\]\s*((?:#\[[^\]]*\]\s*)*)(?:pub(?:\([^)]*\))?\s+)?mod\s+([A-Za-z_]\w*)\s*;/gm;
   const files = new Set();
   const dirs = [];
+  const prod = new Set();
+  const anyDecl = /^([ \t]*(?:#\[[^\]]*\]\s*)*)(?:pub(?:\([^)]*\))?\s+)?mod\s+([A-Za-z_]\w*)\s*;/gm;
   for (const p of rs) {
     const text = t.read(p);
-    if (!text.includes("cfg(")) continue;
     const dir = path.posix.dirname(p);
     const base = path.posix.basename(p);
     const modDir = ["lib.rs", "main.rs", "mod.rs"].includes(base) ? dir : `${dir}/${base.slice(0, -3)}`;
+    // A module declared without #[cfg(test)] (on its own line or the attribute lines above it) and
+    // outside a #[cfg(test)] item is production code, whatever its file is named.
+    const lines = text.split("\n");
+    const testLines = rustTestLines(codeOnly(text, "rs"));
+    for (const m of text.matchAll(anyDecl)) {
+      const line = text.slice(0, m.index + m[1].length).split("\n").length;
+      if (testLines.has(line)) continue;
+      let attrs = m[1];
+      for (let k = line - 2; k >= 0 && /^\s*#\[/.test(lines[k]); k--) attrs = `${lines[k]}\n${attrs}`;
+      if (/#\[cfg\(\s*(?:all\(\s*)?test\b/.test(attrs)) continue;
+      const attr = /#\[\s*path\s*=\s*"([^"]+)"\s*\]/.exec(attrs);
+      if (attr) prod.add(path.posix.normalize(`${dir}/${attr[1]}`));
+      else {
+        prod.add(`${modDir}/${m[2]}.rs`);
+        prod.add(`${modDir}/${m[2]}/mod.rs`);
+      }
+    }
+    if (!text.includes("cfg(")) continue;
     for (const m of text.matchAll(decl)) {
       const attr = /#\[\s*path\s*=\s*"([^"]+)"\s*\]/.exec(m[1]);
       if (attr) {
@@ -290,15 +308,19 @@ function rustTestModuleFiles(t) {
     }
   }
   t.testModules = (f) => files.has(f) || dirs.some((d) => f.startsWith(d));
+  t.prodModules = (f) => prod.has(f);
   return t.testModules;
 }
 
 /** A Rust file that is test code by name, by directory, or by a #[cfg(test)] mod declaration. */
 function isRustTest(t, p) {
-  return isRustTestFile(p) || rustTestModuleFiles(t)(p);
+  const testModule = rustTestModuleFiles(t);
+  if (t.prodModules(p)) return false;
+  return isRustTestFile(p) || testModule(p);
 }
 
-const isProd = (t, p) => isTsProd(p) || (isRustProd(p) && !rustTestModuleFiles(t)(p));
+const isProd = (t, p) =>
+  isTsProd(p) || (RUST_PROD_ROOTS.some((r) => p.startsWith(r)) && p.endsWith(".rs") && !isRustTest(t, p));
 
 /** Workspace member directories from the root Cargo.toml (`dir/*` globs expanded from the tree). */
 function members(t) {
@@ -551,7 +573,10 @@ export function declaredIds(line, lang) {
   return [...new Set(ids)];
 }
 
-const safe = (s) => String(s).replace(/[\u0000-\u001f\u007f]/g, " ").slice(0, 160);
+// Text that came from the PR (lines, names, paths) is printed with control characters replaced,
+// so it can never start a line and so never forms a workflow command.
+const clean = (s) => String(s).replace(/[\u0000-\u001f\u007f\u2028\u2029]/g, " ");
+const safe = (s) => clean(s).slice(0, 160);
 
 const key = (f) => `${f.rule}\u0000${f.file}\u0000${f.msg}`;
 
@@ -564,7 +589,8 @@ function treeFindings(t, baseline) {
   // Rule 1 tripwire: the sim is reachable only through the bridge composition.
   const tsFiles = H.files.filter(isTsProd);
   H.load(tsFiles);
-  const specRe = /\b(import|export)\s+(type\s+)?[^;]*?\bfrom\s*(["'])([^"']+)\3|\bimport\(\s*(["'])([^"']+)\5\s*\)/g;
+  // Bounded, so a file with many `import` words and no `;` cannot make the scan quadratic.
+  const specRe = /\b(import|export)\s+(type\s+)?[^;]{0,4000}?\bfrom\s*(["'])([^"']{1,400})\3|\bimport\(\s*(["'])([^"']{1,400})\5\s*\)/g;
   for (const f of tsFiles) {
     if (f.startsWith(`${SIM_DIR}/`) || SIM_COMPOSITION.has(f)) continue;
     const text = H.read(f);
@@ -669,6 +695,9 @@ export function check({ root, base, head }) {
       if (marker) add("Rule 1", p, line, `${marker[1]} marker added: ${safe(text.trim())}`);
       const mac = /\b(todo|unimplemented)!\s*\(/.exec(c);
       if (mac) add("Rule 1", p, line, `${mac[1]}!( added: ${safe(text.trim())}`);
+      if (lang === "rs" && /\b(?:allow|expect|warn)\s*\([^)]*\bclippy::(?:unwrap_used|all|restriction)\b/.test(c)) {
+        add("Rule 8", p, line, `a lint attribute that lifts the unwrap deny was added: ${safe(text.trim())}`);
+      }
       if (!p.startsWith(`${SIM_DIR}/`)) {
         for (const id of declaredIds(c, lang)) {
           if (/mock|stub|fake/i.test(id)) add("Rule 1", p, line, `new identifier ${safe(id)} (mock, stub or fake) in a production path`);
@@ -713,16 +742,16 @@ function report({ findings, warnings, summary }) {
   const escProp = (s) => esc(s).replace(/:/g, "%3A").replace(/,/g, "%2C");
   for (const f of findings) {
     const where = f.line ? `${f.file}:${f.line}` : f.file;
-    console.log(`${f.rule}: ${safe(where)}: ${f.msg}`);
+    console.log(`${f.rule}: ${safe(where)}: ${clean(f.msg)}`);
     if (gh) {
-      const loc = f.line ? `file=${escProp(f.file)},line=${f.line},` : `file=${escProp(f.file)},`;
-      console.log(`::error ${loc}title=${escProp(`lq / ratchet (${f.rule})`)}::${esc(f.msg)}`);
+      const loc = f.line ? `file=${escProp(clean(f.file))},line=${f.line},` : `file=${escProp(clean(f.file))},`;
+      console.log(`::error ${loc}title=${escProp(`lq / ratchet (${f.rule})`)}::${esc(clean(f.msg))}`);
     }
   }
   for (const f of warnings) {
     const where = f.line ? `${f.file}:${f.line}` : f.file;
-    console.log(`warning (already at the base, not this change): ${f.rule}: ${safe(where)}: ${f.msg}`);
-    if (gh) console.log(`::warning title=${escProp(`lq / ratchet (${f.rule}, already at the base)`)}::${esc(`${where}: ${f.msg}`)}`);
+    console.log(`warning (already at the base, not this change): ${f.rule}: ${safe(where)}: ${clean(f.msg)}`);
+    if (gh) console.log(`::warning title=${escProp(`lq / ratchet (${f.rule}, already at the base)`)}::${esc(clean(`${where}: ${f.msg}`))}`);
   }
   const s = `commands ${summary.commands}, ACL ${summary.acl}, crate roots ${summary.crate_roots}, expect_used ${JSON.stringify(summary.expect_used)}`;
   if (findings.length) {

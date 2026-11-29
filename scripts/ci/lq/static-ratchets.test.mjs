@@ -198,6 +198,17 @@ describe("static-ratchets: Rule 1 (no TODOs, mocks or stubs in production paths)
     expect(r.code).toBe(0);
   });
 
+  it("treats a test-named file that a production mod declaration loads as production", () => {
+    const r = check((d) => {
+      edit(d, "src-tauri/src/lib.rs", (s) => `${s}mod helper_tests;\n#[path = "real_tests.rs"]\nmod real;\n`);
+      write(d, "src-tauri/src/helper_tests.rs", "pub fn h() {} // TODO\n");
+      write(d, "src-tauri/src/real_tests.rs", 'pub fn r() -> u8 {\n    "1".parse().expect("n")\n}\n');
+    });
+    expect(r.code).toBe(1);
+    expect(r.out).toMatch(/Rule 1.*src-tauri\/src\/helper_tests\.rs:1/);
+    expect(r.out).toMatch(/Rule 8.*src-tauri.*1 -> 2/);
+  });
+
   it("does not treat a commented-out #[cfg(test)] mod declaration as one", () => {
     const r = check((d) => {
       edit(d, "src-tauri/src/lib.rs", (s) => `${s}// #[cfg(test)] mod later;\nmod later;\n`);
@@ -306,6 +317,19 @@ describe("static-ratchets: Rule 8 (unwrap deny on every crate root, expect never
     expect(bad.out).toMatch(/Rule 8.*crates\/new-crate\/src\/lib\.rs/);
     expect(bad.out).not.toMatch(/Rule 8.*old-crate/);
     const ok = check((d) => crate(d, `${DENY}\npub fn n() {}\n`));
+    expect(ok.code).toBe(0);
+  });
+
+  it("fails an added lint attribute that lifts the unwrap deny, outside tests only", () => {
+    const bad = check((d) =>
+      edit(d, "src-tauri/src/config.rs", (s) => `${s}\n#[allow(clippy::unwrap_used)]\npub fn p() -> u8 {\n    0\n}\n`),
+    );
+    expect(bad.code).toBe(1);
+    expect(bad.out).toMatch(/Rule 8.*src-tauri\/src\/config\.rs:14.*lifts the unwrap deny/);
+    const root = check((d) => edit(d, "kit/src/lib.rs", (s) => `${s}#![expect(clippy::unwrap_used)]\n`));
+    expect(root.code).toBe(1);
+    expect(root.out).toMatch(/Rule 8.*kit\/src\/lib\.rs:4/);
+    const ok = check((d) => edit(d, "src-tauri/src/config_tests.rs", (s) => `${s}#[allow(clippy::unwrap_used)]\nfn u() {}\n`));
     expect(ok.code).toBe(0);
   });
 
