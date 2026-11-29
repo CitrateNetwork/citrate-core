@@ -42,8 +42,9 @@ python3 -I scripts/ci/lq/consensus-source-fingerprint.py --chain <citrate-chain 
   `#[path]` or `cfg_attr(..., path = ...)` module (inline `mod` blocks included), a plain `mod x;`,
   and a symlink inside class A or standing where a class A directory would be. Symlinks are followed
   before `..` is applied.
-  - Not followed: a `#[cfg(test)]` module (`mod name { ... }` or `mod name;`; a cfg(test) on any
-    other item, field or variant skips nothing), a crate's root `tests/`, `benches/` and
+  - Not followed: a `#[cfg(test)]` module (`mod name { ... }` or `mod name;`) at item level; a
+    cfg(test) on any other item, field or variant, or inside a macro call's arguments (a macro can
+    strip it), skips nothing, a crate's root `tests/`, `benches/` and
     `examples/` (unless a target or the build script in its parsed Cargo.toml points there), and
     `.rs` files in no package.
   - Refused (exit 1): a target outside the checkout, missing, differing only in letter case, or in a
@@ -59,7 +60,7 @@ python3 -I scripts/ci/lq/consensus-source-fingerprint.py --chain <citrate-chain 
     rustc resolves those where the macro is invoked. Token rules back this up, since macro_rules
     cannot build a name from pieces: an `include*` name outside an `include*!(literal)` call, a
     `mod` that is not `mod name;` or `mod name {`, and `path = "..."` outside an attribute are
-    refused, and so is `paste`, in code or as a dependency of a linked or class A crate under any name
+    refused, and so is `paste`, in code or as a dependency of a linked or class A crate (or the workspace root) under any name
     (it builds identifiers from pieces; no workspace crate uses it, registry crates in the lock do).
     Proc macros in general remain outside what the lint can see.
   - On 68434069, 72c8e029 and 98c513ec nothing is included beyond class A.

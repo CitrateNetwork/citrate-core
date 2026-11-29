@@ -415,7 +415,14 @@ def test_only_ranges(code):
     other attributes and a visibility): compiled only into test builds. A cfg(test) on anything else
     (a field, a variant, a statement) skips nothing."""
     out = []
+    # Macro call arguments (`name!(...)`, `[...]`, `{...}`): a macro can strip the attribute before
+    # rustc sees it, so a cfg(test) module inside one is never skipped.
+    calls = []
+    for mc in re.finditer(r"(?<!\w)(?:r#)?\w+\s*!\s*(?:(?:r#)?\w+\s*)?([(\[{])", code):
+        calls.append((mc.end() - 1, match_close(code, mc.end() - 1)))
     for m in CFG_TEST_RE.finditer(code):
+        if any(a < m.start() < b for a, b in calls):
+            continue
         j = m.end()
         while True:
             k = re.compile(r"\s*").match(code, j).end()
@@ -634,9 +641,16 @@ def lint_includes(chain, rev, entries, cls, is_a, linked=()):
             bring(resolve("/".join(q.split("/")[:-1] + [link]), f"symlink {q}"), f"symlink {q}", crate_of(q))
     # A crate the node links (or a class A crate) may not depend on paste under any name: it builds
     # identifiers, an include macro name included, from pieces.
-    for cd, doc in sorted(crates.items()):
+    manifests = dict(crates)
+    root_raw = show(chain, rev, "Cargo.toml")
+    if root_raw is not None and "" not in manifests:
+        try:
+            manifests[""] = tomllib.loads(root_raw.decode("utf-8"))
+        except (UnicodeDecodeError, tomllib.TOMLDecodeError):
+            raise Fail("the root Cargo.toml does not parse (fail closed)")
+    for cd, doc in sorted(manifests.items()):
         man = (cd + "/Cargo.toml") if cd else "Cargo.toml"
-        if not (any((cd + "/").startswith(dd) for dd in linked) or cls[by[man][2]] == "A"):
+        if cd and not (any((cd + "/").startswith(dd) for dd in linked) or cls[by[man][2]] == "A"):
             continue
         def deps(t):
             for k, v in t.items():
@@ -1089,6 +1103,9 @@ def self_test():
             ("a #[cfg(test)] enum variant does not hide a following mod", {"node/src/genesis.rs": "pub enum E { #[cfg(test)] A, B }\nmod nowhere;\n"}, None),
             ("a macro body that wraps tokens in an inline mod is refused", {"core/storage/src/lib.rs": "#[macro_export]\nmacro_rules! wrap { ($($t:tt)*) => { mod inner { $($t)* } } }\n"}, None),
             ("a linked crate that depends on paste under another name is refused", {"core/consensus/Cargo.toml": '[package]\nname = "citrate-consensus"\n[dependencies]\np = { package = "paste", version = "1" }\n'}, None),
+            ("a cfg(test) mod inside a macro call (attribute-stripping macro) is followed", {"core/consensus/src/lib.rs": 'macro_rules! strip { ($h:tt $a:tt $($rest:tt)*) => { $($rest)* } }\nstrip!(#[cfg(test)] mod t { pub const K: &str = include_str!("../../../docs/none.txt"); });\n'}, None),
+            ("a cfg(test) file mod inside a macro call is followed", {"node/src/genesis.rs": "strip!(#[cfg(test)] mod nowhere;);\n"}, None),
+            ("paste through workspace inheritance is refused", {"Cargo.toml": '[workspace]\n[workspace.dependencies]\np = { package = "paste", version = "1" }\n', "core/consensus/Cargo.toml": '[package]\nname = "citrate-consensus"\n[dependencies]\np = { workspace = true }\n'}, None),
             ("an absolute symlink target is refused", {"core/consensus/src/lib.rs": 'const K: &str = include_str!("l/k.txt");\n', "core/consensus/src/tmp/k.txt": "decoy\n"}, ("core/consensus/src/l", "/tmp")),
         ]:
             run("checkout", "-q", base)
