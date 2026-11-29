@@ -685,6 +685,15 @@ pub(crate) fn import_paired_code(
     }
 }
 
+/// The device address (canonical) a link code names, or `None` when it is not a well-formed link
+/// code. Parsing only, no signature check: callers keep it only after [`import_paired_code`] said
+/// [`PairedLink::Added`] for the same code (L7-WP05, `fleet::record_paired_link`).
+pub(crate) fn code_device_address(code: &str) -> Option<String> {
+    // RED seam: parses nothing yet.
+    let _ = (code, MAX_CODE_LEN);
+    None
+}
+
 /// This machine's active link code, if it has one (the same text `device_link_export` returns).
 /// Read-only: never mints a key. Blocking (keyring + file): call off the main thread.
 pub(crate) fn own_link_code(app: &tauri::AppHandle) -> Option<String> {
