@@ -1,7 +1,7 @@
 // HUP-S8.2/S8.3 (US-8.1) — the fleet wizard view, one static render per state. Written red-first.
 import { describe, it, expect } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
-import { EPHEMERAL_KEY_NOTE, FleetWizardView, type FleetWizardHandlers } from "./FleetWizard";
+import { EPHEMERAL_KEY_NOTE, FleetWizardView, LEDGER_UNSAVED_NOTE, type FleetWizardHandlers } from "./FleetWizard";
 import { initialWizard, reduce, type WizardState, type WizardAction } from "./wizard";
 import type { FleetProbe, PairOffer, TailscaleView } from "../bridge/tauri/fleet";
 import { sampleReport } from "../shell/slices/tierTestReport";
@@ -180,6 +180,17 @@ describe("FleetWizardView", () => {
     expect(show({ ...offer, ephemeralKey: true })).toContain(EPHEMERAL_KEY_NOTE);
     expect(show({ ...offer, ephemeralKey: false })).not.toContain('data-testid="fleet-ephemeral-key"');
     expect(show(offer)).not.toContain('data-testid="fleet-ephemeral-key"');
+  });
+
+  it("pair step says when the link could not be saved (L7-WP02 review)", () => {
+    const show = (o: PairOffer) => render(st({ type: "probed", probe }, { type: "goto", step: "pair" }, { type: "offer", offer: o }));
+    expect(show({ ...offer, ledgerUnsaved: true })).toContain(LEDGER_UNSAVED_NOTE);
+    expect(show({ ...offer, ledgerUnsaved: false })).not.toContain('data-testid="fleet-ledger-unsaved"');
+    expect(show(offer)).not.toContain('data-testid="fleet-ledger-unsaved"');
+    // The keychain note already says the link does not survive a restart; one note, not two.
+    const both = show({ ...offer, ephemeralKey: true, ledgerUnsaved: true });
+    expect(both).toContain(EPHEMERAL_KEY_NOTE);
+    expect(both).not.toContain('data-testid="fleet-ledger-unsaved"');
   });
 
   it("connect step says where the Tailscale status was read from and shows MagicDNS names (L7-WP06)", () => {
