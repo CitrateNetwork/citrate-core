@@ -18,14 +18,16 @@
 //      line (a lockfile or dependency-only chain touch), an evidence item named
 //      in evidence.pending_until_tool is printed as pending while its producing tool is absent at
 //      both the base tip and the head; it is required again as soon as the tool exists.
-//   3. A Cargo.lock change that moves any package in the closure of the chain crates is class C.
+//   3. A Cargo.lock change that moves any package in the closure of the chain crates is class C, and
+//      so is a Cargo.toml change in how a chain crate is sourced (classes.C.scoped kind cargo-deps:
+//      any dependency form, and every [patch]/[replace] redirect). On a chain-touch PR every chain
+//      dependency in a changed Cargo.toml is the canonical git URL at a full rev, or it is refused.
 //   4. A new or moved citrate-node source.target_revs entry in release/components.json is refused
 //      for 0.6.0 (one node rev on every OS). Removing one is allowed.
 //
 // The map and the reviewer set are read from the base branch TIP (--base), so a PR cannot change its
-// own guard and a long-lived branch is judged by the current map (a PR that adds the map, when the
-// base has none, is checked with its own copy; the reviewer set never falls back to the head, so a
-// rules delta fails closed until the base carries it). The diff, and the base node rev a rules delta is measured
+// own guard and a long-lived branch is judged by the current map. Neither falls back to the head's
+// copy: a map or reviewer set missing on the base fails closed. The diff, and the base node rev a rules delta is measured
 // from, use the merge-base of the tip and the head. The check never
 // writes: it reads git, the event payload and the read-only GitHub API. Anything it cannot read
 // (map, lockfile, components.json, API) fails closed.
@@ -39,6 +41,8 @@
 //   node scripts/ci/lq/chain-touch.mjs check --base <ref> [--labels a,b] [--branch <name>]
 //        [--head <ref>] [--head-sha <sha>] [--reviews <file.json>] [--checks <file.json>]
 //        [--workflow-runs <file.json: { "<check suite id>": [workflow runs] }>] [--root <dir>]
+//        [--pr-number <n>] [--default-branch <name>] [--repo owner/name] [--pr-created-at <iso>]
+//        [--pr-history <file.json: { lastBaseChangeAt, branchPrs }>]   (who an agreement run belongs to)
 //   node scripts/ci/lq/chain-touch.mjs check --from-event [--base <ref>]   (GitHub Actions)
 //   node scripts/ci/lq/chain-touch.mjs --self-test
 // Exit: 0 pass, 1 refused (or unreadable input: fail closed), 2 usage (bad flag or unknown ref).
@@ -81,6 +85,10 @@ export function matchPath(pattern, file) {
   return globToRegExp(pattern).test(file);
 }
 
+// Class C matching ignores case: the macOS and Windows release builders use case-insensitive
+// filesystems, where .Cargo/config.toml is Cargo's .cargo/config.toml.
+export const matchPathCI = (pattern, file) => matchPath(String(pattern).toLowerCase(), String(file).toLowerCase());
+
 // The part of one TOML line before its comment. A '#' inside a basic ("...") or literal ('...')
 // string is not a comment. Unbalanced quotes keep the whole line (the strict side).
 export function stripTomlComment(line) {
@@ -96,6 +104,287 @@ export function stripTomlComment(line) {
 }
 
 const scopedLines = (s, text) => (text ?? "").split(/\r?\n/).map((l) => (s.comments === "toml" ? stripTomlComment(l) : l));
+
+// %XX decoded until stable, so an encoded URL or name cannot hide a chain source from the matcher.
+export function pctDecode(s) {
+  let cur = String(s);
+  for (let i = 0; i < 4; i++) {
+    const next = cur.replace(/%([0-9a-f]{2})/gi, (_, h) => String.fromCharCode(parseInt(h, 16)));
+    if (next === cur) break;
+    cur = next;
+  }
+  return cur;
+}
+
+// ---- Cargo.toml dependency entries -----------------------------------------------------------
+// One TOML statement per logical entry: a key line plus every continuation line (an inline table or
+// array left open, a multi-line string), comments outside strings dropped, whitespace collapsed.
+// A header line is its own statement and sets the section. Keys are parsed into their parts (bare,
+// "basic" with escapes decoded, 'literal'), so a quoted or dotted key reads as Cargo reads it.
+export function tomlStatements(text) {
+  const out = [];
+  let section = [], cur = null, depth = 0, ml = null;
+  for (const raw of String(text ?? "").split(/\r?\n/)) {
+    const cont = depth > 0 || ml !== null;
+    let line = "";
+    for (let i = 0; i < raw.length; i++) {
+      const ch = raw[i];
+      if (ml) {
+        if (raw.startsWith(ml, i)) { line += ml; i += 2; ml = null; }
+        else if (ml === '"""' && ch === "\\") { line += raw.slice(i, i + 2); i++; }
+        else line += ch;
+        continue;
+      }
+      if (raw.startsWith('"""', i) || raw.startsWith("'''", i)) { ml = raw.slice(i, i + 3); line += ml; i += 2; continue; }
+      if (ch === '"' || ch === "'") {
+        let j = i + 1;
+        while (j < raw.length && raw[j] !== ch) j += ch === '"' && raw[j] === "\\" ? 2 : 1;
+        line += raw.slice(i, j + 1);
+        i = j;
+        continue;
+      }
+      if (ch === "#") break;
+      if (ch === "{" || ch === "[") depth++;
+      else if (ch === "}" || ch === "]") depth = Math.max(0, depth - 1);
+      line += ch;
+    }
+    const t = line.trim();
+    if (!t) continue;
+    if (cont && cur) { cur.text += ` ${t}`; cur.value = cur.value === null ? null : `${cur.value} ${t}`; continue; }
+    if (t.startsWith("[")) {
+      const inner = t.replace(/^\[\[?/, "").replace(/\]\]?$/, "");
+      section = parseKey(inner) || [`?${inner}`];
+      cur = { section, header: true, path: section, text: t, value: null };
+    } else {
+      const eq = topLevelIndex(t, "=");
+      const key = eq < 0 ? null : parseKey(t.slice(0, eq));
+      cur = { section, header: false, path: key ? [...section, ...key] : [...section, `?${t}`], keyParts: key, text: t, value: eq < 0 ? null : t.slice(eq + 1).trim() };
+    }
+    out.push(cur);
+  }
+  if (ml !== null || depth > 0) throw new Error("Cargo.toml: unterminated string, table or array (fail closed)");
+  return out;
+}
+
+// The index of the first `ch` outside strings and brackets, or -1.
+function topLevelIndex(s, ch) {
+  let depth = 0;
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    if (c === '"' || c === "'") {
+      const tq = s.startsWith(c.repeat(3), i) ? c.repeat(3) : c;
+      let j = i + tq.length;
+      while (j < s.length && !s.startsWith(tq, j)) j += c === '"' && s[j] === "\\" ? 2 : 1;
+      i = j + tq.length - 1;
+      continue;
+    }
+    if (c === "{" || c === "[") depth++;
+    else if (c === "}" || c === "]") depth--;
+    else if (c === ch && depth === 0) return i;
+  }
+  return -1;
+}
+
+// A TOML basic string's escapes, decoded (\uXXXX, \UXXXXXXXX, \n, \t, \", \\, ...).
+export function tomlUnescape(s) {
+  return String(s).replace(/\\(u[0-9a-fA-F]{4}|U[0-9a-fA-F]{8}|[btnfre"\\])/g, (_, e) => {
+    if (e[0] === "u" || e[0] === "U") { try { return String.fromCodePoint(parseInt(e.slice(1), 16)); } catch { return "?"; } }
+    return { b: "\b", t: "\t", n: "\n", f: "\f", r: "\r", e: "\u001b", '"': '"', "\\": "\\" }[e];
+  });
+}
+
+// A dotted key's parts, or null when it does not parse (the caller fails closed).
+export function parseKey(s) {
+  const parts = [];
+  let i = 0;
+  const ws = () => { while (i < s.length && /\s/.test(s[i])) i++; };
+  for (;;) {
+    ws();
+    if (s[i] === '"') {
+      let j = i + 1;
+      while (j < s.length && s[j] !== '"') j += s[j] === "\\" ? 2 : 1;
+      if (j >= s.length) return null;
+      parts.push(tomlUnescape(s.slice(i + 1, j)));
+      i = j + 1;
+    } else if (s[i] === "'") {
+      const j = s.indexOf("'", i + 1);
+      if (j < 0) return null;
+      parts.push(s.slice(i + 1, j));
+      i = j + 1;
+    } else {
+      const m = /^[A-Za-z0-9_-]+/.exec(s.slice(i));
+      if (!m) return null;
+      parts.push(m[0]);
+      i += m[0].length;
+    }
+    ws();
+    if (i >= s.length) return parts;
+    if (s[i] !== ".") return null;
+    i++;
+  }
+}
+
+// A string value (basic, decoded; or literal), or null when the value is not one string.
+function tomlString(v) {
+  const t = String(v ?? "").trim();
+  if (/^"(?:[^"\\]|\\.)*"$/.test(t)) return tomlUnescape(t.slice(1, -1));
+  if (/^'[^']*'$/.test(t)) return t.slice(1, -1);
+  return null;
+}
+
+// The top-level entries of an inline table "{ k = v, ... }" as [keyParts, raw value], or null.
+function inlineEntries(v) {
+  const t = String(v ?? "").trim();
+  if (!t.startsWith("{") || !t.endsWith("}")) return null;
+  const body = t.slice(1, -1);
+  const out = [];
+  let rest = body;
+  while (rest.trim()) {
+    const comma = topLevelIndex(rest, ",");
+    const item = comma < 0 ? rest : rest.slice(0, comma);
+    rest = comma < 0 ? "" : rest.slice(comma + 1);
+    if (!item.trim()) continue;
+    const eq = topLevelIndex(item, "=");
+    const key = eq < 0 ? null : parseKey(item.slice(0, eq));
+    if (!key) return null;
+    out.push([key, item.slice(eq + 1).trim()]);
+  }
+  return out;
+}
+
+const DEP_TABLES = new Set(["dependencies", "dev-dependencies", "build-dependencies", "dev_dependencies", "build_dependencies"]);
+// Text a matcher reads: TOML escapes and %XX decoded, so neither hides a chain crate or source.
+const plain = (s) => pctDecode(tomlUnescape(s));
+
+// Every value of a Cargo.toml as a leaf: its full key path (header plus key, with each inline table
+// expanded into its keys) and the raw value. `target = { 'cfg(x)' = { dependencies = { a = {...} } } }`,
+// `[target] 'cfg(x)' = {...}` and `[target.'cfg(x)'.dependencies.a]` give the same leaves. Arrays
+// are not expanded. A value that opens an inline table but does not parse fails closed.
+export function tomlLeaves(text) {
+  const out = [];
+  const expand = (pathParts, value, section) => {
+    const v = String(value ?? "").trim();
+    if (v.startsWith("{")) {
+      const inl = inlineEntries(v);
+      if (!inl) throw new Error(`Cargo.toml: inline table at ${pathParts.join(".")} does not parse (fail closed)`);
+      if (!inl.length) out.push({ section, path: pathParts, value: "{}" });
+      for (const [k, sub] of inl) expand([...pathParts, ...k], sub, section);
+      return;
+    }
+    out.push({ section, path: pathParts, value: v });
+  };
+  for (const st of tomlStatements(text)) {
+    if (st.header) continue;
+    if (!st.keyParts) throw new Error(`Cargo.toml: a line that is not key = value (${clean(st.text).slice(0, 60)}) (fail closed)`);
+    expand(st.path, st.value, st.section);
+  }
+  return out.map((l) => ({ ...l, text: `${l.path.map((x) => JSON.stringify(x)).join(".")} = ${l.value}` }));
+}
+
+// Dependency units of one Cargo.toml, from its leaves: kind "dep" (every leaf under
+// <...>.<dependencies table>.<name>, whatever the form), kind "redirect" (every leaf under
+// patch.<registry> or replace), kind "deps-inline" (a dependencies table whose value is not a table),
+// else "other". A unit is chain-sourced when its text, decoded, matches re.
+export function cargoDepUnits(text, re) {
+  const units = new Map();
+  tomlLeaves(text).forEach((l, i) => {
+    const p = l.path;
+    const di = p.findIndex((x) => DEP_TABLES.has(x));
+    let id, kind, name = null, prefix = null;
+    if (p[0] === "patch" || p[0] === "replace") {
+      const depth = p[0] === "patch" ? 2 : 1;
+      prefix = p.slice(0, depth);
+      id = `r:${JSON.stringify(prefix)}`; kind = "redirect";
+    } else if (di >= 0 && p.length > di + 1) {
+      prefix = p.slice(0, di + 2);
+      id = `d:${JSON.stringify(prefix)}`; kind = "dep"; name = p[di + 1];
+    } else if (di >= 0) {
+      id = `i:${i}`; kind = "deps-inline";
+    } else { id = `o:${i}`; kind = "other"; }
+    if (!units.has(id)) units.set(id, { kind, name, prefix, leaves: [] });
+    units.get(id).leaves.push(l);
+  });
+  return [...units.values()].map((u) => {
+    const body = u.leaves.map((l) => l.text).join("\n");
+    return { ...u, section: u.leaves[0].section.join("."), text: body, chain: re.test(plain(body)) };
+  });
+}
+
+// The fields of one dependency unit, relative to the dependency: [key parts, raw value].
+function depFields(u) {
+  return u.leaves.map((l) => {
+    const rel = l.path.slice(u.prefix.length);
+    if (rel.length) return [rel, l.value];
+    return tomlString(l.value) !== null ? [["version"], l.value] : [["(value)"], l.value];
+  });
+}
+
+const DEP_KEYS = new Set(["git", "rev", "features", "default-features", "default_features", "optional", "package", "version", "workspace"]);
+// Sections where naming a chain crate is not a dependency declaration: feature lists and package
+// metadata (descriptions, keywords). Anything else that names one on a chain-touch PR is refused.
+const NAMING_OK = (p) => ["features", "package", "badges", "bin", "lib", "example", "test", "bench"].includes(p[0]) || (p[0] === "workspace" && (p[1] === "package" || p[1] === "metadata"));
+
+// Sourcing errors and the pinned revs of a Cargo.toml's chain dependencies (fail closed): each must
+// be exactly git = canonical at a full 40-hex rev, keys only from DEP_KEYS and none nested; or
+// `workspace = true`, which inherits the root's entry. Any [patch]/[replace] entry for a chain crate
+// or for a crate in `pulled` (the chain crates' lock closure) is refused, and so is a chain name in
+// any other place than a dependency, patch, feature or package section.
+export function chainDepSourcing(text, re, canonical, pulled = new Set()) {
+  const errs = [], revs = [];
+  const norm = (u) => String(u).toLowerCase().replace(/\/+$/, "").replace(/\.git$/, "");
+  for (const u of cargoDepUnits(text, re)) {
+    if (u.kind === "redirect") {
+      // One entry per key under patch.<registry> / replace; the crate it patches is its `package`
+      // value when present (Cargo patches the crate `package` names), else its key.
+      const entries = new Map();
+      for (const l of u.leaves) {
+        const alias = String(l.path[u.prefix.length] ?? "?");
+        if (!entries.has(alias)) entries.set(alias, []);
+        entries.get(alias).push(l);
+      }
+      for (const [alias, ls] of entries) {
+        const pkg = ls.find((l) => l.path.length === u.prefix.length + 2 && l.path[u.prefix.length + 1] === "package");
+        const crate = (pkg ? tomlString(pkg.value) : null) ?? alias.split(":")[0];
+        const named = ls.some((l) => re.test(plain(l.text))) || re.test(plain(crate));
+        if (named || pulled.has(crate)) errs.push(`[${clean(u.prefix.join("."))}] redirects ${clean(crate)}, which ${named ? "is a chain crate or source" : "the chain crates pull"}: a chain-touch PR cannot patch or replace it`);
+      }
+      continue;
+    }
+    if (!u.chain) continue;
+    if (u.kind === "other") {
+      if (!NAMING_OK(u.leaves[0].path)) errs.push(`${clean(u.leaves[0].path.join("."))} names a chain crate or source outside a dependency, patch, feature or package section (fail closed)`);
+      continue;
+    }
+    if (u.kind === "deps-inline") { errs.push(`chain dependency in a dependencies value that is not a table (${clean(u.text).slice(0, 80)}) (fail closed)`); continue; }
+    const f = depFields(u);
+    const get = (k) => f.filter(([kp]) => kp.length === 1 && kp[0] === k).map(([, v]) => v);
+    const bad = f.filter(([kp]) => kp.length !== 1 || !DEP_KEYS.has(kp[0])).map(([kp]) => kp.join("."));
+    const shown = clean(tomlString(get("package")[0]) || u.name);
+    if (bad.length) { errs.push(`chain dependency ${shown} must be git = "${canonical}" at a full 40-hex rev; key ${bad.map(clean).join(", ")} is not allowed (only ${[...DEP_KEYS].join(", ")})`); continue; }
+    const git = get("git"), rev = get("rev"), ws = get("workspace");
+    if (ws.length === 1 && ws[0].trim() === "true" && !git.length && !rev.length) continue;
+    const g = git.length === 1 ? tomlString(git[0]) : null, r = rev.length === 1 ? tomlString(rev[0]) : null;
+    if (g !== null && norm(g) === norm(canonical) && HEX40.test(r || "") && !ws.length) revs.push(r);
+    else errs.push(`chain dependency ${shown} must be git = "${canonical}" at a full 40-hex rev (found ${g === null ? "no git" : `git ${clean(g)}`}, ${r === null ? "no rev" : `rev ${clean(r)}`})`);
+  }
+  return { errs, revs };
+}
+
+// Cargo.lock as resolved: every package in the chain roots or from a chain source (decoded) must come
+// from git+<canonical>[.git]?rev=<40-hex>#<the same rev>. Returns the errors and those revs.
+export function lockChainSources(text, roots, sourceMatch, canonical) {
+  const errs = [], revs = [];
+  const src = new RegExp(sourceMatch, "i");
+  const esc = canonical.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const ok = new RegExp(`^git\\+${esc}(?:\\.git)?\\?rev=([0-9a-f]{40})#([0-9a-f]{40})$`, "i");
+  for (const p of parseLock(text)) {
+    if (!(roots.includes(p.name) || (p.source && src.test(pctDecode(p.source))))) continue;
+    const m = ok.exec(p.source || "");
+    if (m && m[1] === m[2] && m[1] === m[1].toLowerCase()) revs.push(m[1]);
+    else errs.push(`Cargo.lock: chain package ${clean(p.name)} ${clean(p.version)} must come from git+${canonical}?rev=<40-hex>#<same rev> (found ${clean(p.source || "a path or workspace package")})`);
+  }
+  return { errs, revs };
+}
 
 // ---- git -------------------------------------------------------------------------------------
 
@@ -123,6 +412,19 @@ function changedFiles(root, base, head) {
   return git(root, ["diff", "--name-only", "--no-renames", "-z", base, head]).split("\0").filter(Boolean);
 }
 
+// Changed paths that are a symlink at base or head (git mode 120000): git records a directory
+// symlink as one entry, so the files a build reads through it match no path in the map.
+export function symlinkChanges(root, base, head) {
+  const out = new Set();
+  const parts = git(root, ["diff", "--raw", "--no-renames", "--no-abbrev", "-z", base, head]).split("\0");
+  for (let i = 0; i + 1 < parts.length; i += 2) {
+    const m = /^:(\d{6}) (\d{6}) /.exec(parts[i]);
+    // 120000 symlink, 160000 gitlink (a submodule pointer a recursive clone fills in).
+    if (m && ["120000", "160000"].some((x) => m[1] === x || m[2] === x)) out.add(parts[i + 1]);
+  }
+  return out;
+}
+
 // ---- Cargo.lock ------------------------------------------------------------------------------
 
 export function parseLock(text) {
@@ -134,9 +436,9 @@ export function parseLock(text) {
     const line = raw.trim();
     if (inDeps) {
       if (line === "]") { inDeps = false; continue; }
-      const m = line.match(/^"([^"]+)",?$/);
+      const m = line.match(/^"((?:[^"\\]|\\.)+)",?$/);
       if (!m) throw new Error(`Cargo.lock: bad dependency line '${clean(line).slice(0, 80)}'`);
-      cur.dependencies.push(m[1]);
+      cur.dependencies.push(tomlUnescape(m[1]));
       continue;
     }
     if (line === "[[package]]") {
@@ -146,11 +448,11 @@ export function parseLock(text) {
     }
     if (line.startsWith("[")) { cur = null; continue; }
     if (!cur || line === "" || line.startsWith("#")) continue;
-    const kv = line.match(/^(name|version|source|checksum)\s*=\s*"([^"]*)"$/);
-    if (kv) { cur[kv[1]] = kv[2]; continue; }
+    const kv = line.match(/^(name|version|source|checksum)\s*=\s*"((?:[^"\\]|\\.)*)"$/);
+    if (kv) { cur[kv[1]] = tomlUnescape(kv[2]); continue; }
     if (/^dependencies\s*=\s*\[\s*$/.test(line)) { inDeps = true; continue; }
     const inline = line.match(/^dependencies\s*=\s*\[(.*)\]$/);
-    if (inline) { cur.dependencies.push(...quoted(inline[1])); continue; }
+    if (inline) { cur.dependencies.push(...quoted(inline[1]).map(tomlUnescape)); continue; }
   }
   if (inDeps) throw new Error("Cargo.lock: unterminated dependencies list");
   for (const p of pk) if (!p.name || !p.version) throw new Error("Cargo.lock: a [[package]] without name or version");
@@ -173,7 +475,7 @@ export function lockClosure(text, roots, sourceMatch) {
   const byName = new Map();
   for (const p of pk) byName.set(p.name, [...(byName.get(p.name) || []), p]);
   const src = sourceMatch ? new RegExp(sourceMatch, "i") : null;
-  const queue = pk.filter((p) => roots.includes(p.name) || (src && p.source && src.test(p.source)));
+  const queue = pk.filter((p) => roots.includes(p.name) || (src && p.source && src.test(pctDecode(p.source))));
   const seen = new Set();
   while (queue.length) {
     const p = queue.pop();
@@ -209,6 +511,15 @@ function scopedChange(s, baseText, headText) {
       if (a.join("\n") === b.join("\n")) return null;
       return `${a.length} matching line(s) at base, ${b.length} at head, contents differ`;
     }
+    if (s.kind === "cargo-deps") {
+      // Every dependency unit that names a chain crate or source, and every [patch]/[replace]
+      // section: any change in how a chain crate (or a crate it pulls) is sourced is class C.
+      const re = new RegExp(s.match, "i");
+      const pick = (t) => (t === null ? [] : cargoDepUnits(t, re).filter((u) => u.chain || u.kind === "redirect").map((u) => `${u.section}\t${u.text}`).sort());
+      const a = pick(baseText), b = pick(headText);
+      if (a.join("\n") === b.join("\n")) return null;
+      return `chain dependency sourcing changed (${a.length} unit(s) at base, ${b.length} at head)`;
+    }
     if (s.kind === "json-entry") {
       const a = canonical(jsonEntry(baseText, s)), b = canonical(jsonEntry(headText, s));
       return a === b ? null : `${s.array}[${s.key}=${s.value}] changed`;
@@ -226,13 +537,16 @@ function scopedChange(s, baseText, headText) {
   }
 }
 
-export function classify(map, files, readBase, readHead) {
+export const SYMLINK_WHY = "a symlink or submodule entry can point a build at files whose paths match nothing in the map (core has none; ask L0 if one is needed)";
+
+export function classify(map, files, readBase, readHead, symlinks = new Set()) {
   const C = map.classes.C;
   const out = [];
   for (const f of files) {
-    if (C.paths.some((p) => matchPath(p, f))) { out.push({ path: f, why: C.why }); continue; }
+    if (symlinks.has(f)) { out.push({ path: f, why: SYMLINK_WHY, symlink: true }); continue; }
+    if (C.paths.some((p) => matchPathCI(p, f))) { out.push({ path: f, why: C.why }); continue; }
     for (const s of C.scoped || []) {
-      if (!matchPath(s.path, f)) continue;
+      if (!matchPathCI(s.path, f)) continue;
       const detail = scopedChange(s, readBase(f), readHead(f));
       if (detail) { out.push({ path: f, why: s.why || C.why, detail }); break; }
     }
@@ -264,6 +578,12 @@ export function validateMap(m) {
   if (typeof m?.agreement_workflow !== "string" || !/^\.github\/workflows\/[\w.-]+\.ya?ml$/.test(m.agreement_workflow)) errs.push("agreement_workflow must be a .github/workflows/<file>.yml path");
   if (typeof m?.agreement_app?.slug !== "string" || !Number.isInteger(m?.agreement_app?.id)) errs.push("agreement_app must be { slug, id } (the GitHub App that runs the agreement workflow)");
   for (const s of C?.scoped || []) if (s.comments !== undefined && s.comments !== "toml") errs.push(`classes.C.scoped ${s.path}: comments must be "toml"`);
+  for (const s of C?.scoped || []) {
+    if (s.kind !== "cargo-deps") continue;
+    if (typeof s.match !== "string" || !s.match) errs.push(`classes.C.scoped ${s.path}: cargo-deps needs match`);
+    if (typeof s.canonical_git !== "string" || !/^https:\/\/github\.com\/[\w.-]+\/[\w.-]+$/.test(s.canonical_git)) errs.push(`classes.C.scoped ${s.path}: cargo-deps needs canonical_git (https://github.com/<owner>/<repo>)`);
+  }
+  if ((C?.scoped || []).some((s) => s.path === "**/Cargo.toml" && s.kind !== "cargo-deps")) errs.push('classes.C.scoped **/Cargo.toml must be kind "cargo-deps" (a line match misses table-form dependencies and redirects)');
   if (typeof m?.labels?.chain_touch !== "string" || typeof m?.labels?.consensus_review !== "string") errs.push("labels.chain_touch and labels.consensus_review are required");
   if (typeof m?.node_component !== "string") errs.push("node_component is required");
   for (const s of C?.scoped || []) { try { if (s.match) new RegExp(s.match, "i"); if (s.source_match) new RegExp(s.source_match, "i"); } catch { errs.push(`classes.C.scoped ${s.path}: bad regular expression`); } }
@@ -311,6 +631,26 @@ function latestApprovals(reviews, headSha) {
 
 const asFn = (v) => (typeof v === "function" ? v : async () => v || []);
 
+// An agreement run must be created this long after the PR's last base change.
+export const BASE_CHANGE_MARGIN_MS = 5 * 60 * 1000;
+// Timeline events that change (or try to change) a PR's base: a manual retarget, and GitHub's
+// automatic one when a stacked PR's parent merges and its branch is deleted.
+const BASE_EVENTS = new Set(["base_ref_changed", "automatic_base_change_succeeded", "automatic_base_change_failed"]);
+
+// { lastBaseChangeAt: ISO time or null, branchPrs: [numbers] } from the PR timeline and the PRs
+// opened from its head branch (state all). A base change event without a time fails closed.
+export function historyFromTimeline(timeline, branchPulls) {
+  if (!Array.isArray(timeline) || !Array.isArray(branchPulls)) throw new Error("timeline or branch pulls not a list");
+  let last = null;
+  for (const e of timeline) {
+    if (!e || !BASE_EVENTS.has(e.event)) continue;
+    const t = Date.parse(e.created_at ?? "");
+    if (!Number.isFinite(t)) throw new Error(`a ${clean(e.event)} event has no time (fail closed)`);
+    if (last === null || t > Date.parse(last)) last = e.created_at;
+  }
+  return { lastBaseChangeAt: last, branchPrs: branchPulls.map((p) => p?.number) };
+}
+
 export async function runCheck(opts) {
   const root = opts.root || process.cwd();
   const head = resolveRef(root, opts.head || "HEAD");
@@ -324,21 +664,16 @@ export async function runCheck(opts) {
   const notes = [];
   const res = (extra) => ({ ok: errors.length === 0, errors, notes, base, head, classC: [], rulesDelta: false, ...extra });
 
-  // The map: the base branch tip's copy; the head's only when the base has none (the PR that
-  // introduces it).
-  let mapText = readTip(MAP_PATH);
-  if (mapText === null) {
-    mapText = readHead(MAP_PATH);
-    if (mapText === null) { errors.push(`${MAP_PATH} missing at base and head (fail closed)`); return res(); }
-    notes.push(`${MAP_PATH} is new in this change; checked with the head copy`);
-  }
+  // The map: the base branch tip's copy, never the head's (no bootstrap fallback that could reopen).
+  const mapText = readTip(MAP_PATH);
+  if (mapText === null) { errors.push(`${MAP_PATH} is not on the base branch (fail closed): the head's copy never judges`); return res(); }
   let map;
   try { map = JSON.parse(mapText); } catch (e) { errors.push(`${MAP_PATH} unreadable (fail closed): ${clean(e.message)}`); return res(); }
   const mapErrs = validateMap(map);
   if (mapErrs.length) { for (const e of mapErrs) errors.push(`${MAP_PATH}: ${e} (fail closed)`); return res(); }
 
   const files = changedFiles(root, base, head);
-  const classC = classify(map, files, readBase, readHead);
+  const classC = classify(map, files, readBase, readHead, symlinkChanges(root, base, head));
   const branchRaw = String(opts.branch || "");
   const branch = clean(branchRaw);
   const labels = new Set((opts.labels || []).map(String));
@@ -369,14 +704,46 @@ export async function runCheck(opts) {
     const revs = new Set();
     if (headNode && HEX40.test(headNode.rev || "")) revs.add(headNode.rev);
     else errors.push(`release/components.json: ${map.node_component} source.rev missing or not a 40-hex rev at head (fail closed)`);
-    const depRe = new RegExp((map.classes.C.scoped || []).find((s) => s.path === "**/Cargo.toml")?.match || "citrate-chain", "i");
-    for (const c of classC.filter((x) => matchPath("**/Cargo.toml", x.path))) {
-      for (const line of scopedLines({ comments: "toml" }, readHead(c.path)).filter((l) => depRe.test(l))) {
-        const m = line.match(/\brev\s*=\s*"([^"]*)"/);
-        if (!m) continue;
-        if (HEX40.test(m[1])) revs.add(m[1]);
-        else errors.push(`${clean(c.path)}: chain git dependency rev '${clean(m[1])}' must be a full 40-hex rev`);
+    // Every chain dependency in a changed Cargo.toml, in any form (inline, table, dotted keys, a
+    // [patch]/[replace] redirect): the canonical git URL at a full rev, or refused. A branch, tag,
+    // path, registry or other URL has no rev the evidence can name.
+    const depSpec = (map.classes.C.scoped || []).find((s) => s.path === "**/Cargo.toml" && s.kind === "cargo-deps");
+    const depRe = new RegExp(depSpec?.match || "citrate[-_]chain", "i");
+    const canonicalGit = depSpec?.canonical_git || "https://github.com/CitrateNetwork/citrate-chain";
+    // The resolved truth: every chain package in the head Cargo.lock is the canonical repo at a full
+    // rev (whatever the manifests say), and each such rev needs its evidence. `pulled` is the chain
+    // crates' lock closure: a [patch]/[replace] of any of them is refused too.
+    const lockSpec = (map.classes.C.scoped || []).find((s) => s.kind === "lock-closure");
+    let pulled = new Set();
+    if (lockSpec) {
+      const lockText = readHead(lockSpec.path);
+      try {
+        if (lockText === null) throw new Error("missing at head");
+        const ls = lockChainSources(lockText, lockSpec.roots || [], lockSpec.source_match || "citrate-chain", canonicalGit);
+        for (const e of ls.errs) errors.push(e);
+        for (const r of ls.revs) revs.add(r);
+        pulled = new Set(lockClosure(lockText, lockSpec.roots || [], lockSpec.source_match).map((l) => l.split(" ")[0]));
+      } catch (e) {
+        errors.push(`${clean(lockSpec.path)}: unreadable (fail closed): ${clean(e.message).slice(0, 160)}`);
       }
+    }
+    // Cargo configuration can patch, replace or vendor any source (a vendored [source] replacement
+    // keeps Cargo.lock's checksums) and set cfg flags or build-script env for the chain crates, none
+    // of which the lockfile shows. Core has none; a chain-touch PR may not add or change one.
+    for (const c of classC.filter((x) => x.symlink)) {
+      errors.push(`${clean(c.path)}: a symlink (${SYMLINK_WHY}); a chain-touch PR cannot add, change or remove one`);
+    }
+    for (const c of classC.filter((x) => !x.symlink && (matchPathCI("**/.cargo/config", x.path) || matchPathCI("**/.cargo/config.toml", x.path)))) {
+      errors.push(`${clean(c.path)}: Cargo configuration can redirect or rebuild chain crates without moving Cargo.lock; a chain-touch PR cannot change it (it needs a release/chain-touch.json change first)`);
+    }
+    for (const c of classC.filter((x) => !x.symlink && matchPathCI("**/Cargo.toml", x.path))) {
+      let src;
+      try { src = chainDepSourcing(readHead(c.path), depRe, canonicalGit, pulled); } catch (e) {
+        errors.push(`${clean(c.path)}: unreadable (fail closed): ${clean(e.message).slice(0, 160)}`);
+        continue;
+      }
+      for (const e of src.errs) errors.push(`${clean(c.path)}: ${e}`);
+      for (const r of src.revs) revs.add(r);
     }
     const fpOf = (read, rev) => {
       const t = read(`${map.evidence.dir}${rev.slice(0, 12)}/source-fingerprint.json`);
@@ -391,7 +758,7 @@ export async function runCheck(opts) {
     // Dependency-only: every class C path is a lockfile or a Cargo.toml chain-dep line. A change to
     // the pinned node bytes (the components.json node entry, a runtime-deps node line), a consensus
     // input (rules_paths) or any other class C path is not, and needs every evidence item.
-    const dependencyOnly = classC.length > 0 && classC.every((c) => matchPath("Cargo.lock", c.path) || matchPath("**/Cargo.lock", c.path) || matchPath("**/Cargo.toml", c.path));
+    const dependencyOnly = classC.length > 0 && classC.every((c) => !c.symlink && (matchPath("Cargo.lock", c.path) || matchPath("**/Cargo.lock", c.path) || matchPath("**/Cargo.toml", c.path)));
     const nodeUnchanged = !!baseNodeRev && headNode?.rev === baseNodeRev && dependencyOnly;
     const pendingTools = map.evidence.pending_until_tool || {};
     for (const rev of revs) {
@@ -420,7 +787,7 @@ export async function runCheck(opts) {
     // Rules delta: compared with the BASE commit's fingerprint record for the base node rev, so a
     // PR cannot plant the record it is compared with.
     const reasons = [];
-    const touchedRules = files.filter((f) => (map.classes.C.rules_paths || []).some((p) => matchPath(p, f)));
+    const touchedRules = files.filter((f) => (map.classes.C.rules_paths || []).some((p) => matchPathCI(p, f)));
     if (touchedRules.length) reasons.push(`changes ${touchedRules.map(clean).join(", ")}`);
     const baseRev = baseNodeRev;
     for (const rev of revs) {
@@ -456,6 +823,27 @@ export async function runCheck(opts) {
     // check suite resolves to a run of agreement_workflow on this head, and only when that workflow
     // file is on the base branch and this PR leaves it as the base has it (the run executes the
     // head's copy).
+    // The PR's history (its last base change of any kind, every PR ever opened from its head
+    // branch): a run from before a base change, or from another PR on the branch, may have executed
+    // another base's workflow. Unreadable history: no run counts.
+    let history = null, notAfter = Date.parse(opts.prCreatedAt ?? "");
+    try { history = typeof opts.prHistory === "function" ? await opts.prHistory() : opts.prHistory ?? null; } catch (e) {
+      errors.push(`PR history unreadable (fail closed): ${clean(e.message).slice(0, 160)}`);
+      history = false;
+    }
+    if (history !== false) {
+      const changed = history ? history.lastBaseChangeAt : undefined;
+      if (!history || !Array.isArray(history.branchPrs) || !(changed === null || Number.isFinite(Date.parse(changed ?? "")))) {
+        errors.push("no PR history (last base change, PRs from the head branch): agreement cannot be attributed to this PR (fail closed)");
+        notAfter = NaN;
+      } else {
+        // The run the base change itself starts may still use the old merge ref (GitHub recomputes
+        // it asynchronously), so the margin.
+        if (changed !== null) notAfter = Math.max(notAfter, Date.parse(changed) + BASE_CHANGE_MARGIN_MS);
+        const others = history.branchPrs.filter((n) => n !== opts.prNumber);
+        if (others.length) errors.push(`another pull request (#${others.slice(0, 5).map((n) => clean(n)).join(", #")}) came from the same head branch: an agreement run on it cannot be attributed to this PR (fail closed; open the PR from a fresh branch)`);
+      }
+    } else notAfter = NaN;
     const wf = map.agreement_workflow;
     const wfTip = readTip(wf);
     if (wfTip === null) errors.push(`${wf} is not on the base branch: the agreement run must come from a workflow the base already carries (fail closed)`);
@@ -469,23 +857,60 @@ export async function runCheck(opts) {
       const fromApp = r.app?.slug === map.agreement_app.slug && r.app?.id === map.agreement_app.id;
       const wrs = fromApp && Number.isInteger(suite) ? await workflowRunsFor(suite) : [];
       // Only a pull_request run counts: the workflow judges a pull_request with the default
-      // branch's scripts and refuses one to any other base; a dispatch or a call is evidence
-      // gathering, not the gate.
-      const fromWorkflow = Array.isArray(wrs) && wrs.length > 0 && wrs.every((w) => w && String(w.path ?? "").replace(/@.*$/, "") === wf && w.head_sha === headSha && w.event === "pull_request");
+      // branch's scripts; a dispatch or a call is evidence gathering, not the gate. And only a run
+      // for THIS PR while it targeted the default branch: a pull_request run executes the YAML of
+      // the PR's merge ref, so a run for the same head opened against another base (one carrying a
+      // rewritten workflow) proves nothing. No PR number or default branch: no run counts.
+      // pull_requests is what GitHub associates with the run when queried (the PR's current base;
+      // closed PRs dropped), so it is a cross-check only. What decides is history that does not
+      // change: the run is on this PR's head branch and repo and was created after the PR (a re-run
+      // keeps its created_at), the PR's base never changed and no other PR ever came from that
+      // branch (checked below), so a pull_request run on that branch can only be this PR's to the
+      // default branch.
+      const created = notAfter;
+      const forThisPr = (w) => Number.isInteger(opts.prNumber) && typeof opts.defaultBranch === "string" && opts.defaultBranch.length > 0
+        && w.head_branch === branchRaw && typeof opts.repo === "string" && w.head_repository?.full_name === opts.repo
+        && Number.isFinite(created) && Date.parse(w.created_at ?? "") > created
+        && Array.isArray(w.pull_requests) && w.pull_requests.length > 0
+        && w.pull_requests.every((p) => p && p.number === opts.prNumber && p.base?.ref === opts.defaultBranch);
+      const fromWorkflow = Array.isArray(wrs) && wrs.length > 0 && wrs.every((w) => w && String(w.path ?? "").replace(/@.*$/, "") === wf && w.head_sha === headSha && w.event === "pull_request" && forThisPr(w));
       if (fromWorkflow) runs.push(r);
       else foreign++;
     }
-    if (foreign) notes.push(`ignored ${foreign} '${map.agreement_check}' check run(s) not from ${wf} (app ${map.agreement_app.slug}) on this head`);
-    const done = runs.filter((r) => r.status === "completed" && r.conclusion !== "cancelled").sort((x, y) => String(x.completed_at).localeCompare(String(y.completed_at)));
-    const lastRun = done[done.length - 1];
+    if (foreign) notes.push(`ignored ${foreign} '${map.agreement_check}' check run(s) not from ${wf} (app ${map.agreement_app.slug}) for this PR to ${clean(opts.defaultBranch || "(unknown default branch)")} on this head`);
+    // The latest completed run decides; a cancelled latest run is not green (it never stands aside
+    // for an earlier success).
+    // A skipped run (a no-op: an edit that did not change the base) never counts and never hides
+    // a real run; with only skipped runs the latest is reported as skipped.
+    const completed = runs.filter((r) => r.status === "completed").sort((x, y) => String(x.completed_at).localeCompare(String(y.completed_at)));
+    const done = completed.filter((r) => r.conclusion !== "skipped");
+    const lastRun = done[done.length - 1] || completed[completed.length - 1];
     if (runs.some((r) => r.status !== "completed")) errors.push(`${map.agreement_check} is still running on head ${headSha.slice(0, 12)}; re-run this check when it is green`);
-    else if (!lastRun || lastRun.conclusion !== "success") errors.push(`needs a green ${map.agreement_check} run from ${wf} (app ${map.agreement_app.slug}) on head ${headSha.slice(0, 12)} (${lastRun ? `latest: ${clean(lastRun.conclusion)}` : "none found"})`);
+    else if (!lastRun || lastRun.conclusion !== "success") {
+      const since = history && history.lastBaseChangeAt ? `; this PR's base changed at ${clean(history.lastBaseChangeAt)}, so only a run created after that (plus ${BASE_CHANGE_MARGIN_MS / 60000} min) counts: push a commit or re-apply the chain-touch label (a re-run keeps the old run's time)` : "";
+      errors.push(`needs a green ${map.agreement_check} run from ${wf} (app ${map.agreement_app.slug}) on head ${headSha.slice(0, 12)} (${lastRun ? `latest: ${clean(lastRun.conclusion)}` : "none found"})${since}`);
+    }
   }
 
   return res({ classC, rulesDelta, files, branch, labels: [...labels].map(clean) });
 }
 
 // ---- GitHub (event mode) ---------------------------------------------------------------------
+
+// Every page of a list endpoint. A list longer than maxPages, or a next link off the API host,
+// fails closed: a truncated timeline would hide its newest events.
+export async function collectPages(get, url, pick, baseUrl, maxPages = 50) {
+  const out = [];
+  let u = url;
+  for (let i = 0; u && i < maxPages; i++) {
+    const { body, next } = await get(u);
+    out.push(...pick(body));
+    if (next && !next.startsWith(`${baseUrl}/`)) throw new Error("GitHub API next page link is not on the API host (fail closed)");
+    u = next || null;
+  }
+  if (u) throw new Error(`GitHub API list has more than ${maxPages} pages (fail closed)`);
+  return out;
+}
 
 function api(env) {
   const token = env.GH_TOKEN || env.GITHUB_TOKEN;
@@ -498,11 +923,7 @@ function api(env) {
     if (!r.ok) throw new Error(`GitHub API ${r.status} on ${url.replace(baseUrl, "").split("?")[0]} (fail closed)`);
     return { body: await r.json(), next: (r.headers.get("link") || "").match(/<([^>]+)>;\s*rel="next"/)?.[1] };
   };
-  const paged = async (url, pick = (b) => b) => {
-    const out = [];
-    for (let i = 0, u = url; u && i < 20; i++) { const { body, next } = await get(u); out.push(...pick(body)); u = next && next.startsWith(baseUrl) ? next : null; }
-    return out;
-  };
+  const paged = (url, pick = (b) => b) => collectPages(get, url, pick, baseUrl);
   return { repo, get: async (u) => (await get(u)).body, paged };
 }
 
@@ -526,6 +947,17 @@ async function eventContext(env) {
   if (!pr || !pr.head || !HEX40.test(pr.head.sha || "") || !Number.isInteger(pr.number)) throw new Error("event has no pull request (fail closed)");
   return {
     base,
+    prNumber: pr.number,
+    defaultBranch: typeof ev.repository?.default_branch === "string" ? ev.repository.default_branch : undefined,
+    repo: gh.repo,
+    prCreatedAt: pr.created_at,
+    prHistory: async () => {
+      const timeline = await gh.paged(`/repos/${gh.repo}/issues/${pr.number}/timeline?per_page=100`);
+      const owner = pr.head?.repo?.owner?.login;
+      if (typeof owner !== "string" || !/^[\w.-]+$/.test(owner)) throw new Error("PR head repository owner unknown");
+      const prs = await gh.paged(`/repos/${gh.repo}/pulls?head=${encodeURIComponent(`${owner}:${pr.head.ref}`)}&state=all&per_page=100`);
+      return historyFromTimeline(timeline, prs);
+    },
     branch: pr.head.ref,
     labels: (pr.labels || []).map((l) => l.name),
     headSha: pr.head.sha,
@@ -577,7 +1009,7 @@ export function selfTest() {
 
 function parseArgs(argv) {
   const o = { labels: [] };
-  const flags = new Set(["--base", "--head", "--head-sha", "--labels", "--branch", "--reviews", "--checks", "--workflow-runs", "--root"]);
+  const flags = new Set(["--base", "--head", "--head-sha", "--labels", "--branch", "--reviews", "--checks", "--workflow-runs", "--root", "--pr-number", "--default-branch", "--repo", "--pr-created-at", "--pr-history"]);
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === "--from-event") { o.fromEvent = true; continue; }
@@ -602,13 +1034,14 @@ async function main(argv) {
   }
   if (argv[0] !== "check") throw new UsageError("usage: chain-touch.mjs check --base <ref> [--labels a,b] [--branch b] | check --from-event | --self-test");
   const o = parseArgs(argv.slice(1));
-  const ctx = { root: o.root, head: o.head, headSha: o.headSha, labels: o.labels, branch: o.branch, base: o.base };
+  const ctx = { root: o.root, head: o.head, headSha: o.headSha, labels: o.labels, branch: o.branch, base: o.base, prNumber: o.prNumber === undefined ? undefined : Number(o.prNumber), defaultBranch: o.defaultBranch, repo: o.repo, prCreatedAt: o.prCreatedAt };
+  if (o.prHistory) ctx.prHistory = readJsonFile(o.prHistory);
   if (o.reviews) ctx.reviews = readJsonFile(o.reviews);
   if (o.checks) ctx.checkRuns = readJsonFile(o.checks);
   if (o.workflowRuns) ctx.workflowRuns = readJsonFile(o.workflowRuns);
   if (o.fromEvent) {
     const ev = await eventContext(process.env);
-    Object.assign(ctx, { branch: ev.branch, labels: ev.labels, headSha: ev.headSha, reviews: ev.reviews, checkRuns: ev.checkRuns, workflowRuns: ev.workflowRuns, base: o.base || ev.base });
+    Object.assign(ctx, { branch: ev.branch, labels: ev.labels, headSha: ev.headSha, reviews: ev.reviews, checkRuns: ev.checkRuns, workflowRuns: ev.workflowRuns, prNumber: ev.prNumber, defaultBranch: ev.defaultBranch, repo: ev.repo, prCreatedAt: ev.prCreatedAt, prHistory: ev.prHistory, base: o.base || ev.base });
   }
   if (!ctx.base) throw new UsageError("check needs --base <ref> (or --from-event)");
   const r = await runCheck(ctx);

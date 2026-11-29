@@ -1,9 +1,23 @@
 // L2 bridge impl, SIM (web/dev): `bridge.hic` in the browser preview (src/bridge/lanes/l2.ts).
-// The preview has no backend for L2, so a member added here throws `Unavailable`
-// (src/bridge/types.ts) unless the prototype Store holds an honest answer (Rule 1). No members yet.
+// The preview has no backend for L2: it has no level store and runs no agent, so every member
+// throws `Unavailable` (src/bridge/types.ts) rather than invent a level (Rule 1).
 import type { HicDomain } from "../lanes/l2";
+import { Unavailable } from "../types";
 import type { SimHost } from "./index";
 
+/** Why the preview has no HIC level. */
+export const NO_LEVEL_STORE = "the browser preview has no HIC level store and runs no agent";
+
 export function simHic(_host: SimHost): HicDomain {
-  return {};
+  const none = (op: string) => Promise.reject(new Unavailable("hic", op, NO_LEVEL_STORE));
+  return {
+    levelGet: () => none("levelGet"),
+    levelRaiseControl: () => none("levelRaiseControl"),
+    levelLowerPrepare: () => none("levelLowerPrepare"),
+    levelLowerConfirm: () => none("levelLowerConfirm"),
+    defaultGet: () => none("defaultGet"),
+    defaultSetPrepare: () => none("defaultSetPrepare"),
+    defaultSetConfirm: () => none("defaultSetConfirm"),
+    stopAll: () => none("stopAll"),
+  };
 }

@@ -69,6 +69,11 @@ macro_rules! v60_commands_l6 {
             // L6-WP07: the Marketplace MCP catalog. The verified brand servers pinned in the binary;
             // the signed section says "signing key not issued" until the key ceremony.
             lanes::l6::mcp_catalog::mcp_catalog_list,
+            // L6-WP17a: webhook endpoints, saved with their signing secrets in the keychain; the
+            // secret is returned once by webhook_add. Delivery is WP17b.
+            lanes::l6::webhooks::webhooks_list,
+            lanes::l6::webhooks::webhook_add,
+            lanes::l6::webhooks::webhook_remove,
         ])
     };
 }
