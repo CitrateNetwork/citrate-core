@@ -255,3 +255,60 @@ describe("review round 2", () => {
     expect(failed.slice(0, failed.indexOf("exit 1"))).toMatch(/rm -rf [^\n]*\$W\/venv/);
   });
 });
+
+// Follow-up to #1019: bench-ratchet.py check accepts only the benchmark host and signers 64 then 256,
+// so any other --host or --signers would spend an hour on the host for a record that is refused.
+// bench-host.sh asks bench-ratchet.py (the one source of the method) before any ssh, scp or git.
+describe("bench-host.sh refuses a host or method the ratchet would refuse, at start", () => {
+  // A stand-in ssh/scp/git on PATH that leaves a marker, so "before any ssh" is measured.
+  const trap = () => {
+    const d = fs.mkdtempSync(path.join(os.tmpdir(), "lq-bench-pre-"));
+    tmps.push(d);
+    fs.mkdirSync(path.join(d, "bin"));
+    for (const t of ["ssh", "scp", "git"]) fs.writeFileSync(path.join(d, "bin", t), `#!/bin/sh\necho ${t} >> "${path.join(d, "called")}"\nexit 0\n`, { mode: 0o755 });
+    return d;
+  };
+  const op = (d, args) => spawnSync("bash", [path.join(here, "bench-host.sh"), "--chain", REPO, "--base", "HEAD", ...args], {
+    encoding: "utf8", env: { PATH: `${path.join(d, "bin")}:/usr/bin:/bin`, HOME: d },
+  });
+  const called = (d) => (fs.existsSync(path.join(d, "called")) ? fs.readFileSync(path.join(d, "called"), "utf8") : "");
+
+  it.each(["citrate-core-linux-build", "localhost", "citrate-core-linux-build-2.example"])("--host %s (a valid name, not the benchmark host) exits 2 before any ssh", (h) => {
+    const d = trap();
+    const r = op(d, ["--host", h]);
+    expect(r.status).toBe(2);
+    expect(r.stderr).toMatch(/not a benchmark host/);
+    expect(called(d)).toBe("");
+  });
+
+  it.each(["64", "256", "256 64", "64 128", "64 256 512", "64 64 256"])("--signers %j exits 2 before any ssh", (s) => {
+    const d = trap();
+    const r = op(d, ["--signers", s]);
+    expect(r.status).toBe(2);
+    expect(r.stderr).toMatch(/signers must be "64 256"/);
+    expect(called(d)).toBe("");
+  });
+
+  it("the defaults pass the preflight (the run then stops at PAUSE, before any ssh)", () => {
+    const d = trap();
+    fs.mkdirSync(path.join(d, "citrate-swarm"));
+    fs.writeFileSync(path.join(d, "citrate-swarm", "PAUSE"), "");
+    const r = op(d, []);
+    expect(r.stderr).toMatch(/PAUSE is set/);
+    expect(r.status).toBe(2);
+    expect(called(d)).not.toMatch(/ssh|scp/);
+  });
+
+  it("bench-ratchet.py preflight is the one source: the host set and signers come from SPEC_METHOD and HOSTS", () => {
+    const py = (args) => spawnSync("python3", ["-I", path.join(here, "bench-ratchet.py"), "preflight", ...args], { encoding: "utf8" });
+    expect(py(["--host", "citrate-core-linux-build-2", "--signers", "64 256", "--rounds", "3"]).status).toBe(0);
+    expect(py(["--host", "citrate-core-linux-build", "--signers", "64 256", "--rounds", "3"]).status).toBe(2);
+    expect(py(["--host", "citrate-core-linux-build-2", "--signers", "64", "--rounds", "3"]).status).toBe(2);
+    expect(py(["--host", "citrate-core-linux-build-2", "--signers", "64 256", "--rounds", "2"]).status).toBe(2);
+    const src = fs.readFileSync(path.join(here, "bench-host.sh"), "utf8");
+    const pre = src.indexOf("bench-ratchet.py\" preflight");
+    expect(pre).toBeGreaterThan(0);
+    expect(pre).toBeLessThan(src.indexOf("ssh_()"));
+    expect(pre).toBeLessThan(src.indexOf("res() {"));
+  });
+});
