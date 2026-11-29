@@ -872,21 +872,62 @@ pub struct CoordinatorConfig {
     pub source: CoordinatorSource,
     pub settings_url: Option<String>,
     pub note: Option<String>,
+    /// The operator's name, only for the network profile's coordinator (L8-WP02).
     pub operator: Option<String>,
+    /// The address its signed lists must recover to, only for the profile's coordinator: a
+    /// coordinator the member typed or the env names has no published key.
     pub operator_address: Option<String>,
+    /// Why there is no coordinator at all (the profile's reason), when there is none.
     pub pending: Option<String>,
 }
 
+/// The URL in effect, in order: a valid env override (an invalid one fails closed), the member's
+/// setting, then the network profile's `flCoordinator` (L8-WP02, `https` only, read through
+/// `network_profile::active_fl_coordinator`).
+pub fn resolve_coordinator(fl: &FlRounds, env: Option<&str>) -> CoordinatorConfig {
+    resolve_coordinator_with(fl, env, crate::network_profile::active_fl_coordinator())
+}
+
+/// [`resolve_coordinator`] with the profile's coordinator passed in (tests pass a fixture).
 pub fn resolve_coordinator_with(
     fl: &FlRounds,
     env: Option<&str>,
-    _profile: Result<crate::network_profile::FlCoordinator, String>,
+    profile: Result<crate::network_profile::FlCoordinator, String>,
 ) -> CoordinatorConfig {
-    resolve_coordinator(fl, env)
+    let c = resolve_member_or_env(fl, env);
+    if c.source != CoordinatorSource::None {
+        return c;
+    }
+    let p = match profile {
+        Ok(p) => p,
+        Err(reason) => {
+            return CoordinatorConfig {
+                pending: Some(reason),
+                ..c
+            }
+        }
+    };
+    match normalize_coordinator_url(&p.url) {
+        Ok(u) if u.starts_with("https://") => CoordinatorConfig {
+            url: Some(u),
+            source: CoordinatorSource::Profile,
+            note: Some(format!("{} (default for this network)", p.operator)),
+            operator: Some(p.operator),
+            operator_address: Some(p.operator_address),
+            ..c
+        },
+        _ => CoordinatorConfig {
+            pending: Some(
+                "this network's published coordinator is not an https URL, so it is not used"
+                    .into(),
+            ),
+            ..c
+        },
+    }
 }
 
-/// The URL in effect: a valid env override, else the member's setting.
-pub fn resolve_coordinator(fl: &FlRounds, env: Option<&str>) -> CoordinatorConfig {
+/// A valid env override, else the member's setting, else source `None`.
+fn resolve_member_or_env(fl: &FlRounds, env: Option<&str>) -> CoordinatorConfig {
     let settings_url = fl.coordinator_setting();
     if let Some(raw) = env.map(str::trim).filter(|s| !s.is_empty()) {
         return match normalize_coordinator_url(raw) {
