@@ -19,7 +19,7 @@
 //! `response.completed` is written only after the call's usage end record is.
 
 use crate::model_provider::{
-    ChatMessage, ChatRequest, ChatResponse, FinishReason, Role, ToolCall, ToolDef,
+    ChatMessage, ChatRequest, ChatResponse, FinishReason, ProviderError, Role, ToolCall, ToolDef,
 };
 use crate::model_proxy::{ModelProxy, ProxyError};
 use crate::model_proxy_http::{error_body, write_json};
@@ -136,19 +136,17 @@ fn max_output_tokens(v: &Value) -> Result<u32, String> {
     }
 }
 
-/// `full` with the characters of `streamed` (a subsequence of it) taken out, in order: what the
-/// adapter added without streaming it. `None` when `streamed` is not a subsequence of `full`.
+/// What the adapter added after the streamed text without streaming it: `full` past `streamed`
+/// when `streamed` is an exact prefix of it. `None` otherwise (text added between streamed
+/// fragments, a refusal interleaved with output, say), which the caller treats as an error rather
+/// than guess where the fragments went.
 pub(crate) fn unstreamed_part(full: &str, streamed: &str) -> Option<String> {
-    let mut want = streamed.chars().peekable();
-    let mut rest = String::new();
-    for c in full.chars() {
-        if want.peek() == Some(&c) {
-            want.next();
-        } else {
-            rest.push(c);
-        }
-    }
-    want.peek().is_none().then_some(rest)
+    full.strip_prefix(streamed).map(str::to_string)
+}
+
+/// Whether a streamed answer can end as a reply: its final text continues what was streamed.
+pub(crate) fn stream_consistent(r: &ChatResponse, streamed: &str) -> bool {
+    streamed.is_empty() || r.content.is_empty() || unstreamed_part(&r.content, streamed).is_some()
 }
 
 /// A Responses API body → the internal request.
@@ -374,8 +372,8 @@ pub fn write_stream_tail(
 ) -> std::io::Result<()> {
     let mut fin = r.clone();
     // The text clients assemble from the deltas is the text of the done events and the terminal
-    // response: the streamed text, then whatever the adapter added without streaming it (a
-    // refusal fragment, even one that arrived between text fragments).
+    // response: the streamed text, then whatever the adapter added after it without streaming it.
+    // (`serve` refuses an answer whose text does not continue the streamed text.)
     let rest = unstreamed_part(&fin.content, &st.text).unwrap_or_default();
     fin.content = format!("{}{rest}", st.text);
     let status = item_status(&fin);
@@ -514,6 +512,19 @@ pub fn serve(
                 &mut st,
                 "error",
                 json!({"code": kind, "message": e.to_string()}),
+            );
+        }
+        Ok(r) if !stream_consistent(&r, &st.text) => {
+            // The final text does not continue what was streamed: an error event and no
+            // response.completed, rather than an answer whose views disagree.
+            let e = ProxyError::Provider(ProviderError::BadResponse(
+                "the streamed text does not match the provider's answer",
+            ));
+            let _ = event(
+                out,
+                &mut st,
+                "error",
+                json!({"code": e.http().1, "message": e.to_string()}),
             );
         }
         Ok(mut r) => {

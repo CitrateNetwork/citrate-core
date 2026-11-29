@@ -401,18 +401,22 @@ fn second_review_round_payloads_limits_and_tool_choice_on_the_answer() {
         assert!(e.contains("max_output_tokens"), "{bad}: {e}");
     }
 
-    // A refusal fragment the adapter added between streamed fragments: the deltas, the done text
-    // and the terminal response all carry the same text.
+    // A refusal fragment the adapter added between streamed fragments cannot be placed: the
+    // answer is refused (serve writes an error event), never reordered or scrambled.
     let mut st = StreamState::default();
     let mut sink = Vec::new();
     text_delta(&mut sink, &mut st, "ab").unwrap();
     text_delta(&mut sink, &mut st, "cd").unwrap();
-    let r = ChatResponse { content: "abXYcd".into(), tool_calls: vec![call], usage: None, finish: FinishReason::Stop };
+    let interleaved = ChatResponse { content: "abXYcd".into(), tool_calls: vec![], usage: None, finish: FinishReason::Stop };
+    assert!(!stream_consistent(&interleaved, &st.text));
+    assert_eq!(unstreamed_part("HiNo wayok", "Hiok"), None, "no character-level guessing");
+    // A suffix the adapter added after the streamed text is appended; done text equals the deltas.
+    let r = ChatResponse { content: "abcdXY".into(), tool_calls: vec![call], usage: None, finish: FinishReason::Stop };
+    assert!(stream_consistent(&r, &st.text));
     let evs = tail_events(&mut st, &r);
     let added: String = evs.iter().filter(|(k, _)| k == "response.output_text.delta").map(|(_, d)| d["delta"].as_str().unwrap().to_string()).collect();
     let done = evs.iter().find(|(k, _)| k == "response.output_text.done").unwrap().1["text"].as_str().unwrap().to_string();
-    assert_eq!(format!("abcd{added}"), done);
-    assert_eq!(done, "abcdXY");
+    assert_eq!((added.as_str(), done.as_str()), ("XY", "abcdXY"));
     assert_eq!(evs.last().unwrap().1["response"]["output"][0]["content"][0]["text"], "abcdXY");
 
     // Event payloads carry the schema's fields: the call's name on arguments.done, logprobs on text.
@@ -422,5 +426,44 @@ fn second_review_round_payloads_limits_and_tool_choice_on_the_answer() {
         if k == "response.output_text.delta" || k == "response.output_text.done" {
             assert!(d["logprobs"].is_array(), "{k}: {d}");
         }
+    }
+}
+
+/// A Responses answer from the scripted vendor whose only output is one function call.
+fn function_call_answer(stream: bool) -> String {
+    let item = json!({"type": "function_call", "call_id": "call_v", "name": "shell", "arguments": "{}", "status": "completed"});
+    let response = json!({"object": "response", "status": "completed", "output": [item],
+        "usage": {"input_tokens": 3, "output_tokens": 2}, "incomplete_details": null});
+    if !stream {
+        return response.to_string();
+    }
+    format!(
+        "event: response.output_item.done\ndata: {}\n\nevent: response.completed\ndata: {}\n\n",
+        json!({"type": "response.output_item.done", "item": item}),
+        json!({"type": "response.completed", "response": response})
+    )
+}
+
+#[test]
+fn tool_choice_none_drops_a_vendor_call_at_the_endpoint() {
+    // The vendor returns a function call although the request disabled tools: neither response
+    // path hands it to the agent.
+    for stream in [false, true] {
+        let rig = Rig::new("resp-none-answer");
+        *rig.vendor.raw_responses.lock().unwrap() = Some(function_call_answer(stream));
+        let g = rig.proxy.mint_route(rig.route("gpt-known"), rig.gate()).unwrap();
+        let v = json!({"input": PROMPT, "stream": stream, "tool_choice": "none",
+                       "tools": [{"type": "function", "name": "shell", "parameters": {"type": "object"}}]});
+        let resp = serve(&rig, &post(g.bearer.expose(), v.to_string().into_bytes(), &[]));
+        assert_eq!(status_of(&resp), 200, "{resp}");
+        assert!(!resp.contains("call_v") && !resp.contains("function_call"), "stream={stream}: {resp}");
+        // Control: with tools allowed the same vendor answer does reach the agent.
+        let rig = Rig::new("resp-auto-answer");
+        *rig.vendor.raw_responses.lock().unwrap() = Some(function_call_answer(stream));
+        let g = rig.proxy.mint_route(rig.route("gpt-known"), rig.gate()).unwrap();
+        let mut v = v.clone();
+        v["tool_choice"] = json!("auto");
+        let resp = serve(&rig, &post(g.bearer.expose(), v.to_string().into_bytes(), &[]));
+        assert!(resp.contains("call_v"), "stream={stream}: {resp}");
     }
 }
