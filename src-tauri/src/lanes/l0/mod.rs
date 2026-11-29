@@ -4,4 +4,6 @@
 //! in lib.rs. It is reached as `crate::lanes::l0::<name>`, for example from a command path in
 //! `commands/l0.rs`. Modules that predate 0.6.0 keep their `mod` line in lib.rs.
 
+// L0-WP10a: sorted-key JSON for hashed or compared bytes (serde_json preserve_order is linked).
+pub(crate) mod canonical_json;
 pub(crate) mod hooks;
