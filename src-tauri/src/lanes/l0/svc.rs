@@ -764,6 +764,8 @@ impl<R: tauri::Runtime> LocalNodes for AppNodes<'_, R> {
 
 /// Lock the wallet's block production (review M2): the node, in the app or in the background
 /// service, forgets the coinbase and follows. Called by the app when the member locks the wallet.
+/// Data source: the app's in-process node manager ([`crate::node::NodeState`]) and the background
+/// service over its local socket (`<app data>/svc/svc.sock`, [`SvcOp::ClearCoinbase`]).
 #[tauri::command]
 pub async fn node_follow(app_h: tauri::AppHandle) -> std::result::Result<(), String> {
     crate::blocking::off_main(move || {

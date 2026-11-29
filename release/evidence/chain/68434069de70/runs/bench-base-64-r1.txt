@@ -1,0 +1,162 @@
+preflight ok: chain_id = 1337
+loading signers from plaintext private-keys file: /root/swarm/lq-bench-68434069de70-20261128T184210Z/keys-base-64-r1.txt
+loaded 64 signer(s)
+  0xa8b54ea0a0e0877b257d95f7caaf24e00c031306  balance=78125000000000000000 wei  starting_nonce=0
+  0x7d9fb4c52f2cf5d6027110569fe80bf3e67b9444  balance=78125000000000000000 wei  starting_nonce=0
+  0xce9320b2f41aa61ac4c956ef22c7241f7e6a96f9  balance=78125000000000000000 wei  starting_nonce=0
+  0x89886fdfe998fb89baf8b0ee455554d7a6e56d65  balance=78125000000000000000 wei  starting_nonce=0
+  0xd6fb24031b5bc863d7fb7f38091a20e4526dde55  balance=78125000000000000000 wei  starting_nonce=0
+  0x4872879569455610590534bfcbc9669ac6f6e4f4  balance=78125000000000000000 wei  starting_nonce=0
+  0xd0367054e58010e676889a1c491e572f8b068bb8  balance=78125000000000000000 wei  starting_nonce=0
+  0xdae92157ae3b5423930908556a1ef69407ca0801  balance=78125000000000000000 wei  starting_nonce=0
+  0xa3d8ab420cbacb89bde3a8fc1db07d778107cfcd  balance=78125000000000000000 wei  starting_nonce=0
+  0xfed5e569d4db33fed07d6347b54fd28376b29bff  balance=78125000000000000000 wei  starting_nonce=0
+  0xbcc7eff3eabcfaa4196be1d86804671036471832  balance=78125000000000000000 wei  starting_nonce=0
+  0xc58d5dafd47dc1d1415618965d910dedada9a87f  balance=78125000000000000000 wei  starting_nonce=0
+  0x7ec1035c2ea73d364ed1f43236837a8ccf3bbbf6  balance=78125000000000000000 wei  starting_nonce=0
+  0x40a9e60e28278e2432564e5dfe75c78f38a95387  balance=78125000000000000000 wei  starting_nonce=0
+  0x1a3474529bfd7fbd28dc44b5f49871ffae84e93d  balance=78125000000000000000 wei  starting_nonce=0
+  0x5008d6b61113218a3e65287aab35170d87a490e8  balance=78125000000000000000 wei  starting_nonce=0
+  0x734bb7b56a06137f6536c50a0ac90d7ef907e488  balance=78125000000000000000 wei  starting_nonce=0
+  0x1f1f2c696c20e88fe141a265ce43cd2eb30ff0c6  balance=78125000000000000000 wei  starting_nonce=0
+  0xd13c6d9347e2f0c2774f9ec53c4dbc12bc332a26  balance=78125000000000000000 wei  starting_nonce=0
+  0xb4cd629ab47038c2e089c10644fc0edf98b25af1  balance=78125000000000000000 wei  starting_nonce=0
+  0x38ae5d80aab41495f7da37e049882dc02955546b  balance=78125000000000000000 wei  starting_nonce=0
+  0x7e5ffac589be6d0da5c0309cd52d5bb1b29d7151  balance=78125000000000000000 wei  starting_nonce=0
+  0xec5bbd0cb93e7bd403de6bf4aff015e581c21fe2  balance=78125000000000000000 wei  starting_nonce=0
+  0x108ed8fe4cd956bec52061983b53b622d3845509  balance=78125000000000000000 wei  starting_nonce=0
+  0x7f333c483d64a97927b10c6862eadfbe1c31f623  balance=78125000000000000000 wei  starting_nonce=0
+  0x80eb7a6e45f44f836093aa90f76ec287e961f243  balance=78125000000000000000 wei  starting_nonce=0
+  0x91aa8ba986dfa1b735927d44d87a612237c5fa26  balance=78125000000000000000 wei  starting_nonce=0
+  0x907a4e83d831b09baa1956fb42ca300e90e921c0  balance=78125000000000000000 wei  starting_nonce=0
+  0x7da23e60925597cbfd0288fa49283b9617512498  balance=78125000000000000000 wei  starting_nonce=0
+  0xaffda62637de00d8c82a085f76a6009fb3bb95f8  balance=78125000000000000000 wei  starting_nonce=0
+  0x1eeea9759e53a66dbadcbd10ba3dac13cc2e7b8f  balance=78125000000000000000 wei  starting_nonce=0
+  0x4053771a30acbeb91056cc9cfc29447d8b3b9307  balance=78125000000000000000 wei  starting_nonce=0
+  0xc032dcf35ecee66417d6bc9e218a9b66adf43a83  balance=78125000000000000000 wei  starting_nonce=0
+  0x02713cadcc018e1b1705cdbe4b26771832bd4842  balance=78125000000000000000 wei  starting_nonce=0
+  0x0f44b54a57111642acd71c72d4f0a078764e2c83  balance=78125000000000000000 wei  starting_nonce=0
+  0x0aeaa87585b49e496138ffdb028db3e8dc288915  balance=78125000000000000000 wei  starting_nonce=0
+  0x5888335aa4722710783ed3ea1c2883033621b4dd  balance=78125000000000000000 wei  starting_nonce=0
+  0xe2dbe53f15b6fcea043d8c2005b9be5f2fc7c2e4  balance=78125000000000000000 wei  starting_nonce=0
+  0x6a18f3e99dd6f3d98065d43b4c28cac54a60dc8b  balance=78125000000000000000 wei  starting_nonce=0
+  0x5a01851b6241d0d65b2f51ab7e0c19f546460834  balance=78125000000000000000 wei  starting_nonce=0
+  0xe67f9b99f0e471381493d9c425c4e581dbbc6c6f  balance=78125000000000000000 wei  starting_nonce=0
+  0x8075f3d093c5ffc3da738a389889a0d44017d136  balance=78125000000000000000 wei  starting_nonce=0
+  0x0297893da57647ebf415c3b9893263855a26ea6d  balance=78125000000000000000 wei  starting_nonce=0
+  0x37344d0ebbcb9817d927144da1a03d649c492e29  balance=78125000000000000000 wei  starting_nonce=0
+  0xcad03790e6d9853852d7ecfbb154dcea25b3ba24  balance=78125000000000000000 wei  starting_nonce=0
+  0x0ac55cf4aeb9a7c5fe6bf65ebdc0a8ad4919438f  balance=78125000000000000000 wei  starting_nonce=0
+  0x8b05acab7430e015283e21be98c3d7e088be7971  balance=78125000000000000000 wei  starting_nonce=0
+  0xf4018a9ab29a3172d0c2c79e215a8e1db096af48  balance=78125000000000000000 wei  starting_nonce=0
+  0x0b479d2c895e8b6215715a870314ed642feda198  balance=78125000000000000000 wei  starting_nonce=0
+  0xaf62ed86b15077b3bf7c655d499a2d6f89c621c6  balance=78125000000000000000 wei  starting_nonce=0
+  0x912f508895e7f5777721758a963fdab14b98fbdb  balance=78125000000000000000 wei  starting_nonce=0
+  0xdbc005421a8d3e6dc08c2c7956c660744347bbcf  balance=78125000000000000000 wei  starting_nonce=0
+  0x22930457c1b96faf6f4f589c3dc0362d857f1d5d  balance=78125000000000000000 wei  starting_nonce=0
+  0x82dd038d6c139cde52d0e05e1f026d96116d046d  balance=78125000000000000000 wei  starting_nonce=0
+  0xe826e6cd3b18469e9c883d8f5f35f58a962d964b  balance=78125000000000000000 wei  starting_nonce=0
+  0xf3345e6921ee7b27991ef6fa404b8ad7d2ca0250  balance=78125000000000000000 wei  starting_nonce=0
+  0x8816c7bef9c6b5e97c0cae6fc781e5ee2c52ad57  balance=78125000000000000000 wei  starting_nonce=0
+  0x6de2fd21c69e53f677489147b4682980af0ce7c5  balance=78125000000000000000 wei  starting_nonce=0
+  0x54e8fc56b85a40a46c8ec80f8ea5e921137c6d7a  balance=78125000000000000000 wei  starting_nonce=0
+  0xb322eb56b4fbc5168bbd0928f9dbfadb4375e240  balance=78125000000000000000 wei  starting_nonce=0
+  0x9847f57dc13884a4890ef494c879547b98e2ba0b  balance=78125000000000000000 wei  starting_nonce=0
+  0x1796446b6615ad6a67bdce00b3ffb31c6127d3fd  balance=78125000000000000000 wei  starting_nonce=0
+  0xbf680678b889237fb8a7077b4b8cae70c87d6efa  balance=78125000000000000000 wei  starting_nonce=0
+  0x506164f1b3381d30404b25600896fe55b6559da1  balance=78125000000000000000 wei  starting_nonce=0
+workload = simple_transfer
+
+starting bench
+  rpc_url               = http://127.0.0.1:18745
+  target_tps            = 300
+  duration_secs         = 60
+  concurrency_cap       = 500
+  tracker_workers       = 16
+  receipt_timeout_secs  = 60
+
+mode               = Broadcast { rpc_url: "http://127.0.0.1:18745", concurrency_cap: 500, cooldown_secs: 300 }
+duration           = 63.662s
+attempted          = 18001
+signed_ok          = 18001
+pool_saturated     = 0
+signing_errors     = 0
+effective_tps      = 282.76
+  signer[0] signed = 282
+  signer[1] signed = 282
+  signer[2] signed = 282
+  signer[3] signed = 282
+  signer[4] signed = 282
+  signer[5] signed = 282
+  signer[6] signed = 282
+  signer[7] signed = 282
+  signer[8] signed = 282
+  signer[9] signed = 282
+  signer[10] signed = 282
+  signer[11] signed = 282
+  signer[12] signed = 282
+  signer[13] signed = 282
+  signer[14] signed = 282
+  signer[15] signed = 282
+  signer[16] signed = 282
+  signer[17] signed = 281
+  signer[18] signed = 281
+  signer[19] signed = 281
+  signer[20] signed = 281
+  signer[21] signed = 281
+  signer[22] signed = 281
+  signer[23] signed = 281
+  signer[24] signed = 281
+  signer[25] signed = 281
+  signer[26] signed = 281
+  signer[27] signed = 281
+  signer[28] signed = 281
+  signer[29] signed = 281
+  signer[30] signed = 281
+  signer[31] signed = 281
+  signer[32] signed = 281
+  signer[33] signed = 281
+  signer[34] signed = 281
+  signer[35] signed = 281
+  signer[36] signed = 281
+  signer[37] signed = 281
+  signer[38] signed = 281
+  signer[39] signed = 281
+  signer[40] signed = 281
+  signer[41] signed = 281
+  signer[42] signed = 281
+  signer[43] signed = 281
+  signer[44] signed = 281
+  signer[45] signed = 281
+  signer[46] signed = 281
+  signer[47] signed = 281
+  signer[48] signed = 281
+  signer[49] signed = 281
+  signer[50] signed = 281
+  signer[51] signed = 281
+  signer[52] signed = 281
+  signer[53] signed = 281
+  signer[54] signed = 281
+  signer[55] signed = 281
+  signer[56] signed = 281
+  signer[57] signed = 281
+  signer[58] signed = 281
+  signer[59] signed = 281
+  signer[60] signed = 281
+  signer[61] signed = 281
+  signer[62] signed = 281
+  signer[63] signed = 281
+-- broadcast --
+  rpc_accepted             = 18001
+  rpc_rejected             = 0
+  included                 = 18001
+  reverted                 = 0
+  inclusion_timeouts       = 0
+  tracker_transport_errors = 0
+  avg_inclusion_latency_ms = 3861.57
+  mined_nonce_delta_total  = 18001
+  ground_truth_match       = true
+  included_tps             = 282.76
+  sample[0] nonce=0 hash=0x239e1d04381c53127eb8b1140dba1a34cf721428256c978f340aaacc8dbcb64e (len=103 bytes)
+  sample[1] nonce=0 hash=0xc4a0c628fe88bc6b6a13832884b8c4a5db7f21495c7d131514f667bf4b96f8d6 (len=103 bytes)
+  sample[2] nonce=0 hash=0x626edf0883b862ec6e635086f5fffef9a931282a7bf8342018888a0bff2c6abb (len=103 bytes)

@@ -13,6 +13,7 @@ import { accessPassStatus } from "./onboarding/accessPass";
 import { Sidebar, ROUTES, SIDEBAR_WIDTH, SIDEBAR_COLLAPSED_WIDTH } from "./shell/Sidebar";
 import { useLayoutShortcut } from "./shell/layoutShortcuts";
 import { PlaceView } from "./shell/PlaceView";
+import { ShellHeader } from "./shell/ShellHeader";
 import { registerFor } from "./shell/places";
 import { SignatureCeremony, WalletReviewModal, Coach, Toast, DemoPanel } from "./shell/Chrome";
 import { GateOrApp, UpdateBanner } from "./shell/UpdateBanner";
@@ -24,6 +25,8 @@ import { entitlementBanner, BANNER_TONE_TOKENS } from "./shell/entitlementBanner
 import { runBannerAction } from "./shell/actions/l3/membership";
 import { reachedStep, setJoinFunnelConsent, stepForStage, funnelConsented, setTelemetryConsent } from "./privacy/joinFunnel";
 import { JoinStepsNote } from "./privacy/JoinStepsNote";
+// L3-WP05: registers the setup checklist cards (each names its data source in its own file).
+import { refreshCardSources } from "./setup/cards";
 
 const queryClient = new QueryClient();
 
@@ -34,6 +37,8 @@ function Shell({ s }: { s: AppState }) {
   // 0.5.4: the sidebar collapses to its icons (⌘B / Ctrl+B, or its toggle); the choice is persisted.
   useLayoutShortcut("sidebar", toggleSidebar);
   const sideW = s.sidebarCollapsed ? SIDEBAR_COLLAPSED_WIDTH : SIDEBAR_WIDTH;
+  // L3-WP05: the control-level card reads core's setup answer once the shell is up.
+  useEffect(() => refreshCardSources(), []);
 
   // banner (entitlement): copy + tone are a pure, tested function (entitlementBanner.ts).
   const banner = entitlementBanner(s);
@@ -46,6 +51,8 @@ function Shell({ s }: { s: AppState }) {
     <div style={{ height: "100vh", display: "grid", gridTemplateColumns: sideW + "px 1fr", overflow: "hidden", transition: "grid-template-columns var(--dur-fast) var(--ease-standard)" }}>
       <Sidebar store={store} s={s} />
       <main style={{ minWidth: 0, minHeight: 0, display: "flex", flexDirection: "column", background: "var(--srf-0)", color: "var(--tx-1)" }} data-register={reg}>
+        {/* L3-WP11: the shell header (setup pill), above the entitlement banner. */}
+        <ShellHeader store={store} s={s} />
         {bannerShow && (
           <div data-testid="entitlement-banner" data-tone={banner.tone} style={{ display: "flex", alignItems: "center", gap: 12, padding: "9px 26px", background: bannerBg, borderBottom: "1px solid " + bannerBd }}>
             <span style={{ width: 7, height: 7, borderRadius: 999, background: bannerBd, flexShrink: 0 }}></span>

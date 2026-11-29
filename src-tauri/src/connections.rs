@@ -28,6 +28,11 @@ use zeroize::Zeroizing;
 #[path = "oauth_client/mod.rs"]
 pub(crate) mod oauth_client;
 
+// 0.6.0 L6-WP06: MCP remote-server authorization, declared here for the same reason (its path is
+// the lane's `src-tauri/src/mcp_auth/`). It reuses this file's PKCE, state and loopback pieces.
+#[path = "mcp_auth/mod.rs"]
+pub(crate) mod mcp_auth;
+
 /// The loopback callback the single-use listener binds — and the `redirect_uri`
 /// registered for the providers that accept a plaintext-http loopback (GitHub,
 /// Google's Desktop-app client type). See {@link Service::redirect_uri}.
@@ -511,6 +516,25 @@ impl ConnectionListener {
         timeout: Duration,
         expected_state: &str,
     ) -> std::result::Result<CallbackParams, ConnError> {
+        self.wait_with(timeout, |target| {
+            match classify_callback(target, expected_state) {
+                Served::Code(cb) => Some((Ok(cb), CallbackPage::Authorized)),
+                Served::Declined => Some((Err(ConnError::Declined), CallbackPage::NotAuthorized)),
+                Served::Foreign => None,
+            }
+        })?
+    }
+
+    /// The listener loop behind [`Self::wait_for_callback`], with the request classifier passed
+    /// in (L6-WP06): `classify` maps a request target to the flow's outcome and the page shown,
+    /// or `None` for anything that is not this flow's callback (answered 400; the wait goes on).
+    /// The MCP flow passes its own parser (`mcp_auth::flow::parse_callback`), so it keeps a
+    /// callback's `error`, `iss` and any repeated field for its own checks.
+    fn wait_with<T>(
+        self,
+        timeout: Duration,
+        classify: impl Fn(&str) -> Option<(T, CallbackPage)>,
+    ) -> std::result::Result<T, ConnError> {
         self.listener
             .set_nonblocking(true)
             .map_err(|_| ConnError::Network)?;
@@ -521,10 +545,8 @@ impl ConnectionListener {
                     stream
                         .set_nonblocking(false)
                         .map_err(|_| ConnError::Network)?;
-                    match Self::serve_callback(stream, expected_state) {
-                        Served::Code(cb) => return Ok(cb),
-                        Served::Declined => return Err(ConnError::Declined),
-                        Served::Foreign => {}
+                    if let Some(out) = Self::serve_callback(stream, &classify) {
+                        return Ok(out);
                     }
                     // Not our callback — keep listening until the deadline.
                     if Instant::now() >= deadline {
@@ -542,30 +564,32 @@ impl ConnectionListener {
         }
     }
 
-    /// Parse the request; if it is THE callback (`code` + the expected `state`) write a
-    /// minimal close-the-tab page and return it; if it is the provider's error callback for
-    /// this flow, say nothing was connected and return `Declined`; otherwise answer 400.
-    fn serve_callback(mut stream: TcpStream, expected_state: &str) -> Served {
+    /// Parse the request; if `classify` says it is THE callback, write the minimal
+    /// close-the-tab page it names and return the outcome; otherwise answer 400.
+    fn serve_callback<T>(
+        mut stream: TcpStream,
+        classify: &impl Fn(&str) -> Option<(T, CallbackPage)>,
+    ) -> Option<T> {
         let served = match Self::read_request(&mut stream) {
-            Ok(target) => classify_callback(&target, expected_state),
-            Err(_) => Served::Foreign,
+            Ok(target) => classify(&target),
+            Err(_) => None,
         };
-        let (status, body) = match &served {
-            Served::Code(_) => (
+        let (status, body) = match served.as_ref().map(|(_, page)| page) {
+            Some(CallbackPage::Authorized) => (
                 "200 OK",
                 "<!doctype html><meta charset=utf-8><title>Citrate Core</title>\
                  <body style=\"font-family:system-ui;padding:3rem;text-align:center\">\
                  <p>Connection authorized. You can close this tab and return to \
                  Citrate Core.</p>",
             ),
-            Served::Declined => (
+            Some(CallbackPage::NotAuthorized) => (
                 "200 OK",
                 "<!doctype html><meta charset=utf-8><title>Citrate Core</title>\
                  <body style=\"font-family:system-ui;padding:3rem;text-align:center\">\
                  <p>Connection not authorized. Nothing was connected. You can close this \
                  tab and return to Citrate Core.</p>",
             ),
-            Served::Foreign => ("400 Bad Request", "not the sign-in callback"),
+            None => ("400 Bad Request", "not the sign-in callback"),
         };
         let resp = format!(
             "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\n\
@@ -575,7 +599,7 @@ impl ConnectionListener {
         );
         let _ = stream.write_all(resp.as_bytes());
         let _ = stream.flush();
-        served
+        served.map(|(out, _)| out)
     }
 
     /// Read the first request line and return its target (path and query).
@@ -595,6 +619,14 @@ impl ConnectionListener {
             .ok_or(ConnError::StateMismatch)?;
         Ok(target.to_string())
     }
+}
+
+/// The page the loopback shows for the flow's own callback (L6-WP06).
+enum CallbackPage {
+    /// A code came back.
+    Authorized,
+    /// The provider's error, or a callback the flow refuses: nothing is connected.
+    NotAuthorized,
 }
 
 /// What one request to the loopback turned out to be (L6-WP05).

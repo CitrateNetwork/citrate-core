@@ -285,15 +285,9 @@ fn unstreamed_text_reaches_the_stream() {
     let evs = sse_events(&String::from_utf8(out).unwrap());
     let texts: Vec<&Value> = evs.iter().filter(|(k, _)| k == "content_block_delta").map(|(_, d)| &d["delta"]["text"]).collect();
     assert_eq!(texts, vec![&json!("ab"), &json!("cd")]);
-    // A fragment the adapter added between streamed ones is appended, not lost.
-    let mut st = StreamState::default();
-    let mut out = Vec::new();
-    text_delta(&mut out, &mut st, "ab").unwrap();
+    // A fragment the adapter added between streamed ones cannot be placed: the answer is refused.
     let r = ChatResponse { content: "aXb".into(), tool_calls: vec![], usage: None, finish: FinishReason::Stop };
-    write_stream_tail(&mut out, &mut st, &r).unwrap();
-    let evs = sse_events(&String::from_utf8(out).unwrap());
-    let all: String = evs.iter().filter(|(k, _)| k == "content_block_delta").map(|(_, d)| d["delta"]["text"].as_str().unwrap().to_string()).collect();
-    assert_eq!(all, "abX");
+    assert!(usable(&r, "ab").is_err());
     assert_eq!(evs.iter().filter(|(k, _)| k == "content_block_start").count(), 1);
 
     // End to end on the scripted vendor: the stream's message_delta has the logged counts.
@@ -429,4 +423,34 @@ fn messages_guard_and_method_refusals_use_the_anthropic_shape() {
     assert_eq!(status_of(&resp), 405);
     assert_eq!(json_body(&resp)["error"]["type"], "invalid_request_error");
     assert_eq!(rig.vendor.calls(), 0);
+}
+
+#[test]
+fn messages_tool_choice_none_drops_a_vendor_call_at_the_endpoint() {
+    for stream in [false, true] {
+        let item = json!({"type": "function_call", "call_id": "call_v", "name": "Bash", "arguments": "{}", "status": "completed"});
+        let response = json!({"object": "response", "status": "completed", "output": [item],
+            "usage": {"input_tokens": 3, "output_tokens": 2}, "incomplete_details": null});
+        let answer = if stream {
+            format!(
+                "event: response.output_item.done\ndata: {}\n\nevent: response.completed\ndata: {}\n\n",
+                json!({"type": "response.output_item.done", "item": item}),
+                json!({"type": "response.completed", "response": response})
+            )
+        } else {
+            response.to_string()
+        };
+        for (choice, delivered) in [("none", false), ("auto", true)] {
+            let rig = Rig::new("msg-none-answer");
+            *rig.vendor.raw_responses.lock().unwrap() = Some(answer.clone());
+            let g = rig.proxy.mint_route(rig.route("gpt-known"), rig.gate()).unwrap();
+            let v = json!({"max_tokens": 10, "stream": stream, "tool_choice": {"type": choice},
+                           "messages": [{"role": "user", "content": PROMPT}],
+                           "tools": [{"name": "Bash", "input_schema": {"type": "object"}}]});
+            let resp = serve(&rig, &post(g.bearer.expose(), v.to_string().into_bytes(), &[]));
+            assert_eq!(status_of(&resp), 200, "{resp}");
+            assert_eq!(resp.contains("call_v"), delivered, "stream={stream} choice={choice}: {resp}");
+            assert_eq!(resp.contains("tool_use"), delivered, "stream={stream} choice={choice}: {resp}");
+        }
+    }
 }
