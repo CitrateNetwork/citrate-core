@@ -325,6 +325,90 @@ fn ufw_rules_are_first_match_in_listed_order() {
     assert_eq!(state_of(&h, Program::App, Proto::Tcp), FwState::Blocked);
 }
 
+fn node_state(u: Ufw, proto: Proto) -> FwState {
+    let h = hints(Os::Linux, &Reading::Linux(u), &ProgramPaths::default());
+    state_of(&h, Program::Node, proto)
+}
+
+#[test]
+fn outbound_ufw_rules_say_nothing_about_inbound() {
+    // An outbound allow is not an inbound allow; an outbound deny is not an inbound deny.
+    let u = ufw_with("deny", "30303/tcp                  ALLOW OUT   Anywhere\n");
+    assert_eq!(node_state(u, Proto::Tcp), FwState::Blocked);
+    let u = ufw_with("allow", "30303/tcp                  DENY OUT    Anywhere\n");
+    assert_eq!(node_state(u, Proto::Tcp), FwState::Allowed);
+}
+
+#[test]
+fn a_ufw_port_list_is_read_as_its_ports() {
+    let u = ufw_with("allow", "30303,4001/tcp             DENY IN     Anywhere\n");
+    assert_eq!(node_state(u.clone(), Proto::Tcp), FwState::Blocked);
+    let h = hints(Os::Linux, &Reading::Linux(u), &ProgramPaths::default());
+    assert_eq!(state_of(&h, Program::Ipfs, Proto::Tcp), FwState::Blocked);
+    assert_eq!(state_of(&h, Program::App, Proto::Tcp), FwState::Allowed);
+}
+
+#[test]
+fn limit_in_is_an_allow() {
+    let u = ufw_with("deny", "30303/tcp                  LIMIT IN    Anywhere\n");
+    assert_eq!(node_state(u, Proto::Tcp), FwState::Allowed);
+}
+
+#[test]
+fn a_ufw_rule_not_understood_never_lets_a_port_read_allowed() {
+    // An interface deny under an allowing default.
+    let u = ufw_with("allow", "30303/tcp on eth0           DENY IN     Anywhere\n");
+    assert_eq!(node_state(u, Proto::Tcp), FwState::Unknown);
+    // An app profile before an explicit allow: the profile may have decided the port first.
+    let u = ufw_with(
+        "deny",
+        "OpenSSH                    ALLOW IN    Anywhere\n30303/tcp                  ALLOW IN    Anywhere\n",
+    );
+    assert_eq!(node_state(u, Proto::Tcp), FwState::Unknown);
+    // An explicit allow listed before it still decides.
+    let u = ufw_with(
+        "deny",
+        "30303/tcp                  ALLOW IN    Anywhere\nOpenSSH                    ALLOW IN    Anywhere\n",
+    );
+    assert_eq!(node_state(u, Proto::Tcp), FwState::Allowed);
+    // An unknown action; a parsed deny stays blocked.
+    let u = ufw_with(
+        "allow",
+        "30303/tcp                  WHATEVER IN Anywhere\n4001/tcp                   DENY IN     Anywhere\n",
+    );
+    assert_eq!(node_state(u.clone(), Proto::Tcp), FwState::Unknown);
+    let h = hints(Os::Linux, &Reading::Linux(u), &ProgramPaths::default());
+    assert_eq!(state_of(&h, Program::Ipfs, Proto::Tcp), FwState::Blocked);
+}
+
+#[test]
+fn a_windows_allow_only_for_public_or_domain_is_not_allowed_on_a_private_network() {
+    let text = WIN_RULES.replacen(
+        "Profiles:                             Private",
+        "Profiles:                             Public",
+        1,
+    );
+    let h = hints(
+        Os::Windows,
+        &Reading::Windows(parse_windows_rules(&text)),
+        &win_paths(),
+    );
+    assert_eq!(state_of(&h, Program::Node, Proto::Tcp), FwState::Unknown);
+    for p in ["Domain,Private,Public", "Any"] {
+        let text = WIN_RULES.replacen(
+            "Profiles:                             Private",
+            &format!("Profiles:                             {p}"),
+            1,
+        );
+        let h = hints(
+            Os::Windows,
+            &Reading::Windows(parse_windows_rules(&text)),
+            &win_paths(),
+        );
+        assert_eq!(state_of(&h, Program::Node, Proto::Tcp), FwState::Allowed, "{p}");
+    }
+}
+
 #[test]
 fn unknown_when_the_probe_fails_never_allowed() {
     for os in [Os::Macos, Os::Windows, Os::Linux] {
