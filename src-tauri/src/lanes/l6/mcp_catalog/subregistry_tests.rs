@@ -893,9 +893,8 @@ fn two_overrides_cannot_move_onto_one_endpoint() {
         .map(|x| x.entry_id.as_str())
         .collect();
     assert_eq!(at.len(), 1, "{at:?}");
-    // The record that lost keeps its pinned row.
-    assert!(
-        e.iter().any(|x| x.entry_id == "brand:notion")
-            || e.iter().any(|x| x.entry_id == "brand:linear")
-    );
+    // The first record in the document (Linear) takes the endpoint; Notion keeps its pinned row.
+    assert_eq!(at, ["registry:app.linear/linear"]);
+    assert!(e.iter().any(|x| x.entry_id == "brand:notion"));
+    assert!(!e.iter().any(|x| x.entry_id == "brand:linear"));
 }
