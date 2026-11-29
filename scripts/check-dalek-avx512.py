@@ -27,9 +27,8 @@ fails CI when the reason for that ignore stops being true:
    files: everything under .github/ (workflows and actions), scripts/,
    deploy/ and release/*.json, and anywhere: Dockerfile*, Makefile*, *.mk,
    justfile, *.sh, *.bash, *.ps1, .env*, *.env, .envrc, Cargo.toml, build.rs,
-   package.json, .cargo/config*, rust-toolchain*. Tests, fixtures and this
-   script and the probe are not scanned. A scanned file that is not UTF-8 fails the check;
-   (see the evidence below);
+   package.json, .cargo/config*, rust-toolchain*. Tests, fixtures, this script and the probe
+   are not scanned. A scanned file that is not UTF-8 fails;
 4. fail closed: `git ls-files` fails, or its list is blind (Cargo.lock or
    .github/workflows/ci.yml not in it);
 5. today is after EXPIRES (decide again; do not renew by reflex).
@@ -98,9 +97,10 @@ REFUSED = [
     ("a nightly or beta toolchain", re.compile(
         r"""\+(?:nightly|beta)\b|rust-toolchain@(?:nightly|beta)|toolchain:\s*["']?(?:nightly|beta)"""
         r"""|RUSTUP_TOOLCHAIN\s*[:=]\s*["']?(?:nightly|beta)|channel\s*=\s*["'](?:nightly|beta)"""
-        r"""|rustup\s+(?:default|override\s+set|run|toolchain\s+install|install)\s+(?:nightly|beta)""")),
+        # Options may come first (`--profile minimal`); a trailing comment never counts.
+        r"""|rustup\s+(?:default|override\s+set|run|toolchain\s+install|install)\b[^\n#]*?["']?\b(?:nightly|beta)\b""")),
     ("a build variable from an expression the guard cannot read", re.compile(
-        r"""(?:RUSTFLAGS|RUSTC_BOOTSTRAP|RUSTUP_TOOLCHAIN)\s*[:=]\s*["']?\$\{\{""")),
+        r"""(?:RUSTFLAGS|RUSTC_BOOTSTRAP|RUSTUP_TOOLCHAIN)\w*\s*[:=][^\n]*\$\{\{""")),
 ]
 ESCAPES = re.compile(r"\\(?:x1[fF]|037|u001[fF]|\^_|t|n)")
 NUMBERED = re.compile(r"^1\.\d+\.\d+$")
@@ -158,6 +158,12 @@ def normalized(text: str) -> str:
     return re.sub(r"\\([\"'])", r"\1", ESCAPES.sub(" ", text))
 
 
+def uncommented(text: str) -> str:
+    """The text without `#` comments (TOML, YAML, shell), so a comment between two tokens of a
+    split setting does not hide it. Only for the whole-file pass; each line is also read as is."""
+    return re.sub(r"(?m)(^|[ \t])#[^\n]*", r"\1", text)
+
+
 def check_text(path: str, text: str) -> list[str]:
     """The refused build settings and unnumbered toolchains in one file."""
     errors = []
@@ -168,7 +174,7 @@ def check_text(path: str, text: str) -> list[str]:
             if rx.search(normalized(line)):
                 seen.add(what)
                 errors.append(f"{path}:{n}: {what} can compile the curve25519-dalek 4.x AVX-512 backend ({ADVISORY})")
-    flat = normalized(text)
+    flat = normalized(uncommented(text))
     for what, rx in REFUSED:
         if what not in seen and rx.search(flat):
             errors.append(f"{path}: {what} (across lines or escapes) can compile the curve25519-dalek 4.x AVX-512 backend ({ADVISORY})")
@@ -297,6 +303,13 @@ def self_test() -> None:
         ("f: env file at the root", ".env", "RUSTC_BOOTSTRAP=1\n", 1),
         ("f: script outside scripts/", "src-tauri/scripts/b.sh", "cargo +nightly build\n", 1),
         ("nit: flags from an expression", wf, "      RUSTFLAGS: ${{ vars.RUSTFLAGS }}\n", 1),
+        # Review round 2.
+        ("TOML comment between the tokens", ".cargo/config.toml", '[build]\nrustflags = [\n  "--cfg", # needed for x\n  "nightly",\n]\n', 1),
+        ("rustup install with options first", "scripts/b.sh", "rustup toolchain install --profile minimal nightly\n", 1),
+        ("rustup default quoted", "scripts/b.sh", 'rustup default "nightly"\n', 1),
+        ("rustup default pinned with a comment", "scripts/b.sh", "rustup default 1.99.1 # not nightly\n", 0),
+        ("expression after literal flags", wf, '      RUSTFLAGS: "-D warnings ${{ vars.EXTRA }}"\n', 1),
+        ("encoded flags from an expression", wf, "      CARGO_ENCODED_RUSTFLAGS: ${{ env.X }}\n", 1),
     ]
     scan_cases = [
         (".github/workflows/ci.yml", True), ("scripts/build-component.sh", True),

@@ -126,6 +126,8 @@ jobs:
           # Second layer, independent of reading the files: build curve25519-dalek 4.x with this
           # job's toolchain, config and environment and fail if its rlib holds the IFMA backend
           # (or its build script saw a nightly compiler). The self-test forces the backend on.
+          # It proves this job only (1.99.1, x86_64 Linux); a job that builds with another
+          # toolchain, target or flags runs it itself (release-windows.yml: next change).
           python3 scripts/probe-dalek-backend.py --self-test
           python3 scripts/probe-dalek-backend.py
           cargo audit --ignore RUSTSEC-2025-0055 \
