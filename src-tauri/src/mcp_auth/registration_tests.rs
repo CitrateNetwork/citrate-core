@@ -30,12 +30,12 @@ fn a_configured_pre_registered_client_comes_first_even_when_cimd_is_advertised()
             assert_eq!(row.provider, "github");
             assert_eq!(row.redirect_uri, LOOPBACK_REDIRECT);
         }
-        other => panic!("github: {other:?}"),
+        _ => panic!("github: unexpected choice"),
     }
     // Slack: its own metadata, no CIMD, no DCR; the compiled Slack Core client id is used.
     match choose(&meta(SLACK_AS, "https://mcp.slack.com"), &url(SLACK_RES)).unwrap() {
         Choice::Fixed(row) => assert_eq!(row.client_id, Some(SLACK_CLIENT_ID)),
-        other => panic!("slack: {other:?}"),
+        _ => panic!("slack: unexpected choice"),
     }
     // A configured row wins over CIMD and DCR advertised by the same issuer.
     let mut slack_cimd = meta(SLACK_AS, "https://mcp.slack.com");
@@ -83,7 +83,7 @@ fn cimd_needs_a_public_token_endpoint_method_so_hugging_face_uses_dcr() {
     let c = resolve(&NetHttp(net.clone()), &v, &hf, &url(HF_MCP)).unwrap();
     assert!(
         matches!(&c, Client::Confidential { client_id, basic: false, .. } if client_id.as_str() == "hf-1"),
-        "{c:?}"
+        "unexpected client (its Debug names the kind only)"
     );
     // The request asked for a confidential method the server advertises, never `none`.
     let regs = net.sent_to(reg);
@@ -142,7 +142,7 @@ fn nothing_applies_reports_the_row_reason_or_no_path() {
     bare.registration_endpoint = None;
     match choose(&bare, &url(NOTION_MCP)).unwrap_err() {
         McpAuthError::NotConfigured(why) => assert!(why.contains("mcp.notion.com"), "{why}"),
-        other => panic!("{other:?}"),
+        _ => panic!("unexpected client kind"),
     }
 }
 
@@ -230,7 +230,7 @@ fn a_confidential_dcr_client_seals_its_secret_and_uses_the_form_method() {
             assert!(secret.expose().contains(MARK));
             assert!(!basic);
         }
-        other => panic!("{other:?}"),
+        _ => panic!("unexpected client kind"),
     }
     let body: serde_json::Value =
         serde_json::from_str(net.sent_to(reg)[0].json.as_deref().unwrap()).unwrap();
@@ -442,7 +442,7 @@ fn an_unusable_sealed_registration_is_not_reused_and_is_replaced() {
     .unwrap();
     assert!(
         matches!(&c, Client::Confidential { client_id, basic: true, .. } if client_id.as_str() == "sb-new"),
-        "{c:?}"
+        "unexpected client (its Debug names the kind only)"
     );
     assert_eq!(net.sent_to(SUPABASE_REG).len(), 1, "registered again");
     assert_eq!(sealed_dcr(&v, issuer).unwrap().client_id, "sb-new");

@@ -73,4 +73,15 @@ describe("agent card offers", () => {
     expect(offerSetupCard({ id: "connect-accounts", reason: "  <i>Needed</i> for   your PR.  " }, { registry: r, now: 3 })).toEqual({ offered: true });
     expect(activeOffers()[0].reason).toBe("Needed for your PR.");
   });
+  it("agent_list_reads_prerequisites_from_the_full_list", () => {
+    const r = registry();
+    r.register(card("node-synced", { setup: "first-run", order: 0, title: "Sync your node", progress: () => todo("local node RPC") }));
+    r.register(card("first-deploy", { setup: "build", order: 5, requires: ["node-synced"], progress: () => todo("deploy records") }));
+    expect(agentCardList(r.list("build"), ctxFor(), r.list()).find((c) => c.id === "first-deploy")).toEqual({
+      id: "first-deploy",
+      title: "Card first-deploy",
+      status: "blocked",
+      detail: 'Finish "Sync your node" first.',
+    });
+  });
 });
