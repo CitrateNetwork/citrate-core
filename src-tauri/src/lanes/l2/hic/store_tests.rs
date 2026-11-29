@@ -583,3 +583,100 @@ fn the_setup_answer_says_it_reaches_running_sessions() {
     let c = s.lower_prepare("s1", "3", NOW).expect("prepare");
     assert!(!c.consequences.iter().any(|l| l.contains("running now")));
 }
+
+/// H-2: past the bound, an entry is dropped only when its session loses no control by falling
+/// back to the setup default. HIC-0 or HIC-1 under an HIC-3 default, and HIC-2 against HIC-3,
+/// are kept like X: dropping one would change that session's authority with no confirmation,
+/// record or event.
+#[test]
+fn eviction_never_drops_an_entry_that_would_lose_control() {
+    use super::store::{LevelDoc, LevelEntry, MAX_SESSIONS};
+    let rec = Rec::default();
+    let write = |s: &LevelStore, doc: &LevelDoc| {
+        std::fs::create_dir_all(s.file().parent().expect("dir")).expect("mkdir");
+        std::fs::write(s.file(), serde_json::to_vec(doc).expect("json")).expect("write");
+    };
+    let at = |level: HicLevel, at: u64| LevelEntry {
+        level,
+        changed_at_ms: at,
+        reason: (level == HicLevel::Quarantined).then(|| "test".into()),
+    };
+    let cycle = [
+        HicLevel::Observe,
+        HicLevel::ApproveEach,
+        HicLevel::Envelope,
+        HicLevel::Quarantined,
+    ];
+    // A: default HIC-3 and every entry would lose control by falling back: nothing is dropped,
+    // the change is refused and the file is unchanged.
+    let a = store("evict-keep");
+    let mut doc = LevelDoc {
+        default: Some(at(HicLevel::Sandboxed, 0)),
+        ..LevelDoc::default()
+    };
+    for i in 0..MAX_SESSIONS {
+        doc.sessions
+            .insert(format!("k{i}"), at(cycle[i % cycle.len()], i as u64));
+    }
+    write(&a, &doc);
+    assert!(a.raise_control("new", "0", NOW, &rec).is_err());
+    assert_eq!(a.load().expect("load"), doc);
+    assert_eq!(level(&a, "k0"), HicLevel::Observe, "the oldest HIC-0 stays");
+    assert_eq!(level(&a, "k1"), HicLevel::ApproveEach, "the oldest HIC-1 stays");
+    assert_eq!(level(&a, "k2"), HicLevel::Envelope, "HIC-2 is not under HIC-3");
+    // B: the one entry equal to the default goes, even though it is the newest.
+    let b = store("evict-equal");
+    let mut doc = LevelDoc {
+        default: Some(at(HicLevel::Sandboxed, 0)),
+        ..LevelDoc::default()
+    };
+    for i in 0..MAX_SESSIONS - 1 {
+        doc.sessions
+            .insert(format!("k{i}"), at(cycle[i % cycle.len()], i as u64));
+    }
+    doc.sessions
+        .insert("same".into(), at(HicLevel::Sandboxed, u64::MAX / 2));
+    write(&b, &doc);
+    b.raise_control("new", "0", NOW, &rec).expect("room is made");
+    let after = b.load().expect("load");
+    assert_eq!(after.sessions.len(), MAX_SESSIONS);
+    assert!(!after.sessions.contains_key("same"));
+    assert!(after.sessions.contains_key("k0") && after.sessions.contains_key("k1"));
+    // C: no setup answer (HIC-1): HIC-2 and HIC-3 only gain control by falling back, so the
+    // oldest of them goes; an older HIC-0 entry is kept.
+    let c = store("evict-instant");
+    let mut doc = LevelDoc::default();
+    doc.sessions.insert("observe".into(), at(HicLevel::Observe, 0));
+    doc.sessions
+        .insert("env".into(), at(HicLevel::Envelope, 10));
+    for i in 0..MAX_SESSIONS - 2 {
+        doc.sessions
+            .insert(format!("o{i}"), at(HicLevel::Observe, 20 + i as u64));
+    }
+    write(&c, &doc);
+    c.raise_control("new", "0", NOW, &rec).expect("room is made");
+    let after = c.load().expect("load");
+    assert_eq!(after.sessions.len(), MAX_SESSIONS);
+    assert!(!after.sessions.contains_key("env"));
+    assert_eq!(level(&c, "env"), HicLevel::ApproveEach, "it gained control");
+    assert_eq!(level(&c, "observe"), HicLevel::Observe);
+}
+
+/// A file that cannot be read (here a folder in its place) is not damage: no change sets it
+/// aside, so its quarantined sessions and setup answer are never lost to a transient error.
+#[test]
+fn an_unreadable_file_is_never_set_aside() {
+    let s = store("unreadable");
+    std::fs::create_dir_all(s.file()).expect("a folder where the file goes");
+    let rec = Rec::default();
+    assert_eq!(level(&s, "s1"), HicLevel::ApproveEach);
+    assert!(s.raise_control("s1", "0", NOW, &rec).is_err());
+    assert!(s.stop_all(NOW, &rec).store_error.is_some());
+    assert!(s.file().is_dir(), "left where it is");
+    let kept = std::fs::read_dir(s.file().parent().expect("dir"))
+        .expect("list")
+        .filter_map(Result::ok)
+        .filter(|e| e.file_name().to_string_lossy().contains(".corrupt-"))
+        .count();
+    assert_eq!(kept, 0, "nothing set aside");
+}
