@@ -554,9 +554,15 @@ fn hermes_session_tools_hidden_from_acp_agents() {
     assert!(hermes.contains(&"hermes_session_list"));
     assert!(hermes.contains(&"hermes_session_events"));
     let list = listed(&gw, b.expose());
-    assert!(list.iter().all(|n| !n.contains("hermes_session")), "{list:?}");
+    assert!(
+        list.iter().all(|n| !n.contains("hermes_session")),
+        "{list:?}"
+    );
     for t in &hermes {
-        for args in [json!({}), json!({"session": "hs-1", "after": 0, "wait_ms": 0})] {
+        for args in [
+            json!({}),
+            json!({"session": "hs-1", "after": 0, "wait_ms": 0}),
+        ] {
             let req = rpc(
                 "tools/call",
                 json!({"name": format!("node__{t}"), "arguments": args}),
@@ -586,10 +592,16 @@ fn bearer_revoked_or_rotated_during_the_call_gets_no_result() {
                 }
             }
         }));
-        let r = gw.handle(PORT, &post(Some(b.expose()), &call("node__node_status"), &[]));
+        let r = gw.handle(
+            PORT,
+            &post(Some(b.expose()), &call("node__node_status"), &[]),
+        );
         assert_eq!(r.status, 401, "rotate={rotate}");
         let text = String::from_utf8_lossy(&r.body);
-        assert!(!text.contains("syncPct") && !text.contains("result"), "{text}");
+        assert!(
+            !text.contains("syncPct") && !text.contains("result"),
+            "{text}"
+        );
         // The call did run once (the effect is not undone; it is a read).
         assert_eq!(gw.core().recent_calls().len(), 1);
     }
@@ -640,14 +652,30 @@ fn content_type_is_an_exact_media_type() {
     let send = |ct: &str| {
         gw.handle(
             PORT,
-            &post(Some(b.expose()), &rpc("ping", json!({})), &[("content-type", ct)]),
+            &post(
+                Some(b.expose()),
+                &rpc("ping", json!({})),
+                &[("content-type", ct)],
+            ),
         )
         .status
     };
-    for ok in ["application/json", "application/json; charset=utf-8", " Application/JSON ", "APPLICATION/JSON;x=y"] {
+    for ok in [
+        "application/json",
+        "application/json; charset=utf-8",
+        " Application/JSON ",
+        "APPLICATION/JSON;x=y",
+    ] {
         assert_eq!(send(ok), 200, "{ok:?}");
     }
-    for bad in ["application/jsonx", "application/json-seq", "application/json5", "text/json", "", "application/ json"] {
+    for bad in [
+        "application/jsonx",
+        "application/json-seq",
+        "application/json5",
+        "text/json",
+        "",
+        "application/ json",
+    ] {
         assert_eq!(send(bad), 415, "{bad:?}");
     }
 }

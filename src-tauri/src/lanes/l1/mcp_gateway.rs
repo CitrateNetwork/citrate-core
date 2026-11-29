@@ -7,27 +7,37 @@
 //! exactly `/mcp` (404); the `Host` header names this loopback endpoint (421, DNS-rebinding
 //! guard); any `Origin` header is refused (403: agents are not browsers, and no CORS header is
 //! ever sent); only `POST` (405); `Authorization: Bearer <session bearer>` (401); `Content-Type:
-//! application/json` (415); one JSON-RPC object, no batch (400). Requests are read with the node
+//! application/json` (415: the media type before any `;`, trimmed, exact and case-insensitive);
+//! one JSON-RPC object, no batch (400), with a valid envelope (INVALID_REQUEST otherwise). Requests are read with the node
 //! server's bounded reader ([`crate::node_mcp_http::read_request`]: 16 KiB headers, 1 MiB body,
 //! no chunked bodies, a 15 s deadline); at most 32 connections, one request each.
 //!
-//! **Methods.** `initialize`, `ping`, `tools/list`, `tools/call`; notifications get 202; every
-//! other method is METHOD_NOT_FOUND (no resources, no tasks, no `_meta` passthrough).
+//! **Methods.** `initialize`, `ping`, `tools/list`, `tools/call`. A request needs a string
+//! `method` and an `id` that is a string, a number or null; a notification (string method, no
+//! id) or a response (id with `result` or `error`) gets 202; any other shape is INVALID_REQUEST.
+//! Every other method is METHOD_NOT_FOUND (no resources, no tasks, no `_meta` passthrough).
 //!
 //! **Tools.** Names are `<server>__<tool>`. A server name is `[a-z0-9-]`, so the first `__` in a
 //! name is always the boundary and the mapping is injective ([`namespaced`],
 //! [`split_namespaced`]). This slice has one server, `node`: the node MCP tools, called in process
 //! on the node server's own core ([`McpCore::dispatch`]) with a read-only caller, which is the
-//! scope Hermes's token has today (CH-8). Only `ToolKind::Read` tools are listed or resolved; any
-//! other name, including a write tool, is "unknown tool" before the node core sees it, and the
-//! node core refuses writes for a read-only caller as a second check. Write tools wait for WP18
-//! (owner sign-off) and per-tool HIC policy for WP16b.
+//! scope Hermes's token has today (CH-8), minus Hermes's own session tools (`hermes_session_*`:
+//! an ACP agent does not read the member's Hermes sessions; they can return only per tool under
+//! WP16b HIC policy with an explicit grant). One predicate ([`offered`]) decides both what is
+//! listed and what resolves; any other name, including a write tool, is "unknown tool" before
+//! the node core sees it, and the node core refuses writes for a read-only caller as a second
+//! check. Write tools wait for WP18 (owner sign-off) and per-tool HIC policy for WP16b.
 //!
 //! **Bearers.** `cgw_` + 64 hex (32 bytes from the OS CSPRNG), returned once as a
-//! [`SecretString`]; the registry keeps only `SHA-256(bearer)` per session, compares in constant
-//! time against every live record, holds at most [`MAX_SESSIONS`] (refuses, never evicts), and
-//! revokes on [`McpGateway::close_session`]. A call whose session closes, or whose bearer
-//! rotates, while it runs gets 401 instead of its result. Bearers are never logged or echoed.
+//! [`SecretString`]. Minting builds the plaintext only in wiped buffers; copies made later by
+//! whoever holds it (an HTTP request header read by the server, a `session/new` frame) are not
+//! wiped by this module. The registry keeps only `SHA-256(bearer)` and a per-mint nonce per
+//! session, compares in constant time against every live record, holds at most [`MAX_SESSIONS`]
+//! (refuses, never evicts), and revokes on [`McpGateway::close_session`]. The node core sees the
+//! caller as `gw:<session>:<nonce>`, so a re-minted session never shares per-caller state with its
+//! earlier bearer. A call whose session closes, or whose bearer rotates, while it runs gets 401
+//! instead of its result: this suppresses the result, not the effect (every tool here is a read).
+//! WP18 write tools must check the bearer before any effect. Bearers are never logged or echoed.
 //! The prefix is not a vendor-key or route-token shape, so the ACP host's outbound scan passes
 //! it in `session/new` headers.
 //!
@@ -51,7 +61,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::io::Write;
 use std::net::{SocketAddr, TcpListener, TcpStream};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -105,10 +115,16 @@ pub(crate) fn split_namespaced(name: &str) -> Option<(&str, &str)> {
     (valid_server_name(server) && valid_tool_name(tool)).then_some((server, tool))
 }
 
-/// The node tool a gateway name resolves to: `node__<tool>` for a Read tool, else `None`.
+/// Whether a node tool is offered to ACP agents: a Read tool that is not one of Hermes's own
+/// session tools. The one predicate for both `tools/list` and `tools/call`.
+pub(crate) fn offered(d: &ToolDef) -> bool {
+    d.kind == ToolKind::Read && !d.name.starts_with("hermes_session_")
+}
+
+/// The node tool a gateway name resolves to: `node__<tool>` when [`offered`], else `None`.
 fn node_read_tool(name: &str) -> Option<&'static ToolDef> {
     match split_namespaced(name)? {
-        (NODE_SERVER, tool) => tools::tool(tool).filter(|d| d.kind == ToolKind::Read),
+        (NODE_SERVER, tool) => tools::tool(tool).filter(|d| offered(d)),
         _ => None,
     }
 }
@@ -124,13 +140,22 @@ fn ct_eq(a: &[u8; 32], b: &[u8; 32]) -> bool {
     a.iter().zip(b.iter()).fold(0u8, |d, (x, y)| d | (x ^ y)) == 0
 }
 
-/// Session key to `SHA-256(bearer)`. Memory only.
+/// One session's live bearer: its key, `SHA-256(bearer)` and the mint's nonce. Memory only.
+struct Record {
+    session: String,
+    digest: [u8; 32],
+    nonce: u64,
+}
+
 #[derive(Default)]
-struct Bearers(Mutex<Vec<(String, [u8; 32])>>);
+struct Bearers {
+    records: Mutex<Vec<Record>>,
+    mints: AtomicU64,
+}
 
 impl Bearers {
-    fn lock(&self) -> std::sync::MutexGuard<'_, Vec<(String, [u8; 32])>> {
-        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    fn lock(&self) -> std::sync::MutexGuard<'_, Vec<Record>> {
+        self.records.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     fn mint(&self, session: &str) -> Result<SecretString, String> {
@@ -140,7 +165,9 @@ impl Bearers {
         }
         // Every copy of the plaintext is a wiped buffer; the String is sized once (no regrowth).
         let mut raw = zeroize::Zeroizing::new([0u8; 32]);
-        rand::rngs::OsRng.fill_bytes(&mut *raw);
+        rand::rngs::OsRng
+            .try_fill_bytes(&mut *raw)
+            .map_err(|e| format!("gateway: no randomness for a bearer: {e}"))?;
         let mut hexed = zeroize::Zeroizing::new([0u8; 64]);
         hex::encode_to_slice(raw.as_slice(), &mut *hexed).map_err(|e| format!("gateway: {e}"))?;
         let mut text = String::with_capacity(BEARER_PREFIX.len() + hexed.len());
@@ -148,24 +175,31 @@ impl Bearers {
         text.push_str(std::str::from_utf8(&*hexed).map_err(|e| format!("gateway: {e}"))?);
         let bearer = SecretString::new(text);
         let digest: [u8; 32] = Sha256::digest(bearer.expose().as_bytes()).into();
+        let nonce = self.mints.fetch_add(1, Ordering::SeqCst);
         let mut g = self.lock();
-        if let Some(e) = g.iter_mut().find(|(s, _)| s == session) {
-            e.1 = digest;
+        if let Some(e) = g.iter_mut().find(|r| r.session == session) {
+            e.digest = digest;
+            e.nonce = nonce;
         } else if g.len() >= MAX_SESSIONS {
             return Err(format!("gateway: {MAX_SESSIONS} sessions are open already"));
         } else {
-            g.push((session.to_string(), digest));
+            g.push(Record {
+                session: session.to_string(),
+                digest,
+                nonce,
+            });
         }
         Ok(bearer)
     }
 
-    /// The session `presented` belongs to. Every record is compared, with no early exit.
-    fn verify(&self, presented: &str) -> Option<String> {
+    /// The caller `presented` belongs to (`gw:<session>:<nonce>`) and its session key. Every
+    /// record is compared, with no early exit.
+    fn verify(&self, presented: &str) -> Option<(String, String)> {
         let digest: [u8; 32] = Sha256::digest(presented.as_bytes()).into();
         let mut hit = None;
-        for (s, d) in self.lock().iter() {
-            if ct_eq(d, &digest) {
-                hit = Some(s.clone());
+        for r in self.lock().iter() {
+            if ct_eq(&r.digest, &digest) {
+                hit = Some((format!("gw:{}:{}", r.session, r.nonce), r.session.clone()));
             }
         }
         hit
@@ -174,7 +208,7 @@ impl Bearers {
     fn revoke(&self, session: &str) -> bool {
         let mut g = self.lock();
         let before = g.len();
-        g.retain(|(s, _)| s != session);
+        g.retain(|r| r.session != session);
         g.len() != before
     }
 }
@@ -265,8 +299,7 @@ impl McpGateway {
             let (scheme, cred) = a.split_once(' ')?;
             scheme.eq_ignore_ascii_case("bearer").then(|| cred.trim())
         });
-        let Some((bearer, session)) =
-            presented.and_then(|b| self.bearers.verify(b).map(|s| (b, s)))
+        let Some((bearer, caller)) = presented.and_then(|b| self.bearers.verify(b).map(|c| (b, c)))
         else {
             let mut r = plain(401, "a valid session bearer is required");
             r.headers.push((
@@ -278,7 +311,8 @@ impl McpGateway {
         let json_ct = req
             .headers
             .get("content-type")
-            .is_some_and(|c| c.to_ascii_lowercase().starts_with("application/json"));
+            .and_then(|c| c.split(';').next())
+            .is_some_and(|m| m.trim().eq_ignore_ascii_case("application/json"));
         if !json_ct {
             return plain(415, "Content-Type must be application/json");
         }
@@ -290,9 +324,10 @@ impl McpGateway {
             }
             Err(_) => return json_reply(400, &rpc_error(&Value::Null, PARSE_ERROR, "parse error")),
         };
-        let reply = self.dispatch(&session, &msg);
+        let reply = self.dispatch(&caller.0, &msg);
         // The session closed (or its bearer rotated) while the call ran: no result is delivered.
-        if self.bearers.verify(bearer).as_deref() != Some(session.as_str()) {
+        // This suppresses the result only; the call has run (every tool here is a read).
+        if self.bearers.verify(bearer).as_ref() != Some(&caller) {
             return plain(401, "the session closed");
         }
         match reply {
@@ -305,15 +340,29 @@ impl McpGateway {
         }
     }
 
-    /// One JSON-RPC object from `session`. `None` for a notification or a response.
-    fn dispatch(&self, session: &str, msg: &Value) -> Option<Value> {
-        let method = msg.get("method").and_then(Value::as_str)?;
-        let id = msg.get("id")?.clone();
+    /// One JSON-RPC object from `caller`. `None` for a notification or a response.
+    fn dispatch(&self, caller: &str, msg: &Value) -> Option<Value> {
+        let invalid = |id: &Value, m: &str| Some(rpc_error(id, INVALID_REQUEST, m));
+        let id = msg.get("id");
+        if id.is_some_and(|v| !(v.is_string() || v.is_number() || v.is_null())) {
+            return invalid(&Value::Null, "id must be a string, a number or null");
+        }
+        let method = match msg.get("method") {
+            Some(Value::String(m)) => m.as_str(),
+            Some(_) => return invalid(id.unwrap_or(&Value::Null), "method must be a string"),
+            // A response (to nothing this server sent): nothing to answer.
+            None if id.is_some() && (msg.get("result").is_some() || msg.get("error").is_some()) => {
+                return None
+            }
+            None => return invalid(id.unwrap_or(&Value::Null), "not a JSON-RPC message"),
+        };
+        // A notification: nothing to answer.
+        let id = id?.clone();
         if msg.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
             return Some(rpc_error(&id, INVALID_REQUEST, "jsonrpc must be \"2.0\""));
         }
         let ctx = CallerCtx {
-            token_id: format!("gw:{session}"),
+            token_id: caller.to_string(),
             token_label: CALLER_LABEL.into(),
             client_name: None,
             read_only: true,
@@ -347,7 +396,7 @@ impl McpGateway {
                             .get("name")
                             .and_then(Value::as_str)
                             .and_then(tools::tool)
-                            .filter(|d| d.kind == ToolKind::Read);
+                            .filter(|d| offered(d));
                         match def.and_then(|d| namespaced(NODE_SERVER, d.name)) {
                             Some(n) => {
                                 t["name"] = json!(n);
@@ -375,6 +424,27 @@ impl McpGateway {
             }
             _ => rpc_error(&id, METHOD_NOT_FOUND, "method not found"),
         })
+    }
+}
+
+/// One of the [`MAX_CONNECTIONS`] connection slots, given back when dropped: when the connection
+/// thread ends, panics, or never starts (a failed spawn drops its closure, and the slot with it).
+pub(crate) struct Slot(Arc<AtomicUsize>);
+
+impl Slot {
+    /// A slot, or `None` when `max` are taken.
+    pub(crate) fn take(active: &Arc<AtomicUsize>, max: usize) -> Option<Slot> {
+        if active.fetch_add(1, Ordering::SeqCst) >= max {
+            active.fetch_sub(1, Ordering::SeqCst);
+            return None;
+        }
+        Some(Slot(active.clone()))
+    }
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
     }
 }
 
@@ -427,21 +497,18 @@ pub(crate) fn start(gw: Arc<McpGateway>) -> Result<RunningGateway, String> {
                 if !peer.ip().is_loopback() {
                     continue;
                 }
-                if active.fetch_add(1, Ordering::SeqCst) >= MAX_CONNECTIONS {
-                    active.fetch_sub(1, Ordering::SeqCst);
+                let Some(slot) = Slot::take(&active, MAX_CONNECTIONS) else {
                     let _ = write_response(stream, &plain(503, "server busy"));
                     continue;
-                }
-                let (gw, active2) = (gw.clone(), active.clone());
-                let spawned = std::thread::Builder::new()
+                };
+                let gw = gw.clone();
+                // A failed spawn drops the closure, and with it the slot.
+                let _ = std::thread::Builder::new()
                     .name("mcp-gateway-conn".into())
                     .spawn(move || {
+                        let _slot = slot;
                         serve(&gw, addr.port(), stream);
-                        active2.fetch_sub(1, Ordering::SeqCst);
                     });
-                if spawned.is_err() {
-                    active.fetch_sub(1, Ordering::SeqCst);
-                }
             }
         })
         .map_err(|e| e.to_string())?;
