@@ -2234,8 +2234,9 @@ fn clear_coinbase_disarms_and_the_next_spawn_follows() {
 fn a_stop_disarms_so_the_next_start_follows_until_the_gate_arms() {
     let (m, _f, _d) = stub_manager("stop-disarms");
     m.set_coinbase("0x00000000000000000000000000000000000000ab".into());
+    m.start().expect("starts");
     m.arm_mining();
-    m.start().expect("starts armed");
+    assert!(m.is_mining_armed(), "the arm respawn arms a running node");
     assert!(m.build_spec().args.iter().any(|a| a == "--mine"));
     m.stop();
     assert!(!m.is_mining_armed(), "a stop disarms");
@@ -2245,8 +2246,18 @@ fn a_stop_disarms_so_the_next_start_follows_until_the_gate_arms() {
         !m.build_spec().args.iter().any(|a| a == "--mine"),
         "the next start is a follower"
     );
+    // Consensus review round 2, P2: an arm set while the node was stopped never reaches a spawn.
+    // Only the arm respawn of a running node spawns `--mine`.
+    m.stop();
+    m.arm_mining();
+    m.start().expect("starts after an arm while stopped");
+    assert!(!m.is_mining_armed(), "a start is a follower whatever the flag was");
+    assert!(!m.build_spec().args.iter().any(|a| a == "--mine"));
     m.arm_mining();
     assert!(m.is_mining_armed(), "the arm respawn keeps the arm");
+    // A redundant start of a running, armed node does not disarm it behind its back.
+    assert!(matches!(m.start(), Err(NodeError::AlreadyRunning)));
+    assert!(m.is_mining_armed());
     m.release_owner();
     assert!(!m.is_mining_armed(), "a release disarms too");
 }
@@ -2278,5 +2289,9 @@ fn a_handed_off_manager_refuses_every_start_until_reclaimed() {
     assert!(m.supervisor_slot().lock().unwrap().is_none());
     m.reclaim();
     m.start().expect("the app runs its node again once it takes it back");
+    assert!(
+        !m.build_spec().args.iter().any(|a| a == "--mine"),
+        "it comes back as a follower"
+    );
     m.release_owner();
 }
