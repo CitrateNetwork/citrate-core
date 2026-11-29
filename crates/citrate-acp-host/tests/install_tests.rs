@@ -705,7 +705,7 @@ fn the_node_preload_is_bound_and_hashed_like_the_entry_script() {
 /// (`$HOME/.node_modules`, `$HOME/.node_libraries`) loads without Core's preload and does not load
 /// with it, also in a child `node` the agent starts with its inherited `NODE_OPTIONS`.
 #[test]
-#[ignore = "needs the pinned Node binary (ACP_TEST_NODE); run on the build host"]
+#[ignore = "needs the pinned Node binary (ACP_TEST_NODE); run on the build host, #936"]
 fn the_preload_keeps_the_pinned_node_off_the_homes_global_module_folders() {
     let node = PathBuf::from(std::env::var("ACP_TEST_NODE").expect("ACP_TEST_NODE"));
     let d = tmp("globalpaths");
