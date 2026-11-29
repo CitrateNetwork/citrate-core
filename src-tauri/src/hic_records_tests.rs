@@ -360,11 +360,21 @@ fn the_hic_engine_kinds_validate_with_their_decisions_only() {
         validate(&hic_event("hic.decision", d, None)).unwrap_or_else(|e| panic!("{d}: {e}"));
     }
     validate(&hic_event("hic.decision", "denied", None)).expect("a denial");
-    validate(&hic_event("hic.level_changed", "approved", Some("completed"))).expect("a level change");
+    validate(&hic_event(
+        "hic.level_changed",
+        "approved",
+        Some("completed"),
+    ))
+    .expect("a level change");
     validate(&hic_event("hic.quarantine", "approved", Some("completed"))).expect("a quarantine");
     // A level change and a quarantine are Core's own, recorded as approved; nothing else.
     for kind in ["hic.level_changed", "hic.quarantine"] {
-        for d in ["denied", "auto_read_only", "auto_within_budget", "auto_in_sandbox"] {
+        for d in [
+            "denied",
+            "auto_read_only",
+            "auto_within_budget",
+            "auto_in_sandbox",
+        ] {
             assert!(validate(&hic_event(kind, d, None)).is_err(), "{kind} {d}");
         }
     }
@@ -386,9 +396,18 @@ fn the_hic_engine_kinds_validate_with_their_decisions_only() {
 #[test]
 fn the_outbox_stores_and_exports_the_hic_engine_kinds() {
     let (_d, o) = outbox();
-    o.append(hic_event("hic.decision", "auto_in_sandbox", None), 1).expect("decision");
-    o.append(hic_event("hic.level_changed", "approved", Some("completed")), 2).expect("level");
-    o.append(hic_event("hic.quarantine", "approved", Some("completed")), 3).expect("quarantine");
+    o.append(hic_event("hic.decision", "auto_in_sandbox", None), 1)
+        .expect("decision");
+    o.append(
+        hic_event("hic.level_changed", "approved", Some("completed")),
+        2,
+    )
+    .expect("level");
+    o.append(
+        hic_event("hic.quarantine", "approved", Some("completed")),
+        3,
+    )
+    .expect("quarantine");
     let link = FakeLink::new(200);
     assert_eq!(o.export(&link), Ok(ExportResult::Exported(3)));
     assert_eq!(link.sent_ids(), vec![1, 2, 3]);

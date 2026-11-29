@@ -408,7 +408,9 @@ fn the_outbox_records_a_lowering_a_setup_answer_and_a_quarantine() {
     s.lower_confirm(&c.id, NOW + 1, &outbox)
         .expect("a recorded lowering");
     assert_eq!(level(&s, "s1"), HicLevel::Sandboxed);
-    let d = s.default_set_prepare("2", NOW + 2).expect("prepare the answer");
+    let d = s
+        .default_set_prepare("2", NOW + 2)
+        .expect("prepare the answer");
     s.default_set_confirm(&d.id, NOW + 3, &outbox)
         .expect("a recorded setup answer");
     let stop = s.stop_all(NOW + 4, &outbox);
