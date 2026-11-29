@@ -475,6 +475,11 @@ pub async fn svc_set_enabled(app_h: tauri::AppHandle, enabled: bool) -> Result<S
             }
             crate::lanes::l0::svc_units::uninstall(&plan, &runner)?;
             crate::lanes::l0::svc::invalidate_link(&app_h);
+            // The service drained (it gave up the node owner lock) and exits: the app may run its
+            // own node again (SVC-1 `NodeManager::reclaim`); the webview's `node_start` follows.
+            if let Some(n) = tauri::Manager::try_state::<crate::node::NodeState>(&app_h) {
+                n.0.reclaim();
+            }
             view(&app_h, None, Vec::new())
         }
     })
