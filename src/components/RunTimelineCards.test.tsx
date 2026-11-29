@@ -114,4 +114,17 @@ describe("L4-WP16: collapsible tool-step cards", () => {
     const code = card.querySelector("pre code, pre");
     expect(code?.textContent).toContain("rm -rf build");
   });
+
+  it("untrusted_step_detail_never_becomes_an_unsafe_link", () => {
+    // Step detail can be tool output (an MCP server's text): Markdown renders elements only and
+    // links http(s) and mailto only.
+    const r = runEnd(fiveSteps(), "answered", 1000);
+    const hostile: RunRecord = { ...r, steps: r.steps.map((s) => (s.state === "refused" ? { ...s, detail: "[x](javascript:alert(1)) <img src=x onerror=alert(1)> data:text/html,x" } : s)) };
+    render(hostile);
+    expect(host.querySelector('a[href^="javascript:"], a[href^="data:"]')).toBeNull();
+    expect(host.querySelector("img")).toBeNull();
+    // The markup is shown as text, never parsed: no element carries an event handler attribute.
+    expect(host.querySelectorAll("[onerror]")).toHaveLength(0);
+    expect(q("run-problems")!.textContent).toContain("<img src=x onerror=alert(1)>");
+  });
 });

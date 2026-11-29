@@ -77,7 +77,6 @@ function StepRow({ st }: { st: RunStep }) {
   );
 }
 
-/** The run card above a reply: live steps while it runs, collapsible once it has ended. */
 /** The quiet line of a finished run: its step count and the first three steps by name. */
 export function stepsLine(run: RunRecord): string {
   const n = run.steps.length;
@@ -85,6 +84,7 @@ export function stepsLine(run: RunRecord): string {
   return `${n} ${n === 1 ? "step" : "steps"} · ${names.join(", ")}${n > 3 ? ", …" : ""}`;
 }
 
+/** The run card above a reply: live steps while it runs, collapsible once it has ended. */
 export function RunTimeline({ run, onStop }: { run: RunRecord; onStop?: () => void }) {
   const live = run.outcome === null;
   const [open, setOpen] = useState(live);
