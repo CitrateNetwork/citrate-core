@@ -7,3 +7,5 @@
 pub(crate) mod hooks;
 // L1-WP16a: the Core MCP gateway for ACP sessions (one `citrate` server, per-session bearer).
 pub(crate) mod mcp_gateway;
+// L1-WP11: local model endpoints (loopback only, member-confirmed) for agents Core spawns.
+pub(crate) mod local_endpoints;
