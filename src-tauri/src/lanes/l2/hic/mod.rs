@@ -27,6 +27,8 @@ pub(crate) mod store;
 #[cfg(test)]
 mod engine_tests;
 #[cfg(test)]
+mod envelope_tests;
+#[cfg(test)]
 mod ipc_tests;
 #[cfg(test)]
 mod store_tests;
