@@ -169,6 +169,10 @@ fn defaults_match_the_code() {
             "CONNECTIONS_V2",
             crate::connections::oauth_client::CONNECTIONS_V2,
         ),
+        (
+            "MCP_REMOTE_AUTH",
+            crate::connections::mcp_auth::MCP_REMOTE_AUTH,
+        ),
     ];
     let t = table();
     for (id, value) in compiled {
@@ -283,6 +287,14 @@ fn the_initial_rows_are_the_spec_rows() {
                 "CONNECTIONS_V2",
                 "L6",
                 "src-tauri/src/oauth_client/mod.rs",
+                false,
+                Signoff::NotNeeded,
+                None
+            ),
+            (
+                "MCP_REMOTE_AUTH",
+                "L6",
+                "src-tauri/src/mcp_auth/mod.rs",
                 false,
                 Signoff::NotNeeded,
                 None
@@ -963,6 +975,12 @@ fn each_flag_file_is_mounted_by_one_plain_mod_line() {
             "src-tauri/src/connections.rs",
             "oauth_client",
             Some("oauth_client/mod.rs"),
+        ),
+        (
+            "src-tauri/src/mcp_auth/mod.rs",
+            "src-tauri/src/connections.rs",
+            "mcp_auth",
+            Some("mcp_auth/mod.rs"),
         ),
     ];
     let mut files: Vec<&str> = mounts.iter().map(|m| m.0).collect();
