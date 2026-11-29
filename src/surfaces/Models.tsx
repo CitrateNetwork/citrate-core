@@ -26,7 +26,7 @@ import { tierSlice, isRecommendedModel } from "../shell/slices/tier";
 import type { ModelDescriptor, TierId } from "../bridge/domains";
 import { LocalModelControls } from "../onboarding/LocalModelControls";
 import { LOCAL_MODELS, gb } from "../shell/localModels";
-import { catalogHitDetail, humanBytes, inspectionView, latestRequest, type InspectionView } from "../models/inspect";
+import { catalogHitDetail, humanBytes, inspectionView, latestRequest, localFileName, type InspectionView } from "../models/inspect";
 
 const SOURCE_LABEL: Record<ModelSourceId, string> = {
   hf: "Hugging Face",
@@ -299,7 +299,7 @@ export function Models({ store, s }: SurfaceProps) {
             </div>
           ) : (
             st.results.map((m) => {
-              const installed = installedFiles.has(m.file);
+              const installed = installedFiles.has(localFileName(m.file));
               const downloading = st.downloadingId === m.id;
               return (
                 <ModelRow

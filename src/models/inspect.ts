@@ -88,3 +88,8 @@ export function latestRequest(): { begin: () => number; isCurrent: (t: number) =
     },
   };
 }
+
+/** The local file name of a catalog path: its final segment (core saves a nested HF file flat). */
+export function localFileName(path: string): string {
+  return path.slice(path.lastIndexOf("/") + 1);
+}

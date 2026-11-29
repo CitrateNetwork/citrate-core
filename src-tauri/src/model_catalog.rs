@@ -99,7 +99,8 @@ pub struct RepoFile {
 /// named `mmproj-*` (or with an `mmproj` name part) is a projector, one with a `lora` or `adapter`
 /// name part (or a header `general.type = adapter`) an adapter, `mtp-*` a draft model, any other
 /// GGUF weights. A listing has no headers, so an adapter named like weights is caught once its
-/// verified bytes are on disk ([`refuse_non_base`]), before it can be served as a base model.
+/// verified bytes are on disk ([`refuse_non_base`]), before it can be served as a base model. A
+/// merged model named `*-lora-merged-*` is classified as an adapter too (fail-closed: not offered).
 /// Anything that is not a GGUF (code, pickles, safetensors, docs) is `Other` and is never a
 /// descriptor.
 pub fn classify_role(path: &str, general_type: Option<&str>) -> FileRole {
@@ -601,7 +602,7 @@ pub fn github_releases(
             rel.assets.iter().any(|a| a.name == sidecar)
         };
         for a in &rel.assets {
-            if !plain_gguf_name(&a.name) || !has_sidecar(&a.name) {
+            if !plain_gguf_name(&a.name) || !safe_segment(&a.name) || !has_sidecar(&a.name) {
                 continue;
             }
             let sidecar_url = format!(
@@ -680,7 +681,7 @@ pub fn resolve_by_id_expecting(
         };
         match expected {
             Some(e) if !e.eq_ignore_ascii_case(&hit.model.sha256) => Err(format!(
-                "Hugging Face now reports a different checksum for '{file}' at commit {short} than this download started with; the download is refused. Delete the partial download and start again."
+                "Hugging Face now reports a different checksum for '{file}' at commit {short} than this download started with; the download is refused."
             )),
             _ => Ok(hit.model),
         }
@@ -719,19 +720,14 @@ pub fn model_file_from_id(id: &str) -> Result<String, String> {
             .rsplit_once('@')
             .filter(|(_path, tag)| safe_segment(tag))
             .and_then(|(path, _tag)| path.rsplit_once('/'))
-            .filter(|(repo, file)| valid_repo(repo) && plain_gguf_name(file))
+            .filter(|(repo, file)| valid_repo(repo) && plain_gguf_name(file) && safe_segment(file))
             .map(|(_repo, file)| file.to_string())
             .ok_or_else(|| format!("malformed github id: {id}"));
     }
     // `read_local_models` lists on-disk models as `local:<file>`. Accept exactly one plain
     // `.gguf` filename in the models dir — never a path, a hidden file, or a partial download.
     if let Some(file) = id.strip_prefix("local:") {
-        let plain = !file.is_empty()
-            && file.len() <= 255
-            && file.ends_with(".gguf")
-            && !file.starts_with('.')
-            && !file.contains(['/', '\\', '\0']);
-        return if plain {
+        return if plain_gguf_name(file) {
             Ok(file.to_string())
         } else {
             Err(format!("malformed local model id: {id}"))
@@ -801,37 +797,52 @@ fn safe_path(path: &str) -> bool {
 }
 
 /// One plain `.gguf` file name, safe as a single path component on macOS, Linux and Windows: no
-/// separator (`/`, `\`), no drive or stream colon, no control byte, not hidden, not a Windows
-/// device name (`NUL.gguf` and the like), at most 255 bytes.
+/// separator (`/`, `\`), no drive or stream colon, none of `<>"|*?`, no control byte, not hidden,
+/// not a Windows device name (`NUL.gguf`, `CON .gguf`, `COM1.x.gguf`, `CONIN$.gguf` and the like),
+/// at most 255 bytes.
 fn plain_gguf_name(name: &str) -> bool {
-    const DEVICES: [&str; 6] = ["con", "prn", "aux", "nul", "com", "lpt"];
-    let stem = name.split('.').next().unwrap_or(name).to_ascii_lowercase();
-    let device = DEVICES.iter().any(|d| {
-        stem == *d
-            || (matches!(*d, "com" | "lpt")
-                && stem.len() == 4
-                && stem.starts_with(d)
-                && stem.as_bytes()[3].is_ascii_digit())
-    });
+    const DEVICES: [&str; 7] = ["con", "prn", "aux", "nul", "conin$", "conout$", "clock$"];
+    // Windows matches a device on the part before the first dot, ignoring trailing spaces.
+    let stem = name
+        .split('.')
+        .next()
+        .unwrap_or(name)
+        .trim_end_matches([' ', '.'])
+        .to_ascii_lowercase();
+    // COM1-COM9 and LPT1-LPT9 (and the superscript forms); COM10 is an ordinary name.
+    let numbered = |p: &str| {
+        stem.strip_prefix(p).is_some_and(|n| {
+            matches!(
+                n,
+                "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+            )
+        })
+    };
+    let device = DEVICES.contains(&stem.as_str()) || numbered("com") || numbered("lpt");
     !name.is_empty()
         && name.len() <= 255
         && name.ends_with(".gguf")
         && !name.starts_with('.')
         && !device
-        && !name
-            .bytes()
-            .any(|b| b.is_ascii_control() || matches!(b, b'/' | b'\\' | b':'))
+        && !name.bytes().any(|b| {
+            b.is_ascii_control()
+                || matches!(
+                    b,
+                    b'/' | b'\\' | b':' | b'<' | b'>' | b'"' | b'|' | b'*' | b'?'
+                )
+        })
 }
 
-/// One URL path segment (a release tag): non-empty, not `.`/`..`, and no byte that would add a
-/// segment, start a query or fragment, or escape.
+/// One URL path segment (a release tag or asset name): non-empty, not `.`/`..`, and no byte that
+/// would add a segment, start a query or fragment, escape, or split a catalog id (`@`).
 fn safe_segment(seg: &str) -> bool {
     !seg.is_empty()
         && seg.len() <= 128
         && seg != "."
         && seg != ".."
         && !seg.bytes().any(|b| {
-            b.is_ascii_control() || matches!(b, b'/' | b'\\' | b'?' | b'#' | b'%' | b' ' | b':')
+            b.is_ascii_control()
+                || matches!(b, b'/' | b'\\' | b'?' | b'#' | b'%' | b' ' | b':' | b'@')
         })
 }
 
@@ -1138,8 +1149,12 @@ pub async fn model_catalog_download(app: tauri::AppHandle, id: String) -> Result
             ModelSource::Hf => crate::hf_auth::connected_token(&app),
             _ => None,
         };
-        let transport =
-            Box::new(crate::model::UreqModelTransport::new(url).with_hf_token(hf_token));
+        // The pinned length: a `Content-Range` naming another total is refused before any byte.
+        let transport = Box::new(
+            crate::model::UreqModelTransport::new(url)
+                .with_hf_token(hf_token)
+                .with_expected_total(desc.size_bytes),
+        );
         // Stream progress to the UI (a multi-GB GGUF is otherwise a silent minutes-long block that
         // reads as a stuck download). Emit only on a whole-percent change to avoid flooding.
         let emit_id = id.clone();
@@ -1212,13 +1227,20 @@ pub(crate) fn download_tracked(
     }
     done.map_err(|e| e.to_string())?;
     clear_download_marker(models_dir, &local_file);
-    // An adapter or projector named like weights: its verified header says so. It is never
-    // reported as a ready model (and select refuses it as a base).
-    refuse_non_base(&models_dir.join(&local_file))
+    // An adapter or projector named like weights: its verified header says so. Its bytes and
+    // status are removed, so it is never listed as a ready model (select refuses one too).
+    let path = models_dir.join(&local_file);
+    refuse_non_base(&path).map_err(|e| {
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(models_dir.join(format!("{local_file}.status.json")));
+        format!("{e}. The downloaded file was removed.")
+    })
 }
 
 /// L5-WP03: refuse to continue `file`'s download for `id` when its marker records another sha256
-/// than `sha256` (the commit now reports another file). Read under the file's download lock.
+/// than `sha256` (the source now reports another file). Runs under the file's download lock: the
+/// old bytes belong to another file, so the partial, its sidecar and the marker are discarded
+/// (never continued, never verified against the new sha) and the next attempt starts fresh.
 fn refuse_changed_sha(
     dir: &std::path::Path,
     file: &str,
@@ -1226,9 +1248,14 @@ fn refuse_changed_sha(
     sha256: &str,
 ) -> Result<(), String> {
     match expected_sha_for(dir, file, id) {
-        Some(prev) if !prev.eq_ignore_ascii_case(sha256) => Err(format!(
-            "the source now reports a different checksum for '{file}' than this download started with; the download is refused. Delete the partial download and start again."
-        )),
+        Some(prev) if !prev.eq_ignore_ascii_case(sha256) => {
+            let _ = std::fs::remove_file(dir.join(format!("{file}.part")));
+            crate::model::remove_part_meta(dir, file);
+            clear_download_marker(dir, file);
+            Err(format!(
+                "the source now reports a different checksum for '{file}' than this download started with, so nothing was continued and its partial bytes were discarded. Start the download again to fetch the file the source reports now."
+            ))
+        }
         _ => Ok(()),
     }
 }
