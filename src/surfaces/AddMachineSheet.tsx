@@ -18,6 +18,7 @@ import { QrCode } from "../fleet/FleetWizard";
 import { expiresIn, roleLabel } from "../fleet/wizard";
 import type { FleetApi, FleetDevice, PairClaim, PairOffer } from "../bridge/tauri/fleet";
 import type { ClusterGroupSeed, MeshStatus } from "../bridge/domains";
+import type { NetDomain } from "../bridge/lanes/l7";
 import { CODE_MISMATCH, isGroupSeed, joinOutcome, joinedThisOffer } from "./clusterBoard";
 import { pairingPortNote } from "../net/pairingPort";
 
@@ -42,6 +43,9 @@ export interface AddMachineSheetProps {
   nowSecs?: () => number;
   /** The cross-machine mesh status: a group link can't reach anyone while it is off. */
   mesh?: MeshStatus | null;
+  /** Core's network status events (`bridge.net`): a new private address while a link is shown
+   *  makes a new link that offers it (L7-WP03). Omitted: the shown link stays as made. */
+  net?: Pick<NetDomain, "onStatusChanged">;
 }
 
 export function AddMachineSheet(p: AddMachineSheetProps) {
