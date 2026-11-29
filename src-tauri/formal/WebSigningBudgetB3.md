@@ -169,7 +169,7 @@ plugin, on chain it runs `evil`. `WebSigningBudgetB3Serial.tla` `EXTENDS WebSign
 | `NoUnseenDelegatedCode` | no budgeted call runs delegated code the simulation did not accept, even with third-party writes | `StorageDelegation` (delegating targets allowed, serialization and simulation kept, third-party writes on); `SimOnLatest` (the pre-review design: no serialization, delegation allowed; the review's two-call path, no third party) |
 | `NoDelegatingGrant` | no grant ever names a `Delegating` contract | `GrantDelegating` (grant filter off; `_CallFilterAlone` shows the call-time refusal alone still holds the two rows above, third-party writes on) |
 | `UniqueNonces` | no two transactions of the wallet share a nonce | `NodeNonce` (member approval outside the lock, nonce from the node's pending count) |
-| `CallSignedOnSettledWallet` | every budgeted call is signed on a settled wallet | `MemberNoLock` (shared allocator, no lock) |
+| `CallSignedOnSettledWallet` | every budgeted call is signed on a settled wallet | `MemberNoLock` (shared allocator, no lock); `PrepareNoLock` (the split path `sign_prepare_sync` -> `approve_and_sign`, shared allocator, no lock) |
 | `RanAsSimulated` | without third-party writes and with `EnvReading = {}`, each call reaches on chain what its simulation saw, given the simulated environment | `NoSerial` |
 | `NoOutOfSetCallee` | under the same two conditions, no call reaches code outside the target set | `NoSim` |
 
@@ -182,25 +182,28 @@ simulation did not see). Both violate `NoOutOfSetCallee`. The green `_ThirdParty
 `RanAsSimulated` and `NoOutOfSetCallee`.
 
 `python3 src-tauri/formal/tlc_expect.py WebSigningBudgetB3Serial --markdown`, same TLC and jar
-as above, build host 2, 2026-11-28, after the Codex review fixes: **14 of 14 configs match**,
-every action taken in a green config, frame lint clean.
+as above, build host 2, 2026-11-29, after the independent review's P1-3 fix (the split signing
+path `MemberPrepare` under the lock): **15 of 15 configs match**, every action taken in a green
+config, frame lint clean. Red step first: with `MemberPrepare` outside the lock, the three green
+configs were violated on `CallSignedOnSettledWallet` (5,985, 16,577 and 11,888 distinct states).
 
 | Config | Expected | TLC result | Distinct states | Depth |
 |---|---|---|---|---|
 | `WebSigningBudgetB3Serial` | no error | no error | 317,376 | 25 |
 | `WebSigningBudgetB3Serial_ThirdParty` | no error | no error | 1,492,224 | 28 |
 | `WebSigningBudgetB3Serial_CallFilterAlone` | no error | no error | 1,938,912 | 28 |
-| `WebSigningBudgetB3Serial_MutGrantDelegating` | violated NoDelegatingGrant | violated NoDelegatingGrant | 618 | 8 |
-| `WebSigningBudgetB3Serial_MutMemberNoLock` | violated CallSignedOnSettledWallet | violated CallSignedOnSettledWallet | 5,732 | 10 |
-| `WebSigningBudgetB3Serial_MutNodeNonce` | violated UniqueNonces | violated UniqueNonces | 4,720 | 9 |
-| `WebSigningBudgetB3Serial_MutNoSerial` | violated RanAsSimulated | violated RanAsSimulated | 148,093 | 16 |
-| `WebSigningBudgetB3Serial_MutNoSim` | violated NoOutOfSetCallee | violated NoOutOfSetCallee | 124,501 | 15 |
-| `WebSigningBudgetB3Serial_MutSimOnLatest` | violated NoUnseenDelegatedCode | violated NoUnseenDelegatedCode | 288,612 | 17 |
-| `WebSigningBudgetB3Serial_MutStorageDelegation` | violated NoUnseenDelegatedCode | violated NoUnseenDelegatedCode | 64,939 | 12 |
-| `WebSigningBudgetB3Serial_ReachCallAfterMember` | violated W_NoCallAfterMember | violated W_NoCallAfterMember | 15,434 | 11 |
-| `WebSigningBudgetB3Serial_ReachEnvBranch` | violated NoOutOfSetCallee | violated NoOutOfSetCallee | 9,464 | 10 |
-| `WebSigningBudgetB3Serial_ReachThirdParty` | violated NoOutOfSetCallee | violated NoOutOfSetCallee | 40,173 | 11 |
-| `WebSigningBudgetB3Serial_ReachTwoMined` | violated W_AtMostOneCallMined | violated W_AtMostOneCallMined | 115,027 | 15 |
+| `WebSigningBudgetB3Serial_MutGrantDelegating` | violated NoDelegatingGrant | violated NoDelegatingGrant | 675 | 7 |
+| `WebSigningBudgetB3Serial_MutMemberNoLock` | violated CallSignedOnSettledWallet | violated CallSignedOnSettledWallet | 5,364 | 9 |
+| `WebSigningBudgetB3Serial_MutNoSerial` | violated RanAsSimulated | violated RanAsSimulated | 174,481 | 17 |
+| `WebSigningBudgetB3Serial_MutNoSim` | violated NoOutOfSetCallee | violated NoOutOfSetCallee | 128,527 | 16 |
+| `WebSigningBudgetB3Serial_MutNodeNonce` | violated UniqueNonces | violated UniqueNonces | 7,747 | 10 |
+| `WebSigningBudgetB3Serial_MutPrepareNoLock` | violated CallSignedOnSettledWallet | violated CallSignedOnSettledWallet | 7,615 | 10 |
+| `WebSigningBudgetB3Serial_MutSimOnLatest` | violated NoUnseenDelegatedCode | violated NoUnseenDelegatedCode | 479,231 | 18 |
+| `WebSigningBudgetB3Serial_MutStorageDelegation` | violated NoUnseenDelegatedCode | violated NoUnseenDelegatedCode | 78,696 | 12 |
+| `WebSigningBudgetB3Serial_ReachCallAfterMember` | violated W_NoCallAfterMember | violated W_NoCallAfterMember | 14,776 | 11 |
+| `WebSigningBudgetB3Serial_ReachEnvBranch` | violated NoOutOfSetCallee | violated NoOutOfSetCallee | 9,251 | 11 |
+| `WebSigningBudgetB3Serial_ReachThirdParty` | violated NoOutOfSetCallee | violated NoOutOfSetCallee | 43,989 | 12 |
+| `WebSigningBudgetB3Serial_ReachTwoMined` | violated W_AtMostOneCallMined | violated W_AtMostOneCallMined | 141,862 | 18 |
 
 Abstractions: one wallet and one session (per-wallet and per-grant serialization coincide
 here; the ADR picks per wallet). The member's own HIC-1 transactions are modelled as nonce takers

@@ -57,7 +57,7 @@ CONSTANTS
     SMutant           \* "none", or the one guard a mutant config breaks
 
 SMutants == {"none", "NoSerial", "NoSim", "StorageDelegation", "SimOnLatest", "GrantDelegating",
-             "NodeNonce", "MemberNoLock"}
+             "NodeNonce", "MemberNoLock", "PrepareNoLock"}
 ASSUME /\ Delegating \subseteq Contracts /\ Pointing \subseteq Contracts
        /\ Delegating \cap Pointing = {} /\ EnvReading \subseteq Contracts
        /\ ThirdPartyWrites \in BOOLEAN /\ MemberTxs \in Nat /\ SMutant \in SMutants
@@ -196,6 +196,19 @@ MemberSign ==
                                vis |-> FALSE, settled |-> TRUE]}
     /\ UNCHANGED <<varsB3, ptr, mined, simlog, ranlog, finalN>>
 
+\* The split path (sign_prepare_sync -> approve_and_sign): the member's transaction is signed
+\* and parked, unsent, for the page to send later. Every member path signs through the one
+\* boundary sign_consumed, which takes the budget lock and the allocator (ADR D5), so this path
+\* waits like MemberSign. Independent review of core#844, P1-3: without it (mutant
+\* PrepareNoLock, the ADR at 8ff63e37, which named only approve() and approve_and_broadcast()),
+\* a parked transaction lands between a budgeted call's settled check and its signature.
+MemberPrepare ==
+    /\ Up /\ (Idle \/ BrokenS("PrepareNoLock"))
+    /\ Cardinality({e \in issued : e.src = "member"}) < MemberTxs
+    /\ issued' = issued \cup {[src |-> "member", rid |-> 0, n |-> NextNonce,
+                               vis |-> FALSE, settled |-> TRUE]}
+    /\ UNCHANGED <<varsB3, ptr, mined, simlog, ranlog, finalN>>
+
 -----------------------------------------------------------------------------
 (* Chain *)
 
@@ -245,6 +258,7 @@ NextS ==
     \/ CallWriteAheadFail /\ UNCHANGED svars
     \/ SignCallS
     \/ MemberSign
+    \/ MemberPrepare
     \/ \E e \in issued : Broadcast(e) \/ MineMember(e)
     \/ ReturnB3 /\ UNCHANGED svars
     \/ RecoverB3 /\ UNCHANGED svars
