@@ -57,6 +57,29 @@ pub const HOME_DENY: &[&str] = &[
     ".bitcoin",
     ".zsh_history",
     ".bash_history",
+    // The member's own agent logins and password managers.
+    ".codex",
+    ".claude",
+    ".config/op",
+    ".op",
+    ".config/hub",
+    ".terraform.d/credentials.tfrc.json",
+    // Browser profiles (cookies, saved passwords, wallet extensions).
+    "Library/Application Support/Google/Chrome",
+    "Library/Application Support/Chromium",
+    "Library/Application Support/BraveSoftware",
+    "Library/Application Support/Microsoft Edge",
+    "Library/Application Support/Firefox",
+    "Library/Application Support/Arc",
+    "Library/Application Support/Vivaldi",
+    "Library/Application Support/com.operasoftware.Opera",
+    "Library/Safari",
+    "Library/Cookies",
+    ".mozilla",
+    ".config/google-chrome",
+    ".config/chromium",
+    ".config/BraveSoftware",
+    ".config/microsoft-edge",
 ];
 
 /// Core's folders the spec is built from.
@@ -66,7 +89,9 @@ pub struct CorePaths {
     pub home: PathBuf,
     /// Core's app data, local data and config folders (deny roots).
     pub app_dirs: Vec<PathBuf>,
-    /// Where each session's scratch HOME is made (`<temp>/citrate-agent`).
+    /// Where each session's scratch HOME is made: a per-user folder (the app cache, or
+    /// `$XDG_RUNTIME_DIR` on Linux), never a shared one such as `/tmp`. [`prepare_dirs`] refuses
+    /// it unless it is a real folder owned by this user with mode 0700.
     pub temp_root: PathBuf,
     /// Where each harness keeps its state (`<app cache>`; the state is `agent-state/<runtime>`).
     pub state_root: PathBuf,
@@ -123,6 +148,25 @@ fn valid_segment(s: &str) -> bool {
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'-')
 }
 
+/// `p` with its longest existing prefix resolved (a deny root need not exist, but a link above it,
+/// such as a linked `~/.config`, must not stop it from matching).
+fn canonical_prefix(p: &Path) -> PathBuf {
+    let mut rest = Vec::new();
+    let mut cur = p;
+    loop {
+        if let Ok(c) = std::fs::canonicalize(cur) {
+            return rest.iter().rev().fold(c, |acc: PathBuf, part| acc.join(part));
+        }
+        match (cur.parent(), cur.file_name()) {
+            (Some(parent), Some(name)) => {
+                rest.push(name.to_os_string());
+                cur = parent;
+            }
+            _ => return p.to_path_buf(),
+        }
+    }
+}
+
 fn canonical(p: &Path, what: &str) -> Result<PathBuf, String> {
     std::fs::canonicalize(p).map_err(|e| format!("{what} {} is unavailable: {e}", p.display()))
 }
@@ -168,10 +212,7 @@ pub fn spec_for(paths: &CorePaths, launch: &SessionLaunch) -> Result<SessionSand
     }
     let mut deny_roots: Vec<PathBuf> = paths.app_dirs.clone();
     deny_roots.extend(HOME_DENY.iter().map(|d| paths.home.join(d)));
-    let deny_roots = deny_roots
-        .into_iter()
-        .map(|d| std::fs::canonicalize(&d).unwrap_or(d))
-        .collect();
+    let deny_roots = deny_roots.into_iter().map(|d| canonical_prefix(&d)).collect();
     Ok(SessionSandboxSpec {
         cwd: worktree.clone(),
         worktree,
@@ -183,42 +224,77 @@ pub fn spec_for(paths: &CorePaths, launch: &SessionLaunch) -> Result<SessionSand
     })
 }
 
+/// A folder that is ours alone: a real folder (not a link), owned by this user, mode 0700.
 #[cfg(unix)]
-fn private(dir: &Path) -> Result<(), String> {
-    use std::os::unix::fs::PermissionsExt as _;
-    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
-        .map_err(|e| format!("cannot make {} private: {e}", dir.display()))
-}
-
-#[cfg(not(unix))]
-fn private(_dir: &Path) -> Result<(), String> {
+fn check_private(dir: &Path) -> Result<(), String> {
+    use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+    let m = std::fs::symlink_metadata(dir)
+        .map_err(|e| format!("refused: {} is unavailable: {e}", dir.display()))?;
+    // SAFETY: geteuid has no preconditions and cannot fail.
+    let me = unsafe { libc::geteuid() };
+    if !m.file_type().is_dir() || m.uid() != me || m.permissions().mode() & 0o777 != 0o700 {
+        return Err(format!(
+            "refused: {} must be a folder owned by this user with mode 0700",
+            dir.display()
+        ));
+    }
     Ok(())
 }
 
-/// Makes the scratch HOME fresh (an old one is removed; a link in its place is refused, never
-/// followed) and the state folder, both owner-only.
+#[cfg(not(unix))]
+fn check_private(dir: &Path) -> Result<(), String> {
+    match std::fs::symlink_metadata(dir) {
+        Ok(m) if m.file_type().is_dir() => Ok(()),
+        _ => Err(format!("refused: {} must be a real folder", dir.display())),
+    }
+}
+
+/// Creates one folder level, owner-only from the start (never through a link), or accepts an
+/// existing one that passes [`check_private`].
+fn private_level(dir: &Path) -> Result<(), String> {
+    let mut b = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt as _;
+        b.mode(0o700);
+    }
+    match b.create(dir) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(e) => return Err(format!("cannot make {}: {e}", dir.display())),
+    }
+    check_private(dir)
+}
+
+/// Makes the scratch HOME fresh and the state folder, owner-only, one level at a time and never
+/// through a link. The scratch root must already be ours (a real folder, this user's, mode 0700)
+/// or be made here under an existing parent; anything else is refused before any change. An old
+/// scratch HOME is removed only once it too passes that check.
 pub fn prepare_dirs(spec: &SessionSandboxSpec) -> Result<(), String> {
     let home = &spec.scratch_home;
+    let root = home
+        .parent()
+        .ok_or("refused: the scratch HOME has no parent folder")?;
+    private_level(root)?;
     match std::fs::symlink_metadata(home) {
-        Ok(m) if m.file_type().is_dir() => std::fs::remove_dir_all(home)
-            .map_err(|e| format!("cannot clear the old scratch HOME: {e}"))?,
         Ok(_) => {
-            return Err("refused: something other than a folder is at the scratch HOME".into())
+            check_private(home)?;
+            std::fs::remove_dir_all(home)
+                .map_err(|e| format!("cannot clear the old scratch HOME: {e}"))?;
         }
-        Err(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(format!("refused: the scratch HOME is unavailable: {e}")),
     }
-    if let Some(parent) = home.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| format!("cannot make the temp root: {e}"))?;
-        private(parent)?;
-    }
-    std::fs::create_dir(home).map_err(|e| format!("cannot make the scratch HOME: {e}"))?;
-    private(home)?;
+    private_level(home)?;
     for s in &spec.state_dirs {
-        if std::fs::symlink_metadata(s).is_ok_and(|m| !m.file_type().is_dir()) {
-            return Err("refused: something other than a folder is at the state folder".into());
+        let runtime_level = s.parent().ok_or("refused: the state folder has no parent")?;
+        // The app's own cache folder, under the member's home.
+        if let Some(cache) = runtime_level.parent() {
+            std::fs::create_dir_all(cache)
+                .map_err(|e| format!("cannot make the app cache folder: {e}"))?;
         }
-        std::fs::create_dir_all(s).map_err(|e| format!("cannot make the state folder: {e}"))?;
-        private(s)?;
+        private_level(runtime_level)?;
+        private_level(s)?;
     }
     Ok(())
 }
