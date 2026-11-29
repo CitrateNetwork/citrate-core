@@ -49,6 +49,22 @@
 //! version without that consent's sources at once (no card: it lowers authority). Earlier local
 //! versions stay until the member deletes the dataset; a published CID cannot be recalled.
 //!
+//! # Export for a round (L8-WP07)
+//!
+//! The one place rows leave the sealed store for training. [`DatasetStore::export_for_round`]
+//! writes exactly one version into the worker's dataset mount (`<app data>/fl-worker/mount`,
+//! [`WORKER_MOUNT`]): that version's exact manifest bytes as `manifest.json` and its rows file as
+//! `rows.jsonl`, the layout citrate-compute-pool's worker checks (`fl/manifest_v1.rs`; the shared
+//! vector is in `lanes/l8/fixtures/manifest-v1/`). The mount is owner-only (0700), the files are
+//! owner read-only (0400), and it is inside core's data folder, which the agent's default-deny
+//! list covers. It needs this dataset's consent for that round (`RoundConsent` in
+//! `consent.sealed`, D-29: per round) and refuses a version holding rows added under a withdrawn
+//! consent. Each export is recorded under its round consent. The mount is deleted when the round
+//! ends ([`DatasetStore::export_end`]), when the round consent or a source consent the version
+//! uses is withdrawn, and when the dataset is deleted. Conversations take the same mount as a
+//! trajectory export through the existing round builder ([`export_conversations_for_round`]),
+//! deleted when the training switch goes off.
+//!
 //! Rule 3: nothing here signs. Rule 7: every command's data source is this folder, opened with
 //! the dataset key in the OS keyring, plus the member-granted folder or the verified Hermes
 //! conversations a create reads. No network.
@@ -338,6 +354,10 @@ pub struct ConsentRecord {
 struct ConsentDoc {
     next: u64,
     records: Vec<ConsentRecord>,
+    /// Per-round dataset consents and their exports (L8-WP07). Left out while empty, so a
+    /// dataset never used for a round keeps the consent bytes every earlier build wrote.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    rounds: Vec<RoundConsent>,
 }
 
 // ------------------------------------------------------------------------------ views
@@ -1097,7 +1117,13 @@ impl<'a> DatasetStore<'a> {
         })
     }
 
-    fn rows(&self, keys: &KeySet, id: &str, v: &Version) -> Result<Vec<Row>, String> {
+    /// A version's rows file as stored, checked against the manifest's `contentHash`.
+    fn rows_plain(
+        &self,
+        keys: &KeySet,
+        id: &str,
+        v: &Version,
+    ) -> Result<Zeroizing<Vec<u8>>, String> {
         let plain = self
             .read_file(keys, id, &format!("v{}.rows", v.manifest.version))?
             .ok_or_else(|| format!("{id} v{}: the rows are missing", v.manifest.version))?;
@@ -1107,6 +1133,11 @@ impl<'a> DatasetStore<'a> {
                 v.manifest.version
             ));
         }
+        Ok(plain)
+    }
+
+    fn rows(&self, keys: &KeySet, id: &str, v: &Version) -> Result<Vec<Row>, String> {
+        let plain = self.rows_plain(keys, id, v)?;
         parse_rows(&plain)
             .ok_or_else(|| format!("{id} v{}: the rows are damaged", v.manifest.version))
     }
@@ -1130,6 +1161,7 @@ impl<'a> DatasetStore<'a> {
             None => Ok(ConsentDoc {
                 next: 1,
                 records: Vec::new(),
+                rounds: Vec::new(),
             }),
             Some(p) => serde_json::from_slice(&p)
                 .map_err(|_| format!("the consent records of {id} are damaged")),
@@ -1431,6 +1463,7 @@ impl<'a> DatasetStore<'a> {
                 &ConsentDoc {
                     next: 2,
                     records: vec![consent.clone()],
+                    rounds: Vec::new(),
                 },
             )?;
             let op = DerivedOp {
@@ -1930,11 +1963,14 @@ impl<'a> DatasetStore<'a> {
             .filter(|s| s.consent_ref == consent_id)
             .map(|s| s.id.clone())
             .collect();
+        // L8-WP07: a live round export of a version with sources under this consent is deleted.
+        let live_under = self.live_exports_under(&keys, id, &doc, consent_id)?;
         // Review of #715 (P1): the withdrawal and the version without its sources are one change.
         // The version is written first and the withdrawal recorded only after, so a failure leaves
         // the consent in force (retry works). A withdrawal recorded by an earlier build whose
-        // version never landed is finished here rather than refused.
-        if already && gone.is_empty() {
+        // version never landed (or whose export was not yet deleted) is finished here rather
+        // than refused.
+        if already && gone.is_empty() && live_under.is_empty() {
             return Err(format!("consent {consent_id} was already withdrawn"));
         }
         let new_version = if gone.is_empty() {
@@ -1979,8 +2015,20 @@ impl<'a> DatasetStore<'a> {
             )?;
             Some(self.view(&keys, id, &v)?)
         };
-        if !already {
+        let mut not_deleted = None;
+        for (r, e) in &live_under {
+            if let Err(err) = end_export(&mut doc.rounds[*r].exports[*e], now_ms, WHY_WITHDRAWN) {
+                not_deleted.get_or_insert(err);
+            }
+        }
+        if !already || !live_under.is_empty() {
             self.save_consent(&keys, id, &doc)?;
+        }
+        if let Some(err) = not_deleted {
+            return Err(format!(
+                "consent {consent_id} is withdrawn, but a round export of its rows could not be \
+                 deleted ({err}); withdraw again to finish"
+            ));
         }
         Ok(ConsentWithdrawn {
             consent,
@@ -2218,6 +2266,22 @@ impl<'a> DatasetStore<'a> {
     pub fn delete(&self, id: &str) -> Result<(), String> {
         let _one = STORE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let dir = self.ds_dir(id)?;
+        // L8-WP07: a live round export goes first. If it cannot be deleted the dataset stays, so
+        // the record of where its plaintext is is never lost.
+        if let Ok(Some(keys)) = self.keys(false) {
+            if let Ok(doc) = self.consent_doc(&keys, id) {
+                for rc in &doc.rounds {
+                    for e in rc.exports.iter().filter(|e| e.deleted_at_ms.is_none()) {
+                        remove_mount(Path::new(&e.mount)).map_err(|err| {
+                            format!(
+                                "the round export of this dataset could not be deleted ({err}); \
+                                 nothing was deleted"
+                            )
+                        })?;
+                    }
+                }
+            }
+        }
         match std::fs::remove_dir_all(&dir) {
             Ok(()) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
@@ -2231,6 +2295,555 @@ impl<'a> DatasetStore<'a> {
                 .map_err(|_| Self::unreachable())?;
         }
         Ok(())
+    }
+}
+
+// ------------------------------------------------------------------------------ export (L8-WP07)
+
+/// The worker's dataset mount, relative to core's data folder (`<app data>/fl-worker/mount`, the
+/// `datasetMount` of the worker's managed config).
+pub const WORKER_MOUNT: &str = "fl-worker/mount";
+/// The manifest file in the mount (citrate-compute-pool `manifest_v1::MANIFEST_FILE`).
+pub const EXPORT_MANIFEST_FILE: &str = "manifest.json";
+/// The rows file in the mount (`manifest_v1::ROWS_FILE`).
+pub const EXPORT_ROWS_FILE: &str = "rows.jsonl";
+/// The verified trajectory export in the mount (`manifest_v1::TRAJECTORIES_FILE`).
+pub const EXPORT_TRAJECTORIES_FILE: &str = "trajectories.jsonl";
+/// Most round consents kept per dataset.
+pub const MAX_ROUND_CONSENTS: usize = 256;
+/// Most exports recorded under one round consent.
+pub const MAX_EXPORTS_PER_ROUND: usize = 64;
+
+const WHY_ROUND_ENDED: &str = "round-ended";
+const WHY_WITHDRAWN: &str = "consent-withdrawn";
+
+/// One export of one version into the worker mount, recorded in the dataset's consent record.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ExportRecord {
+    /// The round (`0x` + 64 hex, lowercase).
+    pub round: String,
+    pub version: u32,
+    /// keccak256 of the manifest bytes written (the version's manifestHash).
+    pub manifest_hash: String,
+    /// SHA-256 of the rows file written (the version's contentHash).
+    pub content_hash: String,
+    pub rows: u32,
+    /// The mount folder written. Local only: this record is sealed and never published.
+    pub mount: String,
+    pub exported_at_ms: u64,
+    pub deleted_at_ms: Option<u64>,
+    /// `round-ended` or `consent-withdrawn`.
+    pub deleted_because: Option<String>,
+}
+
+/// The member's consent to train one round on this dataset (D-29: consent stays per round).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RoundConsent {
+    pub round: String,
+    /// The exact words the member agreed to on the card.
+    pub statement: String,
+    pub granted_at_ms: u64,
+    /// Final once set: a later consent for the same round is a new record.
+    pub withdrawn_at_ms: Option<u64>,
+    pub exports: Vec<ExportRecord>,
+}
+
+/// A verified-conversation export (the trajectory layout of the mount).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConversationExport {
+    pub examples: u32,
+    /// `0x` + SHA-256 of the file written.
+    pub sha256: String,
+    pub skipped_lines: u32,
+    pub over_cap: u32,
+}
+
+/// A round id as FL_ROUND_V1 names it: `0x` + 64 hex, compared lowercase.
+fn round_id(round: &str) -> Result<String, String> {
+    let r = round.trim().to_ascii_lowercase();
+    if is_hash(&r) {
+        Ok(r)
+    } else {
+        Err("a round is named by its round id (0x and 64 hex)".into())
+    }
+}
+
+/// The mount must be an absolute, UTF-8 path inside core's own data folder (the agent's
+/// default-deny list covers it, so no agent file tool reads the plaintext), with no `..`.
+fn check_mount_path(mount: &Path) -> Result<&str, String> {
+    let s = mount
+        .to_str()
+        .ok_or_else(|| "the worker mount's path is not UTF-8; nothing was exported".to_string())?;
+    if !mount.is_absolute()
+        || mount.file_name().is_none()
+        || mount
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return Err("the worker mount must be a full path with no ..; nothing was exported".into());
+    }
+    if !dataset_root_is_agent_denied(mount) {
+        return Err("the worker mount is outside Citrate Core's protected data folder; nothing was exported".into());
+    }
+    Ok(s)
+}
+
+/// The mount is absent, or an empty folder (removed so a fresh owner-only one replaces it).
+fn mount_is_free(mount: &Path) -> Result<(), String> {
+    match std::fs::symlink_metadata(mount) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!("the worker mount cannot be read: {}", e.kind())),
+        Ok(m) if m.file_type().is_symlink() => {
+            Err("the worker mount is a link, which is never followed; nothing was exported".into())
+        }
+        Ok(m) if !m.is_dir() => {
+            Err("the worker mount is not a folder; nothing was exported".into())
+        }
+        Ok(_) => {
+            let full = std::fs::read_dir(mount)
+                .map_err(|e| format!("the worker mount cannot be read: {}", e.kind()))?
+                .next()
+                .is_some();
+            if full {
+                return Err(
+                    "the worker mount already holds an export; end that round first".into(),
+                );
+            }
+            std::fs::remove_dir(mount)
+                .map_err(|e| format!("the worker mount could not be replaced: {}", e.kind()))
+        }
+    }
+}
+
+fn private_dir(dir: &Path) -> Result<(), String> {
+    if std::fs::symlink_metadata(dir).is_ok_and(|m| m.file_type().is_symlink()) {
+        return Err("the worker folder is a link, which is never followed".into());
+    }
+    std::fs::create_dir_all(dir)
+        .map_err(|e| format!("the worker folder could not be created: {}", e.kind()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
+            .map_err(|e| format!("the worker folder could not be made private: {}", e.kind()))?;
+    }
+    Ok(())
+}
+
+/// Create `path` with `bytes`, owner read-only (0400), and flush it.
+fn write_read_only(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    use std::io::Write as _;
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o400);
+    }
+    let fail = |e: std::io::Error| format!("the export could not be written: {}", e.kind());
+    let mut f = opts.open(path).map_err(fail)?;
+    f.write_all(bytes).map_err(fail)?;
+    f.sync_all().map_err(fail)?;
+    let mut perm = f.metadata().map_err(fail)?.permissions();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        perm.set_mode(0o400);
+    }
+    #[cfg(not(unix))]
+    perm.set_readonly(true);
+    std::fs::set_permissions(path, perm).map_err(fail)
+}
+
+/// Write `files` into a fresh owner-only staging folder beside the mount, then rename it into
+/// place: the worker sees the whole export or none of it.
+fn write_mount(mount: &Path, files: &[(&str, &[u8])]) -> Result<(), String> {
+    check_mount_path(mount)?;
+    mount_is_free(mount)?;
+    let parent = mount
+        .parent()
+        .ok_or_else(|| "the worker mount has no parent folder".to_string())?;
+    private_dir(parent)?;
+    let name = mount
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| "the worker mount has no name".to_string())?;
+    let mut tag = [0u8; 8];
+    rand::rngs::OsRng.fill_bytes(&mut tag);
+    let staging = parent.join(format!(".{name}.staging-{}", hex::encode(tag)));
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder
+        .create(&staging)
+        .map_err(|e| format!("the export could not be staged: {}", e.kind()))?;
+    let result = (|| {
+        private_dir(&staging)?;
+        for (file, bytes) in files {
+            write_read_only(&staging.join(file), bytes)?;
+        }
+        std::fs::rename(&staging, mount)
+            .map_err(|e| format!("the export could not be put in place: {}", e.kind()))
+    })();
+    if result.is_err() {
+        let _ = remove_tree(&staging);
+    }
+    result
+}
+
+fn remove_tree(dir: &Path) -> std::io::Result<()> {
+    #[cfg(not(unix))]
+    if let Ok(rd) = std::fs::read_dir(dir) {
+        for e in rd.flatten() {
+            if let Ok(m) = e.metadata() {
+                let mut p = m.permissions();
+                #[allow(clippy::permissions_set_readonly_false)]
+                p.set_readonly(false);
+                let _ = std::fs::set_permissions(e.path(), p);
+            }
+        }
+    }
+    std::fs::remove_dir_all(dir)
+}
+
+/// Delete an export mount. `Ok(false)` when there was nothing to delete. A link in its place is
+/// removed, never followed.
+fn remove_mount(mount: &Path) -> Result<bool, String> {
+    check_mount_path(mount)?;
+    let fail = |e: std::io::Error| format!("the worker mount could not be deleted: {}", e.kind());
+    match std::fs::symlink_metadata(mount) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(fail(e)),
+        Ok(m) if m.is_dir() => remove_tree(mount).map(|()| true).map_err(fail),
+        Ok(_) => std::fs::remove_file(mount).map(|()| true).map_err(fail),
+    }
+}
+
+/// Delete one live export's mount and record when and why. The record stays live when the
+/// delete fails, so a retry finds it.
+fn end_export(e: &mut ExportRecord, now_ms: u64, why: &str) -> Result<(), String> {
+    if e.deleted_at_ms.is_some() {
+        return Ok(());
+    }
+    remove_mount(Path::new(&e.mount))?;
+    e.deleted_at_ms = Some(now_ms);
+    e.deleted_because = Some(why.to_string());
+    Ok(())
+}
+
+/// The newest verified Hermes conversations (the existing round builder,
+/// [`crate::fl_trajectories::collect_verified`]) written into the worker mount as the trajectory
+/// layout. Refused, before anything is read or written, while training on conversations is off.
+/// The round's own consent (D-29, `fl_consent.json`) is checked by the caller that starts the
+/// worker; turning the switch off deletes this export ([`delete_conversation_export`]).
+// WP06 (the worker) and WP10 (one consent) call this in-process; it has no command.
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn export_conversations_for_round(
+    hermes_dir: &Path,
+    mount: &Path,
+    max: u32,
+) -> Result<ConversationExport, String> {
+    check_mount_path(mount)?;
+    let got = crate::fl_trajectories::collect_verified(hermes_dir, max)?;
+    if got.lines.is_empty() {
+        return Err(
+            "there are no verified conversations to train on yet; nothing was exported".into(),
+        );
+    }
+    let body = Zeroizing::new(crate::fl_trajectories::round_dataset_body(&got.lines).into_bytes());
+    write_mount(mount, &[(EXPORT_TRAJECTORIES_FILE, body.as_slice())])?;
+    Ok(ConversationExport {
+        examples: u32::try_from(got.lines.len()).unwrap_or(u32::MAX),
+        sha256: sha256_hex(&body),
+        skipped_lines: got.skipped_lines,
+        over_cap: got.over_cap,
+    })
+}
+
+/// Delete the worker mount when it holds a conversation export, and only then (a dataset
+/// version's export is ended through its dataset). `Ok(true)` when one was deleted.
+pub fn delete_conversation_export(mount: &Path) -> Result<bool, String> {
+    check_mount_path(mount)?;
+    match std::fs::symlink_metadata(mount) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(format!("the worker mount cannot be read: {}", e.kind())),
+        Ok(m) if !m.is_dir() => return Ok(false),
+        Ok(_) => {}
+    }
+    let names: Vec<String> = std::fs::read_dir(mount)
+        .map_err(|e| format!("the worker mount cannot be read: {}", e.kind()))?
+        .filter_map(Result::ok)
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    if names != [EXPORT_TRAJECTORIES_FILE] {
+        return Ok(false);
+    }
+    remove_mount(mount)
+}
+
+/// `<app data>/fl-worker/mount`. Fails closed outside core's protected data folder.
+pub fn worker_mount_dir<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Result<PathBuf, String> {
+    use tauri::Manager;
+    let dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| e.to_string())?
+        .join(WORKER_MOUNT);
+    check_mount_path(&dir)?;
+    Ok(dir)
+}
+
+impl<'a> DatasetStore<'a> {
+    /// Every live export (round consent index, export index) of a version with sources under
+    /// `consent_id`.
+    fn live_exports_under(
+        &self,
+        keys: &KeySet,
+        id: &str,
+        doc: &ConsentDoc,
+        consent_id: &str,
+    ) -> Result<Vec<(usize, usize)>, String> {
+        let mut out = Vec::new();
+        for (r, rc) in doc.rounds.iter().enumerate() {
+            for (i, e) in rc.exports.iter().enumerate() {
+                if e.deleted_at_ms.is_some() {
+                    continue;
+                }
+                let v = self.version(keys, id, e.version)?;
+                if v.manifest
+                    .sources
+                    .iter()
+                    .any(|s| s.consent_ref == consent_id)
+                {
+                    out.push((r, i));
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// The member's per-round dataset consents and their exports, oldest first.
+    // WP06 (the worker) and WP10 (one consent) call this in-process; it has no command.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn round_consents(&self, id: &str) -> Result<Vec<RoundConsent>, String> {
+        let keys = self.need_keys()?;
+        self.record(&keys, id)?;
+        Ok(self.consent_doc(&keys, id)?.rounds)
+    }
+
+    /// Record the member's consent to train `round` on this dataset (written by the one consent
+    /// card, WP10). One consent in force per round.
+    // WP10 (one consent) calls this in-process; it has no command.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn round_consent_grant(
+        &self,
+        id: &str,
+        round: &str,
+        statement: &str,
+        now_ms: u64,
+    ) -> Result<RoundConsent, String> {
+        let round = round_id(round)?;
+        let statement = clean_text("consent statement", statement)?;
+        let _one = STORE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let keys = self.need_keys()?;
+        self.record(&keys, id)?;
+        let mut doc = self.consent_doc(&keys, id)?;
+        if doc
+            .rounds
+            .iter()
+            .any(|r| r.round == round && r.withdrawn_at_ms.is_none())
+        {
+            return Err(format!("round {round} already has this dataset's consent"));
+        }
+        if doc.rounds.len() >= MAX_ROUND_CONSENTS {
+            return Err(format!(
+                "a dataset keeps at most {MAX_ROUND_CONSENTS} round consents"
+            ));
+        }
+        let rc = RoundConsent {
+            round,
+            statement,
+            granted_at_ms: now_ms,
+            withdrawn_at_ms: None,
+            exports: Vec::new(),
+        };
+        doc.rounds.push(rc.clone());
+        self.save_consent(&keys, id, &doc)?;
+        Ok(rc)
+    }
+
+    /// Write exactly one version (its exact manifest bytes and its rows file) into the worker
+    /// mount for `round`, owner-only and read-only, and record the export in the dataset's
+    /// consent record. Refused without this dataset's consent for the round in force, and for a
+    /// version holding rows added under a withdrawn consent. The rows leave the sealed store only
+    /// here, in plaintext, inside core's protected data folder, until the round ends or a consent
+    /// is withdrawn ([`Self::export_end`], [`Self::round_consent_withdraw`],
+    /// [`Self::consent_withdraw`], [`Self::delete`]).
+    // WP06 (the worker) calls this in-process; it has no command.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn export_for_round(
+        &self,
+        id: &str,
+        version: u32,
+        round: &str,
+        mount: &Path,
+        now_ms: u64,
+    ) -> Result<ExportRecord, String> {
+        let round = round_id(round)?;
+        let mount_text = check_mount_path(mount)?.to_string();
+        let _one = STORE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let keys = self.need_keys()?;
+        self.record(&keys, id)?;
+        let mut doc = self.consent_doc(&keys, id)?;
+        let r = doc
+            .rounds
+            .iter()
+            .position(|r| r.round == round && r.withdrawn_at_ms.is_none())
+            .ok_or_else(|| {
+                format!(
+                    "this dataset has no consent in force for round {round}; nothing was exported"
+                )
+            })?;
+        if doc.rounds[r]
+            .exports
+            .iter()
+            .any(|e| e.deleted_at_ms.is_none())
+        {
+            return Err(format!(
+                "round {round} already has an export of this dataset; end it first"
+            ));
+        }
+        if doc.rounds[r].exports.len() >= MAX_EXPORTS_PER_ROUND {
+            return Err(format!(
+                "a round consent records at most {MAX_EXPORTS_PER_ROUND} exports"
+            ));
+        }
+        let v = self.version(&keys, id, version)?;
+        let in_force: BTreeSet<&str> = doc
+            .records
+            .iter()
+            .filter(|c| c.withdrawn_at_ms.is_none())
+            .map(|c| c.id.as_str())
+            .collect();
+        let refused: BTreeSet<&str> = v
+            .manifest
+            .sources
+            .iter()
+            .map(|s| s.consent_ref.as_str())
+            .filter(|c| !in_force.contains(c))
+            .collect();
+        if !refused.is_empty() {
+            return Err(format!(
+                "version {version} holds rows added under consent {}, which was withdrawn; \
+                 choose a later version. Nothing was exported.",
+                refused.into_iter().collect::<Vec<_>>().join(", ")
+            ));
+        }
+        let rows = self.rows_plain(&keys, id, &v)?;
+        write_mount(
+            mount,
+            &[
+                (EXPORT_MANIFEST_FILE, v.manifest_bytes.as_slice()),
+                (EXPORT_ROWS_FILE, rows.as_slice()),
+            ],
+        )?;
+        drop(rows);
+        let rec = ExportRecord {
+            round,
+            version,
+            manifest_hash: v.hash.clone(),
+            content_hash: v.manifest.content_hash.clone(),
+            rows: v.manifest.rows,
+            mount: mount_text,
+            exported_at_ms: now_ms,
+            deleted_at_ms: None,
+            deleted_because: None,
+        };
+        doc.rounds[r].exports.push(rec.clone());
+        if let Err(e) = self.save_consent(&keys, id, &doc) {
+            // No export without its record: the plaintext goes again.
+            let _ = remove_mount(mount);
+            return Err(e);
+        }
+        Ok(rec)
+    }
+
+    /// The round ended: delete its live export of this dataset. `Ok(None)` when there is none.
+    /// The round consent stays (it names a finished round).
+    // WP06 (the worker) calls this in-process; it has no command.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn export_end(
+        &self,
+        id: &str,
+        round: &str,
+        now_ms: u64,
+    ) -> Result<Option<ExportRecord>, String> {
+        let round = round_id(round)?;
+        let _one = STORE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let keys = self.need_keys()?;
+        self.record(&keys, id)?;
+        let mut doc = self.consent_doc(&keys, id)?;
+        let mut ended = None;
+        for rc in doc.rounds.iter_mut().filter(|r| r.round == round) {
+            for e in rc.exports.iter_mut().filter(|e| e.deleted_at_ms.is_none()) {
+                end_export(e, now_ms, WHY_ROUND_ENDED)?;
+                ended = Some(e.clone());
+            }
+        }
+        if ended.is_some() {
+            self.save_consent(&keys, id, &doc)?;
+        }
+        Ok(ended)
+    }
+
+    /// Withdraw this dataset's consent for `round` (final; lowers authority, so no card). Its
+    /// live export is deleted at once. A withdrawal whose export could not be deleted is
+    /// finished by calling this again.
+    // WP10 (`fl_together_withdraw`) calls this in-process; it has no command.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn round_consent_withdraw(
+        &self,
+        id: &str,
+        round: &str,
+        now_ms: u64,
+    ) -> Result<RoundConsent, String> {
+        let round = round_id(round)?;
+        let _one = STORE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let keys = self.need_keys()?;
+        self.record(&keys, id)?;
+        let mut doc = self.consent_doc(&keys, id)?;
+        let r = doc
+            .rounds
+            .iter()
+            .rposition(|r| {
+                r.round == round
+                    && (r.withdrawn_at_ms.is_none()
+                        || r.exports.iter().any(|e| e.deleted_at_ms.is_none()))
+            })
+            .ok_or_else(|| format!("this dataset has no consent in force for round {round}"))?;
+        let rc = &mut doc.rounds[r];
+        rc.withdrawn_at_ms.get_or_insert(now_ms);
+        let mut not_deleted = None;
+        for e in rc.exports.iter_mut() {
+            if let Err(err) = end_export(e, now_ms, WHY_WITHDRAWN) {
+                not_deleted.get_or_insert(err);
+            }
+        }
+        let out = rc.clone();
+        self.save_consent(&keys, id, &doc)?;
+        if let Some(err) = not_deleted {
+            return Err(format!(
+                "consent for round {round} is withdrawn, but its export could not be deleted \
+                 ({err}); withdraw again to finish"
+            ));
+        }
+        Ok(out)
     }
 }
 
