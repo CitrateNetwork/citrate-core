@@ -1305,6 +1305,18 @@ describe("lq / chain-touch: contract change evidence (LQ-WP11)", () => {
     expect(ok.notes.join("\n")).toContain("the ABI files and the citation's abis section are the base's");
   });
 
+  it("RED: a changed ABI file whose base copy has no readable chainRev fails closed", async () => {
+    for (const broken of ["not json{", JSON.stringify({ chainId: 40204, abis: {} }), abis("a53bac")]) {
+      const dir = fixture({ ...contractBase(), "src-tauri/abis/40204.system-abis.json": broken });
+      const cite = JSON.parse(citation());
+      cite.abis.why = "touched";
+      const head = change(dir, { "src-tauri/abis/40204.system-abis.json": abis(R1007_GENESIS, { WrappedSALT: [] }), "src-tauri/abis/signatures.json": sigs(R1007_GENESIS), [CE.citation]: JSON.stringify(cite, null, 1) });
+      const r = await run(dir, head);
+      expect(r.ok, broken).toBe(false);
+      expect(contractErrors(r), broken).toContain("src-tauri/abis/40204.system-abis.json: the base copy has no readable chainRev");
+    }
+  });
+
   it("validateMap checks the contract_evidence section", () => {
     const bad = (ce) => validateMap({ ...MAP, contract_evidence: { ...CE, ...ce } }).join("; ");
     expect(validateMap(MAP)).toEqual([]);
