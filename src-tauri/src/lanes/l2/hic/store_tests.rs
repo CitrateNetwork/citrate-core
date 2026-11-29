@@ -520,3 +520,66 @@ fn the_engine_reads_the_level_from_the_store() {
     assert_eq!(p.level, LevelRead::NoAnswer);
     assert!(matches!(evaluate(&p, &req("s1"), NOW), Verdict::Ask { .. }));
 }
+
+#[test]
+fn eviction_never_drops_a_quarantined_session() {
+    use super::store::{LevelDoc, LevelEntry, MAX_SESSIONS};
+    let rec = Rec::default();
+    let write = |s: &LevelStore, doc: &LevelDoc| {
+        std::fs::create_dir_all(s.file().parent().expect("dir")).expect("mkdir");
+        std::fs::write(s.file(), serde_json::to_vec(doc).expect("json")).expect("write");
+    };
+    let x = |at: u64| LevelEntry {
+        level: HicLevel::Quarantined,
+        changed_at_ms: at,
+        reason: Some("test".into()),
+    };
+    let s = store("evict");
+    let mut doc = LevelDoc::default();
+    for i in 0..MAX_SESSIONS - 1 {
+        doc.sessions.insert(format!("q{i}"), x(i as u64));
+    }
+    doc.sessions.insert(
+        "old".into(),
+        LevelEntry {
+            level: HicLevel::ApproveEach,
+            changed_at_ms: 0,
+            reason: None,
+        },
+    );
+    write(&s, &doc);
+    s.raise_control("new", "0", NOW, &rec)
+        .expect("room is made");
+    let after = s.load().expect("load");
+    assert_eq!(after.sessions.len(), MAX_SESSIONS);
+    assert!(
+        !after.sessions.contains_key("old"),
+        "the entry equal to the default goes first"
+    );
+    assert_eq!(
+        after
+            .sessions
+            .values()
+            .filter(|e| e.level == HicLevel::Quarantined)
+            .count(),
+        MAX_SESSIONS - 1
+    );
+    // Only quarantined sessions left: the change is refused rather than drop one.
+    let full = store("evict-full");
+    let mut doc = LevelDoc::default();
+    for i in 0..MAX_SESSIONS {
+        doc.sessions.insert(format!("q{i}"), x(i as u64));
+    }
+    write(&full, &doc);
+    assert!(full.raise_control("z", "0", NOW, &rec).is_err());
+    assert_eq!(full.load().expect("load"), doc);
+}
+
+#[test]
+fn the_setup_answer_says_it_reaches_running_sessions() {
+    let s = store("default-text");
+    let c = s.default_set_prepare("3", NOW).expect("prepare");
+    assert!(c.consequences[0].contains("including sessions running now"));
+    let c = s.lower_prepare("s1", "3", NOW).expect("prepare");
+    assert!(!c.consequences.iter().any(|l| l.contains("running now")));
+}
