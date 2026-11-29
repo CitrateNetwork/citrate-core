@@ -43,11 +43,14 @@ python3 -I scripts/ci/lq/consensus-source-fingerprint.py --chain <citrate-chain 
   and a symlink inside class A or standing where a class A directory would be. Symlinks are followed
   before `..` is applied.
   - Not followed: items under exactly `#[cfg(test)]`, a crate's root `tests/`, `benches/` and
-    `examples/` (unless its Cargo.toml points a target there), and `.rs` files in no package.
+    `examples/` (unless a target or the build script in its parsed Cargo.toml points there), and
+    `.rs` files in no package.
   - Refused (exit 1): a target outside the checkout, missing, differing only in letter case, or in a
-    submodule; an absolute path; a re-imported include macro; an argument that is not a literal
-    (other than `concat!(env!("CARGO_MANIFEST_DIR"), "...")`, resolved from the compiling crate, and
-    `OUT_DIR` when the crate's build.rs is class A).
+    submodule; an absolute path or absolute symlink; an argument that is not a literal (other than
+    `concat!(env!("CARGO_MANIFEST_DIR"), "...")`, resolved from the compiling crate, and `OUT_DIR`
+    when the crate's build script, `package.build` or build.rs, is class A). In any crate the node
+    links (class B too): an include macro re-exported or wrapped in a `macro_rules` body (rustc
+    resolves it where the macro is invoked), and a macro that declares `mod $name`.
   - Not seen: what a build script or proc macro reads at build time. Class A holds `node/build.rs`
     and the build scripts of class A crates.
   - On 68434069, 72c8e029 and 98c513ec nothing is included beyond class A.
