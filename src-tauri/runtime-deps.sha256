@@ -43,9 +43,19 @@ fa9e1f6c0109aa2507a09d97d02aad84774d5b2ba6d3199f7af7e0fba4c6eaee  bge-base-en-v1
 5863ece71752f069dc4af1eee631679d7fc56d476ad5ada03e302b5a12135786  citrate-aarch64-apple-darwin-56cc2bc80439
 250180089826a628e1765b0dd99b25ca68c23cd0d4b1872f88e76cd3bb639728  node-agent-aarch64-apple-darwin-1d8cb8e4e24a
 8eb2fe37e16f1157477f1ac2c9a7e22d16b63c8a9041c4b240b24a8fc65b3214  mem-mcp-aarch64-apple-darwin-5aeda3172369
-192c959cbed6c238339def65bac3a3d1521bf89ca4f9e66f92afa21e49381349  comms-member-daemon-aarch64-apple-darwin-9cd12c41ae1c
 9a1353624efda5218d695fb64e3ac21088a74e168605057bac67bccaace942bc  cluster-daemon-aarch64-apple-darwin-755cf2172260
-08c50ba7ec462324d12c46518447f8ba8e76da2f0c567092a30b2437993533a3  hermes-aarch64-apple-darwin-05243c72bd52
+# 2026-11-16 (0.5.4 hermes repin, citrate-federation#611): hermes is citrate-agent-runtime 367ad79e
+# (#106, #110, #107), built on the release Mac with build-hermes.sh --print-digest (strip -x, rustc
+# 1.96.0, --locked) in a new tree of the same build root, reproduced byte for byte from a clean
+# target dir, uploaded under this new name (owner-approved 2026-11-16, never overwriting an asset)
+# and verified by download.
+# 2026-11-16 (runtime #109): hermes moved to citrate-agent-runtime f68d041c (superseded below), built and reproduced the
+# same way in a new tree of the same build root, uploaded under this new name (owner-approved, nothing
+# overwritten) and verified by download. The 367ad79e asset stays on runtime-deps, no longer staged.
+# 2026-11-16 (runtime #108): hermes moves to citrate-agent-runtime aa12b10e, built and reproduced the
+# same way in a new tree of the same build root, uploaded under this new name (owner-approved, nothing
+# overwritten) and verified by download. The f68d041c asset stays on runtime-deps, no longer staged.
+15c31bb08ea12cdcd2033f28ccf8fb9426756fe2ebc21ee6ab3199a9849bcf70  hermes-aarch64-apple-darwin-aa12b10ee996
 # 2026-11-08 Linux aarch64 (release.yml release-linux-aarch64, ubuntu-24.04-arm): the bytes 0.5.2
 # shipped for aarch64-unknown-linux-gnu, moved here from inline sha256s in release/components.json
 # (same digests) so release.yml stages them from runtime-deps as it does the macOS ones. Built by the
@@ -58,9 +68,7 @@ fa9e1f6c0109aa2507a09d97d02aad84774d5b2ba6d3199f7af7e0fba4c6eaee  bge-base-en-v1
 ed0af8063e9806ff0478d09f0f3c03061aac791337a92fc5e0441251fcc97cdf  citrate-aarch64-unknown-linux-gnu-56cc2bc80439
 d62e5233773d2353f1e80da44d5702381fa2717de1639507f05c0f5faa637161  node-agent-aarch64-unknown-linux-gnu-1d8cb8e4e24a
 a3fcf5480cd1636a5039d708b6672df0d7d0f541e3505ea31f6d434d67598a77  mem-mcp-aarch64-unknown-linux-gnu-5aeda3172369
-db8415872b35685a9e5946bed91fbee3c226c72ff23db0779c2c7354392fb36b  comms-member-daemon-aarch64-unknown-linux-gnu-9cd12c41ae1c
 b6d0683bfd1e911e9352e5355973a195a1b4b8b24bd7ef07339a217730f4f956  cluster-daemon-aarch64-unknown-linux-gnu-755cf2172260
-23e36abb2d965d9dbc6e4c6c2de8f20a867ba2ccf4d22240fa8109dfce82773f  hermes-aarch64-unknown-linux-gnu-05243c72bd52
 # llama.cpp b9438 (d749821d), CPU-only, built by the DGX lane; the llama-server 0.5.1 and 0.5.2 shipped
 # for Linux aarch64 (usr/bin/llama-server and usr/lib/Citrate Core/llama/llama-server in the v0.5.2 deb).
 8a622da403c99117853fbccf0bd3cd6fc839c146967c726a6c3b435f5901dcd3  llama-server-aarch64-unknown-linux-gnu-b9438
@@ -81,7 +89,15 @@ ce6a8fd65a82aab00e08f80f567bfcf35e217111a3ce96a05402b4dab28c37cd  llama-server-a
 # from the five skills.lock sources at their pinned commits (fresh clones via
 # `node scripts/eval-check.mjs --fetch-skill-sources`), 240 skills / 1,055 files + skills.lock,
 # packed reproducibly (sorted entries, mtime 2026-10-06T00:00Z, uid/gid 0, no xattrs, gzip -n -9).
-ea95d49d2a01e1ff8f4d161413bca7746712dac36aa99f79b85ebc3ee9561cb0  skills-bundle.tar.gz
+# 0.5.4 (2026-11-16, owner decision on the Hermes x FL collection policy): the skills bundle is
+# rebuilt without sherlock, unbroker, osint-investigation and scrapling (skills.lock, intake.json).
+# `node scripts/stage-skills-bundle.mjs build` from fresh clones at the lock's pinned commits
+# (`node scripts/eval-check.mjs --fetch-skill-sources`), 236 skills / 1,003 files + skills.lock,
+# packed with GNU tar (sorted names, mtime 2026-11-16T00:00Z, uid/gid 0, no xattrs or ACLs,
+# u=rwX,go=rX) and `gzip -n -9` on cnv-build-2; two packs were byte-identical. Uploaded under a new
+# name (the old asset stays for the releases that pinned it) and verified by download. It
+# replaces skills-bundle.tar.gz (ea95d49d..., 240 skills), which this repo's skills.lock now refuses.
+35b4451bbd52ccd336edb45079a037a7c016336435d7f13fc446a8e96fe2f945  skills-bundle-35b4451bbd52.tar.gz
 # Checklist A9 (2026-10-06, release Mac). bge-base-en-v1.5.tar.gz: the asset already on
 # `runtime-deps` since 2026-09-11 (config.json, tokenizer.json, model.safetensors sha256 c7c1988a...);
 # the corpus vectors were made with exactly these weights. knowledge-corpus.tar.gz: format
@@ -90,3 +106,69 @@ ea95d49d2a01e1ff8f4d161413bca7746712dac36aa99f79b85ebc3ee9561cb0  skills-bundle.
 # clean checkouts (sources and commits in its manifest.json and in SCL-S0 EVIDENCE.md, A9).
 cea05ebe680cf315e41c965caec9d8e009dd9085b622d4cb9c62fe4faf026c3b  bge-base-en-v1.5.tar.gz
 91de29274251aa0e7d0934ebb2e2c8b3ebf3d010804ed6a798eef8c4655acd9b  knowledge-corpus.tar.gz
+# r1007 network cut (scripts/network-cut.py): citrate is citrate-chain a53bac644665 (the r1007 genesis commit, MIN_CHAIN_REV); each node build's PROVENANCE record ships next to its bytes.
+cde4ea6123b8b93eae9f7c47b2fc7804d38f5db37e86816ddc86659f9b24e29c  citrate-aarch64-apple-darwin-a53bac644665
+03f44cddc1460eec56d29e65a5149f960ebb238d86911e5d339b042c1efc0cb9  citrate-aarch64-apple-darwin-a53bac644665.PROVENANCE.txt
+991ef84d93abded7eb601aacb2d96ebd536e71e2f279dcb8cc2d3046d8eeeb29  citrate-x86_64-unknown-linux-gnu-a53bac644665.PROVENANCE.txt
+# r1007 network cut (scripts/network-cut.py): citrate is citrate-chain b2e91167bda2 (0.5.4: chain main with #476, the serve-split fix, on the r1007 genesis; MIN_CHAIN_REV); each node build's PROVENANCE record ships next to its bytes.
+8511acbb7cd1b52f0b3bc4392fca19aa7fcf981466c85ccf11cecba2f8261a01  citrate-aarch64-apple-darwin-b2e91167bda2
+505ca7ae228e70822c7c79d95f579f6b863ad427df9ad4fc50732739c8df3c47  citrate-aarch64-apple-darwin-b2e91167bda2.PROVENANCE.txt
+1b8a59fe03e6b4a75192b6647df0b3f42aa53523d8a9831d50373aef9a09cca2  citrate-x86_64-unknown-linux-gnu-b2e91167bda2.PROVENANCE.txt
+# r1007 network cut (scripts/network-cut.py): citrate is citrate-chain f4a0e6006b9c (MIN_CHAIN_REV, the node rev for the r1007 network); each node build's PROVENANCE record ships next to its bytes. The macOS node pin and its PROVENANCE are added by `network-cut.py fill --apply` on the release Mac.
+3e6f6c2734ae5ef6401be76bb0d212d6f150ab7491d951753ea87e735b55d64f  citrate-x86_64-unknown-linux-gnu-f4a0e6006b9c.PROVENANCE.txt
+# r1007 network cut (scripts/network-cut.py): citrate is citrate-chain f4a0e6006b9c (MIN_CHAIN_REV, the node rev for the r1007 network); each node build's PROVENANCE record ships next to its bytes.
+1b96757107fdec23356099ea34870cd811903561622303cccc11c1e672cb481c  citrate-aarch64-apple-darwin-f4a0e6006b9c
+5e16926f60069a32df14c2e048689d62cf105e53810c5fad716b2ce25d5dfe76  citrate-aarch64-apple-darwin-f4a0e6006b9c.PROVENANCE.txt
+# r1007 network cut (scripts/network-cut.py): citrate is citrate-chain 7fb483e20e2b (MIN_CHAIN_REV, the node rev for the r1007 network); each node build's PROVENANCE record ships next to its bytes.
+57789baa88ea267670b483cb877a03807d1322a7c8b6e6ce731fa29e559515df  citrate-aarch64-apple-darwin-7fb483e20e2b
+9e1e667f121be754b33ef7a8e7ce8c26053164548392594bf5edf0007a5fd217  citrate-aarch64-apple-darwin-7fb483e20e2b.PROVENANCE.txt
+7e13ed16a8ef6ef5a406a6ed56be2181b5144c70c80c4fe22d410920c61adf20  citrate-x86_64-unknown-linux-gnu-7fb483e20e2b.PROVENANCE.txt
+# r1007 network cut (scripts/network-cut.py): citrate is citrate-chain 884555befc99 (MIN_CHAIN_REV, the node rev for the r1007 network); each node build's PROVENANCE record ships next to its bytes.
+0026b28077a7f6cf3ca0c55dd4557b60938c29bc4f09b0664db0e2d0c2e0fa6e  citrate-aarch64-apple-darwin-884555befc99
+c61503a5ba65077080ddbe0f13e44e660b278c62794ced012418fd168e0876dc  citrate-aarch64-apple-darwin-884555befc99.PROVENANCE.txt
+3d96c151784e6fd02b6fb0819c2f59180edac25211edef3c277a766ef266d1c4  citrate-x86_64-unknown-linux-gnu-884555befc99.PROVENANCE.txt
+# r1007 network cut (scripts/network-cut.py): citrate is citrate-chain 68434069de70 (MIN_CHAIN_REV, the node rev for the r1007 network); each node build's PROVENANCE record ships next to its bytes.
+68517f12074124b96d25e3f0ca27530ab3d9663969cf41048367b8806c068199  citrate-aarch64-apple-darwin-68434069de70
+0cd8c066dd2a387c5ca2b4ac6b36217840873790e0d854287bbe3be028baf395  citrate-aarch64-apple-darwin-68434069de70.PROVENANCE.txt
+796dc755ac2676eb4db3a90c7e0c0f865d24473945c41351a4d543925dbcc72f  citrate-x86_64-unknown-linux-gnu-68434069de70.PROVENANCE.txt
+# 2026-11-23 (0.5.9, owner decision): comms-member-daemon is citrate-comms f6652a56 (main, the merge of comms #58:
+# the relay probe no longer spends challenges, keepalive, background redial with jittered backoff, op timeouts),
+# built with build-comms-daemon.sh --print-digest (rustc 1.96.0, --locked) in a new tree of the default build root,
+# reproduced byte for byte from a clean target dir: macOS on the release Mac, Linux x86_64 on citrate-core-linux-build
+# (its bytes are pinned inline in release/components.json; the asset and its PROVENANCE are a record). Uploaded under
+# these new names, each with its PROVENANCE record (nothing overwritten), and verified by download. The 9cd12c41
+# assets stay on runtime-deps, no longer staged; Linux aarch64 is pending (not built for this release).
+8212c19376113126000bedb19ddff239ba37099ffe88ae33df2942aa98e16ccb  comms-member-daemon-aarch64-apple-darwin-f6652a56b92f
+d6cd5e13cfaa2496e27414c46d9945334a7685b879565148ab449798d2aa0fac  comms-member-daemon-aarch64-apple-darwin-f6652a56b92f.PROVENANCE.txt
+dcaba98434730346a10533c0249fe9dfb86ea0c1b811f541204a87fddb2a6c07  comms-member-daemon-x86_64-unknown-linux-gnu-f6652a56b92f.PROVENANCE.txt
+# 2026-11-24 (0.5.9 Linux aarch64, owner decision 2026-11-24): the Linux aarch64 packages of 0.5.9. comms-member-daemon
+# f6652a56 and hermes aa12b10e are the first aarch64 builds of their revs, made by release.yml's dry run 45444734676 on
+# ubuntu-24.04-arm (ubuntu24-arm64/20261116.188); node-agent, mem-mcp, cluster-daemon and llama-server keep their DGX pins
+# above, whose bytes were owed to runtime-deps and now come from the published v0.5.2 aarch64 .deb. Each asset is uploaded
+# under a new name with its PROVENANCE record (nothing overwritten) and verified by download. The node is in the r1007 cut below.
+69f843b069be349984e2ab1ec3dff14cd47a04a6859defe100a2c8816f80ca53  comms-member-daemon-aarch64-unknown-linux-gnu-f6652a56b92f
+9f5081399c9d5d34cc5cf8b7e3e2fadefffc241a10ff517d1b042b3bdd7448b9  hermes-aarch64-unknown-linux-gnu-aa12b10ee996
+78e7b8c56494020d79355d1639c8d9e06bd02722a805f200f88d7d1280882b4a  node-agent-aarch64-unknown-linux-gnu-1d8cb8e4e24a.PROVENANCE.txt
+9b194b4c146876ea056042cc373cdfb91aadb124fee41a20efe2f33e8643cae5  mem-mcp-aarch64-unknown-linux-gnu-5aeda3172369.PROVENANCE.txt
+3304a5dfa26ae4ff00712f7668fa599b744bd7e2b0e38d87549bae04ee92b828  comms-member-daemon-aarch64-unknown-linux-gnu-f6652a56b92f.PROVENANCE.txt
+97cbed88da10e777e6ff2ef21137fb6eb72996541d4529fe57f753266196f7cd  cluster-daemon-aarch64-unknown-linux-gnu-755cf2172260.PROVENANCE.txt
+4057a4b32d78de39c195f13ed8867b68679522231060d85f34a55286d7c6389b  hermes-aarch64-unknown-linux-gnu-aa12b10ee996.PROVENANCE.txt
+ed685700be906d0cd9dd6728139d7bbe114d3c2b42eccaa8d81a4b813b67ecaf  llama-server-aarch64-unknown-linux-gnu-b9438.PROVENANCE.txt
+# r1007 network cut (scripts/network-cut.py): citrate is citrate-chain 68434069de70 (MIN_CHAIN_REV, the node rev for the r1007 network); each node build's PROVENANCE record ships next to its bytes.
+809fa547ac9180805b2802cd69c1dde386949f97f783d3a390529bcdfbcdf03a  citrate-aarch64-unknown-linux-gnu-68434069de70
+555df9660bf4ad11f85bf45356b0168515a0390c4f53050e5a1a0fa3aa8d7c79  citrate-aarch64-unknown-linux-gnu-68434069de70.PROVENANCE.txt
+# 0.5.9 Windows x64 (x86_64-pc-windows-msvc): the six cargo sidecars built on a GitHub-hosted windows-2022
+# runner by .github/workflows/release-windows.yml, run 45525459608 (static C runtime; release/components.json
+# evidence per component), each with its PROVENANCE record. The same run built and smoke-tested the installer.
+a724111e02ab42377ac9f430fa9577ac132787e9035477eec529fc1fd99496d6  citrate-x86_64-pc-windows-msvc-98c513ec47d8
+dfbc786ba52265fba193b1081de6f6a2fbb2b1572fde9717485b99f355eb53b6  citrate-x86_64-pc-windows-msvc-98c513ec47d8.PROVENANCE.txt
+0850d618919f3f1e618bba4f02cec928a12a2c5ff1d4b503761618ef0d3370ee  node-agent-x86_64-pc-windows-msvc-1d8cb8e4e24a
+c939cb395b91fe62342c4837f45adf9ab97e78b18d2523c0d52b7993488fee01  node-agent-x86_64-pc-windows-msvc-1d8cb8e4e24a.PROVENANCE.txt
+87d01917063e3c3ed0a4e6ed3723d2272d49895213384b09f305876e09d082d7  mem-mcp-x86_64-pc-windows-msvc-451857e035dd
+93795244964d9927950e986d2929f373650ad168e02b23099398912db80a299a  mem-mcp-x86_64-pc-windows-msvc-451857e035dd.PROVENANCE.txt
+3bc305840b5affc8489955fe861d7c0d31086a44a4d251425d9dc13dd189e981  comms-member-daemon-x86_64-pc-windows-msvc-f6652a56b92f
+b77d63d012704cb0f85d2d108af7e31bdff452cfadbdeb0bb381d77ed116dcbc  comms-member-daemon-x86_64-pc-windows-msvc-f6652a56b92f.PROVENANCE.txt
+11ff6d9859eabea91ff7be7bae55aabd3e20ada0c74d63cb4d7b017b54a55a46  cluster-daemon-x86_64-pc-windows-msvc-b014f70aeed8
+2bbf529360e518427fb689d1d9811b045529b94b6bb05b4d9b45b4a393e760d0  cluster-daemon-x86_64-pc-windows-msvc-b014f70aeed8.PROVENANCE.txt
+36f513a0d193f415be5e4011d474e95b3e517193b1a2a96d81c59c32a40d6a85  hermes-x86_64-pc-windows-msvc-aa12b10ee996
+b91dfda9b586d4deefea27809f51124881675dde7ebef76f117716bf6e86ecb7  hermes-x86_64-pc-windows-msvc-aa12b10ee996.PROVENANCE.txt

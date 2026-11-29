@@ -43,6 +43,7 @@ const OWNED_LEGACY_ACCOUNTS: &[(&str, &str)] = &[
     ("node-storage-key", "Node storage key"),
     ("memory-store-key", "Journal and memory key"),
     ("deploy-records-key", "Deploy records key"),
+    ("hermes-history-key-v1", "Hermes chat history key"),
     (
         "comms-member-key-v2",
         "Messaging key (re-derived from your wallet)",
@@ -512,6 +513,13 @@ pub async fn local_data_delete(
 ) -> std::result::Result<DeleteReport, String> {
     check_confirmations(options, &confirm, wallet_confirm.as_deref()).map_err(|e| e.to_string())?;
     crate::blocking::off_main(move || {
+        // V60 SVC-1 (review M2): a background service stops producing and exits before the data
+        // under it (the wallet included) is deleted. A service that does not answer is a refusal:
+        // nothing is deleted under a running node.
+        if let Some(client) = crate::lanes::l0::svc::live_client(&app) {
+            crate::lanes::l0::svc::stop_service_for_delete(&client)
+                .map_err(|e| format!("the background service did not stop: {e}"))?;
+        }
         crate::shutdown_all_sidecars(&app);
         let roots = app_roots(&app)?;
         let plan = build_plan(&roots, &OsKeychain, options);

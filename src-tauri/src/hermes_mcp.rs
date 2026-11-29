@@ -26,9 +26,11 @@
 //! result taints the session and every effectful call after it also needs the member's decision on
 //! the sidecar's MCP approval card first.
 //!
-//! PENDING OWNER SIGN-OFF: every server defaults to OFF ([`McpSettings::default`]), so members see
-//! no change until they (or a later default) turn them on. Turning them on by default, and whether
-//! Hermes may be offered the node server's write tools, is the owner's call.
+//! Every server defaults to OFF ([`McpSettings::default`]). Owner 2026-11-14: on for new installs
+//! only. A real first run writes `node: true` (read tools only) through `hermes_setup`; an
+//! upgraded install keeps everything off until the member turns it on ("Turn on node tools" on
+//! the Agent page's Setup card, or Hermes › Controls). `mem` and `scan` stay off for everyone.
+//! Whether Hermes may be offered the node server's write tools is still PENDING OWNER SIGN-OFF.
 //!
 //! Keyless (Rule 3): nothing here holds a key or signs.
 
@@ -47,7 +49,7 @@ pub const SCAN_MCP_URL: &str = "https://explorer.citrate.ai/api/mcp";
 /// Per-call deadline handed to the host for both servers (ms).
 const CALL_TIMEOUT_MS: u64 = 30_000;
 
-/// The member's choices. PENDING OWNER SIGN-OFF on the defaults: both off.
+/// The member's choices. All off by default; owner 2026-11-14: `node` on for new installs only.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct McpSettings {
@@ -71,6 +73,7 @@ pub const HERMES_NODE_TOKEN_LABEL: &str = "Hermes (built-in)";
 /// Hermes gets the read tools only. This one switch drives both sides: the sidecar's allowlist
 /// entry (`allow_write_tools`) and the scope of Hermes's connect token (a read-only token is not
 /// offered, and may not call, any write tool, whatever the sidecar does).
+// @flag HERMES_NODE_WRITE_TOOLS
 pub const HERMES_NODE_WRITE_TOOLS: bool = false;
 
 /// The name of the built-in node entry (reserved for user-added servers in agent-mcp-host).
@@ -153,6 +156,50 @@ pub fn render_config(
         }
     }
     (!servers.is_empty()).then(|| json!({ "servers": servers }))
+}
+
+/// #681 review: whether the allowlist `v` gives the name [`NODE_SERVER_NAME`] to exactly one
+/// server, and that server is core's own node entry as [`render_config`] writes it: stdio, run as
+/// `core_exe` with [`crate::node_mcp_http::STDIO_FLAG`]. A member's server can never be named
+/// `node` (`mcp_servers` reserves it), but the deploy-claim check trusts the registration, not the
+/// name, so a second or different `node` entry means no.
+pub fn node_entry_is_core(v: &Value, core_exe: &Path) -> bool {
+    let Some(servers) = v.get("servers").and_then(Value::as_array) else {
+        return false;
+    };
+    let mut named = servers
+        .iter()
+        .filter(|s| s.get("name").and_then(Value::as_str) == Some(NODE_SERVER_NAME));
+    let (Some(entry), None) = (named.next(), named.next()) else {
+        return false;
+    };
+    entry.get("transport").and_then(Value::as_str) == Some("stdio")
+        && entry.get("command").and_then(Value::as_str).map(Path::new) == Some(core_exe)
+        && entry
+            .get("args")
+            .and_then(Value::as_array)
+            .and_then(|a| a.first())
+            .and_then(Value::as_str)
+            == Some(crate::node_mcp_http::STDIO_FLAG)
+}
+
+/// [`node_entry_is_core`] for the allowlist file at `path` (the one Hermes is started with).
+/// No file, or one that cannot be read, is no. The file can hold secrets: it is read into a
+/// wiping buffer.
+pub fn node_entry_in_file(path: Option<&Path>, core_exe: &Path) -> bool {
+    let Some(text) = path.and_then(|p| std::fs::read_to_string(p).ok()) else {
+        return false;
+    };
+    let text = zeroize::Zeroizing::new(text);
+    serde_json::from_str::<Value>(&text).is_ok_and(|v| node_entry_is_core(&v, core_exe))
+}
+
+/// #681 review: whether the running Hermes's `node` MCP server is core's own node entry. The chat
+/// view takes that server's results as deploy evidence only when this says so. Async (it only
+/// reads a flag the manager set at start), so it never runs on the main thread.
+#[tauri::command]
+pub async fn hermes_node_mcp_trusted() -> bool {
+    crate::hermes::running_manager().is_some_and(|m| m.node_server_is_core())
 }
 
 /// The temp file [`write_private`] writes before renaming it over `path`.

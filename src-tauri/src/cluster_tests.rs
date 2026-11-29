@@ -337,6 +337,7 @@ fn peer_dto_omits_member_for_a_member_identity() {
         address: "aa".into(),
         online: true,
         member: None,
+        link: None,
     };
     assert_eq!(
         serde_json::to_string(&dto).expect("json"),
@@ -533,10 +534,86 @@ fn seed_requests_and_responses_match_the_daemon_wire() {
 
 #[test]
 fn the_seed_commands_are_registered_and_allowed_for_the_main_window_only() {
-    let lib = include_str!("lib.rs");
-    let acl = include_str!("../permissions/main-window.toml");
+    let lib = crate::commands::registry_source();
+    let acl = crate::commands::acl_source();
     for cmd in ["cluster_group_seed", "cluster_add_seed"] {
         assert!(lib.contains(&format!("cluster::{cmd},")), "{cmd} in lib.rs");
         assert!(acl.contains(&format!("\"{cmd}\"")), "{cmd} in main-window.toml");
+    }
+}
+
+/// V60 MESH-4: a NAT-aware daemon (citrate-cluster S0-NAT-SPIKE) says how an online peer is
+/// reached; the UI gets it as `link`, and nothing when the daemon does not say (older daemon) or
+/// says something other than `direct` / `relayed`.
+#[test]
+fn peers_carry_the_link_kind_from_a_nat_aware_daemon() {
+    let parse = |line: &str| -> Vec<ClusterPeerDto> {
+        match serde_json::from_str::<Response>(line).expect("parse") {
+            Response::Peers { peers } => peers.into_iter().map(ClusterPeerDto::from).collect(),
+            other => panic!("expected Peers, got {other:?}"),
+        }
+    };
+    let dtos = parse(
+        r#"{"type":"peers","peers":[
+            {"address":"aa","online":true,"link":"relayed"},
+            {"address":"bb","online":true,"link":"direct"},
+            {"address":"cc","online":true,"link":"teleported"},
+            {"address":"dd","online":false}]}"#,
+    );
+    let out = serde_json::to_value(&dtos).expect("json");
+    assert_eq!(out[0]["link"], "relayed");
+    assert_eq!(out[1]["link"], "direct");
+    assert!(out[2].get("link").is_none(), "an unknown kind is not passed on");
+    assert!(out[3].get("link").is_none(), "an offline peer has no link");
+    // An older daemon sends no link: the UI line is exactly as before.
+    let old = parse(r#"{"type":"peers","peers":[{"address":"aa","online":true}]}"#);
+    assert_eq!(
+        serde_json::to_string(&old).expect("json"),
+        r#"[{"address":"aa","online":true}]"#
+    );
+}
+
+// The owner's report (0.5.8): sharing or using a group link showed a red error ("no shareable
+// listen address yet; try again in a moment", or the daemon's "no mesh" wording) while the mesh is
+// off by decision. Off is a state, said plainly, and never an invitation to retry.
+#[test]
+fn a_mesh_only_action_says_mesh_is_not_available_while_the_mesh_is_off() {
+    let e = mesh_gate(false).expect_err("refused while off");
+    assert_eq!(e, MESH_NOT_AVAILABLE);
+    assert!(e.starts_with("Mesh is not available yet."));
+    assert!(!e.to_ascii_lowercase().contains("try again"), "{e}");
+    assert!(mesh_gate(true).is_ok(), "with the mesh on, the daemon is asked as before");
+}
+
+#[test]
+fn this_build_ships_the_mesh_off() {
+    // The default decision for this build, with no operator setting: off, so the gate applies.
+    let d = crate::cluster_mesh::decide(
+        None,
+        crate::cluster_mesh::TRANSPORT_SIGNED_OFF,
+        crate::cluster_mesh::MULTI_GROUP_DAEMON,
+        false,
+    );
+    assert!(d.listen.is_none(), "the mesh stays off until its sign-off is recorded");
+    assert!(mesh_gate(d.listen.is_some()).is_err());
+}
+
+/// Review P3 (#770), a tripwire like CORE-D5's: both mesh-only commands refuse while the mesh is
+/// off BEFORE they reach the daemon (the gate is their first statement). The commands take a real
+/// `tauri::AppHandle`, so this reads the source rather than calling them.
+#[test]
+fn both_group_link_commands_check_the_mesh_before_the_daemon() {
+    let src = include_str!("cluster.rs");
+    for cmd in ["pub async fn cluster_group_seed(", "pub async fn cluster_add_seed("] {
+        let at = src.find(cmd).unwrap_or_else(|| panic!("{cmd} exists"));
+        let body = &src[at..];
+        let open = body.find("{\n").expect("body") + 2;
+        let first = body[open..].lines().find(|l| !l.trim().is_empty()).expect("a statement");
+        assert_eq!(first.trim(), "mesh_gate(mesh_on(&app))?;", "{cmd} gates first");
+        let gate = body.find("mesh_gate(mesh_on(&app))?;").expect("gate");
+        for daemon_call in ["feed_roster(", "route("] {
+            let call = body.find(daemon_call).unwrap_or_else(|| panic!("{cmd} calls {daemon_call}"));
+            assert!(gate < call, "{cmd}: the mesh gate comes before {daemon_call}");
+        }
     }
 }

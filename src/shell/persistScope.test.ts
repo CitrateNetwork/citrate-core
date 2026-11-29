@@ -31,6 +31,7 @@ const SCOPES: Record<string, "network" | "device"> = {
   hermesTerminal: "device", hermesTerminalDefaultApplied: "device", hermesBrief: "device",
   hermesPersona: "device", customPersonas: "device", hermesReadAloud: "device",
   journalAutoSummary: "device", journalAutoSummaryDay: "device",
+  sidebarCollapsed: "device", hermesRailCollapsed: "device",
   sponsorUnits: "network", blocksProposed: "network",
   netUnread: "network", networkNotice: "device",
 };
@@ -97,13 +98,19 @@ describe("persisted state scope tripwire", () => {
 const STORAGE_ENTRIES: Record<string, string> = {
   "src/shell/state.ts STORAGE_KEY": "per key: PERSIST_SCOPE, stamped with its genesis",
   "src/shell/store.ts STORAGE_KEY": "per key: PERSIST_SCOPE, stamped with its genesis",
+  // L0-WP07f: the demo panel's reset (resetProto) moved to the L3 onboarding module; same key.
+  "src/shell/actions/l3/onboarding.ts STORAGE_KEY": "per key: PERSIST_SCOPE, stamped with its genesis",
   "src/ErrorBoundary.tsx STORAGE_KEY": "reads the telemetry consent (device)",
   "src/privacy/joinFunnel.ts STORAGE_KEY": "reads the telemetry consent (device)",
   "src/onboarding/accessPass.ts STORAGE_KEY": "reads the onboarding stage (device): a finished onboarding marks an earlier install",
   "src/privacy/joinFunnel.ts JOIN_FUNNEL_STORAGE_KEY": "device: this install's join steps",
   "src/shell/slices/groups.ts HISTORY_KEY": "device: group chat history drained from the member's daemon",
+  "src/shell/slices/registry.ts storageKey": "per registered slice (L0-WP06): its own citrate-core.v60.* key; device as given, network keyed by genesis (<key>@<genesis>); never for a sealed slice",
+  "src/surfaces/groups/groupHermes.ts OWN_KEY": "device: refs of the Hermes answers this device posted to its groups (shown as verified)",
   "src/agent/sidecarProvider.ts key": "device: the Hermes sidecar session",
+  "src/shell/slices/chatHistory.ts LEGACY_PLAINTEXT_KEY": "removed on load: a development build's plaintext chat history, moved into the sealed store (nothing writes it)",
   "src/shell/netScope.ts NET_ARCHIVE_KEY": "network, keyed by genesis: the previous networks' archive",
+  "src/fl/roundDraft.ts KEY": "device: an Open a round draft not yet signed (FL design board 07)",
   "src/shell/netScope.ts `${NET_ARCHIVE_KEY}.damaged-${entry.archivedAt}`": "a damaged archive set aside",
 };
 

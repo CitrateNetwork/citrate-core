@@ -29,7 +29,7 @@ function jobs(text) {
 const J = jobs(wf);
 const NAMES = ["release-macos-arm", "release-linux-aarch64"];
 const stepName = (s) => (/name: (.*)/.exec(s) || [])[1] || s.split("\n")[0].trim();
-const SIGNING = /secrets\.(TAURI_SIGNING|APPLE_|KEYCHAIN)/;
+const SIGNING = /secrets\.(TAURI_SIGNING|APPLE_|KEYCHAIN|OP_SERVICE_ACCOUNT_TOKEN)|steps\.op\.outputs\./;
 const CHECKOUT_REF = "ref: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run != true && format('refs/tags/{0}', inputs.tag) || github.ref }}";
 
 describe("release.yml jobs", () => {
@@ -85,9 +85,114 @@ describe("release.yml jobs", () => {
     });
   }
 
+  // 2026-11-28: signing runs in the GitHub environment `release` (required reviewer, main and v*
+  // only); the Developer ID and notarization credentials come from the citrate-release vault
+  // through 1password/load-secrets-action pinned by commit, never from repository secrets.
+  for (const name of NAMES) {
+    it(`${name} signs only in the release environment, and a dry run runs outside it`, () => {
+      expect(J[name]).toContain("    environment: ${{ (github.event_name != 'workflow_dispatch' || inputs.dry_run != true) && 'release' || '' }}\n");
+    });
+  }
+
+  it("has no pull_request trigger (its jobs use the release environment)", () => {
+    const on = wf.slice(wf.indexOf("\non:\n"), wf.indexOf("\njobs:\n"));
+    expect(on).not.toMatch(/pull_request/);
+  });
+
+  it("loads the Apple credentials from citrate-release with load-secrets-action pinned by commit", () => {
+    const s = workflowSteps(J["release-macos-arm"]);
+    const load = s.find((x) => x.includes("1password/load-secrets-action"));
+    expect(load).toBeDefined();
+    expect(load).toMatch(/uses: 1password\/load-secrets-action@[0-9a-f]{40} # v\d/);
+    expect(load).toMatch(/export-env: false/);
+    for (const [v, f] of [["APPLE_CERTIFICATE_PASSWORD", "P12_PASSWORD"], ["APPLE_ID", "APPLE_ID"], ["APPLE_PASSWORD", "APPLE_PASSWORD"], ["APPLE_TEAM_ID", "APPLE_TEAM_ID"]]) {
+      expect(load).toContain(`${v}: op://citrate-release/apple.developer-id/${f}`);
+    }
+    expect(J["release-macos-arm"]).toContain("op://citrate-release/apple.developer-id/developer-id/p12");
+    expect(J["release-macos-arm"]).not.toMatch(/secrets\.(APPLE_CERTIFICATE|APPLE_ID|APPLE_PASSWORD|APPLE_TEAM_ID)\b/);
+  });
+
+  it("hands the 1Password service account token only to the 1Password steps, never to a build", () => {
+    for (const name of NAMES) {
+      for (const st of workflowSteps(J[name]).filter((x) => x.includes("OP_SERVICE_ACCOUNT_TOKEN"))) {
+        expect(st).toMatch(/1password\/load-secrets-action|op read /);
+        expect(st).not.toMatch(/cargo |tauri build|npm |npx /);
+      }
+    }
+    expect(wf.match(/OP_SERVICE_ACCOUNT_TOKEN: \$\{\{ secrets\.OP_SERVICE_ACCOUNT_TOKEN \}\}/g)).toHaveLength(3);
+  });
+
+  // 2026-11-28 (owner-approved): every signing credential has a citrate-release source; none is a
+  // repository secret, and the temporary keychain password is generated per run, never stored.
+  it("reads no signing credential from repository secrets", () => {
+    expect(wf).not.toMatch(/secrets\.(TAURI_SIGNING|APPLE_|KEYCHAIN)/);
+  });
+
+  it("loads the updater key and the signing identity from citrate-release in each job that signs", () => {
+    const refs = [
+      ["TAURI_SIGNING_PRIVATE_KEY", "op://citrate-release/tauri.updater-v2/TAURI_SIGNING_PRIVATE_KEY"],
+      ["TAURI_SIGNING_PRIVATE_KEY_PASSWORD", "op://citrate-release/tauri.updater-v2/TAURI_SIGNING_PRIVATE_KEY_PASSWORD"],
+    ];
+    for (const name of NAMES) {
+      const load = workflowSteps(J[name]).find((x) => x.includes("1password/load-secrets-action"));
+      expect(load, name).toBeDefined();
+      expect(load).toMatch(/uses: 1password\/load-secrets-action@70062d7a876d3eb6334754fa26efd2fbd90c32f2 # v5\.0\.1/);
+      expect(load).toMatch(/export-env: false/);
+      for (const [v, ref] of refs) expect(load).toContain(`${v}: ${ref}`);
+    }
+    const mac = workflowSteps(J["release-macos-arm"]).find((x) => x.includes("1password/load-secrets-action"));
+    expect(mac).toContain("APPLE_SIGNING_IDENTITY: op://citrate-release/apple.developer-id/APPLE_SIGNING_IDENTITY");
+  });
+
+  it("generates the temporary keychain password per run, masked, before the build reads it", () => {
+    const s = workflowSteps(J["release-macos-arm"]);
+    const gen = s.findIndex((x) => stepName(x) === "Generate the temporary keychain password");
+    const build = s.findIndex((x) => stepName(x) === "Build · sign · notarize (macOS arm64)");
+    expect(gen).toBeGreaterThan(-1);
+    expect(build).toBeGreaterThan(gen);
+    expect(s[gen]).toContain('KP="$(openssl rand -hex 24)"');
+    expect(s[gen].indexOf('echo "::add-mask::$KP"')).toBeLessThan(s[gen].indexOf('echo "KEYCHAIN_PASSWORD=$KP" >> "$GITHUB_ENV"'));
+    expect(s[gen]).toMatch(/if: \$\{\{ env\.DRY_RUN != 'true' \}\}/);
+  });
+
   it("each job writes its own updater-feed fragment", () => {
     expect(J["release-macos-arm"]).toMatch(/updater-feed\.mjs fragment [^\n]*(\\\n[^\n]*)*darwin-aarch64/);
     expect(J["release-linux-aarch64"]).toMatch(/updater-feed\.mjs fragment [^\n]*(\\\n[^\n]*)*linux-aarch64 linux-aarch64-deb/);
+  });
+});
+
+// 2026-11-24 (0.5.9 Linux aarch64): `dry_run_stage: pinned` stages the pinned runtime-deps bytes in
+// a dry run, as a release does, and the job checks what it packaged (check-bundle).
+describe("release-linux-aarch64: pinned staging and the package checks", () => {
+  const text = () => J["release-linux-aarch64"];
+  const steps = () => workflowSteps(text());
+  const at = (re) => steps().findIndex((x) => re.test(stepName(x)));
+  const ifOf = (i) => (/^ {8}if: (.*)$/m.exec(steps()[i]) || [])[1] || "";
+
+  it("stages the pinned bytes in a release run and in a pinned dry run, and only then", () => {
+    expect(text()).toContain("STAGE_PINNED: ${{ github.event_name != 'workflow_dispatch' || inputs.dry_run != true || inputs.dry_run_stage == 'pinned' }}");
+    expect(wf).toMatch(/dry_run_stage:\n(?: {8}.*\n)*? {8}options: \[build, pinned\]\n(?: {8}.*\n)*? {8}default: build\n/);
+    const stage = steps()[at(/^Stage runtime deps/)];
+    expect(stage.match(/if \[ "\$STAGE_PINNED" = true \]; then/g)).toHaveLength(2);
+    expect(stage).not.toMatch(/"\$DRY_RUN" != true/);
+    for (const re of [/^Clone the pinned sidecar sources/, /^Build sidecars and llama-server/]) {
+      expect(ifOf(at(re))).toBe("${{ env.DRY_RUN == 'true' && env.STAGE_PINNED != 'true' }}");
+    }
+    // A pinned dry run also refuses a release whose aarch64 node is not built.
+    expect(ifOf(at(/^Linux aarch64 is built for this release/))).toBe("${{ env.STAGE_PINNED == 'true' }}");
+  });
+
+  it("checks the staged tree before the build and both packages after it, before anything is signed", () => {
+    const staged = at(/check-bundle staged/), build = at(/^Build the AppImage and \.deb/);
+    const pkgs = at(/check-bundle deb, appimage/), sign = at(/^Sign the update files/);
+    expect([staged, build, pkgs, sign].every((i) => i >= 0)).toBe(true);
+    expect(staged).toBeLessThan(build);
+    expect(build).toBeLessThan(pkgs);
+    expect(pkgs).toBeLessThan(sign);
+    for (const i of [staged, pkgs]) expect(ifOf(i)).toBe("");
+    expect(steps()[pkgs]).toMatch(/check-bundle\.mjs deb --deb out\/Citrate-Core-linux-aarch64\.deb/);
+    expect(steps()[pkgs]).toMatch(/check-bundle\.mjs appimage --appimage out\/Citrate-Core-linux-aarch64\.AppImage/);
+    expect(steps()[at(/^Install the Linux build deps/)]).toMatch(/\bsquashfs-tools\b/);
   });
 });
 
@@ -97,5 +202,11 @@ describe("ci.yml", () => {
   it("runs on a weekly schedule as well as on pushes and pull requests", () => {
     expect(ci).toMatch(/^ {2}schedule:\n {4}- cron: "\d+ \d+ \* \* [0-6]"$/m);
     expect(ci).toContain("python3 scripts/check-crypto-bigint-users.py");
+  });
+
+  // Merge queue on main: merge-gate's required `ci` summary waits for these jobs on the
+  // merge-group commit. Without the trigger a queued group would pass `ci` with no build or test.
+  it("runs on the merge queue (merge_group, checks_requested)", () => {
+    expect(ci).toMatch(/^ {2}merge_group:\n {4}types: \[checks_requested\]$/m);
   });
 });

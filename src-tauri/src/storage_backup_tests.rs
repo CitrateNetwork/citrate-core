@@ -727,8 +727,8 @@ fn backup_error_text_names_the_problem_without_paths_outside_the_backup() {
 
 #[test]
 fn backup_commands_are_registered_and_allowed_for_the_main_window() {
-    let lib = include_str!("lib.rs");
-    let acl = include_str!("../permissions/main-window.toml");
+    let lib = crate::commands::registry_source();
+    let acl = crate::commands::acl_source();
     for cmd in [
         "storage_backup_export",
         "storage_backup_verify",
@@ -778,17 +778,12 @@ fn storage_daemons_run_under_the_supervisor_and_stop_on_quit() {
 /// and no command in storage.rs builds a bond transaction.
 #[test]
 fn the_bonded_storage_pin_command_is_not_invocable() {
-    let lib = include_str!("lib.rs");
-    let handler = lib
-        .split("generate_handler![")
-        .nth(1)
-        .and_then(|s| s.split("])").next())
-        .expect("generate_handler! exists");
+    let handler = crate::commands::registry_source();
     assert!(
         !handler.contains("storage::storage_pin,"),
         "storage_pin must not be registered"
     );
-    let acl = include_str!("../permissions/main-window.toml");
+    let acl = crate::commands::acl_source();
     assert!(!acl.contains("\"storage_pin\""), "storage_pin must not be allowed");
     for cap in [
         include_str!("../capabilities/default.json"),
@@ -1265,8 +1260,8 @@ fn restore_path_applies_modes_only_through_the_mask() {
 }
 
 /// Docs truth: the manifest digest is unkeyed (anyone who edits the manifest can recompute it), so
-/// the docs must not claim an edited manifest is detected, and must say the Memory part is not
-/// encrypted.
+/// the docs must not claim an edited manifest is detected, and must say that an unencrypted
+/// backup's Memory part is a plain copy (STO-2: encryption is the default, plaintext a choice).
 #[test]
 fn storage_docs_do_not_overclaim_manifest_integrity_or_encryption() {
     let doc = include_str!("../../docs/STORAGE_K4.md");
@@ -1279,7 +1274,9 @@ fn storage_docs_do_not_overclaim_manifest_integrity_or_encryption() {
         );
     }
     let flat = doc.split_whitespace().collect::<Vec<_>>().join(" ");
-    assert!(flat.contains("The Memory part of an export is not encrypted"));
+    assert!(flat.contains("An unencrypted backup is an explicit choice"));
+    assert!(flat.contains("Its Memory part is a plain copy of the memory store"));
+    assert!(flat.contains("Encrypted by default"));
     assert!(flat.contains("not signed"), "the doc says the manifest is not signed");
     assert!(!module.contains("docs/storage/K4_STORAGE.md"), "N3: stale doc path");
 }

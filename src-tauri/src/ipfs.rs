@@ -145,7 +145,7 @@ impl IpfsManager {
         }
     }
 
-    /// Supervisor-reported running state (for a status surface).
+    /// Whether the daemon is supervised-running. V60 SVC-1: the service's `status` reports it.
     pub fn running(&self) -> bool {
         let guard = self.sup.lock().unwrap_or_else(|e| e.into_inner());
         matches!(
@@ -199,8 +199,8 @@ pub async fn ipfs_start(app_h: tauri::AppHandle) -> std::result::Result<(), Stri
     // HUP-S0.1: the blocking body runs on the blocking pool, never the main thread.
     crate::blocking::off_main(move || {
         // V60 SVC-1: while the background service runs, kubo is the service's.
-        if let Some(client) = crate::svc::attached_client(&app_h) {
-            client.call(crate::svc::SvcOp::IpfsStart)?;
+        if let Some(client) = crate::lanes::l0::svc::attached_client(&app_h) {
+            client.call(crate::lanes::l0::svc::SvcOp::IpfsStart)?;
             return Ok(());
         }
         let st0 = tauri::Manager::try_state::<IpfsState>(&app_h)
@@ -216,47 +216,4 @@ pub fn ipfs_start_sync(state: tauri::State<'_, IpfsState>) -> std::result::Resul
         Ok(()) | Err(IpfsError::AlreadyRunning) => Ok(()),
         Err(e) => Err(e.to_string()),
     }
-}
-
-/// Stop the bundled IPFS daemon.
-#[tauri::command]
-pub async fn ipfs_stop(app_h: tauri::AppHandle) -> std::result::Result<(), String> {
-    // HUP-S0.1: the blocking body runs on the blocking pool, never the main thread.
-    crate::blocking::off_main(move || {
-        // V60 SVC-1: while the background service runs, kubo is the service's.
-        if let Some(client) = crate::svc::attached_client(&app_h) {
-            client.call(crate::svc::SvcOp::IpfsStop)?;
-            return Ok(());
-        }
-        let st0 = tauri::Manager::try_state::<IpfsState>(&app_h)
-            .ok_or_else(|| "internal: managed state unavailable".to_string())?;
-        ipfs_stop_sync(st0)
-    })
-    .await
-}
-
-/// Blocking body of [`ipfs_stop`]; reached only through [`crate::blocking::off_main`].
-pub fn ipfs_stop_sync(state: tauri::State<'_, IpfsState>) -> std::result::Result<(), String> {
-    state.0.stop();
-    Ok(())
-}
-
-/// Whether the IPFS daemon is supervised-running (honest — never fabricated).
-#[tauri::command]
-pub async fn ipfs_status(app_h: tauri::AppHandle) -> std::result::Result<bool, String> {
-    // HUP-S0.1: the blocking body runs on the blocking pool, never the main thread.
-    crate::blocking::off_main(move || {
-        if let Some(client) = crate::svc::attached_client(&app_h) {
-            return client.status().map(|s| s.ipfs_running);
-        }
-        let st0 = tauri::Manager::try_state::<IpfsState>(&app_h)
-            .ok_or_else(|| "internal: managed state unavailable".to_string())?;
-        ipfs_status_sync(st0)
-    })
-    .await
-}
-
-/// Blocking body of [`ipfs_status`]; reached only through [`crate::blocking::off_main`].
-pub fn ipfs_status_sync(state: tauri::State<'_, IpfsState>) -> std::result::Result<bool, String> {
-    Ok(state.0.running())
 }

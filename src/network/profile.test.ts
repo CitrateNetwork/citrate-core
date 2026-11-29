@@ -4,6 +4,7 @@ import { citrate } from "../chain";
 import {
   ACTIVE_PROFILE,
   ACTIVE_PROFILE_ID,
+  FL_PIN_CONTRACTS,
   PROFILES,
   expectedGenesis,
   gateGenesis,
@@ -30,14 +31,17 @@ describe("network profile (K6)", () => {
     expect(missing.every((m) => m.reason !== "not recorded" && m.reason.length > 0)).toBe(true);
   });
 
-  it("r1007 (0.5.3) is known and not ready until the genesis cut; a retired profile is refused", () => {
+  it("r1007 (0.5.3) is the active, ready profile after the genesis cut; r1006 is retired; a retired profile is refused", () => {
     const r1007 = PROFILES.find((p) => p.id === "r1007");
     expect(r1007).toBeDefined();
-    expect(isReady(r1007!)).toBe(false);
-    expect(gateGenesis(r1007!)).toBeNull();
-    expect(missingValues(r1007!).map((m) => m.field)).toEqual(["genesisHash", "genesisProfile", "bootnodes", "addressBookSha256", "minChainRev"]);
+    expect(ACTIVE_PROFILE_ID).toBe("r1007");
+    expect(isReady(r1007!)).toBe(true);
+    expect(gateGenesis(r1007!)).toBe("0xcf68634502b4fca1e977ac8dd35aa006bb40c04208d5cd55f1c2b508bba96631");
+    expect(missingValues(r1007!)).toEqual([]);
     expect(r1007!.memberPruneRetain).toBe(10_000);
-    expect(ACTIVE_PROFILE_ID).not.toBe("r1007");
+    const r1006 = PROFILES.find((p) => p.id === "r1006");
+    expect(r1006?.retired).toMatch(/r1007/);
+    expect(isReady(r1006!)).toBe(false);
     // The Rust rule: retired is refused even with every value set; an empty reason is malformed.
     const retired: NetworkProfile = { ...ACTIVE_PROFILE!, retired: "replaced by r1007" };
     expect(isReady(retired)).toBe(false);
@@ -107,5 +111,38 @@ describe("network profile (K6)", () => {
     expect(citrate.rpcUrls.default.http).toEqual([ACTIVE_PROFILE!.rpcUrl]);
     expect(String(book.genesisHash).toLowerCase()).toBe(expectedGenesis());
     expect(book.chainId).toBe(ACTIVE_PROFILE!.chainId);
+  });
+});
+
+describe("G-SEC payouts flag and FL code pins (PAY-14, PAY-11)", () => {
+  const r1007 = PROFILES.find((p) => p.id === "r1007");
+  it("r1007 ships payoutsOpen false, typed, and no profile opens payouts", () => {
+    expect(r1007?.payoutsOpen).toBe(false);
+    for (const p of PROFILES) expect(p.payoutsOpen === true).toBe(false);
+  });
+  it("r1007 pins exactly the six FL contracts: the three deployed ledgers with a code hash, the rest pending", () => {
+    const pins = r1007?.flCodePins;
+    expect(Object.keys(pins ?? {}).sort()).toEqual([...FL_PIN_CONTRACTS].sort());
+    for (const name of ["FederatedRoundLedger", "PatronageLedger", "LoRAFactory"] as const) {
+      expect(pins?.[name].address).toMatch(/^0x[0-9a-f]{40}$/);
+      expect(pins?.[name].codeHash).toMatch(/^0x[0-9a-f]{64}$/);
+    }
+    for (const name of ["WorkMarket", "FLRoundVerifier", "DatasetRegistry"] as const) {
+      expect(pins?.[name]).toMatchObject({ address: null, codeHash: null });
+      expect(pins?.[name].pending).toContain("not deployed on r1007");
+    }
+  });
+});
+
+describe("a malformed FL pin makes the profile not ready, as in Rust", () => {
+  const r1007 = PROFILES.find((p) => p.id === "r1007") as NetworkProfile;
+  it("an address without its code hash is refused", () => {
+    const bad = { ...r1007, flCodePins: { ...r1007.flCodePins!, LoRAFactory: { address: "0x62e9aabec26288e60db2503f518eacf9cdcc8890", codeHash: null } } } as NetworkProfile;
+    expect(profileProblems(bad)).toContain("flCodePins.LoRAFactory.codeHash is not a code hash");
+    expect(profileProblems(r1007)).toEqual([]);
+  });
+  it("an unpinned contract needs a pending reason, and payoutsOpen must be a bool", () => {
+    const bad = { ...r1007, payoutsOpen: "true", flCodePins: { ...r1007.flCodePins!, WorkMarket: { address: null, codeHash: null } } } as unknown as NetworkProfile;
+    expect(profileProblems(bad)).toEqual(expect.arrayContaining(["payoutsOpen is not true or false", "flCodePins.WorkMarket is not pinned and names no pending reason"]));
   });
 });

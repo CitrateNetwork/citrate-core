@@ -139,8 +139,9 @@ const LONG: Record<string, number> = {
   storage_pin_params: 25_000,
   // HUP-S0.1b: supervised daemons get a ~10 s graceful shutdown before SIGKILL.
   node_stop: 20_000,
+  // V60 SVC-1: a follower restart of an armed node (stop, then start) in the app or the service.
+  node_follow: 20_000,
   memory_stop: 20_000,
-  ipfs_stop: 20_000,
   model_serve_stop: 20_000,
   agent_stop: 20_000,
 };

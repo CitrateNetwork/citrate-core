@@ -54,7 +54,7 @@
 //! tuning of an existing, already-modelled parameter, not a new transition.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -289,6 +289,9 @@ pub enum NodeError {
     /// RC52: the existing `node.toml` names another genesis profile than the network's, so the
     /// node would build another block 0. Fail closed: no node starts.
     NodeConfig(String),
+    /// V60 SVC-1 (review M1): another Citrate Core process (the app or the background service)
+    /// owns the node; this one does not start a second node over the same data dir.
+    Owner(crate::lanes::l0::node_owner::OwnerError),
 }
 
 impl std::fmt::Display for NodeError {
@@ -312,6 +315,7 @@ impl std::fmt::Display for NodeError {
             ),
             NodeError::Network(e) => write!(f, "the node was not started: {e}"),
             NodeError::NodeConfig(m) => write!(f, "the node was not started: {m}"),
+            NodeError::Owner(e) => write!(f, "{e}"),
         }
     }
 }
@@ -365,6 +369,11 @@ pub struct NodeStatus {
     /// RPC); omitted when the node does not expose them.
     #[serde(rename = "peerTips", skip_serializing_if = "Option::is_none", default)]
     pub peer_tips: Option<Vec<u64>>,
+    /// 0.5.7: the node keeps exiting on start with the same error (the supervisor's crash records,
+    /// read from the node's own stderr): the error line, its kind and how many times in a row.
+    /// The supervisor keeps retrying with backoff meanwhile. Omitted when there is no such loop.
+    #[serde(rename = "crashLoop", skip_serializing_if = "Option::is_none", default)]
+    pub crash_loop: Option<citrate_core_kit::crash_loop::CrashLoop>,
 }
 
 /// Map a [`SupervisorState`] to the bridge state vocabulary the surface renders.
@@ -450,6 +459,41 @@ pub struct NodeManager {
     /// CORE-D2: the liveness watch's last restart (or refused restart) and its reason, shown on the
     /// node's `sidecars_health` row.
     liveness_note: Mutex<Option<String>>,
+    /// V60 SVC-1 (review M1): the node owner lock the app and the background service share
+    /// (`<app data>/svc/node.owner`). `None`: no lock (tests that build a bare manager).
+    owner_lock_path: Option<PathBuf>,
+    /// The held owner lock: taken at the first start, kept across stop and start (arming,
+    /// disarming, liveness restarts), given up only by [`Self::release_owner`] or process exit.
+    owner: Mutex<Option<crate::lanes::l0::node_owner::OwnerLock>>,
+    /// Settings › Node "Resource cap · CPU" (`config.cpuCap`, percent): the share of this
+    /// computer's cores the node's MAIN tokio runtime may use as worker threads, applied at each
+    /// node start. Not capped (no knob in the node at the pinned rev): the RPC runtime's fixed 16
+    /// workers (`core/api/src/rpc_runtime.rs`), the blocking pool and RocksDB's threads; the
+    /// Settings copy says so. 0 or 100 and above = no cap.
+    cpu_cap_percent: AtomicU32,
+}
+
+/// The node's worker thread count under a CPU cap: `percent` of `cores`, rounded up, at least one.
+/// `None` = no cap (0, 100 or more, or no cores known).
+pub(crate) fn capped_worker_threads(cores: usize, percent: u32) -> Option<usize> {
+    if percent == 0 || percent >= 100 || cores == 0 {
+        return None;
+    }
+    let n = (cores * percent as usize).div_ceil(100);
+    Some(n.clamp(1, cores))
+}
+
+/// The environment that holds the node's main worker threads to a CPU cap: its main tokio runtime
+/// (`node/src/main.rs` builds a default multi-thread runtime, which reads `TOKIO_WORKER_THREADS`)
+/// and any rayon pool. The RPC runtime sets its own 16 workers and is not reached by this.
+pub(crate) fn cpu_cap_env(cores: usize, percent: u32) -> Vec<(String, String)> {
+    match capped_worker_threads(cores, percent) {
+        Some(n) => vec![
+            ("TOKIO_WORKER_THREADS".to_string(), n.to_string()),
+            ("RAYON_NUM_THREADS".to_string(), n.to_string()),
+        ],
+        None => Vec::new(),
+    }
 }
 
 /// How long a node start waits for the startup cleanup barrier (SCL-S8.5a). The cleanup runs
@@ -495,6 +539,9 @@ impl NodeManager {
             node_ports: None,
             key_runtime_dir: key_runtime_dir(),
             liveness_note: Mutex::new(None),
+            owner_lock_path: None,
+            owner: Mutex::new(None),
+            cpu_cap_percent: AtomicU32::new(0),
         }
         .with_network(crate::network_profile::active_ready())
     }
@@ -515,6 +562,17 @@ impl NodeManager {
             .unwrap_or_default();
         self.network = network;
         self
+    }
+
+    /// Set the CPU cap (percent of cores) the next node start applies. A running node keeps the
+    /// threads it started with.
+    pub fn set_cpu_cap(&self, percent: u32) {
+        self.cpu_cap_percent.store(percent, Ordering::Relaxed);
+    }
+
+    /// The CPU cap the next node start applies (percent; 0 = none).
+    pub fn cpu_cap(&self) -> u32 {
+        self.cpu_cap_percent.load(Ordering::Relaxed)
     }
 
     /// Tests: use this runtime directory for the storage key file (`None` = the fallback).
@@ -632,6 +690,51 @@ impl NodeManager {
             .unwrap_or_else(|_| MEMBER_NODE_CONFIG.to_string());
         // The template is valid TOML, so its ports read the same before and after rendering.
         crate::node_holder::node_ports_from_config(&cfg)
+    }
+
+    /// V60 SVC-1 (review M1): take the node owner lock at this path before any start.
+    pub fn with_owner_lock(mut self, path: PathBuf) -> Self {
+        self.owner_lock_path = Some(path);
+        self
+    }
+
+    /// Take the node owner lock if this manager does not hold it yet (a no-op without a lock
+    /// path). `Err` while the other Citrate Core process owns the node.
+    pub fn take_owner(&self) -> Result<()> {
+        let Some(path) = &self.owner_lock_path else {
+            return Ok(());
+        };
+        let mut held = self.owner.lock().unwrap_or_else(|e| e.into_inner());
+        if held.is_none() {
+            *held = Some(
+                crate::lanes::l0::node_owner::OwnerLock::acquire(path)
+                    .map_err(NodeError::Owner)?,
+            );
+        }
+        Ok(())
+    }
+
+    /// Whether this manager holds the node owner lock (tests).
+    #[cfg(test)]
+    pub fn owns_node(&self) -> bool {
+        self.owner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_some()
+    }
+
+    /// Stop the node and give up the owner lock (the app's handover to the background service,
+    /// or the service's drain). The next start takes it again.
+    pub fn release_owner(&self) {
+        self.stop();
+        *self.owner.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
+    /// V60 SVC-1 (review M2): forget the coinbase (the wallet is locked, gone or deleted) and
+    /// disarm the producer, so a running node restarts as a plain follower. Idempotent.
+    pub fn clear_coinbase(&self) {
+        *self.coinbase.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        self.disarm_mining();
     }
 
     /// W1.5 — set the coinbase (the member's wallet address) the node mines to.
@@ -848,7 +951,7 @@ impl NodeManager {
                 self.keyring
                     .set(KEYRING_NODE_STORAGE_ACCOUNT, key.as_ref())
                     .map_err(|e| NodeError::Keyring(e.to_string()))?;
-                Ok(Zeroizing::new(hex::encode(key.as_ref())))
+                Ok(Zeroizing::new(hex::encode(&key[..])))
             }
         }
     }
@@ -942,6 +1045,11 @@ impl NodeManager {
         ];
         spec.env
             .extend(node_consensus_env(self.network.as_ref().ok()));
+        // Settings › Node CPU cap: the node's main worker threads are held to that share of the cores.
+        let cores = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(0);
+        spec.env.extend(cpu_cap_env(cores, self.cpu_cap()));
         // DAG pruning is deliberately NOT set — see `NODE_DAG_PRUNE_RETAIN_ENV`.
         debug_assert!(
             !spec.env.iter().any(|(k, _)| k == NODE_DAG_PRUNE_RETAIN_ENV),
@@ -967,6 +1075,9 @@ impl NodeManager {
         if guard.is_some() {
             return Err(NodeError::AlreadyRunning);
         }
+        // V60 SVC-1 (review M1): one owner of the data dir and block production, the app or the
+        // background service. Taken before the data dir is touched.
+        self.take_owner()?;
         // K6: no network set, nothing to sync. Checked before the data dir is touched.
         if let Err(e) = &self.network {
             return Err(NodeError::Network(e.clone()));
@@ -1065,9 +1176,12 @@ impl NodeManager {
     /// height/peers from the local RPC. NEVER fabricates numbers — if the RPC is
     /// not reachable yet the counts are 0 and the state reflects that honestly.
     pub fn status(&self) -> NodeStatus {
-        let sup_state = {
+        let (sup_state, crash_loop) = {
             let guard = self.sup.lock().unwrap_or_else(|e| e.into_inner());
-            guard.as_ref().map(|s| s.status().state)
+            (
+                guard.as_ref().map(|s| s.status().state),
+                guard.as_ref().and_then(|s| s.crash_loop()),
+            )
         };
         let state = match &sup_state {
             Some(s) => map_state(s),
@@ -1136,6 +1250,7 @@ impl NodeManager {
             },
             sync_state,
             peer_tips,
+            crash_loop,
         }
     }
 
@@ -1626,15 +1741,20 @@ pub fn build_node_state<R: Runtime>(app: &AppHandle<R>) -> std::result::Result<N
     let data_dir = data_root.join("node");
     let crash_record_path = data_root.join("node").join("crash-records.jsonl");
     let bin = resolve_node_bin(app)?;
-    Ok(NodeState(NodeManager::new(
-        // LEGACY namespace on purpose: this is the node's at-rest storage key,
-        // not custody. Repointing it would orphan the encrypted node data dir.
-        Box::new(OsKeyring::legacy()),
-        bin,
-        data_dir,
-        crash_record_path,
-        NODE_LOCAL_RPC_URL,
-    )))
+    let owner = crate::lanes::l0::svc::SvcPaths::under(&data_root).owner;
+    Ok(NodeState(
+        NodeManager::new(
+            // LEGACY namespace on purpose: this is the node's at-rest storage key,
+            // not custody. Repointing it would orphan the encrypted node data dir.
+            Box::new(OsKeyring::legacy()),
+            bin,
+            data_dir,
+            crash_record_path,
+            NODE_LOCAL_RPC_URL,
+        )
+        // V60 SVC-1 (review M1): the same owner lock the background service takes.
+        .with_owner_lock(owner),
+    ))
 }
 
 // ---------------------------------------------------------------------------
@@ -1646,12 +1766,12 @@ pub async fn node_status(app_h: tauri::AppHandle) -> std::result::Result<NodeSta
     // HUP-S0.1: the blocking body runs on the blocking pool, never the main thread.
     crate::blocking::off_main(move || {
         // V60 SVC-1: while the background service runs the node, its status is the service's.
-        if let Some(client) = crate::svc::attached_client(&app_h) {
+        if let Some(client) = crate::lanes::l0::svc::attached_client(&app_h) {
             match client.status() {
                 Ok(s) => return Ok(s.node),
                 Err(e) => {
                     eprintln!("[node] background service status failed: {e}");
-                    crate::svc::invalidate_link(&app_h);
+                    crate::lanes::l0::svc::invalidate_link(&app_h);
                 }
             }
         }
@@ -1673,14 +1793,18 @@ pub async fn node_start(
     state: State<'_, NodeState>,
     custody: State<'_, crate::custody::CustodyState>,
 ) -> std::result::Result<(), String> {
+    // Settings › Node CPU cap, read fresh so a change applies at this start (a running node
+    // keeps its threads). An unreadable config keeps the cap set at app start.
+    if let Ok(cfg) = crate::config::config_read_sync(app_h.clone()) {
+        state.0.set_cpu_cap(cfg.cpu_cap);
+    }
     let coinbase = resolve_coinbase(&custody.0);
     // V60 SVC-1: while the background service runs, it starts the node; the app hands it the
     // coinbase (a public address) and never starts a second node beside it.
-    if let Some(client) = crate::svc::attached_client(&app_h) {
-        if let Some(cb) = coinbase {
-            client.call(crate::svc::SvcOp::SetCoinbase { coinbase: cb })?;
-        }
-        client.call(crate::svc::SvcOp::NodeStart)?;
+    if let Some(client) = crate::lanes::l0::svc::attached_client(&app_h) {
+        // Review M2: no wallet to mine to now means the service's node follows.
+        client.call(crate::lanes::l0::svc::coinbase_op(coinbase))?;
+        client.call(crate::lanes::l0::svc::SvcOp::NodeStart)?;
         return Ok(());
     }
     if let Some(cb) = coinbase {
@@ -1690,7 +1814,7 @@ pub async fn node_start(
 }
 
 /// W1.5: the coinbase to mine to, when the vault is unlocked; `None` starts a plain follower.
-fn resolve_coinbase(custody: &crate::custody::CustodyVault) -> Option<String> {
+pub(crate) fn resolve_coinbase(custody: &crate::custody::CustodyVault) -> Option<String> {
     // W1.5 — arm the producer with a coinbase when the vault is unlocked.
     // Best-effort: a locked or absent wallet just starts a plain follower.
     if let Ok(info) = crate::wallet::address_auto_unlocked(custody) {
@@ -1719,48 +1843,6 @@ fn resolve_coinbase(custody: &crate::custody::CustodyVault) -> Option<String> {
         return Some(coinbase);
     }
     None
-}
-
-/// W1.1 (WP-11) — the node's on-chain proposer identity: the `coinbase` (the
-/// member's wallet address the node mines to) and the ed25519 `proposer_pubkey`
-/// READ from the node's minted `proposer.key`. The pubkey is a persisted secret's
-/// public half — the value registered in `ValidatorRegistry` and the key for
-/// `validatorInfo`/reward reads — NOT derivable from the coinbase (WP-11). The
-/// coinbase needs an unlocked vault; the pubkey needs the node to have started once
-/// (mint-on-first-run) — either leg errors honestly.
-#[derive(serde::Serialize)]
-pub struct ProposerIdentity {
-    pub coinbase: String,
-    #[serde(rename = "proposerPubkey")]
-    pub proposer_pubkey: String,
-}
-
-#[tauri::command]
-pub async fn node_proposer_identity(
-    app_h: tauri::AppHandle,
-) -> std::result::Result<ProposerIdentity, String> {
-    // HUP-S0.1: the blocking body runs on the blocking pool, never the main thread.
-    crate::blocking::off_main(move || {
-        let st0 = tauri::Manager::try_state::<NodeState>(&app_h)
-            .ok_or_else(|| "internal: managed state unavailable".to_string())?;
-        let st1 = tauri::Manager::try_state::<crate::custody::CustodyState>(&app_h)
-            .ok_or_else(|| "internal: managed state unavailable".to_string())?;
-        node_proposer_identity_sync(st0, st1)
-    })
-    .await
-}
-
-/// Blocking body of [`node_proposer_identity`]; reached only through [`crate::blocking::off_main`].
-pub fn node_proposer_identity_sync(
-    state: State<'_, NodeState>,
-    custody: State<'_, crate::custody::CustodyState>,
-) -> std::result::Result<ProposerIdentity, String> {
-    let info = crate::wallet::address_auto_unlocked(&custody.0).map_err(|e| e.to_string())?;
-    let proposer_pubkey = state.0.proposer_pubkey()?;
-    Ok(ProposerIdentity {
-        coinbase: info.address,
-        proposer_pubkey,
-    })
 }
 
 /// The REAL validator earnings — `(total, claimable)` SALT wei from
@@ -1985,8 +2067,8 @@ pub async fn node_arm_mining(
     state: State<'_, NodeState>,
 ) -> std::result::Result<bool, String> {
     // V60 SVC-1: the service's node is armed by the service (it also runs the gate every 30 s).
-    if let Some(client) = crate::svc::attached_client(&app_h) {
-        let armed = client.call(crate::svc::SvcOp::ArmMining)?;
+    if let Some(client) = crate::lanes::l0::svc::attached_client(&app_h) {
+        let armed = client.call(crate::lanes::l0::svc::SvcOp::ArmMining)?;
         return Ok(armed.and_then(|v| v.as_bool()).unwrap_or(false));
     }
     // `Result` is required for an async command that borrows `State<'_>`; the
@@ -1999,8 +2081,8 @@ pub async fn node_stop(app_h: tauri::AppHandle) -> std::result::Result<(), Strin
     // HUP-S0.1: the blocking body runs on the blocking pool, never the main thread.
     crate::blocking::off_main(move || {
         // V60 SVC-1: a member Stop reaches the service's node (and is kept there until a Start).
-        if let Some(client) = crate::svc::attached_client(&app_h) {
-            client.call(crate::svc::SvcOp::NodeStop)?;
+        if let Some(client) = crate::lanes::l0::svc::attached_client(&app_h) {
+            client.call(crate::lanes::l0::svc::SvcOp::NodeStop)?;
             return Ok(());
         }
         let st0 = tauri::Manager::try_state::<NodeState>(&app_h)

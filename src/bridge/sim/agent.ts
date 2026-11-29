@@ -89,6 +89,10 @@ export function simAgentHarness(_host: SimHost): AgentHarnessDomain {
     async mcpSettings() {
       throw new Error("connected tools for Hermes are set in the desktop app");
     },
+    // #681: no sidecar, so no node MCP server core started; nothing from one is evidence.
+    async nodeMcpTrusted() {
+      return false;
+    },
     async mcpSet() {
       throw new Error("connected tools for Hermes are set in the desktop app");
     },
@@ -192,6 +196,8 @@ export function simAgentSkills(_host: SimHost): AgentSkillsDomain {
     },
     async write(name, description, instructions, overwrite = false) {
       const slug = slugify(name);
+      // V3: same contract as the Rust command — names starting citrate- belong to bundled skills.
+      if (slug === "citrate" || slug.startsWith("citrate-")) throw new Error("SKILL_RESERVED: skill names starting citrate- belong to Citrate's bundled skills; choose another name");
       // PBA-L7b-002: same contract as the Rust command — never silently overwrite.
       if (!overwrite && store.has(slug)) throw new Error(`SKILL_EXISTS: a skill named "${name}" already exists`);
       const skill: LocalSkill = { name: name.trim(), description: description.trim(), slug };

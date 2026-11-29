@@ -1,0 +1,87 @@
+# created: 2026-11-27 | branch: feat/v60-l0-wp01b-seam-exemption
+# author: Larry Klosowski (L0 lane, L0-WP01b; Claude Opus 5.5)
+# status: active
+#
+# L0 seam allowlist: condition (c) of the lane-guard seam exemption (swarm lead decision
+# 2026-11-27, 09_SWARM_EXECUTION 1-2). A labelled L0 seam PR (feat/v60-l0-wp01..wp10[a-z]-<slug>,
+# label `seam`, `lane-guard seam characterization` green) may change another lane's file only
+# when that exact path is listed here for its WP, in the same PR, so the list is reviewed with the
+# change. Read from the judged commit by `cx-ownership-check.sh --guard`. Only L0 edits this file.
+#
+# Row format:  <wp> <path>     wp: l0-wp01 .. l0-wp10, with an optional letter (l0-wp01b)
+#   - path is exact: no globs, no '.' or '..' segments, no leading or trailing '/'.
+#   - rows apply to their own WP only; a follow-up (l0-wp03a) lists its own paths.
+#   - frozen paths stay frozen whatever is listed.
+#   - one malformed row fails the guard for every seam PR, so keep the file clean.
+# Each WP's block names the lane-file section it comes from (lanes/L0_INTEGRATION_SEAMS.md 5).
+
+# L0-WP03 per-lane Rust command registration (lanes/L0_INTEGRATION_SEAMS.md 5, L0-WP03 step 3):
+# structural tests in other lanes' files that read the generate_handler! list from lib.rs move to
+# commands::registry_source(). Test-only edits; each migrated test keeps its mutation proof.
+l0-wp03 src-tauri/src/cluster_tests.rs
+l0-wp03 src-tauri/src/deploy_records_tests.rs
+l0-wp03 src-tauri/src/device_link_tests.rs
+l0-wp03 src-tauri/src/faucet_tests.rs
+l0-wp03 src-tauri/src/fl_trajectories_tests.rs
+l0-wp03 src-tauri/src/hermes_setup_tests.rs
+l0-wp03 src-tauri/src/hermes_shell_tests.rs
+l0-wp03 src-tauri/src/hermes_terminal_tests.rs
+l0-wp03 src-tauri/src/model_delete_tests.rs
+l0-wp03 src-tauri/src/store_catalog_tests.rs
+l0-wp03 src/fl/datasetBridge.test.ts
+
+# L0-WP07c store action extraction, turn engine (lanes/L0_INTEGRATION_SEAMS.md 5, L0-WP07): the L1
+# source tripwire that reads store.ts for an in-app local tool loop also reads actions/l1/turn.ts,
+# where the turn engine moved, so the moved code stays inside it. Test-only edit.
+l0-wp07c src/agent/harness.retire.test.ts
+
+# L0-WP04 per-lane module tree and start-up hooks (lanes/L0_INTEGRATION_SEAMS.md 5, L0-WP04, and
+# section 3.2 on_exit): the quit-path characterization pins the run-event handler text, and the
+# Hermes setup test used the network gate as the "next step" marker. WP04 adds the lane quit hooks
+# inside the exit branch and installs the gates before the builder (review finding: a lane plugin's
+# init ran before the gate). Test-only edits; each keeps or strengthens its mutation proof.
+l0-wp04 src/shell/actions/l3/characterization/lifecycle.characterization.test.ts
+l0-wp04 src-tauri/src/hermes_setup_tests.rs
+
+# L0-WP10a dependency intake (lanes/L0_INTEGRATION_SEAMS.md 5, L0-WP10): the ACP SDK
+# (agent-client-protocol =5.6.1) hard-requires serde_json's preserve_order, which cargo unifies
+# across the app. Hashed or compared JSON moves to sorted-key text
+# (src-tauri/src/lanes/l0/canonical_json.rs) so stored fingerprints and dedupe keys stay as earlier
+# versions wrote them, and one enum gets a documented large_enum_variant allow. Each edit has a
+# test pinning the earlier bytes.
+l0-wp10a src-tauri/src/mcp_servers.rs
+l0-wp10a src-tauri/src/mcp_servers_tests.rs
+l0-wp10a src-tauri/src/fl_datasets.rs
+l0-wp10a src-tauri/src/fl_datasets_tests.rs
+# The chain-touch agreement evidence for the unchanged node rev 68434069de70 (LQ-owned
+# release/evidence/chain/**, lanes/LQ_NON_REGRESSION_GUARD.md): the two-arch records written by
+# the green lq / chain-agreement run 46195570993 on this PR's head cfeb0064, committed unedited.
+l0-wp10a release/evidence/chain/68434069de70/agreement-x86_64.json
+l0-wp10a release/evidence/chain/68434069de70/agreement-aarch64.json
+
+# L0-WP01d components mount point for lane L6 (lanes/L6_CONNECTIONS_MARKETPLACE.md 2: L6 owns
+# components/src/mcp_subregistry.rs, but the `pub mod` line that mounts it is in L2's lib.rs).
+# One line in lib.rs and the L6 module file as an empty registration point; L6-WP08a (#848) fills it.
+l0-wp01d components/src/lib.rs
+l0-wp01d components/src/mcp_subregistry.rs
+
+# L0-WP07e store action extraction, local model (lanes/L0_INTEGRATION_SEAMS.md 5, L0-WP07): the L3
+# test that calls Store.prototype.verifyModel on a stub Store binds the stub's internals view, which
+# the moved verifyModel reads for stopModelPoll. Test-only edit; its assertions are unchanged.
+l0-wp07e src/onboarding/modelStep.test.tsx
+# L0-WP07f store action extraction, onboarding (lanes/L0_INTEGRATION_SEAMS.md 5, L0-WP07): the core#584
+# checkout tripwire reads onS3Pay's guard order from actions/l3/onboarding.ts, where onS3Pay moved,
+# and checks the Store method is its one-line delegate. Test-only edit; the order checked is unchanged.
+l0-wp07f src/onboarding/checkoutInFlight.test.tsx
+
+# L0-WP09 feature-flag table (lanes/L0_INTEGRATION_SEAMS.md 5, L0-WP09 steps 1 and 2): one
+# `// @flag <ID>` marker line right above each flag const, and the CL-S4 record check delegates to the
+# shared crate::signoff verifier (logic unchanged; the cluster_mesh tests are unchanged).
+l0-wp09 src-tauri/src/hermes_mcp.rs
+l0-wp09 src-tauri/src/cluster_mesh.rs
+# Review on #838: register flags_requiring_signoff_have_a_verified_record in LQ's tripwire registry
+# (one added entry, nothing removed; the maintainers team approves, CODEOWNERS tail rule).
+l0-wp09 .agentile/coverage/tripwires.json
+# #883 (L6-WP05a) added CONNECTIONS_V2 with its `// @flag` marker above the doc comment; the marker
+# moves to the line right above the const and the comment names the row this PR adds. No code change.
+l0-wp09 src-tauri/src/oauth_client/mod.rs

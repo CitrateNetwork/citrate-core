@@ -13,4 +13,18 @@ paths = ['''^fixtures/upgrade-v0\.5\.1/''']
 
 [[allowlists]]
 description = "The canonical citrate-chain address book kept byte for byte next to the embedded book (scripts/sync-addresses.py; the release profile check recomputes its sha256). Public contract addresses only; names such as ModelAccessControl next to a 40-hex address match the generic-api-key rule"
-paths = ['''^src-tauri/addresses/40204\.canonical\.json$''']
+paths = ['''^src-tauri/addresses/40204\.canonical\.json$''', '''^fixtures/network-cut/pre-cut/src-tauri/addresses/40204\.canonical\.json$''']
+
+[[allowlists]]
+description = "#681 deploy-claim check cases, shared byte for byte with citrate-agent-runtime (both pin its sha256). Public 40204 contract addresses and model answers only; a label such as Token next to a 40-hex address matches the generic-api-key rule"
+paths = ['''^src/agent/fixtures/deploy_claims_cases\.json$''']
+
+[[allowlists]]
+description = "L0-WP02 characterization snapshots: AppState's netKey is the r1007 genesis hash (currentNetKey in netScope.ts), a public value that matches the generic-api-key rule next to the word key. The entry pins that literal hash and nothing else, so it applies in any file but only to a line whose netKey is exactly the public r1007 genesis; the same line with any other 64-hex value (for example a private key) is still flagged. It is regex-only because gitleaks 8.30 with condition AND plus a path allows the whole path."
+regexTarget = "line"
+regexes = ['''^\s*"netKey": "0xcf68634502b4fca1e977ac8dd35aa006bb40c04208d5cd55f1c2b508bba96631",?$''']
+
+[[allowlists]]
+description = "L6-WP05 OAuth client tests (src-tauri/src/oauth_client/tests.rs): provider token JSON fixtures whose access_token and refresh_token values are literal FIXTURE-WP05 labels, never a credential. The entry applies only to the generic-api-key rule and only to a secret that is exactly one of the 13 labels the #883, #884 and #885 commit ranges contain (enumerated, no character class). Any other value, including another FIXTURE-WP05 label, is still flagged, and every other rule still runs on these lines. It is regex-only on the secret because gitleaks 8.30 with condition AND plus a path allows the whole path. A per-line gitleaks:allow added now would not clear the PR range scan, which reads the earlier commits that introduced these lines. scripts/seams-snapshot.test.mjs pins the list."
+targetRules = ["generic-api-key"]
+regexes = ['''^FIXTURE-WP05-(AT|AT-2|AT-3|AT-NEW|AT-OLD|G-AT|G-AT2|G-RT|NOTION|RT|RT-2|RT-3|RT-NEW)$''']

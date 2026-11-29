@@ -10,6 +10,13 @@
 //   - The app is never yanked out from under the user: the download stages the
 //     update, and the RESTART is always an explicit click (even for a
 //     critical patch, which only auto-*downloads*).
+//   - 0.5.4: a REQUIRED update. The feed may carry a signed update policy (latest.json
+//     `citrate.updatePolicy`, see src-tauri/src/update_policy.rs). Rust verifies it against the
+//     pinned updater key and keeps the highest verified minimum; below it, the app is gated
+//     (UpdateBanner's blocking screen), the update downloads by itself, and only Restart is left.
+//     An unsigned or wrongly signed minimum gates nothing (a tampered feed cannot lock members
+//     out). A later signed policy may lower or rescind the minimum (#678 review); an older or
+//     same-time one is refused. Clients older than 0.5.4 do not read the policy at all.
 //   - CORE-D6 (0.5.3): the update is installed only after the sidecars are
 //     drained. On the restart click: `update_prepare` (Rust update_drain.rs)
 //     holds every new sidecar start, stops every sidecar through its owner and
@@ -23,7 +30,7 @@
 // The plugin modules are dynamically imported inside the Tauri-gated path so the
 // web bundle never eagerly loads Tauri internals.
 // =====================================================================
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { BRIDGE_MODE } from "../bridge/mode";
 
 /** How often to re-check for an update while the app is open (6 h). */
@@ -53,6 +60,16 @@ export interface UpdateState {
   error: string | null;
   /** Dismissed by the user for this session (banner hidden until next find). */
   dismissed: boolean;
+  /** 0.5.4: this version is below a VERIFIED minimum: the app is gated until it updates. */
+  required: boolean;
+  /** The verified minimum version, when a policy is kept. */
+  minimumVersion: string | null;
+  /** The policy's reason, shown on the gate. */
+  requiredReason: string | null;
+  /** The last check found no entry in the release feed for this platform (the target the
+   *  updater asked for, e.g. "linux-aarch64"): nothing is published for it, which is not "up to
+   *  date". Null after any other outcome. */
+  unpublishedFor: string | null;
 }
 
 export const INITIAL_UPDATE_STATE: UpdateState = {
@@ -64,7 +81,44 @@ export const INITIAL_UPDATE_STATE: UpdateState = {
   totalBytes: null,
   error: null,
   dismissed: false,
+  required: false,
+  minimumVersion: null,
+  requiredReason: null,
+  unpublishedFor: null,
 };
+
+/** Mirrors Rust `update_policy::PolicyVerdict`. */
+export interface PolicyVerdict {
+  currentVersion: string;
+  minimumVersion: string | null;
+  updateRequired: boolean;
+  reason: string | null;
+  /** Why an offered or kept policy was not used (it gates nothing), or null. */
+  refused: string | null;
+}
+
+/** The signed policy a feed carries (`latest.json` `citrate.updatePolicy`), or null. Only strings
+ *  are taken; anything else is no policy. Nothing here is trusted: Rust verifies it. */
+export function feedPolicy(raw: unknown): { policy: string; signature: string } | null {
+  if (!raw || typeof raw !== "object") return null;
+  const c = (raw as Record<string, unknown>).citrate;
+  if (!c || typeof c !== "object") return null;
+  const p = (c as Record<string, unknown>).updatePolicy;
+  if (!p || typeof p !== "object") return null;
+  const { policy, signature } = p as Record<string, unknown>;
+  return typeof policy === "string" && typeof signature === "string" && policy && signature ? { policy, signature } : null;
+}
+
+/** The state after a verdict. Rust's verdict is the authority: it is always the verdict of the
+ *  policy Rust keeps (a refused or replayed policy leaves the kept one in force), so a gate is
+ *  lifted here only when Rust verified a strictly later policy that lowers or rescinds it. */
+export function withVerdict(s: UpdateState, v: PolicyVerdict): UpdateState {
+  if (!v.updateRequired) return { ...s, required: false, minimumVersion: v.minimumVersion, requiredReason: null };
+  return { ...s, required: true, minimumVersion: v.minimumVersion, requiredReason: v.reason, dismissed: false };
+}
+
+/** While gated with no update in hand, how often to look again (5 min). */
+export const REQUIRED_RECHECK_MS = 5 * 60 * 1000;
 
 /** A release is "critical" when its notes carry an explicit marker. Kept simple
  *  and case-insensitive so the CI/release author opts in per-release. */
@@ -99,6 +153,8 @@ export function progressFraction(s: Pick<UpdateState, "downloadedBytes" | "total
 type PluginUpdate = {
   version: string;
   body?: string | null;
+  /** The whole latest.json as the plugin read it (the plugin ignores fields it does not know). */
+  rawJson?: Record<string, unknown>;
   download: (
     onEvent: (e: { event: "Started" | "Progress" | "Finished"; data?: { contentLength?: number; chunkLength?: number } }) => void,
   ) => Promise<void>;
@@ -218,23 +274,119 @@ export function isNoPlatformInFeed(msg: string): boolean {
   return /found in the response .?platforms.? object|platform[^.]*not (?:found|available)/i.test(msg);
 }
 
+/** The one updater's state and its check, published by {@link useAppUpdate} (mounted once, in
+ *  App) so Settings › Updates can show it and run "Check now" without a second updater. */
+export interface SharedAppUpdate {
+  state: UpdateState;
+  check: () => Promise<void>;
+}
+let shared: SharedAppUpdate | null = null;
+const sharedListeners = new Set<() => void>();
+
+/** Publish (or clear, with null) the app's updater for {@link useSharedAppUpdate}. */
+export function publishAppUpdate(next: SharedAppUpdate | null): void {
+  shared = next;
+  for (const l of sharedListeners) l();
+}
+
+/** The app's updater, or null when none is mounted (web preview, tests). */
+export function useSharedAppUpdate(): SharedAppUpdate | null {
+  return useSyncExternalStore(
+    (l) => {
+      sharedListeners.add(l);
+      return () => sharedListeners.delete(l);
+    },
+    () => shared,
+    () => shared,
+  );
+}
+
+/** What Settings › Updates says about the last check. */
+export function updateCheckText(st: UpdateState): string {
+  switch (st.status) {
+    case "idle":
+      return "not checked yet";
+    case "checking":
+      return "checking the signed release feed";
+    case "uptodate":
+      return st.unpublishedFor ? `no update is published for this platform (${st.unpublishedFor})` : "up to date";
+    case "available":
+      return `version ${st.version ?? "unknown"} is available: download it from the update banner`;
+    case "downloading":
+      return `downloading version ${st.version ?? "unknown"}`;
+    case "ready":
+      return `version ${st.version ?? "unknown"} is downloaded: restart from the update banner (Check now is off until then)`;
+    case "installing":
+      return "installing the update";
+    case "installed":
+      return st.error ?? "the update is installed: quit and reopen Citrate Core";
+    case "error":
+      return "the check failed: " + (st.error ?? "unknown error");
+  }
+}
+
+/** The platform target named in the updater's "no entry for this platform" error (the first
+ *  fallback it tried, e.g. "linux-aarch64-appimage"), or "this platform" when it names none. */
+export function feedPlatformOf(msg: string): string {
+  const list = /\[\s*"([^"]+)"/.exec(msg);
+  if (list) return list[1];
+  const one = /platform\s+`([^`]+)`/.exec(msg);
+  return one ? one[1] : "this platform";
+}
+
 export function useAppUpdate() {
   const [state, setState] = useState<UpdateState>(INITIAL_UPDATE_STATE);
   const pending = useRef<PluginUpdate | null>(null);
+  // #709 review: the handle whose download finished, which is the only one Restart installs, and
+  // whether a download or install holds the updater. While held, a check (Check now or the 6 h
+  // timer) does nothing: a fresh check returns a new, undownloaded handle, and replacing the
+  // downloaded one made Restart drain the services and then fail to install.
+  const staged = useRef<PluginUpdate | null>(null);
+  const held = useRef(false);
+  // Whether the app is gated now (read inside check without re-creating it).
+  const gatedRef = useRef(false);
   const patch = useCallback((p: Partial<UpdateState>) => setState((s) => ({ ...s, ...p })), []);
 
   const check = useCallback(async () => {
     if (BRIDGE_MODE !== "tauri") return; // honest no-op off-desktop
+    if (held.current) return; // a download is in flight or downloaded: keep it
     // Don't clobber an in-flight download/ready with a re-check.
     setState((s) => (s.status === "downloading" || s.status === "ready" || s.status === "installing" ? s : { ...s, status: "checking", error: null }));
     try {
       const { check: pluginCheck } = await import("@tauri-apps/plugin-updater");
       const update = (await pluginCheck()) as PluginUpdate | null;
       if (!update) {
-        setState((s) => (s.status === "downloading" || s.status === "ready" || s.status === "installing" ? s : { ...s, status: "uptodate" }));
+        setState((s) => (s.status === "downloading" || s.status === "ready" || s.status === "installing" ? s : { ...s, status: "uptodate", unpublishedFor: null }));
+        // #678 review: gated with no update offered (its release was pulled): the plugin hands back
+        // no feed, so Rust reads the feed itself, in case a later signed policy lowers or rescinds
+        // the minimum.
+        if (gatedRef.current) {
+          try {
+            const { invoke } = await import("../bridge/tauri/invoke");
+            const v = await invoke<PolicyVerdict>("update_policy_refresh", {});
+            if (v.refused) console.warn(`update policy: ${v.refused}`);
+            setState((s) => withVerdict(s, v));
+          } catch (e) {
+            console.warn(`update policy not refreshed: ${msgOf(e)}`);
+          }
+        }
         return;
       }
+      // A download began while this check was in flight: keep the handle being downloaded.
+      if (held.current) return;
       pending.current = update;
+      // 0.5.4: a signed minimum in the feed. Rust verifies it; a refusal gates nothing.
+      const policy = feedPolicy(update.rawJson);
+      if (policy) {
+        try {
+          const { invoke } = await import("../bridge/tauri/invoke");
+          const v = await invoke<PolicyVerdict>("update_policy_apply", { policy: policy.policy, signature: policy.signature, feedVersion: update.version });
+          if (v.refused) console.warn(`update policy: ${v.refused}`);
+          setState((s) => withVerdict(s, v));
+        } catch (e) {
+          console.warn(`update policy not checked: ${msgOf(e)}`);
+        }
+      }
       const critical = isCriticalNotes(update.body);
       setState((s) => ({
         ...s,
@@ -243,6 +395,7 @@ export function useAppUpdate() {
         notes: update.body ?? null,
         critical,
         dismissed: false,
+        unpublishedFor: null,
       }));
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
@@ -253,16 +406,19 @@ export function useAppUpdate() {
       // the "Update failed" banner never appears. Real errors (network,
       // signature, download) still surface. Mac/Linux are listed, so unaffected.
       if (isNoPlatformInFeed(msg)) {
-        setState((s) => (s.status === "downloading" || s.status === "ready" ? s : { ...s, status: "uptodate", error: null }));
+        const target = feedPlatformOf(msg);
+        setState((s) => (s.status === "downloading" || s.status === "ready" ? s : { ...s, status: "uptodate", error: null, unpublishedFor: target }));
         return;
       }
-      patch({ status: "error", error: msg });
+      patch({ status: "error", error: msg, unpublishedFor: null });
     }
   }, [patch]);
 
   const install = useCallback(async () => {
     const update = pending.current;
-    if (!update || BRIDGE_MODE !== "tauri") return;
+    if (!update || BRIDGE_MODE !== "tauri" || held.current) return;
+    held.current = true;
+    staged.current = null;
     patch({ status: "downloading", downloadedBytes: 0, totalBytes: null, error: null });
     try {
       let downloaded = 0;
@@ -277,15 +433,23 @@ export function useAppUpdate() {
           setState((s) => ({ ...s, status: "ready" }));
         }
       });
+      staged.current = update;
       patch({ status: "ready" });
     } catch (e) {
+      held.current = false;
       patch({ status: "error", error: e instanceof Error ? e.message : String(e) });
     }
   }, [patch]);
 
   const restart = useCallback(async () => {
-    const update = pending.current;
-    if (!update || BRIDGE_MODE !== "tauri") return;
+    if (BRIDGE_MODE !== "tauri") return;
+    // Only the handle that finished downloading is installed, and nothing is stopped without one.
+    const update = staged.current;
+    if (!update) {
+      held.current = false;
+      patch({ status: "error", error: "No downloaded update is waiting, so nothing was stopped or installed. Check for updates again." });
+      return;
+    }
     patch({ status: "installing", error: null });
     const { invoke } = await import("../bridge/tauri/invoke");
     const { relaunch } = await import("@tauri-apps/plugin-process");
@@ -297,10 +461,39 @@ export function useAppUpdate() {
       install: () => update.install(),
       relaunch,
     });
-    if (!r.ok) patch({ status: r.keepStopped ? "installed" : "error", error: r.error });
+    if (!r.ok) {
+      if (!r.keepStopped) {
+        // The services were released; the next check starts over with a fresh download.
+        held.current = false;
+        staged.current = null;
+      }
+      patch({ status: r.keepStopped ? "installed" : "error", error: r.error });
+    }
   }, [patch]);
 
-  const dismiss = useCallback(() => patch({ dismissed: true }), [patch]);
+  useEffect(() => {
+    gatedRef.current = state.required;
+  }, [state.required]);
+
+  // 0.5.4: a required update cannot be dismissed.
+  const dismiss = useCallback(() => setState((s) => (s.required ? s : { ...s, dismissed: true })), []);
+
+  // 0.5.4: the kept, verified minimum applies from launch, network or not.
+  useEffect(() => {
+    if (BRIDGE_MODE !== "tauri") return;
+    void import("../bridge/tauri/invoke")
+      .then(({ invoke }) => invoke<PolicyVerdict>("update_policy_status", {}))
+      .then((v) => setState((s) => withVerdict(s, v)))
+      .catch(() => undefined);
+  }, []);
+
+  // 0.5.4: gated with no update in hand (feed unreachable): look again every few minutes.
+  useEffect(() => {
+    if (BRIDGE_MODE !== "tauri" || !state.required) return;
+    if (state.status !== "uptodate" && state.status !== "error" && state.status !== "idle") return;
+    const id = window.setTimeout(() => void check(), REQUIRED_RECHECK_MS);
+    return () => window.clearTimeout(id);
+  }, [state.required, state.status, check]);
 
   // A fresh page has no install in flight: release a hold an earlier page left (it reloaded
   // between the drain and the install or cancel). Nothing is restarted.
@@ -325,10 +518,16 @@ export function useAppUpdate() {
     return () => window.clearInterval(id);
   }, [check]);
 
-  // A critical update auto-starts the DOWNLOAD (never the restart).
+  // A critical or required update auto-starts the DOWNLOAD (never the restart).
   useEffect(() => {
-    if (state.status === "available" && state.critical) void install();
-  }, [state.status, state.critical, install]);
+    if (state.status === "available" && (state.critical || state.required)) void install();
+  }, [state.status, state.critical, state.required, install]);
+
+  // Settings › Updates reads this updater instead of starting a second one.
+  useEffect(() => {
+    publishAppUpdate({ state, check });
+  }, [state, check]);
+  useEffect(() => () => publishAppUpdate(null), []);
 
   return { state, check, install, restart, dismiss };
 }

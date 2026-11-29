@@ -471,6 +471,10 @@ pub struct ProbeReport {
 }
 
 /// What the sidecar said about a probe request.
+// One value per probe, returned and matched at once, never stored in bulk: boxing the report
+// would save nothing. The size gap comes from serde_json's preserve_order (an IndexMap Value),
+// which the ACP SDK turns on workspace-wide (L0-WP10a).
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq)]
 pub enum ProbeOutcome {
     Report(ProbeReport),
@@ -547,10 +551,7 @@ pub fn is_env_reference(v: &str) -> bool {
             return true;
         }
     }
-    if t.len() >= 3 && t.starts_with('%') && t.ends_with('%') && valid_env_key(&t[1..t.len() - 1]) {
-        return true;
-    }
-    false
+    t.len() >= 3 && t.starts_with('%') && t.ends_with('%') && valid_env_key(&t[1..t.len() - 1])
 }
 
 /// `https://<host>` or `http://<loopback>`, no credentials in the authority.
@@ -742,7 +743,10 @@ pub fn fingerprint(s: &StoredServer) -> String {
         "env_refs": s.env_refs,
         "allow_write_tools": s.allow_write_tools,
     });
-    hex::encode(Sha256::digest(material.to_string().as_bytes()))
+    // Sorted keys, as every stored `reviewed` value was hashed (crate::lanes::l0::canonical_json).
+    hex::encode(Sha256::digest(
+        crate::lanes::l0::canonical_json::to_string(&material).as_bytes(),
+    ))
 }
 
 /// The fingerprint an older version stored, over the plain-text values (migration only: a server
@@ -758,7 +762,7 @@ fn legacy_fingerprint(s: &StoredServer) -> String {
         "env": s.legacy_env.0,
         "allow_write_tools": s.allow_write_tools,
     });
-    let text = Zeroizing::new(material.to_string());
+    let text = Zeroizing::new(crate::lanes::l0::canonical_json::to_string(&material));
     if let Some(env) = material.get_mut("env").and_then(|e| e.as_object_mut()) {
         for v in env.values_mut() {
             if let serde_json::Value::String(v) = v {
@@ -1673,4 +1677,6 @@ pub async fn mcp_servers_runtime(app: tauri::AppHandle) -> Result<serde_json::Va
 #[cfg(test)]
 mod tests {
     include!("mcp_servers_tests.rs");
+    // 0.6.0 L6-WP02: the lane's characterization suite (test-only; see the file).
+    include!("lanes/l6/characterization/mcp_servers_char_tests.rs");
 }

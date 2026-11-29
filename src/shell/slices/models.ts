@@ -10,7 +10,7 @@
 // =====================================================================
 import { createSlice } from "./createSlice";
 import { bridge } from "../../bridge";
-import type { ModelDeleted, ModelDeleteState, ModelDescriptor, PartialDownload, RegistryModel } from "../../bridge/domains";
+import type { ModelDeleted, ModelDeleteState, ModelDescriptor, PartialDownload, ProviderStatus, RegistryModel } from "../../bridge/domains";
 import { refreshTier } from "./tier";
 
 export type ModelSourceId = "hf" | "github";
@@ -24,6 +24,9 @@ export interface ModelsState {
   results: ModelDescriptor[];
   /** Models registered on-chain in the ModelRegistry (Hermes WP0.2b). Not-yet-local. */
   registry: RegistryModel[];
+  /** D-11: the cloud providers core reports (`providers_status`): the router lists the models of
+   *  each connected one. Empty in the web preview or when the status cannot be read. */
+  cloud: ProviderStatus[];
   /** The id of the active local model, or null if unknown/none selected. */
   activeId: string | null;
   /** A search is in flight. */
@@ -34,8 +37,8 @@ export interface ModelsState {
   downloadPct: number | null;
   /** The id currently being switched to, or null. */
   selectingId: string | null;
-  /** local() isn't wired/available yet — a pending WIRE, not a user-facing error. */
-  localPending: boolean;
+  /** Why the last read of this machine's models (`model_catalog_local`) failed, or null. */
+  localError: string | null;
   /** Whether each downloaded model can be deleted now, by file name (from core). A model with no
    *  entry offers no Delete (web preview, or core could not say). */
   deleteStates: Record<string, ModelDeleteState>;
@@ -50,12 +53,13 @@ const initial: ModelsState = {
   partials: [],
   results: [],
   registry: [],
+  cloud: [],
   activeId: null,
   searching: false,
   downloadingId: null,
   downloadPct: null,
   selectingId: null,
-  localPending: false,
+  localError: null,
   deleteStates: {},
   deletingFile: null,
   error: null,
@@ -77,15 +81,25 @@ export async function refreshRegistryModels(): Promise<void> {
   }
 }
 
-/** Load the locally-present verified models. Honest-empty on a not-wired/sim bridge. */
+/** D-11: load the cloud providers (Settings › Models) so the router lists every connected
+ *  provider's models. An unreadable status (the web preview has no keychain) lists none. */
+export async function refreshCloudModels(): Promise<void> {
+  try {
+    modelsSlice.set({ cloud: await bridge.providers.status() });
+  } catch {
+    modelsSlice.set({ cloud: [] });
+  }
+}
+
+/** Load the locally-present verified models. A failed read keeps its reason in `localError`. */
 export async function refreshLocalModels(): Promise<void> {
   try {
     const local = await bridge.modelsCatalog.local();
-    modelsSlice.set({ local, localPending: false, error: null });
-  } catch {
-    // local() is not wired yet (CX-S1 resolver pending) — this is a pending WIRE, not a
-    // user-facing error. Keep the surface calm and honest; search/download/select still work.
-    modelsSlice.set({ localPending: true });
+    modelsSlice.set({ local, localError: null, error: null });
+  } catch (e) {
+    // local() is wired (model_catalog_local): a failure is a real read error, shown with its
+    // reason. Search, download and select still work.
+    modelsSlice.set({ localError: e instanceof Error ? e.message : String(e) });
   }
   await refreshPartials();
   await refreshDeleteStates();

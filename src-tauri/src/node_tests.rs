@@ -435,6 +435,35 @@ fn status_omits_mining_fields_until_requested() {
     assert!(v.get("miningHold").is_none(), "{v}");
 }
 
+/// 0.5.7: `crashLoop` is omitted with no loop, and crosses to the UI in the shape nodeWords.ts
+/// reads (kind camelCase, the node's own error line, the count).
+#[test]
+fn status_crash_loop_wire_shape() {
+    use citrate_core_kit::crash_loop::{CrashKind, CrashLoop};
+    let (mgr, _fake, _data) = stub_manager("crash-loop-shape");
+    let mut st = mgr.status();
+    let v = serde_json::to_value(&st).expect("status serializes");
+    assert!(v.get("crashLoop").is_none(), "no loop, no field: {v}");
+    st.crash_loop = Some(CrashLoop {
+        kind: CrashKind::TooManyOpenFiles,
+        line: "Error: IO error: While open a file for random read: 7.sst: Too many open files".into(),
+        count: 3,
+        first_at_unix_ms: 1_000,
+        last_at_unix_ms: 61_000,
+    });
+    let v = serde_json::to_value(&st).expect("status serializes");
+    assert_eq!(
+        v["crashLoop"],
+        serde_json::json!({
+            "kind": "tooManyOpenFiles",
+            "line": "Error: IO error: While open a file for random read: 7.sst: Too many open files",
+            "count": 3,
+            "firstAtUnixMs": 1000,
+            "lastAtUnixMs": 61000
+        })
+    );
+}
+
 /// The pure sync gate: the producer arms only once the local head is within
 /// `SYNC_ARM_MARGIN` of the authoritative network tip. Far behind → false (stay a
 /// follower); at/near the tip → true; a spurious local-ahead never underflows.
@@ -748,6 +777,7 @@ fn live_bounded_sync_proof() {
         mining_hold: None,
         sync_state: None,
         peer_tips: None,
+        crash_loop: None,
     };
     while std::time::Instant::now() < deadline {
         let st = mgr.status();
@@ -1895,6 +1925,8 @@ fn r1006_network() -> crate::network_profile::ReadyNetwork {
     let mut p = crate::network_profile::profile("r1006")
         .expect("the r1006 profile exists")
         .clone();
+    // The r1007 cut retired r1006 (0.5.3); these cases test the node on an r1006 network.
+    p.retired = None;
     p.genesis_hash = Some(R1006_GENESIS_HASH.to_string());
     p.address_book_sha256 = Some("5c".repeat(32));
     p.min_chain_rev = Some("9a32147e2aac60d388356ecc67488d717aa84c41".to_string());
@@ -2108,4 +2140,89 @@ fn the_node_config_genesis_check_is_honest_and_fails_closed() {
         .unwrap();
     assert_eq!(check_node_config_genesis("[chain]\n", &alpha), Ok(()), "absent on r1005");
     assert!(check_node_config_genesis("[chain]\ngenesis_profile = \"r1006\"\n", &alpha).is_err());
+}
+
+// ---------------------------------------------------------------------------
+// 0.5.4 — Settings › Node CPU cap reaches the node at start
+// ---------------------------------------------------------------------------
+
+#[test]
+fn the_cpu_cap_is_a_share_of_the_cores_rounded_up_and_at_least_one() {
+    assert_eq!(capped_worker_threads(8, 25), Some(2));
+    assert_eq!(capped_worker_threads(8, 50), Some(4));
+    assert_eq!(capped_worker_threads(8, 75), Some(6));
+    assert_eq!(capped_worker_threads(10, 25), Some(3), "rounded up");
+    assert_eq!(capped_worker_threads(1, 25), Some(1), "never zero threads");
+    assert_eq!(capped_worker_threads(8, 0), None, "no cap");
+    assert_eq!(capped_worker_threads(8, 100), None, "no cap");
+    assert_eq!(capped_worker_threads(0, 50), None, "cores unknown");
+}
+
+#[test]
+fn the_node_spec_carries_the_cpu_cap_set_before_start() {
+    let (mgr, _fake, _data) = stub_manager("cpu-cap");
+    let threads = |spec: &crate::supervisor::SidecarSpec| {
+        spec.env
+            .iter()
+            .find(|(k, _)| k == "TOKIO_WORKER_THREADS")
+            .map(|(_, v)| v.clone())
+    };
+    assert_eq!(threads(&mgr.build_spec()), None, "no cap until one is set");
+    mgr.set_cpu_cap(25);
+    let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(0);
+    let want = capped_worker_threads(cores, 25).map(|n| n.to_string());
+    let spec = mgr.build_spec();
+    assert_eq!(threads(&spec), want);
+    assert_eq!(
+        spec.env.iter().find(|(k, _)| k == "RAYON_NUM_THREADS").map(|(_, v)| v.clone()),
+        want
+    );
+    mgr.set_cpu_cap(100);
+    assert_eq!(threads(&mgr.build_spec()), None);
+}
+
+// ---------------------------------------------------------------------------
+// V60 SVC-1 review: one owner of the node (M1) and a coinbase that can be cleared (M2)
+// ---------------------------------------------------------------------------
+
+/// M1: a stop followed by a start (arming, disarming, a liveness restart) keeps the owner lock,
+/// so no other process can start a node in the gap; only `release_owner` gives it up.
+#[cfg(unix)]
+#[test]
+fn a_restart_keeps_the_node_owner_lock_and_only_release_gives_it_up() {
+    let owner = tmp_dir("owner-lock").join("svc").join("node.owner");
+    let (a, _fa, _da) = stub_manager("owner-a");
+    let a = a.with_owner_lock(owner.clone());
+    let (b, _fb, _db) = stub_manager("owner-b");
+    let b = b.with_owner_lock(owner.clone());
+    a.start().expect("the first owner starts");
+    assert!(a.owns_node());
+    match b.start() {
+        Err(NodeError::Owner(crate::lanes::l0::node_owner::OwnerError::HeldElsewhere)) => {}
+        other => panic!("a second owner started: {other:?}"),
+    }
+    assert!(b.supervisor_slot().lock().unwrap().is_none());
+    a.stop();
+    assert!(b.start().is_err(), "a stop alone keeps ownership");
+    a.release_owner();
+    assert!(!a.owns_node());
+    b.start().expect("the next owner starts once it is released");
+    b.release_owner();
+}
+
+/// M2: clearing the coinbase disarms the producer and the next spawn is a plain follower.
+#[test]
+fn clear_coinbase_disarms_and_the_next_spawn_follows() {
+    let (m, _f, _d) = stub_manager("clear-cb");
+    m.set_coinbase("0x00000000000000000000000000000000000000ab".into());
+    m.arm_mining();
+    assert!(m.build_spec().args.iter().any(|a| a == "--mine"));
+    m.clear_coinbase();
+    assert!(!m.is_mining_armed());
+    assert_eq!(m.coinbase(), None);
+    let args = m.build_spec().args;
+    assert!(!args.iter().any(|a| a == "--mine" || a == "--coinbase"), "{args:?}");
+    // Idempotent.
+    m.clear_coinbase();
+    assert_eq!(m.coinbase(), None);
 }

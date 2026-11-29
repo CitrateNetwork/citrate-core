@@ -22,17 +22,17 @@ never reinstall a DMG for a patch.
 Generated with `tauri signer generate` (Ed25519). The keypair lives **outside the
 repo** at `~/.citrate-updater/citrate-core-v2.key{,.pub}` (passphrase-protected;
 the passphrase is in the release maintainer's macOS Keychain as `citrate-core-updater-v2`). The **public** key is
-already pinned in `tauri.conf.json` (`plugins.updater.pubkey`). Add the **private**
-key to repo secrets — never commit it.
+already pinned in `tauri.conf.json` (`plugins.updater.pubkey`). CI reads the **private**
+key from `op://citrate-release/tauri.updater-v2` (section 2), never from a repo secret; never commit it.
 
 @rule8: this key is the trust root for auto-update. Whoever holds it can push an
-update the app will trust. Store it in the org secret manager; the CI secret is the
+update the app will trust. Store it in the org secret manager; the `citrate-release` vault item is the
 only copy CI needs. Losing it means shipping a new pinned pubkey (a hard cutover
 for already-installed apps), so back it up.
 
 **Key handling.** The updater private key must be passphrase-protected (set a strong
 passphrase when running `tauri signer generate`) and stored in the org secret manager
-and the repo secrets below, not on developer machines. Key rotation (including the
+(the `citrate-release` vault, section 2), not in repo secrets and not on developer machines. Key rotation (including the
 pubkey cutover release) follows the private release runbook.
 
 **Signing a local release.** Export the key and passphrase for the build only:
@@ -45,16 +45,27 @@ key. Artifacts built on other hosts are signed here with `tauri signer sign`, so
 private key never leaves the signing machine.
 
 ### 2. GitHub Actions secrets
+The signing jobs of `release.yml` run in the GitHub environment `release` (required
+reviewer, deployments from `main` and `v*` tags only; a dry run runs outside it). Its
+one environment secret, `OP_SERVICE_ACCOUNT_TOKEN`, is a 1Password service account that
+reads only the `citrate-release` vault; the macOS job loads from it with
+`1password/load-secrets-action` (pinned by commit):
+
+| Variable | Source |
+| --- | --- |
+| `APPLE_CERTIFICATE` | `op://citrate-release/apple.developer-id/developer-id/p12` (written to a temp file, base64 in the build step) |
+| `APPLE_CERTIFICATE_PASSWORD` | `op://citrate-release/apple.developer-id/P12_PASSWORD` |
+| `APPLE_ID` / `APPLE_PASSWORD` / `APPLE_TEAM_ID` | `op://citrate-release/apple.developer-id/<same name>` (app-specific password) |
+| `APPLE_SIGNING_IDENTITY` | `op://citrate-release/apple.developer-id/APPLE_SIGNING_IDENTITY` (text: `Developer ID Application: Larry Klosowski (DDHUG44QC7)`) |
+| `TAURI_SIGNING_PRIVATE_KEY` | `op://citrate-release/tauri.updater-v2/TAURI_SIGNING_PRIVATE_KEY` (the contents of `~/.citrate-updater/citrate-core-v2.key`; macOS and Linux aarch64 jobs) |
+| `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | `op://citrate-release/tauri.updater-v2/TAURI_SIGNING_PRIVATE_KEY_PASSWORD` |
+| `KEYCHAIN_PASSWORD` | not stored: the macOS job generates a random one per run (`openssl rand -hex 24`, masked) for its temporary keychain |
+
+No signing credential is a repository secret. The one remaining repository secret:
+
 | Secret | Value |
 | --- | --- |
-| `TAURI_SIGNING_PRIVATE_KEY` | contents of `~/.citrate-updater/citrate-core-v2.key` |
-| `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | the updater key passphrase |
-| `APPLE_CERTIFICATE` | base64 of the Developer ID Application `.p12` |
-| `APPLE_CERTIFICATE_PASSWORD` | the `.p12` export password |
-| `APPLE_SIGNING_IDENTITY` | `Developer ID Application: Larry Klosowski (DDHUG44QC7)` |
-| `KEYCHAIN_PASSWORD` | any throwaway string (CI builds a temp keychain) |
-| `APPLE_ID` / `APPLE_PASSWORD` / `APPLE_TEAM_ID` | notarization (use an app-specific password) |
-| `CITRATE_CHAIN_READ_TOKEN` | fine-grained PAT, Contents:read on `citrate-chain` |
+| `CITRATE_CHAIN_READ_TOKEN` | fine-grained PAT, Contents:read on `citrate-chain` (not a signing secret; dry-run clone steps only) |
 
 ### 3. Runtime deps prerelease (`runtime-deps`) — digest-pinned (PBA-L7b-005)
 
@@ -92,8 +103,8 @@ the `runtime_deps_asset` of each component), which release.yml downloads and ver
 ```bash
 mkdir -p /tmp/rd
 for f in citrate-aarch64-apple-darwin-56cc2bc80439 node-agent-aarch64-apple-darwin-1d8cb8e4e24a \
-  mem-mcp-aarch64-apple-darwin-5aeda3172369 comms-member-daemon-aarch64-apple-darwin-9cd12c41ae1c \
-  cluster-daemon-aarch64-apple-darwin-755cf2172260 hermes-aarch64-apple-darwin-05243c72bd52; do
+  mem-mcp-aarch64-apple-darwin-5aeda3172369 comms-member-daemon-aarch64-apple-darwin-f6652a56b92f \
+  cluster-daemon-aarch64-apple-darwin-755cf2172260 hermes-aarch64-apple-darwin-aa12b10ee996; do
   cp "src-tauri/binaries/${f%-*}" "/tmp/rd/$f"
 done
 grep -E 'aarch64-apple-darwin-[0-9a-f]{12}$' src-tauri/runtime-deps.sha256 | (cd /tmp/rd && shasum -a 256 -c --strict)
@@ -410,10 +421,56 @@ data. Never run the install tests there either.
    its `.sig`), then write the feed entry: `node scripts/updater-feed.mjs fragment --version <v>
    --base-url https://citrate-cdn.nyc3.cdn.digitaloceanspaces.com/downloads/updater/v<v> --dir <dir>
    darwin-aarch64`. Merge it with the Linux fragments (`updater-feed.mjs merge`).
-5. Publish only as [053-UPDATER.md](release/053-UPDATER.md) section 3 says: the DMG to the private CDN
+5. (0.5.0 to 0.5.2; for 0.5.3 see [the local release script](#the-local-release-script-053).) Publish only as [053-UPDATER.md](release/053-UPDATER.md) section 3 says: the DMG to the private CDN
    under `downloads/v<v>/`, the update tarball and its `.sig` to the public `downloads/updater/v<v>/`,
    `latest.json` to both feeds, and on the GitHub release only `latest.json`, the checksums and the
    signatures. Never attach the DMG or the update tarball to a GitHub release.
+
+## The local release script (0.5.3)
+
+Owner decision 2026-11-11 ([053-UPDATER.md](release/053-UPDATER.md)): the release Mac builds,
+signs and notarizes, and the update files are assets of the GitHub release that `latest.json`
+points at. `scripts/release-local.sh` does every step after the inputs are staged (step 1 above)
+and the Linux update files are built (docs/RELEASE_LINUX.md):
+
+```sh
+# the four Linux files in one folder: Citrate-Core-linux-{x86_64,aarch64}.{AppImage,deb}
+scripts/release-local.sh --version 0.5.3 --linux-dir <linux dir> --out <empty dir>            # build and verify, publish nothing
+scripts/release-local.sh --version 0.5.3 --linux-dir <linux dir> --out <empty dir> --publish  # draft release, verify, then latest
+```
+
+`--publish-target spaces` is the private release (owner 2026-11-12, and the 0.5.3 path). It creates no
+GitHub release. The updater files go public-read to `s3://citrate-cdn/downloads/updater/`, and the
+installers and SHA256SUMS go private to `downloads/` for the invite gate
+([053-UPDATER.md](release/053-UPDATER.md#owner-decision-2026-11-12-a-private-release-the-update-files-on-the-cdn)).
+It needs the aws CLI and a Spaces key limited to `citrate-cdn`, kept in keychain item `citrate-cdn-release`
+(account = access key id, password = secret). A rehearsal stays under `downloads/rehearsal-<v>/`, and
+`--cleanup` removes only that prefix. The default `--publish-target github` is unchanged.
+
+`--linux-arches x86_64` ships Linux x86_64 only (owner 2026-11-12, for 0.5.3: Linux aarch64 is not
+built). The feed then has no `linux-aarch64`/`linux-aarch64-deb` entry, so an aarch64 Linux install is
+offered no update (tauri-plugin-updater 2.10.1 finds no platform entry and reports
+`TargetsNotFound`), rather than an update that cannot install. The default is both arches.
+
+It refuses to start below 25 GiB free, without the Developer ID identity, the `citrate` notary
+profile, the v2 updater key and its keychain passphrase, or when GitHub does not have the release
+commit, or when the updater pubkey in `tauri.conf.json` is not the one 0.5.2 installs pin (the
+script carries that key as `V052_UPDATER_PUBKEY`). It takes the DMG by its exact name
+(`<productName>_<version>_aarch64.dmg`) and refuses if any other DMG is in the bundle folder, and
+before notarizing it checks `CFBundleShortVersionString` of the app and of the app inside the DMG
+(attached read-only) against `--version`. The build makes no updater artifacts and never sees the
+updater key; the key is in the environment only of the signing step. The update tarball is made from
+the stapled app, and every `.sig` is verified with `minisign` against the pinned key. With
+`--publish` it creates the release as a **draft**, checks that every asset's sha256 on GitHub
+matches `SHA256SUMS` (and `SHA256SUMS` itself), and only then publishes it as latest
+(`gh release edit --draft=false --latest`). Then it reads the fallback feed anonymously and fetches
+every URL it names. It never runs the built app.
+
+**Rehearsal** (no release): `--rehearsal --version <throwaway x.y.z> --app <any .app>` codesigns
+and notarizes that app for real, signs with the real key and creates only a **draft prerelease**
+tagged `rehearsal-<x.y.z>`, which never becomes latest; `--cleanup` deletes it. First rehearsal
+2026-11-11: a stub app, stand-in Linux files, notarization Accepted, `source=Notarized Developer ID`,
+13 assets in the draft, `latest` still v0.5.2; the draft deleted afterwards.
 
 ## First-run caveat (honest)
 Every tag run of this workflow so far (v0.4.2 to v0.5.1, and the Windows tags) failed at staging,

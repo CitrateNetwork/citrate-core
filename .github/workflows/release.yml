@@ -25,14 +25,19 @@
 # (docs/RELEASE.md "Local fallback").
 #
 # ── Owner prerequisites (one-time) ────────────────────────────────────────────
-# Repo secrets required (Settings → Secrets and variables → Actions):
-#   TAURI_SIGNING_PRIVATE_KEY           contents of ~/.citrate-updater/citrate-core-v2.key
-#   TAURI_SIGNING_PRIVATE_KEY_PASSWORD  the updater key's passphrase (see RELEASE.md)
-#   APPLE_CERTIFICATE                   base64 of the Developer ID Application .p12
-#   APPLE_CERTIFICATE_PASSWORD          the .p12 export password
-#   APPLE_SIGNING_IDENTITY              Developer ID Application: Larry Klosowski (DDHUG44QC7)
-#   KEYCHAIN_PASSWORD                   any throwaway string (temp keychain in CI)
-#   APPLE_ID / APPLE_PASSWORD / APPLE_TEAM_ID   notarization creds (app-specific pwd)
+# Signing runs in the GitHub environment `release` (required reviewer, deployments from main and
+# v* tags only). Its secret OP_SERVICE_ACCOUNT_TOKEN is a 1Password service account that reads
+# only the citrate-release vault; both signing jobs load from it (1password/load-secrets-action):
+#   op://citrate-release/apple.developer-id/developer-id/p12   the Developer ID Application .p12
+#   op://citrate-release/apple.developer-id/P12_PASSWORD        its export password
+#   op://citrate-release/apple.developer-id/APPLE_ID, APPLE_PASSWORD, APPLE_TEAM_ID   notarization
+#   op://citrate-release/apple.developer-id/APPLE_SIGNING_IDENTITY   the Developer ID name (text)
+#   op://citrate-release/tauri.updater-v2/TAURI_SIGNING_PRIVATE_KEY, TAURI_SIGNING_PRIVATE_KEY_PASSWORD
+#                                       the updater key (~/.citrate-updater/citrate-core-v2.key) and
+#                                       its passphrase
+# KEYCHAIN_PASSWORD is not stored anywhere: the macOS job generates a random one per run for its
+# temporary keychain. No signing credential is a repository secret.
+# Repo secret (optional, not a signing secret):
 #   CITRATE_CHAIN_READ_TOKEN            optional; fine-grained PAT, Contents:read, only if a federation
 #                                       repo goes private again. Only the dry run's clone steps get it
 #                                       (never a step that builds code), as a one-command git header.
@@ -54,6 +59,13 @@
 # packages and rebuilt sidecars as a 2-day workflow artifact (any logged-in GitHub user can
 # download a public repository's artifacts). Steps that sign carry `if: env.DRY_RUN != 'true'`;
 # `component-pins.mjs check` fails CI if one does not.
+# dry_run_stage: pinned (Linux aarch64 job only, 2026-11-24): instead of rebuilding the sidecars,
+# the dry run stages the pinned runtime-deps bytes, checked against src-tauri/runtime-deps.sha256,
+# exactly as a release run does, and bundles them unsigned. The aarch64 rebuilds of node-agent,
+# mem-mcp, cluster-daemon and llama-server on the runner do not reproduce their DGX pins, and the
+# node never reproduces (chain#427), so this is how the packages of the pinned bytes are made for a
+# release whose update files the release Mac signs (scripts/release-local.sh). It reads no signing
+# secret and signs nothing; the macOS job ignores it.
 #
 # ── Tag ───────────────────────────────────────────────────────────────────────────────────────
 # A tag push builds that tag. A manual release run checks out refs/tags/<tag input>, not the ref it
@@ -84,6 +96,12 @@ on:
         type: boolean
         required: false
         default: false
+      dry_run_stage:
+        description: "Dry run, Linux aarch64 only: build (rebuild the sidecars from the pinned sources) or pinned (stage the pinned runtime-deps bytes, as a release does)"
+        type: choice
+        options: [build, pinned]
+        required: false
+        default: build
 
 concurrency:
   group: release-${{ github.ref }}
@@ -93,6 +111,11 @@ jobs:
   release-macos-arm:
     name: build · sign · notarize (macOS arm64)
     runs-on: macos-15
+    # The `release` environment (required reviewer, deployments from main and v* tags only, secret
+    # OP_SERVICE_ACCOUNT_TOKEN: a 1Password service account that reads only the citrate-release
+    # vault) gates every run that signs. A dry run signs nothing and reads no signing secret, so it
+    # runs outside the environment and needs no approval.
+    environment: ${{ (github.event_name != 'workflow_dispatch' || inputs.dry_run != true) && 'release' || '' }}
     # Builds only; the release ceremony publishes (053-UPDATER decision 2).
     permissions:
       contents: read
@@ -167,7 +190,7 @@ jobs:
 
       # ── HUP-S3.2: the reviewed third-party skills (src-tauri/skills-bundle/). Built from the
       #    source checkouts with `node scripts/stage-skills-bundle.mjs build`, packed as
-      #    skills-bundle.tar.gz in the `runtime-deps` prerelease and pinned in
+      #    skills-bundle-<sha12>.tar.gz in the `runtime-deps` prerelease and pinned in
       #    src-tauri/runtime-deps.sha256 like every other asset. The stager then refuses an asset
       #    that does not match this repo's skills.lock file for file (no extra file, no script,
       #    no symlink), so only reviewed, pinned skills ship.
@@ -180,12 +203,12 @@ jobs:
           rm -rf "$DL" && mkdir -p "$DL"
           # Same shape as the runtime-deps step below, so the PBA-L7b-005 pin tripwire
           # (scripts/ci/check-release-pins.sh) sees every download go through the verified list.
-          ASSETS=(skills-bundle.tar.gz)
+          ASSETS=(skills-bundle-35b4451bbd52.tar.gz)
           for a in "${ASSETS[@]}"; do
             gh release download runtime-deps -p "$a" -D "$DL" --clobber
           done
           scripts/ci/verify-runtime-deps.sh src-tauri/runtime-deps.sha256 "$DL" "${ASSETS[@]}"
-          node scripts/stage-skills-bundle.mjs from-tarball "$DL/skills-bundle.tar.gz" --out src-tauri/skills-bundle
+          node scripts/stage-skills-bundle.mjs from-tarball "$DL/skills-bundle-35b4451bbd52.tar.gz" --out src-tauri/skills-bundle
 
       # ── Dry run only: build the six cargo sidecars from the revs pinned in release/components.json
       #    with the release build scripts, on this clean runner. These bytes are NOT the reviewed
@@ -268,12 +291,12 @@ jobs:
           SIDECARS=(citrate node-agent mem-mcp comms-member-daemon cluster-daemon hermes)
           if [ "$DRY_RUN" != true ]; then
             ASSETS+=(
-              citrate-aarch64-apple-darwin-56cc2bc80439
+              citrate-aarch64-apple-darwin-68434069de70
               node-agent-aarch64-apple-darwin-1d8cb8e4e24a
               mem-mcp-aarch64-apple-darwin-5aeda3172369
-              comms-member-daemon-aarch64-apple-darwin-9cd12c41ae1c
+              comms-member-daemon-aarch64-apple-darwin-f6652a56b92f
               cluster-daemon-aarch64-apple-darwin-755cf2172260
-              hermes-aarch64-apple-darwin-05243c72bd52
+              hermes-aarch64-apple-darwin-aa12b10ee996
             )
           fi
           for a in "${ASSETS[@]}"; do
@@ -359,21 +382,70 @@ jobs:
       # update tarball with the updater key. The DMG is then notarized and stapled here, as the
       # release ceremony does. Outputs keep the 0.5.2 names; the feed entry points at the public
       # update path (053-UPDATER section 3, step 3). Nothing is uploaded to a GitHub release.
+      # Release run: the Developer ID, notarization and updater-key credentials come from the
+      # citrate-release vault through the environment's 1Password service account, as masked step
+      # outputs (export-env false: no later step sees them unless it names them). The service
+      # account token reaches only this step and the next one; no build step gets it.
+      - name: Load the signing credentials (1Password, citrate-release)
+        id: op
+        if: ${{ env.DRY_RUN != 'true' }}
+        uses: 1password/load-secrets-action@70062d7a876d3eb6334754fa26efd2fbd90c32f2 # v5.0.1
+        with:
+          export-env: false
+        env:
+          OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
+          APPLE_CERTIFICATE_PASSWORD: op://citrate-release/apple.developer-id/P12_PASSWORD
+          APPLE_ID: op://citrate-release/apple.developer-id/APPLE_ID
+          APPLE_PASSWORD: op://citrate-release/apple.developer-id/APPLE_PASSWORD
+          APPLE_TEAM_ID: op://citrate-release/apple.developer-id/APPLE_TEAM_ID
+          APPLE_SIGNING_IDENTITY: op://citrate-release/apple.developer-id/APPLE_SIGNING_IDENTITY
+          TAURI_SIGNING_PRIVATE_KEY: op://citrate-release/tauri.updater-v2/TAURI_SIGNING_PRIVATE_KEY
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: op://citrate-release/tauri.updater-v2/TAURI_SIGNING_PRIVATE_KEY_PASSWORD
+
+      # The .p12 is a file attachment (binary), so it is read to a 0600 file under RUNNER_TEMP with
+      # the CLI the step above installed, never into a step output or the log.
+      - name: Write the Developer ID certificate to a temporary file (1Password, citrate-release)
+        if: ${{ env.DRY_RUN != 'true' }}
+        env:
+          OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
+        run: |
+          set -euo pipefail
+          umask 077
+          op read --no-newline --force --out-file "$RUNNER_TEMP/developer-id.p12" \
+            "op://citrate-release/apple.developer-id/developer-id/p12" > /dev/null
+          [ -s "$RUNNER_TEMP/developer-id.p12" ] || { echo "::error::the Developer ID .p12 is empty"; exit 1; }
+
+      # The temporary keychain's password is stored nowhere: a fresh random one per run, masked.
+      - name: Generate the temporary keychain password
+        if: ${{ env.DRY_RUN != 'true' }}
+        run: |
+          set -euo pipefail
+          KP="$(openssl rand -hex 24)"
+          echo "::add-mask::$KP"
+          echo "KEYCHAIN_PASSWORD=$KP" >> "$GITHUB_ENV"
+
       - name: Build · sign · notarize (macOS arm64)
         if: ${{ env.DRY_RUN != 'true' }}
         env:
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
-          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
-          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
-          KEYCHAIN_PASSWORD: ${{ secrets.KEYCHAIN_PASSWORD }}
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          # citrate-release/tauri.updater-v2 and apple.developer-id, loaded by step op.
+          # KEYCHAIN_PASSWORD comes from the job env (generated above).
+          TAURI_SIGNING_PRIVATE_KEY: ${{ steps.op.outputs.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ steps.op.outputs.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ steps.op.outputs.APPLE_SIGNING_IDENTITY }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ steps.op.outputs.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_ID: ${{ steps.op.outputs.APPLE_ID }}
+          APPLE_PASSWORD: ${{ steps.op.outputs.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ steps.op.outputs.APPLE_TEAM_ID }}
         run: |
           set -euo pipefail
-          for v in TAURI_SIGNING_PRIVATE_KEY APPLE_CERTIFICATE APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID; do
+          P12="$RUNNER_TEMP/developer-id.p12"
+          trap 'rm -f "$P12"' EXIT
+          # The bundler imports APPLE_CERTIFICATE (base64 of the .p12) into a temporary keychain.
+          APPLE_CERTIFICATE="$(base64 < "$P12" | tr -d '\n')"
+          echo "::add-mask::$APPLE_CERTIFICATE"
+          export APPLE_CERTIFICATE
+          rm -f "$P12"
+          for v in TAURI_SIGNING_PRIVATE_KEY APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID KEYCHAIN_PASSWORD; do
             [ -n "${!v}" ] || { echo "::error::secret $v is not set"; exit 1; }
           done
           # bundle-lite: what the macOS releases ship (no Gemma in the bundle; first-run download).
@@ -458,6 +530,11 @@ jobs:
     name: build · sign update files (Linux aarch64)
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 240
+    # The `release` environment (required reviewer, deployments from main and v* tags only, secret
+    # OP_SERVICE_ACCOUNT_TOKEN: a 1Password service account that reads only the citrate-release
+    # vault) gates every run that signs. A dry run signs nothing and reads no signing secret, so it
+    # runs outside the environment and needs no approval.
+    environment: ${{ (github.event_name != 'workflow_dispatch' || inputs.dry_run != true) && 'release' || '' }}
     permissions:
       contents: read
     env:
@@ -466,6 +543,9 @@ jobs:
       DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run == true }}
       TAG: ${{ github.event.inputs.tag || github.ref_name }}
       TRIPLE: aarch64-unknown-linux-gnu
+      # true for a release run, and for a dry run with dry_run_stage pinned: stage the pinned
+      # runtime-deps sidecars (a dry run with the default dry_run_stage rebuilds them instead).
+      STAGE_PINNED: ${{ github.event_name != 'workflow_dispatch' || inputs.dry_run != true || inputs.dry_run_stage == 'pinned' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -499,12 +579,24 @@ jobs:
 
       # Tauri's Linux deps (as linux-native-acceptance's update-e2e job on this runner), plus what
       # the dry run's sidecar and llama.cpp builds need (bindgen/rocksdb: clang; cmake).
+      # A release whose network cut does not build the Linux aarch64 node (release/network-cut.json
+      # notBuilt; 0.5.3, owner 2026-11-12) has no aarch64 package: the node pin is pending, so this
+      # job stops here instead of shipping a bundle without its node.
+      - name: Linux aarch64 is built for this release
+        if: ${{ env.STAGE_PINNED == 'true' }}
+        run: |
+          set -euo pipefail
+          if node scripts/component-pins.mjs pending | awk -F'\t' '$1 == "citrate-node" && $2 == "aarch64-unknown-linux-gnu"' | grep -q .; then
+            echo "::error::citrate-node is not built for aarch64-unknown-linux-gnu in this release (release/network-cut.json notBuilt); no Linux aarch64 package"
+            exit 1
+          fi
+
       - name: Install the Linux build deps
         run: |
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf \
             libgtk-3-dev file xdg-utils libssl-dev pkg-config clang libclang-dev cmake \
-            protobuf-compiler libfontconfig1-dev
+            protobuf-compiler libfontconfig1-dev squashfs-tools
       - run: npm ci
 
       - name: Network profile release gate (K6)
@@ -517,19 +609,19 @@ jobs:
           set -euo pipefail
           DL="$RUNNER_TEMP/skills-bundle-dl"
           rm -rf "$DL" && mkdir -p "$DL"
-          ASSETS=(skills-bundle.tar.gz)
+          ASSETS=(skills-bundle-35b4451bbd52.tar.gz)
           for a in "${ASSETS[@]}"; do
             gh release download runtime-deps -p "$a" -D "$DL" --clobber
           done
           scripts/ci/verify-runtime-deps.sh src-tauri/runtime-deps.sha256 "$DL" "${ASSETS[@]}"
-          node scripts/stage-skills-bundle.mjs from-tarball "$DL/skills-bundle.tar.gz" --out src-tauri/skills-bundle
+          node scripts/stage-skills-bundle.mjs from-tarball "$DL/skills-bundle-35b4451bbd52.tar.gz" --out src-tauri/skills-bundle
 
       # ── Dry run only: build the six cargo sidecars at their pinned revs and llama-server at b9438
       #    on this runner, as the macOS dry run does. The summary says whether each matches its pin,
       #    and the bytes are uploaded with the run, so a rebuild that reproduces a pin (or a new
       #    rev's first aarch64 build) can be reviewed, uploaded to runtime-deps and pinned.
       - name: Clone the pinned sidecar sources (dry run)
-        if: ${{ env.DRY_RUN == 'true' }}
+        if: ${{ env.DRY_RUN == 'true' && env.STAGE_PINNED != 'true' }}
         env:
           CHAIN_TOKEN: ${{ secrets.CITRATE_CHAIN_READ_TOKEN }}
         run: |
@@ -546,7 +638,7 @@ jobs:
           done
 
       - name: Build sidecars and llama-server from the pinned sources (dry run)
-        if: ${{ env.DRY_RUN == 'true' }}
+        if: ${{ env.DRY_RUN == 'true' && env.STAGE_PINNED != 'true' }}
         run: |
           set -euo pipefail
           export CITRATE_COMPONENT_BUILD_ROOT="$RUNNER_TEMP/component-build"
@@ -610,14 +702,14 @@ jobs:
             knowledge-corpus.tar.gz
           )
           SIDECARS=(citrate node-agent mem-mcp comms-member-daemon cluster-daemon hermes)
-          if [ "$DRY_RUN" != true ]; then
+          if [ "$STAGE_PINNED" = true ]; then
             ASSETS+=(
-              citrate-aarch64-unknown-linux-gnu-56cc2bc80439
+              citrate-aarch64-unknown-linux-gnu-68434069de70
               node-agent-aarch64-unknown-linux-gnu-1d8cb8e4e24a
               mem-mcp-aarch64-unknown-linux-gnu-5aeda3172369
-              comms-member-daemon-aarch64-unknown-linux-gnu-9cd12c41ae1c
+              comms-member-daemon-aarch64-unknown-linux-gnu-f6652a56b92f
               cluster-daemon-aarch64-unknown-linux-gnu-755cf2172260
-              hermes-aarch64-unknown-linux-gnu-05243c72bd52
+              hermes-aarch64-unknown-linux-gnu-aa12b10ee996
               llama-server-aarch64-unknown-linux-gnu-b9438
             )
           fi
@@ -627,7 +719,7 @@ jobs:
           scripts/ci/verify-runtime-deps.sh src-tauri/runtime-deps.sha256 "$DL" "${ASSETS[@]}"
 
           mkdir -p src-tauri/binaries src-tauri/llama src-tauri/models
-          if [ "$DRY_RUN" != true ]; then
+          if [ "$STAGE_PINNED" = true ]; then
             for b in "${SIDECARS[@]}"; do
               f="$(cd "$DL" && ls "$b-$TRIPLE"-????????????)"
               install -m 755 "$DL/$f" "src-tauri/binaries/$b-$TRIPLE"
@@ -664,6 +756,11 @@ jobs:
           node scripts/third-party-notices.mjs check
           node scripts/licence-inventory.mjs --require-notices
 
+      # 0.5.4 release gate (docs/RELEASE_LINUX.md section 3): every externalBin and resources glob of
+      # the Linux overlay is staged, with pinned digests where pins exist.
+      - name: Every sidecar and resource is staged (check-bundle staged)
+        run: node scripts/check-bundle.mjs staged --overlay src-tauri/tauri.bundle-linux.conf.json --target "$TRIPLE"
+
       # The Linux overlay builds the AppImage and .deb with createUpdaterArtifacts off, so this step
       # holds no key; the update files are signed after the rename, below, as 0.5.2's were.
       # APPIMAGE_EXTRACT_AND_RUN: no FUSE on the runner. NO_STRIP: linuxdeploy's strip does not
@@ -693,14 +790,39 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
+      # What the build made, from the files only (docs/RELEASE_LINUX.md section 3): every sidecar in
+      # usr/bin and every staged resource in usr/lib/<productName>, the staged bytes. The .deb is
+      # unpacked with ar and tar, the AppImage's squashfs with unsquashfs; neither is run.
+      - name: The packages hold what was staged (check-bundle deb, appimage)
+        run: |
+          set -euo pipefail
+          node scripts/check-bundle.mjs deb --deb out/Citrate-Core-linux-aarch64.deb \
+            --overlay src-tauri/tauri.bundle-linux.conf.json --target "$TRIPLE"
+          node scripts/check-bundle.mjs appimage --appimage out/Citrate-Core-linux-aarch64.AppImage \
+            --overlay src-tauri/tauri.bundle-linux.conf.json --target "$TRIPLE"
+
       # Release run only: sign both update files with the updater key (the pubkey pinned in
       # tauri.conf.json) and write their feed entries. The url is the public update path of the
       # release (053-UPDATER.md step 3: downloads/updater/v<version>/ on the nyc3 CDN).
+      # The updater key comes from citrate-release/tauri.updater-v2 through the environment's
+      # 1Password service account, as masked step outputs (export-env false); the token reaches
+      # only this step.
+      - name: Load the updater key (1Password, citrate-release)
+        id: op
+        if: ${{ env.DRY_RUN != 'true' }}
+        uses: 1password/load-secrets-action@70062d7a876d3eb6334754fa26efd2fbd90c32f2 # v5.0.1
+        with:
+          export-env: false
+        env:
+          OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: op://citrate-release/tauri.updater-v2/TAURI_SIGNING_PRIVATE_KEY
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: op://citrate-release/tauri.updater-v2/TAURI_SIGNING_PRIVATE_KEY_PASSWORD
+
       - name: Sign the update files and write the linux-aarch64 feed entries
         if: ${{ env.DRY_RUN != 'true' }}
         env:
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ steps.op.outputs.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ steps.op.outputs.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
           set -euo pipefail
           [ -n "$TAURI_SIGNING_PRIVATE_KEY" ] || { echo "::error::TAURI_SIGNING_PRIVATE_KEY is not set"; exit 1; }

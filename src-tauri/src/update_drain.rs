@@ -129,7 +129,7 @@ pub(crate) fn drain_with(
 /// service's children are gone too, and a service that could not be asked blocks it.
 pub(crate) fn with_service_drain(
     mut report: DrainReport,
-    svc: Option<Result<crate::svc::SvcDrain, String>>,
+    svc: Option<Result<crate::lanes::l0::svc::SvcDrain, String>>,
 ) -> DrainReport {
     match svc {
         None => {}
@@ -163,7 +163,7 @@ pub async fn update_prepare(app_h: tauri::AppHandle) -> std::result::Result<Drai
     crate::blocking::off_main(move || {
         let t0 = std::time::Instant::now();
         // V60 SVC-1: the background service drains its node and kubo the same way, first.
-        let svc = crate::svc::attached_client(&app_h).map(|c| c.drain());
+        let svc = crate::lanes::l0::svc::attached_client(&app_h).map(|c| c.drain());
         let report = drain_with(
             &SpawnGate::global(),
             || crate::services::services_snapshot_sync(&app_h),
@@ -251,8 +251,8 @@ pub async fn update_prepare_cancel(
         install_failed.unwrap_or(false),
     )?;
     // V60 SVC-1: the service's drain is released too (it also releases itself after 15 min).
-    if let Some(client) = crate::svc::attached_client(&app_h) {
-        client.call(crate::svc::SvcOp::Resume)?;
+    if let Some(client) = crate::lanes::l0::svc::attached_client(&app_h) {
+        client.call(crate::lanes::l0::svc::SvcOp::Resume)?;
     }
     Ok(())
 }
