@@ -262,9 +262,14 @@ selftest() {
   check pass l3 src/surfaces/hermes/ControlsPanel.tsx
   check pass l3 src/surfaces/hermes/controlsPanel.test.tsx
   check pass l3 src/surfaces/hermes/hermesWork.test.tsx
+  check pass l3 src/surfaces/hermes/HermesWork.tsx
+  check pass l3 src/surfaces/hermes/ControlsRecords.tsx
+  check pass l3 src/surfaces/hermes/controlsRecords.test.tsx
+  check pass l3 src/surfaces/hermes/HermesSetupCard.tsx
   check fail l0 src/shell/places.test.ts         # moved to L3: L0 no longer edits it
   check fail l4 src/shell/placeView.render.test.tsx
   check fail l3 src/surfaces/hermes/HermesLearn.tsx
+  check fail l3 src/surfaces/hermes/hermesLearn.test.tsx # L8-WP16 edits it; Agent > Learn is L5's
   check fail l3 src/shell/routes/registry.test.ts
   check fail l3 src/shell/routes/bootstrap.test.tsx
   check fail l3 fixtures/seams/routes-resolve.a826e441.json
