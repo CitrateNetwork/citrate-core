@@ -21,10 +21,11 @@
 //   invites                    invites.rs (HaveAnInvite, InvitePanel)
 // The relay only ever sees ciphertext; roles are checked by every member.
 // =====================================================================
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { SurfaceProps } from "../shared";
 import { bridge } from "../../bridge";
 import { Markdown } from "../../components/Markdown";
+import { MessageBoundary } from "../../components/MessageBoundary";
 import type { ClusterMemberDevices, ClusterStatus, IncomingRequest, ResolvedIdentity } from "../../bridge/domains";
 import { SOCIAL_BINDING_MSG_PREFIX } from "../../bridge/domains";
 import { ingestDeviceLinkMessages, isDeviceLinkMessage } from "../../fleet/deviceLinkShare";
@@ -45,6 +46,18 @@ import { CreateGroupSheet, JoinInviteSheet, KINDS, ShareFileSheet } from "./Grou
 import { HicBadge } from "../../fl/primitives";
 import { handOffDraft } from "./roundDraftLink";
 import "./groups.css";
+
+/** Renders `render()` as its own component, so a throw inside it reaches the MessageBoundary. */
+function Deferred({ render }: { render: () => ReactNode }) {
+  return <>{render()}</>;
+}
+
+/** The quiet action icon (14 px): a reply arrow. Decorative; the button carries the name. */
+const ReplyIcon = () => (
+  <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+    <path d="M6 3 2 7l4 4M2.5 7H10a4 4 0 0 1 4 4v1" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+  </svg>
+);
 
 const shortAddr = (a: string): string => (!a ? "—" : a.length > 12 ? `${a.slice(0, 6)}…${a.slice(-4)}` : a);
 const initials = (s: string): string => (s.replace(/^0x/, "").slice(0, 2) || "··").toUpperCase();
@@ -401,14 +414,17 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
       <>
         <span className="grp-inline">
           {n > 0 && (
-            <button className="btn btn-ghost btn-sm" aria-expanded={shown ? "true" : "false"} onClick={() => setOpen((o) => ({ ...o, [item.ref]: !shown }))}>
+            <button className="grp-reply-count" aria-expanded={shown ? "true" : "false"} onClick={() => setOpen((o) => ({ ...o, [item.ref]: !shown }))}>
               {shown ? "Hide replies" : `${n} ${n === 1 ? "reply" : "replies"}`}
             </button>
           )}
           {!readOnly && (
-            <button className="btn btn-ghost btn-sm" onClick={() => { setReplyTo(replyTo === item.ref ? null : item.ref); setReplyText(""); }}>
-              Reply
-            </button>
+            <span className="grp-actions">
+              <button className="grp-act" title="Reply" onClick={() => { setReplyTo(replyTo === item.ref ? null : item.ref); setReplyText(""); }}>
+                <ReplyIcon />
+                <span className="sr-only">Reply</span>
+              </button>
+            </span>
           )}
         </span>
         {shown && n > 0 && (
@@ -450,7 +466,7 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
                 <span className="grp-faint">posted from {asker === "You" ? "your" : `${asker}’s`} device as a Hermes answer (not verified) · visible to everyone here</span>
               )}
             </div>
-            <Markdown text={item.text} />
+            <Markdown text={item.text} linkPolicy="group" />
             <details className="grp-details">
               <summary>{verified ? "What Hermes read" : "What the message says Hermes read"} ({item.read.length})</summary>
               <ul className="grp-note" style={{ margin: "4px 0", paddingLeft: 18 }}>
@@ -489,7 +505,7 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
             {roleChip(item.sender)}
             {timeChip(item, item.sender)}
           </div>
-          <Markdown text={item.text} />
+          <Markdown text={item.text} linkPolicy="group" />
           {renderReplies(item)}
         </div>
       </div>
@@ -650,7 +666,11 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
                   Nothing here yet. Messages reach every member of this group, and nobody outside it.
                 </p>
               ) : (
-                page.items.map(renderItem)
+                page.items.map((item) => (
+                  <MessageBoundary key={item.ref} raw={item.text}>
+                    <Deferred render={() => renderItem(item)} />
+                  </MessageBoundary>
+                ))
               )}
               {page.more && (
                 <button className="btn btn-sm grp-load-older" onClick={() => setLimit((l) => l + THREAD_PAGE)}>
