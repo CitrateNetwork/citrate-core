@@ -21,10 +21,11 @@
 //!   post-quantum: `classify` with `PqState::Missing`.
 //!
 //! The watcher started by L7's setup hook reads every [`WATCH_INTERVAL`] and emits
-//! [`STATUS_EVENT`] with the new `NetStatus` whenever the reading differs from the last one
-//! emitted (the first reading is emitted too). The pairing sheet listens for it: a changed
-//! `privateAddrs` while a link is shown makes a new link (`fleet_pair_create`), which binds and
-//! offers the new network (L7-WP03 risk note).
+//! [`STATUS_EVENT`] to the main window with the new `NetStatus` whenever the reading differs from
+//! the last one emitted (the first reading is emitted too). It is the seam L7-WP03 left: a pairing
+//! sheet that sees `privateAddrs` change while a link is shown makes a new link
+//! (`fleet_pair_create`), which binds and offers the new network. That listener lands with the
+//! `bridge.net` members in the next L7 change; until then nothing in the UI listens.
 
 use std::net::IpAddr;
 use std::path::Path;
@@ -33,12 +34,17 @@ use std::time::Duration;
 
 use serde::Serialize;
 
-use super::link_security::{LinkKind, LinkSecurity};
+use super::link_security::{classify, LinkKind, LinkSecurity, PqState};
+use super::private_links::{private_listen_addrs, PrivateLinkPolicy};
 use crate::cluster_mesh::MeshStatus;
 use crate::fleet_tailscale::{TailscaleReport, TailscaleVia};
 
 /// The event the watcher emits (L7 section 3.5, frozen).
 pub(crate) const STATUS_EVENT: &str = "net://status-changed";
+
+/// The one window the event goes to. The payload names tailnet machines and their owners' logins,
+/// and pop-out windows may listen to events (`capabilities/popout.json`), so it is never broadcast.
+pub(crate) const STATUS_EVENT_WINDOW: &str = "main";
 
 /// How often the watcher reads. Each reading may start `tailscale status --json` when the LocalAPI
 /// does not answer, so this bounds those runs to one per interval.
@@ -79,17 +85,48 @@ pub(crate) struct NetReading {
 
 /// The status a reading gives.
 pub(crate) fn build(r: NetReading) -> NetStatus {
-    // RED seam: no link, no address, mesh reported as nothing.
+    let tailnet = crate::fleet_tailscale::tailnet_ipv4s(&r.tailscale);
+    let addrs = private_listen_addrs(
+        PrivateLinkPolicy::ALL,
+        &crate::fleet::candidate_ips(r.lan, &tailnet),
+    );
+    let from_tailscale = |ip: &IpAddr| {
+        tailnet
+            .iter()
+            .any(|t| t.parse::<IpAddr>().ok() == Some(*ip))
+    };
+    let link = if addrs.iter().any(from_tailscale) {
+        LinkKind::TailnetOwn
+    } else if !addrs.is_empty() {
+        // Every address here is on a private range (`private_listen_addrs`).
+        LinkKind::Lan
+    } else {
+        LinkKind::None
+    };
+    let mesh_link_security = if r.mesh.on {
+        classify(link, &PqState::Missing)
+    } else {
+        LinkSecurity::None
+    };
+    let note = match link {
+        LinkKind::TailnetOwn => "This machine is on your tailnet (Tailscale), a private link to \
+            your other machines on it."
+            .to_string(),
+        LinkKind::Lan => "This machine has a local network address only. Machines on other \
+            networks need a private link such as Tailscale."
+            .to_string(),
+        _ => "No private link is set up on this machine.".to_string(),
+    };
     NetStatus {
-        link: LinkKind::None,
+        link,
         tailscale: r.tailscale,
         tailscale_via: r.via,
         warp: WarpView::default(),
-        private_addrs: Vec::new(),
-        pairing_port: 0,
+        private_addrs: addrs.iter().map(IpAddr::to_string).collect(),
+        pairing_port: crate::fleet::PAIRING_PORT,
         mesh: r.mesh,
-        mesh_link_security: LinkSecurity::None,
-        note: String::new(),
+        mesh_link_security,
+        note,
     }
 }
 
@@ -108,22 +145,34 @@ pub(crate) fn read_now(app_data: Option<&Path>) -> NetStatus {
 /// One watcher step: emit `next` when it differs from the last emitted reading, and remember it.
 /// Returns whether it emitted.
 pub(crate) fn watch_step(
-    _last: &mut Option<NetStatus>,
-    _next: NetStatus,
-    _emit: impl FnOnce(&NetStatus),
+    last: &mut Option<NetStatus>,
+    next: NetStatus,
+    emit: impl FnOnce(&NetStatus),
 ) -> bool {
-    // RED seam: never emits.
-    false
+    if last.as_ref() == Some(&next) {
+        return false;
+    }
+    emit(&next);
+    *last = Some(next);
+    true
 }
 
 /// The watcher loop: read, emit on change, wait [`WATCH_INTERVAL`], until `stop` is set.
 pub(crate) fn run_watch(
-    _stop: &AtomicBool,
-    _read: impl FnMut() -> NetStatus,
-    _emit: impl FnMut(&NetStatus),
-    _wait: impl FnMut(Duration),
+    stop: &AtomicBool,
+    mut read: impl FnMut() -> NetStatus,
+    mut emit: impl FnMut(&NetStatus),
+    mut wait: impl FnMut(Duration),
 ) {
-    // RED seam: reads nothing.
+    let mut last = None;
+    while !stop.load(Ordering::SeqCst) {
+        let next = read();
+        if stop.load(Ordering::SeqCst) {
+            return;
+        }
+        watch_step(&mut last, next, &mut emit);
+        wait(WATCH_INTERVAL);
+    }
 }
 
 /// Set on quit so the watcher stops reading and emitting.
@@ -146,7 +195,7 @@ pub(crate) fn start_watch<R: tauri::Runtime>(app: tauri::AppHandle<R>) {
                 &WATCH_STOP,
                 || read_now(dir.as_deref()),
                 |s| {
-                    if let Err(e) = app.emit(STATUS_EVENT, s) {
+                    if let Err(e) = app.emit_to(STATUS_EVENT_WINDOW, STATUS_EVENT, s) {
                         eprintln!("[net] status event: {e}");
                     }
                 },

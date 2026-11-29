@@ -603,12 +603,20 @@ mod tests {
         assert!(!member_off_at(&file), "no file: not off");
         std::fs::write(&file, b"not json").expect("write");
         assert!(!member_off_at(&file), "unreadable: not off");
-        std::fs::write(&file, serde_json::to_vec(&MemberMesh { off: true }).expect("json"))
-            .expect("write");
+        std::fs::write(
+            &file,
+            serde_json::to_vec(&MemberMesh { off: true }).expect("json"),
+        )
+        .expect("write");
         assert!(member_off_at(&file));
         let env = std::env::var(ENV_LISTEN).ok();
         let want = |off: bool| {
-            let d = decide(env.as_deref(), TRANSPORT_SIGNED_OFF, MULTI_GROUP_DAEMON, off);
+            let d = decide(
+                env.as_deref(),
+                TRANSPORT_SIGNED_OFF,
+                MULTI_GROUP_DAEMON,
+                off,
+            );
             status_for(&d, TRANSPORT_SIGNED_OFF, MULTI_GROUP_DAEMON, off)
         };
         assert_eq!(status_at_dir(Some(&dir)), want(true));

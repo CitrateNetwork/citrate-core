@@ -72,6 +72,27 @@ fn the_event_name_is_the_frozen_one() {
 }
 
 #[test]
+fn the_event_goes_to_the_main_window_only() {
+    // The main window is the only one holding the L7 commands; pop-outs may listen to events, so
+    // the status (tailnet machine names, owner logins) is sent to the main window by label.
+    assert_eq!(STATUS_EVENT_WINDOW, "main");
+    let cap: serde_json::Value =
+        serde_json::from_str(include_str!("../../capabilities/default.json")).expect("json");
+    assert_eq!(cap["windows"], serde_json::json!(["main"]));
+    assert!(cap["permissions"]
+        .as_array()
+        .expect("list")
+        .iter()
+        .any(|p| p == "l7-commands"));
+    let popout: serde_json::Value =
+        serde_json::from_str(include_str!("../../capabilities/popout.json")).expect("json");
+    let windows = popout["windows"].as_array().expect("list");
+    assert!(!windows.iter().any(|w| w == STATUS_EVENT_WINDOW));
+    let src = include_str!("status.rs");
+    assert!(!src.contains(&[".emit(", "STATUS_EVENT"].concat()));
+}
+
+#[test]
 fn a_machine_with_nothing_set_up_reads_as_the_fixture() {
     let s = build(reading(TailscaleReport::not_installed(), None, mesh_off()));
     assert_eq!(
