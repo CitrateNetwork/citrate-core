@@ -615,10 +615,7 @@ pub(crate) fn attached_client<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> O
     let state = app.try_state::<SvcLinkState>()?;
     let client = state.client()?;
     let id = (client.hello.pid, client.hello.started_unix_ms);
-    let mut handed = state
-        .handed_to
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
+    let mut handed = state.handed_to.lock().unwrap_or_else(|e| e.into_inner());
     if *handed != Some(id) {
         if let Err(e) = hand_over(&AppNodes(app), &client) {
             eprintln!("[svc] the app keeps its node: the handover failed: {e}");

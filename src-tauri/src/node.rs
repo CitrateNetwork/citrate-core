@@ -387,6 +387,24 @@ fn map_state(state: &SupervisorState) -> &'static str {
     }
 }
 
+/// What a refused mint says (the background service holds the node start with it and retries).
+pub(crate) const MINT_REFUSED: &str =
+    "the keyring has no node storage key for this data, which is \
+     already encrypted; waiting for the keyring to unlock";
+
+/// Whether `data_dir` already holds encrypted node data: the node's at-rest key commitment
+/// (`encryption.meta`) or any RocksDB file (`node_genesis::chain_db_entries`; the database sits
+/// directly in the data dir). An unreadable dir counts as holding data (refuse, never mint).
+pub(crate) fn holds_encrypted_data(data_dir: &Path) -> bool {
+    if data_dir.join("encryption.meta").exists() {
+        return true;
+    }
+    if !data_dir.exists() {
+        return false;
+    }
+    crate::node_genesis::chain_db_entries(data_dir).map_or(true, |e| !e.is_empty())
+}
+
 /// The node manager: owns the keyring seam, the resolved binary + data dir, the
 /// local RPC url, and (while running) a live [`Supervisor`]. Managed as Tauri
 /// state; `status`/`start`/`stop` are called from the invoke commands.
@@ -465,6 +483,9 @@ pub struct NodeManager {
     /// The held owner lock: taken at the first start, kept across stop and start (arming,
     /// disarming, liveness restarts), given up only by [`Self::release_owner`] or process exit.
     owner: Mutex<Option<crate::lanes::l0::node_owner::OwnerLock>>,
+    /// V60 SVC-1: refuse to mint a storage key when the keyring has none but the data dir already
+    /// holds encrypted data (the background service: a "no entry" there can be spurious).
+    refuse_mint_over_data: bool,
     /// Settings › Node "Resource cap · CPU" (`config.cpuCap`, percent): the share of this
     /// computer's cores the node's MAIN tokio runtime may use as worker threads, applied at each
     /// node start. Not capped (no knob in the node at the pinned rev): the RPC runtime's fixed 16
@@ -541,6 +562,7 @@ impl NodeManager {
             liveness_note: Mutex::new(None),
             owner_lock_path: None,
             owner: Mutex::new(None),
+            refuse_mint_over_data: false,
             cpu_cap_percent: AtomicU32::new(0),
         }
         .with_network(crate::network_profile::active_ready())
@@ -698,6 +720,15 @@ impl NodeManager {
         self
     }
 
+    /// The background service's policy (#626 review round 1, P2-1): a keyring with no storage key
+    /// over a data dir that already holds encrypted chain data is a hold, never a fresh key. In
+    /// the app, inside the member's unlocked session, "no entry" means a first run and a key is
+    /// minted, as before.
+    pub fn refusing_mint_over_existing_data(mut self) -> Self {
+        self.refuse_mint_over_data = true;
+        self
+    }
+
     /// Take the node owner lock if this manager does not hold it yet (a no-op without a lock
     /// path). `Err` while the other Citrate Core process owns the node.
     pub fn take_owner(&self) -> Result<()> {
@@ -707,8 +738,7 @@ impl NodeManager {
         let mut held = self.owner.lock().unwrap_or_else(|e| e.into_inner());
         if held.is_none() {
             *held = Some(
-                crate::lanes::l0::node_owner::OwnerLock::acquire(path)
-                    .map_err(NodeError::Owner)?,
+                crate::lanes::l0::node_owner::OwnerLock::acquire(path).map_err(NodeError::Owner)?,
             );
         }
         Ok(())
@@ -942,6 +972,9 @@ impl NodeManager {
                 use zeroize::Zeroize;
                 bytes.zeroize();
                 Ok(hex)
+            }
+            None if self.refuse_mint_over_data && holds_encrypted_data(&self.data_dir) => {
+                Err(NodeError::Keyring(MINT_REFUSED.to_string()))
             }
             None => {
                 // Mint a fresh 32-byte key with a CSPRNG and persist it.

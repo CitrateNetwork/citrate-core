@@ -27,9 +27,11 @@ use std::time::{Duration, Instant};
 use citrate_core_kit::supervisor::SpawnGate;
 
 use crate::ipfs::IpfsManager;
-use crate::node::NodeManager;
-use crate::lanes::l0::svc::{SvcDrain, SvcHello, SvcPaths, SvcStatus, EXIT_RESTART, PROTOCOL_VERSION};
+use crate::lanes::l0::svc::{
+    SvcDrain, SvcHello, SvcPaths, SvcStatus, EXIT_RESTART, PROTOCOL_VERSION,
+};
 use crate::lanes::l0::svc_server::{Control, SvcHost, SvcServer};
+use crate::node::NodeManager;
 
 /// How often the service starts what is wanted and runs the mining gate (the app's watchdog
 /// period).
@@ -500,7 +502,9 @@ pub(crate) fn headless_log_dir(data_root: &Path) -> PathBuf {
     #[cfg(target_os = "macos")]
     {
         if let Some(home) = dirs::home_dir() {
-            return home.join("Library/Logs").join(crate::lanes::l0::svc::APP_IDENTIFIER);
+            return home
+                .join("Library/Logs")
+                .join(crate::lanes::l0::svc::APP_IDENTIFIER);
         }
     }
     data_root.join("logs")
@@ -548,7 +552,10 @@ pub fn svc_main() -> i32 {
         paths.data_root.join("node").join("crash-records.jsonl"),
         crate::node::NODE_LOCAL_RPC_URL,
     )
-    .with_owner_lock(paths.owner.clone());
+    .with_owner_lock(paths.owner.clone())
+    // A keyring that answers "no entry" (before login, or another Secret Service collection)
+    // never gets a new key minted over an existing encrypted data dir.
+    .refusing_mint_over_existing_data();
     let ipfs = IpfsManager::new(
         ipfs_bin,
         paths.data_root.join("ipfs"),

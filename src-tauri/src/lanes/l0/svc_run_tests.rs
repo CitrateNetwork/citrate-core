@@ -329,12 +329,12 @@ fn exactly_one_process_owns_the_node_across_a_handover() {
     assert_ne!(st.node.state, "stopped", "{st:?}");
     assert!(st.node_hold.is_none());
     assert_eq!(st.coinbase, None, "no wallet: the service follows");
-    assert!(matches!(
-        app.start(),
-        Err(crate::node::NodeError::Owner(_))
-    ));
+    assert!(matches!(app.start(), Err(crate::node::NodeError::Owner(_))));
     host.node_stop();
-    assert!(app.start().is_err(), "a member Stop keeps the service the owner");
+    assert!(
+        app.start().is_err(),
+        "a member Stop keeps the service the owner"
+    );
     host.ipfs_stop();
     let _ = std::fs::remove_dir_all(&root);
 }
@@ -384,7 +384,10 @@ fn a_spurious_no_entry_never_mints_over_encrypted_data() {
     let fresh = stub_host(&root3, Box::new(Shared(ring3.clone())));
     fresh.tick();
     assert_ne!(fresh.status().node.state, "stopped");
-    assert!(!ring3.0.lock().unwrap().is_empty(), "a first run mints the key");
+    assert!(
+        !ring3.0.lock().unwrap().is_empty(),
+        "a first run mints the key"
+    );
     fresh.node_stop();
     fresh.ipfs_stop();
     for r in [root, root2, root3] {
@@ -422,7 +425,10 @@ fn a_new_coinbase_disarms_the_producer_for_the_old_one() {
     host.set_coinbase(a.clone()).unwrap();
     host.node.arm_mining();
     host.set_coinbase(a).unwrap();
-    assert!(host.node.is_mining_armed(), "the same coinbase changes nothing");
+    assert!(
+        host.node.is_mining_armed(),
+        "the same coinbase changes nothing"
+    );
     host.set_coinbase(b.clone()).unwrap();
     assert!(!host.node.is_mining_armed());
     assert_eq!(host.status().coinbase.as_deref(), Some(b.as_str()));
@@ -515,7 +521,11 @@ fn svc_app_entry() {
 fn svc_survives_app_exit() {
     let root = tmp_root("survive");
     let paths = SvcPaths::under(&root);
-    let mut svc = spawn_entry("lanes::l0::svc_run::tests::svc_child_entry", CHILD_ENV, &root);
+    let mut svc = spawn_entry(
+        "lanes::l0::svc_run::tests::svc_child_entry",
+        CHILD_ENV,
+        &root,
+    );
     let client = wait_attached(&paths, Duration::from_secs(20));
     assert_ne!(
         client.hello.pid,
@@ -578,7 +588,11 @@ fn svc_survives_app_exit() {
 fn svc_stops_on_sigterm_and_restarts_on_request() {
     let root = tmp_root("sigterm");
     let paths = SvcPaths::under(&root);
-    let mut svc = spawn_entry("lanes::l0::svc_run::tests::svc_child_entry", CHILD_ENV, &root);
+    let mut svc = spawn_entry(
+        "lanes::l0::svc_run::tests::svc_child_entry",
+        CHILD_ENV,
+        &root,
+    );
     let _ = wait_attached(&paths, Duration::from_secs(20));
     let pid = svc.id() as libc::pid_t;
     // SAFETY: kill(2) on our own child's pid with a valid signal number.
@@ -589,7 +603,11 @@ fn svc_stops_on_sigterm_and_restarts_on_request() {
     assert_eq!(status.code(), Some(0));
     assert!(!paths.socket.exists());
 
-    let mut svc = spawn_entry("lanes::l0::svc_run::tests::svc_child_entry", CHILD_ENV, &root);
+    let mut svc = spawn_entry(
+        "lanes::l0::svc_run::tests::svc_child_entry",
+        CHILD_ENV,
+        &root,
+    );
     let c = wait_attached(&paths, Duration::from_secs(20));
     c.call(SvcOp::Restart).unwrap();
     let status = wait_exit(&mut svc, Duration::from_secs(40)).expect("exits on restart");

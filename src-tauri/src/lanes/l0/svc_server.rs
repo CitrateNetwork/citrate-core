@@ -231,7 +231,11 @@ fn write_bearer(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => return Err(e),
     }
-    fn write_and_rename(tmp: &std::path::Path, path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    fn write_and_rename(
+        tmp: &std::path::Path,
+        path: &std::path::Path,
+        bytes: &[u8],
+    ) -> std::io::Result<()> {
         let mut f = std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
