@@ -5,7 +5,9 @@
 //!
 //! Data sources (Rule 7): `release/agents.lock.json` (launch rows), the agent's home under
 //! `<app data>/agents/<id>/home` (`agent_auth::AgentHomes`), the in-process model proxy (route
-//! tokens, `agent_auth::mint_agent_route`), and the agent process's own ACP stdio.
+//! tokens, `agent_auth::mint_agent_route`), the agent process's own ACP stdio, and (L1-WP04) the
+//! member's workspace repository, where each session gets its own git worktree
+//! (`citrate_acp_host::worktree`).
 //!
 //! Not wired to a Tauri command yet: an agent is runnable only once the component updater installs
 //! it (WP13; "not installable in this build" until the signing ceremony), so the `agent_session_*`
@@ -18,12 +20,13 @@ use crate::hermes::agent_auth::{self, AgentHomes, AgentId, ROUTE_TOKEN_ENV};
 use crate::model_proxy::ProxyGrant;
 use citrate_acp_host::permission::DenyByDefault;
 use citrate_acp_host::registry::{locked_launch, AgentSpec};
+use citrate_acp_host::worktree::{new_worktree_id, Closed, WorkDir, WorktreeManager};
 use citrate_acp_host::{AcpHost, HostConfig, Session, SessionStart, StartFailure};
 use serde_json::{json, Value};
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
-use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, LazyLock, Mutex, OnceLock};
 use std::time::Duration;
 
 /// The reviewed agents lock, compiled in (the same file `agent_auth::locked_agent` reads).
@@ -55,6 +58,8 @@ pub struct Route<'a> {
 pub struct Launch {
     pub spec: AgentSpec,
     pub env: Vec<(String, String)>,
+    /// The process's folder and the ACP `session/new` `cwd`: the agent's home from
+    /// [`prepare_launch`], the session's worktree or workspace after [`place_launch`].
     pub cwd: PathBuf,
 }
 
@@ -371,6 +376,137 @@ pub fn start_session(l: Launch) -> Result<String, Box<StartFailure>> {
     Err(stopped(&agent))
 }
 
+/// Where a placed session works, and the manager that made its worktree.
+#[derive(Debug)]
+pub struct Placed {
+    pub work: WorkDir,
+    mgr: WorktreeManager,
+}
+
+impl Placed {
+    /// Closes the worktree (kept when it holds work); `None` for a session in the plain folder.
+    pub fn close(&self) -> Option<Result<Closed, String>> {
+        match &self.work {
+            WorkDir::Worktree(wt) => Some(self.mgr.close(wt)),
+            WorkDir::Folder { .. } => None,
+        }
+    }
+}
+
+/// The worktree of every session [`open_session`] started, by session key.
+static WORK: LazyLock<Mutex<HashMap<String, Placed>>> = LazyLock::new(Default::default);
+
+/// Moves a prepared launch from the agent's home into the member's workspace (L1-WP04): with
+/// `worktree`, a new worktree on `agent/<id>/<session>` when the workspace is a git repository
+/// with a commit; otherwise the workspace folder itself. `HOME` and the agent's config stay in its
+/// home. Refused when the workspace is, holds, or sits inside Core's app data folder (the agent
+/// homes live there).
+pub fn place_launch(
+    homes: &AgentHomes,
+    mut l: Launch,
+    workspace: &Path,
+    worktree: bool,
+) -> Result<(Launch, Placed), String> {
+    let agent = AgentId::parse(&l.spec.id).map_err(|e| e.to_string())?;
+    let ws = workspace
+        .canonicalize()
+        .map_err(|e| format!("workspace {}: {e}", workspace.display()))?;
+    // `<app data>/agents/<id>` is two levels below the app data folder.
+    // Fails closed: an app data folder that cannot be resolved is not compared by its raw path
+    // (on macOS `/var` and `/private/var` would never match).
+    let app = homes
+        .agent_dir(&agent)
+        .parent()
+        .and_then(Path::parent)
+        .and_then(|a| a.canonicalize().ok())
+        .ok_or("Core's data folder cannot be resolved; not started")?;
+    if ws.starts_with(&app) || app.starts_with(&ws) {
+        return Err(format!(
+            "the workspace {} overlaps Core's data folder; not started",
+            ws.display()
+        ));
+    }
+    let mgr = WorktreeManager::open(&ws)?;
+    let work = if worktree {
+        mgr.create(agent.as_str(), &new_worktree_id())?
+    } else {
+        WorkDir::Folder {
+            path: mgr.workspace().to_path_buf(),
+            reason: "no worktree was asked for".into(),
+        }
+    };
+    l.cwd = work.path().to_path_buf();
+    Ok((l, Placed { work, mgr }))
+}
+
+/// [`place_launch`], then [`start_session`]. A start that fails closes its worktree again (a clean
+/// one is removed). Answers the session key and where it works.
+pub fn open_session(
+    homes: &AgentHomes,
+    l: Launch,
+    workspace: &Path,
+    worktree: bool,
+) -> Result<(String, WorkDir), Box<StartFailure>> {
+    let (l, placed) = place_launch(homes, l, workspace, worktree).map_err(|reason| {
+        Box::new(StartFailure {
+            reason,
+            initialize: None,
+            auth_required: false,
+            stderr_tail: String::new(),
+        })
+    })?;
+    let key = match start_session(l) {
+        Ok(key) => key,
+        Err(e) => {
+            let _ = placed.close();
+            return Err(e);
+        }
+    };
+    let work = placed.work.clone();
+    lock(&*WORK).insert(key.clone(), placed);
+    // Signed out or removed between the start and the line above: close what close_agent missed,
+    // once that sign-out has stopped the agent (it holds the agent closing until then).
+    if session(&key).is_none() {
+        wait_not_closing(&key);
+        let p = lock(&*WORK).remove(&key);
+        if let Some(p) = p {
+            let _ = p.close();
+        }
+    }
+    Ok((key, work))
+}
+
+/// Stops session `key` and closes its worktree. `None` when no such session is known;
+/// `Some(Ok(None))` for a session that worked in the plain folder.
+pub fn end_session(key: &str) -> Option<Result<Option<Closed>, String>> {
+    let s = live().and_then(|m| lock(m).remove(key));
+    if let Some(s) = &s {
+        s.shutdown();
+    }
+    // The map's lock is released before git runs.
+    let placed = lock(&*WORK).remove(key);
+    match placed {
+        Some(p) => Some(p.close().transpose()),
+        None => s.map(|_| Ok(None)),
+    }
+}
+
+/// Waits (up to [`PENDING_START_WAIT`] plus the stop grace) while the agent of session `key` is
+/// being signed out or removed.
+fn wait_not_closing(key: &str) {
+    let Ok(reg) = registry() else { return };
+    let agent = key.split(':').next().unwrap_or(key);
+    let end = std::time::Instant::now() + PENDING_START_WAIT + Duration::from_secs(5);
+    while lock(&reg.starting)
+        .closing
+        .get(agent)
+        .is_some_and(|n| *n > 0)
+        && std::time::Instant::now() < end
+    {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 pub fn session(key: &str) -> Option<Arc<Session>> {
     live()?
         .lock()
@@ -450,6 +586,19 @@ pub fn close_agent(id: &str) -> (usize, Closing) {
     };
     for s in &gone {
         s.shutdown();
+    }
+    // Their worktrees close after the agents stop (a worktree holding work is kept).
+    let placed: Vec<Placed> = {
+        let mut w = lock(&*WORK);
+        let keys: Vec<String> = w
+            .keys()
+            .filter(|k| k.starts_with(&prefix))
+            .cloned()
+            .collect();
+        keys.iter().filter_map(|k| w.remove(k)).collect()
+    };
+    for p in &placed {
+        let _ = p.close();
     }
     (gone.len(), closing)
 }
