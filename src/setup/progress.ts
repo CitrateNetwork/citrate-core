@@ -47,10 +47,16 @@ export function cardProgress(def: SetupCardDef, ctx: CardContext): CardProgress 
   return { status: v.status as CardStatus, detail: v.detail, source, pct: v.pct as number | null };
 }
 
-/** Every card's progress, with "blocked" applied where a prerequisite is not done. */
-export function evaluateCards(cards: SetupCardDef[], ctx: CardContext, _all: SetupCardDef[] = cards): Map<string, CardProgress> {
-  const own = new Map(cards.map((c) => [c.id, cardProgress(c, ctx)]));
-  const titles = new Map(cards.map((c) => [c.id, c.title]));
+/**
+ * The progress of each of `cards`, with "blocked" applied where a prerequisite is not done.
+ * Prerequisites are read from `all` as well (the full registry when `cards` is filtered for
+ * display), so a step in another setup, or one hidden while high control is off, is evaluated
+ * from its own source instead of reading as missing.
+ */
+export function evaluateCards(cards: SetupCardDef[], ctx: CardContext, all: SetupCardDef[] = cards): Map<string, CardProgress> {
+  const known = new Map<string, SetupCardDef>();
+  for (const c of [...cards, ...all]) if (!known.has(c.id)) known.set(c.id, c);
+  const own = new Map([...known.values()].map((c) => [c.id, cardProgress(c, ctx)]));
   const out = new Map<string, CardProgress>();
   for (const c of cards) {
     const p = own.get(c.id) as CardProgress;
@@ -59,18 +65,18 @@ export function evaluateCards(cards: SetupCardDef[], ctx: CardContext, _all: Set
       out.set(c.id, p);
       continue;
     }
-    const first = unmet[0];
-    const detail = titles.has(first) ? `Finish "${titles.get(first)}" first.` : `Waits on a step this build does not have (${first}).`;
+    const first = known.get(unmet[0]);
+    const detail = first ? `Finish "${first.title}" first.` : `Waits on a step this build does not have (${unmet[0]}).`;
     out.set(c.id, { status: "blocked", detail, source: p.source, pct: null });
   }
   return out;
 }
 
-/** How many of `cards` are done, out of how many. */
-export function setupCount(cards: SetupCardDef[], ctx: CardContext, _all: SetupCardDef[] = cards): { done: number; total: number } {
-  const all = evaluateCards(cards, ctx);
+/** How many of `cards` are done, out of how many (prerequisites read from `all`). */
+export function setupCount(cards: SetupCardDef[], ctx: CardContext, all: SetupCardDef[] = cards): { done: number; total: number } {
+  const evaluated = evaluateCards(cards, ctx, all);
   let done = 0;
-  for (const c of cards) if (all.get(c.id)?.status === "done") done++;
+  for (const c of cards) if (evaluated.get(c.id)?.status === "done") done++;
   return { done, total: cards.length };
 }
 

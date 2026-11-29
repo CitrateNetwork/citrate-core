@@ -35,7 +35,7 @@ describe("setup view", () => {
     expect(v.count).toEqual({ done: 0, total: 2 });
   });
 
-  it("count_uses_visible_cards_and_skips_hidden_steps_that_are_not_done", () => {
+  it("count_uses_visible_cards_and_a_hidden_card_still_counts", () => {
     const r = createSetupRegistry();
     r.register(card("a-done", { order: 1, progress: () => done() }));
     r.register(card("b-todo", { order: 2 }));
@@ -43,8 +43,11 @@ describe("setup view", () => {
     r.register(card("d-done-hidden", { order: 4, progress: () => done() }));
     r.register(card("e-high", { order: 5, highControlOnly: true, progress: () => done() }));
     const state = empty({ dismissed: ["c-hidden", "d-done-hidden"] });
-    expect(setupView(r.list(), ctxFor(), { highControl: false, state }).count).toEqual({ done: 2, total: 3 });
-    expect(setupView(r.list(), ctxFor(), { highControl: true, state }).count).toEqual({ done: 3, total: 4 });
+    expect(setupView(r.list(), ctxFor(), { highControl: false, state }).count).toEqual({ done: 2, total: 4 });
+    expect(setupView(r.list(), ctxFor(), { highControl: true, state }).count).toEqual({ done: 3, total: 5 });
+    // Hiding every card never makes the pill disappear or read as finished.
+    const allHidden = empty({ dismissed: ["a-done", "b-todo", "c-hidden", "d-done-hidden"] });
+    expect(setupView(r.list(), ctxFor(), { highControl: false, state: allHidden }).count).toEqual({ done: 2, total: 4 });
   });
 
   it("offers_come_first_with_their_reason_and_stay_todo", () => {
@@ -60,6 +63,10 @@ describe("setup view", () => {
     const v = setupView(r.list(), ctxFor(), { highControl: false, state: empty({ offers }) });
     expect(v.offered.map((e) => [e.def.title, e.offer?.reason, e.p.status])).toEqual([["Connect GitHub", "You asked me to open a pull request.", "todo"]]);
     expect(v.next.map((e) => e.def.id)).toEqual(["node-synced"]);
+    // The member's choice wins: a hidden or snoozed card is not pushed back by a suggestion.
+    for (const state of [empty({ offers, dismissed: ["connect-accounts"] }), empty({ offers, snoozed: { "connect-accounts": 5_000 } })]) {
+      expect(setupView(r.list(), ctxFor(1_000), { highControl: false, state }).offered).toEqual([]);
+    }
   });
 
   it("next_is_at_most_two_cards_a_member_can_act_on", () => {
