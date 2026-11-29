@@ -13,6 +13,7 @@
 // =====================================================================
 import { useEffect, useReducer, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import type { FleetApi, QrMatrix, TailscaleVia, TsState } from "../bridge/tauri/fleet";
+import { pairingPortNote } from "../net/pairingPort";
 import {
   STEPS,
   canBrowse,
@@ -304,6 +305,21 @@ export function FleetWizardView({
                   <code className="mono" style={{ fontSize: 10.5, wordBreak: "break-all" }}>{s.offer.link}</code>
                   <span style={note}>{expiresIn(s.offer.expiresAt, nowSecs)}</span>
                   <span style={note}>Reachable at: {s.offer.hints.join(", ")}</span>
+                  {pairingPortNote(s.offer) && (
+                    <span style={note} data-testid="fleet-pair-port">
+                      {pairingPortNote(s.offer)}
+                    </span>
+                  )}
+                  {s.offer.ephemeralKey && (
+                    <span style={note} data-testid="fleet-ephemeral-key">
+                      {EPHEMERAL_KEY_NOTE}
+                    </span>
+                  )}
+                  {s.offer.ledgerUnsaved && !s.offer.ephemeralKey && (
+                    <span style={note} data-testid="fleet-ledger-unsaved">
+                      {LEDGER_UNSAVED_NOTE}
+                    </span>
+                  )}
                 </div>
               </div>
             ) : null}
@@ -585,3 +601,11 @@ export function FleetWizard({
 
   return <FleetWizardView state={state} nowSecs={now} available={available} canLink={!!api.linkThisDevice} {...handlers} />;
 }
+
+/** L7-WP02: said when the keychain could not hold the pairing key. */
+export const EPHEMERAL_KEY_NOTE =
+  "This machine could not use its keychain, so this link stops working if Citrate Core restarts before it is used.";
+
+/** L7-WP02: shown when the pairing ledger could not save the link (`PairOffer.ledgerUnsaved`). */
+export const LEDGER_UNSAVED_NOTE =
+  "This machine could not save the link, so it may stop working if Citrate Core restarts before it is used.";

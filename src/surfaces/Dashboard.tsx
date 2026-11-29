@@ -14,6 +14,8 @@ import { appWidgetSources } from "../widgets/appSources";
 import { rpcHost } from "../network/profile";
 import { shortcutLabel, useLayoutShortcut } from "../shell/layoutShortcuts";
 import { ChevronGlyph } from "../shell/Sidebar";
+import { useHighControl } from "../shell/highControl";
+import { SetupRailCard } from "../setup/SetupRailCard";
 
 /** 0.5.4: the right column's width, open and collapsed to its toggle strip. */
 export const RAIL_WIDTH = 316;
@@ -63,6 +65,9 @@ const nodeColors: Record<string, string> = {
  * with its real "Data source —" endpoint.
  */
 export function Dashboard({ store, s }: { store: Store; s: AppState }) {
+  // L3 setup checklist in the rail (L0-WP01l seam): high-control mode and routes through store.go.
+  const highControl = useHighControl();
+  const goRoute = useCallback((route: string) => store.go(route), [store]);
   const { data: liveHeight, isPending: heightPending, error: heightError } = useBlockNumber({ watch: true, chainId: citrate.id });
   // #66 — registered validators (contract v1.1 §2): activeCount() includes registrations still
   // pending activation, so it is labelled "registered", never "active". Honest "—" until it reads.
@@ -239,6 +244,10 @@ export function Dashboard({ store, s }: { store: Store; s: AppState }) {
         ) : (
         <div id="hermes-rail" data-testid="hermes-rail" style={{ display: "flex", flexDirection: "column", gap: 16, minHeight: 0, overflow: "auto" }}>
           <div style={{ display: "flex", justifyContent: "flex-end", marginBottom: -8 }}>{railToggle}</div>
+          {/* L3 setup checklist: the agent's suggestions and the next cards (src/setup/SetupRailCard). */}
+          <div data-testid="setup-rail-slot" style={{ display: "contents" }}>
+            <SetupRailCard s={s} highControl={highControl} go={goRoute} />
+          </div>
           {/* HUP-S10.3 — widgets (sandboxed tiles) and daemons (scheduled tasks inside a budget) */}
           <WidgetsPanel sources={appWidgetSources} />
           <DaemonsPanel />

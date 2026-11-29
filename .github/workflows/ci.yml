@@ -60,6 +60,12 @@ jobs:
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: test
         run: cargo test --workspace --locked
+      # L0-WP09b: lanes::l0::flag_values asserts at compile time that each Rust feature flag
+      # compiles to its default in release/flags.json. `cargo test` builds with cfg(test) and debug
+      # assertions on, so this builds the app's lib and binary in the release profile, as shipped.
+      # A flag whose release value differs from the table fails here (E0080).
+      - name: release-profile flag values
+        run: cargo check --release --locked -p citrate-core --lib --bins
       - name: audit
         run: |
           cargo install cargo-audit --locked
