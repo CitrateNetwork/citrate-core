@@ -542,7 +542,10 @@ fn path_mount_problems(file: &str, src: &str) -> Vec<String> {
                 ));
             }
             if let TokenTree::Ident(i) = tt {
-                if i == "macro" && matches!(tts.get(k + 1), Some(TokenTree::Ident(_))) {
+                // Raw identifiers (`r#include`, `r#macro_rules`) name the same items (round 6).
+                let name = unraw_text(&i.to_string());
+                let name = name.as_str();
+                if name == "macro" && matches!(tts.get(k + 1), Some(TokenTree::Ident(_))) {
                     for g in [k + 2, k + 3] {
                         if matches!(tts.get(g), Some(TokenTree::Group(_))) {
                             macro_groups.push(g);
@@ -566,17 +569,17 @@ fn path_mount_problems(file: &str, src: &str) -> Vec<String> {
                 // tokens (with the `!` or the name as another token) and run it on its own text,
                 // so neither is written inside a macro body or call. Every include in the tree is
                 // a direct `include!` in a test module, and every macro_rules is top level.
-                if in_macro && (i == "include" || i == "macro_rules") {
+                if in_macro && (name == "include" || name == "macro_rules") {
                     out.push(format!(
-                        "{file}: `{i}` inside a macro body or call (the macro can run it on text the scan never reads)"
+                        "{file}: `{name}` inside a macro body or call (the macro can run it on text the scan never reads)"
                     ));
                 }
-                if in_macro && i == "mod" {
+                if in_macro && name == "mod" {
                     out.push(format!(
                         "{file}: a `mod` inside a macro body or call (a macro can give it any #[path])"
                     ));
                 }
-                if in_macro && unraw_text(&i.to_string()) == "path" && lone_eq(&tts, k + 1) {
+                if in_macro && name == "path" && lone_eq(&tts, k + 1) {
                     out.push(format!(
                         "{file}: a `path =` inside a macro body or call (it can become a #[path])"
                     ));
