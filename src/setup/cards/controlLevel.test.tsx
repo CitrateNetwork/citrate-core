@@ -105,7 +105,11 @@ describe("control-level card", () => {
     await act(async () => button(/Review/)?.click());
     expect(prepare).toHaveBeenCalledWith("3");
     expect(host.textContent).toContain("Your agent works without asking inside its sandbox.");
+    // Focus is on core's summary, not on Confirm; a confirm right away is ignored.
+    expect(document.activeElement?.tagName).toBe("P");
+    await act(async () => button(/Confirm/)?.click());
     expect(confirm).not.toHaveBeenCalled();
+    vi.spyOn(Date, "now").mockReturnValue(Date.now() + 1_000);
     await act(async () => button(/Confirm/)?.click());
     expect(confirm).toHaveBeenCalledWith("c1");
     expect(controlLevelSlice.get().view?.answered).toBe(true);
@@ -126,10 +130,34 @@ describe("control-level card", () => {
     await act(async () => root.render(<Body onClose={onClose} />));
     const click = async (label: RegExp) => act(async () => [...host.querySelectorAll("button")].find((b) => label.test(b.textContent ?? ""))?.click());
     await click(/Review/);
+    vi.spyOn(Date, "now").mockReturnValue(Date.now() + 1_000);
     await click(/Confirm/);
     expect(onClose).not.toHaveBeenCalled();
     expect(host.querySelector('[role="alert"]')?.textContent).toMatch(/could not be read/);
     expect(controlLevelSlice.get().view?.answered).toBe(false);
+    act(() => root.unmount());
+  });
+
+  it("level_copy_does_not_promise_more_than_core_gives", () => {
+    const all = JSON.stringify(controlLevelCard);
+    // HIC-2 without limits and HIC-3 without a sandbox both still ask (core store.rs consequences).
+    if (controlLevelCard.action.kind !== "modal") throw new Error("modal expected");
+    expect(controlLevelCard.teach.changes).toMatch(/including ones running now/);
+    expect(all).not.toMatch(/New agent sessions start at/);
+  });
+
+  it("a_malformed_prepare_reply_is_refused", async () => {
+    vi.spyOn(bridge.hic, "defaultGet").mockResolvedValue(view());
+    vi.spyOn(bridge.hic, "defaultSetPrepare").mockResolvedValue({ id: "c3", from: "1", to: "2", expiresAtMs: 1, consequences: "nope" } as unknown as HicLevelConfirmation);
+    if (controlLevelCard.action.kind !== "modal") throw new Error("modal expected");
+    const Body = controlLevelCard.action.body;
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    await act(async () => root.render(<Body onClose={() => {}} />));
+    await act(async () => [...host.querySelectorAll("button")].find((b) => /Review/.test(b.textContent ?? ""))?.click());
+    expect(host.querySelector('[role="alert"]')?.textContent).toMatch(/could not be read/);
+    expect([...host.querySelectorAll("button")].some((b) => /Confirm/.test(b.textContent ?? ""))).toBe(false);
     act(() => root.unmount());
   });
 

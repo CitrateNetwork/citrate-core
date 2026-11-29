@@ -10,7 +10,7 @@
 // Until the member answers, a session runs at HIC-1 (H-10); an unreadable store also means HIC-1
 // (H-9). A preselected level is a suggestion, never an answer.
 // =====================================================================
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { bridge, isUnavailable } from "../../bridge";
 import { isHicLevel, type HicDefaultView, type HicLevel, type HicLevelConfirmation, type SettableHicLevel } from "../../agent/hic";
 import { createSlice } from "../../shell/slices/createSlice";
@@ -34,12 +34,15 @@ export const controlLevelSlice = registerSlice({
 
 export const CONTROL_LEVEL_SOURCE = "core's HIC level store (hic_default_get)";
 
+/** How long a fresh confirmation ignores Confirm (ms). */
+export const CONFIRM_GUARD_MS = 500;
+
 const LEVELS: readonly SettableHicLevel[] = ["0", "1", "2", "3"];
 const LEVEL_COPY: Readonly<Record<SettableHicLevel, { name: string; what: string }>> = {
-  "0": { name: "HIC-0, observe", what: "Your agent reads only. It does not act." },
-  "1": { name: "HIC-1, ask each time", what: "Your agent asks you before every action." },
-  "2": { name: "HIC-2, within your limits", what: "Your agent acts inside limits you sign (which actions, which folders, a budget and an end date) and asks for anything else." },
-  "3": { name: "HIC-3, sandboxed", what: "Your agent works on its own inside a sandbox on this computer. Nothing leaves the sandbox until you review it." },
+  "0": { name: "HIC-0, observe", what: "Your agent reads only. It proposes and changes nothing." },
+  "1": { name: "HIC-1, ask each time", what: "Your agent proposes actions, and each one waits for your approval." },
+  "2": { name: "HIC-2, within your limits", what: "Once you sign limits (which actions, which folders, a budget and an end date), your agent acts inside them. Until then it asks each time." },
+  "3": { name: "HIC-3, sandboxed", what: "Your agent works without asking inside a sandbox and its own work folder. Nothing leaves it until you review it. If this computer cannot enforce the sandbox, your agent asks each time (HIC-1)." },
 };
 
 const levelName = (l: HicLevel) => (l === "X" ? "HIC-X (stopped)" : LEVEL_COPY[l].name);
@@ -84,6 +87,15 @@ function ControlLevelBody({ onClose }: { onClose: () => void }) {
   const [pending, setPending] = useState<HicLevelConfirmation | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // The confirm step is read before it can be confirmed: focus moves to core's consequences, and a
+  // confirm in the first moments (a held Enter, a double click on Review) is ignored.
+  const readFrom = useRef(0);
+  const summary = useRef<HTMLParagraphElement | null>(null);
+  useEffect(() => {
+    if (!pending) return;
+    readFrom.current = Date.now() + CONFIRM_GUARD_MS;
+    summary.current?.focus();
+  }, [pending]);
   useEffect(() => {
     void refreshControlLevel();
   }, []);
@@ -100,10 +112,17 @@ function ControlLevelBody({ onClose }: { onClose: () => void }) {
       setBusy(false);
     }
   };
-  const review = () => run(async () => setPending(await bridge.hic.defaultSetPrepare(picked)));
+  const review = () =>
+    run(async () => {
+      const c = await bridge.hic.defaultSetPrepare(picked);
+      if (!c || typeof c.id !== "string" || !Array.isArray(c.consequences) || !c.consequences.every((x) => typeof x === "string")) {
+        throw new Error("its reply could not be read");
+      }
+      setPending(c);
+    });
   const confirm = () =>
     run(async () => {
-      if (!pending) return;
+      if (!pending || Date.now() < readFrom.current) return;
       const raw = await bridge.hic.defaultSetConfirm(pending.id);
       // A reply this build cannot read keeps the chooser open with the reason, never "done".
       if (!parseHicDefaultView(raw)) throw new Error("its reply could not be read");
@@ -114,7 +133,7 @@ function ControlLevelBody({ onClose }: { onClose: () => void }) {
     <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
       {pending ? (
         <>
-          <p style={{ margin: 0, fontSize: 13 }}>
+          <p ref={summary} tabIndex={-1} style={{ margin: 0, fontSize: 13 }}>
             From {levelName(pending.from)} to {levelName(pending.to)}. Core says this changes:
           </p>
           <ul style={{ margin: 0, paddingLeft: 18, fontSize: 12.5 }}>
@@ -122,7 +141,6 @@ function ControlLevelBody({ onClose }: { onClose: () => void }) {
               <li key={i}>{c}</li>
             ))}
           </ul>
-          <p style={{ margin: 0, fontSize: 12, color: "var(--tx-2)" }}>Confirm within two minutes, or review it again.</p>
         </>
       ) : (
         <fieldset style={{ border: "none", margin: 0, padding: 0, display: "flex", flexDirection: "column", gap: 8 }}>
@@ -145,19 +163,19 @@ function ControlLevelBody({ onClose }: { onClose: () => void }) {
       <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
         {pending ? (
           <>
-            <button className="btn btn-ghost btn-sm" disabled={busy} onClick={() => setPending(null)}>
+            <button key="back" className="btn btn-ghost btn-sm" disabled={busy} onClick={() => setPending(null)}>
               Back
             </button>
-            <button className="btn btn-primary btn-sm" disabled={busy} onClick={() => void confirm()}>
+            <button key="confirm" className="btn btn-primary btn-sm" disabled={busy} onClick={() => void confirm()}>
               Confirm this level
             </button>
           </>
         ) : (
           <>
-            <button className="btn btn-ghost btn-sm" onClick={onClose}>
+            <button key="not-now" className="btn btn-ghost btn-sm" onClick={onClose}>
               Not now
             </button>
-            <button className="btn btn-primary btn-sm" disabled={busy} onClick={() => void review()}>
+            <button key="review" className="btn btn-primary btn-sm" disabled={busy} onClick={() => void review()}>
               Review this level
             </button>
           </>
@@ -174,7 +192,7 @@ export const controlLevelCard: SetupCardDef = {
   eyebrow: "Agent",
   title: "Choose your control level",
   why: "You decide how much your agent may do before it asks you.",
-  teach: { changes: "Saves the level new agent sessions start at, on this computer. You can change it here any time." },
+  teach: { changes: "Sets the level for every agent session on this computer that has no level of its own, including ones running now. Signing and key operations always ask you. You can change it here any time." },
   order: 5,
   agentOfferable: true,
   progress: ({ slices }) => {
@@ -185,7 +203,7 @@ export const controlLevelCard: SetupCardDef = {
     const v = parseHicDefaultView(st.view);
     if (!v) return at("unavailable", UNREADABLE);
     if (v.loadError) return at("unavailable", "Core could not read your saved level, so your agent runs at HIC-1 (asks each time) for now.");
-    if (v.answered) return at("done", `New agent sessions start at ${levelName(v.level)}.`);
+    if (v.answered) return at("done", `Agent sessions without a level of their own run at ${levelName(v.level)}.`);
     return at("todo", "Not chosen yet. Until you choose, your agent asks you before every action (HIC-1).");
   },
   action: { kind: "modal", label: "Choose a level", body: ControlLevelBody },
