@@ -40,8 +40,8 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 fail() { echo "FAILED: $*" | tee "$W/FAILED" >&2; exit 1; }
 # One Rule 6 run at a time on the host, for the whole run (builds included). Stage 2 (inside the
-# network namespace, below) is the same process after exec: reopening fd 9 drops stage 1's hold and
-# flock retakes it at once; if another run took it in between, stage 2 fails closed here.
+# network namespace, below) starts with fd 9 closed (the exec drops stage 1's hold) and flock
+# retakes it at once; if another run took it in between, stage 2 fails closed here.
 exec 9>/root/swarm/lq-bench.lock
 flock -n 9 || fail "another Rule 6 run holds /root/swarm/lq-bench.lock"
 # shellcheck disable=SC1090
@@ -65,10 +65,16 @@ rm -rf "$CARGO_TARGET_DIR"
 (cd "$W" && sha256sum citrate-* > "$W/sha256.txt")
 (cd "$W/src-base" && rustc --version) > "$W/toolchain.txt"
 # Stage 2 (owner decision 2026-11-30 06:45Z): every run happens in a fresh network namespace with only
-# loopback up, so the devnet node can reach and be reached by nothing outside it. The namespace ends
-# with this process. exec keeps the pid (run.pid, the operator's abort) and fd 9 (the lock).
+# loopback up, so the devnet node can reach and be reached by nothing outside it. Stage 2 is also
+# PID 1 of its own pid namespace (--pid --fork --mount-proc), and --kill-child SIGKILLs it when unshare
+# dies, so a SIGKILL of the stage process (OOM killer, kill -9, a lost session) takes the node with
+# it: when a namespace's PID 1 ends, the kernel kills every process in it (TOK-CONS2 / R1 on #1389;
+# host 1 smoke 2026-11-30: the stand-in node survived under --net alone and died under these flags).
+# SIGKILL, not TERM: a namespace's PID 1 drops a signal it has no handler for. exec keeps the pid
+# (run.pid, the operator's abort, which signals the whole process group). fd 9 is closed for
+# unshare, so only stage 2 holds the lock it retakes below.
 command -v unshare >/dev/null && command -v ip >/dev/null || fail "unshare and ip (iproute2) are required for the isolated runs"
-exec env LQ_BENCH_NETNS=1 unshare --net -- bash "$0" "$@"
+exec env LQ_BENCH_NETNS=1 unshare --net --pid --fork --kill-child --mount-proc -- bash "$0" "$@" 9>&-
 fi
 # Stage 2: inside the namespace. Bring up loopback, and refuse to run if any other interface is up.
 ip link set lo up || fail "cannot bring up loopback in the run's network namespace"
