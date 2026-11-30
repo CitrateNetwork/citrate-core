@@ -718,6 +718,7 @@ def self_test() -> None:
         ("v: over a line continuation", "scripts/b.sh", 'cargo \\\n  +"$X" build\n', 1),
         ("v: a nightly name stored in a variable", "scripts/b.sh", "TC=nightly\n", 1),
         ("v: a dated nightly stored in workflow env", wf, "env:\n  NIGHTLY: nightly-2026-11-28\n", 1),
+        ("v: a program from a variable with a toolchain from a variable", "scripts/b.sh", 'C=cargo\n"$C" "+$TC" build\n', 1),
         ("v: a git refspec +$ref is not a toolchain", wf, '        run: git fetch origin "+$want:refs/lq/judged"\n', 0),
         ("v: a branch name beta/x is not a toolchain", wf, "      ref: beta/k1a-gate0\n", 0),
     ]
@@ -769,8 +770,8 @@ def self_test() -> None:
     fuzz_wf = (
         'env:\n  NIGHTLY: nightly-2026-11-28\n  STABLE: "1.99.1"\n'
         "jobs:\n  fuzz:\n    steps:\n"
-        '      - uses: dtolnay/rust-toolchain@x\n        with:\n          toolchain: "1.99.1"\n'
         "      - uses: dtolnay/rust-toolchain@x\n        with:\n          toolchain: ${{ env.NIGHTLY }}\n"
+        '      - uses: dtolnay/rust-toolchain@x\n        with:\n          toolchain: "1.99.1"\n'
         '      - run: cargo "+$STABLE" install cargo-fuzz --version 0.12.0 --locked\n'
         "      - run: |\n          cd crates/citrate-acp-host/fuzz\n"
         '          cargo "+$NIGHTLY" fetch --locked\n          cargo "+$NIGHTLY" fuzz run "$TARGET"\n'
@@ -797,6 +798,20 @@ def self_test() -> None:
         ("x15 a shell running a script", ex, fuzz_wf + "      - run: bash scripts/build.sh\n", no_dalek, "another program"),
         ("x16 make", ex, fuzz_wf + "          make build\n", no_dalek, "another program"),
         ("x17 a local action", ex, fuzz_wf + "      - uses: ./.github/actions/setup\n", no_dalek, "local action"),
+        # Review R2 (#1349 @b188fd97): word matching cannot see every cargo call in shell, so the
+        # job's default toolchain must be the stable (the toolchain action installed last wins).
+        ("x18 the nightly installed last is the default", ex,
+         fuzz_wf.replace('toolchain: ${{ env.NIGHTLY }}', 'toolchain: "@S@"').replace('toolchain: "1.99.1"', "toolchain: ${{ env.NIGHTLY }}").replace("@S@", "1.99.1"),
+         no_dalek, "last toolchain"),
+        ("x19 a second job with only the nightly", ex,
+         fuzz_wf + "  other:\n    steps:\n      - uses: dtolnay/rust-toolchain@x\n        with:\n          toolchain: ${{ env.NIGHTLY }}\n",
+         no_dalek, "last toolchain"),
+        ("x20 env -C out of the crate", ex, fuzz_wf + '          X=cargo; env -C "$GITHUB_WORKSPACE" "$X" build --workspace\n', no_dalek, "directory"),
+        ("x21 a command from a substitution", ex, fuzz_wf + '          env $(echo cargo) build --workspace\n', no_dalek, "named by"),
+        ("x22 a command name split over a variable", ex, fuzz_wf + "          C=car; ${C}go build\n", no_dalek, "named by"),
+        ("x23 a quoted command substitution", ex, fuzz_wf + '          "$(command -v cargo)" build\n', no_dalek, "named by"),
+        ("x24 cargo-fuzz run directly", ex, fuzz_wf + "          cargo-fuzz build -O\n", no_dalek, "cargo-fuzz"),
+        ("x25 env -S", ex, fuzz_wf + "          env -S 'cargo build'\n", no_dalek, "env -S"),
     ]
     for name, path, text, lock_text, needle in exemption_cases:
         with tempfile.TemporaryDirectory() as d:
