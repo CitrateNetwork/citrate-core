@@ -9,6 +9,9 @@ pub(crate) mod hooks;
 pub(crate) mod pqc_seal;
 #[cfg(test)]
 mod pqc_seal_tests;
+/// L9-WP14 characterization: golden of the FL work-settings store (v1, private envelope copy).
+#[cfg(test)]
+mod seal_golden_fl_work_tests;
 /// L9-WP14 characterization: golden files of the shipped at-rest seal formats.
 #[cfg(test)]
 mod seal_golden_tests;
