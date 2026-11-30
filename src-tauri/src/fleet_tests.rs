@@ -61,6 +61,7 @@ fn the_roster_round_trips_and_upserts_by_id() {
         via: PairVia::Issued,
         device_link: None,
         code: None,
+        device_address: None,
     };
     upsert(&mut r, dev.clone());
     upsert(
@@ -103,6 +104,7 @@ fn the_roster_is_capped() {
                 via: PairVia::Joined,
                 device_link: None,
                 code: None,
+                device_address: None,
             },
         );
     }
@@ -169,6 +171,11 @@ struct Rig {
 }
 
 fn rig(tag: &str) -> Rig {
+    rig_on(tag, std::net::TcpListener::bind("127.0.0.1:0").unwrap())
+}
+
+/// A pairing server on a listener the test chose (LQ-WP13: one on a given port).
+fn rig_on(tag: &str, listener: std::net::TcpListener) -> Rig {
     let d = tmpdir(tag);
     let roster = d.join(ROSTER_FILE);
     let issuer = Arc::new(Mutex::new(PairIssuer::from_seed([5u8; 32])));
@@ -178,7 +185,6 @@ fn rig(tag: &str) -> Rig {
         me: Mutex::new(me(&"c".repeat(32), "Studio", Some("T2"))),
         link_hook: None,
     });
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     let now = now_secs();
     // Keep the token alive for the whole test by issuing before the server starts.
@@ -254,21 +260,52 @@ fn a_device_cannot_pair_with_itself() {
     );
 }
 
+/// Addresses no test can ever serve (LQ-WP13, #769): TEST-NET-1 (RFC 5737, never routed to a
+/// listener; the join's connect timeout or an unreachable-network error ends it) and loopback port 1
+/// (below the ephemeral range, so no `bind(":0")` in a parallel test can take it).
+fn never_served() -> Vec<String> {
+    vec!["192.0.2.1:9".to_string(), "127.0.0.1:1".to_string()]
+}
+
+/// [`join_link_with`] with every address allowed, so a TEST-NET hint is tried.
+fn join_any(link: &str, me: &DeviceSelf, now: u64) -> Result<JoinOutcome, JoinError> {
+    join_link_with(link, me, now, &|_| true)
+}
+
 #[test]
 fn an_unreachable_issuer_is_reported_as_unreachable() {
-    // A port nothing listens on: bind, read the port, drop the listener.
-    let port = {
+    let mut iss = PairIssuer::from_seed([6u8; 32]);
+    let now = now_secs();
+    let (_c, link) = iss.issue("Studio", None, never_served(), now).unwrap();
+    let res = join_any(&link, &me(&"d".repeat(32), "Linux box", None), now);
+    match res {
+        Err(JoinError::Unreachable(tried)) => assert_eq!(tried, never_served()),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn an_unreachable_issuer_is_reported_even_when_every_free_port_is_served() {
+    // #769: the old test freed an ephemeral port and expected it to stay dead. Here another
+    // pairing server takes that port first, as a parallel test did in run 45079020320.
+    let freed = {
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         l.local_addr().unwrap().port()
     };
+    let Ok(taken) = std::net::TcpListener::bind(("127.0.0.1", freed)) else {
+        return; // the kernel handed the port elsewhere already; the race cannot be staged
+    };
+    let _other = rig_on("port-race", taken);
     let mut iss = PairIssuer::from_seed([6u8; 32]);
     let now = now_secs();
-    let (_c, link) = iss
-        .issue("Studio", None, vec![format!("127.0.0.1:{port}")], now)
-        .unwrap();
-    let res = join_local(&link, &me(&"d".repeat(32), "Linux box", None), now);
-    match res {
-        Err(JoinError::Unreachable(tried)) => assert_eq!(tried, vec![format!("127.0.0.1:{port}")]),
+    let joiner = me(&"d".repeat(32), "Linux box", None);
+    // The old address is answered by the other server, so the old test saw Refused, not Unreachable.
+    let (_c, old) = iss.issue("Studio", None, vec![format!("127.0.0.1:{freed}")], now).unwrap();
+    assert!(matches!(join_local(&old, &joiner, now), Err(JoinError::Refused(_))));
+    // Addresses that can never be served stay unreachable whatever else is listening.
+    let (_c, link) = iss.issue("Studio", None, never_served(), now).unwrap();
+    match join_any(&link, &joiner, now) {
+        Err(JoinError::Unreachable(tried)) => assert_eq!(tried, never_served()),
         other => panic!("{other:?}"),
     }
 }
@@ -541,6 +578,112 @@ fn a_pairing_without_link_codes_is_unchanged() {
     assert_eq!(roster.devices[0].device_link, None);
 }
 
+// ---- L7-WP05: a linked machine's device address is kept on its roster entry ---------------------
+
+/// A link code naming `device` (well formed; signatures are not checked by the roster code, the
+/// link hook verifies them in production).
+fn link_code_naming(device: &str) -> String {
+    serde_json::json!({
+        "member": format!("0x{}", "1".repeat(40)),
+        "device": device,
+        "wallet": format!("0x{}", "3".repeat(40)),
+        "index": 1,
+        "label": "Linux box",
+        "issuedAt": 7,
+        "memberSig": "00",
+        "deviceSig": "00",
+        "walletSig": "00",
+    })
+    .to_string()
+}
+
+#[test]
+fn old_rosters_load_with_the_new_fields_absent() {
+    let d = tmpdir("wp05-old");
+    let p = d.join(ROSTER_FILE);
+    // A roster as 0.5.x and early 0.6.0 wrote it: no deviceAddress.
+    let old = serde_json::json!({
+        "v": 1,
+        "deviceId": "a".repeat(32),
+        "devices": [{
+            "id": "b".repeat(32), "label": "Linux box", "tier": "T1", "role": "worker",
+            "addr": "192.168.1.30", "pairedAt": 10, "via": "issued",
+            "deviceLink": "added", "code": "123456"
+        }]
+    });
+    std::fs::write(&p, old.to_string()).unwrap();
+    let r = load_roster(&p).unwrap();
+    assert_eq!(r.devices.len(), 1);
+    assert_eq!(r.devices[0].device_address, None);
+    assert_eq!(r.devices[0].device_link, Some(PairedLink::Added));
+    // Saving it back writes no deviceAddress key, so an older Core still reads the file.
+    save_roster(&p, &r).unwrap();
+    let text = std::fs::read_to_string(&p).unwrap();
+    assert!(!text.contains("deviceAddress"), "{text}");
+}
+
+#[test]
+fn a_paired_device_records_its_device_address() {
+    let device = format!("0x{}", "2B".repeat(20));
+    let code = link_code_naming(&device);
+    let mut dev = FleetDevice {
+        id: "b".repeat(32),
+        label: "Linux box".into(),
+        tier: None,
+        role: "unknown".into(),
+        addr: None,
+        paired_at: 1,
+        via: PairVia::Joined,
+        device_link: None,
+        code: None,
+        device_address: None,
+    };
+    // Verified and stored: the canonical device address is kept.
+    record_paired_link(&mut dev, PairedLink::Added, Some(&code));
+    assert_eq!(dev.device_link, Some(PairedLink::Added));
+    assert_eq!(dev.device_address, Some("2b".repeat(20)));
+    // Any other outcome keeps no address, even with a well-formed code.
+    for o in [PairedLink::OtherMember, PairedLink::Refused, PairedLink::None] {
+        record_paired_link(&mut dev, o, Some(&code));
+        assert_eq!(dev.device_address, None, "{o:?}");
+    }
+    assert_eq!(dev.device_link, None, "None is not recorded as an outcome");
+    // Added with a code that is not a link code: no address.
+    record_paired_link(&mut dev, PairedLink::Added, Some("not a link code"));
+    assert_eq!(dev.device_address, None);
+    record_paired_link(&mut dev, PairedLink::Added, None);
+    assert_eq!(dev.device_address, None);
+}
+
+#[test]
+fn the_issuer_records_the_joiners_device_address_when_its_link_is_added() {
+    let d = tmpdir("wp05-issuer");
+    let roster = d.join(ROSTER_FILE);
+    let issuer = Arc::new(Mutex::new(PairIssuer::from_seed([7u8; 32])));
+    let ctx = Arc::new(PairCtx {
+        issuer: issuer.clone(),
+        roster_path: roster.clone(),
+        me: Mutex::new(me(&"c".repeat(32), "Studio", Some("T2"))),
+        link_hook: Some(Arc::new(|_code: Option<&str>| PairedLink::Added)),
+    });
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let now = now_secs();
+    std::thread::spawn(move || serve_pairing(listener, ctx, |_| false));
+    let link = issuer
+        .lock()
+        .unwrap()
+        .issue("Studio", Some("T2"), vec![format!("127.0.0.1:{port}")], now)
+        .unwrap()
+        .1;
+    let mut joiner = me(&"d".repeat(32), "Linux box", Some("T1"));
+    joiner.link_code = Some(link_code_naming(&format!("0x{}", "4".repeat(40))));
+    join_local(&link, &joiner, now).unwrap();
+    let r = load_roster(&roster).unwrap();
+    assert_eq!(r.devices[0].device_link, Some(PairedLink::Added));
+    assert_eq!(r.devices[0].device_address, Some("4".repeat(40)));
+}
+
 // ---- red-team follow-ups: the joiner authenticates the issuer; hints stay on private networks --
 
 #[test]
@@ -605,6 +748,7 @@ fn forget_removes_only_that_machine() {
                 via: PairVia::Issued,
                 device_link: None,
                 code: None,
+                device_address: None,
             },
         );
     }
