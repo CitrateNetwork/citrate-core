@@ -164,7 +164,12 @@ fn pq_suite_is_l9s_frozen_pq_inner_v1() {
     assert_eq!(PQ_SUITE, "pq-inner/1");
     assert_eq!(PQ_PROTOCOL, citrate_pqc::channel::PROTOCOL);
     assert_eq!(PQ_PROTOCOL, "/citrate/pq-inner/1.0.0");
-    for near in ["PQ-INNER/1", "pq-inner/1 ", "pq-inner/2", "/citrate/pq-inner/1.0.0"] {
+    for near in [
+        "PQ-INNER/1",
+        "pq-inner/1 ",
+        "pq-inner/2",
+        "/citrate/pq-inner/1.0.0",
+    ] {
         let s = PqState::Established {
             suite: near.to_string(),
         };
@@ -195,7 +200,14 @@ fn link_pq_hybrid_is_pq_only_for_an_online_peer() {
 
 #[test]
 fn classical_or_unknown_link_pq_is_classical_and_absent_says_nothing() {
-    for v in ["classical", "Hybrid", "hybrid ", "", "pq-inner/1", "quantum-safe"] {
+    for v in [
+        "classical",
+        "Hybrid",
+        "hybrid ",
+        "",
+        "pq-inner/1",
+        "quantum-safe",
+    ] {
         assert_eq!(peer_pq_state(true, Some(v)), PqState::Missing, "{v:?}");
         assert_eq!(
             classify_peer(true, Some(v)),
