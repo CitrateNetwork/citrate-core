@@ -926,6 +926,17 @@ impl PolicySource for LevelStore {
             caps: SpendCaps::default(),
         }
     }
+
+    /// The level store alone holds no envelope ([`super::envelope_store::HicPolicy`] does).
+    fn consume_envelope(
+        &self,
+        _: &super::action::ActionRequest,
+        _: &str,
+        _: &SpendCaps,
+        _: u64,
+    ) -> Result<u32, String> {
+        Err("no envelope store".into())
+    }
 }
 
 /// Every pending confirmation for this store (tests and diagnostics).
