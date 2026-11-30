@@ -30,9 +30,7 @@
 //!   `"revoked": true` answer is a confirmed revoke) and clears the slot whatever the answer.
 
 use super::discovery::parse_www_authenticate;
-use super::flow::{
-    client_fields, parse_grant_for, relay_err, send_token_form, split_scopes, Grant,
-};
+use super::flow::{client_fields, relay_err, send_token_form, split_scopes, Grant};
 use super::http::{self, McpHttp, Request};
 use super::registration::{self, Client};
 use super::store::{self, TokenRecord};
@@ -391,7 +389,16 @@ impl McpTokens {
                 })?;
             // The relay answers 200 only with the provider's 2xx: anything it carries that is
             // not a usable grant means the provider may already have rotated the token.
-            return super::flow::parse_grant_for(&client, 200, &out).map_err(|_| Refused::Unparsed);
+            // A refused answer's tokens are revoked through the relay before it is dropped.
+            return super::flow::parse_grant_or_revoke(
+                self.net.as_ref(),
+                Some(relay),
+                &client,
+                None,
+                200,
+                &out,
+            )
+            .map_err(|_| Refused::Unparsed);
         }
         let endpoint = http::parse_checked(&rec.token_endpoint).map_err(|_| Refused::Other)?;
         let mut form: Vec<(&str, &str)> = vec![
@@ -403,7 +410,19 @@ impl McpTokens {
         let reply = send_token_form(self.net.as_ref(), &endpoint, &client, &form)
             .map_err(|e| Refused::of(&e))?;
         let ok = (200..300).contains(&reply.status);
-        parse_grant_for(&client, reply.status, &reply.body).map_err(|e| {
+        let revocation = rec
+            .revocation_endpoint
+            .as_deref()
+            .and_then(|u| http::parse_checked(u).ok());
+        super::flow::parse_grant_or_revoke(
+            self.net.as_ref(),
+            None,
+            &client,
+            revocation.as_ref(),
+            reply.status,
+            &reply.body,
+        )
+        .map_err(|e| {
             if ok {
                 Refused::Unparsed
             } else {
