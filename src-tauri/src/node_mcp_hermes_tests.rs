@@ -329,6 +329,85 @@ fn a_message_is_validated_before_it_is_queued() {
     assert!(reqs[0].summary.contains("line one  line two"), "{}", reqs[0].summary);
 }
 
+// --- L0-WP10p: the HIC gate in front of Hermes's own writes (seam for L1-WP18a, #1377) --------
+
+fn hermes_ctx() -> CallerCtx {
+    CallerCtx {
+        token_id: "hermes-tok".into(),
+        token_label: crate::hermes_mcp::HERMES_NODE_TOKEN_LABEL.into(),
+        client_name: Some("hermes".into()),
+        read_only: false,
+    }
+}
+
+fn call_as(core: &McpCore, ctx: &CallerCtx, name: &str, args: Value) -> Value {
+    core.dispatch(ctx, &json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": name, "arguments": args}}))
+        .expect("a reply")
+}
+
+type Seen = Arc<Mutex<Vec<(String, String, ToolKind)>>>;
+
+fn gate_answering(out: Option<crate::lanes::l1::node_write_gate::GateOutcome>, seen: Seen) -> Arc<crate::node_mcp_protocol::WriteGate> {
+    Arc::new(move |ctx: &CallerCtx, name: &str, kind: ToolKind, _args: &Value, _now: u64| {
+        seen.lock().unwrap_or_else(|e| e.into_inner()).push((ctx.token_id.clone(), name.to_string(), kind));
+        out.clone()
+    })
+}
+
+#[test]
+fn a_hermes_write_with_no_hic_gate_wired_is_refused_before_anything_is_queued() {
+    let f = Arc::new(HermesFixture { page: Some(page()), ..Default::default() });
+    let inbox = Arc::new(ApprovalInbox::new());
+    let core = McpCore::new(f, inbox.clone());
+    let e = answer(&call_as(&core, &hermes_ctx(), "hermes_session_send", json!({"session": "s1-ab", "text": "hi"}))).expect_err("refused");
+    assert!(e.contains("HIC gate") && e.contains("Nothing was queued"), "{e}");
+    assert!(inbox.list(core.now()).0.is_empty());
+    // Any other connect token is not gated here: its write still goes to the approval card.
+    assert!(answer(&call(&core, "hermes_session_send", json!({"session": "s1-ab", "text": "hi"}))).is_ok());
+    assert_eq!(inbox.list(core.now()).0.len(), 1);
+}
+
+#[test]
+fn a_hermes_write_the_hic_gate_refuses_is_not_queued_and_the_agent_is_told_why() {
+    use crate::lanes::l1::node_write_gate::GateOutcome;
+    let seen: Seen = Arc::default();
+    let f = Arc::new(HermesFixture { page: Some(page()), ..Default::default() });
+    let inbox = Arc::new(ApprovalInbox::new());
+    let core = McpCore::new(f, inbox.clone())
+        .with_write_gate(gate_answering(Some(GateOutcome::Refuse("hermes_session_send was not run: HIC-0. Nothing was queued.".into())), seen.clone()));
+    let e = answer(&call_as(&core, &hermes_ctx(), "hermes_session_send", json!({"session": "s1-ab", "text": "hi"}))).expect_err("refused");
+    assert_eq!(e, "hermes_session_send was not run: HIC-0. Nothing was queued.");
+    assert!(inbox.list(core.now()).0.is_empty());
+    assert_eq!(*seen.lock().unwrap(), vec![("hermes-tok".to_string(), "hermes_session_send".to_string(), ToolKind::Action)]);
+}
+
+#[test]
+fn a_hermes_write_the_hic_gate_lets_through_still_waits_for_the_members_card() {
+    use crate::lanes::l1::node_write_gate::GateOutcome;
+    for out in [Some(GateOutcome::Propose), None] {
+        let seen: Seen = Arc::default();
+        let f = Arc::new(HermesFixture { page: Some(page()), ..Default::default() });
+        let inbox = Arc::new(ApprovalInbox::new());
+        let core = McpCore::new(f, inbox.clone()).with_write_gate(gate_answering(out.clone(), seen.clone()));
+        let v = answer(&call_as(&core, &hermes_ctx(), "hermes_session_send", json!({"session": "s1-ab", "text": "hi"}))).expect("queued");
+        assert_eq!(v["state"], "pending", "{out:?}: the member still decides");
+        assert_eq!(inbox.list(core.now()).0.len(), 1);
+        assert_eq!(seen.lock().unwrap().len(), 1);
+    }
+}
+
+#[test]
+fn hermes_reads_and_other_callers_never_reach_the_hic_gate() {
+    use crate::lanes::l1::node_write_gate::GateOutcome;
+    let seen: Seen = Arc::default();
+    let f = Arc::new(HermesFixture { sessions: Some(json!({"sessions": []})), page: Some(page()), ..Default::default() });
+    let core = McpCore::new(f, Arc::new(ApprovalInbox::new()))
+        .with_write_gate(gate_answering(Some(GateOutcome::Refuse("no".into())), seen.clone()));
+    assert!(answer(&call_as(&core, &hermes_ctx(), "hermes_session_list", json!({}))).is_ok());
+    assert!(answer(&call(&core, "hermes_session_send", json!({"session": "s1-ab", "text": "hi"}))).is_ok());
+    assert!(seen.lock().unwrap().is_empty());
+}
+
 #[test]
 fn the_approval_card_text_is_one_clipped_line_without_bidi_controls() {
     let s = summary_text(&format!("{}\u{2066}x", "w".repeat(400)));
