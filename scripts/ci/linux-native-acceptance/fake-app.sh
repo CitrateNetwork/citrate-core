@@ -14,6 +14,13 @@
 #   no-sweep      like good, but does not stop an earlier run's orphaned sidecars at start
 #   dup-no-restart  starts a second citrate sidecar and restarts none: killing one citrate
 #                 leaves the other running, which must not count as a restart
+#   node-never    like good, but never starts the citrate sidecar (#772: "never spawned")
+#   node-exits    like good, but its citrate sidecar runs alone for 3 s, exits, and is not
+#                 restarted (ipfs and mem-mcp start after it is gone);
+#                 it writes a line to the app's sidecar log first (#772: "exited early"), as the
+#                 real supervisor logs to <XDG_DATA_HOME>/ai.citrate.core/logs/sidecars/citrate.log
+#   lock-held     (LQ-WP14) never starts citrate; a child holds the node's db/LOCK open: the
+#                 harness must name the holder
 set -u
 BIN="$(cd "$(dirname "$0")" && pwd)"
 MODE="$(cat "$BIN/../lib/citrate-core-fake/mode" 2>/dev/null || echo good)"
@@ -38,7 +45,16 @@ sweep() {
   done
 }
 
-spawn() { "$BIN/$1" 100000 </dev/null >/dev/null 2>&1 & PIDS[$1]=$!; }
+spawn() {
+  [ "$MODE" = node-never ] && [ "$1" = citrate ] && return 0
+  if [ "$MODE" = node-exits ] && [ "$1" = citrate ]; then
+    local d="${XDG_DATA_HOME:-$HOME/.local/share}/ai.citrate.core/logs/sidecars"
+    mkdir -p "$d" && echo "fake-app: citrate exited with status 3 (self-test node-exits)" >>"$d/citrate.log"
+    "$BIN/$1" 3 </dev/null >/dev/null 2>&1 & PIDS[$1]=$!
+    return 0
+  fi
+  "$BIN/$1" 100000 </dev/null >/dev/null 2>&1 & PIDS[$1]=$!
+}
 
 stop_all() {
   local s
@@ -55,7 +71,21 @@ stop_all() {
 
 [ "$MODE" = no-sweep ] || sweep
 trap stop_all TERM INT
-for s in "${SIDECARS[@]}"; do spawn "$s"; done
+if [ "$MODE" = lock-held ]; then
+  D="${XDG_DATA_HOME:-$HOME/.local/share}/citrate-core-fake"
+  mkdir -p "$D/logs/sidecars" "$D/db"
+  echo "citrate: IO error: lock $D/db/LOCK: Resource temporarily unavailable" >>"$D/logs/sidecars/citrate.log"
+  ( exec 9>>"$D/db/LOCK"; exec sleep 100000 ) </dev/null >/dev/null 2>&1 &
+  PIDS[lock]=$!
+  SIDECARS=(ipfs mem-mcp lock)
+  spawn ipfs; spawn mem-mcp
+elif [ "$MODE" = node-exits ]; then
+  # citrate first, alone for its 3 s, and the others only after it has exited: the harness's 1 s
+  # ticks then see citrate while the required set is incomplete, and never see all three together.
+  spawn citrate; sleep 4; spawn ipfs; spawn mem-mcp
+else
+  for s in "${SIDECARS[@]}"; do spawn "$s"; done
+fi
 if [ "$MODE" = dup-no-restart ]; then
   "$BIN/citrate" 100000 </dev/null >/dev/null 2>&1 &
   EXTRA=$!
@@ -65,7 +95,7 @@ while :; do
   wait -n 2>/dev/null
   for s in "${SIDECARS[@]}"; do
     if ! kill -0 "${PIDS[$s]}" 2>/dev/null; then
-      case "$MODE" in no-restart|dup-no-restart) ;; *) spawn "$s" ;; esac
+      case "$MODE" in no-restart|dup-no-restart) ;; node-never|node-exits) [ "$s" = citrate ] || spawn "$s" ;; *) spawn "$s" ;; esac
     fi
   done
   sleep 0.2

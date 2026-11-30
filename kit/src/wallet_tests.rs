@@ -1336,9 +1336,11 @@ fn wallet_key_material_is_reachable_only_through_the_key_module() {
         // validator.rs: the block proposer key.
         ("src-tauri/src/validator.rs", "SigningKey::from", 2),
         ("src-tauri/src/validator.rs", ".sign(", 1),
-        // fleet_pairing.rs: the fleet pairing key.
+        // fleet_pairing.rs: the fleet pairing key (never the wallet key). `.sign(`: the link, the
+        // join reply, (L7-WP12, #1287) the pairing session transcript, and (L7-WP12b, #1331) the
+        // per-link 32-byte pairing secret, derived from a signature over its domain and nonce.
         ("src-tauri/src/fleet_pairing.rs", "SigningKey::from", 1),
-        ("src-tauri/src/fleet_pairing.rs", ".sign(", 2),
+        ("src-tauri/src/fleet_pairing.rs", ".sign(", 4),
         // recovery_kit.rs: renders the node storage keys as words; not the wallet entropy.
         ("src-tauri/src/recovery_kit.rs", "from_entropy(", 1),
         // supervisor.rs: the two reviewed libc `kill` calls (SAFETY notes inline).

@@ -17,3 +17,5 @@ pub(crate) mod webhooks;
 pub(crate) mod connectors;
 #[cfg(test)]
 mod connectors_tests;
+// L6-WP16b: the LinkedIn social assertion the identity relay signs, verified before a link.
+pub(crate) mod social_assertion;

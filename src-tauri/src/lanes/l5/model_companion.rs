@@ -157,6 +157,31 @@ pub fn status_of(dir: &Path, base_file: &str, served: Option<&Path>) -> Companio
     }
 }
 
+/// L5-WP07 part b: before a start, set the selected base's projector when it is verified and its
+/// bytes match the pin (never fails the start; nothing is set otherwise).
+pub fn reapply_before_start(app: &tauri::AppHandle) {
+    use tauri::Manager;
+    let (Some(st), Ok(data)) = (
+        app.try_state::<crate::serve::ServeState>(),
+        app.path().app_data_dir(),
+    ) else {
+        return;
+    };
+    reapply_into(&st.0, &data.join("models"));
+}
+
+/// The body of [`reapply_before_start`] over an explicit server manager and models folder: only
+/// while stopped and with no projector set, bound to the base it was checked for.
+pub fn reapply_into(serve: &crate::serve::LlamaServerManager, models: &Path) {
+    if serve.is_running() || serve.mmproj().is_some() {
+        return;
+    }
+    let base = serve.current_model_file();
+    if let Some(path) = launch_companion(&companion_dir(models), &base) {
+        let _ = serve.set_mmproj_for_model(path, &base);
+    }
+}
+
 fn selected(app: &tauri::AppHandle) -> Result<(PathBuf, String, Option<PathBuf>), String> {
     use tauri::Manager;
     let st = app
