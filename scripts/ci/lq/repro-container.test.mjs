@@ -26,6 +26,19 @@ describe("the container recipe pins everything that compiles", () => {
     expect(recipe()).toContain("snapshot.ubuntu.com/ubuntu-ports/${SNAPSHOT}");
     expect(recipe()).not.toMatch(/archive\.ubuntu\.com|ports\.ubuntu\.com/);
   });
+  it("reaches the snapshot over https once only the CA bundle is installed (the snapshot host redirects http to https; CI run on af35f2c8)", () => {
+    const t = recipe();
+    expect(t).toContain("https://snapshot.ubuntu.com/ubuntu/${SNAPSHOT}");
+    expect(t).not.toMatch(/http:\/\/snapshot\.ubuntu\.com/);
+    // ca-certificates alone comes from the base image's own sources, before they are removed;
+    // every build input comes from the snapshot after that.
+    const ca = t.indexOf("apt-get install -y --no-install-recommends ca-certificates;");
+    const rm = t.indexOf("rm -f /etc/apt/sources.list.d/ubuntu.sources");
+    const build = t.indexOf("clang-18 lld-18 llvm-18");
+    expect(ca).toBeGreaterThan(0);
+    expect(rm).toBeGreaterThan(ca);
+    expect(build).toBeGreaterThan(rm);
+  });
   it("one pinned clang for all C and C++ (CC, CXX, AR, RANLIB)", () => {
     expect(recipe()).toMatch(/ENV CC=clang-18 CXX=clang\+\+-18 AR=llvm-ar-18 RANLIB=llvm-ranlib-18/);
     expect(recipe()).toContain("clang-18 lld-18 llvm-18 libclang-18-dev");
