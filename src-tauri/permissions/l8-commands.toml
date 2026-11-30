@@ -58,4 +58,7 @@ commands.allow = [
   "fl_collect_run",
   "fl_power_status",
   "fl_together_rounds",
+  "fl_together_plan",
+  "fl_together_consent_apply",
+  "fl_together_withdraw",
 ]
