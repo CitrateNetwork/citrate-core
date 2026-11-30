@@ -202,6 +202,8 @@ pub fn work_market() -> Option<&'static str> {
 
 /// `LoRAFactory` — the on-chain adapter library (L5-WP17, read only). Optional: `None` while the
 /// book has no entry.
+// Called by L5-WP17b's lora_factory_list (core#1453), which lands after this accessor.
+#[allow(dead_code)]
 pub fn lora_factory() -> Option<&'static str> {
     optional(&book().addresses.lora_factory)
 }
@@ -469,8 +471,15 @@ mod tests {
             .map(str::to_ascii_lowercase);
         assert_eq!(lora_factory().map(str::to_owned), want);
         if let Some(a) = lora_factory() {
-            assert!(is_address(a), "LoRAFactory is not a 20-byte 0x address: {a}");
-            assert_ne!(a, format!("0x{}", "0".repeat(40)), "LoRAFactory is the zero address");
+            assert!(
+                is_address(a),
+                "LoRAFactory is not a 20-byte 0x address: {a}"
+            );
+            assert_ne!(
+                a,
+                format!("0x{}", "0".repeat(40)),
+                "LoRAFactory is the zero address"
+            );
         }
     }
 
