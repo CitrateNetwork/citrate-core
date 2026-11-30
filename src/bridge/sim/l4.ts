@@ -24,5 +24,6 @@ export function simConversations(_host: SimHost): ConversationsDomain {
     mediaPut: () => Promise.reject(new Unavailable("conversations", "mediaPut", NO_MEDIA_STORE)),
     mediaGet: () => Promise.reject(new Unavailable("conversations", "mediaGet", NO_MEDIA_STORE)),
     mediaDelete: () => Promise.reject(new Unavailable("conversations", "mediaDelete", NO_MEDIA_STORE)),
+    mediaPick: () => Promise.reject(new Unavailable("conversations", "mediaPick", NO_MEDIA_STORE)),
   };
 }

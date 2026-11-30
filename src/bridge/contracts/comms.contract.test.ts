@@ -125,3 +125,30 @@ describe("L4-WP18 bridge contract: sealed media intake", () => {
     }
   });
 });
+
+// L4-WP18e: the "Add files" picker opens from Rust (`media_pick`, #1355), so media intake reads only
+// paths Rust recorded; the webview never builds a path itself. The preview has no file picker.
+describe("L4-WP18e bridge contract: the picker opens from Rust", () => {
+  it("tauri_media_pick_invokes_the_rust_picker", async () => {
+    const calls: Array<[string, unknown]> = [];
+    vi.resetModules();
+    vi.doMock("../tauri/invoke", () => ({
+      invoke: async (cmd: string, args: unknown) => {
+        calls.push([cmd, args]);
+        return ["/home/m/a.png"];
+      },
+    }));
+    const { tauriConversations } = await import("../tauri/l4");
+    expect(await tauriConversations.mediaPick()).toEqual(["/home/m/a.png"]);
+    expect(calls).toEqual([["media_pick", undefined]]);
+    vi.doUnmock("../tauri/invoke");
+    vi.resetModules();
+  });
+
+  it("sim_has_no_picker_and_says_so", async () => {
+    const { simConversations } = await import("../sim/l4");
+    const { isUnavailable } = await import("../types");
+    const err = await simConversations({} as never).mediaPick().then(() => null, (e: unknown) => e);
+    expect(isUnavailable(err)).toBe(true);
+  });
+});
