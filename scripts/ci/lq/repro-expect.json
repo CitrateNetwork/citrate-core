@@ -1,0 +1,14 @@
+{
+  "$comment": "LQ reproducible builds: what two clean builds in two different build roots (scripts/check-reproducible.sh, the release recipe) give per target on main today. lq-repro.yml (pull_request) fails when a result differs from this file. An expectation only moves from differs to same (a ratchet); the nightly and release runs (--strict) require same everywhere. Root causes and evidence: citrate-swarm REPRO_BUILDS_0.6.0.md; core #1068.",
+  "version": 1,
+  "targets": {
+    "x86_64-unknown-linux-gnu": {
+      "citrate-node": "differs",
+      "node-agent": "differs",
+      "mem-mcp": "differs",
+      "comms-member-daemon": "differs",
+      "cluster-daemon": "differs",
+      "hermes-sidecar": "differs"
+    }
+  }
+}
