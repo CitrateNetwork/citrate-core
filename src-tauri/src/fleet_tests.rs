@@ -1459,6 +1459,7 @@ fn a_running_pairing_server_is_not_started_twice() {
         port,
     );
     assert_eq!(again, Ok(false));
+}
 
 #[test]
 fn a_hello_for_a_link_that_is_not_open_gets_no_session() {
