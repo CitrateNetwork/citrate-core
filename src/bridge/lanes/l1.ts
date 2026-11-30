@@ -69,4 +69,11 @@ export interface AcpDomain {
   /** L1-WP17b `hermes_serving_window`. Data source: the running llama-server's plan in core
    *  (`ServeState::ctx_size`), the same window `hermes_session_open` sends as `contextTokens`. */
   servingWindow(): Promise<ServingWindow>;
+  /** L1-WP20c `agent_avatar_save`: keep the member's agent picture (base64 of a PNG, JPEG or WebP,
+   *  at most 1 MB; core checks it again) as `<app data>/agent/avatar/<sha256>`. Resolves with the
+   *  lowercase sha256 name the profile stores. Data source: the member's own picture. */
+  avatarSave(dataBase64: string): Promise<string>;
+  /** L1-WP20c `agent_avatar_read`: a kept picture as a `data:` URL for an `<img>`; rejects a name
+   *  that is not a sha256 or a file changed on disk. Data source: `<app data>/agent/avatar`. */
+  avatarRead(sha256: string): Promise<string>;
 }

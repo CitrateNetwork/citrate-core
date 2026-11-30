@@ -80,6 +80,9 @@ macro_rules! v60_commands_l1 {
             hermes::agent_auth::agent_runtime_remove,
             // L1-WP17b: the local server's serving window, for the compact Hermes prompt.
             lanes::l1::serving_window::hermes_serving_window,
+            // L1-WP20c: the member's agent avatar files (`<app data>/agent/avatar/<sha256>`).
+            lanes::l1::agent_avatar::agent_avatar_save,
+            lanes::l1::agent_avatar::agent_avatar_read,
         ])
     };
 }
