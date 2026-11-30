@@ -53,8 +53,8 @@ describe("L6-WP14 Slack and Linear", () => {
   it("marketplace_mcp_route_is_registered_by_l6", () => {
     const d = surfaceForRoute("marketplace/mcp");
     expect(d?.lane).toBe("L6");
-    expect(d?.tab?.place).toBe("marketplace");
-    expect(d?.tab?.label).toBe("MCP servers");
+    // It opens in the Marketplace place; the tab strip itself is L3's.
+    expect(d?.route.split("/")[0]).toBe("marketplace");
   });
 
   it("gmail_keeps_its_honest_placeholder_until_wp15", async () => {

@@ -14,7 +14,8 @@
 //     (marketplace/agentTools.ts); this build has no gateway, so no row claims one.
 //     The member's own servers are added in the one editor, Hermes › Controls › MCP.
 //   • Foundational models — routes to the real Models + Settings surfaces (no duplicate wiring).
-//   • SaaS tools — NOT WIRED; disabled rows that say so (no connector in this build).
+//   • SaaS tools — Linear opens its Marketplace entry (its own MCP server, L6-WP14); Gmail is a
+//     disabled row that says so until L6-WP15; Slack has no verified connector, so no row.
 //   • Webhooks — L6-WP17a: endpoints saved by core with keychain signing secrets
 //     (marketplace/WebhooksSection.tsx); events are not sent until WP17b, and the section says so.
 //
@@ -42,9 +43,11 @@ const MCP_LABEL: Record<string, { name: string; scope: string }> = {
   notion: { name: "Notion", scope: "pages and databases" },
 };
 
+// L6-WP14: Slack and Linear are not placeholders. Linear connects through its own MCP server (a
+// pinned, verified brand row), so its row opens Marketplace › MCP servers. Slack's MCP server needs
+// a publisher approval first (L6-WP07 matrix), so Slack has no row until a verified connector
+// exists. Gmail stays an honest placeholder until L6-WP15.
 const SAAS: { id: string; name: string; scope: string }[] = [
-  { id: "slack", name: "Slack", scope: "post + read in channels your agent joins" },
-  { id: "linear", name: "Linear", scope: "issues + cycles — read + create" },
   { id: "gmail", name: "Gmail", scope: "read + draft (never send without approval)" },
 ];
 
@@ -297,6 +300,13 @@ export function Connections({ store }: SurfaceProps) {
         <div className="surface" style={{ display: "flex", flexDirection: "column" }}>
           <div data-testid="saas-google-note" style={{ padding: "12px 16px", borderBottom: "1px solid var(--line-1)", fontSize: 12, color: "var(--tx-2)", lineHeight: 1.5 }}>
             Google Calendar and Google Sheets connect in Settings, Connections. They stay off until this build has a Google OAuth client id.
+          </div>
+          <div data-saas-row="linear" style={{ display: "flex", alignItems: "center", gap: 12, padding: "12px 16px", borderBottom: "1px solid var(--line-1)" }}>
+            <span style={{ flex: 1, minWidth: 0 }}>
+              <span style={{ display: "block", fontSize: 13, fontWeight: 500 }}>Linear</span>
+              <span className="mono" style={{ display: "block", fontSize: 10, color: "var(--tx-3)", marginTop: 2 }}>issues, projects and comments, read-only, through Linear's own MCP server</span>
+            </span>
+            <a href="#/marketplace/mcp" data-testid="saas-linear-marketplace" onClick={(e) => { e.preventDefault(); store.go("marketplace/mcp"); }} className="mono" style={{ fontSize: 10.5, color: "var(--accent-text)", textDecoration: "none" }}>Add it in Marketplace › MCP servers →</a>
           </div>
           {SAAS.map((sa) => (
             <div key={sa.id} style={{ display: "flex", alignItems: "center", gap: 12, padding: "12px 16px", borderBottom: "1px solid var(--line-1)" }}>
