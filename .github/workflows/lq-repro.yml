@@ -1,0 +1,154 @@
+# created: 2026-11-30 | branch: feat/v60-lq-wp08f-repro-builds
+# author: Larry Klosowski (LQ lane, reproducible builds; Claude Opus 5.5)
+# status: active
+#
+# lq / repro (owner priority 2026-11-30: "the same hashes across builds"): every cargo sidecar in
+# release/components.json is built twice from clean, in two DIFFERENT build roots, with the release
+# recipe (scripts/check-reproducible.sh -> scripts/build-component.sh --print-digest, toolchain
+# 1.96.0, --locked), and the two sha256 are compared. On a difference the two kept target dirs are
+# compared artifact by artifact (scripts/ci/lq/repro.mjs compare), so the summary names the
+# earliest nondeterministic input (an rlib, a build-script output) instead of only the binary.
+#
+# Verdicts (scripts/ci/lq/repro.mjs judge):
+#   pull_request: each result must equal scripts/ci/lq/repro-expect.json, what main gives today. A
+#     component that stops reproducing fails; one that starts reproducing fails until its line says
+#     "same" (a ratchet; it never goes back).
+#   schedule, workflow_dispatch (strict defaults to true): "same" for every component, whatever the
+#     file says. Today's main is RED here (citrate-node: vendored OpenSSL embeds the build time and
+#     halo2curves 0.9.0 codegen is nondeterministic; the sidecars embed their build root).
+#
+# Untrusted input: the head supplies only data (components.json, the scripts it changes run with a
+# read-only token and no secret). Every source repo is public, so nothing is cloned with a token.
+# Inputs reach scripts only through env and are shape-checked.
+name: lq-repro
+
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/lq-repro.yml"
+      - "scripts/ci/lq/repro.mjs"
+      - "scripts/ci/lq/repro-expect.json"
+      - "release/components.json"
+      - "scripts/build-component.sh"
+      - "scripts/build-sidecar.sh"
+      - "scripts/check-reproducible.sh"
+  schedule:
+    - cron: "17 5 * * *"
+  workflow_dispatch:
+    inputs:
+      strict:
+        description: "require the same bytes for every component (ignore repro-expect.json)"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: lq-repro-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-twice:
+    name: lq / repro ${{ matrix.component }} (x86_64-unknown-linux-gnu)
+    runs-on: ubuntu-22.04
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        component: [citrate-node, node-agent, mem-mcp, comms-member-daemon, cluster-daemon, hermes-sidecar]
+    env:
+      COMPONENT: ${{ matrix.component }}
+      TARGET: x86_64-unknown-linux-gnu
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Linux build packages (as release.yml and sidecar-pins.yml)
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y libssl-dev pkg-config clang libclang-dev cmake protobuf-compiler
+
+      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
+        with:
+          toolchain: "1.96.0"
+          targets: x86_64-unknown-linux-gnu
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+
+      - name: Clone the pinned source (public; full clone, the build script takes the rev from it)
+        run: |
+          set -euo pipefail
+          repo="$(node scripts/component-pins.mjs field "$COMPONENT" source.repo)"
+          checkout="$(node scripts/component-pins.mjs field "$COMPONENT" source.checkout)"
+          [[ "$repo" =~ ^CitrateNetwork/[A-Za-z0-9._-]+$ ]] || { echo "::error::source repo '$repo' is not a CitrateNetwork repo"; exit 1; }
+          [[ "$checkout" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "::error::checkout '$checkout' is not a directory name"; exit 1; }
+          git clone --quiet "https://github.com/$repo.git" "../$checkout"
+          echo "CHECKOUT=$checkout" >> "$GITHUB_ENV"
+
+      - name: Build twice in two build roots (scripts/check-reproducible.sh --keep)
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          export TMPDIR="$RUNNER_TEMP"
+          set +e
+          scripts/check-reproducible.sh "$COMPONENT" --checkout "../$CHECKOUT" --target "$TARGET" --keep 2>&1 | tee out/check.log
+          set -e
+          a="$(sed -nE 's/^  build root A: ([0-9a-f]{64})$/\1/p' out/check.log)"
+          b="$(sed -nE 's/^  build root B: ([0-9a-f]{64})$/\1/p' out/check.log)"
+          same="$(sed -nE "s/^reproducible: $COMPONENT $TARGET ([0-9a-f]{64})$/\1/p" out/check.log)"
+          if [ -n "$same" ]; then
+            echo "$COMPONENT same $same $same" > "out/result-$COMPONENT.txt"
+          elif [ -n "$a" ] && [ -n "$b" ]; then
+            echo "$COMPONENT differs $a $b" > "out/result-$COMPONENT.txt"
+            # The kept roots (mktemp under TMPDIR): compare the two target dirs artifact by artifact.
+            ta="$(ls -d "$RUNNER_TEMP"/repro-a.*/cb/*/target)"; tb="$(ls -d "$RUNNER_TEMP"/repro-second-root.*/cb/*/target)"
+            node scripts/ci/lq/repro.mjs compare "$ta" "$tb" > "out/compare-$COMPONENT.txt" || true
+          else
+            echo "::error::$COMPONENT: the build did not finish (see out/check.log)"; exit 1
+          fi
+          {
+            echo "### $COMPONENT ($TARGET)"
+            echo '```'
+            cat "out/result-$COMPONENT.txt"
+            [ -f "out/compare-$COMPONENT.txt" ] && head -n 40 "out/compare-$COMPONENT.txt"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          rm -rf "$RUNNER_TEMP"/repro-*
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: lq-repro-${{ matrix.component }}
+          path: out
+          if-no-files-found: warn
+          retention-days: 14
+
+  judge:
+    name: lq / repro
+    needs: build-twice
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: lq-repro-*
+          path: results
+      - name: Judge the results
+        env:
+          EVENT: ${{ github.event_name }}
+          STRICT_IN: ${{ github.event.inputs.strict }}
+        run: |
+          set -euo pipefail
+          cat results/*/result-*.txt > all.txt || { echo "::error::no build produced a result"; exit 1; }
+          strict=()
+          if [ "$EVENT" = schedule ] || { [ "$EVENT" = workflow_dispatch ] && [ "$STRICT_IN" != false ]; }; then strict=(--strict); fi
+          node scripts/ci/lq/repro.mjs judge --expect scripts/ci/lq/repro-expect.json --target x86_64-unknown-linux-gnu --results all.txt ${strict[@]+"${strict[@]}"} | tee -a "$GITHUB_STEP_SUMMARY"
