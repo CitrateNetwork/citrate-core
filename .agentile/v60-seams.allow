@@ -81,6 +81,18 @@ l0-wp10d fixtures/pqc/groups-history-v2/g-c9a1f00d5eed0b0e6a7a11ce0f0fa11d5ea1ed
 l0-wp10d fixtures/pqc/groups-history-v2/keyring-record.hex
 l0-wp10d fixtures/pqc/groups-history-v2/x-wing-public-key.sha256
 
+# L0-WP10h PQ-at-rest seal, part 3 for lane L9 (L9-WP14 3/4, was core #1259; owner PQ-parity rule):
+# the L8 FL work-settings store (fl_work.rs) seals through lanes/l9/pqc_seal.rs; new writes are CPE-1
+# (X-Wing) and its v1 files still open. L9's own module, seal and test edits and the fl-work-v1
+# fixtures ride along because this branch is L0's. The commits are L9's, unchanged.
+l0-wp10h src-tauri/src/fl_work.rs
+l0-wp10h src-tauri/src/lanes/l9/mod.rs
+l0-wp10h src-tauri/src/lanes/l9/pqc_seal.rs
+l0-wp10h src-tauri/src/lanes/l9/pqc_seal_tests.rs
+l0-wp10h fixtures/pqc/fl-work-v1/README.md
+l0-wp10h fixtures/pqc/fl-work-v1/keyring-record.hex
+l0-wp10h fixtures/pqc/fl-work-v1/terms.sealed
+
 # L0-WP01d components mount point for lane L6 (lanes/L6_CONNECTIONS_MARKETPLACE.md 2: L6 owns
 # components/src/mcp_subregistry.rs, but the `pub mod` line that mounts it is in L2's lib.rs).
 # One line in lib.rs and the L6 module file as an empty registration point; L6-WP08a (#848) fills it.
