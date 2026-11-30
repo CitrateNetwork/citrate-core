@@ -29,7 +29,7 @@ function jobs(text) {
 const J = jobs(wf);
 const NAMES = ["release-macos-arm", "release-linux-aarch64"];
 // LQ-WP15: the jobs that accept a build job's own packages (reusable linux-native-acceptance.yml).
-const ACCEPTANCE = ["acceptance-linux-aarch64"];
+const ACCEPTANCE = ["acceptance-linux-aarch64", "acceptance-macos", "acceptance-macos-smoke"];
 const stepName = (s) => (/name: (.*)/.exec(s) || [])[1] || s.split("\n")[0].trim();
 const SIGNING = /secrets\.(TAURI_SIGNING|APPLE_|KEYCHAIN|OP_SERVICE_ACCOUNT_TOKEN)|steps\.op\.outputs\./;
 const CHECKOUT_REF = "ref: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run != true && format('refs/tags/{0}', inputs.tag) || github.ref }}";
@@ -256,6 +256,90 @@ describe("acceptance-linux-aarch64: packaged acceptance on this run's own Linux 
     expect(records).toBeGreaterThan(real);
     expect(b.slice(real, records)).toMatch(/K1L_KEEP: "1"/);
     expect(b).toContain("scripts/ci/linux-native-acceptance/first-launch-records.sh --self-test");
+  });
+});
+
+// LQ-WP15 (2026-11-30): a signed release run's own DMG goes through macos-acceptance (full mode) in
+// the same run. Dry runs are unsigned and the harness requires Developer ID + Gatekeeper + staple in
+// full mode, so this job runs only when the macOS job signed (never in a dry run).
+describe("acceptance-macos: macos-acceptance on this release run's own signed DMG", () => {
+  const text = () => J["acceptance-macos"];
+  const mac = fs.readFileSync(path.join(repo, ".github", "workflows", "macos-acceptance.yml"), "utf8");
+
+  it("needs the macOS build job, calls macos-acceptance.yml, and never runs in a dry run", () => {
+    expect(text()).toMatch(/^ {4}needs: release-macos-arm\n/m);
+    expect(text()).toMatch(/^ {4}uses: \.\/\.github\/workflows\/macos-acceptance\.yml\n/m);
+    expect(text()).toContain("    if: ${{ github.event_name != 'workflow_dispatch' || inputs.dry_run != true }}\n");
+  });
+
+  it("accepts exactly the artifact the macOS job uploads, read-only", () => {
+    expect(J["release-macos-arm"]).toContain("name: citrate-core-macos-arm64-${{ env.TAG }}\n");
+    expect(/^ {6}TAG: (.*)$/m.exec(J["release-macos-arm"])[1]).toBe("${{ github.event.inputs.tag || github.ref_name }}");
+    expect(text()).toContain("      dmg_artifact: citrate-core-macos-arm64-${{ github.event.inputs.tag || github.ref_name }}\n");
+    expect(text()).toMatch(/^ {4}permissions:\n {6}contents: read\n {6}actions: read\n/m);
+    expect(text()).not.toMatch(/write|secrets|environment:/);
+  });
+
+  it("macos-acceptance.yml takes the artifact as a workflow_call input, checks it against SHA256SUMS-macos, and runs full mode", () => {
+    expect(mac).toMatch(/^ {2}workflow_call:\n {4}inputs:\n {6}dmg_artifact:\n/m);
+    const dmg = jobs(mac)["dmg"];
+    expect(dmg).toContain("inputs.dmg_artifact != '' && inputs.dmg_artifact != null");
+    expect(dmg).toMatch(/shasum -a 256 -c SHA256SUMS-macos/);
+    expect(dmg).toContain("${{ inputs.mode || 'full' }}");
+  });
+});
+
+// LQ-WP15 macOS UNSIGNED SMOKE (lead decision 2026-11-30): a dry run's unsigned DMG gets the harness's
+// --unsigned-smoke on pre-release CI. It is never the release check: dry runs only, no environment or
+// secret, its own -unsigned- artifact, and the signed acceptance-macos job never takes that artifact
+// or the smoke flag.
+describe("acceptance-macos-smoke: the unsigned smoke of a dry run's DMG (not the release check)", () => {
+  const text = () => J["acceptance-macos-smoke"];
+  const mac = fs.readFileSync(path.join(repo, ".github", "workflows", "macos-acceptance.yml"), "utf8");
+  const macSteps = () => workflowSteps(J["release-macos-arm"]);
+
+  it("runs only in a dry run, after the macOS build, through macos-acceptance.yml with unsigned_smoke", () => {
+    expect(text()).toMatch(/^ {4}needs: release-macos-arm\n/m);
+    expect(text()).toMatch(/^ {4}uses: \.\/\.github\/workflows\/macos-acceptance\.yml\n/m);
+    expect(text()).toContain("    if: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run == true }}\n");
+    expect(text()).toContain("      dmg_artifact: citrate-core-macos-arm64-unsigned-${{ github.event.inputs.tag || github.ref_name }}\n");
+    expect(text()).toContain("      unsigned_smoke: true\n");
+    expect(text()).toMatch(/^ {4}name: .*UNSIGNED SMOKE.*not the release check/m);
+  });
+
+  it("reads only: no environment, no secret, no write permission", () => {
+    expect(text()).toMatch(/^ {4}permissions:\n {6}contents: read\n {6}actions: read\n/m);
+    expect(text()).not.toMatch(/write|secrets|environment:/);
+  });
+
+  it("the signed acceptance never takes the unsigned artifact or the smoke flag", () => {
+    const code = J["acceptance-macos"].split("\n").filter((l) => !/^\s*#/.test(l)).join("\n");
+    expect(code).not.toMatch(/unsigned/);
+  });
+
+  it("the dry run uploads the unsigned DMG under its own name, after the size gate, for one day", () => {
+    const names = macSteps().map(stepName);
+    const up = macSteps().find((s) => stepName(s) === "Upload the unsigned DMG for the smoke (dry run)");
+    expect(up, "unsigned upload step").toBeDefined();
+    expect(up).toContain("if: ${{ env.DRY_RUN == 'true' }}");
+    expect(up).toContain("name: citrate-core-macos-arm64-unsigned-${{ env.TAG }}");
+    expect(up).toMatch(/retention-days: 1\n/);
+    expect(names.indexOf("Upload the unsigned DMG for the smoke (dry run)")).toBeGreaterThan(names.indexOf("Size gate (manual, size_gate input or dry run)"));
+    // The signed release files keep their own name and never carry the unsigned DMG.
+    const signedUp = macSteps().find((s) => stepName(s) === "Upload the macOS release files");
+    expect(signedUp).toContain("if: ${{ env.DRY_RUN != 'true' }}");
+    expect(signedUp.split("\n").filter((l) => !/^\s*#/.test(l)).join("\n")).not.toMatch(/unsigned/);
+  });
+
+  it("macos-acceptance.yml: unsigned_smoke defaults to false and only pairs with the unsigned artifact", () => {
+    expect(mac).toMatch(/^ {6}unsigned_smoke:\n(?: {8}.*\n)*? {8}type: boolean\n(?: {8}.*\n)*? {8}default: false\n/m);
+    const dmg = jobs(mac)["dmg"];
+    expect(dmg).toContain("Smoke mode and artifact agree");
+    expect(dmg).toContain("citrate-core-macos-arm64-unsigned-*) unsigned_art=1 ;;");
+    expect(dmg).toContain('[ -n "$UNSIGNED_SMOKE" ] && smoke=(--unsigned-smoke)');
+    // workflow_dispatch has no smoke input: the smoke is reached only from a release.yml dry run.
+    const dispatch = mac.slice(mac.indexOf("  workflow_dispatch:"), mac.indexOf("\npermissions:"));
+    expect(dispatch).not.toMatch(/unsigned_smoke/);
   });
 });
 
