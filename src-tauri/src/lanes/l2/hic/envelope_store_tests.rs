@@ -1,0 +1,657 @@
+//! L2-WP05 part 2: the sealed envelope store (`lanes/L2_HIC_SANDBOX_DEPLOY.md` WP05 RED list:
+//! `ops_and_wall_time_are_consumed_write_ahead`, `exhaustion_escalates_to_hic1`,
+//! `edited_file_fails_closed_to_no_envelope`, `revoke_is_immediate`).
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use super::action::{ActionClass, ActionCost, ActionRequest, ActionScope, Harness};
+use super::engine::{AllowBasis, ApprovalRoute, Decision, DecisionRecorder, HicEngine};
+use super::envelope::{EnvelopeTerms, GrantedRoot, SpendCaps};
+use super::envelope_store::*;
+use super::level::HicLevel;
+use super::store::{ChangeRecorder, LevelStore};
+use super::store_tests::tmp;
+use crate::ai::{AiError, AiKeyring};
+use crate::hic_records::{HicEvent, HicOutbox};
+use crate::provider_fixtures_tests::MemKeyring;
+
+const NOW: u64 = 1_800_000_000_000;
+const HOUR: u64 = 3_600_000;
+const WORK: &str = "/home/m/work";
+
+/// Keeps what it was given (or refuses everything). Every field but the kind must pass today's
+/// outbox rules (the kinds are new; the L0 seam adds them).
+#[derive(Default)]
+struct Rec {
+    events: Mutex<Vec<HicEvent>>,
+    fail: bool,
+}
+
+impl Rec {
+    fn kinds(&self) -> Vec<String> {
+        let ev = self.events.lock().unwrap_or_else(|e| e.into_inner());
+        ev.iter().map(|e| e.kind.clone()).collect()
+    }
+}
+
+impl ChangeRecorder for Rec {
+    fn record(&self, ev: HicEvent, _: u64) -> Result<(), String> {
+        if self.fail {
+            return Err("the outbox is full".into());
+        }
+        crate::hic_records::validate(&HicEvent {
+            kind: "faucet.topup".into(),
+            ..ev.clone()
+        })?;
+        self.events
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(ev);
+        Ok(())
+    }
+}
+
+fn grants() -> Vec<GrantedRoot> {
+    vec![GrantedRoot {
+        root: PathBuf::from(WORK),
+        write: true,
+    }]
+}
+
+fn terms(max_ops: u32) -> EnvelopeTerms {
+    EnvelopeTerms {
+        action_classes: vec!["FsWrite".into(), "ShellExec".into()],
+        scope_roots: vec![format!("{WORK}/lemon")],
+        max_ops,
+        max_wall_ms: 1_000,
+        expires_at_ms: NOW + HOUR,
+        model_spend_micro_usd: 0,
+        faucet: false,
+    }
+}
+
+fn granted(
+    dir: &Path,
+    kr: &Arc<MemKeyring>,
+    session: Option<&str>,
+    max_ops: u32,
+) -> (EnvelopeStore, String) {
+    let s = EnvelopeStore::open(dir, kr.clone());
+    let e = s
+        .grant(&terms(max_ops), session, &grants(), 0, NOW, &Rec::default())
+        .expect("grant");
+    (s, e.id)
+}
+
+struct Allowed;
+
+impl DecisionRecorder for Allowed {
+    fn record_allow(
+        &self,
+        _: &ActionRequest,
+        _: HicLevel,
+        _: &AllowBasis,
+        _: u64,
+    ) -> Result<String, String> {
+        Ok("rec".into())
+    }
+}
+
+fn req(session: &str, wall_ms: u64) -> ActionRequest {
+    ActionRequest {
+        session_id: session.into(),
+        agent_id: "agent-a".into(),
+        harness: Harness::Hermes,
+        class: ActionClass::ShellExec,
+        scope: ActionScope {
+            path: Some(PathBuf::from(format!("{WORK}/lemon"))),
+            ..Default::default()
+        },
+        cost: ActionCost {
+            ops: 1,
+            wall_ms,
+            ..Default::default()
+        },
+        tainted: false,
+        in_sandbox: false,
+        summary: "cargo fmt".into(),
+    }
+}
+
+fn fail_write(_: &Path, _: &[u8]) -> std::io::Result<()> {
+    Err(std::io::Error::other("disk full"))
+}
+
+/// An engine over a level store with `s1` at HIC-2 and the envelope store in `dir`.
+fn engine(dir: &Path, kr: &Arc<MemKeyring>) -> HicEngine {
+    let levels = LevelStore::new(dir);
+    let rec = super::store_tests::Rec::default();
+    let c = levels.lower_prepare("s1", "2", NOW).expect("prepare");
+    levels.lower_confirm(&c.id, NOW, &rec).expect("confirm");
+    let policy = HicPolicy {
+        levels,
+        envelopes: EnvelopeStore::open(dir, kr.clone()),
+        recorder: Box::new(Rec::default()),
+    };
+    HicEngine::new(Box::new(policy), Box::new(Allowed))
+}
+
+#[test]
+fn ops_and_wall_time_are_consumed_write_ahead() {
+    let (dir, kr) = (tmp("env-wa"), Arc::new(MemKeyring::default()));
+    let (s, id) = granted(&dir, &kr, Some("s1"), 3);
+    let rec = Rec::default();
+    assert_eq!(
+        s.consume(&req("s1", 400), &id, &SpendCaps::default(), NOW + 1, &rec),
+        Ok(2)
+    );
+    assert_eq!(rec.kinds(), vec![KIND_USED]);
+    // Durable before the effect: a fresh store over the same file sees the use.
+    let e = EnvelopeStore::open(&dir, kr.clone())
+        .envelope_for("s1", NOW + 2)
+        .expect("envelope");
+    assert_eq!((e.ops_used, e.wall_used_ms), (1, 400));
+    // Wall time is a bound too: 400 + 700 > 1000.
+    assert!(s
+        .consume(&req("s1", 700), &id, &SpendCaps::default(), NOW + 3, &rec)
+        .is_err());
+    // A use that cannot be written, or recorded, uses nothing.
+    let broken = EnvelopeStore::open(&dir, kr.clone()).with_write(fail_write);
+    assert!(broken
+        .consume(&req("s1", 100), &id, &SpendCaps::default(), NOW + 4, &rec)
+        .is_err());
+    let failing = Rec {
+        fail: true,
+        ..Rec::default()
+    };
+    assert!(s
+        .consume(
+            &req("s1", 100),
+            &id,
+            &SpendCaps::default(),
+            NOW + 5,
+            &failing
+        )
+        .is_err());
+    let e = s.envelope_for("s1", NOW + 6).expect("envelope");
+    assert_eq!((e.ops_used, e.wall_used_ms), (1, 400));
+}
+
+#[test]
+fn exhaustion_escalates_to_hic1() {
+    let (dir, kr) = (tmp("env-ex"), Arc::new(MemKeyring::default()));
+    granted(&dir, &kr, None, 2);
+    let eng = engine(&dir, &kr);
+    for left in [1, 0] {
+        match eng.decide(&req("s1", 10), NOW + 10) {
+            Decision::Allow {
+                basis: AllowBasis::Envelope { remaining, .. },
+                ..
+            } => assert_eq!(remaining, left),
+            other => panic!("expected an envelope allow, got {other:?}"),
+        }
+    }
+    assert!(matches!(
+        eng.decide(&req("s1", 10), NOW + 20),
+        Decision::Ask {
+            route: ApprovalRoute::ControlDecision,
+            ..
+        }
+    ));
+    // Outside the scope root asks as well, with budget or not.
+    let mut outside = req("s1", 0);
+    outside.scope.path = Some(PathBuf::from("/etc"));
+    assert!(matches!(
+        eng.decide(&outside, NOW + 21),
+        Decision::Ask { .. }
+    ));
+}
+
+#[test]
+fn edited_file_fails_closed_to_no_envelope() {
+    let (dir, kr) = (tmp("env-edit"), Arc::new(MemKeyring::default()));
+    let (s, id) = granted(&dir, &kr, Some("s1"), 3);
+    let raw = std::fs::read_to_string(s.file()).expect("read");
+    std::fs::write(
+        s.file(),
+        raw.replace(r#"\"maxOps\":3"#, r#"\"maxOps\":3000"#),
+    )
+    .expect("edit");
+    assert_ne!(
+        std::fs::read_to_string(s.file()).expect("read"),
+        raw,
+        "the edit landed"
+    );
+    assert!(s.envelope_for("s1", NOW + 1).is_none());
+    assert!(s.list(NOW + 1).is_err());
+    let caps = SpendCaps::default();
+    let one = req("s1", 1);
+    assert!(s
+        .consume(&one, &id, &caps, NOW + 1, &Rec::default())
+        .is_err());
+    assert!(matches!(
+        engine(&dir, &kr).decide(&one, NOW + 1),
+        Decision::Ask { .. }
+    ));
+    // An unsealed document is not trusted either.
+    let plain = r#"{"version":1,"envelopes":[]}"#;
+    std::fs::write(s.file(), plain).expect("write");
+    assert!(s.list(NOW + 1).is_err());
+    // Nor is a good file whose key is gone from the keyring.
+    std::fs::write(s.file(), &raw).expect("restore");
+    assert!(s.envelope_for("s1", NOW + 1).is_some());
+    assert!(EnvelopeStore::open(&dir, Arc::new(MemKeyring::default()))
+        .envelope_for("s1", NOW + 1)
+        .is_none());
+    // A keyring that cannot be read holds nothing and grants nothing.
+    let down = EnvelopeStore::open(&dir, Arc::new(MemKeyring::failing()));
+    assert!(down.envelope_for("s1", NOW + 1).is_none());
+    assert!(down
+        .grant(&terms(3), None, &grants(), 0, NOW, &Rec::default())
+        .is_err());
+    // A new grant over a damaged file keeps the damaged file aside.
+    std::fs::write(s.file(), plain).expect("write");
+    s.grant(
+        &terms(3),
+        Some("s1"),
+        &grants(),
+        0,
+        NOW + 2,
+        &Rec::default(),
+    )
+    .expect("grant");
+    assert!(dir
+        .join(format!("{ENVELOPES_FILE}.corrupt-{}", NOW + 2))
+        .exists());
+    assert_eq!(s.list(NOW + 3).expect("list").len(), 1);
+}
+
+#[test]
+fn revoke_is_immediate() {
+    let (dir, kr) = (tmp("env-rv"), Arc::new(MemKeyring::default()));
+    let (s, id) = granted(&dir, &kr, None, 50);
+    assert!(s.envelope_for("s1", NOW + 1).is_some());
+    let eng = engine(&dir, &kr);
+    assert!(matches!(
+        eng.decide(&req("s1", 1), NOW + 1),
+        Decision::Allow { .. }
+    ));
+    // Never refused for a record: the revoke holds and the record error is reported.
+    let (left, err) = s
+        .revoke(
+            &id,
+            NOW + 2,
+            &Rec {
+                fail: true,
+                ..Rec::default()
+            },
+        )
+        .expect("revoke");
+    assert!(left.is_empty() && err.is_some());
+    assert!(s.envelope_for("s1", NOW + 2).is_none());
+    assert!(matches!(
+        eng.decide(&req("s1", 1), NOW + 2),
+        Decision::Ask { .. }
+    ));
+    assert!(s.revoke(&id, NOW + 3, &Rec::default()).is_err());
+    let (_, id) = granted(&dir, &kr, Some("s1"), 5);
+    let rec = Rec::default();
+    let (left, err) = s.revoke(&id, NOW + 4, &rec).expect("revoke");
+    assert!(left.is_empty() && err.is_none());
+    assert_eq!(rec.kinds(), vec![KIND_REVOKED]);
+}
+
+#[test]
+fn a_session_envelope_wins_and_a_new_grant_replaces_the_old() {
+    let (dir, kr) = (tmp("env-sess"), Arc::new(MemKeyring::default()));
+    let (s, default_id) = granted(&dir, &kr, None, 5);
+    let rec = Rec::default();
+    let own = s
+        .grant(&terms(7), Some("s1"), &grants(), 0, NOW, &rec)
+        .expect("grant");
+    assert_eq!(
+        s.envelope_for("s1", NOW + 1).map(|e| e.id),
+        Some(own.id.clone())
+    );
+    assert_eq!(
+        s.envelope_for("s2", NOW + 1).map(|e| e.id),
+        Some(default_id.clone())
+    );
+    // The default cannot be spent by s1 while it has its own.
+    let one = req("s1", 1);
+    assert!(s
+        .consume(&one, &default_id, &SpendCaps::default(), NOW + 1, &rec)
+        .is_err());
+    let again = s
+        .grant(&terms(9), Some("s1"), &grants(), 0, NOW + 2, &rec)
+        .expect("grant");
+    assert_eq!(s.list(NOW + 3).expect("list").len(), 2);
+    assert_eq!(s.envelope_for("s1", NOW + 3).map(|e| e.id), Some(again.id));
+    assert_eq!(rec.kinds(), vec![KIND_GRANTED, KIND_GRANTED]);
+    let last = rec.events.lock().unwrap_or_else(|e| e.into_inner())[1]
+        .reason
+        .clone();
+    assert!(last.starts_with(&format!("replaces {}", own.id)), "{last}");
+    // Expired envelopes cover nothing.
+    assert!(s.envelope_for("s2", NOW + HOUR).is_none());
+}
+
+#[test]
+fn invalid_terms_and_unrecorded_grants_leave_nothing() {
+    let (dir, kr) = (tmp("env-bad"), Arc::new(MemKeyring::default()));
+    let s = EnvelopeStore::open(&dir, kr.clone());
+    let mut t = terms(3);
+    t.scope_roots = vec!["/etc".into()];
+    assert!(s
+        .grant(&t, None, &grants(), 0, NOW, &Rec::default())
+        .is_err());
+    assert!(s
+        .grant(
+            &terms(3),
+            Some("bad id!"),
+            &grants(),
+            0,
+            NOW,
+            &Rec::default()
+        )
+        .is_err());
+    let failing = Rec {
+        fail: true,
+        ..Rec::default()
+    };
+    assert!(s
+        .grant(&terms(3), None, &grants(), 0, NOW, &failing)
+        .is_err());
+    assert!(!s.file().exists());
+    assert!(s.envelope_for("s1", NOW).is_none());
+}
+
+#[test]
+fn todays_outbox_refuses_the_envelope_kinds_so_grant_fails_closed() {
+    // Until the L0 seam adds the hic.envelope_* kinds to the outbox validator, a grant cannot be
+    // recorded and is refused, so no envelope is ever in force unrecorded.
+    let (dir, kr) = (tmp("env-outbox"), Arc::new(MemKeyring::default()));
+    let s = EnvelopeStore::open(&dir, kr.clone());
+    let outbox = HicOutbox::new(tmp("env-outbox-dir"));
+    assert!(s
+        .grant(&terms(3), None, &grants(), 0, NOW, &outbox)
+        .is_err());
+    assert!(s.list(NOW).expect("list").is_empty());
+}
+
+#[test]
+fn the_file_is_owner_only_and_the_key_is_in_the_keyring() {
+    let (dir, kr) = (tmp("env-mode"), Arc::new(MemKeyring::default()));
+    let (s, _) = granted(&dir, &kr, None, 3);
+    let key = kr
+        .map
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(MAC_ACCOUNT)
+        .cloned();
+    let key = key.expect("key");
+    assert_eq!(key.len(), 64);
+    let raw = std::fs::read_to_string(s.file()).expect("read");
+    assert!(!raw.contains(&key), "the key never reaches the file");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(s.file())
+            .expect("meta")
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+}
+
+#[test]
+fn todays_outbox_refuses_the_used_kind_so_use_fails_closed() {
+    // Until the L0 seam adds hic.envelope_used, a use cannot be recorded: nothing is used and the
+    // engine asks (HIC-1).
+    let (dir, kr) = (tmp("env-used-outbox"), Arc::new(MemKeyring::default()));
+    let (s, id) = granted(&dir, &kr, None, 3);
+    let outbox = HicOutbox::new(tmp("env-used-outbox-dir"));
+    let caps = SpendCaps::default();
+    assert!(s
+        .consume(&req("s1", 1), &id, &caps, NOW + 1, &outbox)
+        .is_err());
+    assert_eq!(s.envelope_for("s1", NOW + 2).map(|e| e.ops_used), Some(0));
+}
+
+fn gen_of(kr: &MemKeyring) -> Option<String> {
+    kr.map
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(GEN_ACCOUNT)
+        .cloned()
+}
+
+#[test]
+fn an_older_sealed_file_does_not_bring_back_a_revoked_envelope_or_a_spent_budget() {
+    let (dir, kr) = (tmp("env-rollback"), Arc::new(MemKeyring::default()));
+    let (s, id) = granted(&dir, &kr, None, 50);
+    let old = std::fs::read(s.file()).expect("read");
+    s.revoke(&id, NOW + 1, &Rec::default()).expect("revoke");
+    // A backup or a copy put back verifies under the same key, but it is not the latest state.
+    std::fs::write(s.file(), &old).expect("put the old file back");
+    assert!(s.envelope_for("s1", NOW + 2).is_none());
+    assert!(s.list(NOW + 2).is_err());
+    assert!(matches!(
+        engine(&dir, &kr).decide(&req("s1", 1), NOW + 2),
+        Decision::Ask { .. }
+    ));
+    // The same for a budget: putting back the file from before a use does not refund it.
+    let (dir, kr) = (tmp("env-rollback-use"), Arc::new(MemKeyring::default()));
+    let (s, id) = granted(&dir, &kr, None, 2);
+    let fresh = std::fs::read(s.file()).expect("read");
+    let caps = SpendCaps::default();
+    for at in [NOW + 1, NOW + 2] {
+        s.consume(&req("s1", 1), &id, &caps, at, &Rec::default())
+            .expect("use");
+    }
+    std::fs::write(s.file(), &fresh).expect("put the unused file back");
+    assert!(s.envelope_for("s1", NOW + 3).is_none());
+    assert!(s
+        .consume(&req("s1", 1), &id, &caps, NOW + 3, &Rec::default())
+        .is_err());
+}
+
+/// Snapshots the file and the committed generation when the record is written (what a crash at
+/// that moment leaves on disk and in the keyring).
+struct Snapshot {
+    file: PathBuf,
+    kr: Arc<MemKeyring>,
+    taken: Mutex<Option<(Vec<u8>, Option<String>)>>,
+}
+
+impl ChangeRecorder for Snapshot {
+    fn record(&self, _: HicEvent, _: u64) -> Result<(), String> {
+        let bytes = std::fs::read(&self.file).map_err(|e| e.to_string())?;
+        *self.taken.lock().unwrap_or_else(|e| e.into_inner()) = Some((bytes, gen_of(&self.kr)));
+        Ok(())
+    }
+}
+
+#[test]
+fn a_grant_interrupted_before_its_record_is_never_in_force() {
+    let (dir, kr) = (tmp("env-crash"), Arc::new(MemKeyring::default()));
+    let (s, old_id) = granted(&dir, &kr, Some("s1"), 5);
+    let snap = Snapshot {
+        file: s.file(),
+        kr: kr.clone(),
+        taken: Mutex::new(None),
+    };
+    let new = s
+        .grant(&terms(9), Some("s1"), &grants(), 0, NOW + 1, &snap)
+        .expect("grant");
+    assert_eq!(s.envelope_for("s1", NOW + 2).map(|e| e.id), Some(new.id));
+    // Crash at the record: put that state back (file and committed generation) and restart.
+    let (bytes, generation) = snap
+        .taken
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take()
+        .expect("snapshot");
+    std::fs::write(s.file(), bytes).expect("write");
+    kr.set(GEN_ACCOUNT, &generation.expect("generation"))
+        .expect("set");
+    let restarted = EnvelopeStore::open(&dir, kr.clone());
+    // The unrecorded grant is not in force and not listed; the envelope it would replace still is.
+    assert_eq!(
+        restarted.envelope_for("s1", NOW + 2).map(|e| e.id),
+        Some(old_id.clone())
+    );
+    assert_eq!(restarted.list(NOW + 2).expect("list").len(), 1);
+    // The next write drops the pending entry.
+    let again = restarted
+        .grant(
+            &terms(3),
+            Some("s1"),
+            &grants(),
+            0,
+            NOW + 3,
+            &Rec::default(),
+        )
+        .expect("grant");
+    let ids: Vec<String> = restarted
+        .list(NOW + 4)
+        .expect("list")
+        .into_iter()
+        .map(|e| e.id)
+        .collect();
+    assert_eq!(ids, vec![again.id]);
+}
+
+#[test]
+fn a_generation_the_keyring_cannot_commit_grants_nothing() {
+    let (dir, kr) = (tmp("env-gen-down"), Arc::new(MemKeyring::default()));
+    let s = EnvelopeStore::open(&dir, kr.clone());
+    *kr.fail_set_account
+        .lock()
+        .unwrap_or_else(|e| e.into_inner()) = Some(GEN_ACCOUNT.to_string());
+    assert!(s
+        .grant(&terms(3), None, &grants(), 0, NOW, &Rec::default())
+        .is_err());
+    assert!(s.envelope_for("s1", NOW + 1).is_none());
+    *kr.fail_set_account
+        .lock()
+        .unwrap_or_else(|e| e.into_inner()) = None;
+    s.grant(&terms(3), None, &grants(), 0, NOW + 2, &Rec::default())
+        .expect("grant once the keyring works");
+    assert_eq!(s.list(NOW + 3).expect("list").len(), 1);
+}
+
+/// A keyring whose first read of a missing entry is slow, so two first opens overlap.
+#[derive(Default)]
+struct SlowFirstOpen(MemKeyring);
+
+impl AiKeyring for SlowFirstOpen {
+    fn get(&self, account: &str) -> Result<Option<String>, AiError> {
+        let v = self.0.get(account)?;
+        if v.is_none() {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        Ok(v)
+    }
+    fn set(&self, account: &str, value: &str) -> Result<(), AiError> {
+        self.0.set(account, value)
+    }
+    fn delete(&self, account: &str) -> Result<(), AiError> {
+        self.0.delete(account)
+    }
+}
+
+#[test]
+fn concurrent_first_opens_agree_on_one_key() {
+    let dir = tmp("env-first-open");
+    let kr: Arc<dyn AiKeyring> = Arc::new(SlowFirstOpen::default());
+    let stores: Vec<EnvelopeStore> = (0..4)
+        .map(|_| {
+            let (dir, kr) = (dir.clone(), kr.clone());
+            std::thread::spawn(move || EnvelopeStore::open(dir, kr))
+        })
+        .collect::<Vec<_>>()
+        .into_iter()
+        .map(|h| h.join().expect("open"))
+        .collect();
+    stores[0]
+        .grant(&terms(3), None, &grants(), 0, NOW, &Rec::default())
+        .expect("grant");
+    for s in stores
+        .iter()
+        .chain([&EnvelopeStore::open(&dir, kr.clone())])
+    {
+        assert!(s.envelope_for("s1", NOW + 1).is_some());
+    }
+}
+
+thread_local! {
+    /// Writes left before `write_then_fail` starts failing (per test thread).
+    static WRITES_LEFT: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// The first `WRITES_LEFT` writes go to disk; every later one fails (a disk that fills up between
+/// a change and its rollback).
+fn write_then_fail(file: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    if WRITES_LEFT.with(|n| n.replace(n.get().saturating_sub(1))) == 0 {
+        return fail_write(file, bytes);
+    }
+    std::fs::write(file, bytes)
+}
+
+/// #1155 N3: the rollback (`put_back`) fails too. A use whose record and rollback both fail stays
+/// counted (the safe direction): the budget never comes back and nothing is widened.
+#[test]
+fn a_use_whose_record_and_rollback_both_fail_stays_counted() {
+    let (dir, kr) = (tmp("env-n3-use"), Arc::new(MemKeyring::default()));
+    let (_, id) = granted(&dir, &kr, Some("s1"), 2);
+    WRITES_LEFT.with(|n| n.set(1));
+    let s = EnvelopeStore::open(&dir, kr.clone()).with_write(write_then_fail);
+    let failing = Rec {
+        fail: true,
+        ..Rec::default()
+    };
+    let caps = SpendCaps::default();
+    let err = s
+        .consume(&req("s1", 100), &id, &caps, NOW + 1, &failing)
+        .expect_err("a use that cannot be recorded is refused");
+    assert!(err.contains("or undone"), "{err}");
+    // Restart: the use is still counted, so one operation is left, not two.
+    let fresh = EnvelopeStore::open(&dir, kr.clone());
+    let e = fresh.envelope_for("s1", NOW + 2).expect("envelope");
+    assert_eq!((e.ops_used, e.wall_used_ms), (1, 100));
+    assert_eq!(
+        fresh.consume(&req("s1", 1), &id, &caps, NOW + 3, &Rec::default()),
+        Ok(0)
+    );
+    assert!(fresh
+        .consume(&req("s1", 1), &id, &caps, NOW + 4, &Rec::default())
+        .is_err());
+}
+
+/// #1155 N3: a grant whose record and rollback both fail leaves only its pending entry, which is
+/// never in force; the envelope it would have replaced stays the one in force.
+#[test]
+fn a_grant_whose_record_and_rollback_both_fail_is_never_in_force() {
+    let (dir, kr) = (tmp("env-n3-grant"), Arc::new(MemKeyring::default()));
+    let (_, old_id) = granted(&dir, &kr, Some("s1"), 5);
+    WRITES_LEFT.with(|n| n.set(1));
+    let s = EnvelopeStore::open(&dir, kr.clone()).with_write(write_then_fail);
+    let failing = Rec {
+        fail: true,
+        ..Rec::default()
+    };
+    let err = s
+        .grant(&terms(9), Some("s1"), &grants(), 0, NOW + 1, &failing)
+        .expect_err("an unrecorded grant is refused");
+    assert!(err.contains("never in force"), "{err}");
+    let fresh = EnvelopeStore::open(&dir, kr.clone());
+    let live = fresh.list(NOW + 2).expect("list");
+    assert_eq!(
+        live.iter().map(|e| e.id.clone()).collect::<Vec<_>>(),
+        vec![old_id.clone()]
+    );
+    let e = fresh.envelope_for("s1", NOW + 2).expect("envelope");
+    assert_eq!((e.id, e.max_ops), (old_id, 5));
+}

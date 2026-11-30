@@ -73,10 +73,9 @@
       "runner": "vitest",
       "files": ["src/shell/actions/l3/characterization/coach.characterization.test.tsx"],
       "covers": ["src/shell/Chrome.tsx", "src/data/seed.ts"],
-      "pins": "the coach's Groups step claims a running model whatever the model state (false copy pinned on purpose); the coach shows only after onboarding with no ceremony queued; the toast renders its plain text only when set",
+      "pins": "L3-WP07 retired the coach overlay (its Groups step claimed a running model whatever the model state): no Coach mounts in App.tsx and Chrome.tsx exports none; the toast renders its plain text only when set (docs/adr/ADR-2026-11-29-l3-coach-retired.md)",
       "tests": [
-        "coach_groups_step_claims_model_running",
-        "coach_shows_only_after_onboarding_with_no_ceremony_queued",
+        "no_coach_overlay_mounts",
         "toast_renders_its_text_only_when_set"
       ],
       "supersededBy": ["L3-WP04", "L3-WP07"]
@@ -87,7 +86,7 @@
       "runner": "vitest",
       "files": ["src/shell/actions/l3/characterization/notify.characterization.test.ts"],
       "covers": ["src-tauri/Cargo.toml", "src-tauri/capabilities/default.json", "package.json", "src/surfaces/Comms.tsx", "src/surfaces/groups/GroupChat.tsx"],
-      "pins": "no notification plugin, permission, tray or Notification API anywhere; the unmounted Comms surface claims an OS notification (pinned on purpose); the comms route opens the Alerts board, whose copy says notifications point there",
+      "pins": "the notification plugin (~2.4.0, both halves) and the tray-icon/image-png features are taken in (L0-WP10c) but not registered: only the main capability names the plugin, with its three permission calls; no Rust code registers it or builds a tray, and no webview code posts a notification; the unmounted Comms surface claims an OS notification (pinned on purpose); the comms route opens the Alerts board, whose copy says notifications point there",
       "tests": [
         "no_notification_plugin_in_cargo_or_capabilities",
         "comms_copy_claims_os_notification",
