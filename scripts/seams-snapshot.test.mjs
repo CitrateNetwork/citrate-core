@@ -6,7 +6,7 @@ import { existsSync, mkdtempSync, readFileSync, writeFileSync, mkdirSync, readdi
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Buffer } from "node:buffer";
-import { ROOT, MISSING_MARK, VOLATILE, canonical, checkSnapshot, decodeLog, diffFixture, diffSnapshot, inputFixture, maskVolatile } from "./seams-snapshot.mjs";
+import { ROOT, MISSING_MARK, VOLATILE, NO_MAC_CARGO, canonical, checkSnapshot, decodeLog, diffFixture, diffSnapshot, inputFixture, maskVolatile, recordPlan } from "./seams-snapshot.mjs";
 
 const methods = { methods: { go: "method/1", save: "method/0", sendChat: "method/2" } };
 
@@ -209,5 +209,47 @@ describe(".gitleaks.toml (the L6-WP06 fixture-label exception)", () => {
     for (const v of ["FIXTURE-WP06-", "FIXTURE-WP06-AT-2", "FIXTURE-WP06-ATX", "xFIXTURE-WP06-AT", "FIXTURE-WP06-at", "FIXTURE-WP05-AT", "FIXTURE-WP06-RT-a8F3kL9mQ2xZ7pR4"]) {
       expect(re.test(v)).toBe(false);
     }
+  });
+});
+
+// Owner rule: never cargo on the Mac. The recorder ran `cargo test` after its vitest step on a Mac
+// (2026-11-29); it now refuses before running anything, and --ts-only records the vitest fixtures.
+describe("seams snapshot recorder: no cargo on macOS", () => {
+  const cmds = (plan) => plan.steps.map(([cmd]) => cmd);
+
+  it("refuses on darwin before running any step, naming the build host", () => {
+    const plan = recordPlan([], "darwin");
+    expect(plan.steps).toEqual([]);
+    expect(plan.refuse).toMatch(NO_MAC_CARGO);
+    expect(plan.refuse).toMatch(/build host/);
+    expect(plan.refuse).toMatch(/--ts-only/);
+  });
+
+  it("--ts-only runs vitest alone, on any host", () => {
+    for (const platform of ["darwin", "linux"]) {
+      const plan = recordPlan(["--ts-only"], platform);
+      expect(plan.refuse).toBeUndefined();
+      expect(cmds(plan)).toEqual(["npx"]);
+    }
+  });
+
+  it("a build host runs vitest then cargo", () => {
+    const plan = recordPlan([], "linux");
+    expect(plan.refuse).toBeUndefined();
+    expect(cmds(plan)).toEqual(["npx", "cargo"]);
+  });
+
+  it("no plan on darwin ever names cargo, and an unknown flag is refused", () => {
+    for (const argv of [[], ["--ts-only"], ["--cargo"], ["x"]]) {
+      expect(cmds(recordPlan(argv, "darwin"))).not.toContain("cargo");
+    }
+    expect(recordPlan(["--cargo"], "linux").refuse).toMatch(/unknown/);
+  });
+
+  it("main never spawns cargo directly: every step comes from recordPlan", () => {
+    const src = readFileSync(join(ROOT, "scripts", "seams-snapshot.mjs"), "utf8");
+    const main = src.slice(src.indexOf("function main("));
+    expect(main).toMatch(/recordPlan\(/);
+    expect(main).not.toMatch(/"cargo"/);
   });
 });

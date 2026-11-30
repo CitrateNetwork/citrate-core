@@ -21,6 +21,9 @@ import * as R from "./ratchet.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const SCRIPT = path.join(here, "ratchet.mjs");
+// Each CLI case spawns node once per malformed file (about ten processes); on a loaded runner or Mac
+// that took longer than vitest's 5 s default (2 of 4 local runs, 2026-11-29), so they get 30 s.
+const CLI_TIMEOUT = 30_000;
 
 const tmp = [];
 afterEach(() => {
@@ -893,7 +896,7 @@ describe("compare: a committed floor above the measured head", () => {
     const res = spawnSync(process.execPath, [SCRIPT, "compare", "--base", path.join(d, "base.json"), "--head", path.join(d, "head.json"), "--root", d], { encoding: "utf8" });
     expect(res.status).toBe(1);
     expect(res.stdout).toMatch(/tests\.vitest\.passed: .*records 999999, above the 5200 this head measures/);
-  });
+  }, CLI_TIMEOUT);
 });
 
 describe("CLI", () => {
@@ -935,7 +938,10 @@ describe("workflow wiring (tripwires)", () => {
   const wf = fs.readFileSync(path.join(repo, ".github/workflows/lq-compare.yml"), "utf8");
   it("lq-ratchet.yml calls lq-compare as job `lq` after both measure jobs, even when they fail, on every PR, merge group and push to main", () => {
     const job = lr.slice(lr.indexOf("\n  lq:"));
-    expect(job).toMatch(/uses: \.\/\.github\/workflows\/lq-compare\.yml/);
+    // OPS 2026-11-29: a local `./` reference resolves at the PR's merge ref even when the caller is a
+    // ruleset-required workflow pinned to main, so the PR's copy would judge. The judge is main's.
+    expect(job).toMatch(/uses: CitrateNetwork\/citrate-core\/\.github\/workflows\/lq-compare\.yml@main\n/);
+    expect(lr).not.toMatch(/uses: \.\/\.github\/workflows\/lq-compare\.yml/);
     expect(job).toMatch(/needs: \[cargo-test, vitest-json\]/);
     expect(job).toMatch(/if: \$\{\{ !cancelled\(\) \}\}/);
     expect(lr).toMatch(/cargo test --workspace --locked --offline --no-fail-fast 2>&1 \| tee "\$RUNNER_TEMP\/cargo-test\.log"/);
@@ -1029,11 +1035,34 @@ describe("workflow wiring (tripwires)", () => {
     const job = wf.slice(wf.indexOf("\n  ratchet:"), wf.indexOf("\n  record:"));
     expect(job).toContain(`git ${DIFF_ARGS.join(" ")} "$base" HEAD -- ${DIFF_PATHS.map((p) => `'${p}'`).join(" ")} > lq.diff`);
   });
+  // OPS 2026-11-29: as a ruleset-required workflow, lq-ratchet.yml hit startup_failure because the
+  // `lq` caller granted contents/pull-requests write (for the main-push record job) under the
+  // read-only org default. The record job moves to lq-ratchet-record.yml (workflow_run on a main
+  // push of "lq ratchet"); the caller and lq-compare.yml need read only.
+  it("lq-compare.yml has no record job and asks for no write permission", () => {
+    expect(wf).not.toMatch(/\n  record:/);
+    expect(wf).not.toMatch(/:\s*write\b/);
+  });
+  it("lq-ratchet.yml's `lq` caller grants read only", () => {
+    const job = lr.slice(lr.indexOf("\n  lq:"));
+    expect(job).toMatch(/permissions:\n\s+contents: read\n\s+pull-requests: read\n/);
+    expect(lr).not.toMatch(/:\s*write\b/);
+  });
   it("the record job runs only on a push to main and opens a PR rather than pushing to main", () => {
-    const job = wf.slice(wf.indexOf("\n  record:"));
-    expect(job).toMatch(/if: \$\{\{ github\.event_name == 'push' && github\.ref == 'refs\/heads\/main' \}\}/);
-    expect(job).not.toMatch(/git push[^\n]*\bmain\b/);
-    expect(job).toMatch(/gh pr create/);
+    // Now lq-ratchet-record.yml: only after a successful main push run, from that run's artifact.
+    const rec = fs.readFileSync(path.join(repo, ".github/workflows/lq-ratchet-record.yml"), "utf8");
+    expect(rec).toMatch(/\non:\n  workflow_run:\n\s+workflows: \["lq ratchet"\]\n\s+types: \[completed\]\n\s+branches: \[main\]/);
+    expect(rec).toMatch(/github\.event\.workflow_run\.event == 'push'/);
+    expect(rec).toMatch(/github\.event\.workflow_run\.conclusion == 'success'/);
+    expect(rec).toMatch(/github\.event\.workflow_run\.head_branch == 'main'/);
+    expect(rec).toMatch(/run-id: \$\{\{ github\.event\.workflow_run\.id \}\}/);
+    expect(rec).toMatch(/name: lq-ratchet-measured/);
+    // The commit it records is the measured one, never a later main.
+    expect(rec).toMatch(/ref: \$\{\{ github\.event\.workflow_run\.head_sha \}\}/);
+    expect(rec).not.toMatch(/git push[^\n]*\bmain\b/);
+    expect(rec).toMatch(/gh pr create/);
+    expect(rec).toMatch(/^permissions: \{\}$/m);
+    expect(rec).not.toMatch(/\$\{\{[^}]*(body|title|head_ref|display_title|head_commit)[^}]*\}\}/);
   });
 });
 
@@ -1109,7 +1138,7 @@ describe("compare: a base, head or floor that is not a ratchet is refused (round
       expect(res.stdout, what).not.toMatch(/ratchet: pass/);
       expect(res.stdout, what).toMatch(/ratchet\.json (in the head is not a ratchet|is missing or unreadable in the head)/);
     }
-  });
+  }, CLI_TIMEOUT);
   it("CLI: a merge base or a head of the wrong shape exits 1", () => {
     for (const [what, text] of FILES()) {
       const d = tree({ "bad.json": text, "good.json": JSON.stringify(doc()), ".agentile/coverage/ratchet.json": JSON.stringify(doc()) });
@@ -1121,7 +1150,7 @@ describe("compare: a base, head or floor that is not a ratchet is refused (round
       expect(head.status, `head ${what}`).toBe(1);
       expect(head.stdout, `head ${what}`).not.toMatch(/ratchet: pass/);
     }
-  });
+  }, CLI_TIMEOUT);
 
   it("CLI: labels arrive as a JSON array and match exactly; a label named 'x,ratchet-adr' is not ratchet-adr", () => {
     const d = tree({ "base.json": JSON.stringify(doc()), "head.json": JSON.stringify(doc({ "tests.rust.passed": 3217 })),
@@ -1137,7 +1166,7 @@ describe("compare: a base, head or floor that is not a ratchet is refused (round
     // Not a JSON array of names, or the old comma form: a usage error, never a guess.
     for (const bad of ["ratchet-adr", "needs review,ratchet-adr", '"ratchet-adr"', "[1]", "{}"]) expect(run(args(bad)).status, bad).toBe(2);
     expect(run(["compare", "--base", p("base.json"), "--head", p("head.json"), "--root", d, "--labels", "ratchet-adr"]).status).toBe(2);
-  });
+  }, CLI_TIMEOUT);
   it("lq-compare.yml hands the labels over as one JSON array, never a comma-joined string", () => {
     const wf = fs.readFileSync(path.join(repo, ".github/workflows/lq-compare.yml"), "utf8");
     const job = wf.slice(wf.indexOf("\n  ratchet:"), wf.indexOf("\n  record:"));

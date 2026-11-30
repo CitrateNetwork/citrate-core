@@ -23,7 +23,91 @@ export interface WebhookAdded {
   secretOnce: string;
 }
 
+/** L6-WP07/WP09: how far an MCP catalog or search row is vouched for (core `mcp_catalog::TrustBadge`). */
+export type TrustBadge = "verified_brand" | "curated" | "registry_unreviewed" | "member_added";
+
+/** One Marketplace MCP row (core `mcp_catalog::McpCatalogEntry`). */
+export interface McpCatalogEntry {
+  entryId: string;
+  name: string;
+  summary: string;
+  publisher: string;
+  trust: TrustBadge;
+  remoteUrl: string | null;
+  packages: { registryType: "npm" | "pypi" | "oci"; identifier: string; version: string }[];
+  /** `oauth`, `none`, or `unknown` when nothing reviewed says. */
+  auth: string;
+  /** `null` when it cannot be told (package rows, or the saved servers could not be read). */
+  installed: boolean | null;
+  reviewedAt: string | null;
+  sourceUrl: string;
+  registration: string;
+  writeToolsDefault: boolean;
+}
+
+/** What `mcp_registry_search` returns: one page of the official MCP Registry. */
+export interface RegistrySearchView {
+  entries: McpCatalogEntry[];
+  nextCursor: string | null;
+  source: "registry.modelcontextprotocol.io";
+}
+
+/** Why the signed section of the catalog is not shown (core `mcp_catalog::CatalogRefusal`). */
+export interface CatalogRefusal {
+  code: string;
+  message: string;
+}
+
+/** What `mcp_catalog_list` returns (core `mcp_catalog::McpCatalogView`). */
+export interface McpCatalogView {
+  /** `pinned`: the brand list compiled into the app. `subregistry`: a verified signed document
+   *  merged with it. */
+  source: "pinned" | "subregistry";
+  signed: boolean;
+  refused: CatalogRefusal | null;
+  sequence: number | null;
+  /** Shown beside a signed view (the copy saved on this computer, and why). */
+  notice: string | null;
+  /** Why the installed flags are unknown; `null` when the saved servers were read. */
+  installedUnavailable: string | null;
+  entries: McpCatalogEntry[];
+}
+
+/** L6-WP18: how an ACP agent signs in (core `agent_signin::Method`). */
+export type AgentSignInMethod = "vendor_login" | "node_proxy_key" | "oauth";
+
+/** One agent's sign-in record (core `agent_signin::AgentSignInView`). It never holds a credential. */
+export interface AgentSignInView {
+  /** The agent id in `release/agents.lock.json` (`codex`, `claude`, `gemini`, `goose`, `grok`, `muse`). */
+  agentId: string;
+  vendor: "openai" | "anthropic" | "gemini" | "xai" | "meta" | "multi";
+  methods: AgentSignInMethod[];
+  /** Methods the vendor has that Core does not offer for this agent, with the reason. */
+  unsupported: { method: AgentSignInMethod; reason: string }[];
+  active: AgentSignInMethod | null;
+  credentialLocation: "os_keychain" | "app_data_vendor_file" | "none";
+  status: "signed_in" | "signed_out" | "needs_review" | "unsupported";
+  note: string | null;
+}
+
 export interface McpCatalogDomain {
+  /** `mcp_catalog_list`. Data source: the verified brand servers compiled into the app, the
+   *  signed subregistry when the catalog key is issued (refused with the reason otherwise), and
+   *  the saved MCP servers for the installed flag. */
+  mcpCatalogList(): Promise<McpCatalogView>;
+  /** `agent_signin_list`. Data source: core's method table, keychain presence of the vendor key
+   *  (never its value), vendor sign-in file presence in each agent's home, and the records file. */
+  agentSigninList(): Promise<AgentSignInView[]>;
+  /** `agent_signin_start { agentId, method }`: records the method. Rejects with the reason for a
+   *  method that is not offered or a key that is missing. */
+  agentSigninStart(agentId: string, method: AgentSignInMethod): Promise<AgentSignInView>;
+  /** `agent_signin_remove { agentId }`: signs the agent out (its routes revoked, its own home
+   *  emptied); the keychain is not touched. */
+  agentSigninRemove(agentId: string): Promise<AgentSignInView>;
+  /** `mcp_registry_search`. Data source: the live official MCP Registry listing
+   *  (`registry.modelcontextprotocol.io/v0.1/servers`), badged against `mcp_catalog_list`. Lists
+   *  only; nothing is installed or run. Rejects with member copy when the registry is unreachable. */
+  registrySearch(q: string, cursor?: string): Promise<RegistrySearchView>;
   /** `webhooks_list`. Data source: `<app local data>/webhooks/endpoints.json` (docs/WEBHOOKS.md). */
   webhooksList(): Promise<WebhookView[]>;
   /** `webhook_add`: saves the endpoint and keeps a new signing secret in the OS keychain
