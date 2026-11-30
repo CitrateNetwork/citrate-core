@@ -9,8 +9,10 @@
 //!   unconfirmed since the mint stops the route at its next call.
 //! - The forwarded request carries no `Authorization`, no cookie and none of the caller's headers:
 //!   only `Host`, `Content-Type`, `Content-Length` and `Connection: close`.
-//! - The answer is relayed with its status, `Content-Type` and body framing (`Content-Length` or
-//!   chunked), bounded in bytes and time; nothing else of the upstream head passes.
+//! - The answer is relayed with its status, `Content-Type` and body framing (`Content-Length`, or
+//!   chunked and then never a length too), bounded in bytes and time; nothing else of the upstream
+//!   head passes. Revoking the route (sign-out, removal, the agent stopped) cuts a running answer
+//!   off at its next read.
 //!
 //! Data source (Rule 7): the member's `<app data>/providers/local_endpoints.json`, and the local
 //! server's own answer.
@@ -59,13 +61,15 @@ fn refuse(out: &mut dyn Write, status: u16, kind: &str, msg: &str) {
     write_json(out, status, &json!({"error": {"type": kind, "message": msg}}));
 }
 
-/// Serve one call on a local route. `path` is the request path, `body` its bytes.
+/// Serve one call on a local route. `path` is the request path, `body` its bytes; `live` answers
+/// whether the route is still live (checked around each relayed read).
 pub(crate) fn serve(
     dir: &Path,
     path: &str,
     model: &str,
     source: &LocalSource,
     body: &[u8],
+    live: &dyn Fn() -> bool,
     out: &mut dyn Write,
 ) {
     if path != CHAT_PATH {
@@ -97,14 +101,21 @@ pub(crate) fn serve(
         Ok(t) => t,
         Err(m) => return refuse(out, 403, "egress", &m),
     };
-    if let Err(m) = relay(addr, &format!("{prefix}/chat/completions"), &v.to_string(), out) {
+    let path = format!("{prefix}/chat/completions");
+    if let Err(m) = relay(addr, &path, &v.to_string(), live, out) {
         refuse(out, 502, "upstream", &m);
     }
 }
 
 /// Sends the request and relays the answer. An error before anything was written to `out` is
 /// returned (the caller answers 502); after that the stream is cut.
-fn relay(addr: SocketAddr, path: &str, body: &str, out: &mut dyn Write) -> Result<(), String> {
+fn relay(
+    addr: SocketAddr,
+    path: &str,
+    body: &str,
+    live: &dyn Fn() -> bool,
+    out: &mut dyn Write,
+) -> Result<(), String> {
     let deadline = Instant::now() + CALL_DEADLINE;
     let mut up = TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT)
         .map_err(|e| format!("the local model server at {addr} is not answering: {e}"))?;
@@ -154,6 +165,10 @@ fn relay(addr: SocketAddr, path: &str, body: &str, out: &mut dyn Write) -> Resul
             keep.push((k, v.to_string()));
         }
     }
+    // Chunked framing wins over a length (RFC 9112 6.3): never relay both.
+    if keep.iter().any(|(k, _)| k == "transfer-encoding") {
+        keep.retain(|(k, _)| k != "content-length");
+    }
     let mut ours = format!("HTTP/1.1 {status} Local\r\n");
     for (k, v) in &keep {
         ours.push_str(&format!("{k}: {v}\r\n"));
@@ -167,9 +182,11 @@ fn relay(addr: SocketAddr, path: &str, body: &str, out: &mut dyn Write) -> Resul
     if out.write_all(&buf[end..]).is_err() {
         return Ok(());
     }
-    while sent < MAX_RELAY_BYTES && Instant::now() < deadline {
+    while sent < MAX_RELAY_BYTES && Instant::now() < deadline && live() {
         match up.read(&mut chunk) {
             Ok(0) | Err(_) => break,
+            // Revoked while this read waited: what it brought is not relayed.
+            Ok(_) if !live() => break,
             Ok(n) => {
                 sent += n as u64;
                 if out.write_all(&chunk[..n]).and_then(|_| out.flush()).is_err() {

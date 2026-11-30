@@ -451,15 +451,18 @@ pub fn serve_one(proxy: &ModelProxy, req: &HttpReq, port: u16, out: &mut dyn Wri
         }
     };
     // L1-WP11: a local route (an agent Core runs, to a local model server) is forwarded, keyless.
-    if let Some((model, crate::model_proxy::RouteScope::LocalAgent(source))) =
-        presented.and_then(|b| proxy.route_scope(b))
-    {
+    if let Some((bearer, model, source)) = presented.and_then(|b| match proxy.route_scope(b) {
+        Some((m, crate::model_proxy::RouteScope::LocalAgent(s))) => Some((b, m, s)),
+        _ => None,
+    }) {
+        let live = || proxy.route_scope(bearer).is_some();
         return crate::lanes::l1::local_forward::serve(
             proxy.dir(),
             path,
             &model,
             &source,
             &req.body,
+            &live,
             out,
         );
     }
