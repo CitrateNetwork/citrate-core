@@ -17,7 +17,8 @@
 //   - more rows are open with category "unfinished" than max_open, a match text that is not itself
 //     an unfinished phrase, a closed row whose string still ships, or a malformed row;
 //   - with --base: max_open or the open unfinished count rose against the base copy, or an open
-//     unfinished row was re-labelled (checkAgainstBase; the ratchet, Rule 2 for E12).
+//     unfinished row was re-labelled, under its id or a new one (checkAgainstBase; the ratchet,
+//     Rule 2 for E12).
 // The board README's 2026-11-26 audit table stays canonical (Rule 9); this file is the code-side
 // check. An E12 card closes only with the feature working against its data source, never by
 // rewording the string (lane spec L0-WP16 risks). Exit 0 ok, 1 defects or blockers, 2 usage.
@@ -112,9 +113,21 @@ export function checkAgainstBase(base, head) {
   const [b, h] = [openUnfinished(base).length, openUnfinished(head).length];
   if (h > b) errs.push(`open unfinished rows rose ${b} -> ${h} (finish one before adding one, or register it with the base's cap)`);
   const now = new Map((head?.rows ?? []).map((r) => [r.id, r]));
+  const texts = (r) => (Array.isArray(r?.match) ? r.match.filter((m) => typeof m === "string" && m.trim()) : []);
+  const sameTexts = (a, b) => JSON.stringify([...texts(a)].sort()) === JSON.stringify([...texts(b)].sort());
+  const overlaps = (a, b) => texts(a).some((x) => texts(b).some((y) => has(x, y) || has(y, x)));
   for (const r of openUnfinished(base)) {
     const n = now.get(r.id);
     if (n && n.status === "open" && n.category !== "unfinished") errs.push(`${r.id}: was open unfinished at the base, now ${n.category} (finish it, do not re-label it)`);
+    // A row that lost its id, or moved its file or match texts, must not reappear as another
+    // category over the same string (a new id would otherwise slip past the check above). Its
+    // string gone for real is checkRegistry's to judge.
+    if (n && n.file === r.file && sameTexts(n, r)) continue;
+    for (const o of head?.rows ?? []) {
+      if (o.status === "open" && o.category !== "unfinished" && o.file === r.file && overlaps(o, r)) {
+        errs.push(`${r.id}: was open unfinished at the base; ${o.id} (${o.category}) now covers its string in ${r.file} (finish it, do not re-label it)`);
+      }
+    }
   }
   return errs;
 }
