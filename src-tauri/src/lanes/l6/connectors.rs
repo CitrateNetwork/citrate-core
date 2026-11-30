@@ -380,3 +380,75 @@ pub(crate) async fn connector_revoke(
         .ok_or_else(|| "That connection is not in your list".to_string())?;
     outcome.map(|()| row)
 }
+
+/// `ConnectorHealth` (lanes/L6 section 3.4).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ConnectorHealth {
+    pub(crate) id: String,
+    pub(crate) ok: bool,
+    pub(crate) checked_at: u64,
+    pub(crate) latency_ms: Option<u64>,
+    pub(crate) error: Option<String>,
+    pub(crate) token_expires_at: Option<u64>,
+}
+
+/// **connector_health { connectorId }**: is this connection answering. A remote MCP row is probed
+/// without a credential (`mcp_auth::health::probe`: the server's answer to the unauthenticated MCP
+/// probe) and carries its access token's stated expiry from the sealed record (metadata only). A
+/// native row is refused: it is not checked with its provider from here. Data source: as named,
+/// plus `connectors_list`'s sources for the row.
+#[tauri::command]
+pub(crate) async fn connector_health(
+    app: tauri::AppHandle,
+    connector_id: String,
+) -> Result<ConnectorHealth, String> {
+    let rows = connectors_list(app.clone()).await?;
+    let row = rows
+        .into_iter()
+        .find(|r| r.id == connector_id)
+        .ok_or_else(|| "That connection is not in your list".to_string())?;
+    crate::blocking::off_main(move || {
+        let checked_at = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        match target(&row.id) {
+            // A native row is not checked with its provider from here; saying "answering"
+            // without asking anyone would overclaim (#1320 review).
+            Some(Target::Native(_)) => {
+                Err("Only an MCP connection can be checked from here".to_string())
+            }
+            Some(Target::Mcp(c)) => {
+                let reg = crate::mcp_servers::with_store(&app, |st| st.load())?;
+                let url = reg
+                    .servers
+                    .iter()
+                    .filter_map(sign_in_for)
+                    .find(|(id, _)| *id == c)
+                    .map(|(_, u)| u)
+                    .ok_or_else(|| "That connection is not in your list".to_string())?;
+                let expires = tauri::Manager::try_state::<crate::custody::CustodyState>(&app)
+                    .and_then(|custody| {
+                        crate::connections::mcp_auth::store::read(&custody.0, c)
+                            .ok()
+                            .filter(|r| r.serves(&url))
+                            .and_then(|r| r.expires_at)
+                    });
+                let h = crate::connections::mcp_auth::health::probe(
+                    &crate::connections::mcp_auth::http::LiveHttp,
+                    &url,
+                );
+                Ok(ConnectorHealth {
+                    id: row.id,
+                    ok: h.ok,
+                    checked_at,
+                    latency_ms: h.latency_ms,
+                    error: h.error,
+                    token_expires_at: expires,
+                })
+            }
+            None => Err("That connection is not in your list".to_string()),
+        }
+    })
+    .await
+}
