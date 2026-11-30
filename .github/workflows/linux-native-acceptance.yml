@@ -93,7 +93,7 @@ jobs:
             sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           fi
           unshare --user --map-root-user --pid --fork --mount-proc --net true
-      - name: Every pinned package is an asset of its GitHub release, at the pinned sha256
+      - name: Every pin is its GitHub release asset at the pinned sha256 or a CDN file with its updater signature; "to" is the live feed release
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -134,7 +134,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-0 libgtk-3-0t64 xvfb dbus dbus-x11 \
-            gnome-keyring iproute2 python3
+            gnome-keyring iproute2 python3 minisign
       - name: Allow unprivileged user namespaces
         shell: bash
         run: |
@@ -142,7 +142,7 @@ jobs:
             sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           fi
           unshare --user --map-root-user --pid --fork --mount-proc --net true
-      - name: Fetch the pinned packages (sha256-checked)
+      - name: Fetch the pinned packages (sha256-checked; a CDN pin also by its committed updater signature)
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -204,7 +204,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf \
-            libgtk-3-dev file xdg-utils xvfb dbus dbus-x11 gnome-keyring iproute2 python3
+            libgtk-3-dev file xdg-utils xvfb dbus dbus-x11 gnome-keyring iproute2 python3 minisign
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
         with:
           key: update-e2e-${{ matrix.arch }}
