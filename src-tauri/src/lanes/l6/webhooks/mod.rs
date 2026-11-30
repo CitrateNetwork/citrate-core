@@ -132,6 +132,7 @@ pub async fn webhook_test(app: tauri::AppHandle, id: String) -> Result<DeliveryR
 }
 
 /// The delivery log, newest first (at most 50). No body, no secret, no URL.
+/// Data source: `<app local data>/webhooks/deliveries.json` (the delivery log).
 #[tauri::command]
 pub async fn webhook_deliveries(app: tauri::AppHandle) -> Result<Vec<DeliveryRecord>, String> {
     crate::blocking::off_main(move || {
