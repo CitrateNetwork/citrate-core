@@ -12,6 +12,29 @@ describe("bridge.trainTogether", () => {
     expect(invoke).toHaveBeenCalledWith("fl_together_rounds");
   });
 
+  it("tauri plan/apply/withdraw invoke the one-consent commands with core's argument names", async () => {
+    const { invoke } = await import("../bridge/tauri/invoke");
+    const { tauriTrainTogether } = await import("../bridge/tauri/l8");
+    const choice = { roundId: "0x" + "11".repeat(32), data: { kind: "conversations" as const, max: 50 }, share: "light" as const };
+    await tauriTrainTogether.plan(choice);
+    expect(invoke).toHaveBeenCalledWith("fl_together_plan", { choice });
+    await tauriTrainTogether.apply("0x" + "ab".repeat(32));
+    expect(invoke).toHaveBeenCalledWith("fl_together_consent_apply", { consentHash: "0x" + "ab".repeat(32) });
+    await tauriTrainTogether.withdraw(choice.roundId);
+    expect(invoke).toHaveBeenCalledWith("fl_together_withdraw", { roundId: choice.roundId });
+  });
+
+  it("sim plan/apply/withdraw are Unavailable, never an invented card or receipt", async () => {
+    const { simTrainTogether, NO_CONSENT_STORE_IN_PREVIEW } = await import("../bridge/sim/l8");
+    const { isUnavailable } = await import("../bridge/types");
+    const s = simTrainTogether({} as never);
+    for (const p of [s.plan({ roundId: "r", data: { kind: "conversations", max: 1 }, share: "full" }), s.apply("h"), s.withdraw("r")]) {
+      const err = await p.catch((e: unknown) => e);
+      expect(isUnavailable(err)).toBe(true);
+      expect(String(err)).toContain(NO_CONSENT_STORE_IN_PREVIEW);
+    }
+  });
+
   it("tauri roundDetail() invokes fl_round_detail with the round id only", async () => {
     const { invoke } = await import("../bridge/tauri/invoke");
     const { tauriTrainTogether } = await import("../bridge/tauri/l8");
