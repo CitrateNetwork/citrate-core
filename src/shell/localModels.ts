@@ -11,7 +11,11 @@ export interface LocalModelFacts {
   sha256: string;
   repo: string;
   quant: string;
+  /** L5-WP04: the licence both model cards state (src-tauri/licenses/gemma-4.LICENSE). */
+  license: { spdx: string; url: string };
 }
+
+const GEMMA_4_LICENSE = { spdx: "Apache-2.0", url: "https://ai.google.dev/gemma/docs/gemma_4_license" };
 
 export const LOCAL_MODELS: Record<LocalModelKey, LocalModelFacts> = {
   default: {
@@ -22,6 +26,7 @@ export const LOCAL_MODELS: Record<LocalModelKey, LocalModelFacts> = {
     sha256: "a555b900214b477d8880e7832e0b8925e139b0159640036b09fe472b6f2097f2",
     repo: "ggml-org/gemma-4-E4B-it-GGUF",
     quant: "Q4_0",
+    license: GEMMA_4_LICENSE,
   },
   small: {
     key: "small",
@@ -31,6 +36,7 @@ export const LOCAL_MODELS: Record<LocalModelKey, LocalModelFacts> = {
     sha256: "8e30dff3ac4c8434c49a7036fa15564bdbb6044e42bf04550bf1a096ad7e6a52",
     repo: "ggml-org/gemma-4-E2B-it-GGUF",
     quant: "Q4_0",
+    license: GEMMA_4_LICENSE,
   },
 };
 

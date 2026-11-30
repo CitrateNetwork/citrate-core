@@ -242,3 +242,91 @@ fn custom_host_rules_unchanged() {
     }
     assert!(check_custom_host("https://api.example.com/v1").is_ok());
 }
+
+// L1-WP11 part 2 (#1099 review): Core's own loopback services are never a "local endpoint", so the
+// proxy can never become a deputy into them (the node RPC, node MCP, the MCP gateway, the Hermes
+// sidecar, the model proxy itself, llama-server, the embedder, and the other fixed binds).
+
+#[test]
+fn cores_fixed_loopback_ports_are_refused_as_local_endpoints() {
+    let d = Dir::new("core-fixed");
+    let store = LocalEndpoints::new(&d.0);
+    // #1176 review: the node's WS and P2P ports, and the bundled kubo's RPC API, gateway and swarm.
+    for port in [
+        8545u16, 8546, 30303, 47204, 19700, 19600, 18080, 18085, 8787, 8788, 8975, 4210, 5001,
+        48080, 4001,
+    ] {
+        for host in ["127.0.0.1", "[::1]", "localhost"] {
+            let url = format!("http://{host}:{port}/v1");
+            let e = check_local_host(&url).unwrap_err();
+            assert!(e.contains("Core's own"), "{url}: {e}");
+            assert!(
+                store.add("local-a", &url, &["m".to_string()]).is_err(),
+                "{url}"
+            );
+        }
+    }
+    assert!(
+        check_local_host("http://127.0.0.1:11434").is_ok(),
+        "a member's own server still is"
+    );
+}
+
+#[test]
+fn a_port_core_binds_at_run_time_is_refused_even_after_confirmation() {
+    let d = Dir::new("core-dynamic");
+    let store = LocalEndpoints::new(&d.0);
+    // A port no test binds: below the Linux and macOS ephemeral ranges (so the parallel proxy and
+    // gateway tests, which bind port 0 and keep their registration, can never be handed it).
+    let port = 29517u16;
+    assert!(
+        !core_ports().contains(&port),
+        "not one of Core's own already"
+    );
+    let url = format!("http://127.0.0.1:{port}");
+    store
+        .add("local-late", &url, &["m".to_string()])
+        .expect("add");
+    store.confirm("local-late", &url).expect("confirm");
+    assert!(store.target("local-late").is_ok());
+    // Core later binds that port for one of its own services: the confirmed endpoint stops working.
+    let guard = register_core_port(port);
+    assert!(store
+        .target("local-late")
+        .unwrap_err()
+        .contains("Core's own"));
+    assert!(check_local_host(&url).is_err());
+    drop(guard);
+    assert!(
+        store.target("local-late").is_ok(),
+        "released when Core no longer binds it"
+    );
+}
+
+#[test]
+fn the_model_proxy_registers_its_port() {
+    use crate::provider_fixtures_tests::MemKeyring;
+    let d = Dir::new("proxy-port");
+    let proxy = std::sync::Arc::new(crate::model_proxy::ModelProxy::new(
+        d.0.clone(),
+        std::sync::Arc::new(MemKeyring::default()),
+        std::sync::Arc::new(crate::provider_egress::PinnedHttp),
+    ));
+    let port = crate::model_proxy_http::start(proxy).expect("proxy");
+    assert!(
+        core_ports().contains(&port),
+        "the model proxy's port is Core's own"
+    );
+    let e = check_local_host(&format!("http://127.0.0.1:{port}/v1")).unwrap_err();
+    assert!(e.contains("Core's own"), "{e}");
+}
+
+// #1176 review (non-blocking 2): `CITRATE_KUBO_API` moves the kubo API off 5001; its port is Core's
+// own too.
+#[test]
+fn the_kubo_api_override_port_is_cores_own() {
+    assert_eq!(kubo_api_override_port("http://127.0.0.1:5101"), Some(5101));
+    assert_eq!(kubo_api_override_port("http://localhost:6001/"), Some(6001));
+    assert_eq!(kubo_api_override_port("http://127.0.0.1"), Some(80));
+    assert_eq!(kubo_api_override_port("not a url"), None);
+}

@@ -172,6 +172,12 @@ pub(crate) struct DeviceLinkWire {
 }
 
 impl DeviceLinkWire {
+    /// The text all three keys signed (L7 reads the device key back from `device_sig` over it).
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn signing_message(&self) -> Result<String, String> {
+        Ok(self.body()?.signing_message())
+    }
+
     fn body(&self) -> Result<DeviceLinkBody, String> {
         DeviceLinkBody::new(
             &self.member,
@@ -218,8 +224,21 @@ pub(crate) fn sign_eip191(seed_hex: &str, message: &str) -> Result<String, Strin
 
 /// Recover the canonical signer of an EIP-191 signature (low-s only), or `None`.
 pub(crate) fn recover_eip191(message: &str, sig_hex: &str) -> Option<String> {
-    use k256::ecdsa::{RecoveryId, Signature, VerifyingKey};
     use sha3::{Digest, Keccak256};
+    let key = recover_eip191_key(message, sig_hex)?;
+    let point = key.to_encoded_point(false);
+    Some(hex::encode(
+        &Keccak256::digest(&point.as_bytes()[1..])[12..],
+    ))
+}
+
+/// The public key behind an EIP-191 signature (low-s only), or `None`. [`recover_eip191`] is this
+/// key's address; L7 also needs the key itself (a linked device's libp2p PeerId).
+pub(crate) fn recover_eip191_key(
+    message: &str,
+    sig_hex: &str,
+) -> Option<k256::ecdsa::VerifyingKey> {
+    use k256::ecdsa::{RecoveryId, Signature, VerifyingKey};
     let raw = hex::decode(sig_hex.trim().trim_start_matches("0x")).ok()?;
     if raw.len() != 65 {
         return None;
@@ -233,16 +252,12 @@ pub(crate) fn recover_eip191(message: &str, sig_hex: &str) -> Option<String> {
         1 | 28 => 1u8,
         _ => return None,
     };
-    let key = VerifyingKey::recover_from_prehash(
+    VerifyingKey::recover_from_prehash(
         &crate::wallet::eip191_prehash(message.as_bytes()),
         &sig,
         RecoveryId::from_byte(v)?,
     )
-    .ok()?;
-    let point = key.to_encoded_point(false);
-    Some(hex::encode(
-        &Keccak256::digest(&point.as_bytes()[1..])[12..],
-    ))
+    .ok()
 }
 
 /// Check a stored link the way the daemon will: all three signatures recover to their keys.
@@ -683,6 +698,17 @@ pub(crate) fn import_paired_code(
         Ok(_) => PairedLink::Added,
         Err(_) => PairedLink::Refused,
     }
+}
+
+/// The device address (canonical) a link code names, or `None` when it is not a well-formed link
+/// code. Parsing only, no signature check: callers keep it only after [`import_paired_code`] said
+/// [`PairedLink::Added`] for the same code (L7-WP05, `fleet::record_paired_link`).
+pub(crate) fn code_device_address(code: &str) -> Option<String> {
+    if code.len() > MAX_CODE_LEN {
+        return None;
+    }
+    let w: DeviceLinkWire = serde_json::from_str(code.trim()).ok()?;
+    Some(w.body().ok()?.device)
 }
 
 /// This machine's active link code, if it has one (the same text `device_link_export` returns).
