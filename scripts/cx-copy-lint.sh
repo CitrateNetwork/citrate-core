@@ -71,7 +71,9 @@ lint_paths() {
   if [[ "$pqc" != "true" ]]; then
     while IFS= read -r line; do
       [[ -n "$line" ]] && { echo "  PQC CLAIM WHILE PQC_CLAIMS_ALLOWED IS FALSE [$PQC_CLAIM_RE]: ${line%%: *}"; hits=1; }
-    done < <(grep -iE "^[^:]+:[0-9]+: .*($PQC_CLAIM_RE)" <<<"${strings//"$PQC_DENIAL"/}" || true)
+    # sed, not ${strings//pat/}: bash 3.2 (macOS /bin/bash, the pre-push hook) is superlinear there.
+    # The phrase has no sed metacharacters.
+    done < <(sed "s/$PQC_DENIAL//g" <<<"$strings" | grep -iE "^[^:]+:[0-9]+: .*($PQC_CLAIM_RE)" || true)
   fi
   return $hits
 }
