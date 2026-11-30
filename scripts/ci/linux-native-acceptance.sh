@@ -714,6 +714,36 @@ have_required() { # app_pid
   for s in $K1L_REQUIRED; do case " $list " in *" $s "*) ;; *) return 1 ;; esac; done
 }
 
+# #772: why a required sidecar is not running at the deadline. $1 kind, $2 label, $3 the
+# "name pid" lines of every required sidecar seen during the wait. Names the cause per sidecar
+# (never spawned, or started and exited), copies the app's log folder (XDG_DATA_HOME/<identifier>/
+# logs: the supervisor's per-sidecar logs and crash records) and the LOCK files under HOME next to
+# the run logs, and prints the newest lines of each missing sidecar's own log into the summary.
+explain_missing() {
+  local kind="$1" label="$2" seen="$3" s pids now applogs out
+  now="$(sidecars_of "$APP_PID" | awk '{print $1}' | sort -u | tr '\n' ' ')"
+  applogs="$HOME_DIR/.local/share/ai.citrate.core/logs"
+  out="$W/logs/fail-$kind-$label"
+  mkdir -p "$out"
+  for s in $K1L_REQUIRED; do
+    case " $now " in *" $s "*) continue ;; esac
+    pids="$(awk -v n="$s" '$1 == n {print $2}' <<<"$seen" | sort -un | paste -sd, -)"
+    if [ -n "$pids" ]; then
+      say "    cause: $s started (pid $pids) and exited before the deadline"
+    else
+      say "    cause: $s was never spawned by the app"
+    fi
+    if [ -f "$applogs/sidecars/$s.log" ]; then
+      tail -n 20 "$applogs/sidecars/$s.log" | sed "s|^|    app log sidecars/$s.log: |" | tee -a "$SUMMARY"
+    else
+      say "    app log sidecars/$s.log: none (this package may predate per-sidecar logs)"
+    fi
+  done
+  [ -d "$applogs" ] && cp -a "$applogs" "$out/app-logs" 2>/dev/null
+  find "$HOME_DIR" -name LOCK -printf '%p %s bytes, modified %TY-%Tm-%Td %TH:%TM:%TS\n' >"$out/locks.txt" 2>/dev/null
+  say "    logs: logs/${out##*/}/ (app log folder, LOCK files: $(wc -l <"$out/locks.txt" | tr -d ' '))"
+}
+
 APP_PID=""
 launch_app() { # kind label
   local kind="$1" label="$2"
@@ -727,10 +757,11 @@ launch_app() { # kind label
   if [ "$kind" = appimage ]; then envv+=(APPIMAGE_EXTRACT_AND_RUN=1); fi
   "${CONFINE[@]}" env "${envv[@]}" "$APP_EXE" </dev/null >>"$log" 2>&1 &
   APP_PID=$!
-  local i
+  local i seen=""
   for i in $(seq 1 "$K1L_LAUNCH_TIMEOUT"); do
     alive "$APP_PID" || break
     have_required "$APP_PID" && break
+    seen="$seen$(sidecars_of "$APP_PID" | awk '{print $1, $2}')"$'\n'
     sleep 1
   done
   if ! alive "$APP_PID"; then
@@ -741,6 +772,7 @@ launch_app() { # kind label
   if ! have_required "$APP_PID"; then
     fail "$kind launch [$label]: required sidecar(s) '$K1L_REQUIRED' not running after ${K1L_LAUNCH_TIMEOUT}s"
     sidecars_of "$APP_PID" | sed 's/^/    running: /' | tee -a "$SUMMARY"
+    explain_missing "$kind" "$label" "$seen"
     tail -n 20 "$log" | sed 's/^/    | /' | tee -a "$SUMMARY"
     stop_strays; return 1
   fi

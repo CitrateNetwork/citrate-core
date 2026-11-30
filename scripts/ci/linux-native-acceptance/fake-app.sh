@@ -15,7 +15,7 @@
 #   dup-no-restart  starts a second citrate sidecar and restarts none: killing one citrate
 #                 leaves the other running, which must not count as a restart
 #   node-never    like good, but never starts the citrate sidecar (#772: "never spawned")
-#   node-exits    like good, but its citrate sidecar exits after a second and is not restarted;
+#   node-exits    like good, but its citrate sidecar exits after 3 s and is not restarted;
 #                 it writes a line to the app's sidecar log first (#772: "exited early"), as the
 #                 real supervisor logs to <XDG_DATA_HOME>/ai.citrate.core/logs/sidecars/citrate.log
 set -u
@@ -47,7 +47,7 @@ spawn() {
   if [ "$MODE" = node-exits ] && [ "$1" = citrate ]; then
     local d="${XDG_DATA_HOME:-$HOME/.local/share}/ai.citrate.core/logs/sidecars"
     mkdir -p "$d" && echo "fake-app: citrate exited with status 3 (self-test node-exits)" >>"$d/citrate.log"
-    "$BIN/$1" 1 </dev/null >/dev/null 2>&1 & PIDS[$1]=$!
+    "$BIN/$1" 3 </dev/null >/dev/null 2>&1 & PIDS[$1]=$!
     return 0
   fi
   "$BIN/$1" 100000 </dev/null >/dev/null 2>&1 & PIDS[$1]=$!
