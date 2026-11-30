@@ -114,3 +114,14 @@ fn a_cli_that_hangs_is_killed_at_the_deadline() {
     assert_eq!(probe(Some(&p), Duration::from_millis(300)), WarpClient::Unknown);
     assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());
 }
+
+#[cfg(unix)]
+#[test]
+fn a_child_left_holding_the_pipes_does_not_hold_the_probe() {
+    // Review note on #1230: the CLI exits, but something it started keeps stdout open. The probe
+    // still answers within the deadline, from what it read before the deadline.
+    let p = fake_cli("grandchild", "sleep 30 &\necho 'Status update: Connected'");
+    let started = std::time::Instant::now();
+    assert_eq!(probe(Some(&p), Duration::from_millis(500)), WarpClient::Unknown);
+    assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());
+}
