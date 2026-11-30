@@ -340,7 +340,8 @@ Model of the D-4 deploy gate (`src/deploy_gate.rs`, `src/contract_deploy.rs`).
 - `DeployGate.cfg`: the safety run (2 init codes, 3 deploy attempts).
 - `DeployGate_Reach.cfg`: non-vacuity. TLC is expected to report `NeverSigns` violated,
   which shows a deploy can be signed at all.
-- `DeployGate_mutants.py`: the mutation check.
+- `DeployGate_MutM01.cfg` to `_MutM07.cfg`: the mutation check, one config per mutant (LQ-WP09; it
+  was `DeployGate_mutants.py`). `python3 src-tauri/formal/tlc_expect.py DeployGate` runs them all.
 
 ## What maps to what
 
@@ -402,7 +403,8 @@ Model of daemons inside a budget: `src-tauri/src/daemons.rs` (`DaemonBook`), the
   `Decide` (an effect a run proposes runs only on Approve), `NewDay`. There is no spend action.
 - `DaemonBudget.cfg`: two daemons, two days, `MaxRuns = 2`, `MaxTokens = 3`, `PerRun = 2`,
   `Over = 1`, two effects.
-- `DaemonBudget_mutants.py`: the mutation check.
+- `DaemonBudget_MutM01.cfg` to `_MutM10.cfg`: the mutation check, one config per mutant (LQ-WP09;
+  it was `DaemonBudget_mutants.py`). `python3 src-tauri/formal/tlc_expect.py DaemonBudget` runs them.
 
 | Invariant | Meaning | Rust / TS tests |
 |---|---|---|
@@ -577,7 +579,8 @@ Policy and runbook: `docs/COMPONENT_UPDATER.md`.
 - `ComponentSwap.tla`: the model.
 - `ComponentSwap.cfg`: three versions, one of them tampered, sequences 1..3.
 - `ComponentSwap_Wide.cfg`: four versions (three good), sequences 1..4, so pruning is reachable.
-- `ComponentSwap_mutants.py`: breaks one guard per mutant and expects TLC to find a violation.
+- `ComponentSwap_MutM01.cfg` to `_MutM09.cfg` (base `ComponentSwap_Wide`): breaks one guard per
+  mutant and expects TLC to find a violation (LQ-WP09; it was `ComponentSwap_mutants.py`).
 
 ## Invariants and the code they mirror
 
@@ -608,7 +611,8 @@ successful receipt.
 ## Files
 
 - `AnchorSettle.tla`, `AnchorSettle.cfg` (2 days, up to 3 cards per day)
-- `AnchorSettle_mutants.py` (one mutant per guard, each run with only its target invariant)
+- `AnchorSettle_MutM01.cfg` to `_MutM07.cfg` (one mutant per guard, each run with only its target
+  invariant; LQ-WP09, it was `AnchorSettle_mutants.py`): `python3 src-tauri/formal/tlc_expect.py AnchorSettle`
 
 ## Invariants and the code they mirror
 

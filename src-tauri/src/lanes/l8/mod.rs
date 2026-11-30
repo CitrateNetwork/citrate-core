@@ -5,6 +5,8 @@
 //! `commands/l8.rs`. Modules that predate 0.6.0 keep their `mod` line in lib.rs.
 
 pub(crate) mod fl_catalog;
+pub(crate) mod fl_frl;
 pub(crate) mod fl_power;
 pub(crate) mod fl_share;
+pub(crate) mod fl_together;
 pub(crate) mod hooks;

@@ -12,6 +12,8 @@ import { type ThreadParent } from "./slices/chatHistory";
 import * as l4ChatHistory from "./actions/l4/chatHistory";
 import * as l3Auth from "./actions/l3/auth";
 import * as l1Turn from "./actions/l1/turn";
+import "./launch";
+import { runLaunchHooks } from "./launch/registry";
 import * as l4ThreadEdit from "./actions/l4/threadEdit";
 import * as l8Proposals from "./actions/l8/proposals";
 import * as l5LocalModel from "./actions/l5/localModel";
@@ -980,6 +982,7 @@ export class Store {
     void this.syncLocalSkills();
     // Hermes terminal commands: core's spawn setting follows the member's switch.
     void this.syncHermesTerminal();
+    void runLaunchHooks(this);
     // CORE-AI1 — select the chat provider: a REAL OpenAI-compatible provider if
     // the default id is configured (key sealed in the OS keyring), else the honest
     // built-in demo agent. Web-dev has no keyring, so this always resolves to demo.
