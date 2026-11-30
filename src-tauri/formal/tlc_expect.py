@@ -37,7 +37,9 @@ Usage: python3 src-tauri/formal/tlc_expect.py <Spec> [<Spec> ...] [--markdown] [
             by a module that has them, else the run fails before TLC)
        python3 src-tauri/formal/tlc_expect.py --self-test
 Env:   JAVA (default: Homebrew openjdk, then `java`), TLA_JAR (default ~/.tla/tla2tools.jar),
-       TLA_JAR_SHA256 (optional: refuse to run unless the jar has this digest; CI pins it).
+       TLA_JAR_SHA256 (optional: refuse to run unless the jar has this digest; CI pins it),
+       TLC_ALLOW_LOCAL=1 (run on macOS outside CI anyway; refused otherwise, exit 2).
+       Outside CI (CI != true) TLC gets at most 2 workers and -Xmx2g (shared machines).
 Exit status is non-zero if any config does not match its expectation or a tripwire fires, and
 before TLC runs if a named spec has no configs or one of its configs has no EXPECT line.
 """
@@ -174,6 +176,41 @@ def prepare(spec, cfg_path, formal=FORMAL):
     return mods, text, d["workers"], errors
 
 
+LOCAL_WORKERS_MAX = 2
+
+
+def in_ci(env=None):
+    return (os.environ if env is None else env).get("CI") == "true"
+
+
+def local_refusal(platform=None, env=None):
+    """None when TLC may run here; else why not. TLC never runs on the Mac outside CI (lead
+    2026-11-30T11:07Z: a local -workers auto run, with swap, drove the swarm's PAUSE); use a build
+    host or CI. TLC_ALLOW_LOCAL=1 (exactly) overrides, for a small model on an idle machine."""
+    env = os.environ if env is None else env
+    platform = sys.platform if platform is None else platform
+    if platform != "darwin" or in_ci(env) or env.get("TLC_ALLOW_LOCAL") == "1":
+        return None
+    return ("refusing to run TLC on macOS outside CI (the Mac is shared; TLC runs on a build host or "
+            "in CI). Set TLC_ALLOW_LOCAL=1 to run it here anyway, at most "
+            f"{LOCAL_WORKERS_MAX} workers and a 2 GB heap.")
+
+
+def tlc_cmd(spec, cfg_file, workers, meta, with_coverage, env=None):
+    """The TLC command line. Outside CI: at most LOCAL_WORKERS_MAX workers and -Xmx2g, so a run on a
+    shared machine (Mac or build host) cannot take every core and all memory."""
+    jvm = [JAVA, "-XX:+UseParallelGC"]
+    if not in_ci(env):
+        jvm.append("-Xmx2g")
+        if workers == "auto" or int(workers) > LOCAL_WORKERS_MAX:
+            workers = str(LOCAL_WORKERS_MAX)
+    cmd = jvm + ["-cp", JAR, "tlc2.TLC", "-workers", workers,
+                 "-metadir", os.path.join(meta, "meta"), f"{spec}.tla", "-config", cfg_file]
+    if with_coverage:
+        cmd += ["-coverage", "60"]
+    return cmd
+
+
 def run(spec, cfg, meta, with_coverage):
     path = os.path.join(FORMAL, f"{cfg}.cfg")
     mods, cfg_text, workers, errors = prepare(spec, path)
@@ -190,10 +227,7 @@ def run(spec, cfg, meta, with_coverage):
                 shutil.copy(f, cwd)
         cfg_file = "M.cfg"
         open(os.path.join(cwd, cfg_file), "w").write(cfg_text)
-    cmd = [JAVA, "-XX:+UseParallelGC", "-cp", JAR, "tlc2.TLC", "-workers", workers,
-           "-metadir", os.path.join(meta, "meta"), f"{spec}.tla", "-config", cfg_file]
-    if with_coverage:
-        cmd += ["-coverage", "60"]
+    cmd = tlc_cmd(spec, cfg_file, workers, meta, with_coverage)
     r = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True)
     out = r.stdout + r.stderr
     states = re.findall(r"([\d,]+) distinct states found", out)
@@ -265,7 +299,8 @@ def guard_self_test():
     check("outside CI the heap is capped at 2 GB", "-Xmx2g" in cmd, cmd)
     cmd = tlc_cmd("S", "S.cfg", "auto", "/m", True, {"CI": "true"})
     check("in CI the command is unchanged (no heap cap, coverage kept)",
-          "-Xmx2g" not in cmd and opt(cmd, "-coverage") == "60" and cmd[-3:] == ["S.tla", "-config", "S.cfg"], cmd)
+          "-Xmx2g" not in cmd and opt(cmd, "-workers") == "auto" and opt(cmd, "-coverage") == "60"
+          and opt(cmd, "-config") == "S.cfg", cmd)
     return ok
 
 
@@ -486,6 +521,10 @@ def main(argv):
         print(f"PLAN {e}")
     if errors:
         return 1
+    refusal = local_refusal()
+    if refusal:
+        print(refusal)
+        return 2
     pin = os.environ.get("TLA_JAR_SHA256")
     digest = hashlib.sha256(open(JAR, "rb").read()).hexdigest()
     if pin and digest != pin.lower():
