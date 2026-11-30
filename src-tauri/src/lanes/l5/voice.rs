@@ -417,14 +417,15 @@ fn app_voice_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
 
 /// **Command, voice_status.** What Settings > Voice and the mic button show.
 /// Data source: `voice/settings.json`, the bundled whisper-server, the pinned whisper model's
-/// verify record and bytes, and the chat route (`escalation/route.json`).
+/// verify record and size, and the chat route (`escalation/route.json`).
 #[tauri::command]
 pub async fn voice_status(app: tauri::AppHandle) -> Result<VoiceStatus, String> {
     crate::blocking::off_main(move || {
         let dir = app_voice_dir(&app)?;
         let route = crate::chat_route::effective(&crate::chat_route::route_dir(&app)?);
         let bundled = super::voice_stt::resolve_whisper_bin(&app).is_ok();
-        let verified = super::voice_stt::launch_model(&dir).is_some();
+        // The verify record and size, not a 60 MB re-hash per poll (the launch re-hashes).
+        let verified = super::voice_stt::model_recorded_verified(&dir);
         Ok(status_of(&dir, bundled, verified, route))
     })
     .await

@@ -38,7 +38,7 @@ export interface MediaDomain {
   capabilitiesGet(id: string): Promise<ModelCapabilities>;
   /** L5-WP11b `voice_status`: voice input as this device can do it now. Data source: the member's
    *  `voice/settings.json`, the bundled whisper-server, the pinned whisper model's verify record and
-   *  bytes, and the chat route (Local model only never sends speech to a provider). */
+   *  size, and the chat route (Local model only never sends speech to a provider). */
   voiceStatus(): Promise<VoiceStatus>;
   /** L5-WP11b `voice_settings_set`: store the member's voice settings; resolves with what was stored.
    *  Webview only: no agent tool maps here. */
