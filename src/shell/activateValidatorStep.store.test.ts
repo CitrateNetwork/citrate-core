@@ -266,7 +266,9 @@ describe("no silent signing", () => {
 
     const reopened = new Store();
     reopened.setState({ hasGrant: true, walletAddr: WALLET, custodyAddr: WALLET, signedIn: true, walletFromClaim: true });
-    expect(reopened.state.stage).toBe("s7");
+    // L3-WP01b: a member saved on s7 now lands in the app ("done"); the Node page and
+    // requestValidatorActivation read the activation, so the record still resumes Pending there.
+    expect(reopened.state.stage).toBe("done");
     // The Rust record (written before the send) names the tx; the read returns it.
     chain.current = readyStatus({
       recordedTx: { hash: "0xfeed", atMs: Date.now() },
