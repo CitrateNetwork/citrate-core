@@ -37,11 +37,11 @@ use serde_json::{json, Value};
 use sha3::{Digest, Keccak256};
 
 use super::comms_link::{link_statement, CommsLinkPayload, LinkStore};
-use crate::ceremony::{CeremonyView, IntentKind, SignatureCeremony, SignatureIntent};
 use crate::anchor_proof::{
     anchor_not_found_selector, decode_anchor, get_anchor_by_calldata, get_anchor_calldata,
     revert_data_in_message,
 };
+use crate::ceremony::{CeremonyView, IntentKind, SignatureCeremony, SignatureIntent};
 use crate::comms::canonical_address;
 use crate::rpc::{RpcClient, RpcTransport};
 
@@ -90,7 +90,10 @@ pub(crate) fn anchor_calldata(value: &[u8; 32]) -> Vec<u8> {
 /// The member's anchor transaction for their signed link `own` (part b): `anchor(PerApproval,
 /// anchor_value(own))` to `registry`, from the link's wallet, value 0, chain 40204, as the
 /// `{from, to, value, data, chainId}` JSON the ceremony decodes and signs. Builds; signs nothing.
-pub(crate) fn anchor_intent(own: &CommsLinkPayload, registry: &str) -> Result<SignatureIntent, String> {
+pub(crate) fn anchor_intent(
+    own: &CommsLinkPayload,
+    registry: &str,
+) -> Result<SignatureIntent, String> {
     let wallet = canonical_address(&own.wallet).ok_or("the signed link names no valid wallet")?;
     let to = canonical_address(registry).ok_or("the AnchorRegistry address is not valid")?;
     let tx = json!({
