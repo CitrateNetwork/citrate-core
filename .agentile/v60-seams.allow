@@ -275,6 +275,13 @@ l0-wp07g src/shell/launch/l7.ts
 l0-wp07g src/shell/launch/l8.ts
 l0-wp07g src/shell/launch/l9.ts
 
+# L0-WP10v: L2-WP06b slice 1 (the durable per-wallet nonce allocator, PRIV-A seam/l2-wp06b-nonce-alloc
+# @d8a7a6cb, independent review APPROVE) carried as an L0 seam. The map rows above make L2 the owner of
+# kit/src/nonce_alloc*.rs; kit/src/lib.rs (L0's) gains the one `pub mod nonce_alloc;` line. Money path:
+# owner merge after the independent review.
+l0-wp10v kit/src/nonce_alloc.rs
+l0-wp10v kit/src/nonce_alloc_tests.rs
+
 # L0-WP10n: L7-WP12 (#1287, PQ pairing session) carried as an L0 seam with the K6 wallet-key row
 # (kit/src/wallet_tests.rs, L0's): fleet_pairing.rs .sign( 2 -> 3 must land with the third call.
 l0-wp10n src-tauri/src/fleet.rs
