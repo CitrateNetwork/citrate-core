@@ -40,4 +40,6 @@ commands.allow = [
   "comms_link_forget",
   # L4-WP09a: a peer link's AnchorRegistry state (flag default off).
   "comms_link_anchor_status",
+  # L4-WP09b: the member's anchor transaction, opened as a pending ceremony (flag default off).
+  "comms_link_anchor_request",
 ]
