@@ -9,7 +9,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { PATTERN, checkRegistry, releaseBlockers } from "./unfinished-registry.mjs";
+import { PATTERN, checkAgainstBase, checkRegistry, releaseBlockers } from "./unfinished-registry.mjs";
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const registry = () => JSON.parse(fs.readFileSync(path.join(repo, ".agentile/v60/unfinished.json"), "utf8"));
@@ -66,6 +66,34 @@ describe("L0-WP16 unfinished registry (fixtures)", () => {
     expect(checkRegistry({ version: 1, max_open: 0, rows: [row()] }, root).join("\n")).toMatch(/1 open unfinished rows, above max_open 0/);
     const bad = checkRegistry({ version: 1, max_open: 1, rows: [row({ lane: "L12", card: "x", category: "later", status: "maybe" })] }, root).join("\n");
     for (const m of [/lane/, /card/, /category/, /status/]) expect(bad).toMatch(m);
+  });
+
+  it("a closed row whose string still ships fails; a closed row whose string is gone passes and covers nothing (#1190 review)", () => {
+    const root = tree({ "src/a.tsx": "export const a = 'not available yet';\n" });
+    expect(checkRegistry({ version: 1, max_open: 0, rows: [row({ status: "closed" })] }, root).join("\n")).toMatch(/U1: closed, but its string still ships in src\/a\.tsx/);
+    const gone = tree({ "src/a.tsx": "export const a = 'ready';\n" });
+    expect(checkRegistry({ version: 1, max_open: 0, rows: [row({ status: "closed" })] }, gone)).toEqual([]);
+  });
+
+  it("a match text must itself match the pattern, so a row covers its own string and not the whole file", () => {
+    const root = tree({ "src/a.tsx": "export const a = 'not available yet';\n" });
+    expect(checkRegistry({ version: 1, max_open: 1, rows: [row({ match: ["yet"] })] }, root).join("\n")).toMatch(/U1: match text "yet" does not match the unfinished pattern/);
+  });
+
+  it("against the base: max_open and the open unfinished count never rise, and an open unfinished row is not re-categorised (#1190 review)", () => {
+    const base = { version: 1, max_open: 1, rows: [row()] };
+    expect(checkAgainstBase(base, base)).toEqual([]);
+    const grown = { version: 1, max_open: 2, rows: [row(), row({ id: "U2", file: "src/b.tsx" })] };
+    const errs = checkAgainstBase(base, grown).join("\n");
+    expect(errs).toMatch(/max_open rose 1 -> 2/);
+    expect(errs).toMatch(/open unfinished rows rose 1 -> 2/);
+    expect(checkAgainstBase(base, { version: 1, max_open: 1, rows: [row({ category: "framework" })] }).join("\n")).toMatch(/U1: was open unfinished at the base, now framework/);
+    // Closing is judged on the tree (checkRegistry: a closed row's string must be gone), not here.
+    expect(checkAgainstBase(base, { version: 1, max_open: 0, rows: [row({ status: "closed" })] })).toEqual([]);
+    // Fixed for real: the row (and its string) is gone, and max_open goes down.
+    expect(checkAgainstBase(base, { version: 1, max_open: 0, rows: [] })).toEqual([]);
+    // No registry at the base (the PR that adds it): nothing to compare.
+    expect(checkAgainstBase(null, grown)).toEqual([]);
   });
 
   it("the release gate lists open unfinished rows and passes network-gated ones", () => {
