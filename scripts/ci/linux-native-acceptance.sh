@@ -308,7 +308,7 @@ EOF
 }
 
 self_test() { # work logdir
-  local work="$1" logdir="$2" mode want rc run fails=0
+  local work="$1" logdir="$2" mode want need rc run fails=0
   mkdir -p "$logdir"
   : >"$logdir/self-test.txt"
   # Structural: every process this script starts after the seal goes through CONFINE (with
@@ -321,8 +321,11 @@ self_test() { # work logdir
     fails=$((fails + 1))
   fi
   # mode → the scenario that must fail ("" = everything passes)
-  for spec in "good:" "leak-on-quit:quit" "no-restart:restart" "no-sweep:reap" "dup-no-restart:restart"; do
-    mode="${spec%%:*}"; want="${spec#*:}"
+  # mode:scenario-that-must-fail[:text the summary must show] (LQ-WP14: the launch diagnosis)
+  for spec in "good:" "leak-on-quit:quit" "no-restart:restart" "no-sweep:reap" "dup-no-restart:restart" \
+    "node-exits:launch:node exited with status 3" "lock-held:launch:LOCK held: .local/share/citrate-core-fake/db/LOCK"; do
+    mode="${spec%%:*}"; want="${spec#*:}"; need=""
+    case "$want" in *:*) need="${want#*:}"; want="${want%%:*}" ;; esac
     run="$(mktemp -d "$work/run.XXXXXX")" || return 2
     mkdir -p "$run/src"
     build_fake_deb "$run/src/from.deb" 0.0.1 "$mode" && build_fake_deb "$run/src/to.deb" 0.0.2 "$mode" || return 2
@@ -337,6 +340,7 @@ self_test() { # work logdir
       [ "$rc" -eq 0 ] && [ -z "$got" ] && grep -q '^RESULT: PASS' "$run/logs/summary.txt" && verdict=ok
     else
       [ "$rc" -eq 1 ] && [ "$got" = "$want" ] && verdict=ok
+      if [ -n "$need" ] && ! grep -qF -- "$need" "$run/logs/summary.txt" 2>/dev/null; then verdict=WRONG; got="$got (summary lacks: $need)"; fi
     fi
     echo "self-test $mode: expect ${want:-all pass}, got rc=$rc failing=[${got}] -> $verdict" | tee -a "$logdir/self-test.txt"
     [ "$verdict" = ok ] || fails=$((fails + 1))
@@ -706,6 +710,36 @@ have_required() { # app_pid
   for s in $K1L_REQUIRED; do case " $list " in *" $s "*) ;; *) return 1 ;; esac; done
 }
 
+# LQ-WP14 step 1 (#772, #765): why a required sidecar is missing at the launch deadline. For each
+# missing one, the last 50 lines of its own log (<app log dir>/sidecars/<name>.log, sidecar_logs.rs),
+# also copied to logs/sidecars-<kind>-<label>/ so the job's log artifact keeps it; then every process
+# in this namespace that holds a LOCK file under this run's home (a previous scenario's node still
+# exiting, or a stray), which would keep a new node from opening its RocksDB.
+explain_missing() { # kind label
+  local kind="$1" label="$2" s f d l running out="$W/logs/sidecars-$1-$2"
+  running=" $(sidecars_of "$APP_PID" | awk '{print $1}' | sort -u | tr '\n' ' ') "
+  for s in $K1L_REQUIRED; do
+    case "$running" in *" $s "*) continue ;; esac
+    say "    missing: $s"
+    local found=0
+    while IFS= read -r f; do
+      found=1
+      mkdir -p "$out" && cp -- "$f" "$out/" 2>/dev/null
+      say "    last 50 lines of ${f#"$HOME_DIR"/}:"
+      tail -n 50 "$f" | sed 's/^/    | /' | tee -a "$SUMMARY"
+    done < <(find "$HOME_DIR" -maxdepth 8 -type f -path "*/sidecars/$s.log" 2>/dev/null | sort)
+    [ "$found" = 1 ] || say "    no sidecars/$s.log under the run's home (the app never started it, or logs elsewhere)"
+  done
+  for d in /proc/[0-9]*; do
+    for f in "$d"/fd/*; do
+      l="$(readlink "$f" 2>/dev/null)" || continue
+      case "$l" in
+        "$HOME_DIR"/*LOCK) say "    LOCK held: ${l#"$HOME_DIR"/} by pid ${d#/proc/} ($(tr '\0' ' ' <"$d/cmdline" 2>/dev/null | cut -c1-120))" ;;
+      esac
+    done
+  done
+}
+
 APP_PID=""
 launch_app() { # kind label
   local kind="$1" label="$2"
@@ -733,6 +767,7 @@ launch_app() { # kind label
   if ! have_required "$APP_PID"; then
     fail "$kind launch [$label]: required sidecar(s) '$K1L_REQUIRED' not running after ${K1L_LAUNCH_TIMEOUT}s"
     sidecars_of "$APP_PID" | sed 's/^/    running: /' | tee -a "$SUMMARY"
+    explain_missing "$kind" "$label"
     tail -n 20 "$log" | sed 's/^/    | /' | tee -a "$SUMMARY"
     stop_strays; return 1
   fi
