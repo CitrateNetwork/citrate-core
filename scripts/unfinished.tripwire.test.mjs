@@ -5,6 +5,7 @@
 // network-gated row names the honest-state test that keeps it honest, and the count of open
 // unfinished rows never rises above the registry's max_open (lowered as items close, never raised).
 import { describe, expect, it } from "vitest";
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -113,6 +114,65 @@ describe("L0-WP16 unfinished registry (fixtures)", () => {
     // Another file's row, or a closed row, does not cover the base row's string.
     expect(checkAgainstBase(base, { version: 1, max_open: 0, rows: [row({ id: "U94", file: "src/b.tsx", match: ["Sync is not available yet"], category: "framework" })] })).toEqual([]);
     expect(checkAgainstBase(base, { version: 1, max_open: 0, rows: [row({ id: "U95", match: ["Sync is not available yet"], category: "framework", status: "closed" })] })).toEqual([]);
+  });
+
+  // The ratchet (lead ruling 2026-11-30 on #1190): CI compares against the base branch's committed
+  // registry, which is sound only because a PR that raises max_open in its own diff is refused.
+  // End to end: the real CLI and `check --base <rev>` reading the base copy through git, in a
+  // scratch repository, the way the ci.yml step runs it.
+  it("the ratchet: a PR that raises max_open in its own diff is refused by check --base (end to end, #1190)", () => {
+    const root = tree({});
+    const git = (...a) => {
+      const r = spawnSync("git", ["-C", root, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", ...a], { encoding: "utf8" });
+      if (r.status !== 0) throw new Error(`git ${a.join(" ")}: ${r.stderr}`);
+      return r.stdout.trim();
+    };
+    fs.mkdirSync(path.join(root, "scripts"));
+    for (const f of ["unfinished-registry.mjs", "cx-copy-strings.mjs"]) fs.copyFileSync(path.join(repo, "scripts", f), path.join(root, "scripts", f));
+    fs.symlinkSync(path.join(repo, "node_modules"), path.join(root, "node_modules"), "dir");
+    fs.writeFileSync(path.join(root, ".gitignore"), "node_modules\n");
+    fs.mkdirSync(path.join(root, "src"));
+    fs.writeFileSync(path.join(root, "src/a.tsx"), `export const A = <p>Group rounds not available yet</p>;\n`);
+    fs.writeFileSync(path.join(root, "src/b.tsx"), `export const B = <p>Exports not available yet</p>;\n`);
+    const reg = (maxOpen, rows) => {
+      fs.mkdirSync(path.join(root, ".agentile/v60"), { recursive: true });
+      fs.writeFileSync(path.join(root, ".agentile/v60/unfinished.json"), JSON.stringify({ version: 1, max_open: maxOpen, rows }, null, 2));
+    };
+    const cli = (base) => spawnSync(process.execPath, [path.join(root, "scripts/unfinished-registry.mjs"), "check", "--base", base], { cwd: root, encoding: "utf8" });
+    git("init", "-q");
+    reg(2, [row(), row({ id: "U2", file: "src/b.tsx", status: "open" })]);
+    git("add", "-A");
+    git("commit", "-q", "-m", "base");
+    const base = git("rev-parse", "HEAD");
+    expect(cli(base).status).toBe(0);
+
+    // RED: the PR raises max_open (and fits a third open row under it) in its own diff.
+    fs.writeFileSync(path.join(root, "src/c.tsx"), `export const C = <p>Backups not available yet</p>;\n`);
+    reg(3, [row(), row({ id: "U2", file: "src/b.tsx" }), row({ id: "U3", file: "src/c.tsx" })]);
+    git("add", "-A");
+    git("commit", "-q", "-m", "raise");
+    const raised = cli(base);
+    expect(raised.status).toBe(1);
+    expect(raised.stderr).toMatch(/max_open rose 2 -> 3/);
+    expect(raised.stderr).toMatch(/open unfinished rows rose 2 -> 3/);
+    // The tree alone is consistent (3 open <= max_open 3): only the base comparison refuses it.
+    expect(spawnSync(process.execPath, [path.join(root, "scripts/unfinished-registry.mjs"), "check"], { cwd: root, encoding: "utf8" }).status).toBe(0);
+
+    // Raising max_open alone (no new row, headroom for a later PR) is refused too.
+    git("reset", "-q", "--hard", base);
+    reg(5, [row(), row({ id: "U2", file: "src/b.tsx" })]);
+    git("commit", "-q", "-am", "headroom");
+    expect(cli(base).stderr).toMatch(/max_open rose 2 -> 5/);
+    expect(cli(base).status).toBe(1);
+
+    // GREEN direction: an item closes for real (its string and row go) and max_open goes down.
+    git("reset", "-q", "--hard", base);
+    fs.rmSync(path.join(root, "src/b.tsx"));
+    reg(1, [row()]);
+    git("add", "-A");
+    git("commit", "-q", "-m", "close U2");
+    expect(cli(base).status).toBe(0);
+    fs.rmSync(root, { recursive: true, force: true });
   });
 
   it("the release gate lists open unfinished rows and passes network-gated ones", () => {
