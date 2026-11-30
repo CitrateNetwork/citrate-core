@@ -1589,6 +1589,12 @@ enum K6Tok {
 /// one token (so nothing inside a literal or a comment is structure), raw identifiers (`r#x`)
 /// read as their name, and everything else is an identifier or a single punctuation character.
 fn k6_tokens(src: &str) -> Vec<K6Tok> {
+    k6_tokens_raw(src).0
+}
+
+/// [`k6_tokens`], with whether each token was written as a raw identifier (`r#x`): a raw keyword
+/// can name a macro (`r#match!`), so the keyword exemption in [`k6_module_refs`] skips raw ones.
+fn k6_tokens_raw(src: &str) -> (Vec<K6Tok>, Vec<bool>) {
     let (code, shape) = k6_lex(src);
     let n = shape.len();
     let ident = |c: char| c.is_alphanumeric() || c == '_';
@@ -1602,6 +1608,7 @@ fn k6_tokens(src: &str) -> Vec<K6Tok> {
         k
     };
     let mut out = Vec::new();
+    let mut raw: Vec<bool> = Vec::new();
     let mut i = 0;
     while i < n {
         let c = shape[i];
@@ -1647,13 +1654,16 @@ fn k6_tokens(src: &str) -> Vec<K6Tok> {
                 while j < n && ident(shape[j]) {
                     j += 1;
                 }
+                raw.resize(out.len(), false);
+                raw.push(true);
                 out.push(K6Tok::Ident(shape[s2..j].iter().collect()));
                 i = j;
             }
             _ => out.push(K6Tok::Ident(w)),
         }
     }
-    out
+    raw.resize(out.len(), false);
+    (out, raw)
 }
 
 /// From an opening bracket token at `i`, the index of its matching closer (`toks.len()` if none).
@@ -1684,22 +1694,57 @@ fn k6_tok_close(toks: &[K6Tok], i: usize) -> usize {
 /// - a macro call whose name is a metavariable (`$m!(…)`): `None`, since `$m` can be `include`
 ///   (this holds whatever `#[cfg]` gates the call: the scan reads every token, on every target);
 /// - an attribute whose body is a macro fragment (`#[$a]`, `#![$a]`, `#[$($t)*]`), or a
-///   `cfg_attr` holding one: `None`, since the fragment can expand to a `path`.
+///   `cfg_attr` holding one: `None`, since the fragment can expand to a `path`;
+/// - `include` or `mod` anywhere inside a macro body or call (`name!(..)`, `macro_rules! n {..}`;
+///   not `if !x {..}`, but `r#if!(..)` is a call): `None`, since the macro can run `include` on a
+///   literal the scan never reads, or give the `mod` any `#[path]` (core #1020 rounds 5 and 6).
+///
+/// Out of reach of any token rule: a proc macro (an attribute, a derive, or a token-pasting macro
+/// such as `paste`) can rewrite or build tokens. Those come only through a dependency, which
+/// `scripts/dep-intake.mjs` (core #1107) refuses for paste and pastey.
 ///
 /// `include_str!` / `include_bytes!` read a file as data and compile nothing, so they are not
 /// references.
 fn k6_module_refs(src: &str) -> Vec<Option<String>> {
-    let t = k6_tokens(src);
+    let (t, raw) = k6_tokens_raw(src);
     let punct = |k: usize, p: char| matches!(t.get(k), Some(K6Tok::Punct(c)) if *c == p);
     let word = |k: usize, w: &str| matches!(t.get(k), Some(K6Tok::Ident(x)) if x == w);
     let lit = |k: usize| match t.get(k) {
         Some(K6Tok::Lit(v)) => v.clone(),
         _ => None,
     };
+    // Which tokens sit inside a macro's tokens: the group after `name!` or `macro_rules! name`
+    // (keyword-`!` forms such as `if !x { .. }` are not calls).
+    const NOT_MACROS: &[&str] =
+        &["if", "while", "match", "return", "in", "else", "let", "break", "for", "as", "yield"];
+    let mut in_macro = vec![false; t.len()];
+    for (k, (tok, &is_raw)) in t.iter().zip(&raw).enumerate() {
+        let K6Tok::Ident(name) = tok else { continue };
+        // A raw keyword (`r#match!`) is a macro name, not the keyword.
+        if (!is_raw && NOT_MACROS.contains(&name.as_str())) || !punct(k + 1, '!') {
+            continue;
+        }
+        let open = if matches!(t.get(k + 2), Some(K6Tok::Ident(_))) { k + 3 } else { k + 2 };
+        if punct(open, '(') || punct(open, '[') || punct(open, '{') {
+            let end = k6_tok_close(&t, open);
+            for m in in_macro.iter_mut().take(end).skip(open + 1) {
+                *m = true;
+            }
+        }
+    }
     let mut out = Vec::new();
-    for k in 0..t.len() {
+    for (k, &inside) in in_macro.iter().enumerate() {
+        // A `mod` inside a macro can be given any `#[path]` (its `#` or `path` arriving as tokens).
+        if inside && word(k, "mod") {
+            out.push(None);
+            continue;
+        }
         if word(k, "include") {
-            if punct(k + 1, '!') && (punct(k + 2, '(') || punct(k + 2, '[') || punct(k + 2, '{')) {
+            // Inside a macro's tokens even a well-formed call is unresolvable: the macro can take
+            // `include` and run it on another literal (core #1020 rounds 5 and 6).
+            if inside {
+                out.push(None);
+            } else if punct(k + 1, '!') && (punct(k + 2, '(') || punct(k + 2, '[') || punct(k + 2, '{')) {
                 out.push(lit(k + 3));
             } else {
                 out.push(None);
@@ -1851,6 +1896,41 @@ fn k6_no_module_or_include_reaches_outside_the_scanned_trees() {
     assert!(seen > 30, "positive control: the scan saw the in-tree includes ({seen})");
 }
 
+/// Core #1020 rounds 5 and 6 found the same gap here: a macro can take `include` (or the `!`) from
+/// its caller as plain tokens and run it on a literal the scan never reads, and a macro can emit a
+/// `mod` that carries any `#[path]` (its `#` arriving as a token). Inside a macro body or call,
+/// `include` and `mod` are therefore unresolvable.
+#[test]
+fn k6_module_refs_refuse_include_and_mod_inside_macro_tokens() {
+    for src in [
+        "macro_rules! m { ($i:tt $b:tt $g:tt) => { $i $b (\"/tmp/x.rs\"); }; }\nm!(include ! (\"ok.rs\"));\n",
+        "macro_rules! m { ($($s:ident)* ! $g:tt) => { $($s)* ! (\"/tmp/x.rs\"); }; }\nm!(include ! (\"ok.rs\"));\n",
+        "macro_rules! m { ($i:tt $b:tt $g:tt) => { $i $b (\"/tmp/x.rs\"); }; }\nm!(r#include ! (\"ok.rs\"));\n",
+        "macro_rules! m { ($h:tt) => { $h [path = \"/tmp/x.rs\"] mod helper; }; }\nm!(#);\n",
+        "macro_rules! m { ($n:ident) => { mod $n; }; }\nm!(helper);\n",
+        "macro_rules! m { ($n:ident) => { r#mod $n; }; }\nm!(helper);\n",
+        "outer! { mod inner; }\n",
+        // Review of #1110: a raw keyword is a legal macro name, so it is a call like any other.
+        "macro_rules! r#match { ($i:tt $b:tt $g:tt) => { $i $b (\"/tmp/x.rs\"); }; }\nr#match!(include ! (\"ok.rs\"));\n",
+        "r#if!(include ! (\"ok.rs\"));\n",
+    ] {
+        assert!(
+            k6_module_refs(src).iter().any(Option::is_none),
+            "unresolvable: {src}"
+        );
+    }
+    // Not macros: keyword-`!` forms, and an in-tree include at the top level or in a test module.
+    for src in [
+        "fn f(x: bool) { if !x { let _ = 1; } while !x { break; } }\nmod tests { include!(\"t.rs\"); }\n",
+        "#[cfg(test)]\nmod t { include!(\"t_tests.rs\"); }\n",
+    ] {
+        assert!(
+            k6_module_refs(src).iter().all(Option::is_some),
+            "resolvable: {src}"
+        );
+    }
+}
+
 /// The reference finder and resolver used above, on in-memory sources.
 #[test]
 fn k6_module_refs_flags_out_of_tree_and_unresolvable_forms() {
@@ -1911,6 +1991,9 @@ fn k6_module_refs_flags_out_of_tree_and_unresolvable_forms() {
             s("../spaced.rs"),
             s("../bracket.rs"),
             s("../brace.rs"),
+            None,
+            None,
+            None,
             None,
             None,
             None,

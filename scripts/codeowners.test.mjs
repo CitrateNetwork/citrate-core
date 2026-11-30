@@ -137,8 +137,11 @@ describe("CODEOWNERS is generated from the v60 ownership map", () => {
     const map = read(".agentile/v60-ownership.map");
     const { creates } = parseMap(map);
     expect(creates.length).toBeGreaterThanOrEqual(10);
+    // L0-WP01z: the only other seed rows are one per lane for an ADR named with that lane's id.
+    const laneAdr = (c) => c.lanes.length === 1 && c.glob === `docs/adr/ADR-*-${c.lanes[0]}-*.md`;
+    expect(creates.filter(laneAdr).map((c) => c.lanes[0]).sort()).toEqual(["l1", "l2", "l3", "l4", "l5", "l6", "l7", "l8", "l9", "lq"]);
     for (const c of creates) {
-      expect(c.lanes).toEqual(["l0"]);
+      if (!laneAdr(c)) expect(c.lanes).toEqual(["l0"]);
       expect(() => toCodeownersPattern(c.glob)).not.toThrow();
     }
     const withoutSeeds = map.split("\n").filter((l) => !l.startsWith("create:")).join("\n");
