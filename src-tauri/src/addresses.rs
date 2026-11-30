@@ -71,6 +71,9 @@ struct Addresses {
     /// offers read model then reports the market as not available in this build.
     #[serde(rename = "WorkMarket", default)]
     work_market: String,
+    /// L5-WP17: optional. The adapter library reads "not in this build's address book" without it.
+    #[serde(rename = "LoRAFactory", default)]
+    lora_factory: String,
 }
 
 fn book() -> &'static Book {
@@ -105,6 +108,7 @@ fn normalized(mut b: Book) -> Book {
     b.addresses.skill_registry = b.addresses.skill_registry.to_ascii_lowercase();
     b.addresses.inference_router = b.addresses.inference_router.to_ascii_lowercase();
     b.addresses.work_market = b.addresses.work_market.to_ascii_lowercase();
+    b.addresses.lora_factory = b.addresses.lora_factory.to_ascii_lowercase();
     b.addresses.agent_sbt = b.addresses.agent_sbt.to_ascii_lowercase();
     b.addresses.organization_sbt = b.addresses.organization_sbt.to_ascii_lowercase();
     b.genesis_hash = b.genesis_hash.to_ascii_lowercase();
@@ -194,6 +198,12 @@ pub fn organization_sbt() -> Option<&'static str> {
 /// `None` while the book has no entry.
 pub fn work_market() -> Option<&'static str> {
     optional(&book().addresses.work_market)
+}
+
+/// `LoRAFactory` — the on-chain adapter library (L5-WP17, read only). Optional: `None` while the
+/// book has no entry.
+pub fn lora_factory() -> Option<&'static str> {
+    optional(&book().addresses.lora_factory)
 }
 
 /// `IPFSIncentivesV3` — the model-storage bond contract (CX-S2.2 `registerModel`). REROLL-SENSITIVE:
