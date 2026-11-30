@@ -335,9 +335,13 @@ fn member_ipc_authenticates_and_round_trips_a_request() {
     let bearer = "b".repeat(64);
     let sock_srv = sock.clone();
     let bearer_srv = bearer.clone();
+    // Bind (and listen) BEFORE the client runs: polling for the socket file raced, because the
+    // file appears at bind(), before listen(), and a connect in between is refused (and the poll
+    // gave up after 1 s on a loaded runner). Moving the bound listener into the thread leaves
+    // no window.
+    let name = endpoint_name(&sock_srv.to_string_lossy()).expect("endpoint name");
+    let listener = ListenerOptions::new().name(name).create_sync().expect("bind");
     let handle = std::thread::spawn(move || {
-        let name = endpoint_name(&sock_srv.to_string_lossy()).expect("endpoint name");
-        let listener = ListenerOptions::new().name(name).create_sync().expect("bind");
         let stream = listener.accept().expect("accept");
         let mut w = stream.try_clone().unwrap();
         let mut r = BufReader::new(stream);
@@ -352,13 +356,6 @@ fn member_ipc_authenticates_and_round_trips_a_request() {
         assert!(line.contains("createGroup"), "got the request: {line}");
         writeln!(w, "{{\"type\":\"groupCreated\",\"id\":\"abc123\"}}").unwrap();
     });
-    // Wait for the socket, then drive the client.
-    for _ in 0..100 {
-        if sock.exists() {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
     let resp = member_ipc(&sock, &bearer, &Request::CreateGroup { name: "deals".into() }).expect("ipc");
     match resp {
         Response::GroupCreated { id } => assert_eq!(id, "abc123"),
@@ -474,9 +471,13 @@ fn member_ipc_quick_round_trips_relay_status_against_a_stub() {
     let _ = std::fs::remove_file(&sock);
     let bearer = "b".repeat(64);
     let (sock_srv, bearer_srv) = (sock.clone(), bearer.clone());
+    // Bind (and listen) BEFORE the client runs: polling for the socket file raced, because the
+    // file appears at bind(), before listen(), and a connect in between is refused (and the poll
+    // gave up after 1 s on a loaded runner). Moving the bound listener into the thread leaves
+    // no window.
+    let name = endpoint_name(&sock_srv.to_string_lossy()).expect("endpoint name");
+    let listener = ListenerOptions::new().name(name).create_sync().expect("bind");
     let handle = std::thread::spawn(move || {
-        let name = endpoint_name(&sock_srv.to_string_lossy()).expect("endpoint name");
-        let listener = ListenerOptions::new().name(name).create_sync().expect("bind");
         let stream = listener.accept().expect("accept");
         let mut w = stream.try_clone().unwrap();
         let mut r = BufReader::new(stream);
@@ -489,12 +490,6 @@ fn member_ipc_quick_round_trips_relay_status_against_a_stub() {
         assert!(line.contains("relayStatus"), "got the relay-status request: {line}");
         writeln!(w, "{{\"type\":\"relayStatus\",\"connected\":false}}").unwrap();
     });
-    for _ in 0..100 {
-        if sock.exists() {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
     let resp = member_ipc_quick(&sock, &bearer, &Request::RelayStatus).expect("probe ipc");
     assert_eq!(classify_relay(Ok(resp)), RelayHealth::Degraded);
     let _ = handle.join();

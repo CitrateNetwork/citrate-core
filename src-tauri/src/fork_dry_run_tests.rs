@@ -152,6 +152,35 @@ fn the_binary_comes_from_the_env_override_or_the_component_store() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// L2-WP13: the fork Core ships beside its own executable (a Tauri `externalBin`) is used after
+/// the developer override and before the component store.
+#[test]
+fn bundled_fork_is_resolved_after_env_and_before_components() {
+    let dir = std::env::temp_dir().join(format!("citrate-fork-bundled-{}", std::process::id()));
+    let (app, env_dir) = (dir.join("app"), dir.join("env"));
+    std::fs::create_dir_all(&app).expect("dir");
+    std::fs::create_dir_all(&env_dir).expect("dir");
+    let bundled = app.join(if cfg!(windows) { "citrate-fork.exe" } else { "citrate-fork" });
+    std::fs::write(&bundled, b"x").expect("write");
+    let over = env_dir.join("citrate-fork");
+    std::fs::write(&over, b"x").expect("write");
+    let o = over.to_string_lossy().to_string();
+    // The override wins, and a named missing override is never replaced by the bundle.
+    assert_eq!(resolve_fork_bin_in(Some(&o), Some(&app), None), Some(over.clone()));
+    let missing = env_dir.join("nope").to_string_lossy().to_string();
+    assert_eq!(resolve_fork_bin_in(Some(&missing), Some(&app), None), None);
+    // No override: the bundled binary, even when a component store is given.
+    assert_eq!(resolve_fork_bin_in(None, Some(&app), Some(&dir)), Some(bundled.clone()));
+    assert_eq!(resolve_fork_bin_in(Some(" "), Some(&app), None), Some(bundled.clone()));
+    // A folder of that name, or a link, is not a bundled binary.
+    std::fs::remove_file(&bundled).expect("rm");
+    std::fs::create_dir(&bundled).expect("mkdir");
+    assert_eq!(resolve_fork_bin_in(None, Some(&app), None), None);
+    // Nothing bundled (a dev build): the existing order, unchanged.
+    assert_eq!(resolve_fork_bin_in(None, None, None), resolve_fork_bin(None, None));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn no_binary_is_not_installed_and_the_gate_fails() {
     let (ic, _) = fixture(BELNAP);
@@ -183,14 +212,27 @@ fn the_state_rpc_is_40204_or_a_loopback_fork() {
     assert!(dry_run(&req("citrate"), None, FORK_TIMEOUT).is_ok());
 }
 
+/// Write the stand-in binary from a child process that exits before the script is run.
+///
+/// Not `std::fs::write`: that holds the file open for writing in this test process, and the
+/// tests run on many threads that spawn children. On Linux a child forked during the write
+/// inherits that write descriptor until it execs, and running the script while any writer is
+/// open fails with ETXTBSY ("text file busy"): `run_fork` then reports "could not start" and
+/// the test fails (seen on `a_report_on_stdout_is_a_run_with_the_tool_version`). Same cause and
+/// remedy as `owned_cleanup_tests.rs`'s fixture copy.
 #[cfg(unix)]
 fn script(name: &str, body: &str) -> PathBuf {
-    use std::os::unix::fs::PermissionsExt as _;
     let dir = std::env::temp_dir().join(format!("citrate-fork-script-{}-{name}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("dir");
     let p = dir.join("citrate-fork");
-    std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).expect("write");
-    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    let status = std::process::Command::new("/bin/sh")
+        .args(["-c", "printf '%s\\n' \"$1\" > \"$2\" && chmod 755 \"$2\"", "sh"])
+        .arg(format!("#!/bin/sh\n{body}"))
+        .arg(&p)
+        .stdin(std::process::Stdio::null())
+        .status()
+        .expect("run sh to write the script");
+    assert!(status.success(), "write script {}", p.display());
     p
 }
 

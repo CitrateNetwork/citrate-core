@@ -28,13 +28,21 @@ function jobs(text) {
 }
 const J = jobs(wf);
 const NAMES = ["release-macos-arm", "release-linux-aarch64"];
+// LQ-WP15: the jobs that accept a build job's own packages (reusable linux-native-acceptance.yml).
+const ACCEPTANCE = ["acceptance-linux-aarch64"];
 const stepName = (s) => (/name: (.*)/.exec(s) || [])[1] || s.split("\n")[0].trim();
 const SIGNING = /secrets\.(TAURI_SIGNING|APPLE_|KEYCHAIN|OP_SERVICE_ACCOUNT_TOKEN)|steps\.op\.outputs\./;
 const CHECKOUT_REF = "ref: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run != true && format('refs/tags/{0}', inputs.tag) || github.ref }}";
 
 describe("release.yml jobs", () => {
   it("has exactly the macOS and Linux aarch64 jobs", () => {
-    expect(Object.keys(J).sort()).toEqual([...NAMES].sort());
+    // The jobs that build (run on a runner); the acceptance jobs call a reusable workflow instead.
+    expect(Object.keys(J).filter((n) => /^ {4}runs-on: /m.test(J[n])).sort()).toEqual([...NAMES].sort());
+  });
+
+  it("every other job is an acceptance job that calls a reusable workflow", () => {
+    expect(Object.keys(J).filter((n) => !NAMES.includes(n)).sort()).toEqual([...ACCEPTANCE].sort());
+    for (const n of ACCEPTANCE) expect(J[n]).toMatch(/^ {4}uses: \.\/\.github\/workflows\/[a-z-]+\.yml\n/m);
   });
 
   for (const name of NAMES) {
@@ -196,6 +204,70 @@ describe("release-linux-aarch64: pinned staging and the package checks", () => {
   });
 });
 
+// LQ-WP15 (2026-11-30): the release candidate is what acceptance tested. The Linux aarch64 packages
+// a run builds (its own workflow artifact) go through packaged acceptance in the same run, through
+// linux-native-acceptance.yml as a reusable workflow, before the ceremony collects them.
+describe("acceptance-linux-aarch64: packaged acceptance on this run's own Linux build", () => {
+  const text = () => J["acceptance-linux-aarch64"];
+  const upload = () => /name: (citrate-core-linux-aarch64-\$\{\{ env\.TAG \}\})\n/.exec(J["release-linux-aarch64"]);
+  const acc = fs.readFileSync(path.join(repo, ".github", "workflows", "linux-native-acceptance.yml"), "utf8");
+
+  it("needs the Linux aarch64 build job and calls linux-native-acceptance.yml", () => {
+    expect(text()).toMatch(/^ {4}needs: release-linux-aarch64\n/m);
+    expect(text()).toMatch(/^ {4}uses: \.\/\.github\/workflows\/linux-native-acceptance\.yml\n/m);
+  });
+
+  it("accepts exactly the artifact the build job uploads (same tag expression)", () => {
+    expect(upload(), "upload step name").not.toBeNull();
+    const tag = /^ {6}TAG: (.*)$/m.exec(J["release-linux-aarch64"])[1];
+    expect(tag).toBe("${{ github.event.inputs.tag || github.ref_name }}");
+    expect(text()).toContain("      packages_artifact: citrate-core-linux-aarch64-${{ github.event.inputs.tag || github.ref_name }}\n");
+  });
+
+  it("reads, never writes, and has no environment or secrets", () => {
+    expect(text()).toMatch(/^ {4}permissions:\n {6}contents: read\n {6}actions: read\n/m);
+    expect(text()).not.toMatch(/write|secrets|environment:/);
+  });
+
+  it("linux-native-acceptance.yml takes the artifact as a workflow_call input and runs only the branch-build job for it", () => {
+    expect(acc).toMatch(/^ {2}workflow_call:\n {4}inputs:\n {6}packages_artifact:\n/m);
+    const accJobs = jobs(acc);
+    expect(Object.keys(accJobs)).toContain("branch-build");
+    expect(accJobs["branch-build"]).toContain("    if: ${{ inputs.packages_artifact != '' && inputs.packages_artifact != null }}\n");
+    for (const name of ["self-test", "acceptance", "update-e2e"]) {
+      expect(accJobs[name], name).toContain("    if: ${{ inputs.packages_artifact == '' || inputs.packages_artifact == null }}\n");
+    }
+  });
+
+  it("the branch-build job fails a known-broken build before it accepts the real one", () => {
+    const b = jobs(acc)["branch-build"];
+    const control = b.indexOf("break-package.sh"), real = b.indexOf("name: Packaged acceptance on this build");
+    expect(control).toBeGreaterThan(0);
+    expect(real).toBeGreaterThan(control);
+    expect(b).toMatch(/\^FAIL deb launch/);
+    // The step shell is `bash -e`: without set +e the expected harness failure ends the step before
+    // the verdict is read (proof run 46335598442).
+    expect(b.slice(control - 400, control)).toMatch(/set \+e/);
+  });
+});
+
+// LQ follow-up (2026-11-29): a release builds exactly what Cargo.lock says. Every `tauri build` in
+// release.yml and release-windows.yml passes --locked to cargo (after `--`), and none swaps the
+// runner, so a lock that does not match Cargo.toml fails the build instead of being re-resolved.
+describe("release builds are --locked", () => {
+  const win = fs.readFileSync(path.join(repo, ".github", "workflows", "release-windows.yml"), "utf8");
+  // One logical command per `tauri build`: the line plus its backslash continuations.
+  const builds = (text) => [...text.matchAll(/npx (?:--no-install )?tauri build(?:[^\n]*\\\n)*[^\n]*/g)].map((m) => m[0]);
+  it.each([["release.yml", () => wf], ["release-windows.yml", () => win]])("%s: every tauri build passes -- --locked and keeps cargo as the runner", (_, text) => {
+    const b = builds(text());
+    expect(b.length).toBeGreaterThan(0);
+    for (const cmd of b) {
+      expect(cmd, cmd).toMatch(/\s--\s+(?:[^\n]*\s)?--locked\b/);
+      expect(cmd, cmd).not.toMatch(/\s(?:-r|--runner)\b/);
+    }
+  });
+});
+
 describe("ci.yml", () => {
   // The RUSTSEC-2026-0387 ignore expires on a date: a repo with no pushes must still run the
   // guard, or the expiry passes unseen.
@@ -208,5 +280,22 @@ describe("ci.yml", () => {
   // merge-group commit. Without the trigger a queued group would pass `ci` with no build or test.
   it("runs on the merge queue (merge_group, checks_requested)", () => {
     expect(ci).toMatch(/^ {2}merge_group:\n {4}types: \[checks_requested\]$/m);
+  });
+});
+
+// L0-WP18b (lead, 2026-11-30): a Windows sidecar pin names <bin>-x86_64-pc-windows-msvc-<rev12> and
+// its .PROVENANCE.txt, but the job only wrote <bin>.provenance, so the record was in the artifact
+// under another name and looked missing. The job writes the record under the pinned name too, and
+// fails when runtime-deps.sha256 pins a name for this rev that the job did not produce.
+describe("release-windows sidecar job: every pinned name is a file in the artifact", () => {
+  const win = fs.readFileSync(path.join(repo, ".github", "workflows", "release-windows.yml"), "utf8");
+  const job = win.slice(win.indexOf("\n  sidecar:"), win.indexOf("\n  llama:"));
+  it("writes the record under the pinned asset name, byte for byte the .provenance record, and sums it", () => {
+    expect(job).toContain('cp "out/$name.provenance" "out/$name-$TRIPLE-${rev:0:12}.PROVENANCE.txt"');
+    expect(job).toMatch(/sha256sum "\$name-\$TRIPLE\.exe" "\$name-\$TRIPLE-\$\{rev:0:12\}" "\$name-\$TRIPLE-\$\{rev:0:12\}\.PROVENANCE\.txt"/);
+  });
+  it("refuses a pinned name of this rev that is not in out/ (scripts/windows-pinned-names.mjs)", () => {
+    expect(job).toMatch(/- name: Every pinned name of this rev is in the artifact\n {8}shell: bash\n/);
+    expect(job).toContain('node scripts/windows-pinned-names.mjs check --dir out --name "$NAME" --rev "$REV"');
   });
 });

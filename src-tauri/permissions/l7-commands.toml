@@ -41,4 +41,7 @@ commands.allow = [
   "device_links_ingest",
   "cluster_mesh_status",
   "cluster_mesh_set_enabled",
+  "net_status",
+  "net_choose_link",
+  "net_firewall_hints",
 ]

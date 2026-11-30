@@ -33,4 +33,6 @@ commands.allow = [
   "media_intake_put",
   "media_intake_get",
   "media_intake_delete",
+  # L4-WP18d: the OS file picker, from Rust.
+  "media_pick",
 ]

@@ -121,7 +121,7 @@ export interface DisplayName {
   source: "you" | "roster" | "control" | "handle" | "address";
 }
 
-export const shortAddr = (a: string): string => (!a ? "—" : a.length > 12 ? `${a.slice(0, 6)}…${a.slice(-4)}` : a);
+export const shortAddr = (a: string): string => (!a ? "-" : a.length > 12 ? `${a.slice(0, 6)}…${a.slice(-4)}` : a);
 
 export function displayNameOf(
   address: string,

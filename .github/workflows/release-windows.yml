@@ -206,16 +206,28 @@ jobs:
           cp "$built" "out/$name-$TRIPLE.exe"
           cp "$built" "out/$name-$TRIPLE-${rev:0:12}"
           cp "$log" out/
-          (cd out && sha256sum "$name-$TRIPLE.exe" "$name-$TRIPLE-${rev:0:12}" > "SHA256SUMS-$name")
           printf '%s  %s  %s@%s  toolchain=%s  sha256=%s  runner=%s/%s  run=%s/%s/actions/runs/%s\n' \
             "$TRIPLE" "$c" "$(node scripts/component-pins.mjs field "$c" source.repo)" "$rev" "$RUST_TOOLCHAIN" "$digest" \
             "$ImageOS" "$ImageVersion" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" > "out/$name.provenance"
+          # The record under the name a runtime-deps pin gives it (the bundle job reads *.provenance).
+          cp "out/$name.provenance" "out/$name-$TRIPLE-${rev:0:12}.PROVENANCE.txt"
+          (cd out && sha256sum "$name-$TRIPLE.exe" "$name-$TRIPLE-${rev:0:12}" "$name-$TRIPLE-${rev:0:12}.PROVENANCE.txt" > "SHA256SUMS-$name")
           echo "name=$name" >> "$GITHUB_OUTPUT"
+          echo "rev=$rev" >> "$GITHUB_OUTPUT"
           {
             echo "### $c ($TRIPLE)"
             echo
             echo "rev \`$rev\` · sha256 \`$digest\` · asset name \`$name-$TRIPLE-${rev:0:12}\`"
           } >> "$GITHUB_STEP_SUMMARY"
+
+      # L0-WP18b: a pin in src-tauri/runtime-deps.sha256 for this sidecar at this rev names a file
+      # this job produced (the binary and its .PROVENANCE.txt record), or the run fails.
+      - name: Every pinned name of this rev is in the artifact
+        shell: bash
+        env:
+          NAME: ${{ steps.build.outputs.name }}
+          REV: ${{ steps.build.outputs.rev }}
+        run: node scripts/windows-pinned-names.mjs check --dir out --name "$NAME" --rev "$REV"
 
       # A member's PC may have no Visual C++ Redistributable: a sidecar must import only DLLs that
       # are part of Windows 10/11 (the components link the C runtime statically, build.env).
@@ -517,7 +529,7 @@ jobs:
           set -euo pipefail
           npx tauri build --no-sign \
             --config src-tauri/tauri.bundle-windows.conf.json \
-            --config '{"bundle":{"createUpdaterArtifacts":false}}'
+            --config '{"bundle":{"createUpdaterArtifacts":false}}' -- --locked
 
       - name: Collect the installer, sha256s and the build record
         id: collect
