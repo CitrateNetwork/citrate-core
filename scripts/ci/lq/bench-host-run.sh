@@ -13,6 +13,9 @@
 # Throwaway signer keys live in a 0600 file under the workdir for one run and are shredded after it,
 # and on every exit (a failure, an INT or a TERM from bench-host.sh's abort) by the EXIT trap. The node
 # on the fixed RPC port is trusted only while it is this run's pid running this run's binary.
+# Owner decision 2026-11-30 06:45Z: the runs (node, funder, bench client) happen in their own network
+# namespace (unshare --net, loopback only), which exists only for the run; the builds run before it,
+# outside it, since cargo needs the network. Never the app binary, never the Mac.
 set -uo pipefail
 W=$1; ROUNDS=$2; SIGNERS=$3; PY=$4
 PORT=18745 TPS=300 DUR=60 COOL=300 INFLIGHT=16 NOFILE=65536
@@ -36,7 +39,9 @@ trap on_exit EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 fail() { echo "FAILED: $*" | tee "$W/FAILED" >&2; exit 1; }
-# One Rule 6 run at a time on the host, for the whole run (builds included).
+# One Rule 6 run at a time on the host, for the whole run (builds included). Stage 2 (inside the
+# network namespace, below) is the same process after exec: reopening fd 9 drops stage 1's hold and
+# flock retakes it at once; if another run took it in between, stage 2 fails closed here.
 exec 9>/root/swarm/lq-bench.lock
 flock -n 9 || fail "another Rule 6 run holds /root/swarm/lq-bench.lock"
 # shellcheck disable=SC1090
@@ -44,6 +49,8 @@ source ~/.cargo/env
 export CARGO_TARGET_DIR=$W/target CARGO_INCREMENTAL=0
 ARMS=(base); [ -d "$W/src-head" ] && ARMS=(base head)
 
+# Stage 1 (host network): the builds.
+if [ -z "${LQ_BENCH_NETNS:-}" ]; then
 for arm in "${ARMS[@]}"; do
   # 9>&- on every child: none inherits the lock, so an orphan (after a SIGKILL of this script) never
   # holds it.
@@ -57,6 +64,17 @@ cp "$CARGO_TARGET_DIR/release/citrate-bench" "$W/citrate-bench"
 rm -rf "$CARGO_TARGET_DIR"
 (cd "$W" && sha256sum citrate-* > "$W/sha256.txt")
 (cd "$W/src-base" && rustc --version) > "$W/toolchain.txt"
+# Stage 2 (owner decision 2026-11-30 06:45Z): every run happens in a fresh network namespace with only
+# loopback up, so the devnet node can reach and be reached by nothing outside it. The namespace ends
+# with this process. exec keeps the pid (run.pid, the operator's abort) and fd 9 (the lock).
+command -v unshare >/dev/null && command -v ip >/dev/null || fail "unshare and ip (iproute2) are required for the isolated runs"
+exec env LQ_BENCH_NETNS=1 unshare --net -- bash "$0" "$@"
+fi
+# Stage 2: inside the namespace. Bring up loopback, and refuse to run if any other interface is up.
+ip link set lo up || fail "cannot bring up loopback in the run's network namespace"
+others=$(ip -o link show up | awk -F': ' '$2 != "lo" {print $2}')
+[ -z "$others" ] || fail "the run's network namespace has interfaces other than loopback up: $others"
+echo "netns $(readlink /proc/self/ns/net) (unshare --net, loopback only)" >> "$W/progress.txt"
 
 one_run() { # arm signers round
   local arm=$1 s=$2 r=$3 tag="$1-$2-r$3"
@@ -108,5 +126,5 @@ for r in $(seq 0 $((ROUNDS - 1))); do
     for arm in "${order[@]}"; do one_run "$arm" "$s" "$r" || fail "run $arm-$s-r$r (see $W/progress.txt, fund/node logs)"; done
   done
 done
-echo "$(nproc) vCPU, $(free -g | awk '/^Mem:/{print $2}') GB, $(. /etc/os-release && echo "$PRETTY_NAME"), kernel $(uname -r)" > "$W/host_spec.txt"
+echo "$(nproc) vCPU, $(free -g | awk '/^Mem:/{print $2}') GB, $(. /etc/os-release && echo "$PRETTY_NAME"), kernel $(uname -r), runs in unshare --net (loopback only)" > "$W/host_spec.txt"
 date -u +%Y-%m-%dT%H:%M:%SZ > "$W/DONE"
