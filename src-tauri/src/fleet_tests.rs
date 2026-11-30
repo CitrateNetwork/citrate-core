@@ -114,7 +114,7 @@ fn the_roster_is_capped() {
 #[test]
 fn join_requests_are_validated() {
     let ok = JoinRequest {
-        v: 1,
+        v: PAIR_PROTOCOL,
         link: "citrate://pair?c=x&s=y".into(),
         device_id: "a".repeat(32),
         label: "Laptop".into(),
@@ -133,7 +133,9 @@ fn join_requests_are_validated() {
         ..ok.clone()
     }
     .valid());
-    assert!(!JoinRequest { v: 2, ..ok.clone() }.valid());
+    // L7-WP12: v1 (pairing in the clear) is no longer a valid request; only v2, inside the session.
+    assert!(!JoinRequest { v: 1, ..ok.clone() }.valid());
+    assert!(!JoinRequest { v: 3, ..ok.clone() }.valid());
     assert!(!JoinRequest {
         device_id: "zz".into(),
         ..ok.clone()
@@ -441,6 +443,24 @@ fn a_pairing_offer_names_the_port_and_any_fallback() {
 
 // ---- review additions: the issuer validates what arrives on the wire --------------------------
 
+/// L7-WP12: present `body` to the issuer at `port` inside a correctly signed hybrid session for
+/// `link` (what a v2 joiner does), and return the issuer's reply.
+fn send_sealed(port: u16, link: &str, body: &str) -> JoinReply {
+    let claim = crate::fleet_pairing::verify_link(link, now_secs()).unwrap();
+    let s = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+    let (hs, msg1, hello) = net::pq_pair::start(&claim.nonce).unwrap();
+    write_line(&s, &hello).unwrap();
+    let mut r = std::io::BufReader::new(&s);
+    let line = read_bounded_line(&mut r, MAX_LINE).unwrap();
+    let mut sess = net::pq_pair::finish(hs, &claim.nonce, &claim.issuer_pub, &msg1, line.trim(), |t, sig| {
+        crate::fleet_pairing::verify_transcript(&claim.issuer_pub, sig, t)
+    })
+    .unwrap();
+    write_line(&s, &net::pq_pair::seal_line(&mut sess, body.as_bytes()).unwrap()).unwrap();
+    let line = read_bounded_line(&mut r, MAX_SEALED_LINE).unwrap();
+    serde_json::from_slice(&net::pq_pair::open_line(&mut sess, line.trim()).unwrap()).unwrap()
+}
+
 fn send_line(port: u16, line: &str) -> JoinReply {
     use std::io::{BufRead, BufReader, Write};
     let mut s = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
@@ -457,14 +477,15 @@ fn an_invalid_join_request_on_the_wire_is_refused_and_burns_nothing() {
     let link = link_for(&r);
     // Well-formed JSON with a valid link, but a label carrying control characters and a tier
     // outside T0..T2: the issuer must refuse it before redeeming the link.
+    // L7-WP12: sent the way a v2 joiner sends it, inside the hybrid session.
     let req = serde_json::json!({
-        "v": 1,
+        "v": PAIR_PROTOCOL,
         "link": link,
         "deviceId": "d".repeat(32),
         "label": "evil\u{1b}[2Jlabel",
         "tier": "T9",
     });
-    let reply = send_line(r.port, &req.to_string());
+    let reply = send_sealed(r.port, &link, &req.to_string());
     assert!(!reply.ok);
     assert_eq!(reply.error, Some(PairError::Malformed));
     assert_eq!(r.issuer.lock().unwrap().outstanding(r.now), 1);
@@ -850,4 +871,184 @@ fn listeners_added_to_a_live_server_share_its_count_and_stop_with_it() {
     }
     assert_eq!(live.load(Ordering::SeqCst), 0);
     assert!(prune_listening(&mut listening).is_empty());
+}
+
+// ---- L7-WP12: pairing inside the hybrid post-quantum session ---------------------------------
+
+fn join_request_json(link: &str, device: &str, label: &str, v: u8) -> String {
+    serde_json::json!({ "v": v, "link": link, "deviceId": device, "label": label, "tier": null })
+        .to_string()
+}
+
+#[test]
+fn pairing_without_pq_session_is_refused_by_a_0_6_peer() {
+    let r = rig("v1clear");
+    let link = link_for(&r);
+    // A v1 machine sends its link in the clear.
+    let reply = send_line(r.port, &join_request_json(&link, &"d".repeat(32), "Linux box", 1));
+    assert!(!reply.ok);
+    assert_eq!(reply.error, Some(PairError::UpdateRequired));
+    assert!(!r.roster.exists(), "nothing was paired");
+    // The link crossed the network in the clear, so the issuer closed it.
+    assert_eq!(r.issuer.lock().unwrap().outstanding(r.now), 0);
+    assert_eq!(
+        join_local(&link, &me(&"d".repeat(32), "Linux box", None), r.now).err(),
+        Some(JoinError::Refused(PairError::AlreadyUsed))
+    );
+}
+
+#[test]
+fn a_v1_issuer_is_reported_as_needing_an_update() {
+    // A v1 issuer reads the hello line as a malformed JSON request.
+    let port = impostor(serde_json::json!({ "ok": false, "error": "malformed" }));
+    let mut iss = PairIssuer::from_seed([9u8; 32]);
+    let now = now_secs();
+    let (_c, link) = iss
+        .issue("Studio", None, vec![format!("127.0.0.1:{port}")], now)
+        .unwrap();
+    assert_eq!(
+        join_local(&link, &me(&"d".repeat(32), "Linux box", None), now).err(),
+        Some(JoinError::Refused(PairError::UpdateRequired))
+    );
+}
+
+#[test]
+fn a_request_for_another_link_inside_the_session_is_refused() {
+    let r = rig("rebind");
+    let a = link_for(&r);
+    let b = link_for(&r);
+    // A session bound to link A carrying link B: refused before anything is redeemed.
+    let reply = send_sealed(r.port, &a, &join_request_json(&b, &"d".repeat(32), "Linux box", 2));
+    assert_eq!(reply.error, Some(PairError::Malformed));
+    assert_eq!(r.issuer.lock().unwrap().outstanding(r.now), 2);
+    assert!(!r.roster.exists());
+}
+
+/// A relay between the joiner and the real issuer at `issuer_port`. `active` runs its own
+/// handshake with each side (a machine in the middle); otherwise it forwards bytes untouched.
+/// Returns the relay's port and what it captured or learned.
+struct Relay {
+    port: u16,
+    seen: Arc<Mutex<Vec<u8>>>,
+    joiner_sent_after_handshake: Arc<Mutex<Option<bool>>>,
+}
+
+fn forward(mut from: std::net::TcpStream, mut to: std::net::TcpStream, seen: Arc<Mutex<Vec<u8>>>) {
+    use std::io::{Read, Write};
+    let mut buf = [0u8; 4096];
+    while let Ok(n) = from.read(&mut buf) {
+        if n == 0 || to.write_all(&buf[..n]).is_err() {
+            break;
+        }
+        seen.lock().unwrap().extend_from_slice(&buf[..n]);
+    }
+    let _ = to.shutdown(std::net::Shutdown::Write);
+}
+
+fn relay(issuer_port: u16, active: Option<[u8; 32]>) -> Relay {
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let after = Arc::new(Mutex::new(None));
+    let (seen2, after2) = (seen.clone(), after.clone());
+    std::thread::spawn(move || {
+        let Ok((joiner, _)) = l.accept() else { return };
+        let upstream = std::net::TcpStream::connect(("127.0.0.1", issuer_port)).unwrap();
+        let Some(seed) = active else {
+            let (j2, u2) = (joiner.try_clone().unwrap(), upstream.try_clone().unwrap());
+            let s = seen2.clone();
+            std::thread::spawn(move || forward(u2, j2, s));
+            forward(joiner, upstream, seen2);
+            return;
+        };
+        // Machine in the middle: learn the nonce and the joiner's key, run a real handshake with
+        // the issuer, then answer the joiner with its own key exchange. It can pass on the
+        // issuer's signature (over the other transcript) or sign with a key of its own.
+        joiner.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        let mut jr = std::io::BufReader::new(joiner.try_clone().unwrap());
+        let hello_line = read_bounded_line(&mut jr, MAX_LINE).unwrap();
+        let hello = net::pq_pair::parse_hello(hello_line.trim()).unwrap().unwrap();
+        let (_hs, _m1, up_hello) = net::pq_pair::start(&hello.nonce).unwrap();
+        write_line(&upstream, &up_hello).unwrap();
+        let mut ur = std::io::BufReader::new(upstream.try_clone().unwrap());
+        let up_answer = read_bounded_line(&mut ur, MAX_LINE).unwrap();
+        let issuer_sig = up_answer.trim().rsplit(' ').next().unwrap().to_string();
+        let mine = PairIssuer::from_seed(seed);
+        let issuer_pub = PairIssuer::from_seed([5u8; 32]).public_hex();
+        let (answer, _sess) = net::pq_pair::respond(&hello, &issuer_pub, |t| {
+            if seed == [0u8; 32] {
+                let mut sig = [0u8; 64];
+                sig.copy_from_slice(&hex::decode(&issuer_sig).unwrap());
+                sig
+            } else {
+                mine.sign_transcript(t)
+            }
+        })
+        .unwrap();
+        write_line(&joiner, &answer).unwrap();
+        let mut next = String::new();
+        let sent = matches!(std::io::BufRead::read_line(&mut jr, &mut next), Ok(n) if n > 0);
+        *after2.lock().unwrap() = Some(sent);
+    });
+    Relay {
+        port,
+        seen,
+        joiner_sent_after_handshake: after,
+    }
+}
+
+fn link_via(r: &Rig, port: u16) -> String {
+    r.issuer
+        .lock()
+        .unwrap()
+        .issue("Studio", Some("T2"), vec![format!("127.0.0.1:{port}")], r.now)
+        .unwrap()
+        .1
+}
+
+#[test]
+fn a_machine_in_the_middle_cannot_complete_pairing_or_read_the_link() {
+    // [0; 32] passes on the real issuer's signature; [7; 32] signs with the relay's own key.
+    for seed in [[0u8; 32], [7u8; 32]] {
+        let r = rig("mitm");
+        let m = relay(r.port, Some(seed));
+        let link = link_via(&r, m.port);
+        let got = join_local(&link, &me(&"d".repeat(32), "Linux box", None), r.now);
+        assert_eq!(got.err(), Some(JoinError::NotAuthentic));
+        // The joiner sent nothing after the forged answer: the link never left it.
+        for _ in 0..50 {
+            if m.joiner_sent_after_handshake.lock().unwrap().is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        assert_eq!(*m.joiner_sent_after_handshake.lock().unwrap(), Some(false));
+        // The real issuer redeemed nothing and recorded no one.
+        assert_eq!(r.issuer.lock().unwrap().outstanding(r.now), 1);
+        assert!(!r.roster.exists());
+    }
+}
+
+#[test]
+fn a_passive_relay_pairs_and_sees_neither_the_link_nor_the_labels() {
+    let r = rig("relay");
+    let m = relay(r.port, None);
+    let link = link_via(&r, m.port);
+    let got = join_local(&link, &me(&"d".repeat(32), "Linux box", Some("T1")), r.now).unwrap();
+    assert_eq!(got.device.label, "Studio");
+    assert_eq!(load_roster(&r.roster).unwrap().devices.len(), 1);
+    std::thread::sleep(Duration::from_millis(200));
+    let seen = String::from_utf8_lossy(&m.seen.lock().unwrap()).to_string();
+    assert!(seen.starts_with("CPAIR2 "), "the relay saw the handshake");
+    let token = link.split_once('?').unwrap().1;
+    assert!(!seen.contains(token), "the link crossed the relay in the clear");
+    assert!(!seen.contains("Linux box") && !seen.contains("Studio"));
+    assert!(!seen.contains("deviceId"));
+}
+
+#[test]
+fn a_join_failure_that_is_not_authentic_says_nothing_was_sent() {
+    let r = join_result(Err(JoinError::NotAuthentic));
+    assert_eq!(r.error_kind.as_deref(), Some("protocol"));
+    assert!(r.message.unwrap().contains("nothing was sent"));
 }
