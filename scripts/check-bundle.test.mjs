@@ -373,6 +373,15 @@ describe("the built bundle (filesystem only)", () => {
     expect(debDependsProblems(null, ["libgtk-3-0"]).join("\n")).toMatch(/no control file/);
   });
 
+  it("a .deb that depends on the legacy libappindicator3-1 is refused, also inside an alternative (L0-WP10f)", () => {
+    const want = ["libgtk-3-0"];
+    expect(debDependsProblems("Depends: libgtk-3-0, libayatana-appindicator3-1, libappindicator3-1\n", want).join("\n")).toMatch(/legacy "libappindicator3-1"/);
+    expect(debDependsProblems("Depends: libgtk-3-0, libappindicator3-1 | libayatana-appindicator3-1\n", want).join("\n")).toMatch(/legacy "libappindicator3-1"/);
+    expect(debDependsProblems("Depends: libgtk-3-0,\n libappindicator3-1 (>= 0.4.92)\n", want).join("\n")).toMatch(/legacy "libappindicator3-1"/);
+    // The Ayatana library, and a package whose name only contains the legacy one, are not refused.
+    expect(debDependsProblems("Depends: libgtk-3-0, libayatana-appindicator3-1, libappindicator3-1-extra\n", want)).toEqual([]);
+  });
+
   it("a .deb without the tray library in Depends is refused when the overlay names it", () => {
     stageComplete();
     const ov = JSON.parse(fs.readFileSync(opts().overlay, "utf8"));
@@ -432,6 +441,16 @@ describe("the Linux tray library (L0-WP10f, owner 2026-11-30: close-to-tray on b
     if (/tauri = \{[^}]*"tray-icon"/.test(cargo)) expect(depends).toContain("libayatana-appindicator3-1");
     expect(depends).toEqual(expect.arrayContaining(["libwebkit2gtk-4.1-0", "libgtk-3-0", "libayatana-appindicator3-1"]));
     expect(fs.readFileSync(path.join(REPO, "docs/RELEASE_LINUX.md"), "utf8")).toMatch(/libayatana-appindicator3-1/);
+  });
+
+  it("release.yml's Linux build installs only the Ayatana dev package, so tauri never adds the legacy library", () => {
+    const yml = fs.readFileSync(path.join(REPO, ".github/workflows/release.yml"), "utf8");
+    const installs = yml.split("\n").filter((l) => /apt-get install/.test(l) && /appindicator/.test(l));
+    expect(installs.length).toBeGreaterThan(0);
+    for (const l of installs) {
+      expect(l).toMatch(/\blibayatana-appindicator3-dev\b/);
+      expect(l).not.toMatch(/(^|[\s])libappindicator3-dev\b/);
+    }
   });
 });
 
