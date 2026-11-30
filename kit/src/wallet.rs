@@ -389,7 +389,7 @@ pub fn derive_scoped_secret(vault: &CustodyVault, info: &[u8]) -> Result<Zeroizi
 /// closed if locked). Reads the sealed entropy, re-derives the `UnifiedKey`,
 /// unwraps its secp256k1 `SigningKey`, and calls the LEAN upstream primitive
 /// `citrate_wallet_core::sign_eip155_legacy_tx(&key, &fields, chain_id)` — the
-/// same audited crypto (keccak + k256 recoverable + RLP) exercised by the
+/// same audited crypto (keccak + libsecp256k1 recoverable + RLP) exercised by the
 /// wallet-core spec-vector tests. Returns the [`SignedTx`] (raw RLP ready for
 /// `eth_sendRawTransaction` + the tx hash + v/r/s) — NEVER key material.
 ///
@@ -417,7 +417,7 @@ pub(crate) fn sign_transaction(
         _ => return Err(WalletError::Derivation),
     };
     Ok(signed)
-    // `key` (its inner k256::SigningKey) zeroize on drop here; the
+    // `key` (its inner Secp256k1Key) is erased on drop here; the
     // wallet-core signer already zeroized the intermediate signing hash.
 }
 
@@ -445,7 +445,7 @@ pub fn eip191_prehash(message: &[u8]) -> [u8; 32] {
 ///
 /// ## Why this exists, and why it is not a refactor
 ///
-/// `sign_message` signs the raw bytes with k256's `Signer`, which prehashes with
+/// `sign_message` signs the raw bytes with the SHA-256 `Signer` scheme, which prehashes with
 /// **SHA-256** and returns a **64-byte non-recoverable** signature. That is not
 /// `personal_sign` — nothing outside this process can recover the signer from it,
 /// and any verifier that follows EIP-191 will reject it. `IntentKind::PersonalSign`

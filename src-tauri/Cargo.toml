@@ -134,14 +134,14 @@ bip39 = { version = "1.2", features = ["std", "zeroize"] }
 #   with the node from 7fb483e2. Neither crate's source changed since 7fb483e2.
 # 2026-11-22 (0.5.8, chain main 68434069: #492 node open-file limit and bounded RocksDB table cache):
 #   moved with the node from 884555be. Neither crate's source changed since 884555be.
-citrate-wallet-core = { git = "https://github.com/CitrateNetwork/citrate-chain.git", rev = "68434069de707e8454a1313a1f2e20ba449300f5", default-features = false, features = ["crypto"] }
+citrate-wallet-core = { git = "https://github.com/CitrateNetwork/citrate-chain.git", rev = "3a8fd83edcaf844370c4e09e1f122bd471f26143", default-features = false, features = ["crypto"] }
 # CX-S2.2 — the canonical CommD/dataCommit the IPFSIncentivesV3 model bond registers. Pinned at
 # citrate-chain 763d764 (the #170 sound-CommD fix + the 40204 redeploy, PR #179). Lean by design:
 # ark-bn254 + Poseidon only (NO groth16/nova/tracing-subscriber — verified via `cargo tree`), and
 # it is NOT on the key path (it hashes; it never signs), so wallet-core stays at its reviewed
 # 47a6f92 (Cargo carries both revs as separate git sources). Byte-exactness is pinned by a
 # storage_tests vector check against citrate-commd's frozen `commd_frozen_v1.rs`. Rule 12 [[drift]].
-citrate-commd = { git = "https://github.com/CitrateNetwork/citrate-chain.git", rev = "68434069de707e8454a1313a1f2e20ba449300f5" }
+citrate-commd = { git = "https://github.com/CitrateNetwork/citrate-chain.git", rev = "3a8fd83edcaf844370c4e09e1f122bd471f26143" }
 # L0-WP10b (intake for L9-WP14, owner PQC parity: stores and links post-quantum at rest and in
 # transit like chain storage). citrate-pqc: X-Wing KEM (ML-KEM-768 + X25519), CPE-1 and CPS-1
 # formats and the channel. Pinned at 2091bc9a (pqc#1-#3, #5, #6, #8, each independently reviewed),
@@ -158,12 +158,11 @@ citrate-pqc = { git = "https://github.com/CitrateNetwork/citrate-pqc", rev = "20
 ed25519-dalek = "2"
 # hex: encode the (non-secret) public key for display in WalletInfo.
 hex = "0.4"
-# CX-S3.2b — validate/mint the device-sealed comms member key (Option A): a scoped secp256k1
-# secret sealed in the OS keyring. k256 checks a minted/loaded 32-byte value is a real secp256k1
-# scalar before it is handed to the member-daemon (whose EthWallet::from_secret_key would reject
-# 0 / >= n). ALREADY in the tree transitively (citrate-wallet-core → bip32 → k256, and the kit),
-# so naming it direct adds NO new compiled crate. Was a dev-dep (ecrecover test); promoted here.
-k256 = { version = "0.13", features = ["ecdsa", "ecdh"] }
+# k256: PUBLIC-input secp256k1 only (signature verification, public-key recovery, SEC1 point
+# parsing). Every secret-key operation (key load/mint checks, signing, ECDH) runs in libsecp256k1
+# through citrate-wallet-core's `Secp256k1Key` / `secp::is_valid_secret`. `ecdh` is a dev-only
+# feature (below): the invite-seal compatibility test uses k256 as the oracle.
+k256 = { version = "0.13", features = ["ecdsa"] }
 # Issue #46 — cross-platform local IPC. The sidecar clients (memory/cluster/comms) used
 # `std::os::unix::net::UnixStream`, which does not exist on Windows. `interprocess` gives one
 # local-socket `Stream` that wraps a `UnixStream` on Unix (byte-identical: GenericFilePath name =
@@ -230,6 +229,8 @@ tauri-utils = "2"
 # Test-only mock OIDC authority: p256 signs the id_token with a TEST key and
 #   serves its public coords as JWKS, so the full flow is exercised headlessly.
 p256 = { version = "0.13", features = ["ecdsa", "pkcs8", "pem"] }
+# Test-only oracle: the invite-seal tests check libsecp256k1 ECDH against k256's raw x-coordinate.
+k256 = { version = "0.13", features = ["ecdsa", "ecdh"] }
 # k256 (ecrecover round-trip proof, CORE-B1.1) moved to [dependencies] for CX-S3.2b (comms-key
 # validation); still test-reachable there. sha3 likewise lives in [dependencies] (BC-5.3 SBT subHash).
 # CORE-B1.4 test-only: reconstruct the EIP-155 signing-hash RLP payload in the

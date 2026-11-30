@@ -171,13 +171,17 @@ fn sign_message_ecrecovers_to_wallet_address() {
     // prehash, recover the verifying key, and confirm it maps to the address.
     let unified = citrate_wallet_core::secp256k1_from_mnemonic(CANONICAL_MNEMONIC, 0)
         .expect("derive");
+    // k256 is the independent oracle here: the vault path signs in libsecp256k1, and the
+    // same scalar loaded into k256 must produce the same bytes.
     let sk: SigningKey = match unified {
-        citrate_wallet_core::UnifiedKey::Secp256k1(k) => k,
+        citrate_wallet_core::UnifiedKey::Secp256k1(k) => {
+            SigningKey::from_slice(&k.secret_bytes()[..]).expect("same scalar")
+        }
         _ => panic!("expected a secp256k1 key"),
     };
-    // wallet-core signs the RAW message via k256's digest signer (SHA-256 prehash
-    // under the hood for `Signer<Signature>`); reproduce that exact sig, then take
-    // the matching recovery id via the prehash recoverable signer over SHA-256.
+    // wallet-core signs the RAW message over a SHA-256 prehash (the `Signer<Signature>`
+    // scheme); reproduce that exact sig, then take the matching recovery id via the
+    // prehash recoverable signer over SHA-256.
     use sha2::{Digest as Sha2Digest, Sha256};
     let prehash = Sha256::digest(message);
     let (rec_sig, recid): (Signature, RecoveryId) = sk
@@ -1291,6 +1295,8 @@ fn wallet_key_material_is_reachable_only_through_the_key_module() {
         "from_".to_string() + "entropy(",
         "secp256k1_".to_string() + "from_mnemonic(",
         "SigningKey::".to_string() + "from",
+        // wallet-core's libsecp256k1 key type (the secp256k1 keys moved to it).
+        "Secp256k1Key::".to_string() + "from",
         "WALLET_ENTROPY".to_string() + "_SLOT",
         "wallet_slot".to_string() + "_get",
         "WalletKey".to_string() + "Access",
@@ -1325,13 +1331,20 @@ fn wallet_key_material_is_reachable_only_through_the_key_module() {
         // custody.rs: the capability-gated read itself.
         ("kit/src/custody.rs", "wallet_slot_get", 1),
         ("kit/src/custody.rs", "WalletKeyAccess", 1),
-        // anchor.rs: the anchor key from its own keyring account, not the wallet key.
-        ("kit/src/ceremony/anchor.rs", "SigningKey::from", 1),
+        // anchor.rs: the anchor key from its own keyring account, not the wallet key (loaded,
+        // and its bytes taken once when it is first minted and sealed in the keyring).
+        ("kit/src/ceremony/anchor.rs", "Secp256k1Key::from", 1),
+        ("kit/src/ceremony/anchor.rs", ".secret_bytes(", 1),
         ("kit/src/ceremony/anchor.rs", "sign_eip155_legacy_tx(", 1),
-        // comms.rs: the comms identity key (an HKDF output via `derive_scoped_secret`).
-        ("src-tauri/src/comms.rs", "SigningKey::from", 3),
+        // comms.rs: the comms identity key (an HKDF output via `derive_scoped_secret`); its
+        // address. The two range checks moved to `secp::is_valid_secret`, which builds no key.
+        ("src-tauri/src/comms.rs", "Secp256k1Key::from", 1),
         // device_link.rs: the device-link key, not the wallet key.
-        ("src-tauri/src/device_link.rs", "SigningKey::from", 4),
+        ("src-tauri/src/device_link.rs", "Secp256k1Key::from", 1),
+        // invite_seal.rs: an invite's own one-shot ECIES key (not the wallet key): opening a
+        // claim loads it, and minting one writes its hex to pending.json.
+        ("src-tauri/src/invite_seal.rs", "Secp256k1Key::from", 1),
+        ("src-tauri/src/invite_seal.rs", ".secret_bytes(", 1),
         ("src-tauri/src/device_link.rs", "sign_prehash_recoverable(", 1),
         // validator.rs: the block proposer key.
         ("src-tauri/src/validator.rs", "SigningKey::from", 2),

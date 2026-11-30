@@ -678,3 +678,23 @@ fn k6_a_device_link_needs_a_set_network() {
     assert_eq!(verify_link(&link), Ok(()));
     let _ = std::fs::remove_file(path);
 }
+
+/// Fixed known answer for the scoped-key EIP-191 signer, computed outside Rust (Python
+/// `eth_account` on its pure-Python secp256k1 backend): key 0x46..46, RFC 6979, low-s. The
+/// signature and the recovered address are pinned byte for byte, so links signed by earlier
+/// builds and by this one are the same bytes.
+#[test]
+fn sign_eip191_known_answer() {
+    let sig = sign_eip191(&"46".repeat(32), "citrate device link known answer").expect("sign");
+    assert_eq!(
+        sig,
+        concat!(
+            "0x63bae311c8b454a2d63cc22a8af67238067fe6a01f5cde031a00dbfe89291fcb",
+            "4eb2af8993f7c9f86c6982e9eca6b2a88b65eeb0d6ee703555ce94766debaa72",
+            "1c",
+        )
+    );
+    let who = recover_eip191("citrate device link known answer", &sig).expect("recovers");
+    assert_eq!(who, "9d8a62f656a8d1615c1294fd71e9cfb3e4855a4f");
+    assert_eq!(addr_of(&"46".repeat(32)), who);
+}
