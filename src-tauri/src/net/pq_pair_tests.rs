@@ -4,6 +4,7 @@ use super::*;
 use crate::fleet_pairing::{verify_transcript, PairIssuer};
 
 const NONCE: &str = "00112233445566778899aabbccddeeff";
+const K: [u8; 32] = [0x5a; 32];
 
 fn issuer() -> PairIssuer {
     PairIssuer::from_seed([5u8; 32])
@@ -16,8 +17,8 @@ fn handshake(
 ) -> Result<(Session, Session), PqPairError> {
     let (hs, msg1, line) = start(NONCE)?;
     let hello = parse_hello(&line).expect("v2 hello")?;
-    let (answer, issuer_side) = respond(&hello, &iss.public_hex(), |t| iss.sign_transcript(t))?;
-    let joiner_side = finish(hs, NONCE, expect_pub, &msg1, &answer, |t, sig| {
+    let (answer, issuer_side) = respond(&hello, &iss.public_hex(), &K, |t| iss.sign_transcript(t))?;
+    let joiner_side = finish(hs, NONCE, expect_pub, &K, &msg1, &answer, |t, sig| {
         verify_transcript(expect_pub, sig, t)
     })?;
     Ok((joiner_side, issuer_side))
@@ -25,19 +26,20 @@ fn handshake(
 
 #[test]
 fn pairing_transcript_binds_nonce_and_issuer_pub() {
-    let base = transcript(NONCE, "ab", b"m1", b"m2");
-    assert_ne!(base, transcript("ffeeddccbbaa99887766554433221100", "ab", b"m1", b"m2"));
-    assert_ne!(base, transcript(NONCE, "ac", b"m1", b"m2"));
-    assert_ne!(base, transcript(NONCE, "ab", b"m1x", b"m2"));
-    assert_ne!(base, transcript(NONCE, "ab", b"m1", b"m2x"));
+    let base = transcript(NONCE, "ab", &K, b"m1", b"m2");
+    assert_ne!(base, transcript("ffeeddccbbaa99887766554433221100", "ab", &K, b"m1", b"m2"));
+    assert_ne!(base, transcript(NONCE, "ac", &K, b"m1", b"m2"));
+    assert_ne!(base, transcript(NONCE, "ab", &[0x5b; 32], b"m1", b"m2"));
+    assert_ne!(base, transcript(NONCE, "ab", &K, b"m1x", b"m2"));
+    assert_ne!(base, transcript(NONCE, "ab", &K, b"m1", b"m2x"));
     // Length prefixes: moving a byte between fields changes the transcript.
     assert_ne!(
-        transcript(NONCE, "ab", b"m1", b"m2"),
-        transcript(NONCE, "a", b"bm1", b"m2")
+        transcript(NONCE, "ab", &K, b"m1", b"m2"),
+        transcript(NONCE, "a", &K, b"bm1", b"m2")
     );
     assert_ne!(
-        transcript(NONCE, "ab", b"m1m", b"2"),
-        transcript(NONCE, "ab", b"m1", b"m2")
+        transcript(NONCE, "ab", &K, b"m1m", b"2"),
+        transcript(NONCE, "ab", &K, b"m1", b"m2")
     );
 }
 
@@ -70,9 +72,10 @@ fn a_hello_whose_nonce_was_changed_on_the_way_is_not_authentic() {
     let (hs, msg1, line) = start(NONCE).expect("start");
     let mut hello = parse_hello(&line).expect("v2").expect("hello");
     hello.nonce = "ffeeddccbbaa99887766554433221100".into();
-    let (answer, _) = respond(&hello, &iss.public_hex(), |t| iss.sign_transcript(t)).expect("respond");
+    let (answer, _) =
+        respond(&hello, &iss.public_hex(), &K, |t| iss.sign_transcript(t)).expect("respond");
     assert_eq!(
-        finish(hs, NONCE, &iss.public_hex(), &msg1, &answer, |t, sig| {
+        finish(hs, NONCE, &iss.public_hex(), &K, &msg1, &answer, |t, sig| {
             verify_transcript(&iss.public_hex(), sig, t)
         })
         .err(),
@@ -123,4 +126,22 @@ fn hello_lines_are_parsed_strictly() {
         }))
     );
     assert_eq!(start("not-a-nonce").err(), Some(PqPairError::Malformed));
+}
+
+#[test]
+fn an_answer_without_the_links_secret_is_not_authentic() {
+    // The issuer signs, but over a transcript with another pairing secret than the joiner's link
+    // holds (what a relay that never saw the link would have to use).
+    let iss = issuer();
+    let (hs, msg1, line) = start(NONCE).expect("start");
+    let hello = parse_hello(&line).expect("v2").expect("hello");
+    let (answer, _) =
+        respond(&hello, &iss.public_hex(), &[0u8; 32], |t| iss.sign_transcript(t)).expect("respond");
+    assert_eq!(
+        finish(hs, NONCE, &iss.public_hex(), &K, &msg1, &answer, |t, sig| {
+            verify_transcript(&iss.public_hex(), sig, t)
+        })
+        .err(),
+        Some(PqPairError::NotAuthentic)
+    );
 }

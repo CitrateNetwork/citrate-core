@@ -11,9 +11,9 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 
-type GrantShape = { attributedStakeWei: string; hasSbt: boolean };
-const NONE: GrantShape = { attributedStakeWei: "0", hasSbt: false };
-const FULL: GrantShape = { attributedStakeWei: (32000n * 10n ** 18n).toString(), hasSbt: true };
+type GrantShape = { attributedStakeWei: string; stakeRequirementWei: string; hasSbt: boolean };
+const NONE: GrantShape = { attributedStakeWei: "0", stakeRequirementWei: FIXTURE_REQUIREMENT_WEI, hasSbt: false };
+const FULL: GrantShape = { attributedStakeWei: FIXTURE_REQUIREMENT_WEI, stakeRequirementWei: FIXTURE_REQUIREMENT_WEI, hasSbt: true };
 
 const m = vi.hoisted(() => {
   type Pending = { resolve: (g: unknown) => void; reject: (e: unknown) => void };
@@ -47,6 +47,7 @@ vi.mock("../bridge/mode", () => ({ BRIDGE_MODE: "tauri", assertSimAllowed: () =>
 import { Store } from "./store";
 import { Settings } from "../surfaces/Settings";
 import { freshState, type AppState } from "./state";
+import { FIXTURE_REQUIREMENT_WEI } from "./__fixtures__/grantRequirement";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 

@@ -29,4 +29,10 @@ export interface NotifyDomain {
   /** L3-WP16. The tray's Inbox item was chosen (event `tray://open-inbox`). Resolves to an
    *  unsubscribe. */
   onTrayOpenInbox(cb: () => void): Promise<() => void>;
+  /** L3-WP14b. Event `notify://agent-ping`: every ping an agent's notify_member call routed
+   *  (lanes/l3/agent_tools.rs), shown or held; resolves to an unsubscribe. */
+  onAgentPing(cb: (ping: { request: NotifyRequest; outcome: NotifyOutcome }) => void): Promise<() => void>;
+  /** L3-WP14b. `notify_set_utc_offset`: this device's UTC offset in minutes east of UTC, so quiet
+   *  hours are judged in local time (Rust holds it to +-14 h). */
+  setUtcOffset(minutes: number): Promise<void>;
 }

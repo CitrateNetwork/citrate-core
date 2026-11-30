@@ -16,5 +16,7 @@ export function simNotify(_host: SimHost): NotifyDomain {
     trayPrefsSet: () => Promise.reject(new Unavailable("notify", "trayPrefsSet", "the menu-bar icon lives in the desktop app")),
     traySetWaiting: () => Promise.reject(new Unavailable("notify", "traySetWaiting", "the menu-bar icon lives in the desktop app")),
     onTrayOpenInbox: async () => () => {},
+    onAgentPing: () => Promise.reject(new Unavailable("notify", "onAgentPing", "the browser preview has no agent notifications")),
+    setUtcOffset: () => Promise.resolve(),
   };
 }
