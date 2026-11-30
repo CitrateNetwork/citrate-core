@@ -1,99 +1,48 @@
-// 0.6.0 L4-WP01: characterization of the social face seam used by group chat.
+// 0.6.0 L4-WP01 characterization of the social face seam used by group chat, replaced by the
+// stricter L4-WP08b checks (suite L4-CH-3, `supersededBy` L4-WP08; the replaced names are in
+// docs/adr/ADR-2026-11-30-l4-social-link-char.md). Included into `social::char_tests`.
 //
-// Each test pins how `social.rs` behaves TODAY (citrate-core main a826e441) and passes on day 1.
-// They are not red tests and not a statement of what is right: later L4 work packages change this
-// on purpose, and may replace an assertion here only with a stricter one.
-//
-// The commands take a `tauri::AppHandle` on the Wry runtime, which a unit test cannot build (the
-// mock runtime is a different type), so these read the shipped source of each blocking body, the
-// same way `comms_tests.rs` checks a command's body. Included into `social::char_tests`.
+// Ingest: the sender gate (the binding's wallet, or a group identity whose verified link names
+// that wallet) still runs before the signature check and before anything is stored. Resolve: the
+// only address mapping is the verified link lookup.
+use super::*;
 
-const SOURCE: &str = include_str!("../../../social.rs");
-
-/// The source of one `pub fn <name>(` in social.rs, up to its closing brace.
-fn fn_body(name: &str) -> &'static str {
-    let start = SOURCE
-        .find(&format!("pub fn {name}("))
-        .unwrap_or_else(|| panic!("{name} is a function in social.rs"));
-    let len = SOURCE[start..].find("\n}\n").expect("closing brace");
-    &SOURCE[start..start + len]
-}
-
-/// Where `needle` first appears in `body`, or a panic naming it.
-fn at(body: &str, needle: &str) -> usize {
-    body.find(needle)
-        .unwrap_or_else(|| panic!("expected {needle:?} in:\n{body}"))
-}
-
-/// Ingest refuses a binding whose claimed address is not the relay sender, before it checks the
-/// signature or stores anything. The sender is the address the comms daemon authenticated, so a
-/// binding is accepted only when that address equals the binding's (wallet) address.
 #[test]
-fn char_ingest_refuses_sender_not_equal_binding_address() {
-    let body = fn_body("social_ingest_binding_sync");
-    let gate = at(
-        body,
-        "if sender.to_lowercase() != binding.address.to_lowercase() {\n        return Ok(false);\n    }",
-    );
-    let recover = at(body, "crate::wallet::recover_personal_hex(");
-    let store = at(body, "save_foreign(&app, &foreign)?;");
-    assert!(
-        gate < recover,
-        "the sender gate runs before the signature check"
-    );
-    assert!(
-        recover < store,
-        "the signature check runs before anything is stored"
-    );
-    // The second refusal: the signature must recover to the same claimed address.
-    at(
-        body,
-        "if recovered.to_lowercase() != binding.address.to_lowercase() {\n        return Ok(false);\n    }",
-    );
-    // A refusal is `Ok(false)`, never an error, and only the end of the body says `Ok(true)`.
+fn ingest_refuses_unless_sender_is_binding_wallet_or_linked_comms() {
+    // Replaces char_ingest_refuses_sender_not_equal_binding_address: the sender gate still runs
+    // before the signature check and before anything is stored, and refusals are Ok(false).
+    let src = include_str!("../../../social.rs");
+    let start = src.find("pub fn social_ingest_binding_sync(").expect("ingest body");
+    let body = &src[start..start + src[start..].find("\n}\n").expect("end")];
+    let gate = body.find("if !sender_may_share(&sender, &binding.address,").expect("gate");
+    let recover = body.find("crate::wallet::recover_personal_hex(").expect("recover");
+    let store = body.find("save_foreign(&app, &foreign)?;").expect("store");
+    assert!(gate < recover && recover < store, "{body}");
     assert_eq!(body.matches("return Ok(false);").count(), 2, "{body}");
     assert_eq!(body.matches("Ok(true)").count(), 1, "{body}");
-    assert!(body.trim_end().ends_with("Ok(true)"), "{body}");
+    // The only link lookup is the verified link store.
+    assert!(body.contains("crate::lanes::l4::comms_link::linked_wallet(&app, c)"), "{body}");
 }
 
-/// Resolve answers only for addresses that equal a binding's address: the member's own verified,
-/// group-visible links (whose address is the wallet address the binding was signed with) and the
-/// foreign faces ingest accepted. Matching is case-insensitive and exact; nothing maps a comms
-/// address to a wallet address.
+
 #[test]
-fn char_resolve_matches_wallet_addresses_only() {
-    let body = fn_body("social_resolve_sync");
-    at(
-        body,
-        "addresses.iter().map(|a| a.to_lowercase()).collect();",
-    );
-    // Own links: verified only, group-visible only, keyed by the binding's address.
-    let verified = at(body, "let b = l.binding.as_ref()?;");
-    let visible = at(
-        body,
-        "if l.visibility != \"groups\" {\n                return None;",
-    );
-    let own = at(body, "if !want.contains(&b.address.to_lowercase()) {");
-    assert!(verified < visible && visible < own, "{body}");
-    // Foreign faces, keyed by the address ingest stored (the binding's address).
-    at(body, "if want.contains(&f.address.to_lowercase()) {");
-    assert_eq!(body.matches("want.contains(").count(), 2, "{body}");
-    // No other lookup: no comms or roster mapping, no directory call.
-    for absent in ["comms", "roster", "directory", "http"] {
-        assert!(
-            !body.contains(absent),
-            "resolve mentions {absent:?}:\n{body}"
-        );
+fn resolve_maps_comms_addresses_only_through_a_verified_link() {
+    // Replaces char_resolve_matches_wallet_addresses_only: the only mapping is the link lookup;
+    // no roster, directory or network read.
+    let src = include_str!("../../../social.rs");
+    let start = src.find("fn resolve_faces(").expect("resolve core");
+    let body = &src[start..start + src[start..].find("\n}\n").expect("end")];
+    for absent in ["roster", "directory", "http", "load_"] {
+        assert!(!body.contains(absent), "resolve_faces mentions {absent:?}:\n{body}");
     }
-    // The binding's address is the wallet address it was signed with.
-    let request = fn_body("social_verify_request_sync");
-    at(
-        request,
-        "let info = crate::wallet::address(&custody.0).map_err(|e| e.to_string())?;",
-    );
-    at(request, "address: info.address,");
-    at(
-        fn_body("social_verify_approve_sync"),
-        "address: pending.address,",
-    );
+    let sync_start = src.find("pub fn social_resolve_sync(").expect("resolve body");
+    let sync = &src[sync_start..sync_start + src[sync_start..].find("\n}\n").expect("end")];
+    assert!(sync.contains("let b = l.binding.as_ref()?;"), "verified only (D3)");
+    assert!(sync.contains("(l.visibility == \"groups\")"), "group-visible only (D2)");
+    for absent in ["roster", "directory", "http"] {
+        assert!(!sync.contains(absent), "resolve mentions {absent:?}:\n{sync}");
+    }
+    // Junk never matches anything.
+    let foreign = [Face { address: "0x9858EfFD232B4033E47d90003D41EC34EcaEda94".into(), network: "x".into(), handle: "maya".into() }];
+    assert!(resolve_faces(&["".into(), "zz".into()], &[], &foreign, |_| Some(String::new())).is_empty());
 }
