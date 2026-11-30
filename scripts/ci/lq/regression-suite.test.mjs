@@ -10,6 +10,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   cargoArgs,
+  changesFrom,
   fsReader,
   gate,
   loadRegistry,
@@ -126,6 +127,35 @@ describe("regression-suite", () => {
     expect(gate({ changed: ["src-tauri/src/update_policy_tests.rs", "src/shell/UpdateBanner.test.tsx"], branch: "feat/v60-l3-wp00-char", base: reg })).toEqual([]);
     // The rule is for product-lane branches; L0, LQ and release branches only run the suites.
     expect(gate({ changed: ["src-tauri/src/update_policy.rs"], branch: "feat/v60-l0-wp11-seam", base: reg })).toEqual([]);
+  });
+
+  it("a file the PR adds is not a change to existing behavior (decided after L3 #1145); an edit beside it still is", () => {
+    const reg = loadRegistry(tree());
+    const branch = "feat/v60-l3-wp04-update";
+    expect(gate({ changed: ["src-tauri/src/update_policy_v2.rs"], added: ["src-tauri/src/update_policy_v2.rs"], branch, base: reg })).toEqual([]);
+    // The import that wires it in is an edit to an existing surface file: judged.
+    const errs = gate({ changed: ["src-tauri/src/update_policy_v2.rs", "src/shell/UpdateBanner.tsx"], added: ["src-tauri/src/update_policy_v2.rs"], branch, base: reg });
+    expect(errs.length).toBe(1);
+    expect(errs[0]).toMatch(/^src\/shell\/UpdateBanner\.tsx is on surface forced-update-gate/);
+    // Without the added list (older callers) an added path is judged as before.
+    expect(gate({ changed: ["src-tauri/src/update_policy_v2.rs"], branch, base: reg }).length).toBe(1);
+  });
+
+  it("an added build.rs is judged like a change (it runs at build time without an import)", () => {
+    const reg = loadRegistry(tree({
+      ".agentile/coverage/characterization.json": JSON.stringify({ version: 1, surfaces: [...SURFACES.surfaces, { surface: "tauri-build", owner_lane: "L0", paths: ["src-tauri/build.rs"], suites: [] }] }),
+    }));
+    expect(gate({ changed: ["src-tauri/build.rs"], added: ["src-tauri/build.rs"], branch: "feat/v60-l3-wp04-update", base: reg }).length).toBe(1);
+  });
+
+  it("changesFrom reads git's name-status -z; anything it cannot read counts every path as a change", () => {
+    expect(changesFrom("A\0new.ts\0M\0old.ts\0D\0gone.ts\0")).toEqual({ changed: ["new.ts", "old.ts", "gone.ts"], added: ["new.ts"] });
+    expect(changesFrom("")).toEqual({ changed: [], added: [] });
+    // A path with a newline or a tab stays one path under -z.
+    expect(changesFrom("A\0a\tb\nc.ts\0")).toEqual({ changed: ["a\tb\nc.ts"], added: ["a\tb\nc.ts"] });
+    // A stray field or an unknown status: no path is treated as added.
+    expect(changesFrom("A\0new.ts\0M\0").added).toEqual([]);
+    expect(changesFrom("Q\0x.ts\0A\0new.ts\0").added).toEqual([]);
   });
 
   it("registered suite failing fails the group", () => {
