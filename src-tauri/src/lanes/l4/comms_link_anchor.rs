@@ -22,13 +22,14 @@
 //! Part b (after owner sign-off): the member's anchor transaction through the wallet ceremony, its
 //! approval card naming the gas and that the hash is public, and the "Anchor on Citrate" choice.
 //!
-//! Rule 7, data sources: the signed link payload (WP08, `comms_link.rs`); AnchorRegistry on 40204
+//! Rule 7, data sources: the peer's link as this device stored it after the WP08 checks
+//! (`comms_link.rs` peers.json; never a payload the webview passes, review B1); AnchorRegistry on 40204
 //! at its 40204 book address (`chain_agent::anchor_registry`), read with `eth_call`.
 use serde::Serialize;
 use serde_json::{json, Value};
 use sha3::{Digest, Keccak256};
 
-use super::comms_link::{link_statement, CommsLinkPayload};
+use super::comms_link::{link_statement, CommsLinkPayload, LinkStore};
 use crate::anchor_proof::{
     anchor_not_found_selector, decode_anchor, get_anchor_by_calldata, get_anchor_calldata,
     revert_data_in_message,
@@ -181,20 +182,44 @@ pub(crate) fn peer_anchor_state<T: RpcTransport>(
     }
 }
 
-/// **comms_link_anchor_status**: what a peer's link shows for its anchor. Refused while [`FLAG`]
-/// is off (the thread then shows "wallet signed, not anchored yet").
-/// Data source: AnchorRegistry on 40204 (`eth_call`), the 40204 book address.
+/// The anchor of the link this device holds for the peer `comms` (review B1): only a stored link,
+/// which passed the WP08 checks at ingest, is read on chain. No stored link is "not anchored"
+/// and reads nothing.
+pub(crate) fn stored_link_anchor_state<T: RpcTransport>(
+    rpc: &RpcClient<T>,
+    registry: Option<&str>,
+    store: &LinkStore,
+    comms: &str,
+) -> LinkAnchor {
+    match store.peer_link(comms) {
+        Some(p) => peer_anchor_state(rpc, registry, &p),
+        None => LinkAnchor::NotAnchored,
+    }
+}
+
+/// **comms_link_anchor_status**: what the link this device verified for the peer `comms` shows
+/// for its anchor. Refused while [`FLAG`] is off (the thread then shows "wallet signed, not
+/// anchored yet"). The webview names the peer, never the payload judged (review B1).
+/// Data source: `<app data>/comms-link/peers.json` (verified links); AnchorRegistry on 40204
+/// (`eth_call`), the 40204 book address.
 #[tauri::command]
-pub async fn comms_link_anchor_status(payload: CommsLinkPayload) -> Result<LinkAnchor, String> {
+pub async fn comms_link_anchor_status(
+    app: tauri::AppHandle,
+    comms: String,
+) -> Result<LinkAnchor, String> {
     crate::blocking::off_main(move || {
         if !anchor_flag_on(std::env::var(FLAG).ok().as_deref()) {
             return Err(format!("anchoring the group identity link is off ({FLAG})"));
         }
+        let Some(store) = super::comms_link::link_store_for(&app) else {
+            return Ok(LinkAnchor::NotAnchored);
+        };
         let rpc = crate::rpc::RpcClient::citrate();
-        Ok(peer_anchor_state(
+        Ok(stored_link_anchor_state(
             &rpc,
             crate::chain_agent::anchor_registry().as_deref(),
-            &payload,
+            &store,
+            &comms,
         ))
     })
     .await

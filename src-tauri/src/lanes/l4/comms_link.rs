@@ -276,6 +276,18 @@ impl LinkStore {
         canonical_address(&peers.get(&comms)?.payload.wallet)
     }
 
+    /// A peer's stored link for `comms`: only a payload that passed [`Self::ingest`] (the wallet
+    /// signature over the exact statement, the relay sender equal to the comms address) is held
+    /// here. None when no link is held or the file is damaged (L4-WP09a, review B1).
+    pub(crate) fn peer_link(&self, comms: &str) -> Option<CommsLinkPayload> {
+        let comms = canonical_address(comms)?;
+        let peers = {
+            let _held = files_lock();
+            self.peers().ok()?
+        };
+        Some(peers.get(&comms)?.payload.clone())
+    }
+
     /// This member's own signed payload, as stored.
     pub(crate) fn own(&self) -> Result<Option<CommsLinkPayload>, String> {
         let _held = files_lock();
@@ -453,6 +465,16 @@ fn with_store<T: Send + 'static>(
             .join(DIR);
         f(&app, &LinkStore::new(dir))
     })
+}
+
+/// This device's link store, or None while [`FLAG`] is off or the app data folder is unknown
+/// (for the anchor read, L4-WP09a).
+pub(crate) fn link_store_for(app: &tauri::AppHandle) -> Option<LinkStore> {
+    if !super::groups_history::flag_on(std::env::var(FLAG).ok().as_deref()) {
+        return None;
+    }
+    use tauri::Manager;
+    Some(LinkStore::new(app.path().app_data_dir().ok()?.join(DIR)))
 }
 
 fn wallet_address(app: &tauri::AppHandle) -> Result<String, String> {
