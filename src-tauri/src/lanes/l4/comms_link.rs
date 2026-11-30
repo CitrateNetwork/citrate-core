@@ -88,8 +88,9 @@ const ORIGIN: &str = "groups:identity-link";
 const ERASE_FAILED_FILE: &str = "comms-link-erase-failed.json";
 /// L4-WP08e: the local error log, in the app log folder.
 pub(crate) const ERASE_LOG_FILE: &str = "comms-link.log";
-/// L4-WP08e: shown once at the next sign-in after a sign-out whose erase failed.
-pub(crate) const ERASE_FAILED_NOTICE: &str = "When you last signed out, this device could not erase the group identity links it had verified. They may still be on this device. Sign out again to retry, or remove this app's local data.";
+/// L4-WP08e: shown once at the next sign-in after a sign-out whose erase failed (at most 180
+/// characters, so the inbox can carry it whole).
+pub(crate) const ERASE_FAILED_NOTICE: &str = "When you last signed out, this device could not erase the group identity links it had verified. Sign out again to retry, or remove this app's local data.";
 
 /// The statement the wallet signs (owner-approved text). Addresses are written canonical
 /// (`0x` + 40 lower-case hex), so every device derives the same bytes.
