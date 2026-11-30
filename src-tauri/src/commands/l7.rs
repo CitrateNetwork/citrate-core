@@ -49,6 +49,8 @@ macro_rules! v60_commands_l7 {
             fleet::net::status::net_choose_link,
             // L7-WP04: which programs and ports the firewall must let in (read-only probe).
             fleet::net::firewall::net_firewall_hints,
+            // L7-WP08c: "Your machines" (read-only).
+            fleet::net::machines::net_machines,
         ])
     };
 }
