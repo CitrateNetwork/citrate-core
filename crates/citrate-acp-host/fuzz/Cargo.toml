@@ -1,7 +1,7 @@
 # L1-WP23a (planset v060, lanes/L1_AGENT_RUNTIME.md WP23): cargo-fuzz targets for the ACP host's
 # untrusted-input parsers. Its own workspace (not a member of the root one), so `cargo test
 # --workspace` never builds libfuzzer; the same properties run over the seed corpus in
-# tests/fuzz_seeds_tests.rs. Run: `cargo +nightly fuzz run <target> fuzz/corpus/<target>`.
+# tests/fuzz_seeds_tests.rs. Run `cargo fuzz run <target> fuzz/corpus/<target>` with a nightly toolchain.
 [package]
 name = "citrate-acp-host-fuzz"
 version = "0.0.0"
