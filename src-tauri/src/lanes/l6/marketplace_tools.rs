@@ -124,14 +124,16 @@ pub(crate) enum Cell {
 /// HIC-2, HIC-3, HIC-X.
 pub(crate) const POLICY: [(Row, [Cell; 5]); 6] = {
     use Cell::*;
-    // RED (L6-WP12 part a): every cell refuses until the green commit writes the lane table.
     [
-        (Row::Read, [Refuse; 5]),
-        (Row::RequestInstall, [Refuse; 5]),
-        (Row::RequestConnect, [Refuse; 5]),
-        (Row::EnableReadOnly, [Refuse; 5]),
-        (Row::EnableWrite, [Refuse; 5]),
-        (Row::Reduce, [Refuse; 5]),
+        (Row::Read, [Read, Read, Read, Read, Refuse]),
+        (Row::RequestInstall, [Refuse, Card, Card, Card, Refuse]),
+        (Row::RequestConnect, [Refuse, Card, Card, Card, Refuse]),
+        (
+            Row::EnableReadOnly,
+            [Refuse, Card, Envelope, Reviewed, Refuse],
+        ),
+        (Row::EnableWrite, [Refuse, Card, Card, Card, Refuse]),
+        (Row::Reduce, [Refuse, Allow, Allow, Allow, Allow]),
     ]
 };
 
@@ -199,8 +201,12 @@ fn cell(row: Row, level: HicLevel) -> Cell {
 
 fn card_reason(row: Row) -> &'static str {
     match row {
-        Row::RequestInstall => "Installing a server adds reach outside the sandbox, so the member decides.",
-        Row::RequestConnect => "Connecting an account needs the member to sign in in their browser.",
+        Row::RequestInstall => {
+            "Installing a server adds reach outside the sandbox, so the member decides."
+        }
+        Row::RequestConnect => {
+            "Connecting an account needs the member to sign in in their browser."
+        }
         Row::EnableWrite => "Turning on a server with write tools needs the member's decision.",
         _ => "The member decides whether to turn this server on.",
     }
@@ -210,20 +216,32 @@ fn card_reason(row: Row) -> &'static str {
 pub(crate) fn decide(tool: MarketplaceTool, level: HicLevel, facts: &Facts) -> ToolDecision {
     let row = row_for(tool, facts);
     match cell(row, level) {
-        Cell::Read => ToolDecision::Run { basis: RunBasis::Read },
-        Cell::Allow => ToolDecision::Run { basis: RunBasis::Reduce },
-        Cell::Card => ToolDecision::Card { reason: card_reason(row) },
-        Cell::Envelope if facts.envelope_covers => ToolDecision::Run { basis: RunBasis::Envelope },
+        Cell::Read => ToolDecision::Run {
+            basis: RunBasis::Read,
+        },
+        Cell::Allow => ToolDecision::Run {
+            basis: RunBasis::Reduce,
+        },
+        Cell::Card => ToolDecision::Card {
+            reason: card_reason(row),
+        },
+        Cell::Envelope if facts.envelope_covers => ToolDecision::Run {
+            basis: RunBasis::Envelope,
+        },
         Cell::Envelope => ToolDecision::Card {
             reason: "This is outside the session's envelope, so the member decides.",
         },
         Cell::Reviewed => match facts.enable {
             Some(e) if e.trust == Some(TrustBadge::RegistryUnreviewed) => ToolDecision::Card {
-                reason: "Nobody at Citrate has reviewed this registry server, so the member decides.",
+                reason:
+                    "Nobody at Citrate has reviewed this registry server, so the member decides.",
             },
-            Some(e) if e.review_matches => ToolDecision::Run { basis: RunBasis::Reviewed },
+            Some(e) if e.review_matches => ToolDecision::Run {
+                basis: RunBasis::Reviewed,
+            },
             _ => ToolDecision::Card {
-                reason: "This server has not been checked as it stands, so the member reviews it first.",
+                reason:
+                    "This server has not been checked as it stands, so the member reviews it first.",
             },
         },
         Cell::Refuse if level == HicLevel::Quarantined => ToolDecision::Refused {
