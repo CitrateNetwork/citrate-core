@@ -62,3 +62,16 @@ and the matcher's own check), red on main (the Comms copy matches), green here.
 The People role navigator (groups you run, the "Where I'm admin" filter, the per-group cluster jump)
 goes with the surface; it was unreachable. Its pure helpers (`groupsNavigator.ts`) and their tests
 stay, since Groups uses them. Revert restores all three surfaces.
+
+## Tripwire registry (lq / tripwires)
+
+The five `peopleNavigatorHonesty.test.tsx` cases are registered tripwires, so their entries stay in
+`.agentile/coverage/tripwires.json` with `replaced_by` set to the matching
+`groups/groupMembersHonesty.test.tsx` case, and each replacement has its own entry. The evidence for
+each edge is one throwaway commit on branch `test/l0-wp08c-tripwire-mutants` (never merged) that
+weakens `GroupMembers.tsx` so that exactly that replacement fails (vitest output in the commit message):
+role chips all read "member" (6bfdcca2), manage actions as if I owned every group (e900b083), an unread
+roster drawn from the group's cached members (15df660e), the no-groups note without "not in a group
+yet" (e33e37a1), Back to chat going to `groups` (f387c593). The manage-actions mutant first survived
+the port, because the only row it checked as a plain member was the owner's; the case now also checks
+a fellow member's row (43bc078a). The PR carries the `tripwire-replace` label.
