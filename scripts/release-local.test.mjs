@@ -613,7 +613,7 @@ describe("release-local.sh release guards (source)", () => {
     expect(src).toContain('is not version $APP_VERSION"');
   });
 
-  it("a rehearsal cleanup deletes the draft without a tag cleanup and verifies release and tag absence", () => {
+  it("a rehearsal cleanup deletes the draft without a tag cleanup (a draft has no tag) and checks it is gone", () => {
     expect(src).toContain('gh release delete "$TAG" --repo "$REPO_SLUG" --yes\n');
     expect(src).not.toContain("--cleanup-tag");
     expect(at('gh release delete "$TAG"')).toBeLessThan(at('rehearsal draft $TAG deleted'));
@@ -761,7 +761,7 @@ describe("release-local.sh --policy-min", () => {
       expect(r.err).toMatch(msg);
     });
   }
-  it("signs the policy through the same isolated signer helper as the update files, verifies it, and embeds it", () => {
+  it("signs the policy in the same key subshell as the update files, verifies it, and embeds it", () => {
     const src = fs.readFileSync(script, "utf8");
     const signerStart = src.indexOf("sign_update_file() (");
     const signerEnd = src.indexOf("\n)", signerStart);
