@@ -34,7 +34,11 @@ impl ChainAnswers {
 
 impl DevnetRpc for ChainAnswers {
     fn request(&self, url: &DevnetUrl, method: &str, _: Value) -> Result<Value, String> {
-        assert!(url.as_str().starts_with("http://127.0.0.1:"), "{}", url.as_str());
+        assert!(
+            url.as_str().starts_with("http://127.0.0.1:"),
+            "{}",
+            url.as_str()
+        );
         assert_eq!(method, "eth_chainId", "readiness asks only eth_chainId");
         let n = self.calls.fetch_add(1, Ordering::SeqCst);
         match self.id {
@@ -82,7 +86,10 @@ fn anvil_args_are_loopback_chain_31337_and_never_a_fork() {
         ]
     );
     for a in &args {
-        assert!(!a.contains("fork") && !a.contains("40204") && a != "0.0.0.0", "{a}");
+        assert!(
+            !a.contains("fork") && !a.contains("40204") && a != "0.0.0.0",
+            "{a}"
+        );
     }
 }
 
@@ -116,13 +123,17 @@ fn start_waits_for_chain_31337_then_stop_stops_it_once() {
     let d = Devnet::default();
     // Two refused connections first (anvil still starting), then 31337.
     let rpc = ChainAnswers::new(Some("0x7a69"), 2);
-    let s = d.start(&anvil, &dir, &rpc, Duration::from_secs(10)).expect("started");
+    let s = d
+        .start(&anvil, &dir, &rpc, Duration::from_secs(10))
+        .expect("started");
     assert!(s.running && s.anvil_found);
     let url = s.url.clone().expect("url");
     assert!(url.starts_with("http://127.0.0.1:"), "{url}");
     assert_eq!(d.url().map(|u| u.as_str().to_string()), Some(url.clone()));
     // A second start while it runs is the same devnet.
-    let again = d.start(&anvil, &dir, &rpc, Duration::from_secs(1)).expect("same");
+    let again = d
+        .start(&anvil, &dir, &rpc, Duration::from_secs(1))
+        .expect("same");
     assert_eq!(again.url.as_deref(), Some(url.as_str()));
     assert!(d.stop(), "stopped the process");
     assert!(!d.status(&anvil).running);
@@ -137,11 +148,15 @@ fn a_devnet_answering_40204_is_refused_and_stopped() {
     let anvil = fixture_anvil(&dir, "exec sleep 30");
     let d = Devnet::default();
     let rpc = ChainAnswers::new(Some("0x9d0c"), 0);
-    let err = d.start(&anvil, &dir, &rpc, Duration::from_secs(5)).expect_err("40204");
+    let err = d
+        .start(&anvil, &dir, &rpc, Duration::from_secs(5))
+        .expect_err("40204");
     assert!(err.contains("40204"), "{err}");
     assert!(!d.status(&anvil).running && d.url().is_none());
     let other = ChainAnswers::new(Some("0x1"), 0);
-    let err = d.start(&anvil, &dir, &other, Duration::from_secs(5)).expect_err("chain 1");
+    let err = d
+        .start(&anvil, &dir, &other, Duration::from_secs(5))
+        .expect_err("chain 1");
     assert!(err.contains("not the local devnet"), "{err}");
     assert!(!d.status(&anvil).running);
     let _ = std::fs::remove_dir_all(&dir);
@@ -169,10 +184,18 @@ fn anvil_that_exits_at_start_says_so_and_names_the_log() {
     let anvil = fixture_anvil(&dir, "echo boom >&2; exit 3");
     let d = Devnet::default();
     let rpc = ChainAnswers::new(None, 0);
-    let err = d.start(&anvil, &dir, &rpc, Duration::from_secs(5)).expect_err("exited");
-    assert!(err.contains("stopped while starting") && err.contains("anvil.log"), "{err}");
+    let err = d
+        .start(&anvil, &dir, &rpc, Duration::from_secs(5))
+        .expect_err("exited");
+    assert!(
+        err.contains("stopped while starting") && err.contains("anvil.log"),
+        "{err}"
+    );
     let log = std::fs::read_to_string(dir.join("anvil.log")).unwrap_or_default();
-    assert!(log.contains("boom"), "anvil's output is kept in the log: {log}");
+    assert!(
+        log.contains("boom"),
+        "anvil's output is kept in the log: {log}"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -192,8 +215,14 @@ fn reset_removes_only_the_state_file() {
 #[test]
 fn devnet_stops_with_app() {
     // L2's quit hook stops the managed devnet; lib.rs runs every lane's on_exit on quit.
-    let exit = HOOKS.split("pub(crate) fn on_exit").nth(1).expect("on_exit");
-    assert!(exit.contains("try_state::<super::devnet_process::Devnet>()"), "{exit}");
+    let exit = HOOKS
+        .split("pub(crate) fn on_exit")
+        .nth(1)
+        .expect("on_exit");
+    assert!(
+        exit.contains("try_state::<super::devnet_process::Devnet>()"),
+        "{exit}"
+    );
     assert!(exit.contains("devnet.stop()"), "{exit}");
     let setup = HOOKS.split("pub(crate) fn setup").nth(1).expect("setup");
     assert!(setup.contains("app.manage(super::devnet_process::Devnet::default())"));
@@ -210,7 +239,8 @@ fn dropping_the_devnet_stops_its_process() {
     let rpc = ChainAnswers::new(Some("0x7a69"), 3);
     {
         let d = Devnet::default();
-        d.start(&anvil, &dir, &rpc, Duration::from_secs(10)).expect("started");
+        d.start(&anvil, &dir, &rpc, Duration::from_secs(10))
+            .expect("started");
     }
     let pid = std::fs::read_to_string(dir.join("pid")).expect("pid");
     // `kill -0` only asks whether the pid exists.
@@ -230,8 +260,20 @@ fn devnet_process_never_reads_custody_or_signs() {
         if l.trim_start().starts_with("//") {
             continue;
         }
-        for word in ["custody", "ceremony", "wallet", "private_key", "signer", "fork-url", "0.0.0.0"] {
-            assert!(!l.contains(word), "devnet_process.rs:{}: {word}: {line}", n + 1);
+        for word in [
+            "custody",
+            "ceremony",
+            "wallet",
+            "private_key",
+            "signer",
+            "fork-url",
+            "0.0.0.0",
+        ] {
+            assert!(
+                !l.contains(word),
+                "devnet_process.rs:{}: {word}: {line}",
+                n + 1
+            );
         }
     }
 }

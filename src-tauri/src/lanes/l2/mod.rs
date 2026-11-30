@@ -19,6 +19,7 @@ pub(crate) mod devnet;
 #[cfg(test)]
 mod devnet_tests;
 
-/// The anvil process Core starts for the devnet (L2-WP15 part 2a; RED: tests before the module).
+/// The anvil process Core starts for the devnet, and its commands (L2-WP15 part 2a).
+pub(crate) mod devnet_process;
 #[cfg(test)]
 mod devnet_process_tests;
