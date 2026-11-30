@@ -13,6 +13,11 @@
 //!   keyring with its base URL (`ai.rs` invariant 3): core posts to `{stored baseURL}` plus the
 //!   fixed `/images/generations` path, never to a URL from the webview. Whether that provider
 //!   actually offers image generation is the provider's answer; a refusal is shown as such.
+//! * **remote through a provider key** (L5-WP10): a vendor key the member connected in Settings >
+//!   Models & providers (D-11), for a vendor whose pinned endpoint allows `/images/generations`
+//!   (today OpenAI). Its id is `byok:<vendor>`. The model proxy posts it (pinned host, spend guard,
+//!   usage log, the proxy's key); this module never reads the key. When the member chose no
+//!   provider, the first connected key of that kind is the remote route.
 //!
 //! **Video** has no supported backend in this build on any tier. The routes say so (on T2 the
 //! reason is the missing backend; below T2, the hardware), and nothing pretends otherwise. Which
@@ -126,6 +131,43 @@ pub struct MediaSettings {
 pub struct RemoteProvider {
     pub id: String,
     pub base_url: String,
+}
+
+/// L5-WP10: the id prefix of a remote route through a D-11 provider key.
+pub const BYOK_PREFIX: &str = "byok:";
+
+/// L5-WP10: the vendors whose pinned endpoint allows the images path, so a connected key of
+/// theirs can make images through the model proxy (`provider_egress::vendor_spec` paths).
+pub fn byok_image_vendors() -> Vec<crate::model_provider::Vendor> {
+    crate::model_provider::Vendor::ALL
+        .into_iter()
+        .filter(|v| {
+            crate::provider_egress::vendor_spec(*v)
+                .paths
+                .contains(&"/images/generations")
+        })
+        .collect()
+}
+
+/// L5-WP10: the vendor of a `byok:<vendor>` id, only for an image-capable vendor.
+pub fn byok_vendor(id: &str) -> Option<crate::model_provider::Vendor> {
+    let v = crate::model_provider::Vendor::from_id(id.strip_prefix(BYOK_PREFIX)?)?;
+    byok_image_vendors().contains(&v).then_some(v)
+}
+
+/// L5-WP10: the remote provider the routes use. The member's choice wins; with none, the first
+/// connected image-capable provider key (`connected`, in [`byok_image_vendors`] order).
+pub fn effective_remote_choice(
+    chosen: Option<&str>,
+    connected: &[crate::model_provider::Vendor],
+) -> Option<String> {
+    if let Some(c) = chosen {
+        return Some(c.to_string());
+    }
+    byok_image_vendors()
+        .into_iter()
+        .find(|v| connected.contains(v))
+        .map(|v| format!("{BYOK_PREFIX}{}", v.id()))
 }
 
 /// One way to make media, with its availability and cost line.
@@ -775,6 +817,26 @@ fn load_settings(app: &tauri::AppHandle) -> MediaSettings {
         .unwrap_or_default()
 }
 
+/// The image-capable vendor keys connected in the model proxy (presence only; no key is read).
+fn connected_byok(app: &tauri::AppHandle) -> Vec<crate::model_provider::Vendor> {
+    let Ok(proxy) = crate::ai::proxy_for_app(app) else {
+        return Vec::new();
+    };
+    byok_image_vendors()
+        .into_iter()
+        .filter(|v| proxy.key_configured(&crate::model_provider::ProviderId::Vendor(*v)))
+        .collect()
+}
+
+/// The saved settings with the remote provider the routes use ([`effective_remote_choice`]).
+fn effective_settings(app: &tauri::AppHandle) -> MediaSettings {
+    let mut s = load_settings(app);
+    if s.remote_provider.is_none() {
+        s.remote_provider = effective_remote_choice(None, &connected_byok(app));
+    }
+    s
+}
+
 fn gallery(app: &tauri::AppHandle) -> Result<GalleryStore, String> {
     use tauri::Manager;
     Ok(GalleryStore::new(
@@ -803,6 +865,16 @@ fn effective_tier(app: &tauri::AppHandle) -> Option<String> {
 
 fn remote_provider(app: &tauri::AppHandle, s: &MediaSettings) -> Option<RemoteProvider> {
     let id = s.remote_provider.as_deref()?;
+    if let Some(v) = byok_vendor(id) {
+        // L5-WP10: a connected provider key; its host is the vendor's pinned base URL.
+        let proxy = crate::ai::proxy_for_app(app).ok()?;
+        return proxy
+            .key_configured(&crate::model_provider::ProviderId::Vendor(v))
+            .then(|| RemoteProvider {
+                id: id.to_string(),
+                base_url: crate::provider_egress::vendor_spec(v).base_url.to_string(),
+            });
+    }
     let ai = tauri::Manager::try_state::<crate::ai::AiState>(app)?;
     let base_url = ai.0.provider_base_url(id).ok()?;
     Some(RemoteProvider {
@@ -831,7 +903,7 @@ pub struct MediaOptions {
 pub async fn media_options(app: tauri::AppHandle) -> Result<MediaOptions, String> {
     let route_dir = crate::chat_route::route_dir(&app)?;
     crate::blocking::off_main(move || {
-        let s = load_settings(&app);
+        let s = effective_settings(&app);
         // K2: under Local model only a provider route is shown as not available, with the reason.
         let remote_blocked = media_remote_allowed(&route_dir).err();
         let tier = effective_tier(&app);
@@ -870,7 +942,7 @@ pub async fn media_set_settings(
             .transpose()?;
         let remote_provider = clean(settings.remote_provider);
         if let Some(p) = &remote_provider {
-            if !["openai", "gateway", "custom"].contains(&p.as_str()) {
+            if !["openai", "gateway", "custom"].contains(&p.as_str()) && byok_vendor(p).is_none() {
                 return Err("pick one of your AI providers".into());
             }
         }
@@ -904,7 +976,7 @@ pub async fn media_generate_image(
 ) -> Result<GalleryItem, String> {
     let route_dir = crate::chat_route::route_dir(&app)?;
     crate::blocking::off_main(move || {
-        let s = load_settings(&app);
+        let s = effective_settings(&app);
         let tier = effective_tier(&app);
         let remote = remote_provider(&app, &s);
         let st = grant_state(&app)?;
@@ -987,6 +1059,23 @@ pub(crate) fn remote_image_post(
         prompt,
         now,
     )?;
+    if let Some(v) = byok_vendor(provider_id) {
+        // L5-WP10: a connected provider key, posted by the model proxy (pinned host, spend
+        // guard, usage log); the permit above is for exactly this id.
+        if permit.provider_id() != provider_id {
+            return Err("the consent is for another provider".into());
+        }
+        let model = body.get("model").and_then(Value::as_str).unwrap_or("");
+        return proxy
+            .post_fixed(
+                &crate::model_provider::ProviderId::Vendor(v),
+                model,
+                crate::ai::MEDIA_SESSION,
+                "/images/generations",
+                body,
+            )
+            .map_err(|e| e.to_string());
+    }
     ai.post_to_provider(proxy, &permit, provider_id, "/images/generations", body)
 }
 
