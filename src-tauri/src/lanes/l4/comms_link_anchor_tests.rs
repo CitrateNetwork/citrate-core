@@ -189,3 +189,100 @@ fn the_read_asks_for_the_wallets_record_first() {
     );
     assert_eq!(data, want);
 }
+
+// Review B1 (reviewer-Q, @aa06ae0b): the status is read for a peer's STORED link, which passed the
+// WP08 checks at ingest (wallet signature over the exact statement, relay sender == comms). A
+// payload the webview hands in is never what is judged, so an unsigned or forged payload anchored
+// by its named wallet can never read "verified on chain".
+fn signed_link(wallet_seed: u8, comms_seed: u8, at: u64) -> (CommsLinkPayload, String, String) {
+    let key = |seed: u8| {
+        let mut b = [0u8; 32];
+        b[31] = seed;
+        let sk = k256::ecdsa::SigningKey::from_slice(&b).unwrap();
+        (
+            sk,
+            crate::comms::address_from_secret_hex(&hex::encode(b)).unwrap(),
+        )
+    };
+    let (sk, wallet) = key(wallet_seed);
+    let (_, comms) = key(comms_seed);
+    let nonce = format!("{at}.{}", "ab".repeat(16));
+    let stmt = link_statement(&wallet, &comms, 40204, &nonce);
+    let digest = crate::wallet::eip191_prehash(stmt.as_bytes());
+    let (sig, rid) = sk.sign_prehash_recoverable(&digest).unwrap();
+    let mut s = sig.to_bytes().to_vec();
+    s.push(27 + rid.to_byte());
+    let p = CommsLinkPayload {
+        wallet: format!("0x{wallet}"),
+        comms: format!("0x{comms}"),
+        chain_id: 40204,
+        nonce,
+        issued_at_ms: at,
+        signature: format!("0x{}", hex::encode(s)),
+    };
+    (p, format!("0x{wallet}"), comms)
+}
+
+fn store_dir(tag: &str) -> std::path::PathBuf {
+    let p = std::env::temp_dir().join(format!(
+        "citrate-comms-link-anchor-{tag}-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&p);
+    p
+}
+
+#[test]
+fn an_unsigned_or_forged_payload_is_never_verified_on_chain() {
+    const AT: u64 = 1_796_000_000_000;
+    let store = super::super::comms_link::LinkStore::new(store_dir("forged"));
+    // A forged link: the attacker's wallet names the victim's comms address, junk signature, and
+    // the attacker anchored its value. The chain read would match it.
+    let (_, _, victim) = signed_link(1, 2, AT);
+    let mut forged = payload("11");
+    forged.comms = format!("0x{victim}");
+    assert_eq!(store.ingest(&victim, &forged, AT), Ok(false));
+    let v = anchor_value(&forged);
+    let anchored = || {
+        RpcClient::with_transport(Script::new(vec![
+            code(),
+            result(anchor_word(PER_APPROVAL, &v, WALLET, 9)),
+        ]))
+    };
+    let rpc = anchored();
+    assert_eq!(
+        stored_link_anchor_state(&rpc, Some(REGISTRY), &store, &victim),
+        LinkAnchor::NotAnchored
+    );
+    assert!(
+        rpc.transport().seen.borrow().is_empty(),
+        "no chain read without a verified link"
+    );
+}
+
+#[test]
+fn a_stored_verified_link_reads_its_anchor() {
+    const AT: u64 = 1_796_000_000_000;
+    let store = super::super::comms_link::LinkStore::new(store_dir("stored"));
+    let (p, wallet, comms) = signed_link(1, 2, AT);
+    assert_eq!(store.ingest(&comms, &p, AT), Ok(true));
+    let v = anchor_value(&p);
+    let rpc = RpcClient::with_transport(Script::new(vec![
+        code(),
+        result(anchor_word(PER_APPROVAL, &v, &wallet, 41)),
+    ]));
+    assert_eq!(
+        stored_link_anchor_state(&rpc, Some(REGISTRY), &store, &comms),
+        LinkAnchor::OnChain { block: 41 }
+    );
+    // A different value anchored by the same wallet (not this stored link) is not it.
+    let rpc = RpcClient::with_transport(Script::new(vec![
+        code(),
+        reverted("0x"),
+        result(anchor_word(PER_APPROVAL, &[5u8; 32], &wallet, 41)),
+    ]));
+    assert_eq!(
+        stored_link_anchor_state(&rpc, Some(REGISTRY), &store, &comms),
+        LinkAnchor::NotAnchored
+    );
+}
