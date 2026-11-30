@@ -121,6 +121,7 @@ fn plain_words_exact_strings() {
             "Your signed update goes to Citrate, which runs this round's coordinator. While Citrate serves it through Cloudflare, Cloudflare carries that connection.",
             "When the round is accepted, its merged result is published and anyone can download it.",
             "Citrate's coordinator keeps your update sealed and deletes it 30 days after the round closes.",
+            "Taking part links your wallet to this computer's training key, and Citrate sees both.",
             "Computer time: Light, 23:00 to 07:00, on mains power only.",
             "Stop at any time from Train together. Stopping removes your consent for this round at once, stops the training and deletes this round's copy of the data. An update already sent cannot be recalled.",
             "Payouts open after the security review.",
@@ -495,4 +496,18 @@ fn card_names_the_coordinators_retention_after_publication() {
     assert_eq!(kept, published + 1, "{:#?}", p.words);
     assert!(retention_sentence("Orchard Lab").starts_with("Orchard Lab's coordinator"));
     assert!(retention_sentence("Citrate").contains("30 days after the round closes"));
+}
+
+/// SEC6-03 (last item): the card says that taking part links the member's wallet to this
+/// computer's training key (the join file's binding, L8-WP05/WP11d), and that the operator sees both.
+#[test]
+fn card_names_the_wallet_and_device_key_link() {
+    let p = build_plan(&catalogue(), &choice(R1), NOW).expect("plan");
+    let kept = p
+        .words
+        .iter()
+        .position(|w| *w == retention_sentence("Citrate"))
+        .expect("retention");
+    assert_eq!(p.words[kept + 1], link_sentence("Citrate"), "{:#?}", p.words);
+    assert!(link_sentence("Orchard Lab").ends_with("Orchard Lab sees both."));
 }
