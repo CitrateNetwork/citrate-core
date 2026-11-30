@@ -8,8 +8,16 @@ import type { SimHost } from "./index";
 /** Why the preview lists no Train together round. */
 export const NO_COORDINATOR_IN_PREVIEW = "the browser preview cannot read or verify a coordinator's signed round list";
 
+/** Why the preview cannot enroll this computer (L8-WP11d). */
+export const NO_WORKER_KEY_IN_PREVIEW = "the browser preview has no sealed FL worker key store; set this computer up in the desktop app";
+
 export function simTrainTogether(_host: SimHost): TrainTogetherDomain {
+  const noKey = (method: string) => Promise.reject(new Unavailable("trainTogether", method, NO_WORKER_KEY_IN_PREVIEW));
   return {
     rounds: () => Promise.reject(new Unavailable("trainTogether", "rounds", NO_COORDINATOR_IN_PREVIEW)),
+    workerKeyStatus: () => noKey("workerKeyStatus"),
+    workerKeyCreate: () => noKey("workerKeyCreate"),
+    workerBindingRequest: () => noKey("workerBindingRequest"),
+    workerJoinRequest: () => noKey("workerJoinRequest"),
   };
 }

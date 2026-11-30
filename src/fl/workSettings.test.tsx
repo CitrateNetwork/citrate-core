@@ -28,6 +28,7 @@ async function mount(o: {
   off?: () => Promise<EnvelopeRecord | null>;
   sig?: string;
   domain?: FlRoundsDomain;
+  device?: import("react").ReactNode;
 } = {}) {
   const state = await readFlNetworkState(realBook, reads);
   const el = document.createElement("div");
@@ -49,6 +50,7 @@ async function mount(o: {
         go={() => {}}
         terms={{ load: o.load ?? (async () => null), save }}
         envelope={{ read: o.read ?? (async () => null), approve, off }}
+        device={o.device}
       />,
     ),
   );
@@ -192,6 +194,19 @@ describe("Payout address", () => {
     const m = await mount();
     await m.click("Payout address");
     expect(m.el.textContent).toContain("Payouts land in your WorkMarket pull balance");
+    m.done();
+  });
+});
+
+describe("Settings › Work › This computer (L8-WP11d)", () => {
+  it("the enrollment section is listed and opens only when the route passes it", async () => {
+    const without = await mount();
+    expect([...without.el.querySelectorAll("nav button")].map((b) => b.textContent)).not.toContain("This computer");
+    without.done();
+    const m = await mount({ device: <span data-testid="device-slot">enroll</span> });
+    expect(m.el.querySelector('[data-testid="device-slot"]')).toBeNull();
+    await m.click("This computer");
+    expect(m.el.querySelector('[data-testid="device-slot"]')).not.toBeNull();
     m.done();
   });
 });
