@@ -81,6 +81,16 @@ describe("CX bridge — tauri modelsCatalog invokes the frozen commands (CX-S1.6
     }
   });
 
+  it("media.saveEvalRun → lora_eval_save { adapterSha256, run } (L5-WP16)", async () => {
+    invokeMock.mockResolvedValue({});
+    const run = { heldoutSha256: "ab".repeat(32), base: "{}\n", candidate: "{}\n" };
+    await tauriMedia.saveEvalRun("cd".repeat(32), run);
+    expect(invokeMock).toHaveBeenLastCalledWith("lora_eval_save", { adapterSha256: "cd".repeat(32), run });
+    if (bridge.mode === "sim") {
+      await expect(bridge.media.saveEvalRun("cd".repeat(32), run)).rejects.toThrow(/desktop app/);
+    }
+  });
+
   it("sim inspect refuses honestly (no Hugging Face reads in web/dev, Rule 1)", async () => {
     if (bridge.mode === "sim") {
       await expect(bridge.media.inspectRepo("acme/x")).rejects.toThrow(/desktop app/);

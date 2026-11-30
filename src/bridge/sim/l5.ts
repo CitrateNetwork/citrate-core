@@ -17,5 +17,8 @@ export function simMedia(_host: SimHost): MediaDomain {
     async acceptLicense() {
       throw new Unavailable("media", "acceptLicense", "accepting a model licence needs the desktop app");
     },
+    async saveEvalRun() {
+      throw new Unavailable("media", "saveEvalRun", "saving an adapter eval run needs the desktop app");
+    },
   };
 }

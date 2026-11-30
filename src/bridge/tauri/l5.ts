@@ -3,6 +3,7 @@
 // `./invoke`.
 import type { RepoInspection } from "../domains/modelsCatalog";
 import type { DownloadPreflight, LicenseAcceptance, MediaDomain } from "../lanes/l5";
+import type { EvalFiles } from "../../models/loraEval";
 import { invoke } from "./invoke";
 
 export const tauriMedia: MediaDomain = {
@@ -14,5 +15,8 @@ export const tauriMedia: MediaDomain = {
   },
   acceptLicense(repo, commit, licenseKey, sheetId) {
     return invoke<LicenseAcceptance>("model_license_accept", { repo, commit, licenseKey, sheetId });
+  },
+  saveEvalRun(adapterSha256, run) {
+    return invoke<EvalFiles>("lora_eval_save", { adapterSha256, run });
   },
 };
