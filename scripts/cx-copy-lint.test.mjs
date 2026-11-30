@@ -106,8 +106,9 @@ describe("L0-WP12 copy and claim lint", () => {
     expect(run(fixture({ "src/e.ts": `export const e = "Encrypted, NOT post-quantum";\n` })).status).toBe(1);
   });
 
-  // L7 lead (run 3), #1363: bash 3.2's ${var//pat/} is superlinear, and /bin/bash is 3.2 on the Mac
-  // that runs the pre-push hook, so the denial strip must not use it on the whole tree's strings.
+  // L7 lead (run 3): bash 3.2's ${var//pat/} is superlinear, and /bin/bash is 3.2 on the Mac that
+  // runs the pre-push hook, so the denial strip must not use it on the whole tree's strings.
+  // Skipped only where there is no /bin/bash to time (#1363).
   it.skipIf(!fs.existsSync("/bin/bash"))("the denial strip stays fast on a tree-sized string list under /bin/bash", () => {
     // The cost is in what follows a match, so the denial comes first (as in the real src/).
     const lines = [`export const d = "Encrypted, not post-quantum";`];
