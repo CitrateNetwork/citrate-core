@@ -34,6 +34,9 @@ fn terms(floor: &str, hours: Hours) -> WorkerTerms {
         weekdays_only: false,
         mains_only: true,
         data_classes: vec!["text".into()],
+        level: None,
+        idle_only: false,
+        max_hours_per_day: None,
     }
 }
 
