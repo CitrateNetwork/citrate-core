@@ -462,6 +462,12 @@ describe("checkRaises (L0-WP19)", () => {
     expect(checkRaises(base, gated)).toEqual([]);
   });
 
+  it("a raise on the base row's own measurement is refused (re-measure first)", () => {
+    const b2 = { ...base, artifacts: { "macos-aarch64/dmg": { maxBytes: 700, measuredBytes: 690, measured: "0.5.0 build" } } };
+    const stale = { ...base, artifacts: { "macos-aarch64/dmg": { maxBytes: 800, measuredBytes: 690, measured: "0.5.0 build", raisedBecause: "x" } } };
+    expect(checkRaises(b2, stale).join("\n")).toMatch(/on the old measurement/);
+  });
+
   it("ungating a row (bytes -> null) or dropping it counts as a raise", () => {
     expect(checkRaises(base, head({ maxBytes: null })).join("\n")).toMatch(/raised 700 -> null/);
     expect(checkRaises(base, { ...base, artifacts: {} }).join("\n")).toMatch(/artifacts\["macos-aarch64\/dmg"\] removed/);
