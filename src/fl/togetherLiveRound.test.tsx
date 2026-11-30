@@ -11,7 +11,7 @@ import { ringFromChain, TogetherLive, TogetherLiveRoundView } from "./TogetherLi
 
 const entry = { roundId: "0x" + "3e".repeat(32), title: "Lab notes", kind: "open" as const, groupHash: null, baseModelSha256: "0x" + "aa".repeat(32), startAdapterSha256: "0x" + "bb".repeat(32), dataClass: "text", loraRank: 8, minParticipants: 3, opensAt: 1, closesAt: 2, leaseHours: 4, frlClusterId: "0x" + "39".repeat(32), ordinal: 7, configHash: "0x" + "dd".repeat(32), terms: null };
 const reported = { leased: 1, submitted: 7, verified: 6, rejected: 1, bundlePublished: true, readAt: 1_796_001_000 };
-const detail = (over: Partial<RoundDetail> = {}): RoundDetail => ({ entry, coordinator: reported, frl: { status: "committed", block: 1_204_311, deadlineBlock: 1_207_911 }, mine: [], ...over });
+const detail = (over: Partial<RoundDetail> = {}): RoundDetail => ({ entry, coordinator: reported, frl: { status: "committed", block: 1_204_311, deadlineBlock: 1_207_911 }, mine: [], listed: true, ...over } as RoundDetail);
 
 async function render(node: React.ReactNode) {
   const el = document.createElement("div");
@@ -90,8 +90,24 @@ describe("Train together live round (L8-WP12c)", () => {
     none.done();
   });
 
+  it("a joined round that left the list still shows, read from core's seen entry (#1409/#1414 review)", async () => {
+    const roundDetail = vi.fn(async () => detail({ listed: false, frl: { status: "accepted", block: 3700, recordDigest: "0x" + "ee".repeat(32) } }));
+    const m = await render(
+      <TogetherLive
+        io={{ rounds: async () => ({ state: "listed", operator: "Citrate", coordinatorUrl: "https://fl.citrate.ai", issuedAt: 1, rounds: [] }), overview: async () => ({ consentedRounds: [entry.roundId], consentError: null }) as unknown as FlOverview }}
+        roundDetail={roundDetail}
+        fallback={<p data-testid="fallback">none</p>}
+      />,
+    );
+    await act(async () => {});
+    expect(roundDetail).toHaveBeenCalledWith(entry.roundId);
+    expect(m.el.querySelector('[data-testid="together-live-chain"]')!.textContent).toContain("Accepted on chain at block 3,700");
+    expect(m.el.querySelector('[data-testid="together-live-closed"]')!.textContent).toContain("This round has closed");
+    m.done();
+  });
+
   it("a failed read of the joined rounds shows the fallback, never an invented round", async () => {
-    const m = await render(<TogetherLive io={{ rounds: async () => Promise.reject(new Error("offline")), overview: async () => ({ consentedRounds: ["x"], consentError: null }) as unknown as FlOverview }} roundDetail={vi.fn()} fallback={<p data-testid="fallback">none</p>} />);
+    const m = await render(<TogetherLive io={{ rounds: async () => Promise.reject(new Error("offline")), overview: async () => ({ consentedRounds: [], consentError: "fl_consent.json is not valid JSON" }) as unknown as FlOverview }} roundDetail={vi.fn(async () => Promise.reject(new Error("not seen")))} fallback={<p data-testid="fallback">none</p>} />);
     await act(async () => {});
     expect(m.el.querySelector('[data-testid="fallback"]')).not.toBeNull();
     expect(m.el.querySelector('[data-testid="together-live"]')).toBeNull();
