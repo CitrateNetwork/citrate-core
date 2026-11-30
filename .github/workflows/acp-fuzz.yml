@@ -29,6 +29,9 @@ concurrency:
 env:
   # libFuzzer needs nightly (-Z sanitizer); pinned by date so a run is repeatable.
   NIGHTLY: nightly-2026-11-28
+  # cargo-fuzz itself is built with the pinned stable of ci.yml (0.12.0's locked rustix does not
+  # build on a recent nightly); only the fuzz build and run use NIGHTLY.
+  STABLE: "1.99.1"
 
 jobs:
   fuzz:
@@ -43,11 +46,14 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
+      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable action
+        with:
+          toolchain: "1.99.1" # = env.STABLE; pinned 2026-11-12 with ci.yml
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable action, nightly toolchain below
         with:
           toolchain: ${{ env.NIGHTLY }}
       - name: Install cargo-fuzz
-        run: cargo "+$NIGHTLY" install cargo-fuzz --version 0.12.0 --locked
+        run: cargo "+$STABLE" install cargo-fuzz --version 0.12.0 --locked
       - name: Fuzz the target from its seed corpus
         env:
           TARGET: ${{ matrix.target }}
