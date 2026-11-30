@@ -372,3 +372,40 @@ pub fn calculate(
     drop(c); // wipes the linear memory
     Ok(w)
 }
+
+#[cfg(test)]
+mod presize_tests {
+    use super::*;
+
+    /// A minimal module exporting a memory with 1 initial page and a 4-page maximum.
+    fn tiny_module() -> Vec<u8> {
+        vec![
+            0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, // magic, version
+            0x05, 0x04, 0x01, 0x01, 0x01, 0x04, // memory section: 1 memory, limits min 1 max 4
+            0x07, 0x0a, 0x01, 0x06, b'm', b'e', b'm', b'o', b'r', b'y', 0x02, 0x00, // export "memory"
+        ]
+    }
+
+    /// RED TEST (I3-4 zeroize): the linear memory is grown to its full size before any secret is
+    /// written, so the interpreter never reallocates (and frees, unwiped) a buffer that held one.
+    #[test]
+    fn memory_is_presized_before_secrets_are_written() {
+        let engine = Engine::new(&Config::default());
+        let module = Module::new(&engine, &tiny_module()[..]).expect("module");
+        let mut store = Store::new(&engine, ());
+        let instance = <Linker<()>>::new(&engine)
+            .instantiate_and_start(&mut store, &module)
+            .expect("instance");
+        let mem = instance.get_memory(&store, "memory").expect("memory");
+        assert_eq!(mem.size(&store), 1);
+        presize_memory(&mut store, &mem, MAX_MEMORY_BYTES).expect("presize");
+        assert_eq!(mem.size(&store), 4, "grown to the module's maximum");
+        // A cap below the module maximum is respected.
+        let instance2 = <Linker<()>>::new(&engine)
+            .instantiate_and_start(&mut store, &module)
+            .expect("instance");
+        let mem2 = instance2.get_memory(&store, "memory").expect("memory");
+        presize_memory(&mut store, &mem2, 2 * 65_536).expect("presize");
+        assert_eq!(mem2.size(&store), 2, "grown to the byte cap");
+    }
+}

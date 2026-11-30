@@ -222,3 +222,38 @@ pub fn prove_membership(
     verify_membership(vks, &proof, &st.message, &st.scope).map_err(ProveError::SelfCheck)?;
     Ok(proof)
 }
+
+#[cfg(test)]
+mod msm_wiped_tests {
+    use super::*;
+    use ark_ec::VariableBaseMSM;
+    use rand::{rngs::StdRng, SeedableRng};
+
+    fn check<G: CurveGroup<ScalarField = Fr> + Zeroize + VariableBaseMSM>(n: usize)
+    where
+        G::Affine: Copy,
+    {
+        let mut rng = StdRng::seed_from_u64(0x1334);
+        let bases: Vec<G::Affine> = (0..n).map(|_| G::rand(&mut rng).into_affine()).collect();
+        let mut scalars: Vec<BigInt<4>> = (0..n).map(|_| Fr::rand(&mut rng).into_bigint()).collect();
+        if n > 2 {
+            scalars[0] = BigInt::zero();
+            scalars[1] = (-Fr::from(1u64)).into_bigint(); // r - 1, the top of the field
+        }
+        let want = <G as VariableBaseMSM>::msm_bigint(&bases, &scalars);
+        assert_eq!(msm_wiped::<G>(&bases, &scalars), want, "n = {n}");
+    }
+
+    /// RED TEST (I3-4 zeroize): the in-crate MSM equals ark's for every size class, so the prover
+    /// can use it instead of ark's msm_bigint, whose wNAF path keeps an unwiped digit copy of the
+    /// witness (ark-ec 0.4.2 make_digits).
+    #[test]
+    fn msm_wiped_matches_ark_g1_and_g2() {
+        for n in [0usize, 1, 2, 3, 31, 32, 33, 300] {
+            check::<G1Projective>(n);
+        }
+        for n in [1usize, 5, 64] {
+            check::<G2Projective>(n);
+        }
+    }
+}
