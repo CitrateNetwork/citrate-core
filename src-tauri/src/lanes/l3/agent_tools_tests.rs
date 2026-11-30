@@ -9,9 +9,10 @@ const NOW: u64 = 1_796_000_000_000; // a UTC time; quiet hours default to off-ho
 const NOON_UTC: u64 = 1_796_040_000_000 - (1_796_040_000_000 % 86_400_000) + 12 * 3_600_000;
 
 fn prefs() -> NotifyPrefs {
-    let mut p = NotifyPrefs::default();
-    p.enabled = true;
-    p
+    NotifyPrefs {
+        enabled: true,
+        ..NotifyPrefs::default()
+    }
 }
 
 #[test]
