@@ -12,6 +12,10 @@ pub(crate) mod hooks;
 /// L9-WP14 characterization: golden files of the shipped at-rest seal formats.
 #[cfg(test)]
 mod seal_golden_tests;
+/// L9-WP18 part 2a: the update gate's pure core (Rust owns the bytes; not wired yet).
+pub(crate) mod update_gate;
+#[cfg(test)]
+mod update_gate_tests;
 /// L9-WP18: the post-quantum half of an update's signature (verifier, not wired yet).
 pub(crate) mod update_pq_sig;
 #[cfg(test)]
