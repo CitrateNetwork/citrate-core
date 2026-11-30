@@ -1740,7 +1740,7 @@ fn export_is_exactly_one_version() {
     s.round_consent_grant(&id, ROUND, ROUND_WORDS, 3_000)
         .unwrap();
     let mount = mount_in("exp-one-mount");
-    let rec = s.export_for_round(&id, 1, ROUND, &mount, 3_100).unwrap();
+    let rec = s.export_for_round(&id, 1, ROUND, &mount, 3_100, RoundAudience::Published).unwrap();
     assert_eq!(rec.version, 1);
     assert_eq!(rec.round, ROUND);
     assert_eq!(rec.rows, v1.rows);
@@ -1769,14 +1769,14 @@ fn export_is_exactly_one_version() {
     s.round_consent_grant(&id, ROUND_B, ROUND_WORDS, 3_200)
         .unwrap();
     let e = s
-        .export_for_round(&id, 2, ROUND_B, &mount, 3_300)
+        .export_for_round(&id, 2, ROUND_B, &mount, 3_300, RoundAudience::Published)
         .unwrap_err();
     assert!(e.contains("already holds"), "{e}");
     assert_eq!(std::fs::read(mount.join(EXPORT_ROWS_FILE)).unwrap(), rows);
     // A version that does not exist is refused.
     s.export_end(&id, ROUND, 3_400).unwrap();
     let e = s
-        .export_for_round(&id, 9, ROUND_B, &mount, 3_500)
+        .export_for_round(&id, 9, ROUND_B, &mount, 3_500, RoundAudience::Published)
         .unwrap_err();
     assert!(e.contains("no version 9"), "{e}");
     assert!(std::fs::symlink_metadata(&mount).is_err());
@@ -1794,7 +1794,7 @@ fn export_hash_equals_content_hash() {
     s.round_consent_grant(&id, ROUND, ROUND_WORDS, 3_000)
         .unwrap();
     let mount = mount_in("exp-hash-mount");
-    let rec = s.export_for_round(&id, 2, ROUND, &mount, 3_100).unwrap();
+    let rec = s.export_for_round(&id, 2, ROUND, &mount, 3_100, RoundAudience::Published).unwrap();
     let rows = std::fs::read(mount.join(EXPORT_ROWS_FILE)).unwrap();
     let manifest = std::fs::read(mount.join(EXPORT_MANIFEST_FILE)).unwrap();
     assert_eq!(sha256_hex(&rows), v2.content_hash);
@@ -1847,7 +1847,7 @@ fn export_refused_without_dataset_consent() {
     let (id, _, _) = two_versions(&s, "exp-noconsent-src");
     let mount = mount_in("exp-noconsent-mount");
     let e = s
-        .export_for_round(&id, 1, ROUND, &mount, 3_000)
+        .export_for_round(&id, 1, ROUND, &mount, 3_000, RoundAudience::Published)
         .unwrap_err();
     assert!(e.contains("consent"), "{e}");
     assert!(
@@ -1858,14 +1858,14 @@ fn export_refused_without_dataset_consent() {
     s.round_consent_grant(&id, ROUND_B, ROUND_WORDS, 3_100)
         .unwrap();
     let e = s
-        .export_for_round(&id, 1, ROUND, &mount, 3_200)
+        .export_for_round(&id, 1, ROUND, &mount, 3_200, RoundAudience::Published)
         .unwrap_err();
     assert!(e.contains("consent"), "{e}");
     assert!(std::fs::symlink_metadata(&mount).is_err());
     // A withdrawn round consent is no consent.
     s.round_consent_withdraw(&id, ROUND_B, 3_300).unwrap();
     let e = s
-        .export_for_round(&id, 1, ROUND_B, &mount, 3_400)
+        .export_for_round(&id, 1, ROUND_B, &mount, 3_400, RoundAudience::Published)
         .unwrap_err();
     assert!(e.contains("consent"), "{e}");
     assert!(std::fs::symlink_metadata(&mount).is_err());
@@ -1883,7 +1883,7 @@ fn export_refused_without_dataset_consent() {
         .contains("already"));
     // Upper-case round ids name the same round.
     let upper = ROUND.to_ascii_uppercase().replacen("0X", "0x", 1);
-    s.export_for_round(&id, 1, &upper, &mount, 3_700).unwrap();
+    s.export_for_round(&id, 1, &upper, &mount, 3_700, RoundAudience::Published).unwrap();
 }
 
 #[test]
@@ -1899,7 +1899,7 @@ fn export_refused_for_withdrawn_consent_sources() {
     let mount = mount_in("exp-withdrawn-mount");
     // v2 is kept on disk, but it holds rows under the withdrawn c-2: never exported.
     let e = s
-        .export_for_round(&id, 2, ROUND, &mount, 3_200)
+        .export_for_round(&id, 2, ROUND, &mount, 3_200, RoundAudience::Published)
         .unwrap_err();
     assert!(e.contains("withdrawn"), "{e}");
     assert!(e.contains("c-2"), "{e}");
@@ -1908,7 +1908,7 @@ fn export_refused_for_withdrawn_consent_sources() {
         "nothing written"
     );
     // v3 (and v1) are under c-1 only and export.
-    let rec = s.export_for_round(&id, 3, ROUND, &mount, 3_300).unwrap();
+    let rec = s.export_for_round(&id, 3, ROUND, &mount, 3_300, RoundAudience::Published).unwrap();
     assert_eq!(rec.content_hash, v3.content_hash);
     assert_eq!(rec.rows, v1.rows);
 }
@@ -1924,13 +1924,13 @@ fn export_dir_is_0700_and_outside_agent_reach() {
     // A mount outside core's own data folder (where the agent's file tools reach) is refused.
     let outside = tmp("exp-perm-outside").join("fl-worker").join("mount");
     let e = s
-        .export_for_round(&id, 1, ROUND, &outside, 3_100)
+        .export_for_round(&id, 1, ROUND, &outside, 3_100, RoundAudience::Published)
         .unwrap_err();
     assert!(e.contains("protected"), "{e}");
     assert!(std::fs::symlink_metadata(&outside).is_err());
     // A relative mount is refused.
     let rel = Path::new("ai.citrate.core/fl-worker/mount");
-    assert!(s.export_for_round(&id, 1, ROUND, rel, 3_100).is_err());
+    assert!(s.export_for_round(&id, 1, ROUND, rel, 3_100, RoundAudience::Published).is_err());
     // The production mounts are inside the default-deny list (extends
     // the_dataset_store_is_inside_the_agents_default_deny_list).
     #[allow(unused_mut)]
@@ -1944,7 +1944,7 @@ fn export_dir_is_0700_and_outside_agent_reach() {
         assert!(dataset_root_is_agent_denied(Path::new(p)), "{p}");
     }
     let mount = mount_in("exp-perm-mount");
-    s.export_for_round(&id, 1, ROUND, &mount, 3_200).unwrap();
+    s.export_for_round(&id, 1, ROUND, &mount, 3_200, RoundAudience::Published).unwrap();
     assert!(dataset_root_is_agent_denied(&mount));
     #[cfg(unix)]
     {
@@ -1976,7 +1976,7 @@ fn export_dir_is_0700_and_outside_agent_reach() {
         std::fs::create_dir_all(linked.parent().unwrap()).unwrap();
         std::os::unix::fs::symlink(&target, &linked).unwrap();
         let e = s
-            .export_for_round(&id, 1, ROUND_B, &linked, 3_500)
+            .export_for_round(&id, 1, ROUND_B, &linked, 3_500, RoundAudience::Published)
             .unwrap_err();
         assert!(e.contains("link"), "{e}");
         assert!(
@@ -1997,7 +1997,7 @@ fn export_deleted_on_withdraw_and_round_end() {
     // 1. The round ends: the mount is deleted and the record says when and why.
     s.round_consent_grant(&id, ROUND, ROUND_WORDS, 3_000)
         .unwrap();
-    s.export_for_round(&id, 1, ROUND, &mount, 3_100).unwrap();
+    s.export_for_round(&id, 1, ROUND, &mount, 3_100, RoundAudience::Published).unwrap();
     let ended = s
         .export_end(&id, ROUND, 3_200)
         .unwrap()
@@ -2015,7 +2015,7 @@ fn export_deleted_on_withdraw_and_round_end() {
     );
 
     // 2. The round consent is withdrawn: the mount is deleted at once and the consent is final.
-    s.export_for_round(&id, 2, ROUND, &mount, 3_300).unwrap();
+    s.export_for_round(&id, 2, ROUND, &mount, 3_300, RoundAudience::Published).unwrap();
     let rc = s.round_consent_withdraw(&id, ROUND, 3_400).unwrap();
     assert_eq!(rc.withdrawn_at_ms, Some(3_400));
     assert!(
@@ -2025,12 +2025,12 @@ fn export_deleted_on_withdraw_and_round_end() {
     let last = rc.exports.last().unwrap();
     assert_eq!(last.deleted_at_ms, Some(3_400));
     assert_eq!(last.deleted_because.as_deref(), Some("consent-withdrawn"));
-    assert!(s.export_for_round(&id, 2, ROUND, &mount, 3_500).is_err());
+    assert!(s.export_for_round(&id, 2, ROUND, &mount, 3_500, RoundAudience::Published).is_err());
 
     // 3. A source consent the exported version uses is withdrawn: the mount is deleted too.
     s.round_consent_grant(&id, ROUND_B, ROUND_WORDS, 3_600)
         .unwrap();
-    s.export_for_round(&id, 2, ROUND_B, &mount, 3_700).unwrap();
+    s.export_for_round(&id, 2, ROUND_B, &mount, 3_700, RoundAudience::Published).unwrap();
     s.consent_withdraw(&id, "c-2", 3_800).unwrap();
     assert!(
         std::fs::symlink_metadata(&mount).is_err(),
@@ -2044,7 +2044,7 @@ fn export_deleted_on_withdraw_and_round_end() {
     );
 
     // 4. Deleting the dataset deletes its live export.
-    s.export_for_round(&id, 3, ROUND_B, &mount, 3_900).unwrap();
+    s.export_for_round(&id, 3, ROUND_B, &mount, 3_900, RoundAudience::Published).unwrap();
     s.delete(&id).unwrap();
     assert!(
         std::fs::symlink_metadata(&mount).is_err(),
@@ -2098,7 +2098,7 @@ fn export_deleted_on_withdraw_and_round_end() {
     let (id2, _) = make(&s2, "exp-delete-src2");
     s2.round_consent_grant(&id2, ROUND, ROUND_WORDS, 4_000)
         .unwrap();
-    s2.export_for_round(&id2, 1, ROUND, &cmount, 4_100).unwrap();
+    s2.export_for_round(&id2, 1, ROUND, &cmount, 4_100, RoundAudience::Published).unwrap();
     assert!(!delete_conversation_export(&cmount).unwrap());
     assert_eq!(names_in(&cmount).len(), 2);
 }
@@ -2114,7 +2114,7 @@ fn an_export_leaves_the_store_sealed() {
     s.round_consent_grant(&id, ROUND, ROUND_WORDS, 3_000)
         .unwrap();
     let mount = mount_in("exp-sealed-mount");
-    s.export_for_round(&id, 1, ROUND, &mount, 3_100).unwrap();
+    s.export_for_round(&id, 1, ROUND, &mount, 3_100, RoundAudience::Published).unwrap();
     let store = all_bytes(&d.join("datasets"));
     assert!(!contains(&store, SECRET.as_bytes()));
     assert!(!contains(&store, ROUND_WORDS.as_bytes()));
@@ -2142,7 +2142,7 @@ fn delete_is_refused_while_the_keychain_cannot_be_reached() {
     s.round_consent_grant(&id, ROUND, ROUND_WORDS, 3_000)
         .unwrap();
     let mount = mount_in("exp-deldead-mount");
-    s.export_for_round(&id, 1, ROUND, &mount, 3_100).unwrap();
+    s.export_for_round(&id, 1, ROUND, &mount, 3_100, RoundAudience::Published).unwrap();
     let ds_dir = d.join("datasets").join(&id);
     let dead = DatasetStore::new(d.join("datasets"), &DeadKeyring).with_worker_mount(mount.clone());
     let e = dead.delete(&id).unwrap_err();
@@ -2177,7 +2177,7 @@ fn delete_with_unreadable_export_records_checks_the_worker_mount() {
     s.round_consent_grant(&id, ROUND, ROUND_WORDS, 3_000)
         .unwrap();
     let mount = mount_in("exp-delrec-mount");
-    s.export_for_round(&id, 1, ROUND, &mount, 3_100).unwrap();
+    s.export_for_round(&id, 1, ROUND, &mount, 3_100, RoundAudience::Published).unwrap();
     let ds_dir = d.join("datasets").join(&id);
     damage(&ds_dir.join("consent.sealed"));
 
@@ -2211,7 +2211,7 @@ fn delete_with_unreadable_export_records_checks_the_worker_mount() {
     let (other, _) = make(&s, "exp-delrec-other");
     s.round_consent_grant(&other, ROUND, ROUND_WORDS, 3_200)
         .unwrap();
-    s.export_for_round(&other, 1, ROUND, &mount, 3_300).unwrap();
+    s.export_for_round(&other, 1, ROUND, &mount, 3_300, RoundAudience::Published).unwrap();
     let (plain, _) = make(&s, "exp-delrec-plain");
     damage(&d.join("datasets").join(&plain).join("consent.sealed"));
     known.delete(&plain).unwrap();
@@ -2239,7 +2239,7 @@ fn delete_with_unreadable_export_records_checks_the_worker_mount() {
     let (id3, _) = make(&s3, "exp-delrec-src3");
     s3.round_consent_grant(&id3, ROUND, ROUND_WORDS, 4_000)
         .unwrap();
-    s3.export_for_round(&id3, 1, ROUND, &mount, 4_100).unwrap();
+    s3.export_for_round(&id3, 1, ROUND, &mount, 4_100, RoundAudience::Published).unwrap();
     kr3.delete(KEY_ACCOUNT).unwrap();
     s3.delete(&id3).unwrap();
     assert!(std::fs::symlink_metadata(&mount).is_err());
@@ -2258,7 +2258,7 @@ fn a_withdrawal_deletes_the_export_before_any_version_read_or_write() {
     s.round_consent_grant(&id, ROUND, ROUND_WORDS, 3_000)
         .unwrap();
     let mount = mount_in("exp-wdfirst-mount");
-    s.export_for_round(&id, 2, ROUND, &mount, 3_100).unwrap();
+    s.export_for_round(&id, 2, ROUND, &mount, 3_100, RoundAudience::Published).unwrap();
 
     // 1. The new version cannot be written (a folder where its manifest goes).
     let blocker = d.join("datasets").join(&id).join("v3.manifest.sealed");
@@ -2289,7 +2289,7 @@ fn a_withdrawal_deletes_the_export_before_any_version_read_or_write() {
     let (id2, _, _) = two_versions(&s, "exp-wdfirst-src2");
     s.round_consent_grant(&id2, ROUND, ROUND_WORDS, 4_000)
         .unwrap();
-    s.export_for_round(&id2, 2, ROUND, &mount, 4_100).unwrap();
+    s.export_for_round(&id2, 2, ROUND, &mount, 4_100, RoundAudience::Published).unwrap();
     damage(&d.join("datasets").join(&id2).join("v2.manifest.sealed"));
     assert!(s.consent_withdraw(&id2, "c-2", 4_200).is_err());
     assert!(
@@ -2298,4 +2298,37 @@ fn a_withdrawal_deletes_the_export_before_any_version_read_or_write() {
     );
     let rc = s.round_consents(&id2).unwrap();
     assert_eq!(rc[0].exports[0].deleted_at_ms, Some(4_200));
+}
+
+/// SEC6-07: the store's export runs the gate before any byte reaches the mount.
+#[test]
+fn a_round_export_with_private_information_writes_nothing_for_a_published_round() {
+    let d = tmp("exp-gate");
+    let kr = MemKeyring::default();
+    let s = DatasetStore::new(d.join("datasets"), &kr);
+    let (id, _) = make(&s, "exp-gate-src");
+    let mail = ["ed", "@", "example.org"].concat();
+    let v2 = s
+        .append(
+            &id,
+            1,
+            new_web_consent(),
+            vec![web_item("https://docs.example.org/m", &format!("Mail {mail}"))],
+            2_000,
+        )
+        .unwrap();
+    s.round_consent_grant(&id, ROUND, ROUND_WORDS, 3_000)
+        .unwrap();
+    let mount = mount_in("exp-gate-mount");
+    let e = s
+        .export_for_round(&id, v2.version, ROUND, &mount, 3_100, RoundAudience::Published)
+        .unwrap_err();
+    assert!(e.contains("cannot train this round"), "{e}");
+    assert!(e.contains("Nothing was exported"), "{e}");
+    assert!(std::fs::symlink_metadata(&mount).is_err(), "no mount written");
+    // A group round may train on it (the card states the member's confirmation).
+    let rec = s
+        .export_for_round(&id, v2.version, ROUND, &mount, 3_200, RoundAudience::Group)
+        .unwrap();
+    assert_eq!(rec.version, v2.version);
 }
