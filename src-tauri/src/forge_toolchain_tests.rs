@@ -198,11 +198,19 @@ fn windows_search_finds_exe_names() {
     };
     assert_eq!(
         path("forge"),
-        Some(t.0.join("home/.foundry/bin/forge.exe").display().to_string())
+        Some(
+            t.0.join("home/.foundry/bin/forge.exe")
+                .display()
+                .to_string()
+        )
     );
     assert_eq!(
         path("slither"),
-        Some(t.0.join("home/.local/bin/slither.exe").display().to_string())
+        Some(
+            t.0.join("home/.local/bin/slither.exe")
+                .display()
+                .to_string()
+        )
     );
     assert_eq!(
         path("medusa"),
@@ -266,9 +274,7 @@ fn windows_aderyn_is_not_available_never_a_pass() {
 #[test]
 fn windows_solc_from_the_svm_folder_with_its_exe_name() {
     let t = Tmp::new();
-    t.program(&format!(
-        "home/.svm/{PINNED_SOLC}/solc-{PINNED_SOLC}.exe"
-    ));
+    t.program(&format!("home/.svm/{PINNED_SOLC}/solc-{PINNED_SOLC}.exe"));
     assert_eq!(
         find_solc_for(&t.places(), ToolOs::Windows),
         Some(t.0.join(format!("home/.svm/{PINNED_SOLC}/solc-{PINNED_SOLC}.exe")))
@@ -295,7 +301,10 @@ fn unix_answers_are_unchanged_by_the_windows_split() {
     if ToolOs::current() == ToolOs::Unix {
         let st = status_for(s.clone(), &t.places(), None);
         assert_eq!(st, status_for_os(s, &t.places(), None, ToolOs::Unix));
-        assert!(st.programs.iter().any(|p| p.program == "aderyn" && p.path.is_some()));
+        assert!(st
+            .programs
+            .iter()
+            .any(|p| p.program == "aderyn" && p.path.is_some()));
         assert!(!st.notices.iter().any(|n| n == ADERYN_WINDOWS));
     }
 }
