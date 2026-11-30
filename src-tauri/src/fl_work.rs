@@ -516,6 +516,20 @@ impl<'a> WorkStore<'a> {
         })
     }
 
+    /// Remove the sealed terms (Train together's rollback of a share it wrote for a member who had
+    /// none, L8-WP10b). Removing nothing is fine.
+    pub fn clear_terms(&self) -> Result<(), String> {
+        let _g = STORE_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        match std::fs::remove_file(self.path(TERMS_STEM)) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(format!(
+                "your work settings could not be changed: {}",
+                e.kind()
+            )),
+        }
+    }
+
     /// The envelope, with its week of use rolled forward to `now`.
     pub fn envelope(&self, now: u64) -> Result<Option<Envelope>, String> {
         let _g = STORE_LOCK.lock().unwrap_or_else(|p| p.into_inner());

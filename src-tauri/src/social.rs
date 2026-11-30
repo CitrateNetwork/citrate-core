@@ -745,20 +745,13 @@ pub fn social_resolve_sync(
     app: tauri::AppHandle,
     addresses: Vec<String>,
 ) -> Result<Vec<ResolvedIdentity>, String> {
-    let want: std::collections::HashSet<String> =
-        addresses.iter().map(|a| a.to_lowercase()).collect();
-    // Own verified + group-visible bindings (self-resolution).
-    let mut out: Vec<ResolvedIdentity> = load_links(&app)
+    // Own verified + group-visible bindings (self-resolution): verified only (D3), private never
+    // resolves to others (D2).
+    let own: Vec<Face> = load_links(&app)
         .iter()
         .filter_map(|l| {
-            let b = l.binding.as_ref()?; // verified only (D3)
-            if l.visibility != "groups" {
-                return None; // private never resolves to others (D2)
-            }
-            if !want.contains(&b.address.to_lowercase()) {
-                return None;
-            }
-            Some(ResolvedIdentity {
+            let b = l.binding.as_ref()?;
+            (l.visibility == "groups").then(|| Face {
                 address: b.address.clone(),
                 network: l.network.clone(),
                 handle: l.handle.clone(),
@@ -766,16 +759,78 @@ pub fn social_resolve_sync(
         })
         .collect();
     // Foreign bindings shared to us by group members (already recover-verified on ingest, D1).
-    for f in load_foreign(&app) {
-        if want.contains(&f.address.to_lowercase()) {
-            out.push(ResolvedIdentity {
-                address: f.address,
-                network: f.network,
-                handle: f.handle,
-            });
+    let foreign: Vec<Face> = load_foreign(&app)
+        .into_iter()
+        .map(|f| Face {
+            address: f.address,
+            network: f.network,
+            handle: f.handle,
+        })
+        .collect();
+    // L4-WP08: a group identity resolves through a verified link; this device's own group
+    // identity resolves to its own wallet once its own link is signed.
+    let own_link = crate::lanes::l4::comms_link::own_link(&app);
+    Ok(resolve_faces(&addresses, &own, &foreign, |c| {
+        let c = crate::comms::canonical_address(c)?;
+        match &own_link {
+            Some((comms, wallet)) if *comms == c => Some(wallet.clone()),
+            _ => crate::lanes::l4::comms_link::linked_wallet(&app, &c),
+        }
+    }))
+}
+
+/// A verified, group-visible face held on this device, keyed by its binding (wallet) address.
+#[derive(Clone)]
+struct Face {
+    address: String,
+    network: String,
+    handle: String,
+}
+
+/// The faces for each asked address: those whose binding address is the asked address itself, or
+/// the wallet a verified group identity link ties it to (`wallet_of`). Each comes back under the
+/// address it was asked as. Matching is case-insensitive and exact; nothing else maps addresses.
+fn resolve_faces(
+    asked: &[String],
+    own: &[Face],
+    foreign: &[Face],
+    wallet_of: impl Fn(&str) -> Option<String>,
+) -> Vec<ResolvedIdentity> {
+    let same = |a: &str, b: &str| {
+        crate::comms::canonical_address(a).is_some()
+            && crate::comms::canonical_address(a) == crate::comms::canonical_address(b)
+    };
+    let mut out = Vec::new();
+    for a in asked {
+        let linked = wallet_of(a);
+        for f in own.iter().chain(foreign.iter()) {
+            let direct = same(&f.address, a);
+            let via_link = linked.as_deref().is_some_and(|w| same(&f.address, w));
+            if direct || via_link {
+                out.push(ResolvedIdentity {
+                    address: if direct { f.address.clone() } else { a.clone() },
+                    network: f.network.clone(),
+                    handle: f.handle.clone(),
+                });
+            }
         }
     }
-    Ok(out)
+    out
+}
+
+/// Whether the relay `sender` may share a binding naming `binding_address`: the wallet itself, or a
+/// group identity whose verified link (`wallet_of`) names that wallet (L4-WP08, D12).
+fn sender_may_share(
+    sender: &str,
+    binding_address: &str,
+    wallet_of: impl Fn(&str) -> Option<String>,
+) -> bool {
+    if sender.to_lowercase() == binding_address.to_lowercase() {
+        return true;
+    }
+    let linked = wallet_of(sender);
+    let wallet = crate::comms::canonical_address(binding_address);
+    wallet.is_some() && linked.as_deref().and_then(crate::comms::canonical_address) == wallet
 }
 
 /// `social_export_binding` — the shareable payload for a verified, group-visible link (or null). The
@@ -832,8 +887,11 @@ pub fn social_ingest_binding_sync(
     sender: String,
     binding: ExportedBinding,
 ) -> Result<bool, String> {
-    // 1. the sharer must be the address they claim (the relay attributes the message to `sender`).
-    if sender.to_lowercase() != binding.address.to_lowercase() {
+    // 1. the sharer must be the wallet the binding names, or a group identity a verified link
+    //    ties to that wallet (L4-WP08; the relay attributes the message to `sender`).
+    if !sender_may_share(&sender, &binding.address, |c| {
+        crate::lanes::l4::comms_link::linked_wallet(&app, c)
+    }) {
         return Ok(false);
     }
     // 2. the signature must recover to that address over the EXACT binding message (D3).
@@ -1409,3 +1467,8 @@ mod tests {
 #[cfg(test)]
 #[path = "lanes/l4/characterization/social_char_tests.rs"]
 mod char_tests;
+
+// L4-WP08b: comms senders and comms addresses through the group identity link.
+#[cfg(test)]
+#[path = "lanes/l4/social_link_tests.rs"]
+mod link_tests;
