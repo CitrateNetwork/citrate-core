@@ -237,3 +237,13 @@ l0-wp07g src/shell/launch/l6.ts
 l0-wp07g src/shell/launch/l7.ts
 l0-wp07g src/shell/launch/l8.ts
 l0-wp07g src/shell/launch/l9.ts
+
+# L0-WP10o grant_status supply scale for lanes L4+L3 (TOK1B X8, SALT SUPPLY SCALE owner rule
+# 2026-11-30; L4+L3 lead request 2026-11-30T04:37Z, reference branch feat/v60-l4-grant-scale
+# @3c02e76f): the grant settles against VALIDATOR_STAKE_REQUIREMENT() as read, never a held 32,000.
+# grant_status.rs, grantReads.ts, store.ts and sim/index.ts are L0's; L3's GrantStatus type gains
+# stakeRequirementWei, L3's onboarding shows the read grant, and two L3 tests take the fixture.
+l0-wp10o src/bridge/domains/membership.ts
+l0-wp10o src/shell/actions/l3/onboarding.ts
+l0-wp10o src/shell/actions/l3/membershipBanner.store.test.ts
+l0-wp10o src/onboarding/checkoutInFlight.test.tsx
