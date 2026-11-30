@@ -20,12 +20,23 @@ fn at(minute_of_day: u16, weekday: u8) -> LocalTime {
 }
 
 fn base() -> WorkerTerms {
-    preset(ShareLevel::Light, "1.20", vec!["conversations".into()])
+    preset(ShareLevel::Light, Some("1.20"), vec!["conversations".into()])
+}
+
+#[test]
+fn a_preset_keeps_the_floor_or_writes_none() {
+    assert_eq!(
+        preset(ShareLevel::Full, Some("1.20"), vec![]).floor_salt_per_unit.as_deref(),
+        Some("1.20")
+    );
+    let none = preset(ShareLevel::Balanced, None, vec![]);
+    assert_eq!(none.floor_salt_per_unit, None);
+    assert_eq!(none.problem(), None);
 }
 
 #[test]
 fn presets_map_exactly() {
-    let light = preset(ShareLevel::Light, "1.20", vec![]);
+    let light = preset(ShareLevel::Light, Some("1.20"), vec![]);
     assert_eq!(
         light.hours,
         Hours::Window {
@@ -35,11 +46,11 @@ fn presets_map_exactly() {
     );
     assert!(light.mains_only && !light.weekdays_only && !light.idle_only);
     assert_eq!(light.max_hours_per_day, None);
-    let balanced = preset(ShareLevel::Balanced, "1.20", vec![]);
+    let balanced = preset(ShareLevel::Balanced, Some("1.20"), vec![]);
     assert_eq!(balanced.hours, Hours::Any("any".into()));
     assert!(balanced.mains_only && balanced.idle_only && !balanced.weekdays_only);
     assert_eq!(balanced.max_hours_per_day, Some(6));
-    let full = preset(ShareLevel::Full, "1.20", vec![]);
+    let full = preset(ShareLevel::Full, Some("1.20"), vec![]);
     assert_eq!(full.hours, Hours::Any("any".into()));
     assert!(full.mains_only && !full.idle_only && !full.weekdays_only);
     assert_eq!(full.max_hours_per_day, None);
@@ -109,7 +120,7 @@ fn power_unknown_is_not_mains() {
 
 #[test]
 fn idle_unknown_blocks_idle_only() {
-    let t = preset(ShareLevel::Balanced, "1.20", vec![]);
+    let t = preset(ShareLevel::Balanced, Some("1.20"), vec![]);
     assert_eq!(
         may_run(&t, &power(PowerSource::Mains, None), at(600, 1), 0),
         Err(Wait::IdleUnknown)
@@ -131,7 +142,7 @@ fn idle_unknown_blocks_idle_only() {
 
 #[test]
 fn the_daily_cap_is_enforced() {
-    let t = preset(ShareLevel::Balanced, "1.20", vec![]);
+    let t = preset(ShareLevel::Balanced, Some("1.20"), vec![]);
     let idle = power(PowerSource::Mains, Some(IDLE_SECS));
     assert_eq!(may_run(&t, &idle, at(600, 1), 6 * 3600 - 1), Ok(()));
     assert_eq!(
@@ -142,7 +153,7 @@ fn the_daily_cap_is_enforced() {
 
 #[test]
 fn weekdays_only_waits_on_weekends() {
-    let mut t = preset(ShareLevel::Full, "1.20", vec![]);
+    let mut t = preset(ShareLevel::Full, Some("1.20"), vec![]);
     t.weekdays_only = true;
     let mains = power(PowerSource::Mains, Some(0));
     assert_eq!(may_run(&t, &mains, at(600, 5), 0), Ok(()), "Friday");
@@ -183,9 +194,9 @@ fn window_crossing_midnight() {
 
 #[test]
 fn share_change_needs_card_raise_only() {
-    let light = preset(ShareLevel::Light, "1.20", vec!["a".into()]);
-    let full = preset(ShareLevel::Full, "1.20", vec!["a".into()]);
-    let balanced = preset(ShareLevel::Balanced, "1.20", vec!["a".into()]);
+    let light = preset(ShareLevel::Light, Some("1.20"), vec!["a".into()]);
+    let full = preset(ShareLevel::Full, Some("1.20"), vec!["a".into()]);
+    let balanced = preset(ShareLevel::Balanced, Some("1.20"), vec!["a".into()]);
     assert!(needs_card(&light, &full), "more hours");
     assert!(!needs_card(&full, &light), "fewer hours apply at once");
     assert!(
