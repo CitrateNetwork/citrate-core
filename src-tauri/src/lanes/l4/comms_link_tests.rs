@@ -110,7 +110,10 @@ fn ingest_requires_sender_equals_comms_address() {
     assert_eq!(store.ingest(&other, &p, NOW), Ok(false));
     assert_eq!(store.wallet_for(&comms), None);
     // The sender may come with 0x and upper case: it is the same address.
-    assert_eq!(store.ingest(&format!("0x{}", comms.to_uppercase()), &p, NOW), Ok(true));
+    assert_eq!(
+        store.ingest(&format!("0x{}", comms.to_uppercase()), &p, NOW),
+        Ok(true)
+    );
     assert_eq!(store.wallet_for(&comms), Some(key(1).1));
 }
 
@@ -177,7 +180,15 @@ fn ingest_rejects_issue_time_not_bound_by_the_signed_nonce() {
     p.issued_at_ms = NOW;
     assert_eq!(store.ingest(&comms, &p, NOW), Ok(false));
     // A nonce with no time, or junk, is refused.
-    for bad in ["", "abc", ".ab", "12.", "-1.ab", "1796000000000.AB", "1796000000000.a b"] {
+    for bad in [
+        "",
+        "abc",
+        ".ab",
+        "12.",
+        "-1.ab",
+        "1796000000000.AB",
+        "1796000000000.a b",
+    ] {
         let (sk, wallet) = key(1);
         let stmt = link_statement(&wallet, &comms, CHAIN_ID, bad);
         let q = CommsLinkPayload {
@@ -220,9 +231,18 @@ fn peer_map_is_capped_and_drops_the_oldest_seen() {
     let (_, c2) = key(2);
     let (_, c3) = key(3);
     let (_, c4) = key(4);
-    assert_eq!(store.ingest(&c2, &signed(1, &c2, CHAIN_ID, NOW), NOW), Ok(true));
-    assert_eq!(store.ingest(&c3, &signed(1, &c3, CHAIN_ID, NOW), NOW + 1), Ok(true));
-    assert_eq!(store.ingest(&c4, &signed(1, &c4, CHAIN_ID, NOW), NOW + 2), Ok(true));
+    assert_eq!(
+        store.ingest(&c2, &signed(1, &c2, CHAIN_ID, NOW), NOW),
+        Ok(true)
+    );
+    assert_eq!(
+        store.ingest(&c3, &signed(1, &c3, CHAIN_ID, NOW), NOW + 1),
+        Ok(true)
+    );
+    assert_eq!(
+        store.ingest(&c4, &signed(1, &c4, CHAIN_ID, NOW), NOW + 2),
+        Ok(true)
+    );
     assert_eq!(store.wallet_for(&c2), None);
     assert!(store.wallet_for(&c3).is_some());
     assert!(store.wallet_for(&c4).is_some());
@@ -233,11 +253,16 @@ fn a_damaged_peer_file_fails_closed() {
     let dir = tmp_dir("damaged");
     let store = LinkStore::new(&dir);
     let (_, comms) = key(2);
-    assert_eq!(store.ingest(&comms, &signed(1, &comms, CHAIN_ID, NOW), NOW), Ok(true));
+    assert_eq!(
+        store.ingest(&comms, &signed(1, &comms, CHAIN_ID, NOW), NOW),
+        Ok(true)
+    );
     std::fs::write(dir.join(PEERS_FILE), b"{not json").unwrap();
     // Nothing resolves from a file that does not parse, and ingest refuses to overwrite it.
     assert_eq!(store.wallet_for(&comms), None);
-    assert!(store.ingest(&comms, &signed(1, &comms, CHAIN_ID, NOW), NOW).is_err());
+    assert!(store
+        .ingest(&comms, &signed(1, &comms, CHAIN_ID, NOW), NOW)
+        .is_err());
 }
 
 #[cfg(unix)]
@@ -247,7 +272,10 @@ fn files_are_owner_only() {
     let dir = tmp_dir("perms");
     let store = LinkStore::new(&dir);
     let (_, comms) = key(2);
-    assert_eq!(store.ingest(&comms, &signed(1, &comms, CHAIN_ID, NOW), NOW), Ok(true));
+    assert_eq!(
+        store.ingest(&comms, &signed(1, &comms, CHAIN_ID, NOW), NOW),
+        Ok(true)
+    );
     let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
     assert_eq!(mode(&dir), 0o700);
     assert_eq!(mode(&dir.join(PEERS_FILE)), 0o600);

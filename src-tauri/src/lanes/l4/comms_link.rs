@@ -318,7 +318,10 @@ impl PendingLinks {
         self.lock().len()
     }
     fn get(&self, id: &str) -> Option<PendingLink> {
-        self.lock().iter().find(|(k, _)| k == id).map(|(_, v)| v.clone())
+        self.lock()
+            .iter()
+            .find(|(k, _)| k == id)
+            .map(|(_, v)| v.clone())
     }
     fn remove(&self, id: &str) {
         self.lock().retain(|(k, _)| k != id);
@@ -473,7 +476,14 @@ pub async fn comms_link_approve(
         let ceremony = app
             .try_state::<crate::ceremony::CeremonyState>()
             .ok_or("internal: managed state unavailable")?;
-        approve_link(&ceremony.0, &custody.0, pending_links(), store, &id, raw_ack)
+        approve_link(
+            &ceremony.0,
+            &custody.0,
+            pending_links(),
+            store,
+            &id,
+            raw_ack,
+        )
     })
     .await
 }
@@ -483,9 +493,7 @@ pub async fn comms_link_approve(
 /// Data source: `<app data>/comms-link/own.json`, checked against the custody wallet address and
 /// this device's comms identity.
 #[tauri::command]
-pub async fn comms_link_export(
-    app: tauri::AppHandle,
-) -> Result<Option<CommsLinkPayload>, String> {
+pub async fn comms_link_export(app: tauri::AppHandle) -> Result<Option<CommsLinkPayload>, String> {
     with_store(app, |app, store| {
         let wallet = wallet_address(app)?;
         let comms = crate::comms::device_identity(app)?.address;
@@ -503,7 +511,10 @@ pub async fn comms_link_ingest(
     sender: String,
     payload: CommsLinkPayload,
 ) -> Result<bool, String> {
-    with_store(app, move |_, store| store.ingest(&sender, &payload, now_ms())).await
+    with_store(app, move |_, store| {
+        store.ingest(&sender, &payload, now_ms())
+    })
+    .await
 }
 
 #[cfg(test)]
