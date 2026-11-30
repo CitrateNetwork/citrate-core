@@ -6,6 +6,8 @@
 
 pub(crate) mod hooks;
 pub(crate) mod notify;
+/// L3-WP14 part a: agent pings and waiting items, routed (quiet hours, hourly limit).
+pub(crate) mod notify_router;
 // L3-WP16: the menu-bar icon and close-to-tray.
 pub(crate) mod tray;
 #[cfg(test)]
