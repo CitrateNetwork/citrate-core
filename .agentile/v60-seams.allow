@@ -176,6 +176,11 @@ pr-1015 src-tauri/licenses/THIRD-PARTY-NOTICES.txt
 pr-1015 src-tauri/src/fl_collect_tests.rs
 pr-1086 src-tauri/src/fork_dry_run_tests.rs
 
+# PR #1168 (chore/gitleaks-l5-wp04-fixture, a branch with no lane): one fingerprint line in
+# .gitleaksignore for core#1093's licence-sheet test fixture (1297d4e1, a 00..ff hex sheet id).
+# Keyed to this PR number, so it grants nothing later.
+pr-1168 .gitleaksignore
+
 
 # L0-WP08a lift of L3-WP09 (four places and the Settings gear; reference diff #1035), as the seam
 # #1012 (L0-WP01m) set out (lanes/L0_INTEGRATION_SEAMS.md 5, L0-WP08 step 4: places.ts and
