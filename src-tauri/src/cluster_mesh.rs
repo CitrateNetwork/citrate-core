@@ -47,6 +47,11 @@ pub(crate) const MULTI_GROUP_DAEMON: bool = true;
 pub(crate) const MULTI_GROUP_DAEMON_REVS: &[&str] = &[
     // citrate-cluster main, P-fleet (#11); shipped in 0.5.0 and 0.5.1.
     "755cf217226094147e4e67909ab96ccbb5aeeb2a",
+    // citrate-cluster main #25 (L7-WP22, 0.6.0; adds MESH-1 #16, per-group PeerIds #17, the Windows
+    // pipe fix #19, addPeers/addrs IPC #22, libp2p 0.57 #24). Checked 2026-11-30: rustc 1.96.0
+    // --locked on citrate-core-linux-build, multigroup_multiprocess 4/4 and mesh1_multigroup 2/2;
+    // citrate-cluster CI run 46308404827 green (Linux workspace + Windows cluster-daemon tests).
+    "6d91ee6ebb1b6a41ca993e3b87f3a68bf66762dc",
 ];
 
 /// Listen address when the mesh is on by default. PENDING OWNER SIGN-OFF (port 4211, all interfaces).
