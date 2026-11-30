@@ -584,6 +584,18 @@ describe("pending pins (a target waiting on its builder)", () => {
   });
 });
 
+describe("L0-WP18: mem-mcp on one rev on every OS", () => {
+  it("no_target_revs_for_mem_mcp: every target builds from source.rev", () => {
+    const m = JSON.parse(fs.readFileSync(path.join(repo, "release/components.json"), "utf8"));
+    const c = comp(m, "mem-mcp");
+    expect(c.source.target_revs ?? {}).toEqual({});
+    // memories main with #34 (candle 0.11.1, the bge golden test), #36 (the per-install Windows
+    // pipe) and #39 (RUSTSEC-2026-0620, ed25519-dalek 3 / curve25519-dalek 5.1.0).
+    expect(c.source.rev).toBe("7e16645ac416cc97de057b736e5e214d07ea21e5");
+    expect(c.federation.rev).toBe(c.source.rev);
+  });
+});
+
 describe("per-target source revs (source.target_revs)", () => {
   const WIN = "x86_64-pc-windows-msvc";
   const REV = "a".repeat(40);
