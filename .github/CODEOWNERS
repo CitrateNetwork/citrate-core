@@ -402,7 +402,7 @@
 /src-tauri/src/training*.rs @CitrateNetwork/maintainers
 /src-tauri/fl-collect/** @CitrateNetwork/maintainers
 /src-tauri/formal/FlRoundGate.tla @CitrateNetwork/maintainers
-/src-tauri/formal/FlTogether.tla @CitrateNetwork/maintainers
+/src-tauri/formal/FlTogether* @CitrateNetwork/maintainers
 /docs/fl/** @CitrateNetwork/maintainers
 
 # l9
