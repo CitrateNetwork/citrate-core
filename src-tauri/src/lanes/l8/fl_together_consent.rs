@@ -55,6 +55,13 @@ pub const PUBLISHED_SENTENCE: &str =
 pub fn retention_sentence(operator: &str) -> String {
     format!("{operator}'s coordinator keeps your update sealed and deletes it 30 days after the round closes.")
 }
+/// SEC6-03 (last item): the join file binds the member's wallet to this computer's training key
+/// (L8-WP05/WP11d), and the operator who builds the roster sees both.
+pub fn link_sentence(operator: &str) -> String {
+    format!(
+        "Taking part links your wallet to this computer's training key, and {operator} sees both."
+    )
+}
 /// The required dark payouts words (`src/fl/networkState.ts` `PAYOUTS_DARK`).
 pub const PAYOUTS_DARK: &str = "Payouts open after the security review";
 
@@ -195,6 +202,7 @@ pub fn plan_words(r: &ReviewedRound, d: &DataChoice, s: ShareLevel) -> Vec<Strin
         recipients_sentence(&r.operator),
         PUBLISHED_SENTENCE.into(),
         retention_sentence(&r.operator),
+        link_sentence(&r.operator),
         share_words(s).into(),
         "Stop at any time from Train together. Stopping removes your consent for this round at once, stops the training and deletes this round's copy of the data. An update already sent cannot be recalled.".into(),
         format!("{PAYOUTS_DARK}."),
