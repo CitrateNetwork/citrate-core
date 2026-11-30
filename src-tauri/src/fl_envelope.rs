@@ -96,6 +96,8 @@ pub enum AskReason {
     FirstJoinWithPoster,
     FirstJoinWithGroup,
     NoTerms,
+    /// The member's terms have no floor set (Train together writes none while payouts are dark).
+    NoFloor,
     #[serde(rename_all = "camelCase")]
     BelowFloor {
         floor_wei: String,
@@ -127,6 +129,9 @@ impl AskReason {
             AskReason::FirstJoinWithPoster => "This is your first join with this poster.".into(),
             AskReason::FirstJoinWithGroup => "This is your first join with this group.".into(),
             AskReason::NoTerms => "You have not saved worker terms, so there is no floor.".into(),
+            AskReason::NoFloor => {
+                "Your terms have no floor set, so every paid offer asks you.".into()
+            }
             AskReason::BelowFloor { .. } => "The offer pays less than your floor.".into(),
             AskReason::OverHoursPerRound {
                 max_hours,
@@ -286,14 +291,15 @@ pub fn evaluate(
     match terms {
         None => reasons.push(AskReason::NoTerms),
         Some(t) => {
-            match salt_to_wei(&t.floor_salt_per_unit) {
-                Some(floor) if price >= floor => {}
-                Some(floor) => reasons.push(AskReason::BelowFloor {
+            match t.floor_salt_per_unit.as_deref().map(salt_to_wei) {
+                Some(Some(floor)) if price >= floor => {}
+                Some(Some(floor)) => reasons.push(AskReason::BelowFloor {
                     floor_wei: floor.to_string(),
                     price_wei: price.to_string(),
                 }),
                 // Terms the store accepted always parse; anything else has no usable floor.
-                None => reasons.push(AskReason::NoTerms),
+                Some(None) => reasons.push(AskReason::NoTerms),
+                None => reasons.push(AskReason::NoFloor),
             }
             if let Some(w) = window_hours(&t.hours) {
                 if facts.lease_hours > w {

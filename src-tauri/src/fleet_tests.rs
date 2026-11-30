@@ -399,6 +399,23 @@ fn the_pairing_listener_prefers_the_fixed_port() {
 }
 
 #[test]
+fn a_bound_pairing_listener_is_already_nonblocking() {
+    // L7-WP03e (Codex review of #1025): a listener is configured when it is bound, before its
+    // address can be offered in a link, so a socket that cannot be configured is never offered.
+    // Before, the worker thread set it nonblocking after a 300 ms grace and dropped it on failure,
+    // while a link could already carry its address.
+    let lo: IpAddr = "127.0.0.1".parse().unwrap();
+    let b = bind_pairing_listeners(&[lo], 0).unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let l = b.listeners.into_iter().next().unwrap();
+    std::thread::spawn(move || {
+        let _ = tx.send(l.accept().map(|_| ()).map_err(|e| e.kind()));
+    });
+    let got = rx.recv_timeout(std::time::Duration::from_secs(2));
+    assert_eq!(got, Ok(Err(std::io::ErrorKind::WouldBlock)), "accept must not block");
+}
+
+#[test]
 fn a_taken_fixed_port_falls_back_and_is_reported() {
     let lo: IpAddr = "127.0.0.1".parse().unwrap();
     let held = std::net::TcpListener::bind((lo, 0)).unwrap();

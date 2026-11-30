@@ -627,3 +627,18 @@ describe("ownership check input handling", () => {
     }
   });
 });
+
+// L8-WP10f (IR 2026-11-30): the FlTogether TLA+ model ships with its .cfg and mutant / reach cfgs,
+// so L8 owns every src-tauri/formal/FlTogether* file, not only the .tla (lane-guard on #1330).
+describe("ownership: L8 owns the FlTogether model files", () => {
+  const { rows } = parseMap(readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), "..", ".agentile", "v60-ownership.map"), "utf8"));
+  const seg = (g) => new RegExp(`^${g.split("/").map((p) => (p === "**" ? ".*" : p.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, "[^/]*"))).join("/")}$`);
+  const owner = (file) => rows.filter((r) => !r.create && r.lanes[0] !== "*" && seg(r.glob).test(file)).pop()?.lanes;
+  it.each(["src-tauri/formal/FlTogether.tla", "src-tauri/formal/FlTogether.cfg", "src-tauri/formal/FlTogether_MutM01.cfg", "src-tauri/formal/FlTogether_Reach1.cfg"])("%s is l8's", (f) => {
+    expect(owner(f)).toEqual(["l8"]);
+  });
+  it("the neighbouring FlRoundGate model is unchanged, and an unrelated formal file stays l0's", () => {
+    expect(owner("src-tauri/formal/FlRoundGate.tla")).toEqual(["l8"]);
+    expect(owner("src-tauri/formal/AgentLoop.tla")).not.toEqual(["l8"]);
+  });
+});
