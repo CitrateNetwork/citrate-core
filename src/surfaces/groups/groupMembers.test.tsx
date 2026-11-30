@@ -244,3 +244,44 @@ describe("Groups › Members states (StateMatrix)", () => {
     expect(text).not.toMatch(/HITL|—\s[a-z]/);
   });
 });
+
+describe("L4-WP07: names in Groups › Members", () => {
+  it("set_my_name_sends_cname1_or_groups_set_name", async () => {
+    const send = vi.spyOn(bridge.groups, "send").mockResolvedValue();
+    vi.spyOn(bridge.groups, "selfAddress").mockResolvedValue(ME);
+    await render();
+    const field = host.querySelector("#grp-my-name") as HTMLInputElement;
+    expect(field).not.toBeNull();
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field, "Larry");
+    await act(async () => field.dispatchEvent(new Event("input", { bubbles: true })));
+    await act(async () => button(board(), "Save name")!.click());
+    expect(send).toHaveBeenCalledWith(GROUP.id, '\u0001cname1:{"name":"Larry"}');
+    expect(board().textContent).toContain("Names are chosen by each member. Nicknames are set by the owner or an admin.");
+  });
+
+  it("admin_sees_set_nickname_member_does_not", async () => {
+    const send = vi.spyOn(bridge.groups, "send").mockResolvedValue();
+    vi.spyOn(bridge.groups, "selfAddress").mockResolvedValue(ME);
+    await render();
+    // The owner may nickname the member and the admin, never themselves.
+    expect(button(row(ANA), "Nickname")).toBeTruthy();
+    expect(button(row(RUI), "Nickname")).toBeTruthy();
+    expect(button(row(ME), "Nickname")).toBeFalsy();
+    await act(async () => button(row(ANA), "Nickname")!.click());
+    const input = row(ANA).querySelector("input") as HTMLInputElement;
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "Gardener");
+    await act(async () => input.dispatchEvent(new Event("input", { bubbles: true })));
+    await act(async () => button(row(ANA), "Save nickname")!.click());
+    expect(send).toHaveBeenCalledWith(GROUP.id, `\u0001cnick1:{"subject":"${ANA}","nick":"Gardener"}`);
+    // A member sees no nickname action.
+    const memberRoster: GroupMember[] = [
+      { address: RUI, role: "owner" },
+      { address: ME, role: "member" },
+      { address: ANA, role: "member" },
+    ];
+    groupsSlice.set({ roster: memberRoster });
+    vi.spyOn(bridge.groups, "roster").mockResolvedValue(memberRoster);
+    await render();
+    expect(button(row(ANA), "Nickname")).toBeFalsy();
+  });
+});
