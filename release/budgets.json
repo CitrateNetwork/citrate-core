@@ -8,7 +8,8 @@
     "2026-10-04 (L14 release prep, pending owner sign-off): measuredBytes/measured record a re-measurement after the llama prune and the Hermes strip; maxBytes and baselineBytes (what each budget was set from) are unchanged. See release/README.md.",
     "Raising a budget is a reviewed change: say why in the PR and update baselineBytes when a new release ships.",
     "2026-10-06 (owner decision): the macOS bundle ships the BGE embedding GGUF (~219 MB, Hermes keyed embedding retrieval on every OS) and the embedded knowledge corpus. Raised: dmg 700 MB, app.tar.gz 710 MB, app 1.2 GB, resources/models 725 MB, resources/knowledge-corpus 250 MB. Re-measure at the v0.5.0 build (D2), record measuredBytes, then tighten.",
-    "2026-11-30 (LQ-WP16, pending owner sign-off): the shipped 0.5.9 app was already over two rows (bin/citrate 100.4%, bin/citrate-core 122.2%), so every release.yml dry run failed its size gate. Measured from the shipped 0.5.9 updater asset (release059Bytes on every macOS row); the two over rows and the unbudgeted resources/_up_ row are re-set to that measurement + 10%, rounded up to the next MB (the component rule). baselineBytes is unchanged on every row. measured060 records the 0.6.0 dry run 46339567053. See release/README.md."
+    "2026-11-30 (LQ-WP16, pending owner sign-off): the shipped 0.5.9 app was already over two rows (bin/citrate 100.4%, bin/citrate-core 122.2%), so every release.yml dry run failed its size gate. Measured from the shipped 0.5.9 updater asset (release059Bytes on every macOS row); the two over rows and the unbudgeted resources/_up_ row are re-set to that measurement + 10%, rounded up to the next MB (the component rule). baselineBytes is unchanged on every row. measured060 records the 0.6.0 dry run 46339567053. See release/README.md.",
+    "2026-11-30 (LQ-WP16, pending owner sign-off): Linux is gated from 0.6.0. linux-x86_64 and linux-aarch64 appimage and deb = the shipped 0.5.9 package (feed latest.json, downloads/updater/v0.5.9/) + 5%, rounded up to the next 5 MB (the artifact rule); release059Bytes and release059Sha256 record what was measured."
   ],
   "version": 1,
   "artifacts": {
@@ -28,12 +29,32 @@
       "release059Bytes": 626028993
     },
     "linux-x86_64/appimage": {
-      "maxBytes": null,
-      "source": "no Linux release yet; set from the first measured build"
+      "maxBytes": 755000000,
+      "baselineBytes": 716204536,
+      "source": "shipped 0.5.9 package Citrate-Core-linux-x86_64.AppImage (https://citrate-cdn.nyc3.cdn.digitaloceanspaces.com/downloads/updater/v0.5.9/Citrate-Core-linux-x86_64.AppImage, from the feed's latest.json), measured 2026-11-30; budget = +5%, next 5 MB (LQ-WP16, pending owner sign-off)",
+      "release059Bytes": 716204536,
+      "release059Sha256": "c90a228dfcb7368500a6b0a5db92835082750c9a4b7fcb5d1511bddf8b029f54"
     },
     "linux-x86_64/deb": {
-      "maxBytes": null,
-      "source": "no Linux release yet; set from the first measured build"
+      "maxBytes": 685000000,
+      "baselineBytes": 648739340,
+      "source": "shipped 0.5.9 package Citrate-Core-linux-x86_64.deb (https://citrate-cdn.nyc3.cdn.digitaloceanspaces.com/downloads/updater/v0.5.9/Citrate-Core-linux-x86_64.deb, from the feed's latest.json), measured 2026-11-30; budget = +5%, next 5 MB (LQ-WP16, pending owner sign-off)",
+      "release059Bytes": 648739340,
+      "release059Sha256": "9b0fc89f196fa3dad4fb390f1ccd4683e7622338a1e692486c2c57f5b0031aad"
+    },
+    "linux-aarch64/appimage": {
+      "maxBytes": 730000000,
+      "baselineBytes": 694397448,
+      "source": "shipped 0.5.9 package Citrate-Core-linux-aarch64.AppImage (https://citrate-cdn.nyc3.cdn.digitaloceanspaces.com/downloads/updater/v0.5.9/Citrate-Core-linux-aarch64.AppImage, from the feed's latest.json), measured 2026-11-30; budget = +5%, next 5 MB (LQ-WP16, pending owner sign-off)",
+      "release059Bytes": 694397448,
+      "release059Sha256": "8d7e5bb3d04b6a52cf6db0e33ab5acac627606beff49872ff7f51af3d06e5eb3"
+    },
+    "linux-aarch64/deb": {
+      "maxBytes": 665000000,
+      "baselineBytes": 630852828,
+      "source": "shipped 0.5.9 package Citrate-Core-linux-aarch64.deb (https://citrate-cdn.nyc3.cdn.digitaloceanspaces.com/downloads/updater/v0.5.9/Citrate-Core-linux-aarch64.deb, from the feed's latest.json), measured 2026-11-30; budget = +5%, next 5 MB (LQ-WP16, pending owner sign-off)",
+      "release059Bytes": 630852828,
+      "release059Sha256": "b09279560b175c33c67e7742ffb424836cbe5ef2a8d77e4e696cf817305dd59c"
     },
     "windows-x86_64/msi": {
       "maxBytes": null,

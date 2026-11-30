@@ -508,6 +508,28 @@ describe("committed release/budgets.json", () => {
     }
   });
 
+  // LQ-WP16: Linux is gated from 0.6.0, set from the shipped 0.5.9 packages (feed latest.json,
+  // downloads/updater/v0.5.9/) + 5%, rounded up to the next 5 MB (the artifact rule).
+  const LINUX_059 = {
+    "linux-x86_64/appimage": [716_204_536, "c90a228dfcb7368500a6b0a5db92835082750c9a4b7fcb5d1511bddf8b029f54"],
+    "linux-x86_64/deb": [648_739_340, "9b0fc89f196fa3dad4fb390f1ccd4683e7622338a1e692486c2c57f5b0031aad"],
+    "linux-aarch64/appimage": [694_397_448, "8d7e5bb3d04b6a52cf6db0e33ab5acac627606beff49872ff7f51af3d06e5eb3"],
+    "linux-aarch64/deb": [630_852_828, "b09279560b175c33c67e7742ffb424836cbe5ef2a8d77e4e696cf817305dd59c"],
+  };
+
+  it("gates Linux x86_64 and aarch64 packages at the shipped 0.5.9 size + 5%, next 5 MB", () => {
+    const b = loadBudgets(file);
+    for (const [id, [bytes, sha]] of Object.entries(LINUX_059)) {
+      const r = b.artifacts[id];
+      expect(r, id).toBeDefined();
+      expect(r.release059Bytes, id).toBe(bytes);
+      expect(r.release059Sha256, id).toBe(sha);
+      expect(r.maxBytes, id).toBe(Math.ceil((bytes * 1.05) / 5_000_000) * 5_000_000);
+    }
+    const linuxNull = Object.entries(b.artifacts).filter(([id, r]) => id.startsWith("linux-") && r.maxBytes === null);
+    expect(linuxNull.map(([id]) => id)).toEqual([]);
+  });
+
   it("names a budget row for every OS the release plan ships (macOS, Linux, Windows)", () => {
     const ids = Object.keys(loadBudgets(file).artifacts);
     expect(ids.some((i) => i.startsWith("macos-"))).toBe(true);

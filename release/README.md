@@ -67,8 +67,22 @@ Why the two rows grew: `bin/citrate-core` went from 38.8 MB (2026-10-04) to 48.9
 large feature on the app binary needs a reviewed raise again. `bin/citrate` is the pinned node; it
 was 0.4% over in 0.5.9.
 
-Owner sign-off: this raise is a reviewed PR that keeps `baselineBytes` and needs the owner's OK
-(LQ-WP16 budget rule). Linux rows stay `null` here (LQ-WP16 follow-up).
+**Linux is gated from 0.6.0.** The four Linux rows are set from the shipped 0.5.9 packages (the
+feed's `latest.json`, `downloads/updater/v0.5.9/`), + 5%, rounded up to the next 5 MB (the
+artifact rule). `release059Sha256` records the measured bytes.
+
+| Id | 0.5.9 shipped | sha256 | Budget |
+|---|---:|---|---:|
+| `linux-x86_64/appimage` | 716,204,536 | `c90a228d...` | 755,000,000 |
+| `linux-x86_64/deb` | 648,739,340 | `9b0fc89f...` | 685,000,000 |
+| `linux-aarch64/appimage` | 694,397,448 | `8d7e5bb3...` | 730,000,000 |
+| `linux-aarch64/deb` | 630,852,828 | `b0927956...` | 665,000,000 |
+
+`release.yml`'s Linux aarch64 job does not run `size-budget.mjs` yet (an L0 follow-up); x86_64
+is built on the Linux host, so step 5 of `docs/RELEASE.md` checks it there.
+
+Owner sign-off: these raises and new rows are a reviewed PR that keeps `baselineBytes` on every
+existing row and needs the owner's OK (LQ-WP16 budget rule).
 
 ## 0.5.0-line measurement and re-set budgets (2026-10-04, pending owner sign-off)
 
