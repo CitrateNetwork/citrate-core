@@ -44,6 +44,8 @@ macro_rules! v60_commands_l4 {
             lanes::l4::comms_link::comms_unlink_approve,
             lanes::l4::comms_link::comms_unlink_export,
             lanes::l4::comms_link::comms_unlink_ingest,
+            // L4-WP08e: the notice that a sign-out erase failed.
+            lanes::l4::comms_link::comms_link_erase_notice,
         ])
     };
 }

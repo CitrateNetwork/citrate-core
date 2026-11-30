@@ -44,4 +44,6 @@ commands.allow = [
   "comms_unlink_approve",
   "comms_unlink_export",
   "comms_unlink_ingest",
+  # L4-WP08e: the notice that a sign-out erase failed.
+  "comms_link_erase_notice",
 ]

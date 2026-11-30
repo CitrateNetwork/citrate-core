@@ -83,6 +83,13 @@ pub(crate) const OWN_UNLINK_FILE: &str = "own-unlink.json";
 const CLOSED: &str = "the request was closed by signing out; nothing was kept";
 /// Shown in the ceremony as who is asking.
 const ORIGIN: &str = "groups:identity-link";
+/// L4-WP08e: left in `<app data>` (beside, not inside, the link folder that would not erase) when
+/// a sign-out erase failed twice; taken at the next sign-in to show [`ERASE_FAILED_NOTICE`].
+const ERASE_FAILED_FILE: &str = "comms-link-erase-failed.json";
+/// L4-WP08e: the local error log, in the app log folder.
+pub(crate) const ERASE_LOG_FILE: &str = "comms-link.log";
+/// L4-WP08e: shown once at the next sign-in after a sign-out whose erase failed.
+pub(crate) const ERASE_FAILED_NOTICE: &str = "When you last signed out, this device could not erase the group identity links it had verified. They may still be on this device. Sign out again to retry, or remove this app's local data.";
 
 /// The statement the wallet signs (owner-approved text). Addresses are written canonical
 /// (`0x` + 40 lower-case hex), so every device derives the same bytes.
@@ -256,9 +263,24 @@ impl LinkStore {
         Ok(self.read(PEERS_FILE)?.unwrap_or_default())
     }
 
-    /// Accept a peer's link from the authenticated relay `sender` (module doc for the rules).
+    /// [`Self::ingest_in_session`] with a session that is always signed in (the store's rules
+    /// without the session gate).
+    #[cfg(test)]
     pub(crate) fn ingest(
         &self,
+        sender: &str,
+        payload: &CommsLinkPayload,
+        now_ms: u64,
+    ) -> Result<bool, String> {
+        self.ingest_in_session(|| true, sender, payload, now_ms)
+    }
+
+    /// Accept a peer's link from the authenticated relay `sender` (module doc for the rules), only
+    /// while `signed_in` says a Citrate session is signed in (L4-WP08e). The session is read after
+    /// the files lock is taken, so an ingest that waited while sign-out erased never writes.
+    pub(crate) fn ingest_in_session(
+        &self,
+        signed_in: impl Fn() -> bool,
         sender: &str,
         payload: &CommsLinkPayload,
         now_ms: u64,
@@ -267,6 +289,9 @@ impl LinkStore {
             return Ok(false);
         };
         let _held = files_lock();
+        if !signed_in() {
+            return Ok(false);
+        }
         // L4-WP08d: a link issued at or before a verified unlink for this group identity is refused.
         if self
             .unlinked()?
@@ -313,8 +338,20 @@ impl LinkStore {
     /// checks as a link, over the unlink statement. It removes a held link issued at or before it
     /// and is kept as a tombstone, so such a link is refused afterwards; a newer link (a deliberate
     /// re-link) is accepted again. Tombstones are capped like peers.
+    #[cfg(test)]
     pub(crate) fn ingest_unlink(
         &self,
+        sender: &str,
+        payload: &CommsLinkPayload,
+        now_ms: u64,
+    ) -> Result<bool, String> {
+        self.ingest_unlink_in_session(|| true, sender, payload, now_ms)
+    }
+
+    /// [`Self::ingest_unlink`], only while `signed_in` (read under the files lock, L4-WP08e).
+    pub(crate) fn ingest_unlink_in_session(
+        &self,
+        signed_in: impl Fn() -> bool,
         sender: &str,
         payload: &CommsLinkPayload,
         now_ms: u64,
@@ -323,6 +360,9 @@ impl LinkStore {
             return Ok(false);
         };
         let _held = files_lock();
+        if !signed_in() {
+            return Ok(false);
+        }
         let mut peers = self.peers()?;
         let mut unlinked = self.unlinked()?;
         let newest = unlinked
@@ -449,20 +489,37 @@ impl LinkStore {
     #[cfg(test)]
     pub(crate) fn erase(&self) -> Result<(), String> {
         let _held = files_lock();
-        self.erase_locked()
+        self.erase_locked(&mut remove_file)
     }
 
     /// Sign-out: close every open request and erase, under one [`files_lock`], so an approval
     /// that was signing meanwhile finds its request closed and keeps nothing (review N1, WP08c).
+    #[cfg(test)]
     pub(crate) fn erase_signed_out(&self, pending: &PendingLinks) -> Result<(), String> {
-        let _held = files_lock();
-        pending.clear();
-        self.erase_locked()
+        self.erase_signed_out_with(pending, &mut remove_file)
     }
 
-    fn erase_locked(&self) -> Result<(), String> {
+    /// [`Self::erase_signed_out`] with the file remover given; a failed erase is retried once,
+    /// still under the lock (L4-WP08e).
+    pub(crate) fn erase_signed_out_with(
+        &self,
+        pending: &PendingLinks,
+        remove: &mut dyn FnMut(&Path) -> std::io::Result<()>,
+    ) -> Result<(), String> {
+        let _held = files_lock();
+        pending.clear();
+        match self.erase_locked(remove) {
+            Ok(()) => Ok(()),
+            Err(_) => self.erase_locked(remove),
+        }
+    }
+
+    fn erase_locked(
+        &self,
+        remove: &mut dyn FnMut(&Path) -> std::io::Result<()>,
+    ) -> Result<(), String> {
         for name in [OWN_FILE, PEERS_FILE, UNLINKED_FILE, OWN_UNLINK_FILE] {
-            match std::fs::remove_file(self.dir.join(name)) {
+            match remove(&self.dir.join(name)) {
                 Ok(()) => {}
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
                 Err(e) => {
@@ -682,6 +739,115 @@ pub(crate) fn approve_unlink(
     })
 }
 
+// ------------------------------------------------------------------------- sign-out erase
+
+fn remove_file(p: &Path) -> std::io::Result<()> {
+    std::fs::remove_file(p)
+}
+
+/// What the erase-failure record holds: when, and why (an I/O kind; never an address).
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct EraseFailed {
+    failed_at_ms: u64,
+    reason: String,
+}
+
+/// Sign-out (L4-WP08e, lead decision b): close every open request and erase the link files under
+/// `<app data root>/comms-link`, retrying once. If it still fails, one line goes to the local
+/// error log `log` (when the app log folder is known) and a record is left beside the folder so
+/// the next sign-in shows [`ERASE_FAILED_NOTICE`]; the error is still returned. An erase that
+/// works clears a record left by an earlier one.
+pub(crate) fn erase_at_sign_out(
+    root: &Path,
+    log: Option<&Path>,
+    pending: &PendingLinks,
+    now_ms: u64,
+    remove: &mut dyn FnMut(&Path) -> std::io::Result<()>,
+) -> Result<(), String> {
+    let marker = root.join(ERASE_FAILED_FILE);
+    match LinkStore::new(root.join(DIR)).erase_signed_out_with(pending, remove) {
+        Ok(()) => {
+            match std::fs::remove_file(&marker) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => eprintln!(
+                    "comms-link: an earlier erase-failure record could not be removed: {}",
+                    e.kind()
+                ),
+            }
+            Ok(())
+        }
+        Err(err) => {
+            record_erase_failure(&marker, log, now_ms, &err);
+            Err(err)
+        }
+    }
+}
+
+fn record_erase_failure(marker: &Path, log: Option<&Path>, now_ms: u64, err: &str) {
+    let line = format!("{now_ms} comms-link: sign-out erase failed after one retry: {err}\n");
+    eprint!("{line}");
+    if let Some(log) = log {
+        if let Err(e) = append_line(log, &line) {
+            eprintln!(
+                "comms-link: the error log could not be written: {}",
+                e.kind()
+            );
+        }
+    }
+    let record = EraseFailed {
+        failed_at_ms: now_ms,
+        reason: err.to_string(),
+    };
+    let saved = serde_json::to_vec(&record)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+        .and_then(|bytes| {
+            if let Some(parent) = marker.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            crate::hermes_mcp::write_private(marker, &bytes)
+        });
+    if let Err(e) = saved {
+        eprintln!(
+            "comms-link: the erase-failure record could not be saved: {}",
+            e.kind()
+        );
+    }
+}
+
+/// Append one line to the owner-only local error log, creating it and its folder.
+fn append_line(log: &Path, line: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    if let Some(parent) = log.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let mut o = std::fs::OpenOptions::new();
+    o.create(true).append(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        o.mode(0o600);
+    }
+    o.open(log)?.write_all(line.as_bytes())
+}
+
+/// The next sign-in (L4-WP08e): [`ERASE_FAILED_NOTICE`] when a sign-out erase failed, once (the
+/// record is removed as it is read). A record that does not parse still shows the notice.
+pub(crate) fn take_erase_notice(root: &Path) -> Option<String> {
+    let marker = root.join(ERASE_FAILED_FILE);
+    if !marker.exists() {
+        return None;
+    }
+    if let Err(e) = std::fs::remove_file(&marker) {
+        eprintln!(
+            "comms-link: the erase-failure record could not be removed: {}",
+            e.kind()
+        );
+    }
+    Some(ERASE_FAILED_NOTICE.to_string())
+}
+
 // ------------------------------------------------------------------------------ commands
 
 fn now_ms() -> u64 {
@@ -737,6 +903,14 @@ fn with_store<T: Send + 'static>(
             .join(DIR);
         f(&app, &LinkStore::new(dir))
     })
+}
+
+/// Whether a Citrate session is signed in now (L4-WP08e: link ingest only then). No auth state
+/// reads as signed out.
+fn signed_in(app: &tauri::AppHandle) -> bool {
+    use tauri::Manager;
+    let auth = app.try_state::<crate::oidc::AuthState>();
+    auth.is_some_and(|a| a.0.status().signed_in)
 }
 
 fn wallet_address(app: &tauri::AppHandle) -> Result<String, String> {
@@ -818,8 +992,8 @@ pub async fn comms_link_ingest(
     sender: String,
     payload: CommsLinkPayload,
 ) -> Result<bool, String> {
-    with_store(app, move |_, store| {
-        store.ingest(&sender, &payload, now_ms())
+    with_store(app, move |app, store| {
+        store.ingest_in_session(|| signed_in(app), &sender, &payload, now_ms())
     })
     .await
 }
@@ -899,8 +1073,8 @@ pub async fn comms_unlink_ingest(
     sender: String,
     payload: CommsLinkPayload,
 ) -> Result<bool, String> {
-    with_store(app, move |_, store| {
-        store.ingest_unlink(&sender, &payload, now_ms())
+    with_store(app, move |app, store| {
+        store.ingest_unlink_in_session(|| signed_in(app), &sender, &payload, now_ms())
     })
     .await
 }
@@ -918,18 +1092,40 @@ pub async fn comms_link_statement(
 }
 
 /// **comms_link_erase**: on sign-out, remove this member's link and every peer link this device
-/// verified. Runs with the flag off too, so files written before it was turned off still go.
-/// Data source: removes `<app data>/comms-link/own.json` and `peers.json`.
+/// verified. Runs with the flag off too, so files written before it was turned off still go. A
+/// failure is retried once, then logged locally and noticed at the next sign-in (L4-WP08e).
+/// Data source: removes `<app data>/comms-link/*.json`; on failure writes
+/// `<app data>/comms-link-erase-failed.json` and a line in `<app log>/comms-link.log`.
 #[tauri::command]
 pub async fn comms_link_erase(app: tauri::AppHandle) -> Result<(), String> {
     crate::blocking::off_main(move || {
         use tauri::Manager;
-        let dir = app
+        let root = app.path().app_data_dir().map_err(|e| e.to_string())?;
+        let log = app
             .path()
-            .app_data_dir()
-            .map_err(|e| e.to_string())?
-            .join(DIR);
-        LinkStore::new(dir).erase_signed_out(pending_links())
+            .app_log_dir()
+            .ok()
+            .map(|d| d.join(ERASE_LOG_FILE));
+        erase_at_sign_out(
+            &root,
+            log.as_deref(),
+            pending_links(),
+            now_ms(),
+            &mut remove_file,
+        )
+    })
+    .await
+}
+
+/// **comms_link_erase_notice**: at sign-in, the notice that the last sign-out could not erase the
+/// link files, once; null otherwise. Runs with the flag off too.
+/// Data source: takes `<app data>/comms-link-erase-failed.json`.
+#[tauri::command]
+pub async fn comms_link_erase_notice(app: tauri::AppHandle) -> Result<Option<String>, String> {
+    crate::blocking::off_main(move || {
+        use tauri::Manager;
+        let root = app.path().app_data_dir().map_err(|e| e.to_string())?;
+        Ok(take_erase_notice(&root))
     })
     .await
 }
