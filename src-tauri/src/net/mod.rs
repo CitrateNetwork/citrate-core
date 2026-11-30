@@ -12,6 +12,8 @@
 //!   (`net_firewall_hints`).
 //! - [`flags`] (L7-WP06): rollback flags in `<app data>/net/flags.json`
 //!   (`net.tailscale.localapi=false` forces the Tailscale CLI path).
+//! - [`fleet_sync`] (L7-WP07): tailnet peers matched to the member's linked machines; the
+//!   per-group addresses the cluster daemon is asked to dial.
 //! - [`link_security`] (L7-WP01): the link vocabulary; read by [`status`].
 //! - [`pq_pair`] (L7-WP12): the pairing exchange inside citrate-pqc's hybrid session, with the
 //!   issuer's pairing key signing the transcript.
@@ -26,6 +28,7 @@
 
 pub(crate) mod firewall;
 pub(crate) mod flags;
+pub(crate) mod fleet_sync;
 pub(crate) mod link_security;
 pub(crate) mod mesh_addr;
 pub(crate) mod pq_pair;

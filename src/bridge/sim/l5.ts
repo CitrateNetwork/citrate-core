@@ -11,5 +11,18 @@ export function simMedia(_host: SimHost): MediaDomain {
       // No Hugging Face reads in the web preview: an honest refusal, never an invented repo.
       throw new Unavailable("media", "inspectRepo", "inspecting a Hugging Face repo needs the desktop app");
     },
+    async preflight() {
+      throw new Unavailable("media", "preflight", "checking a model download needs the desktop app");
+    },
+    async acceptLicense() {
+      throw new Unavailable("media", "acceptLicense", "accepting a model licence needs the desktop app");
+    },
+    async companionStatus() {
+      // No local model server in the web preview: no projector state to report.
+      throw new Unavailable("media", "companionStatus", "image understanding for the local model needs the desktop app");
+    },
+    async companionDownload() {
+      throw new Unavailable("media", "companionDownload", "image understanding for the local model needs the desktop app");
+    },
   };
 }
