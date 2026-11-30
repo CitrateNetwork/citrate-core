@@ -43,7 +43,10 @@ fn listed(entries: Vec<Value>) -> TogetherRounds {
 }
 
 fn catalogue() -> TogetherRounds {
-    listed(vec![entry(R1, "Orchard builders"), entry(R2, "Field notes")])
+    listed(vec![
+        entry(R1, "Orchard builders"),
+        entry(R2, "Field notes"),
+    ])
 }
 
 fn choice(round: &str) -> TogetherChoice {
@@ -115,21 +118,28 @@ fn plain_words_exact_strings() {
             "What is read: up to 500 of your verified Hermes conversations, only turns every workflow check passed, already redacted on this computer. This turns training on conversations on.",
             "It stays on this computer.",
             "Model updates can reveal some information about the data they were trained on. Only the signed update leaves this machine.",
+            "Your signed update goes to Citrate, which runs this round's coordinator. While Citrate serves it through Cloudflare, Cloudflare carries that connection.",
+            "When the round is accepted, its merged result is published and anyone can download it.",
             "Computer time: Light, 23:00 to 07:00, on mains power only.",
-            "Stop at any time from Train together. Stopping removes your consent for this round at once, stops the training and deletes this round's copy of the data.",
+            "Stop at any time from Train together. Stopping removes your consent for this round at once, stops the training and deletes this round's copy of the data. An update already sent cannot be recalled.",
             "Payouts open after the security review.",
         ]
     );
     // Copy rules: no amount next to the token name, no projections, no em dash.
     let all = p.words.join(" ");
-    assert!(!all.contains("SALT") && !all.contains("earn") && !all.contains('\u{2014}'), "{all}");
+    assert!(
+        !all.contains("SALT") && !all.contains("earn") && !all.contains('\u{2014}'),
+        "{all}"
+    );
 }
 
 #[test]
 fn privacy_sentence_equals_the_webview_constant() {
     let ts = include_str!("../../../../src/fl/Matches.tsx");
     assert!(
-        ts.contains(&format!("export const PRIVACY_SENTENCE = \"{PRIVACY_SENTENCE}\";")),
+        ts.contains(&format!(
+            "export const PRIVACY_SENTENCE = \"{PRIVACY_SENTENCE}\";"
+        )),
         "Matches.tsx PRIVACY_SENTENCE and the Rust copy differ"
     );
     let nw = include_str!("../../../../src/fl/networkState.ts");
@@ -148,19 +158,34 @@ fn building_a_plan_writes_nothing_and_its_hash_covers_every_choice() {
     assert!(a.consent_hash.starts_with("0x") && a.consent_hash.len() == 66);
     assert_ne!(a.consent_hash, b.consent_hash);
     assert_ne!(a.consent_hash, e.consent_hash);
-    assert_eq!(a.consent_hash, build_plan(&catalogue(), &choice(R1), NOW + 5).expect("plan").consent_hash);
+    assert_eq!(
+        a.consent_hash,
+        build_plan(&catalogue(), &choice(R1), NOW + 5)
+            .expect("plan")
+            .consent_hash
+    );
 }
 
 #[test]
 fn a_plan_needs_a_listed_open_round_and_a_valid_data_choice() {
-    assert!(build_plan(&TogetherRounds::NotPublished { reason: "x".into() }, &choice(R1), NOW).is_err());
+    assert!(build_plan(
+        &TogetherRounds::NotPublished { reason: "x".into() },
+        &choice(R1),
+        NOW
+    )
+    .is_err());
     let missing = format!("0x{}", "99".repeat(32));
     assert!(build_plan(&catalogue(), &choice(&missing), NOW).is_err());
-    assert!(build_plan(&catalogue(), &choice(R1), 1_796_086_400).expect_err("closed").contains("closed"));
+    assert!(build_plan(&catalogue(), &choice(R1), 1_796_086_400)
+        .expect_err("closed")
+        .contains("closed"));
     let mut c = choice(R1);
     c.data = DataChoice::Conversations { max: 0 };
     assert!(build_plan(&catalogue(), &c, NOW).is_err());
-    c.data = DataChoice::Dataset { dataset: "../etc".into(), version: 1 };
+    c.data = DataChoice::Dataset {
+        dataset: "../etc".into(),
+        version: 1,
+    };
     assert!(build_plan(&catalogue(), &c, NOW).is_err());
 }
 
@@ -168,11 +193,20 @@ fn a_plan_needs_a_listed_open_round_and_a_valid_data_choice() {
 fn apply_requires_matching_consent_hash() {
     let p = build_plan(&catalogue(), &choice(R1), NOW).expect("plan");
     let mut r = Fake::default();
-    let e = apply(&p, &format!("0x{}", "00".repeat(32)), &catalogue(), &mut r, false, NOW).expect_err("wrong hash");
+    let e = apply(
+        &p,
+        &format!("0x{}", "00".repeat(32)),
+        &catalogue(),
+        &mut r,
+        false,
+        NOW,
+    )
+    .expect_err("wrong hash");
     assert!(e.contains("does not match"), "{e}");
     let mut tampered = p.clone();
     tampered.words[2] = "It is uploaded.".into();
-    let e = apply(&tampered, &p.consent_hash, &catalogue(), &mut r, false, NOW).expect_err("tampered words");
+    let e = apply(&tampered, &p.consent_hash, &catalogue(), &mut r, false, NOW)
+        .expect_err("tampered words");
     assert!(e.contains("does not match"), "{e}");
     assert!(r.log.is_empty(), "nothing written: {:?}", r.log);
 }
@@ -182,7 +216,10 @@ fn apply_writes_data_then_share_then_the_round_consent_last() {
     let p = build_plan(&catalogue(), &choice(R1), NOW).expect("plan");
     let mut r = Fake::default();
     let rec = apply(&p, &p.consent_hash, &catalogue(), &mut r, false, NOW + 60).expect("applied");
-    assert_eq!(r.log, vec!["write DataConsent", "write Share", "write RoundConsent"]);
+    assert_eq!(
+        r.log,
+        vec!["write DataConsent", "write Share", "write RoundConsent"]
+    );
     assert_eq!(rec.round_id, R1);
     assert!(!rec.training_scheduled);
 }
@@ -191,38 +228,76 @@ fn apply_writes_data_then_share_then_the_round_consent_last() {
 fn apply_writes_all_records_or_none() {
     for fail in STEPS {
         let p = build_plan(&catalogue(), &choice(R1), NOW).expect("plan");
-        let mut r = Fake { fail: Some(fail), ..Fake::default() };
-        let e = apply(&p, &p.consent_hash, &catalogue(), &mut r, false, NOW).expect_err("a write fails");
+        let mut r = Fake {
+            fail: Some(fail),
+            ..Fake::default()
+        };
+        let e = apply(&p, &p.consent_hash, &catalogue(), &mut r, false, NOW)
+            .expect_err("a write fails");
         assert!(e.contains("nothing was changed"), "{fail:?}: {e}");
         assert!(r.rounds.is_empty(), "{fail:?}: no round consent left");
         let writes = r.log.iter().filter(|l| l.starts_with("write")).count();
         let undos: Vec<&String> = r.log.iter().filter(|l| l.starts_with("undo")).collect();
-        assert_eq!(writes, undos.len(), "{fail:?}: every write taken back: {:?}", r.log);
+        assert_eq!(
+            writes,
+            undos.len(),
+            "{fail:?}: every write taken back: {:?}",
+            r.log
+        );
     }
     // Take-backs run newest first.
     let p = build_plan(&catalogue(), &choice(R1), NOW).expect("plan");
-    let mut r = Fake { fail: Some(Step::RoundConsent), ..Fake::default() };
+    let mut r = Fake {
+        fail: Some(Step::RoundConsent),
+        ..Fake::default()
+    };
     let _ = apply(&p, &p.consent_hash, &catalogue(), &mut r, false, NOW);
-    assert_eq!(r.log, vec!["write DataConsent", "write Share", "undo Share", "undo DataConsent"]);
+    assert_eq!(
+        r.log,
+        vec![
+            "write DataConsent",
+            "write Share",
+            "undo Share",
+            "undo DataConsent"
+        ]
+    );
 }
 
 #[test]
 fn a_take_back_that_fails_is_named() {
     let p = build_plan(&catalogue(), &choice(R1), NOW).expect("plan");
-    let mut r = Fake { fail: Some(Step::RoundConsent), fail_undo: Some(Step::DataConsent), ..Fake::default() };
+    let mut r = Fake {
+        fail: Some(Step::RoundConsent),
+        fail_undo: Some(Step::DataConsent),
+        ..Fake::default()
+    };
     let e = apply(&p, &p.consent_hash, &catalogue(), &mut r, false, NOW).expect_err("fails");
-    assert!(e.contains("removing by hand") && e.contains("DataConsent"), "{e}");
+    assert!(
+        e.contains("removing by hand") && e.contains("DataConsent"),
+        "{e}"
+    );
 }
 
 #[test]
 fn apply_refuses_stale_or_changed_plan() {
     let p = build_plan(&catalogue(), &choice(R1), NOW).expect("plan");
     let mut r = Fake::default();
-    let e = apply(&p, &p.consent_hash, &catalogue(), &mut r, false, NOW + PLAN_TTL_SECS + 1).expect_err("stale");
+    let e = apply(
+        &p,
+        &p.consent_hash,
+        &catalogue(),
+        &mut r,
+        false,
+        NOW + PLAN_TTL_SECS + 1,
+    )
+    .expect_err("stale");
     assert!(e.contains("15 minutes"), "{e}");
     for (field, value) in [
         ("baseModelSha256", json!(format!("0x{}", "ab".repeat(32)))),
-        ("startAdapterSha256", json!(format!("0x{}", "ab".repeat(32)))),
+        (
+            "startAdapterSha256",
+            json!(format!("0x{}", "ab".repeat(32))),
+        ),
         ("configHash", json!(format!("0x{}", "ab".repeat(32)))),
         ("dataClass", json!("field-notes")),
         ("leaseHours", json!(12)),
@@ -236,7 +311,10 @@ fn apply_refuses_stale_or_changed_plan() {
     }
     let gone = listed(vec![entry(R2, "Field notes")]);
     assert!(apply(&p, &p.consent_hash, &gone, &mut r, false, NOW).is_err());
-    let unread = TogetherRounds::Unreachable { operator: "Citrate".into(), reason: "timeout".into() };
+    let unread = TogetherRounds::Unreachable {
+        operator: "Citrate".into(),
+        reason: "timeout".into(),
+    };
     assert!(apply(&p, &p.consent_hash, &unread, &mut r, false, NOW).is_err());
     assert!(r.log.is_empty(), "nothing written: {:?}", r.log);
 }
@@ -254,28 +332,71 @@ fn consent_stays_per_round() {
     assert!(e.contains("already joined"), "{e}");
     let w = withdraw(R1, &mut r);
     assert!(w.problems.is_empty());
-    assert_eq!(r.rounds, vec![R2.to_string()], "withdrawing one round leaves the other");
+    assert_eq!(
+        r.rounds,
+        vec![R2.to_string()],
+        "withdrawing one round leaves the other"
+    );
 }
 
 #[test]
 fn withdraw_removes_round_consent_first_then_stops_the_worker_and_deletes_the_export() {
-    let mut r = Fake { rounds: vec![R1.to_string()], ..Fake::default() };
+    let mut r = Fake {
+        rounds: vec![R1.to_string()],
+        ..Fake::default()
+    };
     let w = withdraw(&R1.to_uppercase().replace("0X", "0x"), &mut r);
-    assert_eq!(r.log, vec![format!("remove {R1}"), format!("stop {R1}"), format!("delete {R1}")]);
+    assert_eq!(
+        r.log,
+        vec![
+            format!("remove {R1}"),
+            format!("stop {R1}"),
+            format!("delete {R1}")
+        ]
+    );
     assert!(w.problems.is_empty());
-    let mut r = Fake { rounds: vec![R1.to_string()], fail_remove: true, ..Fake::default() };
+    let mut r = Fake {
+        rounds: vec![R1.to_string()],
+        fail_remove: true,
+        ..Fake::default()
+    };
     let w = withdraw(R1, &mut r);
-    assert_eq!(w.problems.len(), 1, "every step is still attempted: {:?}", r.log);
+    assert_eq!(
+        w.problems.len(),
+        1,
+        "every step is still attempted: {:?}",
+        r.log
+    );
     assert!(r.log.contains(&format!("stop {R1}")) && r.log.contains(&format!("delete {R1}")));
 }
 
 #[test]
 fn receipt_says_training_scheduled_only_when_worker_installed() {
     let p = build_plan(&catalogue(), &choice(R1), NOW).expect("plan");
-    let off = apply(&p, &p.consent_hash, &catalogue(), &mut Fake::default(), false, NOW).expect("applied");
+    let off = apply(
+        &p,
+        &p.consent_hash,
+        &catalogue(),
+        &mut Fake::default(),
+        false,
+        NOW,
+    )
+    .expect("applied");
     assert!(!off.training_scheduled);
-    assert!(off.note.contains("once the training worker is installed"), "{}", off.note);
-    let on = apply(&p, &p.consent_hash, &catalogue(), &mut Fake::default(), true, NOW).expect("applied");
+    assert!(
+        off.note.contains("once the training worker is installed"),
+        "{}",
+        off.note
+    );
+    let on = apply(
+        &p,
+        &p.consent_hash,
+        &catalogue(),
+        &mut Fake::default(),
+        true,
+        NOW,
+    )
+    .expect("applied");
     assert!(on.training_scheduled);
     assert!(on.note.contains("in your computer time"), "{}", on.note);
 }
@@ -286,13 +407,22 @@ fn conversations_choice_turns_switch_on_only_inside_the_card() {
     // apply does, first, and a failed apply takes it back.
     let p = build_plan(&catalogue(), &choice(R1), NOW).expect("plan");
     assert!(p.words[1].contains("This turns training on conversations on."));
-    let mut r = Fake { fail: Some(Step::Share), ..Fake::default() };
+    let mut r = Fake {
+        fail: Some(Step::Share),
+        ..Fake::default()
+    };
     let _ = apply(&p, &p.consent_hash, &catalogue(), &mut r, false, NOW);
     assert_eq!(r.log, vec!["write DataConsent", "undo DataConsent"]);
     let mut d = choice(R1);
-    d.data = DataChoice::Dataset { dataset: "ds-0123456789abcdef".into(), version: 2 };
+    d.data = DataChoice::Dataset {
+        dataset: "ds-0123456789abcdef".into(),
+        version: 2,
+    };
     let p = build_plan(&catalogue(), &d, NOW).expect("plan");
-    assert!(!p.words.join(" ").contains("turns training on conversations on"));
+    assert!(!p
+        .words
+        .join(" ")
+        .contains("turns training on conversations on"));
 }
 
 /// SEC6-03 (lead decision 2026-11-30), part 1: the card names who receives the update, who can
@@ -301,14 +431,31 @@ fn conversations_choice_turns_switch_on_only_inside_the_card() {
 #[test]
 fn card_names_recipients_publication_and_no_recall() {
     let p = build_plan(&catalogue(), &choice(R1), NOW).expect("plan");
-    let at = |s: &str| p.words.iter().position(|w| w == s).unwrap_or_else(|| panic!("missing: {s}\n{:#?}", p.words));
+    let at = |s: &str| {
+        p.words
+            .iter()
+            .position(|w| w == s)
+            .unwrap_or_else(|| panic!("missing: {s}\n{:#?}", p.words))
+    };
     let privacy = at(PRIVACY_SENTENCE);
     let to = at(RECIPIENTS_SENTENCE);
     let published = at(PUBLISHED_SENTENCE);
     assert!(privacy < to && to < published, "{:#?}", p.words);
     assert!(RECIPIENTS_SENTENCE.contains("Citrate") && RECIPIENTS_SENTENCE.contains("Cloudflare"));
-    let stop = p.words.iter().find(|w| w.starts_with("Stop at any time")).expect("stop words");
-    assert!(stop.ends_with("An update already sent cannot be recalled."), "{stop}");
+    let stop = p
+        .words
+        .iter()
+        .find(|w| w.starts_with("Stop at any time"))
+        .expect("stop words");
+    assert!(
+        stop.ends_with("An update already sent cannot be recalled."),
+        "{stop}"
+    );
     let all = p.words.join(" ");
-    assert!(!all.contains('\u{2014}') && !all.to_lowercase().contains("reward") && !all.contains("SALT"), "{all}");
+    assert!(
+        !all.contains('\u{2014}')
+            && !all.to_lowercase().contains("reward")
+            && !all.contains("SALT"),
+        "{all}"
+    );
 }

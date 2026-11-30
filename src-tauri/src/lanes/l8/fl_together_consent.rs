@@ -39,6 +39,13 @@ pub const MAX_CONVERSATIONS: u32 = 10_000;
 
 /// The privacy sentence, identical to `src/fl/Matches.tsx` `PRIVACY_SENTENCE`.
 pub const PRIVACY_SENTENCE: &str = "Model updates can reveal some information about the data they were trained on. Only the signed update leaves this machine.";
+/// SEC6-03: who receives the update. True whether or not the coordinator is behind Cloudflare.
+pub const RECIPIENTS_SENTENCE: &str = "Your signed update goes to Citrate, which runs this round's coordinator. While Citrate serves it through Cloudflare, Cloudflare carries that connection.";
+/// SEC6-03: who can download the result. Today the coordinator serves every accepted round's
+/// merged result to anyone; when group results are limited to the group's roster (SEC6-02), the
+/// group wording changes with it.
+pub const PUBLISHED_SENTENCE: &str =
+    "When the round is accepted, its merged result is published and anyone can download it.";
 /// The required dark payouts words (`src/fl/networkState.ts` `PAYOUTS_DARK`).
 pub const PAYOUTS_DARK: &str = "Payouts open after the security review";
 
@@ -173,8 +180,10 @@ pub fn plan_words(r: &ReviewedRound, d: &DataChoice, s: ShareLevel) -> Vec<Strin
         data_words(d),
         "It stays on this computer.".into(),
         PRIVACY_SENTENCE.into(),
+        RECIPIENTS_SENTENCE.into(),
+        PUBLISHED_SENTENCE.into(),
         share_words(s).into(),
-        "Stop at any time from Train together. Stopping removes your consent for this round at once, stops the training and deletes this round's copy of the data.".into(),
+        "Stop at any time from Train together. Stopping removes your consent for this round at once, stops the training and deletes this round's copy of the data. An update already sent cannot be recalled.".into(),
         format!("{PAYOUTS_DARK}."),
     ]
 }
