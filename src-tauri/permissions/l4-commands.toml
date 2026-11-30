@@ -32,4 +32,10 @@ commands.allow = [
   "media_intake_delete",
   # L4-WP18d: the OS file picker, from Rust.
   "media_pick",
+  # L4-WP08a: the group identity link (AR-E5.3).
+  "comms_link_request",
+  "comms_link_approve",
+  "comms_link_export",
+  "comms_link_ingest",
+  "comms_link_forget",
 ]

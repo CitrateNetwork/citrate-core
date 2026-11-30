@@ -15,14 +15,18 @@
 //! ```text
 //! joiner -> issuer  "CPAIR2 " nonce " " hex(msg1)            msg1 = X-Wing ephemeral public key
 //! issuer -> joiner  "CPAIR2 " hex(msg2) " " hex(sig)         or a JSON JoinReply refusal
-//!   T   = SHA-256("citrate/fleet-pair-pq/v2\0" || lp(nonce) || lp(issuer_pub) || lp(msg1) || lp(msg2))
+//!   T   = SHA-256("citrate/fleet-pair-pq/v2\0" || lp(nonce) || lp(issuer_pub) || lp(k) || lp(msg1) || lp(msg2))
 //!   sig = Ed25519(pairing key, "citrate/fleet-pair-transcript/v2\0" || T)
 //! joiner -> issuer  hex(sealed frame: JoinRequest v2 JSON)  only after sig verifies
 //! issuer -> joiner  hex(sealed frame: JoinReply JSON)
 //! ```
 //!
 //! The session binding folds the link nonce (joiner side) and the issuer's pairing public key
-//! (issuer side) into every key, with the context `citrate fleet pairing v2`. A v1 machine (JSON
+//! (issuer side) into every key, with the context `citrate fleet pairing v2`. `k` is the link's
+//! 32-byte pairing secret (`PairClaim::k`): it reaches the joiner only inside the link and the
+//! issuer re-derives it from the nonce, so it never crosses the connection. With citrate-pqc
+//! 2091bc9a it is bound into the transcript; citrate-pqc's `LinkAuth::PairingSecret` (L9-WP16
+//! part 3, pqc#12) puts it into the session key schedule once core's pin includes it. A v1 machine (JSON
 //! lines in the clear) is refused with "update Citrate Core", never served in the clear.
 //!
 //! This covers the pairing channel only. Mesh links stay "Encrypted, not post-quantum" until the
@@ -73,12 +77,20 @@ fn lp(h: &mut Sha256, x: &[u8]) {
     h.update(x);
 }
 
-/// The transcript both sides compute: link nonce, issuer pairing key, both handshake messages.
-pub fn transcript(nonce: &str, issuer_pub: &str, msg1: &[u8], msg2: &[u8]) -> [u8; 32] {
+/// The transcript both sides compute: link nonce, issuer pairing key, the link's pairing secret,
+/// both handshake messages.
+pub fn transcript(
+    nonce: &str,
+    issuer_pub: &str,
+    secret: &[u8; 32],
+    msg1: &[u8],
+    msg2: &[u8],
+) -> [u8; 32] {
     let mut h = Sha256::new();
     h.update(TRANSCRIPT_DOMAIN);
     lp(&mut h, nonce.as_bytes());
     lp(&mut h, issuer_pub.as_bytes());
+    lp(&mut h, secret);
     lp(&mut h, msg1);
     lp(&mut h, msg2);
     h.finalize().into()
@@ -134,11 +146,12 @@ pub fn parse_hello(line: &str) -> Option<Result<Hello, PqPairError>> {
 pub fn respond(
     hello: &Hello,
     issuer_pub: &str,
+    secret: &[u8; 32],
     sign: impl FnOnce(&[u8; 32]) -> [u8; 64],
 ) -> Result<(String, Session), PqPairError> {
     let b = binding(issuer_pub, &hello.nonce);
     let (msg2, session) = server_respond(&b, &hello.msg1, &mut rand::rngs::OsRng)?;
-    let t = transcript(&hello.nonce, issuer_pub, &hello.msg1, &msg2);
+    let t = transcript(&hello.nonce, issuer_pub, secret, &hello.msg1, &msg2);
     let sig = sign(&t);
     let line = format!("{HELLO} {} {}", hex::encode(&msg2), hex::encode(sig));
     Ok((line, session))
@@ -147,10 +160,12 @@ pub fn respond(
 /// Joiner: finish with the issuer's answer line. `verify` checks the transcript signature against
 /// the link's pairing key (see `fleet_pairing::verify_transcript`); nothing is sealed before it
 /// passes.
+#[allow(clippy::too_many_arguments)]
 pub fn finish(
     hs: ClientHandshake,
     nonce: &str,
     issuer_pub: &str,
+    secret: &[u8; 32],
     msg1: &[u8],
     line: &str,
     verify: impl FnOnce(&[u8; 32], &[u8]) -> bool,
@@ -165,7 +180,7 @@ pub fn finish(
     };
     let msg2 = unhex(m2)?;
     let sig = unhex(s)?;
-    let t = transcript(nonce, issuer_pub, msg1, &msg2);
+    let t = transcript(nonce, issuer_pub, secret, msg1, &msg2);
     if !verify(&t, &sig) {
         return Err(PqPairError::NotAuthentic);
     }
