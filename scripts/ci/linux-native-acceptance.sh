@@ -726,6 +726,9 @@ have_required() { # app_pid
 # the run logs, and prints the newest lines of each missing sidecar's own log into the summary.
 explain_missing() {
   local kind="$1" label="$2" seen="$3" s pids now applogs out
+  if [ -n "${KEYRING_PID:-}" ] && ! kill -0 "$KEYRING_PID" 2>/dev/null; then
+    say "    cause: the session keyring daemon (pid $KEYRING_PID) is not running, so the app cannot read its keychain"
+  fi
   now="$(sidecars_of "$APP_PID" | awk '{print $1}' | sort -u | tr '\n' ' ')"
   applogs="$HOME_DIR/.local/share/ai.citrate.core/logs"
   out="$W/logs/fail-$kind-$label"
@@ -762,6 +765,7 @@ explain_missing() {
 APP_PID=""
 launch_app() { # kind label
   local kind="$1" label="$2"
+  ensure_keyring "$kind" "$label" || { fail "$kind launch [$label]: the session keyring daemon died and could not be started again"; return 1; }
   local log="$W/logs/app-$kind-$label.log"
   local -a envv=(HOME="$HOME_DIR" XDG_CONFIG_HOME="$HOME_DIR/.config" XDG_DATA_HOME="$HOME_DIR/.local/share"
     XDG_CACHE_HOME="$HOME_DIR/.cache" XDG_STATE_HOME="$HOME_DIR/.local/state"
@@ -998,42 +1002,12 @@ run_kind() { # kind
 }
 
 XRT=""
-start_session_services() { # kind: private session bus + keyring for this HOME
-  XRT="$W/xdg-run-$1"; mkdir -p "$XRT" && chmod 0700 "$XRT"
-  # The bus runs as a child subreaper (PR_SET_CHILD_SUBREAPER survives the exec), so services
-  # it activates for the app (portal, gvfs, at-spi, dconf) stay its descendants even when they
-  # daemonize. They belong to the session, as on a desktop, and are reported separately.
-  local -a senv=(HOME="$HOME_DIR" XDG_CONFIG_HOME="$HOME_DIR/.config" XDG_DATA_HOME="$HOME_DIR/.local/share"
-    XDG_CACHE_HOME="$HOME_DIR/.cache" XDG_STATE_HOME="$HOME_DIR/.local/state" XDG_RUNTIME_DIR="$XRT"
-    DBUS_SESSION_BUS_ADDRESS="unix:path=$XRT/bus" DISPLAY="${K1L_PRIVATE_DISPLAY:-}" NO_AT_BRIDGE=1)
-  # The keyring must be the one started below, never a second gnome-keyring the bus activates on
-  # demand: an activated daemon races the first one for org.freedesktop.secrets, reads its
-  # half-written login.keyring ("invalid or unrecognized format") and serves a locked default
-  # collection (PR #763, updater e2e on aarch64, 3 of 3 runs). So the bus reads the standard
-  # session config with one private service dir listed first, which takes precedence over the
-  # standard dirs: it masks gnome-keyring's bus names with a service that fails to start. Every
-  # other service (portal, gvfs, at-spi, dconf) is still activated from the standard dirs.
-  local masked="$XRT/dbus-masked-services" n
-  mkdir -p "$masked" || return 1
-  for n in org.freedesktop.secrets org.gnome.keyring org.freedesktop.impl.portal.Secret; do
-    printf '[D-BUS Service]\nName=%s\nExec=/bin/false\n' "$n" >"$masked/$n.service" || return 1
-  done
-  cat >"$XRT/session-bus.conf" <<EOF || return 1
-<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN"
- "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
-<busconfig>
-  <servicedir>$masked</servicedir>
-  <include>/usr/share/dbus-1/session.conf</include>
-</busconfig>
-EOF
-  "${CONFINE[@]}" env "${senv[@]}" python3 -I -c 'import ctypes, os, sys
-if ctypes.CDLL(None, use_errno=True).prctl(36, 1, 0, 0, 0) != 0: sys.exit("prctl(PR_SET_CHILD_SUBREAPER) failed")
-os.execvp(sys.argv[1], sys.argv[1:])' dbus-daemon --config-file="$XRT/session-bus.conf" --nofork --nopidfile \
-    --address="unix:path=$XRT/bus" </dev/null >>"$W/logs/session.log" 2>&1 &
-  local out=$!
-  local i; for i in $(seq 1 50); do [ -S "$XRT/bus" ] && break; sleep 0.1; done
-  [ -S "$XRT/bus" ] || return 1
-  SESSION_PIDS=("$out"); INFRA_PIDS+=("$out")
+SESSION_SENV=()
+KEYRING_PID=""
+# The session's throwaway keyring (started by start_session_services, and again by ensure_keyring).
+start_keyring() { # kind
+  local -a senv=("${SESSION_SENV[@]}")
+  local i
   if command -v gnome-keyring-daemon >/dev/null; then
     # A throwaway login keyring in the run's HOME, created and unlocked up front, so the app's
     # keyring calls never wait on an unlock prompt (there is no one to answer it).
@@ -1069,10 +1043,71 @@ os.execvp(sys.argv[1], sys.argv[1:])' dbus-daemon --config-file="$XRT/session-bu
       sleep 0.1
     done
     [ "$locked" = false ] || { say "     $1 session: the private keyring's default collection is not unlocked"; return 1; }
-    say "     $1 session: private bus pid $out (subreaper), keyring pid $kr (default collection unlocked)"
+    KEYRING_PID="$kr"
+    say "     $1 session: private bus pid ${SESSION_PIDS[0]} (subreaper), keyring pid $kr (default collection unlocked)"
   else
-    say "     $1 session: private bus pid $out; no gnome-keyring-daemon (the app's keyring calls will fail)"
+    say "     $1 session: private bus pid ${SESSION_PIDS[0]}; no gnome-keyring-daemon (the app's keyring calls will fail)"
   fi
+  return 0
+}
+
+# The packaged-acceptance flake (L0-WP21k): gnome-keyring-daemon aborts (SIGTRAP; "plain_negotiate:
+# assertion 'session' failed" ... GLib-ERROR g_variant_new) when a client's bus connection goes away
+# mid-OpenSession, e.g. the app SIGKILLed in [crash-1]. Bus activation of the secrets name is masked
+# above, so it would stay down and the next launch could not read its keychain (the node is never
+# spawned). That is the test session's fault, not the app's: before each launch, a keyring that died
+# is reported (pid and its last error line) and started again on the same keyring file, which the
+# throwaway password unlocks. Every restart is a summary line.
+KEYRING_RESTARTS=0
+ensure_keyring() { # kind label
+  [ -n "${KEYRING_PID:-}" ] || return 0
+  kill -0 "$KEYRING_PID" 2>/dev/null && return 0
+  local why
+  why="$(grep -aE "gnome-keyring-daemon:$KEYRING_PID\).*(ERROR|CRITICAL)" "$W/logs/session.log" 2>/dev/null | tail -n 1 | cut -c1-200)"
+  say "     $1 session: the session keyring daemon (pid $KEYRING_PID) died before launch [$2]: ${why:-no error line in logs/session.log}; starting it again (the test session's fault, not the app's)"
+  KEYRING_RESTARTS=$((KEYRING_RESTARTS + 1))
+  start_keyring "$1"
+}
+
+start_session_services() { # kind: private session bus + keyring for this HOME
+  XRT="$W/xdg-run-$1"; mkdir -p "$XRT" && chmod 0700 "$XRT"
+  # The bus runs as a child subreaper (PR_SET_CHILD_SUBREAPER survives the exec), so services
+  # it activates for the app (portal, gvfs, at-spi, dconf) stay its descendants even when they
+  # daemonize. They belong to the session, as on a desktop, and are reported separately.
+  SESSION_SENV=(HOME="$HOME_DIR" XDG_CONFIG_HOME="$HOME_DIR/.config" XDG_DATA_HOME="$HOME_DIR/.local/share"
+    XDG_CACHE_HOME="$HOME_DIR/.cache" XDG_STATE_HOME="$HOME_DIR/.local/state" XDG_RUNTIME_DIR="$XRT"
+    DBUS_SESSION_BUS_ADDRESS="unix:path=$XRT/bus" DISPLAY="${K1L_PRIVATE_DISPLAY:-}" NO_AT_BRIDGE=1)
+  local -a senv=("${SESSION_SENV[@]}")
+  KEYRING_PID=""
+  # The keyring must be the one started below, never a second gnome-keyring the bus activates on
+  # demand: an activated daemon races the first one for org.freedesktop.secrets, reads its
+  # half-written login.keyring ("invalid or unrecognized format") and serves a locked default
+  # collection (PR #763, updater e2e on aarch64, 3 of 3 runs). So the bus reads the standard
+  # session config with one private service dir listed first, which takes precedence over the
+  # standard dirs: it masks gnome-keyring's bus names with a service that fails to start. Every
+  # other service (portal, gvfs, at-spi, dconf) is still activated from the standard dirs.
+  local masked="$XRT/dbus-masked-services" n
+  mkdir -p "$masked" || return 1
+  for n in org.freedesktop.secrets org.gnome.keyring org.freedesktop.impl.portal.Secret; do
+    printf '[D-BUS Service]\nName=%s\nExec=/bin/false\n' "$n" >"$masked/$n.service" || return 1
+  done
+  cat >"$XRT/session-bus.conf" <<EOF || return 1
+<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
+<busconfig>
+  <servicedir>$masked</servicedir>
+  <include>/usr/share/dbus-1/session.conf</include>
+</busconfig>
+EOF
+  "${CONFINE[@]}" env "${senv[@]}" python3 -I -c 'import ctypes, os, sys
+if ctypes.CDLL(None, use_errno=True).prctl(36, 1, 0, 0, 0) != 0: sys.exit("prctl(PR_SET_CHILD_SUBREAPER) failed")
+os.execvp(sys.argv[1], sys.argv[1:])' dbus-daemon --config-file="$XRT/session-bus.conf" --nofork --nopidfile \
+    --address="unix:path=$XRT/bus" </dev/null >>"$W/logs/session.log" 2>&1 &
+  local out=$!
+  local i; for i in $(seq 1 50); do [ -S "$XRT/bus" ] && break; sleep 0.1; done
+  [ -S "$XRT/bus" ] || return 1
+  SESSION_PIDS=("$out"); INFRA_PIDS+=("$out")
+  start_keyring "$1" || return 1
   return 0
 }
 stop_session_services() {
