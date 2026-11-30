@@ -1873,7 +1873,7 @@ fn app_listing_returns_download_target_and_hash() {
     assert_eq!(d.url, "https://store.test/studio.dmg");
     assert_eq!(d.sha256, app.artifact.sha256);
     assert_eq!(d.size_bytes, app.artifact.size);
-    for url in ["http://store.test/studio.dmg", "file:///tmp/studio.dmg", "https:///nohost", "not a url"] {
+    for url in ["http://store.test/studio.dmg", "file:///tmp/studio.dmg", "https://", "not a url"] {
         assert!(download_of(&parse("app", url)).is_none(), "{url}");
     }
     for kind in ["widget", "skill", "mcp_server"] {
