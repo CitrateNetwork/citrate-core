@@ -77,12 +77,24 @@ describe("image_generate (L5-WP08)", () => {
     expect(calls.generate).toEqual([{ prompt: "a lemon", route: "local" }]);
   });
 
-  it("a provider image gets core's one-time consent for exactly that prompt", async () => {
+  it("a provider image named on the approved call gets core's one-time consent for exactly that prompt", async () => {
     const { d, calls } = deps(opts([route("local", false, "Local image generation is not available on this device (T0 tier)."), route("remote", true)]));
-    const out = await runImageGenerate({ prompt: "a lemon", size: "512x512" }, d);
+    const out = await runImageGenerate({ prompt: "a lemon", size: "512x512", route: "remote" }, d);
     expect(calls.consent).toEqual([["openai", "a lemon"]]);
     expect(calls.generate).toEqual([{ prompt: "a lemon", route: "remote", size: "512x512", consentId: "c-1" }]);
     expect(out).toMatchObject({ ok: true, image: { route: "remote", costLine: "Billed by api.openai.com to your key" } });
+  });
+
+  it("a call that did not name the provider route never reaches the provider (no consent minted)", async () => {
+    const local = "Local image generation is not available on this device (T0 tier). Use a provider instead.";
+    const { d, calls } = deps(opts([route("local", false, local), route("remote", true)]));
+    const out = await runImageGenerate({ prompt: "text a page asked for" }, d);
+    expect(out.ok).toBe(false);
+    expect(!out.ok && out.reason).toContain(local);
+    expect(!out.ok && out.reason).toContain('route "remote"');
+    expect(!out.ok && out.reason).toContain("Billed by api.openai.com to your key");
+    expect(calls.consent).toEqual([]);
+    expect(calls.generate).toEqual([]);
   });
 
   it("no route is an honest refusal in core's words, and nothing runs", async () => {

@@ -3,8 +3,9 @@
 // The agent asks for one image; the turn loop shows the member the tool's approval card first
 // (src/shell/actions/l1/laneTools.ts: an effectful lane tool runs only after "approved"). This
 // handler then reads the image routes core reports (`media_options`), picks the route (the one
-// asked for, else local when it is available, else the provider), gets core's one-time consent
-// for a provider image, and runs `media_generate_for_chat`, which saves the file only into a live
+// the approved call named, else local when it is available; a provider route only when the call
+// named it, so it was on the card the member approved), gets core's one-time consent for exactly
+// that provider and prompt, and runs `media_generate_for_chat`, which saves the file only into a live
 // write folder grant and records it in the gallery. No route: the tool says why, in core's words.
 //
 // Data sources (Rule 7): `media_options` (settings, tier, provider, "Local model only", grants),
@@ -26,14 +27,14 @@ export const IMAGE_GENERATE_DEF = {
     name: IMAGE_TOOL,
     description:
       "Make one image from a text description and show it in this chat. The member approves each call on its card first. " +
-      "It runs on this device when a local image server is set up, otherwise on the member's image provider (billed to their key; it asks first). " +
+      "It runs on this device when a local image server is set up. A provider image (billed to the member's key) runs only when the call names route \"remote\", which the member sees on the approval card; never pick it unless the member asked for a provider image. " +
       "The image is saved only into a folder the member granted for writing. If no route or folder is available the result says why: tell the member, never claim an image was made.",
     parameters: {
       type: "object",
       properties: {
         prompt: { type: "string", maxLength: IMAGE_PROMPT_MAX, description: "What the image should show." },
         size: { type: "string", enum: [...IMAGE_SIZES], description: "Width x height. Default 1024x1024." },
-        route: { type: "string", enum: ["local", "remote"], description: "Only when the member asked for one." },
+        route: { type: "string", enum: ["local", "remote"], description: "\"remote\" only when the member asked for a provider image." },
         grantId: { type: "string", description: "A write folder grant id, only when the member has several and named one." },
       },
       required: ["prompt"],
@@ -53,16 +54,24 @@ export type ImageToolOutput =
   | { ok: true; image: ChatImageResult; shown: string }
   | { ok: false; reason: string };
 
-/** The route to use: the one asked for if it is available, else local, else the provider. */
+/** The route to use: the one asked for if it is available, else local. A provider route runs only
+ *  when the call named it, because the approval card shows the call's arguments: a member who
+ *  approved a call without `route: "remote"` never chose to send the prompt to a provider. */
 export function pickImageRoute(routes: MediaImageRoute[], requested?: string): { route: MediaImageRoute } | { reason: string } {
   if (requested !== undefined) {
     const r = routes.find((x) => x.id === requested);
     if (!r) return { reason: `There is no "${requested}" image route.` };
     return r.available ? { route: r } : { reason: r.reason ?? `The ${requested} image route is not available.` };
   }
-  for (const id of ["local", "remote"]) {
-    const r = routes.find((x) => x.id === id && x.available);
-    if (r) return { route: r };
+  const local = routes.find((x) => x.id === "local");
+  if (local?.available) return { route: local };
+  const remote = routes.find((x) => x.id === "remote");
+  if (remote?.available) {
+    return {
+      reason:
+        `${local?.reason ?? "There is no local image route."} A provider image (${remote.destination}; ${remote.cost}) ` +
+        `is made only when the member asks for one: call again with route "remote" so the approval card shows it.`,
+    };
   }
   const why = routes.map((r) => r.reason).filter((s): s is string => !!s);
   return { reason: `No image route is available. ${why.join(" ")}`.trim() };
