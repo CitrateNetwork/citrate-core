@@ -140,7 +140,7 @@ export function MatchesView(p: MatchesViewProps) {
                 Matches for you
               </h1>
               <span className="fl-muted" style={{ fontSize: 12.5 }}>
-                {p.terms ? `Checked against your terms: floor ${p.terms.floorSaltPerUnit} SALT${p.terms.dataClasses.length ? ", " + p.terms.dataClasses.join(", ") + " data" : ""}.` : "You have not set terms yet."}
+                {p.terms ? `Checked against your terms: floor ${p.terms.floorSaltPerUnit === null ? "not set" : p.terms.floorSaltPerUnit + " SALT"}${p.terms.dataClasses.length ? ", " + p.terms.dataClasses.join(", ") + " data" : ""}.` : "You have not set terms yet."}
               </span>
               <span style={{ flex: 1 }} />
               <button type="button" className="btn btn-sm btn-ghost" onClick={() => setDrawer("adv")}>
@@ -187,7 +187,7 @@ export function MatchesView(p: MatchesViewProps) {
             </Card>
             <Card>
               <Eyebrow>Your terms</Eyebrow>
-              <span style={{ fontSize: 12.5 }}>{p.terms ? `Floor ${p.terms.floorSaltPerUnit} SALT · ${p.terms.hours === "any" ? "any time" : p.terms.hours.start + " to " + p.terms.hours.end}${p.terms.mainsOnly ? " · mains only" : ""}` : "No terms yet"}</span>
+              <span style={{ fontSize: 12.5 }}>{p.terms ? `${p.terms.floorSaltPerUnit === null ? "Floor not set" : "Floor " + p.terms.floorSaltPerUnit + " SALT"} · ${p.terms.hours === "any" ? "any time" : p.terms.hours.start + " to " + p.terms.hours.end}${p.terms.mainsOnly ? " · mains only" : ""}` : "No terms yet"}</span>
               <span className="fl-muted" style={{ fontSize: 12 }}>
                 Authority: {p.authority.level === "HIC-1" ? "HIC-1, each join asks you" : `HIC-2 envelope "${p.authority.name}"`}
               </span>
