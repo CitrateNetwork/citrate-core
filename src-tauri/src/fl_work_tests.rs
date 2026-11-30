@@ -73,6 +73,9 @@ fn terms() -> WorkerTerms {
         weekdays_only: true,
         mains_only: true,
         data_classes: vec!["support-tickets".into()],
+        level: None,
+        idle_only: false,
+        max_hours_per_day: None,
     }
 }
 

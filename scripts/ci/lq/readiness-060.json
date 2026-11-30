@@ -1,0 +1,123 @@
+{
+ "version": 1,
+ "release": "0.6.0",
+ "rc": null,
+ "measured": "2026-11-29",
+ "about": "State at the date above, before any 0.6.0 RC exists. Every evidence rev must be the RC commit before this can read ready. Update a line in the PR that produces its evidence.",
+ "lines": [
+  {
+   "id": "ratchets",
+   "title": "lq / ratchet green at the RC; BASELINE updated; no axis below lane start",
+   "state": "pending",
+   "note": "lq / ratchet is required on main; no RC yet; #1119 (read-only caller) and its compare pin are open",
+   "evidence": [
+    {
+     "url": "https://github.com/CitrateNetwork/citrate-core/actions/runs/46318158764",
+     "rev": "e08fdfc600a6caa2e0145dfb7dab6e079180cef0"
+    }
+   ]
+  },
+  {
+   "id": "tripwires",
+   "title": "no tripwire removed without a stricter replaced_by",
+   "state": "pending",
+   "note": "lq / tripwires is required on main; no RC yet",
+   "evidence": [
+    {
+     "url": "https://github.com/CitrateNetwork/citrate-core/actions/runs/46318158434",
+     "rev": "e08fdfc600a6caa2e0145dfb7dab6e079180cef0"
+    }
+   ]
+  },
+  {
+   "id": "regression-suite",
+   "title": "regression suite green on the RC merge group",
+   "state": "pending",
+   "note": "no RC merge group yet",
+   "evidence": []
+  },
+  {
+   "id": "chain",
+   "title": "one chain rev on every OS; rules fingerprint equals the cut; agreement x86_64, aarch64, macOS; Rule 6 passed; manifest pins and drift-check green",
+   "state": "red",
+   "note": "Windows still on target rev 98c513ec (E14.1 open); macOS agreement leg not built (LQ-WP07 part 2); bench records are author-written until host-signed; the fixed-path bench build is not reproducible (#1068: two hashes)",
+   "evidence": [
+    {
+     "url": "https://github.com/CitrateNetwork/citrate-core/pull/1022",
+     "rev": "e08fdfc600a6caa2e0145dfb7dab6e079180cef0"
+    }
+   ]
+  },
+  {
+   "id": "tlc",
+   "title": "every core spec in CI green; sibling specs green",
+   "state": "red",
+   "note": "13 of 15 core specs have no EXPECT config in CI (LQ-WP09 in progress); sibling repos have no TLC jobs (LQ-WP10)",
+   "evidence": [
+    {
+     "url": "https://github.com/CitrateNetwork/citrate-core/actions/runs/46171475935",
+     "rev": "496d220fb6d9"
+    }
+   ]
+  },
+  {
+   "id": "packaged-acceptance",
+   "title": "acceptance on the RC's own packages, both Linux arches and macOS; 0.5.9 to 0.6.0 update e2e; #772, #765, #769 closed with root causes",
+   "state": "red",
+   "note": "acceptance still runs the published 0.5.1 packages (LQ-WP15 not started); latest main run failed; #769, #772, #765 open (LQ-WP13, WP14)",
+   "evidence": [
+    {
+     "url": "https://github.com/CitrateNetwork/citrate-core/actions/runs/46303724566",
+     "rev": "3716feca5168"
+    }
+   ]
+  },
+  {
+   "id": "budgets",
+   "title": "size budgets within (or an owner-approved raise merged); perf budgets within",
+   "state": "red",
+   "note": "Linux size rows are null; release/perf-budgets.json does not exist (LQ-WP16; needs LQ-WP15 measured builds)",
+   "evidence": []
+  },
+  {
+   "id": "static-ratchets",
+   "title": "Rules 1, 5, 7, 8 green; locked builds",
+   "state": "pending",
+   "note": "static ratchets run in lq / ratchet; the locked-builds rule (#1059) is in review; release builds pass --locked since #1036",
+   "evidence": [
+    {
+     "url": "https://github.com/CitrateNetwork/citrate-core/pull/1036",
+     "rev": "4ccff87c2d3195e61c352b8615a3cef06fbf4a28"
+    }
+   ]
+  },
+  {
+   "id": "review-records",
+   "title": "review records complete; every (P) WP owner-signed",
+   "state": "pending",
+   "note": "lq / review-record is advisory (owner policy 2026-11-28); owner sign-offs are collected at the RC",
+   "evidence": []
+  },
+  {
+   "id": "security-gates",
+   "title": "G-SEC items that apply to what ships; payouts stay off until gsec-owner",
+   "state": "pending",
+   "note": "owner decision 2026-11-29: TASK payouts dark in 0.6.0 (PAY-05 in 0.6.1); confirm the flag at the RC",
+   "evidence": []
+  },
+  {
+   "id": "data-migrations",
+   "title": "each one-way migration has a tested downgrade story (0.5.9 refuses cleanly, never deletes)",
+   "state": "red",
+   "note": "no downgrade test exists yet for group history out of localStorage (E15.4), sealed stores (E15.7) or session persistence (E4.2)",
+   "evidence": []
+  },
+  {
+   "id": "canary",
+   "title": "canary passed on the owner's machines (soak window, agreement, no crash loop, HIC, deploy, group chat, model download, update check)",
+   "state": "pending",
+   "note": "runs after the RC is signed; machine mix and soak window are open owner questions",
+   "evidence": []
+  }
+ ]
+}
