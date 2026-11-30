@@ -165,7 +165,11 @@ def plan(profiles: dict, pid: str, book: dict, rpc_url: str, replace: bool) -> d
         raise Refused(f"book chainId {book.get('chainId')} is not the profile's {cid}")
     found = book_pins(book)
 
-    live = int(str(rpc(rpc_url, "eth_chainId", [])), 16)
+    raw = rpc(rpc_url, "eth_chainId", [])
+    try:
+        live = int(raw, 16)
+    except (TypeError, ValueError):
+        raise Refused(f"{rpc_url} answered eth_chainId with {raw!r}")
     if live != cid:
         raise Refused(f"{rpc_url} is chain {live}, not {cid}")
     b0 = (rpc(rpc_url, "eth_getBlockByNumber", ["0x0", False]) or {}).get("hash", "")
@@ -176,6 +180,8 @@ def plan(profiles: dict, pid: str, book: dict, rpc_url: str, replace: bool) -> d
     for name in FL_NAMES:
         old = pins[name] if isinstance(pins[name], dict) else {}
         if name not in found:
+            if old.get("address") is not None and not replace:
+                raise Refused(f"{name} is pinned to {old.get('address')} but not in the book; pass --replace to unpin it")
             new[name] = {"address": None, "codeHash": None, "pending": f"not in the {pid} root book; pinned when it is deployed there"}
             continue
         a = found[name]

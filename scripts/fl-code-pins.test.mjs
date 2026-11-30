@@ -175,6 +175,30 @@ describe("fill flCodePins from the root book and the live chain", () => {
     expect(read(profilesPath).profiles["genesis-2026-12"].flCodePins.WorkMarket.address).toBe(addr("d1"));
   });
 
+  it("never silently unpins: a set pin whose contract is not in the book needs --replace", async () => {
+    const p = profiles();
+    p.profiles["genesis-2026-12"].flCodePins.LoRAFactory = { address: addr("d2"), codeHash: "0x" + "11".repeat(32) };
+    write(profilesPath, p);
+    write(bookPath, tok1bBook({ WorkMarket: addr("d1") }));
+    const before = fs.readFileSync(profilesPath, "utf8");
+    let r = await fill();
+    expect(r.code).not.toBe(0);
+    expect(r.stderr).toMatch(/LoRAFactory is pinned.*not in the book.*--replace/);
+    expect(fs.readFileSync(profilesPath, "utf8")).toBe(before);
+    r = await fill("--replace");
+    expect(r.code, r.stderr).toBe(0);
+    expect(read(profilesPath).profiles["genesis-2026-12"].flCodePins.LoRAFactory.address).toBeNull();
+  });
+
+  it("refuses an RPC whose chain id is not hex, writing nothing", async () => {
+    write(profilesPath, profiles());
+    write(bookPath, tok1bBook({ WorkMarket: addr("d1") }));
+    chain.id = NaN;
+    const r = await fill();
+    expect(r.code).not.toBe(0);
+    expect(r.stderr).toMatch(/eth_chainId/);
+  });
+
   it("writes the file in the repo's format (indent 2, trailing newline) and changes only flCodePins", async () => {
     const real = read(path.join(repo, "src-tauri/network/profiles.json"));
     const p = real.profiles["genesis-2026-12"];
