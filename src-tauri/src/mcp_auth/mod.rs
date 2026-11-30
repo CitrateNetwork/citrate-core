@@ -36,6 +36,7 @@
 
 pub(crate) mod discovery;
 pub(crate) mod flow;
+pub(crate) mod health;
 pub(crate) mod http;
 pub(crate) mod migration;
 pub(crate) mod policy;
@@ -50,6 +51,8 @@ mod fixtures;
 #[cfg(test)]
 mod flow_tests;
 #[cfg(test)]
+mod health_tests;
+#[cfg(test)]
 mod http_tests;
 #[cfg(test)]
 mod policy_tests;
@@ -57,8 +60,6 @@ mod policy_tests;
 mod registration_tests;
 #[cfg(test)]
 mod token_source_tests;
-#[cfg(test)]
-mod health_tests;
 
 /// The MCP remote authorization flag (lanes/L6 WP06). Off until a release build has a recorded
 /// connect through L1's gateway (runtime-proven). Off: `connect` refuses with `Disabled` before

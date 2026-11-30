@@ -45,14 +45,24 @@ fn a_2xx_is_healthy_and_anything_else_says_what_the_server_answered() {
 
 #[test]
 fn a_private_or_metadata_address_is_refused_before_anything_is_sent() {
-    for u in ["https://127.0.0.1/mcp", "https://169.254.169.254/latest", "http://mcp.linear.app/mcp"] {
+    for u in [
+        "https://127.0.0.1/mcp",
+        "https://169.254.169.254/latest",
+        "http://mcp.linear.app/mcp",
+    ] {
         let net = Net::new();
         let h = run(&net, u);
-        assert!(!h.ok && h.latency_ms.is_none() && h.error.is_some(), "{u}: {h:?}");
+        assert!(
+            !h.ok && h.latency_ms.is_none() && h.error.is_some(),
+            "{u}: {h:?}"
+        );
         assert!(net.sent().is_empty(), "{u}");
     }
     let net = Net::new();
-    net.dns("rebind.example.com", vec![IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1))]);
+    net.dns(
+        "rebind.example.com",
+        vec![IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1))],
+    );
     assert!(!run(&net, "https://rebind.example.com/mcp").ok);
     assert!(net.sent().is_empty());
 }
