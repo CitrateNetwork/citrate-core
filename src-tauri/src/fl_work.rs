@@ -5,7 +5,7 @@
 //!
 //! ```text
 //! <app data>/fl-work/
-//!   terms.sealed      WorkerTerms: floor (SALT per unit), hours, weekdays only, mains only,
+//!   terms.sealed      WorkerTerms: floor (SALT per unit, or not set), hours, weekdays only, mains only,
 //!                     the data classes rounds may read
 //!   envelope.sealed   the HIC-2 envelope: on or off, its name, its caps (joins per week, machine
 //!                     hours per round), when the member approved it, and this week's use
@@ -106,8 +106,12 @@ pub enum ShareLevel {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct WorkerTerms {
-    /// Decimal SALT per unit, e.g. "1.20".
-    pub floor_salt_per_unit: String,
+    /// Decimal SALT per unit, e.g. "1.20", or none when the member has not set one. Train
+    /// together writes terms with no floor while payouts are dark (lead decision 2026-11-30: no
+    /// money value is written for the member); a paid offer then always asks (`fl_envelope`
+    /// `AskReason::NoFloor`). A record sealed before this change carries a string and still opens.
+    #[serde(default)]
+    pub floor_salt_per_unit: Option<String>,
     pub hours: Hours,
     pub weekdays_only: bool,
     pub mains_only: bool,
@@ -190,7 +194,11 @@ fn data_class(s: &str) -> bool {
 impl WorkerTerms {
     /// Why these terms are refused, or `None`. Words match `termsProblem` in workerTerms.ts.
     pub fn problem(&self) -> Option<String> {
-        if !salt_amount(&self.floor_salt_per_unit) {
+        if self
+            .floor_salt_per_unit
+            .as_deref()
+            .is_some_and(|f| !salt_amount(f))
+        {
             return Some("The floor must be a SALT amount like 1.20".into());
         }
         match &self.hours {

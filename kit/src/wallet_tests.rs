@@ -1336,9 +1336,10 @@ fn wallet_key_material_is_reachable_only_through_the_key_module() {
         // validator.rs: the block proposer key.
         ("src-tauri/src/validator.rs", "SigningKey::from", 2),
         ("src-tauri/src/validator.rs", ".sign(", 1),
-        // fleet_pairing.rs: the fleet pairing key.
+        // fleet_pairing.rs: the fleet pairing key (never the wallet key). `.sign(`: the link, the
+        // join reply, and (L7-WP12, #1287) the pairing session transcript.
         ("src-tauri/src/fleet_pairing.rs", "SigningKey::from", 1),
-        ("src-tauri/src/fleet_pairing.rs", ".sign(", 2),
+        ("src-tauri/src/fleet_pairing.rs", ".sign(", 3),
         // lanes/l8/fl_worker_key.rs (L8-WP05): this computer's FL device worker key, minted with
         // OsRng and sealed in the fl-work store, never the wallet key. One `SigningKey::from`
         // (decoding the sealed record), one `sign_prehash_recoverable(` (the signature
