@@ -1,9 +1,11 @@
 // L3 bridge impl, TAURI: `bridge.notify` in the desktop app (src/bridge/lanes/l3.ts). Each member
 // L3 adds here invokes one registered L3 command (src-tauri/src/commands/l3.rs) through
 // `./invoke`.
+import { listen } from "@tauri-apps/api/event";
 import { invoke } from "./invoke";
 import type { NotifyDomain } from "../lanes/l3";
 import type { NotifyOutcome, NotifyPrefs } from "../../notify/prefs";
+import { OPEN_INBOX_EVENT, trayCount, type TrayPrefs } from "../../notify/tray";
 
 export const tauriNotify: NotifyDomain = {
   prefsGet() {
@@ -14,5 +16,17 @@ export const tauriNotify: NotifyDomain = {
   },
   post(request) {
     return invoke<NotifyOutcome>("notify_post", { request });
+  },
+  trayPrefsGet() {
+    return invoke<TrayPrefs>("tray_prefs_get");
+  },
+  trayPrefsSet(prefs) {
+    return invoke<TrayPrefs>("tray_prefs_set", { prefs });
+  },
+  traySetWaiting(count) {
+    return invoke<void>("tray_set_waiting", { count: trayCount(count) });
+  },
+  onTrayOpenInbox(cb) {
+    return listen<unknown>(OPEN_INBOX_EVENT, () => cb());
   },
 };

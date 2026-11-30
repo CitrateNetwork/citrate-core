@@ -6,6 +6,7 @@
 // both impls: the tauri one invokes a registered L3 command, the sim one answers honestly or throws
 // `Unavailable` (src/bridge/types.ts), never an invented value (Rule 1). Types only in this file.
 import type { NotifyOutcome, NotifyPrefs, NotifyRequest } from "../../notify/prefs";
+import type { TrayPrefs } from "../../notify/tray";
 
 export interface NotifyDomain {
   /** L3-WP13a. Data source: `notify_prefs_get` over `<app local data>/notify/prefs.json` (defaults
@@ -18,4 +19,14 @@ export interface NotifyDomain {
    *  or did not show. This build has no OS notification plugin, so the answer is "unsupported"
    *  (or why it was refused); the caller keeps the item in the inbox either way. */
   post(request: NotifyRequest): Promise<NotifyOutcome>;
+  /** L3-WP16. Data source: `tray_prefs_get` over `<app local data>/notify/tray.json` (default
+   *  `{ keepRunning: true }` when absent; a damaged file is an error, never "on"). */
+  trayPrefsGet(): Promise<TrayPrefs>;
+  /** L3-WP16. `tray_prefs_set`: saves the menu-bar choice atomically; returns what was saved. */
+  trayPrefsSet(prefs: TrayPrefs): Promise<TrayPrefs>;
+  /** L3-WP16. `tray_set_waiting`: the inbox's waiting count for the tray menu (a number only). */
+  traySetWaiting(count: number): Promise<void>;
+  /** L3-WP16. The tray's Inbox item was chosen (event `tray://open-inbox`). Resolves to an
+   *  unsubscribe. */
+  onTrayOpenInbox(cb: () => void): Promise<() => void>;
 }
