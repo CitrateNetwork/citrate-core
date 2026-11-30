@@ -1137,6 +1137,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "citrate-zk-membership"
+version = "0.1.0"
+dependencies = [
+ "ark-bn254",
+ "ark-ec",
+ "ark-ff",
+ "hex",
+ "serde_json",
+ "sha2",
+ "sha3",
+]
+
+[[package]]
 name = "clang-sys"
 version = "1.9.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
