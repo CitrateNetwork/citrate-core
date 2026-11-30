@@ -56,7 +56,9 @@ fn manager(dir: &Path, model: &str, port: u16) -> crate::serve::LlamaServerManag
 
 fn lora_arg(m: &crate::serve::LlamaServerManager) -> Option<String> {
     let args = m.spawn_args_for_test();
-    args.iter().position(|a| a == "--lora").map(|i| args[i + 1].clone())
+    args.iter()
+        .position(|a| a == "--lora")
+        .map(|i| args[i + 1].clone())
 }
 
 #[test]
@@ -67,13 +69,18 @@ fn load_unload_reapply_are_unchanged() {
     let (p, h) = write_adapter(&d, b"GGUF\x03\x00\x00\x00adapter-l5");
 
     // Load: refused before a gate record, then served from the content-addressed copy.
-    assert!(authorize_load(&fl, &h, "m.gguf", &store).unwrap_err().contains("eval gate"));
-    fl.record_gate(record(&p, &h, "m", GateVerdict::Accept)).unwrap();
+    assert!(authorize_load(&fl, &h, "m.gguf", &store)
+        .unwrap_err()
+        .contains("eval gate"));
+    fl.record_gate(record(&p, &h, "m", GateVerdict::Accept))
+        .unwrap();
     let served = authorize_load(&fl, &h, "m.gguf", &store).unwrap();
     assert_eq!(served, adapter_store_path(&store, &h));
     assert_eq!(served, store.join(format!("{h}.gguf")));
     assert_eq!(std::fs::read(&served).unwrap(), std::fs::read(&p).unwrap());
-    assert!(authorize_load(&fl, &h, "other.gguf", &store).unwrap_err().contains("base model"));
+    assert!(authorize_load(&fl, &h, "other.gguf", &store)
+        .unwrap_err()
+        .contains("base model"));
 
     // Remembered across a restart: a fresh state over the same file re-applies into the argv.
     fl.set_active(&h, "m.gguf").unwrap();
@@ -114,16 +121,36 @@ fn gate_reject_unloads_served_adapter() {
     let served = authorize_load(&fl, &h, "m.gguf", &store).unwrap();
 
     // ACCEPT again on the served base keeps it; a record for nothing served changes nothing.
-    assert!(!must_unload_after_gate(&accept, Some(&served), &store, "m.gguf"));
+    assert!(!must_unload_after_gate(
+        &accept,
+        Some(&served),
+        &store,
+        "m.gguf"
+    ));
     assert!(!must_unload_after_gate(&accept, None, &store, "m.gguf"));
     let other = adapter_store_path(&store, &"2".repeat(64));
-    assert!(!must_unload_after_gate(&accept, Some(&other), &store, "m.gguf"));
+    assert!(!must_unload_after_gate(
+        &accept,
+        Some(&other),
+        &store,
+        "m.gguf"
+    ));
     // ACCEPT measured on another base than the served one (FlRoundGate.tla, LoadedIsAccepted).
     let elsewhere = record(&p, &h, "other", GateVerdict::Accept);
-    assert!(must_unload_after_gate(&elsewhere, Some(&served), &store, "m.gguf"));
+    assert!(must_unload_after_gate(
+        &elsewhere,
+        Some(&served),
+        &store,
+        "m.gguf"
+    ));
     // REJECT of the served adapter: unload, and the next load is refused with the reasons.
     let reject = record(&p, &h, "m", GateVerdict::Reject);
-    assert!(must_unload_after_gate(&reject, Some(&served), &store, "M.GGUF"));
+    assert!(must_unload_after_gate(
+        &reject,
+        Some(&served),
+        &store,
+        "M.GGUF"
+    ));
     fl.record_gate(reject).unwrap();
     let err = authorize_load(&fl, &h, "m.gguf", &store).unwrap_err();
     assert!(err.contains("rejected") && err.contains("fixture"), "{err}");
@@ -136,11 +163,14 @@ fn toctou_rehash_on_copy() {
     let store = d.join("adapters");
     let fl = FlRounds::with_store(d.join(STORE_FILE));
     let (p, h) = write_adapter(&d, b"GGUF\x03\x00\x00\x00adapter-t");
-    fl.record_gate(record(&p, &h, "m", GateVerdict::Accept)).unwrap();
+    fl.record_gate(record(&p, &h, "m", GateVerdict::Accept))
+        .unwrap();
 
     // The source changed between the gate and the load: refused, no copy and no .part left.
     std::fs::write(&p, b"GGUF\x03\x00\x00\x00swapped").unwrap();
-    assert!(authorize_load(&fl, &h, "m.gguf", &store).unwrap_err().contains("changed"));
+    assert!(authorize_load(&fl, &h, "m.gguf", &store)
+        .unwrap_err()
+        .contains("changed"));
     assert!(!adapter_store_path(&store, &h).exists());
     assert!(!store.join(format!("{h}.gguf.part")).exists());
 
@@ -148,7 +178,10 @@ fn toctou_rehash_on_copy() {
     std::fs::write(&p, b"GGUF\x03\x00\x00\x00adapter-t").unwrap();
     let served = authorize_load(&fl, &h, "m.gguf", &store).unwrap();
     std::fs::write(&p, b"GGUF\x03\x00\x00\x00swapped-again").unwrap();
-    assert_eq!(std::fs::read(&served).unwrap(), b"GGUF\x03\x00\x00\x00adapter-t");
+    assert_eq!(
+        std::fs::read(&served).unwrap(),
+        b"GGUF\x03\x00\x00\x00adapter-t"
+    );
     // A good copy is reused without reading the source.
     assert_eq!(authorize_load(&fl, &h, "m.gguf", &store).unwrap(), served);
     // A tampered copy is re-hashed and removed; with a bad source the load is refused.
@@ -158,7 +191,10 @@ fn toctou_rehash_on_copy() {
     // With the source good again the copy is rebuilt from it.
     std::fs::write(&p, b"GGUF\x03\x00\x00\x00adapter-t").unwrap();
     let rebuilt = authorize_load(&fl, &h, "m.gguf", &store).unwrap();
-    assert_eq!(std::fs::read(&rebuilt).unwrap(), b"GGUF\x03\x00\x00\x00adapter-t");
+    assert_eq!(
+        std::fs::read(&rebuilt).unwrap(),
+        b"GGUF\x03\x00\x00\x00adapter-t"
+    );
 }
 
 #[test]
@@ -169,8 +205,14 @@ fn a_hash_that_is_not_sha256_hex_is_refused_before_any_lookup() {
     assert!(err.contains("sha256 hex"), "{err}");
     // Upper case and surrounding space are normalised, as before the move.
     let (p, h) = write_adapter(&d, b"GGUF\x03\x00\x00\x00adapter-h");
-    fl.record_gate(record(&p, &h, "m", GateVerdict::Accept)).unwrap();
-    let served = authorize_load(&fl, &format!(" {} ", h.to_ascii_uppercase()), "m.gguf", &d.join("a"));
+    fl.record_gate(record(&p, &h, "m", GateVerdict::Accept))
+        .unwrap();
+    let served = authorize_load(
+        &fl,
+        &format!(" {} ", h.to_ascii_uppercase()),
+        "m.gguf",
+        &d.join("a"),
+    );
     assert_eq!(served.unwrap(), adapter_store_path(&d.join("a"), &h));
 }
 
@@ -180,10 +222,12 @@ fn a_hash_that_is_not_sha256_hex_is_refused_before_any_lookup() {
 #[test]
 fn fl_rounds_reexports_the_moved_surface_and_keeps_no_copy() {
     let fl = include_str!("../../fl_rounds.rs");
-    let reexport = fl
-        .find("pub(crate) use crate::lanes::l5::adapter_serve::{")
-        .expect("fl_rounds re-exports adapter_serve");
-    let list = &fl[reexport..reexport + fl[reexport..].find("};").expect("end of use")];
+    let marker = "pub(crate) use crate::lanes::l5::adapter_serve::{";
+    let list: String = fl
+        .match_indices(marker)
+        .map(|(i, _)| &fl[i..i + fl[i..].find("};").expect("end of use")])
+        .collect();
+    assert!(!list.is_empty(), "fl_rounds re-exports adapter_serve");
     for name in [
         "adapter_store_path",
         "authorize_load",
@@ -196,14 +240,30 @@ fn fl_rounds_reexports_the_moved_surface_and_keeps_no_copy() {
         "unload_needed",
     ] {
         assert!(list.contains(name), "fl_rounds re-exports {name}");
-        assert!(!fl.contains(&format!("fn {name}(")), "fl_rounds keeps no copy of {name}");
+        assert!(
+            !fl.contains(&format!("fn {name}(")),
+            "fl_rounds keeps no copy of {name}"
+        );
     }
-    for private in ["fn adapter_lock(", "enum LoraChoice", "fn restart_with_lora(", "fn adapter_store("] {
-        assert!(!fl.contains(private), "fl_rounds keeps no copy of `{private}`");
+    for private in [
+        "fn adapter_lock(",
+        "enum LoraChoice",
+        "fn restart_with_lora(",
+        "fn adapter_store(",
+    ] {
+        assert!(
+            !fl.contains(private),
+            "fl_rounds keeps no copy of `{private}`"
+        );
     }
     // The serving rules hold the one adapter lock with the gate, loads and unloads.
     let me = include_str!("adapter_serve.rs");
-    let i = me.find("pub fn reapply_before_start(").expect("reapply_before_start");
+    let i = me
+        .find("pub fn reapply_before_start(")
+        .expect("reapply_before_start");
     let body = &me[i..i + me[i..].find("\n}\n").expect("end")];
-    assert!(body.contains("adapter_lock()"), "the re-apply holds the adapter lock");
+    assert!(
+        body.contains("adapter_lock()"),
+        "the re-apply holds the adapter lock"
+    );
 }
