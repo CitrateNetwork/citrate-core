@@ -26,6 +26,10 @@
 #                 that owner, as gnome-keyring-daemon aborts when a client's bus connection goes away
 #                 mid-OpenSession (runs 46357296071, 46371572349, 46377638628). The harness must
 #                 restart the session keyring before the next launch and say so in the summary.
+#   keyring-dies-startup  as keyring-dies, but on its first run the session keyring goes down
+#                 during this app's start-up, before it reads the keychain (review R2b of #1480,
+#                 job 141794181875): the harness must notice while it waits, stop the app, start the
+#                 keyring again and launch once more.
 set -u
 BIN="$(cd "$(dirname "$0")" && pwd)"
 MODE="$(cat "$BIN/../lib/citrate-core-fake/mode" 2>/dev/null || echo good)"
@@ -58,7 +62,7 @@ secrets_owner() { # the pid owning org.freedesktop.secrets on the session bus, o
 spawn() {
   [ "$MODE" = node-never ] && [ "$1" = citrate ] && return 0
   # keyring-dies: the node's key is read from the keychain, so no Secret Service, no node.
-  [ "$MODE" = keyring-dies ] && [ "$1" = citrate ] && [ -z "$(secrets_owner)" ] && return 0
+  case "$MODE" in keyring-dies*) [ "$1" = citrate ] && [ -z "$(secrets_owner)" ] && return 0 ;; esac
   if [ "$MODE" = node-exits ] && [ "$1" = citrate ]; then
     local d="${XDG_DATA_HOME:-$HOME/.local/share}/ai.citrate.core/logs/sidecars"
     mkdir -p "$d" && echo "fake-app: citrate exited with status 3 (self-test node-exits)" >>"$d/citrate.log"
@@ -101,6 +105,13 @@ elif [ "$MODE" = node-exits ]; then
   # citrate first, alone for its 3 s, and the others only after it has exited: the harness's 1 s
   # ticks then see citrate while the required set is incomplete, and never see all three together.
   spawn citrate; sleep 4; spawn ipfs; spawn mem-mcp
+elif [ "$MODE" = keyring-dies-startup ] && [ ! -e "$HOME/.fake-keyring-killed" ]; then
+  # First run only: the keyring goes down during start-up, before the keychain is read, so this
+  # run never starts citrate (as the real app); the harness's retry finds the marker and passes.
+  kr="$(secrets_owner)"
+  [ -n "$kr" ] && : >"$HOME/.fake-keyring-killed" && kill -KILL "$kr" 2>/dev/null
+  sleep 1
+  for s in "${SIDECARS[@]}"; do spawn "$s"; done
 else
   for s in "${SIDECARS[@]}"; do spawn "$s"; done
 fi

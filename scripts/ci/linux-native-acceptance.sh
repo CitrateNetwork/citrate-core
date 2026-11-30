@@ -327,12 +327,13 @@ self_test() { # work logdir
   for spec in "good:" "leak-on-quit:quit" "no-restart:restart" "no-sweep:reap" "dup-no-restart:restart" \
     "node-never:launch update" "node-exits:launch update" \
     "lock-held:launch update:LOCK held: .local/share/citrate-core-fake/db/LOCK" \
-    "keyring-dies::the session keyring daemon"; do
+    "keyring-dies::the session keyring daemon" \
+    "keyring-dies-startup::died during launch"; do
     mode="${spec%%:*}"; want="${spec#*:}"; need=""
     case "$want" in *:*) need="${want#*:}"; want="${want%%:*}" ;; esac
     # keyring-dies kills and restarts a real session keyring: without the daemon the stand-in app
     # never spawns citrate and the mode would fail for the wrong reason (review of #1480).
-    if [ "$mode" = keyring-dies ] && ! command -v gnome-keyring-daemon >/dev/null 2>&1; then
+    if [[ "$mode" == keyring-dies* ]] && ! command -v gnome-keyring-daemon >/dev/null 2>&1; then
       echo "self-test $mode: needs gnome-keyring-daemon on this runner (install gnome-keyring) -> WRONG" | tee -a "$logdir/self-test.txt"
       fails=$((fails + 1)); continue
     fi
@@ -769,7 +770,24 @@ explain_missing() {
 }
 
 APP_PID=""
+# A launch whose session keyring dies while the harness waits for the sidecars (review R2b of #1480:
+# job 141794181875, the daemon aborted 0-3 s after a normal quit, after the pre-launch check) is
+# stopped, the keyring is started again and the launch is tried once more; a second death in the same
+# leg is a FAIL. It also fails fast instead of waiting the whole launch timeout on a dead keyring.
 launch_app() { # kind label
+  local rc
+  launch_once "$1" "$2"; rc=$?
+  [ "$rc" -eq 3 ] || return "$rc"
+  say "     $1 session: the session keyring daemon (pid $KEYRING_PID) died during launch [$2] start-up; stopped the app, starting the keyring again and launching once more"
+  launch_once "$1" "$2"; rc=$?
+  if [ "$rc" -eq 3 ]; then
+    fail "$1 launch [$2]: the session keyring daemon died again during start-up (twice in one leg)"
+    return 1
+  fi
+  return "$rc"
+}
+
+launch_once() { # kind label; 0 up, 1 failed, 3 the session keyring died while waiting
   local kind="$1" label="$2"
   ensure_keyring "$kind" "$label" || { fail "$kind launch [$label]: the session keyring daemon died and could not be started again"; return 1; }
   local log="$W/logs/app-$kind-$label.log"
@@ -782,13 +800,19 @@ launch_app() { # kind label
   if [ "$kind" = appimage ]; then envv+=(APPIMAGE_EXTRACT_AND_RUN=1); fi
   "${CONFINE[@]}" env "${envv[@]}" "$APP_EXE" </dev/null >>"$log" 2>&1 &
   APP_PID=$!
-  local i seen=""
+  local i seen="" kr_died=0
   for i in $(seq 1 "$K1L_LAUNCH_TIMEOUT"); do
     alive "$APP_PID" || break
     have_required "$APP_PID" && break
+    if [ -n "${KEYRING_PID:-}" ] && ! kill -0 "$KEYRING_PID" 2>/dev/null; then kr_died=1; break; fi
     seen="$seen$(sidecars_of "$APP_PID" | awk '{print $1, $2}')"$'\n'
     sleep 1
   done
+  if [ "$kr_died" -eq 1 ] && ! have_required "$APP_PID"; then
+    local -a kids; mapfile -t kids < <(descendants "$APP_PID" | awk '{print $1}')
+    force_stop "$APP_PID" "${kids[@]}"; wait "$APP_PID" 2>/dev/null
+    stop_strays; return 3
+  fi
   if ! alive "$APP_PID"; then
     fail "$kind launch [$label]: the app exited during start-up (log: logs/${log##*/})"
     tail -n 20 "$log" | sed 's/^/    | /' | tee -a "$SUMMARY"
@@ -1065,9 +1089,14 @@ start_keyring() { # kind
 # is reported (pid and its last error line) and started again on the same keyring file, which the
 # throwaway password unlocks. Every restart is a summary line.
 KEYRING_RESTARTS=0
+KEYRING_RESTART_CAP=3
 ensure_keyring() { # kind label
   [ -n "${KEYRING_PID:-}" ] || return 0
   kill -0 "$KEYRING_PID" 2>/dev/null && return 0
+  if [ "$KEYRING_RESTARTS" -ge "$KEYRING_RESTART_CAP" ]; then
+    say "     $1 session: the session keyring daemon died again before launch [$2]; already restarted $KEYRING_RESTARTS times this run (cap $KEYRING_RESTART_CAP), not again"
+    return 1
+  fi
   local why
   why="$(grep -aE "gnome-keyring-daemon:$KEYRING_PID\).*(ERROR|CRITICAL)" "$W/logs/session.log" 2>/dev/null | tail -n 1 | cut -c1-200)"
   say "     $1 session: the session keyring daemon (pid $KEYRING_PID) died before launch [$2]: ${why:-no error line in logs/session.log}; starting it again (the test session's fault, not the app's)"
@@ -1384,6 +1413,7 @@ inner_main() {
   else
     say "final: no process left in the namespace"
   fi
+  [ "$KEYRING_RESTARTS" -eq 0 ] || say "session keyring restarts this run: $KEYRING_RESTARTS (cap $KEYRING_RESTART_CAP; each one is a line above)"
   [ "$FAILED" -eq 0 ] && echo "RESULT: PASS" >>"$SUMMARY" || echo "RESULT: FAIL" >>"$SUMMARY"
   exit "$FAILED"
 }
