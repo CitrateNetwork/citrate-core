@@ -7,12 +7,11 @@
 //! CLI, read-only), whether WARP is up on this machine (`net_status.warp.present`, L7-WP17) and
 //! "Your machines" (`net_machines`, L7-WP08c).
 //!
+//! Until `net_choose_link` (#1164) is on main, `net_status.link` is the best private link this
+//! machine has (L7 section 3.2, amended 2026-11-29); after it, the member's choice.
+//!
 //! The text says what to do next in plain words and claims nothing about how the link is
 //! protected (that is `LinkSecurityBadge`'s job, from `LinkSecurity`).
-
-// Read by the `net_link_checklist` command, which lands once `net_choose_link` (#1164) and this
-// are both on main; until then only the tests call it.
-#![cfg_attr(not(test), allow(dead_code))]
 
 use serde::Serialize;
 
@@ -126,6 +125,27 @@ pub(crate) fn link_checklist(
         );
     }
     at(ChecklistStep::Done, "Your machines are linked under you.")
+}
+
+/// **Command: net_link_checklist** (L7 section 3.1). The one next step to link a second machine,
+/// for L3's "Link a machine" card. Read-only.
+/// Data source: `net_status` (the link, the Tailscale state, whether WARP is up) and
+/// `net_machines` (`fleet.json`, `device-links.json`, the Tailscale report, the mesh switch).
+#[tauri::command]
+pub async fn net_link_checklist(app: tauri::AppHandle) -> Result<LinkChecklist, String> {
+    use tauri::Manager;
+    crate::blocking::off_main(move || {
+        let dir = app.path().app_data_dir().ok();
+        let s = super::status::read_now(dir.as_deref());
+        let machines = super::machines::machines_now(&app)?;
+        Ok(link_checklist(
+            Some(s.link),
+            s.tailscale.state,
+            s.warp.present,
+            &machines,
+        ))
+    })
+    .await
 }
 
 #[cfg(test)]
