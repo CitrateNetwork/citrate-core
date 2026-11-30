@@ -309,7 +309,7 @@ EOF
 }
 
 self_test() { # work logdir
-  local work="$1" logdir="$2" mode want rc run fails=0
+  local work="$1" logdir="$2" mode want need rc run fails=0
   mkdir -p "$logdir"
   : >"$logdir/self-test.txt"
   # Structural: every process this script starts after the seal goes through CONFINE (with
@@ -322,10 +322,13 @@ self_test() { # work logdir
     fails=$((fails + 1))
   fi
   # mode → the scenario that must fail ("" = everything passes)
-  # node-never / node-exits (#772): the launch fails, and the summary must name the cause.
+  # mode:scenario-that-must-fail[:text the summary must show]. node-never / node-exits (#772): the
+  # launch fails and the summary names the cause; lock-held (LQ-WP14): it names the LOCK holder.
   for spec in "good:" "leak-on-quit:quit" "no-restart:restart" "no-sweep:reap" "dup-no-restart:restart" \
-    "node-never:launch update" "node-exits:launch update"; do
-    mode="${spec%%:*}"; want="${spec#*:}"
+    "node-never:launch update" "node-exits:launch update" \
+    "lock-held:launch update:LOCK held: .local/share/citrate-core-fake/db/LOCK"; do
+    mode="${spec%%:*}"; want="${spec#*:}"; need=""
+    case "$want" in *:*) need="${want#*:}"; want="${want%%:*}" ;; esac
     run="$(mktemp -d "$work/run.XXXXXX")" || return 2
     mkdir -p "$run/src"
     build_fake_deb "$run/src/from.deb" 0.0.1 "$mode" && build_fake_deb "$run/src/to.deb" 0.0.2 "$mode" || return 2
@@ -340,6 +343,7 @@ self_test() { # work logdir
       [ "$rc" -eq 0 ] && [ -z "$got" ] && grep -q '^RESULT: PASS' "$run/logs/summary.txt" && verdict=ok
     else
       [ "$rc" -eq 1 ] && [ "$got" = "$want" ] && verdict=ok
+      if [ -n "$need" ] && ! grep -qF -- "$need" "$run/logs/summary.txt" 2>/dev/null; then verdict=WRONG; got="$got (summary lacks: $need)"; fi
     fi
     case "$mode" in
       node-never) grep -q "citrate was never spawned" "$run/logs/summary.txt" 2>/dev/null || verdict=WRONG ;;
@@ -742,6 +746,16 @@ explain_missing() {
   [ -d "$applogs" ] && cp -a "$applogs" "$out/app-logs" 2>/dev/null
   find "$HOME_DIR" -name LOCK -printf '%p %s bytes, modified %TY-%Tm-%Td %TH:%TM:%TS\n' >"$out/locks.txt" 2>/dev/null
   say "    logs: logs/${out##*/}/ (app log folder, LOCK files: $(wc -l <"$out/locks.txt" | tr -d ' '))"
+  # LQ-WP14: every process in this namespace holding a LOCK file under this run's home (a previous
+  # scenario's node still exiting, or a stray), which would keep a new node from opening its RocksDB.
+  local d f l
+  for d in /proc/[0-9]*; do
+    for f in "$d"/fd/*; do
+      l="$(readlink "$f" 2>/dev/null)" || continue
+      [[ "$l" == "$HOME_DIR"/*/LOCK ]] || continue
+      say "    LOCK held: ${l#"$HOME_DIR"/} by pid ${d#/proc/} ($(tr '\0' ' ' <"$d/cmdline" 2>/dev/null | cut -c1-120))"
+    done
+  done
 }
 
 APP_PID=""
