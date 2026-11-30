@@ -862,3 +862,18 @@ jobs:
     uses: ./.github/workflows/linux-native-acceptance.yml
     with:
       packages_artifact: citrate-core-linux-aarch64-${{ github.event.inputs.tag || github.ref_name }}
+
+  # ── LQ-WP15 (2026-11-30): macos-acceptance on the DMG this run signed (full mode: Developer ID,
+  #    Gatekeeper, staple, launch, sidecars, quit, on a fresh GitHub-hosted macOS runner marked as a
+  #    test machine). Never in a dry run: that DMG is unsigned and is not uploaded, and full mode
+  #    refuses an unsigned app. Reads the artifact only: no environment, no secret.
+  acceptance-macos:
+    name: packaged acceptance (macOS arm64, this run's signed DMG)
+    needs: release-macos-arm
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.dry_run != true }}
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/macos-acceptance.yml
+    with:
+      dmg_artifact: citrate-core-macos-arm64-${{ github.event.inputs.tag || github.ref_name }}
