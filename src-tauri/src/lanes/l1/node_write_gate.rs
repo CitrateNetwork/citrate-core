@@ -121,9 +121,9 @@ pub(crate) fn gate(
 ) -> Option<GateOutcome> {
     let req = request_for(caller, name, kind, args)?;
     Some(match engine.decide(&req, now_ms) {
-        Decision::Deny { reason, .. } => GateOutcome::Refuse(format!(
-            "{name} was not run: {reason}. Nothing was queued."
-        )),
+        Decision::Deny { reason, .. } => {
+            GateOutcome::Refuse(format!("{name} was not run: {reason}. Nothing was queued."))
+        }
         Decision::Ask { .. } | Decision::Allow { .. } => GateOutcome::Propose,
     })
 }
