@@ -2,8 +2,8 @@
 // and every state of the train-together card and checks:
 //  - no amount, no number next to SALT, no "earn", "reward(s)", "will receive", "you will",
 //    "guaranteed", "payout amount", no future-benefit wording, no em dash, no "dogfood";
-//  - the one SALT sentence appears only in the terms-published state of the round view, next to
-//    the terms link, and never on the card.
+//  - no state of the round view and no state of the card names SALT at all (the earlier
+//    eligibility sentence is removed, lead decision 2026-11-30, owner future-benefit rule).
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -11,7 +11,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { copyProblems, cardCopy } from "../../setup/copy";
 import type { AppState } from "../../shell/state";
 import { PAYOUT_STATES, ROUND_STATES, TERMS, entry, listed } from "../fixtures/trainTogether";
-import { SALT_SENTENCE } from "./copy";
+import { TT } from "./copy";
 import { trainTogetherCard } from "./trainTogetherCard";
 import { TRAIN_TOGETHER_SLICE_ID, type TrainTogetherState } from "./trainTogetherSlice";
 import { TrainTogetherPanel } from "./TrainTogetherView";
@@ -34,33 +34,32 @@ const text = (h: string) => h.replace(/<[^>]+>/g, " ").replace(/&#x27;/g, "'").r
 const render = (rounds: TrainTogetherState["rounds"], payouts: TrainTogetherState["payouts"]) => text(renderToStaticMarkup(<TrainTogetherPanel state={{ rounds, payouts }} />));
 const count = (hay: string, needle: string) => hay.split(needle).length - 1;
 
-/** Problems in one string: the banned list, and any SALT outside the one allowed sentence. */
+/** Problems in one string: the banned list, and any mention of SALT. */
 function problems(s: string): string[] {
   const out = BANNED.filter(([, re]) => re.test(s)).map(([n]) => n);
-  if (/\bsalt\b/i.test(s.split(SALT_SENTENCE).join(" "))) out.push("SALT outside the allowed sentence");
+  if (/\bsalt\b/i.test(s)) out.push("SALT named");
   return out;
 }
 
 const VIEW_CASES = Object.entries(ROUND_STATES).flatMap(([r, rounds]) => Object.entries(PAYOUT_STATES).map(([p, payouts]) => [r, p, rounds, payouts] as const));
 
 describe("Train together copy guard", () => {
-  it("the allowed sentence is exactly the owner's", () => {
-    expect(SALT_SENTENCE).toBe("Contributions to this round may be eligible for SALT under the round's published terms.");
-  });
-
   it.each(VIEW_CASES)("view rounds=%s payouts=%s follows the copy rules", (r, _p, rounds, payouts) => {
     const t = render(rounds, payouts);
     expect(problems(t)).toEqual([]);
-    expect(count(t, SALT_SENTENCE)).toBe(r === "openTerms" ? 1 : 0);
+    expect(t).not.toMatch(/salt/i);
+    expect(count(t, "may be eligible")).toBe(0);
+    expect(count(t, TT.termsLabel)).toBe(r === "openTerms" ? 1 : 0);
   });
 
-  it("the SALT sentence sits with the terms link, once per round whose terms are published", () => {
+  it("the terms link shows once per round whose terms are published, with no SALT sentence", () => {
     const h = renderToStaticMarkup(
       <TrainTogetherPanel
         state={{ rounds: { status: "ready", value: listed([entry({ terms: TERMS }), entry({ roundId: "c", kind: "cooperative" })]) }, payouts: PAYOUT_STATES.dark }}
       />,
     );
-    expect(count(text(h), SALT_SENTENCE)).toBe(1);
+    expect(count(text(h), TT.termsLabel)).toBe(1);
+    expect(text(h)).not.toMatch(/salt/i);
     const block = h.match(/<[^>]*data-testid="tt-terms"[^>]*>.*?<\/(?:div|p)>/s)?.[0] ?? "";
     expect(block).toContain(`href="${TERMS.url}"`);
   });
@@ -81,14 +80,14 @@ describe("Train together copy guard", () => {
     }
   });
 
-  it("no Train together source file carries banned copy (SALT only in copy.ts, as the allowed sentence)", () => {
+  it("no Train together source file carries banned copy or names SALT", () => {
     const dir = __dirname;
     const files = readdirSync(dir).filter((f) => /\.(ts|tsx)$/.test(f) && !/\.test\.tsx?$/.test(f));
     expect(files.length).toBeGreaterThan(0);
     for (const f of files) {
       const src = readFileSync(join(dir, f), "utf8");
       expect([f, problems(src)]).toEqual([f, []]);
-      if (f !== "copy.ts") expect([f, /\bsalt\b/i.test(src)]).toEqual([f, false]);
+      expect([f, /\bsalt\b/i.test(src)]).toEqual([f, false]);
     }
   });
 });

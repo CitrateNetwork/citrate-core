@@ -1,12 +1,9 @@
 // =====================================================================
 // citrate-core: Train together copy (L8-WP11a). Owner copy rules, binding, checked by
-// trainTogetherCopy.test.tsx: no amounts, no number next to the token name, no promise wording,
-// no em dash. The one sentence below that names the token is the only one allowed, and only the
-// terms-published state of the round view renders it, next to the terms link.
+// trainTogetherCopy.test.tsx: no amounts, no token name, no promise wording, no em dash. The view
+// names no token at all (lead decision 2026-11-30 under the owner copy rules: the earlier
+// eligibility sentence had no dated owner approval and is removed).
 // =====================================================================
-
-/** The only sentence that names the token. Rendered only with a round's published terms link. */
-export const SALT_SENTENCE = "Contributions to this round may be eligible for SALT under the round's published terms.";
 
 export const TT = {
   title: "Rounds on this network",

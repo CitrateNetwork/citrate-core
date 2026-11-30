@@ -10,7 +10,7 @@ import { useEffect, type ReactNode } from "react";
 import type { RoundCatalogEntry } from "../../bridge/lanes/l8";
 import { ExternalLink } from "../../shell/UpdateBanner";
 import { Card, Chip, Note, SourceTag } from "../primitives";
-import { PAYOUTS_SOURCE, ROUNDS_SOURCE, SALT_SENTENCE, TT } from "./copy";
+import { PAYOUTS_SOURCE, ROUNDS_SOURCE, TT } from "./copy";
 import { orderedRounds, refreshTrainTogether, trainTogetherSlice, type TrainTogetherState } from "./trainTogetherSlice";
 
 /** A list time (unix seconds) as a UTC day; a value that is not a date says so instead of throwing. */
@@ -38,7 +38,6 @@ function RoundRow({ r }: { r: RoundCatalogEntry }) {
           <p style={{ margin: 0 }}>
             {TT.termsLabel} <ExternalLink url={r.terms.url} />
           </p>
-          <p style={{ margin: 0 }}>{SALT_SENTENCE}</p>
         </div>
       ) : (
         <Note>{TT.termsNotPublished}</Note>
