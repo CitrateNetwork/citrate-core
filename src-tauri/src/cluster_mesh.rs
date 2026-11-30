@@ -567,6 +567,29 @@ mod tests {
         }
     }
 
+    /// AR-L7-WP22 (E14.1, one rev on every OS): the bundled `cluster-daemon` is built from one
+    /// citrate-cluster rev for macOS, Linux and Windows. A per-target `target_revs` override (0.5.9
+    /// shipped b014f70a on Windows only, for the pipe-name fix #19) would let one OS run a daemon
+    /// the multi-group check above never looked at.
+    #[test]
+    fn the_cluster_daemon_is_one_rev_on_every_os() {
+        let components: serde_json::Value =
+            serde_json::from_str(include_str!("../../release/components.json"))
+                .expect("release/components.json parses");
+        let daemon = components["components"]
+            .as_array()
+            .and_then(|cs| cs.iter().find(|c| c["id"] == "cluster-daemon"))
+            .expect("cluster-daemon is pinned");
+        let overrides = daemon["source"]["target_revs"]
+            .as_object()
+            .map(|m| m.keys().cloned().collect::<Vec<_>>())
+            .unwrap_or_default();
+        assert!(
+            overrides.is_empty(),
+            "cluster-daemon has per-target rev overrides for {overrides:?}"
+        );
+    }
+
     #[test]
     fn default_on_needs_both_preconditions_and_respects_the_member() {
         assert_eq!(decide(None, true, false, false).source, MeshSource::Off);
