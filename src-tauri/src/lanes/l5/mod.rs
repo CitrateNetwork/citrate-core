@@ -30,3 +30,8 @@ mod model_license_tests;
 pub(crate) mod model_companion;
 #[cfg(test)]
 mod model_companion_tests;
+
+// L5-WP16a: the eval runner's core side (held-out pin, adapter stamp, scorecards beside the
+// adapter for the gate).
+#[cfg(test)]
+mod lora_eval_tests;
