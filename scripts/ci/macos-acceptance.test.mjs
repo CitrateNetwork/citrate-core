@@ -839,6 +839,10 @@ describe("verdict", () => {
     }
     expect(new Set(modes.map((m) => m.mode)).size).toBe(modes.length);
   });
+  it("supervises both restart candidates in the wildcard stand-in", () => {
+    expect(H.STAND_IN_APP).toContain('node_loop 127.0.0.1 "$PORT"');
+    expect(H.STAND_IN_APP).toContain('node_loop 0.0.0.0 $((PORT + 1))');
+  });
   it("the stand-in app is valid bash and its sidecar is plain C (no shell, no Citrate code)", () => {
     const r = spawnSync("bash", ["-n"], { input: H.STAND_IN_APP, encoding: "utf8" });
     expect(r.status, r.stderr).toBe(0);
