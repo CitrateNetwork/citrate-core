@@ -676,7 +676,7 @@ export function gatherGuardFacts(deps) {
 // is a mutation and throws until markGuarded() has been called.
 const READ_ONLY = {
   ps: null, lsof: null, mdfind: null, sw_vers: null, getconf: null,
-  plutil: ["-extract"], codesign: ["--verify", "-dvvv"], spctl: ["--assess"],
+  plutil: ["-extract"], codesign: ["--verify", "-dvvv", "-d"], spctl: ["--assess"],
   security: ["find-generic-password", "find-identity", "dump-keychain", "list-keychains", "default-keychain"],
   xcrun: ["stapler"], syspolicy_check: ["distribution"], hdiutil: ["verify", "imageinfo"], git: ["rev-parse"],
 };
@@ -691,6 +691,13 @@ export function isReadOnly(cmd, args) {
   // -g / -w print a secret (and can prompt); dump-keychain -d / -r dump secret data.
   if (name === "security" && args[0] === "find-generic-password" && args.slice(1).some((a) => /^-[a-zA-Z]*[gw]/.test(a))) return false;
   if (name === "security" && args[0] === "dump-keychain" && args.slice(1).some((a) => /^-[a-zA-Z]*[dr]/.test(a))) return false;
+  // codesign -d writes a file for --entitlements <path>, --extract-certificates and --file-list:
+  // only --entitlements - (stdout) is a read (sign.entitlements, L0-REQ-1 part 2).
+  if (name === "codesign" && args[0] === "-d") {
+    if (args.some((a) => a.startsWith("--extract-certificates") || a.startsWith("--file-list"))) return false;
+    for (let i = 1; i < args.length; i++) if (args[i] === "--entitlements" && args[i + 1] !== "-") return false;
+    if (args.some((a) => a.startsWith("--entitlements="))) return false;
+  }
   // plutil -extract writes wherever -o points: only -o - (stdout), exactly once, is a read.
   if (name === "plutil") {
     const outs = args.map((a, i) => (a === "-o" ? args[i + 1] : null)).filter((x) => x !== null);
