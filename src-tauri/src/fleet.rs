@@ -130,6 +130,12 @@ pub struct FleetDevice {
     /// The six-digit code both screens showed for this pairing (absent for older entries).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub code: Option<String>,
+    /// L7-WP05: the other machine's device address (its DeviceLink `device`, canonical), kept only
+    /// when its link code verified and was stored under this member ([`PairedLink::Added`]). It
+    /// is what names the machine's mesh PeerId later (`net::mesh_addr::device_peer_id`). Absent in
+    /// older rosters and for machines that are not linked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_address: Option<String>,
 }
 
 /// `fleet.json`.
@@ -185,6 +191,17 @@ pub fn save_roster(path: &Path, r: &RosterFile) -> Result<(), String> {
 }
 
 /// Insert or replace by id; keeps the newest [`MAX_DEVICES`].
+/// HUP-S8.1 + L7-WP05: what happened to the other machine's link code, recorded on its roster
+/// entry. The device address is kept only for a link that was verified and stored (`Added`);
+/// any other outcome leaves none, so an unverified code never names a machine.
+pub(crate) fn record_paired_link(dev: &mut FleetDevice, outcome: PairedLink, code: Option<&str>) {
+    dev.device_link = Some(outcome).filter(|r| *r != PairedLink::None);
+    dev.device_address = match outcome {
+        PairedLink::Added => code.and_then(crate::device_link::code_device_address),
+        _ => None,
+    };
+}
+
 pub fn upsert(r: &mut RosterFile, d: FleetDevice) {
     r.devices.retain(|x| x.id != d.id);
     r.devices.push(d);
@@ -352,28 +369,27 @@ fn answer(line: &str, peer_ip: Option<String>, ctx: &PairCtx) -> JoinReply {
         Ok(x) => x,
         Err(e) => return JoinReply::refuse(e),
     };
-    let device_link = match (&ctx.link_hook, req.device_link.as_deref()) {
-        (Some(hook), code) => Some(hook(code)).filter(|r| *r != PairedLink::None),
-        (None, _) => None,
+    let mut dev = FleetDevice {
+        id: req.device_id.clone(),
+        label: req.label.trim().to_string(),
+        tier: req.tier.clone(),
+        role: role_for(req.tier.as_deref()).to_string(),
+        addr: peer_ip,
+        paired_at: now_secs(),
+        via: PairVia::Issued,
+        device_link: None,
+        code: Some(confirmation_code(
+            &claim.nonce,
+            &claim.issuer_pub,
+            &req.device_id,
+        )),
+        device_address: None,
     };
-    upsert(
-        &mut roster,
-        FleetDevice {
-            id: req.device_id.clone(),
-            label: req.label.trim().to_string(),
-            tier: req.tier.clone(),
-            role: role_for(req.tier.as_deref()).to_string(),
-            addr: peer_ip,
-            paired_at: now_secs(),
-            via: PairVia::Issued,
-            device_link,
-            code: Some(confirmation_code(
-                &claim.nonce,
-                &claim.issuer_pub,
-                &req.device_id,
-            )),
-        },
-    );
+    if let Some(hook) = &ctx.link_hook {
+        let code = req.device_link.as_deref();
+        record_paired_link(&mut dev, hook(code), code);
+    }
+    upsert(&mut roster, dev);
     // The roster file lives beside the issuer's; keep its own id/label.
     roster.device_id = me.device_id.clone();
     let _ = save_roster(&ctx.roster_path, &roster);
@@ -522,6 +538,7 @@ pub fn join_link_with(
                         via: PairVia::Joined,
                         device_link: None,
                         code: Some(code),
+                        device_address: None,
                     },
                     peer_link_code,
                 });
@@ -1310,7 +1327,7 @@ pub fn fleet_pair_join_sync(app: tauri::AppHandle, link: String) -> Result<JoinR
     let res = res.map(|mut o| {
         // HUP-S8.1: the issuer's link (if it is one of this member's devices) is verified + stored.
         let r = crate::device_link::store_paired_code(&app, o.peer_link_code.as_deref());
-        o.device.device_link = Some(r).filter(|r| *r != PairedLink::None);
+        record_paired_link(&mut o.device, r, o.peer_link_code.as_deref());
         o
     });
     if let Ok(o) = &res {

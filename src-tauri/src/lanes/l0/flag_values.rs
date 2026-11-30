@@ -196,4 +196,5 @@ release_values! {
     TRANSPORT_SIGNED_OFF = crate::cluster_mesh::TRANSPORT_SIGNED_OFF;
     MULTI_GROUP_DAEMON = crate::cluster_mesh::MULTI_GROUP_DAEMON;
     CONNECTIONS_V2 = crate::connections::oauth_client::CONNECTIONS_V2;
+    MCP_REMOTE_AUTH = crate::connections::mcp_auth::MCP_REMOTE_AUTH;
 }

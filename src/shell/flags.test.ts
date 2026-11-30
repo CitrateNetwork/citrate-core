@@ -51,7 +51,17 @@ describe("flags.gen.ts", () => {
     expect(flag("TRANSPORT_SIGNED_OFF")).toBe(false);
     expect(flag("MULTI_GROUP_DAEMON")).toBe(true);
     expect(flag("CONNECTIONS_V2")).toBe(false);
+    expect(flag("MCP_REMOTE_AUTH")).toBe(false);
     expect(flag("PQC_CLAIMS_ALLOWED")).toBe(false);
+    expect(flag("MODELS_LOCAL_VISION")).toBe(false);
+  });
+
+  it("MODELS_LOCAL_VISION is a table-only L5 flag, off until L5 flips its own row", () => {
+    // L5-WP07 (L5_MODELS_MULTIMODAL_LORA 4, risk/rollback flag models.local_vision): the Local
+    // model card's "Add image understanding" row reads flag(). Off by default (Rule 1: images in
+    // chat wait on L1-REQ-1), no sign-off, and no Rust const reads it.
+    const row = JSON.parse(read(TABLE)).flags.find((r: { id: string }) => r.id === "MODELS_LOCAL_VISION");
+    expect(row).toEqual({ id: "MODELS_LOCAL_VISION", lane: "L5", where: TABLE, default: false, signoff: "none" });
   });
 
   it("flag() reads an id the table does not hold as off", () => {

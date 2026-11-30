@@ -105,11 +105,18 @@ describe("L4 characterization: the Hermes chat pane", () => {
     // Copy, Retry, Retry with another model and Branch from here are in the page for a finished
     // reply, with no hover or focus needed to reveal them.
     for (const l of ["Copy", "Retry", "Retry with another model", "Branch from here"]) expect(labels).toContain(l);
+    // L4-WP15 replaced this pin with a stricter one (AR-E6.2): the actions are in the page, in the
+    // quiet .chat-actions row (opacity only, shown on hover, keyboard focus and touch screens, never
+    // out of the tab order); the name is kept as the test id (ci/characterization.d/l4.json "replaced").
     const row = reply.querySelector("[data-testid=msg-retry]")!.parentElement as HTMLElement;
+    expect(row.classList.contains("chat-actions")).toBe(true);
     expect(row.style.display).toBe("flex");
-    expect(row.style.opacity).toBe("");
     expect(row.style.visibility).toBe("");
     expect(row.hidden).toBe(false);
+    const css = readFileSync(join(__dirname, "chatBubbles.css"), "utf8");
+    expect(css).toMatch(/\.chat-msg-agent:focus-within \.chat-actions/);
+    expect(css).toMatch(/@media \(hover: none\) \{\s*\.chat-actions \{[^}]*opacity: 1/);
+    expect(css.match(/\.chat-actions \{[^}]*\}/)?.[0]).not.toMatch(/display: none|visibility: hidden/);
     // The member's own message keeps Edit and Copy.
     const mine = Array.from(qa("msg-you")[0].querySelectorAll("button")).map((b) => b.textContent);
     expect(mine).toEqual(["Edit", "Copy"]);
@@ -123,14 +130,22 @@ describe("L4 characterization: the Hermes chat pane", () => {
     expect(q("msg-branch")).toBeNull();
   });
 
+  // L4-WP16 replaced this pin with a stricter one (AR-E6.3): a finished run now starts collapsed to
+  // its quiet line, and opening it shows every step; the name is kept as the test id
+  // (ci/characterization.d/l4.json "replaced").
   it("char_run_timeline_open_by_default_after_end", () => {
     store.setState({ chatMsgs: [you("Network status"), agent({ text: "Your node is synced.", run: doneRun() })] });
     render();
     const toggle = q("run-toggle")!;
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(toggle.textContent).toBe("Show steps");
+    expect(host.querySelector('ol[aria-label="Steps"]')).toBeNull();
+    expect(q("run-summary")?.textContent).toMatch(/^4 steps · /);
+    expect(q("run-stop")).toBeNull();
+    act(() => toggle.click());
     expect(toggle.getAttribute("aria-expanded")).toBe("true");
     expect(toggle.textContent).toBe("Hide steps");
     expect(qa("run-step")).toHaveLength(4);
-    expect(q("run-stop")).toBeNull();
   });
 
   // L4-WP12 made this pin stricter: a bare http(s) URL is now one link, bounded exactly (no trailing

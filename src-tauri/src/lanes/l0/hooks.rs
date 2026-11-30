@@ -11,7 +11,8 @@
 //! - `on_exit` after the existing sidecar teardown, on `ExitRequested` and again on `Exit`, so
 //!   it must be safe to run twice.
 //!
-//! Each is a registration point and does nothing until L0 adds work here (Rule 1).
+//! L0's work here: V60 SVC-1 manages the link to the background service in `setup` and decides it
+//! once at start (`svc::attach_at_start`).
 
 use tauri::{App, AppHandle, Builder, Runtime};
 
@@ -21,7 +22,12 @@ pub(crate) fn plugins<R: Runtime>(builder: Builder<R>) -> Builder<R> {
 }
 
 /// L0's start-up step. An error aborts start-up; `lanes::setup_all` names this lane in it.
-pub(crate) fn setup<R: Runtime>(_app: &App<R>) -> Result<(), Box<dyn std::error::Error>> {
+pub(crate) fn setup<R: Runtime>(app: &App<R>) -> Result<(), Box<dyn std::error::Error>> {
+    use tauri::Manager;
+    // V60 SVC-1: the link to the background service. While it answers, the node and kubo
+    // commands go to it and the in-process supervisors stay idle; otherwise in-process.
+    app.manage(super::svc::build_link_state(app.handle()));
+    super::svc::attach_at_start(app.handle().clone());
     Ok(())
 }
 

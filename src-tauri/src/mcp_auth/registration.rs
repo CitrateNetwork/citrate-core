@@ -45,6 +45,12 @@ pub(crate) struct FixedClient {
     /// Endpoints for an issuer that publishes no RFC 8414 metadata. `None` when the issuer
     /// publishes its metadata.
     pub static_endpoints: Option<(&'static str, &'static str)>,
+    /// The scopes this client asks for, when narrower than the server's list, and how the
+    /// provider joins them in the `scope` parameter. `None`: the discovered scopes, space-joined.
+    pub scopes: Option<(&'static [&'static str], &'static str)>,
+    /// The host of the provider's authorization endpoint when it is not the issuer's host (the
+    /// browser is opened only on the issuer's host or this one; `flow::check_browser_url`).
+    pub authorize_host: Option<&'static str>,
     /// The provider's own MCP servers: their published PRM `resource`. The row serves a
     /// discovered resource only when one of these covers it ([`resource_covers`]). Without this
     /// a hostile MCP server could name the provider's issuer as its authorization server and get
@@ -81,6 +87,8 @@ pub(crate) const FIXED_CLIENTS: &[FixedClient] = &[
             "https://github.com/login/oauth/authorize",
             "https://github.com/login/oauth/access_token",
         )),
+        scopes: None,
+        authorize_host: None,
         // The GitHub MCP server's PRM `resource` (provider matrix 2026-11-28).
         resources: &["https://api.githubcopilot.com/mcp"],
     },
@@ -93,6 +101,19 @@ pub(crate) const FIXED_CLIENTS: &[FixedClient] = &[
         redirect_uri: crate::connections::HOSTED_REDIRECT_URI,
         reason: None,
         static_endpoints: None,
+        // Slack's v2_user authorize takes the user scopes in `scope`, comma-joined, and rejects
+        // `user_scope` (lead's live check 2026-11-28T06:18Z; docs.slack.dev installing-with-oauth).
+        scopes: Some((
+            &[
+                "search:read.public",
+                "channels:read",
+                "channels:history",
+                "users:read",
+            ],
+            ",",
+        )),
+        // Slack's MCP issuer is mcp.slack.com; its authorize page is on slack.com.
+        authorize_host: Some("slack.com"),
         // The Slack MCP server's PRM `resource` (provider matrix 2026-11-28).
         resources: &["https://mcp.slack.com"],
     },
@@ -109,6 +130,8 @@ pub(crate) const FIXED_CLIENTS: &[FixedClient] = &[
              client; it offers CIMD, which is used",
         ),
         static_endpoints: None,
+        scopes: None,
+        authorize_host: None,
         // The Notion MCP server's PRM `resource` (provider matrix 2026-11-28).
         resources: &["https://mcp.notion.com/mcp"],
     },

@@ -2180,3 +2180,118 @@ fn the_node_spec_carries_the_cpu_cap_set_before_start() {
     mgr.set_cpu_cap(100);
     assert_eq!(threads(&mgr.build_spec()), None);
 }
+
+// ---------------------------------------------------------------------------
+// V60 SVC-1 review: one owner of the node (M1) and a coinbase that can be cleared (M2)
+// ---------------------------------------------------------------------------
+
+/// M1: a stop followed by a start (arming, disarming, a liveness restart) keeps the owner lock,
+/// so no other process can start a node in the gap; only `release_owner` gives it up.
+#[cfg(unix)]
+#[test]
+fn a_restart_keeps_the_node_owner_lock_and_only_release_gives_it_up() {
+    let owner = tmp_dir("owner-lock").join("svc").join("node.owner");
+    let (a, _fa, _da) = stub_manager("owner-a");
+    let a = a.with_owner_lock(owner.clone());
+    let (b, _fb, _db) = stub_manager("owner-b");
+    let b = b.with_owner_lock(owner.clone());
+    a.start().expect("the first owner starts");
+    assert!(a.owns_node());
+    match b.start() {
+        Err(NodeError::Owner(crate::lanes::l0::node_owner::OwnerError::HeldElsewhere)) => {}
+        other => panic!("a second owner started: {other:?}"),
+    }
+    assert!(b.supervisor_slot().lock().unwrap().is_none());
+    a.stop();
+    assert!(b.start().is_err(), "a stop alone keeps ownership");
+    a.release_owner();
+    assert!(!a.owns_node());
+    b.start().expect("the next owner starts once it is released");
+    b.release_owner();
+}
+
+/// M2: clearing the coinbase disarms the producer and the next spawn is a plain follower.
+#[test]
+fn clear_coinbase_disarms_and_the_next_spawn_follows() {
+    let (m, _f, _d) = stub_manager("clear-cb");
+    m.set_coinbase("0x00000000000000000000000000000000000000ab".into());
+    m.arm_mining();
+    assert!(m.build_spec().args.iter().any(|a| a == "--mine"));
+    m.clear_coinbase();
+    assert!(!m.is_mining_armed());
+    assert_eq!(m.coinbase(), None);
+    let args = m.build_spec().args;
+    assert!(!args.iter().any(|a| a == "--mine" || a == "--coinbase"), "{args:?}");
+    // Idempotent.
+    m.clear_coinbase();
+    assert_eq!(m.coinbase(), None);
+}
+
+/// Consensus review P1-1: a stop that is not the arm/disarm respawn (a member Stop, a release, a
+/// drain) disarms the producer, so the next start spawns a follower and only the mining gate arms
+/// it again. Before, a service node stopped for hours started again with `--mine`.
+#[test]
+fn a_stop_disarms_so_the_next_start_follows_until_the_gate_arms() {
+    let (m, _f, _d) = stub_manager("stop-disarms");
+    m.set_coinbase("0x00000000000000000000000000000000000000ab".into());
+    m.start().expect("starts");
+    m.arm_mining();
+    assert!(m.is_mining_armed(), "the arm respawn arms a running node");
+    assert!(m.build_spec().args.iter().any(|a| a == "--mine"));
+    m.stop();
+    assert!(!m.is_mining_armed(), "a stop disarms");
+    assert!(!m.build_spec().args.iter().any(|a| a == "--mine"));
+    m.start().expect("starts again");
+    assert!(
+        !m.build_spec().args.iter().any(|a| a == "--mine"),
+        "the next start is a follower"
+    );
+    // Consensus review round 2, P2: an arm set while the node was stopped never reaches a spawn.
+    // Only the arm respawn of a running node spawns `--mine`.
+    m.stop();
+    m.arm_mining();
+    m.start().expect("starts after an arm while stopped");
+    assert!(!m.is_mining_armed(), "a start is a follower whatever the flag was");
+    assert!(!m.build_spec().args.iter().any(|a| a == "--mine"));
+    m.arm_mining();
+    assert!(m.is_mining_armed(), "the arm respawn keeps the arm");
+    // A redundant start of a running, armed node does not disarm it behind its back.
+    assert!(matches!(m.start(), Err(NodeError::AlreadyRunning)));
+    assert!(m.is_mining_armed());
+    m.release_owner();
+    assert!(!m.is_mining_armed(), "a release disarms too");
+}
+
+/// Consensus review P2-1/P2-2: a manager that handed its node to the background service forgets
+/// its coinbase and arm, and refuses every start (a racing watchdog respawn or a stale command)
+/// until the app takes the node back, even while the owner lock is free.
+#[cfg(unix)]
+#[test]
+fn a_handed_off_manager_refuses_every_start_until_reclaimed() {
+    let owner = tmp_dir("handoff-lock").join("svc").join("node.owner");
+    let (m, _f, _d) = stub_manager("handoff");
+    let m = m.with_owner_lock(owner);
+    m.set_coinbase("0x00000000000000000000000000000000000000ab".into());
+    m.arm_mining();
+    m.start().expect("runs before the handover");
+    m.hand_off();
+    assert!(m.supervisor_slot().lock().unwrap().is_none());
+    assert!(!m.owns_node());
+    assert!(!m.is_mining_armed());
+    assert_eq!(m.coinbase(), None);
+    match m.start() {
+        Err(NodeError::Owner(_)) => {}
+        other => panic!("a handed-off manager started: {other:?}"),
+    }
+    // The arm/disarm respawn path is refused the same way.
+    m.set_coinbase("0x00000000000000000000000000000000000000ab".into());
+    m.arm_mining();
+    assert!(m.supervisor_slot().lock().unwrap().is_none());
+    m.reclaim();
+    m.start().expect("the app runs its node again once it takes it back");
+    assert!(
+        !m.build_spec().args.iter().any(|a| a == "--mine"),
+        "it comes back as a follower"
+    );
+    m.release_owner();
+}
