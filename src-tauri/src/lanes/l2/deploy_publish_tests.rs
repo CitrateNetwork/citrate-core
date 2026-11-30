@@ -22,6 +22,17 @@ impl PolicySource for Fixed {
     fn policy(&self, _: &str, _: u64) -> SessionPolicy {
         self.0.clone()
     }
+    /// These policies hold no envelope (Publish40204 is never an envelope class), so the
+    /// fixture refuses like the engine's default source.
+    fn consume_envelope(
+        &self,
+        _: &ActionRequest,
+        _: &str,
+        _: &SpendCaps,
+        _: u64,
+    ) -> Result<u32, String> {
+        Err("no envelope store".into())
+    }
 }
 
 struct Recorded;
