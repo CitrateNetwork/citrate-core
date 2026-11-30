@@ -28,11 +28,21 @@ const FETCH_TIMEOUT: Duration = Duration::from_secs(10);
 pub enum TermsCheck {
     NotPublished,
     #[serde(rename_all = "camelCase")]
-    Matches { url: String, sha256: String },
+    Matches {
+        url: String,
+        sha256: String,
+    },
     #[serde(rename_all = "camelCase")]
-    Mismatch { url: String, expected: String, got: String },
+    Mismatch {
+        url: String,
+        expected: String,
+        got: String,
+    },
     #[serde(rename_all = "camelCase")]
-    Unreadable { url: String, reason: String },
+    Unreadable {
+        url: String,
+        reason: String,
+    },
 }
 
 /// The one HTTP read. A trait so the decision is testable without a network.
@@ -56,7 +66,10 @@ impl TermsHttp for UreqTermsHttp {
             .call()
             .map_err(|e| format!("could not reach the terms document ({e})"))?;
         if !resp.status().is_success() {
-            return Err(format!("the terms document answered HTTP {}", resp.status().as_u16()));
+            return Err(format!(
+                "the terms document answered HTTP {}",
+                resp.status().as_u16()
+            ));
         }
         resp.body_mut()
             .with_config()
@@ -73,16 +86,59 @@ fn norm_hash(h: &str) -> String {
 
 /// Check `terms` against its pin.
 pub fn check_terms(terms: Option<&RoundTerms>, http: &dyn TermsHttp) -> TermsCheck {
-    // RED stub: links every document.
-    let _ = (http, norm_hash, MAX_TERMS_BYTES);
-    TermsCheck::Matches { url: terms.map(|t| t.url.clone()).unwrap_or_default(), sha256: String::new() }
+    let Some(t) = terms else {
+        return TermsCheck::NotPublished;
+    };
+    let url = t.url.clone();
+    let pin = norm_hash(&t.sha256);
+    if pin.len() != 64 || !pin.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return TermsCheck::Unreadable {
+            url,
+            reason: "the round's terms pin is not a SHA-256".into(),
+        };
+    }
+    if !url.starts_with("https://") {
+        return TermsCheck::Unreadable {
+            url,
+            reason: "the terms document is not on an https address".into(),
+        };
+    }
+    let body = match http.get_terms(&url) {
+        Ok(b) => b,
+        Err(reason) => return TermsCheck::Unreadable { url, reason },
+    };
+    if body.len() > MAX_TERMS_BYTES {
+        return TermsCheck::Unreadable {
+            url,
+            reason: format!(
+                "the terms document is larger than {} MiB",
+                MAX_TERMS_BYTES / (1024 * 1024)
+            ),
+        };
+    }
+    let got = hex::encode(Sha256::digest(&body));
+    if got == pin {
+        TermsCheck::Matches {
+            url,
+            sha256: format!("0x{pin}"),
+        }
+    } else {
+        TermsCheck::Mismatch {
+            url,
+            expected: format!("0x{pin}"),
+            got: format!("0x{got}"),
+        }
+    }
 }
 
 /// **fl_together_terms**: whether round `round_id`'s published terms match their pin. Data
 /// source: a fresh read of the network coordinator's signed round list (`fl_together`), then the
 /// terms document over HTTPS.
 #[tauri::command]
-pub async fn fl_together_terms(app: tauri::AppHandle, round_id: String) -> Result<TermsCheck, String> {
+pub async fn fl_together_terms(
+    app: tauri::AppHandle,
+    round_id: String,
+) -> Result<TermsCheck, String> {
     let rounds = crate::lanes::l8::fl_together::fl_together_rounds(app).await?;
     tauri::async_runtime::spawn_blocking(move || {
         let crate::lanes::l8::fl_together::TogetherRounds::Listed { rounds, .. } = rounds else {
