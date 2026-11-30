@@ -18,6 +18,7 @@ import type { Group, GroupMember } from "../../bridge/domains";
 
 const ME = "0x1111111111111111111111111111111111111111";
 const ANA = "0x2222222222222222222222222222222222222222";
+const BEA = "0x3333333333333333333333333333333333333333";
 const ROSTER: GroupMember[] = [
   { address: ME, role: "owner" },
   { address: ANA, role: "member" },
@@ -79,15 +80,20 @@ describe("Groups › Members: the People navigator honesty rules (L3-WP12 port)"
 
     await act(async () => root.unmount());
     root = createRoot(host);
+    // As a plain member: no manage action on anyone, the owner or a fellow member. BEA's row is the
+    // one a "manage actions for everyone" mutant would light up (an owner row has none either way).
     const asMember: GroupMember[] = [
       { address: ANA, role: "owner" },
       { address: ME, role: "member" },
+      { address: BEA, role: "member" },
     ];
     seat([{ ...GROUP, owner: ANA, members: asMember }], asMember);
     await render();
-    const other = row(ANA);
-    expect(other).not.toBeNull();
-    expect(buttons(other as HTMLTableRowElement)).toEqual([]);
+    for (const addr of [ANA, BEA]) {
+      const other = row(addr);
+      expect(other).not.toBeNull();
+      expect(buttons(other as HTMLTableRowElement)).toEqual([]);
+    }
   });
 
   it("shows no role before the roster loads, never a fabricated one", async () => {
