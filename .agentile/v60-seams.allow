@@ -80,6 +80,11 @@ l0-wp10d fixtures/pqc/groups-history-v2/README.md
 l0-wp10d fixtures/pqc/groups-history-v2/g-c9a1f00d5eed0b0e6a7a11ce0f0fa11d5ea1ed0ff1ce0b1e55ed0dea1bead0c5.sealed
 l0-wp10d fixtures/pqc/groups-history-v2/keyring-record.hex
 l0-wp10d fixtures/pqc/groups-history-v2/x-wing-public-key.sha256
+# L0-WP01t HIC-2 envelope kinds in the outbox validator (seam for L2-WP05, #1155 on main): the L2 test that
+# pins "the outbox refuses the envelope kinds" flips to assert the recorded grant and revoke (ADR
+# 2026-11-30 envelope-kinds-test-superseded), and the store's module doc stops saying they are refused.
+l0-wp01t src-tauri/src/lanes/l2/hic/envelope_store_tests.rs
+l0-wp01t src-tauri/src/lanes/l2/hic/envelope_store.rs
 
 # L0-WP10c dependency intake for L3-WP13/WP16 (lanes/L0_INTEGRATION_SEAMS.md 5, L0-WP10): taking in
 # tauri-plugin-notification and the tray features changes what the L3-NOTIFY characterization pins
@@ -275,6 +280,16 @@ l0-wp07g src/shell/launch/l7.ts
 l0-wp07g src/shell/launch/l8.ts
 l0-wp07g src/shell/launch/l9.ts
 
+# L0-WP10o grant_status supply scale for lanes L4+L3 (TOK1B X8, SALT SUPPLY SCALE owner rule
+# 2026-11-30; L4+L3 lead request 2026-11-30T04:37Z, reference branch feat/v60-l4-grant-scale
+# @3c02e76f): the grant settles against VALIDATOR_STAKE_REQUIREMENT() as read, never a held 32,000.
+# grant_status.rs, grantReads.ts, store.ts and sim/index.ts are L0's; L3's GrantStatus type gains
+# stakeRequirementWei, L3's onboarding shows the read grant, and two L3 tests take the fixture.
+l0-wp10o src/bridge/domains/membership.ts
+l0-wp10o src/shell/actions/l3/onboarding.ts
+l0-wp10o src/shell/actions/l3/membershipBanner.store.test.ts
+l0-wp10o src/onboarding/checkoutInFlight.test.tsx
+
 # L0-WP10n: L7-WP12 (#1287, PQ pairing session) carried as an L0 seam with the K6 wallet-key row
 # (kit/src/wallet_tests.rs, L0's): fleet_pairing.rs .sign( 2 -> 3 must land with the third call.
 l0-wp10n src-tauri/src/fleet.rs
@@ -284,3 +299,20 @@ l0-wp10n src-tauri/src/fleet_tests.rs
 l0-wp10n src-tauri/src/net/mod.rs
 l0-wp10n src-tauri/src/net/pq_pair.rs
 l0-wp10n src-tauri/src/net/pq_pair_tests.rs
+
+# L0-WP10l: L4-WP18f #1170 seam part 2 (media sent with a chat message; LEAD DECISION 2026-11-30: approved
+# for turn.ts, the model receives the media's kind and size only, never the file name or path, which
+# counts as L1's consent). L4's commits are unchanged (feat/v60-l4-wp18f-media-send @30a5f048).
+l0-wp10l src/components/mediaFit.ts
+l0-wp10l src/shell/actions/l1/turn.ts
+
+# L0-WP10s: L7-WP12b (#1331, the 32-byte pairing link secret; hellos only for an open link) carried as
+# an L0 seam with the K6 wallet-key row (kit/src/wallet_tests.rs, L0's): fleet_pairing.rs .sign( 3 -> 4
+# (PairIssuer::link_secret signs "citrate/fleet-pair-secret/v2 " || nonce with the pairing key, never the
+# wallet key) must land with the fourth call. L7's commits are unchanged (seam/l7-wp12b-k6-link-secret).
+l0-wp10s src-tauri/src/fleet.rs
+l0-wp10s src-tauri/src/fleet_pairing.rs
+l0-wp10s src-tauri/src/fleet_pairing_tests.rs
+l0-wp10s src-tauri/src/fleet_tests.rs
+l0-wp10s src-tauri/src/net/pq_pair.rs
+l0-wp10s src-tauri/src/net/pq_pair_tests.rs

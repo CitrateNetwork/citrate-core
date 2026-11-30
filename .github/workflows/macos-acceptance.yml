@@ -12,6 +12,12 @@
 # - workflow_call with dmg_artifact (LQ-WP15, 2026-11-30): release.yml's acceptance-macos job hands
 #   in the artifact its signed macOS job uploaded in the same run (citrate-core-macos-arm64-<tag>);
 #   the DMG is checked against that artifact's SHA256SUMS-macos and accepted in full mode.
+# - workflow_call with dmg_artifact + unsigned_smoke (LQ-WP15, lead decision 2026-11-30): a release.yml
+#   DRY run hands in its UNSIGNED DMG (citrate-core-macos-arm64-unsigned-<tag>) for the harness's
+#   --unsigned-smoke (launch, node RPC, sidecars, restart, quit, reap, uninstall; signing,
+#   Gatekeeper and notarization reported as skip). Pre-release CI only: no signing secret, no
+#   environment, never G1 evidence and NOT the release check. The signed full run stays the gate.
+#   The smoke and the unsigned artifact go together (a step below refuses any other pairing).
 name: macos-acceptance
 
 on:
@@ -21,6 +27,11 @@ on:
         description: "Name of this run's workflow artifact holding Citrate-Core_<version>_aarch64.dmg and SHA256SUMS-macos"
         type: string
         required: true
+      unsigned_smoke:
+        description: "UNSIGNED SMOKE of a dry-run DMG (citrate-core-macos-arm64-unsigned-<tag>); not the release check"
+        type: boolean
+        required: false
+        default: false
   pull_request:
     paths:
       - scripts/ci/macos-acceptance.mjs
@@ -87,7 +98,7 @@ jobs:
           if-no-files-found: ignore
 
   dmg:
-    name: acceptance of a DMG (${{ inputs.mode || 'full' }})
+    name: ${{ inputs.unsigned_smoke == true && 'UNSIGNED SMOKE of a dry-run DMG (not the release check)' || format('acceptance of a DMG ({0})', inputs.mode || 'full') }}
     if: ${{ (github.event_name == 'workflow_dispatch' && inputs.dmg_url != '' && inputs.dmg_url != null) || (inputs.dmg_artifact != '' && inputs.dmg_artifact != null) }}
     needs: self-test
     runs-on: macos-15
@@ -105,6 +116,33 @@ jobs:
         with:
           name: ${{ inputs.dmg_artifact }}
           path: ${{ runner.temp }}/art
+      # The smoke runs on the unsigned dry-run artifact and only there; a signed release artifact is
+      # never accepted in smoke mode, and an unsigned one is never handed to full mode.
+      - name: Smoke mode and artifact agree (unsigned smoke only on the unsigned dry-run DMG)
+        env:
+          DMG_ARTIFACT: ${{ inputs.dmg_artifact }}
+          UNSIGNED_SMOKE: ${{ inputs.unsigned_smoke == true && '1' || '' }}
+        run: |
+          set -euo pipefail
+          case "${DMG_ARTIFACT:-}" in
+            citrate-core-macos-arm64-unsigned-*) unsigned_art=1 ;;
+            *) unsigned_art="" ;;
+          esac
+          if [ -n "$UNSIGNED_SMOKE" ] && [ -z "$unsigned_art" ]; then
+            echo "::error::unsigned_smoke is only for a dry run's citrate-core-macos-arm64-unsigned-<tag> artifact (got '${DMG_ARTIFACT:-none}')"; exit 1
+          fi
+          if [ -z "$UNSIGNED_SMOKE" ] && [ -n "$unsigned_art" ]; then
+            echo "::error::$DMG_ARTIFACT is an unsigned dry-run DMG: it gets the unsigned smoke, never full acceptance"; exit 1
+          fi
+          if [ -n "$UNSIGNED_SMOKE" ]; then
+            {
+              echo "### macOS UNSIGNED SMOKE (not the release check)"
+              echo
+              echo "The DMG of a release.yml dry run, built unsigned. Launch, node RPC, sidecars, restart, quit, reap and uninstall"
+              echo "are checked; Developer ID, Gatekeeper and notarization are not. The best result is pass-unsigned-smoke, never"
+              echo "G1 evidence. The release check is the signed full run of a release run's DMG (job acceptance-macos)."
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
       - name: The DMG is the one the build recorded (SHA256SUMS-macos)
         if: ${{ inputs.dmg_artifact != '' && inputs.dmg_artifact != null }}
         run: |
@@ -158,16 +196,19 @@ jobs:
         env:
           CITRATE_MACOS_ACCEPTANCE_TEST_MACHINE: "1"
           ACC_MODE: ${{ inputs.mode || 'full' }}
+          UNSIGNED_SMOKE: ${{ inputs.unsigned_smoke == true && '1' || '' }}
         run: |
           set -euo pipefail
           DMG_SHA256="$(cat "$RUNNER_TEMP/dl/Citrate.dmg.sha256")"
+          smoke=()
+          [ -n "$UNSIGNED_SMOKE" ] && smoke=(--unsigned-smoke)
           node scripts/ci/macos-acceptance.mjs --dmg "$RUNNER_TEMP/dl/Citrate.dmg" --sha256 "$DMG_SHA256" \
-            --mode "$ACC_MODE" --pinned-dir "$RUNNER_TEMP/pinned" \
+            --mode "$ACC_MODE" ${smoke[@]+"${smoke[@]}"} --pinned-dir "$RUNNER_TEMP/pinned" \
             --work "$RUNNER_TEMP/macacc" --log-dir "$RUNNER_TEMP/macacc-logs" --out "$RUNNER_TEMP/macacc-logs/verdict.json"
       - name: Logs
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: macos-acceptance-dmg-logs
+          name: ${{ inputs.unsigned_smoke == true && 'macos-acceptance-unsigned-smoke-logs' || 'macos-acceptance-dmg-logs' }}
           path: ${{ runner.temp }}/macacc-logs
           if-no-files-found: ignore

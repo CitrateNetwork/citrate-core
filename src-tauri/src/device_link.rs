@@ -370,7 +370,7 @@ impl DeviceLinkStore {
             .map_err(|e| format!("saving the device link store: {}", e.kind()))
     }
 
-    fn is_revoked(&self, member: &str, device: &str) -> bool {
+    pub(crate) fn is_revoked(&self, member: &str, device: &str) -> bool {
         self.revocations
             .iter()
             .any(|r| r.member == member && r.device == device)
@@ -720,6 +720,13 @@ pub(crate) fn own_link_code(app: &tauri::AppHandle) -> Option<String> {
     let store = DeviceLinkStore::load(&store_path(app).ok()?).ok()?;
     let link = store.active_link(&member.address, &device)?;
     serde_json::to_string(link).ok()
+}
+
+/// This machine's device address, if it has a device key. Read-only: never mints a key. Blocking
+/// (keyring): call off the main thread.
+pub(crate) fn this_device_address() -> Option<String> {
+    let seed = this_device_seed(false).ok()??;
+    crate::comms::address_from_secret_hex(&seed).ok()
 }
 
 /// Store a link code received while pairing (see [`import_paired_code`]). Blocking.

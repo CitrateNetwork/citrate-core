@@ -30,6 +30,12 @@ export interface MediaDomain {
    *  Hugging Face at the pinned commit, verify it against the pin, and restart a running
    *  llama-server with it. Resolves with the new status. */
   companionDownload(): Promise<CompanionStatus>;
+  /** L5-WP06 `model_capabilities_list`: what every reachable model can do. Data source: core's
+   *  derivation over the local GGUF headers, the served model (`ServeState`), the connected
+   *  providers' models (`providers_status` + the pinned vendor table) and the ModelRegistry read. */
+  capabilitiesList(): Promise<ModelCapabilities[]>;
+  /** L5-WP06 `model_capabilities_get`: one model's record; an unknown id is an error. */
+  capabilitiesGet(id: string): Promise<ModelCapabilities>;
   /** L5-WP11b `voice_status`: voice input as this device can do it now. Data source: the member's
    *  `voice/settings.json`, the bundled whisper-server, the pinned whisper model's verify record and
    *  bytes, and the chat route (Local model only never sends speech to a provider). */
@@ -82,6 +88,38 @@ export interface VoiceStatus {
   asksEachTime: boolean;
   maxUtteranceSecs: number;
 }
+
+/** L5-WP06: the frozen v1 capability record (Rust `lanes::l5::model_caps::ModelCapabilities`). */
+export type CapName = "text" | "vision" | "audioIn" | "audioOut" | "imageGen" | "tools" | "reasoning";
+export type CapState = "yes" | "no" | "unknown";
+export interface CapNeed {
+  cap: CapName;
+  action: "download_companion" | "install_component" | "connect_key" | "accept_license";
+  bytes?: number | null;
+  label: string;
+}
+export interface CapEvidence {
+  source: string;
+  detail: string;
+  asOfMs: number;
+  url?: string | null;
+}
+export interface ModelCapabilities {
+  schema: number;
+  id: string;
+  origin: "local" | "catalog" | "cloud" | "registry" | "store";
+  caps: Record<CapName, CapState>;
+  usable: Record<CapName, boolean>;
+  needs: CapNeed[];
+  context: { trainedTokens: number | null; servedTokens: number | null };
+  license: RepoLicense;
+  evidence: Partial<Record<string, CapEvidence[]>>;
+}
+
+/** L5-WP06: the event name core emits when capability records may have changed (a model switch,
+ *  a companion); Rust `model_caps_ipc::CAPS_CHANGED_EVENT`. A type, since this file declares
+ *  types only (L0-WP05). */
+export type CapsChangedEvent = "model://capabilities-changed";
 
 /** L5-WP04: the download preflight (Rust `model_catalog::DownloadPreflight`). */
 export interface DownloadPreflight {

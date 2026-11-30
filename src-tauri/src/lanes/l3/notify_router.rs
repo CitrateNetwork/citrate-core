@@ -6,10 +6,11 @@
 //!   agent's words for Citrate's. The text is plain and capped (`notify::plain_text`).
 //! - **Agent routes only.** An agent may open `agent/...` or `inbox`, nothing else (no wallet, no
 //!   settings, no waiting list). Its category is always `AgentPing`: only core posts waiting items.
-//! - **Quiet hours** (the member's, in local time) hold the ping for the inbox; a held ping does not
-//!   use the hour's allowance.
+//! - **Quiet hours** (the member's, in local time) hold the ping for the inbox; a held ping uses the
+//!   hour's allowance like any other, so quiet hours never lift the limit (review, #1383).
 //! - **A sliding hour per agent** of `agent_pings_per_hour` (default 4, at most 12). Extra tries
-//!   become one inbox line: "Your agent tried to notify you N more times".
+//!   become one inbox line: "Your agent tried to notify you N more times". Agent pings the member
+//!   turned off reach nothing, not even the inbox.
 //!
 //! Waiting items (a Signature Ceremony or an agent permission request) are never limited, and they
 //! coalesce: one notification when the waiting set gains an item, naming only how many wait.
@@ -190,7 +191,8 @@ fn agent_request(
 }
 
 /// Route one agent ping at `now_ms` (local offset `offset_secs`). Order: the request's rules, the
-/// member's choices, quiet hours, the agent's hour, then permission and focus (`notify::decide`).
+/// member's choices (off: nothing at all), the agent's hour, quiet hours, then permission and focus
+/// (`notify::decide`).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn agent_ping_at(
     prefs: &NotifyPrefs,
@@ -217,12 +219,19 @@ pub(crate) fn agent_ping_at(
         .get(&NotifyCategory::AgentPing)
         .copied()
         .unwrap_or(true);
-    let outcome = if !prefs.enabled || !category_on {
-        NotifyOutcome::CategoryOff
+    // Agent pings the member turned off reach nothing, not even the inbox (review, #1383).
+    if !prefs.enabled || !category_on {
+        return Routed {
+            outcome: NotifyOutcome::CategoryOff,
+            request: None,
+        };
+    }
+    // The hourly limit is taken for every other well-formed call before quiet hours are read, so
+    // quiet hours never lift it: each held ping is an inbox item too (review, #1383).
+    let outcome = if !limiter.take(agent_id, prefs.agent_pings_per_hour, now_ms) {
+        NotifyOutcome::RateLimited
     } else if in_quiet_hours(&prefs.quiet_hours, local_minute(now_ms, offset_secs)) {
         NotifyOutcome::QueuedQuietHours
-    } else if !limiter.take(agent_id, prefs.agent_pings_per_hour, now_ms) {
-        NotifyOutcome::RateLimited
     } else {
         decide(prefs, permission, window_focused, &req)
     };

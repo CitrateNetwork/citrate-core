@@ -24,6 +24,13 @@ export function simMedia(_host: SimHost): MediaDomain {
     async companionDownload() {
       throw new Unavailable("media", "companionDownload", "image understanding for the local model needs the desktop app");
     },
+    async capabilitiesList() {
+      // The preview reaches no model: an honest empty list (L5 section 3.1), never an invented one.
+      return [];
+    },
+    async capabilitiesGet(id: string) {
+      throw new Unavailable("media", "capabilitiesGet", `no model with id '${id}' is reachable in the web preview`);
+    },
     async voiceStatus() {
       // No microphone or speech engine in the web preview: an honest refusal, never a made-up state.
       throw new Unavailable("media", "voiceStatus", "voice input needs the desktop app");
