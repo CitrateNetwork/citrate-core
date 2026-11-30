@@ -7,7 +7,8 @@
     "2026-10-04 (HUP-S11.0, pending owner sign-off): the macOS rows a local 0.5.0-line bundle-lite build pushed over budget were re-set from that build: installer and updater = measured + about 5%, rounded up to the next 5 MB; components = measured + 10%, rounded up to the next MB. See release/README.md.",
     "2026-10-04 (L14 release prep, pending owner sign-off): measuredBytes/measured record a re-measurement after the llama prune and the Hermes strip; maxBytes and baselineBytes (what each budget was set from) are unchanged. See release/README.md.",
     "Raising a budget is a reviewed change: say why in the PR and update baselineBytes when a new release ships.",
-    "2026-10-06 (owner decision): the macOS bundle ships the BGE embedding GGUF (~219 MB, Hermes keyed embedding retrieval on every OS) and the embedded knowledge corpus. Raised: dmg 700 MB, app.tar.gz 710 MB, app 1.2 GB, resources/models 725 MB, resources/knowledge-corpus 250 MB. Re-measure at the v0.5.0 build (D2), record measuredBytes, then tighten."
+    "2026-10-06 (owner decision): the macOS bundle ships the BGE embedding GGUF (~219 MB, Hermes keyed embedding retrieval on every OS) and the embedded knowledge corpus. Raised: dmg 700 MB, app.tar.gz 710 MB, app 1.2 GB, resources/models 725 MB, resources/knowledge-corpus 250 MB. Re-measure at the v0.5.0 build (D2), record measuredBytes, then tighten.",
+    "2026-11-30 (LQ-WP16, pending owner sign-off): the shipped 0.5.9 app was already over two rows (bin/citrate 100.4%, bin/citrate-core 122.2%), so every release.yml dry run failed its size gate. Measured from the shipped 0.5.9 updater asset (release059Bytes on every macOS row); the two over rows and the unbudgeted resources/_up_ row are re-set to that measurement + 10%, rounded up to the next MB (the component rule). baselineBytes is unchanged on every row. measured060 records the 0.6.0 dry run 46339567053. See release/README.md."
   ],
   "version": 1,
   "artifacts": {
@@ -23,7 +24,8 @@
       "baselineBytes": 435081567,
       "source": "local 0.5.0-line bundle-lite build 2026-10-04 (core hup/m2-core + this branch); budget pending owner sign-off; estimate: tar -czf of the .app (built without the updater key); v0.4.2 shipped asset was 366,205,330",
       "measuredBytes": 424350415,
-      "measured": "local bundle-lite build 2026-10-04 after the L14 prep (core hup/n7-size-licence-release-prep @ b81a39d: llama runtime pruned to llama-server's dependency closure, Hermes sidecar (runtime hup/n6-everyday-monitor @ 45fceda) strip -x, third-party notices bundled); maxBytes unchanged, budget pending owner sign-off; estimate: tar -czf of the signed .app (no updater key)"
+      "measured": "local bundle-lite build 2026-10-04 after the L14 prep (core hup/n7-size-licence-release-prep @ b81a39d: llama runtime pruned to llama-server's dependency closure, Hermes sidecar (runtime hup/n6-everyday-monitor @ 45fceda) strip -x, third-party notices bundled); maxBytes unchanged, budget pending owner sign-off; estimate: tar -czf of the signed .app (no updater key)",
+      "release059Bytes": 626028993
     },
     "linux-x86_64/appimage": {
       "maxBytes": null,
@@ -44,109 +46,139 @@
   },
   "components": {
     "macos-aarch64/bin/citrate": {
-      "maxBytes": 59000000,
+      "maxBytes": 66000000,
       "baselineBytes": 53174368,
-      "source": "local v0.4.2 build 2026-09-30"
+      "source": "local v0.4.2 build 2026-09-30",
+      "release059Bytes": 59208304,
+      "raised": "2026-11-30 LQ-WP16 (pending owner sign-off): 59,000,000 -> 66,000,000 = release059Bytes 59,208,304 + 10%, next MB. The shipped 0.5.9 node (pinned citrate-node) was 100.4% of the old budget.",
+      "measured060": "59.0 MB (0.6.0 line: release.yml dry run 46339567053 (job 141587758748, b0bd9cf6, bundle-lite, unsigned) size table; the dry run rebuilds the node on the runner)"
     },
     "macos-aarch64/bin/citrate-core": {
-      "maxBytes": 40000000,
+      "maxBytes": 54000000,
       "baselineBytes": 35851840,
       "source": "local 0.5.0-line bundle-lite build 2026-10-04 (core hup/m2-core + this branch); budget pending owner sign-off",
       "measuredBytes": 38834896,
-      "measured": "local bundle-lite build 2026-10-04 after the L14 prep (core hup/n7-size-licence-release-prep @ b81a39d: llama runtime pruned to llama-server's dependency closure, Hermes sidecar (runtime hup/n6-everyday-monitor @ 45fceda) strip -x, third-party notices bundled); maxBytes unchanged, budget pending owner sign-off; the app binary grew with the forward merge (97.1% of its budget)"
+      "measured": "local bundle-lite build 2026-10-04 after the L14 prep (core hup/n7-size-licence-release-prep @ b81a39d: llama runtime pruned to llama-server's dependency closure, Hermes sidecar (runtime hup/n6-everyday-monitor @ 45fceda) strip -x, third-party notices bundled); maxBytes unchanged, budget pending owner sign-off; the app binary grew with the forward merge (97.1% of its budget)",
+      "release059Bytes": 48888816,
+      "raised": "2026-11-30 LQ-WP16 (pending owner sign-off): 40,000,000 -> 54,000,000 = release059Bytes 48,888,816 + 10%, next MB. The app binary grew from 38.8 MB (2026-10-04) to 48.9 MB in shipped 0.5.9 (0.5.x features) and 51.9 MB on the 0.6.0 line (96% of the new budget).",
+      "measured060": "51.9 MB (0.6.0 line: release.yml dry run 46339567053 (job 141587758748, b0bd9cf6, bundle-lite, unsigned) size table)"
     },
     "macos-aarch64/bin/cluster-daemon": {
       "maxBytes": 6000000,
       "baselineBytes": 4658544,
-      "source": "local v0.4.2 build 2026-09-30"
+      "source": "local v0.4.2 build 2026-09-30",
+      "release059Bytes": 4980656
     },
     "macos-aarch64/bin/comms-member-daemon": {
       "maxBytes": 13000000,
       "baselineBytes": 11503088,
-      "source": "local v0.4.2 build 2026-09-30"
+      "source": "local v0.4.2 build 2026-09-30",
+      "release059Bytes": 11810016
     },
     "macos-aarch64/bin/hermes": {
       "maxBytes": 33000000,
       "baselineBytes": 29442128,
       "source": "hup/m2-runtime @ d10f0ee citrate-agent-sidecar, release profile, unstripped; local 0.5.0-line bundle-lite build 2026-10-04 (core hup/m2-core + this branch); budget pending owner sign-off",
       "measuredBytes": 25974928,
-      "measured": "local bundle-lite build 2026-10-04 after the L14 prep (core hup/n7-size-licence-release-prep @ b81a39d: llama runtime pruned to llama-server's dependency closure, Hermes sidecar (runtime hup/n6-everyday-monitor @ 45fceda) strip -x, third-party notices bundled); maxBytes unchanged, budget pending owner sign-off"
+      "measured": "local bundle-lite build 2026-10-04 after the L14 prep (core hup/n7-size-licence-release-prep @ b81a39d: llama runtime pruned to llama-server's dependency closure, Hermes sidecar (runtime hup/n6-everyday-monitor @ 45fceda) strip -x, third-party notices bundled); maxBytes unchanged, budget pending owner sign-off",
+      "release059Bytes": 26208096
     },
     "macos-aarch64/bin/ipfs": {
       "maxBytes": 96000000,
       "baselineBytes": 86487504,
-      "source": "local v0.4.2 build 2026-09-30"
+      "source": "local v0.4.2 build 2026-09-30",
+      "release059Bytes": 86487504
     },
     "macos-aarch64/bin/llama-server": {
       "maxBytes": 1000000,
       "baselineBytes": 51744,
-      "source": "local v0.4.2 build 2026-09-30"
+      "source": "local v0.4.2 build 2026-09-30",
+      "release059Bytes": 51744
     },
     "macos-aarch64/bin/mem-mcp": {
       "maxBytes": 20000000,
       "baselineBytes": 17488288,
-      "source": "local v0.4.2 build 2026-09-30"
+      "source": "local v0.4.2 build 2026-09-30",
+      "release059Bytes": 18165232
     },
     "macos-aarch64/bin/node-agent": {
       "maxBytes": 7000000,
       "baselineBytes": 5560176,
-      "source": "local v0.4.2 build 2026-09-30"
+      "source": "local v0.4.2 build 2026-09-30",
+      "release059Bytes": 5516000
+    },
+    "macos-aarch64/resources/_up_": {
+      "maxBytes": 1000000,
+      "baselineBytes": 83798,
+      "source": "the contract templates Tauri copies from ../templates (bundle resources ../templates/**), first reported unbudgeted 2026-10-04 at 83,798 bytes; budget = +10%, next MB (LQ-WP16 2026-11-30, pending owner sign-off)",
+      "release059Bytes": 83798,
+      "measured060": "83.8 kB (0.6.0 line: release.yml dry run 46339567053 (job 141587758748, b0bd9cf6, bundle-lite, unsigned) size table)"
     },
     "macos-aarch64/resources/capsules": {
       "maxBytes": 1000000,
       "baselineBytes": 41700,
-      "source": "local v0.4.2 build 2026-09-30"
+      "source": "local v0.4.2 build 2026-09-30",
+      "release059Bytes": 41700
     },
     "macos-aarch64/resources/docs-corpus": {
       "maxBytes": 1000000,
       "baselineBytes": 29370,
-      "source": "local v0.4.2 build 2026-09-30"
+      "source": "local v0.4.2 build 2026-09-30",
+      "release059Bytes": 29370
     },
     "macos-aarch64/resources/knowledge-corpus": {
       "maxBytes": 250000000,
       "baselineBytes": 99669598,
-      "source": "HUP-S3.1 full knowledge corpus built and staged 2026-10-02 (format 2, digest 97096683, 32,702 nodes: citrate-docs 1,688, methodology 37, refs 12,730 incl. Solady, Foundry book, Medusa and Slither docs, skills 18,247 from the 240-skill skills.lock), with BGE vectors for every node: measured 99,669,598 bytes on disk (49.4 MB corpus files, 50.2 MB vectors; the release tarball is 58,498,298 bytes); +10%, rounded up. Pushed macos-aarch64/app past its v0.4.2 budget; the app row was re-set from the measured 0.5.0-line build on 2026-10-04 (pending owner sign-off)"
+      "source": "HUP-S3.1 full knowledge corpus built and staged 2026-10-02 (format 2, digest 97096683, 32,702 nodes: citrate-docs 1,688, methodology 37, refs 12,730 incl. Solady, Foundry book, Medusa and Slither docs, skills 18,247 from the 240-skill skills.lock), with BGE vectors for every node: measured 99,669,598 bytes on disk (49.4 MB corpus files, 50.2 MB vectors; the release tarball is 58,498,298 bytes); +10%, rounded up. Pushed macos-aarch64/app past its v0.4.2 budget; the app row was re-set from the measured 0.5.0-line build on 2026-10-04 (pending owner sign-off)",
+      "release059Bytes": 99828131
     },
     "macos-aarch64/resources/licenses": {
       "maxBytes": 1000000,
       "baselineBytes": 142493,
       "source": "g3-licence third-party licence texts (src-tauri/licenses), measured 2026-10-04",
       "measuredBytes": 798515,
-      "measured": "local bundle-lite build 2026-10-04 after the L14 prep (core hup/n7-size-licence-release-prep @ b81a39d: llama runtime pruned to llama-server's dependency closure, Hermes sidecar (runtime hup/n6-everyday-monitor @ 45fceda) strip -x, third-party notices bundled); maxBytes unchanged, budget pending owner sign-off; now includes THIRD-PARTY-NOTICES.txt (656,022 bytes)"
+      "measured": "local bundle-lite build 2026-10-04 after the L14 prep (core hup/n7-size-licence-release-prep @ b81a39d: llama runtime pruned to llama-server's dependency closure, Hermes sidecar (runtime hup/n6-everyday-monitor @ 45fceda) strip -x, third-party notices bundled); maxBytes unchanged, budget pending owner sign-off; now includes THIRD-PARTY-NOTICES.txt (656,022 bytes)",
+      "release059Bytes": 889021
     },
     "macos-aarch64/resources/icon.icns": {
       "maxBytes": 1000000,
       "baselineBytes": 178076,
-      "source": "local v0.4.2 build 2026-09-30"
+      "source": "local v0.4.2 build 2026-09-30",
+      "release059Bytes": 178076
     },
     "macos-aarch64/resources/llama": {
       "maxBytes": 66000000,
       "baselineBytes": 59637533,
       "source": "local v0.4.2 build 2026-09-30",
       "measuredBytes": 25515197,
-      "measured": "local bundle-lite build 2026-10-04 after the L14 prep (core hup/n7-size-licence-release-prep @ b81a39d: llama runtime pruned to llama-server's dependency closure, Hermes sidecar (runtime hup/n6-everyday-monitor @ 45fceda) strip -x, third-party notices bundled); maxBytes unchanged, budget pending owner sign-off"
+      "measured": "local bundle-lite build 2026-10-04 after the L14 prep (core hup/n7-size-licence-release-prep @ b81a39d: llama runtime pruned to llama-server's dependency closure, Hermes sidecar (runtime hup/n6-everyday-monitor @ 45fceda) strip -x, third-party notices bundled); maxBytes unchanged, budget pending owner sign-off",
+      "release059Bytes": 23069149
     },
     "macos-aarch64/resources/models": {
       "maxBytes": 725000000,
       "baselineBytes": 438667685,
-      "source": "local v0.4.2 build 2026-09-30"
+      "source": "local v0.4.2 build 2026-09-30",
+      "release059Bytes": 658125093
     },
     "macos-aarch64/resources/skills": {
       "maxBytes": 1000000,
       "baselineBytes": 36294,
-      "source": "HUP-S3.2 Citrate's own SKILL.md skills (src-tauri/skills), measured 2026-10-01"
+      "source": "HUP-S3.2 Citrate's own SKILL.md skills (src-tauri/skills), measured 2026-10-01",
+      "release059Bytes": 61294
     },
     "macos-aarch64/resources/skills-bundle": {
       "maxBytes": 10000000,
       "baselineBytes": 8690842,
-      "source": "HUP-S3.2 reviewed third-party skills staged from skills.lock 2026-10-01 (240 skills, 1,055 files incl. skills.lock), measured; +10%, rounded up"
+      "source": "HUP-S3.2 reviewed third-party skills staged from skills.lock 2026-10-01 (240 skills, 1,055 files incl. skills.lock), measured; +10%, rounded up",
+      "release059Bytes": 8121595
     },
     "macos-aarch64/app": {
       "maxBytes": 1200000000,
       "baselineBytes": 852410676,
       "source": "local 0.5.0-line bundle-lite build 2026-10-04 (core hup/m2-core + this branch); budget pending owner sign-off",
       "measuredBytes": 818552274,
-      "measured": "local bundle-lite build 2026-10-04 after the L14 prep (core hup/n7-size-licence-release-prep @ b81a39d: llama runtime pruned to llama-server's dependency closure, Hermes sidecar (runtime hup/n6-everyday-monitor @ 45fceda) strip -x, third-party notices bundled); maxBytes unchanged, budget pending owner sign-off"
+      "measured": "local bundle-lite build 2026-10-04 after the L14 prep (core hup/n7-size-licence-release-prep @ b81a39d: llama runtime pruned to llama-server's dependency closure, Hermes sidecar (runtime hup/n6-everyday-monitor @ 45fceda) strip -x, third-party notices bundled); maxBytes unchanged, budget pending owner sign-off",
+      "release059Bytes": 1052160194
     }
   }
 }
