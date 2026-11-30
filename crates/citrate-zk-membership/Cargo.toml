@@ -33,3 +33,12 @@ ark-poly = "0.4"
 rand = "0.8"
 zeroize = { version = "1", features = ["derive"] }
 wasmi = { version = "=1.1.0", default-features = false, features = ["std", "prefer-btree-collections"] }
+
+[features]
+# Test support only (Codex review of #1534): Witness::fingerprint, a digest over a private witness,
+# exists only for the snarkjs witness vectors. Never enable it in an application build.
+test-support = []
+
+[dev-dependencies]
+# The crate's own integration tests turn on test-support; nothing else does.
+citrate-zk-membership = { path = ".", features = ["test-support"] }

@@ -66,7 +66,10 @@ impl Witness {
     }
 
     /// sha256 over every value as a 32-byte big-endian word (a test fingerprint: it equals the
-    /// snarkjs witness of the same inputs). Public by construction only for test inputs.
+    /// snarkjs witness of the same inputs). TEST SUPPORT ONLY: compiled only with the
+    /// `test-support` feature, which only this crate's own dev-dependency enables, so no
+    /// application build can publish a digest over a real (private) witness.
+    #[cfg(feature = "test-support")]
     pub fn fingerprint(&self) -> String {
         use sha2::{Digest, Sha256};
         let mut h = Sha256::new();

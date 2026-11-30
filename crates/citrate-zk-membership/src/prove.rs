@@ -251,6 +251,11 @@ fn window_bits(s: &BigInt<4>, start: usize, c: usize) -> usize {
 /// register-sized local, and the buckets, running sums and accumulator are wiped before return.
 /// ark-ec 0.4.2's msm_bigint takes the wNAF path for these curves and keeps an unwiped `Vec<i64>`
 /// of every scalar's digits (make_digits); the witness is secret, so the prover uses this instead.
+///
+/// NOT constant time (boundary for the L9 decision): which bucket a base is added to is chosen by a
+/// secret digit, so the memory access pattern, and the point-addition timing, depend on the
+/// witness. The same holds for ark's MSM and for snarkjs. The threat it leaves is a local
+/// cache/timing observer on the member's own machine during proving.
 fn msm_wiped<G: CurveGroup + Zeroize>(bases: &[G::Affine], scalars: &[BigInt<4>]) -> G {
     let n = bases.len().min(scalars.len());
     if n == 0 {
@@ -260,7 +265,8 @@ fn msm_wiped<G: CurveGroup + Zeroize>(bases: &[G::Affine], scalars: &[BigInt<4>]
     let num_bits = Fr::MODULUS_BIT_SIZE as usize;
     let windows = num_bits.div_ceil(c);
     let mut total = Zeroizing::new(G::zero());
-    let mut buckets: Zeroizing<Vec<G>> = Zeroizing::new(vec![G::zero(); (1 << c) - 1]);
+    // Bucket 0 takes the zero digits and is discarded, so there is no branch on a secret digit.
+    let mut buckets: Zeroizing<Vec<G>> = Zeroizing::new(vec![G::zero(); 1 << c]);
     for w in (0..windows).rev() {
         for _ in 0..c {
             total.double_in_place();
@@ -269,14 +275,11 @@ fn msm_wiped<G: CurveGroup + Zeroize>(bases: &[G::Affine], scalars: &[BigInt<4>]
             *b = G::zero();
         }
         for (s, base) in scalars[..n].iter().zip(&bases[..n]) {
-            let d = window_bits(s, w * c, c);
-            if d != 0 {
-                buckets[d - 1] += base;
-            }
+            buckets[window_bits(s, w * c, c)] += base;
         }
         let mut running = Zeroizing::new(G::zero());
         let mut sum = Zeroizing::new(G::zero());
-        for b in buckets.iter().rev() {
+        for b in buckets[1..].iter().rev() {
             *running += b;
             *sum += *running;
         }

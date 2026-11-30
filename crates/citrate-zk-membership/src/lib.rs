@@ -13,6 +13,13 @@
 //! - [`prove`]: the I3-4 in-app prover. [`witness`] runs the pinned circom calculator in the wasmi
 //!   interpreter, [`zkey`] reads the pinned proving key, and [`secret`] holds the secret scalar and
 //!   the witness in types that wipe themselves and never print their contents.
+//!
+//! Secret-handling boundary (Codex review of #1534; for the L9 decision): this crate wipes the
+//! storage it owns (secret scalar, witness, every polynomial and MSM scalar buffer, the blinding
+//! scalars, the wasm linear memory, pre-sized so it is never reallocated with secrets in it). It
+//! does NOT claim whole-process or constant-time handling: the wasm interpreter's own registers
+//! and value stack, stack temporaries inside ark's field and curve arithmetic, and the MSM's
+//! secret-dependent bucket selection are outside that guarantee.
 
 pub mod artifact;
 pub mod field;
