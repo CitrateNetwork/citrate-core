@@ -2,7 +2,7 @@
 // L5 adds here invokes one registered L5 command (src-tauri/src/commands/l5.rs) through
 // `./invoke`.
 import type { RepoInspection } from "../domains/modelsCatalog";
-import type { CompanionStatus, DownloadPreflight, LicenseAcceptance, MediaDomain } from "../lanes/l5";
+import type { CompanionStatus, DownloadPreflight, LicenseAcceptance, MediaDomain, ModelCapabilities } from "../lanes/l5";
 import { invoke } from "./invoke";
 
 export const tauriMedia: MediaDomain = {
@@ -21,5 +21,11 @@ export const tauriMedia: MediaDomain = {
   companionDownload() {
     // A 560 MB download plus a sha256 verify and a server restart: no invoke deadline.
     return invoke<CompanionStatus>("model_companion_download", {}, Infinity);
+  },
+  capabilitiesList() {
+    return invoke<ModelCapabilities[]>("model_capabilities_list");
+  },
+  capabilitiesGet(id) {
+    return invoke<ModelCapabilities>("model_capabilities_get", { id });
   },
 };
