@@ -134,14 +134,18 @@ pub(crate) fn probe(cli: Option<&Path>, timeout: Duration) -> WarpClient {
     else {
         return WarpClient::Unknown;
     };
-    fn drain<R: Read + Send + 'static>(r: Option<R>) -> std::thread::JoinHandle<String> {
+    // Each pipe is read on its own thread, which sends what it read once the pipe closes. The probe
+    // waits for that only until the deadline: something the CLI started may keep a pipe open.
+    fn drain<R: Read + Send + 'static>(r: Option<R>) -> std::sync::mpsc::Receiver<String> {
+        let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let mut buf = Vec::new();
             if let Some(r) = r {
                 let _ = r.take(MAX_STATUS_BYTES).read_to_end(&mut buf);
             }
-            String::from_utf8_lossy(&buf).into_owned()
-        })
+            let _ = tx.send(String::from_utf8_lossy(&buf).into_owned());
+        });
+        rx
     }
     let out_h = drain(child.stdout.take());
     let err_h = drain(child.stderr.take());
@@ -155,14 +159,16 @@ pub(crate) fn probe(cli: Option<&Path>, timeout: Duration) -> WarpClient {
             _ => {
                 let _ = child.kill();
                 let _ = child.wait();
-                // Not joined: a grandchild may still hold the pipes open, and the reader threads end
-                // when it does. The answer is Unknown either way.
+                // Not waited on: a grandchild may still hold the pipes open, and the reader threads
+                // end when it does. The answer is Unknown either way.
                 return WarpClient::Unknown;
             }
         }
     }
-    let out = out_h.join().unwrap_or_default();
-    let err = err_h.join().unwrap_or_default();
+    let left = || timeout.saturating_sub(started.elapsed());
+    let (Ok(out), Ok(err)) = (out_h.recv_timeout(left()), err_h.recv_timeout(left())) else {
+        return WarpClient::Unknown;
+    };
     parse_status(&format!("{out}\n{err}"))
 }
 
