@@ -270,11 +270,42 @@ pub struct ProxyGrant {
     pub bearer: SecretString,
 }
 
+/// Where a route's calls go (L1-WP11 part 2b).
+#[cfg_attr(not(test), allow(dead_code))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum RouteScope {
+    /// A vendor, the gateway or a confirmed custom endpoint, with the member's key.
+    Cloud,
+    /// A local model server, with no key: only for an agent the ACP host spawned.
+    LocalAgent(LocalSource),
+}
+
+/// The local server a `LocalAgent` route targets. Resolved again at every call, so an endpoint the
+/// member removes or edits, or a port Core takes over, stops the route.
+#[cfg_attr(not(test), allow(dead_code))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum LocalSource {
+    /// A confirmed endpoint of the member's (`lanes::l1::local_endpoints`), by id.
+    Endpoint(String),
+    /// Core's own llama-server (`serve`).
+    CoreLlama,
+}
+
+/// What a route token is bound to inside the proxy.
+#[cfg_attr(not(test), allow(dead_code))]
+enum Bound {
+    /// `gate` is the chat-route settings folder (`chat_route::route_dir`): every call on this
+    /// route is refused while "Local model only" is on there.
+    Cloud { route: ProxyRoute, gate: PathBuf },
+    Local {
+        session_id: String,
+        model: String,
+        source: LocalSource,
+    },
+}
+
 struct RouteEntry {
-    route: ProxyRoute,
-    /// The chat-route settings folder (`chat_route::route_dir`): every call on this route is
-    /// refused while "Local model only" is on there.
-    gate: PathBuf,
+    bound: Bound,
     expires_ms: u64,
     /// The cancel flags of this route's calls in flight: revoking the route (its session closed,
     /// the sidecar stopped, the key was removed) cuts them off at their next read.
@@ -282,6 +313,20 @@ struct RouteEntry {
 }
 
 impl RouteEntry {
+    fn session_id(&self) -> &str {
+        match &self.bound {
+            Bound::Cloud { route, .. } => &route.session_id,
+            Bound::Local { session_id, .. } => session_id,
+        }
+    }
+
+    fn provider(&self) -> Option<&ProviderId> {
+        match &self.bound {
+            Bound::Cloud { route, .. } => Some(&route.provider),
+            Bound::Local { .. } => None,
+        }
+    }
+
     fn cancel_in_flight(&self) {
         for f in self.in_flight.iter().filter_map(std::sync::Weak::upgrade) {
             f.store(true, std::sync::atomic::Ordering::SeqCst);
@@ -586,12 +631,17 @@ impl ModelProxy {
             routes
                 .get_mut(&bearer_hash(bearer))
                 .filter(|r| r.expires_ms > now_ms())
-                .map(|r| {
+                .and_then(|r| {
+                    // A local route is never served as a cloud one.
+                    let Bound::Cloud { route, gate } = &r.bound else {
+                        return None;
+                    };
+                    let found = (route.clone(), gate.clone());
                     if let Some(c) = cancel {
                         r.in_flight.retain(|w| w.strong_count() > 0);
                         r.in_flight.push(Arc::downgrade(c));
                     }
-                    (r.route.clone(), r.gate.clone())
+                    Some(found)
                 })
         };
         let (route, gate) = entry.ok_or(ProxyError::Unauthorized)?;
@@ -1355,6 +1405,71 @@ impl ModelProxy {
         {
             return Err(ProxyError::BadRequest("bad route".into()));
         }
+        self.insert_route(port, Bound::Cloud { route, gate })
+    }
+
+    /// Mint a bearer for a local model server (L1-WP11 part 2b), for an agent the ACP host spawned:
+    /// `session_id` is that agent's route label (`ag:<id>:<hex>`, `agent_auth::mint_agent_route`).
+    /// An endpoint must be confirmed and list `model`. No key is read for it, ever.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn mint_local_route(
+        &self,
+        session_id: &str,
+        model: &str,
+        source: LocalSource,
+    ) -> Result<ProxyGrant, ProxyError> {
+        let port = self.port();
+        if port == 0 {
+            return Err(ProxyError::Storage("the model proxy is not running".into()));
+        }
+        let agent_label = session_id
+            .strip_prefix(crate::hermes::agent_auth::AGENT_ROUTE_PREFIX)
+            .and_then(|rest| rest.split_once(':'))
+            .is_some_and(|(id, tail)| !id.is_empty() && !tail.is_empty());
+        if !agent_label || !valid_label(session_id, 128) || model.is_empty() || model.len() > 200 {
+            return Err(ProxyError::BadRequest(
+                "a local model route is only for an agent Core runs".into(),
+            ));
+        }
+        if let LocalSource::Endpoint(id) = &source {
+            let store = crate::lanes::l1::local_endpoints::LocalEndpoints::new(&self.dir);
+            store.target(id).map_err(ProxyError::Egress)?;
+            let listed = store
+                .list()
+                .map_err(ProxyError::Storage)?
+                .into_iter()
+                .any(|e| &e.id == id && e.models.iter().any(|m| m == model));
+            if !listed {
+                return Err(ProxyError::BadRequest(format!(
+                    "{id}: the endpoint does not list the model {model:?}"
+                )));
+            }
+        }
+        self.insert_route(
+            port,
+            Bound::Local {
+                session_id: session_id.to_string(),
+                model: model.to_string(),
+                source,
+            },
+        )
+    }
+
+    /// The model and scope a live bearer is bound to.
+    pub(crate) fn route_scope(&self, bearer: &str) -> Option<(String, RouteScope)> {
+        let routes = self.routes.lock().unwrap_or_else(|e| e.into_inner());
+        routes
+            .get(&bearer_hash(bearer))
+            .filter(|r| r.expires_ms > now_ms())
+            .map(|r| match &r.bound {
+                Bound::Cloud { route, .. } => (route.model.clone(), RouteScope::Cloud),
+                Bound::Local { model, source, .. } => {
+                    (model.clone(), RouteScope::LocalAgent(source.clone()))
+                }
+            })
+    }
+
+    fn insert_route(&self, port: u16, bound: Bound) -> Result<ProxyGrant, ProxyError> {
         let bearer = format!("cmp_{}", hex::encode(rand::random::<[u8; 32]>()));
         let mut routes = self.routes.lock().unwrap_or_else(|e| e.into_inner());
         let now = now_ms();
@@ -1371,8 +1486,7 @@ impl ModelProxy {
         routes.insert(
             bearer_hash(&bearer),
             RouteEntry {
-                route,
-                gate,
+                bound,
                 expires_ms: now.saturating_add(ROUTE_TTL_MS),
                 in_flight: Vec::new(),
             },
@@ -1389,18 +1503,21 @@ impl ModelProxy {
         routes
             .get(&bearer_hash(bearer))
             .filter(|r| r.expires_ms > now_ms())
-            .map(|r| r.route.clone())
+            .and_then(|r| match &r.bound {
+                Bound::Cloud { route, .. } => Some(route.clone()),
+                Bound::Local { .. } => None,
+            })
     }
 
     pub fn revoke_session(&self, session_id: &str) {
-        self.revoke_where(|r| r.session_id == session_id);
+        self.revoke_where(|s, _| s == session_id);
     }
 
     /// Remove the routes `gone` names and cut off their calls in flight.
-    fn revoke_where(&self, gone: impl Fn(&ProxyRoute) -> bool) {
+    fn revoke_where(&self, gone: impl Fn(&str, Option<&ProviderId>) -> bool) {
         let mut routes = self.routes.lock().unwrap_or_else(|e| e.into_inner());
         routes.retain(|_, r| {
-            if gone(&r.route) {
+            if gone(r.session_id(), r.provider()) {
                 r.cancel_in_flight();
                 false
             } else {
@@ -1412,11 +1529,11 @@ impl ModelProxy {
     /// Revoke every route whose session id starts with `prefix` (all cloud agent sessions when
     /// the sidecar stops).
     pub fn revoke_sessions_with_prefix(&self, prefix: &str) {
-        self.revoke_where(|r| r.session_id.starts_with(prefix));
+        self.revoke_where(|s, _| s.starts_with(prefix));
     }
 
     fn revoke_provider(&self, id: &ProviderId) {
-        self.revoke_where(|r| &r.provider == id);
+        self.revoke_where(|_, p| p == Some(id));
     }
 
     // ---- guard / log access for the commands ---------------------------------------------------
