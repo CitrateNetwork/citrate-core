@@ -3,6 +3,26 @@
     "component": "Dashboard",
     "props": {}
   },
+  "agent/chat": {
+    "component": "Dashboard",
+    "props": {}
+  },
+  "agent/journal": {
+    "component": "Journal",
+    "props": {}
+  },
+  "agent/learn": {
+    "component": "HermesLearn",
+    "props": {}
+  },
+  "agent/setup": {
+    "component": "SetupPage",
+    "props": {}
+  },
+  "agent/work": {
+    "component": "HermesWork",
+    "props": {}
+  },
   "groups/alf": {
     "component": "ALF",
     "props": {}
@@ -17,10 +37,6 @@
       "view": "alerts"
     }
   },
-  "groups/cluster": {
-    "component": "Cluster",
-    "props": {}
-  },
   "groups/community": {
     "component": "Community",
     "props": {}
@@ -29,78 +45,56 @@
     "component": "GroupMembers",
     "props": {}
   },
-  "groups/rounds": {
+  "groups/train": {
     "component": "RoundsRoute",
     "props": {
       "route": "groups/rounds"
     }
   },
-  "groups/rounds/adapters": {
+  "groups/train/adapters": {
     "component": "RoundsRoute",
     "props": {
       "route": "groups/rounds/adapters"
     }
   },
-  "groups/rounds/datasets": {
+  "groups/train/datasets": {
     "component": "RoundsRoute",
     "props": {
       "route": "groups/rounds/datasets"
     }
   },
-  "groups/rounds/live": {
+  "groups/train/live": {
     "component": "RoundsRoute",
     "props": {
       "route": "groups/rounds/live"
     }
   },
-  "groups/rounds/open": {
+  "groups/train/open": {
     "component": "RoundsRoute",
     "props": {
       "route": "groups/rounds/open"
     }
   },
-  "groups/rounds/payouts": {
+  "groups/train/payouts": {
     "component": "RoundsRoute",
     "props": {
       "route": "groups/rounds/payouts"
     }
   },
-  "hermes/chat": {
-    "component": "Dashboard",
+  "marketplace/apps": {
+    "component": "Commissary",
     "props": {}
   },
-  "hermes/controls": {
-    "component": "HermesControls",
-    "props": {
-      "route": "hermes/controls"
-    }
-  },
-  "hermes/controls/details": {
-    "component": "HermesControls",
-    "props": {
-      "route": "hermes/controls/details"
-    }
-  },
-  "hermes/controls/records": {
-    "component": "HermesControls",
-    "props": {
-      "route": "hermes/controls/records"
-    }
-  },
-  "hermes/journal": {
-    "component": "Journal",
-    "props": {}
-  },
-  "hermes/learn": {
-    "component": "HermesLearn",
-    "props": {}
-  },
-  "hermes/work": {
-    "component": "HermesWork",
+  "marketplace/models": {
+    "component": "Models",
     "props": {}
   },
   "node/advanced": {
     "component": "NodeAdvanced",
+    "props": {}
+  },
+  "node/machines": {
+    "component": "Cluster",
     "props": {}
   },
   "node/rewards": {
@@ -131,6 +125,10 @@
     "component": "StoragePins",
     "props": {}
   },
+  "node/wallet": {
+    "component": "Wallet",
+    "props": {}
+  },
   "settings": {
     "component": "Settings",
     "props": {
@@ -145,24 +143,30 @@
       ]
     }
   },
+  "settings/agent": {
+    "component": "HermesControls",
+    "props": {
+      "route": "hermes/controls"
+    }
+  },
+  "settings/agent/details": {
+    "component": "HermesControls",
+    "props": {
+      "route": "hermes/controls/details"
+    }
+  },
+  "settings/agent/records": {
+    "component": "HermesControls",
+    "props": {
+      "route": "hermes/controls/records"
+    }
+  },
   "settings/connections": {
     "component": "Connections",
     "props": {}
   },
   "settings/work": {
     "component": "WorkSettings",
-    "props": {}
-  },
-  "store/apps": {
-    "component": "Commissary",
-    "props": {}
-  },
-  "store/models": {
-    "component": "Models",
-    "props": {}
-  },
-  "wallet": {
-    "component": "Wallet",
     "props": {}
   }
 }
