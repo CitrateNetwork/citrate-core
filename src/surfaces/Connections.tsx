@@ -306,7 +306,7 @@ export function Connections({ store }: SurfaceProps) {
               <span style={{ display: "block", fontSize: 13, fontWeight: 500 }}>Linear</span>
               <span className="mono" style={{ display: "block", fontSize: 10, color: "var(--tx-3)", marginTop: 2 }}>issues, projects and comments, read-only, through Linear's own MCP server</span>
             </span>
-            <a href="#/marketplace/mcp" data-testid="saas-linear-marketplace" onClick={(e) => { e.preventDefault(); store.go("marketplace/mcp"); }} className="mono" style={{ fontSize: 10.5, color: "var(--accent-text)", textDecoration: "none" }}>Add it in Marketplace › MCP servers →</a>
+            <a href="#/marketplace/mcp" data-testid="saas-linear-marketplace" onClick={(e) => { e.preventDefault(); store.go("marketplace/mcp"); }} className="mono" style={{ fontSize: 10.5, color: "var(--accent-text)", textDecoration: "none" }}>See it in Marketplace › MCP servers →</a>
           </div>
           {SAAS.map((sa) => (
             <div key={sa.id} style={{ display: "flex", alignItems: "center", gap: 12, padding: "12px 16px", borderBottom: "1px solid var(--line-1)" }}>

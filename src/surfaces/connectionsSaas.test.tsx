@@ -44,6 +44,8 @@ describe("L6-WP14 Slack and Linear", () => {
     const a = host!.querySelector('[data-testid="saas-linear-marketplace"]') as HTMLAnchorElement;
     expect(a).not.toBeNull();
     expect(a.getAttribute("href")).toBe("#/marketplace/mcp");
+    // The copy matches what the MCP tab does today (it lists; install is behind its own flag).
+    expect(a.textContent).toBe("See it in Marketplace › MCP servers →");
     const row = a.closest("[data-saas-row]") as HTMLElement;
     expect(row.querySelector("button[disabled]")).toBeNull();
     await act(async () => a.click());
