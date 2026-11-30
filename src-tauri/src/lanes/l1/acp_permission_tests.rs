@@ -3,7 +3,7 @@
 //! only the level source, the recorder and the event sink are test doubles.
 
 use super::*;
-use crate::lanes::l2::hic::engine::{AllowBasis, DecisionRecorder, SessionPolicy};
+use crate::lanes::l2::hic::engine::{AllowBasis, DecisionRecorder, PolicySource, SessionPolicy};
 use crate::lanes::l2::hic::envelope::SpendCaps;
 use crate::lanes::l2::hic::level::{HicLevel, LevelRead};
 use citrate_acp_host::permission::outcome;

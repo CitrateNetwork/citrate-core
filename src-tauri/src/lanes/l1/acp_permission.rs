@@ -28,7 +28,7 @@ use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 use std::time::Duration;
 
 use crate::lanes::l2::hic::action::{ActionClass, ActionCost, ActionRequest, ActionScope, Harness};
-use crate::lanes::l2::hic::engine::{ApprovalRoute, Decision, HicEngine, PolicySource};
+use crate::lanes::l2::hic::engine::{ApprovalRoute, Decision, HicEngine};
 use crate::lanes::l2::hic::ipc::{approval_requested, HicApprovalRequested};
 
 /// How long a card stays open: the SignatureCeremony's pending TTL (the approval inbox's too).
