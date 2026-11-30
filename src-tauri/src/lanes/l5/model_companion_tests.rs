@@ -291,20 +291,35 @@ fn the_projector_is_put_back_before_a_start_and_on_select() {
     )
     .expect("status");
     super::model_companion::reapply_into(&mgr, &models);
-    assert_eq!(mgr.mmproj(), None, "the bytes are checked, not only the record");
+    assert_eq!(
+        mgr.mmproj(),
+        None,
+        "the bytes are checked, not only the record"
+    );
     // The start path and the select path both ask for it.
     let serve = include_str!("../../serve.rs");
     let start = &serve[serve.find("pub async fn model_serve_start(").expect("fn")..];
     let start = &start[..start.find("\n}\n").expect("ends")];
     let (reapply, plan) = (
-        start.find("model_companion::reapply_before_start(").expect("reapplied before a start"),
+        start
+            .find("model_companion::reapply_before_start(")
+            .expect("reapplied before a start"),
         start.find("plan_for_model(").expect("plan"),
     );
-    assert!(reapply < plan, "the projector is set before the plan counts it");
+    assert!(
+        reapply < plan,
+        "the projector is set before the plan counts it"
+    );
     let cat = include_str!("../../model_catalog.rs");
     let sel = &cat[cat.find("pub fn model_catalog_select_sync(").expect("fn")..];
     let sel = &sel[..sel.find("\n}\n").expect("ends")];
-    assert!(sel.contains("model_companion::launch_companion("), "select looks up the target's projector");
-    assert!(sel.contains("select_model_with_projector("), "and starts with it");
+    assert!(
+        sel.contains("model_companion::launch_companion("),
+        "select looks up the target's projector"
+    );
+    assert!(
+        sel.contains("select_model_with_projector("),
+        "and starts with it"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
