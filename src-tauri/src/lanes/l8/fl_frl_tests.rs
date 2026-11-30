@@ -52,6 +52,9 @@ fn golden_get_round_decodes_field_for_field() {
     assert_eq!(r.output_root, [0x43; 32]);
     assert_eq!(r.chunks, 4);
     assert_eq!(hex0x(&r.adapter_hash), GOLDEN_SHA);
+    // The record's adapterHash is the SHA-256 of ADAPTER, the bytes the fetch tests serve.
+    let sha: B32 = sha2::Sha256::digest(ADAPTER).into();
+    assert_eq!(hex0x(&sha), GOLDEN_SHA);
     assert_eq!(r.deadline, 1_210_000);
     assert_eq!(r.status, FrlStatus::Accepted);
     assert_eq!((r.fault, r.fault_chunk), (0, 0));
