@@ -294,3 +294,21 @@ fn conversations_choice_turns_switch_on_only_inside_the_card() {
     let p = build_plan(&catalogue(), &d, NOW).expect("plan");
     assert!(!p.words.join(" ").contains("turns training on conversations on"));
 }
+
+/// SEC6-03 (lead decision 2026-11-30), part 1: the card names who receives the update, who can
+/// download the result, and that Stop cannot recall what was already sent. Retention and the
+/// wallet-device link follow with the 30-day deletion (SEC6-05) and enrollment (WP05).
+#[test]
+fn card_names_recipients_publication_and_no_recall() {
+    let p = build_plan(&catalogue(), &choice(R1), NOW).expect("plan");
+    let at = |s: &str| p.words.iter().position(|w| w == s).unwrap_or_else(|| panic!("missing: {s}\n{:#?}", p.words));
+    let privacy = at(PRIVACY_SENTENCE);
+    let to = at(RECIPIENTS_SENTENCE);
+    let published = at(PUBLISHED_SENTENCE);
+    assert!(privacy < to && to < published, "{:#?}", p.words);
+    assert!(RECIPIENTS_SENTENCE.contains("Citrate") && RECIPIENTS_SENTENCE.contains("Cloudflare"));
+    let stop = p.words.iter().find(|w| w.starts_with("Stop at any time")).expect("stop words");
+    assert!(stop.ends_with("An update already sent cannot be recalled."), "{stop}");
+    let all = p.words.join(" ");
+    assert!(!all.contains('\u{2014}') && !all.to_lowercase().contains("reward") && !all.contains("SALT"), "{all}");
+}
