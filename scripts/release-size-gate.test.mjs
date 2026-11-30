@@ -87,7 +87,7 @@ describe("release.yml size gate (manual only)", () => {
     expect(s[gate].run).not.toMatch(/\$\{\{/);
   });
 
-  it("is not run by any other workflow (only ci.yml's static --check-raises, which measures no bundle)", () => {
+  it("is not run by any other workflow", () => {
     const dir = path.join(repoRoot, ".github", "workflows");
     for (const f of fs.readdirSync(dir)) {
       if (f === "release.yml") continue;
