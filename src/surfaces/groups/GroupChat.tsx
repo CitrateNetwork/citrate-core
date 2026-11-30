@@ -17,6 +17,8 @@
 //   epoch                      not reported by the comms daemon this app runs: "—" with that reason
 //   Hermes                     the local model (`ai_chat_local`), group context only
 //   thread order (L4-WP02)     the same retained history, newest first (groupThreadView.ts)
+//   pins (L4-WP10)             `cpin1` / `cpins1` control messages from senders whose current
+//                              roster role is owner or admin (groupPins.ts)
 //   rounds                     address book + eth_getCode through fl/groupRoundsLedger.ts
 //   invites                    invites.rs (HaveAnInvite, InvitePanel)
 // The relay only ever sees ciphertext; roles are checked by every member.
@@ -43,6 +45,8 @@ import { liveRoundsFor, roundsLine, RoundDraftCard, RoundEventCard, ROUNDS_NOT_L
 import { groupAlerts, type GroupAlert } from "./groupAlerts";
 import { timeLabel } from "./groupTimes";
 import { displayNameOf, nameAssertions } from "./groupNames";
+import { applyPins, canPin, encodePinsSnapshot, planPin, planUnpin } from "./groupPins";
+import { GroupPinsStrip } from "./GroupPinsStrip";
 import { CreateGroupSheet, JoinInviteSheet, KINDS, ShareFileSheet, type SharePreset } from "./GroupSheets";
 import { setGroupActivityIdentity } from "./groupActivity";
 import { HicBadge } from "../../fl/primitives";
@@ -60,6 +64,17 @@ const ReplyIcon = () => (
     <path d="M6 3 2 7l4 4M2.5 7H10a4 4 0 0 1 4 4v1" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
   </svg>
 );
+
+/** The quiet action icon (14 px): a pin. Decorative; the button carries the name. */
+const PinIcon = () => (
+  <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+    <path d="M10 2 14 6l-2.5.8L9 9.3l.5 3.2L8 14l-2.6-3.4L2 13l2.4-3.4L1 7l1.5-1.5 3.2.5L8.2 3.5 9 1z" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinejoin="round" />
+  </svg>
+);
+
+/** The longest a re-broadcast waits after the roster grows (a random share of it, so the owner and
+ *  admins online do not all send at once). */
+export const PIN_REBROADCAST_MAX_MS = 30_000;
 
 const initials = (s: string): string => (s.replace(/^[@"]|^0x/, "").slice(0, 2) || "··").toUpperCase();
 
@@ -119,6 +134,11 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
   const lastTop = useRef<{ gid: string | null; ref: string | null; ts: number } | null>(null);
   const prevHeight = useRef(0);
   const pendingKeep = useRef<{ height: number; limit: number } | null>(null);
+  // L4-WP10: the message waiting for a free pin (the list is full), the roster last seen per group,
+  // and the one pending re-broadcast.
+  const [replacing, setReplacing] = useState<string | null>(null);
+  const rosterSeen = useRef<{ gid: string; addrs: Set<string> } | null>(null);
+  const rebroadcast = useRef<{ gid: string; timer: ReturnType<typeof setTimeout> } | null>(null);
 
   const selected = st.groups.find((g) => g.id === st.selectedId) ?? null;
   const myWallet = typeof store.identity === "function" ? store.identity().wallet : "";
@@ -126,6 +146,8 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
   const navRole = selected ? s.myGroups.find((g) => g.id === selected.id)?.myRole : null;
   const myRole = selected ? myRoleIn(navRole, st.roster, selected.owner, me) : null;
   const readOnly = myRole === "guest";
+  const myRoleNow = useRef(myRole);
+  myRoleNow.current = myRole;
   const takeDrop = (files: SharePreset[]) => {
     if (!files.length || !selected) return;
     if (readOnly) {
@@ -277,6 +299,81 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
   const displayOf = (a: string) => displayNameOf(a, { roster: st.roster, assertions, faces, me });
   const nameOf = (a: string): string => displayOf(a).primary;
   const thread = useMemo(() => threadModel(st.messages), [st.messages]);
+  const pins = useMemo(() => applyPins(st.messages, st.roster), [st.messages, st.roster]);
+  const iPin = canPin(myRole);
+  const pinnerOf = (a: string) => {
+    const r = roleOf(st.roster, a);
+    return r ? `${nameOf(a)} (${roleWord(r)})` : nameOf(a);
+  };
+
+  // L4-WP10: when the roster grows (an address not seen before in this group), an owner or admin
+  // device waits a random 0 to 30 s and re-broadcasts the pins as a snapshot, unless another owner
+  // or admin's snapshot of the current version arrived MEANWHILE. An older snapshot does not count:
+  // a member who just joined cannot read what was sent before they joined (MLS), so each wave of
+  // joiners gets one snapshot per version, and growth during the wait joins the pending one.
+  useEffect(() => {
+    if (!selected || st.roster.length === 0) return;
+    const gid = selected.id;
+    const addrs = new Set(st.roster.map((r) => r.address.toLowerCase()));
+    const prev = rosterSeen.current;
+    rosterSeen.current = { gid, addrs };
+    if (!prev || prev.gid !== gid) return;
+    if (![...addrs].some((a) => !prev.addrs.has(a)) || !canPin(myRoleNow.current) || rebroadcast.current) return;
+    const before = new Set((groupsSlice.get().history[gid] ?? st.messages).map((m) => m.id));
+    const timer = setTimeout(() => {
+      rebroadcast.current = null;
+      const g = groupsSlice.get();
+      if (g.selectedId !== gid || !canPin(myRoleNow.current)) return;
+      const history = g.history[gid] ?? g.messages;
+      const now = applyPins(history, g.roster);
+      if (now.pins.length === 0) return;
+      const meanwhile = applyPins(history.filter((m) => !before.has(m.id)), g.roster);
+      if (meanwhile.snapV >= now.v) return;
+      void sendMessageTo(gid, encodePinsSnapshot(now.v, now.pins), { structured: true }).catch(() => {});
+    }, Math.floor(Math.random() * PIN_REBROADCAST_MAX_MS));
+    rebroadcast.current = { gid, timer };
+  }, [st.roster, selected?.id]);
+
+  // A pending re-broadcast belongs to its group: switching group or leaving the board cancels it.
+  useEffect(
+    () => () => {
+      if (rebroadcast.current) clearTimeout(rebroadcast.current.timer);
+      rebroadcast.current = null;
+      setReplacing(null);
+    },
+    [selected?.id],
+  );
+
+  const sendPinBodies = async (bodies: string[]) => {
+    if (!selected) return;
+    const gid = selected.id;
+    // In order, stopping at the first refusal (the slice shows it): a replace never pins without
+    // the unpin before it.
+    for (const b of bodies) {
+      try {
+        await sendMessageTo(gid, b, { structured: true });
+      } catch {
+        return;
+      }
+    }
+  };
+  const togglePin = (ref: string) => {
+    if (!iPin) return;
+    const unpin = planUnpin(pins, ref);
+    if (unpin.length) return void sendPinBodies(unpin);
+    const plan = planPin(pins, ref);
+    if (plan.kind === "full") setReplacing(ref);
+    else if (plan.kind === "send") void sendPinBodies(plan.bodies);
+  };
+  const replacePin = (old: string) => {
+    const want = replacing;
+    setReplacing(null);
+    if (!want || !iPin) return;
+    const plan = planPin(pins, want, old);
+    if (plan.kind === "send") void sendPinBodies(plan.bodies);
+    // The pins changed while the member chose: ask again against the list as it is now.
+    else if (plan.kind === "full") setReplacing(want);
+  };
   const page = useMemo(() => pageNewestFirst(thread, { limit }), [thread, limit]);
   const senderOf = (t: ThreadItem) => (t.kind === "hermes" ? t.device : t.sender);
 
@@ -462,6 +559,7 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
     return r ? <span className="fl-chip">{roleWord(r)}</span> : null;
   };
 
+  const pinnedRefs = new Set(pins.pins.map((p) => p.ref));
   const renderReplies = (item: ThreadItem) => {
     const n = item.replies.length;
     const shown = open[item.ref];
@@ -479,6 +577,12 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
                 <ReplyIcon />
                 <span className="sr-only">Reply</span>
               </button>
+              {iPin && (
+                <button className="grp-act" title={pinnedRefs.has(item.ref) ? "Unpin" : "Pin"} aria-pressed={pinnedRefs.has(item.ref)} onClick={() => togglePin(item.ref)}>
+                  <PinIcon />
+                  <span className="sr-only">{pinnedRefs.has(item.ref) ? "Unpin" : "Pin"}</span>
+                </button>
+              )}
             </span>
           )}
         </span>
@@ -672,6 +776,16 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
                 {st.roster.length} {st.roster.length === 1 ? "member" : "members"} · {onlineCount === null ? "online —" : `${onlineCount} online`}
               </button>
             </div>
+            <GroupPinsStrip
+              pins={pins.pins}
+              pinnerOf={pinnerOf}
+              nameOf={nameOf}
+              canEdit={iPin}
+              replacing={replacing}
+              onUnpin={(ref) => void sendPinBodies(planUnpin(pins, ref))}
+              onReplace={replacePin}
+              onCancelReplace={() => setReplacing(null)}
+            />
             <div className="grp-composer">
               <div className="grp-inline" style={{ flexWrap: "nowrap", alignItems: "flex-end" }}>
                 <button className="btn btn-ghost btn-sm" aria-label="Share a file" title="Share a file" disabled={readOnly} onClick={() => setSheet("share")}>File</button>

@@ -86,13 +86,13 @@
       "runner": "vitest",
       "files": ["src/shell/actions/l3/characterization/notify.characterization.test.ts"],
       "covers": ["src-tauri/Cargo.toml", "src-tauri/capabilities/default.json", "package.json", "src/surfaces/Comms.tsx", "src/surfaces/groups/GroupChat.tsx"],
-      "pins": "the notification plugin (~2.4.0, both halves) and the tray-icon/image-png features are taken in (L0-WP10c) but not registered: only the main capability names the plugin, with its three permission calls; no Rust code registers it or builds a tray, and no webview code posts a notification; the unmounted Comms surface claims an OS notification (pinned on purpose); the comms route opens the Alerts board, whose copy says notifications point there",
+      "pins": "the notification plugin (~2.4.0, both halves) and the tray-icon/image-png features are taken in (L0-WP10c); only the main capability names the plugin, with its three permission calls; no Rust code registers the plugin and no webview code posts a notification; since L3-WP16 exactly one Rust file builds a tray (src-tauri/src/lanes/l3/tray.rs), its menu has no approve or sign item, and its Quit goes through app.exit (the ExitRequested teardown); the unmounted Comms surface claims an OS notification (pinned on purpose); the comms route opens the Alerts board, whose copy says notifications point there",
       "tests": [
         "no_notification_plugin_in_cargo_or_capabilities",
         "comms_copy_claims_os_notification",
         "comms_route_opens_alerts_whose_copy_names_notifications"
       ],
-      "supersededBy": ["L3-WP12", "L3-WP13"]
+      "supersededBy": ["L3-WP12", "L3-WP13", "L3-WP16"]
     },
     {
       "id": "L3-QUIT",
@@ -100,11 +100,12 @@
       "runner": "vitest",
       "files": ["src/shell/actions/l3/characterization/lifecycle.characterization.test.ts"],
       "covers": ["src-tauri/src/lib.rs", "src-tauri/src/popout.rs"],
-      "pins": "the run loop calls shutdown_all_sidecars on ExitRequested and Exit and nothing else; each managed sidecar block stops its own supervisor, in today's order; nothing intercepts a close or a quit",
+      "pins": "the run loop calls shutdown_all_sidecars on ExitRequested and Exit and nothing else; each managed sidecar block stops its own supervisor, in today's order; nothing in lib.rs or popout.rs intercepts a close or a quit, and since L3-WP16 the only close held anywhere is the close-to-tray hide in lanes/l3/tray.rs while no Rust file holds a quit",
       "tests": [
         "exit_requested_stops_all_sidecars",
         "quit_path_check_catches_a_lost_stop_or_a_moved_call",
-        "no_window_close_or_exit_is_intercepted"
+        "no_window_close_or_exit_is_intercepted",
+        "only_the_tray_holds_a_close_and_nothing_holds_a_quit"
       ],
       "supersededBy": ["L3-WP16"]
     },

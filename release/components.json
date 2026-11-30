@@ -38,6 +38,7 @@
       },
       "build": {
         "kind": "cargo",
+        "reproducible": true,
         "package": "citrate-node",
         "bin": "citrate",
         "features": [],
@@ -82,6 +83,7 @@
       },
       "build": {
         "kind": "cargo",
+        "reproducible": true,
         "package": "node-agent",
         "bin": "node-agent",
         "features": [],
@@ -138,6 +140,7 @@
       },
       "build": {
         "kind": "cargo",
+        "reproducible": true,
         "package": "mem-mcp",
         "bin": "mem-mcp",
         "features": [
@@ -184,6 +187,7 @@
       },
       "build": {
         "kind": "cargo",
+        "reproducible": true,
         "package": "comms-member-daemon",
         "bin": "comms-member-daemon",
         "features": [],
@@ -227,6 +231,7 @@
       },
       "build": {
         "kind": "cargo",
+        "reproducible": true,
         "package": "cluster-daemon",
         "bin": "cluster-daemon",
         "features": [],
@@ -270,6 +275,7 @@
       },
       "build": {
         "kind": "cargo",
+        "reproducible": true,
         "package": "agent-sidecar",
         "bin": "citrate-agent-sidecar",
         "features": [],

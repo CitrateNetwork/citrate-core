@@ -15,6 +15,14 @@ pub(crate) mod local_endpoints;
 pub(crate) mod local_forward;
 // L1-WP17 part b: the local server's serving window, for the compact Hermes prompt.
 pub(crate) mod serving_window;
+// L1-WP20 part c: the member's agent avatar files (`<app data>/agent/avatar/<sha256>`).
+pub(crate) mod agent_avatar;
 // L1-WP21: the default workspace folder (`~/Citrate Workspace`) and its grant on a fresh install.
 #[cfg(unix)]
 pub(crate) mod workspace_default;
+// L1-WP18a: the HIC engine gate in front of every Hermes node MCP write tool (owner sign-off).
+pub(crate) mod node_write_gate;
+#[cfg(test)]
+mod node_write_gate_tests;
+// L1-WP16b part a: the MCP gateway's audit log (append-only, hash-chained, MAC-signed).
+pub(crate) mod mcp_audit;
