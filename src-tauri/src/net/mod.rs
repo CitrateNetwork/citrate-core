@@ -8,6 +8,8 @@
 //! The module is declared from `fleet.rs` (an L7 file) with `#[path]`, so it is `crate::fleet::net`
 //! until L0's per-lane module tree (L0-WP04, `crate::lanes::l7`) gives it a lane home.
 //!
+//! - [`firewall`] (L7-WP04): which programs and ports the firewall must let in, read-only probe
+//!   (`net_firewall_hints`).
 //! - [`flags`] (L7-WP06): rollback flags in `<app data>/net/flags.json`
 //!   (`net.tailscale.localapi=false` forces the Tailscale CLI path).
 //! - [`link_security`] (L7-WP01): the link vocabulary; read by [`status`].
@@ -17,6 +19,7 @@
 //! - [`tailscale_local`] (L7-WP06): the read-only Tailscale LocalAPI client, asked first by
 //!   `fleet_tailscale::detect_tailscale_via`.
 
+pub(crate) mod firewall;
 pub(crate) mod flags;
 pub(crate) mod link_security;
 pub(crate) mod private_links;
