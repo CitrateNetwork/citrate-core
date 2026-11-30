@@ -1,10 +1,32 @@
 // L6 bridge impl, TAURI: `bridge.mcpCatalog` in the desktop app (src/bridge/lanes/l6.ts). Each member
 // L6 adds here invokes one registered L6 command (src-tauri/src/commands/l6.rs) through
 // `./invoke`.
-import type { McpCatalogDomain, WebhookAdded, WebhookView } from "../lanes/l6";
+import type {
+  AgentSignInView,
+  McpCatalogDomain,
+  McpCatalogView,
+  RegistrySearchView,
+  WebhookAdded,
+  WebhookView,
+} from "../lanes/l6";
 import { invoke } from "./invoke";
 
 export const tauriMcpCatalog: McpCatalogDomain = {
+  mcpCatalogList() {
+    return invoke<McpCatalogView>("mcp_catalog_list");
+  },
+  agentSigninList() {
+    return invoke<AgentSignInView[]>("agent_signin_list");
+  },
+  agentSigninStart(agentId, method) {
+    return invoke<AgentSignInView>("agent_signin_start", { agentId, method });
+  },
+  agentSigninRemove(agentId) {
+    return invoke<AgentSignInView>("agent_signin_remove", { agentId });
+  },
+  registrySearch(q, cursor) {
+    return invoke<RegistrySearchView>("mcp_registry_search", { q, cursor: cursor ?? null });
+  },
   webhooksList() {
     return invoke<WebhookView[]>("webhooks_list");
   },
