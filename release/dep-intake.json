@@ -38,6 +38,47 @@
     },
     {
       "deps": [
+        "cargo:citrate-pqc",
+        "cargo:bindgen",
+        "cargo:cexpr",
+        "cargo:clang-sys",
+        "cargo:core-models",
+        "cargo:crabgrind",
+        "cargo:hax-lib",
+        "cargo:hax-lib-macros",
+        "cargo:hax-lib-macros-types",
+        "cargo:libcrux-intrinsics",
+        "cargo:libcrux-ml-kem",
+        "cargo:libcrux-platform",
+        "cargo:libcrux-secrets",
+        "cargo:libcrux-sha3",
+        "cargo:libcrux-traits",
+        "cargo:minimal-lexical",
+        "cargo:nom",
+        "cargo:pastey",
+        "cargo:prettyplease",
+        "cargo:proc-macro-error-attr2",
+        "cargo:proc-macro-error2",
+        "cargo:x25519-dalek"
+      ],
+      "lane": "L9",
+      "wp": "L9-WP14",
+      "reason": "X-Wing / CPE-1 sealed-domain migration of Core's at-rest stores (owner PQ parity rule). citrate-pqc at 2091bc9a with default-features = false and no features: kem, envelope, sym and channel are always on; sig (libcrux-ml-dsa, slh-dsa, ed25519-dalek 3, signature 3), hazmat, sign and async stay off, so none of them is in Core's graph. Packages new to Cargo.lock by name are listed here; new versions of names already locked (curve25519-dalek 5.1.0, rand 0.10.4, rand_core 0.10.1, chacha20 0.10.2, fiat-crypto 0.3.0, libloading 0.8.9, shlex 1.3.0) arrive with them. crabgrind and its build tools (bindgen, clang-sys, cexpr, nom, minimal-lexical, prettyplease, libloading, shlex) are locked but never built: libcrux-secrets takes crabgrind only under cfg(valgrind_ct_test), which no Core build sets.",
+      "licence": "Apache-2.0 (citrate-pqc, libcrux-*, core-models, hax-lib*, clang-sys); BSD-3-Clause (x25519-dalek, curve25519-dalek, bindgen); MIT OR Apache-2.0 (pastey, prettyplease, proc-macro-error2, proc-macro-error-attr2, cexpr, minimal-lexical, rand 0.10, rand_core 0.10, chacha20, shlex); MIT (nom, crabgrind); ISC (libloading); MIT OR Apache-2.0 OR BSD-1-Clause (fiat-crypto)",
+      "reviewer": "citrate-pqc #1, #2, #3, #5, #6 independent reviews (pqc #8 moved sig behind a feature); L0 lane lead for this intake; independent supply-chain review via review_queue.md",
+      "supply_chain": {
+        "skill": "supply-chain-risk-auditor",
+        "result": "pass-with-notes",
+        "notes": "pre-1.0 Cryspen crates exact-pinned and KAT-covered (NIST ACVP, Wycheproof, C2SP/CCTV, X-Wing draft); signature pre-release pinned for slh-dsa 0.1.0 was removed with the sig feature (pqc #8), so no pre-release is in Core's graph. curve25519-dalek 5.1.0 is the patched line for RUSTSEC-2026-0620 (the 0620 guard from #1045 keeps covering 4.1.3 elsewhere in the lock). pastey (a paste fork) is a proc macro inside libcrux-intrinsics' core-models only; no Core source calls it (see #1020's note on paste-style macros). crabgrind/bindgen are cfg(valgrind_ct_test)-only and not compiled."
+      },
+      "origins": [
+        "git+https://github.com/CitrateNetwork/citrate-pqc",
+        "registry+https://github.com/rust-lang/crates.io-index"
+      ],
+      "drift": "citrate-federation manifest.toml [[drift]] consumer citrate-core, dep_repo citrate-pqc, file src-tauri/Cargo.toml, pin_field citrate-pqc (L9, merges right before this PR)"
+    },
+    {
+      "deps": [
         "cargo:rcgen",
         "cargo:yasna"
       ],
