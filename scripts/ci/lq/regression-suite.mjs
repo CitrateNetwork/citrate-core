@@ -20,6 +20,11 @@
 //   2. a suite id registered at the merge base is still registered (removal needs ratchet-adr);
 //   3. characterization first: a product-lane PR (feat/v60-l<1-9>-*) that changes a non-test file on
 //      a surface needs a suite in the merge base's ci/ registries whose covers match that file.
+//      A file the PR adds is not a change to existing behavior, so it is not judged here (decided
+//      2026-11-30 after L3 #1145): new code reaches a surface only through an edit to an existing
+//      file there (an import, a `mod`, a route), and that edit is judged. A deleted or renamed file
+//      is judged at its old path (`--no-renames`). Exception: an added `build.rs` runs at build
+//      time without any import, so it is judged like a change.
 //
 // CLI:
 //   node scripts/ci/lq/regression-suite.mjs list [--surface <id>] [--root <dir>]
@@ -259,11 +264,29 @@ export function removedSuites(baseSuites, headSuites, labels) {
   return baseSuites.filter((s) => s.registered && !head.has(s.id)).map((s) => `suite ${clean(s.id)} (${s.source}) is registered at the merge base and missing at the head; removing one needs label ${ADR_LABEL} and an ADR`);
 }
 
-export function gate({ changed, branch, base }) {
+/** `git diff --name-status --no-renames -z` output -> { changed: every path, added: status A }.
+ *  An entry this parser cannot read makes every path count as a change (fail closed). */
+export function changesFrom(z) {
+  const f = String(z || "").split("\0");
+  if (f[f.length - 1] === "") f.pop();
+  const changed = [], added = [];
+  let odd = f.length % 2 !== 0;
+  for (let i = 0; i + 1 < f.length; i += 2) {
+    if (!/^[ACDMTUXB]\d*$/.test(f[i])) odd = true;
+    changed.push(f[i + 1]);
+    if (f[i] === "A") added.push(f[i + 1]);
+  }
+  return { changed, added: odd ? [] : added };
+}
+
+export function gate({ changed, added = [], branch, base }) {
   const lane = String(branch || "").match(LANE_BRANCH);
   if (!lane) return [];
   const errors = [];
+  // Rule 3 judges changes to existing files; `added` lists the paths the PR adds (git status A).
+  const fresh = new Set((added || []).filter((p) => !/(^|\/)build\.rs$/.test(p)));
   for (const p of changed) {
+    if (fresh.has(p)) continue;
     if (TEST_FILE.test(p) || p.startsWith(`${LANE_DIR}/`) || p === L0_FILE || p === SURFACES_FILE) continue;
     for (const s of surfacesFor(p, base.surfaces)) {
       const covered = base.suites.some((x) => x.registered && x.covers.some((g) => matchGlob(g, p)));
@@ -314,8 +337,8 @@ function check(o) {
   if (o.base) {
     const base = loadRegistry(gitReader(root, o.base));
     errors.push(...removedSuites(base.suites, reg.suites, labels.map(String)));
-    const changed = execFileSync("git", ["-C", root, "diff", "--name-only", "--no-renames", o.base, "HEAD"], { encoding: "utf8" }).split("\n").filter(Boolean);
-    errors.push(...gate({ changed, branch: o.branch, base }));
+    const { changed, added } = changesFrom(execFileSync("git", ["-C", root, "diff", "--name-status", "--no-renames", "-z", o.base, "HEAD"], { encoding: "utf8" }));
+    errors.push(...gate({ changed, added, branch: o.branch, base }));
   }
   for (const e of errors) console.log(`::error title=lq / regression-suite::${e}`);
   console.log(`lq / regression-suite: ${results.length} suites, ${results.filter((r) => r.ok).length} green, ${errors.length} refusal(s)`);
