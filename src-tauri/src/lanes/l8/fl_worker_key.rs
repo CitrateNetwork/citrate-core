@@ -23,8 +23,8 @@
 //! The join file is citrate-compute-pool's join file v1 (`training-worker/src/fl/join.rs`,
 //! byte-compatible; the shared test vector is checked in the tests): the device key signs
 //! `keccak256("citrate-fl-join/1" || v || chain_id || ledger || cluster_id || device ||
-//! keccak256(label) || issued_at || wallet || market)` with a 65-byte recoverable signature (`v`
-//! 0 or 1); the join file carries the wallet's binding beside it. It proves
+//! keccak256(label) || issued_at || wallet || market)`, EIP-191, with a 65-byte recoverable
+//! low-`s` signature (`v` 0 or 1); the join file carries the wallet's binding beside it. It proves
 //! this computer holds the key it names, for one chain, ledger and cluster. Admission is the
 //! round operator's decision (`citrate-fl-round roster`); per-round consent (D-29) still gates any
 //! training.
@@ -235,11 +235,25 @@ impl WorkerKey {
     }
 }
 
-/// Printable text, no control characters, within the length bound.
+/// Unicode format characters that can make text render differently from its bytes (bidi
+/// overrides and isolates, zero-width characters, the BOM, soft hyphen).
+fn is_format_char(c: char) -> bool {
+    matches!(c,
+        '\u{00AD}' | '\u{061C}' | '\u{180E}' | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}'
+        | '\u{2060}'..='\u{206F}' | '\u{FEFF}' | '\u{FFF9}'..='\u{FFFB}')
+}
+
+/// Printable text, no control or format characters, within the length bound (the same rule as
+/// citrate-compute-pool's `fl::join::valid_label`).
 pub fn valid_label(label: &str) -> bool {
     !label.trim().is_empty()
         && label.len() <= MAX_LABEL_BYTES
-        && !label.chars().any(char::is_control)
+        && !label.chars().any(|c| c.is_control() || is_format_char(c))
+}
+
+/// The EIP-191 (`personal_sign`) hash of a 32-byte message.
+pub fn eip191_hash(message: &[u8; 32]) -> [u8; 32] {
+    keccak(&[b"\x19Ethereum Signed Message:\n32", message])
 }
 
 /// The join digest (citrate-compute-pool `fl::join::join_digest`).
@@ -308,7 +322,7 @@ pub fn recover_personal(message: &[u8; 32], sig_hex: &str) -> Result<[u8; 20], S
     if s.normalize_s().is_some() {
         return Err(bad());
     }
-    let hash = keccak(&[b"\x19Ethereum Signed Message:\n32", message]);
+    let hash = eip191_hash(message);
     let rec = RecoveryId::from_byte(rec).ok_or_else(bad)?;
     let vk = k256::ecdsa::VerifyingKey::recover_from_prehash(&hash, &s, rec).map_err(|_| bad())?;
     let point = vk.to_encoded_point(false);
@@ -425,7 +439,8 @@ pub fn join_request(
         &wallet_b,
         &market,
     );
-    let sig = key.sign_digest(&digest)?;
+    // EIP-191, never a raw 32-byte value: the same key signs the worker's transactions.
+    let sig = key.sign_digest(&eip191_hash(&digest))?;
     Ok(JoinRequest {
         v: JOIN_VERSION,
         chain_id,

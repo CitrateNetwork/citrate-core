@@ -73,19 +73,6 @@ impl Keyring for DeadKeyring {
     }
 }
 
-fn recover(digest: &[u8; 32], sig_hex: &str) -> [u8; 20] {
-    let sig = parse_hex::<65>(sig_hex, "sig").expect("sig hex");
-    let s = Signature::from_slice(&sig[..64]).expect("r||s");
-    assert!(s.normalize_s().is_none(), "low s");
-    let rec = RecoveryId::from_byte(sig[64]).expect("v is 0 or 1");
-    let vk = k256::ecdsa::VerifyingKey::recover_from_prehash(digest, &s, rec).expect("recover");
-    let point = vk.to_encoded_point(false);
-    let h = keccak(&[&point.as_bytes()[1..]]);
-    let mut a = [0u8; 20];
-    a.copy_from_slice(&h[12..]);
-    a
-}
-
 fn net() -> Network {
     Network {
         chain_id: CHAIN,
@@ -296,7 +283,10 @@ fn the_join_file_is_signed_by_the_worker_key_and_carries_the_wallet_binding() {
     assert_eq!(r.cluster_id, CLUSTER);
     assert_eq!(r.binding.market, MARKET);
     assert_eq!(r.binding.wallet, hex0x(&address_of(&member(1))));
-    assert_eq!(hex0x(&recover(&digest_of(&r), &r.signature)), me.address);
+    assert_eq!(
+        hex0x(&recover_personal(&digest_of(&r), &r.signature).expect("device sig")),
+        me.address
+    );
     assert_eq!(
         recover_personal(&binding_digest_of(&r), &r.binding.signature).expect("binding"),
         address_of(&member(1))
@@ -305,7 +295,9 @@ fn the_join_file_is_signed_by_the_worker_key_and_carries_the_wallet_binding() {
     let mut other = r.clone();
     other.cluster_id = format!("0x{}", "11".repeat(32));
     assert_ne!(
-        hex0x(&recover(&digest_of(&other), &r.signature)),
+        recover_personal(&digest_of(&other), &r.signature)
+            .map(|a| hex0x(&a))
+            .unwrap_or_default(),
         me.address
     );
 }
@@ -421,7 +413,14 @@ fn join_inputs_are_checked() {
     let zero32 = format!("0x{}", "00".repeat(32));
     assert!(j(CHAIN, &zero20, CLUSTER, "x").is_err());
     assert!(j(CHAIN, LEDGER, &zero32, "x").is_err());
-    for bad in ["", "  ", "a\nb", &"a".repeat(MAX_LABEL_BYTES + 1)] {
+    for bad in [
+        "",
+        "  ",
+        "a\nb",
+        "cam\u{202E}gpj.exe",
+        "a\u{200B}b",
+        &"a".repeat(MAX_LABEL_BYTES + 1),
+    ] {
         assert!(j(CHAIN, LEDGER, CLUSTER, bad).is_err(), "{bad:?}");
     }
     assert!(j(CHAIN, LEDGER, CLUSTER, &"a".repeat(MAX_LABEL_BYTES)).is_ok());
@@ -451,7 +450,7 @@ fn the_shared_join_v1_vector_holds() {
     assert_eq!(hex0x(&bd), v["binding_digest"].as_str().expect("digest"));
     assert_eq!(personal_sign(&wallet_key, &bd), want.binding.signature);
     assert_eq!(
-        hex0x(&key.sign_digest(&digest).expect("sign")),
+        hex0x(&key.sign_digest(&eip191_hash(&digest)).expect("sign")),
         want.signature
     );
     // Through the sealed store too: a record holding this key produces the same file.
