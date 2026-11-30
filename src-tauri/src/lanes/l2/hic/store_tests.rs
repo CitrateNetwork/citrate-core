@@ -463,7 +463,7 @@ fn the_outbox_records_a_lowering_a_setup_answer_and_a_quarantine() {
         .expect("prepare the answer");
     s.default_set_confirm(&d.id, NOW + 3, &outbox)
         .expect("a recorded setup answer");
-    let stop = s.stop_all(NOW + 4, &outbox);
+    let stop = s.stop_all(NOW + 4, &outbox, &[]);
     assert_eq!(stop.record_error, None);
     assert_eq!(level(&s, "s1"), HicLevel::Quarantined);
     let kinds: Vec<String> = outbox
