@@ -6,6 +6,7 @@
 // reads the chain grant (settleS3IfAlreadyGranted, unchanged).
 import { describe, expect, it } from "vitest";
 import { launchS3Recheck, migrateLegacyStage } from "./stageMigration";
+import { STORAGE_KEY, loadState } from "../../shell/state";
 
 describe("L3-WP01b: the persisted wizard stage", () => {
   it("legacy_s2_to_s7_map_to_done", () => {
@@ -38,5 +39,18 @@ describe("L3-WP01b: the persisted wizard stage", () => {
     // Nothing to settle: never started, or already settled.
     expect(launchS3Recheck({ stage: "done", s3: "idle" })).toBe(false);
     expect(launchS3Recheck({ stage: "done", s3: "settled" })).toBe(false);
+  });
+
+  it("a_0_5_9_member_saved_on_s3_paying_loads_into_the_app_with_the_checkout_kept", () => {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify({ stage: "s3", s3: "paying", s2: "verified" }));
+    try {
+      const s = loadState();
+      expect(s.stage).toBe("done");
+      expect(s.s3).toBe("paying");
+      expect(s.s2).toBe("verified");
+      expect(launchS3Recheck(s)).toBe(true);
+    } finally {
+      localStorage.removeItem(STORAGE_KEY);
+    }
   });
 });
