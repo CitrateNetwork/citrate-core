@@ -83,7 +83,9 @@ the fuzz crate, nothing points cargo at another manifest or config, each
 nightly call follows the cd in its run block, and nothing else can start a
 build on the nightly (no RUSTUP_TOOLCHAIN, no local action, no repo script,
 shell or build tool, no env -C or -S, no command named by a variable or a
-substitution, no cargo-* binary run directly, in a run block). Every other finding in the file
+substitution, no cargo-* binary run directly, in a run block), the file uses only
+actions/checkout, dtolnay/rust-toolchain and actions/upload-artifact, and its YAML keeps to block
+style with plain keys (a flow mapping, quoted key, anchor, alias, merge key or tag fails closed). Every other finding in the file
 stands, and no other file can use it.
 
 Deliberate obfuscation (a name split across string concatenation, a value
@@ -630,6 +632,16 @@ def exemption_scope(text: str) -> list[str]:
         wd = re.match(r"^\s*(?:-\s+)?working-directory\s*:\s*[\"']?([^\"'\s]*)", line)
         if wd and wd.group(1).rstrip("/") != EXEMPT_CRATE:
             errors.append(f"{EXEMPT_WORKFLOW}:{n}: working-directory '{wd.group(1)}' is not {EXEMPT_CRATE} {where}")
+        if shell is None:
+            # The YAML layer is read line by line, so the exempt file keeps to the subset that
+            # reading sees completely: block style and plain keys. A flow mapping, a quoted key, an
+            # anchor, alias, merge key or tag outside a run block fails closed (review R2).
+            yaml_part = EXPR.sub("x", line)
+            if re.search(r"[{}]", yaml_part) or re.match(r"""^\s*(?:-\s+)?["'][^"']*["']\s*:""", yaml_part) \
+                    or re.search(r"(?:^|[\s:\[,])[&*][A-Za-z0-9_-]", yaml_part) or re.search(r"<<\s*:", yaml_part) \
+                    or re.search(r"(?:^|[\s:])![A-Za-z!]", yaml_part):
+                errors.append(f"{EXEMPT_WORKFLOW}:{n}: only block style with plain keys may be used here (no flow "
+                              f"mapping, quoted key, anchor, alias, merge key or tag) {where}")
         if re.match(r"""^\s*(?:-\s+)?uses\s*:\s*["']?\.""", line):
             errors.append(f"{EXEMPT_WORKFLOW}:{n}: a local action can build outside the checked cargo calls {where}")
         else:
