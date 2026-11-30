@@ -13,3 +13,8 @@ pub(crate) mod hic;
 pub(crate) mod deploy_publish;
 #[cfg(test)]
 mod deploy_publish_tests;
+
+/// The local anvil devnet's guard rails (L2-WP15).
+pub(crate) mod devnet;
+#[cfg(test)]
+mod devnet_tests;

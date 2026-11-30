@@ -23,6 +23,7 @@ pub(crate) mod envelope_store;
 pub(crate) mod harness_map;
 pub(crate) mod ipc;
 pub(crate) mod level;
+pub(crate) mod quarantine;
 pub(crate) mod record;
 pub(crate) mod sandbox_launch;
 pub(crate) mod store;
