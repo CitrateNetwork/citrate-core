@@ -12,6 +12,11 @@ pub(crate) mod hic;
 /// Faucet gas inside the HIC-2 envelope (L2-WP17).
 pub(crate) mod envelope_faucet;
 
+/// The compile and gate steps as agent tools (L2-WP14).
+pub(crate) mod node_mcp_tools_deploy;
+#[cfg(test)]
+mod node_mcp_tools_deploy_tests;
+
 /// The local anvil devnet's guard rails (L2-WP15).
 pub(crate) mod devnet;
 #[cfg(test)]
