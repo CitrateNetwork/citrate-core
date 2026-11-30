@@ -2,8 +2,18 @@
 //!
 //! An envelope whose confirmed terms say `faucet: true` turns the faucet budget on as part of the
 //! member's one HIC-1 confirmation, so the member does not also visit Settings > Budgets: one
-//! decision, two records (`faucet.budget_granted` from [`crate::faucet::grant`], then
-//! `hic.envelope_granted`). Revoking that envelope turns the faucet budget off with it.
+//! decision, two records (`faucet.budget_granted` from [`crate::faucet::grant_until`], then
+//! `hic.envelope_granted`).
+//!
+//! Lifetime: a budget an envelope turned on carries the envelope's end (`FaucetBudget::until_ms`),
+//! and the faucet gate is off from then on, whether or not anything revokes it. Revoking the
+//! envelope turns that budget off at once. Revoking only adds control, so when the envelope store
+//! cannot be read the faucet budget is turned off anyway (fail closed), whichever grant it came
+//! from. A budget the member turned on in Settings has no end and is the member's own decision:
+//! an envelope neither grants it twice nor ends it. Any revoked envelope that had the faucet
+//! ends an envelope-bound budget, even when another envelope with the faucet is still live (the
+//! safe direction; the member confirms the faucet again with the next envelope). A later
+//! envelope does not extend a live envelope-bound budget: it ends at the first envelope's end.
 //!
 //! Every faucet rule stays where it is: the agent's `faucet_request` still runs
 //! [`crate::faucet::request`] (own wallet only, a READY gate for the init code, balance short,
@@ -12,10 +22,11 @@
 //! (`Envelope::covers`).
 //!
 //! Order: the faucet budget first, then the envelope. If the envelope is then not granted, the
-//! faucet is put back: off if this call turned it on, untouched if the member had already turned
-//! it on in Settings for this wallet. A budget already on for the wallet is never granted twice.
-//! A budget left for a different (older) wallet is replaced by the grant and, if the envelope then
-//! fails, ends off rather than restored: the faucet refuses it anyway (`Gate::WalletChanged`).
+//! faucet is put back: off if this call turned it on, untouched if it was already on for this
+//! wallet (the member's Settings grant, or a live one from an earlier envelope). A budget whose
+//! envelope has ended counts as off and is granted again. A budget left for a different (older)
+//! wallet is replaced by the grant and, if the envelope then fails, ends off rather than
+//! restored: the faucet refuses it anyway (`Gate::WalletChanged`).
 //!
 //! Status: implemented and unit-tested; the HIC-2 setup and envelope IPC (L2-WP05 wiring) call
 //! these instead of `EnvelopeStore::grant` / `revoke` when they land. The faucet ADR's open
@@ -59,9 +70,15 @@ pub(crate) fn grant_envelope(
             .store
             .load()?
             .budget
-            .is_some_and(|b| b.wallet == wallet);
+            .is_some_and(|b| b.wallet == wallet && faucet::budget_live(&b, now_ms));
         if !already {
-            faucet::grant(link.store, link.decisions, &wallet, now_ms)?;
+            faucet::grant_until(
+                link.store,
+                link.decisions,
+                &wallet,
+                now_ms,
+                terms.expires_at_ms,
+            )?;
             turned_on = Some(link);
         }
     }
@@ -79,8 +96,14 @@ pub(crate) fn grant_envelope(
     }
 }
 
-/// Revoke an envelope at once; if its terms had the faucet, the faucet budget goes with it.
-/// Neither is ever refused for a record (they only add control): a record error comes back.
+/// Revoke an envelope at once; a faucet budget it turned on goes with it. Neither is ever
+/// refused for a record (they only add control): a record error comes back as the note.
+///
+/// The faucet budget is turned off when the envelope (looked up among every envelope still on
+/// file, expired ones too) had the faucet and the budget is envelope-bound; when the budget is
+/// envelope-bound and has already ended; and, failing closed, when the envelope store cannot be
+/// read. If the envelope itself cannot be revoked, the faucet is still turned off first and the
+/// error comes back.
 pub(crate) fn revoke_envelope(
     envelopes: &EnvelopeStore,
     envelope_id: &str,
@@ -88,20 +111,39 @@ pub(crate) fn revoke_envelope(
     rec: &dyn ChangeRecorder,
     faucet: Option<FaucetLink<'_>>,
 ) -> Result<(Vec<StoredEnvelope>, Option<String>), String> {
+    // `list(0)` keeps every committed envelope still in the file, including expired ones.
     let had_faucet = envelopes
-        .list(now_ms)
+        .list(0)
         .map(|l| l.iter().any(|e| e.id == envelope_id && e.faucet))
-        .unwrap_or(false);
-    let (left, mut note) = envelopes.revoke(envelope_id, now_ms, rec)?;
-    if had_faucet {
-        if let Some(link) = faucet {
-            if let Err(e) = faucet::revoke(link.store, link.decisions) {
-                note = Some(match note {
-                    Some(n) => format!("{n}; {e}"),
-                    None => e,
-                });
-            }
+        .ok();
+    let off = faucet.as_ref().map(|link| match had_faucet {
+        None => true,
+        Some(had) => match link.store.load() {
+            Err(_) => true,
+            Ok(book) => book
+                .budget
+                .is_some_and(|b| b.until_ms.is_some() && (had || !faucet::budget_live(&b, now_ms))),
+        },
+    });
+    let faucet_note = match (faucet, off) {
+        (Some(link), Some(true)) => Some(faucet::revoke(link.store, link.decisions)),
+        _ => None,
+    };
+    let (left, mut note) = match envelopes.revoke(envelope_id, now_ms, rec) {
+        Ok(r) => r,
+        Err(e) => {
+            return Err(match faucet_note {
+                Some(Ok(())) => format!("{e}; the faucet budget was turned off"),
+                Some(Err(u)) => format!("{e}; the faucet budget could not be turned off ({u})"),
+                None => e,
+            })
         }
+    };
+    if let Some(Err(e)) = faucet_note {
+        note = Some(match note {
+            Some(n) => format!("{n}; {e}"),
+            None => e,
+        });
     }
     Ok((left, note))
 }
