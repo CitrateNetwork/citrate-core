@@ -56,6 +56,14 @@
 #   K1L_QUIT             x11 (default) or term (SIGTERM to the app; the self-test uses it)
 #   K1L_UE_TIMEOUT       update-e2e: seconds for an outcome line (default 240)
 #   K1L_UE_SETTLE        update-e2e: seconds to watch for a restart after a refusal (default 15)
+#   K1L_PERF_IDLE_SECS   LQ-WP16 perf record (default 0 = off). When > 0, the launch of the package
+#                        under test (fresh / update) also writes logs/perf-<kind>.json: seconds from
+#                        app start to the required sidecars running, then, this many seconds after
+#                        app start (the budget measures at 120), the RSS of the app and of each
+#                        sidecar from /proc/<pid>/status. Shape: scripts/ci/lq/perf-budget.mjs.
+#   K1L_PERF_VERSION, K1L_PERF_RUNNER, K1L_PERF_URL  copied into that record (version of the package
+#                        under test, the runner label, the run's URL); empty when unset, and
+#                        perf-budget.mjs then refuses the run as a baseline.
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -260,6 +268,8 @@ stage_and_enter() { # run deb deb_from ai ai_from quit [update-e2e dir]
       K1L_REQUIRED="${K1L_REQUIRED:-citrate}" K1L_RESTART_TARGET="${K1L_RESTART_TARGET:-citrate}" \
       K1L_EXTRA_ENV="${K1L_EXTRA_ENV:-}" \
       K1L_UE_TIMEOUT="${K1L_UE_TIMEOUT:-240}" K1L_UE_SETTLE="${K1L_UE_SETTLE:-15}" \
+      K1L_PERF_IDLE_SECS="${K1L_PERF_IDLE_SECS:-0}" K1L_PERF_VERSION="${K1L_PERF_VERSION:-}" \
+      K1L_PERF_RUNNER="${K1L_PERF_RUNNER:-}" K1L_PERF_URL="${K1L_PERF_URL:-}" \
       bash "$RUN/harness/scripts/ci/linux-native-acceptance.sh" --inner
   local rc=$?
   [ -f "$RUN/logs/summary.txt" ] && cat "$RUN/logs/summary.txt"
@@ -758,9 +768,53 @@ explain_missing() {
   say "    logs: logs/${out##*/}/ (app log folder, LOCK files: $(wc -l <"$out/locks.txt" | tr -d ' '))"
 }
 
+# LQ-WP16: resident set size of one pid in MB (one decimal), from /proc/<pid>/status VmRSS (kB).
+# Bash builtins only (no program is started for the reading).
+rss_mb() { # pid
+  local k v _
+  while read -r k v _; do
+    [ "$k" = "VmRSS:" ] && { printf '%d.%d' $((v / 1024)) $(((v % 1024) * 10 / 1024)); return 0; }
+  done 2>/dev/null <"/proc/$1/status"
+  return 1
+}
+
+json_str() { local s="${1//\\/\\\\}"; s="${s//\"/\\\"}"; printf '"%s"' "${s//[$'\001'-$'\037']/?}"; }
+
+# LQ-WP16: logs/perf-<kind>.json for the launch of the package under test (K1L_PERF_IDLE_SECS > 0).
+# launch_to_sidecars_s = app start to every K1L_REQUIRED sidecar running; RSS is read once,
+# K1L_PERF_IDLE_SECS after app start, for the app ("citrate-core") and each sidecar (summed per name).
+perf_record() { # kind label t0_epochrealtime t_up_epochrealtime
+  local kind="$1" label="$2" t0="$3" tup="$4" now wait name pid _ mb out="$W/logs/perf-$kind.json"
+  case "$label" in fresh|update) ;; *) return 0 ;; esac
+  [ "${K1L_PERF_IDLE_SECS:-0}" -gt 0 ] 2>/dev/null || return 0
+  local -i us0=$(( ${t0/./} )) usup=$(( ${tup/./} ))
+  now="${EPOCHREALTIME/./}"; wait=$(( (us0 + K1L_PERF_IDLE_SECS * 1000000 - now) / 1000000 ))
+  [ "$wait" -gt 0 ] && sleep "$wait"
+  alive "$APP_PID" || { fail "$kind perf [$label]: the app exited before the ${K1L_PERF_IDLE_SECS}s RSS reading"; return 1; }
+  local -A by=()
+  mb="$(rss_mb "$APP_PID")" || { fail "$kind perf [$label]: no VmRSS for the app (pid $APP_PID)"; return 1; }
+  local app="$mb"; by[citrate-core]="$mb"
+  while read -r name pid _; do
+    mb="$(rss_mb "$pid")" || continue
+    by[$name]="$(awk -v a="${by[$name]:-0}" -v b="$mb" 'BEGIN{printf "%.1f", a + b}' </dev/null)"
+  done < <(sidecars_of "$APP_PID")
+  local launch; launch="$(awk -v d=$((usup - us0)) 'BEGIN{printf "%.1f", d / 1000000}' </dev/null)"
+  {
+    printf '{"version": %s, "runner": %s, "url": %s, "kind": %s, ' "$(json_str "${K1L_PERF_VERSION:-}")" \
+      "$(json_str "${K1L_PERF_RUNNER:-}")" "$(json_str "${K1L_PERF_URL:-}")" "$(json_str "$kind")"
+    printf '"idle_secs": %d, "launch_to_sidecars_s": %s, "idle_rss_mb_app": %s, "rss_mb_by_process": {' \
+      "$K1L_PERF_IDLE_SECS" "$launch" "$app"
+    local first=1; for name in $(printf '%s\n' "${!by[@]}" | sort); do
+      [ $first -eq 1 ] || printf ', '; first=0; printf '%s: %s' "$(json_str "$name")" "${by[$name]}"
+    done
+    printf '}}\n'
+  } >"$out"
+  pass "$kind perf [$label]: launch_to_sidecars_s $launch, idle RSS app ${app} MB at ${K1L_PERF_IDLE_SECS}s (logs/${out##*/})"
+}
+
 APP_PID=""
 launch_app() { # kind label
-  local kind="$1" label="$2"
+  local kind="$1" label="$2" t0="$EPOCHREALTIME" tup=""
   local log="$W/logs/app-$kind-$label.log"
   local -a envv=(HOME="$HOME_DIR" XDG_CONFIG_HOME="$HOME_DIR/.config" XDG_DATA_HOME="$HOME_DIR/.local/share"
     XDG_CACHE_HOME="$HOME_DIR/.cache" XDG_STATE_HOME="$HOME_DIR/.local/state"
@@ -774,7 +828,7 @@ launch_app() { # kind label
   local i seen=""
   for i in $(seq 1 "$K1L_LAUNCH_TIMEOUT"); do
     alive "$APP_PID" || break
-    have_required "$APP_PID" && break
+    have_required "$APP_PID" && { tup="$EPOCHREALTIME"; break; }
     seen="$seen$(sidecars_of "$APP_PID" | awk '{print $1, $2}')"$'\n'
     sleep 1
   done
@@ -800,6 +854,7 @@ launch_app() { # kind label
   fi
   pass "$kind launch [$label] in ${i}s: sidecars $(sidecars_of "$APP_PID" | awk '{print $1}' | sort | uniq -c | awk '{print $2 (($1>1)?"x"$1:"")}' | tr '\n' ' ')${wins:+ window: ${wins%%$'\n'*}}"
   sidecars_of "$APP_PID" >"$W/logs/sidecars-$kind-$label.txt"
+  perf_record "$kind" "$label" "$t0" "${tup:-$EPOCHREALTIME}" || return 1
   return 0
 }
 
