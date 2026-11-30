@@ -109,5 +109,5 @@ describe("L0-WP12 copy and claim lint", () => {
     const tree = spawnSync("bash", [lint], { encoding: "utf8" });
     expect(tree.stdout + tree.stderr).toContain("copy-lint OK");
     expect(tree.status).toBe(0);
-  });
+  }, 60_000); // two full runs of the bash lint over src/: 5 s+ on a busy CI runner (vitest's 5 s default timed out)
 });
