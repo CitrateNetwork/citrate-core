@@ -721,7 +721,7 @@ pub(crate) struct BoundPairing {
 
 /// L7-WP03: one listener per address on `port`, or on a port the OS picks for an address where
 /// `port` is taken. An unspecified address, or one [`peer_allowed`] would not answer, is never
-/// bound; an address that cannot be bound for another reason is skipped. Production passes only
+/// bound; an address that cannot be bound (or made nonblocking) for another reason is skipped. Production passes only
 /// `net::private_links::private_listen_addrs` output. Err when nothing could be bound.
 pub(crate) fn bind_pairing_listeners(addrs: &[IpAddr], port: u16) -> Result<BoundPairing, String> {
     let mut b = BoundPairing {
@@ -749,6 +749,12 @@ pub(crate) fn bind_pairing_listeners(addrs: &[IpAddr], port: u16) -> Result<Boun
         let Ok(a) = l.local_addr() else {
             continue;
         };
+        // L7-WP03e: configured here, before the address can be offered in a link; a socket that
+        // cannot be made nonblocking is never offered (the serving thread used to do this after
+        // its grace and drop the socket on failure, with the address possibly already offered).
+        if l.set_nonblocking(true).is_err() {
+            continue;
+        }
         b.addrs.push(a);
         b.listeners.push(l);
     }
