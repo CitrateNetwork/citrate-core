@@ -10,7 +10,7 @@
 
 use ark_bn254::{Fr, G1Affine, G1Projective, G2Affine, G2Projective};
 use ark_ec::{AffineRepr, CurveGroup, VariableBaseMSM};
-use ark_ff::{Field, UniformRand, Zero};
+use ark_ff::{BigInt, Field, PrimeField, UniformRand, Zero};
 use ark_poly::{EvaluationDomain, Radix2EvaluationDomain};
 use zeroize::{Zeroize, Zeroizing};
 
@@ -95,7 +95,9 @@ fn groth16(pk: &ProvingKey, w: &Witness) -> Result<RawProof, ProveError> {
     if domain.size() != n {
         return Err(ProveError::ArtifactMismatch);
     }
-    let shift = Radix2EvaluationDomain::<Fr>::new(2 * n).ok_or(ProveError::ArtifactMismatch)?.element(1);
+    let shift = Radix2EvaluationDomain::<Fr>::new(2 * n)
+        .ok_or(ProveError::ArtifactMismatch)?
+        .element(1);
 
     let mut a = Zeroizing::new(vec![Fr::zero(); n]);
     let mut b = Zeroizing::new(vec![Fr::zero(); n]);
@@ -107,7 +109,8 @@ fn groth16(pk: &ProvingKey, w: &Witness) -> Result<RawProof, ProveError> {
             b[k.constraint as usize] += t;
         }
     }
-    let mut c: Zeroizing<Vec<Fr>> = Zeroizing::new(a.iter().zip(b.iter()).map(|(x, y)| *x * y).collect());
+    let mut c: Zeroizing<Vec<Fr>> =
+        Zeroizing::new(a.iter().zip(b.iter()).map(|(x, y)| *x * y).collect());
     ifft_shift_fft(&domain, shift, &mut a);
     ifft_shift_fft(&domain, shift, &mut b);
     ifft_shift_fft(&domain, shift, &mut c);
@@ -120,18 +123,41 @@ fn groth16(pk: &ProvingKey, w: &Witness) -> Result<RawProof, ProveError> {
     let r = Zeroizing::new(Fr::rand(&mut rng));
     let s = Zeroizing::new(Fr::rand(&mut rng));
 
-    let msm1 = |bases: &[G1Affine], scalars: &[Fr]| -> Result<G1Projective, ProveError> {
-        G1Projective::msm(bases, scalars).map_err(|_| ProveError::ArtifactMismatch)
+    // The scalars go to the MSM as big integers held in wiping vectors. (ark's `msm` would collect
+    // its own unwiped copy of the witness as big integers.)
+    let ints = |v: &[Fr]| -> Zeroizing<Vec<BigInt<4>>> {
+        Zeroizing::new(v.iter().map(|x| x.into_bigint()).collect())
     };
-    let mut pi_a = msm1(&pk.a, w)? + pk.alpha1 + pk.delta1 * *r;
-    let mut pi_b = G2Projective::msm(&pk.b2, w).map_err(|_| ProveError::ArtifactMismatch)? + pk.beta2 + pk.delta2 * *s;
-    let mut pib1 = msm1(&pk.b1, w)? + pk.beta1 + pk.delta1 * *s;
-    let private = &w[pk.n_public + 1..];
-    let mut pi_c = msm1(&pk.c, private)? + msm1(&pk.h, &h)?;
+    let w_int = ints(w);
+    let h_int = ints(&h);
+    drop(h);
+    let check = |bases: usize, scalars: usize| -> Result<(), ProveError> {
+        if bases == scalars {
+            Ok(())
+        } else {
+            Err(ProveError::ArtifactMismatch)
+        }
+    };
+    check(pk.a.len(), w_int.len())?;
+    check(pk.b1.len(), w_int.len())?;
+    check(pk.b2.len(), w_int.len())?;
+    check(pk.c.len(), w_int.len() - (pk.n_public + 1))?;
+    check(pk.h.len(), h_int.len())?;
+    let mut pi_a = G1Projective::msm_bigint(&pk.a, &w_int) + pk.alpha1 + pk.delta1 * *r;
+    let mut pi_b = G2Projective::msm_bigint(&pk.b2, &w_int) + pk.beta2 + pk.delta2 * *s;
+    let mut pib1 = G1Projective::msm_bigint(&pk.b1, &w_int) + pk.beta1 + pk.delta1 * *s;
+    let mut pi_c = G1Projective::msm_bigint(&pk.c, &w_int[pk.n_public + 1..])
+        + G1Projective::msm_bigint(&pk.h, &h_int);
+    drop(w_int);
+    drop(h_int);
     pi_c += pi_a * *s;
     pi_c += pib1 * *r;
     pi_c -= pk.delta1 * (*r * *s);
-    let out = RawProof { a: pi_a.into_affine(), b: pi_b.into_affine(), c: pi_c.into_affine() };
+    let out = RawProof {
+        a: pi_a.into_affine(),
+        b: pi_b.into_affine(),
+        c: pi_c.into_affine(),
+    };
     pi_a.zeroize();
     pi_b.zeroize();
     pib1.zeroize();
@@ -149,10 +175,6 @@ pub fn prove_membership(
     st: &MembershipStatement<'_>,
 ) -> Result<MembershipProof, ProveError> {
     if wasm.depth() != zkey.depth() {
-        return Err(ProveError::ArtifactMismatch);
-    }
-    // RED skeleton (TOK1B I3-4 red-first commit): no proving yet.
-    if wasm.depth() == zkey.depth() {
         return Err(ProveError::ArtifactMismatch);
     }
     let pk = ProvingKey::read(zkey, vks).map_err(ProveError::Zkey)?;

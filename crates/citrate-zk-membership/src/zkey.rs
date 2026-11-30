@@ -31,7 +31,9 @@ impl std::fmt::Display for ZkeyError {
             ZkeyError::WrongArtifact => write!(f, "not a proving key artifact"),
             ZkeyError::Malformed(w) => write!(f, "proving key malformed: {w}"),
             ZkeyError::BadPoint(w) => write!(f, "proving key holds an invalid point: {w}"),
-            ZkeyError::KeyMismatch(w) => write!(f, "proving key does not match the verification key: {w}"),
+            ZkeyError::KeyMismatch(w) => {
+                write!(f, "proving key does not match the verification key: {w}")
+            }
         }
     }
 }
@@ -66,7 +68,11 @@ pub struct ProvingKey {
 
 impl std::fmt::Debug for ProvingKey {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "ProvingKey(depth {}, {} vars, domain {})", self.depth, self.n_vars, self.domain_size)
+        write!(
+            f,
+            "ProvingKey(depth {}, {} vars, domain {})",
+            self.depth, self.n_vars, self.domain_size
+        )
     }
 }
 
@@ -77,8 +83,14 @@ struct Rd<'a> {
 
 impl<'a> Rd<'a> {
     fn take(&mut self, n: usize) -> Result<&'a [u8], ZkeyError> {
-        let end = self.p.checked_add(n).ok_or(ZkeyError::Malformed("length overflow"))?;
-        let s = self.b.get(self.p..end).ok_or(ZkeyError::Malformed("truncated"))?;
+        let end = self
+            .p
+            .checked_add(n)
+            .ok_or(ZkeyError::Malformed("length overflow"))?;
+        let s = self
+            .b
+            .get(self.p..end)
+            .ok_or(ZkeyError::Malformed("truncated"))?;
         self.p = end;
         Ok(s)
     }
@@ -136,8 +148,18 @@ impl<'a> Rd<'a> {
 }
 
 /// BN254 base and scalar moduli, little-endian limbs (the zkey header carries both).
-const Q_LIMBS: [u64; 4] = [0x3c20_8c16_d87c_fd47, 0x9781_6a91_6871_ca8d, 0xb850_45b6_8181_585d, 0x3064_4e72_e131_a029];
-const R_LIMBS: [u64; 4] = [0x43e1_f593_f000_0001, 0x2833_e848_79b9_7091, 0xb850_45b6_8181_585d, 0x3064_4e72_e131_a029];
+const Q_LIMBS: [u64; 4] = [
+    0x3c20_8c16_d87c_fd47,
+    0x9781_6a91_6871_ca8d,
+    0xb850_45b6_8181_585d,
+    0x3064_4e72_e131_a029,
+];
+const R_LIMBS: [u64; 4] = [
+    0x43e1_f593_f000_0001,
+    0x2833_e848_79b9_7091,
+    0xb850_45b6_8181_585d,
+    0x3064_4e72_e131_a029,
+];
 
 impl ProvingKey {
     /// Reads a pinned proving key and checks it against `vks` for its depth.
@@ -154,7 +176,8 @@ impl ProvingKey {
         let mut sections: [Option<(usize, usize)>; 11] = [None; 11];
         for _ in 0..n_sections {
             let id = r.u32()? as usize;
-            let len = usize::try_from(r.u64()?).map_err(|_| ZkeyError::Malformed("section length"))?;
+            let len =
+                usize::try_from(r.u64()?).map_err(|_| ZkeyError::Malformed("section length"))?;
             let start = r.p;
             r.take(len)?;
             if (1..=10).contains(&id) {
@@ -166,7 +189,10 @@ impl ProvingKey {
         }
         let sec = |id: usize| -> Result<Rd<'_>, ZkeyError> {
             let (s, l) = sections[id].ok_or(ZkeyError::Malformed("missing section"))?;
-            Ok(Rd { b: &bytes[s..s + l], p: 0 })
+            Ok(Rd {
+                b: &bytes[s..s + l],
+                p: 0,
+            })
         };
         let done = |rd: &Rd<'_>| -> Result<(), ZkeyError> {
             if rd.p == rd.b.len() {
@@ -189,7 +215,10 @@ impl ProvingKey {
         let n_vars = s2.u32()? as usize;
         let n_public = s2.u32()? as usize;
         let domain_size = s2.u32()? as usize;
-        if n_public != crate::vk::N_PUBLIC || !domain_size.is_power_of_two() || n_vars <= n_public + 1 {
+        if n_public != crate::vk::N_PUBLIC
+            || !domain_size.is_power_of_two()
+            || n_vars <= n_public + 1
+        {
             return Err(ZkeyError::Malformed("header sizes"));
         }
         let alpha1 = s2.g1("alpha1")?;
@@ -233,10 +262,16 @@ impl ProvingKey {
                 return Err(ZkeyError::Malformed("coefficient out of range"));
             }
             // x R^2: read as Montgomery once (gives x R), then once more (gives x).
-            Fr::from_bigint(BigInt::new(l)).ok_or(ZkeyError::Malformed("coefficient not below r"))?;
+            Fr::from_bigint(BigInt::new(l))
+                .ok_or(ZkeyError::Malformed("coefficient not below r"))?;
             let once = Fr::new_unchecked(BigInt::new(l));
             let value = Fr::new_unchecked(once.into_bigint());
-            coefs.push(Coef { matrix: matrix as u8, constraint, signal, value });
+            coefs.push(Coef {
+                matrix: matrix as u8,
+                constraint,
+                signal,
+                value,
+            });
         }
         done(&s4)?;
 
@@ -249,12 +284,30 @@ impl ProvingKey {
         let a = g1s(5, n_vars, "A")?;
         let b1 = g1s(6, n_vars, "B1")?;
         let mut s7 = sec(7)?;
-        let b2 = (0..n_vars).map(|_| s7.g2("B2")).collect::<Result<Vec<_>, _>>()?;
+        let b2 = (0..n_vars)
+            .map(|_| s7.g2("B2"))
+            .collect::<Result<Vec<_>, _>>()?;
         done(&s7)?;
         let c = g1s(8, n_vars - n_public - 1, "C")?;
         let h = g1s(9, domain_size, "H")?;
 
-        Ok(ProvingKey { depth, n_vars, n_public, domain_size, alpha1, beta1, beta2, delta1, delta2, coefs, a, b1, b2, c, h })
+        Ok(ProvingKey {
+            depth,
+            n_vars,
+            n_public,
+            domain_size,
+            alpha1,
+            beta1,
+            beta2,
+            delta1,
+            delta2,
+            coefs,
+            a,
+            b1,
+            b2,
+            c,
+            h,
+        })
     }
 
     pub fn depth(&self) -> u32 {

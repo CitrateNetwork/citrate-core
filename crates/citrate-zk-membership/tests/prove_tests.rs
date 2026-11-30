@@ -29,7 +29,13 @@ fn u(v: &Value) -> U256 {
 
 fn chain_mint_a_alice() -> Value {
     let c: Value = serde_json::from_str(CHAIN).unwrap();
-    c["proofs"].as_array().unwrap().iter().find(|p| p["name"] == "MINT_A_ALICE").unwrap().clone()
+    c["proofs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["name"] == "MINT_A_ALICE")
+        .unwrap()
+        .clone()
 }
 
 fn artifacts2() -> (PinnedArtifact, PinnedArtifact) {
@@ -44,7 +50,12 @@ fn secret(key: &str) -> SecretScalar {
 }
 
 fn siblings(depth: u32) -> Vec<U256> {
-    inputs()["by_depth"][depth.to_string()]["siblings"].as_array().unwrap().iter().map(u).collect()
+    inputs()["by_depth"][depth.to_string()]["siblings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(u)
+        .collect()
 }
 
 fn statement(sibs: &[U256]) -> MembershipStatement<'_> {
@@ -74,9 +85,20 @@ fn the_core_witness_equals_the_snarkjs_witness() {
     let (wasm, _) = artifacts2();
     let i = inputs();
     let sibs = siblings(2);
-    let w = witness::calculate(&wasm, &secret("member_a_secret_scalar"), &path(&sibs, u(&i["message"]), u(&i["scope"]))).unwrap();
-    assert_eq!(w.len() as u64, i["by_depth"]["2"]["witness_len"].as_u64().unwrap());
-    assert_eq!(w.fingerprint(), i["by_depth"]["2"]["witness_sha256"].as_str().unwrap());
+    let w = witness::calculate(
+        &wasm,
+        &secret("member_a_secret_scalar"),
+        &path(&sibs, u(&i["message"]), u(&i["scope"])),
+    )
+    .unwrap();
+    assert_eq!(
+        w.len() as u64,
+        i["by_depth"]["2"]["witness_len"].as_u64().unwrap()
+    );
+    assert_eq!(
+        w.fingerprint(),
+        i["by_depth"]["2"]["witness_sha256"].as_str().unwrap()
+    );
 }
 
 #[test]
@@ -102,7 +124,10 @@ fn a_core_proof_carries_the_chain_vector_inputs_and_verifies() {
     assert_eq!(st.scope, sbt_scope(31337));
 
     // verifies with the chain's checks; not for another wallet; not on another chain
-    assert_eq!(verify_membership(&vks, &p, &st.message, &sbt_scope(31337)), Ok(()));
+    assert_eq!(
+        verify_membership(&vks, &p, &st.message, &sbt_scope(31337)),
+        Ok(())
+    );
     let bob = parse_address("0x0000000000000000000000000000000000000B0b").unwrap();
     assert!(verify_proof(&vks, &p, &mint_message(31337, &consumer, &bob)).is_err());
     assert!(verify_membership(&vks, &p, &st.message, &sbt_scope(40204)).is_err());
@@ -145,7 +170,10 @@ fn a_secret_outside_the_subgroup_is_rejected_by_the_circuit() {
     let sibs = siblings(2);
     let l = SecretScalar::from_dec(BABYJUB_SUBGROUP_ORDER).unwrap();
     let got = witness::calculate(&wasm, &l, &path(&sibs, u(&i["message"]), u(&i["scope"])));
-    assert!(matches!(got, Err(WitnessError::CircuitRejected(_))), "{got:?}");
+    assert!(
+        matches!(got, Err(WitnessError::CircuitRejected(_))),
+        "{got:?}"
+    );
 }
 
 #[test]
@@ -153,14 +181,26 @@ fn a_tampered_artifact_is_refused_before_use() {
     let mut z = ZKEY2.to_vec();
     let mid = z.len() / 2;
     z[mid] ^= 0x01;
-    assert!(matches!(artifact::check(ArtifactKind::Zkey, 2, z), Err(ArtifactError::PinMismatch { .. })));
+    assert!(matches!(
+        artifact::check(ArtifactKind::Zkey, 2, z),
+        Err(ArtifactError::PinMismatch { .. })
+    ));
     let mut w = WASM2.to_vec();
     w[100] ^= 0x01;
-    assert!(matches!(artifact::check(ArtifactKind::Wasm, 2, w), Err(ArtifactError::PinMismatch { .. })));
+    assert!(matches!(
+        artifact::check(ArtifactKind::Wasm, 2, w),
+        Err(ArtifactError::PinMismatch { .. })
+    ));
     // the right bytes under another depth's pin
-    assert!(matches!(artifact::check(ArtifactKind::Zkey, 3, ZKEY2.to_vec()), Err(ArtifactError::PinMismatch { .. })));
+    assert!(matches!(
+        artifact::check(ArtifactKind::Zkey, 3, ZKEY2.to_vec()),
+        Err(ArtifactError::PinMismatch { .. })
+    ));
     // a wasm where a zkey belongs and the reverse
-    assert!(matches!(artifact::check(ArtifactKind::Zkey, 2, WASM2.to_vec()), Err(ArtifactError::PinMismatch { .. })));
+    assert!(matches!(
+        artifact::check(ArtifactKind::Zkey, 2, WASM2.to_vec()),
+        Err(ArtifactError::PinMismatch { .. })
+    ));
 }
 
 #[test]
@@ -169,7 +209,11 @@ fn artifacts_of_the_wrong_kind_are_refused() {
     let vks = VerifyingKeys::embedded().unwrap();
     let i = inputs();
     let sibs = siblings(2);
-    let got = witness::calculate(&zkey, &secret("member_a_secret_scalar"), &path(&sibs, u(&i["message"]), u(&i["scope"])));
+    let got = witness::calculate(
+        &zkey,
+        &secret("member_a_secret_scalar"),
+        &path(&sibs, u(&i["message"]), u(&i["scope"])),
+    );
     assert_eq!(got.err(), Some(WitnessError::WrongArtifact));
     let st = statement(&sibs);
     let got = prove_membership(&zkey, &wasm, &vks, &secret("member_a_secret_scalar"), &st);
@@ -185,18 +229,30 @@ fn bad_paths_are_refused_before_the_circuit_runs() {
     // length above the depth (would prove root 0, chain A2K-05)
     let mut st = statement(&sibs);
     st.merkle_proof_length = 3;
-    assert!(matches!(prove_membership(&wasm, &zkey, &vks, &s, &st), Err(ProveError::Witness(WitnessError::BadInput(_)))));
+    assert!(matches!(
+        prove_membership(&wasm, &zkey, &vks, &s, &st),
+        Err(ProveError::Witness(WitnessError::BadInput(_)))
+    ));
     let mut st = statement(&sibs);
     st.merkle_proof_length = 0;
-    assert!(matches!(prove_membership(&wasm, &zkey, &vks, &s, &st), Err(ProveError::Witness(WitnessError::BadInput(_)))));
+    assert!(matches!(
+        prove_membership(&wasm, &zkey, &vks, &s, &st),
+        Err(ProveError::Witness(WitnessError::BadInput(_)))
+    ));
     // index beyond the path
     let mut st = statement(&sibs);
     st.merkle_proof_index = 4;
-    assert!(matches!(prove_membership(&wasm, &zkey, &vks, &s, &st), Err(ProveError::Witness(WitnessError::BadInput(_)))));
+    assert!(matches!(
+        prove_membership(&wasm, &zkey, &vks, &s, &st),
+        Err(ProveError::Witness(WitnessError::BadInput(_)))
+    ));
     // sibling count not the circuit depth
     let short = &sibs[..1];
     let st = statement(short);
-    assert!(matches!(prove_membership(&wasm, &zkey, &vks, &s, &st), Err(ProveError::Witness(WitnessError::BadInput(_)))));
+    assert!(matches!(
+        prove_membership(&wasm, &zkey, &vks, &s, &st),
+        Err(ProveError::Witness(WitnessError::BadInput(_)))
+    ));
 }
 
 #[test]
@@ -210,7 +266,9 @@ fn secrets_and_witnesses_never_print() {
     let shown = format!("{w:?}");
     assert_eq!(shown, "Witness(redacted, 2008 values)");
     // the bytes constructor wipes the caller's copy
-    let mut raw = U256::from_dec(i["member_a_secret_scalar"].as_str().unwrap()).unwrap().0;
+    let mut raw = U256::from_dec(i["member_a_secret_scalar"].as_str().unwrap())
+        .unwrap()
+        .0;
     let _s = SecretScalar::from_be_bytes(&mut raw);
     assert_eq!(raw, [0u8; 32]);
 }
@@ -229,13 +287,24 @@ fn depth_20_core_proof_matches_snarkjs_and_verifies() {
     let vks = VerifyingKeys::embedded().unwrap();
     let i = inputs();
     let sibs = siblings(20);
-    let w = witness::calculate(&wasm, &secret("member_a_secret_scalar"), &path(&sibs, u(&i["message"]), u(&i["scope"]))).unwrap();
-    assert_eq!(w.fingerprint(), i["by_depth"]["20"]["witness_sha256"].as_str().unwrap());
+    let w = witness::calculate(
+        &wasm,
+        &secret("member_a_secret_scalar"),
+        &path(&sibs, u(&i["message"]), u(&i["scope"])),
+    )
+    .unwrap();
+    assert_eq!(
+        w.fingerprint(),
+        i["by_depth"]["20"]["witness_sha256"].as_str().unwrap()
+    );
     let st = statement(&sibs);
     let p = prove_membership(&wasm, &zkey, &vks, &secret("member_a_secret_scalar"), &st).unwrap();
     let chain = chain_mint_a_alice();
     assert_eq!(p.merkle_tree_root, u(&chain["root"]));
     assert_eq!(p.nullifier, u(&chain["nullifier"]));
     assert_eq!(p.merkle_tree_depth, U256::from_u64(20));
-    assert_eq!(verify_membership(&vks, &p, &st.message, &sbt_scope(31337)), Ok(()));
+    assert_eq!(
+        verify_membership(&vks, &p, &st.message, &sbt_scope(31337)),
+        Ok(())
+    );
 }

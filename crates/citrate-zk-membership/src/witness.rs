@@ -14,7 +14,9 @@
 
 use ark_bn254::Fr;
 use ark_ff::{BigInt, PrimeField};
-use wasmi::{Caller, Config, Engine, Linker, Module, Store, StoreLimits, StoreLimitsBuilder, TypedFunc};
+use wasmi::{
+    Caller, Config, Engine, Linker, Module, Store, StoreLimits, StoreLimitsBuilder, TypedFunc,
+};
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::artifact::{ArtifactKind, PinnedArtifact};
@@ -50,7 +52,9 @@ impl std::fmt::Display for WitnessError {
         match self {
             WitnessError::WrongArtifact => write!(f, "not a witness calculator artifact"),
             WitnessError::Interface(w) => write!(f, "witness calculator interface: {w}"),
-            WitnessError::CircuitRejected(c) => write!(f, "the membership circuit rejected the inputs (code {c})"),
+            WitnessError::CircuitRejected(c) => {
+                write!(f, "the membership circuit rejected the inputs (code {c})")
+            }
             WitnessError::Trap => write!(f, "the witness calculator stopped"),
             WitnessError::BadInput(w) => write!(f, "membership proof input refused: {w}"),
         }
@@ -106,8 +110,13 @@ struct Calc {
 }
 
 impl Calc {
-    fn func<P: wasmi::WasmParams, R: wasmi::WasmResults>(&self, name: &'static str) -> Result<TypedFunc<P, R>, WitnessError> {
-        self.instance.get_typed_func::<P, R>(&self.store, name).map_err(|_| WitnessError::Interface(name))
+    fn func<P: wasmi::WasmParams, R: wasmi::WasmResults>(
+        &self,
+        name: &'static str,
+    ) -> Result<TypedFunc<P, R>, WitnessError> {
+        self.instance
+            .get_typed_func::<P, R>(&self.store, name)
+            .map_err(|_| WitnessError::Interface(name))
     }
 
     fn trap(&self) -> WitnessError {
@@ -119,14 +128,19 @@ impl Calc {
 
     fn write_limbs(&mut self, limbs: &[u32; 8]) -> Result<(), WitnessError> {
         for (j, w) in limbs.iter().enumerate() {
-            self.write_shared.call(&mut self.store, (j as i32, *w as i32)).map_err(|_| self.trap())?;
+            self.write_shared
+                .call(&mut self.store, (j as i32, *w as i32))
+                .map_err(|_| self.trap())?;
         }
         Ok(())
     }
 
     fn read_limbs(&mut self, out: &mut [u32; 8]) -> Result<(), WitnessError> {
         for (j, w) in out.iter_mut().enumerate() {
-            *w = self.read_shared.call(&mut self.store, j as i32).map_err(|_| self.trap())? as u32;
+            *w = self
+                .read_shared
+                .call(&mut self.store, j as i32)
+                .map_err(|_| self.trap())? as u32;
         }
         Ok(())
     }
@@ -134,7 +148,8 @@ impl Calc {
     /// Overwrites the instance's whole linear memory with zeros.
     fn wipe(&mut self) {
         if let Some(mem) = self.instance.get_memory(&self.store, "memory") {
-            mem.data_mut(&mut self.store).fill(0);
+            // zeroize: volatile writes, not removable as dead stores before the free.
+            mem.data_mut(&mut self.store).zeroize();
         }
     }
 }
@@ -147,9 +162,13 @@ impl Drop for Calc {
 
 fn instantiate(wasm: &PinnedArtifact) -> Result<Calc, WitnessError> {
     let engine = Engine::new(&Config::default());
-    let module = Module::new(&engine, wasm.bytes()).map_err(|_| WitnessError::Interface("module"))?;
+    let module =
+        Module::new(&engine, wasm.bytes()).map_err(|_| WitnessError::Interface("module"))?;
     let state = HostState {
-        limits: StoreLimitsBuilder::new().memory_size(MAX_MEMORY_BYTES).instances(1).build(),
+        limits: StoreLimitsBuilder::new()
+            .memory_size(MAX_MEMORY_BYTES)
+            .instances(1)
+            .build(),
         exception: None,
     };
     let mut store = Store::new(&engine, state);
@@ -160,22 +179,40 @@ fn instantiate(wasm: &PinnedArtifact) -> Result<Calc, WitnessError> {
         WitnessError::Interface("imports")
     };
     linker
-        .func_wrap("runtime", "exceptionHandler", |mut caller: Caller<'_, HostState>, code: i32| -> Result<(), wasmi::Error> {
-            caller.data_mut().exception = Some(code);
-            Err(wasmi::Error::new("circuit exception"))
-        })
+        .func_wrap(
+            "runtime",
+            "exceptionHandler",
+            |mut caller: Caller<'_, HostState>, code: i32| -> Result<(), wasmi::Error> {
+                caller.data_mut().exception = Some(code);
+                Err(wasmi::Error::new("circuit exception"))
+            },
+        )
         .map_err(link)?;
     // Message hooks: silent on purpose (circuit messages may carry witness values).
-    linker.func_wrap("runtime", "printErrorMessage", || {}).map_err(link)?;
-    linker.func_wrap("runtime", "writeBufferMessage", || {}).map_err(link)?;
-    linker.func_wrap("runtime", "showSharedRWMemory", || {}).map_err(link)?;
-    let instance = linker.instantiate_and_start(&mut store, &module).map_err(|_| WitnessError::Interface("instantiate"))?;
+    linker
+        .func_wrap("runtime", "printErrorMessage", || {})
+        .map_err(link)?;
+    linker
+        .func_wrap("runtime", "writeBufferMessage", || {})
+        .map_err(link)?;
+    linker
+        .func_wrap("runtime", "showSharedRWMemory", || {})
+        .map_err(link)?;
+    let instance = linker
+        .instantiate_and_start(&mut store, &module)
+        .map_err(|_| WitnessError::Interface("instantiate"))?;
     let write_shared = instance
         .get_typed_func::<(i32, i32), ()>(&store, "writeSharedRWMemory")
         .map_err(|_| WitnessError::Interface("writeSharedRWMemory"))?;
-    let read_shared =
-        instance.get_typed_func::<i32, i32>(&store, "readSharedRWMemory").map_err(|_| WitnessError::Interface("readSharedRWMemory"))?;
-    Ok(Calc { store, instance, write_shared, read_shared })
+    let read_shared = instance
+        .get_typed_func::<i32, i32>(&store, "readSharedRWMemory")
+        .map_err(|_| WitnessError::Interface("readSharedRWMemory"))?;
+    Ok(Calc {
+        store,
+        instance,
+        write_shared,
+        read_shared,
+    })
 }
 
 /// Runs the pinned calculator on (secret, path inputs) and returns the full witness.
@@ -189,26 +226,34 @@ pub fn calculate(
     }
     let depth = wasm.depth();
     if inputs.merkle_proof_siblings.len() != depth as usize {
-        return Err(WitnessError::BadInput("sibling count is not the circuit depth"));
+        return Err(WitnessError::BadInput(
+            "sibling count is not the circuit depth",
+        ));
     }
     // Semaphore 4.14.5 does not range-check the length; a length above the depth proves root 0
     // (chain A2K-05). Refuse it here as well.
     if inputs.merkle_proof_length == 0 || inputs.merkle_proof_length > depth {
-        return Err(WitnessError::BadInput("merkle proof length outside 1..depth"));
+        return Err(WitnessError::BadInput(
+            "merkle proof length outside 1..depth",
+        ));
     }
-    if inputs.merkle_proof_length < 64 && inputs.merkle_proof_index >> inputs.merkle_proof_length != 0 {
-        return Err(WitnessError::BadInput("leaf index does not fit the proof length"));
+    if inputs.merkle_proof_length < 64
+        && inputs.merkle_proof_index >> inputs.merkle_proof_length != 0
+    {
+        return Err(WitnessError::BadInput(
+            "leaf index does not fit the proof length",
+        ));
     }
-    for v in inputs.merkle_proof_siblings.iter().chain([&inputs.message_hash, &inputs.scope_hash]) {
+    for v in inputs
+        .merkle_proof_siblings
+        .iter()
+        .chain([&inputs.message_hash, &inputs.scope_hash])
+    {
         if Fr::from_bigint(BigInt::new(v.to_limbs_le())).is_none() {
             return Err(WitnessError::BadInput("a public input is not below r"));
         }
     }
 
-    // RED skeleton (TOK1B I3-4 red-first commit): the calculator is not run yet.
-    if inputs.merkle_proof_length != u32::MAX {
-        return Err(WitnessError::Trap);
-    }
     let mut c = instantiate(wasm)?;
     let get_version: TypedFunc<(), i32> = c.func("getVersion")?;
     let n32: TypedFunc<(), i32> = c.func("getFieldNumLen32")?;
@@ -230,37 +275,79 @@ pub fn calculate(
     let mut prime = [0u32; 8];
     c.read_limbs(&mut prime)?;
     if prime != R_LIMBS32 {
-        return Err(WitnessError::Interface("field is not the BN254 scalar field"));
+        return Err(WitnessError::Interface(
+            "field is not the BN254 scalar field",
+        ));
     }
     init.call(&mut c.store, 0).map_err(|_| c.trap())?;
 
     // (name, values). The secret goes first and its limbs stay in wiping containers.
-    let set = |c: &mut Calc, name: &str, values: &mut dyn Iterator<Item = Zeroizing<[u32; 8]>>, expect: usize| -> Result<usize, WitnessError> {
+    let set = |c: &mut Calc,
+               name: &str,
+               values: &mut dyn Iterator<Item = Zeroizing<[u32; 8]>>,
+               expect: usize|
+     -> Result<usize, WitnessError> {
         let (msb, lsb) = fnv_halves(name);
-        let size = signal_size.call(&mut c.store, (msb, lsb)).map_err(|_| c.trap())?;
+        let size = signal_size
+            .call(&mut c.store, (msb, lsb))
+            .map_err(|_| c.trap())?;
         if size < 0 || size as usize != expect {
             return Err(WitnessError::Interface("input signal size"));
         }
         let mut n = 0usize;
         for v in values {
             c.write_limbs(&v)?;
-            set_input.call(&mut c.store, (msb, lsb, n as i32)).map_err(|_| c.trap())?;
+            set_input
+                .call(&mut c.store, (msb, lsb, n as i32))
+                .map_err(|_| c.trap())?;
             n += 1;
         }
         Ok(n)
     };
     let mut count = 0usize;
-    count += set(&mut c, "secret", &mut std::iter::once(secret.limbs32_le()), 1)?;
-    count += set(&mut c, "merkleProofLength", &mut std::iter::once(Zeroizing::new(limbs32(&U256::from_u64(u64::from(inputs.merkle_proof_length))))), 1)?;
-    count += set(&mut c, "merkleProofIndex", &mut std::iter::once(Zeroizing::new(limbs32(&U256::from_u64(inputs.merkle_proof_index)))), 1)?;
+    count += set(
+        &mut c,
+        "secret",
+        &mut std::iter::once(secret.limbs32_le()),
+        1,
+    )?;
+    count += set(
+        &mut c,
+        "merkleProofLength",
+        &mut std::iter::once(Zeroizing::new(limbs32(&U256::from_u64(u64::from(
+            inputs.merkle_proof_length,
+        ))))),
+        1,
+    )?;
+    count += set(
+        &mut c,
+        "merkleProofIndex",
+        &mut std::iter::once(Zeroizing::new(limbs32(&U256::from_u64(
+            inputs.merkle_proof_index,
+        )))),
+        1,
+    )?;
     count += set(
         &mut c,
         "merkleProofSiblings",
-        &mut inputs.merkle_proof_siblings.iter().map(|s| Zeroizing::new(limbs32(s))),
+        &mut inputs
+            .merkle_proof_siblings
+            .iter()
+            .map(|s| Zeroizing::new(limbs32(s))),
         depth as usize,
     )?;
-    count += set(&mut c, "scope", &mut std::iter::once(Zeroizing::new(limbs32(&inputs.scope_hash))), 1)?;
-    count += set(&mut c, "message", &mut std::iter::once(Zeroizing::new(limbs32(&inputs.message_hash))), 1)?;
+    count += set(
+        &mut c,
+        "scope",
+        &mut std::iter::once(Zeroizing::new(limbs32(&inputs.scope_hash))),
+        1,
+    )?;
+    count += set(
+        &mut c,
+        "message",
+        &mut std::iter::once(Zeroizing::new(limbs32(&inputs.message_hash))),
+        1,
+    )?;
     if count as i64 != i64::from(input_size.call(&mut c.store, ()).map_err(|_| c.trap())?) {
         return Err(WitnessError::Interface("not every input was set"));
     }
