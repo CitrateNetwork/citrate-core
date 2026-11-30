@@ -8,3 +8,5 @@ pub(crate) mod hooks;
 /// L9-WP14 characterization: golden files of the shipped at-rest seal formats.
 #[cfg(test)]
 mod seal_golden_tests;
+#[cfg(test)]
+mod tls_provider_tests;
