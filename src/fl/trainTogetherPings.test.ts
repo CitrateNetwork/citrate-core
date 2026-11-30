@@ -24,11 +24,12 @@ async function harness(consented: string[]) {
   const { createTrainTogetherPings, TRAIN_TOGETHER_PINGS_ID } = await import("./trainTogetherPings");
   const { pushItems, inboxItems } = await import("../notify/inboxSlice");
   const frl: Record<string, Frl> = { r1: committed, r2: committed };
+  const list = { ...(LIST as Extract<TogetherRounds, { state: "listed" }>), rounds: [...(LIST as Extract<TogetherRounds, { state: "listed" }>).rounds] };
   const roundDetail = vi.fn(async (id: string) => detail(id, frl[id]));
   let tick: (() => Promise<void>) | null = null;
   let now = 5_000;
   const src = createTrainTogetherPings({
-    io: { rounds: async () => LIST, overview: async () => ({ consentedRounds: consented, consentError: null }) as unknown as FlOverview },
+    io: { rounds: async () => list, overview: async () => ({ consentedRounds: consented, consentError: null }) as unknown as FlOverview },
     roundDetail,
     now: () => now,
     every: (fn) => {
@@ -42,7 +43,7 @@ async function harness(consented: string[]) {
     await vi.waitFor(() => expect(tick).not.toBeNull());
     await tick!();
   };
-  return { src, frl, roundDetail, pushed, inboxItems, run, stop, at: (t: number) => (now = t) };
+  return { src, frl, list, roundDetail, pushed, inboxItems, run, stop, at: (t: number) => (now = t) };
 }
 
 describe("Train together pings (L8-WP18b)", () => {
@@ -64,6 +65,17 @@ describe("Train together pings (L8-WP18b)", () => {
     // Later reads of the same accepted round add nothing new.
     await h.run();
     expect(h.inboxItems()).toHaveLength(1);
+    h.stop();
+  });
+
+  it("a joined round that left the list before it was accepted still pings (#1409 review)", async () => {
+    const h = await harness(["r1"]);
+    await h.run(); // baseline while listed: committed
+    h.list.rounds = [];
+    h.frl.r1 = accepted;
+    await h.run();
+    expect(h.inboxItems().map((i) => i.id)).toEqual(["train-together:r1:accepted"]);
+    expect(h.inboxItems()[0].title).toBe("Round accepted: Lab notes");
     h.stop();
   });
 
@@ -101,13 +113,13 @@ describe("Train together pings (L8-WP18b)", () => {
     h.stop();
   });
 
-  it("a failed read of the list or the consents pings nothing and keeps polling", async () => {
+  it("an unreadable consent file pings nothing and reads no round", async () => {
     const { createTrainTogetherPings } = await import("./trainTogetherPings");
     let tick: (() => Promise<void>) | null = null;
     const roundDetail = vi.fn();
     const push = vi.fn();
     createTrainTogetherPings({
-      io: { rounds: async () => Promise.reject(new Error("offline")), overview: async () => ({ consentedRounds: ["r1"], consentError: null }) as unknown as FlOverview },
+      io: { rounds: async () => LIST, overview: async () => ({ consentedRounds: [], consentError: "fl_consent.json is not valid JSON" }) as unknown as FlOverview },
       roundDetail,
       now: () => 1,
       every: (fn) => ((tick = fn), () => (tick = null)),
