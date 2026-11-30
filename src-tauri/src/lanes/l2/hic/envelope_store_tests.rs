@@ -217,16 +217,33 @@ fn invalid_terms_and_unrecorded_grants_leave_nothing() {
 }
 
 #[test]
-fn todays_outbox_refuses_the_envelope_kinds_so_grant_fails_closed() {
-    // Until the L0 seam adds the hic.envelope_* kinds to the outbox validator, a grant cannot be
-    // recorded and is refused, so no envelope is ever in force unrecorded.
+fn the_outbox_records_an_envelope_grant_and_its_revoke() {
+    // L0-WP01t: the outbox validator takes the hic.envelope_* kinds (the pinned sidecar's
+    // /records/core does too), so a grant through the real outbox is in force only once it is
+    // recorded, and a revoke is recorded. Read back through the chain-verified records().
     let (dir, kr) = (tmp("env-outbox"), MemKeyring::default());
     let s = EnvelopeStore::open(&dir, &kr);
     let outbox = HicOutbox::new(tmp("env-outbox-dir"));
-    assert!(s
+    let g = s
         .grant(&terms(3), None, &grants(), 0, NOW, &outbox)
-        .is_err());
-    assert!(s.list(NOW).expect("list").is_empty());
+        .expect("a recorded grant");
+    assert!(s.envelope_for("s1", NOW).is_some());
+    let (left, err) = s.revoke(&g.id, NOW + 1, &outbox).expect("revoke");
+    assert_eq!(err, None);
+    assert!(left.is_empty());
+    let kinds: Vec<(String, String)> = outbox
+        .records()
+        .expect("the chain verifies")
+        .into_iter()
+        .map(|r| (r.event.kind, r.event.decision))
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            (KIND_GRANTED.to_string(), "approved".to_string()),
+            (KIND_REVOKED.to_string(), "approved".to_string())
+        ]
+    );
 }
 
 #[test]
