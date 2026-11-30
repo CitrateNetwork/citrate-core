@@ -28,4 +28,7 @@ export const tauriConversations: ConversationsDomain = {
   async mediaDelete(blobId) {
     await invoke<null>("media_intake_delete", { blobId });
   },
+  mediaPick() {
+    return invoke<string[]>("media_pick");
+  },
 };
