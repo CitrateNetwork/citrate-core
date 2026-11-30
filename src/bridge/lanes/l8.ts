@@ -69,6 +69,9 @@ export interface RoundDetail {
   frl: ChainRecord;
   /** The worker's events for this round; empty while the worker is not in this build. */
   mine: WorkerEvent[];
+  /** In the coordinator's list read now; false when core used the entry it saw while the round
+   *  was listed (the round has closed, or the list could not be read). */
+  listed: boolean;
 }
 
 export interface TrainTogetherDomain {

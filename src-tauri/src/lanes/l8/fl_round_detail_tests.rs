@@ -508,11 +508,7 @@ fn a_listed_round_is_listed_and_the_list_wins_over_the_seen_entry() {
 }
 
 fn scratch(name: &str) -> std::path::PathBuf {
-    let d = std::env::temp_dir().join(format!(
-        "l8-seen-{name}-{}-{}",
-        std::process::id(),
-        ISSUED
-    ));
+    let d = std::env::temp_dir().join(format!("l8-seen-{name}-{}-{}", std::process::id(), ISSUED));
     let _ = std::fs::remove_dir_all(&d);
     d.join("seen-rounds.json")
 }
@@ -523,7 +519,10 @@ fn seen_rounds_are_kept_per_network_capped_and_owner_only() {
     let f = SeenRounds::new(path.clone());
     assert_eq!(f.get("r1007", ROUND), None);
     f.put("r1007", &entry(), ISSUED).unwrap();
-    assert_eq!(f.get("r1007", &ROUND.to_uppercase().replace("0X", "0x")), Some(entry()));
+    assert_eq!(
+        f.get("r1007", &ROUND.to_uppercase().replace("0X", "0x")),
+        Some(entry())
+    );
     assert_eq!(f.get("other-network", ROUND), None);
     #[cfg(unix)]
     {
@@ -538,7 +537,12 @@ fn seen_rounds_are_kept_per_network_capped_and_owner_only() {
         f.put("r1007", &e, ISSUED + 1 + i).unwrap();
     }
     assert_eq!(f.get("r1007", ROUND), None, "the oldest was dropped");
-    assert!(f.get("r1007", &format!("0x{:064x}", 1000 + MAX_SEEN_ROUNDS as u64 + 2)).is_some());
+    assert!(f
+        .get(
+            "r1007",
+            &format!("0x{:064x}", 1000 + MAX_SEEN_ROUNDS as u64 + 2)
+        )
+        .is_some());
     // A file that does not parse is no entries, never an error that blocks the view.
     std::fs::write(&path, b"not json").unwrap();
     assert_eq!(f.get("r1007", ROUND), None);
