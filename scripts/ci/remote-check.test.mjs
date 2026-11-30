@@ -9,12 +9,20 @@
 // scratch clone with a bare "origin" on disk.
 import { afterEach, describe, expect, it } from "vitest";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ROOT } from "../seams-snapshot.mjs";
 
 const SCRIPT = join(ROOT, "scripts/ci/remote-check.sh");
+// The toolchain of ci.yml's `rust (fmt, clippy, test, audit)` job: the gate remote-check predicts.
+const CI = readFileSync(join(ROOT, ".github/workflows/ci.yml"), "utf8");
+const RUST_JOB = (() => {
+  const at = CI.indexOf("\n  rust:\n");
+  const next = CI.slice(at + 1).search(/\n  [A-Za-z0-9_-]+:\s*\n/);
+  return CI.slice(at, next < 0 ? undefined : at + 1 + next);
+})();
+const CI_TOOLCHAIN = (/toolchain: "(1\.\d+\.\d+)"/.exec(RUST_JOB) || [])[1];
 const dirs = [];
 afterEach(() => {
   for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
@@ -80,9 +88,9 @@ describe("L0-WP15: remote-check.sh", () => {
     expect(dirOf(a.out)).toMatch(new RegExp(`^/root/swarm/remote-check/${sha.slice(0, 12)}-[0-9]+-[0-9a-f]{8}$`));
     expect(dirOf(a.out)).not.toBe(dirOf(b.out));
     expect(a.out).toMatch(/trap 'rm -rf -- "\$DIR"' EXIT/);
-    expect(a.out).toMatch(/cargo \+1\.96\.0 fmt --all -- --check/);
-    expect(a.out).toMatch(/cargo \+1\.96\.0 clippy --locked --all-targets -- -D warnings/);
-    expect(a.out).toMatch(/cargo \+1\.96\.0 test --locked --lib/);
+    expect(a.out).toMatch(/cargo "\+\$TC" fmt --all -- --check/);
+    expect(a.out).toMatch(/cargo "\+\$TC" clippy --locked --all-targets -- -D warnings/);
+    expect(a.out).toMatch(/cargo "\+\$TC" test --locked --lib/);
   });
 
   it("never_passes_secrets_on_argv: only the commit, the branch and the directory travel, and the host key is pinned", () => {
@@ -100,5 +108,28 @@ describe("L0-WP15: remote-check.sh", () => {
     const w = repo();
     expect(run(w, ["--print", "--host", "h;id"]).code).toBe(2);
     expect(run(w, ["--print", "--branch", "x$(id)"]).code).toBe(2);
+  });
+
+  // Review R2b (#1513): the toolchain is ci.yml's rust job's, read at run time, and the host session
+  // finds cargo (rustup's env) or stops with a clear reason instead of a false red.
+  it("uses ci.yml's rust-job toolchain and preflights cargo on the host", () => {
+    expect(CI_TOOLCHAIN).toMatch(/^1\.\d+\.\d+$/);
+    const w = repo();
+    const r = run(w, ["--print", "--ci", join(ROOT, ".github/workflows/ci.yml")]);
+    expect(r.code).toBe(0);
+    expect(r.out).toContain(`toolchain: ${CI_TOOLCHAIN} (ci.yml rust job)`);
+    expect((/^ssh argv: (.*)$/m.exec(r.out) || [])[1]).toMatch(new RegExp(` ${CI_TOOLCHAIN.replace(/\./g, "\\.")}$`));
+    expect(r.out).toMatch(/\. "\$HOME\/\.cargo\/env"/);
+    expect(r.out).toMatch(/rustup run "\$TC" cargo --version/);
+    expect(r.out).toMatch(/remote-check: no cargo \+\$TC on this host/);
+    expect(r.out).toContain("lib tests only");
+  });
+
+  it("checks the run directory on the host before the cleanup trap can remove it", () => {
+    const r = run(repo(), ["--print"]);
+    const script = r.out.slice(r.out.indexOf("remote script:"));
+    const guard = script.indexOf('[[ "$DIR" =~ ^/root/swarm/remote-check/');
+    expect(guard).toBeGreaterThan(-1);
+    expect(guard).toBeLessThan(script.indexOf("trap 'rm -rf -- \"$DIR\"' EXIT"));
   });
 });
