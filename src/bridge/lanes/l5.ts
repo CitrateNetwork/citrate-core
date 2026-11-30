@@ -30,6 +30,57 @@ export interface MediaDomain {
    *  Hugging Face at the pinned commit, verify it against the pin, and restart a running
    *  llama-server with it. Resolves with the new status. */
   companionDownload(): Promise<CompanionStatus>;
+  /** L5-WP11b `voice_status`: voice input as this device can do it now. Data source: the member's
+   *  `voice/settings.json`, the bundled whisper-server, the pinned whisper model's verify record and
+   *  bytes, and the chat route (Local model only never sends speech to a provider). */
+  voiceStatus(): Promise<VoiceStatus>;
+  /** L5-WP11b `voice_settings_set`: store the member's voice settings; resolves with what was stored.
+   *  Webview only: no agent tool maps here. */
+  voiceSettingsSet(settings: VoiceSettings): Promise<VoiceSettings>;
+  /** L5-WP11b `voice_model_download`: download the pinned on-device speech model (about 60 MB, MIT)
+   *  from Hugging Face at its pinned commit and verify it against the pin. Resolves with the new
+   *  status. */
+  voiceModelDownload(): Promise<VoiceStatus>;
+}
+
+/** L5-WP11b: which speech-to-text engine the member wants (Rust `voice::SttEngine`). */
+export type SttEngine = "auto" | "local" | "provider" | "off";
+
+/** L5-WP11b: the member's voice settings (Rust `voice::VoiceSettings`). */
+export interface VoiceSettings {
+  /** Push to talk in chat (flag voice.ptt; off keeps today's dictation). */
+  pushToTalk: boolean;
+  sttEngine: SttEngine;
+  /** ISO 639 code, lower case; null = detect. */
+  language: string | null;
+  /** L5-WP12: the system voice for read aloud when the persona names none; null = system default. */
+  systemVoice: string | null;
+  changedAtMs?: number | null;
+}
+
+/** L5-WP11b: where an utterance would go now (Rust `voice::EngineChoice`). */
+export type VoiceEngineChoice = { kind: "local" } | { kind: "provider" } | { kind: "none"; reason: string };
+
+/** L5-WP11b: microphone access (Rust `voice::MicAccess`). The OS states arrive with native capture,
+ *  after core #1328; this build reports only that capture is not in it (typing works everywhere). */
+export type MicAccess = "not_in_this_build";
+
+/** L5-WP11b: the voice status (Rust `voice::VoiceStatus`). */
+export interface VoiceStatus {
+  settings: VoiceSettings;
+  settingsError: string | null;
+  microphone: MicAccess;
+  /** The OS page where the microphone is allowed (macOS, Windows); null on Linux. */
+  micSettingsLink: string | null;
+  localBinaryBundled: boolean;
+  localModelFile: string;
+  localModelSizeBytes: number;
+  localModelVerified: boolean;
+  providerAvailable: boolean;
+  engine: VoiceEngineChoice;
+  /** Provider speech asks before each send (lead decision Q7). */
+  asksEachTime: boolean;
+  maxUtteranceSecs: number;
 }
 
 /** L5-WP04: the download preflight (Rust `model_catalog::DownloadPreflight`). */

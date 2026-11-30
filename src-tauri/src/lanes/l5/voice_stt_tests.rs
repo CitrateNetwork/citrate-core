@@ -27,7 +27,10 @@ fn tmp() -> Tmp {
 }
 
 fn arg_after<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
-    args.iter().position(|a| a == flag).and_then(|i| args.get(i + 1)).map(String::as_str)
+    args.iter()
+        .position(|a| a == flag)
+        .and_then(|i| args.get(i + 1))
+        .map(String::as_str)
 }
 
 #[test]
@@ -41,7 +44,10 @@ fn whisper_model_pin_is_the_mit_base_q5_1_at_a_commit() {
     assert_eq!(m.license_spdx, "MIT");
     assert_eq!(
         model_url(),
-        format!("https://huggingface.co/ggerganov/whisper.cpp/resolve/{}/ggml-base-q5_1.bin", m.hf_revision)
+        format!(
+            "https://huggingface.co/ggerganov/whisper.cpp/resolve/{}/ggml-base-q5_1.bin",
+            m.hf_revision
+        )
     );
 }
 
@@ -54,9 +60,15 @@ fn whisper_server_loopback_and_key() {
     let dir = tmp();
     let plan = LaunchPlan::new(dir.path(), 18_123).expect("plan");
     assert_eq!(plan.secret_prefix().len(), 1 + 64, "/<64 hex>");
-    assert!(plan.secret_prefix()[1..].bytes().all(|b| b.is_ascii_hexdigit()));
+    assert!(plan.secret_prefix()[1..]
+        .bytes()
+        .all(|b| b.is_ascii_hexdigit()));
     let other = LaunchPlan::new(dir.path(), 18_123).expect("plan");
-    assert_ne!(plan.secret_prefix(), other.secret_prefix(), "a fresh secret per launch");
+    assert_ne!(
+        plan.secret_prefix(),
+        other.secret_prefix(),
+        "a fresh secret per launch"
+    );
 
     let model = dir.path().join("m.bin");
     let args = plan.spawn_args(&model, 4);
@@ -70,7 +82,10 @@ fn whisper_server_loopback_and_key() {
             {
                 use std::os::unix::fs::PermissionsExt;
                 let parent = p.parent().expect("socket folder");
-                let mode = std::fs::metadata(parent).expect("folder").permissions().mode();
+                let mode = std::fs::metadata(parent)
+                    .expect("folder")
+                    .permissions()
+                    .mode();
                 assert_eq!(mode & 0o077, 0, "the socket folder is private to this user");
             }
         }
@@ -79,13 +94,19 @@ fn whisper_server_loopback_and_key() {
             assert_eq!(arg_after(&args, "--port"), Some(port.to_string().as_str()));
         }
     }
-    assert_eq!(arg_after(&args, "--request-path"), Some(plan.secret_prefix()));
+    assert_eq!(
+        arg_after(&args, "--request-path"),
+        Some(plan.secret_prefix())
+    );
     assert_eq!(arg_after(&args, "-m"), model.to_str());
     // No ffmpeg conversion (it writes the audio to a temp file) and no temp dir at all.
     assert!(!args.iter().any(|a| a == "--convert" || a == "--tmp-dir"));
     // Static files come from an empty folder of ours, never the default relative path.
     let public = arg_after(&args, "--public").expect("--public");
-    assert!(std::fs::read_dir(public).expect("public dir").next().is_none());
+    assert!(std::fs::read_dir(public)
+        .expect("public dir")
+        .next()
+        .is_none());
     assert!(!args.iter().any(|a| a == "0.0.0.0"));
 }
 
@@ -104,7 +125,10 @@ fn wav_is_built_in_memory_16k_mono_pcm16() {
     assert_eq!(&wav[0..4], b"RIFF");
     assert_eq!(&wav[8..16], b"WAVEfmt ");
     assert_eq!(u16::from_le_bytes([wav[22], wav[23]]), 1, "mono");
-    assert_eq!(u32::from_le_bytes([wav[24], wav[25], wav[26], wav[27]]), 16_000);
+    assert_eq!(
+        u32::from_le_bytes([wav[24], wav[25], wav[26], wav[27]]),
+        16_000
+    );
     assert_eq!(u16::from_le_bytes([wav[34], wav[35]]), 16, "16-bit");
     assert_eq!(&wav[36..40], b"data");
     assert_eq!(u32::from_le_bytes([wav[40], wav[41], wav[42], wav[43]]), 10);
@@ -130,17 +154,29 @@ fn multipart_body_carries_the_wav_json_and_temperature_zero() {
 
 #[test]
 fn transcript_is_plain_text_capped() {
-    assert_eq!(parse_transcript(br#"{"text":"  Hello there.\n"}"#).expect("ok"), "Hello there.");
+    assert_eq!(
+        parse_transcript(br#"{"text":"  Hello there.\n"}"#).expect("ok"),
+        "Hello there."
+    );
     // Non-speech markers and control characters are dropped.
     assert_eq!(
         parse_transcript(br#"{"text":" [BLANK_AUDIO] one\u0007 two\ttwo "}"#).expect("ok"),
         "one two two"
     );
     let long = format!(r#"{{"text":"{}"}}"#, "a".repeat(MAX_TRANSCRIPT_CHARS + 50));
-    assert_eq!(parse_transcript(long.as_bytes()).expect("ok").chars().count(), MAX_TRANSCRIPT_CHARS);
+    assert_eq!(
+        parse_transcript(long.as_bytes())
+            .expect("ok")
+            .chars()
+            .count(),
+        MAX_TRANSCRIPT_CHARS
+    );
     assert!(parse_transcript(br#"{"error":"failed to read audio"}"#).is_err());
     assert!(parse_transcript(b"<html>").is_err());
-    assert_eq!(parse_transcript(br#"{"text":"[BLANK_AUDIO]"}"#).expect("ok"), "");
+    assert_eq!(
+        parse_transcript(br#"{"text":"[BLANK_AUDIO]"}"#).expect("ok"),
+        ""
+    );
 }
 
 #[test]
@@ -148,7 +184,10 @@ fn http_response_parse_needs_200_and_a_bounded_body() {
     let ok = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 13\r\n\r\n{\"text\":\"hi\"}";
     assert_eq!(response_body(ok).expect("200"), br#"{"text":"hi"}"#);
     assert!(response_body(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n").is_err());
-    assert!(response_body(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n").is_err());
+    assert!(response_body(
+        b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n"
+    )
+    .is_err());
     assert!(response_body(b"garbage").is_err());
 }
 
@@ -178,11 +217,14 @@ fn serve_once<S: Read + Write>(mut s: S, reply: &'static [u8]) -> Vec<u8> {
     req
 }
 
-const REPLY: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 22\r\n\r\n{\"text\":\" it works \"}";
+const REPLY: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 21\r\n\r\n{\"text\":\" it works \"}";
 
 fn check_request(req: &[u8], prefix: &str) {
     let text = String::from_utf8_lossy(req);
-    assert!(text.starts_with(&format!("POST {prefix}/inference HTTP/1.1\r\n")), "{text:.80}");
+    assert!(
+        text.starts_with(&format!("POST {prefix}/inference HTTP/1.1\r\n")),
+        "{text:.80}"
+    );
     assert!(text.contains("Connection: close\r\n"));
     assert!(text.contains("RIFF"));
 }
@@ -228,7 +270,11 @@ fn whisper_server_file_name_per_platform() {
     assert_eq!(whisper_server_file_name(""), "whisper-server");
     assert_eq!(whisper_server_file_name(".exe"), "whisper-server.exe");
     let res = std::path::Path::new("/r");
-    assert_eq!(bundled_whisper_path(res), res.join("whisper").join(whisper_server_file_name(std::env::consts::EXE_SUFFIX)));
+    assert_eq!(
+        bundled_whisper_path(res),
+        res.join("whisper")
+            .join(whisper_server_file_name(std::env::consts::EXE_SUFFIX))
+    );
 }
 
 #[test]
@@ -238,5 +284,8 @@ fn an_unverified_model_is_never_launched() {
     let m = model_dir(dir.path());
     std::fs::create_dir_all(&m).expect("dir");
     std::fs::write(m.join(WHISPER_MODEL.file), b"not the model").expect("write");
-    assert!(launch_model(dir.path()).is_none(), "present but never verified");
+    assert!(
+        launch_model(dir.path()).is_none(),
+        "present but never verified"
+    );
 }

@@ -24,5 +24,15 @@ export function simMedia(_host: SimHost): MediaDomain {
     async companionDownload() {
       throw new Unavailable("media", "companionDownload", "image understanding for the local model needs the desktop app");
     },
+    async voiceStatus() {
+      // No microphone or speech engine in the web preview: an honest refusal, never a made-up state.
+      throw new Unavailable("media", "voiceStatus", "voice input needs the desktop app");
+    },
+    async voiceSettingsSet() {
+      throw new Unavailable("media", "voiceSettingsSet", "voice settings need the desktop app");
+    },
+    async voiceModelDownload() {
+      throw new Unavailable("media", "voiceModelDownload", "the on-device speech model needs the desktop app");
+    },
   };
 }
