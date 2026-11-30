@@ -1,0 +1,96 @@
+# created: 2026-11-30 | branch: feat/v60-lq-wp16d-first-token | author: Larry Klosowski + Claude Opus 5.5 (LQ lead)
+# status: active (LQ-WP16, planset 2026-11-07-v060 lanes/LQ_NON_REGRESSION_GUARD.md). Not a required check.
+#
+# first_token_ms_t0 for release/perf-budgets.json, measured on ONE GitHub-hosted runner type
+# (ubuntu-24.04-arm, CPU only): the Linux aarch64 llama-server the app ships (runtime-deps pin,
+# sha256-checked) serves the app's default model (model.rs DEFAULT_PIN, size and sha256 checked) with
+# the app's argv at T0's 16k context (serve.rs). One warm request loads the model, then the fixed
+# prompt's timings.prompt_ms is the run's value (scripts/ci/lq/first-token.mjs). The record is
+# uploaded as perf-first-token-<run id>; three runs on one ref give the baseline:
+#   node scripts/ci/lq/perf-budget.mjs baseline --expect-version 0.5.9 run1.json run2.json run3.json
+# The server binds 127.0.0.1 only and is stopped at the end of the job. No secrets.
+name: lq-perf-first-token
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - ".github/workflows/lq-perf-first-token.yml"
+      - "scripts/ci/lq/first-token.mjs"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: lq-perf-first-token-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  first-token:
+    name: lq / perf first-token (ubuntu-24.04-arm)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Read the pins from the app's sources
+        id: pins
+        run: node scripts/ci/lq/first-token.mjs pins | tee -a "$GITHUB_OUTPUT"
+      - name: Fetch the pinned llama-server (runtime-deps) and check its sha256
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ASSET: ${{ steps.pins.outputs.llama_asset }}
+          SHA: ${{ steps.pins.outputs.llama_sha256 }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/ft"
+          gh release download runtime-deps -R "$GITHUB_REPOSITORY" -p "$ASSET" -D "$RUNNER_TEMP/ft" --clobber
+          node scripts/ci/lq/first-token.mjs verify "$RUNNER_TEMP/ft/$ASSET" "$SHA"
+          chmod +x "$RUNNER_TEMP/ft/$ASSET"
+      - name: Fetch the pinned model and check its size and sha256
+        env:
+          URL: ${{ steps.pins.outputs.model_url }}
+          FILE: ${{ steps.pins.outputs.model_file }}
+          SIZE: ${{ steps.pins.outputs.model_size }}
+          SHA: ${{ steps.pins.outputs.model_sha256 }}
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/ft/$FILE" "$URL"
+          node scripts/ci/lq/first-token.mjs verify "$RUNNER_TEMP/ft/$FILE" "$SHA" "$SIZE"
+      - name: Serve on loopback with the app's argv, warm, measure
+        env:
+          ASSET: ${{ steps.pins.outputs.llama_asset }}
+          FILE: ${{ steps.pins.outputs.model_file }}
+          MODEL_SHA: ${{ steps.pins.outputs.model_sha256 }}
+          LLAMA_SHA: ${{ steps.pins.outputs.llama_sha256 }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          PORT=18080
+          mapfile -t ARGS < <(node scripts/ci/lq/first-token.mjs args "$RUNNER_TEMP/ft/$FILE" "$PORT")
+          "$RUNNER_TEMP/ft/$ASSET" "${ARGS[@]}" > "$RUNNER_TEMP/ft/llama-server.log" 2>&1 &
+          SERVER=$!
+          trap 'kill "$SERVER" 2>/dev/null || true' EXIT
+          for i in $(seq 1 300); do
+            curl -fs "http://127.0.0.1:$PORT/health" >/dev/null 2>&1 && break
+            kill -0 "$SERVER" 2>/dev/null || { tail -n 40 "$RUNNER_TEMP/ft/llama-server.log"; exit 1; }
+            sleep 1
+          done
+          curl -fs "http://127.0.0.1:$PORT/health" >/dev/null || { echo "::error::llama-server not healthy after 300 s"; tail -n 40 "$RUNNER_TEMP/ft/llama-server.log"; exit 1; }
+          VERSION="$(node -p 'require("./package.json").version')"
+          mkdir -p perf-first-token
+          node scripts/ci/lq/first-token.mjs measure "http://127.0.0.1:$PORT" --version "$VERSION" \
+            --runner ubuntu-24.04-arm --url "$RUN_URL" --model-sha256 "$MODEL_SHA" --llama-sha256 "$LLAMA_SHA" \
+            --out "perf-first-token/run-$RUN_ID.json"
+          cat "perf-first-token/run-$RUN_ID.json" >> "$GITHUB_STEP_SUMMARY"
+          cp "$RUNNER_TEMP/ft/llama-server.log" perf-first-token/
+      - name: Upload the record
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: perf-first-token-${{ github.run_id }}
+          path: perf-first-token
+          if-no-files-found: warn
+          retention-days: 90
