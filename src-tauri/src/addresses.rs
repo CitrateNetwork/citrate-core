@@ -71,6 +71,9 @@ struct Addresses {
     /// offers read model then reports the market as not available in this build.
     #[serde(rename = "WorkMarket", default)]
     work_market: String,
+    /// L5-WP17: optional. The adapter library reads "not in this build's address book" without it.
+    #[serde(rename = "LoRAFactory", default)]
+    lora_factory: String,
 }
 
 fn book() -> &'static Book {
@@ -105,6 +108,7 @@ fn normalized(mut b: Book) -> Book {
     b.addresses.skill_registry = b.addresses.skill_registry.to_ascii_lowercase();
     b.addresses.inference_router = b.addresses.inference_router.to_ascii_lowercase();
     b.addresses.work_market = b.addresses.work_market.to_ascii_lowercase();
+    b.addresses.lora_factory = b.addresses.lora_factory.to_ascii_lowercase();
     b.addresses.agent_sbt = b.addresses.agent_sbt.to_ascii_lowercase();
     b.addresses.organization_sbt = b.addresses.organization_sbt.to_ascii_lowercase();
     b.genesis_hash = b.genesis_hash.to_ascii_lowercase();
@@ -194,6 +198,14 @@ pub fn organization_sbt() -> Option<&'static str> {
 /// `None` while the book has no entry.
 pub fn work_market() -> Option<&'static str> {
     optional(&book().addresses.work_market)
+}
+
+/// `LoRAFactory` — the on-chain adapter library (L5-WP17, read only). Optional: `None` while the
+/// book has no entry.
+// Called by L5-WP17b's lora_factory_list (core#1453), which lands after this accessor.
+#[allow(dead_code)]
+pub fn lora_factory() -> Option<&'static str> {
+    optional(&book().addresses.lora_factory)
 }
 
 /// `IPFSIncentivesV3` — the model-storage bond contract (CX-S2.2 `registerModel`). REROLL-SENSITIVE:
@@ -445,6 +457,30 @@ mod tests {
             "addresses/40204.json lost its generated marker — re-run the sync script \
              rather than editing it by hand"
         );
+    }
+
+    /// L5-WP17 (adapter library, read only): `lora_factory()` is the book's own `LoRAFactory`
+    /// entry, lowercased, and `None` (never "") when the book has none, as on a block-0 book
+    /// that leaves it out.
+    #[test]
+    fn lora_factory_is_the_books_entry_or_none() {
+        let raw: serde_json::Value = serde_json::from_str(BOOK_JSON).expect("embedded book parses");
+        let want = raw["addresses"]["LoRAFactory"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .map(str::to_ascii_lowercase);
+        assert_eq!(lora_factory().map(str::to_owned), want);
+        if let Some(a) = lora_factory() {
+            assert!(
+                is_address(a),
+                "LoRAFactory is not a 20-byte 0x address: {a}"
+            );
+            assert_ne!(
+                a,
+                format!("0x{}", "0".repeat(40)),
+                "LoRAFactory is the zero address"
+            );
+        }
     }
 
     /// No duplicate pins: two different contracts sharing an address means the book
