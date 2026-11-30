@@ -46,10 +46,13 @@ describe("Datasets states (StateMatrix)", () => {
     expect([...m.el.querySelectorAll("button")].map((b) => b.textContent)).not.toContain("Sign and publish");
     m.done();
   });
-  it("Clean with Hermes says it is not in this build", async () => {
+  it("Clean with Hermes in the preview: the store needs the desktop app, never 'not in this build'", async () => {
+    // L8-WP09a replaced "Cleaning with Hermes is not in this build": cleaning is live in the desktop
+    // app (datasetsVersions.test.tsx); the web preview's store refuses every read and the pane says so.
     const m = await mount(domain());
     await m.click("Clean with Hermes");
-    expect(m.el.querySelector('[data-testid="clean-unavailable"]')!.textContent).toContain("Cleaning with Hermes is not in this build");
+    expect(m.el.textContent).not.toContain("Cleaning with Hermes is not in this build");
+    expect(m.el.textContent).toContain("The dataset store could not be read, so there is nothing to clean: datasets need the desktop app");
     m.done();
   });
   it("Unavailable in the preview: collecting from a site needs the desktop app", async () => {
