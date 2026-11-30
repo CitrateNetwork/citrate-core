@@ -156,7 +156,8 @@ fn the_pin_bump_keeps_the_pairing_key_schedule() {
     let b = binding("joiner", "issuer");
     assert!(matches!(b.auth, citrate_pqc::channel::LinkAuth::OuterChannel));
     assert_eq!(b.context, CONTEXT);
-    assert_eq!((b.local_id.as_slice(), b.remote_id.as_slice()), (&b"joiner"[..], &b"issuer"[..]));
+    assert_eq!(b.local_id, b"joiner".to_vec());
+    assert_eq!(b.remote_id, b"issuer".to_vec());
     // The sessions still agree (a_signed_hybrid_session_carries_both_directions covers the frames).
     handshake(&issuer(), &issuer().public_hex()).expect("handshake");
 }
