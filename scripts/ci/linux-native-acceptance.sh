@@ -62,7 +62,7 @@
 #                        app start (the budget measures at 120), the RSS of the app and of each
 #                        sidecar from /proc/<pid>/status. Shape: scripts/ci/lq/perf-budget.mjs.
 #   K1L_PERF_VERSION, K1L_PERF_RUNNER, K1L_PERF_URL  copied into that record (version of the package
-#                        under test, the runner label, the run's URL); empty when unset, and
+#                        under test, the runner label + "/<kind>", the run's URL); empty when unset, and
 #                        perf-budget.mjs then refuses the run as a baseline.
 set -uo pipefail
 
@@ -786,35 +786,52 @@ rss_mb() { # pid
 json_str() { local s="${1//\\/\\\\}"; s="${s//\"/\\\"}"; printf '"%s"' "${s//[$'\001'-$'\037']/?}"; }
 
 # LQ-WP16: logs/perf-<kind>.json for the launch of the package under test (K1L_PERF_IDLE_SECS > 0).
-# launch_to_sidecars_s = app start to every K1L_REQUIRED sidecar running; RSS is read once,
-# K1L_PERF_IDLE_SECS after app start, for the app ("citrate-core") and each sidecar (summed per name).
+# launch_to_sidecars_s = app start to every K1L_REQUIRED sidecar running. RSS is read once,
+# K1L_PERF_IDLE_SECS after app start. The app is its whole process tree minus the sidecars (for an
+# AppImage the started pid is the AppImage runtime, not the app; the WebKit helpers are the app's
+# too), listed per process name in app_processes, its total recorded as "citrate-core"; each sidecar
+# is summed per name. The runner label carries the kind (<runner>/<kind>), so perf-budget.mjs never
+# mixes deb and AppImage runs in one baseline (one runner type per budget).
 perf_record() { # kind label t0_epochrealtime t_up_epochrealtime
-  local kind="$1" label="$2" t0="$3" tup="$4" now wait name pid _ mb out="$W/logs/perf-$kind.json"
+  local kind="$1" label="$2" t0="$3" tup="$4" now wait name pid exe mb out="$W/logs/perf-$kind.json"
   case "$label" in fresh|update) ;; *) return 0 ;; esac
   [ "${K1L_PERF_IDLE_SECS:-0}" -gt 0 ] 2>/dev/null || return 0
   local -i us0=$(( ${t0/./} )) usup=$(( ${tup/./} ))
   now="${EPOCHREALTIME/./}"; wait=$(( (us0 + K1L_PERF_IDLE_SECS * 1000000 - now) / 1000000 ))
   [ "$wait" -gt 0 ] && sleep "$wait"
   alive "$APP_PID" || { fail "$kind perf [$label]: the app exited before the ${K1L_PERF_IDLE_SECS}s RSS reading"; return 1; }
-  local -A by=()
+  local -A by=() appby=()
   mb="$(rss_mb "$APP_PID")" || { fail "$kind perf [$label]: no VmRSS for the app (pid $APP_PID)"; return 1; }
-  local app="$mb"; by[citrate-core]="$mb"
-  while read -r name pid _; do
+  exe="$(readlink "/proc/$APP_PID/exe" 2>/dev/null || echo app)"; exe="${exe% (deleted)}"
+  appby[${exe##*/}]="$mb"
+  local app="$mb"
+  while read -r pid exe; do
+    exe="${exe% (deleted)}"; name="${exe##*/}"
     mb="$(rss_mb "$pid")" || continue
-    by[$name]="$(awk -v a="${by[$name]:-0}" -v b="$mb" 'BEGIN{printf "%.1f", a + b}' </dev/null)"
-  done < <(sidecars_of "$APP_PID")
+    case " $SIDECAR_NAMES " in
+      *" $name "*) by[$name]="$(awk -v a="${by[$name]:-0}" -v b="$mb" 'BEGIN{printf "%.1f", a + b}' </dev/null)" ;;
+      *) appby[$name]="$(awk -v a="${appby[$name]:-0}" -v b="$mb" 'BEGIN{printf "%.1f", a + b}' </dev/null)"
+         app="$(awk -v a="$app" -v b="$mb" 'BEGIN{printf "%.1f", a + b}' </dev/null)" ;;
+    esac
+  done < <(descendants "$APP_PID")
+  by[citrate-core]="$app"
   local launch; launch="$(awk -v d=$((usup - us0)) 'BEGIN{printf "%.1f", d / 1000000}' </dev/null)"
+  local runner="${K1L_PERF_RUNNER:-}"; [ -n "$runner" ] && runner="$runner/$kind"
   {
     printf '{"version": %s, "runner": %s, "url": %s, "kind": %s, ' "$(json_str "${K1L_PERF_VERSION:-}")" \
-      "$(json_str "${K1L_PERF_RUNNER:-}")" "$(json_str "${K1L_PERF_URL:-}")" "$(json_str "$kind")"
+      "$(json_str "$runner")" "$(json_str "${K1L_PERF_URL:-}")" "$(json_str "$kind")"
     printf '"idle_secs": %d, "launch_to_sidecars_s": %s, "idle_rss_mb_app": %s, "rss_mb_by_process": {' \
       "$K1L_PERF_IDLE_SECS" "$launch" "$app"
     local first=1; for name in $(printf '%s\n' "${!by[@]}" | sort); do
       [ $first -eq 1 ] || printf ', '; first=0; printf '%s: %s' "$(json_str "$name")" "${by[$name]}"
     done
+    printf '}, "app_processes": {'
+    first=1; for name in $(printf '%s\n' "${!appby[@]}" | sort); do
+      [ $first -eq 1 ] || printf ', '; first=0; printf '%s: %s' "$(json_str "$name")" "${appby[$name]}"
+    done
     printf '}}\n'
   } >"$out"
-  pass "$kind perf [$label]: launch_to_sidecars_s $launch, idle RSS app ${app} MB at ${K1L_PERF_IDLE_SECS}s (logs/${out##*/})"
+  pass "$kind perf [$label]: launch_to_sidecars_s $launch, idle RSS app ${app} MB ($(printf '%s ' "${!appby[@]}")) at ${K1L_PERF_IDLE_SECS}s (logs/${out##*/})"
 }
 
 APP_PID=""
