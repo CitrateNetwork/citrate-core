@@ -9,7 +9,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { ConnectChoice, MANAGED_NOT_AVAILABLE, MANAGED_TAILNET_ACCEPTED, TAILSCALE_DOWNLOAD } from "./ConnectChoice";
+import { ConnectChoice, MANAGED_NOT_AVAILABLE, MANAGED_TAILNET_ACCEPTED, TAILSCALE_DOWNLOAD, securityLine } from "./ConnectChoice";
 import type { LinkKind, LinkSecurity, NetDomain, NetStatus } from "../bridge/lanes/l7";
 import type { TsState } from "../bridge/tauri/fleet";
 
@@ -167,16 +167,22 @@ describe("Connect my machines: the link choice", () => {
     expect(onPair).toHaveBeenCalledTimes(1);
   });
 
-  it("nothing claims post-quantum unless core reports the hybrid session, and classical says so", async () => {
+  it("nothing claims post-quantum while PQ claims are held, and classical says so", async () => {
+    // release/flags.json PQC_CLAIMS_ALLOWED is false: not even the hybrid session is called
+    // post-quantum yet (it under-claims as plain end-to-end encryption).
     const claim = /quantum-safe|post-quantum hybrid|is post-quantum/i;
-    for (const security of ["none", "classical-e2e", "terminated-at-provider"] as LinkSecurity[]) {
+    for (const security of ["none", "classical-e2e", "terminated-at-provider", "pq-hybrid-e2e"] as LinkSecurity[]) {
       await renderStep(net(status({ link: "tailnet-own", ts: "running", addrs: ["100.101.0.2"], security })));
       expect(text()).not.toMatch(claim);
     }
     await renderStep(net(status({ link: "tailnet-own", ts: "running", addrs: ["100.101.0.2"], security: "classical-e2e" })));
-    expect(text()).toContain("Encrypted end to end, not post-quantum yet.");
+    // The owner's exact denial (L0 #1363 allow-lists only this phrase), and no other PQ wording.
+    expect(text()).toContain("Encrypted, not post-quantum.");
+    expect(securityLine("classical-e2e")).toBe("Encrypted, not post-quantum.");
+    expect(text().replace("Encrypted, not post-quantum", "")).not.toMatch(/post[- ]?quantum/i);
     await renderStep(net(status({ link: "tailnet-own", ts: "running", addrs: ["100.101.0.2"], security: "pq-hybrid-e2e" })));
-    expect(text()).toContain("post-quantum hybrid");
+    expect(text()).toContain("Encrypted end to end.");
+    expect(text()).not.toMatch(/post-quantum/i);
   });
 
   it("a reading core cannot give is said plainly", async () => {
