@@ -9,7 +9,7 @@
 # Pins (change only in a reviewed PR; scripts/ci/lq/repro-container.test.mjs checks each one):
 #   base      ubuntu:24.04, by its multi-arch index digest
 #   packages  snapshot.ubuntu.com at SNAPSHOT (a fixed point in time: the same versions on every build)
-#   compiler  clang-18 / clang++-18, llvm-ar-18, llvm-ranlib-18 (CC, CXX, AR, RANLIB)
+#   compiler  clang-18 / clang++-18, llvm-ar-18, llvm-ranlib-18 (CC, CXX, AR, RANLIB); clang-18 links Rust
 #   rust      rustup-init 1.29.3 (sha256 per arch), toolchain 1.96.0 (release/components.json toolchain.rust)
 FROM docker.io/library/ubuntu:24.04@sha256:562111b88caa79c71391c0c4d3c2114a7d5c35915c20561fd893cb1e07929e6b
 
@@ -48,7 +48,11 @@ RUN set -eu; \
       git curl xz-utils nodejs; \
     rm -rf /var/lib/apt/lists/*
 
+# Rust links with the same clang (CI run 46411268592): the packages above bring no gcc, so there is
+# no `cc`, which is rustc's default linker. CC does not reach rustc; the per-triple linker does.
 ENV CC=clang-18 CXX=clang++-18 AR=llvm-ar-18 RANLIB=llvm-ranlib-18 \
+    CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=clang-18 \
+    CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=clang-18 \
     LIBCLANG_PATH=/usr/lib/llvm-18/lib \
     RUSTUP_HOME=/opt/rustup CARGO_HOME=/opt/cargo PATH=/opt/cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
@@ -63,6 +67,8 @@ RUN set -eu; \
     chmod +x /tmp/rustup-init; \
     /tmp/rustup-init -y --no-modify-path --profile minimal --default-toolchain "${RUST_TOOLCHAIN}"; \
     rm /tmp/rustup-init; \
+    printf 'fn main() {}\n' > /tmp/link-smoke.rs; \
+    rustc -C linker=clang-18 /tmp/link-smoke.rs -o /tmp/link-smoke; /tmp/link-smoke; rm -f /tmp/link-smoke /tmp/link-smoke.rs; \
     rustc --version; clang-18 --version | head -n 1
 
 WORKDIR /work
