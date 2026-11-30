@@ -192,6 +192,7 @@ fn the_node_toggle_is_the_node_mcp_switch_and_fails_closed() {
 // Review of 2c8523d0 (P2): setup installs no gateway under a mock runtime, so quit under one must
 // not stop the process-wide gateway either (a test that runs the lane hooks would otherwise stop
 // the gateway another test installed).
+#[cfg(not(windows))] // tauri's mock runtime (`test` feature) is a non-Windows dev-dependency
 #[test]
 fn quit_under_a_mock_runtime_leaves_the_apps_gateway_running() {
     install(core(), Arc::new(|| true));
