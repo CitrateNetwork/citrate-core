@@ -326,7 +326,8 @@ self_test() { # work logdir
   # launch fails and the summary names the cause; lock-held (LQ-WP14): it names the LOCK holder.
   for spec in "good:" "leak-on-quit:quit" "no-restart:restart" "no-sweep:reap" "dup-no-restart:restart" \
     "node-never:launch update" "node-exits:launch update" \
-    "lock-held:launch update:LOCK held: .local/share/citrate-core-fake/db/LOCK"; do
+    "lock-held:launch update:LOCK held: .local/share/citrate-core-fake/db/LOCK" \
+    "keyring-dies::the session keyring daemon"; do
     mode="${spec%%:*}"; want="${spec#*:}"; need=""
     case "$want" in *:*) need="${want#*:}"; want="${want%%:*}" ;; esac
     run="$(mktemp -d "$work/run.XXXXXX")" || return 2

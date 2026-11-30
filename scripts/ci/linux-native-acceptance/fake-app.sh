@@ -21,6 +21,11 @@
 #                 real supervisor logs to <XDG_DATA_HOME>/ai.citrate.core/logs/sidecars/citrate.log
 #   lock-held     (LQ-WP14) never starts citrate; a child holds the node's db/LOCK open: the
 #                 harness must name the holder
+#   keyring-dies  like good, but (as the real app) starts citrate only while the session's Secret
+#                 Service (org.freedesktop.secrets) has an owner, and on its first launch kills that
+#                 owner, as gnome-keyring-daemon aborts when a client's bus connection goes away
+#                 mid-OpenSession (runs 46357296071, 46371572349, 46377638628). The harness must
+#                 restart the session keyring before the next launch and say so in the summary.
 set -u
 BIN="$(cd "$(dirname "$0")" && pwd)"
 MODE="$(cat "$BIN/../lib/citrate-core-fake/mode" 2>/dev/null || echo good)"
@@ -45,8 +50,15 @@ sweep() {
   done
 }
 
+secrets_owner() { # the pid owning org.freedesktop.secrets on the session bus, or nothing
+  dbus-send --session --print-reply --dest=org.freedesktop.DBus /org/freedesktop/DBus \
+    org.freedesktop.DBus.GetConnectionUnixProcessID string:org.freedesktop.secrets 2>/dev/null | awk '/uint32/ {print $2}'
+}
+
 spawn() {
   [ "$MODE" = node-never ] && [ "$1" = citrate ] && return 0
+  # keyring-dies: the node's key is read from the keychain, so no Secret Service, no node.
+  [ "$MODE" = keyring-dies ] && [ "$1" = citrate ] && [ -z "$(secrets_owner)" ] && return 0
   if [ "$MODE" = node-exits ] && [ "$1" = citrate ]; then
     local d="${XDG_DATA_HOME:-$HOME/.local/share}/ai.citrate.core/logs/sidecars"
     mkdir -p "$d" && echo "fake-app: citrate exited with status 3 (self-test node-exits)" >>"$d/citrate.log"
@@ -85,6 +97,10 @@ elif [ "$MODE" = node-exits ]; then
   spawn citrate; sleep 4; spawn ipfs; spawn mem-mcp
 else
   for s in "${SIDECARS[@]}"; do spawn "$s"; done
+fi
+if [ "$MODE" = keyring-dies ] && [ ! -e "$HOME/.fake-keyring-killed" ]; then
+  # Once per HOME: take the session keyring down after this launch is up (the CI abort).
+  ( sleep 2; kr="$(secrets_owner)"; [ -n "$kr" ] && : >"$HOME/.fake-keyring-killed" && kill -KILL "$kr" ) </dev/null >/dev/null 2>&1 &
 fi
 if [ "$MODE" = dup-no-restart ]; then
   "$BIN/citrate" 100000 </dev/null >/dev/null 2>&1 &
