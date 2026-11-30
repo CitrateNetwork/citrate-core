@@ -190,7 +190,7 @@ export function GroupMembers({ store, s }: SurfaceProps) {
       <div className="fl-cols" data-board="members" data-state="no-groups">
         <main className="fl-main">
           <h1 className="grp-h1">Members</h1>
-          <p className="grp-note">Create one or join with an invite in Groups › Chat, then its members show here.</p>
+          <p className="grp-note">You are not in a group yet. Create one or join with an invite in Groups › Chat, then its members show here.</p>
           <span>
             <button className="btn btn-primary btn-sm" onClick={() => store.go("groups/chat")}>Go to Groups › Chat</button>
           </span>
@@ -225,7 +225,7 @@ export function GroupMembers({ store, s }: SurfaceProps) {
               </select>
             </label>
           )}
-          <button className="btn btn-sm" onClick={() => store.go("groups/chat")}>Back to chat</button>
+          <button className="btn btn-sm" onClick={() => store.go("groups")}>Back to chat</button>
         </div>
 
         {st.error && <div role="alert" className="grp-alert">{st.error}</div>}
