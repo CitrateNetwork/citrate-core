@@ -283,9 +283,11 @@ jobs:
             sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           fi
           unshare --user --map-root-user --pid --fork --mount-proc --net true
-      - name: Self-test of the first-launch record checks
+      - name: Self-test of the first-launch record and node RPC checks
         shell: bash
-        run: scripts/ci/linux-native-acceptance/first-launch-records.sh --self-test
+        run: |
+          scripts/ci/linux-native-acceptance/first-launch-records.sh --self-test
+          python3 -I scripts/ci/linux-native-acceptance/node-rpc-probe.py --self-test
       - name: Download the build's packages
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
@@ -329,6 +331,8 @@ jobs:
         env:
           # Keep the run dir (HOMEs) for the record checks below; the runner is thrown away.
           K1L_KEEP: "1"
+          # After each launch, the node must answer with chain 40204 and the r1007 genesis.
+          K1L_RPC_PROBE: "1"
         run: |
           scripts/ci/linux-native-acceptance.sh --deb "$RUNNER_TEMP/k1l-build/Citrate-Core-linux-aarch64.deb" \
             --appimage "$RUNNER_TEMP/k1l-build/Citrate-Core-linux-aarch64.AppImage" \
@@ -351,6 +355,8 @@ jobs:
         run: scripts/ci/linux-native-acceptance/fetch-feed-release.sh aarch64 "$RUNNER_TEMP/k1l-from"
       - name: Update scenario, the feed's release to this build (.deb and AppImage, same HOME)
         shell: bash
+        env:
+          K1L_RPC_PROBE: "1"
         run: |
           echo "from $(cat "$RUNNER_TEMP/k1l-from/from-version") (live feed) to this build"
           scripts/ci/linux-native-acceptance.sh --deb "$RUNNER_TEMP/k1l-build/Citrate-Core-linux-aarch64.deb" \

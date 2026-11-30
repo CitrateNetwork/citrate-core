@@ -714,6 +714,25 @@ describe("the committed Windows pins", () => {
   });
 });
 
+// OWNER P0 (2026-11-30, reproducible builds; REPRO_BUILDS_0.6.0.md, LQ #1333): every cargo
+// component builds with the reproducible recipe (SOURCE_DATE_EPOCH = the pinned commit time, TZ=UTC,
+// LC_ALL=C, --remap-path-prefix of the build tree and CARGO_HOME), which removes the vendored
+// OpenSSL build date in the node and the build-root path in hermes. The pin runners install every
+// system library a component graph links (comms-member-daemon needs libdbus-1-dev on Linux).
+describe("the release recipe is reproducible", () => {
+  const m = JSON.parse(fs.readFileSync(path.join(repo, "release", "components.json"), "utf8"));
+  it("every cargo component sets build.reproducible: true", () => {
+    const cargo = m.components.filter((c) => c.build && c.build.kind === "cargo");
+    expect(cargo.map((c) => c.id)).toEqual(["citrate-node", "node-agent", "mem-mcp", "comms-member-daemon", "cluster-daemon", "hermes-sidecar"]);
+    for (const c of cargo) expect(c.build.reproducible, c.id).toBe(true);
+  });
+  it("sidecar-pins.yml installs libdbus-1-dev on its Linux legs", () => {
+    const wf = fs.readFileSync(path.join(repo, ".github", "workflows", "sidecar-pins.yml"), "utf8");
+    const step = wf.slice(wf.indexOf("- name: Linux build packages"), wf.indexOf("- uses: dtolnay/rust-toolchain"));
+    expect(step).toMatch(/apt-get install -y [^\n]*\blibdbus-1-dev\b/);
+  });
+});
+
 describe("LQ-WP06: the node's consensus source (release/chain-touch.json class A)", () => {
   it("nodeConsensusPaths() equals chain-touch class A, globs cut to their prefix", () => {
     const a = JSON.parse(fs.readFileSync(path.join(repo, "release/chain-touch.json"), "utf8")).classes.A.paths;

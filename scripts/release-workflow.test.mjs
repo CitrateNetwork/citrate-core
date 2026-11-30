@@ -268,6 +268,19 @@ describe("acceptance-linux-aarch64: packaged acceptance on this run's own Linux 
     expect(b.slice(update)).toMatch(/--appimage-from "\$RUNNER_TEMP\/k1l-from\/from\.AppImage"/);
     expect(b).toMatch(/apt-get install -y (?:[^\n]*\\\n)*[^\n]*\bminisign\b/);
   });
+
+  it("asks the build's own node for chain 40204 and the r1007 genesis after each launch (fresh and update runs)", () => {
+    const b = jobs(acc)["branch-build"];
+    const fresh = b.indexOf("name: Packaged acceptance on this build"), update = b.indexOf("name: Update scenario");
+    const records = b.indexOf("name: What the packaged app wrote");
+    expect(b.slice(fresh, records)).toMatch(/K1L_RPC_PROBE: "1"/);
+    expect(b.slice(update)).toMatch(/K1L_RPC_PROBE: "1"/);
+    expect(b).toContain("python3 -I scripts/ci/linux-native-acceptance/node-rpc-probe.py --self-test");
+    const harness = fs.readFileSync(path.join(repo, "scripts", "ci", "linux-native-acceptance.sh"), "utf8");
+    expect(harness).toMatch(/rpc_probe "\$kind" fresh\n/);
+    expect(harness).toMatch(/rpc_probe "\$kind" update\n/);
+    expect(harness).toMatch(/"\$\{CONFINE\[@\]\}" python3 -I "\$HERE\/node-rpc-probe\.py"/);
+  });
 });
 
 // LQ-WP15 (2026-11-30): a signed release run's own DMG goes through macos-acceptance (full mode) in

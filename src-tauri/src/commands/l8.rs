@@ -69,6 +69,8 @@ macro_rules! v60_commands_l8 {
             lanes::l8::fl_power::fl_power_status,
             // L8-WP03b: the Train together rounds, from the network coordinator's signed list.
             lanes::l8::fl_together::fl_together_rounds,
+            // L8-WP11a follow-up: a round's terms document checked against its pin.
+            lanes::l8::fl_together_terms::fl_together_terms,
         ])
     };
 }

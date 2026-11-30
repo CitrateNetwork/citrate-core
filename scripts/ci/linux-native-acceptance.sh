@@ -244,7 +244,13 @@ stage_and_enter() { # run deb deb_from ai ai_from quit [update-e2e dir]
   # under /tmp or /home, which the namespace hides.
   mkdir -p "$RUN/harness/scripts/ci/lib" "$RUN/harness/scripts/ci/linux-native-acceptance"
   cp "$SELF" "$RUN/harness/scripts/ci/" && cp "$ROOT/scripts/ci/lib/pidns.sh" "$RUN/harness/scripts/ci/lib/" &&
-    cp "$HERE/x11_windows.py" "$HERE/unseal-attempt.sh" "$RUN/harness/scripts/ci/linux-native-acceptance/" || return 2
+    cp "$HERE/x11_windows.py" "$HERE/unseal-attempt.sh" "$HERE/node-rpc-probe.py" "$RUN/harness/scripts/ci/linux-native-acceptance/" || return 2
+  # K1L_RPC_PROBE=1: what the node must answer, from the network cut this checkout ships.
+  local want_gen="" want_fp="" want_rev=""
+  if [ "${K1L_RPC_PROBE:-0}" = 1 ]; then
+    read -r want_gen want_fp want_rev < <(python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d["genesisHash"], d["consensusFingerprint"], d["chainRev"])' \
+      "$ROOT/release/network-cut.json") || { echo "::error::cannot read release/network-cut.json for K1L_RPC_PROBE"; return 2; }
+  fi
   awk '$8 ~ /^@/ {print substr($8, 2)}' /proc/net/unix | sort -u >"$RUN/logs/host-abstract-sockets.txt"
   # Identity (device:inode) of the caller's directories: the checkout, its top-level dirs, the
   # caller's working directory and HOME. Inside, no path (relative, symlinked or absolute) may
@@ -267,6 +273,8 @@ stage_and_enter() { # run deb deb_from ai ai_from quit [update-e2e dir]
       K1L_RESTART_TIMEOUT="${K1L_RESTART_TIMEOUT:-90}" K1L_QUIT_TIMEOUT="${K1L_QUIT_TIMEOUT:-60}" \
       K1L_REQUIRED="${K1L_REQUIRED:-citrate}" K1L_RESTART_TARGET="${K1L_RESTART_TARGET:-citrate}" \
       K1L_EXTRA_ENV="${K1L_EXTRA_ENV:-}" \
+      K1L_RPC_PROBE="${K1L_RPC_PROBE:-0}" K1L_RPC_TIMEOUT="${K1L_RPC_TIMEOUT:-120}" \
+      K1L_WANT_GENESIS="$want_gen" K1L_WANT_FINGERPRINT="$want_fp" K1L_WANT_CHAIN_REV="$want_rev" \
       K1L_UE_TIMEOUT="${K1L_UE_TIMEOUT:-240}" K1L_UE_SETTLE="${K1L_UE_SETTLE:-15}" \
       K1L_PERF_IDLE_SECS="${K1L_PERF_IDLE_SECS:-0}" K1L_PERF_VERSION="${K1L_PERF_VERSION:-}" \
       K1L_PERF_RUNNER="${K1L_PERF_RUNNER:-}" K1L_PERF_URL="${K1L_PERF_URL:-}" \
@@ -1046,6 +1054,23 @@ check_sidecars_are_new() { # kind
   [ "$bad" -eq 0 ]
 }
 
+# K1L_RPC_PROBE=1 (LQ-WP15 branch-build): after a launch passed, the app's own node must answer
+# citrate_nodeIdentity on its local RPC with chain 40204 and the genesis (and, at the cut's rev, the
+# consensus fingerprint) of release/network-cut.json; linux-native-acceptance/node-rpc-probe.py.
+rpc_probe() { # kind label
+  [ "${K1L_RPC_PROBE:-0}" = 1 ] || return 0
+  local kind="$1" label="$2" out rc
+  out="$("${CONFINE[@]}" python3 -I "$HERE/node-rpc-probe.py" --chain-id 0x9d0c --genesis "$K1L_WANT_GENESIS" \
+    --fingerprint "$K1L_WANT_FINGERPRINT" --chain-rev "$K1L_WANT_CHAIN_REV" --timeout "$K1L_RPC_TIMEOUT" 2>&1)"
+  rc=$?
+  printf '%s\n' "$out" >"$W/logs/rpc-$kind-$label.txt"
+  if [ "$rc" -eq 0 ]; then
+    pass "$kind rpc [$label]: the node answers on 127.0.0.1:8545 with chain 40204 and the r1007 genesis ($(grep -c '^PASS' <<<"$out") checks; logs/rpc-$kind-$label.txt)"
+  else
+    fail "$kind rpc [$label]: $(grep '^FAIL' <<<"$out" | head -n 3 | paste -sd ';' -) (logs/rpc-$kind-$label.txt)"
+  fi
+}
+
 run_kind() { # kind
   local kind="$1"
   HOME_DIR="$W/home-$kind"; mkdir -p "$HOME_DIR"
@@ -1067,6 +1092,7 @@ run_kind() { # kind
     local data_before; data_before="$(find "$HOME_DIR" -mindepth 1 -maxdepth 4 -type d | wc -l)"
     install_pkg "$kind" to || return 1
     if launch_app "$kind" update; then
+      rpc_probe "$kind" update
       if check_sidecars_are_new "$kind"; then
         pass "$kind update: relaunch over the old install runs the new package's sidecars; HOME kept ($data_before dirs before)"
       else
@@ -1080,6 +1106,7 @@ run_kind() { # kind
   else
     install_pkg "$kind" to || return 1
     launch_app "$kind" fresh || { force_stop $(descendants "$APP_PID" | awk '{print $1}') "$APP_PID"; return 1; }
+    rpc_probe "$kind" fresh
   fi
   scenario_restart "$kind"
   quit_app "$kind" after-restart
