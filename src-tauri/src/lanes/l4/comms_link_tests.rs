@@ -389,3 +389,44 @@ fn the_flag_is_on_unless_turned_off() {
     assert!(!crate::lanes::l4::groups_history::flag_on(Some("off")));
     assert_eq!(FLAG, "CITRATE_COMMS_LINK");
 }
+
+#[test]
+fn concurrent_ingests_keep_every_link() {
+    // Review B1: N group messages handled at once all land.
+    let store = std::sync::Arc::new(LinkStore::new(tmp_dir("concurrent")));
+    let seeds: Vec<u8> = (20..36).collect();
+    let handles: Vec<_> = seeds
+        .iter()
+        .map(|&s| {
+            let store = store.clone();
+            std::thread::spawn(move || {
+                let (_, comms) = key(s);
+                store.ingest(&comms, &signed(1, &comms, CHAIN_ID, NOW), NOW)
+            })
+        })
+        .collect();
+    for h in handles {
+        assert_eq!(h.join().unwrap(), Ok(true));
+    }
+    for s in seeds {
+        assert_eq!(store.wallet_for(&key(s).1), Some(key(1).1), "seed {s}");
+    }
+}
+
+#[test]
+fn concurrent_older_and_newer_links_resolve_to_the_newer() {
+    // Review B1/S2: whatever the order the two land in, the newest issue time wins.
+    for round in 0..20u64 {
+        let store = std::sync::Arc::new(LinkStore::new(tmp_dir("race")));
+        let (_, comms) = key(2);
+        let old = signed(5, &comms, CHAIN_ID, NOW - 1000 - round);
+        let new = signed(6, &comms, CHAIN_ID, NOW);
+        let (s1, s2) = (store.clone(), store.clone());
+        let (c1, c2) = (comms.clone(), comms.clone());
+        let a = std::thread::spawn(move || s1.ingest(&c1, &old, NOW));
+        let b = std::thread::spawn(move || s2.ingest(&c2, &new, NOW));
+        let _ = a.join().unwrap();
+        assert_eq!(b.join().unwrap(), Ok(true));
+        assert_eq!(store.wallet_for(&comms), Some(key(6).1), "round {round}");
+    }
+}
