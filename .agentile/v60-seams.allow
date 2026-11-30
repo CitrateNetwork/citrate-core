@@ -82,6 +82,7 @@ l0-wp08c src/surfaces/People.tsx
 l0-wp08c src/surfaces/Train.tsx
 l0-wp08c src/surfaces/groups/groupMembersHonesty.test.tsx
 l0-wp08c src/bridge/sim/l3.ts
+l0-wp08c src/setup/reducedMotion.a11y.test.ts
 
 # L0-WP10j cluster-daemon pin for lane L7 (L7-WP22, E14.1b cluster half; was core #1232, L7-w2 request
 # 2026-11-30T02:22Z): the release pin files are L0's; cluster_mesh.rs is L7's (one test and one
