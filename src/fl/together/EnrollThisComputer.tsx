@@ -32,6 +32,13 @@ const why = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const isFailed = (k: KeyRead): k is { failed: string } => typeof k === "object" && k !== null && "failed" in k;
 const hasKey = (k: KeyRead): k is WorkerKeyStatus => typeof k === "object" && k !== null && "address" in k;
 
+/** "Computer" and six random hex digits: a default name that says nothing about the member. */
+function randomComputerName(): string {
+  const b = new Uint8Array(3);
+  globalThis.crypto.getRandomValues(b);
+  return `Computer ${Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("")}`;
+}
+
 export function EnrollThisComputer(p: EnrollThisComputerProps) {
   const save = p.save ?? ((name: string, text: string) => downloadText(name, text, "application/json"));
   const copy = p.copy ?? ((text: string) => navigator.clipboard.writeText(text));
@@ -40,7 +47,8 @@ export function EnrollThisComputer(p: EnrollThisComputerProps) {
   const [link, setLink] = useState<LinkOutcome | null>(null);
   const [rounds, setRounds] = useState<RoundsRead>("reading");
   const [clusterId, setClusterId] = useState("");
-  const [label, setLabel] = useState("");
+  // SEC6-10: the operator sees this name with the wallet, so it starts random, not identifying.
+  const [label, setLabel] = useState(randomComputerName);
   const [join, setJoin] = useState<WorkerJoinFile | { failed: string } | null>(null);
   const [note, setNote] = useState("");
 
@@ -151,6 +159,9 @@ export function EnrollThisComputer(p: EnrollThisComputerProps) {
             <label style={{ display: "flex", flexDirection: "column", gap: 4 }}>
               Name this computer
               <input className="input" value={label} maxLength={64} onChange={(e) => setLabel(e.target.value)} aria-label="Name this computer" />
+              <span className="fl-muted" data-testid="enroll-label-hint">
+                The round's operator sees this name with your wallet. Use a name that does not identify you.
+              </span>
             </label>
             {rounds === "reading" && <span className="fl-muted">Reading the round list…</span>}
             {typeof rounds === "object" && "listed" in rounds && (
