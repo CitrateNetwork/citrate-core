@@ -11,3 +11,8 @@ pub(crate) mod hic;
 
 /// Faucet gas inside the HIC-2 envelope (L2-WP17).
 pub(crate) mod envelope_faucet;
+
+/// The local anvil devnet's guard rails (L2-WP15).
+pub(crate) mod devnet;
+#[cfg(test)]
+mod devnet_tests;
