@@ -181,6 +181,12 @@ pr-1015 src-tauri/licenses/THIRD-PARTY-NOTICES.txt
 pr-1015 src-tauri/src/fl_collect_tests.rs
 pr-1086 src-tauri/src/fork_dry_run_tests.rs
 
+# PR #1224 (hardening/workmarket-selector-checks, a branch with no lane): the FL payouts gate's
+# WorkMarket selector table follows the current WorkMarket ABI (citrate-chain main 95b1102c), with
+# its tests. Keyed to this PR number, so it grants nothing later.
+pr-1224 kit/src/payouts_gate.rs
+pr-1224 kit/src/payouts_gate_tests.rs
+
 # PR #1168 (chore/gitleaks-l5-wp04-fixture, a branch with no lane): one fingerprint line in
 # .gitleaksignore for core#1093's licence-sheet test fixture (1297d4e1, a 00..ff hex sheet id).
 # Keyed to this PR number, so it grants nothing later.
@@ -237,3 +243,13 @@ l0-wp07g src/shell/launch/l6.ts
 l0-wp07g src/shell/launch/l7.ts
 l0-wp07g src/shell/launch/l8.ts
 l0-wp07g src/shell/launch/l9.ts
+
+# L0-WP10n: L7-WP12 (#1287, PQ pairing session) carried as an L0 seam with the K6 wallet-key row
+# (kit/src/wallet_tests.rs, L0's): fleet_pairing.rs .sign( 2 -> 3 must land with the third call.
+l0-wp10n src-tauri/src/fleet.rs
+l0-wp10n src-tauri/src/fleet_pairing.rs
+l0-wp10n src-tauri/src/fleet_pairing_tests.rs
+l0-wp10n src-tauri/src/fleet_tests.rs
+l0-wp10n src-tauri/src/net/mod.rs
+l0-wp10n src-tauri/src/net/pq_pair.rs
+l0-wp10n src-tauri/src/net/pq_pair_tests.rs
