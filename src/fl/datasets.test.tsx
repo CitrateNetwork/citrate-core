@@ -52,13 +52,19 @@ describe("Datasets states (StateMatrix)", () => {
     expect(m.el.querySelector('[data-testid="clean-unavailable"]')!.textContent).toContain("Cleaning with Hermes is not in this build");
     m.done();
   });
-  it("Failure: collecting from a site is refused with the robots.txt and license rule", async () => {
+  it("Unavailable in the preview: collecting from a site needs the desktop app", async () => {
     const m = await mount(domain());
     await m.click("Build a dataset");
     await m.click("Collect from a site");
     const d = document.querySelector('[role="dialog"]')!;
-    expect(d.querySelector('[role="alert"]')!.textContent).toContain("robots.txt disallows collection, or that states no license, is refused");
-    expect(d.querySelector<HTMLButtonElement>('[data-testid="ds-build"]')!.disabled).toBe(true);
+    // L8-WP08b replaced "Collecting from a site is not in this build": the site source is live in
+    // the desktop app (datasetsSite.test.tsx); the web preview has no collector and says so, and no
+    // Build control is offered for it.
+    await act(async () => {});
+    expect(d.textContent).not.toContain("Collecting from a site is not in this build");
+    expect(d.textContent).toContain("Collecting from a site needs the desktop app");
+    expect(d.querySelector('[data-testid="ds-build"]')).toBeNull();
+    expect(d.querySelector('[data-testid="ds-site-check"]')).toBeNull();
     // L8-WP08a replaced "Building from a folder on this device is not in this build": Local files is
     // live in the desktop app (datasetsFolder.test.tsx); here, in the web preview, it says so.
     await m.click("Local files");
