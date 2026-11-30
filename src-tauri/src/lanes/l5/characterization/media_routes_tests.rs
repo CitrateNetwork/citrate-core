@@ -8,7 +8,9 @@
 // * the remote image route is the legacy `ai.rs` provider the member picked in Settings > AI
 //   providers (its stored base URL names the host and the cost line), posted through
 //   `AiManager::post_to_provider`, not the D-11 BYOK provider keys. L5-WP10 (provider images through
-//   the member's BYOK keys) supersedes that half with a stricter test, in a separate commit.
+//   the member's BYOK keys) superseded that half with a stricter test, in a separate commit: the
+//   legacy route is unchanged, and a `byok:<vendor>` route reaches the D-11 keys only through the
+//   model proxy (presence check + `post_fixed`), never by reading a key.
 
 mod lq_l5_media {
     use crate::media::{image_routes, tier_caps, video_routes, MediaSettings, RemoteProvider};
@@ -89,7 +91,7 @@ mod lq_l5_media {
             Some("There is no image provider chosen. Pick one of your AI providers in the Media settings.")
         );
 
-        // Where the provider comes from and how the request is sent: the ai.rs manager only.
+        // Where the legacy provider comes from and how its request is sent: the ai.rs manager.
         let path = concat!(env!("CARGO_MANIFEST_DIR"), "/src/media.rs");
         let src = std::fs::read_to_string(path).expect("media.rs");
         assert!(src.contains("try_state::<crate::ai::AiState>(app)?"));
@@ -97,8 +99,15 @@ mod lq_l5_media {
         assert!(src.contains(
             "ai.post_to_provider(proxy, &permit, provider_id, \"/images/generations\", body)"
         ));
-        for byok in ["crate::model_provider", "crate::provider_"] {
-            assert!(!src.contains(byok), "media.rs does not use {byok}");
+        // L5-WP10 (stricter replacement, separate commit): the D-11 provider keys are a second
+        // remote kind, `byok:<vendor>`, only for a vendor whose pinned endpoint allows the images
+        // path, and media.rs touches the proxy's key store only to ask whether a key is there.
+        // It never reads, imports or sets a key, and the post goes through the proxy.
+        for never in ["keyring.get", "get_key", "set_key", "api_key", "Zeroizing"] {
+            assert!(!src.contains(never), "media.rs does not touch {never}");
         }
+        assert!(src.contains("proxy.key_configured(&crate::model_provider::ProviderId::Vendor("));
+        assert!(src.contains(".post_fixed(\n"));
+        assert!(src.contains("fn byok_image_vendors()") && src.contains("crate::provider_egress::vendor_spec("));
     }
 }
