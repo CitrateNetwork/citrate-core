@@ -96,6 +96,7 @@ import { signInApi, type SignInOutcome } from "../budgets/signIn";
 import { locate, resolveRoute } from "./places";
 import { reachedStep } from "../privacy/joinFunnel";
 import { ACTIVE_PROFILE, isReady as isProfileReady } from "../network/profile";
+import { launchS3Recheck } from "../setup/firstRun/stageMigration";
 
 /** Q-E.1 — plain-language labels for the sim "can only be signed and sent in the desktop app" toast. */
 /**
@@ -1027,7 +1028,8 @@ export class Store {
       // while the app was closed would therefore be offered a second checkout for a
       // membership they already hold. Ask the chain once on launch; a granted member
       // lands on Continue instead of a checkout button.
-      if (this.state.stage === "s3") void this.settleS3IfAlreadyGranted();
+      // L3-WP01b: also while a checkout is in progress (a migrated member is on "done").
+      if (launchS3Recheck(this.state)) void this.settleS3IfAlreadyGranted();
       // FIX 1b: re-read the entitlement when the member comes back to the window (e.g.
       // from the browser checkout), so a new claim shows without a restart.
       this.installEntitlementFocusRecheck();
