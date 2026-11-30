@@ -307,6 +307,15 @@ fn the_initial_rows_are_the_spec_rows() {
                 Signoff::Required,
                 rec("PQC_CLAIMS_ALLOWED")
             ),
+            // L5-WP07 (#1207): the Local model card's image understanding, table-only, off.
+            (
+                "MODELS_LOCAL_VISION",
+                "L5",
+                flags::TABLE_PATH,
+                false,
+                Signoff::NotNeeded,
+                None
+            ),
         ]
     );
     // CL-S4's packet stays in citrate-cluster; the table cannot move it.
