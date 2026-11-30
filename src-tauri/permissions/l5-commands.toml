@@ -27,6 +27,7 @@ commands.allow = [
   "voice_status",
   "voice_settings_set",
   "voice_model_download",
+  "lora_eval_save",
   "models_registry_list",
   "models_registry_register",
   "media_options",
