@@ -265,6 +265,8 @@ impl LinkStore {
 
     /// The wallet (canonical) a peer's comms address is linked to, if a verified link is held.
     /// A damaged file resolves nothing.
+    // Reached from social.rs in WP08b (#1327); until that lands only the tests call it.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn wallet_for(&self, comms: &str) -> Option<String> {
         let comms = canonical_address(comms)?;
         let peers = {
