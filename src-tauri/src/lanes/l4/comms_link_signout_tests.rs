@@ -162,6 +162,10 @@ fn an_erase_that_fails_twice_is_logged_and_noticed_at_the_next_sign_in() {
         Some(ERASE_FAILED_NOTICE.to_string())
     );
     assert_eq!(take_erase_notice(&root), None, "shown once");
+    assert!(
+        ERASE_FAILED_NOTICE.chars().count() <= 180,
+        "fits an inbox detail"
+    );
 }
 
 // (b) A later sign-out whose erase works clears a notice that was waiting.
