@@ -44,9 +44,7 @@ fn start_on_a_free_port(build: impl Fn(u16) -> HermesManager) -> HermesManager {
 }
 
 fn script(path: &Path, body: &str) -> PathBuf {
-    std::fs::write(path, body).expect("write a stand-in script");
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    write_executable(path, body);
     path.to_path_buf()
 }
 
@@ -321,4 +319,30 @@ fn hermes_starts_on_free_ports_in_parallel_while_ports_are_being_taken() {
     }
     stop.store(true, std::sync::atomic::Ordering::Relaxed);
     let _ = competitor.join();
+}
+
+/// Write an executable stand-in from a child process that exits before the stand-in runs.
+///
+/// Not `std::fs::write` + chmod: that holds the file open for writing in this test process, and
+/// the tests run on many threads that spawn children; a child forked during the write inherits
+/// the descriptor until it execs, and running the file while any writer is open fails with
+/// ETXTBSY ("Text file busy"). Same cause and fix as fork_dry_run_tests' script() (#1086) and
+/// owned_cleanup_tests' fixture copy.
+#[cfg(unix)]
+fn write_executable(path: &std::path::Path, body: impl AsRef<[u8]>) {
+    use std::io::Write as _;
+    let mut child = std::process::Command::new("/bin/sh")
+        .args(["-c", "cat > \"$1\" && chmod 755 \"$1\"", "sh"])
+        .arg(path)
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .expect("run sh to write the stand-in");
+    child
+        .stdin
+        .take()
+        .expect("stdin")
+        .write_all(body.as_ref())
+        .expect("write the stand-in");
+    let status = child.wait().expect("wait for sh");
+    assert!(status.success(), "write stand-in {}", path.display());
 }

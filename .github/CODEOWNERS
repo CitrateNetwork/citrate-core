@@ -217,6 +217,12 @@
 /src/shell/AuthGate* @CitrateNetwork/maintainers
 /src/shell/session/** @CitrateNetwork/maintainers
 /src/shell/ShellHeader* @CitrateNetwork/maintainers
+/src/shell/coachIa.test.tsx @CitrateNetwork/maintainers
+
+# l0,l3
+/src/surfaces/truthNotRunning.test.tsx @CitrateNetwork/maintainers
+
+# l3
 /src/shell/highControl* @CitrateNetwork/maintainers
 /src/shell/AccountMenu* @CitrateNetwork/maintainers
 /src/setup/** @CitrateNetwork/maintainers
