@@ -934,3 +934,18 @@ describe("sign.entitlements", () => {
     expect(r.why).toEqual([`Citrate Core: [], want [${MIC}]`, "citrate: unreadable (code object is not signed at all)"]);
   });
 });
+
+// Review of #1328 (reviewer-G): sign.entitlements reads `codesign -d --entitlements - --xml <bin>`
+// before the guards, so that form is read-only; -d that writes a file is not.
+describe("codesign -d is read-only only when it writes nothing", () => {
+  it("reads entitlements to stdout", () => {
+    expect(H.isReadOnly("codesign", ["-d", "--entitlements", "-", "--xml", "/Applications/X.app/Contents/MacOS/x"])).toBe(true);
+  });
+  it("refuses -d forms that write a file", () => {
+    expect(H.isReadOnly("codesign", ["-d", "--entitlements", "/tmp/ent.plist", "/x"])).toBe(false);
+    expect(H.isReadOnly("codesign", ["-d", "--entitlements", ":/tmp/ent.plist", "/x"])).toBe(false);
+    expect(H.isReadOnly("codesign", ["-d", "--extract-certificates", "/x"])).toBe(false);
+    expect(H.isReadOnly("codesign", ["-d", "--file-list", "/tmp/f", "/x"])).toBe(false);
+    expect(H.isReadOnly("codesign", ["-d", "--entitlements"])).toBe(false);
+  });
+});
