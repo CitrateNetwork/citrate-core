@@ -41,6 +41,11 @@ on:
         description: "require the same bytes for every component (ignore repro-expect.json)"
         type: boolean
         default: true
+      recipe:
+        description: "manifest = release/components.json as committed; reproducible = this runner's copy sets build.reproducible true for every cargo component (evidence for the L0 recipe change; nothing is committed)"
+        type: choice
+        options: [manifest, reproducible]
+        default: manifest
 
 permissions:
   contents: read
@@ -80,6 +85,18 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
+
+      - name: Recipe under test (dispatch only)
+        if: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.recipe == 'reproducible' }}
+        run: |
+          set -euo pipefail
+          # This runner's copy of the manifest only (never committed), as sidecar-pins.yml does for a rev.
+          node -e '
+            const fs = require("fs"); const p = "release/components.json";
+            const m = JSON.parse(fs.readFileSync(p, "utf8"));
+            for (const c of m.components) if (c.build && c.build.kind === "cargo") c.build.reproducible = true;
+            fs.writeFileSync(p, JSON.stringify(m, null, 2) + "\n");'
+          echo "recipe: build.reproducible=true for every cargo component (runner copy)" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Clone the pinned source (public; full clone, the build script takes the rev from it)
         run: |
