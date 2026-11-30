@@ -728,10 +728,46 @@ def self_test() -> None:
                 bad.append(f"tree {name}: expected a pass, got {got}")
             if needle is not None and not any(needle in e for e in got):
                 bad.append(f"tree {name}: expected a failure naming '{needle}', got {got}")
+    # m: the release build script takes its toolchain from release/components.json (a component's
+    # build.toolchain, else toolchain.rust). Those two reads resolve to the manifest's values, which
+    # must all be exact stable 1.N.M; anything else in the script is resolved as usual.
+    bc = "scripts/build-component.sh"
+    bc_text = (
+        'TOOLCHAIN="$(field_or_empty build.toolchain)"\n'
+        '[ -n "$TOOLCHAIN" ] && [ "$TOOLCHAIN" != "undefined" ] || TOOLCHAIN="$("${PINS[@]}" field - toolchain.rust)"\n'
+        '( cd "$SRC" && env RUSTUP_TOOLCHAIN="$TOOLCHAIN" cargo "${ARGS[@]}" )\n'
+    )
+    manifest = '{"toolchain": {"rust": "1.96.0"}, "components": [{"id": "a", "build": {}}, {"id": "b"}]}'
+    manifest_cases = [
+        ("m1 the release script with a pinned manifest", bc, bc_text, manifest, None),
+        ("m2 a component build.toolchain nightly", bc, bc_text,
+         '{"toolchain": {"rust": "1.96.0"}, "components": [{"id": "a", "build": {"toolchain": "nightly-2026-11-01"}}]}', "build.toolchain"),
+        ("m3 the same reads in another script", "scripts/other.sh", bc_text, manifest, "cannot resolve"),
+        ("m4 one more definition the guard cannot read", bc, bc_text + 'TOOLCHAIN="$X"\n', manifest, "cannot resolve"),
+        ("m5 the manifest is not tracked", bc, bc_text, False, "cannot resolve"),
+    ]
+    for name, path, text, manifest_text, needle in manifest_cases:
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            files = list(MUST_SEE) + [path]
+            (root / ".github/workflows").mkdir(parents=True)
+            (root / "scripts").mkdir(parents=True)
+            (root / "Cargo.lock").write_text("")
+            (root / ".github/workflows/ci.yml").write_text("name: ci\n")
+            (root / path).write_text(text)
+            if manifest_text is not False:
+                (root / "release").mkdir(parents=True)
+                (root / "release/components.json").write_text(manifest_text)
+                files.append("release/components.json")
+            got = check_tree(root, files)
+            if needle is None and got:
+                bad.append(f"tree {name}: expected a pass, got {got}")
+            if needle is not None and not any(needle in e for e in got):
+                bad.append(f"tree {name}: expected a failure naming '{needle}', got {got}")
     if bad:
         print("self-test FAILED:", *bad, sep="\n  ")
         sys.exit(1)
-    print(f"self-test: {len(lock_cases) + len(text_cases) + len(scan_cases) + len(tree_cases) + 1 + len(exemption_cases)} cases pass")
+    print(f"self-test: {len(lock_cases) + len(text_cases) + len(scan_cases) + len(tree_cases) + 1 + len(exemption_cases) + len(manifest_cases)} cases pass")
 
 
 def main() -> None:
