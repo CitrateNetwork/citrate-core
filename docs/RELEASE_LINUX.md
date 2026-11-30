@@ -61,7 +61,7 @@ work/
 ├── citrate-core            # this repo
 ├── citrate-chain           # → citrate node   (bin: citrate)
 ├── citrate-node-agent      # → node-agent
-├── citrate-memories        # → mem-mcp   (5aeda317 or later: import-corpus and the store key file; features rocksdb,transformer)
+├── citrate-memories        # → mem-mcp   (7e16645a, staged from runtime-deps on x86_64; import-corpus and the store key file; features rocksdb,transformer)
 ├── citrate-comms           # → comms-member-daemon
 ├── citrate-cluster         # → cluster-daemon
 └── citrate-agent-runtime   # → hermes (agent-sidecar)
@@ -105,12 +105,25 @@ scripts/build-comms-daemon.sh   --target "$TRIPLE"   # comms-member-daemon (--co
 scripts/build-cluster-daemon.sh --target "$TRIPLE"   # cluster-daemon      (--cluster to override)
 scripts/build-hermes.sh         --target "$TRIPLE"   # hermes/agent-sidecar (--agent-runtime to override)
 scripts/build-component.sh node-agent --target "$TRIPLE"
-scripts/build-component.sh mem-mcp    --target "$TRIPLE"   # --features rocksdb,transformer (from the manifest)
+# mem-mcp: staged from runtime-deps (L0-WP18 below), not built here
 scripts/build-component.sh kubo       --target "$TRIPLE"   # upstream Kubo, archive + binary digests checked
 ```
 
 Run these ON the Linux box (host == target): Hermes is pinned stripped, and only a host of the
 target's OS can strip it.
+
+**Exception (0.6.0, mem-mcp 7e16645a, L0-WP18): mem-mcp x86_64 is a fixed uploaded asset.** Its pin
+was built on a GitHub-hosted ubuntu-22.04 runner (sidecar-pins.yml run 46334824468, owner decision
+2026-11-29), and the bytes embed that runner's build root, so `build-component.sh mem-mcp` on this host
+does not reproduce them and stops. Stage the uploaded bytes instead (the pin is the
+`runtime_deps_asset` line in `src-tauri/runtime-deps.sha256`; fail closed on any mismatch):
+
+```bash
+A=mem-mcp-x86_64-unknown-linux-gnu-7e16645ac416
+gh release download runtime-deps --repo CitrateNetwork/citrate-core --pattern "$A" --dir /tmp/rd
+grep -E "  $A\$" src-tauri/runtime-deps.sha256 | (cd /tmp/rd && shasum -a 256 -c --strict)
+install -m 755 "/tmp/rd/$A" src-tauri/binaries/mem-mcp-x86_64-unknown-linux-gnu
+```
 
 **Reproducible components.** A component with `build.reproducible: true` in the manifest builds
 with `SOURCE_DATE_EPOCH` set to the pinned commit's time, `TZ=UTC`, `LC_ALL=C`, and the build tree
