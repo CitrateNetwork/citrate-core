@@ -669,12 +669,15 @@ pub fn open_session(
 pub fn end_session(key: &str) -> Option<Result<Option<Closed>, String>> {
     // Under the lock a start publishes its session and lease under: either both are published
     // and both go here, or neither is yet and this session is unknown.
-    let s = REGISTRY.get().and_then(|r| r.as_ref().ok()).and_then(|reg| {
-        let _st = lock(&reg.starting);
-        let s = lock(&reg.live).remove(key);
-        gateway_sessions::release(key);
-        s
-    });
+    let s = REGISTRY
+        .get()
+        .and_then(|r| r.as_ref().ok())
+        .and_then(|reg| {
+            let _st = lock(&reg.starting);
+            let s = lock(&reg.live).remove(key);
+            gateway_sessions::release(key);
+            s
+        });
     if let Some(s) = &s {
         s.shutdown();
     }

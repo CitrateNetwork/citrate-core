@@ -947,7 +947,10 @@ fn exit_hooks_run_once_when_the_agent_exits() {
     }
     assert_eq!(runs.load(SeqCst), 1, "ran at the exit");
     assert!(
-        s.events(0, Duration::ZERO).0.iter().any(|e| e.kind == "exited"),
+        s.events(0, Duration::ZERO)
+            .0
+            .iter()
+            .any(|e| e.kind == "exited"),
         "the exit is recorded by the time the hook runs"
     );
     // Registered after the exit: runs at once, on the caller's thread.
