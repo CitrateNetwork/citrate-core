@@ -49,11 +49,13 @@ export function nextStep(choice: Choosable, s: NetStatus): Step {
   }
 }
 
-/** What the link's protection is, in words that claim no more than core reports. */
+/** What the link's protection is, in words that claim no more than core reports. While PQ claims
+ *  are held (release/flags.json PQC_CLAIMS_ALLOWED = false, L0-WP12 copy lint) the hybrid session
+ *  under-claims as plain end-to-end encryption, the same words as `LinkSecurityBadge`. */
 export function securityLine(sec: LinkSecurity): string | null {
   switch (sec) {
     case "pq-hybrid-e2e":
-      return "Encrypted end to end, with the post-quantum hybrid session on this link.";
+      return "Encrypted end to end.";
     case "classical-e2e":
       return "Encrypted end to end, not post-quantum yet.";
     case "terminated-at-provider":

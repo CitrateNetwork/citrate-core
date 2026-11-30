@@ -167,16 +167,19 @@ describe("Connect my machines: the link choice", () => {
     expect(onPair).toHaveBeenCalledTimes(1);
   });
 
-  it("nothing claims post-quantum unless core reports the hybrid session, and classical says so", async () => {
+  it("nothing claims post-quantum while PQ claims are held, and classical says so", async () => {
+    // release/flags.json PQC_CLAIMS_ALLOWED is false: not even the hybrid session is called
+    // post-quantum yet (it under-claims as plain end-to-end encryption).
     const claim = /quantum-safe|post-quantum hybrid|is post-quantum/i;
-    for (const security of ["none", "classical-e2e", "terminated-at-provider"] as LinkSecurity[]) {
+    for (const security of ["none", "classical-e2e", "terminated-at-provider", "pq-hybrid-e2e"] as LinkSecurity[]) {
       await renderStep(net(status({ link: "tailnet-own", ts: "running", addrs: ["100.101.0.2"], security })));
       expect(text()).not.toMatch(claim);
     }
     await renderStep(net(status({ link: "tailnet-own", ts: "running", addrs: ["100.101.0.2"], security: "classical-e2e" })));
     expect(text()).toContain("Encrypted end to end, not post-quantum yet.");
     await renderStep(net(status({ link: "tailnet-own", ts: "running", addrs: ["100.101.0.2"], security: "pq-hybrid-e2e" })));
-    expect(text()).toContain("post-quantum hybrid");
+    expect(text()).toContain("Encrypted end to end.");
+    expect(text()).not.toMatch(/post-quantum/i);
   });
 
   it("a reading core cannot give is said plainly", async () => {
