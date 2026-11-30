@@ -227,3 +227,20 @@ describe("ci.yml", () => {
     expect(ci).toMatch(/^ {2}merge_group:\n {4}types: \[checks_requested\]$/m);
   });
 });
+
+// L0-WP18b (lead, 2026-11-30): a Windows sidecar pin names <bin>-x86_64-pc-windows-msvc-<rev12> and
+// its .PROVENANCE.txt, but the job only wrote <bin>.provenance, so the record was in the artifact
+// under another name and looked missing. The job writes the record under the pinned name too, and
+// fails when runtime-deps.sha256 pins a name for this rev that the job did not produce.
+describe("release-windows sidecar job: every pinned name is a file in the artifact", () => {
+  const win = fs.readFileSync(path.join(repo, ".github", "workflows", "release-windows.yml"), "utf8");
+  const job = win.slice(win.indexOf("\n  sidecar:"), win.indexOf("\n  llama:"));
+  it("writes the record under the pinned asset name, byte for byte the .provenance record, and sums it", () => {
+    expect(job).toContain('cp "out/$name.provenance" "out/$name-$TRIPLE-${rev:0:12}.PROVENANCE.txt"');
+    expect(job).toMatch(/sha256sum "\$name-\$TRIPLE\.exe" "\$name-\$TRIPLE-\$\{rev:0:12\}" "\$name-\$TRIPLE-\$\{rev:0:12\}\.PROVENANCE\.txt"/);
+  });
+  it("refuses a pinned name of this rev that is not in out/ (scripts/windows-pinned-names.mjs)", () => {
+    expect(job).toMatch(/- name: Every pinned name of this rev is in the artifact\n/);
+    expect(job).toContain('node scripts/windows-pinned-names.mjs check --dir out --name "$NAME" --rev "$REV"');
+  });
+});
