@@ -112,6 +112,9 @@ fn cut_partial_and_foreign_lines_are_skipped() {
     // A line still being written (no newline yet) is not read.
     let writing = format!("{full}{{\"seq\":4,\"at\":1,\"roundId\":null,\"kin");
     assert_eq!(seqs(&page_from_text(&writing, false, 0)), vec![1, 2, 3]);
+    // Even a last line that is whole JSON is held until its newline arrives.
+    let no_newline = full.trim_end_matches('\n');
+    assert_eq!(seqs(&page_from_text(no_newline, false, 0)), vec![1, 2]);
     // The tail window cut the first line.
     let cut = &full[10..];
     assert_eq!(seqs(&page_from_text(cut, true, 0)), vec![2, 3]);
