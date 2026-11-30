@@ -22,6 +22,7 @@
 //! - [`tailscale_local`] (L7-WP06): the read-only Tailscale LocalAPI client, asked first by
 //!   `fleet_tailscale::detect_tailscale_via`.
 
+pub(crate) mod checklist;
 pub(crate) mod flags;
 pub(crate) mod fleet_sync;
 pub(crate) mod link_security;
