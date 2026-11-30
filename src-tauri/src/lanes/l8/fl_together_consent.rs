@@ -193,7 +193,10 @@ fn find<'a>(rounds: &'a TogetherRounds, round_id: &str) -> Result<&'a RoundCatal
             .iter()
             .find(|e| e.round_id.eq_ignore_ascii_case(round_id.trim()))
             .ok_or_else(|| "that round is not in this network's round list".to_string()),
-        _ => Err("this network's round list could not be read and checked, so nothing can be joined".into()),
+        _ => Err(
+            "this network's round list could not be read and checked, so nothing can be joined"
+                .into(),
+        ),
     }
 }
 
@@ -208,7 +211,9 @@ fn check_data(d: &DataChoice) -> Result<(), String> {
         {
             Ok(())
         }
-        DataChoice::Dataset { .. } => Err("name a dataset on this device and one of its versions".into()),
+        DataChoice::Dataset { .. } => {
+            Err("name a dataset on this device and one of its versions".into())
+        }
     }
 }
 
@@ -218,8 +223,22 @@ pub fn build_plan(
     choice: &TogetherChoice,
     now: u64,
 ) -> Result<TogetherPlan, String> {
-    let _ = (rounds, choice, now, find, check_data);
-    Err("RED stub".into())
+    let e = find(rounds, &choice.round_id)?;
+    if e.closes_at <= now {
+        return Err("that round has closed".into());
+    }
+    check_data(&choice.data)?;
+    let round = ReviewedRound::of(e);
+    let words = plan_words(&round, &choice.data, choice.share);
+    let consent_hash = consent_hash(&round, &choice.data, choice.share, &words);
+    Ok(TogetherPlan {
+        round,
+        data: choice.data.clone(),
+        share: choice.share,
+        words,
+        created_at: now,
+        consent_hash,
+    })
 }
 
 /// Write the plan's records, all or none, after the member approved the card whose hash is
@@ -233,8 +252,71 @@ pub fn apply(
     worker_installed: bool,
     now: u64,
 ) -> Result<TogetherReceipt, String> {
-    let _ = (plan, approved_hash, fresh, records, worker_installed, now);
-    Err("RED stub".into())
+    let again = "review and approve the card again";
+    if !approved_hash
+        .trim()
+        .eq_ignore_ascii_case(&plan.consent_hash)
+        || consent_hash(&plan.round, &plan.data, plan.share, &plan.words) != plan.consent_hash
+    {
+        return Err(format!(
+            "the approved card does not match this plan; {again}"
+        ));
+    }
+    if now.saturating_sub(plan.created_at) > PLAN_TTL_SECS {
+        return Err(format!("this plan is more than 15 minutes old; {again}"));
+    }
+    let e = find(fresh, &plan.round.round_id).map_err(|why| format!("{why} now; {again}"))?;
+    let now_round = ReviewedRound::of(e);
+    if e.closes_at <= now {
+        return Err("that round has closed".into());
+    }
+    let changed = ReviewedRound {
+        title: plan.round.title.clone(),
+        ..now_round
+    } != plan.round;
+    if changed {
+        return Err(format!("the round changed since you reviewed it; {again}"));
+    }
+    if records.has_round_consent(&plan.round.round_id)? {
+        return Err(format!("you already joined round {}", plan.round.title));
+    }
+    let mut done: Vec<Step> = Vec::new();
+    for step in STEPS {
+        if let Err(e) = records.write(step, plan) {
+            let mut stuck = Vec::new();
+            for d in done.iter().rev() {
+                if let Err(u) = records.undo(*d, plan) {
+                    stuck.push(format!("{d:?} ({u})"));
+                }
+            }
+            return Err(if stuck.is_empty() {
+                format!("nothing was changed: {e}")
+            } else {
+                format!(
+                    "{e}; these could not be taken back and need removing by hand: {}",
+                    stuck.join(", ")
+                )
+            });
+        }
+        done.push(step);
+    }
+    let note = if worker_installed {
+        format!(
+            "You joined {}. Training runs in your computer time; only the signed model update leaves this computer.",
+            plan.round.title
+        )
+    } else {
+        format!(
+            "You joined {}. Training starts once the training worker is installed on this computer; until then nothing is trained.",
+            plan.round.title
+        )
+    };
+    Ok(TogetherReceipt {
+        round_id: plan.round.round_id.clone(),
+        consent_hash: plan.consent_hash.clone(),
+        training_scheduled: worker_installed,
+        note,
+    })
 }
 
 /// What a withdraw did.
@@ -248,8 +330,23 @@ pub struct Withdrawn {
 
 /// Stop taking part in `round_id`: no card (it lowers authority). The per-round consent goes first.
 pub fn withdraw(round_id: &str, records: &mut dyn Records) -> Withdrawn {
-    let _ = records;
-    Withdrawn { round_id: round_id.into(), problems: vec!["RED stub".into()] }
+    let rid = round_id.trim().to_ascii_lowercase();
+    let mut problems = Vec::new();
+    if let Err(e) = records.remove_round_consent(&rid) {
+        problems.push(format!("the round consent was not removed: {e}"));
+    }
+    if let Err(e) = records.stop_worker(&rid) {
+        problems.push(format!("the training worker was not stopped: {e}"));
+    }
+    if let Err(e) = records.delete_export(&rid) {
+        problems.push(format!(
+            "this round's copy of the data was not deleted: {e}"
+        ));
+    }
+    Withdrawn {
+        round_id: rid,
+        problems,
+    }
 }
 
 #[cfg(test)]
