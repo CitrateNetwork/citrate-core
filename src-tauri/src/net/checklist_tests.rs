@@ -139,3 +139,17 @@ fn no_step_text_claims_post_quantum_or_safety() {
         assert!(!l.contains("quantum") && !l.contains("secure") && !l.contains("safe"), "{t}");
     }
 }
+
+#[test]
+fn net_link_checklist_is_registered_and_allowed_for_the_main_window_only() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let cmds = std::fs::read_to_string(root.join("src/commands/l7.rs")).unwrap();
+    assert!(cmds.contains("fleet::net::checklist::net_link_checklist"));
+    let perms = std::fs::read_to_string(root.join("permissions/l7-commands.toml")).unwrap();
+    assert!(perms.contains("\"net_link_checklist\""));
+    // The main window holds L7's command set; pop-out windows hold no app command (only events).
+    let main = std::fs::read_to_string(root.join("capabilities/default.json")).unwrap();
+    assert!(main.contains("\"l7-commands\""));
+    let popout = std::fs::read_to_string(root.join("capabilities/popout.json")).unwrap();
+    assert!(!popout.contains("l7-commands") && !popout.contains("net_link_checklist"));
+}
