@@ -14,7 +14,8 @@
 //       checks release/evidence/chain/<head12>/ holds what the lane spec's Gherkin names:
 //         source-fingerprint.json   rules_fp(head) == rules_fp(base), taken against that base (LQ-WP06)
 //         agreement-x86_64.json, agreement-aarch64.json, agreement-macos-aarch64.json
-//                                   lq chain-agreement on the head rev, chain 40204, >= 3 samples (LQ-WP07)
+//                                   lq chain-agreement on the head rev, its own platform, chain 40204,
+//                                   height >= chain-agreement's MIN_HEIGHT, >= MIN_SAMPLED samples (LQ-WP07)
 //         windows-smoke.json        the Windows smoke of the head rev saw the r1007 genesis, with its run
 //         bench.json                Rule 6, base vs head, verdict pass (LQ-WP08)
 //       Each missing or wrong record is named. Exit 0 complete, 1 incomplete, 2 usage.
@@ -27,11 +28,14 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+// One source of truth for the r1007 identity and the agreement floors (Rule 9): lq chain-agreement's.
+import { MIN_HEIGHT, MIN_SAMPLED, R1007 } from "./chain-agreement.mjs";
 
-export const R1007_GENESIS = "0xcf68634502b4fca1e977ac8dd35aa006bb40c04208d5cd55f1c2b508bba96631";
-export const R1007_CHAIN_ID = 40204;
+export const R1007_GENESIS = R1007.genesisHash;
+export const R1007_CHAIN_ID = R1007.chainId;
+// The record's `arch` must equal the platform in its file name. macos-aarch64 is the macOS hosted
+// leg LQ-WP07 part 2 adds (chain-agreement.mjs runs x86_64 and aarch64 Linux today).
 export const AGREEMENT_PLATFORMS = ["x86_64", "aarch64", "macos-aarch64"];
-const MIN_SAMPLED = 3;
 const HEX40 = /^[0-9a-f]{40}$/;
 const short = (r) => String(r ?? "").slice(0, 12);
 
@@ -92,9 +96,10 @@ export function checkEvidence(root, head, base) {
     const a = readRecord(dir, name, errors);
     if (!a) continue;
     if (a.tool !== "lq chain-agreement") errors.push(`${name} is not an lq chain-agreement record`);
+    if (a.arch !== p) errors.push(`${name} is for platform ${a.arch}, not ${p}`);
     if (a.rev !== head) errors.push(`${name} is for ${short(a.rev)}, not ${short(head)}`);
     if (a.chainId !== R1007_CHAIN_ID) errors.push(`${name} is on chain ${a.chainId}, not ${R1007_CHAIN_ID}`);
-    if (!(Number.isInteger(a.height) && a.height > 0)) errors.push(`${name} agrees to no height`);
+    if (!(Number.isInteger(a.height) && a.height >= MIN_HEIGHT)) errors.push(`${name} agrees to height ${a.height}, below ${MIN_HEIGHT} (chain-agreement's floor)`);
     if (!Array.isArray(a.sampled) || a.sampled.length < MIN_SAMPLED) errors.push(`${name} has fewer than ${MIN_SAMPLED} sampled heights`);
   }
 
