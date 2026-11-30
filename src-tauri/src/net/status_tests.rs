@@ -460,3 +460,18 @@ fn the_watch_interval_bounds_cli_runs() {
     // The CLI fallback starts a process per reading; at most one every 15 s or slower.
     assert!(WATCH_INTERVAL >= std::time::Duration::from_secs(15));
 }
+
+#[test]
+fn an_unread_tailscale_never_turns_its_address_into_warp() {
+    // Review #1162: Tailscale draws from all of 100.64.0.0/10, so with Tailscale installed but not
+    // read (Unknown, Starting: no self addresses yet) an address in WARP's range may be its own.
+    for state in [TsState::Unknown, TsState::Starting] {
+        let s = build(reading(ts(state, &[]), Some("100.101.0.9"), mesh_on()));
+        assert!(!s.warp.present, "{state:?}");
+        assert_ne!(s.link, LinkKind::Warp, "{state:?}");
+        assert!(!s.note.contains("WARP"), "{state:?}: {}", s.note);
+    }
+    // Not installed: nothing else can own it, so it is WARP.
+    let s = build(reading(TailscaleReport::not_installed(), Some("100.101.0.9"), mesh_on()));
+    assert!(s.warp.present);
+}

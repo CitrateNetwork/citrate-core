@@ -17,7 +17,9 @@
 //!   else the local network, else `none`.
 //! - Cloudflare WARP (L7-WP17 part a, `net::warp`): an address in WARP's default device range that
 //!   Tailscale does not claim is a WARP address; `warp.present` says whether one is among this
-//!   machine's addresses. A custom WARP range, or WARP off the primary route, is not seen yet.
+//!   machine's addresses. While Tailscale is installed but unread (`Unknown`, `Starting`: no self
+//!   addresses), no WARP is claimed, since the address may be Tailscale's. A custom WARP range, or
+//!   WARP off the primary route, is not seen yet.
 //! - The PQ session layer (L7-WP12, L9) is not on any link, so the mesh is never reported as
 //!   post-quantum: `classify` with `PqState::Missing`.
 //!
@@ -42,7 +44,7 @@ use serde::Serialize;
 use super::link_security::{classify, LinkKind, LinkSecurity, PqState};
 use super::private_links::{private_listen_addrs, PrivateLinkPolicy};
 use crate::cluster_mesh::MeshStatus;
-use crate::fleet_tailscale::{TailscaleReport, TailscaleVia};
+use crate::fleet_tailscale::{TailscaleReport, TailscaleVia, TsState};
 
 /// The event the watcher emits (L7 section 3.5, frozen).
 pub(crate) const STATUS_EVENT: &str = "net://status-changed";
@@ -127,7 +129,15 @@ pub(crate) fn build(r: NetReading) -> NetStatus {
         .iter()
         .filter_map(|s| s.parse().ok())
         .collect();
-    let warp = super::warp::warp_view(&addrs, &tailscale_ips);
+    // Tailscale installed but not read yet (no self addresses) may own an address in WARP's range
+    // (it draws from all of 100.64.0.0/10), so WARP is not claimed then (review #1162).
+    let tailscale_unread = tailscale_ips.is_empty()
+        && matches!(r.tailscale.state, TsState::Unknown | TsState::Starting);
+    let warp = if tailscale_unread {
+        WarpView::default()
+    } else {
+        super::warp::warp_view(&addrs, &tailscale_ips)
+    };
     let link = if addrs.iter().any(from_tailscale) {
         LinkKind::TailnetOwn
     } else if warp.present {
