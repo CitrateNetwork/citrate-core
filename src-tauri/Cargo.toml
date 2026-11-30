@@ -24,7 +24,9 @@ citrate-templates = { path = "../templates/renderer" }
 # L1-WP03 (v060) — the ACP host (crates/citrate-acp-host, L1-owned): runs pinned coding agents over
 # the Agent Client Protocol. Its third-party packages are in release/dep-intake.json.
 citrate-acp-host = { path = "../crates/citrate-acp-host" }
-tauri = { version = "2", features = [] }
+# L0-WP10c (intake for L3-WP13 OS notifications and L3-WP16 tray): tray-icon for the tray, image-png
+# for the tray icon's Image::from_bytes. release/dep-intake.json rows L3-WP13 and L3-WP16.
+tauri = { version = "2", features = ["tray-icon", "image-png"] }
 tauri-plugin-dialog = "2"
 tauri-plugin-opener = "2"
 tauri-plugin-store = "2"
@@ -43,6 +45,14 @@ minisign-verify = "0.2"
 tauri-plugin-process = "2"
 tauri-plugin-single-instance = "2"
 tauri-plugin-deep-link = "2"
+# L0-WP10c (L3-WP13): held at 2.4.x, the last line that builds on tauri 2.11 (2.5+ needs tauri
+# 2.12 and @tauri-apps/api 2.12). Its npm half, @tauri-apps/plugin-notification, is held at the same
+# minor so the Tauri CLI version check passes. A move to 2.8 is a separate reviewed tauri bump.
+tauri-plugin-notification = "~2.4.0"
+# L0-WP10c (L3-WP14 quiet hours, quiet_hours_respects_local_timezone): the member's local UTC offset
+# in Rust (chrono::Local), instead of an unsafe localtime_r (the kit guard forbids new unsafe) or an
+# offset the webview supplies. chrono 0.4.45 and iana-time-zone are already in Cargo.lock.
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service"] }
@@ -142,6 +152,13 @@ citrate-wallet-core = { git = "https://github.com/CitrateNetwork/citrate-chain.g
 # 47a6f92 (Cargo carries both revs as separate git sources). Byte-exactness is pinned by a
 # storage_tests vector check against citrate-commd's frozen `commd_frozen_v1.rs`. Rule 12 [[drift]].
 citrate-commd = { git = "https://github.com/CitrateNetwork/citrate-chain.git", rev = "68434069de707e8454a1313a1f2e20ba449300f5" }
+# L0-WP10b (intake for L9-WP14, owner PQC parity: stores and links post-quantum at rest and in
+# transit like chain storage). citrate-pqc: X-Wing KEM (ML-KEM-768 + X25519), CPE-1 and CPS-1
+# formats and the channel. Pinned at 2091bc9a (pqc#1-#3, #5, #6, #8, each independently reviewed),
+# default features off and none added: kem, envelope, sym and channel are always on; `sig`,
+# `hazmat`, `sign` and `async` stay off in the app. Rule 12 [[drift]] in citrate-federation
+# manifest.toml; release/dep-intake.json row L9-WP14.
+citrate-pqc = { git = "https://github.com/CitrateNetwork/citrate-pqc", rev = "2091bc9a2043cb6ac51d7e7778c80ccb221105b4", default-features = false }
 # W1.1 — proposer identity. The node's block-signing (proposer) key is a deterministic
 # ed25519 key seeded from Sha3_256(domain ‖ coinbase32); the app must derive the SAME
 # public value to read validatorInfo(pubkey) and drive registration. We reimplement the
@@ -169,6 +186,9 @@ interprocess = "2"
 # ALREADY in the tree (tokio), naming it adds no new compiled crate.
 qrcode = { version = "0.14", default-features = false }
 socket2 = { version = "0.6", features = ["all"] }
+# V60 SVC-1: the per-user data dir for `citrate-core --svc`, which has no Tauri app handle. The
+# same crate and major Tauri's `app_data_dir()` resolves with (already in Cargo.lock: no new crate).
+dirs = "6"
 
 # CORE-C1.0 — SidecarSupervisor process-signalling. `libc` is used ONLY for the
 # Unix `kill(pid, SIGTERM|SIGKILL|0)` on the graceful-stop / liveness path
@@ -191,6 +211,13 @@ updater-e2e = []
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+# V60 SVC-1 (#626 review): safe wrappers instead of new `unsafe` blocks (the kit guard
+# `wallet_key_material_is_reachable_only_through_the_key_module` pins every `allow(unsafe_code)`).
+# nix: geteuid, flock, and the peer uid of a Unix socket (SO_PEERCRED on Linux, getpeereid on
+# macOS); tokio: the service waits for SIGTERM/SIGINT through its signal API. Both crates, and
+# nix's `socket` dependency memoffset and tokio's signal-hook-registry, are already in Cargo.lock.
+nix = { version = "0.31", default-features = false, features = ["user", "fs", "socket"] }
+tokio = { version = "1", default-features = false, features = ["rt", "signal"] }
 
 # Windows comms IPC bound (#180): named pipes reject socket I/O timeouts, so the round-trip runs on a
 # worker thread with a caller-side deadline, and on expiry `CancelSynchronousIo` aborts the worker's
@@ -227,3 +254,11 @@ citrate-templates = { path = "../templates/renderer" }
 blake2 = "0.10"
 # RC52 G8: the golden signature tests use minisign-verify too; since 0.5.4 it is a normal
 # dependency (see [dependencies], the update policy).
+# L0-WP09b test-only: flags_tests reads each `// @flag` file's syntax tree, so a second
+# declaration of a flag's name is found whatever its spelling (whitespace, comments, `r#`). The
+# syn 2 already in Cargo.lock (no new crates); parsing only, no proc-macro.
+syn = { version = "2", default-features = false, features = ["full", "parsing", "visit"] }
+# L0-WP09b test-only: the token walk beside the syn check (macro calls nested in other macros'
+# tokens; the crate-wide macro_rules and extern crate scan). The proc-macro2 already in Cargo.lock
+# (no new crates).
+proc-macro2 = { version = "1", default-features = false }

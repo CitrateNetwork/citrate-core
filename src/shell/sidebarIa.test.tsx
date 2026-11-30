@@ -1,5 +1,5 @@
-// Five-place navigation (0.5.2) supersedes the HUP-S0.8 sectioned sidebar (D-34). The sidebar is
-// Hermes, Groups, Wallet, Node, Store, then Settings. Every surface the old sidebar reached is still
+// Five-place navigation (0.5.2) superseded the HUP-S0.8 sectioned sidebar (D-34); 0.6.0 (L3-WP09)
+// has four places: Agent, Groups, Node, Marketplace, then the Settings gear. Every surface the old sidebar reached is still
 // reachable: as a tab, a sub-tab, or (Community) a routable hidden leaf. The redirect table itself is
 // tested in places.test.ts; this file keeps the structural invariants the HUP-S0.8 test held.
 import { describe, it, expect } from "vitest";
@@ -14,15 +14,15 @@ const OLD_IDS = [
 
 const tabRoutes = PLACES.flatMap((p) => p.tabs.flatMap((t) => [t.route, ...(t.sub ?? []).map((x) => x.route)]));
 
-describe("five-place sidebar", () => {
-  it("leads with Hermes (the home: chat + widgets)", () => {
-    expect(PLACES[0].id).toBe("hermes");
-    expect(PLACES[0].tabs[0].route).toBe("hermes/chat");
-    expect(locate("dashboard").place).toBe("hermes");
+describe("four-place sidebar", () => {
+  it("leads with Agent (the home: chat + widgets)", () => {
+    expect(PLACES[0].id).toBe("agent");
+    expect(PLACES[0].tabs[0].route).toBe("agent/chat");
+    expect(locate("dashboard").place).toBe("agent");
   });
 
-  it("has five places plus Settings (was 11 top-level items)", () => {
-    expect(PLACES.length).toBe(6);
+  it("has four places plus the Settings gear (was 11 top-level items)", () => {
+    expect(PLACES.length).toBe(5);
     expect(PLACES[PLACES.length - 1].id).toBe("settings");
   });
 
@@ -54,10 +54,11 @@ describe("five-place sidebar", () => {
   });
 
   it("an old id highlights the place that now holds it", () => {
-    expect(navParent("agent")).toBe("hermes");
+    expect(navParent("agent")).toBe("agent");
     expect(navParent("train")).toBe("groups");
     expect(navParent("files")).toBe("node");
-    expect(navParent("models")).toBe("store");
+    expect(navParent("models")).toBe("marketplace");
+    expect(navParent("wallet")).toBe("node");
     expect(navParent("connections")).toBe("settings");
   });
 });

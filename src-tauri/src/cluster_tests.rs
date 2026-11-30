@@ -205,9 +205,13 @@ fn cluster_ipc_authenticates_and_parses_status_defaulting_sharedfiles() {
     let bearer = "b".repeat(64);
     let sock_srv = sock.clone();
     let bearer_srv = bearer.clone();
+    // Bind (and listen) BEFORE the client runs: polling for the socket file raced, because the
+    // file appears at bind(), before listen(), and a connect in between is refused (and the poll
+    // gave up after 1 s on a loaded runner). Moving the bound listener into the thread leaves
+    // no window.
+    let name = endpoint_name(&sock_srv.to_string_lossy()).expect("endpoint name");
+    let listener = ListenerOptions::new().name(name).create_sync().expect("bind");
     let handle = std::thread::spawn(move || {
-        let name = endpoint_name(&sock_srv.to_string_lossy()).expect("endpoint name");
-        let listener = ListenerOptions::new().name(name).create_sync().expect("bind");
         let stream = listener.accept().expect("accept");
         let mut w = stream.try_clone().unwrap();
         let mut r = BufReader::new(stream);
@@ -221,12 +225,6 @@ fn cluster_ipc_authenticates_and_parses_status_defaulting_sharedfiles() {
         // A daemon that predates the co-pin field: no sharedFiles → client defaults to [].
         writeln!(w, "{{\"type\":\"status\",\"online\":2,\"total\":3}}").unwrap();
     });
-    for _ in 0..100 {
-        if sock.exists() {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
     let resp = cluster_ipc(&sock, &bearer, &Request::Status { group: "g1".into() }).expect("ipc");
     match resp {
         Response::Status { online, total, shared_files } => {
@@ -616,4 +614,25 @@ fn both_group_link_commands_check_the_mesh_before_the_daemon() {
             assert!(gate < call, "{cmd}: the mesh gate comes before {daemon_call}");
         }
     }
+}
+
+#[test]
+fn add_peers_requests_match_the_daemon_wire() {
+    // L7-WP07 part d: citrate-cluster e2d2449 `Request::AddPeers`, answered with `seeded`.
+    assert_eq!(
+        serde_json::to_string(&Request::AddPeers {
+            group: "g".into(),
+            addrs: vec!["/ip4/100.101.0.7/tcp/4300/p2p/x".into()],
+        })
+        .expect("json"),
+        r#"{"op":"addPeers","group":"g","addrs":["/ip4/100.101.0.7/tcp/4300/p2p/x"]}"#
+    );
+    let r: Response = serde_json::from_str(r#"{"type":"seeded","dialing":1}"#).expect("parse");
+    assert!(matches!(r, Response::Seeded { dialing: 1 }));
+}
+
+#[test]
+fn tailnet_auto_fill_stays_off_under_operator_relays() {
+    // The daemon inherits CITRATE_CLUSTER_RELAYS from the app; auto-fill reads the same name.
+    assert_eq!(ENV_RELAYS, "CITRATE_CLUSTER_RELAYS");
 }

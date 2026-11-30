@@ -131,14 +131,17 @@ describe("L4 characterization: the group thread", () => {
     await render();
     const thread = host.querySelector("[data-testid=group-thread]") as HTMLElement;
     const t = thread.textContent ?? "";
-    expect(t.indexOf("first")).toBeLessThan(t.indexOf("second"));
-    expect(t.indexOf("second")).toBeLessThan(t.indexOf("third"));
-    expect(shownTexts()).toEqual(["first", "second", "third"]);
-    // The retained history is kept oldest first by receipt time, whatever order a drain returns.
+    // L4-WP02 replaced this pin with a stricter one (AR-E5.1): the thread shows newest first; the
+    // name is kept as the test id (ci/characterization.d/l4.json "replaced").
+    expect(t.indexOf("third")).toBeLessThan(t.indexOf("second"));
+    expect(t.indexOf("second")).toBeLessThan(t.indexOf("first"));
+    expect(shownTexts()).toEqual(["third", "second", "first"]);
+    // The retained history is still kept oldest first by receipt time, whatever order a drain
+    // returns; only the view reverses it.
     vi.spyOn(bridge.groups, "messages").mockResolvedValue([msg("5", DANA, "fifth", 5), msg("4", DANA, "fourth", 4)]);
     await act(async () => reloadMessages(GROUP.id));
     expect(groupsSlice.get().history[GROUP.id].map((m) => m.body)).toEqual(["first", "second", "third", "fourth", "fifth"]);
-    expect(shownTexts()).toEqual(["first", "second", "third", "fourth", "fifth"]);
+    expect(shownTexts()).toEqual(["fifth", "fourth", "third", "second", "first"]);
   });
 
   it("char_composer_below_thread", async () => {
@@ -149,15 +152,18 @@ describe("L4 characterization: the group thread", () => {
     expect(thread).not.toBeNull();
     expect(composer).not.toBeNull();
     expect(composer.contains(host.querySelector("#grp-msg"))).toBe(true);
-    expect(thread.compareDocumentPosition(composer) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    // The composer is a sibling after the scrolling thread, not inside it.
+    // L4-WP02 replaced this pin with a stricter one (AR-E5.1): the composer is ABOVE the thread; the
+    // name is kept as the test id (ci/characterization.d/l4.json "replaced").
+    expect(composer.compareDocumentPosition(thread) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(thread.compareDocumentPosition(composer) & Node.DOCUMENT_POSITION_PRECEDING).toBeTruthy();
+    // The composer is a sibling before the scrolling thread, not inside it.
     expect(thread.contains(composer)).toBe(false);
     expect(thread.parentElement).toBe(composer.parentElement);
   });
 
   it("char_replies_oldest_first_in_fold", async () => {
     const parent = "Could we run a round this week?";
-    const to = messageRef(DANA, parent);
+    const to = messageRef(GROUP.id, DANA, parent);
     const messages = [
       msg("1", DANA, parent, 1),
       msg("2", ME, encodeReply(to, "reply one"), 2),
@@ -183,7 +189,8 @@ describe("L4 characterization: the group thread", () => {
     seed([msg("1", DANA, "from dana", 1), msg("2", CARL, "from carl", 2), msg("3", ME, "from me", 3)]);
     await render();
     // A verified face shows its handle; any other address its short form; this device is "You".
-    expect(shownNames()).toEqual(["@dana", "0x3333…3333", "You"]);
+    // (Shown newest first since L4-WP02; the names are unchanged.)
+    expect(shownNames()).toEqual(["You", "0x3333…3333", "@dana"]);
     // Faces are looked up by the addresses as the comms daemon reports them (roster then senders).
     expect(resolve.mock.calls.at(-1)?.[0]).toEqual([DANA, ME, CARL]);
   });
@@ -192,7 +199,8 @@ describe("L4 characterization: the group thread", () => {
     seed([msg("1", DANA, "long", 1), msg("2", "0xabcdef", "short", 2), msg("3", "0x0123456789", "twelve", 3)]);
     await render();
     // More than 12 characters: the first 6, an ellipsis, the last 4. Up to 12: as it is.
-    expect(shownNames()).toEqual(["0x2222…2222", "0xabcdef", "0x0123456789"]);
+    // (Shown newest first since L4-WP02; the formats are unchanged.)
+    expect(shownNames()).toEqual(["0x0123456789", "0xabcdef", "0x2222…2222"]);
   });
 
   it("char_poll_every_4s", async () => {
@@ -219,14 +227,15 @@ describe("L4 characterization: retained history", () => {
   it("char_history_persisted_to_localstorage_key_v1", async () => {
     seed();
     vi.spyOn(bridge.groups, "messages").mockResolvedValue([msg("rx1", DANA, "kept on this device", 10)]);
+    const append = vi.spyOn(bridge.conversations, "historyAppend").mockResolvedValue();
     await reloadMessages(GROUP.id);
-    const raw = localStorage.getItem(HISTORY_KEY);
-    expect(raw).not.toBeNull();
-    const saved = JSON.parse(raw!) as Record<string, GroupMessage[]>;
-    expect(Object.keys(saved)).toEqual([GROUP.id]);
-    expect(saved[GROUP.id]).toEqual([msg("rx1", DANA, "kept on this device", 10)]);
-    // Plain JSON under one key for every group; no other key is written.
-    expect(Array.from({ length: localStorage.length }, (_, i) => localStorage.key(i))).toEqual([HISTORY_KEY]);
+    // L4-WP03b replaced this pin with a stricter one (D16, history_never_in_localstorage; the name is
+    // kept as the test id, ci/characterization.d/l4.json "replaced"): the drained message goes to
+    // the sealed store, and nothing at all is written to localStorage.
+    expect(localStorage.getItem(HISTORY_KEY)).toBeNull();
+    expect(localStorage.length).toBe(0);
+    expect(append).toHaveBeenCalledWith(GROUP.id, [{ id: "rx1", sender: DANA, body: "kept on this device", ts: 10, sentAt: null, receivedAt: 10 }]);
+    expect(groupsSlice.get().history[GROUP.id]).toEqual([msg("rx1", DANA, "kept on this device", 10)]);
   });
 
   it("char_history_cap_500", async () => {
@@ -239,28 +248,40 @@ describe("L4 characterization: retained history", () => {
     // The oldest message is the one dropped.
     expect(kept[0].body).toBe("m1");
     expect(kept[499].body).toBe("m500");
-    expect((JSON.parse(localStorage.getItem(HISTORY_KEY)!) as Record<string, GroupMessage[]>)[GROUP.id]).toHaveLength(500);
+    // 500 is the in-memory window since L4-WP03b; nothing is kept in localStorage.
+    expect(localStorage.getItem(HISTORY_KEY)).toBeNull();
   });
 
   it("char_ts_is_receipt_time", async () => {
+    // Superseded by L4-WP04 (supersedesByWp L4-WP04 -> L4-CH-1): groups_messages now returns MsgRow
+    // objects instead of (sender, body) tuples. The pinned behaviour is kept and made stricter: a
+    // daemon that sends no send time (today's bundled one) still gives every message this device's
+    // receipt time as ts, and now also an explicit null sentAt, so no send time is ever invented.
     vi.useFakeTimers();
     vi.setSystemTime(1_700_000_000_000);
     invokeMock.mockResolvedValue([
-      [DANA, "one"],
-      [CARL, "two"],
+      { sender: DANA, body: "one" },
+      { sender: CARL, body: "two" },
     ]);
     const rows = await tauriGroups.messages(GROUP.id);
     expect(invokeMock).toHaveBeenCalledWith("groups_messages", { group: GROUP.id });
-    // The daemon gives (sender, body) only: every message in a drain gets this device's receipt
-    // time, never a send time.
     expect(rows.map((r) => r.ts)).toEqual([1_700_000_000_000, 1_700_000_000_000]);
     expect(rows.map((r) => [r.sender, r.body, r.groupId])).toEqual([
       [DANA, "one", GROUP.id],
       [CARL, "two", GROUP.id],
     ]);
+    expect(rows.map((r) => [r.sentAt, r.receivedAt])).toEqual([
+      [null, 1_700_000_000_000],
+      [null, 1_700_000_000_000],
+    ]);
     vi.setSystemTime(1_700_000_005_000);
     const later = await tauriGroups.messages(GROUP.id);
     expect(later[0].ts).toBe(1_700_000_005_000);
+    // The Rust side stamps receivedAtMs with this device's clock when the daemon has none; the
+    // bridge keeps that receipt time as ts.
+    invokeMock.mockResolvedValue([{ sender: DANA, body: "three", sentAtMs: null, receivedAtMs: 1_700_000_004_000 }]);
+    const stamped = await tauriGroups.messages(GROUP.id);
+    expect([stamped[0].ts, stamped[0].sentAt, stamped[0].receivedAt]).toEqual([1_700_000_004_000, null, 1_700_000_004_000]);
   });
 });
 
@@ -315,7 +336,7 @@ describe("L4 characterization: what is never shown, and Hermes", () => {
     await act(async () => btn("Post to 1 member")!.click());
     expect(send).toHaveBeenCalledTimes(2);
     const posted = decodeHermes(send.mock.calls[1][1] as string);
-    expect(posted?.to).toBe(messageRef(ME, ask));
+    expect(posted?.to).toBe(messageRef(GROUP.id, ME, ask));
     expect(posted?.text).toBe("Five machines reported hardware.");
     expect(host.querySelector("[data-testid=group-send-card]")).toBeNull();
   });

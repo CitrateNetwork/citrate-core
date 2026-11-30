@@ -20,9 +20,9 @@
     "note": "The app is source-available under BUSL-1.1. Copyleft tools are separate programs it runs as subprocesses or downloads on request; none is linked into the app.",
     "third_party_notices": {
       "file": "src-tauri/licenses/THIRD-PARTY-NOTICES.txt",
-      "source": "citrate-core@fb2c3d0a6d08f53f887918cf632240db04004a6d",
-      "packages": 524,
-      "lock": "sha256:2c4b0e937da244fe98983a7f1c3b7e12b4576d26f5b27a1532f4005c119c14c5"
+      "source": "citrate-core@f502e775f95f151a9b99d6bedf47688215406e9a",
+      "packages": 564,
+      "lock": "sha256:b1640001e8e48591480162b3e65117f39b13c4a80005e7b8577e78717bc50429"
     }
   },
   "components": [
@@ -213,9 +213,9 @@
       "note": "Added 2026-10-06 (v0.5.0 gate prep): the webview carries the npm packages it imports (React, viem, wagmi, TanStack Query, jose, the Tauri JS API and plugins) and the @fontsource font files (OFL-1.1, unmodified). Their notices are generated from the actual Vite output by scripts/third-party-notices.mjs (release/notices.json npm). MPL-2.0 and proprietary packages in node_modules (for example the MetaMask SDK pulled in by wagmi's connectors) are not in the output, which the generator checks on every run.",
       "third_party_notices": {
         "file": "src-tauri/licenses/THIRD-PARTY-NOTICES.txt",
-        "source": "citrate-core@fb2c3d0a6d08f53f887918cf632240db04004a6d",
+        "source": "citrate-core@f502e775f95f151a9b99d6bedf47688215406e9a",
         "packages": 23,
-        "lock": "sha256:8c2c65adf6abacd97cbcaa458e79e17765c412957df52faa9db9764ba2fc422e"
+        "lock": "sha256:95d0bdbe3b8e913e763cb378fb0f127ebfd580c7e4270589a4d94cea76d29474"
       }
     },
     {

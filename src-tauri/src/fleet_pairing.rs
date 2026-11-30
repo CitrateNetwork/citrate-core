@@ -21,7 +21,24 @@
 //! - **Survives a restart (L7-WP02).** The outstanding and used nonces (with their expiry, no key
 //!   material) are written to the ledger [`LEDGER_FILE`] (owner-only). A redeem is written before
 //!   it is accepted, so a used link stays used after a restart; an unreadable ledger starts empty,
-//!   which refuses every earlier link (fail closed).
+//!   which refuses every earlier link (fail closed). The ledger keeps at most [`MAX_USED`] used
+//!   nonces (the soonest to expire are dropped first); a dropped used nonce is not outstanding
+//!   either, so its link is refused as unknown instead of "already used". A link whose issue could
+//!   not be written still works in this run and is reported ([`PairIssuer::last_issue_unrecorded`]);
+//!   it survives a restart only if a later write (the next issue or redeem) succeeds first.
+//!
+//! **Same-user tampering (a known limit, pinned by
+//! `a_same_user_ledger_edit_can_reopen_a_used_link_only_until_it_expires`).** The ledger is
+//! owner-only (0600) but not authenticated. A program running as the same OS user can edit it and
+//! move a used nonce back to outstanding, which lets that one link be used again, and only until
+//! the link expires ([`PAIR_TTL_SECS`] after it was made). It cannot mint a link (that needs the
+//! pairing key in the keychain) or extend one (the expiry is inside the signed claim), and entries
+//! no real link could have (a far-future expiry, more than [`MAX_OUTSTANDING`] outstanding) are
+//! dropped on load, as are nonces that are not 32 hex characters, so an edit cannot hold pairing
+//! shut for longer than a link lives (about 12 minutes per edit, the lifetime plus clock skew). A
+//! program
+//! that can already write this user's app data can also edit the fleet roster directly, so a MAC
+//! on the ledger alone would not raise the bar; this is recorded rather than defended here.
 //!
 //! Link format (v1): `citrate://pair?c=<base64url(claim_json)>&s=<base64url(sig64)>`. The verifier
 //! checks the signature over the exact `c` bytes it received (never a re-serialization).
@@ -44,8 +61,11 @@ use crate::custody::Keyring;
 pub const PAIRING_KEY_ACCOUNT: &str = "fleet-pairing-key-v1";
 /// The single-use ledger beside the fleet roster, in the app data dir (L7-WP02).
 pub const LEDGER_FILE: &str = "fleet-pair-ledger.json";
-/// Largest ledger read; a bigger file is treated as unreadable.
+/// Largest ledger read or written; a bigger file is treated as unreadable.
 const MAX_LEDGER_BYTES: u64 = 64 * 1024;
+/// Most used nonces the ledger keeps (with at most [`MAX_OUTSTANDING`] outstanding, a full ledger
+/// is about 15 KiB, well under [`MAX_LEDGER_BYTES`]).
+pub const MAX_USED: usize = 256;
 
 /// The link scheme + host every pairing link starts with.
 pub const LINK_PREFIX: &str = "citrate://pair?";
@@ -87,6 +107,9 @@ pub enum PairError {
     SameDevice,
     /// L7-WP02: the issuer could not record the redeem, so it refused it (the link stays open).
     Unavailable,
+    /// L7-WP12: the other machine speaks the v1 protocol (pairing in the clear); a 0.6 machine
+    /// pairs only inside the post-quantum hybrid session.
+    UpdateRequired,
 }
 
 impl PairError {
@@ -109,6 +132,9 @@ impl PairError {
             }
             PairError::Unavailable => {
                 "The other machine could not save its pairing state; try again in a moment."
+            }
+            PairError::UpdateRequired => {
+                "The other machine runs an older Citrate Core. Update Citrate Core on both machines, then make a new link."
             }
         }
     }
@@ -291,6 +317,35 @@ pub fn verify_reply(issuer_pub_hex: &str, proof_hex: &str, bytes: &[u8]) -> bool
         .unwrap_or(false)
 }
 
+/// Domain separation for the L7-WP12 transcript signature (distinct from the link and reply).
+const TRANSCRIPT_SIG_DOMAIN: &[u8] = b"citrate/fleet-pair-transcript/v2\0";
+
+fn transcript_signing_bytes(t: &[u8; 32]) -> Vec<u8> {
+    let mut v = TRANSCRIPT_SIG_DOMAIN.to_vec();
+    v.extend_from_slice(t);
+    v
+}
+
+/// L7-WP12: the joiner's check that the pairing session's transcript was signed by the link's
+/// pairing key (see `net::pq_pair`).
+pub fn verify_transcript(issuer_pub_hex: &str, sig: &[u8], t: &[u8; 32]) -> bool {
+    let Some(pub_bytes) = hex::decode(issuer_pub_hex)
+        .ok()
+        .and_then(|b| <[u8; 32]>::try_from(b).ok())
+    else {
+        return false;
+    };
+    let Ok(sig) = <[u8; 64]>::try_from(sig) else {
+        return false;
+    };
+    VerifyingKey::from_bytes(&pub_bytes)
+        .map(|k| {
+            k.verify_strict(&transcript_signing_bytes(t), &Signature::from_bytes(&sig))
+                .is_ok()
+        })
+        .unwrap_or(false)
+}
+
 /// Six digits both machines compute for one pairing (token, issuer key, joining device) and show,
 /// so the member can see the two screens are talking to each other.
 pub fn confirmation_code(nonce: &str, issuer_pub: &str, joiner_id: &str) -> String {
@@ -332,6 +387,8 @@ pub struct PairIssuer {
     used: HashMap<String, u64>,
     /// L7-WP02: where the token sets are persisted; `None` for an in-memory issuer.
     ledger: Option<PathBuf>,
+    /// L7-WP02: why the last issued link could not be written to the ledger, if it could not.
+    last_issue_unrecorded: Option<std::io::ErrorKind>,
 }
 
 /// The ledger file: nonces and expiry times only.
@@ -367,7 +424,22 @@ fn read_ledger(path: &Path) -> (HashMap<String, u64>, HashMap<String, u64>) {
     }
 }
 
-/// Write the ledger, owner-only, through a unique temp file and an atomic rename.
+/// Keep at most [`MAX_USED`] used nonces, dropping the soonest to expire (ties by nonce, so the
+/// result does not depend on map order).
+fn cap_used(used: &mut HashMap<String, u64>) {
+    if used.len() <= MAX_USED {
+        return;
+    }
+    let mut by_expiry: Vec<(u64, String)> = used.iter().map(|(k, e)| (*e, k.clone())).collect();
+    by_expiry.sort();
+    let drop_n = used.len() - MAX_USED;
+    for (_, k) in by_expiry.into_iter().take(drop_n) {
+        used.remove(&k);
+    }
+}
+
+/// Write the ledger, owner-only, through a unique temp file and an atomic rename. A ledger that
+/// would be larger than [`MAX_LEDGER_BYTES`] (which [`read_ledger`] would refuse) is not written.
 fn write_ledger(
     path: &Path,
     outstanding: &HashMap<String, u64>,
@@ -379,6 +451,12 @@ fn write_ledger(
         used: used.iter().map(|(k, v)| (k.clone(), *v)).collect(),
     };
     let bytes = serde_json::to_vec(&l).map_err(std::io::Error::other)?;
+    if bytes.len() as u64 > MAX_LEDGER_BYTES {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "pairing ledger over its size cap",
+        ));
+    }
     let staged = crate::atomic_file::stage_secret(path, &bytes)?;
     crate::atomic_file::commit_staged(&staged, path)
 }
@@ -432,15 +510,45 @@ impl PairIssuer {
             outstanding: HashMap::new(),
             used: HashMap::new(),
             ledger: None,
+            last_issue_unrecorded: None,
         }
     }
 
     /// L7-WP02, production: the pairing key from the keychain (minted there on first use) and the
     /// token sets from `ledger`, so links survive a restart and stay single use across it.
     pub fn from_keyring(keyring: &dyn Keyring, ledger: &Path) -> Result<Self, String> {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        Self::from_keyring_at(keyring, ledger, now)
+    }
+
+    /// [`Self::from_keyring`] at wall-clock `now`. Ledger entries no real link could have (an
+    /// expiry further out than a link's lifetime plus clock skew, or more outstanding links than
+    /// [`MAX_OUTSTANDING`]) mean the file was edited: such entries are dropped, and too many
+    /// outstanding links empty the ledger (fail closed). Nonces that are not 32 hex characters are
+    /// dropped too. So an edited ledger cannot hold pairing shut, or keep a nonce, for longer than a
+    /// link lives.
+    pub(crate) fn from_keyring_at(
+        keyring: &dyn Keyring,
+        ledger: &Path,
+        now: u64,
+    ) -> Result<Self, String> {
         let seed = load_or_mint_pairing_seed(keyring)?;
         let mut me = Self::from_seed_ref(&seed);
-        let (outstanding, used) = read_ledger(ledger);
+        let (mut outstanding, mut used) = read_ledger(ledger);
+        let latest = now.saturating_add(PAIR_TTL_SECS + CLOCK_SKEW_SECS);
+        let real = |n: &String, e: &u64| {
+            *e <= latest && n.len() == 32 && n.bytes().all(|b| b.is_ascii_hexdigit())
+        };
+        outstanding.retain(|n, e| real(n, e));
+        used.retain(|n, e| real(n, e));
+        if outstanding.len() > MAX_OUTSTANDING {
+            outstanding.clear();
+            used.clear();
+        }
+        cap_used(&mut used);
         me.outstanding = outstanding;
         me.used = used;
         me.ledger = Some(ledger.to_path_buf());
@@ -450,6 +558,13 @@ impl PairIssuer {
     /// Whether the token sets are persisted (false for the in-memory fallback).
     pub fn persistent(&self) -> bool {
         self.ledger.is_some()
+    }
+
+    /// L7-WP02: why the most recently issued link could not be written to the ledger (`None` when
+    /// it was written, or for an in-memory issuer). Such a link works in this run; after a restart
+    /// it is refused as unknown unless a later ledger write saved it first.
+    pub fn last_issue_unrecorded(&self) -> Option<std::io::ErrorKind> {
+        self.last_issue_unrecorded
     }
 
     /// The pairing public key, hex.
@@ -498,11 +613,15 @@ impl PairIssuer {
         let sig = self.key.sign(&signing_bytes(&json));
         self.outstanding
             .insert(claim.nonce.clone(), claim.expires_at);
-        // Best effort: if this write fails the link still works in this run, and after a restart
-        // it is unknown (refused), never redeemable twice.
-        if let Some(p) = &self.ledger {
-            let _ = write_ledger(p, &self.outstanding, &self.used);
-        }
+        // If this write fails the link still works in this run, and after a restart it is unknown
+        // (refused) unless a later write saved it, never redeemable twice. The failure is kept for the offer to report.
+        cap_used(&mut self.used);
+        self.last_issue_unrecorded = match &self.ledger {
+            Some(p) => write_ledger(p, &self.outstanding, &self.used)
+                .err()
+                .map(|e| e.kind()),
+            None => None,
+        };
         let link = encode_link(&json, &sig.to_bytes());
         Ok((claim, link))
     }
@@ -510,6 +629,41 @@ impl PairIssuer {
     /// Sign the join reply for a redeemed token (see [`reply_bytes`]), hex.
     pub fn sign_reply(&self, bytes: &[u8]) -> String {
         hex::encode(self.key.sign(bytes).to_bytes())
+    }
+
+    /// L7-WP12: sign a pairing session transcript (see `net::pq_pair`).
+    pub fn sign_transcript(&self, t: &[u8; 32]) -> [u8; 64] {
+        self.key.sign(&transcript_signing_bytes(t)).to_bytes()
+    }
+
+    /// L7-WP12: a link of this issuer was sent in the clear (a v1 join request), so anyone on the
+    /// path may hold it: close it. Only a link signed by this key and still outstanding is
+    /// retired; anything else changes nothing. Returns whether a link was retired.
+    pub fn retire(&mut self, link: &str, now: u64) -> bool {
+        let Ok((json, claim, sig)) = decode_link(link) else {
+            return false;
+        };
+        if verify_sig(&self.key.verifying_key(), &json, &sig).is_err() {
+            return false;
+        }
+        let Some(exp) = self.outstanding.get(&claim.nonce).copied() else {
+            return false;
+        };
+        let mut outstanding = self.outstanding.clone();
+        let mut used = self.used.clone();
+        outstanding.remove(&claim.nonce);
+        used.insert(claim.nonce.clone(), exp);
+        outstanding.retain(|_, e| *e > now);
+        used.retain(|_, e| *e > now);
+        cap_used(&mut used);
+        if let Some(p) = &self.ledger {
+            // Best effort: if the ledger cannot be written the link is retired until this app
+            // restarts (it expires within PAIR_TTL_SECS in any case).
+            let _ = write_ledger(p, &outstanding, &used);
+        }
+        self.outstanding = outstanding;
+        self.used = used;
+        true
     }
 
     /// **Authoritative redeem on the issuer:** the link must be signed by THIS issuer's key,
@@ -540,6 +694,7 @@ impl PairIssuer {
         used.insert(claim.nonce.clone(), exp);
         outstanding.retain(|_, e| *e > now);
         used.retain(|_, e| *e > now);
+        cap_used(&mut used);
         // L7-WP02: the redeem is recorded before it is accepted. If it cannot be recorded it is
         // refused and the token stays open, so a restart can never make a used link usable again.
         if let Some(p) = &self.ledger {

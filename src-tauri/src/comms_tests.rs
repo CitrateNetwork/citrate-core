@@ -335,9 +335,13 @@ fn member_ipc_authenticates_and_round_trips_a_request() {
     let bearer = "b".repeat(64);
     let sock_srv = sock.clone();
     let bearer_srv = bearer.clone();
+    // Bind (and listen) BEFORE the client runs: polling for the socket file raced, because the
+    // file appears at bind(), before listen(), and a connect in between is refused (and the poll
+    // gave up after 1 s on a loaded runner). Moving the bound listener into the thread leaves
+    // no window.
+    let name = endpoint_name(&sock_srv.to_string_lossy()).expect("endpoint name");
+    let listener = ListenerOptions::new().name(name).create_sync().expect("bind");
     let handle = std::thread::spawn(move || {
-        let name = endpoint_name(&sock_srv.to_string_lossy()).expect("endpoint name");
-        let listener = ListenerOptions::new().name(name).create_sync().expect("bind");
         let stream = listener.accept().expect("accept");
         let mut w = stream.try_clone().unwrap();
         let mut r = BufReader::new(stream);
@@ -352,13 +356,6 @@ fn member_ipc_authenticates_and_round_trips_a_request() {
         assert!(line.contains("createGroup"), "got the request: {line}");
         writeln!(w, "{{\"type\":\"groupCreated\",\"id\":\"abc123\"}}").unwrap();
     });
-    // Wait for the socket, then drive the client.
-    for _ in 0..100 {
-        if sock.exists() {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
     let resp = member_ipc(&sock, &bearer, &Request::CreateGroup { name: "deals".into() }).expect("ipc");
     match resp {
         Response::GroupCreated { id } => assert_eq!(id, "abc123"),
@@ -474,9 +471,13 @@ fn member_ipc_quick_round_trips_relay_status_against_a_stub() {
     let _ = std::fs::remove_file(&sock);
     let bearer = "b".repeat(64);
     let (sock_srv, bearer_srv) = (sock.clone(), bearer.clone());
+    // Bind (and listen) BEFORE the client runs: polling for the socket file raced, because the
+    // file appears at bind(), before listen(), and a connect in between is refused (and the poll
+    // gave up after 1 s on a loaded runner). Moving the bound listener into the thread leaves
+    // no window.
+    let name = endpoint_name(&sock_srv.to_string_lossy()).expect("endpoint name");
+    let listener = ListenerOptions::new().name(name).create_sync().expect("bind");
     let handle = std::thread::spawn(move || {
-        let name = endpoint_name(&sock_srv.to_string_lossy()).expect("endpoint name");
-        let listener = ListenerOptions::new().name(name).create_sync().expect("bind");
         let stream = listener.accept().expect("accept");
         let mut w = stream.try_clone().unwrap();
         let mut r = BufReader::new(stream);
@@ -489,12 +490,6 @@ fn member_ipc_quick_round_trips_relay_status_against_a_stub() {
         assert!(line.contains("relayStatus"), "got the relay-status request: {line}");
         writeln!(w, "{{\"type\":\"relayStatus\",\"connected\":false}}").unwrap();
     });
-    for _ in 0..100 {
-        if sock.exists() {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
     let resp = member_ipc_quick(&sock, &bearer, &Request::RelayStatus).expect("probe ipc");
     assert_eq!(classify_relay(Ok(resp)), RelayHealth::Degraded);
     let _ = handle.join();
@@ -796,4 +791,148 @@ fn the_member_daemon_log_keeps_its_startup_and_relay_lines() {
     let kept = disk_filter(&format!("comms-member-daemon: token={token}"), COMMS_LOG_POLICY)
         .expect("kept");
     assert!(!kept.contains(&token), "{kept}");
+}
+
+// L4-WP04 (planset v060, AR-E5.4 core side): the daemon's Poll and Roster answers gain optional
+// send/receive times and roster names. An older daemon answers with only sender + body and only
+// address + role, so every new field is optional on the wire, and the bridge rows name it.
+
+#[test]
+fn msgview_without_times_parses() {
+    // The bundled (older) daemon: sender and body only.
+    let resp: Response = serde_json::from_str(
+        "{\"type\":\"messages\",\"messages\":[{\"sender\":\"0xaa\",\"body\":\"hi\"}]}",
+    )
+    .expect("an older daemon's Poll answer parses");
+    let Response::Messages { messages } = resp else {
+        panic!("messages variant")
+    };
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0].sender, "0xaa");
+    assert_eq!(messages[0].body, "hi");
+    assert_eq!(
+        messages[0].sent_at_ms, None,
+        "no send time from an older daemon"
+    );
+    assert_eq!(
+        messages[0].received_at_ms, None,
+        "no receive time from an older daemon"
+    );
+}
+
+#[test]
+fn msgview_with_times_parses() {
+    // A newer daemon (citrate-comms L4-WP06): camelCase like every MsgView field.
+    let resp: Response = serde_json::from_str(
+        "{\"type\":\"messages\",\"messages\":[{\"sender\":\"0xaa\",\"body\":\"hi\",\"sentAtMs\":1700000000000,\"receivedAtMs\":1700000001000}]}",
+    )
+    .expect("a newer daemon's Poll answer parses");
+    let Response::Messages { messages } = resp else {
+        panic!("messages variant")
+    };
+    assert_eq!(messages[0].sent_at_ms, Some(1_700_000_000_000));
+    assert_eq!(messages[0].received_at_ms, Some(1_700_000_001_000));
+}
+
+#[test]
+fn roster_entry_without_names_parses() {
+    let resp: Response = serde_json::from_str(
+        "{\"type\":\"roster\",\"members\":[{\"address\":\"0xaa\",\"role\":\"owner\"}]}",
+    )
+    .expect("an older daemon's Roster answer parses");
+    let Response::Roster { members } = resp else {
+        panic!("roster variant")
+    };
+    assert_eq!(members[0].address, "0xaa");
+    assert_eq!(members[0].role, "owner");
+    assert_eq!(members[0].name, None);
+    assert_eq!(members[0].nick, None);
+    assert_eq!(members[0].nick_by, None);
+}
+
+#[test]
+fn roster_entry_with_names_parses() {
+    let resp: Response = serde_json::from_str(
+        "{\"type\":\"roster\",\"members\":[{\"address\":\"0xbb\",\"role\":\"member\",\"name\":\"Dana\",\"nick\":\"D\",\"nickBy\":\"0xaa\"}]}",
+    )
+    .expect("a newer daemon's Roster answer parses");
+    let Response::Roster { members } = resp else {
+        panic!("roster variant")
+    };
+    let rows = roster_rows(members);
+    assert_eq!(
+        rows,
+        vec![RosterRow {
+            address: "0xbb".into(),
+            role: "member".into(),
+            name: Some("Dana".into()),
+            nick: Some("D".into()),
+            nick_by: Some("0xaa".into()),
+        }]
+    );
+    // The bridge reads camelCase (src/bridge/tauri/comms.ts): nickBy, never nick_by.
+    let json = serde_json::to_string(&rows[0]).expect("serialize");
+    assert!(json.contains("\"nickBy\":\"0xaa\""), "{json}");
+    // The tuple view the invite and FL checks use is unchanged by the new fields.
+    assert_eq!(
+        roster_pairs(rows),
+        vec![("0xbb".to_string(), "member".to_string())]
+    );
+}
+
+#[test]
+fn groups_messages_maps_received_at_from_daemon_else_now() {
+    let from_daemon = MsgView {
+        sender: "0xaa".into(),
+        body: "one".into(),
+        sent_at_ms: Some(10),
+        received_at_ms: Some(20),
+    };
+    let older = MsgView {
+        sender: "0xbb".into(),
+        body: "two".into(),
+        sent_at_ms: None,
+        received_at_ms: None,
+    };
+    let rows = msg_rows(vec![from_daemon, older], 99);
+    assert_eq!(
+        rows,
+        vec![
+            MsgRow {
+                sender: "0xaa".into(),
+                body: "one".into(),
+                sent_at_ms: Some(10),
+                received_at_ms: 20
+            },
+            MsgRow {
+                sender: "0xbb".into(),
+                body: "two".into(),
+                sent_at_ms: None,
+                received_at_ms: 99
+            },
+        ],
+        "the daemon's receive time wins; else this device's time now, and no send time is invented"
+    );
+    // The bridge reads camelCase, and an absent send time is an explicit null.
+    let json = serde_json::to_string(&rows[1]).expect("serialize");
+    assert_eq!(
+        json,
+        "{\"sender\":\"0xbb\",\"body\":\"two\",\"sentAtMs\":null,\"receivedAtMs\":99}"
+    );
+    // The commands return the rows (not the old tuples), stamped with this device's clock.
+    let src = include_str!("comms.rs");
+    let body = command_body(src, "groups_messages");
+    assert!(
+        body.contains("msg_rows(messages, now_ms())"),
+        "groups_messages maps through msg_rows:\n{body}"
+    );
+    assert!(
+        body.contains("Vec<MsgRow>"),
+        "groups_messages returns MsgRow:\n{body}"
+    );
+    let body = command_body(src, "groups_roster");
+    assert!(
+        body.contains("Vec<RosterRow>"),
+        "groups_roster returns RosterRow:\n{body}"
+    );
 }

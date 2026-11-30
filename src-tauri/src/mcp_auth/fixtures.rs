@@ -42,12 +42,17 @@ impl Keyring for MemKeyring {
 
 /// A fresh, unlocked vault in its own file (one member profile).
 pub(super) fn vault() -> CustodyVault {
+    vault_at().0
+}
+
+/// [`vault`], with the path of its envelope file (tests that tamper with it on disk).
+pub(super) fn vault_at() -> (CustodyVault, std::path::PathBuf) {
     let n: u64 = rand::random();
     let p = std::env::temp_dir().join(format!("citrate-core-wp06-{}-{n:016x}", std::process::id()));
-    let v = CustodyVault::new(Box::new(MemKeyring::default()), p, 30);
+    let v = CustodyVault::new(Box::new(MemKeyring::default()), p.clone(), 30);
     v.init(&mut PASS.to_vec()).unwrap();
     v.unlock(&mut PASS.to_vec()).unwrap();
-    v
+    (v, p)
 }
 
 /// One recorded request.
@@ -214,6 +219,49 @@ impl RelayTransport for Relay {
     fn ready(&self) -> Result<(), RelayError> {
         Ok(())
     }
+}
+
+/// The Citrate relay's Slack token answer: the allowlisted fields of Slack's
+/// `oauth.v2.user.access` reply, rebuilt (citrate-identity `src/oauth-relay/slack.ts`), a user
+/// token with `token_type` `user`. Tokens carry [`MARK`], never a real Slack prefix.
+pub(super) fn slack_token_json(tag: &str, scope: Option<&str>) -> String {
+    let mut v = serde_json::json!({
+        "app_id": "A0CM5JALP3R",
+        "token_type": "user",
+        "access_token": format!("at-{MARK}-{tag}"),
+        "refresh_token": format!("rt-{MARK}-{tag}"),
+        "expires_in": 43200,
+        "is_enterprise_install": false,
+    });
+    if let Some(s) = scope {
+        v["scope"] = s.into();
+    }
+    v.to_string()
+}
+
+/// The relay's rebuilt Slack answer with the user token under `authed_user` (Slack's
+/// `oauth.v2.access` shape; citrate-identity `src/oauth-relay/slack.ts` passes it): no top-level
+/// token, `token_type` or `scope`.
+pub(super) fn slack_authed_user_json(tag: &str, scope: Option<&str>) -> String {
+    let mut user = serde_json::json!({
+        "id": "U0FIXTURE",
+        "token_type": "user",
+        "access_token": format!("at-{MARK}-{tag}"),
+        "refresh_token": format!("rt-{MARK}-{tag}"),
+        "expires_in": 43200,
+    });
+    if let Some(s) = scope {
+        user["scope"] = s.into();
+    }
+    serde_json::json!({
+        "ok": true,
+        "app_id": "A0CM5JALP3R",
+        "authed_user": user,
+        "team": { "id": "T0FIXTURE", "name": "Fixture" },
+        "enterprise": null,
+        "is_enterprise_install": false,
+    })
+    .to_string()
 }
 
 /// A token answer whose tokens carry [`MARK`].

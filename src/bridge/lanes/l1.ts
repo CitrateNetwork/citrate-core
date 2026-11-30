@@ -5,6 +5,15 @@
 // It starts with no members. Each member L1 adds names its data source (Rule 7) and lands with
 // both impls: the tauri one invokes a registered L1 command, the sim one answers honestly or throws
 // `Unavailable` (src/bridge/types.ts), never an invented value (Rule 1). Types only in this file.
+import type { SessionPersonaChoice } from "../domains/agentHarness";
+
+/** #691 (#693 review): one earlier message of a branched conversation, opened as session history
+ *  (never the system prompt). Core and the sidecar accept only these two roles, bounded. */
+export interface SessionSeedTurn {
+  role: "user" | "assistant";
+  content: string;
+}
+
 /** One ACP agent's private home (`<app data>/agents/<id>/home`), as core reports it. Metadata
  *  only: core never reads an agent's login files. */
 export interface AgentHomeStatus {
@@ -14,6 +23,25 @@ export interface AgentHomeStatus {
    *  agent's own sign-in (it signs in through the Citrate proxy, or needs none). */
   ownLoginPresent: boolean | null;
   ownLoginOffered: boolean;
+  /** After a sign-out: what closing each of the agent's session worktrees did (absent when none
+   *  was closed). A kept worktree names the branch that holds the work. */
+  worktrees?: AgentWorktreeClose[];
+}
+
+/** What closing one session's worktree did (Rust `agent_runtime_ipc::WorktreeClose`). */
+export interface AgentWorktreeClose {
+  session: string;
+  outcome:
+    | { kind: "removed" }
+    | { kind: "kept"; branch: string; path: string; reason: string }
+    | { kind: "failed"; error: string };
+}
+
+/** L1-WP17b `hermes_serving_window`: the local model server's context window. `ctxTokens` is
+ *  null while the server is not running. */
+export interface ServingWindow {
+  running: boolean;
+  ctxTokens: number | null;
 }
 
 export interface AcpDomain {
@@ -32,4 +60,13 @@ export interface AcpDomain {
    *  messages wait; rejects with the sidecar's status in the message ("returned 409": no running
    *  chat turn can take it; "returned 404": an older sidecar without the route). */
   sessionSteer(id: string, runId: string, text: string): Promise<number>;
+  /** #691 (#693 review) `hermes_session_open` / `hermes_session_open_cloud` with `history`: open a
+   *  Hermes session for a branched conversation, its earlier turns given as session history, and
+   *  `branchOf` the sessions they came from (the sidecar carries their taint; empty = untraced,
+   *  so the branch starts tainted). Data source: the same Rust-owned session body as the plain
+   *  open (agentHarness.sessionOpen / sessionOpenCloud). Resolves with the session id. */
+  sessionOpenBranch(cloud: boolean, systemPrompt: string, toolsJson: string, persona: SessionPersonaChoice | null, history: SessionSeedTurn[], branchOf: string[]): Promise<string>;
+  /** L1-WP17b `hermes_serving_window`. Data source: the running llama-server's plan in core
+   *  (`ServeState::ctx_size`), the same window `hermes_session_open` sends as `contextTokens`. */
+  servingWindow(): Promise<ServingWindow>;
 }

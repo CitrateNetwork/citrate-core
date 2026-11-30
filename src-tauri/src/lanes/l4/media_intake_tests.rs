@@ -224,7 +224,13 @@ fn over_limit_returns_reference_not_copy() {
 
 #[test]
 fn blob_id_is_hex_only() {
-    let dir = tmp("hex");
+    // The store sits two levels inside this test's own folder, so the file planted "outside" it
+    // (where a traversal would land) is private to the test. It used to be planted next to the
+    // store in the system temp dir itself and stayed there, where groups_history's import test
+    // asserts that no such file exists.
+    let root = tmp("hex");
+    let dir = root.join("outer").join("store");
+    std::fs::create_dir_all(&dir).expect("dir");
     let kr = MemKeyring::default();
     let s = MediaStore::new(&dir, &kr);
     put_bytes(&s, "a.txt", SECRET);
@@ -247,6 +253,7 @@ fn blob_id_is_hex_only() {
         assert!(s.delete(bad).is_err(), "delete {bad:?}");
     }
     assert!(dir.parent().unwrap().join("outside.sealed").exists());
+    let _ = std::fs::remove_dir_all(&root);
 }
 
 // ---- characterization and edges ----

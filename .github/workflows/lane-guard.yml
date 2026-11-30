@@ -1,17 +1,24 @@
 # created: 2026-11-27 | branch: feat/v60-l0-wp01-ownership-map
-# author: Larry Klosowski (L0 lane, L0-WP01, L0-WP01b; Claude Opus 5.5)
+# author: Larry Klosowski (L0 lane, L0-WP01, L0-WP01b, L0-WP01o; Claude Opus 5.5)
 # status: active
 #
 # lane-guard (planset v060, L0-WP01): a feat/v60-l<N>-wpNN-<slug> branch may change only the files
 # its lane owns in .agentile/v60-ownership.map. A feat/v60-chain-<slug> branch may change any file
-# that is not frozen (LQ's chain-touch guard judges the rest). Other branches pass with a notice; a
-# feat/v60-* branch with any other shape fails. merge-gate's `ci` waits on every job like every check.
+# that is not frozen (LQ's chain-touch guard judges the rest). A feat/v60-* branch with any other
+# shape fails. merge-gate's `ci` waits on every job like every check.
+#
+# Every other branch (L0-WP01o, gap found 2026-11-29: fix/691-steer-* went through with a notice) is
+# "no lane": it owns no file and may change only the '*' process files, unless it carries `seam`,
+# the characterization job is green and .agentile/v60-seams.allow lists the exact path under
+# `pr-<its PR number>`. A dependabot/* or renovate/* branch whose PR author (from the API, never the
+# branch name alone) is that bot may also change lockfiles (Cargo.lock, package-lock.json).
 #
 # L0 seam exemption (L0-WP01b, swarm lead decision 2026-11-27): a seam PR may change another lane's
 # file only when (a) its branch is feat/v60-l0-wp(01..10)[a-z]-<slug>, (b) it carries the label
 # `seam`, (c) that exact path is listed for its WP in .agentile/v60-seams.allow, and (d) the
 # `lane-guard seam characterization` job (every suite in ci/characterization.json and
-# ci/characterization.d/*.json) is green on the same commit. The label on any other branch fails.
+# ci/characterization.d/*.json) is green on the same commit. The label on any other feat/v60-*
+# branch fails.
 # The decision is `cx-ownership-check.sh --guard`, tested by scripts/cx-ownership-check.test.sh.
 #
 # Untrusted input: the branch name, the labels, the changed paths, and the PR's own copy of the map
@@ -74,8 +81,10 @@ jobs:
           # A JSON array of names: one line, so it cannot break the output file's format.
           labels=$(gh api --paginate "repos/$REPO/issues/$pr/labels?per_page=100" --jq '.[].name' | jq -Rsc 'split("\n") | map(select(length > 0))')
           # Only decides whether the characterization job runs; the guard re-checks (a) and (b).
+          # An L0 seam branch, or a branch with no lane (not feat/v60-*, L0-WP01o), with the label.
           seam=false
-          if printf '%s' "$branch" | grep -Eq '^feat/v60-l0-wp(0[1-9]|10)[a-z]?-[a-z0-9][a-z0-9.-]*$' &&
+          if { printf '%s' "$branch" | grep -Eq '^feat/v60-l0-wp(0[1-9]|10)[a-z]?-[a-z0-9][a-z0-9.-]*$' ||
+            ! printf '%s' "$branch" | grep -q '^feat/v60-'; } &&
             jq -e 'index("seam") != null' >/dev/null <<<"$labels"; then
             seam=true
           fi
@@ -188,6 +197,10 @@ jobs:
           EVENT: ${{ github.event_name }}
           HEAD_REF: ${{ github.head_ref }}
           MQ_REF: ${{ github.event.merge_group.head_ref }}
+          # The PR number keys a no-lane seam's allowlist rows; the author login tells a bot's PR
+          # from a branch merely named like one (L0-WP01o). Both from the event, or the API in the queue.
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           # Labels and the characterization result: empty when resolve or the characterization job
@@ -202,8 +215,11 @@ jobs:
             pr=$(printf '%s' "$MQ_REF" | sed -nE 's#^refs/heads/gh-readonly-queue/[^/]+/pr-([0-9]+)-[0-9a-f]+$#\1#p')
             if [ -z "$pr" ]; then echo "::error::unexpected merge-group ref shape"; exit 1; fi
             branch=$(gh api "repos/$REPO/pulls/$pr" --jq .head.ref)
+            author=$(gh api "repos/$REPO/pulls/$pr" --jq .user.login)
           else
             branch="$HEAD_REF"
+            pr="${PR_NUMBER:-}"
+            author="${PR_AUTHOR:-}"
           fi
           # The judged commit is the event sha (github.sha). pull_request: the PR merge commit, whose
           # first parent is the base it merges into. merge_group: this PR's own queue entry (one
@@ -231,7 +247,7 @@ jobs:
             if [ "${CHAR_RESULT:-}" = success ] && [ "${CHAR_GREEN:-}" = true ]; then char=success
             elif [ "$char" = success ]; then char=no-green-output; fi
             labels=$(jq -r '.[]' <<<"${LABELS_JSON:-[]}")
-            LG_LABELS="$labels" LG_CHARACTERIZATION="$char" \
+            LG_LABELS="$labels" LG_CHARACTERIZATION="$char" LG_PR="$pr" LG_AUTHOR="$author" \
               CX_DIFF_ROOT="$PWD" CX_DIFF_HEAD="$head" bash "$check" --guard "$branch" "$base"
             exit
           fi

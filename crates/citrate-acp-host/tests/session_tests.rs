@@ -36,6 +36,7 @@ fn spec() -> AgentSpec {
         // Hashed once per test binary: the debug-built agent is large and sha2 is unoptimized here.
         sha256: *AGENT_SHA256
             .get_or_init(|| sha256_file(Path::new(AGENT)).expect("hash test agent")),
+        runtime: None,
     }
 }
 
@@ -805,4 +806,158 @@ fn a_cancel_before_a_turn_does_not_mark_the_next_one_cancelled() {
         matches!(&r, Err(e) if e.contains("exited")),
         "an agent exit is a failed turn, not a cancelled one: {r:?}"
     );
+}
+
+// L1-WP16a part 2: the Core MCP gateway bearer (`cgw_` + 64 hex) rides in the `session/new`
+// `mcpServers` headers. The host redacts any gateway bearer in what it shows or keeps: the frames
+// it gives the tap (both ways), events, stderr tails, `initialize` and failure reasons.
+
+const GW_BEARER: &str = "cgw_0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+/// What the host shows in place of a gateway bearer.
+const GW_REDACTED: &str = "[gateway bearer]";
+
+fn gateway_entry() -> Value {
+    json!({"type": "http", "name": "citrate", "url": "http://127.0.0.1:47311/mcp",
+        "headers": [{"name": "Authorization", "value": format!("Bearer {GW_BEARER}")}]})
+}
+
+/// A `cgw_` followed by hex, anywhere in `s`.
+fn has_gateway_bearer(s: &str) -> bool {
+    s.match_indices("cgw_").any(|(i, _)| {
+        s[i + 4..]
+            .bytes()
+            .next()
+            .is_some_and(|b| b.is_ascii_hexdigit())
+    })
+}
+
+#[test]
+fn a_gateway_bearer_never_reaches_events_taps_stderr_or_failure_reasons() {
+    let (h, frames) = host();
+    let d = tmp("gw-bearer");
+    let seen = d.join("seen.json");
+    let env = vec![(
+        "ACP_TEST_AGENT_SEEN".to_string(),
+        seen.display().to_string(),
+    )];
+    let s = start_in(&h, &d, env, vec![gateway_entry()]);
+    // The agent really got the bearer (the scanner does not flag the gateway shape).
+    let got = std::fs::read_to_string(&seen).expect("seen");
+    assert!(got.contains(GW_BEARER), "the agent got its bearer");
+    // What it echoes back is redacted: its report, a chunk, its stderr.
+    let r = report(&s);
+    assert_eq!(
+        r["mcpServers"][0]["headers"][0]["value"],
+        format!("Bearer {GW_REDACTED}")
+    );
+    assert_eq!(s.prompt(text("leakgw")).expect("leakgw"), "end_turn");
+    std::thread::sleep(Duration::from_millis(200));
+    let evs = serde_json::to_string(&s.events(0, Duration::ZERO).0).expect("json");
+    assert!(!has_gateway_bearer(&evs), "events: {evs}");
+    assert!(evs.contains(GW_REDACTED), "{evs}");
+    let tail = s.stderr_tail();
+    assert!(
+        tail.contains("auth=") && !has_gateway_bearer(&tail),
+        "{tail}"
+    );
+    // No frame shown to the tap carries a bearer: not the session/new the host wrote, not what the
+    // agent sent back (its own bearer or one it made up).
+    let all = frames.lock().expect("frames").clone();
+    assert!(all
+        .iter()
+        .any(|(d, l)| *d == Direction::ToAgent && l.contains("session/new")));
+    for (dir, l) in &all {
+        assert!(!has_gateway_bearer(l), "{dir:?}: {l}");
+    }
+    // A session/new refused with the bearer echoed in its error: the reason is redacted.
+    let err = h
+        .start(SessionStart {
+            spec: spec(),
+            env: vec![("ACP_TEST_AGENT_NEW_ERROR".into(), "echo".into())],
+            cwd: tmp("gw-bearer-fail"),
+            mcp_servers: vec![gateway_entry()],
+            authenticate: None,
+            abort: None,
+        })
+        .err()
+        .expect("refused");
+    assert!(err.reason.contains("session/new failed"), "{}", err.reason);
+    assert!(!has_gateway_bearer(&err.reason), "{}", err.reason);
+    assert!(err.reason.contains(GW_REDACTED), "{}", err.reason);
+    let init = err.initialize.map(|v| v.to_string()).unwrap_or_default();
+    assert!(!has_gateway_bearer(&init) && !has_gateway_bearer(&err.stderr_tail));
+}
+
+#[test]
+fn gateway_bearer_redaction_needs_the_prefix_and_hex() {
+    // Plain text that only looks near the shape is left alone; a short hex run is still redacted
+    // (a bearer cut by a length limit leaks no part of itself).
+    let (h, _) = host();
+    let entry = json!({"type": "http", "name": "citrate", "url": "http://127.0.0.1:1/mcp",
+        "headers": [{"name": "X-Note", "value": "cgw_ alone, cgw_zz, cgw_beef and cgw_0123"}]});
+    let s2 = start_in(&h, &tmp("gw-shape2"), vec![], vec![entry]);
+    let v = report(&s2)["mcpServers"][0]["headers"][0]["value"].clone();
+    assert_eq!(
+        v,
+        format!("cgw_ alone, cgw_zz, {GW_REDACTED} and {GW_REDACTED}")
+    );
+}
+
+// Review note on #1037 (for 16a-2): the host redacts the session's own gateway bearer by exact
+// match too, as it does the route token, so an echo without its `cgw_` prefix is caught as well.
+
+#[test]
+fn the_sessions_own_gateway_bearer_is_redacted_by_exact_match() {
+    let (h, frames) = host();
+    let s = start_in(&h, &tmp("gw-literal"), vec![], vec![gateway_entry()]);
+    let hex = GW_BEARER.strip_prefix("cgw_").expect("prefix");
+    assert_eq!(s.prompt(text("leakgwhex")).expect("leakgwhex"), "end_turn");
+    std::thread::sleep(Duration::from_millis(200));
+    let evs = serde_json::to_string(&s.events(0, Duration::ZERO).0).expect("json");
+    assert!(!evs.contains(hex), "events: {evs}");
+    assert!(evs.contains(&format!("hex {GW_REDACTED}")), "{evs}");
+    let tail = s.stderr_tail();
+    assert!(tail.contains("hex=") && !tail.contains(hex), "{tail}");
+    for (dir, l) in frames.lock().expect("frames").iter() {
+        assert!(!l.contains(hex), "{dir:?}: {l}");
+    }
+}
+
+// L1-WP16a part 2 (review of 2c8523d0): Core revokes a session's gateway bearer when the agent
+// exits on its own, through the session's exit hooks. A hook runs once, after the exit is
+// recorded; one registered after the exit runs at once.
+#[test]
+fn exit_hooks_run_once_when_the_agent_exits() {
+    let (h, _) = host();
+    let s = start_in(&h, &tmp("exithook"), vec![], vec![]);
+    let runs = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let seen_exited = Arc::new(AtomicBool::new(false));
+    {
+        let (runs, seen) = (runs.clone(), seen_exited.clone());
+        s.on_exit(Box::new(move || {
+            runs.fetch_add(1, SeqCst);
+            seen.store(true, SeqCst);
+        }));
+    }
+    assert_eq!(runs.load(SeqCst), 0, "not before the exit");
+    assert!(s.prompt(text("exit")).is_err());
+    let end = Instant::now() + Duration::from_secs(5);
+    while runs.load(SeqCst) == 0 && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(runs.load(SeqCst), 1, "ran at the exit");
+    assert!(
+        s.events(0, Duration::ZERO)
+            .0
+            .iter()
+            .any(|e| e.kind == "exited"),
+        "the exit is recorded by the time the hook runs"
+    );
+    // Registered after the exit: runs at once, on the caller's thread.
+    let late = Arc::new(AtomicBool::new(false));
+    let l2 = late.clone();
+    s.on_exit(Box::new(move || l2.store(true, SeqCst)));
+    assert!(late.load(SeqCst), "a late hook runs at once");
+    s.shutdown();
+    assert_eq!(runs.load(SeqCst), 1, "never twice");
 }

@@ -34,17 +34,34 @@
 //! acceptance). Until then nothing in the app calls into this module, hence the dead-code allow.
 #![allow(dead_code)]
 
+pub(crate) mod discovery;
+pub(crate) mod flow;
 pub(crate) mod http;
+pub(crate) mod migration;
+pub(crate) mod policy;
+pub(crate) mod registration;
+pub(crate) mod store;
+pub(crate) mod token_source;
 
+#[cfg(test)]
+mod discovery_tests;
 #[cfg(test)]
 mod fixtures;
 #[cfg(test)]
+mod flow_tests;
+#[cfg(test)]
 mod http_tests;
+#[cfg(test)]
+mod policy_tests;
+#[cfg(test)]
+mod registration_tests;
+#[cfg(test)]
+mod token_source_tests;
 
 /// The MCP remote authorization flag (lanes/L6 WP06). Off until a release build has a recorded
 /// connect through L1's gateway (runtime-proven). Off: `connect` refuses with `Disabled` before
-/// any network call. Its `release/flags.json` row (lane L6, default false, sign-off none) and the
-/// flag-table marker land together in an L0 seam, since the flag table's tests need both at once.
+/// any network call. Row in `release/flags.json`: lane L6, default false, sign-off none.
+// @flag MCP_REMOTE_AUTH
 pub(crate) const MCP_REMOTE_AUTH: bool = false;
 
 /// Whether MCP remote authorization is on for this run. A debug build can turn it on with
@@ -98,10 +115,21 @@ pub(crate) enum McpAuthError {
     RegistrationRejected(u16),
     /// The callback `state` did not match.
     StateMismatch,
-    /// The callback `iss` is missing where required, or names another issuer (RFC 9207).
+    /// The callback for this flow carries both a `code` and an `error`, or repeats `iss`, `code`
+    /// or `error` (RFC 6749 section 4.1.2: each once, one outcome): refused before any token
+    /// request.
+    AmbiguousCallback,
+    /// The callback `iss` is missing where required (always for a CIMD or DCR client, which
+    /// share one redirect across issuers), or names another issuer (RFC 9207).
     IssMismatch,
+    /// A CIMD or DCR client needs the callback `iss` (RFC 9207), and this authorization server
+    /// does not advertise it: refused before any registration or browser, since the callback
+    /// could never be accepted.
+    IssUnsupported,
     /// The member declined consent.
     Declined,
+    /// The server granted none of the requested scopes; the token was revoked, nothing stored.
+    ScopesDenied,
     /// The authorization or token endpoint answered with this OAuth error code: one of
     /// [`KNOWN_OAUTH_ERRORS`] or [`UNKNOWN_OAUTH_ERROR`].
     TokenRejected(&'static str),
@@ -147,12 +175,22 @@ impl std::fmt::Display for McpAuthError {
                 write!(f, "the server refused client registration (HTTP {s})")
             }
             McpAuthError::StateMismatch => f.write_str("callback state mismatch (sign-in aborted)"),
-            McpAuthError::IssMismatch => {
-                f.write_str("the callback came from another authorization server (sign-in aborted)")
+            McpAuthError::AmbiguousCallback => {
+                f.write_str("the sign-in callback was malformed (sign-in aborted)")
             }
+            McpAuthError::IssMismatch => {
+                f.write_str("the callback was not proven to come from this server's sign-in (aborted)")
+            }
+            McpAuthError::IssUnsupported => f.write_str(
+                "the authorization server does not support RFC 9207 issuer identification, which \
+                 Citrate Core requires to sign in to it; nothing was opened",
+            ),
             McpAuthError::Declined => {
                 f.write_str("the sign-in was declined; nothing was connected")
             }
+            McpAuthError::ScopesDenied => f.write_str(
+                "the server granted none of the permissions Citrate Core asked for; nothing was connected",
+            ),
             McpAuthError::TokenRejected(code) => {
                 write!(f, "the server refused the sign-in ({code})")
             }

@@ -337,6 +337,42 @@ pub(crate) fn basic_auth(client_id: &str, secret: &str) -> Zeroizing<String> {
     header
 }
 
+/// Bytes a JSON document adds around its strings: field names, quotes, separators and numbers.
+/// Every caller's document has a handful of short, fixed fields, far under this.
+pub(crate) const JSON_FRAMING: usize = 512;
+
+/// `value` as JSON in a zeroizing buffer sized for the worst case, so serializing never
+/// reallocates and leaves an unwiped copy of a secret behind. `string_bytes` is the total length
+/// of every string in `value`; each byte becomes at most 6 (`\u00XX`), plus [`JSON_FRAMING`].
+pub(crate) fn json_zeroizing(
+    value: &impl serde::Serialize,
+    string_bytes: usize,
+) -> Result<Zeroizing<Vec<u8>>, McpAuthError> {
+    let cap = string_bytes
+        .checked_mul(6)
+        .and_then(|n| n.checked_add(JSON_FRAMING))
+        .ok_or(McpAuthError::TooLarge)?;
+    let mut buf = Zeroizing::new(Vec::with_capacity(cap));
+    serde_json::to_writer(&mut *buf, value).map_err(|_| McpAuthError::BadMetadata("json"))?;
+    Ok(buf)
+}
+
+/// [`json_zeroizing`] as a string (a JSON request body), moved without a copy.
+pub(crate) fn json_zeroizing_str(
+    value: &impl serde::Serialize,
+    string_bytes: usize,
+) -> Result<Zeroizing<String>, McpAuthError> {
+    let mut buf = json_zeroizing(value, string_bytes)?;
+    match String::from_utf8(std::mem::take(&mut *buf)) {
+        Ok(s) => Ok(Zeroizing::new(s)),
+        Err(e) => {
+            // serde_json writes UTF-8 only; wipe anyway.
+            zeroize::Zeroize::zeroize(&mut e.into_bytes());
+            Err(McpAuthError::BadMetadata("json"))
+        }
+    }
+}
+
 /// Turn a received response into a [`Reply`]. `read_body` false (the probe) returns the status
 /// and challenge without touching the body; true reads at most [`MAX_BODY`] bytes of text.
 pub(crate) fn read_reply(

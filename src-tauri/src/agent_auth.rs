@@ -232,6 +232,10 @@ pub struct HomeStatus {
     /// agent keeps it, or does not offer its own sign-in).
     pub own_login_present: Option<bool>,
     pub own_login_offered: bool,
+    /// After a sign-out: what closing each of the agent's session worktrees did (#1018). Left out
+    /// when none was closed.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub worktrees: Vec<crate::hermes::agent_runtime::WorktreeClose>,
 }
 
 /// Every agent's folder under `<app data>/agents`.
@@ -268,6 +272,11 @@ impl AgentHomes {
     /// Core's app data folder (trusted: core made it; everything below it is checked).
     fn base(&self) -> &Path {
         self.root.parent().unwrap_or(&self.root)
+    }
+
+    /// Core's app data folder these homes live in (the install folder, WP13b, sits beside them).
+    pub fn app_data(&self) -> &Path {
+        self.base()
     }
 
     /// The environment the agent process starts with (after [`apply_env`] clears the inherited
@@ -345,6 +354,7 @@ impl AgentHomes {
             home_exists,
             own_login_present,
             own_login_offered: layout.own_login,
+            worktrees: Vec::new(),
         }
     }
 
@@ -1016,6 +1026,21 @@ pub fn mint_agent_route(
     )
 }
 
+/// Mint a local model route for one agent session (L1-WP11 part 2b): to a confirmed endpoint of
+/// the member's, or Core's own llama-server, with no key. Only for an agent in
+/// `release/agents.lock.json` (one the ACP host spawns here; never a delegate such as Cognition),
+/// labelled like [`mint_agent_route`] so [`revoke_agent_routes`] ends it too.
+pub fn mint_local_agent_route(
+    proxy: &ModelProxy,
+    id: &AgentId,
+    model: &str,
+    source: crate::model_proxy::LocalSource,
+) -> Result<ProxyGrant, ProxyError> {
+    locked_agent(id.as_str()).map_err(|e| ProxyError::BadRequest(e.to_string()))?;
+    let label = format!("{}{:016x}", agent_route_prefix(id), rand::random::<u64>());
+    proxy.mint_local_route(&label, model, source)
+}
+
 /// Revoke every route of one agent (sign-out, removal, and the ACP host when it stops the agent).
 pub fn revoke_agent_routes(proxy: Option<&ModelProxy>, id: &AgentId) {
     if let Some(p) = proxy {
@@ -1063,9 +1088,11 @@ pub fn sign_out_at(
     let id = locked_agent(id)?;
     // L1-WP03c: the agent's running and starting sessions stop before its routes and home go, and
     // none starts until the cleanup is done.
-    let (_, _closing) = crate::hermes::agent_runtime::close_agent(id.as_str());
+    let (stopped, _closing) = crate::hermes::agent_runtime::close_agent(id.as_str());
     homes.sign_out_agent(&id, proxy)?;
-    Ok(homes.home_status(&id))
+    let mut status = homes.home_status(&id);
+    status.worktrees = stopped.worktrees;
+    Ok(status)
 }
 
 /// Remove one agent's folder (uninstall cleanup). Answers whether anything was removed.
@@ -1074,11 +1101,22 @@ pub fn remove_at(
     proxy: Option<&ModelProxy>,
     id: &str,
 ) -> Result<bool, AuthError> {
+    remove_at_reporting(homes, proxy, id).map(|(removed, _)| removed)
+}
+
+/// [`remove_at`], also answering what closing each of the agent's session worktrees did (#1018).
+/// The `agent_runtime_remove` command still answers the boolean; widening it is an IPC change for
+/// the session commands' wiring.
+pub fn remove_at_reporting(
+    homes: &AgentHomes,
+    proxy: Option<&ModelProxy>,
+    id: &str,
+) -> Result<(bool, Vec<crate::hermes::agent_runtime::WorktreeClose>), AuthError> {
     let id = locked_agent(id)?;
     // L1-WP03c: the agent's running and starting sessions stop before its routes and folder go,
     // and none starts until the cleanup is done.
-    let (_, _closing) = crate::hermes::agent_runtime::close_agent(id.as_str());
-    homes.remove_agent_dir(&id, proxy)
+    let (stopped, _closing) = crate::hermes::agent_runtime::close_agent(id.as_str());
+    Ok((homes.remove_agent_dir(&id, proxy)?, stopped.worktrees))
 }
 
 fn homes_for_app<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Result<AgentHomes, String> {

@@ -364,7 +364,12 @@ fn erase_group_removes_file() {
 
 #[test]
 fn import_legacy_json_counts_and_rejects_malformed_entries() {
-    let dir = tmp("import");
+    // The store sits two levels inside this test's own folder, so "outside" (one and two levels
+    // up, where the "../../outside" group id would land) is private to the test, not the shared
+    // system temp dir that other tests (and earlier runs) write to.
+    let root = tmp("import");
+    let dir = root.join("outer").join("store");
+    std::fs::create_dir_all(&dir).expect("dir");
     let kr = MemKeyring::default();
     let s = GroupsHistoryStore::new(&dir, &kr);
     let legacy = serde_json::json!({
@@ -414,6 +419,7 @@ fn import_legacy_json_counts_and_rejects_malformed_entries() {
         .collect();
     assert_eq!(names.len(), 2, "{names:?}");
     assert!(!dir.parent().unwrap().join("outside.sealed").exists());
+    assert!(!root.join("outside.sealed").exists());
     // Importing again adds nothing new (dedup by id), still verifies, and says the messages were
     // already there.
     let again = s.import_legacy(&legacy).unwrap();
@@ -428,6 +434,7 @@ fn import_legacy_json_counts_and_rejects_malformed_entries() {
     // A file that does not open stops the import (it is never overwritten).
     std::fs::write(file(&d2, G1), b"CITRGHS\0garbage").unwrap();
     assert!(s2.import_legacy(&legacy).is_err());
+    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]

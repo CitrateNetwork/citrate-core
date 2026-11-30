@@ -10,53 +10,109 @@
 #
 # usage: bench-host-run.sh <workdir> <rounds> "<signer counts>" <python with eth-account>
 #   <workdir>/src-base (and src-head) hold `git archive` trees; writes <workdir>/runs/ and DONE or FAILED.
-# Throwaway signer keys live in a 0600 file under the workdir for one run and are shredded after it.
+# Throwaway signer keys live in a 0600 file under the workdir for one run and are shredded after it,
+# and on every exit (a failure, an INT or a TERM from bench-host.sh's abort) by the EXIT trap. The node
+# on the fixed RPC port is trusted only while it is this run's pid running this run's binary.
+# Owner decision 2026-11-30 06:45Z: the runs (node, funder, bench client) happen in their own network
+# namespace (unshare --net, loopback only), which exists only for the run; the builds run before it,
+# outside it, since cargo needs the network. Never the app binary, never the Mac.
 set -uo pipefail
 W=$1; ROUNDS=$2; SIGNERS=$3; PY=$4
 PORT=18745 TPS=300 DUR=60 COOL=300 INFLIGHT=16 NOFILE=65536
 RUNS=$W/runs; mkdir -p "$RUNS"
+# shellcheck source=bench-host-lib.sh
+source "$(dirname "$0")/bench-host-lib.sh"
+NODE_PID=""
+stop_node() {
+  [ -n "$NODE_PID" ] || return 0
+  kill -INT "$NODE_PID" 2>/dev/null; sleep 5; kill -0 "$NODE_PID" 2>/dev/null && kill "$NODE_PID"; wait "$NODE_PID" 2>/dev/null
+  NODE_PID=""
+}
+on_exit() {
+  stop_node
+  shred_keys "$W"
+  # A run that ends without a verdict (a signal, an error) still leaves one, so the operator's
+  # poll ends.
+  [ -e "$W/DONE" ] || [ -e "$W/FAILED" ] || echo "FAILED: the run exited before it finished (signal or error)" > "$W/FAILED"
+}
+trap on_exit EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 fail() { echo "FAILED: $*" | tee "$W/FAILED" >&2; exit 1; }
+# One Rule 6 run at a time on the host, for the whole run (builds included). Stage 2 (inside the
+# network namespace, below) is the same process after exec: reopening fd 9 drops stage 1's hold and
+# flock retakes it at once; if another run took it in between, stage 2 fails closed here.
+exec 9>/root/swarm/lq-bench.lock
+flock -n 9 || fail "another Rule 6 run holds /root/swarm/lq-bench.lock"
 # shellcheck disable=SC1090
 source ~/.cargo/env
 export CARGO_TARGET_DIR=$W/target CARGO_INCREMENTAL=0
 ARMS=(base); [ -d "$W/src-head" ] && ARMS=(base head)
 
+# Stage 1 (host network): the builds.
+if [ -z "${LQ_BENCH_NETNS:-}" ]; then
 for arm in "${ARMS[@]}"; do
-  (cd "$W/src-$arm" && cargo build --release --locked -p citrate-node --bin citrate) > "$W/build-$arm.log" 2>&1 \
+  # 9>&- on every child: none inherits the lock, so an orphan (after a SIGKILL of this script) never
+  # holds it.
+  (cd "$W/src-$arm" && cargo build --release --locked -p citrate-node --bin citrate) 9>&- > "$W/build-$arm.log" 2>&1 \
     || fail "node build ($arm), see $W/build-$arm.log"
   cp "$CARGO_TARGET_DIR/release/citrate" "$W/citrate-$arm"
 done
-(cd "$W/src-base/tools/citrate-bench" && cargo build --release --locked) > "$W/build-bench.log" 2>&1 \
+(cd "$W/src-base/tools/citrate-bench" && cargo build --release --locked) 9>&- > "$W/build-bench.log" 2>&1 \
   || fail "citrate-bench build, see $W/build-bench.log"
 cp "$CARGO_TARGET_DIR/release/citrate-bench" "$W/citrate-bench"
 rm -rf "$CARGO_TARGET_DIR"
 (cd "$W" && sha256sum citrate-* > "$W/sha256.txt")
 (cd "$W/src-base" && rustc --version) > "$W/toolchain.txt"
+# Stage 2 (owner decision 2026-11-30 06:45Z): every run happens in a fresh network namespace with only
+# loopback up, so the devnet node can reach and be reached by nothing outside it. The namespace ends
+# with this process. exec keeps the pid (run.pid, the operator's abort) and fd 9 (the lock).
+command -v unshare >/dev/null && command -v ip >/dev/null || fail "unshare and ip (iproute2) are required for the isolated runs"
+exec env LQ_BENCH_NETNS=1 unshare --net -- bash "$0" "$@"
+fi
+# Stage 2: inside the namespace. Bring up loopback, and refuse to run if any other interface is up.
+ip link set lo up || fail "cannot bring up loopback in the run's network namespace"
+others=$(ip -o link show up | awk -F': ' '$2 != "lo" {print $2}')
+[ -z "$others" ] || fail "the run's network namespace has interfaces other than loopback up: $others"
+echo "netns $(readlink /proc/self/ns/net) (unshare --net, loopback only)" >> "$W/progress.txt"
 
 one_run() { # arm signers round
   local arm=$1 s=$2 r=$3 tag="$1-$2-r$3"
   local data; data=$(mktemp -d "$W/devnet-$tag.XXXX")
   local keys=$W/keys-$tag.txt
-  ulimit -n $NOFILE
+  ulimit -n $NOFILE || { echo "bench: cannot raise the open-file limit to $NOFILE" >&2; return 1; }
+  # The binaries are the ones built for this run (sha256.txt), unchanged since.
+  verify_binary "$W/citrate-$arm" && verify_binary "$W/citrate-bench" || return 1
+  # Nothing may already listen on the run's ports: a node left behind or another job's would answer
+  # in place of this run's node.
+  assert_port_free $PORT && assert_port_free $((PORT + 12000)) || return 1
   # What else is on the host at the start of this run (recorded, never hidden).
   echo "$tag start load $(cut -d' ' -f1-3 /proc/loadavg) others $(pgrep -c -x 'cargo|rustc' || true)" >> "$W/progress.txt"
   "$W/citrate-$arm" --data-dir "$data" --rpc-addr 127.0.0.1:$PORT --p2p-addr 127.0.0.1:$((PORT + 12000)) \
-    --coinbase 0x00000000000000000000000000000000000000c0 devnet > "$W/node-$tag.log" 2>&1 &
-  local node=$!
+    --coinbase 0x00000000000000000000000000000000000000c0 devnet 9>&- > "$W/node-$tag.log" 2>&1 &
+  NODE_PID=$!
+  local up=0
   for _ in $(seq 1 120); do
     curl -s -m 2 -H 'content-type: application/json' -d '{"jsonrpc":"2.0","id":1,"method":"eth_blockNumber","params":[]}' \
-      "http://127.0.0.1:$PORT" | grep -q result && break
+      "http://127.0.0.1:$PORT" | grep -q result && { up=1; break; }
     sleep 1
   done
+  [ $up -eq 1 ] || { echo "bench: node did not answer on 127.0.0.1:$PORT within 120 s ($tag)" >&2; stop_node; rm -rf "$data"; return 1; }
+  # The answering node is this run's: its pid owns the port and runs this arm's binary.
+  assert_port_ours $PORT $NODE_PID "$W/citrate-$arm" && verify_running $NODE_PID citrate-$arm || { stop_node; rm -rf "$data"; return 1; }
   local rc=0
-  "$PY" "$W/bench-fund.py" "http://127.0.0.1:$PORT" "$s" "$keys" > "$W/fund-$tag.log" 2>&1 || rc=$?
+  "$PY" "$W/bench-fund.py" "http://127.0.0.1:$PORT" "$s" "$keys" 9>&- > "$W/fund-$tag.log" 2>&1 || rc=$?
+  # The harness bytes are re-checked right before it starts.
+  [ $rc -ne 0 ] || verify_binary "$W/citrate-bench" || rc=1
   if [ $rc -eq 0 ]; then
     "$W/citrate-bench" bench --rpc-url "http://127.0.0.1:$PORT" --private-keys-file "$keys" --expected-chain-id 1337 \
       --target-tps $TPS --duration-secs $DUR --cooldown-secs $COOL --per-signer-max-inflight $INFLIGHT \
-      > "$RUNS/bench-$tag.txt" 2>&1 || rc=$?
+      9>&- > "$RUNS/bench-$tag.txt" 2>&1 || rc=$?
+    # Still the same node at the end, so no other process answered part of the run.
+    [ $rc -ne 0 ] || assert_port_ours $PORT $NODE_PID "$W/citrate-$arm" || rc=1
   fi
-  shred -u "$keys" 2>/dev/null || rm -f "$keys"
-  kill -INT $node 2>/dev/null; sleep 5; kill -0 $node 2>/dev/null && kill $node; wait $node 2>/dev/null
+  shred_keys "$W"
+  stop_node
   rm -rf "$data"
   echo "$tag exit $rc" >> "$W/progress.txt"
   return $rc
@@ -70,5 +126,5 @@ for r in $(seq 0 $((ROUNDS - 1))); do
     for arm in "${order[@]}"; do one_run "$arm" "$s" "$r" || fail "run $arm-$s-r$r (see $W/progress.txt, fund/node logs)"; done
   done
 done
-echo "$(nproc) vCPU, $(free -g | awk '/^Mem:/{print $2}') GB, $(. /etc/os-release && echo "$PRETTY_NAME"), kernel $(uname -r)" > "$W/host_spec.txt"
+echo "$(nproc) vCPU, $(free -g | awk '/^Mem:/{print $2}') GB, $(. /etc/os-release && echo "$PRETTY_NAME"), kernel $(uname -r), runs in unshare --net (loopback only)" > "$W/host_spec.txt"
 date -u +%Y-%m-%dT%H:%M:%SZ > "$W/DONE"

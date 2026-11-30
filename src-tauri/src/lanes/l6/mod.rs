@@ -7,3 +7,11 @@
 pub(crate) mod hooks;
 // L6-WP07: the Marketplace MCP catalog (verified brand servers pinned in the binary).
 pub(crate) mod mcp_catalog;
+// L6-WP18: vendor agent sign-in records (which method each ACP agent signs in with, never a key).
+pub(crate) mod agent_signin;
+#[cfg(test)]
+mod agent_signin_tests;
+// L6-WP17: webhook endpoints (17a store; 17b delivery).
+pub(crate) mod webhooks;
+// L6-WP16b: the LinkedIn social assertion the identity relay signs, verified before a link.
+pub(crate) mod social_assertion;

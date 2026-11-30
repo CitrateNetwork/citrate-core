@@ -17,6 +17,14 @@ macro_rules! v60_commands_l5 {
             model_catalog::model_catalog_search,
             model_catalog::model_catalog_download,
             model_catalog::model_catalog_select,
+            // L5-WP03: inspect a Hugging Face repo at a commit (files, roles, licence, caps).
+            model_catalog::model_catalog_inspect,
+            // L5-WP04: the download preflight (licence, sheet id, disk) and the member's accept.
+            model_catalog::model_catalog_preflight,
+            lanes::l5::model_license::model_license_accept,
+            // L5-WP07: the selected model's pinned vision projector.
+            lanes::l5::model_companion::model_companion_status,
+            lanes::l5::model_companion::model_companion_download,
             model_registry::models_registry_list,
             model_register::models_registry_register,
             model_delete::model_delete_states,

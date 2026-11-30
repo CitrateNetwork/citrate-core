@@ -18,7 +18,7 @@
 //! member can turn it off (`<app data>/cluster/mesh.json`, `cluster_mesh_set_enabled`). The member
 //! sees the honest state either way (`cluster_mesh_status`).
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -47,6 +47,11 @@ pub(crate) const MULTI_GROUP_DAEMON: bool = true;
 pub(crate) const MULTI_GROUP_DAEMON_REVS: &[&str] = &[
     // citrate-cluster main, P-fleet (#11); shipped in 0.5.0 and 0.5.1.
     "755cf217226094147e4e67909ab96ccbb5aeeb2a",
+    // citrate-cluster main #25 (L7-WP22, 0.6.0; adds MESH-1 #16, per-group PeerIds #17, the Windows
+    // pipe fix #19, addPeers/addrs IPC #22, libp2p 0.57 #24). Checked 2026-11-30: rustc 1.96.0
+    // --locked on citrate-core-linux-build, multigroup_multiprocess 4/4 and mesh1_multigroup 2/2;
+    // citrate-cluster CI run 46308404827 green (Linux workspace + Windows cluster-daemon tests).
+    "6d91ee6ebb1b6a41ca993e3b87f3a68bf66762dc",
 ];
 
 /// Listen address when the mesh is on by default. PENDING OWNER SIGN-OFF (port 4211, all interfaces).
@@ -146,15 +151,44 @@ struct MemberMesh {
 }
 
 fn member_file(app: &tauri::AppHandle) -> Result<PathBuf, String> {
-    Ok(crate::device_link::store_path(app)?.with_file_name("mesh.json"))
+    use tauri::Manager;
+    Ok(member_file_at(
+        &app.path().app_data_dir().map_err(|e| e.to_string())?,
+    ))
+}
+
+/// `<app data>/cluster/mesh.json`, beside `device_link::store_path`'s `device-links.json`. The one
+/// place this path is built: [`member_file`] (the switch's reader and writer) and [`status_at_dir`]
+/// both use it.
+fn member_file_at(app_data: &Path) -> PathBuf {
+    app_data.join("cluster").join("mesh.json")
 }
 
 fn member_off(app: &tauri::AppHandle) -> bool {
-    member_file(app)
+    member_file(app).is_ok_and(|p| member_off_at(&p))
+}
+
+/// The member's switch read from `path`: off only when the file says so (missing or unreadable
+/// reads as not off, as before).
+fn member_off_at(path: &Path) -> bool {
+    std::fs::read(path)
         .ok()
-        .and_then(|p| std::fs::read(p).ok())
         .and_then(|b| serde_json::from_slice::<MemberMesh>(&b).ok())
         .is_some_and(|m| m.off)
+}
+
+/// L7 `net_status`: what [`cluster_mesh_status`] says, read from the app data dir instead of an
+/// app handle (the same `<app data>/cluster/mesh.json`), so the network status watcher can read it.
+pub(crate) fn status_at_dir(app_data: Option<&Path>) -> MeshStatus {
+    let off = app_data.is_some_and(|d| member_off_at(&member_file_at(d)));
+    let env = std::env::var(ENV_LISTEN).ok();
+    let d = decide(
+        env.as_deref(),
+        TRANSPORT_SIGNED_OFF,
+        MULTI_GROUP_DAEMON,
+        off,
+    );
+    status_for(&d, TRANSPORT_SIGNED_OFF, MULTI_GROUP_DAEMON, off)
 }
 
 /// The decision for this app run (env + build constants + the member's switch).
@@ -538,6 +572,29 @@ mod tests {
         }
     }
 
+    /// AR-L7-WP22 (E14.1, one rev on every OS): the bundled `cluster-daemon` is built from one
+    /// citrate-cluster rev for macOS, Linux and Windows. A per-target `target_revs` override (0.5.9
+    /// shipped b014f70a on Windows only, for the pipe-name fix #19) would let one OS run a daemon
+    /// the multi-group check above never looked at.
+    #[test]
+    fn the_cluster_daemon_is_one_rev_on_every_os() {
+        let components: serde_json::Value =
+            serde_json::from_str(include_str!("../../release/components.json"))
+                .expect("release/components.json parses");
+        let daemon = components["components"]
+            .as_array()
+            .and_then(|cs| cs.iter().find(|c| c["id"] == "cluster-daemon"))
+            .expect("cluster-daemon is pinned");
+        let overrides = daemon["source"]["target_revs"]
+            .as_object()
+            .map(|m| m.keys().cloned().collect::<Vec<_>>())
+            .unwrap_or_default();
+        assert!(
+            overrides.is_empty(),
+            "cluster-daemon has per-target rev overrides for {overrides:?}"
+        );
+    }
+
     #[test]
     fn default_on_needs_both_preconditions_and_respects_the_member() {
         assert_eq!(decide(None, true, false, false).source, MeshSource::Off);
@@ -570,5 +627,39 @@ mod tests {
             false,
         );
         assert!(s.on && s.note.contains("operator"));
+    }
+
+    /// L7 `net_status`: the member's switch is read from the same file `cluster_mesh_set_enabled`
+    /// writes, and the status equals what `cluster_mesh_status` builds from the same inputs.
+    #[test]
+    fn the_net_status_reads_the_member_switch_from_the_same_file() {
+        let mut r = [0u8; 8];
+        rand::RngCore::fill_bytes(&mut rand::thread_rng(), &mut r);
+        let dir = std::env::temp_dir().join(format!("l7-mesh-status-{}", hex::encode(r)));
+        let file = member_file_at(&dir);
+        assert_eq!(file, dir.join("cluster").join("mesh.json"));
+        std::fs::create_dir_all(file.parent().expect("parent")).expect("mkdir");
+        assert!(!member_off_at(&file), "no file: not off");
+        std::fs::write(&file, b"not json").expect("write");
+        assert!(!member_off_at(&file), "unreadable: not off");
+        std::fs::write(
+            &file,
+            serde_json::to_vec(&MemberMesh { off: true }).expect("json"),
+        )
+        .expect("write");
+        assert!(member_off_at(&file));
+        let env = std::env::var(ENV_LISTEN).ok();
+        let want = |off: bool| {
+            let d = decide(
+                env.as_deref(),
+                TRANSPORT_SIGNED_OFF,
+                MULTI_GROUP_DAEMON,
+                off,
+            );
+            status_for(&d, TRANSPORT_SIGNED_OFF, MULTI_GROUP_DAEMON, off)
+        };
+        assert_eq!(status_at_dir(Some(&dir)), want(true));
+        assert_eq!(status_at_dir(None), want(false));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

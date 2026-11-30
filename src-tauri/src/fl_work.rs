@@ -5,7 +5,7 @@
 //!
 //! ```text
 //! <app data>/fl-work/
-//!   terms.sealed      WorkerTerms: floor (SALT per unit), hours, weekdays only, mains only,
+//!   terms.sealed      WorkerTerms: floor (SALT per unit, or not set), hours, weekdays only, mains only,
 //!                     the data classes rounds may read
 //!   envelope.sealed   the HIC-2 envelope: on or off, its name, its caps (joins per week, machine
 //!                     hours per round), when the member approved it, and this week's use
@@ -85,16 +85,42 @@ pub enum Hours {
     Any(String),
 }
 
+/// A compute share preset (L8-WP04b, `lanes::l8::fl_share::preset`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ShareLevel {
+    Light,
+    Balanced,
+    Full,
+}
+
 /// The member's terms. Mirrors `src/fl/workerTerms.ts` `WorkerTerms`.
+///
+/// L8-WP04b added `level`, `idleOnly` and `maxHoursPerDay`, each with a default, so a terms
+/// record sealed before compute shares existed still opens (no level, not idle-only, no daily
+/// cap); the sealed file format is unchanged.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct WorkerTerms {
-    /// Decimal SALT per unit, e.g. "1.20".
-    pub floor_salt_per_unit: String,
+    /// Decimal SALT per unit, e.g. "1.20", or none when the member has not set one. Train
+    /// together writes terms with no floor while payouts are dark (lead decision 2026-11-30: no
+    /// money value is written for the member); a paid offer then always asks (`fl_envelope`
+    /// `AskReason::NoFloor`). A record sealed before this change carries a string and still opens.
+    #[serde(default)]
+    pub floor_salt_per_unit: Option<String>,
     pub hours: Hours,
     pub weekdays_only: bool,
     pub mains_only: bool,
     pub data_classes: Vec<String>,
+    /// The preset these terms came from, or none for terms set by hand (or saved before 0.6.0).
+    #[serde(default)]
+    pub level: Option<ShareLevel>,
+    /// Train only while the machine is idle.
+    #[serde(default)]
+    pub idle_only: bool,
+    /// The most machine hours a day, 1 to 24, or none for no daily cap.
+    #[serde(default)]
+    pub max_hours_per_day: Option<u32>,
 }
 
 /// What a save returns.
@@ -164,7 +190,11 @@ fn data_class(s: &str) -> bool {
 impl WorkerTerms {
     /// Why these terms are refused, or `None`. Words match `termsProblem` in workerTerms.ts.
     pub fn problem(&self) -> Option<String> {
-        if !salt_amount(&self.floor_salt_per_unit) {
+        if self
+            .floor_salt_per_unit
+            .as_deref()
+            .is_some_and(|f| !salt_amount(f))
+        {
             return Some("The floor must be a SALT amount like 1.20".into());
         }
         match &self.hours {
@@ -174,6 +204,12 @@ impl WorkerTerms {
                 return Some("Hours must be times like 23:00".into())
             }
             Hours::Window { .. } => {}
+        }
+        if self
+            .max_hours_per_day
+            .is_some_and(|h| !(1..=24).contains(&h))
+        {
+            return Some("Hours a day must be 1 to 24".into());
         }
         if self.data_classes.len() > MAX_DATA_CLASSES {
             return Some(format!("At most {MAX_DATA_CLASSES} data classes"));

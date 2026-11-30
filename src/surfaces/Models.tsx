@@ -17,6 +17,9 @@ import {
   selectModel,
   deleteControl,
   deleteLocalModel,
+  inspectRepo,
+  preflightDownload,
+  acceptLicense,
   type DeleteControl,
   type ModelSourceId,
 } from "../shell/slices/models";
@@ -25,13 +28,10 @@ import { tierSlice, isRecommendedModel } from "../shell/slices/tier";
 import type { ModelDescriptor, TierId } from "../bridge/domains";
 import { LocalModelControls } from "../onboarding/LocalModelControls";
 import { LOCAL_MODELS, gb } from "../shell/localModels";
-
-function humanBytes(n: number): string {
-  if (!n || n < 0) return "—";
-  const gb = n / 1e9;
-  if (gb >= 1) return `${gb.toFixed(gb >= 10 ? 0 : 1)} GB`;
-  return `${Math.max(1, Math.round(n / 1e6))} MB`;
-}
+import { LocalVision } from "../models/localVision";
+import { catalogHitDetail, humanBytes, inspectionView, latestRequest, localFileName, type InspectionView } from "../models/inspect";
+import { LicenseSheet, needsSheet } from "../models/licenseSheet";
+import type { DownloadPreflight } from "../bridge/lanes/l5";
 
 const SOURCE_LABEL: Record<ModelSourceId, string> = {
   hf: "Hugging Face",
@@ -72,12 +72,19 @@ export function LocalModelCard({ store, s }: SurfaceProps) {
         <span className="mono" style={{ fontSize: 10.5, color: "var(--tx-3)" }}>
           {chosen.label} · {chosen.quant} · {gb(chosen.sizeBytes)} GB
         </span>
+        <a className="mono" style={{ fontSize: 10.5 }} href={chosen.license.url} target="_blank" rel="noreferrer noopener" data-testid="models-local-model-license">
+          {chosen.license.spdx}
+        </a>
         <span className="eyebrow" style={{ marginLeft: "auto" }} data-testid="models-local-model-state">
           {stateText}
         </span>
       </div>
       {s.modelState === "ready" ? (
-        <span style={{ fontSize: 12.5, color: "var(--tx-2)" }}>Verified against its pinned SHA-256. Chat can run on this computer.</span>
+        <>
+          <span style={{ fontSize: 12.5, color: "var(--tx-2)" }}>Verified against its pinned SHA-256. Chat can run on this computer.</span>
+          {/* L5-WP07: the model's pinned vision projector (core reports it; nothing until it does). */}
+          <LocalVision modelKey={s.modelChoice} />
+        </>
       ) : (
         <LocalModelControls store={store} s={s} offerSkip={false} />
       )}
@@ -112,6 +119,40 @@ export function Models({ store, s }: SurfaceProps) {
   }, []);
 
   const installedFiles = new Set(st.local.map((m) => m.file));
+
+  // L5-WP03: one repo's inspection (files, roles, licence, warnings) under the results.
+  const [inspection, setInspection] = useState<{ repo: string; view?: InspectionView; error?: string } | null>(null);
+  // Only the latest request's answer is shown; Close drops a pending one.
+  const [gate] = useState(latestRequest);
+  const showDetails = async (repo: string, revision?: string) => {
+    const t = gate.begin();
+    setInspection({ repo });
+    try {
+      const view = inspectionView(await inspectRepo(repo, revision));
+      if (gate.isCurrent(t)) setInspection({ repo, view });
+    } catch (e) {
+      if (gate.isCurrent(t)) setInspection({ repo, error: e instanceof Error ? e.message : String(e) });
+    }
+  };
+
+  // L5-WP04: Download (and Resume) first asks core what the download needs; a licence to accept or
+  // too little disk opens the sheet, and nothing downloads until the member accepts.
+  const [sheet, setSheet] = useState<DownloadPreflight | null>(null);
+  const [accepting, setAccepting] = useState(false);
+  const startDownload = async (id: string) => {
+    const p = await preflightDownload(id);
+    if (!p) return; // the reason is on the error banner
+    if (needsSheet(p)) setSheet(p);
+    else void downloadModel(p.id);
+  };
+  const acceptSheet = async (p: DownloadPreflight) => {
+    if (p.sheetId == null) return;
+    setAccepting(true);
+    const ok = await acceptLicense(p.repo, p.commit, p.licenseKey, p.sheetId);
+    setAccepting(false);
+    setSheet(null);
+    if (ok) void downloadModel(p.id);
+  };
 
   const runSearch = () => {
     if (query.trim() === "") return store.toast("Type what you are looking for first");
@@ -221,7 +262,7 @@ export function Models({ store, s }: SurfaceProps) {
                   <button
                     className="btn btn-sm"
                     disabled={st.downloadingId != null}
-                    onClick={() => void downloadModel(p.id)}
+                    onClick={() => void startDownload(p.id)}
                   >
                     {running ? `Resuming… ${pct}%` : "Resume"}
                   </button>
@@ -289,7 +330,7 @@ export function Models({ store, s }: SurfaceProps) {
             </div>
           ) : (
             st.results.map((m) => {
-              const installed = installedFiles.has(m.file);
+              const installed = installedFiles.has(localFileName(m.file));
               const downloading = st.downloadingId === m.id;
               return (
                 <ModelRow
@@ -307,12 +348,39 @@ export function Models({ store, s }: SurfaceProps) {
                         : "Download"
                   }
                   actionDisabled={installed || downloading || st.downloadingId != null}
-                  onAction={() => void downloadModel(m.id)}
+                  onAction={() => void startDownload(m.id)}
+                  detail={catalogHitDetail(m)}
+                  onDetails={m.source === "hf" ? () => void showDetails(m.repo, m.revision) : undefined}
                 />
               );
             })
           )}
         </div>
+        {sheet && <LicenseSheet preflight={sheet} busy={accepting} onAccept={() => void acceptSheet(sheet)} onCancel={() => setSheet(null)} />}
+        {inspection && (
+          <div className="surface" aria-live="polite" style={{ padding: "12px 16px", display: "flex", flexDirection: "column", gap: 6, fontSize: 12 }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+              <span style={{ fontWeight: 560 }}>{inspection.view?.title ?? inspection.repo}</span>
+              {inspection.view && <span className="mono" style={{ fontSize: 10.5, color: "var(--tx-3)" }}>{inspection.view.commitLine}</span>}
+              <button className="btn btn-ghost btn-sm" style={{ marginLeft: "auto" }} onClick={() => { gate.cancel(); setInspection(null); }}>Close</button>
+            </div>
+            {!inspection.view && !inspection.error && <span style={{ color: "var(--tx-3)" }}>Reading the repo…</span>}
+            {inspection.error && <span style={{ color: "var(--danger)" }}>{inspection.error}</span>}
+            {inspection.view && (
+              <>
+                <span>{inspection.view.licenseLine}</span>
+                {inspection.view.warnings.map((w) => (
+                  <span key={w} style={{ color: "var(--warn, var(--tx-2))" }}>{w}</span>
+                ))}
+                {inspection.view.rows.map((r) => (
+                  <span key={r.path} className="mono" style={{ fontSize: 10.5, color: "var(--tx-2)", wordBreak: "break-all" }}>
+                    {r.path} · {r.role} · {r.size}{r.quant ? ` · ${r.quant}` : ""}
+                  </span>
+                ))}
+              </>
+            )}
+          </div>
+        )}
         <div style={{ fontSize: 10.5, color: "var(--tx-3)", lineHeight: 1.5 }}>
           Downloads verify against the source's published checksum before they can be used — a file
           that does not match is discarded, never run.
@@ -368,6 +436,8 @@ function ModelRow({
   deleteCtl,
   deleting = false,
   onDelete,
+  detail = null,
+  onDetails,
 }: {
   model: ModelDescriptor;
   active: boolean;
@@ -381,6 +451,10 @@ function ModelRow({
   deleteCtl?: DeleteControl;
   deleting?: boolean;
   onDelete?: () => void;
+  /** L5-WP03: search results only: the commit the hit is pinned to and its companions. */
+  detail?: string | null;
+  /** L5-WP03: search results only: open the repo's inspection. */
+  onDetails?: () => void;
 }) {
   return (
     <div
@@ -401,7 +475,17 @@ function ModelRow({
           {active ? " · active" : ""}
           {recommendedTier ? ` · recommended for this machine (${recommendedTier})` : ""}
         </span>
+        {detail && (
+          <span className="mono" style={{ fontSize: 10.5, color: "var(--tx-3)", wordBreak: "break-all" }}>
+            {detail}
+          </span>
+        )}
       </div>
+      {onDetails && (
+        <button className="btn btn-ghost btn-sm" onClick={onDetails}>
+          Details
+        </button>
+      )}
       <button
         className={active ? "btn btn-ghost btn-sm" : "btn btn-sm"}
         onClick={onAction}
