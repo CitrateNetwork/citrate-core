@@ -14,6 +14,9 @@
 // directory, a saved skill body that may have been written from untrusted content) is untrusted.
 // =====================================================================
 import { AGENT_TOOLS } from "./harness.ts";
+import { LANE_TOOL_RECORDS, mergeLaneTools } from "./lanes/index.ts";
+
+export type { AgentToolDef, LaneToolCtx, LaneToolRecord } from "./lanes/types";
 
 export type ToolEffect = "none" | "write" | "spend" | "sign";
 export type ToolTrust = "trusted" | "untrusted";
@@ -25,7 +28,12 @@ export interface ToolAnnotation {
 
 export type AgentToolName = (typeof AGENT_TOOLS)[number]["function"]["name"];
 
+/** Every lane's agent tools (src/agent/lanes/l<N>Tools.ts), merged once: a duplicate name, a name
+ *  that shadows a core tool, or a def without annotation or label throws here, at load. */
+export const LANE_TOOLS = mergeLaneTools(LANE_TOOL_RECORDS, AGENT_TOOLS.map((t) => t.function.name));
+
 export const AGENT_TOOL_ANNOTATIONS: Readonly<Record<AgentToolName, ToolAnnotation>> = {
+  ...LANE_TOOLS.annotations,
   memory_search: { effect: "none", trust: "trusted" }, // shipped Citrate docs + the member's own approved notes
   memory_recall: { effect: "none", trust: "trusted" },
   app_navigate: { effect: "none", trust: "trusted" }, // moves the UI only

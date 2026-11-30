@@ -17,6 +17,7 @@
 // =====================================================================
 import { useEffect } from "react";
 import { ModalDialog } from "../shell/ModalDialog";
+import { bridge } from "../bridge";
 import {
   storeSlice,
   refreshStore,
@@ -28,7 +29,15 @@ import {
   startInstalledDaemon,
   type StoreSheet,
 } from "../shell/slices/store";
-import type { StoreCatalogView, StoreInstalled, StoreListing, StoreRefusal, StoreBudget, StorePermission } from "../bridge/domains";
+import type {
+  StoreCatalogView,
+  StoreInstalled,
+  StoreListing,
+  StoreListingKind,
+  StoreRefusal,
+  StoreBudget,
+  StorePermission,
+} from "../bridge/domains";
 
 export const KIND_LABEL: Record<string, string> = {
   app: "App",
@@ -108,7 +117,7 @@ export const REFUSAL_TITLE: Record<string, string> = {
 };
 
 export function humanSize(n: number): string {
-  if (!Number.isFinite(n) || n <= 0) return "—";
+  if (!Number.isFinite(n) || n <= 0) return "size not stated";
   if (n >= 1e9) return `${(n / 1e9).toFixed(1)} GB`;
   if (n >= 1e6) return `${(n / 1e6).toFixed(1)} MB`;
   if (n >= 1e3) return `${Math.round(n / 1e3)} KB`;
@@ -184,7 +193,7 @@ export function ListingCard({ l, onOpen }: { l: StoreListing; onOpen: () => void
         {l.firstParty ? " · first-party" : ""} · {humanSize(l.sizeBytes)}
       </span>
       <span className="mono" style={{ fontSize: 10.5, color: l.locked ? "var(--warn)" : "var(--tx-3)" }}>
-        {l.installed ? "installed" : l.locked ? l.lockReason : l.installable ? "signature verified · installs paused" : l.installNote}
+        {l.installed ? "installed" : l.locked ? l.lockReason : l.installable ? "signature verified · installs paused" : l.download ? "signature verified · download" : l.installNote}
       </span>
     </button>
   );
@@ -227,6 +236,24 @@ export function ListingPage({
             <span style={{ fontSize: 12.5, flex: 1 }}>Installed · {INSTALLED_STATE_TEXT[installed.state] ?? installed.state}</span>
           ) : l.locked ? (
             <span style={{ fontSize: 12.5, color: "var(--warn)", flex: 1 }}>{l.lockReason}</span>
+          ) : l.download ? (
+            <>
+              <span style={{ fontSize: 12, color: "var(--tx-3)", flex: 1, wordBreak: "break-all" }}>
+                Downloads from its own page. Check the file's SHA-256 is {l.download.sha256} before you open it.
+              </span>
+              <a
+                className="btn btn-primary btn-sm"
+                href={l.download.url}
+                target="_blank"
+                rel="noreferrer"
+                onClick={(e) => {
+                  e.preventDefault();
+                  void bridge.shell.openExternal(l.download!.url).catch(() => undefined);
+                }}
+              >
+                Download
+              </a>
+            </>
           ) : !l.installable ? (
             <span style={{ fontSize: 12.5, color: "var(--tx-3)", flex: 1 }}>{l.installNote}</span>
           ) : (
@@ -392,14 +419,16 @@ export function InstalledList({
   );
 }
 
-/** The Store's signed-catalog tab: list → listing page → install sheet. */
-export function StoreCatalog() {
+/** The Store's signed-catalog tab: list → listing page → install sheet. `kinds` narrows the
+ *  listings and installs shown (the Marketplace Models and Apps tabs, L6-WP11a); unset shows all. */
+export function StoreCatalog({ kinds }: { kinds?: readonly StoreListingKind[] } = {}) {
   const st = storeSlice.use();
   useEffect(() => {
     void refreshStore();
   }, []);
   const view = st.catalog;
-  const listings = view?.state === "ready" ? view.listings : [];
+  const shown = (k: StoreListingKind) => !kinds || kinds.includes(k);
+  const listings = view?.state === "ready" ? view.listings.filter((l) => shown(l.kind)) : [];
   const open = st.openId ? listings.find((l) => l.id === st.openId) ?? null : null;
   const sheetListing = st.sheet ? listings.find((l) => l.id === st.sheet?.listingId) ?? null : null;
 
@@ -432,13 +461,13 @@ export function StoreCatalog() {
               </div>
             )}
             <span className="mono" style={{ fontSize: 10, color: "var(--tx-3)" }}>
-              signed catalog · sequence {view.sequence ?? "—"} · key {view.keyFingerprint ?? "—"}
+              signed catalog · sequence {view.sequence ?? "none"} · key {view.keyFingerprint ?? "none"}
             </span>
           </>
         )
       )}
       <InstalledList
-        items={st.installed}
+        items={st.installed.filter((i) => shown(i.kind))}
         removing={st.removing}
         installingId={st.sheet && (st.sheet.phase === "installing" || st.sheet.phase === "staging") ? st.sheet.listingId : null}
       />
