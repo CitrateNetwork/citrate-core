@@ -15,3 +15,5 @@ pub(crate) mod local_endpoints;
 pub(crate) mod local_forward;
 // L1-WP17 part b: the local server's serving window, for the compact Hermes prompt.
 pub(crate) mod serving_window;
+// L1-WP16b part a: the MCP gateway's audit log (append-only, hash-chained, MAC-signed).
+pub(crate) mod mcp_audit;
