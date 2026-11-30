@@ -492,6 +492,7 @@ export function Cluster({ store, s, fleet, requirements = null, desktop = BRIDGE
           onClose={() => setSheet(null)}
           onPaired={loadPaired}
           mesh={st.mesh}
+          net={bridge.net}
         />
       )}
     </div>
