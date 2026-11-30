@@ -65,6 +65,10 @@ describe("L3-WP00 characterization: no OS notifications", () => {
       if (s.includes("TrayIconBuilder")) trayBuilders.push(p.split(sep).join("/"));
     }
     expect(trayBuilders).toEqual(["src-tauri/src/lanes/l3/tray.rs"]);
+    // The one tray grants and signs nothing, and its Quit is the existing quit path.
+    const tray = read("src-tauri/src/lanes/l3/tray.rs");
+    for (const word of ["approve", "ceremony", "sign_", "wallet", "custody", "prevent_exit"]) expect(tray, word).not.toContain(word);
+    expect(tray).toMatch(/MenuAction::Quit => app\.exit\(0\)/);
     for (const p of sources("src", /\.(ts|tsx)$/)) {
       const s = read(p);
       expect(s, p).not.toContain("plugin-notification");
