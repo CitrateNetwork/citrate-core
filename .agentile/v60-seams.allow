@@ -65,6 +65,22 @@ l0-wp10a src-tauri/src/fl_datasets_tests.rs
 l0-wp10a release/evidence/chain/68434069de70/agreement-x86_64.json
 l0-wp10a release/evidence/chain/68434069de70/agreement-aarch64.json
 
+# L0-WP10d PQ-at-rest seal for lane L9 (L9-WP14, owner rule: comms and stores PQ at rest like chain
+# storage; L9 lead request 2026-11-30T00:31Z, was core #1202): the shared pqc_seal envelope moves to
+# lanes/l9/pqc_seal.rs, and each store that seals with it (L8 datasets, L4 groups history and media
+# intake, the L0 hermes history) takes its DOMAIN from the one shared constant. Caller edits are the
+# constant swap only; the crypto is L9's and was reviewed on #1202 (v2 golden, X-Wing KAT). The L9
+# fixtures and module lines ride along because this branch is L0's.
+l0-wp10d src-tauri/src/fl_datasets.rs
+l0-wp10d src-tauri/src/lanes/l4/groups_history.rs
+l0-wp10d src-tauri/src/lanes/l4/media_intake.rs
+l0-wp10d src-tauri/src/lanes/l9/mod.rs
+l0-wp10d src-tauri/src/lanes/l9/seal_golden_tests.rs
+l0-wp10d fixtures/pqc/groups-history-v2/README.md
+l0-wp10d fixtures/pqc/groups-history-v2/g-c9a1f00d5eed0b0e6a7a11ce0f0fa11d5ea1ed0ff1ce0b1e55ed0dea1bead0c5.sealed
+l0-wp10d fixtures/pqc/groups-history-v2/keyring-record.hex
+l0-wp10d fixtures/pqc/groups-history-v2/x-wing-public-key.sha256
+
 # L0-WP01d components mount point for lane L6 (lanes/L6_CONNECTIONS_MARKETPLACE.md 2: L6 owns
 # components/src/mcp_subregistry.rs, but the `pub mod` line that mounts it is in L2's lib.rs).
 # One line in lib.rs and the L6 module file as an empty registration point; L6-WP08a (#848) fills it.
