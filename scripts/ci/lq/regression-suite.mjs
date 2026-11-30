@@ -22,9 +22,13 @@
 //      a surface needs a suite in the merge base's ci/ registries whose covers match that file.
 //      A file the PR adds is not a change to existing behavior, so it is not judged here (decided
 //      2026-11-30 after L3 #1145): new code reaches a surface only through an edit to an existing
-//      file there (an import, a `mod`, a route), and that edit is judged. A deleted or renamed file
-//      is judged at its old path (`--no-renames`). Exception: an added `build.rs` runs at build
-//      time without any import, so it is judged like a change.
+//      file (an import, a `mod`, a route), and that edit is judged when it is on a surface. A
+//      deleted or renamed file is judged at its old path (`--no-renames`). Exception: an added
+//      `build.rs` runs at build time without any import, so it is judged like a change. Limits of
+//      a path-based rule (not new here): a `mod`/`#[path]` in an off-surface file can load a new
+//      file that implements a trait for a surface type; directories loaded whole (Tauri
+//      capabilities/*.json, include_dir!, a pattern import.meta.glob; src/ has only a one-file
+//      literal glob today) would also take an added file. None is on a rule-3 surface today.
 //
 // CLI:
 //   node scripts/ci/lq/regression-suite.mjs list [--surface <id>] [--root <dir>]
@@ -265,18 +269,19 @@ export function removedSuites(baseSuites, headSuites, labels) {
 }
 
 /** `git diff --name-status --no-renames -z` output -> { changed: every path, added: status A }.
- *  An entry this parser cannot read makes every path count as a change (fail closed). */
+ *  An entry this parser cannot read (an unknown or scored status, a missing path) throws a
+ *  UsageError, so `check` exits 2 and judges nothing as passed (fail closed for both lists). */
 export function changesFrom(z) {
   const f = String(z || "").split("\0");
   if (f[f.length - 1] === "") f.pop();
+  if (f.length % 2 !== 0) throw new UsageError("git diff --name-status: an entry without a path (refusing to judge)");
   const changed = [], added = [];
-  let odd = f.length % 2 !== 0;
-  for (let i = 0; i + 1 < f.length; i += 2) {
-    if (!/^[ACDMTUXB]\d*$/.test(f[i])) odd = true;
+  for (let i = 0; i < f.length; i += 2) {
+    if (!/^[ACDMTUX]$/.test(f[i]) || !f[i + 1]) throw new UsageError(`git diff --name-status: unreadable entry ${clean(JSON.stringify(f[i]).slice(0, 40))} (refusing to judge)`);
     changed.push(f[i + 1]);
     if (f[i] === "A") added.push(f[i + 1]);
   }
-  return { changed, added: odd ? [] : added };
+  return { changed, added };
 }
 
 export function gate({ changed, added = [], branch, base }) {

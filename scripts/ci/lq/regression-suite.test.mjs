@@ -148,14 +148,15 @@ describe("regression-suite", () => {
     expect(gate({ changed: ["src-tauri/build.rs"], added: ["src-tauri/build.rs"], branch: "feat/v60-l3-wp04-update", base: reg }).length).toBe(1);
   });
 
-  it("changesFrom reads git's name-status -z; anything it cannot read counts every path as a change", () => {
+  it("changesFrom reads git's name-status -z; anything it cannot read is refused, never half-read", () => {
     expect(changesFrom("A\0new.ts\0M\0old.ts\0D\0gone.ts\0")).toEqual({ changed: ["new.ts", "old.ts", "gone.ts"], added: ["new.ts"] });
     expect(changesFrom("")).toEqual({ changed: [], added: [] });
     // A path with a newline or a tab stays one path under -z.
     expect(changesFrom("A\0a\tb\nc.ts\0")).toEqual({ changed: ["a\tb\nc.ts"], added: ["a\tb\nc.ts"] });
-    // A stray field or an unknown status: no path is treated as added.
-    expect(changesFrom("A\0new.ts\0M\0").added).toEqual([]);
-    expect(changesFrom("Q\0x.ts\0A\0new.ts\0").added).toEqual([]);
+    // A stray field, an unknown or scored status, a misaligned stream: refused (review of #1229).
+    for (const bad of ["A\0new.ts\0M\0", "Q\0x.ts\0A\0new.ts\0", "C75\0a\0b\0M\0c\0", "R100\0a\0b\0", "M\0\0"]) {
+      expect(() => changesFrom(bad), JSON.stringify(bad)).toThrow(/refusing to judge/);
+    }
   });
 
   it("registered suite failing fails the group", () => {
