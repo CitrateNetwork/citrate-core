@@ -23,6 +23,8 @@ export const FLAG_ROWS: readonly FlagRow[] = [
   { id: "MCP_REMOTE_AUTH", lane: "L6", default: false, signoff: "none" },
   { id: "PQC_CLAIMS_ALLOWED", lane: "L9", default: false, signoff: "required" },
   { id: "MODELS_LOCAL_VISION", lane: "L5", default: false, signoff: "none" },
+  { id: "MARKETPLACE_INSTALL", lane: "L6", default: false, signoff: "none" },
+  { id: "WEBHOOKS", lane: "L6", default: false, signoff: "none" },
 ];
 
 /** Each flag's value in this build. */
@@ -34,6 +36,8 @@ export const FLAGS = {
   MCP_REMOTE_AUTH: false,
   PQC_CLAIMS_ALLOWED: false,
   MODELS_LOCAL_VISION: false,
+  MARKETPLACE_INSTALL: false,
+  WEBHOOKS: false,
 } as const;
 
 export type FlagId = keyof typeof FLAGS;

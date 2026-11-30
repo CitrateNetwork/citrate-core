@@ -341,6 +341,24 @@ fn the_initial_rows_are_the_spec_rows() {
                 Signoff::NotNeeded,
                 None
             ),
+            // L6-WP10 (#1193): install a remote MCP server from the Marketplace, off.
+            (
+                "MARKETPLACE_INSTALL",
+                "L6",
+                "src-tauri/src/lanes/l6/mcp_catalog/install.rs",
+                false,
+                Signoff::NotNeeded,
+                None
+            ),
+            // L6-WP17b (#1380): automatic webhook delivery of app events, off.
+            (
+                "WEBHOOKS",
+                "L6",
+                "src-tauri/src/lanes/l6/webhooks/events.rs",
+                false,
+                Signoff::NotNeeded,
+                None
+            ),
         ]
     );
     // CL-S4's packet stays in citrate-cluster; the table cannot move it.
