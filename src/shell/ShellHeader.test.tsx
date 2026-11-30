@@ -41,12 +41,12 @@ async function load() {
 describe("ShellHeader", () => {
   it("renders_nothing_without_cards", async () => {
     // The setup pill slot renders nothing while no card is registered: the header's children are
-    // the sync chip (L3-WP11b) and the account menu (L3-WP10 made the menu permanent, so the
-    // header itself now always mounts).
+    // the sync chip (L3-WP11b), the inbox bell (L3-WP15b) and the account menu (L3-WP10 made the
+    // menu permanent, so the header itself now always mounts).
     const { ShellHeader } = await load();
     const m = mount(<ShellHeader store={store} s={s} />);
     const header = m.host.querySelector("header");
-    expect(header?.children.length).toBe(2);
+    expect(header?.children.length).toBe(3);
     expect(header?.querySelector('button[aria-label^="Node: "]')).not.toBeNull();
     expect(m.host.textContent).not.toMatch(/Setup \d/);
   });
@@ -68,6 +68,24 @@ describe("ShellHeader", () => {
     expect(chip?.textContent).toBe("synced · 12");
     act(() => chip?.click());
     expect(go).toHaveBeenCalledWith("node/status");
+  });
+
+  it("header_has_the_inbox_bell_with_its_counts", async () => {
+    // L3-WP15b: the bell counts unread and waiting items from the registered inbox sources and
+    // opens the inbox panel; an item's route opens through store.go.
+    const { ShellHeader } = await load();
+    const { pushItems } = await import("../notify/inboxSlice");
+    const m = mount(<ShellHeader store={store} s={s} />);
+    const bell = () => m.host.querySelector<HTMLButtonElement>('button[aria-label^="Inbox, "]');
+    expect(bell()?.getAttribute("aria-label")).toBe("Inbox, 0 unread, 0 waiting on you");
+    act(() =>
+      pushItems("node", [{ id: "node:hermes:1", kind: "node", title: "Hermes failed", detail: "It stopped.", at: 1, route: "node/services", sourceId: "node", sticky: false, read: false }]),
+    );
+    expect(bell()?.getAttribute("aria-label")).toBe("Inbox, 1 unread, 0 waiting on you");
+    act(() => bell()?.click());
+    expect(bell()?.getAttribute("aria-expanded")).toBe("true");
+    expect(m.host.textContent).toContain("Hermes failed");
+    expect(await axeFindings(m.host)).toEqual([]);
   });
 
   it("setup_pill_count_matches_registry", async () => {
