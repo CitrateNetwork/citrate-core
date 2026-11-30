@@ -176,6 +176,9 @@ interprocess = "2"
 # ALREADY in the tree (tokio), naming it adds no new compiled crate.
 qrcode = { version = "0.14", default-features = false }
 socket2 = { version = "0.6", features = ["all"] }
+# V60 SVC-1: the per-user data dir for `citrate-core --svc`, which has no Tauri app handle. The
+# same crate and major Tauri's `app_data_dir()` resolves with (already in Cargo.lock: no new crate).
+dirs = "6"
 
 # CORE-C1.0 — SidecarSupervisor process-signalling. `libc` is used ONLY for the
 # Unix `kill(pid, SIGTERM|SIGKILL|0)` on the graceful-stop / liveness path
@@ -198,6 +201,13 @@ updater-e2e = []
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+# V60 SVC-1 (#626 review): safe wrappers instead of new `unsafe` blocks (the kit guard
+# `wallet_key_material_is_reachable_only_through_the_key_module` pins every `allow(unsafe_code)`).
+# nix: geteuid, flock, and the peer uid of a Unix socket (SO_PEERCRED on Linux, getpeereid on
+# macOS); tokio: the service waits for SIGTERM/SIGINT through its signal API. Both crates, and
+# nix's `socket` dependency memoffset and tokio's signal-hook-registry, are already in Cargo.lock.
+nix = { version = "0.31", default-features = false, features = ["user", "fs", "socket"] }
+tokio = { version = "1", default-features = false, features = ["rt", "signal"] }
 
 # Windows comms IPC bound (#180): named pipes reject socket I/O timeouts, so the round-trip runs on a
 # worker thread with a caller-side deadline, and on expiry `CancelSynchronousIo` aborts the worker's

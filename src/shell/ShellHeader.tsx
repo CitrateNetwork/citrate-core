@@ -5,20 +5,23 @@
 // setup pill ("Setup 3/9", src/setup/SetupPill.tsx), which opens the checklist modal; a card's
 // route action opens through store.go. Data sources (Rule 7): the setup registry and each card's
 // own progress source (src/setup/view.ts); high-control mode (./highControl.ts) decides whether
-// high-control-only cards count. With no card registered the header renders nothing, so it never
-// adds an empty bar.
+// high-control-only cards count. The account menu (L3-WP10: name, email, the high-control toggle,
+// Log out) is always there; the pill shows once a card is registered.
 //
-// Later parts of L3-WP11 add their slots here as their sources merge: the places and the gear
-// (L3-WP09), the inbox bell (L3-WP15), the HIC pill (L2 HicLevelPicker) and the account menu.
+// The sync chip (./ShellHeaderSyncChip.tsx) shows the sidebar's node line. Later parts of L3-WP11
+// add their slots here as their sources merge: the places and the gear (L3-WP09), the inbox bell
+// (L3-WP15) and the HIC pill.
 // =====================================================================
 import { useCallback } from "react";
 import type { AppState } from "./state";
 import { useHighControl } from "./highControl";
+import { AccountMenu, type AccountMenuStore } from "./AccountMenu";
+import { SyncChip } from "./ShellHeaderSyncChip";
 import { SetupPill } from "../setup/SetupPill";
 import { useSetupView } from "../setup/view";
 
 export interface ShellHeaderProps {
-  store: { go(route: string): void };
+  store: AccountMenuStore & { go(route: string): void };
   s: AppState;
 }
 
@@ -26,13 +29,14 @@ export function ShellHeader({ store, s }: ShellHeaderProps) {
   const highControl = useHighControl();
   const view = useSetupView(s, highControl);
   const go = useCallback((route: string) => store.go(route), [store]);
-  if (view.count.total === 0) return null;
   return (
     <header
       data-testid="shell-header"
       style={{ display: "flex", alignItems: "center", justifyContent: "flex-end", gap: 8, padding: "6px 26px", borderBottom: "1px solid var(--line-1)", flexShrink: 0 }}
     >
-      <SetupPill s={s} highControl={highControl} go={go} />
+      <SyncChip s={s} go={go} />
+      {view.count.total > 0 && <SetupPill s={s} highControl={highControl} go={go} />}
+      <AccountMenu store={store} s={s} />
     </header>
   );
 }

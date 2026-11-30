@@ -79,7 +79,20 @@ pub enum Hours {
     Any(String),
 }
 
+/// A compute share preset (L8-WP04b, `lanes::l8::fl_share::preset`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ShareLevel {
+    Light,
+    Balanced,
+    Full,
+}
+
 /// The member's terms. Mirrors `src/fl/workerTerms.ts` `WorkerTerms`.
+///
+/// L8-WP04b added `level`, `idleOnly` and `maxHoursPerDay`, each with a default, so a terms
+/// record sealed before compute shares existed still opens (no level, not idle-only, no daily
+/// cap); the sealed file format is unchanged.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct WorkerTerms {
@@ -89,6 +102,15 @@ pub struct WorkerTerms {
     pub weekdays_only: bool,
     pub mains_only: bool,
     pub data_classes: Vec<String>,
+    /// The preset these terms came from, or none for terms set by hand (or saved before 0.6.0).
+    #[serde(default)]
+    pub level: Option<ShareLevel>,
+    /// Train only while the machine is idle.
+    #[serde(default)]
+    pub idle_only: bool,
+    /// The most machine hours a day, 1 to 24, or none for no daily cap.
+    #[serde(default)]
+    pub max_hours_per_day: Option<u32>,
 }
 
 /// What a save returns.
@@ -168,6 +190,12 @@ impl WorkerTerms {
                 return Some("Hours must be times like 23:00".into())
             }
             Hours::Window { .. } => {}
+        }
+        if self
+            .max_hours_per_day
+            .is_some_and(|h| !(1..=24).contains(&h))
+        {
+            return Some("Hours a day must be 1 to 24".into());
         }
         if self.data_classes.len() > MAX_DATA_CLASSES {
             return Some(format!("At most {MAX_DATA_CLASSES} data classes"));
