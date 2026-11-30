@@ -131,9 +131,9 @@ pub fn check_terms(terms: Option<&RoundTerms>, http: &dyn TermsHttp) -> TermsChe
     }
 }
 
-/// **fl_together_terms**: whether round `round_id`'s published terms match their pin. Data
-/// source: a fresh read of the network coordinator's signed round list (`fl_together`), then the
-/// terms document over HTTPS.
+/// **fl_together_terms**: whether round `round_id`'s published terms match their pin.
+/// Data source: a fresh read of the network coordinator's signed round list (`fl_together`),
+/// then the terms document over HTTPS.
 #[tauri::command]
 pub async fn fl_together_terms(
     app: tauri::AppHandle,
