@@ -56,7 +56,7 @@ describe("Train together live round (L8-WP12c)", () => {
   it("accepted shows the block and the record digest; my timeline is empty until the worker runs", async () => {
     const m = await render(<TogetherLiveRoundView d={detail({ frl: { status: "accepted", block: 3700, recordDigest: "0x" + "ee".repeat(32) } })} />);
     expect(m.el.querySelector('[data-testid="together-live-chain"]')!.textContent).toContain("Accepted on chain at block 3,700");
-    expect(m.el.textContent).toContain("0x" + "ee".repeat(32));
+    expect(m.el.querySelector(`[title="${"0x" + "ee".repeat(32)}"]`)).not.toBeNull();
     expect(m.el.querySelector('[data-testid="together-live-mine"]')!.textContent).toContain("No events from this computer's training worker for this round yet.");
     expect(m.el.textContent).not.toMatch(/salt|reward|payout|paid/i);
     m.done();
