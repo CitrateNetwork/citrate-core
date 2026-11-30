@@ -52,11 +52,23 @@ fn arguments_are_strict() {
 #[test]
 fn a_ping_is_routed_and_attributed_and_the_inbox_gets_it() {
     let mut lim = AgentLimiter::default();
-    let (out, req) = handle_notify_member(&prefs(), NotifyPermission::Unsupported, false, &mut lim, NOON_UTC, 0, "Okra", &json!({"title": "Done", "body": "Your build passed"}));
+    let (out, req) = handle_notify_member(
+        &prefs(),
+        NotifyPermission::Unsupported,
+        false,
+        &mut lim,
+        NOON_UTC,
+        0,
+        "Okra",
+        &json!({"title": "Done", "body": "Your build passed"}),
+    );
     let req = req.expect("the inbox keeps it");
     assert!(req.title.starts_with("Okra says: "), "{}", req.title);
     assert_eq!(req.route, "agent/chat");
-    assert_eq!(out["outcome"]["kind"], "unsupported", "no OS notification in this build: said, not faked");
+    assert_eq!(
+        out["outcome"]["kind"], "unsupported",
+        "no OS notification in this build: said, not faked"
+    );
 }
 
 #[test]
@@ -67,11 +79,29 @@ fn quiet_hours_and_the_hourly_limit_hold_pings() {
     p.quiet_hours.end = "07:00".into();
     let mut lim = AgentLimiter::default();
     let late = NOON_UTC + 11 * 3_600_000; // 23:00 UTC
-    let (out, req) = handle_notify_member(&p, NotifyPermission::Granted, false, &mut lim, late, 0, "Okra", &json!({"title": "t", "body": "b"}));
+    let (out, req) = handle_notify_member(
+        &p,
+        NotifyPermission::Granted,
+        false,
+        &mut lim,
+        late,
+        0,
+        "Okra",
+        &json!({"title": "t", "body": "b"}),
+    );
     assert_eq!(out["outcome"]["kind"], "queuedQuietHours");
     assert!(req.is_some());
     // The same instant is noon at UTC-11: not quiet.
-    let (out, _) = handle_notify_member(&p, NotifyPermission::Granted, false, &mut lim, late, -11 * 3600, "Okra", &json!({"title": "t", "body": "b"}));
+    let (out, _) = handle_notify_member(
+        &p,
+        NotifyPermission::Granted,
+        false,
+        &mut lim,
+        late,
+        -11 * 3600,
+        "Okra",
+        &json!({"title": "t", "body": "b"}),
+    );
     assert_ne!(out["outcome"]["kind"], "queuedQuietHours");
 
     let mut p = prefs();
@@ -79,20 +109,51 @@ fn quiet_hours_and_the_hourly_limit_hold_pings() {
     let mut lim = AgentLimiter::default();
     let kinds: Vec<String> = (0..4)
         .map(|i| {
-            let (o, _) = handle_notify_member(&p, NotifyPermission::Granted, false, &mut lim, NOON_UTC + i, 0, "Okra", &json!({"title": "t", "body": "b"}));
+            let (o, _) = handle_notify_member(
+                &p,
+                NotifyPermission::Granted,
+                false,
+                &mut lim,
+                NOON_UTC + i,
+                0,
+                "Okra",
+                &json!({"title": "t", "body": "b"}),
+            );
             o["outcome"]["kind"].as_str().unwrap().to_string()
         })
         .collect();
-    assert_eq!(kinds.iter().filter(|k| *k == "rateLimited").count(), 2, "{kinds:?}");
+    assert_eq!(
+        kinds.iter().filter(|k| *k == "rateLimited").count(),
+        2,
+        "{kinds:?}"
+    );
 }
 
 #[test]
 fn a_refused_call_reaches_neither_the_os_nor_the_inbox() {
     let mut lim = AgentLimiter::default();
-    let (out, req) = handle_notify_member(&prefs(), NotifyPermission::Granted, false, &mut lim, NOW, 0, "Okra", &json!({"title": "t", "body": "b", "route": "node/services"}));
+    let (out, req) = handle_notify_member(
+        &prefs(),
+        NotifyPermission::Granted,
+        false,
+        &mut lim,
+        NOW,
+        0,
+        "Okra",
+        &json!({"title": "t", "body": "b", "route": "node/services"}),
+    );
     assert_eq!(out["outcome"]["kind"], "rejected");
     assert!(req.is_none());
-    let (out, req) = handle_notify_member(&prefs(), NotifyPermission::Granted, false, &mut lim, NOW, 0, "Okra", &json!({"title": "t"}));
+    let (out, req) = handle_notify_member(
+        &prefs(),
+        NotifyPermission::Granted,
+        false,
+        &mut lim,
+        NOW,
+        0,
+        "Okra",
+        &json!({"title": "t"}),
+    );
     assert_eq!(out["outcome"]["kind"], "rejected");
     assert!(req.is_none());
 }
