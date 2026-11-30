@@ -240,7 +240,7 @@ describe("release-windows sidecar job: every pinned name is a file in the artifa
     expect(job).toMatch(/sha256sum "\$name-\$TRIPLE\.exe" "\$name-\$TRIPLE-\$\{rev:0:12\}" "\$name-\$TRIPLE-\$\{rev:0:12\}\.PROVENANCE\.txt"/);
   });
   it("refuses a pinned name of this rev that is not in out/ (scripts/windows-pinned-names.mjs)", () => {
-    expect(job).toMatch(/- name: Every pinned name of this rev is in the artifact\n/);
+    expect(job).toMatch(/- name: Every pinned name of this rev is in the artifact\n {8}shell: bash\n/);
     expect(job).toContain('node scripts/windows-pinned-names.mjs check --dir out --name "$NAME" --rev "$REV"');
   });
 });
