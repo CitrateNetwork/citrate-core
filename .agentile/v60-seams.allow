@@ -65,6 +65,13 @@ l0-wp10a src-tauri/src/fl_datasets_tests.rs
 l0-wp10a release/evidence/chain/68434069de70/agreement-x86_64.json
 l0-wp10a release/evidence/chain/68434069de70/agreement-aarch64.json
 
+# L0-WP10i rustls provider for lane L9 (L9-WP07 core half, was core #1274; owner PQ-in-transit rule): the
+# Cargo.toml, Cargo.lock and lib.rs edits are L0's own paths; L9's new tls_provider module and its
+# mod.rs line ride along because this branch is L0's. The L9 commits are unchanged.
+l0-wp10i src-tauri/src/lanes/l9/mod.rs
+l0-wp10i src-tauri/src/lanes/l9/tls_provider.rs
+l0-wp10i src-tauri/src/lanes/l9/tls_provider_tests.rs
+
 # L0-WP01d components mount point for lane L6 (lanes/L6_CONNECTIONS_MARKETPLACE.md 2: L6 owns
 # components/src/mcp_subregistry.rs, but the `pub mod` line that mounts it is in L2's lib.rs).
 # One line in lib.rs and the L6 module file as an empty registration point; L6-WP08a (#848) fills it.
