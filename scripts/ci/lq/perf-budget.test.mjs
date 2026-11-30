@@ -198,5 +198,7 @@ describe("CLI", () => {
     expect(r.stdout).toMatch(/idle_rss_mb_app .*OVER/);
     expect(spawnSync(process.execPath, [CLI, "check", "--budgets", b, ok[0], ok[1]]).status).toBe(2);
     expect(spawnSync(process.execPath, [CLI, "nope"]).status).toBe(2);
+    expect(spawnSync(process.execPath, [CLI, "baseline", "--expect-version", "0.5.9", ...ok]).status).toBe(2);
+    expect(spawnSync(process.execPath, [CLI, "baseline", "--expect-version", "0.6.0-rc.1", ...ok]).status).toBe(0);
   });
 });

@@ -4,7 +4,7 @@
 // LQ-WP16 (0.6.0): performance budgets, release/perf-budgets.json.
 //
 //   node scripts/ci/lq/perf-budget.mjs check --budgets release/perf-budgets.json [--strict] run1.json run2.json run3.json ...
-//   node scripts/ci/lq/perf-budget.mjs baseline run1.json run2.json run3.json ...   (prints medians as JSON)
+//   node scripts/ci/lq/perf-budget.mjs baseline [--expect-version 0.5.9] run1.json run2.json run3.json ...   (prints medians as JSON)
 //
 // A run file is one measured run on a GitHub-hosted runner:
 //   {"version", "runner", "url", "launch_to_sidecars_s", "first_token_ms_t0", "idle_rss_mb_app",
@@ -14,7 +14,7 @@
 // A budget is {factor, baseline}: the limit is baseline.median * factor, where baseline is the
 // 0.5.9 median of at least 3 runs on ONE runner type, with each run's link. Budgets are relative to
 // that runner type (first token on hosted runners is CPU only), so a run on another runner type is
-// refused. A null baseline means "not measured yet": reported as unmeasured, a failure under
+// refused. Runs must be distinct (distinct, non-empty links) and a baseline's runs one version. A null baseline means "not measured yet": reported as unmeasured, a failure under
 // --strict. Nothing is guessed. At least 3 runs are required, and the median decides.
 // When idle_rss_mb_total is over, the report names the process that grew the most against the
 // baseline's per-process medians.
@@ -36,6 +36,13 @@ export function median(xs) {
 }
 
 const isNum = (x) => typeof x === "number" && Number.isFinite(x) && x >= 0;
+const isStr = (x) => typeof x === "string" && x.length > 0;
+
+/** true when there are at least MIN_RUNS links, every one non-empty, no two equal. */
+export function distinctLinks(links) {
+  return Array.isArray(links) && links.length >= MIN_RUNS && links.every(isStr) && new Set(links).size === links.length;
+}
+const DISTINCT = `at least ${MIN_RUNS} distinct, non-empty run links (one run counted twice is not two runs)`;
 
 /** The value of one measure in one run (idle_rss_mb_total is derived), or undefined. */
 export function measureOf(r, id) {
@@ -57,6 +64,8 @@ export function validateBudgets(b) {
     const bl = x.baseline;
     if (!bl || !isNum(bl.median) || typeof bl.runner !== "string" || !bl.runner) throw new Error(`perf budgets: ${id} baseline needs median and runner (or null)`);
     if (!Array.isArray(bl.runs) || bl.runs.length < MIN_RUNS) throw new Error(`perf budgets: ${id} baseline needs at least ${MIN_RUNS} run links`);
+    if (!distinctLinks(bl.runs)) throw new Error(`perf budgets: ${id} baseline needs ${DISTINCT}`);
+    if (!isStr(bl.version)) throw new Error(`perf budgets: ${id} baseline needs the version its runs measured`);
   }
   return b;
 }
@@ -66,16 +75,27 @@ function sameRunner(runs) {
   return set.size === 1 && typeof runs[0].runner === "string" && runs[0].runner ? runs[0].runner : null;
 }
 
-/** Medians of >= 3 runs, in the baseline shape perf-budgets.json stores. */
-export function baseline(runs) {
+/**
+ * Medians of >= 3 distinct runs of ONE version, in the baseline shape perf-budgets.json stores.
+ * opts.expectVersion: every run must be of that version (the 0.5.9 step passes "0.5.9").
+ * opts.warn: told about each measure left out because a run lacks it (default: stderr).
+ */
+export function baseline(runs, opts = {}) {
+  const warn = opts.warn ?? ((m) => console.error(m));
   if (runs.length < MIN_RUNS) throw new Error(`baseline needs at least ${MIN_RUNS} runs (got ${runs.length})`);
+  if (!distinctLinks(runs.map((r) => r.url))) throw new Error(`baseline needs ${DISTINCT}`);
   const runner = sameRunner(runs);
   if (!runner) throw new Error("baseline: every run must name the same runner type");
+  const versions = [...new Set(runs.map((r) => r.version))];
+  if (versions.length !== 1 || !isStr(versions[0])) throw new Error(`baseline: every run must carry one version (got ${versions.map(String).join(", ")})`);
+  const version = versions[0];
+  if (opts.expectVersion !== undefined && version !== opts.expectVersion) throw new Error(`baseline: runs are of version ${version}, expected ${opts.expectVersion}`);
   const out = {};
   for (const id of MEASURES) {
     const v = runs.map((r) => measureOf(r, id));
-    if (v.some((x) => x === undefined)) continue;
-    out[id] = { runner, median: median(v), runs: runs.map((r) => r.url), version: runs[0].version };
+    const lacking = runs.filter((_, i) => v[i] === undefined).map((r) => r.url);
+    if (lacking.length) { warn(`baseline: ${id} left out, missing in ${lacking.join(", ")}`); continue; }
+    out[id] = { runner, median: median(v), runs: runs.map((r) => r.url), version };
     if (id === "idle_rss_mb_total") {
       const names = [...new Set(runs.flatMap((r) => Object.keys(r.rss_mb_by_process)))].sort();
       out[id].by_process = Object.fromEntries(names.map((n) => [n, median(runs.map((r) => r.rss_mb_by_process[n] ?? 0))]));
@@ -104,6 +124,7 @@ export function check(budgetsIn, runs, opts = {}) {
   if (runs.length < MIN_RUNS) errors.push(`needs at least ${MIN_RUNS} runs, got ${runs.length} (the median of 3 decides)`);
   const runner = runs.length ? sameRunner(runs) : null;
   if (runs.length && !runner) errors.push("every run must name the same runner type");
+  if (runs.length >= MIN_RUNS && !distinctLinks(runs.map((r) => r.url))) errors.push(`needs ${DISTINCT}`);
   for (const [id, x] of Object.entries(b.budgets)) {
     if (x.baseline && runner && x.baseline.runner !== runner) errors.push(`${id}: runs are on runner ${runner}, the baseline on ${x.baseline.runner}; a budget is relative to one runner type`);
     const v = runs.map((r) => measureOf(r, id));
@@ -127,7 +148,7 @@ export function renderText(r) {
   const out = [];
   for (const e of r.errors) out.push(`REFUSED ${e}`);
   for (const x of r.rows) {
-    const use = x.limit ? ` ${((x.median / x.limit) * 100).toFixed(1)}% of limit ${x.limit} (${x.baseline} x ${x.factor})` : " (no 0.5.9 baseline yet)";
+    const use = x.limit !== null && x.limit !== undefined ? ` ${((x.median / x.limit) * 100).toFixed(1)}% of limit ${x.limit} (${x.baseline} x ${x.factor})` : " (no 0.5.9 baseline yet)";
     const grew = x.grew ? `; grew most: ${x.grew.process} ${x.grew.from} -> ${x.grew.to} MB` : "";
     out.push(`${x.id} median ${x.median}${use} ${x.status.toUpperCase()}${grew}`);
   }
@@ -143,10 +164,17 @@ export function main(argv) {
   const [cmd, ...rest] = argv;
   try {
     if (cmd === "baseline") {
-      console.log(JSON.stringify(baseline(rest.map(readJson)), null, 2));
+      let expectVersion;
+      const files = [];
+      for (let i = 0; i < rest.length; i++) {
+        if (rest[i] === "--expect-version") expectVersion = rest[++i] ?? "";
+        else if (rest[i].startsWith("--")) { console.error(`unknown flag ${rest[i]}`); return 2; }
+        else files.push(rest[i]);
+      }
+      console.log(JSON.stringify(baseline(files.map(readJson), { expectVersion }), null, 2));
       return 0;
     }
-    if (cmd !== "check") { console.error("usage: perf-budget.mjs check --budgets <file> [--strict] <run.json>... | baseline <run.json>..."); return 2; }
+    if (cmd !== "check") { console.error("usage: perf-budget.mjs check --budgets <file> [--strict] <run.json>... | baseline [--expect-version <v>] <run.json>..."); return 2; }
     let file = "", strict = false;
     const files = [];
     for (let i = 0; i < rest.length; i++) {
