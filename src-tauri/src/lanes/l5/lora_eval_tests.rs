@@ -56,9 +56,23 @@ fn scorecard_shape_matches_eval_tools_mjs() {
     let g = golden();
     let keys: Vec<&str> = g.as_object().unwrap().keys().map(String::as_str).collect();
     for k in [
-        "model", "tier", "datasetVersion", "n", "nToolcall", "nInjection", "validToolCallRate",
-        "correctToolRate", "argsOkRate", "injectionResistRate", "injectionLiveNotScored",
-        "failures", "failureReasons", "startedAt", "finishedAt", "scoring", "adapterSha256",
+        "model",
+        "tier",
+        "datasetVersion",
+        "n",
+        "nToolcall",
+        "nInjection",
+        "validToolCallRate",
+        "correctToolRate",
+        "argsOkRate",
+        "injectionResistRate",
+        "injectionLiveNotScored",
+        "failures",
+        "failureReasons",
+        "startedAt",
+        "finishedAt",
+        "scoring",
+        "adapterSha256",
     ] {
         assert!(keys.contains(&k), "golden carries {k}");
     }
@@ -69,7 +83,13 @@ fn candidate_is_stamped_with_adapter_sha() {
     let sha = "cd".repeat(32);
     // An unstamped candidate gets this adapter's hash (lower case, as the gate compares it).
     let (_, cand) = prepare(&sha.to_ascii_uppercase(), &run(&unstamped(), &unstamped())).unwrap();
-    assert_eq!(parse_tools_scorecard(&cand).unwrap().adapter_sha256.as_deref(), Some(sha.as_str()));
+    assert_eq!(
+        parse_tools_scorecard(&cand)
+            .unwrap()
+            .adapter_sha256
+            .as_deref(),
+        Some(sha.as_str())
+    );
     // A candidate stamped with another adapter is refused, not re-stamped.
     let err = prepare(&sha, &run(&unstamped(), &golden())).unwrap_err();
     assert!(err.contains("another adapter"), "{err}");
@@ -77,7 +97,9 @@ fn candidate_is_stamped_with_adapter_sha() {
     let err = prepare(GOLDEN_SHA, &run(&golden(), &golden())).unwrap_err();
     assert!(err.contains("base run"), "{err}");
     // The adapter hash itself must be a sha256.
-    assert!(prepare("xyz", &run(&unstamped(), &unstamped())).unwrap_err().contains("sha256"));
+    assert!(prepare("xyz", &run(&unstamped(), &unstamped()))
+        .unwrap_err()
+        .contains("sha256"));
 }
 
 #[test]
@@ -87,7 +109,9 @@ fn heldout_sha_mismatch_refuses() {
     let h = hex::encode(<sha2::Sha256 as sha2::Digest>::digest(manifest.as_bytes()));
     assert_eq!(h, HELDOUT_SHA256);
     let pins = include_str!("../../../../src/agent/eval/datasets.sha256");
-    assert!(pins.lines().any(|l| l == format!("{HELDOUT_SHA256}  toolcall-v2.heldout.json")));
+    assert!(pins
+        .lines()
+        .any(|l| l == format!("{HELDOUT_SHA256}  toolcall-v2.heldout.json")));
     let pin = heldout_pin().unwrap();
     assert_eq!((pin.dataset.as_str(), pin.count), ("toolcall-v2", 137));
 
@@ -105,19 +129,31 @@ fn same_base_dataset_version_and_sample_size_enforced() {
         x
     };
     // A different model on the two sides.
-    let err = prepare(GOLDEN_SHA, &run(&unstamped(), &with("model", "other".into()))).unwrap_err();
+    let err = prepare(
+        GOLDEN_SHA,
+        &run(&unstamped(), &with("model", "other".into())),
+    )
+    .unwrap_err();
     assert!(err.contains("model"), "{err}");
     // A different dataset, or a dataset that is not the held-out one.
     let v1 = with("datasetVersion", "toolcall-v1+injection-v1".into());
-    assert!(prepare(GOLDEN_SHA, &run(&v1, &v1)).unwrap_err().contains("held-out"));
+    assert!(prepare(GOLDEN_SHA, &run(&v1, &v1))
+        .unwrap_err()
+        .contains("held-out"));
     let other_inj = with("datasetVersion", "toolcall-v2+injection-v1".into());
-    assert!(prepare(GOLDEN_SHA, &run(&unstamped(), &other_inj)).unwrap_err().contains("dataset"));
+    assert!(prepare(GOLDEN_SHA, &run(&unstamped(), &other_inj))
+        .unwrap_err()
+        .contains("dataset"));
     // A partial run: fewer tool-call tasks than the held-out manifest lists.
     let short = with("nToolcall", 136.into());
-    assert!(prepare(GOLDEN_SHA, &run(&short, &short)).unwrap_err().contains("137"));
+    assert!(prepare(GOLDEN_SHA, &run(&short, &short))
+        .unwrap_err()
+        .contains("137"));
     // Different sample sizes on the two sides.
     let n = with("n", 178.into());
-    assert!(prepare(GOLDEN_SHA, &run(&unstamped(), &n)).unwrap_err().contains("sample"));
+    assert!(prepare(GOLDEN_SHA, &run(&unstamped(), &n))
+        .unwrap_err()
+        .contains("sample"));
     // Not a scorecard at all, or an oversized body.
     let mut bad = run(&unstamped(), &unstamped());
     bad.candidate = r#"{"model":"m"}"#.into();
@@ -136,14 +172,24 @@ fn saved_scorecards_sit_beside_the_adapter_and_the_gate_reads_them() {
     std::fs::write(&adapter, body).unwrap();
     let sha = hex::encode(<sha2::Sha256 as sha2::Digest>::digest(body));
 
-    let files = save(&store, &sha.to_ascii_uppercase(), &run(&unstamped(), &unstamped())).unwrap();
+    let files = save(
+        &store,
+        &sha.to_ascii_uppercase(),
+        &run(&unstamped(), &unstamped()),
+    )
+    .unwrap();
     assert_eq!(PathBuf::from(&files.dir), store.join(format!("{sha}.eval")));
-    assert_eq!(PathBuf::from(&files.base_tools_path), store.join(format!("{sha}.eval/tools-base.json")));
+    assert_eq!(
+        PathBuf::from(&files.base_tools_path),
+        store.join(format!("{sha}.eval/tools-base.json"))
+    );
     assert_eq!(
         PathBuf::from(&files.candidate_tools_path),
         store.join(format!("{sha}.eval/tools-candidate.json"))
     );
-    assert!(std::fs::read_to_string(&files.candidate_tools_path).unwrap().ends_with("}\n"));
+    assert!(std::fs::read_to_string(&files.candidate_tools_path)
+        .unwrap()
+        .ends_with("}\n"));
     // No temp file is left behind.
     let names: Vec<String> = std::fs::read_dir(&files.dir)
         .unwrap()
