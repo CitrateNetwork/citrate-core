@@ -6,7 +6,7 @@
 # sha256-checked) serves the app's default model (model.rs DEFAULT_PIN, size and sha256 checked) with
 # the app's argv at T0's 16k context (serve.rs). One warm request loads the model, then the fixed
 # prompt's timings.prompt_ms is the run's value (scripts/ci/lq/first-token.mjs). The record is
-# uploaded as perf-first-token-<run id>; three runs on one ref give the baseline:
+# uploaded as perf-first-token-<run id>-<attempt>; three runs (or attempts) give the baseline:
 #   node scripts/ci/lq/perf-budget.mjs baseline --expect-version 0.5.9 run1.json run2.json run3.json
 # The server binds 127.0.0.1 only and is stopped at the end of the job. No secrets.
 name: lq-perf-first-token
@@ -64,8 +64,9 @@ jobs:
           FILE: ${{ steps.pins.outputs.model_file }}
           MODEL_SHA: ${{ steps.pins.outputs.model_sha256 }}
           LLAMA_SHA: ${{ steps.pins.outputs.llama_sha256 }}
-          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-          RUN_ID: ${{ github.run_id }}
+          # Each attempt is its own run (a re-run is a fresh measurement), so the link names the attempt.
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}/attempts/${{ github.run_attempt }}
+          RUN_ID: ${{ github.run_id }}-${{ github.run_attempt }}
         run: |
           set -euo pipefail
           PORT=18080
@@ -90,7 +91,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: perf-first-token-${{ github.run_id }}
+          name: perf-first-token-${{ github.run_id }}-${{ github.run_attempt }}
           path: perf-first-token
           if-no-files-found: warn
           retention-days: 90
