@@ -19,6 +19,7 @@ use citrate_components::fetch::{Fetcher, HttpsFetcher};
 use citrate_components::install::{EntrypointsPresent, InstallOutcome, Store, StoreState};
 use citrate_components::key::TrustRoot;
 use citrate_components::manifest::{verify_manifest, MAX_MANIFEST_BYTES};
+use citrate_components::offer::{install_offer, InstallOffer, DEVNET_TOOLS, GATE_TOOLS};
 use citrate_components::platform::Platform;
 use citrate_components::policy::{browser_may_open_web, freshness, Freshness, Severity, SlaPolicy};
 use serde::Serialize;
@@ -88,6 +89,18 @@ pub struct ComponentsStatus {
     pub libraries: Vec<LibraryView>,
     pub sla: SlaView,
     pub manifest_url: String,
+    /// L2-WP19: what the contract toolchain install would fetch, or why it cannot (L0 seam).
+    pub toolchain_offer: ToolchainOfferView,
+}
+
+/// L2-WP19 (L0 seam): the install offer for the devnet tools (solc, foundry) and for the deploy
+/// gate's six, each from `citrate_components::offer::install_offer` over this status's bundle,
+/// platform and key state. Unavailable (with reasons) until the component key is set.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolchainOfferView {
+    pub devnet: InstallOffer,
+    pub gate: InstallOffer,
 }
 
 fn now_secs() -> u64 {
@@ -232,6 +245,10 @@ pub(crate) fn components_status_sync(root: &Path, now: u64) -> Result<Components
         })
         .collect();
     let p = SlaPolicy::default();
+    let toolchain_offer = ToolchainOfferView {
+        devnet: install_offer(&bundle, platform, key_configured, DEVNET_TOOLS),
+        gate: install_offer(&bundle, platform, key_configured, GATE_TOOLS),
+    };
     Ok(ComponentsStatus {
         key_configured,
         key_fingerprint,
@@ -261,6 +278,7 @@ pub(crate) fn components_status_sync(root: &Path, now: u64) -> Result<Components
             pending_owner_signoff: p.pending_owner_signoff,
         },
         manifest_url: COMPONENT_MANIFEST_URL.to_string(),
+        toolchain_offer,
     })
 }
 
