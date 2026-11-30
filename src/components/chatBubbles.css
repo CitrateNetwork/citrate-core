@@ -13,3 +13,26 @@
   border-radius: 12px 12px 4px 12px;
   padding: 8px 12px;
 }
+
+/* L4-WP14: "Jump to latest" floats over the bottom of the transcript, outside the live log. */
+.chat-jump-anchor { position: relative; height: 0; flex-shrink: 0; }
+.chat-jump-latest {
+  position: absolute;
+  bottom: 8px;
+  left: 50%;
+  transform: translateX(-50%);
+  border-radius: 999px;
+  background: var(--srf-1);
+  border: 1px solid var(--line-2);
+  z-index: 1;
+}
+/* L4-WP15: message actions stay out of the way: 14 px icon buttons shown on hover or keyboard
+   focus of the message (opacity only, so they stay in the tab order), always shown where there is
+   no hover. */
+.chat-actions { opacity: 0; }
+.chat-msg-agent:hover .chat-actions, .chat-msg-agent:focus-within .chat-actions, .chat-msg-you:hover .chat-actions, .chat-msg-you:focus-within .chat-actions { opacity: 1; }
+@media (hover: none) {
+  .chat-actions { opacity: 1; }
+}
+.chat-act { padding: 0 6px; color: var(--tx-3); }
+.chat-act:hover, .chat-act:focus-visible { color: var(--tx-1); }

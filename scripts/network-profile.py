@@ -41,6 +41,7 @@ import hashlib
 import json
 import os
 import re
+import urllib.parse
 import subprocess
 import sys
 import tempfile
@@ -74,7 +75,11 @@ FIELDS = [
 # G-SEC PAY-14 / PAY-11: `payoutsOpen` (a bool, absent = false) and `flCodePins` (each FL contract
 # by its address-book name: an address and keccak256 of its runtime code from the root book, or
 # both null with a `pending` reason), the same rule as network_profile.rs ready().
-OPTIONAL = ["memberPruneRetain", "retired", "nodeCheckpoint", "payoutsOpen", "flCodePins"]
+# L0-WP01t: `flCoordinator` (the network's FL coordinator; absent or null = not published), the
+# same rule as network_profile.rs fl_coordinator().
+OPTIONAL = ["memberPruneRetain", "retired", "nodeCheckpoint", "payoutsOpen", "flCodePins", "flCoordinator"]
+FL_COORDINATOR_KEYS = {"url", "operator", "operatorAddress"}
+HIDDEN = re.compile("[\u0000-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069]")
 FL_PIN_CONTRACTS = {"WorkMarket", "FLRoundVerifier", "FederatedRoundLedger", "DatasetRegistry", "PatronageLedger", "LoRAFactory"}
 NODE_CHECKPOINT_KEYS = {"interval", "committeeSize", "voteDepth"}
 KNOWN = set(FIELDS) | {"label", "pending"} | set(OPTIONAL)
@@ -167,6 +172,35 @@ def optional_problems(p: dict) -> list:
         else:
             for name, pin in sorted(pins.items()):
                 out += [f"flCodePins.{name}: {e}" for e in fl_pin_problems(pin)]
+    co = p.get("flCoordinator")
+    if co is not None:
+        out += [f"flCoordinator.{e}" for e in fl_coordinator_problems(co)]
+    return out
+
+
+def fl_coordinator_problems(co) -> list:
+    if not isinstance(co, dict) or set(co) != FL_COORDINATOR_KEYS:
+        return [f"must be exactly {sorted(FL_COORDINATOR_KEYS)}"]
+    out = []
+    url = co["url"]
+    ok = isinstance(url, str) and url.isascii() and not HIDDEN.search(url) and not any(
+        ch.isspace() or ch in "\\@" for ch in url)
+    if ok:
+        u = urllib.parse.urlsplit(url)
+        try:
+            u.port
+        except ValueError:
+            ok = False
+        ok = ok and u.scheme == "https" and bool(u.hostname) and not u.query and not u.fragment \
+            and "?" not in url and "#" not in url
+    if not ok:
+        out.append("url is not a plain https URL (a host, no user, query or fragment)")
+    op = co["operator"]
+    if not (isinstance(op, str) and op.strip() and len(op.strip().encode()) <= 120 and not HIDDEN.search(op)):
+        out.append("operator is missing, too long or holds hidden characters")
+    a = co["operatorAddress"]
+    if not (isinstance(a, str) and ADDR.fullmatch(a)) or set(a[2:].lower()) == {"0"}:
+        out.append("operatorAddress is not an address")
     return out
 
 

@@ -21,6 +21,7 @@ import { createSlice } from "./createSlice";
 import { bridge } from "../../bridge";
 import { Unavailable } from "../../bridge/types";
 import type { HistoryMsg } from "../../bridge/lanes/l4";
+import { emitGroupActivity } from "../../surfaces/groups/groupActivity";
 import type { Group, GroupMember, GroupMessage, GroupRole } from "../../bridge/domains";
 
 export interface GroupsState {
@@ -135,6 +136,13 @@ function mergeIntoHistory(groupId: string, incoming: GroupMessage[], opts: { sea
     });
     appending.add(write);
     void write.finally(() => appending.delete(write));
+    // L4-WP20: a live message that mentions or answers me is activity (history read back is not).
+    // After the seal is on its way, and contained: activity can never cost a drained message.
+    try {
+      emitGroupActivity(groupId, fresh, prior, selfAddrCache ?? "");
+    } catch {
+      /* activity is best effort; the history above is what must not be lost */
+    }
   }
 }
 

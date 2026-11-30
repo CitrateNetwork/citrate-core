@@ -43,7 +43,8 @@ import { liveRoundsFor, roundsLine, RoundDraftCard, RoundEventCard, ROUNDS_NOT_L
 import { groupAlerts, type GroupAlert } from "./groupAlerts";
 import { timeLabel } from "./groupTimes";
 import { displayNameOf, nameAssertions } from "./groupNames";
-import { CreateGroupSheet, JoinInviteSheet, KINDS, ShareFileSheet } from "./GroupSheets";
+import { CreateGroupSheet, JoinInviteSheet, KINDS, ShareFileSheet, type SharePreset } from "./GroupSheets";
+import { setGroupActivityIdentity } from "./groupActivity";
 import { HicBadge } from "../../fl/primitives";
 import { handOffDraft } from "./roundDraftLink";
 import "./groups.css";
@@ -88,6 +89,10 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
   const st = groupsSlice.use();
   const [query, setQuery] = useState("");
   const [sheet, setSheet] = useState<"" | "create" | "join" | "share">("");
+  // L4-WP20: files dropped on the thread, and why a drop was not taken.
+  const [preset, setPreset] = useState<SharePreset[]>([]);
+  const [dropNote, setDropNote] = useState<string | null>(null);
+  const threadRef = useRef<HTMLElement>(null);
   const [draft, setDraft] = useState("");
   const [open, setOpen] = useState<Record<string, boolean>>({});
   const [replyTo, setReplyTo] = useState<string | null>(null);
@@ -121,6 +126,56 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
   const navRole = selected ? s.myGroups.find((g) => g.id === selected.id)?.myRole : null;
   const myRole = selected ? myRoleIn(navRole, st.roster, selected.owner, me) : null;
   const readOnly = myRole === "guest";
+  const takeDrop = (files: SharePreset[]) => {
+    if (!files.length || !selected) return;
+    if (readOnly) {
+      setDropNote("Read-only members cannot share files in this group.");
+      return;
+    }
+    setDropNote(null);
+    setPreset(files);
+    setSheet("share");
+  };
+
+  // L4-WP20: mentions of me become activity events (groupActivity.ts): who "me" is.
+  useEffect(() => {
+    const face = faces[me];
+    setGroupActivityIdentity({ me, handles: face ? [face.handle] : [] });
+  }, [me, faces]);
+
+  // L4-WP20: on the desktop the webview's drag and drop event carries the file paths. While the
+  // share sheet is open it takes drops itself; otherwise a drop on the window opens it prefilled.
+  useEffect(() => {
+    if (bridge.mode !== "tauri" || sheet === "share" || !selected) return;
+    let un: (() => void) | undefined;
+    let cancelled = false;
+    void (async () => {
+      try {
+        const { getCurrentWebview } = await import("@tauri-apps/api/webview");
+        const u = await getCurrentWebview().onDragDropEvent((event) => {
+          if (event.payload.type !== "drop") return;
+          // The event is window wide: only a drop over the thread opens this group's sheet.
+          const el = threadRef.current;
+          const at = event.payload.position;
+          if (el && at) {
+            const r = el.getBoundingClientRect();
+            const x = at.x / (window.devicePixelRatio || 1);
+            const y = at.y / (window.devicePixelRatio || 1);
+            if (x < r.left || x > r.right || y < r.top || y > r.bottom) return;
+          }
+          takeDrop(event.payload.paths.map((p) => ({ name: p.split(/[\\/]/).pop() || p, path: p })));
+        });
+        if (cancelled) u();
+        else un = u;
+      } catch {
+        /* drag and drop unavailable: the File button still opens the sheet */
+      }
+    })();
+    return () => {
+      cancelled = true;
+      if (un) un();
+    };
+  }, [sheet, selected?.id, readOnly]);
 
   useEffect(() => {
     void refreshGroups();
@@ -593,7 +648,19 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
         </main>
       ) : (
         <>
-          <main className="grp-thread" aria-labelledby="thread-h">
+          <main
+            ref={threadRef}
+            className="grp-thread"
+            aria-labelledby="thread-h"
+            onDragOver={(e) => e.preventDefault()}
+            onDrop={(e) => {
+              e.preventDefault();
+              // On the desktop the webview's drag and drop event takes the drop (it has the paths).
+              if (bridge.mode === "tauri") return;
+              const files = Array.from(e.dataTransfer?.files ?? []).map((f) => ({ name: f.name, path: null }));
+              takeDrop(files);
+            }}
+          >
             <div className="grp-thread-head">
               <h1 id="thread-h" className="grp-h1" style={{ fontSize: 20 }}>{gName}</h1>
               <span className="fl-chip">{kindLabel}</span>
@@ -641,6 +708,7 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
               <span className="grp-faint">{HERMES_DISCLOSURE}</span>
             </div>
             <div className="sr-only" role="status" data-testid="group-new-message-status">{announce}</div>
+            {dropNote && <p role="status" className="grp-note" data-testid="group-drop-note" style={{ padding: "0 22px" }}>{dropNote}</p>}
             {hermes.kind !== "idle" && (hermes.groupId === selected.id || (busyNote && hermes.kind !== "failed")) ? (
               <div className="grp-thread-status">
                 {hermes.kind === "running" && hermes.groupId === selected.id && <div role="status" className="grp-typing">Hermes is answering on your device.</div>}
@@ -749,7 +817,7 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
 
       {sheet === "create" && <CreateGroupSheet store={store} onClose={() => setSheet("")} />}
       {sheet === "join" && <JoinInviteSheet store={store} memberOf={st.groups.map((g) => g.id)} onClose={() => setSheet("")} />}
-      {sheet === "share" && selected && <ShareFileSheet store={store} groupId={selected.id} onClose={() => setSheet("")} />}
+      {sheet === "share" && selected && <ShareFileSheet store={store} groupId={selected.id} preset={preset} onClose={() => { setSheet(""); setPreset([]); }} />}
     </div>
   );
 }
