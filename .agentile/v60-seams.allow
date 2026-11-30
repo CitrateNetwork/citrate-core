@@ -225,3 +225,13 @@ l0-wp07g src/shell/launch/l6.ts
 l0-wp07g src/shell/launch/l7.ts
 l0-wp07g src/shell/launch/l8.ts
 l0-wp07g src/shell/launch/l9.ts
+
+# L0-WP10n: L7-WP12 (#1287, PQ pairing session) carried as an L0 seam with the K6 wallet-key row
+# (kit/src/wallet_tests.rs, L0's): fleet_pairing.rs .sign( 2 -> 3 must land with the third call.
+l0-wp10n src-tauri/src/fleet.rs
+l0-wp10n src-tauri/src/fleet_pairing.rs
+l0-wp10n src-tauri/src/fleet_pairing_tests.rs
+l0-wp10n src-tauri/src/fleet_tests.rs
+l0-wp10n src-tauri/src/net/mod.rs
+l0-wp10n src-tauri/src/net/pq_pair.rs
+l0-wp10n src-tauri/src/net/pq_pair_tests.rs

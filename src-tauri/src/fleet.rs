@@ -137,6 +137,12 @@ pub struct FleetDevice {
     /// The six-digit code both screens showed for this pairing (absent for older entries).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub code: Option<String>,
+    /// L7-WP05: the other machine's device address (its DeviceLink `device`, canonical), kept only
+    /// when its link code verified and was stored under this member ([`PairedLink::Added`]). It
+    /// is what names the machine's mesh PeerId later (`net::mesh_addr::device_peer_id`). Absent in
+    /// older rosters and for machines that are not linked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_address: Option<String>,
 }
 
 /// `fleet.json`.
@@ -192,6 +198,17 @@ pub fn save_roster(path: &Path, r: &RosterFile) -> Result<(), String> {
 }
 
 /// Insert or replace by id; keeps the newest [`MAX_DEVICES`].
+/// HUP-S8.1 + L7-WP05: what happened to the other machine's link code, recorded on its roster
+/// entry. The device address is kept only for a link that was verified and stored (`Added`);
+/// any other outcome leaves none, so an unverified code never names a machine.
+pub(crate) fn record_paired_link(dev: &mut FleetDevice, outcome: PairedLink, code: Option<&str>) {
+    dev.device_link = Some(outcome).filter(|r| *r != PairedLink::None);
+    dev.device_address = match outcome {
+        PairedLink::Added => code.and_then(crate::device_link::code_device_address),
+        _ => None,
+    };
+}
+
 pub fn upsert(r: &mut RosterFile, d: FleetDevice) {
     r.devices.retain(|x| x.id != d.id);
     r.devices.push(d);
@@ -424,28 +441,27 @@ fn answer(line: &str, bound_nonce: &str, peer_ip: Option<String>, ctx: &PairCtx)
         Ok(x) => x,
         Err(e) => return JoinReply::refuse(e),
     };
-    let device_link = match (&ctx.link_hook, req.device_link.as_deref()) {
-        (Some(hook), code) => Some(hook(code)).filter(|r| *r != PairedLink::None),
-        (None, _) => None,
+    let mut dev = FleetDevice {
+        id: req.device_id.clone(),
+        label: req.label.trim().to_string(),
+        tier: req.tier.clone(),
+        role: role_for(req.tier.as_deref()).to_string(),
+        addr: peer_ip,
+        paired_at: now_secs(),
+        via: PairVia::Issued,
+        device_link: None,
+        code: Some(confirmation_code(
+            &claim.nonce,
+            &claim.issuer_pub,
+            &req.device_id,
+        )),
+        device_address: None,
     };
-    upsert(
-        &mut roster,
-        FleetDevice {
-            id: req.device_id.clone(),
-            label: req.label.trim().to_string(),
-            tier: req.tier.clone(),
-            role: role_for(req.tier.as_deref()).to_string(),
-            addr: peer_ip,
-            paired_at: now_secs(),
-            via: PairVia::Issued,
-            device_link,
-            code: Some(confirmation_code(
-                &claim.nonce,
-                &claim.issuer_pub,
-                &req.device_id,
-            )),
-        },
-    );
+    if let Some(hook) = &ctx.link_hook {
+        let code = req.device_link.as_deref();
+        record_paired_link(&mut dev, hook(code), code);
+    }
+    upsert(&mut roster, dev);
     // The roster file lives beside the issuer's; keep its own id/label.
     roster.device_id = me.device_id.clone();
     let _ = save_roster(&ctx.roster_path, &roster);
@@ -630,6 +646,7 @@ pub fn join_link_with(
                         via: PairVia::Joined,
                         device_link: None,
                         code: Some(code),
+                        device_address: None,
                     },
                     peer_link_code,
                 });
@@ -806,9 +823,8 @@ pub(crate) fn spawn_pairing_listeners(
                 // Grace so the first link can be issued before the "none open" check.
                 std::thread::sleep(Duration::from_millis(300));
                 let iss = c.issuer.clone();
-                serve_pairing(listener, c, |now| {
-                    iss.lock().map(|i| i.outstanding(now) == 0).unwrap_or(true)
-                });
+                let done = a.clone();
+                serve_pairing(listener, c, |now| pairing_listener_done(&iss, &done, now));
                 a.store(false, Ordering::SeqCst);
                 n.fetch_sub(1, Ordering::SeqCst);
             });
@@ -819,6 +835,49 @@ pub(crate) fn spawn_pairing_listeners(
         out.push(Listening { addr, alive });
     }
     Ok(())
+}
+
+/// L7-WP03b: a pairing listener thread's stop check: stop once no link is outstanding. The
+/// listener is marked stopped (`alive` cleared) inside the same issuer lock that decided it, so a
+/// link issued under that lock ([`offer_on_running_server`]) never offers a listener that has
+/// already decided to stop: either the check ran first and the listener reads as stopped (its
+/// address is bound again), or the link was issued first and the check sees it outstanding.
+pub(crate) fn pairing_listener_done(
+    issuer: &Mutex<PairIssuer>,
+    alive: &AtomicBool,
+    now: u64,
+) -> bool {
+    let Ok(iss) = issuer.lock() else {
+        alive.store(false, Ordering::SeqCst);
+        return true;
+    };
+    let done = iss.outstanding(now) == 0;
+    if done {
+        alive.store(false, Ordering::SeqCst);
+    }
+    drop(iss);
+    done
+}
+
+/// L7-WP03b: on a running pairing server, the addresses a new link offers: listeners whose thread
+/// stopped are dropped, the addresses in `addrs` not listened on are bound and started, and the
+/// result is the listening addresses that are still this machine's, in `addrs` order.
+///
+/// `_held` is the issuer's lock guard, and the caller issues the link before releasing it: no
+/// listener can decide to stop between this choice and the issue ([`pairing_listener_done`]).
+pub(crate) fn offer_on_running_server(
+    _held: &PairIssuer,
+    listening: &mut Vec<Listening>,
+    live: &Arc<AtomicUsize>,
+    ctx: &Arc<PairCtx>,
+    addrs: &[IpAddr],
+    port: u16,
+) -> Result<Vec<SocketAddr>, String> {
+    let now_listening = prune_listening(listening);
+    if let Some(b) = rebind_pairing_listeners(&now_listening, addrs, port) {
+        spawn_pairing_listeners(b, live, ctx, listening)?;
+    }
+    Ok(live_pairing_addrs(&prune_listening(listening), addrs))
 }
 
 // ---- runtime state + commands ---------------------------------------------------------------
@@ -1134,18 +1193,28 @@ pub fn fleet_pair_create_sync(app: tauri::AppHandle) -> Result<PairOffer, String
         crate::fleet::net::private_links::PrivateLinkPolicy::ALL,
         &candidate_ips(primary_lan_ip(), &tailnet),
     );
+    // The machine may have been linked since the listener started.
+    if let Some(srv) = rt.server.as_ref() {
+        if let Ok(mut g) = srv.ctx.me.lock() {
+            g.link_code = link_code.clone();
+        }
+    }
+    // L7-WP03b: the issuer lock is held from choosing the offered addresses until the link is
+    // issued, so no listener can stop in between (see `pairing_listener_done`).
+    let mut iss = issuer
+        .lock()
+        .map_err(|_| "pairing state unavailable".to_string())?;
     let (bound, fallback) = match rt.server.as_mut() {
         Some(srv) if srv.live.load(Ordering::SeqCst) > 0 => {
-            // The machine may have been linked since the listener started.
-            if let Ok(mut g) = srv.ctx.me.lock() {
-                g.link_code = link_code.clone();
-            }
             // A listener whose thread stopped is dropped, so its address is bound again here.
-            let listening = prune_listening(&mut srv.listening);
-            if let Some(b) = rebind_pairing_listeners(&listening, &addrs, PAIRING_PORT) {
-                spawn_pairing_listeners(b, &srv.live, &srv.ctx, &mut srv.listening)?;
-            }
-            let offered = live_pairing_addrs(&prune_listening(&mut srv.listening), &addrs);
+            let offered = offer_on_running_server(
+                &iss,
+                &mut srv.listening,
+                &srv.live,
+                &srv.ctx,
+                &addrs,
+                PAIRING_PORT,
+            )?;
             let fallback = offered.iter().any(|a| a.port() != PAIRING_PORT);
             srv.advert_port = offered.first().map(|a| a.port()).unwrap_or(0);
             (offered, fallback)
@@ -1192,14 +1261,12 @@ pub fn fleet_pair_create_sync(app: tauri::AppHandle) -> Result<PairOffer, String
         );
     }
     let (claim, link, persistent, unrecorded) = {
-        let mut iss = issuer
-            .lock()
-            .map_err(|_| "pairing state unavailable".to_string())?;
         let (claim, link) = iss
             .issue(&me.label, me.tier.as_deref(), hints.clone(), now_secs())
             .map_err(|e| e.message().to_string())?;
         (claim, link, iss.persistent(), iss.last_issue_unrecorded())
     };
+    drop(iss);
     if let Some(kind) = unrecorded {
         eprintln!("[fleet] pairing ledger: the new link could not be saved ({kind}); it may not survive a restart");
     }
@@ -1367,7 +1434,7 @@ pub fn fleet_pair_join_sync(app: tauri::AppHandle, link: String) -> Result<JoinR
     let res = res.map(|mut o| {
         // HUP-S8.1: the issuer's link (if it is one of this member's devices) is verified + stored.
         let r = crate::device_link::store_paired_code(&app, o.peer_link_code.as_deref());
-        o.device.device_link = Some(r).filter(|r| *r != PairedLink::None);
+        record_paired_link(&mut o.device, r, o.peer_link_code.as_deref());
         o
     });
     if let Ok(o) = &res {

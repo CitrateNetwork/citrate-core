@@ -3,7 +3,7 @@
 // L0-WP12: copy and claim lint for v60 (scripts/cx-copy-lint.sh with scripts/cx-copy-strings.mjs).
 // Each case builds a small repo in a temp dir and runs the lint with --root on it. The banned words
 // are assembled from parts so this file never carries them whole.
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -19,6 +19,10 @@ const W = {
   pq: ["quantum", "-safe"].join(""),
   money: ["earn", "SALT", "by", "storing"].join(" "),
 };
+
+// Every case spawns the bash lint one to five times; under load that passes vitest's 5 s default
+// and ejected unrelated merge-queue groups (2026-11-30), so the whole file gets 60 s per test.
+vi.setConfig({ testTimeout: 60_000 });
 
 const dirs = [];
 afterEach(() => {
