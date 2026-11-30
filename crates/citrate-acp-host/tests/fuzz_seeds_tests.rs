@@ -10,7 +10,9 @@ use citrate_acp_host::permission::{outcome, Verdict};
 use std::path::Path;
 
 fn seeds(target: &str) -> Vec<(String, Vec<u8>)> {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("fuzz/corpus").join(target);
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("fuzz/corpus")
+        .join(target);
     let mut out: Vec<(String, Vec<u8>)> = std::fs::read_dir(&dir)
         .unwrap_or_else(|e| panic!("read {}: {e}", dir.display()))
         .map(|e| {
@@ -61,7 +63,10 @@ fn an_allow_is_once_and_a_deny_prefers_reject_once() {
     let deny = outcome(&Verdict::Deny("no".into()), &opts);
     assert_eq!(deny["optionId"], "no");
     let only_always = vec![("always".to_string(), "allow_always".to_string())];
-    assert_eq!(outcome(&Verdict::Allow("ok".into()), &only_always)["outcome"], "cancelled");
+    assert_eq!(
+        outcome(&Verdict::Allow("ok".into()), &only_always)["outcome"],
+        "cancelled"
+    );
 }
 
 #[test]
@@ -74,6 +79,9 @@ fn the_event_log_stays_bounded_and_in_order() {
     let (evs, last) = log.after(0, std::time::Duration::ZERO);
     assert_eq!(evs.len(), EVENT_CAP, "older events fall off");
     assert_eq!(last, (EVENT_CAP + 50) as u64);
-    assert!(evs.windows(2).all(|w| w[1].seq == w[0].seq + 1), "contiguous seq");
+    assert!(
+        evs.windows(2).all(|w| w[1].seq == w[0].seq + 1),
+        "contiguous seq"
+    );
     assert_eq!(evs[0].seq, 51);
 }

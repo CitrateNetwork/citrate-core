@@ -1,0 +1,43 @@
+# L1-WP23a (planset v060, lanes/L1_AGENT_RUNTIME.md WP23): cargo-fuzz targets for the ACP host's
+# untrusted-input parsers. Its own workspace (not a member of the root one), so `cargo test
+# --workspace` never builds libfuzzer; the same properties run over the seed corpus in
+# tests/fuzz_seeds_tests.rs. Run: `cargo +nightly fuzz run <target> fuzz/corpus/<target>`.
+[package]
+name = "citrate-acp-host-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+license = "BUSL-1.1"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+citrate-acp-host = { path = ".." }
+agent-client-protocol = "=5.6.1"
+serde_json = "1"
+
+[workspace]
+members = ["."]
+
+[[bin]]
+name = "permission_request"
+path = "fuzz_targets/permission_request.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "session_update"
+path = "fuzz_targets/session_update.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "jsonrpc_frame"
+path = "fuzz_targets/jsonrpc_frame.rs"
+test = false
+doc = false
+bench = false
