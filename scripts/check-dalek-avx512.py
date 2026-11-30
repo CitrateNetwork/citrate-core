@@ -891,6 +891,12 @@ def self_test() -> None:
         ("x23 a quoted command substitution", ex, fuzz_wf + '          "$(command -v cargo)" build\n', no_dalek, "named by"),
         ("x24 cargo-fuzz run directly", ex, fuzz_wf + "          cargo-fuzz build -O\n", no_dalek, "cargo-fuzz"),
         ("x25 env -S", ex, fuzz_wf + "          env -S 'cargo build'\n", no_dalek, "env -S"),
+        # Review R2 (#1349 @128e40cd): a toolchain action whose input is not named toolchain: (it
+        # would set the nightly as the default after the stable step). Only the three actions the
+        # workflow needs are allowed.
+        ("x26 another toolchain action", ex,
+         fuzz_wf.replace('      - run: cargo "+$STABLE"', "      - uses: actions-rust-lang/setup-rust-toolchain@0000000000000000000000000000000000000000\n        with:\n          rust-toolchain: ${{ env.NIGHTLY }}\n" + '      - run: cargo "+$STABLE"', 1),
+         no_dalek, "only actions/checkout"),
     ]
     for name, path, text, lock_text, needle in exemption_cases:
         with tempfile.TemporaryDirectory() as d:
