@@ -145,3 +145,46 @@ fn an_answer_without_the_links_secret_is_not_authentic() {
         Some(PqPairError::NotAuthentic)
     );
 }
+
+// L7-WP12c: the link's pairing secret is in the session key schedule (citrate-pqc
+// `LinkAuth::PairingSecret`, pqc#12), not only in the signed transcript. Red on citrate-pqc
+// 2091bc9a, whose keys do not take it.
+
+#[test]
+fn a_session_keyed_with_another_pairing_secret_cannot_open_a_frame() {
+    // The signature check is bypassed on purpose: this pins the key schedule alone, so a side
+    // that got past authentication without the link's secret still reads nothing.
+    let iss = issuer();
+    let (hs, msg1, line) = start(NONCE).expect("start");
+    let hello = parse_hello(&line).expect("v2").expect("hello");
+    let (answer, mut issuer_side) =
+        respond(&hello, &iss.public_hex(), &K, |t| iss.sign_transcript(t)).expect("respond");
+    let mut joiner_side = finish(
+        hs,
+        NONCE,
+        &iss.public_hex(),
+        &[0x5b; 32],
+        &msg1,
+        &answer,
+        |_, _| true,
+    )
+    .expect("finish (signature not checked here)");
+    let down = seal_line(&mut issuer_side, b"join reply").expect("seal");
+    assert!(
+        open_line(&mut joiner_side, &down).is_err(),
+        "a session without the link's pairing secret must not read the issuer's frames"
+    );
+    let up = seal_line(&mut joiner_side, b"join request").expect("seal");
+    assert!(open_line(&mut issuer_side, &up).is_err());
+}
+
+#[test]
+fn an_all_zero_pairing_secret_is_refused() {
+    let iss = issuer();
+    let (_hs, _msg1, line) = start(NONCE).expect("start");
+    let hello = parse_hello(&line).expect("v2").expect("hello");
+    assert!(matches!(
+        respond(&hello, &iss.public_hex(), &[0u8; 32], |t| iss.sign_transcript(t)),
+        Err(PqPairError::Crypto(_))
+    ));
+}
