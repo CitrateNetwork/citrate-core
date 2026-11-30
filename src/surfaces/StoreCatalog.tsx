@@ -28,7 +28,15 @@ import {
   startInstalledDaemon,
   type StoreSheet,
 } from "../shell/slices/store";
-import type { StoreCatalogView, StoreInstalled, StoreListing, StoreRefusal, StoreBudget, StorePermission } from "../bridge/domains";
+import type {
+  StoreCatalogView,
+  StoreInstalled,
+  StoreListing,
+  StoreListingKind,
+  StoreRefusal,
+  StoreBudget,
+  StorePermission,
+} from "../bridge/domains";
 
 export const KIND_LABEL: Record<string, string> = {
   app: "App",
@@ -108,7 +116,7 @@ export const REFUSAL_TITLE: Record<string, string> = {
 };
 
 export function humanSize(n: number): string {
-  if (!Number.isFinite(n) || n <= 0) return "—";
+  if (!Number.isFinite(n) || n <= 0) return "size not stated";
   if (n >= 1e9) return `${(n / 1e9).toFixed(1)} GB`;
   if (n >= 1e6) return `${(n / 1e6).toFixed(1)} MB`;
   if (n >= 1e3) return `${Math.round(n / 1e3)} KB`;
@@ -392,14 +400,16 @@ export function InstalledList({
   );
 }
 
-/** The Store's signed-catalog tab: list → listing page → install sheet. */
-export function StoreCatalog() {
+/** The Store's signed-catalog tab: list → listing page → install sheet. `kinds` narrows the
+ *  listings and installs shown (the Marketplace Models and Apps tabs, L6-WP11a); unset shows all. */
+export function StoreCatalog({ kinds }: { kinds?: readonly StoreListingKind[] } = {}) {
   const st = storeSlice.use();
   useEffect(() => {
     void refreshStore();
   }, []);
   const view = st.catalog;
-  const listings = view?.state === "ready" ? view.listings : [];
+  const shown = (k: StoreListingKind) => !kinds || kinds.includes(k);
+  const listings = view?.state === "ready" ? view.listings.filter((l) => shown(l.kind)) : [];
   const open = st.openId ? listings.find((l) => l.id === st.openId) ?? null : null;
   const sheetListing = st.sheet ? listings.find((l) => l.id === st.sheet?.listingId) ?? null : null;
 
@@ -432,13 +442,13 @@ export function StoreCatalog() {
               </div>
             )}
             <span className="mono" style={{ fontSize: 10, color: "var(--tx-3)" }}>
-              signed catalog · sequence {view.sequence ?? "—"} · key {view.keyFingerprint ?? "—"}
+              signed catalog · sequence {view.sequence ?? "none"} · key {view.keyFingerprint ?? "none"}
             </span>
           </>
         )
       )}
       <InstalledList
-        items={st.installed}
+        items={st.installed.filter((i) => shown(i.kind))}
         removing={st.removing}
         installingId={st.sheet && (st.sheet.phase === "installing" || st.sheet.phase === "staging") ? st.sheet.listingId : null}
       />

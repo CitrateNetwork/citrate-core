@@ -7,12 +7,23 @@ import { Unavailable } from "../types";
 
 const WHY = "webhook endpoints are saved by the desktop app, with their secrets in its keychain";
 const SEARCH_WHY = "registry search runs in the desktop app, through its checked network client";
+const CATALOG_WHY = "the MCP catalog is read by the desktop app, which checks its pinned and signed sources";
+const SIGNIN_WHY = "agent sign-in records live in the desktop app, beside the agents it runs";
 
 export function simMcpCatalog(_host: SimHost): McpCatalogDomain {
   const no = (op: string) => async (): Promise<never> => {
     throw new Unavailable("mcpCatalog", op, WHY);
   };
+  const signin = (op: string) => async (): Promise<never> => {
+    throw new Unavailable("mcpCatalog", op, SIGNIN_WHY);
+  };
   return {
+    mcpCatalogList: async (): Promise<never> => {
+      throw new Unavailable("mcpCatalog", "mcpCatalogList", CATALOG_WHY);
+    },
+    agentSigninList: signin("agentSigninList"),
+    agentSigninStart: signin("agentSigninStart"),
+    agentSigninRemove: signin("agentSigninRemove"),
     registrySearch: async (): Promise<never> => {
       throw new Unavailable("mcpCatalog", "registrySearch", SEARCH_WHY);
     },

@@ -56,6 +56,25 @@ fa9e1f6c0109aa2507a09d97d02aad84774d5b2ba6d3199f7af7e0fba4c6eaee  bge-base-en-v1
 # same way in a new tree of the same build root, uploaded under this new name (owner-approved, nothing
 # overwritten) and verified by download. The f68d041c asset stays on runtime-deps, no longer staged.
 15c31bb08ea12cdcd2033f28ccf8fb9426756fe2ebc21ee6ab3199a9849bcf70  hermes-aarch64-apple-darwin-aa12b10ee996
+# 2026-11-29 (L0-WP01s, runtime #117, core #1006): hermes moves to citrate-agent-runtime 7b8d06ff. Owner
+# decision 2026-11-29: the macOS sidecar is built and fingerprinted on GitHub-hosted macOS (no release-Mac
+# step): .github/workflows/sidecar-pins.yml run 46314051945 (macos-15, Xcode 16.4, rustc 1.96.0, --locked,
+# strip -x), two clean builds with the same bytes (as the earlier run 46310921985); its PROVENANCE record is
+# pinned next to it. The aa12b10e assets (macOS, Linux, Windows) stay on runtime-deps, no longer staged.
+f141a7089396648e3c72e751580cce6e854f652984603efa9dc915bc8b945cc4  hermes-aarch64-apple-darwin-7b8d06ffa7c9
+a35033fe5cd0e88dfc864ae52f02da5fd8353042f269acc3ba8b7fbc029ed3cc  hermes-aarch64-apple-darwin-7b8d06ffa7c9.PROVENANCE.txt
+# 2026-11-29 (L0-WP01s, the same owner decision): hermes 7b8d06ff for Linux aarch64, built and fingerprinted on GitHub-
+# hosted ubuntu-24.04-arm (image ubuntu24-arm64/20261122.193.1, glibc 2.39, as release.yml's dry run) by
+# .github/workflows/sidecar-pins.yml run 46314051945, two clean builds with the same bytes; its PROVENANCE record is pinned
+# next to it. Upload to runtime-deps under this new name: owner-approved step, verified by download.
+25cc608cee2315ab7dc51d12087db1cdcf60da5c9f96b8e6dd227d5a3f5e7e9a  hermes-aarch64-unknown-linux-gnu-7b8d06ffa7c9
+15e60f06a87e085b8ad0f58024779ff3833c9a541464b52adb07dc44a4a0b3ce  hermes-aarch64-unknown-linux-gnu-7b8d06ffa7c9.PROVENANCE.txt
+# 2026-11-29 (L0-WP01s, the same owner decision): hermes 7b8d06ff for Linux x86_64, built and fingerprinted on GitHub-
+# hosted ubuntu-22.04 (image ubuntu22/20261122.372.1, glibc 2.35; highest symbol GLIBC_2.34) by the same run
+# 46314051945, two clean builds with the same bytes. A fixed asset (the bytes embed the runner's build root): the
+# x86_64 Linux release stages it from runtime-deps (docs/RELEASE_LINUX.md section 2), it does not rebuild it.
+40f23b24bace4a5a32b01df8799d1736f985c6bff5400f1b883ce46e77de23d7  hermes-x86_64-unknown-linux-gnu-7b8d06ffa7c9
+5d33f9a0a1e1ad59357dbb2e2947b213de1a6a8e30a079f42fd220edbe2cd15c  hermes-x86_64-unknown-linux-gnu-7b8d06ffa7c9.PROVENANCE.txt
 # 2026-11-08 Linux aarch64 (release.yml release-linux-aarch64, ubuntu-24.04-arm): the bytes 0.5.2
 # shipped for aarch64-unknown-linux-gnu, moved here from inline sha256s in release/components.json
 # (same digests) so release.yml stages them from runtime-deps as it does the macOS ones. Built by the
