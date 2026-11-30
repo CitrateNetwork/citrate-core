@@ -102,14 +102,30 @@ function decodeAnsiC(s) {
   });
   return s.replace(/\$'((?:[^'\\]|\\.)*)'/g, (_, b) => `'${one(b).replace(/'/g, "")}'`).replace(/\$"/g, '"');
 }
-// Every word a brace expansion makes ({cargo,} -> cargo, ""), nested and in sequence; a word with no
-// comma group is itself. Capped, so a pathological word cannot blow up (it is then refused).
-function braceWords(w, cap = 64) {
-  const m = /\{([^{}]*,[^{}]*)\}/.exec(w);
-  if (!m) return [w];
+// Every word a brace expansion makes ({cargo,} -> cargo, ""; {c..c}argo -> cargo), nested and in
+// sequence; a word with no comma group or sequence is itself. Capped, so a pathological word cannot
+// blow up (it is then refused).
+const BRACE = /\{([^{}]*,[^{}]*)\}|\{(-?\d+|[A-Za-z])\.\.(-?\d+|[A-Za-z])(?:\.\.(-?\d+))?\}/;
+function seqItems(a, b, step) {
+  const by = Math.abs(Number(step) || 1) || 1;
+  const num = /^-?\d+$/.test(a) && /^-?\d+$/.test(b);
+  if (!num && (a.length !== 1 || b.length !== 1 || /\d/.test(a + b))) return null;
+  const [x, y] = num ? [Number(a), Number(b)] : [a.charCodeAt(0), b.charCodeAt(0)];
+  if (Math.abs(y - x) / by > 256) return null;
   const out = [];
-  for (const alt of m[1].split(",")) {
-    for (const x of braceWords(w.slice(0, m.index) + alt + w.slice(m.index + m[0].length), cap)) {
+  for (let v = x; x <= y ? v <= y : v >= y; v += x <= y ? by : -by) out.push(num ? String(v) : String.fromCharCode(v));
+  return out;
+}
+function braceWords(w, cap = 64) {
+  const m = BRACE.exec(w);
+  if (!m) return [w];
+  const alts = m[1] !== undefined ? m[1].split(",") : seqItems(m[2], m[3], m[4]);
+  if (alts === null) return null;
+  const out = [];
+  for (const alt of alts) {
+    const sub = braceWords(w.slice(0, m.index) + alt + w.slice(m.index + m[0].length), cap);
+    if (sub === null) return null;
+    for (const x of sub) {
       out.push(x);
       if (out.length > cap) return null;
     }
@@ -277,6 +293,8 @@ export function cargoFindings(files) {
       // A message (echo, printf, Write-Host/Output) names commands without running them, unless the
       // line pipes it into a shell or eval (review: `echo "cargo build" | bash`).
       const runsText = /\|\s*(?:sudo\s+)?(?:ba|z|da)?sh\b|\|\s*(?:pwsh|iex|Invoke-Expression)\b|\beval\b/i.test(cmd);
+      // Text a shell will run is read as the shell will see it: printf %b / echo -e escapes decoded.
+      if (runsText) cmd = cmd.replace(/\\x([0-9a-fA-F]{1,2})|\\0?([0-7]{1,3})/g, (_, h, o) => String.fromCharCode(h ? parseInt(h, 16) : parseInt(o, 8) & 0xff));
       // A script that edits files in place, or any python on a line naming the lock (review round 4).
       if (/\bCargo\.lock\b/.test(cmd) && (/\bperl\b[^;&|\n]*\s-\w*i/.test(cmd) || /\bpython(?:\d(?:\.\d+)?)?\b/.test(cmd))) add("writes or removes Cargo.lock (a build after it is not the committed lock)");
       if (/[^-]>\s*\S*Cargo\.lock\b/.test(cmd)) add("writes or removes Cargo.lock (a build after it is not the committed lock)");
@@ -294,8 +312,8 @@ export function cargoFindings(files) {
         // A brace expansion that makes a cargo or tauri word (`{cargo,} build`, `{c,}argo`) builds the
         // command at expansion time, out of sight of the checks below (review round 5): refused.
         for (const t of tokens) {
-          const words = /\{[^{}]*,[^{}]*\}/.test(t) ? braceWords(t) : [t];
-          if (words === null || (words.length > 1 && words.some((x) => CARGO_WORD.test(x) || TAURI_WORD.test(x)))) {
+          const words = BRACE.test(t) ? braceWords(t) : [t];
+          if (words === null || (BRACE.test(t) && words.some((x) => CARGO_WORD.test(x) || TAURI_WORD.test(x)))) {
             add("a brace expansion makes the cargo or tauri command word (the command cannot be judged)");
             break;
           }
