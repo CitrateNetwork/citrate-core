@@ -311,6 +311,93 @@ pub struct ServerInput {
     /// The entry being edited (absent = a new entry).
     #[serde(default)]
     pub previous_name: Option<String>,
+    /// L6-WP10: the sign-in this http server uses (a Marketplace install sets it). Absent keeps
+    /// the edited entry's reference, as an absent env value keeps the stored value, so the
+    /// editor, which never sends it, cannot drop it.
+    #[serde(default)]
+    pub auth: Option<AuthRef>,
+}
+
+/// L6-WP10: which connection signs in to a remote server: `{ connectorId, resource }`, naming the
+/// custody vault slot `connection-mcp-<connectorId>` (`mcp_auth::store`) and the server URL the
+/// reference was made for. A reference only; no token is ever stored here.
+///
+/// L6-WP10c: the reference is bound to that URL. [`sign_in_for`] hands the gateway a connection
+/// only while the server's URL is still `resource`, so a reference made for one server is never
+/// used against another (the token record is bound to its resource too: two checks, not one).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AuthRef {
+    pub connector_id: String,
+    /// The canonical form (`mcp_auth::discovery::canonical_key`) of the server URL this reference
+    /// was made for. Empty in an entry written before the field: such a reference serves nothing.
+    #[serde(default)]
+    pub resource: String,
+}
+
+/// The canonical form of an http server URL, the form [`AuthRef::resource`] holds; `None` for a
+/// URL that does not parse.
+fn canonical_server_url(raw: &str) -> Option<String> {
+    url::Url::parse(raw.trim())
+        .ok()
+        .map(|u| crate::connections::mcp_auth::discovery::canonical_key(&u))
+}
+
+impl AuthRef {
+    /// A reference for connection `connector_id` bound to the server at `url`; `None` when the id
+    /// is not a valid connection id or the URL does not parse.
+    pub fn for_url(connector_id: &str, url: &str) -> Option<AuthRef> {
+        if !crate::connections::mcp_auth::store::valid_connector_id(connector_id) {
+            return None;
+        }
+        Some(AuthRef {
+            connector_id: connector_id.to_string(),
+            resource: canonical_server_url(url)?,
+        })
+    }
+
+    /// Whether this reference was made for the server at `url`.
+    pub fn serves(&self, url: &str) -> bool {
+        !self.resource.is_empty() && canonical_server_url(url).as_deref() == Some(&self.resource)
+    }
+}
+
+/// L6-WP10c: the connection the gateway signs in to `s` with, and the URL to ask the token source
+/// for (`ConnectorTokenSource::bearer_for(id, &url)`). `None` unless `s` is an http server whose
+/// sign-in reference was made for its current URL. The gateway reads this, never `s.auth` itself.
+pub fn sign_in_for(s: &StoredServer) -> Option<(&str, url::Url)> {
+    let a = s.auth.as_ref()?;
+    let raw = s.url.as_deref().filter(|_| s.transport == "http")?;
+    if !a.serves(raw) {
+        return None;
+    }
+    let resource = url::Url::parse(&a.resource).ok()?;
+    Some((a.connector_id.as_str(), resource))
+}
+
+/// Why a server with a sign-in reference cannot be checked yet: the dry-run probe would need its
+/// upstream sign-in, which only L1's agent gateway can add. It stays "needs review" until then.
+pub const GATEWAY_CHECK_NEEDED: &str =
+    "Needs review: the check needs the agent gateway, which signs in to this server for the check and is not built yet";
+
+/// L6-WP10c: why a server whose sign-in reference names another URL (a file changed by hand, or
+/// a reference from before the URL was recorded) cannot be checked or enabled.
+pub const SIGN_IN_FOR_ANOTHER_URL: &str =
+    "Needs review: its sign-in was made for another server address; remove it and add it again";
+
+/// L6-WP10: why `s` cannot be checked (so cannot be enabled) in this version, if it cannot.
+pub fn review_blocked(s: &StoredServer) -> Option<&'static str> {
+    s.auth.as_ref()?;
+    Some(if sign_in_for(s).is_some() {
+        GATEWAY_CHECK_NEEDED
+    } else {
+        SIGN_IN_FOR_ANOTHER_URL
+    })
+}
+
+/// Whether `name` is kept for a built-in server (the Marketplace picks another name).
+pub(crate) fn is_reserved_name(name: &str) -> bool {
+    RESERVED_SERVER_NAMES.contains(&name)
 }
 
 /// Env values as versions before RC52 stored them: in plain text in the registry file. Read only
@@ -367,6 +454,10 @@ pub struct StoredServer {
     /// The fingerprint of the entry as it was when the member enabled it after a review.
     #[serde(default)]
     pub reviewed: Option<String>,
+    /// L6-WP10: the sign-in reference (http only). Not written when absent, so an entry saved
+    /// before it existed keeps its exact bytes and fingerprint.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth: Option<AuthRef>,
 }
 
 /// The registry file.
@@ -617,6 +708,9 @@ pub fn validate_input(i: &ServerInput) -> Result<(), Vec<FieldError>> {
     }
     match i.transport.as_str() {
         "stdio" => {
+            if i.auth.is_some() {
+                errs.push(ferr("auth", "a sign-in reference is for http servers"));
+            }
             if has_text(&i.url) {
                 errs.push(ferr("url", "a URL is for http servers"));
             }
@@ -692,6 +786,13 @@ pub fn validate_input(i: &ServerInput) -> Result<(), Vec<FieldError>> {
             }
         }
         "http" => {
+            if let Some(a) = &i.auth {
+                if !crate::connections::mcp_auth::store::valid_connector_id(&a.connector_id) {
+                    errs.push(ferr("auth", "the connection id is not valid"));
+                } else if !i.url.as_deref().is_some_and(|u| a.serves(u)) {
+                    errs.push(ferr("auth", "the sign-in was made for another server URL"));
+                }
+            }
             if has_text(&i.command) {
                 errs.push(ferr("command", "a command is for stdio servers"));
             }
@@ -732,8 +833,11 @@ pub fn validate_input(i: &ServerInput) -> Result<(), Vec<FieldError>> {
 /// SHA-256 over everything that decides what runs: name, transport, command, args, cwd, URL, env
 /// (names and keychain references), and the write-tools switch. A reference names one immutable
 /// keychain item, so a new value is a new fingerprint. Stored on disk only.
+///
+/// L6-WP10: a sign-in reference is covered too, but only when present, so every entry saved
+/// without one hashes exactly as before (pinned in `lanes/l0/canonical_json_tests.rs`).
 pub fn fingerprint(s: &StoredServer) -> String {
-    let material = serde_json::json!({
+    let mut material = serde_json::json!({
         "name": s.name,
         "transport": s.transport,
         "command": s.command,
@@ -743,6 +847,12 @@ pub fn fingerprint(s: &StoredServer) -> String {
         "env_refs": s.env_refs,
         "allow_write_tools": s.allow_write_tools,
     });
+    if let (Some(a), Some(m)) = (&s.auth, material.as_object_mut()) {
+        m.insert(
+            "auth".into(),
+            serde_json::json!({ "connectorId": a.connector_id, "resource": a.resource }),
+        );
+    }
     // Sorted keys, as every stored `reviewed` value was hashed (crate::lanes::l0::canonical_json).
     hex::encode(Sha256::digest(
         crate::lanes::l0::canonical_json::to_string(&material).as_bytes(),
@@ -921,6 +1031,17 @@ pub fn apply_save(
             }
         }
     }
+    // An edit without a reference keeps the entry's, but only while the URL is the one it was
+    // made for: a new URL is another server and signs in on its own (L6-WP10c).
+    let auth = if stdio {
+        None
+    } else {
+        input.auth.or_else(|| {
+            prev.as_ref()
+                .and_then(|p| p.auth.clone())
+                .filter(|a| input.url.as_deref().is_some_and(|u| a.serves(u)))
+        })
+    };
     let mut next = StoredServer {
         name: input.name,
         transport: input.transport,
@@ -937,6 +1058,7 @@ pub fn apply_save(
         allow_write_tools: input.allow_write_tools,
         enabled: false,
         reviewed: None,
+        auth,
     };
     if let Some(p) = &prev {
         // Keep the review only when nothing that runs has changed.
@@ -1005,7 +1127,9 @@ impl ReviewGate {
     /// Record a probe of `s`. Only a successful probe whose every tool is untrusted counts; any
     /// other result clears an earlier one.
     pub fn record(&mut self, s: &StoredServer, r: &ProbeReport) {
-        let good = r.ok && r.tools.iter().all(|t| t.trust == "untrusted");
+        // A server that signs in is checked only through the agent gateway (L6-WP10).
+        let good =
+            review_blocked(s).is_none() && r.ok && r.tools.iter().all(|t| t.trust == "untrusted");
         if good {
             self.probed.insert(s.name.clone(), fingerprint(s));
         } else {
@@ -1484,6 +1608,16 @@ fn store(app: &tauri::AppHandle) -> Result<McpStore, String> {
     Ok(os_store(hermes_dir(app)?))
 }
 
+/// L6-WP10: run `f` on this app's store under the lock every command here holds, so a
+/// Marketplace install never races an edit, a review or an enable.
+pub(crate) fn with_store<T>(
+    app: &tauri::AppHandle,
+    f: impl FnOnce(&McpStore) -> Result<T, String>,
+) -> Result<T, String> {
+    let _g = gate().lock().unwrap_or_else(|e| e.into_inner());
+    f(&store(app)?)
+}
+
 /// At app start: remove spawn-time files an earlier run left (they hold env values), then, off the
 /// main thread, move any plain-text values an older version stored into the keychain. Without a
 /// registry file this touches nothing (no keychain access).
@@ -1523,10 +1657,30 @@ pub async fn mcp_server_save(
     crate::blocking::off_main(move || mcp_server_save_sync(&app, input)).await
 }
 
+/// L6-WP10c: the editor command never attaches a sign-in. Only a Marketplace install
+/// (`mcp_catalog::install`, through [`apply_save`]) sets one, so no caller of `mcp_server_save`
+/// can point an existing connection's reference at a server of its choosing. An edit without one
+/// keeps the entry's own while its URL is unchanged ([`apply_save`]).
+pub(crate) fn editor_input_problem(input: &ServerInput) -> Option<Vec<FieldError>> {
+    input.auth.as_ref().map(|_| {
+        vec![ferr(
+            "auth",
+            "a sign-in is set only by installing the server from the Marketplace",
+        )]
+    })
+}
+
 fn mcp_server_save_sync(app: &tauri::AppHandle, input: ServerInput) -> Result<SaveResult, String> {
     let mut g = gate().lock().unwrap_or_else(|e| e.into_inner());
     let st = store(app)?;
     let mut reg = st.load()?;
+    if let Some(errors) = editor_input_problem(&input) {
+        return Ok(SaveResult {
+            ok: false,
+            errors,
+            servers: views(&reg),
+        });
+    }
     let renamed_from = input.previous_name.clone().filter(|p| p != &input.name);
     match apply_save(&mut reg, input, st.secrets()) {
         Ok(effects) => {
@@ -1604,6 +1758,9 @@ fn mcp_server_review_sync(app: &tauri::AppHandle, name: &str) -> Result<ReviewRe
             .find(|s| s.name == name)
             .ok_or_else(|| "no such server".to_string())?
     };
+    if let Some(why) = review_blocked(&entry) {
+        return Err(why.into());
+    }
     let mgr = crate::hermes::manager_for(app)?;
     if !mgr.is_running() {
         return Err(NOT_RUNNING.into());

@@ -17,6 +17,7 @@
 // =====================================================================
 import { useEffect } from "react";
 import { ModalDialog } from "../shell/ModalDialog";
+import { bridge } from "../bridge";
 import {
   storeSlice,
   refreshStore,
@@ -192,7 +193,7 @@ export function ListingCard({ l, onOpen }: { l: StoreListing; onOpen: () => void
         {l.firstParty ? " · first-party" : ""} · {humanSize(l.sizeBytes)}
       </span>
       <span className="mono" style={{ fontSize: 10.5, color: l.locked ? "var(--warn)" : "var(--tx-3)" }}>
-        {l.installed ? "installed" : l.locked ? l.lockReason : l.installable ? "signature verified · installs paused" : l.installNote}
+        {l.installed ? "installed" : l.locked ? l.lockReason : l.installable ? "signature verified · installs paused" : l.download ? "signature verified · download" : l.installNote}
       </span>
     </button>
   );
@@ -235,6 +236,24 @@ export function ListingPage({
             <span style={{ fontSize: 12.5, flex: 1 }}>Installed · {INSTALLED_STATE_TEXT[installed.state] ?? installed.state}</span>
           ) : l.locked ? (
             <span style={{ fontSize: 12.5, color: "var(--warn)", flex: 1 }}>{l.lockReason}</span>
+          ) : l.download ? (
+            <>
+              <span style={{ fontSize: 12, color: "var(--tx-3)", flex: 1, wordBreak: "break-all" }}>
+                Downloads from its own page. Check the file's SHA-256 is {l.download.sha256} before you open it.
+              </span>
+              <a
+                className="btn btn-primary btn-sm"
+                href={l.download.url}
+                target="_blank"
+                rel="noreferrer"
+                onClick={(e) => {
+                  e.preventDefault();
+                  void bridge.shell.openExternal(l.download!.url).catch(() => undefined);
+                }}
+              >
+                Download
+              </a>
+            </>
           ) : !l.installable ? (
             <span style={{ fontSize: 12.5, color: "var(--tx-3)", flex: 1 }}>{l.installNote}</span>
           ) : (
