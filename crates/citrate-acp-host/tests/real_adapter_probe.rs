@@ -42,8 +42,8 @@ fn vendor_shape(s: &str) -> bool {
     )
 }
 
-/// Credential shapes looked for afterwards in every frame and in stderr (vendor keys and Citrate
-/// route tokens).
+/// Credential shapes looked for afterwards in every frame and in stderr (vendor keys, Citrate
+/// route tokens and Core MCP gateway bearers).
 fn credential_shape(s: &str) -> bool {
     shape(
         s,
@@ -57,6 +57,7 @@ fn credential_shape(s: &str) -> bool {
             "github_pat_",
             "AKIA",
             "cmp_",
+            "cgw_",
         ],
     )
 }
@@ -267,4 +268,21 @@ fn real_adapter_initialize_session_prompt_cancel_cleanup() {
     .expect("summary");
     println!("{}", serde_json::to_string_pretty(&summary).expect("json"));
     assert_eq!(flagged, 0, "no frame carries a credential shape");
+}
+
+/// Review note on #1037 (for L1-WP16a part 2): the transcript scan looks for the Core MCP gateway
+/// bearer too (it rides in `session/new`; the tap shows it redacted), while the host's outbound
+/// vendor scan passes it.
+#[test]
+fn the_transcript_scan_lists_the_gateway_bearer() {
+    let bearer = format!("Bearer cgw_{}", "0123456789abcdef".repeat(4));
+    assert!(
+        credential_shape(&bearer),
+        "cgw_ is a credential shape in the transcript"
+    );
+    assert!(
+        !vendor_shape(&bearer),
+        "and the outbound vendor scan passes it"
+    );
+    assert!(credential_shape(&format!("{{\"value\":\"{bearer}\"}}")));
 }
