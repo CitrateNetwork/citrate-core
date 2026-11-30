@@ -57,20 +57,33 @@ fn native_rows_mirror_the_vault_and_the_provider_registry() {
         &off(),
     );
     assert_eq!(rows.len(), ALL_SERVICES.len());
-    let gh = rows.iter().find(|r| r.id == "native:github").expect("github");
+    let gh = rows
+        .iter()
+        .find(|r| r.id == "native:github")
+        .expect("github");
     assert_eq!(gh.kind, "native");
     assert!(gh.connected && gh.configured);
     assert_eq!(gh.scope.as_deref(), Some("repo"));
     assert_eq!(gh.connected_at, Some(7));
     assert_eq!(gh.client_mode, Some("relay"));
     assert_eq!(gh.trust, TrustBadge::VerifiedBrand);
-    let gdrive = rows.iter().find(|r| r.id == "native:gdrive").expect("gdrive");
+    let gdrive = rows
+        .iter()
+        .find(|r| r.id == "native:gdrive")
+        .expect("gdrive");
     assert!(!gdrive.connected && !gdrive.configured);
     // The reason names the missing registration (the compiled registry's own text).
     let why = gdrive.not_configured_reason.as_deref().expect("reason");
     assert!(why.contains("Google"), "{why}");
     // With connections v2 off, the reason says so instead.
-    let rows = build(&native(&[], &[]), false, &Registry::default(), true, &none, &off());
+    let rows = build(
+        &native(&[], &[]),
+        false,
+        &Registry::default(),
+        true,
+        &none,
+        &off(),
+    );
     assert!(rows
         .iter()
         .all(|r| r.not_configured_reason.as_deref() == Some(V2_OFF)));
@@ -79,9 +92,19 @@ fn native_rows_mirror_the_vault_and_the_provider_registry() {
 #[test]
 fn a_remote_row_only_for_a_server_whose_sign_in_names_its_url() {
     let mut reg = Registry::default();
-    server(&mut reg, "linear", LINEAR, AuthRef::for_url("linear", LINEAR));
+    server(
+        &mut reg,
+        "linear",
+        LINEAR,
+        AuthRef::for_url("linear", LINEAR),
+    );
     server(&mut reg, "plain", "https://plain.example/mcp", None);
-    server(&mut reg, "acme", ACME, AuthRef::for_url("acme-1a2b3c4d", ACME));
+    server(
+        &mut reg,
+        "acme",
+        ACME,
+        AuthRef::for_url("acme-1a2b3c4d", ACME),
+    );
     // A hand-edited file: the URL moved under a kept reference.
     let mut moved = reg.servers[2].clone();
     moved.name = "moved".into();
@@ -96,7 +119,12 @@ fn a_remote_row_only_for_a_server_whose_sign_in_names_its_url() {
 #[test]
 fn a_remote_row_is_connected_only_when_its_record_serves_the_server_url() {
     let mut reg = Registry::default();
-    server(&mut reg, "linear", LINEAR, AuthRef::for_url("linear", LINEAR));
+    server(
+        &mut reg,
+        "linear",
+        LINEAR,
+        AuthRef::for_url("linear", LINEAR),
+    );
     let meta = RecordMeta {
         serves: true,
         scope: Some("read".into()),
@@ -104,7 +132,11 @@ fn a_remote_row_is_connected_only_when_its_record_serves_the_server_url() {
         client_kind: "cimd".into(),
     };
     let record = |id: &str, url: &str| {
-        assert_eq!((id, url), ("linear", LINEAR), "asked for this server's own URL");
+        assert_eq!(
+            (id, url),
+            ("linear", LINEAR),
+            "asked for this server's own URL"
+        );
         Some(meta.clone())
     };
     let row = &build(&[], true, &reg, true, &record, &off())[0];
@@ -131,20 +163,38 @@ fn a_remote_row_is_connected_only_when_its_record_serves_the_server_url() {
 #[test]
 fn the_verified_badge_only_for_a_pinned_brand_url() {
     let mut reg = Registry::default();
-    server(&mut reg, "linear", LINEAR, AuthRef::for_url("linear", LINEAR));
-    server(&mut reg, "acme", ACME, AuthRef::for_url("acme-1a2b3c4d", ACME));
+    server(
+        &mut reg,
+        "linear",
+        LINEAR,
+        AuthRef::for_url("linear", LINEAR),
+    );
+    server(
+        &mut reg,
+        "acme",
+        ACME,
+        AuthRef::for_url("acme-1a2b3c4d", ACME),
+    );
     let rows = build(&[], true, &reg, true, &none, &off());
     assert_eq!(rows[0].trust, TrustBadge::VerifiedBrand);
     assert_eq!(rows[0].name, "Linear");
     assert_eq!(rows[1].trust, TrustBadge::MemberAdded);
     assert_eq!(rows[1].name, "acme");
-    assert_eq!(rows[1].client_mode, None, "no pinned row, no record: unknown");
+    assert_eq!(
+        rows[1].client_mode, None,
+        "no pinned row, no record: unknown"
+    );
 }
 
 #[test]
 fn the_agent_column_mirrors_the_gateway_report() {
     let mut reg = Registry::default();
-    server(&mut reg, "linear", LINEAR, AuthRef::for_url("linear", LINEAR));
+    server(
+        &mut reg,
+        "linear",
+        LINEAR,
+        AuthRef::for_url("linear", LINEAR),
+    );
     let both = native(&[Service::GitHub], &[Service::GitHub]);
     // This build has no gateway: nothing is an agent tool, and the row says why.
     for r in build(&both, true, &reg, true, &none, &off()) {
@@ -179,10 +229,20 @@ fn the_agent_column_mirrors_the_gateway_report() {
 #[test]
 fn the_view_matches_the_bridge_type() {
     let mut reg = Registry::default();
-    server(&mut reg, "linear", LINEAR, AuthRef::for_url("linear", LINEAR));
+    server(
+        &mut reg,
+        "linear",
+        LINEAR,
+        AuthRef::for_url("linear", LINEAR),
+    );
     let rows = build(&native(&[], &[]), true, &reg, true, &none, &off());
     let v = serde_json::to_value(&rows[rows.len() - 1]).expect("json");
-    let mut keys: Vec<&str> = v.as_object().expect("object").keys().map(String::as_str).collect();
+    let mut keys: Vec<&str> = v
+        .as_object()
+        .expect("object")
+        .keys()
+        .map(String::as_str)
+        .collect();
     keys.sort_unstable();
     assert_eq!(
         keys,

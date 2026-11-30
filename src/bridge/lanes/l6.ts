@@ -130,7 +130,31 @@ export interface AgentSignInView {
   note: string | null;
 }
 
+/** One connection the member can make (core `lanes::l6::connectors::ConnectorView`, lanes/L6
+ *  section 3.4). It never carries a token. */
+export interface ConnectorView {
+  /** `native:<service>` (GitHub, Google, Notion, Hugging Face over OAuth) or `mcp:<connectorId>`
+   *  (a saved remote MCP server whose sign-in names its URL). */
+  id: string;
+  name: string;
+  kind: "native" | "remote_mcp";
+  trust: TrustBadge;
+  connected: boolean;
+  scope: string | null;
+  /** Unix seconds. */
+  connectedAt: number | null;
+  /** Live only when L1's MCP gateway reports this connection's tools are offered to the agent. */
+  agentTools: { live: boolean; count: number; reason: string | null };
+  clientMode: "public_pkce" | "cimd" | "dcr" | "relay" | null;
+  configured: boolean;
+  notConfiguredReason: string | null;
+}
+
 export interface McpCatalogDomain {
+  /** `connectors_list`. Data source: the custody vault slots `connection-<service>` and
+   *  `connection-mcp-<connectorId>` (scope and time only), `mcp-servers.json`, the compiled provider
+   *  registry and brand rows, and L1's MCP gateway report (absent in this build). */
+  connectorsList(): Promise<ConnectorView[]>;
   /** `mcp_catalog_list`. Data source: the verified brand servers compiled into the app, the
    *  signed subregistry when the catalog key is issued (refused with the reason otherwise), and
    *  the saved MCP servers for the installed flag. */
