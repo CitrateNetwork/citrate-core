@@ -198,6 +198,11 @@ fn defaults_match_the_code() {
             "MCP_REMOTE_AUTH",
             crate::connections::mcp_auth::MCP_REMOTE_AUTH,
         ),
+        (
+            "MARKETPLACE_INSTALL",
+            crate::lanes::l6::mcp_catalog::install::MARKETPLACE_INSTALL,
+        ),
+        ("WEBHOOKS", crate::lanes::l6::webhooks::events::WEBHOOKS),
     ];
     let t = table();
     for (id, value) in compiled {
@@ -1098,6 +1103,18 @@ fn each_flag_file_is_mounted_by_one_plain_mod_line() {
             "src-tauri/src/connections.rs",
             "mcp_auth",
             Some("mcp_auth/mod.rs"),
+        ),
+        (
+            "src-tauri/src/lanes/l6/mcp_catalog/install.rs",
+            "src-tauri/src/lanes/l6/mcp_catalog/mod.rs",
+            "install",
+            None,
+        ),
+        (
+            "src-tauri/src/lanes/l6/webhooks/events.rs",
+            "src-tauri/src/lanes/l6/webhooks/mod.rs",
+            "events",
+            None,
         ),
     ];
     let mut files: Vec<&str> = mounts.iter().map(|m| m.0).collect();

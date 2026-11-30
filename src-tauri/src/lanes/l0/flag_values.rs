@@ -197,4 +197,6 @@ release_values! {
     MULTI_GROUP_DAEMON = crate::cluster_mesh::MULTI_GROUP_DAEMON;
     CONNECTIONS_V2 = crate::connections::oauth_client::CONNECTIONS_V2;
     MCP_REMOTE_AUTH = crate::connections::mcp_auth::MCP_REMOTE_AUTH;
+    MARKETPLACE_INSTALL = crate::lanes::l6::mcp_catalog::install::MARKETPLACE_INSTALL;
+    WEBHOOKS = crate::lanes::l6::webhooks::events::WEBHOOKS;
 }

@@ -17,6 +17,7 @@ use std::sync::mpsc::{sync_channel, Receiver, SyncSender, TrySendError};
 use std::sync::Arc;
 use std::time::Duration;
 
+use serde_json::json;
 use zeroize::Zeroizing;
 
 use super::deliver::{deliver, payload, DeliveryRecord, Transport};
@@ -85,7 +86,7 @@ pub(crate) fn from_sidecar_alert(payload: &str) -> Option<SourcedEvent> {
     let service = v.get("id")?.as_str()?;
     Some(SourcedEvent {
         event,
-        data: serde_json::json!({ "service": service, "state": state, "atUnixMs": at }),
+        data: json!({ "service": service, "state": state, "atUnixMs": at }),
     })
 }
 
