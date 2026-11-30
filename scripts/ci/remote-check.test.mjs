@@ -54,7 +54,9 @@ function repo({ pushed = true } = {}) {
 }
 
 function run(cwd, args, env = {}) {
-  const r = spawnSync("bash", [SCRIPT, ...args], {
+  // The scratch clones have no ci.yml: every run reads this repo's (the real rust-job toolchain).
+  const withCi = args.includes("--ci") ? args : [...args, "--ci", join(ROOT, ".github/workflows/ci.yml")];
+  const r = spawnSync("bash", [SCRIPT, ...withCi], {
     cwd,
     encoding: "utf8",
     env: { PATH: "/usr/bin:/bin:/opt/homebrew/bin:/usr/local/bin", HOME: cwd, ...env },
@@ -90,7 +92,7 @@ describe("L0-WP15: remote-check.sh", () => {
     expect(a.out).toMatch(/trap 'rm -rf -- "\$DIR"' EXIT/);
     expect(a.out).toMatch(/cargo "\+\$TC" fmt --all -- --check/);
     expect(a.out).toMatch(/cargo "\+\$TC" clippy --locked --all-targets -- -D warnings/);
-    expect(a.out).toMatch(/cargo "\+\$TC" test --locked --lib/);
+    expect(a.out).toMatch(/cargo "\+\$1" test --locked --lib' _ "\$TC"/);
   });
 
   it("never_passes_secrets_on_argv: only the commit, the branch and the directory travel, and the host key is pinned", () => {
