@@ -18,8 +18,9 @@
 //! swarm with relays runs under its own per-group PeerId (citrate-cluster #17), so auto-fill is off
 //! for it; the operator's `CITRATE_CLUSTER_BOOTSTRAP` always wins.
 
-// Read by the AddPeers call after `feed_roster` (L7-WP07 part d), which needs the bundled daemon
-// at a cluster rev that serves AddPeers (L7-WP22); until then only the tests call this.
+// `match_tailnet` is read by `net_machines` (L7-WP08c). The dial helpers are read by the AddPeers
+// call after `feed_roster` (L7-WP07 part d), which needs the bundled daemon at a cluster rev that
+// serves AddPeers (L7-WP22); until then only the tests call those.
 #![cfg_attr(not(test), allow(dead_code))]
 
 use std::net::IpAddr;
@@ -42,6 +43,8 @@ pub(crate) struct LinkedPeer {
     pub ip: IpAddr,
     /// The PeerId its mesh runs under (from its DeviceLink).
     pub peer: PeerId,
+    /// Whether Tailscale reports the peer online.
+    pub online: bool,
 }
 
 /// The tailnet, sorted into the member's linked machines and everything else.
@@ -82,6 +85,7 @@ pub(crate) fn match_tailnet(
                 host: p.host_name.clone(),
                 ip: at,
                 peer,
+                online: p.online,
             })
         });
         match found {

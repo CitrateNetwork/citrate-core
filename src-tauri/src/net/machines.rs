@@ -1,0 +1,130 @@
+//! L7-WP08 part c (AR-E9.1, E9.5; F-21): "Your machines": this machine and every paired one, with
+//! whether it is linked under this member, where it is on the tailnet, and how the link to it is
+//! protected (L7 section 3.1 `net_machines`, the `MachineView` of section 3.2).
+//!
+//! Data source (Rule 7): this machine's probe (`fleet::fleet_probe_sync`: fleet id, label, tier),
+//! `fleet.json` (paired machines, their `deviceAddress` since L7-WP05a), `device-links.json` (active
+//! links and revocations under this member), the Tailscale report (`detect_tailscale_via`) matched
+//! by `net::fleet_sync::match_tailnet`, and the mesh switch (`cluster_mesh::status_at_dir`).
+//! Read-only: nothing is written, dialed or signed.
+//!
+//! `linkSecurity` is `classical-e2e` only for a linked machine found on the tailnet while the mesh
+//! is on (Noise over the member's tailnet); anything else is `none`. Nothing is reported as
+//! post-quantum: the hybrid session on links is L7-WP12. `lastSeen` is not recorded yet (L7-WP05b)
+//! and is always `null`.
+
+use serde::Serialize;
+
+use super::fleet_sync::match_tailnet;
+use super::link_security::{classify, LinkKind, LinkSecurity, PqState};
+use crate::device_link::DeviceLinkStore;
+use crate::fleet::FleetDevice;
+use crate::fleet_tailscale::TailscaleReport;
+
+/// How a machine stands with this member.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum Linked {
+    /// Its DeviceLink is active under this member.
+    LinkedUnderYou,
+    /// Paired, but no active link under this member.
+    PairedNotLinked,
+    /// Its device key was revoked by this member.
+    Revoked,
+}
+
+/// One row of "Your machines" (the TS `MachineView`, src/bridge/lanes/l7.ts).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct MachineView {
+    pub id: String,
+    pub label: String,
+    pub role: String,
+    pub tier: Option<String>,
+    pub this_machine: bool,
+    pub device_address: Option<String>,
+    pub linked: Linked,
+    pub tailnet_host: Option<String>,
+    pub tailnet_online: Option<bool>,
+    pub last_seen: Option<u64>,
+    pub link_security: LinkSecurity,
+}
+
+/// This machine, as its probe and keyring give it.
+#[derive(Debug, Clone)]
+pub(crate) struct ThisMachine {
+    pub id: String,
+    pub label: String,
+    pub role: String,
+    pub tier: Option<String>,
+    /// This machine's device address, if it has a device key.
+    pub device_address: Option<String>,
+}
+
+fn linked_state(store: &DeviceLinkStore, member: &str, device: Option<&str>) -> Linked {
+    match device {
+        Some(d) if store.is_revoked(member, d) => Linked::Revoked,
+        Some(d) if store.active_link(member, d).is_some() => Linked::LinkedUnderYou,
+        _ => Linked::PairedNotLinked,
+    }
+}
+
+/// The rows, this machine first, then the paired machines in roster order.
+pub(crate) fn build_machines(
+    this: &ThisMachine,
+    roster: &[FleetDevice],
+    store: &DeviceLinkStore,
+    member: &str,
+    ts: &TailscaleReport,
+    mesh_on: bool,
+) -> Vec<MachineView> {
+    // RED seam: lists nothing yet.
+    let _ = (
+        this,
+        roster,
+        store,
+        member,
+        ts,
+        mesh_on,
+        match_tailnet,
+        linked_state,
+    );
+    let _ = (classify, LinkKind::None, PqState::Missing);
+    Vec::new()
+}
+
+/// **Command: net_machines** (L7 section 3.1). "Your machines" now. Read-only.
+#[tauri::command]
+pub async fn net_machines(app: tauri::AppHandle) -> Result<Vec<MachineView>, String> {
+    use tauri::Manager;
+    crate::blocking::off_main(move || {
+        let probe = crate::fleet::fleet_probe_sync(app.clone())?;
+        let roster = crate::fleet::load_roster(&crate::fleet::roster_path(&app)?)?;
+        let store = DeviceLinkStore::load(&crate::device_link::store_path(&app)?)?;
+        let member = crate::comms::device_identity(&app)?.address;
+        let dir = app.path().app_data_dir().ok();
+        let (ts, _) = crate::fleet_tailscale::detect_tailscale_via(dir.as_deref());
+        let mesh_on = crate::cluster_mesh::status_at_dir(dir.as_deref()).on;
+        let this = ThisMachine {
+            id: probe.device.device_id,
+            label: probe.device.label,
+            role: probe.device.role,
+            tier: probe.device.tier,
+            device_address: crate::device_link::this_device_address(),
+        };
+        Ok(build_machines(
+            &this,
+            &roster.devices,
+            &store,
+            &member,
+            &ts,
+            mesh_on,
+        ))
+    })
+    .await
+}
+
+#[cfg(test)]
+mod tests {
+    include!("machines_tests.rs");
+}

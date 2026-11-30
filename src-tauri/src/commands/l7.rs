@@ -45,6 +45,8 @@ macro_rules! v60_commands_l7 {
             // L7 section 3.1: this machine's network now (read-only); `net://status-changed`
             // carries the same shape when it changes.
             fleet::net::status::net_status,
+            // L7-WP08c: "Your machines" (read-only).
+            fleet::net::machines::net_machines,
         ])
     };
 }
