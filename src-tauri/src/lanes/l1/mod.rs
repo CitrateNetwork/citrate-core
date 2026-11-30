@@ -24,3 +24,5 @@ pub(crate) mod workspace_default;
 pub(crate) mod node_write_gate;
 #[cfg(test)]
 mod node_write_gate_tests;
+// L1-WP16b part a: the MCP gateway's audit log (append-only, hash-chained, MAC-signed).
+pub(crate) mod mcp_audit;
