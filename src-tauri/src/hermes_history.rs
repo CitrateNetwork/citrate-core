@@ -34,9 +34,13 @@
 //!   settings.sealed        the retention setting
 //!   rotate.pending         present only while an erase is in progress: the names of the
 //!                          files being erased, sealed like a conversation
-//! file = MAGIC "CITRHHS\0" | version (1) | key generation (u32-be) | envelope
+//! file = MAGIC "CITRHHS\0" | version | key generation (u32-be) | envelope
 //! AAD  = MAGIC | version | generation | "|" | file name stem
 //! ```
+//!
+//! L9-WP14 (0.6.0): the envelope lives in `lanes::l9::pqc_seal`. Version 1 (the ML-KEM-768
+//! envelope above) is still read; every write is version 2, one CPE-1 object (X-Wing:
+//! ML-KEM-768 + X25519) whose key is derived from the same keyring seed.
 //!
 //! The AAD binds a file to its name and generation, so a file copied to another thread's name, or
 //! edited, does not open.
@@ -81,18 +85,17 @@
 use std::path::PathBuf;
 use std::sync::Mutex;
 
-use aes_gcm::aead::{Aead, KeyInit, Payload};
-use aes_gcm::{Aes256Gcm, Key, Nonce};
-use hkdf::Hkdf;
-use ml_kem::kem::{Decapsulate, Encapsulate};
-use ml_kem::{KemCore, MlKem768, B32};
-use rand::rngs::OsRng;
-use rand::RngCore;
 use serde::{Deserialize, Serialize};
-use sha2::Sha256;
-use zeroize::{Zeroize, Zeroizing};
+use zeroize::Zeroizing;
 
+// L9-WP14: the envelope, the key record and the shared framing moved to `lanes::l9::pqc_seal`;
+// the other stores keep importing them from here.
 use crate::custody::Keyring;
+pub(crate) use crate::lanes::l9::pqc_seal::{
+    file_gen_in, open_in, seal_in, KeyGen, KeySet, SealDomain,
+};
+#[cfg(test)]
+use crate::lanes::l9::pqc_seal::{HEADER_LEN, KEY_MAGIC, KEY_ONE_LEN, KEY_TWO_LEN, SEED_LEN};
 
 /// The keyring account (legacy `ai.citrate.core` service) holding the history key.
 pub const KEY_ACCOUNT: &str = "hermes-history-key-v1";
@@ -112,27 +115,11 @@ const SETTINGS_STEM: &str = "settings";
 const PENDING_FILE: &str = "rotate.pending";
 /// The AAD name the erase marker is sealed under (not a file stem, so it can't pose as one).
 const PENDING_STEM: &str = "rotate.pending";
-const MAGIC: &[u8; 8] = b"CITRHHS\0";
+#[cfg(test)]
+const MAGIC: &[u8; 8] = HISTORY.magic;
 /// 0.5.4 FL datasets (`fl_datasets.rs`) seal their files with this same envelope, under their own
-/// magic, HKDF info and keyring account, through [`SealDomain`].
-pub(crate) struct SealDomain {
-    pub magic: &'static [u8; 8],
-    pub hkdf_info: &'static [u8],
-}
-const HISTORY: SealDomain = SealDomain {
-    magic: MAGIC,
-    hkdf_info: HKDF_INFO,
-};
-const FORMAT_VERSION: u8 = 1;
-const HEADER_LEN: usize = 8 + 1 + 4;
-const NONCE_LEN: usize = 12;
-const DEK_LEN: usize = 32;
-const SEED_LEN: usize = 64;
-const HKDF_INFO: &[u8] = b"citrate.core.hermes-history.kek.v1";
-/// Keyring record magic and the record lengths (one key, or one key and the previous one).
-const KEY_MAGIC: &[u8; 4] = b"HHK1";
-const KEY_ONE_LEN: usize = 4 + 4 + SEED_LEN + 1;
-const KEY_TWO_LEN: usize = KEY_ONE_LEN + 4 + SEED_LEN;
+/// magic, HKDF info and keyring account, through [`SealDomain`] (now `lanes::l9::pqc_seal`).
+const HISTORY: SealDomain = crate::lanes::l9::pqc_seal::HERMES_HISTORY;
 const MS_PER_DAY: u64 = 86_400_000;
 
 /// One conversation as the webview keeps it. `msgs` is the thread's message list (JSON array);
@@ -194,187 +181,11 @@ pub struct SaveOutcome {
     pub evicted: Vec<String>,
 }
 
-/// One generation of the history key: the ML-KEM-768 seed.
-pub(crate) struct KeyGen {
-    pub(crate) gen: u32,
-    seed: Zeroizing<[u8; SEED_LEN]>,
-}
-
-impl KeyGen {
-    pub(crate) fn mint(gen: u32) -> Self {
-        let mut seed = Zeroizing::new([0u8; SEED_LEN]);
-        OsRng.fill_bytes(&mut seed[..]);
-        KeyGen { gen, seed }
-    }
-
-    fn pair(
-        &self,
-    ) -> (
-        ml_kem::kem::DecapsulationKey<ml_kem::MlKem768Params>,
-        ml_kem::kem::EncapsulationKey<ml_kem::MlKem768Params>,
-    ) {
-        let d = B32::try_from(&self.seed[..32]).expect("32-byte half");
-        let z = B32::try_from(&self.seed[32..]).expect("32-byte half");
-        MlKem768::generate_deterministic(&d, &z)
-    }
-}
-
-/// The keyring record: the current key, and the previous one while an erase is finishing.
-pub(crate) struct KeySet {
-    pub(crate) cur: KeyGen,
-    pub(crate) prev: Option<KeyGen>,
-}
-
-impl KeySet {
-    pub(crate) fn encode(&self) -> Zeroizing<Vec<u8>> {
-        let mut out = Zeroizing::new(Vec::with_capacity(KEY_TWO_LEN));
-        out.extend_from_slice(KEY_MAGIC);
-        out.extend_from_slice(&self.cur.gen.to_be_bytes());
-        out.extend_from_slice(&self.cur.seed[..]);
-        match &self.prev {
-            None => out.push(0),
-            Some(p) => {
-                out.push(1);
-                out.extend_from_slice(&p.gen.to_be_bytes());
-                out.extend_from_slice(&p.seed[..]);
-            }
-        }
-        out
-    }
-
-    pub(crate) fn decode(b: &[u8]) -> Result<Self, String> {
-        let bad = || "the history key in the keychain is malformed".to_string();
-        if (b.len() != KEY_ONE_LEN && b.len() != KEY_TWO_LEN) || &b[..4] != KEY_MAGIC {
-            return Err(bad());
-        }
-        let gen_at = |i: usize| u32::from_be_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]);
-        let seed_at = |i: usize| {
-            let mut s = Zeroizing::new([0u8; SEED_LEN]);
-            s.copy_from_slice(&b[i..i + SEED_LEN]);
-            s
-        };
-        let cur = KeyGen {
-            gen: gen_at(4),
-            seed: seed_at(8),
-        };
-        let flag = b[8 + SEED_LEN];
-        let prev = match (flag, b.len()) {
-            (0, KEY_ONE_LEN) => None,
-            (1, KEY_TWO_LEN) => Some(KeyGen {
-                gen: gen_at(KEY_ONE_LEN),
-                seed: seed_at(KEY_ONE_LEN + 4),
-            }),
-            _ => return Err(bad()),
-        };
-        Ok(KeySet { cur, prev })
-    }
-
-    fn by_gen(&self, gen: u32) -> Option<&KeyGen> {
-        if self.cur.gen == gen {
-            return Some(&self.cur);
-        }
-        self.prev.as_ref().filter(|p| p.gen == gen)
-    }
-}
-
-// ----------------------------------------------------------------- the envelope (homestead-crypto)
-
-fn aead_seal(key: &[u8; 32], aad: &[u8], plaintext: &[u8]) -> Result<Vec<u8>, String> {
-    let cipher = Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(key));
-    let mut nonce = [0u8; NONCE_LEN];
-    OsRng.fill_bytes(&mut nonce);
-    let ct = cipher
-        .encrypt(
-            Nonce::from_slice(&nonce),
-            Payload {
-                msg: plaintext,
-                aad,
-            },
-        )
-        .map_err(|_| "the history could not be sealed".to_string())?;
-    let mut out = Vec::with_capacity(NONCE_LEN + ct.len());
-    out.extend_from_slice(&nonce);
-    out.extend_from_slice(&ct);
-    Ok(out)
-}
-
-fn aead_open(key: &[u8; 32], aad: &[u8], blob: &[u8]) -> Option<Zeroizing<Vec<u8>>> {
-    if blob.len() < NONCE_LEN {
-        return None;
-    }
-    let (nonce, ct) = blob.split_at(NONCE_LEN);
-    let cipher = Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(key));
-    cipher
-        .decrypt(Nonce::from_slice(nonce), Payload { msg: ct, aad })
-        .ok()
-        .map(Zeroizing::new)
-}
-
-fn kek_from_shared(info: &[u8], ss: &[u8]) -> Zeroizing<[u8; 32]> {
-    let hk = Hkdf::<Sha256>::new(None, ss);
-    let mut kek = Zeroizing::new([0u8; 32]);
-    hk.expand(info, &mut kek[..])
-        .expect("32 bytes is a valid HKDF-SHA256 output length");
-    kek
-}
-
-fn put_part(out: &mut Vec<u8>, part: &[u8]) {
-    out.extend_from_slice(&(part.len() as u32).to_be_bytes());
-    out.extend_from_slice(part);
-}
-
-fn take_part<'b>(b: &'b [u8], i: &mut usize) -> Option<&'b [u8]> {
-    let len = b.get(*i..*i + 4)?;
-    let n = u32::from_be_bytes([len[0], len[1], len[2], len[3]]) as usize;
-    *i += 4;
-    let part = b.get(*i..i.checked_add(n)?)?;
-    *i += n;
-    Some(part)
-}
-
-fn header(magic: &[u8; 8], gen: u32) -> Vec<u8> {
-    let mut h = Vec::with_capacity(HEADER_LEN);
-    h.extend_from_slice(magic);
-    h.push(FORMAT_VERSION);
-    h.extend_from_slice(&gen.to_be_bytes());
-    h
-}
-
-fn aad(head: &[u8], stem: &str) -> Vec<u8> {
-    let mut a = head.to_vec();
-    a.push(b'|');
-    a.extend_from_slice(stem.as_bytes());
-    a
-}
+// ----------------------------------------------------- the envelope (lanes::l9::pqc_seal)
 
 /// Seal `plaintext` as the file `stem` under `key`.
 fn seal_file(key: &KeyGen, stem: &str, plaintext: &[u8]) -> Result<Vec<u8>, String> {
     seal_in(&HISTORY, key, stem, plaintext)
-}
-
-/// Seal `plaintext` as the file `stem` under `key`, in `dom`'s format.
-pub(crate) fn seal_in(
-    dom: &SealDomain,
-    key: &KeyGen,
-    stem: &str,
-    plaintext: &[u8],
-) -> Result<Vec<u8>, String> {
-    let (_, ek) = key.pair();
-    let (kem_ct, shared) = ek
-        .encapsulate(&mut OsRng)
-        .map_err(|_| "the history could not be sealed".to_string())?;
-    let kek = kek_from_shared(dom.hkdf_info, shared.as_slice());
-    let mut dek = Zeroizing::new([0u8; DEK_LEN]);
-    OsRng.fill_bytes(&mut dek[..]);
-    let head = header(dom.magic, key.gen);
-    let aad = aad(&head, stem);
-    let payload = aead_seal(&dek, &aad, plaintext)?;
-    let wrapped = aead_seal(&kek, &aad, &dek[..])?;
-    let mut out = head;
-    put_part(&mut out, kem_ct.as_slice());
-    put_part(&mut out, &wrapped);
-    put_part(&mut out, &payload);
-    Ok(out)
 }
 
 /// The key generation a sealed file names, or `None` when it is not a history file.
@@ -382,50 +193,9 @@ fn file_gen(bytes: &[u8]) -> Option<u32> {
     file_gen_in(&HISTORY, bytes)
 }
 
-/// The key generation a sealed file of `dom` names.
-pub(crate) fn file_gen_in(dom: &SealDomain, bytes: &[u8]) -> Option<u32> {
-    if bytes.len() < HEADER_LEN || &bytes[..8] != dom.magic || bytes[8] != FORMAT_VERSION {
-        return None;
-    }
-    Some(u32::from_be_bytes([
-        bytes[9], bytes[10], bytes[11], bytes[12],
-    ]))
-}
-
 /// Open the file `stem`. `None` for any failure: wrong key, wrong name, or a changed byte.
 fn open_sealed(keys: &KeySet, stem: &str, bytes: &[u8]) -> Option<Zeroizing<Vec<u8>>> {
     open_in(&HISTORY, keys, stem, bytes)
-}
-
-/// Open the file `stem` of `dom`. `None` for any failure.
-pub(crate) fn open_in(
-    dom: &SealDomain,
-    keys: &KeySet,
-    stem: &str,
-    bytes: &[u8],
-) -> Option<Zeroizing<Vec<u8>>> {
-    let key = keys.by_gen(file_gen_in(dom, bytes)?)?;
-    let head = &bytes[..HEADER_LEN];
-    let mut i = HEADER_LEN;
-    let kem_ct = take_part(bytes, &mut i)?;
-    let wrapped = take_part(bytes, &mut i)?;
-    let payload = take_part(bytes, &mut i)?;
-    if i != bytes.len() {
-        return None;
-    }
-    let ct = ml_kem::Ciphertext::<MlKem768>::try_from(kem_ct).ok()?;
-    let (dk, _) = key.pair();
-    let shared = dk.decapsulate(&ct).ok()?;
-    let kek = kek_from_shared(dom.hkdf_info, shared.as_slice());
-    let aad = aad(head, stem);
-    let mut dek_vec = aead_open(&kek, &aad, wrapped)?;
-    if dek_vec.len() != DEK_LEN {
-        dek_vec.zeroize();
-        return None;
-    }
-    let mut dek = Zeroizing::new([0u8; DEK_LEN]);
-    dek.copy_from_slice(&dek_vec);
-    aead_open(&dek, &aad, payload)
 }
 
 // ------------------------------------------------------------------------------ the store

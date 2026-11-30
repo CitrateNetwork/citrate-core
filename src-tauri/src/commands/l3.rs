@@ -10,6 +10,10 @@
 macro_rules! v60_commands_l3 {
     ($($rest:ident)* [$($acc:tt)*]) => {
         $crate::v60_commands_next!($($rest)* [$($acc)*
+            // L3-WP13a: the member's notification choices (Settings, Notifications).
+            lanes::l3::notify::notify_prefs_get,
+            lanes::l3::notify::notify_prefs_set,
+            lanes::l3::notify::notify_post,
         ])
     };
 }
