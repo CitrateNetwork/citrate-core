@@ -80,6 +80,11 @@ l0-wp10d fixtures/pqc/groups-history-v2/README.md
 l0-wp10d fixtures/pqc/groups-history-v2/g-c9a1f00d5eed0b0e6a7a11ce0f0fa11d5ea1ed0ff1ce0b1e55ed0dea1bead0c5.sealed
 l0-wp10d fixtures/pqc/groups-history-v2/keyring-record.hex
 l0-wp10d fixtures/pqc/groups-history-v2/x-wing-public-key.sha256
+# L0-WP01t HIC-2 envelope kinds in the outbox validator (seam for L2-WP05, #1155 on main): the L2 test that
+# pins "the outbox refuses the envelope kinds" flips to assert the recorded grant and revoke (ADR
+# 2026-11-30 envelope-kinds-test-superseded), and the store's module doc stops saying they are refused.
+l0-wp01t src-tauri/src/lanes/l2/hic/envelope_store_tests.rs
+l0-wp01t src-tauri/src/lanes/l2/hic/envelope_store.rs
 
 # L0-WP10c dependency intake for L3-WP13/WP16 (lanes/L0_INTEGRATION_SEAMS.md 5, L0-WP10): taking in
 # tauri-plugin-notification and the tray features changes what the L3-NOTIFY characterization pins
@@ -284,6 +289,10 @@ l0-wp10o src/bridge/domains/membership.ts
 l0-wp10o src/shell/actions/l3/onboarding.ts
 l0-wp10o src/shell/actions/l3/membershipBanner.store.test.ts
 l0-wp10o src/onboarding/checkoutInFlight.test.tsx
+# L0-WP10r (carries L0-WP17c, the reproducible recipe; owner P0, was core #1341): lq / repro measured hermes-sidecar
+# byte-identical across two build roots, and the ratchet fails until its expectation says "same".
+# The expectations file is LQ's; the LQ owner asked for this one line in this PR (LOG 04:15Z).
+l0-wp10r scripts/ci/lq/repro-expect.json
 
 # L0-WP10n: L7-WP12 (#1287, PQ pairing session) carried as an L0 seam with the K6 wallet-key row
 # (kit/src/wallet_tests.rs, L0's): fleet_pairing.rs .sign( 2 -> 3 must land with the third call.
@@ -295,6 +304,12 @@ l0-wp10n src-tauri/src/net/mod.rs
 l0-wp10n src-tauri/src/net/pq_pair.rs
 l0-wp10n src-tauri/src/net/pq_pair_tests.rs
 
+# L0-WP10l: L4-WP18f #1170 seam part 2 (media sent with a chat message; LEAD DECISION 2026-11-30: approved
+# for turn.ts, the model receives the media's kind and size only, never the file name or path, which
+# counts as L1's consent). L4's commits are unchanged (feat/v60-l4-wp18f-media-send @30a5f048).
+l0-wp10l src/components/mediaFit.ts
+l0-wp10l src/shell/actions/l1/turn.ts
+
 # L0-WP10s: L7-WP12b (#1331, the 32-byte pairing link secret; hellos only for an open link) carried as
 # an L0 seam with the K6 wallet-key row (kit/src/wallet_tests.rs, L0's): fleet_pairing.rs .sign( 3 -> 4
 # (PairIssuer::link_secret signs "citrate/fleet-pair-secret/v2 " || nonce with the pairing key, never the
@@ -305,6 +320,12 @@ l0-wp10s src-tauri/src/fleet_pairing_tests.rs
 l0-wp10s src-tauri/src/fleet_tests.rs
 l0-wp10s src-tauri/src/net/pq_pair.rs
 l0-wp10s src-tauri/src/net/pq_pair_tests.rs
+
+# L0-WP04b anvil in the startup orphan sweep (SWEEP ask 2, lead 2026-11-30 run 6): L2's devnet writes
+# <app data>/devnet/anvil.pid at start and removes it at stop; the L0 startup sweep reads it and stops
+# the pid only while `ps -p <pid> -o args=` names this app's --state file.
+l0-wp04b src-tauri/src/lanes/l2/devnet_process.rs
+l0-wp04b src-tauri/src/lanes/l2/devnet_process_tests.rs
 
 # L0-WP08d: L0 carry of L7-WP08b #1213 @693f1036 (L7 carry 2, coordinator relay run 6). Its U26 row in
 # .agentile/v60/unfinished.json (L0's registry) must land with the shipped string it covers

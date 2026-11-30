@@ -59,4 +59,5 @@ commands.allow = [
   "fl_round_detail",
   "fl_power_status",
   "fl_together_rounds",
+  "fl_together_terms",
 ]

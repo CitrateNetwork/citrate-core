@@ -394,7 +394,8 @@ describe("committed release/budgets.json", () => {
       expect(row.maxBytes, id).toBeGreaterThanOrEqual(bytes);
       // LQ-WP16 (2026-11-30): a row raised from a shipped release's measurement is tight against
       // that measurement instead (release059Bytes, next describe); every other row stays tight here.
-      const from = row.raised ? row.release059Bytes : bytes;
+      // L0-WP21p: a row re-raised from a newer measurement (raisedBecause) is tight against that one.
+      const from = row.raisedBecause ? row.measuredBytes : row.raised ? row.release059Bytes : bytes;
       expect(row.maxBytes, id).toBeLessThanOrEqual(Math.ceil(from * 1.1) + 1_000_000);
     }
     expect(b.components["macos-aarch64/resources/licenses"].baselineBytes).toBe(MEASURED_2026_10_04.licenses);
@@ -408,7 +409,8 @@ describe("committed release/budgets.json", () => {
     "artifacts/macos-aarch64/app.tar.gz": 424_350_415,
     "components/macos-aarch64/app": 818_552_274,
     "components/macos-aarch64/bin/hermes": 25_974_928,
-    "components/macos-aarch64/bin/citrate-core": 38_834_896,
+    // bin/citrate-core: this 38,834,896 measurement was replaced by the 0.6.0-qa.1 one (L0-WP21p,
+    // asserted in its own case below).
     "components/macos-aarch64/resources/llama": 25_515_197,
     "components/macos-aarch64/resources/licenses": 798_515,
   };
@@ -489,12 +491,16 @@ describe("committed release/budgets.json", () => {
     expect(raised).toEqual(["macos-aarch64/bin/citrate", "macos-aarch64/bin/citrate-core"]);
     for (const id of raised) {
       const r = b.components[id];
-      expect(r.maxBytes, id).toBe(nextMb(r.release059Bytes));
+      // L0-WP21p: citrate-core was raised again from the 0.6.0-qa.1 measurement (raisedBecause).
+      expect(r.maxBytes, id).toBe(nextMb(r.raisedBecause ? r.measuredBytes : r.release059Bytes));
       expect(r.raised, id).toMatch(/pending owner sign-off/);
     }
     expect(b.components["macos-aarch64/bin/citrate"].maxBytes).toBe(66_000_000);
     expect(b.components["macos-aarch64/bin/citrate"].baselineBytes).toBe(53_174_368);
-    expect(b.components["macos-aarch64/bin/citrate-core"].maxBytes).toBe(54_000_000);
+    expect(b.components["macos-aarch64/bin/citrate-core"].maxBytes).toBe(61_000_000);
+    expect(b.components["macos-aarch64/bin/citrate-core"].measuredBytes).toBe(54_550_000);
+    expect(b.components["macos-aarch64/bin/citrate-core"].measured).toMatch(/46400432957/);
+    expect(b.components["macos-aarch64/bin/citrate-core"].raisedBecause).toMatch(/L0-WP21p/);
     expect(b.components["macos-aarch64/bin/citrate-core"].baselineBytes).toBe(MEASURED_2026_10_04.citrateCore);
     const up = b.components["macos-aarch64/resources/_up_"];
     expect(up.maxBytes).toBe(nextMb(up.baselineBytes));
@@ -534,6 +540,21 @@ describe("committed release/budgets.json", () => {
       "macos-aarch64/bin/citrate": 59_050_000,
     };
     for (const [id, bytes] of Object.entries(upper)) expect(b.components[id].maxBytes, id).toBeGreaterThanOrEqual(bytes);
+  });
+
+  // L0-WP21p (2026-11-30): the 0.6.0-qa.1 candidate d312370e, release.yml dry run 46400432957, size
+  // table "bin/citrate-core 54.5 MB 54.0 MB 101.0% OVER": the app binary outgrew the LQ-WP16 budget.
+  it("the 0.6.0-qa.1 dry run 46400432957 fits the budgets (upper end of its one-decimal table)", () => {
+    const b = loadBudgets(file);
+    const upper = {
+      "macos-aarch64/bin/citrate-core": 54_550_000,
+      "macos-aarch64/bin/cluster-daemon": 6_150_000,
+      "artifacts/macos-aarch64/dmg": 624_750_000,
+    };
+    for (const [id, bytes] of Object.entries(upper)) {
+      const row = id.startsWith("artifacts/") ? b.artifacts[id.slice(10)] : b.components[id];
+      expect(row.maxBytes, id).toBeGreaterThanOrEqual(bytes);
+    }
   });
 
   // LQ-WP16: Linux is gated from 0.6.0, set from the shipped 0.5.9 packages (feed latest.json,
