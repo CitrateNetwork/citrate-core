@@ -124,7 +124,8 @@ fn the_matrix_row_is_chosen_by_the_configured_server_url_not_by_a_name() {
             "{lookalike}"
         );
     }
-    // The pinned endpoint, with or without one trailing slash, picks its own row.
+    // The pinned endpoint picks its own row. A root endpoint parses to the path "/", so
+    // `https://mcp.stripe.com` and `https://mcp.stripe.com/` are one URL.
     assert_eq!(
         trusted_tools(&url(GMAIL)).map(|r| r.provider),
         Some("gmail")
@@ -133,6 +134,37 @@ fn the_matrix_row_is_chosen_by_the_configured_server_url_not_by_a_name() {
         trusted_tools(&url("https://mcp.stripe.com/")).map(|r| r.provider),
         Some("stripe")
     );
+}
+
+/// A trailing slash is another HTTP path: the provider may route it to another tool contract,
+/// and the matrix only knows the exact path it was read from. An unlisted slash variant gets no
+/// row and so no read exemption (Codex review of #863 at 580c820d, P2).
+#[test]
+fn an_unlisted_trailing_slash_path_gets_no_read_exemption() {
+    let none = ProbeHints::default();
+    for slashed in [
+        "https://gmailmcp.googleapis.com/mcp/v1/",
+        "https://drivemcp.googleapis.com/mcp/v1/",
+        "https://huggingface.co/mcp/",
+        "https://mcp.notion.com/mcp/",
+    ] {
+        let u = url(slashed);
+        assert!(trusted_tools(&u).is_none(), "{slashed} matched a row");
+        assert_eq!(
+            decide(&u, "search_threads", &none, false),
+            Decision::Blocked(WRITES_OFF),
+            "{slashed}"
+        );
+    }
+    // The other direction too: a pinned path with a slash does not cover the bare path.
+    let pinned = url("https://example.test/mcp/");
+    assert!(!endpoint_is(&pinned, &url("https://example.test/mcp")));
+    assert!(endpoint_is(&pinned, &url("https://example.test/mcp/")));
+}
+
+#[test]
+fn a_read_listed_for_one_provider_is_not_a_read_elsewhere() {
+    let none = ProbeHints::default();
     // A read listed for one provider is not a read on another provider's server.
     assert_eq!(
         classify(&url(NOTION), "search_threads", &none),
@@ -364,11 +396,6 @@ fn the_exact_endpoint_and_its_default_port_keep_read_classification() {
     for (exact, provider, tool) in [
         (GMAIL, "gmail", "search_threads"),
         (
-            "https://gmailmcp.googleapis.com/mcp/v1/",
-            "gmail",
-            "search_threads",
-        ),
-        (
             "https://gmailmcp.googleapis.com:443/mcp/v1",
             "gmail",
             "search_threads",
@@ -376,7 +403,7 @@ fn the_exact_endpoint_and_its_default_port_keep_read_classification() {
         (DRIVE, "gdrive", "search_files"),
         (HF, "huggingface", "hub_repo_search"),
         (
-            "https://HuggingFace.co/mcp/",
+            "https://HuggingFace.co/mcp",
             "huggingface",
             "hub_repo_search",
         ),
@@ -409,7 +436,6 @@ fn a_listed_variant_endpoint_shares_its_rows_classification() {
     for hit in [
         "https://mcp.fixture-provider.example/mcp",
         "https://mcp.fixture-provider.example/mcp/readonly",
-        "https://mcp.fixture-provider.example/mcp/readonly/",
     ] {
         assert_eq!(
             row_for(TABLE, &url(hit)).map(|r| r.provider),
@@ -418,6 +444,8 @@ fn a_listed_variant_endpoint_shares_its_rows_classification() {
         );
     }
     for miss in [
+        // A trailing slash is another path unless it is listed itself.
+        "https://mcp.fixture-provider.example/mcp/readonly/",
         "https://mcp.fixture-provider.example/mcp/readonly/x",
         "https://mcp.fixture-provider.example/mcp/readonly?x=1",
         "https://mcp.fixture-provider.example/mcp/other",

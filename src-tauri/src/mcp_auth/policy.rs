@@ -165,17 +165,14 @@ pub(crate) const PROVIDER_TOOLS: &[ProviderTools] = &[
 ];
 
 /// Whether the configured server URL `configured` is the pinned endpoint `pinned`: same scheme,
-/// host and effective port (the `url` crate drops a scheme's default port), and the same path
-/// once one trailing slash is removed from each. A configured URL with a query, a fragment or
-/// user info is never a pinned endpoint, and neither is a path below or beside it. This is
+/// host and effective port (the `url` crate drops a scheme's default port), and exactly the same
+/// path: a trailing slash is another HTTP path, which a provider may route to another tool
+/// contract, so it matches only when listed as a variant. A configured URL with a query, a
+/// fragment or user info is never a pinned endpoint, nor is a path below or beside it. This is
 /// stricter than OAuth resource coverage (`discovery::resource_covers`), which lets a token
 /// serve a path below its resource: a token may, but a tool list is only known for the endpoint
 /// it was read from.
 pub(crate) fn endpoint_is(pinned: &Url, configured: &Url) -> bool {
-    fn path(u: &Url) -> &str {
-        let p = u.path();
-        p.strip_suffix('/').unwrap_or(p)
-    }
     configured.query().is_none()
         && configured.fragment().is_none()
         && configured.username().is_empty()
@@ -184,7 +181,7 @@ pub(crate) fn endpoint_is(pinned: &Url, configured: &Url) -> bool {
         && pinned.host_str().is_some()
         && pinned.host_str() == configured.host_str()
         && pinned.port_or_known_default() == configured.port_or_known_default()
-        && path(pinned) == path(configured)
+        && pinned.path() == configured.path()
 }
 
 /// The row in `table` whose pinned endpoint or listed variant is the configured server URL.
