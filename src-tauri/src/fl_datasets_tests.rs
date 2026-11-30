@@ -2299,3 +2299,49 @@ fn a_withdrawal_deletes_the_export_before_any_version_read_or_write() {
     let rc = s.round_consents(&id2).unwrap();
     assert_eq!(rc[0].exports[0].deleted_at_ms, Some(4_200));
 }
+
+/// SEC-6 (FL privacy review): a round export refuses a version whose rows hold a key, token or
+/// seed phrase. The collector already drops such web rows; a folder can still carry one. The
+/// member cleans it (redact-secrets writes a new version) and exports that version instead.
+#[test]
+fn export_refused_for_a_version_holding_a_key() {
+    let d = tmp("exp-secret");
+    let kr = MemKeyring::default();
+    let s = DatasetStore::new(d.join("datasets"), &kr);
+    let (id, _) = make(&s, "exp-secret-src");
+    // Assembled at run time from parts, so no scanner reads a key in this file.
+    let key = ["0x", &"ef".repeat(32)].concat();
+    let v2 = s
+        .append(
+            &id,
+            1,
+            new_web_consent(),
+            vec![web_item(
+                "https://docs.example.org/k",
+                &format!("deploy with private key {key}"),
+            )],
+            2_000,
+        )
+        .unwrap();
+    s.round_consent_grant(&id, ROUND, ROUND_WORDS, 3_000)
+        .unwrap();
+    let mount = mount_in("exp-secret-mount");
+    let e = s
+        .export_for_round(&id, v2.version, ROUND, &mount, 3_100)
+        .unwrap_err();
+    assert!(e.contains("key, token or seed phrase"), "{e}");
+    assert!(e.contains("Nothing was exported"), "{e}");
+    assert!(!e.contains(&key), "the refusal never quotes the secret: {e}");
+    assert!(std::fs::symlink_metadata(&mount).is_err(), "no mount written");
+    assert!(s.round_consents(&id).unwrap()[0].exports.is_empty(), "no export recorded");
+    // The cleaned version exports.
+    let ops = [CleanOp::RedactSecrets];
+    let p = s.clean_preview(&id, v2.version, &ops).unwrap();
+    let v3 = s
+        .clean_apply(&id, v2.version, &ops, &p.result_content_hash, 3_200)
+        .unwrap();
+    let rec = s.export_for_round(&id, v3.version, ROUND, &mount, 3_300).unwrap();
+    let rows = std::fs::read(mount.join(EXPORT_ROWS_FILE)).unwrap();
+    assert!(!contains(&rows, key.as_bytes()));
+    assert_eq!(rec.version, v3.version);
+}
