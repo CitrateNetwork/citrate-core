@@ -158,3 +158,24 @@ packages pinned in `scripts/ci/linux-native-acceptance/pins.txt`. The `update-e2
 test AppImages first ([UPDATER_E2E.md](UPDATER_E2E.md)). As with K1-F, the job lifts
 `kernel.apparmor_restrict_unprivileged_userns` only on the throwaway runner and only if the
 `unshare` probe fails. Never change that sysctl on a desktop.
+
+### The branch's own build (LQ-WP15)
+
+The pinned-package jobs test a published release, not the commit in front of them. The
+`branch-build` job tests the packages a `release.yml` run built from its own commit:
+
+- `release.yml` calls `linux-native-acceptance.yml` (as a reusable workflow) in job
+  `acceptance-linux-aarch64`, after `release-linux-aarch64`, with that job's artifact
+  `citrate-core-linux-aarch64-<tag>`. A dry run (`dry_run: true`, `dry_run_stage: pinned`) on a
+  `release/**` branch is therefore the packaged acceptance of that branch's own build, before
+  anything is signed. Only Linux aarch64 is built on GitHub today; x86_64 is built on its host.
+- A manual run of `linux-native-acceptance.yml` with `packages_artifact` and `packages_run_id`
+  accepts an earlier `release.yml` run's artifact (kept 2 days).
+- The job first checks the packages against the build's `SHA256SUMS-linux-aarch64` and the
+  `.deb` version against `src-tauri/tauri.conf.json`. Then the negative control:
+  `linux-native-acceptance/break-package.sh` writes a copy of the `.deb` whose `citrate` node is a
+  stub that exits at once, and the harness must report `FAIL deb launch` on it (exit 1). Only then
+  does it run launch, restart, quit and reap on the real `.deb` and AppImage (fresh install).
+- Not yet covered: the 0.5.9 to this-build update scenario (the 0.5.9 packages are on the CDN, not
+  a GitHub release, so `pins.txt` cannot name them yet) and macOS (`macos-acceptance.yml` on the
+  dry-run DMG).
