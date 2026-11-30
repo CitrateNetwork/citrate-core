@@ -19,9 +19,9 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
 // The evolving on-chain grant the mocked bridge returns. Tests flip `current` to
 // model the server-side grant landing on chain.
-type GrantShape = { attributedStakeWei: string; hasSbt: boolean };
-const NOT_GRANTED: GrantShape = { attributedStakeWei: "0", hasSbt: false };
-const GRANTED: GrantShape = { attributedStakeWei: (32000n * 10n ** 18n).toString(), hasSbt: true };
+type GrantShape = { attributedStakeWei: string; stakeRequirementWei: string; hasSbt: boolean };
+const NOT_GRANTED: GrantShape = { attributedStakeWei: "0", stakeRequirementWei: FIXTURE_REQUIREMENT_WEI, hasSbt: false };
+const GRANTED: GrantShape = { attributedStakeWei: FIXTURE_REQUIREMENT_WEI, stakeRequirementWei: FIXTURE_REQUIREMENT_WEI, hasSbt: true };
 const grantState = { current: NOT_GRANTED as GrantShape };
 
 // A /userinfo that is ALREADY a paid+active tier (a KYC-verified member) — present
@@ -68,6 +68,7 @@ vi.mock("../bridge/mode", () => ({
 }));
 
 import { Store } from "./store";
+import { FIXTURE_REQUIREMENT_WEI } from "./__fixtures__/grantRequirement";
 
 // Flush pending microtasks (awaited promises inside the poll tick).
 async function flush(): Promise<void> {
@@ -189,7 +190,8 @@ describe("onS3Pay (tauri) — opens checkout, polls the on-chain grant, settles 
     expect(store.state.s3).toBe("paying");
 
     grantState.current = {
-      attributedStakeWei: (32000n * 10n ** 18n).toString(),
+      attributedStakeWei: FIXTURE_REQUIREMENT_WEI,
+      stakeRequirementWei: FIXTURE_REQUIREMENT_WEI,
       hasSbt: true,
     };
     await vi.advanceTimersByTimeAsync(5000);
@@ -209,7 +211,7 @@ describe("onS3Pay (tauri) — opens checkout, polls the on-chain grant, settles 
     await vi.advanceTimersByTimeAsync(5000);
     await flush();
 
-    grantState.current = { attributedStakeWei: "0", hasSbt: true };
+    grantState.current = { attributedStakeWei: "0", stakeRequirementWei: FIXTURE_REQUIREMENT_WEI, hasSbt: true };
     for (let i = 0; i < 3; i++) {
       await vi.advanceTimersByTimeAsync(5000);
       await flush();
@@ -218,7 +220,7 @@ describe("onS3Pay (tauri) — opens checkout, polls the on-chain grant, settles 
   });
 
   it("a grant with the SBT but BELOW the stake threshold does NOT settle (fail-closed)", async () => {
-    grantState.current = { attributedStakeWei: (31999n * 10n ** 18n).toString(), hasSbt: true };
+    grantState.current = { attributedStakeWei: (BigInt(FIXTURE_REQUIREMENT_WEI) - 10n ** 18n).toString(), stakeRequirementWei: FIXTURE_REQUIREMENT_WEI, hasSbt: true };
     const store = new Store();
     // Precondition (c1513cb link gate): onS3Pay only proceeds to "paying" once the
     // device wallet is LINKED (claim === custody). Provisioning + linking is the

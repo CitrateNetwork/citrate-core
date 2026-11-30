@@ -304,6 +304,7 @@ describe("V13 tripwire — no referral-attribution claim in the webview", () => 
 describe("#349 round 2 — the unlock block loads on every launch", () => {
   const settledGrant = {
     attributedStakeWei: wei(32000),
+    stakeRequirementWei: wei(32000), // the vault's VALIDATOR_STAKE_REQUIREMENT() read, met exactly
     attributedPrincipalWei: wei(32000),
     hasSbt: true,
     bondAddress: "0x" + "b".repeat(40),

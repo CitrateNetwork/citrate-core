@@ -39,7 +39,7 @@ export class Unavailable extends Error {
   constructor(domain: string, op: string, detail?: string) {
     super(
       `bridge domain "${domain}" op "${op}" is unavailable in this build` +
-        (detail ? ` — ${detail}` : ""),
+        (detail ? `: ${detail}` : ""),
     );
     this.name = "Unavailable";
     this.domain = domain;
