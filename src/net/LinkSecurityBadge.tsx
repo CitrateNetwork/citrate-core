@@ -2,14 +2,16 @@
 //
 // Data source (Rule 7): the `LinkSecurity` value core reports (`net_status.meshLinkSecurity`, and
 // `MachineView.linkSecurity` once `net_machines` lands). The badge invents nothing: one fixed
-// phrase per value, and the colour only repeats what the words say. Only `pq-hybrid-e2e` (core
-// established L9's hybrid session with the expected suite) may say post-quantum.
+// phrase per value, and the colour only repeats what the words say. While PQ claims are held
+// (release/flags.json PQC_CLAIMS_ALLOWED = false, L0-WP12 copy lint) no value claims post-quantum:
+// `pq-hybrid-e2e` under-claims as "Encrypted end to end", and classical links say plainly that
+// they are not post-quantum.
 import type { CSSProperties } from "react";
 import type { LinkSecurity } from "../bridge/lanes/l7";
 
 /** The only words each value may be shown with (L7 section 3.2, L7-WP12 step 4). */
 export const LINK_SECURITY_TEXT: Record<LinkSecurity, string> = {
-  "pq-hybrid-e2e": "Post-quantum, end to end",
+  "pq-hybrid-e2e": "Encrypted end to end",
   "classical-e2e": "Encrypted, not post-quantum",
   "terminated-at-provider": "Encrypted to Cloudflare, readable there",
   none: "No secured link",

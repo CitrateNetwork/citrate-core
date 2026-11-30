@@ -18,7 +18,9 @@ const ALL: LinkSecurity[] = ["pq-hybrid-e2e", "classical-e2e", "terminated-at-pr
 describe("LinkSecurityBadge", () => {
   it("copy_matches_link_security_exactly", () => {
     expect(LINK_SECURITY_TEXT).toEqual({
-      "pq-hybrid-e2e": "Post-quantum, end to end",
+      // Under-claims while PQ claims are held (release/flags.json PQC_CLAIMS_ALLOWED = false,
+      // L0-WP12 copy lint): true of the hybrid session, and says nothing about post-quantum.
+      "pq-hybrid-e2e": "Encrypted end to end",
       "classical-e2e": "Encrypted, not post-quantum",
       "terminated-at-provider": "Encrypted to Cloudflare, readable there",
       none: "No secured link",
@@ -45,11 +47,13 @@ describe("LinkSecurityBadge", () => {
     expect(texts.size).toBe(ALL.length);
   });
 
-  it("only the hybrid session is ever called post-quantum", () => {
+  it("nothing claims post-quantum while PQ claims are held", () => {
+    // release/flags.json PQC_CLAIMS_ALLOWED is false until L9's PQ links ship and are signed off;
+    // the only post-quantum words allowed meanwhile are the honest denial on classical links.
     for (const s of ALL) {
       const t = LINK_SECURITY_TEXT[s].toLowerCase();
       const claims = t.includes("post-quantum") && !t.includes("not post-quantum");
-      expect(claims, s).toBe(s === "pq-hybrid-e2e");
+      expect(claims, s).toBe(false);
       expect(t).not.toMatch(/quantum-safe|quantum safe|unbreakable/);
     }
   });
