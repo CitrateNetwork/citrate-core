@@ -5,3 +5,6 @@
 //! `commands/l3.rs`. Modules that predate 0.6.0 keep their `mod` line in lib.rs.
 
 pub(crate) mod hooks;
+pub(crate) mod notify;
+/// L3-WP14 part a: agent pings and waiting items, routed (quiet hours, hourly limit).
+pub(crate) mod notify_router;

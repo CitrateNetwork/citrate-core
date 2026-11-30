@@ -44,6 +44,13 @@
       "where": "release/flags.json",
       "default": false,
       "signoff": "required"
+    },
+    {
+      "id": "MODELS_LOCAL_VISION",
+      "lane": "L5",
+      "where": "release/flags.json",
+      "default": false,
+      "signoff": "none"
     }
   ]
 }

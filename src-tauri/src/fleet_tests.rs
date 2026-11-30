@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::fleet_pairing::{PairError, PairIssuer, PAIR_TTL_SECS};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 fn tmpdir(tag: &str) -> std::path::PathBuf {
@@ -61,6 +62,7 @@ fn the_roster_round_trips_and_upserts_by_id() {
         via: PairVia::Issued,
         device_link: None,
         code: None,
+        device_address: None,
     };
     upsert(&mut r, dev.clone());
     upsert(
@@ -103,6 +105,7 @@ fn the_roster_is_capped() {
                 via: PairVia::Joined,
                 device_link: None,
                 code: None,
+                device_address: None,
             },
         );
     }
@@ -169,6 +172,11 @@ struct Rig {
 }
 
 fn rig(tag: &str) -> Rig {
+    rig_on(tag, std::net::TcpListener::bind("127.0.0.1:0").unwrap())
+}
+
+/// A pairing server on a listener the test chose (LQ-WP13: one on a given port).
+fn rig_on(tag: &str, listener: std::net::TcpListener) -> Rig {
     let d = tmpdir(tag);
     let roster = d.join(ROSTER_FILE);
     let issuer = Arc::new(Mutex::new(PairIssuer::from_seed([5u8; 32])));
@@ -178,7 +186,6 @@ fn rig(tag: &str) -> Rig {
         me: Mutex::new(me(&"c".repeat(32), "Studio", Some("T2"))),
         link_hook: None,
     });
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     let now = now_secs();
     // Keep the token alive for the whole test by issuing before the server starts.
@@ -254,21 +261,52 @@ fn a_device_cannot_pair_with_itself() {
     );
 }
 
+/// Addresses no test can ever serve (LQ-WP13, #769): TEST-NET-1 (RFC 5737, never routed to a
+/// listener; the join's connect timeout or an unreachable-network error ends it) and loopback port 1
+/// (below the ephemeral range, so no `bind(":0")` in a parallel test can take it).
+fn never_served() -> Vec<String> {
+    vec!["192.0.2.1:9".to_string(), "127.0.0.1:1".to_string()]
+}
+
+/// [`join_link_with`] with every address allowed, so a TEST-NET hint is tried.
+fn join_any(link: &str, me: &DeviceSelf, now: u64) -> Result<JoinOutcome, JoinError> {
+    join_link_with(link, me, now, &|_| true)
+}
+
 #[test]
 fn an_unreachable_issuer_is_reported_as_unreachable() {
-    // A port nothing listens on: bind, read the port, drop the listener.
-    let port = {
+    let mut iss = PairIssuer::from_seed([6u8; 32]);
+    let now = now_secs();
+    let (_c, link) = iss.issue("Studio", None, never_served(), now).unwrap();
+    let res = join_any(&link, &me(&"d".repeat(32), "Linux box", None), now);
+    match res {
+        Err(JoinError::Unreachable(tried)) => assert_eq!(tried, never_served()),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn an_unreachable_issuer_is_reported_even_when_every_free_port_is_served() {
+    // #769: the old test freed an ephemeral port and expected it to stay dead. Here another
+    // pairing server takes that port first, as a parallel test did in run 45079020320.
+    let freed = {
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         l.local_addr().unwrap().port()
     };
+    let Ok(taken) = std::net::TcpListener::bind(("127.0.0.1", freed)) else {
+        return; // the kernel handed the port elsewhere already; the race cannot be staged
+    };
+    let _other = rig_on("port-race", taken);
     let mut iss = PairIssuer::from_seed([6u8; 32]);
     let now = now_secs();
-    let (_c, link) = iss
-        .issue("Studio", None, vec![format!("127.0.0.1:{port}")], now)
-        .unwrap();
-    let res = join_local(&link, &me(&"d".repeat(32), "Linux box", None), now);
-    match res {
-        Err(JoinError::Unreachable(tried)) => assert_eq!(tried, vec![format!("127.0.0.1:{port}")]),
+    let joiner = me(&"d".repeat(32), "Linux box", None);
+    // The old address is answered by the other server, so the old test saw Refused, not Unreachable.
+    let (_c, old) = iss.issue("Studio", None, vec![format!("127.0.0.1:{freed}")], now).unwrap();
+    assert!(matches!(join_local(&old, &joiner, now), Err(JoinError::Refused(_))));
+    // Addresses that can never be served stay unreachable whatever else is listening.
+    let (_c, link) = iss.issue("Studio", None, never_served(), now).unwrap();
+    match join_any(&link, &joiner, now) {
+        Err(JoinError::Unreachable(tried)) => assert_eq!(tried, never_served()),
         other => panic!("{other:?}"),
     }
 }
@@ -349,6 +387,23 @@ fn the_pairing_listener_prefers_the_fixed_port() {
     assert_eq!(b.addrs, vec![SocketAddr::new(lo, port)]);
     assert!(!b.fallback);
     assert_eq!(b.listeners.len(), 1);
+}
+
+#[test]
+fn a_bound_pairing_listener_is_already_nonblocking() {
+    // L7-WP03e (Codex review of #1025): a listener is configured when it is bound, before its
+    // address can be offered in a link, so a socket that cannot be configured is never offered.
+    // Before, the worker thread set it nonblocking after a 300 ms grace and dropped it on failure,
+    // while a link could already carry its address.
+    let lo: IpAddr = "127.0.0.1".parse().unwrap();
+    let b = bind_pairing_listeners(&[lo], 0).unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let l = b.listeners.into_iter().next().unwrap();
+    std::thread::spawn(move || {
+        let _ = tx.send(l.accept().map(|_| ()).map_err(|e| e.kind()));
+    });
+    let got = rx.recv_timeout(std::time::Duration::from_secs(2));
+    assert_eq!(got, Ok(Err(std::io::ErrorKind::WouldBlock)), "accept must not block");
 }
 
 #[test]
@@ -541,6 +596,112 @@ fn a_pairing_without_link_codes_is_unchanged() {
     assert_eq!(roster.devices[0].device_link, None);
 }
 
+// ---- L7-WP05: a linked machine's device address is kept on its roster entry ---------------------
+
+/// A link code naming `device` (well formed; signatures are not checked by the roster code, the
+/// link hook verifies them in production).
+fn link_code_naming(device: &str) -> String {
+    serde_json::json!({
+        "member": format!("0x{}", "1".repeat(40)),
+        "device": device,
+        "wallet": format!("0x{}", "3".repeat(40)),
+        "index": 1,
+        "label": "Linux box",
+        "issuedAt": 7,
+        "memberSig": "00",
+        "deviceSig": "00",
+        "walletSig": "00",
+    })
+    .to_string()
+}
+
+#[test]
+fn old_rosters_load_with_the_new_fields_absent() {
+    let d = tmpdir("wp05-old");
+    let p = d.join(ROSTER_FILE);
+    // A roster as 0.5.x and early 0.6.0 wrote it: no deviceAddress.
+    let old = serde_json::json!({
+        "v": 1,
+        "deviceId": "a".repeat(32),
+        "devices": [{
+            "id": "b".repeat(32), "label": "Linux box", "tier": "T1", "role": "worker",
+            "addr": "192.168.1.30", "pairedAt": 10, "via": "issued",
+            "deviceLink": "added", "code": "123456"
+        }]
+    });
+    std::fs::write(&p, old.to_string()).unwrap();
+    let r = load_roster(&p).unwrap();
+    assert_eq!(r.devices.len(), 1);
+    assert_eq!(r.devices[0].device_address, None);
+    assert_eq!(r.devices[0].device_link, Some(PairedLink::Added));
+    // Saving it back writes no deviceAddress key, so an older Core still reads the file.
+    save_roster(&p, &r).unwrap();
+    let text = std::fs::read_to_string(&p).unwrap();
+    assert!(!text.contains("deviceAddress"), "{text}");
+}
+
+#[test]
+fn a_paired_device_records_its_device_address() {
+    let device = format!("0x{}", "2B".repeat(20));
+    let code = link_code_naming(&device);
+    let mut dev = FleetDevice {
+        id: "b".repeat(32),
+        label: "Linux box".into(),
+        tier: None,
+        role: "unknown".into(),
+        addr: None,
+        paired_at: 1,
+        via: PairVia::Joined,
+        device_link: None,
+        code: None,
+        device_address: None,
+    };
+    // Verified and stored: the canonical device address is kept.
+    record_paired_link(&mut dev, PairedLink::Added, Some(&code));
+    assert_eq!(dev.device_link, Some(PairedLink::Added));
+    assert_eq!(dev.device_address, Some("2b".repeat(20)));
+    // Any other outcome keeps no address, even with a well-formed code.
+    for o in [PairedLink::OtherMember, PairedLink::Refused, PairedLink::None] {
+        record_paired_link(&mut dev, o, Some(&code));
+        assert_eq!(dev.device_address, None, "{o:?}");
+    }
+    assert_eq!(dev.device_link, None, "None is not recorded as an outcome");
+    // Added with a code that is not a link code: no address.
+    record_paired_link(&mut dev, PairedLink::Added, Some("not a link code"));
+    assert_eq!(dev.device_address, None);
+    record_paired_link(&mut dev, PairedLink::Added, None);
+    assert_eq!(dev.device_address, None);
+}
+
+#[test]
+fn the_issuer_records_the_joiners_device_address_when_its_link_is_added() {
+    let d = tmpdir("wp05-issuer");
+    let roster = d.join(ROSTER_FILE);
+    let issuer = Arc::new(Mutex::new(PairIssuer::from_seed([7u8; 32])));
+    let ctx = Arc::new(PairCtx {
+        issuer: issuer.clone(),
+        roster_path: roster.clone(),
+        me: Mutex::new(me(&"c".repeat(32), "Studio", Some("T2"))),
+        link_hook: Some(Arc::new(|_code: Option<&str>| PairedLink::Added)),
+    });
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let now = now_secs();
+    std::thread::spawn(move || serve_pairing(listener, ctx, |_| false));
+    let link = issuer
+        .lock()
+        .unwrap()
+        .issue("Studio", Some("T2"), vec![format!("127.0.0.1:{port}")], now)
+        .unwrap()
+        .1;
+    let mut joiner = me(&"d".repeat(32), "Linux box", Some("T1"));
+    joiner.link_code = Some(link_code_naming(&format!("0x{}", "4".repeat(40))));
+    join_local(&link, &joiner, now).unwrap();
+    let r = load_roster(&roster).unwrap();
+    assert_eq!(r.devices[0].device_link, Some(PairedLink::Added));
+    assert_eq!(r.devices[0].device_address, Some("4".repeat(40)));
+}
+
 // ---- red-team follow-ups: the joiner authenticates the issuer; hints stay on private networks --
 
 #[test]
@@ -605,6 +766,7 @@ fn forget_removes_only_that_machine() {
                 via: PairVia::Issued,
                 device_link: None,
                 code: None,
+                device_address: None,
             },
         );
     }
@@ -850,4 +1012,106 @@ fn listeners_added_to_a_live_server_share_its_count_and_stop_with_it() {
     }
     assert_eq!(live.load(Ordering::SeqCst), 0);
     assert!(prune_listening(&mut listening).is_empty());
+}
+
+// ---- L7-WP03b: an offered address always has a live listener when the link is issued ----------
+
+fn live_server_rig(tag: &str) -> (Arc<Mutex<PairIssuer>>, Arc<PairCtx>) {
+    let issuer = Arc::new(Mutex::new(PairIssuer::from_seed([11u8; 32])));
+    let ctx = Arc::new(PairCtx {
+        issuer: issuer.clone(),
+        roster_path: tmpdir(tag).join(ROSTER_FILE),
+        me: Mutex::new(me(&"c".repeat(32), "Studio", None)),
+        link_hook: None,
+    });
+    (issuer, ctx)
+}
+
+#[test]
+fn a_listener_that_decides_to_stop_is_marked_stopped_in_the_same_step() {
+    let (issuer, _ctx) = live_server_rig("wp03b-mark");
+    let alive = AtomicBool::new(true);
+    let now = now_secs();
+    // No link is open: the thread stops, and no one can see it as live after it decided to.
+    assert!(pairing_listener_done(&issuer, &alive, now));
+    assert!(!alive.load(Ordering::SeqCst));
+    // With a link open it keeps serving and stays live.
+    let alive = AtomicBool::new(true);
+    issuer
+        .lock()
+        .unwrap()
+        .issue("Studio", None, vec!["192.168.1.5:4210".into()], now)
+        .unwrap();
+    assert!(!pairing_listener_done(&issuer, &alive, now));
+    assert!(alive.load(Ordering::SeqCst));
+}
+
+#[test]
+fn a_listener_that_stops_just_before_a_link_is_issued_is_not_offered() {
+    let (issuer, ctx) = live_server_rig("wp03b-race");
+    let lo: IpAddr = "127.0.0.1".parse().unwrap();
+    let now = now_secs();
+    // The running server's listener: its socket is held here, and its thread is about to run
+    // its stop check (no link is open, the last one was just used).
+    let old = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let old_addr = old.local_addr().unwrap();
+    let old_alive = Arc::new(AtomicBool::new(true));
+    let mut listening = vec![Listening {
+        addr: old_addr,
+        alive: old_alive.clone(),
+    }];
+    let live = Arc::new(AtomicUsize::new(1));
+    // Injected thread exit: the old listener's stop check runs in the window before the issue.
+    assert!(pairing_listener_done(&issuer, &old_alive, now));
+    // fleet_pair_create: choose the addresses and issue the link under one issuer lock.
+    let (offered, link) = {
+        let mut iss = issuer.lock().unwrap();
+        let offered =
+            offer_on_running_server(&iss, &mut listening, &live, &ctx, &[lo], 0).unwrap();
+        let hints = build_hints(&offered);
+        let (_c, link) = iss.issue("Studio", None, hints, now).unwrap();
+        (offered, link)
+    };
+    assert!(
+        !offered.contains(&old_addr),
+        "the stopped listener's address must not be offered: {offered:?}"
+    );
+    assert_eq!(offered.len(), 1, "{offered:?}");
+    // Every offered address has a running listener that keeps running now the link is open.
+    for a in &offered {
+        let l = listening.iter().find(|l| l.addr == *a).expect("listener");
+        assert!(l.alive.load(Ordering::SeqCst));
+        assert!(!pairing_listener_done(&issuer, &AtomicBool::new(true), now));
+    }
+    // And it answers on the wire.
+    let reply = send_line(offered[0].port(), "junk");
+    assert!(!reply.ok);
+    drop(old);
+    issuer.lock().unwrap().redeem(&link, now).unwrap();
+}
+
+#[test]
+fn a_listener_checked_after_the_issue_keeps_serving_the_offered_address() {
+    let (issuer, ctx) = live_server_rig("wp03b-after");
+    let lo: IpAddr = "127.0.0.1".parse().unwrap();
+    let now = now_secs();
+    let old = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let old_addr = old.local_addr().unwrap();
+    let old_alive = Arc::new(AtomicBool::new(true));
+    let mut listening = vec![Listening {
+        addr: old_addr,
+        alive: old_alive.clone(),
+    }];
+    let live = Arc::new(AtomicUsize::new(1));
+    let offered = {
+        let mut iss = issuer.lock().unwrap();
+        let offered =
+            offer_on_running_server(&iss, &mut listening, &live, &ctx, &[lo], 0).unwrap();
+        iss.issue("Studio", None, build_hints(&offered), now).unwrap();
+        offered
+    };
+    assert_eq!(offered, vec![old_addr], "the running listener is reused");
+    // Its stop check runs after the issue: the link is open, so it keeps serving.
+    assert!(!pairing_listener_done(&issuer, &old_alive, now));
+    assert!(old_alive.load(Ordering::SeqCst));
 }

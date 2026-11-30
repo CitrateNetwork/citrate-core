@@ -141,7 +141,7 @@ export function matchOffer(offer: OfferView, terms: WorkerTerms | null, machine:
   const not: string[] = [];
   const yes: string[] = [];
   if (offer.terms && offer.terms.workers >= offer.terms.maxWorkers) not.push(`all ${offer.terms.maxWorkers} worker places are taken`);
-  const floor = terms ? weiFromSalt(terms.floorSaltPerUnit) : null;
+  const floor = terms && terms.floorSaltPerUnit !== null ? weiFromSalt(terms.floorSaltPerUnit) : null;
   if (floor !== null) {
     if (price < floor) not.push(`below your floor (${saltFromWei(price)} < ${saltFromWei(floor)})`);
     else yes.push("at or above your floor");
