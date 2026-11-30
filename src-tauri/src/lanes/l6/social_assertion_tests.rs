@@ -1,23 +1,38 @@
 //! L6-WP16b part 1 tests: the LinkedIn social assertion as the identity relay signs it
 //! (citrate-identity L6-WP16a). Real RS256 signatures from the test keys kit's OIDC tests already
 //! carry (read from that file, so no second copy of the key material exists in the tree).
+//!
+//! The file is read as text when the test runs, never with `include_str!`: rustc lists an
+//! `include_str!` of a `.rs` file in the app's dep-info as a compiled source, and kit's K6 check
+//! (`k6_compiled_sources_stay_in_the_scanned_trees`) refuses an app build that compiles a `.rs`
+//! file from outside src-tauri/src. Nothing here is compiled from kit.
 
 use super::*;
 use jsonwebtoken::{encode, EncodingKey, Header};
 use serde_json::{json, Value};
+use std::sync::OnceLock;
 
-const KIT_OIDC_TESTS: &str = include_str!("../../../../kit/src/oidc_tests.rs");
 const NOW: u64 = 1_800_000_000;
 const STATE: &str = "st-0123456789abcdef-qqqqqqqqqqqqqqqq";
 
+/// kit's OIDC test file (src-tauri's manifest dir is `<workspace>/src-tauri`).
+fn kit_oidc_tests() -> &'static str {
+    static TEXT: OnceLock<String> = OnceLock::new();
+    TEXT.get_or_init(|| {
+        let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../kit/src/oidc_tests.rs");
+        std::fs::read_to_string(&p).unwrap_or_else(|e| panic!("read {}: {e}", p.display()))
+    })
+}
+
 /// The string value of `const <name>: &str = "...";` in kit's OIDC tests.
 fn kit_const(name: &str) -> String {
-    let start = KIT_OIDC_TESTS
+    let text = kit_oidc_tests();
+    let start = text
         .find(&format!("const {name}: &str = \""))
         .unwrap_or_else(|| panic!("{name} in kit/src/oidc_tests.rs"))
         + format!("const {name}: &str = \"").len();
-    let len = KIT_OIDC_TESTS[start..].find("\";").expect("end of const");
-    KIT_OIDC_TESTS[start..start + len].to_string()
+    let len = text[start..].find("\";").expect("end of const");
+    text[start..start + len].to_string()
 }
 
 fn jwks() -> String {
