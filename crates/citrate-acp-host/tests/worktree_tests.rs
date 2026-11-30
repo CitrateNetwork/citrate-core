@@ -4,7 +4,8 @@
 //! never runs a command the repository configures (hooks, filter drivers) while it manages them.
 
 use citrate_acp_host::worktree::{
-    new_worktree_id, valid_worktree_id, Closed, Found, WorkDir, WorktreeManager,
+    new_worktree_id, porcelain_entries, valid_worktree_id, Closed, Found, WorkDir,
+    WorktreeManager,
 };
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -774,4 +775,24 @@ fn recover_in_a_plain_folder_or_without_core_worktrees_finds_nothing() {
     let r = repo(&t);
     let m = WorktreeManager::open(&r).expect("manager");
     assert_eq!(m.recover().expect("recover"), vec![]);
+}
+
+/// git before 2.36 (Ubuntu 22.04 ships 2.34.1) has no `git worktree list -z`: recovery reads the
+/// newline form instead, and both forms give the same entries.
+#[test]
+fn porcelain_entries_read_the_z_form_and_the_newline_form_alike() {
+    let z = "worktree /ws\0HEAD 1111\0branch refs/heads/main\0\0worktree /ws/.citrate/worktrees/abcd\0HEAD 2222\0branch refs/heads/agent/codex/abcd\0\0worktree /ws/.citrate/worktrees/ef01\0HEAD 3333\0detached\0\0";
+    let nl = "worktree /ws\nHEAD 1111\nbranch refs/heads/main\n\nworktree /ws/.citrate/worktrees/abcd\nHEAD 2222\nbranch refs/heads/agent/codex/abcd\n\nworktree /ws/.citrate/worktrees/ef01\nHEAD 3333\ndetached\n\n";
+    let want = vec![
+        vec!["worktree /ws", "HEAD 1111", "branch refs/heads/main"],
+        vec![
+            "worktree /ws/.citrate/worktrees/abcd",
+            "HEAD 2222",
+            "branch refs/heads/agent/codex/abcd",
+        ],
+        vec!["worktree /ws/.citrate/worktrees/ef01", "HEAD 3333", "detached"],
+    ];
+    assert_eq!(porcelain_entries(z), want);
+    assert_eq!(porcelain_entries(nl), want);
+    assert_eq!(porcelain_entries(""), Vec::<Vec<&str>>::new());
 }
