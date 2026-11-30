@@ -65,3 +65,63 @@ describe("L0-REQ-1: macOS microphone usage string and entitlement", () => {
     expect(hardened).toEqual(expect.arrayContaining(["tauri.bundle-lite.conf.json", "tauri.bundle-node.conf.json"]));
   });
 });
+
+// L0-REQ-1 part 2 (#1236 condition, lead 2026-11-30): Tauri 2.11 signs every externalBin with
+// bundle.macOS.entitlements (tauri-bundler macos/sign.rs passes the one file to every sign target),
+// so without a re-sign hermes, the node and llama-server would hold the microphone entitlement too.
+// The release path re-signs each sidecar with src-tauri/entitlements-sidecar.plist (nothing granted),
+// re-seals the app with src-tauri/entitlements.plist, and checks every binary before notarizing.
+describe("L0-REQ-1 part 2: the sidecars do not inherit the app's entitlements", () => {
+  const step = (name) => {
+    const y = read(".github/workflows/release.yml");
+    const at = y.indexOf(`- name: ${name}\n`);
+    expect(at, name).toBeGreaterThan(0);
+    const next = y.indexOf("\n      - name: ", at + 1);
+    return y.slice(at, next < 0 ? undefined : next);
+  };
+  const inOrder = (text, needles) => {
+    let from = 0;
+    for (const n of needles) {
+      const i = text.indexOf(n, from);
+      expect(i, `"${n}" after position ${from}`).toBeGreaterThanOrEqual(0);
+      from = i + n.length;
+    }
+  };
+
+  it("the sidecar entitlements file grants nothing", () => {
+    expect(plistDict(read("src-tauri/entitlements-sidecar.plist"))).toEqual({});
+  });
+
+  it("the release build signs without notarizing, re-signs the sidecars, checks, then notarizes and rebuilds the update files and the DMG", () => {
+    const s = step("Build · sign · notarize (macOS arm64)");
+    inOrder(s, [
+      "env -u APPLE_ID -u APPLE_PASSWORD -u APPLE_TEAM_ID npx tauri build --target aarch64-apple-darwin --config src-tauri/tauri.bundle-lite.conf.json",
+      'scripts/macos-sidecar-entitlements.sh resign "${app[0]}" "$APPLE_SIGNING_IDENTITY" src-tauri/tauri.bundle-lite.conf.json',
+      'scripts/macos-sidecar-entitlements.sh check "${app[0]}" src-tauri/tauri.bundle-lite.conf.json',
+      'xcrun notarytool submit "$RUNNER_TEMP/app-notarize.zip"',
+      'xcrun stapler staple "${app[0]}"',
+      'COPYFILE_DISABLE=1 tar -czf',
+      'npx tauri signer sign "${tgz[0]}"',
+      'scripts/macos-sidecar-entitlements.sh dmg-replace "${dmg[0]}" "${app[0]}" "$APPLE_SIGNING_IDENTITY"',
+      'xcrun notarytool submit "${dmg[0]}"',
+    ]);
+    // Tauri itself never notarizes here: the notarized app is the re-signed one.
+    expect(s.match(/npx tauri build/g)).toHaveLength(1);
+  });
+
+  it("every dry run re-signs ad hoc and checks the entitlements of each bundled binary", () => {
+    inOrder(step("Build the bundle unsigned (dry run)"), [
+      "npx tauri build --target aarch64-apple-darwin --no-sign",
+      'scripts/macos-sidecar-entitlements.sh resign "${app[0]}" - src-tauri/tauri.bundle-lite.conf.json',
+      'scripts/macos-sidecar-entitlements.sh check "${app[0]}" src-tauri/tauri.bundle-lite.conf.json',
+    ]);
+  });
+
+  it("the macOS acceptance harness checks every binary's entitlements and its self-test has a sidecar that kept the microphone", () => {
+    const h = read("scripts/ci/macos-acceptance.mjs");
+    expect(h).toMatch(/"sign\.entitlements"/);
+    expect(h).toMatch(/\{ mode: "mic-sidecar", run: "verify", expectFail: \["sign\.entitlements"\] \}/);
+    const wf = read(".github/workflows/macos-acceptance.yml");
+    for (const p of ["scripts/macos-sidecar-entitlements.sh", "src-tauri/entitlements.plist", "src-tauri/entitlements-sidecar.plist"]) expect(wf).toContain(`- ${p}`);
+  });
+});
