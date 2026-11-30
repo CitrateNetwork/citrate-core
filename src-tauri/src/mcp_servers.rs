@@ -318,13 +318,61 @@ pub struct ServerInput {
     pub auth: Option<AuthRef>,
 }
 
-/// L6-WP10: which connection signs in to a remote server: `{ connectorId }`, naming the custody
-/// vault slot `connection-mcp-<connectorId>` (`mcp_auth::store`). A reference only; no token is
-/// ever stored here.
+/// L6-WP10: which connection signs in to a remote server: `{ connectorId, resource }`, naming the
+/// custody vault slot `connection-mcp-<connectorId>` (`mcp_auth::store`) and the server URL the
+/// reference was made for. A reference only; no token is ever stored here.
+///
+/// L6-WP10c: the reference is bound to that URL. [`sign_in_for`] hands the gateway a connection
+/// only while the server's URL is still `resource`, so a reference made for one server is never
+/// used against another (the token record is bound to its resource too: two checks, not one).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AuthRef {
     pub connector_id: String,
+    /// The canonical form (`mcp_auth::discovery::canonical_key`) of the server URL this reference
+    /// was made for. Empty in an entry written before the field: such a reference serves nothing.
+    #[serde(default)]
+    pub resource: String,
+}
+
+/// The canonical form of an http server URL, the form [`AuthRef::resource`] holds; `None` for a
+/// URL that does not parse.
+fn canonical_server_url(raw: &str) -> Option<String> {
+    url::Url::parse(raw.trim())
+        .ok()
+        .map(|u| crate::connections::mcp_auth::discovery::canonical_key(&u))
+}
+
+impl AuthRef {
+    /// A reference for connection `connector_id` bound to the server at `url`; `None` when the id
+    /// is not a valid connection id or the URL does not parse.
+    pub fn for_url(connector_id: &str, url: &str) -> Option<AuthRef> {
+        if !crate::connections::mcp_auth::store::valid_connector_id(connector_id) {
+            return None;
+        }
+        Some(AuthRef {
+            connector_id: connector_id.to_string(),
+            resource: canonical_server_url(url)?,
+        })
+    }
+
+    /// Whether this reference was made for the server at `url`.
+    pub fn serves(&self, url: &str) -> bool {
+        !self.resource.is_empty() && canonical_server_url(url).as_deref() == Some(&self.resource)
+    }
+}
+
+/// L6-WP10c: the connection the gateway signs in to `s` with, and the URL to ask the token source
+/// for (`ConnectorTokenSource::bearer_for(id, &url)`). `None` unless `s` is an http server whose
+/// sign-in reference was made for its current URL. The gateway reads this, never `s.auth` itself.
+pub fn sign_in_for(s: &StoredServer) -> Option<(&str, url::Url)> {
+    let a = s.auth.as_ref()?;
+    let raw = s.url.as_deref().filter(|_| s.transport == "http")?;
+    if !a.serves(raw) {
+        return None;
+    }
+    let resource = url::Url::parse(&a.resource).ok()?;
+    Some((a.connector_id.as_str(), resource))
 }
 
 /// Why a server with a sign-in reference cannot be checked yet: the dry-run probe would need its
@@ -332,9 +380,19 @@ pub struct AuthRef {
 pub const GATEWAY_CHECK_NEEDED: &str =
     "Needs review: the check needs the agent gateway, which signs in to this server for the check and is not built yet";
 
+/// L6-WP10c: why a server whose sign-in reference names another URL (a file changed by hand, or
+/// a reference from before the URL was recorded) cannot be checked or enabled.
+pub const SIGN_IN_FOR_ANOTHER_URL: &str =
+    "Needs review: its sign-in was made for another server address; remove it and add it again";
+
 /// L6-WP10: why `s` cannot be checked (so cannot be enabled) in this version, if it cannot.
 pub fn review_blocked(s: &StoredServer) -> Option<&'static str> {
-    s.auth.as_ref().map(|_| GATEWAY_CHECK_NEEDED)
+    s.auth.as_ref()?;
+    Some(if sign_in_for(s).is_some() {
+        GATEWAY_CHECK_NEEDED
+    } else {
+        SIGN_IN_FOR_ANOTHER_URL
+    })
 }
 
 /// Whether `name` is kept for a built-in server (the Marketplace picks another name).
@@ -731,6 +789,8 @@ pub fn validate_input(i: &ServerInput) -> Result<(), Vec<FieldError>> {
             if let Some(a) = &i.auth {
                 if !crate::connections::mcp_auth::store::valid_connector_id(&a.connector_id) {
                     errs.push(ferr("auth", "the connection id is not valid"));
+                } else if !i.url.as_deref().is_some_and(|u| a.serves(u)) {
+                    errs.push(ferr("auth", "the sign-in was made for another server URL"));
                 }
             }
             if has_text(&i.command) {
@@ -790,7 +850,7 @@ pub fn fingerprint(s: &StoredServer) -> String {
     if let (Some(a), Some(m)) = (&s.auth, material.as_object_mut()) {
         m.insert(
             "auth".into(),
-            serde_json::json!({ "connectorId": a.connector_id }),
+            serde_json::json!({ "connectorId": a.connector_id, "resource": a.resource }),
         );
     }
     // Sorted keys, as every stored `reviewed` value was hashed (crate::lanes::l0::canonical_json).
@@ -971,12 +1031,16 @@ pub fn apply_save(
             }
         }
     }
+    // An edit without a reference keeps the entry's, but only while the URL is the one it was
+    // made for: a new URL is another server and signs in on its own (L6-WP10c).
     let auth = if stdio {
         None
     } else {
-        input
-            .auth
-            .or_else(|| prev.as_ref().and_then(|p| p.auth.clone()))
+        input.auth.or_else(|| {
+            prev.as_ref()
+                .and_then(|p| p.auth.clone())
+                .filter(|a| input.url.as_deref().is_some_and(|u| a.serves(u)))
+        })
     };
     let mut next = StoredServer {
         name: input.name,
@@ -1593,10 +1657,30 @@ pub async fn mcp_server_save(
     crate::blocking::off_main(move || mcp_server_save_sync(&app, input)).await
 }
 
+/// L6-WP10c: the editor command never attaches a sign-in. Only a Marketplace install
+/// (`mcp_catalog::install`, through [`apply_save`]) sets one, so no caller of `mcp_server_save`
+/// can point an existing connection's reference at a server of its choosing. An edit without one
+/// keeps the entry's own while its URL is unchanged ([`apply_save`]).
+pub(crate) fn editor_input_problem(input: &ServerInput) -> Option<Vec<FieldError>> {
+    input.auth.as_ref().map(|_| {
+        vec![ferr(
+            "auth",
+            "a sign-in is set only by installing the server from the Marketplace",
+        )]
+    })
+}
+
 fn mcp_server_save_sync(app: &tauri::AppHandle, input: ServerInput) -> Result<SaveResult, String> {
     let mut g = gate().lock().unwrap_or_else(|e| e.into_inner());
     let st = store(app)?;
     let mut reg = st.load()?;
+    if let Some(errors) = editor_input_problem(&input) {
+        return Ok(SaveResult {
+            ok: false,
+            errors,
+            servers: views(&reg),
+        });
+    }
     let renamed_from = input.previous_name.clone().filter(|p| p != &input.name);
     match apply_save(&mut reg, input, st.secrets()) {
         Ok(effects) => {

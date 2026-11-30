@@ -14,6 +14,11 @@ pub(crate) mod deploy_publish;
 #[cfg(test)]
 mod deploy_publish_tests;
 
+/// The compile and gate steps as agent tools (L2-WP14).
+pub(crate) mod node_mcp_tools_deploy;
+#[cfg(test)]
+mod node_mcp_tools_deploy_tests;
+
 /// The local anvil devnet's guard rails (L2-WP15).
 pub(crate) mod devnet;
 #[cfg(test)]
