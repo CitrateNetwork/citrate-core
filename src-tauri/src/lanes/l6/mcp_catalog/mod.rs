@@ -17,6 +17,10 @@ pub(crate) mod brand;
 mod brand_tests;
 #[cfg(test)]
 mod catalog_tests;
+// L6-WP10: install from the Marketplace (saved turned off; the MCP review then applies).
+pub(crate) mod install;
+#[cfg(test)]
+mod install_tests;
 // L6-WP09: "Search all" over the official MCP Registry, badged against this catalog.
 pub(crate) mod search;
 #[cfg(test)]
@@ -43,13 +47,16 @@ pub(crate) const NO_KEY_MESSAGE: &str = "Signed catalog not available yet: signi
 
 /// The trust badge on an entry: the pinned brand list and signed `verified_brand` records are
 /// `verified_brand`; signed `curated` records are `curated`; a registry search result that is in
-/// neither is `registry_unreviewed` ([`search`]). The member-added badge arrives with WP11.
+/// neither is `registry_unreviewed` ([`search`]); a saved server no pinned row names is
+/// `member_added` (`connectors_list`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum TrustBadge {
     VerifiedBrand,
     Curated,
     RegistryUnreviewed,
+    /// A server the member saved whose URL no pinned row names (`connectors_list`).
+    MemberAdded,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
