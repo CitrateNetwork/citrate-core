@@ -9,4 +9,8 @@
 [[permission]]
 identifier = "l3-commands"
 description = "Lane L3 app commands, for the main window only (pop-outs get none)."
-commands.allow = []
+commands.allow = [
+  "notify_prefs_get",
+  "notify_prefs_set",
+  "notify_post",
+]
