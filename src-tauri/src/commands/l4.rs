@@ -35,6 +35,7 @@ macro_rules! v60_commands_l4 {
             lanes::l4::comms_link::comms_link_approve,
             lanes::l4::comms_link::comms_link_export,
             lanes::l4::comms_link::comms_link_ingest,
+            lanes::l4::comms_link::comms_link_forget,
         ])
     };
 }
