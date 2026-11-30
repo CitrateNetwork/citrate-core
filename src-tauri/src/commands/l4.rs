@@ -41,6 +41,8 @@ macro_rules! v60_commands_l4 {
             lanes::l4::comms_link::comms_link_export,
             lanes::l4::comms_link::comms_link_ingest,
             lanes::l4::comms_link::comms_link_forget,
+            // L4-WP09a: a peer link's AnchorRegistry state (flag default off).
+            lanes::l4::comms_link_anchor::comms_link_anchor_status,
         ])
     };
 }

@@ -9,6 +9,9 @@ pub(crate) mod hooks;
 /// The HIC policy engine (L2-WP03).
 pub(crate) mod hic;
 
+/// Faucet gas inside the HIC-2 envelope (L2-WP17).
+pub(crate) mod envelope_faucet;
+
 /// The compile and gate steps as agent tools (L2-WP14).
 pub(crate) mod node_mcp_tools_deploy;
 #[cfg(test)]

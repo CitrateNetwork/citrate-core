@@ -35,3 +35,8 @@ mod model_caps_ipc_tests;
 pub(crate) mod model_companion;
 #[cfg(test)]
 mod model_companion_tests;
+
+// L5-WP17: LoRAFactory reads, the adapter manifest checks and the honest library states.
+pub(crate) mod lora_factory;
+#[cfg(test)]
+mod lora_factory_tests;
