@@ -194,29 +194,32 @@ fn at_hic_2_a_covered_write_asks_without_spending_the_envelope_or_recording_an_a
     // faucet_request is the node write an HIC-2 envelope can cover today (pin_add and
     // cluster_share are NetEgress, which an envelope covers only for a named host, and the node
     // tool request names none).
-    for (name, class) in [("faucet_request", ActionClass::FaucetRequest)] {
-        let uses = Arc::new(AtomicU64::new(0));
-        let src = Spendable {
-            policy: hic2_covering(class),
-            uses: uses.clone(),
-        };
-        let t = tool(name).expect("in the catalog");
-        // The gate takes only a policy source: it holds no DecisionRecorder, so it cannot write an
-        // allow record at all; the envelope use is the source's, counted here.
-        let out = gate(&src, &caller(), name, t.kind, &json!({}), 1_000);
-        assert!(
-            matches!(out, Some(GateOutcome::Propose { .. })),
-            "{name}: {out:?}"
-        );
-        assert_eq!(uses.load(Ordering::SeqCst), 0, "{name}: an envelope op was spent");
-        // The matrix would allow it (so this is the arm review J named), and the member still decides.
-        let req = request_for(&caller(), name, t.kind, &json!({})).expect("a write");
-        assert!(
-            matches!(
-                crate::lanes::l2::hic::engine::evaluate(&hic2_covering(class), &req, 1_000),
-                crate::lanes::l2::hic::engine::Verdict::Allow { .. }
-            ),
-            "{name}: the fixture must reach the Allow arm"
-        );
-    }
+    let (name, class) = ("faucet_request", ActionClass::FaucetRequest);
+    let uses = Arc::new(AtomicU64::new(0));
+    let src = Spendable {
+        policy: hic2_covering(class),
+        uses: uses.clone(),
+    };
+    let t = tool(name).expect("in the catalog");
+    // The gate takes only a policy source: it holds no DecisionRecorder, so it cannot write an
+    // allow record at all; the envelope use is the source's, counted here.
+    let out = gate(&src, &caller(), name, t.kind, &json!({}), 1_000);
+    assert!(
+        matches!(out, Some(GateOutcome::Propose { .. })),
+        "{name}: {out:?}"
+    );
+    assert_eq!(
+        uses.load(Ordering::SeqCst),
+        0,
+        "{name}: an envelope op was spent"
+    );
+    // The matrix would allow it (so this is the arm review J named), and the member still decides.
+    let req = request_for(&caller(), name, t.kind, &json!({})).expect("a write");
+    assert!(
+        matches!(
+            crate::lanes::l2::hic::engine::evaluate(&hic2_covering(class), &req, 1_000),
+            crate::lanes::l2::hic::engine::Verdict::Allow { .. }
+        ),
+        "{name}: the fixture must reach the Allow arm"
+    );
 }
