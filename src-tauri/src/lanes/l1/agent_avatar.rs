@@ -137,7 +137,8 @@ fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 }
 
 /// **agent_avatar_save**: keep the member's picture; resolves with its sha256 name, which the
-/// webview stores in the agent profile. Data source: the member's picture (base64).
+/// webview stores in the agent profile.
+/// Data source: the member's own picture (base64 from the webview), kept in `<app data>/agent/avatar`.
 #[tauri::command]
 pub async fn agent_avatar_save(
     app: tauri::AppHandle,
@@ -150,7 +151,8 @@ pub async fn agent_avatar_save(
     .await
 }
 
-/// **agent_avatar_read**: a kept picture as a `data:` URL. Data source: `<app data>/agent/avatar`.
+/// **agent_avatar_read**: a kept picture as a `data:` URL.
+/// Data source: the picture files in `<app data>/agent/avatar`.
 #[tauri::command]
 pub async fn agent_avatar_read(
     app: tauri::AppHandle,
