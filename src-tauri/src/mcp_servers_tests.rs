@@ -1239,40 +1239,40 @@ fn auth_ref_is_part_of_the_fingerprint() {
         auth: Some(AuthRef {
             connector_id: id.into(),
         }),
-        ..http_input("scan")
+        ..http_input("acme")
     };
     let mut reg = Registry::default();
     let mut gate = ReviewGate::default();
-    apply_save(&mut reg, http_input("scan"), mem()).expect("save");
+    apply_save(&mut reg, http_input("acme"), mem()).expect("save");
     let plain = fingerprint(&reg.servers[0]);
     let mut signed_in = reg.servers[0].clone();
     signed_in.auth = Some(AuthRef {
-        connector_id: "scan".into(),
+        connector_id: "acme".into(),
     });
     assert_ne!(fingerprint(&signed_in), plain, "the reference is hashed");
     let mut other = signed_in.clone();
     other.auth = Some(AuthRef {
-        connector_id: "scan-2".into(),
+        connector_id: "acme-2".into(),
     });
     assert_ne!(fingerprint(&other), fingerprint(&signed_in), "its id is hashed");
     // Enabled under a review of the plain entry, then given a reference: the review is dropped.
-    gate.record(&reg.servers[0], &ok_probe("scan"));
+    gate.record(&reg.servers[0], &ok_probe("acme"));
     let token = review_token(&gate, &reg.servers[0]);
-    apply_enable(&mut reg, &gate, "scan", &token).expect("enable");
+    apply_enable(&mut reg, &gate, "acme", &token).expect("enable");
     let edit = ServerInput {
-        previous_name: Some("scan".into()),
-        ..with("scan")
+        previous_name: Some("acme".into()),
+        ..with("acme")
     };
     apply_save(&mut reg, edit, mem()).expect("edit");
     assert!(!reg.servers[0].enabled && reg.servers[0].reviewed.is_none());
     assert!(views(&reg)[0].needs_review);
     // The editor never sends a reference: an edit without one keeps it.
     let keep = ServerInput {
-        previous_name: Some("scan".into()),
-        ..http_input("scan")
+        previous_name: Some("acme".into()),
+        ..http_input("acme")
     };
     apply_save(&mut reg, keep, mem()).expect("edit");
-    assert_eq!(reg.servers[0].auth.as_ref().map(|a| a.connector_id.as_str()), Some("scan"));
+    assert_eq!(reg.servers[0].auth.as_ref().map(|a| a.connector_id.as_str()), Some("acme"));
     // A reference is for http servers only, with a valid connection id.
     let stdio = ServerInput {
         auth: Some(AuthRef {
@@ -1287,7 +1287,7 @@ fn auth_ref_is_part_of_the_fingerprint() {
         servers: vec![reg.servers[0].clone()],
     })
     .expect("json");
-    assert!(text.contains("\"auth\":{\"connectorId\":\"scan\"}"), "{text}");
+    assert!(text.contains("\"auth\":{\"connectorId\":\"acme\"}"), "{text}");
     let mut bare = reg.servers[0].clone();
     bare.auth = None;
     assert!(!serde_json::to_string(&bare).expect("json").contains("auth"));
@@ -1301,19 +1301,19 @@ fn a_server_that_signs_in_waits_for_the_gateway_check() {
     let mut gate = ReviewGate::default();
     let input = ServerInput {
         auth: Some(AuthRef {
-            connector_id: "scan".into(),
+            connector_id: "acme".into(),
         }),
-        ..http_input("scan")
+        ..http_input("acme")
     };
     apply_save(&mut reg, input, mem()).expect("save");
     assert_eq!(review_blocked(&reg.servers[0]), Some(GATEWAY_CHECK_NEEDED));
-    gate.record(&reg.servers[0], &ok_probe("scan"));
+    gate.record(&reg.servers[0], &ok_probe("acme"));
     let token = review_token(&gate, &reg.servers[0]);
-    assert!(apply_enable(&mut reg, &gate, "scan", &token).is_err());
+    assert!(apply_enable(&mut reg, &gate, "acme", &token).is_err());
     assert!(views(&reg)[0].needs_review);
     // Without the reference the same probe enables it (the gate itself is unchanged).
     reg.servers[0].auth = None;
-    gate.record(&reg.servers[0], &ok_probe("scan"));
+    gate.record(&reg.servers[0], &ok_probe("acme"));
     let token = review_token(&gate, &reg.servers[0]);
-    apply_enable(&mut reg, &gate, "scan", &token).expect("enable");
+    apply_enable(&mut reg, &gate, "acme", &token).expect("enable");
 }

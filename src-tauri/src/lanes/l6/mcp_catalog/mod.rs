@@ -15,12 +15,12 @@
 pub(crate) mod brand;
 #[cfg(test)]
 mod brand_tests;
+#[cfg(test)]
+mod catalog_tests;
 // L6-WP10: install from the Marketplace (saved turned off; the MCP review then applies).
 pub(crate) mod install;
 #[cfg(test)]
 mod install_tests;
-#[cfg(test)]
-mod catalog_tests;
 // L6-WP09: "Search all" over the official MCP Registry, badged against this catalog.
 pub(crate) mod search;
 #[cfg(test)]

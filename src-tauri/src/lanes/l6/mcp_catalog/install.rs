@@ -27,8 +27,8 @@ use serde::Serialize;
 
 use super::{normalize_url, McpCatalogEntry};
 use crate::mcp_servers::{
-    apply_save, is_reserved_name, views, AuthRef, Registry, SaveEffects,
-    SecretStore, ServerInput, ServerView, MAX_SERVERS,
+    apply_save, is_reserved_name, views, AuthRef, Registry, SaveEffects, SecretStore, ServerInput,
+    ServerView, MAX_SERVERS,
 };
 use crate::store_catalog::{is_stage_id, new_stage_id, Outcome, Refusal, STAGE_TTL_SECS};
 

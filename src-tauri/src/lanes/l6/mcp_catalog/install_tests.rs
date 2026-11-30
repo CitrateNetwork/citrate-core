@@ -86,7 +86,10 @@ fn install_saves_disabled() {
     assert_eq!(s.transport, "http");
     assert_eq!(Some(staged.url.as_str()), linear.remote_url.as_deref());
     assert_eq!(s.url.as_deref(), linear.remote_url.as_deref());
-    assert_eq!(s.auth.as_ref().map(|a| a.connector_id.as_str()), Some("linear"));
+    assert_eq!(
+        s.auth.as_ref().map(|a| a.connector_id.as_str()),
+        Some("linear")
+    );
     assert!(!s.enabled && s.reviewed.is_none() && !s.allow_write_tools);
     assert!(crate::mcp_servers::views(&reg)[0].needs_review);
     // A server that signs in stays "needs review": a clean probe does not let it be enabled.
@@ -149,7 +152,12 @@ fn install_respects_max_servers_16() {
     // Staged at 15, then a 16th is added by hand before the approve: the approve is refused.
     let mut stages = Stages::default();
     let staged = stage(&mut stages, &pinned("notion"), &reg, NOW).expect("stage at 15");
-    apply_save(&mut reg, http_input("s15", "https://s15.example/mcp"), &secrets).expect("16th");
+    apply_save(
+        &mut reg,
+        http_input("s15", "https://s15.example/mcp"),
+        &secrets,
+    )
+    .expect("16th");
     let taken = stages.take(&staged.stage_id, NOW).expect("take");
     let err = approve(taken, &[pinned("notion")], &mut reg, &secrets).unwrap_err();
     assert_eq!(err.code, "install_failed");
@@ -170,7 +178,13 @@ fn package_install_saves_nothing_and_runs_nothing() {
     assert_eq!(err.code, "use_editor");
     assert!(reg.servers.is_empty());
     let src = include_str!("install.rs");
-    for banned in ["std::process", "Command::new", "manager_for", "mcp_probe", "spawn"] {
+    for banned in [
+        "std::process",
+        "Command::new",
+        "manager_for",
+        "mcp_probe",
+        "spawn",
+    ] {
         assert!(!src.contains(banned), "install.rs mentions {banned}");
     }
 }
@@ -181,12 +195,18 @@ fn a_stage_is_single_use_and_expires() {
     let mut stages = Stages::default();
     let a = stage(&mut stages, &pinned("notion"), &reg, NOW).expect("stage");
     stages.take(&a.stage_id, NOW).expect("first take");
-    assert_eq!(stages.take(&a.stage_id, NOW).unwrap_err().code, "stage_expired");
+    assert_eq!(
+        stages.take(&a.stage_id, NOW).unwrap_err().code,
+        "stage_expired"
+    );
     let b = stage(&mut stages, &pinned("notion"), &reg, NOW).expect("stage");
     assert_ne!(a.stage_id, b.stage_id);
     let late = stages.take(&b.stage_id, NOW + STAGE_TTL_SECS).unwrap_err();
     assert_eq!(late.code, "stage_expired");
-    assert_eq!(stages.take("not-a-stage", NOW).unwrap_err().code, "stage_expired");
+    assert_eq!(
+        stages.take("not-a-stage", NOW).unwrap_err().code,
+        "stage_expired"
+    );
 }
 
 #[test]
@@ -199,10 +219,18 @@ fn an_entry_that_changed_or_left_the_catalog_is_refused_at_approve() {
     let mut moved = notion.clone();
     moved.remote_url = Some("https://mcp.notion.example/mcp".into());
     let taken = stages.take(&s.stage_id, NOW).expect("take");
-    assert_eq!(approve(taken, &[moved], &mut reg, &secrets).unwrap_err().code, "changed");
+    assert_eq!(
+        approve(taken, &[moved], &mut reg, &secrets)
+            .unwrap_err()
+            .code,
+        "changed"
+    );
     let s = stage(&mut stages, &notion, &reg, NOW).expect("stage");
     let taken = stages.take(&s.stage_id, NOW).expect("take");
-    assert_eq!(approve(taken, &[], &mut reg, &secrets).unwrap_err().code, "changed");
+    assert_eq!(
+        approve(taken, &[], &mut reg, &secrets).unwrap_err().code,
+        "changed"
+    );
     assert!(reg.servers.is_empty());
 }
 
@@ -210,8 +238,12 @@ fn an_entry_that_changed_or_left_the_catalog_is_refused_at_approve() {
 fn a_taken_or_reserved_name_gets_a_suffix() {
     let secrets = MemSecrets::default();
     let mut reg = Registry::default();
-    apply_save(&mut reg, http_input("linear", "https://other.example/mcp"), &secrets)
-        .expect("save");
+    apply_save(
+        &mut reg,
+        http_input("linear", "https://other.example/mcp"),
+        &secrets,
+    )
+    .expect("save");
     let staged = install(&mut reg, &secrets, &pinned("linear")).expect("install");
     assert_eq!(staged.server_name, "linear-2");
     let mut e = pinned("notion");

@@ -1064,9 +1064,8 @@ impl ReviewGate {
     /// other result clears an earlier one.
     pub fn record(&mut self, s: &StoredServer, r: &ProbeReport) {
         // A server that signs in is checked only through the agent gateway (L6-WP10).
-        let good = review_blocked(s).is_none()
-            && r.ok
-            && r.tools.iter().all(|t| t.trust == "untrusted");
+        let good =
+            review_blocked(s).is_none() && r.ok && r.tools.iter().all(|t| t.trust == "untrusted");
         if good {
             self.probed.insert(s.name.clone(), fingerprint(s));
         } else {
