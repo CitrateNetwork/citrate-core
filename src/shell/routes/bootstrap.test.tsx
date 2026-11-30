@@ -19,18 +19,18 @@ vi.mock("./l6", async () => {
   const { createElement: h, useEffect, useRef, useState } = await import("react");
   registerSurfaces([
     // The lane Gherkin: L6 registers marketplace/mcp.
-    { route: "marketplace/mcp", lane: "L6", tab: { place: "store", label: "MCP", order: 30 }, render: () => h("div", { "data-lane-surface": "marketplace/mcp" }) },
+    { route: "marketplace/mcp", lane: "L6", tab: { place: "marketplace", label: "MCP", order: 30 }, render: () => h("div", { "data-lane-surface": "marketplace/mcp" }) },
     // Renders that call hooks directly, with different hook counts.
     {
-      route: "store/wp08-hook-a",
+      route: "marketplace/wp08-hook-a",
       lane: "L6",
       render: () => {
         const [n] = useState(1);
-        return h("div", { "data-lane-surface": "store/wp08-hook-a" }, String(n));
+        return h("div", { "data-lane-surface": "marketplace/wp08-hook-a" }, String(n));
       },
     },
     {
-      route: "store/wp08-hook-b",
+      route: "marketplace/wp08-hook-b",
       lane: "L6",
       render: () => {
         const [label] = useState("b");
@@ -38,7 +38,7 @@ vi.mock("./l6", async () => {
         useEffect(() => {
           seen.current += 1;
         }, []);
-        return h("div", { "data-lane-surface": "store/wp08-hook-b" }, label);
+        return h("div", { "data-lane-surface": "marketplace/wp08-hook-b" }, label);
       },
     },
   ]);
@@ -70,7 +70,7 @@ afterEach(() => {
 
 describe("L0-WP08 lane bootstrap", () => {
   it("a_lane_route_loaded_by_the_bootstrap_leaves_the_seam_routes_fixtures_green", () => {
-    expect(registeredRoutes()).toEqual(["marketplace/mcp", "store/wp08-hook-a", "store/wp08-hook-b"]);
+    expect(registeredRoutes()).toEqual(["marketplace/mcp", "marketplace/wp08-hook-a", "marketplace/wp08-hook-b"]);
     expect(ROUTABLE).toContain("marketplace/mcp");
     expect(resolveRoute("#/marketplace/mcp")).toEqual({ route: "marketplace/mcp" });
     // The live tables are the built-in ones plus the registered routes, and nothing else.
@@ -102,11 +102,11 @@ describe("L0-WP08 lane bootstrap", () => {
       const base = { ...freshState("p1"), stage: "done" as const };
       const path: [string, string][] = [
         ["marketplace/mcp", '[data-lane-surface="marketplace/mcp"]'],
-        ["store/wp08-hook-a", '[data-lane-surface="store/wp08-hook-a"]'],
-        ["store/apps", '[data-surface="store/apps"]'],
-        ["store/wp08-hook-b", '[data-lane-surface="store/wp08-hook-b"]'],
-        ["store/wp08-hook-a", '[data-lane-surface="store/wp08-hook-a"]'],
-        ["store/wp08-hook-b", '[data-lane-surface="store/wp08-hook-b"]'],
+        ["marketplace/wp08-hook-a", '[data-lane-surface="marketplace/wp08-hook-a"]'],
+        ["marketplace/apps", '[data-surface="marketplace/apps"]'],
+        ["marketplace/wp08-hook-b", '[data-lane-surface="marketplace/wp08-hook-b"]'],
+        ["marketplace/wp08-hook-a", '[data-lane-surface="marketplace/wp08-hook-a"]'],
+        ["marketplace/wp08-hook-b", '[data-lane-surface="marketplace/wp08-hook-b"]'],
         ["marketplace/mcp", '[data-lane-surface="marketplace/mcp"]'],
       ];
       for (const [route, sel] of path) {

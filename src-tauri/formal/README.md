@@ -63,6 +63,23 @@ The job also runs the self-tests and the frame lint over every module here. To b
 `scripts/run-tlc.sh <Spec> all` exits non-zero for these two specs by design (mutants and
 witnesses fail); use `tlc_expect.py` for them.
 
+### Mutants as configs of a spec that has no `Mutant` constant (LQ-WP09)
+
+The other specs' mutants were text patches in `<Spec>_mutants.py` scripts that no CI job ran. Each
+one is now a `<Spec>_MutM<nn>.cfg` with its own `EXPECT` line, so `tlc_expect.py` runs it with the
+rest. The spec text is unchanged; the config carries the patch:
+
+| Line | Meaning |
+|---|---|
+| `\* BASE: <cfg>` | every line of that config of the same spec except its `INVARIANT(S)` and `PROPERTY(IES)` lines, then this config's own lines (so the constants have one source) |
+| `\* MUTATE <Module>: {"from": "...", "to": "..."}` | TLC runs on a temporary copy of the modules with that text replaced. The `from` text (a JSON string) must occur exactly once in `<Module>.tla`, or the run fails before TLC starts: a spec edit that moves an anchor breaks its mutant loudly instead of silently testing nothing |
+| `\* WORKERS: 1` | one TLC worker, so the first violation found is deterministic (the SpendBudget mutants) |
+| `\* TIER: nightly` | the config takes too long for a pull request (the larger WebSigningBudget configs). It runs only with `--tier nightly`, in the scheduled job, and without `-coverage`; the other green configs of the spec must take every action |
+
+`tlc_expect.py --all-specs` checks every module in this directory: a module either has configs,
+each with an `EXPECT` line, or is checked through a module that `EXTENDS` it and has them
+(`MCDeviceLinkShare` for `DeviceLinkShare`). Anything else fails before TLC runs.
+
 ## C1.0b invariants and the Rust tests they mirror
 
 | Invariant | Rust test(s) (`kit/src/supervisor_tests.rs`) |
