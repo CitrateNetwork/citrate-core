@@ -41,6 +41,44 @@ export interface MediaDomain {
    *  from Hugging Face at its pinned commit and verify it against the pin. Resolves with the new
    *  status. */
   voiceModelDownload(): Promise<VoiceStatus>;
+  /** L5-WP12 `voice_tts_status`: the system speech service and its voices (lead decision Q4: system
+   *  voices only). Data source: the OS speech service found on this machine (macOS `say`, Windows
+   *  System.Speech, Linux speech-dispatcher) and its voice listing; `voice/settings.json`. */
+  ttsStatus(): Promise<TtsStatus>;
+  /** L5-WP12 `voice_speak`: read `text` aloud with the persona's voice, else the member's default,
+   *  else the system default, stopping whatever is being read. The text reaches the service on its
+   *  stdin only. */
+  speak(text: string, personaVoice: string | null): Promise<SpeakOutcome>;
+  /** L5-WP12 `voice_stop`: stop reading aloud at once. */
+  stopSpeaking(): Promise<void>;
+}
+
+/** L5-WP12: the system speech service (Rust `voice_tts::TtsBackend`). */
+export type TtsBackend =
+  | { kind: "macSay"; program: string }
+  | { kind: "windowsSapi"; program: string }
+  | { kind: "speechDispatcher"; program: string }
+  | { kind: "unavailable"; reason: string };
+
+/** L5-WP12: one installed system voice. */
+export interface SystemVoice {
+  name: string;
+  lang: string;
+}
+
+/** L5-WP12: the read-aloud status (Rust `voice_tts::TtsStatus`). */
+export interface TtsStatus {
+  backend: TtsBackend;
+  voices: SystemVoice[];
+  /** The member's default voice when it is installed here; null = the system default. */
+  defaultVoice: string | null;
+  speaking: boolean;
+  maxSpokenChars: number;
+}
+
+/** L5-WP12: what `speak` did; `voice` null = the system default voice. */
+export interface SpeakOutcome {
+  voice: string | null;
 }
 
 /** L5-WP11b: which speech-to-text engine the member wants (Rust `voice::SttEngine`). */
