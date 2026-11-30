@@ -451,6 +451,8 @@ impl Drop for Slot {
 /// A running gateway listener.
 pub(crate) struct RunningGateway {
     pub(crate) addr: SocketAddr,
+    /// The gateway's port is Core's own while it runs: never a local model endpoint (L1-WP11).
+    _port: crate::lanes::l1::local_endpoints::CorePortGuard,
     stop: Arc<AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
@@ -513,6 +515,7 @@ pub(crate) fn start(gw: Arc<McpGateway>) -> Result<RunningGateway, String> {
         })
         .map_err(|e| e.to_string())?;
     Ok(RunningGateway {
+        _port: crate::lanes::l1::local_endpoints::register_core_port(addr.port()),
         addr,
         stop,
         thread: Some(thread),

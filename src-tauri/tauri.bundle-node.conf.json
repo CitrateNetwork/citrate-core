@@ -38,7 +38,8 @@
     ],
     "macOS": {
       "signingIdentity": "Developer ID Application: Larry Klosowski (DDHUG44QC7)",
-      "hardenedRuntime": true
+      "hardenedRuntime": true,
+      "entitlements": "entitlements.plist"
     }
   }
 }
