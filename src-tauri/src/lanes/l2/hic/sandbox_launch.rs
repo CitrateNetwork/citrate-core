@@ -1,6 +1,8 @@
 //! L2-WP09, Core's half of the agent sandbox: the sandbox Core asks for when it starts an agent
-//! session ([`spec_for`]) and the folders it prepares for it ([`prepare_dirs`]). What the launch
-//! actually got (the launch record, which caps the session's level) follows in the next part.
+//! session ([`spec_for`]), the folders it prepares for it ([`prepare_dirs`]), and what the launch
+//! actually got ([`LaunchRecord`]), which caps the session's level ([`level_cap`]) and feeds the
+//! level view ([`sandbox_view_for`]). A sign that the sandbox did not hold quarantines the
+//! session (`quarantine`).
 //!
 //! The OS sandbox itself is citrate-agent-runtime `agent-shell::agent_sandbox` (Seatbelt on macOS,
 //! bubblewrap on Linux; Windows per ADR-2026-11-28 in L2-WP11b). [`SessionSandboxSpec`] carries
@@ -19,8 +21,12 @@
 //! folder, and the harness's state folder under Core's cache. Everything Core keeps (app data,
 //! config, node data, keys) and the member's credential folders are deny roots.
 
+use super::ipc::{sandbox_view, SandboxView};
+use super::level::HicLevel;
 use citrate_acp_host::worktree::WorkDir;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 /// Credential, keychain and wallet folders under the member's home that no agent may read, even
 /// through a read root above them (the sandbox's deny roots; `grant_deny.rs` keeps the
@@ -299,4 +305,85 @@ pub fn prepare_dirs(spec: &SessionSandboxSpec) -> Result<(), String> {
         private_level(s)?;
     }
     Ok(())
+}
+
+/// What a launch actually got (from the sandbox's own summary).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LaunchRecord {
+    pub session_id: String,
+    /// `seatbelt`, `bubblewrap`, `appcontainer` or `none`.
+    pub backend: &'static str,
+    pub enforced: bool,
+    /// `denied` (no network), `proxy` (L2-WP10) or `allowed` (not enforced).
+    pub network: &'static str,
+    /// Why the sandbox is not enforced.
+    pub reason: Option<String>,
+    pub worktree: PathBuf,
+    pub at_ms: u64,
+    /// The effective user id Core ran as when it started the agent (`launcher_euid`).
+    pub core_euid: u32,
+}
+
+/// The effective user id of this process (`u32::MAX` off Unix, where there is no root uid).
+pub fn launcher_euid() -> u32 {
+    #[cfg(unix)]
+    {
+        // SAFETY: geteuid has no preconditions and cannot fail.
+        unsafe { libc::geteuid() }
+    }
+    #[cfg(not(unix))]
+    {
+        u32::MAX
+    }
+}
+
+impl LaunchRecord {
+    /// `ActionRequest::in_sandbox` for this session's requests: set by Core from this record,
+    /// never by the agent. A launch by a root Core is never counted as enforced: the sandbox is
+    /// built for an unprivileged member.
+    pub fn in_sandbox(&self) -> bool {
+        self.enforced && self.core_euid != 0
+    }
+}
+
+/// HIC-3 only with an enforced sandbox: a session with no launch record, one whose sandbox is not
+/// enforced, or one Core started as root, runs at HIC-1. Other levels are unchanged.
+pub fn level_cap(level: HicLevel, launch: Option<&LaunchRecord>) -> HicLevel {
+    match level {
+        HicLevel::Sandboxed if !launch.is_some_and(LaunchRecord::in_sandbox) => {
+            HicLevel::ApproveEach
+        }
+        other => other,
+    }
+}
+
+/// The level view's sandbox: the session's launch record when there is one, else what this
+/// platform's backend would give (core #1007).
+pub fn sandbox_view_for(launch: Option<&LaunchRecord>) -> SandboxView {
+    match launch {
+        Some(r) => SandboxView {
+            backend: r.backend,
+            network: r.network,
+        },
+        None => sandbox_view(),
+    }
+}
+
+/// The launch records of running sessions (one per session; the newest launch wins).
+#[derive(Default)]
+pub struct LaunchRegistry(Mutex<HashMap<String, LaunchRecord>>);
+
+impl LaunchRegistry {
+    pub fn put(&self, r: LaunchRecord) {
+        let mut m = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        m.insert(r.session_id.clone(), r);
+    }
+    pub fn get(&self, session_id: &str) -> Option<LaunchRecord> {
+        let m = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        m.get(session_id).cloned()
+    }
+    pub fn remove(&self, session_id: &str) {
+        let mut m = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        m.remove(session_id);
+    }
 }

@@ -529,6 +529,119 @@ fn ending_a_session_closes_its_worktree() {
     assert_eq!(end_session(&key), None, "ended once");
 }
 
+// Issue #1018: closing a session's worktree is reported, never dropped (kept with its branch and
+// reason, or the close error), and Core rebuilds its worktree list from the workspace repository.
+
+/// A worktree of `runtime` in `ws`, kept in Core's map under `<runtime>:<key>` as open_session
+/// would.
+fn placed_worktree(ws: &Path, runtime: &str, key: &str) -> citrate_acp_host::worktree::Worktree {
+    let mgr = WorktreeManager::open(ws).unwrap();
+    let work = mgr.create(runtime, &new_worktree_id()).unwrap();
+    let WorkDir::Worktree(wt) = work.clone() else { panic!("no worktree: {work:?}") };
+    lock(&*WORK).insert(format!("{runtime}:{key}"), Placed { work, mgr });
+    wt
+}
+
+#[test]
+fn close_agent_reports_kept_removed_and_failed_worktrees() {
+    let (_w, ws) = workspace_repo("ws");
+    let (_w2, other) = workspace_repo("other");
+    let dirty = placed_worktree(&ws, "wtreport", "k1");
+    std::fs::write(dirty.path.join("notes.txt"), "work\n").unwrap();
+    let clean = placed_worktree(&ws, "wtreport", "k2");
+    // A worktree closed by another workspace's manager: the close fails.
+    let mgr = WorktreeManager::open(&other).unwrap();
+    let wrong = WorktreeManager::open(&ws).unwrap().create("wtreport", &new_worktree_id()).unwrap();
+    lock(&*WORK).insert("wtreport:k3".into(), Placed { work: wrong, mgr });
+    let (stopped, _closing) = close_agent("wtreport");
+    assert_eq!(stopped.sessions, 0, "no live session, three worktrees");
+    let mut got = stopped.worktrees.clone();
+    got.sort_by(|a, b| a.session.cmp(&b.session));
+    assert_eq!(got.len(), 3, "{got:?}");
+    assert_eq!(got[0].session, "wtreport:k1");
+    assert_eq!(
+        got[0].outcome,
+        WorktreeOutcome::Kept {
+            branch: dirty.branch.clone(),
+            path: dirty.path.display().to_string(),
+            reason: "the worktree has uncommitted changes".into(),
+        }
+    );
+    assert_eq!(got[1], WorktreeClose { session: "wtreport:k2".into(), outcome: WorktreeOutcome::Removed });
+    assert!(!clean.path.exists());
+    let WorktreeOutcome::Failed { error } = &got[2].outcome else { panic!("{:?}", got[2]) };
+    assert!(error.contains("not a worktree of this workspace"), "{error}");
+    // The report is what a UI shows: camelCase, tagged by kind.
+    let v = serde_json::to_value(&got[0]).unwrap();
+    assert_eq!(v["outcome"]["kind"], "kept");
+    assert_eq!(v["outcome"]["branch"], json!(dirty.branch));
+}
+
+#[test]
+fn sign_out_answers_the_worktrees_it_closed() {
+    let fx = Fx::new();
+    let homes = fx.homes();
+    let (_w, ws) = workspace_repo("ws");
+    let dirty = placed_worktree(&ws, "muse", "s1");
+    std::fs::write(dirty.path.join("notes.txt"), "work\n").unwrap();
+    let st = crate::hermes::agent_auth::sign_out_at(&homes, None, "muse").unwrap();
+    assert_eq!(st.worktrees.len(), 1, "{:?}", st.worktrees);
+    assert!(matches!(&st.worktrees[0].outcome, WorktreeOutcome::Kept { branch, .. } if *branch == dirty.branch));
+    assert_eq!(serde_json::to_value(&st).unwrap()["worktrees"][0]["outcome"]["kind"], "kept");
+    // Nothing closed: the field is left out, so the answer is what it was before.
+    let st = crate::hermes::agent_auth::sign_out_at(&homes, None, "muse").unwrap();
+    assert!(st.worktrees.is_empty());
+    assert!(serde_json::to_value(&st).unwrap().get("worktrees").is_none());
+    // Removal answers its list too.
+    let kept = placed_worktree(&ws, "grok", "s1");
+    std::fs::write(kept.path.join("notes.txt"), "work\n").unwrap();
+    homes.ensure_home(&AgentId::parse("grok").unwrap()).unwrap();
+    let (removed, worktrees) = crate::hermes::agent_auth::remove_at_reporting(&homes, None, "grok").unwrap();
+    assert!(removed, "the agent's folder is removed");
+    assert_eq!(worktrees.len(), 1);
+    assert!(matches!(&worktrees[0].outcome, WorktreeOutcome::Kept { .. }));
+}
+
+#[test]
+fn a_failed_start_says_what_happened_to_its_worktree() {
+    let fx = Fx::new();
+    let homes = fx.homes();
+    let (_w, ws) = workspace_repo("ws");
+    let inst = install_agent(&fx, "goose", b"#!/bin/sh\nexit 0\n");
+    let l = prepare_launch(&homes, "goose", &inst, AGENTS_LOCK_JSON, inherited().into_iter(), None).unwrap();
+    let e = open_session(&homes, l, &ws, true).expect_err("an agent that exits is not a session");
+    assert!(e.reason.contains("worktree: removed (it was clean)"), "{}", e.reason);
+}
+
+#[test]
+fn recover_worktrees_rebuilds_cores_list_from_the_workspace() {
+    let (_w, ws) = workspace_repo("ws");
+    let mgr = WorktreeManager::open(&ws).unwrap();
+    let WorkDir::Worktree(a) = mgr.create("codex", &new_worktree_id()).unwrap() else { panic!() };
+    std::fs::write(a.path.join("notes.txt"), "work\n").unwrap();
+    let WorkDir::Worktree(b) = mgr.create("codex", &new_worktree_id()).unwrap() else { panic!() };
+    let junk = ws.join(".citrate").join("worktrees").join("junk");
+    std::fs::create_dir_all(&junk).unwrap();
+    drop(mgr);
+    // After a restart: nothing in memory, the list comes from git.
+    let found = recover_worktrees(&ws).unwrap();
+    assert_eq!(found.len(), 3, "{found:?}");
+    let mut listed = recovered_worktrees(&ws);
+    listed.sort();
+    let mut want = vec![a.path.clone(), b.path.clone()];
+    want.sort();
+    assert_eq!(listed, want);
+    // Recovering again does not list them twice.
+    recover_worktrees(&ws).unwrap();
+    assert_eq!(recovered_worktrees(&ws).len(), 2);
+    // A recovered worktree is closed through Core's list, with the same report.
+    assert_eq!(close_recovered(&b.path), Some(Ok(Closed::Removed)));
+    assert!(matches!(close_recovered(&a.path), Some(Ok(Closed::Kept { .. }))));
+    assert_eq!(close_recovered(&a.path), None, "closed once");
+    assert!(recovered_worktrees(&ws).is_empty());
+    assert!(junk.is_dir(), "an orphan is reported, never touched");
+}
+
 // L1-WP13b: a launch runs only files in Core's sealed install folder
 // (`<app data>/agent-installs/`), and a Node agent only on Core's pinned Node runtime, whose hash
 // is the lock's (`release/agents.lock.json` "runtimes"), checked at spawn.

@@ -103,6 +103,15 @@ const fn oauth(
 const CF_DOCS: &str =
     "https://developers.cloudflare.com/agents/model-context-protocol/mcp-servers-for-cloudflare/";
 
+/// L7-WP16: the Cloudflare product servers added from Cloudflare's published list (the page
+/// above and the cloudflare/mcp-server-cloudflare README), probed unauthenticated on 2026-11-29:
+/// containers, browser, dex and casb answer 401 with a path PRM whose issuer is the same host,
+/// registration present, CIMD `false`, `none` token auth, PKCE `S256` (DCR, like bindings and
+/// observability); agents answers `initialize` with 200 and no PRM (no sign-in). Servers the
+/// README lists as deprecated (builds, radar, logs, ai-gateway, autorag, auditlogs,
+/// dns-analytics, graphql) are left out: the Cloudflare API row covers them.
+const CF_WP16_CHECKED: &str = "2026-11-29";
+
 pub(crate) const BRAND_SERVERS: &[BrandServer] = &[
     oauth(
         "notion",
@@ -195,6 +204,66 @@ pub(crate) const BRAND_SERVERS: &[BrandServer] = &[
         client: Client::NotNeeded,
         write_tools_default: false,
         checked: CHECKED,
+        source: CF_DOCS,
+    },
+    BrandServer {
+        checked: CF_WP16_CHECKED,
+        ..oauth(
+            "cloudflare-containers",
+            "Cloudflare Containers",
+            "Cloudflare",
+            "Run commands in a Cloudflare sandbox container for development work.",
+            "https://containers.mcp.cloudflare.com/mcp",
+            Client::Dcr,
+            CF_DOCS,
+        )
+    },
+    BrandServer {
+        checked: CF_WP16_CHECKED,
+        ..oauth(
+            "cloudflare-browser",
+            "Cloudflare Browser Run",
+            "Cloudflare",
+            "Fetch web pages, convert them to markdown and take screenshots with Browser Run.",
+            "https://browser.mcp.cloudflare.com/mcp",
+            Client::Dcr,
+            CF_DOCS,
+        )
+    },
+    BrandServer {
+        checked: CF_WP16_CHECKED,
+        ..oauth(
+            "cloudflare-dex",
+            "Cloudflare Digital Experience Monitoring",
+            "Cloudflare",
+            "Read Digital Experience Monitoring results for your Cloudflare Zero Trust organization.",
+            "https://dex.mcp.cloudflare.com/mcp",
+            Client::Dcr,
+            CF_DOCS,
+        )
+    },
+    BrandServer {
+        checked: CF_WP16_CHECKED,
+        ..oauth(
+            "cloudflare-casb",
+            "Cloudflare One CASB",
+            "Cloudflare",
+            "Find security misconfigurations in the SaaS apps connected to Cloudflare One CASB.",
+            "https://casb.mcp.cloudflare.com/mcp",
+            Client::Dcr,
+            CF_DOCS,
+        )
+    },
+    BrandServer {
+        id: "cloudflare-agents-docs",
+        name: "Cloudflare Agents SDK Docs",
+        publisher: "Cloudflare",
+        summary: "Search the Cloudflare Agents SDK documentation. No sign-in needed.",
+        url: "https://agents.cloudflare.com/mcp",
+        auth: Auth::None,
+        client: Client::NotNeeded,
+        write_tools_default: false,
+        checked: CF_WP16_CHECKED,
         source: CF_DOCS,
     },
     oauth(
