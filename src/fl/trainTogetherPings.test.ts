@@ -16,7 +16,7 @@ beforeEach(() => {
 const round = (roundId: string, title: string) => ({ roundId, title, kind: "open" as const, groupHash: null, baseModelSha256: "a", startAdapterSha256: "b", dataClass: "text", loraRank: 8, minParticipants: 3, opensAt: 1, closesAt: 2, leaseHours: 4, frlClusterId: "0x" + "39".repeat(32), ordinal: 1, configHash: "c", terms: null });
 const LIST: TogetherRounds = { state: "listed", operator: "Citrate", coordinatorUrl: "https://fl.citrate.ai", issuedAt: 1, rounds: [round("r1", "Lab notes"), round("r2", "Orchard")] };
 type Frl = RoundDetail["frl"];
-const detail = (roundId: string, frl: Frl): RoundDetail => ({ entry: round(roundId, roundId === "r1" ? "Lab notes" : "Orchard"), coordinator: { unknown: "x" }, frl, mine: [] });
+const detail = (roundId: string, frl: Frl): RoundDetail => ({ entry: round(roundId, roundId === "r1" ? "Lab notes" : "Orchard"), coordinator: { unknown: "x" }, frl, mine: [], listed: true });
 const committed: Frl = { status: "committed", block: 10, deadlineBlock: 3610 };
 const accepted: Frl = { status: "accepted", block: 3700, recordDigest: "0x" + "ee".repeat(32) };
 

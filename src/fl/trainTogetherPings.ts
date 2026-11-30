@@ -3,9 +3,10 @@
 // chain (F-13, AR-E4.5). One non-sticky "done" item per round, deep-linking to Train together, with
 // no action: an inbox item carries a route and nothing to press.
 //
-// Data sources (Rule 7): the joined rounds are WP18a's read (fl_overview's consent file matched to
-// fl_together_rounds' signed list, readTrainTogetherCard); each joined round's chain record is
-// fl_round_detail's FederatedRoundLedger.getRound on the profile's pinned ledger (WP12b).
+// Data sources (Rule 7): the joined rounds are this computer's consent file (fl_overview); each
+// one's entry and chain record come from fl_round_detail (WP12b), which reads a round that left the
+// signed list (it closed before the chain accepted it) from the entry core saw while it was
+// listed. A consent core has no entry for is skipped.
 //
 // Like L3's setup source, only a change seen while the app runs is an item: the first read of a
 // round is its baseline, so a launch never floods the inbox. A round counts as accepted only when
@@ -17,7 +18,7 @@
 import { bridge } from "../bridge";
 import type { RoundDetail } from "../bridge/lanes/l8";
 import type { InboxItem, InboxSource } from "../notify/types";
-import { readTrainTogetherCard, type TrainTogetherCardIo } from "./trainTogetherCard";
+import type { TrainTogetherCardIo } from "./trainTogetherCard";
 
 export const TRAIN_TOGETHER_PINGS_ID = "train-together";
 /** Ten minutes; a round's challenge window (3,600 blocks) is far longer. */
@@ -53,12 +54,15 @@ function item(roundId: string, title: string, block: number, at: number): InboxI
   };
 }
 
-/** The joined rounds in a WP18a read, or null when it cannot say. */
-function joined(s: Awaited<ReturnType<typeof readTrainTogetherCard>>): { roundId: string; title: string }[] | null {
-  if (!s.rounds || !s.consents || "failed" in s.rounds || "failed" in s.consents) return null;
-  if (s.rounds.ok.state !== "listed") return [];
-  const mine = new Set(s.consents.ok);
-  return s.rounds.ok.rounds.filter((r) => mine.has(r.roundId)).map((r) => ({ roundId: r.roundId, title: r.title }));
+/** The round ids in this computer's consent file, or null when it cannot be read. */
+async function consented(io: TrainTogetherCardIo): Promise<string[] | null> {
+  try {
+    const ov = await io.overview();
+    if (ov.consentError || !Array.isArray(ov.consentedRounds)) return null;
+    return ov.consentedRounds;
+  } catch {
+    return null;
+  }
 }
 
 export function createTrainTogetherPings(deps: PingDeps): InboxSource {
@@ -67,21 +71,21 @@ export function createTrainTogetherPings(deps: PingDeps): InboxSource {
     start(push) {
       const seen = new Map<string, Seen>();
       const tick = async () => {
-        const rounds = joined(await readTrainTogetherCard(deps.io, deps.now()));
-        if (!rounds) return;
+        const ids = await consented(deps.io);
+        if (!ids) return;
         const items: InboxItem[] = [];
-        for (const r of rounds) {
+        for (const id of ids) {
           let d: RoundDetail;
           try {
-            d = await deps.roundDetail(r.roundId);
+            d = await deps.roundDetail(id);
           } catch {
             continue;
           }
           if ("unknown" in d.frl) continue;
           const now: Seen = d.frl.status === "accepted" ? "accepted" : "other";
-          const before = seen.get(r.roundId);
-          seen.set(r.roundId, now);
-          if (before === "other" && now === "accepted") items.push(item(r.roundId, r.title, d.frl.block, deps.now()));
+          const before = seen.get(id);
+          seen.set(id, now);
+          if (before === "other" && now === "accepted") items.push(item(id, d.entry.title, d.frl.block, deps.now()));
         }
         if (items.length > 0) push(items);
       };
