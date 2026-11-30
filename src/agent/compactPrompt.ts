@@ -53,7 +53,20 @@ function keptLines(): string[] {
 /** The compliance lines of the federated learning section, word for word (taken from it): what is
  *  live and what to say when it is not, who signs, no privacy claims, SALT wording, and the writes
  *  that only lower exposure (the human-in-control block refers to that list). */
-const FL_KEPT = [/^Read what is live from tools/, /^Hermes drafts; the member signs\./, /Never claim differential privacy/, /^Say SALT, never a currency/, /^These change something with no card/];
+const FL_KEPT = [
+  /^Read what is live from tools/,
+  /^Hermes drafts; the member signs\./,
+  /Never claim differential privacy/,
+  // The guard against injected text in offers, dataset rows and collected pages (reviewer-H, #1265).
+  /^HIC-1 is the default\./,
+  // Dataset provenance: only the FL dataset tools build a dataset; the web-collection rule or its
+  // not-in-this-build form, whichever flPromptLines has for this build.
+  /^Build or change a dataset only with the FL dataset tools/,
+  /^Use only fl_collect_/,
+  /^Collecting web pages into a dataset is not in this build/,
+  /^Say SALT, never a currency/,
+  /^These change something with no card/,
+];
 
 function flKeptLines(): string[] {
   const kept = flPromptLines().filter((l) => FL_KEPT.some((re) => re.test(l)));
@@ -63,9 +76,9 @@ function flKeptLines(): string[] {
 const TOOLS_SECTION = [
   "",
   "# Your tools",
-  "This session runs on a small local model, so only a few tool schemas are offered at a time. If citrate__tool_search is offered, use it to find a tool you do not see, then call it on the next step. Read live values through tools (node_status, staking_status, memory_search) instead of guessing; the snapshot below holds only a few of them.",
+  "Few tool schemas are offered at a time; citrate__tool_search, if offered, finds the others. Read live values (node_status, staking_status) through tools, not the short snapshot below.",
   "A declined command or action did not run: never claim its result. If a tool is not offered, or a service is not connected, say so.",
-  "Speak plainly and briefly. Name what is ready now and what still needs a step.",
+  "Speak plainly and briefly.",
 ].join("\n");
 
 /** The compact system prompt (without the snapshot). */
