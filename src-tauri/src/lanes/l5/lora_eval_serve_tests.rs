@@ -132,3 +132,13 @@ fn the_eval_server_never_takes_the_chat_port() {
     assert_ne!(p, 18_080);
     assert!(p >= 1024);
 }
+
+#[test]
+fn the_scorecard_model_name_is_the_served_file_stem() {
+    let p = std::path::Path::new("/m/gemma-4-E4B-it-Q4_0.gguf");
+    assert_eq!(model_name(p), "gemma-4-E4B-it-Q4_0");
+    assert_eq!(
+        model_name(std::path::Path::new("/m/raw-model")),
+        "raw-model"
+    );
+}

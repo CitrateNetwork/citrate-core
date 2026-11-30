@@ -304,6 +304,18 @@ pub struct EvalSession {
     pub session_id: u64,
     pub placement: Placement,
     pub note: Option<&'static str>,
+    /// The served base model's name (its file name without `.gguf`), for the scorecards: the gate
+    /// later checks the adapter against the model served when it is loaded.
+    pub model: String,
+}
+
+/// The scorecard model name of a model file: its file name without `.gguf`.
+pub fn model_name(path: &Path) -> String {
+    let f = path
+        .file_name()
+        .map(|f| f.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    f.strip_suffix(".gguf").map(str::to_string).unwrap_or(f)
 }
 
 fn sessions(app: &tauri::AppHandle) -> Result<tauri::State<'_, EvalSessions>, String> {
@@ -396,6 +408,7 @@ fn begin(
         session_id: id,
         placement: place,
         note: place.note(),
+        model: model_name(&model),
     })
 }
 

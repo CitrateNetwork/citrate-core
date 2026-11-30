@@ -66,6 +66,8 @@ export interface EvalSessionInfo {
   placement: "beside" | "pause_chat";
   /** "chat pauses while the adapter is tested, ..." when chat stops for the run; else null. */
   note: string | null;
+  /** The served base model's name (file name without .gguf), for the scorecards. */
+  model: string;
 }
 
 /** L5-WP06: the frozen v1 capability record (Rust `lanes::l5::model_caps::ModelCapabilities`). */

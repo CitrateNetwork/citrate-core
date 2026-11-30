@@ -12,7 +12,7 @@ function media(opts: { failSide?: EvalSide; note?: string | null } = {}) {
   const sides: EvalSide[] = [];
   return {
     sides,
-    evalBegin: vi.fn(async () => ({ sessionId: 7, placement: opts.note ? ("pause_chat" as const) : ("beside" as const), note: opts.note ?? null })),
+    evalBegin: vi.fn(async () => ({ sessionId: 7, placement: opts.note ? ("pause_chat" as const) : ("beside" as const), note: opts.note ?? null, model: "gemma-4-E4B-it-Q4_0" })),
     evalComplete: vi.fn(async (_id: number, side: EvalSide) => {
       sides.push(side);
       if (side === opts.failSide) throw new Error("the eval model did not answer");
@@ -27,7 +27,7 @@ describe("runAdapterEval", () => {
   it("runs base then candidate on one session, saves once and always ends the session", async () => {
     const m = media({ note: "chat pauses while the adapter is tested, and starts again when it is done" });
     const notes: string[] = [];
-    const out = await runAdapterEval(m, { adapterPath: "/x.gguf", adapterSha256: SHA, model: "gemma-4-E4B-it-Q4_0", onNote: (n) => notes.push(n) });
+    const out = await runAdapterEval(m, { adapterPath: "/x.gguf", adapterSha256: SHA, onNote: (n) => notes.push(n) });
     expect(out).toEqual({ files, chatPaused: true });
     expect(m.evalBegin).toHaveBeenCalledWith("/x.gguf", SHA);
     expect(m.evalComplete.mock.calls.every((c) => c[0] === 7)).toBe(true);
@@ -36,20 +36,24 @@ describe("runAdapterEval", () => {
     expect(m.sides.slice(0, firstCandidate).every((s) => s === "base")).toBe(true);
     expect(m.sides.slice(firstCandidate).every((s) => s === "candidate")).toBe(true);
     expect(m.saveEvalRun).toHaveBeenCalledTimes(1);
+    // Both scorecards name the model core serves for the session.
+    const run = m.saveEvalRun.mock.calls[0][1];
+    expect(JSON.stringify(JSON.parse(run.base))).toContain('"gemma-4-E4B-it-Q4_0"');
+    expect(JSON.stringify(JSON.parse(run.candidate))).toContain('"gemma-4-E4B-it-Q4_0"');
     expect(m.evalEnd).toHaveBeenCalledWith(7);
     expect(notes).toEqual(["chat pauses while the adapter is tested, and starts again when it is done"]);
   }, 30_000);
 
   it("ends the session and saves nothing when a request fails", async () => {
     const m = media({ failSide: "candidate" });
-    await expect(runAdapterEval(m, { adapterPath: "/x.gguf", adapterSha256: SHA, model: "m" })).rejects.toThrow("did not answer");
+    await expect(runAdapterEval(m, { adapterPath: "/x.gguf", adapterSha256: SHA })).rejects.toThrow("did not answer");
     expect(m.saveEvalRun).not.toHaveBeenCalled();
     expect(m.evalEnd).toHaveBeenCalledWith(7);
   }, 30_000);
 
   it("starts nothing for a bad hash", async () => {
     const m = media();
-    await expect(runAdapterEval(m, { adapterPath: "/x.gguf", adapterSha256: "nope", model: "m" })).rejects.toThrow();
+    await expect(runAdapterEval(m, { adapterPath: "/x.gguf", adapterSha256: "nope" })).rejects.toThrow();
     expect(m.evalBegin).not.toHaveBeenCalled();
   });
 });

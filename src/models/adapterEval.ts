@@ -20,8 +20,6 @@ export interface AdapterEvalOptions {
   adapterPath: string;
   /** Its sha256, as the gate request will carry it. */
   adapterSha256: string;
-  /** The base model's name for the scorecards. */
-  model: string;
   tier?: string;
   /** Shown while the eval runs (e.g. "chat pauses while the adapter is tested ..."). */
   onNote?: (note: string) => void;
@@ -45,7 +43,8 @@ export async function runAdapterEval(media: EvalMedia, o: AdapterEvalOptions): P
   try {
     files = await runLoraEval({
       adapterSha256: sha,
-      model: o.model,
+      // The model core serves for this session, never a name the caller supplies.
+      model: session.model,
       tier: o.tier,
       base: (messages, tools) => media.evalComplete(session.sessionId, "base", messages, tools),
       candidate: (messages, tools) => media.evalComplete(session.sessionId, "candidate", messages, tools),
