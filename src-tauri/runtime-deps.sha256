@@ -202,3 +202,8 @@ f00c2274a3166e19c704dd9d31f861eadd3365d6a81ad9f5a340307aeaa3aad3  cluster-daemon
 e7fb260a7a83ad8a62b8630311432e071ae1679aeba0abf0a2fa62066464b802  cluster-daemon-aarch64-apple-darwin-6d91ee6ebb1b.PROVENANCE.txt
 52eeafc233e8d8283051c2ec5751a3f8d29d7b0b65263ba712df194c159938c3  cluster-daemon-aarch64-unknown-linux-gnu-6d91ee6ebb1b
 5de196cdb21308b3e5a2c5ccc2462225bf73a31f86f964b53de10059496f7169  cluster-daemon-aarch64-unknown-linux-gnu-6d91ee6ebb1b.PROVENANCE.txt
+# 2026-11-30 (L7-WP22): cluster-daemon 6d91ee6e for Windows, from release-windows.yml run 46340594768 (windows-2022,
+# win22/20261123.376.1, rustc 1.96.0, --locked, static CRT); its record is that run's cluster-daemon.provenance,
+# uploaded as the .PROVENANCE.txt below. Owner-approved upload, verified by download. Smoke run owed (smoke=false).
+bcc39cda8082ce82c436a5c646b5089a5fe39db0c27ccf92f95c1962c2fe3d72  cluster-daemon-x86_64-pc-windows-msvc-6d91ee6ebb1b
+7feddbdc78172aab58c3ce06d84eb675e362591378ba533fb53bb208381f2cdd  cluster-daemon-x86_64-pc-windows-msvc-6d91ee6ebb1b.PROVENANCE.txt

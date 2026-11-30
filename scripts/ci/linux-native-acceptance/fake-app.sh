@@ -19,6 +19,8 @@
 #                 restarted (ipfs and mem-mcp start after it is gone);
 #                 it writes a line to the app's sidecar log first (#772: "exited early"), as the
 #                 real supervisor logs to <XDG_DATA_HOME>/ai.citrate.core/logs/sidecars/citrate.log
+#   lock-held     (LQ-WP14) never starts citrate; a child holds the node's db/LOCK open: the
+#                 harness must name the holder
 set -u
 BIN="$(cd "$(dirname "$0")" && pwd)"
 MODE="$(cat "$BIN/../lib/citrate-core-fake/mode" 2>/dev/null || echo good)"
@@ -69,7 +71,15 @@ stop_all() {
 
 [ "$MODE" = no-sweep ] || sweep
 trap stop_all TERM INT
-if [ "$MODE" = node-exits ]; then
+if [ "$MODE" = lock-held ]; then
+  D="${XDG_DATA_HOME:-$HOME/.local/share}/citrate-core-fake"
+  mkdir -p "$D/logs/sidecars" "$D/db"
+  echo "citrate: IO error: lock $D/db/LOCK: Resource temporarily unavailable" >>"$D/logs/sidecars/citrate.log"
+  ( exec 9>>"$D/db/LOCK"; exec sleep 100000 ) </dev/null >/dev/null 2>&1 &
+  PIDS[lock]=$!
+  SIDECARS=(ipfs mem-mcp lock)
+  spawn ipfs; spawn mem-mcp
+elif [ "$MODE" = node-exits ]; then
   # citrate first, alone for its 3 s, and the others only after it has exited: the harness's 1 s
   # ticks then see citrate while the required set is incomplete, and never see all three together.
   spawn citrate; sleep 4; spawn ipfs; spawn mem-mcp
