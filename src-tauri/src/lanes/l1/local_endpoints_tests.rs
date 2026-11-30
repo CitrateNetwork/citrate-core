@@ -592,3 +592,35 @@ fn a_local_server_that_is_down_is_a_502() {
     let resp = served(&rig, &local_post(CHAT_PATH, &b, serde_json::json!({"messages": []})));
     assert!(resp.starts_with("HTTP/1.1 502"), "{resp}");
 }
+
+#[test]
+fn revoking_a_local_route_cuts_its_running_answer_off() {
+    let rig = Rig::new("l1-local-revoke");
+    let l = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = l.local_addr().unwrap().port();
+    let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
+    let up = std::thread::spawn(move || {
+        let (mut s, _) = l.accept().unwrap();
+        let mut b = [0u8; 4096];
+        let _ = s.read(&mut b);
+        s.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n6\r\nFIRST\n\r\n").unwrap();
+        go_rx.recv().unwrap();
+        let _ = s.write_all(b"7\r\nSECOND\n\r\n0\r\n\r\n");
+    });
+    let b = local_route(&rig, port);
+    let proxy = rig.proxy.clone();
+    let req = local_post(CHAT_PATH, &b, serde_json::json!({"messages": [], "stream": true}));
+    let call = std::thread::spawn(move || {
+        let mut out = Vec::new();
+        serve_one(&proxy, &req, 1, &mut out);
+        String::from_utf8_lossy(&out).to_string()
+    });
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    revoke_agent_routes(Some(&rig.proxy), &AgentId::parse("goose").unwrap());
+    go_tx.send(()).unwrap();
+    let resp = call.join().unwrap();
+    up.join().unwrap();
+    assert!(resp.contains("FIRST"), "{resp}");
+    assert!(!resp.contains("SECOND"), "nothing after the revoke: {resp}");
+    assert!(!resp.to_ascii_lowercase().contains("content-length"), "chunked, never a length too: {resp}");
+}
