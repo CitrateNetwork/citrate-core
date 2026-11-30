@@ -122,8 +122,16 @@ impl PermissionAsk {
 }
 
 /// The ACP outcome for a verdict: `{"outcome":"selected","optionId":..}` or `cancelled` when the
-/// agent offered no option of the needed kind.
+/// agent offered no option of the needed kind, or offered one option id under more than one kind
+/// (the id would not say which kind Core chose).
 pub fn outcome(verdict: &Verdict, options: &[(String, String)]) -> Value {
+    let ambiguous = options
+        .iter()
+        .enumerate()
+        .any(|(i, (id, _))| options[..i].iter().any(|(other, _)| other == id));
+    if ambiguous {
+        return json!({"outcome": "cancelled"});
+    }
     let pick = |kinds: &[&str]| {
         kinds.iter().find_map(|k| {
             options
