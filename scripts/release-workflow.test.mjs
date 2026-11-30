@@ -239,6 +239,9 @@ describe("acceptance-linux-aarch64: packaged acceptance on this run's own Linux 
     expect(control).toBeGreaterThan(0);
     expect(real).toBeGreaterThan(control);
     expect(b).toMatch(/\^FAIL deb launch/);
+    // The step shell is `bash -e`: without set +e the expected harness failure ends the step before
+    // the verdict is read (proof run 46335598442).
+    expect(b.slice(control - 400, control)).toMatch(/set \+e/);
   });
 
   it("then checks what the packaged app wrote on first launch (node database, sealed gate store), on the kept run dir", () => {
