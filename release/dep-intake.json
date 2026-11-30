@@ -35,6 +35,25 @@
       "origins": [
         "registry+https://github.com/rust-lang/crates.io-index"
       ]
+    },
+    {
+      "deps": [
+        "cargo:rcgen",
+        "cargo:yasna"
+      ],
+      "lane": "L9",
+      "wp": "L9-WP07",
+      "reason": "Test-only (src-tauri [dev-dependencies]): lanes/l9/tls_provider_tests.rs mints a throwaway self-signed certificate per test to run real TLS 1.3 handshakes on loopback against Core's ureq agent and the updater's reqwest client, proving X25519MLKEM768 is negotiated and TLS 1.2 refused. rcgen 0.13.2 with default features off and only aws_lc_rs (the aws-lc-rs already in the tree), so it adds no crypto backend; yasna 0.5.2 is its DER encoder. Neither is linked into any shipped binary. The same rcgen 0.13 is already a dev-dependency of citrate-comms (comms-wire tests/tls_pq.rs).",
+      "licence": "MIT OR Apache-2.0 (rcgen, yasna)",
+      "reviewer": "pending: independent review of core#1274 (review pool, focus crypto/supply chain); author L9-w2",
+      "supply_chain": {
+        "skill": "supply-chain-risk-auditor",
+        "result": "pass-with-notes",
+        "notes": "rcgen is maintained under the rustls GitHub organisation (github.com/rustls/rcgen), widely used for test certificates; yasna (github.com/qnighy/yasna.rs) is a small pure-Rust DER library, its only dependency here is time (already locked). Both come from crates.io with Cargo.lock checksums. Exposure: dev-dependency only, so no shipped-binary risk; a compromised release would affect the test build only. No build scripts, no network or filesystem access beyond what the tests do."
+      },
+      "origins": [
+        "registry+https://github.com/rust-lang/crates.io-index"
+      ]
     }
   ]
 }
