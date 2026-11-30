@@ -3,6 +3,7 @@
 // `./invoke`.
 import type { RepoInspection } from "../domains/modelsCatalog";
 import type { CompanionStatus, DownloadPreflight, LicenseAcceptance, MediaDomain, ModelCapabilities } from "../lanes/l5";
+import type { EvalFiles } from "../../models/loraEval";
 import { invoke } from "./invoke";
 
 export const tauriMedia: MediaDomain = {
@@ -27,5 +28,8 @@ export const tauriMedia: MediaDomain = {
   },
   capabilitiesGet(id) {
     return invoke<ModelCapabilities>("model_capabilities_get", { id });
+  },
+  saveEvalRun(adapterSha256, run) {
+    return invoke<EvalFiles>("lora_eval_save", { adapterSha256, run });
   },
 };

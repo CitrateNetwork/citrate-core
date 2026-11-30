@@ -6,6 +6,7 @@
 // invokes a registered L5 command, the sim one answers honestly or throws `Unavailable`
 // (src/bridge/types.ts), never an invented value (Rule 1). Types only in this file.
 import type { RepoInspection, RepoLicense } from "../domains/modelsCatalog";
+import type { EvalFiles, EvalRun } from "../../models/loraEval";
 
 export interface MediaDomain {
   /** L5-WP03 `model_catalog_inspect`: a Hugging Face repo at `revision` (a 40-hex commit) or its
@@ -36,6 +37,11 @@ export interface MediaDomain {
   capabilitiesList(): Promise<ModelCapabilities[]>;
   /** L5-WP06 `model_capabilities_get`: one model's record; an unknown id is an error. */
   capabilitiesGet(id: string): Promise<ModelCapabilities>;
+  /** L5-WP16 `lora_eval_save`: a finished in-app eval run (src/models/loraEval.ts). Core checks it
+   *  against its compiled-in held-out pin, the full sample and the adapter stamp, and writes the two
+   *  scorecards to `<app data>/adapters/<sha256>.eval/`. Data source: the run's own scorecards.
+   *  Returns the paths the eval gate request takes; it decides nothing. */
+  saveEvalRun(adapterSha256: string, run: EvalRun): Promise<EvalFiles>;
 }
 
 /** L5-WP06: the frozen v1 capability record (Rust `lanes::l5::model_caps::ModelCapabilities`). */

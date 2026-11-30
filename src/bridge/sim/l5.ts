@@ -31,5 +31,8 @@ export function simMedia(_host: SimHost): MediaDomain {
     async capabilitiesGet(id: string) {
       throw new Unavailable("media", "capabilitiesGet", `no model with id '${id}' is reachable in the web preview`);
     },
+    async saveEvalRun() {
+      throw new Unavailable("media", "saveEvalRun", "saving an adapter eval run needs the desktop app");
+    },
   };
 }
