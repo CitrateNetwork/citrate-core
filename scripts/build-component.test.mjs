@@ -69,7 +69,7 @@ function fixture() {
       'mkdir -p "$D"',
       `touch "${root}/cargo-ran"`,
       // What this cargo ran with, for the reproducible-environment cases.
-      `env | grep -E '^(SOURCE_DATE_EPOCH|TZ|LC_ALL|RUSTFLAGS|CARGO_ENCODED_RUSTFLAGS|RUSTUP_TOOLCHAIN)=' | sort > "${root}/cargo-env"`,
+      `env | grep -E '^(SOURCE_DATE_EPOCH|TZ|LC_ALL|RUSTFLAGS|CARGO_ENCODED_RUSTFLAGS|RUSTUP_TOOLCHAIN|CFLAGS|CXXFLAGS)=' | sort > "${root}/cargo-env"`,
       'printf "#!/bin/sh\\necho %s\\n" "$(cat payload.txt)" > "$D/$B"',
       'chmod +x "$D/$B"',
       "",
