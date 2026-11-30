@@ -45,13 +45,12 @@ const SIGNING_CALLS: &[&str] = &[
     "personal_sign",
 ];
 
-/// What Core knows about a session (never what the agent says about itself).
+/// What Core knows about a session (never what the agent says about itself). The session's
+/// worktree reaches the engine through its policy source ([`WithWorktree`]).
 #[derive(Clone, Debug)]
 pub struct SessionFacts {
     pub agent_id: String,
     pub harness: Harness,
-    /// The session's worktree (canonical), if it has one.
-    pub worktree: Option<PathBuf>,
     /// From the session's sandbox launch record; false when none exists.
     pub in_sandbox: bool,
     /// Whether the session's context may hold untrusted content. Core does not track this for
@@ -371,8 +370,6 @@ impl SessionFactsSource for LiveSessions {
         Some(SessionFacts {
             agent_id: runtime_id.to_string(),
             harness: harness_of(runtime_id),
-            worktree: crate::hermes::agent_runtime::session_worktree(&key)
-                .and_then(|p| std::fs::canonicalize(p).ok()),
             // No ACP launch writes a sandbox launch record yet (L2-WP09 wiring), so no ACP session
             // is in a sandbox and none runs above HIC-1 (the engine caps it).
             in_sandbox: false,

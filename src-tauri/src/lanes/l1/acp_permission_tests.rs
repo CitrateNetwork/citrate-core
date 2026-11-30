@@ -65,7 +65,6 @@ impl CardEvents for Opened {
 }
 
 struct Known {
-    worktree: Option<PathBuf>,
     in_sandbox: bool,
 }
 
@@ -74,7 +73,6 @@ impl SessionFactsSource for Known {
         (acp_session_id == "s1").then(|| SessionFacts {
             agent_id: runtime_id.to_string(),
             harness: harness_of(runtime_id),
-            worktree: self.worktree.clone(),
             in_sandbox: self.in_sandbox,
             tainted: true,
         })
@@ -108,10 +106,7 @@ fn fixture(level: HicLevel, wt: Option<PathBuf>, in_sandbox: bool) -> Fixture {
             Box::new(Level(level, wt.clone())),
             Box::new(records.clone()),
         ),
-        sessions: Box::new(Known {
-            worktree: wt,
-            in_sandbox,
-        }),
+        sessions: Box::new(Known { in_sandbox }),
         cards: cards.clone(),
         events: Box::new(opened.clone()),
         clock,
@@ -154,12 +149,15 @@ fn hic1_always_cards() {
     let wt = worktree("hic1");
     let f = fixture(HicLevel::ApproveEach, Some(wt.clone()), true);
     let file = wt.join("src.rs");
+    // The answers stay alive: a card whose agent stopped waiting is swept from the list.
+    let mut waiting = Vec::new();
     for kind in ["edit", "delete", "execute", "fetch", "other"] {
         let a = f.policy.answer(&ask(kind, "work", &[&file]));
         assert!(
             matches!(a, Answer::Later { .. }),
             "{kind}: HIC-1 opens a card"
         );
+        waiting.push(a);
     }
     assert_eq!(f.opened.0.lock().expect("opened").len(), 5);
     assert!(f.records.0.lock().expect("records").is_empty());
@@ -374,10 +372,7 @@ fn an_unwritable_record_denies_the_allow() {
             Box::new(Level(HicLevel::Sandboxed, Some(wt.clone()))),
             Box::new(Unwritable),
         ),
-        sessions: Box::new(Known {
-            worktree: Some(wt.clone()),
-            in_sandbox: true,
-        }),
+        sessions: Box::new(Known { in_sandbox: true }),
         cards: Arc::new(Cards::default()),
         events: Box::new(Opened::default()),
         clock,
