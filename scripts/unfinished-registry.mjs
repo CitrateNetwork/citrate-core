@@ -18,7 +18,10 @@
 //     an unfinished phrase, a closed row whose string still ships, or a malformed row;
 //   - with --base: max_open or the open unfinished count rose against the base copy, or an open
 //     unfinished row was re-labelled, under its id or a new one (checkAgainstBase; the ratchet,
-//     Rule 2 for E12).
+//     Rule 2 for E12). The ratchet compares against the base branch's COMMITTED registry (ci.yml:
+//     the merge commit's first parent for a pull_request), which is sound because a PR that raises
+//     max_open in its own diff is refused here, with or without a new row under the raised cap
+//     (lead ruling 2026-11-30; end-to-end test "the ratchet" in unfinished.tripwire.test.mjs).
 // The board README's 2026-11-26 audit table stays canonical (Rule 9); this file is the code-side
 // check. An E12 card closes only with the feature working against its data source, never by
 // rewording the string (lane spec L0-WP16 risks). Exit 0 ok, 1 defects or blockers, 2 usage.
@@ -135,7 +138,17 @@ export function checkAgainstBase(base, head) {
 /** G-REL: the open rows of category "unfinished" (network-gated rows pass with their honest-state test). */
 export const releaseBlockers = (reg) => (reg?.rows ?? []).filter((r) => r.status === "open" && r.category === "unfinished");
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+// Run as a CLI when this file is argv[1], compared by real path: through a symlinked path (macOS
+// /var -> /private/var, a symlinked checkout) a plain path.resolve comparison never matched, so the
+// gate printed nothing and exited 0 (fail open). Found by the end-to-end ratchet test.
+const realOrSelf = (p) => {
+  try {
+    return fs.realpathSync(p);
+  } catch {
+    return path.resolve(p);
+  }
+};
+if (process.argv[1] && realOrSelf(process.argv[1]) === realOrSelf(fileURLToPath(import.meta.url))) {
   const cmd = process.argv[2];
   let reg;
   try {
