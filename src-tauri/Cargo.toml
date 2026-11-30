@@ -24,7 +24,9 @@ citrate-templates = { path = "../templates/renderer" }
 # L1-WP03 (v060) — the ACP host (crates/citrate-acp-host, L1-owned): runs pinned coding agents over
 # the Agent Client Protocol. Its third-party packages are in release/dep-intake.json.
 citrate-acp-host = { path = "../crates/citrate-acp-host" }
-tauri = { version = "2", features = [] }
+# L0-WP10c (intake for L3-WP13 OS notifications and L3-WP16 tray): tray-icon for the tray, image-png
+# for the tray icon's Image::from_bytes. release/dep-intake.json rows L3-WP13 and L3-WP16.
+tauri = { version = "2", features = ["tray-icon", "image-png"] }
 tauri-plugin-dialog = "2"
 tauri-plugin-opener = "2"
 tauri-plugin-store = "2"
@@ -43,6 +45,10 @@ minisign-verify = "0.2"
 tauri-plugin-process = "2"
 tauri-plugin-single-instance = "2"
 tauri-plugin-deep-link = "2"
+# L0-WP10c (L3-WP13): held at 2.4.x, the last line that builds on tauri 2.11 (2.5+ needs tauri
+# 2.12 and @tauri-apps/api 2.12). Its npm half, @tauri-apps/plugin-notification, is held at the same
+# minor so the Tauri CLI version check passes. A move to 2.8 is a separate reviewed tauri bump.
+tauri-plugin-notification = "~2.4.0"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service"] }

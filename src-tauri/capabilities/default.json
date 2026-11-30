@@ -10,6 +10,7 @@
     "updater:default",
     "process:default",
     "deep-link:default",
+    "notification:default",
     "l0-commands",
     "l1-commands",
     "l2-commands",
