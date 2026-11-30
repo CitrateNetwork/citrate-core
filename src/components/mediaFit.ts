@@ -1,0 +1,51 @@
+// =====================================================================
+// citrate-core — what a media chip says (0.6.0 L4-WP19, AR-E7.1, F-16).
+//
+// For one attachment and the model a turn used: "sent" only when that model reads the kind and L5
+// reports it was really sent; "described" when only a description went (L5's buildModelContent);
+// "kept" with the reason otherwise; "capabilities not reported" when the registry does not know
+// (null), never "not supported". Before a send, a capable model reads "will be sent".
+//
+// Data source (Rule 7): L5's capability registry for the model (`capabilitiesFor`, ModelCapabilities,
+// lane L5 E7.2) and what L5 reports it sent; the attachment from the sealed intake (WP18).
+// `CapsView` is the part of L5's ModelCapabilities this reads, so L4 never redefines L5's type.
+// =====================================================================
+import type { MediaAttachment } from "./mediaIntake";
+
+export interface CapsView {
+  text: boolean | null;
+  vision: boolean | null;
+  audioIn: boolean | null;
+  video: boolean | null;
+  pdf: boolean | null;
+}
+
+export type FitOutcome = "pending" | "sent" | "described" | "kept";
+export interface MediaFit {
+  outcome: FitOutcome;
+  label: string;
+}
+
+/** What went to the model for this attachment, as L5 reports it; absent before the send. */
+export type SentAs = "sent" | "described" | null | undefined;
+
+const NEEDS: Partial<Record<MediaAttachment["kind"], { cap: keyof CapsView; cannot: string; as?: string }>> = {
+  image: { cap: "vision", cannot: "cannot see images" },
+  audio: { cap: "audioIn", cannot: "cannot hear audio" },
+  video: { cap: "video", cannot: "cannot watch video" },
+  pdf: { cap: "pdf", cannot: "cannot read PDFs" },
+  text: { cap: "text", cannot: "cannot read text", as: " as text" },
+  code: { cap: "text", cannot: "cannot read text", as: " as text" },
+};
+
+export function mediaFit(a: MediaAttachment, model: string, caps: CapsView | null, sentAs?: SentAs): MediaFit {
+  if (a.intakeError) return { outcome: "kept", label: a.intakeError };
+  const need = NEEDS[a.kind];
+  if (!need) return { outcome: "kept", label: "kept on this device, not sent to a model" };
+  if (sentAs === "described") return { outcome: "described", label: `described to ${model}, not sent` };
+  const can = caps ? caps[need.cap] : null;
+  if (can === null) return { outcome: "kept", label: `kept, capabilities not reported for ${model}` };
+  if (!can) return { outcome: "kept", label: `kept, ${model} ${need.cannot}` };
+  if (sentAs === "sent") return { outcome: "sent", label: `sent to ${model}${need.as ?? ""}` };
+  return { outcome: "pending", label: `will be sent to ${model}${need.as ?? ""}` };
+}

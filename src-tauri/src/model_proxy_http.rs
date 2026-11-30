@@ -578,6 +578,8 @@ pub fn start(proxy: Arc<ModelProxy>) -> std::io::Result<u16> {
     let listener = TcpListener::bind(("127.0.0.1", 0))?;
     let port = listener.local_addr()?.port();
     proxy.set_port(port);
+    // Core's own port for as long as the process runs: never a local model endpoint (L1-WP11).
+    std::mem::forget(crate::lanes::l1::local_endpoints::register_core_port(port));
     let live = Arc::new(AtomicUsize::new(0));
     std::thread::Builder::new()
         .name("model-proxy".into())
