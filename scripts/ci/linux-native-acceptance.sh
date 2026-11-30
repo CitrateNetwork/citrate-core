@@ -323,7 +323,7 @@ self_test() { # work logdir
   # mode → the scenario that must fail ("" = everything passes)
   # mode:scenario-that-must-fail[:text the summary must show] (LQ-WP14: the launch diagnosis)
   for spec in "good:" "leak-on-quit:quit" "no-restart:restart" "no-sweep:reap" "dup-no-restart:restart" \
-    "node-exits:launch:node exited with status 3" "lock-held:launch:LOCK held: .local/share/citrate-core-fake/db/LOCK"; do
+    "node-exits:launch update:node exited with status 3" "lock-held:launch update:LOCK held: .local/share/citrate-core-fake/db/LOCK"; do
     mode="${spec%%:*}"; want="${spec#*:}"; need=""
     case "$want" in *:*) need="${want#*:}"; want="${want%%:*}" ;; esac
     run="$(mktemp -d "$work/run.XXXXXX")" || return 2
@@ -733,9 +733,8 @@ explain_missing() { # kind label
   for d in /proc/[0-9]*; do
     for f in "$d"/fd/*; do
       l="$(readlink "$f" 2>/dev/null)" || continue
-      case "$l" in
-        "$HOME_DIR"/*LOCK) say "    LOCK held: ${l#"$HOME_DIR"/} by pid ${d#/proc/} ($(tr '\0' ' ' <"$d/cmdline" 2>/dev/null | cut -c1-120))" ;;
-      esac
+      [[ "$l" == "$HOME_DIR"/*/LOCK ]] || continue
+      say "    LOCK held: ${l#"$HOME_DIR"/} by pid ${d#/proc/} ($(tr '\0' ' ' <"$d/cmdline" 2>/dev/null | cut -c1-120))"
     done
   done
 }
