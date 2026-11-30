@@ -27,8 +27,8 @@ use crate::lanes::l2::hic::ipc::{approval_requested, HicApprovalRequested};
 
 /// The node MCP tool that publishes (opens a deploy ceremony on 40204).
 pub(crate) const PUBLISH_TOOL: &str = "deploy_propose";
-/// Citrate's chain id.
-pub(crate) const CITRATE_CHAIN_ID: u64 = 40_204;
+/// Citrate's chain id, from the network profile (never a literal here: K6).
+pub(crate) use crate::rpc::CITRATE_CHAIN_ID;
 /// The longest origin shown in the ceremony sheet.
 const MAX_ORIGIN_CHARS: usize = 140;
 
@@ -77,7 +77,9 @@ pub(crate) fn publish_request(caller: &PublishCaller<'_>, initcode_hash: &str) -
         },
         tainted: caller.tainted,
         in_sandbox: caller.in_sandbox,
-        summary: format!("publish the contract with init code {initcode_hash} on Citrate (40204)"),
+        summary: format!(
+            "publish the contract with init code {initcode_hash} on Citrate ({CITRATE_CHAIN_ID})"
+        ),
     }
 }
 
