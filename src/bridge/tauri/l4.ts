@@ -1,7 +1,8 @@
 // L4 bridge impl, TAURI: `bridge.conversations` in the desktop app (src/bridge/lanes/l4.ts). Each member
 // invokes one registered L4 command (src-tauri/src/commands/l4.rs) through `./invoke`.
 import { invoke } from "./invoke";
-import type { ConversationsDomain, HistoryPage, ImportReport } from "../lanes/l4";
+import type { CommsLinkPayload, CommsLinkView, ConversationsDomain, HistoryPage, ImportReport } from "../lanes/l4";
+import type { CeremonyView } from "../types";
 
 export const tauriConversations: ConversationsDomain = {
   historyLoad(group, beforeTs, limit) {
@@ -15,5 +16,26 @@ export const tauriConversations: ConversationsDomain = {
   },
   historyImportLegacy(json) {
     return invoke<ImportReport>("groups_history_import_legacy", { json });
+  },
+  commsLinkRequest() {
+    return invoke<CeremonyView>("comms_link_request");
+  },
+  commsLinkStatement(id) {
+    return invoke<string | null>("comms_link_statement", { id });
+  },
+  commsLinkApprove(id, rawAck) {
+    return invoke<CommsLinkView>("comms_link_approve", { id, rawAck });
+  },
+  commsLinkExport() {
+    return invoke<CommsLinkPayload | null>("comms_link_export");
+  },
+  commsLinkIngest(sender, payload) {
+    return invoke<boolean>("comms_link_ingest", { sender, payload });
+  },
+  async commsLinkForget() {
+    await invoke<null>("comms_link_forget");
+  },
+  async commsLinkErase() {
+    await invoke<null>("comms_link_erase");
   },
 };

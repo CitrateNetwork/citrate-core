@@ -38,4 +38,7 @@ commands.allow = [
   "comms_link_export",
   "comms_link_ingest",
   "comms_link_forget",
+  # L4-WP08c: the full statement for the link UI, and erase on sign-out.
+  "comms_link_statement",
+  "comms_link_erase",
 ]
