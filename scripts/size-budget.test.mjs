@@ -536,6 +536,21 @@ describe("committed release/budgets.json", () => {
     for (const [id, bytes] of Object.entries(upper)) expect(b.components[id].maxBytes, id).toBeGreaterThanOrEqual(bytes);
   });
 
+  // L0-WP21p (2026-11-30): the 0.6.0-qa.1 candidate d312370e, release.yml dry run 46400432957, size
+  // table "bin/citrate-core 54.5 MB 54.0 MB 101.0% OVER": the app binary outgrew the LQ-WP16 budget.
+  it("the 0.6.0-qa.1 dry run 46400432957 fits the budgets (upper end of its one-decimal table)", () => {
+    const b = loadBudgets(file);
+    const upper = {
+      "macos-aarch64/bin/citrate-core": 54_550_000,
+      "macos-aarch64/bin/cluster-daemon": 6_150_000,
+      "artifacts/macos-aarch64/dmg": 624_750_000,
+    };
+    for (const [id, bytes] of Object.entries(upper)) {
+      const row = id.startsWith("artifacts/") ? b.artifacts[id.slice(10)] : b.components[id];
+      expect(row.maxBytes, id).toBeGreaterThanOrEqual(bytes);
+    }
+  });
+
   // LQ-WP16: Linux is gated from 0.6.0, set from the shipped 0.5.9 packages (feed latest.json,
   // downloads/updater/v0.5.9/) + 5%, rounded up to the next 5 MB (the artifact rule).
   const LINUX_059 = {
