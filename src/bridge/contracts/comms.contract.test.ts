@@ -120,6 +120,26 @@ describe("L4-WP08 bridge contract: group identity link", () => {
   });
 });
 
+describe("L4-WP08e bridge contract: the erase-failure notice", () => {
+  it("tauri_notice_invokes_the_command_and_sim_has_none", async () => {
+    const calls: Array<[string, unknown]> = [];
+    vi.resetModules();
+    vi.doMock("../tauri/invoke", () => ({
+      invoke: async (cmd: string, args: unknown) => {
+        calls.push([cmd, args]);
+        return cmd === "comms_link_erase_notice" ? "could not erase" : null;
+      },
+    }));
+    const { tauriConversations: t } = await import("../tauri/l4");
+    expect(await t.commsLinkEraseNotice()).toBe("could not erase");
+    expect(calls).toEqual([["comms_link_erase_notice", undefined]]);
+    vi.doUnmock("../tauri/invoke");
+    vi.resetModules();
+    const { simConversations } = await import("../sim/l4");
+    await expect(simConversations({} as never).commsLinkEraseNotice()).resolves.toBeNull();
+  });
+});
+
 describe("L4-WP08d bridge contract: the signed unlink", () => {
   const P = { wallet: "0x11", comms: "0x22", chainId: 40204, nonce: "1.ab", issuedAtMs: 1, signature: "0x33" };
   it("tauri_unlink_members_invoke_the_commands", async () => {
