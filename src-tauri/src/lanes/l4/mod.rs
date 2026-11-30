@@ -7,6 +7,8 @@
 /// L4-WP03: group chat history sealed on this device (D16).
 /// L4-WP08a: the wallet to group identity link (AR-E5.3).
 pub(crate) mod comms_link;
+/// L4-WP09: the group identity link anchored on AnchorRegistry (member choice, flag default off).
+pub(crate) mod comms_link_anchor;
 pub(crate) mod groups_history;
 pub(crate) mod hooks;
 /// L4-WP18a: media dropped, pasted or picked into a chat, sealed on this device (AR-E7.1).
