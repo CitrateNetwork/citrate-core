@@ -3,7 +3,8 @@
 //
 // Under the thread head: "Pinned by admins · n of 3", each pin with its text, who wrote it and who
 // pinned it ("Maya (admin)"), and the line saying pins reach later joiners. A pin whose message this
-// device does not have says whose snapshot quoted it. With the list full,
+// device does not have says whose snapshot quoted it, and a pinner named only in someone else's
+// snapshot says who listed it. With the list full,
 // pinning another asks which pin it replaces. Unpin and replace are offered only to an owner or
 // admin; what is shown comes from groupPins.ts (current roles, at most 3).
 //
@@ -40,6 +41,7 @@ export function GroupPinsStrip(props: {
             <span className="grp-pin-text">{p.text ? short(p.text, 140) : "A message this device has not received"}</span>
             <span className="grp-faint">
               {p.author ? `by ${props.nameOf(p.author)} · ` : ""}pinned by {props.pinnerOf(p.pinnedBy)}
+              {p.pinnerListedBy ? `, as listed by ${props.pinnerOf(p.pinnerListedBy)}` : ""}
               {p.quotedBy ? ` · as quoted by ${props.pinnerOf(p.quotedBy)}, not checked on this device` : ""}
             </span>
             {props.canEdit && !props.replacing && (

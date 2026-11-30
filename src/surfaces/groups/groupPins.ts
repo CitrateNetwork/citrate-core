@@ -7,7 +7,8 @@
 //                                                or admin device when the roster grows, so a member
 //                                                who joins later sees the same pins.
 // Each is counted only while its MLS-authenticated sender's CURRENT roster role is owner or admin,
-// so a demoted admin's pins lapse and a member's or guest's change nothing.
+// so a demoted admin's own changes lapse (a pin a current owner or admin re-lists in a snapshot
+// stays) and a member's or guest's change nothing.
 //
 // The state is a function of the SET of valid control messages, never of their arrival order:
 // every event is sorted by (version, issue time, issuer, body) and folded, a snapshot replacing the
@@ -16,7 +17,9 @@
 // is idempotent (a re-delivered message changes nothing) and never holds more than MAX_PINS.
 //
 // A pin's text and author come from the message itself when this device has it (authenticated by
-// MLS); otherwise from the snapshot, clipped to PIN_TEXT_MAX with control characters removed.
+// MLS); otherwise from the snapshot, clipped to PIN_TEXT_MAX with control characters removed. A
+// snapshot's `pinnedBy` is its sender's claim: when it names someone else and this device holds no
+// pin of that message from them, the record says who listed it (`pinnerListedBy`).
 //
 // Data source (Rule 7): the group's retained history (shell/slices/groups, drained from the
 // comms-member-daemon `groups_messages`) and its roster (`groups_roster`).
@@ -44,6 +47,9 @@ export interface PinRecord {
   /** Local only, never sent: the owner or admin whose snapshot gave `text` and `author`, when this
    *  device does not have the message itself to check them against. */
   quotedBy?: string;
+  /** Local only, never sent: the snapshot sender who credited this pin to `pinnedBy`, when that is
+   *  someone else and this device holds no authenticated pin of it from `pinnedBy`. */
+  pinnerListedBy?: string;
 }
 
 export interface PinsState {
@@ -136,10 +142,14 @@ export function applyPins(history: GroupMessage[], roster: GroupMember[]): PinsS
     known.set(t.ref, { text: t.text, author: t.kind === "hermes" ? t.device : t.sender });
     for (const r of t.replies) known.set(r.ref, { text: r.text, author: r.sender });
   }
+  // Pins this device holds from their pinner directly (authenticated by MLS): `<pinner> <ref>`.
+  const pinnedDirectly = new Set(events.filter((e) => e.kind === "pin").map((e) => `${e.by} ${(e as { ref: string }).ref}`));
   const local = (p: PinRecord, quotedBy?: string): PinRecord => {
     const k = known.get(p.ref);
-    if (k) return { ref: p.ref, text: clipPinText(k.text), author: k.author, pinnedBy: p.pinnedBy, at: p.at };
-    return quotedBy ? { ...p, quotedBy } : p;
+    const by = p.pinnedBy.toLowerCase();
+    const listed = quotedBy && by !== quotedBy && !pinnedDirectly.has(`${by} ${p.ref}`) ? { pinnerListedBy: quotedBy } : {};
+    if (k) return { ref: p.ref, text: clipPinText(k.text), author: k.author, pinnedBy: p.pinnedBy, at: p.at, ...listed };
+    return quotedBy ? { ...p, quotedBy, ...listed } : p;
   };
   let pins: PinRecord[] = [];
   let v = 0;
