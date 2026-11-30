@@ -230,4 +230,26 @@ describe("L4-WP18c media tray", () => {
     act(() => root.render(<></>));
     expect(un).toHaveBeenCalledTimes(1);
   });
+
+  it("unsent_chips_delete_their_blobs_on_unmount", async () => {
+    const d = deps();
+    mount(d);
+    await act(async () => (host.querySelector('[data-testid="media-add-files"]') as HTMLButtonElement).click());
+    await flush();
+    act(() => root.render(<></>));
+    // Neither chip was sent, so both sealed copies go with the tray.
+    expect((d.del as ReturnType<typeof vi.fn>).mock.calls.map((c) => c[0])).toEqual([ref(1).blobId, ref(2).blobId]);
+  });
+
+  it("taken_chips_keep_their_blobs_on_unmount", async () => {
+    const d = deps();
+    const api = mount(d);
+    await act(async () => (host.querySelector('[data-testid="media-add-files"]') as HTMLButtonElement).click());
+    await flush();
+    act(() => {
+      api().take();
+    });
+    act(() => root.render(<></>));
+    expect(d.del).not.toHaveBeenCalled();
+  });
 });
