@@ -40,6 +40,9 @@ fn choosing_none_clears_the_choice() {
     assert_eq!(load_choice(&d.0), None);
 }
 
+/// The owner's acceptance record `MANAGED_TAILNET_ACCEPTED = true` needs, repo-relative.
+const MANAGED_TAILNET_RECORD: &str = "release/signoffs/L7-WP19.json";
+
 #[test]
 fn the_managed_tailnet_flag_needs_the_owners_record() {
     let record = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))

@@ -18,10 +18,8 @@ use serde::{Deserialize, Serialize};
 use super::link_security::LinkKind;
 
 /// Owner acceptance of the Citrate-managed tailnet (L7-WP19). `false` until that record exists;
-/// a test refuses `true` without [`MANAGED_TAILNET_RECORD`] committed.
+/// a test refuses `true` without `release/signoffs/L7-WP19.json` committed (beside CL-S4's).
 pub(crate) const MANAGED_TAILNET_ACCEPTED: bool = false;
-/// The owner's acceptance record `true` needs, repo-relative (beside the CL-S4 record).
-pub(crate) const MANAGED_TAILNET_RECORD: &str = "release/signoffs/L7-WP19.json";
 /// The choice file inside `<app data>/net/`.
 pub(crate) const CHOICE_FILE: &str = "link.json";
 /// Largest choice file read (it is a few bytes long).
