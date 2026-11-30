@@ -73,7 +73,7 @@
       "file": "src/surfaces/alfSurfaceHonesty.test.tsx",
       "count": 6,
       "tests": [
-        "shows the workbench with the catalogue card reading, and never fakes a round or a start control",
+        "shows the workbench with an honest 'activating soon' seam and never fakes a round",
         "points ownership at the web portal (node = workbench, web = trophy case)",
         "shows the real node status, honestly (sync line / synced height), never a fabricated block or a %",
         "a signed-in non-member gets an honest prompt, not the workbench",
