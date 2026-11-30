@@ -10,3 +10,5 @@ pub(crate) mod hooks;
 pub(crate) mod notify;
 /// L3-WP14 part a: agent pings and waiting items, routed (quiet hours, hourly limit).
 pub(crate) mod notify_router;
+/// L3-WP03 part a: session unlock and presence before money-path approvals (policy only).
+pub(crate) mod presence;
