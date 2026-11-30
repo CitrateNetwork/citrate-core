@@ -1021,6 +1021,21 @@ pub fn mint_agent_route(
     )
 }
 
+/// Mint a local model route for one agent session (L1-WP11 part 2b): to a confirmed endpoint of
+/// the member's, or Core's own llama-server, with no key. Only for an agent in
+/// `release/agents.lock.json` (one the ACP host spawns here; never a delegate such as Cognition),
+/// labelled like [`mint_agent_route`] so [`revoke_agent_routes`] ends it too.
+pub fn mint_local_agent_route(
+    proxy: &ModelProxy,
+    id: &AgentId,
+    model: &str,
+    source: crate::model_proxy::LocalSource,
+) -> Result<ProxyGrant, ProxyError> {
+    locked_agent(id.as_str()).map_err(|e| ProxyError::BadRequest(e.to_string()))?;
+    let label = format!("{}{:016x}", agent_route_prefix(id), rand::random::<u64>());
+    proxy.mint_local_route(&label, model, source)
+}
+
 /// Revoke every route of one agent (sign-out, removal, and the ACP host when it stops the agent).
 pub fn revoke_agent_routes(proxy: Option<&ModelProxy>, id: &AgentId) {
     if let Some(p) = proxy {
