@@ -404,7 +404,12 @@ impl LaunchRegistry {
 
 /// The folder the Windows sandbox journals to: `<app local data>/agent/sandbox-journal`.
 pub fn sandbox_journal_dir(app_local_data: &Path) -> PathBuf {
-    app_local_data.to_path_buf()
+    app_local_data.join("agent").join("sandbox-journal")
+}
+
+/// Whether `a` is `b` or inside it, or `b` is inside `a` (compared on resolved prefixes).
+fn overlaps(a: &Path, b: &Path) -> bool {
+    a.starts_with(b) || b.starts_with(a)
 }
 
 /// Refuses a journal folder that is relative, equal to, inside, or holding any folder the session
@@ -415,15 +420,40 @@ pub fn check_journal_dir(
     dir: &Path,
     core_dirs: &[PathBuf],
 ) -> Result<(), String> {
-    let _ = (spec, dir, core_dirs);
+    if !dir.is_absolute() {
+        return Err(format!(
+            "refused: the sandbox journal folder {} is relative",
+            dir.display()
+        ));
+    }
+    let d = canonical_prefix(dir);
+    let mut roots = spec.write_roots();
+    roots.extend(spec.read_roots.iter().cloned());
+    if let Some(r) = roots.iter().find(|r| overlaps(&d, &canonical_prefix(r))) {
+        return Err(format!(
+            "refused: the sandbox journal folder {} overlaps the session folder {}",
+            dir.display(),
+            r.display()
+        ));
+    }
+    if !core_dirs.iter().any(|c| d.starts_with(canonical_prefix(c))) {
+        return Err(format!(
+            "refused: the sandbox journal folder {} is not inside Core's own folders",
+            dir.display()
+        ));
+    }
     Ok(())
 }
 
 /// Makes the journal folder (and its parents), the last level owner-only and never through a
 /// link, or accepts an existing one that passes the same check.
 pub fn prepare_journal_dir(dir: &Path) -> Result<(), String> {
-    let _ = dir;
-    Ok(())
+    let parent = dir
+        .parent()
+        .ok_or("refused: the sandbox journal folder has no parent")?;
+    std::fs::create_dir_all(parent)
+        .map_err(|e| format!("cannot make {}: {e}", parent.display()))?;
+    private_level(dir)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -467,7 +497,13 @@ impl JournalRecovery {
 
     /// `Ok` once recovery ran at this start.
     pub fn launch_allowed(&self) -> Result<(), String> {
-        Ok(())
+        match &*self.0.lock().unwrap_or_else(|e| e.into_inner()) {
+            RecoveryState::Pending => Err(
+                "refused: the sandbox journals from the last run have not been recovered yet"
+                    .into(),
+            ),
+            RecoveryState::Done(_) | RecoveryState::Failed(_) => Ok(()),
+        }
     }
 
     /// How many journals this start undid, once recovery succeeded.

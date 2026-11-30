@@ -300,8 +300,11 @@ pub const WINDOWS_HIC3_NOTES: &[&str] = &[
 
 /// The platform notes for HIC-3: [`WINDOWS_HIC3_NOTES`] on Windows, none elsewhere.
 pub fn sandboxed_platform_notes(windows: bool) -> &'static [&'static str] {
-    let _ = (windows, WINDOWS_HIC3_NOTES);
-    &[]
+    if windows {
+        WINDOWS_HIC3_NOTES
+    } else {
+        &[]
+    }
 }
 
 fn consequences(target: &Target, from: HicLevel, to: HicLevel) -> Vec<String> {
