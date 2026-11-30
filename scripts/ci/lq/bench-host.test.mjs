@@ -344,14 +344,35 @@ describe("bench-host-run.sh: the runs happen in an isolated network namespace", 
     // --kill-child (SIGKILL, the one signal a namespace's PID 1 cannot ignore) ends stage 2 when unshare
     // dies, and the kernel then kills every process in the namespace, the devnet node included.
     // Smoke on host 1 2026-11-30: with `unshare --net` the stand-in node survived a SIGKILL of the
-    // stage pid; with these flags unshare, stage 2 and the node were all gone.
-    expect(t).toContain('exec env LQ_BENCH_NETNS=1 unshare --net --pid --fork --kill-child --mount-proc -- bash "$0" "$@" 9>&-');
+    // stage pid; with --pid --fork --kill-child unshare, stage 2 and the node were all gone.
+    expect(t).toContain("exec env LQ_BENCH_NETNS=1 unshare --net --pid --fork --kill-child --mount -- env --default-signal=INT,QUIT,TERM bash \"$0\" \"$@\" 9>&-");
     expect(t).not.toMatch(/--kill-child=/);
+  });
+  it("stage 2 starts with INT, QUIT and TERM at their defaults, so its traps and the operator's abort work (R1 B1 @33cb35bc)", () => {
+    // util-linux's unshare --fork ignores INT/QUIT/TERM before forking and the child keeps SIG_IGN;
+    // bash cannot trap a signal ignored at start. env --default-signal resets them for stage 2.
+    const t = run();
+    const line = t.split("\n").find((l) => l.includes("exec env LQ_BENCH_NETNS=1"));
+    expect(line).toMatch(/-- env --default-signal=INT,QUIT,TERM bash /);
+    expect(t).toMatch(/^trap 'exit 143' TERM$/m);
   });
   it("unshare never holds the host lock: fd 9 is closed on the exec, so stage 2 can retake it", () => {
     const t = run();
     const line = t.split("\n").find((l) => l.includes("exec env LQ_BENCH_NETNS=1"));
     expect(line).toMatch(/ 9>&-$/);
+  });
+  it("the per-run 'others' count reads the HOST's processes, never the run's pid namespace (R1 B2 @33cb35bc)", () => {
+    const t = run();
+    const s2 = t.slice(t.indexOf("# Stage 2: inside the namespace."));
+    // In stage 2's own mount namespace: the host /proc is bound to $W/hostproc BEFORE the namespace's
+    // own proc is mounted on /proc (both mounts end with the namespace).
+    const bind = s2.indexOf('mount --bind /proc "$HOSTPROC"');
+    const own = s2.indexOf("mount -t proc proc /proc");
+    expect(bind).toBeGreaterThan(0);
+    expect(own).toBeGreaterThan(bind);
+    expect(s2).not.toMatch(/pgrep -c -x 'cargo\|rustc'/);
+    expect(s2).toContain("others $(host_others)");
+    expect(t).toMatch(/host_others\(\) \{[^}]*"\$HOSTPROC"\/\[0-9\]\*\/comm/);
   });
   it("brings up loopback only and refuses any other interface that is up", () => {
     const t = run();
