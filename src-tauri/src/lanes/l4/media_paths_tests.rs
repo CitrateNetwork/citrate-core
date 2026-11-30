@@ -106,9 +106,11 @@ fn the_put_command_checks_the_offer_before_reading() {
         .find("pub async fn media_intake_put(")
         .expect("put command");
     let body = &src[start..start + src[start..].find("\n}\n").expect("end")];
-    let check = body
+    // Whitespace-free, so rustfmt's line breaks inside the call chain do not matter.
+    let compact: String = body.chars().filter(|c| !c.is_whitespace()).collect();
+    let check = compact
         .find("media_paths::offered().take(")
         .expect("put checks the offer");
-    let read = body.find("s.put(").expect("put reads");
+    let read = compact.find("s.put(").expect("put reads");
     assert!(check < read, "{body}");
 }
