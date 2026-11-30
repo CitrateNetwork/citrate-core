@@ -154,9 +154,12 @@ fn the_key_holder_decodes_and_an_unknown_kind_is_refused() {
     assert!(decode_key_holder(&[0u8; 64]).is_err());
 }
 
+/// One canned answer: a selector and its return bytes, or `Err` for a revert.
+type Answer = ([u8; 4], Result<Vec<u8>, ()>);
+
 /// Answers `eth_call` by selector; records every call.
 struct ByCall {
-    answers: Vec<([u8; 4], Result<Vec<u8>, ()>)>,
+    answers: Vec<Answer>,
     seen: RefCell<Vec<serde_json::Value>>,
 }
 
