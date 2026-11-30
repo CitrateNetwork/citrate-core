@@ -444,6 +444,11 @@ struct PeerView {
     /// S0-NAT-SPIKE daemons). Absent from an older daemon.
     #[serde(default)]
     link: Option<String>,
+    /// L7-WP12d: `"hybrid"` once the pq-inner handshake completed on this peer's connection,
+    /// `"classical"` otherwise (L9 frozen daemon IPC, wire key `linkPq`). Absent from a daemon
+    /// without the PQ inner layer.
+    #[serde(default)]
+    link_pq: Option<String>,
 }
 
 /// HUP-S8.1: one device under a member (mirrors cluster-daemon `DeviceViewWire`).
@@ -579,6 +584,10 @@ pub struct ClusterPeerDto {
     /// otherwise (the Cluster screen then says only "online").
     #[serde(skip_serializing_if = "Option::is_none")]
     link: Option<&'static str>,
+    /// L7-WP12d: this peer's own link protection from the daemon's `linkPq`; absent when the peer is
+    /// offline or the daemon does not report it (`net::link_security::classify_peer`).
+    #[serde(rename = "linkSecurity", skip_serializing_if = "Option::is_none")]
+    link_security: Option<crate::fleet::net::link_security::LinkSecurity>,
 }
 
 impl From<PeerView> for ClusterPeerDto {
@@ -589,11 +598,14 @@ impl From<PeerView> for ClusterPeerDto {
             (true, Some("relayed")) => Some("relayed"),
             _ => None,
         };
+        let link_security =
+            crate::fleet::net::link_security::classify_peer(p.online, p.link_pq.as_deref());
         ClusterPeerDto {
             address: p.address,
             online: p.online,
             member: p.member,
             link,
+            link_security,
         }
     }
 }

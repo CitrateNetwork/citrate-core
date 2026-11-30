@@ -194,3 +194,357 @@ fn no_record_is_absent_and_another_rounds_record_is_unknown() {
         other => panic!("{other:?}"),
     }
 }
+
+// ---- L8-WP12b: the fl_round_detail command's decision, from its inputs (red-first). ----
+
+use crate::lanes::l8::fl_together::TogetherRounds;
+use std::cell::RefCell;
+
+struct FakeHttp {
+    answer: Result<Vec<u8>, String>,
+    asked: RefCell<Vec<(String, String)>>,
+}
+
+impl DetailHttp for FakeHttp {
+    fn get_detail(&self, base: &str, round_id: &str) -> Result<Vec<u8>, String> {
+        self.asked.borrow_mut().push((base.into(), round_id.into()));
+        self.answer.clone()
+    }
+}
+
+struct FakeLedger {
+    answer: Result<(String, u64), String>,
+    asked: RefCell<Vec<(String, Vec<u8>)>>,
+}
+
+impl LedgerRead for FakeLedger {
+    fn get_round(&self, ledger: &str, calldata: &[u8]) -> Result<(String, u64), String> {
+        self.asked
+            .borrow_mut()
+            .push((ledger.into(), calldata.to_vec()));
+        self.answer.clone()
+    }
+}
+
+fn http(answer: Result<Vec<u8>, String>) -> FakeHttp {
+    FakeHttp {
+        answer,
+        asked: RefCell::new(Vec::new()),
+    }
+}
+
+fn ledger_answer(answer: Result<(String, u64), String>) -> FakeLedger {
+    FakeLedger {
+        answer,
+        asked: RefCell::new(Vec::new()),
+    }
+}
+
+fn coordinator() -> crate::network_profile::FlCoordinator {
+    crate::network_profile::FlCoordinator {
+        url: "https://fl.example".into(),
+        operator: "Citrate".into(),
+        operator_address: OPERATOR.into(),
+    }
+}
+
+fn listed() -> TogetherRounds {
+    TogetherRounds::Listed {
+        operator: "Citrate".into(),
+        coordinator_url: "https://fl.example".into(),
+        issued_at: ISSUED,
+        rounds: vec![entry()],
+    }
+}
+
+fn detail(
+    rounds: TogetherRounds,
+    id: &str,
+    h: &FakeHttp,
+    l: &FakeLedger,
+    ledger: Result<String, String>,
+) -> Result<RoundDetail, String> {
+    round_detail(DetailInputs {
+        rounds,
+        coordinator: &coordinator(),
+        chain_id: CHAIN,
+        ledger,
+        round_id: id,
+        seen: None,
+        now: ISSUED + 30,
+        http: h,
+        ledger_read: l,
+    })
+}
+
+#[test]
+fn detail_joins_the_listed_entry_the_signed_report_and_the_chain_record() {
+    let h = http(Ok(signed_by(&body(), &key(0x7001))));
+    let l = ledger_answer(Ok((GOLDEN_RET.into(), 1_210_400)));
+    let d = detail(
+        listed(),
+        &ROUND.to_uppercase().replace("0X", "0x"),
+        &h,
+        &l,
+        Ok(LEDGER.into()),
+    )
+    .expect("detail");
+    assert_eq!(d.entry, entry());
+    assert!(matches!(
+        d.coordinator,
+        CoordinatorReport::Reported { verified: 6, .. }
+    ));
+    assert!(matches!(
+        d.frl,
+        ChainRecord::Recorded {
+            status: "accepted",
+            block: 1_210_400,
+            ..
+        }
+    ));
+    assert!(d.mine.is_empty(), "no worker in this build, so no events");
+    // The coordinator is asked about the listed entry's id, at the profile's URL; the ledger
+    // gets getRound(that id).
+    assert_eq!(
+        h.asked.borrow()[0],
+        ("https://fl.example".to_string(), entry().round_id)
+    );
+    let (to, data) = l.asked.borrow()[0].clone();
+    assert_eq!(to, LEDGER);
+    assert_eq!(
+        data,
+        crate::lanes::l8::fl_frl::get_round_calldata(ROUND).unwrap()
+    );
+    let v = serde_json::to_value(&d).unwrap();
+    assert_eq!(v["frl"]["status"], "accepted");
+    assert_eq!(v["coordinator"]["verified"], 6);
+    assert_eq!(v["mine"], json!([]));
+}
+
+#[test]
+fn a_round_not_in_the_list_is_refused_and_nothing_is_read() {
+    let h = http(Ok(Vec::new()));
+    let l = ledger_answer(Ok((GOLDEN_RET.into(), 1)));
+    let other = format!("0x{}", "22".repeat(32));
+    let e = detail(listed(), &other, &h, &l, Ok(LEDGER.into())).unwrap_err();
+    assert!(e.contains("is not in the coordinator's list"), "{e}");
+    let none = TogetherRounds::NotPublished {
+        reason: "coordinator not published for this network yet".into(),
+    };
+    let e = detail(none, ROUND, &h, &l, Ok(LEDGER.into())).unwrap_err();
+    assert!(e.contains("coordinator not published"), "{e}");
+    assert!(h.asked.borrow().is_empty());
+    assert!(l.asked.borrow().is_empty());
+}
+
+#[test]
+fn coordinator_not_answering_keeps_the_chain_record() {
+    let h = http(Err("could not reach the coordinator (timeout)".into()));
+    let l = ledger_answer(Ok((GOLDEN_RET.into(), 7)));
+    let d = detail(listed(), ROUND, &h, &l, Ok(LEDGER.into())).unwrap();
+    assert_eq!(
+        d.coordinator,
+        CoordinatorReport::Unknown {
+            unknown: "Coordinator not answering: could not reach the coordinator (timeout)".into()
+        }
+    );
+    assert!(matches!(
+        d.frl,
+        ChainRecord::Recorded {
+            status: "accepted",
+            ..
+        }
+    ));
+}
+
+#[test]
+fn chain_not_readable_or_ledger_not_pinned_keeps_the_report() {
+    let h = http(Ok(signed_by(&body(), &key(0x7001))));
+    let l = ledger_answer(Err("the node refused: busy".into()));
+    let d = detail(listed(), ROUND, &h, &l, Ok(LEDGER.into())).unwrap();
+    assert_eq!(
+        d.frl,
+        ChainRecord::Unknown {
+            unknown: "The chain could not be read: the node refused: busy".into()
+        }
+    );
+    assert!(matches!(d.coordinator, CoordinatorReport::Reported { .. }));
+    let l2 = ledger_answer(Ok((GOLDEN_RET.into(), 7)));
+    let d = detail(
+        listed(),
+        ROUND,
+        &h,
+        &l2,
+        Err("FederatedRoundLedger is not pinned".into()),
+    )
+    .unwrap();
+    assert_eq!(
+        d.frl,
+        ChainRecord::Unknown {
+            unknown: "FederatedRoundLedger is not pinned".into()
+        }
+    );
+    assert!(
+        l2.asked.borrow().is_empty(),
+        "no read without a pinned ledger"
+    );
+}
+
+#[test]
+fn the_round_ledger_is_the_profiles_pinned_address() {
+    use crate::network_profile::FlCodePin;
+    let pin = |name: &'static str, address: Option<&str>, pending: Option<&str>| FlCodePin {
+        name,
+        address: address.map(String::from),
+        code_hash: None,
+        pending: pending.map(String::from),
+    };
+    let pins = vec![
+        pin("WorkMarket", None, Some("0.6.0 genesis")),
+        pin("FederatedRoundLedger", Some(LEDGER), None),
+    ];
+    assert_eq!(ledger_from_pins(&pins), Ok(LEDGER.to_string()));
+    let pending = vec![pin("FederatedRoundLedger", None, Some("set at the reroll"))];
+    assert_eq!(
+        ledger_from_pins(&pending),
+        Err("This network's round ledger is not pinned yet (set at the reroll).".to_string())
+    );
+    assert_eq!(
+        ledger_from_pins(&[]),
+        Err("This network's round ledger is not pinned yet.".to_string())
+    );
+}
+
+// ---- #1409 review (R2): a joined round leaves the signed list when it closes, before the chain
+// accepts it. Its detail is then read from the entry this computer saw while it was listed. ----
+
+#[test]
+fn a_round_that_left_the_list_is_read_from_the_entry_seen_while_listed() {
+    let h = http(Ok(signed_by(&body(), &key(0x7001))));
+    let l = ledger_answer(Ok((GOLDEN_RET.into(), 1_210_400)));
+    let closed = TogetherRounds::Listed {
+        operator: "Citrate".into(),
+        coordinator_url: "https://fl.example".into(),
+        issued_at: ISSUED,
+        rounds: vec![],
+    };
+    let d = round_detail(DetailInputs {
+        rounds: closed,
+        coordinator: &coordinator(),
+        chain_id: CHAIN,
+        ledger: Ok(LEDGER.into()),
+        round_id: ROUND,
+        seen: Some(entry()),
+        now: ISSUED + 30,
+        http: &h,
+        ledger_read: &l,
+    })
+    .expect("detail from the seen entry");
+    assert!(!d.listed);
+    assert_eq!(d.entry, entry());
+    assert!(matches!(
+        d.frl,
+        ChainRecord::Recorded {
+            status: "accepted",
+            ..
+        }
+    ));
+    // The list cannot be read at all: the seen entry still gives the chain record.
+    let down = TogetherRounds::Unreachable {
+        operator: "Citrate".into(),
+        reason: "timeout".into(),
+    };
+    let d = round_detail(DetailInputs {
+        rounds: down,
+        coordinator: &coordinator(),
+        chain_id: CHAIN,
+        ledger: Ok(LEDGER.into()),
+        round_id: ROUND,
+        seen: Some(entry()),
+        now: ISSUED + 30,
+        http: &h,
+        ledger_read: &l,
+    })
+    .expect("detail from the seen entry");
+    assert!(!d.listed);
+    // A seen entry for another round is never used for this one.
+    let mut other = entry();
+    other.round_id = format!("0x{}", "22".repeat(32));
+    let e = round_detail(DetailInputs {
+        rounds: listed(),
+        coordinator: &coordinator(),
+        chain_id: CHAIN,
+        ledger: Ok(LEDGER.into()),
+        round_id: &other.round_id.clone(),
+        seen: Some(entry()),
+        now: ISSUED + 30,
+        http: &h,
+        ledger_read: &l,
+    })
+    .unwrap_err();
+    assert!(e.contains("not in the coordinator's list"), "{e}");
+}
+
+#[test]
+fn a_listed_round_is_listed_and_the_list_wins_over_the_seen_entry() {
+    let h = http(Ok(signed_by(&body(), &key(0x7001))));
+    let l = ledger_answer(Ok((GOLDEN_RET.into(), 7)));
+    let mut stale = entry();
+    stale.title = "An older title".into();
+    let d = round_detail(DetailInputs {
+        rounds: listed(),
+        coordinator: &coordinator(),
+        chain_id: CHAIN,
+        ledger: Ok(LEDGER.into()),
+        round_id: ROUND,
+        seen: Some(stale),
+        now: ISSUED + 30,
+        http: &h,
+        ledger_read: &l,
+    })
+    .unwrap();
+    assert!(d.listed);
+    assert_eq!(d.entry.title, "Orchard builders");
+}
+
+fn scratch(name: &str) -> std::path::PathBuf {
+    let d = std::env::temp_dir().join(format!("l8-seen-{name}-{}-{}", std::process::id(), ISSUED));
+    let _ = std::fs::remove_dir_all(&d);
+    d.join("seen-rounds.json")
+}
+
+#[test]
+fn seen_rounds_are_kept_per_network_capped_and_owner_only() {
+    let path = scratch("keep");
+    let f = SeenRounds::new(path.clone());
+    assert_eq!(f.get("r1007", ROUND), None);
+    f.put("r1007", &entry(), ISSUED).unwrap();
+    assert_eq!(
+        f.get("r1007", &ROUND.to_uppercase().replace("0X", "0x")),
+        Some(entry())
+    );
+    assert_eq!(f.get("other-network", ROUND), None);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+    }
+    // At most MAX_SEEN_ROUNDS per network; the least recently seen goes first.
+    for i in 0..(MAX_SEEN_ROUNDS as u64 + 3) {
+        let mut e = entry();
+        e.round_id = format!("0x{:064x}", 1000 + i);
+        f.put("r1007", &e, ISSUED + 1 + i).unwrap();
+    }
+    assert_eq!(f.get("r1007", ROUND), None, "the oldest was dropped");
+    assert!(f
+        .get(
+            "r1007",
+            &format!("0x{:064x}", 1000 + MAX_SEEN_ROUNDS as u64 + 2)
+        )
+        .is_some());
+    // A file that does not parse is no entries, never an error that blocks the view.
+    std::fs::write(&path, b"not json").unwrap();
+    assert_eq!(f.get("r1007", ROUND), None);
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}

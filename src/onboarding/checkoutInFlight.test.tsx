@@ -18,9 +18,9 @@ import { createRoot, type Root } from "react-dom/client";
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 
-type GrantShape = { attributedStakeWei: string; hasSbt: boolean };
-const NOT_GRANTED: GrantShape = { attributedStakeWei: "0", hasSbt: false };
-const GRANTED: GrantShape = { attributedStakeWei: (32000n * 10n ** 18n).toString(), hasSbt: true };
+type GrantShape = { attributedStakeWei: string; stakeRequirementWei: string; hasSbt: boolean };
+const NOT_GRANTED: GrantShape = { attributedStakeWei: "0", stakeRequirementWei: FIXTURE_REQUIREMENT_WEI, hasSbt: false };
+const GRANTED: GrantShape = { attributedStakeWei: FIXTURE_REQUIREMENT_WEI, stakeRequirementWei: FIXTURE_REQUIREMENT_WEI, hasSbt: true };
 
 const m = vi.hoisted(() => {
   type Pending = { resolve: (g: unknown) => void; reject: (e: unknown) => void };
@@ -62,6 +62,7 @@ vi.mock("wagmi", async (orig) => ({
 
 import { Store } from "../shell/store";
 import { S3 } from "./Onboarding";
+import { FIXTURE_REQUIREMENT_WEI } from "../shell/__fixtures__/grantRequirement";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
