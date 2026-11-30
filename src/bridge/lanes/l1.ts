@@ -37,6 +37,17 @@ export interface AgentWorktreeClose {
     | { kind: "failed"; error: string };
 }
 
+/** L1-WP21c: the default workspace folder (`~/Citrate Workspace`), from Rust
+ *  `lanes::l1::workspace_status::WorkspaceStatus`. */
+export interface WorkspaceStatus {
+  path: string;
+  /** A live read grant and a live write grant name exactly this folder. */
+  granted: boolean;
+  /** A new install whose first run granted the folder: the terminal default is on. False on an
+   *  upgrade, with no readable first-run marker, and on Windows. */
+  freshDefault: boolean;
+}
+
 export interface AcpDomain {
   /** `agent_runtime_auth_status`. Data source: core's app data folder (metadata only). Only an
    *  agent `release/agents.lock.json` names is accepted. */
@@ -59,4 +70,8 @@ export interface AcpDomain {
    *  so the branch starts tainted). Data source: the same Rust-owned session body as the plain
    *  open (agentHarness.sessionOpen / sessionOpenCloud). Resolves with the session id. */
   sessionOpenBranch(cloud: boolean, systemPrompt: string, toolsJson: string, persona: SessionPersonaChoice | null, history: SessionSeedTurn[], branchOf: string[]): Promise<string>;
+  /** L1-WP21c `workspace_default_status`, read only. Data source: the grant document
+   *  (`<app data>/agent/agent-grants.json`), the member's home folder and the first-run marker of
+   *  the Hermes data folder. Read by the terminal default and the upgrade checklist card. */
+  workspaceStatus(): Promise<WorkspaceStatus>;
 }

@@ -590,7 +590,7 @@ pub fn report(
 /// What launch provisioning wrote this session (shown with the report).
 static LAUNCH_DEFAULTS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
-fn hermes_dir<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Result<PathBuf, String> {
+pub(crate) fn hermes_dir<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Result<PathBuf, String> {
     crate::hermes_mcp::hermes_dir(app)
 }
 

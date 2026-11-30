@@ -78,6 +78,8 @@ macro_rules! v60_commands_l1 {
             hermes::agent_auth::agent_runtime_auth_status,
             hermes::agent_auth::agent_runtime_sign_out,
             hermes::agent_auth::agent_runtime_remove,
+            // L1-WP21c: the default workspace's status (terminal default, upgrade card), read only.
+            lanes::l1::workspace_status::workspace_default_status,
         ])
     };
 }
