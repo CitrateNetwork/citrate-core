@@ -77,6 +77,9 @@ const OWN_FILE: &str = "own.json";
 pub(crate) const PEERS_FILE: &str = "peers.json";
 /// Verified unlinks: comms address -> the newest unlink's issue time (L4-WP08d tombstones).
 pub(crate) const UNLINKED_FILE: &str = "unlinked.json";
+/// The key in [`UNLINKED_FILE`] holding the newest issue time of a tombstone evicted past the cap
+/// (L4-WP08f). Never a canonical address, so it never names a group identity.
+const FLOOR_KEY: &str = "*";
 /// This member's own signed unlink, shared instead of the link once signed.
 pub(crate) const OWN_UNLINK_FILE: &str = "own-unlink.json";
 /// Why an approval that finished after sign-out kept nothing.
@@ -211,6 +214,18 @@ fn files_lock() -> std::sync::MutexGuard<'static, ()> {
     L.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// Whether the unlink tombstones refuse a link for `comms` issued at `at` (L4-WP08d/WP08f): at or
+/// before its own tombstone; or, with no tombstone and no `held` link, at or before the floor of
+/// evicted tombstones. The thread history keeps a peer's old link message, so an evicted tombstone
+/// would otherwise let it back in on the next pass. The floor is reached only after more than the
+/// cap of verified unlinks on this device; a first-seen link older than it fails closed (no handle).
+fn refused_by_unlink(unlinked: &HashMap<String, u64>, comms: &str, at: u64, held: bool) -> bool {
+    match unlinked.get(comms) {
+        Some(t) => at <= *t,
+        None => !held && unlinked.get(FLOOR_KEY).is_some_and(|f| at <= *f),
+    }
+}
+
 /// The device-local link store.
 pub(crate) struct LinkStore {
     dir: PathBuf,
@@ -293,15 +308,13 @@ impl LinkStore {
         if !signed_in() {
             return Ok(false);
         }
+        let mut peers = self.peers()?;
         // L4-WP08d: a link issued at or before a verified unlink for this group identity is refused.
-        if self
-            .unlinked()?
-            .get(&comms)
-            .is_some_and(|t| payload.issued_at_ms <= *t)
-        {
+        // L4-WP08f: so is one at or before the newest evicted tombstone, for an identity with no
+        // tombstone and no held link (its tombstone may be the evicted one; fail closed).
+        if refused_by_unlink(&self.unlinked()?, &comms, payload.issued_at_ms, peers.contains_key(&comms)) {
             return Ok(false);
         }
-        let mut peers = self.peers()?;
         if let Some(have) = peers.get(&comms) {
             if have.payload == *payload {
                 return Ok(true);
@@ -338,7 +351,8 @@ impl LinkStore {
     /// Accept a peer's signed unlink from the authenticated relay `sender` (L4-WP08d): the same
     /// checks as a link, over the unlink statement. It removes a held link issued at or before it
     /// and is kept as a tombstone, so such a link is refused afterwards; a newer link (a deliberate
-    /// re-link) is accepted again. Tombstones are capped like peers.
+    /// re-link) is accepted again. Tombstones are capped like peers; the newest evicted one's issue
+    /// time is kept as a floor (L4-WP08f, [`refused_by_unlink`]).
     #[cfg(test)]
     pub(crate) fn ingest_unlink(
         &self,
@@ -372,15 +386,16 @@ impl LinkStore {
             .unwrap_or(0)
             .max(payload.issued_at_ms);
         unlinked.insert(comms.clone(), newest);
-        while unlinked.len() > self.cap {
+        while unlinked.keys().filter(|k| *k != FLOOR_KEY).count() > self.cap {
             let oldest = unlinked
                 .iter()
+                .filter(|(k, _)| *k != FLOOR_KEY)
                 .min_by_key(|(k, t)| (**t, (*k).clone()))
-                .map(|(k, _)| k.clone());
-            match oldest {
-                Some(k) => unlinked.remove(&k),
-                None => break,
-            };
+                .map(|(k, t)| (k.clone(), *t));
+            let Some((k, t)) = oldest else { break };
+            unlinked.remove(&k);
+            let floor = unlinked.get(FLOOR_KEY).copied().unwrap_or(0).max(t);
+            unlinked.insert(FLOOR_KEY.to_string(), floor);
         }
         let drop_link = peers
             .get(&comms)
