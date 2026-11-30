@@ -10,3 +10,13 @@ members = ["src-tauri", "kit", "templates/renderer", "components", "crates/*"]
 # artifacts by a large fraction. Applies to the whole workspace + its deps.
 [profile.dev]
 debug = "line-tables-only"
+
+# TOK1B I3-4 (crates/citrate-zk-membership): the membership prover's tests run the pinned circom
+# witness calculator in the wasmi interpreter, which unoptimized takes about 2 minutes per witness
+# (6.6 s at opt-level 3). Dev/test builds only: release builds and shipped binaries are unchanged.
+[profile.dev.package.wasmi]
+opt-level = 3
+[profile.dev.package.wasmi_core]
+opt-level = 3
+[profile.dev.package.wasmi_ir]
+opt-level = 3

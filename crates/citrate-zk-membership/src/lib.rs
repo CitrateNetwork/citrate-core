@@ -10,14 +10,19 @@
 //! - [`verify`]: the off-chain Groth16 check (I3-9 node duty), same outcome as the chain verifier.
 //! - [`field`]: the chain encodings (scope, mint and re-proof messages, the public-input hash).
 //!
-//! Nothing here touches a member secret. The I3-4 prover (secret loaded from kit custody, wiped
-//! after use) builds on the [`artifact`] gate.
+//! - [`prove`]: the I3-4 in-app prover. [`witness`] runs the pinned circom calculator in the wasmi
+//!   interpreter, [`zkey`] reads the pinned proving key, and [`secret`] holds the secret scalar and
+//!   the witness in types that wipe themselves and never print their contents.
 
 pub mod artifact;
 pub mod field;
 pub mod pins;
+pub mod prove;
+pub mod secret;
 pub mod verify;
 pub mod vk;
+pub mod witness;
+pub mod zkey;
 
 pub use field::U256;
 pub use verify::{verify_membership, verify_proof, MembershipProof, VerifyError};

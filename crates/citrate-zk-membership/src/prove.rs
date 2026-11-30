@@ -1,0 +1,202 @@
+//! The in-app membership prover (TOK1B I3-4): Semaphore v4 Groth16 proofs made in Rust, so the
+//! member's secret never crosses into the webview. Same algorithm and output as snarkjs 0.7.5
+//! `groth16.prove` (what `@semaphore-protocol/proof@4.14.5` calls), on ark 0.4.
+//!
+//! [`prove_membership`] refuses to return a proof unless (1) the circuit's computed root equals
+//! the root the caller read from chain for this attestor (a wrong secret or a stale path is
+//! refused here, before anything is signed), and (2) the finished proof verifies under the
+//! embedded verification key, with the chain's checks. The blinding scalars r and s, the witness,
+//! and every polynomial derived from it are wiped before return.
+
+use ark_bn254::{Fr, G1Affine, G1Projective, G2Affine, G2Projective};
+use ark_ec::{AffineRepr, CurveGroup, VariableBaseMSM};
+use ark_ff::{Field, UniformRand, Zero};
+use ark_poly::{EvaluationDomain, Radix2EvaluationDomain};
+use zeroize::{Zeroize, Zeroizing};
+
+use crate::artifact::PinnedArtifact;
+use crate::field::{hash_to_field, U256};
+use crate::secret::{SecretScalar, Witness};
+use crate::verify::{verify_membership, MembershipProof, VerifyError};
+use crate::vk::{fq_to_u256, fr_to_u256, VerifyingKeys};
+use crate::witness::{self, PublicPathInputs, WitnessError};
+use crate::zkey::{ProvingKey, ZkeyError};
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum ProveError {
+    Witness(WitnessError),
+    Zkey(ZkeyError),
+    /// The calculator and the proving key are for different depths or circuits.
+    ArtifactMismatch,
+    /// The circuit's root is not the expected root: wrong secret, wrong path, or a stale tree.
+    RootMismatch,
+    /// The finished proof failed its own check (never returned).
+    SelfCheck(VerifyError),
+}
+
+impl std::fmt::Display for ProveError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ProveError::Witness(e) => write!(f, "{e}"),
+            ProveError::Zkey(e) => write!(f, "{e}"),
+            ProveError::ArtifactMismatch => write!(f, "membership circuit and proving key do not match"),
+            ProveError::RootMismatch => write!(
+                f,
+                "this identity is not in the attestor's current tree (wrong secret, wrong path or a stale tree); no proof made"
+            ),
+            ProveError::SelfCheck(e) => write!(f, "the new proof did not pass its own check: {e}"),
+        }
+    }
+}
+
+impl std::error::Error for ProveError {}
+
+impl From<WitnessError> for ProveError {
+    fn from(e: WitnessError) -> Self {
+        ProveError::Witness(e)
+    }
+}
+
+/// What the member proves: the path in the attestor's tree (built locally from chain events),
+/// the root read from chain for that attestor, and the message and scope read from chain
+/// (`verifier.mintMessage` / `reproofMessage`, `verifier.sbtScope()`).
+pub struct MembershipStatement<'a> {
+    pub expected_root: U256,
+    pub merkle_proof_length: u32,
+    pub merkle_proof_index: u64,
+    /// Exactly the circuit depth, zero-padded.
+    pub merkle_proof_siblings: &'a [U256],
+    pub message: U256,
+    pub scope: U256,
+}
+
+/// A Groth16 proof (A, B, C) with the witness's public outputs.
+struct RawProof {
+    a: G1Affine,
+    b: G2Affine,
+    c: G1Affine,
+}
+
+fn ifft_shift_fft(domain: &Radix2EvaluationDomain<Fr>, shift: Fr, v: &mut Vec<Fr>) {
+    domain.ifft_in_place(v);
+    Radix2EvaluationDomain::<Fr>::distribute_powers_and_mul_by_const(v, shift, Fr::ONE);
+    domain.fft_in_place(v);
+}
+
+/// snarkjs groth16 prove: A, B, C evaluations from the key's coefficients, the quotient on the
+/// odd coset of the 2n domain, then the five multi-scalar multiplications and the blinding.
+fn groth16(pk: &ProvingKey, w: &Witness) -> Result<RawProof, ProveError> {
+    let w = &w.0;
+    if w.len() != pk.n_vars {
+        return Err(ProveError::ArtifactMismatch);
+    }
+    let n = pk.domain_size;
+    let domain = Radix2EvaluationDomain::<Fr>::new(n).ok_or(ProveError::ArtifactMismatch)?;
+    if domain.size() != n {
+        return Err(ProveError::ArtifactMismatch);
+    }
+    let shift = Radix2EvaluationDomain::<Fr>::new(2 * n).ok_or(ProveError::ArtifactMismatch)?.element(1);
+
+    let mut a = Zeroizing::new(vec![Fr::zero(); n]);
+    let mut b = Zeroizing::new(vec![Fr::zero(); n]);
+    for k in &pk.coefs {
+        let t = k.value * w[k.signal as usize];
+        if k.matrix == 0 {
+            a[k.constraint as usize] += t;
+        } else {
+            b[k.constraint as usize] += t;
+        }
+    }
+    let mut c: Zeroizing<Vec<Fr>> = Zeroizing::new(a.iter().zip(b.iter()).map(|(x, y)| *x * y).collect());
+    ifft_shift_fft(&domain, shift, &mut a);
+    ifft_shift_fft(&domain, shift, &mut b);
+    ifft_shift_fft(&domain, shift, &mut c);
+    let h: Zeroizing<Vec<Fr>> = Zeroizing::new((0..n).map(|i| a[i] * b[i] - c[i]).collect());
+    drop(a);
+    drop(b);
+    drop(c);
+
+    let mut rng = rand::rngs::OsRng;
+    let r = Zeroizing::new(Fr::rand(&mut rng));
+    let s = Zeroizing::new(Fr::rand(&mut rng));
+
+    let msm1 = |bases: &[G1Affine], scalars: &[Fr]| -> Result<G1Projective, ProveError> {
+        G1Projective::msm(bases, scalars).map_err(|_| ProveError::ArtifactMismatch)
+    };
+    let mut pi_a = msm1(&pk.a, w)? + pk.alpha1 + pk.delta1 * *r;
+    let mut pi_b = G2Projective::msm(&pk.b2, w).map_err(|_| ProveError::ArtifactMismatch)? + pk.beta2 + pk.delta2 * *s;
+    let mut pib1 = msm1(&pk.b1, w)? + pk.beta1 + pk.delta1 * *s;
+    let private = &w[pk.n_public + 1..];
+    let mut pi_c = msm1(&pk.c, private)? + msm1(&pk.h, &h)?;
+    pi_c += pi_a * *s;
+    pi_c += pib1 * *r;
+    pi_c -= pk.delta1 * (*r * *s);
+    let out = RawProof { a: pi_a.into_affine(), b: pi_b.into_affine(), c: pi_c.into_affine() };
+    pi_a.zeroize();
+    pi_b.zeroize();
+    pib1.zeroize();
+    pi_c.zeroize();
+    Ok(out)
+}
+
+/// Proves membership for `secret` and returns the chain tuple. `wasm` and `zkey` must be the
+/// pinned artifacts of one depth; `vks` the embedded verification keys.
+pub fn prove_membership(
+    wasm: &PinnedArtifact,
+    zkey: &PinnedArtifact,
+    vks: &VerifyingKeys,
+    secret: &SecretScalar,
+    st: &MembershipStatement<'_>,
+) -> Result<MembershipProof, ProveError> {
+    if wasm.depth() != zkey.depth() {
+        return Err(ProveError::ArtifactMismatch);
+    }
+    // RED skeleton (TOK1B I3-4 red-first commit): no proving yet.
+    if wasm.depth() == zkey.depth() {
+        return Err(ProveError::ArtifactMismatch);
+    }
+    let pk = ProvingKey::read(zkey, vks).map_err(ProveError::Zkey)?;
+    let inputs = PublicPathInputs {
+        merkle_proof_length: st.merkle_proof_length,
+        merkle_proof_index: st.merkle_proof_index,
+        merkle_proof_siblings: st.merkle_proof_siblings,
+        message_hash: hash_to_field(&st.message),
+        scope_hash: hash_to_field(&st.scope),
+    };
+    let w = witness::calculate(wasm, secret, &inputs)?;
+    if w.len() != pk.n_vars || w.len() < 5 {
+        return Err(ProveError::ArtifactMismatch);
+    }
+    // Public signals: w[1] = root, w[2] = nullifier, w[3] = hash(message), w[4] = hash(scope).
+    let root = fr_to_u256(&w.0[1]);
+    if root != st.expected_root {
+        return Err(ProveError::RootMismatch);
+    }
+    let nullifier = fr_to_u256(&w.0[2]);
+    if fr_to_u256(&w.0[3]) != inputs.message_hash || fr_to_u256(&w.0[4]) != inputs.scope_hash {
+        return Err(ProveError::ArtifactMismatch);
+    }
+    let raw = groth16(&pk, &w)?;
+    drop(w);
+    let proof = MembershipProof {
+        merkle_tree_depth: U256::from_u64(u64::from(pk.depth)),
+        merkle_tree_root: root,
+        nullifier,
+        scope: st.scope,
+        points: [
+            fq_to_u256(&raw.a.x),
+            fq_to_u256(&raw.a.y),
+            fq_to_u256(&raw.b.x.c1),
+            fq_to_u256(&raw.b.x.c0),
+            fq_to_u256(&raw.b.y.c1),
+            fq_to_u256(&raw.b.y.c0),
+            fq_to_u256(&raw.c.x),
+            fq_to_u256(&raw.c.y),
+        ],
+    };
+    if raw.a.is_zero() || raw.b.is_zero() || raw.c.is_zero() {
+        return Err(ProveError::SelfCheck(VerifyError::BadPoint("identity")));
+    }
+    verify_membership(vks, &proof, &st.message, &st.scope).map_err(ProveError::SelfCheck)?;
+    Ok(proof)
+}
