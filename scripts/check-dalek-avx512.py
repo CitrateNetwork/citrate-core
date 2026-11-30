@@ -77,8 +77,10 @@ crates/citrate-acp-host/fuzz/Cargo.lock (that crate's own build graph) is
 tracked and has no curve25519-dalek row, which is checked whenever the
 workflow exists, so the lock gaining one always fails; and only while every
 cargo call in the file names its toolchain, every cd or working-directory is
-the fuzz crate, nothing points cargo at another manifest or config, and each
-nightly call follows the cd in its run block. Every other finding in the file
+the fuzz crate, nothing points cargo at another manifest or config, each
+nightly call follows the cd in its run block, and nothing else can start a
+build on the nightly default (no RUSTUP_TOOLCHAIN, no local action, no repo
+script, shell or build tool in a run block). Every other finding in the file
 stands, and no other file can use it.
 
 Deliberate obfuscation (a name split across string concatenation, a value
@@ -156,6 +158,11 @@ MANIFEST_VALUE = "@" + MANIFEST
 EXPR_REF = re.compile(r"^\$\{\{\s*(?:env|matrix)\.([A-Za-z_][\w-]*)\s*\}\}$")
 SHELL_REF = re.compile(r"^\$(?:([A-Za-z_]\w*)|\{([A-Za-z_]\w*)\})$")
 EXPR = re.compile(r"\$\{\{.*?\}\}")
+# In the exempt workflow nothing else may start a build: these programs (and any path to a script)
+# could run cargo on the nightly default without the checked `cargo +<toolchain>` form.
+OTHER_PROGRAMS = ("bash", "sh", "zsh", "dash", "ksh", "fish", "pwsh", "make", "gmake", "just", "cmake", "ninja",
+                  "npm", "npx", "pnpm", "yarn", "bun", "node", "deno", "python", "python3", "perl", "ruby",
+                  "xargs", "eval", "exec", "source", ".", "sudo", "docker", "podman", "cross", "rustup")
 RUSTUP_VALUE_OPTS = ("--profile", "-c", "--component", "-t", "--target", "--path")
 SHELL_SEPS = (";", "&&", "||", "|", "&", "then", "do")
 TOOLCHAIN_INPUT = re.compile(r"""^\s*(?:-\s+)?toolchain\s*:\s*(.*?)\s*$""")
@@ -531,15 +538,24 @@ def exemption_scope(text: str) -> list[str]:
     a nightly cargo call comes after `cd EXEMPT_CRATE` in its own run block."""
     errors = []
     where = f"({EXEMPT_WORKFLOW} nightly exemption, {ADVISORY})"
-    in_crate = False
+    in_crate, run_col = False, None
     for n, line in logical_lines(text):
-        if re.match(r"^\s*(?:-\s+)?run\s*:", line):
-            in_crate = False
+        run = re.match(r"^(\s*(?:-\s+)?)run\s*:", line)
+        if run:
+            in_crate, run_col = False, len(run.group(1))
+        elif run_col is not None and line.strip() and len(line) - len(line.lstrip()) <= run_col:
+            run_col = None  # the next key or step: the run block ended
         wd = re.match(r"^\s*(?:-\s+)?working-directory\s*:\s*[\"']?([^\"'\s]*)", line)
         if wd and wd.group(1).rstrip("/") != EXEMPT_CRATE:
             errors.append(f"{EXEMPT_WORKFLOW}:{n}: working-directory '{wd.group(1)}' is not {EXEMPT_CRATE} {where}")
+        if re.match(r"""^\s*(?:-\s+)?uses\s*:\s*["']?\.""", line):
+            errors.append(f"{EXEMPT_WORKFLOW}:{n}: a local action can build outside the checked cargo calls {where}")
+        if "RUSTUP_TOOLCHAIN" in line:
+            errors.append(f"{EXEMPT_WORKFLOW}:{n}: RUSTUP_TOOLCHAIN is not allowed here; name the toolchain on each cargo call {where}")
         words, exprs = tokens(line)
         for i, w in enumerate(words):
+            if run_col is not None and (w.rsplit("/", 1)[-1] in OTHER_PROGRAMS or w.startswith(("./", "../", "scripts/", ".github/"))):
+                errors.append(f"{EXEMPT_WORKFLOW}:{n}: '{w}' runs another program, which could build on the nightly default {where}")
             if w in ("cd", "pushd"):
                 target = words[i + 1].rstrip("/") if i + 1 < len(words) else ""
                 if target == EXEMPT_CRATE:
