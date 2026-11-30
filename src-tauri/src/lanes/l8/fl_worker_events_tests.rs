@@ -139,7 +139,7 @@ fn detail_is_cleaned_and_capped() {
 #[test]
 fn reads_are_bounded() {
     let kinds: Vec<&str> = std::iter::once("registered")
-        .chain(std::iter::repeat("leased").take(MAX_EVENTS + 20))
+        .chain(std::iter::repeat_n("leased", MAX_EVENTS + 20))
         .collect();
     let p = page_from_text(&run(1, &kinds), false, 0);
     assert_eq!(p.events.len(), MAX_EVENTS);
@@ -147,7 +147,7 @@ fn reads_are_bounded() {
     assert_eq!(p.next_seq, (MAX_EVENTS + 21) as u64);
     // Only the file's tail is read: a large file still parses its newest lines.
     let path = tmpfile("tail");
-    let big: Vec<&str> = std::iter::repeat("leased").take(6000).collect();
+    let big: Vec<&str> = std::iter::repeat_n("leased", 6000).collect();
     std::fs::write(&path, run(1, &big)).unwrap();
     assert!(std::fs::metadata(&path).unwrap().len() > MAX_TAIL_BYTES);
     let tail = read_events(&path, 5990).unwrap();
