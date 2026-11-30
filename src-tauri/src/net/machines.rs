@@ -123,6 +123,9 @@ pub(crate) fn build_machines(
 }
 
 /// **Command: net_machines** (L7 section 3.1). "Your machines" now. Read-only.
+/// Data source: `fleet.json` (paired machines), `device-links.json` (links and revocations under
+/// this member), the Tailscale report (LocalAPI or `tailscale status --json`, read-only) and this
+/// run's mesh switch (`cluster_mesh::status_at_dir`).
 #[tauri::command]
 pub async fn net_machines(app: tauri::AppHandle) -> Result<Vec<MachineView>, String> {
     use tauri::Manager;
