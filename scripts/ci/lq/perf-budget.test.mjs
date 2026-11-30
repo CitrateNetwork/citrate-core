@@ -17,13 +17,14 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, "..", "..", "..");
 const CLI = path.join(here, "perf-budget.mjs");
 
+let runNo = 0; // each fixture run gets its own link (runs must be distinct)
 const run = (o = {}) => ({
-  version: "0.6.0-rc.1", runner: "ubuntu-24.04-arm", url: "https://example.invalid/run/1",
+  version: "0.6.0-rc.1", runner: "ubuntu-24.04-arm", url: `https://example.invalid/run/${++runNo}`,
   launch_to_sidecars_s: 20, first_token_ms_t0: 900, idle_rss_mb_app: 300,
   rss_mb_by_process: { "citrate-core": 300, citrate: 400, ipfs: 100, "mem-mcp": 50 }, ...o,
 });
 const measured = (b = {}) => ({
-  runner: "ubuntu-24.04-arm", median: 20, runs: ["https://example.invalid/run/a", "https://example.invalid/run/b", "https://example.invalid/run/c"], ...b,
+  runner: "ubuntu-24.04-arm", median: 20, version: "0.5.9", runs: ["https://example.invalid/run/a", "https://example.invalid/run/b", "https://example.invalid/run/c"], ...b,
 });
 const budgets = (over = {}) => ({
   version: 1,
@@ -75,8 +76,8 @@ describe("check", () => {
 
   it("an RC's idle total RSS at 1.3x the 0.5.9 median fails and names the process that grew", () => {
     // 850 * 1.3 = 1105: citrate grew 400 -> 655 MB, the others stayed put.
-    const grown = run({ rss_mb_by_process: { "citrate-core": 300, citrate: 655, ipfs: 100, "mem-mcp": 50 } });
-    const r = P.check(budgets(), [grown, grown, grown]);
+    const grown = () => run({ rss_mb_by_process: { "citrate-core": 300, citrate: 655, ipfs: 100, "mem-mcp": 50 } });
+    const r = P.check(budgets(), [grown(), grown(), grown()]);
     const row = r.rows.find((x) => x.id === "idle_rss_mb_total");
     expect(row.status).toBe("over");
     expect(row.median).toBe(1105);
@@ -109,6 +110,53 @@ describe("baseline", () => {
   });
 });
 
+describe("distinct runs and one version (R2 review @d5ca92f7)", () => {
+  const u = (i) => `https://github.com/CitrateNetwork/citrate-core/actions/runs/${i}`;
+  it("baseline refuses three copies of one run, and runs with no link", () => {
+    expect(() => P.baseline([run({ url: u(1) }), run({ url: u(1) }), run({ url: u(1) })])).toThrow(/distinct/);
+    expect(() => P.baseline([run({ url: "" }), run({ url: u(2) }), run({ url: u(3) })])).toThrow(/distinct/);
+    expect(() => P.baseline([run({ url: u(1) }), run({ url: u(2) }), run({ url: u(3) })])).not.toThrow();
+  });
+  it("check refuses the same run object three times", () => {
+    const r1 = run({ url: u(1) });
+    const r = P.check(budgets(), [r1, r1, r1]);
+    expect(r.ok).toBe(false);
+    expect(r.errors.join()).toMatch(/distinct/);
+  });
+  it("validateBudgets refuses repeated or empty run links", () => {
+    expect(() => P.validateBudgets(budgets({ launch_to_sidecars_s: { factor: 1.25, baseline: measured({ runs: [u(1), u(1), u(1)] }) } }))).toThrow(/distinct/);
+    expect(() => P.validateBudgets(budgets({ launch_to_sidecars_s: { factor: 1.25, baseline: measured({ runs: ["", "", ""] }) } }))).toThrow(/distinct/);
+  });
+  it("baseline refuses runs of mixed versions, and records the one version", () => {
+    const mixed = [run({ url: u(1), version: "0.6.0" }), run({ url: u(2), version: "0.5.9" }), run({ url: u(3), version: "0.5.9" })];
+    expect(() => P.baseline(mixed)).toThrow(/version/);
+    expect(() => P.baseline([...mixed].reverse())).toThrow(/version/);
+    const b = P.baseline([1, 2, 3].map((i) => run({ url: u(i), version: "0.5.9" })));
+    expect(b.launch_to_sidecars_s.version).toBe("0.5.9");
+  });
+  it("baseline with expectVersion refuses runs of another version (a 0.6.0 run is never the 0.5.9 baseline)", () => {
+    const six = [1, 2, 3].map((i) => run({ url: u(i), version: "0.6.0" }));
+    expect(() => P.baseline(six, { expectVersion: "0.5.9" })).toThrow(/0\.5\.9/);
+    expect(() => P.baseline(six.map((r) => ({ ...r, version: "0.5.9" })), { expectVersion: "0.5.9" })).not.toThrow();
+  });
+  it("validateBudgets requires a non-empty baseline version", () => {
+    expect(() => P.validateBudgets(budgets({ launch_to_sidecars_s: { factor: 1.25, baseline: measured({ version: "" }) } }))).toThrow(/version/);
+    const { version, ...noVersion } = measured();
+    expect(() => P.validateBudgets(budgets({ launch_to_sidecars_s: { factor: 1.25, baseline: noVersion } }))).toThrow(/version/);
+  });
+  it("baseline names a measure it leaves out, and the run that lacks it", () => {
+    const warnings = [];
+    const b = P.baseline([run({ url: u(1) }), run({ url: u(2), first_token_ms_t0: undefined }), run({ url: u(3) })], { warn: (m) => warnings.push(m) });
+    expect(b.first_token_ms_t0).toBeUndefined();
+    expect(warnings.join()).toMatch(/first_token_ms_t0.*runs\/2/);
+  });
+  it("renders a measured limit of 0 as a limit, not as 'no baseline'", () => {
+    const text = P.renderText({ ok: false, errors: [], rows: [{ id: "idle_rss_mb_app", status: "over", median: 1, limit: 0, baseline: 0, factor: 1.2 }] });
+    expect(text).not.toMatch(/no 0\.5\.9 baseline/);
+    expect(text).toMatch(/limit 0/);
+  });
+});
+
 describe("validate", () => {
   it("refuses a factor below 1, a baseline with fewer than 3 run links, or an unknown measure", () => {
     expect(() => P.validateBudgets(budgets({ launch_to_sidecars_s: { factor: 0.9, baseline: null } }))).toThrow(/factor/);
@@ -131,6 +179,8 @@ describe("committed release/perf-budgets.json", () => {
       if (x.baseline === null) continue;
       expect(x.baseline.runs.length, id).toBeGreaterThanOrEqual(3);
       for (const u of x.baseline.runs) expect(u, id).toMatch(/^https:\/\/github\.com\/CitrateNetwork\/citrate-core\/actions\/runs\/\d+/);
+      expect(new Set(x.baseline.runs).size, `${id}: run links must be distinct`).toBe(x.baseline.runs.length);
+      expect(x.baseline.version, id).toBe("0.5.9");
     }
   });
 });
