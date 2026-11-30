@@ -509,6 +509,33 @@ describe("committed release/budgets.json", () => {
     }
   });
 
+  // L0-WP21i (2026-11-30): cluster-daemon moved to 6d91ee6e (L7-WP22). Its pinned macOS asset
+  // cluster-daemon-aarch64-apple-darwin-6d91ee6ebb1b is 6,077,120 bytes, over the 6,000,000 budget
+  // (release.yml dry run 46375606934 @57da5f15: "bin/cluster-daemon 6.1 MB 6.0 MB OVER"), so every
+  // macOS dry run failed its size gate. The row is re-set to that measurement + 10%, next MB.
+  it("the 0.6.0 cluster-daemon pin 6d91ee6e fits its macOS budget, raised from its own measurement", () => {
+    const b = loadBudgets(file);
+    const nextMb = (n) => Math.ceil((n * 1.1) / 1_000_000) * 1_000_000;
+    const r = b.components["macos-aarch64/bin/cluster-daemon"];
+    expect(r.measuredBytes).toBe(6_077_120);
+    expect(r.maxBytes).toBe(nextMb(r.measuredBytes));
+    expect(r.maxBytes).toBe(7_000_000);
+    expect(r.baselineBytes).toBe(4_658_544);
+    expect(r.release059Bytes).toBe(4_980_656);
+    expect(r.measured).toMatch(/6d91ee6ebb1b/);
+    expect(r.raisedBecause).toMatch(/6d91ee6e/);
+  });
+
+  it("the 0.6.0 dry run 46375606934 fits the budgets (upper end of its one-decimal table)", () => {
+    const b = loadBudgets(file);
+    const upper = {
+      "macos-aarch64/bin/cluster-daemon": 6_150_000,
+      "macos-aarch64/bin/citrate-core": 53_850_000,
+      "macos-aarch64/bin/citrate": 59_050_000,
+    };
+    for (const [id, bytes] of Object.entries(upper)) expect(b.components[id].maxBytes, id).toBeGreaterThanOrEqual(bytes);
+  });
+
   // LQ-WP16: Linux is gated from 0.6.0, set from the shipped 0.5.9 packages (feed latest.json,
   // downloads/updater/v0.5.9/) + 5%, rounded up to the next 5 MB (the artifact rule).
   const LINUX_059 = {
