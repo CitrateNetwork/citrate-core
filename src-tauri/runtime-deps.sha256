@@ -191,3 +191,14 @@ b77d63d012704cb0f85d2d108af7e31bdff452cfadbdeb0bb381d77ed116dcbc  comms-member-d
 2bbf529360e518427fb689d1d9811b045529b94b6bb05b4d9b45b4a393e760d0  cluster-daemon-x86_64-pc-windows-msvc-b014f70aeed8.PROVENANCE.txt
 36f513a0d193f415be5e4011d474e95b3e517193b1a2a96d81c59c32a40d6a85  hermes-x86_64-pc-windows-msvc-aa12b10ee996
 b91dfda9b586d4deefea27809f51124881675dde7ebef76f117716bf6e86ecb7  hermes-x86_64-pc-windows-msvc-aa12b10ee996.PROVENANCE.txt
+# 2026-11-30 (L7-WP22, core #1232): cluster-daemon moves to citrate-cluster 6d91ee6e (main #25), one rev on
+# every OS. Built and fingerprinted on GitHub-hosted runners (owner decision 2026-11-29 for cargo sidecars, as
+# hermes in core #1123) by .github/workflows/sidecar-pins.yml run 46334644390 (workflow_dispatch, rev
+# 6d91ee6e): macOS on macos-15 (Xcode 16.4), Linux aarch64 on ubuntu-24.04-arm (glibc 2.39); rustc 1.96.0,
+# --locked, two clean builds with the same bytes each; each PROVENANCE record is pinned next to its bytes.
+# Upload of these four files to runtime-deps under these names: owner-approved step, verified by download.
+# The 755cf217 assets (macOS, Linux aarch64) and the Windows b014f70a asset stay on runtime-deps, no longer staged.
+f00c2274a3166e19c704dd9d31f861eadd3365d6a81ad9f5a340307aeaa3aad3  cluster-daemon-aarch64-apple-darwin-6d91ee6ebb1b
+e7fb260a7a83ad8a62b8630311432e071ae1679aeba0abf0a2fa62066464b802  cluster-daemon-aarch64-apple-darwin-6d91ee6ebb1b.PROVENANCE.txt
+52eeafc233e8d8283051c2ec5751a3f8d29d7b0b65263ba712df194c159938c3  cluster-daemon-aarch64-unknown-linux-gnu-6d91ee6ebb1b
+5de196cdb21308b3e5a2c5ccc2462225bf73a31f86f964b53de10059496f7169  cluster-daemon-aarch64-unknown-linux-gnu-6d91ee6ebb1b.PROVENANCE.txt
