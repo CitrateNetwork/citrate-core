@@ -23,6 +23,18 @@ export interface AgentHomeStatus {
    *  agent's own sign-in (it signs in through the Citrate proxy, or needs none). */
   ownLoginPresent: boolean | null;
   ownLoginOffered: boolean;
+  /** After a sign-out: what closing each of the agent's session worktrees did (absent when none
+   *  was closed). A kept worktree names the branch that holds the work. */
+  worktrees?: AgentWorktreeClose[];
+}
+
+/** What closing one session's worktree did (Rust `agent_runtime_ipc::WorktreeClose`). */
+export interface AgentWorktreeClose {
+  session: string;
+  outcome:
+    | { kind: "removed" }
+    | { kind: "kept"; branch: string; path: string; reason: string }
+    | { kind: "failed"; error: string };
 }
 
 export interface AcpDomain {
