@@ -19,6 +19,7 @@
 pub(crate) mod action;
 pub(crate) mod engine;
 pub(crate) mod envelope;
+pub(crate) mod harness_map;
 pub(crate) mod ipc;
 pub(crate) mod level;
 pub(crate) mod record;
@@ -29,6 +30,8 @@ pub(crate) mod store;
 mod engine_tests;
 #[cfg(test)]
 mod envelope_tests;
+#[cfg(test)]
+mod harness_map_tests;
 #[cfg(test)]
 mod ipc_tests;
 #[cfg(test)]

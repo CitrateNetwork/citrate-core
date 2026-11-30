@@ -78,7 +78,7 @@ export function HermesSetupCard() {
       )}
       {s.firstRunDefaults.length > 0 && (
         <p style={{ fontSize: 11.5, color: "var(--tx-3)", margin: 0, padding: "10px 16px", lineHeight: 1.5 }}>
-          Set up at this launch: {s.firstRunDefaults.join("; ")}. You can change these in Hermes › Controls and Settings.
+          Set up at this launch: {s.firstRunDefaults.join("; ")}. You can change these in Settings › Agent and Settings.
         </p>
       )}
     </div>

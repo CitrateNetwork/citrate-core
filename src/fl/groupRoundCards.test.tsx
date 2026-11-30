@@ -204,7 +204,11 @@ describe("flag ON in the app", () => {
     expect(h).toContain('data-testid="group-rounds-card"');
     // Today's book pins both ledgers (#653), so the first render is the code read, not "not live".
     expect(h).toContain('data-reading="loading"');
-    expect(h).not.toContain("Train together");
+    // L3-WP09 named the tab "Train together", so the tab strip is left out: the surface itself
+    // still shows no old Train copy.
+    const surface = h.slice(h.indexOf("data-surface="));
+    expect(surface).toContain('data-testid="group-rounds-card"');
+    expect(surface).not.toContain("Train together");
     expect(h).not.toContain("reads live");
   });
 

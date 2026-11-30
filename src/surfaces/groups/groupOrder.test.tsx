@@ -328,3 +328,45 @@ describe("L4-WP11: quiet reply actions, the message boundary, link honesty", () 
     expect(a.getAttribute("href")).toBe("https://evil.example/path");
   });
 });
+
+describe("L4-WP20: drop a file on a group", () => {
+  const dropOn = async (el: HTMLElement, names: string[]) => {
+    const ev = new Event("drop", { bubbles: true, cancelable: true });
+    Object.defineProperty(ev, "dataTransfer", { value: { files: names.map((name) => ({ name })), types: ["Files"] } });
+    await act(async () => el.dispatchEvent(ev));
+    return ev;
+  };
+
+  it("drop_opens_share_sheet_prefilled", async () => {
+    seed([msg("1", DANA, "hello", 1)]);
+    await render();
+    const send = vi.spyOn(bridge.groups, "send").mockResolvedValue();
+    const ev = await dropOn(thread(), ["plan.pdf"]);
+    expect(ev.defaultPrevented).toBe(true);
+    const sheet = host.querySelector("[data-testid=share-preset]") as HTMLElement;
+    expect(sheet).not.toBeNull();
+    expect(sheet.textContent).toContain("plan.pdf");
+    // Nothing is sent or shared until the member confirms.
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it("on_the_desktop_the_dom_drop_is_left_to_the_webview_event", async () => {
+    seed([msg("1", DANA, "hello", 1)]);
+    const mode = vi.spyOn(bridge, "mode", "get").mockReturnValue("tauri" as never);
+    await render();
+    await dropOn(thread(), ["plan.pdf"]);
+    // The desktop path comes from the webview event (with the file path); a DOM drop adds nothing.
+    expect(host.querySelector("[data-testid=share-preset]")).toBeNull();
+    mode.mockRestore();
+  });
+
+  it("read_only_member_drop_explains_cannot_share", async () => {
+    seed([msg("1", DANA, "hello", 1)]);
+    groupsSlice.set({ roster: [{ address: DANA, role: "owner" }, { address: ME, role: "guest" }] });
+    await render();
+    await dropOn(thread(), ["plan.pdf"]);
+    expect(host.querySelector("[data-testid=share-preset]")).toBeNull();
+    expect(host.querySelector("[data-testid=group-drop-note]")?.textContent).toBe("Read-only members cannot share files in this group.");
+  });
+});
+
