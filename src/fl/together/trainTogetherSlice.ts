@@ -44,14 +44,15 @@ export const defaultTrainTogetherReads: TrainTogetherReads = {
   payouts: readPayoutsGate,
 };
 
-/** U+2014, by code so this file carries none. Unavailable's message joins its detail with it. */
+/** U+2014, by code so this file carries none. Older Unavailable messages joined their detail with it. */
 const DASH = String.fromCharCode(0x2014);
+/** Unavailable's fixed prefix (src/bridge/types.ts), then ": " (since #1379) or the older dash. */
+const UNAVAILABLE_PREFIX = new RegExp(`^bridge domain "[^"]*" op "[^"]*" is unavailable in this build(?:: | ${DASH} )`);
 
 /** A failure's reason in plain words: Unavailable's detail without its prefix, and no dash. */
 function reasonOf(e: unknown): string {
   const m = e instanceof Error ? e.message : String(e);
-  const sep = ` ${DASH} `;
-  const plain = isUnavailable(e) && m.includes(sep) ? m.slice(m.indexOf(sep) + sep.length) : m;
+  const plain = isUnavailable(e) ? m.replace(UNAVAILABLE_PREFIX, "") : m;
   return plain.split(DASH).map((x) => x.trim()).filter(Boolean).join(", ") || "the read failed";
 }
 
