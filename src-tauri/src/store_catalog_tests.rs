@@ -298,11 +298,18 @@ fn a_good_catalog_lists_every_kind_with_honest_install_states() {
     assert_eq!(d.permissions.len(), 2);
     assert_eq!(d.budget.as_ref().map(|b| b.max_spend_salt.as_str()), Some("0"));
     assert!(by("tiny-model").installable);
-    for id in ["studio", "pin-tile", "solidity", "github-mcp"] {
+    for id in ["pin-tile", "solidity", "github-mcp"] {
         let l = by(id);
         assert!(!l.installable, "{id}");
         assert!(l.install_note.as_deref().unwrap_or("").starts_with("Not installable yet"), "{id}");
     }
+    // L6-WP20: an app is not installed by the Store; it offers its signed download instead.
+    let app = by("studio");
+    assert!(!app.installable && app.install_note.is_none());
+    assert_eq!(
+        app.download.as_ref().map(|d| d.url.as_str()),
+        Some("https://store.test/studio.dmg")
+    );
     assert!(by("fleet-ops").locked, "enterprise listing is locked for a member");
 }
 
@@ -413,11 +420,15 @@ fn a_tier_locked_listing_cannot_be_staged_or_installed() {
 fn kinds_without_an_installer_say_so_at_stage() {
     let fx = Fx::standard("kinds");
     fx.fx_view(1);
-    for id in ["studio", "pin-tile", "solidity", "github-mcp"] {
+    for id in ["pin-tile", "solidity", "github-mcp"] {
         let err = fx.fx_stage(id, 1).unwrap_err();
         assert_eq!(err.code, "not_installable", "{id}");
         assert!(err.message.starts_with("Not installable yet"), "{id}");
     }
+    // L6-WP20: an app is downloaded from its page; the Store never stages it.
+    let err = fx.fx_stage("studio", 1).unwrap_err();
+    assert_eq!(err.code, "not_installable");
+    assert_eq!(err.message, APP_DOWNLOAD_ONLY);
     assert_eq!(fx.fx_stage("no-such-listing", 1).unwrap_err().code, "not_listed");
 }
 
@@ -1844,4 +1855,32 @@ fn a_models_marker_file_of_another_size_is_kept_and_the_store_record_waits() {
     assert_eq!(std::fs::read(fx.models.join("tiny-model.gguf")).ok(), Some(b), "the Models file is intact");
     assert!(fx.models.join("tiny-model.gguf.download.json").exists(), "and its marker");
     assert!(!crate::model::is_file_ready(&fx.models, "tiny-model.gguf"), "not verified against the Store's pin");
+}
+
+
+// ---- L6-WP20: an app listing offers its signed download ------------------------------------
+
+/// `app_listing_returns_download_target_and_hash`: the download is the signed artifact's https
+/// URL with its SHA-256 and size, for an app only; any other kind, or a URL that is not https
+/// with a host, offers none.
+#[test]
+fn app_listing_returns_download_target_and_hash() {
+    let parse = |kind: &str, url: &str| -> citrate_components::catalog::Listing {
+        serde_json::from_str(&listing_json("x", kind, "public", url, b"bytes", "")).expect("listing")
+    };
+    let app = parse("app", "https://store.test/studio.dmg");
+    let d = download_of(&app).expect("download");
+    assert_eq!(d.url, "https://store.test/studio.dmg");
+    assert_eq!(d.sha256, app.artifact.sha256);
+    assert_eq!(d.size_bytes, app.artifact.size);
+    for url in ["http://store.test/studio.dmg", "file:///tmp/studio.dmg", "https:///nohost", "not a url"] {
+        assert!(download_of(&parse("app", url)).is_none(), "{url}");
+    }
+    for kind in ["widget", "skill", "mcp_server"] {
+        assert!(download_of(&parse(kind, "https://store.test/x")).is_none(), "{kind}");
+    }
+    // An app whose address is not https says why it is not offered.
+    let v = listing_view(&parse("app", "http://store.test/studio.dmg"), 1, &[]);
+    assert!(v.download.is_none());
+    assert_eq!(v.install_note.as_deref(), Some(APP_NO_HTTPS));
 }
