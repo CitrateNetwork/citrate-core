@@ -4,6 +4,10 @@
 //! in lib.rs. It is reached as `crate::lanes::l9::<name>`, for example from a command path in
 //! `commands/l9.rs`. Modules that predate 0.6.0 keep their `mod` line in lib.rs.
 
+/// L9-WP18: the post-quantum half of a signed catalog (verifier, not wired yet).
+pub(crate) mod catalog_pq_sig;
+#[cfg(test)]
+mod catalog_pq_sig_tests;
 pub(crate) mod hooks;
 /// L9-WP14 characterization: golden files of the shipped at-rest seal formats.
 #[cfg(test)]
