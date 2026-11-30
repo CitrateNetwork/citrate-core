@@ -75,12 +75,15 @@ nightly compiler, so .github/workflows/acp-fuzz.yml may use a date-pinned
 nightly set through a variable. It holds only while
 crates/citrate-acp-host/fuzz/Cargo.lock (that crate's own build graph) is
 tracked and has no curve25519-dalek row, which is checked whenever the
-workflow exists, so the lock gaining one always fails; and only while every
-cargo call in the file names its toolchain, every cd or working-directory is
+workflow exists, so the lock gaining one always fails; only while each job's
+last toolchain: input (the one the toolchain action leaves as the default)
+is an exact stable, so a cargo call the scan cannot see builds on stable;
+and only while every cargo call in the file names its toolchain, every cd or working-directory is
 the fuzz crate, nothing points cargo at another manifest or config, each
 nightly call follows the cd in its run block, and nothing else can start a
-build on the nightly default (no RUSTUP_TOOLCHAIN, no local action, no repo
-script, shell or build tool in a run block). Every other finding in the file
+build on the nightly (no RUSTUP_TOOLCHAIN, no local action, no repo script,
+shell or build tool, no env -C or -S, no command named by a variable or a
+substitution, no cargo-* binary run directly, in a run block). Every other finding in the file
 stands, and no other file can use it.
 
 Deliberate obfuscation (a name split across string concatenation, a value
@@ -200,10 +203,71 @@ def tokens(line: str) -> tuple[list[str], dict[str, str]]:
 
     line = EXPR.sub(keep, line)
     try:
-        words = shlex.split(line, posix=True)
+        lexer = shlex.shlex(line, posix=True, punctuation_chars=";&|()")
+        lexer.whitespace_split = True
+        words = list(lexer)
     except ValueError:
         words = [w.strip("\"'") for w in line.split()]
     return words, exprs
+
+
+# Shell words after which the next word is a command.
+COMMAND_STARTS = (";", "&&", "||", "|", "&", "(", ")", "!", "{", "}", "if", "then", "else", "elif", "do",
+                  "while", "until", "time", "nohup", "command", "nice")
+ENV_VALUE_OPTS = ("-u", "--unset")
+
+
+def commands(words: list[str]) -> list[tuple[str, str]]:
+    """(word, problem) for each command word the exempt workflow cannot check: one named by a
+    variable or a substitution, a cargo-* binary run directly, or env changing the directory or
+    splitting a string into a command."""
+    out = []
+    at_command = True
+    i = 0
+    while i < len(words):
+        w = words[i]
+        if w in COMMAND_STARTS:
+            at_command = True
+        elif at_command and re.match(r"^[A-Za-z_]\w*=", w):
+            pass  # an assignment before the command
+        elif at_command and w.rsplit("/", 1)[-1] == "env":
+            while i + 1 < len(words) and (words[i + 1].startswith("-") or re.match(r"^[A-Za-z_]\w*=", words[i + 1])):
+                i += 1
+                opt = words[i]
+                if opt in ("-C",) or opt.startswith(("--chdir", "-C")):
+                    out.append((opt, "env -C changes the directory"))
+                elif opt in ("-S",) or opt.startswith(("--split-string", "-S")):
+                    out.append((opt, "env -S runs a command the guard cannot read"))
+                elif opt in ENV_VALUE_OPTS:
+                    i += 1
+        elif at_command:
+            at_command = False
+            if "$" in w or "`" in w:
+                out.append((w, "a command named by a variable or a substitution"))
+            elif w.rsplit("/", 1)[-1].startswith("cargo-"):
+                out.append((w, "a cargo-* binary run directly picks the job's default toolchain"))
+        i += 1
+    return out
+
+
+def last_toolchains(text: str) -> list[tuple[str, int, str]]:
+    """(job, line, toolchain) of the last `toolchain:` input in each job of a workflow."""
+    lines = uncommented(text).splitlines()
+    jobs_at = next((i for i, l in enumerate(lines) if re.match(r"^jobs\s*:\s*$", l)), None)
+    out: dict[str, tuple[int, str]] = {}
+    job, indent = "(workflow)", None
+    for i, line in enumerate(lines):
+        if jobs_at is not None and i > jobs_at and line.strip():
+            col = len(line) - len(line.lstrip())
+            if indent is None:
+                indent = col
+            head = re.match(r"^\s*([A-Za-z_][\w-]*)\s*:\s*$", line)
+            if col == indent and head:
+                job = head.group(1)
+        m = TOOLCHAIN_INPUT.match(line)
+        if m:
+            out[job] = (i + 1, m.group(1).strip("\"'"))
+    return [(j, n, v) for j, (n, v) in out.items()]
 
 
 def definitions(name: str, text: str, reads: tuple[str, ...] = ()) -> list[str] | None:
@@ -297,7 +361,7 @@ def toolchain_refs(path: str, text: str) -> list[tuple[int, str]]:
         for i, w in enumerate(words):
             base = w.rsplit("/", 1)[-1]
             picked: list[str] = []
-            if base in ("cargo", "rustc", "rustdoc") and i + 1 < len(words) and words[i + 1].startswith("+"):
+            if (base in ("cargo", "rustc", "rustdoc") or "$" in w) and i + 1 < len(words) and words[i + 1].startswith("+"):
                 picked = [words[i + 1][1:]]
             elif base == "rustup":
                 rest = words[i + 1:]
@@ -532,19 +596,34 @@ def check_exemption(root: Path, files: list[str]) -> list[str]:
 
 
 def exemption_scope(text: str) -> list[str]:
-    """The exempt workflow's nightly cargo calls run inside EXEMPT_CRATE and nowhere else: every
-    cargo call names its toolchain (the toolchain action leaves the nightly as the default), every cd
-    or working-directory is the fuzz crate, nothing points cargo at another manifest or config, and
-    a nightly cargo call comes after `cd EXEMPT_CRATE` in its own run block."""
+    """The exempt workflow's nightly cargo calls run inside EXEMPT_CRATE and nowhere else. Structural
+    first: each job's last toolchain: input (the toolchain action installed last is the default) is
+    an exact stable, so a cargo call the scan does not see builds on stable. Then the scan: every
+    cargo call names its toolchain, every cd or working-directory is the fuzz crate, nothing points
+    cargo at another manifest or config, a nightly cargo call comes after `cd EXEMPT_CRATE` in its
+    own run block, and no command in a run block is named by a variable or substitution, is a
+    cargo-* binary, or is env changing the directory."""
     errors = []
     where = f"({EXEMPT_WORKFLOW} nightly exemption, {ADVISORY})"
+    for job, n, tc in last_toolchains(text):
+        values = resolve(tc, text) if "$" in tc else [tc]
+        if values is None or not values or any(not NUMBERED.match(v) for v in values):
+            errors.append(f"{EXEMPT_WORKFLOW}:{n}: the last toolchain: input in job {job} is '{tc}', not an exact "
+                          f"stable 1.N.M, so the job's default toolchain is not stable {where}")
     in_crate, run_col = False, None
     for n, line in logical_lines(text):
         run = re.match(r"^(\s*(?:-\s+)?)run\s*:", line)
+        shell = None
         if run:
             in_crate, run_col = False, len(run.group(1))
+            shell = line[run.end():]
         elif run_col is not None and line.strip() and len(line) - len(line.lstrip()) <= run_col:
             run_col = None  # the next key or step: the run block ended
+        elif run_col is not None:
+            shell = line
+        if shell is not None:
+            for w, problem in commands(tokens(shell)[0]):
+                errors.append(f"{EXEMPT_WORKFLOW}:{n}: '{w}': {problem} {where}")
         wd = re.match(r"^\s*(?:-\s+)?working-directory\s*:\s*[\"']?([^\"'\s]*)", line)
         if wd and wd.group(1).rstrip("/") != EXEMPT_CRATE:
             errors.append(f"{EXEMPT_WORKFLOW}:{n}: working-directory '{wd.group(1)}' is not {EXEMPT_CRATE} {where}")

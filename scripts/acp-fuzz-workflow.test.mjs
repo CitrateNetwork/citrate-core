@@ -33,6 +33,11 @@ describe("acp-fuzz workflow (L0 seam R2 for L1-WP23)", () => {
     expect(w).toContain('cargo "+$STABLE" install cargo-fuzz --version 0.12.0 --locked');
     expect(w).toMatch(/STABLE: "1\.[0-9]+\.[0-9]+"/);
     expect(w).not.toMatch(/cargo "\+\$NIGHTLY" install/);
+    // review R2 (#1349): the stable is installed last, so it is the job's default toolchain and
+    // only an explicit cargo "+$NIGHTLY" reaches the nightly.
+    const inputs = [...w.matchAll(/^\s*toolchain: (.+)$/gm)].map((m) => m[1]);
+    expect(inputs[0]).toBe("${{ env.NIGHTLY }}");
+    expect(inputs.at(-1)).toMatch(/^"1\.[0-9]+\.[0-9]+"/);
     // review nb (#1349): the fuzz build uses exactly the committed fuzz Cargo.lock
     expect(w.indexOf('fetch --locked')).toBeGreaterThan(0);
     expect(w.indexOf('fetch --locked')).toBeLessThan(w.indexOf('fuzz run "$TARGET"'));
