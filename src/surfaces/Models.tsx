@@ -18,6 +18,8 @@ import {
   deleteControl,
   deleteLocalModel,
   inspectRepo,
+  preflightDownload,
+  acceptLicense,
   type DeleteControl,
   type ModelSourceId,
 } from "../shell/slices/models";
@@ -26,7 +28,10 @@ import { tierSlice, isRecommendedModel } from "../shell/slices/tier";
 import type { ModelDescriptor, TierId } from "../bridge/domains";
 import { LocalModelControls } from "../onboarding/LocalModelControls";
 import { LOCAL_MODELS, gb } from "../shell/localModels";
+import { LocalVision } from "../models/localVision";
 import { catalogHitDetail, humanBytes, inspectionView, latestRequest, localFileName, type InspectionView } from "../models/inspect";
+import { LicenseSheet, needsSheet } from "../models/licenseSheet";
+import type { DownloadPreflight } from "../bridge/lanes/l5";
 
 const SOURCE_LABEL: Record<ModelSourceId, string> = {
   hf: "Hugging Face",
@@ -67,12 +72,19 @@ export function LocalModelCard({ store, s }: SurfaceProps) {
         <span className="mono" style={{ fontSize: 10.5, color: "var(--tx-3)" }}>
           {chosen.label} · {chosen.quant} · {gb(chosen.sizeBytes)} GB
         </span>
+        <a className="mono" style={{ fontSize: 10.5 }} href={chosen.license.url} target="_blank" rel="noreferrer noopener" data-testid="models-local-model-license">
+          {chosen.license.spdx}
+        </a>
         <span className="eyebrow" style={{ marginLeft: "auto" }} data-testid="models-local-model-state">
           {stateText}
         </span>
       </div>
       {s.modelState === "ready" ? (
-        <span style={{ fontSize: 12.5, color: "var(--tx-2)" }}>Verified against its pinned SHA-256. Chat can run on this computer.</span>
+        <>
+          <span style={{ fontSize: 12.5, color: "var(--tx-2)" }}>Verified against its pinned SHA-256. Chat can run on this computer.</span>
+          {/* L5-WP07: the model's pinned vision projector (core reports it; nothing until it does). */}
+          <LocalVision modelKey={s.modelChoice} />
+        </>
       ) : (
         <LocalModelControls store={store} s={s} offerSkip={false} />
       )}
@@ -121,6 +133,25 @@ export function Models({ store, s }: SurfaceProps) {
     } catch (e) {
       if (gate.isCurrent(t)) setInspection({ repo, error: e instanceof Error ? e.message : String(e) });
     }
+  };
+
+  // L5-WP04: Download (and Resume) first asks core what the download needs; a licence to accept or
+  // too little disk opens the sheet, and nothing downloads until the member accepts.
+  const [sheet, setSheet] = useState<DownloadPreflight | null>(null);
+  const [accepting, setAccepting] = useState(false);
+  const startDownload = async (id: string) => {
+    const p = await preflightDownload(id);
+    if (!p) return; // the reason is on the error banner
+    if (needsSheet(p)) setSheet(p);
+    else void downloadModel(p.id);
+  };
+  const acceptSheet = async (p: DownloadPreflight) => {
+    if (p.sheetId == null) return;
+    setAccepting(true);
+    const ok = await acceptLicense(p.repo, p.commit, p.licenseKey, p.sheetId);
+    setAccepting(false);
+    setSheet(null);
+    if (ok) void downloadModel(p.id);
   };
 
   const runSearch = () => {
@@ -231,7 +262,7 @@ export function Models({ store, s }: SurfaceProps) {
                   <button
                     className="btn btn-sm"
                     disabled={st.downloadingId != null}
-                    onClick={() => void downloadModel(p.id)}
+                    onClick={() => void startDownload(p.id)}
                   >
                     {running ? `Resuming… ${pct}%` : "Resume"}
                   </button>
@@ -317,7 +348,7 @@ export function Models({ store, s }: SurfaceProps) {
                         : "Download"
                   }
                   actionDisabled={installed || downloading || st.downloadingId != null}
-                  onAction={() => void downloadModel(m.id)}
+                  onAction={() => void startDownload(m.id)}
                   detail={catalogHitDetail(m)}
                   onDetails={m.source === "hf" ? () => void showDetails(m.repo, m.revision) : undefined}
                 />
@@ -325,6 +356,7 @@ export function Models({ store, s }: SurfaceProps) {
             })
           )}
         </div>
+        {sheet && <LicenseSheet preflight={sheet} busy={accepting} onAccept={() => void acceptSheet(sheet)} onCancel={() => setSheet(null)} />}
         {inspection && (
           <div className="surface" aria-live="polite" style={{ padding: "12px 16px", display: "flex", flexDirection: "column", gap: 6, fontSize: 12 }}>
             <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
