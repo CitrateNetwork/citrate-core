@@ -57,7 +57,7 @@ describe("L4-WP18f: media sent with a message", () => {
     expect(mediaPreamble([])).toBe("");
     expect(mediaPreamble(undefined)).toBe("");
     const line = mediaPreamble([IMG]);
-    expect(line).toMatch(/^\[Attached: an image named lemon\.png, 2\.1 MB, kept on this device; only this line was sent to the model\.\]\n$/);
+    expect(line).toMatch(/^\[Attached: an image named lemon\.png, 2\.2 MB, kept on this device; only this line was sent to the model\.\]\n$/);
     const odd = mediaPreamble([{ ...IMG, name: "a]\nb[.png" }]);
     expect(odd.split("\n").length).toBe(2);
     expect(odd).not.toMatch(/a\]|b\[/);

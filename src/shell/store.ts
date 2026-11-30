@@ -30,6 +30,7 @@ export { describeBond, isGrantOnChain, VALIDATOR_STAKE_REQUIREMENT_WEI } from ".
 import { bindStoreInternals } from "./storeInternals";
 import { type RoundDraft } from "../fl/roundDraft";
 import { type ChatAttachment } from "../agent/chatAttachments";
+import type { MediaAttachment } from "../components/mediaIntake";
 import { useSyncExternalStore } from "react";
 import { toFunctionSelector } from "viem";
 import { Activity, AppState, CerSpec, ChatMsg, ChatProposal, ChatRoundDraft, LogLine, Persona, PERSONAS, PERSIST_KEYS, RANK, STORAGE_KEY, loadState, makeHash, WalletReview } from "./state";
@@ -3409,7 +3410,7 @@ export class Store {
     return l1Turn.runDaemonTurn(this, claim, signal, meter);
   }
 
-  sendChat(text: string, opts: { attachments?: ChatAttachment[] } = {}): Promise<void> {
+  sendChat(text: string, opts: { attachments?: ChatAttachment[]; media?: MediaAttachment[] } = {}): Promise<void> {
     return l1Turn.sendChat(this, text, opts);
   }
 
@@ -3443,8 +3444,8 @@ export class Store {
   }
 
   /** Queue a follow-up to send when the live run finishes (actions/l1/turn.ts). */
-  queueChat(text: string, attachments: ChatAttachment[] = []): void {
-    return l1Turn.queueChat(this, text, attachments);
+  queueChat(text: string, attachments: ChatAttachment[] = [], media: MediaAttachment[] = []): void {
+    return l1Turn.queueChat(this, text, attachments, media);
   }
 
   /** Steer now (#691): Hermes takes the message into the running turn; when it cannot, the run
