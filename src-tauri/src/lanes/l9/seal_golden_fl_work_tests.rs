@@ -146,3 +146,26 @@ fn write_fl_work_v1_golden() {
         .expect("write record");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// L9-WP14 (3/4): the next save moves the golden v1 file to version 2 (CPE-1), the key record
+/// is unchanged, and the saved terms read back.
+#[test]
+fn golden_fl_work_v1_rewritten_as_v2_on_next_write() {
+    let (dir, kr) = store_with_fixture("rewrite");
+    let record_before = kr.get(KEY_ACCOUNT).expect("get").expect("record");
+    let store = WorkStore::new(&dir, &kr);
+    let mut t = golden_terms();
+    t.floor_salt_per_unit = "1.50".into();
+    store.save_terms(t.clone(), 1_764_500_000_000).expect("save");
+    let b = std::fs::read(dir.join("terms.sealed")).expect("rewritten file");
+    assert_eq!(&b[..8], b"CITRFLW\0");
+    assert_eq!(b[8], 2, "rewritten as format version 2");
+    assert_eq!(&b[13..17], b"CPE1");
+    assert_eq!(store.terms().expect("opens"), Some(t));
+    assert_eq!(
+        kr.get(KEY_ACCOUNT).expect("get").expect("record"),
+        record_before,
+        "the FLW1 key record is unchanged"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
