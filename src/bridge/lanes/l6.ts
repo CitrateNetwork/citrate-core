@@ -17,6 +17,21 @@ export interface WebhookView {
   createdAt: number;
 }
 
+/** L6-WP17b: one delivery in the log (core `webhooks::deliver::DeliveryRecord`). No body, secret or URL. */
+export interface WebhookDelivery {
+  id: string;
+  endpointId: string;
+  /** `ping` (a Test click) for now. */
+  event: string;
+  /** Unix seconds of the first attempt. */
+  at: number;
+  /** Posts made; 0 when the delivery was refused before any (for example the name now points inside). */
+  attempts: number;
+  ok: boolean;
+  status: number | null;
+  error: string | null;
+}
+
 /** What `webhook_add` returns: the endpoint and its signing secret, shown to the member once. */
 export interface WebhookAdded {
   endpoint: WebhookView;
@@ -163,4 +178,10 @@ export interface McpCatalogDomain {
   webhookAdd(url: string, events: WebhookEvent[]): Promise<WebhookAdded>;
   /** `webhook_remove`: removes the endpoint and its keychain item; resolves with those left. */
   webhookRemove(id: string): Promise<WebhookView[]>;
+  /** `webhook_test`: sends one signed `ping` to the endpoint now and logs it. Data source: the
+   *  saved endpoint, its keychain secret and the endpoint's answer (docs/WEBHOOKS.md). */
+  webhookTest(id: string): Promise<WebhookDelivery>;
+  /** `webhook_deliveries`: the delivery log, newest first, at most 50
+   *  (`<app local data>/webhooks/deliveries.json`). */
+  webhookDeliveries(): Promise<WebhookDelivery[]>;
 }

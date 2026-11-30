@@ -10,6 +10,7 @@ import type {
   McpInstalledServer,
   RegistrySearchView,
   WebhookAdded,
+  WebhookDelivery,
   WebhookView,
 } from "../lanes/l6";
 import { invoke } from "./invoke";
@@ -44,5 +45,11 @@ export const tauriMcpCatalog: McpCatalogDomain = {
   },
   webhookRemove(id) {
     return invoke<WebhookView[]>("webhook_remove", { id });
+  },
+  webhookTest(id) {
+    return invoke<WebhookDelivery>("webhook_test", { id });
+  },
+  webhookDeliveries() {
+    return invoke<WebhookDelivery[]>("webhook_deliveries");
   },
 };

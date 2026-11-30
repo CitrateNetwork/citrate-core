@@ -57,4 +57,6 @@ commands.allow = [
   "webhooks_list",
   "webhook_add",
   "webhook_remove",
+  "webhook_test",
+  "webhook_deliveries",
 ]
