@@ -770,6 +770,8 @@ describe("the staged TOK1B cut (release/network-cut.tok1b.json)", SLOW, () => {
     // (shape_problems, null_keys), imported from network-cut.py: it is not a second validator.
     const code = [
       "import importlib.util, json, sys",
+      // No scripts/__pycache__ (the probe-override test walks scripts/).
+      "sys.dont_write_bytecode = True",
       `spec = importlib.util.spec_from_file_location("cut", ${JSON.stringify(cutPy)})`,
       "m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)",
       `staged = json.load(open(${JSON.stringify(path.join(repo, STAGED_TOK1B))}))`,
