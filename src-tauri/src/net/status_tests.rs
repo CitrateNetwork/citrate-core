@@ -525,3 +525,39 @@ fn the_warp_clients_answer_is_on_the_wire_only_when_asked() {
     let v = serde_json::to_value(with_warp_client(up, || WarpClient::NotRunning)).unwrap();
     assert_eq!(v["warp"]["client"], serde_json::json!("notRunning"));
 }
+
+#[test]
+fn an_unread_tailscale_never_turns_its_address_into_warp() {
+    // Review #1162: Tailscale draws from all of 100.64.0.0/10, so with Tailscale installed but not
+    // read (Unknown, Starting: no self addresses yet) an address in WARP's range may be its own.
+    for state in [TsState::Unknown, TsState::Starting] {
+        let s = build(reading(ts(state, &[]), Some("100.101.0.9"), mesh_on()));
+        assert!(!s.warp.present, "{state:?}");
+        assert_ne!(s.link, LinkKind::Warp, "{state:?}");
+        assert!(!s.note.contains("WARP"), "{state:?}: {}", s.note);
+    }
+    // Not installed: nothing else can own it, so it is WARP.
+    let s = build(reading(TailscaleReport::not_installed(), Some("100.101.0.9"), mesh_on()));
+    assert!(s.warp.present);
+}
+
+#[test]
+fn a_chosen_link_that_is_up_is_never_called_down_when_another_is_better() {
+    // Review #1164: LAN chosen, Tailscale also running. The LAN address is up.
+    let mut r = reading(ts(TsState::Running, &["100.101.102.103"]), Some("192.168.1.20"), mesh_on());
+    r.choice = Some(LinkKind::Lan);
+    let s = build(r);
+    assert_eq!(s.link, LinkKind::Lan);
+    assert!(!s.note.contains("not up"), "{}", s.note);
+    assert!(s.note.contains("local network"), "{}", s.note);
+    // WARP chosen, Tailscale running and a WARP address present.
+    let mut r = reading(ts(TsState::Running, &["100.70.0.2"]), Some("100.100.12.7"), mesh_on());
+    r.choice = Some(LinkKind::Warp);
+    let s = build(r);
+    assert!(s.warp.present);
+    assert_eq!(s.link, LinkKind::Warp);
+    assert!(!s.note.contains("not up"), "{}", s.note);
+    assert!(s.note.contains("WARP"), "{}", s.note);
+    // The mesh still follows the best link up.
+    assert_eq!(s.mesh_link_security, LinkSecurity::ClassicalE2e);
+}

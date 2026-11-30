@@ -14,11 +14,14 @@
 //! What is not read yet, and how it is reported:
 //! - The member's link choice (`net_choose_link`, L7-WP08, `net/link.json`): `link` is that choice
 //!   when there is one, else the best private link this machine has (its own tailnet when
-//!   Tailscale is running with an address, else WARP, else the local network, else `none`). When
-//!   the choice is not up, the note says so; the mesh link security always follows what is up.
+//!   Tailscale is running with an address, else WARP, else the local network, else `none`). Each
+//!   kind is checked on its own: when the chosen one has no address here, the note says so; the
+//!   mesh link security always follows the best link that is up.
 //! - Cloudflare WARP (L7-WP17 part a, `net::warp`): an address in WARP's default device range that
 //!   Tailscale does not claim is a WARP address; `warp.present` says whether one is among this
-//!   machine's addresses. A custom WARP range, or WARP off the primary route, is not seen yet.
+//!   machine's addresses. While Tailscale is installed but unread (`Unknown`, `Starting`: no self
+//!   addresses), no WARP is claimed, since the address may be Tailscale's. A custom WARP range, or
+//!   WARP off the primary route, is not seen yet.
 //! - The PQ session layer (L7-WP12, L9) is not on any link, so the mesh is never reported as
 //!   post-quantum: `classify` with `PqState::Missing`.
 //!
@@ -43,7 +46,7 @@ use serde::Serialize;
 use super::link_security::{classify, LinkKind, LinkSecurity, PqState};
 use super::private_links::{private_listen_addrs, PrivateLinkPolicy};
 use crate::cluster_mesh::MeshStatus;
-use crate::fleet_tailscale::{TailscaleReport, TailscaleVia};
+use crate::fleet_tailscale::{TailscaleReport, TailscaleVia, TsState};
 
 /// The event the watcher emits (L7 section 3.5, frozen).
 pub(crate) const STATUS_EVENT: &str = "net://status-changed";
@@ -134,7 +137,15 @@ pub(crate) fn build(r: NetReading) -> NetStatus {
         .iter()
         .filter_map(|s| s.parse().ok())
         .collect();
-    let warp = super::warp::warp_view(&addrs, &tailscale_ips);
+    // Tailscale installed but not read yet (no self addresses) may own an address in WARP's range
+    // (it draws from all of 100.64.0.0/10), so WARP is not claimed then (review #1162).
+    let tailscale_unread = tailscale_ips.is_empty()
+        && matches!(r.tailscale.state, TsState::Unknown | TsState::Starting);
+    let warp = if tailscale_unread {
+        WarpView::default()
+    } else {
+        super::warp::warp_view(&addrs, &tailscale_ips)
+    };
     // The link that is up on this machine now; `link` reports the member's choice when there is one.
     let active = if addrs.iter().any(from_tailscale) {
         LinkKind::TailnetOwn
@@ -153,7 +164,17 @@ pub(crate) fn build(r: NetReading) -> NetStatus {
     } else {
         LinkSecurity::None
     };
-    let up_note = match active {
+    // Whether each kind is up here, on its own (the chosen link need not be the best one).
+    let lan_up = addrs
+        .iter()
+        .any(|ip| super::warp::link_kind_of(*ip, &tailscale_ips) == Some(LinkKind::Lan));
+    let is_up = |k: LinkKind| match k {
+        LinkKind::TailnetOwn => addrs.iter().any(from_tailscale),
+        LinkKind::Warp => warp.present,
+        LinkKind::Lan => lan_up,
+        LinkKind::TailnetManaged | LinkKind::None => false,
+    };
+    let up_note = |k: LinkKind| match k {
         LinkKind::TailnetOwn => "This machine is on your tailnet (Tailscale), a private link to \
             your other machines on it."
             .to_string(),
@@ -161,13 +182,16 @@ pub(crate) fn build(r: NetReading) -> NetStatus {
             Zero Trust organization can reach it when the organization allows device-to-device \
             traffic."
             .to_string(),
-        LinkKind::Lan => "This machine has a local network address only. Machines on other \
-            networks need a private link such as Tailscale."
+        LinkKind::Lan if active == LinkKind::Lan => "This machine has a local network address \
+            only. Machines on other networks need a private link such as Tailscale."
+            .to_string(),
+        LinkKind::Lan => "This machine is on your local network, a private link to your other \
+            machines on the same network."
             .to_string(),
         _ => "No private link is set up on this machine.".to_string(),
     };
     let note = match r.choice {
-        Some(c) if c != active => {
+        Some(c) if !is_up(c) => {
             let chosen = match c {
                 LinkKind::TailnetOwn => "your own Tailscale",
                 LinkKind::Warp => "Cloudflare WARP",
@@ -185,7 +209,8 @@ pub(crate) fn build(r: NetReading) -> NetStatus {
             };
             format!("You chose {chosen}, but it is not up yet. {why}")
         }
-        _ => up_note,
+        Some(c) => up_note(c),
+        None => up_note(active),
     };
     NetStatus {
         link,
