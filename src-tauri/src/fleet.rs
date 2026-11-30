@@ -8,8 +8,10 @@
 //! 3. **Pairing by link or QR.** A short-lived, single-use, signed link (`fleet_pairing.rs`).
 //!    While a link is open this app listens on TCP [`PAIRING_PORT`] (L7-WP03) on its private
 //!    addresses only (a port the OS picks where that one is taken); the other machine opens the
-//!    link, verifies it, connects to one of its address hints and presents it. The issuer redeems
-//!    it (once), and both sides record each other in their local fleet roster with tier + role.
+//!    link, verifies it, connects to one of its address hints and presents it inside a hybrid
+//!    post-quantum session the issuer's pairing key signs (L7-WP12, `net::pq_pair`; a v1 machine
+//!    pairing in the clear is refused). The issuer redeems it (once), and both sides record each
+//!    other in their local fleet roster with tier + role.
 //! 4. **Connectivity (S8.3).** When the other machine cannot be reached, read-only Tailscale
 //!    detection (`fleet_tailscale.rs`) drives plain-language guidance; tailnet addresses are
 //!    added to the link's hints.
@@ -20,8 +22,9 @@
 //! (`device_link.rs`); when a machine is linked, its link code rides in the pairing exchange (both
 //! directions) and the other machine verifies all three signatures and stores it only if it names
 //! the same member (`device_link::import_paired_code`). Pairing never signs anything. No key here
-//! is a wallet key and nothing here signs a transaction (Rule 3). The pairing key is an in-memory
-//! ed25519 key used only to sign pairing links.
+//! is a wallet key and nothing here signs a transaction (Rule 3). The pairing key is an ed25519
+//! key (in the keychain since L7-WP02) used only to sign pairing links, replies and pairing
+//! session transcripts.
 //!
 //! Pending owner sign-off (defaults, marked where they live): the role names per tier, the
 //! pairing link lifetime, and discovery consent not being remembered across restarts.
@@ -39,8 +42,8 @@ use serde::{Deserialize, Serialize};
 use crate::device_link::PairedLink;
 use crate::fleet_mdns::{Advert, Discovery, Seen};
 use crate::fleet_pairing::{
-    confirmation_code, qr_matrix, reply_bytes, verify_link, verify_reply, PairClaim, PairError,
-    PairIssuer, QrMatrix, MAX_LABEL_LEN,
+    confirmation_code, decode_link, qr_matrix, reply_bytes, verify_link, verify_reply,
+    verify_transcript, PairClaim, PairError, PairIssuer, QrMatrix, MAX_LABEL_LEN,
 };
 use crate::fleet_tailscale::{GuidanceStep, Reach, TailscaleReport};
 
@@ -62,6 +65,10 @@ const CONNECT_TIMEOUT: Duration = Duration::from_millis(2500);
 const IO_TIMEOUT: Duration = Duration::from_secs(5);
 /// Longest request/reply line on the pairing port (a pairing link plus a DeviceLink code).
 const MAX_LINE: u64 = 8192;
+/// L7-WP12: longest sealed line (hex of one frame carrying a request or reply of up to MAX_LINE).
+const MAX_SEALED_LINE: u64 = 4 * MAX_LINE;
+/// L7-WP12: the pairing protocol a join request speaks. v1 (JSON in the clear) is refused.
+pub const PAIR_PROTOCOL: u8 = 2;
 /// Longest DeviceLink code carried in a pairing (matches `device_link`'s import cap).
 pub const MAX_LINK_CODE: usize = 4096;
 /// The page that installs Citrate Core on the matching platform (same link as the network gate).
@@ -240,7 +247,7 @@ pub struct JoinRequest {
 
 impl JoinRequest {
     pub fn valid(&self) -> bool {
-        self.v == 1
+        self.v == PAIR_PROTOCOL
             && self.link.len() <= crate::fleet_pairing::MAX_LINK_LEN
             && id_ok(&self.device_id)
             && label_ok(&self.label)
@@ -322,24 +329,99 @@ pub struct PairCtx {
     pub link_hook: Option<LinkHook>,
 }
 
+fn read_bounded_line<R: BufRead>(r: &mut R, limit: u64) -> std::io::Result<String> {
+    let mut line = String::new();
+    r.take(limit).read_line(&mut line)?;
+    Ok(line)
+}
+
+fn write_line(mut w: impl Write, line: &str) -> std::io::Result<()> {
+    w.write_all(line.as_bytes())?;
+    w.write_all(b"\n")
+}
+
+fn refusal_line(e: PairError) -> std::io::Result<String> {
+    serde_json::to_string(&JoinReply::refuse(e)).map_err(std::io::Error::other)
+}
+
 fn handle_conn(stream: TcpStream, ctx: &PairCtx) -> std::io::Result<()> {
     stream.set_nonblocking(false)?;
     stream.set_read_timeout(Some(IO_TIMEOUT))?;
     stream.set_write_timeout(Some(IO_TIMEOUT))?;
     let peer_ip = stream.peer_addr().ok().map(|a| a.ip().to_string());
-    let mut line = String::new();
-    BufReader::new(stream.try_clone()?.take(MAX_LINE)).read_line(&mut line)?;
-    let reply = answer(line.trim(), peer_ip, ctx);
-    let mut out = serde_json::to_string(&reply).map_err(std::io::Error::other)?;
-    out.push('\n');
-    (&stream).write_all(out.as_bytes())
+    let mut reader = BufReader::new(stream.try_clone()?);
+    let line = read_bounded_line(&mut reader, MAX_LINE)?;
+    let line = line.trim();
+    match net::pq_pair::parse_hello(line) {
+        Some(Ok(hello)) => serve_hybrid(&stream, &mut reader, &hello, peer_ip, ctx),
+        Some(Err(_)) => write_line(&stream, &refusal_line(PairError::Malformed)?),
+        None if line.starts_with('{') => {
+            // L7-WP12: a v1 machine sent its link in the clear. Never pair over that; close the
+            // link if it is ours, since anyone on the path may now hold it.
+            if let Ok(req) = serde_json::from_str::<JoinRequest>(line) {
+                if let Ok(mut iss) = ctx.issuer.lock() {
+                    iss.retire(&req.link, now_secs());
+                }
+            }
+            write_line(&stream, &refusal_line(PairError::UpdateRequired)?)
+        }
+        None => write_line(&stream, &refusal_line(PairError::Malformed)?),
+    }
 }
 
-fn answer(line: &str, peer_ip: Option<String>, ctx: &PairCtx) -> JoinReply {
+/// L7-WP12: answer a v2 hello inside the hybrid session. A frame that does not open closes the
+/// connection unanswered (nothing was redeemed).
+fn serve_hybrid(
+    stream: &TcpStream,
+    reader: &mut BufReader<TcpStream>,
+    hello: &net::pq_pair::Hello,
+    peer_ip: Option<String>,
+    ctx: &PairCtx,
+) -> std::io::Result<()> {
+    let responded = match ctx.issuer.lock() {
+        Ok(iss) => {
+            // A hello only for a link this machine has open: no session (and no signature) for
+            // an unknown, used or expired one.
+            if let Err(e) = iss.check_open(&hello.nonce, now_secs()) {
+                return write_line(stream, &refusal_line(e)?);
+            }
+            let secret = iss.link_secret(&hello.nonce);
+            net::pq_pair::respond(hello, &iss.public_hex(), &secret, |t| {
+                iss.sign_transcript(t)
+            })
+        }
+        Err(_) => return write_line(stream, &refusal_line(PairError::Unavailable)?),
+    };
+    let Ok((line, mut session)) = responded else {
+        return write_line(stream, &refusal_line(PairError::Malformed)?);
+    };
+    write_line(stream, &line)?;
+    let sealed = read_bounded_line(reader, MAX_SEALED_LINE)?;
+    let Ok(request) = net::pq_pair::open_line(&mut session, sealed.trim()) else {
+        return Ok(());
+    };
+    let reply = match std::str::from_utf8(&request) {
+        Ok(text) if request.len() as u64 <= MAX_LINE => answer(text, &hello.nonce, peer_ip, ctx),
+        _ => JoinReply::refuse(PairError::Malformed),
+    };
+    let json =
+        zeroize::Zeroizing::new(serde_json::to_string(&reply).map_err(std::io::Error::other)?);
+    let out = net::pq_pair::seal_line(&mut session, json.as_bytes())
+        .map_err(|_| std::io::Error::other("pairing session closed"))?;
+    write_line(stream, &out)
+}
+
+/// `bound_nonce` is the link nonce the hybrid session was bound to: a request for another link
+/// is refused before anything is redeemed.
+fn answer(line: &str, bound_nonce: &str, peer_ip: Option<String>, ctx: &PairCtx) -> JoinReply {
     let Ok(req) = serde_json::from_str::<JoinRequest>(line) else {
         return JoinReply::refuse(PairError::Malformed);
     };
     if !req.valid() {
+        return JoinReply::refuse(PairError::Malformed);
+    }
+    let bound = decode_link(&req.link).is_ok_and(|(_, c, _)| c.nonce == bound_nonce);
+    if !bound {
         return JoinReply::refuse(PairError::Malformed);
     }
     let Ok(me) = ctx.me.lock().map(|g| g.clone()) else {
@@ -438,6 +520,9 @@ pub enum JoinError {
     Unreachable(Vec<String>),
     /// Something answered but did not speak the pairing protocol.
     Protocol,
+    /// L7-WP12: the answer was not signed by the link's pairing key, so the session may run
+    /// through a machine in the middle. Nothing secret was sent.
+    NotAuthentic,
 }
 
 /// A successful join: the issuer as recorded in the joiner's roster.
@@ -452,20 +537,57 @@ pub struct JoinOutcome {
     pub code: String,
 }
 
-fn exchange(addr: SocketAddr, req: &JoinRequest) -> Result<JoinReply, JoinError> {
+/// L7-WP12: present `req` inside the hybrid session (see `net::pq_pair`). The request (which
+/// carries the link) is sealed only after the issuer's transcript signature verifies.
+fn exchange(
+    addr: SocketAddr,
+    req: &JoinRequest,
+    claim: &PairClaim,
+) -> Result<JoinReply, JoinError> {
+    use net::pq_pair::PqPairError;
     let s = TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT)
         .map_err(|_| JoinError::Unreachable(vec![addr.to_string()]))?;
     let _ = s.set_read_timeout(Some(IO_TIMEOUT));
     let _ = s.set_write_timeout(Some(IO_TIMEOUT));
-    let mut out = serde_json::to_string(req).map_err(|_| JoinError::Protocol)?;
-    out.push('\n');
-    (&s).write_all(out.as_bytes())
-        .map_err(|_| JoinError::Protocol)?;
-    let mut line = String::new();
-    BufReader::new((&s).take(MAX_LINE))
-        .read_line(&mut line)
-        .map_err(|_| JoinError::Protocol)?;
-    serde_json::from_str(line.trim()).map_err(|_| JoinError::Protocol)
+    let mut secret = zeroize::Zeroizing::new([0u8; 32]);
+    hex::decode_to_slice(&claim.k, secret.as_mut())
+        .map_err(|_| JoinError::Link(PairError::Malformed))?;
+    let (hs, msg1, hello) = net::pq_pair::start(&claim.nonce).map_err(|_| JoinError::Protocol)?;
+    write_line(&s, &hello).map_err(|_| JoinError::Protocol)?;
+    let mut reader = BufReader::new(&s);
+    let line = read_bounded_line(&mut reader, MAX_LINE).map_err(|_| JoinError::Protocol)?;
+    let line = line.trim();
+    if line.starts_with('{') {
+        // Refused before any session. A v1 issuer answers the hello line as a malformed request.
+        let r: JoinReply = serde_json::from_str(line).map_err(|_| JoinError::Protocol)?;
+        return match r.error {
+            _ if r.ok => Err(JoinError::Protocol),
+            None | Some(PairError::Malformed) => Ok(JoinReply::refuse(PairError::UpdateRequired)),
+            Some(_) => Ok(r),
+        };
+    }
+    let mut session = net::pq_pair::finish(
+        hs,
+        &claim.nonce,
+        &claim.issuer_pub,
+        &secret,
+        &msg1,
+        line,
+        |t, sig| verify_transcript(&claim.issuer_pub, sig, t),
+    )
+    .map_err(|e| match e {
+        PqPairError::NotAuthentic => JoinError::NotAuthentic,
+        _ => JoinError::Protocol,
+    })?;
+    let json =
+        zeroize::Zeroizing::new(serde_json::to_string(req).map_err(|_| JoinError::Protocol)?);
+    let sealed =
+        net::pq_pair::seal_line(&mut session, json.as_bytes()).map_err(|_| JoinError::Protocol)?;
+    write_line(&s, &sealed).map_err(|_| JoinError::Protocol)?;
+    let line = read_bounded_line(&mut reader, MAX_SEALED_LINE).map_err(|_| JoinError::Protocol)?;
+    let reply =
+        net::pq_pair::open_line(&mut session, line.trim()).map_err(|_| JoinError::Protocol)?;
+    serde_json::from_slice(&reply).map_err(|_| JoinError::Protocol)
 }
 
 /// **Join** another machine's link: verify it offline, then present it at each hint in turn.
@@ -484,7 +606,7 @@ pub fn join_link_with(
 ) -> Result<JoinOutcome, JoinError> {
     let claim = verify_link(link, now).map_err(JoinError::Link)?;
     let req = JoinRequest {
-        v: 1,
+        v: PAIR_PROTOCOL,
         link: link.to_string(),
         device_id: me.device_id.clone(),
         label: me.label.clone(),
@@ -499,7 +621,7 @@ pub fn join_link_with(
         if !allowed(addr.ip()) {
             continue;
         }
-        match exchange(addr, &req) {
+        match exchange(addr, &req, &claim) {
             Err(JoinError::Unreachable(_)) => tried.push(hint.clone()),
             Err(e) => return Err(e),
             Ok(reply) if reply.ok => {
@@ -890,7 +1012,7 @@ fn app_data_dir(app: &tauri::AppHandle) -> Option<PathBuf> {
     app.path().app_data_dir().ok()
 }
 
-fn roster_path(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+pub(crate) fn roster_path(app: &tauri::AppHandle) -> Result<PathBuf, String> {
     use tauri::Manager;
     let dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
@@ -1285,6 +1407,11 @@ pub fn join_result(r: Result<JoinOutcome, JoinError>) -> JoinResult {
         Err(JoinError::Protocol) => fail(
             "protocol",
             "Something answered, but it is not a Citrate Core pairing listener.".into(),
+            Vec::new(),
+        ),
+        Err(JoinError::NotAuthentic) => fail(
+            "protocol",
+            "The answer did not come from the machine that made this link, so nothing was sent. Pair on your own network and make a new link.".into(),
             Vec::new(),
         ),
     }

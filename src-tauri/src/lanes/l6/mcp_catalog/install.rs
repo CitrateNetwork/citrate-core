@@ -24,6 +24,7 @@ use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
 use serde::Serialize;
+use sha2::{Digest as _, Sha256};
 
 use super::{normalize_url, McpCatalogEntry};
 use crate::mcp_servers::{
@@ -160,6 +161,38 @@ fn server_name(entry: &McpCatalogEntry, reg: &Registry) -> Result<String, Refusa
     ))
 }
 
+/// The connection a remote entry signs in with (L6-WP10c). A brand row keeps its brand id: one
+/// pinned URL per brand, and the GitHub migration looks for `github`. Any other row gets its name
+/// in connection-id characters plus the first 8 hex digits of SHA-256 over its canonical URL, so
+/// two entries under one name at different URLs never share a vault slot, and a reinstall at the
+/// same URL finds its own sign-in again.
+fn connector_id(entry: &McpCatalogEntry, url: &str) -> String {
+    if let Some(id) = entry.entry_id.strip_prefix("brand:") {
+        return id.to_string();
+    }
+    let mut n: String = entry
+        .name
+        .chars()
+        .map(|c| c.to_ascii_lowercase())
+        .map(|c| {
+            if c.is_ascii_lowercase() || c.is_ascii_digit() {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    n.truncate(MAX_NAME);
+    let n = n.trim_matches('-');
+    let digest = Sha256::digest(normalize_url(url).as_bytes());
+    let short = hex::encode(&digest[..4]);
+    if n.is_empty() {
+        format!("mcp-{short}")
+    } else {
+        format!("{n}-{short}")
+    }
+}
+
 /// The form a remote entry is saved with, or why it is not.
 fn plan(entry: &McpCatalogEntry, reg: &Registry) -> Result<ServerInput, Refusal> {
     let Some(url) = entry.remote_url.clone() else {
@@ -188,9 +221,12 @@ fn plan(entry: &McpCatalogEntry, reg: &Registry) -> Result<ServerInput, Refusal>
     let name = server_name(entry, reg)?;
     // `unknown` (a signed row no pinned row vouches for) is saved without a reference: if the
     // server needs a sign-in, its check fails and it stays off.
-    let auth = (entry.auth == "oauth").then(|| AuthRef {
-        connector_id: name.clone(),
-    });
+    let auth = if entry.auth == "oauth" {
+        let made = AuthRef::for_url(&connector_id(entry, &url), &url);
+        Some(made.ok_or_else(|| refuse("install_failed", "This entry's URL is not valid"))?)
+    } else {
+        None
+    };
     Ok(ServerInput {
         name,
         transport: "http".to_string(),

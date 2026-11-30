@@ -13,7 +13,7 @@ import { wagmiConfig } from "../../wagmi";
 import { PlaceView } from "../PlaceView";
 import { store } from "../store";
 import { freshState } from "../state";
-import { registeredRoutes } from "./registry";
+import { registeredRoutesOf } from "./registry";
 import "../placeView.render.test";
 
 vi.mock("./l6", async () => {
@@ -40,7 +40,8 @@ const strip = (route: string) => {
 
 describe("L0-WP08 render suite with lane tabs", () => {
   it("the lane tabs are registered and shown, so the render suite above runs against them", () => {
-    expect(registeredRoutes()).toEqual(["node/wp08-escaped", "marketplace/wp08-extra"]);
+    // Only the replaced l6.tsx's routes are pinned here; other lanes pin their own (L0-WP08b).
+    expect(registeredRoutesOf("L6")).toEqual(["node/wp08-escaped", "marketplace/wp08-extra"]);
     expect(strip("node")).toContain("Logs &amp; &quot;traces&quot; &lt;&#x27;raw&#x27;&gt;");
     expect(strip("marketplace")).toContain("WP08 extra");
   });
