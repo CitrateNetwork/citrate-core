@@ -338,31 +338,59 @@ fn confirmed(rig: &Rig, id: &str, url: &str, models: &[&str]) {
 #[test]
 fn local_route_reads_no_key() {
     let rig = Rig::new("l1-local-nokey");
-    confirmed(&rig, "local-ollama", "http://127.0.0.1:11434", &["llama3.2"]);
+    confirmed(
+        &rig,
+        "local-ollama",
+        "http://127.0.0.1:11434",
+        &["llama3.2"],
+    );
     // Every keychain read now fails: a mint that read a key would fail too.
     rig.kr.fail.store(true, Ordering::SeqCst);
     let goose = AgentId::parse("goose").unwrap();
-    let g = mint_local_agent_route(&rig.proxy, &goose, "llama3.2", LocalSource::Endpoint("local-ollama".into()))
-        .expect("a local route needs no key");
+    let g = mint_local_agent_route(
+        &rig.proxy,
+        &goose,
+        "llama3.2",
+        LocalSource::Endpoint("local-ollama".into()),
+    )
+    .expect("a local route needs no key");
     let (model, scope) = rig.proxy.route_scope(g.bearer.expose()).expect("live");
     assert_eq!(model, "llama3.2");
-    assert_eq!(scope, RouteScope::LocalAgent(LocalSource::Endpoint("local-ollama".into())));
-    let g = mint_local_agent_route(&rig.proxy, &goose, "gemma", LocalSource::CoreLlama).expect("Core's llama-server");
-    assert_eq!(rig.proxy.route_scope(g.bearer.expose()).map(|(_, s)| s), Some(RouteScope::LocalAgent(LocalSource::CoreLlama)));
+    assert_eq!(
+        scope,
+        RouteScope::LocalAgent(LocalSource::Endpoint("local-ollama".into()))
+    );
+    let g = mint_local_agent_route(&rig.proxy, &goose, "gemma", LocalSource::CoreLlama)
+        .expect("Core's llama-server");
+    assert_eq!(
+        rig.proxy.route_scope(g.bearer.expose()).map(|(_, s)| s),
+        Some(RouteScope::LocalAgent(LocalSource::CoreLlama))
+    );
 }
 
 #[test]
 fn delegate_cannot_mint_local() {
     let rig = Rig::new("l1-local-delegate");
-    confirmed(&rig, "local-ollama", "http://127.0.0.1:11434", &["llama3.2"]);
+    confirmed(
+        &rig,
+        "local-ollama",
+        "http://127.0.0.1:11434",
+        &["llama3.2"],
+    );
     // Cognition is a delegate, not an agent the ACP host spawns: it is not in the lock.
     let cognition = AgentId::parse("cognition").unwrap();
     let src = LocalSource::Endpoint("local-ollama".into());
     assert!(mint_local_agent_route(&rig.proxy, &cognition, "llama3.2", src.clone()).is_err());
     // A route label that is not an ACP agent's (`ag:<id>:`) never gets a local scope.
     for label in ["esc:1", "hermes-cloud:1", "chat", "ag:", "ag:goose"] {
-        let e = rig.proxy.mint_local_route(label, "llama3.2", src.clone()).err();
-        assert!(matches!(e, Some(ProxyError::BadRequest(_))), "{label}: {e:?}");
+        let e = rig
+            .proxy
+            .mint_local_route(label, "llama3.2", src.clone())
+            .err();
+        assert!(
+            matches!(e, Some(ProxyError::BadRequest(_))),
+            "{label}: {e:?}"
+        );
     }
 }
 
@@ -370,28 +398,77 @@ fn delegate_cannot_mint_local() {
 fn unconfirmed_or_unlisted_local_refused() {
     let rig = Rig::new("l1-local-unconfirmed");
     let store = LocalEndpoints::new(rig.proxy.dir());
-    store.add("local-new", "http://127.0.0.1:11434", &["llama3.2".to_string()]).unwrap();
+    store
+        .add(
+            "local-new",
+            "http://127.0.0.1:11434",
+            &["llama3.2".to_string()],
+        )
+        .unwrap();
     let goose = AgentId::parse("goose").unwrap();
     let new = LocalSource::Endpoint("local-new".into());
-    assert!(mint_local_agent_route(&rig.proxy, &goose, "llama3.2", new.clone()).is_err(), "unconfirmed");
-    store.confirm("local-new", "http://127.0.0.1:11434").unwrap();
-    assert!(mint_local_agent_route(&rig.proxy, &goose, "other-model", new.clone()).is_err(), "a model the endpoint does not list");
-    assert!(mint_local_agent_route(&rig.proxy, &goose, "llama3.2", LocalSource::Endpoint("nope".into())).is_err(), "unknown");
+    assert!(
+        mint_local_agent_route(&rig.proxy, &goose, "llama3.2", new.clone()).is_err(),
+        "unconfirmed"
+    );
+    store
+        .confirm("local-new", "http://127.0.0.1:11434")
+        .unwrap();
+    assert!(
+        mint_local_agent_route(&rig.proxy, &goose, "other-model", new.clone()).is_err(),
+        "a model the endpoint does not list"
+    );
+    assert!(
+        mint_local_agent_route(
+            &rig.proxy,
+            &goose,
+            "llama3.2",
+            LocalSource::Endpoint("nope".into())
+        )
+        .is_err(),
+        "unknown"
+    );
     assert!(mint_local_agent_route(&rig.proxy, &goose, "llama3.2", new).is_ok());
 }
 
 #[test]
 fn a_local_route_is_never_a_cloud_route_and_is_revoked_with_its_agent() {
     let rig = Rig::new("l1-local-cloud");
-    confirmed(&rig, "local-ollama", "http://127.0.0.1:11434", &["llama3.2"]);
+    confirmed(
+        &rig,
+        "local-ollama",
+        "http://127.0.0.1:11434",
+        &["llama3.2"],
+    );
     let goose = AgentId::parse("goose").unwrap();
-    let g = mint_local_agent_route(&rig.proxy, &goose, "llama3.2", LocalSource::Endpoint("local-ollama".into())).unwrap();
+    let g = mint_local_agent_route(
+        &rig.proxy,
+        &goose,
+        "llama3.2",
+        LocalSource::Endpoint("local-ollama".into()),
+    )
+    .unwrap();
     let b = g.bearer.expose().to_string();
-    assert!(rig.proxy.route_for(&b).is_none(), "the cloud path never sees a local route");
-    let req = crate::model_proxy_http::from_openai_body(&serde_json::json!({"model": "llama3.2", "messages": [{"role": "user", "content": "hi"}]})).unwrap();
-    let e = rig.proxy.call_routed_until(&b, req, None, std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)), &mut |_| {});
+    assert!(
+        rig.proxy.route_for(&b).is_none(),
+        "the cloud path never sees a local route"
+    );
+    let req = crate::model_proxy_http::from_openai_body(
+        &serde_json::json!({"model": "llama3.2", "messages": [{"role": "user", "content": "hi"}]}),
+    )
+    .unwrap();
+    let e = rig.proxy.call_routed_until(
+        &b,
+        req,
+        None,
+        std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        &mut |_| {},
+    );
     assert!(matches!(e, Err(ProxyError::Unauthorized)), "{e:?}");
     assert_eq!(rig.vendor.calls(), 0, "nothing reached a vendor");
     revoke_agent_routes(Some(&rig.proxy), &goose);
-    assert!(rig.proxy.route_scope(&b).is_none(), "revoked with the agent's routes");
+    assert!(
+        rig.proxy.route_scope(&b).is_none(),
+        "revoked with the agent's routes"
+    );
 }
