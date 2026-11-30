@@ -331,7 +331,10 @@ fn write_groups_history_v2_golden() {
         "refusing to overwrite the golden fixture without CITRATE_WRITE_SEAL_GOLDEN=1"
     );
     let out = v2_dir();
-    assert!(!out.join(sealed_name(GROUP)).exists(), "the v2 golden exists; never regenerate");
+    assert!(
+        !out.join(sealed_name(GROUP)).exists(),
+        "the v2 golden exists; never regenerate"
+    );
     let dir = tmp("v2write");
     let kr = FixtureKeyring::default();
     GroupsHistoryStore::new(&dir, &kr)
@@ -342,12 +345,19 @@ fn write_groups_history_v2_golden() {
     std::fs::create_dir_all(&out).expect("fixture dir");
     std::fs::write(out.join(sealed_name(GROUP)), sealed).expect("write sealed");
     let record = kr.get(KEY_ACCOUNT).expect("get").expect("key minted");
-    std::fs::write(out.join("keyring-record.hex"), format!("{}\n", hex(&record))).expect("record");
+    std::fs::write(
+        out.join("keyring-record.hex"),
+        format!("{}\n", hex(&record)),
+    )
+    .expect("record");
     let keys = crate::lanes::l9::pqc_seal::KeySet::decode(&record).expect("HHK1 record");
     use sha2::Digest;
     std::fs::write(
         out.join("x-wing-public-key.sha256"),
-        format!("{}\n", hex(&sha2::Sha256::digest(keys.cur.xwing_public_key()))),
+        format!(
+            "{}\n",
+            hex(&sha2::Sha256::digest(keys.cur.xwing_public_key()))
+        ),
     )
     .expect("kat");
     let _ = std::fs::remove_dir_all(&dir);

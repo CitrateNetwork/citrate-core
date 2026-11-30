@@ -34,7 +34,11 @@ fn new_writes_are_cpe1() {
     assert_eq!(&b[..8], DOM_A.magic);
     assert_eq!(b[8], V2);
     if std::env::var(WRITE_V1_ENV).is_err() {
-        assert_eq!(seal_in(&DOM_A, &keys.cur, "t-1", PT).expect("seal")[8], V2, "version 2 by default");
+        assert_eq!(
+            seal_in(&DOM_A, &keys.cur, "t-1", PT).expect("seal")[8],
+            V2,
+            "version 2 by default"
+        );
     }
     assert_eq!(&b[9..13], &7u32.to_be_bytes());
     let body = &b[HEADER_LEN..];
