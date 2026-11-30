@@ -45,7 +45,7 @@ Verification procedure for a row (the evidence is the provider matrix, citrate-f
 
 Only rows with status `supported` are pinned: 13 today (Notion, Linear read-only, Vercel,
 Atlassian v2, Hugging Face, Stripe, Cloudflare API, Cloudflare Workers Bindings, Cloudflare
-Observability, Cloudflare Docs, Sentry, Supabase, Neon), all checked 2026-11-28. Left out until
+Observability, Cloudflare Docs, Sentry, Supabase, Neon), all checked 2026-11-28. L7-WP16 adds five Cloudflare rows from Cloudflare's published server list, each probed unauthenticated on 2026-11-29 (Containers, Browser Run, Digital Experience Monitoring and One CASB sign in through DCR with PKCE; Agents SDK Docs needs no sign-in), for 18 pinned rows; Cloudflare servers the list marks deprecated are left out. Left out until
 their blocker clears: Slack, Gmail, Drive, Figma, Asana and HubSpot (publisher approval or owner
 registration), GitHub (citrate-core GitHub App, L6-WP13) and X (redirect registration), PayPal and
 Discord (unverified), LinkedIn (no server) and Microsoft Work IQ (deferred). The lane file's floor
@@ -67,6 +67,29 @@ The query is at most 128 characters with no control characters; only active, lat
 listed, only https remotes; names and summaries are cut to 300 characters. Search never saves,
 installs or runs anything: install is L6-WP10, through the existing review step. When the
 registry cannot be reached, the error says so; the registry's own text is never shown.
+
+## Install (L6-WP10: implemented, IPC wired behind `MARKETPLACE_INSTALL`, off; UI in L6-WP11)
+
+`mcp_install_stage { entryId }` returns the install sheet for one Marketplace entry under a
+single-use stage id that expires after the Store's `STAGE_TTL_SECS`; it saves and runs nothing.
+`mcp_install_approve { stageId }` re-reads the catalog, refuses an entry that changed
+(`changed`), and saves the remote server turned off through the same save path as a hand-added
+server (`src-tauri/src/lanes/l6/mcp_catalog/install.rs`).
+
+| Data | Source |
+|---|---|
+| Entry | the `mcp_catalog_list` view (pinned brand rows and the signed subregistry) |
+| Saved servers | `mcp-servers.json`, under the same lock as every MCP server command |
+| Sign-in reference | `auth: { connectorId, resource }` on the saved entry, naming the vault slot `connection-mcp-<connectorId>` and the canonical server URL it was made for; no token is stored in the registry. The gateway gets a connection only through `mcp_servers::sign_in_for`, which refuses when the entry's URL is not `resource`; an edited URL drops the reference. A brand row's connection id is its brand id; any other row's is its name plus 8 hex digits of SHA-256 over its URL (L6-WP10c) |
+
+What still holds after an install: name rules, URL rules and `MAX_SERVERS`; the review and enable
+gate; every tool is untrusted, a verified brand's included; write tools are off. The sign-in
+reference is part of the fingerprint only when present, so every entry saved before WP10 hashes
+as before. A server that signs in stays "needs review" until L1's agent gateway can probe it with
+the sign-in: no enable without a probe. A package server (npm, PyPI, OCI) is refused at stage with
+`use_editor` and is added by hand in Settings > MCP servers; the installer never runs it. With the
+flag off, both commands refuse with `disabled` before reading anything; a debug build can set
+`CITRATE_MARKETPLACE_INSTALL=1`.
 
 ## Characterization suite
 

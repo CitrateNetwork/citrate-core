@@ -56,6 +56,42 @@
       "pins": "a new install has terminal commands off; off pins CITRATE_HERMES_SHELL_RUN empty so an inherited value cannot turn it on; a corrupt or unreadable setting counts as off (L2-WP04 keeps this file as the HIC-1 switch and only adds the hicLevel field to the get view)",
       "keepsGreen": ["src-tauri/src/hermes_terminal_tests.rs"],
       "supersededBy": ["L2-WP07"]
+    },
+    {
+      "id": "L2-CH-4",
+      "lane": "L2",
+      "runner": "cargo",
+      "package": "citrate-core",
+      "filter": "fork_dry_run::tests::",
+      "files": ["src-tauri/src/fork_dry_run_tests.rs"],
+      "covers": ["src-tauri/src/fork_dry_run.rs"],
+      "tests": [
+        "the_binary_comes_from_the_env_override_or_the_component_store",
+        "no_binary_is_not_installed_and_the_gate_fails",
+        "fork_in_core_without_the_binary_is_not_installed",
+        "the_state_rpc_is_40204_or_a_loopback_fork",
+        "a_caller_supplied_report_cannot_vouch_for_precompiles"
+      ],
+      "pins": "the fork dry run as it stands on main: the citrate-fork binary comes from CITRATE_FORK_BIN, else the installed component; with no binary the fork item is not installed and the gate fails (never skipped), in core too; the state RPC is 40204 or a loopback fork; a caller-supplied report cannot vouch for Citrate precompiles. L2-WP13 (#1208) adds the bundled binary between the env override and the component store and changes none of these.",
+      "keepsGreen": ["src-tauri/src/fork_dry_run_tests.rs"]
+    },
+    {
+      "id": "L2-CH-5",
+      "lane": "L2",
+      "runner": "cargo",
+      "package": "citrate-core",
+      "filter": "deploy_gate_toolchain::tests::",
+      "files": ["src-tauri/src/deploy_gate_toolchain_tests.rs"],
+      "covers": ["src-tauri/src/deploy_gate_toolchain.rs"],
+      "tests": [
+        "a_clean_rendered_erc20_with_a_fork_dry_run_is_ready_and_bound_to_its_bytecode",
+        "a_tool_that_is_not_installed_stays_a_fail",
+        "a_forge_run_whose_sources_moved_binds_nothing",
+        "build_from_sidecar_reads_the_granted_projects_artifact_and_asks_for_that_project",
+        "with_fork_in_core_the_gate_runs_the_fork_step_itself_and_fails_closed_without_the_binary"
+      ],
+      "pins": "the toolchain hand-over into the D-4 gate (retro A27) as it stands on main: core re-parses each raw report; a tool that is not installed stays a FAIL; a forge run whose sources moved binds nothing; build_from_sidecar asks the sidecar for the granted project's reports only; with forkInCore the gate runs the fork step itself and fails closed without the binary. L2-WP14 (#1266, #1308) moves the submission body into one function the forge panel and the agent tool share and changes none of these.",
+      "keepsGreen": ["src-tauri/src/deploy_gate_toolchain_tests.rs"]
     }
   ]
 }

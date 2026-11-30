@@ -54,10 +54,8 @@
 //! (WP03b) must cap the read itself at the same size.
 //!
 //! The HTTP read and the `fl_together_rounds` command come with the profile's operator address
-//! (WP02); this slice (WP03a) is the verifier they call. Until then nothing outside the tests
-//! calls it, hence the `dead_code` allowance below, which WP03b removes.
-
-#![cfg_attr(not(test), allow(dead_code))]
+//! (WP02); this slice (WP03a) is the verifier they call. The HTTP read and the
+//! `fl_together_rounds` command are in `lanes::l8::fl_together` (WP03b).
 
 use std::collections::BTreeSet;
 
@@ -409,7 +407,9 @@ fn valid_data_class(s: &str) -> bool {
         && !s.ends_with('-')
 }
 
-fn check_entry(e: &mut RoundCatalogEntry) -> Result<(), String> {
+/// Check one signed entry's fields and normalize its hashes and title (also used for the round
+/// detail's entry).
+pub(crate) fn check_entry(e: &mut RoundCatalogEntry) -> Result<(), String> {
     let id = e.round_id.clone();
     let bad = |why: &str| format!("round {id}: {why}");
     for (name, v) in [
@@ -465,16 +465,10 @@ fn check_entry(e: &mut RoundCatalogEntry) -> Result<(), String> {
     Ok(())
 }
 
-/// Verify a `GET /v1/rounds` body against the network's `operator` address at time `now`
-/// (Unix seconds), for the active profile's `chain_id`. `newest_seen` is the `issuedAt` of the newest list already accepted for this
-/// network (0 for none); an older list is refused. Returns every round, or an error and no rounds.
-pub fn verify_catalogue(
-    body: &[u8],
-    operator: &str,
-    chain_id: u64,
-    now: u64,
-    newest_seen: u64,
-) -> Result<Catalogue, CatalogueError> {
+/// Check that `body` (at most [`MAX_CATALOGUE_BYTES`]) is a JSON object whose `sig` is
+/// `operator`'s signature over the canonical JSON of the rest (module header), and return that
+/// rest. The catalogue and the round detail (`fl_round_detail`, L8-WP12) are signed this way.
+pub(crate) fn verify_signed(body: &[u8], operator: &str) -> Result<Value, CatalogueError> {
     let operator = norm_address(operator).ok_or(CatalogueError::BadOperator)?;
     if body.len() > MAX_CATALOGUE_BYTES {
         return Err(CatalogueError::TooLarge);
@@ -489,6 +483,20 @@ pub fn verify_catalogue(
     if recover(&digest, &sig)? != operator {
         return Err(CatalogueError::WrongSigner);
     }
+    Ok(v)
+}
+
+/// Verify a `GET /v1/rounds` body against the network's `operator` address at time `now`
+/// (Unix seconds), for the active profile's `chain_id`. `newest_seen` is the `issuedAt` of the newest list already accepted for this
+/// network (0 for none); an older list is refused. Returns every round, or an error and no rounds.
+pub fn verify_catalogue(
+    body: &[u8],
+    operator: &str,
+    chain_id: u64,
+    now: u64,
+    newest_seen: u64,
+) -> Result<Catalogue, CatalogueError> {
+    let v = verify_signed(body, operator)?;
     let wire: WireCatalogue =
         serde_json::from_value(v).map_err(|e| CatalogueError::Shape(e.to_string()))?;
     if wire.v != CATALOGUE_VERSION {
