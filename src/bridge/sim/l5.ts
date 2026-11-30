@@ -34,5 +34,12 @@ export function simMedia(_host: SimHost): MediaDomain {
     async generateForChat() {
       throw new Unavailable("media", "generateForChat", "image generation needs the desktop app");
     },
+    async capabilitiesList() {
+      // The preview reaches no model: an honest empty list (L5 section 3.1), never an invented one.
+      return [];
+    },
+    async capabilitiesGet(id: string) {
+      throw new Unavailable("media", "capabilitiesGet", `no model with id '${id}' is reachable in the web preview`);
+    },
   };
 }

@@ -157,6 +157,8 @@ pub fn chat_result(item: &GalleryItem, dims: Option<(u32, u32)>) -> ChatImageRes
 /// `grant_id` (or the only write folder). A provider route needs `consent_id` from
 /// `media_consent_prepare`, exactly like the Media view. `size` (default [`DEFAULT_SIZE`]) is checked
 /// against `media::SIZES` by `media_generate_image`, before any backend is asked.
+/// Data source: the image route's backend reply (base64 bytes only), written into the folder grant
+/// and recorded in `<app data>/media/gallery.json`.
 #[allow(clippy::too_many_arguments)]
 #[tauri::command]
 pub async fn media_generate_for_chat(
