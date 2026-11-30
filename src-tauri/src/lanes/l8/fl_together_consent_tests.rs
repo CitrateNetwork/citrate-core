@@ -120,6 +120,7 @@ fn plain_words_exact_strings() {
             "Model updates can reveal some information about the data they were trained on. Only the signed update leaves this machine.",
             "Your signed update goes to Citrate, which runs this round's coordinator. While Citrate serves it through Cloudflare, Cloudflare carries that connection.",
             "When the round is accepted, its merged result is published and anyone can download it.",
+            "Citrate's coordinator keeps your update sealed and deletes it 30 days after the round closes.",
             "Computer time: Light, 23:00 to 07:00, on mains power only.",
             "Stop at any time from Train together. Stopping removes your consent for this round at once, stops the training and deletes this round's copy of the data. An update already sent cannot be recalled.",
             "Payouts open after the security review.",
@@ -480,4 +481,18 @@ fn the_recipient_is_the_listed_operator() {
     let e =
         apply(&p, &p.consent_hash, &catalogue(), &mut r, false, NOW).expect_err("operator changed");
     assert!(e.contains("changed"), "{e}");
+}
+
+/// SEC6-03 part 2 / SEC6-05: the card says how long the coordinator keeps the update (sealed at
+/// rest, deleted 30 days after the round closes: compute-pool delta_vault, RETENTION_SECS), named
+/// for the listed operator, right after who can download the result.
+#[test]
+fn card_names_the_coordinators_retention_after_publication() {
+    let p = build_plan(&catalogue(), &choice(R1), NOW).expect("plan");
+    let at = |s: &str| p.words.iter().position(|w| w == s);
+    let published = at(PUBLISHED_SENTENCE).expect("published");
+    let kept = at(&retention_sentence("Citrate")).expect("retention words");
+    assert_eq!(kept, published + 1, "{:#?}", p.words);
+    assert!(retention_sentence("Orchard Lab").starts_with("Orchard Lab's coordinator"));
+    assert!(retention_sentence("Citrate").contains("30 days after the round closes"));
 }
