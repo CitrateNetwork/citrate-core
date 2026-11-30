@@ -312,7 +312,12 @@ impl LinkStore {
         // L4-WP08d: a link issued at or before a verified unlink for this group identity is refused.
         // L4-WP08f: so is one at or before the newest evicted tombstone, for an identity with no
         // tombstone and no held link (its tombstone may be the evicted one; fail closed).
-        if refused_by_unlink(&self.unlinked()?, &comms, payload.issued_at_ms, peers.contains_key(&comms)) {
+        if refused_by_unlink(
+            &self.unlinked()?,
+            &comms,
+            payload.issued_at_ms,
+            peers.contains_key(&comms),
+        ) {
             return Ok(false);
         }
         if let Some(have) = peers.get(&comms) {

@@ -231,12 +231,25 @@ fn an_evicted_tombstone_still_refuses_the_old_link() {
     let (a, b, c) = (addr(11), addr(12), addr(13));
     let old_link = payload(1, &a, NOW, false);
     assert_eq!(store.ingest(&a, &old_link, NOW), Ok(true));
-    assert_eq!(store.ingest_unlink(&a, &payload(1, &a, NOW + 10, true), NOW + 10), Ok(true));
+    assert_eq!(
+        store.ingest_unlink(&a, &payload(1, &a, NOW + 10, true), NOW + 10),
+        Ok(true)
+    );
     // Two newer unlinks from other group identities push A's tombstone out of the capped map.
-    assert_eq!(store.ingest_unlink(&b, &payload(2, &b, NOW + 20, true), NOW + 20), Ok(true));
-    assert_eq!(store.ingest_unlink(&c, &payload(3, &c, NOW + 30, true), NOW + 30), Ok(true));
-    let held: HashMap<String, u64> = serde_json::from_slice(&std::fs::read(store.dir.join(UNLINKED_FILE)).unwrap()).unwrap();
-    assert!(!held.contains_key(&canonical_address(&a).unwrap()), "A's tombstone was evicted");
+    assert_eq!(
+        store.ingest_unlink(&b, &payload(2, &b, NOW + 20, true), NOW + 20),
+        Ok(true)
+    );
+    assert_eq!(
+        store.ingest_unlink(&c, &payload(3, &c, NOW + 30, true), NOW + 30),
+        Ok(true)
+    );
+    let held: HashMap<String, u64> =
+        serde_json::from_slice(&std::fs::read(store.dir.join(UNLINKED_FILE)).unwrap()).unwrap();
+    assert!(
+        !held.contains_key(&canonical_address(&a).unwrap()),
+        "A's tombstone was evicted"
+    );
     // The history re-pass offers the old link again: still refused.
     assert_eq!(store.ingest(&a, &old_link, NOW + 40), Ok(false));
     assert_eq!(store.wallet_for(&a), None);
@@ -246,10 +259,22 @@ fn an_evicted_tombstone_still_refuses_the_old_link() {
 fn a_relink_newer_than_the_floor_is_accepted() {
     let store = LinkStore::with_cap(tmp("floor-relink"), 2);
     let (a, b, c) = (addr(11), addr(12), addr(13));
-    assert_eq!(store.ingest_unlink(&a, &payload(1, &a, NOW + 10, true), NOW + 10), Ok(true));
-    assert_eq!(store.ingest_unlink(&b, &payload(2, &b, NOW + 20, true), NOW + 20), Ok(true));
-    assert_eq!(store.ingest_unlink(&c, &payload(3, &c, NOW + 30, true), NOW + 30), Ok(true));
-    assert_eq!(store.ingest(&a, &payload(1, &a, NOW + 50, false), NOW + 50), Ok(true));
+    assert_eq!(
+        store.ingest_unlink(&a, &payload(1, &a, NOW + 10, true), NOW + 10),
+        Ok(true)
+    );
+    assert_eq!(
+        store.ingest_unlink(&b, &payload(2, &b, NOW + 20, true), NOW + 20),
+        Ok(true)
+    );
+    assert_eq!(
+        store.ingest_unlink(&c, &payload(3, &c, NOW + 30, true), NOW + 30),
+        Ok(true)
+    );
+    assert_eq!(
+        store.ingest(&a, &payload(1, &a, NOW + 50, false), NOW + 50),
+        Ok(true)
+    );
     assert!(store.wallet_for(&a).is_some());
 }
 
@@ -263,9 +288,13 @@ fn the_floor_is_not_an_address_and_the_cap_still_holds() {
     for (i, seed) in [11u8, 12, 13, 15].into_iter().enumerate() {
         let x = addr(seed);
         let at = NOW + 10 * (i as u64 + 1);
-        assert_eq!(store.ingest_unlink(&x, &payload(seed, &x, at, true), at), Ok(true));
+        assert_eq!(
+            store.ingest_unlink(&x, &payload(seed, &x, at, true), at),
+            Ok(true)
+        );
     }
-    let raw: HashMap<String, u64> = serde_json::from_slice(&std::fs::read(store.dir.join(UNLINKED_FILE)).unwrap()).unwrap();
+    let raw: HashMap<String, u64> =
+        serde_json::from_slice(&std::fs::read(store.dir.join(UNLINKED_FILE)).unwrap()).unwrap();
     // Addresses are stored canonical (no 0x); the floor is the one key "*".
     let addresses = raw.keys().filter(|k| k.as_str() != "*").count();
     assert_eq!(addresses, 2, "at most cap tombstones");
@@ -275,5 +304,8 @@ fn the_floor_is_not_an_address_and_the_cap_still_holds() {
     // A first-seen link at or before the floor from an address never unlinked is refused (fail
     // closed: only reachable after more than `cap` unlinks on this device).
     let e = addr(16);
-    assert_eq!(store.ingest(&e, &payload(6, &e, NOW + 5, false), NOW + 60), Ok(false));
+    assert_eq!(
+        store.ingest(&e, &payload(6, &e, NOW + 5, false), NOW + 60),
+        Ok(false)
+    );
 }
