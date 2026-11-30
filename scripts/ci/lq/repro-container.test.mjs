@@ -1,0 +1,103 @@
+// @vitest-environment node
+//
+// LQ-WP08j (lead decision 2026-11-30): release node artifacts build inside ONE pinned container
+// (scripts/ci/lq/container/Containerfile), and the C/C++ outputs of the node build (blst, OpenSSL,
+// zlib, RocksDB, ...) must be byte-identical across two build roots on one host AND across two
+// hosts (two GitHub runner images with different system compilers). RED: the pins, and the judge.
+import { describe, expect, it } from "vitest";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import * as C from "./repro-container.mjs";
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const repo = path.resolve(here, "..", "..", "..");
+const recipe = () => fs.readFileSync(path.join(here, "container", "Containerfile"), "utf8");
+
+describe("the container recipe pins everything that compiles", () => {
+  it("the base image by digest, never by tag alone", () => {
+    expect(recipe()).toMatch(/^FROM docker\.io\/library\/ubuntu:24\.04@sha256:[0-9a-f]{64}$/m);
+    expect(recipe().match(/^FROM /gm)).toHaveLength(1);
+  });
+  it("packages from one dated archive snapshot", () => {
+    expect(recipe()).toMatch(/^ARG SNAPSHOT=\d{8}T\d{6}Z$/m);
+    expect(recipe()).toContain("snapshot.ubuntu.com/ubuntu/${SNAPSHOT}");
+    expect(recipe()).toContain("snapshot.ubuntu.com/ubuntu-ports/${SNAPSHOT}");
+    expect(recipe()).not.toMatch(/archive\.ubuntu\.com|ports\.ubuntu\.com/);
+  });
+  it("one pinned clang for all C and C++ (CC, CXX, AR, RANLIB)", () => {
+    expect(recipe()).toMatch(/ENV CC=clang-18 CXX=clang\+\+-18 AR=llvm-ar-18 RANLIB=llvm-ranlib-18/);
+    expect(recipe()).toContain("clang-18 lld-18 llvm-18 libclang-18-dev");
+  });
+  it("rustup-init by version and sha256 per arch, and the release toolchain", () => {
+    const t = recipe();
+    expect(t).toMatch(/^ARG RUSTUP_SHA256_X86_64=[0-9a-f]{64}$/m);
+    expect(t).toMatch(/^ARG RUSTUP_SHA256_AARCH64=[0-9a-f]{64}$/m);
+    expect(t).toContain('sha256sum -c -');
+    const pins = JSON.parse(fs.readFileSync(path.join(repo, "release", "components.json"), "utf8"));
+    expect(/^ARG RUST_TOOLCHAIN=(.+)$/m.exec(t)[1]).toBe(pins.toolchain.rust);
+  });
+});
+
+function tree(files) {
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), "lq-rc-"));
+  for (const [rel, body] of Object.entries(files)) {
+    fs.mkdirSync(path.dirname(path.join(d, rel)), { recursive: true });
+    fs.writeFileSync(path.join(d, rel), body);
+  }
+  return d;
+}
+
+describe("clibs: the C/C++ outputs of a cargo target dir", () => {
+  it("lists every .a and .o a build script wrote (build/<crate>/out/**), with its sha256, sorted", () => {
+    const d = tree({
+      "x86_64-unknown-linux-gnu/release/build/blst-1a2b/out/libblst.a": "blst",
+      "x86_64-unknown-linux-gnu/release/build/openssl-sys-9f/out/openssl-build/install/lib/libcrypto.a": "crypto",
+      "x86_64-unknown-linux-gnu/release/build/libz-sys-77/out/lib/zutil.o": "z",
+      "x86_64-unknown-linux-gnu/release/build/blst-1a2b/output": "log, not an artifact",
+      "x86_64-unknown-linux-gnu/release/deps/libfoo.rlib": "rust, not C",
+    });
+    const l = C.clibs(d);
+    expect(l.map((x) => x.path)).toEqual([
+      "x86_64-unknown-linux-gnu/release/build/blst-1a2b/out/libblst.a",
+      "x86_64-unknown-linux-gnu/release/build/libz-sys-77/out/lib/zutil.o",
+      "x86_64-unknown-linux-gnu/release/build/openssl-sys-9f/out/openssl-build/install/lib/libcrypto.a",
+    ]);
+    expect(l[0].sha256).toMatch(/^[0-9a-f]{64}$/);
+  });
+});
+
+const rec = (who, libs, node) => ({ who, node, clibs: Object.entries(libs).map(([p, s]) => ({ path: p, sha256: s })) });
+
+describe("judge: two roots on each of two hosts", () => {
+  const same = { "b/blst/out/libblst.a": "aa", "b/openssl/out/libcrypto.a": "bb" };
+  it("passes when every C output is identical in every root on every host", () => {
+    const r = C.judge([rec("h1/a", same, "n1"), rec("h1/b", same, "n1"), rec("h2/a", same, "n1"), rec("h2/b", same, "n1")]);
+    expect(r.ok).toBe(true);
+    expect(r.node).toBe("same");
+  });
+  it("fails and names the library when two hosts' compilers give different bytes (TOK1B #549, libblst.a)", () => {
+    const other = { ...same, "b/blst/out/libblst.a": "cc" };
+    const r = C.judge([rec("h1/a", same, "n1"), rec("h1/b", same, "n1"), rec("h2/a", other, "n2"), rec("h2/b", other, "n2")]);
+    expect(r.ok).toBe(false);
+    expect(r.differs.map((x) => x.path)).toEqual(["b/blst/out/libblst.a"]);
+    expect(C.render(r)).toMatch(/libblst\.a .*h1\/a=aa.*h2\/a=cc/);
+  });
+  it("fails when a C output exists in one root and not another", () => {
+    const fewer = { "b/blst/out/libblst.a": "aa" };
+    const r = C.judge([rec("h1/a", same, "n1"), rec("h1/b", fewer, "n1")]);
+    expect(r.ok).toBe(false);
+    expect(r.differs[0]).toMatchObject({ path: "b/openssl/out/libcrypto.a" });
+  });
+  it("reports the node binary separately: a differing binary is the dated exception unless --strict", () => {
+    const r = C.judge([rec("h1/a", same, "n1"), rec("h2/a", same, "n2")]);
+    expect(r.ok).toBe(true);
+    expect(r.node).toBe("differs");
+    expect(C.judge([rec("h1/a", same, "n1"), rec("h2/a", same, "n2")], { strict: true }).ok).toBe(false);
+  });
+  it("refuses fewer than two records, or no C outputs at all (nothing judged is not a pass)", () => {
+    expect(C.judge([rec("h1/a", same, "n1")]).ok).toBe(false);
+    expect(C.judge([rec("h1/a", {}, "n1"), rec("h1/b", {}, "n1")]).ok).toBe(false);
+  });
+});
