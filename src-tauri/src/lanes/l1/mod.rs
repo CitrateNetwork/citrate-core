@@ -9,3 +9,7 @@ pub(crate) mod hooks;
 pub(crate) mod mcp_gateway;
 // L1-WP11: local model endpoints (loopback only, member-confirmed) for agents Core spawns.
 pub(crate) mod local_endpoints;
+// L1-WP18a: the HIC engine gate in front of every Hermes node MCP write tool (owner sign-off).
+pub(crate) mod node_write_gate;
+#[cfg(test)]
+mod node_write_gate_tests;
