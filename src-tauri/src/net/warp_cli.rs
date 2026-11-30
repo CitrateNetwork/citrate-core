@@ -167,7 +167,8 @@ pub(crate) fn probe(cli: Option<&Path>, timeout: Duration) -> WarpClient {
 }
 
 /// Ask this machine's WARP client, read-only. Blocking (up to [`STATUS_TIMEOUT`]): call off the
-/// main thread.
+/// main thread. Tests call [`probe`] with a fake CLI instead, so they never start this machine's.
+#[cfg_attr(test, allow(dead_code))]
 pub(crate) fn detect() -> WarpClient {
     let path_env = std::env::var("PATH").ok();
     let cli = find_cli(&candidate_paths(std::env::consts::OS, path_env.as_deref()));
