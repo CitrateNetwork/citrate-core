@@ -52,3 +52,13 @@ describe("lane agent tool records (L0 seam R1)", () => {
     expect(toolLabel("vision_describe")).toBe("Used vision_describe");
   });
 });
+
+describe("ownership: each lane owns its own tool record file", () => {
+  it("the map gives l<N> its l<N>Tools.ts and keeps index.ts and types.ts with L0", async () => {
+    const fs = await import("node:fs");
+    const path = await import("node:path");
+    const map = fs.readFileSync(path.resolve(process.cwd(), ".agentile/v60-ownership.map"), "utf8");
+    for (let n = 1; n <= 9; n++) expect(map).toMatch(new RegExp(`^l${n} src/agent/lanes/l${n}Tools\\.ts$`, "m"));
+    expect(map).not.toMatch(/^l[1-9]\S* src\/agent\/lanes\/(index|types)\.ts$/m);
+  });
+});
