@@ -111,17 +111,17 @@ fn this_machine_comes_first_then_the_paired_ones() {
     assert_eq!(rows.len(), 3);
     let this = &rows[0];
     assert!(this.this_machine);
-    assert_eq!(this.linked, Linked::LinkedUnderYou);
+    assert_eq!(this.linked, Standing::LinkedUnderYou);
     assert_eq!(this.device_address, Some(addr_of(&seed(0x0a))));
     assert_eq!(this.tailnet_host.as_deref(), Some("studio"));
     let b = &rows[1];
     assert!(!b.this_machine);
-    assert_eq!(b.linked, Linked::LinkedUnderYou);
+    assert_eq!(b.linked, Standing::LinkedUnderYou);
     assert_eq!(b.tailnet_host.as_deref(), Some("linux-box"));
     assert_eq!(b.tailnet_online, Some(true));
     assert_eq!(b.link_security, LinkSecurity::ClassicalE2e);
     let c = &rows[2];
-    assert_eq!(c.linked, Linked::PairedNotLinked);
+    assert_eq!(c.linked, Standing::PairedNotLinked);
     assert_eq!(c.tailnet_host, None);
     assert_eq!(c.tailnet_online, None);
     assert_eq!(c.link_security, LinkSecurity::None);
@@ -139,11 +139,11 @@ fn a_revoked_machine_says_so_and_has_no_secured_link() {
     };
     let roster = [paired("b", "Linux box", "100.101.0.7", Some(dev))];
     let rows = build_machines(&this_machine(None), &roster, &store, &me, &tailnet(true), true);
-    assert_eq!(rows[1].linked, Linked::Revoked);
+    assert_eq!(rows[1].linked, Standing::Revoked);
     assert_eq!(rows[1].tailnet_host, None, "a revoked machine is not matched");
     assert_eq!(rows[1].link_security, LinkSecurity::None);
     // This machine without a device key is not linked and shows no address.
-    assert_eq!(rows[0].linked, Linked::PairedNotLinked);
+    assert_eq!(rows[0].linked, Standing::PairedNotLinked);
     assert_eq!(rows[0].device_address, None);
 }
 

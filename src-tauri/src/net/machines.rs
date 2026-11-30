@@ -24,7 +24,7 @@ use crate::fleet_tailscale::TailscaleReport;
 /// How a machine stands with this member.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
-pub(crate) enum Linked {
+pub(crate) enum Standing {
     /// Its DeviceLink is active under this member.
     LinkedUnderYou,
     /// Paired, but no active link under this member.
@@ -43,7 +43,7 @@ pub(crate) struct MachineView {
     pub tier: Option<String>,
     pub this_machine: bool,
     pub device_address: Option<String>,
-    pub linked: Linked,
+    pub linked: Standing,
     pub tailnet_host: Option<String>,
     pub tailnet_online: Option<bool>,
     pub last_seen: Option<u64>,
@@ -61,11 +61,11 @@ pub(crate) struct ThisMachine {
     pub device_address: Option<String>,
 }
 
-fn linked_state(store: &DeviceLinkStore, member: &str, device: Option<&str>) -> Linked {
+fn linked_state(store: &DeviceLinkStore, member: &str, device: Option<&str>) -> Standing {
     match device {
-        Some(d) if store.is_revoked(member, d) => Linked::Revoked,
-        Some(d) if store.active_link(member, d).is_some() => Linked::LinkedUnderYou,
-        _ => Linked::PairedNotLinked,
+        Some(d) if store.is_revoked(member, d) => Standing::Revoked,
+        Some(d) if store.active_link(member, d).is_some() => Standing::LinkedUnderYou,
+        _ => Standing::PairedNotLinked,
     }
 }
 
@@ -89,7 +89,7 @@ pub(crate) fn build_machines(
         device_address: this
             .device_address
             .clone()
-            .filter(|_| this_linked == Linked::LinkedUnderYou),
+            .filter(|_| this_linked == Standing::LinkedUnderYou),
         linked: this_linked,
         tailnet_host: ts.self_host.clone(),
         tailnet_online: None,
@@ -100,7 +100,7 @@ pub(crate) fn build_machines(
         let found = matches.linked.iter().find(|l| l.fleet_id == d.id);
         let linked = linked_state(store, member, d.device_address.as_deref());
         let link_security = match found {
-            Some(_) if mesh_on && linked == Linked::LinkedUnderYou => {
+            Some(_) if mesh_on && linked == Standing::LinkedUnderYou => {
                 classify(LinkKind::TailnetOwn, &PqState::Missing)
             }
             _ => LinkSecurity::None,
