@@ -43,8 +43,10 @@ macro_rules! v60_commands_l7 {
             cluster_mesh::cluster_mesh_status,
             cluster_mesh::cluster_mesh_set_enabled,
             // L7 section 3.1: this machine's network now (read-only); `net://status-changed`
-            // carries the same shape when it changes.
+            // names the fields that changed.
             fleet::net::status::net_status,
+            // L7-WP04: which programs and ports the firewall must let in (read-only probe).
+            fleet::net::firewall::net_firewall_hints,
             // L7-WP08c: "Your machines" (read-only).
             fleet::net::machines::net_machines,
             // L7-WP08f: the one next step to link a second machine (read-only).

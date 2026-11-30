@@ -42,6 +42,7 @@ commands.allow = [
   "cluster_mesh_status",
   "cluster_mesh_set_enabled",
   "net_status",
+  "net_firewall_hints",
   "net_machines",
   "net_link_checklist",
 ]
