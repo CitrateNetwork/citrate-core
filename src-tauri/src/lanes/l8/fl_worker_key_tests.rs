@@ -215,8 +215,12 @@ fn worker_key_never_reaches_webview() {
     .expect("json");
     let jr = serde_json::to_string(&signed_join(&s, 1, "studio").expect("join")).expect("json");
     let dbg = format!("{key:?}");
-    for out in [&st, &br, &jr, &dbg] {
-        assert!(!out.contains(&secret_hex), "secret leaked in {out}");
+    // The failure message names the output by index only, so a failing run never prints the key.
+    for (i, out) in [&st, &br, &jr, &dbg].iter().enumerate() {
+        assert!(
+            !out.contains(&secret_hex),
+            "the secret appears in output {i}"
+        );
     }
     assert!(st.contains("\"address\"") && st.contains("\"createdAt\""));
 }
@@ -226,7 +230,10 @@ fn worker_key_absent_from_recovery_kit() {
     // The key that seals the worker key, and the worker key itself, are not kit keys.
     for spec in crate::recovery_kit::DEVICE_KEYS {
         assert_ne!(spec.account, crate::fl_work::KEY_ACCOUNT);
-        assert!(!spec.account.contains("worker"), "{}", spec.account);
+        assert!(
+            !spec.account.contains("worker"),
+            "a recovery kit account names the worker key"
+        );
     }
 }
 
