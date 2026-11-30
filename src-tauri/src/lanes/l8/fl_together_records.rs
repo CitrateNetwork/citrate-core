@@ -32,6 +32,10 @@ use crate::lanes::l8::fl_together_consent::{DataChoice, Records, Step, TogetherP
 pub const NO_WORKER_RUNS: &str =
     "the training worker is not part of this build, so no worker was running for this round";
 
+/// SEC6-04: the file, next to the conversations switch, that remembers a Train together join
+/// turned recording on (and for which rounds), so Stop can turn it back off after a restart.
+pub const RECORDING_FLAG_FILE: &str = "fl-together-recording.json";
+
 /// The stores one apply or withdraw changes, and what it needs to take its own writes back.
 pub struct AppRecords<'a> {
     pub fl: &'a FlRounds,
