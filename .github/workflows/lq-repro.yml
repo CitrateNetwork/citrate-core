@@ -10,9 +10,10 @@
 # earliest nondeterministic input (an rlib, a build-script output) instead of only the binary.
 #
 # Verdicts (scripts/ci/lq/repro.mjs judge):
-#   pull_request: each result must equal scripts/ci/lq/repro-expect.json, what main gives today. A
-#     component that stops reproducing fails; one that starts reproducing fails until its line says
-#     "same" (a ratchet; it never goes back).
+#   pull_request: each result must equal the head's scripts/ci/lq/repro-expect.json, and every line
+#     that is "same" on the base must still be "same" on the head (the ratchet never goes back; the
+#     base's copy of repro.mjs judges once it exists there). A component that stops reproducing
+#     fails; one that starts reproducing fails until its line says "same".
 #   schedule, workflow_dispatch (strict defaults to true): "same" for every component, whatever the
 #     file says. Today's main is RED here (citrate-node: vendored OpenSSL embeds the build time and
 #     halo2curves 0.9.0 codegen is nondeterministic; the sidecars embed their build root).
@@ -69,7 +70,7 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update
-          sudo apt-get install -y libssl-dev pkg-config clang libclang-dev cmake protobuf-compiler
+          sudo apt-get install -y libssl-dev pkg-config clang libclang-dev cmake protobuf-compiler libdbus-1-dev
 
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
         with:
@@ -137,6 +138,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
+          fetch-depth: 0
           persist-credentials: false
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
@@ -146,9 +148,24 @@ jobs:
         env:
           EVENT: ${{ github.event_name }}
           STRICT_IN: ${{ github.event.inputs.strict }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           set -euo pipefail
           cat results/*/result-*.txt > all.txt || { echo "::error::no build produced a result"; exit 1; }
-          strict=()
-          if [ "$EVENT" = schedule ] || { [ "$EVENT" = workflow_dispatch ] && [ "$STRICT_IN" != false ]; }; then strict=(--strict); fi
-          node scripts/ci/lq/repro.mjs judge --expect scripts/ci/lq/repro-expect.json --target x86_64-unknown-linux-gnu --results all.txt ${strict[@]+"${strict[@]}"} | tee -a "$GITHUB_STEP_SUMMARY"
+          judge=scripts/ci/lq/repro.mjs
+          extra=()
+          if [ "$EVENT" = schedule ] || { [ "$EVENT" = workflow_dispatch ] && [ "$STRICT_IN" != false ]; }; then extra=(--strict); fi
+          if [ "$EVENT" = pull_request ]; then
+            [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::no base sha"; exit 1; }
+            mkdir -p base
+            # The base's rules judge the head once they exist there (until then the head's copy runs).
+            if git cat-file -e "$BASE_SHA:scripts/ci/lq/repro.mjs" 2>/dev/null; then
+              git show "$BASE_SHA:scripts/ci/lq/repro.mjs" > base/repro.mjs; judge=base/repro.mjs
+            fi
+            if git cat-file -e "$BASE_SHA:scripts/ci/lq/repro-expect.json" 2>/dev/null; then
+              git show "$BASE_SHA:scripts/ci/lq/repro-expect.json" > base/repro-expect.json
+              extra+=(--base-expect base/repro-expect.json)
+            fi
+          fi
+          node "$judge" judge --expect scripts/ci/lq/repro-expect.json --target x86_64-unknown-linux-gnu --results all.txt ${extra[@]+"${extra[@]}"} | tee -a "$GITHUB_STEP_SUMMARY"
+          exit "${PIPESTATUS[0]}"

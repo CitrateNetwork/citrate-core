@@ -9,7 +9,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { compare, crossHost, judge, readResults } from "./repro.mjs";
+import { compare, crossHost, judge, loosened, readResults } from "./repro.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const CLI = path.join(here, "repro.mjs");
@@ -109,6 +109,29 @@ describe("judge: results against the committed expectations (a ratchet)", () => 
     expect(() => readResults(`citrate-node differs ${SHA("a")}`)).toThrow(/is not/);
     expect(() => readResults(`x same ${SHA("a")} ${SHA("a")}\nx same ${SHA("a")} ${SHA("a")}`)).toThrow(/twice/);
     expect(() => readResults("\n")).toThrow(/no component/);
+  });
+
+  it("a PR cannot loosen the ratchet: same on the base must stay same on the head (review of #1333)", () => {
+    const head = (v) => ({ version: 1, targets: { [T]: v } });
+    expect(loosened(doc, head({ "citrate-node": "differs", "hermes-sidecar": "same" }))).toEqual([]);
+    expect(loosened(doc, head({ "citrate-node": "same", "hermes-sidecar": "same" }))).toEqual([]);
+    expect(loosened(doc, head({ "citrate-node": "differs", "hermes-sidecar": "differs" }))).toEqual([
+      expect.stringMatching(/^hermes-sidecar: expectation on x86_64-unknown-linux-gnu moved from "same" to "differs"/),
+    ]);
+    expect(loosened(doc, head({ "citrate-node": "differs" }))).toEqual([expect.stringMatching(/^hermes-sidecar: .* to missing/)]);
+    expect(loosened(doc, { version: 1, targets: {} })).toHaveLength(1);
+  });
+
+  it("CLI judge with --base-expect fails a loosened head even when the results match it", () => {
+    const d = tmp();
+    fs.writeFileSync(path.join(d, "base.json"), JSON.stringify(doc));
+    fs.writeFileSync(path.join(d, "head.json"), JSON.stringify({ version: 1, targets: { [T]: { "citrate-node": "differs", "hermes-sidecar": "differs" } } }));
+    fs.writeFileSync(path.join(d, "r.txt"), `citrate-node differs ${SHA("a")} ${SHA("b")}\nhermes-sidecar differs ${SHA("c")} ${SHA("d")}\n`);
+    const args = [CLI, "judge", "--expect", path.join(d, "head.json"), "--target", T, "--results", path.join(d, "r.txt")];
+    expect(spawnSync(process.execPath, args, { encoding: "utf8" }).status).toBe(0);
+    const r = spawnSync(process.execPath, [...args, "--base-expect", path.join(d, "base.json")], { encoding: "utf8" });
+    expect(r.status).toBe(1);
+    expect(r.stdout).toMatch(/FAIL hermes-sidecar: expectation .* moved from "same"/);
   });
 
   it("the committed expectation file is valid for the x86_64 Linux job", () => {

@@ -7,12 +7,13 @@
 //       Two kept cargo target dirs of the same build: print every artifact that differs (rlibs,
 //       build-script outputs, the final binaries), oldest first, so the first line is the earliest
 //       nondeterministic input. Exit 0 when nothing differs, 1 otherwise.
-//   repro.mjs judge --expect <file> --target <triple> --results <file> [--strict]
+//   repro.mjs judge --expect <file> --target <triple> --results <file> [--base-expect <file>] [--strict]
 //       <results>: one line per component, "<id> same|differs <sha256 A> <sha256 B>". Each result
 //       must equal the expectation in <file> for <triple> ("same" or "differs"). A component that
-//       became reproducible fails too, until its expectation says "same" (a ratchet: an
-//       expectation only moves from "differs" to "same"). --strict ignores the file and requires
-//       "same" for every component (the nightly and release runs).
+//       became reproducible fails too, until its expectation says "same". --base-expect is the
+//       default branch's copy (a pull_request run): every (target, component) that is "same"
+//       there must still be "same" in <file>, so a PR can never loosen the ratchet it is judged
+//       by. --strict ignores the file and requires "same" for every component (nightly, dispatch).
 //   repro.mjs cross-host <PROVENANCE file>...
 //       Records in the sidecar-pins PROVENANCE format ("<target>  <id>  <repo>@<rev>  ...
 //       sha256=<hex> ... runner=<where>"), from any number of hosts and runners. Fails when one
@@ -97,6 +98,19 @@ export function judge(expectDoc, target, results, strict = false) {
   return problems;
 }
 
+/** Base -> head: an expectation only moves from "differs" to "same"; a "same" never goes away. */
+export function loosened(baseDoc, headDoc) {
+  const out = [];
+  for (const [t, rows] of Object.entries(baseDoc?.targets ?? {})) {
+    for (const [id, v] of Object.entries(rows ?? {})) {
+      if (v !== "same") continue;
+      const now = headDoc?.targets?.[t]?.[id];
+      if (now !== "same") out.push(`${id}: expectation on ${t} moved from "same" to ${now === undefined ? "missing" : JSON.stringify(now)} (the ratchet never goes back)`);
+    }
+  }
+  return out;
+}
+
 export function crossHost(texts) {
   const groups = new Map();
   for (const { name, text } of texts) {
@@ -135,16 +149,17 @@ function main(argv) {
     return d.length ? 1 : 0;
   }
   if (cmd === "judge") {
-    const o = {}; const flags = ["--expect", "--target", "--results"];
+    const o = {}; const flags = ["--expect", "--target", "--results", "--base-expect"];
     for (let i = 0; i < rest.length; i++) {
       if (rest[i] === "--strict") { o.strict = true; continue; }
       if (!flags.includes(rest[i]) || i + 1 >= rest.length) throw new UsageError(`unknown or incomplete option ${rest[i]}`);
-      o[rest[i].slice(2)] = rest[++i];
+      o[{ "--base-expect": "baseExpect" }[rest[i]] ?? rest[i].slice(2)] = rest[++i];
     }
-    if (!o.target || !o.results || (!o.strict && !o.expect)) throw new UsageError("judge --expect <file> --target <triple> --results <file> [--strict]");
+    if (!o.target || !o.results || (!o.strict && !o.expect)) throw new UsageError("judge --expect <file> --target <triple> --results <file> [--base-expect <file>] [--strict]");
     const results = readResults(fs.readFileSync(o.results, "utf8"));
     const doc = o.strict ? null : JSON.parse(fs.readFileSync(o.expect, "utf8"));
     const problems = judge(doc, o.target, results, o.strict);
+    if (o.baseExpect) problems.push(...loosened(JSON.parse(fs.readFileSync(o.baseExpect, "utf8")), JSON.parse(fs.readFileSync(o.expect, "utf8"))));
     for (const p of problems) console.log(`FAIL ${p}`);
     console.log(problems.length ? `${problems.length} problem(s)` : `ok: ${Object.keys(results).length} component(s) as expected on ${o.target}`);
     return problems.length ? 1 : 0;
