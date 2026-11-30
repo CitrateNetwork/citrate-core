@@ -82,6 +82,12 @@ pub const MAX_LABEL_LEN: usize = 64;
 /// Most address hints a link carries.
 pub const MAX_HINTS: usize = 6;
 
+/// L7-WP12: the link format. v2 adds the pairing secret `k`; a v1 link (no secret) is refused as
+/// malformed, which is also what a v1 machine can no longer pair with (`UpdateRequired`).
+pub const CLAIM_VERSION: u8 = 2;
+/// Domain separation for the per-link pairing secret.
+const LINK_SECRET_DOMAIN: &[u8] = b"citrate/fleet-pair-secret/v2\0";
+
 /// Domain separation for the pairing signature.
 const DOMAIN: &[u8] = b"citrate/fleet-pair/v1\0";
 
@@ -89,7 +95,7 @@ const DOMAIN: &[u8] = b"citrate/fleet-pair/v1\0";
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum PairError {
-    /// Not a v1 pairing link, or a field is out of bounds.
+    /// Not a pairing link of this version (L7-WP12: v2), or a field is out of bounds.
     Malformed,
     /// The signature does not match the claim.
     BadSignature,
@@ -150,10 +156,14 @@ impl std::fmt::Display for PairError {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PairClaim {
-    /// Format version (1).
+    /// Format version ([`CLAIM_VERSION`]).
     pub v: u8,
     /// 16 random bytes, hex. The single-use handle.
     pub nonce: String,
+    /// L7-WP12: the link's 32-byte pairing secret, hex ([`PairIssuer::link_secret`]). It travels
+    /// only inside the link (out of band) and never on the pairing connection; both sides bind
+    /// it into the pairing session (`net::pq_pair`).
+    pub k: String,
     /// The issuer's pairing public key, hex (32 bytes).
     pub issuer_pub: String,
     /// The issuing device's label, as the member named it.
@@ -208,9 +218,11 @@ fn hints_ok(hints: &[String]) -> bool {
 
 /// Shape checks on a decoded claim (independent of signature and clock).
 fn claim_shape_ok(c: &PairClaim) -> bool {
-    c.v == 1
+    c.v == CLAIM_VERSION
         && c.nonce.len() == 32
         && hex::decode(&c.nonce).is_ok()
+        && c.k.len() == 64
+        && hex::decode(&c.k).is_ok()
         && c.issuer_pub.len() == 64
         && label_ok(&c.issuer_label)
         && c.issuer_tier
@@ -596,9 +608,12 @@ impl PairIssuer {
         }
         let mut nonce = [0u8; 16];
         rand::rngs::OsRng.fill_bytes(&mut nonce);
+        let nonce = hex::encode(nonce);
+        let k = hex::encode(&self.link_secret(&nonce)[..]);
         let claim = PairClaim {
-            v: 1,
-            nonce: hex::encode(nonce),
+            v: CLAIM_VERSION,
+            nonce,
+            k,
             issuer_pub: self.public_hex(),
             issuer_label: label.trim().to_string(),
             issuer_tier: tier.map(str::to_string),
@@ -629,6 +644,34 @@ impl PairIssuer {
     /// Sign the join reply for a redeemed token (see [`reply_bytes`]), hex.
     pub fn sign_reply(&self, bytes: &[u8]) -> String {
         hex::encode(self.key.sign(bytes).to_bytes())
+    }
+
+    /// L7-WP12: the 32-byte pairing secret of the link with `nonce`: SHA-256 over a domain and
+    /// this key's Ed25519 signature of that domain and the nonce. Ed25519 signing is
+    /// deterministic, so the issuer derives the same secret again for a hello (and after a
+    /// restart) with no new state in the ledger, and nobody without the pairing key can.
+    pub fn link_secret(&self, nonce: &str) -> Zeroizing<[u8; 32]> {
+        use sha2::Digest as _;
+        let mut msg = LINK_SECRET_DOMAIN.to_vec();
+        msg.extend_from_slice(nonce.as_bytes());
+        let sig = Zeroizing::new(self.key.sign(&msg).to_bytes());
+        let mut h = sha2::Sha256::new();
+        h.update(LINK_SECRET_DOMAIN);
+        h.update(&sig[..]);
+        Zeroizing::new(h.finalize().into())
+    }
+
+    /// L7-WP12: whether a hello for `nonce` gets a session: only for a link of this issuer that
+    /// is open now. Changes nothing (the redeem inside the session decides).
+    pub fn check_open(&self, nonce: &str, now: u64) -> Result<(), PairError> {
+        if self.used.contains_key(nonce) {
+            return Err(PairError::AlreadyUsed);
+        }
+        match self.outstanding.get(nonce) {
+            Some(exp) if *exp > now => Ok(()),
+            Some(_) => Err(PairError::Expired),
+            None => Err(PairError::UnknownToken),
+        }
     }
 
     /// L7-WP12: sign a pairing session transcript (see `net::pq_pair`).

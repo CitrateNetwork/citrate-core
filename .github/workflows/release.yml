@@ -523,7 +523,8 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
       # Dry run: the same bundle, unsigned and without updater artifacts (so no updater key is
-      # needed). Nothing leaves the runner; the summary records what was built.
+      # needed). The summary records what was built. The unsigned DMG leaves the runner only as the
+      # input of the unsigned smoke below (LQ-WP15, lead 2026-11-30), under a name that says unsigned.
       - name: Build the bundle unsigned (dry run)
         if: ${{ env.DRY_RUN == 'true' }}
         run: |
@@ -547,6 +548,12 @@ jobs:
             (cd "$B/macos"/*.app/Contents/MacOS && shasum -a 256 ./*)
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+          V="$(node -p 'require("./src-tauri/tauri.conf.json").version')"
+          dmg=( "$B"/dmg/*_"$V"_aarch64.dmg )
+          [ "${#dmg[@]}" = 1 ] && [ -f "${dmg[0]}" ] || { echo "::error::expected one $V DMG under $B/dmg"; ls -R "$B" | head -40; exit 1; }
+          mkdir -p out-unsigned
+          cp "${dmg[0]}" "out-unsigned/Citrate-Core_${V}_aarch64.dmg"
+          (cd out-unsigned && shasum -a 256 "Citrate-Core_${V}_aarch64.dmg" > SHA256SUMS-macos)
 
       # HUP-S11.0 size gate: manual dispatch with size_gate only (see release/README.md), and every
       # dry run (it only reads the bundle dir). Exit 1 (over budget) fails the job before the
@@ -554,6 +561,17 @@ jobs:
       - name: Size gate (manual, size_gate input or dry run)
         if: ${{ env.DRY_RUN == 'true' || (github.event_name == 'workflow_dispatch' && inputs.size_gate) }}
         run: node scripts/size-budget.mjs --bundle-dir target/aarch64-apple-darwin/release/bundle --arch aarch64 --markdown "$GITHUB_STEP_SUMMARY"
+
+      # Dry run: the unsigned DMG for acceptance-macos-smoke, after the size gate. Kept 1 day; the
+      # name says unsigned, and it is never published or handed to the signed acceptance.
+      - name: Upload the unsigned DMG for the smoke (dry run)
+        if: ${{ env.DRY_RUN == 'true' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: citrate-core-macos-arm64-unsigned-${{ env.TAG }}
+          path: out-unsigned
+          if-no-files-found: error
+          retention-days: 1
 
       # Release run: the files the ceremony publishes (053-UPDATER section 3), never a GitHub
       # release. Kept 2 days; any logged-in GitHub user can download a public repository's
@@ -912,3 +930,36 @@ jobs:
     uses: ./.github/workflows/linux-native-acceptance.yml
     with:
       packages_artifact: citrate-core-linux-aarch64-${{ github.event.inputs.tag || github.ref_name }}
+
+  # ── LQ-WP15 (2026-11-30): macos-acceptance on the DMG this run signed (full mode: Developer ID,
+  #    Gatekeeper, staple, launch, sidecars, quit, on a fresh GitHub-hosted macOS runner marked as a
+  #    test machine). Never in a dry run: that DMG is unsigned (it goes to acceptance-macos-smoke
+  #    below, under its -unsigned- name), and full mode refuses an unsigned app. Reads the artifact
+  #    only: no environment, no secret.
+  acceptance-macos:
+    name: packaged acceptance (macOS arm64, this run's signed DMG)
+    needs: release-macos-arm
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.dry_run != true }}
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/macos-acceptance.yml
+    with:
+      dmg_artifact: citrate-core-macos-arm64-${{ github.event.inputs.tag || github.ref_name }}
+
+  # ── LQ-WP15 macOS UNSIGNED SMOKE (lead decision 2026-11-30): a dry run's unsigned DMG through
+  #    macos-acceptance's --unsigned-smoke (launch, node RPC, sidecars, restart, quit, reap,
+  #    uninstall; no Developer ID, Gatekeeper or notarization check). Dry runs only: no environment,
+  #    no secret, read-only. NOT the release check and never G1 evidence; acceptance-macos (the
+  #    signed full run above) stays the release gate.
+  acceptance-macos-smoke:
+    name: macOS UNSIGNED SMOKE (dry run; not the release check)
+    needs: release-macos-arm
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run == true }}
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/macos-acceptance.yml
+    with:
+      dmg_artifact: citrate-core-macos-arm64-unsigned-${{ github.event.inputs.tag || github.ref_name }}
+      unsigned_smoke: true

@@ -50,6 +50,23 @@ describe("arguments", () => {
     }
     expect(() => H.parseArgs(["--dmg", "x", "--sha256", SHA, "--quit-method", "term"])).toThrow(/unknown/);
   });
+  it("--unsigned-smoke (LQ-WP15, lead 2026-11-30) is full mode only, never with a team id or the self-test", () => {
+    const o = H.parseArgs(["--dmg", "x", "--sha256", SHA, "--mode", "full", "--unsigned-smoke"]);
+    expect(o.unsignedSmoke).toBe(true);
+    // The real app: its own quit (Cmd-Q equivalent), node RPC and the node as the required sidecar.
+    expect(o.quitMethod).toBe("apple-event");
+    expect(o.rpc).toBe(true);
+    expect(o.required).toEqual(["citrate"]);
+    expect(() => H.parseArgs(["--dmg", "x", "--sha256", SHA, "--unsigned-smoke"])).toThrow(/needs --mode full/);
+    expect(() => H.parseArgs(["--dmg", "x", "--sha256", SHA, "--mode", "verify", "--unsigned-smoke"])).toThrow(/needs --mode full/);
+    expect(() => H.parseArgs(["--dmg", "x", "--sha256", SHA, "--mode", "full", "--unsigned-smoke", "--team-id", "ABCDE12345"])).toThrow(/no --team-id/);
+    expect(() => H.parseArgs(["--self-test", "--mode", "full", "--unsigned-smoke"])).toThrow(/real DMG/);
+  });
+  it("an unsigned smoke is never a pass and never G1 evidence, even when every check passes", () => {
+    const all = H.REQUIRED.full.map((id) => ({ id, status: "pass" }));
+    expect(H.computeOverall(all, { mode: "full", unsignedSmoke: true })).toBe("pass-unsigned-smoke");
+    expect(H.isG1Evidence({ mode: "full", unsigned_smoke: true, overall: "pass" })).toBe(false);
+  });
   it("rejects unknown flags and flags without values", () => {
     expect(() => H.parseArgs(["--dmg", "x", "--sha256", SHA, "--yolo"])).toThrow(/unknown/);
     expect(() => H.parseArgs(["--dmg", "--sha256", SHA])).toThrow(/needs a value/);
@@ -370,6 +387,21 @@ describe("bundle spec from the release pins", () => {
     expect(noPin.rows[1].why).toMatch(/not in --pinned-dir/);
     expect(H.evaluateSidecarDigests(sc, pinned, new Map([["citrate", new Error("no code signature")], ["ipfs", "d2"]])).status).toBe("fail");
     expect(H.evaluateSidecarDigests([], pinned, new Map()).status).toBe("error");
+  });
+  it("marks a row as a digest mismatch only when both digests were read and differ (the smoke reports those)", () => {
+    const sc = [{ id: "citrate-node", bin: "citrate", sha256: "1".repeat(64) }, { id: "kubo", bin: "ipfs", sha256: "2".repeat(64) }];
+    const pinned = new Map([["1".repeat(64), "d1"], ["2".repeat(64), "d2"]]);
+    const swapped = H.evaluateSidecarDigests(sc, pinned, new Map([["citrate", "d2"], ["ipfs", "d2"]]));
+    expect(swapped.rows.map(H.isDigestMismatch)).toEqual([true, false]);
+    expect(H.evaluateSidecarDigests(sc, pinned, new Map([["citrate", "d1"]])).rows.map(H.isDigestMismatch)).toEqual([false, false]);
+    expect(H.evaluateSidecarDigests(sc, pinned, new Map([["citrate", new Error("x")], ["ipfs", "d2"]])).rows.map(H.isDigestMismatch)).toEqual([false, false]);
+    expect(H.evaluateSidecarDigests(sc, new Map(), new Map([["citrate", "d1"], ["ipfs", "d2"]])).rows.map(H.isDigestMismatch)).toEqual([false, false]);
+  });
+  it("tripwire: only a real-DMG smoke reports a digest mismatch, and only when every bad row is one", () => {
+    const src = read(path.join(here, "macos-acceptance.mjs"));
+    // Not the self-test: its tampered-sidecar case must keep failing sidecar.digests.
+    expect(src).toContain("const reportOnly = o.unsignedSmoke && !o.selfTest && bad.length > 0 && bad.every(isDigestMismatch);");
+    expect(H.SELF_TEST_MODES.find((m) => m.mode === "tampered-sidecar").expectFail).toEqual(["sidecar.digests"]);
   });
 });
 
