@@ -935,7 +935,10 @@ describe("workflow wiring (tripwires)", () => {
   const wf = fs.readFileSync(path.join(repo, ".github/workflows/lq-compare.yml"), "utf8");
   it("lq-ratchet.yml calls lq-compare as job `lq` after both measure jobs, even when they fail, on every PR, merge group and push to main", () => {
     const job = lr.slice(lr.indexOf("\n  lq:"));
-    expect(job).toMatch(/uses: \.\/\.github\/workflows\/lq-compare\.yml/);
+    // OPS 2026-11-29: a local `./` reference resolves at the PR's merge ref even when the caller is a
+    // ruleset-required workflow pinned to main, so the PR's copy would judge. The judge is main's.
+    expect(job).toMatch(/uses: CitrateNetwork\/citrate-core\/\.github\/workflows\/lq-compare\.yml@main\n/);
+    expect(lr).not.toMatch(/uses: \.\/\.github\/workflows\/lq-compare\.yml/);
     expect(job).toMatch(/needs: \[cargo-test, vitest-json\]/);
     expect(job).toMatch(/if: \$\{\{ !cancelled\(\) \}\}/);
     expect(lr).toMatch(/cargo test --workspace --locked --offline --no-fail-fast 2>&1 \| tee "\$RUNNER_TEMP\/cargo-test\.log"/);

@@ -62,8 +62,8 @@ impl Wait {
     }
 }
 
-/// The terms for preset `level`, keeping the member's floor and data classes.
-pub fn preset(level: ShareLevel, floor: &str, data_classes: Vec<String>) -> WorkerTerms {
+/// The terms for preset `level`, keeping the member's floor (none when not set) and data classes.
+pub fn preset(level: ShareLevel, floor: Option<&str>, data_classes: Vec<String>) -> WorkerTerms {
     let any = || Hours::Any("any".into());
     let (hours, idle_only, max_hours_per_day) = match level {
         ShareLevel::Light => (
@@ -78,7 +78,7 @@ pub fn preset(level: ShareLevel, floor: &str, data_classes: Vec<String>) -> Work
         ShareLevel::Full => (any(), false, None),
     };
     WorkerTerms {
-        floor_salt_per_unit: floor.into(),
+        floor_salt_per_unit: floor.map(Into::into),
         hours,
         weekdays_only: false,
         mains_only: true,

@@ -18,6 +18,8 @@ commands.allow = [
   "model_catalog_inspect",
   "model_delete_states",
   "model_delete",
+  "model_companion_status",
+  "model_companion_download",
   "models_registry_list",
   "models_registry_register",
   "media_options",

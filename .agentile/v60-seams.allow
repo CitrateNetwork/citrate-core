@@ -176,6 +176,11 @@ pr-1015 src-tauri/licenses/THIRD-PARTY-NOTICES.txt
 pr-1015 src-tauri/src/fl_collect_tests.rs
 pr-1086 src-tauri/src/fork_dry_run_tests.rs
 
+# PR #1168 (chore/gitleaks-l5-wp04-fixture, a branch with no lane): one fingerprint line in
+# .gitleaksignore for core#1093's licence-sheet test fixture (1297d4e1, a 00..ff hex sheet id).
+# Keyed to this PR number, so it grants nothing later.
+pr-1168 .gitleaksignore
+
 
 # L0-WP08a lift of L3-WP09 (four places and the Settings gear; reference diff #1035), as the seam
 # #1012 (L0-WP01m) set out (lanes/L0_INTEGRATION_SEAMS.md 5, L0-WP08 step 4: places.ts and
@@ -207,3 +212,16 @@ l0-wp08a src/fl/groupRoundCardsFlagOff.test.tsx
 l0-wp08a src/fl/__snapshots__/groupRoundCardsFlagOff.test.tsx.snap
 l0-wp08a src/surfaces/connectionsAddServer.test.tsx
 l0-wp08a src/surfaces/connectionsProviderLink.test.tsx
+
+# L0-WP07g per-lane launch hooks (lanes/L0_INTEGRATION_SEAMS.md 3.4, L0-WP07; seam for L1-WP08): L0 creates
+# each lane's empty registration point src/shell/launch/l<N>.ts (the map gives them to their lanes in the
+# same PR, and seeds create:l0 for later). Each file is a comment and `export {};`.
+l0-wp07g src/shell/launch/l1.ts
+l0-wp07g src/shell/launch/l2.ts
+l0-wp07g src/shell/launch/l3.ts
+l0-wp07g src/shell/launch/l4.ts
+l0-wp07g src/shell/launch/l5.ts
+l0-wp07g src/shell/launch/l6.ts
+l0-wp07g src/shell/launch/l7.ts
+l0-wp07g src/shell/launch/l8.ts
+l0-wp07g src/shell/launch/l9.ts

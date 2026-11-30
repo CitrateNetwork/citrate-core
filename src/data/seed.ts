@@ -135,19 +135,6 @@ export const GRAPH = {
   ],
 };
 
-// CX-S7.2 — the first-run coach leads a non-technical user "in a Group with a model running"
-// (gS-ia): they finished onboarding with a model (S6.5), so the coach now leads them to Groups.
-// A step may carry an optional `cta` that navigates to a surface (store.go(route)).
-export type CoachStep = { id: string; title: string; body: string; cta?: { label: string; route: string } };
-export const COACH_STEPS: CoachStep[] = [
-  // C1-V V1: the coach describes only what runs today. Finality is not running on 40204, and a
-  // node that is not producing blocks does not earn (UI truth contract rule 3, §5.5).
-  { id: 'earn', title: 'The vitals strip names its sources', body: 'Height, peers, the active validator set and your stake are read from your node or the public RPC, and each tile says which. A tile with no reading shows \u2014 and says why.' },
-  { id: 'groups', title: 'Start a Group — you already have a model running', body: 'Your Groups are private and end-to-end encrypted. Create one to message people 1:1 or together, share files across a private mesh, and put your running model to work with the people you trust.', cta: { label: 'Open your Groups', route: 'groups' } },
-  { id: 'chat', title: 'The agent is grounded in your machine', body: 'It reads your memory graph and local chain state. Anything it wants to write comes back to you for approval — every time.' },
-  { id: 'commissary', title: 'The Commissary is your tier\u2019s store-room', body: 'Apps, SDKs, docs, and services. Locked cards name the one action that unlocks them. Downloads are signed and checksum-verified.' },
-];
-
 export function makeAddr(seed: string) {
   let h = 2166136261;
   for (const ch of seed) { h = Math.imul(h ^ ch.charCodeAt(0), 16777619); }
