@@ -473,7 +473,10 @@ export function tickPatch(
     // the TAURI path settles via pollGrant (the on-chain attributedStake + SBT +
     // entitlement); the web-dev SIM path settles via pollGrantSim (the honest
     // sim grantStatus derived from the persona/AppState) — never a blind timer.
-    u.s5n = Math.min(32000, s.s5n + 6800);
+    // The count runs toward the registry minimum as READ (ValidatorRegistry.minStake()), in five
+    // steps; unread, it stays at 0. Never a fixed amount (SALT SUPPLY SCALE, TOK1B X8).
+    const cap = saltFromStakeWei(s.minStakeWei) ?? 0;
+    u.s5n = Math.min(cap, s.s5n + cap / 5);
   }
   // Q-A.4a item 1: the fabricated semantic-search "download" tick is GONE.
   // The bge embedding model is bundled WITH the mem-mcp daemon (not a UI
