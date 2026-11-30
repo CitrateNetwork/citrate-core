@@ -15,6 +15,8 @@
 //! - [`fleet_sync`] (L7-WP07): tailnet peers matched to the member's linked machines; the
 //!   per-group addresses the cluster daemon is asked to dial.
 //! - [`link_security`] (L7-WP01): the link vocabulary; read by [`status`].
+//! - [`pq_pair`] (L7-WP12): the pairing exchange inside citrate-pqc's hybrid session, with the
+//!   issuer's pairing key signing the transcript.
 //! - [`mesh_addr`] (L7-WP07): a linked machine's PeerId from its DeviceLink, the per-group mesh
 //!   port, the private-link dial address.
 //! - [`private_links`] (L7-WP03): which addresses pairing may listen on (private links only).
@@ -29,6 +31,7 @@ pub(crate) mod flags;
 pub(crate) mod fleet_sync;
 pub(crate) mod link_security;
 pub(crate) mod mesh_addr;
+pub(crate) mod pq_pair;
 pub(crate) mod private_links;
 pub(crate) mod status;
 pub(crate) mod tailscale_local;
