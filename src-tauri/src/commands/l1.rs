@@ -78,6 +78,9 @@ macro_rules! v60_commands_l1 {
             hermes::agent_auth::agent_runtime_auth_status,
             hermes::agent_auth::agent_runtime_sign_out,
             hermes::agent_auth::agent_runtime_remove,
+            // L1-WP06 (v060) — approval cards for ACP agents' permission requests.
+            lanes::l1::acp_permission::acp_permission_cards,
+            lanes::l1::acp_permission::acp_permission_decide,
         ])
     };
 }
