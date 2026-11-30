@@ -2,7 +2,8 @@
 // L5 adds here invokes one registered L5 command (src-tauri/src/commands/l5.rs) through
 // `./invoke`.
 import type { RepoInspection } from "../domains/modelsCatalog";
-import type { CompanionStatus, DownloadPreflight, LicenseAcceptance, MediaDomain, ModelCapabilities } from "../lanes/l5";
+import type { CompanionStatus, DownloadPreflight, EvalSessionInfo, LicenseAcceptance, MediaDomain, ModelCapabilities } from "../lanes/l5";
+import type { AssistantMessage } from "../../agent/eval/runner";
 import type { EvalFiles } from "../../models/loraEval";
 import { invoke } from "./invoke";
 
@@ -31,5 +32,16 @@ export const tauriMedia: MediaDomain = {
   },
   saveEvalRun(adapterSha256, run) {
     return invoke<EvalFiles>("lora_eval_save", { adapterSha256, run });
+  },
+  evalBegin(adapterPath, adapterSha256) {
+    // Loads the base model in a second server (or restarts chat after a pause): no invoke deadline.
+    return invoke<EvalSessionInfo>("lora_eval_begin", { adapterPath, adapterSha256 }, Infinity);
+  },
+  evalComplete(sessionId, side, messages, tools) {
+    // One completion on a local model (core bounds it at 180 s).
+    return invoke<AssistantMessage>("lora_eval_complete", { sessionId, side, messages, tools }, Infinity);
+  },
+  evalEnd(sessionId) {
+    return invoke<boolean>("lora_eval_end", { sessionId }, Infinity);
   },
 };
