@@ -43,7 +43,10 @@ fn link_and_unlink_differ_in_their_first_line_and_never_cross_verify() {
     let unlink = unlink_statement(&w, &c, CHAIN_ID, "1.ab");
     assert_eq!(link.lines().next(), Some("Citrate group identity link"));
     assert_eq!(unlink.lines().next(), Some("Citrate group identity unlink"));
-    assert_eq!(link.lines().skip(1).take(4).collect::<Vec<_>>(), unlink.lines().skip(1).take(4).collect::<Vec<_>>());
+    assert_eq!(
+        link.lines().skip(1).take(4).collect::<Vec<_>>(),
+        unlink.lines().skip(1).take(4).collect::<Vec<_>>()
+    );
 
     let (_, comms) = key(2);
     let store = LinkStore::new(tmp("cross"));
@@ -69,9 +72,15 @@ fn a_verified_unlink_removes_the_link_and_refuses_older_links() {
     assert_eq!(store.wallet_for(&comms), None, "the link is removed");
     // The same link again, or any link issued at or before the unlink, is refused.
     assert_eq!(store.ingest(&comms, &link, NOW + 11), Ok(false));
-    assert_eq!(store.ingest(&comms, &payload(1, &comms, NOW + 10, false), NOW + 11), Ok(false));
+    assert_eq!(
+        store.ingest(&comms, &payload(1, &comms, NOW + 10, false), NOW + 11),
+        Ok(false)
+    );
     // A newer link (a deliberate re-link) is accepted again.
-    assert_eq!(store.ingest(&comms, &payload(1, &comms, NOW + 20, false), NOW + 20), Ok(true));
+    assert_eq!(
+        store.ingest(&comms, &payload(1, &comms, NOW + 20, false), NOW + 20),
+        Ok(true)
+    );
     assert!(store.wallet_for(&comms).is_some());
 }
 
@@ -79,8 +88,14 @@ fn a_verified_unlink_removes_the_link_and_refuses_older_links() {
 fn an_unlink_older_than_the_held_link_changes_nothing() {
     let (_, comms) = key(2);
     let store = LinkStore::new(tmp("older"));
-    assert_eq!(store.ingest(&comms, &payload(1, &comms, NOW + 50, false), NOW + 50), Ok(true));
-    assert_eq!(store.ingest_unlink(&comms, &payload(1, &comms, NOW, true), NOW + 51), Ok(true));
+    assert_eq!(
+        store.ingest(&comms, &payload(1, &comms, NOW + 50, false), NOW + 50),
+        Ok(true)
+    );
+    assert_eq!(
+        store.ingest_unlink(&comms, &payload(1, &comms, NOW, true), NOW + 51),
+        Ok(true)
+    );
     assert!(store.wallet_for(&comms).is_some(), "the newer link stands");
 }
 
@@ -89,15 +104,30 @@ fn an_unlink_must_come_from_its_group_identity_and_recover_its_wallet() {
     let (_, comms) = key(2);
     let (_, other) = key(3);
     let store = LinkStore::new(tmp("checks"));
-    assert_eq!(store.ingest(&comms, &payload(1, &comms, NOW, false), NOW), Ok(true));
+    assert_eq!(
+        store.ingest(&comms, &payload(1, &comms, NOW, false), NOW),
+        Ok(true)
+    );
     let unlink = payload(1, &comms, NOW + 10, true);
-    assert_eq!(store.ingest_unlink(&other, &unlink, NOW + 10), Ok(false), "sender must be the group identity");
+    assert_eq!(
+        store.ingest_unlink(&other, &unlink, NOW + 10),
+        Ok(false),
+        "sender must be the group identity"
+    );
     let mut forged = unlink.clone();
     forged.wallet = format!("0x{}", key(4).1);
-    assert_eq!(store.ingest_unlink(&comms, &forged, NOW + 10), Ok(false), "signature must recover the wallet");
+    assert_eq!(
+        store.ingest_unlink(&comms, &forged, NOW + 10),
+        Ok(false),
+        "signature must recover the wallet"
+    );
     let mut far = payload(1, &comms, NOW + FUTURE_BOUND_MS + 60_000, true);
     far.chain_id = CHAIN_ID;
-    assert_eq!(store.ingest_unlink(&comms, &far, NOW), Ok(false), "future bound");
+    assert_eq!(
+        store.ingest_unlink(&comms, &far, NOW),
+        Ok(false),
+        "future bound"
+    );
     assert!(store.wallet_for(&comms).is_some(), "nothing changed");
 }
 
@@ -114,12 +144,22 @@ fn the_member_signs_an_unlink_through_the_ceremony_and_stops_sharing_the_link() 
 
     let uv = request_unlink(&ceremony, &pending, &wallet, &comms, NOW + 5).unwrap();
     let shown = pending.statement(&uv.id).unwrap();
-    assert!(shown.starts_with("Citrate group identity unlink\n"), "the UI shows the unlink text in full");
+    assert!(
+        shown.starts_with("Citrate group identity unlink\n"),
+        "the UI shows the unlink text in full"
+    );
     approve_unlink(&ceremony, &v, &pending, &store, &uv.id, false).unwrap();
 
     let canon = canonical_address(&wallet).unwrap();
-    assert_eq!(store.export(&canon, &comms), Ok(None), "the link is no longer shared");
-    let u = store.export_unlink(&canon, &comms).unwrap().expect("the unlink is shared instead");
+    assert_eq!(
+        store.export(&canon, &comms),
+        Ok(None),
+        "the link is no longer shared"
+    );
+    let u = store
+        .export_unlink(&canon, &comms)
+        .unwrap()
+        .expect("the unlink is shared instead");
     // A peer that held the link drops it on the unlink.
     let peer = LinkStore::new(tmp("peer"));
     assert_eq!(store.own_unlink().unwrap(), Some(u.clone()));
@@ -133,7 +173,10 @@ fn erase_removes_the_unlink_files_too() {
     let dir = tmp("erase");
     let store = LinkStore::new(&dir);
     let (_, comms) = key(2);
-    assert_eq!(store.ingest_unlink(&comms, &payload(1, &comms, NOW, true), NOW), Ok(true));
+    assert_eq!(
+        store.ingest_unlink(&comms, &payload(1, &comms, NOW, true), NOW),
+        Ok(true)
+    );
     store.erase().unwrap();
     assert!(!dir.join(UNLINKED_FILE).exists() && !dir.join(OWN_UNLINK_FILE).exists());
 }
