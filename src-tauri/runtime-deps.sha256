@@ -196,6 +196,11 @@ a724111e02ab42377ac9f430fa9577ac132787e9035477eec529fc1fd99496d6  citrate-x86_64
 dfbc786ba52265fba193b1081de6f6a2fbb2b1572fde9717485b99f355eb53b6  citrate-x86_64-pc-windows-msvc-98c513ec47d8.PROVENANCE.txt
 0850d618919f3f1e618bba4f02cec928a12a2c5ff1d4b503761618ef0d3370ee  node-agent-x86_64-pc-windows-msvc-1d8cb8e4e24a
 c939cb395b91fe62342c4837f45adf9ab97e78b18d2523c0d52b7993488fee01  node-agent-x86_64-pc-windows-msvc-1d8cb8e4e24a.PROVENANCE.txt
+# 2026-11-30 (L0-WP18): mem-mcp 7e16645a for Windows, release-windows.yml run 46338533692 (windows-2022,
+# rustc 1.96.0, --locked, static C runtime; one build, Windows bytes do not reproduce run to run). Upload
+# under these names (the record is the run's mem-mcp.provenance): owner-approved step. Smoke run owed.
+6650d7b457f3cb54f57023dcdbbffedf34f6572c1a1fd0699ab2cfd4757f12f2  mem-mcp-x86_64-pc-windows-msvc-7e16645ac416
+0c68ab32ab6ce04dd7634f072195a096a2f8d5c36f27177cc858c6dd02d08a88  mem-mcp-x86_64-pc-windows-msvc-7e16645ac416.PROVENANCE.txt
 87d01917063e3c3ed0a4e6ed3723d2272d49895213384b09f305876e09d082d7  mem-mcp-x86_64-pc-windows-msvc-451857e035dd
 93795244964d9927950e986d2929f373650ad168e02b23099398912db80a299a  mem-mcp-x86_64-pc-windows-msvc-451857e035dd.PROVENANCE.txt
 3bc305840b5affc8489955fe861d7c0d31086a44a4d251425d9dc13dd189e981  comms-member-daemon-x86_64-pc-windows-msvc-f6652a56b92f
