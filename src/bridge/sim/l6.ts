@@ -43,5 +43,7 @@ export function simMcpCatalog(_host: SimHost): McpCatalogDomain {
     webhooksList: no("webhooksList"),
     webhookAdd: no("webhookAdd"),
     webhookRemove: no("webhookRemove"),
+    webhookTest: no("webhookTest"),
+    webhookDeliveries: no("webhookDeliveries"),
   };
 }

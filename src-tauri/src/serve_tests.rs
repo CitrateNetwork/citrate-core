@@ -711,3 +711,32 @@ fn select_stop_and_projector_restart_share_one_switch_lock() {
     }
     assert!(body("fn select_inner(").contains("self.stop_inner()"), "no re-entrant lock");
 }
+
+/// L5-WP07 part b: a select may name the new base's projector; it is set after the switch drops
+/// the old one, so the first start of the new base already has it. A refused select sets nothing.
+#[test]
+fn a_select_can_carry_the_new_bases_projector() {
+    let (mgr, dir) = stub_manager("mmproj-select");
+    let mgr = mgr
+        .with_spawn_args(long_lived_args())
+        .with_health_interval(std::time::Duration::from_secs(3600));
+    mgr.set_mmproj_for_model(dir.join("projectors").join("mmproj-a.gguf"), "model.gguf").expect("set");
+    let new_model = dir.join("model2.gguf");
+    std::fs::write(&new_model, b"GGUF-2").unwrap();
+    let proj_b = dir.join("projectors").join("mmproj-b.gguf");
+    assert!(mgr
+        .select_model_with_projector(new_model.clone(), false, sized(8_192, None), Some(proj_b.clone()))
+        .is_err());
+    assert_eq!(mgr.mmproj(), Some(dir.join("projectors").join("mmproj-a.gguf")), "refused: unchanged");
+    mgr.select_model_with_projector(new_model.clone(), true, sized(8_192, None), Some(proj_b.clone()))
+        .expect("select");
+    assert!(wait_running(&mgr));
+    assert_eq!(mgr.mmproj(), Some(proj_b.clone()));
+    assert_eq!(mgr.served_mmproj(), Some(proj_b));
+    // Without one, a switch to another base drops it (today's behaviour).
+    let third = dir.join("model3.gguf");
+    std::fs::write(&third, b"GGUF-3").unwrap();
+    mgr.select_model_with_projector(third, true, sized(8_192, None), None).expect("select");
+    assert_eq!(mgr.mmproj(), None);
+    mgr.stop();
+}

@@ -43,8 +43,12 @@ macro_rules! v60_commands_l7 {
             cluster_mesh::cluster_mesh_status,
             cluster_mesh::cluster_mesh_set_enabled,
             // L7 section 3.1: this machine's network now (read-only); `net://status-changed`
-            // carries the same shape when it changes.
+            // names the fields that changed.
             fleet::net::status::net_status,
+            // L7-WP08: the member's link choice (net/link.json); never runs a Tailscale command.
+            fleet::net::status::net_choose_link,
+            // L7-WP04: which programs and ports the firewall must let in (read-only probe).
+            fleet::net::firewall::net_firewall_hints,
         ])
     };
 }
