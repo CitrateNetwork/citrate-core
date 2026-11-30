@@ -576,7 +576,7 @@ impl LlamaServerManager {
     /// not-ready target leaves the currently-serving model untouched (no half-applied switch).
     /// Once gated, it stops the old server, swaps the path, and starts on the new model.
     pub fn select_model(&self, new_path: PathBuf, model_ready: bool) -> Result<()> {
-        self.select_inner(new_path, model_ready, None)
+        self.select_inner(new_path, model_ready, None, None)
     }
 
     /// HUP-S1.6: [`Self::select_model`] with the new model's serve plan (its context depends on
@@ -588,7 +588,20 @@ impl LlamaServerManager {
         model_ready: bool,
         plan: crate::serve_plan::ServePlan,
     ) -> Result<()> {
-        self.select_inner(new_path, model_ready, Some(plan))
+        self.select_inner(new_path, model_ready, Some(plan), None)
+    }
+
+    /// L5-WP07: [`Self::select_model_planned`] that also sets `mmproj`, the new base's verified
+    /// projector (the caller checked it against its pin), after the switch dropped the old one,
+    /// so the first start of the new base has it. `None` behaves exactly as a planned select.
+    pub fn select_model_with_projector(
+        &self,
+        new_path: PathBuf,
+        model_ready: bool,
+        plan: crate::serve_plan::ServePlan,
+        mmproj: Option<PathBuf>,
+    ) -> Result<()> {
+        self.select_inner(new_path, model_ready, Some(plan), mmproj)
     }
 
     fn select_inner(
@@ -596,6 +609,7 @@ impl LlamaServerManager {
         new_path: PathBuf,
         model_ready: bool,
         plan: Option<crate::serve_plan::ServePlan>,
+        mmproj: Option<PathBuf>,
     ) -> Result<()> {
         if !model_ready {
             return Err(ServeError::ModelNotReady);
@@ -612,6 +626,9 @@ impl LlamaServerManager {
                 self.set_mmproj(None);
             }
             *guard = new_path;
+            if mmproj.is_some() {
+                self.set_mmproj(mmproj);
+            }
         }
         // Already gated on readiness above; start re-checks the binary + idempotency.
         self.start_inner(true, plan)
@@ -817,6 +834,8 @@ pub async fn model_serve_start(app_h: tauri::AppHandle) -> std::result::Result<(
         // HUP-S9.4: put back the LoRA adapter the member loaded before a restart, if the eval
         // gate still allows it on this base (never fails the start).
         crate::fl_rounds::reapply_before_start(&app_h);
+        // L5-WP07: and the verified projector of the selected base, before the plan counts it.
+        crate::lanes::l5::model_companion::reapply_before_start(&app_h);
         // HUP-S1.6: size the context + GPU offload for the effective tier and the active model.
         let plan = crate::serve_plan::plan_or_unsized(crate::serve_plan::plan_for_model(
             &app_h,
