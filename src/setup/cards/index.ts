@@ -10,6 +10,8 @@ import { controlLevelCard, refreshControlLevel } from "./controlLevel";
 import { joinGroupCard } from "./joinGroup";
 import { localModelCard } from "./localModel";
 import { nodeSyncedCard } from "./nodeSynced";
+// L3-WP06 (owner sign-off 2026-11-29): the money-path cards, read-only status plus links.
+import "./money";
 
 export const L3_CARDS_A = [controlLevelCard, nodeSyncedCard, localModelCard, agentVoiceCard, joinGroupCard];
 
