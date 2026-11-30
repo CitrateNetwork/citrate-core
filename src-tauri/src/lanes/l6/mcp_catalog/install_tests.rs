@@ -8,8 +8,7 @@ use super::install::{approve, stage, McpInstallStaged, Stages};
 use super::{subregistry, McpCatalogEntry, TrustBadge};
 use crate::mcp_servers::{
     apply_enable, apply_save, review_blocked, review_token, sign_in_for, MemSecrets, ProbeReport,
-    Registry,
-    ReviewGate, ServerInput, GATEWAY_CHECK_NEEDED, MAX_SERVERS,
+    Registry, ReviewGate, ServerInput, GATEWAY_CHECK_NEEDED, MAX_SERVERS,
 };
 use crate::store_catalog::STAGE_TTL_SECS;
 

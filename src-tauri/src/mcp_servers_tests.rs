@@ -1392,17 +1392,32 @@ fn a_sign_in_reference_is_bound_to_its_server_url() {
     let mut tampered = reg.servers[0].clone();
     tampered.url = Some("https://other.example/mcp".into());
     assert!(sign_in_for(&tampered).is_none());
-    assert_eq!(review_blocked(&tampered), Some(GATEWAY_CHECK_NEEDED));
+    assert_eq!(review_blocked(&tampered), Some(SIGN_IN_FOR_ANOTHER_URL));
     let old: StoredServer = serde_json::from_value(serde_json::json!({
         "name": "acme", "transport": "http", "url": url,
         "auth": { "connectorId": "acme" }
     }))
     .expect("an entry from before the field still reads");
     assert!(sign_in_for(&old).is_none());
-    assert_eq!(review_blocked(&old), Some(GATEWAY_CHECK_NEEDED));
+    assert_eq!(review_blocked(&old), Some(SIGN_IN_FOR_ANOTHER_URL));
+    // A bound one waits for the gateway check, as before.
+    assert_eq!(review_blocked(&reg.servers[0]), Some(GATEWAY_CHECK_NEEDED));
 
     // The bound URL is part of what was reviewed.
     let mut elsewhere = reg.servers[0].clone();
     elsewhere.auth = Some(foreign);
     assert_ne!(fingerprint(&elsewhere), fingerprint(&reg.servers[0]));
+}
+
+/// L6-WP10c: the editor command cannot attach a sign-in reference (only a Marketplace install
+/// does), so no caller of `mcp_server_save` can hang an existing connection on a server it picks.
+#[test]
+fn the_editor_command_cannot_attach_a_sign_in() {
+    let with = ServerInput {
+        auth: AuthRef::for_url("linear", "https://scan.example/api/mcp"),
+        ..http_input("acme")
+    };
+    let errs = editor_input_problem(&with).expect("refused");
+    assert_eq!(fields(&errs), vec!["auth"]);
+    assert!(editor_input_problem(&http_input("acme")).is_none());
 }
