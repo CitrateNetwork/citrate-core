@@ -124,8 +124,11 @@ impl KeyGen {
         ml_kem::kem::DecapsulationKey<ml_kem::MlKem768Params>,
         ml_kem::kem::EncapsulationKey<ml_kem::MlKem768Params>,
     ) {
-        let d = B32::try_from(&self.seed[..32]).expect("32-byte half");
-        let z = B32::try_from(&self.seed[32..]).expect("32-byte half");
+        // SEED_LEN is 64: two 32-byte halves (no .expect on a production line, Rule 8 ratchet).
+        let mut d = B32::default();
+        d.copy_from_slice(&self.seed[..32]);
+        let mut z = B32::default();
+        z.copy_from_slice(&self.seed[32..]);
         MlKem768::generate_deterministic(&d, &z)
     }
 
