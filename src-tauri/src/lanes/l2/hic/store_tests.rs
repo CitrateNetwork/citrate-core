@@ -168,6 +168,56 @@ fn corrupt_file_is_hic1_and_says_so() {
     }
 }
 
+/// core #1007: setting a damaged file aside never lifts a quarantine it still shows. Well-formed
+/// X entries carry into the fresh file; anything else in it is dropped (H-9: nothing widens).
+#[test]
+fn quarantines_in_a_damaged_file_carry_into_the_fresh_one() {
+    let rec = Rec::default();
+    let s = store("carry-x");
+    std::fs::create_dir_all(s.file().parent().expect("dir")).expect("mkdir");
+    let damaged = serde_json::json!({
+        "version": 1,
+        "unexpected": true,
+        "default": {"level": "3", "changedAtMs": 1},
+        "sessions": {
+            "qa": {"level": "X", "changedAtMs": 5, "reason": "escape"},
+            "lo": {"level": "3", "changedAtMs": 5},
+            "bad id!": {"level": "X", "changedAtMs": 5},
+            "qb": {"level": "X", "changedAtMs": "not a number"}
+        }
+    });
+    std::fs::write(s.file(), damaged.to_string()).expect("write");
+    assert!(matches!(s.read(Some("qa")).0, LevelRead::Unreadable(_)));
+    s.raise_control("s1", "1", NOW, &rec).expect("raise");
+    assert_eq!(s.read(Some("qa")).0, LevelRead::Set(HicLevel::Quarantined));
+    assert_eq!(
+        s.read(Some("lo")).0,
+        LevelRead::NoAnswer,
+        "only X carries over"
+    );
+    assert_eq!(
+        s.read(Some("qb")).0,
+        LevelRead::NoAnswer,
+        "a malformed entry is dropped"
+    );
+    assert_eq!(
+        s.read(None).0,
+        LevelRead::NoAnswer,
+        "the damaged answer is not revived"
+    );
+    // Stop all on a damaged file keeps them too.
+    std::fs::write(s.file(), damaged.to_string()).expect("write");
+    let out = s.stop_all(NOW + 1, &rec, &["live".to_string()]);
+    assert_eq!(out.store_error, None);
+    for id in ["qa", "live"] {
+        assert_eq!(
+            s.read(Some(id)).0,
+            LevelRead::Set(HicLevel::Quarantined),
+            "{id}"
+        );
+    }
+}
+
 #[test]
 fn lower_needs_prepare_then_confirm_within_window() {
     let rec = Rec::default();
@@ -459,7 +509,7 @@ fn the_flag_off_is_hic1_and_never_lifts_a_quarantine() {
     let c = on.lower_prepare("s2", "2", NOW).expect("prepare");
     on.lower_confirm(&c.id, NOW + 1, &rec).expect("confirm");
     on.raise_control("s1", "0", NOW, &rec).expect("s1");
-    on.stop_all(NOW + 5, &rec);
+    on.stop_all(NOW + 5, &rec, &[]);
     let c = on
         .lower_prepare("s3", "1", NOW + 6)
         .expect_err("no answer: 1 to 1 is unchanged");
@@ -486,7 +536,7 @@ fn a_quarantined_session_is_released_only_with_a_confirmation() {
     let rec = Rec::default();
     let s = store("release");
     s.raise_control("s1", "0", NOW, &rec).expect("known");
-    s.stop_all(NOW + 1, &rec);
+    s.stop_all(NOW + 1, &rec, &[]);
     assert_eq!(level(&s, "s1"), HicLevel::Quarantined);
     assert!(s.raise_control("s1", "1", NOW + 2, &rec).is_err());
     assert!(s.raise_control("s1", "0", NOW + 2, &rec).is_err());
@@ -696,7 +746,7 @@ fn an_unreadable_file_is_never_set_aside() {
     let rec = Rec::default();
     assert_eq!(level(&s, "s1"), HicLevel::ApproveEach);
     assert!(s.raise_control("s1", "0", NOW, &rec).is_err());
-    assert!(s.stop_all(NOW, &rec).store_error.is_some());
+    assert!(s.stop_all(NOW, &rec, &[]).store_error.is_some());
     assert!(s.file().is_dir(), "left where it is");
     let kept = std::fs::read_dir(s.file().parent().expect("dir"))
         .expect("list")
