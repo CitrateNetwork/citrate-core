@@ -15,9 +15,7 @@
 //! Data source (Rule 7): the member's home folder from the path resolver, the folder on disk, and
 //! the grant document (`agent_grants.rs`).
 //!
-//! Part b calls [`ensure_workspace`] from first run; until then only the tests do, hence the
-//! dead-code allowance (the one `lanes/l6/social_assertion.rs` carried before its wiring).
-#![cfg_attr(not(test), allow(dead_code))]
+//! Called once, on the launch that decides the install kind (`hermes_setup::workspace_step`).
 
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::path::{Path, PathBuf};
