@@ -246,7 +246,7 @@ export function GroupMembers({ store, s }: SurfaceProps) {
                 {st.roster.map((r) => {
                   const self = r.address.toLowerCase() === me;
                   const p = presenceOf(r.address, devices, devicesWhy);
-                  const acts = roleActions(myRole, r.role, self);
+                  const acts = roleActions("owner", r.role, self);
                   const busy = st.busyMember === r.address || applying?.address === r.address;
                   return (
                     <tr key={r.address} data-member={r.address}>
@@ -259,7 +259,7 @@ export function GroupMembers({ store, s }: SurfaceProps) {
                       <td className="grp-muted" title={p.why ?? undefined}>{p.devices}{p.why && <span className="sr-only">: {p.why}</span>}</td>
                       <td className="grp-muted" title={p.why ?? undefined}>{p.seen}</td>
                       <td>
-                        <span className="fl-chip" style={{ color: ROLE_TONE[r.role] ?? "var(--tx-2)" }}>{roleWord("member")}</span>
+                        <span className="fl-chip" style={{ color: ROLE_TONE[r.role] ?? "var(--tx-2)" }}>{roleWord(r.role)}</span>
                         {applying?.address === r.address && (
                           <span role="status" className="fl-chip fl-chip-warn" style={{ marginLeft: 6 }}>
                             {applying.to === "removed" ? "offboarding" : `applying: ${roleWord(applying.to)}`}
