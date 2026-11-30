@@ -234,11 +234,19 @@ node scripts/check-bundle.mjs staged --overlay src-tauri/tauri.bundle-linux.conf
 npx tauri build --config src-tauri/tauri.bundle-linux.conf.json
 ```
 
+The `.deb` depends on `libayatana-appindicator3-1` (L0-WP10f): close-to-tray is on by default in
+0.6.0 (owner 2026-11-30, L3-WP16), and the tray loads that library at run time. The overlay names it
+in `bundle.linux.deb.depends`, and Tauri also adds the tray library it finds through pkg-config on
+the build host, so build with `libayatana-appindicator3-dev` (step 0), never the legacy
+`libappindicator3-dev`: its `libappindicator3-1` is not in Debian 12+, and `check-bundle.mjs deb`
+refuses a package that depends on it. The AppImage carries the library itself.
+
 Then check what the build made, from the files only. The `.deb` is unpacked with `ar` and `tar`,
 and the AppImage's squashfs with `unsquashfs` (`apt install squashfs-tools`) at the offset its ELF
 header gives. Neither is run (never `--appimage-extract`). Each check needs every sidecar in
-`usr/bin/` and every staged resource in `usr/lib/<productName>/` with the staged bytes; it
-fails closed:
+`usr/bin/` and every staged resource in `usr/lib/<productName>/` with the staged bytes, and the
+`deb` check also reads the package's control `Depends` (every overlay entry present, no
+`libappindicator3-1`); it fails closed:
 
 ```bash
 node scripts/check-bundle.mjs deb      --deb      src-tauri/target/release/bundle/deb/*.deb           --overlay src-tauri/tauri.bundle-linux.conf.json --target "$TRIPLE"
