@@ -422,6 +422,57 @@ fn the_webview_cannot_write_the_hic_engine_kinds() {
     }
 }
 
+// ---- L0-WP01t: the HIC-2 envelope records (L0 seam for L2-WP05, #1155 / #1161) ----
+// The member grants or revokes an envelope (approved); each use inside one is recorded before the
+// effect runs (auto_within_budget). The pinned sidecar (citrate-agent-runtime 7b8d06ff, #117) takes
+// the same kinds and decisions in `kind_rule`.
+
+#[test]
+fn the_envelope_kinds_validate_with_their_decisions_only() {
+    validate(&hic_event("hic.envelope_granted", "approved", Some("completed"))).expect("a grant");
+    validate(&hic_event("hic.envelope_revoked", "approved", Some("completed"))).expect("a revoke");
+    validate(&hic_event("hic.envelope_used", "auto_within_budget", None)).expect("a use");
+    for kind in ["hic.envelope_granted", "hic.envelope_revoked"] {
+        for d in ["denied", "auto_read_only", "auto_within_budget", "auto_in_sandbox"] {
+            assert!(validate(&hic_event(kind, d, None)).is_err(), "{kind} {d}");
+        }
+    }
+    // A use is never the member's own answer, and never a read or a sandbox basis.
+    for d in ["approved", "denied", "auto_read_only", "auto_in_sandbox"] {
+        assert!(validate(&hic_event("hic.envelope_used", d, None)).is_err(), "hic.envelope_used {d}");
+    }
+    assert!(validate(&hic_event("hic.envelope_grant", "approved", None)).is_err());
+    assert!(validate(&hic_event("hic.Envelope_used", "auto_within_budget", None)).is_err());
+}
+
+#[test]
+fn the_outbox_stores_and_exports_the_envelope_kinds_and_never_drops_a_use() {
+    let (_d, o) = outbox();
+    let o = o.with_read_cap(1);
+    o.append(hic_event("hic.envelope_granted", "approved", Some("completed")), 1)
+        .expect("grant");
+    for n in 0..3 {
+        o.append(hic_event("hic.envelope_used", "auto_within_budget", None), 2 + n)
+            .expect("use");
+    }
+    o.append(hic_event("hic.envelope_revoked", "approved", Some("completed")), 9)
+        .expect("revoke");
+    // The read cap drops only recorded reads; every use stays.
+    assert_eq!(o.records().expect("verifies").len(), 5);
+    let link = FakeLink::new(200);
+    assert_eq!(o.export(&link), Ok(ExportResult::Exported(5)));
+    assert_eq!(link.sent_ids(), vec![1, 2, 3, 4, 5]);
+}
+
+#[test]
+fn the_webview_cannot_write_the_envelope_kinds() {
+    for kind in ["hic.envelope_granted", "hic.envelope_revoked", "hic.envelope_used"] {
+        for d in ["approved", "auto_within_budget"] {
+            assert!(card_event(kind, d, "x", "y").is_err(), "{kind} {d}");
+        }
+    }
+}
+
 // ---- #1038 outbox bound for recorded reads (owner 2026-11-29, L0 with L2) ----
 // Every HIC-0 read the engine allows is recorded (hic.decision, auto_read_only). Reads must never
 // crowd out the records that hold a member's decisions: at most MAX_UNEXPORTED_READS reads wait
