@@ -43,7 +43,7 @@ describe("Connections › Add server", () => {
 
   // L6-WP14: Slack and Linear are no longer placeholders (connectionsSaas.test.tsx); Gmail is,
   // until L6-WP15.
-  it("SaaS placeholder rows are disabled and say they are not available, with no toast", async () => {
+  it("SaaS rows are disabled and say they are not available, with no toast", async () => {
     store.setState({ toast: null });
     await mount();
     for (const id of ["gmail"]) {
