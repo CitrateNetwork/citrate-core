@@ -254,7 +254,9 @@ fn the_command_reads_the_book_and_never_invents_a_library() {
     // Structure pins (the RPC is live): the address comes from the book, a missing address is
     // NoAddress, and the result is library_view over the real reads.
     let src = include_str!("lora_factory.rs");
-    let cmd = &src[src.find("pub async fn lora_factory_list(").expect("command")..];
+    let cmd = &src[src
+        .find("pub async fn lora_factory_list(")
+        .expect("command")..];
     assert!(cmd.contains("crate::addresses::lora_factory()"));
     assert!(cmd.contains("library_view(None, Err("));
     assert!(cmd.contains("read_registry_models(&rpc)"));
