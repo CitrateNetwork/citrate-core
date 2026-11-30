@@ -8,3 +8,8 @@ pub(crate) mod hooks;
 
 /// The HIC policy engine (L2-WP03).
 pub(crate) mod hic;
+
+/// The local anvil devnet's guard rails (L2-WP15).
+pub(crate) mod devnet;
+#[cfg(test)]
+mod devnet_tests;
