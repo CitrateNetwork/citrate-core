@@ -971,3 +971,137 @@ fn a_listener_checked_after_the_issue_keeps_serving_the_offered_address() {
     assert!(!pairing_listener_done(&issuer, &old_alive, now));
     assert!(old_alive.load(Ordering::SeqCst));
 }
+
+// ---- L7-WP05b: a link still open after a restart is listened for again ----------------------
+
+#[derive(Default)]
+struct MemKeyring {
+    store: Mutex<std::collections::HashMap<String, Vec<u8>>>,
+}
+
+impl crate::custody::Keyring for MemKeyring {
+    fn get(&self, account: &str) -> Result<Option<Vec<u8>>, crate::custody::CustodyError> {
+        Ok(self.store.lock().unwrap().get(account).cloned())
+    }
+    fn set(&self, account: &str, secret: &[u8]) -> Result<(), crate::custody::CustodyError> {
+        self.store
+            .lock()
+            .unwrap()
+            .insert(account.to_string(), secret.to_vec());
+        Ok(())
+    }
+    fn delete(&self, account: &str) -> Result<(), crate::custody::CustodyError> {
+        self.store.lock().unwrap().remove(account);
+        Ok(())
+    }
+}
+
+fn fresh_runtime() -> Runtime {
+    Runtime {
+        issuer: None,
+        instance_id: "test".into(),
+        discovery: None,
+        server: None,
+    }
+}
+
+fn ctx_for(issuer: Arc<Mutex<PairIssuer>>, roster: std::path::PathBuf) -> Arc<PairCtx> {
+    Arc::new(PairCtx {
+        issuer,
+        roster_path: roster,
+        me: Mutex::new(me(&"c".repeat(32), "Studio", Some("T2"))),
+        link_hook: None,
+    })
+}
+
+const LOOPBACK: [IpAddr; 1] = [IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)];
+
+#[test]
+fn a_link_still_open_after_a_restart_is_listened_for_and_accepted() {
+    let d = tmpdir("resume");
+    let roster = d.join(ROSTER_FILE);
+    let ledger = d.join(crate::fleet_pairing::LEDGER_FILE);
+    let kr = MemKeyring::default();
+    let port = free_port();
+    let now = now_secs();
+    // A makes a link, then Citrate Core restarts before B uses it.
+    let link = {
+        let mut a = PairIssuer::from_keyring(&kr, &ledger).unwrap();
+        a.issue("Studio", Some("T2"), vec![format!("127.0.0.1:{port}")], now)
+            .unwrap()
+            .1
+    };
+    assert!(crate::fleet_pairing::ledger_has_open_link(&ledger, now));
+    let a = Arc::new(Mutex::new(PairIssuer::from_keyring(&kr, &ledger).unwrap()));
+    let mut rt = fresh_runtime();
+    let started = resume_pairing_server(
+        &mut rt,
+        &a,
+        now,
+        || ctx_for(a.clone(), roster.clone()),
+        || LOOPBACK.to_vec(),
+        port,
+    )
+    .unwrap();
+    assert!(started);
+    // B opens the link; A accepts it.
+    let got = join_local(&link, &me(&"d".repeat(32), "Linux box", Some("T1")), now).unwrap();
+    assert_eq!(got.device.label, "Studio");
+    assert_eq!(load_roster(&roster).unwrap().devices.len(), 1);
+}
+
+#[test]
+fn no_listener_is_started_at_launch_when_no_link_is_open() {
+    let d = tmpdir("noresume");
+    let ledger = d.join(crate::fleet_pairing::LEDGER_FILE);
+    assert!(!crate::fleet_pairing::ledger_has_open_link(&ledger, now_secs()));
+    let a = Arc::new(Mutex::new(
+        PairIssuer::from_keyring(&MemKeyring::default(), &ledger).unwrap(),
+    ));
+    let mut rt = fresh_runtime();
+    let started = resume_pairing_server(
+        &mut rt,
+        &a,
+        now_secs(),
+        || panic!("no pairing state is built without an open link"),
+        || panic!("no address is read without an open link"),
+        free_port(),
+    )
+    .unwrap();
+    assert!(!started);
+    assert!(rt.server.is_none());
+}
+
+#[test]
+fn a_running_pairing_server_is_not_started_twice() {
+    let d = tmpdir("resume2");
+    let roster = d.join(ROSTER_FILE);
+    let ledger = d.join(crate::fleet_pairing::LEDGER_FILE);
+    let kr = MemKeyring::default();
+    let now = now_secs();
+    let a = Arc::new(Mutex::new(PairIssuer::from_keyring(&kr, &ledger).unwrap()));
+    a.lock()
+        .unwrap()
+        .issue("Studio", None, vec!["127.0.0.1:1".into()], now)
+        .unwrap();
+    let mut rt = fresh_runtime();
+    let port = free_port();
+    let first = resume_pairing_server(
+        &mut rt,
+        &a,
+        now,
+        || ctx_for(a.clone(), roster.clone()),
+        || LOOPBACK.to_vec(),
+        port,
+    );
+    assert_eq!(first, Ok(true));
+    let again = resume_pairing_server(
+        &mut rt,
+        &a,
+        now,
+        || panic!("a second server would be built"),
+        || panic!("a second bind would be tried"),
+        port,
+    );
+    assert_eq!(again, Ok(false));
+}

@@ -682,3 +682,23 @@ fn an_edited_ledger_cannot_hold_pairing_shut() {
     let mut again = PairIssuer::from_keyring_at(&kr, &d.ledger(), NOW + 1).unwrap();
     assert_eq!(again.redeem(&link, NOW + 1).unwrap(), claim);
 }
+
+// ---- L7-WP05b: an open link in the ledger is seen without the pairing key ----------------------
+
+#[test]
+fn the_ledger_says_whether_a_link_is_open_without_the_key() {
+    let d = std::env::temp_dir().join(format!("fleet-ledger-open-{}", std::process::id()));
+    std::fs::create_dir_all(&d).unwrap();
+    let ledger = d.join(LEDGER_FILE);
+    let _ = std::fs::remove_file(&ledger);
+    assert!(!ledger_has_open_link(&ledger, NOW), "no ledger, no open link");
+    let open = serde_json::json!({ "v": 1, "outstanding": { "00112233445566778899aabbccddeeff": NOW + 60 }, "used": {} });
+    std::fs::write(&ledger, open.to_string()).unwrap();
+    assert!(ledger_has_open_link(&ledger, NOW));
+    assert!(!ledger_has_open_link(&ledger, NOW + 60), "expired at its expiry time");
+    let used_only = serde_json::json!({ "v": 1, "outstanding": {}, "used": { "00112233445566778899aabbccddeeff": NOW + 60 } });
+    std::fs::write(&ledger, used_only.to_string()).unwrap();
+    assert!(!ledger_has_open_link(&ledger, NOW));
+    std::fs::write(&ledger, b"not json").unwrap();
+    assert!(!ledger_has_open_link(&ledger, NOW));
+}
