@@ -957,6 +957,7 @@ dependencies = [
  "bip39",
  "blake2",
  "blake3",
+ "chrono",
  "citrate-acp-host",
  "citrate-commd",
  "citrate-components",

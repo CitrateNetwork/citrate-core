@@ -49,6 +49,10 @@ tauri-plugin-deep-link = "2"
 # 2.12 and @tauri-apps/api 2.12). Its npm half, @tauri-apps/plugin-notification, is held at the same
 # minor so the Tauri CLI version check passes. A move to 2.8 is a separate reviewed tauri bump.
 tauri-plugin-notification = "~2.4.0"
+# L0-WP10c (L3-WP14 quiet hours, quiet_hours_respects_local_timezone): the member's local UTC offset
+# in Rust (chrono::Local), instead of an unsafe localtime_r (the kit guard forbids new unsafe) or an
+# offset the webview supplies. chrono 0.4.45 and iana-time-zone are already in Cargo.lock.
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service"] }
