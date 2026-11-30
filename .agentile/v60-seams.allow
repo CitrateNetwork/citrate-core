@@ -243,3 +243,8 @@ l0-wp07g src/shell/launch/l6.ts
 l0-wp07g src/shell/launch/l7.ts
 l0-wp07g src/shell/launch/l8.ts
 l0-wp07g src/shell/launch/l9.ts
+
+# L0-WP10r (carries L0-WP17c, the reproducible recipe; owner P0, was core #1341): lq / repro measured hermes-sidecar
+# byte-identical across two build roots, and the ratchet fails until its expectation says "same".
+# The expectations file is LQ's; the LQ owner asked for this one line in this PR (LOG 04:15Z).
+l0-wp10r scripts/ci/lq/repro-expect.json
