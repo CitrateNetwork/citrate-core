@@ -44,4 +44,5 @@ commands.allow = [
   "net_status",
   "net_firewall_hints",
   "net_machines",
+  "net_link_checklist",
 ]
