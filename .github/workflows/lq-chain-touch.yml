@@ -7,9 +7,17 @@
 # agreement run and, for a rules delta, the consensus review. Policy and map:
 # scripts/ci/lq/chain-touch.mjs and release/chain-touch.json.
 #
+# Judged from the default branch (LQ-WP19 part 2, 2026-11-29; ADR-2026-11-29-lq-chain-touch-judged-
+# from-main): pull_request_target, so GitHub takes THIS FILE from the default branch and a PR cannot
+# edit its own judge. The checkout is the trusted tip (the default branch, or the queue's base_sha);
+# the judged commit (the PR head, or the group commit) is fetched by sha into refs/lq/judged and read
+# only as git objects. No PR code is checked out, installed or run here; the head's --self-test runs
+# in lq-chain-touch-selftest.yml (pull_request, contents: read). Reviews are read from the API at run
+# time: after a consensus review, re-run this check (`gh run rerun <id>`, or any label or push event);
+# pull_request_review is gone because it runs the PR's own copy of a workflow.
+#
 # Untrusted input: PR metadata (branch, labels, paths) is read by the script from the event file
-# and the read-only API, never expanded into a shell. No privileged base-branch trigger, no
-# secrets, no write permission. The script that runs is the default branch tip's copy (never the
+# and the read-only API, never expanded into a shell. No secrets, no write permission. The script that runs is the default branch tip's copy (never the
 # PR's own base branch's, never the head's: a script missing there fails closed), so a PR cannot edit
 # its own guard or pick the branch that judges it. A PR is compared with the default branch tip (the
 # script takes the merge-base for the diff and reads the map from that tip), whatever base it names;
@@ -25,16 +33,14 @@
 # checkout's .git before the base copy judges the change. The enforcement job does not `needs` the
 # self-test (a required job skipped by a failed dependency reads as passing).
 #
-# Concurrency: pull_request and pull_request_review runs of one PR share a group without
-# cancel-in-progress, so a review submitted mid-run queues behind the running check instead of
-# cancelling it (a newer queued run still replaces an older queued one).
+# Concurrency: runs of one PR share a group without cancel-in-progress, so a label or edit event
+# mid-run queues behind the running check instead of cancelling it (a newer queued run still
+# replaces an older queued one).
 name: lq-chain-touch
 
 on:
-  pull_request:
+  pull_request_target:
     types: [opened, synchronize, reopened, edited, labeled, unlabeled, ready_for_review]
-  pull_request_review:
-    types: [submitted, edited, dismissed]
   merge_group:
     types: [checks_requested]
 
@@ -45,23 +51,6 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  self-test:
-    name: lq / chain-touch self-test
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
-          persist-credentials: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
-        with:
-          node-version: 22
-      - name: Self-test (matcher, lock closure, map)
-        run: node scripts/ci/lq/chain-touch.mjs --self-test
-
   chain-touch:
     name: lq / chain-touch
     runs-on: ubuntu-latest
@@ -76,12 +65,28 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          # Trusted code only: the default branch tip, or the merge queue's base. Never the PR head.
+          ref: ${{ github.event_name == 'merge_group' && github.event.merge_group.base_sha || github.event.repository.default_branch }}
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
+      - name: Fetch the judged commit's objects (no checkout)
+        env:
+          EVENT: ${{ github.event_name }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          MQ_HEAD: ${{ github.event.merge_group.head_sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT" = merge_group ]; then want="$MQ_HEAD"; else want="$PR_HEAD"; fi
+          [[ "$want" =~ ^[0-9a-f]{40}$ ]] || { echo "::error title=lq / chain-touch::no head sha in the event"; exit 1; }
+          auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
+          GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader \
+            GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth" \
+            git fetch --no-tags --no-recurse-submodules --quiet origin "+$want:refs/lq/judged"
+          [ "$(git rev-parse --verify 'refs/lq/judged^{commit}')" = "$want" ] || { echo "::error title=lq / chain-touch::fetched commit is not the event's"; exit 1; }
       - name: Check the change
         env:
           GH_TOKEN: ${{ github.token }}
@@ -97,7 +102,7 @@ jobs:
           # HEAD): the default branch tip for a PR, the group's parent in the merge queue.
           if [ "$EVENT" = merge_group ]; then
             [ "$MQ_BASE_REF" = "refs/heads/$DEFAULT_BRANCH" ] || { echo "::error title=lq / chain-touch::a merge group for a branch other than $DEFAULT_BRANCH is not judged here"; exit 1; }
-            BASE=$(git rev-parse HEAD^1)
+            BASE=$(git rev-parse refs/lq/judged^1)
           else
             BASE="$TIP"
             [ "$PR_BASE_REF" = "$DEFAULT_BRANCH" ] || echo "::notice title=lq / chain-touch::this PR targets another branch; it is judged against $DEFAULT_BRANCH, as if it targeted it"
@@ -120,4 +125,4 @@ jobs:
             recompute=(--chain "$RUNNER_TEMP/citrate-chain" --chain-url https://github.com/CitrateNetwork/citrate-chain.git
               --fingerprint-tool "$T/consensus-source-fingerprint.py" --bench-tool "$T/bench-ratchet.py" --map-file "$T/chain-touch.json")
           fi
-          node "$RUNNER_TEMP/chain-touch.mjs" check --from-event --base "$BASE" --root "$GITHUB_WORKSPACE" "${recompute[@]}"
+          node "$RUNNER_TEMP/chain-touch.mjs" check --from-event --base "$BASE" --head refs/lq/judged --root "$GITHUB_WORKSPACE" "${recompute[@]}"
