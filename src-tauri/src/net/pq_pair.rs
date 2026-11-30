@@ -24,16 +24,15 @@
 //! The session binding folds the link nonce (joiner side) and the issuer's pairing public key
 //! (issuer side) into every key, with the context `citrate fleet pairing v2`. `k` is the link's
 //! 32-byte pairing secret (`PairClaim::k`): it reaches the joiner only inside the link and the
-//! issuer re-derives it from the nonce, so it never crosses the connection. It is bound into the
-//! transcript; core's pin (citrate-pqc 247d563e) includes `LinkAuth::PairingSecret` (L9-WP16
-//! part 3, pqc#12), which puts it into the session key schedule once L7-WP12b switches to it.
-//! A v1 machine (JSON lines in the clear) is refused with "update Citrate Core", never served in
-//! the clear.
+//! issuer re-derives it from the nonce, so it never crosses the connection. With citrate-pqc
+//! 2091bc9a it is bound into the transcript; citrate-pqc's `LinkAuth::PairingSecret` (L9-WP16
+//! part 3, pqc#12) puts it into the session key schedule once core's pin includes it. A v1 machine (JSON
+//! lines in the clear) is refused with "update Citrate Core", never served in the clear.
 //!
 //! This covers the pairing channel only. Mesh links stay "Encrypted, not post-quantum" until the
 //! cluster daemon carries the PQ inner channel (L9-WP16 part 2) and reports it per peer.
 
-use citrate_pqc::channel::{server_respond, ChannelBinding, ClientHandshake, LinkAuth, Session};
+use citrate_pqc::channel::{server_respond, ChannelBinding, ClientHandshake, Session};
 use citrate_pqc::PqcError;
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
@@ -102,10 +101,6 @@ fn binding(local: &str, remote: &str) -> ChannelBinding {
         local_id: local.as_bytes().to_vec(),
         remote_id: remote.as_bytes().to_vec(),
         context: CONTEXT,
-        // citrate-pqc 247d563e (pqc#12) requires a LinkAuth. OuterChannel mixes nothing extra into
-        // the keys (the 2091bc9a schedule byte for byte); this session is authenticated by the
-        // issuer's transcript signature above. L7-WP12b moves it to LinkAuth::PairingSecret(k).
-        auth: LinkAuth::OuterChannel,
     }
 }
 

@@ -211,3 +211,92 @@ fn unsigned_handle_query_refused() {
         Ok("a.b.c")
     );
 }
+
+// ---- Part 2: the relay flow around the verifier (start URL, callback query to handle) ----
+
+fn pairs(v: &[(&str, &str)]) -> Vec<(String, String)> {
+    v.iter()
+        .map(|(k, x)| (k.to_string(), x.to_string()))
+        .collect()
+}
+
+#[test]
+fn relay_start_names_the_fixed_loopback_and_the_state() {
+    let u = url::Url::parse(&relay_start_url(STATE)).expect("a URL");
+    assert_eq!(u.scheme(), "https");
+    assert_eq!(u.host_str(), Some("auth.citrate.ai"));
+    assert_eq!(u.path(), "/oauth/linkedin/start");
+    let q: Vec<(String, String)> = u
+        .query_pairs()
+        .map(|(k, v)| (k.into_owned(), v.into_owned()))
+        .collect();
+    assert_eq!(
+        q,
+        pairs(&[
+            ("state", STATE),
+            ("rd", crate::connections::OAUTH_REDIRECT_URI)
+        ])
+    );
+}
+
+#[test]
+fn callback_with_a_verified_assertion_gives_the_handle() {
+    let jws = sign(&claims());
+    let q = pairs(&[("state", STATE), ("assertion", &jws)]);
+    assert_eq!(
+        handle_from_callback(&q, &jwks(), STATE, NOW).as_deref(),
+        Ok("Ada Lovelace")
+    );
+}
+
+#[test]
+fn callback_error_links_nothing_and_is_not_echoed() {
+    let e = handle_from_callback(
+        &pairs(&[("state", STATE), ("error", "access_denied")]),
+        &jwks(),
+        STATE,
+        NOW,
+    )
+    .unwrap_err();
+    assert!(e.contains("declined"), "{e}");
+    let e = handle_from_callback(
+        &pairs(&[("state", STATE), ("error", "<b>server_error</b>")]),
+        &jwks(),
+        STATE,
+        NOW,
+    )
+    .unwrap_err();
+    assert!(e.contains("could not complete") && !e.contains('<'), "{e}");
+    // An error beside a good assertion still links nothing.
+    let jws = sign(&claims());
+    let q = pairs(&[
+        ("state", STATE),
+        ("error", "server_error"),
+        ("assertion", &jws),
+    ]);
+    assert!(handle_from_callback(&q, &jwks(), STATE, NOW).is_err());
+}
+
+#[test]
+fn callback_unsigned_handle_refused_beside_a_good_assertion() {
+    let jws = sign(&claims());
+    let q = pairs(&[("state", STATE), ("assertion", &jws), ("handle", "mallory")]);
+    let e = handle_from_callback(&q, &jwks(), STATE, NOW).unwrap_err();
+    assert!(e.contains("unsigned"), "{e}");
+}
+
+#[test]
+fn callback_state_must_be_this_links_once() {
+    let jws = sign(&claims());
+    let other = "st-another-link-000000000000000000";
+    for q in [
+        pairs(&[("assertion", &jws)]),
+        pairs(&[("state", other), ("assertion", &jws)]),
+        pairs(&[("state", STATE), ("state", STATE), ("assertion", &jws)]),
+    ] {
+        assert!(handle_from_callback(&q, &jwks(), STATE, NOW).is_err());
+    }
+    // A good assertion for this state, checked against another link's state, is refused too.
+    let q = pairs(&[("state", other), ("assertion", &jws)]);
+    assert!(handle_from_callback(&q, &jwks(), other, NOW).is_err());
+}

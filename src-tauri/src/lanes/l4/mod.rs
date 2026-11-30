@@ -5,7 +5,11 @@
 //! `commands/l4.rs`. Modules that predate 0.6.0 keep their `mod` line in lib.rs.
 
 /// L4-WP03: group chat history sealed on this device (D16).
+/// L4-WP08a: the wallet to group identity link (AR-E5.3).
+pub(crate) mod comms_link;
 pub(crate) mod groups_history;
 pub(crate) mod hooks;
 /// L4-WP18a: media dropped, pasted or picked into a chat, sealed on this device (AR-E7.1).
 pub(crate) mod media_intake;
+/// L4-WP18d: media intake reads only a path the member picked or dropped.
+pub(crate) mod media_paths;
