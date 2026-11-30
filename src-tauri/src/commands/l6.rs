@@ -82,7 +82,7 @@ macro_rules! v60_commands_l6 {
             lanes::l6::agent_signin::agent_signin_start,
             lanes::l6::agent_signin::agent_signin_remove,
             // L6-WP17a: webhook endpoints, saved with their signing secrets in the keychain; the
-            // secret is returned once by webhook_add. Delivery is WP17b.
+            // secret is returned once by webhook_add.
             // connectors_list (lanes/L6 3.3): one row per connection, native and remote MCP, with
             // scope and time only; never a token.
             lanes::l6::connectors::connectors_list,
@@ -93,6 +93,9 @@ macro_rules! v60_commands_l6 {
             lanes::l6::webhooks::webhooks_list,
             lanes::l6::webhooks::webhook_add,
             lanes::l6::webhooks::webhook_remove,
+            // L6-WP17b: a signed test delivery on the member's click, and the delivery log.
+            lanes::l6::webhooks::webhook_test,
+            lanes::l6::webhooks::webhook_deliveries,
         ])
     };
 }

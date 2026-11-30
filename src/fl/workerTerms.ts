@@ -12,8 +12,10 @@ import { BRIDGE_MODE } from "../bridge/mode";
 import { invoke } from "../bridge/tauri/invoke";
 
 export interface WorkerTerms {
-  /** Decimal SALT per unit, e.g. "1.20". */
-  floorSaltPerUnit: string;
+  /** Decimal SALT per unit, e.g. "1.20", or null when the member has not set one. Train together
+   *  writes terms with no floor while payouts are dark (lead decision 2026-11-30: no money value
+   *  is written for the member); core then asks on every paid offer (fl_envelope NoFloor). */
+  floorSaltPerUnit: string | null;
   hours: { start: string; end: string } | "any";
   weekdaysOnly: boolean;
   mainsOnly: boolean;
@@ -63,10 +65,15 @@ const FLOOR = /^\d{1,6}(\.\d{1,18})?$/;
 
 /** Why terms are malformed, or null when they are well formed. */
 export function termsProblem(t: WorkerTerms): string | null {
-  if (!FLOOR.test(t.floorSaltPerUnit)) return "The floor must be a SALT amount like 1.20";
+  if (t.floorSaltPerUnit !== null && !FLOOR.test(t.floorSaltPerUnit)) return "The floor must be a SALT amount like 1.20";
   if (t.hours !== "any" && (!HHMM.test(t.hours.start) || !HHMM.test(t.hours.end))) return "Hours must be times like 23:00";
   if (t.dataClasses.some((c) => c.trim() === "")) return "A data class is empty";
   return dataClassProblem(t.dataClasses);
+}
+
+/** The floor in the member's words: "1.20 SALT per unit", or "not set". */
+export function floorWords(t: Pick<WorkerTerms, "floorSaltPerUnit">): string {
+  return t.floorSaltPerUnit === null ? "not set" : `${t.floorSaltPerUnit} SALT per unit`;
 }
 
 /** Seal confirmed terms in core. Refuses malformed terms before asking core; core checks again. */

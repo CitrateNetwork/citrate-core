@@ -14,7 +14,8 @@
 //     (marketplace/agentTools.ts); this build has no gateway, so no row claims one.
 //     The member's own servers are added in the one editor, Hermes › Controls › MCP.
 //   • Foundational models — routes to the real Models + Settings surfaces (no duplicate wiring).
-//   • SaaS tools — NOT WIRED; disabled rows that say so (no connector in this build).
+//   • SaaS tools — Linear opens its Marketplace entry (its own MCP server, L6-WP14); Gmail is a
+//     disabled row that says so until L6-WP15; Slack has no verified connector, so no row.
 //   • Webhooks — L6-WP17a: endpoints saved by core with keychain signing secrets
 //     (marketplace/WebhooksSection.tsx); events are not sent until WP17b, and the section says so.
 //
@@ -27,6 +28,7 @@ import { bridge } from "../bridge";
 import type { ConnectionInfo, LinkedIdentity, SocialNetwork, SocialVisibility } from "../bridge/domains";
 import { agentToolsFor, connectedLabel, gatewayReport } from "./marketplace/agentTools";
 import { WebhooksSection } from "./marketplace/WebhooksSection";
+import { flag } from "../shell/flags";
 
 // CONNECT-S3 — subcopy states the REAL payoff of linking a network: it becomes your face to people
 // you share a group with, and the channel people use to invite you by @handle. Not a friend import.
@@ -36,15 +38,21 @@ const SOCIALS: { id: SocialNetwork; name: string; glyph: string; sub: string }[]
   { id: "discord", name: "Discord", glyph: "DC", sub: "username as your face in groups · invite-by-@handle" },
 ];
 
+// L6-WP16b: LinkedIn links through the identity relay with a signed assertion (core
+// lanes/l6/social_assertion.rs), which ships behind the connections v2 flag; off, its row says so.
+const relayOff = (id: SocialNetwork) => id === "linkedin" && !flag("CONNECTIONS_V2");
+
 const MCP_LABEL: Record<string, { name: string; scope: string }> = {
   github: { name: "GitHub", scope: "repos, issues and actions" },
   gdrive: { name: "Google Drive", scope: "files in your Drive" },
   notion: { name: "Notion", scope: "pages and databases" },
 };
 
+// L6-WP14: Slack and Linear are not placeholders. Linear connects through its own MCP server (a
+// pinned, verified brand row), so its row opens Marketplace › MCP servers. Slack's MCP server needs
+// a publisher approval first (L6-WP07 matrix), so Slack has no row until a verified connector
+// exists. Gmail stays an honest placeholder until L6-WP15.
 const SAAS: { id: string; name: string; scope: string }[] = [
-  { id: "slack", name: "Slack", scope: "post + read in channels your agent joins" },
-  { id: "linear", name: "Linear", scope: "issues + cycles — read + create" },
   { id: "gmail", name: "Gmail", scope: "read + draft (never send without approval)" },
 ];
 
@@ -189,7 +197,7 @@ export function Connections({ store }: SurfaceProps) {
                     {link?.verified && <span className="mono" style={{ fontSize: 9, letterSpacing: ".06em", padding: "1px 7px", borderRadius: 999, border: "1px solid var(--ok)", color: "var(--ok)", background: "var(--ok-bg)" }}>verified · proof of ownership</span>}
                     {link && !link.verified && <span className="mono" style={{ fontSize: 9, color: "var(--warn)" }}>unverified — sign to verify</span>}
                   </span>
-                  <span className="mono" style={{ display: "block", fontSize: 10, color: "var(--tx-3)", marginTop: 2 }}>{link ? so.name : so.sub}</span>
+                  <span className="mono" style={{ display: "block", fontSize: 10, color: "var(--tx-3)", marginTop: 2 }}>{link ? so.name : relayOff(so.id) ? "links through auth.citrate.ai · not available in this build" : so.sub}</span>
                 </span>
                 {link ? (
                   <>
@@ -218,7 +226,7 @@ export function Connections({ store }: SurfaceProps) {
                     <button className="btn btn-ghost btn-sm" onClick={() => void unlink(so.id)} style={{ color: "var(--tx-3)" }}>Unlink</button>
                   </>
                 ) : (
-                  <button className="btn btn-ghost btn-sm" disabled={busy} onClick={() => void linkSocial(so.id)}>{busy ? "…" : "Link"}</button>
+                  <button className="btn btn-ghost btn-sm" disabled={busy || relayOff(so.id)} onClick={() => void linkSocial(so.id)}>{busy ? "…" : "Link"}</button>
                 )}
               </div>
             );
@@ -297,6 +305,13 @@ export function Connections({ store }: SurfaceProps) {
         <div className="surface" style={{ display: "flex", flexDirection: "column" }}>
           <div data-testid="saas-google-note" style={{ padding: "12px 16px", borderBottom: "1px solid var(--line-1)", fontSize: 12, color: "var(--tx-2)", lineHeight: 1.5 }}>
             Google Calendar and Google Sheets connect in Settings, Connections. They stay off until this build has a Google OAuth client id.
+          </div>
+          <div data-saas-row="linear" style={{ display: "flex", alignItems: "center", gap: 12, padding: "12px 16px", borderBottom: "1px solid var(--line-1)" }}>
+            <span style={{ flex: 1, minWidth: 0 }}>
+              <span style={{ display: "block", fontSize: 13, fontWeight: 500 }}>Linear</span>
+              <span className="mono" style={{ display: "block", fontSize: 10, color: "var(--tx-3)", marginTop: 2 }}>issues, projects and comments, read-only, through Linear's own MCP server</span>
+            </span>
+            <a href="#/marketplace/mcp" data-testid="saas-linear-marketplace" onClick={(e) => { e.preventDefault(); store.go("marketplace/mcp"); }} className="mono" style={{ fontSize: 10.5, color: "var(--accent-text)", textDecoration: "none" }}>See it in Marketplace › MCP servers →</a>
           </div>
           {SAAS.map((sa) => (
             <div key={sa.id} style={{ display: "flex", alignItems: "center", gap: 12, padding: "12px 16px", borderBottom: "1px solid var(--line-1)" }}>

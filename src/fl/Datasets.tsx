@@ -4,10 +4,13 @@
 // Local first: nothing is shared unless a version is published. What this build has is core's
 // training-set builder for verified Hermes conversations (fl_trajectories.rs: the consent switch,
 // off by default, the count of assembled sets, and a build that returns path, sha256 and rows).
-// That is the one dataset source that works today; the board says so for the others:
-//  - Local files: not in this build.
-//  - Collect from a site: not in this build. When it is, a site whose robots.txt disallows
-//    collection, or that states no license, is refused.
+// Local files (L8-WP08a): a folder the member picks is read in place by core's fl_dataset_create
+// (source folder), only inside an active read grant; the grant card opens first when none covers
+// it (folderSource.ts). Version 1 is sealed on this device; nothing is uploaded.
+// Collect from a site (L8-WP08b, SiteSource.tsx): core plans and checks the pages (robots.txt,
+// allow and deny lists, license), the plan card lists every refused page with its reason, and only
+// the member's tap here runs it; the pages are added to a dataset as a new version.
+// The board says so for the others:
 //  - Clean with Hermes (accept or reject each change as a diff): not in this build.
 //  - Publish: DatasetRegistry is not available yet on this network, and the local PII scan that
 //    must pass first is not in this build, so there is no publish button.
@@ -18,6 +21,18 @@ import { ModalDialog } from "../shell/ModalDialog";
 import { contractWords, NOT_AVAILABLE, type FlNetworkState } from "./networkState";
 import { Card, Chip, Eyebrow, KV, Note, shortHex, Unknown } from "./primitives";
 import { TrajectoryConsent } from "./TrajectoryConsent";
+import type { FlDatasetCreateOutcome } from "./datasetTypes";
+import {
+  DATA_CLASS_RE,
+  desktopFolderSourceIo,
+  folderConsentStatement,
+  folderName,
+  folderReadGranted,
+  FOLDER_NEEDS_DESKTOP,
+  type FolderSourceIo,
+} from "./folderSource";
+import { runForAgent, type FlRunReport } from "./collect";
+import { desktopSiteSourceIo, SiteSource, type SiteSourceIo } from "./SiteSource";
 
 export type BuildSource = "files" | "traj" | "scrape";
 
@@ -26,15 +41,32 @@ export interface DatasetsViewProps {
   fl: FlRoundsDomain;
   toast: (m: string) => void;
   go: (route: string) => void;
+  /** The Local files source (L8-WP08a); the desktop IO is used when not given. */
+  folder?: FolderSourceIo;
+  /** The Collect from a site source (L8-WP08b); the desktop IO is used when not given. */
+  site?: SiteSourceIo;
 }
 
-export function DatasetsView({ state, fl, toast, go }: DatasetsViewProps) {
+function errText(e: unknown): string {
+  return e instanceof Error ? e.message : String(e);
+}
+
+export function DatasetsView({ state, fl, toast, go, folder, site }: DatasetsViewProps) {
   const [st, setSt] = useState<FlTrajectoryStatus | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [built, setBuilt] = useState<FlTrainingSet | null>(null);
   const [pane, setPane] = useState<"overview" | "clean" | "publish">("overview");
   const [build, setBuild] = useState<BuildSource | null>(null);
   const [busy, setBusy] = useState(false);
+  const [fio, setFio] = useState<FolderSourceIo | null>(folder ?? null);
+  const [folderPath, setFolderPath] = useState<string | null>(null);
+  const [dsName, setDsName] = useState("");
+  const [dataClass, setDataClass] = useState("documents");
+  const [grantAsk, setGrantAsk] = useState(false);
+  const [buildErr, setBuildErr] = useState<string | null>(null);
+  const [created, setCreated] = useState<FlDatasetCreateOutcome | null>(null);
+  const [sio, setSio] = useState<SiteSourceIo | null>(site ?? null);
+  const [collected, setCollected] = useState<FlRunReport | null>(null);
 
   const refresh = () =>
     fl.trajectoryStatus().then(
@@ -47,6 +79,84 @@ export function DatasetsView({ state, fl, toast, go }: DatasetsViewProps) {
   useEffect(() => {
     void refresh();
   }, []);
+  useEffect(() => {
+    if (folder) return;
+    let live = true;
+    desktopFolderSourceIo().then(
+      (x) => live && setFio(x),
+      () => live && setFio(null),
+    );
+    return () => {
+      live = false;
+    };
+  }, [folder]);
+  useEffect(() => {
+    if (site) return;
+    let live = true;
+    desktopSiteSourceIo().then(
+      (x) => live && setSio(x),
+      () => live && setSio(null),
+    );
+    return () => {
+      live = false;
+    };
+  }, [site]);
+
+  const onCollected = (r: FlRunReport) => {
+    setCollected(r);
+    setCreated(null);
+    setBuilt(null);
+    setBuild(null);
+    setPane("overview");
+  };
+
+  const pickFolder = async () => {
+    if (!fio) return;
+    setBuildErr(null);
+    try {
+      const p = await fio.pickFolder();
+      if (!p) return;
+      setFolderPath(p);
+      setDsName(folderName(p));
+      setGrantAsk(false);
+    } catch (e) {
+      setBuildErr("Could not open the folder picker: " + errText(e));
+    }
+  };
+
+  const createFromFolder = async (x: FolderSourceIo, path: string) => {
+    const name = dsName.trim();
+    const out = await x.create({ name, dataClass, source: { kind: "folder", path }, consentStatement: folderConsentStatement(name, path) });
+    setCreated(out);
+    setCollected(null);
+    setBuilt(null);
+    setBuild(null);
+    setFolderPath(null);
+    setPane("overview");
+    toast("Dataset built on this device from the folder.");
+  };
+
+  const buildFromFolder = async (grantFirst: boolean) => {
+    if (!fio || !folderPath) return;
+    const x = fio;
+    const path = folderPath;
+    setBusy(true);
+    setBuildErr(null);
+    try {
+      if (grantFirst) {
+        await x.grantRead(path);
+        setGrantAsk(false);
+      } else if (!folderReadGranted(await x.grantsView(), path)) {
+        setGrantAsk(true);
+        return;
+      }
+      await createFromFolder(x, path);
+    } catch (e) {
+      setBuildErr(errText(e));
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const doBuild = async () => {
     setBusy(true);
@@ -66,6 +176,8 @@ export function DatasetsView({ state, fl, toast, go }: DatasetsViewProps) {
   const count = st?.datasets ?? null;
   const registry = contractWords(state.contracts.DatasetRegistry).text;
   const consentOn = st?.settings.enabled === true;
+  const folderReady = fio?.mode === "tauri" && folderPath !== null && dsName.trim() !== "" && dsName.trim().length <= 120 && DATA_CLASS_RE.test(dataClass);
+  const buildOff = busy || (build === "traj" ? !consentOn : build === "files" ? !folderReady || grantAsk : true);
 
   return (
     <div className="fl-cols" data-testid="datasets">
@@ -115,7 +227,7 @@ export function DatasetsView({ state, fl, toast, go }: DatasetsViewProps) {
       <section className="fl-main" aria-labelledby="ds-h">
         <div style={{ display: "flex", alignItems: "baseline", gap: 10, flexWrap: "wrap" }}>
           <h1 id="ds-h" className="fl-disp" style={{ fontSize: 22 }}>
-            {built || (count ?? 0) > 0 ? "Verified Hermes conversations" : "Datasets"}
+            {created ? "Dataset from a folder" : built || (count ?? 0) > 0 ? "Verified Hermes conversations" : "Datasets"}
           </h1>
           {built && <span className="mono fl-faint" style={{ fontSize: 11.5 }}>sha256 {shortHex(built.sha256, 10, 6)}</span>}
         </div>
@@ -133,7 +245,40 @@ export function DatasetsView({ state, fl, toast, go }: DatasetsViewProps) {
           ))}
         </div>
         {pane === "overview" &&
-          (built ? (
+          (collected ? (
+            <>
+              <KV
+                rows={[
+                  { k: "Dataset", v: collected.version ? <span className="mono">{`${collected.version.dataset} v${collected.version.version}`}</span> : "unchanged" },
+                  { k: "Pages fetched", v: collected.pagesFetched.toLocaleString("en-US"), mono: true },
+                  ...(collected.version ? [{ k: "Rows in this version", v: collected.version.rows.toLocaleString("en-US"), mono: true }] : []),
+                ]}
+              />
+              <span className="fl-muted" style={{ fontSize: 12.5 }} data-testid="ds-collect-summary">
+                {runForAgent(collected)}
+              </span>
+            </>
+          ) : created ? (
+            <>
+              <KV
+                rows={[
+                  { k: "Dataset", v: <span className="mono">{created.version.dataset}</span> },
+                  { k: "Version", v: String(created.version.version), mono: true },
+                  { k: "Rows", v: created.version.rows.toLocaleString("en-US"), mono: true },
+                  { k: "Files read", v: created.version.sources.toLocaleString("en-US"), mono: true },
+                  { k: "Files without a stated license", v: created.version.unknownLicenseSources.toLocaleString("en-US"), mono: true },
+                  { k: "Content hash", v: <span className="mono">{created.version.contentHash}</span> },
+                ]}
+              />
+              {created.skipped.length > 0 && (
+                <span className="fl-muted" style={{ fontSize: 12 }}>
+                  Left out: {created.skipped.slice(0, 20).join(", ")}
+                  {created.skipped.length > 20 ? ` and ${created.skipped.length - 20} more` : ""}
+                </span>
+              )}
+              <Note>Read in place from the folder and sealed on this device as version 1. Nothing was uploaded.</Note>
+            </>
+          ) : built ? (
             <>
               <KV
                 rows={[
@@ -213,12 +358,57 @@ export function DatasetsView({ state, fl, toast, go }: DatasetsViewProps) {
                 </button>
               ))}
             </div>
-            {build === "files" && <Note>Building from a folder on this device is not in this build. When it is, files are read in place and nothing leaves this device.</Note>}
-            {build === "scrape" && (
-              <div role="alert" className="fl-card" style={{ padding: "10px 12px", borderColor: "var(--danger)", background: "var(--danger-bg)", fontSize: 12.5 }}>
-                <b style={{ fontWeight: 600 }}>Collecting from a site is not in this build.</b> When it is, a site whose robots.txt disallows collection, or that states no license, is refused, and Hermes will not collect it.
-              </div>
+            {build === "files" &&
+              (fio?.mode !== "tauri" ? (
+                <Note>{FOLDER_NEEDS_DESKTOP}</Note>
+              ) : (
+                <div style={{ display: "flex", flexDirection: "column", gap: 8 }} data-testid="ds-folder">
+                  <span style={{ fontSize: 13 }}>Core reads the text, Markdown and JSON files in a folder in place. Hidden files and links are skipped, and nothing leaves this device.</span>
+                  <span style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+                    <button type="button" className="btn btn-sm" disabled={busy} onClick={() => void pickFolder()}>
+                      Choose a folder
+                    </button>
+                    {folderPath && <span className="mono" style={{ fontSize: 12 }}>{folderPath}</span>}
+                  </span>
+                  {folderPath && (
+                    <>
+                      <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12 }}>
+                        Dataset name
+                        <input className="input" data-testid="ds-name" maxLength={120} value={dsName} onChange={(e) => setDsName(e.target.value)} />
+                      </label>
+                      <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12 }}>
+                        Data class (lowercase letters, digits and dashes; a round names the class it trains on)
+                        <input className="input mono" data-testid="ds-data-class" maxLength={48} value={dataClass} onChange={(e) => setDataClass(e.target.value)} />
+                      </label>
+                      <span style={{ fontSize: 12.5 }} data-testid="ds-consent">
+                        You agree: {folderConsentStatement(dsName.trim(), folderPath)}
+                      </span>
+                    </>
+                  )}
+                  {grantAsk && folderPath && (
+                    <div className="fl-card" data-testid="ds-grant-card" style={{ padding: "10px 12px", display: "flex", flexDirection: "column", gap: 8 }}>
+                      <b style={{ fontWeight: 600, fontSize: 13 }}>Grant read access to this folder first</b>
+                      <span style={{ fontSize: 12.5 }}>
+                        <span className="mono">{folderPath}</span> is not in a folder you granted for reading. Granting adds it, read only, to your folder grants, which Hermes also uses. You can revoke it in Hermes › Controls › Terminal &amp; folders.
+                      </span>
+                      <span style={{ display: "flex", gap: 8 }}>
+                        <button type="button" className="btn btn-primary btn-sm" disabled={busy} onClick={() => void buildFromFolder(true)}>
+                          Grant read access
+                        </button>
+                        <button type="button" className="btn btn-ghost btn-sm" disabled={busy} onClick={() => setGrantAsk(false)}>
+                          Not now
+                        </button>
+                      </span>
+                    </div>
+                  )}
+                </div>
+              ))}
+            {buildErr && (
+              <p role="alert" style={{ margin: 0, fontSize: 12, color: "var(--warn)" }}>
+                {buildErr}
+              </p>
             )}
+            {build === "scrape" && <SiteSource io={sio} toast={toast} onDone={onCollected} />}
             {build === "traj" && (
               <>
                 <span style={{ fontSize: 13 }}>Use verified Hermes conversations from this device. Training on them needs your consent, which is off by default.</span>
@@ -230,9 +420,9 @@ export function DatasetsView({ state, fl, toast, go }: DatasetsViewProps) {
             <button type="button" className="btn btn-ghost" onClick={() => setBuild(null)}>
               Cancel
             </button>
-            <button type="button" className="btn btn-primary" data-testid="ds-build" disabled={build !== "traj" || !consentOn || busy} onClick={() => void doBuild()}>
+            {build !== "scrape" && <button type="button" className="btn btn-primary" data-testid="ds-build" disabled={buildOff} onClick={() => void (build === "files" ? buildFromFolder(false) : doBuild())}>
               Build locally
-            </button>
+            </button>}
           </div>
         </ModalDialog>
       )}
