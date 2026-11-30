@@ -12,7 +12,9 @@
 // chatRouteHold), the tool handlers' own sources (bridge.*, chain 40204 reads, the memory daemon,
 // the journal) and the member's approvals (the Signature Ceremony, HIC cards). Unchanged.
 
-import { AGENT_SYSTEM_PROMPT, ChatProvider, ToolCall, ToolCallMeta, TurnStopped, createAgentProvider } from "../../../agent/harness";
+import { ChatProvider, ToolCall, ToolCallMeta, TurnStopped, createAgentProvider } from "../../../agent/harness";
+import { chooseSidecarPrompt } from "../../../agent/compactPrompt";
+import { agentRuntime, refreshServingWindow } from "../../slices/agentRuntime";
 import type { AppState, CerSpec, ChatMsg } from "../../state";
 import { type ApprovalCard, type HicRequirement, MCP_CALL_HIC_REASON, MCP_OPEN_URL_HIC_REASON, SHELL_RUN_HIC_REASON, cardForCall, chainCard, diffCard, fieldsCard, mcpRequestCard, shellRunCard } from "../../../agent/approvalCards";
 import { BRIDGE_MODE } from "../../../bridge/mode";
@@ -141,7 +143,9 @@ export function acceptBrief(store: Store, brief: Brief, markdown: string): void 
  *  chosen persona travels as `sidecarPersonaChoice()`; the sidecar checks it and renders its
  *  fragment itself, so a fragment kept in app state never reaches the prompt (L-23). */
 export function sidecarSystemPrompt(store: Store): string {
-  return AGENT_SYSTEM_PROMPT + "\n\nLive app context (JSON snapshot at session start): " + JSON.stringify(store.snapshot());
+  // L1-WP17b: a local session on a window of 16k or less gets the compact prompt; every other
+  // session keeps the full prompt and snapshot (src/agent/compactPrompt.ts).
+  return chooseSidecarPrompt(store.provider?.kind, agentRuntime.get().servingWindow, store.snapshot());
 }
 
 /** HUP-S0.7 — retry a failed turn: drop the failed reply and its user message, then resend. */
@@ -512,6 +516,8 @@ export async function sendChat(store: Store, text: string, opts: { attachments?:
     }
     provider = routed.provider;
   }
+  // L1-WP17b: the session prompt reads the local server's window when Hermes opens a session.
+  if (provider.kind === "sidecar" && BRIDGE_MODE === "tauri") await refreshServingWindow(() => bridge.acp.servingWindow());
   beginTurn(provider.kind, provider.label);
   const asstId = "m" + ++internals.mid;
   // #643: this turn's tool results, for the final-answer check on deploy claims.
@@ -1873,7 +1879,7 @@ export async function handleTool(store: Store, call: ToolCall, asstId: string, e
             title: "Approve an agent action",
             chainless: true,
             rows: [],
-            cost: "none — no chain transaction",
+            cost: "none, no chain transaction",
             sponsor: "explicit decision required",
             sponsorColor: "var(--tx-3)",
           },
