@@ -25,10 +25,13 @@ ENV DEBIAN_FRONTEND=noninteractive TZ=UTC LC_ALL=C.UTF-8 LANG=C.UTF-8
 # same versions (Ubuntu's ports archive serves arm64; the snapshot covers both). The snapshot host
 # only serves https, and the base image has no CA bundle: ca-certificates alone (the trust store,
 # never a build input) comes from the base image's own sources first, which are then removed.
+# The snapshot host answers 502/503 under load (CI run 46409446469): apt retries each fetch up to 8
+# times (with its own backoff) instead of failing the image on the first one.
 RUN set -eu; \
     apt-get update; \
     apt-get install -y --no-install-recommends ca-certificates; \
     . /etc/os-release; \
+    printf 'Acquire::Retries "8";\nAcquire::http::Timeout "60";\nAcquire::https::Timeout "60";\n' > /etc/apt/apt.conf.d/80-retries; \
     rm -f /etc/apt/sources.list.d/ubuntu.sources; \
     case "$(dpkg --print-architecture)" in \
       amd64) url="https://snapshot.ubuntu.com/ubuntu/${SNAPSHOT}" ;; \
