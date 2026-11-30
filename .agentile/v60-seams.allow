@@ -71,6 +71,7 @@ l0-wp10a release/evidence/chain/68434069de70/agreement-aarch64.json
 # Train's three round-ledger helpers unchanged (L8 FYI'd); L4's groupMembersHonesty test ports the
 # People honesty cases (L4 consents). src/surfaces/index.ts, peopleNavigatorHonesty.test.tsx and
 # truthNotRunning.test.tsx are L0's own.
+l0-wp08c .agentile/coverage/tripwires.json
 l0-wp08c ci/characterization.d/l3.json
 l0-wp08c src/data/seed.ts
 l0-wp08c src/fl/roundLedgers.ts
