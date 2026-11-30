@@ -305,6 +305,7 @@ l0-wp10s src-tauri/src/fleet_pairing_tests.rs
 l0-wp10s src-tauri/src/fleet_tests.rs
 l0-wp10s src-tauri/src/net/pq_pair.rs
 l0-wp10s src-tauri/src/net/pq_pair_tests.rs
+
 # L0-WP10q: citrate-pqc 2091bc9a -> 247d563e (pqc#12: ChannelBinding::auth, a LinkAuth, is required),
 # carrying L7-WP12c (seam/l7-wp12c-link-auth @9fb2ca3d, R2 crypto APPROVE): the pairing binding is
 # LinkAuth::PairingSecret, so the link's pairing secret is in the session keys (citrate-pqc FORMATS.md

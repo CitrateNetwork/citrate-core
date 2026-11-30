@@ -1146,8 +1146,9 @@ fn relay(issuer_port: u16, active: Option<[u8; 32]>) -> Relay {
         let issuer_sig = up_answer.trim().rsplit(' ').next().unwrap().to_string();
         let mine = PairIssuer::from_seed(seed);
         let issuer_pub = PairIssuer::from_seed([5u8; 32]).public_hex();
-        // It never saw the link, so it cannot know the link's pairing secret.
-        let (answer, _sess) = net::pq_pair::respond(&hello, &issuer_pub, &[0u8; 32], |t| {
+        // It never saw the link, so it cannot know the link's pairing secret (it guesses one; an
+        // all-zero secret is refused outright since L7-WP12c).
+        let (answer, _sess) = net::pq_pair::respond(&hello, &issuer_pub, &[0x11u8; 32], |t| {
             if seed == [0u8; 32] {
                 let mut sig = [0u8; 64];
                 sig.copy_from_slice(&hex::decode(&issuer_sig).unwrap());
