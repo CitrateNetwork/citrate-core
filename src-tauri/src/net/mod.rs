@@ -15,6 +15,7 @@
 //! - [`status`] (L7 section 3.1, 3.5): the `net_status` command and the `net://status-changed`
 //!   watcher (started and stopped by `lanes/l7/hooks.rs`).
 //! - [`warp`] (L7-WP17): Cloudflare WARP addresses told apart from tailnet ones.
+//! - [`warp_cli`] (L7-WP17 part b): the WARP client's own answer, `warp-cli status` only (read-only).
 //! - [`tailscale_local`] (L7-WP06): the read-only Tailscale LocalAPI client, asked first by
 //!   `fleet_tailscale::detect_tailscale_via`.
 
@@ -24,6 +25,7 @@ pub(crate) mod private_links;
 pub(crate) mod status;
 pub(crate) mod tailscale_local;
 pub(crate) mod warp;
+pub(crate) mod warp_cli;
 
 #[cfg(test)]
 mod characterization_tests;
