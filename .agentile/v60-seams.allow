@@ -289,6 +289,10 @@ l0-wp10o src/bridge/domains/membership.ts
 l0-wp10o src/shell/actions/l3/onboarding.ts
 l0-wp10o src/shell/actions/l3/membershipBanner.store.test.ts
 l0-wp10o src/onboarding/checkoutInFlight.test.tsx
+# L0-WP10r (carries L0-WP17c, the reproducible recipe; owner P0, was core #1341): lq / repro measured hermes-sidecar
+# byte-identical across two build roots, and the ratchet fails until its expectation says "same".
+# The expectations file is LQ's; the LQ owner asked for this one line in this PR (LOG 04:15Z).
+l0-wp10r scripts/ci/lq/repro-expect.json
 
 # L0-WP10n: L7-WP12 (#1287, PQ pairing session) carried as an L0 seam with the K6 wallet-key row
 # (kit/src/wallet_tests.rs, L0's): fleet_pairing.rs .sign( 2 -> 3 must land with the third call.
