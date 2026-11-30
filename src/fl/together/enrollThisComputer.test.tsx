@@ -142,6 +142,22 @@ describe("EnrollThisComputer (L8-WP11d)", () => {
     m.done();
   });
 
+  // SEC6-10 (lead decision 2026-11-30): the operator sees this name next to the wallet, so the field
+  // says so and starts with a random name that does not identify the member.
+  it("the computer name says the operator sees it and starts random, not identifying", async () => {
+    const m = await mount({ tt: tt({ key: KEY, rounds: LISTED }) });
+    await m.click("Link your wallet");
+    const input = m.el.querySelector('[aria-label="Name this computer"]') as HTMLInputElement;
+    expect(input.value).toMatch(/^Computer [0-9a-f]{6}$/);
+    const hint = m.el.querySelector('[data-testid="enroll-label-hint"]')!.textContent!;
+    expect(hint).toContain("The round's operator sees this name with your wallet");
+    expect(hint).toContain("does not identify you");
+    // The default is enough to make the join file, and it is what core receives.
+    await m.click("Make my join file");
+    expect(m.d.workerJoinRequest.mock.calls[0][0].label).toBe(input.value);
+    m.done();
+  });
+
   it("no ledger in the book: no join file, and why", async () => {
     const m = await mount({ tt: tt({ key: KEY, rounds: LISTED }), ledger: null });
     await m.click("Link your wallet");
