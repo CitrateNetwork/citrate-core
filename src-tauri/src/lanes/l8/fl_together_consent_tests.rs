@@ -438,10 +438,10 @@ fn card_names_recipients_publication_and_no_recall() {
             .unwrap_or_else(|| panic!("missing: {s}\n{:#?}", p.words))
     };
     let privacy = at(PRIVACY_SENTENCE);
-    let to = at(RECIPIENTS_SENTENCE);
+    let to = at(&recipients_sentence("Citrate"));
     let published = at(PUBLISHED_SENTENCE);
     assert!(privacy < to && to < published, "{:#?}", p.words);
-    assert!(RECIPIENTS_SENTENCE.contains("Citrate") && RECIPIENTS_SENTENCE.contains("Cloudflare"));
+    assert!(recipients_sentence("Citrate").contains("Cloudflare"));
     let stop = p
         .words
         .iter()
@@ -458,4 +458,21 @@ fn card_names_recipients_publication_and_no_recall() {
             && !all.contains("SALT"),
         "{all}"
     );
+}
+
+/// R2 on #1468: the recipient is the operator the plan's round list names (the profile's
+/// flCoordinator), never a fixed name; a changed operator needs a new review.
+#[test]
+fn the_recipient_is_the_listed_operator() {
+    let mut other = catalogue();
+    if let TogetherRounds::Listed { operator, .. } = &mut other {
+        *operator = "Orchard Lab".into();
+    }
+    let p = build_plan(&other, &choice(R1), NOW).expect("plan");
+    assert!(p.words.contains(&recipients_sentence("Orchard Lab")), "{:#?}", p.words);
+    assert!(!p.words.join(" ").contains("Citrate"), "{:#?}", p.words);
+    assert_eq!(p.round.operator, "Orchard Lab");
+    let mut r = Fake::default();
+    let e = apply(&p, &p.consent_hash, &catalogue(), &mut r, false, NOW).expect_err("operator changed");
+    assert!(e.contains("changed"), "{e}");
 }
