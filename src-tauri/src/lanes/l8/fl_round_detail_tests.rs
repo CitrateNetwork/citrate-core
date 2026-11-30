@@ -219,7 +219,9 @@ struct FakeLedger {
 
 impl LedgerRead for FakeLedger {
     fn get_round(&self, ledger: &str, calldata: &[u8]) -> Result<(String, u64), String> {
-        self.asked.borrow_mut().push((ledger.into(), calldata.to_vec()));
+        self.asked
+            .borrow_mut()
+            .push((ledger.into(), calldata.to_vec()));
         self.answer.clone()
     }
 }
@@ -278,18 +280,40 @@ fn detail(
 fn detail_joins_the_listed_entry_the_signed_report_and_the_chain_record() {
     let h = http(Ok(signed_by(&body(), &key(0x7001))));
     let l = ledger_answer(Ok((GOLDEN_RET.into(), 1_210_400)));
-    let d = detail(listed(), &ROUND.to_uppercase().replace("0X", "0x"), &h, &l, Ok(LEDGER.into()))
-        .expect("detail");
+    let d = detail(
+        listed(),
+        &ROUND.to_uppercase().replace("0X", "0x"),
+        &h,
+        &l,
+        Ok(LEDGER.into()),
+    )
+    .expect("detail");
     assert_eq!(d.entry, entry());
-    assert!(matches!(d.coordinator, CoordinatorReport::Reported { verified: 6, .. }));
-    assert!(matches!(d.frl, ChainRecord::Recorded { status: "accepted", block: 1_210_400, .. }));
+    assert!(matches!(
+        d.coordinator,
+        CoordinatorReport::Reported { verified: 6, .. }
+    ));
+    assert!(matches!(
+        d.frl,
+        ChainRecord::Recorded {
+            status: "accepted",
+            block: 1_210_400,
+            ..
+        }
+    ));
     assert!(d.mine.is_empty(), "no worker in this build, so no events");
     // The coordinator is asked about the listed entry's id, at the profile's URL; the ledger
     // gets getRound(that id).
-    assert_eq!(h.asked.borrow()[0], ("https://fl.example".to_string(), entry().round_id));
+    assert_eq!(
+        h.asked.borrow()[0],
+        ("https://fl.example".to_string(), entry().round_id)
+    );
     let (to, data) = l.asked.borrow()[0].clone();
     assert_eq!(to, LEDGER);
-    assert_eq!(data, crate::lanes::l8::fl_frl::get_round_calldata(ROUND).unwrap());
+    assert_eq!(
+        data,
+        crate::lanes::l8::fl_frl::get_round_calldata(ROUND).unwrap()
+    );
     let v = serde_json::to_value(&d).unwrap();
     assert_eq!(v["frl"]["status"], "accepted");
     assert_eq!(v["coordinator"]["verified"], 6);
@@ -323,7 +347,13 @@ fn coordinator_not_answering_keeps_the_chain_record() {
             unknown: "Coordinator not answering: could not reach the coordinator (timeout)".into()
         }
     );
-    assert!(matches!(d.frl, ChainRecord::Recorded { status: "accepted", .. }));
+    assert!(matches!(
+        d.frl,
+        ChainRecord::Recorded {
+            status: "accepted",
+            ..
+        }
+    ));
 }
 
 #[test]
@@ -339,14 +369,24 @@ fn chain_not_readable_or_ledger_not_pinned_keeps_the_report() {
     );
     assert!(matches!(d.coordinator, CoordinatorReport::Reported { .. }));
     let l2 = ledger_answer(Ok((GOLDEN_RET.into(), 7)));
-    let d = detail(listed(), ROUND, &h, &l2, Err("FederatedRoundLedger is not pinned".into())).unwrap();
+    let d = detail(
+        listed(),
+        ROUND,
+        &h,
+        &l2,
+        Err("FederatedRoundLedger is not pinned".into()),
+    )
+    .unwrap();
     assert_eq!(
         d.frl,
         ChainRecord::Unknown {
             unknown: "FederatedRoundLedger is not pinned".into()
         }
     );
-    assert!(l2.asked.borrow().is_empty(), "no read without a pinned ledger");
+    assert!(
+        l2.asked.borrow().is_empty(),
+        "no read without a pinned ledger"
+    );
 }
 
 #[test]
