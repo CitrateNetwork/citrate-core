@@ -7,6 +7,8 @@
 //
 // Fixtures change only in a reviewed L0 PR that says why. To record them again:
 //   node scripts/seams-snapshot.mjs                  runs the suites with SEAMS_SNAPSHOT_WRITE=1
+//                                                    (build host only: the cargo suite never runs on macOS)
+//   node scripts/seams-snapshot.mjs --ts-only        records the vitest fixtures only (any host)
 //   node scripts/seams-snapshot.mjs decode <log>     writes the fixtures a CI log printed
 // A suite whose fixture is missing fails and prints the value it computed, one line per fixture:
 //   SEAMS_SNAPSHOT_MISSING <repo-relative path> <hex of the exact fixture bytes>
@@ -190,6 +192,29 @@ export function decodeLog(text) {
   return [...found.entries()];
 }
 
+/** Why the recorder refuses on macOS (the owner rule the local-CI gate also applies). */
+export const NO_MAC_CARGO = "cargo on macOS is disallowed by owner rule";
+
+/**
+ * The record steps for `argv` on `platform` (process.platform), or why it refuses. A refusal runs
+ * nothing, so a Mac never records the TS half and then builds the Rust half.
+ */
+export function recordPlan(argv, platform) {
+  const vitest = ["npx", ["vitest", "run", "src/shell/seams", "src/bridge/seams"]];
+  const cargo = ["cargo", ["test", "-p", "citrate-core", "--lib", "seams_tests::"]];
+  if (argv.length > 1 || (argv.length === 1 && argv[0] !== "--ts-only")) {
+    return { steps: [], refuse: `unknown arguments ${JSON.stringify(argv)} (decode <log> | --ts-only)` };
+  }
+  if (argv[0] === "--ts-only") return { steps: [vitest] };
+  if (platform === "darwin") {
+    return {
+      steps: [],
+      refuse: `${NO_MAC_CARGO}: run \`node scripts/seams-snapshot.mjs\` on a build host (citrate-core-linux-build-2) to record the Rust fixtures, or \`--ts-only\` here for the vitest fixtures`,
+    };
+  }
+  return { steps: [vitest, cargo] };
+}
+
 function main(argv) {
   if (argv[0] === "decode") {
     if (!argv[1]) throw new Error("usage: node scripts/seams-snapshot.mjs decode <ci-log>");
@@ -200,11 +225,12 @@ function main(argv) {
     return 0;
   }
   const env = { ...process.env, [WRITE_ENV]: "1" };
-  const steps = [
-    ["npx", ["vitest", "run", "src/shell/seams", "src/bridge/seams"]],
-    ["cargo", ["test", "-p", "citrate-core", "--lib", "seams_tests::"]],
-  ];
-  for (const [cmd, args] of steps) {
+  const plan = recordPlan(argv, process.platform);
+  if (plan.refuse) {
+    console.error(`seams-snapshot: REFUSED: ${plan.refuse}`);
+    return 2;
+  }
+  for (const [cmd, args] of plan.steps) {
     const r = spawnSync(cmd, args, { cwd: ROOT, env, stdio: "inherit" });
     if (r.status !== 0) return r.status ?? 1;
   }

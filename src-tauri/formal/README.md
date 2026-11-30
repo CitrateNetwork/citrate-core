@@ -63,6 +63,23 @@ The job also runs the self-tests and the frame lint over every module here. To b
 `scripts/run-tlc.sh <Spec> all` exits non-zero for these two specs by design (mutants and
 witnesses fail); use `tlc_expect.py` for them.
 
+### Mutants as configs of a spec that has no `Mutant` constant (LQ-WP09)
+
+The other specs' mutants were text patches in `<Spec>_mutants.py` scripts that no CI job ran. Each
+one is now a `<Spec>_MutM<nn>.cfg` with its own `EXPECT` line, so `tlc_expect.py` runs it with the
+rest. The spec text is unchanged; the config carries the patch:
+
+| Line | Meaning |
+|---|---|
+| `\* BASE: <cfg>` | every line of that config of the same spec except its `INVARIANT(S)` and `PROPERTY(IES)` lines, then this config's own lines (so the constants have one source) |
+| `\* MUTATE <Module>: {"from": "...", "to": "..."}` | TLC runs on a temporary copy of the modules with that text replaced. The `from` text (a JSON string) must occur exactly once in `<Module>.tla`, or the run fails before TLC starts: a spec edit that moves an anchor breaks its mutant loudly instead of silently testing nothing |
+| `\* WORKERS: 1` | one TLC worker, so the first violation found is deterministic (the SpendBudget mutants) |
+| `\* TIER: nightly` | the config takes too long for a pull request (the larger WebSigningBudget configs). It runs only with `--tier nightly`, in the scheduled job, and without `-coverage`; the other green configs of the spec must take every action |
+
+`tlc_expect.py --all-specs` checks every module in this directory: a module either has configs,
+each with an `EXPECT` line, or is checked through a module that `EXTENDS` it and has them
+(`MCDeviceLinkShare` for `DeviceLinkShare`). Anything else fails before TLC runs.
+
 ## C1.0b invariants and the Rust tests they mirror
 
 | Invariant | Rust test(s) (`kit/src/supervisor_tests.rs`) |
@@ -323,7 +340,8 @@ Model of the D-4 deploy gate (`src/deploy_gate.rs`, `src/contract_deploy.rs`).
 - `DeployGate.cfg`: the safety run (2 init codes, 3 deploy attempts).
 - `DeployGate_Reach.cfg`: non-vacuity. TLC is expected to report `NeverSigns` violated,
   which shows a deploy can be signed at all.
-- `DeployGate_mutants.py`: the mutation check.
+- `DeployGate_MutM01.cfg` to `_MutM07.cfg`: the mutation check, one config per mutant (LQ-WP09; it
+  was `DeployGate_mutants.py`). `python3 src-tauri/formal/tlc_expect.py DeployGate` runs them all.
 
 ## What maps to what
 
@@ -385,7 +403,8 @@ Model of daemons inside a budget: `src-tauri/src/daemons.rs` (`DaemonBook`), the
   `Decide` (an effect a run proposes runs only on Approve), `NewDay`. There is no spend action.
 - `DaemonBudget.cfg`: two daemons, two days, `MaxRuns = 2`, `MaxTokens = 3`, `PerRun = 2`,
   `Over = 1`, two effects.
-- `DaemonBudget_mutants.py`: the mutation check.
+- `DaemonBudget_MutM01.cfg` to `_MutM10.cfg`: the mutation check, one config per mutant (LQ-WP09;
+  it was `DaemonBudget_mutants.py`). `python3 src-tauri/formal/tlc_expect.py DaemonBudget` runs them.
 
 | Invariant | Meaning | Rust / TS tests |
 |---|---|---|
@@ -560,7 +579,8 @@ Policy and runbook: `docs/COMPONENT_UPDATER.md`.
 - `ComponentSwap.tla`: the model.
 - `ComponentSwap.cfg`: three versions, one of them tampered, sequences 1..3.
 - `ComponentSwap_Wide.cfg`: four versions (three good), sequences 1..4, so pruning is reachable.
-- `ComponentSwap_mutants.py`: breaks one guard per mutant and expects TLC to find a violation.
+- `ComponentSwap_MutM01.cfg` to `_MutM09.cfg` (base `ComponentSwap_Wide`): breaks one guard per
+  mutant and expects TLC to find a violation (LQ-WP09; it was `ComponentSwap_mutants.py`).
 
 ## Invariants and the code they mirror
 
@@ -591,7 +611,8 @@ successful receipt.
 ## Files
 
 - `AnchorSettle.tla`, `AnchorSettle.cfg` (2 days, up to 3 cards per day)
-- `AnchorSettle_mutants.py` (one mutant per guard, each run with only its target invariant)
+- `AnchorSettle_MutM01.cfg` to `_MutM07.cfg` (one mutant per guard, each run with only its target
+  invariant; LQ-WP09, it was `AnchorSettle_mutants.py`): `python3 src-tauri/formal/tlc_expect.py AnchorSettle`
 
 ## Invariants and the code they mirror
 
