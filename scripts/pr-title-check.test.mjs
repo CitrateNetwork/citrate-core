@@ -58,7 +58,7 @@ describe("L0-WP14 PR title", () => {
     expect(wf).toMatch(/ref: \$\{\{ github\.event\.pull_request\.base\.sha \}\}/);
     // No expression inside a run: block (attacker text never becomes shell).
     for (const run of wf.split(/\n\s+run: /).slice(1)) expect(run.split(/\n\s{6}- /)[0]).not.toMatch(/\$\{\{/);
-    expect(wf).not.toMatch(/--enforce/);
+    expect(wf.split("\n").filter((l) => !/^\s*#/.test(l)).join("\n")).not.toMatch(/--enforce/);
     expect(wf).toMatch(/permissions:\n {2}contents: read\n/);
   });
 });
