@@ -13,4 +13,7 @@ commands.allow = [
   "notify_prefs_get",
   "notify_prefs_set",
   "notify_post",
+  "tray_prefs_get",
+  "tray_prefs_set",
+  "tray_set_waiting",
 ]
