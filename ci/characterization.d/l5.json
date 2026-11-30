@@ -50,7 +50,7 @@
       "files": ["src-tauri/src/lanes/l5/characterization/media_routes_tests.rs"],
       "includedBy": "src-tauri/src/media_tests.rs",
       "covers": ["src-tauri/src/media.rs"],
-      "pins": "the tier rows (T0 and unknown: nothing local; T1: local image; T2: local image and video) with video unavailable on every tier, and the remote image route reading the legacy ai.rs provider (Settings > AI providers), not the D-11 BYOK keys (E18)",
+      "pins": "the tier rows (T0 and unknown: nothing local; T1: local image; T2: local image and video) with video unavailable on every tier, and the remote image route reading the legacy ai.rs provider (Settings > AI providers) unchanged; since L5-WP10 a byok:<vendor> route reaches the D-11 keys only through the model proxy (key presence + post_fixed) for a vendor whose pinned endpoint allows /images/generations, never reading a key (E18)",
       "tests": ["tier_caps_rows", "remote_route_is_legacy_ai_provider"],
       "supersededBy": ["L5-WP10"]
     },

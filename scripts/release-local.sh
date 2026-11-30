@@ -43,6 +43,10 @@
 #                       as citrate.updatePolicy. Needs RELEASE_NOTES with the [critical] marker
 #                       (0.5.3 and older read only that). The minimum may not exceed --version.
 #   scripts/release-local.sh --check-args ...   validate the arguments and stop (tests).
+#   scripts/release-local.sh --feed-check <latest.json> <origin url> <cdn url> <cdn origin host> <key>
+#                       the feed's CDN step alone (tests; L0-WP22): flush the feed key through doctl
+#                       and check the CDN copy, or, when doctl is not authorized, check the origin
+#                       copy and print the plain-URL re-check (never a query string).
 #
 # The Linux update files (Citrate-Core-linux-{x86_64,aarch64}.{AppImage,deb}) are built on their own
 # hosts (docs/RELEASE_LINUX.md) and copied into --linux-dir; they are signed here, so the updater key
@@ -78,6 +82,35 @@ REHEARSAL_FLOOR_GIB=3
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 die() { echo "release-local: REFUSED: $*" >&2; exit 1; }
 say() { echo "release-local: $*"; }
+
+# The feed's CDN step (L0-WP22). Under set -e + pipefail an unauthorized doctl used to stop the
+# script at the endpoint lookup, after latest.json was already live. Now: an authorized doctl flushes
+# exactly the feed key on the bucket's endpoint and the CDN copy must be this latest.json; otherwise
+# the ORIGIN copy must be, and the plain-URL re-check is printed (the CDN may serve the old copy for
+# up to its TTL). The check never adds a query string: the CDN caches per URL, so a cache-buster
+# would check a different object than the one installs read.
+cdn_feed() { # <local latest.json> <origin url> <cdn url> <cdn origin host> <key>
+  local want id="" why="doctl unauthorized"
+  want="$(shasum -a 256 "$1" | awk '{print $1}')"
+  if doctl account get >/dev/null 2>&1; then
+    why="no CDN endpoint for $4"
+    id="$(doctl compute cdn list --format ID,Origin --no-header 2>/dev/null | awk -v o="$4" '$2 == o {print $1}')" || id=""
+  fi
+  if [ -z "$id" ]; then
+    say "WARNING: CDN not flushed ($why)"
+    [ "$(curl -sf "$2" | shasum -a 256 | awk '{print $1}')" = "$want" ] || die "the feed at $2 is not this latest.json"
+    say "the origin serves this latest.json ($2). The CDN copy can be the old one for up to its TTL; re-run until it prints $want:"
+    say "  curl -sf $3 | shasum -a 256"
+    return 0
+  fi
+  doctl compute cdn flush "$id" --files "$5" >/dev/null || say "CDN flush failed; the check below reads through the CDN anyway"
+  [ "$(curl -sf "$3" | shasum -a 256 | awk '{print $1}')" = "$want" ] || die "the feed at $3 is not this latest.json"
+}
+if [ "${1:-}" = "--feed-check" ]; then
+  [ $# -eq 6 ] || die "--feed-check takes <latest.json> <origin url> <cdn url> <cdn origin host> <key>"
+  cdn_feed "$2" "$3" "$4" "$5" "$6"
+  exit 0
+fi
 
 VERSION="" LINUX_DIR="" OUT="" APP="" TARGET="" SELECT_DMG="" POLICY_MIN="" REHEARSAL=0 PUBLISH=0 CLEANUP=0 CHECK_ONLY=0
 while [ $# -gt 0 ]; do
@@ -216,6 +249,8 @@ if [ "$PUBLISH_TARGET" = "spaces" ]; then
   security find-generic-password -s "$SPACES_KEY_ITEM" >/dev/null 2>&1 ||
     die "no Spaces key in the keychain ($SPACES_KEY_ITEM: account = access key id, password = secret)"
   s3 s3api head-bucket --bucket "$CDN_BUCKET" >/dev/null 2>&1 || die "the Spaces key cannot reach s3://$CDN_BUCKET"
+  doctl account get >/dev/null 2>&1 ||
+    say "NOTICE: doctl is not authorized: the CDN copy of latest.json will not be flushed; the feed step then checks the origin and prints the re-check"
   n="$(s3 s3api list-objects-v2 --bucket "$CDN_BUCKET" --prefix "$UPD_PREFIX/v$VERSION/" --query 'length(Contents || `[]`)' --output text)"
   [ "$n" = "0" ] || die "s3://$CDN_BUCKET/$UPD_PREFIX/v$VERSION/ already holds objects"
 elif gh release view "$TAG" --repo "$REPO_SLUG" >/dev/null 2>&1; then die "a release $TAG already exists"; fi
@@ -487,11 +522,9 @@ sys.exit(0 if len(pub) == 1 and pub[0]["Permission"] == "READ" else 1)'
 
   # Now, and only now, the feed a 0.5.2 install reads.
   put_object "$UPD_PREFIX/latest.json" "$OUT/latest.json" public-read
-  CDN_ID="$(doctl compute cdn list --format ID,Origin --no-header 2>/dev/null | awk -v o="$CDN_BUCKET.$CDN_REGION.digitaloceanspaces.com" '$2 == o {print $1}')"
-  if [ -n "$CDN_ID" ]; then doctl compute cdn flush "$CDN_ID" --files "$UPD_PREFIX/latest.json" >/dev/null || say "CDN flush failed; the check below reads through the CDN anyway"; fi
   is_public "$UPD_PREFIX/latest.json" || die "$UPD_PREFIX/latest.json is not public-read only"
-  [ "$(anon_sha "$CDN_PUBLIC/$UPD_PREFIX/latest.json")" = "$(sha_of "$OUT/latest.json")" ] ||
-    die "the feed at $CDN_PUBLIC/$UPD_PREFIX/latest.json is not this latest.json"
+  cdn_feed "$OUT/latest.json" "$CDN_ORIGIN/$UPD_PREFIX/latest.json" "$CDN_PUBLIC/$UPD_PREFIX/latest.json" \
+    "$CDN_BUCKET.$CDN_REGION.digitaloceanspaces.com" "$UPD_PREFIX/latest.json"
   python3 -c "import json;[print(e['url']) for e in json.load(open('$OUT/latest.json'))['platforms'].values()]" | sort -u |
     while read -r u; do
       n="$(basename "$u")"

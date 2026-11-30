@@ -163,3 +163,63 @@ fn operator_bootstrap_env_still_wins() {
     assert!(!autofill_applies(false, false, None));
     assert!(!autofill_applies(true, true, None));
 }
+
+// ---- L7-WP07 part d: what the daemon is asked to dial after a join --------------------------
+
+#[test]
+fn the_base_port_comes_from_the_mesh_listen_address() {
+    assert_eq!(listen_port("/ip4/0.0.0.0/tcp/4211"), Some(4211));
+    assert_eq!(listen_port(" /ip4/100.101.0.2/tcp/4300 "), Some(4300));
+    assert_eq!(listen_port("/ip6/::/tcp/4211"), Some(4211));
+    for bad in [
+        "",
+        "/ip4/0.0.0.0/udp/4211/quic-v1",
+        "/ip4/0.0.0.0/tcp/4211/p2p/12D3KooW",
+        "/ip4/not-an-ip/tcp/4211",
+        "/dns4/host/tcp/4211",
+        "/ip4/0.0.0.0/tcp/70000",
+        "ip4/0.0.0.0/tcp/4211",
+    ] {
+        assert_eq!(listen_port(bad), None, "{bad}");
+    }
+}
+
+#[test]
+fn a_join_dials_only_the_members_linked_machines_on_the_tailnet() {
+    let store = linked_store(0x11);
+    let me = addr_of(&seed(MEMBER));
+    let roster = [
+        machine("b", "100.101.0.7", Some(addr_of(&seed(0x11)))),
+        // Paired but not linked under this member: never dialed.
+        machine("c", "100.101.0.8", Some(addr_of(&seed(0x22)))),
+    ];
+    let ts = tailnet(vec![
+        peer("linux-box", &["100.101.0.7"]),
+        peer("other", &["100.101.0.8"]),
+        peer("phone", &["100.101.0.9"]),
+    ]);
+    let port = group_port(4211, "g1");
+    assert_eq!(
+        autofill_addrs(&roster, &store, &me, &ts, "g1", Some("/ip4/0.0.0.0/tcp/4211"), false, None),
+        vec![format!("/ip4/100.101.0.7/tcp/{port}/p2p/{PEER_11}")]
+    );
+}
+
+#[test]
+fn a_join_dials_nothing_when_auto_fill_does_not_apply() {
+    let store = linked_store(0x11);
+    let me = addr_of(&seed(MEMBER));
+    let roster = [machine("b", "100.101.0.7", Some(addr_of(&seed(0x11))))];
+    let ts = tailnet(vec![peer("linux-box", &["100.101.0.7"])]);
+    let listen = Some("/ip4/0.0.0.0/tcp/4211");
+    let plan = |listen: Option<&str>, relays: bool, boot: Option<&str>| {
+        autofill_addrs(&roster, &store, &me, &ts, "g1", listen, relays, boot)
+    };
+    assert!(!plan(listen, false, None).is_empty());
+    // Mesh off, relays on, the operator's bootstrap list, or an ephemeral / non-TCP listen.
+    assert!(plan(None, false, None).is_empty());
+    assert!(plan(listen, true, None).is_empty());
+    assert!(plan(listen, false, Some("/ip4/10.0.0.2/tcp/4211/p2p/x")).is_empty());
+    assert!(plan(Some("/ip4/0.0.0.0/tcp/0"), false, None).is_empty());
+    assert!(plan(Some("/ip4/0.0.0.0/udp/4211/quic-v1"), false, None).is_empty());
+}

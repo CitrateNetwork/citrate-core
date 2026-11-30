@@ -257,6 +257,8 @@ fn adapters_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
 /// **Command — lora_eval_save.** Check a finished in-app eval run and write its two scorecards
 /// beside the adapter; returns the paths the gate request takes. Writes app data only: no
 /// network, no model call, no signature, and it decides nothing (the gate does).
+/// Data source: the run the in-app runner hands back (`EvalRun`), checked against the pinned
+/// held-out manifest; written to `<app data>/adapters/<sha256>.eval/`.
 #[tauri::command]
 pub async fn lora_eval_save(
     app_h: tauri::AppHandle,

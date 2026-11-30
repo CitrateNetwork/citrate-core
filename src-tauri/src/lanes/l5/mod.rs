@@ -26,6 +26,11 @@ pub(crate) mod model_license;
 #[cfg(test)]
 mod model_license_tests;
 
+// L5-WP06: the capability list over every reachable model, its commands and event.
+pub(crate) mod model_caps_ipc;
+#[cfg(test)]
+mod model_caps_ipc_tests;
+
 // L5-WP07: the pinned vision projectors of the onboarding models and their download.
 pub(crate) mod model_companion;
 #[cfg(test)]
@@ -40,3 +45,8 @@ mod lora_eval_tests;
 pub(crate) mod lora_eval_serve;
 #[cfg(test)]
 mod lora_eval_serve_tests;
+
+// L5-WP17: LoRAFactory reads, the adapter manifest checks and the honest library states.
+pub(crate) mod lora_factory;
+#[cfg(test)]
+mod lora_factory_tests;

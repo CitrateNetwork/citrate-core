@@ -2,7 +2,7 @@
 // L5 adds here invokes one registered L5 command (src-tauri/src/commands/l5.rs) through
 // `./invoke`.
 import type { RepoInspection } from "../domains/modelsCatalog";
-import type { DownloadPreflight, EvalSessionInfo, LicenseAcceptance, MediaDomain } from "../lanes/l5";
+import type { CompanionStatus, DownloadPreflight, EvalSessionInfo, LicenseAcceptance, MediaDomain, ModelCapabilities } from "../lanes/l5";
 import type { AssistantMessage } from "../../agent/eval/runner";
 import type { EvalFiles } from "../../models/loraEval";
 import { invoke } from "./invoke";
@@ -16,6 +16,19 @@ export const tauriMedia: MediaDomain = {
   },
   acceptLicense(repo, commit, licenseKey, sheetId) {
     return invoke<LicenseAcceptance>("model_license_accept", { repo, commit, licenseKey, sheetId });
+  },
+  companionStatus() {
+    return invoke<CompanionStatus>("model_companion_status", {});
+  },
+  companionDownload() {
+    // A 560 MB download plus a sha256 verify and a server restart: no invoke deadline.
+    return invoke<CompanionStatus>("model_companion_download", {}, Infinity);
+  },
+  capabilitiesList() {
+    return invoke<ModelCapabilities[]>("model_capabilities_list");
+  },
+  capabilitiesGet(id) {
+    return invoke<ModelCapabilities>("model_capabilities_get", { id });
   },
   saveEvalRun(adapterSha256, run) {
     return invoke<EvalFiles>("lora_eval_save", { adapterSha256, run });
