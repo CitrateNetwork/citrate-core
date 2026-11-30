@@ -1,11 +1,11 @@
 // L2-WP14 follow-up (IR to the Agent surface, after #1280): the forge panel's gate runs on the Hermes
 // conversation the member has open, never a pasted id. That conversation is the sidecar session the
 // app keeps for reattach (src/agent/sidecarProvider.ts localSessionStore). Red first: written before
-// agentForgeSession.ts.
+// forgeSession.ts.
 // Data source (Rule 7): the saved sidecar session (localStorage citrate.hermes.sidecarSession.v1).
 import { describe, expect, it } from "vitest";
-import { openHermesSession } from "./agentForgeSession";
-import type { SavedSidecarSession, SidecarSessionStore } from "../agent/sidecarProvider";
+import { openHermesSession } from "./forgeSession";
+import type { SavedSidecarSession, SidecarSessionStore } from "../../../agent/sidecarProvider";
 
 const mem = (v: SavedSidecarSession | null): SidecarSessionStore => ({ load: () => v, save: () => {} });
 
