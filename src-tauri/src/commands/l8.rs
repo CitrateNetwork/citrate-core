@@ -65,6 +65,10 @@ macro_rules! v60_commands_l8 {
             fl_collect::fl_collect_run,
             // L8-WP04a: the power source and idle time a compute share is checked against.
             lanes::l8::fl_power::fl_power_status,
+            // L8-WP05: this computer's FL device worker key (address only) and its join file.
+            lanes::l8::fl_worker_key::fl_worker_key_status,
+            lanes::l8::fl_worker_key::fl_worker_key_create,
+            lanes::l8::fl_worker_key::fl_worker_join_request,
         ])
     };
 }
