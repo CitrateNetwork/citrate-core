@@ -139,7 +139,7 @@ fn golden_fl_work_v1_any_changed_byte_does_not_open() {
 /// Writes `fixtures/pqc/fl-work-v1/` from the shipped store, once. Never regenerate:
 /// `CITRATE_WRITE_SEAL_GOLDEN=1 cargo test -p citrate-core --lib write_fl_work_v1_golden -- --ignored`.
 #[test]
-#[ignore = "writes fixtures/pqc/fl-work-v1 once; never regenerate"]
+#[ignore = "writes fixtures/pqc/fl-work-v1 once; never regenerate (fixture made in #1259)"]
 fn write_fl_work_v1_golden() {
     assert_eq!(
         std::env::var("CITRATE_WRITE_SEAL_GOLDEN").as_deref(),
