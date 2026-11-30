@@ -7,4 +7,5 @@
 pub(crate) mod fl_catalog;
 pub(crate) mod fl_power;
 pub(crate) mod fl_share;
+pub(crate) mod fl_together;
 pub(crate) mod hooks;
