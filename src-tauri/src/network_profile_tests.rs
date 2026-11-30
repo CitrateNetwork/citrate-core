@@ -40,8 +40,11 @@ fn the_next_genesis_profile_is_explicitly_not_set() {
     let p = profile(NEXT).expect("the next-genesis profile exists");
     let missing = p.missing();
     let names: Vec<&str> = missing.iter().map(|(k, _)| k.as_str()).collect();
+    // TOK1B X4: chain id 40204 is kept (TOK1B lead decision) and the embedded book path is the
+    // one the reroll regenerates; every genesis output is still unset.
+    assert_eq!(p.chain_id, Some(40204));
+    assert_eq!(p.address_book.as_deref(), Some("addresses/40204.json"));
     for field in [
-        "chainId",
         "genesisHash",
         "genesisProfile",
         "nodeNetwork",
@@ -49,7 +52,6 @@ fn the_next_genesis_profile_is_explicitly_not_set() {
         "explorerUrl",
         "faucetUrl",
         "bootnodes",
-        "addressBook",
         "addressBookSha256",
         "minChainRev",
     ] {
@@ -67,7 +69,7 @@ fn the_next_genesis_profile_is_explicitly_not_set() {
     match p.ready() {
         Err(ProfileError::NotSet { profile, missing }) => {
             assert_eq!(profile, NEXT);
-            assert_eq!(missing.len(), 11);
+            assert_eq!(missing.len(), 9);
         }
         other => panic!("a not-set profile must not be ready: {other:?}"),
     }
@@ -1498,6 +1500,42 @@ fn a_template_without_the_table_still_gets_the_checkpoint_and_retention_values()
         } else {
             assert_eq!(sec["pruning"].as_bool(), Some(true));
             assert!(sec["keep_blocks"].as_integer().is_some());
+        }
+    }
+}
+
+/// TOK1B X4/X12: the next genesis is the TOK1B one. Its genesis profile is `tok1b` only once the
+/// bundled node builds it (the cut writes it; release/network-cut.tok1b.json stages it), so until
+/// then it is unset with a reason naming it. Payouts stay dark, and no FL contract is pinned: each
+/// pin is set from the TOK1B network's root book (address) and the live runtime code, never
+/// carried over from r1007, so the FL ledger and market reads fail closed on the new chain until
+/// then.
+#[test]
+fn the_next_genesis_is_tok1b_with_payouts_dark_and_no_fl_pin() {
+    let p = profile(NEXT).expect("the next-genesis profile exists");
+    assert!(p.label.contains("TOK1B"), "{}", p.label);
+    assert_eq!(p.genesis_profile, None);
+    let why = p.pending.get("genesisProfile").expect("a reason");
+    assert!(why.contains("tok1b"), "{why}");
+    for f in ["genesisHash", "bootnodes", "addressBookSha256", "minChainRev"] {
+        let why = p.pending.get(f).unwrap_or_else(|| panic!("{f}: a reason"));
+        assert!(why.contains("TOK1B"), "{f}: {why}");
+    }
+    assert!(!p.payouts_open, "payouts stay dark on the TOK1B genesis");
+    assert!(!p.payouts_policy().payouts_open);
+    let pins = &p.fl_code_pins;
+    assert_eq!(pins.len(), 6, "every FL contract is named: {pins:?}");
+    let r1007 = profile("r1007").expect("r1007");
+    for pin in pins {
+        assert_eq!(pin.address, None, "{} is not pinned before the reroll", pin.name);
+        assert_eq!(pin.code_hash, None, "{}", pin.name);
+        let why = pin.pending.as_deref().unwrap_or_default();
+        assert!(why.contains("TOK1B"), "{}: {why}", pin.name);
+        // Never an r1007 address carried over (no block-0 state carry-over).
+        if let Some(old) = r1007.fl_code_pins.iter().find(|o| o.name == pin.name) {
+            if let Some(a) = &old.address {
+                assert!(!why.contains(a.as_str()), "{}", pin.name);
+            }
         }
     }
 }
