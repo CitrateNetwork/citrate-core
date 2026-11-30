@@ -1326,3 +1326,72 @@ fn unload_is_needed_only_when_an_adapter_is_served_or_remembered() {
     assert!(unload_needed(false, true));
     assert!(unload_needed(true, true));
 }
+
+// ---------------------------------------------------------------------------
+// L8-WP02: the default coordinator from the network profile
+// ---------------------------------------------------------------------------
+
+fn citrate_default() -> Result<crate::network_profile::FlCoordinator, String> {
+    Ok(crate::network_profile::FlCoordinator {
+        url: "https://fl.citrate.example".into(),
+        operator: "Citrate".into(),
+        operator_address: "0x1f5a08c54ef5ae68f098eb056183d6e5ba266a85".into(),
+    })
+}
+
+#[test]
+fn profile_default_used_when_no_setting_or_env() {
+    let fl = fl_with_store("profile-default");
+    let c = resolve_coordinator_with(&fl, None, citrate_default());
+    assert_eq!(c.source, CoordinatorSource::Profile);
+    assert_eq!(c.url.as_deref(), Some("https://fl.citrate.example"));
+    assert_eq!(c.operator.as_deref(), Some("Citrate"));
+    assert_eq!(c.operator_address.as_deref(), Some("0x1f5a08c54ef5ae68f098eb056183d6e5ba266a85"));
+    assert_eq!(c.note.as_deref(), Some("Citrate (default for this network)"));
+}
+
+#[test]
+fn env_beats_setting_beats_profile() {
+    let fl = fl_with_store("precedence");
+    fl.set_coordinator_setting(Some("https://mine.example.org")).unwrap();
+    let c = resolve_coordinator_with(&fl, None, citrate_default());
+    assert_eq!((c.source, c.url.as_deref()), (CoordinatorSource::Settings, Some("https://mine.example.org")));
+    assert_eq!(c.operator_address, None, "a coordinator the member typed has no published key");
+    let c = resolve_coordinator_with(&fl, Some("https://env.example.org"), citrate_default());
+    assert_eq!((c.source, c.url.as_deref()), (CoordinatorSource::Env, Some("https://env.example.org")));
+    assert_eq!(c.operator_address, None);
+}
+
+#[test]
+fn invalid_env_fails_closed_even_with_profile_default() {
+    let fl = fl_with_store("invalid-env");
+    let c = resolve_coordinator_with(&fl, Some("http://not-loopback.example.org"), citrate_default());
+    assert_eq!(c.source, CoordinatorSource::Invalid);
+    assert_eq!((c.url, c.operator_address), (None, None));
+}
+
+#[test]
+fn profile_coordinator_must_be_https() {
+    let fl = fl_with_store("profile-http");
+    let http = Ok(crate::network_profile::FlCoordinator {
+        url: "http://127.0.0.1:8080".into(),
+        operator: "Citrate".into(),
+        operator_address: "0x1f5a08c54ef5ae68f098eb056183d6e5ba266a85".into(),
+    });
+    let c = resolve_coordinator_with(&fl, None, http);
+    assert_eq!(c.source, CoordinatorSource::None, "loopback http is a developer override, never a network default");
+    assert_eq!(c.url, None);
+    assert!(c.pending.as_deref().is_some_and(|p| p.contains("https")), "{:?}", c.pending);
+}
+
+#[test]
+fn null_profile_coordinator_is_none_with_pending_reason() {
+    let fl = fl_with_store("profile-null");
+    let c = resolve_coordinator_with(&fl, None, Err(crate::network_profile::FL_COORDINATOR_PENDING.into()));
+    assert_eq!(c.source, CoordinatorSource::None);
+    assert_eq!(c.url, None);
+    assert_eq!(c.pending.as_deref(), Some(crate::network_profile::FL_COORDINATOR_PENDING));
+    let v = serde_json::to_value(&c).expect("json");
+    assert_eq!(v["pending"], crate::network_profile::FL_COORDINATOR_PENDING);
+    assert_eq!(v["source"], "none");
+}
