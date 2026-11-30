@@ -65,6 +65,8 @@ pub(crate) fn anchor_value(p: &CommsLinkPayload) -> [u8; 32] {
 }
 
 /// Calldata for `AnchorRegistry.anchor(AnchorKind.PerApproval, value)`.
+// The member's anchor transaction (part b, owner-gated) sends it; until then only the tests do.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn anchor_calldata(value: &[u8; 32]) -> Vec<u8> {
     let mut out = crate::ceremony::anchor::ANCHOR_SELECTOR.to_vec();
     let mut kind = [0u8; 32];
