@@ -65,6 +65,8 @@ macro_rules! v60_commands_l8 {
             fl_collect::fl_collect_run,
             // L8-WP04a: the power source and idle time a compute share is checked against.
             lanes::l8::fl_power::fl_power_status,
+            // L8-WP03b: the Train together rounds, from the network coordinator's signed list.
+            lanes::l8::fl_together::fl_together_rounds,
         ])
     };
 }
