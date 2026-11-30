@@ -6,7 +6,7 @@
 // confirms it (L2-WP04 setup answer). HIC-X is not offered here. "Not now" leaves the level at
 // HIC-1 (asks each time) and the card stays on the setup list.
 // =====================================================================
-import { ControlLevelBody } from "../setup/cards/controlLevel";
+import { ControlLevelBody } from "../cards/controlLevel";
 
 export const HIC_SIGNING_LINE = "At every level, signing and key operations wait for you.";
 

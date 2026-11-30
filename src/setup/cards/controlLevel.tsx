@@ -80,7 +80,7 @@ const at = (status: CardProgress["status"], detail: string): CardProgress => ({ 
 
 const reason = (e: unknown) => (e instanceof Error && e.message ? e.message : String(e));
 
-/** The chooser; the card's modal and the first-run step (src/onboarding/HicStep.tsx) render it. */
+/** The chooser; the card's modal and the first-run step (src/setup/firstRun/HicStep.tsx) render it. */
 export function ControlLevelBody({ onClose }: { onClose: () => void }) {
   const uid = useId();
   const st = controlLevelSlice.use();

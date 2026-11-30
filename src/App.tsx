@@ -27,8 +27,8 @@ import { JoinStepsNote } from "./privacy/JoinStepsNote";
 // L3-WP05: registers the setup checklist cards (each names its data source in its own file).
 import { refreshCardSources } from "./setup/cards";
 import { controlLevelSlice } from "./setup/cards/controlLevel";
-import { HicStep } from "./onboarding/HicStep";
-import { finishHicStep, firstRunSlice, needsHicStep } from "./onboarding/firstRun";
+import { HicStep } from "./setup/firstRun/HicStep";
+import { finishHicStep, firstRunSlice, needsHicStep } from "./setup/firstRun/firstRun";
 
 const queryClient = new QueryClient();
 

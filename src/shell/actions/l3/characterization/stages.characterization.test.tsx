@@ -41,7 +41,7 @@ describe("L3-WP00 characterization: onboarding stages", () => {
   it("seven_stage_spine_labels", () => {
     const src = readFileSync("src/onboarding/Onboarding.tsx", "utf8").replace(/\s+/g, " ");
     // L3-WP01a: the seven-stage spine is the legacy spine, shown only to a member persisted on
-    // s2..s7 (a new member's first run is Sign in, then Control level: src/onboarding/firstRun.ts).
+    // s2..s7 (a new member's first run is Sign in, then Control level: src/setup/firstRun/firstRun.ts).
     expect(src).toContain('const stageOrder = legacy ? ["s1", "s2", "s3", "s4", "s5", "s6", "s7"] : FIRST_RUN_STAGES.map(([id]) => id);');
     expect(src).toContain(
       'const legacyStages: [string, string][] = [ ["s1", "Sign in"], ["s2", "Verify identity"], ["s3", "Free node or membership"], ["s4", "Wallet ready"], ["s5", "Membership grant"], ["s6", "Node ignition"], ["s7", "Activate validator"], ];',

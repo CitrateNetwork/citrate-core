@@ -15,8 +15,8 @@ import type { HicDefaultView } from "../agent/hic";
 import { freshState, type AppState } from "../shell/state";
 import type { Store } from "../shell/store";
 import { Onboarding } from "./Onboarding";
-import { HicStep, HIC_SIGNING_LINE } from "./HicStep";
-import { FIRST_RUN_STAGES, firstRunSlice, needsHicStep, finishHicStep } from "./firstRun";
+import { HicStep, HIC_SIGNING_LINE } from "../setup/firstRun/HicStep";
+import { FIRST_RUN_STAGES, firstRunSlice, needsHicStep, finishHicStep } from "../setup/firstRun/firstRun";
 import { controlLevelSlice } from "../setup/cards/controlLevel";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;

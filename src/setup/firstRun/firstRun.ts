@@ -9,9 +9,9 @@
 // (hic_default_get, src/setup/cards/controlLevel.tsx); "seen" is this device's own record in the
 // l3.firstRun slice (device scope), so "Not now" is respected and the card remains.
 // =====================================================================
-import { createSlice } from "../shell/slices/createSlice";
-import { registerSlice } from "../shell/slices/registry";
-import type { ControlLevelState } from "../setup/cards/controlLevel";
+import { createSlice } from "../../shell/slices/createSlice";
+import { registerSlice } from "../../shell/slices/registry";
+import type { ControlLevelState } from "../cards/controlLevel";
 
 export const FIRST_RUN_STAGES: readonly [string, string][] = [
   ["s1", "Sign in"],
