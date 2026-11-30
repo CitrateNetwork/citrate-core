@@ -259,7 +259,7 @@ export function GroupMembers({ store, s }: SurfaceProps) {
                       <td className="grp-muted" title={p.why ?? undefined}>{p.devices}{p.why && <span className="sr-only">: {p.why}</span>}</td>
                       <td className="grp-muted" title={p.why ?? undefined}>{p.seen}</td>
                       <td>
-                        <span className="fl-chip" style={{ color: ROLE_TONE[r.role] ?? "var(--tx-2)" }}>{roleWord(r.role)}</span>
+                        <span className="fl-chip" style={{ color: ROLE_TONE[r.role] ?? "var(--tx-2)" }}>{roleWord("member")}</span>
                         {applying?.address === r.address && (
                           <span role="status" className="fl-chip fl-chip-warn" style={{ marginLeft: 6 }}>
                             {applying.to === "removed" ? "offboarding" : `applying: ${roleWord(applying.to)}`}
