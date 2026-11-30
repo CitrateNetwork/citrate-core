@@ -845,3 +845,20 @@ jobs:
           path: out
           if-no-files-found: error
           retention-days: 2
+
+  # ── LQ-WP15 (2026-11-30): packaged acceptance on the packages this run built. The release candidate
+  #    is what acceptance tested: the Linux aarch64 .deb and AppImage above (the workflow artifact the
+  #    ceremony collects) run through linux-native-acceptance.yml's branch-build job in this run (a
+  #    copy whose node cannot start must fail first, then launch, restart, quit and reap on both
+  #    packages). It reads the artifact only: no environment, no secret, nothing signed or published.
+  #    A dry run runs it too, so `release.yml` dispatched with dry_run on a release/** branch is the
+  #    pre-release acceptance of that branch's own build.
+  acceptance-linux-aarch64:
+    name: packaged acceptance (Linux aarch64, this run's build)
+    needs: release-linux-aarch64
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/linux-native-acceptance.yml
+    with:
+      packages_artifact: citrate-core-linux-aarch64-${{ github.event.inputs.tag || github.ref_name }}
