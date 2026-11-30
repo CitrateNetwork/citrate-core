@@ -6,13 +6,17 @@
 // the lane-guard check read one source (Rule 9). These tests fail when the two drift, when a map
 // glob cannot be written exactly in CODEOWNERS syntax, when the owner-pinned sign-off path stops
 // being the last (winning) CODEOWNERS rule, or when lane-guard puts a branch name into a shell line.
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { execFileSync } from "node:child_process";
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { generate, parseMap, toCodeownersPattern } from "./gen-codeowners.mjs";
+
+// Every case here builds git fixture repos or spawns node/bash; under a loaded runner they took longer
+// than vitest's 5 s default (shared flake, 2026-11-30, reported by L3). Assertions are unchanged.
+vi.setConfig({ testTimeout: 30_000 });
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const read = (p) => readFileSync(path.join(repo, p), "utf8");
@@ -621,5 +625,20 @@ describe("ownership check input handling", () => {
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }
+  });
+});
+
+// L8-WP10f (IR 2026-11-30): the FlTogether TLA+ model ships with its .cfg and mutant / reach cfgs,
+// so L8 owns every src-tauri/formal/FlTogether* file, not only the .tla (lane-guard on #1330).
+describe("ownership: L8 owns the FlTogether model files", () => {
+  const { rows } = parseMap(readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), "..", ".agentile", "v60-ownership.map"), "utf8"));
+  const seg = (g) => new RegExp(`^${g.split("/").map((p) => (p === "**" ? ".*" : p.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, "[^/]*"))).join("/")}$`);
+  const owner = (file) => rows.filter((r) => !r.create && r.lanes[0] !== "*" && seg(r.glob).test(file)).pop()?.lanes;
+  it.each(["src-tauri/formal/FlTogether.tla", "src-tauri/formal/FlTogether.cfg", "src-tauri/formal/FlTogether_MutM01.cfg", "src-tauri/formal/FlTogether_Reach1.cfg"])("%s is l8's", (f) => {
+    expect(owner(f)).toEqual(["l8"]);
+  });
+  it("the neighbouring FlRoundGate model is unchanged, and an unrelated formal file stays l0's", () => {
+    expect(owner("src-tauri/formal/FlRoundGate.tla")).toEqual(["l8"]);
+    expect(owner("src-tauri/formal/AgentLoop.tla")).not.toEqual(["l8"]);
   });
 });

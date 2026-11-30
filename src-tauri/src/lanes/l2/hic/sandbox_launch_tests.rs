@@ -1,9 +1,10 @@
-//! L2-WP09 core half: the sandbox Core asks for per agent session (`lanes/L2_HIC_SANDBOX_DEPLOY.md`
-//! WP09 RED list).
+//! L2-WP09 core half: the sandbox Core asks for per agent session, the launch record, the HIC-3
+//! cap and HIC-X on an escape (`lanes/L2_HIC_SANDBOX_DEPLOY.md` WP09 RED list).
 
+use super::level::HicLevel;
 use super::sandbox_launch::*;
 use citrate_acp_host::worktree::{WorkDir, Worktree};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// `ws/` with `.git/worktrees/s1` and the worktree at `ws/.citrate/worktrees/s1` (its `.git` a
 /// pointer), plus a home with credential folders, an app data folder, a temp root and a cache.
@@ -253,4 +254,175 @@ fn prepare_refuses_a_linked_scratch_home() {
     std::os::unix::fs::symlink(fx.p("home"), &s.scratch_home).expect("link");
     assert!(prepare_dirs(&s).is_err());
     assert!(fx.p("home/.ssh").is_dir(), "the link target is untouched");
+}
+
+fn record(enforced: bool) -> LaunchRecord {
+    LaunchRecord {
+        session_id: "s1".into(),
+        backend: if enforced { "seatbelt" } else { "none" },
+        enforced,
+        network: if enforced { "denied" } else { "allowed" },
+        reason: (!enforced).then(|| "no sandbox program on this machine".to_string()),
+        worktree: PathBuf::from("/w"),
+        at_ms: 1,
+        core_euid: 501,
+    }
+}
+
+#[test]
+fn unenforced_launch_caps_session_at_hic1() {
+    let unenforced = record(false);
+    assert_eq!(
+        level_cap(HicLevel::Sandboxed, Some(&unenforced)),
+        HicLevel::ApproveEach
+    );
+    assert_eq!(level_cap(HicLevel::Sandboxed, None), HicLevel::ApproveEach);
+    // Below HIC-3 nothing changes, and an enforced launch keeps HIC-3.
+    for l in [
+        HicLevel::Observe,
+        HicLevel::ApproveEach,
+        HicLevel::Envelope,
+        HicLevel::Quarantined,
+    ] {
+        assert_eq!(level_cap(l, Some(&unenforced)), l);
+    }
+    assert_eq!(
+        level_cap(HicLevel::Sandboxed, Some(&record(true))),
+        HicLevel::Sandboxed
+    );
+    assert!(!unenforced.in_sandbox() && record(true).in_sandbox());
+}
+
+#[test]
+fn unenforced_when_core_runs_as_root() {
+    let mut r = record(true);
+    r.core_euid = 0;
+    assert!(!r.in_sandbox());
+    assert_eq!(
+        level_cap(HicLevel::Sandboxed, Some(&r)),
+        HicLevel::ApproveEach
+    );
+    #[cfg(unix)]
+    // SAFETY: geteuid has no preconditions.
+    assert_eq!(launcher_euid(), unsafe { libc::geteuid() });
+}
+
+#[test]
+fn the_view_reports_the_launch_record_not_the_platform() {
+    let v = sandbox_view_for(Some(&record(false)));
+    assert_eq!((v.backend, v.network), ("none", "allowed"));
+    let v = sandbox_view_for(Some(&record(true)));
+    assert_eq!((v.backend, v.network), ("seatbelt", "denied"));
+    assert_eq!(sandbox_view_for(None), super::ipc::sandbox_view());
+}
+
+#[test]
+fn the_registry_keeps_one_record_per_session() {
+    let r = LaunchRegistry::default();
+    r.put(record(true));
+    r.put(record(false));
+    assert!(
+        !r.get("s1").expect("record").enforced,
+        "the newest launch wins"
+    );
+    assert!(r.get("s2").is_none());
+    r.remove("s1");
+    assert!(r.get("s1").is_none());
+}
+
+// ---- HIC-X detection (quarantine.rs) ----
+
+use super::quarantine::{check_write, quarantine_for, EscapeSignal};
+use super::record::KIND_QUARANTINE;
+use super::store::{ChangeRecorder, LevelStore};
+use crate::hic_records::HicEvent;
+use std::sync::Mutex;
+
+#[derive(Default)]
+struct Rec(Mutex<Vec<HicEvent>>);
+
+impl ChangeRecorder for Rec {
+    fn record(&self, ev: HicEvent, _now_ms: u64) -> Result<(), String> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).push(ev);
+        Ok(())
+    }
+}
+
+#[test]
+fn writes_inside_the_write_roots_are_no_escape() {
+    let fx = Fx::new();
+    let w = fx.worktree();
+    let s = spec_for(&fx.paths(), &fx.launch(&w)).expect("spec");
+    for p in [
+        s.worktree.join("src/a.rs"),
+        PathBuf::from("src/../b.rs"),
+        s.scratch_home.join(".cache/x"),
+        s.state_dirs[0].join("auth.json"),
+        fx.p("ws/.git/worktrees/s1/index"),
+    ] {
+        assert_eq!(check_write(&s, "seatbelt", &p), None, "{}", p.display());
+    }
+}
+
+#[test]
+fn each_backends_private_writable_places_are_no_escape() {
+    let fx = Fx::new();
+    let w = fx.worktree();
+    let s = spec_for(&fx.paths(), &fx.launch(&w)).expect("spec");
+    for backend in ["seatbelt", "bubblewrap"] {
+        for p in ["/dev/null", "/dev/stdout", "/dev/stderr", "/dev/fd/3"] {
+            assert_eq!(
+                check_write(&s, backend, Path::new(p)),
+                None,
+                "{backend} {p}"
+            );
+        }
+    }
+    // bubblewrap's /tmp is its own memory-backed folder; on macOS /tmp is the member's.
+    assert_eq!(check_write(&s, "bubblewrap", Path::new("/tmp/x")), None);
+    assert!(check_write(&s, "seatbelt", Path::new("/tmp/x")).is_some());
+    assert!(check_write(&s, "bubblewrap", Path::new("/tmp/../etc/x")).is_some());
+}
+
+#[test]
+fn escape_signal_quarantines() {
+    let fx = Fx::new();
+    let w = fx.worktree();
+    let s = spec_for(&fx.paths(), &fx.launch(&w)).expect("spec");
+    for p in [
+        fx.p("ws/.git/config"),
+        fx.p("home/.ssh/authorized_keys"),
+        PathBuf::from("../../../escape.txt"),
+        PathBuf::from("/../../etc/passwd"),
+        fx.p("ws/.citrate/worktrees/s1-other/a"),
+    ] {
+        assert!(
+            matches!(
+                check_write(&s, "seatbelt", &p),
+                Some(EscapeSignal::WriteOutside(_))
+            ),
+            "{}",
+            p.display()
+        );
+    }
+    let store = LevelStore::new(fx.p("levels"));
+    let rec = Rec::default();
+    let sig = check_write(&s, "seatbelt", &fx.p("ws/.git/config")).expect("an escape");
+    let record_error = quarantine_for(&store, "s1", &sig, 10, &rec).expect("quarantined");
+    assert_eq!(record_error, None);
+    assert_eq!(store.read(Some("s1")).0.in_force(), HicLevel::Quarantined);
+    let kinds: Vec<String> = rec
+        .0
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .map(|e| e.kind.clone())
+        .collect();
+    assert_eq!(kinds, vec![KIND_QUARANTINE.to_string()]);
+    // Quarantine holds with the rollback flag off, and only a member release lifts it.
+    let off = LevelStore::new(fx.p("levels")).with_flag(false);
+    assert_eq!(off.read(Some("s1")).0.in_force(), HicLevel::Quarantined);
+    assert!(off.lower_prepare("s1", "3", 11).is_err());
+    // A malformed session id is refused, never stored.
+    assert!(quarantine_for(&store, "../x", &sig, 12, &rec).is_err());
 }
