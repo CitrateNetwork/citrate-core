@@ -137,6 +137,12 @@ impl KeyGen {
             .expect("32 bytes is a valid HKDF-SHA256 output length");
         kem::from_seed(&xseed)
     }
+
+    /// Tests only: this generation's X-Wing public key (pins the seed derivation).
+    #[cfg(test)]
+    pub(crate) fn xwing_public_key(&self) -> [u8; kem::PUBLIC_KEY_LEN] {
+        *self.xwing().1.as_bytes()
+    }
 }
 
 /// The keyring record: the current key, and the previous one while an erase is finishing.

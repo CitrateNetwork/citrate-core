@@ -270,3 +270,85 @@ fn write_groups_history_v1_golden() {
     .expect("write record");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// ------------------------------------------------------------------ the v2 golden (L9-WP14)
+// Written once by the v2 code (`write_groups_history_v2_golden`, ignored), so a later change to
+// the X-Wing seed derivation or the v2 framing cannot pass unnoticed: every v2 file already on a
+// member's disk must keep opening.
+
+fn v2_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../fixtures/pqc/groups-history-v2")
+}
+
+fn v2_store() -> (PathBuf, FixtureKeyring) {
+    let dir = tmp("v2open");
+    let name = sealed_name(GROUP);
+    std::fs::write(
+        dir.join(&name),
+        std::fs::read(v2_dir().join(&name)).expect("read the groups-history v2 golden"),
+    )
+    .expect("copy");
+    let kr = FixtureKeyring::default();
+    let record = std::fs::read_to_string(v2_dir().join("keyring-record.hex")).expect("record");
+    kr.set(KEY_ACCOUNT, &unhex(&record)).expect("keyring");
+    (dir, kr)
+}
+
+#[test]
+fn golden_groups_history_v2_opens() {
+    let (dir, kr) = v2_store();
+    let page = GroupsHistoryStore::new(&dir, &kr)
+        .load(GROUP, None, 500)
+        .expect("the v2 golden file opens");
+    assert_eq!(page.messages, golden_messages());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn golden_groups_history_v2_header_and_x_wing_key() {
+    let b = std::fs::read(v2_dir().join(sealed_name(GROUP))).expect("v2 golden");
+    assert_eq!(&b[..8], b"CITRGHS\0");
+    assert_eq!(b[8], 2, "envelope format version 2");
+    assert_eq!(&b[9..13], &1u32.to_be_bytes(), "key generation 1");
+    assert_eq!(&b[13..17], b"CPE1");
+    assert_eq!(&b[21..29], b"CITRGHS\0", "CPE-1 domain magic");
+    // Known answer: the generation's X-Wing public key derived from the fixture's seed.
+    let record = unhex(&std::fs::read_to_string(v2_dir().join("keyring-record.hex")).expect("r"));
+    let keys = crate::lanes::l9::pqc_seal::KeySet::decode(&record).expect("HHK1 record");
+    use sha2::Digest;
+    let got = hex(&sha2::Sha256::digest(keys.cur.xwing_public_key()));
+    let want = std::fs::read_to_string(v2_dir().join("x-wing-public-key.sha256")).expect("kat");
+    assert_eq!(got, want.trim(), "X-Wing seed derivation changed");
+}
+
+/// `CITRATE_WRITE_SEAL_GOLDEN=1 cargo test -p citrate-core --lib write_groups_history_v2_golden -- --ignored`.
+#[test]
+#[ignore = "writes fixtures/pqc/groups-history-v2 once; never regenerate"]
+fn write_groups_history_v2_golden() {
+    assert_eq!(
+        std::env::var("CITRATE_WRITE_SEAL_GOLDEN").as_deref(),
+        Ok("1"),
+        "refusing to overwrite the golden fixture without CITRATE_WRITE_SEAL_GOLDEN=1"
+    );
+    let out = v2_dir();
+    assert!(!out.join(sealed_name(GROUP)).exists(), "the v2 golden exists; never regenerate");
+    let dir = tmp("v2write");
+    let kr = FixtureKeyring::default();
+    GroupsHistoryStore::new(&dir, &kr)
+        .append(GROUP, golden_messages())
+        .expect("append");
+    let sealed = std::fs::read(dir.join(sealed_name(GROUP))).expect("sealed file");
+    assert_eq!(sealed[8], 2, "written as version 2");
+    std::fs::create_dir_all(&out).expect("fixture dir");
+    std::fs::write(out.join(sealed_name(GROUP)), sealed).expect("write sealed");
+    let record = kr.get(KEY_ACCOUNT).expect("get").expect("key minted");
+    std::fs::write(out.join("keyring-record.hex"), format!("{}\n", hex(&record))).expect("record");
+    let keys = crate::lanes::l9::pqc_seal::KeySet::decode(&record).expect("HHK1 record");
+    use sha2::Digest;
+    std::fs::write(
+        out.join("x-wing-public-key.sha256"),
+        format!("{}\n", hex(&sha2::Sha256::digest(keys.cur.xwing_public_key()))),
+    )
+    .expect("kat");
+    let _ = std::fs::remove_dir_all(&dir);
+}

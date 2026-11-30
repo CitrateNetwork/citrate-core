@@ -30,9 +30,12 @@ fn one(gen: u32) -> KeySet {
 #[test]
 fn new_writes_are_cpe1() {
     let keys = one(7);
-    let b = seal_in(&DOM_A, &keys.cur, "t-1", PT).expect("seal");
+    let b = seal_version(&DOM_A, &keys.cur, "t-1", PT, V2).expect("seal");
     assert_eq!(&b[..8], DOM_A.magic);
-    assert_eq!(b[8], V2, "version 2 by default");
+    assert_eq!(b[8], V2);
+    if std::env::var(WRITE_V1_ENV).is_err() {
+        assert_eq!(seal_in(&DOM_A, &keys.cur, "t-1", PT).expect("seal")[8], V2, "version 2 by default");
+    }
     assert_eq!(&b[9..13], &7u32.to_be_bytes());
     let body = &b[HEADER_LEN..];
     assert_eq!(&body[..4], b"CPE1");
@@ -170,7 +173,7 @@ fn the_version_byte_is_authenticated() {
 #[test]
 fn any_changed_byte_does_not_open_v2() {
     let keys = one(1);
-    let b = seal_in(&DOM_A, &keys.cur, "t-1", PT).expect("seal");
+    let b = seal_version(&DOM_A, &keys.cur, "t-1", PT, V2).expect("seal");
     let len = b.len();
     let cpe = HEADER_LEN;
     // Header, CPE-1 identifier and algorithms, domain magic, X-Wing ciphertext, DEK nonce,
