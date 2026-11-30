@@ -302,9 +302,11 @@ fn an_unreachable_issuer_is_reported_even_when_every_free_port_is_served() {
     let mut iss = PairIssuer::from_seed([6u8; 32]);
     let now = now_secs();
     let joiner = me(&"d".repeat(32), "Linux box", None);
-    // The old address is answered by the other server, so the old test saw Refused, not Unreachable.
+    // The old address is answered by the other server, so the old test saw an answer, not
+    // Unreachable. Since L7-WP12 (#1287) that server's session is not signed by this link's pairing
+    // key, so the join stops at NotAuthentic before the token is ever sent (it was Refused before).
     let (_c, old) = iss.issue("Studio", None, vec![format!("127.0.0.1:{freed}")], now).unwrap();
-    assert!(matches!(join_local(&old, &joiner, now), Err(JoinError::Refused(_))));
+    assert!(matches!(join_local(&old, &joiner, now), Err(JoinError::NotAuthentic)));
     // Addresses that can never be served stay unreachable whatever else is listening.
     let (_c, link) = iss.issue("Studio", None, never_served(), now).unwrap();
     match join_any(&link, &joiner, now) {

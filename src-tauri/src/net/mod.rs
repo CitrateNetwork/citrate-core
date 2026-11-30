@@ -27,8 +27,8 @@
 pub(crate) mod firewall;
 pub(crate) mod flags;
 pub(crate) mod link_security;
-pub(crate) mod pq_pair;
 pub(crate) mod mesh_addr;
+pub(crate) mod pq_pair;
 pub(crate) mod private_links;
 pub(crate) mod status;
 pub(crate) mod tailscale_local;
