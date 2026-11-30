@@ -136,7 +136,7 @@ fn an_answer_without_the_links_secret_is_not_authentic() {
     let (hs, msg1, line) = start(NONCE).expect("start");
     let hello = parse_hello(&line).expect("v2").expect("hello");
     let (answer, _) =
-        respond(&hello, &iss.public_hex(), &[0u8; 32], |t| iss.sign_transcript(t)).expect("respond");
+        respond(&hello, &iss.public_hex(), &[0x11u8; 32], |t| iss.sign_transcript(t)).expect("respond");
     assert_eq!(
         finish(hs, NONCE, &iss.public_hex(), &K, &msg1, &answer, |t, sig| {
             verify_transcript(&iss.public_hex(), sig, t)

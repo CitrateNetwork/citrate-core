@@ -154,11 +154,12 @@ citrate-wallet-core = { git = "https://github.com/CitrateNetwork/citrate-chain.g
 citrate-commd = { git = "https://github.com/CitrateNetwork/citrate-chain.git", rev = "68434069de707e8454a1313a1f2e20ba449300f5" }
 # L0-WP10b (intake for L9-WP14, owner PQC parity: stores and links post-quantum at rest and in
 # transit like chain storage). citrate-pqc: X-Wing KEM (ML-KEM-768 + X25519), CPE-1 and CPS-1
-# formats and the channel. Pinned at 2091bc9a (pqc#1-#3, #5, #6, #8, each independently reviewed),
+# formats and the channel. Pinned at 247d563e (pqc#1-#3, #5, #6, #8, #9, #12, each independently reviewed;
+# #12 is the required LinkAuth binding the pairing channel uses),
 # default features off and none added: kem, envelope, sym and channel are always on; `sig`,
 # `hazmat`, `sign` and `async` stay off in the app. Rule 12 [[drift]] in citrate-federation
 # manifest.toml; release/dep-intake.json row L9-WP14.
-citrate-pqc = { git = "https://github.com/CitrateNetwork/citrate-pqc", rev = "2091bc9a2043cb6ac51d7e7778c80ccb221105b4", default-features = false }
+citrate-pqc = { git = "https://github.com/CitrateNetwork/citrate-pqc", rev = "247d563e0d21c6a5e46c5c755eef93a410b57ed7", default-features = false }
 # W1.1 — proposer identity. The node's block-signing (proposer) key is a deterministic
 # ed25519 key seeded from Sha3_256(domain ‖ coinbase32); the app must derive the SAME
 # public value to read validatorInfo(pubkey) and drive registration. We reimplement the
