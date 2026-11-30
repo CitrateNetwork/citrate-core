@@ -408,6 +408,28 @@ fn pending_links() -> &'static PendingLinks {
     P.get_or_init(PendingLinks::default)
 }
 
+fn store_for(app: &tauri::AppHandle) -> Option<LinkStore> {
+    if !super::groups_history::flag_on(std::env::var(FLAG).ok().as_deref()) {
+        return None;
+    }
+    use tauri::Manager;
+    let dir = app.path().app_data_dir().ok()?.join(DIR);
+    Some(LinkStore::new(dir))
+}
+
+/// For `social.rs` (WP08b): the wallet (canonical) a peer's group identity is linked to on this
+/// device, or `None` (no verified link, a damaged file, or the flag off).
+pub(crate) fn linked_wallet(app: &tauri::AppHandle, comms: &str) -> Option<String> {
+    store_for(app)?.wallet_for(comms)
+}
+
+/// For `social.rs` (WP08b): this member's own signed link as (comms, wallet), canonical, when it
+/// still verifies; `None` otherwise or with the flag off.
+pub(crate) fn own_link(app: &tauri::AppHandle) -> Option<(String, String)> {
+    let p = store_for(app)?.own().ok()??;
+    verify(&p.comms, &p, p.issued_at_ms).map(|(w, c)| (c, w))
+}
+
 /// Run `f` off the main thread with the store, refusing while [`FLAG`] is off.
 fn with_store<T: Send + 'static>(
     app: tauri::AppHandle,
