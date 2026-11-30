@@ -60,4 +60,8 @@ commands.allow = [
   "hic_envelope_grant_prepare",
   "hic_envelope_grant_confirm",
   "hic_envelope_revoke",
+  "devnet_status",
+  "devnet_start",
+  "devnet_stop",
+  "devnet_reset",
 ]
