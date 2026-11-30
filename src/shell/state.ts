@@ -17,6 +17,7 @@ import type { DeployGateRecord } from "../agent/deployGate";
 import type { RunRecord } from "../agent/runTimeline";
 import type { WorkerTerms, WorkerTermsReceipt } from "../fl/workerTerms";
 import type { ChatAttachment } from "../agent/chatAttachments";
+import type { MediaAttachment } from "../components/mediaIntake";
 import type { RoundDraft } from "../fl/roundDraft";
 import { BRIDGE_MODE } from "../bridge/mode";
 import { personaFor, type Persona } from "./state/persona";
@@ -141,6 +142,10 @@ export interface ChatMsg {
   roundDraft?: ChatRoundDraft;
   /** #690: what the member attached to this message with @ (shown as chips; told to Hermes). */
   attachments?: ChatAttachment[];
+  /** L4-WP18 (L4 section 2.2): the files the member dropped, pasted or picked into this message,
+   *  each a sealed blob (src/components/mediaIntake.ts). Chips in the transcript; what the model
+   *  receives is L5's. Absent on messages with no media. */
+  media?: MediaAttachment[];
 }
 /** Board 07: a round draft card. Only core writes it; only the member's click opens the draft. */
 export interface ChatRoundDraft {
