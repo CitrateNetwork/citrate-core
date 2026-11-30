@@ -497,7 +497,7 @@ pub(crate) fn link_store_for(app: &tauri::AppHandle) -> Option<LinkStore> {
     Some(LinkStore::new(app.path().app_data_dir().ok()?.join(DIR)))
 }
 
-fn wallet_address(app: &tauri::AppHandle) -> Result<String, String> {
+pub(crate) fn wallet_address(app: &tauri::AppHandle) -> Result<String, String> {
     use tauri::Manager;
     let custody = app
         .try_state::<crate::custody::CustodyState>()

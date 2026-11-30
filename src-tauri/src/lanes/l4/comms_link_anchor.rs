@@ -19,17 +19,25 @@
 //! first-committer read show "not anchored" (a denial, never a false "on chain"); the per-committer
 //! read removes it.
 //!
-//! Part b (after owner sign-off): the member's anchor transaction through the wallet ceremony, its
-//! approval card naming the gas and that the hash is public, and the "Anchor on Citrate" choice.
+//! **Part b** (lead decision 2026-11-30, owner-delegated; still behind [`FLAG`], default off, and
+//! turning it on is the owner's after the audit): [`anchor_request`] builds the member's
+//! `anchor(PerApproval, value)` transaction from their own stored link ([`anchor_intent`]) and
+//! opens it as a PENDING request in the existing Signature Ceremony. It signs and sends nothing:
+//! the member approves (or rejects) it on the approval card like every other wallet transaction,
+//! and that card shows the gas. The "Anchor on Citrate" choice in the thread and the revocation
+//! anchor (after the WP08d unlink lands) follow in part c.
 //!
 //! Rule 7, data sources: the peer's link as this device stored it after the WP08 checks
 //! (`comms_link.rs` peers.json; never a payload the webview passes, review B1); AnchorRegistry on 40204
-//! at its 40204 book address (`chain_agent::anchor_registry`), read with `eth_call`.
+//! at its 40204 book address (`chain_agent::anchor_registry`), read with `eth_call`. Part b: this
+//! member's own link (`comms_link.rs` own.json, re-verified against the custody wallet and this
+//! device's comms identity) and the same book address; the Signature Ceremony holds the request.
 use serde::Serialize;
 use serde_json::{json, Value};
 use sha3::{Digest, Keccak256};
 
 use super::comms_link::{link_statement, CommsLinkPayload, LinkStore};
+use crate::ceremony::{CeremonyView, IntentKind, SignatureCeremony, SignatureIntent};
 use crate::anchor_proof::{
     anchor_not_found_selector, decode_anchor, get_anchor_by_calldata, get_anchor_calldata,
     revert_data_in_message,
@@ -43,6 +51,10 @@ pub(crate) const FLAG: &str = "CITRATE_COMMS_LINK_ANCHOR";
 pub(crate) const PER_APPROVAL: u8 = 1;
 /// Domain of the anchored value.
 const DOMAIN: &[u8] = b"citrate.comms-link.anchor.v1\n";
+/// Shown on the approval card as who is asking (part b).
+pub(crate) const ANCHOR_ORIGIN: &str = "groups:identity-link-anchor";
+/// The only chain the anchor transaction targets.
+const CHAIN_ID: u64 = 40204;
 
 /// Whether the anchor is turned on: only an explicit on word.
 pub(crate) fn anchor_flag_on(v: Option<&str>) -> bool {
@@ -66,8 +78,6 @@ pub(crate) fn anchor_value(p: &CommsLinkPayload) -> [u8; 32] {
 }
 
 /// Calldata for `AnchorRegistry.anchor(AnchorKind.PerApproval, value)`.
-// The member's anchor transaction (part b, owner-gated) sends it; until then only the tests do.
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn anchor_calldata(value: &[u8; 32]) -> Vec<u8> {
     let mut out = crate::ceremony::anchor::ANCHOR_SELECTOR.to_vec();
     let mut kind = [0u8; 32];
@@ -75,6 +85,47 @@ pub(crate) fn anchor_calldata(value: &[u8; 32]) -> Vec<u8> {
     out.extend_from_slice(&kind);
     out.extend_from_slice(value);
     out
+}
+
+/// The member's anchor transaction for their signed link `own` (part b): `anchor(PerApproval,
+/// anchor_value(own))` to `registry`, from the link's wallet, value 0, chain 40204, as the
+/// `{from, to, value, data, chainId}` JSON the ceremony decodes and signs. Builds; signs nothing.
+pub(crate) fn anchor_intent(own: &CommsLinkPayload, registry: &str) -> Result<SignatureIntent, String> {
+    let wallet = canonical_address(&own.wallet).ok_or("the signed link names no valid wallet")?;
+    let to = canonical_address(registry).ok_or("the AnchorRegistry address is not valid")?;
+    let tx = json!({
+        "from": format!("0x{wallet}"),
+        "to": format!("0x{to}"),
+        "value": "0x0",
+        "data": format!("0x{}", hex::encode(anchor_calldata(&anchor_value(own)))),
+        "chainId": format!("0x{CHAIN_ID:x}"),
+    });
+    Ok(SignatureIntent {
+        origin: ANCHOR_ORIGIN.to_string(),
+        kind: IntentKind::Transaction,
+        chain_id: CHAIN_ID,
+        raw: tx.to_string(),
+    })
+}
+
+/// Open the member's anchor transaction as a PENDING ceremony request (part b). Refused while the
+/// flag is off, and unless this member's own link is stored, names `wallet` and `comms`, and
+/// verifies (`LinkStore::export`). It holds no RPC handle: nothing is signed or sent here.
+pub(crate) fn anchor_request(
+    flag_on: bool,
+    ceremony: &SignatureCeremony,
+    store: &LinkStore,
+    wallet: &str,
+    comms: &str,
+    registry: &str,
+) -> Result<CeremonyView, String> {
+    if !flag_on {
+        return Err(format!("anchoring the group identity link is off ({FLAG})"));
+    }
+    let own = store
+        .export(wallet, comms)?
+        .ok_or("there is no signed group identity link for this wallet to anchor")?;
+    Ok(ceremony.request(anchor_intent(&own, registry)?))
 }
 
 /// What a peer shows for a link's anchor.
@@ -221,6 +272,33 @@ pub async fn comms_link_anchor_status(
             &store,
             &comms,
         ))
+    })
+    .await
+}
+
+/// **comms_link_anchor_request**: open "Anchor on Citrate" for this member's signed link as a
+/// pending transaction in the Signature Ceremony (part b). Returns the [`CeremonyView`] the
+/// approval card renders; the member approves or rejects it there. Refused while [`FLAG`] is off.
+/// Data source: `<app data>/comms-link/own.json`, the custody wallet address, this device's comms
+/// identity, and AnchorRegistry's 40204 book address.
+#[tauri::command]
+pub async fn comms_link_anchor_request(app: tauri::AppHandle) -> Result<CeremonyView, String> {
+    crate::blocking::off_main(move || {
+        use tauri::Manager;
+        let flag_on = anchor_flag_on(std::env::var(FLAG).ok().as_deref());
+        if !flag_on {
+            return Err(format!("anchoring the group identity link is off ({FLAG})"));
+        }
+        let store = super::comms_link::link_store_for(&app)
+            .ok_or("the group identity link is off on this device")?;
+        let registry = crate::chain_agent::anchor_registry()
+            .ok_or("there is no AnchorRegistry in the 40204 book")?;
+        let wallet = super::comms_link::wallet_address(&app)?;
+        let comms = crate::comms::device_identity(&app)?.address;
+        let ceremony = app
+            .try_state::<crate::ceremony::CeremonyState>()
+            .ok_or("internal: managed state unavailable")?;
+        anchor_request(flag_on, &ceremony.0, &store, &wallet, &comms, &registry)
     })
     .await
 }
