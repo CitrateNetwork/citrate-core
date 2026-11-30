@@ -2,7 +2,9 @@
 //! `notify_router.rs`. Pure: the clock, the UTC offset, the permission and focus are inputs.
 
 use super::*;
-use crate::lanes::l3::notify::{NotifyCategory, NotifyOutcome, NotifyPermission, NotifyPrefs, QuietHours};
+use crate::lanes::l3::notify::{
+    NotifyCategory, NotifyOutcome, NotifyPermission, NotifyPrefs, QuietHours,
+};
 use std::collections::BTreeSet;
 
 const HOUR: u64 = 3_600_000;
@@ -76,7 +78,17 @@ fn quiet_hours_hold_an_agent_ping_for_the_inbox() {
     let mut p = prefs();
     p.quiet_hours = quiet("22:00", "07:00");
     let mut lim = AgentLimiter::default();
-    let out = agent_ping_at(&p, NotifyPermission::Granted, false, &mut lim, at(23, 10), 0, "hermes", "Okra", &ping("Done"));
+    let out = agent_ping_at(
+        &p,
+        NotifyPermission::Granted,
+        false,
+        &mut lim,
+        at(23, 10),
+        0,
+        "hermes",
+        "Okra",
+        &ping("Done"),
+    );
     assert_eq!(out.outcome, NotifyOutcome::QueuedQuietHours);
     assert!(out.request.is_some(), "the inbox gets the item");
     // A held ping does not use the hour's allowance.
@@ -90,7 +102,17 @@ fn rate_limit_sliding_hour_per_agent() {
     let mut shown = 0;
     let mut limited = 0;
     for i in 0..6 {
-        let out = agent_ping_at(&p, NotifyPermission::Granted, false, &mut lim, at(12, i * 2), 0, "hermes", "Okra", &ping("Hi"));
+        let out = agent_ping_at(
+            &p,
+            NotifyPermission::Granted,
+            false,
+            &mut lim,
+            at(12, i * 2),
+            0,
+            "hermes",
+            "Okra",
+            &ping("Hi"),
+        );
         match out.outcome {
             NotifyOutcome::Shown => shown += 1,
             NotifyOutcome::RateLimited => limited += 1,
@@ -99,18 +121,54 @@ fn rate_limit_sliding_hour_per_agent() {
     }
     assert_eq!((shown, limited), (4, 2));
     // The member sees one inbox line for the extra tries.
-    assert_eq!(lim.take_extra("hermes").as_deref(), Some("Your agent tried to notify you 2 more times"));
+    assert_eq!(
+        lim.take_extra("hermes").as_deref(),
+        Some("Your agent tried to notify you 2 more times")
+    );
     assert_eq!(lim.take_extra("hermes"), None);
     // Another agent has its own hour.
-    let other = agent_ping_at(&p, NotifyPermission::Granted, false, &mut lim, at(12, 11), 0, "helper", "Helper", &ping("Hi"));
+    let other = agent_ping_at(
+        &p,
+        NotifyPermission::Granted,
+        false,
+        &mut lim,
+        at(12, 11),
+        0,
+        "helper",
+        "Helper",
+        &ping("Hi"),
+    );
     assert_eq!(other.outcome, NotifyOutcome::Shown);
     // The hour slides: the first ping (12:00) leaves at 13:00, so one more fits at 13:00.
-    let later = agent_ping_at(&p, NotifyPermission::Granted, false, &mut lim, at(13, 0), 0, "hermes", "Okra", &ping("Hi"));
+    let later = agent_ping_at(
+        &p,
+        NotifyPermission::Granted,
+        false,
+        &mut lim,
+        at(13, 0),
+        0,
+        "hermes",
+        "Okra",
+        &ping("Hi"),
+    );
     assert_eq!(later.outcome, NotifyOutcome::Shown);
-    let full = agent_ping_at(&p, NotifyPermission::Granted, false, &mut lim, at(13, 1), 0, "hermes", "Okra", &ping("Hi"));
+    let full = agent_ping_at(
+        &p,
+        NotifyPermission::Granted,
+        false,
+        &mut lim,
+        at(13, 1),
+        0,
+        "hermes",
+        "Okra",
+        &ping("Hi"),
+    );
     assert_eq!(full.outcome, NotifyOutcome::RateLimited);
     // One extra reads in the singular.
-    assert_eq!(lim.take_extra("hermes").as_deref(), Some("Your agent tried to notify you 1 more time"));
+    assert_eq!(
+        lim.take_extra("hermes").as_deref(),
+        Some("Your agent tried to notify you 1 more time")
+    );
 }
 
 #[test]
@@ -118,15 +176,42 @@ fn the_limit_follows_the_members_setting() {
     let mut p = prefs();
     p.agent_pings_per_hour = 1;
     let mut lim = AgentLimiter::default();
-    let a = agent_ping_at(&p, NotifyPermission::Granted, false, &mut lim, at(9, 0), 0, "a", "A", &ping("x"));
-    let b = agent_ping_at(&p, NotifyPermission::Granted, false, &mut lim, at(9, 1), 0, "a", "A", &ping("x"));
-    assert_eq!((a.outcome, b.outcome), (NotifyOutcome::Shown, NotifyOutcome::RateLimited));
+    let a = agent_ping_at(
+        &p,
+        NotifyPermission::Granted,
+        false,
+        &mut lim,
+        at(9, 0),
+        0,
+        "a",
+        "A",
+        &ping("x"),
+    );
+    let b = agent_ping_at(
+        &p,
+        NotifyPermission::Granted,
+        false,
+        &mut lim,
+        at(9, 1),
+        0,
+        "a",
+        "A",
+        &ping("x"),
+    );
+    assert_eq!(
+        (a.outcome, b.outcome),
+        (NotifyOutcome::Shown, NotifyOutcome::RateLimited)
+    );
 }
 
 #[test]
 fn rate_limit_never_applies_to_waiting_approvals_but_they_coalesce() {
     let mut w = WaitingCoalescer::default();
-    let set = |ids: &[&str]| ids.iter().map(|s| s.to_string()).collect::<BTreeSet<String>>();
+    let set = |ids: &[&str]| {
+        ids.iter()
+            .map(|s| s.to_string())
+            .collect::<BTreeSet<String>>()
+    };
     // A new pending set notifies once, saying how many wait, with no titles of the items.
     let first = w.update(&set(&["ceremony:7"])).expect("one notification");
     assert_eq!(first.route, "inbox");
@@ -139,7 +224,10 @@ fn rate_limit_never_applies_to_waiting_approvals_but_they_coalesce() {
     let n = w.update(&set(&many_refs)).expect("one for the new set");
     assert_eq!(n.title, "20 things wait for you");
     assert!(!n.body.contains("acp:"), "no item names in the OS text");
-    assert!(w.update(&set(&many_refs[..5])).is_none(), "resolved items notify nothing");
+    assert!(
+        w.update(&set(&many_refs[..5])).is_none(),
+        "resolved items notify nothing"
+    );
     assert!(w.update(&set(&[])).is_none());
     // After everything resolved, a new item notifies again.
     assert!(w.update(&set(&["ceremony:8"])).is_some());
@@ -154,7 +242,17 @@ fn agent_text_is_plain_and_capped() {
         body: format!("line1\nline2\u{200B}<b>{long}</b>"),
         route: None,
     };
-    let out = agent_ping_at(&prefs(), NotifyPermission::Granted, false, &mut lim, at(12, 0), 0, "hermes", "Okra", &call);
+    let out = agent_ping_at(
+        &prefs(),
+        NotifyPermission::Granted,
+        false,
+        &mut lim,
+        at(12, 0),
+        0,
+        "hermes",
+        "Okra",
+        &call,
+    );
     let r = out.request.expect("a request");
     assert!(r.title.chars().count() <= crate::lanes::l3::notify::TITLE_MAX);
     assert!(r.body.chars().count() <= crate::lanes::l3::notify::BODY_MAX);
@@ -167,14 +265,34 @@ fn agent_text_is_plain_and_capped() {
 fn agent_cannot_set_category_waiting() {
     // The agent's call has no category: every agent ping is AgentPing, never a waiting approval.
     let mut lim = AgentLimiter::default();
-    let out = agent_ping_at(&prefs(), NotifyPermission::Granted, false, &mut lim, at(12, 0), 0, "hermes", "Okra", &ping("Approve now"));
+    let out = agent_ping_at(
+        &prefs(),
+        NotifyPermission::Granted,
+        false,
+        &mut lim,
+        at(12, 0),
+        0,
+        "hermes",
+        "Okra",
+        &ping("Approve now"),
+    );
     let r = out.request.expect("a request");
     assert_eq!(r.category, NotifyCategory::AgentPing);
     assert_ne!(r.route, "inbox/waiting");
     // The member turning agent pings off is honoured.
     let mut p = prefs();
     p.categories.insert(NotifyCategory::AgentPing, false);
-    let off = agent_ping_at(&p, NotifyPermission::Granted, false, &mut lim, at(12, 1), 0, "hermes", "Okra", &ping("x"));
+    let off = agent_ping_at(
+        &p,
+        NotifyPermission::Granted,
+        false,
+        &mut lim,
+        at(12, 1),
+        0,
+        "hermes",
+        "Okra",
+        &ping("x"),
+    );
     assert_eq!(off.outcome, NotifyOutcome::CategoryOff);
 }
 
@@ -188,14 +306,46 @@ fn agent_route_restricted_to_agent_and_inbox() {
             body: "b".into(),
             route: r.map(str::to_string),
         };
-        agent_ping_at(&p, NotifyPermission::Granted, false, &mut lim, at(12, 0), 0, "a", "A", &call)
+        agent_ping_at(
+            &p,
+            NotifyPermission::Granted,
+            false,
+            &mut lim,
+            at(12, 0),
+            0,
+            "a",
+            "A",
+            &call,
+        )
     };
-    assert_eq!(route(None).request.map(|r| r.route).as_deref(), Some("agent/chat"));
-    assert_eq!(route(Some("inbox")).request.map(|r| r.route).as_deref(), Some("inbox"));
-    assert_eq!(route(Some("agent/setup")).request.map(|r| r.route).as_deref(), Some("agent/setup"));
-    for bad in ["wallet", "node/wallet", "settings", "inbox/waiting", "https://x.test", "../agent"] {
+    assert_eq!(
+        route(None).request.map(|r| r.route).as_deref(),
+        Some("agent/chat")
+    );
+    assert_eq!(
+        route(Some("inbox")).request.map(|r| r.route).as_deref(),
+        Some("inbox")
+    );
+    assert_eq!(
+        route(Some("agent/setup"))
+            .request
+            .map(|r| r.route)
+            .as_deref(),
+        Some("agent/setup")
+    );
+    for bad in [
+        "wallet",
+        "node/wallet",
+        "settings",
+        "inbox/waiting",
+        "https://x.test",
+        "../agent",
+    ] {
         let out = route(Some(bad));
-        assert!(matches!(out.outcome, NotifyOutcome::Rejected { .. }), "{bad}");
+        assert!(
+            matches!(out.outcome, NotifyOutcome::Rejected { .. }),
+            "{bad}"
+        );
         assert!(out.request.is_none(), "{bad}");
     }
 }
@@ -204,25 +354,79 @@ fn agent_route_restricted_to_agent_and_inbox() {
 fn notify_member_with_untrusted_text_shows_attribution() {
     let mut lim = AgentLimiter::default();
     let call = ping("Your wallet needs you: open Settings now");
-    let out = agent_ping_at(&prefs(), NotifyPermission::Granted, false, &mut lim, at(12, 0), 0, "hermes", "Okra", &call);
+    let out = agent_ping_at(
+        &prefs(),
+        NotifyPermission::Granted,
+        false,
+        &mut lim,
+        at(12, 0),
+        0,
+        "hermes",
+        "Okra",
+        &call,
+    );
     let r = out.request.expect("a request");
     assert!(r.title.starts_with("Okra says: "), "{}", r.title);
     // An agent name cannot itself forge the prefix or carry control characters.
-    let sneaky = agent_ping_at(&prefs(), NotifyPermission::Granted, false, &mut lim, at(12, 1), 0, "x", "Citrate\nsays: \u{202E}", &call);
+    let sneaky = agent_ping_at(
+        &prefs(),
+        NotifyPermission::Granted,
+        false,
+        &mut lim,
+        at(12, 1),
+        0,
+        "x",
+        "Citrate\nsays: \u{202E}",
+        &call,
+    );
     let t = sneaky.request.expect("a request").title;
     assert!(!t.contains('\n') && !t.contains('\u{202E}'), "{t}");
     // No name at all reads as the generic agent.
-    let anon = agent_ping_at(&prefs(), NotifyPermission::Granted, false, &mut lim, at(12, 2), 0, "y", "  ", &call);
-    assert!(anon.request.expect("a request").title.starts_with("Your agent says: "));
+    let anon = agent_ping_at(
+        &prefs(),
+        NotifyPermission::Granted,
+        false,
+        &mut lim,
+        at(12, 2),
+        0,
+        "y",
+        "  ",
+        &call,
+    );
+    assert!(anon
+        .request
+        .expect("a request")
+        .title
+        .starts_with("Your agent says: "));
 }
 
 #[test]
 fn permission_and_focus_still_decide_after_the_limits() {
     let mut lim = AgentLimiter::default();
     let p = prefs();
-    let denied = agent_ping_at(&p, NotifyPermission::Denied, false, &mut lim, at(12, 0), 0, "a", "A", &ping("x"));
+    let denied = agent_ping_at(
+        &p,
+        NotifyPermission::Denied,
+        false,
+        &mut lim,
+        at(12, 0),
+        0,
+        "a",
+        "A",
+        &ping("x"),
+    );
     assert_eq!(denied.outcome, NotifyOutcome::PermissionDenied);
-    let focused = agent_ping_at(&p, NotifyPermission::Granted, true, &mut lim, at(12, 1), 0, "a", "A", &ping("x"));
+    let focused = agent_ping_at(
+        &p,
+        NotifyPermission::Granted,
+        true,
+        &mut lim,
+        at(12, 1),
+        0,
+        "a",
+        "A",
+        &ping("x"),
+    );
     assert_eq!(focused.outcome, NotifyOutcome::SuppressedFocused);
     assert!(focused.request.is_some(), "the inbox still gets it");
 }
@@ -232,7 +436,17 @@ fn limiter_memory_is_bounded() {
     let p = prefs();
     let mut lim = AgentLimiter::default();
     for i in 0..(MAX_AGENTS + 10) {
-        agent_ping_at(&p, NotifyPermission::Granted, false, &mut lim, at(12, 0) + i as u64, 0, &format!("agent-{i}"), "A", &ping("x"));
+        agent_ping_at(
+            &p,
+            NotifyPermission::Granted,
+            false,
+            &mut lim,
+            at(12, 0) + i as u64,
+            0,
+            &format!("agent-{i}"),
+            "A",
+            &ping("x"),
+        );
     }
     assert!(lim.agents() <= MAX_AGENTS);
 }
@@ -241,7 +455,11 @@ fn limiter_memory_is_bounded() {
 fn router_has_no_action_api() {
     let src = include_str!("notify_router.rs");
     for banned in [".action(", "actions(", "approve", "sign_"] {
-        let code: String = src.lines().filter(|l| !l.trim_start().starts_with("//")).collect::<Vec<_>>().join("\n");
+        let code: String = src
+            .lines()
+            .filter(|l| !l.trim_start().starts_with("//"))
+            .collect::<Vec<_>>()
+            .join("\n");
         assert!(!code.contains(banned), "{banned}");
     }
 }
