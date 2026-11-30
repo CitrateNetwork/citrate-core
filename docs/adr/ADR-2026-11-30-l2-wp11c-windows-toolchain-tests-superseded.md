@@ -21,21 +21,30 @@ Windows build (its 40204 gate item stays NOT READY on Windows).
 Axis: removed tests (the `lq / ratchet` rule "a test the diff removes and does not add back").
 No count axis goes down: the PR adds more tests than it renames.
 
-Removed (renamed) tests, and what replaces each:
+Removed (renamed) tests, and what replaces each. Each removed name is written on one line, exactly
+as the test declares it, because `lq / ratchet` matches the name verbatim:
 
-- `src/agent/toolchainGuidance.test.ts` "Windows: says plainly that 0.5.0 does not support it (no
-  commands that cannot work)" is replaced by `windows_guidance_names_each_tool_truthfully` (each
-  missing tool gets its Windows command, Aderyn is never a step, the advice says the gate stays NOT
-  READY), plus two Windows cases (every other tool found still names Aderyn; the refusal message
-  carries no macOS or Linux command).
-- `src/agent/toolchainGuidance.test.ts` "offers nothing when every tool is already found, and keeps
-  the Windows answer" is renamed "offers nothing when every tool is already found, and no store
-  install on Windows yet (WP18/19)": the same macOS and off cases, and on Windows the advice with
-  an offer equals the advice without one.
-- `src/shell/toolchainCard.render.test.tsx` "says Windows is not supported in 0.5.0 instead of
-  listing commands" is replaced by "on Windows lists a Windows command per installable tool and
-  says Aderyn has no Windows build" (exact lines per tool, no Aderyn install line, no `brew
-  install`, the Aderyn row reads "no Windows build (its gate item fails)").
+1. In `src/agent/toolchainGuidance.test.ts`, removed:
+   - Windows: says plainly that 0.5.0 does not support it (no commands that cannot work)
+
+   Replaced by `windows_guidance_names_each_tool_truthfully` (each missing tool gets its Windows
+   command, Aderyn is never a step, the advice says the gate stays NOT READY), plus two Windows
+   cases (every other tool found still names Aderyn; the refusal message carries no macOS or Linux
+   command).
+
+2. In `src/agent/toolchainGuidance.test.ts`, removed:
+   - offers nothing when every tool is already found, and keeps the Windows answer
+
+   Renamed "offers nothing when every tool is already found, and no store install on Windows yet
+   (WP18/19)": the same macOS and off cases, and on Windows the advice with an offer equals the
+   advice without one.
+
+3. In `src/shell/toolchainCard.render.test.tsx`, removed:
+   - says Windows is not supported in 0.5.0 instead of listing commands
+
+   Replaced by "on Windows lists a Windows command per installable tool and says Aderyn has no
+   Windows build" (exact lines per tool, no Aderyn install line, no `brew install`, the Aderyn row
+   reads "no Windows build (its gate item fails)").
 
 The old names would now state something false (Windows is supported, per tool), so the names
 change rather than keeping the assertions under a misleading name. No assertion is weakened: each
