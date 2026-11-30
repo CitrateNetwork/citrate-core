@@ -13,7 +13,10 @@
 //       became reproducible fails too, until its expectation says "same". --base-expect is the
 //       default branch's copy (a pull_request run): every (target, component) that is "same"
 //       there must still be "same" in <file>, so a PR can never loosen the ratchet it is judged
-//       by. --strict ignores the file and requires "same" for every component (nightly, dispatch).
+//       by. --strict ignores the per-target lines and requires "same" for every component (nightly,
+//       dispatch), except a component under a dated, tracked `exceptions` entry until its `until`
+//       date (printed as EXCEPTION, never silent). An exception that is no longer needed fails, so
+//       it is removed; a PR can neither add nor extend one (--base-expect).
 //   repro.mjs cross-host <PROVENANCE file>...
 //       Records in the sidecar-pins PROVENANCE format ("<target>  <id>  <repo>@<rev>  ...
 //       sha256=<hex> ... runner=<where>"), from any number of hosts and runners. Fails when one
@@ -82,20 +85,38 @@ export function readResults(text) {
   return res;
 }
 
-export function judge(expectDoc, target, results, strict = false) {
+/** Dated, tracked exceptions (strict runs only): {id: {since, until, tracking, interim}}. */
+export function exceptionsOf(doc, today) {
+  const out = {};
+  for (const [id, e] of Object.entries(doc?.exceptions ?? {})) {
+    const date = /^\d{4}-\d{2}-\d{2}$/;
+    if (!e || !date.test(e.since ?? "") || !date.test(e.until ?? "") || typeof e.tracking !== "string" || !e.tracking || typeof e.interim !== "string" || !e.interim) {
+      throw new UsageError(`exception ${id}: needs since and until (YYYY-MM-DD), tracking and interim`);
+    }
+    out[id] = { ...e, expired: e.until < today };
+  }
+  return out;
+}
+
+export function judge(expectDoc, target, results, strict = false, today = new Date().toISOString().slice(0, 10)) {
   const want = strict ? null : expectDoc?.targets?.[target];
   if (!strict && (!want || typeof want !== "object")) throw new UsageError(`expectations: no entry for ${target}`);
-  const problems = [];
+  const exc = strict ? exceptionsOf(expectDoc, today) : {};
+  const problems = [], notes = [];
   for (const [id, got] of Object.entries(results)) {
     const exp = strict ? "same" : want[id];
     if (exp !== "same" && exp !== "differs") { problems.push(`${id}: no expectation for ${target} (add "same" or "differs")`); continue; }
+    const e = exc[id];
+    if (e && got === "same") { problems.push(`${id}: reproducible now; remove its exception (${e.tracking})`); continue; }
     if (got === exp) continue;
+    if (e && !e.expired) { notes.push(`EXCEPTION ${id}: not reproducible on ${target}, accepted ${e.since} until ${e.until} (${e.tracking}); interim: ${e.interim}`); continue; }
     problems.push(got === "differs"
-      ? `${id}: NOT reproducible on ${target} (two clean builds gave different bytes; expected same)`
+      ? `${id}: NOT reproducible on ${target} (two clean builds gave different bytes; expected same)${e ? `; its exception expired ${e.until}` : ""}`
       : `${id}: now reproducible on ${target}; set its expectation to "same" (it can never go back)`);
   }
   if (!strict) for (const id of Object.keys(want)) if (!(id in results)) problems.push(`${id}: expected on ${target} but not built`);
-  return problems;
+  // The notes ride along without changing what the problem list compares equal to.
+  return Object.defineProperty(problems, "notes", { value: notes, enumerable: false });
 }
 
 /** Base -> head: an expectation only moves from "differs" to "same"; a "same" never goes away. */
@@ -107,6 +128,11 @@ export function loosened(baseDoc, headDoc) {
       const now = headDoc?.targets?.[t]?.[id];
       if (now !== "same") out.push(`${id}: expectation on ${t} moved from "same" to ${now === undefined ? "missing" : JSON.stringify(now)} (the ratchet never goes back)`);
     }
+  }
+  const be = baseDoc?.exceptions ?? {};
+  for (const [id, e] of Object.entries(headDoc?.exceptions ?? {})) {
+    if (!be[id]) out.push(`${id}: exception added by this PR (only an LQ-reviewed change on the default branch may add one)`);
+    else if ((e?.until ?? "") > (be[id].until ?? "")) out.push(`${id}: exception extended from ${be[id].until} to ${e?.until}`);
   }
   return out;
 }
@@ -155,10 +181,11 @@ function main(argv) {
       if (!flags.includes(rest[i]) || i + 1 >= rest.length) throw new UsageError(`unknown or incomplete option ${rest[i]}`);
       o[{ "--base-expect": "baseExpect" }[rest[i]] ?? rest[i].slice(2)] = rest[++i];
     }
-    if (!o.target || !o.results || (!o.strict && !o.expect)) throw new UsageError("judge --expect <file> --target <triple> --results <file> [--base-expect <file>] [--strict]");
+    if (!o.target || !o.results || !o.expect) throw new UsageError("judge --expect <file> --target <triple> --results <file> [--base-expect <file>] [--strict]");
     const results = readResults(fs.readFileSync(o.results, "utf8"));
-    const doc = o.strict ? null : JSON.parse(fs.readFileSync(o.expect, "utf8"));
+    const doc = o.expect ? JSON.parse(fs.readFileSync(o.expect, "utf8")) : null;
     const problems = judge(doc, o.target, results, o.strict);
+    for (const n of problems.notes) console.log(n);
     if (o.baseExpect) problems.push(...loosened(JSON.parse(fs.readFileSync(o.baseExpect, "utf8")), JSON.parse(fs.readFileSync(o.expect, "utf8"))));
     for (const p of problems) console.log(`FAIL ${p}`);
     console.log(problems.length ? `${problems.length} problem(s)` : `ok: ${Object.keys(results).length} component(s) as expected on ${o.target}`);

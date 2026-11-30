@@ -10,5 +10,13 @@
       "cluster-daemon": "same",
       "hermes-sidecar": "differs"
     }
+  },
+  "exceptions": {
+    "citrate-node": {
+      "since": "2026-11-30",
+      "until": "2026-12-31",
+      "tracking": "core#1068; halo2curves 0.9.0 phi-operand order from an LLVM pass, upstream rust-lang/rust#165355 (llvm/llvm-project#231143, fix 921c2c0b, in rustc 1.101 via rust-lang/rust#166058); chain lane request via TOK1B X11",
+      "interim": "a node is confirmed by its consensus fingerprint (citrate consensus --json), not its binary hash (lead 2026-11-30)"
+    }
   }
 }

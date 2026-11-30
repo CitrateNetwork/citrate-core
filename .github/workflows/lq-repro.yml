@@ -15,7 +15,9 @@
 #     base's copy of repro.mjs judges once it exists there). A component that stops reproducing
 #     fails; one that starts reproducing fails until its line says "same".
 #   schedule, workflow_dispatch (strict defaults to true): "same" for every component, whatever the
-#     file says. Today's main is RED here (citrate-node: vendored OpenSSL embeds the build time and
+#     per-target lines say, except a dated, tracked `exceptions` entry in repro-expect.json (printed
+#     as EXCEPTION with its tracking link; it expires on its `until` date, and a PR cannot add or
+#     extend one). Today: citrate-node only, until 2026-12-31 (LLVM phi order in halo2curves). Today's main is RED here (citrate-node: vendored OpenSSL embeds the build time and
 #     halo2curves 0.9.0 codegen is nondeterministic; the sidecars embed their build root).
 #
 # Untrusted input: the head supplies only data (components.json, the scripts it changes run with a

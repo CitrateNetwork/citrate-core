@@ -9,7 +9,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { compare, crossHost, judge, loosened, readResults } from "./repro.mjs";
+import { compare, crossHost, exceptionsOf, judge, loosened, readResults } from "./repro.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const CLI = path.join(here, "repro.mjs");
@@ -134,10 +134,42 @@ describe("judge: results against the committed expectations (a ratchet)", () => 
     expect(r.stdout).toMatch(/FAIL hermes-sidecar: expectation .* moved from "same"/);
   });
 
+  describe("dated, tracked exceptions (strict runs only)", () => {
+    const exc = { since: "2026-11-30", until: "2026-12-31", tracking: "core#1068", interim: "consensus fingerprint" };
+    const withExc = { ...doc, exceptions: { "citrate-node": exc } };
+
+    it("a strict run names an excepted difference as EXCEPTION and does not fail on it", () => {
+      const p = judge(withExc, T, { "citrate-node": "differs", "hermes-sidecar": "same" }, true, "2026-12-01");
+      expect([...p]).toEqual([]);
+      expect(p.notes).toEqual([expect.stringMatching(/^EXCEPTION citrate-node: .* until 2026-12-31 \(core#1068\); interim: consensus fingerprint/)]);
+    });
+
+    it("fails once the exception has expired", () => {
+      expect([...judge(withExc, T, { "citrate-node": "differs" }, true, "2027-01-01")]).toEqual([expect.stringMatching(/NOT reproducible.*expired 2026-12-31/)]);
+    });
+
+    it("fails when the excepted component reproduces, so the exception is removed", () => {
+      expect([...judge(withExc, T, { "citrate-node": "same" }, true, "2026-12-01")]).toEqual([expect.stringMatching(/remove its exception/)]);
+    });
+
+    it("covers only the component it names, and refuses an exception without dates or tracking", () => {
+      expect([...judge(withExc, T, { "hermes-sidecar": "differs" }, true, "2026-12-01")]).toEqual([expect.stringMatching(/^hermes-sidecar: NOT/)]);
+      expect(() => exceptionsOf({ exceptions: { x: { since: "2026-11-30", tracking: "t", interim: "i" } } }, "2026-12-01")).toThrow(/until/);
+    });
+
+    it("a PR can neither add nor extend an exception", () => {
+      expect(loosened(doc, withExc)).toEqual([expect.stringMatching(/^citrate-node: exception added by this PR/)]);
+      const later = { ...doc, exceptions: { "citrate-node": { ...exc, until: "2027-06-30" } } };
+      expect(loosened(withExc, later)).toEqual([expect.stringMatching(/extended from 2026-12-31 to 2027-06-30/)]);
+      expect(loosened(withExc, doc)).toEqual([]);
+    });
+  });
+
   it("the committed expectation file is valid for the x86_64 Linux job", () => {
     const f = JSON.parse(fs.readFileSync(path.join(here, "repro-expect.json"), "utf8"));
     expect(f.version).toBe(1);
     for (const v of Object.values(f.targets["x86_64-unknown-linux-gnu"])) expect(["same", "differs"]).toContain(v);
+    expect(Object.keys(exceptionsOf(f, "2026-11-30"))).toEqual(["citrate-node"]);
   });
 });
 
