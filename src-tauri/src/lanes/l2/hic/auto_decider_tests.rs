@@ -3,7 +3,7 @@
 //! `hic3_requires_enforced_sandbox_summary`, `taint_asks_at_hic2`,
 //! `outside_the_worktree_asks_at_hic3`, `a_malformed_pending_item_is_never_auto_allowed`,
 //! `quarantine_declines`, `the_request_is_a_shell_exec_in_the_folder_shown`,
-//! `a_failed_record_leaves_it_for_the_card`.
+//! `a_failed_record_leaves_it_for_the_card`, `taint_inside_sandbox_at_hic3_follows_adr_q2`.
 
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -206,7 +206,16 @@ fn the_request_is_a_shell_exec_in_the_folder_shown() {
     assert!(r.in_sandbox);
     assert_eq!(r.cost.ops, 1);
     assert_eq!(r.cost.wall_ms, 120_000);
-    assert!(r.summary.contains("forge test"), "{}", r.summary);
+    assert!(
+        r.summary.contains("forge with 3 arguments"),
+        "{}",
+        r.summary
+    );
+    assert!(
+        !r.summary.contains("--match-test") && !r.summary.contains("a b"),
+        "arguments stay out of the record: {}",
+        r.summary
+    );
 }
 
 struct FailRec;
@@ -235,4 +244,25 @@ fn a_failed_record_leaves_it_for_the_card() {
     );
     let d = decide_pending(&e, &caller(), &item(WT, Some(true)), NOW);
     assert!(matches!(d, AutoDecision::Leave { .. }), "{d:?}");
+}
+
+/// Owner Q-2 (recommended answer, spec section 2 item 4): taint does not force a card for an
+/// effect that stays inside the enforced sandbox at HIC-3; outside it, it asks.
+#[test]
+fn taint_inside_sandbox_at_hic3_follows_adr_q2() {
+    let (e, _) = engine(HicLevel::Sandboxed);
+    let mut c = caller();
+    c.tainted = true;
+    assert!(matches!(
+        decide_pending(&e, &c, &item(WT, Some(true)), NOW),
+        AutoDecision::Allow { .. }
+    ));
+    assert!(matches!(
+        decide_pending(&e, &c, &item("/Users/m/other", Some(true)), NOW),
+        AutoDecision::Ask { .. }
+    ));
+    assert!(matches!(
+        decide_pending(&e, &c, &item(WT, Some(false)), NOW),
+        AutoDecision::Ask { .. }
+    ));
 }

@@ -22,7 +22,13 @@
 //! The sandbox counts only when the runtime's summary says `enforced: true` (a JSON boolean); a
 //! missing or other value is no sandbox, so HIC-3 asks. Taint comes from the caller (the session's
 //! own record of untrusted content, never from the agent). HIC-1 never auto-decides: the engine
-//! asks for every effect at HIC-1.
+//! asks for every effect at HIC-1. Taint at HIC-3 (owner Q-2, recommended answer): a command in
+//! the enforced sandbox and the worktree still runs without a card; outside them it asks.
+//!
+//! Scope: the request's path is the folder the command runs in. Its arguments may name other
+//! paths; at HIC-2 the envelope's scope roots bound the folder, not what the program reads or
+//! writes from there, so the runtime's OS sandbox (L2-WP09) is what bounds the reach. The record
+//! names the program, the argument count and the folder, never the arguments.
 //!
 //! Status: implemented and unit-tested; not wired. Part 2 is the polling task over
 //! `hermes_shell` keyed by session, behind the rollback flag `hic_auto_decide` (off = every
@@ -152,10 +158,17 @@ pub fn decide_pending(
         Ok(h) => h,
         Err(reason) => return AutoDecision::Leave { reason },
     };
-    let summary: String = format!("shell_run: {} (in {})", held.argv.join(" "), held.cwd)
-        .chars()
-        .take(300)
-        .collect();
+    // The record names the program, the argument count and the folder, never the arguments:
+    // an argument may carry a secret, and records leave the app (outbox export to Hermes).
+    let program = held.argv[0].rsplit('/').next().unwrap_or_default();
+    let summary: String = format!(
+        "shell_run: {program} with {} arguments (in {})",
+        held.argv.len() - 1,
+        held.cwd
+    )
+    .chars()
+    .take(300)
+    .collect();
     let req = ActionRequest {
         session_id: caller.session_id.to_string(),
         agent_id: caller.agent_id.to_string(),
