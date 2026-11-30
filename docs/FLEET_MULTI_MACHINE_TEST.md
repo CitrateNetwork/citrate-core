@@ -2,9 +2,10 @@
 created: 2026-10-01
 branch: hup/n5-fleet-rest
 author: Larry Klosowski + Claude Opus 5.5
-status: ready for the DGX team and a person at each machine; not yet run across machines
+status: ready for the DGX team and a person at each machine; not yet run across machines (0.6.0 runtime checks added 2026-11-30, not yet run)
 updated: 2026-10-04 (hup/n7-cluster-mesh-prereqs, multi-group daemon + group links)
-wp: HUP-S8.1, HUP-S8.2, HUP-S8.3 (US-8.1), S8.4 prep
+wp: HUP-S8.1, HUP-S8.2, HUP-S8.3 (US-8.1), S8.4 prep; L7-WP21 part a (0.6.0 runtime checks)
+updated_0_6_0: 2026-11-30 (docs/v60-l7-wp21a-runtime-checks)
 companions:
   - docs/FLEET_WIZARD_RUNBOOK.md (what each wizard step does)
   - docs/CLUSTER_CROSSMACHINE_SOAK_RUNBOOK.md (env knobs, firewall, network prerequisites)
@@ -14,6 +15,64 @@ supersedes: docs/CLUSTER_DEVICELINK_TWO_MACHINE_TEST.md for builds that include 
 
 # Fleet: the two- and three-machine test with the app
 
+## 0.6.0: L7 runtime checks, pairing over a private link (macOS, Linux, Windows)
+
+These are the L7 checks only a person at real machines can run. Unit tests and CI cover the logic;
+nothing here is proven until a row below has a result, a date and who ran it. Each check names the
+code it exercises, so a failure points at one place.
+
+Run them with a signed 0.6.0 build that includes the PRs named in each check. Checks marked
+**pending** need a PR that is not on main yet; skip them until it is.
+
+### Setup
+
+- Two machines, A and B, signed in as the same member. Run each check on these pairs where you can:
+  Mac and Linux, Mac and Windows, Linux and Windows.
+- For the tailnet checks, both machines run Tailscale signed in to your own tailnet, and B is on a
+  different network from A (for example a phone hotspot).
+- Never set `CITRATE_CLUSTER_*` variables for these checks. Pairing does not use the mesh.
+- To see which addresses Citrate Core listens on for pairing (port 4210):
+  - macOS: `lsof -nP -iTCP:4210 -sTCP:LISTEN`
+  - Linux: `ss -ltnp 'sport = :4210'`
+  - Windows (PowerShell): `Get-NetTCPConnection -LocalPort 4210 -State Listen`
+
+### Checks on what is on main
+
+| # | Check | How | Expect | Code |
+|---|---|---|---|---|
+| C1 | Pair on one local network | A: Cluster, Add a machine. B: Cluster, Join with a link, paste A's link (or scan the QR), Pair with this machine. | Both screens show the same six-digit code. B shows "Paired with A". A lists B within about 3 seconds without touching anything. | `fleet.rs` pairing listener and client, `fleet_pairing.rs` (L7-WP02, WP03) |
+| C2 | Pair over your own tailnet across two networks | As C1, with B on the other network. | The link's addresses include A's tailnet address (100.x.y.z). Pairing succeeds as in C1. | `fleet::candidate_ips` with Tailscale LocalAPI or CLI (L7-WP03, WP06) |
+| C3 | Pairing listens on private addresses only | While A shows a link, run the listener command above on A. | Port 4210 (TCP) on A's LAN and tailnet addresses only. Never `0.0.0.0`, `*`, `::` or a public address. | `net::private_links`, `fleet::bind_pairing_listeners` (L7-WP03) |
+| C4 | A taken port is said plainly | On A, occupy 4210 first (macOS/Linux: `nc -l 4210`), then Add a machine. | The sheet says port 4210 is taken and the link uses another port; pairing still works on one network. | `pairingPortNote`, `fleet.rs` fallback bind (L7-WP03) |
+| C5 | A link works once, also after a restart | Pair B with a link. On A, Remove B, then paste the same link on B again. Quit and relaunch A, open Add a machine on A (this starts the pairing listener), and paste the old link on B once more. | Refused both times ("The other machine refused the pairing"), never paired. | `fleet_pairing.rs` single-use ledger on disk (L7-WP02) |
+| C6 | The firewall prompt | First Add a machine on a fresh install. macOS: the "accept incoming network connections" prompt for Citrate Core. Windows: Defender Firewall prompt. | Allow (Windows: Private networks only) and C1 works. If denied, B's join says it could not reach A at any address. | OS firewall, `clusterBoard.joinOutcome` |
+| C7 | Codes catch the wrong machine | Pair B, then on A compare the code shown with B's. | Codes match. If they ever differ, A offers Remove (the "different machine used the link" text). | `fleet_pairing::confirmation_code`, `clusterBoard.CODE_MISMATCH` |
+
+### Checks that wait on a PR (pending)
+
+| # | Check | Waits on | Expect |
+|---|---|---|---|
+| P1 | A network that comes up while a link is shown | core #1058 (WP03c), #1183 (WP03d) | Turn Tailscale on while A shows a link: A shows a new link that includes the tailnet address and says the network changed. Turning on a network that adds no address makes no new link. |
+| P2 | Firewall reading | core #1074 (WP04a), #1080 (WP04b) | The firewall hint names this OS's firewall state for ports 4210 and 4211-5234 truthfully, or says it is unknown. It never reports allowed when the firewall blocks all incoming connections. |
+| P3 | WARP as the link | core #1162 (WP17a) | With Cloudflare WARP on and Tailscale off, `net_status` reports `warp` with the WARP address. With both on, Tailscale's own addresses are never reported as WARP. |
+| P4 | The link choice | core #1164 (WP08a), #1213 (WP08b) | "Connect my machines" shows the four choices, own Tailscale preselected and the Citrate-managed network disabled with its reason. Choosing runs no Tailscale command. |
+| P5 | Machines find each other without an address | core #1098, #1187, #1205 (WP07b/c, WP05a), then the AddPeers wiring and the cluster-daemon pin (WP07d, WP22) | Two linked machines on one tailnet mesh with no `CITRATE_CLUSTER_BOOTSTRAP` set. |
+| P6 | Post-quantum links | L7-WP12 (needs core #1087 and L9-WP16 part 2) | A packet capture shows the hybrid handshake before any group data. Until then every screen says "not post-quantum yet" and never claims post-quantum. |
+
+### Results
+
+| Check | Pair (A / B) | Build | Result | Date | Who | Notes |
+|---|---|---|---|---|---|---|
+| C1 | | | | | | |
+| C2 | | | | | | |
+| C3 | | | | | | |
+| C4 | | | | | | |
+| C5 | | | | | | |
+| C6 | | | | | | |
+| C7 | | | | | | |
+
+## 0.5.x: the mesh test with CITRATE_CLUSTER_* (until L7-WP21 part b)
+
 This is the US-8.1 run with real people at real machines: the wizard pairs the machines, the
 DeviceLinks travel with the pairing (and between members over the group relay), each machine meshes
 under its own key, and removing one evicts it. It closes the `g4-fleet` evidence apart from the CL-S4
@@ -22,7 +81,7 @@ sign-off.
 If nobody can sign in on the Linux box, run the daemon-level version first (citrate-cluster
 `scripts/soak/DEVICELINK_MULTI_MACHINE.md`): same proofs, test keys, no app.
 
-## Builds (every machine)
+### Builds (every machine)
 
 * citrate-cluster `hup/n5-fleet-rest`: `cargo build --release -p cluster-daemon`.
 * Citrate Core from `release/0.5.0-hermes-upskill` with `hup/n5-fleet-rest` merged (or that branch),
@@ -30,7 +89,7 @@ If nobody can sign in on the Linux box, run the daemon-level version first (citr
   does not bundle it yet.
 * Open TCP 4001 inbound (Linux: `sudo ufw allow 4001/tcp`; macOS: allow the firewall prompt).
 
-## Environment (set before launching the app; the cross-machine mesh is off by default)
+### Environment (set before launching the app; the cross-machine mesh is off by default)
 
 | Variable | Value |
 |---|---|
@@ -43,7 +102,7 @@ To read a machine's PeerId once it is linked and has opened the Cluster screen:
 (macOS app data: `~/Library/Application Support/ai.citrate.core`). The `address` printed must be the
 machine's DEVICE address shown under "Your devices", not the member address.
 
-## Test 1: two machines, one member (Mac A, Linux box B)
+### Test 1: two machines, one member (Mac A, Linux box B)
 
 1. **A.** Launch with LISTEN and GROUP (create the group first if needed, then relaunch with its id).
    Cluster screen, "Connect my machines", Start, Pair. "Link this machine", approve the review card
@@ -65,7 +124,7 @@ machine's DEVICE address shown under "Your devices", not the member address.
 Record: both PeerIds, pairing to "linked under you" time on A, Remove to drop time, and any
 `[cluster] daemon refused device links:` lines in either app's log.
 
-## Test 2: two machines, two members (A with wallet 1, C with wallet 2)
+### Test 2: two machines, two members (A with wallet 1, C with wallet 2)
 
 Proves other members' links travel over the group relay.
 
@@ -80,13 +139,13 @@ Proves other members' links travel over the group relay.
    (shares the revocation). **A** selects the group. Expect: A drops C's device within one roster
    update, and C's re-dials stay refused.
 
-## Test 3: three machines (A and B for member 1, C for member 2)
+### Test 3: three machines (A and B for member 1, C for member 2)
 
 Run Test 1 on A and B, then add C as in Test 2 with `CITRATE_CLUSTER_BOOTSTRAP` listing A and B.
 Expect a full mesh: on each machine the other two devices are `online`, three distinct PeerIds.
 Remove B on A, then select the group on A and on C. Expect B evicted from both, A and C still meshed.
 
-## Expected limits (not failures)
+### Expected limits (not failures)
 
 * The mesh is off unless `CITRATE_CLUSTER_LISTEN` is set. It turns on by default only after the CL-S4
   transport sign-off and a daemon that serves every group (`cluster_mesh.rs`); the Cluster screen
