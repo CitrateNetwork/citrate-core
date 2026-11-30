@@ -8,7 +8,7 @@ crates are built from, the node's consensus fingerprint, and the node bytes for 
 Linux x86_64 and Linux aarch64. Every other file that pins one of
 them is written from it, so cutting the release is a fill of this file plus `apply`.
 
-check [--release] [--root <dir>] [--cut-only]
+check [--release] [--root <dir>] [--cut-only] [--cut release/network-cut.<name>.json]
 
     The file is well formed: known keys only; every value null or well formed; the bootnodes are
     exactly boot1-3.citrate.ai and rpc.citrate.ai on 30303 with distinct keys; the macOS and
@@ -22,6 +22,9 @@ check [--release] [--root <dir>] [--cut-only]
     components.json, runtime-deps.sha256, the two Cargo.toml files and Cargo.lock all carry its
     values. Unless --cut-only, it then runs scripts/check-network-profile.sh --release
     --require-active <profile> as well (the embedded address book and the rest of the K6 gate).
+    --cut checks a STAGED cut instead (TOK1B X4: release/network-cut.tok1b.json, the next network's
+    cut kept next to the shipped one until its reroll), shape only: a staged cut is never released,
+    so --release with --cut is refused. At the reroll the staged file becomes the cut and is filled.
 
 fill --values <file.json> [--apply] [--root <dir>]
 
@@ -66,6 +69,8 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parent.parent
 
 CUT = "release/network-cut.json"
+# A staged cut (TOK1B X4): the next network's cut, kept next to the shipped one until its reroll.
+STAGED_CUT = re.compile(r"release/network-cut\.[a-z0-9][a-z0-9_-]*\.json")
 PROFILES = "src-tauri/network/profiles.json"
 COMPONENTS = "release/components.json"
 RUNTIME_DEPS = "src-tauri/runtime-deps.sha256"
@@ -349,11 +354,18 @@ def shape_problems(cut: dict, profiles: dict) -> list:
     return out + value_problems(cut, profiles)
 
 
-def load(root: Path):
-    cut = read_json(root, CUT)
+def load(root: Path, rel: str = CUT):
+    cut = read_json(root, rel)
     if not isinstance(cut, dict):
-        raise Refused(f"{CUT} is not an object")
+        raise Refused(f"{rel} is not an object")
     return cut, read_json(root, PROFILES)
+
+
+def staged_cut(rel: str) -> str:
+    """The `--cut` path: only release/network-cut.<name>.json (no other file, no traversal)."""
+    if not (isinstance(rel, str) and STAGED_CUT.fullmatch(rel)):
+        raise Refused(f"--cut takes a staged cut, release/network-cut.<name>.json, not {rel!r}")
+    return rel
 
 
 # ---------------------------------------------------------------------------------------------
@@ -722,7 +734,14 @@ def live_rpc_problems(cut: dict, profiles: dict) -> list:
 
 def cmd_check(a) -> None:
     root = Path(a.root)
-    cut, profiles = load(root)
+    if a.cut is not None:
+        rel = staged_cut(a.cut)
+        if a.release:
+            raise Refused(f"{rel} is a staged cut: it is checked for shape only and never released "
+                          f"(at its reroll it becomes {CUT} and is filled)")
+        cut, profiles = load(root, rel)
+    else:
+        cut, profiles = load(root)
     errors = shape_problems(cut, profiles)
     nulls = null_keys(cut)
     if a.release:
@@ -750,6 +769,7 @@ def main() -> None:
     c.add_argument("--release", action="store_true")
     c.add_argument("--cut-only", action="store_true", help="skip the delegated check-network-profile.sh")
     c.add_argument("--root", default=str(REPO))
+    c.add_argument("--cut", help="check a staged cut, release/network-cut.<name>.json (shape only)")
     p = sub.add_parser("apply")
     p.add_argument("--root", default=str(REPO))
     f = sub.add_parser("fill", help="write the genesis outputs (a JSON values file) into the cut")

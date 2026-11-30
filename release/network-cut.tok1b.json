@@ -1,0 +1,37 @@
+{
+  "_comment": "The STAGED TOK1B network cut (0.6.0 = the beta genesis; crosswalk X3/X4/X14, TOK1B GEN-S1/GEN-S2). It is not the shipped cut: release/network-cut.json stays the applied r1007 cut until the reroll. At the reroll (one coordinated step with the ceremony genesis, X14) this file becomes release/network-cut.json and is filled with the genesis outputs by `scripts/network-cut.py fill --values <file> --apply`, which refuses until every value is set and the genesis-2026-12 profile has its non-cut values (chainId, nodeNetwork, explorerUrl, faucetUrl, addressBook; an owner-gated profiles.json change, the file is frozen). Fixed now: the network profile genesis-2026-12, the node genesis profile `tok1b` (citrate-chain [chain] genesis_profile, confirmed for core by L0 2026-11-30 03:58Z), chain id 40204 kept (TOK1B lead decision; on the profile), r1007 retired, the release RPC host. Every other value is a reroll-day input: null, with what sets it in `pending`, never a placeholder. `scripts/network-cut.py check --cut release/network-cut.tok1b.json` (scripts/network-cut.test.mjs) keeps this file well formed; a staged cut is never released.",
+  "profile": "genesis-2026-12",
+  "retire": {
+    "r1007": "replaced by the TOK1B genesis in 0.6.0 (the network reroll); a 0.5.x node data dir on r1007 is set aside as chain.r1007.bak"
+  },
+  "genesisHash": null,
+  "genesisProfile": "tok1b",
+  "compiledActivations": null,
+  "chainParams": null,
+  "rpcUrl": null,
+  "rpcHosts": [
+    "rpc.citrate.ai"
+  ],
+  "bootnodes": null,
+  "addressBookSha256": null,
+  "chainRev": null,
+  "consensusFingerprint": null,
+  "node": {
+    "aarch64-apple-darwin": null,
+    "x86_64-unknown-linux-gnu": null,
+    "aarch64-unknown-linux-gnu": null
+  },
+  "pending": {
+    "genesisHash": "reroll-day input: the block-0 hash of the TOK1B ceremony genesis (GEN-S2 N2-1), as the TOK1B node build computes it and the fleet serves it",
+    "compiledActivations": "reroll-day input: whether the tok1b genesis compiles its ValidatorRegistryV2 and activation height (the TOK1B GENESIS_ACTIVATIONS row, GEN-S1 N1-4), read from the node build",
+    "chainParams": "reroll-day input: the chain parameters the TOK1B node logs at start-up for the tok1b block 0 (12 s checkpoint step and the committee size per the TOK1B consensus decisions), copied from the node build of chainRev",
+    "rpcUrl": "reroll-day input: the public RPC of the TOK1B fleet, on a host in rpcHosts, answering eth_chainId 40204 and block 0 = genesisHash",
+    "bootnodes": "reroll-day input: the Noise keys of the TOK1B fleet's bootnodes (boot1-3 and rpc.citrate.ai), read from each host's own node after the ceremony",
+    "addressBookSha256": "reroll-day input: the sha256 of the TOK1B block-0 canonical address book (X22 shape, absent contracts absent), written by the ceremony book step and synced into core by scripts/sync-addresses.py",
+    "chainRev": "reroll-day input: the citrate-chain commit of the TOK1B node build (the genesis profile tok1b compiled in, after the emission wiring merges, crosswalk X17)",
+    "consensusFingerprint": "reroll-day input: the node's `consensus --json` fingerprint for the tok1b genesis, equal across the macOS and Linux builds of chainRev",
+    "node.aarch64-apple-darwin": "reroll-day input: the macOS arm64 node bytes built from chainRev on the release Mac, with their PROVENANCE record",
+    "node.x86_64-unknown-linux-gnu": "reroll-day input: the Linux x86_64 node bytes built from chainRev on the Linux build host, with their PROVENANCE record",
+    "node.aarch64-unknown-linux-gnu": "reroll-day input: the Linux aarch64 node bytes built from chainRev by release.yml on ubuntu-24.04-arm, with their PROVENANCE record"
+  }
+}
