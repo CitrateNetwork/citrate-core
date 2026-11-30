@@ -28,6 +28,7 @@ import { bridge } from "../bridge";
 import type { ConnectionInfo, LinkedIdentity, SocialNetwork, SocialVisibility } from "../bridge/domains";
 import { agentToolsFor, connectedLabel, gatewayReport } from "./marketplace/agentTools";
 import { WebhooksSection } from "./marketplace/WebhooksSection";
+import { flag } from "../shell/flags";
 
 // CONNECT-S3 — subcopy states the REAL payoff of linking a network: it becomes your face to people
 // you share a group with, and the channel people use to invite you by @handle. Not a friend import.
@@ -36,6 +37,10 @@ const SOCIALS: { id: SocialNetwork; name: string; glyph: string; sub: string }[]
   { id: "linkedin", name: "LinkedIn", glyph: "in", sub: "professional face in groups · verified you own it" },
   { id: "discord", name: "Discord", glyph: "DC", sub: "username as your face in groups · invite-by-@handle" },
 ];
+
+// L6-WP16b: LinkedIn links through the identity relay with a signed assertion (core
+// lanes/l6/social_assertion.rs), which ships behind the connections v2 flag; off, its row says so.
+const relayOff = (id: SocialNetwork) => id === "linkedin" && !flag("CONNECTIONS_V2");
 
 const MCP_LABEL: Record<string, { name: string; scope: string }> = {
   github: { name: "GitHub", scope: "repos, issues and actions" },
@@ -192,7 +197,7 @@ export function Connections({ store }: SurfaceProps) {
                     {link?.verified && <span className="mono" style={{ fontSize: 9, letterSpacing: ".06em", padding: "1px 7px", borderRadius: 999, border: "1px solid var(--ok)", color: "var(--ok)", background: "var(--ok-bg)" }}>verified · proof of ownership</span>}
                     {link && !link.verified && <span className="mono" style={{ fontSize: 9, color: "var(--warn)" }}>unverified — sign to verify</span>}
                   </span>
-                  <span className="mono" style={{ display: "block", fontSize: 10, color: "var(--tx-3)", marginTop: 2 }}>{link ? so.name : so.sub}</span>
+                  <span className="mono" style={{ display: "block", fontSize: 10, color: "var(--tx-3)", marginTop: 2 }}>{link ? so.name : relayOff(so.id) ? "links through auth.citrate.ai · not available in this build" : so.sub}</span>
                 </span>
                 {link ? (
                   <>
@@ -221,7 +226,7 @@ export function Connections({ store }: SurfaceProps) {
                     <button className="btn btn-ghost btn-sm" onClick={() => void unlink(so.id)} style={{ color: "var(--tx-3)" }}>Unlink</button>
                   </>
                 ) : (
-                  <button className="btn btn-ghost btn-sm" disabled={busy} onClick={() => void linkSocial(so.id)}>{busy ? "…" : "Link"}</button>
+                  <button className="btn btn-ghost btn-sm" disabled={busy || relayOff(so.id)} onClick={() => void linkSocial(so.id)}>{busy ? "…" : "Link"}</button>
                 )}
               </div>
             );
