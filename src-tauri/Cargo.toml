@@ -228,11 +228,6 @@ tauri = { version = "2", features = ["test"] }
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_IO"] }
 
 [dev-dependencies]
-# L9-WP07 test-only (lanes/l9/tls_provider_tests.rs drives the updater's reqwest client on a
-# current-thread runtime): tokio on every target. On unix it is already a direct dependency (rt,
-# signal); on Windows it was only in the tree through tauri/reqwest, so the test did not compile
-# there. Same tokio 1 the lock already holds: no new crate.
-tokio = { version = "1", default-features = false, features = ["rt"] }
 # HUP-S5.4 test-only: resolve the app's ACL (permissions/main-window.toml + capabilities/*.json)
 # with Tauri's own resolver, to prove pop-out windows get no app command. Same versions tauri
 # already pulls in (no new crates).
@@ -267,3 +262,6 @@ proc-macro2 = { version = "1", default-features = false }
 # the updater's own client (the 0.13.4 already in Cargo.lock, provider-less as the updater uses it).
 rcgen = { version = "0.13", default-features = false, features = ["aws_lc_rs"] }
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"] }
+# The reqwest test drives the client on a current-thread runtime. tokio is a unix-only normal
+# dependency (svc signals), so Windows needs it here; the same locked tokio, no new crates.
+tokio = { version = "1", default-features = false, features = ["rt"] }
