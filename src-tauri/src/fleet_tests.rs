@@ -169,6 +169,11 @@ struct Rig {
 }
 
 fn rig(tag: &str) -> Rig {
+    rig_on(tag, std::net::TcpListener::bind("127.0.0.1:0").unwrap())
+}
+
+/// A pairing server on a listener the test chose (LQ-WP13: one on a given port).
+fn rig_on(tag: &str, listener: std::net::TcpListener) -> Rig {
     let d = tmpdir(tag);
     let roster = d.join(ROSTER_FILE);
     let issuer = Arc::new(Mutex::new(PairIssuer::from_seed([5u8; 32])));
@@ -178,7 +183,6 @@ fn rig(tag: &str) -> Rig {
         me: Mutex::new(me(&"c".repeat(32), "Studio", Some("T2"))),
         link_hook: None,
     });
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     let now = now_secs();
     // Keep the token alive for the whole test by issuing before the server starts.
@@ -254,21 +258,52 @@ fn a_device_cannot_pair_with_itself() {
     );
 }
 
+/// Addresses no test can ever serve (LQ-WP13, #769): TEST-NET-1 (RFC 5737, never routed to a
+/// listener; the join's connect timeout or an unreachable-network error ends it) and loopback port 1
+/// (below the ephemeral range, so no `bind(":0")` in a parallel test can take it).
+fn never_served() -> Vec<String> {
+    vec!["192.0.2.1:9".to_string(), "127.0.0.1:1".to_string()]
+}
+
+/// [`join_link_with`] with every address allowed, so a TEST-NET hint is tried.
+fn join_any(link: &str, me: &DeviceSelf, now: u64) -> Result<JoinOutcome, JoinError> {
+    join_link_with(link, me, now, &|_| true)
+}
+
 #[test]
 fn an_unreachable_issuer_is_reported_as_unreachable() {
-    // A port nothing listens on: bind, read the port, drop the listener.
-    let port = {
+    let mut iss = PairIssuer::from_seed([6u8; 32]);
+    let now = now_secs();
+    let (_c, link) = iss.issue("Studio", None, never_served(), now).unwrap();
+    let res = join_any(&link, &me(&"d".repeat(32), "Linux box", None), now);
+    match res {
+        Err(JoinError::Unreachable(tried)) => assert_eq!(tried, never_served()),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn an_unreachable_issuer_is_reported_even_when_every_free_port_is_served() {
+    // #769: the old test freed an ephemeral port and expected it to stay dead. Here another
+    // pairing server takes that port first, as a parallel test did in run 45079020320.
+    let freed = {
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         l.local_addr().unwrap().port()
     };
+    let Ok(taken) = std::net::TcpListener::bind(("127.0.0.1", freed)) else {
+        return; // the kernel handed the port elsewhere already; the race cannot be staged
+    };
+    let _other = rig_on("port-race", taken);
     let mut iss = PairIssuer::from_seed([6u8; 32]);
     let now = now_secs();
-    let (_c, link) = iss
-        .issue("Studio", None, vec![format!("127.0.0.1:{port}")], now)
-        .unwrap();
-    let res = join_local(&link, &me(&"d".repeat(32), "Linux box", None), now);
-    match res {
-        Err(JoinError::Unreachable(tried)) => assert_eq!(tried, vec![format!("127.0.0.1:{port}")]),
+    let joiner = me(&"d".repeat(32), "Linux box", None);
+    // The old address is answered by the other server, so the old test saw Refused, not Unreachable.
+    let (_c, old) = iss.issue("Studio", None, vec![format!("127.0.0.1:{freed}")], now).unwrap();
+    assert!(matches!(join_local(&old, &joiner, now), Err(JoinError::Refused(_))));
+    // Addresses that can never be served stay unreachable whatever else is listening.
+    let (_c, link) = iss.issue("Studio", None, never_served(), now).unwrap();
+    match join_any(&link, &joiner, now) {
+        Err(JoinError::Unreachable(tried)) => assert_eq!(tried, never_served()),
         other => panic!("{other:?}"),
     }
 }
