@@ -26,3 +26,8 @@ mod devnet_tests;
 pub(crate) mod devnet_process;
 #[cfg(test)]
 mod devnet_process_tests;
+
+/// The local devnet as agent tools (L2-WP15 part 2b).
+pub(crate) mod devnet_tools;
+#[cfg(test)]
+mod devnet_tools_tests;

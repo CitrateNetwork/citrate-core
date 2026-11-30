@@ -40,11 +40,25 @@ pub const STATE_FILE: &str = "state.json";
 /// (`owned_cleanup::sweep_devnet_anvil`). Written at start, removed at stop and on a failed start.
 pub const PID_FILE: &str = "anvil.pid";
 const LOG_FILE: &str = "anvil.log";
-/// How long anvil may take to answer `eth_chainId` after it starts.
-pub const READY_WAIT: Duration = Duration::from_secs(15);
+/// How long anvil may take to answer `eth_chainId` after it starts. With a failed start's
+/// SIGTERM grace this stays inside the webview's 12 s invoke deadline for most starts (review
+/// R1 on #1423); anvil answers in well under a second.
+pub const READY_WAIT: Duration = Duration::from_secs(6);
 const READY_POLL: Duration = Duration::from_millis(150);
 /// How long anvil gets to write its state after SIGTERM.
-pub const STOP_GRACE: Duration = Duration::from_secs(5);
+pub const STOP_GRACE: Duration = Duration::from_secs(4);
+/// The only environment anvil gets (review R1 on #1423): nothing of the app's own, so no token or
+/// key variable reaches it. The OS's home and temp folder variables only, when set
+/// ([`ANVIL_ENV_UNIX`], [`ANVIL_ENV_WINDOWS`]).
+#[cfg(not(windows))]
+pub const ANVIL_ENV: &[&str] = ANVIL_ENV_UNIX;
+#[cfg(windows)]
+pub const ANVIL_ENV: &[&str] = ANVIL_ENV_WINDOWS;
+/// Unix: HOME and TMPDIR.
+pub const ANVIL_ENV_UNIX: &[&str] = &["HOME", "TMPDIR"];
+/// Windows (review J2 on #1441): a child with no `SystemRoot` cannot start Winsock, so anvil could
+/// not bind its RPC; TEMP, TMP and USERPROFILE are Windows' names for the folders anvil uses.
+pub const ANVIL_ENV_WINDOWS: &[&str] = &["SystemRoot", "TEMP", "TMP", "USERPROFILE"];
 
 /// anvil's arguments. Only loopback, only 31337, no fork.
 pub fn anvil_args(port: u16, state_file: &Path) -> Vec<OsString> {
@@ -159,7 +173,14 @@ impl Devnet {
             .map_err(|e| format!("could not open the devnet log: {e}"))?;
         let port = free_loopback_port()?;
         let url = parse_devnet_url(&format!("http://127.0.0.1:{port}"))?;
-        let mut child = Command::new(bin)
+        let mut cmd = Command::new(bin);
+        cmd.env_clear();
+        for k in ANVIL_ENV {
+            if let Some(v) = std::env::var_os(k) {
+                cmd.env(k, v);
+            }
+        }
+        let mut child = cmd
             .args(anvil_args(port, &dir.join(STATE_FILE)))
             .stdin(Stdio::null())
             .stdout(log)
