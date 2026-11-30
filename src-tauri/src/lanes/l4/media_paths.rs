@@ -103,8 +103,15 @@ pub(crate) fn record_drops<R: tauri::Runtime>(app: &tauri::App<R>) {
 pub async fn media_pick(app: tauri::AppHandle) -> Result<Vec<String>, String> {
     crate::blocking::off_main(move || {
         use tauri_plugin_dialog::DialogExt;
-        let picked = app.dialog().file().blocking_pick_files().unwrap_or_default();
-        let paths: Vec<PathBuf> = picked.into_iter().filter_map(|f| f.into_path().ok()).collect();
+        let picked = app
+            .dialog()
+            .file()
+            .blocking_pick_files()
+            .unwrap_or_default();
+        let paths: Vec<PathBuf> = picked
+            .into_iter()
+            .filter_map(|f| f.into_path().ok())
+            .collect();
         offered().offer(paths.iter().cloned(), now_ms());
         Ok(paths
             .iter()

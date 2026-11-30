@@ -51,10 +51,16 @@ fn the_same_file_by_another_spelling_matches_and_a_neighbour_does_not() {
     let dir = f.parent().unwrap().to_path_buf();
     std::fs::write(dir.join("other.png"), b"y").unwrap();
     o.offer([f.clone()], NOW);
-    assert!(!o.take(&dir.join("other.png"), NOW), "a sibling was not offered");
+    assert!(
+        !o.take(&dir.join("other.png"), NOW),
+        "a sibling was not offered"
+    );
     assert!(!o.take(&dir, NOW), "the folder was not offered");
     let dotted = dir.join(".").join("photo.png");
-    assert!(o.take(&dotted, NOW), "the same file through ./ is the same offer");
+    assert!(
+        o.take(&dotted, NOW),
+        "the same file through ./ is the same offer"
+    );
 }
 
 #[cfg(unix)]
@@ -96,7 +102,9 @@ fn offers_are_bounded() {
 #[test]
 fn the_put_command_checks_the_offer_before_reading() {
     let src = include_str!("media_intake.rs");
-    let start = src.find("pub async fn media_intake_put(").expect("put command");
+    let start = src
+        .find("pub async fn media_intake_put(")
+        .expect("put command");
     let body = &src[start..start + src[start..].find("\n}\n").expect("end")];
     let check = body
         .find("media_paths::offered().take(")

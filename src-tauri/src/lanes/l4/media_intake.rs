@@ -573,8 +573,13 @@ pub async fn media_intake_put(
     with_store(app, true, move |s| {
         // L4-WP18d: a path is read only when the member picked or dropped it (media_paths.rs).
         if let Some(p) = path.as_deref() {
-            if !super::media_paths::offered().take(std::path::Path::new(p), super::media_paths::now_ms()) {
-                return Err("that file was not picked or dropped here; choose it again with Add files".into());
+            if !super::media_paths::offered()
+                .take(std::path::Path::new(p), super::media_paths::now_ms())
+            {
+                return Err(
+                    "that file was not picked or dropped here; choose it again with Add files"
+                        .into(),
+                );
             }
         }
         s.put(&name, &mime, path.as_deref(), bytes)
