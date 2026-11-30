@@ -38,14 +38,30 @@ function dirWith(names, { sig = true } = {}) {
 const LINUX_ARM = ["Citrate-Core-linux-aarch64.AppImage", "Citrate-Core-linux-aarch64.deb"];
 
 describe("updater feed platforms", () => {
-  it("names the platforms and files of the 0.5.2 feed", () => {
+  it("names the platforms and files of the 0.5.2 feed, plus windows-x86_64 (L0-WP23)", () => {
     expect(PLATFORM_FILES).toEqual({
       "darwin-aarch64": "Citrate-Core.app.tar.gz",
       "linux-x86_64": "Citrate-Core-linux-x86_64.AppImage",
       "linux-aarch64": "Citrate-Core-linux-aarch64.AppImage",
       "linux-x86_64-deb": "Citrate-Core-linux-x86_64.deb",
       "linux-aarch64-deb": "Citrate-Core-linux-aarch64.deb",
+      "windows-x86_64": "Citrate-Core-windows-x86_64-setup.exe",
     });
+  });
+
+  // L0-WP23 (E14.6): the Windows NSIS update file, signed with the same minisign updater key. The
+  // key is tauri-plugin-updater's {os}-{arch} target for Windows x64; the entry is written only
+  // when the release names the platform (release-local.sh --windows-dir).
+  it("windows_entry_when_given", () => {
+    const WIN = ["Citrate-Core-windows-x86_64-setup.exe"];
+    const d = dirWith(WIN);
+    const f = fragment({ version: "0.6.0", baseUrl: BASE, dir: d, platforms: ["windows-x86_64"] });
+    expect(f).toEqual({
+      version: "0.6.0",
+      platforms: { "windows-x86_64": { signature: sigFor(WIN[0]), url: `${BASE}/Citrate-Core-windows-x86_64-setup.exe` } },
+    });
+    const noWin = fragment({ version: "0.6.0", baseUrl: BASE, dir: dirWith(["Citrate-Core.app.tar.gz"]), platforms: ["darwin-aarch64"] });
+    expect(Object.keys(noWin.platforms)).toEqual(["darwin-aarch64"]);
   });
 });
 
