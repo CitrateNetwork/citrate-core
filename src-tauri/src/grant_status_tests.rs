@@ -450,6 +450,7 @@ fn no_bond_skips_both_registry_reads_entirely() {
         ok(JsonValue::String(uint256_hex(0))),        // SBT balanceOf
         ok(JsonValue::String(BOND_WORD.to_string())), // bondOf (resolves, CREATE2)
         ok(JsonValue::String("0x".to_string())),      // unlockBlock: NO CODE
+        ok(JsonValue::String(uint256_hex(REQUIREMENT_WEI))), // VALIDATOR_STAKE_REQUIREMENT(), read last
     ];
     let transport = MockRpc::new(responses);
     let rpc = RpcClient::with_transport(transport);
@@ -458,13 +459,35 @@ fn no_bond_skips_both_registry_reads_entirely() {
     assert!(!status.has_validator);
     assert_eq!(status.bonded_stake_wei, "0");
     assert!(!status.bond_deployed);
+    // The requirement is read even with no bond (TOK1B X8): the settle gate needs it.
+    assert_eq!(
+        status.stake_requirement_wei.as_deref(),
+        Some(REQUIREMENT_WEI.to_string().as_str())
+    );
 
     let reqs = rpc.transport().requests();
-    let eth_calls = reqs.iter().filter(|r| r["method"] == "eth_call").count();
+    // Judged by selector, not by a call count, so the next added read does not break the point.
+    let selectors: Vec<String> = reqs
+        .iter()
+        .filter(|r| r["method"] == "eth_call")
+        .filter_map(|r| r["params"][0]["data"].as_str().map(|d| d.chars().take(10).collect()))
+        .collect();
+    let sel = |s: [u8; 4]| format!("0x{}", hex::encode(s));
+    for (name, s) in [
+        ("pubkeyOfStaker", pubkey_of_staker_selector()),
+        ("stakeOf", stake_of_selector()),
+        ("isUnlocked", is_unlocked_selector()),
+        ("isKycVerified", is_kyc_verified_selector()),
+    ] {
+        assert!(
+            !selectors.contains(&sel(s)),
+            "an undeployed bond stops after unlockBlock: no {name} call"
+        );
+    }
     assert_eq!(
-        eth_calls, 5,
-        "an undeployed bond stops after unlockBlock: no isUnlocked/isKyc, and \
-         neither pubkeyOfStaker nor stakeOf"
+        selectors.last(),
+        Some(&sel(validator_stake_requirement_selector())),
+        "the requirement is read last"
     );
     assert_eq!(
         reqs.iter().filter(|r| r["method"] == "eth_getBalance").count(),
