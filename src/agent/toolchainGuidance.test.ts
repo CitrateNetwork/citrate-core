@@ -7,14 +7,17 @@
 import { describe, it, expect } from "vitest";
 import {
   actionableWorkflowError,
+  formatBytes,
   hostOs,
   INSTALL,
   isToolchainRefusal,
   shortToolchainHint,
   toolchainAdvice,
+  toolchainAdviceWithOffer,
   TOOLCHAIN_SWITCH_PATH,
   WINDOWS_UNSUPPORTED,
 } from "./toolchainGuidance";
+import type { InstallOffer } from "./toolchainGuidance";
 import type { ToolchainStatus } from "./contractForge";
 
 const REFUSAL =
@@ -139,5 +142,46 @@ describe("hostOs", () => {
     expect(hostOs("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)")).toBe("macos");
     expect(hostOs("Mozilla/5.0 (Windows NT 10.0; Win64; x64)")).toBe("windows");
     expect(hostOs("Mozilla/5.0 (X11; Linux x86_64)")).toBe("linux");
+  });
+});
+
+// L2-WP19: the one-step install from the signed component store, with the guidance as fallback.
+describe("toolchainAdviceWithOffer", () => {
+  const offer: InstallOffer = {
+    state: "offer",
+    items: [
+      { name: "solc", version: "0.8.36", sizeBytes: 34_001_520 },
+      { name: "foundry", version: "1.5.1", sizeBytes: 71_587_260 },
+    ],
+    totalBytes: 105_588_780,
+    source: "the Citrate component store (each download signed with the component key)",
+  };
+
+  it("install_offer_shows_size_and_source", () => {
+    const a = toolchainAdviceWithOffer(status(true, {}), "macos", offer);
+    expect(a.kind).toBe("install");
+    expect(a.text).toContain("105.6 MB");
+    expect(a.text).toContain(offer.source);
+    expect(a.steps).toEqual([]);
+    expect(a.offer?.items.map((i) => i.name)).toEqual(["solc", "foundry"]);
+  });
+
+  it("guidance_is_fallback_only_when_unavailable", () => {
+    const st = status(true, { forge: true });
+    const unavailable: InstallOffer = { state: "unavailable", reasons: ["the component key is not set yet"] };
+    expect(toolchainAdviceWithOffer(st, "macos", unavailable)).toEqual(toolchainAdvice(st, "macos"));
+    expect(toolchainAdviceWithOffer(st, "macos", null)).toEqual(toolchainAdvice(st, "macos"));
+    expect(toolchainAdvice(st, "macos").kind).toBe("missing");
+  });
+
+  it("offers nothing when every tool is already found, and keeps the Windows answer", () => {
+    expect(toolchainAdviceWithOffer(status(true, ALL), "macos", offer).kind).toBe("restart");
+    expect(toolchainAdviceWithOffer(status(true, {}), "windows", offer).kind).toBe("windows");
+    expect(toolchainAdviceWithOffer(status(false, {}), "macos", offer).kind).toBe("off");
+  });
+
+  it("formats sizes in decimal megabytes", () => {
+    expect(formatBytes(105_588_780)).toBe("105.6 MB");
+    expect(formatBytes(999)).toBe("1.0 KB");
   });
 });

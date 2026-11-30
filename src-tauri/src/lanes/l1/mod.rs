@@ -7,8 +7,17 @@
 pub(crate) mod hooks;
 // L1-WP16a: the Core MCP gateway for ACP sessions (one `citrate` server, per-session bearer).
 pub(crate) mod mcp_gateway;
+// L1-WP16a part 2: the gateway in every ACP session (start, per-session bearer, revoke, quit).
+pub(crate) mod gateway_sessions;
 // L1-WP11: local model endpoints (loopback only, member-confirmed) for agents Core spawns.
 pub(crate) mod local_endpoints;
+// L1-WP11 part 2b: the proxy forwards a local route to its local model server, with no key.
+pub(crate) mod local_forward;
+// L1-WP17 part b: the local server's serving window, for the compact Hermes prompt.
+pub(crate) mod serving_window;
+// L1-WP21: the default workspace folder (`~/Citrate Workspace`) and its grant on a fresh install.
+#[cfg(unix)]
+pub(crate) mod workspace_default;
 // L1-WP18a: the HIC engine gate in front of every Hermes node MCP write tool (owner sign-off).
 pub(crate) mod node_write_gate;
 #[cfg(test)]

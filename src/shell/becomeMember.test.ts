@@ -4,9 +4,9 @@
 // lapsed member is unchanged (a lapsed member holds the grant and still renews).
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
-type GrantShape = { attributedStakeWei: string; hasSbt: boolean };
-const NONE: GrantShape = { attributedStakeWei: "0", hasSbt: false };
-const FULL: GrantShape = { attributedStakeWei: (32000n * 10n ** 18n).toString(), hasSbt: true };
+type GrantShape = { attributedStakeWei: string; stakeRequirementWei: string; hasSbt: boolean };
+const NONE: GrantShape = { attributedStakeWei: "0", stakeRequirementWei: FIXTURE_REQUIREMENT_WEI, hasSbt: false };
+const FULL: GrantShape = { attributedStakeWei: FIXTURE_REQUIREMENT_WEI, stakeRequirementWei: FIXTURE_REQUIREMENT_WEI, hasSbt: true };
 const grant = { current: NONE as GrantShape, fail: false };
 
 const checkoutMock = vi.fn(async (_hint?: string) => {});
@@ -30,6 +30,7 @@ vi.mock("../bridge", () => ({
 vi.mock("../bridge/mode", () => ({ BRIDGE_MODE: "tauri", assertSimAllowed: () => {} }));
 
 import { Store } from "./store";
+import { FIXTURE_REQUIREMENT_WEI } from "./__fixtures__/grantRequirement";
 
 async function flush(): Promise<void> {
   for (let i = 0; i < 8; i++) await Promise.resolve();
