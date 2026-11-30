@@ -3,9 +3,9 @@
 //
 // "web = trophy case, node = workbench": ownership, earnings, and votes live
 // in the ALF web portal (alf.citrate.ai); this surface is where an ALF member
-// contributes COMPUTE from the node. It shows the node's real vitals and — until
-// the training coordinator + ALF coop are live on chain — an HONEST SEAM for
-// contribution (Rule 1: never a fabricated round or unit). No signing here.
+// contributes COMPUTE from the node. It shows the node's real vitals and the cooperative rounds
+// from the signed round catalogue (L8-WP16c, AlfRoundsCard); with none listed it says why and
+// never fabricates a round or unit (Rule 1). No signing here.
 //
 // Gated by s.alfMember (the alf_member claim). Charter/light surface — App applies
 // the register; this file adds no data-register wrapper.
@@ -13,6 +13,8 @@
 import { SurfaceProps } from "./shared";
 import { nodeLabel } from "../shell/state";
 import { syncLine } from "../shell/syncProgress";
+import { bridge } from "../bridge";
+import { AlfRoundsCard } from "../fl/AlfRoundsCard";
 
 const ALF_PORTAL = "https://alf.citrate.ai/dashboard";
 
@@ -31,7 +33,7 @@ const card: React.CSSProperties = {
 };
 const mono: React.CSSProperties = { fontFamily: "var(--font-mono)", fontSize: 12, color: "var(--tx-2)" };
 
-export function ALF({ s }: SurfaceProps) {
+export function ALF({ store, s }: SurfaceProps) {
   // Defensive: the route is reachable by hash; a non-member gets an honest prompt, never a stub.
   if (!s.alfMember) {
     return (
@@ -73,20 +75,8 @@ export function ALF({ s }: SurfaceProps) {
           <div style={mono}>{nodeUp ? `${s.peers | 0} peers` : "start your node to contribute"}</div>
         </div>
 
-        {/* Compute contribution — HONEST SEAM until orchestration + coop are live (Rule 1). */}
-        <div style={card} data-testid="alf-compute-seam">
-          <div style={{ ...eyebrow, marginBottom: 12 }}>Contribute compute</div>
-          <div style={{ display: "inline-flex", alignItems: "center", gap: 8, marginBottom: 10 }}>
-            <span style={{ fontFamily: "var(--font-mono)", fontSize: 10.5, letterSpacing: "0.06em", textTransform: "uppercase", color: "var(--warn)", background: "color-mix(in srgb, var(--warn) 14%, transparent)", border: "1px solid var(--warn)", borderRadius: 999, padding: "3px 9px" }}>
-              activating soon
-            </span>
-          </div>
-          <p style={{ fontSize: 13.5, lineHeight: 1.55, color: "var(--tx-2)", margin: 0 }}>
-            Contributing a training round isn&rsquo;t available yet. It turns on when the training
-            coordinator and the ALF cooperative are live on chain. When it does, starting a round will
-            ask you to approve a stake here, on your node, by hand. This screen won&rsquo;t fake a round.
-          </p>
-        </div>
+        {/* Compute contribution: the signed round catalogue (L8-WP16c); never a fabricated round. */}
+        <AlfRoundsCard style={card} rounds={() => bridge.trainTogether.rounds()} go={(r) => store.go(r)} />
       </div>
 
       {/* Ownership lives in the web portal (trophy case). */}

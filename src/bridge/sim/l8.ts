@@ -16,5 +16,6 @@ export function simTrainTogether(_host: SimHost): TrainTogetherDomain {
     plan: () => Promise.reject(new Unavailable("trainTogether", "plan", NO_CONSENT_STORE_IN_PREVIEW)),
     apply: () => Promise.reject(new Unavailable("trainTogether", "apply", NO_CONSENT_STORE_IN_PREVIEW)),
     withdraw: () => Promise.reject(new Unavailable("trainTogether", "withdraw", NO_CONSENT_STORE_IN_PREVIEW)),
+    roundDetail: () => Promise.reject(new Unavailable("trainTogether", "roundDetail", NO_COORDINATOR_IN_PREVIEW)),
   };
 }
