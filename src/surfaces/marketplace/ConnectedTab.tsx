@@ -1,0 +1,149 @@
+// created: 2026-11-30 | branch: feat/v60-l6-wp11b-connected-tab
+// author: Larry Klosowski (L6 lane, L6-WP11b)
+// status: active
+//
+// L6-WP11b (part 1): Marketplace › Connected. Data source (Rule 7): core's `connectors_list` (the
+// custody vault's connection slots, scope and time only; the saved MCP servers whose sign-in names
+// their URL; the compiled provider registry and brand rows; L1's MCP gateway report, absent in this
+// build). Each row shows whether it is connected, its trust badge, whether the agent can use it,
+// and why it cannot connect when it cannot. A connected native row disconnects through
+// `connection_disconnect` (revoked at the provider where the provider supports it) after the member
+// confirms. Revoke and a health check for a remote MCP connection need `connector_revoke` and
+// `connector_health` (part 2).
+import { useEffect, useState } from "react";
+import { bridge } from "../../bridge";
+import { isUnavailable } from "../../bridge/types";
+import type { ConnectorView } from "../../bridge/lanes/l6";
+import { badgeText } from "./trustBadge";
+
+const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
+const muted = { fontSize: 12, color: "var(--tx-2)", lineHeight: 1.5 } as const;
+
+/** The agent column of a row, from the gateway report core carries on it. */
+export function agentText(v: ConnectorView): string {
+  if (v.agentTools.live) return `Available to your agent · ${v.agentTools.count} ${v.agentTools.count === 1 ? "tool" : "tools"}`;
+  return v.agentTools.reason ? `Not yet available to your agent. ${v.agentTools.reason}` : "Not yet available to your agent.";
+}
+
+function when(secs: number): string {
+  return new Date(secs * 1000).toLocaleDateString();
+}
+
+export function ConnectorRow({
+  v,
+  busy,
+  error,
+  onDisconnect,
+}: {
+  v: ConnectorView;
+  busy: boolean;
+  error: string | null;
+  onDisconnect: () => void;
+}) {
+  const [confirming, setConfirming] = useState(false);
+  const native = v.id.startsWith("native:");
+  return (
+    <li className="surface" data-connector={v.id} style={{ padding: "12px 16px", display: "flex", flexDirection: "column", gap: 6, listStyle: "none" }}>
+      <span style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+        <span style={{ fontSize: 14, fontWeight: 500 }}>{v.name}</span>
+        <span className="mono" data-trust={v.trust} style={{ fontSize: 10.5, border: "1px solid var(--line-1)", borderRadius: 999, padding: "2px 8px", color: "var(--tx-2)" }}>
+          {badgeText(v.trust)}
+        </span>
+        <span className="mono" data-connected={String(v.connected)} style={{ fontSize: 10.5, color: v.connected ? "var(--ok)" : "var(--tx-3)" }}>
+          {v.connected ? "Connected" : "Not connected"}
+          {v.connected && v.connectedAt ? ` · since ${when(v.connectedAt)}` : ""}
+        </span>
+      </span>
+      {v.connected && v.scope && <span className="mono" style={{ fontSize: 10.5, color: "var(--tx-3)" }}>Access: {v.scope}</span>}
+      <span data-agent-live={String(v.agentTools.live)} style={{ ...muted, color: v.agentTools.live ? "var(--ok)" : "var(--tx-3)" }}>
+        {agentText(v)}
+      </span>
+      {!v.configured && v.notConfiguredReason && <span style={muted}>Cannot connect in this version: {v.notConfiguredReason}</span>}
+      {error && (
+        <span role="alert" style={{ ...muted, color: "var(--warn)" }}>
+          {error}
+        </span>
+      )}
+      {native && v.connected && !confirming && (
+        <span>
+          <button type="button" className="btn btn-ghost" data-testid="connector-disconnect" disabled={busy} onClick={() => setConfirming(true)}>
+            Disconnect
+          </button>
+        </span>
+      )}
+      {native && v.connected && confirming && (
+        <span role="group" aria-label={`Disconnect ${v.name}`} style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+          <span style={muted}>
+            This removes the sign-in from this computer and revokes it at {v.name} where {v.name} supports that. Your agent loses this connection.
+          </span>
+          <span style={{ display: "flex", gap: 8 }}>
+            <button
+              type="button"
+              className="btn"
+              data-testid="connector-disconnect-confirm"
+              disabled={busy}
+              onClick={() => {
+                setConfirming(false);
+                onDisconnect();
+              }}
+            >
+              Disconnect
+            </button>
+            <button type="button" className="btn btn-ghost" onClick={() => setConfirming(false)}>
+              Keep it
+            </button>
+          </span>
+        </span>
+      )}
+    </li>
+  );
+}
+
+export function ConnectedTab() {
+  const [rows, setRows] = useState<ConnectorView[] | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [errors, setErrors] = useState<Record<string, string>>({});
+
+  const load = async () => {
+    try {
+      setRows(await bridge.mcpCatalog.connectorsList());
+      setLoadError(null);
+    } catch (e) {
+      setLoadError(isUnavailable(e) ? "Connections are read by the desktop app, from its vault and saved servers." : message(e));
+    }
+  };
+  useEffect(() => {
+    void load();
+  }, []);
+
+  const disconnect = async (v: ConnectorView) => {
+    setBusy(v.id);
+    setErrors((cur) => ({ ...cur, [v.id]: "" }));
+    try {
+      await bridge.connections.disconnect(v.id.slice("native:".length));
+    } catch (e) {
+      setErrors((cur) => ({ ...cur, [v.id]: message(e) }));
+    } finally {
+      await load();
+      setBusy(null);
+    }
+  };
+
+  if (loadError) {
+    return (
+      <div className="surface" role="status" style={{ padding: "12px 16px" }}>
+        <span style={{ fontSize: 13 }}>{loadError}</span>
+      </div>
+    );
+  }
+  if (!rows) return <span role="status" style={muted}>Reading your connections…</span>;
+  if (rows.length === 0) return <span role="status" style={muted}>No connections yet.</span>;
+  return (
+    <ul aria-label="Connected" style={{ margin: 0, padding: 0, display: "flex", flexDirection: "column", gap: 8 }}>
+      {rows.map((v) => (
+        <ConnectorRow key={v.id} v={v} busy={busy === v.id} error={errors[v.id] || null} onDisconnect={() => void disconnect(v)} />
+      ))}
+    </ul>
+  );
+}

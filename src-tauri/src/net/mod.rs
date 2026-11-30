@@ -8,6 +8,8 @@
 //! The module is declared from `fleet.rs` (an L7 file) with `#[path]`, so it is `crate::fleet::net`
 //! until L0's per-lane module tree (L0-WP04, `crate::lanes::l7`) gives it a lane home.
 //!
+//! - [`cloudflare`] (L7-WP15): Cloudflare DNS records and Pages / Workers deploys planned for
+//!   the agent, with L7's approval floor over L2's HIC engine (pure in part a).
 //! - [`firewall`] (L7-WP04): which programs and ports the firewall must let in, read-only probe
 //!   (`net_firewall_hints`).
 //! - [`flags`] (L7-WP06): rollback flags in `<app data>/net/flags.json`
@@ -16,6 +18,7 @@
 //!   per-group addresses the cluster daemon is asked to dial.
 //! - [`link_choice`] (L7-WP08): the member's link choice, `net/link.json` (`net_choose_link`).
 //! - [`link_security`] (L7-WP01): the link vocabulary; read by [`status`].
+//! - [`machines`] (L7-WP08): the `net_machines` command, "Your machines".
 //! - [`pq_pair`] (L7-WP12): the pairing exchange inside citrate-pqc's hybrid session, with the
 //!   issuer's pairing key signing the transcript.
 //! - [`mesh_addr`] (L7-WP07): a linked machine's PeerId from its DeviceLink, the per-group mesh
@@ -28,11 +31,13 @@
 //! - [`tailscale_local`] (L7-WP06): the read-only Tailscale LocalAPI client, asked first by
 //!   `fleet_tailscale::detect_tailscale_via`.
 
+pub(crate) mod cloudflare;
 pub(crate) mod firewall;
 pub(crate) mod flags;
 pub(crate) mod fleet_sync;
 pub(crate) mod link_choice;
 pub(crate) mod link_security;
+pub(crate) mod machines;
 pub(crate) mod mesh_addr;
 pub(crate) mod pq_pair;
 pub(crate) mod private_links;
