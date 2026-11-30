@@ -170,6 +170,12 @@ pr-1015 src-tauri/licenses/THIRD-PARTY-NOTICES.txt
 pr-1015 src-tauri/src/fl_collect_tests.rs
 pr-1086 src-tauri/src/fork_dry_run_tests.rs
 
+# PR #1224 (hardening/workmarket-selector-checks, a branch with no lane): the FL payouts gate's
+# WorkMarket selector table follows the current WorkMarket ABI (citrate-chain main 95b1102c), with
+# its tests. Keyed to this PR number, so it grants nothing later.
+pr-1224 kit/src/payouts_gate.rs
+pr-1224 kit/src/payouts_gate_tests.rs
+
 
 # L0-WP08a lift of L3-WP09 (four places and the Settings gear; reference diff #1035), as the seam
 # #1012 (L0-WP01m) set out (lanes/L0_INTEGRATION_SEAMS.md 5, L0-WP08 step 4: places.ts and
