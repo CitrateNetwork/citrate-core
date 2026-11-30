@@ -8,7 +8,7 @@
 import { onLaunch } from "./registry";
 import { BRIDGE_MODE } from "../../bridge/mode";
 import { agentSlice, startRuntime } from "../slices/agent";
-import { autostartHermes, whenHermesStartsSettle } from "../slices/agentRuntime";
+import { autostartHermes, whenHermesStartsSettle } from "../slices/agentRuntimeIntent";
 
 // L1-WP08 (D1): Hermes starts by itself at launch unless the member stopped it. The tries and
 // their backoff can take longer than the 30 s hook budget, so the hook starts them and returns.
