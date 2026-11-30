@@ -3623,7 +3623,7 @@ export class Store {
       this.toast(`Couldn't read the "${skill.name}" skill: ` + (e instanceof Error ? e.message : String(e)));
       return;
     }
-    if (locate(this.state.route).route !== "hermes/chat") this.go("hermes/chat");
+    if (locate(this.state.route).route !== "agent/chat") this.go("agent/chat");
     void this.sendChat(runPrompt({ name: skill.name, instruction }));
   }
 

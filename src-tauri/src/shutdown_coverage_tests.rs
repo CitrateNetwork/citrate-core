@@ -99,6 +99,59 @@ fn manager_with_embed(d: &Path, token_path: PathBuf) -> HermesManager {
     .with_embed(embed)
 }
 
+/// Start the manager `build()` makes (fresh free_port() picks each time). A start refused because
+/// the control port was taken between the pick and the start's own check (`PortInUse`; other test
+/// threads bind loopback ports too) is retried with fresh ports: start() refuses before it spawns
+/// anything. Any other error fails the test. Same as hermes_browser_tests::start_on_a_free_port.
+#[cfg(unix)]
+fn start_with_free_ports(build: impl Fn() -> HermesManager) -> HermesManager {
+    const TRIES: usize = 20;
+    for _ in 0..TRIES {
+        let mgr = build();
+        match mgr.start() {
+            Ok(()) => return mgr,
+            Err(crate::hermes::HermesError::PortInUse(_)) => continue,
+            Err(e) => panic!("hermes starts: {e:?}"),
+        }
+    }
+    panic!("no free control port in {TRIES} tries")
+}
+
+/// The retry above is exercised directly: the first manager's control port is taken (as another
+/// test thread could take it between free_port() and start()), so start() refuses with PortInUse
+/// before spawning anything; the helper builds again with a fresh port and starts.
+#[cfg(unix)]
+#[test]
+fn a_control_port_taken_after_the_pick_is_retried_with_a_fresh_one() {
+    let d = tmp("port-retry");
+    let held = std::cell::RefCell::new(Vec::new());
+    let builds = std::cell::Cell::new(0);
+    let mgr = start_with_free_ports(|| {
+        builds.set(builds.get() + 1);
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        if builds.get() == 1 {
+            held.borrow_mut().push(listener); // the first pick is taken before start()
+        }
+        HermesManager::new(
+            long_lived_bin(&d, "hermes"),
+            d.join("bearer.token"),
+            d.join("hermes-crashes.log"),
+        )
+        .with_control_addr(&format!("127.0.0.1:{port}"))
+        .with_health_interval(Duration::from_secs(600))
+    });
+    assert_eq!(
+        builds.get(),
+        2,
+        "one refused start, then a start on a fresh port"
+    );
+    if let Some(pid) = mgr.sidecar_pid_for_test() {
+        let _reaper = Reaper(vec![pid]);
+        mgr.stop();
+    }
+}
+
 /// Quit path: `shutdown_all_sidecars` -> `hermes::shutdown()` -> `HermesManager::stop()`. Both the
 /// Hermes child and the embedding server child are gone when it returns, and the embed key file
 /// is removed.
@@ -106,8 +159,7 @@ fn manager_with_embed(d: &Path, token_path: PathBuf) -> HermesManager {
 #[test]
 fn quit_stops_the_embedding_server_together_with_hermes() {
     let d = tmp("quit");
-    let mgr = manager_with_embed(&d, d.join("bearer.token"));
-    mgr.start().expect("hermes starts");
+    let mgr = start_with_free_ports(|| manager_with_embed(&d, d.join("bearer.token")));
     let embed = mgr.embed_for_test().expect("embed wired");
     let mut pids = (None, None);
     wait_for("both children", Duration::from_secs(10), || {

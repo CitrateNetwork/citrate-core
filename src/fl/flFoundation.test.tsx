@@ -440,29 +440,33 @@ describe("worker terms outside the desktop app", () => {
 });
 
 describe("Groups › Rounds sub-tabs", () => {
-  const SUBS: [string, string, "instrument" | "charter"][] = [
-    ["groups/rounds", "Matches", "instrument"],
-    ["groups/rounds/live", "Live round", "instrument"],
-    ["groups/rounds/open", "Open a round", "charter"],
-    ["groups/rounds/datasets", "Datasets", "charter"],
-    ["groups/rounds/adapters", "Adapters", "charter"],
-    ["groups/rounds/payouts", "Payouts", "charter"],
+  // L3-WP09: the Rounds tab is Groups › Train together (groups/train); each 0.5.x groups/rounds*
+  // leaf is a legacy id that opens the same sub-tab, and the register stays per sub-tab.
+  const SUBS: [string, string, string, "instrument" | "charter"][] = [
+    ["groups/train", "groups/rounds", "Matches", "instrument"],
+    ["groups/train/live", "groups/rounds/live", "Live round", "instrument"],
+    ["groups/train/open", "groups/rounds/open", "Open a round", "charter"],
+    ["groups/train/datasets", "groups/rounds/datasets", "Datasets", "charter"],
+    ["groups/train/adapters", "groups/rounds/adapters", "Adapters", "charter"],
+    ["groups/train/payouts", "groups/rounds/payouts", "Payouts", "charter"],
   ];
-  for (const [route, label, reg] of SUBS) {
+  for (const [route, legacy, label, reg] of SUBS) {
     it(`${route} is the ${label} sub-tab on ${reg}`, () => {
       expect(CANONICAL_ROUTES).toContain(route);
       const loc = locate(route);
-      expect(loc).toMatchObject({ place: "groups", tab: "groups/rounds", sub: route });
+      expect(loc).toMatchObject({ place: "groups", tab: "groups/train", sub: route });
       expect(registerFor(route)).toBe(reg);
+      expect(resolveRoute(legacy)?.route).toBe(route);
+      expect(locate(legacy)).toEqual(loc);
     });
   }
   it("the legacy train route and groups/rounds/matches open Matches", () => {
-    expect(resolveRoute("train")?.route).toBe("groups/rounds");
-    expect(resolveRoute("groups/rounds/matches")?.route).toBe("groups/rounds");
+    expect(resolveRoute("train")?.route).toBe("groups/train");
+    expect(resolveRoute("groups/rounds/matches")?.route).toBe("groups/train");
   });
-  it("navigation keeps five places plus Settings", async () => {
+  it("navigation keeps four places plus Settings", async () => {
     const { PLACES } = await import("../shell/places");
-    expect(PLACES.map((p) => p.id)).toEqual(["hermes", "groups", "wallet", "node", "store", "settings"]);
+    expect(PLACES.map((p) => p.id)).toEqual(["agent", "groups", "node", "marketplace", "settings"]);
   });
 });
 
