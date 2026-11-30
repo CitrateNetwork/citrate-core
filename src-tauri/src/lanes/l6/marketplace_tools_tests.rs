@@ -82,7 +82,7 @@ fn policy_table_matches_the_lane_spec_cell_by_cell() {
         (Row::RequestConnect, [Refuse, Card, Card, Card, Refuse]),
         (
             Row::EnableReadOnly,
-            [Refuse, Card, Envelope, Reviewed, Refuse],
+            [Refuse, Card, EnvelopeReviewed, Reviewed, Refuse],
         ),
         (Row::EnableWrite, [Refuse, Card, Card, Card, Refuse]),
         (Row::Reduce, [Refuse, Allow, Allow, Allow, Allow]),
@@ -239,6 +239,58 @@ fn hic2_enable_read_only_runs_only_within_the_envelope() {
             basis: RunBasis::Envelope
         }
     );
+}
+
+/// LEAD DECISION 2026-11-30T09:14Z (follow-up to #1402): at HIC-2 the envelope is not enough;
+/// a read-only enable also needs the same review floor HIC-3 applies.
+#[test]
+fn hic2_enable_read_only_also_requires_a_matching_review() {
+    // Inside the envelope but the review gate holds no probe of the server as saved: a card.
+    let mut facts = reviewed_read_only(Some(TrustBadge::VerifiedBrand));
+    facts.envelope_covers = true;
+    if let Some(e) = facts.enable.as_mut() {
+        e.review_matches = false;
+    }
+    let d = decide(MarketplaceTool::EnableServer, H2, &facts);
+    assert!(is_card(&d), "envelope without a matching review: {d:?}");
+
+    // Inside the envelope, reviewed, but a registry_unreviewed server: a card.
+    let mut facts = reviewed_read_only(Some(TrustBadge::RegistryUnreviewed));
+    facts.envelope_covers = true;
+    let d = decide(MarketplaceTool::EnableServer, H2, &facts);
+    assert!(
+        is_card(&d),
+        "registry_unreviewed inside the envelope: {d:?}"
+    );
+
+    // Reviewed but outside the envelope: still a card.
+    let facts = reviewed_read_only(Some(TrustBadge::Curated));
+    assert!(is_card(&decide(MarketplaceTool::EnableServer, H2, &facts)));
+
+    // Whatever Core says, HIC-2 runs an enable only when all three hold.
+    for facts in all_facts() {
+        let d = decide(MarketplaceTool::EnableServer, H2, &facts);
+        let all_hold = facts.envelope_covers
+            && matches!(
+                facts.enable,
+                Some(EnableFacts {
+                    write_tools_on: false,
+                    review_matches: true,
+                    trust,
+                }) if trust != Some(TrustBadge::RegistryUnreviewed)
+            );
+        assert_eq!(is_run(&d), all_hold, "{facts:?} -> {d:?}");
+        if all_hold {
+            assert_eq!(
+                d,
+                ToolDecision::Run {
+                    basis: RunBasis::Envelope
+                }
+            );
+        } else {
+            assert!(is_card(&d), "{facts:?} -> {d:?}");
+        }
+    }
 }
 
 #[test]
