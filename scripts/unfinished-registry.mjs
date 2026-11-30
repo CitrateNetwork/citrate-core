@@ -1,7 +1,9 @@
 #!/usr/bin/env node
 // L0-WP16 (AR-E12, F-17, D14): the registry of every stated-unfinished spot in shipped copy.
 //
-//   node scripts/unfinished-registry.mjs check     the tree and .agentile/v60/unfinished.json agree
+//   node scripts/unfinished-registry.mjs check [--base <rev>]
+//                                                   the tree and .agentile/v60/unfinished.json agree;
+//                                                   with --base, also checkAgainstBase (CI)
 //   node scripts/unfinished-registry.mjs release   G-REL: fails listing every open "unfinished" row
 //
 // A hit is a shipped string (scripts/cx-copy-strings.mjs: string literals, template parts and JSX
@@ -12,11 +14,14 @@
 //   - a network-gated row has no gate (what it waits for) or no gate_test, an existing test file
 //     that holds one of its match texts (the honest-state test; removing the honest string before
 //     the data source exists is a Rule 1 violation);
-//   - more rows are open with category "unfinished" than max_open (lowered as items close, never
-//     raised: Rule 2's ratchet for E12), or a row's id, lane, card, category or status is malformed.
+//   - more rows are open with category "unfinished" than max_open, a match text that is not itself
+//     an unfinished phrase, a closed row whose string still ships, or a malformed row;
+//   - with --base: max_open or the open unfinished count rose against the base copy, or an open
+//     unfinished row was re-labelled (checkAgainstBase; the ratchet, Rule 2 for E12).
 // The board README's 2026-11-26 audit table stays canonical (Rule 9); this file is the code-side
 // check. An E12 card closes only with the feature working against its data source, never by
 // rewording the string (lane spec L0-WP16 risks). Exit 0 ok, 1 defects or blockers, 2 usage.
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -65,8 +70,16 @@ export function checkRegistry(reg, root = REPO) {
     if (!STATUS.has(r.status)) errs.push(`${id}: status must be open or closed`);
     const match = Array.isArray(r.match) ? r.match.filter((m) => typeof m === "string" && m.trim()) : [];
     if (!match.length) errs.push(`${id}: match must list the text(s) of its string`);
+    for (const m of match) if (!PATTERN.test(m)) errs.push(`${id}: match text "${m}" does not match the unfinished pattern (a row covers its own string, not its whole file)`);
     const file = strings.get(r.file);
-    for (const m of match) if (!(file ?? []).some((s) => has(s.text, m))) errs.push(`${id}: no shipped string in ${r.file} contains "${m}"`);
+    const shippedNow = match.filter((m) => (file ?? []).some((s) => has(s.text, m)));
+    if (r.status === "closed") {
+      // A closed row is a record of a fixed item: its string must be gone (else it would hide an
+      // unfinished string from G-REL while it still ships).
+      if (shippedNow.length) errs.push(`${id}: closed, but its string still ships in ${r.file} ("${shippedNow[0]}")`);
+      continue;
+    }
+    for (const m of match) if (!shippedNow.includes(m)) errs.push(`${id}: no shipped string in ${r.file} contains "${m}"`);
     if (r.category === "network-gated") {
       if (!r.gate || !r.gate_test) errs.push(`${id}: network-gated row needs gate (what it waits for) and gate_test (its honest-state test)`);
       else if (!fs.existsSync(path.join(root, r.gate_test))) errs.push(`${id}: gate_test ${r.gate_test} does not exist`);
@@ -76,12 +89,33 @@ export function checkRegistry(reg, root = REPO) {
   for (const [file, list] of strings) {
     for (const s of list) {
       if (!PATTERN.test(s.text)) continue;
-      const covered = rows.some((r) => r.file === file && (r.match ?? []).some((m) => typeof m === "string" && m.trim() && has(s.text, m)));
+      const covered = rows.some((r) => r.status === "open" && r.file === file && (r.match ?? []).some((m) => typeof m === "string" && m.trim() && has(s.text, m)));
       if (!covered) errs.push(`${file}:${s.line} "${s.text.trim().slice(0, 80)}" is not in ${REGISTRY} (add a row with its lane and AR-E12 card)`);
     }
   }
   const open = rows.filter((r) => r.status === "open" && r.category === "unfinished").length;
   if (Number.isInteger(reg?.max_open) && open > reg.max_open) errs.push(`${open} open unfinished rows, above max_open ${reg.max_open} (the count never rises)`);
+  return errs;
+}
+
+/**
+ * Against the merge base's registry (null when the base has none): max_open and the count of open
+ * unfinished rows never rise, and a row open and "unfinished" at the base keeps that category while
+ * it stays open (moving it to framework, honest-state and so on would drop it from G-REL). Closing
+ * is judged on the tree by checkRegistry (a closed row's string must be gone).
+ */
+export function checkAgainstBase(base, head) {
+  if (!base) return [];
+  const errs = [];
+  const openUnfinished = (reg) => (reg?.rows ?? []).filter((r) => r.status === "open" && r.category === "unfinished");
+  if (Number.isInteger(base.max_open) && Number.isInteger(head?.max_open) && head.max_open > base.max_open) errs.push(`max_open rose ${base.max_open} -> ${head.max_open} (it only goes down, as items close)`);
+  const [b, h] = [openUnfinished(base).length, openUnfinished(head).length];
+  if (h > b) errs.push(`open unfinished rows rose ${b} -> ${h} (finish one before adding one, or register it with the base's cap)`);
+  const now = new Map((head?.rows ?? []).map((r) => [r.id, r]));
+  for (const r of openUnfinished(base)) {
+    const n = now.get(r.id);
+    if (n && n.status === "open" && n.category !== "unfinished") errs.push(`${r.id}: was open unfinished at the base, now ${n.category} (finish it, do not re-label it)`);
+  }
   return errs;
 }
 
@@ -99,6 +133,26 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   }
   if (cmd === "check") {
     const errs = checkRegistry(reg);
+    const bi = process.argv.indexOf("--base");
+    if (bi > 0) {
+      const rev = process.argv[bi + 1];
+      if (!rev) {
+        console.error("usage: unfinished-registry.mjs check [--base <rev>] | release");
+        process.exit(2);
+      }
+      const r = spawnSync("git", ["-C", REPO, "cat-file", "-e", `${rev}:${REGISTRY}`]);
+      if (r.status === 0) {
+        const shown = spawnSync("git", ["-C", REPO, "show", `${rev}:${REGISTRY}`], { encoding: "utf8", maxBuffer: 16 << 20 });
+        if (shown.status !== 0) {
+          console.error(`unfinished-registry: cannot read ${REGISTRY} at ${rev}`);
+          process.exit(2);
+        }
+        errs.push(...checkAgainstBase(JSON.parse(shown.stdout), reg));
+      } else if (spawnSync("git", ["-C", REPO, "cat-file", "-e", `${rev}^{commit}`]).status !== 0) {
+        console.error(`unfinished-registry: base ${rev} is not a commit here (fetch it first)`);
+        process.exit(2);
+      }
+    }
     for (const e of errs) console.error(`unfinished-registry: ${e}`);
     if (!errs.length) console.log(`unfinished-registry: ok (${reg.rows.length} rows)`);
     process.exit(errs.length ? 1 : 0);

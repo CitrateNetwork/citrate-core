@@ -1,8 +1,8 @@
 {
   "$comment": [
     "L0-WP16 (AR-E12, F-17, D14): every stated-unfinished spot in shipped copy, checked by scripts/unfinished-registry.mjs (check in the tripwire test; release for G-REL). The board README's 2026-11-26 audit table is canonical (Rule 9); this is the code-side check.",
-    "A row: id, file, match (texts its shipped strings contain), category (unfinished, network-gated, sign-off-gated, honest-state, framework, orphan, false-claim), lane (who finishes it), card (the lane's E12 WP, or AR-E12/<id> until one exists), status (open, closed). A network-gated row also names gate (what it waits for) and gate_test (the honest-state test holding its string).",
-    "max_open: the open unfinished rows allowed; lower it when an item closes, never raise it. Seeded 2026-11-29 from main bbc4c5d0. Ids U1 to U14 are the planset seed table's (lanes/L0_INTEGRATION_SEAMS.md WP16, from a826e441); U4 shares U3's file (networkState.ts); U15 to U17 no longer match the pattern (OAuth NotConfigured is a Rust error, the OS notification and coach claims were reworded) and stay on the board only; U18 onward are spots found since."
+    "A row: id, file, match (texts its shipped strings contain), category (unfinished, network-gated, sign-off-gated, honest-state, framework, orphan, false-claim), lane (who finishes it), card (the lane's E12 WP, or AR-E12/<id> until one exists), status (open, closed). A network-gated row also names gate (what it waits for) and gate_test (the honest-state test holding its string). A closed row records a fixed item and its string must be gone; usually the row is simply removed with its string.",
+    "max_open: the open unfinished rows allowed. CI (unfinished-registry.mjs check --base) refuses a rise of max_open or of the open unfinished count against the base, and the re-labelling of an open unfinished row. Seeded 2026-11-29 from main bbc4c5d0. Ids U1 to U14 are the planset seed table's (lanes/L0_INTEGRATION_SEAMS.md WP16, from a826e441); U4 shares U3's file (networkState.ts); U15 to U17 no longer match the pattern (OAuth NotConfigured is a Rust error, the OS notification and coach claims were reworded) and stay on the board only; U18 onward are spots found since."
   ],
   "version": 1,
   "max_open": 8,
@@ -29,7 +29,7 @@
       "lane": "L0",
       "card": "AR-L0-WP16",
       "status": "open",
-      "note": "Validator activation refusals, each naming why (seed U2)."
+      "note": "Validator activation refusals, each naming why (seed U2). Card is this WP: L0 owns store.ts; it closes when activation reads its data source."
     },
     {
       "id": "U3",
@@ -196,7 +196,7 @@
       "status": "open",
       "gate": "WorkMarket on the active network",
       "gate_test": "src/surfaces/hermes/hermesLearn.test.tsx",
-      "note": "Agent tool descriptions: say rounds are not live rather than invent one."
+      "note": "Agent tool descriptions (L1's harness.ts): say rounds are not live rather than invent one. Card L8-WP16 because the gate is the FL WorkMarket; L1 edits the text when L8 goes live."
     },
     {
       "id": "U20",

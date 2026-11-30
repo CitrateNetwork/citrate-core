@@ -221,6 +221,19 @@ jobs:
           else
             scripts/cx-copy-lint.sh
           fi
+      # L0-WP16 (AR-E12): the unfinished registry against the PR or merge-group base: max_open and
+      # the open unfinished count never rise, and an open unfinished row is not re-labelled. The
+      # tree check itself runs in the vitest tripwire (scripts/unfinished.tripwire.test.mjs).
+      - name: unfinished registry
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
+        run: |
+          if [ -n "$BASE_SHA" ] && [ "$BASE_SHA" != "0000000000000000000000000000000000000000" ]; then
+            git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null || git fetch --no-tags --depth=1 origin "$BASE_SHA"
+            node scripts/unfinished-registry.mjs check --base "$BASE_SHA"
+          else
+            node scripts/unfinished-registry.mjs check
+          fi
       # K6: every network profile is well formed, an unset value always has a reason, and the
       # active one is release-ready (the same check release.yml runs as the G0 gate).
       - name: network profile
