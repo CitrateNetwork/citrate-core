@@ -1171,6 +1171,23 @@ mod tests {
         assert!(net_cfg("myspace").is_none());
     }
 
+    /// L6-WP16b: LinkedIn has no public PKCE client; it links through the identity relay and its
+    /// signed assertion. X and Discord keep the PKCE path.
+    #[test]
+    fn linkedin_links_through_the_relay_not_pkce() {
+        assert!(net_cfg("linkedin").is_none());
+        assert!(links_via_relay("linkedin"));
+        assert!(!links_via_relay("x") && !links_via_relay("discord") && !links_via_relay("myspace"));
+    }
+
+    /// The relay link is off in a build whose connections v2 flag is off, and says so.
+    #[test]
+    fn relay_link_off_names_the_reason() {
+        let e = relay_link_gate("linkedin", false).unwrap_err();
+        assert!(e.contains("not turned on in this build"), "{e}");
+        assert!(relay_link_gate("linkedin", true).is_ok());
+    }
+
     #[test]
     fn authorize_url_carries_pkce_and_loopback_no_secret() {
         let cfg = net_cfg("discord").unwrap();

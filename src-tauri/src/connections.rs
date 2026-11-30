@@ -1876,6 +1876,59 @@ mod tests {
         assert!(statuses[2].contains("200"), "{statuses:?}");
     }
 
+    /// L6-WP16b: the relay callback's query is returned whole, but only for the flow's own
+    /// `state` (once) on the callback path; anything else is a drive-by.
+    #[test]
+    fn loopback_query_needs_the_flow_state_on_the_callback_path() {
+        let ok = classify_loopback_query("/oauth/callback?state=s1&assertion=a.b.c", "s1");
+        let (pairs, _) = ok.expect("the flow's callback");
+        assert_eq!(
+            pairs,
+            vec![
+                ("state".to_string(), "s1".to_string()),
+                ("assertion".to_string(), "a.b.c".to_string())
+            ]
+        );
+        for foreign in [
+            "/oauth/callback?state=s2&assertion=a",
+            "/x?state=s1&assertion=a",
+            "/oauth/callback?state=s1&state=s1&assertion=a",
+            "/oauth/callback?assertion=a",
+            "/oauth/callback",
+        ] {
+            assert!(classify_loopback_query(foreign, "s1").is_none(), "{foreign}");
+        }
+    }
+
+    #[test]
+    fn loopback_query_capture_survives_a_drive_by() {
+        let listener = ConnectionListener::bind_on(0).unwrap();
+        let port = listener.port();
+        let h = std::thread::spawn(move || {
+            use std::io::Read;
+            let mut out = Vec::new();
+            for req in [
+                &b"GET /oauth/callback?state=guess&assertion=forged HTTP/1.1\r\nHost: x\r\n\r\n"[..],
+                &b"GET /oauth/callback?state=the-flow-state&assertion=a.b.c HTTP/1.1\r\nHost: x\r\n\r\n"[..],
+            ] {
+                let mut s = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
+                s.write_all(req).unwrap();
+                let mut resp = String::new();
+                let _ = s.read_to_string(&mut resp);
+                out.push(resp.lines().next().unwrap_or("").to_string());
+            }
+            out
+        });
+        let pairs = listener
+            .wait_for_query(Duration::from_secs(10), "the-flow-state")
+            .expect("the real callback completes the capture");
+        let statuses = h.join().unwrap();
+        assert!(pairs.contains(&("assertion".to_string(), "a.b.c".to_string())));
+        assert!(!pairs.iter().any(|(_, v)| v == "forged"));
+        assert!(statuses[0].contains("400"), "{statuses:?}");
+        assert!(statuses[1].contains("200"), "{statuses:?}");
+    }
+
     #[test]
     fn listener_times_out_when_no_callback_arrives() {
         let listener = ConnectionListener::bind_on(0).unwrap();
