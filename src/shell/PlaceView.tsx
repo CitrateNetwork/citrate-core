@@ -1,13 +1,16 @@
-// Five-place navigation (0.5.2) — the tab strip and the surface for the current place.
+// Four places (0.6.0, L3-WP09): the tab strip and the surface for the current place.
 //
 // This is composition only: every tab renders an existing surface (Dashboard, Agent, Groups, Node,
 // Settings, …) unchanged. A tab with no content in this build renders <NotAvailableYet>, an honest
 // statement of what is missing, never placeholder data (Rule 1). Routes and redirects live in
-// places.ts; the map is docs/nav/FIVE_PLACE_ROUTE_MAP.md.
+// places.ts; the map is docs/nav/FIVE_PLACE_ROUTE_MAP.md. High-control-only tabs and sub-tabs leave the
+// strips when high-control mode is off; their surfaces still open from a direct link.
 import type { ReactNode } from "react";
 import type { Store } from "./store";
 import type { AppState } from "./state";
-import { ACCOUNT_SETTINGS, PLACES, locate, sectionFor, visibleTabs } from "./places";
+import { ACCOUNT_SETTINGS, PLACES, locate, sectionFor, visibleSubTabs, visibleTabs } from "./places";
+import { useHighControl } from "./highControl";
+import { SetupPage } from "../setup/SetupPage";
 import { Dashboard, Wallet, Node, Storage, Commissary, Settings, Journal, ALF } from "../surfaces";
 import { HermesWork } from "../surfaces/hermes/HermesWork";
 import { HermesLearn } from "../surfaces/hermes/HermesLearn";
@@ -83,45 +86,51 @@ export function surfaceFor(route: string, store: Store, s: AppState): ReactNode 
   const registered = surfaceForRoute(route);
   if (registered) return <RegisteredSurface key={route} decl={registered} store={store} s={s} />;
   switch (route) {
-    case "hermes/chat":
+    case "agent/chat":
       return <Dashboard store={store} s={s} />;
-    case "hermes/journal":
-      return <Journal store={store} s={s} />;
-    case "hermes/work":
+    case "agent/work":
       return <HermesWork store={store} s={s} />;
-    case "hermes/learn":
+    case "agent/setup":
+      // The setup checklist (src/setup) as a page; the header pill opens the same cards.
+      return <SetupPage store={store} s={s} />;
+    case "agent/journal":
+      return <Journal store={store} s={s} />;
+    case "agent/learn":
       return <HermesLearn store={store} s={s} />;
-    case "hermes/controls":
-    case "hermes/controls/details":
-    case "hermes/controls/records":
-      return <HermesControls route={route} store={store} s={s} />;
+    case "settings/agent":
+    case "settings/agent/details":
+    case "settings/agent/records":
+      // The old Hermes › Controls, unchanged inside: it keys its depth on the 0.5.x route.
+      return <HermesControls route={route.replace("settings/agent", "hermes/controls")} store={store} s={s} />;
     case "groups/chat":
       return <Groups store={store} s={s} />;
     case "groups/chat/alerts":
       // 0.5.4 FL design board 02: alerts point at the screen where you act, never an approve button.
       return <GroupChat store={store} s={s} view="alerts" />;
-    case "groups/rounds":
-    case "groups/rounds/live":
-    case "groups/rounds/open":
-    case "groups/rounds/datasets":
-    case "groups/rounds/adapters":
-    case "groups/rounds/payouts":
-      // FL design (0.5.4): Groups › Rounds and its sub-tabs (src/fl/RoundsRoute.tsx).
-      return <RoundsRoute route={route} store={store} s={s} />;
+    case "groups/train":
+    case "groups/train/live":
+    case "groups/train/open":
+    case "groups/train/datasets":
+    case "groups/train/adapters":
+    case "groups/train/payouts":
+      // FL design (0.5.4): Groups › Train together and its sub-tabs (src/fl/RoundsRoute.tsx), which
+      // keys its view on the 0.5.x route.
+      return <RoundsRoute route={route.replace("groups/train", "groups/rounds")} store={store} s={s} />;
     case "groups/members":
       // 0.5.4 FL design board 03: one group's members, signed role grants, single-use invites.
       return <GroupMembers store={store} s={s} />;
-    case "groups/cluster":
-      return <Cluster store={store} s={s} />;
     case "groups/alf":
       return <ALF store={store} s={s} />;
     case "groups/community":
       return <Community store={store} s={s} />;
-    case "wallet":
-      return <Wallet store={store} s={s} />;
     case "node/status":
       // K3: Node › Status (surfaces/Node.tsx), one sentence in contract §1 words.
       return <Node store={store} s={s} />;
+    case "node/machines":
+      // The cluster view, moved from Groups (L7 adds linked machines).
+      return <Cluster store={store} s={s} />;
+    case "node/wallet":
+      return <Wallet store={store} s={s} />;
     case "node/services":
       // K1a-2: the services registry snapshot (Rust `services_snapshot`).
       return <NodeServices store={store} s={s} />;
@@ -139,9 +148,9 @@ export function surfaceFor(route: string, store: Store, s: AppState): ReactNode 
     case "node/advanced":
       // K3: network identity, withdrawn-branch notice, last crash, full node log, then Node configuration.
       return <NodeAdvanced store={store} s={s} />;
-    case "store/apps":
+    case "marketplace/apps":
       return <Commissary store={store} s={s} />;
-    case "store/models":
+    case "marketplace/models":
       return <Models store={store} s={s} />;
     case "settings":
       // Every account-level section Settings owns opens here, Connections included. A moved section
@@ -161,14 +170,16 @@ export function surfaceFor(route: string, store: Store, s: AppState): ReactNode 
 export function PlaceView({ store, s }: { store: Store; s: AppState }) {
   const loc = locate(s.route);
   const place = PLACES.find((p) => p.id === loc.place);
-  const tabs = place ? visibleTabs(place, s.alfMember) : [];
+  const highControl = useHighControl();
+  const tabs = place ? visibleTabs(place, s.alfMember, highControl) : [];
   const tab = tabs.find((t) => t.route === loc.tab);
-  // Approvals awaiting the member badge Hermes › Work (design slice 1), as they badge Hermes in the sidebar.
+  const subs = tab ? visibleSubTabs(tab, highControl) : [];
+  // Approvals awaiting the member badge Agent › Work (design slice 1), as they badge Agent in the sidebar.
   const pending = agentSlice.use().approvals.length;
   return (
     <>
-      {tabs.length > 1 && <TabStrip id="place-tabs" items={tabs} active={loc.tab} store={store} badges={loc.place === "hermes" ? { "hermes/work": pending } : undefined} />}
-      {tab?.sub && <TabStrip id="place-subtabs" items={tab.sub} active={loc.sub} store={store} sub />}
+      {tabs.length > 1 && <TabStrip id="place-tabs" items={tabs} active={loc.tab} store={store} badges={loc.place === "agent" ? { "agent/work": pending } : undefined} />}
+      {subs.length > 1 && <TabStrip id="place-subtabs" items={subs} active={loc.sub} store={store} sub />}
       <div data-surface={loc.route} style={{ flex: 1, minHeight: 0, overflow: "auto" }}>
         {surfaceFor(loc.route, store, s)}
       </div>
