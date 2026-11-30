@@ -127,6 +127,21 @@ describe("L4-WP10: pins", () => {
     expect(local.pins[0]).toEqual({ ref: ra, text: "a", author: BEN, pinnedBy: MAYA, at: 1 });
   });
 
+  it("snapshot_pinner_other_than_its_sender_is_shown_as_listed", () => {
+    // Review note on #1136: a snapshot's pinnedBy is its sender's claim. When the pinner is someone
+    // else and this device holds no pin of that ref from that pinner, the record says who listed it.
+    const ra = ref(BEN, "a");
+    const claimed = applyPins([post(BEN, "a", 1), msg(OWNER, encodePinsSnapshot(1, [rec(ra, "a", { pinnedBy: MAYA })]), 2)], ROSTER);
+    expect(claimed.pins[0]).toEqual({ ref: ra, text: "a", author: BEN, pinnedBy: MAYA, at: 1, pinnerListedBy: OWNER });
+    expect(JSON.parse(encodePinsSnapshot(1, claimed.pins).slice(PINS_SNAPSHOT_PREFIX.length)).pins[0]).not.toHaveProperty("pinnerListedBy");
+    // Maya's own authenticated pin of that ref is on this device: the pinner is checked, no mark.
+    const checked = applyPins([post(BEN, "a", 1), pin(MAYA, ra, 1, 2), msg(OWNER, encodePinsSnapshot(2, [rec(ra, "a", { pinnedBy: MAYA })]), 3)], ROSTER);
+    expect(checked.pins[0]).not.toHaveProperty("pinnerListedBy");
+    // The snapshot sender as pinner needs no mark either.
+    const own = applyPins([post(BEN, "a", 1), msg(OWNER, encodePinsSnapshot(1, [rec(ra, "a", { pinnedBy: OWNER })]), 2)], ROSTER);
+    expect(own.pins[0]).not.toHaveProperty("pinnerListedBy");
+  });
+
   it("snapshot_from_member_ignored", () => {
     const s = applyPins([msg(BEN, encodePinsSnapshot(5, [rec("rz", "member says so")]), 1)], ROSTER);
     expect(s).toEqual({ v: 0, snapV: 0, pins: [] });
@@ -207,7 +222,10 @@ describe("L4-WP10: pins", () => {
     expect(applyPins([...posts, ...events, ...events], ROSTER)).toEqual(want);
     // A snapshot of the state, applied on top, changes nothing.
     const again = applyPins([...posts, ...events, msg(MAYA, encodePinsSnapshot(want.v, want.pins), 99)], ROSTER);
-    expect(again.pins).toEqual(want.pins);
+    const wire = (ps: PinRecord[]) => ps.map(({ ref, text, author, pinnedBy, at }) => ({ ref, text, author, pinnedBy, at }));
+    expect(wire(again.pins)).toEqual(wire(want.pins));
+    // Only the local provenance may differ: Maya's snapshot names Maya, so nothing is "listed by" now.
+    expect(again.pins.some((p) => p.pinnerListedBy)).toBe(false);
     expect(want.pins.length).toBeLessThanOrEqual(MAX_PINS);
   });
 });
