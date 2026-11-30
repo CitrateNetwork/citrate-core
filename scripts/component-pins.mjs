@@ -330,12 +330,48 @@ export function releaseUploadErrors(text) {
 // (NODE_CONSENSUS_PATHS); here: the record names its base, and a PINNED target rev carries the proof
 // that the built node is the same consensus: the fingerprint `citrate consensus --json` reported on
 // that platform's binary, equal to the network cut's, and the smoke run that saw the cut's genesis.
-export const NODE_CONSENSUS_PATHS = [
-  "Cargo.lock", "Cargo.toml", "rust-toolchain.toml", "config/", "contracts/", "genesis/",
-  "core/consensus/", "core/execution/", "core/genesis/", "core/economics/", "core/sequencer/",
-  "core/signing/", "core/network/", "core/storage/src/state/", "core/storage/src/state_manager.rs",
-  "core/storage/src/chain/", "core/storage/src/pruning/", "node/src/genesis",
-];
+// LQ-WP06: the list is class A (rules) of release/chain-touch.json, its one source (Rule 9). Output
+// as prefixes for build-sidecar.sh's `case "$f" in "$pfx"*`: a glob (node/src/finality_*.rs) is cut
+// at its first wildcard, which only widens what is refused. A leading `**/` (any directory, as in
+// **/.cargo/config.toml) cannot be a prefix: it is dropped, so the root-level path is refused here,
+// and a nested one is refused by nodeTargetRevErrors' source fingerprint (class A hashes it).
+export const consensusPrefix = (p) => p.replace(/^(\*\*\/)+/, "").split(/[*?]/)[0];
+// Also the crates the source fingerprint promotes to class A (linked by the node, in neither class),
+// from every committed record's `promoted` list (release/evidence/chain/<rev12>/source-fingerprint.json).
+export function promotedDirs(evidence = path.join(here, "..", "release", "evidence", "chain")) {
+  const out = [];
+  for (const d of fs.existsSync(evidence) ? fs.readdirSync(evidence).sort() : []) {
+    const f = path.join(evidence, d, "source-fingerprint.json");
+    const t = readIf(f);
+    if (t === null) continue;
+    let p;
+    try { p = JSON.parse(t).promoted ?? []; } catch (e) { throw new Error(`${f}: unreadable (${e.message})`); }
+    if (!Array.isArray(p) || !p.every((x) => typeof x === "string" && /^[\w.-]+(\/[\w.-]+)*\/$/.test(x))) throw new Error(`${f}: promoted must be a list of directory paths ending in /`);
+    out.push(...p);
+  }
+  return out;
+}
+export function nodeConsensusPaths(map = path.join(here, "..", "release", "chain-touch.json"), evidence = undefined) {
+  const a = JSON.parse(fs.readFileSync(map, "utf8")).classes.A.paths;
+  const out = [...new Set([...a.map(consensusPrefix), ...promotedDirs(evidence)])];
+  if (out.some((p) => p === "")) throw new Error(`${map}: a class A path starts with a wildcard; it would match every file`);
+  return out;
+}
+// Computed when asked (node-consensus-paths), so one bad evidence file cannot break the other commands.
+const SOURCE_FP = path.join(here, "ci", "lq", "consensus-source-fingerprint.py");
+// LQ-WP06 source fingerprint of rev against base (scripts/ci/lq/consensus-source-fingerprint.py):
+// the parsed JSON, null when the checkout does not have both revs (lenient like revContains), or
+// { error } when it cannot be computed.
+export function sourceFingerprint(dir, rev, base) {
+  if (!dir || !fs.existsSync(dir)) return null;
+  const python = process.platform === "win32" ? "python" : "python3";
+  try {
+    return JSON.parse(execFileSync(python, ["-I", SOURCE_FP, "--chain", dir, "--rev", rev, "--base", base, "--json"], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }));
+  } catch (e) {
+    if (e.status === 3) return null;
+    return { error: String((e.stderr || e.message || "").toString().trim()) };
+  }
+}
 export function nodeTargetRevErrors(c, t, tr, root) {
   const errors = [];
   const at = `'citrate-node' ${t}`;
@@ -358,9 +394,32 @@ export function nodeTargetRevErrors(c, t, tr, root) {
   if (tr.consensusFingerprint !== undefined && tr.consensusFingerprint === want && tr.rev !== c.source.rev) {
     errors.push(`${at}: consensusFingerprint equals the base's, which a binary of another rev cannot report (the fingerprint hashes git_sha); record what the binary reported`);
   }
+  if (tr.rulesSourceFingerprint !== undefined && !/^0x[0-9a-f]{64}$/.test(tr.rulesSourceFingerprint)) errors.push(`${at}: rulesSourceFingerprint must be 0x + 64 hex (consensus-source-fingerprint.py rules_fp)`);
+  // LQ-WP06, the proof CI can check without a chain checkout: the committed source fingerprint of the
+  // target rev against the pinned base, with equal rules (lq / chain-touch recomputes the record).
+  if (HEX40.test(tr.rev || "")) {
+    const recPath = path.join(root, "release", "evidence", "chain", tr.rev.slice(0, 12), "source-fingerprint.json");
+    const text = readIf(recPath);
+    let rec = null;
+    try { rec = text === null ? null : JSON.parse(text); } catch { rec = { unreadable: true }; }
+    if (rec === null) errors.push(`${at}: no committed source fingerprint for ${tr.rev} (release/evidence/chain/${tr.rev.slice(0, 12)}/source-fingerprint.json, consensus-source-fingerprint.py --rev ${tr.rev} --base ${c.source.rev})`);
+    else if (rec.unreadable) errors.push(`${at}: release/evidence/chain/${tr.rev.slice(0, 12)}/source-fingerprint.json is unreadable (fail closed)`);
+    else if (rec.rev !== tr.rev) errors.push(`${at}: the committed source fingerprint is not for ${tr.rev} (it names ${rec.rev})`);
+    else if (!rec.base || rec.base.rev !== c.source.rev) errors.push(`${at}: the committed source fingerprint is not against the base ${c.source.rev} (it names ${rec.base && rec.base.rev})`);
+    else if (rec.base.rules_equal !== true || typeof rec.rules_fp !== "string" || rec.rules_fp !== rec.base.rules_fp) errors.push(`${at}: the committed source fingerprint says the rules differ from the base (${rec.rules_fp} vs ${rec.base.rules_fp}); a per-target rev must be the base's consensus source`);
+    else if (tr.rulesSourceFingerprint !== undefined && tr.rulesSourceFingerprint !== rec.rules_fp) errors.push(`${at}: rulesSourceFingerprint ${tr.rulesSourceFingerprint} is not the committed record's (${rec.rules_fp})`);
+  }
   if (c.source.checkout) {
     const dir = path.join(root, "..", c.source.checkout);
     if (HEX40.test(tr.rev || "") && revContains(dir, c.source.rev, tr.rev) === false) errors.push(`${at}: target rev ${tr.rev} does not descend from the base ${c.source.rev}`);
+    // LQ-WP06: the target rev's consensus source (class A of release/chain-touch.json, the node's
+    // Cargo.lock closure, the toolchain) must be the base's.
+    const sfp = HEX40.test(tr.rev || "") ? sourceFingerprint(dir, tr.rev, c.source.rev) : null;
+    if (sfp && sfp.error) errors.push(`${at}: cannot compute the source fingerprint of ${tr.rev}: ${sfp.error}`);
+    else if (sfp) {
+      if (!sfp.base.rules_equal) errors.push(`${at}: target rev ${tr.rev} changes the consensus source relative to the base ${c.source.rev} (rules_fp ${sfp.rules_fp} != ${sfp.base.rules_fp}; class A: ${sfp.base.changed.A.join(", ")})`);
+      if (tr.rulesSourceFingerprint !== undefined && tr.rulesSourceFingerprint !== sfp.rules_fp) errors.push(`${at}: rulesSourceFingerprint ${tr.rulesSourceFingerprint} is not the target rev's (${sfp.rules_fp})`);
+    }
   }
   return errors;
 }
@@ -646,7 +705,7 @@ function main(argv) {
       return;
     }
     if (cmd === "node-consensus-paths") {
-      process.stdout.write(NODE_CONSENSUS_PATHS.join("\n") + "\n");
+      process.stdout.write(nodeConsensusPaths().join("\n") + "\n");
       return;
     }
     if (cmd === "rev") {
