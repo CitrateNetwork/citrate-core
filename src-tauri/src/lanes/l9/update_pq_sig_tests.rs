@@ -186,3 +186,54 @@ fn the_feed_object_refuses_unknown_fields() {
     );
     assert!(r.is_err());
 }
+
+/// L9-WP18 part 3c: the release signer (citrate-pqc `release::sign_update`, the `release-sign`
+/// tool) and this verifier agree byte for byte. `fixtures/release-update-v1.json` is a copy of
+/// citrate-pqc `golden/release-update-v1.json` (FIXED TEST keys, never release keys; same
+/// SHA-256), so a change to either side's message format fails here.
+#[test]
+fn the_citrate_pqc_release_golden_verifies_here() {
+    let g: serde_json::Value =
+        serde_json::from_str(include_str!("fixtures/release-update-v1.json")).expect("golden");
+    let s = |k: &str| g[k].as_str().expect(k).to_string();
+    let unhex = |k: &str| hex::decode(s(k)).expect(k);
+    assert_eq!(
+        unhex("domain"),
+        DOMAIN,
+        "same domain as citrate-pqc release::UPDATE_DOMAIN"
+    );
+    assert_eq!(s("alg"), ALG);
+    let artifact = unhex("artifact");
+    let digest = artifact_sha512(&artifact);
+    assert_eq!(hex::encode(digest), s("sha512"));
+    let (version, target) = (s("version"), s("target"));
+    assert_eq!(
+        signed_message(&version, &target, &digest),
+        unhex("msg"),
+        "the signed message is byte-identical to the signer's"
+    );
+    let keys = ReleaseKeys {
+        ed25519: unhex("ed25519_pk").try_into().expect("32 bytes"),
+        ml_dsa_65: unhex("ml_dsa_65_pk"),
+    };
+    let feed = FeedPq {
+        alg: s("alg"),
+        ed25519: b64(&unhex("classical_ed25519")),
+        sig: b64(&unhex("pq")),
+        sha512: s("sha512"),
+    };
+    assert_eq!(
+        check(Some(&keys), &version, &target, Some(&feed), &digest),
+        Ok(PqCheck::Verified)
+    );
+    // The same golden entry on another platform or version is refused.
+    assert!(check(
+        Some(&keys),
+        &version,
+        "windows-x86_64",
+        Some(&feed),
+        &digest
+    )
+    .is_err());
+    assert!(check(Some(&keys), "0.6.1", &target, Some(&feed), &digest).is_err());
+}
