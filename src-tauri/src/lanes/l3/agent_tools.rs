@@ -19,8 +19,8 @@
 //! Rule 7, data sources: the agent's call (the gateway passes the caller's label), the member's
 //! choices (`notify/prefs.json`), the clock, the reported UTC offset, the main window's focus.
 // L1 calls `call_l3_tool` and reads `L3_AGENT_TOOLS` from the gateway (its stacked PR); until then
-// only the tests and the offset command reach this module.
-#![cfg_attr(not(test), allow(dead_code))]
+// only the tests and the offset command reach this module (in test builds too, call_l3_tool is unused).
+#![allow(dead_code)]
 
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::{Mutex, OnceLock};

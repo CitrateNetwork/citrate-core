@@ -1,7 +1,7 @@
 //! 0.6.0 L3-WP14 part b: the `notify_member` agent tool (L3 handler; L1 registers it, L1 04:54Z
 //! proposal agreed). Red first: written before `agent_tools.rs`.
 use super::*;
-use crate::lanes::l3::notify::{NotifyOutcome, NotifyPermission, NotifyPrefs};
+use crate::lanes::l3::notify::{NotifyPermission, NotifyPrefs};
 use crate::lanes::l3::notify_router::AgentLimiter;
 use serde_json::json;
 
