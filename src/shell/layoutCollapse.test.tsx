@@ -98,15 +98,16 @@ describe("collapse toggles in the UI", () => {
     const toggle = q("sidebar-toggle")!;
     expect(toggle.getAttribute("aria-expanded")).toBe("true");
     expect(toggle.getAttribute("aria-controls")).toBe("app-sidebar-nav");
-    expect(host.textContent).toContain("Wallet");
+    // Wallet is a Node tab since L3-WP09; Marketplace is a sidebar place label.
+    expect(host.textContent).toContain("Marketplace");
     act(() => toggle.click());
     expect(store.state.sidebarCollapsed).toBe(true);
     render(view);
     expect(q("sidebar-toggle")!.getAttribute("aria-expanded")).toBe("false");
     expect(q("app-sidebar")!.getAttribute("data-collapsed")).toBe("true");
     // Labels hide, but every place keeps its accessible name.
-    expect(host.textContent).not.toContain("Wallet");
-    expect(host.querySelector('a[aria-label="Wallet"]')).toBeTruthy();
+    expect(host.textContent).not.toContain("Marketplace");
+    expect(host.querySelector('a[aria-label="Marketplace"]')).toBeTruthy();
     act(() => q("sidebar-toggle")!.click());
     expect(store.state.sidebarCollapsed).toBe(false);
   });

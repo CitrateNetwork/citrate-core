@@ -218,3 +218,60 @@ fn join_steps_match_the_consent_disclosure() {
     let rust: Vec<String> = JOIN_STEPS.iter().map(|s| s.to_string()).collect();
     assert_eq!(listed, rust);
 }
+
+// L0-WP01p (issue #1016, seam for L1-WP16a part 2): the Core MCP gateway's per-session bearer
+// (`cgw_` + 64 hex) is redacted wherever Core scrubs key shapes, like the model proxy's `cmp_`
+// route token, and it is still not a vendor key shape (the ACP host's outbound scan must pass it).
+fn gateway_bearer() -> String {
+    format!("{}{}", crate::lanes::l1::mcp_gateway::BEARER_PREFIX, "a1".repeat(32))
+}
+
+#[test]
+fn key_prefixes_hold_the_gateway_bearer_prefix_and_vendor_prefixes_do_not() {
+    let p = crate::lanes::l1::mcp_gateway::BEARER_PREFIX;
+    assert!(KEY_PREFIXES.contains(&p), "redaction must know the gateway bearer prefix {p}");
+    assert!(!VENDOR_KEY_PREFIXES.contains(&p), "{p} is Core's own bearer, not a vendor key");
+}
+
+#[test]
+fn a_gateway_bearer_is_a_key_shape_but_not_a_vendor_key_shape() {
+    let b = gateway_bearer();
+    for line in [
+        format!("Bearer {b}"),
+        format!("token={b}"),
+        format!("{{\"name\":\"Authorization\",\"value\":\"{b}\"}}"),
+    ] {
+        let red = redact_key_shapes(&line);
+        assert!(!red.contains(&b), "bearer survived redact_key_shapes: {red}");
+        assert!(red.contains("<redacted>"), "{red}");
+        assert!(has_key_shape(&line), "{line}");
+        assert!(!has_vendor_key_shape(&line), "the gateway bearer is not a vendor key: {line}");
+    }
+    // A short `cgw_` word is not a bearer: the 12-character floor holds as for every prefix.
+    assert_eq!(redact_key_shapes("cgw_short"), "cgw_short");
+}
+
+#[test]
+fn the_diagnostics_bundle_drops_a_gateway_bearer() {
+    let b = gateway_bearer();
+    let crash = format!("session/new mcpServers headers={{\"value\":\"{b}\"}}\nauth={b}");
+    let bundle = build_bundle(
+        "rpt_0c9e".into(),
+        "0.6.0",
+        "macos",
+        &crash,
+        &format!("gateway said {b}"),
+        &[format!("ui: {b}")],
+        "/Users/someone",
+    );
+    let json = serde_json::to_string(&bundle).expect("serializes");
+    assert!(!json.contains(&b), "the bundle leaked a gateway bearer: {json}");
+    // The re-scrub of a bundle the webview sends back drops it too.
+    let re = rescrub_bundle_json(&json.replace("<redacted>", &b), "/Users/someone")
+        .expect("a reviewed bundle re-scrubs");
+    assert!(!re.contains(&b), "the re-scrub leaked a gateway bearer: {re}");
+    // The sidecar-log bundle scrubs it and its final tripwire refuses a survivor.
+    let line = format!("acp frame value={b}");
+    assert!(!crate::sidecar_logs::bundle_scrub(&line, "/Users/someone").contains(&b));
+    assert!(crate::sidecar_logs::bundle_tripwire(&line).is_err());
+}

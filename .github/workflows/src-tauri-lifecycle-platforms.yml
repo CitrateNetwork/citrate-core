@@ -48,22 +48,24 @@ jobs:
         # exits non-zero, or when the log does not hold exactly one "test result: ok." summary. A
         # count above the floor passes with a notice, so a lane that adds tests needs no L0 PR; an
         # L0 PR raises the floor to lock new tests in. hermes_self_skips stays an exact count.
+        # The floors are the counts of main 4fe97b77, run 46233563083, with core #909's five
+        # comms::tests (L0-WP01r); scripts/ci/lifecycle-floors.test.mjs keeps that record.
         include:
           - platform: Windows
             runner: windows-latest
             shutdown_floor: 2
             owned_floor: 9
-            comms_floor: 35
+            comms_floor: 40
             cluster_floor: 25
-            total_floor: 71
+            total_floor: 76
             hermes_self_skips: 1
           - platform: macOS-15
             runner: macos-15
             shutdown_floor: 5
             owned_floor: 16
-            comms_floor: 36
+            comms_floor: 41
             cluster_floor: 25
-            total_floor: 82
+            total_floor: 87
             hermes_self_skips: 2
     env:
       CARGO_NET_GIT_FETCH_WITH_CLI: "true"

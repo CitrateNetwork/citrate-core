@@ -11,8 +11,8 @@
 //! - `on_exit` after the existing sidecar teardown, on `ExitRequested` and again on `Exit`, so
 //!   it must be safe to run twice.
 //!
-//! Each is a registration point (Rule 1). `setup` resumes an open pairing link's listener
-//! (L7-WP05b).
+//! `setup` starts the network status watcher (`net://status-changed`, L7 section 3.5) and resumes an
+//! open pairing link's listener (L7-WP05b); `on_exit` stops the watcher (`fleet::net::status`).
 
 use tauri::{App, AppHandle, Builder, Runtime};
 
@@ -22,9 +22,10 @@ pub(crate) fn plugins<R: Runtime>(builder: Builder<R>) -> Builder<R> {
 }
 
 /// L7's start-up step. An error aborts start-up; `lanes::setup_all` names this lane in it.
-/// L7-WP05b: listens again for a pairing link that is still open after a restart (off the main
-/// thread; a failure is logged, never fatal).
+/// Starts the network status watcher, and listens again for a pairing link that is still open after
+/// a restart (L7-WP05b, off the main thread). A failure in either is logged, never fatal.
 pub(crate) fn setup<R: Runtime>(app: &App<R>) -> Result<(), Box<dyn std::error::Error>> {
+    crate::fleet::net::status::start_watch(app.handle().clone());
     resume_pairing(app.handle());
     Ok(())
 }
@@ -49,4 +50,7 @@ fn resume_pairing<R: Runtime>(app: &AppHandle<R>) {
 }
 
 /// L7's quit step. Runs after the sidecars are stopped, possibly twice per quit.
-pub(crate) fn on_exit<R: Runtime>(_app: &AppHandle<R>) {}
+/// Stops the network status watcher (idempotent).
+pub(crate) fn on_exit<R: Runtime>(_app: &AppHandle<R>) {
+    crate::fleet::net::status::stop_watch();
+}
