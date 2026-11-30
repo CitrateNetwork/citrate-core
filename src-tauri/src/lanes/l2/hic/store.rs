@@ -290,6 +290,20 @@ fn parse_level(s: &str) -> Result<HicLevel, StoreError> {
     })
 }
 
+/// What HIC-3 does not cover on Windows in this version (L2-WP11b, lead decision for 0.6.0): a
+/// capability-less AppContainer has no null device, so git runs in Core only, and the per-command
+/// runner is off there.
+pub const WINDOWS_HIC3_NOTES: &[&str] = &[
+    "On Windows in this version, git and tools that need the null device do not run inside the sandbox. Git runs in Core only, and such a tool stops with a message that says so.",
+    "On Windows in this version, the commands Hermes runs on this computer (shell_run) are not sandboxed.",
+];
+
+/// The platform notes for HIC-3: [`WINDOWS_HIC3_NOTES`] on Windows, none elsewhere.
+pub fn sandboxed_platform_notes(windows: bool) -> &'static [&'static str] {
+    let _ = windows;
+    &[]
+}
+
 fn consequences(target: &Target, from: HicLevel, to: HicLevel) -> Vec<String> {
     let mut out = Vec::new();
     if *target == Target::Default {
@@ -322,6 +336,11 @@ fn consequences(target: &Target, from: HicLevel, to: HicLevel) -> Vec<String> {
             out.push("Nothing leaves the worktree (push, deploy, send, sign, writes elsewhere) until you review it.".into());
             out.push(
                 "If Core cannot enforce the sandbox, the session runs at HIC-1 and says so.".into(),
+            );
+            out.extend(
+                sandboxed_platform_notes(cfg!(windows))
+                    .iter()
+                    .map(|n| n.to_string()),
             );
         }
         HicLevel::Quarantined => {}
