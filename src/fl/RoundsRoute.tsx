@@ -35,6 +35,7 @@ import { FlBand } from "./FlBand";
 import { RoundsNotLive } from "./RoundsNotLive";
 import { useFlNetworkState } from "./useFlNetworkState";
 import type { FlNetworkState } from "./networkState";
+import { TrainTogetherView } from "./together/TrainTogetherView";
 
 export const ROUNDS_ROUTES = {
   matches: "groups/rounds",
@@ -222,7 +223,16 @@ function NotLiveSubtab({ route, s, go, toast, store }: { route: string; s: AppSt
 export function RoundsRoute({ route, store, s }: { route: string; store: Store; s: AppState }) {
   switch (route) {
     case ROUNDS_ROUTES.matches:
-      return <Matches store={store} s={s} />;
+      // L8-WP11a: the root of Groups > Train together (groups/train) shows the rounds this
+      // network's coordinator lists, public round first, above Matches. Sub-tabs are unchanged.
+      return (
+        <>
+          <div style={{ padding: "20px 26px 0", maxWidth: 900 }}>
+            <TrainTogetherView />
+          </div>
+          <Matches store={store} s={s} />
+        </>
+      );
     case ROUNDS_ROUTES.adapters:
       // Board 09: the eval gate and adapter load, unload and re-apply on restart (fl_rounds.rs).
       return <AdaptersView fl={bridge.flRounds} toast={(m) => store.toast(m)} go={(r) => store.go(r)} />;
