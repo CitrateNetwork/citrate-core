@@ -65,10 +65,98 @@ fn the_rollback_flag_turns_the_localapi_off() {
 #[test]
 fn the_flag_set_true_keeps_the_localapi_on() {
     let d = dir();
+    write_flags(d.path(), r#"{"net.tailscale.localapi": true}"#);
+    let (flags, warn) = load_flags(d.path());
+    assert!(flags.tailscale_localapi);
+    assert!(warn.is_none(), "{warn:?}");
+}
+
+// L7-WP06b (lead decision 2026-11-29): an unknown or misspelled key, or an empty object, is named
+// in a warning and changes nothing. The LocalAPI stays on unless `net.tailscale.localapi` is false.
+
+#[test]
+fn an_unknown_key_is_named_in_a_warning_and_changes_nothing() {
+    let d = dir();
     write_flags(d.path(), r#"{"net.tailscale.localapi": true, "net.other": 1}"#);
     let (flags, warn) = load_flags(d.path());
     assert!(flags.tailscale_localapi);
-    assert!(warn.is_none(), "unknown keys are ignored");
+    let w = warn.expect("an unknown key is reported");
+    assert!(w.contains("\"net.other\""), "names the key: {w}");
+    assert!(w.contains(LOCALAPI_FLAG), "names the known flag: {w}");
+}
+
+#[test]
+fn a_misspelled_flag_is_named_and_the_localapi_stays_on() {
+    let d = dir();
+    write_flags(d.path(), r#"{"net.tailscale.localAPI": false}"#);
+    let (flags, warn) = load_flags(d.path());
+    assert_eq!(flags, NetFlags::default(), "a misspelling turns nothing off");
+    let w = warn.expect("a misspelled key is reported");
+    assert!(w.contains("\"net.tailscale.localAPI\""), "{w}");
+}
+
+#[test]
+fn an_unknown_key_beside_the_real_flag_still_lets_it_roll_back() {
+    let d = dir();
+    write_flags(d.path(), r#"{"net.tailscale.localapi": false, "net.tailscale.locaapi": true}"#);
+    let (flags, warn) = load_flags(d.path());
+    assert!(!flags.tailscale_localapi);
+    assert!(warn.expect("reported").contains("\"net.tailscale.locaapi\""));
+}
+
+#[test]
+fn unknown_keys_in_the_nested_form_are_named_by_their_dotted_path() {
+    let d = dir();
+    write_flags(
+        d.path(),
+        r#"{"net": {"tailscale": {"localapi": false, "LocalApi": true}, "warp": 1}, "x": 2}"#,
+    );
+    let (flags, warn) = load_flags(d.path());
+    assert!(!flags.tailscale_localapi);
+    let w = warn.expect("reported");
+    for k in ["\"net.tailscale.LocalApi\"", "\"net.warp\"", "\"x\""] {
+        assert!(w.contains(k), "names {k}: {w}");
+    }
+}
+
+#[test]
+fn a_nested_section_that_is_not_an_object_is_named() {
+    let d = dir();
+    write_flags(d.path(), r#"{"net": {"tailscale": false}}"#);
+    let (flags, warn) = load_flags(d.path());
+    assert!(flags.tailscale_localapi, "nothing is turned off");
+    assert!(warn.expect("reported").contains("\"net.tailscale\""));
+}
+
+#[test]
+fn an_empty_flags_file_object_is_reported_and_changes_nothing() {
+    let d = dir();
+    write_flags(d.path(), "{}");
+    let (flags, warn) = load_flags(d.path());
+    assert_eq!(flags, NetFlags::default());
+    let w = warn.expect("an empty object is reported");
+    assert!(w.contains(FLAGS_FILE) && w.contains(LOCALAPI_FLAG), "{w}");
+}
+
+#[test]
+fn an_empty_nested_section_is_reported_and_changes_nothing() {
+    let (flags, warn) = parse_flags(br#"{"net": {"tailscale": {}}}"#);
+    assert_eq!(flags, NetFlags::default());
+    assert!(warn.expect("reported").contains(LOCALAPI_FLAG));
+}
+
+#[test]
+fn the_unknown_key_warning_is_bounded() {
+    let mut body = String::from("{");
+    for i in 0..50 {
+        body.push_str(&format!("\"k{i}{}\": 1,", "y".repeat(200)));
+    }
+    body.push_str(r#""net.tailscale.localapi": true}"#);
+    let (flags, warn) = parse_flags(body.as_bytes());
+    assert!(flags.tailscale_localapi);
+    let w = warn.expect("reported");
+    assert!(w.len() < 1200, "warning is capped: {} bytes", w.len());
+    assert!(w.contains("more"), "says how many were left out: {w}");
 }
 
 #[test]
@@ -90,6 +178,14 @@ fn a_flag_that_is_not_a_boolean_is_reported_and_turns_the_localapi_off() {
     assert!(!flags.tailscale_localapi);
     let w = warn.expect("a wrong-typed flag is reported");
     assert!(w.contains(LOCALAPI_FLAG), "names the flag: {w}");
+}
+
+#[test]
+fn a_wrong_typed_flag_and_an_unknown_key_are_both_reported() {
+    let (flags, warn) = parse_flags(br#"{"net.tailscale.localapi": 0, "nett": 1}"#);
+    assert!(!flags.tailscale_localapi);
+    let w = warn.expect("reported");
+    assert!(w.contains("true or false") && w.contains("\"nett\""), "{w}");
 }
 
 #[test]

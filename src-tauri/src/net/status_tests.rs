@@ -63,6 +63,7 @@ fn reading(tailscale: TailscaleReport, lan: Option<&str>, mesh: MeshStatus) -> N
         via,
         lan: lan.map(|s| s.parse().expect("ip")),
         mesh,
+        choice: None,
     }
 }
 
@@ -202,11 +203,51 @@ fn a_tailnet_that_is_not_running_is_not_the_link() {
 fn a_cgnat_lan_address_without_tailscale_is_a_lan_link_not_a_tailnet() {
     let s = build(reading(
         TailscaleReport::not_installed(),
-        Some("100.96.0.4"),
+        Some("100.70.0.4"),
         mesh_off(),
     ));
+    // CGNAT outside WARP's range (100.96.0.0/12 is WARP: see the WARP tests) and not Tailscale's.
     assert_eq!(s.link, LinkKind::Lan);
-    assert_eq!(s.private_addrs, vec!["100.96.0.4"]);
+    assert_eq!(s.private_addrs, vec!["100.70.0.4"]);
+}
+
+#[test]
+fn a_warp_address_on_the_primary_route_is_the_warp_link() {
+    let s = build(reading(
+        TailscaleReport::not_installed(),
+        Some("100.100.12.7"),
+        mesh_on(),
+    ));
+    assert_eq!(s.link, LinkKind::Warp);
+    assert_eq!(
+        s.warp,
+        WarpView {
+            present: true,
+            ips: vec!["100.100.12.7".to_string()]
+        }
+    );
+    assert!(s.note.contains("WARP"), "{}", s.note);
+    // Still never post-quantum.
+    assert_eq!(s.mesh_link_security, LinkSecurity::ClassicalE2e);
+}
+
+#[test]
+fn a_tailscale_address_in_the_warp_range_is_tailnet_not_warp() {
+    let s = build(reading(
+        ts(TsState::Running, &["100.101.102.103"]),
+        Some("192.168.1.20"),
+        mesh_off(),
+    ));
+    assert_eq!(s.link, LinkKind::TailnetOwn);
+    assert!(!s.warp.present);
+    // Tailscale stopped: its address is still Tailscale's, never reported as WARP.
+    let s = build(reading(
+        ts(TsState::Stopped, &["100.101.102.103"]),
+        Some("100.101.102.103"),
+        mesh_off(),
+    ));
+    assert!(!s.warp.present);
+    assert_eq!(s.link, LinkKind::Lan);
 }
 
 #[test]
@@ -217,6 +258,35 @@ fn a_public_or_loopback_address_is_never_private_and_gives_no_link() {
         assert_eq!(s.link, LinkKind::None, "{lan}");
         assert_eq!(s.note, "No private link is set up on this machine.");
     }
+}
+
+#[test]
+fn the_members_choice_is_the_link_and_the_note_says_when_it_is_not_up() {
+    // Chosen and up.
+    let mut r = reading(ts(TsState::Running, &["100.101.102.103"]), Some("192.168.1.20"), mesh_on());
+    r.choice = Some(LinkKind::TailnetOwn);
+    let s = build(r);
+    assert_eq!(s.link, LinkKind::TailnetOwn);
+    assert!(s.note.contains("tailnet"), "{}", s.note);
+    // Chosen, not up: the choice is reported, the note says why, the mesh follows what is up.
+    let mut r = reading(ts(TsState::NeedsLogin, &[]), Some("192.168.1.20"), mesh_on());
+    r.choice = Some(LinkKind::TailnetOwn);
+    let s = build(r);
+    assert_eq!(s.link, LinkKind::TailnetOwn);
+    assert_eq!(
+        s.note,
+        "You chose your own Tailscale, but it is not up yet. Tailscale is not running or not \
+         signed in on this machine."
+    );
+    assert_eq!(s.private_addrs, vec!["192.168.1.20"]);
+    assert_eq!(s.mesh_link_security, LinkSecurity::ClassicalE2e);
+    // Chosen WARP with no WARP address.
+    let mut r = reading(TailscaleReport::not_installed(), None, mesh_on());
+    r.choice = Some(LinkKind::Warp);
+    let s = build(r);
+    assert_eq!(s.link, LinkKind::Warp);
+    assert!(s.note.contains("No WARP address"), "{}", s.note);
+    assert_eq!(s.mesh_link_security, LinkSecurity::None);
 }
 
 #[test]
@@ -419,4 +489,40 @@ fn a_stopped_watch_reads_nothing() {
 fn the_watch_interval_bounds_cli_runs() {
     // The CLI fallback starts a process per reading; at most one every 15 s or slower.
     assert!(WATCH_INTERVAL >= std::time::Duration::from_secs(15));
+}
+
+#[test]
+fn an_unread_tailscale_never_turns_its_address_into_warp() {
+    // Review #1162: Tailscale draws from all of 100.64.0.0/10, so with Tailscale installed but not
+    // read (Unknown, Starting: no self addresses yet) an address in WARP's range may be its own.
+    for state in [TsState::Unknown, TsState::Starting] {
+        let s = build(reading(ts(state, &[]), Some("100.101.0.9"), mesh_on()));
+        assert!(!s.warp.present, "{state:?}");
+        assert_ne!(s.link, LinkKind::Warp, "{state:?}");
+        assert!(!s.note.contains("WARP"), "{state:?}: {}", s.note);
+    }
+    // Not installed: nothing else can own it, so it is WARP.
+    let s = build(reading(TailscaleReport::not_installed(), Some("100.101.0.9"), mesh_on()));
+    assert!(s.warp.present);
+}
+
+#[test]
+fn a_chosen_link_that_is_up_is_never_called_down_when_another_is_better() {
+    // Review #1164: LAN chosen, Tailscale also running. The LAN address is up.
+    let mut r = reading(ts(TsState::Running, &["100.101.102.103"]), Some("192.168.1.20"), mesh_on());
+    r.choice = Some(LinkKind::Lan);
+    let s = build(r);
+    assert_eq!(s.link, LinkKind::Lan);
+    assert!(!s.note.contains("not up"), "{}", s.note);
+    assert!(s.note.contains("local network"), "{}", s.note);
+    // WARP chosen, Tailscale running and a WARP address present.
+    let mut r = reading(ts(TsState::Running, &["100.70.0.2"]), Some("100.100.12.7"), mesh_on());
+    r.choice = Some(LinkKind::Warp);
+    let s = build(r);
+    assert!(s.warp.present);
+    assert_eq!(s.link, LinkKind::Warp);
+    assert!(!s.note.contains("not up"), "{}", s.note);
+    assert!(s.note.contains("WARP"), "{}", s.note);
+    // The mesh still follows the best link up.
+    assert_eq!(s.mesh_link_security, LinkSecurity::ClassicalE2e);
 }

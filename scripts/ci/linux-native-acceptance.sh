@@ -43,8 +43,9 @@
 #   scripts/ci/linux-native-acceptance.sh --update-e2e DIR [--log-dir DIR] [--work DIR]
 #        the update-e2e scenario on the AppImages update-e2e-build.sh wrote to DIR
 #   scripts/ci/linux-native-acceptance.sh --self-test [--log-dir DIR]
-#        run the scenarios against a stand-in app in five modes (one good, four broken) and
-#        require PASS for the good one and the matching FAIL for each broken one
+#        run the scenarios against a stand-in app in seven modes (one good, six broken) and
+#        require PASS for the good one and the matching FAIL (and, for the two node modes, the
+#        named cause) for each broken one
 # Env:
 #   K1L_LAUNCH_TIMEOUT   seconds for the required sidecars to come up (default 180)
 #   K1L_SETTLE_SECS      seconds to wait after that before recording the sidecar set (default 15)
@@ -308,7 +309,7 @@ EOF
 }
 
 self_test() { # work logdir
-  local work="$1" logdir="$2" mode want rc run fails=0
+  local work="$1" logdir="$2" mode want need rc run fails=0
   mkdir -p "$logdir"
   : >"$logdir/self-test.txt"
   # Structural: every process this script starts after the seal goes through CONFINE (with
@@ -321,8 +322,13 @@ self_test() { # work logdir
     fails=$((fails + 1))
   fi
   # mode → the scenario that must fail ("" = everything passes)
-  for spec in "good:" "leak-on-quit:quit" "no-restart:restart" "no-sweep:reap" "dup-no-restart:restart"; do
-    mode="${spec%%:*}"; want="${spec#*:}"
+  # mode:scenario-that-must-fail[:text the summary must show]. node-never / node-exits (#772): the
+  # launch fails and the summary names the cause; lock-held (LQ-WP14): it names the LOCK holder.
+  for spec in "good:" "leak-on-quit:quit" "no-restart:restart" "no-sweep:reap" "dup-no-restart:restart" \
+    "node-never:launch update" "node-exits:launch update" \
+    "lock-held:launch update:LOCK held: .local/share/citrate-core-fake/db/LOCK"; do
+    mode="${spec%%:*}"; want="${spec#*:}"; need=""
+    case "$want" in *:*) need="${want#*:}"; want="${want%%:*}" ;; esac
     run="$(mktemp -d "$work/run.XXXXXX")" || return 2
     mkdir -p "$run/src"
     build_fake_deb "$run/src/from.deb" 0.0.1 "$mode" && build_fake_deb "$run/src/to.deb" 0.0.2 "$mode" || return 2
@@ -337,7 +343,13 @@ self_test() { # work logdir
       [ "$rc" -eq 0 ] && [ -z "$got" ] && grep -q '^RESULT: PASS' "$run/logs/summary.txt" && verdict=ok
     else
       [ "$rc" -eq 1 ] && [ "$got" = "$want" ] && verdict=ok
+      if [ -n "$need" ] && ! grep -qF -- "$need" "$run/logs/summary.txt" 2>/dev/null; then verdict=WRONG; got="$got (summary lacks: $need)"; fi
     fi
+    case "$mode" in
+      node-never) grep -q "citrate was never spawned" "$run/logs/summary.txt" 2>/dev/null || verdict=WRONG ;;
+      node-exits) { grep -q "citrate started (pid [0-9]*) and exited" "$run/logs/summary.txt" &&
+        grep -q "app log sidecars/citrate.log: fake-app: citrate exited with status 3" "$run/logs/summary.txt"; } 2>/dev/null || verdict=WRONG ;;
+    esac
     echo "self-test $mode: expect ${want:-all pass}, got rc=$rc failing=[${got}] -> $verdict" | tee -a "$logdir/self-test.txt"
     [ "$verdict" = ok ] || fails=$((fails + 1))
     cleanup_run "$run" "$work" >/dev/null
@@ -706,6 +718,46 @@ have_required() { # app_pid
   for s in $K1L_REQUIRED; do case " $list " in *" $s "*) ;; *) return 1 ;; esac; done
 }
 
+# #772: why a required sidecar is not running at the deadline. $1 kind, $2 label, $3 the
+# "name pid" lines of every required sidecar seen during the wait. Names the cause per sidecar
+# (never spawned, or started and exited), copies the app's log folder (XDG_DATA_HOME/<identifier>/
+# logs: the supervisor's per-sidecar logs and crash records) and the LOCK files under HOME next to
+# the run logs, and prints the newest lines of each missing sidecar's own log into the summary.
+explain_missing() {
+  local kind="$1" label="$2" seen="$3" s pids now applogs out
+  now="$(sidecars_of "$APP_PID" | awk '{print $1}' | sort -u | tr '\n' ' ')"
+  applogs="$HOME_DIR/.local/share/ai.citrate.core/logs"
+  out="$W/logs/fail-$kind-$label"
+  mkdir -p "$out"
+  for s in $K1L_REQUIRED; do
+    case " $now " in *" $s "*) continue ;; esac
+    pids="$(awk -v n="$s" '$1 == n {print $2}' <<<"$seen" | sort -un | paste -sd, -)"
+    if [ -n "$pids" ]; then
+      say "    cause: $s started (pid $pids) and exited before the deadline"
+    else
+      say "    cause: $s was never spawned by the app"
+    fi
+    if [ -f "$applogs/sidecars/$s.log" ]; then
+      tail -n 20 "$applogs/sidecars/$s.log" | sed "s|^|    app log sidecars/$s.log: |" | tee -a "$SUMMARY"
+    else
+      say "    app log sidecars/$s.log: none (this package may predate per-sidecar logs)"
+    fi
+  done
+  [ -d "$applogs" ] && cp -a "$applogs" "$out/app-logs" 2>/dev/null
+  find "$HOME_DIR" -name LOCK -printf '%p %s bytes, modified %TY-%Tm-%Td %TH:%TM:%TS\n' >"$out/locks.txt" 2>/dev/null
+  say "    logs: logs/${out##*/}/ (app log folder, LOCK files: $(wc -l <"$out/locks.txt" | tr -d ' '))"
+  # LQ-WP14: every process in this namespace holding a LOCK file under this run's home (a previous
+  # scenario's node still exiting, or a stray), which would keep a new node from opening its RocksDB.
+  local d f l
+  for d in /proc/[0-9]*; do
+    for f in "$d"/fd/*; do
+      l="$(readlink "$f" 2>/dev/null)" || continue
+      [[ "$l" == "$HOME_DIR"/*/LOCK ]] || continue
+      say "    LOCK held: ${l#"$HOME_DIR"/} by pid ${d#/proc/} ($(tr '\0' ' ' <"$d/cmdline" 2>/dev/null | cut -c1-120))"
+    done
+  done
+}
+
 APP_PID=""
 launch_app() { # kind label
   local kind="$1" label="$2"
@@ -719,10 +771,11 @@ launch_app() { # kind label
   if [ "$kind" = appimage ]; then envv+=(APPIMAGE_EXTRACT_AND_RUN=1); fi
   "${CONFINE[@]}" env "${envv[@]}" "$APP_EXE" </dev/null >>"$log" 2>&1 &
   APP_PID=$!
-  local i
+  local i seen=""
   for i in $(seq 1 "$K1L_LAUNCH_TIMEOUT"); do
     alive "$APP_PID" || break
     have_required "$APP_PID" && break
+    seen="$seen$(sidecars_of "$APP_PID" | awk '{print $1, $2}')"$'\n'
     sleep 1
   done
   if ! alive "$APP_PID"; then
@@ -733,6 +786,7 @@ launch_app() { # kind label
   if ! have_required "$APP_PID"; then
     fail "$kind launch [$label]: required sidecar(s) '$K1L_REQUIRED' not running after ${K1L_LAUNCH_TIMEOUT}s"
     sidecars_of "$APP_PID" | sed 's/^/    running: /' | tee -a "$SUMMARY"
+    explain_missing "$kind" "$label" "$seen"
     tail -n 20 "$log" | sed 's/^/    | /' | tee -a "$SUMMARY"
     stop_strays; return 1
   fi

@@ -35,6 +35,91 @@
       "origins": [
         "registry+https://github.com/rust-lang/crates.io-index"
       ]
+    },
+    {
+      "deps": [
+        "cargo:citrate-pqc",
+        "cargo:bindgen",
+        "cargo:cexpr",
+        "cargo:clang-sys",
+        "cargo:core-models",
+        "cargo:crabgrind",
+        "cargo:hax-lib",
+        "cargo:hax-lib-macros",
+        "cargo:hax-lib-macros-types",
+        "cargo:libcrux-intrinsics",
+        "cargo:libcrux-ml-kem",
+        "cargo:libcrux-platform",
+        "cargo:libcrux-secrets",
+        "cargo:libcrux-sha3",
+        "cargo:libcrux-traits",
+        "cargo:minimal-lexical",
+        "cargo:nom",
+        "cargo:pastey",
+        "cargo:prettyplease",
+        "cargo:proc-macro-error-attr2",
+        "cargo:proc-macro-error2",
+        "cargo:x25519-dalek"
+      ],
+      "lane": "L9",
+      "wp": "L9-WP14",
+      "reason": "X-Wing / CPE-1 sealed-domain migration of Core's at-rest stores (owner PQ parity rule). citrate-pqc at 2091bc9a with default-features = false and no features: kem, envelope, sym and channel are always on; sig (libcrux-ml-dsa, slh-dsa, ed25519-dalek 3, signature 3), hazmat, sign and async stay off, so none of them is in Core's graph. Packages new to Cargo.lock by name are listed here; new versions of names already locked (curve25519-dalek 5.1.0, rand 0.10.4, rand_core 0.10.1, chacha20 0.10.2, fiat-crypto 0.3.0, libloading 0.8.9, shlex 1.3.0) arrive with them. crabgrind and its build tools (bindgen, clang-sys, cexpr, nom, minimal-lexical, prettyplease, libloading, shlex) are locked but never built: libcrux-secrets takes crabgrind only under cfg(valgrind_ct_test), which no Core build sets.",
+      "licence": "Apache-2.0 (citrate-pqc, libcrux-*, core-models, hax-lib*, clang-sys); BSD-3-Clause (x25519-dalek, curve25519-dalek, bindgen); MIT OR Apache-2.0 (pastey, prettyplease, proc-macro-error2, proc-macro-error-attr2, cexpr, minimal-lexical, rand 0.10, rand_core 0.10, chacha20, shlex); MIT (nom, crabgrind); ISC (libloading); MIT OR Apache-2.0 OR BSD-1-Clause (fiat-crypto)",
+      "reviewer": "citrate-pqc #1, #2, #3, #5, #6 independent reviews (pqc #8 moved sig behind a feature); L0 lane lead for this intake; independent supply-chain review via review_queue.md",
+      "supply_chain": {
+        "skill": "supply-chain-risk-auditor",
+        "result": "pass-with-notes",
+        "notes": "pre-1.0 Cryspen crates exact-pinned and KAT-covered (NIST ACVP, Wycheproof, C2SP/CCTV, X-Wing draft); signature pre-release pinned for slh-dsa 0.1.0 was removed with the sig feature (pqc #8), so no pre-release is in Core's graph. curve25519-dalek 5.1.0 is the patched line for RUSTSEC-2026-0620 (the 0620 guard from #1045 keeps covering 4.1.3 elsewhere in the lock). pastey (a paste fork) is a proc macro inside libcrux-intrinsics' core-models only; no Core source calls it (see #1020's note on paste-style macros). crabgrind/bindgen are cfg(valgrind_ct_test)-only and not compiled."
+      },
+      "origins": [
+        "git+https://github.com/CitrateNetwork/citrate-pqc",
+        "registry+https://github.com/rust-lang/crates.io-index"
+      ],
+      "drift": "citrate-federation manifest.toml [[drift]] consumer citrate-core, dep_repo citrate-pqc, file src-tauri/Cargo.toml, pin_field citrate-pqc (L9, merges right before this PR)"
+    },
+    {
+      "deps": [
+        "cargo:tauri-plugin-notification",
+        "cargo:notify-rust",
+        "cargo:mac-notification-sys",
+        "cargo:tauri-winrt-notification",
+        "npm:@tauri-apps/plugin-notification"
+      ],
+      "lane": "L3",
+      "wp": "L3-WP13",
+      "reason": "OS notifications for L3-WP13 (the plugin and its permission flow; lanes/L3_SHELL_ONBOARDING_NAV_NOTIFY.md WP13 depends on this L0 seam: tauri-plugin-notification and a capability). The main window gets only the three permission calls (notification:allow-is-permission-granted, allow-request-permission, allow-permission-state), not notification:default: core posts notifications itself (notify_post), so the webview never gets notify, show or action types. L3 registers the plugin in src-tauri/src/lanes/l3/hooks.rs (plugins); until then the dependency is compiled in but no command is reachable. Held at 2.4.x on both halves (Cargo ~2.4.0, npm ~2.4.0): 2.5 and later need tauri 2.12 and @tauri-apps/api 2.12, and Core is on tauri 2.11.5 / api 2.11.1, so a newer plugin would also move tauri (a separate reviewed bump); the Tauri CLI requires the crate and npm package to share a minor. Transitive packages new to Cargo.lock: notify-rust (all desktop targets; on Linux it talks D-Bus through zbus 5, already locked), mac-notification-sys (macOS only, builds a small Objective-C shim with cc), tauri-winrt-notification (Windows only; with it the windows 0.62 family joins the existing 0.61, Windows only). rand 0.9 (plugin notification ids) is a second rand major beside 0.8; it is a version bump of a locked name, so not listed.",
+      "licence": "Apache-2.0 OR MIT (tauri-plugin-notification, @tauri-apps/plugin-notification, notify-rust, tauri-winrt-notification); MIT/Apache-2.0 (mac-notification-sys)",
+      "reviewer": "pending: independent review (review pool)",
+      "supply_chain": {
+        "skill": "supply-chain-risk-auditor",
+        "result": "pass-with-notes",
+        "notes": "Checked on crates.io and npm 2026-11-29. tauri-plugin-notification 2.4.0 (2026-08-31, 10.6M downloads) and @tauri-apps/plugin-notification 2.4.0 are published by tauri-bot from github.com/tauri-apps/plugins-workspace, the same source as Core's other Tauri plugins; tauri-winrt-notification 0.8.1 is tauri-apps/winrt-notification (tauri-bot, 13.9M). notify-rust 4.18.2 (hoodie/notify-rust, 21.8M) and mac-notification-sys 0.6.15 (h4llow3En, 11.8M) are the long-standing desktop notification crates the plugin has always used. Notes: 2.4.0 is not the newest plugin line (2.8.1); the pin is deliberate (tauri 2.11), and the move to 2.8 rides the next tauri minor bump. mac-notification-sys runs a cc build script (Objective-C, no network). The plugin shows only what Core passes it; WP13 keeps notification text free of secrets and titles (lane spec). cargo audit runs in the CI rust job on this lock."
+      },
+      "origins": [
+        "registry+https://github.com/rust-lang/crates.io-index",
+        "https://registry.npmjs.org/@tauri-apps/plugin-notification"
+      ]
+    },
+    {
+      "deps": [
+        "cargo:image",
+        "cargo:moxcms",
+        "cargo:pxfm",
+        "cargo:byteorder-lite"
+      ],
+      "lane": "L3",
+      "wp": "L3-WP16",
+      "reason": "The tray / menu-bar agent for L3-WP16 (lanes/L3_SHELL_ONBOARDING_NAV_NOTIFY.md WP16 depends on this L0 seam: the tauri feature tray-icon). Tauri's tray-icon feature adds no new package (the tray-icon crate was already locked as an optional Tauri dependency); its image-png feature, needed to load the tray icon with Image::from_bytes, enables image 0.25 with only the png codec, which brings moxcms (ICC colour management), pxfm (its math) and byteorder-lite. png itself was already locked. The RunEvent and CloseRequested handling WP16 also needs is a separate L0 seam (lib.rs), not part of this intake.",
+      "licence": "MIT OR Apache-2.0 (image); BSD-3-Clause OR Apache-2.0 (moxcms, pxfm); Unlicense OR MIT (byteorder-lite)",
+      "reviewer": "pending: independent review (review pool)",
+      "supply_chain": {
+        "skill": "supply-chain-risk-auditor",
+        "result": "pass",
+        "notes": "Checked on crates.io 2026-11-29. image 0.25.10 and byteorder-lite 0.1.0 come from the image-rs org (270.9M and 178.0M downloads); moxcms 0.8.1 and pxfm 0.1.30 are by awxkee (147.5M and 143.2M), the colour-management backend image-rs adopted. All four are pure Rust; only the png decoder is enabled (Tauri's image-png feature), and Core decodes only the tray icon bytes it ships. cargo audit runs in the CI rust job on this lock."
+      },
+      "origins": [
+        "registry+https://github.com/rust-lang/crates.io-index"
+      ]
     }
   ]
 }
