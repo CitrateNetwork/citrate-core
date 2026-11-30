@@ -217,6 +217,27 @@
         "L1-WP05",
         "L1-WP21"
       ]
+    },
+    {
+      "id": "CH-13",
+      "lane": "L1",
+      "runner": "vitest",
+      "files": [
+        "src/shell/actions/l1/characterization/modelRouterSources.characterization.test.ts"
+      ],
+      "covers": [
+        "src/agent/modelRouter.ts",
+        "src/agent/modelRouterSources.ts"
+      ],
+      "pins": "model router at citrate-core 3b6180d7: local, cloud, registry, gateway in that order; the cloud filter (key, adapter, no halt, no delegate or gateway kind, custom only once confirmed, 60 per provider, approved before listed, no repeats); Local model only lists cloud as not ready with one note; a registry model present locally shows once as local; the live gateway is always ready; the send path serves the active choice only while ready, else the gateway",
+      "keepsGreen": [
+        "src/agent/modelRouterSources.test.ts",
+        "src/agent/modelRouter.test.ts",
+        "src/agent/modelRouterCloud.test.ts"
+      ],
+      "supersededBy": [
+        "L1-WP09"
+      ]
     }
   ],
   "external": [
@@ -270,7 +291,8 @@
       "CH-3"
     ],
     "L1-WP09": [
-      "CH-1"
+      "CH-1",
+      "CH-13"
     ],
     "L1-WP10": [
       "CH-6"

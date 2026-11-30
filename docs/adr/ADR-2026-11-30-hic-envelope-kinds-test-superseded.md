@@ -29,6 +29,11 @@ Removed test, and what replaces it:
   `the_outbox_records_an_envelope_grant_and_its_revoke`. It grants through the real outbox,
   asserts the envelope is in force, revokes it, and asserts the chain-verified `records()` hold
   exactly `hic.envelope_granted` and `hic.envelope_revoked`, both `approved`.
+- `todays_outbox_refuses_the_used_kind_so_use_fails_closed` (same file; L2-WP05 part 2, #1161,
+  reached main before this seam) is replaced by `the_outbox_records_an_envelope_use_before_it_counts`.
+  It consumes a granted envelope through the real outbox, asserts exactly one operation is counted,
+  and asserts the chain-verified `records()` hold exactly one `hic.envelope_used`,
+  `auto_within_budget`.
 
 Fail-closed behavior is still pinned where it belongs: a grant whose record fails is refused and
 leaves no file (`invalid_terms_and_unrecorded_grants_leave_nothing` in the same file), and the outbox
@@ -37,5 +42,5 @@ still refuses past its bound.
 ## Consequences
 
 - An HIC-2 envelope can be granted and revoked once this and the hermes 7b8d06ff pin are in.
-- L2-WP05 part 2 (#1161, write-ahead use) flips its own `todays_outbox_refuses_the_used_kind_so_use_fails_closed`
-  the same way when it lands on top of this.
+- L2-WP05 part 2 (#1161, write-ahead use) landed first, so this seam flips its
+  `todays_outbox_refuses_the_used_kind_so_use_fails_closed` too (above).

@@ -743,14 +743,14 @@ pub struct StagedView {
     pub expires_at: u64,
 }
 
-fn new_stage_id() -> String {
+pub(crate) fn new_stage_id() -> String {
     use rand::RngCore;
     let mut b = [0u8; 16];
     rand::thread_rng().fill_bytes(&mut b);
     hex::encode(b)
 }
 
-fn is_stage_id(s: &str) -> bool {
+pub(crate) fn is_stage_id(s: &str) -> bool {
     s.len() == 32
         && s.bytes()
             .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))

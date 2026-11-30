@@ -192,6 +192,17 @@ impl PolicySource for Fixed {
     fn policy(&self, _: &str, _: u64) -> SessionPolicy {
         self.0.clone()
     }
+    fn consume_envelope(
+        &self,
+        req: &ActionRequest,
+        _: &str,
+        caps: &SpendCaps,
+        now_ms: u64,
+    ) -> Result<u32, String> {
+        let env = self.0.envelope.as_ref().ok_or("no envelope")?;
+        env.covers(req, req.effective_class(), caps, now_ms)
+            .ok_or_else(|| "not covered".to_string())
+    }
 }
 
 /// Counts writes; refuses them when `fail`.
