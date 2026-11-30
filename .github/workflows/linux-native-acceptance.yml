@@ -301,7 +301,8 @@ jobs:
           # control short.
           K1L_LAUNCH_TIMEOUT: "60"
         run: |
-          set -uo pipefail
+          # The step shell is bash -e; the harness must be allowed to fail here (that is the point).
+          set +e -uo pipefail
           scripts/ci/linux-native-acceptance/break-package.sh "$RUNNER_TEMP/k1l-build/Citrate-Core-linux-aarch64.deb" "$RUNNER_TEMP/broken.deb" || exit 1
           scripts/ci/linux-native-acceptance.sh --deb "$RUNNER_TEMP/broken.deb" \
             --work "$RUNNER_TEMP/k1l-control" --log-dir "$GITHUB_WORKSPACE/k1l-control-logs"
