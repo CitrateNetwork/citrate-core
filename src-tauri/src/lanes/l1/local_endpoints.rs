@@ -15,10 +15,11 @@
 //! - an endpoint is usable only after the member confirms its exact URL (an echo of what was
 //!   added); adding it again with another URL makes it unconfirmed again;
 //! - never one of Core's own loopback services ([`core_ports`]): the fixed binds (node RPC 8545,
-//!   node MCP 47204, Hermes control 19700, node-agent supervision 19600, llama-server 18080, the
-//!   embedder 18085, comms 8787/8788, the OAuth loopback 8975, device pairing 4210) and every port
-//!   Core binds at run time (the model proxy, the MCP gateway), so the proxy can never be a deputy
-//!   into them (#1099 review);
+//!   WS 8546 and P2P 30303; the bundled kubo's API 5001, or its `CITRATE_KUBO_API` override, its
+//!   gateway 48080 and swarm 4001; node MCP 47204, Hermes control 19700, node-agent supervision
+//!   19600, llama-server 18080, the embedder 18085, comms 8787/8788, the OAuth loopback 8975,
+//!   device pairing 4210) and every port Core binds at run time (the model proxy, the MCP
+//!   gateway), so the proxy can never be a deputy into them (#1099 and #1176 reviews);
 //! - the stored file is checked again on every read, so a file edited outside Core cannot turn a
 //!   confirmed endpoint into a LAN or public host.
 //!
@@ -38,8 +39,19 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
 /// Core's fixed loopback binds, with where each one is set.
-const CORE_FIXED_PORTS: [(u16, &str); 10] = [
+const CORE_FIXED_PORTS: [(u16, &str); 15] = [
     (8545, "the node RPC (node.rs)"),
+    (8546, "the node WebSocket RPC (node.rs)"),
+    (30303, "the node's P2P port (node.rs)"),
+    (
+        5001,
+        "the bundled kubo's RPC API (storage::DEFAULT_KUBO_API)",
+    ),
+    (
+        48080,
+        "the bundled kubo's gateway (ipfs.rs GATEWAY_MULTIADDR)",
+    ),
+    (4001, "the bundled kubo's swarm (kubo's default)"),
     (crate::node_mcp_http::DEFAULT_PORT, "the node MCP server"),
     (
         19700,
@@ -103,8 +115,24 @@ pub(crate) fn core_ports() -> Vec<u16> {
     v
 }
 
+/// The port of a `CITRATE_KUBO_API` override (`storage::KUBO_API_ENV`): where Core's kubo API is
+/// then served instead of 5001.
+pub(crate) fn kubo_api_override_port(v: &str) -> Option<u16> {
+    url::Url::parse(v.trim()).ok()?.port_or_known_default()
+}
+
 /// Refuses a port Core itself serves on.
 fn check_not_core_port(port: u16) -> Result<(), String> {
+    if std::env::var(crate::storage::KUBO_API_ENV)
+        .ok()
+        .and_then(|v| kubo_api_override_port(&v))
+        == Some(port)
+    {
+        return Err(format!(
+            "port {port} is Core's own service (the kubo API, {}), never a local model endpoint",
+            crate::storage::KUBO_API_ENV
+        ));
+    }
     if let Some((_, what)) = CORE_FIXED_PORTS.iter().find(|(p, _)| *p == port) {
         return Err(format!(
             "port {port} is Core's own service ({what}), never a local model endpoint"
