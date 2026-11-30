@@ -1,0 +1,279 @@
+{
+  "$comment": [
+    "L0-WP16 (AR-E12, F-17, D14): every stated-unfinished spot in shipped copy, checked by scripts/unfinished-registry.mjs (check in the tripwire test; release for G-REL). The board README's 2026-11-26 audit table is canonical (Rule 9); this is the code-side check.",
+    "A row: id, file, match (texts its shipped strings contain), category (unfinished, network-gated, sign-off-gated, honest-state, framework, orphan, false-claim), lane (who finishes it), card (the lane's E12 WP, or AR-E12/<id> until one exists), status (open, closed). A network-gated row also names gate (what it waits for) and gate_test (the honest-state test holding its string). A closed row records a fixed item and its string must be gone; usually the row is simply removed with its string.",
+    "max_open: the open unfinished rows allowed. CI (unfinished-registry.mjs check --base) refuses a rise of max_open or of the open unfinished count against the base, and the re-labelling of an open unfinished row. Seeded 2026-11-29 from main bbc4c5d0. Ids U1 to U14 are the planset seed table's (lanes/L0_INTEGRATION_SEAMS.md WP16, from a826e441); U4 shares U3's file (networkState.ts); U15 to U17 no longer match the pattern (OAuth NotConfigured is a Rust error, the OS notification and coach claims were reworded) and stay on the board only; U18 onward are spots found since."
+  ],
+  "version": 1,
+  "max_open": 8,
+  "rows": [
+    {
+      "id": "U1",
+      "file": "src/shell/routes/NotAvailableYet.tsx",
+      "match": [
+        "Not available yet"
+      ],
+      "category": "framework",
+      "lane": "L0",
+      "card": "AR-L0-WP08",
+      "status": "open",
+      "note": "The empty-tab placeholder a lane route shows until it has a surface (seed U1, moved from PlaceView.tsx by L0-WP08)."
+    },
+    {
+      "id": "U2",
+      "file": "src/shell/store.ts",
+      "match": [
+        "Activation not available yet"
+      ],
+      "category": "honest-state",
+      "lane": "L0",
+      "card": "AR-L0-WP16",
+      "status": "open",
+      "note": "Validator activation refusals, each naming why (seed U2). Card is this WP: L0 owns store.ts; it closes when activation reads its data source."
+    },
+    {
+      "id": "U3",
+      "file": "src/fl/networkState.ts",
+      "match": [
+        "Group rounds not live yet",
+        "Not available yet on this network"
+      ],
+      "category": "network-gated",
+      "lane": "L8",
+      "card": "AR-L8-WP16",
+      "status": "open",
+      "gate": "WorkMarket and group-round contracts on the active network",
+      "gate_test": "src/fl/flFoundation.test.tsx",
+      "note": "Seed U3 and U4 (payouts, datasets) and U6: the shared FL network-state strings."
+    },
+    {
+      "id": "U5",
+      "file": "src/fl/WorkSettings.tsx",
+      "match": [
+        "not available yet on this network"
+      ],
+      "category": "network-gated",
+      "lane": "L8",
+      "card": "AR-L8-WP16",
+      "status": "open",
+      "gate": "WorkMarket on the active network (work floor enforcement)",
+      "gate_test": "src/fl/workSettings.test.tsx",
+      "note": "Seed U5."
+    },
+    {
+      "id": "U6",
+      "file": "src/surfaces/groups/RoundCards.tsx",
+      "match": [
+        "WorkMarket is not available yet on this network"
+      ],
+      "category": "network-gated",
+      "lane": "L8",
+      "card": "AR-L8-WP16",
+      "status": "open",
+      "gate": "WorkMarket on the active network",
+      "gate_test": "src/fl/workSettings.test.tsx",
+      "note": "Seed U6."
+    },
+    {
+      "id": "U7",
+      "file": "src/components/InterviewCard.tsx",
+      "match": [
+        "not available yet"
+      ],
+      "category": "unfinished",
+      "lane": "L1",
+      "card": "AR-E12/U7",
+      "status": "open",
+      "note": "Seed U7: interview brief workflows."
+    },
+    {
+      "id": "U8",
+      "file": "src/surfaces/StoreCatalog.tsx",
+      "match": [
+        "Store catalog not available yet"
+      ],
+      "category": "unfinished",
+      "lane": "L6",
+      "card": "AR-E12/U8",
+      "status": "open",
+      "note": "Seed U8: needs the catalog signing key (D4, E3.2)."
+    },
+    {
+      "id": "U9",
+      "file": "src/surfaces/Train.tsx",
+      "match": [
+        "not live yet"
+      ],
+      "category": "orphan",
+      "lane": "L3",
+      "card": "AR-L3-WP18",
+      "status": "open",
+      "note": "Seed U9: the Train surface goes with E13.1."
+    },
+    {
+      "id": "U10",
+      "file": "src/surfaces/Wallet.tsx",
+      "match": [
+        "not available yet"
+      ],
+      "category": "unfinished",
+      "lane": "L0",
+      "card": "AR-E12/U10",
+      "status": "open",
+      "note": "Seed U10: wrapped-balance (wSALT) read."
+    },
+    {
+      "id": "U11",
+      "file": "src/surfaces/AddMachineSheet.tsx",
+      "match": [
+        "Mesh is not available yet"
+      ],
+      "category": "sign-off-gated",
+      "lane": "L7",
+      "card": "AR-E12/U11",
+      "status": "open",
+      "note": "Seed U11: the cross-machine mesh waits for its security sign-off (F-23, release/flags.json)."
+    },
+    {
+      "id": "U12",
+      "file": "src/surfaces/NodeServices.tsx",
+      "match": [
+        "Logs: not available yet"
+      ],
+      "category": "unfinished",
+      "lane": "L0",
+      "card": "AR-E12/U12",
+      "status": "open",
+      "note": "Seed U12: node service logs."
+    },
+    {
+      "id": "U13",
+      "file": "src/surfaces/providers/ModelsSettings.tsx",
+      "match": [
+        "not available yet"
+      ],
+      "category": "unfinished",
+      "lane": "L5",
+      "card": "AR-E12/U13",
+      "status": "open",
+      "note": "Seed U13: provider model status."
+    },
+    {
+      "id": "U14",
+      "file": "src/surfaces/EscalationSettings.tsx",
+      "match": [
+        "not available yet"
+      ],
+      "category": "unfinished",
+      "lane": "L5",
+      "card": "AR-E12/U14",
+      "status": "open",
+      "note": "Seed U14: registry models for escalation."
+    },
+    {
+      "id": "U18",
+      "file": "src/agent/flPrompt.ts",
+      "match": [
+        "Group rounds not live yet",
+        "Not available yet on this network"
+      ],
+      "category": "network-gated",
+      "lane": "L8",
+      "card": "AR-L8-WP16",
+      "status": "open",
+      "gate": "WorkMarket and group-round contracts on the active network",
+      "gate_test": "src/fl/flFoundation.test.tsx"
+    },
+    {
+      "id": "U19",
+      "file": "src/agent/harness.ts",
+      "match": [
+        "group rounds are not live yet"
+      ],
+      "category": "network-gated",
+      "lane": "L1",
+      "card": "AR-L8-WP16",
+      "status": "open",
+      "gate": "WorkMarket on the active network",
+      "gate_test": "src/surfaces/hermes/hermesLearn.test.tsx",
+      "note": "Agent tool descriptions (L1's harness.ts): say rounds are not live rather than invent one. Card L8-WP16 because the gate is the FL WorkMarket; L1 edits the text when L8 goes live."
+    },
+    {
+      "id": "U20",
+      "file": "src/fl/GroupRoundsCard.tsx",
+      "match": [
+        "Group rounds not live yet"
+      ],
+      "category": "network-gated",
+      "lane": "L8",
+      "card": "AR-L8-WP16",
+      "status": "open",
+      "gate": "group-round contracts on the active network",
+      "gate_test": "src/fl/groupRoundCards.test.tsx"
+    },
+    {
+      "id": "U21",
+      "file": "src/surfaces/hermes/HermesLearn.tsx",
+      "match": [
+        "Group rounds not live yet"
+      ],
+      "category": "network-gated",
+      "lane": "L8",
+      "card": "AR-L8-WP16",
+      "status": "open",
+      "gate": "group-round contracts on the active network",
+      "gate_test": "src/surfaces/hermes/hermesLearn.test.tsx"
+    },
+    {
+      "id": "U22",
+      "file": "src/surfaces/node/NodeRewards.tsx",
+      "match": [
+        "Pin bonds not live yet",
+        "Group rounds not live yet"
+      ],
+      "category": "network-gated",
+      "lane": "L8",
+      "card": "AR-L8-WP16",
+      "status": "open",
+      "gate": "pin-bond and group-round contracts on the active network",
+      "gate_test": "src/surfaces/node/nodeTabs.test.tsx"
+    },
+    {
+      "id": "U23",
+      "file": "src/surfaces/storageTruth.ts",
+      "match": [
+        "Pin bonds not live yet"
+      ],
+      "category": "network-gated",
+      "lane": "L0",
+      "card": "AR-E12/U23",
+      "status": "open",
+      "gate": "the pin-bond contract on the active network",
+      "gate_test": "src/surfaces/storagePins.test.tsx"
+    },
+    {
+      "id": "U24",
+      "file": "src/surfaces/Settings.tsx",
+      "match": [
+        "is not available yet"
+      ],
+      "category": "unfinished",
+      "lane": "L3",
+      "card": "AR-L3-WP18",
+      "status": "open",
+      "note": "Settings: an inference option that needs the model runtime (WO-3)."
+    },
+    {
+      "id": "U25",
+      "file": "src/privacy/TelemetryConsent.tsx",
+      "match": [
+        "That service is not live yet"
+      ],
+      "category": "unfinished",
+      "lane": "L0",
+      "card": "AR-E12/U25",
+      "status": "open",
+      "note": "The telemetry intake service is not deployed; a send fails with an honest error until it is."
+    }
+  ]
+}

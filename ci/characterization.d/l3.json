@@ -86,7 +86,7 @@
       "runner": "vitest",
       "files": ["src/shell/actions/l3/characterization/notify.characterization.test.ts"],
       "covers": ["src-tauri/Cargo.toml", "src-tauri/capabilities/default.json", "package.json", "src/surfaces/Comms.tsx", "src/surfaces/groups/GroupChat.tsx"],
-      "pins": "no notification plugin, permission, tray or Notification API anywhere; the unmounted Comms surface claims an OS notification (pinned on purpose); the comms route opens the Alerts board, whose copy says notifications point there",
+      "pins": "the notification plugin (~2.4.0, both halves) and the tray-icon/image-png features are taken in (L0-WP10c) but not registered: only the main capability names the plugin, with its three permission calls; no Rust code registers it or builds a tray, and no webview code posts a notification; the unmounted Comms surface claims an OS notification (pinned on purpose); the comms route opens the Alerts board, whose copy says notifications point there",
       "tests": [
         "no_notification_plugin_in_cargo_or_capabilities",
         "comms_copy_claims_os_notification",

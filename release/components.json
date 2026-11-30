@@ -212,18 +212,12 @@
       "source": {
         "repo": "CitrateNetwork/citrate-cluster",
         "checkout": "citrate-cluster",
-        "rev": "755cf217226094147e4e67909ab96ccbb5aeeb2a",
-        "target_revs": {
-          "x86_64-pc-windows-msvc": {
-            "rev": "b014f70aeed89482cded2df225db413ec3b8244a",
-            "why": "755cf217 binds the bare basename pipe on Windows while this app connects to the per-install name (PBA-L7b-004), so Cluster IPC never connects there. This rev is 755cf217 plus the fix (citrate-cluster#19: endpoint_name derives citrate-core's per-install pipe name; Unix unchanged; Windows CI job). citrate-cluster is squash-only with linear history and main has moved past 755cf217 (V60 mesh), so this is #19's fix commit itself, reachable through refs/pull/19 and the branch pin/windows-0.5.9-cluster-daemon (created to keep it; #19 was squash-merged to main as f720e105 for 0.5.10). macOS and Linux keep 755cf217 for 0.5.9."
-          }
-        }
+        "rev": "6d91ee6ebb1b6a41ca993e3b87f3a68bf66762dc"
       },
       "federation": {
-        "rev": "fc35136a97f73e5404ce12450244520d628c57e4",
-        "status": "drift",
-        "note": "manifest.toml pins fc35136a, a citrate-homestead commit, not a citrate-cluster commit. Shipped in 0.5.0 and 0.5.1: 755cf217 (= citrate-cluster main)."
+        "rev": "6d91ee6ebb1b6a41ca993e3b87f3a68bf66762dc",
+        "status": "match",
+        "note": "citrate-federation#716 (Rule 11/12, merges right before this) pins [repos.citrate-cluster] at 6d91ee6e; the citrate-core externalBin:cluster-daemon row follows with the core rev that carries this: citrate-cluster main #25, which adds #12 (one daemon per device for all groups), #13, #15 (relay v2 + DCUtR), #16 (MESH-1 multi-group), #17 (a PeerId per group swarm), #19 (the Windows per-install pipe name), #22 (L7-WP07 addPeers/addrs IPC), #24 and #25 (libp2p 0.57, RUSTSEC-2026-0620) over 755cf217. Prev 755cf217 (shipped 0.5.0 to 0.5.9 on macOS and Linux; Windows 0.5.9 built b014f70a, 755cf217 plus #19)."
       },
       "build": {
         "kind": "cargo",
@@ -238,20 +232,20 @@
       },
       "artifacts": {
         "aarch64-apple-darwin": {
-          "runtime_deps_asset": "cluster-daemon-aarch64-apple-darwin-755cf2172260",
-          "evidence": "release Mac build with scripts/build-component.sh --print-digest, 2026-10-23 (rustc 1.96.0, build root ~/.cache/citrate-components); not yet uploaded to runtime-deps"
+          "runtime_deps_asset": "cluster-daemon-aarch64-apple-darwin-6d91ee6ebb1b",
+          "evidence": "GitHub-hosted macOS (as hermes in core #1123, owner decision 2026-11-29: no release-Mac step for a cargo sidecar): .github/workflows/sidecar-pins.yml https://github.com/CitrateNetwork/citrate-core/actions/runs/46334644390 (workflow_dispatch, component cluster-daemon, rev 6d91ee6e, 2026-11-30, L7-WP22) job cluster-daemon (aarch64-apple-darwin), runner macos-15 (image macos15/20261123.0558.1), Xcode 16.4, rustc 1.96.0, scripts/build-component.sh cluster-daemon --target aarch64-apple-darwin --print-digest at CitrateNetwork/citrate-cluster 6d91ee6ebb1b (--locked), built twice from a clean target dir with the same sha256; its PROVENANCE record is pinned in src-tauri/runtime-deps.sha256 next to it. The same run built x86_64-apple-darwin (not a release target): ed5e6ea1ce745c6f585019d233f66ba44fb83d8d0389201a20bb59cb6a911169. Upload of these bytes and the record to runtime-deps under this name: owner-approved step, download-back sha256 must match the pin"
         },
         "x86_64-unknown-linux-gnu": {
-          "sha256": "67b6b65e696050544c49ea64bec3843675e4ea62617ffadea6f0b5ad43230a71",
-          "evidence": "v0.5.1 PROVENANCE-linux.txt (byte-identical to 0.5.0); reproduced byte for byte by build-component.sh --print-digest on citrate-core-linux-build (Ubuntu 22.04, GCC 11.4, glibc 2.35), rustc 1.96.0, default build root /root/.cache/citrate-components, 2026-10-27"
+          "sha256": "7980651215781724923e89b8630d6a1d5b05eab25919825a3469710fb83077a7",
+          "evidence": "scripts/build-cluster-daemon.sh --target x86_64-unknown-linux-gnu --print-digest on citrate-core-linux-build (Ubuntu 22.04.5, glibc 2.35), rustc 1.96.0, --locked, default build root /root/.cache/citrate-components, 2026-11-30 (L7-WP22); the same bytes from a second build after removing the target dir; highest symbol GLIBC_2.34. Built where the x86_64 Linux release is cut (docs/RELEASE_LINUX.md), so that release reproduces it. The GitHub-hosted ubuntu-22.04 build of the same rev in sidecar-pins.yml run 46334644390 gives other bytes (a275c229..., another build root) and is not the pin. Replaces the 755cf217 pin 67b6b65e"
         },
         "aarch64-unknown-linux-gnu": {
-          "runtime_deps_asset": "cluster-daemon-aarch64-unknown-linux-gnu-755cf2172260",
-          "evidence": "v0.5.1 PROVENANCE-linux.txt (byte-identical to 0.5.0); reproduced byte for byte by build-component.sh --print-digest on the DGX spark-2e01 (Ubuntu 24.04, GCC 13.3, glibc 2.39), rustc 1.96.0, default build root ~/.cache/citrate-components, 2026-10-27, and again in a different build root; the bytes were owed to runtime-deps until 2026-11-24, when they were taken from usr/bin of the published v0.5.2 Citrate-Core-linux-aarch64.deb (b1ac4043..., its SHA256SUMS-linux line), checked equal to this pin, and uploaded under this name with a PROVENANCE record (nothing overwritten; download-back sha256 matches). The release.yml dry run 45444734676 on ubuntu-24.04-arm does not reproduce them (another build root and toolchain host), so these DGX bytes stay the pin"
+          "runtime_deps_asset": "cluster-daemon-aarch64-unknown-linux-gnu-6d91ee6ebb1b",
+          "evidence": "GitHub-hosted ubuntu-24.04-arm (image ubuntu24-arm64/20261122.193.1, glibc 2.39, as release.yml dry run; the DGX is sold): .github/workflows/sidecar-pins.yml https://github.com/CitrateNetwork/citrate-core/actions/runs/46334644390 job cluster-daemon (aarch64-unknown-linux-gnu), rustc 1.96.0, scripts/build-component.sh cluster-daemon --target aarch64-unknown-linux-gnu --print-digest at CitrateNetwork/citrate-cluster 6d91ee6ebb1b (--locked, host == target), built twice from a clean target dir with the same sha256; its PROVENANCE record is pinned in src-tauri/runtime-deps.sha256 next to it. Upload of these bytes and the record to runtime-deps under this name: owner-approved step, download-back sha256 must match the pin"
         },
         "x86_64-pc-windows-msvc": {
-          "runtime_deps_asset": "cluster-daemon-x86_64-pc-windows-msvc-b014f70aeed8",
-          "evidence": "GitHub-hosted windows-2022 runner (image win22 20261116.370.1), https://github.com/CitrateNetwork/citrate-core/actions/runs/45525459608 job \"sidecar cluster-daemon\", 2026-11-25: scripts/build-cluster-daemon.sh --target x86_64-pc-windows-msvc --print-digest at CitrateNetwork/citrate-cluster b014f70aeed8, rustc 1.96.0, --locked, static C runtime (build.env); imports only Windows system DLLs; record cluster-daemon-x86_64-pc-windows-msvc-b014f70aeed8.PROVENANCE.txt (sha256 2bbf529360e518427fb689d1d9811b045529b94b6bb05b4d9b45b4a393e760d0). The installer built from these bytes in the same run passed the smoke test on windows-2022 and windows-2025 (install, node on r1007, Memory IPC on the per-install pipe, quit, uninstall)."
+          "runtime_deps_asset": "cluster-daemon-x86_64-pc-windows-msvc-6d91ee6ebb1b",
+          "evidence": "GitHub-hosted windows-2022 runner (image win22/20261123.376.1), release-windows.yml run https://github.com/CitrateNetwork/citrate-core/actions/runs/46340594768 (workflow_dispatch on feat/v60-l7-wp22-cluster-daemon-pin, label l7-wp22-cluster-daemon) job \"sidecar cluster-daemon\", 2026-11-30: scripts/build-component.sh --target x86_64-pc-windows-msvc --print-digest at CitrateNetwork/citrate-cluster 6d91ee6ebb1b (the per-install pipe-name fix #19 is in this rev, so no target_revs override), rustc 1.96.0, --locked, static C runtime (build.env); imports only Windows system DLLs and API sets (cluster-daemon.imports.txt); record cluster-daemon-x86_64-pc-windows-msvc-6d91ee6ebb1b.PROVENANCE.txt (the run's cluster-daemon.provenance, sha256 7feddbdc78172aab58c3ce06d84eb675e362591378ba533fb53bb208381f2cdd). Windows bytes do not reproduce run to run (as for the node), so the pin is this run's bytes. The installer smoke test was off in this run (smoke=false); a smoke run on windows-2022/2025 with these bytes is owed before release. Upload of these bytes and the record to runtime-deps under this name: owner-approved step, download-back sha256 must match the pin. Replaces the 0.5.9 b014f70a pin 11ff6d98"
         }
       }
     },

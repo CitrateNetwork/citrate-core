@@ -61,6 +61,42 @@ describe("CX bridge — tauri modelsCatalog invokes the frozen commands (CX-S1.6
     });
   });
 
+  it("media.preflight → model_catalog_preflight { id }; media.acceptLicense → model_license_accept (L5-WP04)", async () => {
+    invokeMock.mockResolvedValue({});
+    await tauriMedia.preflight("hf:acme/x/m.gguf@89abcdef0123456789abcdef0123456789abcdef");
+    expect(invokeMock).toHaveBeenLastCalledWith("model_catalog_preflight", { id: "hf:acme/x/m.gguf@89abcdef0123456789abcdef0123456789abcdef" });
+    await tauriMedia.acceptLicense("acme/x", "89abcdef0123456789abcdef0123456789abcdef", "acme-community", "00ff");
+    expect(invokeMock).toHaveBeenLastCalledWith("model_license_accept", {
+      repo: "acme/x",
+      commit: "89abcdef0123456789abcdef0123456789abcdef",
+      licenseKey: "acme-community",
+      sheetId: "00ff",
+    });
+  });
+
+  it("media.capabilitiesList/Get → model_capabilities_list / model_capabilities_get { id } (L5-WP06)", async () => {
+    invokeMock.mockResolvedValue([]);
+    await tauriMedia.capabilitiesList();
+    expect(invokeMock).toHaveBeenLastCalledWith("model_capabilities_list");
+    invokeMock.mockResolvedValue({});
+    await tauriMedia.capabilitiesGet("local:gemma-4-E4B-it-Q4_0.gguf");
+    expect(invokeMock).toHaveBeenLastCalledWith("model_capabilities_get", { id: "local:gemma-4-E4B-it-Q4_0.gguf" });
+  });
+
+  it("sim capabilities: an honest empty list, and get refuses (Rule 1)", async () => {
+    if (bridge.mode === "sim") {
+      await expect(bridge.media.capabilitiesList()).resolves.toEqual([]);
+      await expect(bridge.media.capabilitiesGet("local:x.gguf")).rejects.toThrow(/no model/);
+    }
+  });
+
+  it("sim preflight and accept refuse honestly (Rule 1)", async () => {
+    if (bridge.mode === "sim") {
+      await expect(bridge.media.preflight("hf:acme/x/m.gguf")).rejects.toThrow(/desktop app/);
+      await expect(bridge.media.acceptLicense("acme/x", "c", "k", "t")).rejects.toThrow(/desktop app/);
+    }
+  });
+
   it("sim inspect refuses honestly (no Hugging Face reads in web/dev, Rule 1)", async () => {
     if (bridge.mode === "sim") {
       await expect(bridge.media.inspectRepo("acme/x")).rejects.toThrow(/desktop app/);

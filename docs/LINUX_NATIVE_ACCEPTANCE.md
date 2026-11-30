@@ -158,3 +158,32 @@ packages pinned in `scripts/ci/linux-native-acceptance/pins.txt`. The `update-e2
 test AppImages first ([UPDATER_E2E.md](UPDATER_E2E.md)). As with K1-F, the job lifts
 `kernel.apparmor_restrict_unprivileged_userns` only on the throwaway runner and only if the
 `unshare` probe fails. Never change that sysctl on a desktop.
+
+### The branch's own build (LQ-WP15)
+
+The pinned-package jobs test a published release, not the commit in front of them. The
+`branch-build` job tests the packages a `release.yml` run built from its own commit:
+
+- `release.yml` calls `linux-native-acceptance.yml` (as a reusable workflow) in job
+  `acceptance-linux-aarch64`, after `release-linux-aarch64`, with that job's artifact
+  `citrate-core-linux-aarch64-<tag>`. A dry run (`dry_run: true`, `dry_run_stage: pinned`) on a
+  `release/**` branch is therefore the packaged acceptance of that branch's own build, before
+  anything is signed. Only Linux aarch64 is built on GitHub today; x86_64 is built on its host.
+- A manual run of `linux-native-acceptance.yml` with `packages_artifact` and `packages_run_id`
+  accepts an earlier `release.yml` run's artifact (kept 2 days).
+- The job first checks the packages against the build's `SHA256SUMS-linux-aarch64` and the
+  `.deb` version against `src-tauri/tauri.conf.json`. Then the negative control:
+  `linux-native-acceptance/break-package.sh` writes a copy of the `.deb` whose `citrate` node is a
+  stub that exits at once, and the harness must report `FAIL deb launch` on it (exit 1). Only then
+  does it run launch, restart, quit and reap on the real `.deb` and AppImage (fresh install).
+- After the real run (its run dir kept), `linux-native-acceptance/first-launch-records.sh` checks
+  what the app wrote: the node's chain database under `~/.local/share/ai.citrate.core/node`, and no
+  `[deploy-gate]` persistence failure in the app logs (L2-WP12). It uploads the first-launch HOME
+  listing (names and sizes only).
+- Last, the update scenario: `linux-native-acceptance/fetch-feed-release.sh` downloads the release
+  the live feed serves today (0.5.9 at the time of writing; on the CDN, not a GitHub release, so
+  `pins.txt` cannot name it). Each package must verify with `minisign` against the updater public
+  key pinned in `src-tauri/tauri.conf.json`, with the signed trusted comment naming that file. The
+  harness then installs and runs that release, and installs this build over it with the same HOME.
+- Not yet covered: macOS (`macos-acceptance.yml` on the dry-run DMG, which release.yml does not
+  upload yet) and Linux x86_64.

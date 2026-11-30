@@ -807,6 +807,30 @@ impl FlRounds {
         Ok(self.read_consent()?.rounds)
     }
 
+    /// Add `round_id` to the worker's consent file (Train together's one consent, L8-WP10b). It is
+    /// written last of the together records, so the worker never sees a round without its data
+    /// and share. Refused when the round is already in the file.
+    pub fn grant_round_consent(&self, round_id: &str) -> Result<(), String> {
+        let _serial = self.consent_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let rid = round_id.trim().to_ascii_lowercase();
+        let mut c = self.read_consent()?;
+        if c.rounds.iter().any(|r| r.trim().eq_ignore_ascii_case(&rid)) {
+            return Err(format!("you already consented to round {rid}"));
+        }
+        c.rounds.push(rid);
+        self.write_consent(&c).map(|_| ())
+    }
+
+    /// Take a [`Self::grant_round_consent`] back (an all-or-none rollback): the round leaves the
+    /// worker's file; no start record changes.
+    pub fn take_back_round_consent(&self, round_id: &str) -> Result<(), String> {
+        let _serial = self.consent_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let rid = round_id.trim().to_ascii_lowercase();
+        let mut c = self.read_consent()?;
+        c.rounds.retain(|r| !r.trim().eq_ignore_ascii_case(&rid));
+        self.write_consent(&c).map(|_| ())
+    }
+
     /// Withdraw consent for a round: removed from the worker's file first (it takes effect at the
     /// worker's next job), then recorded on the start.
     pub fn revoke_consent(&self, round_id: &str, now_ms: u64) -> Result<(), String> {
@@ -861,6 +885,7 @@ pub enum CoordinatorSource {
     Settings,
     /// The env override is set but invalid: nothing is used (fail closed).
     Invalid,
+    Profile,
     None,
 }
 
@@ -871,10 +896,62 @@ pub struct CoordinatorConfig {
     pub source: CoordinatorSource,
     pub settings_url: Option<String>,
     pub note: Option<String>,
+    /// The operator's name, only for the network profile's coordinator (L8-WP02).
+    pub operator: Option<String>,
+    /// The address its signed lists must recover to, only for the profile's coordinator: a
+    /// coordinator the member typed or the env names has no published key.
+    pub operator_address: Option<String>,
+    /// Why there is no coordinator at all (the profile's reason), when there is none.
+    pub pending: Option<String>,
 }
 
-/// The URL in effect: a valid env override, else the member's setting.
+/// The URL in effect, in order: a valid env override (an invalid one fails closed), the member's
+/// setting, then the network profile's `flCoordinator` (L8-WP02, `https` only, read through
+/// `network_profile::active_fl_coordinator`).
 pub fn resolve_coordinator(fl: &FlRounds, env: Option<&str>) -> CoordinatorConfig {
+    resolve_coordinator_with(fl, env, crate::network_profile::active_fl_coordinator())
+}
+
+/// [`resolve_coordinator`] with the profile's coordinator passed in (tests pass a fixture).
+pub fn resolve_coordinator_with(
+    fl: &FlRounds,
+    env: Option<&str>,
+    profile: Result<crate::network_profile::FlCoordinator, String>,
+) -> CoordinatorConfig {
+    let c = resolve_member_or_env(fl, env);
+    if c.source != CoordinatorSource::None {
+        return c;
+    }
+    let p = match profile {
+        Ok(p) => p,
+        Err(reason) => {
+            return CoordinatorConfig {
+                pending: Some(reason),
+                ..c
+            }
+        }
+    };
+    match normalize_coordinator_url(&p.url) {
+        Ok(u) if u.starts_with("https://") => CoordinatorConfig {
+            url: Some(u),
+            source: CoordinatorSource::Profile,
+            note: Some(format!("{} (default for this network)", p.operator)),
+            operator: Some(p.operator),
+            operator_address: Some(p.operator_address),
+            ..c
+        },
+        _ => CoordinatorConfig {
+            pending: Some(
+                "this network's published coordinator is not an https URL, so it is not used"
+                    .into(),
+            ),
+            ..c
+        },
+    }
+}
+
+/// A valid env override, else the member's setting, else source `None`.
+fn resolve_member_or_env(fl: &FlRounds, env: Option<&str>) -> CoordinatorConfig {
     let settings_url = fl.coordinator_setting();
     if let Some(raw) = env.map(str::trim).filter(|s| !s.is_empty()) {
         return match normalize_coordinator_url(raw) {
@@ -883,12 +960,18 @@ pub fn resolve_coordinator(fl: &FlRounds, env: Option<&str>) -> CoordinatorConfi
                 source: CoordinatorSource::Env,
                 settings_url,
                 note: Some(format!("{COORDINATOR_ENV} overrides the setting")),
+                operator: None,
+                operator_address: None,
+                pending: None,
             },
             Err(e) => CoordinatorConfig {
                 url: None,
                 source: CoordinatorSource::Invalid,
                 settings_url,
                 note: Some(format!("{COORDINATOR_ENV} is set but invalid: {e}")),
+                operator: None,
+                operator_address: None,
+                pending: None,
             },
         };
     }
@@ -901,6 +984,9 @@ pub fn resolve_coordinator(fl: &FlRounds, env: Option<&str>) -> CoordinatorConfi
         url: settings_url.clone(),
         settings_url,
         note: None,
+        operator: None,
+        operator_address: None,
+        pending: None,
     }
 }
 
