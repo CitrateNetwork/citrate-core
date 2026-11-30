@@ -18,3 +18,7 @@ mod node_mcp_tools_deploy_tests;
 pub(crate) mod devnet;
 #[cfg(test)]
 mod devnet_tests;
+
+/// The anvil process Core starts for the devnet (L2-WP15 part 2a; RED: tests before the module).
+#[cfg(test)]
+mod devnet_process_tests;
