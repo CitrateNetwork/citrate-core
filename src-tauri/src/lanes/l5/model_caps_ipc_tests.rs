@@ -132,7 +132,7 @@ fn event_fires_after_select_and_companion() {
     let src = include_str!("../../model_catalog.rs");
     let f = &src[src.find("pub fn model_catalog_select_sync(").expect("fn")..];
     let f = &f[..f.find("\n}\n").expect("ends")];
-    let switched = f.find("select_model_planned(").expect("switch");
+    let switched = f.find("select_model_with_projector(").expect("switch");
     let emitted = f.find("CAPS_CHANGED_EVENT").expect("event");
     assert!(switched < emitted, "the event follows a successful switch");
     // Both commands are registered for the main window.
