@@ -9,7 +9,9 @@
 // against the pinned key, and the built app is never run.
 import { describe, expect, it, beforeEach, afterEach } from "vitest";
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -18,21 +20,213 @@ const repo = path.resolve(here, "..");
 const script = path.join(here, "release-local.sh");
 const conf = JSON.parse(fs.readFileSync(path.join(repo, "src-tauri/tauri.conf.json"), "utf8"));
 const LINUX = ["Citrate-Core-linux-x86_64.AppImage", "Citrate-Core-linux-x86_64.deb", "Citrate-Core-linux-aarch64.AppImage", "Citrate-Core-linux-aarch64.deb"];
+const WINDOWS_FILE = "Citrate-Core-windows-x86_64-setup.exe";
+const WINDOWS_MANIFEST = `${WINDOWS_FILE}.provenance.json`;
+const WINDOWS_ARTIFACT_ID = "123456789";
+const HEAD = spawnSync("git", ["-C", repo, "rev-parse", "HEAD"], { encoding: "utf8", env: { ...process.env, GIT_MASTER: "1" } }).stdout.trim();
+const BASH = process.platform === "win32" ? "C:\\Program Files\\Git\\bin\\bash.exe" : "bash";
+const bashPath = (p) => (process.platform === "win32" ? p.replace(/^([A-Za-z]):/, (_, drive) => `/${drive.toLowerCase()}`).replaceAll("\\", "/") : p);
 
 let dir;
 beforeEach(() => {
-  dir = fs.mkdtempSync("/tmp/core053-release-local-");
+  dir = fs.mkdtempSync(path.join(os.tmpdir(), "core053-release-local-"));
+  fs.writeFileSync(
+    path.join(dir, "bash-env"),
+    'python3() { local a; local args=(); for a in "$@"; do args+=("${a//\\/c\\//C:\\/}"); done; python "${args[@]}"; }\nexport -f python3\n',
+  );
   fs.mkdirSync(path.join(dir, "linux"));
   for (const f of LINUX) fs.writeFileSync(path.join(dir, "linux", f), "stand-in");
+  fs.mkdirSync(path.join(dir, "windows"));
+  const bytes = Buffer.from("unsigned NSIS installer");
+  fs.writeFileSync(path.join(dir, "windows", WINDOWS_FILE), bytes);
+  fs.writeFileSync(
+    path.join(dir, "windows", WINDOWS_MANIFEST),
+    `${JSON.stringify({ version: conf.version, commit: HEAD, target: "x86_64-pc-windows-msvc", filename: WINDOWS_FILE, sha256: createHash("sha256").update(bytes).digest("hex") })}\n`,
+  );
   fs.mkdirSync(path.join(dir, "Citrate Core.app"));
 });
 afterEach(() => fs.rmSync(dir, { recursive: true, force: true }));
 
 const run = (args, env = {}) => {
-  const r = spawnSync("bash", [script, "--check-args", ...args], { encoding: "utf8", env: { ...process.env, RELEASE_NOTES: "", ...env } });
+  const r = spawnSync(BASH, [bashPath(script), "--check-args", ...args], {
+    encoding: "utf8",
+    env: { ...process.env, BASH_ENV: bashPath(path.join(dir, "bash-env")), RELEASE_NOTES: "", ...env },
+  });
   return { code: r.status, out: r.stdout, err: r.stderr };
 };
-const linux = () => ["--linux-dir", path.join(dir, "linux"), "--out", path.join(dir, "out")];
+const base = () => ["--target", HEAD, "--linux-dir", path.join(dir, "linux"), "--out", path.join(dir, "out")];
+const windows = () => ["--windows-dir", path.join(dir, "windows"), "--windows-artifact-id", WINDOWS_ARTIFACT_ID];
+const linux = () => [...base(), ...windows()];
+
+const extractShellFunction = (name) => {
+  const source = fs.readFileSync(script, "utf8");
+  const start = source.indexOf(`${name}() {`);
+  const marker = `# end ${name}`;
+  expect(start, `${name} function`).toBeGreaterThan(-1);
+  if (start < 0) return "";
+  const end = source.indexOf(marker, start);
+  expect(end, `${name} end marker`).toBeGreaterThan(start);
+  return end < 0 ? "" : source.slice(start, end);
+};
+
+const runTagFunction = (name, response, ghStatus, target = HEAD, responseOnStderr = false) => {
+  const fn = extractShellFunction(name);
+  if (!fn) return { status: null, stdout: "", stderr: "" };
+  const work = fs.mkdtempSync(path.join(dir, `${name}.work-`));
+  const fixture = path.join(work, "response");
+  fs.writeFileSync(fixture, response);
+  const harness = `set -euo pipefail
+WORK=${JSON.stringify(bashPath(work))}
+REPO_SLUG=CitrateNetwork/citrate-core
+TAG=v9.9.9
+TARGET_SHA=${target}
+TAG_FIXTURE=${JSON.stringify(bashPath(fixture))}
+GH_RESPONSE_ON_STDERR=${responseOnStderr ? 1 : 0}
+die() { echo "release-local: REFUSED: $*" >&2; exit 23; }
+gh() { printf '%s\n' "$*" >> "$WORK/gh-args"; if [ "$GH_RESPONSE_ON_STDERR" -eq 1 ]; then cat "$TAG_FIXTURE" >&2; else cat "$TAG_FIXTURE"; fi; return ${ghStatus}; }
+${fn}
+${name}
+`;
+  const result = spawnSync(BASH, ["-c", harness], {
+    encoding: "utf8",
+    env: { ...process.env, BASH_ENV: bashPath(path.join(dir, "bash-env")) },
+  });
+  return Object.assign(result, { work });
+};
+
+describe("release-local.sh help", () => {
+  it("prints every current flag and a complete rehearsal invocation", () => {
+    const r = spawnSync(BASH, [bashPath(script), "--help"], { encoding: "utf8" });
+    expect(r.status, r.stderr).toBe(0);
+    const flags = ["--version", "--target", "--linux-dir", "--windows-dir", "--windows-artifact-id", "--out", "--linux-arches", "--app", "--rehearsal", "--publish", "--ack-public-windows-installer", "--publish-target", "--cleanup", "--check-args", "--select-dmg", "--policy-min", "--help"];
+    for (const flag of flags) expect(r.stdout, flag).toContain(flag);
+    const lines = r.stdout.split(/\r?\n/);
+    const start = lines.findIndex((line) => line.includes("scripts/release-local.sh --rehearsal"));
+    expect(start).toBeGreaterThan(-1);
+    const synopsis = lines.slice(start, lines.findIndex((line, index) => index > start && line.includes("A rehearsal"))).join(" ");
+    for (const flag of ["--target", "--linux-dir", "--windows-dir", "--windows-artifact-id", "--out"]) {
+      expect(synopsis, `rehearsal synopsis ${flag}`).toContain(flag);
+    }
+  });
+
+  it("keeps the active runbook rehearsal shorthand complete", () => {
+    const docs = fs.readFileSync(path.join(repo, "docs", "RELEASE.md"), "utf8");
+    const command = /\*\*Rehearsal\*\* \(no release\): `([^`]+)`/.exec(docs);
+    expect(command).not.toBeNull();
+    for (const flag of ["--target", "--linux-dir", "--windows-dir", "--windows-artifact-id", "--out"]) {
+      expect(command[1], flag).toContain(flag);
+    }
+  });
+});
+
+describe("release-local.sh GitHub tag binding", () => {
+  it("delegates tag creation to publication and verifies the exact tag only after draft readback", () => {
+    const source = fs.readFileSync(script, "utf8");
+    const githubSection = source.indexOf("# ---- 7b. publish to GitHub");
+    const preflight = source.indexOf("\nrequire_github_tag_absent\n", githubSection);
+    const draftCreate = source.indexOf('gh release create "$TAG"', preflight);
+    const draftVerify = source.indexOf("\nverify_github_draft_metadata\n", draftCreate);
+    const assetReadback = source.indexOf('gh release view "$TAG" --repo "$REPO_SLUG" --json assets', draftVerify);
+    const assetReadbackComplete = source.indexOf("the release holds every asset at its sha256", assetReadback);
+    const secondAbsence = source.indexOf("\n  require_github_tag_absent\n", assetReadbackComplete);
+    const publish = source.indexOf('gh release edit "$TAG" --repo "$REPO_SLUG" --draft=false --latest', secondAbsence);
+    const tagVerify = source.indexOf("\n  verify_github_tag_target\n", publish);
+    expect(githubSection).toBeGreaterThan(source.indexOf("# ---- 7a. publish to Spaces"));
+    expect(preflight).toBeGreaterThan(githubSection);
+    expect(preflight).toBeLessThan(draftCreate);
+    expect(draftCreate).toBeLessThan(draftVerify);
+    expect(draftVerify).toBeLessThan(assetReadback);
+    expect(assetReadback).toBeLessThan(assetReadbackComplete);
+    expect(assetReadbackComplete).toBeLessThan(secondAbsence);
+    expect(secondAbsence).toBeLessThan(publish);
+    expect(publish).toBeLessThan(tagVerify);
+    expect(source).not.toMatch(/gh api(?:[^\n]*\\\n)*[^\n]*--method POST[^\n]*(?:git\/refs|refs\/tags)/);
+    expect(source).not.toContain("create_github_lightweight_tag");
+  });
+
+  it("accepts only a 404 before creation, rejecting a stale lightweight tag and API failures", () => {
+    const absent = runTagFunction("require_github_tag_absent", "gh: Not Found (HTTP 404)\n", 1, HEAD, true);
+    expect(absent.status, absent.stderr).toBe(0);
+
+    const stale = runTagFunction("require_github_tag_absent", `HTTP/2.0 200 OK\r\n\r\n${JSON.stringify({ ref: "refs/tags/v9.9.9", object: { type: "commit", sha: HEAD } })}\n`, 0);
+    expect(stale.status).toBe(23);
+    expect(stale.stderr).toMatch(/exact remote tag refs\/tags\/v9\.9\.9 already exists/);
+
+    const failed = runTagFunction("require_github_tag_absent", "HTTP/2.0 500 Internal Server Error\r\n\r\n{}\n", 1);
+    expect(failed.status).toBe(23);
+    expect(failed.stderr).toMatch(/cannot verify.*HTTP 500/);
+  }, 15_000);
+
+  it("requires exactly one authenticated draft with the expected tag and target commit", () => {
+    const correct = runTagFunction("verify_github_draft_metadata", JSON.stringify([[{ tag_name: "v9.9.9", draft: true, target_commitish: HEAD }]]), 0);
+    expect(correct.status, correct.stderr).toBe(0);
+
+    const mismatch = runTagFunction("verify_github_draft_metadata", JSON.stringify([[{ tag_name: "v9.9.9", draft: true, target_commitish: "a".repeat(40) }]]), 0);
+    expect(mismatch.status).toBe(23);
+    expect(mismatch.stderr).toMatch(/draft target_commitish .* expected/);
+
+    const duplicate = runTagFunction("verify_github_draft_metadata", JSON.stringify([[{ tag_name: "v9.9.9", draft: true, target_commitish: HEAD }, { tag_name: "v9.9.9", draft: true, target_commitish: HEAD }]]), 0);
+    expect(duplicate.status).toBe(23);
+    expect(duplicate.stderr).toMatch(/exactly one draft.*found 2/);
+
+    const missing = runTagFunction("verify_github_draft_metadata", JSON.stringify([[]]), 0);
+    expect(missing.status).toBe(23);
+    expect(missing.stderr).toMatch(/exactly one draft.*found 0/);
+
+    const published = runTagFunction("verify_github_draft_metadata", JSON.stringify([[{ tag_name: "v9.9.9", draft: false, target_commitish: HEAD }]]), 0);
+    expect(published.status).toBe(23);
+    expect(published.stderr).toMatch(/draft state is [Ff]alse, expected true/);
+
+    const failed = runTagFunction("verify_github_draft_metadata", "{}", 1);
+    expect(failed.status).toBe(23);
+    expect(failed.stderr).toMatch(/cannot list GitHub releases to verify draft/);
+  }, 30_000);
+
+  it("accepts the publication-created lightweight commit tag only when it is bound to TARGET_SHA", () => {
+    const correct = runTagFunction("verify_github_tag_target", JSON.stringify({ ref: "refs/tags/v9.9.9", object: { type: "commit", sha: HEAD } }), 0);
+    expect(correct.status, correct.stderr).toBe(0);
+
+    const annotated = runTagFunction("verify_github_tag_target", JSON.stringify({ ref: "refs/tags/v9.9.9", object: { type: "tag", sha: "b".repeat(40) } }), 0);
+    expect(annotated.status).toBe(23);
+    expect(annotated.stderr).toMatch(/resolves to tag, expected a lightweight commit ref/);
+
+    const wrong = runTagFunction("verify_github_tag_target", JSON.stringify({ ref: "refs/tags/v9.9.9", object: { type: "commit", sha: "a".repeat(40) } }), 0);
+    expect(wrong.status).toBe(23);
+    expect(wrong.stderr).toMatch(/does not match --target/);
+
+    const failed = runTagFunction("verify_github_tag_target", "{}", 1);
+    expect(failed.status).toBe(23);
+    expect(failed.stderr).toMatch(/cannot resolve created remote tag/);
+  }, 15_000);
+
+  it("keeps rehearsals tagless and cleanup verifies both release and exact tag absence", () => {
+    const source = fs.readFileSync(script, "utf8");
+    const publish = source.indexOf('gh release edit "$TAG" --repo "$REPO_SLUG" --draft=false --latest');
+    const realOnly = source.lastIndexOf('if [ "$REHEARSAL" -eq 0 ]; then', publish);
+    const cleanup = source.indexOf('gh release delete "$TAG" --repo "$REPO_SLUG" --yes', publish);
+    const realBlock = source.slice(realOnly, cleanup);
+    expect(realBlock).toContain("verify_github_tag_target");
+    expect(realBlock).toContain("require_github_tag_absent");
+    expect(realBlock.indexOf("require_github_tag_absent")).toBeLessThan(realBlock.indexOf('gh release edit "$TAG"'));
+    expect(realBlock.indexOf('gh release edit "$TAG"')).toBeLessThan(realBlock.indexOf("verify_github_tag_target"));
+    expect(source).not.toContain("--cleanup-tag");
+    expect(source.indexOf("\n  require_github_release_absent\n", cleanup)).toBeGreaterThan(cleanup);
+    expect(source.indexOf("\n  require_github_tag_absent\n", cleanup)).toBeGreaterThan(cleanup);
+  });
+
+  it("cleanup accepts only authenticated release absence", () => {
+    const absent = runTagFunction("require_github_release_absent", JSON.stringify([[]]), 0);
+    expect(absent.status, absent.stderr).toBe(0);
+
+    const remains = runTagFunction("require_github_release_absent", JSON.stringify([[{ tag_name: "v9.9.9", draft: true, target_commitish: HEAD }]]), 0);
+    expect(remains.status).toBe(23);
+    expect(remains.stderr).toMatch(/release v9\.9\.9 still exists/);
+
+    const failed = runTagFunction("require_github_release_absent", "{}", 1);
+    expect(failed.status).toBe(23);
+    expect(failed.stderr).toMatch(/cannot list GitHub releases to verify deletion/);
+  }, 15_000);
+});
 
 describe("release-local.sh arguments (--check-args)", () => {
   it("a real release takes the app's own version and is the latest release", () => {
@@ -58,29 +252,29 @@ describe("release-local.sh arguments (--check-args)", () => {
     const r = run(["--version", conf.version, ...linux()]);
     expect(r.code, r.err).toBe(0);
     expect(r.out).toContain("Linux x86_64 aarch64");
+    expect(r.out).toContain(`Windows x86_64: ${WINDOWS_FILE} from ${HEAD}`);
   });
 
   // L0-WP23 (E14.6): Windows joins the feed only when the release names it (--windows-dir); the
   // lead decision of 2026-11-30 keeps it out until the Authenticode certificate exists (REL-5).
   it("windows_dir_check_args: --windows-dir adds windows-x86_64; without it the feed has no Windows entry", () => {
-    const off = run(["--version", conf.version, ...linux()]);
+    const off = run(["--version", conf.version, ...base()]);
     expect(off.code, off.err).toBe(0);
     expect(off.out).toContain("Windows: not in the feed");
     fs.mkdirSync(path.join(dir, "win"));
-    const missing = run(["--version", conf.version, ...linux(), "--windows-dir", path.join(dir, "win")]);
+    const missing = run(["--version", conf.version, ...base(), "--windows-dir", path.join(dir, "win"), "--windows-artifact-id", WINDOWS_ARTIFACT_ID]);
     expect(missing.code).not.toBe(0);
     expect(missing.err + missing.out).toMatch(/no .*Citrate-Core-windows-x86_64-setup\.exe/);
-    fs.writeFileSync(path.join(dir, "win", "Citrate-Core-windows-x86_64-setup.exe"), "stand-in");
-    const on = run(["--version", conf.version, ...linux(), "--windows-dir", path.join(dir, "win")]);
+    const on = run(["--version", conf.version, ...base(), ...windows()]);
     expect(on.code, on.err).toBe(0);
     expect(on.out).toContain("Windows x86_64 in the feed (windows-x86_64)");
   });
 
   it("signs, checks and ships the Windows update file with the others", () => {
     const src = fs.readFileSync(script, "utf8");
-    expect(src).toMatch(/for f in Citrate-Core\.app\.tar\.gz "\$\{SIGNED_FILES\[@\]\}"; do\n\s+rm -f "\$OUT\/\$f\.sig"/);
+    expect(src).toContain('for f in Citrate-Core.app.tar.gz "${SIGNED_FILES[@]}"; do rm -f "$OUT/$f.sig"; done');
     expect(src).toMatch(/minisign -V -q -P "\$PUBKEY" -m "\$OUT\/\$f"/);
-    expect(src).toContain('cp "$WINDOWS_DIR/$f" "$OUT/$f"');
+    expect(src).toContain('cp "$WINDOWS_SOURCE/$WINDOWS_FILE" "$OUT/$WINDOWS_FILE"');
   });
 
   const refusals = [
@@ -95,6 +289,9 @@ describe("release-local.sh arguments (--check-args)", () => {
     ["no Linux arch", () => ["--version", conf.version, "--linux-arches", "", ...linux()], /--linux-arches/],
     ["--linux-arches x86_64 with an x86_64 file missing", () => { fs.rmSync(path.join(dir, "linux", LINUX[1])); return ["--version", conf.version, "--linux-arches", "x86_64", ...linux()]; }, /no .*linux-x86_64\.deb/],
     ["no --out", () => ["--version", conf.version, "--linux-dir", path.join(dir, "linux")], /--out/],
+    ["no --windows-dir", () => ["--version", conf.version, "--target", HEAD, "--linux-dir", path.join(dir, "linux"), "--windows-artifact-id", WINDOWS_ARTIFACT_ID, "--out", path.join(dir, "out")], /--windows-dir/],
+    ["no --windows-artifact-id", () => ["--version", conf.version, "--target", HEAD, "--linux-dir", path.join(dir, "linux"), "--windows-dir", path.join(dir, "windows"), "--out", path.join(dir, "out")], /--windows-artifact-id/],
+    ["a non-numeric --windows-artifact-id", () => { const args = ["--version", conf.version, ...linux()]; args[args.indexOf("--windows-artifact-id") + 1] = "artifact-123"; return args; }, /--windows-artifact-id must be digits/],
   ];
   for (const [what, args, msg] of refusals) {
     it(`refuses ${what}`, () => {
@@ -103,6 +300,79 @@ describe("release-local.sh arguments (--check-args)", () => {
       expect(r.err).toMatch(msg);
     });
   }
+});
+
+describe("release-local.sh Windows handoff validation (--check-args)", () => {
+  const manifestPath = () => path.join(dir, "windows", WINDOWS_MANIFEST);
+  const installerPath = () => path.join(dir, "windows", WINDOWS_FILE);
+  const rewrite = (change) => {
+    const doc = JSON.parse(fs.readFileSync(manifestPath(), "utf8"));
+    change(doc);
+    fs.writeFileSync(manifestPath(), JSON.stringify(doc));
+  };
+
+  it("accepts the exact nonempty EXE and five-field manifest bound to version, full commit, target, filename, and bytes", () => {
+    const r = run(["--version", conf.version, ...linux()]);
+    expect(r.code, r.err).toBe(0);
+  });
+
+  it("validates a rehearsal handoff structurally but defers its packaged-app version until the actual ceremony", () => {
+    const before = fs.readFileSync(manifestPath(), "utf8");
+    const r = run(["--rehearsal", "--version", "0.0.53", "--app", path.join(dir, "Citrate Core.app"), ...linux()]);
+    expect(r.code, r.err).toBe(0);
+    expect(r.out).toContain("Windows manifest version validation deferred until the rehearsal app version is read");
+    expect(fs.readFileSync(manifestPath(), "utf8")).toBe(before);
+  });
+
+  it.runIf(process.platform !== "win32")("rejects symlink installer and manifest inputs", () => {
+    const realInstaller = path.join(dir, "real-installer.exe");
+    fs.renameSync(installerPath(), realInstaller);
+    fs.symlinkSync(realInstaller, installerPath());
+    const r = run(["--version", conf.version, ...linux()]);
+    expect(r.code).not.toBe(0);
+    expect(r.err).toMatch(/must not be a symlink/);
+  });
+
+  const invalid = [
+    ["missing installer", () => fs.rmSync(installerPath()), /no nonempty .*Citrate-Core-windows-x86_64-setup\.exe/],
+    ["empty installer", () => fs.writeFileSync(installerPath(), ""), /no nonempty .*Citrate-Core-windows-x86_64-setup\.exe/],
+    ["missing manifest", () => fs.rmSync(manifestPath()), /no .*\.provenance\.json/],
+    ["wrong version", () => rewrite((d) => (d.version = "9.9.9")), /manifest version 9\.9\.9, expected/],
+    ["abbreviated commit", () => rewrite((d) => (d.commit = HEAD.slice(0, 12))), /manifest commit must be a full 40-character SHA/],
+    ["wrong commit", () => rewrite((d) => (d.commit = "a".repeat(40))), /manifest commit .* expected/],
+    ["wrong target", () => rewrite((d) => (d.target = "aarch64-pc-windows-msvc")), /manifest target .* expected x86_64-pc-windows-msvc/],
+    ["wrong filename", () => rewrite((d) => (d.filename = "other.exe")), /manifest filename .* expected Citrate-Core-windows-x86_64-setup\.exe/],
+    ["wrong SHA-256", () => rewrite((d) => (d.sha256 = "0".repeat(64))), /manifest SHA-256 .* does not match/],
+    ["extra manifest field", () => rewrite((d) => (d.unreviewed = true)), /manifest fields must be exactly version, commit, target, filename, sha256/],
+  ];
+  for (const [what, breakIt, message] of invalid) {
+    it(`refuses a ${what} before leaving argument checks`, () => {
+      breakIt();
+      const r = run(["--version", conf.version, ...linux()]);
+      expect(r.code).not.toBe(0);
+      expect(r.err).toMatch(message);
+    });
+  }
+});
+
+describe("release-local.sh public Windows installer acknowledgment", () => {
+  it("requires the owner acknowledgment for every publish path", () => {
+    const r = run(["--version", conf.version, "--publish", ...linux()]);
+    expect(r.code).not.toBe(0);
+    expect(r.err).toMatch(/--ack-public-windows-installer/);
+  });
+
+  it("rejects the acknowledgment when not publishing", () => {
+    const r = run(["--version", conf.version, "--ack-public-windows-installer", ...linux()]);
+    expect(r.code).not.toBe(0);
+    expect(r.err).toMatch(/only valid with --publish/);
+  });
+
+  it("accepts an acknowledged publish argument set and states that updater URLs expose the complete installer", () => {
+    const r = run(["--version", conf.version, "--publish", "--ack-public-windows-installer", ...linux()]);
+    expect(r.code, r.err).toBe(0);
+    expect(r.out).toContain("owner acknowledged that public Windows updater URLs expose the complete NSIS installer");
+  });
 });
 
 describe("release-local.sh source", () => {
@@ -119,7 +389,7 @@ describe("release-local.sh source", () => {
     expect(src).not.toMatch(/-p skills-bundle\.tar\.gz/);
     const sed = /SKILLS_ASSET="\$\(sed -n '([^']+)' "\$ROOT\/src-tauri\/runtime-deps\.sha256"\)"/.exec(src);
     expect(sed, "SKILLS_ASSET is read from runtime-deps.sha256").not.toBeNull();
-    const r = spawnSync("sed", ["-n", sed[1], path.join(repo, "src-tauri/runtime-deps.sha256")], { encoding: "utf8" });
+    const r = spawnSync(BASH, ["-c", 'sed -n "$1" "$2"', "release-local-test", sed[1], path.join(repo, "src-tauri/runtime-deps.sha256")], { encoding: "utf8" });
     const asset = r.stdout.trim();
     expect(asset).toMatch(/^skills-bundle-[0-9a-f]{12}\.tar\.gz$/);
     const wf = fs.readFileSync(path.join(repo, ".github/workflows/release.yml"), "utf8");
@@ -155,14 +425,107 @@ describe("release-local.sh source", () => {
     expect(src).toContain('BASE_URL="https://github.com/$REPO_SLUG/releases/download/$TAG"');
     // The platform keys are the 0.5.2 feed's: darwin-aarch64, then linux-<arch> and linux-<arch>-deb per shipped arch.
     expect(src).toContain("PLATFORMS=(darwin-aarch64)");
+    expect(src).toContain('PLATFORMS+=(windows-x86_64)');
     expect(src).toContain('PLATFORMS+=("linux-$a" "linux-$a-deb")');
     expect(src).toContain('LINUX_FILES+=("Citrate-Core-linux-$a.AppImage" "Citrate-Core-linux-$a.deb")');
+  });
+
+  it("copies the validated Windows EXE once, then signs and verifies only that output path", () => {
+    const copy = 'cp "$WINDOWS_SOURCE/$WINDOWS_FILE" "$OUT/$WINDOWS_FILE"';
+    expect(src.split(copy)).toHaveLength(2);
+    const sign = 'for f in Citrate-Core.app.tar.gz "${SIGNED_FILES[@]}"; do sign_update_file "$OUT/$f"; done';
+    expect(src).toContain(sign);
+    expect(src).toContain('minisign -V -q -P "$PUBKEY" -m "$OUT/$WINDOWS_FILE"');
+    expect(src.indexOf(copy)).toBeLessThan(src.indexOf(sign));
+  });
+
+  it("authenticates the artifact and checkout before build or updater-key access", () => {
+    const checkout = at('ACTUAL_HEAD="$(GIT_MASTER=1 git -C "$ROOT" rev-parse HEAD)"');
+    const artifact = at('"repos/$REPO_SLUG/actions/artifacts/$WINDOWS_ARTIFACT_ID" > "$ARTIFACT_JSON"');
+    const run = at('"repos/$REPO_SLUG/actions/runs/$WINDOWS_RUN_ID" > "$RUN_JSON"');
+    const download = at('STORAGE_CODE="$({');
+    const key = at('[ -f "$KEY_FILE" ]');
+    const build = at("tauri build");
+    expect(src).toContain('GIT_MASTER=1 git -C "$ROOT" diff --quiet');
+    expect(src).toContain('GIT_MASTER=1 git -C "$ROOT" diff --cached --quiet');
+    expect(src).toContain('workflow path must be .github/workflows/release-windows.yml');
+    expect(src).toContain('artifact digest must be sha256:');
+    const artifactFlow = src.slice(at('ARTIFACT_JSON="$WORK/windows-artifact.json"'), at("require_github_tag_absent()"));
+    expect(artifactFlow.match(/X-GitHub-Api-Version: 2026-03-10/g)).toHaveLength(3);
+    expect(src).not.toMatch(/gh api[^\n]*(?:\\\n[^\n]*)*\s-L\b/);
+    expect(src).toContain('GITHUB_API_TOKEN="$(gh auth token)"');
+    expect(src).toContain("Authorization: Bearer %s");
+    expect(src).toContain('[ "$WINDOWS_ARCHIVE_API_CODE" = "302" ]');
+    expect(src).toContain('parsed.scheme != "https"');
+    expect(src).toContain('host.endswith(".blob.core.windows.net")');
+    expect(src).toContain('host == "results-receiver.actions.githubusercontent.com"');
+    const tokenUnset = at("unset GITHUB_API_TOKEN");
+    const storageDownload = download;
+    expect(tokenUnset).toBeLessThan(storageDownload);
+    const storageBlock = src.slice(storageDownload, at("unset WINDOWS_ARCHIVE_URL"));
+    expect(storageBlock).not.toMatch(/Authorization|GITHUB_API_TOKEN|api\.github\.com/);
+    expect(checkout).toBeLessThan(artifact);
+    expect(artifact).toBeLessThan(run);
+    expect(run).toBeLessThan(download);
+    expect(download).toBeLessThan(key);
+    expect(checkout).toBeLessThan(build);
+  });
+
+  it("uses a private authenticated snapshot and reverifies the immutable Windows bytes at each boundary", () => {
+    expect(src).toContain("umask 077");
+    expect(src).toContain('WINDOWS_SOURCE="$WORK/windows-authenticated"');
+    expect(src).toContain('cmp -s "$WINDOWS_DIR/$WINDOWS_FILE" "$WINDOWS_SOURCE/$WINDOWS_FILE"');
+    expect(src).toContain('cmp -s "$WINDOWS_DIR/$WINDOWS_MANIFEST" "$WINDOWS_SOURCE/$WINDOWS_MANIFEST"');
+    const copy = at('cp "$WINDOWS_SOURCE/$WINDOWS_FILE" "$OUT/$WINDOWS_FILE"');
+    const beforeSign = at('verify_windows_output "before updater-key access"');
+    const sign = at('for f in Citrate-Core.app.tar.gz "${SIGNED_FILES[@]}"; do sign_update_file "$OUT/$f"; done');
+    const beforeSums = at('verify_windows_ready "before checksums"');
+    const sums = at('say "6/7 SHA256SUMS"');
+    const beforePublish = at('verify_windows_ready "before publication"');
+    expect(copy).toBeLessThan(beforeSign);
+    expect(beforeSign).toBeLessThan(sign);
+    expect(sign).toBeLessThan(beforeSums);
+    expect(beforeSums).toBeLessThan(sums);
+    expect(sums).toBeLessThan(beforePublish);
+  });
+
+  it("includes Windows in feed, checksums, release assets, and Spaces sets only through the opt-in signed files", () => {
+    expect(src).toContain("PLATFORMS=(darwin-aarch64)");
+    expect(src).toContain('PLATFORMS+=(windows-x86_64)');
+    expect(src).toContain('SIGNED_FILES=("${LINUX_FILES[@]}" ${WIN_FILES[@]+"${WIN_FILES[@]}"})');
+    expect(src).toMatch(/shasum -a 256[^\n]*"\$\{SIGNED_FILES\[@\]\}"/);
+    expect(src).toContain('for f in "${SIGNED_FILES[@]}"; do ASSETS+=("$OUT/$f" "$OUT/$f.sig"); done');
+    expect(src).toContain('for f in "${SIGNED_FILES[@]}"; do UPDATER_FILES+=("$f" "$f.sig"); done');
+    expect(src).toContain('INSTALLERS=("Citrate-Core_${VERSION}_aarch64.dmg" "${SIGNED_FILES[@]}")');
+    expect(src).toContain('put_object "$UPD_PREFIX/v$VERSION/$n" "$f" public-read');
+    expect(src).toContain('put_object "$UPD_PREFIX/latest.json" "$OUT/latest.json" public-read');
+    expect(src).toContain('gh release view "$TAG" --repo "$REPO_SLUG"');
+  });
+
+  it("checks the live feed is older before real publication and retains duplicate, version-prefix, and read-back guards", () => {
+    const monotonic = at('live feed version $LIVE_VERSION is not older than release $VERSION');
+    expect(src).toContain('LIVE_FEED_URL="$CDN_PUBLIC/$UPD_PREFIX/latest.json"');
+    expect(src).toContain('LIVE_FEED_URL="https://github.com/$REPO_SLUG/releases/latest/download/latest.json"');
+    expect(src).toContain('python3 - "$LIVE_VERSION" "$VERSION"');
+    expect(monotonic).toBeLessThan(at('put_object "$UPD_PREFIX/v$VERSION/$n"'));
+    expect(monotonic).toBeLessThan(at('gh release create "$TAG"'));
+    expect(src).toContain('--prefix "$UPD_PREFIX/v$VERSION/"');
+    expect(src).toContain('a release $TAG already exists');
+    expect(src).toContain('cdn_feed "$OUT/latest.json" "$CDN_ORIGIN/$UPD_PREFIX/latest.json" "$CDN_PUBLIC/$UPD_PREFIX/latest.json"');
+    expect(src).toContain('the fallback feed is not this release\'s latest.json');
   });
 
   it("never runs the built app and keeps the key off argv", () => {
     expect(src).not.toMatch(/Contents\/MacOS\/|\bopen\s+"?\$APP|--version"?\s*$/m);
     expect(src).not.toMatch(/signer sign[^\n]*(-p|--password|-k|--private-key)\b/);
-    expect(src).toContain("export TAURI_SIGNING_PRIVATE_KEY_PASSWORD");
+    expect(src).toContain("unset TAURI_SIGNING_PRIVATE_KEY TAURI_SIGNING_PRIVATE_KEY_PASSWORD");
+    expect(src).toContain("sign_update_file()");
+    const start = src.indexOf("sign_update_file()");
+    const end = src.indexOf("\n)", start);
+    const signer = src.slice(start, end);
+    expect(signer).toMatch(/TAURI_SIGNING_PRIVATE_KEY=.*\n\s*TAURI_SIGNING_PRIVATE_KEY_PASSWORD=.*\n\s*export TAURI_SIGNING_PRIVATE_KEY TAURI_SIGNING_PRIVATE_KEY_PASSWORD\n\s*tauri signer sign/);
+    expect(signer).not.toMatch(/\brm\b|\bnode\b|\bfor\b/);
+    expect(src.match(/export TAURI_SIGNING_PRIVATE_KEY TAURI_SIGNING_PRIVATE_KEY_PASSWORD/g)).toHaveLength(1);
   });
 
   it("refuses to start a real release below the free-space floor", () => {
@@ -177,7 +540,11 @@ describe("release-local.sh source", () => {
 
 // #633 review (BerryManifold P1): the DMG is the one named for this version, never "the first".
 describe("release-local.sh --select-dmg (the DMG the build made for this version)", () => {
-  const sel = (bundle, version) => spawnSync("bash", [script, "--select-dmg", bundle, "--version", version], { encoding: "utf8" });
+  const sel = (bundle, version) =>
+    spawnSync(BASH, [bashPath(script), "--select-dmg", bundle, "--version", version], {
+      encoding: "utf8",
+      env: { ...process.env, BASH_ENV: bashPath(path.join(dir, "bash-env")) },
+    });
   const dmgDir = () => {
     const d = path.join(dir, "bundle", "dmg");
     fs.mkdirSync(d, { recursive: true });
@@ -189,7 +556,7 @@ describe("release-local.sh --select-dmg (the DMG the build made for this version
     fs.writeFileSync(path.join(d, `${conf.productName}_9.9.9_aarch64.dmg`), "new");
     const r = sel(path.join(dir, "bundle"), "9.9.9");
     expect(r.status, r.stderr).toBe(0);
-    expect(r.stdout.trim()).toBe(path.join(d, `${conf.productName}_9.9.9_aarch64.dmg`));
+    expect(path.normalize(r.stdout.trim())).toBe(path.join(d, `${conf.productName}_9.9.9_aarch64.dmg`));
   });
 
   it("refuses when an older DMG is still there (it sorts first and would ship)", () => {
@@ -237,19 +604,21 @@ describe("release-local.sh release guards (source)", () => {
     // A rehearsal of an app built from this tree (0.5.3) uses a throwaway --version, so comparing the
     // app with --version would always refuse it. The check stays; its expected value differs.
     expect(src).toContain('APP_VERSION="$VERSION"');
-    const read = at('APP_VERSION="$(plutil -extract CFBundleShortVersionString raw "$APP/Contents/Info.plist")"');
-    expect(read).toBeGreaterThan(at("rehearsal: codesigning the given app"));
-    expect(read).toBeLessThan(at('cp -R "$APP" "$WORK/$APP_NAME"'));
+    const read = at('APP_VERSION="$(plutil -extract CFBundleShortVersionString raw "$APP/Contents/Info.plist" 2>/dev/null)"');
+    expect(read).toBeLessThan(at('"repos/$REPO_SLUG/actions/artifacts/$WINDOWS_ARTIFACT_ID" > "$ARTIFACT_JSON"'));
+    expect(read).toBeLessThan(at('[ -f "$KEY_FILE" ]'));
+    expect(src.match(/APP_VERSION="\$\(plutil -extract CFBundleShortVersionString/g)).toHaveLength(1);
     expect(src).toContain('[ "$v" = "$APP_VERSION" ]');
     expect(src).not.toContain('[ "$v" = "$VERSION" ]');
     expect(src).toContain('is not version $APP_VERSION"');
   });
 
-  it("a rehearsal cleanup deletes the draft without a tag cleanup (a draft has no tag) and checks it is gone", () => {
+  it("a rehearsal cleanup deletes the draft without a tag cleanup and verifies release and tag absence", () => {
     expect(src).toContain('gh release delete "$TAG" --repo "$REPO_SLUG" --yes\n');
     expect(src).not.toContain("--cleanup-tag");
     expect(at('gh release delete "$TAG"')).toBeLessThan(at('rehearsal draft $TAG deleted'));
-    expect(src).toMatch(/gh release view "\$TAG" --repo "\$REPO_SLUG" >\/dev\/null 2>&1; then die "the rehearsal draft \$TAG is still there"/);
+    expect(src).toContain("require_github_release_absent");
+    expect(src).toContain("require_github_tag_absent");
   });
 
   it("gives the updater key only to the signing step, after the build", () => {
@@ -273,10 +642,16 @@ describe("release-local.sh release guards (source)", () => {
   it("creates the real release as a draft, verifies it, and only then makes it latest", () => {
     const create = at("--draft --latest=false \\\n    --target \"$TARGET_SHA\" --title \"Citrate Core $VERSION\"");
     const verify = at("the release holds every asset");
+    const secondAbsence = src.indexOf("require_github_tag_absent", verify);
     const flip = at("gh release edit \"$TAG\" --repo \"$REPO_SLUG\" --draft=false --latest");
-    const anon = at("releases/latest/download/latest.json");
+    const tagVerify = src.indexOf("verify_github_tag_target", flip);
+    const anon = src.indexOf("releases/latest/download/latest.json", flip);
+    expect(anon).toBeGreaterThan(flip);
     expect(create).toBeLessThan(verify);
-    expect(verify).toBeLessThan(flip);
+    expect(secondAbsence).toBeGreaterThan(verify);
+    expect(secondAbsence).toBeLessThan(flip);
+    expect(tagVerify).toBeGreaterThan(flip);
+    expect(tagVerify).toBeLessThan(anon);
     expect(flip).toBeLessThan(anon);
     expect(src.match(/--draft=false/g)).toHaveLength(1);
   });
@@ -386,22 +761,22 @@ describe("release-local.sh --policy-min", () => {
       expect(r.err).toMatch(msg);
     });
   }
-  it("signs the policy in the same key subshell as the update files, verifies it, and embeds it", () => {
+  it("signs the policy through the same isolated signer helper as the update files, verifies it, and embeds it", () => {
     const src = fs.readFileSync(script, "utf8");
-    const keyAt = src.indexOf('TAURI_SIGNING_PRIVATE_KEY="$(cat "$KEY_FILE")"');
-    const subStart = src.lastIndexOf("\n(\n", keyAt);
-    const subEnd = src.indexOf("\n)\n", keyAt);
-    const sub = src.slice(subStart, subEnd);
-    expect(sub).toContain('tauri signer sign "$OUT/update-policy.json"');
+    const signerStart = src.indexOf("sign_update_file() (");
+    const signerEnd = src.indexOf("\n)", signerStart);
+    const signer = src.slice(signerStart, signerEnd);
+    expect(src).toContain('sign_update_file "$OUT/update-policy.json"');
+    expect(signer).toContain('tauri signer sign "$file"');
     expect(src).toMatch(/minisign -V -q -P "\$PUBKEY" -m "\$OUT\/update-policy\.json"/);
     expect(src).toContain('POLICY_ARGS=(--policy "$OUT/update-policy.json")');
     expect(src).toContain('PUB_DATE="$(date -u -r "$RELEASE_TS"');
     // #698 review: node writes the policy before the key subshell, never inside it, and with the key
     // variables removed from its environment.
-    expect(sub).not.toMatch(/\bnode\b/);
+    expect(signer).not.toMatch(/\bnode\b|\brm\b/);
     const nodeAt = src.indexOf("node scripts/updater-feed.mjs policy");
     expect(nodeAt).toBeGreaterThan(0);
-    expect(nodeAt).toBeLessThan(subStart);
+    expect(nodeAt).toBeLessThan(src.indexOf('sign_update_file "$OUT/update-policy.json"'));
     const nodeCmd = src.slice(src.lastIndexOf("(cd", nodeAt), src.indexOf(">/dev/null", nodeAt));
     expect(nodeCmd).toMatch(/env -u TAURI_SIGNING_PRIVATE_KEY -u TAURI_SIGNING_PRIVATE_KEY_PASSWORD\s*\\?\s*node scripts\/updater-feed\.mjs policy/);
     expect(nodeCmd).toContain('--issued-at "$RELEASE_TS"');
@@ -418,7 +793,7 @@ describe("release-local.sh: the policy writer never sees the updater key (#698 r
     const line = src.slice(src.lastIndexOf("env -u", at), at);
     // The same env -u prefix, around a node that reports what it sees.
     const probe = `${line.replace(/\\\s*$/, "")} node -e 'process.stdout.write(JSON.stringify([!!process.env.TAURI_SIGNING_PRIVATE_KEY, !!process.env.TAURI_SIGNING_PRIVATE_KEY_PASSWORD]))'`;
-    const r = spawnSync("bash", ["-c", probe], {
+    const r = spawnSync(BASH, ["-c", probe], {
       encoding: "utf8",
       env: { ...process.env, TAURI_SIGNING_PRIVATE_KEY: "secret-key", TAURI_SIGNING_PRIVATE_KEY_PASSWORD: "secret-pass" },
     });
@@ -432,10 +807,11 @@ describe("release-local.sh: the policy writer never sees the updater key (#698 r
 // /bin/bash when it is 3.x (the release Mac's shell), else under the bash on PATH.
 describe("release-local.sh latest.json step without --policy-min (bash 3.2, set -u)", () => {
   const bash32 = (() => {
+    if (process.platform === "win32") return null;
     const r = spawnSync("/bin/bash", ["-c", "echo ${BASH_VERSINFO[0]}"], { encoding: "utf8" });
     return r.status === 0 && r.stdout.trim() === "3" ? "/bin/bash" : null;
   })();
-  const shell = bash32 ?? "bash";
+  const shell = bash32 ?? BASH;
   const src = fs.readFileSync(script, "utf8");
   const from = src.indexOf("POLICY_ARGS=()");
   const to = src.indexOf('> "$OUT/latest.json"', from) + '> "$OUT/latest.json"'.length;
@@ -449,8 +825,11 @@ describe("release-local.sh latest.json step without --policy-min (bash 3.2, set 
       path.join(work, "fragment.json"),
       JSON.stringify({ version: "0.5.4", platforms: { "darwin-aarch64": { signature: "c2ln", url: "https://example.invalid/Citrate-Core.app.tar.gz" } } }),
     );
-    const prelude = `set -euo pipefail\nROOT=${JSON.stringify(repo)}\nOUT=${JSON.stringify(out)}\nWORK=${JSON.stringify(work)}\nNOTES="Citrate Core 0.5.4"\nPUB_DATE="2026-11-15T00:00:00Z"\nPOLICY_MIN=""\n`;
-    const r = spawnSync(shell, ["-c", prelude + body], { encoding: "utf8" });
+    const prelude = `set -euo pipefail\nROOT=${JSON.stringify(bashPath(repo))}\nOUT=${JSON.stringify(bashPath(out))}\nWORK=${JSON.stringify(bashPath(work))}\nNOTES="Citrate Core 0.5.4"\nPUB_DATE="2026-11-15T00:00:00Z"\nPOLICY_MIN=""\n`;
+    const r = spawnSync(shell, ["-c", prelude + body], {
+      encoding: "utf8",
+      env: { ...process.env, BASH_ENV: bashPath(path.join(dir, "bash-env")) },
+    });
     return { ...r, feed: fs.existsSync(path.join(out, "latest.json")) ? fs.readFileSync(path.join(out, "latest.json"), "utf8") : "" };
   };
 
@@ -488,6 +867,8 @@ describe("release-local.sh latest.json step without --policy-min (bash 3.2, set 
 describe("release-local.sh --feed-check (the feed's CDN step, L0-WP22)", () => {
   const HOST = "citrate-cdn.nyc3.digitaloceanspaces.com";
   const KEY = "downloads/updater/latest.json";
+  const ORIGIN_URL = "https://origin.example.invalid/downloads/updater/latest.json";
+  const CDN_URL = "https://cdn.example.invalid/downloads/updater/latest.json";
   const setup = (mode, { origin = "new", cdn = "old" } = {}) => {
     const bin = path.join(dir, "bin");
     fs.mkdirSync(bin, { recursive: true });
@@ -500,15 +881,25 @@ describe("release-local.sh --feed-check (the feed's CDN step, L0-WP22)", () => {
       'case "$1 $2 $3" in',
       '  "account get "*) echo active ;;',
       `  "compute cdn list") [ "$mode" = authorized ] && echo "cdn-1 ${HOST}"; echo "cdn-2 other.nyc3.digitaloceanspaces.com" ;;`,
-      `  "compute cdn flush") echo "$@" >> ${JSON.stringify(path.join(dir, "flushes"))} ;;`,
+      `  "compute cdn flush") echo "$@" >> ${JSON.stringify(bashPath(path.join(dir, "flushes")))} ;;`,
       "  *) exit 2 ;;",
       "esac",
     ].join("\n") + "\n", { mode: 0o755 });
+    fs.writeFileSync(path.join(bin, "shasum"), [
+      "#!/bin/bash",
+      '[ "$1" = "-a" ] && { shift; [ "$1" = "256" ] && shift; }',
+      'python -c \'import hashlib,sys; data=open(sys.argv[1], "rb").read() if len(sys.argv) > 1 else sys.stdin.buffer.read(); print(hashlib.sha256(data).hexdigest(), sys.argv[1] if len(sys.argv) > 1 else "-")\' "$@"',
+    ].join("\n") + "\n", { mode: 0o755 });
+    fs.appendFileSync(path.join(dir, "bash-env"), [
+      'curl() { local url=""; while [ $# -gt 0 ]; do case "$1" in -*) shift ;; *) url="$1"; shift ;; esac; done;',
+      `case "$url" in ${ORIGIN_URL}) cat ${JSON.stringify(bashPath(path.join(dir, "origin.json")))} ;; ${CDN_URL}) cat ${JSON.stringify(bashPath(path.join(dir, "cdn.json")))} ;; *) return 22 ;; esac; }`,
+      "export -f curl",
+    ].join("\n") + "\n");
     fs.writeFileSync(path.join(dir, "latest.json"), '{"version":"new"}\n');
     fs.writeFileSync(path.join(dir, "origin.json"), origin === "new" ? '{"version":"new"}\n' : '{"version":"old"}\n');
     fs.writeFileSync(path.join(dir, "cdn.json"), cdn === "new" ? '{"version":"new"}\n' : '{"version":"old"}\n');
-    const args = [script, "--feed-check", path.join(dir, "latest.json"), `file://${dir}/origin.json`, `file://${dir}/cdn.json`, HOST, KEY];
-    const r = spawnSync("bash", args, { encoding: "utf8", env: { ...process.env, PATH: `${bin}:${process.env.PATH}` } });
+    const args = [bashPath(script), "--feed-check", bashPath(path.join(dir, "latest.json")), ORIGIN_URL, CDN_URL, HOST, KEY];
+    const r = spawnSync(BASH, args, { encoding: "utf8", env: { ...process.env, BASH_ENV: bashPath(path.join(dir, "bash-env")), PATH: `${bashPath(bin)}:${process.env.PATH}` } });
     const flushes = fs.existsSync(path.join(dir, "flushes")) ? fs.readFileSync(path.join(dir, "flushes"), "utf8") : "";
     return { code: r.status, out: r.stdout, err: r.stderr, flushes };
   };
@@ -517,7 +908,7 @@ describe("release-local.sh --feed-check (the feed's CDN step, L0-WP22)", () => {
     const r = setup("unauthorized");
     expect(r.code, r.err).toBe(0);
     expect(r.out).toContain("CDN not flushed (doctl unauthorized)");
-    expect(r.out).toContain(`curl -sf file://${dir}/cdn.json | shasum -a 256`);
+    expect(r.out).toContain(`curl -sf ${CDN_URL} | shasum -a 256`);
     expect(r.out).toMatch(/[0-9a-f]{64}/);
     expect(r.flushes).toBe("");
   });
@@ -525,7 +916,7 @@ describe("release-local.sh --feed-check (the feed's CDN step, L0-WP22)", () => {
   it("verifies_origin_when_not_flushed: refuses when the origin does not hold this latest.json", () => {
     const r = setup("unauthorized", { origin: "old" });
     expect(r.code).not.toBe(0);
-    expect(r.err).toContain(`the feed at file://${dir}/origin.json is not this latest.json`);
+    expect(r.err).toContain(`the feed at ${ORIGIN_URL} is not this latest.json`);
   });
 
   it("an authorized doctl with no endpoint for the bucket is not flushed either (warning, origin checked)", () => {
@@ -542,7 +933,7 @@ describe("release-local.sh --feed-check (the feed's CDN step, L0-WP22)", () => {
     fs.rmSync(path.join(dir, "flushes"));
     const stale = setup("authorized", { cdn: "old" });
     expect(stale.code).not.toBe(0);
-    expect(stale.err).toContain(`the feed at file://${dir}/cdn.json is not this latest.json`);
+    expect(stale.err).toContain(`the feed at ${CDN_URL} is not this latest.json`);
   });
 
   it("never_adds_a_query_string_to_the_feed_check (the CDN caches per URL; a cache-buster checks a different object)", () => {

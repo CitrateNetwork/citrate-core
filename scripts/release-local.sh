@@ -22,21 +22,29 @@
 # data) and runs no install test.
 #
 # Usage:
-#   scripts/release-local.sh --version <x.y.z> --linux-dir <dir> --out <dir> [--windows-dir <dir>] [--publish]
-#       --windows-dir (L0-WP23): a directory with Citrate-Core-windows-x86_64-setup.exe (the NSIS
-#       installer of release-windows.yml, renamed); it is signed with the updater key like the Linux
-#       files and the feed gains windows-x86_64. Without it the feed has no Windows entry.
+#   scripts/release-local.sh --version <x.y.z> --target <full commit SHA> --linux-dir <dir>
+#       --out <dir> [--windows-dir <dir> --windows-artifact-id <digits>]
+#       [--publish --ack-public-windows-installer]
 #       The real release. <x.y.z> must equal src-tauri/tauri.conf.json's version; the tag is v<x.y.z>.
 #       Without --publish it stops after the dist folder is built and verified. With --publish it
 #       creates the GitHub release v<x.y.z> as a draft, verifies every asset by sha256, only then
 #       publishes it as latest, and checks every feed URL anonymously.
-#   scripts/release-local.sh --rehearsal --version <x.y.z> --app <path.app> --linux-dir <dir>
-#       --out <dir> [--publish] [--cleanup]
+#   scripts/release-local.sh --rehearsal --version <x.y.z> --app <path.app>
+#       --target <full commit SHA> --linux-dir <dir> --out <dir>
+#       [--windows-dir <dir> --windows-artifact-id <digits>] [--publish] [--cleanup]
 #       A rehearsal of every step after the build with an app you give it (it is codesigned here):
 #       notarized and stapled for real, signed with the real updater key, published only as a DRAFT
 #       PRERELEASE under the tag rehearsal-<x.y.z>, which can never be "latest". --cleanup deletes
 #       that draft afterwards.
-#   --target <commit>   the commit the release points at (default HEAD); GitHub must have it.
+#   --target <full commit SHA>   the commit the release points at; GitHub must have it. The Windows
+#                       provenance manifest must name this exact 40-character SHA.
+#   --windows-dir <dir>   contains Citrate-Core-windows-x86_64-setup.exe and its adjacent
+#                       .provenance.json from release-windows.yml. Both are validated before keys.
+#   --windows-artifact-id <digits>   GitHub Actions artifact id for that handoff. An actual ceremony
+#                       authenticates its successful release-windows run and downloads its bytes.
+#   --ack-public-windows-installer   required with --publish when --windows-dir is supplied:
+#                       acknowledges that Tauri's NSIS updater payload is the complete installer
+#                       and every updater URL exposes those bytes.
 #   --linux-arches <list>   the Linux arches shipped, comma separated (default x86_64,aarch64). An arch
 #                       left out is not in latest.json, so its installs are offered no update.
 #   --policy-min <x.y.z>   0.5.4 forced update (owner 2026-11-14, docs/release/054-FORCED-UPDATE.md):
@@ -55,6 +63,10 @@
 # hosts (docs/RELEASE_LINUX.md) and copied into --linux-dir; they are signed here, so the updater key
 # never leaves the release Mac.
 set -euo pipefail
+umask 077
+# A caller may have these exported. No build, validator or utility inherits updater secrets; the
+# signer helper below repopulates them only inside one short-lived signer subprocess.
+unset TAURI_SIGNING_PRIVATE_KEY TAURI_SIGNING_PRIVATE_KEY_PASSWORD
 
 REPO_SLUG="CitrateNetwork/citrate-core"
 IDENTITY="${APPLE_SIGNING_IDENTITY:-Developer ID Application: Larry Klosowski (DDHUG44QC7)}"
@@ -62,6 +74,9 @@ NOTARY_PROFILE="${NOTARY_PROFILE:-citrate}"
 KEY_FILE="${UPDATER_KEY_FILE:-$HOME/.citrate-updater/citrate-core-v2.key}"
 KEY_ITEM="citrate-core-updater-v2"
 APP_NAME="Citrate Core.app"
+WINDOWS_FILE="Citrate-Core-windows-x86_64-setup.exe"
+WINDOWS_MANIFEST="$WINDOWS_FILE.provenance.json"
+WINDOWS_TARGET="x86_64-pc-windows-msvc"
 # The updater public key every 0.5.2 install pins (src-tauri/tauri.conf.json at tag v0.5.2). A release
 # signed with any other key is one no installed app can accept, so the tree must still carry it.
 V052_UPDATER_PUBKEY="dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDhFQzM4MkREMTA3RjA4QzUKUldURkNIOFEzWUxEanZsN096Vk1WWm9WMllUUE5GNXVUYVFYeGRQNFluRnVlVG5vWVZnV0F6eXAK"
@@ -85,6 +100,46 @@ REHEARSAL_FLOOR_GIB=3
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 die() { echo "release-local: REFUSED: $*" >&2; exit 1; }
 say() { echo "release-local: $*"; }
+show_help() {
+  cat <<'EOF'
+Usage:
+  scripts/release-local.sh --version <x.y.z> --target <full commit SHA> --linux-dir <dir>
+      --out <dir> [--windows-dir <dir> --windows-artifact-id <digits>]
+      [--linux-arches <x86_64,aarch64>] [--policy-min <x.y.z>]
+      [--publish --ack-public-windows-installer] [--publish-target <github|spaces>]
+
+  scripts/release-local.sh --rehearsal --version <x.y.z> --app <path.app>
+      --target <full commit SHA> --linux-dir <dir> --out <dir>
+      [--windows-dir <dir> --windows-artifact-id <digits>]
+      [--linux-arches <x86_64,aarch64>]
+      [--publish --ack-public-windows-installer] [--publish-target <github|spaces>] [--cleanup]
+      A rehearsal signs and notarizes the supplied app and creates only a draft prerelease.
+
+  scripts/release-local.sh --check-args <release or rehearsal arguments>
+  scripts/release-local.sh --select-dmg <bundle-dir> --version <x.y.z>
+  scripts/release-local.sh --feed-check <latest.json> <origin-url> <cdn-url> <cdn-origin-host> <key>
+  scripts/release-local.sh --help
+
+Options:
+  --version <x.y.z>                  Release or rehearsal tag version.
+  --target <full commit SHA>         Exact release commit and Windows provenance commit.
+  --linux-dir <dir>                  Staged Linux update files.
+  --windows-dir <dir>                Optional canonical Windows EXE and provenance manifest.
+  --windows-artifact-id <digits>     Required with --windows-dir; authenticated Actions artifact.
+  --out <dir>                        Empty output directory.
+  --linux-arches <list>              Comma-separated x86_64,aarch64 (default: both).
+  --app <path.app>                   App supplied for a rehearsal.
+  --rehearsal                        Run the post-build ceremony under rehearsal-<x.y.z>.
+  --publish                          Publish after all local verification.
+  --ack-public-windows-installer     Required with --publish when Windows is included.
+  --publish-target <github|spaces>   Publication target (default: github).
+  --cleanup                          Delete rehearsal publication after verification.
+  --policy-min <x.y.z>               Embed and sign a critical minimum-version policy.
+  --check-args                       Validate arguments and stop before ceremony operations.
+  --select-dmg <bundle-dir>          Select the exact versioned DMG and stop.
+  -h, --help                         Show this complete help.
+EOF
+}
 
 # The feed's CDN step (L0-WP22). Under set -e + pipefail an unauthorized doctl used to stop the
 # script at the endpoint lookup, after latest.json was already live. Now: an authorized doctl flushes
@@ -115,24 +170,26 @@ if [ "${1:-}" = "--feed-check" ]; then
   exit 0
 fi
 
-VERSION="" LINUX_DIR="" WINDOWS_DIR="" OUT="" APP="" TARGET="" SELECT_DMG="" POLICY_MIN="" REHEARSAL=0 PUBLISH=0 CLEANUP=0 CHECK_ONLY=0
+VERSION="" LINUX_DIR="" WINDOWS_DIR="" WINDOWS_ARTIFACT_ID="" OUT="" APP="" TARGET="" SELECT_DMG="" POLICY_MIN="" REHEARSAL=0 PUBLISH=0 CLEANUP=0 CHECK_ONLY=0 ACK_PUBLIC_WINDOWS=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --version) VERSION="${2:-}"; shift 2 ;;
     --linux-dir) LINUX_DIR="${2:-}"; shift 2 ;;
     --windows-dir) WINDOWS_DIR="${2:-}"; shift 2 ;;
+    --windows-artifact-id) WINDOWS_ARTIFACT_ID="${2:-}"; shift 2 ;;
     --linux-arches) LINUX_ARCHES="${2-}"; shift 2 ;;
     --out) OUT="${2:-}"; shift 2 ;;
     --app) APP="${2:-}"; shift 2 ;;
     --target) TARGET="${2:-}"; shift 2 ;;
     --rehearsal) REHEARSAL=1; shift ;;
     --publish) PUBLISH=1; shift ;;
+    --ack-public-windows-installer) ACK_PUBLIC_WINDOWS=1; shift ;;
     --publish-target) PUBLISH_TARGET="${2-}"; shift 2 ;;
     --cleanup) CLEANUP=1; shift ;;
     --check-args) CHECK_ONLY=1; shift ;;
     --select-dmg) SELECT_DMG="${2:-}"; shift 2 ;;
     --policy-min) POLICY_MIN="${2-}"; shift 2 ;;
-    -h|--help) sed -n '2,42p' "$0"; exit 0 ;;
+    -h|--help) show_help; exit 0 ;;
     *) die "unknown argument $1" ;;
   esac
 done
@@ -199,18 +256,87 @@ SHIPPED="${SHIPPED# }"
 for f in "${LINUX_FILES[@]}"; do
   [ -f "$LINUX_DIR/$f" ] || die "no $LINUX_DIR/$f"
 done
-# L0-WP23: Windows joins the feed only when the release names it. Without --windows-dir the feed has
-# no windows-x86_64 entry, so a Windows install is offered no update (honest, as an omitted Linux arch).
+[ -n "$OUT" ] || die "--out <dir>"
+[ -n "$TARGET" ] || die "--target <full 40-character commit SHA>"
+[[ "$TARGET" =~ ^[0-9a-f]{40}$ ]] || die "--target must be a full 40-character lowercase commit SHA (got '$TARGET')"
+TARGET_SHA="$TARGET"
+validate_windows_pair() {
+  local dir="$1" expected_version="$2" label="$3" error
+  [ ! -L "$dir/$WINDOWS_FILE" ] || die "$label $WINDOWS_FILE must not be a symlink"
+  [ ! -L "$dir/$WINDOWS_MANIFEST" ] || die "$label $WINDOWS_MANIFEST must not be a symlink"
+  [ -s "$dir/$WINDOWS_FILE" ] || die "no nonempty $dir/$WINDOWS_FILE"
+  [ -f "$dir/$WINDOWS_MANIFEST" ] || die "no $dir/$WINDOWS_MANIFEST"
+  error="$(python3 - "$dir/$WINDOWS_MANIFEST" "$dir/$WINDOWS_FILE" "$expected_version" "$TARGET_SHA" "$WINDOWS_TARGET" "$WINDOWS_FILE" <<'PY'
+import hashlib, json, re, sys
+
+manifest_path, installer_path, version, commit, target, filename = sys.argv[1:]
+try:
+    with open(manifest_path, encoding="utf-8") as f:
+        doc = json.load(f)
+except Exception as e:
+    print(f"Windows provenance manifest is not valid JSON: {e}")
+    raise SystemExit(1)
+fields = ["version", "commit", "target", "filename", "sha256"]
+if not isinstance(doc, dict) or set(doc) != set(fields):
+    print("Windows provenance manifest fields must be exactly version, commit, target, filename, sha256")
+    raise SystemExit(1)
+if not isinstance(doc["version"], str) or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", doc["version"]):
+    print("Windows provenance manifest version must be x.y.z")
+    raise SystemExit(1)
+if version and doc["version"] != version:
+    print(f"Windows provenance manifest version {doc['version']}, expected {version}")
+    raise SystemExit(1)
+if not isinstance(doc["commit"], str) or not re.fullmatch(r"[0-9a-f]{40}", doc["commit"]):
+    print("Windows provenance manifest commit must be a full 40-character SHA")
+    raise SystemExit(1)
+if doc["commit"] != commit:
+    print(f"Windows provenance manifest commit {doc['commit']}, expected {commit}")
+    raise SystemExit(1)
+if doc["target"] != target:
+    print(f"Windows provenance manifest target {doc['target']}, expected {target}")
+    raise SystemExit(1)
+if doc["filename"] != filename:
+    print(f"Windows provenance manifest filename {doc['filename']}, expected {filename}")
+    raise SystemExit(1)
+if not isinstance(doc["sha256"], str) or not re.fullmatch(r"[0-9a-f]{64}", doc["sha256"]):
+    print("Windows provenance manifest SHA-256 must be 64 lowercase hexadecimal characters")
+    raise SystemExit(1)
+with open(installer_path, "rb") as f:
+    digest = hashlib.sha256()
+    for chunk in iter(lambda: f.read(1024 * 1024), b""):
+        digest.update(chunk)
+    actual = digest.hexdigest()
+if doc["sha256"] != actual:
+    print(f"Windows provenance manifest SHA-256 {doc['sha256']} does not match local bytes {actual}")
+    raise SystemExit(1)
+PY
+)" || die "$error"
+}
+# L0-WP23: Windows joins the feed only when the release names it. The #777 artifact identity and
+# provenance checks apply to that opt-in handoff; a release without it honestly omits Windows.
 WIN_FILES=()
 if [ -n "$WINDOWS_DIR" ]; then
   [ -d "$WINDOWS_DIR" ] || die "--windows-dir $WINDOWS_DIR is not a directory"
-  WIN_FILES=(Citrate-Core-windows-x86_64-setup.exe)
-  [ -f "$WINDOWS_DIR/${WIN_FILES[0]}" ] || die "no $WINDOWS_DIR/${WIN_FILES[0]}"
+  [ -n "$WINDOWS_ARTIFACT_ID" ] || die "--windows-artifact-id <digits> is required with --windows-dir"
+  [[ "$WINDOWS_ARTIFACT_ID" =~ ^[0-9]+$ ]] || die "--windows-artifact-id must be digits (got '$WINDOWS_ARTIFACT_ID')"
+  WIN_FILES=("$WINDOWS_FILE")
   PLATFORMS+=(windows-x86_64)
+  WINDOWS_CHECK_VERSION="$VERSION"
+  [ "$REHEARSAL" -eq 0 ] || WINDOWS_CHECK_VERSION=""
+  validate_windows_pair "$WINDOWS_DIR" "$WINDOWS_CHECK_VERSION" "supplied Windows handoff"
+else
+  [ -z "$WINDOWS_ARTIFACT_ID" ] || die "--windows-artifact-id is only valid with --windows-dir"
+fi
+# A Tauri v2 NSIS updater payload is the complete installer. Publishing its feed entry therefore
+# makes the installer public even when a separately staged installer object remains private.
+if [ "$ACK_PUBLIC_WINDOWS" -eq 1 ] && { [ "$PUBLISH" -eq 0 ] || [ -z "$WINDOWS_DIR" ]; }; then
+  die "--ack-public-windows-installer is only valid with --publish and --windows-dir"
+fi
+if [ "$PUBLISH" -eq 1 ] && [ -n "$WINDOWS_DIR" ] && [ "$ACK_PUBLIC_WINDOWS" -eq 0 ]; then
+  die "--publish with --windows-dir requires --ack-public-windows-installer because public Windows updater URLs expose the complete NSIS installer"
 fi
 # Every update file signed and shipped beside the macOS tarball (bash-3.2 safe for an empty WIN_FILES).
 SIGNED_FILES=("${LINUX_FILES[@]}" ${WIN_FILES[@]+"${WIN_FILES[@]}"})
-[ -n "$OUT" ] || die "--out <dir>"
 # 0.5.4: the forced update. The minimum is a version this very release offers (or older), so no
 # install is gated with nothing to update to, and the notes carry [critical] for 0.5.3 and older.
 if [ -n "$POLICY_MIN" ]; then
@@ -224,6 +350,11 @@ if [ -n "$POLICY_MIN" ]; then
 fi
 if [ "$CHECK_ONLY" -eq 1 ]; then
   if [ -n "$POLICY_MIN" ]; then say "update policy: minimum $POLICY_MIN, signed with the updater key at release time, embedded in latest.json"; fi
+  if [ -n "$WINDOWS_DIR" ]; then
+    say "Windows x86_64: $WINDOWS_FILE from $TARGET_SHA (provenance and SHA-256 verified)"
+    if [ "$REHEARSAL" -eq 1 ]; then say "Windows manifest version validation deferred until the rehearsal app version is read"; fi
+  fi
+  if [ "$ACK_PUBLIC_WINDOWS" -eq 1 ]; then say "owner acknowledged that public Windows updater URLs expose the complete NSIS installer"; fi
   say "arguments OK (tag $TAG, $([ "$REHEARSAL" -eq 1 ] && echo 'draft prerelease' || echo 'latest release'))"
   if [ "$PUBLISH_TARGET" = "spaces" ]; then
     say "publish target spaces: updater files public-read under s3://$CDN_BUCKET/$UPD_PREFIX/, installers and SHA256SUMS private under s3://$CDN_BUCKET/$INST_PREFIX/; no GitHub release"
@@ -243,6 +374,209 @@ fi
 [ "$(uname -s)" = "Darwin" ] || die "run this on the release Mac"
 FREE_GIB=$(df -g "$HOME" | tail -1 | awk '{print $4}')
 [ "$FREE_GIB" -ge "$FLOOR" ] || die "${FREE_GIB} GiB free; this needs at least ${FLOOR} GiB"
+
+# The ceremony is for this exact reviewed checkout. Untracked staging is allowed, but no tracked
+# byte may differ from TARGET_SHA; both checks precede build, network artifact use and key access.
+ACTUAL_HEAD="$(GIT_MASTER=1 git -C "$ROOT" rev-parse HEAD)"
+[ "$ACTUAL_HEAD" = "$TARGET_SHA" ] || die "checkout HEAD $ACTUAL_HEAD is not --target $TARGET_SHA"
+GIT_MASTER=1 git -C "$ROOT" diff --quiet || die "checkout has tracked unstaged changes"
+GIT_MASTER=1 git -C "$ROOT" diff --cached --quiet || die "checkout has tracked staged changes"
+
+if [ "$REHEARSAL" -eq 1 ]; then
+  [ -d "$APP" ] || die "no app at $APP"
+  APP_VERSION="$(plutil -extract CFBundleShortVersionString raw "$APP/Contents/Info.plist" 2>/dev/null)" ||
+    die "no CFBundleShortVersionString in $APP"
+else
+  APP_VERSION="$VERSION"
+fi
+if [ -n "$WINDOWS_DIR" ]; then
+  validate_windows_pair "$WINDOWS_DIR" "$APP_VERSION" "supplied Windows handoff"
+fi
+
+[ ! -L "$OUT" ] || die "--out $OUT must not be a symlink"
+mkdir -p "$OUT"
+[ -z "$(ls -A "$OUT")" ] || die "--out $OUT is not empty"
+OUT="$(cd "$OUT" && pwd)"
+chmod 700 "$OUT"
+WORK="$OUT/.work"
+mkdir -p "$WORK"
+chmod 700 "$WORK"
+
+gh auth status >/dev/null 2>&1 || die "gh is not signed in"
+if [ -n "$WINDOWS_DIR" ]; then
+ARTIFACT_JSON="$WORK/windows-artifact.json"
+RUN_JSON="$WORK/windows-run.json"
+ARTIFACT_ZIP="$WORK/windows-artifact.zip"
+gh api -H 'Accept: application/vnd.github+json' -H 'X-GitHub-Api-Version: 2026-03-10' \
+  "repos/$REPO_SLUG/actions/artifacts/$WINDOWS_ARTIFACT_ID" > "$ARTIFACT_JSON" ||
+  die "cannot read GitHub Actions artifact $WINDOWS_ARTIFACT_ID"
+python3 - "$ARTIFACT_JSON" "$WINDOWS_ARTIFACT_ID" "$TARGET_SHA" "$WORK/windows-artifact-fields" <<'PY' ||
+import json, re, sys
+doc = json.load(open(sys.argv[1]))
+artifact_id, target, out = int(sys.argv[2]), sys.argv[3], sys.argv[4]
+if doc.get("id") != artifact_id:
+    raise SystemExit(f"artifact id {doc.get('id')}, expected {artifact_id}")
+name = doc.get("name")
+if not isinstance(name, str) or not re.fullmatch(r"citrate-core-windows-x64-[A-Za-z0-9._-]+", name):
+    raise SystemExit(f"artifact name {name!r} does not match citrate-core-windows-x64-<label>")
+if doc.get("expired") is not False:
+    raise SystemExit("artifact is expired or expiry state is missing")
+digest = doc.get("digest")
+if not isinstance(digest, str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
+    raise SystemExit("artifact digest must be sha256:<64 lowercase hexadecimal characters>")
+workflow_run = doc.get("workflow_run")
+if not isinstance(workflow_run, dict) or not isinstance(workflow_run.get("id"), int):
+    raise SystemExit("artifact has no workflow run identity")
+if workflow_run.get("head_sha") != target:
+    raise SystemExit(f"artifact workflow head_sha {workflow_run.get('head_sha')}, expected {target}")
+with open(out, "w", encoding="ascii") as f:
+    f.write(f"{workflow_run['id']}\n{digest[7:]}\n{name}\n")
+PY
+  die "GitHub Actions artifact $WINDOWS_ARTIFACT_ID failed metadata validation"
+WINDOWS_RUN_ID="$(sed -n '1p' "$WORK/windows-artifact-fields")"
+WINDOWS_ARCHIVE_SHA="$(sed -n '2p' "$WORK/windows-artifact-fields")"
+WINDOWS_ARTIFACT_NAME="$(sed -n '3p' "$WORK/windows-artifact-fields")"
+gh api -H 'Accept: application/vnd.github+json' -H 'X-GitHub-Api-Version: 2026-03-10' \
+  "repos/$REPO_SLUG/actions/runs/$WINDOWS_RUN_ID" > "$RUN_JSON" ||
+  die "cannot read GitHub Actions run $WINDOWS_RUN_ID"
+python3 - "$RUN_JSON" "$WINDOWS_RUN_ID" "$TARGET_SHA" "$REPO_SLUG" <<'PY' ||
+import json, sys
+doc = json.load(open(sys.argv[1]))
+run_id, target, repo = int(sys.argv[2]), sys.argv[3], sys.argv[4]
+if doc.get("id") != run_id:
+    raise SystemExit(f"run id {doc.get('id')}, expected {run_id}")
+if (doc.get("repository") or {}).get("full_name") != repo:
+    raise SystemExit(f"run repository must be {repo}")
+if doc.get("path") != ".github/workflows/release-windows.yml":
+    raise SystemExit("workflow path must be .github/workflows/release-windows.yml")
+if doc.get("status") != "completed" or doc.get("conclusion") != "success":
+    raise SystemExit("workflow run must be completed successfully")
+if doc.get("head_sha") != target:
+    raise SystemExit(f"workflow run head_sha {doc.get('head_sha')}, expected {target}")
+PY
+  die "GitHub Actions run $WINDOWS_RUN_ID failed identity validation"
+WINDOWS_ARCHIVE_HEADERS="$WORK/windows-artifact-archive.headers"
+GITHUB_API_TOKEN="$(gh auth token)" || die "cannot read the authenticated GitHub token"
+case "$GITHUB_API_TOKEN" in
+  ""|*[!A-Za-z0-9_]*)
+    unset GITHUB_API_TOKEN
+    die "authenticated GitHub token contains unsafe curl-config characters" ;;
+esac
+WINDOWS_ARCHIVE_API_CODE=""
+if ! WINDOWS_ARCHIVE_API_CODE="$({
+  printf 'url = "https://api.github.com/repos/%s/actions/artifacts/%s/zip"\n' "$REPO_SLUG" "$WINDOWS_ARTIFACT_ID"
+  printf 'header = "Accept: application/vnd.github+json"\n'
+  printf 'header = "X-GitHub-Api-Version: 2026-03-10"\n'
+  printf 'header = "Authorization: Bearer %s"\n' "$GITHUB_API_TOKEN"
+} | curl --config - --proto '=https' --tlsv1.2 --fail --silent --show-error \
+  --max-redirs 0 --dump-header "$WINDOWS_ARCHIVE_HEADERS" --output /dev/null \
+  --write-out '%{http_code}')"; then
+  unset GITHUB_API_TOKEN
+  die "cannot request GitHub Actions artifact $WINDOWS_ARTIFACT_ID archive redirect"
+fi
+unset GITHUB_API_TOKEN
+[ "$WINDOWS_ARCHIVE_API_CODE" = "302" ] ||
+  die "GitHub Actions artifact archive endpoint answered $WINDOWS_ARCHIVE_API_CODE, expected 302"
+WINDOWS_ARCHIVE_URL="$(python3 - "$WINDOWS_ARCHIVE_HEADERS" <<'PY'
+import sys
+from urllib.parse import urlsplit
+
+lines = open(sys.argv[1], "rb").read().splitlines()
+locations = []
+for line in lines:
+    if line.lower().startswith(b"location:"):
+        locations.append(line.split(b":", 1)[1].strip().decode("ascii", "strict"))
+if len(locations) != 1:
+    raise SystemExit(f"archive response must contain exactly one Location header, found {len(locations)}")
+url = locations[0]
+if any(ord(c) < 0x20 or ord(c) == 0x7f for c in url) or '"' in url or "\\" in url:
+    raise SystemExit("archive Location contains unsafe characters")
+parsed = urlsplit(url)
+host = (parsed.hostname or "").lower()
+try:
+    port = parsed.port
+except ValueError as error:
+    raise SystemExit(f"archive Location has an invalid port: {error}")
+if parsed.scheme != "https":
+    raise SystemExit("archive Location must use HTTPS")
+if parsed.username is not None or parsed.password is not None:
+    raise SystemExit("archive Location must not contain credentials")
+if parsed.fragment:
+    raise SystemExit("archive Location must not contain a fragment")
+if port not in (None, 443):
+    raise SystemExit("archive Location must use the default HTTPS port")
+if not parsed.path or not parsed.path.startswith("/"):
+    raise SystemExit("archive Location must contain an absolute path")
+if not (host.endswith(".blob.core.windows.net") or host == "results-receiver.actions.githubusercontent.com"):
+    raise SystemExit(f"archive Location host {host!r} is not an approved GitHub Actions storage host")
+print(url)
+PY
+)" || die "GitHub Actions artifact archive redirect is unsafe"
+STORAGE_CODE=""
+if ! STORAGE_CODE="$({
+  printf 'url = "%s"\n' "$WINDOWS_ARCHIVE_URL"
+} | curl --config - --proto '=https' --tlsv1.2 --fail --silent --show-error \
+  --max-redirs 0 --output "$ARTIFACT_ZIP" --write-out '%{http_code}')"; then
+  unset WINDOWS_ARCHIVE_URL
+  rm -f "$ARTIFACT_ZIP"
+  die "cannot download GitHub Actions artifact $WINDOWS_ARTIFACT_ID from approved storage"
+fi
+unset WINDOWS_ARCHIVE_URL
+[ "$STORAGE_CODE" = "200" ] || {
+  rm -f "$ARTIFACT_ZIP"
+  die "GitHub Actions artifact storage answered $STORAGE_CODE, expected 200"
+}
+python3 - "$ARTIFACT_ZIP" "$WINDOWS_ARCHIVE_SHA" <<'PY' ||
+import hashlib, sys
+digest = hashlib.sha256()
+with open(sys.argv[1], "rb") as f:
+    for chunk in iter(lambda: f.read(1024 * 1024), b""):
+        digest.update(chunk)
+if digest.hexdigest() != sys.argv[2]:
+    raise SystemExit(f"downloaded artifact digest sha256:{digest.hexdigest()}, expected sha256:{sys.argv[2]}")
+PY
+  die "downloaded artifact does not match its API-reported sha256 digest"
+
+WINDOWS_SOURCE="$WORK/windows-authenticated"
+mkdir -p "$WINDOWS_SOURCE"
+chmod 700 "$WINDOWS_SOURCE"
+python3 - "$ARTIFACT_ZIP" "$WINDOWS_SOURCE" "$WINDOWS_FILE" "$WINDOWS_MANIFEST" <<'PY' ||
+import os, stat, sys, zipfile
+archive, out, installer, manifest = sys.argv[1:]
+want = {installer, manifest}
+with zipfile.ZipFile(archive) as z:
+    entries = [i for i in z.infolist() if not i.is_dir()]
+    names = [i.filename for i in entries]
+    if len(entries) != 2 or set(names) != want or len(set(names)) != 2:
+        raise SystemExit(f"artifact must contain exactly {sorted(want)}, found {sorted(names)}")
+    for info in entries:
+        mode = info.external_attr >> 16
+        if stat.S_ISLNK(mode):
+            raise SystemExit(f"artifact member {info.filename} must not be a symlink")
+        target = os.path.join(out, info.filename)
+        with z.open(info) as src, open(target, "xb") as dst:
+            while True:
+                chunk = src.read(1024 * 1024)
+                if not chunk:
+                    break
+                dst.write(chunk)
+        os.chmod(target, 0o600)
+PY
+  die "GitHub Actions artifact $WINDOWS_ARTIFACT_ID is not the exact Windows handoff"
+[ ! -L "$WINDOWS_SOURCE/$WINDOWS_FILE" ] || die "authenticated $WINDOWS_FILE must not be a symlink"
+[ ! -L "$WINDOWS_SOURCE/$WINDOWS_MANIFEST" ] || die "authenticated $WINDOWS_MANIFEST must not be a symlink"
+validate_windows_pair "$WINDOWS_SOURCE" "$APP_VERSION" "authenticated Windows handoff"
+cmp -s "$WINDOWS_DIR/$WINDOWS_FILE" "$WINDOWS_SOURCE/$WINDOWS_FILE" ||
+  die "supplied Windows installer differs from authenticated artifact $WINDOWS_ARTIFACT_ID"
+cmp -s "$WINDOWS_DIR/$WINDOWS_MANIFEST" "$WINDOWS_SOURCE/$WINDOWS_MANIFEST" ||
+  die "supplied Windows manifest differs from authenticated artifact $WINDOWS_ARTIFACT_ID"
+WINDOWS_EXPECTED_SHA="$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["sha256"])' "$WINDOWS_SOURCE/$WINDOWS_MANIFEST")"
+chmod 500 "$WINDOWS_SOURCE"
+chmod 400 "$WINDOWS_SOURCE/$WINDOWS_FILE" "$WINDOWS_SOURCE/$WINDOWS_MANIFEST"
+say "authenticated Windows artifact $WINDOWS_ARTIFACT_ID ($WINDOWS_ARTIFACT_NAME) from successful run $WINDOWS_RUN_ID"
+fi
+
+# No updater key or passphrase is touched until the checkout and downloaded handoff are bound.
 security find-identity -v -p codesigning | grep -qF "\"$IDENTITY\"" || die "signing identity not in the keychain: $IDENTITY"
 xcrun notarytool history --keychain-profile "$NOTARY_PROFILE" >/dev/null 2>&1 || die "notarytool profile '$NOTARY_PROFILE' does not work"
 CONF_PUBKEY="$(python3 -c "import json;print(json.load(open('$ROOT/src-tauri/tauri.conf.json'))['plugins']['updater']['pubkey'])")"
@@ -250,7 +584,6 @@ CONF_PUBKEY="$(python3 -c "import json;print(json.load(open('$ROOT/src-tauri/tau
 [ -f "$KEY_FILE" ] || die "no updater key at $KEY_FILE"
 security find-generic-password -s "$KEY_ITEM" -a citrate-updater >/dev/null 2>&1 || die "no updater key passphrase in the keychain ($KEY_ITEM)"
 command -v minisign >/dev/null || die "minisign is needed to verify each signature against the pinned key (brew install minisign)"
-gh auth status >/dev/null 2>&1 || die "gh is not signed in"
 # One aws call with the Spaces key in its environment only.
 s3() {
   (
@@ -270,18 +603,31 @@ if [ "$PUBLISH_TARGET" = "spaces" ]; then
   n="$(s3 s3api list-objects-v2 --bucket "$CDN_BUCKET" --prefix "$UPD_PREFIX/v$VERSION/" --query 'length(Contents || `[]`)' --output text)"
   [ "$n" = "0" ] || die "s3://$CDN_BUCKET/$UPD_PREFIX/v$VERSION/ already holds objects"
 elif gh release view "$TAG" --repo "$REPO_SLUG" >/dev/null 2>&1; then die "a release $TAG already exists"; fi
-# The release points at a commit GitHub has (the pushed release commit); checked before any signing.
-TARGET_SHA="$(git -C "$ROOT" rev-parse "${TARGET:-HEAD}")"
+# The release points at the same full commit SHA already bound to the authenticated Windows handoff.
 gh api "repos/$REPO_SLUG/commits/$TARGET_SHA" >/dev/null 2>&1 ||
   die "GitHub has no commit $TARGET_SHA; push the release commit first (or pass --target <a pushed commit>)"
-mkdir -p "$OUT"
-[ -z "$(ls -A "$OUT")" ] || die "--out $OUT is not empty"
-OUT="$(cd "$OUT" && pwd)"
-WORK="$OUT/.work"
-mkdir -p "$WORK"
 
 tauri() { (cd "$ROOT" && npx --no-install tauri "$@"); }
 tauri --version >/dev/null 2>&1 || die "the Tauri CLI is not installed here (npm ci in $ROOT)"
+
+file_sha256() {
+  python3 - "$1" <<'PY'
+import hashlib, sys
+digest = hashlib.sha256()
+with open(sys.argv[1], "rb") as f:
+    for chunk in iter(lambda: f.read(1024 * 1024), b""):
+        digest.update(chunk)
+print(digest.hexdigest())
+PY
+}
+verify_windows_output() {
+  local boundary="$1" actual
+  [ -n "$WINDOWS_DIR" ] || return 0
+  [ ! -L "$OUT/$WINDOWS_FILE" ] || die "$WINDOWS_FILE became a symlink $boundary"
+  [ -f "$OUT/$WINDOWS_FILE" ] || die "$WINDOWS_FILE is missing $boundary"
+  actual="$(file_sha256 "$OUT/$WINDOWS_FILE")"
+  [ "$actual" = "$WINDOWS_EXPECTED_SHA" ] || die "$WINDOWS_FILE changed $boundary ($actual, expected $WINDOWS_EXPECTED_SHA)"
+}
 
 # The version an app bundle carries (reads its Info.plist; the app is never run).
 check_app_version() {
@@ -302,8 +648,6 @@ check_dmg_version() {
 
 # ---- 1. build (real) or the given app (rehearsal) -----------------------------------------------
 if [ "$REHEARSAL" -eq 0 ]; then
-  # The app must be the release version.
-  APP_VERSION="$VERSION"
   say "1/7 staging the reviewed third-party skills from the pinned runtime-deps asset"
   # 0.5.4 (release gate): skills-bundle/ is gitignored and only release.yml staged it, so a Mac build
   # could ship no third-party skills, or a stale set. Staged here as release.yml and RELEASE_LINUX.md
@@ -346,10 +690,8 @@ if [ "$REHEARSAL" -eq 0 ]; then
 else
   say "1/7 rehearsal: codesigning the given app and making its DMG"
   [ -d "$APP" ] || die "no app at $APP"
-  # A rehearsal is tagged with a throwaway version, so the app (often built from this tree) carries
-  # its own; the signed copy and the app inside the DMG must both be that version.
-  APP_VERSION="$(plutil -extract CFBundleShortVersionString raw "$APP/Contents/Info.plist")" ||
-    die "no CFBundleShortVersionString in $APP"
+  # APP_VERSION was read before artifact authentication and key access. A rehearsal tag is a
+  # throwaway version; the app and Windows handoff both carry the packaged app's real version.
   say "1/7 the rehearsal app is version $APP_VERSION (tagged $TAG)"
   cp -R "$APP" "$WORK/$APP_NAME"
   APP="$WORK/$APP_NAME"
@@ -383,13 +725,32 @@ cp "$WORK/app.dmg" "$OUT/Citrate-Core_${VERSION}_aarch64.dmg"
 # The update tarball is made from the STAPLED app (tauri build's own tarball predates the staple).
 COPYFILE_DISABLE=1 tar -C "$(dirname "$APP")" -czf "$OUT/Citrate-Core.app.tar.gz" "$APP_NAME"
 for f in "${LINUX_FILES[@]}"; do cp "$LINUX_DIR/$f" "$OUT/$f"; done
-for f in ${WIN_FILES[@]+"${WIN_FILES[@]}"}; do cp "$WINDOWS_DIR/$f" "$OUT/$f"; done
+if [ -n "$WINDOWS_DIR" ]; then
+  cp "$WINDOWS_SOURCE/$WINDOWS_FILE" "$OUT/$WINDOWS_FILE"
+  chmod 600 "$OUT/$WINDOWS_FILE"
+fi
 
 # ---- 4. sign the update files with the v2 updater key, and verify against the pinned key --------
 say "4/7 signing the update files (tauri signer sign) and verifying each against the pinned key"
 # One release time: the feed's pub_date and the update policy's issuedAt.
 RELEASE_TS="$(date -u +%s)"
 PUBKEY="$(python3 -c "import base64,sys;print(base64.b64decode(sys.argv[1]).decode().strip().splitlines()[-1])" "$V052_UPDATER_PUBKEY")"
+verify_windows_ready() {
+  local boundary="$1"
+  [ -n "$WINDOWS_DIR" ] || return 0
+  verify_windows_output "$boundary"
+  [ -f "$OUT/$WINDOWS_FILE.sig" ] || die "$WINDOWS_FILE.sig is missing $boundary"
+  base64 -d < "$OUT/$WINDOWS_FILE.sig" > "$WORK/$WINDOWS_FILE.recheck.minisig"
+  minisign -V -q -P "$PUBKEY" -m "$OUT/$WINDOWS_FILE" -x "$WORK/$WINDOWS_FILE.recheck.minisig" ||
+    die "$WINDOWS_FILE.sig does not verify $boundary"
+}
+sign_update_file() (
+  local file="$1"
+  TAURI_SIGNING_PRIVATE_KEY="$(cat "$KEY_FILE")"
+  TAURI_SIGNING_PRIVATE_KEY_PASSWORD="$(security find-generic-password -s "$KEY_ITEM" -a citrate-updater -w)"
+  export TAURI_SIGNING_PRIVATE_KEY TAURI_SIGNING_PRIVATE_KEY_PASSWORD
+  tauri signer sign "$file" >/dev/null
+)
 # 0.5.4: the policy file is written BEFORE the key subshell (#698 review), with the key variables
 # removed from node's environment even if the caller's shell had them, so node never sees the key.
 if [ -n "$POLICY_MIN" ]; then
@@ -399,22 +760,13 @@ if [ -n "$POLICY_MIN" ]; then
     --reason "Citrate Core $POLICY_MIN or later is required" --out "$OUT/update-policy.json") >/dev/null
   [ -f "$OUT/update-policy.json" ] || die "updater-feed.mjs wrote no update-policy.json"
 fi
-(
-  # The updater key, for this subshell only (never on argv, never in the build's environment).
-  TAURI_SIGNING_PRIVATE_KEY="$(cat "$KEY_FILE")"
-  TAURI_SIGNING_PRIVATE_KEY_PASSWORD="$(security find-generic-password -s "$KEY_ITEM" -a citrate-updater -w)"
-  export TAURI_SIGNING_PRIVATE_KEY
-  export TAURI_SIGNING_PRIVATE_KEY_PASSWORD
-  for f in Citrate-Core.app.tar.gz "${SIGNED_FILES[@]}"; do
-    rm -f "$OUT/$f.sig"
-    tauri signer sign "$OUT/$f" >/dev/null
-  done
-  # 0.5.4: the update policy (written above, outside this subshell), signed the same way with the
-  # same key (owner 2026-11-14). Only `tauri signer sign` sees the key.
-  if [ -n "$POLICY_MIN" ]; then
-    tauri signer sign "$OUT/update-policy.json" >/dev/null
-  fi
-)
+# Remove stale outputs before any secret-bearing process. Each signer invocation gets its own
+# short-lived subshell; no rm, loop, node process or other external utility inherits the key.
+for f in Citrate-Core.app.tar.gz "${SIGNED_FILES[@]}"; do rm -f "$OUT/$f.sig"; done
+if [ -n "$POLICY_MIN" ]; then rm -f "$OUT/update-policy.json.sig"; fi
+verify_windows_output "before updater-key access"
+for f in Citrate-Core.app.tar.gz "${SIGNED_FILES[@]}"; do sign_update_file "$OUT/$f"; done
+if [ -n "$POLICY_MIN" ]; then sign_update_file "$OUT/update-policy.json"; fi
 if [ -n "$POLICY_MIN" ]; then
   [ -f "$OUT/update-policy.json.sig" ] || die "tauri signer wrote no update-policy.json.sig"
   base64 -d < "$OUT/update-policy.json.sig" > "$WORK/update-policy.minisig"
@@ -469,6 +821,7 @@ PY
 fi
 
 # ---- 6. checksums ----------------------------------------------------------------------------
+verify_windows_ready "before checksums"
 say "6/7 SHA256SUMS"
 (cd "$OUT" && shasum -a 256 Citrate-Core_"${VERSION}"_aarch64.dmg Citrate-Core.app.tar.gz "${SIGNED_FILES[@]}" latest.json > SHA256SUMS)
 if [ "$PUBLISH_TARGET" = "spaces" ]; then
@@ -483,6 +836,27 @@ say "dist ready in $OUT (${#ASSETS[@]} assets)"
 if [ "$PUBLISH" -eq 0 ]; then
   say "stopped before publishing (pass --publish to create the release)"
   exit 0
+fi
+
+# A real release may only advance the live feed. This runs after the local dist is complete but
+# before the first upload or draft release creation; rehearsals use isolated tags/prefixes instead.
+if [ "$REHEARSAL" -eq 0 ]; then
+  if [ "$PUBLISH_TARGET" = "spaces" ]; then
+    LIVE_FEED_URL="$CDN_PUBLIC/$UPD_PREFIX/latest.json"
+  else
+    LIVE_FEED_URL="https://github.com/$REPO_SLUG/releases/latest/download/latest.json"
+  fi
+  LIVE_CODE="$(curl -s -o "$WORK/live-feed.json" -w '%{http_code}' -L "$LIVE_FEED_URL")"
+  [ "$LIVE_CODE" = "200" ] || die "live feed $LIVE_FEED_URL answers $LIVE_CODE; refusing to publish without a monotonicity check"
+  LIVE_VERSION="$(python3 -c "import json;print(json.load(open('$WORK/live-feed.json')).get('version',''))")"
+  [[ "$LIVE_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "live feed $LIVE_FEED_URL has invalid version '$LIVE_VERSION'"
+  python3 - "$LIVE_VERSION" "$VERSION" <<'PY' ||
+import sys
+old, new = (tuple(map(int, value.split("."))) for value in sys.argv[1:])
+raise SystemExit(0 if new > old else 1)
+PY
+    die "live feed version $LIVE_VERSION is not older than release $VERSION"
+  say "live feed monotonicity: $LIVE_VERSION -> $VERSION"
 fi
 
 # ---- 7a. publish to Spaces (private release) --------------------------------------------------
@@ -513,6 +887,7 @@ sys.exit(0 if len(pub) == 1 and pub[0]["Permission"] == "READ" else 1)'
   for f in "${SIGNED_FILES[@]}"; do UPDATER_FILES+=("$f" "$f.sig"); done
   INSTALLERS=("Citrate-Core_${VERSION}_aarch64.dmg" "${SIGNED_FILES[@]}")
 
+  verify_windows_ready "before publication"
   say "7/7 uploading the updater files public-read to s3://$CDN_BUCKET/$UPD_PREFIX/v$VERSION/"
   for n in "${UPDATER_FILES[@]}"; do f="$OUT/$n"; put_object "$UPD_PREFIX/v$VERSION/$n" "$f" public-read; done
   say "7/7 uploading the installers and SHA256SUMS PRIVATE to s3://$CDN_BUCKET/$INST_PREFIX/"
@@ -560,6 +935,128 @@ sys.exit(0 if len(pub) == 1 and pub[0]["Permission"] == "READ" else 1)'
 fi
 
 # ---- 7b. publish to GitHub -------------------------------------------------------------------
+require_github_tag_absent() {
+  local response="$WORK/github-tag-before.txt" errors="$WORK/github-tag-before.err" status
+  if gh api --include -H 'Accept: application/vnd.github+json' -H 'X-GitHub-Api-Version: 2026-03-10' \
+    "repos/$REPO_SLUG/git/ref/tags/$TAG" > "$response" 2> "$errors"; then
+    die "exact remote tag refs/tags/$TAG already exists"
+  fi
+  status="$(python3 - "$response" "$errors" <<'PY'
+import re, sys
+codes = []
+for path in sys.argv[1:]:
+    with open(path, encoding="utf-8", errors="replace") as response:
+        for line in response:
+            match = re.match(r"HTTP/\S+\s+(\d{3})(?:\s|$)", line.rstrip("\r\n"))
+            if not match:
+                match = re.search(r"\(HTTP (\d{3})\)", line)
+            if match:
+                codes.append(match.group(1))
+if not codes:
+    raise SystemExit(1)
+print(codes[-1])
+PY
+)" || die "cannot verify remote tag refs/tags/$TAG: GitHub API/read failure without an HTTP status"
+  [ "$status" = "404" ] || die "cannot verify remote tag refs/tags/$TAG: GitHub API answered HTTP $status"
+}
+# end require_github_tag_absent
+
+verify_github_draft_metadata() {
+  local releases_json="$WORK/github-draft-releases.json" error
+  gh api --paginate --slurp -H 'Accept: application/vnd.github+json' -H 'X-GitHub-Api-Version: 2026-03-10' \
+    "repos/$REPO_SLUG/releases?per_page=100" > "$releases_json" ||
+    die "cannot list GitHub releases to verify draft $TAG"
+  error="$(python3 - "$releases_json" "$TAG" "$TARGET_SHA" <<'PY'
+import json, sys
+path, tag, target = sys.argv[1:]
+try:
+    with open(path, encoding="utf-8") as source:
+        pages = json.load(source)
+except Exception as exc:
+    print(f"GitHub draft list returned invalid JSON: {exc}")
+    raise SystemExit(1)
+if not isinstance(pages, list) or any(not isinstance(page, list) for page in pages):
+    print("GitHub draft list must be a paginated array of release arrays")
+    raise SystemExit(1)
+matches = [release for page in pages for release in page if isinstance(release, dict) and release.get("tag_name") == tag]
+if len(matches) != 1:
+    print(f"expected exactly one draft release with tag {tag}, found {len(matches)}")
+    raise SystemExit(1)
+draft = matches[0]
+if draft.get("draft") is not True:
+    print(f"release {tag} draft state is {draft.get('draft')!r}, expected true")
+    raise SystemExit(1)
+if draft.get("target_commitish") != target:
+    print(f"draft target_commitish {draft.get('target_commitish')!r}, expected {target}")
+    raise SystemExit(1)
+PY
+)" || die "$error"
+}
+# end verify_github_draft_metadata
+
+require_github_release_absent() {
+  local releases_json="$WORK/github-release-absence.json" error
+  gh api --paginate --slurp -H 'Accept: application/vnd.github+json' -H 'X-GitHub-Api-Version: 2026-03-10' \
+    "repos/$REPO_SLUG/releases?per_page=100" > "$releases_json" ||
+    die "cannot list GitHub releases to verify deletion of $TAG"
+  error="$(python3 - "$releases_json" "$TAG" <<'PY'
+import json, sys
+path, tag = sys.argv[1:]
+try:
+    with open(path, encoding="utf-8") as source:
+        pages = json.load(source)
+except Exception as exc:
+    print(f"GitHub release list returned invalid JSON: {exc}")
+    raise SystemExit(1)
+if not isinstance(pages, list) or any(not isinstance(page, list) for page in pages):
+    print("GitHub release list must be a paginated array of release arrays")
+    raise SystemExit(1)
+matches = [release for page in pages for release in page if isinstance(release, dict) and release.get("tag_name") == tag]
+if matches:
+    print(f"release {tag} still exists after deletion")
+    raise SystemExit(1)
+PY
+)" || die "$error"
+}
+# end require_github_release_absent
+
+verify_github_tag_target() {
+  local ref_json="$WORK/github-tag-after.json" error
+  gh api -H 'Accept: application/vnd.github+json' -H 'X-GitHub-Api-Version: 2026-03-10' \
+    "repos/$REPO_SLUG/git/ref/tags/$TAG" > "$ref_json" ||
+    die "cannot resolve created remote tag refs/tags/$TAG"
+  error="$(python3 - "$ref_json" "$TAG" "$TARGET_SHA" <<'PY'
+import json, re, sys
+path, tag, target = sys.argv[1:]
+try:
+    with open(path, encoding="utf-8") as source:
+        doc = json.load(source)
+except Exception as exc:
+    print(f"created remote tag refs/tags/{tag} returned invalid JSON: {exc}")
+    raise SystemExit(1)
+expected_ref = f"refs/tags/{tag}"
+if doc.get("ref") != expected_ref:
+    print(f"created remote tag ref {doc.get('ref')!r}, expected {expected_ref}")
+    raise SystemExit(1)
+obj = doc.get("object")
+kind = obj.get("type") if isinstance(obj, dict) else None
+sha = obj.get("sha") if isinstance(obj, dict) else None
+if kind != "commit":
+    print(f"remote tag refs/tags/{tag} resolves to {kind or 'no object type'}, expected a lightweight commit ref")
+    raise SystemExit(1)
+if not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{40}", sha):
+    print(f"remote tag refs/tags/{tag} has invalid commit SHA {sha!r}")
+    raise SystemExit(1)
+if sha != target:
+    print(f"remote tag refs/tags/{tag} commit {sha} does not match --target {target}")
+    raise SystemExit(1)
+PY
+)" || die "$error"
+}
+# end verify_github_tag_target
+
+require_github_tag_absent
+verify_windows_ready "before publication"
 if [ "$REHEARSAL" -eq 1 ]; then
   say "7/7 creating the DRAFT PRERELEASE $TAG (never latest)"
   gh release create "$TAG" "${ASSETS[@]}" --repo "$REPO_SLUG" --draft --prerelease --latest=false \
@@ -571,6 +1068,8 @@ else
   gh release create "$TAG" "${ASSETS[@]}" --repo "$REPO_SLUG" --draft --latest=false \
     --target "$TARGET_SHA" --title "Citrate Core $VERSION" --notes "$NOTES"
 fi
+
+verify_github_draft_metadata
 
 # Verify what GitHub holds: every asset, by the sha256 digest GitHub computed, against SHA256SUMS
 # (and SHA256SUMS itself against the file we wrote).
@@ -596,8 +1095,14 @@ cmp -s "$WORK/back/SHA256SUMS" "$OUT/SHA256SUMS" || die "SHA256SUMS on the relea
 say "the release holds every asset at its sha256; latest.json and SHA256SUMS read back identical"
 
 if [ "$REHEARSAL" -eq 0 ]; then
-  # Verified: now, and only now, it becomes the release 0.5.2 installs read.
+  # Close the asset-verification race: never let publication adopt a tag another process created
+  # while the draft was being checked.
+  require_github_tag_absent
+  # Verified and still tagless: now, and only now, it becomes the release 0.5.2 installs read.
   gh release edit "$TAG" --repo "$REPO_SLUG" --draft=false --latest
+  # Release publication owns tag creation under repository rules. Accept it only if the resulting
+  # lightweight commit ref resolves exactly to the reviewed target.
+  verify_github_tag_target
   say "$TAG is published as latest"
   # What a 0.5.2 install sees: the fallback feed, anonymously, then every update file it names.
   code="$(curl -s -o "$WORK/feed.json" -w '%{http_code}' -L "https://github.com/$REPO_SLUG/releases/latest/download/latest.json")"
@@ -610,8 +1115,9 @@ if [ "$REHEARSAL" -eq 0 ]; then
     done
   say "the fallback feed and every update file answer anonymously"
 elif [ "$CLEANUP" -eq 1 ]; then
-  # A draft has no git tag, so there is no tag to clean up (--cleanup-tag fails on a draft).
+  # Rehearsal drafts never create a tag; verify both objects remain absent after deleting the draft.
   gh release delete "$TAG" --repo "$REPO_SLUG" --yes
-  if gh release view "$TAG" --repo "$REPO_SLUG" >/dev/null 2>&1; then die "the rehearsal draft $TAG is still there"; fi
+  require_github_release_absent
+  require_github_tag_absent
   say "rehearsal draft $TAG deleted"
 fi
