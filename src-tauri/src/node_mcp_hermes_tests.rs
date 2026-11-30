@@ -384,7 +384,7 @@ fn a_hermes_write_the_hic_gate_refuses_is_not_queued_and_the_agent_is_told_why()
 #[test]
 fn a_hermes_write_the_hic_gate_lets_through_still_waits_for_the_members_card() {
     use crate::lanes::l1::node_write_gate::GateOutcome;
-    for out in [Some(GateOutcome::Propose), None] {
+    for out in [Some(GateOutcome::Propose { asked: "the member decides".into() }), None] {
         let seen: Seen = Arc::default();
         let f = Arc::new(HermesFixture { page: Some(page()), ..Default::default() });
         let inbox = Arc::new(ApprovalInbox::new());

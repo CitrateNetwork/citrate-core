@@ -14,7 +14,14 @@
 //!   HIC-1 therefore only ever proposes.
 //! - **Allow** (an HIC-2 envelope or HIC-3 sandbox basis): still the same path; the node write
 //!   tools have no unattended effect of their own, so an allow never skips the member's card or
-//!   the ceremony either. The engine's record of the allow is written before this returns.
+//!   the ceremony either.
+//!
+//! The gate reads the engine's matrix only ([`evaluate`] over the session's policy), never
+//! `HicEngine::decide`: it spends no envelope operation and writes no "allowed within budget"
+//! record, because the call does not run without the member. [`GateOutcome::Propose`] says the
+//! member is asked and why; the card or the ceremony records the member's own decision (review
+//! reviewer-J @42a9da39: `decide` here spent the envelope and recorded an automatic allow for a
+//! call that still went to the card).
 //!
 //! Reads are not gated here: CH-8's read scope is unchanged. The node MCP dispatch
 //! (`node_mcp_protocol.rs`, L0) calls [`gate`] for a Hermes caller through an L0 seam; until it
@@ -23,7 +30,7 @@
 #![cfg_attr(not(test), allow(dead_code))]
 
 use crate::lanes::l2::hic::action::{ActionClass, ActionCost, ActionRequest, ActionScope, Harness};
-use crate::lanes::l2::hic::engine::{Decision, HicEngine};
+use crate::lanes::l2::hic::engine::{evaluate, PolicySource, Verdict};
 use crate::node_mcp_tools::ToolKind;
 use serde_json::Value;
 
@@ -53,8 +60,10 @@ pub(crate) struct GateCaller {
 pub(crate) enum GateOutcome {
     /// Refused before anything is queued; the text says why (shown to the agent).
     Refuse(String),
-    /// On to the node server's approval card or SignatureCeremony.
-    Propose,
+    /// On to the node server's approval card or SignatureCeremony: the member is asked. `asked` is
+    /// why (the engine's reason, or that a write the policy would allow still asks). Nothing was
+    /// spent or recorded as allowed.
+    Propose { asked: String },
 }
 
 /// The HIC class of node tool `name` of `kind`; `None` for a read.
@@ -110,9 +119,11 @@ pub(crate) fn request_for(
     })
 }
 
-/// The gate for one call: `None` for a read (not gated here), else the engine's answer.
+/// The gate for one call: `None` for a read (not gated here), else the matrix's answer for the
+/// session's policy from `source` (the L2 level and envelope stores). Pure over `source`: it
+/// never spends an envelope operation or writes a decision record.
 pub(crate) fn gate(
-    engine: &HicEngine,
+    source: &dyn PolicySource,
     caller: &GateCaller,
     name: &str,
     kind: ToolKind,
@@ -120,10 +131,14 @@ pub(crate) fn gate(
     now_ms: u64,
 ) -> Option<GateOutcome> {
     let req = request_for(caller, name, kind, args)?;
-    Some(match engine.decide(&req, now_ms) {
-        Decision::Deny { reason, .. } => {
+    let policy = source.policy(&req.session_id, now_ms);
+    Some(match evaluate(&policy, &req, now_ms) {
+        Verdict::Deny { reason, .. } => {
             GateOutcome::Refuse(format!("{name} was not run: {reason}. Nothing was queued."))
         }
-        Decision::Ask { .. } | Decision::Allow { .. } => GateOutcome::Propose,
+        Verdict::Ask { reason, .. } => GateOutcome::Propose { asked: reason },
+        Verdict::Allow { .. } => GateOutcome::Propose {
+            asked: format!("{name} is inside the session's policy, but a node write tool always asks the member"),
+        },
     })
 }

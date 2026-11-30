@@ -5,9 +5,7 @@
 
 use super::node_write_gate::{class_for, gate, request_for, GateCaller, GateOutcome, WRITE_TOOLS};
 use crate::lanes::l2::hic::action::{ActionClass, ActionRequest};
-use crate::lanes::l2::hic::engine::{
-    AllowBasis, DecisionRecorder, HicEngine, PolicySource, SessionPolicy,
-};
+use crate::lanes::l2::hic::engine::{PolicySource, SessionPolicy};
 use crate::lanes::l2::hic::envelope::SpendCaps;
 use crate::lanes::l2::hic::level::{HicLevel, LevelRead};
 use crate::node_mcp_tools::{tool, ToolKind, TOOLS};
@@ -31,29 +29,13 @@ impl PolicySource for Fixed {
     }
 }
 
-struct Rec(Arc<AtomicU64>);
-impl DecisionRecorder for Rec {
-    fn record_allow(
-        &self,
-        _: &ActionRequest,
-        _: HicLevel,
-        _: &AllowBasis,
-        _: u64,
-    ) -> Result<String, String> {
-        Ok(format!("rec-{}", self.0.fetch_add(1, Ordering::SeqCst)))
-    }
-}
-
-fn engine(level: LevelRead) -> HicEngine {
-    HicEngine::new(
-        Box::new(Fixed(SessionPolicy {
-            level,
-            envelope: None,
-            worktree: None,
-            caps: SpendCaps::default(),
-        })),
-        Box::new(Rec(Arc::new(AtomicU64::new(0)))),
-    )
+fn source(level: LevelRead) -> Fixed {
+    Fixed(SessionPolicy {
+        level,
+        envelope: None,
+        worktree: None,
+        caps: SpendCaps::default(),
+    })
 }
 
 fn caller() -> GateCaller {
@@ -101,7 +83,7 @@ fn each_write_tool_is_refused_when_the_engine_denies() {
         LevelRead::Set(HicLevel::Observe),
         LevelRead::Set(HicLevel::Quarantined),
     ] {
-        let e = engine(level.clone());
+        let e = source(level.clone());
         for name in WRITE_TOOLS {
             let t = tool(name).expect("tool");
             match gate(&e, &caller(), t.name, t.kind, &json!({}), 1_000) {
@@ -114,13 +96,13 @@ fn each_write_tool_is_refused_when_the_engine_denies() {
 
 #[test]
 fn hic_1_only_proposes() {
-    let e = engine(LevelRead::Set(HicLevel::ApproveEach));
+    let e = source(LevelRead::Set(HicLevel::ApproveEach));
     for name in WRITE_TOOLS {
         let t = tool(name).expect("tool");
-        assert_eq!(
-            gate(&e, &caller(), t.name, t.kind, &json!({}), 1_000),
-            Some(GateOutcome::Propose),
-            "{name} at HIC-1 goes to the member's card or ceremony, never straight to an effect"
+        let out = gate(&e, &caller(), t.name, t.kind, &json!({}), 1_000);
+        assert!(
+            matches!(out, Some(GateOutcome::Propose { .. })),
+            "{name} at HIC-1 goes to the member's card or ceremony, never straight to an effect: {out:?}"
         );
     }
     // No answer yet and an unreadable level store both mean HIC-1 (H-9, H-10).
@@ -129,16 +111,14 @@ fn hic_1_only_proposes() {
         LevelRead::Unreadable("bad json".into()),
     ] {
         let t = tool("tx_propose").expect("tool");
-        assert_eq!(
-            gate(&engine(level), &caller(), t.name, t.kind, &json!({}), 1_000),
-            Some(GateOutcome::Propose)
-        );
+        let out = gate(&source(level), &caller(), t.name, t.kind, &json!({}), 1_000);
+        assert!(matches!(out, Some(GateOutcome::Propose { .. })), "{out:?}");
     }
 }
 
 #[test]
 fn reads_are_not_gated_here() {
-    let e = engine(LevelRead::Set(HicLevel::Observe));
+    let e = source(LevelRead::Set(HicLevel::Observe));
     let t = tool("node_status").expect("tool");
     assert_eq!(gate(&e, &caller(), t.name, t.kind, &json!({}), 1_000), None);
 }
@@ -158,4 +138,88 @@ fn the_request_names_the_tool_the_caller_and_the_chain() {
     assert_eq!(r.scope.tool.as_deref(), Some("tx_propose"));
     assert_eq!(r.scope.chain_id, Some(40204));
     assert!(!r.in_sandbox, "the node MCP caller is not sandboxed");
+}
+
+/// Review (reviewer-J @42a9da39): a node write tool always reaches the member's card or ceremony,
+/// so the gate must never spend an envelope operation or write an "allowed within budget" record
+/// for it, even where the engine's matrix would allow it (HIC-2 with an envelope that covers the
+/// class). The member's own decision is recorded by the card; the gate says it asked.
+struct Spendable {
+    policy: SessionPolicy,
+    uses: Arc<AtomicU64>,
+}
+impl PolicySource for Spendable {
+    fn policy(&self, _: &str, _: u64) -> SessionPolicy {
+        self.policy.clone()
+    }
+    fn consume_envelope(
+        &self,
+        _: &ActionRequest,
+        _: &str,
+        _: &SpendCaps,
+        _: u64,
+    ) -> Result<u32, String> {
+        self.uses.fetch_add(1, Ordering::SeqCst);
+        Ok(9)
+    }
+}
+
+fn hic2_covering(class: ActionClass) -> SessionPolicy {
+    SessionPolicy {
+        level: LevelRead::Set(HicLevel::Envelope),
+        envelope: Some(crate::lanes::l2::hic::envelope::Envelope {
+            id: "env-1".into(),
+            action_classes: vec![class],
+            scope_roots: vec![],
+            max_ops: 10,
+            ops_used: 0,
+            max_wall_ms: 60_000,
+            wall_used_ms: 0,
+            expires_at_ms: u64::MAX,
+            model_spend_micro_usd: 0,
+            model_spent_micro_usd: 0,
+            faucet: true,
+        }),
+        worktree: None,
+        // The faucet window has a request left, so the envelope covers faucet_request.
+        caps: SpendCaps {
+            faucet_available: true,
+            ..SpendCaps::default()
+        },
+    }
+}
+
+#[test]
+fn at_hic_2_a_covered_write_asks_without_spending_the_envelope_or_recording_an_allow() {
+    // faucet_request is the node write an HIC-2 envelope can cover today (pin_add and
+    // cluster_share are NetEgress, which an envelope covers only for a named host, and the node
+    // tool request names none).
+    let (name, class) = ("faucet_request", ActionClass::FaucetRequest);
+    let uses = Arc::new(AtomicU64::new(0));
+    let src = Spendable {
+        policy: hic2_covering(class),
+        uses: uses.clone(),
+    };
+    let t = tool(name).expect("in the catalog");
+    // The gate takes only a policy source: it holds no DecisionRecorder, so it cannot write an
+    // allow record at all; the envelope use is the source's, counted here.
+    let out = gate(&src, &caller(), name, t.kind, &json!({}), 1_000);
+    assert!(
+        matches!(out, Some(GateOutcome::Propose { .. })),
+        "{name}: {out:?}"
+    );
+    assert_eq!(
+        uses.load(Ordering::SeqCst),
+        0,
+        "{name}: an envelope op was spent"
+    );
+    // The matrix would allow it (so this is the arm review J named), and the member still decides.
+    let req = request_for(&caller(), name, t.kind, &json!({})).expect("a write");
+    assert!(
+        matches!(
+            crate::lanes::l2::hic::engine::evaluate(&hic2_covering(class), &req, 1_000),
+            crate::lanes::l2::hic::engine::Verdict::Allow { .. }
+        ),
+        "{name}: the fixture must reach the Allow arm"
+    );
 }

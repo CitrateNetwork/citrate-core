@@ -212,7 +212,7 @@ const CALL_LOG_CAP: usize = 100;
 /// L0-WP10p (L0 seam for L1-WP18a, core #1377): the HIC gate in front of every write tool a
 /// Hermes caller calls (`crate::lanes::l1::node_write_gate::gate`, built by L1 over the L2 HIC
 /// engine). It returns `Some(Refuse(why))` to stop the call before anything is queued, and
-/// `Some(Propose)` or `None` to let it go on to the approval card or ceremony as before.
+/// `Some(Propose { .. })` or `None` to let it go on to the approval card or ceremony as before.
 pub(crate) type WriteGate = dyn Fn(
         &CallerCtx,
         &str,
