@@ -317,6 +317,42 @@ describe("Add a machine: the network changes while a link is shown", () => {
     expect(byTest("add-machine-relinked")).toBeNull();
   });
 
+  it("the same reading with an IPv6 address is not tried again either", async () => {
+    // Review #1183: privateAddrs holds plain addresses (IPv6 too), never `ip:port` hints.
+    const V6 = "fd7a:115c:a1e0::5";
+    const addrs = { now: [LAN] };
+    const bound = { now: [LAN] };
+    const a = core(bound);
+    const n = net(addrs);
+    await act(async () => root.render(<AddMachineSheet mode="add" api={a} net={n.domain} groupLabel={null} onClose={() => {}} nowSecs={() => NOW} />));
+    await flush();
+    addrs.now = [V6, LAN];
+    await n.fire();
+    await n.fire();
+    expect(a.createLink).toHaveBeenCalledTimes(2);
+  });
+
+  it("a reading whose new link could not be made is tried again", async () => {
+    const addrs = { now: [LAN] };
+    let calls = 0;
+    const a = core(addrs, {
+      createLink: vi.fn(async () => {
+        calls += 1;
+        if (calls === 2) throw new Error("pairing service busy");
+        return offer(calls, addrs.now);
+      }),
+    });
+    const n = net(addrs);
+    await act(async () => root.render(<AddMachineSheet mode="add" api={a} net={n.domain} groupLabel={null} onClose={() => {}} nowSecs={() => NOW} />));
+    await flush();
+    addrs.now = [LAN, TAILNET];
+    await n.fire();
+    expect(shownLink()).toBe("citrate://pair?c=link1");
+    await n.fire();
+    expect(a.createLink).toHaveBeenCalledTimes(3);
+    expect(shownLink()).toBe("citrate://pair?c=link3");
+  });
+
   it("a remake that finishes after the first link's expiry is not shown", async () => {
     let now = NOW;
     const addrs = { now: [LAN] };
