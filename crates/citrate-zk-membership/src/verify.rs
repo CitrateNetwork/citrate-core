@@ -48,9 +48,16 @@ impl std::fmt::Display for VerifyError {
         match self {
             VerifyError::DepthNotSupported => write!(f, "membership proof depth is outside 1..32"),
             VerifyError::RootZero => write!(f, "membership proof root is 0"),
-            VerifyError::WrongScope => write!(f, "membership proof is not for the Citrate SBT scope of this chain"),
-            VerifyError::NonCanonicalSignal(w) => write!(f, "membership proof {w} is not a canonical field element"),
-            VerifyError::BadPoint(w) => write!(f, "membership proof point {w} is not a valid curve point"),
+            VerifyError::WrongScope => write!(
+                f,
+                "membership proof is not for the Citrate SBT scope of this chain"
+            ),
+            VerifyError::NonCanonicalSignal(w) => {
+                write!(f, "membership proof {w} is not a canonical field element")
+            }
+            VerifyError::BadPoint(w) => {
+                write!(f, "membership proof point {w} is not a valid curve point")
+            }
             VerifyError::InvalidProof => write!(f, "membership proof does not verify"),
         }
     }
@@ -60,7 +67,12 @@ impl std::error::Error for VerifyError {}
 
 fn depth_of(p: &MembershipProof) -> Result<u32, VerifyError> {
     let l = p.merkle_tree_depth.to_limbs_le();
-    if l[1] != 0 || l[2] != 0 || l[3] != 0 || l[0] < u64::from(MIN_DEPTH) || l[0] > u64::from(MAX_DEPTH) {
+    if l[1] != 0
+        || l[2] != 0
+        || l[3] != 0
+        || l[0] < u64::from(MIN_DEPTH)
+        || l[0] > u64::from(MAX_DEPTH)
+    {
         return Err(VerifyError::DepthNotSupported);
     }
     Ok(l[0] as u32)
@@ -72,10 +84,44 @@ fn fr_canonical(v: &U256, what: &'static str) -> Result<Fr, VerifyError> {
 
 /// The Groth16 check alone (no scope policy): does `p` prove membership in `p.merkle_tree_root`
 /// with this nullifier, for `message` and `p.scope`?
-pub fn verify_proof(vks: &VerifyingKeys, p: &MembershipProof, message: &U256) -> Result<(), VerifyError> {
-    // RED skeleton (TOK1B I3-9 red-first commit): no checks yet.
-    let _ = (vks, p, message, depth_of, fr_canonical, hash_to_field, g1_checked, g2_checked);
-    Err(VerifyError::InvalidProof)
+pub fn verify_proof(
+    vks: &VerifyingKeys,
+    p: &MembershipProof,
+    message: &U256,
+) -> Result<(), VerifyError> {
+    let depth = depth_of(p)?;
+    if p.merkle_tree_root.is_zero() {
+        return Err(VerifyError::RootZero);
+    }
+    let public: [Fr; N_PUBLIC] = [
+        fr_canonical(&p.merkle_tree_root, "root")?,
+        fr_canonical(&p.nullifier, "nullifier")?,
+        fr_canonical(&hash_to_field(message), "message hash")?,
+        fr_canonical(&hash_to_field(&p.scope), "scope hash")?,
+    ];
+    let pt = &p.points;
+    let a = g1_checked(&pt[0], &pt[1]).ok_or(VerifyError::BadPoint("A"))?;
+    let b = g2_checked(&pt[3], &pt[2], &pt[5], &pt[4]).ok_or(VerifyError::BadPoint("B"))?;
+    let c = g1_checked(&pt[6], &pt[7]).ok_or(VerifyError::BadPoint("C"))?;
+
+    let i = (depth - 1) as usize;
+    let ic = &vks.ic[i];
+    let mut vk_x: G1Projective = ic[0].into_group();
+    for (s, base) in public.iter().zip(ic.iter().skip(1)) {
+        vk_x += base.mul_bigint(s.into_bigint());
+    }
+    let vk_x: G1Affine = vk_x.into_affine();
+
+    // e(-A, B) * e(alpha, beta) * e(vk_x, gamma) * e(C, delta) == 1
+    let out = Bn254::multi_pairing(
+        [(-a.into_group()).into_affine(), vks.alpha, vk_x, c],
+        [b, vks.beta, vks.gamma, vks.delta[i]],
+    );
+    if out.is_zero() {
+        Ok(())
+    } else {
+        Err(VerifyError::InvalidProof)
+    }
 }
 
 /// The full off-chain check for this chain: `expected_scope` is [`crate::field::sbt_scope`] of the
@@ -86,6 +132,12 @@ pub fn verify_membership(
     message: &U256,
     expected_scope: &U256,
 ) -> Result<(), VerifyError> {
-    let _ = expected_scope;
+    depth_of(p)?;
+    if p.merkle_tree_root.is_zero() {
+        return Err(VerifyError::RootZero);
+    }
+    if p.scope != *expected_scope {
+        return Err(VerifyError::WrongScope);
+    }
     verify_proof(vks, p, message)
 }

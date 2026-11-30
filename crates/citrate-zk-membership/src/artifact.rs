@@ -35,7 +35,11 @@ impl ArtifactKind {
 pub enum ArtifactError {
     DepthNotSupported(u32),
     /// The bytes do not hash to the pin. Nothing was parsed.
-    PinMismatch { kind: ArtifactKind, depth: u32, got: String },
+    PinMismatch {
+        kind: ArtifactKind,
+        depth: u32,
+        got: String,
+    },
     TooLarge(u64),
     Io(String),
 }
@@ -107,10 +111,16 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
 
 /// Accepts `bytes` only if they hash to the pin. The comparison is over public data (the pin and
 /// the artifact are both public), so it need not be constant time.
-pub fn check(kind: ArtifactKind, depth: u32, bytes: Vec<u8>) -> Result<PinnedArtifact, ArtifactError> {
+pub fn check(
+    kind: ArtifactKind,
+    depth: u32,
+    bytes: Vec<u8>,
+) -> Result<PinnedArtifact, ArtifactError> {
     let want = pin(kind, depth)?;
     let got = sha256_hex(&bytes);
-    let _ = (want, got); // RED skeleton: no pin comparison yet
+    if got != want {
+        return Err(ArtifactError::PinMismatch { kind, depth, got });
+    }
     Ok(PinnedArtifact { kind, depth, bytes })
 }
 
@@ -118,7 +128,10 @@ pub fn check(kind: ArtifactKind, depth: u32, bytes: Vec<u8>) -> Result<PinnedArt
 pub fn load(kind: ArtifactKind, depth: u32, path: &Path) -> Result<PinnedArtifact, ArtifactError> {
     pin(kind, depth)?;
     let f = std::fs::File::open(path).map_err(|e| ArtifactError::Io(e.kind().to_string()))?;
-    let len = f.metadata().map_err(|e| ArtifactError::Io(e.kind().to_string()))?.len();
+    let len = f
+        .metadata()
+        .map_err(|e| ArtifactError::Io(e.kind().to_string()))?
+        .len();
     if len > MAX_ARTIFACT_BYTES {
         return Err(ArtifactError::TooLarge(len));
     }
