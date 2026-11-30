@@ -11,6 +11,11 @@ export function simNotify(_host: SimHost): NotifyDomain {
     prefsGet: () => Promise.reject(new Unavailable("notify", "prefsGet", "notification settings live in the desktop app")),
     prefsSet: () => Promise.reject(new Unavailable("notify", "prefsSet", "notification settings live in the desktop app")),
     post: () => Promise.reject(new Unavailable("notify", "post", "the browser preview shows no OS notifications")),
+    // The preview has no menu-bar icon and keeps nothing running when the tab closes.
+    trayPrefsGet: () => Promise.reject(new Unavailable("notify", "trayPrefsGet", "the menu-bar icon lives in the desktop app")),
+    trayPrefsSet: () => Promise.reject(new Unavailable("notify", "trayPrefsSet", "the menu-bar icon lives in the desktop app")),
+    traySetWaiting: () => Promise.reject(new Unavailable("notify", "traySetWaiting", "the menu-bar icon lives in the desktop app")),
+    onTrayOpenInbox: async () => () => {},
     onAgentPing: () => Promise.reject(new Unavailable("notify", "onAgentPing", "the browser preview has no agent notifications")),
     setUtcOffset: () => Promise.resolve(),
   };
