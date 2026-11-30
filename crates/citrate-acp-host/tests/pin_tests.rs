@@ -62,3 +62,46 @@ fn acp_crate_checksum_is_the_reviewed_one() {
 fn protocol_version_is_stable_v1() {
     assert_eq!(citrate_acp_host::pin::protocol_version(), 1);
 }
+
+/// The `key: value` lines of a Markdown file's YAML frontmatter (the block between the first two
+/// `---` lines).
+fn frontmatter(doc: &str) -> Vec<(String, String)> {
+    let mut lines = doc.lines();
+    assert_eq!(lines.next(), Some("---"), "docs/ACP_HOST.md starts with frontmatter");
+    lines
+        .take_while(|l| *l != "---")
+        .filter_map(|l| l.split_once(':'))
+        .map(|(k, v)| (k.trim().to_owned(), v.trim().trim_matches('"').to_owned()))
+        .collect()
+}
+
+#[test]
+fn acp_schema_version_is_recorded() {
+    let doc = read("../../docs/ACP_HOST.md");
+    let fm = frontmatter(&doc);
+    let get = |k: &str| {
+        fm.iter()
+            .find(|(key, _)| key == k)
+            .map(|(_, v)| v.clone())
+            .unwrap_or_else(|| panic!("docs/ACP_HOST.md frontmatter has no {k}"))
+    };
+    for k in ["created", "branch", "author", "status"] {
+        get(k);
+    }
+    assert_eq!(get("acp_crate"), citrate_acp_host::pin::ACP_CRATE_VERSION);
+    // The schema crate the SDK pins (=1.22.0 in its Cargo.toml), as Cargo.lock resolved it.
+    let lock = read("../../Cargo.lock");
+    let schema: Vec<&str> = lock
+        .split("[[package]]")
+        .filter(|b| b.contains("\nname = \"agent-client-protocol-schema\"\n"))
+        .filter_map(|b| {
+            b.lines()
+                .find_map(|l| l.strip_prefix("version = \"")?.strip_suffix('"'))
+        })
+        .collect();
+    assert_eq!(schema, vec![get("acp_schema").as_str()], "one schema crate, the recorded one");
+    assert_eq!(
+        get("acp_protocol"),
+        citrate_acp_host::pin::protocol_version().to_string()
+    );
+}
