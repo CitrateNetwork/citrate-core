@@ -98,6 +98,11 @@ pub struct FaucetBudget {
     pub granted_at_ms: u64,
     pub window_ms: u64,
     pub max_per_window: u32,
+    /// Set when an HIC-2 envelope turned the budget on (L2-WP17): the envelope's own end
+    /// (`expires_at_ms`). From then on the budget is off ([`gate`] says `Disabled`). `None`: the
+    /// member's own grant in Settings, Budgets, on until they turn it off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until_ms: Option<u64>,
 }
 
 /// What came of one request.
@@ -304,6 +309,12 @@ pub enum Gate {
     Go,
 }
 
+/// Whether the budget is on at `now_ms`: always for the member's Settings grant, and before its
+/// end for one an HIC-2 envelope turned on (L2-WP17).
+pub fn budget_live(budget: &FaucetBudget, now_ms: u64) -> bool {
+    budget.until_ms.is_none_or(|t| now_ms < t)
+}
+
 /// When the member may ask again, from the history (None = now).
 pub fn next_eligible_ms(book: &FaucetBook, wallet: &str, now_ms: u64) -> Option<(u64, String)> {
     let window = book
@@ -356,6 +367,9 @@ pub fn gate(
     let Some(budget) = book.budget.as_ref() else {
         return Gate::Disabled;
     };
+    if !budget_live(budget, now_ms) {
+        return Gate::Disabled;
+    }
     if budget.wallet != wallet {
         return Gate::WalletChanged {
             granted_for: budget.wallet.clone(),
@@ -543,7 +557,12 @@ pub fn budget_granted_event(b: &FaucetBudget) -> crate::hic_records::HicEvent {
             ),
             300,
         ),
-        reason: "the member turned the in-app faucet on in Settings, Budgets (HIC-1)".to_string(),
+        reason: match b.until_ms {
+            None => "the member turned the in-app faucet on in Settings, Budgets (HIC-1)".to_string(),
+            Some(t) => format!(
+                "the member confirmed an HIC-2 envelope with the faucet (HIC-1); the budget ends with it at {t} ms"
+            ),
+        },
         outcome: Some("completed".to_string()),
         outcome_detail: Some("saved to the faucet settings file".to_string()),
         evidence: Vec::new(),
@@ -999,6 +1018,31 @@ pub fn grant(
     wallet: &str,
     now_ms: u64,
 ) -> Result<FaucetBudget, String> {
+    grant_budget(store, decisions, wallet, now_ms, None)
+}
+
+/// Grant the budget for `wallet` as part of an HIC-2 envelope the member confirmed (L2-WP17):
+/// the same rules as [`grant`], and the budget ends with the envelope at `until_ms`.
+pub fn grant_until(
+    store: &FaucetStore,
+    decisions: &dyn DecisionSink,
+    wallet: &str,
+    now_ms: u64,
+    until_ms: u64,
+) -> Result<FaucetBudget, String> {
+    if until_ms <= now_ms {
+        return Err("the faucet was not turned on: the envelope has already ended".into());
+    }
+    grant_budget(store, decisions, wallet, now_ms, Some(until_ms))
+}
+
+fn grant_budget(
+    store: &FaucetStore,
+    decisions: &dyn DecisionSink,
+    wallet: &str,
+    now_ms: u64,
+    until_ms: Option<u64>,
+) -> Result<FaucetBudget, String> {
     let wallet = normalize_address(wallet)?;
     let _g = store.guard();
     let mut book = store.load()?;
@@ -1011,6 +1055,7 @@ pub fn grant(
         granted_at_ms: now_ms,
         window_ms: MEMBER_WINDOW_MS,
         max_per_window: MAX_PER_WINDOW,
+        until_ms,
     };
     book.budget = Some(b.clone());
     store.save(&book)?;
@@ -1100,7 +1145,7 @@ pub fn status(
     ledger.reverse();
     ledger.truncate(20);
     FaucetStatus {
-        enabled: book.budget.is_some(),
+        enabled: book.budget.as_ref().is_some_and(|b| budget_live(b, now_ms)),
         budget: book.budget.clone(),
         faucet_page: match &wallet {
             Some(w) => format!("{base}/?address={w}"),
