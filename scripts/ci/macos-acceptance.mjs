@@ -429,7 +429,15 @@ export function releaseBundleSpec({ manifest, pinsText, overlay }) {
     try { sidecars.push({ id: c.id, bin, sha256: pinnedDigest(manifest, pins, c.id, TARGET) }); }
     catch (e) { errors.push(String(e.message || e)); }
   }
-  return { release: manifest.release || "", bins, sidecars, errors };
+  const overlayEntitlements = (overlay.bundle && overlay.bundle.macOS && overlay.bundle.macOS.entitlements) || "";
+  return { release: manifest.release || "", bins, sidecars, errors, overlayEntitlements };
+}
+
+/** What sign.entitlements expects: the app holds the overlay's entitlements file, every sidecar
+ *  src-tauri/entitlements-sidecar.plist (the release re-sign, L0-REQ-1 part 2). */
+export function releaseEntitlements(root = REPO_ROOT, overlayEntitlements = "entitlements.plist") {
+  const keys = (f) => parseEntitlementKeys(fs.readFileSync(path.join(root, "src-tauri", f), "utf8"));
+  return { app: overlayEntitlements ? keys(overlayEntitlements) : [], sidecar: keys("entitlements-sidecar.plist") };
 }
 
 /** Contents/MacOS must hold exactly the main executable and the release's sidecars. */
@@ -444,6 +452,26 @@ export function evaluateBundleStructure({ macosEntries, exe, bins, hasCodeResour
   if (!hasResources) why.push("no Contents/Resources");
   if (requireSignature && !hasCodeResources) why.push("no Contents/_CodeSignature/CodeResources");
   return { ok: why.length === 0, why, missing, extra };
+}
+
+/** The entitlement keys in `codesign -d --entitlements - --xml` output (or a plist file), sorted. */
+export function parseEntitlementKeys(xml) {
+  return [...String(xml || "").matchAll(/<key>([^<]+)<\/key>/g)].map((m) => m[1]).sort();
+}
+
+/** L0-REQ-1 part 2: the main executable holds exactly `want.app` and every other bundled binary
+ *  exactly `want.sidecar` (none): Tauri signs every externalBin with the app's entitlements file, and
+ *  the release re-sign (scripts/macos-sidecar-entitlements.sh) takes the microphone back off them.
+ *  `got` maps a binary to its keys, or to an Error when its entitlements could not be read. */
+export function evaluateEntitlements({ exe, want, got }) {
+  const why = [];
+  const show = (k) => `[${k.join(", ")}]`;
+  for (const [bin, keys] of Object.entries(got).sort(([a], [b]) => (a === exe ? -1 : b === exe ? 1 : a < b ? -1 : 1))) {
+    if (keys instanceof Error) { why.push(`${bin}: unreadable (${keys.message})`); continue; }
+    const w = [...(bin === exe ? want.app : want.sidecar)].sort();
+    if (JSON.stringify([...keys].sort()) !== JSON.stringify(w)) why.push(`${bin}: ${show(keys)}, want ${show(w)}`);
+  }
+  return { ok: why.length === 0, why };
 }
 
 /** A digest row that failed only because the bundled code differs from the pinned code. */
@@ -664,7 +692,7 @@ export function gatherGuardFacts(deps) {
 // is a mutation and throws until markGuarded() has been called.
 const READ_ONLY = {
   ps: null, lsof: null, mdfind: null, sw_vers: null, getconf: null,
-  plutil: ["-extract"], codesign: ["--verify", "-dvvv"], spctl: ["--assess"],
+  plutil: ["-extract"], codesign: ["--verify", "-dvvv", "-d"], spctl: ["--assess"],
   security: ["find-generic-password", "find-identity", "dump-keychain", "list-keychains", "default-keychain"],
   xcrun: ["stapler"], syspolicy_check: ["distribution"], hdiutil: ["verify", "imageinfo"], git: ["rev-parse"],
 };
@@ -679,6 +707,13 @@ export function isReadOnly(cmd, args) {
   // -g / -w print a secret (and can prompt); dump-keychain -d / -r dump secret data.
   if (name === "security" && args[0] === "find-generic-password" && args.slice(1).some((a) => /^-[a-zA-Z]*[gw]/.test(a))) return false;
   if (name === "security" && args[0] === "dump-keychain" && args.slice(1).some((a) => /^-[a-zA-Z]*[dr]/.test(a))) return false;
+  // codesign -d writes a file for --entitlements <path>, --extract-certificates and --file-list:
+  // only --entitlements - (stdout) is a read (sign.entitlements, L0-REQ-1 part 2).
+  if (name === "codesign" && args[0] === "-d") {
+    if (args.some((a) => a.startsWith("--extract-certificates") || a.startsWith("--file-list"))) return false;
+    for (let i = 1; i < args.length; i++) if (args[i] === "--entitlements" && args[i + 1] !== "-") return false;
+    if (args.some((a) => a.startsWith("--entitlements="))) return false;
+  }
   // plutil -extract writes wherever -o points: only -o - (stdout), exactly once, is a read.
   if (name === "plutil") {
     const outs = args.map((a, i) => (a === "-o" ? args[i + 1] : null)).filter((x) => x !== null);
@@ -708,7 +743,7 @@ export function createRunner(exec) {
 export const REQUIRED = {
   inspect: ["dmg.sha256", "dmg.verify"],
   verify: ["dmg.sha256", "dmg.verify", "dmg.mount", "bundle.identity", "bundle.structure", "sidecar.digests",
-    "sign.codesign", "sign.developer_id", "sign.sidecars", "gatekeeper.spctl", "notarization.staple"],
+    "sign.codesign", "sign.developer_id", "sign.sidecars", "sign.entitlements", "gatekeeper.spctl", "notarization.staple"],
 };
 REQUIRED.full = [...REQUIRED.verify, "install.copy", "gatekeeper.quarantined", "launch.ready", "launch.rpc",
   "launch.listeners_loopback", "restart.sidecar", "quit.clean", "quit.listeners", "reap.orphans",
@@ -871,6 +906,14 @@ export async function runAcceptance(ctx, o) {
     const d = parseCodesignDisplay((() => { const r = rn.read("codesign", ["-dvvv", p]); return r.stderr + r.stdout; })());
     if (v.code !== 0 || !d.teamId || d.teamId !== sig.teamId || !d.runtime) sidecarBad.push(`${b} (verify=${v.code} team=${d.teamId || "none"} runtime=${d.runtime})`);
   }
+  // Entitlements are part of every signature, ad hoc too, so this check runs in every mode.
+  const ents = {};
+  for (const b of bundledExes) {
+    const r = rn.read("codesign", ["-d", "--entitlements", "-", "--xml", path.join(macosDir(srcApp), b)]);
+    ents[b] = r.code === 0 ? parseEntitlementKeys(r.stdout) : new Error(r.stderr.trim() || `codesign exit ${r.code}`);
+  }
+  const ent = evaluateEntitlements({ exe, want: ctx.spec.entitlements, got: ents });
+  add("sign.entitlements", ent.ok ? "pass" : "fail", ent.ok ? `${exe} [${ctx.spec.entitlements.app.join(", ")}], ${bundledExes.length - 1} sidecars [${ctx.spec.entitlements.sidecar.join(", ")}]` : ent.why.join("; "));
   const sp = rn.read("spctl", ["--assess", "--type", "execute", "-vv", srcApp]);
   const spr = parseSpctl(sp.stderr + sp.stdout, sp.code);
   const st = rn.read("xcrun", ["stapler", "validate", srcApp]);
@@ -1153,6 +1196,8 @@ export const SELF_TEST_MODES = [
   { mode: "keychain", run: "full", expectFail: ["uninstall.keychain"] },
   { mode: "tampered-sidecar", run: "verify", expectFail: ["sidecar.digests"] },
   { mode: "extra-binary", run: "verify", expectFail: ["bundle.structure"] },
+  // Tauri's own signing, without the release re-sign: the sidecars keep the app's microphone
+  { mode: "mic-sidecar", run: "verify", expectFail: ["sign.entitlements"] },
 ];
 
 /** Does a self-test run match its mode? */
@@ -1275,8 +1320,24 @@ function buildStandInDmg(ctx, mode, port, sc) {
   for (const n of fs.readdirSync(mac)) fs.chmodSync(path.join(mac, n), 0o755);
   fs.writeFileSync(path.join(res, "selftest-mode"), mode);
   fs.writeFileSync(path.join(res, "selftest-port"), String(port));
-  const cs = rn.mut("codesign", ["--force", "--deep", "-s", "-", app]);
+  // Signed as the release is: first as Tauri does (every binary with the app's entitlements), then,
+  // except in mic-sidecar mode, the release re-sign (scripts/macos-sidecar-entitlements.sh), ad hoc.
+  const appEnt = path.join(REPO_ROOT, "src-tauri", "entitlements.plist");
+  // The unlisted helper (extra-binary mode) gets no entitlements: that mode fails bundle.structure only.
+  for (const b of ["citrate", "ipfs", ...(mode === "extra-binary" ? ["unlisted-helper"] : [])]) {
+    const ent = b === "unlisted-helper" ? [] : ["--entitlements", appEnt];
+    const r = rn.mut("codesign", ["--force", "--options", "runtime", ...ent, "-s", "-", path.join(mac, b)]);
+    if (r.code !== 0) throw new Error(`codesign (ad hoc) of the stand-in's ${b} failed: ${r.stderr}`);
+  }
+  const cs = rn.mut("codesign", ["--force", "--options", "runtime", "--entitlements", appEnt, "-s", "-", app]);
   if (cs.code !== 0) throw new Error(`codesign (ad hoc) of the stand-in failed: ${cs.stderr}`);
+  if (mode !== "mic-sidecar") {
+    const conf = path.join(stage, "stand-in.conf.json");
+    fs.writeFileSync(conf, JSON.stringify({ bundle: { externalBin: ["binaries/citrate", "binaries/ipfs"], macOS: { hardenedRuntime: true, entitlements: "entitlements.plist" } } }));
+    const rs = rn.mut(path.join(REPO_ROOT, "scripts", "macos-sidecar-entitlements.sh"), ["resign", app, "-", conf]);
+    fs.rmSync(conf);
+    if (rs.code !== 0) throw new Error(`the release re-sign of the stand-in failed: ${rs.stderr}`);
+  }
   const dmg = path.join(ctx.work, `stand-in-${mode}.dmg`);
   const r = rn.mut("hdiutil", ["create", "-quiet", "-fs", "HFS+", "-srcfolder", stage, "-volname", "Citrate Core", "-format", "UDZO", dmg]);
   if (r.code !== 0) throw new Error(`hdiutil create failed: ${r.stderr}`);
@@ -1345,6 +1406,7 @@ export function loadReleaseSpec(root = REPO_ROOT) {
     pinsText: fs.readFileSync(path.join(root, "src-tauri", "runtime-deps.sha256"), "utf8"),
     overlay: JSON.parse(fs.readFileSync(path.join(root, RELEASE_OVERLAY), "utf8")),
   });
+  spec.entitlements = releaseEntitlements(root, spec.overlayEntitlements);
   try { spec.network = activeNetwork(JSON.parse(fs.readFileSync(path.join(root, NETWORK_PROFILES), "utf8"))); }
   catch (e) { spec.network = null; spec.networkError = String(e.message || e); }
   return spec;
@@ -1396,7 +1458,11 @@ async function selfTest(base, o) {
   const port = 18545;
   const sc = buildStandInSidecars(base);
   const spec = { release: "0.0.0-selftest", bins: ["citrate", "ipfs"], errors: [],
-    sidecars: [{ id: "stand-in-node", bin: "citrate", sha256: sc.sha }, { id: "stand-in-ipfs", bin: "ipfs", sha256: sc.sha }] };
+    sidecars: [{ id: "stand-in-node", bin: "citrate", sha256: sc.sha }, { id: "stand-in-ipfs", bin: "ipfs", sha256: sc.sha }],
+    // The stand-in's main executable is a bash script, which carries no entitlements in a signature
+    // (codesign embeds them in Mach-O only), so the self-test expects none on it; the sidecars are
+    // Mach-O and expect the release's (none). The release spec expects entitlements.plist on the app.
+    entitlements: { app: [], sidecar: releaseEntitlements(REPO_ROOT, "entitlements.plist").sidecar } };
   const smoke = { ...o, pinnedDir: sc.pinnedDir, unsignedSmoke: true, quitMethod: "term", rpc: false, required: ["citrate", "ipfs"], restartTarget: "citrate" };
   let allOk = true;
   const report = (ok, what) => { deps.out(`${ok ? "OK  " : "BAD "} self-test ${what}`); allOk = allOk && ok; };
