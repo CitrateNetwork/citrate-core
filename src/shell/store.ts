@@ -2007,7 +2007,7 @@ export class Store {
       // Re-seed the memory graph's personal/stake facts the moment the grant first surfaces (the
       // launch-time seed ran before the grant reconciled, so the personal tenant was skipped then).
       if (grantJustSurfaced && this.state.memDaemon === "running") void this.seedMemoryGraph();
-      // W1.3 — auto-initiate the validator bond activation during onboarding S6 once
+      // W1.3 — auto-initiate the validator bond activation (any stage since L3-WP01b) once
       // the node is running (proposer.key minted) and the member is granted + linked
       // but not yet activated. Rule 3 forbids auto-approve, so this only OPENS the
       // wallet review; the human still approves the MemberBond.activate ceremony once.
@@ -2020,7 +2020,7 @@ export class Store {
   }
 
   /**
-   * W1.3 (@rule8 · Rule 3) — prepare validator activation during onboarding S6/S7. Under the
+   * W1.3 (@rule8 · Rule 3) — prepare validator activation (any stage since L3-WP01b). Under the
    * bond-clone model (2026-08-05) the membership grant deploys + funds the member's `MemberBond`
    * clone; the member then ACTIVATES it via `MemberBond.activate(pubkey, sig)` (from their own
    * EOA, the clone's `onlyMember`), which bonds the clone's principal into the registry. This
@@ -2031,8 +2031,9 @@ export class Store {
   private maybeAutoBond(): void {
     if (BRIDGE_MODE !== "tauri") return;
     const s = this.state;
-    // Node ignition and the Activate-validator step (Join-8) only; the dashboard has its own button.
-    if (s.stage !== "s6" && s.stage !== "s7") return;
+    // L3-WP01b (lead decision 2026-11-30, owner-delegated): on ANY stage. A 0.5.9 member saved
+    // on s6/s7 now lands in the app on "done", so the stage is not part of the eligibility; the
+    // guards below are, and arming opens no review (activation stays the member's own click).
     // Already a bonded validator (at the registry's READ minimum): nothing to do. An unread minimum
     // falls through to canOfferActivation, the real gate, which never offers on a staked bond.
     if (meetsMinStake(s.bondedStake, s.minStakeWei) === true) return;
