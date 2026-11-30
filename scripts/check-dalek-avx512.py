@@ -15,7 +15,15 @@ fails CI when the reason for that ignore stops being true:
    prefers the legacy file when both exist), or a build file that names a
    nightly or beta toolchain (`+nightly`, `toolchain: nightly`,
    `channel = "nightly..."`, `RUSTUP_TOOLCHAIN=nightly`, `rustup default |
-   override set | run | toolchain install nightly`);
+   override set | run | toolchain install nightly`), or stores a nightly or
+   beta name in a variable. A toolchain chosen through a variable (`cargo
+   "+$X"`, `rustup toolchain install "$X"`, `RUSTUP_TOOLCHAIN="$X"`, a
+   `toolchain:` input from `${{ env.X }}` or `${{ matrix.X }}`) is resolved
+   from every definition of X in the same file and each value must be an
+   exact stable 1.N.M; a value from a command, a loop, `read`, a default
+   expansion, `${{ inputs | vars | secrets }}` or nowhere is refused. The
+   release build script's two reads of release/components.json resolve to
+   the manifest's toolchain.rust and component build.toolchain values;
 3. flags: a build file that sets `curve25519_dalek_backend` to simd, avx512
    or unstable_avx512, names `avx512ifma` or `avx512vl`, sets
    `target-cpu=native`, sets RUSTC_BOOTSTRAP, forces `--cfg nightly`, or
@@ -62,8 +70,19 @@ scripts/build-component.sh drops a caller's RUSTFLAGS (target-cpu=native
 among them) from reproducible sidecar builds, and build-component.test.mjs
 asserts it; that test is outside the scan and agrees with rule 3.
 
+One exemption (lead decision 2026-11-30, core #1349): cargo-fuzz needs a
+nightly compiler, so .github/workflows/acp-fuzz.yml may use a date-pinned
+nightly set through a variable. It holds only while
+crates/citrate-acp-host/fuzz/Cargo.lock (that crate's own build graph) is
+tracked and has no curve25519-dalek row, which is checked whenever the
+workflow exists, so the lock gaining one always fails; and only while every
+cargo call in the file names its toolchain, every cd or working-directory is
+the fuzz crate, nothing points cargo at another manifest or config, and each
+nightly call follows the cd in its run block. Every other finding in the file
+stands, and no other file can use it.
+
 Deliberate obfuscation (a name split across string concatenation, a value
-built in shell variables) is out of scope for this text check. The second
+built by string operations) is out of scope for this text check. The second
 layer, scripts/probe-dalek-backend.py, builds the crate with the job's real
 toolchain, config and environment and fails if the IFMA backend is in it.
 
@@ -122,6 +141,15 @@ EXEMPT_CRATE = "crates/citrate-acp-host/fuzz"
 EXEMPT_LOCK = EXEMPT_CRATE + "/Cargo.lock"
 PINNED_NIGHTLY = re.compile(r"^nightly-\d{4}-\d{2}-\d{2}$")
 
+# Reads of the release manifest's toolchain (a component's build.toolchain, else toolchain.rust) by
+# the release build script. Exactly these assignments, in exactly this file, resolve to the
+# manifest's values, and check_text requires every one of those to be an exact stable 1.N.M.
+MANIFEST = "release/components.json"
+MANIFEST_READS = {
+    "scripts/build-component.sh": ('$(field_or_empty build.toolchain)', '$("${PINS[@]}" field - toolchain.rust)'),
+}
+MANIFEST_VALUE = "@" + MANIFEST
+
 # Toolchains chosen through a variable: the reference is resolved from the definitions in the same
 # file (every one of them; a value from elsewhere, a command, a loop, `read` or a default expansion
 # cannot be resolved and is refused).
@@ -171,7 +199,7 @@ def tokens(line: str) -> tuple[list[str], dict[str, str]]:
     return words, exprs
 
 
-def definitions(name: str, text: str) -> list[str] | None:
+def definitions(name: str, text: str, reads: tuple[str, ...] = ()) -> list[str] | None:
     """Every value the file assigns to `name` (YAML key or shell assignment), or None when one of
     its assignments cannot be read (a block mapping, a command, read, a loop) or there is none."""
     lines = uncommented(text).splitlines()
@@ -185,6 +213,11 @@ def definitions(name: str, text: str) -> list[str] | None:
     for i, line in enumerate(lines):
         if unknown.search(line):
             return None
+        for expr in reads:
+            read = re.compile(r"""(?:^|[\s;&|(])""" + re.escape(name) + '="' + re.escape(expr) + '"')
+            if read.search(line):
+                values.append(MANIFEST_VALUE)
+                line = read.sub(" ", line)
         m = yaml_def.match(line)
         if m:
             indent, value = len(m.group(1)), (m.group(2) or "")
@@ -215,18 +248,23 @@ def definitions(name: str, text: str) -> list[str] | None:
     return values or None
 
 
-def resolve(ref: str, text: str, depth: int = 0) -> list[str] | None:
+def resolve(ref: str, text: str, depth: int = 0, reads: tuple[str, ...] = (),
+            manifest: list[str] | None = None) -> list[str] | None:
     """The values a toolchain reference can take in this file, or None when it cannot be resolved."""
     m = EXPR_REF.match(ref) or SHELL_REF.match(ref)
     if not m or depth > 5:
         return None
-    values = definitions(next(g for g in m.groups() if g), text)
+    values = definitions(next(g for g in m.groups() if g), text, reads)
     if values is None:
         return None
     out: list[str] = []
     for v in values:
-        if "$" in v or "`" in v:
-            sub = resolve(v, text, depth + 1)
+        if v == MANIFEST_VALUE:
+            if manifest is None:
+                return None
+            out += manifest
+        elif "$" in v or "`" in v:
+            sub = resolve(v, text, depth + 1, reads, manifest)
             if sub is None:
                 return None
             out += sub
@@ -290,12 +328,12 @@ def _unexpr(word: str, exprs: dict[str, str]) -> str:
     return word
 
 
-def toolchain_findings(path: str, text: str) -> list[tuple[str, bool]]:
+def toolchain_findings(path: str, text: str, manifest: list[str] | None = None) -> list[tuple[str, bool]]:
     """(message, waivable) for each toolchain chosen through a variable that is not an exact stable
     1.N.M. Waivable means every bad value is a date-pinned nightly (only the exemption uses it)."""
     out = []
     for n, ref in toolchain_refs(path, text):
-        values = resolve(ref, text)
+        values = resolve(ref, text, reads=MANIFEST_READS.get(path, ()), manifest=manifest)
         if values is None:
             out.append((f"{path}:{n}: Rust toolchain '{ref}' comes from a variable the guard cannot resolve "
                         f"to an exact stable 1.N.M ({ADVISORY})", False))
@@ -365,7 +403,7 @@ def uncommented(text: str) -> str:
     return re.sub(r"(?m)(^|[ \t])#[^\n]*", r"\1", text)
 
 
-def check_text(path: str, text: str, waive_nightly: bool = False) -> list[str]:
+def check_text(path: str, text: str, waive_nightly: bool = False, manifest: list[str] | None = None) -> list[str]:
     """The refused build settings and unnumbered toolchains in one file. waive_nightly (only ever
     True for EXEMPT_WORKFLOW once check_exemption passed) drops the date-pinned nightly findings
     of toolchains set through variables; every other finding stays."""
@@ -386,7 +424,7 @@ def check_text(path: str, text: str, waive_nightly: bool = False) -> list[str]:
             if m and n not in literal_toolchain and not (waive_nightly and PINNED_NIGHTLY.match(m.group(1))):
                 errors.append(f"{path}:{n}: a nightly or beta toolchain name stored in a variable ('{m.group(1)}') "
                               f"can select the curve25519-dalek 4.x AVX-512 backend ({ADVISORY})")
-    for message, waivable in toolchain_findings(path, text):
+    for message, waivable in toolchain_findings(path, text, manifest):
         if not (waive_nightly and waivable):
             errors.append(message)
     flat = normalized(uncommented(text))
@@ -417,13 +455,16 @@ def check_text(path: str, text: str, waive_nightly: bool = False) -> list[str]:
             value = m.group(1) if m else ""
         if not NUMBERED.match(value):
             errors.append(f"{path}: legacy rust-toolchain names '{value}', not an exact stable 1.N.M ({ADVISORY})")
-    if path == "release/components.json":
+    if path == MANIFEST:
         try:
             rust = json.loads(text).get("toolchain", {}).get("rust", "")
         except (ValueError, AttributeError):
             rust = ""
         if not NUMBERED.match(str(rust)):
             errors.append(f"{path}: toolchain.rust '{rust}' is not an exact stable 1.N.M ({ADVISORY})")
+        for cid, tc in component_toolchains(text):
+            if not NUMBERED.match(tc):
+                errors.append(f"{path}: {cid} build.toolchain '{tc}' is not an exact stable 1.N.M ({ADVISORY})")
     return errors
 
 
@@ -433,6 +474,28 @@ def tracked(root: Path) -> list[str] | None:
     if r.returncode != 0:
         return None
     return [f for f in r.stdout.decode().split("\0") if f]
+
+
+def component_toolchains(text: str) -> list[tuple[str, str]]:
+    """(component id, build.toolchain) for each manifest component that names one."""
+    try:
+        comps = json.loads(text).get("components", [])
+    except (ValueError, AttributeError):
+        return []
+    return [(str(c.get("id", "?")), str(c["build"]["toolchain"])) for c in comps if isinstance(c, dict)
+            and isinstance(c.get("build"), dict) and c["build"].get("toolchain") is not None]
+
+
+def manifest_toolchains(root: Path, files: list[str]) -> list[str] | None:
+    """Every toolchain the release manifest can hand the build script, or None if it cannot be read."""
+    if MANIFEST not in files:
+        return None
+    try:
+        text = (root / MANIFEST).read_bytes().decode("utf-8")
+        rust = json.loads(text)["toolchain"]["rust"]
+    except (OSError, UnicodeDecodeError, ValueError, KeyError, TypeError):
+        return None
+    return [str(rust)] + [tc for _, tc in component_toolchains(text)]
 
 
 def check_exemption(root: Path, files: list[str]) -> list[str]:
@@ -509,6 +572,7 @@ def check_tree(root: Path, files: list[str] | None) -> list[str]:
         return [f"git ls-files in {root} does not list {', '.join(missing)}: the list is blind ({ADVISORY})"]
     errors = check_exemption(root, files)
     exempt = EXEMPT_WORKFLOW in files and not errors
+    manifest = manifest_toolchains(root, files)
     for path in sorted(f for f in files if scanned(f)):
         try:
             text = (root / path).read_bytes().decode("utf-8")
@@ -517,7 +581,7 @@ def check_tree(root: Path, files: list[str] | None) -> list[str]:
         except UnicodeDecodeError:
             errors.append(f"{path}: not UTF-8, so it cannot be checked ({ADVISORY})")
             continue
-        errors += check_text(path, text, waive_nightly=exempt and path == EXEMPT_WORKFLOW)
+        errors += check_text(path, text, waive_nightly=exempt and path == EXEMPT_WORKFLOW, manifest=manifest)
     return errors
 
 
@@ -710,6 +774,13 @@ def self_test() -> None:
         ("x10 a cd out of the crate", ex, fuzz_wf + '          cd ../../../src-tauri\n          cargo "+$NIGHTLY" build\n', no_dalek, "cd"),
         ("x11 an unresolved toolchain is never waived", ex, fuzz_wf + '          cargo "+$OTHER" build\n', no_dalek, "cannot resolve"),
         ("x12 a toolchain from a dispatch input", ex, fuzz_wf + "      - uses: x/y@z\n        with:\n          toolchain: ${{ inputs.tc }}\n", no_dalek, "cannot resolve"),
+        # The toolchain action leaves the nightly as the default: nothing in the file may start a
+        # build that does not go through a cargo call checked above.
+        ("x13 RUSTUP_TOOLCHAIN set to the nightly", ex, fuzz_wf + '      - run: echo "RUSTUP_TOOLCHAIN=$NIGHTLY" >> "$GITHUB_ENV"\n', no_dalek, "RUSTUP_TOOLCHAIN"),
+        ("x14 a repo script", ex, fuzz_wf + "      - run: ./scripts/build.sh\n", no_dalek, "another program"),
+        ("x15 a shell running a script", ex, fuzz_wf + "      - run: bash scripts/build.sh\n", no_dalek, "another program"),
+        ("x16 make", ex, fuzz_wf + "          make build\n", no_dalek, "another program"),
+        ("x17 a local action", ex, fuzz_wf + "      - uses: ./.github/actions/setup\n", no_dalek, "local action"),
     ]
     for name, path, text, lock_text, needle in exemption_cases:
         with tempfile.TemporaryDirectory() as d:
