@@ -5,8 +5,10 @@ import { DEVICE_LINKS_MSG_PREFIX, SOCIAL_BINDING_MSG_PREFIX } from "../bridge/do
 
 /** A member's signed group identity link (`CommsLinkPayload`, L4-WP08). */
 export const COMMS_LINK_MSG_PREFIX = "\u0001clink1:";
+/** A member's signed unlink of that link (same payload shape, the unlink statement; L4-WP08d). */
+export const COMMS_UNLINK_MSG_PREFIX = "\u0001cunlink1:";
 
-const CONTROL_PREFIXES = [SOCIAL_BINDING_MSG_PREFIX, DEVICE_LINKS_MSG_PREFIX, COMMS_LINK_MSG_PREFIX];
+const CONTROL_PREFIXES = [SOCIAL_BINDING_MSG_PREFIX, DEVICE_LINKS_MSG_PREFIX, COMMS_LINK_MSG_PREFIX, COMMS_UNLINK_MSG_PREFIX];
 
 export const isControlMessage = (body: string): boolean => CONTROL_PREFIXES.some((p) => body.startsWith(p));
 

@@ -119,3 +119,30 @@ describe("L4-WP08 bridge contract: group identity link", () => {
     await expect(sim.commsLinkErase()).resolves.toBeUndefined();
   });
 });
+
+describe("L4-WP08d bridge contract: the signed unlink", () => {
+  const P = { wallet: "0x11", comms: "0x22", chainId: 40204, nonce: "1.ab", issuedAtMs: 1, signature: "0x33" };
+  it("tauri_unlink_members_invoke_the_commands", async () => {
+    const calls: Array<[string, unknown]> = [];
+    vi.resetModules();
+    vi.doMock("../tauri/invoke", () => ({
+      invoke: async (cmd: string, args: unknown) => {
+        calls.push([cmd, args]);
+        return cmd === "comms_unlink_ingest" ? true : null;
+      },
+    }));
+    const { tauriConversations: t } = await import("../tauri/l4");
+    await t.commsUnlinkRequest();
+    await t.commsUnlinkApprove("9", true);
+    await t.commsUnlinkExport();
+    expect(await t.commsUnlinkIngest("0x22", P)).toBe(true);
+    expect(calls).toEqual([
+      ["comms_unlink_request", undefined],
+      ["comms_unlink_approve", { id: "9", rawAck: true }],
+      ["comms_unlink_export", undefined],
+      ["comms_unlink_ingest", { sender: "0x22", payload: P }],
+    ]);
+    vi.doUnmock("../tauri/invoke");
+    vi.resetModules();
+  });
+});

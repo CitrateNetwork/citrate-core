@@ -246,6 +246,7 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
   useEffect(() => {
     void ingestControlMessages(st.messages, {
       ingestLink: (sender, payload) => bridge.conversations.commsLinkIngest(sender, payload),
+      ingestUnlink: (sender, payload) => bridge.conversations.commsUnlinkIngest(sender, payload),
       ingestBinding: (sender, payload) => bridge.social.ingestBinding(sender, payload as ExportedBinding),
     });
     const shares = st.messages.filter((m) => isDeviceLinkMessage(m.body));

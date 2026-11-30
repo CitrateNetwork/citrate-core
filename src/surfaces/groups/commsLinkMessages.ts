@@ -8,21 +8,38 @@
 // verifies every payload against that sender and stores only what verifies.
 import { SOCIAL_BINDING_MSG_PREFIX } from "../../bridge/domains";
 import type { CommsLinkPayload } from "../../bridge/lanes/l4";
-import { COMMS_LINK_MSG_PREFIX } from "../groupControlMessages";
+import { COMMS_LINK_MSG_PREFIX, COMMS_UNLINK_MSG_PREFIX } from "../groupControlMessages";
 
 const KEYS = ["wallet", "comms", "chainId", "nonce", "issuedAtMs", "signature"] as const;
 
+const frozen = (p: CommsLinkPayload) =>
+  JSON.stringify({ wallet: p.wallet, comms: p.comms, chainId: p.chainId, nonce: p.nonce, issuedAtMs: p.issuedAtMs, signature: p.signature });
+
 /** The control message carrying this member's link. */
 export function commsLinkMessage(p: CommsLinkPayload): string {
-  return COMMS_LINK_MSG_PREFIX + JSON.stringify({ wallet: p.wallet, comms: p.comms, chainId: p.chainId, nonce: p.nonce, issuedAtMs: p.issuedAtMs, signature: p.signature });
+  return COMMS_LINK_MSG_PREFIX + frozen(p);
+}
+
+/** The control message carrying this member's signed unlink (L4-WP08d). */
+export function commsUnlinkMessage(p: CommsLinkPayload): string {
+  return COMMS_UNLINK_MSG_PREFIX + frozen(p);
 }
 
 /** The payload of a `clink1` message in exactly the frozen shape, or null. */
 export function parseCommsLinkMessage(body: string): CommsLinkPayload | null {
-  if (!body.startsWith(COMMS_LINK_MSG_PREFIX)) return null;
+  return parseWith(COMMS_LINK_MSG_PREFIX, body);
+}
+
+/** The payload of a `cunlink1` message in exactly the frozen shape, or null. */
+export function parseCommsUnlinkMessage(body: string): CommsLinkPayload | null {
+  return parseWith(COMMS_UNLINK_MSG_PREFIX, body);
+}
+
+function parseWith(prefix: string, body: string): CommsLinkPayload | null {
+  if (!body.startsWith(prefix)) return null;
   let v: unknown;
   try {
-    v = JSON.parse(body.slice(COMMS_LINK_MSG_PREFIX.length));
+    v = JSON.parse(body.slice(prefix.length));
   } catch {
     return null;
   }
@@ -37,10 +54,13 @@ export function parseCommsLinkMessage(body: string): CommsLinkPayload | null {
 
 export interface ControlIngest {
   ingestLink(sender: string, payload: CommsLinkPayload): Promise<boolean>;
+  /** L4-WP08d: a signed unlink; ingested after every link, before any binding. */
+  ingestUnlink?(sender: string, payload: CommsLinkPayload): Promise<boolean>;
   ingestBinding(sender: string, payload: unknown): Promise<unknown>;
 }
 
-/** Ingest a thread's control messages: every link (settled, accepted or not) before any binding.
+/** Ingest a thread's control messages: every link, then every unlink, then the bindings (each step
+ *  settled, accepted or not, before the next).
  *  A malformed message or a refused payload is skipped; it never stops the rest. */
 export async function ingestControlMessages(messages: ReadonlyArray<{ sender: string; body: string }>, deps: ControlIngest): Promise<void> {
   const links: Promise<unknown>[] = [];
@@ -49,6 +69,12 @@ export async function ingestControlMessages(messages: ReadonlyArray<{ sender: st
     if (p) links.push(deps.ingestLink(m.sender, p).catch(() => false));
   }
   await Promise.allSettled(links);
+  const unlinks: Promise<unknown>[] = [];
+  for (const m of messages) {
+    const p = parseCommsUnlinkMessage(m.body);
+    if (p && deps.ingestUnlink) unlinks.push(deps.ingestUnlink(m.sender, p).catch(() => false));
+  }
+  await Promise.allSettled(unlinks);
   const bindings: Promise<unknown>[] = [];
   for (const m of messages) {
     if (!m.body.startsWith(SOCIAL_BINDING_MSG_PREFIX)) continue;

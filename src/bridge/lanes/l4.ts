@@ -84,4 +84,12 @@ export interface ConversationsDomain {
   commsLinkForget(): Promise<void>;
   /** L4-WP08c. `comms_link_erase`: sign-out removes this member's link and every peer link held here. */
   commsLinkErase(): Promise<void>;
+  /** L4-WP08d. `comms_unlink_request`: open the ceremony for the signed unlink (signs nothing). */
+  commsUnlinkRequest(): Promise<CeremonyView>;
+  /** L4-WP08d. `comms_unlink_approve`: the member approved; the link stops being shared. */
+  commsUnlinkApprove(id: string, rawAck: boolean): Promise<CommsLinkView>;
+  /** L4-WP08d. `comms_unlink_export`: this member's signed unlink for their groups, or null. */
+  commsUnlinkExport(): Promise<CommsLinkPayload | null>;
+  /** L4-WP08d. `comms_unlink_ingest`: a peer's unlink; `sender` is the daemon-authenticated address. */
+  commsUnlinkIngest(sender: string, payload: CommsLinkPayload): Promise<boolean>;
 }
