@@ -56,10 +56,12 @@ commands.allow = [
   "fl_collect_plan",
   "fl_collect_plan_decide",
   "fl_collect_run",
+  "fl_round_detail",
   "fl_power_status",
   "fl_together_rounds",
   "fl_worker_key_status",
   "fl_worker_key_create",
   "fl_worker_binding_request",
   "fl_worker_join_request",
+  "fl_together_terms",
 ]

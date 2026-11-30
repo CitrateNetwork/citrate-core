@@ -176,6 +176,19 @@ The pinned-package jobs test a published release, not the commit in front of the
   `linux-native-acceptance/break-package.sh` writes a copy of the `.deb` whose `citrate` node is a
   stub that exits at once, and the harness must report `FAIL deb launch` on it (exit 1). Only then
   does it run launch, restart, quit and reap on the real `.deb` and AppImage (fresh install).
-- Not yet covered: the 0.5.9 to this-build update scenario (the 0.5.9 packages are on the CDN, not
-  a GitHub release, so `pins.txt` cannot name them yet) and macOS (`macos-acceptance.yml` on the
-  dry-run DMG).
+- After the real run (its run dir kept), `linux-native-acceptance/first-launch-records.sh` checks
+  what the app wrote: the node's chain database under `~/.local/share/ai.citrate.core/node`, and no
+  `[deploy-gate]` persistence failure in the app logs (L2-WP12). It uploads the first-launch HOME
+  listing (names and sizes only).
+- Last, the update scenario: `linux-native-acceptance/fetch-feed-release.sh` downloads the release
+  the live feed serves today (0.5.9 at the time of writing; on the CDN, not a GitHub release, so
+  `pins.txt` cannot name it). Each package must verify with `minisign` against the updater public
+  key pinned in `src-tauri/tauri.conf.json`, with the signed trusted comment naming that file. The
+  harness then installs and runs that release, and installs this build over it with the same HOME.
+- In both branch-build runs `K1L_RPC_PROBE=1`: after each launch passes, the harness asks the
+  build's own node, inside the namespace, for `citrate_nodeIdentity` on `127.0.0.1:8545`
+  (`linux-native-acceptance/node-rpc-probe.py`): chain `0x9d0c` (40204, also via `eth_chainId`),
+  the genesis hash of `release/network-cut.json`, and, when the node is at the cut's `chainRev`,
+  its consensus fingerprint. The namespace has loopback only, so the node has no peers.
+- Not yet covered: macOS (`macos-acceptance.yml` on the dry-run DMG, which release.yml does not
+  upload yet) and Linux x86_64.
