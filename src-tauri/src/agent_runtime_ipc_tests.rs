@@ -265,6 +265,7 @@ fn sign_out_and_remove_close_the_agents_sessions_first() {
 #[test]
 #[ignore = "needs an installed claude-agent-acp and a proxy serving /v1/messages; run on the build host, #936"]
 fn live_claude_agent_through_core_host_and_proxy() {
+    test_gateway();
     use crate::provider_fixtures_tests::MemKeyring;
     let node_src = std::env::var("ACP_LIVE_NODE").expect("ACP_LIVE_NODE");
     let pkg = PathBuf::from(std::env::var("ACP_LIVE_CLAUDE_PKG").expect("ACP_LIVE_CLAUDE_PKG"));
@@ -402,6 +403,7 @@ fn the_route_config_write_never_follows_a_link_it_finds_at_any_step() {
 #[cfg(unix)]
 #[test]
 fn sign_out_during_a_start_stops_the_starting_agent_and_publishes_nothing() {
+    test_gateway();
     // An agent that never answers initialize: sign-out must not wait out the init timeout, must
     // stop its process group before returning, and the start must not publish a session after it.
     let fx = Fx::new();
@@ -505,6 +507,7 @@ fn a_workspace_overlapping_cores_app_data_is_refused() {
 
 #[test]
 fn a_failed_start_removes_its_clean_worktree() {
+    test_gateway();
     let fx = Fx::new();
     let homes = fx.homes();
     let (_w, ws) = workspace_repo("ws");
@@ -527,6 +530,239 @@ fn ending_a_session_closes_its_worktree() {
     assert_eq!(end_session(&key), Some(Ok(Some(Closed::Removed))));
     assert!(!l.cwd.exists(), "the clean worktree is gone");
     assert_eq!(end_session(&key), None, "ended once");
+}
+
+// L1-WP16a part 2: every ACP session gets the Core MCP gateway as its one MCP server, with a bearer
+// of its own that is revoked on every way the session closes. The agent is the acp-host's own
+// test agent (crates/citrate-acp-host/tests/support/test_agent.rs), a real ACP peer.
+
+/// The app's gateway for these tests: the node core over the gateway tests' `Probe`, node tools on.
+fn test_gateway() {
+    use crate::lanes::l1::mcp_gateway::tests::Probe;
+    let core = Arc::new(crate::node_mcp_protocol::McpCore::new(
+        Arc::new(Probe::default()),
+        Arc::new(crate::node_mcp_approvals::ApprovalInbox::new()),
+    ));
+    crate::lanes::l1::gateway_sessions::install(core, Arc::new(|| true));
+}
+
+/// The acp-host test agent next to this test binary (`cargo test --workspace` builds it; a
+/// package-only run builds it here once).
+fn acp_test_agent() -> PathBuf {
+    static BIN: OnceLock<PathBuf> = OnceLock::new();
+    BIN.get_or_init(|| {
+        let exe = std::env::current_exe().unwrap();
+        let profile_dir = exe.parent().and_then(Path::parent).unwrap().to_path_buf();
+        let bin = profile_dir.join("acp-test-agent");
+        if !bin.exists() {
+            let mut cmd = std::process::Command::new(env!("CARGO"));
+            cmd.args(["build", "--locked", "-p", "citrate-acp-host", "--bin", "acp-test-agent"]);
+            if profile_dir.ends_with("release") {
+                cmd.arg("--release");
+            }
+            assert!(cmd.status().unwrap().success(), "build the acp-host test agent");
+        }
+        bin
+    })
+    .clone()
+}
+
+/// A launch of the acp-host test agent as agent `id`, the way prepare_launch makes one (#1089): the
+/// binary is copied into Core's sealed install folder under `root`, and the session runs in
+/// `root/work`, outside the install folder and the agent's home.
+fn test_agent_launch(id: &str, root: &Path, env: Vec<(String, String)>) -> Launch {
+    let src = acp_test_agent();
+    let layout = InstallLayout::new(root);
+    let agent_dir = layout.agent_dir(id, "0.0.0-test").unwrap();
+    let bin = agent_dir.join("acp-test-agent");
+    if !bin.exists() {
+        let st = layout.begin(&agent_dir).unwrap();
+        std::fs::copy(&src, st.path().join("acp-test-agent")).unwrap();
+        st.commit().unwrap();
+    }
+    let home = root.join("home");
+    let cwd = root.join("work");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::create_dir_all(&cwd).unwrap();
+    Launch {
+        spec: AgentSpec {
+            id: id.into(),
+            command: bin.clone(),
+            args: vec![],
+            pinned_file: bin.clone(),
+            sha256: sha256_file(&bin).unwrap(),
+            // The test agent is a native binary (#1055: no interpreter).
+            runtime: None,
+        },
+        env,
+        cwd,
+        confine: Confine { layout, agent_dir, runtime_dir: None, home },
+    }
+}
+
+/// Starts a test agent that writes the `session/new` it received to a file; answers the session
+/// key (or the failure) and what the agent received.
+fn start_seen(id: &str, extra: &[(&str, &str)]) -> (Result<String, Box<StartFailure>>, Value, Fx) {
+    let fx = Fx::new();
+    let seen = fx.0.join("seen.json");
+    let mut env = vec![("ACP_TEST_AGENT_SEEN".to_string(), seen.display().to_string())];
+    env.extend(extra.iter().map(|(k, v)| (k.to_string(), v.to_string())));
+    let r = start_session(test_agent_launch(id, &fx.0, env));
+    let got = std::fs::read_to_string(&seen).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null);
+    (r, got, fx)
+}
+
+/// The one server's URL and bearer in what the agent received.
+fn url_and_bearer(seen: &Value) -> (String, String) {
+    let s = &seen["mcpServers"][0];
+    let bearer = s["headers"][0]["value"].as_str().and_then(|v| v.strip_prefix("Bearer ")).unwrap().to_string();
+    (s["url"].as_str().unwrap().to_string(), bearer)
+}
+
+/// `tools/list` over the real loopback socket: the status line and the body.
+fn gateway_post(url: &str, bearer: &str) -> (u16, String) {
+    use std::io::{Read, Write};
+    let hostport = url.strip_prefix("http://").and_then(|r| r.strip_suffix("/mcp")).unwrap();
+    let msg = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}).to_string();
+    let mut s = std::net::TcpStream::connect(hostport).unwrap();
+    let req = format!("POST /mcp HTTP/1.1\r\nHost: {hostport}\r\nAuthorization: Bearer {bearer}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{msg}", msg.len());
+    s.write_all(req.as_bytes()).unwrap();
+    let mut out = String::new();
+    s.read_to_string(&mut out).unwrap();
+    let status = out.split(' ').nth(1).and_then(|c| c.parse().ok()).unwrap_or(0);
+    (status, out)
+}
+
+fn has_gateway_bearer(s: &str) -> bool {
+    s.match_indices("cgw_").any(|(i, _)| s[i + 4..].bytes().next().is_some_and(|b| b.is_ascii_hexdigit()))
+}
+
+#[test]
+fn session_new_lists_exactly_one_server_citrate() {
+    test_gateway();
+    let (r, seen, _fx) = start_seen("acpgw-one", &[]);
+    let key = r.unwrap_or_else(|e| panic!("start: {} / {}", e.reason, e.stderr_tail));
+    let servers = seen["mcpServers"].as_array().expect("mcpServers");
+    assert_eq!(servers.len(), 1, "exactly one server: {servers:?}");
+    let s = &servers[0];
+    assert_eq!(s["type"], "http");
+    assert_eq!(s["name"], "citrate");
+    let (url, bearer) = url_and_bearer(&seen);
+    let port: u16 = url.strip_prefix("http://127.0.0.1:").and_then(|r| r.strip_suffix("/mcp")).and_then(|p| p.parse().ok()).unwrap_or_else(|| panic!("{url}"));
+    assert_ne!(port, crate::node_mcp_http::DEFAULT_PORT, "never the node MCP port");
+    assert_eq!(s["headers"].as_array().map(Vec::len), Some(1));
+    assert_eq!(s["headers"][0]["name"], "Authorization");
+    assert!(bearer.starts_with("cgw_") && bearer.len() == 68, "a gateway bearer");
+    // The bearer is live on the gateway, and it lists the node read tools.
+    let (status, body) = gateway_post(&url, &bearer);
+    assert_eq!(status, 200, "{body}");
+    assert!(body.contains("node__node_status"), "{body}");
+    // What the agent reports back to Core shows no bearer.
+    let sess = session(&key).expect("live");
+    assert_eq!(sess.prompt(vec![json!({"type": "text", "text": "report"})]).unwrap(), "end_turn");
+    let evs = serde_json::to_string(&sess.events(0, Duration::ZERO).0).unwrap();
+    assert!(evs.contains("citrate") && !has_gateway_bearer(&evs), "{evs}");
+    drop(sess);
+    end_session(&key);
+}
+
+#[test]
+fn bearer_revoked_on_session_close() {
+    test_gateway();
+    // end_session.
+    let (r, seen, _a) = start_seen("acpgw-end", &[]);
+    let key = r.unwrap_or_else(|e| panic!("start: {}", e.reason));
+    let (url, bearer) = url_and_bearer(&seen);
+    assert_eq!(gateway_post(&url, &bearer).0, 200);
+    end_session(&key);
+    assert_eq!(gateway_post(&url, &bearer).0, 401, "revoked when the session ends");
+    // Sign-out and removal (close_agent): every session of the agent.
+    let mut live = vec![];
+    let mut keep = vec![];
+    for sid in ["s-a", "s-b"] {
+        let (r, seen, fx) = start_seen("acpgw-signout", &[("ACP_TEST_AGENT_SESSION_ID", sid)]);
+        r.unwrap_or_else(|e| panic!("start: {}", e.reason));
+        live.push(url_and_bearer(&seen));
+        keep.push(fx);
+    }
+    for (url, bearer) in &live {
+        assert_eq!(gateway_post(url, bearer).0, 200, "each session has its own live bearer");
+    }
+    assert_eq!(close_agent_sessions("acpgw-signout"), 2);
+    for (url, bearer) in &live {
+        assert_eq!(gateway_post(url, bearer).0, 401, "revoked at sign-out");
+    }
+    // A start that fails at session/new: its bearer never outlives the failure.
+    let (r, seen, _c) = start_seen("acpgw-fail", &[("ACP_TEST_AGENT_NEW_ERROR", "echo")]);
+    let e = r.expect_err("refused");
+    assert!(e.reason.contains("session/new failed") && !has_gateway_bearer(&e.reason), "{}", e.reason);
+    let (url, bearer) = url_and_bearer(&seen);
+    assert_eq!(gateway_post(&url, &bearer).0, 401, "revoked when the start fails");
+}
+
+// L1-WP16a part 2, review of 2c8523d0 (the Codex watcher's P2/P3 notes): a bearer never outlives
+// its session, whichever way the session ends, and two sessions never share a key.
+
+#[test]
+fn end_session_during_publication_leaves_no_live_bearer() {
+    test_gateway();
+    let (r, seen, _fx) = start_seen("acpgw-race", &[]);
+    let key = r.unwrap_or_else(|e| panic!("start: {}", e.reason));
+    let (url, bearer) = url_and_bearer(&seen);
+    assert_eq!(gateway_post(&url, &bearer).0, 200);
+    // A start publishes its session and keeps its lease under `starting`; end_session must wait
+    // for that lock, or it can run between the two and miss the lease.
+    let reg = registry().unwrap();
+    let held = lock(&reg.starting);
+    let done = Arc::new(AtomicBool::new(false));
+    let t = {
+        let (key, done) = (key.clone(), done.clone());
+        std::thread::spawn(move || {
+            end_session(&key);
+            done.store(true, Ordering::SeqCst);
+        })
+    };
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(!done.load(Ordering::SeqCst), "end_session ran while a start held the publication lock");
+    drop(held);
+    t.join().unwrap();
+    assert_eq!(gateway_post(&url, &bearer).0, 401, "revoked once the session ended");
+}
+
+#[test]
+fn an_agent_that_exits_on_its_own_loses_its_bearer() {
+    test_gateway();
+    let (r, seen, _fx) = start_seen("acpgw-exit", &[]);
+    let key = r.unwrap_or_else(|e| panic!("start: {}", e.reason));
+    let (url, bearer) = url_and_bearer(&seen);
+    assert_eq!(gateway_post(&url, &bearer).0, 200);
+    let sess = session(&key).expect("live");
+    // The test agent exits mid-turn on "exit"; nobody calls end_session.
+    let _ = sess.prompt(vec![json!({"type": "text", "text": "exit"})]);
+    let end = std::time::Instant::now() + Duration::from_secs(5);
+    while gateway_post(&url, &bearer).0 != 401 && std::time::Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(gateway_post(&url, &bearer).0, 401, "revoked when the agent's process exited");
+    drop(sess);
+    end_session(&key);
+}
+
+#[test]
+fn two_sessions_whose_ids_redact_alike_never_share_a_key() {
+    test_gateway();
+    // Both ids show as the same text once the host redacts a cgw_ run in them.
+    let (r1, seen1, _a) = start_seen("acpgw-dup", &[("ACP_TEST_AGENT_SESSION_ID", "s-cgw_aa")]);
+    let k1 = r1.unwrap_or_else(|e| panic!("start: {}", e.reason));
+    let (url, b1) = url_and_bearer(&seen1);
+    let (r2, seen2, _b) = start_seen("acpgw-dup", &[("ACP_TEST_AGENT_SESSION_ID", "s-cgw_bb")]);
+    let e = r2.expect_err("a second session under the same key is refused");
+    assert!(e.reason.contains("already"), "{}", e.reason);
+    let (_, b2) = url_and_bearer(&seen2);
+    assert_eq!(gateway_post(&url, &b1).0, 200, "the first session keeps its bearer");
+    assert_eq!(gateway_post(&url, &b2).0, 401, "the refused start's bearer is revoked");
+    assert!(session(&k1).is_some(), "the first session is still the one under its key");
+    end_session(&k1);
 }
 
 // Issue #1018: closing a session's worktree is reported, never dropped (kept with its branch and
