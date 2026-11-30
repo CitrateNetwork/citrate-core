@@ -111,7 +111,9 @@ describe("committed pins.txt", () => {
       const name = `Citrate-Core-linux-${arch}.${kind}`;
       expect(url).toBe(`${CDN}/v${ver}/${name}`);
       const s = fs.readFileSync(path.join(HERE, "sigs", `v${ver}`, `${name}.minisig`), "utf8");
-      expect(s).toMatch(new RegExp(`^trusted comment: .*\\tfile:${name.replace(/\./g, "\\.")}$`, "m"));
+      const tc = s.split("\n").filter((l) => l.startsWith("trusted comment: "));
+      expect(tc).toHaveLength(1);
+      expect(tc[0].endsWith(`\tfile:${name}`)).toBe(true);
     }
   });
 });
