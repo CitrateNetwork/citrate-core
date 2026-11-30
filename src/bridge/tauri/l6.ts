@@ -2,7 +2,9 @@
 // L6 adds here invokes one registered L6 command (src-tauri/src/commands/l6.rs) through
 // `./invoke`.
 import type {
+  AgentSignInView,
   McpCatalogDomain,
+  McpCatalogView,
   McpInstallOutcome,
   McpInstallStaged,
   McpInstalledServer,
@@ -18,6 +20,18 @@ export const tauriMcpCatalog: McpCatalogDomain = {
   },
   installApprove(stageId) {
     return invoke<McpInstallOutcome<McpInstalledServer>>("mcp_install_approve", { stageId });
+  },
+  mcpCatalogList() {
+    return invoke<McpCatalogView>("mcp_catalog_list");
+  },
+  agentSigninList() {
+    return invoke<AgentSignInView[]>("agent_signin_list");
+  },
+  agentSigninStart(agentId, method) {
+    return invoke<AgentSignInView>("agent_signin_start", { agentId, method });
+  },
+  agentSigninRemove(agentId) {
+    return invoke<AgentSignInView>("agent_signin_remove", { agentId });
   },
   registrySearch(q, cursor) {
     return invoke<RegistrySearchView>("mcp_registry_search", { q, cursor: cursor ?? null });
