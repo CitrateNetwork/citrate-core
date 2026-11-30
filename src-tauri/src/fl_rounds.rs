@@ -807,6 +807,30 @@ impl FlRounds {
         Ok(self.read_consent()?.rounds)
     }
 
+    /// Add `round_id` to the worker's consent file (Train together's one consent, L8-WP10b). It is
+    /// written last of the together records, so the worker never sees a round without its data
+    /// and share. Refused when the round is already in the file.
+    pub fn grant_round_consent(&self, round_id: &str) -> Result<(), String> {
+        let _serial = self.consent_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let rid = round_id.trim().to_ascii_lowercase();
+        let mut c = self.read_consent()?;
+        if c.rounds.iter().any(|r| r.trim().eq_ignore_ascii_case(&rid)) {
+            return Err(format!("you already consented to round {rid}"));
+        }
+        c.rounds.push(rid);
+        self.write_consent(&c).map(|_| ())
+    }
+
+    /// Take a [`Self::grant_round_consent`] back (an all-or-none rollback): the round leaves the
+    /// worker's file; no start record changes.
+    pub fn take_back_round_consent(&self, round_id: &str) -> Result<(), String> {
+        let _serial = self.consent_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let rid = round_id.trim().to_ascii_lowercase();
+        let mut c = self.read_consent()?;
+        c.rounds.retain(|r| !r.trim().eq_ignore_ascii_case(&rid));
+        self.write_consent(&c).map(|_| ())
+    }
+
     /// Withdraw consent for a round: removed from the worker's file first (it takes effect at the
     /// worker's next job), then recorded on the start.
     pub fn revoke_consent(&self, round_id: &str, now_ms: u64) -> Result<(), String> {
