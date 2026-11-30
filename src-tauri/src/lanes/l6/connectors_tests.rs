@@ -277,10 +277,19 @@ use crate::connections::mcp_auth::token_source::Revoked;
 /// connector_revoke takes exactly the ids connectors_list writes, nothing else.
 #[test]
 fn revoke_takes_only_the_ids_the_list_writes() {
-    assert_eq!(target("native:github"), Some(Target::Native(Service::GitHub)));
-    assert_eq!(target("native:gcal"), Some(Target::Native(Service::GoogleCalendar)));
+    assert_eq!(
+        target("native:github"),
+        Some(Target::Native(Service::GitHub))
+    );
+    assert_eq!(
+        target("native:gcal"),
+        Some(Target::Native(Service::GoogleCalendar))
+    );
     assert_eq!(target("mcp:linear"), Some(Target::Mcp("linear")));
-    assert_eq!(target("mcp:acme-1a2b3c4d"), Some(Target::Mcp("acme-1a2b3c4d")));
+    assert_eq!(
+        target("mcp:acme-1a2b3c4d"),
+        Some(Target::Mcp("acme-1a2b3c4d"))
+    );
     for bad in [
         "github",
         "native:",
