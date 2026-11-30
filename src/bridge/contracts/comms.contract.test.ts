@@ -72,3 +72,35 @@ describe("L4-WP03 bridge contract: sealed group history", () => {
     }
   });
 });
+
+// L4-WP07b: durable names through the comms daemon (citrate-comms L4-WP05 setName / setNick).
+describe("L4-WP07b: conversations.setName and conversations.setNick", () => {
+  it("the tauri bridge invokes groups_set_name and groups_set_nick with the frozen arguments", async () => {
+    const calls: Array<[string, unknown]> = [];
+    vi.resetModules();
+    vi.doMock("../tauri/invoke", () => ({
+      invoke: async (cmd: string, args: unknown) => {
+        calls.push([cmd, args]);
+        return null;
+      },
+    }));
+    const { tauriConversations } = await import("../tauri/l4");
+    await tauriConversations.setName("g1", "Ana");
+    await tauriConversations.setNick("g1", "0xabc", "Gardener");
+    await tauriConversations.setNick("g1", "0xabc", null);
+    expect(calls).toEqual([
+      ["groups_set_name", { group: "g1", name: "Ana" }],
+      ["groups_set_nick", { group: "g1", member: "0xabc", nick: "Gardener" }],
+      ["groups_set_nick", { group: "g1", member: "0xabc", nick: null }],
+    ]);
+    vi.doUnmock("../tauri/invoke");
+    vi.resetModules();
+  });
+
+  it("the preview has no comms daemon and says so", async () => {
+    if (bridge.mode !== "sim") return;
+    await expect(bridge.conversations.setName("g1", "Ana")).rejects.toThrow(/desktop app/);
+    await expect(bridge.conversations.setNick("g1", "0xabc", null)).rejects.toThrow(/desktop app/);
+  });
+});
+

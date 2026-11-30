@@ -95,6 +95,32 @@ describe("L0-WP12 copy and claim lint", () => {
     expect(run(fixture({ "src/b.ts": `export const b = "post-quantum keys";\n` })).status).toBe(1);
   });
 
+  // Owner (2026-11-30, via L7 #1242 / #1213): the honest denial "Encrypted, not post-quantum" is on
+  // every screen with a classical link. That exact phrase is not a claim; any other post-quantum
+  // wording in the same string still is.
+  it("the exact denial 'Encrypted, not post-quantum' passes while claims are held; a claim next to it still fails", () => {
+    expect(run(fixture({ "src/a.tsx": `export const A = () => <span>Encrypted, not post-quantum</span>;\n` })).status).toBe(0);
+    expect(run(fixture({ "src/b.ts": `export const b = "Encrypted, not post-quantum";\n` })).status).toBe(0);
+    expect(run(fixture({ "src/c.ts": `export const c = "Encrypted, not post-quantum. Upgrade to post-quantum links";\n` })).status).toBe(1);
+    expect(run(fixture({ "src/d.ts": `export const d = "not post-quantum";\n` })).status).toBe(1);
+    expect(run(fixture({ "src/e.ts": `export const e = "Encrypted, NOT post-quantum";\n` })).status).toBe(1);
+  });
+
+  // L7 lead (run 3): bash 3.2's ${var//pat/} is superlinear, and /bin/bash is 3.2 on the Mac that
+  // runs the pre-push hook, so the denial strip must not use it on the whole tree's strings.
+  // Skipped only where there is no /bin/bash to time (#1363).
+  it.skipIf(!fs.existsSync("/bin/bash"))("the denial strip stays fast on a tree-sized string list under /bin/bash", () => {
+    // The cost is in what follows a match, so the denial comes first (as in the real src/).
+    const lines = [`export const d = "Encrypted, not post-quantum";`];
+    for (let i = 0; i < 40_000; i++) lines.push(`export const s${i} = "plain copy line ${i}";`);
+    const root = fixture({ "src/big.ts": lines.join("\n") + "\n" });
+    const t0 = Date.now();
+    const r = spawnSync("/bin/bash", [lint, "--root", root], { encoding: "utf8", timeout: 45_000 });
+    expect(r.signal, "the lint was killed by the timeout").toBeNull();
+    expect(r.status, r.stdout + r.stderr).toBe(0);
+    expect(Date.now() - t0).toBeLessThan(45_000);
+  });
+
   it("an unreadable flags table counts as claims not allowed (fails closed)", () => {
     const root = fixture({ "src/a.ts": `export const a = "${W.pq}";\n` });
     fs.writeFileSync(path.join(root, "release/flags.json"), "{");

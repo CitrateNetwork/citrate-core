@@ -150,9 +150,16 @@ case "$KIND" in
       WP="$(cd "$W" && pwd -P)"
       [ "$WP" != "$W" ] && RF="$RF --remap-path-prefix=$WP=/build"
       RF="$RF --remap-path-prefix=$CH=/cargo"
+      # C and C++ (OpenSSL from openssl-src, zlib, blst, RocksDB: the cc crate reads CFLAGS and
+      # CXXFLAGS) get the same two maps, appended to the caller's flags, so their objects do not
+      # embed the build root either (LQ-WP08j; gcc >= 8 and clang both take -ffile-prefix-map).
+      CM="-ffile-prefix-map=$W=/build"
+      [ "$WP" != "$W" ] && CM="$CM -ffile-prefix-map=$WP=/build"
+      CM="$CM -ffile-prefix-map=$CH=/cargo"
       SDE="$(git -C "$SRC" log -1 --format=%ct "$REV")"
-      REPRO_ENV=(TZ=UTC LC_ALL=C SOURCE_DATE_EPOCH="$SDE" RUSTFLAGS="$RF")
-      echo "reproducible: SOURCE_DATE_EPOCH=$SDE TZ=UTC LC_ALL=C RUSTFLAGS=$RF"
+      REPRO_ENV=(TZ=UTC LC_ALL=C SOURCE_DATE_EPOCH="$SDE" RUSTFLAGS="$RF"
+        CFLAGS="${CFLAGS:+$CFLAGS }$CM" CXXFLAGS="${CXXFLAGS:+$CXXFLAGS }$CM")
+      echo "reproducible: SOURCE_DATE_EPOCH=$SDE TZ=UTC LC_ALL=C RUSTFLAGS=$RF CFLAGS/CXXFLAGS +=$CM"
     fi
     ( cd "$SRC" && env ${REPRO_ENV[@]+-u CARGO_ENCODED_RUSTFLAGS} ${ENV_ARGS[@]+"${ENV_ARGS[@]}"} ${REPRO_ENV[@]+"${REPRO_ENV[@]}"} RUSTUP_TOOLCHAIN="$TOOLCHAIN" CARGO_TARGET_DIR="$W/target" CARGO_INCREMENTAL=0 cargo "${ARGS[@]}" )
     BUILT="$W/target/$TARGET/release/${CARGO_BIN}${EXT}"
