@@ -83,6 +83,9 @@ OPTIONAL = [
     # 0.6.0 FLM-CORE-1: the WorkMarket escrow (ceremony genesis). The offers read model stays
     # "not available in this build" until the book carries it.
     "WorkMarket",
+    # TOK1B C1-3 / X7: the v2 validator registry (consensus key bindings). Only the TOK1B block-0
+    # book (X22) carries it; absent, the app's key-binding read says "not available on this network".
+    "ValidatorRegistryV2",
 ]
 
 # Always used with .fullmatch (Python's `$` also matches before a final "\n").

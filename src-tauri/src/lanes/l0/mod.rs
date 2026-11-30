@@ -20,3 +20,6 @@ pub(crate) mod svc_run;
 #[cfg(unix)]
 pub(crate) mod svc_server;
 pub(crate) mod svc_units;
+// TOK1B C1-3 (core half): the consensus key set a member token has bound in ValidatorRegistryV2
+// (citrate-chain chain#548), read only where the book pins the v2 registry (the TOK1B book).
+pub(crate) mod vr2_keys;

@@ -266,3 +266,36 @@ describe("group-round pins (#653)", () => {
     );
   });
 });
+
+// TOK1B C1-3 / X7: the v2 validator registry is an optional pin. Only the TOK1B block-0 book (X22)
+// carries it; the app's consensus key-binding read says "not available on this network" without it.
+describe("TOK1B ValidatorRegistryV2 pin", () => {
+  it("emits ValidatorRegistryV2 when the book has it, next to the v1 registry", async () => {
+    writeBook(book({ ...REQUIRED, ValidatorRegistryV2: addr("c3") }));
+    const r = await sync("--rpc", rpcUrl);
+    expect(r.code, r.stderr).toBe(0);
+    const out = JSON.parse(fs.readFileSync(outPath, "utf8"));
+    expect(out.addresses.ValidatorRegistryV2).toBe(addr("c3"));
+    expect(out.addresses.ValidatorRegistry).toBe(REQUIRED.ValidatorRegistry);
+  });
+
+  it("leaves it out when the book has none (every book before TOK1B)", async () => {
+    writeBook(book({ ...REQUIRED }));
+    const r = await sync("--rpc", rpcUrl);
+    expect(r.code, r.stderr).toBe(0);
+    expect(JSON.parse(fs.readFileSync(outPath, "utf8")).addresses).not.toHaveProperty("ValidatorRegistryV2");
+  });
+
+  it("refuses a malformed or codeless ValidatorRegistryV2, writing nothing", async () => {
+    writeBook(book({ ...REQUIRED, ValidatorRegistryV2: "0x1234" }));
+    let r = await sync("--rpc", rpcUrl);
+    expect(r.code).not.toBe(0);
+    expect(r.stderr).toContain("ValidatorRegistryV2");
+    writeBook(book({ ...REQUIRED, ValidatorRegistryV2: addr("c3") }));
+    chain.noCode.add(addr("c3"));
+    r = await sync("--rpc", rpcUrl);
+    expect(r.code).not.toBe(0);
+    expect(r.stderr).toContain("ValidatorRegistryV2");
+    expect(fs.existsSync(outPath)).toBe(false);
+  });
+});

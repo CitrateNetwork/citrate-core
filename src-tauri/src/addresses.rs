@@ -71,6 +71,10 @@ struct Addresses {
     /// offers read model then reports the market as not available in this build.
     #[serde(rename = "WorkMarket", default)]
     work_market: String,
+    /// TOK1B C1-3 / X7: optional. Only the TOK1B block-0 book (X22) carries it; absent, the
+    /// consensus key-binding read reports "not available on this network".
+    #[serde(rename = "ValidatorRegistryV2", default)]
+    validator_registry_v2: String,
 }
 
 fn book() -> &'static Book {
@@ -105,6 +109,7 @@ fn normalized(mut b: Book) -> Book {
     b.addresses.skill_registry = b.addresses.skill_registry.to_ascii_lowercase();
     b.addresses.inference_router = b.addresses.inference_router.to_ascii_lowercase();
     b.addresses.work_market = b.addresses.work_market.to_ascii_lowercase();
+    b.addresses.validator_registry_v2 = b.addresses.validator_registry_v2.to_ascii_lowercase();
     b.addresses.agent_sbt = b.addresses.agent_sbt.to_ascii_lowercase();
     b.addresses.organization_sbt = b.addresses.organization_sbt.to_ascii_lowercase();
     b.genesis_hash = b.genesis_hash.to_ascii_lowercase();
@@ -194,6 +199,13 @@ pub fn organization_sbt() -> Option<&'static str> {
 /// `None` while the book has no entry.
 pub fn work_market() -> Option<&'static str> {
     optional(&book().addresses.work_market)
+}
+
+/// `ValidatorRegistryV2` — the TOK1B validator registry (citrate-chain chain#548), where a member
+/// token binds its consensus key set (C1-3). Optional: `None` on every book before the TOK1B
+/// genesis, so the v1 `validator_registry()` paths are unchanged there.
+pub fn validator_registry_v2() -> Option<&'static str> {
+    optional(&book().addresses.validator_registry_v2)
 }
 
 /// `IPFSIncentivesV3` — the model-storage bond contract (CX-S2.2 `registerModel`). REROLL-SENSITIVE:
