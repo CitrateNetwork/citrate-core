@@ -266,8 +266,8 @@ export async function applyStagedUpdate(steps: ApplySteps, opts: { installTimeou
  */
 /**
  * True when the updater failed only because the release feed has no entry for
- * this OS/arch (e.g. the unsigned Windows build, which ships no updater
- * artifacts). That means "no updates published for this build", not an error.
+ * this OS/arch (for example, a platform not included in the current release ceremony).
+ * That means "no updates published for this build", not an error.
  * Network, signature and download errors do not match.
  */
 export function isNoPlatformInFeed(msg: string): boolean {
@@ -400,8 +400,9 @@ export function useAppUpdate() {
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
       // A manifest that doesn't list this OS/arch means updates simply aren't
-      // published for this build (e.g. the unsigned Windows build: no updater
-      // artifacts, no signing key, no windows-* platform in the feed). That is
+      // published for this build. Windows participates only after the owner-gated release-Mac
+      // ceremony authenticates and signs its NSIS handoff; before that publication it may still
+      // have no entry. That is
       // expected, not a failure the user should see — treat it as up-to-date so
       // the "Update failed" banner never appears. Real errors (network,
       // signature, download) still surface. Mac/Linux are listed, so unaffected.
