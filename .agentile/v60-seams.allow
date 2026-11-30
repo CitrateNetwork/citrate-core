@@ -316,3 +316,13 @@ l0-wp10s src-tauri/src/fleet_pairing_tests.rs
 l0-wp10s src-tauri/src/fleet_tests.rs
 l0-wp10s src-tauri/src/net/pq_pair.rs
 l0-wp10s src-tauri/src/net/pq_pair_tests.rs
+
+# L0-WP07m: L0 carry of L2-WP11c part 1 #1507 @c1bbefe0 (SWEEP request 11:20Z): its 0.5.0 test in L0's
+# src/shell/toolchainCard.render.test.tsx pins the "not supported on Windows" line this WP replaces
+# (L2 spec step 2), so the whole PR lands through L0; L2's commits are unchanged.
+l0-wp07m src-tauri/src/forge_toolchain.rs
+l0-wp07m src-tauri/src/forge_toolchain_tests.rs
+l0-wp07m src/agent/toolchainGuidance.card.test.tsx
+l0-wp07m src/agent/toolchainGuidance.test.ts
+l0-wp07m src/agent/toolchainGuidance.ts
+l0-wp07m src/shell/ToolchainCard.tsx
