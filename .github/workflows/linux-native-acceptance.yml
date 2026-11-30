@@ -273,6 +273,9 @@ jobs:
             sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           fi
           unshare --user --map-root-user --pid --fork --mount-proc --net true
+      - name: Self-test of the first-launch record checks
+        shell: bash
+        run: scripts/ci/linux-native-acceptance/first-launch-records.sh --self-test
       - name: Download the build's packages
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
@@ -312,10 +315,25 @@ jobs:
           fi
       - name: Packaged acceptance on this build (fresh install, launch, restart, quit, reap; .deb and AppImage)
         shell: bash
+        env:
+          # Keep the run dir (HOMEs) for the record checks below; the runner is thrown away.
+          K1L_KEEP: "1"
         run: |
           scripts/ci/linux-native-acceptance.sh --deb "$RUNNER_TEMP/k1l-build/Citrate-Core-linux-aarch64.deb" \
             --appimage "$RUNNER_TEMP/k1l-build/Citrate-Core-linux-aarch64.AppImage" \
             --work "$RUNNER_TEMP/k1l-work" --log-dir "$GITHUB_WORKSPACE/k1l-build-logs"
+      - name: What the packaged app wrote on first launch (node database, sealed gate store)
+        if: success() || failure()
+        shell: bash
+        run: |
+          set -uo pipefail
+          runs=( "$RUNNER_TEMP"/k1l-work/run.* )
+          [ "${#runs[@]}" -eq 1 ] && [ -d "${runs[0]}" ] || { echo "::error::expected one kept run dir, got: ${runs[*]}"; exit 1; }
+          scripts/ci/linux-native-acceptance/first-launch-records.sh "${runs[0]}" "$GITHUB_WORKSPACE/k1l-build-logs" |
+            tee "$GITHUB_WORKSPACE/k1l-build-logs/first-launch-records.txt"
+          rc=${PIPESTATUS[0]}
+          { echo "### First-launch records"; echo '```'; cat "$GITHUB_WORKSPACE/k1l-build-logs/first-launch-records.txt"; echo '```'; } >>"$GITHUB_STEP_SUMMARY"
+          exit "$rc"
       - name: Upload acceptance logs
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

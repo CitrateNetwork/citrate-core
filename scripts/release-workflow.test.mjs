@@ -240,6 +240,14 @@ describe("acceptance-linux-aarch64: packaged acceptance on this run's own Linux 
     expect(real).toBeGreaterThan(control);
     expect(b).toMatch(/\^FAIL deb launch/);
   });
+
+  it("then checks what the packaged app wrote on first launch (node database, sealed gate store), on the kept run dir", () => {
+    const b = jobs(acc)["branch-build"];
+    const real = b.indexOf("name: Packaged acceptance on this build"), records = b.indexOf("first-launch-records.sh \"");
+    expect(records).toBeGreaterThan(real);
+    expect(b.slice(real, records)).toMatch(/K1L_KEEP: "1"/);
+    expect(b).toContain("scripts/ci/linux-native-acceptance/first-launch-records.sh --self-test");
+  });
 });
 
 // LQ follow-up (2026-11-29): a release builds exactly what Cargo.lock says. Every `tauri build` in
