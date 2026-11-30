@@ -4,8 +4,7 @@
 //! never runs a command the repository configures (hooks, filter drivers) while it manages them.
 
 use citrate_acp_host::worktree::{
-    new_worktree_id, porcelain_entries, valid_worktree_id, Closed, Found, WorkDir,
-    WorktreeManager,
+    new_worktree_id, porcelain_entries, valid_worktree_id, Closed, Found, WorkDir, WorktreeManager,
 };
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -790,7 +789,11 @@ fn porcelain_entries_read_the_z_form_and_the_newline_form_alike() {
             "HEAD 2222",
             "branch refs/heads/agent/codex/abcd",
         ],
-        vec!["worktree /ws/.citrate/worktrees/ef01", "HEAD 3333", "detached"],
+        vec![
+            "worktree /ws/.citrate/worktrees/ef01",
+            "HEAD 3333",
+            "detached",
+        ],
     ];
     assert_eq!(porcelain_entries(z), want);
     assert_eq!(porcelain_entries(nl), want);

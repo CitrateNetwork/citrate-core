@@ -335,7 +335,11 @@ pub fn porcelain_entries(list: &str) -> Vec<Vec<&str>> {
         ("\n\n", '\n')
     };
     list.split(entries)
-        .map(|e| e.split(fields).filter(|f| !f.is_empty()).collect::<Vec<_>>())
+        .map(|e| {
+            e.split(fields)
+                .filter(|f| !f.is_empty())
+                .collect::<Vec<_>>()
+        })
         .filter(|e| !e.is_empty())
         .collect()
 }
