@@ -13,13 +13,17 @@
 //!
 //! Withdraw: the round leaves `fl_consent.json` first, then every dataset consent for the round is
 //! withdrawn (which deletes its export), and a conversation export in the worker mount is deleted
-//! when no consented round is left. The device worker supervisor is L8-WP06 and is not in this
+//! when no consented round is left. When a join turned the conversations switch on, that is
+//! remembered in [`RECORDING_FLAG_FILE`] with the rounds it serves, and the Stop that leaves none
+//! of them turns the switch back off, unless the member changed the switch since (SEC6-04). The device worker supervisor is L8-WP06 and is not in this
 //! build, so no worker process runs that could be stopped; `stop_worker` says so in its result.
 //! Nothing here reads or writes a payout, a wallet or a key.
 
 #![cfg_attr(not(test), allow(dead_code))]
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
 
 use crate::fl_datasets::DatasetStore;
 use crate::fl_rounds::FlRounds;
@@ -36,6 +40,53 @@ pub const NO_WORKER_RUNS: &str =
 /// turned recording on (and for which rounds), so Stop can turn it back off after a restart.
 pub const RECORDING_FLAG_FILE: &str = "fl-together-recording.json";
 
+/// What [`RECORDING_FLAG_FILE`] holds: when the join switched recording on (the switch's own
+/// `changed_at_ms`, so a later change by the member is seen) and the joined rounds it serves.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct RecordingFlag {
+    turned_on_at_ms: u64,
+    rounds: Vec<String>,
+}
+
+fn read_flag(dir: &Path) -> Result<Option<RecordingFlag>, String> {
+    match std::fs::read_to_string(dir.join(RECORDING_FLAG_FILE)) {
+        Ok(text) => serde_json::from_str(&text)
+            .map(Some)
+            .map_err(|_| "the Train together recording note is not valid".to_string()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(_) => Err("the Train together recording note could not be read".into()),
+    }
+}
+
+/// Write the flag (atomically, owner-only), or remove it for `None`.
+fn write_flag(dir: &Path, flag: Option<&RecordingFlag>) -> Result<(), String> {
+    let path = dir.join(RECORDING_FLAG_FILE);
+    let Some(flag) = flag else {
+        return match std::fs::remove_file(&path) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(_) => Err("the Train together recording note could not be removed".into()),
+        };
+    };
+    let failed = || "the Train together recording note could not be written".to_string();
+    std::fs::create_dir_all(dir).map_err(|_| failed())?;
+    let text = serde_json::to_string(flag).map_err(|_| failed())?;
+    let tmp = dir.join(format!("{RECORDING_FLAG_FILE}.tmp"));
+    std::fs::write(&tmp, text).map_err(|_| failed())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))
+            .map_err(|_| failed())?;
+    }
+    std::fs::rename(&tmp, &path).map_err(|_| failed())
+}
+
+fn same_round(a: &str, b: &str) -> bool {
+    a.trim().eq_ignore_ascii_case(b.trim())
+}
+
 /// The stores one apply or withdraw changes, and what it needs to take its own writes back.
 pub struct AppRecords<'a> {
     pub fl: &'a FlRounds,
@@ -47,6 +98,7 @@ pub struct AppRecords<'a> {
     pub now_ms: u64,
     prev_trajectories: Option<TrajectorySettings>,
     prev_terms: Option<Option<WorkerTerms>>,
+    prev_flag: Option<Option<RecordingFlag>>,
     /// Notes for the receipt (e.g. that no worker ran to stop).
     pub notes: Vec<String>,
 }
@@ -69,6 +121,7 @@ impl<'a> AppRecords<'a> {
             now_ms,
             prev_trajectories: None,
             prev_terms: None,
+            prev_flag: None,
             notes: Vec::new(),
         }
     }
@@ -82,6 +135,31 @@ impl<'a> AppRecords<'a> {
             "{read} Approved on the Train together card {}.",
             plan.consent_hash
         )
+    }
+}
+
+impl AppRecords<'_> {
+    /// SEC6-04: `round_id` no longer needs recording. When a join turned the switch on and no
+    /// round it serves is still consented, turn it off, unless the member changed it since.
+    fn release_recording(&self, round_id: &str, consented: &[String]) -> Result<(), String> {
+        let Some(mut f) = read_flag(&self.hermes_dir)? else {
+            return Ok(());
+        };
+        f.rounds
+            .retain(|r| !same_round(r, round_id) && consented.iter().any(|c| same_round(c, r)));
+        if !f.rounds.is_empty() {
+            return write_flag(&self.hermes_dir, Some(&f));
+        }
+        let now = fl_trajectories::load(&self.hermes_dir)?;
+        if now.enabled && now.changed_at_ms == Some(f.turned_on_at_ms) {
+            let off = TrajectorySettings {
+                enabled: false,
+                changed_at_ms: Some(self.now_ms),
+            };
+            fl_trajectories::save(&self.hermes_dir, &off)
+                .map_err(|e| format!("recording on conversations was not turned off: {e}"))?;
+        }
+        write_flag(&self.hermes_dir, None)
     }
 }
 
@@ -99,13 +177,34 @@ impl Records for AppRecords<'_> {
         match (step, &plan.data) {
             (Step::DataConsent, DataChoice::Conversations { .. }) => {
                 let prev = fl_trajectories::load(&self.hermes_dir)?;
+                let flag = read_flag(&self.hermes_dir)?;
                 if !prev.enabled {
                     let on = TrajectorySettings {
                         enabled: true,
                         changed_at_ms: Some(self.now_ms),
                     };
                     fl_trajectories::save(&self.hermes_dir, &on)?;
+                    let mine = RecordingFlag {
+                        turned_on_at_ms: self.now_ms,
+                        rounds: vec![rid.trim().to_ascii_lowercase()],
+                    };
+                    if let Err(e) = write_flag(&self.hermes_dir, Some(&mine)) {
+                        // Put the switch back; the apply then has nothing else of this step to undo.
+                        let _ = fl_trajectories::save(&self.hermes_dir, &prev);
+                        return Err(e);
+                    }
+                } else if let Some(f) = flag
+                    .as_ref()
+                    .filter(|f| prev.changed_at_ms == Some(f.turned_on_at_ms))
+                {
+                    // Recording is on because an earlier join turned it on: this round joins it.
+                    let mut f = f.clone();
+                    if !f.rounds.iter().any(|r| same_round(r, rid)) {
+                        f.rounds.push(rid.trim().to_ascii_lowercase());
+                    }
+                    write_flag(&self.hermes_dir, Some(&f))?;
                 }
+                self.prev_flag = Some(flag);
                 self.prev_trajectories = Some(prev);
                 Ok(())
             }
@@ -132,10 +231,15 @@ impl Records for AppRecords<'_> {
         let rid = &plan.round.round_id;
         match (step, &plan.data) {
             (Step::DataConsent, DataChoice::Conversations { .. }) => {
-                match self.prev_trajectories.take() {
+                let switch = match self.prev_trajectories.take() {
                     Some(prev) => fl_trajectories::save(&self.hermes_dir, &prev),
                     None => Ok(()),
-                }
+                };
+                let flag = match self.prev_flag.take() {
+                    Some(prev) => write_flag(&self.hermes_dir, prev.as_ref()),
+                    None => Ok(()),
+                };
+                switch.and(flag)
             }
             (Step::DataConsent, DataChoice::Dataset { dataset, .. }) => self
                 .datasets
@@ -177,10 +281,14 @@ impl Records for AppRecords<'_> {
                 }
             }
         }
-        if self.fl.consented_rounds()?.is_empty() {
+        let consented = self.fl.consented_rounds()?;
+        if consented.is_empty() {
             if let Err(e) = crate::fl_datasets::delete_conversation_export(&self.mount) {
                 problems.push(e);
             }
+        }
+        if let Err(e) = self.release_recording(&rid, &consented) {
+            problems.push(e);
         }
         if problems.is_empty() {
             Ok(())
