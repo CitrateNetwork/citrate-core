@@ -268,6 +268,23 @@ describe("L4-WP02: newest at the top, composer at the top", () => {
   });
 });
 
+describe("L4-WP07: names in the thread", () => {
+  it("thread_shows_name_nick_and_who_set_it", async () => {
+    // ROSTER: DANA owner, ME admin. Dana names herself; I (an admin) cannot nick the owner.
+    seed([
+      msg("1", DANA, "\u0001cname1:" + JSON.stringify({ name: "Dana" }), 1),
+      msg("2", ME, "\u0001cnick1:" + JSON.stringify({ subject: DANA, nick: "Boss" }), 2),
+      msg("3", DANA, "hello all", 3),
+    ]);
+    await render();
+    const meta = host.querySelector("[data-testid=group-message] .grp-msg-meta") as HTMLElement;
+    expect(meta.querySelector("b")?.textContent).toBe("Dana");
+    // The full address is on hover; control messages never show.
+    expect(meta.querySelector("b")?.getAttribute("title")).toBe(DANA);
+    expect(shownTexts()).toEqual(["hello all"]);
+  });
+});
+
 describe("L4-WP11: quiet reply actions, the message boundary, link honesty", () => {
   const sheet = () => readFileSync(join(__dirname, "groups.css"), "utf8");
   const parent = "Could we run a round this week?";
