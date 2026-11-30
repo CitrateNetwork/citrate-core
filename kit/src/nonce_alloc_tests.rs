@@ -43,10 +43,10 @@ fn fresh_wallet_takes_the_node_pending_nonce() {
     let a = NonceAllocator::in_memory(G1);
     assert_eq!(
         a.lock().next(W, 4, 4),
-        NonceChoice {
+        Ok(NonceChoice {
             nonce: 4,
             confirm: false
-        }
+        })
     );
 }
 
@@ -55,7 +55,7 @@ fn unbroadcast_signed_call_keeps_its_nonce() {
     // Signed and parked, the node has not seen it: its nonce is never offered again.
     let a = NonceAllocator::in_memory(G1);
     sign_at(&a, 4, "0x01");
-    assert_eq!(a.lock().next(W, 4, 4).nonce, 5);
+    assert_eq!(a.lock().next(W, 4, 4).expect("next").nonce, 5);
 }
 
 #[test]
@@ -63,10 +63,10 @@ fn allocator_takes_max_of_local_and_node_pending() {
     let a = NonceAllocator::in_memory(G1);
     sign_at(&a, 4, "0x01");
     // The node counts 9 pending (sends this allocator never saw): never reuse below them.
-    assert_eq!(a.lock().next(W, 9, 4).nonce, 9);
+    assert_eq!(a.lock().next(W, 9, 4).expect("next").nonce, 9);
     // Local holds ahead of the node: the next free one above the holds.
     sign_at(&a, 5, "0x02");
-    assert_eq!(a.lock().next(W, 4, 4).nonce, 6);
+    assert_eq!(a.lock().next(W, 4, 4).expect("next").nonce, 6);
 }
 
 #[test]
@@ -78,7 +78,7 @@ fn never_accepted_nonce_is_released_and_gap_filled() {
     // Nonce 5's bytes were refused by every node: released. The node's pending nonce stops at the
     // hole (5), so the next transaction fills it, not 7.
     assert_eq!(a.lock().release(W, 5), Ok(true));
-    assert_eq!(a.lock().next(W, 5, 4).nonce, 5);
+    assert_eq!(a.lock().next(W, 5, 4).expect("next").nonce, 5);
     assert_eq!(
         a.lock().release(W, 5),
         Ok(false),
@@ -92,7 +92,7 @@ fn final_holds_end_and_are_not_offered_again() {
     sign_at(&a, 4, "0x01");
     sign_at(&a, 5, "0x02");
     let mut h = a.lock();
-    assert_eq!(h.next(W, 6, 6).nonce, 6);
+    assert_eq!(h.next(W, 6, 6).expect("next").nonce, 6);
     assert!(
         h.holds(W).is_empty(),
         "both below the final nonce: final, dropped"
@@ -103,12 +103,12 @@ fn final_holds_end_and_are_not_offered_again() {
 fn member_approval_and_budgeted_call_never_share_a_nonce() {
     let a = NonceAllocator::in_memory(G1);
     let mut h = a.lock();
-    let n = h.next(W, 4, 4).nonce;
+    let n = h.next(W, 4, 4).expect("next").nonce;
     h.reserve(W, n, SignPath::Budgeted, "b1").expect("budgeted");
     assert!(h.reserve(W, n, SignPath::Member, "c1").is_err());
-    assert_eq!(h.next(W, 4, 4).nonce, n + 1);
+    assert_eq!(h.next(W, 4, 4).expect("next").nonce, n + 1);
     // Another wallet's nonces are its own.
-    assert_eq!(h.next(OTHER, 4, 4).nonce, 4);
+    assert_eq!(h.next(OTHER, 4, 4).expect("next").nonce, 4);
 }
 
 #[test]
@@ -117,11 +117,20 @@ fn page_supplied_nonce_other_than_next_is_refused_on_every_wallet() {
     sign_at(&a, 4, "0x01");
     let mut h = a.lock();
     // Lower (would compete with the held 4), higher (would leave a gap) and equal.
-    assert_eq!(h.check_supplied(W, 4, 4, 4), Err(5));
-    assert_eq!(h.check_supplied(W, 9, 4, 4), Err(5));
+    assert_eq!(
+        h.check_supplied(W, 4, 4, 4),
+        Err(NonceRefused::NotNext { expected: 5 })
+    );
+    assert_eq!(
+        h.check_supplied(W, 9, 4, 4),
+        Err(NonceRefused::NotNext { expected: 5 })
+    );
     assert_eq!(h.check_supplied(W, 5, 4, 4).map(|c| c.nonce), Ok(5));
     // A wallet with no holds at all gets the same rule.
-    assert_eq!(h.check_supplied(OTHER, 0, 3, 3), Err(3));
+    assert_eq!(
+        h.check_supplied(OTHER, 0, 3, 3),
+        Err(NonceRefused::NotNext { expected: 3 })
+    );
 }
 
 #[test]
@@ -141,7 +150,7 @@ fn allocator_rebuilt_from_reservations_on_start() {
         })
         .expect("recover");
     assert_eq!(released, 1);
-    assert_eq!(a.lock().next(W, 4, 4).nonce, 5);
+    assert_eq!(a.lock().next(W, 4, 4).expect("next").nonce, 5);
     // The release is durable.
     let again = NonceAllocator::open(t.file(), G1);
     assert_eq!(
@@ -174,7 +183,7 @@ fn archived_reservations_never_hold_on_a_new_genesis() {
     // archived 3 can never land there and holds nothing.
     let a = NonceAllocator::open(t.file(), G2);
     let mut h = a.lock();
-    assert_eq!(h.next(W, 10, 10).nonce, 10);
+    assert_eq!(h.next(W, 10, 10).expect("next").nonce, 10);
     assert!(h.holds(W).is_empty());
     assert!(h.settled(W, 10, 10));
 }
@@ -189,10 +198,10 @@ fn archived_entry_at_or_above_floor_keeps_wallet_on_hic1() {
     let a = NonceAllocator::open(t.file(), G2);
     let mut h = a.lock();
     // The archived 12 is at or above the new node nonce 10: its bytes could land here.
-    assert_eq!(h.next(W, 10, 10).nonce, 13);
+    assert_eq!(h.next(W, 10, 10).expect("next").nonce, 13);
     assert!(!h.settled(W, 10, 10));
     // Once the node's nonce passes it, it holds nothing.
-    assert_eq!(h.next(W, 13, 13).nonce, 13);
+    assert_eq!(h.next(W, 13, 13).expect("next").nonce, 13);
     assert!(h.settled(W, 13, 13));
     drop(h);
     // Switching back makes the first network's section current again, as it was.
@@ -223,10 +232,10 @@ fn damaged_record_is_set_aside_and_member_confirms_the_nonce() {
     let mut h = a.lock();
     assert_eq!(
         h.next(W, 4, 4),
-        NonceChoice {
+        Ok(NonceChoice {
             nonce: 4,
             confirm: true
-        }
+        })
     );
     assert!(!h.settled(W, 4, 4), "no budgeted calls while uncertain");
     h.reserve(W, 4, SignPath::Member, "c1")
@@ -237,6 +246,7 @@ fn damaged_record_is_set_aside_and_member_confirms_the_nonce() {
         NonceAllocator::open(t.file(), G1)
             .lock()
             .next(W, 5, 5)
+            .expect("next")
             .confirm
     );
 }
@@ -250,7 +260,7 @@ fn unknown_format_is_unreadable_not_misread() {
     )
     .expect("write");
     let a = NonceAllocator::open(t.file(), G1);
-    assert!(a.lock().next(W, 0, 0).confirm);
+    assert!(a.lock().next(W, 0, 0).expect("next").confirm);
 }
 
 #[test]
@@ -279,7 +289,7 @@ fn next_is_never_a_held_nonce_and_never_below_the_floor() {
                         h.reserve(W, n, SignPath::Member, "c").expect("reserve");
                     }
                 }
-                let c = h.next(W, pending, final_nonce).nonce;
+                let c = h.next(W, pending, final_nonce).expect("next").nonce;
                 assert!(
                     c >= pending && c >= final_nonce,
                     "{mask} {pending} {final_nonce} -> {c}"

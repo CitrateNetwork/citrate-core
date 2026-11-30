@@ -74,6 +74,16 @@ pub struct NonceChoice {
     pub confirm: bool,
 }
 
+/// Why no nonce is offered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NonceRefused {
+    /// O-8: the page supplied another nonce than the next one; `expected` is the one to use.
+    NotNext { expected: u64 },
+    /// No signable nonce is left at or above the floor: the next one would be 2^64 - 1, which no
+    /// transaction may carry (EIP-2681). A node or hold claiming it is refused, never looped on.
+    Exhausted,
+}
+
 /// Holds per wallet (lower-case 0x address), then per nonce.
 type Wallets = BTreeMap<String, BTreeMap<u64, Hold>>;
 
@@ -273,40 +283,53 @@ impl Held<'_> {
     /// The nonce `wallet`'s next transaction signs at. `pending` is the node's pending nonce for
     /// the wallet and `final_nonce` its nonce at the latest final block. Holds below
     /// `final_nonce` are final and are dropped here (in memory; the next write persists it).
-    pub fn next(&mut self, wallet: &str, pending: u64, final_nonce: u64) -> NonceChoice {
+    /// Refused with [`NonceRefused::Exhausted`] when the answer would be 2^64 - 1; every step is
+    /// checked, so the walk over the holds ends after at most one step per hold.
+    pub fn next(
+        &mut self,
+        wallet: &str,
+        pending: u64,
+        final_nonce: u64,
+    ) -> Result<NonceChoice, NonceRefused> {
         let wallet = wallet.to_ascii_lowercase();
         if let Some(holds) = self.st.current.get_mut(&wallet) {
             holds.retain(|n, _| *n >= final_nonce);
         }
         let mut n = pending.max(final_nonce);
         if let Some(floor) = self.st.archived_floor(&wallet, pending) {
-            n = n.max(floor.saturating_add(1));
+            n = n.max(floor.checked_add(1).ok_or(NonceRefused::Exhausted)?);
         }
         if let Some(holds) = self.st.current.get(&wallet) {
             while holds.contains_key(&n) {
-                n = n.saturating_add(1);
+                n = n.checked_add(1).ok_or(NonceRefused::Exhausted)?;
             }
         }
-        NonceChoice {
+        if n == u64::MAX {
+            return Err(NonceRefused::Exhausted);
+        }
+        Ok(NonceChoice {
             nonce: n,
             confirm: self.st.uncertain,
-        }
+        })
     }
 
     /// O-8: a nonce the requesting page supplies is signed only when it equals [`Self::next`];
-    /// otherwise `Err(expected)` names the nonce the page must use. Never overridden silently.
+    /// otherwise [`NonceRefused::NotNext`] names the nonce the page must use. Never overridden
+    /// silently.
     pub fn check_supplied(
         &mut self,
         wallet: &str,
         supplied: u64,
         pending: u64,
         final_nonce: u64,
-    ) -> Result<NonceChoice, u64> {
-        let choice = self.next(wallet, pending, final_nonce);
+    ) -> Result<NonceChoice, NonceRefused> {
+        let choice = self.next(wallet, pending, final_nonce)?;
         if choice.nonce == supplied {
             Ok(choice)
         } else {
-            Err(choice.nonce)
+            Err(NonceRefused::NotNext {
+                expected: choice.nonce,
+            })
         }
     }
 
