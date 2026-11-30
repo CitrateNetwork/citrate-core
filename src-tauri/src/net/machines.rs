@@ -78,19 +78,48 @@ pub(crate) fn build_machines(
     ts: &TailscaleReport,
     mesh_on: bool,
 ) -> Vec<MachineView> {
-    // RED seam: lists nothing yet.
-    let _ = (
-        this,
-        roster,
-        store,
-        member,
-        ts,
-        mesh_on,
-        match_tailnet,
-        linked_state,
-    );
-    let _ = (classify, LinkKind::None, PqState::Missing);
-    Vec::new()
+    let matches = match_tailnet(roster, store, member, ts);
+    let this_linked = linked_state(store, member, this.device_address.as_deref());
+    let mut out = vec![MachineView {
+        id: this.id.clone(),
+        label: this.label.clone(),
+        role: this.role.clone(),
+        tier: this.tier.clone(),
+        this_machine: true,
+        device_address: this
+            .device_address
+            .clone()
+            .filter(|_| this_linked == Linked::LinkedUnderYou),
+        linked: this_linked,
+        tailnet_host: ts.self_host.clone(),
+        tailnet_online: None,
+        last_seen: None,
+        link_security: LinkSecurity::None,
+    }];
+    for d in roster {
+        let found = matches.linked.iter().find(|l| l.fleet_id == d.id);
+        let linked = linked_state(store, member, d.device_address.as_deref());
+        let link_security = match found {
+            Some(_) if mesh_on && linked == Linked::LinkedUnderYou => {
+                classify(LinkKind::TailnetOwn, &PqState::Missing)
+            }
+            _ => LinkSecurity::None,
+        };
+        out.push(MachineView {
+            id: d.id.clone(),
+            label: d.label.clone(),
+            role: d.role.clone(),
+            tier: d.tier.clone(),
+            this_machine: false,
+            device_address: d.device_address.clone(),
+            linked,
+            tailnet_host: found.map(|l| l.host.clone()),
+            tailnet_online: found.map(|l| l.online),
+            last_seen: None,
+            link_security,
+        });
+    }
+    out
 }
 
 /// **Command: net_machines** (L7 section 3.1). "Your machines" now. Read-only.
