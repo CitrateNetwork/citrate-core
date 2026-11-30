@@ -68,6 +68,29 @@ listed, only https remotes; names and summaries are cut to 300 characters. Searc
 installs or runs anything: install is L6-WP10, through the existing review step. When the
 registry cannot be reached, the error says so; the registry's own text is never shown.
 
+## Install (L6-WP10: implemented, IPC wired behind `MARKETPLACE_INSTALL`, off; UI in L6-WP11)
+
+`mcp_install_stage { entryId }` returns the install sheet for one Marketplace entry under a
+single-use stage id that expires after the Store's `STAGE_TTL_SECS`; it saves and runs nothing.
+`mcp_install_approve { stageId }` re-reads the catalog, refuses an entry that changed
+(`changed`), and saves the remote server turned off through the same save path as a hand-added
+server (`src-tauri/src/lanes/l6/mcp_catalog/install.rs`).
+
+| Data | Source |
+|---|---|
+| Entry | the `mcp_catalog_list` view (pinned brand rows and the signed subregistry) |
+| Saved servers | `mcp-servers.json`, under the same lock as every MCP server command |
+| Sign-in reference | `auth: { connectorId }` on the saved entry, naming the vault slot `connection-mcp-<connectorId>`; no token is stored in the registry |
+
+What still holds after an install: name rules, URL rules and `MAX_SERVERS`; the review and enable
+gate; every tool is untrusted, a verified brand's included; write tools are off. The sign-in
+reference is part of the fingerprint only when present, so every entry saved before WP10 hashes
+as before. A server that signs in stays "needs review" until L1's agent gateway can probe it with
+the sign-in: no enable without a probe. A package server (npm, PyPI, OCI) is refused at stage with
+`use_editor` and is added by hand in Settings > MCP servers; the installer never runs it. With the
+flag off, both commands refuse with `disabled` before reading anything; a debug build can set
+`CITRATE_MARKETPLACE_INSTALL=1`.
+
 ## Characterization suite
 
 The suite pins what Connections, user-added MCP servers and the Store guarantee at citrate-core
