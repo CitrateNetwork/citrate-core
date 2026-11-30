@@ -82,27 +82,73 @@ fn linux_without_presence_api_uses_policy_from_q2() {
 fn money_path_approve_requires_fresh_presence() {
     for kind in [IntentKind::Transaction, IntentKind::TypedData] {
         // Three approvals in a row: three prompts, no window, no cached answer.
-        let check = Scripted::new(&[Presence::Verified, Presence::Verified, Presence::Denied]);
-        assert_eq!(gate_approval(kind, &check), Ok(()));
-        assert_eq!(gate_approval(kind, &check), Ok(()));
+        let os = Scripted::new(&[Presence::Verified, Presence::Verified, Presence::Denied]);
+        let passkey = Scripted::new(&[]);
+        assert_eq!(gate_approval(kind, &os, &passkey), Ok(()));
+        assert_eq!(gate_approval(kind, &os, &passkey), Ok(()));
         assert_eq!(
-            gate_approval(kind, &check),
+            gate_approval(kind, &os, &passkey),
             Err(ApprovalRefused::PresenceDenied)
         );
-        assert_eq!(check.calls.get(), 3);
-        assert!(check.asked.borrow().iter().all(|r| r == APPROVAL_REASON));
+        assert_eq!(os.calls.get(), 3);
+        assert_eq!(passkey.calls.get(), 0, "an OS answer never falls back");
+        assert!(os.asked.borrow().iter().all(|r| r == approval_reason(kind)));
     }
-    let check = Scripted::new(&[Presence::Unavailable]);
+}
+
+#[test]
+fn without_os_presence_a_fresh_passkey_assertion_is_the_presence() {
+    // Linux, or a machine with no device password: one passkey prompt per approval.
+    let os = Scripted::new(&[Presence::Unavailable; 4]);
+    let passkey = Scripted::new(&[
+        Presence::Verified,
+        Presence::Verified,
+        Presence::Denied,
+        Presence::Unavailable,
+    ]);
+    let tx = IntentKind::Transaction;
+    assert_eq!(gate_approval(tx, &os, &passkey), Ok(()));
     assert_eq!(
-        gate_approval(IntentKind::Transaction, &check),
+        gate_approval(tx, &os, &passkey),
+        Ok(()),
+        "a second approval asks again"
+    );
+    assert_eq!(
+        gate_approval(tx, &os, &passkey),
+        Err(ApprovalRefused::PresenceDenied)
+    );
+    assert_eq!(
+        gate_approval(tx, &os, &passkey),
         Err(ApprovalRefused::PresenceUnavailable)
     );
+    assert_eq!((os.calls.get(), passkey.calls.get()), (4, 4));
+}
+
+#[test]
+fn this_build_knows_its_platform() {
+    let p = Platform::current();
+    let expected = if cfg!(target_os = "macos") {
+        Platform::MacOs
+    } else if cfg!(target_os = "windows") {
+        Platform::Windows
+    } else {
+        Platform::Linux
+    };
+    assert_eq!(p, expected);
+    let default = resume_policy(p, false);
+    match p {
+        Platform::MacOs | Platform::Windows => assert_eq!(default, ResumePolicy::Presence),
+        Platform::Linux => assert_eq!(default, ResumePolicy::PasskeySignIn),
+    }
 }
 
 #[test]
 fn message_signatures_are_not_money_path() {
     let check = Scripted::new(&[]);
-    assert_eq!(gate_approval(IntentKind::PersonalSign, &check), Ok(()));
+    assert_eq!(
+        gate_approval(IntentKind::PersonalSign, &check, &check),
+        Ok(())
+    );
     assert_eq!(check.calls.get(), 0);
 }
 
