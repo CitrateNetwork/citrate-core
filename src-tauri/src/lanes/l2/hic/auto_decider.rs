@@ -160,7 +160,7 @@ pub fn decide_pending(
     };
     // The record names the program, the argument count and the folder, never the arguments:
     // an argument may carry a secret, and records leave the app (outbox export to Hermes).
-    let program = held.argv[0].rsplit('/').next().unwrap_or_default();
+    let program = held.argv[0].rsplit(['/', '\\']).next().unwrap_or_default();
     let summary: String = format!(
         "shell_run: {program} with {} arguments (in {})",
         held.argv.len() - 1,

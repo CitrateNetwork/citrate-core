@@ -3,7 +3,8 @@
 //! `hic3_requires_enforced_sandbox_summary`, `taint_asks_at_hic2`,
 //! `outside_the_worktree_asks_at_hic3`, `a_malformed_pending_item_is_never_auto_allowed`,
 //! `quarantine_declines`, `the_request_is_a_shell_exec_in_the_folder_shown`,
-//! `a_failed_record_leaves_it_for_the_card`, `taint_inside_sandbox_at_hic3_follows_adr_q2`.
+//! `a_failed_record_leaves_it_for_the_card`, `taint_inside_sandbox_at_hic3_follows_adr_q2`,
+//! `the_record_names_a_windows_program_by_its_basename`.
 
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -265,4 +266,21 @@ fn taint_inside_sandbox_at_hic3_follows_adr_q2() {
         decide_pending(&e, &c, &item(WT, Some(false)), NOW),
         AutoDecision::Ask { .. }
     ));
+}
+
+#[test]
+fn the_record_names_a_windows_program_by_its_basename() {
+    let (e, seen) = engine(HicLevel::Sandboxed);
+    let mut it = item(WT, Some(true));
+    it["argv"] = serde_json::json!(["C:\\Users\\m\\.foundry\\bin\\forge.exe", "build"]);
+    decide_pending(&e, &caller(), &it, NOW);
+    let reqs = seen.0.lock().expect("lock");
+    let r = reqs.first().expect("recorded");
+    assert!(
+        r.summary
+            .starts_with("shell_run: forge.exe with 1 arguments"),
+        "{}",
+        r.summary
+    );
+    assert!(!r.summary.contains("Users\\m"), "{}", r.summary);
 }
