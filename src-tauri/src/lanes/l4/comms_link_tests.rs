@@ -446,19 +446,27 @@ fn the_pending_statement_is_the_whole_text_the_wallet_signs() {
     let wallet = crate::wallet::address(&v).unwrap().address;
     let view = request_link(&ceremony, &pending, &wallet, &comms, NOW).unwrap();
 
-    let shown = pending.statement(&view.id).expect("an open request has its statement");
+    let shown = pending
+        .statement(&view.id)
+        .expect("an open request has its statement");
     assert!(shown.starts_with("Citrate group identity link\n"));
     assert!(shown.contains(&format!("Wallet: 0x{MNEMONIC_WALLET}\n")));
     assert!(shown.contains(&format!("Group identity: 0x{comms}\n")));
     assert!(shown.contains("Chain: 40204\n"));
     assert!(shown.ends_with("It moves nothing and is shared only with your groups."));
-    assert!(shown.len() > 120, "longer than the card's preview, which is why it is shown in full");
+    assert!(
+        shown.len() > 120,
+        "longer than the card's preview, which is why it is shown in full"
+    );
 
     // What was shown is exactly what the wallet signed.
     approve_link(&ceremony, &v, &pending, &store, &view.id, false).unwrap();
     let p = store.own().unwrap().unwrap();
     let recovered = crate::wallet::recover_personal_hex(shown.as_bytes(), &p.signature).unwrap();
-    assert_eq!(canonical_address(&recovered).as_deref(), Some(MNEMONIC_WALLET));
+    assert_eq!(
+        canonical_address(&recovered).as_deref(),
+        Some(MNEMONIC_WALLET)
+    );
 
     // A finished or unknown request shows nothing.
     assert_eq!(pending.statement(&view.id), None);
@@ -489,10 +497,19 @@ fn erase_clears_a_damaged_peer_file_too() {
     let dir = tmp_dir("erase-damaged");
     let store = LinkStore::new(&dir);
     let (_, comms) = key(2);
-    assert_eq!(store.ingest(&comms, &signed(1, &comms, CHAIN_ID, NOW), NOW), Ok(true));
+    assert_eq!(
+        store.ingest(&comms, &signed(1, &comms, CHAIN_ID, NOW), NOW),
+        Ok(true)
+    );
     std::fs::write(dir.join(PEERS_FILE), b"{ not json").unwrap();
     store.erase().unwrap();
-    assert!(!dir.join(PEERS_FILE).exists(), "sign-out leaves no record of seen wallets");
+    assert!(
+        !dir.join(PEERS_FILE).exists(),
+        "sign-out leaves no record of seen wallets"
+    );
     // After erase, ingest works again from an empty map.
-    assert_eq!(store.ingest(&comms, &signed(1, &comms, CHAIN_ID, NOW), NOW), Ok(true));
+    assert_eq!(
+        store.ingest(&comms, &signed(1, &comms, CHAIN_ID, NOW), NOW),
+        Ok(true)
+    );
 }
