@@ -21,6 +21,8 @@ import { CHAIN_ID_TEXT } from "../network/profile";
 import { SUPPORT_EMAIL } from "../shell/UpdateBanner";
 import { LocalModelControls } from "./LocalModelControls";
 import { LogoutButton } from "../shell/session/LogoutButton";
+import { BRIDGE_MODE } from "../bridge/mode";
+import { FIRST_RUN_STAGES } from "../setup/firstRun/firstRun";
 import { LOCAL_MODELS, diskTooSmall, gb } from "../shell/localModels";
 
 const fmtI = (n: number) => Math.round(n).toLocaleString("en-US");
@@ -62,9 +64,13 @@ const checkBig = (w: number) => (
 );
 
 export function Onboarding({ store, s }: { store: Store; s: AppState }) {
-  const stageOrder = ["s1", "s2", "s3", "s4", "s5", "s6", "s7"];
+  // L3-WP01a: a new member's first run is Sign in, then the control level (in the shell, HicStep).
+  // A member persisted mid-wizard on 0.5.9 (s2..s7) keeps the legacy spine until the migration
+  // (L3-WP01b) moves them into the app with the same state.
+  const legacy = s.stage !== "s0" && s.stage !== "s1";
+  const stageOrder = legacy ? ["s1", "s2", "s3", "s4", "s5", "s6", "s7"] : FIRST_RUN_STAGES.map(([id]) => id);
   const cur = stageOrder.indexOf(s.stage);
-  const stages: [string, string][] = [
+  const legacyStages: [string, string][] = [
     ["s1", "Sign in"],
     ["s2", "Verify identity"],
     ["s3", "Free node or membership"],
@@ -73,6 +79,7 @@ export function Onboarding({ store, s }: { store: Store; s: AppState }) {
     ["s6", "Node ignition"],
     ["s7", "Activate validator"],
   ];
+  const stages: [string, string][] = legacy ? legacyStages : [...FIRST_RUN_STAGES];
 
   // S0
   if (s.stage === "s0") {
@@ -101,9 +108,12 @@ export function Onboarding({ store, s }: { store: Store; s: AppState }) {
             <button className="btn btn-primary btn-lg" onClick={() => store.onJoin()}>
               Join the network
             </button>
-            <button className="btn btn-ghost btn-lg" onClick={() => store.onExplore()}>
-              Explore free
-            </button>
+            {/* Owner answer L3-Q5: no "Explore free" in packaged builds (it led to the sign-in gate). */}
+            {BRIDGE_MODE !== "tauri" && (
+              <button className="btn btn-ghost btn-lg" onClick={() => store.onExplore()}>
+                Explore free
+              </button>
+            )}
           </div>
           {s.inviteLink && (
             <div style={{ width: "100%", maxWidth: 520, textAlign: "left" }}>
@@ -287,8 +297,9 @@ function S1({ store, s }: { store: Store; s: AppState }) {
             <Row k="Binds" v={<span style={{ fontSize: 13 }}>session tokens and the license token ({"{sub, tier, exp, device_id}"}) to this device key</span>} />
           </div>
           <div>
-            <button className="btn btn-primary" onClick={() => { store.setState({ stage: "s2" }); store.save(); }}>
-              Continue to verification
+            {/* L3-WP01a: into the app; identity, membership and the rest are setup cards now. */}
+            <button className="btn btn-primary" onClick={() => store.onEnter()}>
+              Continue
             </button>
           </div>
         </div>
