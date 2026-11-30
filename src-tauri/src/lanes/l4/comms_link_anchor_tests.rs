@@ -315,7 +315,13 @@ fn the_anchor_intent_is_the_wallets_anchor_call_to_the_registry() {
     assert_eq!(tx["to"], json!(REGISTRY));
     assert_eq!(tx["value"], json!("0x0"));
     assert_eq!(tx["chainId"], json!("0x9d0c"));
-    assert_eq!(tx["data"], json!(format!("0x{}", hex::encode(anchor_calldata(&anchor_value(&p))))));
+    assert_eq!(
+        tx["data"],
+        json!(format!(
+            "0x{}",
+            hex::encode(anchor_calldata(&anchor_value(&p)))
+        ))
+    );
     // Only the hash goes on chain: neither address appears in the calldata.
     let data = tx["data"].as_str().unwrap().to_string();
     assert!(!data.contains(wallet.trim_start_matches("0x")));
@@ -334,7 +340,10 @@ fn anchor_refused_without_member_approval() {
     let view = anchor_request(true, &ceremony, &store, &wallet, &comms, REGISTRY).unwrap();
     assert_eq!(view.origin, ANCHOR_ORIGIN);
     assert_eq!(ceremony.opened(), 1);
-    assert!(ceremony.status(&view.id).is_some(), "pending until the member decides");
+    assert!(
+        ceremony.status(&view.id).is_some(),
+        "pending until the member decides"
+    );
     // Rejecting it leaves nothing to sign.
     ceremony.reject(&view.id).unwrap();
     assert!(ceremony.status(&view.id).is_none());
