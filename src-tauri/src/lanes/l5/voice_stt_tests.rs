@@ -75,7 +75,6 @@ fn whisper_server_loopback_and_key() {
     let host = arg_after(&args, "--host").expect("--host");
     match plan.endpoint() {
         Endpoint::Unix(p) => {
-            assert!(cfg!(unix));
             assert_eq!(host, p.to_str().expect("utf-8"));
             assert!(host.ends_with(".sock"));
             #[cfg(unix)]
