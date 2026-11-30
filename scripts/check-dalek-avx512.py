@@ -72,6 +72,7 @@ Usage: check-dalek-avx512.py [--lock Cargo.lock] [--root .] [--self-test]
 import argparse
 import json
 import re
+import shlex
 import subprocess
 import sys
 import tomllib
@@ -111,6 +112,199 @@ NUMBERED = re.compile(r"^1\.\d+\.\d+$")
 WORKFLOW_TOOLCHAIN = re.compile(r"""^\s*(?:toolchain|RUSTUP_TOOLCHAIN)\s*:\s*["']?([^"'\s#]+)""")
 TOOLCHAIN_CHANNEL = re.compile(r"""^\s*channel\s*=\s*["']([^"']+)["']""")
 MUST_SEE = ("Cargo.lock", ".github/workflows/ci.yml")
+
+# The one nightly exemption (lead decision 2026-11-30, core #1349): cargo-fuzz needs a nightly
+# compiler. It covers this workflow file only, only date-pinned nightly cargo calls that run inside
+# the fuzz crate, and only while that crate's own Cargo.lock (its build graph) has no
+# curve25519-dalek at all. Any other finding in the file is never waived.
+EXEMPT_WORKFLOW = ".github/workflows/acp-fuzz.yml"
+EXEMPT_CRATE = "crates/citrate-acp-host/fuzz"
+EXEMPT_LOCK = EXEMPT_CRATE + "/Cargo.lock"
+PINNED_NIGHTLY = re.compile(r"^nightly-\d{4}-\d{2}-\d{2}$")
+
+# Toolchains chosen through a variable: the reference is resolved from the definitions in the same
+# file (every one of them; a value from elsewhere, a command, a loop, `read` or a default expansion
+# cannot be resolved and is refused).
+EXPR_REF = re.compile(r"^\$\{\{\s*(?:env|matrix)\.([A-Za-z_][\w-]*)\s*\}\}$")
+SHELL_REF = re.compile(r"^\$(?:([A-Za-z_]\w*)|\{([A-Za-z_]\w*)\})$")
+EXPR = re.compile(r"\$\{\{.*?\}\}")
+RUSTUP_VALUE_OPTS = ("--profile", "-c", "--component", "-t", "--target", "--path")
+SHELL_SEPS = (";", "&&", "||", "|", "&", "then", "do")
+TOOLCHAIN_INPUT = re.compile(r"""^\s*(?:-\s+)?toolchain\s*:\s*(.*?)\s*$""")
+RUSTUP_TOOLCHAIN_SHELL = re.compile(r"""(?:^|[\s;&|("'])RUSTUP_TOOLCHAIN=("[^"]*"|'[^']*'|[^\s;&|)]*)""")
+# A nightly or beta name parked in a variable (it may be used from another file).
+STORED_NIGHTLY = re.compile(
+    r"""(?:^|[\s;&|("'])(?:export\s+)?["']?[A-Za-z_][\w-]*["']?\s*[:=]\s*"""
+    r"""(?:\[(?:\s*["']?[A-Za-z0-9][\w.-]*["']?\s*,)*\s*)?["']?((?:[0-9.]+-)?(?:nightly|beta)(?:-[\w.-]*)?)(?=["'\s,\]]|$)""")
+
+
+def logical_lines(text: str) -> list[tuple[int, str]]:
+    """(first line number, line) with `#` comments dropped and backslash continuations joined."""
+    out, buf, start = [], "", 0
+    for n, line in enumerate(uncommented(text).splitlines(), 1):
+        if not buf:
+            start = n
+        if line.endswith("\\"):
+            buf += line[:-1] + " "
+            continue
+        out.append((start, buf + line))
+        buf = ""
+    if buf:
+        out.append((start, buf))
+    return out
+
+
+def tokens(line: str) -> tuple[list[str], dict[str, str]]:
+    """Shell-like words of one line; each ${{ }} expression becomes one $__EXPRn__ word."""
+    exprs: dict[str, str] = {}
+
+    def keep(m: re.Match) -> str:
+        key = f"$__EXPR{len(exprs)}__"
+        exprs[key] = m.group(0)
+        return key
+
+    line = EXPR.sub(keep, line)
+    try:
+        words = shlex.split(line, posix=True)
+    except ValueError:
+        words = [w.strip("\"'") for w in line.split()]
+    return words, exprs
+
+
+def definitions(name: str, text: str) -> list[str] | None:
+    """Every value the file assigns to `name` (YAML key or shell assignment), or None when one of
+    its assignments cannot be read (a block mapping, a command, read, a loop) or there is none."""
+    lines = uncommented(text).splitlines()
+    yaml_def = re.compile(r"""^(\s*)(?:-\s+)?["']?""" + re.escape(name) + r"""["']?\s*:(?:\s+(.*?))?\s*$""")
+    shell_def = re.compile(r"""(?:^|[\s;&|("'`])(?:export\s+|local\s+|readonly\s+|declare\s+(?:-\w+\s+)*)?"""
+                           + re.escape(name) + r"""=("[^"]*"|'[^']*'|[^\s;&|)]*)""")
+    unknown = re.compile(r"""\bread\b[^\n;|&]*\b""" + re.escape(name) + r"""\b|\bfor\s+""" + re.escape(name)
+                         + r"""\s+in\b|\b(?:getopts|printf\s+-v|declare\s+-n|mapfile|readarray)\b[^\n;|&]*\b"""
+                         + re.escape(name) + r"""\b""")
+    values: list[str] = []
+    for i, line in enumerate(lines):
+        if unknown.search(line):
+            return None
+        m = yaml_def.match(line)
+        if m:
+            indent, value = len(m.group(1)), (m.group(2) or "")
+            if not value:
+                items = []
+                for nxt in lines[i + 1:]:
+                    if not nxt.strip():
+                        continue
+                    if len(nxt) - len(nxt.lstrip()) <= indent:
+                        break
+                    item = re.match(r"^\s*-\s+(.*?)\s*$", nxt)
+                    if not item:
+                        return None  # a mapping, not a value
+                    items.append(item.group(1))
+                if not items:
+                    return None
+                values += [v.strip("\"'") for v in items]
+            elif value.startswith("["):
+                if not value.endswith("]"):
+                    return None
+                values += [v.strip().strip("\"'") for v in value[1:-1].split(",") if v.strip()]
+            elif value[0] in "|>{&*!":
+                return None
+            else:
+                values.append(value.strip("\"'"))
+        for m in shell_def.finditer(line):
+            values.append(m.group(1).strip("\"'"))
+    return values or None
+
+
+def resolve(ref: str, text: str, depth: int = 0) -> list[str] | None:
+    """The values a toolchain reference can take in this file, or None when it cannot be resolved."""
+    m = EXPR_REF.match(ref) or SHELL_REF.match(ref)
+    if not m or depth > 5:
+        return None
+    values = definitions(next(g for g in m.groups() if g), text)
+    if values is None:
+        return None
+    out: list[str] = []
+    for v in values:
+        if "$" in v or "`" in v:
+            sub = resolve(v, text, depth + 1)
+            if sub is None:
+                return None
+            out += sub
+        else:
+            out.append(v)
+    return out
+
+
+def toolchain_refs(path: str, text: str) -> list[tuple[int, str]]:
+    """(line, reference) for every toolchain chosen through a variable: cargo/rustc/rustdoc +X,
+    rustup default|run|install|toolchain install|override set X, RUSTUP_TOOLCHAIN=X, and a
+    workflow's `toolchain:` input."""
+    refs: list[tuple[int, str]] = []
+    for n, line in logical_lines(text):
+        if path.startswith(".github/"):
+            m = TOOLCHAIN_INPUT.match(line)
+            if m and "$" in m.group(1):
+                refs.append((n, m.group(1).strip("\"'")))
+        for m in RUSTUP_TOOLCHAIN_SHELL.finditer(line):
+            if "$" in m.group(1):
+                refs.append((n, m.group(1).strip("\"'")))
+        words, exprs = tokens(line)
+        for i, w in enumerate(words):
+            base = w.rsplit("/", 1)[-1]
+            picked: list[str] = []
+            if base in ("cargo", "rustc", "rustdoc") and i + 1 < len(words) and words[i + 1].startswith("+"):
+                picked = [words[i + 1][1:]]
+            elif base == "rustup":
+                rest = words[i + 1:]
+                while rest and rest[0].startswith("-"):
+                    rest = rest[1:]
+                sub = rest[:2]
+                if sub[:1] in (["default"], ["run"], ["install"]):
+                    many, rest = sub[0] == "install", rest[1:]
+                elif sub in (["toolchain", "install"], ["override", "set"]):
+                    many, rest = sub[0] == "toolchain", rest[2:]
+                else:
+                    continue
+                skip = False
+                for x in rest:
+                    if x in SHELL_SEPS:
+                        break
+                    if skip:
+                        skip = False
+                        continue
+                    if x.startswith("-"):
+                        skip = x in RUSTUP_VALUE_OPTS
+                        continue
+                    picked.append(x)
+                    if not many:
+                        break
+            for p in picked:
+                if "$" in p:
+                    refs.append((n, _unexpr(p, exprs)))
+    return refs
+
+
+def _unexpr(word: str, exprs: dict[str, str]) -> str:
+    for key, expr in exprs.items():
+        word = word.replace(key, expr)
+    return word
+
+
+def toolchain_findings(path: str, text: str) -> list[tuple[str, bool]]:
+    """(message, waivable) for each toolchain chosen through a variable that is not an exact stable
+    1.N.M. Waivable means every bad value is a date-pinned nightly (only the exemption uses it)."""
+    out = []
+    for n, ref in toolchain_refs(path, text):
+        values = resolve(ref, text)
+        if values is None:
+            out.append((f"{path}:{n}: Rust toolchain '{ref}' comes from a variable the guard cannot resolve "
+                        f"to an exact stable 1.N.M ({ADVISORY})", False))
+            continue
+        bad = sorted({v for v in values if not NUMBERED.match(v)})
+        if bad:
+            out.append((f"{path}:{n}: Rust toolchain '{ref}' resolves to {', '.join(repr(v) for v in bad)}, "
+                        f"not an exact stable 1.N.M ({ADVISORY})", all(PINNED_NIGHTLY.match(v) for v in bad)))
+    return out
 
 
 def vtuple(v: str) -> tuple[int, ...]:
@@ -171,16 +365,30 @@ def uncommented(text: str) -> str:
     return re.sub(r"(?m)(^|[ \t])#[^\n]*", r"\1", text)
 
 
-def check_text(path: str, text: str) -> list[str]:
-    """The refused build settings and unnumbered toolchains in one file."""
+def check_text(path: str, text: str, waive_nightly: bool = False) -> list[str]:
+    """The refused build settings and unnumbered toolchains in one file. waive_nightly (only ever
+    True for EXEMPT_WORKFLOW once check_exemption passed) drops the date-pinned nightly findings
+    of toolchains set through variables; every other finding stays."""
     errors = []
     # Each line, and the whole file normalized (a setting split over lines or escapes).
     seen = set()
+    literal_toolchain = set()
     for n, line in enumerate(text.splitlines(), 1):
         for what, rx in REFUSED:
             if rx.search(normalized(line)):
                 seen.add(what)
+                if what == "a nightly or beta toolchain":
+                    literal_toolchain.add(n)
                 errors.append(f"{path}:{n}: {what} can compile the curve25519-dalek 4.x AVX-512 backend ({ADVISORY})")
+    if Path(path).name != "build.rs":  # build scripts refuse the bare word below
+        for n, line in enumerate(uncommented(text).splitlines(), 1):
+            m = STORED_NIGHTLY.search(normalized(line))
+            if m and n not in literal_toolchain and not (waive_nightly and PINNED_NIGHTLY.match(m.group(1))):
+                errors.append(f"{path}:{n}: a nightly or beta toolchain name stored in a variable ('{m.group(1)}') "
+                              f"can select the curve25519-dalek 4.x AVX-512 backend ({ADVISORY})")
+    for message, waivable in toolchain_findings(path, text):
+        if not (waive_nightly and waivable):
+            errors.append(message)
     flat = normalized(uncommented(text))
     for what, rx in REFUSED:
         if what not in seen and rx.search(flat):
@@ -192,7 +400,8 @@ def check_text(path: str, text: str) -> list[str]:
     for n, line in enumerate(text.splitlines(), 1):
         if path.startswith(".github/"):
             m = WORKFLOW_TOOLCHAIN.match(line)
-            if m and not NUMBERED.match(m.group(1)):
+            through_variable = TOOLCHAIN_INPUT.match(line) and "$" in m.group(1) if m else False
+            if m and not NUMBERED.match(m.group(1)) and not through_variable:  # variables: toolchain_findings
                 errors.append(f"{path}:{n}: Rust toolchain '{m.group(1)}' is not an exact stable 1.N.M ({ADVISORY})")
         if Path(path).name == "rust-toolchain.toml":
             m = TOOLCHAIN_CHANNEL.match(line)
@@ -226,13 +435,80 @@ def tracked(root: Path) -> list[str] | None:
     return [f for f in r.stdout.decode().split("\0") if f]
 
 
+def check_exemption(root: Path, files: list[str]) -> list[str]:
+    """Why the acp-fuzz nightly exemption does not hold (empty list = it holds). Checked whenever
+    the workflow is tracked, so the fuzz lock gaining curve25519-dalek always fails."""
+    if EXEMPT_WORKFLOW not in files:
+        return []
+    errors = []
+    why = f"the nightly exemption for {EXEMPT_WORKFLOW} ({ADVISORY})"
+    if EXEMPT_LOCK not in files:
+        errors.append(f"{EXEMPT_LOCK} is not tracked, so {why} cannot be checked")
+    else:
+        try:
+            lock = tomllib.loads((root / EXEMPT_LOCK).read_bytes().decode("utf-8"))
+        except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as e:
+            errors.append(f"{EXEMPT_LOCK} cannot be read ({type(e).__name__}), so {why} cannot be checked")
+        else:
+            dalek = sorted(str(p.get("version", "?")) for p in lock.get("package", []) if p.get("name") == "curve25519-dalek")
+            if dalek:
+                errors.append(f"{EXEMPT_LOCK} has curve25519-dalek {', '.join(dalek)}, so {why} no longer holds: "
+                              f"fuzz that crate on an exact stable 1.N.M or keep curve25519-dalek out of its build")
+    try:
+        text = (root / EXEMPT_WORKFLOW).read_bytes().decode("utf-8")
+    except (OSError, UnicodeDecodeError):
+        return errors + [f"{EXEMPT_WORKFLOW} cannot be read, so {why} cannot be checked"]
+    return errors + exemption_scope(text)
+
+
+def exemption_scope(text: str) -> list[str]:
+    """The exempt workflow's nightly cargo calls run inside EXEMPT_CRATE and nowhere else: every
+    cargo call names its toolchain (the toolchain action leaves the nightly as the default), every cd
+    or working-directory is the fuzz crate, nothing points cargo at another manifest or config, and
+    a nightly cargo call comes after `cd EXEMPT_CRATE` in its own run block."""
+    errors = []
+    where = f"({EXEMPT_WORKFLOW} nightly exemption, {ADVISORY})"
+    in_crate = False
+    for n, line in logical_lines(text):
+        if re.match(r"^\s*(?:-\s+)?run\s*:", line):
+            in_crate = False
+        wd = re.match(r"^\s*(?:-\s+)?working-directory\s*:\s*[\"']?([^\"'\s]*)", line)
+        if wd and wd.group(1).rstrip("/") != EXEMPT_CRATE:
+            errors.append(f"{EXEMPT_WORKFLOW}:{n}: working-directory '{wd.group(1)}' is not {EXEMPT_CRATE} {where}")
+        words, exprs = tokens(line)
+        for i, w in enumerate(words):
+            if w in ("cd", "pushd"):
+                target = words[i + 1].rstrip("/") if i + 1 < len(words) else ""
+                if target == EXEMPT_CRATE:
+                    in_crate = True
+                else:
+                    in_crate = False
+                    errors.append(f"{EXEMPT_WORKFLOW}:{n}: cd '{target}': the only directory allowed is {EXEMPT_CRATE} {where}")
+            if w.startswith(("--manifest-path", "--config", "-Z")):
+                errors.append(f"{EXEMPT_WORKFLOW}:{n}: '{w}' can point cargo outside {EXEMPT_CRATE} {where}")
+            if w.rsplit("/", 1)[-1] != "cargo":
+                continue
+            nxt = words[i + 1] if i + 1 < len(words) else ""
+            if not nxt.startswith("+"):
+                errors.append(f"{EXEMPT_WORKFLOW}:{n}: a cargo call that names no toolchain (+1.N.M) {where}")
+                continue
+            if i + 2 < len(words) and words[i + 2] == "-C":
+                errors.append(f"{EXEMPT_WORKFLOW}:{n}: 'cargo -C' can point cargo outside {EXEMPT_CRATE} {where}")
+            choice = _unexpr(nxt[1:], exprs)
+            values = resolve(choice, text) if "$" in choice else [choice]
+            if values is not None and any(not NUMBERED.match(v) for v in values) and not in_crate:
+                errors.append(f"{EXEMPT_WORKFLOW}:{n}: a nightly cargo call outside {EXEMPT_CRATE} {where}")
+    return errors
+
+
 def check_tree(root: Path, files: list[str] | None) -> list[str]:
     if files is None:
         return [f"git ls-files failed in {root}: the build files cannot be checked ({ADVISORY})"]
     missing = [f for f in MUST_SEE if f not in files]
     if missing:
         return [f"git ls-files in {root} does not list {', '.join(missing)}: the list is blind ({ADVISORY})"]
-    errors = []
+    errors = check_exemption(root, files)
+    exempt = EXEMPT_WORKFLOW in files and not errors
     for path in sorted(f for f in files if scanned(f)):
         try:
             text = (root / path).read_bytes().decode("utf-8")
@@ -241,7 +517,7 @@ def check_tree(root: Path, files: list[str] | None) -> list[str]:
         except UnicodeDecodeError:
             errors.append(f"{path}: not UTF-8, so it cannot be checked ({ADVISORY})")
             continue
-        errors += check_text(path, text)
+        errors += check_text(path, text, waive_nightly=exempt and path == EXEMPT_WORKFLOW)
     return errors
 
 
