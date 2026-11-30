@@ -362,7 +362,17 @@ fn serve_hybrid(
     ctx: &PairCtx,
 ) -> std::io::Result<()> {
     let responded = match ctx.issuer.lock() {
-        Ok(iss) => net::pq_pair::respond(hello, &iss.public_hex(), |t| iss.sign_transcript(t)),
+        Ok(iss) => {
+            // A hello only for a link this machine has open: no session (and no signature) for
+            // an unknown, used or expired one.
+            if let Err(e) = iss.check_open(&hello.nonce, now_secs()) {
+                return write_line(stream, &refusal_line(e)?);
+            }
+            let secret = iss.link_secret(&hello.nonce);
+            net::pq_pair::respond(hello, &iss.public_hex(), &secret, |t| {
+                iss.sign_transcript(t)
+            })
+        }
         Err(_) => return write_line(stream, &refusal_line(PairError::Unavailable)?),
     };
     let Ok((line, mut session)) = responded else {
@@ -523,6 +533,9 @@ fn exchange(
         .map_err(|_| JoinError::Unreachable(vec![addr.to_string()]))?;
     let _ = s.set_read_timeout(Some(IO_TIMEOUT));
     let _ = s.set_write_timeout(Some(IO_TIMEOUT));
+    let mut secret = zeroize::Zeroizing::new([0u8; 32]);
+    hex::decode_to_slice(&claim.k, secret.as_mut())
+        .map_err(|_| JoinError::Link(PairError::Malformed))?;
     let (hs, msg1, hello) = net::pq_pair::start(&claim.nonce).map_err(|_| JoinError::Protocol)?;
     write_line(&s, &hello).map_err(|_| JoinError::Protocol)?;
     let mut reader = BufReader::new(&s);
@@ -541,6 +554,7 @@ fn exchange(
         hs,
         &claim.nonce,
         &claim.issuer_pub,
+        &secret,
         &msg1,
         line,
         |t, sig| verify_transcript(&claim.issuer_pub, sig, t),
