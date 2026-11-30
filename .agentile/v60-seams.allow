@@ -300,6 +300,12 @@ l0-wp10n src-tauri/src/net/mod.rs
 l0-wp10n src-tauri/src/net/pq_pair.rs
 l0-wp10n src-tauri/src/net/pq_pair_tests.rs
 
+# L0-WP10l: L4-WP18f #1170 seam part 2 (media sent with a chat message; LEAD DECISION 2026-11-30: approved
+# for turn.ts, the model receives the media's kind and size only, never the file name or path, which
+# counts as L1's consent). L4's commits are unchanged (feat/v60-l4-wp18f-media-send @30a5f048).
+l0-wp10l src/components/mediaFit.ts
+l0-wp10l src/shell/actions/l1/turn.ts
+
 # L0-WP10s: L7-WP12b (#1331, the 32-byte pairing link secret; hellos only for an open link) carried as
 # an L0 seam with the K6 wallet-key row (kit/src/wallet_tests.rs, L0's): fleet_pairing.rs .sign( 3 -> 4
 # (PairIssuer::link_secret signs "citrate/fleet-pair-secret/v2 " || nonce with the pairing key, never the
