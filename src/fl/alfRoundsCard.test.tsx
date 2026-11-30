@@ -58,18 +58,31 @@ describe("AlfRoundsCard (L8-WP16c)", () => {
     m.done();
   });
 
-  it.each<[string, TogetherRounds]>([
-    ["not published", { state: "notPublished", reason: "this network's profile names no coordinator yet" }],
-    ["unreachable", { state: "unreachable", operator: "Citrate", reason: "the coordinator did not answer" }],
-    ["not trusted", { state: "notTrusted", operator: "Citrate", reason: "the round list's signature is not the operator's" }],
-    ["network not ready", { state: "networkNotReady", reason: "the round ledger is not on this network" }],
-  ])("alf_never_fakes_a_round_when_catalogue_empty (%s)", async (_n, r) => {
-    const m = await mount(async () => r);
+  it("alf_never_fakes_a_round_when_catalogue_empty: core's reason, the seam kept, no start control", async () => {
+    const cases: TogetherRounds[] = [
+      { state: "notPublished", reason: "this network's profile names no coordinator yet" },
+      { state: "unreachable", operator: "Citrate", reason: "the coordinator did not answer" },
+      { state: "notTrusted", operator: "Citrate", reason: "the round list's signature is not the operator's" },
+      { state: "networkNotReady", reason: "the round ledger is not on this network" },
+    ];
+    for (const r of cases) {
+      const m = await mount(async () => r);
+      const card = m.el.querySelector('[data-testid="alf-compute"]')!;
+      expect(card.textContent).toContain((r as { reason: string }).reason);
+      expect(m.buttons()).not.toContain("Contribute compute");
+      expect(card.textContent).not.toMatch(/Start round|Run a round|Run round/i);
+      expect(card.textContent).toMatch(/activating soon/i);
+      expect(card.textContent).toContain("won't fake a round");
+      m.done();
+    }
+  });
+
+  it("while reading: the seam and the no-fake-round line, nothing to press", async () => {
+    const m = await mount(() => new Promise<TogetherRounds>(() => {}));
     const card = m.el.querySelector('[data-testid="alf-compute"]')!;
-    expect(card.textContent).toContain((r as { reason: string }).reason);
-    expect(m.buttons()).not.toContain("Contribute compute");
-    expect(card.textContent).not.toMatch(/Start round|Run a round|Run round|activating soon/i);
+    expect(card.textContent).toMatch(/activating soon/i);
     expect(card.textContent).toContain("won't fake a round");
+    expect(m.buttons()).toEqual([]);
     m.done();
   });
 
