@@ -2,7 +2,12 @@
 # Build the bundled whisper-server (planset v060 L5-WP11; lead decision Q3, 2026-11-30: it ships
 # inside the app like llama-server, so voice input does not wait on the component key ceremony).
 #
-#   scripts/build-whisper-server.sh --out DIR [--src DIR] [--print-digest]
+#   scripts/whisper-server-reference-build.sh --out DIR [--src DIR] [--print-digest]
+#
+# A REFERENCE recipe for L0, not yet a component build: release/components.json has no
+# whisper-server row and scripts/build-component.sh has no cmake kind, so this is not named
+# build-*.sh (component-pins requires those to delegate to build-component.sh). L0 folds it into
+# build-component.sh (a cmake kind) or records it as a `manual` build like llama.cpp.
 #
 # Source: ggml-org/whisper.cpp at the pinned tag and commit below (MIT). The script clones it (or
 # uses --src, which must be a clean checkout of exactly that commit), builds only the
