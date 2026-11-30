@@ -128,7 +128,7 @@ export function RoundDraftCard({ draft, rounds, myRole, onReview, verified }: { 
     <Card as="section" raised labelledBy={hId} testid="round-draft-card">
       <span data-rounds={rounds.kind} data-verified={verified ? "yes" : "no"} style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
         <HicBadge level="HIC-1" />
-        <h3 id={hId} className="grp-h2">Round draft: {draft.title}</h3>
+        <h2 id={hId} className="grp-h2">Round draft: {draft.title}</h2>
         <Chip>Draft · no SALT moved</Chip>
       </span>
       <KV

@@ -17,6 +17,21 @@ export interface WebhookView {
   createdAt: number;
 }
 
+/** L6-WP17b: one delivery in the log (core `webhooks::deliver::DeliveryRecord`). No body, secret or URL. */
+export interface WebhookDelivery {
+  id: string;
+  endpointId: string;
+  /** `ping` (a Test click) for now. */
+  event: string;
+  /** Unix seconds of the first attempt. */
+  at: number;
+  /** Posts made; 0 when the delivery was refused before any (for example the name now points inside). */
+  attempts: number;
+  ok: boolean;
+  status: number | null;
+  error: string | null;
+}
+
 /** What `webhook_add` returns: the endpoint and its signing secret, shown to the member once. */
 export interface WebhookAdded {
   endpoint: WebhookView;
@@ -52,7 +67,58 @@ export interface RegistrySearchView {
   source: "registry.modelcontextprotocol.io";
 }
 
+/** Why the signed section of the catalog is not shown (core `mcp_catalog::CatalogRefusal`). */
+export interface CatalogRefusal {
+  code: string;
+  message: string;
+}
+
+/** What `mcp_catalog_list` returns (core `mcp_catalog::McpCatalogView`). */
+export interface McpCatalogView {
+  /** `pinned`: the brand list compiled into the app. `subregistry`: a verified signed document
+   *  merged with it. */
+  source: "pinned" | "subregistry";
+  signed: boolean;
+  refused: CatalogRefusal | null;
+  sequence: number | null;
+  /** Shown beside a signed view (the copy saved on this computer, and why). */
+  notice: string | null;
+  /** Why the installed flags are unknown; `null` when the saved servers were read. */
+  installedUnavailable: string | null;
+  entries: McpCatalogEntry[];
+}
+
+/** L6-WP18: how an ACP agent signs in (core `agent_signin::Method`). */
+export type AgentSignInMethod = "vendor_login" | "node_proxy_key" | "oauth";
+
+/** One agent's sign-in record (core `agent_signin::AgentSignInView`). It never holds a credential. */
+export interface AgentSignInView {
+  /** The agent id in `release/agents.lock.json` (`codex`, `claude`, `gemini`, `goose`, `grok`, `muse`). */
+  agentId: string;
+  vendor: "openai" | "anthropic" | "gemini" | "xai" | "meta" | "multi";
+  methods: AgentSignInMethod[];
+  /** Methods the vendor has that Core does not offer for this agent, with the reason. */
+  unsupported: { method: AgentSignInMethod; reason: string }[];
+  active: AgentSignInMethod | null;
+  credentialLocation: "os_keychain" | "app_data_vendor_file" | "none";
+  status: "signed_in" | "signed_out" | "needs_review" | "unsupported";
+  note: string | null;
+}
+
 export interface McpCatalogDomain {
+  /** `mcp_catalog_list`. Data source: the verified brand servers compiled into the app, the
+   *  signed subregistry when the catalog key is issued (refused with the reason otherwise), and
+   *  the saved MCP servers for the installed flag. */
+  mcpCatalogList(): Promise<McpCatalogView>;
+  /** `agent_signin_list`. Data source: core's method table, keychain presence of the vendor key
+   *  (never its value), vendor sign-in file presence in each agent's home, and the records file. */
+  agentSigninList(): Promise<AgentSignInView[]>;
+  /** `agent_signin_start { agentId, method }`: records the method. Rejects with the reason for a
+   *  method that is not offered or a key that is missing. */
+  agentSigninStart(agentId: string, method: AgentSignInMethod): Promise<AgentSignInView>;
+  /** `agent_signin_remove { agentId }`: signs the agent out (its routes revoked, its own home
+   *  emptied); the keychain is not touched. */
+  agentSigninRemove(agentId: string): Promise<AgentSignInView>;
   /** `mcp_registry_search`. Data source: the live official MCP Registry listing
    *  (`registry.modelcontextprotocol.io/v0.1/servers`), badged against `mcp_catalog_list`. Lists
    *  only; nothing is installed or run. Rejects with member copy when the registry is unreachable. */
@@ -66,4 +132,10 @@ export interface McpCatalogDomain {
   webhookAdd(url: string, events: WebhookEvent[]): Promise<WebhookAdded>;
   /** `webhook_remove`: removes the endpoint and its keychain item; resolves with those left. */
   webhookRemove(id: string): Promise<WebhookView[]>;
+  /** `webhook_test`: sends one signed `ping` to the endpoint now and logs it. Data source: the
+   *  saved endpoint, its keychain secret and the endpoint's answer (docs/WEBHOOKS.md). */
+  webhookTest(id: string): Promise<WebhookDelivery>;
+  /** `webhook_deliveries`: the delivery log, newest first, at most 50
+   *  (`<app local data>/webhooks/deliveries.json`). */
+  webhookDeliveries(): Promise<WebhookDelivery[]>;
 }

@@ -45,7 +45,7 @@ Verification procedure for a row (the evidence is the provider matrix, citrate-f
 
 Only rows with status `supported` are pinned: 13 today (Notion, Linear read-only, Vercel,
 Atlassian v2, Hugging Face, Stripe, Cloudflare API, Cloudflare Workers Bindings, Cloudflare
-Observability, Cloudflare Docs, Sentry, Supabase, Neon), all checked 2026-11-28. Left out until
+Observability, Cloudflare Docs, Sentry, Supabase, Neon), all checked 2026-11-28. L7-WP16 adds five Cloudflare rows from Cloudflare's published server list, each probed unauthenticated on 2026-11-29 (Containers, Browser Run, Digital Experience Monitoring and One CASB sign in through DCR with PKCE; Agents SDK Docs needs no sign-in), for 18 pinned rows; Cloudflare servers the list marks deprecated are left out. Left out until
 their blocker clears: Slack, Gmail, Drive, Figma, Asana and HubSpot (publisher approval or owner
 registration), GitHub (citrate-core GitHub App, L6-WP13) and X (redirect registration), PayPal and
 Discord (unverified), LinkedIn (no server) and Microsoft Work IQ (deferred). The lane file's floor

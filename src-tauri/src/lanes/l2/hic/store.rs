@@ -811,6 +811,41 @@ impl LevelStore {
         self.confirm(id, true, now_ms, rec)
     }
 
+    /// Core detected that a session's sandbox did not hold (L2-WP09): the session becomes X at
+    /// once, with the reason. It adds control only, so it is never refused for the rollback flag
+    /// and a damaged file is set aside like a raise. Returns the record error when the change
+    /// held but its record did not (the session stays quarantined either way).
+    pub fn quarantine(
+        &self,
+        session: &str,
+        reason: &str,
+        now_ms: u64,
+        rec: &dyn ChangeRecorder,
+    ) -> Result<Option<String>, StoreError> {
+        if !valid_session_id(session) {
+            return Err(StoreError::Refused("the session id is malformed".into()));
+        }
+        let _w = write_lock().lock().unwrap_or_else(|e| e.into_inner());
+        let mut doc = self.doc_for_change(true, now_ms)?;
+        doc.sessions.insert(
+            session.to_string(),
+            LevelEntry {
+                level: HicLevel::Quarantined,
+                changed_at_ms: now_ms,
+                reason: Some(crate::hic_records::fit(reason, 400)),
+            },
+        );
+        Self::evict(&mut doc, session);
+        pending()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|x| !(x.file == self.file() && x.target == Target::Session(session.into())));
+        self.save(&doc)?;
+        Ok(rec
+            .record(record::quarantine_event(session, reason), now_ms)
+            .err())
+    }
+
     /// The kill switch: every known session, and every running session in `live` (the ones the
     /// caller just stopped, which may have no level of their own), becomes X, and the setup answer
     /// is withdrawn, so a new session runs at HIC-1 until the member answers again. A malformed id
