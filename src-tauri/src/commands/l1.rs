@@ -78,6 +78,8 @@ macro_rules! v60_commands_l1 {
             hermes::agent_auth::agent_runtime_auth_status,
             hermes::agent_auth::agent_runtime_sign_out,
             hermes::agent_auth::agent_runtime_remove,
+            // L1-WP17b: the local server's serving window, for the compact Hermes prompt.
+            lanes::l1::serving_window::hermes_serving_window,
         ])
     };
 }
