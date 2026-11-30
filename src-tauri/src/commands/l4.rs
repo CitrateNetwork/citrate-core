@@ -41,6 +41,11 @@ macro_rules! v60_commands_l4 {
             // L4-WP08c: the full statement for the link UI, and erase on sign-out.
             lanes::l4::comms_link::comms_link_statement,
             lanes::l4::comms_link::comms_link_erase,
+            // L4-WP08d: the signed unlink.
+            lanes::l4::comms_link::comms_unlink_request,
+            lanes::l4::comms_link::comms_unlink_approve,
+            lanes::l4::comms_link::comms_unlink_export,
+            lanes::l4::comms_link::comms_unlink_ingest,
         ])
     };
 }

@@ -22,6 +22,10 @@
 //! closed: no handle). For one comms address the newest issue time wins; an older one is a
 //! replay and refused; the same payload again is accepted and changes nothing.
 //!
+//! **Unlink** (L4-WP08d, owner-approved text, wording B): [`unlink_statement`], signed the same
+//! way; a peer's verified unlink removes the link it ends and is kept as a tombstone
+//! (`unlinked.json`), so a link issued at or before it is refused; a newer link is a re-link.
+//!
 //! **Files** (owner-only `0600` in a `0700` folder, written atomically; not secret, but they say
 //! which wallets this device has seen in its groups):
 //!
@@ -71,6 +75,12 @@ const MAX_ADDR_LEN: usize = 64;
 const DIR: &str = "comms-link";
 const OWN_FILE: &str = "own.json";
 pub(crate) const PEERS_FILE: &str = "peers.json";
+/// Verified unlinks: comms address -> the newest unlink's issue time (L4-WP08d tombstones).
+pub(crate) const UNLINKED_FILE: &str = "unlinked.json";
+/// This member's own signed unlink, shared instead of the link once signed.
+pub(crate) const OWN_UNLINK_FILE: &str = "own-unlink.json";
+/// Why an approval that finished after sign-out kept nothing.
+const CLOSED: &str = "the request was closed by signing out; nothing was kept";
 /// Shown in the ceremony as who is asking.
 const ORIGIN: &str = "groups:identity-link";
 
@@ -81,6 +91,16 @@ pub(crate) fn link_statement(wallet: &str, comms: &str, chain_id: u64, nonce: &s
     let c = canonical_address(comms).unwrap_or_else(|| comms.to_string());
     format!(
         "Citrate group identity link\nWallet: 0x{w}\nGroup identity: 0x{c}\nChain: {chain_id}\nNonce: {nonce}\n\nSigning lets your groups show your verified handles. It moves nothing and is shared only with your groups."
+    )
+}
+
+/// The unlink statement (L4-WP08d; the owner picked wording B, OQ-1). Same field lines as
+/// [`link_statement`]; the distinct first line keeps one signature from ever passing as the other.
+pub(crate) fn unlink_statement(wallet: &str, comms: &str, chain_id: u64, nonce: &str) -> String {
+    let w = canonical_address(wallet).unwrap_or_else(|| wallet.to_string());
+    let c = canonical_address(comms).unwrap_or_else(|| comms.to_string());
+    format!(
+        "Citrate group identity unlink\nWallet: 0x{w}\nGroup identity: 0x{c}\nChain: {chain_id}\nNonce: {nonce}\n\nSigning ends the link between this wallet and this group identity. Your groups remove it and stop showing your verified handles for it. It moves nothing and is shared only with your groups."
     )
 }
 
@@ -133,6 +153,20 @@ fn fresh_nonce(at_ms: u64) -> String {
 /// The checks of [`LinkStore::ingest`], before anything is read or stored. `Some((wallet, comms))`,
 /// both canonical, when the payload verifies for `sender` at `now_ms`.
 fn verify(sender: &str, p: &CommsLinkPayload, now_ms: u64) -> Option<(String, String)> {
+    verify_as(link_statement, sender, p, now_ms)
+}
+
+/// [`verify`] for an unlink payload: the same checks over [`unlink_statement`].
+fn verify_unlink(sender: &str, p: &CommsLinkPayload, now_ms: u64) -> Option<(String, String)> {
+    verify_as(unlink_statement, sender, p, now_ms)
+}
+
+fn verify_as(
+    statement: fn(&str, &str, u64, &str) -> String,
+    sender: &str,
+    p: &CommsLinkPayload,
+    now_ms: u64,
+) -> Option<(String, String)> {
     let sized = p.wallet.len() <= MAX_ADDR_LEN
         && p.comms.len() <= MAX_ADDR_LEN
         && sender.len() <= MAX_ADDR_LEN
@@ -155,7 +189,7 @@ fn verify(sender: &str, p: &CommsLinkPayload, now_ms: u64) -> Option<(String, St
     if p.issued_at_ms > now_ms.saturating_add(FUTURE_BOUND_MS) {
         return None;
     }
-    let stmt = link_statement(&wallet, &comms, p.chain_id, &p.nonce);
+    let stmt = statement(&wallet, &comms, p.chain_id, &p.nonce);
     let recovered = crate::wallet::recover_personal_hex(stmt.as_bytes(), &p.signature).ok()?;
     (canonical_address(&recovered)? == wallet).then_some((wallet, comms))
 }
@@ -233,6 +267,14 @@ impl LinkStore {
             return Ok(false);
         };
         let _held = files_lock();
+        // L4-WP08d: a link issued at or before a verified unlink for this group identity is refused.
+        if self
+            .unlinked()?
+            .get(&comms)
+            .is_some_and(|t| payload.issued_at_ms <= *t)
+        {
+            return Ok(false);
+        }
         let mut peers = self.peers()?;
         if let Some(have) = peers.get(&comms) {
             if have.payload == *payload {
@@ -263,6 +305,89 @@ impl LinkStore {
         Ok(true)
     }
 
+    fn unlinked(&self) -> Result<HashMap<String, u64>, String> {
+        Ok(self.read(UNLINKED_FILE)?.unwrap_or_default())
+    }
+
+    /// Accept a peer's signed unlink from the authenticated relay `sender` (L4-WP08d): the same
+    /// checks as a link, over the unlink statement. It removes a held link issued at or before it
+    /// and is kept as a tombstone, so such a link is refused afterwards; a newer link (a deliberate
+    /// re-link) is accepted again. Tombstones are capped like peers.
+    pub(crate) fn ingest_unlink(
+        &self,
+        sender: &str,
+        payload: &CommsLinkPayload,
+        now_ms: u64,
+    ) -> Result<bool, String> {
+        let Some((_wallet, comms)) = verify_unlink(sender, payload, now_ms) else {
+            return Ok(false);
+        };
+        let _held = files_lock();
+        let mut peers = self.peers()?;
+        let mut unlinked = self.unlinked()?;
+        let newest = unlinked
+            .get(&comms)
+            .copied()
+            .unwrap_or(0)
+            .max(payload.issued_at_ms);
+        unlinked.insert(comms.clone(), newest);
+        while unlinked.len() > self.cap {
+            let oldest = unlinked
+                .iter()
+                .min_by_key(|(k, t)| (**t, (*k).clone()))
+                .map(|(k, _)| k.clone());
+            match oldest {
+                Some(k) => unlinked.remove(&k),
+                None => break,
+            };
+        }
+        let drop_link = peers
+            .get(&comms)
+            .is_some_and(|have| have.payload.issued_at_ms <= newest);
+        if drop_link {
+            peers.remove(&comms);
+            self.write(PEERS_FILE, &peers)?;
+        }
+        self.write(UNLINKED_FILE, &unlinked)?;
+        Ok(true)
+    }
+
+    /// This member's own signed unlink, as stored.
+    pub(crate) fn own_unlink(&self) -> Result<Option<CommsLinkPayload>, String> {
+        let _held = files_lock();
+        self.read(OWN_UNLINK_FILE)
+    }
+
+    /// Keep `payload` as this member's unlink and stop sharing the link it ends.
+    /// The caller holds [`files_lock`].
+    fn save_own_unlink_locked(&self, payload: &CommsLinkPayload) -> Result<(), String> {
+        self.write(OWN_UNLINK_FILE, payload)?;
+        match std::fs::remove_file(self.dir.join(OWN_FILE)) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(format!(
+                "the group identity link could not be removed: {}",
+                e.kind()
+            )),
+        }
+    }
+
+    /// This member's unlink to share, only when it names this `wallet` and `comms` and verifies.
+    pub(crate) fn export_unlink(
+        &self,
+        wallet: &str,
+        comms: &str,
+    ) -> Result<Option<CommsLinkPayload>, String> {
+        let Some(p) = self.own_unlink()? else {
+            return Ok(None);
+        };
+        let ok = match verify_unlink(comms, &p, p.issued_at_ms) {
+            Some((w, _)) => Some(w) == canonical_address(wallet),
+            None => false,
+        };
+        Ok(ok.then_some(p))
+    }
+
     /// The wallet (canonical) a peer's comms address is linked to, if a verified link is held.
     /// A damaged file resolves nothing.
     pub(crate) fn wallet_for(&self, comms: &str) -> Option<String> {
@@ -281,9 +406,24 @@ impl LinkStore {
     }
 
     /// Keep `payload` as this member's own link.
+    #[cfg(test)]
     fn save_own(&self, payload: &CommsLinkPayload) -> Result<(), String> {
         let _held = files_lock();
-        self.write(OWN_FILE, payload)
+        self.save_own_locked(payload)
+    }
+
+    /// The caller holds [`files_lock`].
+    fn save_own_locked(&self, payload: &CommsLinkPayload) -> Result<(), String> {
+        self.write(OWN_FILE, payload)?;
+        // A re-link replaces an earlier unlink of this member's (L4-WP08d).
+        match std::fs::remove_file(self.dir.join(OWN_UNLINK_FILE)) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(format!(
+                "the earlier group identity unlink could not be removed: {}",
+                e.kind()
+            )),
+        }
     }
 
     /// This member's payload to share, only when it names this `wallet` and this `comms` identity
@@ -306,9 +446,22 @@ impl LinkStore {
     /// Sign-out (L4-WP08c, review S4): remove this member's link and every peer link this device
     /// verified, so nothing here says which wallets were seen in the member's groups. A damaged
     /// file is removed too; a device that never linked has nothing to remove.
+    #[cfg(test)]
     pub(crate) fn erase(&self) -> Result<(), String> {
         let _held = files_lock();
-        for name in [OWN_FILE, PEERS_FILE] {
+        self.erase_locked()
+    }
+
+    /// Sign-out: close every open request and erase, under one [`files_lock`], so an approval
+    /// that was signing meanwhile finds its request closed and keeps nothing (review N1, WP08c).
+    pub(crate) fn erase_signed_out(&self, pending: &PendingLinks) -> Result<(), String> {
+        let _held = files_lock();
+        pending.clear();
+        self.erase_locked()
+    }
+
+    fn erase_locked(&self) -> Result<(), String> {
+        for name in [OWN_FILE, PEERS_FILE, UNLINKED_FILE, OWN_UNLINK_FILE] {
             match std::fs::remove_file(self.dir.join(name)) {
                 Ok(()) => {}
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -344,6 +497,8 @@ struct PendingLink {
     comms: String,
     nonce: String,
     issued_at_ms: u64,
+    /// An unlink request (L4-WP08d), not a link.
+    unlink: bool,
 }
 
 /// Open link ceremonies by ceremony id, at most [`MAX_PENDING`].
@@ -364,8 +519,12 @@ impl PendingLinks {
             .find(|(k, _)| k == id)
             .map(|(_, v)| v.clone())
     }
-    fn remove(&self, id: &str) {
-        self.lock().retain(|(k, _)| k != id);
+    /// Remove an open request; whether it was still open.
+    pub(crate) fn take(&self, id: &str) -> bool {
+        let mut open = self.lock();
+        let before = open.len();
+        open.retain(|(k, _)| k != id);
+        open.len() != before
     }
     /// Drop every open request (sign-out): a request opened before sign-out must not be approved
     /// after it.
@@ -375,8 +534,15 @@ impl PendingLinks {
     /// The whole statement an open request asks the wallet to sign (L4-WP08c, review N1: the
     /// approval card previews only its first 120 characters). None once approved or unknown.
     pub(crate) fn statement(&self, id: &str) -> Option<String> {
-        self.get(id)
-            .map(|p| link_statement(&p.wallet, &p.comms, CHAIN_ID, &p.nonce))
+        self.get(id).map(|p| statement_of(&p))
+    }
+}
+
+fn statement_of(p: &PendingLink) -> String {
+    if p.unlink {
+        unlink_statement(&p.wallet, &p.comms, CHAIN_ID, &p.nonce)
+    } else {
+        link_statement(&p.wallet, &p.comms, CHAIN_ID, &p.nonce)
     }
 }
 
@@ -388,10 +554,38 @@ pub(crate) fn request_link(
     comms: &str,
     now_ms: u64,
 ) -> Result<CeremonyView, String> {
+    request_with(ceremony, pending, wallet, comms, now_ms, false)
+}
+
+/// Open the ceremony for the unlink statement (L4-WP08d). Signs nothing, stores nothing.
+pub(crate) fn request_unlink(
+    ceremony: &SignatureCeremony,
+    pending: &PendingLinks,
+    wallet: &str,
+    comms: &str,
+    now_ms: u64,
+) -> Result<CeremonyView, String> {
+    request_with(ceremony, pending, wallet, comms, now_ms, true)
+}
+
+fn request_with(
+    ceremony: &SignatureCeremony,
+    pending: &PendingLinks,
+    wallet: &str,
+    comms: &str,
+    now_ms: u64,
+    unlink: bool,
+) -> Result<CeremonyView, String> {
     let wallet = canonical_address(wallet).ok_or("the wallet address is not an address")?;
     let comms = canonical_address(comms).ok_or("the group identity is not an address")?;
-    let nonce = fresh_nonce(now_ms);
-    let stmt = link_statement(&wallet, &comms, CHAIN_ID, &nonce);
+    let p = PendingLink {
+        wallet,
+        comms,
+        nonce: fresh_nonce(now_ms),
+        issued_at_ms: now_ms,
+        unlink,
+    };
+    let stmt = statement_of(&p);
     let view = ceremony.request(SignatureIntent {
         origin: ORIGIN.to_string(),
         kind: IntentKind::PersonalSign,
@@ -399,15 +593,7 @@ pub(crate) fn request_link(
         raw: hex::encode(stmt.as_bytes()),
     });
     let mut open = pending.lock();
-    open.push((
-        view.id.clone(),
-        PendingLink {
-            wallet,
-            comms,
-            nonce,
-            issued_at_ms: now_ms,
-        },
-    ));
+    open.push((view.id.clone(), p));
     let over = open.len().saturating_sub(MAX_PENDING);
     open.drain(..over);
     Ok(view)
@@ -425,11 +611,11 @@ pub(crate) fn approve_link(
 ) -> Result<CommsLinkView, String> {
     let p = pending
         .get(id)
+        .filter(|p| !p.unlink)
         .ok_or("no pending group identity link for that request")?;
     let sig = ceremony
         .approve(vault, id, raw_ack)
         .map_err(|e| e.to_string())?;
-    pending.remove(id);
     let payload = CommsLinkPayload {
         wallet: crate::comms::wire_address(&p.wallet),
         comms: crate::comms::wire_address(&p.comms),
@@ -438,10 +624,57 @@ pub(crate) fn approve_link(
         issued_at_ms: p.issued_at_ms,
         signature: format!("0x{}", sig.sig_hex),
     };
+    // Re-take the request under the files lock: a sign-out while the wallet was signing closed it.
+    let _held = files_lock();
+    let open = pending.take(id);
     if verify(&p.comms, &payload, p.issued_at_ms).is_none() {
         return Err("the wallet signature does not match the link statement".into());
     }
-    store.save_own(&payload)?;
+    if !open {
+        return Err(CLOSED.into());
+    }
+    store.save_own_locked(&payload)?;
+    Ok(CommsLinkView {
+        wallet: payload.wallet,
+        comms: payload.comms,
+        anchored: false,
+    })
+}
+
+/// The member approved an unlink (L4-WP08d): sign at the ceremony, check the signature recovers
+/// to the wallet over the unlink statement, keep it to share, and stop sharing the link.
+pub(crate) fn approve_unlink(
+    ceremony: &SignatureCeremony,
+    vault: &CustodyVault,
+    pending: &PendingLinks,
+    store: &LinkStore,
+    id: &str,
+    raw_ack: bool,
+) -> Result<CommsLinkView, String> {
+    let p = pending
+        .get(id)
+        .filter(|p| p.unlink)
+        .ok_or("no pending group identity unlink for that request")?;
+    let sig = ceremony
+        .approve(vault, id, raw_ack)
+        .map_err(|e| e.to_string())?;
+    let payload = CommsLinkPayload {
+        wallet: crate::comms::wire_address(&p.wallet),
+        comms: crate::comms::wire_address(&p.comms),
+        chain_id: CHAIN_ID,
+        nonce: p.nonce,
+        issued_at_ms: p.issued_at_ms,
+        signature: format!("0x{}", sig.sig_hex),
+    };
+    let _held = files_lock();
+    let open = pending.take(id);
+    if verify_unlink(&p.comms, &payload, p.issued_at_ms).is_none() {
+        return Err("the wallet signature does not match the unlink statement".into());
+    }
+    if !open {
+        return Err(CLOSED.into());
+    }
+    store.save_own_unlink_locked(&payload)?;
     Ok(CommsLinkView {
         wallet: payload.wallet,
         comms: payload.comms,
@@ -599,6 +832,79 @@ pub async fn comms_link_forget(app: tauri::AppHandle) -> Result<(), String> {
     with_store(app, |_, store| store.forget_own()).await
 }
 
+/// **comms_unlink_request**: open the ceremony for "Unlink my group identity" (L4-WP08d).
+/// Data source: the custody wallet address and this device's comms identity.
+#[tauri::command]
+pub async fn comms_unlink_request(app: tauri::AppHandle) -> Result<CeremonyView, String> {
+    with_store(app, |app, _| {
+        use tauri::Manager;
+        let wallet = wallet_address(app)?;
+        let comms = crate::comms::device_identity(app)?.address;
+        let ceremony = app
+            .try_state::<crate::ceremony::CeremonyState>()
+            .ok_or("internal: managed state unavailable")?;
+        request_unlink(&ceremony.0, pending_links(), &wallet, &comms, now_ms())
+    })
+    .await
+}
+
+/// **comms_unlink_approve**: the member approved unlink ceremony `id`; the vault key signs there.
+/// Data source: the Signature Ceremony's signature; writes `own-unlink.json`, removes `own.json`.
+#[tauri::command]
+pub async fn comms_unlink_approve(
+    app: tauri::AppHandle,
+    id: String,
+    raw_ack: bool,
+) -> Result<CommsLinkView, String> {
+    with_store(app, move |app, store| {
+        use tauri::Manager;
+        let custody = app
+            .try_state::<crate::custody::CustodyState>()
+            .ok_or("internal: managed state unavailable")?;
+        let ceremony = app
+            .try_state::<crate::ceremony::CeremonyState>()
+            .ok_or("internal: managed state unavailable")?;
+        approve_unlink(
+            &ceremony.0,
+            &custody.0,
+            pending_links(),
+            store,
+            &id,
+            raw_ack,
+        )
+    })
+    .await
+}
+
+/// **comms_unlink_export**: this member's signed unlink to share with their groups, or null.
+/// Data source: `own-unlink.json`, checked against the custody wallet and the comms identity.
+#[tauri::command]
+pub async fn comms_unlink_export(
+    app: tauri::AppHandle,
+) -> Result<Option<CommsLinkPayload>, String> {
+    with_store(app, |app, store| {
+        let wallet = wallet_address(app)?;
+        let comms = crate::comms::device_identity(app)?.address;
+        store.export_unlink(&wallet, &comms)
+    })
+    .await
+}
+
+/// **comms_unlink_ingest**: a peer's signed unlink from a group message; `sender` is the comms
+/// address the daemon authenticated. Returns whether it verified.
+/// Data source: the group message; `peers.json` and `unlinked.json`.
+#[tauri::command]
+pub async fn comms_unlink_ingest(
+    app: tauri::AppHandle,
+    sender: String,
+    payload: CommsLinkPayload,
+) -> Result<bool, String> {
+    with_store(app, move |_, store| {
+        store.ingest_unlink(&sender, &payload, now_ms())
+    })
+    .await
+}
+
 /// **comms_link_statement**: the whole statement open request `id` asks the wallet to sign, shown
 /// in full next to the approval card (whose preview is cut at 120 characters). None when the
 /// request is unknown or finished. Signs nothing.
@@ -618,13 +924,12 @@ pub async fn comms_link_statement(
 pub async fn comms_link_erase(app: tauri::AppHandle) -> Result<(), String> {
     crate::blocking::off_main(move || {
         use tauri::Manager;
-        pending_links().clear();
         let dir = app
             .path()
             .app_data_dir()
             .map_err(|e| e.to_string())?
             .join(DIR);
-        LinkStore::new(dir).erase()
+        LinkStore::new(dir).erase_signed_out(pending_links())
     })
     .await
 }
@@ -632,3 +937,7 @@ pub async fn comms_link_erase(app: tauri::AppHandle) -> Result<(), String> {
 #[cfg(test)]
 #[path = "comms_link_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "comms_unlink_tests.rs"]
+mod unlink_tests;
