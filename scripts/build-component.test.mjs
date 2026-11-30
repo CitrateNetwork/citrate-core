@@ -279,6 +279,10 @@ describe.skipIf(!CAN_RUN)("build-component.sh: build at the pin, install only a 
 
   it("leaves the build environment alone for a component that is not marked reproducible", () => {
     const f = fixture();
+    // The release manifest marks every cargo component reproducible (owner P0, 2026-11-30); this
+    // case is about one that is not, so the fixture turns it off.
+    f.cluster.build.reproducible = false;
+    f.save();
     const r = cluster(f, "--print-digest");
     expect(r.status, r.stderr).toBe(0);
     const env = cargoEnv(f);
@@ -328,6 +332,8 @@ describe.skipIf(!CAN_RUN)("build-component.sh: build at the pin, install only a 
   describe("check-reproducible.sh: two clean builds in two build roots", () => {
   it("fails when the bytes depend on the build root, and names both digests", () => {
     const f = fixture();
+    f.cluster.build.reproducible = false; // the recipe off: the build root leaks into the bytes
+    f.save();
     fs.mkdirSync(path.join(f.root, "tmp"));
     pathEmbeddingCargo(f);
     const r = checkRepro(f);
