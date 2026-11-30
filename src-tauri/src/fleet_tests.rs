@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::fleet_pairing::{PairError, PairIssuer, PAIR_TTL_SECS};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 fn tmpdir(tag: &str) -> std::path::PathBuf {
@@ -994,4 +995,106 @@ fn listeners_added_to_a_live_server_share_its_count_and_stop_with_it() {
     }
     assert_eq!(live.load(Ordering::SeqCst), 0);
     assert!(prune_listening(&mut listening).is_empty());
+}
+
+// ---- L7-WP03b: an offered address always has a live listener when the link is issued ----------
+
+fn live_server_rig(tag: &str) -> (Arc<Mutex<PairIssuer>>, Arc<PairCtx>) {
+    let issuer = Arc::new(Mutex::new(PairIssuer::from_seed([11u8; 32])));
+    let ctx = Arc::new(PairCtx {
+        issuer: issuer.clone(),
+        roster_path: tmpdir(tag).join(ROSTER_FILE),
+        me: Mutex::new(me(&"c".repeat(32), "Studio", None)),
+        link_hook: None,
+    });
+    (issuer, ctx)
+}
+
+#[test]
+fn a_listener_that_decides_to_stop_is_marked_stopped_in_the_same_step() {
+    let (issuer, _ctx) = live_server_rig("wp03b-mark");
+    let alive = AtomicBool::new(true);
+    let now = now_secs();
+    // No link is open: the thread stops, and no one can see it as live after it decided to.
+    assert!(pairing_listener_done(&issuer, &alive, now));
+    assert!(!alive.load(Ordering::SeqCst));
+    // With a link open it keeps serving and stays live.
+    let alive = AtomicBool::new(true);
+    issuer
+        .lock()
+        .unwrap()
+        .issue("Studio", None, vec!["192.168.1.5:4210".into()], now)
+        .unwrap();
+    assert!(!pairing_listener_done(&issuer, &alive, now));
+    assert!(alive.load(Ordering::SeqCst));
+}
+
+#[test]
+fn a_listener_that_stops_just_before_a_link_is_issued_is_not_offered() {
+    let (issuer, ctx) = live_server_rig("wp03b-race");
+    let lo: IpAddr = "127.0.0.1".parse().unwrap();
+    let now = now_secs();
+    // The running server's listener: its socket is held here, and its thread is about to run
+    // its stop check (no link is open, the last one was just used).
+    let old = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let old_addr = old.local_addr().unwrap();
+    let old_alive = Arc::new(AtomicBool::new(true));
+    let mut listening = vec![Listening {
+        addr: old_addr,
+        alive: old_alive.clone(),
+    }];
+    let live = Arc::new(AtomicUsize::new(1));
+    // Injected thread exit: the old listener's stop check runs in the window before the issue.
+    assert!(pairing_listener_done(&issuer, &old_alive, now));
+    // fleet_pair_create: choose the addresses and issue the link under one issuer lock.
+    let (offered, link) = {
+        let mut iss = issuer.lock().unwrap();
+        let offered =
+            offer_on_running_server(&iss, &mut listening, &live, &ctx, &[lo], 0).unwrap();
+        let hints = build_hints(&offered);
+        let (_c, link) = iss.issue("Studio", None, hints, now).unwrap();
+        (offered, link)
+    };
+    assert!(
+        !offered.contains(&old_addr),
+        "the stopped listener's address must not be offered: {offered:?}"
+    );
+    assert_eq!(offered.len(), 1, "{offered:?}");
+    // Every offered address has a running listener that keeps running now the link is open.
+    for a in &offered {
+        let l = listening.iter().find(|l| l.addr == *a).expect("listener");
+        assert!(l.alive.load(Ordering::SeqCst));
+        assert!(!pairing_listener_done(&issuer, &AtomicBool::new(true), now));
+    }
+    // And it answers on the wire.
+    let reply = send_line(offered[0].port(), "junk");
+    assert!(!reply.ok);
+    drop(old);
+    issuer.lock().unwrap().redeem(&link, now).unwrap();
+}
+
+#[test]
+fn a_listener_checked_after_the_issue_keeps_serving_the_offered_address() {
+    let (issuer, ctx) = live_server_rig("wp03b-after");
+    let lo: IpAddr = "127.0.0.1".parse().unwrap();
+    let now = now_secs();
+    let old = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let old_addr = old.local_addr().unwrap();
+    let old_alive = Arc::new(AtomicBool::new(true));
+    let mut listening = vec![Listening {
+        addr: old_addr,
+        alive: old_alive.clone(),
+    }];
+    let live = Arc::new(AtomicUsize::new(1));
+    let offered = {
+        let mut iss = issuer.lock().unwrap();
+        let offered =
+            offer_on_running_server(&iss, &mut listening, &live, &ctx, &[lo], 0).unwrap();
+        iss.issue("Studio", None, build_hints(&offered), now).unwrap();
+        offered
+    };
+    assert_eq!(offered, vec![old_addr], "the running listener is reused");
+    // Its stop check runs after the issue: the link is open, so it keeps serving.
+    assert!(!pairing_listener_done(&issuer, &old_alive, now));
+    assert!(old_alive.load(Ordering::SeqCst));
 }
