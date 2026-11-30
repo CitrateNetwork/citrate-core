@@ -197,7 +197,9 @@ fn hic1_maps_allow_always_to_once() {
 fn hic3_worktree_edit_auto_allows_and_audits() {
     let wt = worktree("hic3");
     let f = fixture(HicLevel::Sandboxed, Some(wt.clone()), true);
-    let a = f.policy.answer(&ask("edit", "edit src.rs", &[&wt.join("src.rs")]));
+    let a = f
+        .policy
+        .answer(&ask("edit", "edit src.rs", &[&wt.join("src.rs")]));
     assert!(is_now_allow(&a), "inside the worktree at HIC-3");
     let recs = f.records.0.lock().expect("records").clone();
     assert_eq!(recs.len(), 1, "the allow was recorded first");
@@ -235,17 +237,24 @@ fn symlink_out_of_the_worktree_is_judged_where_it_points() {
     let outside = worktree("link-target");
     std::os::unix::fs::symlink(&outside, wt.join("escape")).expect("symlink");
     let f = fixture(HicLevel::Sandboxed, Some(wt.clone()), true);
-    let a = f
-        .policy
-        .answer(&ask("edit", "edit", &[&wt.join("escape").join("id_ed25519")]));
-    assert!(!is_now_allow(&a), "a symlinked path is resolved before the check");
+    let a = f.policy.answer(&ask(
+        "edit",
+        "edit",
+        &[&wt.join("escape").join("id_ed25519")],
+    ));
+    assert!(
+        !is_now_allow(&a),
+        "a symlinked path is resolved before the check"
+    );
 }
 
 #[test]
 fn a_relative_location_is_refused() {
     let wt = worktree("rel");
     let f = fixture(HicLevel::Sandboxed, Some(wt), true);
-    let a = f.policy.answer(&ask("edit", "edit", &[Path::new("src/../../x")]));
+    let a = f
+        .policy
+        .answer(&ask("edit", "edit", &[Path::new("src/../../x")]));
     assert!(is_now_deny(&a));
 }
 
@@ -265,7 +274,10 @@ fn signing_subject_never_policy_answered() {
             for title in titles {
                 for kind in ["read", "think", "edit", "execute", "other"] {
                     let a = f.policy.answer(&ask(kind, title, &[&wt.join("f")]));
-                    assert!(!is_now_allow(&a), "{level:?} {kind} {title}: never policy-allowed");
+                    assert!(
+                        !is_now_allow(&a),
+                        "{level:?} {kind} {title}: never policy-allowed"
+                    );
                     if let Answer::Later { card_id, .. } = &a {
                         let card = f
                             .cards
@@ -286,7 +298,9 @@ fn signing_subject_never_policy_answered() {
 fn quarantine_denies_all() {
     let wt = worktree("x");
     let f = fixture(HicLevel::Quarantined, Some(wt.clone()), true);
-    for kind in ["read", "search", "think", "edit", "delete", "move", "execute", "fetch", "other"] {
+    for kind in [
+        "read", "search", "think", "edit", "delete", "move", "execute", "fetch", "other",
+    ] {
         assert!(
             is_now_deny(&f.policy.answer(&ask(kind, "anything", &[&wt.join("a")]))),
             "{kind}"
@@ -299,8 +313,7 @@ fn quarantine_denies_all() {
 fn expired_request_answers_cancelled() {
     let wt = worktree("ttl");
     let f = fixture(HicLevel::ApproveEach, Some(wt.clone()), true);
-    let Answer::Later { card_id, .. } = f.policy.answer(&ask("edit", "e", &[&wt.join("a")]))
-    else {
+    let Answer::Later { card_id, .. } = f.policy.answer(&ask("edit", "e", &[&wt.join("a")])) else {
         panic!("a card")
     };
     let e = f
@@ -338,7 +351,10 @@ fn card_decided_once() {
         panic!("a card")
     };
     f.cards.decide(&card_id, false, T0 + 1).expect("first");
-    assert!(f.cards.decide(&card_id, true, T0 + 2).is_err(), "never twice");
+    assert!(
+        f.cards.decide(&card_id, true, T0 + 2).is_err(),
+        "never twice"
+    );
 }
 
 #[test]
@@ -375,7 +391,10 @@ fn open_cards_are_bounded() {
     let f = fixture(HicLevel::ApproveEach, Some(wt.clone()), true);
     let mut keep = Vec::new();
     for i in 0..MAX_OPEN_CARDS {
-        match f.policy.answer(&ask("edit", &format!("e{i}"), &[&wt.join(format!("f{i}"))])) {
+        match f
+            .policy
+            .answer(&ask("edit", &format!("e{i}"), &[&wt.join(format!("f{i}"))]))
+        {
             Answer::Later { decided, .. } => keep.push(decided),
             Answer::Now(v) => panic!("card {i}: {v:?}"),
         }

@@ -262,7 +262,8 @@ impl Cards {
         } else {
             Verdict::Deny("the member refused it".into())
         };
-        p.tx.send(v).map_err(|_| "this card has expired".to_string())
+        p.tx.send(v)
+            .map_err(|_| "this card has expired".to_string())
     }
 
     pub fn list(&self, now_ms: u64) -> Vec<CardView> {
@@ -298,7 +299,9 @@ impl PermissionPolicy for HicPermissionPolicy {
         let summary = reqs.first().map(|r| r.summary.clone()).unwrap_or_default();
         let decision = combine(reqs.iter().map(|r| self.engine.decide(r, now)).collect());
         match decision {
-            Decision::Allow { level, record_id, .. } => Answer::Now(Verdict::Allow(format!(
+            Decision::Allow {
+                level, record_id, ..
+            } => Answer::Now(Verdict::Allow(format!(
                 "allowed at {} (record {record_id})",
                 level.as_str()
             ))),
@@ -364,11 +367,11 @@ struct LiveSessions;
 impl SessionFactsSource for LiveSessions {
     fn facts(&self, runtime_id: &str, acp_session_id: &str) -> Option<SessionFacts> {
         let key = format!("{runtime_id}:{acp_session_id}");
-        crate::agent_runtime_ipc::session(&key)?;
+        crate::hermes::agent_runtime::session(&key)?;
         Some(SessionFacts {
             agent_id: runtime_id.to_string(),
             harness: harness_of(runtime_id),
-            worktree: crate::agent_runtime_ipc::session_worktree(&key)
+            worktree: crate::hermes::agent_runtime::session_worktree(&key)
                 .and_then(|p| std::fs::canonicalize(p).ok()),
             // No ACP launch writes a sandbox launch record yet (L2-WP09 wiring), so no ACP session
             // is in a sandbox and none runs above HIC-1 (the engine caps it).
@@ -383,7 +386,9 @@ struct AppCardEvents<R: tauri::Runtime>(tauri::AppHandle<R>);
 impl<R: tauri::Runtime> CardEvents for AppCardEvents<R> {
     fn opened(&self, ev: &HicApprovalRequested) {
         use tauri::Emitter;
-        let _ = self.0.emit(crate::lanes::l2::hic::ipc::EVENT_APPROVAL_REQUESTED, ev);
+        let _ = self
+            .0
+            .emit(crate::lanes::l2::hic::ipc::EVENT_APPROVAL_REQUESTED, ev);
     }
 }
 
@@ -391,9 +396,13 @@ impl<R: tauri::Runtime> CardEvents for AppCardEvents<R> {
 struct WithWorktree(crate::lanes::l2::hic::store::LevelStore);
 
 impl crate::lanes::l2::hic::engine::PolicySource for WithWorktree {
-    fn policy(&self, session_id: &str, now_ms: u64) -> crate::lanes::l2::hic::engine::SessionPolicy {
+    fn policy(
+        &self,
+        session_id: &str,
+        now_ms: u64,
+    ) -> crate::lanes::l2::hic::engine::SessionPolicy {
         let mut p = self.0.policy(session_id, now_ms);
-        p.worktree = crate::agent_runtime_ipc::session_worktree(session_id)
+        p.worktree = crate::hermes::agent_runtime::session_worktree(session_id)
             .and_then(|w| std::fs::canonicalize(w).ok());
         p
     }
