@@ -336,8 +336,11 @@ pub fn fetch_adapter(i: FetchInputs<'_>) -> Result<VerifiedAdapter, String> {
     store_adapter(&plan, i.store, served.body).map_err(|e| e.reason())
 }
 
-/// Production adapter client: no redirects; connect and header timeouts, no whole-body timeout
-/// (the file may be large; [`store_adapter`] caps the bytes).
+/// The longest the adapter body may take: 1 GiB at about 0.6 MB/s. A coordinator that sends its
+/// headers and then stalls or trickles is cut off here; [`store_adapter`] caps the bytes.
+const BODY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30 * 60);
+
+/// Production adapter client: no redirects; connect, header and body timeouts.
 struct UreqAdapterHttp;
 
 impl AdapterHttp for UreqAdapterHttp {
@@ -352,6 +355,7 @@ impl AdapterHttp for UreqAdapterHttp {
             .http_status_as_error(false)
             .timeout_connect(Some(std::time::Duration::from_secs(10)))
             .timeout_recv_response(Some(std::time::Duration::from_secs(30)))
+            .timeout_recv_body(Some(BODY_TIMEOUT))
             .build()
             .call()
             .map_err(|e| format!("could not reach the coordinator ({e})"))?;
