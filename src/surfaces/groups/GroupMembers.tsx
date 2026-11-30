@@ -18,6 +18,7 @@
 import { useEffect, useMemo, useState } from "react";
 import type { SurfaceProps } from "../shared";
 import { bridge } from "../../bridge";
+import { Unavailable } from "../../bridge/types";
 import type { ClusterMemberDevices, DirectorySearchHit, GroupRole, ResolvedIdentity } from "../../bridge/domains";
 import { InvitePanel } from "../InvitePanel";
 import { addablePeople, filterPeople } from "../peopleDirectory";
@@ -32,7 +33,7 @@ import {
   sendMessageTo,
 } from "../../shell/slices/groups";
 import { canNick } from "./memberRoles";
-import { cleanName, displayNameOf, encodeName, encodeNick, nameAssertions, NAME_MAX } from "./groupNames";
+import { cleanName, displayNameOf, encodeName, encodeNick, nameAssertions, NAME_MAX, NAMES_NEED_NEWER_DAEMON } from "./groupNames";
 import { canInvite, ceremonyTitle, myRoleIn, presenceOf, roleActions, roleWord, type RoleAction } from "./memberRoles";
 import "./groups.css";
 
@@ -135,19 +136,35 @@ export function GroupMembers({ store, s }: SurfaceProps) {
   const assertions = useMemo(() => nameAssertions(st.messages, st.roster), [st.messages, st.roster]);
   const displayOf = (a: string) => displayNameOf(a, { roster: st.roster, assertions, faces, me });
   const nameOf = (a: string): string => displayOf(a).primary;
-  // Names and nicknames ride the group as hidden control messages from the authenticated sender
-  // (the daemon's durable SetName/SetNick path comes with the comms pin bump, L4-WP07b).
+  // Names and nicknames go through the comms daemon's signed assertions (L4-WP07b, durable in the
+  // roster) when it has them; an older daemon gets the hidden control message from the
+  // authenticated sender instead (L4-WP07a). A refusal from a newer daemon is shown, not re-sent.
+  const viaDaemon = async (durable: () => Promise<void>, fallback: string, groupId: string): Promise<void> => {
+    try {
+      await durable();
+    } catch (e) {
+      const why = e instanceof Error ? e.message : String(e);
+      // An older daemon, or a build with no daemon (the preview): the control message instead.
+      if (why !== NAMES_NEED_NEWER_DAEMON && !(e instanceof Unavailable)) {
+        store.toast(why);
+        return;
+      }
+      await sendMessageTo(groupId, fallback, { structured: true }).catch(() => {});
+    }
+  };
   const saveMyName = async () => {
     const v = cleanName(myName);
     if (!selected || !v) return;
-    await sendMessageTo(selected.id, encodeName(v), { structured: true }).catch(() => {});
+    const gid = selected.id;
+    await viaDaemon(() => bridge.conversations.setName(gid, v), encodeName(v), gid);
     setMyName("");
   };
   const saveNick = async (subject: string) => {
     if (!selected) return;
     const v = nickText.trim() === "" ? null : cleanName(nickText);
     if (nickText.trim() !== "" && !v) return;
-    await sendMessageTo(selected.id, encodeNick(subject, v), { structured: true }).catch(() => {});
+    const gid = selected.id;
+    await viaDaemon(() => bridge.conversations.setNick(gid, subject, v), encodeNick(subject, v), gid);
     setNickFor(null);
     setNickText("");
   };

@@ -25,4 +25,10 @@ export const tauriAcp: AcpDomain = {
   servingWindow() {
     return invoke<ServingWindow>("hermes_serving_window");
   },
+  avatarSave(dataBase64) {
+    return invoke<string>("agent_avatar_save", { dataBase64 });
+  },
+  avatarRead(sha256) {
+    return invoke<string>("agent_avatar_read", { sha256 });
+  },
 };

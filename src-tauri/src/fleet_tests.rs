@@ -303,10 +303,15 @@ fn an_unreachable_issuer_is_reported_even_when_every_free_port_is_served() {
     let now = now_secs();
     let joiner = me(&"d".repeat(32), "Linux box", None);
     // The old address is answered by the other server, so the old test saw an answer, not
-    // Unreachable. Since L7-WP12 (#1287) that server's session is not signed by this link's pairing
-    // key, so the join stops at NotAuthentic before the token is ever sent (it was Refused before).
+    // Unreachable. Under L7-WP12 (#1287) that server could not sign this link's session (the join
+    // stopped at NotAuthentic); since L7-WP12b (#1331) it answers the hello itself: it holds no open
+    // link with this nonce, so it refuses before any session starts. Either way nothing secret
+    // leaves the joiner (the hello carries only the nonce and an ephemeral KEM key).
     let (_c, old) = iss.issue("Studio", None, vec![format!("127.0.0.1:{freed}")], now).unwrap();
-    assert!(matches!(join_local(&old, &joiner, now), Err(JoinError::NotAuthentic)));
+    assert!(matches!(
+        join_local(&old, &joiner, now),
+        Err(JoinError::Refused(PairError::UnknownToken))
+    ));
     // Addresses that can never be served stay unreachable whatever else is listening.
     let (_c, link) = iss.issue("Studio", None, never_served(), now).unwrap();
     match join_any(&link, &joiner, now) {
@@ -509,7 +514,9 @@ fn send_sealed(port: u16, link: &str, body: &str) -> JoinReply {
     write_line(&s, &hello).unwrap();
     let mut r = std::io::BufReader::new(&s);
     let line = read_bounded_line(&mut r, MAX_LINE).unwrap();
-    let mut sess = net::pq_pair::finish(hs, &claim.nonce, &claim.issuer_pub, &msg1, line.trim(), |t, sig| {
+    let mut k = [0u8; 32];
+    hex::decode_to_slice(&claim.k, &mut k).unwrap();
+    let mut sess = net::pq_pair::finish(hs, &claim.nonce, &claim.issuer_pub, &k, &msg1, line.trim(), |t, sig| {
         crate::fleet_pairing::verify_transcript(&claim.issuer_pub, sig, t)
     })
     .unwrap();
@@ -1139,7 +1146,8 @@ fn relay(issuer_port: u16, active: Option<[u8; 32]>) -> Relay {
         let issuer_sig = up_answer.trim().rsplit(' ').next().unwrap().to_string();
         let mine = PairIssuer::from_seed(seed);
         let issuer_pub = PairIssuer::from_seed([5u8; 32]).public_hex();
-        let (answer, _sess) = net::pq_pair::respond(&hello, &issuer_pub, |t| {
+        // It never saw the link, so it cannot know the link's pairing secret.
+        let (answer, _sess) = net::pq_pair::respond(&hello, &issuer_pub, &[0u8; 32], |t| {
             if seed == [0u8; 32] {
                 let mut sig = [0u8; 64];
                 sig.copy_from_slice(&hex::decode(&issuer_sig).unwrap());
@@ -1317,4 +1325,161 @@ fn a_listener_checked_after_the_issue_keeps_serving_the_offered_address() {
     // Its stop check runs after the issue: the link is open, so it keeps serving.
     assert!(!pairing_listener_done(&issuer, &old_alive, now));
     assert!(old_alive.load(Ordering::SeqCst));
+}
+
+// ---- L7-WP05b: a link still open after a restart is listened for again ----------------------
+
+#[derive(Default)]
+struct MemKeyring {
+    store: Mutex<std::collections::HashMap<String, Vec<u8>>>,
+}
+
+impl crate::custody::Keyring for MemKeyring {
+    fn get(&self, account: &str) -> Result<Option<Vec<u8>>, crate::custody::CustodyError> {
+        Ok(self.store.lock().unwrap().get(account).cloned())
+    }
+    fn set(&self, account: &str, secret: &[u8]) -> Result<(), crate::custody::CustodyError> {
+        self.store
+            .lock()
+            .unwrap()
+            .insert(account.to_string(), secret.to_vec());
+        Ok(())
+    }
+    fn delete(&self, account: &str) -> Result<(), crate::custody::CustodyError> {
+        self.store.lock().unwrap().remove(account);
+        Ok(())
+    }
+}
+
+fn fresh_runtime() -> Runtime {
+    Runtime {
+        issuer: None,
+        instance_id: "test".into(),
+        discovery: None,
+        server: None,
+    }
+}
+
+fn ctx_for(issuer: Arc<Mutex<PairIssuer>>, roster: std::path::PathBuf) -> Arc<PairCtx> {
+    Arc::new(PairCtx {
+        issuer,
+        roster_path: roster,
+        me: Mutex::new(me(&"c".repeat(32), "Studio", Some("T2"))),
+        link_hook: None,
+    })
+}
+
+const LOOPBACK: [IpAddr; 1] = [IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)];
+
+#[test]
+fn a_link_still_open_after_a_restart_is_listened_for_and_accepted() {
+    let d = tmpdir("resume");
+    let roster = d.join(ROSTER_FILE);
+    let ledger = d.join(crate::fleet_pairing::LEDGER_FILE);
+    let kr = MemKeyring::default();
+    let port = free_port();
+    let now = now_secs();
+    // A makes a link, then Citrate Core restarts before B uses it.
+    let link = {
+        let mut a = PairIssuer::from_keyring(&kr, &ledger).unwrap();
+        a.issue("Studio", Some("T2"), vec![format!("127.0.0.1:{port}")], now)
+            .unwrap()
+            .1
+    };
+    assert!(crate::fleet_pairing::ledger_has_open_link(&ledger, now));
+    let a = Arc::new(Mutex::new(PairIssuer::from_keyring(&kr, &ledger).unwrap()));
+    let mut rt = fresh_runtime();
+    let started = resume_pairing_server(
+        &mut rt,
+        &a,
+        now,
+        || ctx_for(a.clone(), roster.clone()),
+        || LOOPBACK.to_vec(),
+        port,
+    )
+    .unwrap();
+    assert!(started);
+    // B opens the link; A accepts it.
+    let got = join_local(&link, &me(&"d".repeat(32), "Linux box", Some("T1")), now).unwrap();
+    assert_eq!(got.device.label, "Studio");
+    assert_eq!(load_roster(&roster).unwrap().devices.len(), 1);
+}
+
+#[test]
+fn no_listener_is_started_at_launch_when_no_link_is_open() {
+    let d = tmpdir("noresume");
+    let ledger = d.join(crate::fleet_pairing::LEDGER_FILE);
+    assert!(!crate::fleet_pairing::ledger_has_open_link(&ledger, now_secs()));
+    let a = Arc::new(Mutex::new(
+        PairIssuer::from_keyring(&MemKeyring::default(), &ledger).unwrap(),
+    ));
+    let mut rt = fresh_runtime();
+    let started = resume_pairing_server(
+        &mut rt,
+        &a,
+        now_secs(),
+        || panic!("no pairing state is built without an open link"),
+        || panic!("no address is read without an open link"),
+        free_port(),
+    )
+    .unwrap();
+    assert!(!started);
+    assert!(rt.server.is_none());
+}
+
+#[test]
+fn a_running_pairing_server_is_not_started_twice() {
+    let d = tmpdir("resume2");
+    let roster = d.join(ROSTER_FILE);
+    let ledger = d.join(crate::fleet_pairing::LEDGER_FILE);
+    let kr = MemKeyring::default();
+    let now = now_secs();
+    let a = Arc::new(Mutex::new(PairIssuer::from_keyring(&kr, &ledger).unwrap()));
+    a.lock()
+        .unwrap()
+        .issue("Studio", None, vec!["127.0.0.1:1".into()], now)
+        .unwrap();
+    let mut rt = fresh_runtime();
+    let port = free_port();
+    let first = resume_pairing_server(
+        &mut rt,
+        &a,
+        now,
+        || ctx_for(a.clone(), roster.clone()),
+        || LOOPBACK.to_vec(),
+        port,
+    );
+    assert_eq!(first, Ok(true));
+    let again = resume_pairing_server(
+        &mut rt,
+        &a,
+        now,
+        || panic!("a second server would be built"),
+        || panic!("a second bind would be tried"),
+        port,
+    );
+    assert_eq!(again, Ok(false));
+}
+
+#[test]
+fn a_hello_for_a_link_that_is_not_open_gets_no_session() {
+    use std::io::BufRead;
+    let r = rig("hellogate");
+    let link = link_for(&r);
+    let hello_reply = |nonce: &str| -> JoinReply {
+        let s = std::net::TcpStream::connect(("127.0.0.1", r.port)).unwrap();
+        let (_hs, _m1, hello) = net::pq_pair::start(nonce).unwrap();
+        write_line(&s, &hello).unwrap();
+        let mut line = String::new();
+        std::io::BufReader::new(&s).read_line(&mut line).unwrap();
+        // A refusal is a JSON line; a session would start with "CPAIR2 ".
+        serde_json::from_str(line.trim()).unwrap()
+    };
+    assert_eq!(
+        hello_reply("ffeeddccbbaa99887766554433221100").error,
+        Some(PairError::UnknownToken)
+    );
+    join_local(&link, &me(&"d".repeat(32), "Linux box", None), r.now).unwrap();
+    let nonce = crate::fleet_pairing::verify_link(&link, r.now).unwrap().nonce;
+    assert_eq!(hello_reply(&nonce).error, Some(PairError::AlreadyUsed));
 }
