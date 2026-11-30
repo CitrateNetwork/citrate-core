@@ -3,7 +3,8 @@
 // VALIDATOR_STAKE_REQUIREMENT()), never against a number the app holds. Red first: on main,
 // isGrantOnChain compares against a hard-coded 32,000 SALT, so a 1/1000-scale chain never settles.
 import { describe, expect, it } from "vitest";
-import { isGrantOnChain } from "./grantReads";
+import { grantedSalt, isGrantOnChain, meetsMinStake } from "./grantReads";
+import { reconciledGrantPatch } from "./store";
 import { requirementWei } from "./__fixtures__/grantRequirement";
 
 const at = (scale: bigint) => BigInt(requirementWei(scale));
@@ -43,5 +44,32 @@ describe("isGrantOnChain takes the requirement from the read", () => {
     for (const r of [undefined, null, "", "0", "-1", "not-a-number"]) {
       expect(isGrantOnChain({ attributedStakeWei: stake, stakeRequirementWei: r, hasSbt: true })).toBe(false);
     }
+  });
+});
+
+// The amounts the onboarding grant step shows and the bond checks use come from the same reads.
+
+describe("grant amounts and the bond threshold follow the read, at either scale", () => {
+  for (const scale of [1n, 1000n]) {
+    it(`a settled grant shows the stake that was read (scale 1/${scale})`, () => {
+      const req = requirementWei(scale);
+      const g = { attributedStakeWei: req, stakeRequirementWei: req, hasSbt: true } as Parameters<typeof reconciledGrantPatch>[0];
+      expect(grantedSalt(g)).toBe(Number(BigInt(req) / 10n ** 18n));
+      expect(reconciledGrantPatch(g)?.s5n).toBe(Number(BigInt(req) / 10n ** 18n));
+    });
+  }
+
+  it("the 1/1000 grant shows 32, not 32,000", () => {
+    const req = requirementWei(1000n);
+    const g = { attributedStakeWei: req, stakeRequirementWei: req, hasSbt: true } as Parameters<typeof reconciledGrantPatch>[0];
+    expect(reconciledGrantPatch(g)?.s5n).toBe(32);
+  });
+
+  it("a bonded stake meets the registry's read minimum at either scale; unread is not met", () => {
+    expect(meetsMinStake(32, requirementWei(1000n))).toBe(true);
+    expect(meetsMinStake(31.9, requirementWei(1000n))).toBe(false);
+    expect(meetsMinStake(32, requirementWei(1n))).toBe(false);
+    expect(meetsMinStake(32_000, requirementWei(1n))).toBe(true);
+    for (const unread of [null, undefined, "", "0", "x"]) expect(meetsMinStake(32_000, unread)).toBe(null);
   });
 });
