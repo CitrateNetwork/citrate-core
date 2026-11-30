@@ -330,6 +330,12 @@ self_test() { # work logdir
     "keyring-dies::the session keyring daemon"; do
     mode="${spec%%:*}"; want="${spec#*:}"; need=""
     case "$want" in *:*) need="${want#*:}"; want="${want%%:*}" ;; esac
+    # keyring-dies kills and restarts a real session keyring: without the daemon the stand-in app
+    # never spawns citrate and the mode would fail for the wrong reason (review of #1480).
+    if [ "$mode" = keyring-dies ] && ! command -v gnome-keyring-daemon >/dev/null 2>&1; then
+      echo "self-test $mode: needs gnome-keyring-daemon on this runner (install gnome-keyring) -> WRONG" | tee -a "$logdir/self-test.txt"
+      fails=$((fails + 1)); continue
+    fi
     run="$(mktemp -d "$work/run.XXXXXX")" || return 2
     mkdir -p "$run/src"
     build_fake_deb "$run/src/from.deb" 0.0.1 "$mode" && build_fake_deb "$run/src/to.deb" 0.0.2 "$mode" || return 2
