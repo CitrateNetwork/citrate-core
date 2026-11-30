@@ -1,6 +1,32 @@
 // L2 bridge impl, TAURI: `bridge.hic` in the desktop app (src/bridge/lanes/l2.ts). Each member
-// L2 adds here invokes one registered L2 command (src-tauri/src/commands/l2.rs) through
-// `./invoke`. No members yet, so nothing is invoked.
+// invokes one registered L2 command (src-tauri/src/commands/l2.rs) through `./invoke`.
+import { invoke } from "./invoke";
 import type { HicDomain } from "../lanes/l2";
+import type { HicDefaultView, HicLevelConfirmation, HicLevelView, HicStopAllView } from "../../agent/hic";
 
-export const tauriHic: HicDomain = {};
+export const tauriHic: HicDomain = {
+  levelGet(sessionId) {
+    return invoke<HicLevelView>("hic_level_get", { sessionId });
+  },
+  levelRaiseControl(sessionId, level) {
+    return invoke<HicLevelView>("hic_level_raise_control", { sessionId, level });
+  },
+  levelLowerPrepare(sessionId, level) {
+    return invoke<HicLevelConfirmation>("hic_level_lower_prepare", { sessionId, level });
+  },
+  levelLowerConfirm(id) {
+    return invoke<HicLevelView>("hic_level_lower_confirm", { id });
+  },
+  defaultGet() {
+    return invoke<HicDefaultView>("hic_default_get", {});
+  },
+  defaultSetPrepare(level) {
+    return invoke<HicLevelConfirmation>("hic_default_set_prepare", { level });
+  },
+  defaultSetConfirm(id) {
+    return invoke<HicDefaultView>("hic_default_set_confirm", { id });
+  },
+  stopAll() {
+    return invoke<HicStopAllView>("hic_stop_all", {});
+  },
+};

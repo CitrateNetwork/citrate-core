@@ -9,8 +9,16 @@
 #
 # Untrusted input: PR metadata (branch, labels, paths) is read by the script from the event file
 # and the read-only API, never expanded into a shell. No privileged base-branch trigger, no
-# secrets, no write permission. The script that runs is the base branch tip's copy, so a PR cannot
-# edit its own guard; it reads the map from the tip too, and takes the merge-base for the diff.
+# secrets, no write permission. The script that runs is the default branch tip's copy (never the
+# PR's own base branch's, never the head's: a script missing there fails closed), so a PR cannot edit
+# its own guard or pick the branch that judges it. A PR is compared with the default branch tip (the
+# script takes the merge-base for the diff and reads the map from that tip), whatever base it names;
+# a stacked PR is judged as if it targeted the default branch. A merge group is judged only for the
+# default branch, against the group's parent (the default branch plus the entries ahead of it): the
+# script is still the default branch tip's, but the map, reviewer set and agreement workflow it reads
+# are the group parent's, so an entry ahead that changes them governs the entries behind it.
+# `edited` re-runs the check when a PR's base changes; an agreement run counts only for this PR
+# while it targeted the default branch (chain-touch.mjs).
 #
 # The enforcement job runs no code from the PR head: the head's --self-test runs in its own job on
 # its own runner, with no token, so head code cannot poison $GITHUB_PATH, $GITHUB_ENV or the
@@ -24,7 +32,7 @@ name: lq-chain-touch
 
 on:
   pull_request:
-    types: [opened, synchronize, reopened, labeled, unlabeled, ready_for_review]
+    types: [opened, synchronize, reopened, edited, labeled, unlabeled, ready_for_review]
   pull_request_review:
     types: [submitted, edited, dismissed]
   merge_group:
@@ -61,6 +69,8 @@ jobs:
     permissions:
       contents: read
       pull-requests: read
+      # The PR timeline (base changes) for attributing an agreement run (chain-touch.mjs).
+      issues: read
       checks: read
       actions: read
     steps:
@@ -76,21 +86,38 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           EVENT: ${{ github.event_name }}
-          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          PR_BASE_REF: ${{ github.event.pull_request.base.ref }}
+          MQ_BASE_REF: ${{ github.event.merge_group.base_ref }}
         run: |
           set -euo pipefail
-          # The base branch tip judges the change (the group's parent in the merge queue). The script
-          # takes the merge-base of BASE and HEAD for the diff itself.
+          [[ "$DEFAULT_BRANCH" =~ ^[A-Za-z0-9._/-]+$ ]] || { echo "::error title=lq / chain-touch::no default branch in the event"; exit 1; }
+          TIP=$(git rev-parse --verify "refs/remotes/origin/$DEFAULT_BRANCH^{commit}")
+          # BASE is what the change is compared with (the script takes the merge-base of BASE and
+          # HEAD): the default branch tip for a PR, the group's parent in the merge queue.
           if [ "$EVENT" = merge_group ]; then
+            [ "$MQ_BASE_REF" = "refs/heads/$DEFAULT_BRANCH" ] || { echo "::error title=lq / chain-touch::a merge group for a branch other than $DEFAULT_BRANCH is not judged here"; exit 1; }
             BASE=$(git rev-parse HEAD^1)
           else
-            BASE="$PR_BASE"
+            BASE="$TIP"
+            [ "$PR_BASE_REF" = "$DEFAULT_BRANCH" ] || echo "::notice title=lq / chain-touch::this PR targets another branch; it is judged against $DEFAULT_BRANCH, as if it targeted it"
           fi
-          # The base tip's script judges the change; only the PR that introduces it runs its own.
-          if git cat-file -e "$BASE:scripts/ci/lq/chain-touch.mjs" 2>/dev/null; then
-            git show "$BASE:scripts/ci/lq/chain-touch.mjs" > "$RUNNER_TEMP/chain-touch.mjs"
-          else
-            echo "chain-touch.mjs is new in this change; running the head copy"
-            cp scripts/ci/lq/chain-touch.mjs "$RUNNER_TEMP/chain-touch.mjs"
+          # The default branch tip's script judges the change, always (fail closed when it is absent).
+          git cat-file -e "$TIP:scripts/ci/lq/chain-touch.mjs" 2>/dev/null || { echo "::error title=lq / chain-touch::scripts/ci/lq/chain-touch.mjs is not on $DEFAULT_BRANCH; the head's copy never judges (fail closed)"; exit 1; }
+          git show "$TIP:scripts/ci/lq/chain-touch.mjs" > "$RUNNER_TEMP/chain-touch.mjs"
+          # The evidence recompute (LQ hardening item 3): the default branch's fingerprint and bench
+          # tools and map, never the head's; the script clones citrate-chain only when a record
+          # needs it. Passed once the default branch's script reads these flags.
+          T="$RUNNER_TEMP/trusted" && mkdir -p "$T"
+          recompute=()
+          if grep -q -- '"--fingerprint-tool"' "$RUNNER_TEMP/chain-touch.mjs"; then
+            git show "$TIP:scripts/ci/lq/consensus-source-fingerprint.py" > "$T/consensus-source-fingerprint.py"
+            git show "$TIP:scripts/ci/lq/bench-ratchet.py" > "$T/bench-ratchet.py"
+            # The map the guard itself reads: the group's parent in the merge queue (an entry ahead
+            # may change the class lists), the default branch tip on a PR (#1022 review finding 4).
+            MAPREF="$TIP"; [ "$EVENT" != merge_group ] || MAPREF="$BASE"
+            git show "$MAPREF:release/chain-touch.json" > "$T/chain-touch.json"
+            recompute=(--chain "$RUNNER_TEMP/citrate-chain" --chain-url https://github.com/CitrateNetwork/citrate-chain.git
+              --fingerprint-tool "$T/consensus-source-fingerprint.py" --bench-tool "$T/bench-ratchet.py" --map-file "$T/chain-touch.json")
           fi
-          node "$RUNNER_TEMP/chain-touch.mjs" check --from-event --base "$BASE" --root "$GITHUB_WORKSPACE"
+          node "$RUNNER_TEMP/chain-touch.mjs" check --from-event --base "$BASE" --root "$GITHUB_WORKSPACE" "${recompute[@]}"

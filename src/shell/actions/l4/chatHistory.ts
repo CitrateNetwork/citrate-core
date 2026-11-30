@@ -8,6 +8,7 @@
 // `chatRouteHold`); the kept threads are the sealed chat history slice (slices/chatHistory.ts:
 // recordThread, forgetThread, forgetAllThreads), which core seals on disk.
 
+import { untraceableThread } from "./threadEdit";
 import { chatHistory, forgetAllThreads, forgetThread, newThreadId, recordThread } from "../../slices/chatHistory";
 import { greeting, type ChatMsg } from "../../state";
 import type { Store } from "../../store";
@@ -71,6 +72,9 @@ export function openChat(store: Store, threadId: string): boolean {
   store.archiveChat();
   const msgs: ChatMsg[] = thread.msgs.map((m, i) => ({ ...m, id: "h" + i + "-" + thread.id, streaming: false, chips: m.chips ?? [] }));
   store.setState({ chatMsgs: msgs, chatThreadId: thread.id, chatContextOff: [], chatQueue: [] });
+  // #691: its earlier turns came from Hermes sessions this run never traced (a branch of it names
+  // none, so the sidecar starts that branch tainted).
+  untraceableThread(store, thread.id);
   // The reopened thread is recorded under its own id with the re-keyed messages, so nothing
   // changed means nothing moves in the list.
   recordThread(thread.id, msgs, thread.updatedAt);

@@ -1382,7 +1382,20 @@ export class Store {
           this.reflectProvider();
           return;
         }
-        const sessionStore = localSessionStore();
+        // #691 (Matr0xshka on agent-runtime#109): every Hermes session a conversation uses is
+        // traced to it, so a branch can name the sessions its earlier turns came from.
+        const savedSession = localSessionStore();
+        const sessionStore: typeof savedSession = {
+          load: () => {
+            const v = savedSession.load();
+            if (v) l4ThreadEdit.traceHermesSession(this, v.id);
+            return v;
+          },
+          save: (v) => {
+            if (v) l4ThreadEdit.traceHermesSession(this, v.id);
+            savedSession.save(v);
+          },
+        };
         const firstSidecarBuild = !this.sidecarReattachTried;
         this.sidecarReattachTried = true;
         if (!firstSidecarBuild) sessionStore.save(null);
@@ -1392,12 +1405,15 @@ export class Store {
           {
             // HUP-S3.3: the persona (when chosen) travels with the session: the sidecar applies its
             // skill allowlist and tool emphasis. None = the session body is unchanged.
-            open: (p, t, persona) =>
-              cloudChoice
-                ? h.sessionOpenCloud(p, t, persona ?? null)
-                : persona
-                  ? h.sessionOpen(p, t, persona)
-                  : h.sessionOpen(p, t),
+            // #691: a branch's earlier turns ride as session history (never the prompt).
+            open: (p, t, persona, history, branchOf) =>
+              history && history.length > 0
+                ? bridge.acp.sessionOpenBranch(!!cloudChoice, p, t, persona ?? null, history, branchOf ?? [])
+                : cloudChoice
+                  ? h.sessionOpenCloud(p, t, persona ?? null)
+                  : persona
+                    ? h.sessionOpen(p, t, persona)
+                    : h.sessionOpen(p, t),
             send: (id, text) => h.sessionSend(id, text),
             // #691: a member message for the running turn, taken at its next step boundary.
             steer: (id, runId, text) => bridge.acp.sessionSteer(id, runId, text),
@@ -1422,7 +1438,9 @@ export class Store {
           () => this.sidecarSystemPrompt(),
           () => sessionTools,
           () => this.sidecarPersonaChoice(),
-          cloudChoice && cloudName ? { store: sessionStore, cloud: { name: cloudName, model: cloudChoice.model } } : { store: sessionStore },
+          cloudChoice && cloudName
+            ? { store: sessionStore, cloud: { name: cloudName, model: cloudChoice.model }, history: () => l4ThreadEdit.branchHistory(this) }
+            : { store: sessionStore, history: () => l4ThreadEdit.branchHistory(this) },
         ), sidecarKey);
         this.reflectProvider();
         if (firstSidecarBuild && this.provider) void this.resumeSidecarSession(this.provider);
@@ -3605,7 +3623,7 @@ export class Store {
       this.toast(`Couldn't read the "${skill.name}" skill: ` + (e instanceof Error ? e.message : String(e)));
       return;
     }
-    if (locate(this.state.route).route !== "hermes/chat") this.go("hermes/chat");
+    if (locate(this.state.route).route !== "agent/chat") this.go("agent/chat");
     void this.sendChat(runPrompt({ name: skill.name, instruction }));
   }
 

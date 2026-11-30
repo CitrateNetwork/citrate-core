@@ -27,6 +27,9 @@
 # labels as one JSON array, matched exactly). Base, head and committed floor are schema-checked
 # before any rule reads them: a floor of false, 0, "" or with an axis missing is refused.
 #
+# LQ-WP17 adds the static ratchets (Rules 1, 5, 7, 8 and the IPC surface) to the same job, from
+# git objects only and before any PR code runs: scripts/ci/lq/static-ratchets.mjs.
+#
 # Known gap (LQ-WP17 follow-up): the head is measured in this job, and measure imports the PR
 # tree's src-tauri/formal/tlc_expect.py, so PR code runs after lq-base.json, lq.diff, the labels
 # file and the base script copy are written and before compare reads them. Moving the TLC count to
@@ -108,6 +111,15 @@ jobs:
                fi ;;
           esac
           echo "merge base: $base"
+          echo "LQ_BASE_SHA=$base" >> "$GITHUB_ENV"
+          echo "LQ_HEAD_SHA=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
+          # LQ-WP17: the static ratchets judge with the merge base's copy once the base has one.
+          if git cat-file -e "$base:scripts/ci/lq/static-ratchets.mjs" 2>/dev/null; then
+            git show "$base:scripts/ci/lq/static-ratchets.mjs" > "$RUNNER_TEMP/static-ratchets.mjs"
+            echo "LQ_STATIC=$RUNNER_TEMP/static-ratchets.mjs" >> "$GITHUB_ENV"
+          else
+            echo "LQ_STATIC=scripts/ci/lq/static-ratchets.mjs" >> "$GITHUB_ENV"
+          fi
           # The rules that judge a PR are the merge base's, once they exist there, so a PR's edit
           # to the script applies from the next PR on. PR code still runs in the measuring steps,
           # so review of those files is the control (see the header).
@@ -156,7 +168,17 @@ jobs:
           # may itself contain a comma.
           jq -cs 'add // []' lq-labels.jsonl > lq-labels.json
           echo "PRs considered: ${prs:-none}"
+      # LQ-WP17: Rules 1, 5, 7 and 8 and the IPC surface (scripts/ci/lq/static-ratchets.mjs). It
+      # reads git objects only (the merge base and the head commit, by sha) and runs before any PR
+      # code runs in this job. A refusal fails this step, and so the job, before PR code runs: no
+      # later step can turn it back into a pass. The two steps below still run after it, so a
+      # refusal here also shows the test-count comparison.
+      - name: static ratchets (Rules 1, 5, 7, 8; IPC surface)
+        id: static
+        run: node "$LQ_STATIC" check --root . --base "$LQ_BASE_SHA" --head "$LQ_HEAD_SHA"
       - name: measure the head
+        id: measure
+        if: ${{ !cancelled() && (success() || steps.static.outcome == 'failure') }}
         env:
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha || github.sha }}
         run: |
@@ -165,6 +187,7 @@ jobs:
             --rev "$HEAD_SHA" --out lq-head.json
           cat lq-head.json
       - name: compare with the merge base
+        if: ${{ !cancelled() && (success() || (steps.static.outcome == 'failure' && steps.measure.outcome == 'success')) }}
         run: |
           node "$LQ_SCRIPT" compare --root . --base "$LQ_BASE_FILE" --head lq-head.json \
             --diff lq.diff --labels-json "$(cat lq-labels.json)" --pr-body lq-body.md
@@ -177,49 +200,3 @@ jobs:
           if-no-files-found: warn
           overwrite: true
           retention-days: 30
-
-  # On a push to main only: when the counted axes moved, put the measured ratchet.json on a
-  # bot/lq-ratchet-<sha12> branch and open a PR for it. Never a push to main.
-  record:
-    name: record
-    needs: ratchet
-    if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions:
-      contents: write
-      pull-requests: write
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          name: lq-ratchet-measured
-          path: lq-measured
-      - name: open the ratchet.json PR when the axes moved
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          f=.agentile/coverage/ratchet.json
-          same() { node -e 'const fs=require("fs");const s=(p)=>{const d=JSON.parse(fs.readFileSync(p,"utf8"));delete d.rev;delete d.measured;return JSON.stringify(d)};process.exit(s(process.argv[1])===s(process.argv[2])?0:1)' "$1" "$2"; }
-          if [ -f "$f" ] && same "$f" lq-measured/lq-head.json; then
-            echo "ratchet.json already matches main; nothing to record."
-            exit 0
-          fi
-          short=${GITHUB_SHA::12}
-          branch="bot/lq-ratchet-$short"
-          mkdir -p "$(dirname "$f")"
-          cp lq-measured/lq-head.json "$f"
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add "$f"
-          git commit -s -m "chore(lq): ratchet.json measured at main $short"
-          if ! git push origin "HEAD:refs/heads/$branch"; then
-            echo "::warning title=lq / record::could not push $branch; the measured file is the lq-ratchet-measured artifact of this run"
-            exit 0
-          fi
-          if ! gh pr create --base main --head "$branch" \
-              --title "chore(lq): ratchet.json at main $short" \
-              --body "LQ-WP02 record job: the counted axes at main $short (run $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID). Human-reviewed at sprint close."; then
-            echo "::warning title=lq / record::branch $branch holds the measured ratchet.json, but no PR was opened (this repo's Actions setting may not allow Actions to create PRs)"
-          fi

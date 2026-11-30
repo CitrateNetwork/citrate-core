@@ -3,9 +3,12 @@
 //! `lanes/L1_AGENT_RUNTIME.md` WP03 (session manager in the app) and WP14 step 2 (the route written
 //! into the agent's own config inside its home).
 //!
-//! Data sources (Rule 7): `release/agents.lock.json` (launch rows), the agent's home under
+//! Data sources (Rule 7): `release/agents.lock.json` (launch rows and the pinned Node runtime),
+//! the install folder `<app data>/agent-installs/` (`citrate_acp_host::install`), the agent's home under
 //! `<app data>/agents/<id>/home` (`agent_auth::AgentHomes`), the in-process model proxy (route
-//! tokens, `agent_auth::mint_agent_route`), and the agent process's own ACP stdio.
+//! tokens, `agent_auth::mint_agent_route`), the agent process's own ACP stdio, and (L1-WP04) the
+//! member's workspace repository, where each session gets its own git worktree
+//! (`citrate_acp_host::worktree`).
 //!
 //! Not wired to a Tauri command yet: an agent is runnable only once the component updater installs
 //! it (WP13; "not installable in this build" until the signing ceremony), so the `agent_session_*`
@@ -16,14 +19,18 @@
 
 use crate::hermes::agent_auth::{self, AgentHomes, AgentId, ROUTE_TOKEN_ENV};
 use crate::model_proxy::ProxyGrant;
+use citrate_acp_host::install::{node_preload_sha256, InstallLayout, NODE_PRELOAD_PATH};
 use citrate_acp_host::permission::DenyByDefault;
-use citrate_acp_host::registry::{locked_launch, AgentSpec};
+use citrate_acp_host::registry::{
+    host_platform, locked_launch, locked_runtime, AgentSpec, PinnedFile, RuntimePin,
+};
+use citrate_acp_host::worktree::{new_worktree_id, Closed, WorkDir, WorktreeManager};
 use citrate_acp_host::{AcpHost, HostConfig, Session, SessionStart, StartFailure};
 use serde_json::{json, Value};
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
-use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, LazyLock, Mutex, OnceLock};
 use std::time::Duration;
 
 /// The reviewed agents lock, compiled in (the same file `agent_auth::locked_agent` reads).
@@ -33,15 +40,16 @@ pub const AGENTS_LOCK_JSON: &str = include_str!("../../release/agents.lock.json"
 /// so the token sits in one variable and in no file.
 pub const PRINTENV: &str = "/usr/bin/printenv";
 
-/// Where an installed agent's program is (WP13 installs it; the pin is checked again at spawn).
+/// What the installer (WP13) reports for an agent in `<app data>/agent-installs/agents/<id>/<version>/`;
+/// the pins are checked again at spawn, and what runs is never the caller's choice.
 #[derive(Debug, Clone)]
-pub struct Installed {
-    /// An absolute program path (the agent's own binary, or the pinned Node runtime).
-    pub command: PathBuf,
-    /// Arguments before the lock row's (a Node agent's entry script).
-    pub args_prefix: Vec<String>,
-    pub pinned_file: PathBuf,
-    pub sha256: [u8; 32],
+pub enum Installed {
+    /// A native agent: its binary there and the sha256 the installer recorded for it (the lock
+    /// pins native agents' archives, not their binaries).
+    Native { binary: PathBuf, sha256: [u8; 32] },
+    /// A Node agent: its entry script path and sha256 come from the lock row's `entry`, and it
+    /// runs on Core's pinned Node with Core's preload.
+    FromLock,
 }
 
 /// The model route of one session: the proxy grant and the model it is bound to.
@@ -50,12 +58,70 @@ pub struct Route<'a> {
     pub model: &'a str,
 }
 
-/// Everything a session needs to start.
+/// Everything a session needs to start. Only [`prepare_launch`] makes one, so every launch has
+/// passed the install-folder checks, and [`start_session`] runs them again just before the spawn.
 #[derive(Debug)]
 pub struct Launch {
-    pub spec: AgentSpec,
-    pub env: Vec<(String, String)>,
-    pub cwd: PathBuf,
+    spec: AgentSpec,
+    env: Vec<(String, String)>,
+    /// The process's folder and the ACP `session/new` `cwd`: the agent's home from
+    /// [`prepare_launch`], the session's worktree or workspace after [`place_launch`].
+    cwd: PathBuf,
+    confine: Confine,
+}
+
+/// The install-folder check of one launch, kept so it runs again at start.
+#[derive(Debug)]
+struct Confine {
+    layout: InstallLayout,
+    agent_dir: PathBuf,
+    runtime_dir: Option<PathBuf>,
+    /// The agent's home (the launch folder is the launch's current `cwd`, read at each check).
+    home: PathBuf,
+}
+
+impl Launch {
+    /// Refuses unless the pinned file is in the agent's own install folder and the runtime and
+    /// its preload (if any) in the runtime folder, sealed, with no symlink, and outside the agent's
+    /// home and the folder the launch runs in now (`cwd`, which a worktree may have replaced).
+    fn check_confined(&self) -> Result<(), String> {
+        let c = &self.confine;
+        let deny = [
+            ("the agent's home", c.home.as_path()),
+            ("the launch folder", self.cwd.as_path()),
+        ];
+        c.layout
+            .check_launchable(&c.agent_dir, &self.spec.pinned_file, &deny)?;
+        match (&c.runtime_dir, &self.spec.runtime) {
+            (Some(dir), Some(rt)) => {
+                c.layout.check_launchable(dir, &rt.path, &deny)?;
+                match &rt.preload {
+                    Some(p) => c.layout.check_launchable(dir, &p.path, &deny),
+                    None => Err(format!("{}: no Node preload; not started", self.spec.id)),
+                }
+            }
+            (None, None) => Ok(()),
+            _ => Err(format!(
+                "{}: the launch and its lock row disagree on the runtime; not started",
+                self.spec.id
+            )),
+        }
+    }
+}
+
+/// Refuses a `NODE_*` variable (any case) for a Node agent other than Core's own `NODE_OPTIONS`
+/// (`ours`; `None` refuses every one): `NODE_OPTIONS`, `NODE_PATH` and the rest steer what the
+/// pinned runtime loads.
+fn check_node_env(id: &str, env: &[(String, String)], ours: Option<&str>) -> Result<(), String> {
+    match env.iter().find(|(k, v)| {
+        k.to_ascii_uppercase().starts_with("NODE_")
+            && !(k == "NODE_OPTIONS" && Some(v.as_str()) == ours)
+    }) {
+        Some((k, _)) => Err(format!(
+            "{id}: {k} would steer the pinned Node runtime; NODE_* variables are refused"
+        )),
+        None => Ok(()),
+    }
 }
 
 /// The host configuration Core runs with: Core's vendor-key check on every outbound frame, prompt,
@@ -147,8 +213,9 @@ const PROXY_SERVES: &[&str] = &[
 ];
 
 /// Refuses a routed launch whose agent would call a proxy path Core does not serve yet, rather
-/// than start an agent whose every model call fails.
-fn check_route_served(id: &str) -> Result<(), String> {
+/// than start an agent whose every model call fails. L6's sign-in records (`lanes/l6/agent_signin`)
+/// ask the same question before they report a proxy-key sign-in as usable.
+pub(crate) fn check_route_served(id: &str) -> Result<(), String> {
     match route_path(id) {
         Some(p) if PROXY_SERVES.contains(&p) => Ok(()),
         Some(p) => Err(format!(
@@ -192,10 +259,95 @@ fn prepare_launch_unchecked(
 ) -> Result<Launch, String> {
     let row = locked_launch(lock_json, id)?;
     let agent = AgentId::parse(id).map_err(|e| e.to_string())?;
+    let home = homes.home(&agent);
+    // The install-folder checks come first: nothing is written (route config) for a launch that
+    // would be refused.
+    let layout = InstallLayout::new(homes.app_data());
+    let agent_dir = layout.agent_dir(id, &row.version)?;
+    // Node agents: Core's Node first on PATH (an adapter that starts `node` by name gets it) and
+    // Core's preload in NODE_OPTIONS (every Node process it starts drops the home's global
+    // module folders).
+    let mut node_env: Option<(PathBuf, String)> = None;
+    let (command, pinned_file, sha256, runtime, runtime_dir, mut args) =
+        match (row.runtime.as_str(), installed) {
+            ("native", Installed::Native { binary, sha256 }) => {
+                (binary.clone(), binary.clone(), *sha256, None, None, vec![])
+            }
+            ("native", Installed::FromLock) => {
+                return Err(format!(
+                    "{id}: a native agent needs its installed binary; not started"
+                ))
+            }
+            (_, Installed::Native { .. }) => {
+                return Err(format!(
+                    "{id}: a {} agent runs its locked entry script, not a binary; not started",
+                    row.runtime
+                ))
+            }
+            (rt_id, Installed::FromLock) => {
+                let entry = row
+                    .entry
+                    .clone()
+                    .ok_or_else(|| format!("{id}: the lock pins no entry script; not started"))?;
+                let platform = host_platform().ok_or_else(|| {
+                    format!("{id}: no {rt_id} runtime is pinned for this platform")
+                })?;
+                let rt = locked_runtime(lock_json, rt_id, platform)?;
+                let dir = layout.runtime_dir(&rt.id, &rt.version)?;
+                let path = dir.join(&rt.binary);
+                let preload = dir.join(NODE_PRELOAD_PATH);
+                let pre = preload.display().to_string();
+                if pre.contains(['"', '\\']) {
+                    return Err(format!(
+                        "{id}: the runtime folder {pre} cannot be quoted in NODE_OPTIONS"
+                    ));
+                }
+                let bin = path
+                    .parent()
+                    .ok_or_else(|| format!("{id}: the runtime binary has no folder"))?;
+                node_env = Some((bin.to_path_buf(), format!("--require \"{pre}\"")));
+                let file = agent_dir.join(&entry.path);
+                let pin = RuntimePin {
+                    id: rt.id,
+                    path: path.clone(),
+                    sha256: rt.sha256,
+                    preload: Some(PinnedFile {
+                        path: preload,
+                        sha256: node_preload_sha256(),
+                    }),
+                };
+                let args = vec!["--require".into(), pre, file.display().to_string()];
+                (path, file, entry.sha256, Some(pin), Some(dir), args)
+            }
+        };
+    if node_env.is_some() {
+        check_node_env(id, &row.env, None)?;
+    }
+    args.extend(row.args.clone());
+    let spec = AgentSpec {
+        id: id.to_string(),
+        command,
+        args,
+        pinned_file,
+        sha256,
+        runtime,
+    };
+    let confine = Confine {
+        layout,
+        agent_dir,
+        runtime_dir,
+        home: home.clone(),
+    };
+    let mut launch = Launch {
+        spec,
+        env: vec![],
+        cwd: home,
+        confine,
+    };
+    launch.check_confined()?;
     let mut env = homes
         .launch_env(&agent, inherited, route.as_ref().map(|r| r.grant))
         .map_err(|e| e.to_string())?;
-    let home = homes.home(&agent);
     let mut set = |k: String, v: String| {
         env.retain(|(n, _)| !n.eq_ignore_ascii_case(&k));
         env.push((k, v));
@@ -208,22 +360,21 @@ fn prepare_launch_unchecked(
             set(k, v);
         }
     }
+    if let Some((bin, opts)) = &node_env {
+        let path = match env.iter().find(|(k, _)| k == "PATH") {
+            Some((_, p)) if !p.is_empty() => format!("{}:{p}", bin.display()),
+            _ => bin.display().to_string(),
+        };
+        for (k, v) in [("PATH", path), ("NODE_OPTIONS", opts.clone())] {
+            env.retain(|(n, _)| !n.eq_ignore_ascii_case(k));
+            env.push((k.to_string(), v));
+        }
+        check_node_env(id, &env, Some(opts))?;
+    }
     agent_auth::check_env(&env).map_err(|e| e.to_string())?;
-    let mut args = installed.args_prefix.clone();
-    args.extend(row.args);
-    agent_auth::check_argv(&args).map_err(|e| e.to_string())?;
-    let spec = AgentSpec {
-        id: id.to_string(),
-        command: installed.command.clone(),
-        args,
-        pinned_file: installed.pinned_file.clone(),
-        sha256: installed.sha256,
-    };
-    Ok(Launch {
-        spec,
-        env,
-        cwd: home,
-    })
+    agent_auth::check_argv(&launch.spec.args).map_err(|e| e.to_string())?;
+    launch.env = env;
+    Ok(launch)
 }
 
 struct Registry {
@@ -310,6 +461,18 @@ pub fn start_session(l: Launch) -> Result<String, Box<StartFailure>> {
         })
     })?;
     let agent = l.spec.id.clone();
+    // Again just before the spawn: the tree may have changed since the launch was prepared, and a
+    // worktree may now be the launch folder. The host then hashes the pinned file, runtime and
+    // preload and spawns by path; a same-user process could still swap a file in that window,
+    // which the L2-WP09 sandbox closes (not on main yet).
+    l.check_confined().map_err(|reason| {
+        Box::new(StartFailure {
+            reason,
+            initialize: None,
+            auth_required: false,
+            stderr_tail: String::new(),
+        })
+    })?;
     let stopped = |agent: &str| {
         Box::new(StartFailure {
             reason: format!(
@@ -369,6 +532,137 @@ pub fn start_session(l: Launch) -> Result<String, Box<StartFailure>> {
     }
     drop(pending);
     Err(stopped(&agent))
+}
+
+/// Where a placed session works, and the manager that made its worktree.
+#[derive(Debug)]
+pub struct Placed {
+    pub work: WorkDir,
+    mgr: WorktreeManager,
+}
+
+impl Placed {
+    /// Closes the worktree (kept when it holds work); `None` for a session in the plain folder.
+    pub fn close(&self) -> Option<Result<Closed, String>> {
+        match &self.work {
+            WorkDir::Worktree(wt) => Some(self.mgr.close(wt)),
+            WorkDir::Folder { .. } => None,
+        }
+    }
+}
+
+/// The worktree of every session [`open_session`] started, by session key.
+static WORK: LazyLock<Mutex<HashMap<String, Placed>>> = LazyLock::new(Default::default);
+
+/// Moves a prepared launch from the agent's home into the member's workspace (L1-WP04): with
+/// `worktree`, a new worktree on `agent/<id>/<session>` when the workspace is a git repository
+/// with a commit; otherwise the workspace folder itself. `HOME` and the agent's config stay in its
+/// home. Refused when the workspace is, holds, or sits inside Core's app data folder (the agent
+/// homes live there).
+pub fn place_launch(
+    homes: &AgentHomes,
+    mut l: Launch,
+    workspace: &Path,
+    worktree: bool,
+) -> Result<(Launch, Placed), String> {
+    let agent = AgentId::parse(&l.spec.id).map_err(|e| e.to_string())?;
+    let ws = workspace
+        .canonicalize()
+        .map_err(|e| format!("workspace {}: {e}", workspace.display()))?;
+    // `<app data>/agents/<id>` is two levels below the app data folder.
+    // Fails closed: an app data folder that cannot be resolved is not compared by its raw path
+    // (on macOS `/var` and `/private/var` would never match).
+    let app = homes
+        .agent_dir(&agent)
+        .parent()
+        .and_then(Path::parent)
+        .and_then(|a| a.canonicalize().ok())
+        .ok_or("Core's data folder cannot be resolved; not started")?;
+    if ws.starts_with(&app) || app.starts_with(&ws) {
+        return Err(format!(
+            "the workspace {} overlaps Core's data folder; not started",
+            ws.display()
+        ));
+    }
+    let mgr = WorktreeManager::open(&ws)?;
+    let work = if worktree {
+        mgr.create(agent.as_str(), &new_worktree_id())?
+    } else {
+        WorkDir::Folder {
+            path: mgr.workspace().to_path_buf(),
+            reason: "no worktree was asked for".into(),
+        }
+    };
+    l.cwd = work.path().to_path_buf();
+    Ok((l, Placed { work, mgr }))
+}
+
+/// [`place_launch`], then [`start_session`]. A start that fails closes its worktree again (a clean
+/// one is removed). Answers the session key and where it works.
+pub fn open_session(
+    homes: &AgentHomes,
+    l: Launch,
+    workspace: &Path,
+    worktree: bool,
+) -> Result<(String, WorkDir), Box<StartFailure>> {
+    let (l, placed) = place_launch(homes, l, workspace, worktree).map_err(|reason| {
+        Box::new(StartFailure {
+            reason,
+            initialize: None,
+            auth_required: false,
+            stderr_tail: String::new(),
+        })
+    })?;
+    let key = match start_session(l) {
+        Ok(key) => key,
+        Err(e) => {
+            let _ = placed.close();
+            return Err(e);
+        }
+    };
+    let work = placed.work.clone();
+    lock(&*WORK).insert(key.clone(), placed);
+    // Signed out or removed between the start and the line above: close what close_agent missed,
+    // once that sign-out has stopped the agent (it holds the agent closing until then).
+    if session(&key).is_none() {
+        wait_not_closing(&key);
+        let p = lock(&*WORK).remove(&key);
+        if let Some(p) = p {
+            let _ = p.close();
+        }
+    }
+    Ok((key, work))
+}
+
+/// Stops session `key` and closes its worktree. `None` when no such session is known;
+/// `Some(Ok(None))` for a session that worked in the plain folder.
+pub fn end_session(key: &str) -> Option<Result<Option<Closed>, String>> {
+    let s = live().and_then(|m| lock(m).remove(key));
+    if let Some(s) = &s {
+        s.shutdown();
+    }
+    // The map's lock is released before git runs.
+    let placed = lock(&*WORK).remove(key);
+    match placed {
+        Some(p) => Some(p.close().transpose()),
+        None => s.map(|_| Ok(None)),
+    }
+}
+
+/// Waits (up to [`PENDING_START_WAIT`] plus the stop grace) while the agent of session `key` is
+/// being signed out or removed.
+fn wait_not_closing(key: &str) {
+    let Ok(reg) = registry() else { return };
+    let agent = key.split(':').next().unwrap_or(key);
+    let end = std::time::Instant::now() + PENDING_START_WAIT + Duration::from_secs(5);
+    while lock(&reg.starting)
+        .closing
+        .get(agent)
+        .is_some_and(|n| *n > 0)
+        && std::time::Instant::now() < end
+    {
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }
 
 pub fn session(key: &str) -> Option<Arc<Session>> {
@@ -450,6 +744,19 @@ pub fn close_agent(id: &str) -> (usize, Closing) {
     };
     for s in &gone {
         s.shutdown();
+    }
+    // Their worktrees close after the agents stop (a worktree holding work is kept).
+    let placed: Vec<Placed> = {
+        let mut w = lock(&*WORK);
+        let keys: Vec<String> = w
+            .keys()
+            .filter(|k| k.starts_with(&prefix))
+            .cloned()
+            .collect();
+        keys.iter().filter_map(|k| w.remove(k)).collect()
+    };
+    for p in &placed {
+        let _ = p.close();
     }
     (gone.len(), closing)
 }

@@ -1,0 +1,24 @@
+base-64-r0 start load 9.12 6.24 8.03 others 17
+base-64-r0 exit 0
+head-64-r0 start load 3.62 5.69 7.65 others 2
+head-64-r0 exit 0
+base-256-r0 start load 2.32 4.46 6.95 others 4
+base-256-r0 exit 0
+head-256-r0 start load 9.53 6.38 7.25 others 2
+head-256-r0 exit 0
+head-64-r1 start load 14.51 9.03 8.06 others 4
+head-64-r1 exit 0
+base-64-r1 start load 7.48 8.58 8.04 others 3
+base-64-r1 exit 0
+head-256-r1 start load 9.90 9.21 8.34 others 1
+head-256-r1 exit 0
+base-256-r1 start load 2.80 7.46 7.94 others 0
+base-256-r1 exit 0
+base-64-r2 start load 16.07 10.82 9.06 others 2
+base-64-r2 exit 0
+head-64-r2 start load 24.86 15.05 10.78 others 1
+head-64-r2 exit 0
+base-256-r2 start load 11.71 14.08 11.00 others 1
+base-256-r2 exit 0
+head-256-r2 start load 13.49 11.83 10.53 others 0
+head-256-r2 exit 0

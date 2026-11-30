@@ -23,7 +23,23 @@ Usage:
                                                           -> <out>/bench.json, <out>/bench.md
   bench-ratchet.py check <evidence dir>...                recompute every committed record: the
                                                           medians, the verdict and bench.md must
-                                                          match bench.json; the verdict must pass
+                                                          match bench.json; the verdict must pass;
+                                                          <dir>/runs/ (the raw citrate-bench output
+                                                          and the host's progress.txt, sha256.txt,
+                                                          toolchain.txt, host_spec.txt, DONE, copied
+                                                          there by record) must re-hash and re-parse
+                                                          to the record; each run's key-file path
+                                                          names its session (base/head revs), arm,
+                                                          signers and round; included tx/s is
+                                                          included / measured duration; progress.txt
+                                                          lists exactly the runs, in order; the host
+                                                          is a benchmark host, the method exactly
+                                                          Rule 6's; no raw run or session is in two
+                                                          records checked together
+  bench-ratchet.py preflight --host <h> --signers "<n n>" --rounds <n>
+                                                          refuse, before a run starts, a host or
+                                                          method check would refuse (bench-host.sh
+                                                          calls it before any ssh)
   bench-ratchet.py --self-test
 Exit: 0 pass, 1 a threshold or ground-truth failure (or a committed record that does not
 recompute), 2 usage or unusable input (fewer than 3 runs per arm, a summary that does not parse).
@@ -52,11 +68,27 @@ INT_FIELDS = ["attempted", "signed_ok", "rpc_accepted", "rpc_rejected", "include
               "inclusion_timeouts", "tracker_transport_errors", "mined_nonce_delta_total",
               "target_tps", "duration_secs"]
 FLOAT_FIELDS = ["included_tps", "avg_inclusion_latency_ms", "effective_tps"]
-# The Rule 6 method (2026-11-22): check refuses another one unless the record declares a deviation.
-SPEC_METHOD = {"target_tps": 300, "duration_secs": 60, "signers": {64, 256}}
+# The Rule 6 method (2026-11-22) as bench-host.sh runs it. check accepts no other (a different method
+# needs a reviewed change here, never a free-text deviation in a record).
+SPEC_METHOD = {"target_tps": 300, "duration_secs": 60, "signers": {64, 256}, "cooldown_secs": 300,
+               "per_signer_max_inflight": 16, "nofile": 65536}
+RPC_URL = "http://127.0.0.1:18745"
+# What bench-host.sh brings back from the host next to the run files; record copies them into runs/.
+RAW_META = ("progress.txt", "sha256.txt", "toolchain.txt", "host_spec.txt", "DONE")
+SESSION = re.compile(r"^/root/swarm/(lq-bench-([0-9a-f]{12})(?:-([0-9a-f]{12}))?-\d{8}T\d{6}Z)/keys-(base|head)-(\d+)-r(\d+)\.txt$")
+PROGRESS_LINE = re.compile(r"^(base|head)-(\d+)-r(\d+) (?:start load \S+ \S+ \S+ others \d+|exit (\d+))$")
+
+
+def method_order(rounds, head):
+    """The method.order text bench-host.sh writes (signers 64 then 256)."""
+    return f"{rounds} rounds; each round runs 64 then 256 signers" + ("; arm order base, head on even rounds and head, base on odd" if head else "")
 # Revs whose record may be a baseline (no head arm): the pin the ratchet started from. Any other
 # rev under test needs a compare record against its base.
 BASELINE_REVS = {"68434069de70"}
+# The benchmark host (owner decision 2026-11-28). A record from any other host is refused.
+HOSTS = {"citrate-core-linux-build-2"}
+HEX40 = re.compile(r"^[0-9a-f]{40}$")
+RAW_DIR = "runs"
 HEX64 = re.compile(r"^[0-9a-f]{64}$")
 RUN_FILE = re.compile(r"^bench-(base|head)-(\d+)-r(\d+)\.txt$")
 
@@ -71,7 +103,11 @@ def parse_summary(text):
     for line in text.splitlines():
         m = re.match(r"^\s*([a-z_]+)\s*=\s*(\S+)\s*$", line)
         if m:
-            kv.setdefault(m.group(1), m.group(2))
+            # citrate-bench prints each key once; a second copy (a forged or stray line) is refused,
+            # never resolved first-wins.
+            if m.group(1) in kv:
+                raise Bad(f"summary key {m.group(1)} appears more than once")
+            kv[m.group(1)] = m.group(2)
     out = {}
     try:
         for k in INT_FIELDS:
@@ -86,6 +122,29 @@ def parse_summary(text):
     out["ground_truth_match"] = gt == "true"
     out["signers"] = len(re.findall(r"^\s*signer\[\d+\] signed = \d+$", text, re.M))
     return out
+
+
+def raw_facts(text):
+    """What a run file says about where it ran: the session workdir and the arm/signers/round of its
+    key file, the loaded signer count and indexes, the measured duration, the cooldown, the RPC URL."""
+    m = re.search(r"^loading signers from plaintext private-keys file: (\S+)$", text, re.M)
+    s = SESSION.match(m.group(1)) if m else None
+    if not s:
+        raise Bad("the key-file path line (the bench-host.sh session and run) is missing or not a bench-host.sh path")
+    loaded = re.search(r"^loaded (\d+) signer\(s\)$", text, re.M)
+    dur = re.search(r"^duration\s*=\s*([0-9.]+)s$", text, re.M)
+    cool = re.search(r"^mode\s*=\s*Broadcast \{ rpc_url: \"([^\"]+)\", concurrency_cap: \d+, cooldown_secs: (\d+) \}$", text, re.M)
+    if not (loaded and dur and cool):
+        raise Bad("the loaded-signers, measured duration or mode line is missing")
+    idx = [int(x) for x in re.findall(r"^\s*signer\[(\d+)\] signed = \d+$", text, re.M)]
+    addrs = re.findall(r"^\s*(0x[0-9a-fA-F]{40})\s+balance=\d+ wei\s+starting_nonce=\d+$", text, re.M)
+    sample_lines = re.findall(r"^\s*sample\[.*$", text, re.M)
+    samples = [h.lower() for h in re.findall(r"^\s*sample\[\d+\] nonce=\d+ hash=(0x[0-9a-fA-F]{64}) \(len=\d+ bytes\)$", text, re.M)]
+    if len(samples) != len(sample_lines):
+        raise Bad("a sample[...] line is not citrate-bench's (nonce, 0x + 64 hex hash, length)")
+    return {"addresses": [a.lower() for a in addrs], "samples": samples, "session": s.group(1), "base12": s.group(2), "head12": s.group(3), "arm": s.group(4), "signers": int(s.group(5)),
+            "round": int(s.group(6)), "loaded": int(loaded.group(1)), "indexes": idx, "duration_s": float(dur.group(1)),
+            "rpc_url": cool.group(1), "cooldown_secs": int(cool.group(2))}
 
 
 def median(xs):
@@ -271,8 +330,16 @@ def render_md(rec):
     return "\n".join(L)
 
 
-def write_record(rec, out):
+def write_record(rec, out, runs_dir=None):
+    """bench.json and bench.md, and (from runs_dir) the raw run files and progress.txt in <out>/runs/,
+    which check re-hashes and re-parses."""
     os.makedirs(out, exist_ok=True)
+    if runs_dir is not None:
+        rd = os.path.join(out, RAW_DIR)
+        os.makedirs(rd, exist_ok=True)
+        for name in [r["file"] for r in rec["runs"]] + [f for f in RAW_META if os.path.exists(os.path.join(runs_dir, f))]:
+            with open(os.path.join(runs_dir, name), "rb") as src, open(os.path.join(rd, name), "wb") as dst:
+                dst.write(src.read())
     with open(os.path.join(out, "bench.json"), "w") as f:
         f.write(json.dumps(rec, indent=2) + "\n")
     with open(os.path.join(out, "bench.md"), "w") as f:
@@ -308,10 +375,209 @@ def record_shape_errors(rec):
     signers = {r["signers"] for r in rec["runs"]}
     methods = {(r["target_tps"], r["duration_secs"]) for r in rec["runs"]}
     off = (methods != {(SPEC_METHOD["target_tps"], SPEC_METHOD["duration_secs"])} or signers != SPEC_METHOD["signers"]
-           or m.get("target_tps") != SPEC_METHOD["target_tps"] or m.get("duration_secs") != SPEC_METHOD["duration_secs"])
-    if off and not str(m.get("deviation", "")).strip():
-        errs.append(f"method is not the Rule 6 method (300 tx/s for 60 s, 64 and 256 signers): runs {sorted(methods)}, "
-                    f"signers {sorted(signers)}; declare method.deviation to record another")
+           or any(m.get(k) != SPEC_METHOD[k] for k in ("target_tps", "duration_secs", "cooldown_secs", "per_signer_max_inflight", "nofile"))
+           or "deviation" in m)
+    rounds = len({r["round"] for r in rec["runs"]})
+    if off:
+        errs.append(f"method is not the Rule 6 method (300 tx/s for 60 s, 64 and 256 signers, cooldown 300 s, 16 in flight, "
+                    f"nofile 65536, no deviation): runs {sorted(methods)}, signers {sorted(signers)}")
+    if m.get("order") != method_order(rounds, rec.get("head") is not None):
+        errs.append(f"method order '{m.get('order')}' is not bench-host.sh's for {rounds} rounds")
+    for r in rec["runs"]:
+        if r.get("arm") not in ("base", "head"):
+            errs.append(f"run {r.get('file')}: arm '{r.get('arm')}' is not base or head")
+    return errs
+
+
+def plausibility_errors(rec):
+    """Counters no real run of citrate-bench can produce."""
+    errs = []
+    for r in rec["runs"]:
+        tag = f"run {r.get('arm')} {r.get('signers')} signers round {r.get('round')}"
+        if not (r["included"] <= r["rpc_accepted"] and r["rpc_accepted"] + r["rpc_rejected"] <= r["signed_ok"] <= r["attempted"]):
+            errs.append(f"{tag}: counters out of order (included {r['included']} <= rpc_accepted {r['rpc_accepted']}, "
+                        f"accepted + rejected <= signed_ok {r['signed_ok']} <= attempted {r['attempted']})")
+        if r["included_tps"] > r["target_tps"] * 1.05:
+            errs.append(f"{tag}: included tx/s {r['included_tps']} is above the offered {r['target_tps']} (+5%)")
+        if r["included_tps"] * r["duration_secs"] > r["included"] * 1.01:
+            errs.append(f"{tag}: included tx/s {r['included_tps']} is above included / duration ({r['included']} / {r['duration_secs']} s)")
+        offered = r["target_tps"] * r["duration_secs"]
+        if abs(r["attempted"] - offered) > 0.05 * offered:
+            errs.append(f"{tag}: attempted {r['attempted']} is not the offered rate x duration ({offered}, +-5%)")
+    return errs
+
+
+def provenance_errors(rec):
+    """Where the record says it came from: the benchmark host, full revs, two different revs."""
+    errs = []
+    if rec.get("host") not in HOSTS:
+        errs.append(f"host '{rec.get('host')}' is not a benchmark host ({', '.join(sorted(HOSTS))})")
+    for arm in ("base", "head"):
+        b = rec.get(arm)
+        if b is not None and not HEX40.match(str(b.get("rev", ""))):
+            errs.append(f"{arm} rev is not a full 40-hex rev")
+    if rec.get("head") is not None and rec["head"].get("rev") == (rec.get("base") or {}).get("rev"):
+        errs.append("base and head are the same rev: a compare record needs two")
+    if rec.get("head") is not None and rec["head"].get("sha256") == (rec.get("base") or {}).get("sha256"):
+        errs.append("base and head are the same binary (sha256): a compare record needs two builds")
+    if rec.get("method", {}).get("bench_rev") != (rec.get("base") or {}).get("rev"):
+        errs.append("method.bench_rev is not the base rev (bench-host.sh builds the harness from the base tree)")
+    return errs
+
+
+def raw_errors(d, rec):
+    """The committed raw output in <d>/runs/ (regular files only): every listed run is there with its
+    sha256, parses to the record's counters, and names in its key-file path the session for this
+    record's revs and its own arm, signers and round; the host's progress.txt, sha256.txt,
+    toolchain.txt, host_spec.txt and DONE agree with the record."""
+    rd = os.path.join(d, RAW_DIR)
+    if os.path.islink(rd) or not os.path.isdir(rd):
+        return [f"{RAW_DIR}/ (the raw citrate-bench output, committed with the record) is missing"]
+    errs = []
+    for n in os.listdir(rd):
+        if not os.path.isfile(os.path.join(rd, n)) or os.path.islink(os.path.join(rd, n)):
+            errs.append(f"{RAW_DIR}/{n} is not a regular file")
+    if errs:
+        return errs
+    listed = {r["file"] for r in rec["runs"]}
+    extra = sorted(n for n in os.listdir(rd) if n not in listed and n not in RAW_META)
+    if extra:
+        errs.append(f"{RAW_DIR}/ has files the record does not list: {', '.join(extra)}")
+    missing = [f for f in RAW_META if not os.path.isfile(os.path.join(rd, f))]
+    if missing:
+        return errs + [f"{RAW_DIR}/{f} (from the host) is missing" for f in missing]
+    read = lambda f: open(os.path.join(rd, f), encoding="utf-8", errors="replace").read()  # noqa: E731
+    base12 = str((rec.get("base") or {}).get("rev", ""))[:12]
+    head12 = str((rec.get("head") or {}).get("rev", ""))[:12] or None
+    sessions, fingerprints = set(), {}
+    loads = start_loads(rd)
+    m = rec.get("method", {})
+    for r in rec["runs"]:
+        name = r["file"]
+        if name != f"bench-{r['arm']}-{r['signers']}-r{r['round']}.txt":
+            errs.append(f"run {name}: the file name is not bench-<arm>-<signers>-r<round>.txt for this run")
+            continue
+        p = os.path.join(rd, name)
+        if not os.path.isfile(p):
+            errs.append(f"{RAW_DIR}/{name} is missing")
+            continue
+        raw = open(p, "rb").read()
+        if hashlib.sha256(raw).hexdigest() != r["file_sha256"]:
+            errs.append(f"the sha256 of {RAW_DIR}/{name} is not the record's file_sha256")
+            continue
+        text = raw.decode("utf-8", "replace")
+        try:
+            parsed, facts = parse_summary(text), raw_facts(text)
+        except Bad as e:
+            errs.append(f"{RAW_DIR}/{name}: {e}")
+            continue
+        diff = sorted(k for k, v in parsed.items() if r.get(k) != v)
+        if diff:
+            errs.append(f"run {name} differs from its raw file in {', '.join(diff)}")
+        sessions.add(facts["session"])
+        # Each run funds fresh throwaway signers and prints sample tx hashes: no two runs share one.
+        if len(facts["addresses"]) != r["signers"] or len(set(facts["addresses"])) != r["signers"]:
+            errs.append(f"run {name}: {len(set(facts['addresses']))} distinct signer addresses listed, {r['signers']} signers")
+        if len(facts["samples"]) != 3 or len(set(facts["samples"])) != 3:
+            errs.append(f"run {name}: {len(set(facts['samples']))} distinct sample transaction hashes, citrate-bench prints 3")
+        for a in set(facts["addresses"]) | set(facts["samples"]):
+            if a in fingerprints and fingerprints[a] != name:
+                errs.append(f"run {name} shares signer address or transaction {a[:14]}... with {fingerprints[a]} (a copied run)")
+                break
+            fingerprints[a] = name
+        if (facts["base12"], facts["head12"]) != (base12, head12):
+            errs.append(f"run {name}: its key file is in session {facts['session']}, not one for base {base12}" + (f" and head {head12}" if head12 else " alone"))
+        if (facts["arm"], facts["signers"], facts["round"]) != (r["arm"], r["signers"], r["round"]):
+            errs.append(f"run {name}: its key file is for {facts['arm']} {facts['signers']} signers round {facts['round']}")
+        if not (facts["loaded"] == r["signers"] == len(facts["indexes"]) and sorted(facts["indexes"]) == list(range(r["signers"]))):
+            errs.append(f"run {name}: loaded {facts['loaded']} signers, {len(facts['indexes'])} signer lines, {r['signers']} in the record")
+        if facts["duration_s"] < r["duration_secs"] or abs(r["included_tps"] - r["included"] / facts["duration_s"]) > 0.02:
+            errs.append(f"run {name}: included tx/s {r['included_tps']} is not included / measured duration ({r['included']} / {facts['duration_s']} s)")
+        if not 0 < r["avg_inclusion_latency_ms"] <= (facts["duration_s"] + 60) * 1000:
+            errs.append(f"run {name}: avg inclusion latency {r['avg_inclusion_latency_ms']} ms is outside the run")
+        if facts["rpc_url"] != RPC_URL or facts["cooldown_secs"] != m.get("cooldown_secs"):
+            errs.append(f"run {name}: ran against {facts['rpc_url']} with cooldown {facts['cooldown_secs']} s, not {RPC_URL} and the method's")
+        ld = loads.get((r["arm"], r["signers"], r["round"]))
+        got = (r["start_load"], r["start_others"]) if "start_load" in r or "start_others" in r else None
+        if got != ld:
+            errs.append(f"run {name}: start load {got} is not {RAW_DIR}/progress.txt's {ld}")
+    if len(sessions) > 1:
+        errs.append(f"the runs come from more than one session: {', '.join(sorted(sessions))}")
+    errs += progress_errors(read("progress.txt"), rec)
+    sums = {}
+    for line in read("sha256.txt").splitlines():
+        parts = line.split()
+        if len(parts) == 2:
+            sums[parts[1]] = parts[0]
+    want = {"citrate-base": (rec.get("base") or {}).get("sha256"), "citrate-bench": m.get("bench_sha256")}
+    if rec.get("head") is not None:
+        want["citrate-head"] = rec["head"].get("sha256")
+    if sums != want:
+        errs.append(f"the binary sha256s are not {RAW_DIR}/sha256.txt's (the host's build record)")
+    if read("toolchain.txt").strip() != rec.get("toolchain"):
+        errs.append(f"toolchain is not {RAW_DIR}/toolchain.txt's")
+    if read("host_spec.txt").strip() != rec.get("host_spec"):
+        errs.append(f"host_spec is not {RAW_DIR}/host_spec.txt's")
+    if read("DONE").strip()[:10] != rec.get("created"):
+        errs.append(f"created is not the date in {RAW_DIR}/DONE")
+    return errs
+
+
+def progress_errors(text, rec):
+    """progress.txt lists exactly the record's runs, each once started and once exited 0, in
+    bench-host-run.sh's interleaved order."""
+    errs, starts, exits = [], [], {}
+    for line in text.splitlines():
+        if not line.strip():
+            continue
+        m = PROGRESS_LINE.match(line.strip())
+        if not m:
+            errs.append(f"progress.txt line '{line.strip()[:60]}' is not bench-host-run.sh's")
+            continue
+        tag = (m.group(1), int(m.group(2)), int(m.group(3)))
+        if m.group(4) is None:
+            starts.append(tag)
+        else:
+            exits.setdefault(tag, []).append(int(m.group(4)))
+    runs = {(r["arm"], r["signers"], r["round"]) for r in rec["runs"]}
+    if sorted(starts) != sorted(runs) or set(exits) != runs or any(v != [0] for v in exits.values()):
+        errs.append("progress.txt does not list exactly the record's runs, each started once and exited 0 once")
+    arms = ["base", "head"] if rec.get("head") is not None else ["base"]
+    rounds = sorted({r["round"] for r in rec["runs"]})
+    signers = sorted({r["signers"] for r in rec["runs"]})
+    order = [(a, n, i) for i in rounds for n in signers for a in (arms if i % 2 == 0 else arms[::-1])]
+    if starts != order:
+        errs.append("progress.txt runs are not in the interleaved order (each round: 64 then 256 signers; arms base, head on even rounds, head, base on odd)")
+    return errs
+
+
+def check_dirs(dirs):
+    """check_dir for each, and across them: no raw run file or session in two records."""
+    errs = [e for d in dirs for e in check_dir(d)]
+    seen_sha, seen_session, seen_fp = {}, {}, {}
+    for d in dirs:
+        try:
+            rec = json.load(open(os.path.join(d, "bench.json")))
+        except (OSError, ValueError):
+            continue
+        for r in rec.get("runs", []):
+            sha = r.get("file_sha256")
+            if sha in seen_sha and seen_sha[sha] != d:
+                errs.append(f"{d}: run {r.get('file')} is the same raw file as one in another record ({seen_sha[sha]})")
+            seen_sha.setdefault(sha, d)
+            try:
+                facts = raw_facts(open(os.path.join(d, RAW_DIR, r.get("file", "")), encoding="utf-8", errors="replace").read())
+            except (OSError, Bad):
+                continue
+            sess = facts["session"]
+            if sess in seen_session and seen_session[sess] != d:
+                errs.append(f"{d}: session {sess} is also another record's ({seen_session[sess]})")
+            seen_session.setdefault(sess, d)
+            for a in set(facts["addresses"]) | set(facts["samples"]):
+                if a in seen_fp and seen_fp[a] != d:
+                    errs.append(f"{d}: run {r.get('file')} shares signer address or transaction {a[:14]}... with another record ({seen_fp[a]})")
+                    break
+                seen_fp.setdefault(a, d)
     return errs
 
 
@@ -332,7 +598,7 @@ def check_dir(d):
         med = summarize(rec["runs"])
         ver = verdict(rec["runs"], med)
     except (Bad, KeyError, TypeError, ZeroDivisionError) as e:
-        return [f"{d}: {e}"]
+        return [f"{d}: {e}"] + [f"{d}: {x}" for x in shape]
     if med != rec["medians"]:
         errs.append(f"{d}: medians do not recompute from the runs")
     if ver != rec["verdict"]:
@@ -340,6 +606,7 @@ def check_dir(d):
     if rec.get("thresholds") != THRESHOLDS:
         errs.append(f"{d}: thresholds are not the ratchet's")
     errs += [f"{d}: {e}" for e in shape]
+    errs += [f"{d}: {e}" for e in provenance_errors(rec) + plausibility_errors(rec) + raw_errors(d, rec)]
     rev12 = os.path.basename(os.path.normpath(d))
     want = (rec.get("head") or rec.get("base") or {}).get("rev", "")
     if not want.startswith(rev12):
@@ -350,6 +617,22 @@ def check_dir(d):
         errs.append(f"{d}: bench.md is not the rendering of bench.json (regenerate with bench-ratchet.py record)")
     if not ver["pass"]:
         errs += [f"{d}: {f}" for f in ver["failures"]]
+    return errs
+
+
+# The signer counts in the order bench-host-run.sh runs them each round (method_order says 64 then 256).
+SIGNER_ORDER = sorted(SPEC_METHOD["signers"])
+
+
+def preflight_errors(host, signers, rounds):
+    """Why check would refuse a record from this host, signer list and round count ([] = none)."""
+    errs = []
+    if host not in HOSTS:
+        errs.append(f"--host {host} is not a benchmark host (check accepts only {', '.join(sorted(HOSTS))})")
+    if signers.split(" ") != [str(n) for n in SIGNER_ORDER]:
+        errs.append(f'--signers must be "{" ".join(map(str, SIGNER_ORDER))}" (the Rule 6 method; check refuses any other)')
+    if not re.fullmatch(r"[1-9][0-9]*", rounds) or int(rounds) < MIN_RUNS:
+        errs.append(f"--rounds must be >= {MIN_RUNS} (the ratchet's minimum)")
     return errs
 
 
@@ -364,6 +647,10 @@ def main(argv=None):
     r.add_argument("--out", required=True)
     c = sub.add_parser("check")
     c.add_argument("dirs", nargs="+")
+    f = sub.add_parser("preflight")
+    f.add_argument("--host", required=True)
+    f.add_argument("--signers", required=True)
+    f.add_argument("--rounds", required=True)
     a = ap.parse_args(argv)
     if a.self_test:
         return self_test()
@@ -374,13 +661,18 @@ def main(argv=None):
         if a.cmd == "record":
             meta = json.load(open(os.path.join(a.runs, "meta.json")))
             rec = build_record(meta, load_runs(a.runs))
-            write_record(rec, a.out)
+            write_record(rec, a.out, a.runs)
             print(f"bench-ratchet: {rec['verdict']['kind']} {'pass' if rec['verdict']['pass'] else 'FAIL'}; wrote {a.out}/bench.json, bench.md")
             for f in rec["verdict"]["failures"]:
                 print(f"bench-ratchet: {f}", file=sys.stderr)
             return 0 if rec["verdict"]["pass"] else 1
+        if a.cmd == "preflight":
+            errs = preflight_errors(a.host, a.signers, a.rounds)
+            for e in errs:
+                print(f"bench-host: {e}", file=sys.stderr)
+            return 2 if errs else 0
         if a.cmd == "check":
-            errs = [e for d in a.dirs for e in check_dir(d)]
+            errs = check_dirs(a.dirs)
             for e in errs:
                 print(f"bench-ratchet: {e}", file=sys.stderr)
             print(f"bench-ratchet check: {len(a.dirs)} record(s), {'ok' if not errs else f'{len(errs)} error(s)'}")
@@ -394,16 +686,25 @@ def main(argv=None):
 
 # --- self-test ------------------------------------------------------------------------------------
 
-def summary_text(signers=4, tps=282.0, lat=3861.0, rejected=0, timeouts=0, gt=True, delta=None, included=18001):
+def summary_text(signers=4, tps=282.0, lat=3861.0, rejected=0, timeouts=0, gt=True, delta=None, included=18001,
+                 arm="base", rnd=0, session="lq-bench-68434069de70-20261128T000000Z", cooldown=300):
+    """A citrate-bench run's stdout as bench-host-run.sh records it (the shape of the committed runs)."""
     delta = included if delta is None else delta
     sig = "".join(f"  signer[{i}] signed = 10\n" for i in range(signers))
-    return (f"starting bench\n  target_tps            = 300\n  duration_secs         = 60\n\n"
-            f"mode               = Broadcast\nduration           = 60.001s\nattempted          = {included}\n"
-            f"signed_ok          = {included}\npool_saturated     = 0\nsigning_errors     = 0\neffective_tps      = 300.00\n"
+    dur = included / tps if tps > 0 else 60.0
+    seed = hashlib.sha256(f"{session}/{arm}/{signers}/{rnd}".encode()).hexdigest()
+    addrs = "".join(f"  0x{hashlib.sha256(f'{seed}{i}'.encode()).hexdigest()[:40]}  balance=1 wei  starting_nonce=0\n" for i in range(signers))
+    samples = "".join(f"  sample[{i}] nonce=0 hash=0x{hashlib.sha256(f'{seed}s{i}'.encode()).hexdigest()} (len=103 bytes)\n" for i in range(3))
+    return (f"preflight ok: chain_id = 1337\nloading signers from plaintext private-keys file: /root/swarm/{session}/keys-{arm}-{signers}-r{rnd}.txt\n"
+            f"loaded {signers} signer(s)\n{addrs}workload = simple_transfer\n\nstarting bench\n  rpc_url               = http://127.0.0.1:18745\n"
+            f"  target_tps            = 300\n  duration_secs         = 60\n  receipt_timeout_secs  = 60\n\n"
+            f"mode               = Broadcast {{ rpc_url: \"http://127.0.0.1:18745\", concurrency_cap: 500, cooldown_secs: {cooldown} }}\n"
+            f"duration           = {dur:.3f}s\nattempted          = {included}\n"
+            f"signed_ok          = {included}\npool_saturated     = 0\nsigning_errors     = 0\neffective_tps      = {tps:.2f}\n"
             f"{sig}-- broadcast --\n  rpc_accepted             = {included - rejected}\n  rpc_rejected             = {rejected}\n"
             f"  included                 = {included}\n  reverted                 = 0\n  inclusion_timeouts       = {timeouts}\n"
             f"  tracker_transport_errors = 0\n  avg_inclusion_latency_ms = {lat:.2f}\n  mined_nonce_delta_total  = {delta}\n"
-            f"  ground_truth_match       = {'true' if gt else 'false'}\n  included_tps             = {tps:.2f}\n")
+            f"  ground_truth_match       = {'true' if gt else 'false'}\n  included_tps             = {tps:.2f}\n{samples}")
 
 
 def run(arm, rnd, **kw):
@@ -425,6 +726,10 @@ def self_test():
         if not cond:
             fails.append(name)
 
+    expect("preflight passes the Rule 6 host and method", preflight_errors("citrate-core-linux-build-2", "64 256", "3") == [])
+    expect("preflight refuses another host, signer order or too few rounds",
+           all(preflight_errors(*a) for a in [("citrate-core-linux-build", "64 256", "3"), ("citrate-core-linux-build-2", "256 64", "3"),
+                                              ("citrate-core-linux-build-2", "64 256 ", "3"), ("citrate-core-linux-build-2", "64 256", "2")]))
     s = parse_summary(summary_text(signers=64, tps=275.84, lat=3856.0))
     expect("parses citrate-bench summary", s["included_tps"] == 275.84 and s["avg_inclusion_latency_ms"] == 3856.0
            and s["signers"] == 64 and s["included"] == 18001 and s["ground_truth_match"] is True and s["target_tps"] == 300)
@@ -464,73 +769,187 @@ def self_test():
     v = verdict([run("base", i) for i in range(3)], summarize([run("base", i) for i in range(3)]))
     expect("a base-only record is a passing baseline", v == {"kind": "baseline", "pass": True, "failures": []})
 
-    # record -> check round trip, and check catches a hand edit.
+    # record -> check round trip on a fixture shaped like a real bench-host.sh session, and check
+    # catches every edit that is cheaper than writing a believable raw run from scratch.
+    BASE40, HEAD40 = "68434069de707e8454a1313a1f2e20ba449300f5", "72c8e029b958b284b6300256f4dfb2e06761276e"
+    SHAS = {"citrate-base": "a" * 64, "citrate-head": "c" * 64, "citrate-bench": "b" * 64}
+
+    def session(d, head, session_id, tps_of=lambda arm, n, i: 280.0 + i, others=lambda arm, n, i: 0):
+        arms = ["base", "head"] if head else ["base"]
+        os.makedirs(d)
+        prog = []
+        for i in range(3):
+            for n in (64, 256):
+                for arm in (arms if i % 2 == 0 else arms[::-1]):
+                    open(os.path.join(d, f"bench-{arm}-{n}-r{i}.txt"), "w").write(
+                        summary_text(signers=n, tps=tps_of(arm, n, i), arm=arm, rnd=i, session=session_id))
+                    prog += [f"{arm}-{n}-r{i} start load 1.00 1.00 1.00 others {others(arm, n, i)}", f"{arm}-{n}-r{i} exit 0"]
+        open(os.path.join(d, "progress.txt"), "w").write("\n".join(prog) + "\n")
+        open(os.path.join(d, "sha256.txt"), "w").write("".join(f"{v}  {k}\n" for k, v in SHAS.items() if head or k != "citrate-head"))
+        open(os.path.join(d, "toolchain.txt"), "w").write("rustc 1.96.0 (ac68faa20 2026-05-25)\n")
+        open(os.path.join(d, "host_spec.txt"), "w").write("16 vCPU, 31 GB, Ubuntu 24.04.5 LTS\n")
+        open(os.path.join(d, "DONE"), "w").write("2026-11-28T21:35:32Z\n")
+        meta = {"created": "2026-11-28", "host": "citrate-core-linux-build-2", "host_spec": "16 vCPU, 31 GB, Ubuntu 24.04.5 LTS",
+                "toolchain": "rustc 1.96.0 (ac68faa20 2026-05-25)", "base": {"rev": BASE40, "sha256": SHAS["citrate-base"]},
+                "head": {"rev": HEAD40, "sha256": SHAS["citrate-head"]} if head else None,
+                "method": {"target_tps": 300, "duration_secs": 60, "per_signer_max_inflight": 16, "cooldown_secs": 300,
+                           "nofile": 65536, "order": method_order(3, head), "bench_rev": BASE40, "bench_sha256": SHAS["citrate-bench"]}}
+        json.dump(meta, open(os.path.join(d, "meta.json"), "w"))
+        return meta
+
     with tempfile.TemporaryDirectory(prefix="lq-bench-") as d:
         runs_dir, out = os.path.join(d, "runs"), os.path.join(d, "ev", "68434069de70")
-        os.makedirs(runs_dir)
-        for i in range(3):
-            for n in (4, 8):
-                open(os.path.join(runs_dir, f"bench-base-{n}-r{i}.txt"), "w").write(summary_text(signers=n, tps=280.0 + i))
-        meta = {"created": "2026-11-28", "host": "h", "host_spec": "16 vCPU", "toolchain": "rustc 1.96.0",
-                "base": {"rev": "68434069de707e8454a1313a1f2e20ba449300f5", "sha256": "a" * 64}, "head": None,
-                "method": {"target_tps": 300, "duration_secs": 60, "per_signer_max_inflight": 16, "cooldown_secs": 300,
-                           "nofile": 65536, "order": "r0..r2, signers 4 then 8", "bench_rev": "x", "bench_sha256": "b" * 64,
-                           "deviation": "self-test fixture: 4 and 8 signers"}}
-        json.dump(meta, open(os.path.join(runs_dir, "meta.json"), "w"))
+        meta = session(runs_dir, False, "lq-bench-68434069de70-20261128T184210Z", others=lambda a, n, i: 3 if (n, i) == (256, 1) else 0)
         rec = build_record(meta, load_runs(runs_dir))
-        write_record(rec, out)
+        write_record(rec, out, runs_dir)
         expect("record then check passes", check_dir(out) == [])
-        expect("bench.md has Rule-5 frontmatter", open(os.path.join(out, "bench.md")).read().startswith(
+        expect("record copies the raw runs and the host's files next to the record",
+               sorted(os.listdir(os.path.join(out, "runs"))) == sorted([r["file"] for r in rec["runs"]] + list(RAW_META)))
+        r81 = next(r for r in rec["runs"] if r["signers"] == 256 and r["round"] == 1)
+        expect("each run records its start load and other build processes", r81.get("start_others") == 3 and r81.get("start_load") == "1.00 1.00 1.00")
+        md = render_md(rec)
+        expect("bench.md does not claim an idle host when a run started next to other builds",
+               "nothing else running" not in md and "other cargo/rustc processes at the start of 1 of 6 runs" in md)
+        expect("bench.md has Rule-5 frontmatter", md.startswith(
             "---\ncreated: 2026-11-28\nbranch: feat/v60-lq-wp08-bench-ratchet\nauthor: Larry Klosowski\nstatus: "))
-        md = open(os.path.join(out, "bench.md")).read()
-        open(os.path.join(out, "bench.md"), "w").write(md.replace("280.00", "290.00", 1))
-        expect("check refuses a hand-edited bench.md", any("bench.md is not the rendering" in e for e in check_dir(out)))
-        write_record(rec, out)
-        j = json.load(open(os.path.join(out, "bench.json")))
-        j["medians"]["base"]["4"]["included_tps"] = 999.0
-        json.dump(j, open(os.path.join(out, "bench.json"), "w"))
-        expect("check refuses medians that do not recompute", any("medians do not recompute" in e for e in check_dir(out)))
-        # Independent review (P2-1, P2-3, P3-1): check refuses records that agree with themselves but
-        # are not a real Rule 6 run of the method.
-        def tampered(edit, rev12="68434069de70"):
-            t = os.path.join(d, "tamper", rev12)
-            write_record(rec, t)
+
+        cmp_dir, cmp_out = os.path.join(d, "runs-cmp"), os.path.join(d, "ev", "72c8e029b958")
+        cmeta = session(cmp_dir, True, "lq-bench-68434069de70-72c8e029b958-20261128T201037Z", tps_of=lambda arm, n, i: 282.0 - i)
+        crec = build_record(cmeta, load_runs(cmp_dir))
+        write_record(crec, cmp_out, cmp_dir)
+        expect("a compare record round-trips", check_dir(cmp_out) == [])
+
+        n = [0]
+
+        def case(name, edit, want, src=(crec, cmp_dir), rev12="72c8e029b958", regen=False):
+            n[0] += 1
+            t = os.path.join(d, "case", str(n[0]), rev12)
+            write_record(src[0], t, src[1])
+            edit(t)
+            if regen:  # recompute bench.json from its (edited) runs, as a forger would
+                j = json.load(open(os.path.join(t, "bench.json")))
+                regen(j, t)
+                j["medians"] = summarize(j["runs"])
+                j["verdict"] = verdict(j["runs"], j["medians"])
+                json.dump(j, open(os.path.join(t, "bench.json"), "w"))
+                open(os.path.join(t, "bench.md"), "w").write(render_md(j))
+            errs = check_dir(t)
+            expect(name, any(want in e for e in errs))
+            return errs
+
+        def js(fn):
+            def go(t):
+                j = json.load(open(os.path.join(t, "bench.json")))
+                fn(j)
+                j["medians"] = summarize(j["runs"])
+                j["verdict"] = verdict(j["runs"], j["medians"])
+                json.dump(j, open(os.path.join(t, "bench.json"), "w"))
+                open(os.path.join(t, "bench.md"), "w").write(render_md(j))
+            return go
+
+        def raw_edit(name, old, new):
+            def go(t):
+                p = os.path.join(t, "runs", name)
+                body = open(p).read()
+                open(p, "w").write(body.replace(old, new, 1))
+            return go
+
+        def rehash(j, t):
+            for r in j["runs"]:
+                raw = open(os.path.join(t, "runs", r["file"]), "rb").read()
+                r["file_sha256"] = hashlib.sha256(raw).hexdigest()
+                try:
+                    r.update(parse_summary(raw.decode()))
+                except Bad:
+                    pass  # the edit made the summary unparsable; check reports it
+
+        # Independent review of #992 round 1 (P1/P2/P3).
+        case("check refuses a record without its raw runs", lambda t: __import__("shutil").rmtree(os.path.join(t, "runs")), "raw citrate-bench output")
+        case("check refuses a run whose raw file was edited", raw_edit("bench-base-64-r0.txt", "included_tps             = 282.00", "included_tps             = 281.00"), "sha256 of runs/bench-base-64-r0.txt")
+        case("check refuses a raw run file the record does not list",
+             lambda t: open(os.path.join(t, "runs", "bench-head-64-r9.txt"), "w").write("x\n"), "does not list")
+        case("check refuses a run whose fields differ from its raw file",
+             js(lambda j: j["runs"][0].update(included_tps=j["runs"][0]["included_tps"] + 5)), "differs from its raw file")
+        case("check refuses a host outside the benchmark host list", js(lambda j: j.update(host="anything-at-all")), "host")
+        case("check refuses a start load that is not progress.txt's",
+             js(lambda j: j["runs"][0].update(start_load="0.00 0.00 0.00", start_others=0)), "start load")
+        case("check refuses runs filed under revs they were not run for (key-file path)", js(lambda j: j["head"].update(rev="deadbeef0001" + "0" * 28)), "session", rev12="deadbeef0001")
+        case("check refuses arms swapped between files",
+             lambda t: ([os.rename(os.path.join(t, "runs", f), os.path.join(t, "runs", "x-" + f)) for f in os.listdir(os.path.join(t, "runs")) if RUN_FILE.match(f)],
+                        [os.rename(os.path.join(t, "runs", f), os.path.join(t, "runs", f[2:].replace("head", "tmp").replace("base", "head").replace("tmp", "base")))
+                         for f in os.listdir(os.path.join(t, "runs")) if f.startswith("x-")]), "key file", regen=lambda j, t: [r.update(arm="head" if r["arm"] == "base" else "base", file=r["file"].replace("head", "tmp").replace("base", "head").replace("tmp", "base")) for r in j["runs"]])
+        case("check refuses an included tx/s that is not included / measured duration",
+             raw_edit("bench-head-64-r0.txt", "included_tps             = 282.00", "included_tps             = 300.00"), "measured duration", regen=rehash)
+        case("check refuses a duplicated summary key (first copy would win)",
+             raw_edit("bench-head-64-r0.txt", "workload = simple_transfer\n", "workload = simple_transfer\nincluded_tps = 299.99\n"), "more than once", regen=rehash)
+        case("check refuses a signer count that is not the loaded count",
+             raw_edit("bench-head-64-r0.txt", "loaded 64 signer(s)", "loaded 65 signer(s)"), "loaded", regen=rehash)
+        case("check refuses a record without progress.txt", lambda t: os.remove(os.path.join(t, "runs", "progress.txt")), "progress.txt")
+        case("check refuses progress.txt with a discarded round", lambda t: open(os.path.join(t, "runs", "progress.txt"), "a").write("head-64-r3 start load 1.00 1.00 1.00 others 0\nhead-64-r3 exit 1\n"), "progress.txt")
+        case("check refuses runs out of the interleaved order",
+             lambda t: (lambda p, lines: open(p, "w").write("".join(sorted(lines))))(os.path.join(t, "runs", "progress.txt"), open(os.path.join(t, "runs", "progress.txt")).readlines()), "order")
+        case("check refuses binary hashes that are not the host's sha256.txt", js(lambda j: j["base"].update(sha256="d" * 64)), "sha256.txt")
+        case("check refuses a toolchain that is not the host's", js(lambda j: j.update(toolchain="anything")), "toolchain.txt")
+        case("check refuses a host spec that is not the host's", js(lambda j: j.update(host_spec="1 vCPU")), "host_spec.txt")
+        case("check refuses a harness rev that is not the base rev", js(lambda j: j["method"].update(bench_rev="x")), "bench_rev")
+        case("check refuses any method deviation", js(lambda j: j["method"].update(deviation="x", cooldown_secs=0)), "method")
+        case("check refuses a symlink in runs/", lambda t: (os.remove(os.path.join(t, "runs", "bench-base-64-r0.txt")),
+             os.symlink(os.path.join(cmp_dir, "bench-base-64-r0.txt"), os.path.join(t, "runs", "bench-base-64-r0.txt"))), "regular file")
+        def third_arm(t):
             j = json.load(open(os.path.join(t, "bench.json")))
-            edit(j)
-            j["medians"] = summarize(j["runs"])
-            j["verdict"] = verdict(j["runs"], j["medians"])
+            j["runs"][0]["arm"] = "third"
             json.dump(j, open(os.path.join(t, "bench.json"), "w"))
-            open(os.path.join(t, "bench.md"), "w").write(render_md(j))
-            return check_dir(t)
+        case("check refuses an arm that is not base or head", third_arm, "is not base or head")
+        # Review round 2 of #992: content fingerprints (fresh signers, sample tx hashes) per run.
+        def head_from_base(t):
+            rd = os.path.join(t, "runs")
+            for f in os.listdir(rd):
+                if f.startswith("bench-head-"):
+                    src = open(os.path.join(rd, f.replace("head", "base"))).read()
+                    open(os.path.join(rd, f), "w").write(src.replace("/keys-base-", "/keys-head-"))
+        case("check refuses head runs copied from base runs (same signers and transactions)", head_from_base, "a copied run", regen=rehash)
+        case("check refuses a sample line that is not citrate-bench's (an uppercased hash dropping out of the fingerprints)",
+             raw_edit("bench-head-64-r0.txt", "  sample[0] nonce=0 hash=0x", "  sample[0] nonce=0 hash=0X"), "sample", regen=rehash)
+        case("check refuses a run with an extra sample line", raw_edit("bench-head-64-r0.txt", "  sample[0]", "  sample[9] nonce=0 hash=0x" + "e" * 64 + " (len=103 bytes)\n  sample[0]"), "sample", regen=rehash)
+        expect("check refuses a record whose runs reuse another record's signers under a new session",
+               any("another record" in e for e in check_dirs([cmp_out, (lambda t: (write_record(crec, t, cmp_dir),
+                   [open(os.path.join(t, "runs", f), "w").write(b.replace("72c8e029b958-20261128T201037Z", "deadbeef0001-20261129T101037Z"))
+                    for f, b in [(f, open(os.path.join(t, "runs", f)).read()) for f in os.listdir(os.path.join(t, "runs")) if RUN_FILE.match(f)]], t)[2])(os.path.join(d, "reuse", "deadbeef0001"))])))
+        expect("check refuses a compare record whose base and head are the same binary",
+               any("same binary" in e for e in provenance_errors(dict(crec, head=dict(crec["head"], sha256=crec["base"]["sha256"])))))
+        expect("check refuses the same raw runs in two records", any("another record" in e for e in check_dirs([cmp_out, os.path.join(d, "case", "1", "72c8e029b958")])) if False else
+               any("another record" in e for e in check_dirs([cmp_out, (lambda t: (write_record(crec, t, cmp_dir), t)[1])(os.path.join(d, "dup", "72c8e029b958"))])))
+
+        def plaus(**kw):
+            r0 = run("base", 0)
+            r0.update(kw)
+            return plausibility_errors({"runs": [r0]})
+        expect("plausible: a real run's counters pass", plausibility_errors({"runs": [run("base", 0, tps=282.0)]}) == [])
+        expect("implausible: included above attempted", any("included" in e for e in plaus(included=18002, mined_nonce_delta_total=18002)))
+        expect("implausible: included tx/s above the offered rate", any("offered" in e for e in plaus(included_tps=320.0)))
+        expect("implausible: attempted far from the offered rate x duration", any("attempted" in e for e in plaus(attempted=1000, signed_ok=1000, rpc_accepted=1000, included=1000, mined_nonce_delta_total=1000, included_tps=10.0)))
+        expect("check refuses a compare record whose base and head are the same rev",
+               any("same rev" in e for e in provenance_errors(dict(crec, head={"rev": crec["base"]["rev"], "sha256": "c" * 64}))))
+
+        md = open(os.path.join(cmp_out, "bench.md")).read()
+        open(os.path.join(cmp_out, "bench.md"), "w").write(md.replace("281.00", "290.00", 1))
+        expect("check refuses a hand-edited bench.md", any("bench.md is not the rendering" in e for e in check_dir(cmp_out)))
+        write_record(crec, cmp_out, cmp_dir)
+        j = json.load(open(os.path.join(cmp_out, "bench.json")))
+        j["medians"]["base"]["64"]["included_tps"] = 999.0
+        json.dump(j, open(os.path.join(cmp_out, "bench.json"), "w"))
+        expect("check refuses medians that do not recompute", any("medians do not recompute" in e for e in check_dir(cmp_out)))
 
         def dup_round(j):
-            r0 = next(r for r in j["runs"] if r["signers"] == 4 and r["round"] == 0)
-            j["runs"] = [r for r in j["runs"] if not (r["signers"] == 4 and r["round"] != 0)] + [dict(r0), dict(r0)]
-        expect("check refuses a run counted twice (same arm, signers, round)", any("more than once" in e for e in tampered(dup_round)))
-
-        def dup_sha(j):
-            for r in j["runs"]:
-                r["file_sha256"] = "c" * 64
-        expect("check refuses two runs with the same file sha256", any("same file sha256" in e for e in tampered(dup_sha)))
-
-        def no_deviation(j):
-            j["method"].pop("deviation", None)
-        expect("check refuses an off-spec method without a declared deviation", any("method" in e for e in tampered(no_deviation)))
-
-        def short_sha(j):
-            j["base"]["sha256"] = ""
-        expect("check refuses a binary sha256 that is not 64 hex", any("sha256" in e for e in tampered(short_sha)))
-
-        def head_mismatch(j):
-            j["runs"] += [dict(r, arm="head", file=r["file"].replace("base", "head"), file_sha256=f"{i:064x}") for i, r in enumerate(j["runs"])]
-        expect("check refuses head runs in a record whose head is null", any("head" in e for e in tampered(head_mismatch)))
-        expect("check refuses a baseline filed under a rev that is not a listed baseline",
-               any("baseline" in e for e in tampered(lambda j: j["base"].update(rev="72c8e029b958" + "0" * 28), rev12="72c8e029b958")))
-
-        def drop_reverted(j):
-            for r in j["runs"]:
-                r.pop("reverted", None)
-        expect("check refuses a run without every parsed counter", any("missing" in e for e in tampered(drop_reverted)))
+            r0 = next(r for r in j["runs"] if r["arm"] == "base" and r["signers"] == 64 and r["round"] == 0)
+            j["runs"] = [r for r in j["runs"] if not (r["arm"] == "base" and r["signers"] == 64 and r["round"] != 0)] + [dict(r0), dict(r0)]
+        case("check refuses a run counted twice (same arm, signers, round)", js(dup_round), "more than once")
+        case("check refuses two runs with the same file sha256", js(lambda j: [r.update(file_sha256="c" * 64) for r in j["runs"]]), "same file sha256")
+        case("check refuses a binary sha256 that is not 64 hex", js(lambda j: j["base"].update(sha256="")), "sha256")
+        case("check refuses a baseline filed under a rev that is not a listed baseline",
+             js(lambda j: j["base"].update(rev="72c8e029b958" + "0" * 28)), "baseline", src=(rec, runs_dir), rev12="72c8e029b958")
+        case("check refuses a record filed under another rev", lambda t: None, "directory names 72c8e029b958", src=(rec, runs_dir))
+        case("check refuses a run without every parsed counter", js(lambda j: [r.pop("reverted", None) for r in j["runs"]]), "missing", src=(rec, runs_dir), rev12="68434069de70")
         tx = [run("base", i) for i in range(3)] + [run("head", i) for i in range(3)]
         tx[4]["tracker_transport_errors"] = 99
         expect("head transport errors above the base maximum fail", any("transport errors" in f for f in verdict(tx, summarize(tx))["failures"]))
@@ -539,24 +958,7 @@ def self_test():
         expect("a reverted transfer on the head fails", any("reverted" in f for f in verdict(rv, summarize(rv))["failures"]))
         rt = [run("base", 0, timeouts=1), run("base", 1), run("base", 2), run("head", 0, timeouts=1000), run("head", 1), run("head", 2)]
         expect("head timeouts above the base maximum fail even when a base run had one", any("timeouts" in f for f in verdict(rt, summarize(rt))["failures"]))
-
-        bad = os.path.join(d, "ev", "72c8e029b958")
-        write_record(rec, bad)
-        expect("check refuses a record filed under another rev", any("directory names 72c8e029b958" in e for e in check_dir(bad)))
-        # Honesty: the host's load at each run's start (progress.txt) is in the record, and bench.md
-        # claims "nothing else running" only when no run started with another cargo/rustc process.
-        open(os.path.join(runs_dir, "progress.txt"), "w").write(
-            "".join(f"base-{n}-r{i} start load 1.00 1.00 1.00 others {3 if (n, i) == (8, 1) else 0}\nbase-{n}-r{i} exit 0\n" for i in range(3) for n in (4, 8)))
-        rec2 = build_record(meta, load_runs(runs_dir))
-        r81 = next(r for r in rec2["runs"] if r["signers"] == 8 and r["round"] == 1)
-        expect("each run records its start load and other build processes", r81.get("start_others") == 3 and r81.get("start_load") == "1.00 1.00 1.00")
-        md2 = render_md(rec2)
-        expect("bench.md does not claim an idle host when a run started next to other builds",
-               "nothing else running" not in md2 and "other cargo/rustc processes at the start of 1 of 6 runs" in md2)
-        write_record(rec2, out)
-        expect("a record with start loads still recomputes", check_dir(out) == [])
-        os.remove(os.path.join(runs_dir, "progress.txt"))
-        os.remove(os.path.join(runs_dir, "bench-base-8-r2.txt"))
+        os.remove(os.path.join(runs_dir, "bench-base-256-r2.txt"))
         try:
             load_runs(runs_dir) and summarize(load_runs(runs_dir))
             expect("record refuses fewer than 3 runs per arm", False)
