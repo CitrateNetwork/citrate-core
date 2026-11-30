@@ -105,3 +105,17 @@ describe("Datasets versions and cleaning (L8-WP09a)", () => {
     m.done();
   });
 });
+
+describe("the clean diff never shows a secret it redacts (review of #1206)", () => {
+  it("with redact-secrets, a changed row's old text is hidden and its new text shown", async () => {
+    const pv: FlCleanPreview = { ...PREVIEW, ops: [{ op: "redact-secrets" }], removed: 0, changed: 1, kept: 19, diff: [{ index: 3, kind: "changed", before: "key sk-live-abc123", after: "key [redacted]" }] };
+    const m = await mount(domain({ cleanPreview: vi.fn(async () => pv) }));
+    await m.click("Clean with Hermes");
+    await m.click("Show the changes");
+    const diff = m.el.querySelector('[data-testid="ds-clean-diff"]')!;
+    expect(diff.textContent).not.toContain("sk-live-abc123");
+    expect(diff.textContent).toContain("key [redacted]");
+    expect(diff.textContent).toContain("the old text is not shown");
+    m.done();
+  });
+});
