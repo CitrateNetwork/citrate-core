@@ -23,8 +23,9 @@ use std::path::{Path, PathBuf};
 
 use crate::agent_grants::{added_event, apply_change, Access, GrantStore, GrantsError, Loaded};
 
-/// The folder's name in the member's home.
-pub const WORKSPACE_DIR_NAME: &str = "Citrate Workspace";
+/// The folder's name in the member's home: one constant shared with the status the terminal
+/// default reads, so a rename cannot make that status miss the grant.
+pub use super::workspace_status::WORKSPACE_DIR_NAME;
 
 /// Whether this first run follows a fresh install or an upgrade.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

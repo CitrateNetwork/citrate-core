@@ -15,8 +15,7 @@ use std::path::Path;
 use crate::agent_grants::{Access, GrantStore, Loaded};
 use crate::hermes_setup::InstallKind;
 
-/// The folder's name in the member's home (the same as `workspace_default::WORKSPACE_DIR_NAME`,
-/// which is built on unix only).
+/// The folder's name in the member's home. `workspace_default` (unix only) re-exports this one.
 pub const WORKSPACE_DIR_NAME: &str = "Citrate Workspace";
 
 /// What the app knows about the default workspace.
