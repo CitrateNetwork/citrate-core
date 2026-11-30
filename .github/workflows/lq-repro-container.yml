@@ -53,7 +53,7 @@ jobs:
       - name: The host's own compiler (recorded; the build never uses it)
         run: gcc --version | head -n 1 | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Build the pinned container image
-        run: docker build -t citrate-lq-build:pinned scripts/ci/lq/container
+        run: docker build -t citrate-lq-build:pinned -f scripts/ci/lq/container/Containerfile scripts/ci/lq/container
       - name: Clone the pinned node source (public)
         run: |
           set -euo pipefail

@@ -49,6 +49,13 @@ function tree(files) {
   return d;
 }
 
+describe("the workflow builds that recipe", () => {
+  it("docker build names the Containerfile (docker looks for a Dockerfile by default; R1 @51597d2e)", () => {
+    const wf = fs.readFileSync(path.join(repo, ".github", "workflows", "lq-repro-container.yml"), "utf8");
+    expect(wf).toContain("docker build -t citrate-lq-build:pinned -f scripts/ci/lq/container/Containerfile scripts/ci/lq/container");
+  });
+});
+
 describe("clibs: the C/C++ outputs of a cargo target dir", () => {
   it("lists every .a and .o a build script wrote (build/<crate>/out/**), with its sha256, sorted", () => {
     const d = tree({
