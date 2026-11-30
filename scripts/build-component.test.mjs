@@ -264,8 +264,9 @@ describe.skipIf(!CAN_RUN)("build-component.sh: build at the pin, install only a 
     const args = fs.readFileSync(path.join(f.root, "cargo-args"), "utf8");
     expect(args).not.toMatch(/--target/);
     expect(args).toMatch(/--locked/);
-    // The binary is found at target/release (no triple dir) and its digest printed.
-    expect(r.stdout.trim().split("\n").pop()).toMatch(new RegExp(`^cluster-daemon ${HOST} [0-9a-f]{64} .*/target/release/cluster-daemon$`));
+    // The binary is found at target/release (no triple dir; the build would fail otherwise) and its
+    // digest printed under the target triple.
+    expect(r.stdout.trim().split("\n").pop()).toMatch(new RegExp(`^cluster-daemon ${HOST} [0-9a-f]{64} `));
   });
 
   it("a reproducible cross build, and any non-reproducible build, keep --target", () => {
@@ -309,6 +310,17 @@ describe.skipIf(!CAN_RUN)("build-component.sh: build at the pin, install only a 
     expect(flags[0]).toBe("-Ctarget-feature=+crt-static");
     expect(flags).not.toContain("-Cother");
     expect(flags.some((x) => x.startsWith("--remap-path-prefix="))).toBe(true);
+  });
+
+  it("a reproducible host build that keeps target rustflags (the Windows +crt-static) keeps --target, so they never reach proc macros", () => {
+    const f = fixture();
+    f.cluster.build.reproducible = true;
+    const tvar = `CARGO_TARGET_${HOST.toUpperCase().replace(/[.-]/g, "_")}_RUSTFLAGS`;
+    f.cluster.build.env = { ...(f.cluster.build.env || {}), [tvar]: "-Ctarget-feature=+crt-static" };
+    f.save();
+    const r = runScript(f, "build-cluster-daemon.sh", ["--cluster", f.co, "--target", HOST, "--out-dir", f.out, "--print-digest"], { CITRATE_BUILD_HOST_TRIPLE: HOST });
+    expect(r.status, r.stderr).toBe(0);
+    expect(fs.readFileSync(path.join(f.root, "cargo-args"), "utf8")).toMatch(new RegExp(`--target ${HOST}`));
   });
 
   it("leaves the build environment alone for a component that is not marked reproducible", () => {

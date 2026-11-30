@@ -125,6 +125,17 @@ case "$KIND" in
     echo "toolchain : $TOOLCHAIN"
     echo "target    : $TARGET"
     echo "build tree: $W"
+    # With --target, cargo applies RUSTFLAGS to the target only, never to build scripts and proc
+    # macros (host artifacts), so a reproducible build's --remap-path-prefix would miss them and
+    # their build-root paths leak into the binary (the node's halo2curves proc-macro deps). For the
+    # host's own triple a reproducible build therefore runs without --target (same triple, output
+    # in target/release); a cross build keeps --target. CITRATE_BUILD_HOST_TRIPLE overrides the
+    # host triple rustc reports (tests).
+    # (Decided after the reproducible environment below: only when no target-specific rustflags
+    # from build.env are kept, since without --target they would reach the host artifacts too,
+    # e.g. the Windows +crt-static on proc macros.)
+    HOST_TRIPLE="${CITRATE_BUILD_HOST_TRIPLE:-$(rustc -vV 2>/dev/null | awk '/^host:/{print $2}')}"
+    TDIR="$TARGET"
     ARGS=(build --release --locked -p "$PKG" --bin "$CARGO_BIN" --target "$TARGET")
     [ -n "$FEATURES" ] && ARGS+=(--features "${FEATURES// /,}")
     ENV_ARGS=()
@@ -153,9 +164,21 @@ case "$KIND" in
       SDE="$(git -C "$SRC" log -1 --format=%ct "$REV")"
       REPRO_ENV=(TZ=UTC LC_ALL=C SOURCE_DATE_EPOCH="$SDE" RUSTFLAGS="$RF")
       echo "reproducible: SOURCE_DATE_EPOCH=$SDE TZ=UTC LC_ALL=C RUSTFLAGS=$RF"
+      if [ -z "$KEEP" ] && [ -n "$HOST_TRIPLE" ] && [ "$HOST_TRIPLE" = "$TARGET" ]; then
+        NOT=()
+        skip=0
+        for a in "${ARGS[@]}"; do
+          if [ "$skip" = 1 ]; then skip=0; continue; fi
+          if [ "$a" = "--target" ]; then skip=1; continue; fi
+          NOT+=("$a")
+        done
+        ARGS=("${NOT[@]}")
+        TDIR=""
+        echo "reproducible: host triple $TARGET, built without --target so build scripts and proc macros get the remaps"
+      fi
     fi
     ( cd "$SRC" && env ${REPRO_ENV[@]+-u CARGO_ENCODED_RUSTFLAGS} ${ENV_ARGS[@]+"${ENV_ARGS[@]}"} ${REPRO_ENV[@]+"${REPRO_ENV[@]}"} RUSTUP_TOOLCHAIN="$TOOLCHAIN" CARGO_TARGET_DIR="$W/target" CARGO_INCREMENTAL=0 cargo "${ARGS[@]}" )
-    BUILT="$W/target/$TARGET/release/${CARGO_BIN}${EXT}"
+    BUILT="$W/target${TDIR:+/$TDIR}/release/${CARGO_BIN}${EXT}"
     [ -f "$BUILT" ] || die "the build produced no binary at $BUILT"
     mkdir -p "$W/out"
     STAGE="$W/out/${BIN_NAME}-${TARGET}${EXT}"
