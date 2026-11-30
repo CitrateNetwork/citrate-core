@@ -69,9 +69,16 @@ export interface FlStartRecord {
 }
 export interface FlCoordinatorConfig {
   url: string | null;
-  source: "env" | "settings" | "invalid" | "none";
+  /** L8-WP02: "profile" is the network's default coordinator (the active profile's flCoordinator). */
+  source: "env" | "settings" | "invalid" | "profile" | "none";
   settingsUrl: string | null;
   note: string | null;
+  /** The operator's name, only for the profile's coordinator. */
+  operator?: string | null;
+  /** The address its signed lists recover to, only for the profile's coordinator. */
+  operatorAddress?: string | null;
+  /** Why there is no coordinator, when there is none (the profile's reason). */
+  pending?: string | null;
 }
 export interface FlAdapterGateRequest {
   adapterPath: string;
