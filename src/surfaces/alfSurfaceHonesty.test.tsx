@@ -25,14 +25,18 @@ function member(over: Partial<AppState> = {}): AppState {
   return { ...s, ...over };
 }
 
-describe("ALF surface — honest compute seam (Rule 1)", () => {
-  it("shows the workbench with an honest 'activating soon' seam and never fakes a round", () => {
+describe("ALF surface — honest compute card (Rule 1)", () => {
+  // L8-WP16c replaced the fixed "activating soon" seam with the catalogue-driven card; its states
+  // (a cooperative round listed, none listed, a failed read) and the no-fake-round ban are tested
+  // in src/fl/alfRoundsCard.test.tsx. Before the read answers the card only says it is reading.
+  it("shows the workbench with the catalogue card reading, and never fakes a round or a start control", () => {
     const html = renderToStaticMarkup(<ALF store={noopStore} s={member()} />);
     expect(html).toContain("Your workbench");
-    expect(html).toContain("activating soon");
-    expect(html).toContain("fake a round"); // "...won't fake a round."
+    expect(html).toContain('data-testid="alf-compute"');
+    expect(html).toContain("Reading the signed round list");
+    expect(html).not.toMatch(/activating soon/i);
     // No functional-looking contribution control that does nothing.
-    expect(html).not.toMatch(/Start round|Run a round|Run round/i);
+    expect(html).not.toMatch(/Start round|Run a round|Run round|Contribute compute<\/button>/i);
   });
 
   it("points ownership at the web portal (node = workbench, web = trophy case)", () => {
