@@ -79,13 +79,19 @@ pub(crate) const MEDIA_INTAKE: SealDomain = SealDomain {
     magic: b"CITRMED\0",
     hkdf_info: b"citrate.core.media.kek.v1",
 };
+/// FL work settings (`fl_work`, own `FLW1` key record).
+pub(crate) const FL_WORK: SealDomain = SealDomain {
+    magic: b"CITRFLW\0",
+    hkdf_info: b"citrate.core.fl-work.kek.v1",
+};
 /// Every domain above.
 #[cfg(test)]
-pub(crate) const DOMAINS: [&SealDomain; 4] = [
+pub(crate) const DOMAINS: [&SealDomain; 5] = [
     &HERMES_HISTORY,
     &FL_DATASETS,
     &GROUPS_HISTORY,
     &MEDIA_INTAKE,
+    &FL_WORK,
 ];
 
 /// The version 1 envelope (ML-KEM-768); read only unless the rollback flag is set.

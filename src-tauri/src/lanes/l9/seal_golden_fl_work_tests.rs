@@ -89,7 +89,9 @@ fn store_with_fixture(tag: &str) -> (PathBuf, FixtureKeyring) {
 #[test]
 fn golden_fl_work_v1_opens() {
     let (dir, kr) = store_with_fixture("open");
-    let got = WorkStore::new(&dir, &kr).terms().expect("the v1 golden opens");
+    let got = WorkStore::new(&dir, &kr)
+        .terms()
+        .expect("the v1 golden opens");
     assert_eq!(got, Some(golden_terms()));
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -101,11 +103,19 @@ fn golden_fl_work_v1_header_and_record() {
     assert_eq!(&b[..8], b"CITRFLW\0", "fl-work magic");
     assert_eq!(b[8], 1, "format version 1");
     assert_eq!(&b[9..13], &1u32.to_be_bytes(), "key generation 1");
-    assert_eq!(&b[13..17], &1088u32.to_be_bytes(), "ML-KEM-768 ciphertext part");
+    assert_eq!(
+        &b[13..17],
+        &1088u32.to_be_bytes(),
+        "ML-KEM-768 ciphertext part"
+    );
     let record =
         unhex(&std::fs::read_to_string(fixture_dir().join("keyring-record.hex")).expect("record"));
     assert_eq!(&record[..4], b"FLW1");
-    assert_eq!(record.len(), 4 + 4 + 64, "generation and one 64-byte ML-KEM-768 seed");
+    assert_eq!(
+        record.len(),
+        4 + 4 + 64,
+        "generation and one 64-byte ML-KEM-768 seed"
+    );
 }
 
 #[test]
@@ -132,7 +142,10 @@ fn write_fl_work_v1_golden() {
         "refusing to overwrite the golden fixture without CITRATE_WRITE_SEAL_GOLDEN=1"
     );
     let out = fixture_dir();
-    assert!(!out.join("terms.sealed").exists(), "the golden exists; never regenerate");
+    assert!(
+        !out.join("terms.sealed").exists(),
+        "the golden exists; never regenerate"
+    );
     let dir = tmp("write");
     let kr = FixtureKeyring::default();
     WorkStore::new(&dir, &kr)
@@ -142,8 +155,11 @@ fn write_fl_work_v1_golden() {
     let sealed = std::fs::read(dir.join("terms.sealed")).expect("sealed file");
     std::fs::write(out.join("terms.sealed"), sealed).expect("write sealed");
     let record = kr.get(KEY_ACCOUNT).expect("get").expect("key minted");
-    std::fs::write(out.join("keyring-record.hex"), format!("{}\n", hex(&record)))
-        .expect("write record");
+    std::fs::write(
+        out.join("keyring-record.hex"),
+        format!("{}\n", hex(&record)),
+    )
+    .expect("write record");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -156,7 +172,9 @@ fn golden_fl_work_v1_rewritten_as_v2_on_next_write() {
     let store = WorkStore::new(&dir, &kr);
     let mut t = golden_terms();
     t.floor_salt_per_unit = "1.50".into();
-    store.save_terms(t.clone(), 1_764_500_000_000).expect("save");
+    store
+        .save_terms(t.clone(), 1_764_500_000_000)
+        .expect("save");
     let b = std::fs::read(dir.join("terms.sealed")).expect("rewritten file");
     assert_eq!(&b[..8], b"CITRFLW\0");
     assert_eq!(b[8], 2, "rewritten as format version 2");
