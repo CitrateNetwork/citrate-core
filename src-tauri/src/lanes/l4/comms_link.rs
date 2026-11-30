@@ -79,6 +79,8 @@ pub(crate) const PEERS_FILE: &str = "peers.json";
 pub(crate) const UNLINKED_FILE: &str = "unlinked.json";
 /// This member's own signed unlink, shared instead of the link once signed.
 pub(crate) const OWN_UNLINK_FILE: &str = "own-unlink.json";
+/// Why an approval that finished after sign-out kept nothing.
+const CLOSED: &str = "the request was closed by signing out; nothing was kept";
 /// Shown in the ceremony as who is asking.
 const ORIGIN: &str = "groups:identity-link";
 
@@ -357,8 +359,8 @@ impl LinkStore {
     }
 
     /// Keep `payload` as this member's unlink and stop sharing the link it ends.
-    fn save_own_unlink(&self, payload: &CommsLinkPayload) -> Result<(), String> {
-        let _held = files_lock();
+    /// The caller holds [`files_lock`].
+    fn save_own_unlink_locked(&self, payload: &CommsLinkPayload) -> Result<(), String> {
         self.write(OWN_UNLINK_FILE, payload)?;
         match std::fs::remove_file(self.dir.join(OWN_FILE)) {
             Ok(()) => Ok(()),
@@ -404,8 +406,14 @@ impl LinkStore {
     }
 
     /// Keep `payload` as this member's own link.
+    #[cfg(test)]
     fn save_own(&self, payload: &CommsLinkPayload) -> Result<(), String> {
         let _held = files_lock();
+        self.save_own_locked(payload)
+    }
+
+    /// The caller holds [`files_lock`].
+    fn save_own_locked(&self, payload: &CommsLinkPayload) -> Result<(), String> {
         self.write(OWN_FILE, payload)?;
         // A re-link replaces an earlier unlink of this member's (L4-WP08d).
         match std::fs::remove_file(self.dir.join(OWN_UNLINK_FILE)) {
@@ -438,8 +446,21 @@ impl LinkStore {
     /// Sign-out (L4-WP08c, review S4): remove this member's link and every peer link this device
     /// verified, so nothing here says which wallets were seen in the member's groups. A damaged
     /// file is removed too; a device that never linked has nothing to remove.
+    #[cfg(test)]
     pub(crate) fn erase(&self) -> Result<(), String> {
         let _held = files_lock();
+        self.erase_locked()
+    }
+
+    /// Sign-out: close every open request and erase, under one [`files_lock`], so an approval
+    /// that was signing meanwhile finds its request closed and keeps nothing (review N1, WP08c).
+    pub(crate) fn erase_signed_out(&self, pending: &PendingLinks) -> Result<(), String> {
+        let _held = files_lock();
+        pending.clear();
+        self.erase_locked()
+    }
+
+    fn erase_locked(&self) -> Result<(), String> {
         for name in [OWN_FILE, PEERS_FILE, UNLINKED_FILE, OWN_UNLINK_FILE] {
             match std::fs::remove_file(self.dir.join(name)) {
                 Ok(()) => {}
@@ -498,8 +519,12 @@ impl PendingLinks {
             .find(|(k, _)| k == id)
             .map(|(_, v)| v.clone())
     }
-    fn remove(&self, id: &str) {
-        self.lock().retain(|(k, _)| k != id);
+    /// Remove an open request; whether it was still open.
+    pub(crate) fn take(&self, id: &str) -> bool {
+        let mut open = self.lock();
+        let before = open.len();
+        open.retain(|(k, _)| k != id);
+        open.len() != before
     }
     /// Drop every open request (sign-out): a request opened before sign-out must not be approved
     /// after it.
@@ -591,7 +616,6 @@ pub(crate) fn approve_link(
     let sig = ceremony
         .approve(vault, id, raw_ack)
         .map_err(|e| e.to_string())?;
-    pending.remove(id);
     let payload = CommsLinkPayload {
         wallet: crate::comms::wire_address(&p.wallet),
         comms: crate::comms::wire_address(&p.comms),
@@ -600,10 +624,16 @@ pub(crate) fn approve_link(
         issued_at_ms: p.issued_at_ms,
         signature: format!("0x{}", sig.sig_hex),
     };
+    // Re-take the request under the files lock: a sign-out while the wallet was signing closed it.
+    let _held = files_lock();
+    let open = pending.take(id);
     if verify(&p.comms, &payload, p.issued_at_ms).is_none() {
         return Err("the wallet signature does not match the link statement".into());
     }
-    store.save_own(&payload)?;
+    if !open {
+        return Err(CLOSED.into());
+    }
+    store.save_own_locked(&payload)?;
     Ok(CommsLinkView {
         wallet: payload.wallet,
         comms: payload.comms,
@@ -628,7 +658,6 @@ pub(crate) fn approve_unlink(
     let sig = ceremony
         .approve(vault, id, raw_ack)
         .map_err(|e| e.to_string())?;
-    pending.remove(id);
     let payload = CommsLinkPayload {
         wallet: crate::comms::wire_address(&p.wallet),
         comms: crate::comms::wire_address(&p.comms),
@@ -637,10 +666,15 @@ pub(crate) fn approve_unlink(
         issued_at_ms: p.issued_at_ms,
         signature: format!("0x{}", sig.sig_hex),
     };
+    let _held = files_lock();
+    let open = pending.take(id);
     if verify_unlink(&p.comms, &payload, p.issued_at_ms).is_none() {
         return Err("the wallet signature does not match the unlink statement".into());
     }
-    store.save_own_unlink(&payload)?;
+    if !open {
+        return Err(CLOSED.into());
+    }
+    store.save_own_unlink_locked(&payload)?;
     Ok(CommsLinkView {
         wallet: payload.wallet,
         comms: payload.comms,
@@ -890,13 +924,12 @@ pub async fn comms_link_statement(
 pub async fn comms_link_erase(app: tauri::AppHandle) -> Result<(), String> {
     crate::blocking::off_main(move || {
         use tauri::Manager;
-        pending_links().clear();
         let dir = app
             .path()
             .app_data_dir()
             .map_err(|e| e.to_string())?
             .join(DIR);
-        LinkStore::new(dir).erase()
+        LinkStore::new(dir).erase_signed_out(pending_links())
     })
     .await
 }

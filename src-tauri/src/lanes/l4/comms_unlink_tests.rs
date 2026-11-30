@@ -196,7 +196,10 @@ fn sign_out_closes_open_requests_under_the_files_lock() {
     assert!(pending.take(&a.id), "an open request is taken once");
     assert!(!pending.take(&a.id));
     store.erase_signed_out(&pending).unwrap();
-    assert!(!pending.take(&b.id), "sign-out closed it: a late approve stores nothing");
+    assert!(
+        !pending.take(&b.id),
+        "sign-out closed it: a late approve stores nothing"
+    );
     assert_eq!(pending.statement(&b.id), None);
 }
 
