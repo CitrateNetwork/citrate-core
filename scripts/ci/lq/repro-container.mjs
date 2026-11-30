@@ -1,0 +1,99 @@
+#!/usr/bin/env node
+// created: 2026-11-30 | branch: feat/v60-lq-wp08j-build-container | author: Larry Klosowski | status: active
+// =====================================================================
+// LQ-WP08j (lead decision 2026-11-30): the node builds inside ONE pinned container
+// (scripts/ci/lq/container/Containerfile). This judges the outcome over two build roots on each of
+// two hosts (two GitHub runner images whose system compilers differ):
+//
+//   repro-container.mjs record --who <host/root> --target-dir <cargo target dir> --node <binary> --out <file.json>
+//       writes { who, node: sha256 of the binary, clibs: [{ path, sha256 }] } where clibs is every
+//       .a and .o a build script wrote under build/<crate>/out/ (blst, OpenSSL, zlib, RocksDB, ...)
+//   repro-container.mjs judge [--strict] <record.json>...
+//       every C output must be byte-identical (and present) in every record: that is the container's
+//       job. The node binary is reported same/differs; a differing binary is the dated exception
+//       (rustc 1.96's LLVM, REPRO_BUILDS_0.6.0.md) unless --strict.
+//       Exit 0 pass, 1 fail, 2 usage or unreadable input.
+//
+// Data source (Rule 7): the kept target dirs of scripts/check-reproducible.sh --keep runs inside the
+// container (lq-repro-container.yml). Nothing is re-measured here. Node built-ins only.
+// =====================================================================
+import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const sha256 = (p) => crypto.createHash("sha256").update(fs.readFileSync(p)).digest("hex");
+
+/** Every .a / .o under a build/<crate>/out/ dir of the target dir: relative path and sha256, sorted by path. */
+export function clibs(targetDir) {
+  const out = [];
+  const walk = (d) => {
+    for (const e of fs.readdirSync(d, { withFileTypes: true })) {
+      const p = path.join(d, e.name);
+      if (e.isDirectory()) walk(p);
+      else if (e.isFile() && /\.(a|o)$/.test(e.name)) {
+        const rel = path.relative(targetDir, p).split(path.sep).join("/");
+        if (/(^|\/)build\/[^/]+\/out\//.test(rel)) out.push({ path: rel, sha256: sha256(p) });
+      }
+    }
+  };
+  walk(targetDir);
+  return out.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+}
+
+/** { ok, node: "same"|"differs", differs: [{ path, by: { who: sha|null } }], errors } */
+export function judge(records, opts = {}) {
+  const errors = [];
+  if (records.length < 2) errors.push(`needs at least 2 records (two roots, two hosts), got ${records.length}`);
+  const paths = [...new Set(records.flatMap((r) => r.clibs.map((x) => x.path)))].sort();
+  if (records.length && paths.length === 0) errors.push("no C outputs in any record: nothing was judged");
+  const differs = [];
+  for (const p of paths) {
+    const by = Object.fromEntries(records.map((r) => [r.who, r.clibs.find((x) => x.path === p)?.sha256 ?? null]));
+    if (new Set(Object.values(by)).size !== 1) differs.push({ path: p, by });
+  }
+  const node = new Set(records.map((r) => r.node)).size === 1 ? "same" : "differs";
+  const ok = errors.length === 0 && differs.length === 0 && !(opts.strict && node !== "same");
+  return { ok, node, differs, errors, records: records.length, clibs: paths.length };
+}
+
+export function render(r) {
+  const out = [];
+  for (const e of r.errors) out.push(`REFUSED ${e}`);
+  for (const d of r.differs) {
+    out.push(`DIFFERS ${d.path} ${Object.entries(d.by).map(([w, s]) => `${w}=${s ? s.slice(0, 12) : "missing"}`).join(" ")}`);
+  }
+  out.push(`C outputs: ${r.clibs - r.differs.length}/${r.clibs} identical across ${r.records} builds`);
+  out.push(`node binary: ${r.node}${r.node === "differs" ? " (dated exception: rustc 1.96 LLVM, until 1.101)" : ""}`);
+  out.push(r.ok ? "PASS" : "FAIL");
+  return out.join("\n");
+}
+
+export function main(argv) {
+  const [cmd, ...rest] = argv;
+  try {
+    if (cmd === "record") {
+      const o = {};
+      for (let i = 0; i < rest.length; i += 2) o[rest[i].replace(/^--/, "")] = rest[i + 1];
+      for (const k of ["who", "target-dir", "node", "out"]) if (!o[k]) throw new Error(`--${k} is required`);
+      const r = { who: o.who, node: sha256(o.node), clibs: clibs(o["target-dir"]) };
+      fs.writeFileSync(o.out, JSON.stringify(r, null, 1) + "\n");
+      console.log(`${o.who}: node ${r.node}, ${r.clibs.length} C outputs`);
+      return 0;
+    }
+    if (cmd === "judge") {
+      const strict = rest.includes("--strict");
+      const files = rest.filter((x) => x !== "--strict");
+      const r = judge(files.map((f) => JSON.parse(fs.readFileSync(f, "utf8"))), { strict });
+      console.log(render(r));
+      return r.ok ? 0 : 1;
+    }
+    console.error("usage: repro-container.mjs record --who w --target-dir d --node f --out f | judge [--strict] <record.json>...");
+    return 2;
+  } catch (e) {
+    console.error(String(e.message || e));
+    return 2;
+  }
+}
+
+if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) process.exit(main(process.argv.slice(2)));

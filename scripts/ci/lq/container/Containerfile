@@ -1,0 +1,62 @@
+# created: 2026-11-30 | branch: feat/v60-lq-wp08j-build-container | author: Larry Klosowski | status: active
+#
+# LQ-WP08j (lead decision 2026-11-30): the ONE pinned build environment for release node artifacts.
+# Every C/C++ input of the node (blst, OpenSSL from openssl-src, zlib, RocksDB, ...) compiles with
+# the same clang from the same packages on every host, so the compiler is no longer the host's (TOK1B
+# #549: gcc 11.4 on host 1 and gcc 13.3 on host 2 gave different libblst.a bytes). Paths and time
+# come from scripts/build-component.sh's reproducible recipe (SOURCE_DATE_EPOCH, remaps).
+#
+# Pins (change only in a reviewed PR; scripts/ci/lq/repro-container.test.mjs checks each one):
+#   base      ubuntu:24.04, by its multi-arch index digest
+#   packages  snapshot.ubuntu.com at SNAPSHOT (a fixed point in time: the same versions on every build)
+#   compiler  clang-18 / clang++-18, llvm-ar-18, llvm-ranlib-18 (CC, CXX, AR, RANLIB)
+#   rust      rustup-init 1.29.3 (sha256 per arch), toolchain 1.96.0 (release/components.json toolchain.rust)
+FROM docker.io/library/ubuntu:24.04@sha256:562111b88caa79c71391c0c4d3c2114a7d5c35915c20561fd893cb1e07929e6b
+
+ARG SNAPSHOT=20261129T000000Z
+ARG RUSTUP_VERSION=1.29.3
+ARG RUSTUP_SHA256_X86_64=b1c8cb14e30889e7e2999e6b69e62d9e9b9ffc0f4df8180564d306d9680e6c55
+ARG RUSTUP_SHA256_AARCH64=9f608c142e0e38a78957d0661ba1dfaf0b6fb37184cfaa4b9a0aa57af6184282
+ARG RUST_TOOLCHAIN=1.96.0
+
+ENV DEBIAN_FRONTEND=noninteractive TZ=UTC LC_ALL=C.UTF-8 LANG=C.UTF-8
+
+# Every package comes from one snapshot of the archive, so a rebuild of this image installs the
+# same versions. Ubuntu's own ports archive serves arm64; the snapshot covers both. Plain http is
+# deliberate: the base image has no CA bundle yet, and apt checks every index against the archive's
+# signed Release file (the Ubuntu archive keys in the pinned base image) whatever the transport.
+RUN set -eu; \
+    . /etc/os-release; \
+    rm -f /etc/apt/sources.list.d/ubuntu.sources; \
+    case "$(dpkg --print-architecture)" in \
+      amd64) url="http://snapshot.ubuntu.com/ubuntu/${SNAPSHOT}" ;; \
+      arm64) url="http://snapshot.ubuntu.com/ubuntu-ports/${SNAPSHOT}" ;; \
+      *) echo "unsupported architecture" >&2; exit 1 ;; \
+    esac; \
+    printf 'deb [check-valid-until=no] %s %s main universe\ndeb [check-valid-until=no] %s %s-updates main universe\ndeb [check-valid-until=no] %s %s-security main universe\n' \
+      "$url" "$VERSION_CODENAME" "$url" "$VERSION_CODENAME" "$url" "$VERSION_CODENAME" > /etc/apt/sources.list; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends \
+      clang-18 lld-18 llvm-18 libclang-18-dev \
+      make cmake perl pkg-config protobuf-compiler libssl-dev libdbus-1-dev \
+      ca-certificates git curl xz-utils nodejs; \
+    rm -rf /var/lib/apt/lists/*
+
+ENV CC=clang-18 CXX=clang++-18 AR=llvm-ar-18 RANLIB=llvm-ranlib-18 \
+    LIBCLANG_PATH=/usr/lib/llvm-18/lib \
+    RUSTUP_HOME=/opt/rustup CARGO_HOME=/opt/cargo PATH=/opt/cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
+RUN set -eu; \
+    case "$(uname -m)" in \
+      x86_64) t=x86_64-unknown-linux-gnu; sum="$RUSTUP_SHA256_X86_64" ;; \
+      aarch64) t=aarch64-unknown-linux-gnu; sum="$RUSTUP_SHA256_AARCH64" ;; \
+      *) echo "unsupported architecture" >&2; exit 1 ;; \
+    esac; \
+    curl -fsSL -o /tmp/rustup-init "https://static.rust-lang.org/rustup/archive/${RUSTUP_VERSION}/${t}/rustup-init"; \
+    echo "${sum}  /tmp/rustup-init" | sha256sum -c -; \
+    chmod +x /tmp/rustup-init; \
+    /tmp/rustup-init -y --no-modify-path --profile minimal --default-toolchain "${RUST_TOOLCHAIN}"; \
+    rm /tmp/rustup-init; \
+    rustc --version; clang-18 --version | head -n 1
+
+WORKDIR /work
