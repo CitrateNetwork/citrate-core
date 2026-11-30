@@ -62,6 +62,7 @@ function fixture() {
     path.join(bin, "cargo"),
     [
       "#!/bin/sh",
+      `printf '%s\\n' "$*" > "${root}/cargo-args"`,
       'T=""; B=""; P=""',
       'while [ $# -gt 0 ]; do case "$1" in --target) T="$2"; shift ;; --bin) B="$2"; shift ;; -p) P="$2"; shift ;; esac; shift; done',
       '[ -n "$B" ] || B="$P"',
@@ -247,6 +248,39 @@ describe.skipIf(!CAN_RUN)("build-component.sh: build at the pin, install only a 
     expect(env.LC_ALL).toBe("C");
     const tree = fs.realpathSync(path.join(f.root, "cb", `cluster-daemon-${f.revA.slice(0, 12)}`));
     expect(env.RUSTFLAGS.split(" ")).toEqual(expect.arrayContaining([`--remap-path-prefix=${tree}=/build`, `--remap-path-prefix=${fs.realpathSync(f.cargoHome)}=/cargo`]));
+  });
+
+  // LQ's third node cause (2026-11-30): with --target, cargo applies RUSTFLAGS (and so the
+  // --remap-path-prefix flags) to the target only, never to build scripts and proc macros, which
+  // then embed the build root (halo2curves' proc-macro deps). A reproducible build for the host's
+  // own triple therefore runs without --target, so every artifact gets the remaps; a cross build
+  // keeps --target (its host artifacts do not reach the binary's bytes in the measured sidecars).
+  it("a reproducible build for the host triple runs without --target, so build scripts and proc macros get the remaps", () => {
+    const f = fixture();
+    f.cluster.build.reproducible = true;
+    f.save();
+    const r = runScript(f, "build-cluster-daemon.sh", ["--cluster", f.co, "--target", HOST, "--out-dir", f.out, "--print-digest"], { CITRATE_BUILD_HOST_TRIPLE: HOST });
+    expect(r.status, r.stderr).toBe(0);
+    const args = fs.readFileSync(path.join(f.root, "cargo-args"), "utf8");
+    expect(args).not.toMatch(/--target/);
+    expect(args).toMatch(/--locked/);
+    // The binary is found at target/release (no triple dir) and its digest printed.
+    expect(r.stdout.trim().split("\n").pop()).toMatch(new RegExp(`^cluster-daemon ${HOST} [0-9a-f]{64} .*/target/release/cluster-daemon$`));
+  });
+
+  it("a reproducible cross build, and any non-reproducible build, keep --target", () => {
+    const f = fixture();
+    f.cluster.build.reproducible = true;
+    f.save();
+    const cross = runScript(f, "build-cluster-daemon.sh", ["--cluster", f.co, "--target", HOST, "--out-dir", f.out, "--print-digest"], { CITRATE_BUILD_HOST_TRIPLE: "riscv64gc-unknown-linux-gnu" });
+    expect(cross.status, cross.stderr).toBe(0);
+    expect(fs.readFileSync(path.join(f.root, "cargo-args"), "utf8")).toMatch(new RegExp(`--target ${HOST}`));
+    const g = fixture();
+    g.cluster.build.reproducible = false;
+    g.save();
+    const plain = runScript(g, "build-cluster-daemon.sh", ["--cluster", g.co, "--target", HOST, "--out-dir", g.out, "--print-digest"], { CITRATE_BUILD_HOST_TRIPLE: HOST });
+    expect(plain.status, plain.stderr).toBe(0);
+    expect(fs.readFileSync(path.join(g.root, "cargo-args"), "utf8")).toMatch(new RegExp(`--target ${HOST}`));
   });
 
   it("a reproducible build ignores rustflags from the caller's environment", () => {
