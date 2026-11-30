@@ -18,6 +18,11 @@
 //!   generated for the link, and `sub` and `handle` are non-empty and bounded.
 //!
 //! A callback that carries a bare `handle` or `sub` is refused whatever else it holds.
+//!
+//! Part 2 of the WP wires this into `social.rs` (`do_link` gains the LinkedIn relay branch and the
+//! loopback capture of `state` and `assertion`); until then only the tests call it, hence the
+//! dead-code allowance (the same one `agent_runtime_ipc.rs` carries).
+#![cfg_attr(not(test), allow(dead_code))]
 
 use base64::Engine as _;
 use jsonwebtoken::{Algorithm, DecodingKey, Validation};
