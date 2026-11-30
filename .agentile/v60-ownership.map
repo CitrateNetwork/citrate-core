@@ -619,6 +619,8 @@ l0 scripts/ci/remote-check.sh
 l0 scripts/ci/linux-native-acceptance.sh
 l0 scripts/cx-ownership-check.sh
 l0 scripts/cx-copy-lint.sh
+l0 scripts/cx-copy-lint.test.mjs
+l0 scripts/cx-copy-strings.mjs
 l0 scripts/gen-codeowners.mjs
 l0 scripts/codeowners.test.mjs
 l0 .agentile/v60-ownership.map
