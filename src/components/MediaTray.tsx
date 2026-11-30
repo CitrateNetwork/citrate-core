@@ -7,7 +7,7 @@
 // could not be kept is still a chip with the reason. Nothing is sent from here: the composer takes
 // the chips with `take()` when it sends.
 //
-// Data source (Rule 7): the OS file picker (`@tauri-apps/plugin-dialog`), the webview drag-drop
+// Data source (Rule 7): the OS file picker (opened from Rust, `media_pick`), the webview drag-drop
 // event (`@tauri-apps/api/webview`, real file paths) and the clipboard's files; every chip's blob
 // id, sha256 and size come from the sealed store (`bridge.conversations.mediaPut`,
 // `media_intake_put`). Removing a chip before the send deletes its blob (`media_intake_delete`).
@@ -50,10 +50,9 @@ const desktopDeps: MediaIntakeDeps = {
   del: (blobId) => bridge.conversations.mediaDelete(blobId),
   async pick() {
     if (bridge.mode !== "tauri") return [];
-    const { open } = await import("@tauri-apps/plugin-dialog");
-    const picked = await open({ multiple: true, directory: false });
-    if (picked === null) return [];
-    return Array.isArray(picked) ? picked : [picked];
+    // L4-WP18e: Rust opens the picker and records the chosen paths; media_intake_put reads only a
+    // path recorded that way (or from a window drop), so the webview never builds one itself.
+    return bridge.conversations.mediaPick();
   },
   async subscribeDrop(fn) {
     // The browser preview has no desktop drag-drop (and a DOM drop carries no path).

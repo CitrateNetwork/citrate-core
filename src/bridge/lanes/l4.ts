@@ -68,4 +68,7 @@ export interface ConversationsDomain {
   mediaGet(blobId: string): Promise<Uint8Array>;
   /** L4-WP18. `media_intake_delete`: remove one blob (the member removed the chip, or its thread went). */
   mediaDelete(blobId: string): Promise<void>;
+  /** L4-WP18e. `media_pick`: the OS file picker opened from Rust (#1355); the chosen paths, none when
+   *  cancelled. Only paths Rust recorded this way (or from a window drop) may be passed to mediaPut. */
+  mediaPick(): Promise<string[]>;
 }
