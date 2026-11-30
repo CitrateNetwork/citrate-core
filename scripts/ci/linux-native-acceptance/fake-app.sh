@@ -15,7 +15,8 @@
 #   dup-no-restart  starts a second citrate sidecar and restarts none: killing one citrate
 #                 leaves the other running, which must not count as a restart
 #   node-never    like good, but never starts the citrate sidecar (#772: "never spawned")
-#   node-exits    like good, but its citrate sidecar exits after 3 s and is not restarted;
+#   node-exits    like good, but its citrate sidecar runs alone for 3 s, exits, and is not
+#                 restarted (ipfs and mem-mcp start after it is gone);
 #                 it writes a line to the app's sidecar log first (#772: "exited early"), as the
 #                 real supervisor logs to <XDG_DATA_HOME>/ai.citrate.core/logs/sidecars/citrate.log
 set -u
@@ -68,7 +69,13 @@ stop_all() {
 
 [ "$MODE" = no-sweep ] || sweep
 trap stop_all TERM INT
-for s in "${SIDECARS[@]}"; do spawn "$s"; done
+if [ "$MODE" = node-exits ]; then
+  # citrate first, alone for its 3 s, and the others only after it has exited: the harness's 1 s
+  # ticks then see citrate while the required set is incomplete, and never see all three together.
+  spawn citrate; sleep 4; spawn ipfs; spawn mem-mcp
+else
+  for s in "${SIDECARS[@]}"; do spawn "$s"; done
+fi
 if [ "$MODE" = dup-no-restart ]; then
   "$BIN/citrate" 100000 </dev/null >/dev/null 2>&1 &
   EXTRA=$!
