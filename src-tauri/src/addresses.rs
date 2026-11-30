@@ -435,6 +435,28 @@ mod tests {
         assert_eq!(membership_stake_vault(), embedded);
     }
 
+    /// TOK1B block 0 (lead decision 2026-11-30, owner-delegated): IPFSIncentives deploys later by
+    /// governance, so a book without IPFSIncentivesV3 must load, and the accessor reports it absent,
+    /// never a zero or guessed address (L0-WP10t).
+    #[test]
+    fn a_book_without_ipfs_incentives_v3_loads_and_reports_it_absent() {
+        let a = |n: u8| format!("0x{}", format!("{n:02X}").repeat(20));
+        let json = serde_json::json!({
+            "chainId": 40204,
+            "genesisHash": format!("0x{}", "cd".repeat(32)),
+            "addresses": {
+                "CitrateMemberSBT": a(0x11), "MembershipStakeVault": a(0xAA),
+                "ValidatorRegistry": a(0x22), "CitrateWalletFactory": a(0x33),
+                "ContributionAccounting": a(0x55),
+            }
+        })
+        .to_string();
+        set_thread_test_book(&json).expect("a book without IPFSIncentivesV3 parses");
+        assert_eq!(ipfs_incentives_v3(), None);
+        clear_thread_test_book();
+        assert!(ipfs_incentives_v3().is_some_and(is_address), "the embedded book pins it");
+    }
+
     /// The book is GENERATED. If someone hand-edits it, the marker goes away and
     /// the next `sync-addresses.py` run silently overwrites their change — so fail
     /// here instead, while the edit is still in front of them.

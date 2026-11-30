@@ -266,3 +266,19 @@ describe("group-round pins (#653)", () => {
     );
   });
 });
+
+// L0-WP10t (lead decision 2026-11-30, owner-delegated): the TOK1B block 0 leaves out
+// IPFSIncentives (it deploys later by governance), so its address book has no IPFSIncentivesV3.
+// The app book must still generate, without the pin (the app then says "not available on this
+// network"), never with a guessed address.
+describe("contracts that are not in block 0", () => {
+  it("a book without IPFSIncentivesV3 generates and leaves the pin out", async () => {
+    const { IPFSIncentivesV3: _gone, ...rest } = REQUIRED;
+    writeBook(book({ ...rest, ...HUP }));
+    const r = await sync("--rpc", rpcUrl);
+    expect(r.code, r.stderr).toBe(0);
+    const out = JSON.parse(fs.readFileSync(outPath, "utf8"));
+    expect(out.addresses).not.toHaveProperty("IPFSIncentivesV3");
+    expect(out.addresses.ContributionAccounting).toBe(REQUIRED.ContributionAccounting);
+  });
+});
