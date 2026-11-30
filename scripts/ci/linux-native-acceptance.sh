@@ -43,8 +43,9 @@
 #   scripts/ci/linux-native-acceptance.sh --update-e2e DIR [--log-dir DIR] [--work DIR]
 #        the update-e2e scenario on the AppImages update-e2e-build.sh wrote to DIR
 #   scripts/ci/linux-native-acceptance.sh --self-test [--log-dir DIR]
-#        run the scenarios against a stand-in app in five modes (one good, four broken) and
-#        require PASS for the good one and the matching FAIL for each broken one
+#        run the scenarios against a stand-in app in seven modes (one good, six broken) and
+#        require PASS for the good one and the matching FAIL (and, for the two node modes, the
+#        named cause) for each broken one
 # Env:
 #   K1L_LAUNCH_TIMEOUT   seconds for the required sidecars to come up (default 180)
 #   K1L_SETTLE_SECS      seconds to wait after that before recording the sidecar set (default 15)
@@ -321,7 +322,9 @@ self_test() { # work logdir
     fails=$((fails + 1))
   fi
   # mode → the scenario that must fail ("" = everything passes)
-  for spec in "good:" "leak-on-quit:quit" "no-restart:restart" "no-sweep:reap" "dup-no-restart:restart"; do
+  # node-never / node-exits (#772): the launch fails, and the summary must name the cause.
+  for spec in "good:" "leak-on-quit:quit" "no-restart:restart" "no-sweep:reap" "dup-no-restart:restart" \
+    "node-never:launch update" "node-exits:launch update"; do
     mode="${spec%%:*}"; want="${spec#*:}"
     run="$(mktemp -d "$work/run.XXXXXX")" || return 2
     mkdir -p "$run/src"
@@ -338,6 +341,11 @@ self_test() { # work logdir
     else
       [ "$rc" -eq 1 ] && [ "$got" = "$want" ] && verdict=ok
     fi
+    case "$mode" in
+      node-never) grep -q "citrate was never spawned" "$run/logs/summary.txt" 2>/dev/null || verdict=WRONG ;;
+      node-exits) { grep -q "citrate started (pid [0-9]*) and exited" "$run/logs/summary.txt" &&
+        grep -q "app log sidecars/citrate.log: fake-app: citrate exited with status 3" "$run/logs/summary.txt"; } 2>/dev/null || verdict=WRONG ;;
+    esac
     echo "self-test $mode: expect ${want:-all pass}, got rc=$rc failing=[${got}] -> $verdict" | tee -a "$logdir/self-test.txt"
     [ "$verdict" = ok ] || fails=$((fails + 1))
     cleanup_run "$run" "$work" >/dev/null
