@@ -579,7 +579,8 @@ Policy and runbook: `docs/COMPONENT_UPDATER.md`.
 - `ComponentSwap.tla`: the model.
 - `ComponentSwap.cfg`: three versions, one of them tampered, sequences 1..3.
 - `ComponentSwap_Wide.cfg`: four versions (three good), sequences 1..4, so pruning is reachable.
-- `ComponentSwap_mutants.py`: breaks one guard per mutant and expects TLC to find a violation.
+- `ComponentSwap_MutM01.cfg` to `_MutM09.cfg` (base `ComponentSwap_Wide`): breaks one guard per
+  mutant and expects TLC to find a violation (LQ-WP09; it was `ComponentSwap_mutants.py`).
 
 ## Invariants and the code they mirror
 

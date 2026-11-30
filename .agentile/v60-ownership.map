@@ -493,7 +493,7 @@ l8 src-tauri/src/fl_*.rs
 l8 src-tauri/src/training*.rs
 l8 src-tauri/fl-collect/**
 l8 src-tauri/formal/FlRoundGate.tla
-l8 src-tauri/formal/FlTogether.tla
+l8 src-tauri/formal/FlTogether*
 l8 docs/fl/**
 
 # --- L9 Crypto and PQC (L9 section 2; core paths only). ---
@@ -637,6 +637,8 @@ l0 scripts/gen-codeowners.mjs
 l0 scripts/codeowners.test.mjs
 l0 .agentile/v60-ownership.map
 l0 .agentile/v60/unfinished.json
+l0 scripts/unfinished-registry.mjs
+l0 scripts/unfinished.tripwire.test.mjs
 l0 ci/characterization.json
 l0 .github/CODEOWNERS
 l0 .github/workflows/ci.yml
