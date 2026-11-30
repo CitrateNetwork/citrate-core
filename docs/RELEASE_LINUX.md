@@ -110,12 +110,23 @@ grep -E "  $A\$" src-tauri/runtime-deps.sha256 | (cd /tmp/rd && shasum -a 256 -c
 install -m 755 "/tmp/rd/$A" src-tauri/binaries/hermes-x86_64-unknown-linux-gnu
 ```
 
+**cluster-daemon 2fb60c90 (L0-WP18c) is staged the same way.** Its x86_64 pin was built on the
+same GitHub-hosted ubuntu-22.04 image (sidecar-pins.yml run 46392696337), so it embeds that runner's
+build root too:
+
+```bash
+A=cluster-daemon-x86_64-unknown-linux-gnu-2fb60c906302
+gh release download runtime-deps --repo CitrateNetwork/citrate-core --pattern "$A" --dir /tmp/rd
+grep -E "  $A\$" src-tauri/runtime-deps.sha256 | (cd /tmp/rd && shasum -a 256 -c --strict)
+install -m 755 "/tmp/rd/$A" src-tauri/binaries/cluster-daemon-x86_64-unknown-linux-gnu
+```
+
 ```bash
 cd citrate-core
 TRIPLE=x86_64-unknown-linux-gnu
 scripts/build-sidecar.sh        --target "$TRIPLE"   # citrate node (gated; --chain to override dir)
 scripts/build-comms-daemon.sh   --target "$TRIPLE"   # comms-member-daemon (--comms to override)
-scripts/build-cluster-daemon.sh --target "$TRIPLE"   # cluster-daemon      (--cluster to override)
+# cluster-daemon: staged from runtime-deps (the exception above), not built here
 # hermes/agent-sidecar: staged from runtime-deps (the exception above), not built here
 scripts/build-component.sh node-agent --target "$TRIPLE"
 scripts/build-component.sh mem-mcp    --target "$TRIPLE"   # --features rocksdb,transformer (from the manifest)
