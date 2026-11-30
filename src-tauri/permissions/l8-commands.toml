@@ -57,4 +57,5 @@ commands.allow = [
   "fl_collect_plan_decide",
   "fl_collect_run",
   "fl_power_status",
+  "fl_together_rounds",
 ]
