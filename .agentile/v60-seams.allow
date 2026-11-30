@@ -305,3 +305,19 @@ l0-wp10s src-tauri/src/fleet_pairing_tests.rs
 l0-wp10s src-tauri/src/fleet_tests.rs
 l0-wp10s src-tauri/src/net/pq_pair.rs
 l0-wp10s src-tauri/src/net/pq_pair_tests.rs
+
+# TOK1B I3-9 (#1512, branch with no lane; TOK1B-ZK-CORE lent by the 0.6.0 first lead): the first-party
+# crate crates/citrate-zk-membership (membership proof verifier + pinned Semaphore artifacts) and its
+# Cargo.lock package entry (no new third-party package). crates/** and Cargo.lock fall to L0.
+pr-1512 Cargo.lock
+pr-1512 crates/citrate-zk-membership/Cargo.toml
+pr-1512 crates/citrate-zk-membership/artifacts/semaphore-4.14.5/verification-keys.json
+pr-1512 crates/citrate-zk-membership/src/artifact.rs
+pr-1512 crates/citrate-zk-membership/src/field.rs
+pr-1512 crates/citrate-zk-membership/src/lib.rs
+pr-1512 crates/citrate-zk-membership/src/pins.rs
+pr-1512 crates/citrate-zk-membership/src/verify.rs
+pr-1512 crates/citrate-zk-membership/src/vk.rs
+pr-1512 crates/citrate-zk-membership/tests/artifact_pin_tests.rs
+pr-1512 crates/citrate-zk-membership/tests/fixtures/chain525_semaphore_fixtures.json
+pr-1512 crates/citrate-zk-membership/tests/verify_vectors_tests.rs
