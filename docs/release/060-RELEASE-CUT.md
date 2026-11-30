@@ -2,7 +2,7 @@
 created: 2026-11-30
 branch: feat/v60-l0-wp24-release-cut-draft
 author: Larry Klosowski
-status: draft (L0-WP24; owner decisions open, see the last section; nothing here is a go)
+status: draft (L0-WP24; four lead decisions recorded 2026-11-30T10:06Z under owner-delegated authority, for the owner to confirm; nothing here is a go)
 ---
 
 # 0.6.0 release cut and forced update (draft)
@@ -88,12 +88,32 @@ From the L0-WP24 spec, red tests first:
 - `release_requires_rollback_copy`: `--publish` refuses unless the saved rollback copy exists.
 - `release_refuses_when_ratchets_report_not_ok`: reads the L0-WP11 ratchet report.
 
-## Owner decisions (open)
+## Decisions for the owner to confirm
 
-1. Is the forced update tied to the switch as above (`[critical]` plus `--policy-min 0.6.0` at the
-   switch)? 060-ROLLBACK's open question 4 proposed 72 h on the feed; this page proposes the switch
-   itself, because of the reroll.
-2. The canary machines, the OS mix and the soak length (060-READINESS asks too; 48 h proposed there).
-3. Is Windows in the first feed (L0-WP23; owner open item 2)?
-4. Who runs the switch-day order: the release Mac lead for steps 7 to 9, and the TOK1B lead for the
-   genesis and the network profile?
+The four questions this draft asked were decided by the Claude lead on 2026-11-30T10:06Z under the
+owner's delegated overnight authority (LOG.md, "LEAD DECISIONS (OWNER-DELEGATED)"). They stand
+until the owner confirms or overrules them; the owner's answer replaces the line, and this page
+then drops "draft".
+
+1. **Forced update at the switch.** The forced update is tied to the network switch: 0.6.0 ships
+   with `[critical]` in the notes plus a signed `--policy-min 0.6.0`, both published at the switch,
+   not 72 h later (060-ROLLBACK open question 4 proposed 72 h for an r1007 release). Reason: the
+   reroll makes a 0.5.x client useless after the switch anyway. Steps 7 and 9 and "Forced update for
+   the switch" above already follow this. LQ aligns 060-ROLLBACK.
+   Owner: [ ] confirm  [ ] overrule: ______
+2. **Canary.** The owner's three devices plus both build hosts (`citrate-core-linux-build`,
+   `citrate-core-linux-build-2`) running as headless nodes, soaked 48 h on a REHEARSAL network built
+   from the final TOK1B genesis with test keys, not on r1007. This replaces the r1007 node check in
+   point 1 of "What is different": the canary's block-hash check reads the rehearsal network's RPC
+   and block 0. LQ aligns 060-READINESS.
+   Owner: [ ] confirm  [ ] overrule: ______
+3. **Windows in the first feed** only if the Authenticode certificate exists (REL-5, core #49).
+   Otherwise Windows ships as unsigned QA builds outside the feed and is recorded in the release
+   notes as deferred; the L0-WP23 feed entry stays off until then.
+   Owner: [ ] confirm  [ ] overrule: ______
+4. **Who runs switch day.** The owner executes every key, signing and broadcast step (the signed
+   cut on the release Mac, the `--policy-min` signature, the publish, the genesis ceremony). The
+   Claude release lead runs cut steps 7 to 9 up to each owner step: pins, the version PR, the
+   rollback copy and the feed preparation. The TOK1B lead runs the genesis and the `tok1b` network
+   profile. Each step is recorded in the reroll-day runbook as it happens.
+   Owner: [ ] confirm  [ ] overrule: ______
