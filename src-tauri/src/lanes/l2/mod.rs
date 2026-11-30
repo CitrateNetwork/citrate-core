@@ -8,3 +8,8 @@ pub(crate) mod hooks;
 
 /// The HIC policy engine (L2-WP03).
 pub(crate) mod hic;
+
+/// The compile and gate steps as agent tools (L2-WP14).
+pub(crate) mod node_mcp_tools_deploy;
+#[cfg(test)]
+mod node_mcp_tools_deploy_tests;
