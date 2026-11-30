@@ -45,8 +45,17 @@ const READY_POLL: Duration = Duration::from_millis(150);
 /// How long anvil gets to write its state after SIGTERM.
 pub const STOP_GRACE: Duration = Duration::from_secs(4);
 /// The only environment anvil gets (review R1 on #1423): nothing of the app's own, so no token or
-/// key variable reaches it. HOME and TMPDIR only, when set.
-pub const ANVIL_ENV: &[&str] = &["HOME", "TMPDIR"];
+/// key variable reaches it. The OS's home and temp folder variables only, when set
+/// ([`ANVIL_ENV_UNIX`], [`ANVIL_ENV_WINDOWS`]).
+#[cfg(not(windows))]
+pub const ANVIL_ENV: &[&str] = ANVIL_ENV_UNIX;
+#[cfg(windows)]
+pub const ANVIL_ENV: &[&str] = ANVIL_ENV_WINDOWS;
+/// Unix: HOME and TMPDIR.
+pub const ANVIL_ENV_UNIX: &[&str] = &["HOME", "TMPDIR"];
+/// Windows (review J2 on #1441): a child with no `SystemRoot` cannot start Winsock, so anvil could
+/// not bind its RPC; TEMP, TMP and USERPROFILE are Windows' names for the folders anvil uses.
+pub const ANVIL_ENV_WINDOWS: &[&str] = &["SystemRoot", "TEMP", "TMP", "USERPROFILE"];
 
 /// anvil's arguments. Only loopback, only 31337, no fork.
 pub fn anvil_args(port: u16, state_file: &Path) -> Vec<OsString> {
