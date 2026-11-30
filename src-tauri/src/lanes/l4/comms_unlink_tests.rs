@@ -180,3 +180,36 @@ fn erase_removes_the_unlink_files_too() {
     store.erase().unwrap();
     assert!(!dir.join(UNLINKED_FILE).exists() && !dir.join(OWN_UNLINK_FILE).exists());
 }
+
+// Review note N1 on WP08c (citrate-security#213): an approval that finishes after sign-out keeps
+// nothing. Sign-out clears the open requests and deletes the files under one lock; an approve
+// re-takes its request under that lock after signing and stores only if it is still open.
+#[test]
+fn sign_out_closes_open_requests_under_the_files_lock() {
+    let ceremony = crate::ceremony::SignatureCeremony::new();
+    let pending = PendingLinks::default();
+    let store = LinkStore::new(tmp("signout"));
+    let (_, comms) = key(2);
+    let (_, wallet) = key(1);
+    let a = request_link(&ceremony, &pending, &wallet, &comms, NOW).unwrap();
+    let b = request_unlink(&ceremony, &pending, &wallet, &comms, NOW).unwrap();
+    assert!(pending.take(&a.id), "an open request is taken once");
+    assert!(!pending.take(&a.id));
+    store.erase_signed_out(&pending).unwrap();
+    assert!(!pending.take(&b.id), "sign-out closed it: a late approve stores nothing");
+    assert_eq!(pending.statement(&b.id), None);
+}
+
+#[test]
+fn an_approval_whose_request_was_closed_keeps_nothing() {
+    let (v, _d) = vault();
+    let ceremony = crate::ceremony::SignatureCeremony::new();
+    let pending = PendingLinks::default();
+    let store = LinkStore::new(tmp("late"));
+    let (_, comms) = key(2);
+    let wallet = crate::wallet::address(&v).unwrap().address;
+    let view = request_link(&ceremony, &pending, &wallet, &comms, NOW).unwrap();
+    store.erase_signed_out(&pending).unwrap();
+    assert!(approve_link(&ceremony, &v, &pending, &store, &view.id, false).is_err());
+    assert_eq!(store.own(), Ok(None));
+}
