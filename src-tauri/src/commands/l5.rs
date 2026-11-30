@@ -36,6 +36,8 @@ macro_rules! v60_commands_l5 {
             media::media_gallery,
             media::media_read,
             media::media_save_copy,
+            // L5-WP08: an image for the chat (the image_generate agent tool), over the routes above.
+            lanes::l5::media_chat::media_generate_for_chat,
             // model — BC-3.1 local Gemma download + verify. model_status is the
             // honest file-derived state (Ready ONLY after a real SHA-256 verify —
             // never mere presence, Rule 1); model_download is STREAMED + resumable

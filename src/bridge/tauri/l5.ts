@@ -2,8 +2,12 @@
 // L5 adds here invokes one registered L5 command (src-tauri/src/commands/l5.rs) through
 // `./invoke`.
 import type { RepoInspection } from "../domains/modelsCatalog";
-import type { DownloadPreflight, LicenseAcceptance, MediaDomain } from "../lanes/l5";
+import type { ChatImageResult, DownloadPreflight, LicenseAcceptance, MediaDomain, MediaImageOptions } from "../lanes/l5";
 import { invoke } from "./invoke";
+
+/** L5-WP08: the same deadline as `media_generate_image` in ./invoke (the local image server is
+ *  bounded at 600 s in Rust), so core's own error arrives first. */
+const IMAGE_FOR_CHAT_TIMEOUT_MS = 630_000;
 
 export const tauriMedia: MediaDomain = {
   inspectRepo(repo, revision) {
@@ -14,5 +18,22 @@ export const tauriMedia: MediaDomain = {
   },
   acceptLicense(repo, commit, licenseKey, sheetId) {
     return invoke<LicenseAcceptance>("model_license_accept", { repo, commit, licenseKey, sheetId });
+  },
+  imageOptions() {
+    return invoke<MediaImageOptions>("media_options");
+  },
+  imageConsent(providerId, prompt) {
+    return invoke<{ consentId: string }>("media_consent_prepare", { providerId, prompt });
+  },
+  generateForChat(req) {
+    return invoke<ChatImageResult>("media_generate_for_chat", {
+      prompt: req.prompt,
+      size: req.size ?? null,
+      route: req.route,
+      grantId: req.grantId ?? null,
+      consentId: req.consentId ?? null,
+      conversationId: null,
+      messageId: null,
+    }, IMAGE_FOR_CHAT_TIMEOUT_MS);
   },
 };

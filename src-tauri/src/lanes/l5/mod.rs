@@ -30,3 +30,8 @@ mod model_license_tests;
 pub(crate) mod model_companion;
 #[cfg(test)]
 mod model_companion_tests;
+
+// L5-WP08: an image made for the chat (the image_generate tool body) over the media routes.
+pub(crate) mod media_chat;
+#[cfg(test)]
+mod media_chat_tests;

@@ -17,5 +17,15 @@ export function simMedia(_host: SimHost): MediaDomain {
     async acceptLicense() {
       throw new Unavailable("media", "acceptLicense", "accepting a model licence needs the desktop app");
     },
+    async imageOptions() {
+      // No image backend in the web preview: an honest refusal, never an invented route.
+      throw new Unavailable("media", "imageOptions", "image generation needs the desktop app");
+    },
+    async imageConsent() {
+      throw new Unavailable("media", "imageConsent", "image generation needs the desktop app");
+    },
+    async generateForChat() {
+      throw new Unavailable("media", "generateForChat", "image generation needs the desktop app");
+    },
   };
 }
