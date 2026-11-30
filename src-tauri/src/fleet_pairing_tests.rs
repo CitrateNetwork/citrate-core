@@ -702,3 +702,45 @@ fn the_ledger_says_whether_a_link_is_open_without_the_key() {
     std::fs::write(&ledger, b"not json").unwrap();
     assert!(!ledger_has_open_link(&ledger, NOW));
 }
+
+// ---- L7-WP12: transcript signature and retiring a link sent in the clear -----------------------
+
+#[test]
+fn a_transcript_signature_verifies_only_for_that_key_and_transcript() {
+    let iss = issuer();
+    let t = [3u8; 32];
+    let sig = iss.sign_transcript(&t);
+    assert!(verify_transcript(&iss.public_hex(), &sig, &t));
+    assert!(!verify_transcript(&iss.public_hex(), &sig, &[4u8; 32]));
+    let other = PairIssuer::from_seed([8u8; 32]);
+    assert!(!verify_transcript(&other.public_hex(), &sig, &t));
+    assert!(!verify_transcript(&iss.public_hex(), &sig[..63], &t));
+    assert!(!verify_transcript("zz", &sig, &t));
+}
+
+#[test]
+fn transcript_and_reply_signatures_are_domain_separated() {
+    let iss = issuer();
+    let t = [3u8; 32];
+    // A reply proof over the same 32 bytes is not a transcript signature, and the other way.
+    let reply_sig = hex::decode(iss.sign_reply(&t)).unwrap();
+    assert!(!verify_transcript(&iss.public_hex(), &reply_sig, &t));
+    let t_sig = hex::encode(iss.sign_transcript(&t));
+    assert!(!verify_reply(&iss.public_hex(), &t_sig, &t));
+}
+
+#[test]
+fn a_link_sent_in_the_clear_is_retired_once_and_only_if_ours() {
+    let mut iss = issuer();
+    let (_c, link) = issue(&mut iss);
+    let mut other = PairIssuer::from_seed([8u8; 32]);
+    let (_c2, foreign) = issue(&mut other);
+    assert!(!iss.retire(&foreign, NOW), "another issuer's link changes nothing");
+    assert!(!iss.retire("citrate://pair?junk", NOW));
+    assert_eq!(iss.outstanding(NOW), 1);
+    assert!(iss.retire(&link, NOW));
+    assert_eq!(iss.outstanding(NOW), 0);
+    assert!(!iss.retire(&link, NOW), "already closed");
+    assert_eq!(iss.redeem(&link, NOW), Err(PairError::AlreadyUsed));
+    assert!(!PairError::UpdateRequired.message().is_empty());
+}

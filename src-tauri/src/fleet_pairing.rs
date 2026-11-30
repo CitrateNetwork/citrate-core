@@ -107,6 +107,9 @@ pub enum PairError {
     SameDevice,
     /// L7-WP02: the issuer could not record the redeem, so it refused it (the link stays open).
     Unavailable,
+    /// L7-WP12: the other machine speaks the v1 protocol (pairing in the clear); a 0.6 machine
+    /// pairs only inside the post-quantum hybrid session.
+    UpdateRequired,
 }
 
 impl PairError {
@@ -129,6 +132,9 @@ impl PairError {
             }
             PairError::Unavailable => {
                 "The other machine could not save its pairing state; try again in a moment."
+            }
+            PairError::UpdateRequired => {
+                "The other machine runs an older Citrate Core. Update Citrate Core on both machines, then make a new link."
             }
         }
     }
@@ -308,6 +314,35 @@ pub fn verify_reply(issuer_pub_hex: &str, proof_hex: &str, bytes: &[u8]) -> bool
     };
     VerifyingKey::from_bytes(&pub_bytes)
         .map(|k| k.verify_strict(bytes, &Signature::from_bytes(&sig)).is_ok())
+        .unwrap_or(false)
+}
+
+/// Domain separation for the L7-WP12 transcript signature (distinct from the link and reply).
+const TRANSCRIPT_SIG_DOMAIN: &[u8] = b"citrate/fleet-pair-transcript/v2\0";
+
+fn transcript_signing_bytes(t: &[u8; 32]) -> Vec<u8> {
+    let mut v = TRANSCRIPT_SIG_DOMAIN.to_vec();
+    v.extend_from_slice(t);
+    v
+}
+
+/// L7-WP12: the joiner's check that the pairing session's transcript was signed by the link's
+/// pairing key (see `net::pq_pair`).
+pub fn verify_transcript(issuer_pub_hex: &str, sig: &[u8], t: &[u8; 32]) -> bool {
+    let Some(pub_bytes) = hex::decode(issuer_pub_hex)
+        .ok()
+        .and_then(|b| <[u8; 32]>::try_from(b).ok())
+    else {
+        return false;
+    };
+    let Ok(sig) = <[u8; 64]>::try_from(sig) else {
+        return false;
+    };
+    VerifyingKey::from_bytes(&pub_bytes)
+        .map(|k| {
+            k.verify_strict(&transcript_signing_bytes(t), &Signature::from_bytes(&sig))
+                .is_ok()
+        })
         .unwrap_or(false)
 }
 
@@ -601,6 +636,41 @@ impl PairIssuer {
     /// Sign the join reply for a redeemed token (see [`reply_bytes`]), hex.
     pub fn sign_reply(&self, bytes: &[u8]) -> String {
         hex::encode(self.key.sign(bytes).to_bytes())
+    }
+
+    /// L7-WP12: sign a pairing session transcript (see `net::pq_pair`).
+    pub fn sign_transcript(&self, t: &[u8; 32]) -> [u8; 64] {
+        self.key.sign(&transcript_signing_bytes(t)).to_bytes()
+    }
+
+    /// L7-WP12: a link of this issuer was sent in the clear (a v1 join request), so anyone on the
+    /// path may hold it: close it. Only a link signed by this key and still outstanding is
+    /// retired; anything else changes nothing. Returns whether a link was retired.
+    pub fn retire(&mut self, link: &str, now: u64) -> bool {
+        let Ok((json, claim, sig)) = decode_link(link) else {
+            return false;
+        };
+        if verify_sig(&self.key.verifying_key(), &json, &sig).is_err() {
+            return false;
+        }
+        let Some(exp) = self.outstanding.get(&claim.nonce).copied() else {
+            return false;
+        };
+        let mut outstanding = self.outstanding.clone();
+        let mut used = self.used.clone();
+        outstanding.remove(&claim.nonce);
+        used.insert(claim.nonce.clone(), exp);
+        outstanding.retain(|_, e| *e > now);
+        used.retain(|_, e| *e > now);
+        cap_used(&mut used);
+        if let Some(p) = &self.ledger {
+            // Best effort: if the ledger cannot be written the link is retired until this app
+            // restarts (it expires within PAIR_TTL_SECS in any case).
+            let _ = write_ledger(p, &outstanding, &used);
+        }
+        self.outstanding = outstanding;
+        self.used = used;
+        true
     }
 
     /// **Authoritative redeem on the issuer:** the link must be signed by THIS issuer's key,
