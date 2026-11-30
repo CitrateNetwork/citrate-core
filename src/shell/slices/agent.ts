@@ -13,7 +13,7 @@
 import { createSlice } from "./createSlice";
 import { bridge } from "../../bridge";
 import { confirmRunning, withHermesStart } from "./hermesRunning";
-import { setHermesIntent } from "./agentRuntime";
+import { setHermesIntent } from "./agentRuntimeIntent";
 import type { AgentSkill, AgentApproval, AgentHarnessStatus, RegistrySkill } from "../../bridge/domains";
 
 export type RuntimeId = "hermes" | "openclaw" | "grok";

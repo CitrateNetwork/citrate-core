@@ -13,7 +13,7 @@ import {
   setHermesIntent,
   whenHermesStartsSettle,
   type AutostartDeps,
-} from "./agentRuntime";
+} from "./agentRuntimeIntent";
 
 afterEach(() => vi.restoreAllMocks());
 beforeEach(() => {
