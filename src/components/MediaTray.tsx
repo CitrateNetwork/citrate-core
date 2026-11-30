@@ -38,7 +38,7 @@ export interface MediaIntakeDeps {
 function reasonOf(e: unknown): unknown {
   if (isUnavailable(e)) {
     const m = (e as Error).message;
-    const sep = " \u2014 "; // Unavailable's "... unavailable in this build <sep> <detail>"
+    const sep = ": "; // Unavailable's "... unavailable in this build <sep> <detail>"
     const i = m.indexOf(sep);
     return new Error(i >= 0 ? m.slice(i + sep.length) : m);
   }
