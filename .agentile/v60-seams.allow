@@ -305,3 +305,13 @@ l0-wp10s src-tauri/src/fleet_pairing_tests.rs
 l0-wp10s src-tauri/src/fleet_tests.rs
 l0-wp10s src-tauri/src/net/pq_pair.rs
 l0-wp10s src-tauri/src/net/pq_pair_tests.rs
+
+# L0-WP08d: L0 carry of L7-WP08b #1213 @693f1036 (L7 carry 2, coordinator relay run 6). Its U26 row in
+# .agentile/v60/unfinished.json (L0's registry) must land with the shipped string it covers
+# ("Citrate-managed network (not available yet)" in ConnectChoice.tsx), so the whole PR comes through
+# L0; L7's commits are unchanged (J2 APPROVE on #1213).
+l0-wp08d src/bridge/lanes/l7.ts
+l0-wp08d src/bridge/sim/l7.ts
+l0-wp08d src/bridge/tauri/l7.ts
+l0-wp08d src/net/ConnectChoice.tsx
+l0-wp08d src/net/connectChoice.test.tsx
