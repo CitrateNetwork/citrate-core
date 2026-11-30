@@ -272,3 +272,9 @@ l0-wp10s src-tauri/src/fleet_pairing_tests.rs
 l0-wp10s src-tauri/src/fleet_tests.rs
 l0-wp10s src-tauri/src/net/pq_pair.rs
 l0-wp10s src-tauri/src/net/pq_pair_tests.rs
+
+# L0-WP10q: citrate-pqc 2091bc9a -> 247d563e (pqc#12: ChannelBinding::auth, a LinkAuth, is required).
+# The pairing binding names LinkAuth::OuterChannel, whose key schedule is the 2091bc9a one byte for byte,
+# so the bump changes no key; L7-WP12b then moves it to LinkAuth::PairingSecret (L7's change).
+l0-wp10q src-tauri/src/net/pq_pair.rs
+l0-wp10q src-tauri/src/net/pq_pair_tests.rs

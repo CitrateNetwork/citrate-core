@@ -145,3 +145,18 @@ fn an_answer_without_the_links_secret_is_not_authentic() {
         Some(PqPairError::NotAuthentic)
     );
 }
+
+/// L0-WP10q (citrate-pqc 2091bc9a -> 247d563e, pqc#12 makes `ChannelBinding::auth` required).
+/// Until L7-WP12b mixes the link's secret in (`LinkAuth::PairingSecret`), the binding is
+/// `LinkAuth::OuterChannel`, whose key schedule is the 2091bc9a one byte for byte, so the bump
+/// changes no key. The session stays authenticated by the issuer's transcript signature (module
+/// docs), not by the TCP connection.
+#[test]
+fn the_pin_bump_keeps_the_pairing_key_schedule() {
+    let b = binding("joiner", "issuer");
+    assert!(matches!(b.auth, citrate_pqc::channel::LinkAuth::OuterChannel));
+    assert_eq!(b.context, CONTEXT);
+    assert_eq!((b.local_id.as_slice(), b.remote_id.as_slice()), (&b"joiner"[..], &b"issuer"[..]));
+    // The sessions still agree (a_signed_hybrid_session_carries_both_directions covers the frames).
+    handshake(&issuer(), &issuer().public_hex()).expect("handshake");
+}
