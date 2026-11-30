@@ -205,9 +205,13 @@ fn cluster_ipc_authenticates_and_parses_status_defaulting_sharedfiles() {
     let bearer = "b".repeat(64);
     let sock_srv = sock.clone();
     let bearer_srv = bearer.clone();
+    // Bind (and listen) BEFORE the client runs: polling for the socket file raced, because the
+    // file appears at bind(), before listen(), and a connect in between is refused (and the poll
+    // gave up after 1 s on a loaded runner). Moving the bound listener into the thread leaves
+    // no window.
+    let name = endpoint_name(&sock_srv.to_string_lossy()).expect("endpoint name");
+    let listener = ListenerOptions::new().name(name).create_sync().expect("bind");
     let handle = std::thread::spawn(move || {
-        let name = endpoint_name(&sock_srv.to_string_lossy()).expect("endpoint name");
-        let listener = ListenerOptions::new().name(name).create_sync().expect("bind");
         let stream = listener.accept().expect("accept");
         let mut w = stream.try_clone().unwrap();
         let mut r = BufReader::new(stream);
@@ -221,12 +225,6 @@ fn cluster_ipc_authenticates_and_parses_status_defaulting_sharedfiles() {
         // A daemon that predates the co-pin field: no sharedFiles → client defaults to [].
         writeln!(w, "{{\"type\":\"status\",\"online\":2,\"total\":3}}").unwrap();
     });
-    for _ in 0..100 {
-        if sock.exists() {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
     let resp = cluster_ipc(&sock, &bearer, &Request::Status { group: "g1".into() }).expect("ipc");
     match resp {
         Response::Status { online, total, shared_files } => {
