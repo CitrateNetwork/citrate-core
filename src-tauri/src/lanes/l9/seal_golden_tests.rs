@@ -323,7 +323,7 @@ fn golden_groups_history_v2_header_and_x_wing_key() {
 
 /// `CITRATE_WRITE_SEAL_GOLDEN=1 cargo test -p citrate-core --lib write_groups_history_v2_golden -- --ignored`.
 #[test]
-#[ignore = "writes fixtures/pqc/groups-history-v2 once; never regenerate"]
+#[ignore = "writes fixtures/pqc/groups-history-v2 once; never regenerate (fixture made in #1202)"]
 fn write_groups_history_v2_golden() {
     assert_eq!(
         std::env::var("CITRATE_WRITE_SEAL_GOLDEN").as_deref(),
