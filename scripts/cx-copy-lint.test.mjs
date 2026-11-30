@@ -95,6 +95,17 @@ describe("L0-WP12 copy and claim lint", () => {
     expect(run(fixture({ "src/b.ts": `export const b = "post-quantum keys";\n` })).status).toBe(1);
   });
 
+  // Owner (2026-11-30, via L7 #1242 / #1213): the honest denial "Encrypted, not post-quantum" is on
+  // every screen with a classical link. That exact phrase is not a claim; any other post-quantum
+  // wording in the same string still is.
+  it("the exact denial 'Encrypted, not post-quantum' passes while claims are held; a claim next to it still fails", () => {
+    expect(run(fixture({ "src/a.tsx": `export const A = () => <span>Encrypted, not post-quantum</span>;\n` })).status).toBe(0);
+    expect(run(fixture({ "src/b.ts": `export const b = "Encrypted, not post-quantum";\n` })).status).toBe(0);
+    expect(run(fixture({ "src/c.ts": `export const c = "Encrypted, not post-quantum. Upgrade to post-quantum links";\n` })).status).toBe(1);
+    expect(run(fixture({ "src/d.ts": `export const d = "not post-quantum";\n` })).status).toBe(1);
+    expect(run(fixture({ "src/e.ts": `export const e = "Encrypted, NOT post-quantum";\n` })).status).toBe(1);
+  });
+
   it("an unreadable flags table counts as claims not allowed (fails closed)", () => {
     const root = fixture({ "src/a.ts": `export const a = "${W.pq}";\n` });
     fs.writeFileSync(path.join(root, "release/flags.json"), "{");
