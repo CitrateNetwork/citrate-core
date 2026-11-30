@@ -5,7 +5,7 @@ author: Larry Klosowski + Claude Opus 5.5
 status: ready for the DGX team and a person at each machine; not yet run across machines (0.6.0 runtime checks added 2026-11-30, not yet run)
 updated: 2026-10-04 (hup/n7-cluster-mesh-prereqs, multi-group daemon + group links)
 wp: HUP-S8.1, HUP-S8.2, HUP-S8.3 (US-8.1), S8.4 prep; L7-WP21 part a (0.6.0 runtime checks)
-updated_0_6_0: 2026-11-30 (docs/v60-l7-wp21a-runtime-checks)
+updated_0_6_0: 2026-11-30 (feat/v60-l7-wp21a-runtime-checks)
 companions:
   - docs/FLEET_WIZARD_RUNBOOK.md (what each wizard step does)
   - docs/CLUSTER_CROSSMACHINE_SOAK_RUNBOOK.md (env knobs, firewall, network prerequisites)
