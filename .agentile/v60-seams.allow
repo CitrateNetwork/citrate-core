@@ -127,6 +127,12 @@ pr-1028 src-tauri/src/lanes/l4/media_intake_tests.rs
 l0-wp01l src/surfaces/Dashboard.tsx
 l0-wp01l src/surfaces/dashboardSetupRail.test.tsx
 
+# PR #1027 (fix/flake-uds-stub-bind-before-connect, a branch with no lane): the cluster and comms
+# stub servers bind their socket on the test thread before the client connects (a readiness race
+# in three tests). Test-only. Keyed to this PR number, so it grants nothing later.
+pr-1027 src-tauri/src/cluster_tests.rs
+pr-1027 src-tauri/src/comms_tests.rs
+
 # PR #939 (branch docs/adr-2026-11-28-l5-catalog-superseded, no lane): the ADR that lets L5-WP03's
 # `lq / ratchet` accept its two renamed L5-CATALOG tests (precedent #915). docs/adr/** is L0's.
 pr-939 docs/adr/ADR-2026-11-28-l5-catalog-superseded.md
@@ -185,3 +191,53 @@ pr-1015 release/licences.json
 pr-1015 src-tauri/licenses/THIRD-PARTY-NOTICES.txt
 pr-1015 src-tauri/src/fl_collect_tests.rs
 pr-1086 src-tauri/src/fork_dry_run_tests.rs
+
+# PR #1168 (chore/gitleaks-l5-wp04-fixture, a branch with no lane): one fingerprint line in
+# .gitleaksignore for core#1093's licence-sheet test fixture (1297d4e1, a 00..ff hex sheet id).
+# Keyed to this PR number, so it grants nothing later.
+pr-1168 .gitleaksignore
+
+
+# L0-WP08a lift of L3-WP09 (four places and the Settings gear; reference diff #1035), as the seam
+# #1012 (L0-WP01m) set out (lanes/L0_INTEGRATION_SEAMS.md 5, L0-WP08 step 4: places.ts and
+# PlaceView.tsx are L3's after WP08, so the new table lands through an L0 seam; L0-WP02: the
+# SEAM-ROUTES fixtures change only in an L0-reviewed PR that says why). L3's files are lifted
+# unchanged from feat/v60-l3-wp09-four-places at cde4955c (1b7dd446 fast-forwarded, then the L3
+# review-round-1 commit cde4955c merged):
+l0-wp08a ci/characterization.d/l3.json
+l0-wp08a src/setup/SetupModal.tsx
+l0-wp08a src/setup/SetupPage.tsx
+l0-wp08a src/shell/PlaceView.tsx
+l0-wp08a src/shell/Sidebar.tsx
+l0-wp08a src/shell/actions/l3/characterization/places.characterization.test.ts
+l0-wp08a src/shell/placeView.render.test.tsx
+l0-wp08a src/shell/places.test.ts
+l0-wp08a src/shell/places.ts
+l0-wp08a src/shell/places.v060.test.ts
+l0-wp08a src/shell/sidebarIa.test.tsx
+l0-wp08a src/surfaces/hermes/hermesWork.test.tsx
+l0-wp08a src/surfaces/hermes/ControlsPanel.tsx
+l0-wp08a src/surfaces/hermes/HermesSetupCard.tsx
+l0-wp08a src/shell/placeView.controlsWeb.test.tsx
+# Other lanes' tests that pin the old built-in routes (#1012 "What L3-WP09 still needs from L0"):
+# test-only edits to the new route strings and labels, assertions kept (L8 round sub-tabs and the
+# flag-off snapshot, shared with L4; L6 Connections links to Settings > Agent > Details).
+l0-wp08a src/fl/flFoundation.test.tsx
+l0-wp08a src/fl/groupRoundCards.test.tsx
+l0-wp08a src/fl/groupRoundCardsFlagOff.test.tsx
+l0-wp08a src/fl/__snapshots__/groupRoundCardsFlagOff.test.tsx.snap
+l0-wp08a src/surfaces/connectionsAddServer.test.tsx
+l0-wp08a src/surfaces/connectionsProviderLink.test.tsx
+
+# L0-WP07g per-lane launch hooks (lanes/L0_INTEGRATION_SEAMS.md 3.4, L0-WP07; seam for L1-WP08): L0 creates
+# each lane's empty registration point src/shell/launch/l<N>.ts (the map gives them to their lanes in the
+# same PR, and seeds create:l0 for later). Each file is a comment and `export {};`.
+l0-wp07g src/shell/launch/l1.ts
+l0-wp07g src/shell/launch/l2.ts
+l0-wp07g src/shell/launch/l3.ts
+l0-wp07g src/shell/launch/l4.ts
+l0-wp07g src/shell/launch/l5.ts
+l0-wp07g src/shell/launch/l6.ts
+l0-wp07g src/shell/launch/l7.ts
+l0-wp07g src/shell/launch/l8.ts
+l0-wp07g src/shell/launch/l9.ts

@@ -10,7 +10,7 @@
 // =====================================================================
 import { createSlice } from "./createSlice";
 import { bridge } from "../../bridge";
-import type { ModelDeleted, ModelDeleteState, ModelDescriptor, PartialDownload, ProviderStatus, RegistryModel } from "../../bridge/domains";
+import type { CatalogHit, ModelDeleted, ModelDeleteState, ModelDescriptor, PartialDownload, ProviderStatus, RegistryModel, RepoInspection } from "../../bridge/domains";
 import { refreshTier } from "./tier";
 
 export type ModelSourceId = "hf" | "github";
@@ -21,7 +21,8 @@ export interface ModelsState {
   /** HUP-S0.3 — interrupted catalog downloads that can be resumed after a restart. */
   partials: PartialDownload[];
   /** Results of the last catalog search. */
-  results: ModelDescriptor[];
+  /** Hugging Face hits are weights pinned to a commit, with their companions (L5-WP03). */
+  results: CatalogHit[];
   /** Models registered on-chain in the ModelRegistry (Hermes WP0.2b). Not-yet-local. */
   registry: RegistryModel[];
   /** D-11: the cloud providers core reports (`providers_status`): the router lists the models of
@@ -181,6 +182,12 @@ export async function searchModels(source: ModelSourceId, query: string): Promis
   } catch (e) {
     modelsSlice.set({ results: [], searching: false, error: message(e) });
   }
+}
+
+/** L5-WP03: inspect a Hugging Face repo (files, roles, licence, warnings). Reads only; the
+ *  caller shows the result or the error (`model_catalog_inspect`). */
+export function inspectRepo(repo: string, revision?: string): Promise<RepoInspection> {
+  return bridge.media.inspectRepo(repo, revision);
 }
 
 /** Download + verify a catalog model by id, then refresh the local list so it appears. */
