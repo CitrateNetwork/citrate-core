@@ -72,16 +72,23 @@ macro_rules! v60_commands_l6 {
             // L6-WP09: "Search all" over the official MCP Registry, each row badged against the
             // catalog above. Lists only; install is WP10 through the existing review step.
             lanes::l6::mcp_catalog::search::mcp_registry_search,
+            // L6-WP10: install from the Marketplace behind MARKETPLACE_INSTALL. A remote server is
+            // saved turned off for the existing review; a package server only prefills the editor.
+            lanes::l6::mcp_catalog::install::mcp_install_stage,
+            lanes::l6::mcp_catalog::install::mcp_install_approve,
             // L6-WP18: vendor agent sign-in records for L1's picker and ACP `authenticate`. No
             // command returns a key or a token; remove signs the agent out through L1.
             lanes::l6::agent_signin::agent_signin_list,
             lanes::l6::agent_signin::agent_signin_start,
             lanes::l6::agent_signin::agent_signin_remove,
             // L6-WP17a: webhook endpoints, saved with their signing secrets in the keychain; the
-            // secret is returned once by webhook_add. Delivery is WP17b.
+            // secret is returned once by webhook_add.
             lanes::l6::webhooks::webhooks_list,
             lanes::l6::webhooks::webhook_add,
             lanes::l6::webhooks::webhook_remove,
+            // L6-WP17b: a signed test delivery on the member's click, and the delivery log.
+            lanes::l6::webhooks::webhook_test,
+            lanes::l6::webhooks::webhook_deliveries,
         ])
     };
 }
