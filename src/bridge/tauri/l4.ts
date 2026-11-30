@@ -16,4 +16,10 @@ export const tauriConversations: ConversationsDomain = {
   historyImportLegacy(json) {
     return invoke<ImportReport>("groups_history_import_legacy", { json });
   },
+  async setName(group, name) {
+    await invoke<null>("groups_set_name", { group, name });
+  },
+  async setNick(group, member, nick) {
+    await invoke<null>("groups_set_nick", { group, member, nick });
+  },
 };
