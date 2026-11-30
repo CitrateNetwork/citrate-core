@@ -493,7 +493,7 @@ l8 src-tauri/src/fl_*.rs
 l8 src-tauri/src/training*.rs
 l8 src-tauri/fl-collect/**
 l8 src-tauri/formal/FlRoundGate.tla
-l8 src-tauri/formal/FlTogether.tla
+l8 src-tauri/formal/FlTogether*
 l8 docs/fl/**
 
 # --- L9 Crypto and PQC (L9 section 2; core paths only). ---
@@ -580,6 +580,18 @@ l0 src/bridge/domains/custody.ts
 l0 src/bridge/domains/wallet.ts
 l0 src/bridge/domains/node.ts
 l0 src/bridge/domains/storage.ts
+
+# --- Per-lane agent tool records (L0 seam R1, 2026-11-30): each lane fills its own file; L0 owns
+# src/agent/lanes/index.ts and types.ts (the merge and the shape) through the l0 ** row. ---
+l1 src/agent/lanes/l1Tools.ts
+l2 src/agent/lanes/l2Tools.ts
+l3 src/agent/lanes/l3Tools.ts
+l4 src/agent/lanes/l4Tools.ts
+l5 src/agent/lanes/l5Tools.ts
+l6 src/agent/lanes/l6Tools.ts
+l7 src/agent/lanes/l7Tools.ts
+l8 src/agent/lanes/l8Tools.ts
+l9 src/agent/lanes/l9Tools.ts
 
 # --- L0 hotspots (L0 section 2.1). Exact paths, last, so no lane row above can claim them. ---
 l0 src-tauri/src/lib.rs

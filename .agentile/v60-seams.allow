@@ -181,6 +181,12 @@ pr-1015 src-tauri/licenses/THIRD-PARTY-NOTICES.txt
 pr-1015 src-tauri/src/fl_collect_tests.rs
 pr-1086 src-tauri/src/fork_dry_run_tests.rs
 
+# PR #1224 (hardening/workmarket-selector-checks, a branch with no lane): the FL payouts gate's
+# WorkMarket selector table follows the current WorkMarket ABI (citrate-chain main 95b1102c), with
+# its tests. Keyed to this PR number, so it grants nothing later.
+pr-1224 kit/src/payouts_gate.rs
+pr-1224 kit/src/payouts_gate_tests.rs
+
 # PR #1168 (chore/gitleaks-l5-wp04-fixture, a branch with no lane): one fingerprint line in
 # .gitleaksignore for core#1093's licence-sheet test fixture (1297d4e1, a 00..ff hex sheet id).
 # Keyed to this PR number, so it grants nothing later.
