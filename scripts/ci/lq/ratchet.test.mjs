@@ -21,6 +21,9 @@ import * as R from "./ratchet.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const SCRIPT = path.join(here, "ratchet.mjs");
+// Each CLI case spawns node once per malformed file (about ten processes); on a loaded runner or Mac
+// that took longer than vitest's 5 s default (2 of 4 local runs, 2026-11-29), so they get 30 s.
+const CLI_TIMEOUT = 30_000;
 
 const tmp = [];
 afterEach(() => {
@@ -893,7 +896,7 @@ describe("compare: a committed floor above the measured head", () => {
     const res = spawnSync(process.execPath, [SCRIPT, "compare", "--base", path.join(d, "base.json"), "--head", path.join(d, "head.json"), "--root", d], { encoding: "utf8" });
     expect(res.status).toBe(1);
     expect(res.stdout).toMatch(/tests\.vitest\.passed: .*records 999999, above the 5200 this head measures/);
-  });
+  }, CLI_TIMEOUT);
 });
 
 describe("CLI", () => {
@@ -1135,7 +1138,7 @@ describe("compare: a base, head or floor that is not a ratchet is refused (round
       expect(res.stdout, what).not.toMatch(/ratchet: pass/);
       expect(res.stdout, what).toMatch(/ratchet\.json (in the head is not a ratchet|is missing or unreadable in the head)/);
     }
-  });
+  }, CLI_TIMEOUT);
   it("CLI: a merge base or a head of the wrong shape exits 1", () => {
     for (const [what, text] of FILES()) {
       const d = tree({ "bad.json": text, "good.json": JSON.stringify(doc()), ".agentile/coverage/ratchet.json": JSON.stringify(doc()) });
@@ -1147,7 +1150,7 @@ describe("compare: a base, head or floor that is not a ratchet is refused (round
       expect(head.status, `head ${what}`).toBe(1);
       expect(head.stdout, `head ${what}`).not.toMatch(/ratchet: pass/);
     }
-  });
+  }, CLI_TIMEOUT);
 
   it("CLI: labels arrive as a JSON array and match exactly; a label named 'x,ratchet-adr' is not ratchet-adr", () => {
     const d = tree({ "base.json": JSON.stringify(doc()), "head.json": JSON.stringify(doc({ "tests.rust.passed": 3217 })),
@@ -1163,7 +1166,7 @@ describe("compare: a base, head or floor that is not a ratchet is refused (round
     // Not a JSON array of names, or the old comma form: a usage error, never a guess.
     for (const bad of ["ratchet-adr", "needs review,ratchet-adr", '"ratchet-adr"', "[1]", "{}"]) expect(run(args(bad)).status, bad).toBe(2);
     expect(run(["compare", "--base", p("base.json"), "--head", p("head.json"), "--root", d, "--labels", "ratchet-adr"]).status).toBe(2);
-  });
+  }, CLI_TIMEOUT);
   it("lq-compare.yml hands the labels over as one JSON array, never a comma-joined string", () => {
     const wf = fs.readFileSync(path.join(repo, ".github/workflows/lq-compare.yml"), "utf8");
     const job = wf.slice(wf.indexOf("\n  ratchet:"), wf.indexOf("\n  record:"));
