@@ -69,6 +69,11 @@ fn golden_terms() -> WorkerTerms {
         weekdays_only: true,
         mains_only: false,
         data_classes: vec!["support-tickets".into(), "docs".into()],
+        // Fields main's L8-WP10b added after the fixture was made; serde defaults, so the v1
+        // fixture opens to these values.
+        level: None,
+        idle_only: false,
+        max_hours_per_day: None,
     }
 }
 
