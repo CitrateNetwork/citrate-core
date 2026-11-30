@@ -136,6 +136,15 @@ export function registeredRoutes(): string[] {
   return [...registered.keys()];
 }
 
+/** The lanes, in the order index.ts loads their route files. */
+export const LANES: readonly LaneId[] = Object.freeze(["L0", "L1", "L2", "L3", "L4", "L5", "L6", "L7", "L8", "L9"]);
+
+/** One lane's registered routes, in registration order (L0-WP08b): each lane pins its own list in
+ *  src/shell/routes/l<N>.test.tsx, so a lane's first route never fails another lane's tests. */
+export function registeredRoutesOf(lane: LaneId): string[] {
+  return [...registered.values()].filter((d) => d.lane === lane).map((d) => d.route);
+}
+
 /** The registered declaration for a route; undefined for a built-in or unknown route. */
 export function surfaceForRoute(route: string): SurfaceDecl | undefined {
   return registered.get(route);
