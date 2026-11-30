@@ -931,6 +931,14 @@ def self_test() -> None:
         ("x30 an anchor and an alias", ex,
          fuzz_wf.replace("          toolchain: ${{ env.NIGHTLY }}\n", "          toolchain: &tc ${{ env.NIGHTLY }}\n", 1) + "  other:\n    steps:\n      - uses: dtolnay/rust-toolchain@x\n        with:\n          toolchain: *tc\n",
          no_dalek, "block style"),
+        # Review R2 (#1349 @1cbf926c): two more block-style shapes; the YAML outside run blocks is
+        # now an allowlist (key:, key: value, - key: value, - value; plain keys, value on the line).
+        ("x31 a uses: value on the next line", ex,
+         fuzz_wf.replace('      - run: cargo "+$STABLE"', '      - uses:\n          actions-rust-lang/setup-rust-toolchain@0\n        with:\n          rust-toolchain: ${{ env.NIGHTLY }}\n      - run: cargo "+$STABLE"', 1),
+         no_dalek, "block style"),
+        ("x32 an explicit complex key", ex,
+         fuzz_wf.replace('      - run: cargo "+$STABLE"', '      - ? uses\n        : actions-rust-lang/setup-rust-toolchain@0\n        with:\n          rust-toolchain: ${{ env.NIGHTLY }}\n      - run: cargo "+$STABLE"', 1),
+         no_dalek, "block style"),
     ]
     for name, path, text, lock_text, needle in exemption_cases:
         with tempfile.TemporaryDirectory() as d:
