@@ -5,7 +5,7 @@
 // Each member L5 adds names its data source (Rule 7) and lands with both impls: the tauri one
 // invokes a registered L5 command, the sim one answers honestly or throws `Unavailable`
 // (src/bridge/types.ts), never an invented value (Rule 1). Types only in this file.
-import type { RepoInspection } from "../domains/modelsCatalog";
+import type { RepoInspection, RepoLicense } from "../domains/modelsCatalog";
 
 export interface MediaDomain {
   /** L5-WP03 `model_catalog_inspect`: a Hugging Face repo at `revision` (a 40-hex commit) or its
@@ -14,6 +14,13 @@ export interface MediaDomain {
    *  (`/api/models/{repo}?expand[]=sha&...`) and tree at that commit, read by core with no token.
    *  Reads only: nothing is downloaded. */
   inspectRepo(repo: string, revision?: string): Promise<RepoInspection>;
+  /** L5-WP04 `model_catalog_preflight`: what the download of a catalog id needs before a byte is
+   *  requested. Data source: the Hugging Face card at the id's commit (licence, link, gated), the
+   *  member's acceptances (`models/licenses.json`) and the free space of the models disk. */
+  preflight(id: string): Promise<DownloadPreflight>;
+  /** L5-WP04 `model_license_accept`: the member pressed Accept on the licence sheet. `sheetId` is the
+   *  sheet's single-use id; the acceptance is recorded for this repo, commit and licence. */
+  acceptLicense(repo: string, commit: string, licenseKey: string, sheetId: string): Promise<LicenseAcceptance>;
   /** L5-WP07 `model_companion_status`: the selected local model's pinned vision projector: its
    *  file and size, whether it is downloaded and verified against its pin, and whether the running
    *  llama-server was started with it. Data source: core's pinned projector constants, the
@@ -23,6 +30,32 @@ export interface MediaDomain {
    *  Hugging Face at the pinned commit, verify it against the pin, and restart a running
    *  llama-server with it. Resolves with the new status. */
   companionDownload(): Promise<CompanionStatus>;
+}
+
+/** L5-WP04: the download preflight (Rust `model_catalog::DownloadPreflight`). */
+export interface DownloadPreflight {
+  id: string;
+  repo: string;
+  commit: string;
+  file: string;
+  sizeBytes: number;
+  license: RepoLicense;
+  licenseKey: string;
+  /** Present only when the licence needs the member's acceptance and none is recorded. */
+  sheetId: string | null;
+  gatedNote: string | null;
+  freeBytes: number | null;
+  needBytes: number;
+  /** The `DiskFull:` refusal when the disk is too full. */
+  diskError: string | null;
+}
+
+/** L5-WP04: one recorded acceptance (Rust `model_license::LicenseAcceptance`). */
+export interface LicenseAcceptance {
+  repo: string;
+  commit: string;
+  licenseKey: string;
+  acceptedAtMs: number;
 }
 
 /** L5-WP07: the selected model's vision projector (Rust `model_companion::CompanionStatus`). */
