@@ -233,7 +233,40 @@ def self_test():
     good = cov == {"A": 0, "B": 7}
     ok = ok and good
     print(f"{'ok  ' if good else 'FAIL'} coverage parse: got {cov}")
+    ok = guard_self_test() and ok
     return plan_self_test() and tla_frame_lint.self_test() and ok
+
+
+def guard_self_test():
+    """TLC never runs on the Mac outside CI (lead 2026-11-30T11:07Z: a -workers auto run drove the
+    swarm's PAUSE), and outside CI it runs with at most 2 workers and a 2 GB heap."""
+    ok = True
+    def check(name, good, got):
+        nonlocal ok
+        ok = ok and good
+        print(f"{'ok  ' if good else 'FAIL'} guard: {name}: got {got}")
+    r = local_refusal("darwin", {})
+    check("macOS outside CI is refused, naming the override", bool(r) and "TLC_ALLOW_LOCAL=1" in r, r)
+    r = local_refusal("darwin", {"CI": "true"})
+    check("macOS in CI runs", r is None, r)
+    r = local_refusal("darwin", {"TLC_ALLOW_LOCAL": "1"})
+    check("macOS with TLC_ALLOW_LOCAL=1 runs", r is None, r)
+    r = local_refusal("darwin", {"TLC_ALLOW_LOCAL": "yes"})
+    check("only TLC_ALLOW_LOCAL=1 overrides", bool(r), r)
+    r = local_refusal("linux", {})
+    check("a Linux build host runs", r is None, r)
+    def opt(cmd, flag):
+        return cmd[cmd.index(flag) + 1] if flag in cmd else None
+    for workers, env, want in (("auto", {}, "2"), ("8", {}, "2"), ("1", {}, "1"), ("2", {}, "2"),
+                               ("auto", {"CI": "true"}, "auto"), ("8", {"CI": "true"}, "8")):
+        cmd = tlc_cmd("S", "S.cfg", workers, "/m", False, env)
+        check(f"workers {workers} {'in CI' if env else 'outside CI'} -> {want}", opt(cmd, "-workers") == want, cmd)
+    cmd = tlc_cmd("S", "S.cfg", "auto", "/m", False, {})
+    check("outside CI the heap is capped at 2 GB", "-Xmx2g" in cmd, cmd)
+    cmd = tlc_cmd("S", "S.cfg", "auto", "/m", True, {"CI": "true"})
+    check("in CI the command is unchanged (no heap cap, coverage kept)",
+          "-Xmx2g" not in cmd and opt(cmd, "-coverage") == "60" and cmd[-3:] == ["S.tla", "-config", "S.cfg"], cmd)
+    return ok
 
 
 def cfg_spec(cfg_path, formal=FORMAL):
