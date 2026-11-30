@@ -9,7 +9,7 @@
 // and why it cannot connect when it cannot. A connected native row disconnects through
 // `connection_disconnect` (revoked at the provider where the provider supports it) after the member
 // confirms; a connected remote MCP row through `connector_revoke` (part 2a). Check runs
-// `connector_health` (part 2b: an unauthenticated MCP probe, no token sent). The auth-required
+// `connector_health` (part 2b: an unauthenticated MCP probe, no token sent) on a remote MCP row. The auth-required
 // row comes with L3's inbox item.
 import { useEffect, useState } from "react";
 import { bridge } from "../../bridge";
@@ -39,7 +39,7 @@ export function healthText(h: ConnectorHealth): string {
   const parts = [h.ok ? "Answering" : `Not answering: ${h.error ?? "no answer"}`];
   if (h.ok && h.latencyMs !== null) parts.push(`${h.latencyMs} ms`);
   parts.push(`checked ${at(h.checkedAt)}`);
-  if (h.tokenExpiresAt) parts.push(`sign-in renews by ${at(h.tokenExpiresAt)}`);
+  if (h.tokenExpiresAt) parts.push(`access valid until ${at(h.tokenExpiresAt)}`);
   return parts.join(" · ");
 }
 
@@ -56,11 +56,18 @@ export function ConnectorRow({
 }) {
   const [confirming, setConfirming] = useState(false);
   const [health, setHealth] = useState<string | null>(null);
+  const [checking, setChecking] = useState(false);
+  // Only a remote MCP row is checked (with the server itself); a native row is not checked with
+  // its provider from here, so it offers no Check.
+  const checkable = v.kind === "remote_mcp";
   const check = async () => {
+    setChecking(true);
     try {
       setHealth(healthText(await bridge.mcpCatalog.connectorHealth(v.id)));
     } catch (e) {
       setHealth(`Not answering: ${message(e)}`);
+    } finally {
+      setChecking(false);
     }
   };
   return (
@@ -92,9 +99,11 @@ export function ConnectorRow({
       )}
       {v.connected && !confirming && (
         <span style={{ display: "flex", gap: 8 }}>
-          <button type="button" className="btn btn-ghost" data-testid="connector-check" disabled={busy} onClick={() => void check()}>
-            Check
-          </button>
+          {checkable && (
+            <button type="button" className="btn btn-ghost" data-testid="connector-check" disabled={busy || checking} onClick={() => void check()}>
+              Check
+            </button>
+          )}
           <button type="button" className="btn btn-ghost" data-testid="connector-disconnect" disabled={busy} onClick={() => setConfirming(true)}>
             Disconnect
           </button>

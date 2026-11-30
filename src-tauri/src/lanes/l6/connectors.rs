@@ -395,9 +395,9 @@ pub(crate) struct ConnectorHealth {
 
 /// **connector_health { connectorId }**: is this connection answering. A remote MCP row is probed
 /// without a credential (`mcp_auth::health::probe`: the server's answer to the unauthenticated MCP
-/// probe) and carries its sign-in's stated expiry from the sealed record (metadata only); a native
-/// row reports its vault status, with no network call. Data source: as named, plus
-/// `connectors_list`'s sources for the row.
+/// probe) and carries its access token's stated expiry from the sealed record (metadata only). A
+/// native row is refused: it is not checked with its provider from here. Data source: as named,
+/// plus `connectors_list`'s sources for the row.
 #[tauri::command]
 pub(crate) async fn connector_health(
     app: tauri::AppHandle,
@@ -413,14 +413,11 @@ pub(crate) async fn connector_health(
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_secs());
         match target(&row.id) {
-            Some(Target::Native(_)) => Ok(ConnectorHealth {
-                id: row.id,
-                ok: row.connected,
-                checked_at,
-                latency_ms: None,
-                error: (!row.connected).then(|| "Not connected".to_string()),
-                token_expires_at: None,
-            }),
+            // A native row is not checked with its provider from here; saying "answering"
+            // without asking anyone would overclaim (#1320 review).
+            Some(Target::Native(_)) => {
+                Err("Only an MCP connection can be checked from here".to_string())
+            }
             Some(Target::Mcp(c)) => {
                 let reg = crate::mcp_servers::with_store(&app, |st| st.load())?;
                 let url = reg

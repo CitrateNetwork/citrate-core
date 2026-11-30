@@ -158,7 +158,7 @@ export interface ConnectorHealth {
   checkedAt: number;
   latencyMs: number | null;
   error: string | null;
-  /** Unix seconds: when the sign-in says it expires (it renews itself before then). */
+  /** Unix seconds: when the sealed access token says it expires (not a promise of renewal). */
   tokenExpiresAt: number | null;
 }
 
@@ -172,8 +172,8 @@ export interface McpCatalogDomain {
    *  happened when the provider did not confirm (the sign-in is gone either way). */
   connectorRevoke(connectorId: string): Promise<ConnectorView>;
   /** `connector_health { connectorId }`: a remote MCP row is probed with the unauthenticated MCP
-   *  probe (no token is sent) and carries its sign-in's stated expiry; a native row reports its
-   *  vault status with no network call. */
+   *  probe (no token is sent) and carries its access token's stated expiry. A native row is
+   *  refused: it is not checked with its provider from here. */
   connectorHealth(connectorId: string): Promise<ConnectorHealth>;
   /** `mcp_catalog_list`. Data source: the verified brand servers compiled into the app, the
    *  signed subregistry when the catalog key is issued (refused with the reason otherwise), and

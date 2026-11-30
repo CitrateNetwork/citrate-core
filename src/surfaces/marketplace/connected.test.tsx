@@ -190,10 +190,13 @@ describe("L6-WP11d health", () => {
     expect(health).toHaveBeenCalledWith("mcp:linear");
     const line = () => row("mcp:linear")!.querySelector('[data-testid="connector-health"]')?.textContent ?? "";
     expect(line()).toMatch(/Answering · 120 ms · checked /);
-    expect(line()).toMatch(/sign-in renews by /);
+    expect(line()).toMatch(/access valid until /);
+    expect(line()).not.toMatch(/renew/);
     await act(async () => check().click());
     expect(line()).toMatch(/Not answering: The server answered HTTP 503 · checked /);
     // Only connected rows offer a check.
     expect(row("mcp:acme-1a2b3c4d")!.querySelector('[data-testid="connector-check"]')).toBeNull();
+    // A native row is not checked with its provider from here: no Check, so it never says "Answering".
+    expect(row("native:github")!.querySelector('[data-testid="connector-check"]')).toBeNull();
   });
 });
