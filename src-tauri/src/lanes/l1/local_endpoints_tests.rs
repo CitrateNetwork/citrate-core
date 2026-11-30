@@ -253,8 +253,8 @@ fn cores_fixed_loopback_ports_are_refused_as_local_endpoints() {
     let store = LocalEndpoints::new(&d.0);
     // #1176 review: the node's WS and P2P ports, and the bundled kubo's RPC API, gateway and swarm.
     for port in [
-        8545u16, 8546, 30303, 47204, 19700, 19600, 18080, 18085, 8787, 8788, 8975, 4210, 5001, 48080,
-        4001,
+        8545u16, 8546, 30303, 47204, 19700, 19600, 18080, 18085, 8787, 8788, 8975, 4210, 5001,
+        48080, 4001,
     ] {
         for host in ["127.0.0.1", "[::1]", "localhost"] {
             let url = format!("http://{host}:{port}/v1");
@@ -279,7 +279,10 @@ fn a_port_core_binds_at_run_time_is_refused_even_after_confirmation() {
     // A port no test binds: below the Linux and macOS ephemeral ranges (so the parallel proxy and
     // gateway tests, which bind port 0 and keep their registration, can never be handed it).
     let port = 29517u16;
-    assert!(!core_ports().contains(&port), "not one of Core's own already");
+    assert!(
+        !core_ports().contains(&port),
+        "not one of Core's own already"
+    );
     let url = format!("http://127.0.0.1:{port}");
     store
         .add("local-late", &url, &["m".to_string()])

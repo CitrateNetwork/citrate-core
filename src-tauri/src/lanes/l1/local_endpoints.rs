@@ -41,8 +41,14 @@ const CORE_FIXED_PORTS: [(u16, &str); 15] = [
     (8545, "the node RPC (node.rs)"),
     (8546, "the node WebSocket RPC (node.rs)"),
     (30303, "the node's P2P port (node.rs)"),
-    (5001, "the bundled kubo's RPC API (storage::DEFAULT_KUBO_API)"),
-    (48080, "the bundled kubo's gateway (ipfs.rs GATEWAY_MULTIADDR)"),
+    (
+        5001,
+        "the bundled kubo's RPC API (storage::DEFAULT_KUBO_API)",
+    ),
+    (
+        48080,
+        "the bundled kubo's gateway (ipfs.rs GATEWAY_MULTIADDR)",
+    ),
     (4001, "the bundled kubo's swarm (kubo's default)"),
     (crate::node_mcp_http::DEFAULT_PORT, "the node MCP server"),
     (
