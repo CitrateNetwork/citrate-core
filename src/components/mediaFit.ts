@@ -38,6 +38,38 @@ const NEEDS: Partial<Record<MediaAttachment["kind"], { cap: keyof CapsView; cann
   code: { cap: "text", cannot: "cannot read text", as: " as text" },
 };
 
+const KIND_WORD: Record<MediaAttachment["kind"], string> = {
+  image: "an image",
+  audio: "an audio file",
+  video: "a video",
+  pdf: "a PDF",
+  text: "a text file",
+  code: "a code file",
+  archive: "an archive",
+  other: "a file",
+};
+
+function sizeWords(n: number): string {
+  if (n >= 1024 * 1024 * 1024) return `${(n / (1024 * 1024 * 1024)).toFixed(1)} GB`;
+  if (n >= 1000 * 1000) return `${(n / (1000 * 1000)).toFixed(1)} MB`;
+  if (n >= 1000) return `${Math.round(n / 1000)} KB`;
+  return `${n} bytes`;
+}
+
+/** L4-WP18f, until L5's buildModelContent sends files (L4 section 3.2 fallback): what the model is
+ *  told about a message's media, one line per item, in front of the member's words. The file stays
+ *  on this device; its chip then reads "described" (mediaFit with sentAs "described"). A name is
+ *  one line with no brackets, at most 120 characters; no path or blob id is ever included. */
+export function mediaPreamble(items: readonly MediaAttachment[] | undefined): string {
+  if (!items?.length) return "";
+  return items
+    .map((a) => {
+      const name = a.name.replace(/[\r\n\[\]]+/g, " ").trim().slice(0, 120) || "unnamed";
+      return `[Attached: ${KIND_WORD[a.kind] ?? "a file"} named ${name}, ${sizeWords(a.bytes)}, kept on this device; only this line was sent to the model.]\n`;
+    })
+    .join("");
+}
+
 export function mediaFit(a: MediaAttachment, model: string, caps: CapsView | null, sentAs?: SentAs): MediaFit {
   if (a.intakeError) return { outcome: "kept", label: a.intakeError };
   const need = NEEDS[a.kind];
