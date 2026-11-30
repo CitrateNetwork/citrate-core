@@ -143,6 +143,35 @@ fn start_waits_for_chain_31337_then_stop_stops_it_once() {
 
 #[cfg(unix)]
 #[test]
+fn start_records_the_pid_for_the_startup_sweep_and_stop_removes_it() {
+    // L0-WP04b (SWEEP ask 2): a crash leaves anvil running; the next launch finds it through
+    // this file (owned_cleanup::sweep_devnet_anvil) and stops it only when its arguments name
+    // this folder's state file.
+    let dir = scratch("pidfile");
+    let anvil = fixture_anvil(&dir, "exec sleep 30");
+    let d = Devnet::default();
+    let rpc = ChainAnswers::new(Some("0x7a69"), 0);
+    d.start(&anvil, &dir, &rpc, Duration::from_secs(10))
+        .expect("started");
+    let text = std::fs::read_to_string(dir.join(PID_FILE)).expect("pid file written at start");
+    let pid: u32 = text.trim().parse().expect("the file holds one pid");
+    assert!(pid > 1);
+    assert!(d.stop());
+    assert!(!dir.join(PID_FILE).exists(), "stop removes the pid file");
+    // A start that fails leaves no pid file behind.
+    let silent = ChainAnswers::new(None, 0);
+    d.start(&anvil, &dir, &silent, Duration::from_millis(300))
+        .expect_err("not ready");
+    assert!(!dir.join(PID_FILE).exists(), "a failed start removes the pid file");
+    // The sweep reads the same state file name start passes to anvil.
+    assert!(anvil_args(1, &dir.join(STATE_FILE))
+        .iter()
+        .any(|a| a.to_string_lossy().ends_with(STATE_FILE)));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(unix)]
+#[test]
 fn a_devnet_answering_40204_is_refused_and_stopped() {
     let dir = scratch("40204");
     let anvil = fixture_anvil(&dir, "exec sleep 30");

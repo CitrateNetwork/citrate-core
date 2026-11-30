@@ -198,6 +198,82 @@ fn the_deb_replaces_the_old_citrate_package() {
 // Native fixtures (macOS and Linux)
 // ---------------------------------------------------------------------------
 
+// ---------------------------------------------------------------------------
+// L0-WP04b: a devnet anvil left by a crashed run (SWEEP ask 2). Ours is proven only by its
+// `--state <app data>/devnet/state.json` argument, read with `ps -p <pid> -o args=` right
+// before the signal.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn devnet_args_name_our_state_file_only_as_a_whole_argument() {
+    let state = Path::new("/Users/m/Library/Application Support/ai.citrate/devnet/state.json");
+    let ours = "anvil --host 127.0.0.1 --port 41234 --chain-id 31337 --state /Users/m/Library/Application Support/ai.citrate/devnet/state.json";
+    assert!(devnet_args_name_state(ours, state));
+    // Followed by more arguments.
+    assert!(devnet_args_name_state(
+        "anvil --state /Users/m/Library/Application Support/ai.citrate/devnet/state.json --port 1",
+        state
+    ));
+    // Another state file, a longer name that starts with ours, a parent folder, no flag.
+    assert!(!devnet_args_name_state(
+        "anvil --state /Users/m/Library/Application Support/other/devnet/state.json",
+        state
+    ));
+    assert!(!devnet_args_name_state(
+        "anvil --state /Users/m/Library/Application Support/ai.citrate/devnet/state.json.bak",
+        state
+    ));
+    assert!(!devnet_args_name_state(
+        "anvil --state /Users/m/Library/Application Support/ai.citrate/devnet",
+        state
+    ));
+    assert!(!devnet_args_name_state(
+        "editor /Users/m/Library/Application Support/ai.citrate/devnet/state.json",
+        state
+    ));
+    // The flag must be its own argument.
+    assert!(!devnet_args_name_state(
+        "tool x--state /Users/m/Library/Application Support/ai.citrate/devnet/state.json",
+        state
+    ));
+    assert!(!devnet_args_name_state("", state));
+}
+
+#[test]
+fn startup_sweeps_the_devnet_with_its_own_pid_and_state_file_names() {
+    let lib = include_str!("lib.rs");
+    let at = lib.find("fn sweep_orphan_sidecars").expect("sweep_orphan_sidecars");
+    let body = &lib[at..at + lib[at..].find("\n}\n").expect("end of fn")];
+    assert!(body.contains("owned_cleanup::sweep_devnet_anvil("), "{body}");
+    assert!(body.contains("devnet_process::PID_FILE") && body.contains("devnet_process::STATE_FILE"), "{body}");
+}
+
+#[test]
+fn no_devnet_pid_file_is_a_no_op() {
+    let dir = std::env::temp_dir().join(format!("l0-wp04b-none-{}", std::process::id()));
+    assert_eq!(
+        sweep_devnet_anvil(&dir.join("anvil.pid"), &dir.join("state.json"), std::time::Duration::from_millis(100)),
+        None
+    );
+}
+
+#[test]
+fn a_garbage_devnet_pid_file_signals_nothing_and_is_removed() {
+    let dir = std::env::temp_dir().join(format!("l0-wp04b-garbage-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("dir");
+    let pid_file = dir.join("anvil.pid");
+    for text in ["not a pid", "0", "1", "-5", &std::process::id().to_string()] {
+        std::fs::write(&pid_file, text).expect("write pid file");
+        assert_eq!(
+            sweep_devnet_anvil(&pid_file, &dir.join("state.json"), std::time::Duration::from_millis(100)),
+            None,
+            "{text}"
+        );
+        assert!(!pid_file.exists(), "a pid file that names nothing of ours is removed ({text})");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod native {
     use super::super::*;
@@ -490,5 +566,58 @@ mod native {
 
         assert!(!signalled.contains(&child));
         assert!(survives(child, &owned), "a running instance keeps its sidecars");
+    }
+
+    /// `<dir>/anvil` started orphaned with anvil's devnet arguments (the fixture ignores them
+    /// and sleeps); `state` is the `--state` value.
+    fn start_devnet_anvil(fx: &mut Fixtures, dir: &Path, state: &Path) -> (u32, PathBuf) {
+        let exe = dir.join("anvil");
+        fx.install(&exe);
+        let state_s = state.to_string_lossy().to_string();
+        let pid = fx.start_orphan(
+            &exe,
+            "anvil",
+            &[
+                "sleep", SLEEP_MS, "--host", "127.0.0.1", "--port", "41234", "--chain-id", "31337",
+                "--state", &state_s,
+            ],
+        );
+        (pid, exe)
+    }
+
+    #[test]
+    fn a_leftover_devnet_anvil_named_by_the_pid_file_is_stopped() {
+        let mut fx = Fixtures::new();
+        let dir = fx.dir("devnet-ours");
+        let state = dir.join("state.json");
+        let (pid, exe) = start_devnet_anvil(&mut fx, &dir, &state);
+        let pid_file = dir.join("anvil.pid");
+        std::fs::write(&pid_file, pid.to_string()).expect("write pid file");
+
+        let stopped = sweep_devnet_anvil(&pid_file, &state, Duration::from_secs(2));
+
+        assert_eq!(stopped, Some(pid));
+        assert!(
+            wait_until(Duration::from_secs(5), || !runs(pid, &exe)),
+            "the leftover devnet must be gone"
+        );
+        assert!(!pid_file.exists(), "the pid file is removed after the sweep");
+    }
+
+    #[test]
+    fn a_pid_file_naming_a_process_without_our_state_file_is_not_signalled() {
+        let mut fx = Fixtures::new();
+        let dir = fx.dir("devnet-reused");
+        let other = fx.dir("devnet-other");
+        // The pid was reused by another anvil (another app's devnet state).
+        let (pid, exe) = start_devnet_anvil(&mut fx, &other, &other.join("state.json"));
+        let pid_file = dir.join("anvil.pid");
+        std::fs::write(&pid_file, pid.to_string()).expect("write pid file");
+
+        let stopped = sweep_devnet_anvil(&pid_file, &dir.join("state.json"), Duration::from_secs(2));
+
+        assert_eq!(stopped, None);
+        assert!(survives(pid, &exe), "a process that is not our devnet must still run");
+        assert!(!pid_file.exists(), "the stale pid file is removed");
     }
 }
