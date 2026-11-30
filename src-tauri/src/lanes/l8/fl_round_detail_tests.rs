@@ -270,6 +270,7 @@ fn detail(
         chain_id: CHAIN,
         ledger,
         round_id: id,
+        seen: None,
         now: ISSUED + 30,
         http: h,
         ledger_read: l,
@@ -412,4 +413,138 @@ fn the_round_ledger_is_the_profiles_pinned_address() {
         ledger_from_pins(&[]),
         Err("This network's round ledger is not pinned yet.".to_string())
     );
+}
+
+// ---- #1409 review (R2): a joined round leaves the signed list when it closes, before the chain
+// accepts it. Its detail is then read from the entry this computer saw while it was listed. ----
+
+#[test]
+fn a_round_that_left_the_list_is_read_from_the_entry_seen_while_listed() {
+    let h = http(Ok(signed_by(&body(), &key(0x7001))));
+    let l = ledger_answer(Ok((GOLDEN_RET.into(), 1_210_400)));
+    let closed = TogetherRounds::Listed {
+        operator: "Citrate".into(),
+        coordinator_url: "https://fl.example".into(),
+        issued_at: ISSUED,
+        rounds: vec![],
+    };
+    let d = round_detail(DetailInputs {
+        rounds: closed,
+        coordinator: &coordinator(),
+        chain_id: CHAIN,
+        ledger: Ok(LEDGER.into()),
+        round_id: ROUND,
+        seen: Some(entry()),
+        now: ISSUED + 30,
+        http: &h,
+        ledger_read: &l,
+    })
+    .expect("detail from the seen entry");
+    assert!(!d.listed);
+    assert_eq!(d.entry, entry());
+    assert!(matches!(
+        d.frl,
+        ChainRecord::Recorded {
+            status: "accepted",
+            ..
+        }
+    ));
+    // The list cannot be read at all: the seen entry still gives the chain record.
+    let down = TogetherRounds::Unreachable {
+        operator: "Citrate".into(),
+        reason: "timeout".into(),
+    };
+    let d = round_detail(DetailInputs {
+        rounds: down,
+        coordinator: &coordinator(),
+        chain_id: CHAIN,
+        ledger: Ok(LEDGER.into()),
+        round_id: ROUND,
+        seen: Some(entry()),
+        now: ISSUED + 30,
+        http: &h,
+        ledger_read: &l,
+    })
+    .expect("detail from the seen entry");
+    assert!(!d.listed);
+    // A seen entry for another round is never used for this one.
+    let mut other = entry();
+    other.round_id = format!("0x{}", "22".repeat(32));
+    let e = round_detail(DetailInputs {
+        rounds: listed(),
+        coordinator: &coordinator(),
+        chain_id: CHAIN,
+        ledger: Ok(LEDGER.into()),
+        round_id: &other.round_id.clone(),
+        seen: Some(entry()),
+        now: ISSUED + 30,
+        http: &h,
+        ledger_read: &l,
+    })
+    .unwrap_err();
+    assert!(e.contains("not in the coordinator's list"), "{e}");
+}
+
+#[test]
+fn a_listed_round_is_listed_and_the_list_wins_over_the_seen_entry() {
+    let h = http(Ok(signed_by(&body(), &key(0x7001))));
+    let l = ledger_answer(Ok((GOLDEN_RET.into(), 7)));
+    let mut stale = entry();
+    stale.title = "An older title".into();
+    let d = round_detail(DetailInputs {
+        rounds: listed(),
+        coordinator: &coordinator(),
+        chain_id: CHAIN,
+        ledger: Ok(LEDGER.into()),
+        round_id: ROUND,
+        seen: Some(stale),
+        now: ISSUED + 30,
+        http: &h,
+        ledger_read: &l,
+    })
+    .unwrap();
+    assert!(d.listed);
+    assert_eq!(d.entry.title, "Orchard builders");
+}
+
+fn scratch(name: &str) -> std::path::PathBuf {
+    let d = std::env::temp_dir().join(format!("l8-seen-{name}-{}-{}", std::process::id(), ISSUED));
+    let _ = std::fs::remove_dir_all(&d);
+    d.join("seen-rounds.json")
+}
+
+#[test]
+fn seen_rounds_are_kept_per_network_capped_and_owner_only() {
+    let path = scratch("keep");
+    let f = SeenRounds::new(path.clone());
+    assert_eq!(f.get("r1007", ROUND), None);
+    f.put("r1007", &entry(), ISSUED).unwrap();
+    assert_eq!(
+        f.get("r1007", &ROUND.to_uppercase().replace("0X", "0x")),
+        Some(entry())
+    );
+    assert_eq!(f.get("other-network", ROUND), None);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+    }
+    // At most MAX_SEEN_ROUNDS per network; the least recently seen goes first.
+    for i in 0..(MAX_SEEN_ROUNDS as u64 + 3) {
+        let mut e = entry();
+        e.round_id = format!("0x{:064x}", 1000 + i);
+        f.put("r1007", &e, ISSUED + 1 + i).unwrap();
+    }
+    assert_eq!(f.get("r1007", ROUND), None, "the oldest was dropped");
+    assert!(f
+        .get(
+            "r1007",
+            &format!("0x{:064x}", 1000 + MAX_SEEN_ROUNDS as u64 + 2)
+        )
+        .is_some());
+    // A file that does not parse is no entries, never an error that blocks the view.
+    std::fs::write(&path, b"not json").unwrap();
+    assert_eq!(f.get("r1007", ROUND), None);
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
 }

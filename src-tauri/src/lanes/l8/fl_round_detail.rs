@@ -23,6 +23,15 @@
 //! for the round; the worker is not in this build (its supervisor is L8-WP06b), so `mine` is
 //! empty until then. Reads only: no write, no key, no payout.
 //!
+//! **A round that left the list.** The list drops a round once its `closesAt` passes, and the
+//! ledger accepts it only after the challenge window, so a joined round is usually delisted
+//! before it is accepted. Each entry the command finds in the verified list is kept in
+//! `<app data>/fl-together/seen-rounds.json` ([`SeenRounds`]: per network profile, at most
+//! [`MAX_SEEN_ROUNDS`], owner-only); a round not in today's list (or when the list cannot be
+//! read) is read from that entry, and the detail says `listed: false`. The entry was verified
+//! when it was listed; the chain record is still checked against its cluster, ordinal and config.
+//! The only write is that file.
+//!
 //! **Freshness.** A report older than `fl_catalog::MAX_AGE_SECS` or ahead of this computer's
 //! clock by more than `fl_catalog::MAX_FUTURE_SECS` is refused. There is no replay floor: a
 //! captured report shows counts at most that old, and the chain source is read fresh each time.
@@ -249,6 +258,9 @@ pub struct RoundDetail {
     pub frl: ChainRecord,
     /// The worker's events for this round; empty while the worker is not in this build.
     pub mine: Vec<WorkerEvent>,
+    /// The round is in the coordinator's list read now; false when the entry is the one this
+    /// computer saw while it was listed (the round has closed, or the list could not be read).
+    pub listed: bool,
 }
 
 /// What [`round_detail`] decides from.
@@ -262,6 +274,8 @@ pub struct DetailInputs<'a> {
     pub ledger: Result<String, String>,
     /// The round the member asked about.
     pub round_id: &'a str,
+    /// The entry this computer saw for `round_id` while it was listed ([`SeenRounds`]).
+    pub seen: Option<RoundCatalogEntry>,
     pub now: u64,
     pub http: &'a dyn DetailHttp,
     pub ledger_read: &'a dyn LedgerRead,
@@ -284,19 +298,28 @@ pub fn ledger_from_pins(pins: &[crate::network_profile::FlCodePin]) -> Result<St
 
 /// The detail of one listed round: each outside source read and checked on its own.
 pub fn round_detail(i: DetailInputs<'_>) -> Result<RoundDetail, String> {
-    let rounds = match i.rounds {
-        TogetherRounds::Listed { rounds, .. } => rounds,
-        TogetherRounds::NotPublished { reason } | TogetherRounds::NetworkNotReady { reason } => {
-            return Err(format!("No round is listed: {reason}"))
-        }
-        TogetherRounds::Unreachable { reason, .. } | TogetherRounds::NotTrusted { reason, .. } => {
-            return Err(format!("The round list could not be read: {reason}"))
-        }
-    };
-    let entry = rounds
-        .into_iter()
-        .find(|e| e.round_id.eq_ignore_ascii_case(i.round_id))
-        .ok_or_else(|| "That round is not in the coordinator's list.".to_string())?;
+    let same = |e: &RoundCatalogEntry| e.round_id.eq_ignore_ascii_case(i.round_id);
+    let seen = i.seen.filter(|e| same(e));
+    let (entry, listed) =
+        match i.rounds {
+            TogetherRounds::Listed { rounds, .. } => match rounds.into_iter().find(|e| same(e)) {
+                Some(e) => (e, true),
+                None => (
+                    seen.ok_or_else(|| "That round is not in the coordinator's list.".to_string())?,
+                    false,
+                ),
+            },
+            TogetherRounds::NotPublished { reason }
+            | TogetherRounds::NetworkNotReady { reason } => match seen {
+                Some(e) => (e, false),
+                None => return Err(format!("No round is listed: {reason}")),
+            },
+            TogetherRounds::Unreachable { reason, .. }
+            | TogetherRounds::NotTrusted { reason, .. } => match seen {
+                Some(e) => (e, false),
+                None => return Err(format!("The round list could not be read: {reason}")),
+            },
+        };
     let coordinator = match i.http.get_detail(&i.coordinator.url, &entry.round_id) {
         Ok(body) => coordinator_report(
             &body,
@@ -328,7 +351,97 @@ pub fn round_detail(i: DetailInputs<'_>) -> Result<RoundDetail, String> {
         coordinator,
         frl,
         mine: Vec::new(),
+        listed,
     })
+}
+
+/// The most entries [`SeenRounds`] keeps per network profile.
+pub const MAX_SEEN_ROUNDS: usize = 64;
+const SEEN_DIR: &str = "fl-together";
+const SEEN_FILE: &str = "seen-rounds.json";
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SeenEntry {
+    seen_at: u64,
+    entry: RoundCatalogEntry,
+}
+
+/// The verified list entries this computer saw, per network profile:
+/// `{"<profile>": {"<roundId>": {"seenAt": N, "entry": {...}}}}`.
+pub struct SeenRounds {
+    path: std::path::PathBuf,
+}
+
+type SeenMap = std::collections::BTreeMap<String, std::collections::BTreeMap<String, SeenEntry>>;
+
+impl SeenRounds {
+    pub fn new(path: std::path::PathBuf) -> Self {
+        Self { path }
+    }
+
+    fn load(&self) -> SeenMap {
+        std::fs::read(&self.path)
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default()
+    }
+
+    /// The entry seen for `round_id` on `profile`; none when the file is missing or unreadable.
+    pub fn get(&self, profile: &str, round_id: &str) -> Option<RoundCatalogEntry> {
+        self.load()
+            .get(profile)?
+            .get(&round_id.to_ascii_lowercase())
+            .map(|s| s.entry.clone())
+    }
+
+    /// Keep `entry` for `profile`, seen at `now`; the least recently seen beyond
+    /// [`MAX_SEEN_ROUNDS`] is dropped. Written atomically, owner-only.
+    pub fn put(&self, profile: &str, entry: &RoundCatalogEntry, now: u64) -> Result<(), String> {
+        let mut m = self.load();
+        let rounds = m.entry(profile.to_string()).or_default();
+        rounds.insert(
+            entry.round_id.to_ascii_lowercase(),
+            SeenEntry {
+                seen_at: now,
+                entry: entry.clone(),
+            },
+        );
+        while rounds.len() > MAX_SEEN_ROUNDS {
+            let oldest = rounds
+                .iter()
+                .min_by_key(|(id, s)| (s.seen_at, (*id).clone()))
+                .map(|(id, _)| id.clone());
+            match oldest {
+                Some(id) => {
+                    rounds.remove(&id);
+                }
+                None => break,
+            }
+        }
+        let dir = self
+            .path
+            .parent()
+            .ok_or("the seen-rounds file has no folder")?
+            .to_path_buf();
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let bytes = serde_json::to_vec(&m).map_err(|e| e.to_string())?;
+        let tmp = self.path.with_extension("json.tmp");
+        {
+            use std::io::Write;
+            let mut o = std::fs::OpenOptions::new();
+            o.write(true).create(true).truncate(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                o.mode(0o600);
+            }
+            let mut f = o.open(&tmp).map_err(|e| e.to_string())?;
+            f.write_all(&bytes).map_err(|e| e.to_string())?;
+            f.sync_all().map_err(|e| e.to_string())?;
+        }
+        std::fs::rename(&tmp, &self.path).map_err(|e| e.to_string())
+    }
 }
 
 const FETCH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
@@ -386,8 +499,19 @@ pub async fn fl_round_detail(
     app: tauri::AppHandle,
     round_id: String,
 ) -> Result<RoundDetail, String> {
+    use tauri::Manager;
+    let seen_path = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| e.to_string())?
+        .join(SEEN_DIR)
+        .join(SEEN_FILE);
     tauri::async_runtime::spawn_blocking(move || {
         let rounds = super::fl_together::read_active(&app)?;
+        let profile = crate::network_profile::active_id()
+            .map_err(|e| e.to_string())?
+            .to_string();
+        let seen_file = SeenRounds::new(seen_path);
         let coordinator = crate::network_profile::active_fl_coordinator()?;
         let chain_id = crate::network_profile::active_ready()
             .map_err(|e| e.to_string())?
@@ -401,9 +525,16 @@ pub async fn fl_round_detail(
             chain_id,
             ledger,
             round_id: &round_id,
+            seen: seen_file.get(&profile, &round_id),
             now: now_secs(),
             http: &UreqDetailHttp,
             ledger_read: &RpcLedgerRead,
+        })
+        .inspect(|d| {
+            if d.listed {
+                // Best effort: a failed write only means a later delisted read has no entry.
+                let _ = seen_file.put(&profile, &d.entry, now_secs());
+            }
         })
     })
     .await
