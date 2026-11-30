@@ -22,6 +22,7 @@ import {
   renderMarkdown,
   formatBytes,
   V042_SHIPPED,
+  checkRaises,
 } from "./size-budget.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -435,5 +436,34 @@ describe("committed release/budgets.json", () => {
     expect(ids.some((i) => i.startsWith("macos-"))).toBe(true);
     expect(ids.some((i) => i.startsWith("linux-"))).toBe(true);
     expect(ids.some((i) => i.startsWith("windows-"))).toBe(true);
+  });
+});
+
+// L0-WP19: raising a budget is a reviewed change (budgets.json $comment), so the raised row must
+// carry what it was raised from: the measured bytes, where they were measured, and why.
+describe("checkRaises (L0-WP19)", () => {
+  const base = { version: 1, artifacts: { "macos-aarch64/dmg": { maxBytes: 700 } }, components: { "macos-aarch64/app": { maxBytes: 1000 }, "linux-x86_64/app": { maxBytes: null } } };
+  const head = (over) => ({ ...base, artifacts: { "macos-aarch64/dmg": { maxBytes: 700, ...over } } });
+
+  it("raised_row_requires_measured_and_reason", () => {
+    expect(checkRaises(base, head({ maxBytes: 800 }))).toEqual([
+      expect.stringMatching(/artifacts\["macos-aarch64\/dmg"\] raised 700 -> 800 .*measuredBytes/),
+    ]);
+    const ok = head({ maxBytes: 800, measuredBytes: 760, measured: "0.6.0 RC build 2026-12-01", raisedBecause: "L1 E1.3 bundles the coding agent" });
+    expect(checkRaises(base, ok)).toEqual([]);
+    expect(checkRaises(base, head({ maxBytes: 800, measuredBytes: 801, measured: "rc", raisedBecause: "x" })).join("\n")).toMatch(/measuredBytes 801 is over the new maxBytes 800/);
+    expect(checkRaises(base, head({ maxBytes: 800, measuredBytes: 760, measured: " ", raisedBecause: "x" })).join("\n")).toMatch(/measured/);
+  });
+
+  it("an unchanged or lowered row, a newly gated row (null -> bytes) and a new row are not raises", () => {
+    expect(checkRaises(base, base)).toEqual([]);
+    expect(checkRaises(base, head({ maxBytes: 650 }))).toEqual([]);
+    const gated = { ...base, components: { ...base.components, "linux-x86_64/app": { maxBytes: 900 }, "linux-aarch64/app": { maxBytes: 900 } } };
+    expect(checkRaises(base, gated)).toEqual([]);
+  });
+
+  it("ungating a row (bytes -> null) or dropping it counts as a raise", () => {
+    expect(checkRaises(base, head({ maxBytes: null })).join("\n")).toMatch(/raised 700 -> null/);
+    expect(checkRaises(base, { ...base, artifacts: {} }).join("\n")).toMatch(/artifacts\["macos-aarch64\/dmg"\] removed/);
   });
 });
