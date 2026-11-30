@@ -298,9 +298,15 @@ fn a_turn_still_holding_a_key_is_left_out_of_the_training_set() {
     record(&d, "sess-a-100.jsonl", &[leaky, export_line("clean one")]);
     let s = build_round_dataset(&d, 10, 7).expect("built");
     assert_eq!(s.examples, 1, "only the clean turn");
-    assert_eq!(s.skipped_lines, 1, "the turn with the key is counted as left out");
+    assert_eq!(
+        s.skipped_lines, 1,
+        "the turn with the key is counted as left out"
+    );
     let body = std::fs::read_to_string(&s.path).expect("read");
-    assert!(!body.contains(&key), "the key never reaches the training set");
+    assert!(
+        !body.contains(&key),
+        "the key never reaches the training set"
+    );
     assert!(body.contains("clean one"));
     // A set that would hold only such turns is not built.
     let only = tmp("secret-only");

@@ -2331,16 +2331,27 @@ fn export_refused_for_a_version_holding_a_key() {
         .unwrap_err();
     assert!(e.contains("key, token or seed phrase"), "{e}");
     assert!(e.contains("Nothing was exported"), "{e}");
-    assert!(!e.contains(&key), "the refusal never quotes the secret: {e}");
-    assert!(std::fs::symlink_metadata(&mount).is_err(), "no mount written");
-    assert!(s.round_consents(&id).unwrap()[0].exports.is_empty(), "no export recorded");
+    assert!(
+        !e.contains(&key),
+        "the refusal never quotes the secret: {e}"
+    );
+    assert!(
+        std::fs::symlink_metadata(&mount).is_err(),
+        "no mount written"
+    );
+    assert!(
+        s.round_consents(&id).unwrap()[0].exports.is_empty(),
+        "no export recorded"
+    );
     // The cleaned version exports.
     let ops = [CleanOp::RedactSecrets];
     let p = s.clean_preview(&id, v2.version, &ops).unwrap();
     let v3 = s
         .clean_apply(&id, v2.version, &ops, &p.result_content_hash, 3_200)
         .unwrap();
-    let rec = s.export_for_round(&id, v3.version, ROUND, &mount, 3_300).unwrap();
+    let rec = s
+        .export_for_round(&id, v3.version, ROUND, &mount, 3_300)
+        .unwrap();
     let rows = std::fs::read(mount.join(EXPORT_ROWS_FILE)).unwrap();
     assert!(!contains(&rows, key.as_bytes()));
     assert_eq!(rec.version, v3.version);

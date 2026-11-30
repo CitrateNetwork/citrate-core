@@ -160,6 +160,16 @@ fn is_verified_export_line(line: &str) -> bool {
     roles_ok && verified
 }
 
+/// True when `line` still holds a key, token, cookie, JWT or seed phrase after the sidecar's
+/// redaction (every [`crate::secret_shapes`] shape but an email address). Such a turn is left out
+/// of every training set, as the collector drops such web rows (`fl_collect.rs` rule 4): a
+/// trained update can carry what it was trained on.
+pub(crate) fn holds_secret_shape(line: &str) -> bool {
+    crate::secret_shapes::spans(line)
+        .iter()
+        .any(|(_, _, shape)| *shape != "email")
+}
+
 /// What [`build_round_dataset`] assembled.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -168,7 +178,8 @@ pub struct DatasetSummary {
     pub sha256: String,
     pub examples: u32,
     pub files_read: u32,
-    /// Lines that were not a verified export line, left out.
+    /// Lines that were not a verified export line, or still held a key, token or seed phrase,
+    /// left out.
     pub skipped_lines: u32,
     /// Verified lines beyond the cap, left out.
     pub over_cap: u32,
@@ -213,7 +224,7 @@ pub(crate) fn collect_verified(hermes_dir: &Path, max: u32) -> Result<Verified, 
         };
         files_read = files_read.saturating_add(1);
         for line in text.lines().filter(|l| !l.trim().is_empty()) {
-            if !is_verified_export_line(line) {
+            if !is_verified_export_line(line) || holds_secret_shape(line) {
                 skipped = skipped.saturating_add(1);
             } else if lines.len() < max as usize {
                 lines.push(line.to_string());

@@ -2800,8 +2800,9 @@ impl<'a> DatasetStore<'a> {
 
     /// Write exactly one version (its exact manifest bytes and its rows file) into the worker
     /// mount for `round`, owner-only and read-only, and record the export in the dataset's
-    /// consent record. Refused without this dataset's consent for the round in force, and for a
-    /// version holding rows added under a withdrawn consent. The rows leave the sealed store only
+    /// consent record. Refused without this dataset's consent for the round in force, for a
+    /// version holding rows added under a withdrawn consent, and for a version whose rows hold a
+    /// key, token or seed phrase (SEC-6: a trained update can carry what it was trained on). The rows leave the sealed store only
     /// here, in plaintext, inside core's protected data folder, until the round ends or a consent
     /// is withdrawn ([`Self::export_end`], [`Self::round_consent_withdraw`],
     /// [`Self::consent_withdraw`], [`Self::delete`]).
@@ -2866,6 +2867,17 @@ impl<'a> DatasetStore<'a> {
             ));
         }
         let rows = self.rows_plain(&keys, id, &v)?;
+        let with_secret = String::from_utf8_lossy(&rows)
+            .lines()
+            .filter(|l| crate::fl_trajectories::holds_secret_shape(l))
+            .count();
+        if with_secret > 0 {
+            return Err(format!(
+                "version {version} has {with_secret} row(s) holding a key, token or seed phrase; \
+                 clean it with redact-secrets (that writes a new version) and choose that version. \
+                 Nothing was exported."
+            ));
+        }
         write_mount(
             mount,
             &[
