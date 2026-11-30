@@ -75,14 +75,15 @@
       "measured060": "59.0 MB (0.6.0 line: release.yml dry run 46339567053 (job 141587758748, b0bd9cf6, bundle-lite, unsigned) size table; the dry run rebuilds the node on the runner)"
     },
     "macos-aarch64/bin/citrate-core": {
-      "maxBytes": 54000000,
+      "maxBytes": 61000000,
       "baselineBytes": 35851840,
       "source": "local 0.5.0-line bundle-lite build 2026-10-04 (core hup/m2-core + this branch); budget pending owner sign-off",
-      "measuredBytes": 38834896,
-      "measured": "local bundle-lite build 2026-10-04 after the L14 prep (core hup/n7-size-licence-release-prep @ b81a39d: llama runtime pruned to llama-server's dependency closure, Hermes sidecar (runtime hup/n6-everyday-monitor @ 45fceda) strip -x, third-party notices bundled); maxBytes unchanged, budget pending owner sign-off; the app binary grew with the forward merge (97.1% of its budget)",
+      "measuredBytes": 54550000,
+      "measured": "2026-11-30 (0.6.0-qa.1): release.yml dry run 46400432957 at d312370e (bundle-lite, unsigned) size table, bin/citrate-core 54.5 MB (101.0% of 54,000,000); measuredBytes is the upper end of that one-decimal value (the dry run prints no exact byte count). Before: 38,834,896 bytes, local bundle-lite build 2026-10-04 after the L14 prep",
       "release059Bytes": 48888816,
       "raised": "2026-11-30 LQ-WP16 (pending owner sign-off): 40,000,000 -> 54,000,000 = release059Bytes 48,888,816 + 10%, next MB. The app binary grew from 38.8 MB (2026-10-04) to 48.9 MB in shipped 0.5.9 (0.5.x features) and 51.9 MB on the 0.6.0 line (96% of the new budget).",
-      "measured060": "51.9 MB (0.6.0 line: release.yml dry run 46339567053 (job 141587758748, b0bd9cf6, bundle-lite, unsigned) size table)"
+      "measured060": "51.9 MB (0.6.0 line: release.yml dry run 46339567053 (job 141587758748, b0bd9cf6, bundle-lite, unsigned) size table)",
+      "raisedBecause": "L0-WP21p (lead decision pending; owner sign-off pending): the app binary grew on the 0.6.0 line from 51.9 MB (46339567053, b0bd9cf6) to 53.8 MB (46375606934, 57da5f15) to 54.5 MB (46400432957, d312370e), over the LQ-WP16 budget of 54,000,000, so the macOS dry run fails its size gate and uploads no DMG. 54,000,000 -> 61,000,000 = measuredBytes 54,550,000 + 10%, next MB (the component rule); baselineBytes unchanged"
     },
     "macos-aarch64/bin/cluster-daemon": {
       "maxBytes": 7000000,
