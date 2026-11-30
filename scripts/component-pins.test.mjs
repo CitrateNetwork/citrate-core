@@ -159,9 +159,9 @@ describe("component-pins check", () => {
 
   it("refuses an asset pinned twice (ambiguous)", () => {
     const r = fixture();
-    const line = read(r, "src-tauri/runtime-deps.sha256").split("\n").find((l) => l.endsWith("  mem-mcp-aarch64-apple-darwin-5aeda3172369"));
+    const line = read(r, "src-tauri/runtime-deps.sha256").split("\n").find((l) => l.endsWith("  mem-mcp-aarch64-apple-darwin-7e16645ac416"));
     write(r, "src-tauri/runtime-deps.sha256", read(r, "src-tauri/runtime-deps.sha256") + line + "\n");
-    expect(errorsOf(r)).toMatch(/mem-mcp-aarch64-apple-darwin-5aeda3172369 is pinned 2 times/);
+    expect(errorsOf(r)).toMatch(/mem-mcp-aarch64-apple-darwin-7e16645ac416 is pinned 2 times/);
   });
 
   it("refuses an artifact with no evidence", () => {
@@ -589,6 +589,18 @@ describe("pending pins (a target waiting on its builder)", () => {
     const r = fixture();
     pend(r, "hermes-sidecar", "aarch64-apple-darwin");
     expect(errorsOf(r)).toMatch(/'hermes-sidecar' aarch64-apple-darwin: may not be pending/);
+  });
+});
+
+describe("L0-WP18: mem-mcp on one rev on every OS", () => {
+  it("no_target_revs_for_mem_mcp: every target builds from source.rev", () => {
+    const m = JSON.parse(fs.readFileSync(path.join(repo, "release/components.json"), "utf8"));
+    const c = comp(m, "mem-mcp");
+    expect(c.source.target_revs ?? {}).toEqual({});
+    // memories main with #34 (candle 0.11.1, the bge golden test), #36 (the per-install Windows
+    // pipe) and #39 (RUSTSEC-2026-0620, ed25519-dalek 3 / curve25519-dalek 5.1.0).
+    expect(c.source.rev).toBe("7e16645ac416cc97de057b736e5e214d07ea21e5");
+    expect(c.federation.rev).toBe(c.source.rev);
   });
 });
 

@@ -75,6 +75,19 @@ a35033fe5cd0e88dfc864ae52f02da5fd8353042f269acc3ba8b7fbc029ed3cc  hermes-aarch64
 # x86_64 Linux release stages it from runtime-deps (docs/RELEASE_LINUX.md section 2), it does not rebuild it.
 40f23b24bace4a5a32b01df8799d1736f985c6bff5400f1b883ce46e77de23d7  hermes-x86_64-unknown-linux-gnu-7b8d06ffa7c9
 5d33f9a0a1e1ad59357dbb2e2947b213de1a6a8e30a079f42fd220edbe2cd15c  hermes-x86_64-unknown-linux-gnu-7b8d06ffa7c9.PROVENANCE.txt
+# 2026-11-30 (L0-WP18, E14.1b): mem-mcp moves to citrate-memories 7e16645a on every OS (#34 candle 0.11.1 +
+# bge golden, #36 per-install Windows pipe, #39 RUSTSEC-2026-0620). Owner decision 2026-11-29: built and
+# fingerprinted on GitHub-hosted runners by .github/workflows/sidecar-pins.yml run 46334824468 (macos-15 with
+# Xcode 16.4, ubuntu-22.04 glibc 2.35, ubuntu-24.04-arm glibc 2.39), two clean builds per target with the
+# same bytes; each PROVENANCE record is pinned next to its binary. x86_64 Linux is a fixed asset (the bytes
+# embed the runner's build root). Upload to runtime-deps under these new names: owner-approved step,
+# verified by download. The 5aeda317 and 451857e0 assets stay on runtime-deps, no longer staged.
+56d2286f7b3c3f979487dc0ee10325bfe2983145baa9e4c56950d9f7fa5a2148  mem-mcp-aarch64-apple-darwin-7e16645ac416
+615a0dd853e730d051477a2553f10a0c8860df3cf6948f2439d6aaf08037051e  mem-mcp-aarch64-apple-darwin-7e16645ac416.PROVENANCE.txt
+41dcb046f5f87398bc9964c1a9e271555b184076cc7326184de324af9691fd68  mem-mcp-aarch64-unknown-linux-gnu-7e16645ac416
+4c57400274da9107231367f16c7786f8e1021a809f24a801d4fa01828cac365d  mem-mcp-aarch64-unknown-linux-gnu-7e16645ac416.PROVENANCE.txt
+8d7c0f1a6e5076658e9c58efdaedccd4544e563296db3ed314470bd73cf87ffd  mem-mcp-x86_64-unknown-linux-gnu-7e16645ac416
+31dd93af0e8ebbb5fedcfc7de71c471a300e317d744a48519aba4fc6a53e8c5b  mem-mcp-x86_64-unknown-linux-gnu-7e16645ac416.PROVENANCE.txt
 # 2026-11-08 Linux aarch64 (release.yml release-linux-aarch64, ubuntu-24.04-arm): the bytes 0.5.2
 # shipped for aarch64-unknown-linux-gnu, moved here from inline sha256s in release/components.json
 # (same digests) so release.yml stages them from runtime-deps as it does the macOS ones. Built by the
@@ -183,6 +196,11 @@ a724111e02ab42377ac9f430fa9577ac132787e9035477eec529fc1fd99496d6  citrate-x86_64
 dfbc786ba52265fba193b1081de6f6a2fbb2b1572fde9717485b99f355eb53b6  citrate-x86_64-pc-windows-msvc-98c513ec47d8.PROVENANCE.txt
 0850d618919f3f1e618bba4f02cec928a12a2c5ff1d4b503761618ef0d3370ee  node-agent-x86_64-pc-windows-msvc-1d8cb8e4e24a
 c939cb395b91fe62342c4837f45adf9ab97e78b18d2523c0d52b7993488fee01  node-agent-x86_64-pc-windows-msvc-1d8cb8e4e24a.PROVENANCE.txt
+# 2026-11-30 (L0-WP18): mem-mcp 7e16645a for Windows, release-windows.yml run 46338533692 (windows-2022,
+# rustc 1.96.0, --locked, static C runtime; one build, Windows bytes do not reproduce run to run). Upload
+# under these names (the record is the run's mem-mcp.provenance): owner-approved step. Smoke run owed.
+6650d7b457f3cb54f57023dcdbbffedf34f6572c1a1fd0699ab2cfd4757f12f2  mem-mcp-x86_64-pc-windows-msvc-7e16645ac416
+0c68ab32ab6ce04dd7634f072195a096a2f8d5c36f27177cc858c6dd02d08a88  mem-mcp-x86_64-pc-windows-msvc-7e16645ac416.PROVENANCE.txt
 87d01917063e3c3ed0a4e6ed3723d2272d49895213384b09f305876e09d082d7  mem-mcp-x86_64-pc-windows-msvc-451857e035dd
 93795244964d9927950e986d2929f373650ad168e02b23099398912db80a299a  mem-mcp-x86_64-pc-windows-msvc-451857e035dd.PROVENANCE.txt
 3bc305840b5affc8489955fe861d7c0d31086a44a4d251425d9dc13dd189e981  comms-member-daemon-x86_64-pc-windows-msvc-f6652a56b92f

@@ -116,13 +116,7 @@
       "source": {
         "repo": "CitrateNetwork/citrate-memories",
         "checkout": "citrate-memories",
-        "rev": "5aeda31723693edf577f0bad238f691586ccde39",
-        "target_revs": {
-          "x86_64-pc-windows-msvc": {
-            "rev": "451857e035dd624ffe322f71192e96cbe4630e14",
-            "why": "5aeda317 binds the bare basename pipe (memdag.sock) on Windows while this app connects to the per-install name (PBA-L7b-004), so Memory IPC never connects there (proven at run time: release-windows run 45475487753). This rev is citrate-memories main after #34 (candle 0.11.1 and tokenizers 0.23, which clear the zip advisories RUSTSEC-2026-0367/0368/0369; bge embeddings equal 0.10.2's within 1e-5, golden test) and #36 (the per-install pipe name; Unix unchanged). It descends from 5aeda317, so the store-key-file requirement holds. macOS and Linux keep 5aeda317 for 0.5.9."
-          }
-        }
+        "rev": "7e16645ac416cc97de057b736e5e214d07ea21e5"
       },
       "requires": [
         {
@@ -132,9 +126,9 @@
         }
       ],
       "federation": {
-        "rev": "5aeda31723693edf577f0bad238f691586ccde39",
+        "rev": "7e16645ac416cc97de057b736e5e214d07ea21e5",
         "status": "match",
-        "note": "manifest.toml [repos.citrate-memories].rev and the citrate-core [[drift]] row (externalBin:mem-mcp) pin 5aeda317 since citrate-federation#372 (merged 2026-10-23). 5aeda317 is citrate-memories main with #25 (store key file); it still implements import-corpus, and the pinned knowledge corpus imports with it."
+        "note": "L0-WP18 (E14.1b): one mem-mcp rev on every OS. manifest.toml [repos.citrate-memories].rev and the citrate-core [[drift]] row (externalBin:mem-mcp) move to 7e16645a in the federation PR (feat/v60-l0-wp18-mem-mcp-pin) merged immediately before this one. 7e16645a is citrate-memories main: 5aeda317 + #34 (candle 0.11.1, tokenizers 0.23, bge embeddings equal 0.10.2 within 1e-5, golden test), #36 (the per-install Windows pipe; Unix unchanged), #39 (RUSTSEC-2026-0620: ed25519-dalek 3, curve25519-dalek 5.1.0) and two tests-only commits. It descends from 5aeda317, so the store-key-file requirement holds."
       },
       "build": {
         "kind": "cargo",
@@ -152,20 +146,20 @@
       },
       "artifacts": {
         "aarch64-apple-darwin": {
-          "runtime_deps_asset": "mem-mcp-aarch64-apple-darwin-5aeda3172369",
-          "evidence": "release Mac build with scripts/build-component.sh --print-digest, 2026-10-23 (rustc 1.96.0, build root ~/.cache/citrate-components, where the 0e9d4882 build reproduces its pin c298e369); reproduced byte-for-byte from a clean target dir in the same build root and uploaded to runtime-deps 2026-10-27 (owner-approved), download-back sha256 matches the pin"
+          "runtime_deps_asset": "mem-mcp-aarch64-apple-darwin-7e16645ac416",
+          "evidence": "GitHub-hosted macos-15, Xcode 16.4 (owner decision 2026-11-29: sidecar pins built and fingerprinted on GitHub-hosted runners): .github/workflows/sidecar-pins.yml https://github.com/CitrateNetwork/citrate-core/actions/runs/46334824468 job mem-mcp, 2026-11-30: scripts/build-component.sh --print-digest at CitrateNetwork/citrate-memories 7e16645ac416, rustc 1.96.0, --locked, features rocksdb,transformer, two clean builds with the same bytes; record mem-mcp-<triple>-7e16645ac416.PROVENANCE.txt pinned beside it. Upload to runtime-deps under this name is the owner-approved step, verified by download."
         },
         "x86_64-unknown-linux-gnu": {
-          "sha256": "7259aa04fb04c7c325da59f8e534e83194cb3514d1a42b0e38bab935779cadb6",
-          "evidence": "build-component.sh --print-digest on citrate-core-linux-build (Ubuntu 22.04, GCC 11.4, glibc 2.35), rustc 1.96.0, default build root /root/.cache/citrate-components, 2026-10-27; same bytes from a second clean build in a different build root"
+          "runtime_deps_asset": "mem-mcp-x86_64-unknown-linux-gnu-7e16645ac416",
+          "evidence": "GitHub-hosted ubuntu-22.04 (glibc 2.35, the floor citrate-core-linux-build had) (owner decision 2026-11-29: sidecar pins built and fingerprinted on GitHub-hosted runners): .github/workflows/sidecar-pins.yml https://github.com/CitrateNetwork/citrate-core/actions/runs/46334824468 job mem-mcp, 2026-11-30: scripts/build-component.sh --print-digest at CitrateNetwork/citrate-memories 7e16645ac416, rustc 1.96.0, --locked, features rocksdb,transformer, two clean builds with the same bytes; record mem-mcp-<triple>-7e16645ac416.PROVENANCE.txt pinned beside it. A fixed asset (the bytes embed the runner's build root): the x86_64 Linux release stages it from runtime-deps, it does not rebuild it."
         },
         "aarch64-unknown-linux-gnu": {
-          "runtime_deps_asset": "mem-mcp-aarch64-unknown-linux-gnu-5aeda3172369",
-          "evidence": "build-component.sh --print-digest on the DGX spark-2e01 (Ubuntu 24.04, GCC 13.3, glibc 2.39), rustc 1.96.0, default build root ~/.cache/citrate-components, 2026-10-27; same bytes from a second clean build in a different build root; the bytes were owed to runtime-deps until 2026-11-24, when they were taken from usr/bin of the published v0.5.2 Citrate-Core-linux-aarch64.deb (b1ac4043..., its SHA256SUMS-linux line), checked equal to this pin, and uploaded under this name with a PROVENANCE record (nothing overwritten; download-back sha256 matches). The release.yml dry run 45444734676 on ubuntu-24.04-arm does not reproduce them (another build root and toolchain host), so these DGX bytes stay the pin"
+          "runtime_deps_asset": "mem-mcp-aarch64-unknown-linux-gnu-7e16645ac416",
+          "evidence": "GitHub-hosted ubuntu-24.04-arm (glibc 2.39, as release.yml's dry run) (owner decision 2026-11-29: sidecar pins built and fingerprinted on GitHub-hosted runners): .github/workflows/sidecar-pins.yml https://github.com/CitrateNetwork/citrate-core/actions/runs/46334824468 job mem-mcp, 2026-11-30: scripts/build-component.sh --print-digest at CitrateNetwork/citrate-memories 7e16645ac416, rustc 1.96.0, --locked, features rocksdb,transformer, two clean builds with the same bytes; record mem-mcp-<triple>-7e16645ac416.PROVENANCE.txt pinned beside it. Upload to runtime-deps under this name is the owner-approved step."
         },
         "x86_64-pc-windows-msvc": {
-          "runtime_deps_asset": "mem-mcp-x86_64-pc-windows-msvc-451857e035dd",
-          "evidence": "GitHub-hosted windows-2022 runner (image win22 20261116.370.1), https://github.com/CitrateNetwork/citrate-core/actions/runs/45525459608 job \"sidecar mem-mcp\", 2026-11-25: scripts/build-component.sh --target x86_64-pc-windows-msvc --print-digest at CitrateNetwork/citrate-memories 451857e035dd, rustc 1.96.0, --locked, static C runtime (build.env); imports only Windows system DLLs; record mem-mcp-x86_64-pc-windows-msvc-451857e035dd.PROVENANCE.txt (sha256 93795244964d9927950e986d2929f373650ad168e02b23099398912db80a299a). The installer built from these bytes in the same run passed the smoke test on windows-2022 and windows-2025 (install, node on r1007, Memory IPC on the per-install pipe, quit, uninstall)."
+          "runtime_deps_asset": "mem-mcp-x86_64-pc-windows-msvc-7e16645ac416",
+          "evidence": "GitHub-hosted windows-2022 runner (image win22/20261123.376.1), release-windows.yml run https://github.com/CitrateNetwork/citrate-core/actions/runs/46338533692 job \"sidecar mem-mcp\", 2026-11-30: scripts/build-component.sh --target x86_64-pc-windows-msvc --print-digest at CitrateNetwork/citrate-memories 7e16645ac416, rustc 1.96.0, --locked, static C runtime (build.env); imports only Windows system DLLs and API sets (mem-mcp.imports.txt); record mem-mcp-x86_64-pc-windows-msvc-7e16645ac416.PROVENANCE.txt (the run's mem-mcp.provenance, sha256 0c68ab32ab6ce04dd7634f072195a096a2f8d5c36f27177cc858c6dd02d08a88). Windows bytes do not reproduce run to run (as for the node), so the pin is this run's bytes. The installer smoke test was off in this run (smoke=false); a smoke run on windows-2022/2025 with these bytes is owed before release."
         }
       }
     },
