@@ -445,6 +445,13 @@ export async function authLogout(store: Store): Promise<void> {
   internals.billingAttempt++;
   if (store.state.billingChecking) store.setState({ billingChecking: false });
   await bridge.auth.logout();
+  // L4-WP08c (review S4): the group identity links this device holds say which wallets were seen in
+  // the member's groups; they go with the session. Best effort: a failure leaves sign-out intact.
+  try {
+    await bridge.conversations.commsLinkErase();
+  } catch {
+    /* sign-out stands without it */
+  }
   store.setState({
     tier: "free",
     // Coherent free/no-membership state — matches the expired-claim path
