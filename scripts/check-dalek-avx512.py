@@ -145,6 +145,9 @@ EXEMPT_WORKFLOW = ".github/workflows/acp-fuzz.yml"
 EXEMPT_CRATE = "crates/citrate-acp-host/fuzz"
 EXEMPT_LOCK = EXEMPT_CRATE + "/Cargo.lock"
 PINNED_NIGHTLY = re.compile(r"^nightly-\d{4}-\d{2}-\d{2}$")
+# The only actions the exempt workflow may use (review R2): another toolchain action could set the
+# job's default toolchain through an input the guard does not read.
+EXEMPT_ACTIONS = ("actions/checkout", "dtolnay/rust-toolchain", "actions/upload-artifact")
 
 # Reads of the release manifest's toolchain (a component's build.toolchain, else toolchain.rust) by
 # the release build script. Exactly these assignments, in exactly this file, resolve to the
@@ -629,6 +632,11 @@ def exemption_scope(text: str) -> list[str]:
             errors.append(f"{EXEMPT_WORKFLOW}:{n}: working-directory '{wd.group(1)}' is not {EXEMPT_CRATE} {where}")
         if re.match(r"""^\s*(?:-\s+)?uses\s*:\s*["']?\.""", line):
             errors.append(f"{EXEMPT_WORKFLOW}:{n}: a local action can build outside the checked cargo calls {where}")
+        else:
+            act = re.match(r"""^\s*(?:-\s+)?uses\s*:\s*["']?([^@"'\s]+)""", line)
+            if act and act.group(1) not in EXEMPT_ACTIONS:
+                errors.append(f"{EXEMPT_WORKFLOW}:{n}: action '{act.group(1)}': only {', '.join(EXEMPT_ACTIONS)} "
+                              f"may run here (another could set the job's default toolchain) {where}")
         if "RUSTUP_TOOLCHAIN" in line:
             errors.append(f"{EXEMPT_WORKFLOW}:{n}: RUSTUP_TOOLCHAIN is not allowed here; name the toolchain on each cargo call {where}")
         words, exprs = tokens(line)
