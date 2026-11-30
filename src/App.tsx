@@ -14,7 +14,7 @@ import { useLayoutShortcut } from "./shell/layoutShortcuts";
 import { PlaceView } from "./shell/PlaceView";
 import { ShellHeader } from "./shell/ShellHeader";
 import { registerFor } from "./shell/places";
-import { SignatureCeremony, WalletReviewModal, Coach, Toast, DemoPanel } from "./shell/Chrome";
+import { SignatureCeremony, WalletReviewModal, Toast, DemoPanel } from "./shell/Chrome";
 import { GateOrApp, UpdateBanner } from "./shell/UpdateBanner";
 import { useAppUpdate } from "./shell/updater";
 import { NetworkCompatGate } from "./shell/NetworkCompatGate";
@@ -165,7 +165,6 @@ function Root() {
         {body}
         <SignatureCeremony store={store} s={s} />
         <WalletReviewModal store={store} s={s} />
-        <Coach store={store} s={s} />
         <DemoPanel store={store} s={s} />
         <Toast s={s} />
         {/* 0.5.2 Join — one-time note for a pre-0.5.2 telemetry opt-in (the report gained joinSteps). */}

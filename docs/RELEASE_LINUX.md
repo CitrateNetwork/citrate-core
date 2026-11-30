@@ -97,13 +97,26 @@ release.yml does for the macOS node. Do not rebuild the node on the release host
 pin to match. Until the digests are posted, the node's Linux targets stay under `pending` in
 `release/components.json`.
 
+**Exception (0.6.0, hermes 7b8d06ff): hermes x86_64 is a fixed uploaded asset too.** Its pin was
+built on a GitHub-hosted ubuntu-22.04 runner (sidecar-pins.yml run 46314051945, owner decision
+2026-11-29), and the bytes embed that runner's build root, so `build-hermes.sh` on this host does not
+reproduce them and stops. Stage the uploaded bytes instead of building (the pin is the
+`runtime_deps_asset` line in `src-tauri/runtime-deps.sha256`; fail closed on any mismatch):
+
+```bash
+A=hermes-x86_64-unknown-linux-gnu-7b8d06ffa7c9
+gh release download runtime-deps --repo CitrateNetwork/citrate-core --pattern "$A" --dir /tmp/rd
+grep -E "  $A\$" src-tauri/runtime-deps.sha256 | (cd /tmp/rd && shasum -a 256 -c --strict)
+install -m 755 "/tmp/rd/$A" src-tauri/binaries/hermes-x86_64-unknown-linux-gnu
+```
+
 ```bash
 cd citrate-core
 TRIPLE=x86_64-unknown-linux-gnu
 scripts/build-sidecar.sh        --target "$TRIPLE"   # citrate node (gated; --chain to override dir)
 scripts/build-comms-daemon.sh   --target "$TRIPLE"   # comms-member-daemon (--comms to override)
 scripts/build-cluster-daemon.sh --target "$TRIPLE"   # cluster-daemon      (--cluster to override)
-scripts/build-hermes.sh         --target "$TRIPLE"   # hermes/agent-sidecar (--agent-runtime to override)
+# hermes/agent-sidecar: staged from runtime-deps (the exception above), not built here
 scripts/build-component.sh node-agent --target "$TRIPLE"
 # mem-mcp: staged from runtime-deps (L0-WP18 below), not built here
 scripts/build-component.sh kubo       --target "$TRIPLE"   # upstream Kubo, archive + binary digests checked

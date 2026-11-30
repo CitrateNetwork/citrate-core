@@ -7,7 +7,10 @@
 //! that HIC-0 keeps its own (more restrictive) cell, because falling back would widen it. A cell
 //! that gives the harness free rein (HIC-3) is used only when Core's sandbox is enforced for the
 //! session (`sandbox_launch::LaunchRecord::in_sandbox`); otherwise the HIC-1 cell applies. A
-//! quarantined session is never launched. No cell ever names Codex's `danger-full-access`.
+//! quarantined session is never launched, and neither is a harness outside the table (Grok Build,
+//! Muse Code, any other) at any level. No cell ever names Codex's `danger-full-access`.
+//! Spike checklist note: verify each HIC-0 value is accepted by the pinned harness (a value it
+//! rejected could drop it to a wider default), not only that the mode behaves.
 //!
 //! Data source (Rule 7): the harnesses' documented permission modes (Codex `approval_policy` and
 //! `sandbox_mode`, Claude Agent permission modes, Gemini CLI `--approval-mode`, goose `GOOSE_MODE`)
@@ -20,7 +23,11 @@ use super::level::HicLevel;
 /// What Core passes when it starts the harness, and the level that launch really gives.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HarnessLaunchPolicy {
-    /// The level the launch gives (the asked level, or HIC-1 when that cell cannot be used).
+    /// The level the launch gives (the asked level, or HIC-1 when that cell cannot be used). It
+    /// is the level Core's engine applies to the session's requests; an unverified cell's flags
+    /// are not proven to make the harness ask, so until the spike verifies a cell the launcher
+    /// must route every tool the harness can run through `session/request_permission`. The
+    /// launcher records this level (not the stored one) in the launch record.
     pub level: HicLevel,
     pub args: Vec<String>,
     pub env: Vec<(String, String)>,
@@ -171,7 +178,8 @@ pub fn verified_cells() -> Vec<(Harness, HicLevel)> {
 }
 
 /// How to launch `harness` for a session at `level`. `in_sandbox` is the session's launch record
-/// (`LaunchRecord::in_sandbox`), never the agent's word. Refuses a quarantined session.
+/// (`LaunchRecord::in_sandbox`), never the agent's word. Refuses a quarantined session and a
+/// harness outside the table.
 pub fn launch_policy(
     harness: &Harness,
     level: HicLevel,
@@ -187,15 +195,12 @@ pub fn launch_policy(
     if let (true, Some(c)) = (usable, wanted) {
         return Ok(c.policy);
     }
-    // HIC-1: the harness's own HIC-1 cell, or no flags for a harness outside the table.
-    Ok(match cell(harness, HicLevel::ApproveEach) {
-        Some(c) => c.policy,
-        None => HarnessLaunchPolicy {
-            level: HicLevel::ApproveEach,
-            args: Vec::new(),
-            env: Vec::new(),
-            config_overrides: Vec::new(),
-            verified: false,
-        },
-    })
+    // HIC-1: the harness's own HIC-1 cell. A harness outside the table has none: with no flags
+    // it would run in its own default mode, which may act without asking (and would widen HIC-0),
+    // so it is not launched at all.
+    cell(harness, HicLevel::ApproveEach)
+        .map(|c| c.policy)
+        .ok_or_else(|| {
+            format!("refused: {harness:?} is not in the 0.6.0 harness table, so Core does not launch it")
+        })
 }
