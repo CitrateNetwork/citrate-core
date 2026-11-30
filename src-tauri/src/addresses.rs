@@ -447,6 +447,23 @@ mod tests {
         );
     }
 
+    /// L5-WP17 (adapter library, read only): `lora_factory()` is the book's own `LoRAFactory`
+    /// entry, lowercased, and `None` (never "") when the book has none, as on a block-0 book
+    /// that leaves it out.
+    #[test]
+    fn lora_factory_is_the_books_entry_or_none() {
+        let raw: serde_json::Value = serde_json::from_str(BOOK_JSON).expect("embedded book parses");
+        let want = raw["addresses"]["LoRAFactory"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .map(str::to_ascii_lowercase);
+        assert_eq!(lora_factory().map(str::to_owned), want);
+        if let Some(a) = lora_factory() {
+            assert!(is_address(a), "LoRAFactory is not a 20-byte 0x address: {a}");
+            assert_ne!(a, format!("0x{}", "0".repeat(40)), "LoRAFactory is the zero address");
+        }
+    }
+
     /// No duplicate pins: two different contracts sharing an address means the book
     /// was generated from a partial/garbled source.
     #[test]
