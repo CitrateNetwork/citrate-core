@@ -872,7 +872,7 @@ fn the_pinned_resolver_answers_only_the_vetted_addresses() {
     assert!(vet_addrs("x", vec![]).is_err());
 }
 
-const TIMEOUT: ureq::unversioned::transport::NextTimeout = ureq::unversioned::transport::NextTimeout { after: ureq::unversioned::transport::time::Duration::Exact(std::time::Duration::from_secs(1)), reason: ureq::Timeout::Resolve };
+const TIMEOUT: ureq::unversioned::transport::NextTimeout = ureq::unversioned::transport::NextTimeout { after: ureq::unversioned::transport::time::Duration::Exact(std::time::Duration::from_secs(1)), reason: ureq::Timeout::Resolve, per_read: None, per_write: None };
 
 // ---- Codex review of #738 (P2s) ----------------------------------------------------------------
 

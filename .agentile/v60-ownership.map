@@ -49,6 +49,10 @@
 #! tail /scripts/ci/lq/tripwire-inventory.mjs @CitrateNetwork/maintainers
 #! tail /scripts/ci/lq/tripwire-inventory.test.mjs @CitrateNetwork/maintainers
 #! tail /.github/workflows/lq-tripwires.yml @CitrateNetwork/maintainers
+# Owner decision 2026-11-29 (SVC lane, #984): release/consensus-reviewers.json is the consensus
+# reviewer set lq / chain-touch reads from the base tip for a rules delta. Changing it changes who
+# may approve a consensus change, so the maintainers team approves every change to it.
+#! tail /release/consensus-reviewers.json @CitrateNetwork/maintainers
 # L0-WP09: release/flags.json says which flags need a sign-off record. A PR that set a row's
 # signoff to "none" and flipped the const together would pass the build, so a code owner approves
 # every change. Owner note (2026-11-28): this tightens L0 section 2.2 ("row edits reviewed by L0
@@ -77,7 +81,21 @@ create:l0 src/bridge/sim/l*.ts
 create:l0 src/shell/state/l*.ts
 create:l0 src/shell/actions/l*/**
 create:l0 src/shell/routes/l*.tsx
+create:l0 src/shell/launch/l*.ts
 create:l0 ci/characterization.d/l*.json
+# L0-WP01z: a lane may ADD an ADR whose file name carries its lane id (for example the ratchet-adr
+# record naming its own removed tests). Editing any ADR afterwards stays L0's (and the tail rule's
+# maintainers review every docs/adr change).
+create:l1 docs/adr/ADR-*-l1-*.md
+create:l2 docs/adr/ADR-*-l2-*.md
+create:l3 docs/adr/ADR-*-l3-*.md
+create:l4 docs/adr/ADR-*-l4-*.md
+create:l5 docs/adr/ADR-*-l5-*.md
+create:l6 docs/adr/ADR-*-l6-*.md
+create:l7 docs/adr/ADR-*-l7-*.md
+create:l8 docs/adr/ADR-*-l8-*.md
+create:l9 docs/adr/ADR-*-l9-*.md
+create:lq docs/adr/ADR-*-lq-*.md
 l0 src-tauri/src/commands/l0.rs
 l0 src-tauri/src/lanes/l0/**
 l0 src-tauri/permissions/l0-commands.toml
@@ -87,6 +105,7 @@ l0 src/bridge/sim/l0.ts
 l0 src/shell/state/l0.ts
 l0 src/shell/actions/l0/**
 l0 src/shell/routes/l0.tsx
+l0 src/shell/launch/l0.ts
 l0 ci/characterization.d/l0.json
 l1 src-tauri/src/commands/l1.rs
 l1 src-tauri/src/lanes/l1/**
@@ -97,6 +116,7 @@ l1 src/bridge/sim/l1.ts
 l1 src/shell/state/l1.ts
 l1 src/shell/actions/l1/**
 l1 src/shell/routes/l1.tsx
+l1 src/shell/launch/l1.ts
 l1 ci/characterization.d/l1.json
 l2 src-tauri/src/commands/l2.rs
 l2 src-tauri/src/lanes/l2/**
@@ -107,6 +127,7 @@ l2 src/bridge/sim/l2.ts
 l2 src/shell/state/l2.ts
 l2 src/shell/actions/l2/**
 l2 src/shell/routes/l2.tsx
+l2 src/shell/launch/l2.ts
 l2 ci/characterization.d/l2.json
 l3 src-tauri/src/commands/l3.rs
 l3 src-tauri/src/lanes/l3/**
@@ -117,6 +138,7 @@ l3 src/bridge/sim/l3.ts
 l3 src/shell/state/l3.ts
 l3 src/shell/actions/l3/**
 l3 src/shell/routes/l3.tsx
+l3 src/shell/launch/l3.ts
 l3 ci/characterization.d/l3.json
 l4 src-tauri/src/commands/l4.rs
 l4 src-tauri/src/lanes/l4/**
@@ -127,6 +149,7 @@ l4 src/bridge/sim/l4.ts
 l4 src/shell/state/l4.ts
 l4 src/shell/actions/l4/**
 l4 src/shell/routes/l4.tsx
+l4 src/shell/launch/l4.ts
 l4 ci/characterization.d/l4.json
 l5 src-tauri/src/commands/l5.rs
 l5 src-tauri/src/lanes/l5/**
@@ -137,6 +160,7 @@ l5 src/bridge/sim/l5.ts
 l5 src/shell/state/l5.ts
 l5 src/shell/actions/l5/**
 l5 src/shell/routes/l5.tsx
+l5 src/shell/launch/l5.ts
 l5 ci/characterization.d/l5.json
 l6 src-tauri/src/commands/l6.rs
 l6 src-tauri/src/lanes/l6/**
@@ -147,6 +171,7 @@ l6 src/bridge/sim/l6.ts
 l6 src/shell/state/l6.ts
 l6 src/shell/actions/l6/**
 l6 src/shell/routes/l6.tsx
+l6 src/shell/launch/l6.ts
 l6 ci/characterization.d/l6.json
 l7 src-tauri/src/commands/l7.rs
 l7 src-tauri/src/lanes/l7/**
@@ -157,6 +182,7 @@ l7 src/bridge/sim/l7.ts
 l7 src/shell/state/l7.ts
 l7 src/shell/actions/l7/**
 l7 src/shell/routes/l7.tsx
+l7 src/shell/launch/l7.ts
 l7 ci/characterization.d/l7.json
 l8 src-tauri/src/commands/l8.rs
 l8 src-tauri/src/lanes/l8/**
@@ -167,6 +193,7 @@ l8 src/bridge/sim/l8.ts
 l8 src/shell/state/l8.ts
 l8 src/shell/actions/l8/**
 l8 src/shell/routes/l8.tsx
+l8 src/shell/launch/l8.ts
 l8 ci/characterization.d/l8.json
 l9 src-tauri/src/commands/l9.rs
 l9 src-tauri/src/lanes/l9/**
@@ -177,10 +204,15 @@ l9 src/bridge/sim/l9.ts
 l9 src/shell/state/l9.ts
 l9 src/shell/actions/l9/**
 l9 src/shell/routes/l9.tsx
+l9 src/shell/launch/l9.ts
 l9 ci/characterization.d/l9.json
 
 # --- L1 Agent runtime (L1 section 3.1; cx s6 agent rows). hermes.rs: build_spec env area. ---
 l1 crates/citrate-acp-host/**
+# L0-WP01q: L1's dev-only ACP test agent crate (the acp-host tests' `acp-test-agent` bin moves here so
+# src-tauri's tests can build it too). Only tests build it: no workspace member may take it as a
+# normal or build dependency, and it is publish = false (scripts/dev-only-crates.test.mjs).
+l1 crates/citrate-acp-test-agent/**
 l1 src-tauri/src/agent_runtime_ipc*.rs
 l1 src-tauri/src/mcp_gateway*.rs
 l1 src-tauri/src/model_proxy*.rs
@@ -265,6 +297,11 @@ l3 src/shell/layoutShortcuts*
 l3 src/shell/AuthGate*
 l3 src/shell/session/**
 l3 src/shell/ShellHeader*
+# L0-WP01z (seam for L3-WP07, coach retirement): the coach IA test L3-WP07 replaces in
+# src/setup/cards/joinGroup.test.ts is L3's, and truthNotRunning.test.tsx is shared with L0 (one case
+# reads the setup cards' copy, which L3 owns; the rest are L0's truth tripwires).
+l3 src/shell/coachIa.test.tsx
+l0,l3 src/surfaces/truthNotRunning.test.tsx
 l3 src/shell/highControl*
 l3 src/shell/AccountMenu*
 l3 src/setup/**
@@ -498,6 +535,13 @@ l5,l8 src/fl/adapters.test.tsx
 # co-owner (an L8 branch still edits it). Obligation on the L4-WP02 PR and its reviewer: state and
 # check that the snapshot diff is order and the moved composer only.
 l4,l8 src/fl/__snapshots__/groupRoundCardsFlagOff.test.tsx.snap
+# L0-WP01w (seam for L4-WP16, collapsible tool-step cards): the Hermes chat board test pins how a
+# finished run's step card behaves (its "Success: a finished run collapses" case), which L4-WP16
+# changes (finished runs start collapsed; a refused or failed step stays visible). The L4 lane file
+# names this update (L4-WP16 "Updated: hermesChatBoard.test.tsx ... keeps its assertions and adds the
+# refused-step visibility check"). Shared so that PR can land; only this one file. L0 stays a
+# co-owner; hermesChatBranch and every other src/components test keep their owners.
+l0,l4 src/components/hermesChatBoard.test.tsx
 l0,lq .agentile/coverage/ratchet.json
 
 # --- Bridge domain files (L0-WP05 step 2): src/bridge/domains.ts split into one file per domain.
@@ -575,6 +619,8 @@ l0 scripts/ci/remote-check.sh
 l0 scripts/ci/linux-native-acceptance.sh
 l0 scripts/cx-ownership-check.sh
 l0 scripts/cx-copy-lint.sh
+l0 scripts/cx-copy-lint.test.mjs
+l0 scripts/cx-copy-strings.mjs
 l0 scripts/gen-codeowners.mjs
 l0 scripts/codeowners.test.mjs
 l0 .agentile/v60-ownership.map

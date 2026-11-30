@@ -1,10 +1,158 @@
 //! The HIC-2 envelope as the engine reads it (L2 section 3.3 `HicEnvelopeTerms` plus what the
-//! envelope store has used so far). The store, its IPC and its records are L2-WP05; this file is
-//! the shape and the pure coverage check.
+//! envelope store has used so far), the pure coverage check, and (L2-WP05) the terms a member may
+//! grant ([`validate_terms`]). The store, its records and IPC follow in the next part.
+//!
+//! Data sources (Rule 7): the member's folder grants (`agent_grants::GrantState`, read only:
+//! scope roots must sit inside an active grant, and a write class inside a write grant) and the
+//! escalation ledger's daily cap (`escalation::BudgetView::cap_micros`, read only).
 
 use std::path::PathBuf;
 
+use serde::Deserialize;
+
 use super::action::{is_inside, ActionClass, ActionRequest};
+use crate::agent_grants::{Access, GrantKind, GrantState};
+
+/// The longest an envelope (and its wall time) may run: 24 h, a placeholder pending owner sign-off
+/// (L2 open question Q-1).
+pub const MAX_ENVELOPE_MS: u64 = 24 * 3_600_000;
+
+/// The classes an envelope may name, by their wire names (spec L2-WP05). Never a chain effect, a
+/// key operation, a grant or level change, a push, or a chain read.
+pub const ENVELOPE_CLASSES: [(&str, ActionClass); 13] = [
+    ("FsRead", ActionClass::FsRead),
+    ("FsWrite", ActionClass::FsWrite),
+    ("FsDelete", ActionClass::FsDelete),
+    ("ShellExec", ActionClass::ShellExec),
+    ("GitLocal", ActionClass::GitLocal),
+    ("PackageInstall", ActionClass::PackageInstall),
+    ("NetEgress", ActionClass::NetEgress),
+    ("McpRead", ActionClass::McpRead),
+    ("McpWrite", ActionClass::McpWrite),
+    ("ModelSpend", ActionClass::ModelSpend),
+    ("DevnetDeploy", ActionClass::DevnetDeploy),
+    ("DevnetTx", ActionClass::DevnetTx),
+    ("FaucetRequest", ActionClass::FaucetRequest),
+];
+
+/// `HicEnvelopeTerms` (section 3.3, frozen) as the member asked for it.
+#[derive(Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct EnvelopeTerms {
+    pub action_classes: Vec<String>,
+    pub scope_roots: Vec<String>,
+    pub max_ops: u32,
+    pub max_wall_ms: u64,
+    pub expires_at_ms: u64,
+    pub model_spend_micro_usd: u64,
+    pub faucet: bool,
+}
+
+/// A folder an active grant covers, and whether it may be written.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GrantedRoot {
+    pub root: PathBuf,
+    pub write: bool,
+}
+
+/// The folders the member's grants cover now (`now_s`: Unix seconds, the grants' unit). Revoked,
+/// expired and not-yet-active grants cover nothing; the full-access window never makes a scope
+/// (it is read only and at most 24 h on its own).
+pub fn active_roots(doc: &GrantState, now_s: u64) -> Vec<GrantedRoot> {
+    doc.grants
+        .iter()
+        .filter(|g| g.kind == GrantKind::Folder && g.revoked_at.is_none())
+        .filter(|g| now_s >= g.granted_at && g.expires_at.is_none_or(|t| now_s < t))
+        .map(|g| GrantedRoot {
+            root: PathBuf::from(&g.root),
+            write: g.access == Access::Write,
+        })
+        .collect()
+}
+
+/// Classes that act on a path and so need a scope root.
+fn writes_a_path(c: ActionClass) -> bool {
+    c.needs_path() && !c.is_read_only()
+}
+
+/// Checks the member's terms and makes a fresh envelope with id `id`. Refuses: an unknown,
+/// excluded or repeated class; no class; a scope root that is not absolute and clean or not inside
+/// an active grant (a write grant for any class that writes); a path class with no scope root;
+/// no operations; wall time or expiry beyond [`MAX_ENVELOPE_MS`], or an expiry already past; model
+/// spend above the escalation daily cap, or spend and the `ModelSpend` class not given together;
+/// the faucet switch and the `FaucetRequest` class not given together.
+pub fn validate_terms(
+    t: &EnvelopeTerms,
+    grants: &[GrantedRoot],
+    model_daily_cap_micros: u64,
+    now_ms: u64,
+    id: &str,
+) -> Result<Envelope, String> {
+    let mut classes = Vec::new();
+    for name in &t.action_classes {
+        let class = ENVELOPE_CLASSES
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, c)| *c)
+            .ok_or_else(|| format!("{name:?} cannot be part of an envelope"))?;
+        if classes.contains(&class) {
+            return Err(format!("{name} is listed twice"));
+        }
+        classes.push(class);
+    }
+    if classes.is_empty() {
+        return Err("an envelope needs at least one action class".into());
+    }
+    let writes = classes.iter().any(|c| writes_a_path(*c));
+    let mut roots = Vec::new();
+    for r in &t.scope_roots {
+        let root = PathBuf::from(r);
+        let covered = grants
+            .iter()
+            .any(|g| is_inside(&g.root, &root, false) && (g.write || !writes));
+        if !covered {
+            return Err(format!(
+                "{r} is not inside a folder the member granted{}",
+                if writes { " for writing" } else { "" }
+            ));
+        }
+        roots.push(root);
+    }
+    if roots.is_empty() && classes.iter().any(|c| c.needs_path()) {
+        return Err("an envelope that acts on files needs a granted folder".into());
+    }
+    if t.max_ops == 0 || t.max_wall_ms == 0 || t.max_wall_ms > MAX_ENVELOPE_MS {
+        return Err(
+            "operations and wall time must be above zero and wall time at most 24 h".into(),
+        );
+    }
+    if t.expires_at_ms <= now_ms || t.expires_at_ms - now_ms > MAX_ENVELOPE_MS {
+        return Err("an envelope expires within the next 24 h".into());
+    }
+    let spends = classes.contains(&ActionClass::ModelSpend);
+    if spends != (t.model_spend_micro_usd > 0) {
+        return Err("model spend and the ModelSpend class go together".into());
+    }
+    if t.model_spend_micro_usd > model_daily_cap_micros {
+        return Err("model spend cannot exceed the escalation daily cap".into());
+    }
+    if t.faucet != classes.contains(&ActionClass::FaucetRequest) {
+        return Err("the faucet switch and the FaucetRequest class go together".into());
+    }
+    Ok(Envelope {
+        id: id.to_string(),
+        action_classes: classes,
+        scope_roots: roots,
+        max_ops: t.max_ops,
+        ops_used: 0,
+        max_wall_ms: t.max_wall_ms,
+        wall_used_ms: 0,
+        expires_at_ms: t.expires_at_ms,
+        model_spend_micro_usd: t.model_spend_micro_usd,
+        model_spent_micro_usd: 0,
+        faucet: t.faucet,
+    })
+}
 
 /// One granted envelope and its use so far.
 #[derive(Clone, PartialEq, Eq, Debug)]

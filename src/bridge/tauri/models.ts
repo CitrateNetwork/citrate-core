@@ -6,7 +6,7 @@
 // (Rust serializes camelCase), so nothing is reshaped here.
 import { listen } from "@tauri-apps/api/event";
 import { invoke } from "./invoke";
-import type { ModelDeleted, ModelDeleteState, ModelDescriptor, ModelsCatalogDomain, PartialDownload, RegisterModelInput, RegistryModel } from "../domains";
+import type { CatalogHit, ModelDeleted, ModelDeleteState, ModelDescriptor, ModelsCatalogDomain, PartialDownload, RegisterModelInput, RegistryModel } from "../domains";
 
 export const tauriModelsCatalog: ModelsCatalogDomain = {
   local() {
@@ -16,7 +16,7 @@ export const tauriModelsCatalog: ModelsCatalogDomain = {
     return invoke<PartialDownload[]>("model_catalog_partials");
   },
   search(source, query) {
-    return invoke<ModelDescriptor[]>("model_catalog_search", { source, query });
+    return invoke<CatalogHit[]>("model_catalog_search", { source, query });
   },
   async download(id, onProgress) {
     // Subscribe to byte-progress events for THIS id before invoking; the Rust command emits
