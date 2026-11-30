@@ -220,3 +220,49 @@ fn saved_scorecards_sit_beside_the_adapter_and_the_gate_reads_them() {
     assert!(save(&store, &other, &r).is_err());
     assert!(!store.join(format!("{other}.eval")).exists());
 }
+
+// ── L5-WP16b part 2 (R1 on #1446): the pair is written as one step ─────────────────────────────
+
+fn names(dir: &std::path::Path) -> Vec<String> {
+    let mut v: Vec<String> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().to_string())
+        .collect();
+    v.sort();
+    v
+}
+
+#[test]
+fn a_new_run_replaces_the_whole_pair_never_one_half() {
+    let d = tmpdir("pair");
+    let store = d.join("adapters");
+    let sha = "cd".repeat(32);
+    let first = save(&store, &sha, &run(&unstamped(), &unstamped())).unwrap();
+    // A stray file from an older run (or an interrupted write) in the eval folder.
+    std::fs::write(PathBuf::from(&first.dir).join("tools-candidate.json.part"), b"{").unwrap();
+    let before = std::fs::read_to_string(&first.base_tools_path).unwrap();
+
+    let second = save(&store, &sha, &run(&unstamped(), &unstamped())).unwrap();
+    assert_eq!(first.dir, second.dir);
+    // Exactly the new pair: the stray file went with the old folder.
+    assert_eq!(names(std::path::Path::new(&second.dir)), ["tools-base.json", "tools-candidate.json"]);
+    assert_eq!(std::fs::read_to_string(&second.base_tools_path).unwrap(), before);
+    // Nothing staged or set aside is left in the store.
+    assert_eq!(names(&store), [format!("{sha}.eval")]);
+}
+
+#[test]
+fn a_refused_run_leaves_the_previous_pair_untouched() {
+    let d = tmpdir("keep");
+    let store = d.join("adapters");
+    let sha = "9a".repeat(32);
+    let first = save(&store, &sha, &run(&unstamped(), &unstamped())).unwrap();
+    let base = std::fs::read(&first.base_tools_path).unwrap();
+    let cand = std::fs::read(&first.candidate_tools_path).unwrap();
+    let mut bad = run(&unstamped(), &unstamped());
+    bad.heldout_sha256 = "0".repeat(64);
+    assert!(save(&store, &sha, &bad).is_err());
+    assert_eq!(std::fs::read(&first.base_tools_path).unwrap(), base);
+    assert_eq!(std::fs::read(&first.candidate_tools_path).unwrap(), cand);
+    assert_eq!(names(&store), [format!("{sha}.eval")]);
+}
