@@ -452,7 +452,9 @@ fn send_sealed(port: u16, link: &str, body: &str) -> JoinReply {
     write_line(&s, &hello).unwrap();
     let mut r = std::io::BufReader::new(&s);
     let line = read_bounded_line(&mut r, MAX_LINE).unwrap();
-    let mut sess = net::pq_pair::finish(hs, &claim.nonce, &claim.issuer_pub, &msg1, line.trim(), |t, sig| {
+    let mut k = [0u8; 32];
+    hex::decode_to_slice(&claim.k, &mut k).unwrap();
+    let mut sess = net::pq_pair::finish(hs, &claim.nonce, &claim.issuer_pub, &k, &msg1, line.trim(), |t, sig| {
         crate::fleet_pairing::verify_transcript(&claim.issuer_pub, sig, t)
     })
     .unwrap();
@@ -975,7 +977,8 @@ fn relay(issuer_port: u16, active: Option<[u8; 32]>) -> Relay {
         let issuer_sig = up_answer.trim().rsplit(' ').next().unwrap().to_string();
         let mine = PairIssuer::from_seed(seed);
         let issuer_pub = PairIssuer::from_seed([5u8; 32]).public_hex();
-        let (answer, _sess) = net::pq_pair::respond(&hello, &issuer_pub, |t| {
+        // It never saw the link, so it cannot know the link's pairing secret.
+        let (answer, _sess) = net::pq_pair::respond(&hello, &issuer_pub, &[0u8; 32], |t| {
             if seed == [0u8; 32] {
                 let mut sig = [0u8; 64];
                 sig.copy_from_slice(&hex::decode(&issuer_sig).unwrap());
@@ -1051,4 +1054,27 @@ fn a_join_failure_that_is_not_authentic_says_nothing_was_sent() {
     let r = join_result(Err(JoinError::NotAuthentic));
     assert_eq!(r.error_kind.as_deref(), Some("protocol"));
     assert!(r.message.unwrap().contains("nothing was sent"));
+}
+
+#[test]
+fn a_hello_for_a_link_that_is_not_open_gets_no_session() {
+    use std::io::BufRead;
+    let r = rig("hellogate");
+    let link = link_for(&r);
+    let hello_reply = |nonce: &str| -> JoinReply {
+        let s = std::net::TcpStream::connect(("127.0.0.1", r.port)).unwrap();
+        let (_hs, _m1, hello) = net::pq_pair::start(nonce).unwrap();
+        write_line(&s, &hello).unwrap();
+        let mut line = String::new();
+        std::io::BufReader::new(&s).read_line(&mut line).unwrap();
+        // A refusal is a JSON line; a session would start with "CPAIR2 ".
+        serde_json::from_str(line.trim()).unwrap()
+    };
+    assert_eq!(
+        hello_reply("ffeeddccbbaa99887766554433221100").error,
+        Some(PairError::UnknownToken)
+    );
+    join_local(&link, &me(&"d".repeat(32), "Linux box", None), r.now).unwrap();
+    let nonce = crate::fleet_pairing::verify_link(&link, r.now).unwrap().nonce;
+    assert_eq!(hello_reply(&nonce).error, Some(PairError::AlreadyUsed));
 }
