@@ -5,25 +5,35 @@ use crate::agent_grants::{Access, GrantStore, Loaded};
 use std::os::unix::fs::PermissionsExt;
 use std::sync::Mutex;
 
+static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
 struct Fx {
-    _dir: tempfile::TempDir,
+    base: PathBuf,
     home: PathBuf,
     store: GrantStore,
 }
 
+impl Drop for Fx {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.base);
+    }
+}
+
 fn fx() -> Fx {
-    let dir = tempfile::tempdir().expect("tmp");
-    let base = dir.path().canonicalize().expect("canonical");
+    let raw = std::env::temp_dir().join(format!(
+        "core-workspace-default-{}-{}",
+        std::process::id(),
+        N.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+    ));
+    let _ = std::fs::remove_dir_all(&raw);
+    for d in ["home", "appdata"] {
+        std::fs::create_dir_all(raw.join(d)).expect("mkdir");
+    }
+    let base = raw.canonicalize().expect("canonical");
     let home = base.join("home");
     let app = base.join("appdata");
-    std::fs::create_dir_all(&home).expect("home");
-    std::fs::create_dir_all(&app).expect("app");
     let store = GrantStore::new(app.clone(), home.clone()).protecting(app);
-    Fx {
-        _dir: dir,
-        home,
-        store,
-    }
+    Fx { base, home, store }
 }
 
 fn live_grants(store: &GrantStore) -> Vec<(String, Access)> {
@@ -48,8 +58,8 @@ fn no_push(_: &crate::agent_grants::GrantState) -> crate::hermes::GrantsPushOutc
 #[test]
 fn fresh_install_creates_and_grants_workspace() {
     let f = fx();
-    let out = ensure_workspace(&f.home, &f.store, Install::Fresh, |_| Ok(()), no_push)
-        .expect("granted");
+    let out =
+        ensure_workspace(&f.home, &f.store, Install::Fresh, |_| Ok(()), no_push).expect("granted");
     let ws = f.home.join(WORKSPACE_DIR_NAME);
     assert_eq!(out, WorkspaceOutcome::Granted(ws.clone()));
     let mode = std::fs::metadata(&ws).expect("folder").permissions().mode() & 0o777;
@@ -63,11 +73,17 @@ fn fresh_install_creates_and_grants_workspace() {
 #[test]
 fn upgrade_grants_nothing() {
     let f = fx();
-    let out = ensure_workspace(&f.home, &f.store, Install::Upgrade, |_| Ok(()), no_push)
-        .expect("ok");
+    let out =
+        ensure_workspace(&f.home, &f.store, Install::Upgrade, |_| Ok(()), no_push).expect("ok");
     assert_eq!(out, WorkspaceOutcome::Offered);
-    assert!(!f.home.join(WORKSPACE_DIR_NAME).exists(), "nothing is created");
-    assert!(live_grants(&f.store).is_empty(), "nothing is granted silently");
+    assert!(
+        !f.home.join(WORKSPACE_DIR_NAME).exists(),
+        "nothing is created"
+    );
+    assert!(
+        live_grants(&f.store).is_empty(),
+        "nothing is granted silently"
+    );
 }
 
 #[test]
