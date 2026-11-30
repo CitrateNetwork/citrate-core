@@ -42,7 +42,15 @@ export interface ComponentsStatus {
     pendingOwnerSignoff: boolean;
   };
   manifestUrl: string;
+  /** L2-WP19: what the contract toolchain install would fetch (devnet: solc + foundry; gate: the
+   *  deploy gate's six tools), or why it cannot. Unavailable until the component key is set. */
+  toolchainOffer: { devnet: ComponentsInstallOffer; gate: ComponentsInstallOffer };
 }
+
+/** citrate_components::offer::InstallOffer (serde tag "state"). */
+export type ComponentsInstallOffer =
+  | { state: "offer"; items: { name: string; version: string; sizeBytes: number }[]; totalBytes: number; source: string }
+  | { state: "unavailable"; reasons: string[] };
 
 export interface ComponentsDomain {
   /** Read-only. null = no component store here (web preview), never an invented one. */

@@ -4,7 +4,7 @@
 import { describe, it, expect } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import { ComponentUpdatesView, platformStateLabel } from "./ComponentUpdates";
-import type { ComponentsStatus } from "../bridge/domains";
+import type { ComponentsInstallOffer, ComponentsStatus } from "../bridge/domains";
 
 function status(over: Partial<ComponentsStatus> = {}): ComponentsStatus {
   return {
@@ -24,12 +24,25 @@ function status(over: Partial<ComponentsStatus> = {}): ComponentsStatus {
     libraries: [{ name: "solady", sha256: "36991c81bbebc5155f5ab002ff2bed63eb845c1dec3257e3c7be66239f6b59ba" }],
     sla: { criticalHours: 72, highDays: 7, mediumDays: 30, lowDays: 90, staleAfterDays: 3, pendingOwnerSignoff: true },
     manifestUrl: "https://citrate-cdn.example/components/stable/manifest.json",
+    toolchainOffer: {
+      devnet: { state: "unavailable", reasons: ["the component key is not set yet (owner key ceremony), so nothing installs"] },
+      gate: { state: "unavailable", reasons: ["the component key is not set yet (owner key ceremony), so nothing installs"] },
+    },
     ...over,
   };
 }
 
 const render = (s: ComponentsStatus | null) =>
   renderToStaticMarkup(<ComponentUpdatesView status={s} error={null} busy={null} onUpdate={() => {}} onRollback={() => {}} />);
+
+describe("ComponentsStatus carries the toolchain install offer (L0 seam for L2-WP19)", () => {
+  it("the offer is a tagged union: an offer with items and total bytes, or unavailable with reasons", () => {
+    const offer: ComponentsInstallOffer = { state: "offer", items: [{ name: "solc", version: "0.8.30", sizeBytes: 9 }], totalBytes: 9, source: "the Citrate component store" };
+    const none: ComponentsInstallOffer = { state: "unavailable", reasons: ["x"] };
+    expect([offer.state, none.state]).toEqual(["offer", "unavailable"]);
+    expect(status().toolchainOffer.devnet.state).toBe("unavailable");
+  });
+});
 
 describe("ComponentUpdatesView", () => {
   it("says updates are off while the key slot is empty, and disables every update button", () => {
