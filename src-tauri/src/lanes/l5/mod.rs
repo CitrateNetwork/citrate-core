@@ -30,3 +30,8 @@ mod model_license_tests;
 pub(crate) mod model_companion;
 #[cfg(test)]
 mod model_companion_tests;
+
+// L5-WP13: adapter serving (load authorization, the content-addressed store, restart with --lora,
+// re-apply and base switch), moved out of fl_rounds.rs; fl_rounds re-exports it.
+#[cfg(test)]
+mod adapter_serve_tests;
