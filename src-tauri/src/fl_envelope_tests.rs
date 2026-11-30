@@ -29,7 +29,7 @@ fn env(joins_per_week: u32, used: u32, max_hours: u32) -> Envelope {
 
 fn terms(floor: &str, hours: Hours) -> WorkerTerms {
     WorkerTerms {
-        floor_salt_per_unit: floor.into(),
+        floor_salt_per_unit: Some(floor.into()),
         hours,
         weekdays_only: false,
         mains_only: true,
@@ -173,6 +173,27 @@ fn no_terms_means_no_floor_and_asks() {
         NOW,
     ));
     assert_eq!(r, vec![AskReason::NoTerms]);
+}
+
+#[test]
+fn terms_with_no_floor_set_ask_with_their_own_reason() {
+    // Train together writes terms with no floor while payouts are dark (lead decision 2026-11-30).
+    let t = WorkerTerms {
+        floor_salt_per_unit: None,
+        ..terms("1.20", Hours::Any("any".into()))
+    };
+    let r = reasons(&evaluate(
+        Some(&env(3, 0, 8)),
+        Some(&t),
+        &facts(ONE_TWENTY, 1),
+        &known(),
+        NOW,
+    ));
+    assert_eq!(r, vec![AskReason::NoFloor]);
+    assert_eq!(
+        AskReason::NoFloor.words(),
+        "Your terms have no floor set, so every paid offer asks you."
+    );
 }
 
 #[test]
