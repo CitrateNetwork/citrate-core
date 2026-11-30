@@ -36,4 +36,6 @@ commands.allow = [
   "comms_link_export",
   "comms_link_ingest",
   "comms_link_forget",
+  # L4-WP09a: a peer link's AnchorRegistry state (flag default off).
+  "comms_link_anchor_status",
 ]

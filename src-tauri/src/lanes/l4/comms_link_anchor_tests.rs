@@ -27,7 +27,10 @@ struct Script {
 }
 impl Script {
     fn new(answers: Vec<Value>) -> Self {
-        Script { answers: RefCell::new(answers), seen: RefCell::new(vec![]) }
+        Script {
+            answers: RefCell::new(answers),
+            seen: RefCell::new(vec![]),
+        }
     }
 }
 impl RpcTransport for Script {
@@ -68,7 +71,15 @@ fn anchor_word(kind: u8, root: &[u8; 32], committer: &str, block: u64) -> String
 
 #[test]
 fn the_flag_is_off_unless_turned_on() {
-    for (v, on) in [(None, false), (Some(""), false), (Some("0"), false), (Some("off"), false), (Some("1"), true), (Some("on"), true), (Some("true"), true)] {
+    for (v, on) in [
+        (None, false),
+        (Some(""), false),
+        (Some("0"), false),
+        (Some("off"), false),
+        (Some("1"), true),
+        (Some("on"), true),
+        (Some("true"), true),
+    ] {
         assert_eq!(anchor_flag_on(v), on, "{v:?}");
     }
 }
@@ -78,7 +89,10 @@ fn anchor_value_is_payload_hash_not_addresses() {
     let p = payload("33");
     let v = anchor_value(&p);
     let hexv = hex::encode(v);
-    assert!(!hexv.contains(&WALLET[2..]) && !hexv.contains(&COMMS[2..]), "never the addresses in clear");
+    assert!(
+        !hexv.contains(&WALLET[2..]) && !hexv.contains(&COMMS[2..]),
+        "never the addresses in clear"
+    );
     assert_eq!(v, anchor_value(&p.clone()), "deterministic");
     assert_ne!(v, anchor_value(&payload("44")), "bound to the signature");
     let mut other = p.clone();
@@ -96,7 +110,11 @@ fn the_anchor_call_is_per_approval_kind_with_the_value() {
     let data = anchor_calldata(&v);
     assert_eq!(&data[..4], &crate::ceremony::anchor::ANCHOR_SELECTOR);
     assert_eq!(data.len(), 4 + 64);
-    assert_eq!(data[4 + 31], PER_APPROVAL, "AnchorRegistry.AnchorKind.PerApproval: no contract change");
+    assert_eq!(
+        data[4 + 31],
+        PER_APPROVAL,
+        "AnchorRegistry.AnchorKind.PerApproval: no contract change"
+    );
     assert_eq!(&data[36..], &v);
 }
 
@@ -105,8 +123,14 @@ fn peer_shows_on_chain_only_when_anchor_read_matches() {
     let p = payload("33");
     let v = anchor_value(&p);
     // getAnchorBy(wallet, v) answers the wallet's own record.
-    let rpc = RpcClient::with_transport(Script::new(vec![code(), result(anchor_word(PER_APPROVAL, &v, WALLET, 77))]));
-    assert_eq!(peer_anchor_state(&rpc, Some(REGISTRY), &p), LinkAnchor::OnChain { block: 77 });
+    let rpc = RpcClient::with_transport(Script::new(vec![
+        code(),
+        result(anchor_word(PER_APPROVAL, &v, WALLET, 77)),
+    ]));
+    assert_eq!(
+        peer_anchor_state(&rpc, Some(REGISTRY), &p),
+        LinkAnchor::OnChain { block: 77 }
+    );
 
     // Another committer, another root, another kind: never "on chain".
     let other = "0x9999999999999999999999999999999999999999";
@@ -117,30 +141,51 @@ fn peer_shows_on_chain_only_when_anchor_read_matches() {
     ] {
         // getAnchorBy is not on the deployed registry (reverts with no data); getAnchor answers.
         let rpc = RpcClient::with_transport(Script::new(vec![code(), reverted("0x"), result(ans)]));
-        assert_eq!(peer_anchor_state(&rpc, Some(REGISTRY), &p), LinkAnchor::NotAnchored);
+        assert_eq!(
+            peer_anchor_state(&rpc, Some(REGISTRY), &p),
+            LinkAnchor::NotAnchored
+        );
     }
 
     // Not found, no registry in the book, no code, an unreachable node.
-    let nf = format!("0x{}", hex::encode(crate::anchor_proof::anchor_not_found_selector()));
+    let nf = format!(
+        "0x{}",
+        hex::encode(crate::anchor_proof::anchor_not_found_selector())
+    );
     let rpc = RpcClient::with_transport(Script::new(vec![code(), reverted(&nf), reverted(&nf)]));
-    assert_eq!(peer_anchor_state(&rpc, Some(REGISTRY), &p), LinkAnchor::NotAnchored);
+    assert_eq!(
+        peer_anchor_state(&rpc, Some(REGISTRY), &p),
+        LinkAnchor::NotAnchored
+    );
     let rpc = RpcClient::with_transport(Script::new(vec![]));
     assert_eq!(peer_anchor_state(&rpc, None, &p), LinkAnchor::NoRegistry);
     let rpc = RpcClient::with_transport(Script::new(vec![result("0x".into())]));
-    assert_eq!(peer_anchor_state(&rpc, Some(REGISTRY), &p), LinkAnchor::NoRegistry);
+    assert_eq!(
+        peer_anchor_state(&rpc, Some(REGISTRY), &p),
+        LinkAnchor::NoRegistry
+    );
     let rpc = RpcClient::with_transport(Script::new(vec![]));
-    assert_eq!(peer_anchor_state(&rpc, Some(REGISTRY), &p), LinkAnchor::Unreadable);
+    assert_eq!(
+        peer_anchor_state(&rpc, Some(REGISTRY), &p),
+        LinkAnchor::Unreadable
+    );
 }
 
 #[test]
 fn the_read_asks_for_the_wallets_record_first() {
     let p = payload("33");
     let v = anchor_value(&p);
-    let t = Script::new(vec![code(), result(anchor_word(PER_APPROVAL, &v, WALLET, 5))]);
+    let t = Script::new(vec![
+        code(),
+        result(anchor_word(PER_APPROVAL, &v, WALLET, 5)),
+    ]);
     let rpc = RpcClient::with_transport(t);
     peer_anchor_state(&rpc, Some(REGISTRY), &p);
     let seen = rpc.transport().seen.borrow();
     let data = seen[1]["params"][0]["data"].as_str().unwrap().to_string();
-    let want = format!("0x{}", hex::encode(crate::anchor_proof::get_anchor_by_calldata(&[0x11; 20], &v)));
+    let want = format!(
+        "0x{}",
+        hex::encode(crate::anchor_proof::get_anchor_by_calldata(&[0x11; 20], &v))
+    );
     assert_eq!(data, want);
 }
