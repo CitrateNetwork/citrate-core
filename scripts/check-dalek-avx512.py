@@ -166,6 +166,26 @@ MANIFEST_VALUE = "@" + MANIFEST
 EXPR_REF = re.compile(r"^\$\{\{\s*(?:env|matrix)\.([A-Za-z_][\w-]*)\s*\}\}$")
 SHELL_REF = re.compile(r"^\$(?:([A-Za-z_]\w*)|\{([A-Za-z_]\w*)\})$")
 EXPR = re.compile(r"\$\{\{.*?\}\}")
+# Review R2 (#1349 @1cbf926c): outside run blocks the exempt workflow is an ALLOWLIST of YAML line
+# shapes the line reader sees completely: `key:`, `key: value`, `- key: value` and `- value`, with a
+# plain key and a value that starts on that line as a quoted string, a plain scalar (no YAML indicator
+# first: no block scalar, anchor, alias, tag, flow mapping, complex key) or a one-line flow sequence
+# of plain items. Expressions are replaced by `x` first. Anything else fails closed.
+_PLAIN_KEY = r"[A-Za-z_][A-Za-z0-9_-]*"
+_VALUE = (r"""(?:"[^"\\]*"|'[^']*'|\[[^\[\]{}&*!|>]*\]|[^\s"'|>&*!{}\[\]?:#@`%,-][^{}]*?)""")
+_KEY_LINE = re.compile(rf"^\s*(?:-\s+)?{_PLAIN_KEY}\s*:(?:\s+{_VALUE})?\s*$")
+_ITEM_LINE = re.compile(rf"^\s*-\s+{_VALUE}\s*$")
+
+
+class _YamlLine:
+    """match(line): the line is one of the allowed shapes (see above)."""
+
+    @staticmethod
+    def match(line: str) -> bool:
+        return bool(_KEY_LINE.match(line) or _ITEM_LINE.match(line))
+
+
+YAML_LINE = _YamlLine()
 # In the exempt workflow nothing else may start a build: these programs (and any path to a script)
 # could run cargo on the nightly default without the checked `cargo +<toolchain>` form.
 OTHER_PROGRAMS = ("bash", "sh", "zsh", "dash", "ksh", "fish", "pwsh", "make", "gmake", "just", "cmake", "ninja",
@@ -637,11 +657,11 @@ def exemption_scope(text: str) -> list[str]:
             # reading sees completely: block style and plain keys. A flow mapping, a quoted key, an
             # anchor, alias, merge key or tag outside a run block fails closed (review R2).
             yaml_part = EXPR.sub("x", line)
-            if re.search(r"[{}]", yaml_part) or re.match(r"""^\s*(?:-\s+)?["'][^"']*["']\s*:""", yaml_part) \
-                    or re.search(r"(?:^|[\s:\[,])[&*][A-Za-z0-9_-]", yaml_part) or re.search(r"<<\s*:", yaml_part) \
-                    or re.search(r"(?:^|[\s:])![A-Za-z!]", yaml_part):
-                errors.append(f"{EXEMPT_WORKFLOW}:{n}: only block style with plain keys may be used here (no flow "
-                              f"mapping, quoted key, anchor, alias, merge key or tag) {where}")
+            if yaml_part.strip() and not YAML_LINE.match(yaml_part):
+                errors.append(f"{EXEMPT_WORKFLOW}:{n}: only block style with plain keys may be used here: each "
+                              f"line `key:`, `key: value`, `- key: value` or `- value`, with a plain key and the "
+                              f"value on that line (no flow mapping, quoted or complex key, anchor, alias, merge "
+                              f"key, tag, block scalar or continuation line) {where}")
         if re.match(r"""^\s*(?:-\s+)?uses\s*:\s*["']?\.""", line):
             errors.append(f"{EXEMPT_WORKFLOW}:{n}: a local action can build outside the checked cargo calls {where}")
         else:
