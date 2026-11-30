@@ -521,6 +521,11 @@ fn worker_key_zeroized_after_handoff() {
     assert_eq!(bytes.len(), 65);
     assert_eq!(bytes[64], b'\n');
     let text = std::str::from_utf8(&bytes[..64]).expect("utf8");
+    assert!(
+        text.bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)),
+        "the pipe carries lowercase hex only"
+    );
     let signing = SigningKey::from_slice(&hex::decode(text).expect("hex")).expect("key");
     assert_eq!(hex0x(&address_of(&signing)), me.address);
     // The handover buffer is a wiping type: its contents are cleared when it is dropped.

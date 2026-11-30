@@ -348,10 +348,13 @@ fn load(store: &WorkStore<'_>) -> Result<Option<WorkerKey>, String> {
 pub(crate) fn key_for_worker_pipe(store: &WorkStore<'_>) -> Result<Zeroizing<Vec<u8>>, String> {
     let key = need_key(store)?;
     let mut secret = key.signing.to_bytes();
-    let mut out = Zeroizing::new(Vec::with_capacity(65));
-    out.extend_from_slice(hex::encode(&secret[..]).as_bytes());
+    // Encode straight into the wiping buffer: no intermediate String holds the hex key, and the
+    // buffer is allocated once at its final size, so no regrow leaves a copy behind.
+    let mut out = Zeroizing::new(vec![0u8; 65]);
+    let encoded = hex::encode_to_slice(&secret[..], &mut out[..64]).map_err(|e| e.to_string());
     secret.as_mut_slice().zeroize();
-    out.push(b'\n');
+    encoded?;
+    out[64] = b'\n';
     Ok(out)
 }
 
