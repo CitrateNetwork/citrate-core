@@ -10,7 +10,8 @@
 //!   the member signed out: the refresh token is not read.
 //! - **Money path** ([`gate_approval`]): before a SignatureCeremony approval of a transaction or
 //!   typed data, presence is asked again, fresh every time with no time window (owner answer
-//!   L3 Q3). The ceremony's own checks then run unchanged; `kit/src/ceremony.rs` is not edited.
+//!   L3 Q3). Where the OS cannot ask (Linux, or no device password), a fresh passkey assertion is
+//!   the presence, one per approval. The ceremony's own checks then run unchanged; `kit/src/ceremony.rs` is not edited.
 //!   Message signatures (`personal_sign`, sign-in and link proofs) are not money path.
 //!
 //! The platform calls live behind [`PresenceCheck`]; their backends land with the L0 Cargo seam
@@ -120,9 +121,10 @@ pub fn is_money_path(kind: IntentKind) -> bool {
 /// Why a money-path approval did not go ahead. Nothing was signed and the request stays open.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ApprovalRefused {
-    /// The member cancelled or failed the OS prompt.
+    /// The member cancelled or failed the prompt (the OS one, or the passkey when the OS cannot
+    /// ask).
     PresenceDenied,
-    /// This machine cannot ask for presence; approve after a passkey sign-in instead.
+    /// Neither the OS nor a passkey could confirm presence on this device.
     PresenceUnavailable,
 }
 
@@ -133,23 +135,45 @@ impl std::fmt::Display for ApprovalRefused {
                 "The system did not confirm it is you, so nothing was signed. The request is still open."
             }
             ApprovalRefused::PresenceUnavailable => {
-                "This device cannot confirm it is you, so nothing was signed. Sign in with your passkey, then approve again."
+                "Neither this device nor your passkey could confirm it is you, so nothing was signed. The request is still open."
             }
         })
     }
 }
 
-/// The reason text the OS prompt shows before a money-path approval.
-pub const APPROVAL_REASON: &str = "approve a transaction from your Citrate wallet";
+/// The reason text the prompt shows before approving a transaction.
+pub const APPROVAL_REASON_TX: &str = "approve a transaction from your Citrate wallet";
+/// The reason text the prompt shows before approving a typed-data signature.
+pub const APPROVAL_REASON_TYPED: &str = "approve a signature request from your Citrate wallet";
+
+/// The prompt's reason text for a money-path request of `kind`.
+pub fn approval_reason(kind: IntentKind) -> &'static str {
+    match kind {
+        IntentKind::TypedData => APPROVAL_REASON_TYPED,
+        IntentKind::Transaction | IntentKind::PersonalSign => APPROVAL_REASON_TX,
+    }
+}
 
 /// Run before the existing approve call. A money-path request asks for presence every time (no
-/// window, no cached answer); anything but [`Presence::Verified`] refuses before the ceremony is
-/// touched, so the request is not consumed. Other requests pass without a prompt.
-pub fn gate_approval(kind: IntentKind, check: &dyn PresenceCheck) -> Result<(), ApprovalRefused> {
+/// window, no cached answer): the OS prompt first, and only when the OS cannot ask
+/// ([`Presence::Unavailable`], always on Linux, and on a machine with no device password or
+/// enrolled biometrics) a fresh passkey assertion through `passkey`, one per approval. A session
+/// sign-in made earlier never counts. Anything but [`Presence::Verified`] refuses before the
+/// ceremony is touched, so the request is not consumed. Other requests pass without a prompt.
+pub fn gate_approval(
+    kind: IntentKind,
+    os: &dyn PresenceCheck,
+    passkey: &dyn PresenceCheck,
+) -> Result<(), ApprovalRefused> {
     if !is_money_path(kind) {
         return Ok(());
     }
-    match check.ask(APPROVAL_REASON) {
+    let reason = approval_reason(kind);
+    let answer = match os.ask(reason) {
+        Presence::Unavailable => passkey.ask(reason),
+        other => other,
+    };
+    match answer {
         Presence::Verified => Ok(()),
         Presence::Denied => Err(ApprovalRefused::PresenceDenied),
         Presence::Unavailable => Err(ApprovalRefused::PresenceUnavailable),
