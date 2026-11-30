@@ -72,6 +72,11 @@ l0-wp10i src-tauri/src/lanes/l9/mod.rs
 l0-wp10i src-tauri/src/lanes/l9/tls_provider.rs
 l0-wp10i src-tauri/src/lanes/l9/tls_provider_tests.rs
 
+# L0-WP10j cluster-daemon pin for lane L7 (L7-WP22, E14.1b cluster half; was core #1232, L7-w2 request
+# 2026-11-30T02:22Z): the release pin files are L0's; cluster_mesh.rs is L7's (one test and one
+# MULTI_GROUP_DAEMON_REVS entry for the new rev, after the two cluster tests passed at it).
+l0-wp10j src-tauri/src/cluster_mesh.rs
+
 # L0-WP01d components mount point for lane L6 (lanes/L6_CONNECTIONS_MARKETPLACE.md 2: L6 owns
 # components/src/mcp_subregistry.rs, but the `pub mod` line that mounts it is in L2's lib.rs).
 # One line in lib.rs and the L6 module file as an empty registration point; L6-WP08a (#848) fills it.
@@ -219,6 +224,13 @@ l0-wp08a src/fl/groupRoundCardsFlagOff.test.tsx
 l0-wp08a src/fl/__snapshots__/groupRoundCardsFlagOff.test.tsx.snap
 l0-wp08a src/surfaces/connectionsAddServer.test.tsx
 l0-wp08a src/surfaces/connectionsProviderLink.test.tsx
+
+# L0-WP01s HIC record kinds in the outbox validator (#1006, seam for L2-WP04; L2-WP03/04 lane file):
+# the two L2 tests that pin "the outbox refuses the new kinds" flip to assert the records, and the
+# L2 record module's doc stops saying the kinds are refused. Test and doc edits only.
+l0-wp01s src-tauri/src/lanes/l2/hic/store_tests.rs
+l0-wp01s src-tauri/src/lanes/l2/hic/engine_tests.rs
+l0-wp01s src-tauri/src/lanes/l2/hic/record.rs
 
 # L0-WP07g per-lane launch hooks (lanes/L0_INTEGRATION_SEAMS.md 3.4, L0-WP07; seam for L1-WP08): L0 creates
 # each lane's empty registration point src/shell/launch/l<N>.ts (the map gives them to their lanes in the

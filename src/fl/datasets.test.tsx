@@ -59,8 +59,12 @@ describe("Datasets states (StateMatrix)", () => {
     const d = document.querySelector('[role="dialog"]')!;
     expect(d.querySelector('[role="alert"]')!.textContent).toContain("robots.txt disallows collection, or that states no license, is refused");
     expect(d.querySelector<HTMLButtonElement>('[data-testid="ds-build"]')!.disabled).toBe(true);
+    // L8-WP08a replaced "Building from a folder on this device is not in this build": Local files is
+    // live in the desktop app (datasetsFolder.test.tsx); here, in the web preview, it says so.
     await m.click("Local files");
-    expect(d.textContent).toContain("Building from a folder on this device is not in this build");
+    await act(async () => {});
+    expect(d.textContent).not.toContain("not in this build. When it is, files are read in place");
+    expect(d.textContent).toContain("Building from a folder needs the desktop app");
     m.done();
   });
   it("Hermes conversations: Build stays off until consent is on (off by default)", async () => {
