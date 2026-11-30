@@ -59,8 +59,9 @@ describe("lane agent tool records (L0 seam R1)", () => {
     expect(() => mergeLaneTools({ l5: rec(["a_tool"], { annotations: { a_tool: { effect: "none", trust: "trusted" }, b_tool: { effect: "write", trust: "trusted" } } }) }, [])).toThrow(/b_tool.*no def/);
   });
 
-  it("core's annotation table and the run timeline read the lane records (none today, so nothing changes)", () => {
-    expect(Object.keys(AGENT_TOOL_ANNOTATIONS).sort()).toEqual(AGENT_TOOLS.map((t) => t.function.name).sort());
+  it("core's annotation table and the run timeline read the lane records", () => {
+    const laneNames = mergeLaneTools(LANE_TOOL_RECORDS, AGENT_TOOLS.map((t) => t.function.name)).defs.map((d) => d.function.name);
+    expect(Object.keys(AGENT_TOOL_ANNOTATIONS).sort()).toEqual([...AGENT_TOOLS.map((t) => t.function.name), ...laneNames].sort());
     expect(annotationFor("vision_describe")).toBeNull();
     expect(toolLabel("vision_describe")).toBe("Used vision_describe");
   });
