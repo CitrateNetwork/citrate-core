@@ -7,12 +7,15 @@ import { bookOnlyState, readFlNetworkState, type FlBook, type FlNetworkState, ty
 import { BRIDGE_MODE } from "../bridge/mode";
 import { invoke } from "../bridge/tauri/invoke";
 
+/** G-SEC: core's Rust payouts gate decides (core #736). Outside the desktop app it rejects, and
+ *  the state fails closed to dark. Also read by Train together (src/fl/together). */
+export const readPayoutsGate = (): Promise<PayoutsGateStatus> =>
+  BRIDGE_MODE === "tauri" ? invoke<PayoutsGateStatus>("fl_payouts_status") : Promise.reject(new Error("the payouts gate is read by the desktop app"));
+
 const chainReads: FlReads = {
   codeSize: (a) => bridge.contracts.codeSize("citrate", a),
   viewCall: (a, data) => bridge.contracts.viewCall("citrate", a, data),
-  // G-SEC: core's Rust payouts gate decides (core #736). Outside the desktop app it rejects, and
-  // the state fails closed to dark.
-  payoutsStatus: () => (BRIDGE_MODE === "tauri" ? invoke<PayoutsGateStatus>("fl_payouts_status") : Promise.reject(new Error("the payouts gate is read by the desktop app"))),
+  payoutsStatus: readPayoutsGate,
 };
 
 let shared: { book: FlBook; reads: FlReads; promise: Promise<FlNetworkState> } | null = null;

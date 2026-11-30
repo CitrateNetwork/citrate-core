@@ -696,5 +696,118 @@ fn media_commands_check_local_model_only_before_anything_remote() {
     assert!(permit < send.find("post_to_provider(").expect("post"), "permit before the post");
 }
 
+// ---------------------------------------------------------------------------
+// L5-WP10: provider images through the member's D-11 provider keys
+// ---------------------------------------------------------------------------
+
+#[test]
+fn byok_image_vendors_follow_the_pinned_egress_paths() {
+    use crate::model_provider::Vendor;
+    // Only a vendor whose pinned endpoint allows /images/generations (provider_egress) is offered.
+    assert_eq!(byok_image_vendors(), vec![Vendor::OpenAi]);
+    assert_eq!(byok_vendor("byok:openai"), Some(Vendor::OpenAi));
+    for bad in ["openai", "byok:", "byok:xai", "byok:anthropic", "byok:custom-x", "byok:OPENAI"] {
+        assert_eq!(byok_vendor(bad), None, "{bad}");
+    }
+}
+
+#[test]
+fn remote_route_prefers_byok_when_connected() {
+    use crate::model_provider::Vendor;
+    // Nothing chosen and an OpenAI key connected: the remote route is that key.
+    assert_eq!(effective_remote_choice(None, &[Vendor::OpenAi]).as_deref(), Some("byok:openai"));
+    // A key of a vendor that cannot make images here is not a route.
+    assert_eq!(effective_remote_choice(None, &[Vendor::Anthropic, Vendor::Xai]), None);
+    // The member's own choice always wins.
+    assert_eq!(effective_remote_choice(Some("gateway"), &[Vendor::OpenAi]).as_deref(), Some("gateway"));
+    assert_eq!(effective_remote_choice(None, &[]), None);
+
+    let s = MediaSettings {
+        remote_provider: Some("byok:openai".into()),
+        remote_model: Some("gpt-image-1".into()),
+        ..MediaSettings::default()
+    };
+    let p = RemoteProvider {
+        id: "byok:openai".into(),
+        base_url: crate::provider_egress::vendor_spec(Vendor::OpenAi).base_url.into(),
+    };
+    let routes = image_routes(Some("T0"), &s, Some(&p));
+    let r = routes.iter().find(|r| r.id == "remote").unwrap();
+    assert!(r.available, "{:?}", r.reason);
+    assert_eq!(r.destination, "api.openai.com");
+    assert!(r.cost.starts_with("Billed by api.openai.com to your key"), "{}", r.cost);
+    // Not connected: not available, with the reason.
+    let routes = image_routes(Some("T0"), &s, None);
+    assert!(!routes.iter().find(|r| r.id == "remote").unwrap().available);
+}
+
+#[test]
+fn byok_route_refused_under_local_only() {
+    let s = MediaSettings {
+        remote_provider: Some("byok:openai".into()),
+        remote_model: Some("gpt-image-1".into()),
+        ..MediaSettings::default()
+    };
+    let p = remote("byok:openai", "https://api.openai.com/v1");
+    let blocked = with_remote_blocked(
+        image_routes(Some("T0"), &s, Some(&p)),
+        Some("Local model only is on".into()),
+    );
+    let r = blocked.iter().find(|r| r.id == "remote").unwrap();
+    assert!(!r.available);
+    assert_eq!(r.reason.as_deref(), Some("Local model only is on"));
+    // The BYOK post sits after the permit (which checks Local model only first), and checks the
+    // permit is for exactly that id.
+    let src = include_str!("media.rs");
+    let send = &src[src.find("pub(crate) fn remote_image_post(").unwrap()..];
+    let send = &send[..send.find("\n}\n").unwrap()];
+    let permit = send.find("chat_consent::authorize_once(").unwrap();
+    let byok = send.find("byok_vendor(provider_id)").unwrap();
+    assert!(permit < byok);
+    assert!(send[byok..].contains("permit.provider_id() != provider_id"));
+    assert!(send[byok..].find("permit.provider_id()").unwrap() < send[byok..].find(".post_fixed(").unwrap());
+}
+
+#[test]
+fn byok_image_reply_must_be_base64_not_url() {
+    let out = tmp();
+    let media = tmp();
+    let st = state(vec![grant("1", &out, Access::Write, GrantKind::Folder)]);
+    let store = GalleryStore::new(&media);
+    let p = remote("byok:openai", "https://api.openai.com/v1");
+    let s = MediaSettings {
+        remote_provider: Some("byok:openai".into()),
+        remote_model: Some("gpt-image-1".into()),
+        ..MediaSettings::default()
+    };
+    let ctx = GenerateContext {
+        settings: &s,
+        tier: Some("T0"),
+        remote: Some(&p),
+        grants: &st,
+        gallery: &store,
+    };
+    let req = GenerateRequest {
+        route: "remote",
+        prompt: "a lemon",
+        size: "512x512",
+        grant_id: "1",
+    };
+    let mut asked = None;
+    let err = generate_image(&ctx, &req, || NOW, |id, _| {
+        asked = Some(id.to_string());
+        Ok(r#"{"data":[{"url":"https://example.com/x.png"}]}"#.to_string())
+    })
+    .unwrap_err();
+    assert_eq!(asked.as_deref(), Some("byok:openai"));
+    assert!(err.contains("link"), "{err}");
+    assert!(store.items().unwrap().is_empty());
+    assert_eq!(std::fs::read_dir(&out).unwrap().count(), 0);
+    // Base64 bytes from the same route are saved.
+    let item = generate_image(&ctx, &req, || NOW, |_, _| Ok(b64_png_reply())).unwrap();
+    assert_eq!(item.route, "remote");
+    assert_eq!(item.destination, "api.openai.com");
+}
+
 // L5-WP01 L5-MEDIA characterization (registry ci/characterization.d/l5.json).
 include!("lanes/l5/characterization/media_routes_tests.rs");

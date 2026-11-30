@@ -38,6 +38,10 @@ STRING_FORBIDDEN=(
 # Shipped strings, only while release/flags.json PQC_CLAIMS_ALLOWED is false (or unreadable).
 # Space or hyphen only: copy writes "post-quantum"; keys and record kinds (post_quantum_kem) are not copy.
 PQC_CLAIM_RE='post[- ]?quantum|quantum[- ]?(safe|proof|resistant|secure)'
+# The one denial the owner wants on every classical-link screen (2026-11-30) is not a claim: that
+# exact phrase (case as written) is removed from a string before the claim check, so any other
+# post-quantum wording in the same string is still refused.
+PQC_DENIAL='Encrypted, not post-quantum'
 # Conditional: "up to 2000" (or 2,000) is allowed ONLY in files that carry the soak-proof tag.
 SCALE_RE='up +to +2[,]?000'
 SOAK_TAG='cx-scale-soak-proven'
@@ -67,7 +71,9 @@ lint_paths() {
   if [[ "$pqc" != "true" ]]; then
     while IFS= read -r line; do
       [[ -n "$line" ]] && { echo "  PQC CLAIM WHILE PQC_CLAIMS_ALLOWED IS FALSE [$PQC_CLAIM_RE]: ${line%%: *}"; hits=1; }
-    done < <(grep -iE "^[^:]+:[0-9]+: .*($PQC_CLAIM_RE)" <<<"$strings" || true)
+    # sed, not ${strings//pat/}: bash 3.2 (macOS /bin/bash, the pre-push hook) is superlinear there.
+    # The phrase has no sed metacharacters.
+    done < <(sed "s/$PQC_DENIAL//g" <<<"$strings" | grep -iE "^[^:]+:[0-9]+: .*($PQC_CLAIM_RE)" || true)
   fi
   return $hits
 }
