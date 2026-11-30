@@ -56,7 +56,7 @@ export type ImageToolOutput =
 
 /** The route to use: the one asked for if it is available, else local. A provider route runs only
  *  when the call named it, because the approval card shows the call's arguments: a member who
- *  approved a call without `route: "remote"` never chose to send the prompt to a provider. */
+ *  approved a call that does not name the remote route never chose to send the prompt to a provider. */
 export function pickImageRoute(routes: MediaImageRoute[], requested?: string): { route: MediaImageRoute } | { reason: string } {
   if (requested !== undefined) {
     const r = routes.find((x) => x.id === requested);
