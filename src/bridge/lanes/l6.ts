@@ -67,7 +67,104 @@ export interface RegistrySearchView {
   source: "registry.modelcontextprotocol.io";
 }
 
+/** Why the signed section of the catalog is not shown (core `mcp_catalog::CatalogRefusal`). */
+export interface CatalogRefusal {
+  code: string;
+  message: string;
+}
+
+/** L6-WP10: why an install call did not go ahead. `code` is `disabled`, `not_listed`,
+ *  `already_installed`, `install_failed`, `invalid`, `stage_expired`, `changed` or `use_editor`. */
+export interface McpInstallRefusal {
+  code: string;
+  message: string;
+}
+
+/** Exactly one of `ok` / `refused` (core `store_catalog::Outcome`). */
+export interface McpInstallOutcome<T> {
+  ok?: T;
+  refused?: McpInstallRefusal;
+}
+
+/** The install sheet (core `mcp_catalog::install::McpInstallStaged`). */
+export interface McpInstallStaged {
+  stageId: string;
+  entry: McpCatalogEntry;
+  serverName: string;
+  url: string;
+  connectorId: string | null;
+  /** Why the saved server cannot be checked yet (one that signs in waits for the agent gateway). */
+  reviewNote: string | null;
+  /** Unix seconds. */
+  expiresAt: number;
+}
+
+/** The saved server (core `mcp_servers::ServerView`): always turned off and needing review. */
+export interface McpInstalledServer {
+  name: string;
+  transport: "stdio" | "http";
+  command: string | null;
+  args: string[];
+  cwd: string | null;
+  url: string | null;
+  env: { key: string; masked: string }[];
+  allowWriteTools: boolean;
+  enabled: boolean;
+  needsReview: boolean;
+}
+
+/** What `mcp_catalog_list` returns (core `mcp_catalog::McpCatalogView`). */
+export interface McpCatalogView {
+  /** `pinned`: the brand list compiled into the app. `subregistry`: a verified signed document
+   *  merged with it. */
+  source: "pinned" | "subregistry";
+  signed: boolean;
+  refused: CatalogRefusal | null;
+  sequence: number | null;
+  /** Shown beside a signed view (the copy saved on this computer, and why). */
+  notice: string | null;
+  /** Why the installed flags are unknown; `null` when the saved servers were read. */
+  installedUnavailable: string | null;
+  entries: McpCatalogEntry[];
+}
+
+/** L6-WP18: how an ACP agent signs in (core `agent_signin::Method`). */
+export type AgentSignInMethod = "vendor_login" | "node_proxy_key" | "oauth";
+
+/** One agent's sign-in record (core `agent_signin::AgentSignInView`). It never holds a credential. */
+export interface AgentSignInView {
+  /** The agent id in `release/agents.lock.json` (`codex`, `claude`, `gemini`, `goose`, `grok`, `muse`). */
+  agentId: string;
+  vendor: "openai" | "anthropic" | "gemini" | "xai" | "meta" | "multi";
+  methods: AgentSignInMethod[];
+  /** Methods the vendor has that Core does not offer for this agent, with the reason. */
+  unsupported: { method: AgentSignInMethod; reason: string }[];
+  active: AgentSignInMethod | null;
+  credentialLocation: "os_keychain" | "app_data_vendor_file" | "none";
+  status: "signed_in" | "signed_out" | "needs_review" | "unsupported";
+  note: string | null;
+}
+
 export interface McpCatalogDomain {
+  /** `mcp_catalog_list`. Data source: the verified brand servers compiled into the app, the
+   *  signed subregistry when the catalog key is issued (refused with the reason otherwise), and
+   *  the saved MCP servers for the installed flag. */
+  mcpCatalogList(): Promise<McpCatalogView>;
+  /** `agent_signin_list`. Data source: core's method table, keychain presence of the vendor key
+   *  (never its value), vendor sign-in file presence in each agent's home, and the records file. */
+  agentSigninList(): Promise<AgentSignInView[]>;
+  /** `agent_signin_start { agentId, method }`: records the method. Rejects with the reason for a
+   *  method that is not offered or a key that is missing. */
+  agentSigninStart(agentId: string, method: AgentSignInMethod): Promise<AgentSignInView>;
+  /** `agent_signin_remove { agentId }`: signs the agent out (its routes revoked, its own home
+   *  emptied); the keychain is not touched. */
+  agentSigninRemove(agentId: string): Promise<AgentSignInView>;
+  /** `mcp_install_stage`. Data source: the Marketplace catalog (pinned brand list and signed
+   *  subregistry) and the saved MCP servers. Saves nothing and runs nothing. */
+  installStage(entryId: string): Promise<McpInstallOutcome<McpInstallStaged>>;
+  /** `mcp_install_approve`: the member approved the sheet. Saves the remote server turned off for
+   *  the existing review; runs nothing. A package server is refused at stage with `use_editor`. */
+  installApprove(stageId: string): Promise<McpInstallOutcome<McpInstalledServer>>;
   /** `mcp_registry_search`. Data source: the live official MCP Registry listing
    *  (`registry.modelcontextprotocol.io/v0.1/servers`), badged against `mcp_catalog_list`. Lists
    *  only; nothing is installed or run. Rejects with member copy when the registry is unreachable. */
