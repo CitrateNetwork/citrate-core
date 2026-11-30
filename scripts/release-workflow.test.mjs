@@ -249,6 +249,44 @@ describe("acceptance-linux-aarch64: packaged acceptance on this run's own Linux 
     // the verdict is read (proof run 46335598442).
     expect(b.slice(control - 400, control)).toMatch(/set \+e/);
   });
+
+  it("then checks what the packaged app wrote on first launch (node database, sealed gate store), on the kept run dir", () => {
+    const b = jobs(acc)["branch-build"];
+    const real = b.indexOf("name: Packaged acceptance on this build"), records = b.indexOf("first-launch-records.sh \"");
+    expect(records).toBeGreaterThan(real);
+    expect(b.slice(real, records)).toMatch(/K1L_KEEP: "1"/);
+    expect(b).toContain("scripts/ci/linux-native-acceptance/first-launch-records.sh --self-test");
+  });
+});
+
+// LQ-WP15 (2026-11-30): a signed release run's own DMG goes through macos-acceptance (full mode) in
+// the same run. Dry runs are unsigned and the harness requires Developer ID + Gatekeeper + staple in
+// full mode, so this job runs only when the macOS job signed (never in a dry run).
+describe("acceptance-macos: macos-acceptance on this release run's own signed DMG", () => {
+  const text = () => J["acceptance-macos"];
+  const mac = fs.readFileSync(path.join(repo, ".github", "workflows", "macos-acceptance.yml"), "utf8");
+
+  it("needs the macOS build job, calls macos-acceptance.yml, and never runs in a dry run", () => {
+    expect(text()).toMatch(/^ {4}needs: release-macos-arm\n/m);
+    expect(text()).toMatch(/^ {4}uses: \.\/\.github\/workflows\/macos-acceptance\.yml\n/m);
+    expect(text()).toContain("    if: ${{ github.event_name != 'workflow_dispatch' || inputs.dry_run != true }}\n");
+  });
+
+  it("accepts exactly the artifact the macOS job uploads, read-only", () => {
+    expect(J["release-macos-arm"]).toContain("name: citrate-core-macos-arm64-${{ env.TAG }}\n");
+    expect(/^ {6}TAG: (.*)$/m.exec(J["release-macos-arm"])[1]).toBe("${{ github.event.inputs.tag || github.ref_name }}");
+    expect(text()).toContain("      dmg_artifact: citrate-core-macos-arm64-${{ github.event.inputs.tag || github.ref_name }}\n");
+    expect(text()).toMatch(/^ {4}permissions:\n {6}contents: read\n {6}actions: read\n/m);
+    expect(text()).not.toMatch(/write|secrets|environment:/);
+  });
+
+  it("macos-acceptance.yml takes the artifact as a workflow_call input, checks it against SHA256SUMS-macos, and runs full mode", () => {
+    expect(mac).toMatch(/^ {2}workflow_call:\n {4}inputs:\n {6}dmg_artifact:\n/m);
+    const dmg = jobs(mac)["dmg"];
+    expect(dmg).toContain("inputs.dmg_artifact != '' && inputs.dmg_artifact != null");
+    expect(dmg).toMatch(/shasum -a 256 -c SHA256SUMS-macos/);
+    expect(dmg).toContain("${{ inputs.mode || 'full' }}");
+  });
 });
 
 // LQ-WP15 (2026-11-30): a signed release run's own DMG goes through macos-acceptance (full mode) in
@@ -364,5 +402,22 @@ describe("ci.yml", () => {
   // merge-group commit. Without the trigger a queued group would pass `ci` with no build or test.
   it("runs on the merge queue (merge_group, checks_requested)", () => {
     expect(ci).toMatch(/^ {2}merge_group:\n {4}types: \[checks_requested\]$/m);
+  });
+});
+
+// L0-WP18b (lead, 2026-11-30): a Windows sidecar pin names <bin>-x86_64-pc-windows-msvc-<rev12> and
+// its .PROVENANCE.txt, but the job only wrote <bin>.provenance, so the record was in the artifact
+// under another name and looked missing. The job writes the record under the pinned name too, and
+// fails when runtime-deps.sha256 pins a name for this rev that the job did not produce.
+describe("release-windows sidecar job: every pinned name is a file in the artifact", () => {
+  const win = fs.readFileSync(path.join(repo, ".github", "workflows", "release-windows.yml"), "utf8");
+  const job = win.slice(win.indexOf("\n  sidecar:"), win.indexOf("\n  llama:"));
+  it("writes the record under the pinned asset name, byte for byte the .provenance record, and sums it", () => {
+    expect(job).toContain('cp "out/$name.provenance" "out/$name-$TRIPLE-${rev:0:12}.PROVENANCE.txt"');
+    expect(job).toMatch(/sha256sum "\$name-\$TRIPLE\.exe" "\$name-\$TRIPLE-\$\{rev:0:12\}" "\$name-\$TRIPLE-\$\{rev:0:12\}\.PROVENANCE\.txt"/);
+  });
+  it("refuses a pinned name of this rev that is not in out/ (scripts/windows-pinned-names.mjs)", () => {
+    expect(job).toMatch(/- name: Every pinned name of this rev is in the artifact\n {8}shell: bash\n/);
+    expect(job).toContain('node scripts/windows-pinned-names.mjs check --dir out --name "$NAME" --rev "$REV"');
   });
 });

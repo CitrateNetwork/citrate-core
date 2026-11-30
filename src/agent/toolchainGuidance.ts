@@ -72,12 +72,29 @@ export interface InstallStep {
   note?: string;
 }
 
-export type AdviceKind = "off" | "missing" | "restart" | "windows" | "unknown";
+export type AdviceKind = "off" | "missing" | "restart" | "windows" | "unknown" | "install";
+
+/**
+ * L2-WP19: the component store's one-step install offer for a step (devnet or deploy gate).
+ * Mirrors Rust `citrate_components::offer::InstallOffer`. It is an offer only when the component
+ * key is set and every tool is measured for this platform; otherwise the reasons, and the app shows
+ * the install guidance above instead.
+ */
+export type InstallOffer =
+  | {
+      state: "offer";
+      items: { name: string; version: string; sizeBytes: number }[];
+      totalBytes: number;
+      source: string;
+    }
+  | { state: "unavailable"; reasons: string[] };
 
 export interface ToolchainAdvice {
   kind: AdviceKind;
   text: string;
   steps: InstallStep[];
+  /** Set only for kind "install". */
+  offer?: Extract<InstallOffer, { state: "offer" }>;
 }
 
 const REFUSAL_RE = /needs the contract toolchain \(([^)]*)\), which is off in this app/;
@@ -142,4 +159,34 @@ export function actionableWorkflowError(text: string, st: ToolchainStatus | null
 export function shortToolchainHint(text: string): string {
   if (!isToolchainRefusal(text)) return text;
   return `needs the contract toolchain; turn it on in ${TOOLCHAIN_SWITCH_PATH} and restart Hermes`;
+}
+
+/** A download size in decimal units, one decimal place (105588780 -> "105.6 MB"). */
+export function formatBytes(n: number): string {
+  const units = ["KB", "MB", "GB"];
+  let v = n / 1000;
+  let i = 0;
+  while (v >= 1000 && i < units.length - 1) {
+    v /= 1000;
+    i += 1;
+  }
+  return `${v.toFixed(1)} ${units[i]}`;
+}
+
+/**
+ * L2-WP19: what to show when the toolchain is not ready. The one-step install from the signed
+ * component store when it is offered and something is missing; otherwise exactly the guidance
+ * (`toolchainAdvice`), which stays the fallback for every case the store cannot cover.
+ */
+export function toolchainAdviceWithOffer(st: ToolchainStatus | null, os: HostOs, offer: InstallOffer | null): ToolchainAdvice {
+  const base = toolchainAdvice(st, os);
+  // With the switch off the guidance names the switch first; the offer waits until it is on.
+  const needsTools = base.kind === "missing" || base.kind === "unknown";
+  if (offer?.state !== "offer" || os === "windows" || !needsTools) return base;
+  return {
+    kind: "install",
+    text: `Install the contract toolchain (${formatBytes(offer.totalBytes)}) from ${offer.source}.`,
+    steps: [],
+    offer,
+  };
 }

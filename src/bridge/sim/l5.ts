@@ -17,5 +17,12 @@ export function simMedia(_host: SimHost): MediaDomain {
     async acceptLicense() {
       throw new Unavailable("media", "acceptLicense", "accepting a model licence needs the desktop app");
     },
+    async companionStatus() {
+      // No local model server in the web preview: no projector state to report.
+      throw new Unavailable("media", "companionStatus", "image understanding for the local model needs the desktop app");
+    },
+    async companionDownload() {
+      throw new Unavailable("media", "companionDownload", "image understanding for the local model needs the desktop app");
+    },
   };
 }
