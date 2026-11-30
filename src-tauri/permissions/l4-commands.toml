@@ -35,4 +35,5 @@ commands.allow = [
   "comms_link_approve",
   "comms_link_export",
   "comms_link_ingest",
+  "comms_link_forget",
 ]

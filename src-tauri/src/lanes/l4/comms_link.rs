@@ -160,6 +160,15 @@ fn verify(sender: &str, p: &CommsLinkPayload, now_ms: u64) -> Option<(String, St
     (canonical_address(&recovered)? == wallet).then_some((wallet, comms))
 }
 
+/// One lock for every read-check-write of the link files in this process. `comms_link_ingest`
+/// runs each call on the blocking pool, so two group messages can be handled at once; without it
+/// both read the old map and the later write drops the other's link (or brings back an older one),
+/// and both writers would race on the one temp file (review B1, citrate-security#213).
+fn files_lock() -> std::sync::MutexGuard<'static, ()> {
+    static L: Mutex<()> = Mutex::new(());
+    L.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 /// The device-local link store.
 pub(crate) struct LinkStore {
     dir: PathBuf,
@@ -223,6 +232,7 @@ impl LinkStore {
         let Some((_wallet, comms)) = verify(sender, payload, now_ms) else {
             return Ok(false);
         };
+        let _held = files_lock();
         let mut peers = self.peers()?;
         if let Some(have) = peers.get(&comms) {
             if have.payload == *payload {
@@ -257,13 +267,23 @@ impl LinkStore {
     /// A damaged file resolves nothing.
     pub(crate) fn wallet_for(&self, comms: &str) -> Option<String> {
         let comms = canonical_address(comms)?;
-        let peers = self.peers().ok()?;
+        let peers = {
+            let _held = files_lock();
+            self.peers().ok()?
+        };
         canonical_address(&peers.get(&comms)?.payload.wallet)
     }
 
     /// This member's own signed payload, as stored.
     pub(crate) fn own(&self) -> Result<Option<CommsLinkPayload>, String> {
+        let _held = files_lock();
         self.read(OWN_FILE)
+    }
+
+    /// Keep `payload` as this member's own link.
+    fn save_own(&self, payload: &CommsLinkPayload) -> Result<(), String> {
+        let _held = files_lock();
+        self.write(OWN_FILE, payload)
     }
 
     /// This member's payload to share, only when it names this `wallet` and this `comms` identity
@@ -285,6 +305,7 @@ impl LinkStore {
 
     /// Stop sharing this member's link (peers keep what they already verified).
     pub(crate) fn forget_own(&self) -> Result<(), String> {
+        let _held = files_lock();
         match std::fs::remove_file(self.dir.join(OWN_FILE)) {
             Ok(()) => Ok(()),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -389,7 +410,7 @@ pub(crate) fn approve_link(
     if verify(&p.comms, &payload, p.issued_at_ms).is_none() {
         return Err("the wallet signature does not match the link statement".into());
     }
-    store.write(OWN_FILE, &payload)?;
+    store.save_own(&payload)?;
     Ok(CommsLinkView {
         wallet: payload.wallet,
         comms: payload.comms,
@@ -515,6 +536,14 @@ pub async fn comms_link_ingest(
         store.ingest(&sender, &payload, now_ms())
     })
     .await
+}
+
+/// **comms_link_forget**: stop sharing this member's link from this device (peers keep what they
+/// already verified; a signed revocation waits on owner-approved text).
+/// Data source: removes `<app data>/comms-link/own.json`.
+#[tauri::command]
+pub async fn comms_link_forget(app: tauri::AppHandle) -> Result<(), String> {
+    with_store(app, |_, store| store.forget_own()).await
 }
 
 #[cfg(test)]
