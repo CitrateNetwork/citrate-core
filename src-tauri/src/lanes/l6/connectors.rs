@@ -88,6 +88,9 @@ pub(crate) struct ConnectorView {
     pub(crate) client_mode: Option<&'static str>,
     pub(crate) configured: bool,
     pub(crate) not_configured_reason: Option<String>,
+    /// L6-WP11e: a remote MCP row whose sign-in expired or was refused and cannot be renewed;
+    /// core asked the member to reconnect (`l6:connector-auth-required`) for this very record.
+    pub(crate) auth_required: bool,
 }
 
 /// A native service's status and whether its flow can start in this run.
@@ -107,6 +110,8 @@ pub(crate) struct RecordMeta {
     pub(crate) connected_at: u64,
     /// `cimd`, `dcr` or `relay` (`ClientRef::kind`).
     pub(crate) client_kind: String,
+    /// The token source asked the member to reconnect for this record (its generation).
+    pub(crate) auth_required: bool,
 }
 
 fn service_name(s: Service) -> &'static str {
@@ -203,6 +208,7 @@ pub(crate) fn build(
                 client_mode: Some(mode_str(&setup.mode)),
                 configured: n.configured,
                 not_configured_reason: reason,
+                auth_required: false,
             }
         })
         .collect();
@@ -238,6 +244,7 @@ pub(crate) fn build(
                 .or(brand_mode),
             configured: mcp_sign_in_on,
             not_configured_reason: (!mcp_sign_in_on).then(|| MCP_SIGN_IN_OFF.to_string()),
+            auth_required: meta.as_ref().is_some_and(|m| m.auth_required),
         });
     }
     rows
@@ -245,8 +252,9 @@ pub(crate) fn build(
 
 /// **connectors_list**: every connection the member can make, with its state.
 /// Data source: the custody vault (`connection-<service>`, `connection-mcp-<connectorId>`; scope
-/// and time only), `mcp-servers.json`, the compiled provider registry and brand rows, and L1's
-/// gateway report (absent in this build). Never returns a token; never unlocks the vault.
+/// and time only), `mcp-servers.json`, the compiled provider registry and brand rows, the MCP token
+/// source's reconnect notices (in memory, per record; L6-WP11e), and L1's gateway report (absent
+/// in this build). Never returns a token; never unlocks the vault.
 #[tauri::command]
 pub(crate) async fn connectors_list(app: tauri::AppHandle) -> Result<Vec<ConnectorView>, String> {
     crate::blocking::off_main(move || {
@@ -277,6 +285,8 @@ pub(crate) async fn connectors_list(app: tauri::AppHandle) -> Result<Vec<Connect
                 scope: rec.scope.clone(),
                 connected_at: rec.connected_at,
                 client_kind: rec.client.kind.clone(),
+                auth_required: crate::connections::mcp_auth::token_source::app_tokens(&app)
+                    .auth_required(vault, id, rec.connected_at),
             })
         };
         Ok(build(
