@@ -125,6 +125,20 @@ describe("evidence for one node rev on every OS", () => {
     }
   });
 
+  it("an agreement record of another platform, copied under this platform's name, fails (R2 @c0d56bbb)", () => {
+    const x86 = { tool: "lq chain-agreement", arch: "x86_64", rev: HEAD, chainId: 40204, height: 5000, sampled: [{}, {}, {}] };
+    const r = R.checkEvidence(evidenceDir({ "agreement-macos-aarch64.json": x86 }), HEAD, BASE);
+    expect(r.ok).toBe(false);
+    expect(r.errors.join()).toMatch(/agreement-macos-aarch64\.json is for platform x86_64/);
+  });
+
+  it("an agreement below chain-agreement's own MIN_HEIGHT fails (one floor, R2 @c0d56bbb)", () => {
+    const low = { tool: "lq chain-agreement", arch: "x86_64", rev: HEAD, chainId: 40204, height: 4999, sampled: [{}, {}, {}] };
+    const r = R.checkEvidence(evidenceDir({ "agreement-x86_64.json": low }), HEAD, BASE);
+    expect(r.ok).toBe(false);
+    expect(r.errors.join()).toMatch(/below 5000/);
+  });
+
   it("a Windows smoke that saw another genesis fails", () => {
     const r = R.checkEvidence(evidenceDir({ "windows-smoke.json": { rev: HEAD, genesisHash: "0x00", run: "https://github.com/x/y/actions/runs/2" } }), HEAD, BASE);
     expect(r.ok).toBe(false);
