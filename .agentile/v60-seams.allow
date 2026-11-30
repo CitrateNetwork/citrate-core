@@ -284,3 +284,14 @@ l0-wp10n src-tauri/src/fleet_tests.rs
 l0-wp10n src-tauri/src/net/mod.rs
 l0-wp10n src-tauri/src/net/pq_pair.rs
 l0-wp10n src-tauri/src/net/pq_pair_tests.rs
+
+# L0-WP10s: L7-WP12b (#1331, the 32-byte pairing link secret; hellos only for an open link) carried as
+# an L0 seam with the K6 wallet-key row (kit/src/wallet_tests.rs, L0's): fleet_pairing.rs .sign( 3 -> 4
+# (PairIssuer::link_secret signs "citrate/fleet-pair-secret/v2 " || nonce with the pairing key, never the
+# wallet key) must land with the fourth call. L7's commits are unchanged (seam/l7-wp12b-k6-link-secret).
+l0-wp10s src-tauri/src/fleet.rs
+l0-wp10s src-tauri/src/fleet_pairing.rs
+l0-wp10s src-tauri/src/fleet_pairing_tests.rs
+l0-wp10s src-tauri/src/fleet_tests.rs
+l0-wp10s src-tauri/src/net/pq_pair.rs
+l0-wp10s src-tauri/src/net/pq_pair_tests.rs
