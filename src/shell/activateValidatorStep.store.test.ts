@@ -370,6 +370,44 @@ describe("no silent signing", () => {
     expect(store.state.walletReview).toBeNull();
   });
 
+  // L3-WP01b (lead decision 2026-11-30, owner-delegated): a 0.5.9 member saved on s6/s7 now lands
+  // in the app on "done", so the auto-arm cannot depend on the stage. It runs on ANY stage once its
+  // own eligibility holds (granted, wallet linked, bond locked and not activated, node synced), and
+  // it still only ARMS the producer: no ceremony, no review.
+  it("L3-WP01b: the producer is armed on any stage once eligibility holds, never a review", async () => {
+    for (const stage of ["s0", "s1", "s2", "s3", "s4", "s5", "s6", "s7", "done"] as const) {
+      armMiningMock.mockClear();
+      const store = memberStore();
+      store.setState({ stage, node: "synced", bondedStake: 0, validatorActivation: null, bondActivated: false, bondUnlocked: false });
+      vi.spyOn(store, "walletIsLinked").mockReturnValue(true);
+      (store as unknown as { maybeAutoBond: () => void }).maybeAutoBond();
+      await flush();
+      expect(armMiningMock, stage).toHaveBeenCalledTimes(1);
+      expect(registerValidatorMock, stage).not.toHaveBeenCalled();
+      expect(store.state.walletReview, stage).toBeNull();
+    }
+  });
+
+  it("L3-WP01b: on 'done' the auto-arm still fails closed without its own eligibility", async () => {
+    const eligible = { stage: "done", node: "synced", bondedStake: 0, validatorActivation: null, bondActivated: false, bondUnlocked: false, hasGrant: true } as const;
+    for (const [why, over, linked] of [
+      ["no grant", { hasGrant: false }, true],
+      ["wallet not linked", {}, false],
+      ["bond already activated", { bondActivated: true }, true],
+      ["activated() unread", { bondActivated: null }, true],
+      ["bond unlocked", { bondUnlocked: true }, true],
+      ["node not synced", { node: "syncing" }, true],
+    ] as const) {
+      armMiningMock.mockClear();
+      const store = memberStore();
+      store.setState({ ...eligible, ...over });
+      vi.spyOn(store, "walletIsLinked").mockReturnValue(linked);
+      (store as unknown as { maybeAutoBond: () => void }).maybeAutoBond();
+      await flush();
+      expect(armMiningMock, why).not.toHaveBeenCalled();
+    }
+  });
+
   it("node ignition no longer opens the activation review on its own", () => {
     const store = memberStore();
     store.setState({ stage: "s6", node: "synced" });
