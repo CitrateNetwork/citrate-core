@@ -67,16 +67,38 @@ pub(crate) fn match_tailnet(
     member: &str,
     ts: &TailscaleReport,
 ) -> TailnetMatches {
-    // RED seam: nothing is matched yet.
-    let _ = (roster, links, member, ts, tailnet_ips, device_peer_id);
-    TailnetMatches::default()
+    let mut out = TailnetMatches::default();
+    for p in &ts.peers {
+        let ips = tailnet_ips(&p.ips);
+        let found = roster.iter().find_map(|d| {
+            let at: IpAddr = d.addr.as_deref()?.parse().ok()?;
+            if !ips.contains(&at) {
+                return None;
+            }
+            let device = d.device_address.as_deref()?;
+            let peer = device_peer_id(links.active_link(member, device)?)?;
+            Some(LinkedPeer {
+                fleet_id: d.id.clone(),
+                host: p.host_name.clone(),
+                ip: at,
+                peer,
+            })
+        });
+        match found {
+            Some(l) => out.linked.push(l),
+            None => out.unmatched.push(p.host_name.clone()),
+        }
+    }
+    out
 }
 
 /// The addresses to hand the daemon for `group` (each ends in `/p2p/<PeerId>`).
 pub(crate) fn group_dial_addrs(linked: &[LinkedPeer], group: &str, base_port: u16) -> Vec<String> {
-    // RED seam: no address yet.
-    let _ = (linked, group, base_port, group_port, mesh_dial_addr);
-    Vec::new()
+    let port = group_port(base_port, group);
+    linked
+        .iter()
+        .filter_map(|l| mesh_dial_addr(l.ip, port, &l.peer))
+        .collect()
 }
 
 /// Whether core fills the daemon's peers for a group itself: only with the mesh on, no relays
@@ -86,9 +108,7 @@ pub(crate) fn autofill_applies(
     relays: bool,
     operator_bootstrap: Option<&str>,
 ) -> bool {
-    // RED seam: never.
-    let _ = (mesh_on, relays, operator_bootstrap);
-    false
+    mesh_on && !relays && operator_bootstrap.is_none_or(|b| b.trim().is_empty())
 }
 
 #[cfg(test)]
