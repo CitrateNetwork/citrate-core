@@ -6,17 +6,13 @@
 // the lane-guard check read one source (Rule 9). These tests fail when the two drift, when a map
 // glob cannot be written exactly in CODEOWNERS syntax, when the owner-pinned sign-off path stops
 // being the last (winning) CODEOWNERS rule, or when lane-guard puts a branch name into a shell line.
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import { execFileSync } from "node:child_process";
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { generate, parseMap, toCodeownersPattern } from "./gen-codeowners.mjs";
-
-// Every case here builds git fixture repos or spawns node/bash; under a loaded runner they took longer
-// than vitest's 5 s default (shared flake, 2026-11-30, reported by L3). Assertions are unchanged.
-vi.setConfig({ testTimeout: 30_000 });
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const read = (p) => readFileSync(path.join(repo, p), "utf8");
@@ -141,8 +137,11 @@ describe("CODEOWNERS is generated from the v60 ownership map", () => {
     const map = read(".agentile/v60-ownership.map");
     const { creates } = parseMap(map);
     expect(creates.length).toBeGreaterThanOrEqual(10);
+    // L0-WP01z: the only other seed rows are one per lane for an ADR named with that lane's id.
+    const laneAdr = (c) => c.lanes.length === 1 && c.glob === `docs/adr/ADR-*-${c.lanes[0]}-*.md`;
+    expect(creates.filter(laneAdr).map((c) => c.lanes[0]).sort()).toEqual(["l1", "l2", "l3", "l4", "l5", "l6", "l7", "l8", "l9", "lq"]);
     for (const c of creates) {
-      expect(c.lanes).toEqual(["l0"]);
+      if (!laneAdr(c)) expect(c.lanes).toEqual(["l0"]);
       expect(() => toCodeownersPattern(c.glob)).not.toThrow();
     }
     const withoutSeeds = map.split("\n").filter((l) => !l.startsWith("create:")).join("\n");
