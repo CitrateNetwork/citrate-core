@@ -3,7 +3,11 @@
 // the selected model, its verify record and the running server's --mmproj). Nothing here invents a
 // state: the row renders only what core reported.
 import { describe, it, expect, vi, beforeEach } from "vitest";
+import type { ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 
 const { invokeMock } = vi.hoisted(() => ({ invokeMock: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: invokeMock }));
@@ -20,7 +24,7 @@ const base = (over: Partial<CompanionStatus>): CompanionStatus => ({
   inUse: false,
   ...over,
 });
-const html = (el: JSX.Element) => renderToStaticMarkup(el).replace(/<!-- -->/g, "");
+const html = (el: ReactElement) => renderToStaticMarkup(el).replace(/<!-- -->/g, "");
 const noop = () => undefined;
 
 describe("L5-WP07c bridge: model_companion_status / model_companion_download", () => {
@@ -32,6 +36,9 @@ describe("L5-WP07c bridge: model_companion_status / model_companion_download", (
     expect(invokeMock).toHaveBeenLastCalledWith("model_companion_status", {});
     await tauriMedia.companionDownload();
     expect(invokeMock).toHaveBeenLastCalledWith("model_companion_download", {});
+    // A long download: no invoke deadline (the download drives its own state).
+    const src = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "..", "bridge", "tauri", "l5.ts"), "utf8");
+    expect(src).toMatch(/"model_companion_download", \{\}, Infinity\)/);
   });
 
   it("sim refuses honestly (no projector in the web preview, Rule 1)", async () => {

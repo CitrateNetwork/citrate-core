@@ -26,6 +26,7 @@ import { tierSlice, isRecommendedModel } from "../shell/slices/tier";
 import type { ModelDescriptor, TierId } from "../bridge/domains";
 import { LocalModelControls } from "../onboarding/LocalModelControls";
 import { LOCAL_MODELS, gb } from "../shell/localModels";
+import { LocalVision } from "../models/localVision";
 import { catalogHitDetail, humanBytes, inspectionView, latestRequest, localFileName, type InspectionView } from "../models/inspect";
 
 const SOURCE_LABEL: Record<ModelSourceId, string> = {
@@ -72,7 +73,11 @@ export function LocalModelCard({ store, s }: SurfaceProps) {
         </span>
       </div>
       {s.modelState === "ready" ? (
-        <span style={{ fontSize: 12.5, color: "var(--tx-2)" }}>Verified against its pinned SHA-256. Chat can run on this computer.</span>
+        <>
+          <span style={{ fontSize: 12.5, color: "var(--tx-2)" }}>Verified against its pinned SHA-256. Chat can run on this computer.</span>
+          {/* L5-WP07: the model's pinned vision projector (core reports it; nothing until it does). */}
+          <LocalVision modelKey={s.modelChoice} />
+        </>
       ) : (
         <LocalModelControls store={store} s={s} offerSkip={false} />
       )}

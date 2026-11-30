@@ -14,4 +14,25 @@ export interface MediaDomain {
    *  (`/api/models/{repo}?expand[]=sha&...`) and tree at that commit, read by core with no token.
    *  Reads only: nothing is downloaded. */
   inspectRepo(repo: string, revision?: string): Promise<RepoInspection>;
+  /** L5-WP07 `model_companion_status`: the selected local model's pinned vision projector: its
+   *  file and size, whether it is downloaded and verified against its pin, and whether the running
+   *  llama-server was started with it. Data source: core's pinned projector constants, the
+   *  projector folder's verify record and the running server's `--mmproj`. */
+  companionStatus(): Promise<CompanionStatus>;
+  /** L5-WP07 `model_companion_download`: download the selected model's pinned projector from
+   *  Hugging Face at the pinned commit, verify it against the pin, and restart a running
+   *  llama-server with it. Resolves with the new status. */
+  companionDownload(): Promise<CompanionStatus>;
+}
+
+/** L5-WP07: the selected model's vision projector (Rust `model_companion::CompanionStatus`). */
+export interface CompanionStatus {
+  baseFile: string;
+  /** The projector's file name; null when the model has no pinned projector. */
+  file: string | null;
+  sizeBytes: number | null;
+  /** Downloaded and verified against its pin. */
+  verified: boolean;
+  /** Passed as `--mmproj` to the llama-server that is running now. */
+  inUse: boolean;
 }
