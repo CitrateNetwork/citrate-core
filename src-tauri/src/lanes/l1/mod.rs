@@ -9,3 +9,5 @@ pub(crate) mod hooks;
 pub(crate) mod mcp_gateway;
 // L1-WP11: local model endpoints (loopback only, member-confirmed) for agents Core spawns.
 pub(crate) mod local_endpoints;
+// L1-WP11 part 2b: the proxy forwards a local route to its local model server, with no key.
+pub(crate) mod local_forward;
