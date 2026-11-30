@@ -26,6 +26,8 @@ macro_rules! v60_commands_l5 {
             lanes::l5::model_companion::model_companion_status,
             lanes::l5::model_companion::model_companion_download,
             model_registry::models_registry_list,
+            // L5-WP17: the on-chain LoRAFactory adapter library (read only).
+            lanes::l5::lora_factory::lora_factory_list,
             model_register::models_registry_register,
             model_delete::model_delete_states,
             model_delete::model_delete,

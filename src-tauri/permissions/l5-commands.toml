@@ -23,6 +23,7 @@ commands.allow = [
   "model_companion_status",
   "model_companion_download",
   "models_registry_list",
+  "lora_factory_list",
   "models_registry_register",
   "media_options",
   "media_set_settings",

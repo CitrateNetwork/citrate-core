@@ -239,3 +239,25 @@ fn base_mismatch_refuses_before_gate() {
     // No served base: refused, never assumed to match.
     assert!(check_base(&m, None).is_err());
 }
+
+#[test]
+fn registry_ids_become_base_hashes_or_an_error() {
+    let id = format!("0x{}", hex::encode(BASE));
+    assert_eq!(base_hash(&id).unwrap(), BASE);
+    assert_eq!(base_hash(&hex::encode(BASE)).unwrap(), BASE);
+    assert!(base_hash("0x1234").is_err());
+    assert!(base_hash("0xzz").is_err());
+}
+
+#[test]
+fn the_command_reads_the_book_and_never_invents_a_library() {
+    // Structure pins (the RPC is live): the address comes from the book, a missing address is
+    // NoAddress, and the result is library_view over the real reads.
+    let src = include_str!("lora_factory.rs");
+    let cmd = &src[src.find("pub async fn lora_factory_list(").expect("command")..];
+    assert!(cmd.contains("crate::addresses::lora_factory()"));
+    assert!(cmd.contains("library_view(None, Err("));
+    assert!(cmd.contains("read_registry_models(&rpc)"));
+    assert!(cmd.contains("read_library(&rpc, factory, &bases)"));
+    assert!(cmd.contains("RpcClient::citrate()"));
+}

@@ -22,9 +22,10 @@
 //! SHA-256 equals the manifest's; then the existing eval gate (`fl_adapter_gate`) decides any
 //! load. Nothing here loads, signs or writes on chain.
 //!
-//! The command (`lora_factory_list`) needs this build's LoRAFactory address, which the address
-//! book does not carry yet (`scripts/sync-addresses.py` drops it; an L0 seam). Until part b
-//! lands nothing outside the tests calls this module, hence the `dead_code` allowance.
+//! Part b: the `lora_factory_list` command reads the address from the book
+//! (`addresses::lora_factory()`), the base hashes from ModelRegistry and the library above. The
+//! fetch path (`fetchable_cid`, `parse_manifest`, `check_base`, `check_adapter_bytes`) is wired by
+//! part c (kubo fetch, then the gate), hence the `dead_code` allowance that part c removes.
 
 #![cfg_attr(not(test), allow(dead_code))]
 
@@ -274,4 +275,35 @@ pub fn check_adapter_bytes(m: &AdapterManifest, file_sha256: &str) -> Result<(),
         (Some(a), Some(f)) if a == f => Ok(()),
         _ => Err("the adapter file does not match its manifest's SHA-256".into()),
     }
+}
+
+/// A registry model id (`0x` + 64 hex) as the 32-byte hash `getModelLoRAs` takes.
+pub fn base_hash(id: &str) -> Result<[u8; 32], String> {
+    let h = id.trim().strip_prefix("0x").unwrap_or(id.trim());
+    let v = hex::decode(h).map_err(|_| format!("registry model id {id} is not hex"))?;
+    v.try_into()
+        .map_err(|_| format!("registry model id {id} is not 32 bytes"))
+}
+
+/// **lora_factory_list**: the on-chain adapter library, read off the main thread. Data source:
+/// the address book's LoRAFactory, ModelRegistry `getAllModelHashes`/`getModel` for the bases,
+/// and LoRAFactory `totalAdapters`/`getModelLoRAs`/`getLoRA` (all `eth_call` on the live RPC).
+/// Never an invented entry: no address, an empty factory and a failed read each have their state.
+#[tauri::command]
+pub async fn lora_factory_list() -> Result<LibraryView, String> {
+    crate::blocking::off_main(|| {
+        let Some(factory) = crate::addresses::lora_factory() else {
+            return Ok(library_view(None, Err(String::new())));
+        };
+        let rpc = RpcClient::citrate();
+        let read = crate::model_registry::read_registry_models(&rpc).and_then(|models| {
+            let bases = models
+                .iter()
+                .map(|m| base_hash(&m.id))
+                .collect::<Result<Vec<_>, _>>()?;
+            read_library(&rpc, factory, &bases)
+        });
+        Ok(library_view(Some(factory), read))
+    })
+    .await
 }
