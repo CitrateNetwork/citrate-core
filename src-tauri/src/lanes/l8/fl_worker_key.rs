@@ -12,13 +12,19 @@
 //!   | 32-byte secp256k1 secret`; the address is re-derived from the secret on every open.
 //! - **Not in the recovery kit.** A lost worker key costs a new roster entry, not funds; the kit
 //!   backs up only the keys that protect member data (`recovery_kit::DEVICE_KEYS`).
+//! - **Linked to the member wallet** by a one-time binding (owner decision 2026-11-30): the wallet
+//!   signs, through the app's signing ceremony (`personal_sign`), the `citrate-fl-worker-binding/1`
+//!   digest [`binding_digest`] over the chain, the network's WorkMarket, this worker key and the
+//!   wallet ([`binding_request`]). The worker key itself is never shown to or signed by the wallet.
 //! - **Only the address leaves this module** to the webview ([`WorkerKeyStatus`]), and the
-//!   signed join file ([`JoinRequest`]), which holds the address, the cluster and the signature.
+//!   signed join file ([`JoinRequest`]), which holds the address, the cluster, the binding and the
+//!   signature.
 //!
 //! The join file is citrate-compute-pool's join file v1 (`training-worker/src/fl/join.rs`,
 //! byte-compatible; the shared test vector is checked in the tests): the device key signs
 //! `keccak256("citrate-fl-join/1" || v || chain_id || ledger || cluster_id || device ||
-//! keccak256(label) || issued_at)` with a 65-byte recoverable signature (`v` 0 or 1). It proves
+//! keccak256(label) || issued_at || wallet || market)` with a 65-byte recoverable signature (`v`
+//! 0 or 1); the join file carries the wallet's binding beside it. It proves
 //! this computer holds the key it names, for one chain, ledger and cluster. Admission is the
 //! round operator's decision (`citrate-fl-round roster`); per-round consent (D-29) still gates any
 //! training.
@@ -42,6 +48,8 @@ use crate::fl_work::WorkStore;
 
 /// Domain tag of the join digest (citrate-compute-pool join file v1).
 pub const JOIN_DOMAIN: &[u8] = b"citrate-fl-join/1";
+/// Tag of the member wallet's binding record (owner decision 2026-11-30).
+pub const BINDING_TAG: &[u8] = b"citrate-fl-worker-binding/1";
 /// The join file version.
 pub const JOIN_VERSION: u32 = 1;
 /// Longest device label, in bytes.
@@ -74,7 +82,56 @@ pub struct JoinRequest {
     pub label: String,
     /// Unix seconds.
     pub issued_at: u64,
+    pub binding: WalletBinding,
     pub signature: String,
+}
+
+/// The member wallet's one-time binding to this computer's worker key
+/// (`citrate-fl-worker-binding/1`), as it travels in the join file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WalletBinding {
+    pub wallet: String,
+    pub market: String,
+    /// The wallet's `personal_sign` over [`binding_digest`], 65 bytes hex.
+    pub signature: String,
+}
+
+/// What the member wallet is asked to sign, once, to link it to this computer's worker key.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BindingRequest {
+    pub chain_id: u64,
+    pub market: String,
+    pub device: String,
+    pub wallet: String,
+    /// The 32-byte message for `personal_sign` (`0x` hex).
+    pub digest: String,
+}
+
+/// The network this build joins rounds on: the address book's chain id and WorkMarket.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Network {
+    pub chain_id: u64,
+    /// `None` while the address book pins no WorkMarket: then no binding can be made.
+    pub market: Option<String>,
+}
+
+impl Network {
+    fn from_book() -> Self {
+        Network {
+            chain_id: crate::addresses::chain_id(),
+            market: crate::addresses::work_market().map(str::to_string),
+        }
+    }
+
+    fn market(&self) -> Result<[u8; 20], String> {
+        let m = self.market.as_deref().ok_or_else(|| {
+            "this network has no WorkMarket in the address book yet, so a wallet binding cannot be made"
+                .to_string()
+        })?;
+        parse_hex::<20>(m, "the WorkMarket address")
+    }
 }
 
 /// The device worker key. Its secret never leaves this module and is wiped on drop.
@@ -186,6 +243,7 @@ pub fn valid_label(label: &str) -> bool {
 }
 
 /// The join digest (citrate-compute-pool `fl::join::join_digest`).
+#[allow(clippy::too_many_arguments)]
 pub fn join_digest(
     v: u32,
     chain_id: u64,
@@ -194,6 +252,8 @@ pub fn join_digest(
     device: &[u8; 20],
     label: &str,
     issued_at: u64,
+    wallet: &[u8; 20],
+    market: &[u8; 20],
 ) -> [u8; 32] {
     keccak(&[
         JOIN_DOMAIN,
@@ -204,7 +264,58 @@ pub fn join_digest(
         device,
         &keccak(&[label.as_bytes()]),
         &issued_at.to_be_bytes(),
+        wallet,
+        market,
     ])
+}
+
+fn word_addr(a: &[u8; 20]) -> [u8; 32] {
+    let mut w = [0u8; 32];
+    w[12..].copy_from_slice(a);
+    w
+}
+
+/// `keccak256(abi.encode(keccak256("citrate-fl-worker-binding/1"), chainid, market, worker,
+/// wallet))` (citrate-compute-pool `fl::join::binding_digest`).
+pub fn binding_digest(
+    chain_id: u64,
+    market: &[u8; 20],
+    worker: &[u8; 20],
+    wallet: &[u8; 20],
+) -> [u8; 32] {
+    let mut chain = [0u8; 32];
+    chain[24..].copy_from_slice(&chain_id.to_be_bytes());
+    keccak(&[
+        &keccak(&[BINDING_TAG]),
+        &chain,
+        &word_addr(market),
+        &word_addr(worker),
+        &word_addr(wallet),
+    ])
+}
+
+/// The address a `personal_sign` signature over the 32-byte `message` recovers to: `v` 27/28 or
+/// 0/1, low `s` only.
+pub fn recover_personal(message: &[u8; 32], sig_hex: &str) -> Result<[u8; 20], String> {
+    let bad = || "the wallet signature is not valid".to_string();
+    let sig = parse_hex::<65>(sig_hex, "the wallet signature")?;
+    let rec = match sig[64] {
+        0 | 27 => 0,
+        1 | 28 => 1,
+        _ => return Err(bad()),
+    };
+    let s = Signature::from_slice(&sig[..64]).map_err(|_| bad())?;
+    if s.normalize_s().is_some() {
+        return Err(bad());
+    }
+    let hash = keccak(&[b"\x19Ethereum Signed Message:\n32", message]);
+    let rec = RecoveryId::from_byte(rec).ok_or_else(bad)?;
+    let vk = k256::ecdsa::VerifyingKey::recover_from_prehash(&hash, &s, rec).map_err(|_| bad())?;
+    let point = vk.to_encoded_point(false);
+    let h = keccak(&[&point.as_bytes()[1..]]);
+    let mut a = [0u8; 20];
+    a.copy_from_slice(&h[12..]);
+    Ok(a)
 }
 
 fn load(store: &WorkStore<'_>) -> Result<Option<WorkerKey>, String> {
@@ -232,20 +343,57 @@ pub fn create(store: &WorkStore<'_>, now_ms: u64) -> Result<WorkerKeyStatus, Str
         .ok_or_else(|| "the worker key was not stored".to_string())
 }
 
-/// The join file for `cluster_id` on `ledger`, signed by this computer's worker key.
-/// `chain_id` must be the chain this build targets; `issued_at` is unix seconds.
+fn need_key(store: &WorkStore<'_>) -> Result<WorkerKey, String> {
+    load(store)?
+        .ok_or_else(|| "set this computer up for training first (no worker key yet)".to_string())
+}
+
+/// What `wallet` signs (`personal_sign`), once, to link it to this computer's worker key on
+/// `net`'s WorkMarket.
+pub fn binding_request(
+    store: &WorkStore<'_>,
+    net: &Network,
+    wallet: &str,
+) -> Result<BindingRequest, String> {
+    let market = net.market()?;
+    let wallet_b = parse_hex::<20>(wallet, "the wallet address")?;
+    if wallet_b == [0u8; 20] || market == [0u8; 20] {
+        return Err("the wallet and WorkMarket addresses must not be zero".into());
+    }
+    let key = need_key(store)?;
+    Ok(BindingRequest {
+        chain_id: net.chain_id,
+        market: hex0x(&market),
+        device: hex0x(&key.address),
+        wallet: hex0x(&wallet_b),
+        digest: hex0x(&binding_digest(
+            net.chain_id,
+            &market,
+            &key.address,
+            &wallet_b,
+        )),
+    })
+}
+
+/// The join file for `cluster_id` on `ledger`, carrying `wallet`'s binding signature to this
+/// computer's worker key and signed by that key. `chain_id` must be `net`'s; `issued_at` is unix
+/// seconds. The binding is checked before anything is signed.
+#[allow(clippy::too_many_arguments)]
 pub fn join_request(
     store: &WorkStore<'_>,
-    expected_chain_id: u64,
+    net: &Network,
     chain_id: u64,
     ledger: &str,
     cluster_id: &str,
     label: &str,
+    wallet: &str,
+    binding_signature: &str,
     issued_at: u64,
 ) -> Result<JoinRequest, String> {
-    if chain_id != expected_chain_id {
+    if chain_id != net.chain_id {
         return Err(format!(
-            "this build joins rounds on chain {expected_chain_id}, not {chain_id}"
+            "this build joins rounds on chain {}, not {chain_id}",
+            net.chain_id
         ));
     }
     let ledger_b = parse_hex::<20>(ledger, "the ledger address")?;
@@ -258,8 +406,14 @@ pub fn join_request(
             "the device name must be 1 to {MAX_LABEL_BYTES} bytes of printable text"
         ));
     }
-    let key = load(store)?
-        .ok_or_else(|| "set this computer up for training first (no worker key yet)".to_string())?;
+    let b = binding_request(store, net, wallet)?;
+    let market = parse_hex::<20>(&b.market, "market")?;
+    let wallet_b = parse_hex::<20>(&b.wallet, "wallet")?;
+    let bdigest = parse_hex::<32>(&b.digest, "digest")?;
+    if recover_personal(&bdigest, binding_signature)? != wallet_b {
+        return Err("the binding is not signed by that wallet for this computer".into());
+    }
+    let key = need_key(store)?;
     let digest = join_digest(
         JOIN_VERSION,
         chain_id,
@@ -268,6 +422,8 @@ pub fn join_request(
         &key.address,
         label,
         issued_at,
+        &wallet_b,
+        &market,
     );
     let sig = key.sign_digest(&digest)?;
     Ok(JoinRequest {
@@ -278,6 +434,16 @@ pub fn join_request(
         device: hex0x(&key.address),
         label: label.to_string(),
         issued_at,
+        binding: WalletBinding {
+            wallet: hex0x(&wallet_b),
+            market: hex0x(&market),
+            signature: format!(
+                "0x{}",
+                binding_signature
+                    .trim_start_matches("0x")
+                    .to_ascii_lowercase()
+            ),
+        },
         signature: hex0x(&sig),
     })
 }
@@ -323,26 +489,46 @@ pub async fn fl_worker_key_create(app_h: tauri::AppHandle) -> Result<WorkerKeySt
     with_store(app_h, |s| create(s, now_ms())).await
 }
 
-/// **fl_worker_join_request**: the join file asking for this computer to be on a round's roster,
-/// signed by its worker key, for the operator to admit. Sends nothing.
-/// Data source: `<app data>/fl-work/worker-key.sealed` and the build's address book chain id.
+/// **fl_worker_binding_request**: the 32-byte message the member wallet signs, once, through the
+/// signing ceremony (`personal_sign`), to link it to this computer's worker key.
+/// Data source: `<app data>/fl-work/worker-key.sealed` and the build's address book (chain id,
+/// WorkMarket).
 #[tauri::command]
+pub async fn fl_worker_binding_request(
+    app_h: tauri::AppHandle,
+    wallet: String,
+) -> Result<BindingRequest, String> {
+    let net = Network::from_book();
+    with_store(app_h, move |s| binding_request(s, &net, &wallet)).await
+}
+
+/// **fl_worker_join_request**: the join file asking for this computer to be on a round's roster,
+/// with the member wallet's binding signature, signed by its worker key, for the operator to
+/// admit. Sends nothing.
+/// Data source: `<app data>/fl-work/worker-key.sealed` and the build's address book (chain id,
+/// WorkMarket).
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn fl_worker_join_request(
     app_h: tauri::AppHandle,
     chain_id: u64,
     ledger: String,
     cluster_id: String,
     label: String,
+    wallet: String,
+    binding_signature: String,
 ) -> Result<JoinRequest, String> {
-    let expected = crate::addresses::chain_id();
+    let net = Network::from_book();
     with_store(app_h, move |s| {
         join_request(
             s,
-            expected,
+            &net,
             chain_id,
             &ledger,
             &cluster_id,
             &label,
+            &wallet,
+            &binding_signature,
             now_ms() / 1000,
         )
     })

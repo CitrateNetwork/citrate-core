@@ -59,5 +59,6 @@ commands.allow = [
   "fl_power_status",
   "fl_worker_key_status",
   "fl_worker_key_create",
+  "fl_worker_binding_request",
   "fl_worker_join_request",
 ]

@@ -68,6 +68,7 @@ macro_rules! v60_commands_l8 {
             // L8-WP05: this computer's FL device worker key (address only) and its join file.
             lanes::l8::fl_worker_key::fl_worker_key_status,
             lanes::l8::fl_worker_key::fl_worker_key_create,
+            lanes::l8::fl_worker_key::fl_worker_binding_request,
             lanes::l8::fl_worker_key::fl_worker_join_request,
         ])
     };
