@@ -9,6 +9,11 @@ pub(crate) mod hooks;
 /// The HIC policy engine (L2-WP03).
 pub(crate) mod hic;
 
+/// Publishing on 40204 as an agent tool under the HIC engine (L2-WP16).
+pub(crate) mod deploy_publish;
+#[cfg(test)]
+mod deploy_publish_tests;
+
 /// Faucet gas inside the HIC-2 envelope (L2-WP17).
 pub(crate) mod envelope_faucet;
 
