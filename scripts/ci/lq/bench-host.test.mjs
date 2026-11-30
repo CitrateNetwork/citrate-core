@@ -331,13 +331,27 @@ describe("bench-host-run.sh: the runs happen in an isolated network namespace", 
   it("builds in stage 1 (host network), then re-execs itself under unshare --net for the runs", () => {
     const t = run();
     const build = t.indexOf("cargo build --release --locked -p citrate-node");
-    const exec = t.indexOf('exec env LQ_BENCH_NETNS=1 unshare --net -- bash "$0" "$@"');
+    const exec = t.indexOf("exec env LQ_BENCH_NETNS=1 unshare --net ");
     const firstNode = t.indexOf('"$W/citrate-$arm" --data-dir');
     expect(build).toBeGreaterThan(0);
     expect(exec).toBeGreaterThan(build);
     expect(firstNode).toBeGreaterThan(exec);
     // the build only ever runs outside the namespace
     expect(t.slice(t.indexOf('if [ -z "${LQ_BENCH_NETNS:-}" ]; then\nfor arm'), exec)).toContain("cargo build");
+  });
+  it("stage 2 is PID 1 of its own pid namespace, so a SIGKILL of the stage process takes the node with it (TOK-CONS2 / R1 nb on #1389)", () => {
+    const t = run();
+    // --kill-child (SIGKILL, the one signal a namespace's PID 1 cannot ignore) ends stage 2 when unshare
+    // dies, and the kernel then kills every process in the namespace, the devnet node included.
+    // Smoke on host 1 2026-11-30: with `unshare --net` the stand-in node survived a SIGKILL of the
+    // stage pid; with these flags unshare, stage 2 and the node were all gone.
+    expect(t).toContain('exec env LQ_BENCH_NETNS=1 unshare --net --pid --fork --kill-child --mount-proc -- bash "$0" "$@" 9>&-');
+    expect(t).not.toMatch(/--kill-child=/);
+  });
+  it("unshare never holds the host lock: fd 9 is closed on the exec, so stage 2 can retake it", () => {
+    const t = run();
+    const line = t.split("\n").find((l) => l.includes("exec env LQ_BENCH_NETNS=1"));
+    expect(line).toMatch(/ 9>&-$/);
   });
   it("brings up loopback only and refuses any other interface that is up", () => {
     const t = run();
