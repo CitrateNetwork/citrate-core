@@ -80,7 +80,7 @@ server (`src-tauri/src/lanes/l6/mcp_catalog/install.rs`).
 |---|---|
 | Entry | the `mcp_catalog_list` view (pinned brand rows and the signed subregistry) |
 | Saved servers | `mcp-servers.json`, under the same lock as every MCP server command |
-| Sign-in reference | `auth: { connectorId }` on the saved entry, naming the vault slot `connection-mcp-<connectorId>`; no token is stored in the registry |
+| Sign-in reference | `auth: { connectorId, resource }` on the saved entry, naming the vault slot `connection-mcp-<connectorId>` and the canonical server URL it was made for; no token is stored in the registry. The gateway gets a connection only through `mcp_servers::sign_in_for`, which refuses when the entry's URL is not `resource`; an edited URL drops the reference. A brand row's connection id is its brand id; any other row's is its name plus 8 hex digits of SHA-256 over its URL (L6-WP10c) |
 
 What still holds after an install: name rules, URL rules and `MAX_SERVERS`; the review and enable
 gate; every tool is untrusted, a verified brand's included; write tools are off. The sign-in
