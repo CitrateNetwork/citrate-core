@@ -23,10 +23,20 @@ use crate::ceremony::{CeremonyView, IntentKind, SignatureIntent};
 use crate::rpc::CITRATE_CHAIN_ID;
 /// The origin surfaced to the human for a user-initiated Send (displayed verbatim).
 const LOCAL_USER_ORIGIN: &str = "local-user";
-/// Shown when a plain value transfer (no calldata) names an address that holds code: value for a
-/// contract goes through that contract's own function, never a bare transfer.
+/// Shown when a plain value transfer (no calldata) names an address that holds code (other than a
+/// member's smart wallet): value for a contract goes through that contract's own function.
 pub(crate) const CONTRACT_RECIPIENT: &str =
-    "This address is a contract. Use its deposit function instead.";
+    "This address is a contract, so a plain transfer to it may never be credited to anyone. \
+     Use the contract's own deposit function instead.";
+/// The runtime code CitrateWalletFactory deploys for every member wallet: Solady LibClone's
+/// ERC1967 proxy (codehash `LibClone.ERC1967_CODE_HASH`). Shared with citrate-sdk-python
+/// (`identity.wallet.CITRATE_WALLET_PROXY_RUNTIME`).
+pub(crate) const CITRATE_WALLET_PROXY_RUNTIME: &str = "0x363d3d373d3d363d7f360894a13ba1a3210667c828492db98dca3e2076cc3735a920a3ca505d382bbc545af43d6000803e6038573d6000fd5b3d6000f3";
+/// ERC1967 implementation slot.
+pub(crate) const ERC1967_IMPLEMENTATION_SLOT: &str =
+    "0x360894a13ba1a3210667c828492db98dca3e2076cc3735a920a3ca505d382bbc";
+/// `implementation()` on CitrateWalletFactory.
+const FACTORY_IMPLEMENTATION_SELECTOR: &str = "0x5c60da1b";
 
 /// Validate a `0x`-prefixed 20-byte hex address; return the lowercased canonical
 /// form, or an error (fail closed rather than build a transfer to a malformed to).
@@ -104,11 +114,58 @@ pub fn wallet_send_sync(
     Ok(ceremony.0.request(intent))
 }
 
+/// A 32-byte storage or return word, left-padded when the node trims it.
+fn word32(v: &[u8]) -> Option<[u8; 32]> {
+    if v.len() > 32 {
+        return None;
+    }
+    let mut w = [0u8; 32];
+    w[32 - v.len()..].copy_from_slice(v);
+    Some(w)
+}
+
+/// Whether `code` at `to` is a member's smart wallet: the factory's proxy runtime, with the
+/// ERC1967 slot holding the book factory's `implementation()`. Reads that fail are errors.
+fn is_citrate_wallet<T: crate::rpc::RpcTransport>(
+    rpc: &crate::rpc::RpcClient<T>,
+    to: &str,
+    code: &[u8],
+) -> Result<bool, String> {
+    if hex::encode(code) != CITRATE_WALLET_PROXY_RUNTIME[2..] {
+        return Ok(false);
+    }
+    let unreadable = |e: String| format!("wallet: could not check the recipient: {e}");
+    let slot = crate::contract_reader::rpc_raw(
+        rpc,
+        "eth_getStorageAt",
+        serde_json::json!([to, ERC1967_IMPLEMENTATION_SLOT, "latest"]),
+    )
+    .map_err(unreadable)?;
+    let slot = slot
+        .as_str()
+        .and_then(|s| s.strip_prefix("0x"))
+        .and_then(|s| hex::decode(s).ok())
+        .and_then(|b| word32(&b))
+        .ok_or_else(|| unreadable("the implementation slot is not a word".into()))?;
+    let factory = crate::addresses::citrate_wallet_factory();
+    let implementation = rpc
+        .eth_call(serde_json::json!({"to": factory, "data": FACTORY_IMPLEMENTATION_SELECTOR}))
+        .map_err(|e| unreadable(e.to_string()))
+        .and_then(|b| {
+            word32(&b).ok_or_else(|| unreadable("implementation() is not a word".into()))
+        })?;
+    let is_address = implementation[..12].iter().all(|&b| b == 0)
+        && implementation[12..].iter().any(|&b| b != 0);
+    Ok(is_address && slot == implementation)
+}
+
 /// The body of [`wallet_send`]: the native transfer of `value_wei` from `from` to `to` (both
 /// already validated), with the gas the node estimates for it (`money_gas`). A recipient that
 /// holds code (`eth_getCode` is not empty) is refused with [`CONTRACT_RECIPIENT`] before the
-/// estimate, and one whose code cannot be read is refused too (fail closed).
-/// Data source: the live 40204 RPC (`eth_getCode`, `eth_estimateGas`).
+/// estimate, unless it is a member's smart wallet ([`is_citrate_wallet`]); a recipient whose code
+/// or wallet slot cannot be read is refused too (fail closed).
+/// Data source: the live 40204 RPC (`eth_getCode`, `eth_getStorageAt`, `eth_call` on the book's
+/// CitrateWalletFactory, `eth_estimateGas`).
 pub(crate) fn transfer_intent<T: crate::rpc::RpcTransport>(
     rpc: &crate::rpc::RpcClient<T>,
     from: &str,
@@ -118,7 +175,7 @@ pub(crate) fn transfer_intent<T: crate::rpc::RpcTransport>(
     let code = rpc
         .get_code(to)
         .map_err(|e| format!("wallet: could not check the recipient: {e}"))?;
-    if !code.is_empty() {
+    if !code.is_empty() && !is_citrate_wallet(rpc, to, &code)? {
         return Err(CONTRACT_RECIPIENT.to_string());
     }
     let gas = crate::money_gas::estimate(rpc, from, to, value_wei, &[])?;
