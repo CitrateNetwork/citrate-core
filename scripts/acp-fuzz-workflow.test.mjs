@@ -28,6 +28,9 @@ describe("acp-fuzz workflow (L0 seam R2 for L1-WP23)", () => {
     expect(w).toMatch(/SECS=600/);
     expect(w).toMatch(/SECS=7200/);
     expect(w).toContain("cargo-fuzz --version 0.12.0 --locked");
+    // review nb (#1349): the fuzz build uses exactly the committed fuzz Cargo.lock
+    expect(w.indexOf('fetch --locked')).toBeGreaterThan(0);
+    expect(w.indexOf('fetch --locked')).toBeLessThan(w.indexOf('fuzz run "$TARGET"'));
   });
   it("pins the nightly by date and every action by full sha; read-only token; no secret", () => {
     const w = wf();
