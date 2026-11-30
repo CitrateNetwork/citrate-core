@@ -36,7 +36,11 @@ impl PresenceCheck for Scripted {
 fn presence_required_before_refresh_read() {
     for platform in [Platform::MacOs, Platform::Windows] {
         let policy = resume_policy(platform, true);
-        assert_eq!(policy, ResumePolicy::Presence, "{platform:?} ignores the Linux opt-in");
+        assert_eq!(
+            policy,
+            ResumePolicy::Presence,
+            "{platform:?} ignores the Linux opt-in"
+        );
         let check = Scripted::new(&[Presence::Verified]);
         assert_eq!(gate_resume(policy, &check), ResumeDecision::ReadRefresh);
         assert_eq!(check.calls.get(), 1);
@@ -67,7 +71,11 @@ fn linux_without_presence_api_uses_policy_from_q2() {
     let policy = resume_policy(Platform::Linux, true);
     assert_eq!(policy, ResumePolicy::KeyringResume);
     assert_eq!(gate_resume(policy, &check), ResumeDecision::ReadRefresh);
-    assert_eq!(check.calls.get(), 0, "Linux never shows a prompt it cannot back");
+    assert_eq!(
+        check.calls.get(),
+        0,
+        "Linux never shows a prompt it cannot back"
+    );
 }
 
 #[test]
