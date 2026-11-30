@@ -1,0 +1,15 @@
+{
+  "$comment": [
+    "LQ-WP16 (0.6.0) performance budgets, checked by scripts/ci/lq/perf-budget.mjs. limit = baseline.median x factor.",
+    "baseline = the 0.5.9 median of at least 3 runs on ONE GitHub-hosted runner type, with each run's link (scripts/ci/lq/perf-budget.mjs baseline <runs>). null = not measured yet: reported as unmeasured, a failure under --strict. Nothing is guessed.",
+    "Measures: launch_to_sidecars_s (acceptance: app start to node RPC bound + ipfs + mem-mcp), first_token_ms_t0 (eval sidecar, gemma-4-E4B T0, fixed prompt, after a warm load; timings.prompt_ms), idle_rss_mb_app (app RSS 120 s after launch, no chat), idle_rss_mb_total (app + every sidecar, same moment).",
+    "Raising a factor or replacing a baseline is a reviewed PR that says why."
+  ],
+  "version": 1,
+  "budgets": {
+    "launch_to_sidecars_s": { "factor": 1.25, "baseline": null },
+    "first_token_ms_t0": { "factor": 1.2, "baseline": null },
+    "idle_rss_mb_app": { "factor": 1.2, "baseline": null },
+    "idle_rss_mb_total": { "factor": 1.2, "baseline": null }
+  }
+}

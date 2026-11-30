@@ -5,8 +5,8 @@
 """Rule 6 benchmark ratchet: citrate-bench runs in, bench.json + bench.md out, thresholds enforced.
 
 LQ-WP08 (planset 2026-11-07-v060, lanes/LQ_NON_REGRESSION_GUARD.md). The runs come from
-scripts/ci/lq/bench-host.sh on the benchmark host (owner decision 2026-11-28: citrate-core-linux-build-2,
-16 dedicated vCPU, 32 GB): one `citrate devnet` node per run, fresh data dir, `tools/citrate-bench
+scripts/ci/lq/bench-host.sh on the benchmark host (owner decision 2026-11-30 06:45Z: citrate-core-linux-build,
+the runs inside `unshare --net`; the 2026-11-28 records came from citrate-core-linux-build-2): one `citrate devnet` node per run, fresh data dir, `tools/citrate-bench
 bench` simple transfers at 300 tx/s for 60 s, 64 and 256 signers, 3 interleaved rounds per arm.
 Until citrate-bench has `--json` (chain request CR-4) this parses its printed summary.
 
@@ -85,8 +85,13 @@ def method_order(rounds, head):
 # Revs whose record may be a baseline (no head arm): the pin the ratchet started from. Any other
 # rev under test needs a compare record against its base.
 BASELINE_REVS = {"68434069de70"}
-# The benchmark host (owner decision 2026-11-28). A record from any other host is refused.
-HOSTS = {"citrate-core-linux-build-2"}
+# The benchmark hosts a record may come from: host 2 (owner decision 2026-11-28; the 68434069 and
+# 72c8e029 records) and host 1 (owner decision 2026-11-30 06:45Z). A record from any other host is
+# refused. Both arms of a record always come from one run on one host.
+HOSTS = {"citrate-core-linux-build", "citrate-core-linux-build-2"}
+# Where a NEW run goes (owner decision 2026-11-30 06:45Z: build host 1, the runs inside
+# `unshare --net`). preflight refuses any other host.
+RUN_HOSTS = {"citrate-core-linux-build"}
 HEX40 = re.compile(r"^[0-9a-f]{40}$")
 RAW_DIR = "runs"
 HEX64 = re.compile(r"^[0-9a-f]{64}$")
@@ -627,8 +632,8 @@ SIGNER_ORDER = sorted(SPEC_METHOD["signers"])
 def preflight_errors(host, signers, rounds):
     """Why check would refuse a record from this host, signer list and round count ([] = none)."""
     errs = []
-    if host not in HOSTS:
-        errs.append(f"--host {host} is not a benchmark host (check accepts only {', '.join(sorted(HOSTS))})")
+    if host not in RUN_HOSTS:
+        errs.append(f"--host {host} is not a benchmark host for new runs ({', '.join(sorted(RUN_HOSTS))}, owner decision 2026-11-30)")
     if signers.split(" ") != [str(n) for n in SIGNER_ORDER]:
         errs.append(f'--signers must be "{" ".join(map(str, SIGNER_ORDER))}" (the Rule 6 method; check refuses any other)')
     if not re.fullmatch(r"[1-9][0-9]*", rounds) or int(rounds) < MIN_RUNS:
@@ -726,10 +731,10 @@ def self_test():
         if not cond:
             fails.append(name)
 
-    expect("preflight passes the Rule 6 host and method", preflight_errors("citrate-core-linux-build-2", "64 256", "3") == [])
+    expect("preflight passes the Rule 6 host and method", preflight_errors("citrate-core-linux-build", "64 256", "3") == [])
     expect("preflight refuses another host, signer order or too few rounds",
-           all(preflight_errors(*a) for a in [("citrate-core-linux-build", "64 256", "3"), ("citrate-core-linux-build-2", "256 64", "3"),
-                                              ("citrate-core-linux-build-2", "64 256 ", "3"), ("citrate-core-linux-build-2", "64 256", "2")]))
+           all(preflight_errors(*a) for a in [("citrate-core-linux-build-2", "64 256", "3"), ("citrate-core-linux-build", "256 64", "3"),
+                                              ("citrate-core-linux-build", "64 256 ", "3"), ("citrate-core-linux-build", "64 256", "2")]))
     s = parse_summary(summary_text(signers=64, tps=275.84, lat=3856.0))
     expect("parses citrate-bench summary", s["included_tps"] == 275.84 and s["avg_inclusion_latency_ms"] == 3856.0
            and s["signers"] == 64 and s["included"] == 18001 and s["ground_truth_match"] is True and s["target_tps"] == 300)

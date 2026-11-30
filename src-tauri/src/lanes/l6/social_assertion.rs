@@ -19,10 +19,9 @@
 //!
 //! A callback that carries a bare `handle` or `sub` is refused whatever else it holds.
 //!
-//! Part 2 of the WP wires this into `social.rs` (`do_link` gains the LinkedIn relay branch and the
-//! loopback capture of `state` and `assertion`); until then only the tests call it, hence the
-//! dead-code allowance (the same one `agent_runtime_ipc.rs` carries).
-#![cfg_attr(not(test), allow(dead_code))]
+//! `social.rs` (`do_link`, LinkedIn branch) opens [`relay_start_url`], captures the callback query
+//! on the loopback (`connections::capture_loopback_query`), reads [`JWKS_URL`] and records the
+//! handle [`handle_from_callback`] returns, unverified, like an X or Discord link.
 
 use base64::Engine as _;
 use jsonwebtoken::{Algorithm, DecodingKey, Validation};
@@ -35,12 +34,17 @@ pub const ASSERTION_MAX_LIFETIME_S: u64 = 300;
 pub const LEEWAY_S: u64 = 30;
 pub const ISSUER: &str = "https://auth.citrate.ai";
 pub const JWKS_URL: &str = "https://auth.citrate.ai/jwks";
+/// The relay route that starts a link (citrate-identity `src/oauth-relay/linkedin.ts`).
+pub const RELAY_START_URL: &str = "https://auth.citrate.ai/oauth/linkedin/start";
 /// The longest handle kept (the relay's own bound).
 pub const MAX_HANDLE: usize = 256;
 
 /// What a verified assertion says.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VerifiedAssertion {
+    /// LinkedIn's account id. The link record keeps only the handle, as for X and Discord, so
+    /// only the tests read it.
+    #[allow(dead_code)]
     pub sub: String,
     pub handle: String,
 }
@@ -178,6 +182,43 @@ pub fn assertion_from_query(pairs: &[(String, String)]) -> Result<String, String
         (Some((_, v)), None) if !v.is_empty() => Ok(v.clone()),
         _ => Err("the callback carries no single assertion".into()),
     }
+}
+
+/// The URL the browser opens to start a link: the relay's start route with this desktop's `state`
+/// and the fixed loopback as `rd` (the relay accepts only that loopback).
+pub fn relay_start_url(state: &str) -> String {
+    let enc = |s: &str| -> String { url::form_urlencoded::byte_serialize(s.as_bytes()).collect() };
+    format!(
+        "{RELAY_START_URL}?state={}&rd={}",
+        enc(state),
+        enc(crate::connections::OAUTH_REDIRECT_URI)
+    )
+}
+
+/// The handle a relay callback proves, from its query: exactly one `state` equal to
+/// `expected_state`, no `error`, no unsigned `handle` or `sub`, and one assertion that
+/// [`verify`]s. The relay's error code is mapped to fixed text, never echoed.
+pub fn handle_from_callback(
+    pairs: &[(String, String)],
+    jwks_json: &str,
+    expected_state: &str,
+    now_s: u64,
+) -> Result<String, String> {
+    let mut states = pairs.iter().filter(|(k, _)| k == "state");
+    match (states.next(), states.next()) {
+        (Some((_, st)), None) if ct_eq(st.as_bytes(), expected_state.as_bytes()) => {}
+        _ => return Err("the callback is not for this link".into()),
+    }
+    if let Some((_, code)) = pairs.iter().find(|(k, _)| k == "error") {
+        return Err(if code == "access_denied" {
+            "you declined the LinkedIn sign-in; nothing was linked"
+        } else {
+            "the LinkedIn sign-in could not complete; nothing was linked"
+        }
+        .into());
+    }
+    let jws = assertion_from_query(pairs)?;
+    verify(&jws, jwks_json, expected_state, now_s).map(|v| v.handle)
 }
 
 #[cfg(test)]
