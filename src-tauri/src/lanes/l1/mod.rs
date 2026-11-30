@@ -9,3 +9,5 @@ pub(crate) mod hooks;
 pub(crate) mod mcp_gateway;
 // L1-WP11: local model endpoints (loopback only, member-confirmed) for agents Core spawns.
 pub(crate) mod local_endpoints;
+// L1-WP06: ACP permission requests decided by L2's HIC engine, with approval cards.
+pub(crate) mod acp_permission;

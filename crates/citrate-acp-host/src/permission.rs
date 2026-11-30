@@ -1,6 +1,12 @@
-//! `session/request_permission` answers (L1-WP03; the HIC mapping itself is L1-WP06 on L2's
-//! `HicPolicy`). Core decides; the agent's options only say how to express the decision. An allow
+//! `session/request_permission` answers (L1-WP03; the HIC mapping is L1-WP06, in Core on L2's
+//! policy engine). Core decides; the agent's options only say how to express the decision. An allow
 //! is only ever `allow_once` (no standing grant from an agent's menu); a deny prefers `reject_once`.
+//!
+//! A policy answers at once ([`Answer::Now`]) or opens a card the member answers later
+//! ([`Answer::Later`]). A later answer is awaited off the connection's message loop, so the
+//! session's other traffic keeps flowing while the card is open; a card that closes without an
+//! answer (its sender dropped) or is not answered within its expiry answers `cancelled`, never an
+//! allow.
 
 use serde_json::{json, Value};
 
@@ -14,18 +20,55 @@ pub struct PermissionAsk {
     pub title: Option<String>,
     /// `(optionId, kind)` pairs as offered.
     pub options: Vec<(String, String)>,
+    /// The paths the tool call names (`toolCall.locations[].path`), as the agent wrote them; the
+    /// policy canonicalizes them before any check.
+    pub locations: Vec<String>,
+    /// The host's id for the agent this session runs (its spec id), set by the host, never read
+    /// from the agent's request.
+    pub runtime_id: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Verdict {
     Allow(String),
     Deny(String),
+    /// No decision was made (the card expired or closed): the agent receives `cancelled`.
+    Cancelled(String),
+}
+
+/// The channel a card's answer arrives on (re-exported so the app needs no tokio feature of its own).
+pub use tokio::sync::oneshot;
+
+/// A policy's answer: now, or once the member answers card `card_id`. The host waits at most
+/// `expires_in`; then the agent receives `cancelled` and the card's sender finds no receiver.
+pub enum Answer {
+    Now(Verdict),
+    Later {
+        card_id: String,
+        decided: oneshot::Receiver<Verdict>,
+        expires_in: std::time::Duration,
+    },
 }
 
 /// The decision maker. Implementations must be fail-closed: anything they do not recognise is a
 /// deny.
 pub trait PermissionPolicy: Send + Sync {
     fn decide(&self, ask: &PermissionAsk) -> Verdict;
+    /// The host calls this; a policy that opens cards overrides it. Must not block.
+    fn answer(&self, ask: &PermissionAsk) -> Answer {
+        Answer::Now(self.decide(ask))
+    }
+}
+
+impl Verdict {
+    /// The event word and the reason.
+    pub fn parts(&self) -> (&'static str, &str) {
+        match self {
+            Verdict::Allow(r) => ("allow", r),
+            Verdict::Deny(r) => ("deny", r),
+            Verdict::Cancelled(r) => ("cancelled", r),
+        }
+    }
 }
 
 /// The default until L2's HIC policy and approval inbox land: every request is denied, writes and
@@ -64,6 +107,16 @@ impl PermissionAsk {
             tool_kind: s("/toolCall/kind"),
             title: s("/toolCall/title"),
             options,
+            locations: v
+                .pointer("/toolCall/locations")
+                .and_then(Value::as_array)
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|l| l["path"].as_str().map(String::from))
+                        .collect()
+                })
+                .unwrap_or_default(),
+            runtime_id: String::new(),
         }
     }
 }
@@ -82,6 +135,7 @@ pub fn outcome(verdict: &Verdict, options: &[(String, String)]) -> Value {
     let chosen = match verdict {
         Verdict::Allow(_) => pick(&["allow_once"]),
         Verdict::Deny(_) => pick(&["reject_once", "reject_always"]),
+        Verdict::Cancelled(_) => None,
     };
     match chosen {
         Some(id) => json!({"outcome": "selected", "optionId": id}),
