@@ -117,8 +117,15 @@ fn a_malformed_return_is_refused_never_read_as_unbound() {
     bad[32 * 11 + 31] = 1;
     assert!(decode_key_set(&bad).is_err());
     // A BLS offset that points outside the return.
-    let mut bad = good;
+    let mut bad = good.clone();
     bad[32 * 5 + 30] = 0x7f;
+    assert!(decode_key_set(&bad).is_err());
+    // Offsets and lengths at u64::MAX are refused without overflowing.
+    let mut bad = good.clone();
+    bad[32 * 6 + 24..32 * 7].copy_from_slice(&[0xff; 8]);
+    assert!(decode_key_set(&bad).is_err());
+    let mut bad = good;
+    bad[32 * 12 + 24..32 * 13].copy_from_slice(&[0xff; 8]);
     assert!(decode_key_set(&bad).is_err());
 }
 
@@ -126,7 +133,9 @@ fn a_malformed_return_is_refused_never_read_as_unbound() {
 fn the_key_holder_decodes_and_an_unknown_kind_is_refused() {
     assert_eq!(
         decode_key_holder(&unhex(HOLDER_TOKEN_42)),
-        Ok(KeyHolder::Token { token_id: "42".into() })
+        Ok(KeyHolder::Token {
+            token_id: "42".into()
+        })
     );
     let none = vec![0u8; 96];
     assert_eq!(decode_key_holder(&none), Ok(KeyHolder::None));
@@ -135,7 +144,9 @@ fn the_key_holder_decodes_and_an_unknown_kind_is_refused() {
     inst[64..].copy_from_slice(&[0xab; 32]);
     assert_eq!(
         decode_key_holder(&inst),
-        Ok(KeyHolder::Institution { owner_group: format!("0x{}", "ab".repeat(32)) })
+        Ok(KeyHolder::Institution {
+            owner_group: format!("0x{}", "ab".repeat(32))
+        })
     );
     let mut bad = vec![0u8; 96];
     bad[31] = 3;
@@ -154,9 +165,17 @@ impl crate::rpc::RpcTransport for ByCall {
         self.seen.borrow_mut().push(body.clone());
         let data = body["params"][0]["data"].as_str().unwrap_or("");
         let bytes = hex::decode(data.trim_start_matches("0x")).unwrap_or_default();
-        match self.answers.iter().find(|(sel, _)| bytes.len() >= 4 && bytes[..4] == sel[..]) {
-            Some((_, Ok(r))) => Ok(serde_json::json!({ "jsonrpc": "2.0", "id": 1, "result": format!("0x{}", hex::encode(r)) })),
-            Some((_, Err(()))) => Ok(serde_json::json!({ "jsonrpc": "2.0", "id": 1, "error": { "code": -32000, "message": "execution reverted" } })),
+        match self
+            .answers
+            .iter()
+            .find(|(sel, _)| bytes.len() >= 4 && bytes[..4] == sel[..])
+        {
+            Some((_, Ok(r))) => Ok(
+                serde_json::json!({ "jsonrpc": "2.0", "id": 1, "result": format!("0x{}", hex::encode(r)) }),
+            ),
+            Some((_, Err(()))) => Ok(
+                serde_json::json!({ "jsonrpc": "2.0", "id": 1, "error": { "code": -32000, "message": "execution reverted" } }),
+            ),
             None => Ok(serde_json::json!({ "jsonrpc": "2.0", "id": 1, "result": "0x" })),
         }
     }
@@ -173,10 +192,16 @@ fn token(n: u8) -> [u8; 32] {
 #[test]
 fn without_a_v2_registry_in_the_book_the_read_says_not_on_this_network_and_calls_nothing() {
     // r1007 (and every network before TOK1B): the book has no ValidatorRegistryV2.
-    let t = ByCall { answers: vec![], seen: RefCell::new(vec![]) };
+    let t = ByCall {
+        answers: vec![],
+        seen: RefCell::new(vec![]),
+    };
     let r = read_key_binding(&t, None, token(42), Some([0x22; 32]));
     assert!(matches!(r, KeyBinding::NotOnThisNetwork { .. }), "{r:?}");
-    assert!(t.seen.borrow().is_empty(), "no RPC on a network without the v2 registry");
+    assert!(
+        t.seen.borrow().is_empty(),
+        "no RPC on a network without the v2 registry"
+    );
 }
 
 #[test]
@@ -189,25 +214,47 @@ fn a_bound_set_reports_whether_this_node_holds_the_signing_key() {
         seen: RefCell::new(vec![]),
     };
     match read_key_binding(&t, Some(REGISTRY), token(42), Some([0x22; 32])) {
-        KeyBinding::Bound { key_set, node_key_signs_for_token, node_key_holder } => {
+        KeyBinding::Bound {
+            key_set,
+            node_key_signs_for_token,
+            node_key_holder,
+        } => {
             assert!(key_set.live);
             assert_eq!(node_key_signs_for_token, Some(true));
-            assert_eq!(node_key_holder, Some(KeyHolder::Token { token_id: "42".into() }));
+            assert_eq!(
+                node_key_holder,
+                Some(KeyHolder::Token {
+                    token_id: "42".into()
+                })
+            );
         }
         other => panic!("{other:?}"),
     }
     let seen = t.seen.borrow();
     assert_eq!(seen[0]["params"][0]["to"], REGISTRY);
-    assert_eq!(seen[0]["params"][0]["data"], format!("0x227f4e1b{}", hex::encode(token(42))));
-    assert_eq!(seen[1]["params"][0]["data"], format!("0xd2dc209c{}", "22".repeat(32)));
+    assert_eq!(
+        seen[0]["params"][0]["data"],
+        format!("0x227f4e1b{}", hex::encode(token(42)))
+    );
+    assert_eq!(
+        seen[1]["params"][0]["data"],
+        format!("0xd2dc209c{}", "22".repeat(32))
+    );
 
     // Another node's key: bound, but not here.
     let t = ByCall {
-        answers: vec![(KEY_SET_OF, Ok(unhex(KEYSET_LIVE))), (KEY_HOLDER_OF, Ok(vec![0u8; 96]))],
+        answers: vec![
+            (KEY_SET_OF, Ok(unhex(KEYSET_LIVE))),
+            (KEY_HOLDER_OF, Ok(vec![0u8; 96])),
+        ],
         seen: RefCell::new(vec![]),
     };
     match read_key_binding(&t, Some(REGISTRY), token(42), Some([0x99; 32])) {
-        KeyBinding::Bound { node_key_signs_for_token, node_key_holder, .. } => {
+        KeyBinding::Bound {
+            node_key_signs_for_token,
+            node_key_holder,
+            ..
+        } => {
             assert_eq!(node_key_signs_for_token, Some(false));
             assert_eq!(node_key_holder, Some(KeyHolder::None));
         }
@@ -217,31 +264,54 @@ fn a_bound_set_reports_whether_this_node_holds_the_signing_key() {
 
 #[test]
 fn not_bound_unknown_and_no_node_key_are_told_apart() {
-    let t = ByCall { answers: vec![(KEY_SET_OF, Ok(unhex(KEYSET_NEVER)))], seen: RefCell::new(vec![]) };
-    assert_eq!(read_key_binding(&t, Some(REGISTRY), token(7), Some([0x22; 32])), KeyBinding::NotBound);
+    let t = ByCall {
+        answers: vec![(KEY_SET_OF, Ok(unhex(KEYSET_NEVER)))],
+        seen: RefCell::new(vec![]),
+    };
+    assert_eq!(
+        read_key_binding(&t, Some(REGISTRY), token(7), Some([0x22; 32])),
+        KeyBinding::NotBound
+    );
 
     // A revert, a codeless registry and a malformed return are unknown, never "not bound".
     for answer in [Err(()), Ok(vec![]), Ok(vec![0u8; 64])] {
-        let t = ByCall { answers: vec![(KEY_SET_OF, answer)], seen: RefCell::new(vec![]) };
+        let t = ByCall {
+            answers: vec![(KEY_SET_OF, answer)],
+            seen: RefCell::new(vec![]),
+        };
         let r = read_key_binding(&t, Some(REGISTRY), token(7), None);
         assert!(matches!(r, KeyBinding::Unknown { .. }), "{r:?}");
     }
 
     // No node key yet: the set is reported, and whether this node signs is unknown (None).
-    let t = ByCall { answers: vec![(KEY_SET_OF, Ok(unhex(KEYSET_LIVE)))], seen: RefCell::new(vec![]) };
+    let t = ByCall {
+        answers: vec![(KEY_SET_OF, Ok(unhex(KEYSET_LIVE)))],
+        seen: RefCell::new(vec![]),
+    };
     match read_key_binding(&t, Some(REGISTRY), token(42), None) {
-        KeyBinding::Bound { node_key_signs_for_token, node_key_holder, .. } => {
+        KeyBinding::Bound {
+            node_key_signs_for_token,
+            node_key_holder,
+            ..
+        } => {
             assert_eq!(node_key_signs_for_token, None);
             assert_eq!(node_key_holder, None);
         }
         other => panic!("{other:?}"),
     }
-    assert_eq!(t.seen.borrow().len(), 1, "no keyHolderOf call without a node key");
+    assert_eq!(
+        t.seen.borrow().len(),
+        1,
+        "no keyHolderOf call without a node key"
+    );
 }
 
 #[test]
 fn a_malformed_registry_address_is_unknown_and_calls_nothing() {
-    let t = ByCall { answers: vec![], seen: RefCell::new(vec![]) };
+    let t = ByCall {
+        answers: vec![],
+        seen: RefCell::new(vec![]),
+    };
     let r = read_key_binding(&t, Some("0x1234"), token(1), None);
     assert!(matches!(r, KeyBinding::Unknown { .. }), "{r:?}");
     assert!(t.seen.borrow().is_empty());
@@ -252,5 +322,29 @@ fn a_malformed_registry_address_is_unknown_and_calls_nothing() {
 #[test]
 fn this_build_book_has_no_v2_registry_so_r1007_is_unchanged() {
     assert_eq!(crate::addresses::validator_registry_v2(), None);
-    assert!(!crate::addresses::validator_registry().is_empty(), "the v1 registry pin is untouched");
+    assert!(
+        !crate::addresses::validator_registry().is_empty(),
+        "the v1 registry pin is untouched"
+    );
+}
+
+/// A TOK1B book that pins the v2 registry: the accessor returns it lowercased, and the read uses it.
+#[test]
+fn a_book_with_the_v2_pin_gives_the_read_its_registry() {
+    let mut b: serde_json::Value =
+        serde_json::from_str(include_str!("../../../addresses/40204.json")).expect("embedded book");
+    b["addresses"]["ValidatorRegistryV2"] =
+        serde_json::json!("0x00000000000000000000000000000000000000C3");
+    crate::addresses::set_thread_test_book(&b.to_string()).expect("test book");
+    assert_eq!(book_registry(), Some(REGISTRY));
+    let t = ByCall {
+        answers: vec![(KEY_SET_OF, Ok(unhex(KEYSET_NEVER)))],
+        seen: RefCell::new(vec![]),
+    };
+    assert_eq!(
+        read_key_binding(&t, book_registry(), token(1), None),
+        KeyBinding::NotBound
+    );
+    crate::addresses::clear_thread_test_book();
+    assert_eq!(book_registry(), None);
 }
