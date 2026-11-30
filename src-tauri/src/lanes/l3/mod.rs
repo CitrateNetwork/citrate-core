@@ -6,3 +6,6 @@
 
 pub(crate) mod hooks;
 pub(crate) mod notify;
+// L3-WP16: the menu-bar icon and close-to-tray (RED: tests before the module).
+#[cfg(test)]
+mod tray_tests;
