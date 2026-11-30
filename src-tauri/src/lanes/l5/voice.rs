@@ -415,8 +415,9 @@ fn app_voice_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
     ))
 }
 
-/// **Command, voice_status.** Data source: `voice/settings.json`, the bundled whisper-server, the
-/// pinned whisper model's verify record and bytes, and the chat route.
+/// **Command, voice_status.** What Settings > Voice and the mic button show.
+/// Data source: `voice/settings.json`, the bundled whisper-server, the pinned whisper model's
+/// verify record and bytes, and the chat route (`escalation/route.json`).
 #[tauri::command]
 pub async fn voice_status(app: tauri::AppHandle) -> Result<VoiceStatus, String> {
     crate::blocking::off_main(move || {
@@ -430,6 +431,7 @@ pub async fn voice_status(app: tauri::AppHandle) -> Result<VoiceStatus, String> 
 }
 
 /// **Command, voice_settings_set.** Webview only; no agent or MCP tool maps here.
+/// Data source: the member's choices from Settings > Voice, written to `voice/settings.json`.
 #[tauri::command]
 pub async fn voice_settings_set(
     app: tauri::AppHandle,
@@ -445,7 +447,9 @@ pub async fn voice_settings_set(
 }
 
 /// **Command, voice_model_download.** Download the pinned whisper model and verify it against
-/// its pin. Data source: Hugging Face at the pinned commit (`voice_stt::model_url`).
+/// its pin.
+/// Data source: Hugging Face at the pinned commit (`voice_stt::model_url`), checked against
+/// `voice_stt::WHISPER_MODEL`.
 #[tauri::command]
 pub async fn voice_model_download(app: tauri::AppHandle) -> Result<VoiceStatus, String> {
     crate::blocking::off_main(move || {
