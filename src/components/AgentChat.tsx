@@ -7,7 +7,7 @@
 // view over it. Nothing here signs or fabricates a reply (Rule 1/3) — the send path routes
 // through the store's honest provider selection.
 // =====================================================================
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { LoaderMark } from "./LoaderMark";
 import { Markdown } from "./Markdown";
 import { ModelPicker } from "./ModelPicker";
@@ -29,6 +29,7 @@ import { ChatHistoryPanel } from "./ChatHistoryPanel";
 import { loadChatHistory } from "../shell/slices/chatHistory";
 import { composerMax, fitComposer, prefersReducedMotion, scrollToEdge, shouldFollow, useFitToViewport } from "./chatLayout";
 import { RunReceipts, RunTimeline } from "./RunTimeline";
+import { MessageBoundary } from "./MessageBoundary";
 import "./chatBubbles.css";
 import { PolicyProposalCard, SETTINGS_WORK_ROUTE } from "./PolicyProposalCard";
 import { RoundDraftCard } from "./RoundDraftCard";
@@ -55,6 +56,37 @@ export const STARTERS: { t: string; d: string }[] = [
 // backend answers (local llama-server or the gateway), amber for the built-in demo. The label text
 // comes straight from the active provider — honest about what actually replies (Rule 1).
 const DOT_FOR_KIND: Record<string, string> = { local: "#37d67a", real: "#37d67a", demo: "#ffbd10" };
+
+/** Renders `render()` as its own component, so a throw inside it reaches the MessageBoundary
+ *  around it (L4-WP19), not the whole pane. */
+function Deferred({ render }: { render: () => ReactNode }) {
+  return <>{render()}</>;
+}
+
+// L4-WP15: the 14 px message action icons. Decorative: each button carries its name as text.
+function ActIcon({ d }: { d: string }) {
+  return (
+    <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false">
+      <path d={d}></path>
+    </svg>
+  );
+}
+const ICON = {
+  copy: "M5 5V3.5A1.5 1.5 0 0 1 6.5 2h6A1.5 1.5 0 0 1 14 3.5v6a1.5 1.5 0 0 1-1.5 1.5H11M3.5 5h6A1.5 1.5 0 0 1 11 6.5v6A1.5 1.5 0 0 1 9.5 14h-6A1.5 1.5 0 0 1 2 12.5v-6A1.5 1.5 0 0 1 3.5 5Z",
+  retry: "M13.5 8A5.5 5.5 0 1 1 11.9 4.1M13.5 2.5v3h-3",
+  retryWith: "M13.5 8A5.5 5.5 0 1 1 11.9 4.1M13.5 2.5v3h-3M8 6v4M6 8h4",
+  branch: "M5 2.5v11M5 9.5c0-2.5 6-1.5 6-5.5M11 4a1.5 1.5 0 1 0 0-.01",
+  edit: "M10.5 2.5l3 3L6 13H3v-3l7.5-7.5Z",
+};
+/** A quiet action: icon, tooltip, and the old label as its accessible name. */
+function Act({ icon, label, tip, ...rest }: { icon: keyof typeof ICON; label: string; tip: string } & React.ButtonHTMLAttributes<HTMLButtonElement>) {
+  return (
+    <button type="button" className="btn btn-ghost btn-sm chat-act" title={tip} {...rest}>
+      <ActIcon d={ICON[icon]} />
+      <span className="sr-only">{label}</span>
+    </button>
+  );
+}
 
 /** 0.5.4: the composer's compact icon glyphs (16 px, currentColor). */
 function MicGlyph() {
@@ -92,7 +124,14 @@ export function escTargetsChat(pane: HTMLElement | null): boolean {
   return !a || a === document.body || pane.contains(a);
 }
 
-export function AgentChat({ store, s }: { store: Store; s: AppState }) {
+/** L4-WP15: header slots. L1 passes the agent identity chip, L2 the HIC control (which replaces the
+ *  composer's authority badge). Both render first in the header when given. */
+export interface AgentChatSlots {
+  identitySlot?: ReactNode;
+  hicSlot?: ReactNode;
+}
+
+export function AgentChat({ store, s, identitySlot, hicSlot }: { store: Store; s: AppState } & AgentChatSlots) {
   const models = modelsSlice.use();
   const undo = agentUndo.use();
   // HUP-S2.3: sign-in requests from the managed browser go to core by id (stable handler).
@@ -439,6 +478,8 @@ export function AgentChat({ store, s }: { store: Store; s: AppState }) {
     >
       <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: 10, rowGap: 6, padding: "12px 16px", borderBottom: "1px solid var(--line-1)", flexShrink: 0 }}>
         <span style={{ fontSize: 14, fontWeight: 500 }}>Agent</span>
+        {identitySlot && <span data-testid="chat-identity-slot" style={{ display: "inline-flex" }}>{identitySlot}</span>}
+        {hicSlot && <span data-testid="chat-hic-slot" style={{ display: "inline-flex" }}>{hicSlot}</span>}
         <span style={{ flex: 1 }}></span>
         <span className="mono" style={{ fontSize: 10, letterSpacing: ".08em", color: "var(--tx-3)", display: "inline-flex", alignItems: "center", gap: 6 }}>
           <span style={{ width: 6, height: 6, borderRadius: 999, background: DOT_FOR_KIND[s.chatProviderKind] ?? "#ffbd10" }}></span>
@@ -653,7 +694,9 @@ export function AgentChat({ store, s }: { store: Store; s: AppState }) {
             </p>
           </div>
         )}
+        {/* L4-WP19: each message renders inside its own boundary (the body keeps its indentation). */}
         {s.chatMsgs.map((m) => (
+          <MessageBoundary key={m.id} raw={m.text}><Deferred render={() => (
           <div
             key={m.id}
             data-testid={m.who === "You" ? "msg-you" : "msg-agent"}
@@ -725,29 +768,17 @@ export function AgentChat({ store, s }: { store: Store; s: AppState }) {
               <RoundDraftCard card={m.roundDraft} onOpen={() => store.openRoundDraft(m.roundDraft!.id)} onDecline={() => store.declineRoundDraft(m.roundDraft!.id)} />
             )}
             {m.who === "You" && !chatBusy && m.text.trim() !== "" && (
-              <span style={{ display: "flex", gap: 2, alignSelf: "flex-start" }}>
-                <button type="button" className="btn btn-ghost btn-sm" data-testid="msg-edit" onClick={() => startEdit(m.id)} title="Edit to branch; the original stays in History">
-                  Edit
-                </button>
-                <button type="button" className="btn btn-ghost btn-sm" onClick={() => copyText(m.text)}>
-                  Copy
-                </button>
+              <span className="chat-actions" style={{ display: "flex", gap: 2, alignSelf: "flex-end" }}>
+                <Act icon="edit" label="Edit" tip="Edit to branch; the original stays in History" data-testid="msg-edit" onClick={() => startEdit(m.id)} />
+                <Act icon="copy" label="Copy" tip="Copy" onClick={() => copyText(m.text)} />
               </span>
             )}
             {m.who !== "You" && !m.streaming && !m.error && m.text.trim() !== "" && (
-              <span style={{ display: "flex", gap: 2, flexWrap: "wrap", alignItems: "center" }}>
-                <button type="button" className="btn btn-ghost btn-sm" onClick={() => copyText(m.text)}>
-                  Copy
-                </button>
-                <button type="button" className="btn btn-ghost btn-sm" data-testid="msg-retry" disabled={chatBusy} onClick={() => void store.retryAsBranch(m.id)} title="Ask again in a new branch; this answer stays in History">
-                  Retry
-                </button>
-                <button type="button" className="btn btn-ghost btn-sm" data-testid="msg-retry-with" disabled={chatBusy} aria-expanded={retryPick === m.id} onClick={() => setRetryPick((v) => (v === m.id ? null : m.id))}>
-                  Retry with another model
-                </button>
-                <button type="button" className="btn btn-ghost btn-sm" data-testid="msg-branch" disabled={chatBusy} onClick={() => void store.branchChat(m.id, { includeFrom: true })}>
-                  Branch from here
-                </button>
+              <span className="chat-actions" style={{ display: "flex", gap: 2, flexWrap: "wrap", alignItems: "center" }}>
+                <Act icon="copy" label="Copy" tip="Copy" onClick={() => copyText(m.text)} />
+                <Act icon="retry" label="Retry" tip="Ask again in a new branch; this answer stays in History" data-testid="msg-retry" disabled={chatBusy} onClick={() => void store.retryAsBranch(m.id)} />
+                <Act icon="retryWith" label="Retry with another model" tip="Retry with another model" data-testid="msg-retry-with" disabled={chatBusy} aria-expanded={retryPick === m.id} onClick={() => setRetryPick((v) => (v === m.id ? null : m.id))} />
+                <Act icon="branch" label="Branch from here" tip="Branch from here" data-testid="msg-branch" disabled={chatBusy} onClick={() => void store.branchChat(m.id, { includeFrom: true })} />
               </span>
             )}
             {retryPick === m.id && (
@@ -810,6 +841,7 @@ export function AgentChat({ store, s }: { store: Store; s: AppState }) {
               </span>
             )}
           </div>
+          )} /></MessageBoundary>
         ))}
         {chatThinking && !liveRun && (
           <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
@@ -1055,18 +1087,21 @@ export function AgentChat({ store, s }: { store: Store; s: AppState }) {
             <PlanGlyph />
           </button>
           <span style={{ flex: 1 }}></span>
-          {/* Board 01: who may act right now (shared with Settings › Work, src/fl/authority.ts). */}
-          <span
-            data-testid="authority-badge"
-            data-level={authority.level}
-            title={authority.level === "HIC-1" ? "HIC-1: Hermes proposes, and every action waits for your decision" : "HIC-2: Hermes may act inside this envelope's caps"}
-            style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 11.5, color: "var(--tx-2)", border: "1px solid var(--line-1)", borderRadius: 999, padding: "2px 8px 2px 3px", whiteSpace: "nowrap", maxWidth: "50%", overflow: "hidden", textOverflow: "ellipsis" }}
-          >
-            <HicBadge level={authority.level} />
-            {authority.level === "HIC-1"
-              ? "Every action asks you"
-              : `${authority.name}${authority.caps.length ? " · " + authority.caps.map((c) => `${c.left} ${c.label}`).join(" · ") : ""}`}
-          </span>
+          {/* Board 01: who may act right now (shared with Settings › Work, src/fl/authority.ts). L2's
+              HIC control replaces it when the header's hicSlot is given (L4-WP15). */}
+          {!hicSlot && (
+            <span
+              data-testid="authority-badge"
+              data-level={authority.level}
+              title={authority.level === "HIC-1" ? "HIC-1: Hermes proposes, and every action waits for your decision" : "HIC-2: Hermes may act inside this envelope's caps"}
+              style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 11.5, color: "var(--tx-2)", border: "1px solid var(--line-1)", borderRadius: 999, padding: "2px 8px 2px 3px", whiteSpace: "nowrap", maxWidth: "50%", overflow: "hidden", textOverflow: "ellipsis" }}
+            >
+              <HicBadge level={authority.level} />
+              {authority.level === "HIC-1"
+                ? "Every action asks you"
+                : `${authority.name}${authority.caps.length ? " · " + authority.caps.map((c) => `${c.left} ${c.label}`).join(" · ") : ""}`}
+            </span>
+          )}
           <button className="btn btn-primary" data-testid="chat-send" onClick={onSend}>
             Send
           </button>

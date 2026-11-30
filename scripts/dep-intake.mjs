@@ -64,6 +64,7 @@ function cargoLockEntries(lockText) {
     if (section === "deps") {
       if (line === "]") section = "package";
       else if (!/^ "[^"\\]*",$/.test(line)) throw bad(" (in dependencies)");
+      else (cur.deps ??= []).push(line.slice(2, -2).split(" ")[0]);
     } else if (line === "") {
       // blank lines separate entries
     } else if (line === "[[package]]" || line === "[[patch.unused]]") {
@@ -102,6 +103,39 @@ export function cargoLockPackages(lockText) {
     pkgs.get(key).add(e.source);
   }
   return pkgs;
+}
+
+/** Crates whose sources the token scans read (flags.rs: src-tauri/src; K6: kit/src and src-tauri/src). */
+export const SCANNED_CRATES = ["citrate-core", "citrate-core-kit"];
+/** Proc macros that build identifiers from pieces, which a token scan cannot see. */
+export const TOKEN_PASTING = ["paste", "pastey"];
+
+/**
+ * A workspace crate (no source) the scanned crates reach through workspace dependencies, itself
+ * included, that depends on a token-pasting macro directly. A registry crate's own use stays inside
+ * that crate; a workspace crate the team controls could re-export it (`pub use paste::paste;`), so
+ * every workspace crate in the scanned crates' closure is judged (core #1107 review).
+ */
+export function scannedTokenPasting(lockText) {
+  const workspace = new Map();
+  for (const e of cargoLockEntries(lockText)) if (!e.source) workspace.set(e.name, e);
+  const out = [];
+  for (const root of SCANNED_CRATES) {
+    const seen = new Set();
+    const todo = workspace.has(root) ? [root] : [];
+    while (todo.length) {
+      const name = todo.shift();
+      if (seen.has(name)) continue;
+      seen.add(name);
+      for (const d of workspace.get(name).deps ?? []) {
+        if (TOKEN_PASTING.includes(d)) {
+          const msg = `${name} depends on ${d} directly (reached from ${root})`;
+          if (!out.includes(msg)) out.push(msg);
+        } else if (workspace.has(d)) todo.push(d);
+      }
+    }
+  }
+  return out;
 }
 
 /** The CitrateNetwork repo a Cargo.lock source comes from, lowercased and without .git; null for any other source. */
@@ -296,6 +330,7 @@ function main(argv) {
     throw e instanceof Usage ? e : new Usage(`release/components.json: ${e.message}`);
   }
   const errors = checkIntake({ intake, base, head, ciYml, pins, today: new Date().toISOString().slice(0, 10) });
+  errors.push(...scannedTokenPasting(lockText).map((e) => `${e}: a token-pasting macro builds names the flags and K6 scans cannot see`));
   for (const e of errors) console.error(`dep-intake: ${e}`);
   if (errors.length === 0) console.log(`dep-intake: ok (${head.cargo.size} crates, ${head.npm.size} npm packages, ${intake.rows.length} intake rows${opt.base ? `, base ${opt.base}` : ""})`);
   return errors.length === 0 ? 0 : 1;

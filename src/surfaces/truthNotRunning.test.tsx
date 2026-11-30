@@ -4,7 +4,7 @@
 // deployed. The app must not draw any of them as working (rule 3), must not show a seeded
 // or stale value as live (rule 2), and must show "—" plus a reason when it has no reading.
 //
-//   V1  finality described as running (Dashboard tile tip, coach, demo agent)
+//   V1  finality described as running (Dashboard tile tip, first-run setup cards, demo agent)
 //   V2  heartbeat "last ack 4s ago" stuck at its seed value, sold as slashing protection
 //   V3  pin projections (bonded x 0.0075 "per month") and "challenges passed" (pins x 9 + 4)
 //   V10 seeded height 131,204 and persisted node state shown before the first poll
@@ -34,7 +34,10 @@ vi.mock("../daemons/DaemonsPanel", () => ({ DaemonsPanel: () => null }));
 import { Dashboard } from "./Dashboard";
 import { renderRewards, renderStatus } from "./node/nodePage.fixture";
 import { Train, groupRoundsLive, missingRoundLedgers, ROUND_SETTLEMENT_WIRED } from "./Train";
-import { COACH_STEPS, NODE_LOG_TEMPLATES } from "../data/seed";
+import { NODE_LOG_TEMPLATES } from "../data/seed";
+import { listSetupCards } from "../setup/registry";
+import { cardCopy } from "../setup/copy";
+import "../setup/cards";
 import { createDemoProvider, type AgentContext, type ToolCall } from "../agent/harness";
 import { freshState, loadState, PERSIST_KEYS, STORAGE_KEY, type AppState } from "../shell/state";
 import { store, type Store } from "../shell/store";
@@ -60,8 +63,10 @@ describe("V1 — finality is not drawn as running", () => {
     expect(html).toContain("not running yet");
   });
 
-  it("the first-run coach does not describe finality or earnings as live", () => {
-    const text = COACH_STEPS.map((c) => c.title + " " + c.body).join(" ").toLowerCase();
+  it("the first-run setup cards do not describe finality or earnings as live", () => {
+    // L3-WP07: the setup cards replace the retired first-run coach.
+    const text = listSetupCards().flatMap(cardCopy).join(" ").toLowerCase();
+    expect(text.length).toBeGreaterThan(0);
     expect(text).not.toContain("finality");
     expect(text).not.toContain("earns");
     expect(text).not.toContain("earnings");
