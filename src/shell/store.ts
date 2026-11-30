@@ -22,11 +22,11 @@ import { PREFERRED_CHAT_ID } from "./actions/l1/turn";
 // L0-WP07c: the turn helpers moved to actions/l1/turn.ts; every name is still exported here.
 export { GATEWAY_CONSENT_UNAVAILABLE, LOCAL_ASK_NOT_SENT, LOCAL_ONLY_NOT_SENT, LOCAL_ROUTE_POLL_MS, LOCAL_START_WAIT_MS, PREFERRED_CHAT_ID, SELF_GATED_TOOLS } from "./actions/l1/turn";
 import { entitlementSafeguardFromChain } from "./actions/l3/auth";
-import { describeBond, isGrantOnChain } from "./grantReads";
+import { describeBond, grantedSalt, isGrantOnChain, meetsMinStake } from "./grantReads";
 // L0-WP07b: these helpers moved out of this file (to actions/l3/auth.ts and grantReads.ts); every
 // name is still exported here.
 export { deriveIdentityFromEmail, ENTITLEMENT_POLL_MAX_MS, ENTITLEMENT_POLL_MS, entitlementSafeguardFromChain, FOCUS_RECHECK_MIN_MS, isExpiredClaim, membershipActivatingFromChain } from "./actions/l3/auth";
-export { describeBond, isGrantOnChain, VALIDATOR_STAKE_REQUIREMENT_WEI } from "./grantReads";
+export { describeBond, isGrantOnChain } from "./grantReads";
 import { bindStoreInternals } from "./storeInternals";
 import { type RoundDraft } from "../fl/roundDraft";
 import { type ChatAttachment } from "../agent/chatAttachments";
@@ -233,7 +233,7 @@ export function reconciledGrantPatch(g: GrantStatus): Partial<AppState> | null {
   return {
     s3: "settled",
     s5: "settled",
-    s5n: 32000,
+    s5n: grantedSalt(g),
     s5StakeWei: g.attributedStakeWei,
     s5BondStatus: describeBond(g),
     s5UnlockBlock: g.unlockBlock,
@@ -474,7 +474,10 @@ export function tickPatch(
     // the TAURI path settles via pollGrant (the on-chain attributedStake + SBT +
     // entitlement); the web-dev SIM path settles via pollGrantSim (the honest
     // sim grantStatus derived from the persona/AppState) — never a blind timer.
-    u.s5n = Math.min(32000, s.s5n + 6800);
+    // The count runs toward the registry minimum as READ (ValidatorRegistry.minStake()), in five
+    // steps; unread, it stays at 0. Never a fixed amount (SALT SUPPLY SCALE, TOK1B X8).
+    const cap = saltFromStakeWei(s.minStakeWei) ?? 0;
+    u.s5n = Math.min(cap, s.s5n + cap / 5);
   }
   // Q-A.4a item 1: the fabricated semantic-search "download" tick is GONE.
   // The bge embedding model is bundled WITH the mem-mcp daemon (not a UI
@@ -1837,7 +1840,7 @@ export class Store {
       // registry. Reading `hasGrant ? 32000` here was the Rule-1 lie that let a
       // funded-but-unactivated member read as "validating" with 0 actually bonded.
       // Read the bond only while the node is running and we are still WAITING for it
-      // (< 32k); once bonded the value is stable, so we stop re-reading it every 2s.
+      // (below the read minimum); once bonded the value is stable, so we stop re-reading it every 2s.
       let bonded = this.state.bondedStake;
       // THROTTLED. `grantStatus` is NINE sequential public-RPC eth_calls (~2.4 s of
       // network). refreshNode ticks every 2 s, so reading it every tick meant the
@@ -1857,7 +1860,8 @@ export class Store {
       let bondActivated = this.state.bondActivated;
       let bondReads: Pick<AppState, "bondActivated" | "bondPubkey" | "bondUnlocked" | "bondKycVerified"> | null = null;
       let stakeRead = this.state.bondedStakeRead;
-      const needBond = st.state === "running" && bonded < 32000;
+      // "Still waiting" = below the registry's READ minimum; an unread minimum keeps reading.
+      const needBond = st.state === "running" && meetsMinStake(bonded, this.state.minStakeWei) !== true;
       const needGrant = !this.state.hasGrant; // attributed grant not yet reconciled this session
       // #348 review: the bond's activated flag is observed, never persisted. With the grant restored
       // from disk and the node stopped, the gates above are both closed, so an unread flag gets its
@@ -2028,7 +2032,9 @@ export class Store {
     const s = this.state;
     // Node ignition and the Activate-validator step (Join-8) only; the dashboard has its own button.
     if (s.stage !== "s6" && s.stage !== "s7") return;
-    if (s.bondedStake >= 32000) return; // already a bonded validator — nothing to do
+    // Already a bonded validator (at the registry's READ minimum): nothing to do. An unread minimum
+    // falls through to canOfferActivation, the real gate, which never offers on a staked bond.
+    if (meetsMinStake(s.bondedStake, s.minStakeWei) === true) return;
     if (!this.walletIsLinked()) return; // S4: the EOA must be the member's wallet_address
     if (!s.hasGrant) return; // the grant must have deployed + funded the bond clone (settled S5)
     // #348/#349 review: a bond that already activated (then exited or was slashed) never re-opens
