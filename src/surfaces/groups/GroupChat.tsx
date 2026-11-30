@@ -43,6 +43,7 @@ import { myRoleIn, presenceOf, roleWord } from "./memberRoles";
 import { liveRoundsFor, roundsLine, RoundDraftCard, RoundEventCard, ROUNDS_NOT_LIVE, useRoundsToday, type RoundsToday } from "./RoundCards";
 import { groupAlerts, type GroupAlert } from "./groupAlerts";
 import { timeLabel } from "./groupTimes";
+import { displayNameOf, nameAssertions } from "./groupNames";
 import { CreateGroupSheet, JoinInviteSheet, KINDS, ShareFileSheet, type SharePreset } from "./GroupSheets";
 import { setGroupActivityIdentity } from "./groupActivity";
 import { HicBadge } from "../../fl/primitives";
@@ -61,8 +62,7 @@ const ReplyIcon = () => (
   </svg>
 );
 
-const shortAddr = (a: string): string => (!a ? "—" : a.length > 12 ? `${a.slice(0, 6)}…${a.slice(-4)}` : a);
-const initials = (s: string): string => (s.replace(/^0x/, "").slice(0, 2) || "··").toUpperCase();
+const initials = (s: string): string => (s.replace(/^[@"]|^0x/, "").slice(0, 2) || "··").toUpperCase();
 
 /** Why the epoch shows "—". */
 export const EPOCH_UNKNOWN = "The comms daemon this app runs does not report the MLS epoch yet.";
@@ -270,11 +270,11 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
     };
   }, [view, s.myGroups]);
 
-  const nameOf = (a: string): string => {
-    if (a.toLowerCase() === me || a === "you") return "You";
-    const f = faces[a.toLowerCase()];
-    return f ? "@" + f.handle : shortAddr(a);
-  };
+  // L4-WP07: names and nicknames (groupNames.ts): roster, then control messages, then handle, then
+  // the short address.
+  const assertions = useMemo(() => nameAssertions(st.messages, st.roster), [st.messages, st.roster]);
+  const displayOf = (a: string) => displayNameOf(a, { roster: st.roster, assertions, faces, me });
+  const nameOf = (a: string): string => displayOf(a).primary;
   const thread = useMemo(() => threadModel(st.messages), [st.messages]);
   const page = useMemo(() => pageNewestFirst(thread, { limit }), [thread, limit]);
   const senderOf = (t: ThreadItem) => (t.kind === "hermes" ? t.device : t.sender);
@@ -555,8 +555,9 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
         <span className={"grp-avatar" + (isAgent ? " grp-avatar-agent" : "")} aria-hidden="true">{initials(nameOf(item.sender).replace(/^@/, ""))}</span>
         <div className="grp-msg-body">
           <div className="grp-msg-meta">
-            <b style={{ fontWeight: 500 }}>{nameOf(item.sender)}</b>
+            <b style={{ fontWeight: 500 }} title={item.sender}>{nameOf(item.sender)}</b>
             {roleChip(item.sender)}
+            {displayOf(item.sender).sub && <span className="grp-faint">{displayOf(item.sender).sub}</span>}
             {timeChip(item, item.sender)}
           </div>
           <Markdown text={item.text} linkPolicy="group" />
@@ -768,7 +769,7 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
                   return (
                     <li key={r.address} className="grp-list-row" style={{ fontSize: 12.5 }}>
                       <span aria-hidden="true" style={{ width: 7, height: 7, borderRadius: 999, background: p.seen === "online" ? "var(--ok)" : "var(--line-2)", flexShrink: 0 }} />
-                      <span style={{ flex: 1, minWidth: 0 }}>{nameOf(r.address)}</span>
+                      <span style={{ flex: 1, minWidth: 0 }} title={r.address}>{nameOf(r.address)}</span>
                       <span className="grp-faint" title={p.why ?? undefined}>{p.seen}</span>
                       <span className="fl-chip">{roleWord(r.role)}</span>
                     </li>

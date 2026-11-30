@@ -17,6 +17,7 @@
 /src/shell/state/l0.ts @CitrateNetwork/maintainers
 /src/shell/actions/l0/** @CitrateNetwork/maintainers
 /src/shell/routes/l0.tsx @CitrateNetwork/maintainers
+/src/shell/routes/l0.test.tsx @CitrateNetwork/maintainers
 /src/shell/launch/l0.ts @CitrateNetwork/maintainers
 /ci/characterization.d/l0.json @CitrateNetwork/maintainers
 
@@ -30,6 +31,7 @@
 /src/shell/state/l1.ts @CitrateNetwork/maintainers
 /src/shell/actions/l1/** @CitrateNetwork/maintainers
 /src/shell/routes/l1.tsx @CitrateNetwork/maintainers
+/src/shell/routes/l1.test.tsx @CitrateNetwork/maintainers
 /src/shell/launch/l1.ts @CitrateNetwork/maintainers
 /ci/characterization.d/l1.json @CitrateNetwork/maintainers
 
@@ -43,6 +45,7 @@
 /src/shell/state/l2.ts @CitrateNetwork/maintainers
 /src/shell/actions/l2/** @CitrateNetwork/maintainers
 /src/shell/routes/l2.tsx @CitrateNetwork/maintainers
+/src/shell/routes/l2.test.tsx @CitrateNetwork/maintainers
 /src/shell/launch/l2.ts @CitrateNetwork/maintainers
 /ci/characterization.d/l2.json @CitrateNetwork/maintainers
 
@@ -56,6 +59,7 @@
 /src/shell/state/l3.ts @CitrateNetwork/maintainers
 /src/shell/actions/l3/** @CitrateNetwork/maintainers
 /src/shell/routes/l3.tsx @CitrateNetwork/maintainers
+/src/shell/routes/l3.test.tsx @CitrateNetwork/maintainers
 /src/shell/launch/l3.ts @CitrateNetwork/maintainers
 /ci/characterization.d/l3.json @CitrateNetwork/maintainers
 
@@ -69,6 +73,7 @@
 /src/shell/state/l4.ts @CitrateNetwork/maintainers
 /src/shell/actions/l4/** @CitrateNetwork/maintainers
 /src/shell/routes/l4.tsx @CitrateNetwork/maintainers
+/src/shell/routes/l4.test.tsx @CitrateNetwork/maintainers
 /src/shell/launch/l4.ts @CitrateNetwork/maintainers
 /ci/characterization.d/l4.json @CitrateNetwork/maintainers
 
@@ -82,6 +87,7 @@
 /src/shell/state/l5.ts @CitrateNetwork/maintainers
 /src/shell/actions/l5/** @CitrateNetwork/maintainers
 /src/shell/routes/l5.tsx @CitrateNetwork/maintainers
+/src/shell/routes/l5.test.tsx @CitrateNetwork/maintainers
 /src/shell/launch/l5.ts @CitrateNetwork/maintainers
 /ci/characterization.d/l5.json @CitrateNetwork/maintainers
 
@@ -95,6 +101,7 @@
 /src/shell/state/l6.ts @CitrateNetwork/maintainers
 /src/shell/actions/l6/** @CitrateNetwork/maintainers
 /src/shell/routes/l6.tsx @CitrateNetwork/maintainers
+/src/shell/routes/l6.test.tsx @CitrateNetwork/maintainers
 /src/shell/launch/l6.ts @CitrateNetwork/maintainers
 /ci/characterization.d/l6.json @CitrateNetwork/maintainers
 
@@ -108,6 +115,7 @@
 /src/shell/state/l7.ts @CitrateNetwork/maintainers
 /src/shell/actions/l7/** @CitrateNetwork/maintainers
 /src/shell/routes/l7.tsx @CitrateNetwork/maintainers
+/src/shell/routes/l7.test.tsx @CitrateNetwork/maintainers
 /src/shell/launch/l7.ts @CitrateNetwork/maintainers
 /ci/characterization.d/l7.json @CitrateNetwork/maintainers
 
@@ -121,6 +129,7 @@
 /src/shell/state/l8.ts @CitrateNetwork/maintainers
 /src/shell/actions/l8/** @CitrateNetwork/maintainers
 /src/shell/routes/l8.tsx @CitrateNetwork/maintainers
+/src/shell/routes/l8.test.tsx @CitrateNetwork/maintainers
 /src/shell/launch/l8.ts @CitrateNetwork/maintainers
 /ci/characterization.d/l8.json @CitrateNetwork/maintainers
 
@@ -134,6 +143,7 @@
 /src/shell/state/l9.ts @CitrateNetwork/maintainers
 /src/shell/actions/l9/** @CitrateNetwork/maintainers
 /src/shell/routes/l9.tsx @CitrateNetwork/maintainers
+/src/shell/routes/l9.test.tsx @CitrateNetwork/maintainers
 /src/shell/launch/l9.ts @CitrateNetwork/maintainers
 /ci/characterization.d/l9.json @CitrateNetwork/maintainers
 
@@ -226,6 +236,11 @@
 /src/shell/highControl* @CitrateNetwork/maintainers
 /src/shell/AccountMenu* @CitrateNetwork/maintainers
 /src/setup/** @CitrateNetwork/maintainers
+
+# l3,l8
+/src/setup/cards/index.ts @CitrateNetwork/maintainers
+
+# l3
 /src/notify/** @CitrateNetwork/maintainers
 /src/data/seed.ts @CitrateNetwork/maintainers
 /src/surfaces/Settings.tsx @CitrateNetwork/maintainers
@@ -402,7 +417,7 @@
 /src-tauri/src/training*.rs @CitrateNetwork/maintainers
 /src-tauri/fl-collect/** @CitrateNetwork/maintainers
 /src-tauri/formal/FlRoundGate.tla @CitrateNetwork/maintainers
-/src-tauri/formal/FlTogether.tla @CitrateNetwork/maintainers
+/src-tauri/formal/FlTogether* @CitrateNetwork/maintainers
 /docs/fl/** @CitrateNetwork/maintainers
 
 # l9
@@ -496,6 +511,35 @@
 /src/bridge/domains/wallet.ts @CitrateNetwork/maintainers
 /src/bridge/domains/node.ts @CitrateNetwork/maintainers
 /src/bridge/domains/storage.ts @CitrateNetwork/maintainers
+
+# l1
+/src/agent/lanes/l1Tools.ts @CitrateNetwork/maintainers
+
+# l2
+/src/agent/lanes/l2Tools.ts @CitrateNetwork/maintainers
+
+# l3
+/src/agent/lanes/l3Tools.ts @CitrateNetwork/maintainers
+
+# l4
+/src/agent/lanes/l4Tools.ts @CitrateNetwork/maintainers
+
+# l5
+/src/agent/lanes/l5Tools.ts @CitrateNetwork/maintainers
+
+# l6
+/src/agent/lanes/l6Tools.ts @CitrateNetwork/maintainers
+
+# l7
+/src/agent/lanes/l7Tools.ts @CitrateNetwork/maintainers
+
+# l8
+/src/agent/lanes/l8Tools.ts @CitrateNetwork/maintainers
+
+# l9
+/src/agent/lanes/l9Tools.ts @CitrateNetwork/maintainers
+
+# l0
 /src-tauri/src/lib.rs @CitrateNetwork/maintainers
 /src-tauri/src/commands/mod.rs @CitrateNetwork/maintainers
 /src-tauri/src/lanes/mod.rs @CitrateNetwork/maintainers
@@ -533,10 +577,14 @@
 /scripts/ci/linux-native-acceptance.sh @CitrateNetwork/maintainers
 /scripts/cx-ownership-check.sh @CitrateNetwork/maintainers
 /scripts/cx-copy-lint.sh @CitrateNetwork/maintainers
+/scripts/cx-copy-lint.test.mjs @CitrateNetwork/maintainers
+/scripts/cx-copy-strings.mjs @CitrateNetwork/maintainers
 /scripts/gen-codeowners.mjs @CitrateNetwork/maintainers
 /scripts/codeowners.test.mjs @CitrateNetwork/maintainers
 /.agentile/v60-ownership.map @CitrateNetwork/maintainers
 /.agentile/v60/unfinished.json @CitrateNetwork/maintainers
+/scripts/unfinished-registry.mjs @CitrateNetwork/maintainers
+/scripts/unfinished.tripwire.test.mjs @CitrateNetwork/maintainers
 /ci/characterization.json @CitrateNetwork/maintainers
 /.github/CODEOWNERS @CitrateNetwork/maintainers
 /.github/workflows/ci.yml @CitrateNetwork/maintainers
