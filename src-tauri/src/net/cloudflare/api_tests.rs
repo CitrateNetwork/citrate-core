@@ -7,8 +7,8 @@ use std::sync::Mutex;
 use serde_json::json;
 
 use super::api::{
-    api_url, CfApiToken, CfClient, CfError, CfReply, CfTransport, API_HOST, MAX_ROWS,
-    TOKEN_PERMISSIONS,
+    api_url, CfApiToken, CfClient, CfError, CfReply, CfTransport, LiveCf, API_HOST, MAX_BODY,
+    MAX_ROWS, TIMEOUT, TOKEN_PERMISSIONS,
 };
 use super::{ApiRequest, Method, API_BASE};
 use crate::secret::SecretString;
@@ -21,10 +21,13 @@ fn token() -> CfApiToken {
     CfApiToken::parse(SecretString::new(TOKEN.to_string())).expect("a well-formed token")
 }
 
+/// One recorded call: method, URL, Authorization value, body.
+type Call = (Method, String, String, Option<String>);
+
 /// A scripted Cloudflare: answers in order, records every call.
 struct Scripted {
     answers: Mutex<Vec<(u16, serde_json::Value)>>,
-    calls: Mutex<Vec<(Method, String, String, Option<String>)>>,
+    calls: Mutex<Vec<Call>>,
 }
 
 impl Scripted {
@@ -34,7 +37,7 @@ impl Scripted {
             calls: Mutex::new(Vec::new()),
         }
     }
-    fn calls(&self) -> Vec<(Method, String, String, Option<String>)> {
+    fn calls(&self) -> Vec<Call> {
         self.calls.lock().unwrap().clone()
     }
 }
@@ -62,7 +65,10 @@ impl CfTransport for Scripted {
 }
 
 fn ok(result: serde_json::Value) -> (u16, serde_json::Value) {
-    (200, json!({"success": true, "errors": [], "messages": [], "result": result}))
+    (
+        200,
+        json!({"success": true, "errors": [], "messages": [], "result": result}),
+    )
 }
 
 fn verify_active() -> (u16, serde_json::Value) {
@@ -79,7 +85,10 @@ fn token_never_in_argv_env_logs_or_ui() {
         ok(json!([{"id": ZONE, "name": "example.org", "account": {"id": ACCOUNT}}])),
     ]);
     let client = CfClient::new(&cf, &t);
-    assert!(!format!("{client:?}").contains(TOKEN), "Debug of the client");
+    assert!(
+        !format!("{client:?}").contains(TOKEN),
+        "Debug of the client"
+    );
     let status = client.status().expect("connected");
     // The UI gets the status: it names accounts and zones and never the token.
     let ui = serde_json::to_string(&status).unwrap();
@@ -135,11 +144,23 @@ fn scopes_requested_are_the_listed_minimum() {
         ]
     );
     for (name, why) in TOKEN_PERMISSIONS {
-        assert!(!name.starts_with("User /"), "no user-level permission: {name}");
-        for broad in ["API Tokens", "Memberships", "Billing", "Account Settings", "All "] {
+        assert!(
+            !name.starts_with("User /"),
+            "no user-level permission: {name}"
+        );
+        for broad in [
+            "API Tokens",
+            "Memberships",
+            "Billing",
+            "Account Settings",
+            "All ",
+        ] {
             assert!(!name.contains(broad), "{name}");
         }
-        assert!(why.starts_with("WP1"), "each permission names the WP that needs it: {why}");
+        assert!(
+            why.starts_with("WP1"),
+            "each permission names the WP that needs it: {why}"
+        );
     }
 }
 
@@ -149,7 +170,10 @@ fn verify_failure_is_not_configured_not_an_error_loop() {
     for status in [401u16, 403] {
         let cf = Scripted::new(vec![(status, json!({"success": false}))]);
         let t = token();
-        assert_eq!(CfClient::new(&cf, &t).status().unwrap_err(), CfError::NotConfigured);
+        assert_eq!(
+            CfClient::new(&cf, &t).status().unwrap_err(),
+            CfError::NotConfigured
+        );
         assert_eq!(cf.calls().len(), 1, "one call, no retry");
     }
     // A v4 refusal for the token itself (1000 invalid token).
@@ -158,14 +182,24 @@ fn verify_failure_is_not_configured_not_an_error_loop() {
         json!({"success": false, "errors": [{"code": 1000, "message": "Invalid API Token"}]}),
     )]);
     let t = token();
-    assert_eq!(CfClient::new(&cf, &t).status().unwrap_err(), CfError::NotConfigured);
+    assert_eq!(
+        CfClient::new(&cf, &t).status().unwrap_err(),
+        CfError::NotConfigured
+    );
     assert_eq!(cf.calls().len(), 1);
     // A disabled or expired token.
     for state in ["disabled", "expired"] {
         let cf = Scripted::new(vec![ok(json!({"id": "x", "status": state}))]);
         let t = token();
-        assert_eq!(CfClient::new(&cf, &t).status().unwrap_err(), CfError::NotConfigured);
-        assert_eq!(cf.calls().len(), 1, "accounts and zones are not read after a refusal");
+        assert_eq!(
+            CfClient::new(&cf, &t).status().unwrap_err(),
+            CfError::NotConfigured
+        );
+        assert_eq!(
+            cf.calls().len(),
+            1,
+            "accounts and zones are not read after a refusal"
+        );
     }
 }
 
@@ -198,7 +232,10 @@ fn api_base_is_pinned_to_api_cloudflare_com() {
         path: "//evil.example/".into(),
         body: None,
     };
-    assert_eq!(CfClient::new(&cf, &t).send(&req).unwrap_err(), CfError::BadPath);
+    assert_eq!(
+        CfClient::new(&cf, &t).send(&req).unwrap_err(),
+        CfError::BadPath
+    );
     assert!(cf.calls().is_empty());
 }
 
@@ -220,15 +257,24 @@ fn connect_reads_the_accounts_and_zones_the_token_can_manage() {
     let s = CfClient::new(&cf, &t).status().unwrap();
     assert!(s.connected);
     assert_eq!(s.accounts.len(), 1);
-    assert_eq!(s.accounts[0].name, "Member account", "control characters dropped");
+    assert_eq!(
+        s.accounts[0].name, "Member account",
+        "control characters dropped"
+    );
     assert_eq!(s.zones.len(), 1);
     assert_eq!(s.zones[0].connected().name, "example.org");
     let calls = cf.calls();
     assert_eq!(calls.len(), 3);
     assert!(calls.iter().all(|(m, _, _, _)| *m == Method::Get));
     assert_eq!(calls[0].1, format!("{API_BASE}/user/tokens/verify"));
-    assert_eq!(calls[1].1, format!("{API_BASE}/accounts?per_page={MAX_ROWS}"));
-    assert_eq!(calls[2].1, format!("{API_BASE}/zones?status=active&per_page={MAX_ROWS}"));
+    assert_eq!(
+        calls[1].1,
+        format!("{API_BASE}/accounts?per_page={MAX_ROWS}")
+    );
+    assert_eq!(
+        calls[2].1,
+        format!("{API_BASE}/zones?status=active&per_page={MAX_ROWS}")
+    );
 }
 
 #[test]
@@ -267,17 +313,29 @@ fn a_planned_call_sends_its_json_body_and_returns_the_answer() {
 struct RawBody(Mutex<Option<String>>);
 
 impl CfTransport for RawBody {
-    fn send(
-        &self,
-        _: Method,
-        _: &url::Url,
-        _: &str,
-        _: Option<&str>,
-    ) -> Result<CfReply, CfError> {
+    fn send(&self, _: Method, _: &url::Url, _: &str, _: Option<&str>) -> Result<CfReply, CfError> {
         let b = self.0.lock().unwrap().take().ok_or(CfError::Network)?;
         Ok(CfReply {
             status: 200,
             body: zeroize::Zeroizing::new(b),
         })
+    }
+}
+
+#[test]
+fn the_live_transport_is_bounded_and_refuses_any_other_host_before_connecting() {
+    assert_eq!(MAX_BODY, 256 * 1024);
+    assert!(TIMEOUT <= std::time::Duration::from_secs(15));
+    // No network: the host check runs before any connection is made.
+    for other in [
+        "https://example.com/client/v4/zones",
+        "http://api.cloudflare.com/client/v4/zones",
+    ] {
+        let url = url::Url::parse(other).unwrap();
+        assert_eq!(
+            LiveCf.send(Method::Get, &url, "Bearer x", None).err(),
+            Some(CfError::BadPath),
+            "{other}"
+        );
     }
 }

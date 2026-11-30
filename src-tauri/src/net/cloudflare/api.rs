@@ -38,13 +38,30 @@ pub(crate) const MAX_ROWS: usize = 50;
 /// Cloudflare dashboard's token form calls it, and the WP that needs it. No user-level permission
 /// (API tokens, memberships, billing) and no account settings are ever asked for.
 pub(crate) const TOKEN_PERMISSIONS: &[(&str, &str)] = &[
-    ("User / API Tokens / Edit", "WP13: stub"),
-    ("Zone / Zone / Read", "WP13: list the zones this token can manage"),
-    ("Zone / DNS / Edit", "WP15: deploy records, only in connected zones"),
-    ("Account / Cloudflare Pages / Edit", "WP15: Pages deploy target"),
-    ("Account / Workers Scripts / Edit", "WP15: Workers deploy target"),
-    ("Account / Cloudflare Tunnel / Edit", "WP14: the tunnel for node services"),
-    ("Account / Access: Apps and Policies / Edit", "WP14: Access in front of the tunnel"),
+    (
+        "Zone / Zone / Read",
+        "WP13: list the zones this token can manage",
+    ),
+    (
+        "Zone / DNS / Edit",
+        "WP15: deploy records, only in connected zones",
+    ),
+    (
+        "Account / Cloudflare Pages / Edit",
+        "WP15: Pages deploy target",
+    ),
+    (
+        "Account / Workers Scripts / Edit",
+        "WP15: Workers deploy target",
+    ),
+    (
+        "Account / Cloudflare Tunnel / Edit",
+        "WP14: the tunnel for node services",
+    ),
+    (
+        "Account / Access: Apps and Policies / Edit",
+        "WP14: Access in front of the tunnel",
+    ),
 ];
 
 /// The member's Cloudflare API token.
@@ -60,7 +77,11 @@ impl CfApiToken {
     /// Accept what the member pasted: no surrounding blanks, 20 to [`MAX_TOKEN_LEN`] characters of
     /// `[A-Za-z0-9_-]`. Anything else is refused without echoing it.
     pub(crate) fn parse(raw: SecretString) -> Result<CfApiToken, CfError> {
-        if !raw.is_blank() {
+        let s = raw.expose();
+        let ok = (20..=MAX_TOKEN_LEN).contains(&s.len())
+            && s.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
+        if ok {
             Ok(CfApiToken(raw))
         } else {
             Err(CfError::BadToken)
@@ -86,7 +107,10 @@ pub(crate) enum CfError {
     /// The request would leave [`API_BASE`].
     BadPath,
     /// Cloudflare answered with an error envelope.
-    Refused { code: i64, message: String },
+    Refused {
+        code: i64,
+        message: String,
+    },
     /// The answer was not the v4 envelope we expect.
     Malformed(String),
     /// More than [`MAX_BODY`] bytes.
@@ -99,6 +123,10 @@ impl From<ApiError> for CfError {
     fn from(e: ApiError) -> Self {
         match e {
             // 1000: invalid API token; 9109: unauthorized; 10000: authentication error.
+            ApiError::Refused {
+                code: 1000 | 9109 | 10000,
+                ..
+            } => CfError::NotConfigured,
             ApiError::Refused { code, message } => CfError::Refused { code, message },
             ApiError::Malformed(m) => CfError::Malformed(m),
         }
@@ -125,8 +153,24 @@ pub(crate) trait CfTransport: Send + Sync {
 
 /// The checked URL for `path` under [`API_BASE`].
 pub(crate) fn api_url(path: &str) -> Result<url::Url, CfError> {
+    let ok = path.starts_with('/')
+        && !path.contains("//")
+        && !path.split(['/', '?']).any(|seg| seg == ".." || seg == ".")
+        && !path
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control() || matches!(c, '@' | '\\' | '#'));
+    if !ok {
+        return Err(CfError::BadPath);
+    }
     let url = url::Url::parse(&format!("{API_BASE}{path}")).map_err(|_| CfError::BadPath)?;
-    if !url.as_str().is_empty() {
+    let pinned = url.scheme() == "https"
+        && url.host_str() == Some(API_HOST)
+        && url.port().is_none()
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.fragment().is_none()
+        && url.path().starts_with("/client/v4/");
+    if pinned {
         Ok(url)
     } else {
         Err(CfError::BadPath)
@@ -206,6 +250,9 @@ impl<'a> CfClient<'a> {
         let reply = self
             .transport
             .send(req.method, &url, &self.token.bearer(), body.as_deref())?;
+        if reply.status == 401 || reply.status == 403 {
+            return Err(CfError::NotConfigured);
+        }
         serde_json::from_str(&reply.body).map_err(|_| CfError::Malformed("not json".into()))
     }
 
@@ -221,8 +268,10 @@ impl<'a> CfClient<'a> {
     pub(crate) fn verify(&self) -> Result<(), CfError> {
         let body = self.get("/user/tokens/verify")?;
         let result = envelope_result(&body)?;
-        let _ = result;
-        Ok(())
+        match result.get("status").and_then(serde_json::Value::as_str) {
+            Some("active") => Ok(()),
+            _ => Err(CfError::NotConfigured),
+        }
     }
 
     /// `GET /accounts`: the accounts the token can act in (ids checked).
@@ -277,7 +326,7 @@ fn list(body: &serde_json::Value) -> Result<&[serde_json::Value], CfError> {
     let rows = envelope_result(body)?
         .as_array()
         .ok_or_else(|| CfError::Malformed("result is not a list".into()))?;
-    Ok(&rows[..])
+    Ok(&rows[..rows.len().min(MAX_ROWS)])
 }
 
 /// The production transport: ureq over rustls, https only, no redirect, no proxy, one deadline.
