@@ -71,6 +71,11 @@ macro_rules! v60_commands_l2 {
             lanes::l2::hic::ipc::hic_default_set_prepare,
             lanes::l2::hic::ipc::hic_default_set_confirm,
             lanes::l2::hic::ipc::hic_stop_all,
+            // L2-WP15 part 2a: the local anvil devnet (chain 31337, loopback, no key).
+            lanes::l2::devnet_process::devnet_status,
+            lanes::l2::devnet_process::devnet_start,
+            lanes::l2::devnet_process::devnet_stop,
+            lanes::l2::devnet_process::devnet_reset,
         ])
     };
 }

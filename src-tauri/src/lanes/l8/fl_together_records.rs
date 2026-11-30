@@ -15,8 +15,9 @@
 //! withdrawn (which deletes its export), and a conversation export in the worker mount is deleted
 //! when no consented round is left. When a join turned the conversations switch on, that is
 //! remembered in [`RECORDING_FLAG_FILE`] with the rounds it serves, and the Stop that leaves none
-//! of them turns the switch back off, unless the member changed the switch since (SEC6-04). The device worker supervisor is L8-WP06 and is not in this
-//! build, so no worker process runs that could be stopped; `stop_worker` says so in its result.
+//! of them turns the switch back off, unless the member changed the switch since (SEC6-04). The
+//! device worker supervisor is L8-WP06 and is not in this build, so no worker process runs that
+//! could be stopped; `stop_worker` says so in its result.
 //! Nothing here reads or writes a payout, a wallet or a key.
 
 #![cfg_attr(not(test), allow(dead_code))]
