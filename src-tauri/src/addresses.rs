@@ -457,7 +457,10 @@ mod tests {
         set_thread_test_book(&json).expect("a book without IPFSIncentivesV3 parses");
         assert_eq!(ipfs_incentives_v3(), None);
         clear_thread_test_book();
-        assert!(ipfs_incentives_v3().is_some_and(is_address), "the embedded book pins it");
+        assert!(
+            ipfs_incentives_v3().is_some_and(is_address),
+            "the embedded book pins it"
+        );
     }
 
     /// The book is GENERATED. If someone hand-edits it, the marker goes away and
