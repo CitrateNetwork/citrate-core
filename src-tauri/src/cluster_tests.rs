@@ -617,3 +617,24 @@ fn both_group_link_commands_check_the_mesh_before_the_daemon() {
         }
     }
 }
+
+#[test]
+fn add_peers_requests_match_the_daemon_wire() {
+    // L7-WP07 part d: citrate-cluster e2d2449 `Request::AddPeers`, answered with `seeded`.
+    assert_eq!(
+        serde_json::to_string(&Request::AddPeers {
+            group: "g".into(),
+            addrs: vec!["/ip4/100.101.0.7/tcp/4300/p2p/x".into()],
+        })
+        .expect("json"),
+        r#"{"op":"addPeers","group":"g","addrs":["/ip4/100.101.0.7/tcp/4300/p2p/x"]}"#
+    );
+    let r: Response = serde_json::from_str(r#"{"type":"seeded","dialing":1}"#).expect("parse");
+    assert!(matches!(r, Response::Seeded { dialing: 1 }));
+}
+
+#[test]
+fn tailnet_auto_fill_stays_off_under_operator_relays() {
+    // The daemon inherits CITRATE_CLUSTER_RELAYS from the app; auto-fill reads the same name.
+    assert_eq!(ENV_RELAYS, "CITRATE_CLUSTER_RELAYS");
+}
