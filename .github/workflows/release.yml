@@ -439,7 +439,10 @@ jobs:
         run: |
           set -euo pipefail
           P12="$RUNNER_TEMP/developer-id.p12"
-          trap 'rm -f "$P12"' EXIT
+          KC="$RUNNER_TEMP/citrate-resign.keychain-db"
+          P12R="$RUNNER_TEMP/developer-id.resign.p12"
+          PEM="$RUNNER_TEMP/developer-id.resign.pem"
+          trap 'rm -f "$P12" "$P12R" "$PEM"; security delete-keychain "$KC" 2>/dev/null || true' EXIT
           # The bundler imports APPLE_CERTIFICATE (base64 of the .p12) into a temporary keychain.
           APPLE_CERTIFICATE="$(base64 < "$P12" | tr -d '\n')"
           echo "::add-mask::$APPLE_CERTIFICATE"
@@ -449,12 +452,53 @@ jobs:
             [ -n "${!v}" ] || { echo "::error::secret $v is not set"; exit 1; }
           done
           # bundle-lite: what the macOS releases ship (no Gemma in the bundle; first-run download).
-          npx tauri build --target aarch64-apple-darwin --config src-tauri/tauri.bundle-lite.conf.json -- --locked
+          # L0-REQ-1 part 2: Tauri 2.11 signs every externalBin with bundle.macOS.entitlements, so the
+          # sidecars (hermes, the node, llama-server, ...) would hold the app's microphone entitlement.
+          # Tauri signs here but does not notarize (the notary credentials are withheld from this one
+          # command); the sidecars are re-signed with src-tauri/entitlements-sidecar.plist (nothing),
+          # the app re-sealed with src-tauri/entitlements.plist, every binary checked, and only then
+          # is the app notarized and stapled and the update tarball, its signature and the DMG rebuilt
+          # from it.
+          env -u APPLE_ID -u APPLE_PASSWORD -u APPLE_TEAM_ID npx tauri build --target aarch64-apple-darwin --config src-tauri/tauri.bundle-lite.conf.json -- --locked
           V="$(node -p 'require("./src-tauri/tauri.conf.json").version')"
           B=target/aarch64-apple-darwin/release/bundle
-          dmg=( "$B"/dmg/*_"$V"_aarch64.dmg ); tgz=( "$B"/macos/*.app.tar.gz )
-          [ "${#dmg[@]}" = 1 ] && [ -f "${dmg[0]}" ] && [ "${#tgz[@]}" = 1 ] && [ -f "${tgz[0]}" ] && [ -s "${tgz[0]}.sig" ] \
-            || { echo "::error::expected one $V DMG and one signed .app.tar.gz under $B"; ls -R "$B" | head -40; exit 1; }
+          app=( "$B"/macos/*.app ); dmg=( "$B"/dmg/*_"$V"_aarch64.dmg ); tgz=( "$B"/macos/*.app.tar.gz )
+          [ "${#app[@]}" = 1 ] && [ -d "${app[0]}" ] && [ "${#dmg[@]}" = 1 ] && [ -f "${dmg[0]}" ] && [ "${#tgz[@]}" = 1 ] && [ -f "${tgz[0]}" ] && [ -s "${tgz[0]}.sig" ] \
+            || { echo "::error::expected one .app, one $V DMG and one signed .app.tar.gz under $B"; ls -R "$B" | head -40; exit 1; }
+          # Tauri deletes the keychain it imported the Developer ID into when the build ends, so the
+          # re-sign gets its own temporary keychain. The .p12 is first re-wrapped under the per-run
+          # random KEYCHAIN_PASSWORD (openssl reads both passwords from the environment), so the
+          # Developer ID password never reaches an argv; only the random one does, as with Tauri's.
+          (umask 077
+           printf '%s' "$APPLE_CERTIFICATE" | base64 -D | /usr/bin/openssl pkcs12 -passin env:APPLE_CERTIFICATE_PASSWORD -nodes -out "$PEM"
+           /usr/bin/openssl pkcs12 -export -in "$PEM" -passout env:KEYCHAIN_PASSWORD -out "$P12R")
+          rm -f "$PEM"
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KC"
+          security set-keychain-settings -lut 21600 "$KC"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KC"
+          security import "$P12R" -k "$KC" -P "$KEYCHAIN_PASSWORD" -T /usr/bin/codesign >/dev/null
+          rm -f "$P12R"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASSWORD" "$KC" >/dev/null
+          # shellcheck disable=SC2046 # the user search list, one path per word
+          security list-keychains -d user -s "$KC" $(security list-keychains -d user | tr -d '"')
+          scripts/macos-sidecar-entitlements.sh resign "${app[0]}" "$APPLE_SIGNING_IDENTITY" src-tauri/tauri.bundle-lite.conf.json
+          scripts/macos-sidecar-entitlements.sh check "${app[0]}" src-tauri/tauri.bundle-lite.conf.json
+          ditto -c -k --keepParent "${app[0]}" "$RUNNER_TEMP/app-notarize.zip"
+          res="$(xcrun notarytool submit "$RUNNER_TEMP/app-notarize.zip" --apple-id "$APPLE_ID" --password "$APPLE_PASSWORD" \
+            --team-id "$APPLE_TEAM_ID" --wait --output-format json)"
+          rm -f "$RUNNER_TEMP/app-notarize.zip"
+          echo "$res"
+          [ "$(node -p 'JSON.parse(process.argv[1]).status' "$res")" = Accepted ] \
+            || { echo "::error::notarization of the app was not accepted"; exit 1; }
+          xcrun stapler staple "${app[0]}"
+          xcrun stapler validate "${app[0]}"
+          # The update tarball as Tauri lays it out (the .app at the archive root), signed with the
+          # updater key from the environment (TAURI_SIGNING_PRIVATE_KEY, _PASSWORD; never argv).
+          rm -f "${tgz[0]}" "${tgz[0]}.sig"
+          (cd "$(dirname "${app[0]}")" && COPYFILE_DISABLE=1 tar -czf "$(basename "${tgz[0]}")" "$(basename "${app[0]}")")
+          npx tauri signer sign "${tgz[0]}"
+          [ -s "${tgz[0]}.sig" ] || { echo "::error::no updater signature for ${tgz[0]}"; exit 1; }
+          scripts/macos-sidecar-entitlements.sh dmg-replace "${dmg[0]}" "${app[0]}" "$APPLE_SIGNING_IDENTITY"
           res="$(xcrun notarytool submit "${dmg[0]}" --apple-id "$APPLE_ID" --password "$APPLE_PASSWORD" \
             --team-id "$APPLE_TEAM_ID" --wait --output-format json)"
           echo "$res"
@@ -488,6 +532,12 @@ jobs:
             --config src-tauri/tauri.bundle-lite.conf.json \
             --config '{"bundle":{"createUpdaterArtifacts":false}}' -- --locked
           B=target/aarch64-apple-darwin/release/bundle
+          # L0-REQ-1 part 2: the release's re-sign, ad hoc, then the entitlements of every bundled
+          # binary (the app holds entitlements.plist, each sidecar nothing).
+          app=( "$B"/macos/*.app )
+          [ "${#app[@]}" = 1 ] && [ -d "${app[0]}" ] || { echo "::error::expected one .app under $B/macos"; exit 1; }
+          scripts/macos-sidecar-entitlements.sh resign "${app[0]}" - src-tauri/tauri.bundle-lite.conf.json
+          scripts/macos-sidecar-entitlements.sh check "${app[0]}" src-tauri/tauri.bundle-lite.conf.json
           {
             echo "### Bundle (dry run, unsigned, not published)"
             echo

@@ -8,8 +8,8 @@
 // entitlement a hardened-runtime app gets silence.
 //   - src-tauri/Info.plist: the Tauri CLI merges it into every macOS bundle's Info.plist.
 //   - src-tauri/entitlements.plist: named by each signed (hardened-runtime) macOS overlay.
-// The entitlements file holds exactly one key: Tauri signs every sidecar with the same file, so
-// anything added here is granted to hermes, the node and llama-server too.
+// The entitlements file holds exactly one key. Tauri signs every sidecar with the same file; the
+// release path re-signs them with entitlements-sidecar.plist (nothing), tested below.
 import { describe, expect, it } from "vitest";
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";

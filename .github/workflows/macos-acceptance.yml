@@ -17,6 +17,9 @@ on:
       - scripts/ci/macos-acceptance.mjs
       - scripts/ci/macos-acceptance/**
       - scripts/component-pins.mjs
+      - scripts/macos-sidecar-entitlements.sh
+      - src-tauri/entitlements.plist
+      - src-tauri/entitlements-sidecar.plist
       - .github/workflows/macos-acceptance.yml
   workflow_dispatch:
     inputs:
