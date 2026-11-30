@@ -249,6 +249,23 @@ describe.skipIf(!CAN_RUN)("build-component.sh: build at the pin, install only a 
     expect(env.RUSTFLAGS.split(" ")).toEqual(expect.arrayContaining([`--remap-path-prefix=${tree}=/build`, `--remap-path-prefix=${fs.realpathSync(f.cargoHome)}=/cargo`]));
   });
 
+  it("a reproducible build remaps the build tree and CARGO_HOME for C and C++ too (CFLAGS, CXXFLAGS; LQ-WP08j)", () => {
+    // OpenSSL (openssl-src), zlib and blst compile through the cc crate, which reads CFLAGS and
+    // CXXFLAGS; without the remap their objects embed the build root (two roots, two hashes).
+    const f = fixture();
+    f.cluster.build.reproducible = true;
+    f.save();
+    const r = runScript(f, "build-cluster-daemon.sh", ["--cluster", f.co, "--target", HOST, "--out-dir", f.out, "--print-digest"], { CFLAGS: "-O2" });
+    expect(r.status, r.stderr).toBe(0);
+    const env = cargoEnv(f);
+    const tree = fs.realpathSync(path.join(f.root, "cb", `cluster-daemon-${f.revA.slice(0, 12)}`));
+    for (const v of ["CFLAGS", "CXXFLAGS"]) {
+      expect(env[v], v).toBeDefined();
+      expect(env[v].split(" "), v).toEqual(expect.arrayContaining([`-ffile-prefix-map=${tree}=/build`, `-ffile-prefix-map=${fs.realpathSync(f.cargoHome)}=/cargo`]));
+    }
+    expect(env.CFLAGS.split(" ")[0]).toBe("-O2"); // the caller's C flags are kept, the remap appended
+  });
+
   it("a reproducible build ignores rustflags from the caller's environment", () => {
     const f = fixture();
     f.cluster.build.reproducible = true;
