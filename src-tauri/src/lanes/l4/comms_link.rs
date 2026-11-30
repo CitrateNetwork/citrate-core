@@ -941,3 +941,7 @@ mod tests;
 #[cfg(test)]
 #[path = "comms_unlink_tests.rs"]
 mod unlink_tests;
+
+#[cfg(test)]
+#[path = "comms_link_signout_tests.rs"]
+mod signout_tests;
