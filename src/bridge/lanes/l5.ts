@@ -30,6 +30,31 @@ export interface MediaDomain {
    *  Hugging Face at the pinned commit, verify it against the pin, and restart a running
    *  llama-server with it. Resolves with the new status. */
   companionDownload(): Promise<CompanionStatus>;
+  /** L5-WP17 `lora_factory_list`: the on-chain adapter library. Data source: the address book's
+   *  LoRAFactory, ModelRegistry's base hashes and LoRAFactory `totalAdapters`/`getModelLoRAs`/
+   *  `getLoRA` over `eth_call`. Names and CIDs are written by their creators (untrusted). */
+  loraLibrary(): Promise<LoraLibraryView>;
+}
+
+/** L5-WP17: one on-chain adapter (Rust `lanes::l5::lora_factory::LoraEntry`). */
+export interface LoraEntry {
+  loraHash: string;
+  baseModelHash: string;
+  creator: string;
+  name: string;
+  ipfsCid: string;
+  rank: number;
+  isPublic: boolean;
+  downloadable: boolean;
+}
+
+/** L5-WP17: the library as core reports it (Rust `LibraryView`). */
+export interface LoraLibraryView {
+  state: "no_address" | "empty" | "listed" | "unreadable";
+  factory: string | null;
+  totalAdapters: number | null;
+  entries: LoraEntry[];
+  note: string;
 }
 
 /** L5-WP04: the download preflight (Rust `model_catalog::DownloadPreflight`). */
