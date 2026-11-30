@@ -314,3 +314,30 @@ fn a_start_fits_the_invoke_deadline() {
     // Ready wait plus a failed start's stop grace stays at or under the webview's 12 s deadline.
     assert!(READY_WAIT + STOP_GRACE <= Duration::from_secs(10));
 }
+
+#[test]
+fn anvil_env_names_each_os_folders_and_nothing_else() {
+    // Review J2 on #1441: a Windows child with no SystemRoot cannot start Winsock, so anvil could
+    // not bind its RPC. Windows keeps SystemRoot and its own folder names; no list carries a
+    // token or key variable.
+    assert_eq!(ANVIL_ENV_UNIX, &["HOME", "TMPDIR"]);
+    assert_eq!(
+        ANVIL_ENV_WINDOWS,
+        &["SystemRoot", "TEMP", "TMP", "USERPROFILE"]
+    );
+    let want = if cfg!(windows) {
+        ANVIL_ENV_WINDOWS
+    } else {
+        ANVIL_ENV_UNIX
+    };
+    assert_eq!(ANVIL_ENV, want);
+    for k in ANVIL_ENV_UNIX.iter().chain(ANVIL_ENV_WINDOWS) {
+        let up = k.to_ascii_uppercase();
+        assert!(
+            !["TOKEN", "KEY", "SECRET", "PASS", "AUTH"]
+                .iter()
+                .any(|w| up.contains(w)),
+            "{k}"
+        );
+    }
+}
