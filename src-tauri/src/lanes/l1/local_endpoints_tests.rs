@@ -472,3 +472,123 @@ fn a_local_route_is_never_a_cloud_route_and_is_revoked_with_its_agent() {
         "revoked with the agent's routes"
     );
 }
+
+// L1-WP11 part 2b (2/2): the proxy serves a local route by forwarding to the local server, with
+// no key, the route's model, and none of the caller's headers; an endpoint removed since the mint
+// stops the route; a local route serves chat completions only.
+
+use crate::model_proxy_http::{serve_one, HttpReq, CHAT_PATH, RESPONSES_PATH};
+use std::io::{Read as _, Write as _};
+
+/// A one-shot local model server: answers `reply` to the first request and hands back what it got.
+fn local_server(reply: &'static str) -> (u16, std::thread::JoinHandle<String>) {
+    let l = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = l.local_addr().unwrap().port();
+    let t = std::thread::spawn(move || {
+        let (mut s, _) = l.accept().unwrap();
+        s.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
+        let mut got = Vec::new();
+        let mut b = [0u8; 4096];
+        loop {
+            let n = s.read(&mut b).unwrap_or(0);
+            got.extend_from_slice(&b[..n]);
+            let text = String::from_utf8_lossy(&got).to_string();
+            if let Some(i) = text.find("\r\n\r\n") {
+                let len: usize = text[..i]
+                    .lines()
+                    .find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").map(|v| v.trim().parse().unwrap()))
+                    .unwrap_or(0);
+                if got.len() >= i + 4 + len {
+                    break;
+                }
+            }
+            if n == 0 {
+                break;
+            }
+        }
+        s.write_all(reply.as_bytes()).unwrap();
+        String::from_utf8_lossy(&got).to_string()
+    });
+    (port, t)
+}
+
+fn local_post(path: &str, bearer: &str, body: serde_json::Value) -> HttpReq {
+    HttpReq {
+        method: "POST".into(),
+        path: path.into(),
+        headers: vec![
+            ("host".into(), "127.0.0.1:1".into()),
+            ("authorization".into(), format!("Bearer {bearer}")),
+            ("cookie".into(), "session=member".into()),
+            ("x-forwarded-for".into(), "10.0.0.9".into()),
+            ("content-type".into(), "application/json".into()),
+        ],
+        body: body.to_string().into_bytes(),
+    }
+}
+
+fn served(rig: &Rig, req: &HttpReq) -> String {
+    let mut out = Vec::new();
+    serve_one(&rig.proxy, req, 1, &mut out);
+    String::from_utf8_lossy(&out).to_string()
+}
+
+const LOCAL_REPLY: &str = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 17\r\nSet-Cookie: up=1\r\nX-Upstream-Secret: s\r\n\r\n{\"choices\": [1]}\n";
+
+fn local_route(rig: &Rig, port: u16) -> String {
+    confirmed(rig, "local-ollama", &format!("http://127.0.0.1:{port}/v1"), &["llama3.2"]);
+    let goose = AgentId::parse("goose").unwrap();
+    let g = mint_local_agent_route(&rig.proxy, &goose, "llama3.2", LocalSource::Endpoint("local-ollama".into())).unwrap();
+    g.bearer.expose().to_string()
+}
+
+#[test]
+fn a_local_route_is_forwarded_with_no_key_and_its_routes_model() {
+    let rig = Rig::new("l1-local-fwd");
+    let (port, up) = local_server(LOCAL_REPLY);
+    let b = local_route(&rig, port);
+    rig.kr.fail.store(true, Ordering::SeqCst);
+    let resp = served(&rig, &local_post(CHAT_PATH, &b, serde_json::json!({"messages": [{"role": "user", "content": "hi"}]})));
+    assert!(resp.starts_with("HTTP/1.1 200"), "{resp}");
+    assert!(resp.ends_with("{\"choices\": [1]}\n"), "{resp}");
+    let lower = resp.to_ascii_lowercase();
+    assert!(!lower.contains("set-cookie") && !lower.contains("x-upstream-secret"), "only the content headers pass: {resp}");
+    let got = up.join().unwrap();
+    assert!(got.starts_with("POST /v1/chat/completions HTTP/1.1\r\n"), "{got}");
+    let got_lower = got.to_ascii_lowercase();
+    for h in ["authorization", "cookie", "x-forwarded-for", &b] {
+        assert!(!got_lower.contains(&h.to_ascii_lowercase()), "{h} crossed: {got}");
+    }
+    assert!(got.contains("\"model\":\"llama3.2\""), "the route's model is named: {got}");
+    assert_eq!(rig.vendor.calls(), 0);
+}
+
+#[test]
+fn a_local_route_refuses_another_model_and_other_paths() {
+    let rig = Rig::new("l1-local-model");
+    let (port, _up) = local_server(LOCAL_REPLY);
+    let b = local_route(&rig, port);
+    let resp = served(&rig, &local_post(CHAT_PATH, &b, serde_json::json!({"model": "gpt-known", "messages": []})));
+    assert!(resp.starts_with("HTTP/1.1 400"), "{resp}");
+    let resp = served(&rig, &local_post(RESPONSES_PATH, &b, serde_json::json!({"model": "llama3.2", "input": "hi"})));
+    assert!(resp.starts_with("HTTP/1.1 404"), "{resp}");
+}
+
+#[test]
+fn an_endpoint_removed_since_the_mint_stops_its_route() {
+    let rig = Rig::new("l1-local-removed");
+    let (port, _up) = local_server(LOCAL_REPLY);
+    let b = local_route(&rig, port);
+    LocalEndpoints::new(rig.proxy.dir()).remove("local-ollama").unwrap();
+    let resp = served(&rig, &local_post(CHAT_PATH, &b, serde_json::json!({"messages": []})));
+    assert!(resp.starts_with("HTTP/1.1 403"), "{resp}");
+}
+
+#[test]
+fn a_local_server_that_is_down_is_a_502() {
+    let rig = Rig::new("l1-local-down");
+    let port = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap().local_addr().unwrap().port();
+    let b = local_route(&rig, port);
+    let resp = served(&rig, &local_post(CHAT_PATH, &b, serde_json::json!({"messages": []})));
+    assert!(resp.starts_with("HTTP/1.1 502"), "{resp}");
+}
