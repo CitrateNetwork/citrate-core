@@ -21,25 +21,28 @@ ARG RUST_TOOLCHAIN=1.96.0
 
 ENV DEBIAN_FRONTEND=noninteractive TZ=UTC LC_ALL=C.UTF-8 LANG=C.UTF-8
 
-# Every package comes from one snapshot of the archive, so a rebuild of this image installs the
-# same versions. Ubuntu's own ports archive serves arm64; the snapshot covers both. Plain http is
-# deliberate: the base image has no CA bundle yet, and apt checks every index against the archive's
-# signed Release file (the Ubuntu archive keys in the pinned base image) whatever the transport.
+# Every build input comes from one snapshot of the archive, so a rebuild of this image installs the
+# same versions (Ubuntu's ports archive serves arm64; the snapshot covers both). The snapshot host
+# only serves https, and the base image has no CA bundle: ca-certificates alone (the trust store,
+# never a build input) comes from the base image's own sources first, which are then removed.
 RUN set -eu; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends ca-certificates; \
     . /etc/os-release; \
     rm -f /etc/apt/sources.list.d/ubuntu.sources; \
     case "$(dpkg --print-architecture)" in \
-      amd64) url="http://snapshot.ubuntu.com/ubuntu/${SNAPSHOT}" ;; \
-      arm64) url="http://snapshot.ubuntu.com/ubuntu-ports/${SNAPSHOT}" ;; \
+      amd64) url="https://snapshot.ubuntu.com/ubuntu/${SNAPSHOT}" ;; \
+      arm64) url="https://snapshot.ubuntu.com/ubuntu-ports/${SNAPSHOT}" ;; \
       *) echo "unsupported architecture" >&2; exit 1 ;; \
     esac; \
     printf 'deb [check-valid-until=no] %s %s main universe\ndeb [check-valid-until=no] %s %s-updates main universe\ndeb [check-valid-until=no] %s %s-security main universe\n' \
       "$url" "$VERSION_CODENAME" "$url" "$VERSION_CODENAME" "$url" "$VERSION_CODENAME" > /etc/apt/sources.list; \
+    rm -rf /var/lib/apt/lists/*; \
     apt-get update; \
     apt-get install -y --no-install-recommends \
       clang-18 lld-18 llvm-18 libclang-18-dev \
       make cmake perl pkg-config protobuf-compiler libssl-dev libdbus-1-dev \
-      ca-certificates git curl xz-utils nodejs; \
+      git curl xz-utils nodejs; \
     rm -rf /var/lib/apt/lists/*
 
 ENV CC=clang-18 CXX=clang++-18 AR=llvm-ar-18 RANLIB=llvm-ranlib-18 \
