@@ -106,19 +106,38 @@ fn lifetime_over_five_minutes_or_future_iat_refused() {
 
 #[test]
 fn state_hash_mismatch_refused() {
-    assert!(refused(&sign(&with("state_hash", json!(state_hash("another-state"))))).contains("another link"));
+    assert!(refused(&sign(&with(
+        "state_hash",
+        json!(state_hash("another-state"))
+    )))
+    .contains("another link"));
     assert!(verify(&sign(&claims()), &jwks(), "another-state", NOW).is_err());
 }
 
 #[test]
 fn wrong_type_kid_issuer_network_or_key_refused() {
     let c = claims();
-    refused(&sign_with(&c, Some("citrate-1"), Some("JWT"), "TEST_RSA1_PEM"));
+    refused(&sign_with(
+        &c,
+        Some("citrate-1"),
+        Some("JWT"),
+        "TEST_RSA1_PEM",
+    ));
     refused(&sign_with(&c, Some("citrate-1"), None, "TEST_RSA1_PEM"));
     refused(&sign_with(&c, None, Some(ASSERTION_TYP), "TEST_RSA1_PEM"));
-    refused(&sign_with(&c, Some("unknown"), Some(ASSERTION_TYP), "TEST_RSA1_PEM"));
+    refused(&sign_with(
+        &c,
+        Some("unknown"),
+        Some(ASSERTION_TYP),
+        "TEST_RSA1_PEM",
+    ));
     // Signed by another key under the published kid.
-    refused(&sign_with(&c, Some("citrate-1"), Some(ASSERTION_TYP), "TEST_RSA2_PEM"));
+    refused(&sign_with(
+        &c,
+        Some("citrate-1"),
+        Some(ASSERTION_TYP),
+        "TEST_RSA2_PEM",
+    ));
     refused(&sign(&with("iss", json!("https://evil.example"))));
     refused(&sign(&with("network", json!("x"))));
     refused(&sign(&with("handle", json!("  "))));
@@ -131,7 +150,8 @@ fn alg_none_and_tampered_payload_refused() {
     let jws = sign(&claims());
     let parts: Vec<&str> = jws.split('.').collect();
     let b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD;
-    let none = b64.encode(json!({"alg": "none", "typ": ASSERTION_TYP, "kid": "citrate-1"}).to_string());
+    let none =
+        b64.encode(json!({"alg": "none", "typ": ASSERTION_TYP, "kid": "citrate-1"}).to_string());
     refused(&format!("{none}.{}.", parts[1]));
     let forged = b64.encode(with("handle", json!("Someone Else")).to_string());
     refused(&format!("{}.{forged}.{}", parts[0], parts[2]));
@@ -155,9 +175,21 @@ fn unsigned_handle_query_refused() {
             .map(|(k, v)| (k.to_string(), v.to_string()))
             .collect::<Vec<_>>()
     };
-    assert!(assertion_from_query(&q(&[("state", STATE), ("handle", "Ada"), ("sub", "s")])).is_err());
-    assert!(assertion_from_query(&q(&[("state", STATE), ("assertion", "a.b.c"), ("handle", "Ada")])).is_err());
-    assert!(assertion_from_query(&q(&[("state", STATE), ("assertion", "a"), ("assertion", "b")])).is_err());
+    assert!(
+        assertion_from_query(&q(&[("state", STATE), ("handle", "Ada"), ("sub", "s")])).is_err()
+    );
+    assert!(assertion_from_query(&q(&[
+        ("state", STATE),
+        ("assertion", "a.b.c"),
+        ("handle", "Ada")
+    ]))
+    .is_err());
+    assert!(assertion_from_query(&q(&[
+        ("state", STATE),
+        ("assertion", "a"),
+        ("assertion", "b")
+    ]))
+    .is_err());
     assert!(assertion_from_query(&q(&[("state", STATE), ("assertion", "")])).is_err());
     assert_eq!(
         assertion_from_query(&q(&[("state", STATE), ("assertion", "a.b.c")])).as_deref(),
