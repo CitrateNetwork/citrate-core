@@ -225,3 +225,6 @@ l0-wp07g src/shell/launch/l6.ts
 l0-wp07g src/shell/launch/l7.ts
 l0-wp07g src/shell/launch/l8.ts
 l0-wp07g src/shell/launch/l9.ts
+
+# L0-WP05c: ComponentsStatus.toolchainOffer (L2-WP19 install offer) in the L2 bridge domain file.
+l0-wp05c src/bridge/domains/components.ts
