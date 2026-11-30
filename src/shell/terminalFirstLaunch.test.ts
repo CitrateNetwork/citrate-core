@@ -5,7 +5,7 @@
 // still what the next sync follows.
 import { readFileSync } from "node:fs";
 import { beforeEach, describe, expect, it } from "vitest";
-import { firstLaunchTerminal } from "./terminalFirstLaunch";
+import { applyFirstLaunchTerminal, firstLaunchTerminal } from "./terminalFirstLaunch";
 import { STORAGE_KEY, loadState, storedHas } from "./state";
 
 const ws = (granted: boolean, freshDefault: boolean) => ({ path: "/home/m/Citrate Workspace", granted, freshDefault });
@@ -38,11 +38,21 @@ describe("the terminal switch on the first launch", () => {
     expect(loadState().hermesTerminal).toBe(false);
   });
 
-  it("the store applies it before it first sends the switch to core", () => {
+  it("applies the value through the store's setter, and stays quiet when the read fails", async () => {
+    const set: boolean[] = [];
+    await applyFirstLaunchTerminal(async () => ws(true, true), (on) => set.push(on));
+    await applyFirstLaunchTerminal(async () => ws(true, false), (on) => set.push(on));
+    await applyFirstLaunchTerminal(async () => { throw new Error("no core"); }, (on) => set.push(on));
+    expect(set).toEqual([true]);
+  });
+
+  it("the store applies it once, before it first sends the switch to core", () => {
     const src = readFileSync("src/shell/store.ts", "utf8");
-    const at = src.indexOf("this.applyFirstLaunchTerminal(");
-    expect(at).toBeGreaterThan(0);
-    expect(src.slice(at, at + 160)).toMatch(/\.finally\(\(\) => this\.syncHermesTerminal\(\)\)/);
-    expect(src).toMatch(/terminalChoiceStored = storedHas\("hermesTerminal"\)/);
+    const body = src.slice(src.indexOf("private async syncHermesTerminal()"));
+    const apply = body.indexOf("applyFirstLaunchTerminal(");
+    expect(apply).toBeGreaterThan(0);
+    expect(apply).toBeLessThan(body.indexOf("syncTerminalAccess("));
+    expect(body.slice(0, apply)).toMatch(/if \(this\.terminalFirstLaunchPending\) \{\s*this\.terminalFirstLaunchPending = false;/);
+    expect(src).toMatch(/this\.terminalFirstLaunchPending = !storedHas\("hermesTerminal"\)/);
   });
 });
