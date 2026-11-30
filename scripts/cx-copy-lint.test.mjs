@@ -54,6 +54,27 @@ describe("L0-WP12 copy and claim lint", () => {
     expect(r.stdout).not.toContain("src/a.tsx:2");
   });
 
+  it("an em-dash written as an entity or an escape on an added line fails too (#1178 review B1)", () => {
+    const root = fixture({ "src/a.tsx": "export const k = 1;\n" });
+    git(root, "init", "-q");
+    git(root, "add", "-A");
+    git(root, "commit", "-qm", "base");
+    fs.appendFileSync(
+      path.join(root, "src/a.tsx"),
+      ["export const A = () => <p>Ready &mdash; go</p>;", "export const B = () => <p>Ready &#8212; go</p>;", 'export const c = "Ready \\u2014 go";', "export const d = `x &#x2014; y`;", ""].join("\n"),
+    );
+    const r = run(root, "--base", "HEAD");
+    expect(r.status).toBe(1);
+    for (const n of [2, 3, 4, 5]) expect(r.stdout).toContain(`src/a.tsx:${n}`);
+  });
+
+  it("module specifiers and underscore keys are not copy (#1178 review N2)", () => {
+    const root = fixture({
+      "src/a.ts": 'import { kem } from "./post-quantum/kem";\nexport { x } from "./human-in-the-loop";\nexport const k = { post_quantum_kem: "post_quantum_kem", human_in_the_loop: 1 };\nexport const l = () => import("./quantum-safe/lazy");\n',
+    });
+    expect(run(root).status).toBe(0);
+  });
+
   it("the internal QA term and the retired human-review acronym in shipped strings fail; in a comment they pass", () => {
     expect(run(fixture({ "src/a.tsx": `export const A = () => <p>We ${W.qa} it.</p>;\n` })).status).toBe(1);
     expect(run(fixture({ "src/b.ts": `export const b = "an ${W.acr} step";\n` })).status).toBe(1);

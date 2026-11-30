@@ -33,10 +33,11 @@ FORBIDDEN=(
 # Shipped strings only (cx-copy-strings.mjs), each with its WHY.
 STRING_FORBIDDEN=(
   'dog-?food'                                   # owner: unprofessional; say QA, UI testing or hands-on testing
-  '(^|[^a-z])hitl([^a-z]|$)|human.in.the.loop'  # owner: HIC (Human In Control) is the term, never the retired one
+  '(^|[^a-z_])hitl([^a-z_]|$)|human[- ]in[- ]the[- ]loop'  # owner: HIC (Human In Control) is the term, never the retired one
 )
 # Shipped strings, only while release/flags.json PQC_CLAIMS_ALLOWED is false (or unreadable).
-PQC_CLAIM_RE='post.?quantum|quantum.?(safe|proof|resistant|secure)'
+# Space or hyphen only: copy writes "post-quantum"; keys and record kinds (post_quantum_kem) are not copy.
+PQC_CLAIM_RE='post[- ]?quantum|quantum[- ]?(safe|proof|resistant|secure)'
 # Conditional: "up to 2000" (or 2,000) is allowed ONLY in files that carry the soak-proof tag.
 SCALE_RE='up +to +2[,]?000'
 SOAK_TAG='cx-scale-soak-proven'

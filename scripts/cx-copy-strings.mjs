@@ -4,12 +4,14 @@
 //   node scripts/cx-copy-strings.mjs strings <path>...        every string literal, template part and
 //                                                               JSX text as "<file>:<line>: <text>"
 //   node scripts/cx-copy-strings.mjs added-emdash --base <rev> [--root <dir>]
-//                                                               each em-dash in such a string on a
-//                                                               line this change adds under src/
+//                                                               each em-dash (character, \u2014 escape
+//                                                               or HTML entity) in such a string on a
+//                                                               line added under src/ (vs the working tree)
 //   node scripts/cx-copy-strings.mjs flag <ID> [--root <dir>]   release/flags.json default of <ID>
 //
 // Only shipped source is read: .ts and .tsx under the given paths, minus tests (*.test.*, *.spec.*,
-// __snapshots__) and .d.ts. Comments and identifiers are not copy, so they are never reported. A
+// __snapshots__) and .d.ts. Comments, identifiers and module specifiers are not copy, so they are
+// never reported. A
 // multi-line string reports each of its lines at its own line number. The em-dash rule is diff-only:
 // about 400 em-dashes in shipped strings predate it (2026-11-29, many lanes' files), so it refuses
 // new ones and leaves the old ones to their lanes. Exit 0 ok, 1 hits (added-emdash), 2 usage or
@@ -21,7 +23,9 @@ import { fileURLToPath } from "node:url";
 import ts from "typescript";
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const EMDASH = "—";
+// An em-dash in any spelling a source line can carry: the character, a JS escape, or an HTML entity
+// (JSX text and attributes decode entities, so "&mdash;" ships as the character).
+export const EMDASH = /\u2014|\\u2014|\\u\{0*2014\}|&mdash;|&#0*8212;|&#x0*2014;/i;
 
 export const shipped = (f) => /\.tsx?$/.test(f) && !/\.d\.ts$/.test(f) && !/\.(test|spec)\.[cm]?[jt]sx?$/.test(f) && !f.split(/[\\/]/).includes("__snapshots__");
 
@@ -38,7 +42,13 @@ export function stringsOf(file, source) {
   const kind = file.endsWith("x") ? ts.ScriptKind.TSX : ts.ScriptKind.TS;
   const sf = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, kind);
   const out = [];
+  // Module specifiers (import, export ... from, import()) are paths, not copy.
+  const specifier = (node) =>
+    (node.parent && (ts.isImportDeclaration(node.parent) || ts.isExportDeclaration(node.parent)) && node.parent.moduleSpecifier === node) ||
+    (node.parent && ts.isCallExpression(node.parent) && node.parent.expression.kind === ts.SyntaxKind.ImportKeyword) ||
+    (node.parent && ts.isExternalModuleReference(node.parent));
   const visit = (node) => {
+    if (ts.isStringLiteral(node) && specifier(node)) return;
     if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node) || ts.isTemplateLiteralToken(node) || ts.isJsxText(node)) {
       // Raw text keeps the source's line breaks, so each line maps to its own source line.
       const start = node.getStart(sf);
@@ -56,7 +66,10 @@ export function stringsOf(file, source) {
 
 /** Map<file, Set<line>> of the lines a change adds under src/, from `git diff -U0 <base>`. */
 export function addedLines(base, cwd = REPO) {
-  const diff = execFileSync("git", ["diff", "-U0", "--no-color", "--no-ext-diff", base, "--", "src"], { cwd, encoding: "utf8", maxBuffer: 256 << 20 });
+  // Against the working tree (in CI, the checked-out PR or merge-group tree; locally, uncommitted
+  // edits count as added). Prefixes forced so a local diff.noprefix or mnemonicPrefix cannot shift files.
+  const args = ["diff", "-U0", "--no-color", "--no-ext-diff", "--find-renames", "--src-prefix=a/", "--dst-prefix=b/", base, "--", "src"];
+  const diff = execFileSync("git", args, { cwd, encoding: "utf8", maxBuffer: 256 << 20 });
   const added = new Map();
   let file = null;
   for (const l of diff.split("\n")) {
@@ -78,7 +91,7 @@ export function addedEmdash(base, cwd = REPO) {
     if (!shipped(file)) continue;
     const abs = path.join(cwd, file);
     if (!fs.existsSync(abs)) continue;
-    for (const s of stringsOf(file, fs.readFileSync(abs, "utf8"))) if (lines.has(s.line) && s.text.includes(EMDASH)) hits.push(`${file}:${s.line}`);
+    for (const s of stringsOf(file, fs.readFileSync(abs, "utf8"))) if (lines.has(s.line) && EMDASH.test(s.text)) hits.push(`${file}:${s.line}`);
   }
   return [...new Set(hits)];
 }
