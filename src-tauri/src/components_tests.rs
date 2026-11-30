@@ -226,3 +226,25 @@ fn the_managed_browser_carries_the_open_web_rule_of_the_last_manifest() {
     assert!(!managed_browser(&root, now).expect("installed").may_open_web, "expired: off the open web");
     let _ = std::fs::remove_dir_all(&root);
 }
+
+// L0 seam for L2-WP19 (#1282): components_status carries the toolchain install offer, devnet
+// (solc + foundry) and gate (the six gate tools), from citrate_components::offer::install_offer
+// over the same bundle, platform and key state the status reports. With the key slot empty both
+// are Unavailable and say why; the status never invents an offer.
+#[test]
+fn status_carries_the_devnet_and_gate_install_offers_from_the_components_crate() {
+    use citrate_components::offer::{install_offer, InstallOffer, DEVNET_TOOLS, GATE_TOOLS};
+    let st = components_status_sync(&tmp("offer"), 1_790_000_000).expect("status");
+    let bundle = Bundle::parse(BUNDLE_JSON).expect("bundle");
+    let platform = Platform::current();
+    assert_eq!(st.toolchain_offer.devnet, install_offer(&bundle, platform, st.key_configured, DEVNET_TOOLS));
+    assert_eq!(st.toolchain_offer.gate, install_offer(&bundle, platform, st.key_configured, GATE_TOOLS));
+    assert!(!st.key_configured);
+    match &st.toolchain_offer.devnet {
+        InstallOffer::Unavailable { reasons } => assert!(reasons.iter().any(|r| r.contains("component key")), "{reasons:?}"),
+        other => panic!("no offer may be made while the key slot is empty: {other:?}"),
+    }
+    let v = serde_json::to_value(&st).expect("json");
+    assert_eq!(v["toolchainOffer"]["devnet"]["state"], "unavailable");
+    assert_eq!(v["toolchainOffer"]["gate"]["state"], "unavailable");
+}
