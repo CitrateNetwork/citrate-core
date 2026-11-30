@@ -299,3 +299,39 @@ fn next_is_never_a_held_nonce_and_never_below_the_floor() {
         }
     }
 }
+
+#[test]
+fn node_reporting_the_last_nonce_is_refused_and_the_lock_is_released() {
+    // EIP-2681: no transaction can carry nonce 2^64 - 1. A node reporting it (or a hold set that
+    // reaches it) is refused, never looped on, and the lock is free for other signers after.
+    let a = NonceAllocator::in_memory(G1);
+    assert_eq!(a.lock().next(W, u64::MAX, 0), Err(NonceRefused::Exhausted));
+    assert_eq!(a.lock().next(W, 0, u64::MAX), Err(NonceRefused::Exhausted));
+    {
+        let mut h = a.lock();
+        h.reserve(W, u64::MAX - 1, SignPath::Member, "c1")
+            .expect("reserve");
+        assert_eq!(h.next(W, u64::MAX - 1, 0), Err(NonceRefused::Exhausted));
+        assert_eq!(
+            h.check_supplied(W, u64::MAX - 1, u64::MAX - 1, 0),
+            Err(NonceRefused::Exhausted)
+        );
+    }
+    // The same allocator still serves this and other wallets.
+    let mut h = a.lock();
+    assert_eq!(h.next(OTHER, 4, 4).map(|c| c.nonce), Ok(4));
+    assert_eq!(h.next(W, 3, 3).map(|c| c.nonce), Ok(3));
+}
+
+#[test]
+fn archived_hold_at_the_last_nonce_is_refused_not_wrapped() {
+    let t = Tmp::new("archive-max");
+    {
+        let a = NonceAllocator::open(t.file(), G1);
+        a.lock()
+            .reserve(W, u64::MAX - 1, SignPath::Member, "c1")
+            .expect("reserve");
+    }
+    let a = NonceAllocator::open(t.file(), G2);
+    assert_eq!(a.lock().next(W, 10, 10), Err(NonceRefused::Exhausted));
+}
