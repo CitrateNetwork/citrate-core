@@ -3,6 +3,7 @@
 // and a snapshot trimmed to named fields; every other session keeps today's prompt.
 import { describe, it, expect } from "vitest";
 import { AGENT_SYSTEM_PROMPT } from "./harness";
+import { flPromptLines } from "./flPrompt";
 import {
   COMPACT_CTX_MAX,
   COMPACT_SNAPSHOT_FIELDS,
@@ -63,6 +64,18 @@ describe("compact prompt (L1-WP17b)", () => {
     expect(block.some((l) => l.startsWith("You PROPOSE; the member DECIDES."))).toBe(true);
     for (const line of block) expect(compactSystemPrompt()).toContain(line);
     expect(compactSystemPrompt()).toContain("Signature Ceremony");
+  });
+
+  it("keeps the federated learning compliance lines word for word, including the lowering list the block refers to", () => {
+    const fl = flPromptLines();
+    const want = [/^Read what is live from tools/, /^Hermes drafts; the member signs\./, /Never claim differential privacy/, /^Say SALT, never a currency/, /^These change something with no card/];
+    for (const re of want) {
+      const line = fl.find((l) => re.test(l));
+      expect(line, String(re)).toBeDefined();
+      expect(compactSystemPrompt()).toContain(line as string);
+    }
+    expect(compactSystemPrompt()).toContain("fl_consent_withdraw");
+    expect(compactSystemPrompt()).toContain("never claim its result");
   });
 
   it("points the model to its tools for what the snapshot leaves out", () => {

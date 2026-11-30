@@ -14,6 +14,7 @@
 // `hermes_session_open` sends as `contextTokens`); the snapshot is `Store.snapshot()`.
 // =====================================================================
 import { AGENT_SYSTEM_PROMPT } from "./harness";
+import { flPromptLines } from "./flPrompt";
 import type { ServingWindow } from "../bridge/lanes/l1";
 
 /** Local windows of at most this many tokens get the compact prompt (the T0 plan and below). */
@@ -49,16 +50,27 @@ function keptLines(): string[] {
   return [lines[0], "", ...lines.slice(start, end)];
 }
 
+/** The compliance lines of the federated learning section, word for word (taken from it): what is
+ *  live and what to say when it is not, who signs, no privacy claims, SALT wording, and the writes
+ *  that only lower exposure (the human-in-control block refers to that list). */
+const FL_KEPT = [/^Read what is live from tools/, /^Hermes drafts; the member signs\./, /Never claim differential privacy/, /^Say SALT, never a currency/, /^These change something with no card/];
+
+function flKeptLines(): string[] {
+  const kept = flPromptLines().filter((l) => FL_KEPT.some((re) => re.test(l)));
+  return kept.length ? ["", "# Federated learning", ...kept] : [];
+}
+
 const TOOLS_SECTION = [
   "",
   "# Your tools",
   "This session runs on a small local model, so only a few tool schemas are offered at a time. If citrate__tool_search is offered, use it to find a tool you do not see, then call it on the next step. Read live values through tools (node_status, staking_status, memory_search) instead of guessing; the snapshot below holds only a few of them.",
+  "A declined command or action did not run: never claim its result. If a tool is not offered, or a service is not connected, say so.",
   "Speak plainly and briefly. Name what is ready now and what still needs a step.",
 ].join("\n");
 
 /** The compact system prompt (without the snapshot). */
 export function compactSystemPrompt(): string {
-  return keptLines().join("\n") + "\n" + TOOLS_SECTION;
+  return [...keptLines(), ...flKeptLines()].join("\n") + "\n" + TOOLS_SECTION;
 }
 
 /** The compact session prompt: the compact system prompt and the trimmed snapshot. */
