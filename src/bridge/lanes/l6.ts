@@ -23,7 +23,40 @@ export interface WebhookAdded {
   secretOnce: string;
 }
 
+/** L6-WP07/WP09: how far an MCP catalog or search row is vouched for (core `mcp_catalog::TrustBadge`). */
+export type TrustBadge = "verified_brand" | "curated" | "registry_unreviewed" | "member_added";
+
+/** One Marketplace MCP row (core `mcp_catalog::McpCatalogEntry`). */
+export interface McpCatalogEntry {
+  entryId: string;
+  name: string;
+  summary: string;
+  publisher: string;
+  trust: TrustBadge;
+  remoteUrl: string | null;
+  packages: { registryType: "npm" | "pypi" | "oci"; identifier: string; version: string }[];
+  /** `oauth`, `none`, or `unknown` when nothing reviewed says. */
+  auth: string;
+  /** `null` when it cannot be told (package rows, or the saved servers could not be read). */
+  installed: boolean | null;
+  reviewedAt: string | null;
+  sourceUrl: string;
+  registration: string;
+  writeToolsDefault: boolean;
+}
+
+/** What `mcp_registry_search` returns: one page of the official MCP Registry. */
+export interface RegistrySearchView {
+  entries: McpCatalogEntry[];
+  nextCursor: string | null;
+  source: "registry.modelcontextprotocol.io";
+}
+
 export interface McpCatalogDomain {
+  /** `mcp_registry_search`. Data source: the live official MCP Registry listing
+   *  (`registry.modelcontextprotocol.io/v0.1/servers`), badged against `mcp_catalog_list`. Lists
+   *  only; nothing is installed or run. Rejects with member copy when the registry is unreachable. */
+  registrySearch(q: string, cursor?: string): Promise<RegistrySearchView>;
   /** `webhooks_list`. Data source: `<app local data>/webhooks/endpoints.json` (docs/WEBHOOKS.md). */
   webhooksList(): Promise<WebhookView[]>;
   /** `webhook_add`: saves the endpoint and keeps a new signing secret in the OS keychain
