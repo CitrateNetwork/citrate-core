@@ -44,11 +44,23 @@ mod tests {
             PqSigningKey::generate(PqSigAlg::MlDsa65, &mut OsRng).expect("ML-DSA-65 keygen");
         let sig = sign_dual(&seed, &pq, b"feed entry", &mut OsRng).expect("dual sign");
         let ed_pk = ed25519_public_key(&seed);
-        verify_dual(DualPolicy::RequireBoth, b"feed entry", &sig, &ed_pk, Some(&pq_pk))
-            .expect("both halves verify");
+        verify_dual(
+            DualPolicy::RequireBoth,
+            b"feed entry",
+            &sig,
+            &ed_pk,
+            Some(&pq_pk),
+        )
+        .expect("both halves verify");
         assert!(
-            verify_dual(DualPolicy::RequireBoth, b"other entry", &sig, &ed_pk, Some(&pq_pk))
-                .is_err(),
+            verify_dual(
+                DualPolicy::RequireBoth,
+                b"other entry",
+                &sig,
+                &ed_pk,
+                Some(&pq_pk)
+            )
+            .is_err(),
             "a signature over another message is refused"
         );
     }
