@@ -26,8 +26,9 @@
 //! 32-byte pairing secret (`PairClaim::k`): it reaches the joiner only inside the link and the
 //! issuer re-derives it from the nonce, so it never crosses the connection. It is bound into the
 //! transcript; core's pin (citrate-pqc 247d563e) includes `LinkAuth::PairingSecret` (L9-WP16
-//! part 3, pqc#12), which puts it into the session key schedule once L7-WP12b switches to it. A v1 machine (JSON
-//! lines in the clear) is refused with "update Citrate Core", never served in the clear.
+//! part 3, pqc#12), which puts it into the session key schedule once L7-WP12b switches to it.
+//! A v1 machine (JSON lines in the clear) is refused with "update Citrate Core", never served in
+//! the clear.
 //!
 //! This covers the pairing channel only. Mesh links stay "Encrypted, not post-quantum" until the
 //! cluster daemon carries the PQ inner channel (L9-WP16 part 2) and reports it per peer.
