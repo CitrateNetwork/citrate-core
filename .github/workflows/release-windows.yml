@@ -76,7 +76,7 @@ env:
   # build record says so. Empty for any run whose bytes are pinned or distributed.
   REUSE_SIDECARS_RUN: ""
   # Bring-up only, the same way: smoke-test the installer an earlier run built (no bundle job).
-  REUSE_BUNDLE_RUN: ""
+  REUSE_BUNDLE_RUN: "46338533692"
 
 jobs:
   # Whether this run builds the sidecars or reuses an earlier run's (REUSE_SIDECARS_RUN; job-level
