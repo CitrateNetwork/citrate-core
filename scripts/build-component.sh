@@ -130,11 +130,11 @@ case "$KIND" in
     # their build-root paths leak into the binary (the node's halo2curves proc-macro deps). For the
     # host's own triple a reproducible build therefore runs without --target (same triple, output
     # in target/release); a cross build keeps --target. CITRATE_BUILD_HOST_TRIPLE overrides the
-    # host triple rustc reports (tests).
+    # host triple the pinned toolchain's rustc reports (tests).
     # (Decided after the reproducible environment below: only when no target-specific rustflags
     # from build.env are kept, since without --target they would reach the host artifacts too,
     # e.g. the Windows +crt-static on proc macros.)
-    HOST_TRIPLE="${CITRATE_BUILD_HOST_TRIPLE:-$(rustc -vV 2>/dev/null | awk '/^host:/{print $2}')}"
+    HOST_TRIPLE="${CITRATE_BUILD_HOST_TRIPLE:-$(RUSTUP_TOOLCHAIN="$TOOLCHAIN" rustc -vV 2>/dev/null | awk '/^host:/{print $2}')}"
     TDIR="$TARGET"
     ARGS=(build --release --locked -p "$PKG" --bin "$CARGO_BIN" --target "$TARGET")
     [ -n "$FEATURES" ] && ARGS+=(--features "${FEATURES// /,}")
