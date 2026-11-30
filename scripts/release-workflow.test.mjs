@@ -35,8 +35,14 @@ const SIGNING = /secrets\.(TAURI_SIGNING|APPLE_|KEYCHAIN|OP_SERVICE_ACCOUNT_TOKE
 const CHECKOUT_REF = "ref: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run != true && format('refs/tags/{0}', inputs.tag) || github.ref }}";
 
 describe("release.yml jobs", () => {
-  it("has exactly the macOS and Linux aarch64 build jobs and their acceptance jobs", () => {
-    expect(Object.keys(J).sort()).toEqual([...NAMES, ...ACCEPTANCE].sort());
+  it("has exactly the macOS and Linux aarch64 jobs", () => {
+    // The jobs that build (run on a runner); the acceptance jobs call a reusable workflow instead.
+    expect(Object.keys(J).filter((n) => /^ {4}runs-on: /m.test(J[n])).sort()).toEqual([...NAMES].sort());
+  });
+
+  it("every other job is an acceptance job that calls a reusable workflow", () => {
+    expect(Object.keys(J).filter((n) => !NAMES.includes(n)).sort()).toEqual([...ACCEPTANCE].sort());
+    for (const n of ACCEPTANCE) expect(J[n]).toMatch(/^ {4}uses: \.\/\.github\/workflows\/[a-z-]+\.yml\n/m);
   });
 
   for (const name of NAMES) {
