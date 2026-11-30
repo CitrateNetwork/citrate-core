@@ -20,6 +20,8 @@ import type { Store } from "../../store";
 import { storeInternals } from "../../storeInternals";
 import { readLiveClaim } from "./membership";
 import { classifyRefreshFailure, settleResume } from "../../session/resume";
+import { clearThreadsAtSignOut } from "../../slices/groups";
+import { pushItems } from "../../../notify/inboxSlice";
 
 /**
  * A3-03 — is an entitlement `expiresAt` claim in the past (or anomalous)?
@@ -280,6 +282,7 @@ export async function authLogin(store: Store): Promise<void> {
   const st = await bridge.auth.login();
   internals.applyAuthStatus(st);
   settleResume(store.state.signedIn);
+  if (store.state.signedIn) await showLinkEraseNotice(store);
   // The login result may carry only id_token claims (no email/wallet). Fold
   // the live /userinfo immediately so the real identity (email/wallet/tier)
   // is complete on the first render — never a persona fallback for a signed-in
@@ -290,6 +293,24 @@ export async function authLogin(store: Store): Promise<void> {
     /* honest no-op — the login-folded claim stands */
   }
   store.save();
+}
+
+/** L3-WP08b: when the last sign-out could not erase the group identity link files (Rust retried
+ *  once and logged it), say so now: a toast, and an inbox item that stays. Shown once (the read
+ *  takes the record). A failed read never blocks sign-in. */
+async function showLinkEraseNotice(store: Store): Promise<void> {
+  let notice: string | null = null;
+  try {
+    notice = await bridge.conversations.commsLinkEraseNotice();
+  } catch {
+    return;
+  }
+  if (!notice) return;
+  store.toast(notice);
+  const at = Date.now();
+  pushItems("node", [
+    { id: `node:link-erase-failed:${at}`, kind: "node", title: "Group identity links were not erased", detail: notice.slice(0, 180), at, route: "groups/chat", sourceId: "node", sticky: false, read: false },
+  ]);
 }
 
 /**
@@ -444,7 +465,18 @@ export async function authLogout(store: Store): Promise<void> {
   // core#584: a Billing checkout attempt still checking for a held grant opens nothing after sign-out.
   internals.billingAttempt++;
   if (store.state.billingChecking) store.setState({ billingChecking: false });
+  // L3-WP08b: the group thread held in memory goes first, so nothing held there is handed to link
+  // ingest once the session ends (Rust refuses link ingest while signed out as well).
+  clearThreadsAtSignOut();
   await bridge.auth.logout();
+  // L4-WP08c (review S4): the group identity links this device holds say which wallets were seen in
+  // the member's groups; they go with the session. Rust retries a failed erase once, logs it and
+  // leaves a notice for the next sign-in (showLinkEraseNotice); sign-out stands either way.
+  try {
+    await bridge.conversations.commsLinkErase();
+  } catch {
+    /* sign-out stands without it */
+  }
   store.setState({
     tier: "free",
     // Coherent free/no-membership state — matches the expired-claim path
