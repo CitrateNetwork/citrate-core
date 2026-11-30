@@ -1497,3 +1497,54 @@ fn a_lost_history_makes_a_migrated_legacy_section_uncertain_too() {
     assert_eq!(log.try_record_call(&h(2), A, 0, NonceSource::Fetched, None), Ok(false));
     assert_eq!(log.try_record_call(&h(3), A, 1, NonceSource::Fetched, None), Ok(false));
 }
+
+// ---- L2-WP06b slice 2 (L0-WP10w, PRIV-A SEAM ASK 4): may_have_sent, read only ----
+//
+// The nonce allocator's recover() releases a held nonce only when the record can prove its bytes
+// were never handed to eth_sendRawTransaction. Anything less than proof is "may have sent".
+
+#[test]
+fn may_have_sent_is_false_only_for_an_absent_hash_on_a_certain_record() {
+    let log = SubmittedTxLog::in_memory();
+    assert!(!log.may_have_sent(&h(1)), "never recorded and the history is certain");
+    assert!(log.record(&h(1)));
+    assert!(log.may_have_sent(&h(1)), "recorded before its broadcast");
+    let upper = format!("0x{}", "AB".repeat(32));
+    assert!(log.record(&upper));
+    assert!(log.may_have_sent(&upper.to_ascii_lowercase()), "hashes compare case-insensitively");
+    assert!(!log.may_have_sent(&h(2)));
+    assert_eq!(log.len(), 2, "the read records nothing");
+    assert!(log.record(&h(2)), "and h(2) is still a first submission after it");
+}
+
+#[test]
+fn may_have_sent_is_true_for_every_hash_on_an_uncertain_record() {
+    let t = Tmp::new("mhs-corrupt");
+    std::fs::write(t.file(), b"{not json").expect("write");
+    let log = SubmittedTxLog::open(t.file(), G);
+    assert!(log.is_uncertain());
+    assert!(log.may_have_sent(&h(1)));
+    assert_eq!(log.len(), 0);
+}
+
+#[test]
+fn may_have_sent_is_true_for_an_absent_hash_once_entries_were_evicted() {
+    let log = SubmittedTxLog::in_memory();
+    for n in 0..300u32 {
+        assert_eq!(log.try_record_for(&h(n), A, u64::from(n)), Ok(true));
+    }
+    assert!(!log.is_uncertain(), "a bounded eviction keeps the section certain for sends");
+    assert!(log.may_have_sent(&h(0)), "an evicted hash may have been sent");
+    assert!(log.may_have_sent(&h(10_000)), "with no sender and nonce, an absent hash cannot be proven new");
+}
+
+#[test]
+fn may_have_sent_is_true_for_bytes_sent_on_a_previous_network() {
+    let t = Tmp::new("mhs-previous");
+    let old = SubmittedTxLog::open(t.file(), G);
+    old.try_record_for(&h(1), A, 0).expect("record");
+    drop(old);
+    let new = SubmittedTxLog::open(t.file(), NEW);
+    assert!(new.may_have_sent(&h(1)), "the same chain id makes those bytes valid here too");
+    assert!(!new.may_have_sent(&h(2)));
+}
