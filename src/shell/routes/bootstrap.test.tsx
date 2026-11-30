@@ -9,7 +9,7 @@ import { act, createElement, isValidElement, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { BUILTIN_CANONICAL_ROUTES, BUILTIN_ROUTABLE, CANONICAL_ROUTES, ROUTABLE, resolveRoute } from "../places";
 import { PlaceView, surfaceFor } from "../PlaceView";
-import { registeredRoutes } from "./registry";
+import { LANES, registeredRoutes, registeredRoutesOf } from "./registry";
 import { store } from "../store";
 import { freshState } from "../state";
 import { SEAMS_BASE, checkSnapshot } from "../../../scripts/seams-snapshot.mjs";
@@ -70,7 +70,15 @@ afterEach(() => {
 
 describe("L0-WP08 lane bootstrap", () => {
   it("a_lane_route_loaded_by_the_bootstrap_leaves_the_seam_routes_fixtures_green", () => {
-    expect(registeredRoutes()).toEqual(["marketplace/mcp", "marketplace/wp08-hook-a", "marketplace/wp08-hook-b"]);
+    // Per lane (L0-WP08b): the replaced l6.tsx registers exactly these, and L0 pins only its own
+    // routes and the rules of the union. Every other lane pins its routes in its own test, so a
+    // lane's first route never fails this L0 suite.
+    expect(registeredRoutesOf("L6")).toEqual(["marketplace/mcp", "marketplace/wp08-hook-a", "marketplace/wp08-hook-b"]);
+    expect(registeredRoutesOf("L0")).toEqual([]);
+    // The union: every registered route once, grouped by lane in index.ts's lane order.
+    const union = registeredRoutes();
+    expect(new Set(union).size).toBe(union.length);
+    expect(union).toEqual(LANES.flatMap((lane) => registeredRoutesOf(lane)));
     expect(ROUTABLE).toContain("marketplace/mcp");
     expect(resolveRoute("#/marketplace/mcp")).toEqual({ route: "marketplace/mcp" });
     // The live tables are the built-in ones plus the registered routes, and nothing else.

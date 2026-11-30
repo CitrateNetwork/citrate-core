@@ -450,6 +450,22 @@ pub fn serve_one(proxy: &ModelProxy, req: &HttpReq, port: u16, out: &mut dyn Wri
             error_body(e)
         }
     };
+    // L1-WP11: a local route (an agent Core runs, to a local model server) is forwarded, keyless.
+    if let Some((bearer, model, source)) = presented.and_then(|b| match proxy.route_scope(b) {
+        Some((m, crate::model_proxy::RouteScope::LocalAgent(s))) => Some((b, m, s)),
+        _ => None,
+    }) {
+        let live = || proxy.route_scope(bearer).is_some();
+        return crate::lanes::l1::local_forward::serve(
+            proxy.dir(),
+            path,
+            &model,
+            &source,
+            &req.body,
+            &live,
+            out,
+        );
+    }
     let Some((token, route)) = presented.and_then(|b| proxy.route_for(b).map(|r| (b, r))) else {
         return write_json(out, 401, &shape(&ProxyError::Unauthorized));
     };
@@ -578,6 +594,8 @@ pub fn start(proxy: Arc<ModelProxy>) -> std::io::Result<u16> {
     let listener = TcpListener::bind(("127.0.0.1", 0))?;
     let port = listener.local_addr()?.port();
     proxy.set_port(port);
+    // Core's own port for as long as the process runs: never a local model endpoint (L1-WP11).
+    std::mem::forget(crate::lanes::l1::local_endpoints::register_core_port(port));
     let live = Arc::new(AtomicUsize::new(0));
     std::thread::Builder::new()
         .name("model-proxy".into())
