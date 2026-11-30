@@ -360,10 +360,15 @@ import json, sys
 r = json.load(open(sys.argv[1]))
 num = lambda x: isinstance(x, (int, float)) and not isinstance(x, bool) and x >= 0
 p = r["rss_mb_by_process"]
-assert r["version"] == "0.0.2" and r["runner"] == "self-test" and r["url"].startswith("https://"), r
+# The runner names the package kind too, so deb and AppImage records never share a baseline (R2).
+assert r["version"] == "0.0.2" and r["runner"] == "self-test/deb" and r["url"].startswith("https://"), r
 assert r["idle_secs"] == 3 and num(r["launch_to_sidecars_s"]) and r["launch_to_sidecars_s"] <= float(sys.argv[2]), r
 assert {"citrate-core", "citrate", "ipfs", "mem-mcp"} <= set(p) and all(num(v) and v > 0 for v in p.values()), p
-assert r["idle_rss_mb_app"] == p["citrate-core"], r
+# The app is its whole process tree minus the sidecars (for an AppImage the runtime's pid is not the
+# app; R2 @c4719c62), listed per process name; its total is the "citrate-core" entry.
+ap = r["app_processes"]
+assert ap and all(num(v) and v > 0 for v in ap.values()) and not ({"citrate", "ipfs", "mem-mcp"} & set(ap)), ap
+assert abs(r["idle_rss_mb_app"] - round(sum(ap.values()), 1)) < 0.05 and r["idle_rss_mb_app"] == p["citrate-core"], r
 print("perf record ok:", json.dumps(r))
 PY
       node-never) grep -q "citrate was never spawned" "$run/logs/summary.txt" 2>/dev/null || verdict=WRONG ;;
