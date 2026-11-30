@@ -50,4 +50,10 @@ export interface ConversationsDomain {
   /** L4-WP03. `groups_history_import_legacy`: move the plain localStorage history into the sealed
    *  store; resolves only after every written group reopened as written. */
   historyImportLegacy(json: string): Promise<ImportReport>;
+  /** L4-WP07b. Data source: `groups_set_name`, the comms-member-daemon's signed NameAssertion
+   *  (citrate-comms L4-WP05), applied by every member to its roster. An older daemon rejects with
+   *  NAMES_NEED_NEWER_DAEMON (groupNames.ts); the caller then sends the hidden control message. */
+  setName(group: string, name: string): Promise<void>;
+  /** L4-WP07b. `groups_set_nick`: set, or with null clear, a member's nickname (owner or admin). */
+  setNick(group: string, member: string, nick: string | null): Promise<void>;
 }

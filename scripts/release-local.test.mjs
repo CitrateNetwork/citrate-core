@@ -459,3 +459,77 @@ describe("release-local.sh latest.json step without --policy-min (bash 3.2, set 
     expect(src.slice(0, 2500)).toMatch(/bash 3\.2/);
   });
 });
+
+// L0-WP22 (E14.5): the feed's CDN step. doctl unauthorized used to stop the script at the CDN_ID
+// line (set -e + pipefail); now it verifies the origin copy and prints the plain-URL re-check.
+describe("release-local.sh --feed-check (the feed's CDN step, L0-WP22)", () => {
+  const HOST = "citrate-cdn.nyc3.digitaloceanspaces.com";
+  const KEY = "downloads/updater/latest.json";
+  const setup = (mode, { origin = "new", cdn = "old" } = {}) => {
+    const bin = path.join(dir, "bin");
+    fs.mkdirSync(bin, { recursive: true });
+    // A stand-in doctl for this test only: "unauthorized" fails every call; "authorized" answers the
+    // account check, lists one endpoint for HOST (or none) and records each flush.
+    fs.writeFileSync(path.join(bin, "doctl"), [
+      "#!/bin/bash",
+      `mode=${JSON.stringify(mode)}`,
+      '[ "$mode" = unauthorized ] && { echo "Error: unable to authenticate" >&2; exit 1; }',
+      'case "$1 $2 $3" in',
+      '  "account get "*) echo active ;;',
+      `  "compute cdn list") [ "$mode" = authorized ] && echo "cdn-1 ${HOST}"; echo "cdn-2 other.nyc3.digitaloceanspaces.com" ;;`,
+      `  "compute cdn flush") echo "$@" >> ${JSON.stringify(path.join(dir, "flushes"))} ;;`,
+      "  *) exit 2 ;;",
+      "esac",
+    ].join("\n") + "\n", { mode: 0o755 });
+    fs.writeFileSync(path.join(dir, "latest.json"), '{"version":"new"}\n');
+    fs.writeFileSync(path.join(dir, "origin.json"), origin === "new" ? '{"version":"new"}\n' : '{"version":"old"}\n');
+    fs.writeFileSync(path.join(dir, "cdn.json"), cdn === "new" ? '{"version":"new"}\n' : '{"version":"old"}\n');
+    const args = [script, "--feed-check", path.join(dir, "latest.json"), `file://${dir}/origin.json`, `file://${dir}/cdn.json`, HOST, KEY];
+    const r = spawnSync("bash", args, { encoding: "utf8", env: { ...process.env, PATH: `${bin}:${process.env.PATH}` } });
+    const flushes = fs.existsSync(path.join(dir, "flushes")) ? fs.readFileSync(path.join(dir, "flushes"), "utf8") : "";
+    return { code: r.status, out: r.stdout, err: r.stderr, flushes };
+  };
+
+  it("feed_step_survives_unauthorized_doctl: warns, checks the origin, prints the re-check, exits 0", () => {
+    const r = setup("unauthorized");
+    expect(r.code, r.err).toBe(0);
+    expect(r.out).toContain("CDN not flushed (doctl unauthorized)");
+    expect(r.out).toContain(`curl -sf file://${dir}/cdn.json | shasum -a 256`);
+    expect(r.out).toMatch(/[0-9a-f]{64}/);
+    expect(r.flushes).toBe("");
+  });
+
+  it("verifies_origin_when_not_flushed: refuses when the origin does not hold this latest.json", () => {
+    const r = setup("unauthorized", { origin: "old" });
+    expect(r.code).not.toBe(0);
+    expect(r.err).toContain(`the feed at file://${dir}/origin.json is not this latest.json`);
+  });
+
+  it("an authorized doctl with no endpoint for the bucket is not flushed either (warning, origin checked)", () => {
+    const r = setup("no-endpoint");
+    expect(r.code, r.err).toBe(0);
+    expect(r.out).toContain("CDN not flushed");
+    expect(r.flushes).toBe("");
+  });
+
+  it("an authorized doctl flushes exactly the feed key on the bucket's endpoint, then checks the CDN copy", () => {
+    const ok = setup("authorized", { cdn: "new" });
+    expect(ok.code, ok.err).toBe(0);
+    expect(ok.flushes.trim()).toBe(`compute cdn flush cdn-1 --files ${KEY}`);
+    fs.rmSync(path.join(dir, "flushes"));
+    const stale = setup("authorized", { cdn: "old" });
+    expect(stale.code).not.toBe(0);
+    expect(stale.err).toContain(`the feed at file://${dir}/cdn.json is not this latest.json`);
+  });
+
+  it("never_adds_a_query_string_to_the_feed_check (the CDN caches per URL; a cache-buster checks a different object)", () => {
+    const src = fs.readFileSync(script, "utf8");
+    expect(src).not.toMatch(/latest\.json\?/);
+    expect(setup("unauthorized").out).not.toMatch(/cdn\.json\?/);
+  });
+
+  it("the spaces preflight says up front when doctl is not authorized", () => {
+    const src = fs.readFileSync(script, "utf8");
+    expect(src).toMatch(/doctl account get >\/dev\/null 2>&1 \|\|\s*say "NOTICE: doctl is not authorized/);
+  });
+});
