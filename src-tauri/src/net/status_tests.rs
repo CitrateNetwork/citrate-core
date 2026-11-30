@@ -223,7 +223,8 @@ fn a_warp_address_on_the_primary_route_is_the_warp_link() {
         s.warp,
         WarpView {
             present: true,
-            ips: vec!["100.100.12.7".to_string()]
+            ips: vec!["100.100.12.7".to_string()],
+            client: None,
         }
     );
     assert!(s.note.contains("WARP"), "{}", s.note);
@@ -489,4 +490,38 @@ fn a_stopped_watch_reads_nothing() {
 fn the_watch_interval_bounds_cli_runs() {
     // The CLI fallback starts a process per reading; at most one every 15 s or slower.
     assert!(WATCH_INTERVAL >= std::time::Duration::from_secs(15));
+}
+
+// ---- L7-WP17 part c: the WARP client's own answer -------------------------------------------
+
+#[test]
+fn the_warp_client_is_asked_only_when_warp_is_up_or_chosen() {
+    use crate::fleet::net::warp_cli::WarpClient;
+    // Not on WARP and not chosen: warp-cli never runs.
+    let lan = build(reading(ts(TsState::NotInstalled, &[]), Some("192.168.1.20"), mesh_on()));
+    let s = with_warp_client(lan, || panic!("warp-cli ran on a machine that does not use WARP"));
+    assert_eq!(s.warp.client, None);
+    // A WARP address is up: asked.
+    let up = build(reading(ts(TsState::NotInstalled, &[]), Some("100.100.12.7"), mesh_on()));
+    assert!(up.warp.present);
+    assert_eq!(
+        with_warp_client(up, || WarpClient::Connected).warp.client,
+        Some(WarpClient::Connected)
+    );
+    // WARP chosen but not up: asked, so the member sees why (for example setup is not finished).
+    let mut chosen = reading(ts(TsState::NotInstalled, &[]), Some("192.168.1.20"), mesh_on());
+    chosen.choice = Some(LinkKind::Warp);
+    let s = with_warp_client(build(chosen), || WarpClient::NeedsSetup);
+    assert_eq!(s.warp.client, Some(WarpClient::NeedsSetup));
+}
+
+#[test]
+fn the_warp_clients_answer_is_on_the_wire_only_when_asked() {
+    use crate::fleet::net::warp_cli::WarpClient;
+    let lan = build(reading(ts(TsState::NotInstalled, &[]), Some("192.168.1.20"), mesh_on()));
+    let v = serde_json::to_value(&lan).unwrap();
+    assert!(v["warp"].get("client").is_none(), "{v}");
+    let up = build(reading(ts(TsState::NotInstalled, &[]), Some("100.100.12.7"), mesh_on()));
+    let v = serde_json::to_value(with_warp_client(up, || WarpClient::NotRunning)).unwrap();
+    assert_eq!(v["warp"]["client"], serde_json::json!("notRunning"));
 }
