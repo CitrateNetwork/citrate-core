@@ -54,10 +54,8 @@
 //! (WP03b) must cap the read itself at the same size.
 //!
 //! The HTTP read and the `fl_together_rounds` command come with the profile's operator address
-//! (WP02); this slice (WP03a) is the verifier they call. Until then nothing outside the tests
-//! calls it, hence the `dead_code` allowance below, which WP03b removes.
-
-#![cfg_attr(not(test), allow(dead_code))]
+//! (WP02); this slice (WP03a) is the verifier they call. The HTTP read and the
+//! `fl_together_rounds` command are in `lanes::l8::fl_together` (WP03b).
 
 use std::collections::BTreeSet;
 

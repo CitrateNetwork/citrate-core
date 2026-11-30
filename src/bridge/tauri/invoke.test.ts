@@ -19,6 +19,16 @@ describe("HUP-S0.2 invoke deadlines", () => {
     }
   });
 
+  it("media intake is never pre-empted, removing a blob keeps the backstop (L4 #1170 seam)", () => {
+    // media_intake_put hashes a picked file of any size (a file over the 512 MB copy limit is still
+    // hashed, then kept by reference), and media_intake_get returns a blob up to that limit: past
+    // 12 s the chip would read failed while Rust still seals it. Delete is one unlink.
+    for (const c of ["media_intake_put", "media_intake_get"]) {
+      expect(deadlineFor(c)).toBe(Infinity);
+    }
+    expect(deadlineFor("media_intake_delete")).toBe(INVOKE_TIMEOUT_MS);
+  });
+
   it("Hermes control calls outlive the Rust-side 30 s control bound", () => {
     for (const c of ["hermes_status", "hermes_run_skill", "hermes_resolve"]) {
       expect(deadlineFor(c)).toBeGreaterThan(30_000);
