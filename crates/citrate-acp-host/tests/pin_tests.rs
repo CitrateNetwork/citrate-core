@@ -67,7 +67,11 @@ fn protocol_version_is_stable_v1() {
 /// `---` lines).
 fn frontmatter(doc: &str) -> Vec<(String, String)> {
     let mut lines = doc.lines();
-    assert_eq!(lines.next(), Some("---"), "docs/ACP_HOST.md starts with frontmatter");
+    assert_eq!(
+        lines.next(),
+        Some("---"),
+        "docs/ACP_HOST.md starts with frontmatter"
+    );
     lines
         .take_while(|l| *l != "---")
         .filter_map(|l| l.split_once(':'))
@@ -99,7 +103,11 @@ fn acp_schema_version_is_recorded() {
                 .find_map(|l| l.strip_prefix("version = \"")?.strip_suffix('"'))
         })
         .collect();
-    assert_eq!(schema, vec![get("acp_schema").as_str()], "one schema crate, the recorded one");
+    assert_eq!(
+        schema,
+        vec![get("acp_schema").as_str()],
+        "one schema crate, the recorded one"
+    );
     assert_eq!(
         get("acp_protocol"),
         citrate_acp_host::pin::protocol_version().to_string()
