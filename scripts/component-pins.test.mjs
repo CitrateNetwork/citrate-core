@@ -145,8 +145,8 @@ describe("component-pins check", () => {
 
   it("refuses an artifact whose runtime-deps asset has no pin", () => {
     const r = fixture();
-    edit(r, "src-tauri/runtime-deps.sha256", "  hermes-aarch64-apple-darwin-aa12b10ee996", "  hermes-aarch64-apple-darwin-renamed");
-    expect(errorsOf(r)).toMatch(/runtime-deps asset hermes-aarch64-apple-darwin-aa12b10ee996 is pinned 0 times/);
+    edit(r, "src-tauri/runtime-deps.sha256", "  cluster-daemon-aarch64-apple-darwin-755cf2172260", "  cluster-daemon-aarch64-apple-darwin-renamed");
+    expect(errorsOf(r)).toMatch(/runtime-deps asset cluster-daemon-aarch64-apple-darwin-755cf2172260 is pinned 0 times/);
   });
 
   it("refuses an asset pinned twice (ambiguous)", () => {
@@ -193,8 +193,8 @@ describe("component-pins check", () => {
 
   it("refuses release.yml that does not stage a pinned sidecar", () => {
     const r = fixture();
-    edit(r, ".github/workflows/release.yml", "              hermes-aarch64-apple-darwin-aa12b10ee996\n", "");
-    expect(errorsOf(r)).toMatch(/release.yml does not stage 'hermes-sidecar'/);
+    edit(r, ".github/workflows/release.yml", "              cluster-daemon-aarch64-apple-darwin-755cf2172260\n", "");
+    expect(errorsOf(r)).toMatch(/release.yml does not stage 'cluster-daemon'/);
   });
 
   it("refuses release.yml that stages an asset the manifest does not name", () => {

@@ -85,7 +85,7 @@ pub(crate) fn secret_account(id: &str) -> String {
     format!("{SECRET_ACCOUNT_PREFIX}{id}")
 }
 
-fn random_hex(bytes: usize) -> String {
+pub(crate) fn random_hex(bytes: usize) -> String {
     use rand::RngCore;
     let mut b = Zeroizing::new(vec![0u8; bytes]);
     rand::rngs::OsRng.fill_bytes(&mut b);
@@ -153,6 +153,15 @@ fn v6_problem(ip: Ipv6Addr) -> Option<&'static str> {
         Some(MULTICAST)
     } else {
         None
+    }
+}
+
+/// Why an address cannot receive a webhook (L6-WP17b checks every resolved address with it), if
+/// it cannot. The same rules as a literal address in a saved URL.
+pub(crate) fn ip_problem(ip: std::net::IpAddr) -> Option<&'static str> {
+    match ip {
+        std::net::IpAddr::V4(v) => v4_problem(v),
+        std::net::IpAddr::V6(v) => v6_problem(v),
     }
 }
 

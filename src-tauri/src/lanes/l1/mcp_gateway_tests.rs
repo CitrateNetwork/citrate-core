@@ -995,3 +995,17 @@ fn one_session_cannot_take_every_connection() {
     }
     assert!(!listed(&gw, a.expose()).is_empty(), "its slots came back");
 }
+
+// L1-WP11 part 2 (#1099 review): the gateway's port is Core's own, so it is never a local endpoint.
+#[test]
+fn the_gateway_registers_its_port_as_cores_own_while_it_runs() {
+    use crate::lanes::l1::local_endpoints::{check_local_host, core_ports};
+    let (gw, _) = gateway();
+    let server = start(gw).expect("start");
+    let port = server.addr.port();
+    assert!(core_ports().contains(&port));
+    let e = check_local_host(&format!("http://127.0.0.1:{port}/mcp")).unwrap_err();
+    assert!(e.contains("Core's own"), "{e}");
+    server.stop();
+    assert!(!core_ports().contains(&port), "released at stop");
+}
