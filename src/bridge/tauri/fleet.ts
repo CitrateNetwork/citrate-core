@@ -36,6 +36,11 @@ export interface FleetDevice {
   deviceLink?: PairedLink;
   /** Six digits both machines show for this pairing (absent for older entries). */
   code?: string | null;
+  /**
+   * L7-WP05: the other machine's device address (40 lowercase hex, no 0x), present only when its
+   * DeviceLink verified and was stored under this member (`deviceLink === "added"`).
+   */
+  deviceAddress?: string;
 }
 
 export interface FleetAdvert {

@@ -51,13 +51,7 @@ fn no_harness_gets_full_access_outside_core_sandbox() {
         "GOOSE_MODE=auto",
         "approval_policy=never",
     ];
-    let mut all = RELEASE.to_vec();
-    all.extend([
-        Harness::GrokBuild,
-        Harness::MuseCode,
-        Harness::Other("x".into()),
-    ]);
-    for h in &all {
+    for h in &RELEASE {
         for l in LEVELS {
             let p = launch_policy(h, l, false).expect("launchable");
             let t = text(&p);
@@ -85,23 +79,33 @@ fn no_harness_gets_full_access_outside_core_sandbox() {
 
 #[test]
 fn unverified_harness_is_capped_at_hic1() {
-    for h in [
-        Harness::GrokBuild,
-        Harness::MuseCode,
-        Harness::Other("x".into()),
-    ] {
-        for l in [HicLevel::Envelope, HicLevel::Sandboxed] {
-            let p = launch_policy(&h, l, true).expect("launchable");
-            assert_eq!(p.level, HicLevel::ApproveEach, "{h:?} {l:?}");
-            assert!(!p.verified);
-        }
-    }
     for h in RELEASE {
         for l in LEVELS {
             let c = cell(&h, l).expect("cell");
             let p = launch_policy(&h, l, true).expect("launchable");
             if !c.verified {
                 assert!(at_most_hic1(p.level), "{h:?} {l:?} -> {:?}", p.level);
+            }
+        }
+    }
+}
+
+/// A harness with no cells (Grok Build, Muse Code, any other) would run in its own default mode,
+/// which may act without asking: Core does not launch it at any level, HIC-0 included (#1150
+/// review: falling back to HIC-1 widened HIC-0).
+#[test]
+fn a_harness_outside_the_table_is_never_launched() {
+    for h in [
+        Harness::GrokBuild,
+        Harness::MuseCode,
+        Harness::Other("x".into()),
+    ] {
+        for l in LEVELS {
+            for in_sandbox in [false, true] {
+                assert!(
+                    launch_policy(&h, l, in_sandbox).is_err(),
+                    "{h:?} at {l:?} (sandbox {in_sandbox}) was launched"
+                );
             }
         }
     }

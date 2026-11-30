@@ -11,7 +11,7 @@
 //! - `on_exit` after the existing sidecar teardown, on `ExitRequested` and again on `Exit`, so
 //!   it must be safe to run twice.
 //!
-//! Each is a registration point and does nothing until L6 adds work here (Rule 1).
+//! Each is a registration point; `setup` starts webhook delivery when its flag is on (L6-WP17b).
 
 use tauri::{App, AppHandle, Builder, Runtime};
 
@@ -21,7 +21,10 @@ pub(crate) fn plugins<R: Runtime>(builder: Builder<R>) -> Builder<R> {
 }
 
 /// L6's start-up step. An error aborts start-up; `lanes::setup_all` names this lane in it.
-pub(crate) fn setup<R: Runtime>(_app: &App<R>) -> Result<(), Box<dyn std::error::Error>> {
+pub(crate) fn setup<R: Runtime>(app: &App<R>) -> Result<(), Box<dyn std::error::Error>> {
+    // L6-WP17b: automatic webhook delivery of node and cluster alerts; does nothing while the
+    // WEBHOOKS flag is off.
+    super::webhooks::events::start(app.handle());
     Ok(())
 }
 

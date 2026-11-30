@@ -111,7 +111,7 @@ describe("setup celebration", () => {
     const { SetupModal } = await import("./SetupModal");
     const { freshState } = await import("../shell/state");
     harness.mount(React.createElement(SetupModal, { s: freshState("p1"), highControl: false, go: () => {}, onClose: () => {} }));
-    const ok = document.querySelector<HTMLButtonElement>('button[aria-label="Close: Sync your node is done"]');
+    const ok = document.querySelector<HTMLButtonElement>('button[aria-label="OK, close: Sync your node is done"]');
     ok?.focus();
     React.act(() => ok?.click());
     expect(stamp()).toBeNull();
