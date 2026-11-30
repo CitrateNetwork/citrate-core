@@ -239,14 +239,24 @@ fn a_new_run_replaces_the_whole_pair_never_one_half() {
     let sha = "cd".repeat(32);
     let first = save(&store, &sha, &run(&unstamped(), &unstamped())).unwrap();
     // A stray file from an older run (or an interrupted write) in the eval folder.
-    std::fs::write(PathBuf::from(&first.dir).join("tools-candidate.json.part"), b"{").unwrap();
+    std::fs::write(
+        PathBuf::from(&first.dir).join("tools-candidate.json.part"),
+        b"{",
+    )
+    .unwrap();
     let before = std::fs::read_to_string(&first.base_tools_path).unwrap();
 
     let second = save(&store, &sha, &run(&unstamped(), &unstamped())).unwrap();
     assert_eq!(first.dir, second.dir);
     // Exactly the new pair: the stray file went with the old folder.
-    assert_eq!(names(std::path::Path::new(&second.dir)), ["tools-base.json", "tools-candidate.json"]);
-    assert_eq!(std::fs::read_to_string(&second.base_tools_path).unwrap(), before);
+    assert_eq!(
+        names(std::path::Path::new(&second.dir)),
+        ["tools-base.json", "tools-candidate.json"]
+    );
+    assert_eq!(
+        std::fs::read_to_string(&second.base_tools_path).unwrap(),
+        before
+    );
     // Nothing staged or set aside is left in the store.
     assert_eq!(names(&store), [format!("{sha}.eval")]);
 }

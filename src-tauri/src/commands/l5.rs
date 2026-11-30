@@ -27,6 +27,10 @@ macro_rules! v60_commands_l5 {
             lanes::l5::model_companion::model_companion_download,
             // L5-WP16a: a finished in-app eval run's scorecards, checked and put beside the adapter.
             lanes::l5::lora_eval::lora_eval_save,
+            // L5-WP16b part 2: the eval-only llama-server (begin, one completion, end or cancel).
+            lanes::l5::lora_eval_serve::lora_eval_begin,
+            lanes::l5::lora_eval_serve::lora_eval_complete,
+            lanes::l5::lora_eval_serve::lora_eval_end,
             model_registry::models_registry_list,
             model_register::models_registry_register,
             model_delete::model_delete_states,

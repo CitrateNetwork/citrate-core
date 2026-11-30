@@ -31,7 +31,10 @@ fn every_request_sets_the_adapter_scale_explicitly() {
     // No tools: the field is left out, as the chat path does.
     let none = completion_body(&msgs, &json!([]), EvalSide::Base).expect("no tools");
     assert!(none.get("tools").is_none());
-    assert!(completion_body(&json!([]), &tools, EvalSide::Base).is_err(), "no messages");
+    assert!(
+        completion_body(&json!([]), &tools, EvalSide::Base).is_err(),
+        "no messages"
+    );
     assert!(completion_body(&json!({}), &tools, EvalSide::Base).is_err());
     assert!(completion_body(&msgs, &json!("x"), EvalSide::Base).is_err());
 }
@@ -43,8 +46,12 @@ fn the_assistant_message_is_read_from_the_first_choice() {
     let m = assistant_message(&reply).expect("message");
     assert_eq!(m["role"], json!("assistant"));
     assert_eq!(m["content"], json!("ok"));
-    assert_eq!(m["tool_calls"][0]["function"]["name"], json!("wallet_balance"));
-    let plain = assistant_message(&json!({"choices": [{"message": {"content": null}}]})).expect("plain");
+    assert_eq!(
+        m["tool_calls"][0]["function"]["name"],
+        json!("wallet_balance")
+    );
+    let plain =
+        assistant_message(&json!({"choices": [{"message": {"content": null}}]})).expect("plain");
     assert_eq!(plain["content"], json!(""));
     assert!(plain.get("tool_calls").is_none());
     assert!(assistant_message(&json!({"choices": []})).is_err());
@@ -57,13 +64,29 @@ fn both_servers_must_fit_or_chat_pauses() {
     // Chat not running: nothing to pause.
     assert_eq!(placement(false, None, None, 1), Placement::Beside);
     // Room for both servers and the adapter.
-    assert_eq!(placement(true, Some(9_000_000_000), one, 50_000_000), Placement::Beside);
+    assert_eq!(
+        placement(true, Some(9_000_000_000), one, 50_000_000),
+        Placement::Beside
+    );
     // Not enough room, or unknown: never over-commit, pause chat for the run.
-    assert_eq!(placement(true, Some(8_000_000_000), one, 50_000_000), Placement::PauseChat);
+    assert_eq!(
+        placement(true, Some(8_000_000_000), one, 50_000_000),
+        Placement::PauseChat
+    );
     assert_eq!(placement(true, None, one, 1), Placement::PauseChat);
-    assert_eq!(placement(true, Some(u64::MAX), None, 1), Placement::PauseChat);
-    assert_eq!(placement(true, Some(u64::MAX), Some(u64::MAX), u64::MAX), Placement::PauseChat, "no overflow");
-    assert!(Placement::PauseChat.note().expect("note").contains("chat pauses while the adapter is tested"));
+    assert_eq!(
+        placement(true, Some(u64::MAX), None, 1),
+        Placement::PauseChat
+    );
+    assert_eq!(
+        placement(true, Some(u64::MAX), Some(u64::MAX), u64::MAX),
+        Placement::PauseChat,
+        "no overflow"
+    );
+    assert!(Placement::PauseChat
+        .note()
+        .expect("note")
+        .contains("chat pauses while the adapter is tested"));
     assert!(Placement::Beside.note().is_none());
 }
 

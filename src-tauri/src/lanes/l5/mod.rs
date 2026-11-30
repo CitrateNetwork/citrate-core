@@ -36,3 +36,7 @@ mod model_companion_tests;
 pub(crate) mod lora_eval;
 #[cfg(test)]
 mod lora_eval_tests;
+// L5-WP16b part 2: the eval-only llama-server and its completion command.
+pub(crate) mod lora_eval_serve;
+#[cfg(test)]
+mod lora_eval_serve_tests;

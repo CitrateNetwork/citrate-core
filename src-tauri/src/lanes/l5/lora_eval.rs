@@ -191,32 +191,55 @@ pub fn eval_dir(store: &Path, sha: &str) -> PathBuf {
     store.join(format!("{}.eval", sha.trim().to_ascii_lowercase()))
 }
 
-fn write_atomic(path: &Path, body: &str) -> Result<(), String> {
-    let tmp = path.with_extension("json.part");
-    std::fs::write(&tmp, body).map_err(|e| format!("cannot write {} ({e})", tmp.display()))?;
-    std::fs::rename(&tmp, path).map_err(|e| {
-        let _ = std::fs::remove_file(&tmp);
-        format!("cannot write {} ({e})", path.display())
-    })
-}
-
-/// Check the run ([`prepare`]) and write both scorecards under [`eval_dir`]. A refused run
-/// writes nothing.
+/// Check the run ([`prepare`]) and write both scorecards under [`eval_dir`], as ONE step: both
+/// files are written into a fresh folder beside it, which then replaces the old folder by rename.
+/// The gate can find no pair or a whole pair, never a base from one run beside a candidate from
+/// another (R1, #1446). A refused run writes nothing and keeps the previous pair.
 pub fn save(store: &Path, adapter_sha256: &str, run: &EvalRun) -> Result<EvalFiles, String> {
     let (base, cand) = prepare(adapter_sha256, run)?;
     let sha = adapter_sha256.trim().to_ascii_lowercase();
     let dir = eval_dir(store, &sha);
-    std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {} ({e})", dir.display()))?;
-    let base_path = dir.join(BASE_FILE);
-    let cand_path = dir.join(CANDIDATE_FILE);
-    write_atomic(&base_path, &base)?;
-    write_atomic(&cand_path, &cand)?;
+    std::fs::create_dir_all(store)
+        .map_err(|e| format!("cannot create {} ({e})", store.display()))?;
+    let tag = || format!("{:016x}", rand::random::<u64>());
+    let stage = store.join(format!("{sha}.eval.part-{}", tag()));
+    let write_stage = || -> Result<(), String> {
+        std::fs::create_dir(&stage)
+            .map_err(|e| format!("cannot create {} ({e})", stage.display()))?;
+        for (name, body) in [(BASE_FILE, &base), (CANDIDATE_FILE, &cand)] {
+            let p = stage.join(name);
+            std::fs::write(&p, body).map_err(|e| format!("cannot write {} ({e})", p.display()))?;
+        }
+        Ok(())
+    };
+    if let Err(e) = write_stage() {
+        let _ = std::fs::remove_dir_all(&stage);
+        return Err(e);
+    }
+    let old = store.join(format!("{sha}.eval.old-{}", tag()));
+    let had_old = dir.exists();
+    if had_old {
+        if let Err(e) = std::fs::rename(&dir, &old) {
+            let _ = std::fs::remove_dir_all(&stage);
+            return Err(format!("cannot replace {} ({e})", dir.display()));
+        }
+    }
+    if let Err(e) = std::fs::rename(&stage, &dir) {
+        if had_old {
+            let _ = std::fs::rename(&old, &dir);
+        }
+        let _ = std::fs::remove_dir_all(&stage);
+        return Err(format!("cannot write {} ({e})", dir.display()));
+    }
+    if had_old {
+        let _ = std::fs::remove_dir_all(&old);
+    }
     let s = |p: &Path| p.to_string_lossy().to_string();
     Ok(EvalFiles {
         adapter_sha256: sha,
         dir: s(&dir),
-        base_tools_path: s(&base_path),
-        candidate_tools_path: s(&cand_path),
+        base_tools_path: s(&dir.join(BASE_FILE)),
+        candidate_tools_path: s(&dir.join(CANDIDATE_FILE)),
     })
 }
 
