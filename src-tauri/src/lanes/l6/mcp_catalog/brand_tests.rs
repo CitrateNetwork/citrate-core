@@ -218,6 +218,7 @@ fn ids_do_not_collide_with_reserved_names() {
             env: Vec::new(),
             allow_write_tools: false,
             previous_name: None,
+            auth: None,
         };
         let res = crate::mcp_servers::validate_input(&input);
         assert!(res.is_ok(), "{}: {:?}", s.id, res.err());
@@ -233,6 +234,7 @@ fn ids_do_not_collide_with_reserved_names() {
         env: Vec::new(),
         allow_write_tools: false,
         previous_name: None,
+        auth: None,
     };
     assert!(crate::mcp_servers::validate_input(&reserved).is_err());
 }
@@ -308,6 +310,7 @@ fn cloudflare_entries_validate_against_catalog_schema() {
             env: Vec::new(),
             allow_write_tools: false,
             previous_name: None,
+            auth: None,
         };
         let res = crate::mcp_servers::validate_input(&input);
         assert!(res.is_ok(), "{}: {:?}", s.id, res.err());

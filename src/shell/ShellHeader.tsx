@@ -8,15 +8,17 @@
 // high-control-only cards count. The account menu (L3-WP10: name, email, the high-control toggle,
 // Log out) is always there; the pill shows once a card is registered.
 //
-// The sync chip (./ShellHeaderSyncChip.tsx) shows the sidebar's node line. Later parts of L3-WP11
-// add their slots here as their sources merge: the places and the gear (L3-WP09), the inbox bell
-// (L3-WP15) and the HIC pill.
+// The sync chip (./ShellHeaderSyncChip.tsx) shows the sidebar's node line. The inbox bell
+// (src/notify/InboxBell.tsx, L3-WP15b) counts unread and waiting items from the registered inbox
+// sources and opens the inbox panel; mounting it starts those sources once. Later parts of L3-WP11
+// add their slots here as their sources merge: the places and the gear (L3-WP09) and the HIC pill.
 // =====================================================================
 import { useCallback } from "react";
 import type { AppState } from "./state";
 import { useHighControl } from "./highControl";
 import { AccountMenu, type AccountMenuStore } from "./AccountMenu";
 import { SyncChip } from "./ShellHeaderSyncChip";
+import { InboxBell } from "../notify/InboxBell";
 import { SetupPill } from "../setup/SetupPill";
 import { useSetupView } from "../setup/view";
 
@@ -35,6 +37,7 @@ export function ShellHeader({ store, s }: ShellHeaderProps) {
       style={{ display: "flex", alignItems: "center", justifyContent: "flex-end", gap: 8, padding: "6px 26px", borderBottom: "1px solid var(--line-1)", flexShrink: 0 }}
     >
       <SyncChip s={s} go={go} />
+      <InboxBell go={go} />
       {view.count.total > 0 && <SetupPill s={s} highControl={highControl} go={go} />}
       <AccountMenu store={store} s={s} />
     </header>
