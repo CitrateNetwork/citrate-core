@@ -28,6 +28,11 @@ describe("acp-fuzz workflow (L0 seam R2 for L1-WP23)", () => {
     expect(w).toMatch(/SECS=600/);
     expect(w).toMatch(/SECS=7200/);
     expect(w).toContain("cargo-fuzz --version 0.12.0 --locked");
+    // cargo-fuzz 0.12.0's locked rustix 0.36.5 does not build on a recent nightly (its rustc_attrs
+    // probe), so the tool is built with the pinned stable that ci.yml uses; only the fuzz run is nightly.
+    expect(w).toContain('cargo "+$STABLE" install cargo-fuzz --version 0.12.0 --locked');
+    expect(w).toMatch(/STABLE: "1\.[0-9]+\.[0-9]+"/);
+    expect(w).not.toMatch(/cargo "\+\$NIGHTLY" install/);
     // review nb (#1349): the fuzz build uses exactly the committed fuzz Cargo.lock
     expect(w.indexOf('fetch --locked')).toBeGreaterThan(0);
     expect(w.indexOf('fetch --locked')).toBeLessThan(w.indexOf('fuzz run "$TARGET"'));
