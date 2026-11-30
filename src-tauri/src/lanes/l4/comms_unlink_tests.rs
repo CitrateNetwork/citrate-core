@@ -1,0 +1,139 @@
+//! 0.6.0 L4-WP08d: the signed unlink (owner picked wording B, OQ-1 on the private packet).
+//! Red first: written before the unlink code in `comms_link.rs`.
+use super::tests::{key, sign, tmp_dir as tmp, vault};
+use super::*;
+
+const NOW: u64 = 1_796_000_000_000;
+
+fn payload(wallet_seed: u8, comms: &str, at: u64, unlink: bool) -> CommsLinkPayload {
+    let (sk, wallet) = key(wallet_seed);
+    let nonce = format!("{at}.{}", "cd".repeat(16));
+    let stmt = if unlink {
+        unlink_statement(&wallet, comms, CHAIN_ID, &nonce)
+    } else {
+        link_statement(&wallet, comms, CHAIN_ID, &nonce)
+    };
+    CommsLinkPayload {
+        wallet: format!("0x{wallet}"),
+        comms: format!("0x{comms}"),
+        chain_id: CHAIN_ID,
+        nonce,
+        issued_at_ms: at,
+        signature: sign(&sk, &stmt),
+    }
+}
+#[test]
+fn the_unlink_statement_is_the_owner_approved_text() {
+    let (_, w) = key(1);
+    let (_, c) = key(2);
+    let s = unlink_statement(&w, &c, CHAIN_ID, "1.ab");
+    assert_eq!(
+        s,
+        format!(
+            "Citrate group identity unlink\nWallet: 0x{w}\nGroup identity: 0x{c}\nChain: 40204\nNonce: 1.ab\n\nSigning ends the link between this wallet and this group identity. Your groups remove it and stop showing your verified handles for it. It moves nothing and is shared only with your groups."
+        )
+    );
+}
+
+#[test]
+fn link_and_unlink_differ_in_their_first_line_and_never_cross_verify() {
+    let (_, w) = key(1);
+    let (_, c) = key(2);
+    let link = link_statement(&w, &c, CHAIN_ID, "1.ab");
+    let unlink = unlink_statement(&w, &c, CHAIN_ID, "1.ab");
+    assert_eq!(link.lines().next(), Some("Citrate group identity link"));
+    assert_eq!(unlink.lines().next(), Some("Citrate group identity unlink"));
+    assert_eq!(link.lines().skip(1).take(4).collect::<Vec<_>>(), unlink.lines().skip(1).take(4).collect::<Vec<_>>());
+
+    let (_, comms) = key(2);
+    let store = LinkStore::new(tmp("cross"));
+    let as_link = payload(1, &comms, NOW, false);
+    let as_unlink = payload(1, &comms, NOW + 1, true);
+    // A link signature is refused as an unlink, and an unlink signature as a link.
+    assert_eq!(store.ingest_unlink(&comms, &as_link, NOW), Ok(false));
+    assert_eq!(store.ingest(&comms, &as_unlink, NOW + 1), Ok(false));
+    assert_eq!(store.wallet_for(&comms), None);
+}
+
+#[test]
+fn a_verified_unlink_removes_the_link_and_refuses_older_links() {
+    let (_, comms) = key(2);
+    let store = LinkStore::new(tmp("remove"));
+    let link = payload(1, &comms, NOW, false);
+    assert_eq!(store.ingest(&comms, &link, NOW), Ok(true));
+    let (_, wallet) = key(1);
+    assert_eq!(store.wallet_for(&comms).as_deref(), Some(wallet.as_str()));
+
+    let unlink = payload(1, &comms, NOW + 10, true);
+    assert_eq!(store.ingest_unlink(&comms, &unlink, NOW + 10), Ok(true));
+    assert_eq!(store.wallet_for(&comms), None, "the link is removed");
+    // The same link again, or any link issued at or before the unlink, is refused.
+    assert_eq!(store.ingest(&comms, &link, NOW + 11), Ok(false));
+    assert_eq!(store.ingest(&comms, &payload(1, &comms, NOW + 10, false), NOW + 11), Ok(false));
+    // A newer link (a deliberate re-link) is accepted again.
+    assert_eq!(store.ingest(&comms, &payload(1, &comms, NOW + 20, false), NOW + 20), Ok(true));
+    assert!(store.wallet_for(&comms).is_some());
+}
+
+#[test]
+fn an_unlink_older_than_the_held_link_changes_nothing() {
+    let (_, comms) = key(2);
+    let store = LinkStore::new(tmp("older"));
+    assert_eq!(store.ingest(&comms, &payload(1, &comms, NOW + 50, false), NOW + 50), Ok(true));
+    assert_eq!(store.ingest_unlink(&comms, &payload(1, &comms, NOW, true), NOW + 51), Ok(true));
+    assert!(store.wallet_for(&comms).is_some(), "the newer link stands");
+}
+
+#[test]
+fn an_unlink_must_come_from_its_group_identity_and_recover_its_wallet() {
+    let (_, comms) = key(2);
+    let (_, other) = key(3);
+    let store = LinkStore::new(tmp("checks"));
+    assert_eq!(store.ingest(&comms, &payload(1, &comms, NOW, false), NOW), Ok(true));
+    let unlink = payload(1, &comms, NOW + 10, true);
+    assert_eq!(store.ingest_unlink(&other, &unlink, NOW + 10), Ok(false), "sender must be the group identity");
+    let mut forged = unlink.clone();
+    forged.wallet = format!("0x{}", key(4).1);
+    assert_eq!(store.ingest_unlink(&comms, &forged, NOW + 10), Ok(false), "signature must recover the wallet");
+    let mut far = payload(1, &comms, NOW + FUTURE_BOUND_MS + 60_000, true);
+    far.chain_id = CHAIN_ID;
+    assert_eq!(store.ingest_unlink(&comms, &far, NOW), Ok(false), "future bound");
+    assert!(store.wallet_for(&comms).is_some(), "nothing changed");
+}
+
+#[test]
+fn the_member_signs_an_unlink_through_the_ceremony_and_stops_sharing_the_link() {
+    let (v, _d) = vault();
+    let ceremony = crate::ceremony::SignatureCeremony::new();
+    let pending = PendingLinks::default();
+    let store = LinkStore::new(tmp("own"));
+    let (_, comms) = key(2);
+    let wallet = crate::wallet::address(&v).unwrap().address;
+    let view = request_link(&ceremony, &pending, &wallet, &comms, NOW).unwrap();
+    approve_link(&ceremony, &v, &pending, &store, &view.id, false).unwrap();
+
+    let uv = request_unlink(&ceremony, &pending, &wallet, &comms, NOW + 5).unwrap();
+    let shown = pending.statement(&uv.id).unwrap();
+    assert!(shown.starts_with("Citrate group identity unlink\n"), "the UI shows the unlink text in full");
+    approve_unlink(&ceremony, &v, &pending, &store, &uv.id, false).unwrap();
+
+    let canon = canonical_address(&wallet).unwrap();
+    assert_eq!(store.export(&canon, &comms), Ok(None), "the link is no longer shared");
+    let u = store.export_unlink(&canon, &comms).unwrap().expect("the unlink is shared instead");
+    // A peer that held the link drops it on the unlink.
+    let peer = LinkStore::new(tmp("peer"));
+    assert_eq!(store.own_unlink().unwrap(), Some(u.clone()));
+    assert_eq!(peer.ingest_unlink(&comms, &u, NOW + 6), Ok(true));
+    // A link approval id is not an unlink approval id, and the reverse.
+    assert!(approve_unlink(&ceremony, &v, &pending, &store, &view.id, false).is_err());
+}
+
+#[test]
+fn erase_removes_the_unlink_files_too() {
+    let dir = tmp("erase");
+    let store = LinkStore::new(&dir);
+    let (_, comms) = key(2);
+    assert_eq!(store.ingest_unlink(&comms, &payload(1, &comms, NOW, true), NOW), Ok(true));
+    store.erase().unwrap();
+    assert!(!dir.join(UNLINKED_FILE).exists() && !dir.join(OWN_UNLINK_FILE).exists());
+}

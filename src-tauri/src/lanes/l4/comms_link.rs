@@ -632,3 +632,7 @@ pub async fn comms_link_erase(app: tauri::AppHandle) -> Result<(), String> {
 #[cfg(test)]
 #[path = "comms_link_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "comms_unlink_tests.rs"]
+mod unlink_tests;
