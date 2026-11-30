@@ -331,3 +331,27 @@ describe("the RUSTSEC-2026-0620 text guard can read this script", () => {
     expect(at(wf(`${["RUSTC", "BOOTSTRAP"].join("_")}=1 cargo build --locked`)).length).toBeGreaterThan(0);
   });
 });
+
+// Review round 6 of #1059: a sequence brace expansion makes the command word too; text piped into a
+// shell is decoded as printf %b would.
+describe("review round 6", () => {
+  it.each([
+    ["c{a..a}rgo", wf("c{a..a}rgo build --release")],
+    ["{c..c}argo", wf("{c..c}argo build --release")],
+    ["t{a..a}uri", wf("npx t{a..a}uri build")],
+    ["a stepped sequence", wf("c{a..a..1}rgo build --release")],
+    ["printf %b piped into bash", wf("printf '%b' 'c\\x61rgo build --release' | bash")],
+    ["octal piped into sh", wf("printf '%b' '\\143argo build' | sh")],
+  ])("%s is refused", (_, text) => {
+    expect(at(text).length, text).toBeGreaterThan(0);
+  });
+  it.each([
+    ["a numeric sequence of file names", wf("touch part{1..3}.txt")],
+    ["a locked build next to a sequence", wf("cargo build --locked -p crate{1..2}")],
+  ])("%s passes", (_, text) => {
+    expect(at(text), text).toEqual([]);
+  });
+  it("run-time assembly stays a documented edge (X=car; Y=go; $X$Y build)", () => {
+    expect(at(wf("X=car; Y=go; $X$Y build --release"))).toEqual([]);
+  });
+});
