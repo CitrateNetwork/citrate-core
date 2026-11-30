@@ -909,6 +909,8 @@ impl SubmittedTxLog {
     /// hash and can prove an absent hash was never sent (not uncertain, not upgrade-bounded, no
     /// evicted entries; with no sender and nonce no bound can help), and no previous network's
     /// section holds it. Anything less than proof is "may have sent".
+    // L2-WP06b slice 2 (NonceAllocator::recover) is its caller; until it lands only tests call it.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn may_have_sent(&self, hash: &str) -> bool {
         let hash = hash.to_ascii_lowercase();
         let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
