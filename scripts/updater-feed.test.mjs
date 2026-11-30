@@ -38,6 +38,18 @@ function dirWith(names, { sig = true } = {}) {
 const LINUX_ARM = ["Citrate-Core-linux-aarch64.AppImage", "Citrate-Core-linux-aarch64.deb"];
 
 describe("updater feed platforms", () => {
+  // The 0.5.2 contract, unchanged: every installed 0.5.x app looks for these keys and files.
+  it("names the platforms and files of the 0.5.2 feed", () => {
+    expect(PLATFORM_FILES).toMatchObject({
+      "darwin-aarch64": "Citrate-Core.app.tar.gz",
+      "linux-x86_64": "Citrate-Core-linux-x86_64.AppImage",
+      "linux-aarch64": "Citrate-Core-linux-aarch64.AppImage",
+      "linux-x86_64-deb": "Citrate-Core-linux-x86_64.deb",
+      "linux-aarch64-deb": "Citrate-Core-linux-aarch64.deb",
+    });
+  });
+
+  // The whole table: the 0.5.2 entries and nothing else but windows-x86_64.
   it("names the platforms and files of the 0.5.2 feed, plus windows-x86_64 (L0-WP23)", () => {
     expect(PLATFORM_FILES).toEqual({
       "darwin-aarch64": "Citrate-Core.app.tar.gz",
