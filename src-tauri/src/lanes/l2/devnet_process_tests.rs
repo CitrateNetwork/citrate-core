@@ -277,3 +277,40 @@ fn devnet_process_never_reads_custody_or_signs() {
         }
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn anvil_gets_none_of_the_apps_environment() {
+    // Review R1 on #1423: the child starts from an empty environment plus HOME and TMPDIR.
+    assert_eq!(ANVIL_ENV, &["HOME", "TMPDIR"]);
+    assert!(SRC.contains("cmd.env_clear();"));
+    let dir = scratch("env");
+    let anvil = fixture_anvil(&dir, "env > \"$(dirname \"$0\")/env.txt\"; exec sleep 30");
+    let d = Devnet::default();
+    let rpc = ChainAnswers::new(Some("0x7a69"), 3);
+    d.start(&anvil, &dir, &rpc, Duration::from_secs(10))
+        .expect("started");
+    d.stop();
+    let env = std::fs::read_to_string(dir.join("env.txt")).expect("env");
+    // cargo test always sets CARGO_* in this process; none of it may reach the child.
+    assert!(
+        std::env::vars().any(|(k, _)| k.starts_with("CARGO")),
+        "the test process has CARGO_* to leak"
+    );
+    assert!(!env.lines().any(|l| l.starts_with("CARGO")), "{env}");
+    for line in env.lines().filter(|l| !l.is_empty()) {
+        let key = line.split('=').next().unwrap_or("");
+        // sh itself may export PWD, SHLVL, _ and its default PATH; nothing else comes from the app.
+        assert!(
+            ["HOME", "TMPDIR", "PWD", "SHLVL", "_", "OLDPWD", "PATH"].contains(&key),
+            "{line}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_start_fits_the_invoke_deadline() {
+    // Ready wait plus a failed start's stop grace stays at or under the webview's 12 s deadline.
+    assert!(READY_WAIT + STOP_GRACE <= Duration::from_secs(10));
+}
