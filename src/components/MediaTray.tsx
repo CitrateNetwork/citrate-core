@@ -158,6 +158,16 @@ export function useMediaIntake(deps: MediaIntakeDeps = desktopDeps) {
     return out;
   }, []);
 
+  // Chips still in the tray when it goes (the thread closed before a send) were never sent: their
+  // sealed copies go with them. Chips handed over by `take()` belong to the message and stay.
+  useEffect(
+    () => () => {
+      for (const a of itemsRef.current) if (a.blobId !== null) void depsRef.current.del(a.blobId).catch(() => {});
+      itemsRef.current = [];
+    },
+    [],
+  );
+
   useEffect(() => {
     let un: (() => void) | null = null;
     let live = true;

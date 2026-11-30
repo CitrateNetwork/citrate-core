@@ -31,7 +31,7 @@ export const KIND_LABEL: Record<MediaKind, string> = {
 
 const PREVIEW_FAILED = "preview not available";
 
-/** A size in plain units (binary steps, one decimal above bytes). */
+/** A size in plain units: binary steps (1 KB = 1024 B, as file managers show it), one decimal above bytes. */
 export function formatSize(n: number): string {
   if (!Number.isFinite(n) || n < 1024) return `${Math.max(0, Math.floor(n || 0))} B`;
   const units = ["KB", "MB", "GB", "TB"];
