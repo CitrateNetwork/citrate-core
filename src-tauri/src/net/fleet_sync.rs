@@ -1,0 +1,97 @@
+//! L7-WP07 part c (AR-E9.1, F-21): tailnet peers matched to this member's linked machines, and
+//! the per-group addresses the cluster daemon is asked to dial (`AddPeers`, citrate-cluster #22).
+//! Pure: the caller reads the files and the Tailscale report.
+//!
+//! Data source (Rule 7): `fleet.json` (each paired machine's recorded address and, since
+//! L7-WP05a, its `deviceAddress`), `device-links.json` (the member's active, unrevoked links), and
+//! the Tailscale report (`fleet_tailscale::detect_tailscale_via`: LocalAPI, else the CLI).
+//!
+//! A tailnet peer is one of the member's machines only when a roster entry carries a device
+//! address, the store holds an active link of that device under this member, the link verifies
+//! (its PeerId comes from the device signature, `mesh_addr::device_peer_id`), and the entry was
+//! paired at one of that peer's tailnet addresses. Every other tailnet peer is listed so Machines
+//! can show it, and is never dialed. A match only says where to dial: admission is still the
+//! daemon's roster and DeviceLink check at identify.
+//!
+//! Not covered yet: a machine paired over the local network, or whose tailnet address changed
+//! since pairing, is not matched until its tailnet host is recorded (whois, L7-WP05b). A group
+//! swarm with relays runs under its own per-group PeerId (citrate-cluster #17), so auto-fill is off
+//! for it; the operator's `CITRATE_CLUSTER_BOOTSTRAP` always wins.
+
+// Read by the AddPeers call after `feed_roster` (L7-WP07 part d), which needs the bundled daemon
+// at a cluster rev that serves AddPeers (L7-WP22); until then only the tests call this.
+#![cfg_attr(not(test), allow(dead_code))]
+
+use std::net::IpAddr;
+
+use super::link_security::LinkKind;
+use super::mesh_addr::{device_peer_id, group_port, mesh_dial_addr, PeerId};
+use super::private_links::is_private_link_ip;
+use crate::device_link::DeviceLinkStore;
+use crate::fleet::FleetDevice;
+use crate::fleet_tailscale::TailscaleReport;
+
+/// One of the member's linked machines, found on the tailnet.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct LinkedPeer {
+    /// Its roster id (`fleet.json`).
+    pub fleet_id: String,
+    /// Its tailnet host name, as Tailscale reports it.
+    pub host: String,
+    /// The tailnet address it was paired at (and is dialed at).
+    pub ip: IpAddr,
+    /// The PeerId its mesh runs under (from its DeviceLink).
+    pub peer: PeerId,
+}
+
+/// The tailnet, sorted into the member's linked machines and everything else.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct TailnetMatches {
+    pub linked: Vec<LinkedPeer>,
+    /// Host names of tailnet peers that are not a linked machine: shown, never dialed.
+    pub unmatched: Vec<String>,
+}
+
+/// The tailnet addresses of a peer (anything else Tailscale lists is dropped).
+fn tailnet_ips(ips: &[String]) -> Vec<IpAddr> {
+    ips.iter()
+        .filter_map(|s| s.parse::<IpAddr>().ok())
+        .filter(|ip| is_private_link_ip(*ip) == Some(LinkKind::TailnetOwn))
+        .collect()
+}
+
+/// Match the tailnet's peers to the member's linked machines. `member` is this member's address.
+pub(crate) fn match_tailnet(
+    roster: &[FleetDevice],
+    links: &DeviceLinkStore,
+    member: &str,
+    ts: &TailscaleReport,
+) -> TailnetMatches {
+    // RED seam: nothing is matched yet.
+    let _ = (roster, links, member, ts, tailnet_ips, device_peer_id);
+    TailnetMatches::default()
+}
+
+/// The addresses to hand the daemon for `group` (each ends in `/p2p/<PeerId>`).
+pub(crate) fn group_dial_addrs(linked: &[LinkedPeer], group: &str, base_port: u16) -> Vec<String> {
+    // RED seam: no address yet.
+    let _ = (linked, group, base_port, group_port, mesh_dial_addr);
+    Vec::new()
+}
+
+/// Whether core fills the daemon's peers for a group itself: only with the mesh on, no relays
+/// for the group, and no operator `CITRATE_CLUSTER_BOOTSTRAP` (the operator's list wins).
+pub(crate) fn autofill_applies(
+    mesh_on: bool,
+    relays: bool,
+    operator_bootstrap: Option<&str>,
+) -> bool {
+    // RED seam: never.
+    let _ = (mesh_on, relays, operator_bootstrap);
+    false
+}
+
+#[cfg(test)]
+mod tests {
+    include!("fleet_sync_tests.rs");
+}
