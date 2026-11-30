@@ -199,14 +199,15 @@ describe("Hermes › Controls switches and the Details web search form, mounted 
     expect($("toggle-web-search")?.checked).toBe(true);
   });
 
-  it("with search on and no SearXNG program, the hint points to Web search in Hermes › Controls, not Settings", async () => {
+  it("with search on and no SearXNG program, the hint points to Web search in Settings › Agent, not account Settings", async () => {
     saved.settings = { ...DEFAULT_WEB_SETTINGS, searchEnabled: true };
     saved.searxngFound = false;
     await mountControls();
     const hint = $("reason-web-search")?.textContent ?? "";
     expect(hint).toContain("no SearXNG program is set yet");
-    expect(hint).toContain("Hermes › Controls › Details › Web search");
-    expect(hint).not.toContain("Settings ›");
+    expect(hint).toContain("Settings › Agent › Details › Web search");
+    // Not an account-level Settings section (the 0.5.1 hint named Settings › App).
+    expect(hint.replace("Settings › Agent", "")).not.toContain("Settings ›");
   });
 
   // Review finding on #343 (P2): each writer re-read before writing, but the two could run at the

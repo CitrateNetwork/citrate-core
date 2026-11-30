@@ -88,7 +88,7 @@ const NODE_HEALTHY_AFTER: Duration = Duration::from_secs(90);
 /// config: `[rpc] listen_addr = "0.0.0.0:8545"`, reachable on loopback). Kept
 /// distinct from the remote `rpc.citrate.ai` used by the wallet ceremony — this
 /// one points at OUR local node's status surface.
-const NODE_LOCAL_RPC_URL: &str = "http://127.0.0.1:8545";
+pub(crate) const NODE_LOCAL_RPC_URL: &str = "http://127.0.0.1:8545";
 
 /// The env var naming the owner-only file the node reads its 32-byte storage key
 /// from (hex). Matches the node-side `at_rest_encryption_from_env` (citrate-chain
@@ -289,6 +289,9 @@ pub enum NodeError {
     /// RC52: the existing `node.toml` names another genesis profile than the network's, so the
     /// node would build another block 0. Fail closed: no node starts.
     NodeConfig(String),
+    /// V60 SVC-1 (review M1): another Citrate Core process (the app or the background service)
+    /// owns the node; this one does not start a second node over the same data dir.
+    Owner(crate::lanes::l0::node_owner::OwnerError),
 }
 
 impl std::fmt::Display for NodeError {
@@ -312,6 +315,7 @@ impl std::fmt::Display for NodeError {
             ),
             NodeError::Network(e) => write!(f, "the node was not started: {e}"),
             NodeError::NodeConfig(m) => write!(f, "the node was not started: {m}"),
+            NodeError::Owner(e) => write!(f, "{e}"),
         }
     }
 }
@@ -347,7 +351,11 @@ pub struct NodeStatus {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub blocked: Option<NodeBlocker>,
     /// Whether the block producer is armed (omitted while it is not).
-    #[serde(rename = "miningArmed", skip_serializing_if = "std::ops::Not::not")]
+    #[serde(
+        rename = "miningArmed",
+        skip_serializing_if = "std::ops::Not::not",
+        default
+    )]
     pub mining_armed: bool,
     /// Why block production is held, from the last mining-gate check (see
     /// [`crate::mining_gate`]). Omitted when production is armed or was never requested.
@@ -377,6 +385,24 @@ fn map_state(state: &SupervisorState) -> &'static str {
         SupervisorState::Backoff { .. } => "restarting",
         SupervisorState::Failed => "failed",
     }
+}
+
+/// What a refused mint says (the background service holds the node start with it and retries).
+pub(crate) const MINT_REFUSED: &str =
+    "the keyring has no node storage key for this data, which is \
+     already encrypted; waiting for the keyring to unlock";
+
+/// Whether `data_dir` already holds encrypted node data: the node's at-rest key commitment
+/// (`encryption.meta`) or any RocksDB file (`node_genesis::chain_db_entries`; the database sits
+/// directly in the data dir). An unreadable dir counts as holding data (refuse, never mint).
+pub(crate) fn holds_encrypted_data(data_dir: &Path) -> bool {
+    if data_dir.join("encryption.meta").exists() {
+        return true;
+    }
+    if !data_dir.exists() {
+        return false;
+    }
+    crate::node_genesis::chain_db_entries(data_dir).map_or(true, |e| !e.is_empty())
 }
 
 /// The node manager: owns the keyring seam, the resolved binary + data dir, the
@@ -451,6 +477,18 @@ pub struct NodeManager {
     /// CORE-D2: the liveness watch's last restart (or refused restart) and its reason, shown on the
     /// node's `sidecars_health` row.
     liveness_note: Mutex<Option<String>>,
+    /// V60 SVC-1 (review M1): the node owner lock the app and the background service share
+    /// (`<app data>/svc/node.owner`). `None`: no lock (tests that build a bare manager).
+    owner_lock_path: Option<PathBuf>,
+    /// The held owner lock: taken at the first start, kept across stop and start (arming,
+    /// disarming, liveness restarts), given up only by [`Self::release_owner`] or process exit.
+    owner: Mutex<Option<crate::lanes::l0::node_owner::OwnerLock>>,
+    /// V60 SVC-1 (consensus review P2-2): the app handed its node to the background service; every
+    /// start is refused until [`Self::reclaim`] (the service is gone). Read under the sup mutex.
+    handed_off: AtomicBool,
+    /// V60 SVC-1: refuse to mint a storage key when the keyring has none but the data dir already
+    /// holds encrypted data (the background service: a "no entry" there can be spurious).
+    refuse_mint_over_data: bool,
     /// Settings › Node "Resource cap · CPU" (`config.cpuCap`, percent): the share of this
     /// computer's cores the node's MAIN tokio runtime may use as worker threads, applied at each
     /// node start. Not capped (no knob in the node at the pinned rev): the RPC runtime's fixed 16
@@ -525,6 +563,10 @@ impl NodeManager {
             node_ports: None,
             key_runtime_dir: key_runtime_dir(),
             liveness_note: Mutex::new(None),
+            owner_lock_path: None,
+            owner: Mutex::new(None),
+            refuse_mint_over_data: false,
+            handed_off: AtomicBool::new(false),
             cpu_cap_percent: AtomicU32::new(0),
         }
         .with_network(crate::network_profile::active_ready())
@@ -676,13 +718,102 @@ impl NodeManager {
         crate::node_holder::node_ports_from_config(&cfg)
     }
 
+    /// V60 SVC-1 (review M1): take the node owner lock at this path before any start.
+    pub fn with_owner_lock(mut self, path: PathBuf) -> Self {
+        self.owner_lock_path = Some(path);
+        self
+    }
+
+    /// The background service's policy (#626 review round 1, P2-1): a keyring with no storage key
+    /// over a data dir that already holds encrypted chain data is a hold, never a fresh key. In
+    /// the app, inside the member's unlocked session, "no entry" means a first run and a key is
+    /// minted, as before.
+    pub fn refusing_mint_over_existing_data(mut self) -> Self {
+        self.refuse_mint_over_data = true;
+        self
+    }
+
+    /// Take the node owner lock if this manager does not hold it yet (a no-op without a lock
+    /// path). `Err` while the other Citrate Core process owns the node.
+    pub fn take_owner(&self) -> Result<()> {
+        let Some(path) = &self.owner_lock_path else {
+            return Ok(());
+        };
+        let mut held = self.owner.lock().unwrap_or_else(|e| e.into_inner());
+        if held.is_none() {
+            *held = Some(
+                crate::lanes::l0::node_owner::OwnerLock::acquire(path).map_err(NodeError::Owner)?,
+            );
+        }
+        Ok(())
+    }
+
+    /// Whether this manager holds the node owner lock (tests).
+    #[cfg(test)]
+    pub fn owns_node(&self) -> bool {
+        self.owner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_some()
+    }
+
+    /// Stop the node (which disarms it) and give up the owner lock (the service's drain). The
+    /// next start takes it again.
+    pub fn release_owner(&self) {
+        self.stop();
+        *self.owner.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
+    /// The app hands its node to the background service (consensus review P2-1/P2-2): from now
+    /// on every start is refused (set under the sup mutex, so a start racing this one either ran
+    /// before and is stopped here, or sees the flag), the node stops, the producer is disarmed,
+    /// the coinbase is forgotten (a later in-process start resolves it from the wallet again)
+    /// and the owner lock is given up. [`Self::reclaim`] undoes the refusal.
+    pub fn hand_off(&self) {
+        let sup = {
+            let mut guard = self.sup.lock().unwrap_or_else(|e| e.into_inner());
+            self.handed_off.store(true, Ordering::SeqCst);
+            self.mining_armed.store(false, Ordering::SeqCst);
+            guard.take()
+        };
+        if let Some(sup) = sup {
+            sup.stop();
+            drop(sup);
+        }
+        self.remove_storage_key_file();
+        *self.coinbase.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        *self.owner.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
+    /// The background service is gone: the app may run its own node again.
+    pub fn reclaim(&self) {
+        self.handed_off.store(false, Ordering::SeqCst);
+    }
+
+    /// V60 SVC-1 (review M2): forget the coinbase (the wallet is locked, gone or deleted) and
+    /// disarm the producer, so a running node restarts as a plain follower. Idempotent.
+    pub fn clear_coinbase(&self) {
+        *self.coinbase.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        self.disarm_mining();
+    }
+
     /// W1.5 — set the coinbase (the member's wallet address) the node mines to.
     /// The next spawn (start / supervised restart) arms the block producer with
     /// `--mine --coinbase <addr>`. Idempotent: the last value set wins. Setting it
     /// while the node is already running takes effect on the next restart — callers
     /// that want it live now should stop+start.
     pub fn set_coinbase(&self, addr: String) {
-        *self.coinbase.lock().unwrap_or_else(|e| e.into_inner()) = Some(addr);
+        let changed = {
+            let mut cb = self.coinbase.lock().unwrap_or_else(|e| e.into_inner());
+            let changed = cb.as_deref() != Some(addr.as_str());
+            *cb = Some(addr);
+            changed
+        };
+        // The cached gate verdict was read for the old coinbase (consensus review P3-2). Taken
+        // after the coinbase guard is dropped: `mining_gate` holds the cache while it reads it.
+        if changed {
+            *self.gate_cache.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        }
     }
 
     /// The currently-configured coinbase address, if any.
@@ -714,10 +845,10 @@ impl NodeManager {
         }
         let running = self.sup.lock().unwrap_or_else(|e| e.into_inner()).is_some();
         if running {
-            self.stop();
+            self.stop_inner(true);
             // Best-effort respawn under the mining spec; a failed restart leaves
             // the node stopped (the supervisor status reports it honestly).
-            let _ = self.start();
+            let _ = self.start_inner(true);
         }
     }
 
@@ -802,8 +933,8 @@ impl NodeManager {
         }
         let running = self.sup.lock().unwrap_or_else(|e| e.into_inner()).is_some();
         if running {
-            self.stop();
-            let _ = self.start();
+            self.stop_inner(true);
+            let _ = self.start_inner(true);
         }
     }
 
@@ -881,6 +1012,9 @@ impl NodeManager {
                 use zeroize::Zeroize;
                 bytes.zeroize();
                 Ok(hex)
+            }
+            None if self.refuse_mint_over_data && holds_encrypted_data(&self.data_dir) => {
+                Err(NodeError::Keyring(MINT_REFUSED.to_string()))
             }
             None => {
                 // Mint a fresh 32-byte key with a CSPRNG and persist it.
@@ -1006,6 +1140,14 @@ impl NodeManager {
     /// another process holds the chain database lock or a node port; then the genesis gate,
     /// whose reset takes the database lock itself before deleting anything.
     pub fn start(&self) -> Result<()> {
+        self.start_inner(false)
+    }
+
+    /// [`Self::start`]; `keep_arm` only for the arm/disarm respawn. Every other start spawns a
+    /// follower (consensus review round 2, P2): an arm set while the node was stopped (the app's
+    /// gate reads 127.0.0.1:8545, which can be the background service's node) never reaches a
+    /// spawn, so only the mining gate's arm of a running node produces blocks.
+    fn start_inner(&self, keep_arm: bool) -> Result<()> {
         // Waited on without holding `sup`, so status polls are never blocked by it.
         if !self.admission.wait_open(self.admission_wait) {
             return Err(NodeError::StartupCleanupPending);
@@ -1014,6 +1156,20 @@ impl NodeManager {
         if guard.is_some() {
             return Err(NodeError::AlreadyRunning);
         }
+        // V60 SVC-1 (consensus review P2-2): the app handed this node to the background service.
+        if self.handed_off.load(Ordering::SeqCst) {
+            return Err(NodeError::Owner(
+                crate::lanes::l0::node_owner::OwnerError::HeldElsewhere,
+            ));
+        }
+        // Consensus review round 2, P2: a start (not the arm respawn) is a follower. Under sup,
+        // after the already-running check, so a redundant start never disarms a running node.
+        if !keep_arm {
+            self.mining_armed.store(false, Ordering::SeqCst);
+        }
+        // V60 SVC-1 (review M1): one owner of the data dir and block production, the app or the
+        // background service. Taken before the data dir is touched.
+        self.take_owner()?;
         // K6: no network set, nothing to sync. Checked before the data dir is touched.
         if let Err(e) = &self.network {
             return Err(NodeError::Network(e.clone()));
@@ -1094,9 +1250,25 @@ impl NodeManager {
     /// Stop the node: graceful supervisor release (SIGTERM → grace → SIGKILL),
     /// dropping the supervisor so no orphan remains. Idempotent — stopping an
     /// already-stopped node is a no-op.
+    ///
+    /// V60 SVC-1 (consensus review P1-1): a stop disarms the producer, so the next start spawns
+    /// a follower and only the mining gate arms it again once the node has caught up. A node
+    /// stopped for hours must never start with `--mine`. Only the arm/disarm respawn keeps the
+    /// arm ([`Self::stop_inner`] with `keep_arm`).
     pub fn stop(&self) {
+        self.stop_inner(false);
+    }
+
+    /// Stop the node. Unless `keep_arm` (the arm/disarm respawn, whose arm state was just set),
+    /// the producer is disarmed in the same sup critical section as the supervisor is taken
+    /// (consensus review round 2, P1): `start` reads the flag under sup too, so a stop racing an
+    /// arm respawn never leaves a `--mine` child behind a flag that says not armed.
+    fn stop_inner(&self, keep_arm: bool) {
         let sup = {
             let mut guard = self.sup.lock().unwrap_or_else(|e| e.into_inner());
+            if !keep_arm {
+                self.mining_armed.store(false, Ordering::SeqCst);
+            }
             guard.take()
         };
         if let Some(sup) = sup {
@@ -1677,15 +1849,20 @@ pub fn build_node_state<R: Runtime>(app: &AppHandle<R>) -> std::result::Result<N
     let data_dir = data_root.join("node");
     let crash_record_path = data_root.join("node").join("crash-records.jsonl");
     let bin = resolve_node_bin(app)?;
-    Ok(NodeState(NodeManager::new(
-        // LEGACY namespace on purpose: this is the node's at-rest storage key,
-        // not custody. Repointing it would orphan the encrypted node data dir.
-        Box::new(OsKeyring::legacy()),
-        bin,
-        data_dir,
-        crash_record_path,
-        NODE_LOCAL_RPC_URL,
-    )))
+    let owner = crate::lanes::l0::svc::SvcPaths::under(&data_root).owner;
+    Ok(NodeState(
+        NodeManager::new(
+            // LEGACY namespace on purpose: this is the node's at-rest storage key,
+            // not custody. Repointing it would orphan the encrypted node data dir.
+            Box::new(OsKeyring::legacy()),
+            bin,
+            data_dir,
+            crash_record_path,
+            NODE_LOCAL_RPC_URL,
+        )
+        // V60 SVC-1 (review M1): the same owner lock the background service takes.
+        .with_owner_lock(owner),
+    ))
 }
 
 // ---------------------------------------------------------------------------
@@ -1696,6 +1873,16 @@ pub fn build_node_state<R: Runtime>(app: &AppHandle<R>) -> std::result::Result<N
 pub async fn node_status(app_h: tauri::AppHandle) -> std::result::Result<NodeStatus, String> {
     // HUP-S0.1: the blocking body runs on the blocking pool, never the main thread.
     crate::blocking::off_main(move || {
+        // V60 SVC-1: while the background service runs the node, its status is the service's.
+        if let Some(client) = crate::lanes::l0::svc::attached_client(&app_h) {
+            match client.status() {
+                Ok(s) => return Ok(s.node),
+                Err(e) => {
+                    eprintln!("[node] background service status failed: {e}");
+                    crate::lanes::l0::svc::invalidate_link(&app_h);
+                }
+            }
+        }
         let st0 = tauri::Manager::try_state::<NodeState>(&app_h)
             .ok_or_else(|| "internal: managed state unavailable".to_string())?;
         node_status_sync(st0)
@@ -1710,18 +1897,35 @@ pub fn node_status_sync(state: State<'_, NodeState>) -> std::result::Result<Node
 
 #[tauri::command]
 pub async fn node_start(
-    app: tauri::AppHandle,
+    app_h: tauri::AppHandle,
     state: State<'_, NodeState>,
     custody: State<'_, crate::custody::CustodyState>,
 ) -> std::result::Result<(), String> {
     // Settings › Node CPU cap, read fresh so a change applies at this start (a running node
     // keeps its threads). An unreadable config keeps the cap set at app start.
-    if let Ok(cfg) = crate::config::config_read_sync(app.clone()) {
+    if let Ok(cfg) = crate::config::config_read_sync(app_h.clone()) {
         state.0.set_cpu_cap(cfg.cpu_cap);
     }
+    let coinbase = resolve_coinbase(&custody.0);
+    // V60 SVC-1: while the background service runs, it starts the node; the app hands it the
+    // coinbase (a public address) and never starts a second node beside it.
+    if let Some(client) = crate::lanes::l0::svc::attached_client(&app_h) {
+        // Review M2: no wallet to mine to now means the service's node follows.
+        client.call(crate::lanes::l0::svc::coinbase_op(coinbase))?;
+        client.call(crate::lanes::l0::svc::SvcOp::NodeStart)?;
+        return Ok(());
+    }
+    if let Some(cb) = coinbase {
+        state.0.set_coinbase(cb);
+    }
+    state.0.start().map_err(|e| e.to_string())
+}
+
+/// W1.5: the coinbase to mine to, when the vault is unlocked; `None` starts a plain follower.
+pub(crate) fn resolve_coinbase(custody: &crate::custody::CustodyVault) -> Option<String> {
     // W1.5 — arm the producer with a coinbase when the vault is unlocked.
     // Best-effort: a locked or absent wallet just starts a plain follower.
-    if let Ok(info) = crate::wallet::address_auto_unlocked(&custody.0) {
+    if let Ok(info) = crate::wallet::address_auto_unlocked(custody) {
         // THE COINBASE MUST BE THE REGISTRY'S STAKER, NOT THE MEMBER'S EOA.
         //
         // Under the bond-clone model (#114/#127) the member's MemberBond CLONE is
@@ -1744,9 +1948,9 @@ pub async fn node_start(
             Ok(g) if g.bond_deployed && !g.bond_address.is_empty() => g.bond_address,
             _ => info.address,
         };
-        state.0.set_coinbase(coinbase);
+        return Some(coinbase);
     }
-    state.0.start().map_err(|e| e.to_string())
+    None
 }
 
 /// The REAL validator earnings — `(total, claimable)` SALT wei from
@@ -1966,7 +2170,15 @@ pub(crate) fn bond_activation_intent<T: crate::rpc::RpcTransport>(
 /// activate. Idempotent + honest: returns `true` iff it armed on THIS call (already
 /// armed, no coinbase, or not-yet-synced all return `false`, never a fabricated arm).
 #[tauri::command]
-pub async fn node_arm_mining(state: State<'_, NodeState>) -> std::result::Result<bool, String> {
+pub async fn node_arm_mining(
+    app_h: tauri::AppHandle,
+    state: State<'_, NodeState>,
+) -> std::result::Result<bool, String> {
+    // V60 SVC-1: the service's node is armed by the service (it also runs the gate every 30 s).
+    if let Some(client) = crate::lanes::l0::svc::attached_client(&app_h) {
+        let armed = client.call(crate::lanes::l0::svc::SvcOp::ArmMining)?;
+        return Ok(armed.and_then(|v| v.as_bool()).unwrap_or(false));
+    }
     // `Result` is required for an async command that borrows `State<'_>`; the
     // arm itself is infallible (a not-synced / no-coinbase node returns false).
     Ok(state.0.arm_mining_if_synced())
@@ -1976,6 +2188,11 @@ pub async fn node_arm_mining(state: State<'_, NodeState>) -> std::result::Result
 pub async fn node_stop(app_h: tauri::AppHandle) -> std::result::Result<(), String> {
     // HUP-S0.1: the blocking body runs on the blocking pool, never the main thread.
     crate::blocking::off_main(move || {
+        // V60 SVC-1: a member Stop reaches the service's node (and is kept there until a Start).
+        if let Some(client) = crate::lanes::l0::svc::attached_client(&app_h) {
+            client.call(crate::lanes::l0::svc::SvcOp::NodeStop)?;
+            return Ok(());
+        }
         let st0 = tauri::Manager::try_state::<NodeState>(&app_h)
             .ok_or_else(|| "internal: managed state unavailable".to_string())?;
         node_stop_sync(st0)
