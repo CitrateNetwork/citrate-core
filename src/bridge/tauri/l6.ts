@@ -5,6 +5,9 @@ import type {
   AgentSignInView,
   McpCatalogDomain,
   McpCatalogView,
+  McpInstallOutcome,
+  McpInstallStaged,
+  McpInstalledServer,
   RegistrySearchView,
   WebhookAdded,
   WebhookDelivery,
@@ -13,6 +16,12 @@ import type {
 import { invoke } from "./invoke";
 
 export const tauriMcpCatalog: McpCatalogDomain = {
+  installStage(entryId) {
+    return invoke<McpInstallOutcome<McpInstallStaged>>("mcp_install_stage", { entryId });
+  },
+  installApprove(stageId) {
+    return invoke<McpInstallOutcome<McpInstalledServer>>("mcp_install_approve", { stageId });
+  },
   mcpCatalogList() {
     return invoke<McpCatalogView>("mcp_catalog_list");
   },
