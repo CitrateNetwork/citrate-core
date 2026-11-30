@@ -2,8 +2,6 @@
 // `<app data>/agent/avatar/<sha256>`. Included as `crate::lanes::l1::agent_avatar::tests`.
 
 use super::*;
-use base64::Engine as _;
-use sha2::Digest as _;
 
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR-rest-of-a-small-picture";
 const JPEG: &[u8] = b"\xff\xd8\xff\xe0\0\x10JFIF-rest";
@@ -30,7 +28,11 @@ fn hex_sha(b: &[u8]) -> String {
 #[test]
 fn saves_a_picture_under_its_sha256_and_reads_it_back_as_a_data_url() {
     let (s, root) = store("roundtrip");
-    for (bytes, mime) in [(PNG, "image/png"), (JPEG, "image/jpeg"), (WEBP, "image/webp")] {
+    for (bytes, mime) in [
+        (PNG, "image/png"),
+        (JPEG, "image/jpeg"),
+        (WEBP, "image/webp"),
+    ] {
         let name = s.save(bytes).unwrap();
         assert_eq!(name, hex_sha(bytes));
         assert_eq!(std::fs::read(s.dir().join(&name)).unwrap(), bytes);
@@ -50,7 +52,13 @@ fn avatar_rejects_non_image_and_over_1mb() {
     big.resize(MAX_AVATAR_BYTES + 1, 0);
     let mut edge = PNG.to_vec();
     edge.resize(MAX_AVATAR_BYTES, 0);
-    for bad in [&b""[..], &svg[..], &gif[..], &big[..], b"RIFF\x10\0\0\0WAVEfmt "] {
+    for bad in [
+        &b""[..],
+        &svg[..],
+        &gif[..],
+        &big[..],
+        b"RIFF\x10\0\0\0WAVEfmt ",
+    ] {
         assert!(s.save(bad).is_err(), "{} bytes refused", bad.len());
     }
     // Nothing refused leaves a file behind.
@@ -113,7 +121,11 @@ fn a_saved_picture_is_readable_by_the_member_only() {
     use std::os::unix::fs::PermissionsExt;
     let (s, root) = store("mode");
     let name = s.save(PNG).unwrap();
-    let mode = std::fs::metadata(s.dir().join(name)).unwrap().permissions().mode() & 0o777;
+    let mode = std::fs::metadata(s.dir().join(name))
+        .unwrap()
+        .permissions()
+        .mode()
+        & 0o777;
     assert_eq!(mode, 0o600);
     let _ = std::fs::remove_dir_all(root);
 }
@@ -128,5 +140,8 @@ fn an_upload_is_measured_before_it_is_decoded() {
     assert!(decode_upload("not base64!").is_err());
     // The largest picture still fits.
     let edge = vec![0u8; MAX_AVATAR_BYTES];
-    assert_eq!(decode_upload(&b64.encode(&edge)).unwrap().len(), MAX_AVATAR_BYTES);
+    assert_eq!(
+        decode_upload(&b64.encode(&edge)).unwrap().len(),
+        MAX_AVATAR_BYTES
+    );
 }
