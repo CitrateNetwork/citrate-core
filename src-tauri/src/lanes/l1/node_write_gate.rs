@@ -1,0 +1,129 @@
+//! L1-WP18a (planset v060, lanes/L1_AGENT_RUNTIME.md WP18; owner sign-off 2026-11-30 ~05:00Z,
+//! relayed by the lead): the HIC gate in front of every Hermes node MCP write tool.
+//!
+//! The owner signed off exposing the node write tools to Hermes (`HERMES_NODE_WRITE_TOOLS`):
+//! `tx_propose`, `deploy_propose`, `faucet_request`, `pin_add`, `cluster_join`, `cluster_share`,
+//! `invite_create`, `invite_revoke` ([`WRITE_TOOLS`]), plus L2's `contract_compile`,
+//! `deploy_gate_run` (#1266) and the 40204 publish tool (#1281) when they land. Each call is gated
+//! by the L2 HIC engine at the session's level (D-5), never bypassing it:
+//!
+//! - **Deny** (HIC-0 observe, a quarantined session, a path outside scope, a decision record that
+//!   cannot be written): the call is refused before anything is queued ([`GateOutcome::Refuse`]).
+//! - **Ask** (HIC-1, and every chain effect at any level): the call goes on to the node server's
+//!   own approval card or SignatureCeremony, where the member decides ([`GateOutcome::Propose`]).
+//!   HIC-1 therefore only ever proposes.
+//! - **Allow** (an HIC-2 envelope or HIC-3 sandbox basis): still the same path; the node write
+//!   tools have no unattended effect of their own, so an allow never skips the member's card or
+//!   the ceremony either. The engine's record of the allow is written before this returns.
+//!
+//! Reads are not gated here: CH-8's read scope is unchanged. The node MCP dispatch
+//! (`node_mcp_protocol.rs`, L0) calls [`gate`] for a Hermes caller through an L0 seam; until it
+//! does, nothing calls this module. Data source (Rule 7): the engine's `PolicySource` (the L2
+//! level store and envelope store) and the call's own name and arguments.
+#![cfg_attr(not(test), allow(dead_code))]
+
+use crate::lanes::l2::hic::action::{ActionClass, ActionCost, ActionRequest, ActionScope, Harness};
+use crate::lanes::l2::hic::engine::{Decision, HicEngine};
+use crate::node_mcp_tools::ToolKind;
+use serde_json::Value;
+
+/// The node write tools the owner's sign-off exposes to Hermes (the ones in today's catalog).
+pub(crate) const WRITE_TOOLS: &[&str] = &[
+    "tx_propose",
+    "deploy_propose",
+    "faucet_request",
+    "pin_add",
+    "cluster_join",
+    "cluster_share",
+    "invite_create",
+    "invite_revoke",
+];
+
+/// Who is calling, from the node MCP caller (never from the agent's arguments).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct GateCaller {
+    pub session_id: String,
+    pub agent_id: String,
+    /// The session read untrusted content (the sidecar's `hic: required`).
+    pub tainted: bool,
+}
+
+/// What the dispatch does with one write call.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum GateOutcome {
+    /// Refused before anything is queued; the text says why (shown to the agent).
+    Refuse(String),
+    /// On to the node server's approval card or SignatureCeremony.
+    Propose,
+}
+
+/// The HIC class of node tool `name` of `kind`; `None` for a read.
+pub(crate) fn class_for(name: &str, kind: ToolKind) -> Option<ActionClass> {
+    if kind == ToolKind::Read {
+        return None;
+    }
+    Some(match name {
+        "tx_propose" | "deploy_propose" | "anchor_propose" => ActionClass::ChainTxPropose,
+        "faucet_request" => ActionClass::FaucetRequest,
+        // Membership of a group and who may join it are grant changes.
+        "cluster_join" | "invite_create" | "invite_revoke" => ActionClass::GrantChange,
+        // Keeping or sharing a file sends it to other machines.
+        "pin_add" | "cluster_share" => ActionClass::NetEgress,
+        // Any other write the catalog gains is judged as a chain effect until it is classed here:
+        // the strictest route (the ceremony), never an allow.
+        _ => ActionClass::ChainTxPropose,
+    })
+}
+
+fn chain_id_of(args: &Value) -> Option<u64> {
+    args.get("chainId")
+        .or_else(|| args.get("chain_id"))
+        .and_then(Value::as_u64)
+}
+
+/// The engine request for one write call, or `None` for a read.
+pub(crate) fn request_for(
+    caller: &GateCaller,
+    name: &str,
+    kind: ToolKind,
+    args: &Value,
+) -> Option<ActionRequest> {
+    let class = class_for(name, kind)?;
+    Some(ActionRequest {
+        session_id: caller.session_id.clone(),
+        agent_id: caller.agent_id.clone(),
+        harness: Harness::Hermes,
+        class,
+        scope: ActionScope {
+            tool: Some(name.to_string()),
+            chain_id: chain_id_of(args),
+            ..Default::default()
+        },
+        cost: ActionCost {
+            ops: 1,
+            ..Default::default()
+        },
+        tainted: caller.tainted,
+        // The node MCP caller runs outside the L2 sandbox.
+        in_sandbox: false,
+        summary: format!("node tool {name}"),
+    })
+}
+
+/// The gate for one call: `None` for a read (not gated here), else the engine's answer.
+pub(crate) fn gate(
+    engine: &HicEngine,
+    caller: &GateCaller,
+    name: &str,
+    kind: ToolKind,
+    args: &Value,
+    now_ms: u64,
+) -> Option<GateOutcome> {
+    let req = request_for(caller, name, kind, args)?;
+    Some(match engine.decide(&req, now_ms) {
+        Decision::Deny { reason, .. } => GateOutcome::Refuse(format!(
+            "{name} was not run: {reason}. Nothing was queued."
+        )),
+        Decision::Ask { .. } | Decision::Allow { .. } => GateOutcome::Propose,
+    })
+}
