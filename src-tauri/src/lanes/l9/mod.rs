@@ -4,6 +4,9 @@
 //! in lib.rs. It is reached as `crate::lanes::l9::<name>`, for example from a command path in
 //! `commands/l9.rs`. Modules that predate 0.6.0 keep their `mod` line in lib.rs.
 
+/// L9-WP13 acceptance: the sealed group history store (lanes/l4/groups_history.rs) meets D16.
+#[cfg(test)]
+mod groups_history_acceptance_tests;
 pub(crate) mod hooks;
 /// L9-WP14 characterization: golden files of the shipped at-rest seal formats.
 #[cfg(test)]
