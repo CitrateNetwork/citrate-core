@@ -1,0 +1,164 @@
+// L6-WP11b (part 1): Marketplace › Connected. Every row comes from core's `connectors_list`: whether
+// it is connected, its trust badge, whether the agent can use it (L1's gateway report, carried on
+// the row), and why it cannot connect when it cannot. A connected native row disconnects through
+// `connection_disconnect` and the list is read again. Nothing here is invented: the web preview says
+// the desktop app is needed.
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { ConnectedTab } from "./ConnectedTab";
+import { MarketplacePlace } from "./MarketplacePlace";
+import { bridge } from "../../bridge";
+import { Unavailable } from "../../bridge/types";
+import type { ConnectorView } from "../../bridge/lanes/l6";
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+let host: HTMLDivElement | null = null;
+let root: Root | null = null;
+afterEach(() => {
+  act(() => root?.unmount());
+  host?.remove();
+  host = null;
+  root = null;
+  vi.restoreAllMocks();
+});
+
+async function mount(node: React.ReactNode = <ConnectedTab />) {
+  host = document.createElement("div");
+  document.body.appendChild(host);
+  root = createRoot(host);
+  await act(async () => {
+    root?.render(node);
+  });
+}
+const text = () => host?.textContent ?? "";
+const row = (id: string) => host?.querySelector(`[data-connector="${id}"]`) as HTMLElement | null;
+
+const GATEWAY = "The MCP gateway is not part of this build, so connections are not yet agent tools.";
+
+function view(patch: Partial<ConnectorView>): ConnectorView {
+  return {
+    id: "native:github",
+    name: "GitHub",
+    kind: "native",
+    trust: "verified_brand",
+    connected: false,
+    scope: null,
+    connectedAt: null,
+    agentTools: { live: false, count: 0, reason: GATEWAY },
+    clientMode: "relay",
+    configured: true,
+    notConfiguredReason: null,
+    ...patch,
+  };
+}
+
+const ROWS: ConnectorView[] = [
+  view({ connected: true, scope: "repo read:org", connectedAt: 1_800_000_000 }),
+  view({
+    id: "native:gdrive",
+    name: "Google Drive",
+    configured: false,
+    notConfiguredReason: "no Google OAuth client is registered for release builds",
+  }),
+  view({
+    id: "mcp:linear",
+    name: "Linear",
+    kind: "remote_mcp",
+    connected: true,
+    scope: "read",
+    connectedAt: 1_800_000_100,
+    agentTools: { live: true, count: 3, reason: null },
+    clientMode: "cimd",
+  }),
+  view({ id: "mcp:acme-1a2b3c4d", name: "acme", kind: "remote_mcp", trust: "member_added", clientMode: null }),
+];
+
+describe("L6-WP11b Marketplace › Connected", () => {
+  it("every_row_shows_state_trust_and_agent_column", async () => {
+    vi.spyOn(bridge.mcpCatalog, "connectorsList").mockResolvedValue(ROWS);
+    await mount();
+    const gh = row("native:github")!;
+    expect(gh.textContent).toMatch(/Connected/);
+    expect(gh.textContent).toMatch(/Verified brand server/);
+    expect(gh.textContent).toMatch(/repo read:org/);
+    expect(gh.textContent).toContain(GATEWAY);
+    const linear = row("mcp:linear")!;
+    expect(linear.textContent).toMatch(/Available to your agent · 3 tools/);
+    expect(row("mcp:acme-1a2b3c4d")!.textContent).toMatch(/Added by you/);
+    expect(row("mcp:acme-1a2b3c4d")!.textContent).toMatch(/Not connected/);
+  });
+
+  it("agent_column_reflects_gateway_report", async () => {
+    vi.spyOn(bridge.mcpCatalog, "connectorsList").mockResolvedValue(ROWS);
+    await mount();
+    // Only the row the gateway reports live claims the agent can use it.
+    const claims = [...(host?.querySelectorAll("[data-agent-live]") ?? [])].map((e) => e.getAttribute("data-agent-live"));
+    expect(claims).toEqual(["false", "false", "true", "false"]);
+  });
+
+  it("not_configured_row_says_why_and_offers_no_connect", async () => {
+    vi.spyOn(bridge.mcpCatalog, "connectorsList").mockResolvedValue(ROWS);
+    await mount();
+    const gd = row("native:gdrive")!;
+    expect(gd.textContent).toMatch(/no Google OAuth client is registered/);
+    expect(gd.querySelector("button")).toBeNull();
+  });
+
+  it("revoke_calls_disconnect_and_refreshes", async () => {
+    const list = vi
+      .spyOn(bridge.mcpCatalog, "connectorsList")
+      .mockResolvedValueOnce(ROWS)
+      .mockResolvedValueOnce([view({}), ...ROWS.slice(1)]);
+    const disconnect = vi.spyOn(bridge.connections, "disconnect").mockResolvedValue(undefined);
+    await mount();
+    const btn = row("native:github")!.querySelector('[data-testid="connector-disconnect"]') as HTMLButtonElement;
+    await act(async () => btn.click());
+    // It asks first and says what happens.
+    expect(row("native:github")!.textContent).toMatch(/revokes it at GitHub where GitHub supports that/);
+    expect(disconnect).not.toHaveBeenCalled();
+    const confirm = row("native:github")!.querySelector('[data-testid="connector-disconnect-confirm"]') as HTMLButtonElement;
+    await act(async () => confirm.click());
+    expect(disconnect).toHaveBeenCalledWith("github");
+    expect(list).toHaveBeenCalledTimes(2);
+    expect(row("native:github")!.textContent).toMatch(/Not connected/);
+  });
+
+  it("a_failed_disconnect_shows_core_text_and_reads_the_list_again", async () => {
+    const list = vi.spyOn(bridge.mcpCatalog, "connectorsList").mockResolvedValue(ROWS);
+    vi.spyOn(bridge.connections, "disconnect").mockRejectedValue(new Error("Disconnected on this device; GitHub did not confirm the revoke"));
+    await mount();
+    await act(async () => (row("native:github")!.querySelector('[data-testid="connector-disconnect"]') as HTMLButtonElement).click());
+    await act(async () => (row("native:github")!.querySelector('[data-testid="connector-disconnect-confirm"]') as HTMLButtonElement).click());
+    expect(row("native:github")!.querySelector('[role="alert"]')?.textContent).toMatch(/GitHub did not confirm the revoke/);
+    expect(list).toHaveBeenCalledTimes(2);
+  });
+
+  it("no_approve_button_anywhere", async () => {
+    vi.spyOn(bridge.mcpCatalog, "connectorsList").mockResolvedValue(ROWS);
+    await mount();
+    expect(text()).not.toMatch(/approve/i);
+  });
+
+  it("web_preview_says_desktop_needed", async () => {
+    vi.spyOn(bridge.mcpCatalog, "connectorsList").mockRejectedValue(new Unavailable("mcpCatalog", "connectorsList", "x"));
+    await mount();
+    expect(text()).toMatch(/desktop app/);
+  });
+
+  it("no_em_dash_in_copy", async () => {
+    vi.spyOn(bridge.mcpCatalog, "connectorsList").mockResolvedValue(ROWS);
+    await mount();
+    expect(text()).not.toMatch(/—/);
+  });
+
+  it("the_place_has_a_connected_tab", async () => {
+    vi.spyOn(bridge.mcpCatalog, "connectorsList").mockResolvedValue(ROWS);
+    vi.spyOn(bridge.mcpCatalog, "mcpCatalogList").mockRejectedValue(new Unavailable("mcpCatalog", "mcpCatalogList", "x"));
+    await mount(<MarketplacePlace initialTab="connected" />);
+    const tabs = [...(host?.querySelectorAll('[role="tab"]') ?? [])].map((t) => t.textContent);
+    expect(tabs).toEqual(["MCP servers", "Agents", "Models", "Apps", "Connected"]);
+    expect(row("mcp:linear")).not.toBeNull();
+  });
+});

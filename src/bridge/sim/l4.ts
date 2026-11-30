@@ -25,5 +25,8 @@ export function simConversations(_host: SimHost): ConversationsDomain {
     mediaGet: () => Promise.reject(new Unavailable("conversations", "mediaGet", NO_MEDIA_STORE)),
     mediaDelete: () => Promise.reject(new Unavailable("conversations", "mediaDelete", NO_MEDIA_STORE)),
     mediaPick: () => Promise.reject(new Unavailable("conversations", "mediaPick", NO_MEDIA_STORE)),
+    // L4-WP07b: the preview has no comms daemon, so names cannot be signed here.
+    setName: () => Promise.reject(new Unavailable("conversations", "setName", "names are set in the desktop app (the comms daemon signs them)")),
+    setNick: () => Promise.reject(new Unavailable("conversations", "setNick", "nicknames are set in the desktop app (the comms daemon signs them)")),
   };
 }

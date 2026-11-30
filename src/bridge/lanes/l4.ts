@@ -71,4 +71,10 @@ export interface ConversationsDomain {
   /** L4-WP18e. `media_pick`: the OS file picker opened from Rust (#1355); the chosen paths, none when
    *  cancelled. Only paths Rust recorded this way (or from a window drop) may be passed to mediaPut. */
   mediaPick(): Promise<string[]>;
+  /** L4-WP07b. Data source: `groups_set_name`, the comms-member-daemon's signed NameAssertion
+   *  (citrate-comms L4-WP05), applied by every member to its roster. An older daemon rejects with
+   *  NAMES_NEED_NEWER_DAEMON (groupNames.ts); the caller then sends the hidden control message. */
+  setName(group: string, name: string): Promise<void>;
+  /** L4-WP07b. `groups_set_nick`: set, or with null clear, a member's nickname (owner or admin). */
+  setNick(group: string, member: string, nick: string | null): Promise<void>;
 }

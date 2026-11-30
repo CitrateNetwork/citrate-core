@@ -4,7 +4,7 @@
 // Enumeration tripwire: a new tool without an annotation, or an effectful tool marked `none`, fails.
 import { describe, it, expect, vi, afterEach } from "vitest";
 import { AGENT_TOOLS, AUTHORITY_LOWERING_AGENT_TOOLS, READ_ONLY_AGENT_TOOLS, type ToolCall } from "./harness";
-import { AGENT_TOOL_ANNOTATIONS, annotatedAgentTools, annotationFor } from "./toolAnnotations";
+import { AGENT_TOOL_ANNOTATIONS, LANE_TOOLS, annotatedAgentTools, annotationFor } from "./toolAnnotations";
 import { store } from "../shell/store";
 import { bridge } from "../bridge";
 import { livePlan } from "../fl/fixtures/plan";
@@ -146,10 +146,10 @@ describe("Feature: every agent tool is annotated (A8)", () => {
 
   it("Given the sidecar session, then the annotated tool list carries {effect, trust} beside each OpenAI wrapper", () => {
     const tools = annotatedAgentTools();
-    expect(tools).toHaveLength(AGENT_TOOLS.length);
+    expect(tools).toHaveLength(AGENT_TOOLS.length + LANE_TOOLS.defs.length);
     for (const t of tools) {
       expect(t.type).toBe("function");
-      expect(t.annotations).toEqual(AGENT_TOOL_ANNOTATIONS[t.function.name]);
+      expect(t.annotations).toEqual(annotationFor(t.function.name));
     }
     // the gateway / local tool loops keep sending the plain OpenAI shapes
     expect(JSON.stringify(AGENT_TOOLS)).not.toContain("annotations");

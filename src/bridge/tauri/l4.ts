@@ -31,4 +31,10 @@ export const tauriConversations: ConversationsDomain = {
   mediaPick() {
     return invoke<string[]>("media_pick");
   },
+  async setName(group, name) {
+    await invoke<null>("groups_set_name", { group, name });
+  },
+  async setNick(group, member, nick) {
+    await invoke<null>("groups_set_nick", { group, member, nick });
+  },
 };
