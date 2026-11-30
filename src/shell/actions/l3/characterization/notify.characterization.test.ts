@@ -9,7 +9,7 @@
 // about notifications is pinned too, since that is the copy a member actually sees.
 import { describe, it, expect } from "vitest";
 import { readFileSync, readdirSync, statSync } from "node:fs";
-import { join } from "node:path";
+import { join, sep } from "node:path";
 import { resolveRoute } from "../../../places";
 
 const read = (p: string) => readFileSync(p, "utf8");
@@ -33,8 +33,10 @@ describe("L3-WP00 characterization: no OS notifications", () => {
     // - tauri gains exactly the tray-icon and image-png features;
     // - only the main window's capability names the plugin, and only its three permission calls
     //   (core posts notifications itself; the webview never gets notify, show or action types);
-    // - no Rust code registers the plugin or builds a tray, and no webview code posts one.
-    // L3-WP13 (register the plugin) and L3-WP16 (the tray) flip the last two again.
+    // - no Rust code registers the plugin, and no webview code posts one;
+    // - L3-WP16 (the tray) flipped the tray half: exactly one file builds a tray icon,
+    //   src-tauri/src/lanes/l3/tray.rs, and it registers no notification plugin.
+    // L3-WP13 (register the plugin) flips the plugin half.
     const cargo = read("src-tauri/Cargo.toml");
     expect(cargo).toContain('tauri-plugin-notification = "~2.4.0"');
     expect(cargo).toContain('tauri = { version = "2", features = ["tray-icon", "image-png"] }');
@@ -56,11 +58,13 @@ describe("L3-WP00 characterization: no OS notifications", () => {
         expect(read(join("src-tauri/capabilities", f)), f).not.toMatch(/notification/i);
       }
     }
+    const trayBuilders: string[] = [];
     for (const p of sources("src-tauri/src", /\.rs$/)) {
       const s = read(p);
       expect(s, p).not.toContain("tauri_plugin_notification");
-      expect(s, p).not.toContain("TrayIconBuilder");
+      if (s.includes("TrayIconBuilder")) trayBuilders.push(p.split(sep).join("/"));
     }
+    expect(trayBuilders).toEqual(["src-tauri/src/lanes/l3/tray.rs"]);
     for (const p of sources("src", /\.(ts|tsx)$/)) {
       const s = read(p);
       expect(s, p).not.toContain("plugin-notification");
