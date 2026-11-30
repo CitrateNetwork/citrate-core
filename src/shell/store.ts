@@ -446,7 +446,10 @@ export function tickPatch(
         // a granted member's principal as the bond and folds it into
         // `bondedStake`. The REAL tauri path reads the registry stake and
         // isActive in refreshNode. Self-stake never counts (C1-V V4).
-        const simBond = s.hasGrant ? 32000 : 0;
+        // The amount is the grant that was READ (s5StakeWei, from the sim's one
+        // requirement value in bridge/sim), never a fixed number (SALT SUPPLY SCALE);
+        // unread, nothing is bonded.
+        const simBond = s.hasGrant ? (saltFromStakeWei(s.s5StakeWei) ?? 0) : 0;
         u.bondedStake = simBond;
         u.bondedStakeRead = true;
         u.node = simBond > 0 ? "validating" : "synced";
