@@ -7,6 +7,7 @@ fn plan(hash: &str) -> TogetherPlan {
     TogetherPlan {
         round: ReviewedRound {
             round_id: "0x".to_string() + &"11".repeat(32),
+            operator: "Citrate".into(),
             title: "Orchard builders".into(),
             data_class: "conversations".into(),
             base_model_sha256: String::new(),

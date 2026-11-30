@@ -57,6 +57,8 @@ export interface TogetherChoice {
 /** The round as the member reviewed it (`ReviewedRound`). */
 export interface ReviewedRound {
   roundId: string;
+  /** Who runs the coordinator, from the verified round list (`flCoordinator.operator`, #1468). */
+  operator: string;
   title: string;
   dataClass: string;
   baseModelSha256: string;
@@ -93,6 +95,39 @@ export interface TogetherWithdrawn {
   notes: string[];
 }
 
+/** What the coordinator reports about one round (src-tauri/src/lanes/l8/fl_round_detail.rs), or why it is unknown. */
+export type CoordinatorReport =
+  | { leased: number; submitted: number; verified: number; rejected: number; bundlePublished: boolean; readAt: number }
+  | { unknown: string };
+
+/** What the chain records for one round (FederatedRoundLedger.getRound), or why it is unknown. */
+export type ChainRecord =
+  | { status: "absent" | "committed" | "accepted" | "rejected"; block: number; deadlineBlock?: number; recordDigest?: string }
+  | { unknown: string };
+
+/** One event from this computer's training worker (fl_worker_events.rs). */
+export interface WorkerEvent {
+  seq: number;
+  at: number;
+  roundId: string | null;
+  kind: "registered" | "leased" | "declined" | "trained" | "submitted" | "verified" | "rejected" | "stopped";
+  detail: string;
+  leaseId?: string;
+  deltaHash?: string;
+}
+
+/** One listed round's live view: each outside source checked on its own. */
+export interface RoundDetail {
+  entry: RoundCatalogEntry;
+  coordinator: CoordinatorReport;
+  frl: ChainRecord;
+  /** The worker's events for this round; empty while the worker is not in this build. */
+  mine: WorkerEvent[];
+  /** In the coordinator's list read now; false when core used the entry it saw while the round
+   *  was listed (the round has closed, or the list could not be read). */
+  listed: boolean;
+}
+
 export interface TrainTogetherDomain {
   /**
    * The rounds a member can join, public round first, or why none.
@@ -112,4 +147,10 @@ export interface TrainTogetherDomain {
   apply(consentHash: string): Promise<TogetherReceipt>;
   /** Stop taking part in a round (no card). Data source: command `fl_together_withdraw`. */
   withdraw(roundId: string): Promise<TogetherWithdrawn>;
+  /**
+   * One listed round's live view. Data source: command `fl_round_detail` (the signed round list
+   * read now, the coordinator's signed GET /v1/rounds/{id}, FederatedRoundLedger.getRound on the
+   * profile's pinned ledger at one block).
+   */
+  roundDetail(roundId: string): Promise<RoundDetail>;
 }

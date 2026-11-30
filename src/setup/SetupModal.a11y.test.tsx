@@ -40,7 +40,7 @@ beforeAll(() => {
     }),
   );
   registerSetupCard(card("first-deploy", { setup: "build", order: 5, title: "Deploy a contract", requires: ["node-synced"], progress: () => p("todo", "No deploy yet.", "deploy records") }));
-  registerSetupCard(card("train-together", { setup: "train", order: 6, title: "Train together", progress: () => p("unavailable", "Rounds are not open in this build.", "L8 round predicate") }));
+  registerSetupCard(card("fixture-train-together", { setup: "train", order: 6, title: "Train together", progress: () => p("unavailable", "Rounds are not open in this build.", "L8 round predicate") }));
   registerSetupCard(card("run-check", { setup: "network", order: 7, title: "Check your link", action: { kind: "run", label: "Check now", run: ran }, progress: () => p("todo", "Not checked.", "cluster status") }));
 });
 

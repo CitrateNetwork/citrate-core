@@ -7,6 +7,7 @@
 //   node scripts/ci/macos-acceptance.mjs --dmg Citrate.dmg --sha256 <hex> [--mode inspect|verify|full]
 //        [--pinned-dir DIR] [--team-id ID] [--expect-version 0.5.2] [--work DIR] [--log-dir DIR]
 //        [--out verdict.json]
+//   node scripts/ci/macos-acceptance.mjs --dmg Citrate.dmg --sha256 <hex> --mode full --unsigned-smoke ...
 //   node scripts/ci/macos-acceptance.mjs --self-test [--work DIR] [--log-dir DIR]
 //
 // TEST MACHINE ONLY. It refuses (exit 2) before it runs any command unless BOTH hold:
@@ -28,8 +29,16 @@
 //            HOME and a throwaway keychain, and checks ready, restart, quit, reap, uninstall. Only a
 //            full run that passes is G1 evidence (verdict field g1_evidence).
 //
+// --unsigned-smoke (full mode only; lead decision 2026-11-30, LQ-WP15): the UNSIGNED SMOKE of a
+//   release.yml dry-run DMG on pre-release CI. It is NOT the release check and never G1 evidence:
+//   the signing, Gatekeeper and notarization checks are reported as skip, so are sidecar code
+//   digests that differ from the pins (a dry run rebuilds the sidecars on the runner), and the best
+//   result is pass-unsigned-smoke. Launch, node RPC, listeners, restart, quit, reap and uninstall
+//   are checked as in a release run. It takes no --team-id (that is a signing assertion). The
+//   signed full run of a release run's DMG stays the release gate.
+//
 // Verdict: JSON (schema citrate.macos-acceptance.v2) at --out, default <log-dir>/verdict.json.
-// overall: pass | pass-unsigned-smoke (self-test only) | fail | error | refused.
+// overall: pass | pass-unsigned-smoke (self-test or --unsigned-smoke) | fail | error | refused.
 // Exit 0 pass / pass-unsigned-smoke, 1 fail, 2 error or refused.
 //
 // Env: MACOS_ACC_LAUNCH_TIMEOUT (s, default 240), MACOS_ACC_RESTART_TIMEOUT (120),
@@ -88,10 +97,14 @@ export function parseArgs(argv) {
       case "--required": o.required = val(i).split(",").filter(Boolean); i++; break;
       case "--restart-target": o.restartTarget = val(i); i++; break;
       case "--self-test": o.selfTest = true; break;
+      case "--unsigned-smoke": o.unsignedSmoke = true; break;
       default: throw new UsageError(`unknown argument: ${a}`);
     }
   }
   if (!MODES.includes(o.mode)) throw new UsageError(`--mode must be one of ${MODES.join(", ")}`);
+  if (o.unsignedSmoke && o.selfTest) throw new UsageError("--unsigned-smoke is for a real DMG; the self-test is always an unsigned smoke");
+  if (o.unsignedSmoke && o.mode !== "full") throw new UsageError("--unsigned-smoke needs --mode full (launch, sidecars, quit)");
+  if (o.unsignedSmoke && o.teamId) throw new UsageError("--unsigned-smoke takes no --team-id: an unsigned smoke asserts nothing about signing");
   if (!o.selfTest) {
     if (!o.dmg) throw new UsageError("--dmg is required");
     if (!/^[0-9a-f]{64}$/.test(o.sha256)) throw new UsageError("--sha256 <64 hex> is required");
@@ -433,6 +446,9 @@ export function evaluateBundleStructure({ macosEntries, exe, bins, hasCodeResour
   return { ok: why.length === 0, why, missing, extra };
 }
 
+/** A digest row that failed only because the bundled code differs from the pinned code. */
+export const isDigestMismatch = (r) => r.status === "fail" && r.mismatch === true;
+
 /** Each bundled sidecar's code digest equals the code digest of its pinned bytes. `pinned` maps a
  *  pin sha256 to that file's code digest (from --pinned-dir, sha256-verified); `bundled` maps a
  *  sidecar name to its code digest, or to an Error when it could not be read. */
@@ -448,7 +464,7 @@ export function evaluateSidecarDigests(sidecars, pinned, bundled) {
     else if (want instanceof Error) { status = "error"; why = `pinned bytes unreadable: ${want.message}`; }
     else if (got !== want) { status = "fail"; why = `code digest ${got.slice(0, 16)}... != pinned ${want.slice(0, 16)}...`; }
     else status = "pass";
-    rows.push({ id: s.id, bin: s.bin, pin: s.sha256, status, why });
+    rows.push({ id: s.id, bin: s.bin, pin: s.sha256, status, why, mismatch: status === "fail" && typeof got === "string" && typeof want === "string" });
   }
   const overall = rows.some((r) => r.status === "fail") ? "fail" : rows.some((r) => r.status === "error") ? "error" : "pass";
   return { status: rows.length ? overall : "error", rows };
@@ -777,7 +793,7 @@ export async function runAcceptance(ctx, o) {
     return status === "pass" || status === "skip" || status === "info";
   };
   const finish = () => ({ checks, overall: computeOverall(checks, o) });
-  const smokeSkip = (cid, what) => add(cid, "skip", `unsigned smoke (stand-in): ${what}`);
+  const smokeSkip = (cid, what) => add(cid, "skip", `unsigned smoke${o.selfTest ? " (stand-in)" : " (not the release check)"}: ${what}`);
 
   // ================= inspect: the DMG file only (no mount)
   const sha = createHash("sha256").update(fs.readFileSync(o.dmg)).digest("hex");
@@ -835,7 +851,13 @@ export async function runAcceptance(ctx, o) {
     }
     const d = evaluateSidecarDigests(ctx.spec.sidecars, pinned, bundled);
     const bad = d.rows.filter((r) => r.status !== "pass");
-    add("sidecar.digests", d.status, bad.length === 0 ? `${d.rows.length} sidecars match their pins` : bad.map((r) => `${r.bin}: ${r.why}`).join("; "), { rows: d.rows });
+    const detail = bad.length === 0 ? `${d.rows.length} sidecars match their pins` : bad.map((r) => `${r.bin}: ${r.why}`).join("; ");
+    // A dry run rebuilds the sidecars on the runner, so its digests may differ from the pins: the
+    // smoke of a real dry-run DMG reports them. A sidecar missing from the bundle, or unreadable,
+    // still fails, and the self-test keeps its tampered-sidecar case failing (not o.selfTest).
+    const reportOnly = o.unsignedSmoke && !o.selfTest && bad.length > 0 && bad.every(isDigestMismatch);
+    if (reportOnly) add("sidecar.digests", "skip", `unsigned smoke (not the release check): rebuilt on the runner, reported only: ${detail}`, { rows: d.rows });
+    else add("sidecar.digests", d.status, detail, { rows: d.rows });
   }
 
   const cs = rn.read("codesign", ["--verify", "--deep", "--strict", "--verbose=2", srcApp]);

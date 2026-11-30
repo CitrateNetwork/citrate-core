@@ -3,7 +3,7 @@
 //! run it off the main thread): `start`, `prompt`, `cancel`, `events`, `close`.
 
 use crate::events::{AgentEvent, EventLog};
-use crate::permission::{outcome, PermissionAsk, PermissionPolicy, Verdict};
+use crate::permission::{outcome, Answer, PermissionAsk, PermissionPolicy, Verdict};
 use crate::process::{self, ScannedWriter, SecretScan, StderrRing, TappedReader, WireTap};
 use crate::registry::{verify_pin, AgentSpec};
 use agent_client_protocol::v1::schema::{
@@ -58,14 +58,69 @@ pub const ROUTE_TOKEN_REDACTED: &str = "[route token]";
 /// What the host shows in place of agent text that Core's scanner flags as a credential.
 pub const CREDENTIAL_REDACTED: &str = "[redacted: credential shape]";
 
-/// Redacts what the agent sends back (frames shown to the tap, events, errors, `initialize`,
-/// stderr) before anything outside the host sees it: the session's route token by exact match,
-/// and any text Core's scanner flags as a whole. It works per string: a token the agent splits
-/// across two updates, or escapes inside a JSON string of a raw tap line, is not recognised (the
-/// agent holds its own token; this keeps it out of what Core shows and stores, best effort).
+/// Every Core MCP gateway bearer starts with this (Core's `mcp_gateway::BEARER_PREFIX`; a Core
+/// test keeps the two equal). The bearer rides in the `session/new` `mcpServers` headers.
+pub const GATEWAY_BEARER_PREFIX: &str = "cgw_";
+/// What the host shows in place of a gateway bearer.
+pub const GATEWAY_BEARER_REDACTED: &str = "[gateway bearer]";
+
+/// `s` with every gateway bearer (the prefix and the hex run after it, of any length, so a bearer
+/// cut short by a length limit is still caught) replaced by [`GATEWAY_BEARER_REDACTED`].
+fn redact_gateway_bearers(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(i) = rest.find(GATEWAY_BEARER_PREFIX) {
+        let after = &rest[i + GATEWAY_BEARER_PREFIX.len()..];
+        let run = after.bytes().take_while(u8::is_ascii_hexdigit).count();
+        out.push_str(&rest[..i]);
+        out.push_str(if run > 0 {
+            GATEWAY_BEARER_REDACTED
+        } else {
+            GATEWAY_BEARER_PREFIX
+        });
+        rest = &after[run..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// The gateway bearers in the `session/new` MCP servers (every `cgw_` and its hex run, of at
+/// least 16 hex, in any string of the entries): this session's own, redacted by exact match.
+fn gateway_bearers(servers: &[Value]) -> Vec<String> {
+    fn walk(v: &Value, out: &mut Vec<String>) {
+        match v {
+            Value::String(s) => {
+                for (i, _) in s.match_indices(GATEWAY_BEARER_PREFIX) {
+                    let after = &s[i + GATEWAY_BEARER_PREFIX.len()..];
+                    let run = after.bytes().take_while(u8::is_ascii_hexdigit).count();
+                    if run >= 16 {
+                        out.push(s[i..i + GATEWAY_BEARER_PREFIX.len() + run].to_string());
+                    }
+                }
+            }
+            Value::Array(a) => a.iter().for_each(|x| walk(x, out)),
+            Value::Object(m) => m.values().for_each(|x| walk(x, out)),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    servers.iter().for_each(|v| walk(v, &mut out));
+    out
+}
+
+/// Redacts what the host shows or keeps (frames shown to the tap in both directions, events,
+/// errors and failure reasons, `initialize`, stderr) before anything outside the host sees it:
+/// the session's route token by exact match, the session's own gateway bearer by exact match
+/// (whole, or its hex alone without the prefix), any other gateway bearer by shape (L1-WP16a: the
+/// `session/new` frame carries the session's own, and an agent may echo it), and any text Core's
+/// scanner flags as a whole. It works per string: a token the agent splits across two updates, or escapes
+/// inside a JSON string of a raw tap line, is not recognised (the agent holds its own token; this
+/// keeps it out of what Core shows and stores, best effort).
 #[derive(Clone)]
 struct Redact {
     token: Option<String>,
+    /// This session's gateway bearers (from its `session/new` MCP servers).
+    bearers: Vec<String>,
     scan: SecretScan,
 }
 
@@ -75,6 +130,14 @@ impl Redact {
             Some(t) => s.replace(t.as_str(), ROUTE_TOKEN_REDACTED),
             None => s.to_string(),
         };
+        let mut s = s;
+        for b in &self.bearers {
+            s = s.replace(b.as_str(), GATEWAY_BEARER_REDACTED);
+            if let Some(hex) = b.strip_prefix(GATEWAY_BEARER_PREFIX) {
+                s = s.replace(hex, GATEWAY_BEARER_REDACTED);
+            }
+        }
+        let s = redact_gateway_bearers(&s);
         if (self.scan)(&s) {
             CREDENTIAL_REDACTED.to_string()
         } else {
@@ -166,6 +229,9 @@ pub struct AcpHost {
     cfg: Arc<HostConfig>,
 }
 
+/// Hooks to run once when the agent's process exits: `Some` until then, `None` after.
+type ExitHooks = Arc<Mutex<Option<Vec<Box<dyn FnOnce() + Send>>>>>;
+
 pub struct Session {
     id: String,
     acp_session: String,
@@ -175,6 +241,7 @@ pub struct Session {
     cmd: mpsc::UnboundedSender<Cmd>,
     turn: Arc<TurnState>,
     exited: Arc<AtomicBool>,
+    exit_hooks: ExitHooks,
     closed: AtomicBool,
     rt: tokio::runtime::Handle,
     /// Signal requests (true: SIGKILL, false: SIGTERM) to the one task that owns the process
@@ -256,6 +323,7 @@ impl AcpHost {
             .filter(|v| !v.is_empty());
         let redact = Redact {
             token: token.clone(),
+            bearers: gateway_bearers(&s.mcp_servers),
             scan: self.cfg.scan.clone(),
         };
         let base = self.cfg.scan.clone();
@@ -283,8 +351,9 @@ impl AcpHost {
         self.rt.spawn(process::pump_stderr(stderr, ring.clone()));
         let events = Arc::new(EventLog::default());
         let exited = Arc::new(AtomicBool::new(false));
+        let exit_hooks: ExitHooks = Arc::new(Mutex::new(Some(Vec::new())));
         let (sig_tx, mut sig_rx) = mpsc::unbounded_channel::<bool>();
-        let (ev, ex) = (events.clone(), exited.clone());
+        let (ev, ex, hooks) = (events.clone(), exited.clone(), exit_hooks.clone());
         self.rt.spawn(async move {
             // The one owner of the agent's process group. Every signal goes out from here, and only
             // while the leader is unreaped, so its id (the group id) cannot have been reused. Right
@@ -308,16 +377,22 @@ impl AcpHost {
             ex.store(true, SeqCst);
             ev.push("exited", exit_body(status));
             process::signal_group(pid, true);
+            // After the exit is recorded; each hook once, outside the lock.
+            let fire = hooks.lock().unwrap_or_else(|p| p.into_inner()).take();
+            for f in fire.into_iter().flatten() {
+                f();
+            }
         });
         let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
         let (ready_tx, ready_rx) = oneshot::channel();
-        let inbound_tap: Option<WireTap> = self.cfg.tap.clone().map(|t| {
+        // Both directions: the frames Core writes carry the gateway bearer (`session/new`).
+        let tap: Option<WireTap> = self.cfg.tap.clone().map(|t| {
             let r = redact.clone();
             Arc::new(move |d, line: &str| t(d, &r.text(line))) as WireTap
         });
         let transport = ByteStreams::new(
-            ScannedWriter::new(stdin.compat_write(), scan.clone(), self.cfg.tap.clone()),
-            TappedReader::new(stdout.compat(), inbound_tap),
+            ScannedWriter::new(stdin.compat_write(), scan.clone(), tap.clone()),
+            TappedReader::new(stdout.compat(), tap),
         );
         let turn = Arc::new(TurnState::default());
         let mcp = Value::Array(s.mcp_servers);
@@ -329,6 +404,7 @@ impl AcpHost {
                 cwd: s.cwd,
                 mcp,
                 authenticate: s.authenticate,
+                runtime_id: s.spec.id.clone(),
             },
             redact.clone(),
             events.clone(),
@@ -346,6 +422,7 @@ impl AcpHost {
             cmd: cmd_tx,
             turn,
             exited,
+            exit_hooks,
             closed: AtomicBool::new(false),
             rt: self.rt.handle().clone(),
             signal: sig_tx,
@@ -419,6 +496,12 @@ impl AcpHost {
     }
 }
 
+/// The `permission` event for a card that is open and not yet answered.
+fn base_pending(ask: &PermissionAsk, card_id: &str) -> Value {
+    json!({"toolCallId": ask.tool_call_id, "toolKind": ask.tool_kind, "title": ask.title,
+           "verdict": "pending", "hicCardId": card_id})
+}
+
 fn exit_body(status: std::io::Result<std::process::ExitStatus>) -> Value {
     match status {
         #[cfg(unix)]
@@ -436,6 +519,8 @@ struct Setup {
     cwd: PathBuf,
     mcp: Value,
     authenticate: Option<String>,
+    /// The agent's spec id, put on every permission ask (never taken from the agent).
+    runtime_id: String,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -464,6 +549,7 @@ async fn drive<O, I>(
         cwd,
         mcp,
         authenticate,
+        runtime_id,
     } = setup;
     let result = Client
         .v1()
@@ -476,20 +562,53 @@ async fn drive<O, I>(
             agent_client_protocol::on_receive_notification!(),
         )
         .on_receive_request(
-            async move |req: RequestPermissionRequest, responder, _cx| {
-                let ask = PermissionAsk::from_request(&to_json(&req)?);
-                let verdict = policy.decide(&ask);
-                let out = outcome(&verdict, &ask.options);
-                let (word, reason) = match &verdict {
-                    Verdict::Allow(r) => ("allow", r),
-                    Verdict::Deny(r) => ("deny", r),
+            async move |req: RequestPermissionRequest, responder, cx| {
+                let mut ask = PermissionAsk::from_request(&to_json(&req)?);
+                ask.runtime_id = runtime_id.clone();
+                let base = json!({"toolCallId": ask.tool_call_id, "toolKind": ask.tool_kind, "title": ask.title});
+                let answered = move |verdict: &Verdict, card: Option<&str>, options: &[(String, String)]| {
+                    let out = outcome(verdict, options);
+                    let (word, reason) = verdict.parts();
+                    let mut body = base.clone();
+                    body["verdict"] = json!(word);
+                    body["reason"] = json!(reason);
+                    body["outcome"] = out.clone();
+                    if let Some(c) = card {
+                        body["hicCardId"] = json!(c);
+                    }
+                    (out, body)
                 };
-                ev_perm.push(
-                    "permission",
-                    r_perm.value(json!({"toolCallId": ask.tool_call_id, "toolKind": ask.tool_kind, "title": ask.title,
-                           "verdict": word, "reason": reason, "outcome": out})),
-                );
-                responder.respond(cast::<RequestPermissionResponse>(json!({"outcome": out}))?)
+                match policy.answer(&ask) {
+                    Answer::Now(verdict) => {
+                        let (out, body) = answered(&verdict, None, &ask.options);
+                        ev_perm.push("permission", r_perm.value(body));
+                        responder.respond(cast::<RequestPermissionResponse>(json!({"outcome": out}))?)
+                    }
+                    Answer::Later {
+                        card_id,
+                        decided,
+                        expires_in,
+                    } => {
+                        // The card is open: say so now, and wait for the member off this loop so
+                        // the session's updates keep flowing (the SDK runs handlers one at a time).
+                        let mut pending = base_pending(&ask, &card_id);
+                        pending = r_perm.value(pending);
+                        ev_perm.push("permission", pending);
+                        let (ev, r) = (ev_perm.clone(), r_perm.clone());
+                        cx.spawn(async move {
+                            let verdict = match tokio::time::timeout(expires_in, decided).await {
+                                Ok(Ok(v)) => v,
+                                Ok(Err(_)) => Verdict::Cancelled(
+                                    "the approval card closed without an answer".into(),
+                                ),
+                                Err(_) => Verdict::Cancelled("the approval card expired".into()),
+                            };
+                            let (out, body) = answered(&verdict, Some(&card_id), &ask.options);
+                            ev.push("permission", r.value(body));
+                            responder.respond(cast::<RequestPermissionResponse>(json!({"outcome": out}))?)
+                        })
+                    }
+                }
             },
             agent_client_protocol::on_receive_request!(),
         )
@@ -712,6 +831,20 @@ impl Session {
                 .1;
         }
         Ok(())
+    }
+
+    /// Runs `f` once when the agent's process exits, for any reason (its own exit, a close, a
+    /// kill), after the exit is in the event log; at once, on this thread, if it has exited
+    /// already. Core revokes the session's gateway bearer here (L1-WP16a).
+    pub fn on_exit(&self, f: Box<dyn FnOnce() + Send>) {
+        let mut g = self.exit_hooks.lock().unwrap_or_else(|p| p.into_inner());
+        match g.as_mut() {
+            Some(v) => v.push(f),
+            None => {
+                drop(g);
+                f();
+            }
+        }
     }
 
     /// Stop the agent: SIGTERM to its group, up to 2 s to exit, then SIGKILL.
