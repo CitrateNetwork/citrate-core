@@ -1,7 +1,9 @@
 //! L1-WP11 part 1 (planset v060, lanes/L1_AGENT_RUNTIME.md WP11): local model endpoints, the
 //! member's own loopback model servers (for example a local Ollama) that an agent Core spawned may
-//! use. Part 2 adds the proxy route scope (`RouteScope::LocalAgent`) that forwards to them with no
-//! key; nothing routes to a local endpoint yet.
+//! use. Part 2b adds the proxy route scope (`model_proxy::RouteScope::LocalAgent`, minted for a
+//! lock agent by `agent_auth::mint_local_agent_route`, with no key) and its forwarder
+//! (`lanes::l1::local_forward`). No ACP launch mints a local route yet, and no command adds an
+//! endpoint yet, so nothing is sent to a local endpoint in a running app.
 //!
 //! Rules (fail closed):
 //! - the host is exactly `127.0.0.1` or `[::1]`, or the name `localhost` (any case, one trailing
@@ -28,7 +30,7 @@
 //! (written `0600`, atomically). URLs and model names only: no key is ever stored or read for a
 //! local endpoint.
 
-// Nothing calls this outside its tests until part 2 (the proxy route scope) lands.
+// add/confirm/remove are reached only from tests until the local_endpoint_* commands land.
 #![cfg_attr(not(test), allow(dead_code))]
 
 use serde::{Deserialize, Serialize};
