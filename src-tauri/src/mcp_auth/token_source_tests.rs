@@ -1830,3 +1830,28 @@ fn a_revoke_during_migration_keeps_the_old_github_slot() {
     );
     assert!(github_needs_migration(&v));
 }
+
+/// L6-WP11e: `auth_required` reports the notice for that vault, connector and record generation,
+/// and clears with it.
+#[test]
+fn auth_required_reports_the_notice_for_that_record() {
+    let net = Net::new();
+    let (t, _seen) = tokens(&net);
+    let alice = vault();
+    let bob = vault();
+    seed_linear(&alice, Some(0), false);
+    let generation = store::read(&alice, "linear").expect("record").connected_at;
+    assert!(!t.auth_required(&alice, "linear", generation));
+    assert!(t.bearer(&alice, None, "linear", &linear_url()).is_err());
+    assert!(t.auth_required(&alice, "linear", generation));
+    assert!(
+        !t.auth_required(&bob, "linear", generation),
+        "another profile"
+    );
+    assert!(
+        !t.auth_required(&alice, "linear", generation + 1),
+        "a reconnect seals a new generation"
+    );
+    t.clear_notice(&alice, "linear");
+    assert!(!t.auth_required(&alice, "linear", generation));
+}
