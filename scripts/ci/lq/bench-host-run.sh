@@ -66,17 +66,33 @@ rm -rf "$CARGO_TARGET_DIR"
 (cd "$W/src-base" && rustc --version) > "$W/toolchain.txt"
 # Stage 2 (owner decision 2026-11-30 06:45Z): every run happens in a fresh network namespace with only
 # loopback up, so the devnet node can reach and be reached by nothing outside it. Stage 2 is also
-# PID 1 of its own pid namespace (--pid --fork --mount-proc), and --kill-child SIGKILLs it when unshare
-# dies, so a SIGKILL of the stage process (OOM killer, kill -9, a lost session) takes the node with
-# it: when a namespace's PID 1 ends, the kernel kills every process in it (TOK-CONS2 / R1 on #1389;
-# host 1 smoke 2026-11-30: the stand-in node survived under --net alone and died under these flags).
-# SIGKILL, not TERM: a namespace's PID 1 drops a signal it has no handler for. exec keeps the pid
-# (run.pid, the operator's abort, which signals the whole process group). fd 9 is closed for
-# unshare, so only stage 2 holds the lock it retakes below.
+# PID 1 of its own pid namespace (--pid --fork), and --kill-child SIGKILLs it when unshare dies, so a
+# SIGKILL of the stage process (OOM killer, kill -9, a lost session) takes the node with it: when a
+# namespace's PID 1 ends, the kernel kills every process in it (TOK-CONS2 / R1 on #1389; host 1 smoke
+# 2026-11-30: the stand-in node survived under --net alone and died under these flags). SIGKILL, not
+# TERM: a namespace's PID 1 drops a signal it has no handler for. unshare --fork ignores INT, QUIT
+# and TERM and its child would keep them ignored (bash cannot trap a signal ignored at start), so
+# env --default-signal resets them for stage 2 (R1 B1). --mount gives stage 2 a private mount
+# namespace for its /proc mounts below. exec keeps the pid (run.pid, the operator's abort, which
+# signals the whole process group). fd 9 is closed for unshare, so only stage 2 holds the lock.
 command -v unshare >/dev/null && command -v ip >/dev/null || fail "unshare and ip (iproute2) are required for the isolated runs"
-exec env LQ_BENCH_NETNS=1 unshare --net --pid --fork --kill-child --mount-proc -- bash "$0" "$@" 9>&-
+exec env LQ_BENCH_NETNS=1 unshare --net --pid --fork --kill-child --mount -- env --default-signal=INT,QUIT,TERM bash "$0" "$@" 9>&-
 fi
-# Stage 2: inside the namespace. Bring up loopback, and refuse to run if any other interface is up.
+# Stage 2: inside the namespace. First the two /proc mounts, in stage 2's private mount namespace (both
+# end with it, nothing is left on the host): the host's /proc bound to $HOSTPROC, so the per-run
+# 'others' count sees the host's cargo and rustc (R1 B2: a namespace's /proc shows none, and the
+# record would claim a quiet host); then the namespace's own proc on /proc, so $! and /proc/<pid>
+# agree for verify_running and assert_port_ours.
+HOSTPROC=$W/hostproc
+mkdir -p "$HOSTPROC" && mount --make-rprivate / && mount --bind /proc "$HOSTPROC" \
+  || fail "cannot bind the host /proc in the run's mount namespace"
+mount -t proc proc /proc || fail "cannot mount the run's own /proc"
+host_others() { # cargo and rustc processes on the host, read from the host's /proc
+  local n=0 f c
+  for f in "$HOSTPROC"/[0-9]*/comm; do read -r c 2>/dev/null <"$f" || continue; case "$c" in cargo|rustc) n=$((n + 1)) ;; esac; done
+  echo "$n"
+}
+# Bring up loopback, and refuse to run if any other interface is up.
 ip link set lo up || fail "cannot bring up loopback in the run's network namespace"
 others=$(ip -o link show up | awk -F': ' '$2 != "lo" {print $2}')
 [ -z "$others" ] || fail "the run's network namespace has interfaces other than loopback up: $others"
@@ -93,7 +109,7 @@ one_run() { # arm signers round
   # in place of this run's node.
   assert_port_free $PORT && assert_port_free $((PORT + 12000)) || return 1
   # What else is on the host at the start of this run (recorded, never hidden).
-  echo "$tag start load $(cut -d' ' -f1-3 /proc/loadavg) others $(pgrep -c -x 'cargo|rustc' || true)" >> "$W/progress.txt"
+  echo "$tag start load $(cut -d' ' -f1-3 /proc/loadavg) others $(host_others)" >> "$W/progress.txt"
   "$W/citrate-$arm" --data-dir "$data" --rpc-addr 127.0.0.1:$PORT --p2p-addr 127.0.0.1:$((PORT + 12000)) \
     --coinbase 0x00000000000000000000000000000000000000c0 devnet 9>&- > "$W/node-$tag.log" 2>&1 &
   NODE_PID=$!
