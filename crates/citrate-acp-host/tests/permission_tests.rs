@@ -103,7 +103,7 @@ fn last_chunk(s: &Session) -> String {
                 .and_then(Value::as_str)
                 .map(String::from)
         })
-        .last()
+        .next_back()
         .expect("an outcome chunk")
 }
 
@@ -239,6 +239,35 @@ fn cancelled_maps_to_the_cancelled_outcome_whatever_is_offered() {
     ];
     assert_eq!(
         outcome(&Verdict::Cancelled("x".into()), &opts),
+        json!({"outcome": "cancelled"})
+    );
+}
+
+#[test]
+fn an_option_id_offered_under_two_kinds_is_never_selected() {
+    let shared = vec![
+        ("x".to_string(), "allow_always".to_string()),
+        ("x".to_string(), "allow_once".to_string()),
+        ("r".to_string(), "reject_once".to_string()),
+    ];
+    for v in [
+        Verdict::Allow("a".into()),
+        Verdict::Deny("d".into()),
+        Verdict::Cancelled("c".into()),
+    ] {
+        assert_eq!(
+            outcome(&v, &shared),
+            json!({"outcome": "cancelled"}),
+            "{v:?}"
+        );
+    }
+    let reject_shared = vec![
+        ("a".to_string(), "allow_once".to_string()),
+        ("r".to_string(), "reject_once".to_string()),
+        ("r".to_string(), "allow_always".to_string()),
+    ];
+    assert_eq!(
+        outcome(&Verdict::Deny("d".into()), &reject_shared),
         json!({"outcome": "cancelled"})
     );
 }
