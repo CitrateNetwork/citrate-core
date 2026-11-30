@@ -8,3 +8,7 @@ pub(crate) mod hooks;
 /// L9-WP14 characterization: golden files of the shipped at-rest seal formats.
 #[cfg(test)]
 mod seal_golden_tests;
+/// L9-WP18: the post-quantum half of an update's signature (verifier, not wired yet).
+pub(crate) mod update_pq_sig;
+#[cfg(test)]
+mod update_pq_sig_tests;
