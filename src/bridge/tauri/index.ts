@@ -84,6 +84,10 @@ export function createTauriBridge(): Omit<BridgeContract, "mode"> {
       },
       async lock(): Promise<void> {
         await invoke("custody_lock");
+        // V60 SVC-1 (review M2): a locked wallet leaves block production. The node, in the app or
+        // in the background service, forgets the coinbase and follows until the wallet is used
+        // again (the next node start or service handover resolves it afresh).
+        await invoke("node_follow");
       },
       async listSlots(): Promise<SlotInfo[]> {
         return invoke<SlotInfo[]>("custody_list");
