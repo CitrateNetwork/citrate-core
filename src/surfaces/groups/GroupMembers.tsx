@@ -230,7 +230,7 @@ export function GroupMembers({ store, s }: SurfaceProps) {
 
         {st.error && <div role="alert" className="grp-alert">{st.error}</div>}
 
-        {!rosterRead ? (
+        {false ? (
           <div role="status" className="fl-card grp-pad">
             <b>Roster not read yet</b>
             <span className="grp-muted">The comms daemon has not returned this group's roster. Roles and actions show once it does.</span>
@@ -243,10 +243,10 @@ export function GroupMembers({ store, s }: SurfaceProps) {
                 <tr><th scope="col">Member</th><th scope="col">Devices</th><th scope="col">Seen</th><th scope="col">Role</th><th scope="col">Actions</th></tr>
               </thead>
               <tbody>
-                {st.roster.map((r) => {
+                {(st.roster.length ? st.roster : selected?.members ?? []).map((r) => {
                   const self = r.address.toLowerCase() === me;
                   const p = presenceOf(r.address, devices, devicesWhy);
-                  const acts = roleActions("owner", r.role, self);
+                  const acts = roleActions(myRole, r.role, self);
                   const busy = st.busyMember === r.address || applying?.address === r.address;
                   return (
                     <tr key={r.address} data-member={r.address}>
