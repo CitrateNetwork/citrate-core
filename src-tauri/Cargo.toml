@@ -255,3 +255,6 @@ proc-macro2 = { version = "1", default-features = false }
 # the updater's own client (the 0.13.4 already in Cargo.lock, provider-less as the updater uses it).
 rcgen = { version = "0.13", default-features = false, features = ["aws_lc_rs"] }
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"] }
+# The reqwest test drives the client on a current-thread runtime. tokio is a unix-only normal
+# dependency (svc signals), so Windows needs it here; the same locked tokio, no new crates.
+tokio = { version = "1", default-features = false, features = ["rt"] }
