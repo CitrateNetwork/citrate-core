@@ -213,6 +213,13 @@ l0-wp08a src/fl/__snapshots__/groupRoundCardsFlagOff.test.tsx.snap
 l0-wp08a src/surfaces/connectionsAddServer.test.tsx
 l0-wp08a src/surfaces/connectionsProviderLink.test.tsx
 
+# L0-WP01s HIC record kinds in the outbox validator (#1006, seam for L2-WP04; L2-WP03/04 lane file):
+# the two L2 tests that pin "the outbox refuses the new kinds" flip to assert the records, and the
+# L2 record module's doc stops saying the kinds are refused. Test and doc edits only.
+l0-wp01s src-tauri/src/lanes/l2/hic/store_tests.rs
+l0-wp01s src-tauri/src/lanes/l2/hic/engine_tests.rs
+l0-wp01s src-tauri/src/lanes/l2/hic/record.rs
+
 # L0-WP07g per-lane launch hooks (lanes/L0_INTEGRATION_SEAMS.md 3.4, L0-WP07; seam for L1-WP08): L0 creates
 # each lane's empty registration point src/shell/launch/l<N>.ts (the map gives them to their lanes in the
 # same PR, and seeds create:l0 for later). Each file is a comment and `export {};`.
