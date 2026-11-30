@@ -271,6 +271,11 @@ selftest() {
   check fail l1 src-tauri/permissions/l2-commands.toml
   check pass l1 src-tauri/src/hermes_mcp.rs
   check pass l1 src-tauri/src/model_proxy_http.rs
+  # L0-WP07g: each lane registers its launch hooks in its own src/shell/launch/l<N>.ts.
+  check pass l1 src/shell/launch/l1.ts
+  check fail l2 src/shell/launch/l1.ts
+  check pass l0 src/shell/launch/registry.ts
+  check fail l1 src/shell/launch/registry.ts
   # L0-WP01q: L1's dev-only ACP test agent crate (tests build it; no bundle ships it).
   check pass l1 crates/citrate-acp-test-agent/Cargo.toml A
   check pass l1 crates/citrate-acp-test-agent/src/main.rs A
@@ -327,6 +332,18 @@ selftest() {
   # surfaces L3 moves under Agent and Settings, are L3's; HermesLearn.tsx stays unclaimed (L5's per
   # the L8 lane file 2.2), and the L0 route registry and its tests stay L0's.
   check pass l3 src/shell/places.test.ts
+  # L0-WP01z (seam for L3-WP07, coach retirement): L3 owns the coach IA test it replaces, and shares
+  # truthNotRunning.test.tsx with L0 (one case reads L3's setup copy). Each lane may ADD an ADR whose
+  # name carries its lane id (a ratchet ADR for its own removed tests); editing ADRs stays reviewed.
+  check pass l3 src/shell/coachIa.test.tsx D
+  check pass l3 src/surfaces/truthNotRunning.test.tsx
+  check pass l0 src/surfaces/truthNotRunning.test.tsx
+  check fail l4 src/surfaces/truthNotRunning.test.tsx
+  check pass l3 docs/adr/ADR-2026-11-29-l3-coach-retired.md A
+  check fail l3 docs/adr/ADR-2026-11-29-l3-coach-retired.md M
+  check fail l3 docs/adr/ADR-2026-11-29-l4-other.md A
+  check pass l8 docs/adr/ADR-2026-11-29-l8-rounds.md A
+  check fail l3 docs/adr/ADR-2026-11-29-lq-judge-tests-superseded.md
   check pass l3 src/shell/places.v060.test.ts A
   check pass l3 src/shell/placeView.render.test.tsx
   check pass l3 src/shell/placeView.settingsSections.test.tsx

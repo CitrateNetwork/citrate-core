@@ -22,6 +22,8 @@ commands.allow = [
   "model_delete",
   "model_capabilities_list",
   "model_capabilities_get",
+  "model_companion_status",
+  "model_companion_download",
   "models_registry_list",
   "models_registry_register",
   "media_options",

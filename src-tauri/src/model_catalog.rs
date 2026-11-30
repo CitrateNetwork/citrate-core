@@ -1470,7 +1470,20 @@ pub fn model_catalog_select_sync(
     let path = models_dir.join(&file);
     // L5-WP03: an adapter or projector is never served as the base model.
     refuse_non_base(&path)?;
-    let plan = crate::serve_plan::plan_or_unsized(crate::serve_plan::plan_for_model(&app, &path));
+    // L5-WP07: the target's own verified projector (bytes checked against its pin) starts with it.
+    let projector = crate::lanes::l5::model_companion::launch_companion(
+        &crate::lanes::l5::model_companion::companion_dir(&models_dir),
+        &file,
+    );
+    let plan =
+        crate::serve_plan::plan_or_unsized(crate::serve_plan::plan_for_model_with_projector(
+            &app,
+            &path,
+            projector
+                .as_deref()
+                .and_then(|p| std::fs::metadata(p).ok())
+                .map(|m| m.len()),
+        ));
     // HUP-S9.4: switching the base while an adapter is loaded drops it (serve.rs), and it is then
     // no longer remembered for a restart either.
     let drops_adapter = crate::fl_rounds::base_switch_drops_adapter(
@@ -1480,7 +1493,7 @@ pub fn model_catalog_select_sync(
     );
     serve
         .0
-        .select_model_planned(path, true, plan)
+        .select_model_with_projector(path, true, plan, projector)
         .map_err(|e| e.to_string())?;
     if drops_adapter {
         crate::fl_rounds::forget_after_base_switch(&app);

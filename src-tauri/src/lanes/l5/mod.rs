@@ -30,3 +30,8 @@ mod model_license_tests;
 pub(crate) mod model_caps_ipc;
 #[cfg(test)]
 mod model_caps_ipc_tests;
+
+// L5-WP07: the pinned vision projectors of the onboarding models and their download.
+pub(crate) mod model_companion;
+#[cfg(test)]
+mod model_companion_tests;

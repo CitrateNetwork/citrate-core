@@ -17,6 +17,14 @@ pub(crate) mod brand;
 mod brand_tests;
 #[cfg(test)]
 mod catalog_tests;
+// L6-WP10: install from the Marketplace (saved turned off; the MCP review then applies).
+pub(crate) mod install;
+#[cfg(test)]
+mod install_tests;
+// L6-WP09: "Search all" over the official MCP Registry, badged against this catalog.
+pub(crate) mod search;
+#[cfg(test)]
+mod search_tests;
 pub(crate) mod subregistry;
 #[cfg(test)]
 mod subregistry_tests;
@@ -38,13 +46,14 @@ use subregistry::Signed;
 pub(crate) const NO_KEY_MESSAGE: &str = "Signed catalog not available yet: signing key not issued";
 
 /// The trust badge on an entry: the pinned brand list and signed `verified_brand` records are
-/// `verified_brand`; signed `curated` records are `curated`. The registry-search and member-added
-/// badges arrive with WP09 and WP11.
+/// `verified_brand`; signed `curated` records are `curated`; a registry search result that is in
+/// neither is `registry_unreviewed` ([`search`]). The member-added badge arrives with WP11.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum TrustBadge {
     VerifiedBrand,
     Curated,
+    RegistryUnreviewed,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -230,19 +239,33 @@ pub(crate) fn view_of(
 /// pinned list: a saved-server lookup that fails only makes `installed` unknown.
 #[tauri::command]
 pub(crate) async fn mcp_catalog_list(app: tauri::AppHandle) -> Result<McpCatalogView, String> {
-    let installed = match crate::mcp_servers::hermes_dir(&app) {
+    let installed = saved_urls_for(&app).await;
+    Ok(catalog_view_for(&app, &installed).await)
+}
+
+/// The saved servers' normalized URLs for the app ([`saved_endpoint_urls`] off the main thread).
+pub(crate) async fn saved_urls_for(app: &tauri::AppHandle) -> Result<BTreeSet<String>, String> {
+    match crate::mcp_servers::hermes_dir(app) {
         Ok(dir) => match crate::blocking::off_main(move || Ok(saved_endpoint_urls(&dir))).await {
             Ok(lookup) => lookup,
             Err(e) => Err(format!("Installed status unknown: {e}")),
         },
         Err(e) => Err(format!("Installed status unknown: {e}")),
-    };
+    }
+}
+
+/// The catalog view `mcp_catalog_list` answers, for `installed` (shared with the registry search,
+/// which badges its results against it).
+pub(crate) async fn catalog_view_for(
+    app: &tauri::AppHandle,
+    installed: &Result<BTreeSet<String>, String>,
+) -> McpCatalogView {
     let signed = match subregistry_trust_root() {
         // Refused before the Store root is resolved or anything is fetched.
         Err(e) => Signed::Refused(subregistry::refusal_of(&e)),
         Ok(root_key) => {
             let key = Ok(root_key);
-            let fetched = match crate::store_catalog::store_root(&app) {
+            let fetched = match crate::store_catalog::store_root(app) {
                 Ok(dir) => {
                     crate::blocking::off_main(move || {
                         Ok(subregistry::load(
@@ -259,5 +282,5 @@ pub(crate) async fn mcp_catalog_list(app: tauri::AppHandle) -> Result<McpCatalog
             fetched.unwrap_or_else(|e| Signed::Refused(subregistry::state_refusal(e)))
         }
     };
-    Ok(view_of(signed, &installed))
+    view_of(signed, installed)
 }
