@@ -469,10 +469,15 @@ fn the_recipient_is_the_listed_operator() {
         *operator = "Orchard Lab".into();
     }
     let p = build_plan(&other, &choice(R1), NOW).expect("plan");
-    assert!(p.words.contains(&recipients_sentence("Orchard Lab")), "{:#?}", p.words);
+    assert!(
+        p.words.contains(&recipients_sentence("Orchard Lab")),
+        "{:#?}",
+        p.words
+    );
     assert!(!p.words.join(" ").contains("Citrate"), "{:#?}", p.words);
     assert_eq!(p.round.operator, "Orchard Lab");
     let mut r = Fake::default();
-    let e = apply(&p, &p.consent_hash, &catalogue(), &mut r, false, NOW).expect_err("operator changed");
+    let e =
+        apply(&p, &p.consent_hash, &catalogue(), &mut r, false, NOW).expect_err("operator changed");
     assert!(e.contains("changed"), "{e}");
 }
