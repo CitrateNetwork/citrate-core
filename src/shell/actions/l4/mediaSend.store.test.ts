@@ -31,7 +31,9 @@ describe("L4-WP18f: media sent with a message", () => {
     expect(you.text).toBe("What is in this picture?");
     expect(you.media).toEqual([IMG]);
     expect(seen).toBe(mediaPreamble([IMG]) + "What is in this picture?");
-    expect(seen).toContain("lemon.png");
+    // The kind and size go; the file, its name and its blob id stay on this device.
+    expect(seen).toContain("an image, 2.2 MB");
+    expect(seen).not.toContain("lemon.png");
     expect(seen).not.toContain(IMG.blobId!);
   });
 
@@ -53,13 +55,13 @@ describe("L4-WP18f: media sent with a message", () => {
     expect(send).toHaveBeenCalledWith("look", { media: [IMG] });
   });
 
-  it("the preamble names kind, file and size, never a path or blob id; none is empty", () => {
+  it("the preamble names kind and size only, never the name, a path or a blob id; none is empty", () => {
     expect(mediaPreamble([])).toBe("");
     expect(mediaPreamble(undefined)).toBe("");
     const line = mediaPreamble([IMG]);
-    expect(line).toMatch(/^\[Attached: an image named lemon\.png, 2\.2 MB, kept on this device; only this line was sent to the model\.\]\n$/);
-    const odd = mediaPreamble([{ ...IMG, name: "a]\nb[.png" }]);
+    expect(line).toBe("[Attached: an image, 2.2 MB, kept on this device; only this line was sent to the model.]\n");
+    const odd = mediaPreamble([{ ...IMG, name: "a]\nb[ secret-plan.png" }]);
     expect(odd.split("\n").length).toBe(2);
-    expect(odd).not.toMatch(/a\]|b\[/);
+    expect(odd).not.toContain("secret-plan");
   });
 });
