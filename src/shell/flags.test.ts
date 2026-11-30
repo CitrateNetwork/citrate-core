@@ -54,6 +54,21 @@ describe("flags.gen.ts", () => {
     expect(flag("MCP_REMOTE_AUTH")).toBe(false);
     expect(flag("PQC_CLAIMS_ALLOWED")).toBe(false);
     expect(flag("MODELS_LOCAL_VISION")).toBe(false);
+    expect(flag("MARKETPLACE_INSTALL" as FlagId)).toBe(false);
+    expect(flag("WEBHOOKS" as FlagId)).toBe(false);
+  });
+
+  it("MARKETPLACE_INSTALL and WEBHOOKS are L6 rows on their marked consts, off, no sign-off", () => {
+    // L6-WP10 (#1193) and L6-WP17b (#1380) left the rows and the // @flag markers to L0 (seam).
+    // Each stays off until a release build has its recorded run (lanes/L6 WP10, WP17).
+    const rows = JSON.parse(read(TABLE)).flags;
+    for (const [id, where] of [
+      ["MARKETPLACE_INSTALL", "src-tauri/src/lanes/l6/mcp_catalog/install.rs"],
+      ["WEBHOOKS", "src-tauri/src/lanes/l6/webhooks/events.rs"],
+    ]) {
+      expect(rows.find((r: { id: string }) => r.id === id)).toEqual({ id, lane: "L6", where, default: false, signoff: "none" });
+      expect(read(where)).toContain(`// @flag ${id}\npub(crate) const ${id}: bool = false;\n`);
+    }
   });
 
   it("MODELS_LOCAL_VISION is a table-only L5 flag, off until L5 flips its own row", () => {

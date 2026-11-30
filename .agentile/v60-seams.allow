@@ -268,3 +268,9 @@ l0-wp10n src-tauri/src/fleet_tests.rs
 l0-wp10n src-tauri/src/net/mod.rs
 l0-wp10n src-tauri/src/net/pq_pair.rs
 l0-wp10n src-tauri/src/net/pq_pair_tests.rs
+
+# L0-WP09e: the release/flags.json rows MARKETPLACE_INSTALL (L6-WP10, #1193) and WEBHOOKS (L6-WP17b,
+# #1380) and their `// @flag` markers (one comment line above each L6 const, which L6 left to L0).
+# No value changes: both stay false.
+l0-wp09e src-tauri/src/lanes/l6/mcp_catalog/install.rs
+l0-wp09e src-tauri/src/lanes/l6/webhooks/events.rs
