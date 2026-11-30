@@ -3,7 +3,7 @@
 //! run it off the main thread): `start`, `prompt`, `cancel`, `events`, `close`.
 
 use crate::events::{AgentEvent, EventLog};
-use crate::permission::{outcome, PermissionAsk, PermissionPolicy, Verdict};
+use crate::permission::{outcome, Answer, PermissionAsk, PermissionPolicy, Verdict};
 use crate::process::{self, ScannedWriter, SecretScan, StderrRing, TappedReader, WireTap};
 use crate::registry::{verify_pin, AgentSpec};
 use agent_client_protocol::v1::schema::{
@@ -329,6 +329,7 @@ impl AcpHost {
                 cwd: s.cwd,
                 mcp,
                 authenticate: s.authenticate,
+                runtime_id: s.spec.id.clone(),
             },
             redact.clone(),
             events.clone(),
@@ -419,6 +420,12 @@ impl AcpHost {
     }
 }
 
+/// The `permission` event for a card that is open and not yet answered.
+fn base_pending(ask: &PermissionAsk, card_id: &str) -> Value {
+    json!({"toolCallId": ask.tool_call_id, "toolKind": ask.tool_kind, "title": ask.title,
+           "verdict": "pending", "hicCardId": card_id})
+}
+
 fn exit_body(status: std::io::Result<std::process::ExitStatus>) -> Value {
     match status {
         #[cfg(unix)]
@@ -436,6 +443,8 @@ struct Setup {
     cwd: PathBuf,
     mcp: Value,
     authenticate: Option<String>,
+    /// The agent's spec id, put on every permission ask (never taken from the agent).
+    runtime_id: String,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -464,6 +473,7 @@ async fn drive<O, I>(
         cwd,
         mcp,
         authenticate,
+        runtime_id,
     } = setup;
     let result = Client
         .v1()
@@ -476,20 +486,53 @@ async fn drive<O, I>(
             agent_client_protocol::on_receive_notification!(),
         )
         .on_receive_request(
-            async move |req: RequestPermissionRequest, responder, _cx| {
-                let ask = PermissionAsk::from_request(&to_json(&req)?);
-                let verdict = policy.decide(&ask);
-                let out = outcome(&verdict, &ask.options);
-                let (word, reason) = match &verdict {
-                    Verdict::Allow(r) => ("allow", r),
-                    Verdict::Deny(r) => ("deny", r),
+            async move |req: RequestPermissionRequest, responder, cx| {
+                let mut ask = PermissionAsk::from_request(&to_json(&req)?);
+                ask.runtime_id = runtime_id.clone();
+                let base = json!({"toolCallId": ask.tool_call_id, "toolKind": ask.tool_kind, "title": ask.title});
+                let answered = move |verdict: &Verdict, card: Option<&str>, options: &[(String, String)]| {
+                    let out = outcome(verdict, options);
+                    let (word, reason) = verdict.parts();
+                    let mut body = base.clone();
+                    body["verdict"] = json!(word);
+                    body["reason"] = json!(reason);
+                    body["outcome"] = out.clone();
+                    if let Some(c) = card {
+                        body["hicCardId"] = json!(c);
+                    }
+                    (out, body)
                 };
-                ev_perm.push(
-                    "permission",
-                    r_perm.value(json!({"toolCallId": ask.tool_call_id, "toolKind": ask.tool_kind, "title": ask.title,
-                           "verdict": word, "reason": reason, "outcome": out})),
-                );
-                responder.respond(cast::<RequestPermissionResponse>(json!({"outcome": out}))?)
+                match policy.answer(&ask) {
+                    Answer::Now(verdict) => {
+                        let (out, body) = answered(&verdict, None, &ask.options);
+                        ev_perm.push("permission", r_perm.value(body));
+                        responder.respond(cast::<RequestPermissionResponse>(json!({"outcome": out}))?)
+                    }
+                    Answer::Later {
+                        card_id,
+                        decided,
+                        expires_in,
+                    } => {
+                        // The card is open: say so now, and wait for the member off this loop so
+                        // the session's updates keep flowing (the SDK runs handlers one at a time).
+                        let mut pending = base_pending(&ask, &card_id);
+                        pending = r_perm.value(pending);
+                        ev_perm.push("permission", pending);
+                        let (ev, r) = (ev_perm.clone(), r_perm.clone());
+                        cx.spawn(async move {
+                            let verdict = match tokio::time::timeout(expires_in, decided).await {
+                                Ok(Ok(v)) => v,
+                                Ok(Err(_)) => Verdict::Cancelled(
+                                    "the approval card closed without an answer".into(),
+                                ),
+                                Err(_) => Verdict::Cancelled("the approval card expired".into()),
+                            };
+                            let (out, body) = answered(&verdict, Some(&card_id), &ask.options);
+                            ev.push("permission", r.value(body));
+                            responder.respond(cast::<RequestPermissionResponse>(json!({"outcome": out}))?)
+                        })
+                    }
+                }
             },
             agent_client_protocol::on_receive_request!(),
         )
