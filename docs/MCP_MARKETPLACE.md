@@ -2,7 +2,7 @@
 created: 2026-11-27T19:45:00Z
 branch: feat/v60-l6-wp02-characterization
 author: Larry Klosowski + Claude Opus 5.5
-status: active (pinned brand servers, subregistry verifier, mirror builder and app client implemented; Marketplace UI not built yet)
+status: active (pinned brand servers, subregistry verifier, mirror builder, app client and registry search implemented; Marketplace UI not built yet)
 wp: L6-WP02
 ---
 
@@ -45,12 +45,28 @@ Verification procedure for a row (the evidence is the provider matrix, citrate-f
 
 Only rows with status `supported` are pinned: 13 today (Notion, Linear read-only, Vercel,
 Atlassian v2, Hugging Face, Stripe, Cloudflare API, Cloudflare Workers Bindings, Cloudflare
-Observability, Cloudflare Docs, Sentry, Supabase, Neon), all checked 2026-11-28. Left out until
+Observability, Cloudflare Docs, Sentry, Supabase, Neon), all checked 2026-11-28. L7-WP16 adds five Cloudflare rows from Cloudflare's published server list, each probed unauthenticated on 2026-11-29 (Containers, Browser Run, Digital Experience Monitoring and One CASB sign in through DCR with PKCE; Agents SDK Docs needs no sign-in), for 18 pinned rows; Cloudflare servers the list marks deprecated are left out. Left out until
 their blocker clears: Slack, Gmail, Drive, Figma, Asana and HubSpot (publisher approval or owner
 registration), GitHub (citrate-core GitHub App, L6-WP13) and X (redirect registration), PayPal and
 Discord (unverified), LinkedIn (no server) and Microsoft Work IQ (deferred). The lane file's floor
 of 20 entries is not met: an entry that cannot be verified is left out, never guessed. Write tools
 are off by default on every row. Tests: `cargo test -p citrate-core --lib mcp_catalog`.
+
+## Search all (L6-WP09: implemented, IPC wired, UI in L6-WP11)
+
+`mcp_registry_search { q, cursor? }` lists one page of the official MCP Registry
+(`src-tauri/src/lanes/l6/mcp_catalog/search.rs`).
+
+| Data | Source |
+|---|---|
+| Results | live `GET https://registry.modelcontextprotocol.io/v0.1/servers?search=<q>&limit=20&cursor=<c>`, through the hardened MCP client (`mcp_auth/http.rs`: https only, no redirect, public addresses only, 10 s, 64 KiB) |
+| Badges | the `mcp_catalog_list` view: same endpoint URL as a pinned or signed row, or the same registry name and exact package pins as a signed row; otherwise `registry_unreviewed` ("Unreviewed · official MCP Registry") |
+| Installed flag | the saved MCP servers (`mcp-servers.json`), by endpoint URL |
+
+The query is at most 128 characters with no control characters; only active, latest records are
+listed, only https remotes; names and summaries are cut to 300 characters. Search never saves,
+installs or runs anything: install is L6-WP10, through the existing review step. When the
+registry cannot be reached, the error says so; the registry's own text is never shown.
 
 ## Characterization suite
 

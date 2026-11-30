@@ -8,6 +8,8 @@
 //! The module is declared from `fleet.rs` (an L7 file) with `#[path]`, so it is `crate::fleet::net`
 //! until L0's per-lane module tree (L0-WP04, `crate::lanes::l7`) gives it a lane home.
 //!
+//! - [`firewall`] (L7-WP04): which programs and ports the firewall must let in, read-only probe
+//!   (`net_firewall_hints`).
 //! - [`flags`] (L7-WP06): rollback flags in `<app data>/net/flags.json`
 //!   (`net.tailscale.localapi=false` forces the Tailscale CLI path).
 //! - [`fleet_sync`] (L7-WP07): tailnet peers matched to the member's linked machines; the
@@ -19,9 +21,11 @@
 //! - [`private_links`] (L7-WP03): which addresses pairing may listen on (private links only).
 //! - [`status`] (L7 section 3.1, 3.5): the `net_status` command and the `net://status-changed`
 //!   watcher (started and stopped by `lanes/l7/hooks.rs`).
+//! - [`warp`] (L7-WP17): Cloudflare WARP addresses told apart from tailnet ones.
 //! - [`tailscale_local`] (L7-WP06): the read-only Tailscale LocalAPI client, asked first by
 //!   `fleet_tailscale::detect_tailscale_via`.
 
+pub(crate) mod firewall;
 pub(crate) mod flags;
 pub(crate) mod fleet_sync;
 pub(crate) mod link_security;
@@ -30,6 +34,7 @@ pub(crate) mod mesh_addr;
 pub(crate) mod private_links;
 pub(crate) mod status;
 pub(crate) mod tailscale_local;
+pub(crate) mod warp;
 
 #[cfg(test)]
 mod characterization_tests;
