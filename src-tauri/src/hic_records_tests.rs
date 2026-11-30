@@ -429,17 +429,35 @@ fn the_webview_cannot_write_the_hic_engine_kinds() {
 
 #[test]
 fn the_envelope_kinds_validate_with_their_decisions_only() {
-    validate(&hic_event("hic.envelope_granted", "approved", Some("completed"))).expect("a grant");
-    validate(&hic_event("hic.envelope_revoked", "approved", Some("completed"))).expect("a revoke");
+    validate(&hic_event(
+        "hic.envelope_granted",
+        "approved",
+        Some("completed"),
+    ))
+    .expect("a grant");
+    validate(&hic_event(
+        "hic.envelope_revoked",
+        "approved",
+        Some("completed"),
+    ))
+    .expect("a revoke");
     validate(&hic_event("hic.envelope_used", "auto_within_budget", None)).expect("a use");
     for kind in ["hic.envelope_granted", "hic.envelope_revoked"] {
-        for d in ["denied", "auto_read_only", "auto_within_budget", "auto_in_sandbox"] {
+        for d in [
+            "denied",
+            "auto_read_only",
+            "auto_within_budget",
+            "auto_in_sandbox",
+        ] {
             assert!(validate(&hic_event(kind, d, None)).is_err(), "{kind} {d}");
         }
     }
     // A use is never the member's own answer, and never a read or a sandbox basis.
     for d in ["approved", "denied", "auto_read_only", "auto_in_sandbox"] {
-        assert!(validate(&hic_event("hic.envelope_used", d, None)).is_err(), "hic.envelope_used {d}");
+        assert!(
+            validate(&hic_event("hic.envelope_used", d, None)).is_err(),
+            "hic.envelope_used {d}"
+        );
     }
     assert!(validate(&hic_event("hic.envelope_grant", "approved", None)).is_err());
     assert!(validate(&hic_event("hic.Envelope_used", "auto_within_budget", None)).is_err());
@@ -449,14 +467,23 @@ fn the_envelope_kinds_validate_with_their_decisions_only() {
 fn the_outbox_stores_and_exports_the_envelope_kinds_and_never_drops_a_use() {
     let (_d, o) = outbox();
     let o = o.with_read_cap(1);
-    o.append(hic_event("hic.envelope_granted", "approved", Some("completed")), 1)
-        .expect("grant");
+    o.append(
+        hic_event("hic.envelope_granted", "approved", Some("completed")),
+        1,
+    )
+    .expect("grant");
     for n in 0..3 {
-        o.append(hic_event("hic.envelope_used", "auto_within_budget", None), 2 + n)
-            .expect("use");
+        o.append(
+            hic_event("hic.envelope_used", "auto_within_budget", None),
+            2 + n,
+        )
+        .expect("use");
     }
-    o.append(hic_event("hic.envelope_revoked", "approved", Some("completed")), 9)
-        .expect("revoke");
+    o.append(
+        hic_event("hic.envelope_revoked", "approved", Some("completed")),
+        9,
+    )
+    .expect("revoke");
     // The read cap drops only recorded reads; every use stays.
     assert_eq!(o.records().expect("verifies").len(), 5);
     let link = FakeLink::new(200);
@@ -466,7 +493,11 @@ fn the_outbox_stores_and_exports_the_envelope_kinds_and_never_drops_a_use() {
 
 #[test]
 fn the_webview_cannot_write_the_envelope_kinds() {
-    for kind in ["hic.envelope_granted", "hic.envelope_revoked", "hic.envelope_used"] {
+    for kind in [
+        "hic.envelope_granted",
+        "hic.envelope_revoked",
+        "hic.envelope_used",
+    ] {
         for d in ["approved", "auto_within_budget"] {
             assert!(card_event(kind, d, "x", "y").is_err(), "{kind} {d}");
         }
