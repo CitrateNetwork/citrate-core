@@ -51,6 +51,15 @@ describe("the container recipe pins everything that compiles", () => {
     expect(recipe()).toMatch(/ENV CC=clang-18 CXX=clang\+\+-18 AR=llvm-ar-18 RANLIB=llvm-ranlib-18/);
     expect(recipe()).toContain("clang-18 lld-18 llvm-18 libclang-18-dev");
   });
+  // CI run 46411268592: the image has no gcc (clang-18's Recommends are not installed), so rustc's
+  // default linker `cc` was missing and every build script failed "linker `cc` not found". Rust
+  // links with the same pinned clang, set per target triple, and the image proves it links.
+  it("rust links with the pinned clang, not a host `cc` (CI run 46411268592)", () => {
+    const t = recipe();
+    expect(t).toMatch(/CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=clang-18/);
+    expect(t).toMatch(/CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=clang-18/);
+    expect(t).toMatch(/rustc -C linker=clang-18 [^;]*-o \/tmp\/link-smoke/);
+  });
   it("rustup-init by version and sha256 per arch, and the release toolchain", () => {
     const t = recipe();
     expect(t).toMatch(/^ARG RUSTUP_SHA256_X86_64=[0-9a-f]{64}$/m);
