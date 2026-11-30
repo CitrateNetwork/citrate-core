@@ -55,7 +55,9 @@ describe("Settings › Network reads the profile (K6-3)", () => {
     expect(html).toContain("not set");
     expect(html).toContain(p.pending.rpcUrl);
     expect(html).toContain(p.pending.bootnodes);
-    expect(html).toContain(p.pending.chainId);
+    // TOK1B X4: the chain id is set (40204 kept); the genesis is the unset value it waits on.
+    expect(html).toContain("chain 40204");
+    expect(html).toContain(p.pending.genesisHash);
     expect(html).not.toContain("rpc.citrate.ai");
     expect(html).not.toContain("boot1.citrate.ai");
   });

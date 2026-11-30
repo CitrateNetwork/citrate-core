@@ -1517,7 +1517,12 @@ fn the_next_genesis_is_tok1b_with_payouts_dark_and_no_fl_pin() {
     assert_eq!(p.genesis_profile, None);
     let why = p.pending.get("genesisProfile").expect("a reason");
     assert!(why.contains("tok1b"), "{why}");
-    for f in ["genesisHash", "bootnodes", "addressBookSha256", "minChainRev"] {
+    for f in [
+        "genesisHash",
+        "bootnodes",
+        "addressBookSha256",
+        "minChainRev",
+    ] {
         let why = p.pending.get(f).unwrap_or_else(|| panic!("{f}: a reason"));
         assert!(why.contains("TOK1B"), "{f}: {why}");
     }
@@ -1527,7 +1532,11 @@ fn the_next_genesis_is_tok1b_with_payouts_dark_and_no_fl_pin() {
     assert_eq!(pins.len(), 6, "every FL contract is named: {pins:?}");
     let r1007 = profile("r1007").expect("r1007");
     for pin in pins {
-        assert_eq!(pin.address, None, "{} is not pinned before the reroll", pin.name);
+        assert_eq!(
+            pin.address, None,
+            "{} is not pinned before the reroll",
+            pin.name
+        );
         assert_eq!(pin.code_hash, None, "{}", pin.name);
         let why = pin.pending.as_deref().unwrap_or_default();
         assert!(why.contains("TOK1B"), "{}: {why}", pin.name);
