@@ -19,6 +19,10 @@
 //!
 //! Data sources (Rule 7): the OS presence API through [`PresenceCheck`], the member's Linux opt-in
 //! setting, and the ceremony's own view of the request (`CeremonyView::kind`).
+//!
+//! Part c wires [`gate_resume`] and [`gate_approval`]; until then only the tests call them, hence
+//! the dead-code allowance (the one `lanes/l1/workspace_default.rs` carried before its wiring).
+#![cfg_attr(not(test), allow(dead_code))]
 
 use citrate_core_kit::ceremony::IntentKind;
 
