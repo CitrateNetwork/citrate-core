@@ -302,7 +302,7 @@ fn register_model_calldata_is_abi_well_formed() {
 // never hardcoded — so a genesis reroll is a book update, not a code change.
 #[test]
 fn bond_target_address_is_book_sourced_and_wellformed() {
-    let addr = crate::addresses::ipfs_incentives_v3();
+    let addr = crate::addresses::ipfs_incentives_v3().expect("the embedded r1007 book pins it");
     assert!(addr.starts_with("0x") && addr.len() == 42, "not a 20-byte hex: {addr}");
     assert!(addr[2..].bytes().all(|b| b.is_ascii_hexdigit()));
     assert_eq!(addr, addr.to_ascii_lowercase(), "book addresses are normalized lowercase");

@@ -48,7 +48,9 @@ struct Addresses {
     /// `earnings.rs` that drifted from the book.
     #[serde(rename = "ContributionAccounting")]
     contribution_accounting: String,
-    #[serde(rename = "IPFSIncentivesV3")]
+    /// Optional (L0-WP10t): the TOK1B block 0 leaves IPFSIncentives out (it deploys later by
+    /// governance), so absent means "not available on this network", never a guessed address.
+    #[serde(rename = "IPFSIncentivesV3", default)]
     ipfs_incentives_v3: String,
     #[serde(rename = "PatronageLedger", default)]
     patronage_ledger: String,
@@ -198,9 +200,10 @@ pub fn work_market() -> Option<&'static str> {
 
 /// `IPFSIncentivesV3` — the model-storage bond contract (CX-S2.2 `registerModel`). REROLL-SENSITIVE:
 /// sourced here from the address book (never hardcoded) so a genesis reroll is an address-book
-/// update, not a code change + rebuild.
-pub fn ipfs_incentives_v3() -> &'static str {
-    &book().addresses.ipfs_incentives_v3
+/// update, not a code change + rebuild. `None` when this network's book has no entry (the TOK1B
+/// block 0 leaves it out, L0-WP10t): every reader then reports "not available on this network".
+pub fn ipfs_incentives_v3() -> Option<&'static str> {
+    optional(&book().addresses.ipfs_incentives_v3)
 }
 
 /// `PatronageLedger` — the training-round commit/settle target (SETL-S3). eth_call reads:
