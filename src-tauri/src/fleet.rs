@@ -761,6 +761,116 @@ pub(crate) fn offer_on_running_server(
     Ok(live_pairing_addrs(&prune_listening(listening), addrs))
 }
 
+/// The shared state of a new pairing server for this machine.
+fn pair_ctx(
+    app: &tauri::AppHandle,
+    issuer: Arc<Mutex<PairIssuer>>,
+    roster_path: PathBuf,
+    me: &FleetSelf,
+    link_code: Option<String>,
+) -> Arc<PairCtx> {
+    let app = app.clone();
+    Arc::new(PairCtx {
+        issuer,
+        roster_path,
+        me: Mutex::new(DeviceSelf {
+            device_id: me.device_id.clone(),
+            label: me.label.clone(),
+            tier: me.tier.clone(),
+            link_code,
+        }),
+        link_hook: Some(Arc::new(move |code: Option<&str>| {
+            crate::device_link::store_paired_code(&app, code)
+        })),
+    })
+}
+
+/// Bind and start a pairing server on `addrs` at `port` ([`PAIRING_PORT`] in production) and
+/// record it in `rt`. Returns the bound addresses and whether any of them fell back to a port the
+/// OS picked.
+fn start_pairing_server(
+    rt: &mut Runtime,
+    ctx: Arc<PairCtx>,
+    addrs: &[IpAddr],
+    port: u16,
+) -> Result<(Vec<SocketAddr>, bool), String> {
+    let b = bind_pairing_listeners(addrs, port)?;
+    let live = Arc::new(AtomicUsize::new(0));
+    let (offered, fallback) = (b.addrs.clone(), b.fallback);
+    let mut listening = Vec::new();
+    let spawned = spawn_pairing_listeners(b, &live, &ctx, &mut listening);
+    // Recorded even when a later spawn failed, so the started listeners are known.
+    rt.server = Some(PairServer {
+        listening,
+        live,
+        ctx,
+        advert_port: offered.first().map(|a| a.port()).unwrap_or(0),
+    });
+    spawned?;
+    Ok((offered, fallback))
+}
+
+/// L7-WP05b: after a restart, listen again while a link this machine made is still open, so the
+/// other machine can use it ("A restarts, B opens the link, A accepts", L7-WP02). `make_ctx` and
+/// `addrs` are only asked for when a listener is needed. Returns whether one was started.
+fn resume_pairing_server(
+    rt: &mut Runtime,
+    issuer: &Arc<Mutex<PairIssuer>>,
+    now: u64,
+    make_ctx: impl FnOnce() -> Arc<PairCtx>,
+    addrs: impl FnOnce() -> Vec<IpAddr>,
+    port: u16,
+) -> Result<bool, String> {
+    if rt
+        .server
+        .as_ref()
+        .is_some_and(|s| s.live.load(Ordering::SeqCst) > 0)
+    {
+        return Ok(false);
+    }
+    let open = issuer
+        .lock()
+        .map(|i| i.outstanding(now) > 0)
+        .map_err(|_| "pairing state unavailable".to_string())?;
+    if !open {
+        return Ok(false);
+    }
+    start_pairing_server(rt, make_ctx(), &addrs(), port)?;
+    Ok(true)
+}
+
+/// L7-WP05b: the start-up step (called off the main thread by `lanes/l7/hooks.rs`). Reads the
+/// pairing ledger first and touches the keychain only when it names an open link. The listener
+/// binds the same private addresses and documented port a new link would.
+pub(crate) fn resume_pairing_at_launch(app: &tauri::AppHandle) -> Result<bool, String> {
+    let path = roster_path(app)?;
+    let ledger = path.with_file_name(crate::fleet_pairing::LEDGER_FILE);
+    let now = now_secs();
+    if !crate::fleet_pairing::ledger_has_open_link(&ledger, now) {
+        return Ok(false);
+    }
+    let (me, _) = self_view(app)?;
+    let link_code = crate::device_link::own_link_code(app);
+    let tailnet = crate::fleet_tailscale::tailnet_ipv4s(&crate::fleet_tailscale::detect_tailscale(
+        app_data_dir(app).as_deref(),
+    ));
+    let mut rt = lock_rt()?;
+    let issuer = issuer_for(&mut rt, &path);
+    resume_pairing_server(
+        &mut rt,
+        &issuer,
+        now,
+        || pair_ctx(app, issuer.clone(), path.clone(), &me, link_code),
+        || {
+            crate::fleet::net::private_links::private_listen_addrs(
+                crate::fleet::net::private_links::PrivateLinkPolicy::ALL,
+                &candidate_ips(primary_lan_ip(), &tailnet),
+            )
+        },
+        PAIRING_PORT,
+    )
+}
+
 // ---- runtime state + commands ---------------------------------------------------------------
 
 struct Runtime {
@@ -1100,38 +1210,12 @@ pub fn fleet_pair_create_sync(app: tauri::AppHandle) -> Result<PairOffer, String
             srv.advert_port = offered.first().map(|a| a.port()).unwrap_or(0);
             (offered, fallback)
         }
-        _ => {
-            let b = bind_pairing_listeners(&addrs, PAIRING_PORT)?;
-            let ctx = Arc::new(PairCtx {
-                issuer: issuer.clone(),
-                roster_path: path.clone(),
-                me: Mutex::new(DeviceSelf {
-                    device_id: me.device_id.clone(),
-                    label: me.label.clone(),
-                    tier: me.tier.clone(),
-                    link_code: link_code.clone(),
-                }),
-                link_hook: Some({
-                    let app = app.clone();
-                    Arc::new(move |code: Option<&str>| {
-                        crate::device_link::store_paired_code(&app, code)
-                    })
-                }),
-            });
-            let live = Arc::new(AtomicUsize::new(0));
-            let (offered, fallback) = (b.addrs.clone(), b.fallback);
-            let mut listening = Vec::new();
-            let spawned = spawn_pairing_listeners(b, &live, &ctx, &mut listening);
-            // Recorded even when a later spawn failed, so the started listeners are known.
-            rt.server = Some(PairServer {
-                listening,
-                live,
-                ctx,
-                advert_port: offered.first().map(|a| a.port()).unwrap_or(0),
-            });
-            spawned?;
-            (offered, fallback)
-        }
+        _ => start_pairing_server(
+            &mut rt,
+            pair_ctx(&app, issuer.clone(), path.clone(), &me, link_code.clone()),
+            &addrs,
+            PAIRING_PORT,
+        )?,
     };
     let hints = build_hints(&bound);
     if hints.is_empty() {
