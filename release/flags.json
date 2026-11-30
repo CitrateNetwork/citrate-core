@@ -51,6 +51,20 @@
       "where": "release/flags.json",
       "default": false,
       "signoff": "none"
+    },
+    {
+      "id": "MARKETPLACE_INSTALL",
+      "lane": "L6",
+      "where": "src-tauri/src/lanes/l6/mcp_catalog/install.rs",
+      "default": false,
+      "signoff": "none"
+    },
+    {
+      "id": "WEBHOOKS",
+      "lane": "L6",
+      "where": "src-tauri/src/lanes/l6/webhooks/events.rs",
+      "default": false,
+      "signoff": "none"
     }
   ]
 }

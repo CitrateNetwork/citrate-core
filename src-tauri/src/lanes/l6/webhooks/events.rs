@@ -23,8 +23,9 @@ use super::deliver::{deliver, payload, DeliveryRecord, Transport};
 use super::store::{random_hex, WebhookEvent, WebhookView};
 
 /// Automatic webhook delivery (lanes/L6 WP17). Off until a release build has a recorded delivery
-/// to a test endpoint with its signature verified. The `release/flags.json` row and its marker are
-/// an L0 seam (requested).
+/// to a test endpoint with its signature verified. Row in `release/flags.json` (L0-WP09e): lane L6,
+/// default false, sign-off none.
+// @flag WEBHOOKS
 pub(crate) const WEBHOOKS: bool = false;
 
 /// Whether automatic delivery is on for this run. A debug build can turn it on with

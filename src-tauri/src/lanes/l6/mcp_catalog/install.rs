@@ -35,7 +35,8 @@ use crate::store_catalog::{is_stage_id, new_stage_id, Outcome, Refusal, STAGE_TT
 
 /// The Marketplace install flag (lanes/L6 WP10). Off until a release build has a recorded install,
 /// sign-in, review and enable (runtime-proven). Off: both commands refuse with `disabled` before
-/// reading anything. The `release/flags.json` row and its marker are an L0 seam (requested).
+/// reading anything. Row in `release/flags.json` (L0-WP09e): lane L6, default false, sign-off none.
+// @flag MARKETPLACE_INSTALL
 pub(crate) const MARKETPLACE_INSTALL: bool = false;
 
 /// Whether Marketplace install is on for this run. A debug build can turn it on with

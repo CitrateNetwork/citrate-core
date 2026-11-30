@@ -54,8 +54,8 @@ describe("flags.gen.ts", () => {
     expect(flag("MCP_REMOTE_AUTH")).toBe(false);
     expect(flag("PQC_CLAIMS_ALLOWED")).toBe(false);
     expect(flag("MODELS_LOCAL_VISION")).toBe(false);
-    expect(flag("MARKETPLACE_INSTALL" as FlagId)).toBe(false);
-    expect(flag("WEBHOOKS" as FlagId)).toBe(false);
+    expect(flag("MARKETPLACE_INSTALL")).toBe(false);
+    expect(flag("WEBHOOKS")).toBe(false);
   });
 
   it("MARKETPLACE_INSTALL and WEBHOOKS are L6 rows on their marked consts, off, no sign-off", () => {
