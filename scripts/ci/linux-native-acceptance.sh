@@ -329,8 +329,11 @@ self_test() { # work logdir
     run="$(mktemp -d "$work/run.XXXXXX")" || return 2
     mkdir -p "$run/src"
     build_fake_deb "$run/src/from.deb" 0.0.1 "$mode" && build_fake_deb "$run/src/to.deb" 0.0.2 "$mode" || return 2
+    # LQ-WP16: the good mode also writes the perf record (a short idle wait keeps the test fast).
+    local perf=0; [ "$mode" = good ] && perf=3
     K1L_REQUIRED="citrate ipfs mem-mcp" K1L_LAUNCH_TIMEOUT=20 K1L_SETTLE_SECS=1 \
       K1L_RESTART_TIMEOUT=10 K1L_QUIT_TIMEOUT=10 \
+      K1L_PERF_IDLE_SECS="$perf" K1L_PERF_VERSION=0.0.2 K1L_PERF_RUNNER=self-test K1L_PERF_URL=https://example.invalid/run/1 \
       stage_and_enter "$run" "$run/src/to.deb" "$run/src/from.deb" "" "" term >"$logdir/$mode.out" 2>&1
     rc=$?
     cp "$run/logs/summary.txt" "$logdir/$mode.summary.txt" 2>/dev/null
@@ -342,6 +345,17 @@ self_test() { # work logdir
       [ "$rc" -eq 1 ] && [ "$got" = "$want" ] && verdict=ok
     fi
     case "$mode" in
+      good) python3 -I - "$run/logs/perf-deb.json" 20 >>"$logdir/perf.txt" 2>&1 <<'PY' || verdict=WRONG ;;
+import json, sys
+r = json.load(open(sys.argv[1]))
+num = lambda x: isinstance(x, (int, float)) and not isinstance(x, bool) and x >= 0
+p = r["rss_mb_by_process"]
+assert r["version"] == "0.0.2" and r["runner"] == "self-test" and r["url"].startswith("https://"), r
+assert r["idle_secs"] == 3 and num(r["launch_to_sidecars_s"]) and r["launch_to_sidecars_s"] <= float(sys.argv[2]), r
+assert {"citrate-core", "citrate", "ipfs", "mem-mcp"} <= set(p) and all(num(v) and v > 0 for v in p.values()), p
+assert r["idle_rss_mb_app"] == p["citrate-core"], r
+print("perf record ok:", json.dumps(r))
+PY
       node-never) grep -q "citrate was never spawned" "$run/logs/summary.txt" 2>/dev/null || verdict=WRONG ;;
       node-exits) { grep -q "citrate started (pid [0-9]*) and exited" "$run/logs/summary.txt" &&
         grep -q "app log sidecars/citrate.log: fake-app: citrate exited with status 3" "$run/logs/summary.txt"; } 2>/dev/null || verdict=WRONG ;;
