@@ -64,6 +64,8 @@ pub(crate) fn status(
 
 /// `workspace_default_status`: the default workspace's status for the terminal default and the
 /// upgrade checklist card. Read only.
+/// Data source: the grant document (`<app data>/agent/agent-grants.json`), the member's home
+/// folder from the path resolver, and the Hermes data folder's first-run marker.
 #[tauri::command]
 pub async fn workspace_default_status(app: tauri::AppHandle) -> Result<WorkspaceStatus, String> {
     use tauri::Manager;
