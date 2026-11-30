@@ -1,0 +1,511 @@
+//! 0.6.0 L4-WP08a (planset v060 L4 section 4, AR-E5.3, F-14): **the group identity link.** A
+//! member's wallet signs, once, a statement naming the wallet and this device's group (comms)
+//! identity. Peers who receive it over their groups can then tie the comms address that sends
+//! group messages to the wallet that holds the member's verified handles (`social.rs`, WP08b).
+//!
+//! **What is signed** (the text the owner approved, L4-Q2, 10_OWNER_QUESTIONS): [`link_statement`],
+//! an EIP-191 `personal_sign` through the unchanged Signature Ceremony. Nothing here signs or holds
+//! a key (Rule 3): the vault key signs at `ceremony.approve`. The statement moves nothing and is
+//! not a transaction. Its `Chain: 40204` line is checked here, by the verifier; the ceremony's own
+//! chain scope only reads `Chain ID:` lines, so it treats this text as not chain-bound.
+//!
+//! **The nonce carries the issue time**: `<issued_at_ms>.<32 lower-case hex>`. The issue time a
+//! peer orders links by is therefore inside the signed text, and the payload's `issuedAtMs` must
+//! equal it; an unsigned time could make a replay look newer.
+//!
+//! **Ingest** (a peer's payload, [`LinkStore::ingest`]) accepts only when, in this order: every
+//! field is within its size bound; both addresses parse; the relay sender equals the payload's
+//! comms address (the comms daemon authenticated the sender inside MLS); the chain is 40204; the
+//! nonce parses and names the payload's issue time; the issue time is at most
+//! [`FUTURE_BOUND_MS`] ahead of this device's clock; and the signature recovers, over the exact
+//! statement, to the payload's wallet. Any failure is `Ok(false)` and nothing is stored (fail
+//! closed: no handle). For one comms address the newest issue time wins; an older one is a
+//! replay and refused; the same payload again is accepted and changes nothing.
+//!
+//! **Files** (owner-only `0600` in a `0700` folder, written atomically; not secret, but they say
+//! which wallets this device has seen in its groups):
+//!
+//! ```text
+//! <app data>/comms-link/own.json    this member's signed payload
+//! <app data>/comms-link/peers.json  comms address -> the newest verified link, at most MAX_PEERS
+//! ```
+//!
+//! A file that does not parse fails closed: nothing resolves from it, and ingest refuses to
+//! overwrite it.
+//!
+//! **Flag** [`FLAG`] (`CITRATE_COMMS_LINK`), on unless set to an off word; off refuses every
+//! command here, which is the behaviour before this WP (no link).
+//!
+//! Rule 7, data sources: the wallet address from the custody vault (`wallet::address`); the comms
+//! address from the device identity (`comms::device_identity`); the signature from the ceremony;
+//! a peer's payload from a group message whose sender the comms daemon authenticated (the caller
+//! passes that sender). No network here.
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
+
+use rand::rngs::OsRng;
+use rand::RngCore;
+use serde::{Deserialize, Serialize};
+
+use crate::ceremony::{CeremonyView, IntentKind, SignatureCeremony, SignatureIntent};
+use crate::comms::canonical_address;
+use crate::custody::CustodyVault;
+use crate::rpc::CITRATE_CHAIN_ID as CHAIN_ID;
+
+/// The off switch: on unless set to an off word ([`super::groups_history::flag_on`]).
+pub(crate) const FLAG: &str = "CITRATE_COMMS_LINK";
+/// How far ahead of this device's clock a peer's issue time may be (the same bound the comms
+/// daemon uses for signed names).
+pub(crate) const FUTURE_BOUND_MS: u64 = 10 * 60 * 1000;
+/// Peers kept; past it the oldest seen is dropped.
+pub(crate) const MAX_PEERS: usize = 4096;
+/// Open link ceremonies kept; past it the oldest is dropped.
+pub(crate) const MAX_PENDING: usize = 8;
+/// The longest nonce accepted (13 digits of milliseconds, a dot, 32 hex, with room).
+pub(crate) const MAX_NONCE_LEN: usize = 64;
+/// `0x` + 65 bytes as hex.
+const SIG_HEX_LEN: usize = 132;
+/// The longest address field accepted (`0x` + 40 hex, with surrounding space).
+const MAX_ADDR_LEN: usize = 64;
+const DIR: &str = "comms-link";
+const OWN_FILE: &str = "own.json";
+pub(crate) const PEERS_FILE: &str = "peers.json";
+/// Shown in the ceremony as who is asking.
+const ORIGIN: &str = "groups:identity-link";
+
+/// The statement the wallet signs (owner-approved text). Addresses are written canonical
+/// (`0x` + 40 lower-case hex), so every device derives the same bytes.
+pub(crate) fn link_statement(wallet: &str, comms: &str, chain_id: u64, nonce: &str) -> String {
+    let w = canonical_address(wallet).unwrap_or_else(|| wallet.to_string());
+    let c = canonical_address(comms).unwrap_or_else(|| comms.to_string());
+    format!(
+        "Citrate group identity link\nWallet: 0x{w}\nGroup identity: 0x{c}\nChain: {chain_id}\nNonce: {nonce}\n\nSigning lets your groups show your verified handles. It moves nothing and is shared only with your groups."
+    )
+}
+
+/// The payload shared to a member's groups (FROZEN shape, L4 section 3.1).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CommsLinkPayload {
+    pub wallet: String,
+    pub comms: String,
+    pub chain_id: u64,
+    pub nonce: String,
+    pub issued_at_ms: u64,
+    pub signature: String,
+}
+
+/// What `comms_link_approve` returns (FROZEN shape). `anchored` is false until WP09.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CommsLinkView {
+    pub wallet: String,
+    pub comms: String,
+    pub anchored: bool,
+}
+
+/// A link this device verified: the payload plus when it was first seen here.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PeerLink {
+    payload: CommsLinkPayload,
+    seen_at_ms: u64,
+}
+
+/// The issue time a nonce names: `<digits>.<32 lower-case hex>`.
+fn nonce_time(nonce: &str) -> Option<u64> {
+    let (t, r) = nonce.split_once('.')?;
+    let digits = !t.is_empty() && t.len() <= 16 && t.bytes().all(|b| b.is_ascii_digit());
+    let random = r.len() == 32 && r.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+    if !(digits && random) {
+        return None;
+    }
+    t.parse().ok()
+}
+
+fn fresh_nonce(at_ms: u64) -> String {
+    let mut r = [0u8; 16];
+    OsRng.fill_bytes(&mut r);
+    format!("{at_ms}.{}", hex::encode(r))
+}
+
+/// The checks of [`LinkStore::ingest`], before anything is read or stored. `Some((wallet, comms))`,
+/// both canonical, when the payload verifies for `sender` at `now_ms`.
+fn verify(sender: &str, p: &CommsLinkPayload, now_ms: u64) -> Option<(String, String)> {
+    let sized = p.wallet.len() <= MAX_ADDR_LEN
+        && p.comms.len() <= MAX_ADDR_LEN
+        && sender.len() <= MAX_ADDR_LEN
+        && p.nonce.len() <= MAX_NONCE_LEN
+        && p.signature.len() <= SIG_HEX_LEN;
+    if !sized {
+        return None;
+    }
+    let wallet = canonical_address(&p.wallet)?;
+    let comms = canonical_address(&p.comms)?;
+    if canonical_address(sender)? != comms {
+        return None;
+    }
+    if p.chain_id != CHAIN_ID {
+        return None;
+    }
+    if nonce_time(&p.nonce)? != p.issued_at_ms {
+        return None;
+    }
+    if p.issued_at_ms > now_ms.saturating_add(FUTURE_BOUND_MS) {
+        return None;
+    }
+    let stmt = link_statement(&wallet, &comms, p.chain_id, &p.nonce);
+    let recovered = crate::wallet::recover_personal_hex(stmt.as_bytes(), &p.signature).ok()?;
+    (canonical_address(&recovered)? == wallet).then_some((wallet, comms))
+}
+
+/// The device-local link store.
+pub(crate) struct LinkStore {
+    dir: PathBuf,
+    cap: usize,
+}
+
+impl LinkStore {
+    pub(crate) fn new(dir: impl AsRef<Path>) -> Self {
+        Self::with_cap(dir, MAX_PEERS)
+    }
+
+    pub(crate) fn with_cap(dir: impl AsRef<Path>, cap: usize) -> Self {
+        LinkStore {
+            dir: dir.as_ref().to_path_buf(),
+            cap,
+        }
+    }
+
+    fn read<T: for<'de> Deserialize<'de>>(&self, file: &str) -> Result<Option<T>, String> {
+        match std::fs::read(self.dir.join(file)) {
+            Ok(bytes) => serde_json::from_slice(&bytes)
+                .map(Some)
+                .map_err(|_| format!("the group identity link file {file} is damaged")),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(format!(
+                "the group identity link file {file} could not be read: {}",
+                e.kind()
+            )),
+        }
+    }
+
+    fn write<T: Serialize>(&self, file: &str, v: &T) -> Result<(), String> {
+        std::fs::create_dir_all(&self.dir).map_err(|e| {
+            format!(
+                "the group identity link folder could not be created: {}",
+                e.kind()
+            )
+        })?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&self.dir, std::fs::Permissions::from_mode(0o700))
+                .map_err(|e| format!("the group identity link folder: {}", e.kind()))?;
+        }
+        let bytes = serde_json::to_vec(v).map_err(|e| e.to_string())?;
+        crate::hermes_mcp::write_private(&self.dir.join(file), &bytes)
+            .map_err(|e| format!("the group identity link could not be saved: {}", e.kind()))
+    }
+
+    fn peers(&self) -> Result<HashMap<String, PeerLink>, String> {
+        Ok(self.read(PEERS_FILE)?.unwrap_or_default())
+    }
+
+    /// Accept a peer's link from the authenticated relay `sender` (module doc for the rules).
+    pub(crate) fn ingest(
+        &self,
+        sender: &str,
+        payload: &CommsLinkPayload,
+        now_ms: u64,
+    ) -> Result<bool, String> {
+        let Some((_wallet, comms)) = verify(sender, payload, now_ms) else {
+            return Ok(false);
+        };
+        let mut peers = self.peers()?;
+        if let Some(have) = peers.get(&comms) {
+            if have.payload == *payload {
+                return Ok(true);
+            }
+            if payload.issued_at_ms <= have.payload.issued_at_ms {
+                return Ok(false);
+            }
+        }
+        peers.insert(
+            comms,
+            PeerLink {
+                payload: payload.clone(),
+                seen_at_ms: now_ms,
+            },
+        );
+        while peers.len() > self.cap {
+            let oldest = peers
+                .iter()
+                .min_by_key(|(k, v)| (v.seen_at_ms, (*k).clone()))
+                .map(|(k, _)| k.clone());
+            match oldest {
+                Some(k) => peers.remove(&k),
+                None => break,
+            };
+        }
+        self.write(PEERS_FILE, &peers)?;
+        Ok(true)
+    }
+
+    /// The wallet (canonical) a peer's comms address is linked to, if a verified link is held.
+    /// A damaged file resolves nothing.
+    pub(crate) fn wallet_for(&self, comms: &str) -> Option<String> {
+        let comms = canonical_address(comms)?;
+        let peers = self.peers().ok()?;
+        canonical_address(&peers.get(&comms)?.payload.wallet)
+    }
+
+    /// This member's own signed payload, as stored.
+    pub(crate) fn own(&self) -> Result<Option<CommsLinkPayload>, String> {
+        self.read(OWN_FILE)
+    }
+
+    /// This member's payload to share, only when it names this `wallet` and this `comms` identity
+    /// and still verifies (a wallet or identity changed since it was signed exports nothing).
+    pub(crate) fn export(
+        &self,
+        wallet: &str,
+        comms: &str,
+    ) -> Result<Option<CommsLinkPayload>, String> {
+        let Some(p) = self.own()? else {
+            return Ok(None);
+        };
+        let ok = match verify(comms, &p, p.issued_at_ms) {
+            Some((w, _)) => Some(w) == canonical_address(wallet),
+            None => false,
+        };
+        Ok(ok.then_some(p))
+    }
+
+    /// Stop sharing this member's link (peers keep what they already verified).
+    pub(crate) fn forget_own(&self) -> Result<(), String> {
+        match std::fs::remove_file(self.dir.join(OWN_FILE)) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(format!(
+                "the group identity link could not be removed: {}",
+                e.kind()
+            )),
+        }
+    }
+}
+
+/// One open link ceremony: what the statement named.
+#[derive(Clone)]
+struct PendingLink {
+    wallet: String,
+    comms: String,
+    nonce: String,
+    issued_at_ms: u64,
+}
+
+/// Open link ceremonies by ceremony id, at most [`MAX_PENDING`].
+#[derive(Default)]
+pub(crate) struct PendingLinks(Mutex<Vec<(String, PendingLink)>>);
+
+impl PendingLinks {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Vec<(String, PendingLink)>> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+    #[cfg(test)]
+    pub(crate) fn len(&self) -> usize {
+        self.lock().len()
+    }
+    fn get(&self, id: &str) -> Option<PendingLink> {
+        self.lock().iter().find(|(k, _)| k == id).map(|(_, v)| v.clone())
+    }
+    fn remove(&self, id: &str) {
+        self.lock().retain(|(k, _)| k != id);
+    }
+}
+
+/// Open the ceremony for the link statement. Signs nothing, stores nothing.
+pub(crate) fn request_link(
+    ceremony: &SignatureCeremony,
+    pending: &PendingLinks,
+    wallet: &str,
+    comms: &str,
+    now_ms: u64,
+) -> Result<CeremonyView, String> {
+    let wallet = canonical_address(wallet).ok_or("the wallet address is not an address")?;
+    let comms = canonical_address(comms).ok_or("the group identity is not an address")?;
+    let nonce = fresh_nonce(now_ms);
+    let stmt = link_statement(&wallet, &comms, CHAIN_ID, &nonce);
+    let view = ceremony.request(SignatureIntent {
+        origin: ORIGIN.to_string(),
+        kind: IntentKind::PersonalSign,
+        chain_id: CHAIN_ID,
+        raw: hex::encode(stmt.as_bytes()),
+    });
+    let mut open = pending.lock();
+    open.push((
+        view.id.clone(),
+        PendingLink {
+            wallet,
+            comms,
+            nonce,
+            issued_at_ms: now_ms,
+        },
+    ));
+    let over = open.len().saturating_sub(MAX_PENDING);
+    open.drain(..over);
+    Ok(view)
+}
+
+/// The member approved: sign at the ceremony, check the signature recovers to the wallet the
+/// statement names, and keep the payload as this member's link.
+pub(crate) fn approve_link(
+    ceremony: &SignatureCeremony,
+    vault: &CustodyVault,
+    pending: &PendingLinks,
+    store: &LinkStore,
+    id: &str,
+    raw_ack: bool,
+) -> Result<CommsLinkView, String> {
+    let p = pending
+        .get(id)
+        .ok_or("no pending group identity link for that request")?;
+    let sig = ceremony
+        .approve(vault, id, raw_ack)
+        .map_err(|e| e.to_string())?;
+    pending.remove(id);
+    let payload = CommsLinkPayload {
+        wallet: crate::comms::wire_address(&p.wallet),
+        comms: crate::comms::wire_address(&p.comms),
+        chain_id: CHAIN_ID,
+        nonce: p.nonce,
+        issued_at_ms: p.issued_at_ms,
+        signature: format!("0x{}", sig.sig_hex),
+    };
+    if verify(&p.comms, &payload, p.issued_at_ms).is_none() {
+        return Err("the wallet signature does not match the link statement".into());
+    }
+    store.write(OWN_FILE, &payload)?;
+    Ok(CommsLinkView {
+        wallet: payload.wallet,
+        comms: payload.comms,
+        anchored: false,
+    })
+}
+
+// ------------------------------------------------------------------------------ commands
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+        .unwrap_or(0)
+}
+
+fn pending_links() -> &'static PendingLinks {
+    static P: OnceLock<PendingLinks> = OnceLock::new();
+    P.get_or_init(PendingLinks::default)
+}
+
+/// Run `f` off the main thread with the store, refusing while [`FLAG`] is off.
+fn with_store<T: Send + 'static>(
+    app: tauri::AppHandle,
+    f: impl FnOnce(&tauri::AppHandle, &LinkStore) -> Result<T, String> + Send + 'static,
+) -> impl std::future::Future<Output = Result<T, String>> {
+    crate::blocking::off_main(move || {
+        if !super::groups_history::flag_on(std::env::var(FLAG).ok().as_deref()) {
+            return Err(format!(
+                "the group identity link is off on this device ({FLAG})"
+            ));
+        }
+        use tauri::Manager;
+        let dir = app
+            .path()
+            .app_data_dir()
+            .map_err(|e| e.to_string())?
+            .join(DIR);
+        f(&app, &LinkStore::new(dir))
+    })
+}
+
+fn wallet_address(app: &tauri::AppHandle) -> Result<String, String> {
+    use tauri::Manager;
+    let custody = app
+        .try_state::<crate::custody::CustodyState>()
+        .ok_or("internal: managed state unavailable")?;
+    crate::wallet::address(&custody.0)
+        .map(|i| i.address)
+        .map_err(|e| e.to_string())
+}
+
+/// **comms_link_request**: open the ceremony for "Link my group identity". Returns the
+/// [`CeremonyView`] the approval card renders, never a signature.
+/// Data source: the custody wallet address (`wallet::address`) and this device's comms identity
+/// (`comms::device_identity`); the ceremony holds the request.
+#[tauri::command]
+pub async fn comms_link_request(app: tauri::AppHandle) -> Result<CeremonyView, String> {
+    with_store(app, |app, _| {
+        use tauri::Manager;
+        let wallet = wallet_address(app)?;
+        let comms = crate::comms::device_identity(app)?.address;
+        let ceremony = app
+            .try_state::<crate::ceremony::CeremonyState>()
+            .ok_or("internal: managed state unavailable")?;
+        request_link(&ceremony.0, pending_links(), &wallet, &comms, now_ms())
+    })
+    .await
+}
+
+/// **comms_link_approve**: the member approved ceremony `id`; the vault key signs there.
+/// Data source: the Signature Ceremony's signature; writes `<app data>/comms-link/own.json`.
+#[tauri::command]
+pub async fn comms_link_approve(
+    app: tauri::AppHandle,
+    id: String,
+    raw_ack: bool,
+) -> Result<CommsLinkView, String> {
+    with_store(app, move |app, store| {
+        use tauri::Manager;
+        let custody = app
+            .try_state::<crate::custody::CustodyState>()
+            .ok_or("internal: managed state unavailable")?;
+        let ceremony = app
+            .try_state::<crate::ceremony::CeremonyState>()
+            .ok_or("internal: managed state unavailable")?;
+        approve_link(&ceremony.0, &custody.0, pending_links(), store, &id, raw_ack)
+    })
+    .await
+}
+
+/// **comms_link_export**: this member's payload to share with their groups, or null when there is
+/// none for the current wallet and comms identity.
+/// Data source: `<app data>/comms-link/own.json`, checked against the custody wallet address and
+/// this device's comms identity.
+#[tauri::command]
+pub async fn comms_link_export(
+    app: tauri::AppHandle,
+) -> Result<Option<CommsLinkPayload>, String> {
+    with_store(app, |app, store| {
+        let wallet = wallet_address(app)?;
+        let comms = crate::comms::device_identity(app)?.address;
+        store.export(&wallet, &comms)
+    })
+    .await
+}
+
+/// **comms_link_ingest**: a peer's payload from a group message; `sender` is the comms address
+/// the daemon authenticated for that message. Returns whether it was accepted.
+/// Data source: the group message's payload and sender (comms daemon); `<app data>/comms-link/peers.json`.
+#[tauri::command]
+pub async fn comms_link_ingest(
+    app: tauri::AppHandle,
+    sender: String,
+    payload: CommsLinkPayload,
+) -> Result<bool, String> {
+    with_store(app, move |_, store| store.ingest(&sender, &payload, now_ms())).await
+}
+
+#[cfg(test)]
+#[path = "comms_link_tests.rs"]
+mod tests;

@@ -30,6 +30,11 @@ macro_rules! v60_commands_l4 {
             lanes::l4::media_intake::media_intake_put,
             lanes::l4::media_intake::media_intake_get,
             lanes::l4::media_intake::media_intake_delete,
+            // L4-WP08a: the group identity link (AR-E5.3).
+            lanes::l4::comms_link::comms_link_request,
+            lanes::l4::comms_link::comms_link_approve,
+            lanes::l4::comms_link::comms_link_export,
+            lanes::l4::comms_link::comms_link_ingest,
         ])
     };
 }
