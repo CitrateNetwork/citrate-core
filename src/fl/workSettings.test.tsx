@@ -9,7 +9,7 @@ import realBook from "../../src-tauri/addresses/40204.json";
 import type { FlOverview, FlRoundsDomain } from "../bridge/domains";
 import { readFlNetworkState } from "./networkState";
 import type { EnvelopeRecord } from "./authority";
-import { SETTINGS_WORK_ROUTE, WorkSettingsView } from "./WorkSettings";
+import { DEFAULT_TERMS, SETTINGS_WORK_ROUTE, WorkSettingsView } from "./WorkSettings";
 import type { WorkerTerms } from "./workerTerms";
 import { locate, registerFor } from "../shell/places";
 
@@ -98,6 +98,18 @@ describe("Terms (StateMatrix)", () => {
   it("Unavailable: a failed read is said, and Save waits for nothing invented", async () => {
     const m = await mount({ load: async () => Promise.reject(new Error("terms.sealed does not open on this device")) });
     expect(m.el.querySelector('[role="alert"]')!.textContent).toContain("terms.sealed does not open on this device");
+    m.done();
+  });
+  it("no floor by default: the field is empty, the card says Floor not set, and null is saved", async () => {
+    const m = await mount();
+    expect(DEFAULT_TERMS.floorSaltPerUnit).toBeNull();
+    const i = m.el.querySelector<HTMLInputElement>('[data-testid="terms-floor"]')!;
+    expect(i.value).toBe("");
+    expect(i.placeholder).toBe("not set");
+    await m.click("Save terms");
+    expect(m.el.querySelector('[data-testid="terms-confirm"]')!.textContent).toContain("Floor not set · 23:00 to 07:00");
+    await m.click("Confirm");
+    expect(m.save).toHaveBeenCalledWith(expect.objectContaining({ floorSaltPerUnit: null }));
     m.done();
   });
   it("malformed terms cannot be saved", async () => {
