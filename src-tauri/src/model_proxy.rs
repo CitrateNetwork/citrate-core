@@ -1456,7 +1456,6 @@ impl ModelProxy {
     }
 
     /// The model and scope a live bearer is bound to.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn route_scope(&self, bearer: &str) -> Option<(String, RouteScope)> {
         let routes = self.routes.lock().unwrap_or_else(|e| e.into_inner());
         routes
