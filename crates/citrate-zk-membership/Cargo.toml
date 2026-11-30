@@ -24,3 +24,21 @@ serde_json = "1"
 sha2 = "0.10"
 sha3 = "0.10"
 hex = "0.4"
+# I3-4 prover. ark-poly 0.4 (FFT) and rand 0.8 (OsRng for the Groth16 blinding) and zeroize 1 are
+# already in Cargo.lock. wasmi is the one new direct dependency (intake row in release/dep-intake.json;
+# X11 request in codex LOG.md): a pure-Rust interpreter (no JIT) that runs the PINNED circom witness
+# calculator. 1.1.0, the mature line (the 2.0.x line had three yanked releases in November 2026);
+# BTree collections for build determinism; no wat, no simd.
+ark-poly = "0.4"
+rand = "0.8"
+zeroize = { version = "1", features = ["derive"] }
+wasmi = { version = "=1.1.0", default-features = false, features = ["std", "prefer-btree-collections"] }
+
+[features]
+# Test support only (Codex review of #1534): Witness::fingerprint, a digest over a private witness,
+# exists only for the snarkjs witness vectors. Never enable it in an application build.
+test-support = []
+
+[dev-dependencies]
+# The crate's own integration tests turn on test-support; nothing else does.
+citrate-zk-membership = { path = ".", features = ["test-support"] }

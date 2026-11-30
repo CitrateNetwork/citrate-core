@@ -120,6 +120,31 @@
       "origins": [
         "registry+https://github.com/rust-lang/crates.io-index"
       ]
+    },
+    {
+      "deps": [
+        "cargo:wasmi",
+        "cargo:wasmi_core",
+        "cargo:wasmi_ir",
+        "cargo:wasmi_collections",
+        "cargo:wasmparser",
+        "cargo:string-interner",
+        "cargo:spin",
+        "cargo:libm"
+      ],
+      "lane": "L9",
+      "wp": "TOK1B I3-4 (X6, in-app membership proof generation)",
+      "reason": "crates/citrate-zk-membership proves Semaphore v4 membership in the app (TOK1B I3-4, interface X6). The circom witness calculator ships as a PINNED wasm module; wasmi =1.1.0 (default-features off, std + prefer-btree-collections) is a pure-Rust interpreter with no JIT that runs it, chosen over the 2.0.x line (three yanked releases in November 2026). wasmi brings its own crates (wasmi_core, wasmi_ir, wasmi_collections), wasmparser for module validation, string-interner, spin and libm. No other new package.",
+      "licence": "MIT OR Apache-2.0 (wasmi, wasmi_core, wasmi_ir, wasmi_collections, string-interner); Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT (wasmparser); MIT (spin, libm)",
+      "reviewer": "pending: independent review (review pool, L9 crypto)",
+      "supply_chain": {
+        "skill": "supply-chain-risk-auditor",
+        "result": "pass-with-notes",
+        "notes": "Checked on crates.io 2026-11-30, none yanked at the locked versions. wasmi 1.1.0 + wasmi_core/wasmi_ir/wasmi_collections 1.1.0 (published 2026-06-12 by Robbepop, wasmi-labs; 29.8M/28.0M/13.8M/18.7M downloads); wasmparser 0.239.0 (Bytecode Alliance wasm-tools, 324.8M); string-interner 0.19.0 (Robbepop, 43.4M); spin 0.9.9 (zesterer, 855.1M); libm 0.2.16 (rust-lang compiler-builtins, 636.3M). Notes: the interpreter runs only the pinned circom witness module, accepted only when its sha256 equals the pin (artifact.rs, pins.rs); its only host imports are the circom runtime callbacks (exceptionHandler, which aborts, and silent message hooks), with no WASI, network or filesystem access; memory is capped at 64 MiB and pre-sized before secrets are written. Single-maintainer risk on the wasmi family is accepted for a pinned exact version."
+      },
+      "origins": [
+        "registry+https://github.com/rust-lang/crates.io-index"
+      ]
     }
   ]
 }
