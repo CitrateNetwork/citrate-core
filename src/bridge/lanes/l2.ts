@@ -5,7 +5,16 @@
 // Each member L2 adds names its data source (Rule 7) and lands with both impls: the tauri one
 // invokes a registered L2 command, the sim one answers honestly or throws `Unavailable`
 // (src/bridge/types.ts), never an invented value (Rule 1). Types only in this file.
-import type { HicDefaultView, HicLevelConfirmation, HicLevelView, HicStopAllView, SettableHicLevel } from "../../agent/hic";
+import type {
+  HicDefaultView,
+  HicEnvelopeConfirmation,
+  HicEnvelopeTerms,
+  HicEnvelopeView,
+  HicLevelConfirmation,
+  HicLevelView,
+  HicStopAllView,
+  SettableHicLevel,
+} from "../../agent/hic";
 
 export interface HicDomain {
   /** L2-WP04. Data source: `hic_level_get` over `<app data>/agent/hic-levels.json`. A session's
@@ -27,4 +36,17 @@ export interface HicDomain {
   defaultSetConfirm(id: string): Promise<HicDefaultView>;
   /** L2-WP04. `hic_stop_all`: the kill switch; every session quarantined and every agent stopped. */
   stopAll(): Promise<HicStopAllView>;
+  /** L2-WP05 part 3. Data source: `hic_envelope_list` over the sealed
+   *  `<app data>/agent/hic-envelopes.json`. Every live envelope. */
+  envelopeList(): Promise<HicEnvelopeView[]>;
+  /** L2-WP05 part 3. `hic_envelope_grant_prepare`: checks the terms against the active folder
+   *  grants and the escalation daily cap; what changes and a one-shot id valid for 120 s. Nothing
+   *  is granted. `sessionId` null: the default envelope. */
+  envelopeGrantPrepare(terms: HicEnvelopeTerms, sessionId: string | null): Promise<HicEnvelopeConfirmation>;
+  /** L2-WP05 part 3. `hic_envelope_grant_confirm`: checked again, granted and recorded; terms with
+   *  `faucet` turn the in-app faucet on for the member's wallet until the envelope ends (L2-WP17). */
+  envelopeGrantConfirm(id: string): Promise<HicEnvelopeView>;
+  /** L2-WP05 part 3. `hic_envelope_revoke`: immediate; the faucet budget it turned on goes with it.
+   *  Returns the envelopes left. */
+  envelopeRevoke(envelopeId: string): Promise<HicEnvelopeView[]>;
 }
