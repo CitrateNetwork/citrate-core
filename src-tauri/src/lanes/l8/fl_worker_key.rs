@@ -339,6 +339,22 @@ fn load(store: &WorkStore<'_>) -> Result<Option<WorkerKey>, String> {
     }
 }
 
+/// The bytes core writes to the worker's key pipe (citrate-compute-pool `key_pipe`,
+/// `CITRATE_TRAINING_KEY_FD`): the 64 hex characters of this computer's worker key and a newline,
+/// in a buffer wiped on drop. For the worker supervisor only (L8-WP06b): it writes these to the
+/// pipe's write end, closes it at once, and drops the buffer. Nothing else may call this, and the
+/// bytes never reach the webview, a log, an argument, the environment or a file.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn key_for_worker_pipe(store: &WorkStore<'_>) -> Result<Zeroizing<Vec<u8>>, String> {
+    let key = need_key(store)?;
+    let mut secret = key.signing.to_bytes();
+    let mut out = Zeroizing::new(Vec::with_capacity(65));
+    out.extend_from_slice(hex::encode(&secret[..]).as_bytes());
+    secret.as_mut_slice().zeroize();
+    out.push(b'\n');
+    Ok(out)
+}
+
 /// This computer's worker key, or none before the member set it up. Never mints.
 pub fn status(store: &WorkStore<'_>) -> Result<Option<WorkerKeyStatus>, String> {
     Ok(load(store)?.map(|k| k.status()))

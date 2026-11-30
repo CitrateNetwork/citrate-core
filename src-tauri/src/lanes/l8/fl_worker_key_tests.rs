@@ -505,3 +505,25 @@ fn the_record_round_trips_and_rejects_other_shapes() {
         "a zero scalar is not a key"
     );
 }
+
+#[test]
+fn worker_key_zeroized_after_handoff() {
+    let d = TestDir::new("pipe");
+    let k = MemKeyring::default();
+    let s = WorkStore::new(&d.0, &k);
+    assert!(
+        key_for_worker_pipe(&s).is_err(),
+        "no key, nothing to hand over"
+    );
+    let me = create(&s, 1).expect("create");
+    let bytes = key_for_worker_pipe(&s).expect("bytes");
+    // The worker's pipe format: 64 hex characters and a newline, for the address core shows.
+    assert_eq!(bytes.len(), 65);
+    assert_eq!(bytes[64], b'\n');
+    let text = std::str::from_utf8(&bytes[..64]).expect("utf8");
+    let signing = SigningKey::from_slice(&hex::decode(text).expect("hex")).expect("key");
+    assert_eq!(hex0x(&address_of(&signing)), me.address);
+    // The handover buffer is a wiping type: its contents are cleared when it is dropped.
+    fn wipes_on_drop<T: zeroize::ZeroizeOnDrop>(_: &T) {}
+    wipes_on_drop(&bytes);
+}
