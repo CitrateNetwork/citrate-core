@@ -14,7 +14,8 @@ Distribution, signing and the update feed are owner decisions; see the last sect
 
 ## What the build is
 
-- **Installer:** `Citrate-Core_0.5.9_x64-setup.exe`, NSIS, per-user (`currentUser`: no admin prompt).
+- **Installer handoff:** `Citrate-Core-windows-x86_64-setup.exe`, NSIS, per-user (`currentUser`:
+  no admin prompt). Tauri's versioned NSIS output is renamed exactly once by hosted CI.
   It installs to `%LOCALAPPDATA%\Citrate Core` and downloads the WebView2 runtime during install
   when the PC lacks it. It is unsigned: there is no Windows code-signing certificate yet.
 - **Source:** the 0.5.9 release commit c3f10793 plus Windows build plumbing only.
@@ -113,21 +114,35 @@ proven on Windows at run time.
 - **Windows 10 on ARM** cannot run x64 apps (it emulates 32-bit x86 only), so it is not supported.
 - **Windows 7, 8 and 8.1:** not supported.
 
-## Updates, signing and distribution (owner decisions; nothing is done yet)
+## Updates, signing and distribution (implemented path; publication remains owner-gated)
 
 - **Signing.** Recommended: Azure Trusted Signing, or an OV/EV certificate, which takes days. Wire it
   through `bundle.windows.signCommand`, so every exe and the installer are signed in the build. Until
   then, every member goes through SmartScreen as described above.
-- **In-app updates.** Windows is not in the update feed, so a Windows install is offered no update.
-  The app treats "no platform in the feed" as up to date (`src/shell/updater.ts`, `isNoPlatformInFeed`).
-  A forced minimum version in a later feed does not lock Windows out: the signed policy is only applied
-  after the updater returns an update for this platform. To add Windows:
-  1. build with `createUpdaterArtifacts: true`;
-  2. sign the `-setup.exe` with the same updater key (minisign, `npx tauri signer sign`, on the release Mac, which holds the key);
-  3. add `windows-x86_64` to `scripts/updater-feed.mjs` `PLATFORM_FILES`, pointing at that file;
-  4. merge its fragment into `latest.json` at the next release ceremony.
-
-  The updater runs the NSIS installer itself. An update is downloaded by the app, not a browser, so
-  it carries no mark of the web and gets no SmartScreen prompt.
+- **Hosted handoff.** The committed Windows overlay has `createUpdaterArtifacts: true`, but hosted CI
+  keeps `--no-sign` and the inline `createUpdaterArtifacts:false` override. No updater key enters
+  Actions. The workflow requires exactly one generated NSIS executable, copies it to
+  `Citrate-Core-windows-x86_64-setup.exe`, smoke-tests that exact file, and places
+  `Citrate-Core-windows-x86_64-setup.exe.provenance.json` beside it. The JSON binds the app version,
+  full source commit SHA, `x86_64-pc-windows-msvc`, canonical filename, and SHA-256 of the EXE.
+- **Release ceremony.** `scripts/release-local.sh` requires `--windows-dir`, numeric
+  `--windows-artifact-id`, and a full 40-character `--target`. Offline argument mode validates the
+  local pair. An actual ceremony first binds a clean tracked checkout to `--target`, then uses
+  authenticated `gh api` metadata to require an unexpired, correctly named artifact from a
+  successful `release-windows.yml` run in this repository at the same SHA. It verifies the API's
+  `sha256:` archive digest, privately extracts exactly the EXE and manifest, and requires both to be
+  byte-identical to `--windows-dir`. Only this authenticated snapshot is copied to output. Its hash
+  is checked before its isolated signer invocation, with its minisign signature before checksums and
+  again immediately before publication. Those same bytes supply `windows-x86_64` in `latest.json`,
+  `SHA256SUMS`, release assets, updater objects, and installer staging. Tauri v2 uses the complete
+  NSIS EXE as its updater payload; there is no `.nsis.zip`.
+- **Public exposure acknowledgment.** Any `--publish` invocation requires
+  `--ack-public-windows-installer`. This is an explicit owner acknowledgment that the public updater
+  URL exposes the complete Windows installer. A private installer staging object does not make the
+  updater payload private, and this path must not be described as preserving private distribution.
+- **Status.** This prepares the owner-gated path only. It does not publish Windows bytes, mark #777
+  complete, or satisfy the separate owner gates for Project #8 V60-REL-5 or AR-L0-WP23. #777 stays
+  open until an owner-authorized signed publication proves a real installed Windows N updates and
+  restarts into N+1; no fabricated local E2E can replace that evidence.
 - **Distribution today**, if the owner says go: the workflow artifact (7 days), mirrored to the CDN
   under a new name, with its sha256 and this page's install steps.
