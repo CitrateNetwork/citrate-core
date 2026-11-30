@@ -39,3 +39,8 @@ pub(crate) mod voice_stt;
 mod voice_stt_tests;
 #[cfg(test)]
 mod voice_tests;
+
+// L5-WP12: voice out on the system's own voices (lead decision Q4).
+pub(crate) mod voice_tts;
+#[cfg(test)]
+mod voice_tts_tests;

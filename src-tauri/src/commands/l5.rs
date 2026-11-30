@@ -29,6 +29,10 @@ macro_rules! v60_commands_l5 {
             lanes::l5::voice::voice_status,
             lanes::l5::voice::voice_settings_set,
             lanes::l5::voice::voice_model_download,
+            // L5-WP12: voice out on the system voices.
+            lanes::l5::voice_tts::voice_tts_status,
+            lanes::l5::voice_tts::voice_speak,
+            lanes::l5::voice_tts::voice_stop,
             model_registry::models_registry_list,
             model_register::models_registry_register,
             model_delete::model_delete_states,

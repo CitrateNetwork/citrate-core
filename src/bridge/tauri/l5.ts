@@ -2,7 +2,7 @@
 // L5 adds here invokes one registered L5 command (src-tauri/src/commands/l5.rs) through
 // `./invoke`.
 import type { RepoInspection } from "../domains/modelsCatalog";
-import type { CompanionStatus, DownloadPreflight, LicenseAcceptance, MediaDomain, VoiceSettings, VoiceStatus } from "../lanes/l5";
+import type { CompanionStatus, DownloadPreflight, LicenseAcceptance, MediaDomain, SpeakOutcome, TtsStatus, VoiceSettings, VoiceStatus } from "../lanes/l5";
 import { invoke } from "./invoke";
 
 export const tauriMedia: MediaDomain = {
@@ -31,5 +31,14 @@ export const tauriMedia: MediaDomain = {
   voiceModelDownload() {
     // A 60 MB download plus a sha256 verify: no invoke deadline.
     return invoke<VoiceStatus>("voice_model_download", {}, Infinity);
+  },
+  ttsStatus() {
+    return invoke<TtsStatus>("voice_tts_status", {});
+  },
+  speak(text, personaVoice) {
+    return invoke<SpeakOutcome>("voice_speak", { text, personaVoice });
+  },
+  stopSpeaking() {
+    return invoke<void>("voice_stop", {});
   },
 };
