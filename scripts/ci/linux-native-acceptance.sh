@@ -1066,6 +1066,13 @@ ensure_keyring() { # kind label
   why="$(grep -aE "gnome-keyring-daemon:$KEYRING_PID\).*(ERROR|CRITICAL)" "$W/logs/session.log" 2>/dev/null | tail -n 1 | cut -c1-200)"
   say "     $1 session: the session keyring daemon (pid $KEYRING_PID) died before launch [$2]: ${why:-no error line in logs/session.log}; starting it again (the test session's fault, not the app's)"
   KEYRING_RESTARTS=$((KEYRING_RESTARTS + 1))
+  # The known trigger is a client vanishing mid-OpenSession, i.e. after a crash leg's SIGKILL. A
+  # restart before any other launch is reported loudly, so an app change that makes the keyring
+  # abort on a normal quit shows up in the summary instead of hiding behind the restart.
+  case "$2" in
+    crash-*) ;;
+    *) say "WARN $1 session: keyring restart before launch [$2], not after a crash leg (review this run)" ;;
+  esac
   start_keyring "$1"
 }
 
