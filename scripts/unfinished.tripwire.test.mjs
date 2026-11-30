@@ -96,6 +96,25 @@ describe("L0-WP16 unfinished registry (fixtures)", () => {
     expect(checkAgainstBase(null, grown)).toEqual([]);
   });
 
+  it("against the base: a new id does not re-label an open unfinished row either (#1190 review 2)", () => {
+    const base = { version: 1, max_open: 1, rows: [row({ match: ["Sync is not available yet"] })] };
+    // The probe: new id and new category for the same string. The open count went down, so only
+    // the overlap with the base row's string can catch it.
+    const reId = { version: 1, max_open: 1, rows: [row({ id: "U91", match: ["Sync is not available yet"], category: "framework" })] };
+    expect(checkAgainstBase(base, reId).join("\n")).toMatch(/U1: was open unfinished at the base; U91 \(framework\) now covers its string in src\/a\.tsx/);
+    // A narrower or wider match text over the same string is the same string (containment both ways).
+    const narrower = { version: 1, max_open: 1, rows: [row({ id: "U92", match: ["not available yet"], category: "honest-state" })] };
+    expect(checkAgainstBase(base, narrower).join("\n")).toMatch(/U92 \(honest-state\)/);
+    // Same id, moved match text, new category: caught by the same rule.
+    const moved = { version: 1, max_open: 1, rows: [row({ match: ["is not available yet"], category: "framework" })] };
+    expect(checkAgainstBase(base, moved).join("\n")).toMatch(/U1 \(framework\)/);
+    // A re-id that stays unfinished is a rename, not a re-label.
+    expect(checkAgainstBase(base, { version: 1, max_open: 1, rows: [row({ id: "U93", match: ["Sync is not available yet"] })] })).toEqual([]);
+    // Another file's row, or a closed row, does not cover the base row's string.
+    expect(checkAgainstBase(base, { version: 1, max_open: 0, rows: [row({ id: "U94", file: "src/b.tsx", match: ["Sync is not available yet"], category: "framework" })] })).toEqual([]);
+    expect(checkAgainstBase(base, { version: 1, max_open: 0, rows: [row({ id: "U95", match: ["Sync is not available yet"], category: "framework", status: "closed" })] })).toEqual([]);
+  });
+
   it("the release gate lists open unfinished rows and passes network-gated ones", () => {
     const rows = [row({ id: "U1" }), row({ id: "U2", category: "network-gated", gate: "WorkMarket", gate_test: "src/a.test.tsx" }), row({ id: "U3", status: "closed" })];
     expect(releaseBlockers({ version: 1, max_open: 1, rows }).map((r) => r.id)).toEqual(["U1"]);
