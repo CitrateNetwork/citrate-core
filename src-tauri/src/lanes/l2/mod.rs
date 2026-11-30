@@ -14,6 +14,9 @@ pub(crate) mod deploy_publish;
 #[cfg(test)]
 mod deploy_publish_tests;
 
+/// Faucet gas inside the HIC-2 envelope (L2-WP17).
+pub(crate) mod envelope_faucet;
+
 /// The compile and gate steps as agent tools (L2-WP14).
 pub(crate) mod node_mcp_tools_deploy;
 #[cfg(test)]
@@ -23,3 +26,8 @@ mod node_mcp_tools_deploy_tests;
 pub(crate) mod devnet;
 #[cfg(test)]
 mod devnet_tests;
+
+/// The anvil process Core starts for the devnet, and its commands (L2-WP15 part 2a).
+pub(crate) mod devnet_process;
+#[cfg(test)]
+mod devnet_process_tests;

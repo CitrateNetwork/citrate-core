@@ -74,6 +74,22 @@ describe("CX bridge — tauri modelsCatalog invokes the frozen commands (CX-S1.6
     });
   });
 
+  it("media.capabilitiesList/Get → model_capabilities_list / model_capabilities_get { id } (L5-WP06)", async () => {
+    invokeMock.mockResolvedValue([]);
+    await tauriMedia.capabilitiesList();
+    expect(invokeMock).toHaveBeenLastCalledWith("model_capabilities_list");
+    invokeMock.mockResolvedValue({});
+    await tauriMedia.capabilitiesGet("local:gemma-4-E4B-it-Q4_0.gguf");
+    expect(invokeMock).toHaveBeenLastCalledWith("model_capabilities_get", { id: "local:gemma-4-E4B-it-Q4_0.gguf" });
+  });
+
+  it("sim capabilities: an honest empty list, and get refuses (Rule 1)", async () => {
+    if (bridge.mode === "sim") {
+      await expect(bridge.media.capabilitiesList()).resolves.toEqual([]);
+      await expect(bridge.media.capabilitiesGet("local:x.gguf")).rejects.toThrow(/no model/);
+    }
+  });
+
   it("sim preflight and accept refuse honestly (Rule 1)", async () => {
     if (bridge.mode === "sim") {
       await expect(bridge.media.preflight("hf:acme/x/m.gguf")).rejects.toThrow(/desktop app/);

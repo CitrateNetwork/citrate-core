@@ -127,10 +127,9 @@ pub const MAX_TEXT: usize = 512;
 /// The extensions a folder ingest reads. Everything else is listed as skipped.
 pub const FOLDER_EXTENSIONS: &[&str] = &["txt", "md", "markdown", "rst", "jsonl", "json"];
 
-const DOMAIN: SealDomain = SealDomain {
-    magic: b"CITRDSS\0",
-    hkdf_info: b"citrate.core.fl-datasets.kek.v1",
-};
+/// Magic `CITRDSS\0`, label `citrate.core.fl-datasets.kek.v1` (kept with every other domain in
+/// `lanes::l9::pqc_seal`).
+const DOMAIN: SealDomain = crate::lanes::l9::pqc_seal::FL_DATASETS;
 const EXT: &str = "sealed";
 const DATASET_STEM: &str = "dataset";
 const CONSENT_STEM: &str = "consent";
