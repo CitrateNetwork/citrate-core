@@ -87,11 +87,18 @@ describe("release.yml size gate (manual only)", () => {
     expect(s[gate].run).not.toMatch(/\$\{\{/);
   });
 
-  it("is not run by any other workflow", () => {
+  it("is not run by any other workflow (only ci.yml's static --check-raises, which measures no bundle)", () => {
     const dir = path.join(repoRoot, ".github", "workflows");
     for (const f of fs.readdirSync(dir)) {
       if (f === "release.yml") continue;
-      expect(fs.readFileSync(path.join(dir, f), "utf8"), f).not.toMatch(/size-budget\.mjs/);
+      const calls = fs.readFileSync(path.join(dir, f), "utf8").split("\n").filter((l) => !/^\s*#/.test(l) && /size-budget\.mjs/.test(l));
+      for (const c of calls) {
+        // L0-WP19: the raise check reads release/budgets.json at two commits; the size gate itself
+        // (a bundle measured against the budgets) stays manual-only in release.yml.
+        expect(f, c).toBe("ci.yml");
+        expect(c, f).toMatch(/node scripts\/size-budget\.mjs --check-raises "\$BASE_SHA"\s*$/);
+        expect(c, f).not.toMatch(/--bundle-dir|--arch/);
+      }
     }
   });
 });
