@@ -4,7 +4,8 @@
 // isGrantOnChain compares against a hard-coded 32,000 SALT, so a 1/1000-scale chain never settles.
 import { describe, expect, it } from "vitest";
 import { grantedSalt, isGrantOnChain, meetsMinStake } from "./grantReads";
-import { reconciledGrantPatch } from "./store";
+import { reconciledGrantPatch, tickPatch } from "./store";
+import { freshState } from "./state";
 import { requirementWei } from "./__fixtures__/grantRequirement";
 
 const at = (scale: bigint) => BigInt(requirementWei(scale));
@@ -71,5 +72,24 @@ describe("grant amounts and the bond threshold follow the read, at either scale"
     expect(meetsMinStake(32, requirementWei(1n))).toBe(false);
     expect(meetsMinStake(32_000, requirementWei(1n))).toBe(true);
     for (const unread of [null, undefined, "", "0", "x"]) expect(meetsMinStake(32_000, unread)).toBe(null);
+  });
+});
+
+// The "Arriving" counter while S5 settles counts toward the registry minimum as READ
+// (ValidatorRegistry.minStake()), never toward a fixed 32,000; unread, it stays at 0.
+
+describe("the settling counter follows the read minimum", () => {
+  const settling = (minStakeWei: string | null, s5n = 0) => Object.assign(freshState("p1"), { s5: "settling", s5n, minStakeWei });
+  it("never passes the read minimum, at either scale", () => {
+    for (const scale of [1n, 1000n]) {
+      const cap = Number(BigInt(requirementWei(scale)) / 10n ** 18n);
+      let s = settling(requirementWei(scale));
+      for (let i = 0; i < 20; i++) s = Object.assign(s, tickPatch(s, false, () => 0.5));
+      expect(s.s5n).toBe(cap);
+    }
+  });
+  it("stays at 0 while the minimum is unread", () => {
+    const s = settling(null);
+    expect(tickPatch(s, false, () => 0.5).s5n ?? 0).toBe(0);
   });
 });
