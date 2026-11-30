@@ -38,7 +38,8 @@ import { type RunOutcome, type RunRecord, newRun, runDraft, runEnd, runModelTime
 import type { TokenMeter } from "../../../daemons/tokenMeter";
 import { WIDGET_QUERIES, isWidgetQuery } from "../../../widgets/catalog";
 import { type WorkerTerms, loadWorkerTerms } from "../../../fl/workerTerms";
-import { annotationFor } from "../../../agent/toolAnnotations";
+import { annotationFor, LANE_TOOLS } from "../../../agent/toolAnnotations";
+import { runLaneTool } from "./laneTools";
 import { approvalNoted, beginTurn, commandRan, endTurn, markStopping, notePhase, noteStep, planReported, toolFinished, toolStarted, usageReported, verifierReported } from "../../slices/turnActivity";
 import { belnapCodecTool } from "../../../agent/belnap";
 import { bridge } from "../../../bridge";
@@ -1861,6 +1862,28 @@ export async function handleTool(store: Store, call: ToolCall, asstId: string, e
     });
     status = out.status;
     result = out.result;
+  } else if (LANE_TOOLS.defs.some((d) => d.function.name === call.name)) {
+    // L0 seam (#1344): a lane's own tool. A tool with an effect asks on its card first.
+    const out = await runLaneTool(LANE_TOOLS, call.name, args, {
+      ask: () =>
+        ask(
+          {
+            origin: "chat agent",
+            requester: "dashboard agent · tool " + call.name,
+            title: "Approve an agent action",
+            chainless: true,
+            rows: [],
+            cost: "none — no chain transaction",
+            sponsor: "explicit decision required",
+            sponsorColor: "var(--tx-3)",
+          },
+          cardForCall(call.name, ann, args as Record<string, unknown>),
+        ),
+    });
+    if (out) {
+      status = out.status;
+      result = out.result;
+    }
   } else if (call.name === "contract_deploy") {
     // WRITE: assemble the creation tx as a PENDING ceremony the member approves (Rule 3).
     try {
