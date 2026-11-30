@@ -41,14 +41,16 @@ describe("Connections › Add server", () => {
     expect(store.state.sSec).toBe("mcp");
   });
 
+  // L6-WP14: Slack and Linear are no longer placeholders (connectionsSaas.test.tsx); Gmail is,
+  // until L6-WP15.
   it("SaaS rows are disabled and say they are not available, with no toast", async () => {
     store.setState({ toast: null });
     await mount();
-    for (const id of ["slack", "linear", "gmail"]) {
+    for (const id of ["gmail"]) {
       expect(host!.querySelector(`[data-testid="saas-${id}-unavailable"]`)?.textContent).toMatch(/not available in this build/);
     }
     const connect = [...host!.querySelectorAll("button")].filter((b) => b.textContent === "Connect" && b.disabled);
-    expect(connect.length).toBeGreaterThanOrEqual(3);
+    expect(connect.length).toBeGreaterThanOrEqual(1);
     expect(host!.textContent).not.toMatch(/on the runbook/);
   });
 });
