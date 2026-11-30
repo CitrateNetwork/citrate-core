@@ -39,6 +39,14 @@ describe("the container recipe pins everything that compiles", () => {
     expect(rm).toBeGreaterThan(ca);
     expect(build).toBeGreaterThan(rm);
   });
+  it("retries the snapshot's transient 502/503s instead of failing the image (CI run 46409446469)", () => {
+    const t = recipe();
+    const conf = t.indexOf('Acquire::Retries "8";');
+    const snap = t.indexOf("> /etc/apt/sources.list;");
+    expect(conf).toBeGreaterThan(0);
+    expect(conf).toBeLessThan(snap);
+    expect(t).toMatch(/> \/etc\/apt\/apt\.conf\.d\/80-retries;/);
+  });
   it("one pinned clang for all C and C++ (CC, CXX, AR, RANLIB)", () => {
     expect(recipe()).toMatch(/ENV CC=clang-18 CXX=clang\+\+-18 AR=llvm-ar-18 RANLIB=llvm-ranlib-18/);
     expect(recipe()).toContain("clang-18 lld-18 llvm-18 libclang-18-dev");
