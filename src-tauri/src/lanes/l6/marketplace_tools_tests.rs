@@ -82,7 +82,7 @@ fn policy_table_matches_the_lane_spec_cell_by_cell() {
         (Row::RequestConnect, [Refuse, Card, Card, Card, Refuse]),
         (
             Row::EnableReadOnly,
-            [Refuse, Card, Envelope, Reviewed, Refuse],
+            [Refuse, Card, EnvelopeReviewed, Reviewed, Refuse],
         ),
         (Row::EnableWrite, [Refuse, Card, Card, Card, Refuse]),
         (Row::Reduce, [Refuse, Allow, Allow, Allow, Allow]),
@@ -258,7 +258,10 @@ fn hic2_enable_read_only_also_requires_a_matching_review() {
     let mut facts = reviewed_read_only(Some(TrustBadge::RegistryUnreviewed));
     facts.envelope_covers = true;
     let d = decide(MarketplaceTool::EnableServer, H2, &facts);
-    assert!(is_card(&d), "registry_unreviewed inside the envelope: {d:?}");
+    assert!(
+        is_card(&d),
+        "registry_unreviewed inside the envelope: {d:?}"
+    );
 
     // Reviewed but outside the envelope: still a card.
     let facts = reviewed_read_only(Some(TrustBadge::Curated));
