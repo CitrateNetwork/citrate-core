@@ -334,6 +334,36 @@ def self_test() -> None:
         ("build.rs emits cfg nightly", "crate/build.rs", 'fn main() { println!("cargo:rustc-cfg=nightly"); }\n', 2),
         ("build.rs names nightly", "crate/build.rs", 'fn main() { let c = "night"; println!("cargo:rustc-cfg={}ly", c); let _ = "nightly"; }\n', 1),
         ("build.rs without it", "crate/build.rs", 'fn main() { println!("cargo:rerun-if-changed=build.rs"); }\n', 0),
+        # v: a toolchain chosen through a variable is resolved within the file, or refused.
+        ("v: cargo +$X resolved to a stable pin", "scripts/b.sh", 'TC=1.99.1\ncargo "+$TC" build\n', 0),
+        ("v: cargo +$X resolved to a nightly", "scripts/b.sh", 'TC=nightly-2026-11-01\ncargo "+$TC" build\n', 2),
+        ("v: cargo +$X never defined", "scripts/b.sh", 'cargo "+$TC" build\n', 1),
+        ("v: cargo +${X} from workflow env", wf, 'env:\n  TC: "1.99.1"\njobs:\n  a:\n    steps:\n      - run: cargo +${TC} build\n', 0),
+        ("v: cargo +${{ env.X }} nightly", wf, "env:\n  TC: nightly-2026-11-01\njobs:\n  a:\n    steps:\n      - run: cargo +${{ env.TC }} build\n", 2),
+        ("v: rustc +$X", "scripts/b.sh", 'rustc +"$TC" --version\n', 1),
+        ("v: toolchain input from env, pinned", wf, 'env:\n  TC: "1.99.1"\njobs:\n  a:\n    steps:\n      - uses: x/y@z\n        with:\n          toolchain: ${{ env.TC }}\n', 0),
+        ("v: toolchain input from env, nightly", wf, "env:\n  TC: nightly-2026-11-01\njobs:\n  a:\n    steps:\n      - uses: x/y@z\n        with:\n          toolchain: ${{ env.TC }}\n", 2),
+        ("v: toolchain input from a matrix with a nightly", wf, '    strategy:\n      matrix:\n        rust: ["1.99.1", nightly]\n    steps:\n      - uses: x/y@z\n        with:\n          toolchain: ${{ matrix.rust }}\n', 2),
+        ("v: toolchain input from a block-list matrix with a nightly", wf, '    strategy:\n      matrix:\n        rust:\n          - "1.99.1"\n          - nightly\n    steps:\n      - uses: x/y@z\n        with:\n          toolchain: ${{ matrix.rust }}\n', 1),
+        ("v: toolchain input from a pinned matrix", wf, '    strategy:\n      matrix:\n        rust: ["1.98.1", "1.99.1"]\n    steps:\n      - uses: x/y@z\n        with:\n          toolchain: ${{ matrix.rust }}\n', 0),
+        ("v: toolchain input from action inputs", ".github/actions/setup/action.yml", "      with:\n        toolchain: ${{ inputs.toolchain }}\n", 1),
+        ("v: toolchain input from vars", wf, "          toolchain: ${{ vars.RUST }}\n", 1),
+        ("v: rustup toolchain install from a variable", "scripts/b.sh", 'rustup toolchain install --profile minimal "$X"\n', 1),
+        ("v: rustup default from a variable, pinned", "scripts/b.sh", 'X=1.99.1\nrustup default "$X"\n', 0),
+        ("v: rustup override set from a variable", "Makefile", "\trustup override set $(TC)\n", 1),
+        ("v: rustup run from a command substitution", "scripts/b.sh", 'X=$(cat tc)\nrustup run "$X" cargo build\n', 1),
+        ("v: rustup run pinned, a later variable is not the toolchain", "scripts/b.sh", 'rustup run 1.99.1 cargo build --target "$T"\n', 0),
+        ("v: RUSTUP_TOOLCHAIN from a shell variable", "scripts/b.sh", 'export RUSTUP_TOOLCHAIN="$X"\n', 1),
+        ("v: a variable also set by read", "scripts/b.sh", 'X=1.99.1\nread -r X < f\ncargo +$X build\n', 1),
+        ("v: a loop variable", "scripts/b.sh", 'for X in 1.99.1 nightly; do cargo "+$X" build; done\n', 1),
+        ("v: chained variables", "scripts/b.sh", 'A=nightly\nB=$A\ncargo +"$B" build\n', 2),
+        ("v: a default expansion", "scripts/b.sh", 'cargo +"${X:-1.99.1}" build\n', 1),
+        ("v: a composite toolchain name", "scripts/b.sh", 'X=1.99\ncargo "+$X.1" build\n', 1),
+        ("v: over a line continuation", "scripts/b.sh", 'cargo \\\n  +"$X" build\n', 1),
+        ("v: a nightly name stored in a variable", "scripts/b.sh", "TC=nightly\n", 1),
+        ("v: a dated nightly stored in workflow env", wf, "env:\n  NIGHTLY: nightly-2026-11-28\n", 1),
+        ("v: a git refspec +$ref is not a toolchain", wf, '        run: git fetch origin "+$want:refs/lq/judged"\n', 0),
+        ("v: a branch name beta/x is not a toolchain", wf, "      ref: beta/k1a-gate0\n", 0),
     ]
     scan_cases = [
         (".github/workflows/ci.yml", True), ("scripts/build-component.sh", True),
@@ -376,10 +406,56 @@ def self_test() -> None:
         got = check_tree(root, list(MUST_SEE))
         if not any("not UTF-8" in e for e in got):
             bad.append(f"tree g: a Latin-1 workflow should fail as not UTF-8, got {got}")
+    # x: the one nightly exemption, .github/workflows/acp-fuzz.yml (cargo-fuzz needs nightly). It
+    # holds only while the fuzz crate's own Cargo.lock has no curve25519-dalek at all, and only for
+    # date-pinned nightly cargo calls that run inside that crate.
+    ex = ".github/workflows/acp-fuzz.yml"
+    fuzz_wf = (
+        'env:\n  NIGHTLY: nightly-2026-11-28\n  STABLE: "1.99.1"\n'
+        "jobs:\n  fuzz:\n    steps:\n"
+        '      - uses: dtolnay/rust-toolchain@x\n        with:\n          toolchain: "1.99.1"\n'
+        "      - uses: dtolnay/rust-toolchain@x\n        with:\n          toolchain: ${{ env.NIGHTLY }}\n"
+        '      - run: cargo "+$STABLE" install cargo-fuzz --version 0.12.0 --locked\n'
+        "      - run: |\n          cd crates/citrate-acp-host/fuzz\n"
+        '          cargo "+$NIGHTLY" fetch --locked\n          cargo "+$NIGHTLY" fuzz run "$TARGET"\n'
+    )
+    no_dalek = '[[package]]\nname = "libfuzzer-sys"\nversion = "0.4.10"\n'
+    with_dalek = no_dalek + '\n[[package]]\nname = "curve25519-dalek"\nversion = "4.1.3"\n'
+    exemption_cases = [
+        ("x1 the exempt workflow, fuzz lock without dalek", ex, fuzz_wf, no_dalek, None),
+        ("x2 the fuzz lock gains curve25519-dalek", ex, fuzz_wf, with_dalek, "curve25519-dalek"),
+        ("x3 the same workflow under another name", ".github/workflows/other-fuzz.yml", fuzz_wf, no_dalek, "nightly"),
+        ("x4 the fuzz lock is missing", ex, fuzz_wf, False, "Cargo.lock"),
+        ("x5 a cargo call that names no toolchain", ex, fuzz_wf + "      - run: cargo build\n", no_dalek, "names no toolchain"),
+        ("x6 a nightly cargo call outside the fuzz crate", ex, fuzz_wf + '      - run: cargo "+$NIGHTLY" build\n', no_dalek, "outside"),
+        ("x7 an undated nightly", ex, fuzz_wf.replace("nightly-2026-11-28", "nightly"), no_dalek, "nightly"),
+        ("x8 RUSTC_BOOTSTRAP is never waived", ex, fuzz_wf + '          RUSTC_BOOTSTRAP=1 cargo "+$NIGHTLY" build\n', no_dalek, "RUSTC_BOOTSTRAP"),
+        ("x9 a manifest outside the crate", ex, fuzz_wf + '          cargo "+$NIGHTLY" build --manifest-path ../../Cargo.toml\n', no_dalek, "manifest-path"),
+        ("x10 a cd out of the crate", ex, fuzz_wf + '          cd ../../../src-tauri\n          cargo "+$NIGHTLY" build\n', no_dalek, "cd"),
+        ("x11 an unresolved toolchain is never waived", ex, fuzz_wf + '          cargo "+$OTHER" build\n', no_dalek, "cannot resolve"),
+        ("x12 a toolchain from a dispatch input", ex, fuzz_wf + "      - uses: x/y@z\n        with:\n          toolchain: ${{ inputs.tc }}\n", no_dalek, "cannot resolve"),
+    ]
+    for name, path, text, lock_text, needle in exemption_cases:
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            files = list(MUST_SEE) + [path]
+            (root / ".github/workflows").mkdir(parents=True)
+            (root / "Cargo.lock").write_text("")
+            (root / ".github/workflows/ci.yml").write_text("name: ci\n")
+            (root / path).write_text(text)
+            if lock_text is not False:
+                (root / "crates/citrate-acp-host/fuzz").mkdir(parents=True)
+                (root / "crates/citrate-acp-host/fuzz/Cargo.lock").write_text(lock_text)
+                files.append("crates/citrate-acp-host/fuzz/Cargo.lock")
+            got = check_tree(root, files)
+            if needle is None and got:
+                bad.append(f"tree {name}: expected a pass, got {got}")
+            if needle is not None and not any(needle in e for e in got):
+                bad.append(f"tree {name}: expected a failure naming '{needle}', got {got}")
     if bad:
         print("self-test FAILED:", *bad, sep="\n  ")
         sys.exit(1)
-    print(f"self-test: {len(lock_cases) + len(text_cases) + len(scan_cases) + len(tree_cases) + 1} cases pass")
+    print(f"self-test: {len(lock_cases) + len(text_cases) + len(scan_cases) + len(tree_cases) + 1 + len(exemption_cases)} cases pass")
 
 
 def main() -> None:
