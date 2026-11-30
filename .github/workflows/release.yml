@@ -295,8 +295,8 @@ jobs:
               node-agent-aarch64-apple-darwin-1d8cb8e4e24a
               mem-mcp-aarch64-apple-darwin-5aeda3172369
               comms-member-daemon-aarch64-apple-darwin-f6652a56b92f
-              cluster-daemon-aarch64-apple-darwin-755cf2172260
-              hermes-aarch64-apple-darwin-aa12b10ee996
+              cluster-daemon-aarch64-apple-darwin-6d91ee6ebb1b
+              hermes-aarch64-apple-darwin-7b8d06ffa7c9
             )
           fi
           for a in "${ASSETS[@]}"; do
@@ -708,8 +708,8 @@ jobs:
               node-agent-aarch64-unknown-linux-gnu-1d8cb8e4e24a
               mem-mcp-aarch64-unknown-linux-gnu-5aeda3172369
               comms-member-daemon-aarch64-unknown-linux-gnu-f6652a56b92f
-              cluster-daemon-aarch64-unknown-linux-gnu-755cf2172260
-              hermes-aarch64-unknown-linux-gnu-aa12b10ee996
+              cluster-daemon-aarch64-unknown-linux-gnu-6d91ee6ebb1b
+              hermes-aarch64-unknown-linux-gnu-7b8d06ffa7c9
               llama-server-aarch64-unknown-linux-gnu-b9438
             )
           fi
@@ -845,3 +845,20 @@ jobs:
           path: out
           if-no-files-found: error
           retention-days: 2
+
+  # ── LQ-WP15 (2026-11-30): packaged acceptance on the packages this run built. The release candidate
+  #    is what acceptance tested: the Linux aarch64 .deb and AppImage above (the workflow artifact the
+  #    ceremony collects) run through linux-native-acceptance.yml's branch-build job in this run (a
+  #    copy whose node cannot start must fail first, then launch, restart, quit and reap on both
+  #    packages). It reads the artifact only: no environment, no secret, nothing signed or published.
+  #    A dry run runs it too, so `release.yml` dispatched with dry_run on a release/** branch is the
+  #    pre-release acceptance of that branch's own build.
+  acceptance-linux-aarch64:
+    name: packaged acceptance (Linux aarch64, this run's build)
+    needs: release-linux-aarch64
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/linux-native-acceptance.yml
+    with:
+      packages_artifact: citrate-core-linux-aarch64-${{ github.event.inputs.tag || github.ref_name }}
