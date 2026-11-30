@@ -102,3 +102,7 @@ src-tauri/knowledge-corpus.staged.json
 # Python bytecode (src-tauri/formal scripts)
 __pycache__/
 *.pyc
+
+# LQ-WP08 Rule 6 operator runs (scripts/ci/lq/bench-host.sh): the raw run files brought back from
+# the benchmark host before bench-ratchet.py record copies them into release/evidence/chain/<rev12>/runs/.
+.bench-runs/

@@ -28,6 +28,8 @@ macro_rules! v60_commands_l5 {
             // L5-WP07: the selected model's pinned vision projector.
             lanes::l5::model_companion::model_companion_status,
             lanes::l5::model_companion::model_companion_download,
+            // L5-WP16a: a finished in-app eval run's scorecards, checked and put beside the adapter.
+            lanes::l5::lora_eval::lora_eval_save,
             model_registry::models_registry_list,
             model_register::models_registry_register,
             model_delete::model_delete_states,
