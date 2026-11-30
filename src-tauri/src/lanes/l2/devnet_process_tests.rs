@@ -162,7 +162,10 @@ fn start_records_the_pid_for_the_startup_sweep_and_stop_removes_it() {
     let silent = ChainAnswers::new(None, 0);
     d.start(&anvil, &dir, &silent, Duration::from_millis(300))
         .expect_err("not ready");
-    assert!(!dir.join(PID_FILE).exists(), "a failed start removes the pid file");
+    assert!(
+        !dir.join(PID_FILE).exists(),
+        "a failed start removes the pid file"
+    );
     // The sweep reads the same state file name start passes to anvil.
     assert!(anvil_args(1, &dir.join(STATE_FILE))
         .iter()
