@@ -303,10 +303,15 @@ fn an_unreachable_issuer_is_reported_even_when_every_free_port_is_served() {
     let now = now_secs();
     let joiner = me(&"d".repeat(32), "Linux box", None);
     // The old address is answered by the other server, so the old test saw an answer, not
-    // Unreachable. Since L7-WP12 (#1287) that server's session is not signed by this link's pairing
-    // key, so the join stops at NotAuthentic before the token is ever sent (it was Refused before).
+    // Unreachable. Under L7-WP12 (#1287) that server could not sign this link's session (the join
+    // stopped at NotAuthentic); since L7-WP12b (#1331) it answers the hello itself: it holds no open
+    // link with this nonce, so it refuses before any session starts. Either way nothing secret
+    // leaves the joiner (the hello carries only the nonce and an ephemeral KEM key).
     let (_c, old) = iss.issue("Studio", None, vec![format!("127.0.0.1:{freed}")], now).unwrap();
-    assert!(matches!(join_local(&old, &joiner, now), Err(JoinError::NotAuthentic)));
+    assert!(matches!(
+        join_local(&old, &joiner, now),
+        Err(JoinError::Refused(PairError::UnknownToken))
+    ));
     // Addresses that can never be served stay unreachable whatever else is listening.
     let (_c, link) = iss.issue("Studio", None, never_served(), now).unwrap();
     match join_any(&link, &joiner, now) {
