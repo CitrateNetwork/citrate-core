@@ -201,3 +201,18 @@ fn quit_under_a_mock_runtime_leaves_the_apps_gateway_running() {
     let (lease, _) = super::lease("mockquit").expect("the gateway still serves after a mock quit");
     drop(lease);
 }
+
+// L1-WP16c: L3's agent tools are the gateway's `member` lane tools, with L3's own frozen schema.
+#[test]
+fn l3_agent_tools_mount_as_member_lane_tools() {
+    let tools = l3_lane_tools();
+    let names: Vec<_> = tools.iter().map(|t| (t.server, t.name)).collect();
+    assert_eq!(names, vec![(MEMBER_SERVER, "notify_member")]);
+    let spec = &crate::lanes::l3::agent_tools::L3_AGENT_TOOLS[0];
+    assert_eq!((tools[0].input_schema)(), (spec.input_schema)());
+    assert_eq!(tools[0].description, spec.description);
+    // They mount on a gateway (no clash with `node`, valid names).
+    let gw = McpGateway::new(core(), Arc::new(|| true));
+    let handler: LaneHandler = Arc::new(|_: &str, _: &str, _: &Value| None);
+    assert!(gw.with_lane_tools(tools, handler).is_ok());
+}
