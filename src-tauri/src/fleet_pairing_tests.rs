@@ -151,8 +151,9 @@ fn a_signed_claim_with_an_overlong_lifetime_is_refused() {
     use ed25519_dalek::Signer;
     let sk = ed25519_dalek::SigningKey::from_bytes(&[3u8; 32]);
     let claim = PairClaim {
-        v: 1,
+        v: CLAIM_VERSION,
         nonce: "00112233445566778899aabbccddeeff".into(),
+        k: "ab".repeat(32),
         issuer_pub: hex::encode(sk.verifying_key().to_bytes()),
         issuer_label: "x".into(),
         issuer_tier: None,
@@ -743,4 +744,64 @@ fn a_link_sent_in_the_clear_is_retired_once_and_only_if_ours() {
     assert!(!iss.retire(&link, NOW), "already closed");
     assert_eq!(iss.redeem(&link, NOW), Err(PairError::AlreadyUsed));
     assert!(!PairError::UpdateRequired.message().is_empty());
+}
+
+#[test]
+fn a_link_carries_a_32_byte_secret_the_issuer_derives_again() {
+    let mut iss = issuer();
+    let (claim, link) = issue(&mut iss);
+    assert_eq!(claim.v, CLAIM_VERSION);
+    assert_eq!(claim.k.len(), 64);
+    assert_eq!(hex::decode(&claim.k).unwrap(), iss.link_secret(&claim.nonce).to_vec());
+    // The same key derives it again (after a restart too); another key or nonce does not.
+    assert_eq!(
+        issuer().link_secret(&claim.nonce)[..],
+        iss.link_secret(&claim.nonce)[..]
+    );
+    assert_ne!(
+        PairIssuer::from_seed([8u8; 32]).link_secret(&claim.nonce)[..],
+        iss.link_secret(&claim.nonce)[..]
+    );
+    let (other, _) = issue(&mut iss);
+    assert_ne!(other.k, claim.k);
+    assert_eq!(verify_link(&link, NOW).unwrap().k, claim.k);
+}
+
+#[test]
+fn a_link_without_a_valid_secret_is_refused() {
+    use ed25519_dalek::Signer;
+    let sk = ed25519_dalek::SigningKey::from_bytes(&[3u8; 32]);
+    let good = serde_json::json!({
+        "v": CLAIM_VERSION, "nonce": "00112233445566778899aabbccddeeff", "k": "ab".repeat(32),
+        "issuerPub": hex::encode(sk.verifying_key().to_bytes()), "issuerLabel": "x",
+        "issuerTier": null, "issuedAt": NOW, "expiresAt": NOW + 60, "hints": [],
+    });
+    let link_of = |v: &serde_json::Value| {
+        let json = serde_json::to_vec(v).unwrap();
+        encode_link(&json, &sk.sign(&signing_bytes(&json)).to_bytes())
+    };
+    assert!(verify_link(&link_of(&good), NOW).is_ok());
+    let mut v1 = good.clone();
+    v1.as_object_mut().unwrap().remove("k");
+    v1["v"] = serde_json::json!(1);
+    assert_eq!(verify_link(&link_of(&v1), NOW), Err(PairError::Malformed), "a v1 link");
+    for bad in ["ab".repeat(31), "zz".repeat(32), String::new()] {
+        let mut b = good.clone();
+        b["k"] = serde_json::json!(bad);
+        assert_eq!(verify_link(&link_of(&b), NOW), Err(PairError::Malformed), "k = {bad:?}");
+    }
+}
+
+#[test]
+fn only_an_open_link_gets_a_pairing_session() {
+    let mut iss = issuer();
+    let (claim, link) = issue(&mut iss);
+    assert_eq!(iss.check_open(&claim.nonce, NOW), Ok(()));
+    assert_eq!(iss.check_open(&claim.nonce, claim.expires_at), Err(PairError::Expired));
+    assert_eq!(
+        iss.check_open("ffeeddccbbaa99887766554433221100", NOW),
+        Err(PairError::UnknownToken)
+    );
+    iss.redeem(&link, NOW).unwrap();
+    assert_eq!(iss.check_open(&claim.nonce, NOW), Err(PairError::AlreadyUsed));
 }
