@@ -139,7 +139,6 @@ describe("L3-WP00 characterization: launch gate order (App.tsx)", () => {
       "{body}",
       "<SignatureCeremony store={store} s={s} />",
       "<WalletReviewModal store={store} s={s} />",
-      "<Coach store={store} s={s} />",
       "<DemoPanel store={store} s={s} />",
       "<Toast s={s} />",
       "<JoinStepsNote",

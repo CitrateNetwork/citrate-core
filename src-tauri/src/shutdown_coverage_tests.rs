@@ -59,10 +59,8 @@ impl Drop for Reaper {
 /// child process, so the stop path is exercised against a live pid and not a mock.
 #[cfg(unix)]
 fn long_lived_bin(dir: &Path, name: &str) -> PathBuf {
-    use std::os::unix::fs::PermissionsExt;
     let p = dir.join(name);
-    std::fs::write(&p, "#!/bin/sh\nexec sleep 600\n").expect("write stand-in");
-    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    write_executable(&p, "#!/bin/sh\nexec sleep 600\n");
     p
 }
 
@@ -357,4 +355,30 @@ fn live_a_hermes_worker_exits_when_the_process_holding_its_stdin_is_killed() {
     };
     assert!(status.success(), "EOF is a clean exit: {status:?}");
     let _ = std::fs::remove_dir_all(&d);
+}
+
+/// Write an executable stand-in from a child process that exits before the stand-in runs.
+///
+/// Not `std::fs::write` + chmod: that holds the file open for writing in this test process, and
+/// the tests run on many threads that spawn children; a child forked during the write inherits
+/// the descriptor until it execs, and running the file while any writer is open fails with
+/// ETXTBSY ("Text file busy"). Same cause and fix as fork_dry_run_tests' script() (#1086) and
+/// owned_cleanup_tests' fixture copy.
+#[cfg(unix)]
+fn write_executable(path: &std::path::Path, body: impl AsRef<[u8]>) {
+    use std::io::Write as _;
+    let mut child = std::process::Command::new("/bin/sh")
+        .args(["-c", "cat > \"$1\" && chmod 755 \"$1\"", "sh"])
+        .arg(path)
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .expect("run sh to write the stand-in");
+    child
+        .stdin
+        .take()
+        .expect("stdin")
+        .write_all(body.as_ref())
+        .expect("write the stand-in");
+    let status = child.wait().expect("wait for sh");
+    assert!(status.success(), "write stand-in {}", path.display());
 }
