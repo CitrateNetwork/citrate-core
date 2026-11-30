@@ -3,7 +3,8 @@
 //! `confirm_id_is_one_shot`, `confirm_after_the_window_is_refused`,
 //! `prepare_refuses_terms_outside_the_grants`, `confirm_rechecks_the_grants_of_now`,
 //! `faucet_terms_turn_the_faucet_on_through_the_envelope`, `consequences_name_the_faucet`,
-//! `revoke_is_immediate_and_turns_the_faucet_off`, `list_shows_only_live_envelopes`.
+//! `revoke_is_immediate_and_turns_the_faucet_off`, `list_shows_only_live_envelopes`,
+//! `confirm_rechecks_the_cap_of_now`, `a_discarded_id_cannot_be_confirmed`.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -241,4 +242,27 @@ fn list_shows_only_live_envelopes() {
     grant_confirm(&env, &c.id, &grants(), 0, NOW + 1, &Accept, None).expect("granted");
     assert_eq!(list(&env, NOW + 2).expect("list").len(), 1);
     assert!(list(&env, NOW + HOUR_MS).expect("list").is_empty());
+}
+
+#[test]
+fn confirm_rechecks_the_cap_of_now() {
+    let d = dir();
+    let (env, _f) = stores(&d);
+    let mut t = terms(false);
+    t.action_classes.push("ModelSpend".into());
+    t.model_spend_micro_usd = 500;
+    let c = grant_prepare(&env, &t, None, &grants(), 1_000, NOW).expect("prepared");
+    // The member lowered the escalation daily cap below the envelope's spend meanwhile.
+    assert!(grant_confirm(&env, &c.id, &grants(), 100, NOW + 1, &Accept, None).is_err());
+    assert!(env.list(NOW + 2).expect("list").is_empty());
+}
+
+#[test]
+fn a_discarded_id_cannot_be_confirmed() {
+    let d = dir();
+    let (env, _f) = stores(&d);
+    let c = grant_prepare(&env, &terms(false), None, &grants(), 0, NOW).expect("prepared");
+    discard(&c.id);
+    assert!(grant_confirm(&env, &c.id, &grants(), 0, NOW + 1, &Accept, None).is_err());
+    assert!(env.list(NOW + 2).expect("list").is_empty());
 }

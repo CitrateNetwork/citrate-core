@@ -178,6 +178,15 @@ pub fn grant_confirm(
     )
 }
 
+/// Use up a confirm id without granting: an app adapter (the grants, the store, the faucet
+/// state) failed before the grant, and the id is one-shot whatever stopped it.
+pub fn discard(id: &str) {
+    pending()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .retain(|x| x.id != id);
+}
+
 /// Every live envelope.
 pub fn list(envelopes: &EnvelopeStore, now_ms: u64) -> Result<Vec<StoredEnvelope>, String> {
     envelopes.list(now_ms)
@@ -310,17 +319,24 @@ pub async fn hic_envelope_grant_confirm(
 ) -> Result<StoredEnvelope, String> {
     let cap = cap_for_app(&app).await;
     crate::blocking::off_main(move || {
-        let now = now_ms();
-        let grants = grants_for_app(&app, now)?;
-        let envelopes = store_for_app(&app)?;
-        let wants_faucet = pending()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .iter()
-            .any(|p| p.id == id && p.terms.faucet);
-        with_faucet(&app, wants_faucet, |link| {
-            grant_confirm(&envelopes, &id, &grants, cap, now, &AppRecorder(&app), link)
-        })
+        let run = || {
+            let now = now_ms();
+            let grants = grants_for_app(&app, now)?;
+            let envelopes = store_for_app(&app)?;
+            let wants_faucet = pending()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .iter()
+                .any(|p| p.id == id && p.terms.faucet);
+            with_faucet(&app, wants_faucet, |link| {
+                grant_confirm(&envelopes, &id, &grants, cap, now, &AppRecorder(&app), link)
+            })
+        };
+        let r = run();
+        if r.is_err() {
+            discard(&id);
+        }
+        r
     })
     .await
 }
