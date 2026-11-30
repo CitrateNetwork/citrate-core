@@ -126,6 +126,12 @@ jobs:
     timeout-minutes: 75
     env:
       K1L_LAUNCH_TIMEOUT: "240"
+      # LQ-WP16: each launch of the package under test also writes logs/perf-<kind>.json (launch
+      # to sidecars, RSS 120 s after app start), uploaded with the logs; three such runs of 0.5.9
+      # on one runner type are a baseline for release/perf-budgets.json (perf-budget.mjs baseline).
+      K1L_PERF_IDLE_SECS: "120"
+      K1L_PERF_RUNNER: ${{ matrix.runner }}
+      K1L_PERF_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -154,6 +160,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          # The perf record names the version under test: the pinned "to" release for this arch.
+          K1L_PERF_VERSION="$(awk -v a="${{ matrix.arch }}" '$1 == "to" && $3 == a {print $2; exit}' scripts/ci/linux-native-acceptance/pins.txt)"
+          export K1L_PERF_VERSION
           scripts/ci/linux-native-acceptance.sh --fetch "${{ matrix.arch }}" --cache "$RUNNER_TEMP/k1l-cache" \
             --work "$RUNNER_TEMP/k1l-work" --log-dir "$GITHUB_WORKSPACE/k1l-logs"
       - name: Upload acceptance logs
