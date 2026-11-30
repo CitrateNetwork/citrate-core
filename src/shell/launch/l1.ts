@@ -4,5 +4,21 @@
 //   onLaunch("L1", async (store) => { ... });
 // It may be async. This lane's hooks run in order; other lanes' run alongside and never wait on
 // them. A throw, or a hook still pending after 30 s, is reported with the lane (devtools log, so
-// keep secrets out of thrown messages). Register only under "L1". No hooks yet.
-export {};
+// keep secrets out of thrown messages). Register only under "L1".
+import { onLaunch } from "./registry";
+import { BRIDGE_MODE } from "../../bridge/mode";
+import { agentSlice, startRuntime } from "../slices/agent";
+import { autostartHermes, whenHermesStartsSettle } from "../slices/agentRuntime";
+
+// L1-WP08 (D1): Hermes starts by itself at launch unless the member stopped it. The tries and
+// their backoff can take longer than the 30 s hook budget, so the hook starts them and returns.
+onLaunch("L1", (store) => {
+  if (BRIDGE_MODE !== "tauri") return;
+  void autostartHermes({
+    settled: whenHermesStartsSettle,
+    start: () => startRuntime("hermes"),
+    running: () => agentSlice.get().attached.some((r) => r.id === "hermes" && r.state === "running"),
+    wait: (ms) => new Promise((r) => setTimeout(r, ms)),
+    notify: (m) => store.toast(m),
+  });
+});
