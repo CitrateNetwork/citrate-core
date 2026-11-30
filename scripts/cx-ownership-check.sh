@@ -280,6 +280,11 @@ selftest() {
   check pass l3 src/setup/cards/index.ts
   check fail l8 src/setup/cards/joinGroup.ts
   check fail l6 src/setup/cards/index.ts
+  # L0-WP07g: each lane registers its launch hooks in its own src/shell/launch/l<N>.ts.
+  check pass l1 src/shell/launch/l1.ts
+  check fail l2 src/shell/launch/l1.ts
+  check pass l0 src/shell/launch/registry.ts
+  check fail l1 src/shell/launch/registry.ts
   # L0-WP01q: L1's dev-only ACP test agent crate (tests build it; no bundle ships it).
   check pass l1 crates/citrate-acp-test-agent/Cargo.toml A
   check pass l1 crates/citrate-acp-test-agent/src/main.rs A

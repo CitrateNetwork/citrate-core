@@ -40,12 +40,14 @@ async function load() {
 
 describe("ShellHeader", () => {
   it("renders_nothing_without_cards", async () => {
-    // The setup pill slot renders nothing while no card is registered: the header's only child is
-    // the account menu (L3-WP10 made the menu permanent, so the header itself now always mounts).
+    // The setup pill slot renders nothing while no card is registered: the header's children are
+    // the sync chip (L3-WP11b) and the account menu (L3-WP10 made the menu permanent, so the
+    // header itself now always mounts).
     const { ShellHeader } = await load();
     const m = mount(<ShellHeader store={store} s={s} />);
     const header = m.host.querySelector("header");
-    expect(header?.children.length).toBe(1);
+    expect(header?.children.length).toBe(2);
+    expect(header?.querySelector('button[aria-label^="Node: "]')).not.toBeNull();
     expect(m.host.textContent).not.toMatch(/Setup \d/);
   });
 
@@ -57,6 +59,15 @@ describe("ShellHeader", () => {
     expect(m.host.querySelector('button[aria-label="Account: Dana Okafor"]')).not.toBeNull();
     expect([...m.host.querySelectorAll("button")].some((b) => /^Setup /.test(b.textContent ?? ""))).toBe(false);
     expect(await axeFindings(m.host)).toEqual([]);
+  });
+
+  it("header_shows_the_sync_chip_opening_node_status", async () => {
+    const { ShellHeader } = await load();
+    const m = mount(<ShellHeader store={store} s={{ ...s, node: "synced", height: 12 }} />);
+    const chip = m.host.querySelector<HTMLButtonElement>('button[aria-label^="Node: "]');
+    expect(chip?.textContent).toBe("synced · 12");
+    act(() => chip?.click());
+    expect(go).toHaveBeenCalledWith("node/status");
   });
 
   it("setup_pill_count_matches_registry", async () => {

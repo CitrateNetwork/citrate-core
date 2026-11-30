@@ -18,6 +18,7 @@
 /src/shell/actions/l0/** @CitrateNetwork/maintainers
 /src/shell/routes/l0.tsx @CitrateNetwork/maintainers
 /src/shell/routes/l0.test.tsx @CitrateNetwork/maintainers
+/src/shell/launch/l0.ts @CitrateNetwork/maintainers
 /ci/characterization.d/l0.json @CitrateNetwork/maintainers
 
 # l1
@@ -31,6 +32,7 @@
 /src/shell/actions/l1/** @CitrateNetwork/maintainers
 /src/shell/routes/l1.tsx @CitrateNetwork/maintainers
 /src/shell/routes/l1.test.tsx @CitrateNetwork/maintainers
+/src/shell/launch/l1.ts @CitrateNetwork/maintainers
 /ci/characterization.d/l1.json @CitrateNetwork/maintainers
 
 # l2
@@ -44,6 +46,7 @@
 /src/shell/actions/l2/** @CitrateNetwork/maintainers
 /src/shell/routes/l2.tsx @CitrateNetwork/maintainers
 /src/shell/routes/l2.test.tsx @CitrateNetwork/maintainers
+/src/shell/launch/l2.ts @CitrateNetwork/maintainers
 /ci/characterization.d/l2.json @CitrateNetwork/maintainers
 
 # l3
@@ -57,6 +60,7 @@
 /src/shell/actions/l3/** @CitrateNetwork/maintainers
 /src/shell/routes/l3.tsx @CitrateNetwork/maintainers
 /src/shell/routes/l3.test.tsx @CitrateNetwork/maintainers
+/src/shell/launch/l3.ts @CitrateNetwork/maintainers
 /ci/characterization.d/l3.json @CitrateNetwork/maintainers
 
 # l4
@@ -70,6 +74,7 @@
 /src/shell/actions/l4/** @CitrateNetwork/maintainers
 /src/shell/routes/l4.tsx @CitrateNetwork/maintainers
 /src/shell/routes/l4.test.tsx @CitrateNetwork/maintainers
+/src/shell/launch/l4.ts @CitrateNetwork/maintainers
 /ci/characterization.d/l4.json @CitrateNetwork/maintainers
 
 # l5
@@ -83,6 +88,7 @@
 /src/shell/actions/l5/** @CitrateNetwork/maintainers
 /src/shell/routes/l5.tsx @CitrateNetwork/maintainers
 /src/shell/routes/l5.test.tsx @CitrateNetwork/maintainers
+/src/shell/launch/l5.ts @CitrateNetwork/maintainers
 /ci/characterization.d/l5.json @CitrateNetwork/maintainers
 
 # l6
@@ -96,6 +102,7 @@
 /src/shell/actions/l6/** @CitrateNetwork/maintainers
 /src/shell/routes/l6.tsx @CitrateNetwork/maintainers
 /src/shell/routes/l6.test.tsx @CitrateNetwork/maintainers
+/src/shell/launch/l6.ts @CitrateNetwork/maintainers
 /ci/characterization.d/l6.json @CitrateNetwork/maintainers
 
 # l7
@@ -109,6 +116,7 @@
 /src/shell/actions/l7/** @CitrateNetwork/maintainers
 /src/shell/routes/l7.tsx @CitrateNetwork/maintainers
 /src/shell/routes/l7.test.tsx @CitrateNetwork/maintainers
+/src/shell/launch/l7.ts @CitrateNetwork/maintainers
 /ci/characterization.d/l7.json @CitrateNetwork/maintainers
 
 # l8
@@ -122,6 +130,7 @@
 /src/shell/actions/l8/** @CitrateNetwork/maintainers
 /src/shell/routes/l8.tsx @CitrateNetwork/maintainers
 /src/shell/routes/l8.test.tsx @CitrateNetwork/maintainers
+/src/shell/launch/l8.ts @CitrateNetwork/maintainers
 /ci/characterization.d/l8.json @CitrateNetwork/maintainers
 
 # l9
@@ -135,6 +144,7 @@
 /src/shell/actions/l9/** @CitrateNetwork/maintainers
 /src/shell/routes/l9.tsx @CitrateNetwork/maintainers
 /src/shell/routes/l9.test.tsx @CitrateNetwork/maintainers
+/src/shell/launch/l9.ts @CitrateNetwork/maintainers
 /ci/characterization.d/l9.json @CitrateNetwork/maintainers
 
 # l1
