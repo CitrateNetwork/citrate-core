@@ -16,7 +16,10 @@ use serde::{Deserialize, Serialize};
 use tauri::Manager;
 
 use crate::ceremony::{CeremonyView, IntentKind, SignatureIntent};
-use crate::connections::{capture_public_pkce, random_state, ConnError, OAUTH_REDIRECT_URI};
+use crate::connections::{
+    capture_loopback_query, capture_public_pkce, random_state, ConnError, OAUTH_REDIRECT_URI,
+};
+use crate::lanes::l6::social_assertion;
 use crate::oidc::HttpClient;
 use crate::secret::SecretString;
 
@@ -268,23 +271,64 @@ fn fetch_handle(
     Ok(handle)
 }
 
-fn do_link(app: &tauri::AppHandle, network: &str) -> Result<LinkedIdentity, String> {
-    let cfg =
-        net_cfg(network).ok_or_else(|| format!("{network} isn't configured for linking yet"))?;
-    let http = crate::oidc::UreqClient;
+/// L6-WP16b: networks with no public PKCE client, linked through the identity relay, which
+/// returns a signed social assertion instead of a code (`lanes/l6/social_assertion.rs`).
+fn links_via_relay(network: &str) -> bool {
+    network == "linkedin"
+}
 
+/// The relay link is part of connections v2 (`connections::oauth_client::CONNECTIONS_V2`): off,
+/// it refuses before any browser or network call.
+fn relay_link_gate(network: &str, enabled: bool) -> Result<(), String> {
+    if enabled {
+        Ok(())
+    } else {
+        Err(format!("{network} linking is not turned on in this build"))
+    }
+}
+
+/// Opens a URL in the system browser.
+fn browser_opener(app: &tauri::AppHandle) -> impl Fn(&str) -> std::result::Result<(), ConnError> {
     let app_open = app.clone();
-    let open = move |u: &str| -> std::result::Result<(), ConnError> {
+    move |u: &str| {
         use tauri_plugin_opener::OpenerExt;
         app_open
             .opener()
             .open_url(u.to_string(), None::<&str>)
             .map_err(|_| ConnError::Network)
-    };
+    }
+}
+
+/// L6-WP16b: the LinkedIn link. The browser goes through the relay to LinkedIn and back to the
+/// loopback with a signed assertion; the handle is recorded only when the assertion verifies
+/// against the authority's JWKS for this link's `state`. No LinkedIn token reaches the desktop.
+fn do_link_relay(app: &tauri::AppHandle, network: &str) -> Result<LinkedIdentity, String> {
+    relay_link_gate(
+        network,
+        crate::connections::oauth_client::connections_v2_enabled(),
+    )?;
+    let http = crate::oidc::UreqClient;
+    let (state, pairs) =
+        capture_loopback_query(social_assertion::relay_start_url, browser_opener(app))
+            .map_err(|e| e.to_string())?;
+    let jwks = http
+        .get(social_assertion::JWKS_URL, None)
+        .map_err(|_| "could not read the Citrate identity key set".to_string())?;
+    let handle = social_assertion::handle_from_callback(&pairs, &jwks, &state, now_unix())?;
+    record_link(app, network, handle)
+}
+
+fn do_link(app: &tauri::AppHandle, network: &str) -> Result<LinkedIdentity, String> {
+    if links_via_relay(network) {
+        return do_link_relay(app, network);
+    }
+    let cfg =
+        net_cfg(network).ok_or_else(|| format!("{network} isn't configured for linking yet"))?;
+    let http = crate::oidc::UreqClient;
 
     let (code, verifier) = capture_public_pkce(
         |state, challenge| authorize_url(&cfg, state, challenge),
-        open,
+        browser_opener(app),
     )
     .map_err(|e| e.to_string())?;
 
@@ -304,8 +348,17 @@ fn do_link(app: &tauri::AppHandle, network: &str) -> Result<LinkedIdentity, Stri
     let tok: TokenResp =
         serde_json::from_str(&body).map_err(|_| "the token response was unparsable".to_string())?;
 
-    let linked_at = now_unix();
     let handle = fetch_handle(&http, network, &cfg, tok.access_token.expose())?;
+    record_link(app, network, handle)
+}
+
+/// Records a new link as private and unverified, replacing any earlier link for `network`.
+fn record_link(
+    app: &tauri::AppHandle,
+    network: &str,
+    handle: String,
+) -> Result<LinkedIdentity, String> {
+    let linked_at = now_unix();
     let mut links = load_links(app);
     links.retain(|l| l.network != network);
     let stored = StoredLink {
@@ -1177,7 +1230,9 @@ mod tests {
     fn linkedin_links_through_the_relay_not_pkce() {
         assert!(net_cfg("linkedin").is_none());
         assert!(links_via_relay("linkedin"));
-        assert!(!links_via_relay("x") && !links_via_relay("discord") && !links_via_relay("myspace"));
+        assert!(
+            !links_via_relay("x") && !links_via_relay("discord") && !links_via_relay("myspace")
+        );
     }
 
     /// The relay link is off in a build whose connections v2 flag is off, and says so.

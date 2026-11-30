@@ -269,7 +269,11 @@ fn callback_error_links_nothing_and_is_not_echoed() {
     assert!(e.contains("could not complete") && !e.contains('<'), "{e}");
     // An error beside a good assertion still links nothing.
     let jws = sign(&claims());
-    let q = pairs(&[("state", STATE), ("error", "server_error"), ("assertion", &jws)]);
+    let q = pairs(&[
+        ("state", STATE),
+        ("error", "server_error"),
+        ("assertion", &jws),
+    ]);
     assert!(handle_from_callback(&q, &jwks(), STATE, NOW).is_err());
 }
 
