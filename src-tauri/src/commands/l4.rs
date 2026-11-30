@@ -30,6 +30,8 @@ macro_rules! v60_commands_l4 {
             lanes::l4::media_intake::media_intake_put,
             lanes::l4::media_intake::media_intake_get,
             lanes::l4::media_intake::media_intake_delete,
+            // L4-WP18d: the OS file picker, from Rust.
+            lanes::l4::media_paths::media_pick,
         ])
     };
 }
