@@ -49,6 +49,12 @@ pub fn recipients_sentence(operator: &str) -> String {
 /// group wording changes with it.
 pub const PUBLISHED_SENTENCE: &str =
     "When the round is accepted, its merged result is published and anyone can download it.";
+/// SEC6-03 / SEC6-05: how long the coordinator keeps the update. The compute-pool coordinator
+/// seals every delta at rest and deletes it 30 days after its round closes (`delta_vault.rs`,
+/// `RETENTION_SECS`, citrate-compute-pool #69), named for the listed operator who runs it.
+pub fn retention_sentence(operator: &str) -> String {
+    format!("{operator}'s coordinator keeps your update sealed and deletes it 30 days after the round closes.")
+}
 /// The required dark payouts words (`src/fl/networkState.ts` `PAYOUTS_DARK`).
 pub const PAYOUTS_DARK: &str = "Payouts open after the security review";
 
@@ -188,6 +194,7 @@ pub fn plan_words(r: &ReviewedRound, d: &DataChoice, s: ShareLevel) -> Vec<Strin
         PRIVACY_SENTENCE.into(),
         recipients_sentence(&r.operator),
         PUBLISHED_SENTENCE.into(),
+        retention_sentence(&r.operator),
         share_words(s).into(),
         "Stop at any time from Train together. Stopping removes your consent for this round at once, stops the training and deletes this round's copy of the data. An update already sent cannot be recalled.".into(),
         format!("{PAYOUTS_DARK}."),
