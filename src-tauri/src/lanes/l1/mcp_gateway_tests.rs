@@ -1038,7 +1038,9 @@ fn lane_gateway(answer: Result<Value, String>) -> (Arc<McpGateway>, Seen) {
     let seen: Seen = Arc::default();
     let rec = seen.clone();
     let handler: LaneHandler = Arc::new(move |agent: &str, tool: &str, args: &Value| {
-        rec.lock().unwrap().push((agent.into(), tool.into(), args.clone()));
+        rec.lock()
+            .unwrap()
+            .push((agent.into(), tool.into(), args.clone()));
         Some(answer.clone())
     });
     let gw = McpGateway::new(core, Arc::new(|| true))
@@ -1059,9 +1061,15 @@ fn lane_tools_are_listed_namespaced_after_the_node_tools() {
     let mut want = offered_reads();
     want.push("member__notify_member".into());
     assert_eq!(names, want);
-    let r = gw.handle(PORT, &post(Some(b.expose()), &rpc("tools/list", json!({})), &[]));
+    let r = gw.handle(
+        PORT,
+        &post(Some(b.expose()), &rpc("tools/list", json!({})), &[]),
+    );
     let tools = body(&r)["result"]["tools"].as_array().cloned().unwrap();
-    let t = tools.iter().find(|t| t["name"] == "member__notify_member").unwrap();
+    let t = tools
+        .iter()
+        .find(|t| t["name"] == "member__notify_member")
+        .unwrap();
     assert_eq!(t["inputSchema"], ping_schema());
     // Not a read: it notifies. Not destructive, and it reaches no one but the member.
     assert_eq!(t["annotations"]["readOnlyHint"], false);
@@ -1074,13 +1082,26 @@ fn a_lane_tool_call_reaches_its_handler_with_the_agent_id_only() {
     let (gw, seen) = lane_gateway(Ok(json!({"outcome": "shown"})));
     let b = gw.open_session("codex:7").unwrap();
     let args = json!({"title": "Build done", "body": "All 12 tests pass."});
-    let r = gw.handle(PORT, &post(Some(b.expose()), &call_with("member__notify_member", args.clone()), &[]));
+    let r = gw.handle(
+        PORT,
+        &post(
+            Some(b.expose()),
+            &call_with("member__notify_member", args.clone()),
+            &[],
+        ),
+    );
     assert_eq!(r.status, 200);
     let v = body(&r);
     assert_eq!(v["result"]["isError"], false, "{v}");
-    assert_eq!(v["result"]["structuredContent"], json!({"outcome": "shown"}));
+    assert_eq!(
+        v["result"]["structuredContent"],
+        json!({"outcome": "shown"})
+    );
     // The handler sees the agent (the session key before ':'), never the session or the bearer.
-    assert_eq!(*seen.lock().unwrap(), vec![("codex".to_string(), "notify_member".to_string(), args)]);
+    assert_eq!(
+        *seen.lock().unwrap(),
+        vec![("codex".to_string(), "notify_member".to_string(), args)]
+    );
 }
 
 #[test]
@@ -1088,7 +1109,14 @@ fn a_lane_tool_call_with_unknown_arguments_never_reaches_the_handler() {
     let (gw, seen) = lane_gateway(Ok(json!({"outcome": "shown"})));
     let b = gw.open_session("hermes:1").unwrap();
     let bad = json!({"title": "t", "body": "b", "url": "https://example.org"});
-    let r = gw.handle(PORT, &post(Some(b.expose()), &call_with("member__notify_member", bad), &[]));
+    let r = gw.handle(
+        PORT,
+        &post(
+            Some(b.expose()),
+            &call_with("member__notify_member", bad),
+            &[],
+        ),
+    );
     assert_eq!(body(&r)["result"]["isError"], true);
     assert!(seen.lock().unwrap().is_empty());
 }
@@ -1098,17 +1126,40 @@ fn a_handler_refusal_is_a_tool_error_the_model_can_read() {
     let (gw, _) = lane_gateway(Err("quiet hours".into()));
     let b = gw.open_session("hermes:1").unwrap();
     let args = json!({"title": "t", "body": "b"});
-    let v = body(&gw.handle(PORT, &post(Some(b.expose()), &call_with("member__notify_member", args), &[])));
+    let v = body(&gw.handle(
+        PORT,
+        &post(
+            Some(b.expose()),
+            &call_with("member__notify_member", args),
+            &[],
+        ),
+    ));
     assert_eq!(v["result"]["isError"], true);
-    assert!(v["result"]["content"][0]["text"].as_str().unwrap().contains("quiet hours"));
+    assert!(v["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("quiet hours"));
 }
 
 #[test]
 fn unmounted_or_misnamed_lane_tools_are_unknown() {
     let (gw, seen) = lane_gateway(Ok(json!({})));
     let b = gw.open_session("hermes:1").unwrap();
-    for name in ["member__notify_all", "notify_member", "member__", "other__notify_member", "member___notify_member"] {
-        let v = body(&gw.handle(PORT, &post(Some(b.expose()), &call_with(name, json!({"title": "t", "body": "b"})), &[])));
+    for name in [
+        "member__notify_all",
+        "notify_member",
+        "member__",
+        "other__notify_member",
+        "member___notify_member",
+    ] {
+        let v = body(&gw.handle(
+            PORT,
+            &post(
+                Some(b.expose()),
+                &call_with(name, json!({"title": "t", "body": "b"})),
+                &[],
+            ),
+        ));
         assert_eq!(v["error"]["message"], "unknown tool", "{name}");
     }
     assert!(seen.lock().unwrap().is_empty());
@@ -1122,11 +1173,24 @@ fn unmounted_or_misnamed_lane_tools_are_unknown() {
 fn lane_tools_stay_listed_and_callable_with_the_node_switch_off() {
     let probe = Arc::new(Probe::default());
     let core = Arc::new(McpCore::new(probe, Arc::new(ApprovalInbox::new())));
-    let handler: LaneHandler = Arc::new(|_: &str, _: &str, _: &Value| Some(Ok(json!({"outcome": "shown"}))));
-    let gw = McpGateway::new(core, Arc::new(|| false)).with_lane_tools(vec![PING], handler).unwrap();
+    let handler: LaneHandler =
+        Arc::new(|_: &str, _: &str, _: &Value| Some(Ok(json!({"outcome": "shown"}))));
+    let gw = McpGateway::new(core, Arc::new(|| false))
+        .with_lane_tools(vec![PING], handler)
+        .unwrap();
     let b = gw.open_session("hermes:1").unwrap();
-    assert_eq!(listed(&gw, b.expose()), vec!["member__notify_member".to_string()]);
-    let v = body(&gw.handle(PORT, &post(Some(b.expose()), &call_with("member__notify_member", json!({"title": "t", "body": "b"})), &[])));
+    assert_eq!(
+        listed(&gw, b.expose()),
+        vec!["member__notify_member".to_string()]
+    );
+    let v = body(&gw.handle(
+        PORT,
+        &post(
+            Some(b.expose()),
+            &call_with("member__notify_member", json!({"title": "t", "body": "b"})),
+            &[],
+        ),
+    ));
     assert_eq!(v["result"]["isError"], false);
 }
 
@@ -1134,16 +1198,34 @@ fn lane_tools_stay_listed_and_callable_with_the_node_switch_off() {
 fn a_lane_server_cannot_shadow_node_or_repeat_a_name() {
     let mk = || {
         let probe = Arc::new(Probe::default());
-        McpGateway::new(Arc::new(McpCore::new(probe, Arc::new(ApprovalInbox::new()))), Arc::new(|| true))
+        McpGateway::new(
+            Arc::new(McpCore::new(probe, Arc::new(ApprovalInbox::new()))),
+            Arc::new(|| true),
+        )
     };
     let h = || -> LaneHandler { Arc::new(|_: &str, _: &str, _: &Value| None) };
-    let node = LaneTool { server: "node", ..PING };
-    assert!(mk().with_lane_tools(vec![node], h()).is_err(), "node is the node tools' server");
-    let bad_server = LaneTool { server: "Member_x", ..PING };
+    let node = LaneTool {
+        server: "node",
+        ..PING
+    };
+    assert!(
+        mk().with_lane_tools(vec![node], h()).is_err(),
+        "node is the node tools' server"
+    );
+    let bad_server = LaneTool {
+        server: "Member_x",
+        ..PING
+    };
     assert!(mk().with_lane_tools(vec![bad_server], h()).is_err());
-    let bad_tool = LaneTool { name: "notify member", ..PING };
+    let bad_tool = LaneTool {
+        name: "notify member",
+        ..PING
+    };
     assert!(mk().with_lane_tools(vec![bad_tool], h()).is_err());
-    assert!(mk().with_lane_tools(vec![PING, PING], h()).is_err(), "one name once");
+    assert!(
+        mk().with_lane_tools(vec![PING, PING], h()).is_err(),
+        "one name once"
+    );
 }
 
 #[test]
@@ -1151,8 +1233,17 @@ fn a_handler_that_does_not_own_the_tool_is_an_error_not_a_silent_success() {
     let probe = Arc::new(Probe::default());
     let core = Arc::new(McpCore::new(probe, Arc::new(ApprovalInbox::new())));
     let handler: LaneHandler = Arc::new(|_: &str, _: &str, _: &Value| None);
-    let gw = McpGateway::new(core, Arc::new(|| true)).with_lane_tools(vec![PING], handler).unwrap();
+    let gw = McpGateway::new(core, Arc::new(|| true))
+        .with_lane_tools(vec![PING], handler)
+        .unwrap();
     let b = gw.open_session("hermes:1").unwrap();
-    let v = body(&gw.handle(PORT, &post(Some(b.expose()), &call_with("member__notify_member", json!({"title": "t", "body": "b"})), &[])));
+    let v = body(&gw.handle(
+        PORT,
+        &post(
+            Some(b.expose()),
+            &call_with("member__notify_member", json!({"title": "t", "body": "b"})),
+            &[],
+        ),
+    ));
     assert_eq!(v["result"]["isError"], true);
 }
