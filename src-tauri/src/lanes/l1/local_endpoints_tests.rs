@@ -486,7 +486,8 @@ fn local_server(reply: &'static str) -> (u16, std::thread::JoinHandle<String>) {
     let port = l.local_addr().unwrap().port();
     let t = std::thread::spawn(move || {
         let (mut s, _) = l.accept().unwrap();
-        s.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
+        s.set_read_timeout(Some(std::time::Duration::from_secs(5)))
+            .unwrap();
         let mut got = Vec::new();
         let mut b = [0u8; 4096];
         loop {
@@ -496,7 +497,11 @@ fn local_server(reply: &'static str) -> (u16, std::thread::JoinHandle<String>) {
             if let Some(i) = text.find("\r\n\r\n") {
                 let len: usize = text[..i]
                     .lines()
-                    .find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").map(|v| v.trim().parse().unwrap()))
+                    .find_map(|l| {
+                        l.to_ascii_lowercase()
+                            .strip_prefix("content-length:")
+                            .map(|v| v.trim().parse().unwrap())
+                    })
                     .unwrap_or(0);
                 if got.len() >= i + 4 + len {
                     break;
@@ -536,9 +541,20 @@ fn served(rig: &Rig, req: &HttpReq) -> String {
 const LOCAL_REPLY: &str = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 17\r\nSet-Cookie: up=1\r\nX-Upstream-Secret: s\r\n\r\n{\"choices\": [1]}\n";
 
 fn local_route(rig: &Rig, port: u16) -> String {
-    confirmed(rig, "local-ollama", &format!("http://127.0.0.1:{port}/v1"), &["llama3.2"]);
+    confirmed(
+        rig,
+        "local-ollama",
+        &format!("http://127.0.0.1:{port}/v1"),
+        &["llama3.2"],
+    );
     let goose = AgentId::parse("goose").unwrap();
-    let g = mint_local_agent_route(&rig.proxy, &goose, "llama3.2", LocalSource::Endpoint("local-ollama".into())).unwrap();
+    let g = mint_local_agent_route(
+        &rig.proxy,
+        &goose,
+        "llama3.2",
+        LocalSource::Endpoint("local-ollama".into()),
+    )
+    .unwrap();
     g.bearer.expose().to_string()
 }
 
@@ -548,18 +564,37 @@ fn a_local_route_is_forwarded_with_no_key_and_its_routes_model() {
     let (port, up) = local_server(LOCAL_REPLY);
     let b = local_route(&rig, port);
     rig.kr.fail.store(true, Ordering::SeqCst);
-    let resp = served(&rig, &local_post(CHAT_PATH, &b, serde_json::json!({"messages": [{"role": "user", "content": "hi"}]})));
+    let resp = served(
+        &rig,
+        &local_post(
+            CHAT_PATH,
+            &b,
+            serde_json::json!({"messages": [{"role": "user", "content": "hi"}]}),
+        ),
+    );
     assert!(resp.starts_with("HTTP/1.1 200"), "{resp}");
     assert!(resp.ends_with("{\"choices\": [1]}\n"), "{resp}");
     let lower = resp.to_ascii_lowercase();
-    assert!(!lower.contains("set-cookie") && !lower.contains("x-upstream-secret"), "only the content headers pass: {resp}");
+    assert!(
+        !lower.contains("set-cookie") && !lower.contains("x-upstream-secret"),
+        "only the content headers pass: {resp}"
+    );
     let got = up.join().unwrap();
-    assert!(got.starts_with("POST /v1/chat/completions HTTP/1.1\r\n"), "{got}");
+    assert!(
+        got.starts_with("POST /v1/chat/completions HTTP/1.1\r\n"),
+        "{got}"
+    );
     let got_lower = got.to_ascii_lowercase();
     for h in ["authorization", "cookie", "x-forwarded-for", &b] {
-        assert!(!got_lower.contains(&h.to_ascii_lowercase()), "{h} crossed: {got}");
+        assert!(
+            !got_lower.contains(&h.to_ascii_lowercase()),
+            "{h} crossed: {got}"
+        );
     }
-    assert!(got.contains("\"model\":\"llama3.2\""), "the route's model is named: {got}");
+    assert!(
+        got.contains("\"model\":\"llama3.2\""),
+        "the route's model is named: {got}"
+    );
     assert_eq!(rig.vendor.calls(), 0);
 }
 
@@ -568,9 +603,23 @@ fn a_local_route_refuses_another_model_and_other_paths() {
     let rig = Rig::new("l1-local-model");
     let (port, _up) = local_server(LOCAL_REPLY);
     let b = local_route(&rig, port);
-    let resp = served(&rig, &local_post(CHAT_PATH, &b, serde_json::json!({"model": "gpt-known", "messages": []})));
+    let resp = served(
+        &rig,
+        &local_post(
+            CHAT_PATH,
+            &b,
+            serde_json::json!({"model": "gpt-known", "messages": []}),
+        ),
+    );
     assert!(resp.starts_with("HTTP/1.1 400"), "{resp}");
-    let resp = served(&rig, &local_post(RESPONSES_PATH, &b, serde_json::json!({"model": "llama3.2", "input": "hi"})));
+    let resp = served(
+        &rig,
+        &local_post(
+            RESPONSES_PATH,
+            &b,
+            serde_json::json!({"model": "llama3.2", "input": "hi"}),
+        ),
+    );
     assert!(resp.starts_with("HTTP/1.1 404"), "{resp}");
 }
 
@@ -579,17 +628,29 @@ fn an_endpoint_removed_since_the_mint_stops_its_route() {
     let rig = Rig::new("l1-local-removed");
     let (port, _up) = local_server(LOCAL_REPLY);
     let b = local_route(&rig, port);
-    LocalEndpoints::new(rig.proxy.dir()).remove("local-ollama").unwrap();
-    let resp = served(&rig, &local_post(CHAT_PATH, &b, serde_json::json!({"messages": []})));
+    LocalEndpoints::new(rig.proxy.dir())
+        .remove("local-ollama")
+        .unwrap();
+    let resp = served(
+        &rig,
+        &local_post(CHAT_PATH, &b, serde_json::json!({"messages": []})),
+    );
     assert!(resp.starts_with("HTTP/1.1 403"), "{resp}");
 }
 
 #[test]
 fn a_local_server_that_is_down_is_a_502() {
     let rig = Rig::new("l1-local-down");
-    let port = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap().local_addr().unwrap().port();
+    let port = std::net::TcpListener::bind(("127.0.0.1", 0))
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
     let b = local_route(&rig, port);
-    let resp = served(&rig, &local_post(CHAT_PATH, &b, serde_json::json!({"messages": []})));
+    let resp = served(
+        &rig,
+        &local_post(CHAT_PATH, &b, serde_json::json!({"messages": []})),
+    );
     assert!(resp.starts_with("HTTP/1.1 502"), "{resp}");
 }
 
@@ -609,7 +670,11 @@ fn revoking_a_local_route_cuts_its_running_answer_off() {
     });
     let b = local_route(&rig, port);
     let proxy = rig.proxy.clone();
-    let req = local_post(CHAT_PATH, &b, serde_json::json!({"messages": [], "stream": true}));
+    let req = local_post(
+        CHAT_PATH,
+        &b,
+        serde_json::json!({"messages": [], "stream": true}),
+    );
     let call = std::thread::spawn(move || {
         let mut out = Vec::new();
         serve_one(&proxy, &req, 1, &mut out);
@@ -622,5 +687,8 @@ fn revoking_a_local_route_cuts_its_running_answer_off() {
     up.join().unwrap();
     assert!(resp.contains("FIRST"), "{resp}");
     assert!(!resp.contains("SECOND"), "nothing after the revoke: {resp}");
-    assert!(!resp.to_ascii_lowercase().contains("content-length"), "chunked, never a length too: {resp}");
+    assert!(
+        !resp.to_ascii_lowercase().contains("content-length"),
+        "chunked, never a length too: {resp}"
+    );
 }

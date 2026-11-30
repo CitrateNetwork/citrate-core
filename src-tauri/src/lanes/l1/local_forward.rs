@@ -50,7 +50,9 @@ fn target(dir: &Path, model: &str, source: &LocalSource) -> Result<(SocketAddr, 
                 .into_iter()
                 .any(|e| &e.id == id && e.models.iter().any(|m| m == model));
             if !listed {
-                return Err(format!("{id}: the endpoint no longer lists the model {model:?}"));
+                return Err(format!(
+                    "{id}: the endpoint no longer lists the model {model:?}"
+                ));
             }
             Ok((t.addr, t.path))
         }
@@ -58,7 +60,11 @@ fn target(dir: &Path, model: &str, source: &LocalSource) -> Result<(SocketAddr, 
 }
 
 fn refuse(out: &mut dyn Write, status: u16, kind: &str, msg: &str) {
-    write_json(out, status, &json!({"error": {"type": kind, "message": msg}}));
+    write_json(
+        out,
+        status,
+        &json!({"error": {"type": kind, "message": msg}}),
+    );
 }
 
 /// Serve one call on a local route. `path` is the request path, `body` its bytes; `live` answers
@@ -155,12 +161,16 @@ fn relay(
         .ok_or("the local model server's status line is malformed")?;
     let mut keep = Vec::new();
     for l in lines {
-        let Some((k, v)) = l.split_once(':') else { continue };
+        let Some((k, v)) = l.split_once(':') else {
+            continue;
+        };
         let k = k.trim().to_ascii_lowercase();
         let v = v.trim();
         // Only these pass, and only as plain header text.
-        if matches!(k.as_str(), "content-type" | "content-length" | "transfer-encoding")
-            && !v.bytes().any(|b| b == b'\r' || b == b'\n')
+        if matches!(
+            k.as_str(),
+            "content-type" | "content-length" | "transfer-encoding"
+        ) && !v.bytes().any(|b| b == b'\r' || b == b'\n')
         {
             keep.push((k, v.to_string()));
         }
@@ -189,7 +199,11 @@ fn relay(
             Ok(_) if !live() => break,
             Ok(n) => {
                 sent += n as u64;
-                if out.write_all(&chunk[..n]).and_then(|_| out.flush()).is_err() {
+                if out
+                    .write_all(&chunk[..n])
+                    .and_then(|_| out.flush())
+                    .is_err()
+                {
                     break;
                 }
             }
