@@ -1,12 +1,12 @@
 {
-  "$comment": "LQ reproducible builds: what two clean builds in two different build roots (scripts/check-reproducible.sh, the release recipe) give per target on main today (node-agent and cluster-daemon: same in run 46346375145; mem-mcp: same in run 46346381631; hermes-sidecar and citrate-node differ, first in the build-root path inside serde_core's rmeta). lq-repro.yml (pull_request) fails when a result differs from this file. An expectation only moves from differs to same (a ratchet); the nightly and release runs (--strict) require same everywhere. Root causes and evidence: citrate-swarm REPRO_BUILDS_0.6.0.md; core #1068.",
+  "$comment": "LQ reproducible builds: what two clean builds in two different build roots (scripts/check-reproducible.sh, the release recipe) give per target on main today (node-agent and cluster-daemon: same in run 46346375145; mem-mcp: same in run 46346381631; comms-member-daemon: same in run 46349681639; hermes-sidecar and citrate-node differ, first in the build-root path inside serde_core's rmeta). lq-repro.yml (pull_request) fails when a result differs from this file. An expectation only moves from differs to same (a ratchet); the nightly and release runs (--strict) require same everywhere. Root causes and evidence: citrate-swarm REPRO_BUILDS_0.6.0.md; core #1068.",
   "version": 1,
   "targets": {
     "x86_64-unknown-linux-gnu": {
       "citrate-node": "differs",
       "node-agent": "same",
       "mem-mcp": "same",
-      "comms-member-daemon": "differs",
+      "comms-member-daemon": "same",
       "cluster-daemon": "same",
       "hermes-sidecar": "differs"
     }
