@@ -26,11 +26,20 @@ pub(crate) mod model_license;
 #[cfg(test)]
 mod model_license_tests;
 
+// L5-WP06: the capability list over every reachable model, its commands and event.
+pub(crate) mod model_caps_ipc;
+#[cfg(test)]
+mod model_caps_ipc_tests;
+
 // L5-WP07: the pinned vision projectors of the onboarding models and their download.
 pub(crate) mod model_companion;
 #[cfg(test)]
 mod model_companion_tests;
 
+// L5-WP17: LoRAFactory reads, the adapter manifest checks and the honest library states.
+pub(crate) mod lora_factory;
+#[cfg(test)]
+mod lora_factory_tests;
 // L5-WP13: adapter serving (load authorization, the content-addressed store, restart with --lora,
 // re-apply and base switch), moved out of fl_rounds.rs; fl_rounds re-exports it.
 pub(crate) mod adapter_serve;

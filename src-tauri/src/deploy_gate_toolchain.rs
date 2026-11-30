@@ -529,6 +529,22 @@ fn query_escape(s: &str) -> String {
     out
 }
 
+/// The Hermes session's kept toolchain reports for `project` (canonical), over the sidecar link.
+pub fn fetch_reports(
+    link: &dyn crate::web_signin::SidecarLink,
+    session_id: &str,
+    project: &Path,
+) -> Result<Vec<StoredReport>, String> {
+    check_session_id(session_id)?;
+    let path = format!(
+        "/sessions/{}/toolchain/reports?project={}",
+        session_id,
+        query_escape(&project.to_string_lossy())
+    );
+    let (status, body) = link.get(&path)?;
+    parse_reports(status, &body)
+}
+
 /// The whole hand-over over a sidecar link: fetch, bind, build. `project` must already be
 /// canonical and granted.
 pub fn build_from_sidecar(
@@ -538,16 +554,9 @@ pub fn build_from_sidecar(
     tier: &str,
     budget: &MedusaBudget,
 ) -> Result<(GateInputs, Option<String>, MedusaBudgetCheck), String> {
-    check_session_id(&req.session_id)?;
     check_artifact_name(&req.artifact)?;
     let project_s = project.to_string_lossy().into_owned();
-    let path = format!(
-        "/sessions/{}/toolchain/reports?project={}",
-        req.session_id,
-        query_escape(&project_s)
-    );
-    let (status, body) = link.get(&path)?;
-    let reports = parse_reports(status, &body)?;
+    let reports = fetch_reports(link, &req.session_id, project)?;
     let artifact_path: PathBuf = project.join("out").join(&req.artifact);
     let meta = std::fs::symlink_metadata(&artifact_path)
         .map_err(|_| format!("{} was not found; run forge test first", req.artifact))?;
@@ -590,51 +599,57 @@ pub async fn deploy_gate_submit_toolchain(
     app_h: tauri::AppHandle,
     request: ToolchainGateRequest,
 ) -> Result<ToolchainGateResult, String> {
-    crate::blocking::off_main(move || {
-        use tauri::Manager;
-        let store = crate::agent_grants::GrantStore::for_app(&app_h)?;
-        let project = crate::template_forge::require_grant(
-            &store,
-            Path::new(&request.project),
-            crate::agent_grants::Access::Read,
-            now_secs(),
-        )?;
-        let tier = crate::template_forge::renderer_tier(
-            crate::tier::tier_recommend_sync(app_h.clone())?.effective,
-        );
-        let root =
-            crate::template_forge::templates_root(app_h.path().resource_dir().ok().as_deref())?;
-        let budgets = citrate_templates::MedusaBudgets::load(&root)?;
-        let budget = budgets.for_tier(tier).clone();
-        let mgr = crate::hermes::manager(&app_h)?;
-        let (inputs, sources, medusa) =
-            build_from_sidecar(mgr, &request, &project, tier.id(), &budget)?;
-        let st = app_h
-            .try_state::<crate::deploy_gate::DeployGateState>()
-            .ok_or_else(|| "internal: managed state unavailable".to_string())?;
-        let cer = app_h
-            .try_state::<crate::ceremony::CeremonyState>()
-            .ok_or_else(|| "internal: managed state unavailable".to_string())?;
-        // HUP-S6.10: with `forkInCore` (the default) core runs the fork step itself here.
-        let bin = crate::fork_dry_run::resolve_fork_bin_for_app(&app_h);
-        let rec = crate::deploy_gate::evaluate_submission(
-            &inputs,
-            bin.as_deref(),
-            crate::fork_dry_run::FORK_TIMEOUT,
-            now_ms(),
-        )?;
-        // An already-decided ceremony cannot be rejected again; that error is expected and moot.
-        st.0.record_and_revoke(rec.clone(), |id| {
-            let _ = cer.0.reject(id);
-        })?;
-        Ok(ToolchainGateResult {
-            record: rec,
-            artifact: request.artifact.clone(),
-            sources_sha256: sources,
-            medusa,
-        })
+    crate::blocking::off_main(move || submit_blocking(&app_h, &request)).await
+}
+
+/// The whole submission, blocking: the project must be inside a folder the member granted for
+/// reading; the tier budget, the Hermes session's raw reports, the fork step in core, then the
+/// record is stored (a NOT READY one rejects any deploy ceremony still open for its init code).
+/// The forge panel's command and the agent's `deploy_gate_run` tool (L2-WP14) both run this.
+pub fn submit_blocking(
+    app_h: &tauri::AppHandle,
+    request: &ToolchainGateRequest,
+) -> Result<ToolchainGateResult, String> {
+    use tauri::Manager;
+    let store = crate::agent_grants::GrantStore::for_app(app_h)?;
+    let project = crate::template_forge::require_grant(
+        &store,
+        Path::new(&request.project),
+        crate::agent_grants::Access::Read,
+        now_secs(),
+    )?;
+    let tier = crate::template_forge::renderer_tier(
+        crate::tier::tier_recommend_sync(app_h.clone())?.effective,
+    );
+    let root = crate::template_forge::templates_root(app_h.path().resource_dir().ok().as_deref())?;
+    let budgets = citrate_templates::MedusaBudgets::load(&root)?;
+    let budget = budgets.for_tier(tier).clone();
+    let mgr = crate::hermes::manager(app_h)?;
+    let (inputs, sources, medusa) = build_from_sidecar(mgr, request, &project, tier.id(), &budget)?;
+    let st = app_h
+        .try_state::<crate::deploy_gate::DeployGateState>()
+        .ok_or_else(|| "internal: managed state unavailable".to_string())?;
+    let cer = app_h
+        .try_state::<crate::ceremony::CeremonyState>()
+        .ok_or_else(|| "internal: managed state unavailable".to_string())?;
+    // HUP-S6.10: with `forkInCore` (the default) core runs the fork step itself here.
+    let bin = crate::fork_dry_run::resolve_fork_bin_for_app(app_h);
+    let rec = crate::deploy_gate::evaluate_submission(
+        &inputs,
+        bin.as_deref(),
+        crate::fork_dry_run::FORK_TIMEOUT,
+        now_ms(),
+    )?;
+    // An already-decided ceremony cannot be rejected again; that error is expected and moot.
+    st.0.record_and_revoke(rec.clone(), |id| {
+        let _ = cer.0.reject(id);
+    })?;
+    Ok(ToolchainGateResult {
+        record: rec,
+        artifact: request.artifact.clone(),
+        sources_sha256: sources,
+        medusa,
     })
-    .await
 }
 
 #[cfg(test)]

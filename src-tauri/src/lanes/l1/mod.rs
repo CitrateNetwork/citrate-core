@@ -15,3 +15,6 @@ pub(crate) mod local_endpoints;
 pub(crate) mod local_forward;
 // L1-WP17 part b: the local server's serving window, for the compact Hermes prompt.
 pub(crate) mod serving_window;
+// L1-WP21: the default workspace folder (`~/Citrate Workspace`) and its grant on a fresh install.
+#[cfg(unix)]
+pub(crate) mod workspace_default;
