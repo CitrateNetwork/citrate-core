@@ -192,10 +192,13 @@ fn the_key_is_an_ml_kem_seed_in_the_keyring_and_never_on_disk() {
     assert_eq!(&raw[..4], KEY_MAGIC);
     let seed = &raw[8..8 + SEED_LEN];
     assert!(!contains(&all_bytes(d.path()), seed), "the seed never touches the folder");
-    // The file carries an ML-KEM-768 ciphertext (1088 bytes) as its first envelope part.
+    // L9-WP14: a new file is version 2, one CPE-1 object (X-Wing, 1120-byte ciphertext) after the
+    // header. Version 1 (an ML-KEM-768 ciphertext of 1088 bytes as the first envelope part) is
+    // still read: lanes::l9::pqc_seal_tests::v1_files_still_open.
     let bytes = std::fs::read(sealed_path(d.path(), "a1")).unwrap();
-    let mut i = HEADER_LEN;
-    assert_eq!(take_part(&bytes, &mut i).unwrap().len(), 1088);
+    assert_eq!(bytes[8], 2, "format version 2");
+    assert_eq!(&bytes[HEADER_LEN..HEADER_LEN + 4], b"CPE1");
+    assert_eq!(&bytes[HEADER_LEN + 8..HEADER_LEN + 16], MAGIC);
 }
 
 #[test]
