@@ -905,6 +905,20 @@ def self_test() -> None:
         ("x26 another toolchain action", ex,
          fuzz_wf.replace('      - run: cargo "+$STABLE"', "      - uses: actions-rust-lang/setup-rust-toolchain@0000000000000000000000000000000000000000\n        with:\n          rust-toolchain: ${{ env.NIGHTLY }}\n" + '      - run: cargo "+$STABLE"', 1),
          no_dalek, "only actions/checkout"),
+        # Review R2 (#1349 @54701711): YAML shapes the line reader would not see. The exempt file
+        # keeps to block style with plain keys; anything else fails closed.
+        ("x27 a flow-style step", ex,
+         fuzz_wf.replace('      - run: cargo "+$STABLE"', '      - { uses: actions-rust-lang/setup-rust-toolchain@0, with: { rust-toolchain: "${{ env.NIGHTLY }}" } }\n      - run: cargo "+$STABLE"', 1),
+         no_dalek, "block style"),
+        ("x28 a quoted key", ex,
+         fuzz_wf.replace('      - run: cargo "+$STABLE"', '      - name: x\n        "uses": actions-rust-lang/setup-rust-toolchain@0\n        with:\n          rust-toolchain: ${{ env.NIGHTLY }}\n      - run: cargo "+$STABLE"', 1),
+         no_dalek, "block style"),
+        ("x29 an allowed action with a flow-style with:", ex,
+         fuzz_wf.replace('      - run: cargo "+$STABLE"', '      - uses: dtolnay/rust-toolchain@x\n        with: { toolchain: "${{ env.NIGHTLY }}" }\n      - run: cargo "+$STABLE"', 1),
+         no_dalek, "block style"),
+        ("x30 an anchor and an alias", ex,
+         fuzz_wf.replace("          toolchain: ${{ env.NIGHTLY }}\n", "          toolchain: &tc ${{ env.NIGHTLY }}\n", 1) + "  other:\n    steps:\n      - uses: dtolnay/rust-toolchain@x\n        with:\n          toolchain: *tc\n",
+         no_dalek, "block style"),
     ]
     for name, path, text, lock_text, needle in exemption_cases:
         with tempfile.TemporaryDirectory() as d:
