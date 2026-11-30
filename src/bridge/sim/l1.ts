@@ -18,5 +18,7 @@ export function simAcp(_host: SimHost): AcpDomain {
     // #691: no sidecar in the preview, so no running turn to steer (the chat sends it next).
     sessionSteer: no("sessionSteer"),
     sessionOpenBranch: no("sessionOpenBranch"),
+    // L1-WP21c: the preview has no home folder or grant document, so no workspace to report.
+    workspaceStatus: no("workspaceStatus"),
   };
 }

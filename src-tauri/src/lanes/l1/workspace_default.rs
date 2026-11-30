@@ -10,7 +10,8 @@
 //!
 //! The folder must be a real folder directly in the member's home, owned by the home's owner: a
 //! link in its place, a file, a relative home or the root folder is refused, never followed. A
-//! folder the member already has is granted as it is (its mode is not changed).
+//! folder the member already has is granted as it is (its mode is not changed), unless other
+//! users can write to it (group or world write): then it is offered on the checklist instead.
 //!
 //! Data source (Rule 7): the member's home folder from the path resolver, the folder on disk, and
 //! the grant document (`agent_grants.rs`).
@@ -98,6 +99,13 @@ pub(crate) fn ensure_workspace(
         return Ok(WorkspaceOutcome::Offered);
     }
     let ws = workspace_path(home)?;
+    // A folder the member already has that other users can write to (group or world write) is
+    // offered, not granted: other accounts could place files or links where the agent works.
+    if let Ok(m) = std::fs::symlink_metadata(&ws) {
+        if m.mode() & 0o022 != 0 {
+            return Ok(WorkspaceOutcome::Offered);
+        }
+    }
     if !ws.exists() {
         std::fs::DirBuilder::new()
             .mode(0o700)

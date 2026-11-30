@@ -14,3 +14,5 @@ pub(crate) mod local_forward;
 // L1-WP21: the default workspace folder (`~/Citrate Workspace`) and its grant on a fresh install.
 #[cfg(unix)]
 pub(crate) mod workspace_default;
+// L1-WP21 part c: the workspace's status for the terminal default and the upgrade card (read only).
+pub(crate) mod workspace_status;
