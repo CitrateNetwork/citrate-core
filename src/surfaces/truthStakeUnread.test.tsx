@@ -4,7 +4,7 @@
 // The Wallet's Staked tile showed "0" there (fresh install, or the node stopped: the launch-time
 // grant read did not fold the stake and the poll only read it with the node running).
 // Until a read returns, the figure is "—" with "not read yet", everywhere it is shown.
-import { describe, it, expect, vi, afterEach } from "vitest";
+import { describe, it, expect, vi, afterEach, beforeEach } from "vitest";
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -94,9 +94,26 @@ const grant = (bondedSalt: number): GrantStatus => ({
   isKycVerified: false,
 });
 
+// No test here may reach a network. refreshNode() also starts the producer-sample read
+// (refreshProducers, un-awaited), which called the production RPC from this file. Its request
+// outlived the test that started it and, on a loaded machine, finished inside a later test's
+// fake-timer window, where undici's connection timers ran under vi.runAllTimersAsync until it
+// gave up ("Aborting after running 10000 timers"). Every fetch fails the test that made it.
+let fetchCalls: string[] = [];
+beforeEach(() => {
+  fetchCalls = [];
+  vi.spyOn(globalThis, "fetch").mockImplementation((input) => {
+    fetchCalls.push(String(input instanceof Request ? input.url : input));
+    return Promise.reject(new Error("truthStakeUnread: no network in unit tests"));
+  });
+  // The producer sample is not what these tests read; stubbed so refreshNode() starts no RPC.
+  vi.spyOn(store, "refreshProducers").mockResolvedValue(undefined);
+});
+
 afterEach(() => {
   vi.restoreAllMocks();
   store.setState({ bondedStake: 0, bondedStakeRead: false, bondActivated: null });
+  expect(fetchCalls, "network requests from this test").toEqual([]);
 });
 
 describe("the staked figure is '—' until a stakeOf read returns (unknown is not zero)", () => {

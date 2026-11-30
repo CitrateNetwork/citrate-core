@@ -14,7 +14,7 @@ import { useLayoutShortcut } from "./shell/layoutShortcuts";
 import { PlaceView } from "./shell/PlaceView";
 import { ShellHeader } from "./shell/ShellHeader";
 import { registerFor } from "./shell/places";
-import { SignatureCeremony, WalletReviewModal, Coach, Toast, DemoPanel } from "./shell/Chrome";
+import { SignatureCeremony, WalletReviewModal, Toast, DemoPanel } from "./shell/Chrome";
 import { GateOrApp, UpdateBanner } from "./shell/UpdateBanner";
 import { useAppUpdate } from "./shell/updater";
 import { NetworkCompatGate } from "./shell/NetworkCompatGate";
@@ -25,7 +25,10 @@ import { runBannerAction } from "./shell/actions/l3/membership";
 import { reachedStep, setJoinFunnelConsent, stepForStage, funnelConsented, setTelemetryConsent } from "./privacy/joinFunnel";
 import { JoinStepsNote } from "./privacy/JoinStepsNote";
 // L3-WP05: registers the setup checklist cards (each names its data source in its own file).
-import "./setup/cards";
+import { refreshCardSources } from "./setup/cards";
+import { controlLevelSlice } from "./setup/cards/controlLevel";
+import { HicStep } from "./setup/firstRun/HicStep";
+import { finishHicStep, firstRunSlice, needsHicStep } from "./setup/firstRun/firstRun";
 
 const queryClient = new QueryClient();
 
@@ -36,6 +39,11 @@ function Shell({ s }: { s: AppState }) {
   // 0.5.4: the sidebar collapses to its icons (⌘B / Ctrl+B, or its toggle); the choice is persisted.
   useLayoutShortcut("sidebar", toggleSidebar);
   const sideW = s.sidebarCollapsed ? SIDEBAR_COLLAPSED_WIDTH : SIDEBAR_WIDTH;
+  // L3-WP05: the control-level card reads core's setup answer once the shell is up.
+  useEffect(() => refreshCardSources(), []);
+  // L3-WP01a: the second first-run step, shown once while core's setup answer is unanswered.
+  const controlLevel = controlLevelSlice.use();
+  const firstRun = firstRunSlice.use();
 
   // banner (entitlement): copy + tone are a pure, tested function (entitlementBanner.ts).
   const banner = entitlementBanner(s);
@@ -43,6 +51,8 @@ function Shell({ s }: { s: AppState }) {
   const { bg: bannerBg, bd: bannerBd, fg: bannerFg } = BANNER_TONE_TOKENS[banner.tone];
   const bannerText = banner.text;
   const bannerAction = banner.cta ? banner.action : null;
+
+  if (needsHicStep(controlLevel, firstRun)) return <HicStep onDone={() => finishHicStep(store)} />;
 
   return (
     <div style={{ height: "100vh", display: "grid", gridTemplateColumns: sideW + "px 1fr", overflow: "hidden", transition: "grid-template-columns var(--dur-fast) var(--ease-standard)" }}>
@@ -155,7 +165,6 @@ function Root() {
         {body}
         <SignatureCeremony store={store} s={s} />
         <WalletReviewModal store={store} s={s} />
-        <Coach store={store} s={s} />
         <DemoPanel store={store} s={s} />
         <Toast s={s} />
         {/* 0.5.2 Join — one-time note for a pre-0.5.2 telemetry opt-in (the report gained joinSteps). */}

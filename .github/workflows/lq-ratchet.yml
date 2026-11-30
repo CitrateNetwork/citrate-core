@@ -163,17 +163,21 @@ jobs:
           path: ${{ runner.temp }}/ratchet.json
           if-no-files-found: error
 
-  # LQ-WP02: the check `lq / ratchet` (Rule 2), and `lq / record` on a push to main. It runs after
-  # both measure jobs even when they fail, because a skipped required check counts as passed; it
-  # then fails closed on their results and on missing runner output. The write permissions are for
-  # the `record` job only, which runs on a push to main; the `ratchet` job drops to read.
+  # LQ-WP02: the check `lq / ratchet` (Rule 2). It runs after both measure jobs even when they
+  # fail, because a skipped required check counts as passed; it then fails closed on their results
+  # and on missing runner output. Read only (OPS 2026-11-29: as a ruleset-required workflow a write
+  # grant here is a startup_failure under the read-only org default); recording a main push's
+  # measurement is lq-ratchet-record.yml (workflow_run).
   lq:
     needs: [cargo-test, vitest-json]
     if: ${{ !cancelled() }}
     permissions:
-      contents: write
-      pull-requests: write
-    uses: ./.github/workflows/lq-compare.yml
+      contents: read
+      pull-requests: read
+    # From main, never the PR's copy (OPS 2026-11-29: a `./` reference resolves at the PR's merge
+    # ref even when this file runs as a ruleset-required workflow pinned to main). A change to
+    # lq-compare.yml therefore judges PRs only once it is on main; its own PR is judged by main's.
+    uses: CitrateNetwork/citrate-core/.github/workflows/lq-compare.yml@main
     with:
       rust_result: ${{ needs.cargo-test.result }}
       node_result: ${{ needs.vitest-json.result }}

@@ -183,14 +183,27 @@ fn the_state_rpc_is_40204_or_a_loopback_fork() {
     assert!(dry_run(&req("citrate"), None, FORK_TIMEOUT).is_ok());
 }
 
+/// Write the stand-in binary from a child process that exits before the script is run.
+///
+/// Not `std::fs::write`: that holds the file open for writing in this test process, and the
+/// tests run on many threads that spawn children. On Linux a child forked during the write
+/// inherits that write descriptor until it execs, and running the script while any writer is
+/// open fails with ETXTBSY ("text file busy"): `run_fork` then reports "could not start" and
+/// the test fails (seen on `a_report_on_stdout_is_a_run_with_the_tool_version`). Same cause and
+/// remedy as `owned_cleanup_tests.rs`'s fixture copy.
 #[cfg(unix)]
 fn script(name: &str, body: &str) -> PathBuf {
-    use std::os::unix::fs::PermissionsExt as _;
     let dir = std::env::temp_dir().join(format!("citrate-fork-script-{}-{name}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("dir");
     let p = dir.join("citrate-fork");
-    std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).expect("write");
-    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    let status = std::process::Command::new("/bin/sh")
+        .args(["-c", "printf '%s\\n' \"$1\" > \"$2\" && chmod 755 \"$2\"", "sh"])
+        .arg(format!("#!/bin/sh\n{body}"))
+        .arg(&p)
+        .stdin(std::process::Stdio::null())
+        .status()
+        .expect("run sh to write the script");
+    assert!(status.success(), "write script {}", p.display());
     p
 }
 
