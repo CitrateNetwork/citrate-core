@@ -187,7 +187,13 @@ describe("L7-WP08g part 2: the old wizard behind high-control, and the rollback 
 
   it("a pairing link opened from outside still reaches the wizard with high-control off", async () => {
     stubBridge();
-    await mount(fleet(), "citrate://pair?c=abc");
+    const api = fleet();
+    await mount(api, "citrate://pair?c=abc");
+    expect(wizard()).not.toBeNull();
+    // The wizard takes the link and the store clears it; the join it started stays on screen.
+    const store = { toast: () => {}, linkThisDevice: vi.fn(), clearPendingPairLink: vi.fn() } as unknown as Store;
+    await act(async () => root.render(<Cluster store={store} s={{ ...freshState("p1"), pendingPairLink: null }} fleet={api} desktop />));
+    await flush();
     expect(wizard()).not.toBeNull();
   });
 
