@@ -9,7 +9,7 @@
 //! and every polynomial derived from it are wiped before return.
 
 use ark_bn254::{Fr, G1Affine, G1Projective, G2Affine, G2Projective};
-use ark_ec::{AffineRepr, CurveGroup, VariableBaseMSM};
+use ark_ec::{AffineRepr, CurveGroup};
 use ark_ff::{BigInt, Field, PrimeField, UniformRand, Zero};
 use ark_poly::{EvaluationDomain, Radix2EvaluationDomain};
 use zeroize::{Zeroize, Zeroizing};
@@ -123,8 +123,8 @@ fn groth16(pk: &ProvingKey, w: &Witness) -> Result<RawProof, ProveError> {
     let r = Zeroizing::new(Fr::rand(&mut rng));
     let s = Zeroizing::new(Fr::rand(&mut rng));
 
-    // The scalars go to the MSM as big integers held in wiping vectors. (ark's `msm` would collect
-    // its own unwiped copy of the witness as big integers.)
+    // The scalars go to the MSM as big integers held in wiping vectors, and the MSM is the in-crate
+    // msm_wiped: ark's msm / msm_bigint would keep unwiped copies (big integers, wNAF digits).
     let ints = |v: &[Fr]| -> Zeroizing<Vec<BigInt<4>>> {
         Zeroizing::new(v.iter().map(|x| x.into_bigint()).collect())
     };
@@ -143,11 +143,11 @@ fn groth16(pk: &ProvingKey, w: &Witness) -> Result<RawProof, ProveError> {
     check(pk.b2.len(), w_int.len())?;
     check(pk.c.len(), w_int.len() - (pk.n_public + 1))?;
     check(pk.h.len(), h_int.len())?;
-    let mut pi_a = G1Projective::msm_bigint(&pk.a, &w_int) + pk.alpha1 + pk.delta1 * *r;
-    let mut pi_b = G2Projective::msm_bigint(&pk.b2, &w_int) + pk.beta2 + pk.delta2 * *s;
-    let mut pib1 = G1Projective::msm_bigint(&pk.b1, &w_int) + pk.beta1 + pk.delta1 * *s;
-    let mut pi_c = G1Projective::msm_bigint(&pk.c, &w_int[pk.n_public + 1..])
-        + G1Projective::msm_bigint(&pk.h, &h_int);
+    let mut pi_a = msm_wiped::<G1Projective>(&pk.a, &w_int) + pk.alpha1 + pk.delta1 * *r;
+    let mut pi_b = msm_wiped::<G2Projective>(&pk.b2, &w_int) + pk.beta2 + pk.delta2 * *s;
+    let mut pib1 = msm_wiped::<G1Projective>(&pk.b1, &w_int) + pk.beta1 + pk.delta1 * *s;
+    let mut pi_c = msm_wiped::<G1Projective>(&pk.c, &w_int[pk.n_public + 1..])
+        + msm_wiped::<G1Projective>(&pk.h, &h_int);
     drop(w_int);
     drop(h_int);
     pi_c += pi_a * *s;
@@ -223,6 +223,69 @@ pub fn prove_membership(
     Ok(proof)
 }
 
+/// Window width for [`msm_wiped`] (Pippenger): about ln(n) + 2, as ark uses, capped at 16.
+fn msm_window(n: usize) -> usize {
+    if n < 32 {
+        3
+    } else {
+        ((usize::BITS - n.leading_zeros()) as usize * 69 / 100 + 2).min(16)
+    }
+}
+
+/// `c` bits of `s` starting at bit `start` (little-endian limbs).
+fn window_bits(s: &BigInt<4>, start: usize, c: usize) -> usize {
+    let limb = start / 64;
+    if limb >= 4 {
+        return 0;
+    }
+    let off = start % 64;
+    let mut v = s.0[limb] >> off;
+    if off + c > 64 && limb + 1 < 4 {
+        v |= s.0[limb + 1] << (64 - off);
+    }
+    (v & ((1u64 << c) - 1)) as usize
+}
+
+/// Sum of scalars[i] * bases[i] (unsigned-window Pippenger) that keeps nothing derived from the
+/// scalars outside wiping storage: the scalars are read in place, a window's digit lives only in a
+/// register-sized local, and the buckets, running sums and accumulator are wiped before return.
+/// ark-ec 0.4.2's msm_bigint takes the wNAF path for these curves and keeps an unwiped `Vec<i64>`
+/// of every scalar's digits (make_digits); the witness is secret, so the prover uses this instead.
+fn msm_wiped<G: CurveGroup + Zeroize>(bases: &[G::Affine], scalars: &[BigInt<4>]) -> G {
+    let n = bases.len().min(scalars.len());
+    if n == 0 {
+        return G::zero();
+    }
+    let c = msm_window(n);
+    let num_bits = Fr::MODULUS_BIT_SIZE as usize;
+    let windows = num_bits.div_ceil(c);
+    let mut total = Zeroizing::new(G::zero());
+    let mut buckets: Zeroizing<Vec<G>> = Zeroizing::new(vec![G::zero(); (1 << c) - 1]);
+    for w in (0..windows).rev() {
+        for _ in 0..c {
+            total.double_in_place();
+        }
+        for b in buckets.iter_mut() {
+            *b = G::zero();
+        }
+        for (s, base) in scalars[..n].iter().zip(&bases[..n]) {
+            let d = window_bits(s, w * c, c);
+            if d != 0 {
+                buckets[d - 1] += base;
+            }
+        }
+        let mut running = Zeroizing::new(G::zero());
+        let mut sum = Zeroizing::new(G::zero());
+        for b in buckets.iter().rev() {
+            *running += b;
+            *sum += *running;
+        }
+        *total += *sum;
+    }
+    // A copy for the caller, who wipes it; `total` itself is wiped on drop.
+    *total
+}
+
 #[cfg(test)]
 mod msm_wiped_tests {
     use super::*;
@@ -235,7 +298,8 @@ mod msm_wiped_tests {
     {
         let mut rng = StdRng::seed_from_u64(0x1334);
         let bases: Vec<G::Affine> = (0..n).map(|_| G::rand(&mut rng).into_affine()).collect();
-        let mut scalars: Vec<BigInt<4>> = (0..n).map(|_| Fr::rand(&mut rng).into_bigint()).collect();
+        let mut scalars: Vec<BigInt<4>> =
+            (0..n).map(|_| Fr::rand(&mut rng).into_bigint()).collect();
         if n > 2 {
             scalars[0] = BigInt::zero();
             scalars[1] = (-Fr::from(1u64)).into_bigint(); // r - 1, the top of the field

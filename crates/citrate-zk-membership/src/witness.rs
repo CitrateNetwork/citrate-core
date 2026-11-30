@@ -201,6 +201,12 @@ fn instantiate(wasm: &PinnedArtifact) -> Result<Calc, WitnessError> {
     let instance = linker
         .instantiate_and_start(&mut store, &module)
         .map_err(|_| WitnessError::Interface("instantiate"))?;
+    // Grow the linear memory to its full size now, before any secret is written: a later grow
+    // would reallocate the buffer and free the old one (holding secret limbs) without a wipe.
+    let mem = instance
+        .get_memory(&store, "memory")
+        .ok_or(WitnessError::Interface("memory"))?;
+    presize_memory(&mut store, &mem, MAX_MEMORY_BYTES)?;
     let write_shared = instance
         .get_typed_func::<(i32, i32), ()>(&store, "writeSharedRWMemory")
         .map_err(|_| WitnessError::Interface("writeSharedRWMemory"))?;
@@ -373,6 +379,25 @@ pub fn calculate(
     Ok(w)
 }
 
+/// Grows `mem` to the smaller of its declared maximum and `cap_bytes`, so the interpreter never
+/// reallocates it once secrets are in it (wasmi frees an outgrown buffer without wiping it).
+fn presize_memory<T>(
+    store: &mut Store<T>,
+    mem: &wasmi::Memory,
+    cap_bytes: usize,
+) -> Result<(), WitnessError> {
+    const PAGE: u64 = 65_536;
+    let cap_pages = cap_bytes as u64 / PAGE;
+    let max_pages = mem.ty(&*store).maximum().unwrap_or(cap_pages);
+    let target = max_pages.min(cap_pages);
+    let cur = mem.size(&*store);
+    if target > cur {
+        mem.grow(&mut *store, target - cur)
+            .map_err(|_| WitnessError::Interface("memory presize"))?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod presize_tests {
     use super::*;
@@ -381,8 +406,10 @@ mod presize_tests {
     fn tiny_module() -> Vec<u8> {
         vec![
             0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, // magic, version
-            0x05, 0x04, 0x01, 0x01, 0x01, 0x04, // memory section: 1 memory, limits min 1 max 4
-            0x07, 0x0a, 0x01, 0x06, b'm', b'e', b'm', b'o', b'r', b'y', 0x02, 0x00, // export "memory"
+            0x05, 0x04, 0x01, 0x01, 0x01,
+            0x04, // memory section: 1 memory, limits min 1 max 4
+            0x07, 0x0a, 0x01, 0x06, b'm', b'e', b'm', b'o', b'r', b'y', 0x02,
+            0x00, // export "memory"
         ]
     }
 
