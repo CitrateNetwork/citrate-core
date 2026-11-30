@@ -121,8 +121,8 @@ jobs:
           # citrate-wallet-core at the pinned chain rev has not made. EXPIRES 2027-02-28 (added
           # 2026-11-29). The guard fails CI on a 5.0.x row, an unpinned or nightly toolchain, a
           # build setting that compiles that backend, or after that day. Tracking: #1042.
-          python3 scripts/check-dalek-avx512.py --self-test
-          python3 scripts/check-dalek-avx512.py
+          python3 -W error scripts/check-dalek-avx512.py --self-test
+          python3 -W error scripts/check-dalek-avx512.py
           # The second layer, the build probe, is the dalek-0620 job below.
           cargo audit --ignore RUSTSEC-2025-0055 \
             --ignore RUSTSEC-2026-0367 --ignore RUSTSEC-2026-0368 --ignore RUSTSEC-2026-0369 \
