@@ -190,7 +190,7 @@ export function GroupMembers({ store, s }: SurfaceProps) {
       <div className="fl-cols" data-board="members" data-state="no-groups">
         <main className="fl-main">
           <h1 className="grp-h1">Members</h1>
-          <p className="grp-note">You are not in a group yet. Create one or join with an invite in Groups › Chat, then its members show here.</p>
+          <p className="grp-note">Create one or join with an invite in Groups › Chat, then its members show here.</p>
           <span>
             <button className="btn btn-primary btn-sm" onClick={() => store.go("groups/chat")}>Go to Groups › Chat</button>
           </span>
@@ -230,7 +230,7 @@ export function GroupMembers({ store, s }: SurfaceProps) {
 
         {st.error && <div role="alert" className="grp-alert">{st.error}</div>}
 
-        {false ? (
+        {!rosterRead ? (
           <div role="status" className="fl-card grp-pad">
             <b>Roster not read yet</b>
             <span className="grp-muted">The comms daemon has not returned this group's roster. Roles and actions show once it does.</span>
@@ -243,7 +243,7 @@ export function GroupMembers({ store, s }: SurfaceProps) {
                 <tr><th scope="col">Member</th><th scope="col">Devices</th><th scope="col">Seen</th><th scope="col">Role</th><th scope="col">Actions</th></tr>
               </thead>
               <tbody>
-                {(st.roster.length ? st.roster : selected?.members ?? []).map((r) => {
+                {st.roster.map((r) => {
                   const self = r.address.toLowerCase() === me;
                   const p = presenceOf(r.address, devices, devicesWhy);
                   const acts = roleActions(myRole, r.role, self);
