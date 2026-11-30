@@ -47,6 +47,11 @@ pub(crate) const MULTI_GROUP_DAEMON: bool = true;
 pub(crate) const MULTI_GROUP_DAEMON_REVS: &[&str] = &[
     // citrate-cluster main, P-fleet (#11); shipped in 0.5.0 and 0.5.1.
     "755cf217226094147e4e67909ab96ccbb5aeeb2a",
+    // citrate-cluster main #25 (L7-WP22, 0.6.0; adds MESH-1 #16, per-group PeerIds #17, the Windows
+    // pipe fix #19, addPeers/addrs IPC #22, libp2p 0.57 #24). Checked 2026-11-30: rustc 1.96.0
+    // --locked on citrate-core-linux-build, multigroup_multiprocess 4/4 and mesh1_multigroup 2/2;
+    // citrate-cluster CI run 46308404827 green (Linux workspace + Windows cluster-daemon tests).
+    "6d91ee6ebb1b6a41ca993e3b87f3a68bf66762dc",
 ];
 
 /// Listen address when the mesh is on by default. PENDING OWNER SIGN-OFF (port 4211, all interfaces).
@@ -565,6 +570,29 @@ mod tests {
                 "{r}"
             );
         }
+    }
+
+    /// AR-L7-WP22 (E14.1, one rev on every OS): the bundled `cluster-daemon` is built from one
+    /// citrate-cluster rev for macOS, Linux and Windows. A per-target `target_revs` override (0.5.9
+    /// shipped b014f70a on Windows only, for the pipe-name fix #19) would let one OS run a daemon
+    /// the multi-group check above never looked at.
+    #[test]
+    fn the_cluster_daemon_is_one_rev_on_every_os() {
+        let components: serde_json::Value =
+            serde_json::from_str(include_str!("../../release/components.json"))
+                .expect("release/components.json parses");
+        let daemon = components["components"]
+            .as_array()
+            .and_then(|cs| cs.iter().find(|c| c["id"] == "cluster-daemon"))
+            .expect("cluster-daemon is pinned");
+        let overrides = daemon["source"]["target_revs"]
+            .as_object()
+            .map(|m| m.keys().cloned().collect::<Vec<_>>())
+            .unwrap_or_default();
+        assert!(
+            overrides.is_empty(),
+            "cluster-daemon has per-target rev overrides for {overrides:?}"
+        );
     }
 
     #[test]
