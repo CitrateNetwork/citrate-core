@@ -202,10 +202,10 @@ function NotLiveSubtab({ route, s, go, toast, store }: { route: string; s: AppSt
           {state.phase === "rounds-live" ? (
             <LiveFromChain state={state} s={s} go={go} />
           ) : (
-            // L8-WP12c: a Train together round this computer joined (fl_round_detail), else the
+            // L8-WP12c: each Train together round this computer joined (fl_round_detail), else the
             // honest not-live state.
             <TogetherLive
-              io={{ rounds: () => bridge.trainTogether.rounds(), overview: () => bridge.flRounds.overview() }}
+              io={{ overview: () => bridge.flRounds.overview() }}
               roundDetail={(id) => bridge.trainTogether.roundDetail(id)}
               fallback={<RoundsNotLive testid="rounds-live-not-live" state={state} headline="There is no live round to show on this network yet." lead="A live round appears here once you join one. Rounds are offered through the WorkMarket contract." />}
             />

@@ -3,15 +3,15 @@
 // joined (AR-E11.1, O-10).
 //
 // Data sources (Rule 7): bridge.trainTogether.roundDetail (fl_round_detail: the round's entry from
-// the signed list read now, the coordinator's signed report, FederatedRoundLedger.getRound on the
-// profile's pinned ledger at one block) for each joined round; the joined rounds are this
-// computer's consent file (fl_overview) matched to the signed list (fl_together_rounds).
+// the signed list read now, or the entry core saw while it was listed once it has closed; the
+// coordinator's signed report; FederatedRoundLedger.getRound on the profile's pinned ledger at one
+// block) for each joined round; the joined rounds are this computer's consent file (fl_overview).
 // The ring follows the chain record only. The counts are labelled coordinator-reported. A source
 // that cannot be read shows its reason, never a zero, and the other source stays. A failed read of
 // the joined rounds shows the route's fallback, never an invented round.
 // =====================================================================
 import { useEffect, useState, type ReactNode } from "react";
-import type { ChainRecord, RoundDetail, TogetherRounds, WorkerEvent } from "../bridge/lanes/l8";
+import type { ChainRecord, RoundDetail, WorkerEvent } from "../bridge/lanes/l8";
 import type { FlOverview } from "../bridge/domains/flRounds";
 import { Card, Chip, Eyebrow, Hex, KV, Unknown, type Tone } from "./primitives";
 import { RoundRing, type RingOutcome, type RingStage } from "./RoundRing";
@@ -67,6 +67,11 @@ export function TogetherLiveRoundView({ d }: { d: RoundDetail }) {
         </h1>
         {ring ? <Chip tone={ring.outcome === "rejected" ? "danger" : TONE[ring.stage]}>{ring.word.split(" at block")[0]}</Chip> : <Chip tone="warn">Chain record unknown</Chip>}
       </div>
+      {!d.listed && (
+        <p data-testid="together-live-closed" className="fl-muted" style={{ margin: 0, fontSize: 12.5 }}>
+          This round has closed, or the coordinator's list could not be read now. Its facts are the ones this computer saw while the round was listed.
+        </p>
+      )}
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(300px, 1fr))", gap: 12 }}>
         <Card label="On chain" as="section" style={{ flexDirection: "row", gap: 16, alignItems: "center", flexWrap: "wrap" }}>
           {ring && <RoundRing stage={ring.stage} outcome={ring.outcome} label={`${d.entry.title}: ${ring.word}.`} size={140} />}
@@ -120,27 +125,25 @@ export function TogetherLiveRoundView({ d }: { d: RoundDetail }) {
 }
 
 export interface TogetherLiveIo {
-  rounds: () => Promise<TogetherRounds>;
   overview: () => Promise<FlOverview>;
 }
 
 type Read = "reading" | "none" | { details: RoundDetail[] };
 
-/** The joined rounds' live views, or `fallback` when none is joined or they cannot be read. */
+/** The joined rounds' live views (each consent core has an entry for), or `fallback` when none
+ *  is joined or they cannot be read. */
 export function TogetherLive({ io, roundDetail, fallback }: { io: TogetherLiveIo; roundDetail: (roundId: string) => Promise<RoundDetail>; fallback: ReactNode }) {
   const [read, setRead] = useState<Read>("reading");
   useEffect(() => {
     let live = true;
     (async () => {
       try {
-        const [list, ov] = await Promise.all([io.rounds(), io.overview()]);
-        if (list.state !== "listed" || ov.consentError) return setRead("none");
-        const mine = new Set(ov.consentedRounds);
-        const joined = list.rounds.filter((r) => mine.has(r.roundId));
+        const ov = await io.overview();
+        if (ov.consentError || !Array.isArray(ov.consentedRounds)) return setRead("none");
         const details: RoundDetail[] = [];
-        for (const r of joined) {
+        for (const id of ov.consentedRounds) {
           try {
-            details.push(await roundDetail(r.roundId));
+            details.push(await roundDetail(id));
           } catch {
             /* this round's detail could not be read: the others still show */
           }

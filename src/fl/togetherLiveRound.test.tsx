@@ -5,7 +5,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
-import type { RoundDetail, TogetherRounds } from "../bridge/lanes/l8";
+import type { RoundDetail } from "../bridge/lanes/l8";
 import type { FlOverview } from "../bridge/domains/flRounds";
 import { ringFromChain, TogetherLive, TogetherLiveRoundView } from "./TogetherLiveRound";
 
@@ -74,17 +74,16 @@ describe("Train together live round (L8-WP12c)", () => {
   });
 
   it("the route shows the joined round's live view, and the fallback when nothing is joined", async () => {
-    const rounds = vi.fn(async (): Promise<TogetherRounds> => ({ state: "listed", operator: "Citrate", coordinatorUrl: "https://fl.citrate.ai", issuedAt: 1, rounds: [entry, { ...entry, roundId: "0x" + "44".repeat(32), title: "Other" }] }));
     const overview = vi.fn(async () => ({ consentedRounds: [entry.roundId], consentError: null }) as unknown as FlOverview);
     const roundDetail = vi.fn(async () => detail());
-    const m = await render(<TogetherLive io={{ rounds, overview }} roundDetail={roundDetail} fallback={<p data-testid="fallback">none</p>} />);
+    const m = await render(<TogetherLive io={{ overview }} roundDetail={roundDetail} fallback={<p data-testid="fallback">none</p>} />);
     await act(async () => {});
     expect(roundDetail).toHaveBeenCalledTimes(1);
     expect(roundDetail).toHaveBeenCalledWith(entry.roundId);
     expect(m.el.querySelector('[data-testid="together-live"]')).not.toBeNull();
     expect(m.el.querySelector('[data-testid="fallback"]')).toBeNull();
     m.done();
-    const none = await render(<TogetherLive io={{ rounds, overview: async () => ({ consentedRounds: [], consentError: null }) as unknown as FlOverview }} roundDetail={roundDetail} fallback={<p data-testid="fallback">none</p>} />);
+    const none = await render(<TogetherLive io={{ overview: async () => ({ consentedRounds: [], consentError: null }) as unknown as FlOverview }} roundDetail={roundDetail} fallback={<p data-testid="fallback">none</p>} />);
     await act(async () => {});
     expect(none.el.querySelector('[data-testid="fallback"]')).not.toBeNull();
     none.done();
@@ -94,7 +93,7 @@ describe("Train together live round (L8-WP12c)", () => {
     const roundDetail = vi.fn(async () => detail({ listed: false, frl: { status: "accepted", block: 3700, recordDigest: "0x" + "ee".repeat(32) } }));
     const m = await render(
       <TogetherLive
-        io={{ rounds: async () => ({ state: "listed", operator: "Citrate", coordinatorUrl: "https://fl.citrate.ai", issuedAt: 1, rounds: [] }), overview: async () => ({ consentedRounds: [entry.roundId], consentError: null }) as unknown as FlOverview }}
+        io={{ overview: async () => ({ consentedRounds: [entry.roundId], consentError: null }) as unknown as FlOverview }}
         roundDetail={roundDetail}
         fallback={<p data-testid="fallback">none</p>}
       />,
@@ -107,7 +106,7 @@ describe("Train together live round (L8-WP12c)", () => {
   });
 
   it("a failed read of the joined rounds shows the fallback, never an invented round", async () => {
-    const m = await render(<TogetherLive io={{ rounds: async () => Promise.reject(new Error("offline")), overview: async () => ({ consentedRounds: [], consentError: "fl_consent.json is not valid JSON" }) as unknown as FlOverview }} roundDetail={vi.fn(async () => Promise.reject(new Error("not seen")))} fallback={<p data-testid="fallback">none</p>} />);
+    const m = await render(<TogetherLive io={{ overview: async () => ({ consentedRounds: [], consentError: "fl_consent.json is not valid JSON" }) as unknown as FlOverview }} roundDetail={vi.fn(async () => Promise.reject(new Error("not seen")))} fallback={<p data-testid="fallback">none</p>} />);
     await act(async () => {});
     expect(m.el.querySelector('[data-testid="fallback"]')).not.toBeNull();
     expect(m.el.querySelector('[data-testid="together-live"]')).toBeNull();
