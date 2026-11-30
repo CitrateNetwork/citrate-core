@@ -842,7 +842,7 @@ fn app_data_dir(app: &tauri::AppHandle) -> Option<PathBuf> {
     app.path().app_data_dir().ok()
 }
 
-fn roster_path(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+pub(crate) fn roster_path(app: &tauri::AppHandle) -> Result<PathBuf, String> {
     use tauri::Manager;
     let dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
