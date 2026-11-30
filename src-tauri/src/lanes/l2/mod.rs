@@ -8,3 +8,6 @@ pub(crate) mod hooks;
 
 /// The HIC policy engine (L2-WP03).
 pub(crate) mod hic;
+
+/// Faucet gas inside the HIC-2 envelope (L2-WP17).
+pub(crate) mod envelope_faucet;
