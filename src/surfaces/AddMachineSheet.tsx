@@ -29,6 +29,12 @@ export const RELINKED = "Your network changed, so this is a new link. If you alr
 /** How often the roster is re-read while this device waits for the other machine. */
 export const ROSTER_POLL_MS = 3000;
 
+/** Two lists of plain addresses (`net_status.privateAddrs`, IPv6 included) hold the same set. */
+const sameAddrs = (a: readonly string[], b: readonly string[]) => {
+  const x = new Set(a);
+  const y = new Set(b);
+  return x.size === y.size && [...x].every((v) => y.has(v));
+};
 const msg = (e: unknown) => (e instanceof Error ? e.message : String(e ?? ""));
 const note = { fontSize: 12, color: "var(--tx-3)", lineHeight: 1.55, margin: 0 } as const;
 
@@ -197,15 +203,16 @@ function AddSide({ api, groupSeed, onPaired, mesh, net, nowSecs = () => Date.now
         const cur = shown.current;
         if (!live || cur.round !== round0 || !cur.offer || !eligible()) return;
         if (!addressesChanged(now.privateAddrs, cur.offer.o.hints)) return;
-        if (r.tried && !addressesChanged(now.privateAddrs, r.tried)) return;
-        r.tried = [...now.privateAddrs];
+        if (r.tried && sameAddrs(now.privateAddrs, r.tried)) return;
         r.count += 1;
         const o = await api.createLink();
+        // Only a reading a link was made for counts as tried (a failed call is tried again).
+        r.tried = [...now.privateAddrs];
         // The round may have moved on meanwhile: expired, joined, or a new round's link.
         const after = shown.current;
         if (!live || after.round !== round0 || !after.offer || after.joined !== 0) return;
         if (clock.current() >= after.offer.until) return;
-        // A link that offers no address the shown one lacks is not a new route: keep the shown one.
+        // A link with the same addresses as the shown one is not a new route: keep the shown one.
         if (!addressesChanged(hintIps(o.hints), after.offer.o.hints)) return;
         const next = { o, issuedAt: after.offer.issuedAt, until: after.offer.until };
         // Seen by a queued check before React renders it.
