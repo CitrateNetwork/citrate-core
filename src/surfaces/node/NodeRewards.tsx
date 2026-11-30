@@ -22,7 +22,7 @@ import { readsValidatorRewards, validatorDash, validatorWord } from "../../shell
 import { bondFlags } from "./nodeWords";
 import { PAGE, Panel, Row, StateCard } from "./parts";
 import { refreshPinParams, storageSlice } from "../../shell/slices/storage";
-import { PIN_BONDS_NOT_LIVE, PIN_BONDS_NOT_ON_NETWORK } from "../storageTruth";
+import { PIN_BONDS_NOT_ON_NETWORK } from "../storageTruth";
 
 /** SALT with two decimals from a wei string, without floating point; null when it isn't a number. */
 export function saltFromWei2(wei: string): string | null {
@@ -182,7 +182,7 @@ function NotLive({ pinContract }: { pinContract: "absent" | "deployed" | "unknow
       <div className="surface" data-testid="pin-rewards" style={{ padding: "14px 18px", display: "flex", flexDirection: "column", gap: 6 }}>
         <span style={{ fontSize: 14, fontWeight: 500 }}>Pin rewards</span>
         <span className="mono" style={{ fontSize: 11, color: "var(--warn)" }}>
-          {pinContract === "absent" ? PIN_BONDS_NOT_ON_NETWORK : PIN_BONDS_NOT_LIVE}
+          {pinContract === "absent" ? PIN_BONDS_NOT_ON_NETWORK : "Pin bonds not live yet"}
         </span>
         <span style={{ fontSize: 12, lineHeight: 1.55, color: "var(--tx-3)" }}>
           {pinContract === "absent"
