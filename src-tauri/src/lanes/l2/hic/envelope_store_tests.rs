@@ -368,16 +368,33 @@ fn invalid_terms_and_unrecorded_grants_leave_nothing() {
 }
 
 #[test]
-fn todays_outbox_refuses_the_envelope_kinds_so_grant_fails_closed() {
-    // Until the L0 seam adds the hic.envelope_* kinds to the outbox validator, a grant cannot be
-    // recorded and is refused, so no envelope is ever in force unrecorded.
+fn the_outbox_records_an_envelope_grant_and_its_revoke() {
+    // L0-WP01t: the outbox validator takes the hic.envelope_* kinds (the pinned sidecar's
+    // /records/core does too), so a grant through the real outbox is in force only once it is
+    // recorded, and a revoke is recorded. Read back through the chain-verified records().
     let (dir, kr) = (tmp("env-outbox"), Arc::new(MemKeyring::default()));
     let s = EnvelopeStore::open(&dir, kr.clone());
     let outbox = HicOutbox::new(tmp("env-outbox-dir"));
-    assert!(s
+    let g = s
         .grant(&terms(3), None, &grants(), 0, NOW, &outbox)
-        .is_err());
-    assert!(s.list(NOW).expect("list").is_empty());
+        .expect("a recorded grant");
+    assert!(s.envelope_for("s1", NOW).is_some());
+    let (left, err) = s.revoke(&g.id, NOW + 1, &outbox).expect("revoke");
+    assert_eq!(err, None);
+    assert!(left.is_empty());
+    let kinds: Vec<(String, String)> = outbox
+        .records()
+        .expect("the chain verifies")
+        .into_iter()
+        .map(|r| (r.event.kind, r.event.decision))
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            (KIND_GRANTED.to_string(), "approved".to_string()),
+            (KIND_REVOKED.to_string(), "approved".to_string())
+        ]
+    );
 }
 
 #[test]
@@ -406,17 +423,27 @@ fn the_file_is_owner_only_and_the_key_is_in_the_keyring() {
 }
 
 #[test]
-fn todays_outbox_refuses_the_used_kind_so_use_fails_closed() {
-    // Until the L0 seam adds hic.envelope_used, a use cannot be recorded: nothing is used and the
-    // engine asks (HIC-1).
+fn the_outbox_records_an_envelope_use_before_it_counts() {
+    // L0-WP01t: the outbox validator takes hic.envelope_used (auto_within_budget), so a use
+    // through the real outbox is recorded and counted once. Read back through the chain-verified
+    // records().
     let (dir, kr) = (tmp("env-used-outbox"), Arc::new(MemKeyring::default()));
     let (s, id) = granted(&dir, &kr, None, 3);
     let outbox = HicOutbox::new(tmp("env-used-outbox-dir"));
     let caps = SpendCaps::default();
-    assert!(s
-        .consume(&req("s1", 1), &id, &caps, NOW + 1, &outbox)
-        .is_err());
-    assert_eq!(s.envelope_for("s1", NOW + 2).map(|e| e.ops_used), Some(0));
+    s.consume(&req("s1", 1), &id, &caps, NOW + 1, &outbox)
+        .expect("a recorded use");
+    assert_eq!(s.envelope_for("s1", NOW + 2).map(|e| e.ops_used), Some(1));
+    let kinds: Vec<(String, String)> = outbox
+        .records()
+        .expect("the chain verifies")
+        .into_iter()
+        .map(|r| (r.event.kind, r.event.decision))
+        .collect();
+    assert_eq!(
+        kinds,
+        [(KIND_USED.to_string(), "auto_within_budget".to_string())]
+    );
 }
 
 fn gen_of(kr: &MemKeyring) -> Option<String> {
@@ -584,4 +611,74 @@ fn concurrent_first_opens_agree_on_one_key() {
     {
         assert!(s.envelope_for("s1", NOW + 1).is_some());
     }
+}
+
+thread_local! {
+    /// Writes left before `write_then_fail` starts failing (per test thread).
+    static WRITES_LEFT: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// The first `WRITES_LEFT` writes go to disk; every later one fails (a disk that fills up between
+/// a change and its rollback).
+fn write_then_fail(file: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    if WRITES_LEFT.with(|n| n.replace(n.get().saturating_sub(1))) == 0 {
+        return fail_write(file, bytes);
+    }
+    std::fs::write(file, bytes)
+}
+
+/// #1155 N3: the rollback (`put_back`) fails too. A use whose record and rollback both fail stays
+/// counted (the safe direction): the budget never comes back and nothing is widened.
+#[test]
+fn a_use_whose_record_and_rollback_both_fail_stays_counted() {
+    let (dir, kr) = (tmp("env-n3-use"), Arc::new(MemKeyring::default()));
+    let (_, id) = granted(&dir, &kr, Some("s1"), 2);
+    WRITES_LEFT.with(|n| n.set(1));
+    let s = EnvelopeStore::open(&dir, kr.clone()).with_write(write_then_fail);
+    let failing = Rec {
+        fail: true,
+        ..Rec::default()
+    };
+    let caps = SpendCaps::default();
+    let err = s
+        .consume(&req("s1", 100), &id, &caps, NOW + 1, &failing)
+        .expect_err("a use that cannot be recorded is refused");
+    assert!(err.contains("or undone"), "{err}");
+    // Restart: the use is still counted, so one operation is left, not two.
+    let fresh = EnvelopeStore::open(&dir, kr.clone());
+    let e = fresh.envelope_for("s1", NOW + 2).expect("envelope");
+    assert_eq!((e.ops_used, e.wall_used_ms), (1, 100));
+    assert_eq!(
+        fresh.consume(&req("s1", 1), &id, &caps, NOW + 3, &Rec::default()),
+        Ok(0)
+    );
+    assert!(fresh
+        .consume(&req("s1", 1), &id, &caps, NOW + 4, &Rec::default())
+        .is_err());
+}
+
+/// #1155 N3: a grant whose record and rollback both fail leaves only its pending entry, which is
+/// never in force; the envelope it would have replaced stays the one in force.
+#[test]
+fn a_grant_whose_record_and_rollback_both_fail_is_never_in_force() {
+    let (dir, kr) = (tmp("env-n3-grant"), Arc::new(MemKeyring::default()));
+    let (_, old_id) = granted(&dir, &kr, Some("s1"), 5);
+    WRITES_LEFT.with(|n| n.set(1));
+    let s = EnvelopeStore::open(&dir, kr.clone()).with_write(write_then_fail);
+    let failing = Rec {
+        fail: true,
+        ..Rec::default()
+    };
+    let err = s
+        .grant(&terms(9), Some("s1"), &grants(), 0, NOW + 1, &failing)
+        .expect_err("an unrecorded grant is refused");
+    assert!(err.contains("never in force"), "{err}");
+    let fresh = EnvelopeStore::open(&dir, kr.clone());
+    let live = fresh.list(NOW + 2).expect("list");
+    assert_eq!(
+        live.iter().map(|e| e.id.clone()).collect::<Vec<_>>(),
+        vec![old_id.clone()]
+    );
+    let e = fresh.envelope_for("s1", NOW + 2).expect("envelope");
+    assert_eq!((e.id, e.max_ops), (old_id, 5));
 }
