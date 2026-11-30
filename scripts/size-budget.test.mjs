@@ -22,6 +22,7 @@ import {
   renderMarkdown,
   formatBytes,
   V042_SHIPPED,
+  checkRaises,
 } from "./size-budget.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -508,6 +509,33 @@ describe("committed release/budgets.json", () => {
     }
   });
 
+  // L0-WP21i (2026-11-30): cluster-daemon moved to 6d91ee6e (L7-WP22). Its pinned macOS asset
+  // cluster-daemon-aarch64-apple-darwin-6d91ee6ebb1b is 6,077,120 bytes, over the 6,000,000 budget
+  // (release.yml dry run 46375606934 @57da5f15: "bin/cluster-daemon 6.1 MB 6.0 MB OVER"), so every
+  // macOS dry run failed its size gate. The row is re-set to that measurement + 10%, next MB.
+  it("the 0.6.0 cluster-daemon pin 6d91ee6e fits its macOS budget, raised from its own measurement", () => {
+    const b = loadBudgets(file);
+    const nextMb = (n) => Math.ceil((n * 1.1) / 1_000_000) * 1_000_000;
+    const r = b.components["macos-aarch64/bin/cluster-daemon"];
+    expect(r.measuredBytes).toBe(6_077_120);
+    expect(r.maxBytes).toBe(nextMb(r.measuredBytes));
+    expect(r.maxBytes).toBe(7_000_000);
+    expect(r.baselineBytes).toBe(4_658_544);
+    expect(r.release059Bytes).toBe(4_980_656);
+    expect(r.measured).toMatch(/6d91ee6ebb1b/);
+    expect(r.raisedBecause).toMatch(/6d91ee6e/);
+  });
+
+  it("the 0.6.0 dry run 46375606934 fits the budgets (upper end of its one-decimal table)", () => {
+    const b = loadBudgets(file);
+    const upper = {
+      "macos-aarch64/bin/cluster-daemon": 6_150_000,
+      "macos-aarch64/bin/citrate-core": 53_850_000,
+      "macos-aarch64/bin/citrate": 59_050_000,
+    };
+    for (const [id, bytes] of Object.entries(upper)) expect(b.components[id].maxBytes, id).toBeGreaterThanOrEqual(bytes);
+  });
+
   // LQ-WP16: Linux is gated from 0.6.0, set from the shipped 0.5.9 packages (feed latest.json,
   // downloads/updater/v0.5.9/) + 5%, rounded up to the next 5 MB (the artifact rule).
   const LINUX_059 = {
@@ -535,5 +563,40 @@ describe("committed release/budgets.json", () => {
     expect(ids.some((i) => i.startsWith("macos-"))).toBe(true);
     expect(ids.some((i) => i.startsWith("linux-"))).toBe(true);
     expect(ids.some((i) => i.startsWith("windows-"))).toBe(true);
+  });
+});
+
+// L0-WP19: raising a budget is a reviewed change (budgets.json $comment), so the raised row must
+// carry what it was raised from: the measured bytes, where they were measured, and why.
+describe("checkRaises (L0-WP19)", () => {
+  const base = { version: 1, artifacts: { "macos-aarch64/dmg": { maxBytes: 700 } }, components: { "macos-aarch64/app": { maxBytes: 1000 }, "linux-x86_64/app": { maxBytes: null } } };
+  const head = (over) => ({ ...base, artifacts: { "macos-aarch64/dmg": { maxBytes: 700, ...over } } });
+
+  it("raised_row_requires_measured_and_reason", () => {
+    expect(checkRaises(base, head({ maxBytes: 800 }))).toEqual([
+      expect.stringMatching(/artifacts\["macos-aarch64\/dmg"\] raised 700 -> 800 .*measuredBytes/),
+    ]);
+    const ok = head({ maxBytes: 800, measuredBytes: 760, measured: "0.6.0 RC build 2026-12-01", raisedBecause: "L1 E1.3 bundles the coding agent" });
+    expect(checkRaises(base, ok)).toEqual([]);
+    expect(checkRaises(base, head({ maxBytes: 800, measuredBytes: 801, measured: "rc", raisedBecause: "x" })).join("\n")).toMatch(/measuredBytes 801 is over the new maxBytes 800/);
+    expect(checkRaises(base, head({ maxBytes: 800, measuredBytes: 760, measured: " ", raisedBecause: "x" })).join("\n")).toMatch(/measured/);
+  });
+
+  it("an unchanged or lowered row, a newly gated row (null -> bytes) and a new row are not raises", () => {
+    expect(checkRaises(base, base)).toEqual([]);
+    expect(checkRaises(base, head({ maxBytes: 650 }))).toEqual([]);
+    const gated = { ...base, components: { ...base.components, "linux-x86_64/app": { maxBytes: 900 }, "linux-aarch64/app": { maxBytes: 900 } } };
+    expect(checkRaises(base, gated)).toEqual([]);
+  });
+
+  it("a raise on the base row's own measurement is refused (re-measure first)", () => {
+    const b2 = { ...base, artifacts: { "macos-aarch64/dmg": { maxBytes: 700, measuredBytes: 690, measured: "0.5.0 build" } } };
+    const stale = { ...base, artifacts: { "macos-aarch64/dmg": { maxBytes: 800, measuredBytes: 690, measured: "0.5.0 build", raisedBecause: "x" } } };
+    expect(checkRaises(b2, stale).join("\n")).toMatch(/on the old measurement/);
+  });
+
+  it("ungating a row (bytes -> null) or dropping it counts as a raise", () => {
+    expect(checkRaises(base, head({ maxBytes: null })).join("\n")).toMatch(/raised 700 -> null/);
+    expect(checkRaises(base, { ...base, artifacts: {} }).join("\n")).toMatch(/artifacts\["macos-aarch64\/dmg"\] removed/);
   });
 });

@@ -423,6 +423,13 @@ enum Request {
         group: String,
         seed: String,
     },
+    /// L7-WP07 part d: dial these addresses for `group` (the member's linked machines matched on
+    /// the tailnet, `net::fleet_sync::autofill_addrs`); each ends in `/p2p/<peer id>`. Locations
+    /// only: admission is still the daemon's roster + DeviceLink check at identify.
+    AddPeers {
+        group: String,
+        addrs: Vec<String>,
+    },
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -936,7 +943,68 @@ pub async fn cluster_devices(
 #[tauri::command]
 pub async fn cluster_join(app: tauri::AppHandle, group: String) -> std::result::Result<(), String> {
     feed_roster(&app, &group).await?;
-    parse_ok(route(&app, Request::Join { group })?)
+    parse_ok(route(
+        &app,
+        Request::Join {
+            group: group.clone(),
+        },
+    )?)?;
+    autofill_peers(app, group).await;
+    Ok(())
+}
+
+/// The operator's relay list (`CITRATE_CLUSTER_RELAYS`, which the daemon inherits): with relays
+/// a group swarm runs under its own PeerId (citrate-cluster #17), so device-key dial addresses
+/// would be wrong and auto-fill stays off.
+const ENV_RELAYS: &str = "CITRATE_CLUSTER_RELAYS";
+
+/// L7-WP07 part d: after a join, ask the daemon to dial the member's linked machines found on the
+/// tailnet for this group. Data source (Rule 7): `fleet.json`, `device-links.json`, the Tailscale
+/// report (LocalAPI, else the CLI) and this run's mesh decision. Best effort: the join already
+/// succeeded, so a failure here is logged (no addresses or keys in the line) and the group falls
+/// back to its seeds.
+async fn autofill_peers(app: tauri::AppHandle, group: String) {
+    let res = crate::blocking::off_main(move || {
+        use tauri::Manager;
+        let listen = crate::cluster_mesh::current(&app).listen;
+        let relays = std::env::var(ENV_RELAYS).is_ok_and(|v| !v.trim().is_empty());
+        let bootstrap = std::env::var(ENV_BOOTSTRAP).ok();
+        if !crate::fleet::net::fleet_sync::autofill_applies(
+            listen.is_some(),
+            relays,
+            bootstrap.as_deref(),
+        ) {
+            return Ok(0);
+        }
+        let roster = crate::fleet::load_roster(&crate::fleet::roster_path(&app)?)?;
+        let links =
+            crate::device_link::DeviceLinkStore::load(&crate::device_link::store_path(&app)?)?;
+        let member = crate::comms::device_identity(&app)?.address;
+        let dir = app.path().app_data_dir().ok();
+        let (ts, _) = crate::fleet_tailscale::detect_tailscale_via(dir.as_deref());
+        let addrs = crate::fleet::net::fleet_sync::autofill_addrs(
+            &roster.devices,
+            &links,
+            &member,
+            &ts,
+            &group,
+            listen.as_deref(),
+            relays,
+            bootstrap.as_deref(),
+        );
+        if addrs.is_empty() {
+            return Ok(0);
+        }
+        match route(&app, Request::AddPeers { group, addrs })? {
+            Response::Seeded { dialing } => Ok(dialing),
+            Response::Error { message } => Err(message),
+            other => Err(format!("unexpected response: {other:?}")),
+        }
+    })
+    .await;
+    if let Err(e) = res {
+        eprintln!("[cluster] tailnet auto-fill skipped: {e}");
+    }
 }
 
 /// **cluster_share_file** — announce a co-pinned CID to the group over the mesh.
