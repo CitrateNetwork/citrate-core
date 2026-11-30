@@ -9,19 +9,17 @@
 // only interpret it and read nothing themselves.
 
 /**
- * BC-1.3 — the validator stake requirement in wei (== 32,000 SALT == 32000e18).
- * A granted member's `MembershipStakeVault.attributedStake(member)` reads at least
- * this. Kept as a BigInt so the comparison never loses precision (a 32k-SALT grant
- * far exceeds JS's safe integer range).
- */
-export const VALIDATOR_STAKE_REQUIREMENT_WEI = 32000n * 10n ** 18n;
-
-/**
- * BC-1.3 — is the 32,000-SALT membership grant GENUINELY on-chain?
+ * BC-1.3 — is the membership grant GENUINELY on-chain?
  *
  * The S5 grant leg settles ONLY when the member holds the SBT AND at least the
  * validator stake requirement is attributable to them on chain (Rule 1 — read from
  * chain, never a fabricated settlement).
+ *
+ * THE REQUIREMENT IS READ, NEVER HELD (TOK1B X8, SALT SUPPLY SCALE, owner 2026-11-30). The
+ * threshold is `stakeRequirementWei`, the contract's own `VALIDATOR_STAKE_REQUIREMENT()` returned
+ * by the same grant-status read. The TOK1B genesis divides every SALT amount by 1,000; a number
+ * held here would leave every member on the new chain "still settling" forever. An unread, zero
+ * or malformed requirement fails closed.
  *
  * THE VAULT IS THE ANSWER AGAIN (M-2, citrate-chain #141). This gate has been
  * widened twice, both times because the model moved the principal somewhere the
@@ -46,15 +44,23 @@ export const VALIDATOR_STAKE_REQUIREMENT_WEI = 32000n * 10n ** 18n;
  * Wei values are decimal strings parsed as BigInt so a value beyond JS number range
  * is exact. A malformed value fails closed — never a fabricated grant.
  */
-export function isGrantOnChain(g: { attributedStakeWei: string; hasSbt: boolean }): boolean {
+export function isGrantOnChain(g: {
+  attributedStakeWei: string;
+  stakeRequirementWei?: string | null;
+  hasSbt: boolean;
+}): boolean {
   if (!g.hasSbt) return false;
   let staked: bigint;
+  let required: bigint;
   try {
     staked = BigInt(g.attributedStakeWei);
+    if (g.stakeRequirementWei == null || g.stakeRequirementWei === "") return false; // unread
+    required = BigInt(g.stakeRequirementWei);
   } catch {
     return false; // fail-closed on an unparseable value — never fabricate a grant
   }
-  return staked >= VALIDATOR_STAKE_REQUIREMENT_WEI;
+  if (required <= 0n) return false; // a zero requirement is a failed read, not a free grant
+  return staked >= required;
 }
 
 /**
@@ -97,4 +103,29 @@ export function describeBond(g: {
   // unverified member is NOT told their funds are available.
   if (!g.isKycVerified) return "Unlocked · verify identity to withdraw";
   return "Unlocked";
+}
+
+/**
+ * The grant the onboarding step shows, in whole SALT, as READ (attributedStake). Never a fixed
+ * amount: the TOK1B genesis divides every SALT amount by 1,000. A malformed value shows 0.
+ */
+export function grantedSalt(g: { attributedStakeWei: string }): number {
+  try {
+    return Number(BigInt(g.attributedStakeWei) / 10n ** 18n);
+  } catch {
+    return 0;
+  }
+}
+
+/**
+ * Whether a bonded stake (SALT, as `saltFromStakeWei` reads it) meets the registry minimum that was
+ * READ (`ValidatorRegistry.minStake()`, wei). null = the minimum is unread, zero or malformed:
+ * the caller decides what "unknown" means and never assumes a number.
+ */
+export function meetsMinStake(stakeSalt: number, minStakeWei: string | null | undefined): boolean | null {
+  if (typeof minStakeWei !== "string" || !/^\d+$/.test(minStakeWei)) return null;
+  const min = BigInt(minStakeWei);
+  if (min <= 0n) return null;
+  const unit = 10n ** 18n;
+  return stakeSalt >= Number(min / unit) + Number(min % unit) / 1e18;
 }
