@@ -462,9 +462,21 @@ fn no_bond_skips_both_registry_reads_entirely() {
     let reqs = rpc.transport().requests();
     let eth_calls = reqs.iter().filter(|r| r["method"] == "eth_call").count();
     assert_eq!(
-        eth_calls, 5,
+        eth_calls, 6,
         "an undeployed bond stops after unlockBlock: no isUnlocked/isKyc, and \
-         neither pubkeyOfStaker nor stakeOf"
+         neither pubkeyOfStaker nor stakeOf (the sixth is the vault's requirement)"
+    );
+    assert_eq!(
+        reqs[5]["params"][0]["data"].as_str().unwrap_or_default(),
+        format!("0x{}", hex::encode(validator_stake_requirement_selector())),
+        "the extra read is VALIDATOR_STAKE_REQUIREMENT() on the vault, not a registry read"
+    );
+    assert_eq!(
+        reqs[5]["params"][0]["to"]
+            .as_str()
+            .unwrap_or_default()
+            .to_ascii_lowercase(),
+        membership_stake_vault()
     );
     assert_eq!(
         reqs.iter().filter(|r| r["method"] == "eth_getBalance").count(),
