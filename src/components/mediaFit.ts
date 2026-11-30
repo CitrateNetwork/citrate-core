@@ -57,16 +57,14 @@ function sizeWords(n: number): string {
 }
 
 /** L4-WP18f, until L5's buildModelContent sends files (L4 section 3.2 fallback): what the model is
- *  told about a message's media, one line per item, in front of the member's words. The file stays
- *  on this device; its chip then reads "described" (mediaFit with sentAs "described"). A name is
- *  one line with no brackets, at most 120 characters; no path or blob id is ever included. */
+ *  told about a message's media, one line per item, in front of the member's words: the kind and
+ *  the size only. The file, its name, its path and its blob id stay on this device (a name can say
+ *  more than the member meant to share with a remote model). Its chip then reads "described"
+ *  (mediaFit with sentAs "described"). */
 export function mediaPreamble(items: readonly MediaAttachment[] | undefined): string {
   if (!items?.length) return "";
   return items
-    .map((a) => {
-      const name = a.name.replace(/[\r\n\[\]]+/g, " ").trim().slice(0, 120) || "unnamed";
-      return `[Attached: ${KIND_WORD[a.kind] ?? "a file"} named ${name}, ${sizeWords(a.bytes)}, kept on this device; only this line was sent to the model.]\n`;
-    })
+    .map((a) => `[Attached: ${KIND_WORD[a.kind] ?? "a file"}, ${sizeWords(a.bytes)}, kept on this device; only this line was sent to the model.]\n`)
     .join("");
 }
 
