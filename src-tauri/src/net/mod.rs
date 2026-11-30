@@ -11,6 +11,8 @@
 //! - [`flags`] (L7-WP06): rollback flags in `<app data>/net/flags.json`
 //!   (`net.tailscale.localapi=false` forces the Tailscale CLI path).
 //! - [`link_security`] (L7-WP01): the link vocabulary; read by [`status`].
+//! - [`pq_pair`] (L7-WP12): the pairing exchange inside citrate-pqc's hybrid session, with the
+//!   issuer's pairing key signing the transcript.
 //! - [`private_links`] (L7-WP03): which addresses pairing may listen on (private links only).
 //! - [`status`] (L7 section 3.1, 3.5): the `net_status` command and the `net://status-changed`
 //!   watcher (started and stopped by `lanes/l7/hooks.rs`).
@@ -19,6 +21,7 @@
 
 pub(crate) mod flags;
 pub(crate) mod link_security;
+pub(crate) mod pq_pair;
 pub(crate) mod private_links;
 pub(crate) mod status;
 pub(crate) mod tailscale_local;
