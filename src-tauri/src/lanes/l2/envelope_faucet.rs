@@ -12,8 +12,10 @@
 //! (`Envelope::covers`).
 //!
 //! Order: the faucet budget first, then the envelope. If the envelope is then not granted, the
-//! faucet is put back as it was: off if this call turned it on, untouched if the member had
-//! already turned it on in Settings. A budget already on for the wallet is never granted twice.
+//! faucet is put back: off if this call turned it on, untouched if the member had already turned
+//! it on in Settings for this wallet. A budget already on for the wallet is never granted twice.
+//! A budget left for a different (older) wallet is replaced by the grant and, if the envelope then
+//! fails, ends off rather than restored: the faucet refuses it anyway (`Gate::WalletChanged`).
 //!
 //! Status: implemented and unit-tested; the HIC-2 setup and envelope IPC (L2-WP05 wiring) call
 //! these instead of `EnvelopeStore::grant` / `revoke` when they land. The faucet ADR's open
