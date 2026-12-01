@@ -476,7 +476,16 @@ fn the_recipient_is_the_listed_operator() {
         "{:#?}",
         p.words
     );
-    assert!(!p.words.join(" ").contains("Citrate"), "{:#?}", p.words);
+    assert!(
+        !p.words.contains(&recipients_sentence("Citrate")),
+        "{:#?}",
+        p.words
+    );
+    assert!(
+        p.words.contains(&retention_sentence("Orchard Lab")),
+        "{:#?}",
+        p.words
+    );
     assert_eq!(p.round.operator, "Orchard Lab");
     let mut r = Fake::default();
     let e =
