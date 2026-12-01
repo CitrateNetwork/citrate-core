@@ -484,9 +484,8 @@ fn the_recipient_is_the_listed_operator() {
     assert!(e.contains("changed"), "{e}");
 }
 
-/// SEC6-03 part 2 / SEC6-05: the card says how long the coordinator keeps the update (sealed at
-/// rest, deleted 30 days after the round closes: compute-pool delta_vault, RETENTION_SECS), named
-/// for the listed operator, right after who can download the result.
+/// SEC6-03 part 2 / SEC6-05: the card places the verified Citrate code's hourly
+/// retention sweep after publication, and never assigns that policy to another operator.
 #[test]
 fn card_names_the_coordinators_retention_after_publication() {
     let p = build_plan(&catalogue(), &choice(R1), NOW).expect("plan");

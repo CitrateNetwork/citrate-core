@@ -49,11 +49,15 @@ pub fn recipients_sentence(operator: &str) -> String {
 /// group wording changes with it.
 pub const PUBLISHED_SENTENCE: &str =
     "When the round is accepted, its merged result is published and anyone can download it.";
-/// SEC6-03 / SEC6-05: how long the coordinator keeps the update. The compute-pool coordinator
-/// seals every delta at rest and deletes it 30 days after its round closes (`delta_vault.rs`,
-/// `RETENTION_SECS`, citrate-compute-pool #69), named for the listed operator who runs it.
+/// SEC6-03 / SEC6-05: Citrate's code seals updates and sweeps hourly while running once
+/// 30 days have passed since round close (`delta_vault.rs`, `RETENTION_SECS`, compute-pool #69).
+/// Other operators control their own retention; do not attribute Citrate's policy to them.
 pub fn retention_sentence(operator: &str) -> String {
-    format!("{operator}'s coordinator keeps your update sealed and deletes it 30 days after the round closes.")
+    if operator == "Citrate" {
+        "Citrate's coordinator is configured to keep your update sealed and, while running, check hourly for deletion once 30 days have passed since the round closed.".into()
+    } else {
+        format!("{operator} is responsible for its coordinator's storage and deletion of your update. Citrate has not verified this operator's retention period; ask {operator} before joining.")
+    }
 }
 /// SEC6-03 (last item): the join file binds the member's wallet to this computer's training key
 /// (L8-WP05/WP11d), and the operator who builds the roster sees both.
