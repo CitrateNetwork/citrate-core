@@ -86,8 +86,14 @@ jobs:
               ta="$(ls -d /work/tmp/repro-a.*/cb/*/target)"; tb="$(ls -d /work/tmp/repro-second-root.*/cb/*/target)"
               for r in a b; do
                 t="$ta"; [ "$r" = b ] && t="$tb"
+                # A reproducible build on the host triple runs without --target (build-component.sh,
+                # #1390), so the binary is target/release/citrate; a --target build would put it
+                # under the triple. Record whichever exists; if neither does, stop (exit 2).
+                n="$t/release/citrate"
+                [ -f "$n" ] || n="$t/x86_64-unknown-linux-gnu/release/citrate"
+                [ -f "$n" ] || { echo "no citrate binary under $t" >&2; exit 2; }
                 node scripts/ci/lq/repro-container.mjs record --who "$HOST/$r" --target-dir "$t" \
-                  --node "$t/x86_64-unknown-linux-gnu/release/citrate" --out "/work/out/record-$HOST-$r.json"
+                  --node "$n" --out "/work/out/record-$HOST-$r.json"
               done
               node scripts/ci/lq/repro.mjs compare "$ta" "$tb" > /work/out/compare.txt || true
               chmod -R a+rX /work/out'
