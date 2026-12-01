@@ -15,7 +15,15 @@ fails CI when the reason for that ignore stops being true:
    prefers the legacy file when both exist), or a build file that names a
    nightly or beta toolchain (`+nightly`, `toolchain: nightly`,
    `channel = "nightly..."`, `RUSTUP_TOOLCHAIN=nightly`, `rustup default |
-   override set | run | toolchain install nightly`);
+   override set | run | toolchain install nightly`), or stores a nightly or
+   beta name in a variable. A toolchain chosen through a variable (`cargo
+   "+$X"`, `rustup toolchain install "$X"`, `RUSTUP_TOOLCHAIN="$X"`, a
+   `toolchain:` input from `${{ env.X }}` or `${{ matrix.X }}`) is resolved
+   from every definition of X in the same file and each value must be an
+   exact stable 1.N.M; a value from a command, a loop, `read`, a default
+   expansion, `${{ inputs | vars | secrets }}` or nowhere is refused. The
+   release build script's two reads of release/components.json resolve to
+   the manifest's toolchain.rust and component build.toolchain values;
 3. flags: a build file that sets `curve25519_dalek_backend` to simd, avx512
    or unstable_avx512, names `avx512ifma` or `avx512vl`, sets
    `target-cpu=native`, sets RUSTC_BOOTSTRAP, forces `--cfg nightly`, or
@@ -62,8 +70,26 @@ scripts/build-component.sh drops a caller's RUSTFLAGS (target-cpu=native
 among them) from reproducible sidecar builds, and build-component.test.mjs
 asserts it; that test is outside the scan and agrees with rule 3.
 
+One exemption (lead decision 2026-11-30, core #1349): cargo-fuzz needs a
+nightly compiler, so .github/workflows/acp-fuzz.yml may use a date-pinned
+nightly set through a variable. It holds only while
+crates/citrate-acp-host/fuzz/Cargo.lock (that crate's own build graph) is
+tracked and has no curve25519-dalek row, which is checked whenever the
+workflow exists, so the lock gaining one always fails; only while each job's
+last toolchain: input (the one the toolchain action leaves as the default)
+is an exact stable, so a cargo call the scan cannot see builds on stable;
+and only while every cargo call in the file names its toolchain, every cd or working-directory is
+the fuzz crate, nothing points cargo at another manifest or config, each
+nightly call follows the cd in its run block, and nothing else can start a
+build on the nightly (no RUSTUP_TOOLCHAIN, no local action, no repo script,
+shell or build tool, no env -C or -S, no command named by a variable or a
+substitution, no cargo-* binary run directly, in a run block), the file uses only
+actions/checkout, dtolnay/rust-toolchain and actions/upload-artifact, and its YAML keeps to block
+style with plain keys (a flow mapping, quoted key, anchor, alias, merge key or tag fails closed). Every other finding in the file
+stands, and no other file can use it.
+
 Deliberate obfuscation (a name split across string concatenation, a value
-built in shell variables) is out of scope for this text check. The second
+built by string operations) is out of scope for this text check. The second
 layer, scripts/probe-dalek-backend.py, builds the crate with the job's real
 toolchain, config and environment and fails if the IFMA backend is in it.
 
@@ -72,6 +98,7 @@ Usage: check-dalek-avx512.py [--lock Cargo.lock] [--root .] [--self-test]
 import argparse
 import json
 import re
+import shlex
 import subprocess
 import sys
 import tomllib
@@ -111,6 +138,307 @@ NUMBERED = re.compile(r"^1\.\d+\.\d+$")
 WORKFLOW_TOOLCHAIN = re.compile(r"""^\s*(?:toolchain|RUSTUP_TOOLCHAIN)\s*:\s*["']?([^"'\s#]+)""")
 TOOLCHAIN_CHANNEL = re.compile(r"""^\s*channel\s*=\s*["']([^"']+)["']""")
 MUST_SEE = ("Cargo.lock", ".github/workflows/ci.yml")
+
+# The one nightly exemption (lead decision 2026-11-30, core #1349): cargo-fuzz needs a nightly
+# compiler. It covers this workflow file only, only date-pinned nightly cargo calls that run inside
+# the fuzz crate, and only while that crate's own Cargo.lock (its build graph) has no
+# curve25519-dalek at all. Any other finding in the file is never waived.
+EXEMPT_WORKFLOW = ".github/workflows/acp-fuzz.yml"
+EXEMPT_CRATE = "crates/citrate-acp-host/fuzz"
+EXEMPT_LOCK = EXEMPT_CRATE + "/Cargo.lock"
+PINNED_NIGHTLY = re.compile(r"^nightly-\d{4}-\d{2}-\d{2}$")
+# The only actions the exempt workflow may use (review R2): another toolchain action could set the
+# job's default toolchain through an input the guard does not read.
+EXEMPT_ACTIONS = ("actions/checkout", "dtolnay/rust-toolchain", "actions/upload-artifact")
+
+# Reads of the release manifest's toolchain (a component's build.toolchain, else toolchain.rust) by
+# the release build script. Exactly these assignments, in exactly this file, resolve to the
+# manifest's values, and check_text requires every one of those to be an exact stable 1.N.M.
+MANIFEST = "release/components.json"
+MANIFEST_READS = {
+    "scripts/build-component.sh": ('$(field_or_empty build.toolchain)', '$("${PINS[@]}" field - toolchain.rust)'),
+}
+MANIFEST_VALUE = "@" + MANIFEST
+
+# Toolchains chosen through a variable: the reference is resolved from the definitions in the same
+# file (every one of them; a value from elsewhere, a command, a loop, `read` or a default expansion
+# cannot be resolved and is refused).
+EXPR_REF = re.compile(r"^\$\{\{\s*(?:env|matrix)\.([A-Za-z_][\w-]*)\s*\}\}$")
+SHELL_REF = re.compile(r"^\$(?:([A-Za-z_]\w*)|\{([A-Za-z_]\w*)\})$")
+EXPR = re.compile(r"\$\{\{.*?\}\}")
+# Review R2 (#1349 @1cbf926c): outside run blocks the exempt workflow is an ALLOWLIST of YAML line
+# shapes the line reader sees completely: `key:`, `key: value`, `- key: value` and `- value`, with a
+# plain key and a value that starts on that line as a quoted string, a plain scalar (no YAML indicator
+# first: no block scalar, anchor, alias, tag, flow mapping, complex key) or a one-line flow sequence
+# of plain items. Expressions are replaced by `x` first. Anything else fails closed.
+_PLAIN_KEY = r"[A-Za-z_][A-Za-z0-9_-]*"
+_VALUE = (r"""(?:"[^"\\]*"|'[^']*'|\[[^\[\]{}&*!|>]*\]|[^\s"'|>&*!{}\[\]?:#@`%,-][^{}]*?)""")
+_KEY_LINE = re.compile(rf"^\s*(?:-\s+)?{_PLAIN_KEY}\s*:(?:\s+{_VALUE})?\s*$")
+_ITEM_LINE = re.compile(rf"^\s*-\s+{_VALUE}\s*$")
+
+
+class _YamlLine:
+    """match(line): the line is one of the allowed shapes (see above)."""
+
+    @staticmethod
+    def match(line: str) -> bool:
+        return bool(_KEY_LINE.match(line) or _ITEM_LINE.match(line))
+
+
+YAML_LINE = _YamlLine()
+# In the exempt workflow nothing else may start a build: these programs (and any path to a script)
+# could run cargo on the nightly default without the checked `cargo +<toolchain>` form.
+OTHER_PROGRAMS = ("bash", "sh", "zsh", "dash", "ksh", "fish", "pwsh", "make", "gmake", "just", "cmake", "ninja",
+                  "npm", "npx", "pnpm", "yarn", "bun", "node", "deno", "python", "python3", "perl", "ruby",
+                  "xargs", "eval", "exec", "source", ".", "sudo", "docker", "podman", "cross", "rustup")
+RUSTUP_VALUE_OPTS = ("--profile", "-c", "--component", "-t", "--target", "--path")
+SHELL_SEPS = (";", "&&", "||", "|", "&", "then", "do")
+TOOLCHAIN_INPUT = re.compile(r"""^\s*(?:-\s+)?toolchain\s*:\s*(.*?)\s*$""")
+RUSTUP_TOOLCHAIN_SHELL = re.compile(r"""(?:^|[\s;&|("'])RUSTUP_TOOLCHAIN=("[^"]*"|'[^']*'|[^\s;&|)]*)""")
+# A nightly or beta name parked in a variable (it may be used from another file).
+STORED_NIGHTLY = re.compile(
+    r"""(?:^|[\s;&|("'])(?:export\s+)?["']?[A-Za-z_][\w-]*["']?\s*[:=]\s*"""
+    r"""(?:\[(?:\s*["']?[A-Za-z0-9][\w.-]*["']?\s*,)*\s*)?["']?((?:[0-9.]+-)?(?:nightly|beta)(?:-[\w.-]*)?)(?=["'\s,\]]|$)""")
+
+
+def logical_lines(text: str) -> list[tuple[int, str]]:
+    """(first line number, line) with `#` comments dropped and backslash continuations joined."""
+    out, buf, start = [], "", 0
+    for n, line in enumerate(uncommented(text).splitlines(), 1):
+        if not buf:
+            start = n
+        if line.endswith("\\"):
+            buf += line[:-1] + " "
+            continue
+        out.append((start, buf + line))
+        buf = ""
+    if buf:
+        out.append((start, buf))
+    return out
+
+
+def tokens(line: str) -> tuple[list[str], dict[str, str]]:
+    """Shell-like words of one line; each ${{ }} expression becomes one $__EXPRn__ word."""
+    exprs: dict[str, str] = {}
+
+    def keep(m: re.Match) -> str:
+        key = f"$__EXPR{len(exprs)}__"
+        exprs[key] = m.group(0)
+        return key
+
+    line = EXPR.sub(keep, line)
+    try:
+        lexer = shlex.shlex(line, posix=True, punctuation_chars=";&|()")
+        lexer.whitespace_split = True
+        words = list(lexer)
+    except ValueError:
+        words = [w.strip("\"'") for w in line.split()]
+    return words, exprs
+
+
+# Shell words after which the next word is a command.
+COMMAND_STARTS = (";", "&&", "||", "|", "&", "(", ")", "!", "{", "}", "if", "then", "else", "elif", "do",
+                  "while", "until", "time", "nohup", "command", "nice")
+ENV_VALUE_OPTS = ("-u", "--unset")
+
+
+def commands(words: list[str]) -> list[tuple[str, str]]:
+    """(word, problem) for each command word the exempt workflow cannot check: one named by a
+    variable or a substitution, a cargo-* binary run directly, or env changing the directory or
+    splitting a string into a command."""
+    out = []
+    at_command = True
+    i = 0
+    while i < len(words):
+        w = words[i]
+        if w in COMMAND_STARTS:
+            at_command = True
+        elif at_command and re.match(r"^[A-Za-z_]\w*=", w):
+            pass  # an assignment before the command
+        elif at_command and w.rsplit("/", 1)[-1] == "env":
+            while i + 1 < len(words) and (words[i + 1].startswith("-") or re.match(r"^[A-Za-z_]\w*=", words[i + 1])):
+                i += 1
+                opt = words[i]
+                if opt in ("-C",) or opt.startswith(("--chdir", "-C")):
+                    out.append((opt, "env -C changes the directory"))
+                elif opt in ("-S",) or opt.startswith(("--split-string", "-S")):
+                    out.append((opt, "env -S runs a command the guard cannot read"))
+                elif opt in ENV_VALUE_OPTS:
+                    i += 1
+        elif at_command:
+            at_command = False
+            if "$" in w or "`" in w:
+                out.append((w, "a command named by a variable or a substitution"))
+            elif w.rsplit("/", 1)[-1].startswith("cargo-"):
+                out.append((w, "a cargo-* binary run directly picks the job's default toolchain"))
+        i += 1
+    return out
+
+
+def last_toolchains(text: str) -> list[tuple[str, int, str]]:
+    """(job, line, toolchain) of the last `toolchain:` input in each job of a workflow."""
+    lines = uncommented(text).splitlines()
+    jobs_at = next((i for i, l in enumerate(lines) if re.match(r"^jobs\s*:\s*$", l)), None)
+    out: dict[str, tuple[int, str]] = {}
+    job, indent = "(workflow)", None
+    for i, line in enumerate(lines):
+        if jobs_at is not None and i > jobs_at and line.strip():
+            col = len(line) - len(line.lstrip())
+            if indent is None:
+                indent = col
+            head = re.match(r"^\s*([A-Za-z_][\w-]*)\s*:\s*$", line)
+            if col == indent and head:
+                job = head.group(1)
+        m = TOOLCHAIN_INPUT.match(line)
+        if m:
+            out[job] = (i + 1, m.group(1).strip("\"'"))
+    return [(j, n, v) for j, (n, v) in out.items()]
+
+
+def definitions(name: str, text: str, reads: tuple[str, ...] = ()) -> list[str] | None:
+    """Every value the file assigns to `name` (YAML key or shell assignment), or None when one of
+    its assignments cannot be read (a block mapping, a command, read, a loop) or there is none."""
+    lines = uncommented(text).splitlines()
+    yaml_def = re.compile(r"""^(\s*)(?:-\s+)?["']?""" + re.escape(name) + r"""["']?\s*:(?:\s+(.*?))?\s*$""")
+    shell_def = re.compile(r"""(?:^|[\s;&|("'`])(?:export\s+|local\s+|readonly\s+|declare\s+(?:-\w+\s+)*)?"""
+                           + re.escape(name) + r"""=("[^"]*"|'[^']*'|[^\s;&|)]*)""")
+    unknown = re.compile(r"""\bread\b[^\n;|&]*\b""" + re.escape(name) + r"""\b|\bfor\s+""" + re.escape(name)
+                         + r"""\s+in\b|\b(?:getopts|printf\s+-v|declare\s+-n|mapfile|readarray)\b[^\n;|&]*\b"""
+                         + re.escape(name) + r"""\b""")
+    values: list[str] = []
+    for i, line in enumerate(lines):
+        if unknown.search(line):
+            return None
+        for expr in reads:
+            read = re.compile(r"""(?:^|[\s;&|(])""" + re.escape(name) + '="' + re.escape(expr) + '"')
+            if read.search(line):
+                values.append(MANIFEST_VALUE)
+                line = read.sub(" ", line)
+        m = yaml_def.match(line)
+        if m:
+            indent, value = len(m.group(1)), (m.group(2) or "")
+            if not value:
+                items = []
+                for nxt in lines[i + 1:]:
+                    if not nxt.strip():
+                        continue
+                    if len(nxt) - len(nxt.lstrip()) <= indent:
+                        break
+                    item = re.match(r"^\s*-\s+(.*?)\s*$", nxt)
+                    if not item:
+                        return None  # a mapping, not a value
+                    items.append(item.group(1))
+                if not items:
+                    return None
+                values += [v.strip("\"'") for v in items]
+            elif value.startswith("["):
+                if not value.endswith("]"):
+                    return None
+                values += [v.strip().strip("\"'") for v in value[1:-1].split(",") if v.strip()]
+            elif value[0] in "|>{&*!":
+                return None
+            else:
+                values.append(value.strip("\"'"))
+        for m in shell_def.finditer(line):
+            values.append(m.group(1).strip("\"'"))
+    return values or None
+
+
+def resolve(ref: str, text: str, depth: int = 0, reads: tuple[str, ...] = (),
+            manifest: list[str] | None = None) -> list[str] | None:
+    """The values a toolchain reference can take in this file, or None when it cannot be resolved."""
+    m = EXPR_REF.match(ref) or SHELL_REF.match(ref)
+    if not m or depth > 5:
+        return None
+    values = definitions(next(g for g in m.groups() if g), text, reads)
+    if values is None:
+        return None
+    out: list[str] = []
+    for v in values:
+        if v == MANIFEST_VALUE:
+            if manifest is None:
+                return None
+            out += manifest
+        elif "$" in v or "`" in v:
+            sub = resolve(v, text, depth + 1, reads, manifest)
+            if sub is None:
+                return None
+            out += sub
+        else:
+            out.append(v)
+    return out
+
+
+def toolchain_refs(path: str, text: str) -> list[tuple[int, str]]:
+    """(line, reference) for every toolchain chosen through a variable: cargo/rustc/rustdoc +X,
+    rustup default|run|install|toolchain install|override set X, RUSTUP_TOOLCHAIN=X, and a
+    workflow's `toolchain:` input."""
+    refs: list[tuple[int, str]] = []
+    for n, line in logical_lines(text):
+        if path.startswith(".github/"):
+            m = TOOLCHAIN_INPUT.match(line)
+            if m and "$" in m.group(1):
+                refs.append((n, m.group(1).strip("\"'")))
+        for m in RUSTUP_TOOLCHAIN_SHELL.finditer(line):
+            if "$" in m.group(1):
+                refs.append((n, m.group(1).strip("\"'")))
+        words, exprs = tokens(line)
+        for i, w in enumerate(words):
+            base = w.rsplit("/", 1)[-1]
+            picked: list[str] = []
+            if (base in ("cargo", "rustc", "rustdoc") or "$" in w) and i + 1 < len(words) and words[i + 1].startswith("+"):
+                picked = [words[i + 1][1:]]
+            elif base == "rustup":
+                rest = words[i + 1:]
+                while rest and rest[0].startswith("-"):
+                    rest = rest[1:]
+                sub = rest[:2]
+                if sub[:1] in (["default"], ["run"], ["install"]):
+                    many, rest = sub[0] == "install", rest[1:]
+                elif sub in (["toolchain", "install"], ["override", "set"]):
+                    many, rest = sub[0] == "toolchain", rest[2:]
+                else:
+                    continue
+                skip = False
+                for x in rest:
+                    if x in SHELL_SEPS:
+                        break
+                    if skip:
+                        skip = False
+                        continue
+                    if x.startswith("-"):
+                        skip = x in RUSTUP_VALUE_OPTS
+                        continue
+                    picked.append(x)
+                    if not many:
+                        break
+            for p in picked:
+                if "$" in p:
+                    refs.append((n, _unexpr(p, exprs)))
+    return refs
+
+
+def _unexpr(word: str, exprs: dict[str, str]) -> str:
+    for key, expr in exprs.items():
+        word = word.replace(key, expr)
+    return word
+
+
+def toolchain_findings(path: str, text: str, manifest: list[str] | None = None) -> list[tuple[str, bool]]:
+    """(message, waivable) for each toolchain chosen through a variable that is not an exact stable
+    1.N.M. Waivable means every bad value is a date-pinned nightly (only the exemption uses it)."""
+    out = []
+    for n, ref in toolchain_refs(path, text):
+        values = resolve(ref, text, reads=MANIFEST_READS.get(path, ()), manifest=manifest)
+        if values is None:
+            out.append((f"{path}:{n}: Rust toolchain '{ref}' comes from a variable the guard cannot resolve "
+                        f"to an exact stable 1.N.M ({ADVISORY})", False))
+            continue
+        bad = sorted({v for v in values if not NUMBERED.match(v)})
+        if bad:
+            out.append((f"{path}:{n}: Rust toolchain '{ref}' resolves to {', '.join(repr(v) for v in bad)}, "
+                        f"not an exact stable 1.N.M ({ADVISORY})", all(PINNED_NIGHTLY.match(v) for v in bad)))
+    return out
 
 
 def vtuple(v: str) -> tuple[int, ...]:
@@ -171,16 +499,30 @@ def uncommented(text: str) -> str:
     return re.sub(r"(?m)(^|[ \t])#[^\n]*", r"\1", text)
 
 
-def check_text(path: str, text: str) -> list[str]:
-    """The refused build settings and unnumbered toolchains in one file."""
+def check_text(path: str, text: str, waive_nightly: bool = False, manifest: list[str] | None = None) -> list[str]:
+    """The refused build settings and unnumbered toolchains in one file. waive_nightly (only ever
+    True for EXEMPT_WORKFLOW once check_exemption passed) drops the date-pinned nightly findings
+    of toolchains set through variables; every other finding stays."""
     errors = []
     # Each line, and the whole file normalized (a setting split over lines or escapes).
     seen = set()
+    literal_toolchain = set()
     for n, line in enumerate(text.splitlines(), 1):
         for what, rx in REFUSED:
             if rx.search(normalized(line)):
                 seen.add(what)
+                if what == "a nightly or beta toolchain":
+                    literal_toolchain.add(n)
                 errors.append(f"{path}:{n}: {what} can compile the curve25519-dalek 4.x AVX-512 backend ({ADVISORY})")
+    if Path(path).name != "build.rs":  # build scripts refuse the bare word below
+        for n, line in enumerate(uncommented(text).splitlines(), 1):
+            m = STORED_NIGHTLY.search(normalized(line))
+            if m and n not in literal_toolchain and not (waive_nightly and PINNED_NIGHTLY.match(m.group(1))):
+                errors.append(f"{path}:{n}: a nightly or beta toolchain name stored in a variable ('{m.group(1)}') "
+                              f"can select the curve25519-dalek 4.x AVX-512 backend ({ADVISORY})")
+    for message, waivable in toolchain_findings(path, text, manifest):
+        if not (waive_nightly and waivable):
+            errors.append(message)
     flat = normalized(uncommented(text))
     for what, rx in REFUSED:
         if what not in seen and rx.search(flat):
@@ -192,7 +534,8 @@ def check_text(path: str, text: str) -> list[str]:
     for n, line in enumerate(text.splitlines(), 1):
         if path.startswith(".github/"):
             m = WORKFLOW_TOOLCHAIN.match(line)
-            if m and not NUMBERED.match(m.group(1)):
+            through_variable = TOOLCHAIN_INPUT.match(line) and "$" in m.group(1) if m else False
+            if m and not NUMBERED.match(m.group(1)) and not through_variable:  # variables: toolchain_findings
                 errors.append(f"{path}:{n}: Rust toolchain '{m.group(1)}' is not an exact stable 1.N.M ({ADVISORY})")
         if Path(path).name == "rust-toolchain.toml":
             m = TOOLCHAIN_CHANNEL.match(line)
@@ -208,13 +551,16 @@ def check_text(path: str, text: str) -> list[str]:
             value = m.group(1) if m else ""
         if not NUMBERED.match(value):
             errors.append(f"{path}: legacy rust-toolchain names '{value}', not an exact stable 1.N.M ({ADVISORY})")
-    if path == "release/components.json":
+    if path == MANIFEST:
         try:
             rust = json.loads(text).get("toolchain", {}).get("rust", "")
         except (ValueError, AttributeError):
             rust = ""
         if not NUMBERED.match(str(rust)):
             errors.append(f"{path}: toolchain.rust '{rust}' is not an exact stable 1.N.M ({ADVISORY})")
+        for cid, tc in component_toolchains(text):
+            if not NUMBERED.match(tc):
+                errors.append(f"{path}: {cid} build.toolchain '{tc}' is not an exact stable 1.N.M ({ADVISORY})")
     return errors
 
 
@@ -226,13 +572,142 @@ def tracked(root: Path) -> list[str] | None:
     return [f for f in r.stdout.decode().split("\0") if f]
 
 
+def component_toolchains(text: str) -> list[tuple[str, str]]:
+    """(component id, build.toolchain) for each manifest component that names one."""
+    try:
+        comps = json.loads(text).get("components", [])
+    except (ValueError, AttributeError):
+        return []
+    return [(str(c.get("id", "?")), str(c["build"]["toolchain"])) for c in comps if isinstance(c, dict)
+            and isinstance(c.get("build"), dict) and c["build"].get("toolchain") is not None]
+
+
+def manifest_toolchains(root: Path, files: list[str]) -> list[str] | None:
+    """Every toolchain the release manifest can hand the build script, or None if it cannot be read."""
+    if MANIFEST not in files:
+        return None
+    try:
+        text = (root / MANIFEST).read_bytes().decode("utf-8")
+        rust = json.loads(text)["toolchain"]["rust"]
+    except (OSError, UnicodeDecodeError, ValueError, KeyError, TypeError):
+        return None
+    return [str(rust)] + [tc for _, tc in component_toolchains(text)]
+
+
+def check_exemption(root: Path, files: list[str]) -> list[str]:
+    """Why the acp-fuzz nightly exemption does not hold (empty list = it holds). Checked whenever
+    the workflow is tracked, so the fuzz lock gaining curve25519-dalek always fails."""
+    if EXEMPT_WORKFLOW not in files:
+        return []
+    errors = []
+    why = f"the nightly exemption for {EXEMPT_WORKFLOW} ({ADVISORY})"
+    if EXEMPT_LOCK not in files:
+        errors.append(f"{EXEMPT_LOCK} is not tracked, so {why} cannot be checked")
+    else:
+        try:
+            lock = tomllib.loads((root / EXEMPT_LOCK).read_bytes().decode("utf-8"))
+        except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as e:
+            errors.append(f"{EXEMPT_LOCK} cannot be read ({type(e).__name__}), so {why} cannot be checked")
+        else:
+            dalek = sorted(str(p.get("version", "?")) for p in lock.get("package", []) if p.get("name") == "curve25519-dalek")
+            if dalek:
+                errors.append(f"{EXEMPT_LOCK} has curve25519-dalek {', '.join(dalek)}, so {why} no longer holds: "
+                              f"fuzz that crate on an exact stable 1.N.M or keep curve25519-dalek out of its build")
+    try:
+        text = (root / EXEMPT_WORKFLOW).read_bytes().decode("utf-8")
+    except (OSError, UnicodeDecodeError):
+        return errors + [f"{EXEMPT_WORKFLOW} cannot be read, so {why} cannot be checked"]
+    return errors + exemption_scope(text)
+
+
+def exemption_scope(text: str) -> list[str]:
+    """The exempt workflow's nightly cargo calls run inside EXEMPT_CRATE and nowhere else. Structural
+    first: each job's last toolchain: input (the toolchain action installed last is the default) is
+    an exact stable, so a cargo call the scan does not see builds on stable. Then the scan: every
+    cargo call names its toolchain, every cd or working-directory is the fuzz crate, nothing points
+    cargo at another manifest or config, a nightly cargo call comes after `cd EXEMPT_CRATE` in its
+    own run block, and no command in a run block is named by a variable or substitution, is a
+    cargo-* binary, or is env changing the directory."""
+    errors = []
+    where = f"({EXEMPT_WORKFLOW} nightly exemption, {ADVISORY})"
+    for job, n, tc in last_toolchains(text):
+        values = resolve(tc, text) if "$" in tc else [tc]
+        if values is None or not values or any(not NUMBERED.match(v) for v in values):
+            errors.append(f"{EXEMPT_WORKFLOW}:{n}: the last toolchain: input in job {job} is '{tc}', not an exact "
+                          f"stable 1.N.M, so the job's default toolchain is not stable {where}")
+    in_crate, run_col = False, None
+    for n, line in logical_lines(text):
+        run = re.match(r"^(\s*(?:-\s+)?)run\s*:", line)
+        shell = None
+        if run:
+            in_crate, run_col = False, len(run.group(1))
+            shell = line[run.end():]
+        elif run_col is not None and line.strip() and len(line) - len(line.lstrip()) <= run_col:
+            run_col = None  # the next key or step: the run block ended
+        elif run_col is not None:
+            shell = line
+        if shell is not None:
+            for w, problem in commands(tokens(shell)[0]):
+                errors.append(f"{EXEMPT_WORKFLOW}:{n}: '{w}': {problem} {where}")
+        wd = re.match(r"^\s*(?:-\s+)?working-directory\s*:\s*[\"']?([^\"'\s]*)", line)
+        if wd and wd.group(1).rstrip("/") != EXEMPT_CRATE:
+            errors.append(f"{EXEMPT_WORKFLOW}:{n}: working-directory '{wd.group(1)}' is not {EXEMPT_CRATE} {where}")
+        if shell is None:
+            # The YAML layer is read line by line, so the exempt file keeps to the subset that
+            # reading sees completely: block style and plain keys. A flow mapping, a quoted key, an
+            # anchor, alias, merge key or tag outside a run block fails closed (review R2).
+            yaml_part = EXPR.sub("x", line)
+            if yaml_part.strip() and not YAML_LINE.match(yaml_part):
+                errors.append(f"{EXEMPT_WORKFLOW}:{n}: only block style with plain keys may be used here: each "
+                              f"line `key:`, `key: value`, `- key: value` or `- value`, with a plain key and the "
+                              f"value on that line (no flow mapping, quoted or complex key, anchor, alias, merge "
+                              f"key, tag, block scalar or continuation line) {where}")
+        if re.match(r"""^\s*(?:-\s+)?uses\s*:\s*["']?\.""", line):
+            errors.append(f"{EXEMPT_WORKFLOW}:{n}: a local action can build outside the checked cargo calls {where}")
+        else:
+            act = re.match(r"""^\s*(?:-\s+)?uses\s*:\s*["']?([^@"'\s]+)""", line)
+            if act and act.group(1) not in EXEMPT_ACTIONS:
+                errors.append(f"{EXEMPT_WORKFLOW}:{n}: action '{act.group(1)}': only {', '.join(EXEMPT_ACTIONS)} "
+                              f"may run here (another could set the job's default toolchain) {where}")
+        if "RUSTUP_TOOLCHAIN" in line:
+            errors.append(f"{EXEMPT_WORKFLOW}:{n}: RUSTUP_TOOLCHAIN is not allowed here; name the toolchain on each cargo call {where}")
+        words, exprs = tokens(line)
+        for i, w in enumerate(words):
+            if run_col is not None and (w.rsplit("/", 1)[-1] in OTHER_PROGRAMS or w.startswith(("./", "../", "scripts/", ".github/"))):
+                errors.append(f"{EXEMPT_WORKFLOW}:{n}: '{w}' runs another program, which could build on the nightly default {where}")
+            if w in ("cd", "pushd"):
+                target = words[i + 1].rstrip("/") if i + 1 < len(words) else ""
+                if target == EXEMPT_CRATE:
+                    in_crate = True
+                else:
+                    in_crate = False
+                    errors.append(f"{EXEMPT_WORKFLOW}:{n}: cd '{target}': the only directory allowed is {EXEMPT_CRATE} {where}")
+            if w.startswith(("--manifest-path", "--config", "-Z")):
+                errors.append(f"{EXEMPT_WORKFLOW}:{n}: '{w}' can point cargo outside {EXEMPT_CRATE} {where}")
+            if w.rsplit("/", 1)[-1] != "cargo":
+                continue
+            nxt = words[i + 1] if i + 1 < len(words) else ""
+            if not nxt.startswith("+"):
+                errors.append(f"{EXEMPT_WORKFLOW}:{n}: a cargo call that names no toolchain (+1.N.M) {where}")
+                continue
+            if i + 2 < len(words) and words[i + 2] == "-C":
+                errors.append(f"{EXEMPT_WORKFLOW}:{n}: 'cargo -C' can point cargo outside {EXEMPT_CRATE} {where}")
+            choice = _unexpr(nxt[1:], exprs)
+            values = resolve(choice, text) if "$" in choice else [choice]
+            if values is not None and any(not NUMBERED.match(v) for v in values) and not in_crate:
+                errors.append(f"{EXEMPT_WORKFLOW}:{n}: a nightly cargo call outside {EXEMPT_CRATE} {where}")
+    return errors
+
+
 def check_tree(root: Path, files: list[str] | None) -> list[str]:
     if files is None:
         return [f"git ls-files failed in {root}: the build files cannot be checked ({ADVISORY})"]
     missing = [f for f in MUST_SEE if f not in files]
     if missing:
         return [f"git ls-files in {root} does not list {', '.join(missing)}: the list is blind ({ADVISORY})"]
-    errors = []
+    errors = check_exemption(root, files)
+    exempt = EXEMPT_WORKFLOW in files and not errors
+    manifest = manifest_toolchains(root, files)
     for path in sorted(f for f in files if scanned(f)):
         try:
             text = (root / path).read_bytes().decode("utf-8")
@@ -241,7 +716,7 @@ def check_tree(root: Path, files: list[str] | None) -> list[str]:
         except UnicodeDecodeError:
             errors.append(f"{path}: not UTF-8, so it cannot be checked ({ADVISORY})")
             continue
-        errors += check_text(path, text)
+        errors += check_text(path, text, waive_nightly=exempt and path == EXEMPT_WORKFLOW, manifest=manifest)
     return errors
 
 
@@ -334,6 +809,37 @@ def self_test() -> None:
         ("build.rs emits cfg nightly", "crate/build.rs", 'fn main() { println!("cargo:rustc-cfg=nightly"); }\n', 2),
         ("build.rs names nightly", "crate/build.rs", 'fn main() { let c = "night"; println!("cargo:rustc-cfg={}ly", c); let _ = "nightly"; }\n', 1),
         ("build.rs without it", "crate/build.rs", 'fn main() { println!("cargo:rerun-if-changed=build.rs"); }\n', 0),
+        # v: a toolchain chosen through a variable is resolved within the file, or refused.
+        ("v: cargo +$X resolved to a stable pin", "scripts/b.sh", 'TC=1.99.1\ncargo "+$TC" build\n', 0),
+        ("v: cargo +$X resolved to a nightly", "scripts/b.sh", 'TC=nightly-2026-11-01\ncargo "+$TC" build\n', 2),
+        ("v: cargo +$X never defined", "scripts/b.sh", 'cargo "+$TC" build\n', 1),
+        ("v: cargo +${X} from workflow env", wf, 'env:\n  TC: "1.99.1"\njobs:\n  a:\n    steps:\n      - run: cargo +${TC} build\n', 0),
+        ("v: cargo +${{ env.X }} nightly", wf, "env:\n  TC: nightly-2026-11-01\njobs:\n  a:\n    steps:\n      - run: cargo +${{ env.TC }} build\n", 2),
+        ("v: rustc +$X", "scripts/b.sh", 'rustc +"$TC" --version\n', 1),
+        ("v: toolchain input from env, pinned", wf, 'env:\n  TC: "1.99.1"\njobs:\n  a:\n    steps:\n      - uses: x/y@z\n        with:\n          toolchain: ${{ env.TC }}\n', 0),
+        ("v: toolchain input from env, nightly", wf, "env:\n  TC: nightly-2026-11-01\njobs:\n  a:\n    steps:\n      - uses: x/y@z\n        with:\n          toolchain: ${{ env.TC }}\n", 2),
+        ("v: toolchain input from a matrix with a nightly", wf, '    strategy:\n      matrix:\n        rust: ["1.99.1", nightly]\n    steps:\n      - uses: x/y@z\n        with:\n          toolchain: ${{ matrix.rust }}\n', 2),
+        ("v: toolchain input from a block-list matrix with a nightly", wf, '    strategy:\n      matrix:\n        rust:\n          - "1.99.1"\n          - nightly\n    steps:\n      - uses: x/y@z\n        with:\n          toolchain: ${{ matrix.rust }}\n', 1),
+        ("v: toolchain input from a pinned matrix", wf, '    strategy:\n      matrix:\n        rust: ["1.98.1", "1.99.1"]\n    steps:\n      - uses: x/y@z\n        with:\n          toolchain: ${{ matrix.rust }}\n', 0),
+        ("v: toolchain input from action inputs", ".github/actions/setup/action.yml", "      with:\n        toolchain: ${{ inputs.toolchain }}\n", 1),
+        ("v: toolchain input from vars", wf, "          toolchain: ${{ vars.RUST }}\n", 1),
+        ("v: rustup toolchain install from a variable", "scripts/b.sh", 'rustup toolchain install --profile minimal "$X"\n', 1),
+        ("v: rustup default from a variable, pinned", "scripts/b.sh", 'X=1.99.1\nrustup default "$X"\n', 0),
+        ("v: rustup override set from a variable", "Makefile", "\trustup override set $(TC)\n", 1),
+        ("v: rustup run from a command substitution", "scripts/b.sh", 'X=$(cat tc)\nrustup run "$X" cargo build\n', 1),
+        ("v: rustup run pinned, a later variable is not the toolchain", "scripts/b.sh", 'rustup run 1.99.1 cargo build --target "$T"\n', 0),
+        ("v: RUSTUP_TOOLCHAIN from a shell variable", "scripts/b.sh", 'export RUSTUP_TOOLCHAIN="$X"\n', 1),
+        ("v: a variable also set by read", "scripts/b.sh", 'X=1.99.1\nread -r X < f\ncargo +$X build\n', 1),
+        ("v: a loop variable", "scripts/b.sh", 'for X in 1.99.1 nightly; do cargo "+$X" build; done\n', 1),
+        ("v: chained variables", "scripts/b.sh", 'A=nightly\nB=$A\ncargo +"$B" build\n', 2),
+        ("v: a default expansion", "scripts/b.sh", 'cargo +"${X:-1.99.1}" build\n', 1),
+        ("v: a composite toolchain name", "scripts/b.sh", 'X=1.99\ncargo "+$X.1" build\n', 1),
+        ("v: over a line continuation", "scripts/b.sh", 'cargo \\\n  +"$X" build\n', 1),
+        ("v: a nightly name stored in a variable", "scripts/b.sh", "TC=nightly\n", 1),
+        ("v: a dated nightly stored in workflow env", wf, "env:\n  NIGHTLY: nightly-2026-11-28\n", 1),
+        ("v: a program from a variable with a toolchain from a variable", "scripts/b.sh", 'C=cargo\n"$C" "+$TC" build\n', 1),
+        ("v: a git refspec +$ref is not a toolchain", wf, '        run: git fetch origin "+$want:refs/lq/judged"\n', 0),
+        ("v: a branch name beta/x is not a toolchain", wf, "      ref: beta/k1a-gate0\n", 0),
     ]
     scan_cases = [
         (".github/workflows/ci.yml", True), ("scripts/build-component.sh", True),
@@ -376,10 +882,141 @@ def self_test() -> None:
         got = check_tree(root, list(MUST_SEE))
         if not any("not UTF-8" in e for e in got):
             bad.append(f"tree g: a Latin-1 workflow should fail as not UTF-8, got {got}")
+    # x: the one nightly exemption, .github/workflows/acp-fuzz.yml (cargo-fuzz needs nightly). It
+    # holds only while the fuzz crate's own Cargo.lock has no curve25519-dalek at all, and only for
+    # date-pinned nightly cargo calls that run inside that crate.
+    ex = ".github/workflows/acp-fuzz.yml"
+    fuzz_wf = (
+        'env:\n  NIGHTLY: nightly-2026-11-28\n  STABLE: "1.99.1"\n'
+        "jobs:\n  fuzz:\n    steps:\n"
+        "      - uses: dtolnay/rust-toolchain@x\n        with:\n          toolchain: ${{ env.NIGHTLY }}\n"
+        '      - uses: dtolnay/rust-toolchain@x\n        with:\n          toolchain: "1.99.1"\n'
+        '      - run: cargo "+$STABLE" install cargo-fuzz --version 0.12.0 --locked\n'
+        "      - run: |\n          cd crates/citrate-acp-host/fuzz\n"
+        '          cargo "+$NIGHTLY" fetch --locked\n          cargo "+$NIGHTLY" fuzz run "$TARGET"\n'
+    )
+    no_dalek = '[[package]]\nname = "libfuzzer-sys"\nversion = "0.4.10"\n'
+    with_dalek = no_dalek + '\n[[package]]\nname = "curve25519-dalek"\nversion = "4.1.3"\n'
+    exemption_cases = [
+        ("x1 the exempt workflow, fuzz lock without dalek", ex, fuzz_wf, no_dalek, None),
+        ("x2 the fuzz lock gains curve25519-dalek", ex, fuzz_wf, with_dalek, "curve25519-dalek"),
+        ("x3 the same workflow under another name", ".github/workflows/other-fuzz.yml", fuzz_wf, no_dalek, "nightly"),
+        ("x4 the fuzz lock is missing", ex, fuzz_wf, False, "Cargo.lock"),
+        ("x5 a cargo call that names no toolchain", ex, fuzz_wf + "      - run: cargo build\n", no_dalek, "names no toolchain"),
+        ("x6 a nightly cargo call outside the fuzz crate", ex, fuzz_wf + '      - run: cargo "+$NIGHTLY" build\n', no_dalek, "outside"),
+        ("x7 an undated nightly", ex, fuzz_wf.replace("nightly-2026-11-28", "nightly"), no_dalek, "nightly"),
+        ("x8 RUSTC_BOOTSTRAP is never waived", ex, fuzz_wf + '          RUSTC_BOOTSTRAP=1 cargo "+$NIGHTLY" build\n', no_dalek, "RUSTC_BOOTSTRAP"),
+        ("x9 a manifest outside the crate", ex, fuzz_wf + '          cargo "+$NIGHTLY" build --manifest-path ../../Cargo.toml\n', no_dalek, "manifest-path"),
+        ("x10 a cd out of the crate", ex, fuzz_wf + '          cd ../../../src-tauri\n          cargo "+$NIGHTLY" build\n', no_dalek, "cd"),
+        ("x11 an unresolved toolchain is never waived", ex, fuzz_wf + '          cargo "+$OTHER" build\n', no_dalek, "cannot resolve"),
+        ("x12 a toolchain from a dispatch input", ex, fuzz_wf + "      - uses: x/y@z\n        with:\n          toolchain: ${{ inputs.tc }}\n", no_dalek, "cannot resolve"),
+        # The toolchain action leaves the nightly as the default: nothing in the file may start a
+        # build that does not go through a cargo call checked above.
+        ("x13 RUSTUP_TOOLCHAIN set to the nightly", ex, fuzz_wf + '      - run: echo "RUSTUP_TOOLCHAIN=$NIGHTLY" >> "$GITHUB_ENV"\n', no_dalek, "RUSTUP_TOOLCHAIN"),
+        ("x14 a repo script", ex, fuzz_wf + "      - run: ./scripts/build.sh\n", no_dalek, "another program"),
+        ("x15 a shell running a script", ex, fuzz_wf + "      - run: bash scripts/build.sh\n", no_dalek, "another program"),
+        ("x16 make", ex, fuzz_wf + "          make build\n", no_dalek, "another program"),
+        ("x17 a local action", ex, fuzz_wf + "      - uses: ./.github/actions/setup\n", no_dalek, "local action"),
+        # Review R2 (#1349 @b188fd97): word matching cannot see every cargo call in shell, so the
+        # job's default toolchain must be the stable (the toolchain action installed last wins).
+        ("x18 the nightly installed last is the default", ex,
+         fuzz_wf.replace('toolchain: ${{ env.NIGHTLY }}', 'toolchain: "@S@"').replace('toolchain: "1.99.1"', "toolchain: ${{ env.NIGHTLY }}").replace("@S@", "1.99.1"),
+         no_dalek, "last toolchain"),
+        ("x19 a second job with only the nightly", ex,
+         fuzz_wf + "  other:\n    steps:\n      - uses: dtolnay/rust-toolchain@x\n        with:\n          toolchain: ${{ env.NIGHTLY }}\n",
+         no_dalek, "last toolchain"),
+        ("x20 env -C out of the crate", ex, fuzz_wf + '          X=cargo; env -C "$GITHUB_WORKSPACE" "$X" build --workspace\n', no_dalek, "directory"),
+        ("x21 a command from a substitution", ex, fuzz_wf + '          env $(echo cargo) build --workspace\n', no_dalek, "named by"),
+        ("x22 a command name split over a variable", ex, fuzz_wf + "          C=car; ${C}go build\n", no_dalek, "named by"),
+        ("x23 a quoted command substitution", ex, fuzz_wf + '          "$(command -v cargo)" build\n', no_dalek, "named by"),
+        ("x24 cargo-fuzz run directly", ex, fuzz_wf + "          cargo-fuzz build -O\n", no_dalek, "cargo-fuzz"),
+        ("x25 env -S", ex, fuzz_wf + "          env -S 'cargo build'\n", no_dalek, "env -S"),
+        # Review R2 (#1349 @128e40cd): a toolchain action whose input is not named toolchain: (it
+        # would set the nightly as the default after the stable step). Only the three actions the
+        # workflow needs are allowed.
+        ("x26 another toolchain action", ex,
+         fuzz_wf.replace('      - run: cargo "+$STABLE"', "      - uses: actions-rust-lang/setup-rust-toolchain@0000000000000000000000000000000000000000\n        with:\n          rust-toolchain: ${{ env.NIGHTLY }}\n" + '      - run: cargo "+$STABLE"', 1),
+         no_dalek, "only actions/checkout"),
+        # Review R2 (#1349 @54701711): YAML shapes the line reader would not see. The exempt file
+        # keeps to block style with plain keys; anything else fails closed.
+        ("x27 a flow-style step", ex,
+         fuzz_wf.replace('      - run: cargo "+$STABLE"', '      - { uses: actions-rust-lang/setup-rust-toolchain@0, with: { rust-toolchain: "${{ env.NIGHTLY }}" } }\n      - run: cargo "+$STABLE"', 1),
+         no_dalek, "block style"),
+        ("x28 a quoted key", ex,
+         fuzz_wf.replace('      - run: cargo "+$STABLE"', '      - name: x\n        "uses": actions-rust-lang/setup-rust-toolchain@0\n        with:\n          rust-toolchain: ${{ env.NIGHTLY }}\n      - run: cargo "+$STABLE"', 1),
+         no_dalek, "block style"),
+        ("x29 an allowed action with a flow-style with:", ex,
+         fuzz_wf.replace('      - run: cargo "+$STABLE"', '      - uses: dtolnay/rust-toolchain@x\n        with: { toolchain: "${{ env.NIGHTLY }}" }\n      - run: cargo "+$STABLE"', 1),
+         no_dalek, "block style"),
+        ("x30 an anchor and an alias", ex,
+         fuzz_wf.replace("          toolchain: ${{ env.NIGHTLY }}\n", "          toolchain: &tc ${{ env.NIGHTLY }}\n", 1) + "  other:\n    steps:\n      - uses: dtolnay/rust-toolchain@x\n        with:\n          toolchain: *tc\n",
+         no_dalek, "block style"),
+        # Review R2 (#1349 @1cbf926c): two more block-style shapes; the YAML outside run blocks is
+        # now an allowlist (key:, key: value, - key: value, - value; plain keys, value on the line).
+        ("x31 a uses: value on the next line", ex,
+         fuzz_wf.replace('      - run: cargo "+$STABLE"', '      - uses:\n          actions-rust-lang/setup-rust-toolchain@0\n        with:\n          rust-toolchain: ${{ env.NIGHTLY }}\n      - run: cargo "+$STABLE"', 1),
+         no_dalek, "block style"),
+        ("x32 an explicit complex key", ex,
+         fuzz_wf.replace('      - run: cargo "+$STABLE"', '      - ? uses\n        : actions-rust-lang/setup-rust-toolchain@0\n        with:\n          rust-toolchain: ${{ env.NIGHTLY }}\n      - run: cargo "+$STABLE"', 1),
+         no_dalek, "block style"),
+    ]
+    for name, path, text, lock_text, needle in exemption_cases:
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            files = list(MUST_SEE) + [path]
+            (root / ".github/workflows").mkdir(parents=True)
+            (root / "Cargo.lock").write_text("")
+            (root / ".github/workflows/ci.yml").write_text("name: ci\n")
+            (root / path).write_text(text)
+            if lock_text is not False:
+                (root / "crates/citrate-acp-host/fuzz").mkdir(parents=True)
+                (root / "crates/citrate-acp-host/fuzz/Cargo.lock").write_text(lock_text)
+                files.append("crates/citrate-acp-host/fuzz/Cargo.lock")
+            got = check_tree(root, files)
+            if needle is None and got:
+                bad.append(f"tree {name}: expected a pass, got {got}")
+            if needle is not None and not any(needle in e for e in got):
+                bad.append(f"tree {name}: expected a failure naming '{needle}', got {got}")
+    # m: the release build script takes its toolchain from release/components.json (a component's
+    # build.toolchain, else toolchain.rust). Those two reads resolve to the manifest's values, which
+    # must all be exact stable 1.N.M; anything else in the script is resolved as usual.
+    bc = "scripts/build-component.sh"
+    bc_text = (
+        'TOOLCHAIN="$(field_or_empty build.toolchain)"\n'
+        '[ -n "$TOOLCHAIN" ] && [ "$TOOLCHAIN" != "undefined" ] || TOOLCHAIN="$("${PINS[@]}" field - toolchain.rust)"\n'
+        '( cd "$SRC" && env RUSTUP_TOOLCHAIN="$TOOLCHAIN" cargo "${ARGS[@]}" )\n'
+    )
+    manifest = '{"toolchain": {"rust": "1.96.0"}, "components": [{"id": "a", "build": {}}, {"id": "b"}]}'
+    manifest_cases = [
+        ("m1 the release script with a pinned manifest", bc, bc_text, manifest, None),
+        ("m2 a component build.toolchain nightly", bc, bc_text,
+         '{"toolchain": {"rust": "1.96.0"}, "components": [{"id": "a", "build": {"toolchain": "nightly-2026-11-01"}}]}', "build.toolchain"),
+        ("m3 the same reads in another script", "scripts/other.sh", bc_text, manifest, "cannot resolve"),
+        ("m4 one more definition the guard cannot read", bc, bc_text + 'TOOLCHAIN="$X"\n', manifest, "cannot resolve"),
+        ("m5 the manifest is not tracked", bc, bc_text, False, "cannot resolve"),
+    ]
+    for name, path, text, manifest_text, needle in manifest_cases:
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            files = list(MUST_SEE) + [path]
+            (root / ".github/workflows").mkdir(parents=True)
+            (root / "scripts").mkdir(parents=True)
+            (root / "Cargo.lock").write_text("")
+            (root / ".github/workflows/ci.yml").write_text("name: ci\n")
+            (root / path).write_text(text)
+            if manifest_text is not False:
+                (root / "release").mkdir(parents=True)
+                (root / "release/components.json").write_text(manifest_text)
+                files.append("release/components.json")
+            got = check_tree(root, files)
+            if needle is None and got:
+                bad.append(f"tree {name}: expected a pass, got {got}")
+            if needle is not None and not any(needle in e for e in got):
+                bad.append(f"tree {name}: expected a failure naming '{needle}', got {got}")
     if bad:
         print("self-test FAILED:", *bad, sep="\n  ")
         sys.exit(1)
-    print(f"self-test: {len(lock_cases) + len(text_cases) + len(scan_cases) + len(tree_cases) + 1} cases pass")
+    print(f"self-test: {len(lock_cases) + len(text_cases) + len(scan_cases) + len(tree_cases) + 1 + len(exemption_cases) + len(manifest_cases)} cases pass")
 
 
 def main() -> None:
