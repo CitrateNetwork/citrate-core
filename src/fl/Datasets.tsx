@@ -10,10 +10,12 @@
 // Collect from a site (L8-WP08b, SiteSource.tsx): core plans and checks the pages (robots.txt,
 // allow and deny lists, license), the plan card lists every refused page with its reason, and only
 // the member's tap here runs it; the pages are added to a dataset as a new version.
-// The board says so for the others:
-//  - Clean with Hermes (accept or reject each change as a diff): not in this build.
-//  - Publish: DatasetRegistry is not available yet on this network, and the local PII scan that
-//    must pass first is not in this build, so there is no publish button.
+// Clean and publish run through Hermes (L8-WP16b: these panes say how):
+//  - Clean with Hermes: fl_dataset_clean_propose shows each change as a HIC-1 diff card the member
+//    accepts or rejects; accepting writes a new version and keeps the old one.
+//  - Publish: fl_dataset_publish_propose, after core's gate (every source's license and the PII
+//    scan of exactly those rows); the DatasetRegistry record opens in the wallet only where the
+//    address book pins DatasetRegistry. There is no publish button on this pane.
 // =====================================================================
 import { useEffect, useState } from "react";
 import type { FlRoundsDomain, FlTrainingSet, FlTrajectoryStatus } from "../bridge/domains";
@@ -309,18 +311,18 @@ export function DatasetsView({ state, fl, toast, go, folder, site }: DatasetsVie
             </p>
           ))}
         {pane === "clean" && (
-          <Card testid="clean-unavailable">
-            <b style={{ fontWeight: 500, fontSize: 13 }}>Cleaning with Hermes is not in this build</b>
+          <Card testid="clean-hermes">
+            <b style={{ fontWeight: 500, fontSize: 13 }}>Clean with Hermes</b>
             <span className="fl-muted" style={{ fontSize: 12.5 }}>
-              When it is, Hermes proposes each change as a diff you accept or reject, and accepting saves a new version while keeping the old one.
+              Ask Hermes to clean a version. Hermes shows each change as a diff you accept or reject, and accepting saves a new version while keeping the old one.
             </span>
           </Card>
         )}
         {pane === "publish" && (
-          <Card testid="publish-unavailable">
+          <Card testid="publish-hermes">
             <b style={{ fontWeight: 500, fontSize: 13 }}>DatasetRegistry: {registry}</b>
             <span className="fl-muted" style={{ fontSize: 12.5 }}>
-              Publishing uploads a version with its license and privacy label and records it on DatasetRegistry. The local PII scan that must pass first is not in this build, so there is no publish button. You can't unpublish a CID once others pin it.
+              Ask Hermes to publish a version. First this app checks every source's license and scans exactly those rows for private information; any problem stops it, with the reason. Publishing uploads the version with its license and privacy label and pins it, and the DatasetRegistry record opens in your wallet to sign where this network has DatasetRegistry. You can't unpublish a CID once others pin it.
             </span>
           </Card>
         )}

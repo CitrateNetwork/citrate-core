@@ -20,5 +20,8 @@ export function simAcp(_host: SimHost): AcpDomain {
     sessionOpenBranch: no("sessionOpenBranch"),
     // L1-WP17b: the preview runs no local model server, so it has no serving window.
     servingWindow: no("servingWindow"),
+    // L1-WP20c: avatar files live in the desktop app's data folder; the preview keeps none.
+    avatarSave: no("avatarSave"),
+    avatarRead: no("avatarRead"),
   };
 }

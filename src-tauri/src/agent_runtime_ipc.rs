@@ -899,6 +899,44 @@ pub fn close_agent_sessions(id: &str) -> usize {
     close_agent(id).0.sessions
 }
 
+/// The kill switch's ACP half (`hic_stop_all`, L2): stop every live ACP session of every agent,
+/// and every start in flight, revoking each session's Core MCP gateway bearer and closing its
+/// worktree as sign-out does ([`close_agent`]). A stop, not a ban: the agents may start again
+/// afterwards. Answers each agent stopped with how many live sessions it had.
+// Called by L2's `HermesStopper::stop_all_sessions` (lanes/l2/hic/ipc.rs) once that one-line seam
+// lands; until then only the tests reach it.
+#[allow(dead_code)]
+pub fn stop_all_agent_sessions() -> Vec<(String, usize)> {
+    stop_agent_sessions_where(|_| true)
+}
+
+/// [`stop_all_agent_sessions`] for the agents `pick` selects (tests share one registry).
+pub(crate) fn stop_agent_sessions_where(pick: impl Fn(&str) -> bool) -> Vec<(String, usize)> {
+    let Some(reg) = REGISTRY.get().and_then(|r| r.as_ref().ok()) else {
+        return vec![];
+    };
+    let mut agents: std::collections::BTreeSet<String> = lock(&reg.live)
+        .keys()
+        .filter_map(|k| k.split(':').next())
+        .map(str::to_string)
+        .collect();
+    agents.extend(
+        lock(&reg.starting)
+            .pending
+            .iter()
+            .filter(|(_, v)| !v.is_empty())
+            .map(|(a, _)| a.clone()),
+    );
+    agents
+        .into_iter()
+        .filter(|a| pick(a))
+        .map(|a| {
+            let n = close_agent_sessions(&a);
+            (a, n)
+        })
+        .collect()
+}
+
 /// Worktrees found again after a restart, by path, each with the manager of its workspace.
 static RECOVERED: LazyLock<Mutex<HashMap<PathBuf, Placed>>> = LazyLock::new(Default::default);
 

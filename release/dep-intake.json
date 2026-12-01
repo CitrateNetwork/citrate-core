@@ -120,6 +120,24 @@
       "origins": [
         "registry+https://github.com/rust-lang/crates.io-index"
       ]
+    },
+    {
+      "deps": [
+        "cargo:objc2-local-authentication"
+      ],
+      "lane": "L3",
+      "wp": "L3-WP03 (L0 Cargo seam L0-WP10x)",
+      "reason": "Session unlock with the OS authenticator (L3-WP03; owner Q2/Q3 answered): on macOS, LocalAuthentication's LAContext evaluates the device-owner policy (Touch ID or the login password) and LAError names the outcome. A target dependency under cfg(target_os = \"macos\") with default features off and only std, LAContext, LAError and block2 (the evaluate-policy reply block); objc2-security stays off. No call site in this seam: lanes/l0/presence_deps.rs only names the types; L3's backend calls them. Windows takes the windows 0.61.3 crate already in the lock as a direct dependency with Security_Credentials_UI and Foundation (UserConsentVerifier), which adds no package. Linux adds nothing.",
+      "licence": "Zlib OR Apache-2.0 OR MIT (objc2-local-authentication 0.3.2)",
+      "reviewer": "pending: one independent review (review pool)",
+      "supply_chain": {
+        "skill": "supply-chain-risk-auditor",
+        "result": "pass",
+        "notes": "Checked on crates.io 2026-11-30: objc2-local-authentication 0.3.2 (published 2025-10-04 by madsmtm, 1.4M downloads; checksum e48e0b8b339e0d9d...) is generated bindings from the objc2 project (github.com/madsmtm/objc2), the same family and version as the 16 objc2-* 0.3.2 crates tauri already brings in. Its dependencies (objc2 0.6.4, objc2-foundation 0.3.2, block2 0.6.2) are all in Cargo.lock already, so it is the only new package; the lock gains 13 lines and no other entry moves (cargo metadata --locked accepts it unchanged)."
+      },
+      "origins": [
+        "registry+https://github.com/rust-lang/crates.io-index"
+      ]
     }
   ]
 }

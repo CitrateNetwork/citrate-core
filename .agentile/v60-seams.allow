@@ -65,6 +65,24 @@ l0-wp10a src-tauri/src/fl_datasets_tests.rs
 l0-wp10a release/evidence/chain/68434069de70/agreement-x86_64.json
 l0-wp10a release/evidence/chain/68434069de70/agreement-aarch64.json
 
+# L0-WP08c lift of L3-WP12 (delete the orphan surfaces Train, People and Comms; reference diff core #1279 by
+# the L4+L3 lead, L3 commits unchanged; ADR 2026-11-30-l3-orphan-surfaces-deleted names the removed
+# tests and their replacements). The L3 files ride on this L0 branch; L8's src/fl/roundLedgers.ts takes
+# Train's three round-ledger helpers unchanged (L8 FYI'd); L4's groupMembersHonesty test ports the
+# People honesty cases (L4 consents). src/surfaces/index.ts, peopleNavigatorHonesty.test.tsx and
+# truthNotRunning.test.tsx are L0's own.
+l0-wp08c .agentile/coverage/tripwires.json
+l0-wp08c ci/characterization.d/l3.json
+l0-wp08c src/data/seed.ts
+l0-wp08c src/fl/roundLedgers.ts
+l0-wp08c src/notify/noFalseOsClaim.test.ts
+l0-wp08c src/shell/actions/l3/characterization/notify.characterization.test.ts
+l0-wp08c src/surfaces/Comms.tsx
+l0-wp08c src/surfaces/People.tsx
+l0-wp08c src/surfaces/Train.tsx
+l0-wp08c src/surfaces/groups/groupMembersHonesty.test.tsx
+l0-wp08c src/bridge/sim/l3.ts
+l0-wp08c src/setup/reducedMotion.a11y.test.ts
 # L0-WP10d PQ-at-rest seal for lane L9 (L9-WP14, owner rule: comms and stores PQ at rest like chain
 # storage; L9 lead request 2026-11-30T00:31Z, was core #1202): the shared pqc_seal envelope moves to
 # lanes/l9/pqc_seal.rs, and each store that seals with it (L8 datasets, L4 groups history and media
@@ -80,6 +98,11 @@ l0-wp10d fixtures/pqc/groups-history-v2/README.md
 l0-wp10d fixtures/pqc/groups-history-v2/g-c9a1f00d5eed0b0e6a7a11ce0f0fa11d5ea1ed0ff1ce0b1e55ed0dea1bead0c5.sealed
 l0-wp10d fixtures/pqc/groups-history-v2/keyring-record.hex
 l0-wp10d fixtures/pqc/groups-history-v2/x-wing-public-key.sha256
+# L0-WP01t HIC-2 envelope kinds in the outbox validator (seam for L2-WP05, #1155 on main): the L2 test that
+# pins "the outbox refuses the envelope kinds" flips to assert the recorded grant and revoke (ADR
+# 2026-11-30 envelope-kinds-test-superseded), and the store's module doc stops saying they are refused.
+l0-wp01t src-tauri/src/lanes/l2/hic/envelope_store_tests.rs
+l0-wp01t src-tauri/src/lanes/l2/hic/envelope_store.rs
 
 # L0-WP10c dependency intake for L3-WP13/WP16 (lanes/L0_INTEGRATION_SEAMS.md 5, L0-WP10): taking in
 # tauri-plugin-notification and the tray features changes what the L3-NOTIFY characterization pins
@@ -284,6 +307,10 @@ l0-wp10o src/bridge/domains/membership.ts
 l0-wp10o src/shell/actions/l3/onboarding.ts
 l0-wp10o src/shell/actions/l3/membershipBanner.store.test.ts
 l0-wp10o src/onboarding/checkoutInFlight.test.tsx
+# L0-WP10r (carries L0-WP17c, the reproducible recipe; owner P0, was core #1341): lq / repro measured hermes-sidecar
+# byte-identical across two build roots, and the ratchet fails until its expectation says "same".
+# The expectations file is LQ's; the LQ owner asked for this one line in this PR (LOG 04:15Z).
+l0-wp10r scripts/ci/lq/repro-expect.json
 
 # L0-WP10n: L7-WP12 (#1287, PQ pairing session) carried as an L0 seam with the K6 wallet-key row
 # (kit/src/wallet_tests.rs, L0's): fleet_pairing.rs .sign( 2 -> 3 must land with the third call.
@@ -294,6 +321,12 @@ l0-wp10n src-tauri/src/fleet_tests.rs
 l0-wp10n src-tauri/src/net/mod.rs
 l0-wp10n src-tauri/src/net/pq_pair.rs
 l0-wp10n src-tauri/src/net/pq_pair_tests.rs
+
+# L0-WP10l: L4-WP18f #1170 seam part 2 (media sent with a chat message; LEAD DECISION 2026-11-30: approved
+# for turn.ts, the model receives the media's kind and size only, never the file name or path, which
+# counts as L1's consent). L4's commits are unchanged (feat/v60-l4-wp18f-media-send @30a5f048).
+l0-wp10l src/components/mediaFit.ts
+l0-wp10l src/shell/actions/l1/turn.ts
 
 # L0-WP10s: L7-WP12b (#1331, the 32-byte pairing link secret; hellos only for an open link) carried as
 # an L0 seam with the K6 wallet-key row (kit/src/wallet_tests.rs, L0's): fleet_pairing.rs .sign( 3 -> 4
@@ -313,3 +346,19 @@ l0-wp10s src-tauri/src/net/pq_pair_tests.rs
 l0-wp10q src-tauri/src/net/pq_pair.rs
 l0-wp10q src-tauri/src/net/pq_pair_tests.rs
 l0-wp10q src-tauri/src/fleet_tests.rs
+
+# L0-WP07m: L0 carry of L2-WP11c part 1 #1507 @c1bbefe0 (SWEEP request 11:20Z): its 0.5.0 test in L0's
+# src/shell/toolchainCard.render.test.tsx pins the "not supported on Windows" line this WP replaces
+# (L2 spec step 2), so the whole PR lands through L0; L2's commits are unchanged.
+l0-wp07m src-tauri/src/forge_toolchain.rs
+l0-wp07m src-tauri/src/forge_toolchain_tests.rs
+l0-wp07m src/agent/toolchainGuidance.card.test.tsx
+l0-wp07m src/agent/toolchainGuidance.test.ts
+l0-wp07m src/agent/toolchainGuidance.ts
+l0-wp07m src/shell/ToolchainCard.tsx
+
+# L0-WP04b anvil in the startup orphan sweep (SWEEP ask 2, lead 2026-11-30 run 6): L2's devnet writes
+# <app data>/devnet/anvil.pid at start and removes it at stop; the L0 startup sweep reads it and stops
+# the pid only while `ps -p <pid> -o args=` names this app's --state file.
+l0-wp04b src-tauri/src/lanes/l2/devnet_process.rs
+l0-wp04b src-tauri/src/lanes/l2/devnet_process_tests.rs
