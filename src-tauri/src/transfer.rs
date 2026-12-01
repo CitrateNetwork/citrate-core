@@ -23,6 +23,10 @@ use crate::ceremony::{CeremonyView, IntentKind, SignatureIntent};
 use crate::rpc::CITRATE_CHAIN_ID;
 /// The origin surfaced to the human for a user-initiated Send (displayed verbatim).
 const LOCAL_USER_ORIGIN: &str = "local-user";
+/// Shown when a plain value transfer (no calldata) names an address that holds code: value for a
+/// contract goes through that contract's own function, never a bare transfer.
+pub(crate) const CONTRACT_RECIPIENT: &str =
+    "This address is a contract. Use its deposit function instead.";
 
 /// Validate a `0x`-prefixed 20-byte hex address; return the lowercased canonical
 /// form, or an error (fail closed rather than build a transfer to a malformed to).
@@ -101,13 +105,22 @@ pub fn wallet_send_sync(
 }
 
 /// The body of [`wallet_send`]: the native transfer of `value_wei` from `from` to `to` (both
-/// already validated), with the gas the node estimates for it (`money_gas`).
+/// already validated), with the gas the node estimates for it (`money_gas`). A recipient that
+/// holds code (`eth_getCode` is not empty) is refused with [`CONTRACT_RECIPIENT`] before the
+/// estimate, and one whose code cannot be read is refused too (fail closed).
+/// Data source: the live 40204 RPC (`eth_getCode`, `eth_estimateGas`).
 pub(crate) fn transfer_intent<T: crate::rpc::RpcTransport>(
     rpc: &crate::rpc::RpcClient<T>,
     from: &str,
     to: &str,
     value_wei: u128,
 ) -> Result<SignatureIntent, String> {
+    let code = rpc
+        .get_code(to)
+        .map_err(|e| format!("wallet: could not check the recipient: {e}"))?;
+    if !code.is_empty() {
+        return Err(CONTRACT_RECIPIENT.to_string());
+    }
     let gas = crate::money_gas::estimate(rpc, from, to, value_wei, &[])?;
     Ok(SignatureIntent {
         origin: LOCAL_USER_ORIGIN.to_string(),
