@@ -362,3 +362,12 @@ l0-wp07m src/shell/ToolchainCard.tsx
 # the pid only while `ps -p <pid> -o args=` names this app's --state file.
 l0-wp04b src-tauri/src/lanes/l2/devnet_process.rs
 l0-wp04b src-tauri/src/lanes/l2/devnet_process_tests.rs
+
+# L0-WP10u: L5-WP13 step 1 (#1430, adapter serving moves out of L8's fl_rounds.rs into
+# lanes/l5/adapter_serve.rs, a verbatim move, reviewer-J APPROVE @08f2e2c9) carried as an L0 seam,
+# as #1392 carried #1331. L5's commits are unchanged; fl_rounds.rs keeps the eval gate, FlRounds and
+# the three commands, and re-exports the moved names. L8 reviews the fl_rounds.rs side.
+l0-wp10u src-tauri/src/fl_rounds.rs
+l0-wp10u src-tauri/src/lanes/l5/adapter_serve.rs
+l0-wp10u src-tauri/src/lanes/l5/adapter_serve_tests.rs
+l0-wp10u src-tauri/src/lanes/l5/mod.rs

@@ -1181,6 +1181,11 @@ run_kind() { # kind
 
 XRT=""
 start_session_services() { # kind: private session bus + keyring for this HOME
+  # The harness sends a window close and asserts process exit. The default
+  # tray policy hides the window instead when a tray is available. Opt out in
+  # this isolated profile only; owner QA separately checks the default.
+  local tray_dir="$HOME_DIR/.local/share/ai.citrate.core/notify"
+  mkdir -p "$tray_dir" && printf '%s\n' '{"keepRunning":false}' >"$tray_dir/tray.json" || return 1
   XRT="$W/xdg-run-$1"; mkdir -p "$XRT" && chmod 0700 "$XRT"
   # The bus runs as a child subreaper (PR_SET_CHILD_SUBREAPER survives the exec), so services
   # it activates for the app (portal, gvfs, at-spi, dconf) stay its descendants even when they
