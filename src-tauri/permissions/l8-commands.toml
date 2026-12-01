@@ -64,5 +64,8 @@ commands.allow = [
   "fl_worker_key_create",
   "fl_worker_binding_request",
   "fl_worker_join_request",
+  "fl_together_plan",
+  "fl_together_consent_apply",
+  "fl_together_withdraw",
   "fl_together_terms",
 ]
