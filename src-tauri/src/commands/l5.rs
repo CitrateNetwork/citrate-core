@@ -28,6 +28,10 @@ macro_rules! v60_commands_l5 {
             // L5-WP07: the selected model's pinned vision projector.
             lanes::l5::model_companion::model_companion_status,
             lanes::l5::model_companion::model_companion_download,
+            // L5-WP11b: voice in (settings, status, the pinned on-device speech model).
+            lanes::l5::voice::voice_status,
+            lanes::l5::voice::voice_settings_set,
+            lanes::l5::voice::voice_model_download,
             // L5-WP16a: a finished in-app eval run's scorecards, checked and put beside the adapter.
             lanes::l5::lora_eval::lora_eval_save,
             model_registry::models_registry_list,

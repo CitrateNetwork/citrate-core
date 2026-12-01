@@ -36,6 +36,15 @@ pub(crate) mod model_companion;
 #[cfg(test)]
 mod model_companion_tests;
 
+// L5-WP11b: voice in. Settings, the in-memory push-to-talk buffer, the engine choice, and the
+// bundled whisper-server's launch plan and request (the microphone is wired after core #1328).
+pub(crate) mod voice;
+pub(crate) mod voice_stt;
+#[cfg(test)]
+mod voice_stt_tests;
+#[cfg(test)]
+mod voice_tests;
+
 // L5-WP08: an image made for the chat (the image_generate tool body) over the media routes.
 pub(crate) mod media_chat;
 #[cfg(test)]
