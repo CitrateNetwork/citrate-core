@@ -204,9 +204,11 @@ pub(crate) struct RevocationWire {
 // EIP-191 with the non-value scoped keys (member/comms key, device key)
 // ---------------------------------------------------------------------------
 
-fn signing_key(seed_hex: &str) -> Result<k256::ecdsa::SigningKey, String> {
+/// The scoped key; its secret-key operations run in libsecp256k1 (wallet-core's
+/// `Secp256k1Key`), and the scalar is erased on drop.
+fn signing_key(seed_hex: &str) -> Result<citrate_wallet_core::Secp256k1Key, String> {
     let bytes = Zeroizing::new(hex::decode(seed_hex.trim()).map_err(|_| "key is not hex")?);
-    k256::ecdsa::SigningKey::from_slice(&bytes)
+    citrate_wallet_core::Secp256k1Key::from_slice(&bytes)
         .map_err(|_| "key is not a valid secp256k1 scalar".into())
 }
 
@@ -214,11 +216,13 @@ fn signing_key(seed_hex: &str) -> Result<k256::ecdsa::SigningKey, String> {
 pub(crate) fn sign_eip191(seed_hex: &str, message: &str) -> Result<String, String> {
     let key = signing_key(seed_hex)?;
     let digest = crate::wallet::eip191_prehash(message.as_bytes());
-    let (sig, recid) = key
+    let (r, s, recid) = key
         .sign_prehash_recoverable(&digest)
         .map_err(|_| "signing failed".to_string())?;
-    let mut out = sig.to_bytes().to_vec();
-    out.push(27 + recid.to_byte());
+    let mut out = Vec::with_capacity(65);
+    out.extend_from_slice(&r);
+    out.extend_from_slice(&s);
+    out.push(27 + recid);
     Ok(format!("0x{}", hex::encode(out)))
 }
 
@@ -289,7 +293,7 @@ pub(crate) fn read_device_seed(keyring: &dyn Keyring) -> Result<Option<Zeroizing
     else {
         return Ok(None);
     };
-    let valid = bytes.len() == SEED_LEN && k256::ecdsa::SigningKey::from_slice(&bytes).is_ok();
+    let valid = bytes.len() == SEED_LEN && citrate_wallet_core::secp::is_valid_secret(&bytes);
     let hex = Zeroizing::new(hex::encode(&bytes));
     use zeroize::Zeroize;
     bytes.zeroize();
@@ -309,8 +313,9 @@ pub(crate) fn load_or_mint_device_seed(
         return Ok(seed);
     }
     let raw = mint();
-    k256::ecdsa::SigningKey::from_slice(raw.as_ref())
-        .map_err(|_| "minted device key is not a valid secp256k1 scalar".to_string())?;
+    if !citrate_wallet_core::secp::is_valid_secret(raw.as_ref()) {
+        return Err("minted device key is not a valid secp256k1 scalar".to_string());
+    }
     keyring
         .set(DEVICE_KEY_ACCOUNT, raw.as_ref())
         .map_err(|e| format!("device key keyring error: {e}"))?;
@@ -324,7 +329,7 @@ pub(crate) fn mint_device_seed() -> Zeroizing<[u8; SEED_LEN]> {
     let mut b = Zeroizing::new([0u8; SEED_LEN]);
     loop {
         OsRng.fill_bytes(b.as_mut());
-        if k256::ecdsa::SigningKey::from_slice(b.as_ref()).is_ok() {
+        if citrate_wallet_core::secp::is_valid_secret(b.as_ref()) {
             return b;
         }
     }

@@ -581,7 +581,6 @@ checksum = "db40d3dfbeab4e031d78c844642fa0caa0b0db11ce1607ac9d2986dff1405c69"
 dependencies = [
  "bs58",
  "hmac",
- "k256",
  "rand_core 0.6.4",
  "ripemd",
  "secp256k1",
@@ -960,7 +959,7 @@ dependencies = [
 [[package]]
 name = "citrate-commd"
 version = "0.1.0"
-source = "git+https://github.com/CitrateNetwork/citrate-chain.git?rev=68434069de707e8454a1313a1f2e20ba449300f5#68434069de707e8454a1313a1f2e20ba449300f5"
+source = "git+https://github.com/CitrateNetwork/citrate-chain.git?rev=3a8fd83edcaf844370c4e09e1f122bd471f26143#3a8fd83edcaf844370c4e09e1f122bd471f26143"
 dependencies = [
  "ark-bn254",
  "ark-crypto-primitives",
@@ -1116,7 +1115,7 @@ dependencies = [
 [[package]]
 name = "citrate-wallet-core"
 version = "0.4.0"
-source = "git+https://github.com/CitrateNetwork/citrate-chain.git?rev=68434069de707e8454a1313a1f2e20ba449300f5#68434069de707e8454a1313a1f2e20ba449300f5"
+source = "git+https://github.com/CitrateNetwork/citrate-chain.git?rev=3a8fd83edcaf844370c4e09e1f122bd471f26143#3a8fd83edcaf844370c4e09e1f122bd471f26143"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -1125,9 +1124,9 @@ dependencies = [
  "ed25519-dalek",
  "hex",
  "hmac",
- "k256",
  "rand 0.8.7",
  "rlp",
+ "secp256k1",
  "serde",
  "serde_json",
  "sha2",
@@ -6049,7 +6048,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.4.3",
+ "getrandom 0.3.4",
  "once_cell",
  "rustix",
  "windows-sys 0.61.2",

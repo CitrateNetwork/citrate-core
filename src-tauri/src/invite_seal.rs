@@ -7,12 +7,14 @@
 //! Construction: ECIES over secp256k1 — a fresh ephemeral keypair per seal, ECDH against the recipient
 //! key, a domain-separated SHA-256 of the shared secret as the AES-256-GCM key, and a random 96-bit
 //! nonce. Wire layout: `eph_pubkey(33, compressed SEC1) ‖ nonce(12) ‖ AES-GCM ciphertext`.
+//!
+//! Every secret-key operation (key generation, public-key derivation, ECDH) runs in libsecp256k1
+//! through wallet-core's `Secp256k1Key`. The ECDH input to the KDF is the raw x-coordinate of the
+//! shared point, as before, so invites sealed by earlier builds still open.
 use aes_gcm::aead::generic_array::GenericArray;
 use aes_gcm::aead::Aead;
 use aes_gcm::{Aes256Gcm, KeyInit};
-use k256::ecdh::diffie_hellman;
-use k256::elliptic_curve::sec1::ToEncodedPoint;
-use k256::{PublicKey, SecretKey};
+use citrate_wallet_core::Secp256k1Key;
 use rand::rngs::OsRng;
 use rand::RngCore;
 use sha2::{Digest, Sha256};
@@ -81,32 +83,29 @@ impl InvitePrivKey {
 /// Generate a fresh invite ephemeral keypair. Returns `(private key, public_key_hex)` — the private
 /// key is persisted in `invites/pending.json`; the public key goes in the link (or the request).
 pub fn new_invite_keypair() -> (InvitePrivKey, String) {
-    let sk = SecretKey::random(&mut OsRng);
-    let pk = sk.public_key();
-    let mut priv_bytes = sk.to_bytes();
-    let priv_hex = hex::encode(priv_bytes.as_slice());
-    priv_bytes.as_mut_slice().zeroize();
-    let pub_hex = hex::encode(pk.to_encoded_point(true).as_bytes());
+    let sk = Secp256k1Key::random();
+    let priv_hex = hex::encode(&sk.secret_bytes()[..]);
+    let pub_hex = hex::encode(sk.public_key_compressed());
     (InvitePrivKey::from_hex(priv_hex), pub_hex)
 }
 
 /// Seal `plaintext` to the invite's public key (hex, compressed SEC1). Invitee side.
 pub fn seal_to(recipient_pub_hex: &str, plaintext: &[u8]) -> Result<Vec<u8>, String> {
     let pub_bytes = hex::decode(recipient_pub_hex.trim()).map_err(|_| "invite key is not hex")?;
-    let recipient =
-        PublicKey::from_sec1_bytes(&pub_bytes).map_err(|_| "invite key is not a valid point")?;
-    let eph = SecretKey::random(&mut OsRng);
-    let shared = diffie_hellman(eph.to_nonzero_scalar(), recipient.as_affine());
-    let key = derive_key(shared.raw_secret_bytes());
+    let eph = Secp256k1Key::random();
+    let shared = eph
+        .ecdh_x(&pub_bytes)
+        .map_err(|_| "invite key is not a valid point")?;
+    let key = derive_key(&shared[..]);
     let cipher = Aes256Gcm::new(GenericArray::from_slice(key.as_slice()));
     let mut nonce = [0u8; NONCE_LEN];
     OsRng.fill_bytes(&mut nonce);
     let ct = cipher
         .encrypt(GenericArray::from_slice(&nonce), plaintext)
         .map_err(|_| "seal: encrypt failed")?;
-    let eph_pub = eph.public_key().to_encoded_point(true);
+    let eph_pub = eph.public_key_compressed();
     let mut out = Vec::with_capacity(EPH_LEN + NONCE_LEN + ct.len());
-    out.extend_from_slice(eph_pub.as_bytes());
+    out.extend_from_slice(&eph_pub);
     out.extend_from_slice(&nonce);
     out.extend_from_slice(&ct);
     Ok(out)
@@ -120,12 +119,14 @@ pub fn open_with(recipient_priv: &InvitePrivKey, sealed: &[u8]) -> Result<Vec<u8
     let priv_bytes = Zeroizing::new(
         hex::decode(recipient_priv.expose_hex().trim()).map_err(|_| "invite priv is not hex")?,
     );
-    let sk = SecretKey::from_slice(&priv_bytes).map_err(|_| "invite priv is not a valid scalar")?;
-    let eph = PublicKey::from_sec1_bytes(&sealed[..EPH_LEN]).map_err(|_| "bad ephemeral key")?;
+    let sk =
+        Secp256k1Key::from_slice(&priv_bytes).map_err(|_| "invite priv is not a valid scalar")?;
     let nonce = &sealed[EPH_LEN..EPH_LEN + NONCE_LEN];
     let ct = &sealed[EPH_LEN + NONCE_LEN..];
-    let shared = diffie_hellman(sk.to_nonzero_scalar(), eph.as_affine());
-    let key = derive_key(shared.raw_secret_bytes());
+    let shared = sk
+        .ecdh_x(&sealed[..EPH_LEN])
+        .map_err(|_| "bad ephemeral key")?;
+    let key = derive_key(&shared[..]);
     let cipher = Aes256Gcm::new(GenericArray::from_slice(key.as_slice()));
     cipher
         .decrypt(GenericArray::from_slice(nonce), ct)
@@ -146,6 +147,104 @@ pub fn token_hash(token: &str) -> [u8; 32] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The construction as earlier builds sealed it (k256 ECDH, raw x-coordinate). k256 is only
+    /// the compatibility oracle here.
+    fn k256_seal(recipient_pub_hex: &str, plaintext: &[u8]) -> Vec<u8> {
+        use k256::elliptic_curve::sec1::ToEncodedPoint;
+        let recipient =
+            k256::PublicKey::from_sec1_bytes(&hex::decode(recipient_pub_hex).unwrap()).unwrap();
+        let eph = k256::SecretKey::random(&mut OsRng);
+        let shared = k256::ecdh::diffie_hellman(eph.to_nonzero_scalar(), recipient.as_affine());
+        let key = derive_key(shared.raw_secret_bytes());
+        let cipher = Aes256Gcm::new(GenericArray::from_slice(key.as_slice()));
+        let nonce = [7u8; NONCE_LEN];
+        let ct = cipher
+            .encrypt(GenericArray::from_slice(&nonce), plaintext)
+            .unwrap();
+        let mut out = eph.public_key().to_encoded_point(true).as_bytes().to_vec();
+        out.extend_from_slice(&nonce);
+        out.extend_from_slice(&ct);
+        out
+    }
+
+    fn k256_open(priv_hex: &str, sealed: &[u8]) -> Vec<u8> {
+        let sk = k256::SecretKey::from_slice(&hex::decode(priv_hex).unwrap()).unwrap();
+        let eph = k256::PublicKey::from_sec1_bytes(&sealed[..EPH_LEN]).unwrap();
+        let shared = k256::ecdh::diffie_hellman(sk.to_nonzero_scalar(), eph.as_affine());
+        let key = derive_key(shared.raw_secret_bytes());
+        let cipher = Aes256Gcm::new(GenericArray::from_slice(key.as_slice()));
+        cipher
+            .decrypt(
+                GenericArray::from_slice(&sealed[EPH_LEN..EPH_LEN + NONCE_LEN]),
+                &sealed[EPH_LEN + NONCE_LEN..],
+            )
+            .unwrap()
+    }
+
+    /// Claims sealed by earlier (k256) builds still open, and claims sealed now open under the
+    /// earlier construction: the KDF input is the same raw x-coordinate in both directions.
+    #[test]
+    fn seals_are_compatible_with_the_earlier_k256_construction() {
+        for _ in 0..16 {
+            let (priv_key, pub_hex) = new_invite_keypair();
+            let claim = br#"{"group":"g1","token":"abc"}"#;
+            let old = k256_seal(&pub_hex, claim);
+            assert_eq!(open_with(&priv_key, &old).unwrap(), claim);
+            let new = seal_to(&pub_hex, claim).unwrap();
+            assert_eq!(k256_open(priv_key.expose_hex(), &new), claim);
+        }
+    }
+
+    /// Fixed known answer, built outside Rust (Python: affine secp256k1 arithmetic, SHA-256 and
+    /// AES-256-GCM from `cryptography`) with the earlier construction: recipient key 0x11..11,
+    /// ephemeral key 0x22..22, nonce 0x07 x 12. The ECDH x-coordinate the KDF reads is pinned
+    /// byte for byte, and the fixed seal opens.
+    #[test]
+    fn invite_seal_known_answer() {
+        let recipient = Secp256k1Key::from_slice(&[0x11u8; 32]).expect("recipient");
+        let eph = Secp256k1Key::from_slice(&[0x22u8; 32]).expect("ephemeral");
+        let want_x = "77e0510d5042e2f5e9e59c977b81eeed590cf7d20c1c51da451a8eaa9fdc45ff";
+        let x = recipient
+            .ecdh_x(&eph.public_key_compressed())
+            .expect("ecdh");
+        assert_eq!(hex::encode(&x[..]), want_x);
+        let k = k256::SecretKey::from_slice(&[0x11u8; 32]).expect("k256 recipient");
+        let kp = k256::PublicKey::from_sec1_bytes(&eph.public_key_compressed()).expect("k256 eph");
+        let kx = k256::ecdh::diffie_hellman(k.to_nonzero_scalar(), kp.as_affine());
+        assert_eq!(hex::encode(kx.raw_secret_bytes()), want_x);
+
+        let sealed = hex::decode(concat!(
+            "02466d7fcae563e5cb09a0d1870bb580344804617879a14949cf22285f1bae3f27",
+            "070707070707070707070707",
+            "ea9d3ba9de59c758a55d33beaee411d12c9d25df80052f819fe635122ac6d540",
+            "240957f0758c0fa547f7e837",
+        ))
+        .expect("hex");
+        let priv_key = InvitePrivKey::from_hex("11".repeat(32));
+        assert_eq!(
+            open_with(&priv_key, &sealed).expect("opens"),
+            br#"{"group":"g1","token":"abc"}"#
+        );
+    }
+
+    /// A malformed recipient or ephemeral key is refused with the same errors as before.
+    #[test]
+    fn bad_points_are_refused() {
+        // 0x05 is not a SEC1 point tag, so neither encoding can be a point.
+        let bad_pub = format!("05{}", "11".repeat(32));
+        assert_eq!(
+            seal_to(&bad_pub, b"x").unwrap_err(),
+            "invite key is not a valid point"
+        );
+        let (priv_key, _pub_hex) = new_invite_keypair();
+        let mut sealed = vec![0x11u8; EPH_LEN + NONCE_LEN + 16];
+        sealed[0] = 0x05;
+        assert_eq!(
+            open_with(&priv_key, &sealed).unwrap_err(),
+            "bad ephemeral key"
+        );
+    }
 
     #[test]
     fn seal_open_roundtrips_the_claim() {

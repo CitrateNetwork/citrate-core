@@ -27,7 +27,7 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 
-use citrate_wallet_core::{sign_eip155_legacy_tx, LegacyTxFields};
+use citrate_wallet_core::{sign_eip155_legacy_tx, LegacyTxFields, Secp256k1Key};
 use serde::{Deserialize, Serialize};
 use sha3::{Digest, Keccak256};
 use zeroize::Zeroizing;
@@ -178,7 +178,9 @@ pub fn address_of(vk: &k256::ecdsa::VerifyingKey) -> String {
     format!("0x{}", hex::encode(&h[12..]))
 }
 
-fn load_key(keyring: &dyn Keyring) -> Result<Option<k256::ecdsa::SigningKey>> {
+/// The anchor key; every secret-key operation on it runs in libsecp256k1 (wallet-core's
+/// `Secp256k1Key`), and the scalar is erased on drop.
+fn load_key(keyring: &dyn Keyring) -> Result<Option<Secp256k1Key>> {
     let Some(bytes) = keyring
         .get(ANCHOR_KEY_ACCOUNT)
         .map_err(|_| AnchorError::Keyring)?
@@ -189,28 +191,28 @@ fn load_key(keyring: &dyn Keyring) -> Result<Option<k256::ecdsa::SigningKey>> {
     if bytes.len() != 32 {
         return Err(AnchorError::KeyCorrupt);
     }
-    k256::ecdsa::SigningKey::from_slice(&bytes)
+    Secp256k1Key::from_slice(&bytes)
         .map(Some)
         .map_err(|_| AnchorError::KeyCorrupt)
 }
 
 /// The anchor key's address, or `None` when no key exists yet.
 pub fn anchor_address(keyring: &dyn Keyring) -> Result<Option<String>> {
-    Ok(load_key(keyring)?.map(|k| address_of(k.verifying_key())))
+    Ok(load_key(keyring)?.map(|k| k.address()))
 }
 
 /// Create the anchor key if there is none (OS CSPRNG, independent of the wallet seed) and return
 /// its address. An existing key is kept; a corrupt one is reported, never replaced.
 pub fn ensure_anchor_key(keyring: &dyn Keyring) -> Result<String> {
     if let Some(k) = load_key(keyring)? {
-        return Ok(address_of(k.verifying_key()));
+        return Ok(k.address());
     }
-    let key = k256::ecdsa::SigningKey::random(&mut rand::rngs::OsRng);
-    let secret = Zeroizing::new(key.to_bytes().to_vec());
+    let key = Secp256k1Key::random();
+    let secret = key.secret_bytes();
     keyring
-        .set(ANCHOR_KEY_ACCOUNT, &secret)
+        .set(ANCHOR_KEY_ACCOUNT, &secret[..])
         .map_err(|_| AnchorError::Keyring)?;
-    Ok(address_of(key.verifying_key()))
+    Ok(key.address())
 }
 
 /// What a caller asks to anchor: one day's commitment and the unsigned call the batcher built
@@ -541,7 +543,7 @@ impl AnchorCeremony {
             }
         }
         let signer = load_key(keyring)?.ok_or(AnchorError::NoAnchorKey)?;
-        let from = address_of(signer.verifying_key());
+        let from = signer.address();
         let to_hex = format!("0x{}", hex::encode(p.registry));
         // The payload is rebuilt from the commitment alone: this signer cannot carry anything else.
         let data = anchor_calldata(&p.req.commitment);

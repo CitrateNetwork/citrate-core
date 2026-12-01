@@ -104,7 +104,8 @@ pub(super) fn scoped_secret(vault: &CustodyVault, info: &[u8]) -> Result<Zeroizi
         ctx.extend_from_slice(&counter.to_le_bytes());
         hk.expand(&ctx, &mut okm[..])
             .map_err(|_| WalletError::Derivation)?;
-        if k256::ecdsa::SigningKey::from_slice(&okm[..]).is_ok() {
+        // Range check in libsecp256k1 (`ec_seckey_verify`), not k256: `okm` is secret.
+        if citrate_wallet_core::secp::is_valid_secret(&okm[..]) {
             return Ok(okm);
         }
     }
@@ -129,7 +130,7 @@ pub(super) fn refuse_if_present(vault: &CustodyVault) -> Result<()> {
 /// the stored wallet, so signing and the displayed address cannot diverge.
 ///
 /// The intermediate mnemonic string is held in a `Zeroizing` buffer and wiped on return; the
-/// returned `UnifiedKey`'s inner `k256::SigningKey` zeroizes on drop. The caller owns `entropy`'s
+/// returned `UnifiedKey`'s inner `Secp256k1Key` erases its scalar on drop. The caller owns `entropy`'s
 /// lifetime and MUST zeroize it (it arrives in a `Zeroizing` from the vault).
 fn derive_key_from_entropy(entropy: &[u8]) -> Result<UnifiedKey> {
     // Re-encode entropy → mnemonic (the total, loss-less inverse of `to_entropy`).

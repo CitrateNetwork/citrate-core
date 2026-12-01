@@ -1043,9 +1043,12 @@ fn load_or_derive_comms_seed(
             }
             // Validate it is a real secp256k1 scalar before we hand it to the daemon (the daemon's
             // EthWallet::from_secret_key would reject 0 / >= n).
-            k256::ecdsa::SigningKey::from_slice(&bytes).map_err(|_| {
-                CommsError::Keyring("stored comms key is not a valid secp256k1 scalar".into())
-            })?;
+            // The range check runs in libsecp256k1: the bytes are secret.
+            if !citrate_wallet_core::secp::is_valid_secret(&bytes) {
+                return Err(CommsError::Keyring(
+                    "stored comms key is not a valid secp256k1 scalar".into(),
+                ));
+            }
             let hex = Zeroizing::new(hex::encode(&bytes));
             let mut bytes = bytes;
             use zeroize::Zeroize;
@@ -1057,9 +1060,11 @@ fn load_or_derive_comms_seed(
             let raw = derive().map_err(CommsError::WalletNotReady)?;
             // `derive_scoped_secret` already guarantees a valid scalar; re-validate as defense in
             // depth before it ever reaches the daemon.
-            k256::ecdsa::SigningKey::from_slice(raw.as_ref()).map_err(|_| {
-                CommsError::Keyring("derived comms key is not a valid secp256k1 scalar".into())
-            })?;
+            if !citrate_wallet_core::secp::is_valid_secret(raw.as_ref()) {
+                return Err(CommsError::Keyring(
+                    "derived comms key is not a valid secp256k1 scalar".into(),
+                ));
+            }
             keyring
                 .set(KEYRING_COMMS_ACCOUNT_V2, raw.as_ref())
                 .map_err(|e| CommsError::Keyring(e.to_string()))?;
@@ -1097,14 +1102,13 @@ fn provision_comms_seed<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Result<
 /// / `address_from_public_key`), so the address this returns matches the one that appears in the group
 /// roster. Kept here as the ONE source of truth for the device identity (Rule 9).
 pub(crate) fn address_from_secret_hex(seed_hex: &str) -> std::result::Result<String, String> {
-    use sha3::{Digest, Keccak256};
-    let bytes = hex::decode(seed_hex.trim()).map_err(|_| "comms seed is not hex".to_string())?;
-    let sk = k256::ecdsa::SigningKey::from_slice(&bytes)
+    let bytes = Zeroizing::new(
+        hex::decode(seed_hex.trim()).map_err(|_| "comms seed is not hex".to_string())?,
+    );
+    // Public-key derivation from the secret runs in libsecp256k1 (wallet-core's `Secp256k1Key`).
+    let sk = citrate_wallet_core::Secp256k1Key::from_slice(&bytes)
         .map_err(|_| "comms seed is not a valid secp256k1 scalar".to_string())?;
-    let point = sk.verifying_key().to_encoded_point(false); // uncompressed: 0x04 || X(32) || Y(32)
-    let pub_bytes = &point.as_bytes()[1..]; // drop the 0x04 tag → 64 bytes
-    let digest = Keccak256::digest(pub_bytes);
-    Ok(hex::encode(&digest[12..]))
+    Ok(hex::encode(sk.address_bytes()))
 }
 
 /// THE canonical form of a member, device or wallet address, for every comparison (Rule 9): 40
