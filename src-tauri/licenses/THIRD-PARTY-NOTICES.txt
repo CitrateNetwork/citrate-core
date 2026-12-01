@@ -8,8 +8,8 @@ scripts/third-party-notices.mjs from release/notices.json; do not edit by hand.
 Targets: aarch64-apple-darwin, x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu, x86_64-pc-windows-msvc
 
 Components:
-  app: citrate-core@bb0a8a60cbdab62b95c625d29dbe938b593a3c6d, cargo-about 0.9.2, aarch64-apple-darwin, x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu, x86_64-pc-windows-msvc, 591 third-party packages
-  app-webview: citrate-core@f502e775f95f151a9b99d6bedf47688215406e9a, vite 7.3.6 build (vite.config.ts), 915 bundled modules and assets, 23 third-party packages
+  app: citrate-core@178fb363991623db680e93a01a66e121867d1367, cargo-about 0.9.2, aarch64-apple-darwin, x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu, x86_64-pc-windows-msvc, 591 third-party packages
+  app-webview: citrate-core@f502e775f95f151a9b99d6bedf47688215406e9a, vite 7.3.6 build (vite.config.ts), 828 bundled modules and assets, 23 third-party packages
   citrate-node: citrate-chain@68434069de707e8454a1313a1f2e20ba449300f5, cargo-about 0.9.2, aarch64-apple-darwin, x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu, x86_64-pc-windows-msvc, 495 third-party packages
   cluster-daemon: citrate-cluster@755cf217226094147e4e67909ab96ccbb5aeeb2a, cargo-about 0.9.2, aarch64-apple-darwin, x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu, x86_64-pc-windows-msvc, 217 third-party packages
   comms-member-daemon: citrate-comms@f6652a56b92f897b71cd5e9da17521433fb884d6, cargo-about 0.9.2, aarch64-apple-darwin, x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu, x86_64-pc-windows-msvc, 193 third-party packages
@@ -59,8 +59,8 @@ async-trait 0.1.89  MIT OR Apache-2.0  [T1]  https://github.com/dtolnay/async-tr
 atk 0.18.2  MIT  [T1]  https://github.com/gtk-rs/gtk3-rs  (on x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu only)
 atk-sys 0.18.2  MIT  [T1]  https://github.com/gtk-rs/gtk3-rs  (on x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu only)
 atomic-waker 1.1.2  Apache-2.0 OR MIT  [T6, T1]  https://github.com/smol-rs/atomic-waker
-aws-lc-rs 1.17.0  ISC AND (Apache-2.0 OR ISC)  [T7]  https://github.com/aws/aws-lc-rs
-aws-lc-sys 0.41.0  ISC AND (Apache-2.0 OR ISC) AND Apache-2.0 AND MIT AND BSD-3-Clause AND (Apache-2.0 OR ISC OR MIT) AND (Apache-2.0 OR ISC OR MIT-0)  [T2, T4, T7, T8]  https://github.com/aws/aws-lc-rs
+aws-lc-rs 1.19.0  ISC AND (Apache-2.0 OR ISC)  [T7]  https://github.com/aws/aws-lc-rs
+aws-lc-sys 0.47.0  ISC AND (Apache-2.0 OR ISC) AND Apache-2.0 AND MIT AND BSD-3-Clause AND (Apache-2.0 OR ISC OR MIT) AND (Apache-2.0 OR ISC OR MIT-0)  [T2, T4, T7, T8]  https://github.com/aws/aws-lc-rs
 base16ct 0.2.0  Apache-2.0 OR MIT  [T1]  https://github.com/RustCrypto/formats/tree/master/base16ct
 base64 0.21.7  MIT OR Apache-2.0  [T3]  https://github.com/marshallpierce/rust-base64  (on aarch64-apple-darwin only)
 base64 0.22.1  MIT OR Apache-2.0  [T3]  https://github.com/marshallpierce/rust-base64
@@ -3453,7 +3453,7 @@ Copyright (c) 2019-2021 DebugSteven. All rights reserved.
 Copyright (c) 2019 Intel Corporation. All rights reserved.
   applies to: ittapi-sys 0.4.0
 Copyright (c) <year> <owner>.
-  applies to: alloc-stdlib 0.2.4, aws-lc-sys 0.41.0, curve25519-dalek 4.1.3, ittapi 0.4.0
+  applies to: alloc-stdlib 0.2.4, aws-lc-sys 0.47.0, curve25519-dalek 4.1.3, ittapi 0.4.0
 Copyright © WHATWG (Apple, Google, Mozilla, Microsoft).
   applies to: encoding_rs 0.8.35
 
@@ -3745,7 +3745,7 @@ THE SOFTWARE IS PROVIDED "AS IS" AND ISC DISCLAIMS ALL WARRANTIES WITH REGARD TO
 ---- T8: MIT ----
 
 Copyright (c) 2015-2020 the fiat-crypto authors (see
-  applies to: aws-lc-sys 0.41.0
+  applies to: aws-lc-sys 0.47.0
 
 The MIT License (MIT)
 
