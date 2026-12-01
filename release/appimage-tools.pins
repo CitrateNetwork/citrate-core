@@ -1,0 +1,12 @@
+# Tauri CLI 2.11.4 AppImage helpers, staged into $XDG_CACHE_HOME/tauri before bundling.
+# arch kind cache-name sha256 source-url
+# AppRun/plugin digests: upstream GitHub release asset digest. linuxdeploy: SHA-256 of
+# official release bytes measured on Linux build host 2. Shell plugins: immutable commits.
+x86_64 elf AppRun-x86_64 f30140a43a0a59e46db21bdefdf749b9e9f2c6946e92afabbacf98b8ae73fb4f https://github.com/tauri-apps/binary-releases/releases/download/apprun-old/AppRun-x86_64
+aarch64 elf AppRun-aarch64 072f17c0895a85c490282fe5395c5007e5fc75da727e553b3b8fb680feb11578 https://github.com/tauri-apps/binary-releases/releases/download/apprun-old/AppRun-aarch64
+x86_64 elf linuxdeploy-x86_64.AppImage e762bea85c8eb0d4b3508d46e5c1f037f717d0f9303ae3b4aafc8b04991fa1ef https://github.com/tauri-apps/binary-releases/releases/download/linuxdeploy/linuxdeploy-x86_64.AppImage
+aarch64 elf linuxdeploy-aarch64.AppImage b12b5cc57bd0921e1f98d73f58aa364503bc1a27f54b7a69fd2870bce7fa2f55 https://github.com/tauri-apps/binary-releases/releases/download/linuxdeploy/linuxdeploy-aarch64.AppImage
+any shell linuxdeploy-plugin-gtk.sh 7804c9eef13e59bf2783aad9882ef9db8f3f3f9e8d631874b1d348d550a3693f https://raw.githubusercontent.com/tauri-apps/linuxdeploy-plugin-gtk/dda522bce37387f1b853d9095713bfaa924c8423/linuxdeploy-plugin-gtk.sh
+any shell linuxdeploy-plugin-gstreamer.sh c107b49d84edbffc6ab226ed1007e0626a4f7aa2c3a36b7782bef62351d49e94 https://raw.githubusercontent.com/tauri-apps/linuxdeploy-plugin-gstreamer/2a2e67491c32995a3f279ad0ecbe77abd512b42a/linuxdeploy-plugin-gstreamer.sh
+x86_64 elf linuxdeploy-plugin-appimage.AppImage 49d6a17160675a6bd1781699aae6bdf7692d98552e02a3671d2183d10547842e https://github.com/linuxdeploy/linuxdeploy-plugin-appimage/releases/download/continuous/linuxdeploy-plugin-appimage-x86_64.AppImage
+aarch64 elf linuxdeploy-plugin-appimage.AppImage 518f4b49a561c157b23fd1ba4e857b8fa2271a038ac711bdedab6f018acbe7e5 https://github.com/linuxdeploy/linuxdeploy-plugin-appimage/releases/download/continuous/linuxdeploy-plugin-appimage-aarch64.AppImage
