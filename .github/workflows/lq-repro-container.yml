@@ -70,34 +70,44 @@ jobs:
             const m = JSON.parse(fs.readFileSync(p, "utf8"));
             for (const c of m.components) if (c.id === "citrate-node") c.build.reproducible = true;
             fs.writeFileSync(p, JSON.stringify(m, null, 2) + "\n");'
-      - name: Build twice in two roots, inside the container
+      - name: Build twice in separate roots at one canonical container path
         run: |
           set -euo pipefail
           work="$(dirname "$GITHUB_WORKSPACE")"
           core="$(basename "$GITHUB_WORKSPACE")"
-          mkdir -p "$work/out"
-          docker run --rm -v "$work:/work" -w "/work/$core" -e HOST -e CHECKOUT -e CORE="$core" citrate-lq-build:pinned \
-            bash -euo pipefail -c '
-              git config --global --add safe.directory "*"
-              export TMPDIR=/work/tmp; mkdir -p "$TMPDIR"
-              set +e
-              scripts/check-reproducible.sh citrate-node --checkout "../$CHECKOUT" --target x86_64-unknown-linux-gnu --keep 2>&1 | tee /work/out/check.log
-              set -e
-              ta="$(ls -d /work/tmp/repro-a.*/cb/*/target)"; tb="$(ls -d /work/tmp/repro-second-root.*/cb/*/target)"
-              for r in a b; do
-                t="$ta"; [ "$r" = b ] && t="$tb"
-                # A reproducible build on the host triple runs without --target (build-component.sh,
-                # #1390), so the binary is target/release/citrate; a --target build would put it
-                # under the triple. Record whichever exists; if neither does, stop (exit 2).
+          mkdir -p "$work/out" "$work/tmp/repro-a" "$work/tmp/repro-b"
+          # openssl-src configures --prefix from OUT_DIR and embeds it in libcrypto.a. Two
+          # independent host roots therefore need the same path *inside* separate containers.
+          # The host roots stay distinct for the four-record comparison and are never shared.
+          for r in a b; do
+            docker run --rm -v "$work:/work" -v "$work/tmp/repro-$r:/build" \
+              -w "/work/$core" -e HOST -e CHECKOUT -e ROOT="$r" \
+              citrate-lq-build:pinned bash -euo pipefail -c '
+                git config --global --add safe.directory "*"
+                CITRATE_COMPONENT_BUILD_ROOT=/build/cb \
+                  scripts/build-component.sh citrate-node --checkout "../$CHECKOUT" \
+                    --target x86_64-unknown-linux-gnu --out-dir /build/out --print-digest \
+                  >"/work/out/build-$HOST-$ROOT.log" 2>&1
+                t="$(ls -d /build/cb/*/target)"
                 n="$t/release/citrate"
                 [ -f "$n" ] || n="$t/x86_64-unknown-linux-gnu/release/citrate"
                 [ -f "$n" ] || { echo "no citrate binary under $t" >&2; exit 2; }
-                node scripts/ci/lq/repro-container.mjs record --who "$HOST/$r" --target-dir "$t" \
-                  --node "$n" --out "/work/out/record-$HOST-$r.json"
-              done
-              node scripts/ci/lq/repro.mjs compare "$ta" "$tb" > /work/out/compare.txt || true
-              chmod -R a+rX /work/out'
-          { echo "### $HOST"; echo '```'; tail -n 3 "$work/out/check.log"; head -n 30 "$work/out/compare.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+                node scripts/ci/lq/repro-container.mjs record --who "$HOST/$ROOT" \
+                  --target-dir "$t" --node "$n" \
+                  --out "/work/out/record-$HOST-$ROOT.json"
+                chmod -R a+rX /work/out /build
+              '
+          done
+          ta="$(ls -d "$work/tmp/repro-a/cb/"*/target)"
+          tb="$(ls -d "$work/tmp/repro-b/cb/"*/target)"
+          node scripts/ci/lq/repro.mjs compare "$ta" "$tb" > "$work/out/compare.txt" || true
+          {
+            echo "▶ build 1 of 2 in $work/tmp/repro-a (mounted at /build)"
+            tail -n 1 "$work/out/build-$HOST-a.log"
+            echo "▶ build 2 of 2 in $work/tmp/repro-b (mounted at /build)"
+            tail -n 1 "$work/out/build-$HOST-b.log"
+          } > "$work/out/check.log"
+          { echo "### $HOST"; echo '```'; cat "$work/out/check.log"; head -n 30 "$work/out/compare.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
           mkdir -p out && cp "$work"/out/record-*.json "$work"/out/compare.txt "$work"/out/check.log out/
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()

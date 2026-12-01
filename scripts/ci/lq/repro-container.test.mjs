@@ -15,6 +15,16 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, "..", "..", "..");
 const recipe = () => fs.readFileSync(path.join(here, "container", "Containerfile"), "utf8");
 
+describe("the two-root container recipe", () => {
+  it("builds each root in a separate container at one canonical /build path", () => {
+    const workflow = fs.readFileSync(path.join(repo, ".github/workflows/lq-repro-container.yml"), "utf8");
+    expect(workflow).toMatch(/for r in a b; do/);
+    expect(workflow).toMatch(/-v "\$work\/tmp\/repro-\$r:\/build"/);
+    expect(workflow).toMatch(/CITRATE_COMPONENT_BUILD_ROOT=\/build\/cb/);
+    expect(workflow).not.toContain("scripts/check-reproducible.sh citrate-node");
+  });
+});
+
 describe("the container recipe pins everything that compiles", () => {
   it("the base image by digest, never by tag alone", () => {
     expect(recipe()).toMatch(/^FROM docker\.io\/library\/ubuntu:24\.04@sha256:[0-9a-f]{64}$/m);
