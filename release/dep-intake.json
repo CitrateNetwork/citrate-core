@@ -157,6 +157,30 @@
       "origins": [
         "registry+https://github.com/rust-lang/crates.io-index"
       ]
+    },
+    {
+      "deps": [
+        "cargo:cmov",
+        "cargo:ctutils",
+        "cargo:libcrux-macros",
+        "cargo:libcrux-ml-dsa",
+        "cargo:slh-dsa"
+      ],
+      "lane": "L9",
+      "wp": "L9-WP18",
+      "reason": "Dual-signature verify for the updater feed (P-RELEASE: Ed25519 + ML-DSA-65, FIPS 204; SLH-DSA-SHA2-128s for roots, FIPS 205). citrate-pqc at the same rev 2091bc9a gains feature `sig` (verify only); `sign` is enabled for the dev-dependency only (tests make keys), so no signing code is in the app. New versions of names already locked arrive with them: bindgen 0.73.2, block-buffer 0.12.1, const-oid 0.10.3, crabgrind 0.4.0, crypto-common 0.2.2, der 0.8.3, digest 0.11.3, ed25519 3.0.0, ed25519-dalek 3.0.0, hax-lib 0.4.2, hax-lib-macros 0.4.2, hax-lib-macros-types 0.4.2, hmac 0.13.0, hybrid-array 0.4.15, keccak 0.2.2, libcrux-intrinsics 0.0.10, libcrux-platform 0.0.4, libcrux-secrets 0.0.8, libcrux-sha3 0.0.12, libcrux-traits 0.0.10, pkcs8 0.11.0, sha2 0.11.2, sha3 0.11.0, signature 3.0.0, spki 0.8.1.",
+      "licence": "Apache-2.0 (libcrux-ml-dsa, libcrux-macros); Apache-2.0 OR MIT (slh-dsa, signature, ed25519, hybrid-array, ctutils, cmov, der, spki, pkcs8, const-oid, digest, crypto-common, block-buffer, sha2, sha3, keccak, hmac); BSD-3-Clause (ed25519-dalek)",
+      "reviewer": "citrate-pqc #3 (dual signatures) and #8 (sig feature, slh-dsa 0.2.0-rc.5) independent reviews; L0 lane lead for this intake; independent supply-chain review via review_queue.md",
+      "supply_chain": {
+        "skill": "supply-chain-risk-auditor",
+        "result": "pass-with-notes",
+        "notes": "libcrux-ml-dsa 0.0.12 is an exact-pinned pre-1.0 Cryspen crate, KAT-covered in citrate-pqc (NIST ACVP sigVer ML-DSA-65, Wycheproof mldsa_65_verify). slh-dsa 0.2.0-rc.5 is a RustCrypto pre-release, exact-pinned, KAT-covered (ACVP sigVer SLH-DSA-SHA2-128s); release roots only. ed25519-dalek 3.0.0 is on curve25519-dalek 5.1.0 (RUSTSEC-2026-0620 fixed). The RustCrypto 0.11/3.x trait line (digest 0.11, signature 3, sha2 0.11, sha3 0.11) sits beside the 0.10 line already locked; no Core source calls the new line directly."
+      },
+      "origins": [
+        "git+https://github.com/CitrateNetwork/citrate-pqc",
+        "registry+https://github.com/rust-lang/crates.io-index"
+      ],
+      "drift": "citrate-federation manifest.toml [[drift]] consumer citrate-core, dep_repo citrate-pqc, file src-tauri/Cargo.toml, pin_field citrate-pqc (unchanged rev 2091bc9a; features only)"
     }
   ]
 }

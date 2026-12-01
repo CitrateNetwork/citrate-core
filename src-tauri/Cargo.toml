@@ -163,7 +163,10 @@ citrate-commd = { git = "https://github.com/CitrateNetwork/citrate-chain.git", r
 # default features off and none added: kem, envelope, sym and channel are always on; `sig`,
 # `hazmat`, `sign` and `async` stay off in the app. Rule 12 [[drift]] in citrate-federation
 # manifest.toml; release/dep-intake.json row L9-WP14.
-citrate-pqc = { git = "https://github.com/CitrateNetwork/citrate-pqc", rev = "2091bc9a2043cb6ac51d7e7778c80ccb221105b4", default-features = false }
+# L9-WP18: + `sig` (verify only: Ed25519 + ML-DSA-65 / SLH-DSA dual signatures for the updater
+# feed, profile P-RELEASE). `sign` is a dev-dependency feature only (tests make keys); the app
+# never signs.
+citrate-pqc = { git = "https://github.com/CitrateNetwork/citrate-pqc", rev = "2091bc9a2043cb6ac51d7e7778c80ccb221105b4", default-features = false, features = ["sig"] }
 # W1.1 — proposer identity. The node's block-signing (proposer) key is a deterministic
 # ed25519 key seeded from Sha3_256(domain ‖ coinbase32); the app must derive the SAME
 # public value to read validatorInfo(pubkey) and drive registration. We reimplement the
@@ -248,6 +251,8 @@ windows = { version = "0.61", features = ["Security_Credentials_UI", "Foundation
 objc2-local-authentication = { version = "0.3.2", default-features = false, features = ["std", "LAContext", "LAError", "block2"] }
 
 [dev-dependencies]
+# L9-WP18 test-only: release-tool signing (key generation, sign_dual) to make test feed entries.
+citrate-pqc = { git = "https://github.com/CitrateNetwork/citrate-pqc", rev = "2091bc9a2043cb6ac51d7e7778c80ccb221105b4", default-features = false, features = ["sig", "sign"] }
 # HUP-S5.4 test-only: resolve the app's ACL (permissions/main-window.toml + capabilities/*.json)
 # with Tauri's own resolver, to prove pop-out windows get no app command. Same versions tauri
 # already pulls in (no new crates).
