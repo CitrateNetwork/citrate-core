@@ -11,6 +11,9 @@ import type { SimHost } from "./index";
 /** Why the preview keeps no group history on disk. */
 export const SESSION_ONLY_HISTORY = "the browser preview has no sealed store, so group history is kept for this session only";
 
+/** Why the preview keeps no media (L4-WP18): a chip says the file was kept as a name only. */
+export const NO_MEDIA_STORE = "the browser preview has no sealed media store";
+
 export function simConversations(_host: SimHost): ConversationsDomain {
   const none = (op: string) => Promise.reject(new Unavailable("conversations", op, SESSION_ONLY_HISTORY));
   return {
@@ -18,6 +21,10 @@ export function simConversations(_host: SimHost): ConversationsDomain {
     historyAppend: () => none("historyAppend"),
     historyErase: () => none("historyErase"),
     historyImportLegacy: () => none("historyImportLegacy"),
+    mediaPut: () => Promise.reject(new Unavailable("conversations", "mediaPut", NO_MEDIA_STORE)),
+    mediaGet: () => Promise.reject(new Unavailable("conversations", "mediaGet", NO_MEDIA_STORE)),
+    mediaDelete: () => Promise.reject(new Unavailable("conversations", "mediaDelete", NO_MEDIA_STORE)),
+    mediaPick: () => Promise.reject(new Unavailable("conversations", "mediaPick", NO_MEDIA_STORE)),
     // L4-WP07b: the preview has no comms daemon, so names cannot be signed here.
     setName: () => Promise.reject(new Unavailable("conversations", "setName", "names are set in the desktop app (the comms daemon signs them)")),
     setNick: () => Promise.reject(new Unavailable("conversations", "setNick", "nicknames are set in the desktop app (the comms daemon signs them)")),
