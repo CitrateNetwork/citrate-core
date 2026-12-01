@@ -851,7 +851,7 @@ jobs:
       - name: Build the AppImage and .deb; name them as the updater feed does
         run: |
           set -euo pipefail
-          node --test scripts/ci/pin-appimage-tools.test.mjs
+          node --test scripts/ci/pin-appimage-tools.nodecheck.mjs
           export XDG_CACHE_HOME="$RUNNER_TEMP/citrate-tauri-cache"
           scripts/ci/pin-appimage-tools.sh prepare "${TRIPLE%%-*}" "$XDG_CACHE_HOME"
           APPIMAGE_EXTRACT_AND_RUN=1 NO_STRIP=1 npx tauri build --target "$TRIPLE" \
