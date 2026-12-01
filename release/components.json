@@ -266,12 +266,12 @@
       "source": {
         "repo": "CitrateNetwork/citrate-agent-runtime",
         "checkout": "citrate-agent-runtime",
-        "rev": "7b8d06ffa7c9617038b2a8998facec3c64204828"
+        "rev": "5f54f31b93f459145fce02a541693b054e2b01b3"
       },
       "federation": {
-        "rev": "7b8d06ffa7c9617038b2a8998facec3c64204828",
+        "rev": "5f54f31b93f459145fce02a541693b054e2b01b3",
         "status": "match",
-        "note": "citrate-federation#712 (Rule 12, merges before this) pins [repos.citrate-agent-runtime] and the citrate-core externalBin:hermes row at 7b8d06ff: main with #117 (core #1006: /records/core accepts hic.decision, hic.level_changed, hic.quarantine and the L2-WP05 hic.envelope_* kinds; agent-records gains the hic-0 and hic-3 tiers), #119 (RUSTSEC-2026-0620 time-box), #113 (wasmtime 49.0.7, url 2.5.9), #98 and #112 (Windows sandbox spike crate, not in the sidecar). Prev aa12b10e (shipped in 0.5.4 to 0.5.9)."
+        "note": "citrate-federation (Rule 11/12; the [repos.citrate-agent-runtime] rev bump to 5f54f31b and the citrate-core cargo [[drift]] rows for citrate-agent-shell / citrate-agent-egress merge before this PR) pins agent-runtime main 5f54f31b, the ONE rev for the hermes sidecar and the two crates core takes (dep-intake one-rev rule, L0-WP10m): over 7b8d06ff it adds #114-#116, #122, #124 (L2-WP09 agent-process sandbox), #125 (sessions accept core's HIC policy document; the auto-approve list applies only at HIC-1), #126 (L1-WP17 tool search), #127, #129, #130 (L1-WP07 Hermes over ACP), #128 (forge_build tool), #132-#135 (L2-WP10 egress relay and sandbox bridges), #136 (TLC in CI), #137 (L2-WP11b Windows sandbox backend). Prev 7b8d06ff (core #1006/#1123)."
       },
       "build": {
         "kind": "cargo",
@@ -287,20 +287,20 @@
       },
       "artifacts": {
         "aarch64-apple-darwin": {
-          "runtime_deps_asset": "hermes-aarch64-apple-darwin-7b8d06ffa7c9",
-          "evidence": "GitHub-hosted macOS (owner decision 2026-11-29: no release-Mac step for this sidecar): .github/workflows/sidecar-pins.yml https://github.com/CitrateNetwork/citrate-core/actions/runs/46314051945 job hermes-sidecar (aarch64-apple-darwin), runner macos-15, Xcode 16.4, rustc 1.96.0, scripts/build-component.sh hermes-sidecar --target aarch64-apple-darwin --print-digest at CitrateNetwork/citrate-agent-runtime 7b8d06ffa7c9 (--locked, strip -x), built twice from a clean target dir with the same sha256; its PROVENANCE record (sha256 a35033fe5cd0e88dfc864ae52f02da5fd8353042f269acc3ba8b7fbc029ed3cc) is pinned in src-tauri/runtime-deps.sha256 next to it. An earlier run of the same job, 46310921985 (workflow sidecar-macos.yml, superseded by sidecar-pins.yml in #1113), gave the same bytes from two more clean builds. The same jobs built x86_64-apple-darwin (not a release target): d8dd212c5df866f5252f5d24d2f2c99f82c879730fe371a475a9c397318d489b. Upload of these bytes and the record to runtime-deps under this name: owner-approved step, download-back sha256 must match the pin"
+          "runtime_deps_asset": "hermes-aarch64-apple-darwin-5f54f31b93f4",
+          "evidence": "GitHub-hosted macOS (owner decision 2026-11-29: no release-Mac step for this sidecar): .github/workflows/sidecar-pins.yml https://github.com/CitrateNetwork/citrate-core/actions/runs/46396675523 (workflow_dispatch on the throwaway ref test/l0r5-hermes-pin, component hermes-sidecar, rev 5f54f31b, 2026-11-30, L0-WP10m) job hermes-sidecar (aarch64-apple-darwin), runner macos-15 (image macos15/20261123.0558.1), Xcode 16.4, rustc 1.96.0, scripts/build-component.sh hermes-sidecar --target aarch64-apple-darwin --print-digest at CitrateNetwork/citrate-agent-runtime 5f54f31b93f4 (--locked, stripped), built twice from a clean target dir with the same sha256; its PROVENANCE record is pinned in src-tauri/runtime-deps.sha256 next to it. The same run built x86_64-apple-darwin (not a release target): 7a3b5e0d63f391837773618047d59699da4d8cbd941e2b7700ca6309c20e1599. Upload of these bytes and the record to runtime-deps under this name: owner-approved step, download-back sha256 must match the pin"
         },
         "x86_64-unknown-linux-gnu": {
-          "runtime_deps_asset": "hermes-x86_64-unknown-linux-gnu-7b8d06ffa7c9",
-          "evidence": "GitHub-hosted ubuntu-22.04 (image ubuntu22/20261122.372.1, glibc 2.35, the floor citrate-core-linux-build had; owner decision 2026-11-29, host 1 unreliable): .github/workflows/sidecar-pins.yml https://github.com/CitrateNetwork/citrate-core/actions/runs/46314051945 job hermes-sidecar (x86_64-unknown-linux-gnu), rustc 1.96.0, scripts/build-component.sh hermes-sidecar --target x86_64-unknown-linux-gnu --print-digest at CitrateNetwork/citrate-agent-runtime 7b8d06ffa7c9 (--locked, strip -x), built twice from a clean target dir with the same sha256 40f23b24...; highest symbol GLIBC_2.34. The bytes embed the runner's build root, so a rebuild on citrate-core-linux-build does not reproduce them: like the node, hermes x86_64 is a fixed runtime-deps asset that the Linux release stages (docs/RELEASE_LINUX.md section 2), not a rebuild. Its PROVENANCE record is pinned in src-tauri/runtime-deps.sha256 next to it. Upload of these bytes and the record under this name: owner-approved step, download-back sha256 must match the pin. Replaces the aa12b10e pin 5f4757d4"
+          "runtime_deps_asset": "hermes-x86_64-unknown-linux-gnu-5f54f31b93f4",
+          "evidence": "GitHub-hosted ubuntu-22.04 (image ubuntu22/20261122.372.1, glibc 2.35, the floor citrate-core-linux-build had; owner decision 2026-11-29): .github/workflows/sidecar-pins.yml https://github.com/CitrateNetwork/citrate-core/actions/runs/46396675523 job hermes-sidecar (x86_64-unknown-linux-gnu), rustc 1.96.0, scripts/build-component.sh hermes-sidecar --target x86_64-unknown-linux-gnu --print-digest at CitrateNetwork/citrate-agent-runtime 5f54f31b93f4 (--locked, host == target, stripped), built twice from a clean target dir with the same sha256; its PROVENANCE record is pinned next to it. The bytes embed the runner's build root, so the release host stages this asset (docs/RELEASE_LINUX.md exception). Upload: owner-approved step, download-back sha256 must match the pin"
         },
         "aarch64-unknown-linux-gnu": {
-          "runtime_deps_asset": "hermes-aarch64-unknown-linux-gnu-7b8d06ffa7c9",
-          "evidence": "GitHub-hosted ubuntu-24.04-arm (image ubuntu24-arm64/20261122.193.1, glibc 2.39, as release.yml's dry run; owner decision 2026-11-29): .github/workflows/sidecar-pins.yml https://github.com/CitrateNetwork/citrate-core/actions/runs/46314051945 job hermes-sidecar (aarch64-unknown-linux-gnu), rustc 1.96.0, scripts/build-component.sh hermes-sidecar --target aarch64-unknown-linux-gnu --print-digest at CitrateNetwork/citrate-agent-runtime 7b8d06ffa7c9 (--locked, strip -x on the runner, host == target), built twice from a clean target dir with the same sha256; its PROVENANCE record is pinned in src-tauri/runtime-deps.sha256 next to it. Upload of these bytes and the record to runtime-deps under this name: owner-approved step, download-back sha256 must match the pin"
+          "runtime_deps_asset": "hermes-aarch64-unknown-linux-gnu-5f54f31b93f4",
+          "evidence": "GitHub-hosted ubuntu-24.04-arm (image ubuntu24-arm64/20261122.193.1, glibc 2.39, as release.yml's dry run; owner decision 2026-11-29): .github/workflows/sidecar-pins.yml https://github.com/CitrateNetwork/citrate-core/actions/runs/46396675523 job hermes-sidecar (aarch64-unknown-linux-gnu), rustc 1.96.0, scripts/build-component.sh hermes-sidecar --target aarch64-unknown-linux-gnu --print-digest at CitrateNetwork/citrate-agent-runtime 5f54f31b93f4 (--locked, host == target, stripped), built twice from a clean target dir with the same sha256; its PROVENANCE record is pinned next to it. Upload: owner-approved step, download-back sha256 must match the pin"
         }
       },
       "pending": {
-        "x86_64-pc-windows-msvc": "OWED (L0-WP01s, 2026-11-29): release-windows.yml on a GitHub-hosted windows-2022 runner builds hermes at 7b8d06ff with build-hermes.sh --target x86_64-pc-windows-msvc --print-digest; uploaded as hermes-x86_64-pc-windows-msvc-7b8d06ffa7c9 with its PROVENANCE record (owner-approved upload)"
+        "x86_64-pc-windows-msvc": "OWED (L0-WP10m, 2026-11-30): release-windows.yml on a GitHub-hosted windows-2022 runner builds hermes at 5f54f31b with build-hermes.sh --target x86_64-pc-windows-msvc --print-digest; uploaded as hermes-x86_64-pc-windows-msvc-5f54f31b93f4 with its PROVENANCE record (owner-approved upload)"
       }
     },
     {

@@ -138,6 +138,27 @@
       "origins": [
         "registry+https://github.com/rust-lang/crates.io-index"
       ]
+      },
+      {
+        "deps": [
+        "cargo:citrate-agent-shell",
+        "cargo:citrate-agent-egress",
+        "cargo:citrate-agent-guard"
+      ],
+      "lane": "L2",
+      "wp": "L2-WP10c + L1-WP05 (L0 Cargo seam L0-WP10m)",
+      "reason": "Core runs the agent sandbox and its egress relay itself: one relay and bridge per HIC-3 session (L2-WP10 part c) and fs/terminal work through the sandbox (L1-WP05). citrate-agent-shell (the agent sandbox: bwrap on Linux, Seatbelt on macOS, AppContainer on Windows) and citrate-agent-egress (the loopback CONNECT relay to a compiled-in host list, with citrate-agent-guard for its host checks), first-party crates of CitrateNetwork/citrate-agent-runtime at one rev (5f54f31b: main with #134, #135 and #137, each independently reviewed). No call site in this seam. Their third-party dependencies (serde, serde_json, libc, windows-sys 0.61, base64 0.22, getrandom 0.2, unicode-normalization) are all already in Cargo.lock; the lock gains only these three packages.",
+      "licence": "Apache-2.0 (citrate-agent-runtime workspace)",
+      "reviewer": "pending: one independent review (sandbox; review pool)",
+      "supply_chain": {
+        "skill": "supply-chain-risk-auditor",
+        "result": "pass",
+        "notes": "First-party Citrate git dependencies pinned to a full commit (5f54f31b93f459145fce02a541693b054e2b01b3) of a public CitrateNetwork repo; each change in it was reviewed there (runtime #134, #135, #137, sandbox focus). No new third-party package: cargo metadata adds exactly these three entries to Cargo.lock and moves nothing else. Rule 12: the citrate-federation [[drift]] rows (consumer citrate-core, dep_repo citrate-agent-runtime, file src-tauri/Cargo.toml, pin_field citrate-agent-shell / citrate-agent-egress) land first."
+      },
+      "origins": [
+        "git+https://github.com/CitrateNetwork/citrate-agent-runtime"
+      ],
+      "drift": "citrate-federation manifest.toml [[drift]] consumer citrate-core, dep_repo citrate-agent-runtime, file src-tauri/Cargo.toml, pin_field citrate-agent-shell and citrate-agent-egress (to land first, Rule 12)"
     }
   ]
 }
