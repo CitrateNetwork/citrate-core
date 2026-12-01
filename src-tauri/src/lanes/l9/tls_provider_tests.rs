@@ -243,7 +243,10 @@ fn foreign_process_provider_fails_closed() {
         .env(CHILD, "1")
         .output()
         .expect("spawn isolated test process");
-    assert!(!output.status.success(), "foreign TLS provider must abort startup");
+    assert!(
+        !output.status.success(),
+        "foreign TLS provider must abort startup"
+    );
     assert!(
         String::from_utf8_lossy(&output.stderr).contains("foreign TLS provider"),
         "failure must identify the security gate"
