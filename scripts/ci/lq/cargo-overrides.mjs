@@ -269,8 +269,19 @@ export function cargoFindings(files) {
   for (const { path: file, text } of files) {
     if (!isWorkflowPath(file)) continue;
     const bodies = scriptBodyLines(text);
+    let runIndent = null;
+    const writtenScripts = new Set();
     for (const { line, text: raw } of logicalLines(text)) {
       const add = (msg) => out.push({ file, line, msg });
+      const indent = raw.match(/^\s*/)[0].length;
+      if (runIndent !== null && raw.trim() && indent <= runIndent) {
+        runIndent = null;
+        writtenScripts.clear();
+      }
+      if (/^\s*(?:-\s+)?run:\s*[|>][-+]?\s*$/.test(raw)) {
+        runIndent = raw.indexOf("run:");
+        writtenScripts.clear();
+      }
       if (bodies.has(line)) {
         // Data to the shell, but the interpreter can still run cargo or write the lock.
         if (/\bcargo\b/.test(raw) && /\b(?:exec(?:Sync|File|FileSync)?|spawn(?:Sync)?|subprocess|os\.system|popen|system)\b/.test(raw)) add("a script body runs cargo (it cannot be judged; run cargo from the shell with --locked)");
@@ -290,9 +301,25 @@ export function cargoFindings(files) {
       else cmd = raw;
       if (cmd === null) continue;
       cmd = decodeAnsiC(stripComment(cmd));
-      // A message (echo, printf, Write-Host/Output) names commands without running them, unless the
-      // line pipes it into a shell or eval (review: `echo "cargo build" | bash`).
+      // A generated script cannot be checked by looking only at the later `bash file` line.
+      // Track simple redirection/tee writes within this run block and refuse execution of that
+      // same path. Checked-in scripts (not written here) remain usable.
+      for (const m of cmd.matchAll(/(?:>>?\s*|\|\s*tee\s+)(?:"([^"]+)"|'([^']+)'|([./$\w{}-]+))/g)) {
+        writtenScripts.add(m[1] ?? m[2] ?? m[3]);
+      }
+      for (const script of writtenScripts) {
+        const quoted = script.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+        if (new RegExp(`(?:^|[;&|\\s])(?:ba|z|da)?sh\\s+["']?${quoted}(?:["']|\\b)|(?:^|[;&|\\s])\\./${quoted}\\b`, "i").test(cmd)) {
+          add(`runs a script written in this run block (${script}; its commands cannot be judged)`);
+        }
+      }
+      // Text piped into a shell is executable, and decoders/format strings can assemble command
+      // words that this static scan cannot recover. No current workflow needs such a pipeline.
+      // Refuse it instead of trying to enumerate encodings (review round 7 of #1059).
       const runsText = /\|\s*(?:sudo\s+)?(?:ba|z|da)?sh\b|\|\s*(?:pwsh|iex|Invoke-Expression)\b|\beval\b/i.test(cmd);
+      if (/\|\s*(?:sudo\s+)?(?:ba|z|da)?sh\b|\|\s*(?:pwsh|iex|Invoke-Expression)\b|\bxargs\b[^;&|\n]*\b(?:ba|z|da)?sh\b/i.test(cmd)) {
+        add("pipes or passes generated text to a shell (the command cannot be judged)");
+      }
       // Text a shell will run is read as the shell will see it: printf %b / echo -e escapes decoded.
       if (runsText) cmd = cmd.replace(/\\x([0-9a-fA-F]{1,2})|\\0?([0-7]{1,3})/g, (_, h, o) => String.fromCharCode(h ? parseInt(h, 16) : parseInt(o, 8) & 0xff));
       // A script that edits files in place, or any python on a line naming the lock (review round 4).
@@ -308,7 +335,10 @@ export function cargoFindings(files) {
           return WRITERS.has(w) || /^-[ioO]$/.test(x);
         });
         if (lockWrite) add("writes or removes Cargo.lock (a build after it is not the committed lock)");
-        if (!runsText && /^(?:echo|printf|Write-Host|Write-Output)$/i.test(tokens[0] || "")) continue;
+        // A message is inert only without a redirect, tee or pipe. Those can write a script or
+        // feed a later shell, so inspect any visible cargo/tauri word inside the text as well.
+        const inertMessage = !runsText && !/[>|]/.test(cmd) && !/\btee\b/i.test(cmd);
+        if (inertMessage && /^(?:echo|printf|Write-Host|Write-Output)$/i.test(tokens[0] || "")) continue;
         // A brace expansion that makes a cargo or tauri word (`{cargo,} build`, `{c,}argo`) builds the
         // command at expansion time, out of sight of the checks below (review round 5): refused.
         for (const t of tokens) {
