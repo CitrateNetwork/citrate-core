@@ -33,6 +33,15 @@
 set -u
 BIN="$(cd "$(dirname "$0")" && pwd)"
 MODE="$(cat "$BIN/../lib/citrate-core-fake/mode" 2>/dev/null || echo good)"
+# The good fixture also checks the same isolated setting that lets the
+# real app close instead of hiding when the harness asks it to exit.
+if [ "$MODE" = good ]; then
+  tray_prefs="${XDG_DATA_HOME:-$HOME/.local/share}/ai.citrate.core/notify/tray.json"
+  if ! read -r prefs <"$tray_prefs" || [ "$prefs" != '{"keepRunning":false}' ]; then
+    echo "fake-app: missing quit preference in isolated test profile" >&2
+    exit 1
+  fi
+fi
 SIDECARS=(citrate ipfs mem-mcp)
 declare -A PIDS=()
 
