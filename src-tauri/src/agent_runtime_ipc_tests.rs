@@ -700,6 +700,37 @@ fn bearer_revoked_on_session_close() {
     assert_eq!(gateway_post(&url, &bearer).0, 401, "revoked when the start fails");
 }
 
+// The kill switch's ACP half (hic_stop_all, reviewer-J2's nb on core #1503): every live ACP
+// session of every agent ends and its gateway bearer is revoked. Scoped to this test's agents
+// with the same code path (`stop_agent_sessions_where`), since tests share the registry.
+#[test]
+fn stop_all_ends_every_agents_sessions_and_revokes_their_bearers() {
+    test_gateway();
+    let mut live = vec![];
+    let mut keep = vec![];
+    for (agent, sid) in [("acpgw-stopall-a", "s-1"), ("acpgw-stopall-b", "s-2"), ("acpgw-stopall-b", "s-3")] {
+        let (r, seen, fx) = start_seen(agent, &[("ACP_TEST_AGENT_SESSION_ID", sid)]);
+        r.unwrap_or_else(|e| panic!("start: {}", e.reason));
+        live.push(url_and_bearer(&seen));
+        keep.push(fx);
+    }
+    for (url, bearer) in &live {
+        assert_eq!(gateway_post(url, bearer).0, 200);
+    }
+    let stopped = stop_agent_sessions_where(|a| a.starts_with("acpgw-stopall-"));
+    assert_eq!(stopped, vec![("acpgw-stopall-a".to_string(), 1), ("acpgw-stopall-b".to_string(), 2)]);
+    for (url, bearer) in &live {
+        assert_eq!(gateway_post(url, bearer).0, 401, "revoked by stop all");
+    }
+    // Nothing of theirs is left, and stop all is a stop, not a ban: the agent can start again.
+    assert!(stop_agent_sessions_where(|a| a.starts_with("acpgw-stopall-")).is_empty());
+    let (r, seen, _fx) = start_seen("acpgw-stopall-a", &[("ACP_TEST_AGENT_SESSION_ID", "s-4")]);
+    let key = r.unwrap_or_else(|e| panic!("restart: {}", e.reason));
+    let (url, bearer) = url_and_bearer(&seen);
+    assert_eq!(gateway_post(&url, &bearer).0, 200);
+    end_session(&key);
+}
+
 // L1-WP16a part 2, review of 2c8523d0 (the Codex watcher's P2/P3 notes): a bearer never outlives
 // its session, whichever way the session ends, and two sessions never share a key.
 
