@@ -60,6 +60,29 @@ describe("release-local.sh arguments (--check-args)", () => {
     expect(r.out).toContain("Linux x86_64 aarch64");
   });
 
+  // L0-WP23 (E14.6): Windows joins the feed only when the release names it (--windows-dir); the
+  // lead decision of 2026-11-30 keeps it out until the Authenticode certificate exists (REL-5).
+  it("windows_dir_check_args: --windows-dir adds windows-x86_64; without it the feed has no Windows entry", () => {
+    const off = run(["--version", conf.version, ...linux()]);
+    expect(off.code, off.err).toBe(0);
+    expect(off.out).toContain("Windows: not in the feed");
+    fs.mkdirSync(path.join(dir, "win"));
+    const missing = run(["--version", conf.version, ...linux(), "--windows-dir", path.join(dir, "win")]);
+    expect(missing.code).not.toBe(0);
+    expect(missing.err + missing.out).toMatch(/no .*Citrate-Core-windows-x86_64-setup\.exe/);
+    fs.writeFileSync(path.join(dir, "win", "Citrate-Core-windows-x86_64-setup.exe"), "stand-in");
+    const on = run(["--version", conf.version, ...linux(), "--windows-dir", path.join(dir, "win")]);
+    expect(on.code, on.err).toBe(0);
+    expect(on.out).toContain("Windows x86_64 in the feed (windows-x86_64)");
+  });
+
+  it("signs, checks and ships the Windows update file with the others", () => {
+    const src = fs.readFileSync(script, "utf8");
+    expect(src).toMatch(/for f in Citrate-Core\.app\.tar\.gz "\$\{SIGNED_FILES\[@\]\}"; do\n\s+rm -f "\$OUT\/\$f\.sig"/);
+    expect(src).toMatch(/minisign -V -q -P "\$PUBKEY" -m "\$OUT\/\$f"/);
+    expect(src).toContain('cp "$WINDOWS_DIR/$f" "$OUT/$f"');
+  });
+
   const refusals = [
     ["a version that is not x.y.z", () => ["--version", "0.5.3-rc.1", ...linux()], /x\.y\.z/],
     ["a real release whose version is not the app's", () => ["--version", "9.9.9", ...linux()], /not tauri\.conf\.json/],

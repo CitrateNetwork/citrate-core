@@ -17,6 +17,7 @@
 
 use serde::Serialize;
 
+use crate::connections::mcp_auth::token_source::Revoked;
 use crate::connections::{ConnectionStatus, Service};
 use crate::lanes::l6::mcp_catalog::brand::{Client, BRAND_SERVERS};
 use crate::lanes::l6::mcp_catalog::{normalize_url, TrustBadge};
@@ -288,4 +289,94 @@ pub(crate) async fn connectors_list(app: tauri::AppHandle) -> Result<Vec<Connect
         ))
     })
     .await
+}
+
+/// What a `connectors_list` id names (L6-WP11b part 2a).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Target<'a> {
+    Native(Service),
+    Mcp(&'a str),
+}
+
+/// The connection `id` names, only in the forms `connectors_list` writes: `native:<service id>` or
+/// `mcp:<valid connector id>`.
+pub(crate) fn target(id: &str) -> Option<Target<'_>> {
+    if let Some(s) = id.strip_prefix("native:") {
+        return Service::from_id(s).map(Target::Native);
+    }
+    let c = id.strip_prefix("mcp:")?;
+    crate::connections::mcp_auth::store::valid_connector_id(c).then_some(Target::Mcp(c))
+}
+
+/// What the member is told after a remote revoke; `None` when there is nothing to add.
+pub(crate) fn revoke_message(r: &Revoked, name: &str) -> Option<String> {
+    match r {
+        Revoked::Confirmed | Revoked::NothingStored => None,
+        Revoked::NotSupported => Some(format!(
+            "Disconnected on this device: the sign-in is removed from this computer. {name} offers \
+             no way to revoke it from here; you can remove Citrate Core in your {name} account \
+             settings."
+        )),
+        Revoked::Failed(_) => Some(format!(
+            "Disconnected on this device: the sign-in is removed from this computer. {name} did \
+             not confirm it revoked access; you can remove Citrate Core in your {name} account \
+             settings."
+        )),
+    }
+}
+
+/// **connector_revoke**: disconnect one connection: revoked at the provider where it supports
+/// that, and removed from this computer whatever the answer. A native row goes through the same
+/// path as `connection_disconnect`; a remote MCP row through the token source's revoke (under its
+/// lifecycle lock, so a refresh in flight finishes first). Resolves with the row as it reads after;
+/// rejects with what happened when the provider did not confirm (the sign-in is gone either way).
+/// Data source: the custody vault (`connection-<service>`, `connection-mcp-<connectorId>`), the
+/// provider's revocation endpoint or the Citrate relay, then `connectors_list`'s sources.
+#[tauri::command]
+pub(crate) async fn connector_revoke(
+    app: tauri::AppHandle,
+    connector_id: String,
+) -> Result<ConnectorView, String> {
+    let rows = connectors_list(app.clone()).await?;
+    let name = rows
+        .iter()
+        .find(|r| r.id == connector_id)
+        .map(|r| r.name.clone())
+        .ok_or_else(|| "That connection is not in your list".to_string())?;
+    let app2 = app.clone();
+    let id = connector_id.clone();
+    let outcome: Result<(), String> = crate::blocking::off_main(move || {
+        let state = |e: &str| format!("internal: managed state unavailable ({e})");
+        let conn = tauri::Manager::try_state::<crate::connections::ConnectionState>(&app2)
+            .ok_or_else(|| state("connections"))?;
+        let custody = tauri::Manager::try_state::<crate::custody::CustodyState>(&app2)
+            .ok_or_else(|| state("custody"))?;
+        let auth = tauri::Manager::try_state::<crate::oidc::AuthState>(&app2)
+            .ok_or_else(|| state("auth"))?;
+        match target(&id) {
+            Some(Target::Native(s)) => crate::connections::connection_disconnect_sync(
+                conn,
+                custody,
+                auth,
+                s.id().to_string(),
+            ),
+            Some(Target::Mcp(c)) => {
+                let relay = crate::connections::oauth_client::relay::AuthorityRelay::new(
+                    &auth.0, &custody.0,
+                );
+                let r = crate::connections::mcp_auth::token_source::app_tokens(&app2)
+                    .revoke(&custody.0, Some(&relay), c)
+                    .map_err(|e| e.to_string())?;
+                revoke_message(&r, &name).map_or(Ok(()), Err)
+            }
+            None => Err("That connection is not in your list".to_string()),
+        }
+    })
+    .await;
+    let after = connectors_list(app.clone()).await?;
+    let row = after
+        .into_iter()
+        .find(|r| r.id == connector_id)
+        .ok_or_else(|| "That connection is not in your list".to_string())?;
+    outcome.map(|()| row)
 }

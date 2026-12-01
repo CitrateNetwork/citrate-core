@@ -36,6 +36,17 @@ pub(crate) mod model_companion;
 #[cfg(test)]
 mod model_companion_tests;
 
+// L5-WP08: an image made for the chat (the image_generate tool body) over the media routes.
+pub(crate) mod media_chat;
+#[cfg(test)]
+mod media_chat_tests;
+
+// L5-WP16a: the eval runner's core side (held-out pin, adapter stamp, scorecards beside the
+// adapter for the gate).
+pub(crate) mod lora_eval;
+#[cfg(test)]
+mod lora_eval_tests;
+
 // L5-WP17: LoRAFactory reads, the adapter manifest checks and the honest library states.
 pub(crate) mod lora_factory;
 #[cfg(test)]

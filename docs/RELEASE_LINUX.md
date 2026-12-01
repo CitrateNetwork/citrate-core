@@ -110,12 +110,23 @@ grep -E "  $A\$" src-tauri/runtime-deps.sha256 | (cd /tmp/rd && shasum -a 256 -c
 install -m 755 "/tmp/rd/$A" src-tauri/binaries/hermes-x86_64-unknown-linux-gnu
 ```
 
+**cluster-daemon 2fb60c90 (L0-WP18c) is staged the same way.** Its x86_64 pin was built on the
+same GitHub-hosted ubuntu-22.04 image (sidecar-pins.yml run 46392696337), so it embeds that runner's
+build root too:
+
+```bash
+A=cluster-daemon-x86_64-unknown-linux-gnu-2fb60c906302
+gh release download runtime-deps --repo CitrateNetwork/citrate-core --pattern "$A" --dir /tmp/rd
+grep -E "  $A\$" src-tauri/runtime-deps.sha256 | (cd /tmp/rd && shasum -a 256 -c --strict)
+install -m 755 "/tmp/rd/$A" src-tauri/binaries/cluster-daemon-x86_64-unknown-linux-gnu
+```
+
 ```bash
 cd citrate-core
 TRIPLE=x86_64-unknown-linux-gnu
 scripts/build-sidecar.sh        --target "$TRIPLE"   # citrate node (gated; --chain to override dir)
 scripts/build-comms-daemon.sh   --target "$TRIPLE"   # comms-member-daemon (--comms to override)
-scripts/build-cluster-daemon.sh --target "$TRIPLE"   # cluster-daemon      (--cluster to override)
+# cluster-daemon: staged from runtime-deps (the exception above), not built here
 # hermes/agent-sidecar: staged from runtime-deps (the exception above), not built here
 scripts/build-component.sh node-agent --target "$TRIPLE"
 scripts/build-component.sh mem-mcp    --target "$TRIPLE"   # --features rocksdb,transformer (from the manifest)
@@ -247,11 +258,19 @@ node scripts/check-bundle.mjs staged --overlay src-tauri/tauri.bundle-linux.conf
 npx tauri build --config src-tauri/tauri.bundle-linux.conf.json
 ```
 
+The `.deb` depends on `libayatana-appindicator3-1` (L0-WP10f): close-to-tray is on by default in
+0.6.0 (owner 2026-11-30, L3-WP16), and the tray loads that library at run time. The overlay names it
+in `bundle.linux.deb.depends`, and Tauri also adds the tray library it finds through pkg-config on
+the build host, so build with `libayatana-appindicator3-dev` (step 0), never the legacy
+`libappindicator3-dev`: its `libappindicator3-1` is not in Debian 12+, and `check-bundle.mjs deb`
+refuses a package that depends on it. The AppImage carries the library itself.
+
 Then check what the build made, from the files only. The `.deb` is unpacked with `ar` and `tar`,
 and the AppImage's squashfs with `unsquashfs` (`apt install squashfs-tools`) at the offset its ELF
 header gives. Neither is run (never `--appimage-extract`). Each check needs every sidecar in
-`usr/bin/` and every staged resource in `usr/lib/<productName>/` with the staged bytes; it
-fails closed:
+`usr/bin/` and every staged resource in `usr/lib/<productName>/` with the staged bytes, and the
+`deb` check also reads the package's control `Depends` (every overlay entry present, no
+`libappindicator3-1`); it fails closed:
 
 ```bash
 node scripts/check-bundle.mjs deb      --deb      src-tauri/target/release/bundle/deb/*.deb           --overlay src-tauri/tauri.bundle-linux.conf.json --target "$TRIPLE"

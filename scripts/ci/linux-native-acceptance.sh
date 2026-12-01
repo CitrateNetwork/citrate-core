@@ -35,11 +35,17 @@
 #                                         [--log-dir DIR] [--work DIR]
 #   scripts/ci/linux-native-acceptance.sh --fetch <aarch64|x86_64> [--cache DIR] ...
 #        download the packages pinned in linux-native-acceptance/pins.txt (sha256-checked);
-#        add --fetch-only to download and stop. Each pin must be an asset of its GitHub release
+#        add --fetch-only to download and stop. A pin is either an asset of its GitHub release
 #        (the owner's 053-UPDATER decision: release files are hosted on GitHub releases) whose
-#        sha256 digest GitHub reports equals the pin; that is checked before any download.
+#        sha256 digest GitHub reports equals the pin, checked before any download; or, for a
+#        release that is on the CDN only (0.5.9), the file at downloads/updater/v<ver>/ whose
+#        release updater signature is committed in linux-native-acceptance/sigs/v<ver>/, and
+#        whose bytes must verify (minisign) against the key src-tauri/tauri.conf.json pins.
 #   scripts/ci/linux-native-acceptance.sh --check-pins
-#        check every pin that way (all arches; needs gh and GH_TOKEN) and stop
+#        check every pin that way (all arches; needs gh and GH_TOKEN for GitHub pins), and that
+#        every "to" pin is the release the live updater feed serves today; then stop
+#   scripts/ci/linux-native-acceptance.sh --verify-pin <to|from> <arch> <deb|AppImage> FILE
+#        check FILE against its pin (sha256, and the updater signature for a CDN pin) and stop
 #   scripts/ci/linux-native-acceptance.sh --update-e2e DIR [--log-dir DIR] [--work DIR]
 #        the update-e2e scenario on the AppImages update-e2e-build.sh wrote to DIR
 #   scripts/ci/linux-native-acceptance.sh --self-test [--log-dir DIR]
@@ -56,6 +62,17 @@
 #   K1L_QUIT             x11 (default) or term (SIGTERM to the app; the self-test uses it)
 #   K1L_UE_TIMEOUT       update-e2e: seconds for an outcome line (default 240)
 #   K1L_UE_SETTLE        update-e2e: seconds to watch for a restart after a refusal (default 15)
+#   K1L_PERF_IDLE_SECS   LQ-WP16 perf record (default 0 = off). When > 0, the launch of the package
+#                        under test (fresh / update) also writes logs/perf-<kind>.json: seconds from
+#                        app start to the required sidecars running, then, this many seconds after
+#                        app start (the budget measures at 120), the RSS of the app and of each
+#                        sidecar from /proc/<pid>/status. Shape: scripts/ci/lq/perf-budget.mjs.
+#   K1L_PERF_VERSION, K1L_PERF_RUNNER, K1L_PERF_URL  copied into that record (version of the package
+#                        under test, the runner label + "/<kind>", the run's URL); empty when unset, and
+#                        perf-budget.mjs then refuses the run as a baseline.
+#   K1L_PINS_FILE        the pins file (default linux-native-acceptance/pins.txt; its sigs/ dir is
+#                        next to it). Tests only.
+#   K1L_FEED_URL         the live updater feed --check-pins compares "to" with (default production)
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -65,6 +82,10 @@ HERE="$ROOT/scripts/ci/linux-native-acceptance"
 . "$ROOT/scripts/ci/lib/pidns.sh"
 
 PIN_REPO="CitrateNetwork/citrate-core"
+PINS="${K1L_PINS_FILE:-$HERE/pins.txt}"
+SIGS="$(dirname "$PINS")/sigs"
+PIN_CDN="https://citrate-cdn.nyc3.cdn.digitaloceanspaces.com/downloads/updater"
+FEED_URL="${K1L_FEED_URL:-$PIN_CDN/latest.json}"
 SIDECAR_NAMES="citrate node-agent mem-mcp llama-server ipfs comms-member-daemon cluster-daemon hermes"
 
 die() { echo "::error::$*" >&2; exit 2; }
@@ -88,7 +109,9 @@ outer_main() {
       --fetch-only) FETCH_ONLY=1; shift ;;
       --update-e2e) UE="$2"; shift 2 ;;
       --check-pins) check_pins ""; exit $? ;;
-      -h|--help) sed -n '2,56p' "$SELF"; exit 0 ;;
+      --verify-pin) [ $# -ge 5 ] || die "usage: --verify-pin <to|from> <arch> <deb|AppImage> FILE"
+        verify_pin "$2" "$3" "$4" "$5"; exit $? ;;
+      -h|--help) sed -n '2,75p' "$SELF"; exit 0 ;;
       *) die "unknown argument: $1" ;;
     esac
   done
@@ -146,11 +169,23 @@ cleanup_run() {
 
 # A pin is the GitHub release asset v<ver>/Citrate-Core-linux-<arch>.<kind>, and the release must
 # hold that asset with the pinned sha256 (GitHub's digest), checked before anything is downloaded.
+# Or (LQ-WP15, a release on the CDN only, like 0.5.9): the file <PIN_CDN>/v<ver>/<name>, with the
+# release updater key's signature for it committed as sigs/v<ver>/<name>.minisig (copied from that
+# release's feed). The signed trusted comment must name the file; the bytes are verified against
+# the pinned updater key after download (verify_pin), so a CDN pin is never trusted on its URL.
 check_pin() { # ver arch kind sha url
   local ver="$1" arch="$2" kind="$3" sha="$4" url="$5" name digest
   name="Citrate-Core-linux-$arch.$kind"
+  if [ "$url" = "$PIN_CDN/v$ver/$name" ]; then
+    local s="$SIGS/v$ver/$name.minisig"
+    [ -f "$s" ] || { echo "::error::pin $ver $arch $kind: no committed updater signature sigs/v$ver/$name.minisig"; return 1; }
+    grep -qE "^trusted comment: .*"$'\t'"file:${name//./\\.}\$" "$s" ||
+      { echo "::error::pin $ver $arch $kind: the signed trusted comment does not name $name"; return 1; }
+    echo "  $ver $arch $kind: CDN release file, updater signature committed (bytes verified at download)"
+    return 0
+  fi
   [ "$url" = "https://github.com/$PIN_REPO/releases/download/v$ver/$name" ] ||
-    { echo "::error::pin $ver $arch $kind is not the GitHub release asset v$ver/$name: $url"; return 1; }
+    { echo "::error::pin $ver $arch $kind is neither the GitHub release asset v$ver/$name nor $PIN_CDN/v$ver/$name: $url"; return 1; }
   command -v gh >/dev/null || { echo "::error::gh is needed to check the pin against the release"; return 1; }
   digest="$(gh release view "v$ver" --repo "$PIN_REPO" --json assets \
     -q ".assets[] | select(.name == \"$name\") | .digest" 2>/dev/null)" ||
@@ -161,22 +196,59 @@ check_pin() { # ver arch kind sha url
   echo "  $ver $arch $kind: asset on release v$ver, digest matches the pin"
 }
 
-check_pins() { # arch ("" = every arch)
-  local want="$1" role ver a kind sha url n=0 bad=0
-  [ -f "$HERE/pins.txt" ] || die "missing $HERE/pins.txt"
+check_pins() { # arch ("" = every arch, and every "to" pin must be the live feed's release)
+  local want="$1" role ver a kind sha url n=0 bad=0 live=""
+  [ -f "$PINS" ] || die "missing $PINS"
+  if [ -z "$want" ]; then
+    live="$(curl -fsSL --retry 3 "$FEED_URL" | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["version"])')" &&
+      [[ "$live" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] ||
+      { echo "::error::cannot read the live updater feed's version ($FEED_URL)"; return 1; }
+  fi
   while read -r role ver a kind sha url; do
     case "$role" in ''|\#*) continue ;; esac
     [ -z "$want" ] || [ "$a" = "$want" ] || continue
     check_pin "$ver" "$a" "$kind" "$sha" "$url" || bad=1
+    if [ -n "$live" ] && [ "$role" = to ] && [ "$ver" != "$live" ]; then
+      echo "::error::\"to\" pin $ver $a $kind is not the release the live feed serves ($live); bump it with each Linux release"
+      bad=1
+    fi
     n=$((n + 1))
-  done <"$HERE/pins.txt"
+  done <"$PINS"
   [ "$n" -gt 0 ] || { echo "::error::no pins${want:+ for arch $want}"; return 1; }
   return "$bad"
 }
 
+# FILE against its pin: the sha256, and for a CDN pin the committed updater signature, verified
+# with minisign against the public key the app pins (src-tauri/tauri.conf.json plugins.updater).
+verify_pin() { # role arch kind file
+  local want_role="$1" arch="$2" want_kind="$3" f="$4" role ver a kind sha url name pub rc
+  [ -f "$PINS" ] || die "missing $PINS"
+  [ -f "$f" ] || { echo "::error::no such file: $f"; return 1; }
+  while read -r role ver a kind sha url; do
+    case "$role" in ''|\#*) continue ;; esac
+    [ "$role" = "$want_role" ] && [ "$a" = "$arch" ] && [ "$kind" = "$want_kind" ] || continue
+    [ "$(sha256sum <"$f" | cut -d' ' -f1)" = "$sha" ] ||
+      { echo "::error::sha256 mismatch for $role $ver $arch $kind: $f"; return 1; }
+    name="Citrate-Core-linux-$arch.$kind"
+    [ "$url" = "$PIN_CDN/v$ver/$name" ] || return 0
+    command -v minisign >/dev/null || { echo "::error::minisign is required for a CDN pin ($name)"; return 1; }
+    pub="$(mktemp)" || return 1
+    python3 -I -c 'import base64,json,sys; sys.stdout.write(base64.b64decode(json.load(open(sys.argv[1]))["plugins"]["updater"]["pubkey"]).decode())' \
+      "$ROOT/src-tauri/tauri.conf.json" >"$pub" ||
+      { rm -f -- "$pub"; echo "::error::cannot read the updater key from src-tauri/tauri.conf.json"; return 1; }
+    minisign -Vq -p "$pub" -m "$f" -x "$SIGS/v$ver/$name.minisig" >/dev/null 2>&1; rc=$?
+    rm -f -- "$pub"
+    [ "$rc" -eq 0 ] ||
+      { echo "::error::$name $ver does not verify against the updater key pinned in src-tauri/tauri.conf.json"; return 1; }
+    echo "  $role $ver $kind: updater signature verifies (pinned key)"
+    return 0
+  done <"$PINS"
+  echo "::error::no $want_role pin for $arch $want_kind"; return 1
+}
+
 fetch_pinned() { # arch cache
   local arch="$1" cache="$2" line role ver a kind sha url f
-  [ -f "$HERE/pins.txt" ] || die "missing $HERE/pins.txt"
+  [ -f "$PINS" ] || die "missing $PINS"
   check_pins "$arch" || return 1
   local n=0
   while read -r role ver a kind sha url; do
@@ -191,9 +263,10 @@ fetch_pinned() { # arch cache
     if [ "$(sha256sum <"$f" | cut -d' ' -f1)" != "$sha" ]; then
       echo "::error::sha256 mismatch for $url"; rm -f -- "$f"; return 1
     fi
+    verify_pin "$role" "$arch" "$kind" "$f" || { rm -f -- "$f"; return 1; }
     echo "  $role $ver $kind sha256 ok"
     n=$((n + 1))
-  done <"$HERE/pins.txt"
+  done <"$PINS"
   [ "$n" -gt 0 ] || { echo "::error::no pins for arch $arch"; return 1; }
 }
 
@@ -236,7 +309,13 @@ stage_and_enter() { # run deb deb_from ai ai_from quit [update-e2e dir]
   # under /tmp or /home, which the namespace hides.
   mkdir -p "$RUN/harness/scripts/ci/lib" "$RUN/harness/scripts/ci/linux-native-acceptance"
   cp "$SELF" "$RUN/harness/scripts/ci/" && cp "$ROOT/scripts/ci/lib/pidns.sh" "$RUN/harness/scripts/ci/lib/" &&
-    cp "$HERE/x11_windows.py" "$HERE/unseal-attempt.sh" "$RUN/harness/scripts/ci/linux-native-acceptance/" || return 2
+    cp "$HERE/x11_windows.py" "$HERE/unseal-attempt.sh" "$HERE/node-rpc-probe.py" "$RUN/harness/scripts/ci/linux-native-acceptance/" || return 2
+  # K1L_RPC_PROBE=1: what the node must answer, from the network cut this checkout ships.
+  local want_gen="" want_fp="" want_rev=""
+  if [ "${K1L_RPC_PROBE:-0}" = 1 ]; then
+    read -r want_gen want_fp want_rev < <(python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d["genesisHash"], d["consensusFingerprint"], d["chainRev"])' \
+      "$ROOT/release/network-cut.json") || { echo "::error::cannot read release/network-cut.json for K1L_RPC_PROBE"; return 2; }
+  fi
   awk '$8 ~ /^@/ {print substr($8, 2)}' /proc/net/unix | sort -u >"$RUN/logs/host-abstract-sockets.txt"
   # Identity (device:inode) of the caller's directories: the checkout, its top-level dirs, the
   # caller's working directory and HOME. Inside, no path (relative, symlinked or absolute) may
@@ -259,7 +338,11 @@ stage_and_enter() { # run deb deb_from ai ai_from quit [update-e2e dir]
       K1L_RESTART_TIMEOUT="${K1L_RESTART_TIMEOUT:-90}" K1L_QUIT_TIMEOUT="${K1L_QUIT_TIMEOUT:-60}" \
       K1L_REQUIRED="${K1L_REQUIRED:-citrate}" K1L_RESTART_TARGET="${K1L_RESTART_TARGET:-citrate}" \
       K1L_EXTRA_ENV="${K1L_EXTRA_ENV:-}" \
+      K1L_RPC_PROBE="${K1L_RPC_PROBE:-0}" K1L_RPC_TIMEOUT="${K1L_RPC_TIMEOUT:-120}" \
+      K1L_WANT_GENESIS="$want_gen" K1L_WANT_FINGERPRINT="$want_fp" K1L_WANT_CHAIN_REV="$want_rev" \
       K1L_UE_TIMEOUT="${K1L_UE_TIMEOUT:-240}" K1L_UE_SETTLE="${K1L_UE_SETTLE:-15}" \
+      K1L_PERF_IDLE_SECS="${K1L_PERF_IDLE_SECS:-0}" K1L_PERF_VERSION="${K1L_PERF_VERSION:-}" \
+      K1L_PERF_RUNNER="${K1L_PERF_RUNNER:-}" K1L_PERF_URL="${K1L_PERF_URL:-}" \
       bash "$RUN/harness/scripts/ci/linux-native-acceptance.sh" --inner
   local rc=$?
   [ -f "$RUN/logs/summary.txt" ] && cat "$RUN/logs/summary.txt"
@@ -332,8 +415,11 @@ self_test() { # work logdir
     run="$(mktemp -d "$work/run.XXXXXX")" || return 2
     mkdir -p "$run/src"
     build_fake_deb "$run/src/from.deb" 0.0.1 "$mode" && build_fake_deb "$run/src/to.deb" 0.0.2 "$mode" || return 2
+    # LQ-WP16: the good mode also writes the perf record (a short idle wait keeps the test fast).
+    local perf=0; [ "$mode" = good ] && perf=3
     K1L_REQUIRED="citrate ipfs mem-mcp" K1L_LAUNCH_TIMEOUT=20 K1L_SETTLE_SECS=1 \
       K1L_RESTART_TIMEOUT=10 K1L_QUIT_TIMEOUT=10 \
+      K1L_PERF_IDLE_SECS="$perf" K1L_PERF_VERSION=0.0.2 K1L_PERF_RUNNER=self-test K1L_PERF_URL=https://example.invalid/run/1 \
       stage_and_enter "$run" "$run/src/to.deb" "$run/src/from.deb" "" "" term >"$logdir/$mode.out" 2>&1
     rc=$?
     cp "$run/logs/summary.txt" "$logdir/$mode.summary.txt" 2>/dev/null
@@ -346,6 +432,22 @@ self_test() { # work logdir
       if [ -n "$need" ] && ! grep -qF -- "$need" "$run/logs/summary.txt" 2>/dev/null; then verdict=WRONG; got="$got (summary lacks: $need)"; fi
     fi
     case "$mode" in
+      good) python3 -I - "$run/logs/perf-deb.json" 20 >>"$logdir/perf.txt" 2>&1 <<'PY' || verdict=WRONG ;;
+import json, sys
+r = json.load(open(sys.argv[1]))
+num = lambda x: isinstance(x, (int, float)) and not isinstance(x, bool) and x >= 0
+p = r["rss_mb_by_process"]
+# The runner names the package kind too, so deb and AppImage records never share a baseline (R2).
+assert r["version"] == "0.0.2" and r["runner"] == "self-test/deb" and r["url"].startswith("https://"), r
+assert r["idle_secs"] == 3 and num(r["launch_to_sidecars_s"]) and r["launch_to_sidecars_s"] <= float(sys.argv[2]), r
+assert {"citrate-core", "citrate", "ipfs", "mem-mcp"} <= set(p) and all(num(v) and v > 0 for v in p.values()), p
+# The app is its whole process tree minus the sidecars (for an AppImage the runtime's pid is not the
+# app; R2 @c4719c62), listed per process name; its total is the "citrate-core" entry.
+ap = r["app_processes"]
+assert ap and all(num(v) and v > 0 for v in ap.values()) and not ({"citrate", "ipfs", "mem-mcp"} & set(ap)), ap
+assert abs(r["idle_rss_mb_app"] - round(sum(ap.values()), 1)) < 0.05 and r["idle_rss_mb_app"] == p["citrate-core"], r
+print("perf record ok:", json.dumps(r))
+PY
       node-never) grep -q "citrate was never spawned" "$run/logs/summary.txt" 2>/dev/null || verdict=WRONG ;;
       node-exits) { grep -q "citrate started (pid [0-9]*) and exited" "$run/logs/summary.txt" &&
         grep -q "app log sidecars/citrate.log: fake-app: citrate exited with status 3" "$run/logs/summary.txt"; } 2>/dev/null || verdict=WRONG ;;
@@ -758,9 +860,70 @@ explain_missing() {
   done
 }
 
+# LQ-WP16: resident set size of one pid in MB (one decimal), from /proc/<pid>/status VmRSS (kB).
+# Bash builtins only (no program is started for the reading).
+rss_mb() { # pid
+  local k v _
+  while read -r k v _; do
+    [ "$k" = "VmRSS:" ] && { printf '%d.%d' $((v / 1024)) $(((v % 1024) * 10 / 1024)); return 0; }
+  done 2>/dev/null <"/proc/$1/status"
+  return 1
+}
+
+json_str() { local s="${1//\\/\\\\}"; s="${s//\"/\\\"}"; printf '"%s"' "${s//[$'\001'-$'\037']/?}"; }
+
+# LQ-WP16: logs/perf-<kind>.json for the launch of the package under test (K1L_PERF_IDLE_SECS > 0).
+# launch_to_sidecars_s = app start to every K1L_REQUIRED sidecar running. RSS is read once,
+# K1L_PERF_IDLE_SECS after app start. The app is its whole process tree minus the sidecars (for an
+# AppImage the started pid is the AppImage runtime, not the app; the WebKit helpers are the app's
+# too), listed per process name in app_processes, its total recorded as "citrate-core"; each sidecar
+# is summed per name. The runner label carries the kind (<runner>/<kind>), so perf-budget.mjs never
+# mixes deb and AppImage runs in one baseline (one runner type per budget).
+perf_record() { # kind label t0_epochrealtime t_up_epochrealtime
+  local kind="$1" label="$2" t0="$3" tup="$4" now wait name pid exe mb out="$W/logs/perf-$kind.json"
+  case "$label" in fresh|update) ;; *) return 0 ;; esac
+  [ "${K1L_PERF_IDLE_SECS:-0}" -gt 0 ] 2>/dev/null || return 0
+  local -i us0=$(( ${t0/./} )) usup=$(( ${tup/./} ))
+  now="${EPOCHREALTIME/./}"; wait=$(( (us0 + K1L_PERF_IDLE_SECS * 1000000 - now) / 1000000 ))
+  [ "$wait" -gt 0 ] && sleep "$wait"
+  alive "$APP_PID" || { fail "$kind perf [$label]: the app exited before the ${K1L_PERF_IDLE_SECS}s RSS reading"; return 1; }
+  local -A by=() appby=()
+  mb="$(rss_mb "$APP_PID")" || { fail "$kind perf [$label]: no VmRSS for the app (pid $APP_PID)"; return 1; }
+  exe="$(readlink "/proc/$APP_PID/exe" 2>/dev/null || echo app)"; exe="${exe% (deleted)}"
+  appby[${exe##*/}]="$mb"
+  local app="$mb"
+  while read -r pid exe; do
+    exe="${exe% (deleted)}"; name="${exe##*/}"
+    mb="$(rss_mb "$pid")" || continue
+    case " $SIDECAR_NAMES " in
+      *" $name "*) by[$name]="$(awk -v a="${by[$name]:-0}" -v b="$mb" 'BEGIN{printf "%.1f", a + b}' </dev/null)" ;;
+      *) appby[$name]="$(awk -v a="${appby[$name]:-0}" -v b="$mb" 'BEGIN{printf "%.1f", a + b}' </dev/null)"
+         app="$(awk -v a="$app" -v b="$mb" 'BEGIN{printf "%.1f", a + b}' </dev/null)" ;;
+    esac
+  done < <(descendants "$APP_PID")
+  by[citrate-core]="$app"
+  local launch; launch="$(awk -v d=$((usup - us0)) 'BEGIN{printf "%.1f", d / 1000000}' </dev/null)"
+  local runner="${K1L_PERF_RUNNER:-}"; [ -n "$runner" ] && runner="$runner/$kind"
+  {
+    printf '{"version": %s, "runner": %s, "url": %s, "kind": %s, ' "$(json_str "${K1L_PERF_VERSION:-}")" \
+      "$(json_str "$runner")" "$(json_str "${K1L_PERF_URL:-}")" "$(json_str "$kind")"
+    printf '"idle_secs": %d, "launch_to_sidecars_s": %s, "idle_rss_mb_app": %s, "rss_mb_by_process": {' \
+      "$K1L_PERF_IDLE_SECS" "$launch" "$app"
+    local first=1; for name in $(printf '%s\n' "${!by[@]}" | sort); do
+      [ $first -eq 1 ] || printf ', '; first=0; printf '%s: %s' "$(json_str "$name")" "${by[$name]}"
+    done
+    printf '}, "app_processes": {'
+    first=1; for name in $(printf '%s\n' "${!appby[@]}" | sort); do
+      [ $first -eq 1 ] || printf ', '; first=0; printf '%s: %s' "$(json_str "$name")" "${appby[$name]}"
+    done
+    printf '}}\n'
+  } >"$out"
+  pass "$kind perf [$label]: launch_to_sidecars_s $launch, idle RSS app ${app} MB ($(printf '%s ' "${!appby[@]}")) at ${K1L_PERF_IDLE_SECS}s (logs/${out##*/})"
+}
+
 APP_PID=""
 launch_app() { # kind label
-  local kind="$1" label="$2"
+  local kind="$1" label="$2" t0="$EPOCHREALTIME" tup=""
   local log="$W/logs/app-$kind-$label.log"
   local -a envv=(HOME="$HOME_DIR" XDG_CONFIG_HOME="$HOME_DIR/.config" XDG_DATA_HOME="$HOME_DIR/.local/share"
     XDG_CACHE_HOME="$HOME_DIR/.cache" XDG_STATE_HOME="$HOME_DIR/.local/state"
@@ -774,7 +937,7 @@ launch_app() { # kind label
   local i seen=""
   for i in $(seq 1 "$K1L_LAUNCH_TIMEOUT"); do
     alive "$APP_PID" || break
-    have_required "$APP_PID" && break
+    have_required "$APP_PID" && { tup="$EPOCHREALTIME"; break; }
     seen="$seen$(sidecars_of "$APP_PID" | awk '{print $1, $2}')"$'\n'
     sleep 1
   done
@@ -800,6 +963,7 @@ launch_app() { # kind label
   fi
   pass "$kind launch [$label] in ${i}s: sidecars $(sidecars_of "$APP_PID" | awk '{print $1}' | sort | uniq -c | awk '{print $2 (($1>1)?"x"$1:"")}' | tr '\n' ' ')${wins:+ window: ${wins%%$'\n'*}}"
   sidecars_of "$APP_PID" >"$W/logs/sidecars-$kind-$label.txt"
+  perf_record "$kind" "$label" "$t0" "${tup:-$EPOCHREALTIME}" || return 1
   return 0
 }
 
@@ -955,6 +1119,23 @@ check_sidecars_are_new() { # kind
   [ "$bad" -eq 0 ]
 }
 
+# K1L_RPC_PROBE=1 (LQ-WP15 branch-build): after a launch passed, the app's own node must answer
+# citrate_nodeIdentity on its local RPC with chain 40204 and the genesis (and, at the cut's rev, the
+# consensus fingerprint) of release/network-cut.json; linux-native-acceptance/node-rpc-probe.py.
+rpc_probe() { # kind label
+  [ "${K1L_RPC_PROBE:-0}" = 1 ] || return 0
+  local kind="$1" label="$2" out rc
+  out="$("${CONFINE[@]}" python3 -I "$HERE/node-rpc-probe.py" --chain-id 0x9d0c --genesis "$K1L_WANT_GENESIS" \
+    --fingerprint "$K1L_WANT_FINGERPRINT" --chain-rev "$K1L_WANT_CHAIN_REV" --timeout "$K1L_RPC_TIMEOUT" 2>&1)"
+  rc=$?
+  printf '%s\n' "$out" >"$W/logs/rpc-$kind-$label.txt"
+  if [ "$rc" -eq 0 ]; then
+    pass "$kind rpc [$label]: the node answers on 127.0.0.1:8545 with chain 40204 and the r1007 genesis ($(grep -c '^PASS' <<<"$out") checks; logs/rpc-$kind-$label.txt)"
+  else
+    fail "$kind rpc [$label]: $(grep '^FAIL' <<<"$out" | head -n 3 | paste -sd ';' -) (logs/rpc-$kind-$label.txt)"
+  fi
+}
+
 run_kind() { # kind
   local kind="$1"
   HOME_DIR="$W/home-$kind"; mkdir -p "$HOME_DIR"
@@ -976,6 +1157,7 @@ run_kind() { # kind
     local data_before; data_before="$(find "$HOME_DIR" -mindepth 1 -maxdepth 4 -type d | wc -l)"
     install_pkg "$kind" to || return 1
     if launch_app "$kind" update; then
+      rpc_probe "$kind" update
       if check_sidecars_are_new "$kind"; then
         pass "$kind update: relaunch over the old install runs the new package's sidecars; HOME kept ($data_before dirs before)"
       else
@@ -989,6 +1171,7 @@ run_kind() { # kind
   else
     install_pkg "$kind" to || return 1
     launch_app "$kind" fresh || { force_stop $(descendants "$APP_PID" | awk '{print $1}') "$APP_PID"; return 1; }
+    rpc_probe "$kind" fresh
   fi
   scenario_restart "$kind"
   quit_app "$kind" after-restart
