@@ -117,8 +117,8 @@
       }
     },
     "genesis-2026-12": {
-      "label": "Citrate network (genesis 2026-12-01)",
-      "chainId": null,
+      "label": "Citrate network (TOK1B genesis, 0.6.0)",
+      "chainId": 40204,
       "genesisHash": null,
       "genesisProfile": null,
       "nodeNetwork": null,
@@ -126,21 +126,52 @@
       "explorerUrl": null,
       "faucetUrl": null,
       "bootnodes": null,
-      "addressBook": null,
+      "addressBook": "addresses/40204.json",
       "addressBookSha256": null,
       "minChainRev": null,
+      "payoutsOpen": false,
+      "flCodePins": {
+        "WorkMarket": {
+          "address": null,
+          "codeHash": null,
+          "pending": "in the TOK1B block 0 (X22 keep list): pinned at the reroll from the address in the TOK1B root book and the keccak256 of the runtime code there, never carried over from r1007"
+        },
+        "FLRoundVerifier": {
+          "address": null,
+          "codeHash": null,
+          "pending": "in the TOK1B block 0 (X22 keep list): pinned at the reroll from the address in the TOK1B root book and the keccak256 of the runtime code there, never carried over from r1007"
+        },
+        "FederatedRoundLedger": {
+          "address": null,
+          "codeHash": null,
+          "pending": "not on the TOK1B block-0 keep list (X22): pinned from the TOK1B root book when it is deployed on the TOK1B network, never carried over from r1007 (X12: the FL coordinator re-pins to that address)"
+        },
+        "DatasetRegistry": {
+          "address": null,
+          "codeHash": null,
+          "pending": "in the TOK1B block 0 (X22 keep list): pinned at the reroll from the address in the TOK1B root book and the keccak256 of the runtime code there, never carried over from r1007"
+        },
+        "PatronageLedger": {
+          "address": null,
+          "codeHash": null,
+          "pending": "not on the TOK1B block-0 keep list (X22): pinned from the TOK1B root book when it is deployed on the TOK1B network, never carried over from r1007"
+        },
+        "LoRAFactory": {
+          "address": null,
+          "codeHash": null,
+          "pending": "not on the TOK1B block-0 keep list (X22, deferred): pinned from the TOK1B root book when governance deploys it on the TOK1B network, never carried over from r1007"
+        }
+      },
       "pending": {
-        "chainId": "owner decision D1 in the C2 genesis spec (recommended: keep 40204)",
-        "genesisHash": "recorded at the genesis cut",
-        "genesisProfile": "the citrate-chain genesis profile the genesis node build compiles (chain work item G1), added to nodeGenesisProfiles with its block 0",
-        "nodeNetwork": "the explicit genesis profile name from chain work item G1 (C2 decision D10)",
-        "rpcUrl": "chain team, with the fleet for the new genesis",
-        "explorerUrl": "chain team, with the explorer reindex for the new genesis",
-        "faucetUrl": "chain team, faucet policy D6",
-        "bootnodes": "chain team, from the bootnodes of the new genesis fleet (Join 7)",
-        "addressBook": "the address book generated after the genesis contract deploy (frozen at rehearsal 1)",
-        "addressBookSha256": "the sha256 of the canonical address book frozen at the genesis contract deploy",
-        "minChainRev": "the citrate-chain rev of the node built for the genesis"
+        "genesisHash": "TOK1B reroll: the block-0 hash of the TOK1B ceremony genesis (GEN-S2 N2-1), written by scripts/network-cut.py from the staged cut release/network-cut.tok1b.json",
+        "genesisProfile": "tok1b: written by the TOK1B cut (release/network-cut.tok1b.json) once the bundled node (MIN_CHAIN_REV) builds the tok1b block 0 and nodeGenesisProfiles lists it",
+        "nodeNetwork": "TOK1B reroll: the node network name the tok1b genesis runs under (citrate-chain GEN-S1 node profile, chain#541)",
+        "rpcUrl": "TOK1B reroll: the public RPC of the TOK1B fleet, written by the TOK1B cut",
+        "explorerUrl": "TOK1B reroll: the explorer reindexed for the TOK1B genesis (crosswalk X16)",
+        "faucetUrl": "TOK1B reroll: the faucet for the TOK1B genesis, if any (faucet policy D6)",
+        "bootnodes": "TOK1B reroll: the Noise keys of the TOK1B fleet bootnodes, written by the TOK1B cut",
+        "addressBookSha256": "TOK1B reroll: the sha256 of the canonical TOK1B block-0 book (X22 shape, from the chain#566 DeployTok1bGenesis.s.sol book step), written by the TOK1B cut",
+        "minChainRev": "TOK1B reroll: the citrate-chain rev of the TOK1B node build (tok1b compiled in, after the emission wiring, crosswalk X17), written by the TOK1B cut"
       }
     }
   }

@@ -31,6 +31,28 @@ describe("network profile (K6)", () => {
     expect(missing.every((m) => m.reason !== "not recorded" && m.reason.length > 0)).toBe(true);
   });
 
+  it("TOK1B X4/X12: the next genesis is TOK1B on chain 40204, its genesis profile tok1b waits for the node, payouts dark, no FL pin", () => {
+    const next = PROFILES.find((p) => p.id === "genesis-2026-12")!;
+    expect(next.label).toMatch(/TOK1B/);
+    expect(next.chainId).toBe(40204);
+    expect(next.addressBook).toBe("addresses/40204.json");
+    const missing = missingValues(next);
+    expect(missing.map((m) => m.field)).not.toContain("chainId");
+    expect(missing.find((m) => m.field === "genesisProfile")?.reason).toMatch(/tok1b/);
+    for (const f of ["genesisHash", "bootnodes", "addressBookSha256", "minChainRev"]) {
+      expect(missing.find((m) => m.field === f)?.reason, f).toMatch(/TOK1B/);
+    }
+    expect(isReady(next)).toBe(false);
+    expect(next.payoutsOpen).toBe(false);
+    const pins = next.flCodePins!;
+    expect(Object.keys(pins).sort()).toEqual(["DatasetRegistry", "FLRoundVerifier", "FederatedRoundLedger", "LoRAFactory", "PatronageLedger", "WorkMarket"]);
+    for (const [name, pin] of Object.entries(pins)) {
+      expect(pin.address, name).toBeNull();
+      expect(pin.codeHash, name).toBeNull();
+      expect(pin.pending, name).toMatch(/TOK1B/);
+    }
+  });
+
   it("r1007 (0.5.3) is the active, ready profile after the genesis cut; r1006 is retired; a retired profile is refused", () => {
     const r1007 = PROFILES.find((p) => p.id === "r1007");
     expect(r1007).toBeDefined();
