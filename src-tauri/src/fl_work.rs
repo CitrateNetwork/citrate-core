@@ -595,7 +595,7 @@ fn now_ms() -> u64 {
         .unwrap_or_default()
 }
 
-fn work_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+pub(crate) fn work_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
     use tauri::Manager;
     Ok(app
         .path()
