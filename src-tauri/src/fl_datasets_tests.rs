@@ -2399,8 +2399,13 @@ fn export_refused_for_a_version_holding_a_key() {
     let e = s
         .export_for_round(&id, v2.version, ROUND, &mount, 3_100, RoundAudience::Group)
         .unwrap_err();
-    assert!(e.contains("key, token or seed phrase"), "{e}");
-    assert!(e.contains("Nothing was exported"), "{e}");
+    assert_eq!(
+        e,
+        format!(
+            "version {} holds a key, token or seed phrase; clean it with redact-secrets (that writes a new version) and choose that version. Nothing was exported.",
+            v2.version
+        )
+    );
     assert!(
         !e.contains(&key),
         "the refusal never quotes the secret: {e}"
