@@ -409,9 +409,17 @@ self_test() { # work logdir
   # launch fails and the summary names the cause; lock-held (LQ-WP14): it names the LOCK holder.
   for spec in "good:" "leak-on-quit:quit" "no-restart:restart" "no-sweep:reap" "dup-no-restart:restart" \
     "node-never:launch update" "node-exits:launch update" \
-    "lock-held:launch update:LOCK held: .local/share/citrate-core-fake/db/LOCK"; do
+    "lock-held:launch update:LOCK held: .local/share/citrate-core-fake/db/LOCK" \
+    "keyring-dies::the session keyring daemon" \
+    "keyring-dies-startup::died during launch"; do
     mode="${spec%%:*}"; want="${spec#*:}"; need=""
     case "$want" in *:*) need="${want#*:}"; want="${want%%:*}" ;; esac
+    # keyring-dies kills and restarts a real session keyring: without the daemon the stand-in app
+    # never spawns citrate and the mode would fail for the wrong reason (review of #1480).
+    if [[ "$mode" == keyring-dies* ]] && ! command -v gnome-keyring-daemon >/dev/null 2>&1; then
+      echo "self-test $mode: needs gnome-keyring-daemon on this runner (install gnome-keyring) -> WRONG" | tee -a "$logdir/self-test.txt"
+      fails=$((fails + 1)); continue
+    fi
     run="$(mktemp -d "$work/run.XXXXXX")" || return 2
     mkdir -p "$run/src"
     build_fake_deb "$run/src/from.deb" 0.0.1 "$mode" && build_fake_deb "$run/src/to.deb" 0.0.2 "$mode" || return 2
@@ -827,6 +835,9 @@ have_required() { # app_pid
 # the run logs, and prints the newest lines of each missing sidecar's own log into the summary.
 explain_missing() {
   local kind="$1" label="$2" seen="$3" s pids now applogs out
+  if [ -n "${KEYRING_PID:-}" ] && ! kill -0 "$KEYRING_PID" 2>/dev/null; then
+    say "    cause: the session keyring daemon (pid $KEYRING_PID) is not running, so the app cannot read its keychain"
+  fi
   now="$(sidecars_of "$APP_PID" | awk '{print $1}' | sort -u | tr '\n' ' ')"
   applogs="$HOME_DIR/.local/share/ai.citrate.core/logs"
   out="$W/logs/fail-$kind-$label"
@@ -922,8 +933,27 @@ perf_record() { # kind label t0_epochrealtime t_up_epochrealtime
 }
 
 APP_PID=""
+# A launch whose session keyring dies while the harness waits for the sidecars (review R2b of #1480:
+# job 141794181875, the daemon aborted 0-3 s after a normal quit, after the pre-launch check) is
+# stopped, the keyring is started again and the launch is tried once more; a second death in the same
+# leg is a FAIL. It also fails fast instead of waiting the whole launch timeout on a dead keyring.
 launch_app() { # kind label
-  local kind="$1" label="$2" t0="$EPOCHREALTIME" tup=""
+  local rc
+  launch_once "$1" "$2"; rc=$?
+  [ "$rc" -eq 3 ] || return "$rc"
+  say "     $1 session: the session keyring daemon (pid $KEYRING_PID) died during launch [$2] start-up; stopped the app, starting the keyring again and launching once more"
+  launch_once "$1" "$2"; rc=$?
+  if [ "$rc" -eq 3 ]; then
+    fail "$1 launch [$2]: the session keyring daemon died again during start-up (twice in one leg)"
+    return 1
+  fi
+  return "$rc"
+}
+
+launch_once() { # kind label; 0 up, 1 failed, 3 the session keyring died while waiting
+  local kind="$1" label="$2" t0 tup=""
+  ensure_keyring "$kind" "$label" || { fail "$kind launch [$label]: the session keyring daemon died and could not be started again"; return 1; }
+  t0="$EPOCHREALTIME"
   local log="$W/logs/app-$kind-$label.log"
   local -a envv=(HOME="$HOME_DIR" XDG_CONFIG_HOME="$HOME_DIR/.config" XDG_DATA_HOME="$HOME_DIR/.local/share"
     XDG_CACHE_HOME="$HOME_DIR/.cache" XDG_STATE_HOME="$HOME_DIR/.local/state"
@@ -934,13 +964,19 @@ launch_app() { # kind label
   if [ "$kind" = appimage ]; then envv+=(APPIMAGE_EXTRACT_AND_RUN=1); fi
   "${CONFINE[@]}" env "${envv[@]}" "$APP_EXE" </dev/null >>"$log" 2>&1 &
   APP_PID=$!
-  local i seen=""
+  local i seen="" kr_died=0
   for i in $(seq 1 "$K1L_LAUNCH_TIMEOUT"); do
     alive "$APP_PID" || break
+    if [ -n "${KEYRING_PID:-}" ] && ! kill -0 "$KEYRING_PID" 2>/dev/null; then kr_died=1; break; fi
     have_required "$APP_PID" && { tup="$EPOCHREALTIME"; break; }
     seen="$seen$(sidecars_of "$APP_PID" | awk '{print $1, $2}')"$'\n'
     sleep 1
   done
+  if [ "$kr_died" -eq 1 ] && ! have_required "$APP_PID"; then
+    local -a kids; mapfile -t kids < <(descendants "$APP_PID" | awk '{print $1}')
+    force_stop "$APP_PID" "${kids[@]}"; wait "$APP_PID" 2>/dev/null
+    stop_strays; return 3
+  fi
   if ! alive "$APP_PID"; then
     fail "$kind launch [$label]: the app exited during start-up (log: logs/${log##*/})"
     tail -n 20 "$log" | sed 's/^/    | /' | tee -a "$SUMMARY"
@@ -1180,47 +1216,12 @@ run_kind() { # kind
 }
 
 XRT=""
-start_session_services() { # kind: private session bus + keyring for this HOME
-  # The harness sends a window close and asserts process exit. The default
-  # tray policy hides the window instead when a tray is available. Opt out in
-  # this isolated profile only; owner QA separately checks the default.
-  local tray_dir="$HOME_DIR/.local/share/ai.citrate.core/notify"
-  mkdir -p "$tray_dir" && printf '%s\n' '{"keepRunning":false}' >"$tray_dir/tray.json" || return 1
-  XRT="$W/xdg-run-$1"; mkdir -p "$XRT" && chmod 0700 "$XRT"
-  # The bus runs as a child subreaper (PR_SET_CHILD_SUBREAPER survives the exec), so services
-  # it activates for the app (portal, gvfs, at-spi, dconf) stay its descendants even when they
-  # daemonize. They belong to the session, as on a desktop, and are reported separately.
-  local -a senv=(HOME="$HOME_DIR" XDG_CONFIG_HOME="$HOME_DIR/.config" XDG_DATA_HOME="$HOME_DIR/.local/share"
-    XDG_CACHE_HOME="$HOME_DIR/.cache" XDG_STATE_HOME="$HOME_DIR/.local/state" XDG_RUNTIME_DIR="$XRT"
-    DBUS_SESSION_BUS_ADDRESS="unix:path=$XRT/bus" DISPLAY="${K1L_PRIVATE_DISPLAY:-}" NO_AT_BRIDGE=1)
-  # The keyring must be the one started below, never a second gnome-keyring the bus activates on
-  # demand: an activated daemon races the first one for org.freedesktop.secrets, reads its
-  # half-written login.keyring ("invalid or unrecognized format") and serves a locked default
-  # collection (PR #763, updater e2e on aarch64, 3 of 3 runs). So the bus reads the standard
-  # session config with one private service dir listed first, which takes precedence over the
-  # standard dirs: it masks gnome-keyring's bus names with a service that fails to start. Every
-  # other service (portal, gvfs, at-spi, dconf) is still activated from the standard dirs.
-  local masked="$XRT/dbus-masked-services" n
-  mkdir -p "$masked" || return 1
-  for n in org.freedesktop.secrets org.gnome.keyring org.freedesktop.impl.portal.Secret; do
-    printf '[D-BUS Service]\nName=%s\nExec=/bin/false\n' "$n" >"$masked/$n.service" || return 1
-  done
-  cat >"$XRT/session-bus.conf" <<EOF || return 1
-<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN"
- "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
-<busconfig>
-  <servicedir>$masked</servicedir>
-  <include>/usr/share/dbus-1/session.conf</include>
-</busconfig>
-EOF
-  "${CONFINE[@]}" env "${senv[@]}" python3 -I -c 'import ctypes, os, sys
-if ctypes.CDLL(None, use_errno=True).prctl(36, 1, 0, 0, 0) != 0: sys.exit("prctl(PR_SET_CHILD_SUBREAPER) failed")
-os.execvp(sys.argv[1], sys.argv[1:])' dbus-daemon --config-file="$XRT/session-bus.conf" --nofork --nopidfile \
-    --address="unix:path=$XRT/bus" </dev/null >>"$W/logs/session.log" 2>&1 &
-  local out=$!
-  local i; for i in $(seq 1 50); do [ -S "$XRT/bus" ] && break; sleep 0.1; done
-  [ -S "$XRT/bus" ] || return 1
-  SESSION_PIDS=("$out"); INFRA_PIDS+=("$out")
+SESSION_SENV=()
+KEYRING_PID=""
+# The session's throwaway keyring (started by start_session_services, and again by ensure_keyring).
+start_keyring() { # kind
+  local -a senv=("${SESSION_SENV[@]}")
+  local i
   if command -v gnome-keyring-daemon >/dev/null; then
     # A throwaway login keyring in the run's HOME, created and unlocked up front, so the app's
     # keyring calls never wait on an unlock prompt (there is no one to answer it).
@@ -1256,10 +1257,88 @@ os.execvp(sys.argv[1], sys.argv[1:])' dbus-daemon --config-file="$XRT/session-bu
       sleep 0.1
     done
     [ "$locked" = false ] || { say "     $1 session: the private keyring's default collection is not unlocked"; return 1; }
-    say "     $1 session: private bus pid $out (subreaper), keyring pid $kr (default collection unlocked)"
+    KEYRING_PID="$kr"
+    say "     $1 session: private bus pid ${SESSION_PIDS[0]} (subreaper), keyring pid $kr (default collection unlocked)"
   else
-    say "     $1 session: private bus pid $out; no gnome-keyring-daemon (the app's keyring calls will fail)"
+    say "     $1 session: private bus pid ${SESSION_PIDS[0]}; no gnome-keyring-daemon (the app's keyring calls will fail)"
   fi
+  return 0
+}
+
+# The packaged-acceptance flake (L0-WP21k): gnome-keyring-daemon aborts (SIGTRAP; "plain_negotiate:
+# assertion 'session' failed" ... GLib-ERROR g_variant_new) when a client's bus connection goes away
+# mid-OpenSession, e.g. the app SIGKILLed in [crash-1]. Bus activation of the secrets name is masked
+# above, so it would stay down and the next launch could not read its keychain (the node is never
+# spawned). That is the test session's fault, not the app's: before each launch, a keyring that died
+# is reported (pid and its last error line) and started again on the same keyring file, which the
+# throwaway password unlocks. Every restart is a summary line.
+KEYRING_RESTARTS=0
+KEYRING_RESTART_CAP=3
+ensure_keyring() { # kind label
+  [ -n "${KEYRING_PID:-}" ] || return 0
+  kill -0 "$KEYRING_PID" 2>/dev/null && return 0
+  if [ "$KEYRING_RESTARTS" -ge "$KEYRING_RESTART_CAP" ]; then
+    say "     $1 session: the session keyring daemon died again before launch [$2]; already restarted $KEYRING_RESTARTS times this run (cap $KEYRING_RESTART_CAP), not again"
+    return 1
+  fi
+  local why
+  why="$(grep -aE "gnome-keyring-daemon:$KEYRING_PID\).*(ERROR|CRITICAL)" "$W/logs/session.log" 2>/dev/null | tail -n 1 | cut -c1-200)"
+  say "     $1 session: the session keyring daemon (pid $KEYRING_PID) died before launch [$2]: ${why:-no error line in logs/session.log}; starting it again (the test session's fault, not the app's)"
+  KEYRING_RESTARTS=$((KEYRING_RESTARTS + 1))
+  # The known trigger is a client vanishing mid-OpenSession, i.e. after a crash leg's SIGKILL. A
+  # restart before any other launch is reported loudly, so an app change that makes the keyring
+  # abort on a normal quit shows up in the summary instead of hiding behind the restart.
+  case "$2" in
+    crash-*) ;;
+    *) say "WARN $1 session: keyring restart before launch [$2], not after a crash leg (review this run)" ;;
+  esac
+  start_keyring "$1"
+}
+
+start_session_services() { # kind: private session bus + keyring for this HOME
+  # The harness sends a window close and asserts process exit. The default
+  # tray policy hides the window instead when a tray is available. Opt out in
+  # this isolated profile only; owner QA separately checks the default.
+  local tray_dir="$HOME_DIR/.local/share/ai.citrate.core/notify"
+  mkdir -p "$tray_dir" && printf '%s\n' '{"keepRunning":false}' >"$tray_dir/tray.json" || return 1
+  XRT="$W/xdg-run-$1"; mkdir -p "$XRT" && chmod 0700 "$XRT"
+  # The bus runs as a child subreaper (PR_SET_CHILD_SUBREAPER survives the exec), so services
+  # it activates for the app (portal, gvfs, at-spi, dconf) stay its descendants even when they
+  # daemonize. They belong to the session, as on a desktop, and are reported separately.
+  SESSION_SENV=(HOME="$HOME_DIR" XDG_CONFIG_HOME="$HOME_DIR/.config" XDG_DATA_HOME="$HOME_DIR/.local/share"
+    XDG_CACHE_HOME="$HOME_DIR/.cache" XDG_STATE_HOME="$HOME_DIR/.local/state" XDG_RUNTIME_DIR="$XRT"
+    DBUS_SESSION_BUS_ADDRESS="unix:path=$XRT/bus" DISPLAY="${K1L_PRIVATE_DISPLAY:-}" NO_AT_BRIDGE=1)
+  local -a senv=("${SESSION_SENV[@]}")
+  KEYRING_PID=""
+  # The keyring must be the one started below, never a second gnome-keyring the bus activates on
+  # demand: an activated daemon races the first one for org.freedesktop.secrets, reads its
+  # half-written login.keyring ("invalid or unrecognized format") and serves a locked default
+  # collection (PR #763, updater e2e on aarch64, 3 of 3 runs). So the bus reads the standard
+  # session config with one private service dir listed first, which takes precedence over the
+  # standard dirs: it masks gnome-keyring's bus names with a service that fails to start. Every
+  # other service (portal, gvfs, at-spi, dconf) is still activated from the standard dirs.
+  local masked="$XRT/dbus-masked-services" n
+  mkdir -p "$masked" || return 1
+  for n in org.freedesktop.secrets org.gnome.keyring org.freedesktop.impl.portal.Secret; do
+    printf '[D-BUS Service]\nName=%s\nExec=/bin/false\n' "$n" >"$masked/$n.service" || return 1
+  done
+  cat >"$XRT/session-bus.conf" <<EOF || return 1
+<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
+<busconfig>
+  <servicedir>$masked</servicedir>
+  <include>/usr/share/dbus-1/session.conf</include>
+</busconfig>
+EOF
+  "${CONFINE[@]}" env "${senv[@]}" python3 -I -c 'import ctypes, os, sys
+if ctypes.CDLL(None, use_errno=True).prctl(36, 1, 0, 0, 0) != 0: sys.exit("prctl(PR_SET_CHILD_SUBREAPER) failed")
+os.execvp(sys.argv[1], sys.argv[1:])' dbus-daemon --config-file="$XRT/session-bus.conf" --nofork --nopidfile \
+    --address="unix:path=$XRT/bus" </dev/null >>"$W/logs/session.log" 2>&1 &
+  local out=$!
+  local i; for i in $(seq 1 50); do [ -S "$XRT/bus" ] && break; sleep 0.1; done
+  [ -S "$XRT/bus" ] || return 1
+  SESSION_PIDS=("$out"); INFRA_PIDS+=("$out")
+  start_keyring "$1" || return 1
   return 0
 }
 stop_session_services() {
@@ -1523,6 +1602,7 @@ inner_main() {
   else
     say "final: no process left in the namespace"
   fi
+  [ "$KEYRING_RESTARTS" -eq 0 ] || say "session keyring restarts this run: $KEYRING_RESTARTS (cap $KEYRING_RESTART_CAP; each one is a line above)"
   [ "$FAILED" -eq 0 ] && echo "RESULT: PASS" >>"$SUMMARY" || echo "RESULT: FAIL" >>"$SUMMARY"
   exit "$FAILED"
 }

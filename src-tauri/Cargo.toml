@@ -157,10 +157,11 @@ citrate-commd = { git = "https://github.com/CitrateNetwork/citrate-chain.git", r
 # formats and the channel. Pinned at 247d563e (pqc#1-#3, #5, #6, #8, #9, #12, each independently
 # reviewed; #12 makes the channel binding's LinkAuth required, L0-WP10q, and the pairing channel
 # binds LinkAuth::PairingSecret, L7-WP12c; #9 is the TypeScript twin, outside the crate),
-# default features off and none added: kem, envelope, sym and channel are always on; `sig`,
-# `hazmat`, `sign` and `async` stay off in the app. Rule 12 [[drift]] in citrate-federation
-# manifest.toml; release/dep-intake.json row L9-WP14.
-citrate-pqc = { git = "https://github.com/CitrateNetwork/citrate-pqc", rev = "247d563e0d21c6a5e46c5c755eef93a410b57ed7", default-features = false }
+# default features off; kem, envelope, sym and channel are always on. L9-WP18 enables `sig`
+# for verify-only updater dual signatures; `hazmat`, `sign` and `async` stay off in the app.
+# Rule 12 [[drift]] in citrate-federation manifest.toml; release/dep-intake.json rows L9-WP14
+# and L9-WP18. `sign` is enabled only on the dev-dependency for test key generation.
+citrate-pqc = { git = "https://github.com/CitrateNetwork/citrate-pqc", rev = "247d563e0d21c6a5e46c5c755eef93a410b57ed7", default-features = false, features = ["sig"] }
 # W1.1 — proposer identity. The node's block-signing (proposer) key is a deterministic
 # ed25519 key seeded from Sha3_256(domain ‖ coinbase32); the app must derive the SAME
 # public value to read validatorInfo(pubkey) and drive registration. We reimplement the
@@ -245,6 +246,8 @@ windows = { version = "0.61", features = ["Security_Credentials_UI", "Foundation
 objc2-local-authentication = { version = "0.3.2", default-features = false, features = ["std", "LAContext", "LAError", "block2"] }
 
 [dev-dependencies]
+# L9-WP18 test-only: release-tool signing (key generation, sign_dual) to make test feed entries.
+citrate-pqc = { git = "https://github.com/CitrateNetwork/citrate-pqc", rev = "247d563e0d21c6a5e46c5c755eef93a410b57ed7", default-features = false, features = ["sig", "sign"] }
 # HUP-S5.4 test-only: resolve the app's ACL (permissions/main-window.toml + capabilities/*.json)
 # with Tauri's own resolver, to prove pop-out windows get no app command. Same versions tauri
 # already pulls in (no new crates).
