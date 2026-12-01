@@ -107,8 +107,8 @@
       "category": "orphan",
       "lane": "L3",
       "card": "AR-L3-WP18",
-      "status": "open",
-      "note": "Seed U9: the Train surface goes with E13.1."
+      "status": "closed",
+      "note": "Seed U9: the Train surface goes with E13.1. Closed by core #1286 (L0-WP08c deletes the orphan Train surface)."
     },
     {
       "id": "U10",

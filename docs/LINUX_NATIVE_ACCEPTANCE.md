@@ -69,8 +69,10 @@ even if the harness itself is killed.
 ## Running it on the DGX (aarch64)
 
 ```sh
-# packages: the 0.5.1 and 0.4.1 aarch64 builds from their GitHub releases, sha256-checked against
-# pins.txt (GH_TOKEN set; `--check-pins` checks every pin against its release first)
+# packages: "to" = 0.5.9 from the CDN (downloads/updater/v0.5.9/, the files members run; never on a
+# GitHub release), verified with minisign against the updater key tauri.conf.json pins and the
+# signatures committed in linux-native-acceptance/sigs/v0.5.9/; "from" = 0.4.1 from its GitHub
+# release. All sha256-checked against pins.txt (GH_TOKEN set; minisign installed).
 scripts/ci/linux-native-acceptance.sh --fetch aarch64 --cache "$PWD/target/k1l-cache" --fetch-only
 scripts/ci/linux-native-acceptance.sh --fetch aarch64 --cache "$PWD/target/k1l-cache" \
   --work "$PWD/target/k1l-work" --log-dir "$PWD/target/k1l-logs"
@@ -154,7 +156,12 @@ desktop they belong to the login session, not to Citrate.
 
 `.github/workflows/linux-native-acceptance.yml` runs the self-test on `ubuntu-24.04`, then the
 packaged scenarios on `ubuntu-24.04` (x86_64) and `ubuntu-24.04-arm` (aarch64), fetching the
-packages pinned in `scripts/ci/linux-native-acceptance/pins.txt`. The `update-e2e` job builds its own two
+packages pinned in `scripts/ci/linux-native-acceptance/pins.txt`. A pin is a GitHub release asset
+(its digest checked before the download) or, for a release that is on the CDN only (0.5.9), the
+file under `downloads/updater/v<ver>/` whose release updater signature is committed in
+`linux-native-acceptance/sigs/v<ver>/`; those bytes must verify against the updater key in
+`src-tauri/tauri.conf.json`. `--check-pins` also refuses a "to" pin that is not the release the
+live updater feed serves, so the pinned jobs test what members run. The `update-e2e` job builds its own two
 test AppImages first ([UPDATER_E2E.md](UPDATER_E2E.md)). As with K1-F, the job lifts
 `kernel.apparmor_restrict_unprivileged_userns` only on the throwaway runner and only if the
 `unshare` probe fails. Never change that sysctl on a desktop.
@@ -181,8 +188,8 @@ The pinned-package jobs test a published release, not the commit in front of the
   `[deploy-gate]` persistence failure in the app logs (L2-WP12). It uploads the first-launch HOME
   listing (names and sizes only).
 - Last, the update scenario: `linux-native-acceptance/fetch-feed-release.sh` downloads the release
-  the live feed serves today (0.5.9 at the time of writing; on the CDN, not a GitHub release, so
-  `pins.txt` cannot name it). Each package must verify with `minisign` against the updater public
+  the live feed serves today (0.5.9 at the time of writing; it follows the feed, where the pinned
+  jobs follow `pins.txt`, whose "to" `--check-pins` holds equal to the feed's release). Each package must verify with `minisign` against the updater public
   key pinned in `src-tauri/tauri.conf.json`, with the signed trusted comment naming that file. The
   harness then installs and runs that release, and installs this build over it with the same HOME.
 - In both branch-build runs `K1L_RPC_PROBE=1`: after each launch passes, the harness asks the
