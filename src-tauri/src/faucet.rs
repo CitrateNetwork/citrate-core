@@ -1184,7 +1184,7 @@ fn now_ms() -> u64 {
 }
 
 /// Core's HIC outbox, as the faucet's decision sink (records exported to Hermes after each one).
-struct AppDecisions<'a>(&'a tauri::AppHandle);
+pub(crate) struct AppDecisions<'a>(pub(crate) &'a tauri::AppHandle);
 
 impl DecisionSink for AppDecisions<'_> {
     fn check_writable(&self) -> Result<(), String> {
@@ -1199,7 +1199,7 @@ fn base_url() -> String {
     faucet_base_url(std::env::var(FAUCET_URL_ENV).ok().as_deref())
 }
 
-fn wallet_of(app: &tauri::AppHandle) -> Result<String, String> {
+pub(crate) fn wallet_of(app: &tauri::AppHandle) -> Result<String, String> {
     let custody = tauri::Manager::try_state::<crate::custody::CustodyState>(app)
         .ok_or("the wallet is not available")?;
     crate::wallet::address_auto_unlocked(&custody.0)

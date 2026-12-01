@@ -9,8 +9,9 @@
 // signed; the release step merges the fragments into the one latest.json that goes to both
 // endpoints, byte-identical (053-UPDATER.md section 3, step 4).
 //
-// The platform keys and file names are the 0.5.2 feed's. Changing one strands every installed app
-// that looks for the old key or file, so the table is the contract and the tests pin it.
+// The platform keys and file names are the 0.5.2 feed's (plus windows-x86_64 since 0.6.0, L0-WP23).
+// Changing one strands every installed app that looks for the old key or file, so the table is the
+// contract and the tests pin it.
 //
 // Usage:
 //   node scripts/updater-feed.mjs fragment --version <x.y.z> --base-url <https URL> --dir <dir> <platform>...
@@ -41,6 +42,10 @@ export const PLATFORM_FILES = Object.freeze({
   "linux-aarch64": "Citrate-Core-linux-aarch64.AppImage",
   "linux-x86_64-deb": "Citrate-Core-linux-x86_64.deb",
   "linux-aarch64-deb": "Citrate-Core-linux-aarch64.deb",
+  // L0-WP23 (0.6.0): the Windows NSIS update file (tauri-plugin-updater's {os}-{arch} target for
+  // Windows x64). The entry is written only when a release names the platform (release-local.sh
+  // --windows-dir); Authenticode signing of the installer stays core #49.
+  "windows-x86_64": "Citrate-Core-windows-x86_64-setup.exe",
 });
 
 const VERSION = /^\d+\.\d+\.\d+$/;

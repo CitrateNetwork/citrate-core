@@ -21,6 +21,7 @@ import {
   nodeConsensusPaths,
   nodeTargetRevErrors,
   revFor,
+  stagedDigestErrors,
   stagedRequirementErrors,
 } from "./component-pins.mjs";
 
@@ -37,6 +38,7 @@ const FILES = [
   "components/Cargo.toml",
   "src-tauri/src/model.rs",
   ".github/workflows/release.yml",
+  ".github/workflows/release-windows.yml",
   "docs/RELEASE.md",
 ];
 
@@ -153,8 +155,8 @@ describe("component-pins check", () => {
 
   it("refuses an artifact whose runtime-deps asset has no pin", () => {
     const r = fixture();
-    edit(r, "src-tauri/runtime-deps.sha256", "  cluster-daemon-aarch64-apple-darwin-6d91ee6ebb1b", "  cluster-daemon-aarch64-apple-darwin-renamed");
-    expect(errorsOf(r)).toMatch(/runtime-deps asset cluster-daemon-aarch64-apple-darwin-6d91ee6ebb1b is pinned 0 times/);
+    edit(r, "src-tauri/runtime-deps.sha256", "  cluster-daemon-aarch64-apple-darwin-2fb60c906302", "  cluster-daemon-aarch64-apple-darwin-renamed");
+    expect(errorsOf(r)).toMatch(/runtime-deps asset cluster-daemon-aarch64-apple-darwin-2fb60c906302 is pinned 0 times/);
   });
 
   it("refuses an asset pinned twice (ambiguous)", () => {
@@ -201,7 +203,7 @@ describe("component-pins check", () => {
 
   it("refuses release.yml that does not stage a pinned sidecar", () => {
     const r = fixture();
-    edit(r, ".github/workflows/release.yml", "              cluster-daemon-aarch64-apple-darwin-6d91ee6ebb1b\n", "");
+    edit(r, ".github/workflows/release.yml", "              cluster-daemon-aarch64-apple-darwin-2fb60c906302\n", "");
     expect(errorsOf(r)).toMatch(/release.yml does not stage 'cluster-daemon'/);
   });
 
@@ -221,8 +223,8 @@ describe("component-pins check", () => {
   // pinned runtime-deps asset, Kubo through the pinned engine, requirements verified.
   it("refuses release.yml that does not stage a pinned Linux aarch64 sidecar", () => {
     const r = fixture();
-    edit(r, ".github/workflows/release.yml", "              cluster-daemon-aarch64-unknown-linux-gnu-6d91ee6ebb1b\n", "");
-    expect(errorsOf(r)).toMatch(/release.yml does not stage 'cluster-daemon' for aarch64-unknown-linux-gnu \(cluster-daemon-aarch64-unknown-linux-gnu-6d91ee6ebb1b\)/);
+    edit(r, ".github/workflows/release.yml", "              cluster-daemon-aarch64-unknown-linux-gnu-2fb60c906302\n", "");
+    expect(errorsOf(r)).toMatch(/release.yml does not stage 'cluster-daemon' for aarch64-unknown-linux-gnu \(cluster-daemon-aarch64-unknown-linux-gnu-2fb60c906302\)/);
   });
 
   it("refuses release.yml that stages the Linux aarch64 llama-server outside its pin", () => {
@@ -615,7 +617,7 @@ describe("per-target source revs (source.target_revs)", () => {
     const c = comp(m, "cluster-daemon");
     c.source.target_revs = { "aarch64-apple-darwin": { rev: REV, why: "test" } };
     setManifest(r, m);
-    expect(errorsOf(r)).toMatch(/'cluster-daemon' aarch64-apple-darwin: runtime-deps asset cluster-daemon-aarch64-apple-darwin-6d91ee6ebb1b is not the build of the pinned rev \(expected cluster-daemon-aarch64-apple-darwin-aaaaaaaaaaaa\)/);
+    expect(errorsOf(r)).toMatch(/'cluster-daemon' aarch64-apple-darwin: runtime-deps asset cluster-daemon-aarch64-apple-darwin-2fb60c906302 is not the build of the pinned rev \(expected cluster-daemon-aarch64-apple-darwin-aaaaaaaaaaaa\)/);
   });
 
   it("refuses a target rev that is not a full commit, has no why, or equals source.rev", () => {
@@ -711,6 +713,117 @@ describe("the committed Windows pins", () => {
     expect(tr.consensusFingerprint).not.toBe(tr.baseEquivalentFingerprint);
     expect(n.artifacts["x86_64-pc-windows-msvc"].runtime_deps_asset).toBe(`citrate-x86_64-pc-windows-msvc-${tr.rev.slice(0, 12)}`);
     expect(check(repo)).toEqual([]);
+  });
+});
+
+// L0-WP21m (coordinator HIGH, 2026-11-30): fresh source builds of the sidecars differ from their
+// pins (LQ, REPRO_BUILDS_0.6.0), so a release candidate stages the PINNED runtime-deps bytes on
+// every platform and proves each staged file's sha256 equals its pin, failing closed.
+describe("the release candidate stages the pinned bytes (dry_run_stage pinned)", () => {
+  const MAC = "aarch64-apple-darwin";
+  const WIN = "x86_64-pc-windows-msvc";
+  const sha = (b) => execFileSync("shasum", ["-a", "256"], { input: b }).toString().split(" ")[0];
+  function staged(target, { only } = {}) {
+    // A staging dir whose files hash to the pins: a fake manifest + pins with one byte string each.
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "staged-"));
+    tmpDirs.push(dir);
+    const ext = target.includes("-windows-") ? ".exe" : "";
+    const m = { components: [] };
+    const pins = new Map();
+    for (const id of only ?? ["node-agent", "cluster-daemon"]) {
+      const bytes = Buffer.from(`bytes of ${id} for ${target}`);
+      fs.writeFileSync(path.join(dir, `${id}-${target}${ext}`), bytes);
+      const asset = `${id}-${target}-aaaaaaaaaaaa`;
+      pins.set(asset, [sha(bytes)]);
+      m.components.push({ id, external_bin: `binaries/${id}`, artifacts: { [target]: { runtime_deps_asset: asset } } });
+    }
+    return { dir, m, pins, ext };
+  }
+
+  it("passes when every staged sidecar hashes to its pin", () => {
+    const { dir, m, pins } = staged(MAC);
+    expect(stagedDigestErrors(m, pins, dir, MAC).errors).toEqual([]);
+  });
+
+  it("fails closed on a staged sidecar whose sha256 is not its pin (a fresh build)", () => {
+    const { dir, m, pins } = staged(MAC);
+    fs.writeFileSync(path.join(dir, `cluster-daemon-${MAC}`), "rebuilt on the runner");
+    expect(stagedDigestErrors(m, pins, dir, MAC).errors.join("\n")).toMatch(/'cluster-daemon' aarch64-apple-darwin: staged .* is not the pinned bytes/);
+  });
+
+  it("fails closed on a pinned sidecar that was not staged", () => {
+    const { dir, m, pins } = staged(WIN);
+    fs.rmSync(path.join(dir, `node-agent-${WIN}.exe`));
+    expect(stagedDigestErrors(m, pins, dir, WIN).errors.join("\n")).toMatch(/'node-agent' x86_64-pc-windows-msvc: .* was not staged/);
+  });
+
+  it("refuses an unpinned (pending) sidecar unless the run allows unpinned builds, and then lists it", () => {
+    const { dir, m, pins } = staged(WIN);
+    m.components.push({ id: "hermes-sidecar", external_bin: "binaries/hermes", artifacts: {}, pending: { [WIN]: "OWED" } });
+    fs.writeFileSync(path.join(dir, `hermes-${WIN}.exe`), "built from source");
+    expect(stagedDigestErrors(m, pins, dir, WIN).errors.join("\n")).toMatch(/'hermes-sidecar' x86_64-pc-windows-msvc: no pinned bytes/);
+    const r = stagedDigestErrors(m, pins, dir, WIN, { allowUnpinned: true });
+    expect(r.errors).toEqual([]);
+    expect(r.unpinned).toEqual(["hermes-sidecar"]);
+  });
+
+  it("refuses release.yml whose job does not verify the staged digests", () => {
+    const r = fixture();
+    edit(r, ".github/workflows/release.yml", `component-pins.mjs verify-staged-digests src-tauri/binaries ${MAC}`, "true");
+    expect(errorsOf(r)).toMatch(/release.yml does not run `component-pins.mjs verify-staged-digests src-tauri\/binaries aarch64-apple-darwin`/);
+  });
+
+  it("refuses a release.yml whose dry_run_stage default is not pinned", () => {
+    const r = fixture();
+    const wf = read(r, ".github/workflows/release.yml");
+    const i = wf.indexOf("      dry_run_stage:");
+    const j = wf.indexOf("default: pinned", i);
+    expect(i).toBeGreaterThan(-1);
+    expect(j).toBeGreaterThan(i);
+    write(r, ".github/workflows/release.yml", wf.slice(0, j) + "default: build" + wf.slice(j + "default: pinned".length));
+    expect(errorsOf(r)).toMatch(/release.yml: dry_run_stage must default to pinned/);
+  });
+
+  it("refuses a release.yml job that ignores dry_run_stage (no STAGE_PINNED in its env)", () => {
+    const r = fixture();
+    const wf = read(r, ".github/workflows/release.yml");
+    const line = wf.split("\n").find((l) => l.includes("STAGE_PINNED: ${{"));
+    expect(line).toBeDefined();
+    write(r, ".github/workflows/release.yml", wf.replace(line + "\n", ""));
+    expect(errorsOf(r)).toMatch(/release.yml: every job that sets DRY_RUN must set STAGE_PINNED/);
+  });
+
+  it("refuses a release-windows.yml that does not stage pinned bytes by default or skips the digest check", () => {
+    let r = fixture();
+    const wf = read(r, ".github/workflows/release-windows.yml");
+    const i = wf.indexOf("      dry_run_stage:");
+    const j = wf.indexOf("default: pinned", i);
+    expect(i).toBeGreaterThan(-1);
+    expect(j).toBeGreaterThan(i);
+    write(r, ".github/workflows/release-windows.yml", wf.slice(0, j) + "default: build" + wf.slice(j + "default: pinned".length));
+    expect(errorsOf(r)).toMatch(/release-windows.yml: dry_run_stage must default to pinned/);
+    r = fixture();
+    edit(r, ".github/workflows/release-windows.yml", "component-pins.mjs verify-staged-digests", "true # verify-staged-digests removed");
+    expect(errorsOf(r)).toMatch(/release-windows.yml does not run `component-pins.mjs verify-staged-digests src-tauri\/binaries/);
+  });
+});
+
+// OWNER P0 (2026-11-30, reproducible builds; REPRO_BUILDS_0.6.0.md, LQ #1333): every cargo
+// component builds with the reproducible recipe (SOURCE_DATE_EPOCH = the pinned commit time, TZ=UTC,
+// LC_ALL=C, --remap-path-prefix of the build tree and CARGO_HOME), which removes the vendored
+// OpenSSL build date in the node and the build-root path in hermes. The pin runners install every
+// system library a component graph links (comms-member-daemon needs libdbus-1-dev on Linux).
+describe("the release recipe is reproducible", () => {
+  const m = JSON.parse(fs.readFileSync(path.join(repo, "release", "components.json"), "utf8"));
+  it("every cargo component sets build.reproducible: true", () => {
+    const cargo = m.components.filter((c) => c.build && c.build.kind === "cargo");
+    expect(cargo.map((c) => c.id)).toEqual(["citrate-node", "node-agent", "mem-mcp", "comms-member-daemon", "cluster-daemon", "hermes-sidecar"]);
+    for (const c of cargo) expect(c.build.reproducible, c.id).toBe(true);
+  });
+  it("sidecar-pins.yml installs libdbus-1-dev on its Linux legs", () => {
+    const wf = fs.readFileSync(path.join(repo, ".github", "workflows", "sidecar-pins.yml"), "utf8");
+    const step = wf.slice(wf.indexOf("- name: Linux build packages"), wf.indexOf("- uses: dtolnay/rust-toolchain"));
+    expect(step).toMatch(/apt-get install -y [^\n]*\blibdbus-1-dev\b/);
   });
 });
 
