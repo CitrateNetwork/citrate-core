@@ -346,6 +346,13 @@ l0-wp10s src-tauri/src/fleet_tests.rs
 l0-wp10s src-tauri/src/net/pq_pair.rs
 l0-wp10s src-tauri/src/net/pq_pair_tests.rs
 
+# L0-WP10q: citrate-pqc 2091bc9a -> 247d563e (pqc#12: ChannelBinding::auth, a LinkAuth, is required),
+# carrying L7-WP12c (seam/l7-wp12c-link-auth @9fb2ca3d, R2 crypto APPROVE): the pairing binding is
+# LinkAuth::PairingSecret, so the link's pairing secret is in the session keys (citrate-pqc FORMATS.md
+# requires it for pairing) and an all-zero secret is refused. Replaces the OuterChannel interim.
+l0-wp10q src-tauri/src/net/pq_pair.rs
+l0-wp10q src-tauri/src/net/pq_pair_tests.rs
+l0-wp10q src-tauri/src/fleet_tests.rs
 # PR #1495 (seam/l8-wp05-worker-key-k6, a branch with no lane): carries #1338 (L8-WP05 part 2, this
 # computer's FL device worker key) with its K6 key-surface guard rows in kit/src/wallet_tests.rs (L0's),
 # which must land with the file they count. Keyed to this PR number, so it grants nothing later.
