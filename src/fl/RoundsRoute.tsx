@@ -33,6 +33,7 @@ import { GroupRoundsCard } from "./GroupRoundsCard";
 import { FlRoundsPanel } from "./FlRoundsPanel";
 import { FlBand } from "./FlBand";
 import { RoundsNotLive } from "./RoundsNotLive";
+import { TogetherLive } from "./TogetherLiveRound";
 import { useFlNetworkState } from "./useFlNetworkState";
 import type { FlNetworkState } from "./networkState";
 import { TrainTogetherView } from "./together/TrainTogetherView";
@@ -202,7 +203,13 @@ function NotLiveSubtab({ route, s, go, toast, store }: { route: string; s: AppSt
           {state.phase === "rounds-live" ? (
             <LiveFromChain state={state} s={s} go={go} />
           ) : (
-            <RoundsNotLive testid="rounds-live-not-live" state={state} headline="There is no live round to show on this network yet." lead="A live round appears here once you join one. Rounds are offered through the WorkMarket contract." />
+            // L8-WP12c: each Train together round this computer joined (fl_round_detail), else the
+            // honest not-live state.
+            <TogetherLive
+              io={{ overview: () => bridge.flRounds.overview() }}
+              roundDetail={(id) => bridge.trainTogether.roundDetail(id)}
+              fallback={<RoundsNotLive testid="rounds-live-not-live" state={state} headline="There is no live round to show on this network yet." lead="A live round appears here once you join one. Rounds are offered through the WorkMarket contract." />}
+            />
           )}
         </>
       );

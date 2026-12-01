@@ -295,7 +295,7 @@ jobs:
               node-agent-aarch64-apple-darwin-1d8cb8e4e24a
               mem-mcp-aarch64-apple-darwin-5aeda3172369
               comms-member-daemon-aarch64-apple-darwin-f6652a56b92f
-              cluster-daemon-aarch64-apple-darwin-6d91ee6ebb1b
+              cluster-daemon-aarch64-apple-darwin-2fb60c906302
               hermes-aarch64-apple-darwin-5f54f31b93f4
             )
           fi
@@ -439,7 +439,10 @@ jobs:
         run: |
           set -euo pipefail
           P12="$RUNNER_TEMP/developer-id.p12"
-          trap 'rm -f "$P12"' EXIT
+          KC="$RUNNER_TEMP/citrate-resign.keychain-db"
+          P12R="$RUNNER_TEMP/developer-id.resign.p12"
+          PEM="$RUNNER_TEMP/developer-id.resign.pem"
+          trap 'rm -f "$P12" "$P12R" "$PEM"; security delete-keychain "$KC" 2>/dev/null || true' EXIT
           # The bundler imports APPLE_CERTIFICATE (base64 of the .p12) into a temporary keychain.
           APPLE_CERTIFICATE="$(base64 < "$P12" | tr -d '\n')"
           echo "::add-mask::$APPLE_CERTIFICATE"
@@ -449,12 +452,53 @@ jobs:
             [ -n "${!v}" ] || { echo "::error::secret $v is not set"; exit 1; }
           done
           # bundle-lite: what the macOS releases ship (no Gemma in the bundle; first-run download).
-          npx tauri build --target aarch64-apple-darwin --config src-tauri/tauri.bundle-lite.conf.json -- --locked
+          # L0-REQ-1 part 2: Tauri 2.11 signs every externalBin with bundle.macOS.entitlements, so the
+          # sidecars (hermes, the node, llama-server, ...) would hold the app's microphone entitlement.
+          # Tauri signs here but does not notarize (the notary credentials are withheld from this one
+          # command); the sidecars are re-signed with src-tauri/entitlements-sidecar.plist (nothing),
+          # the app re-sealed with src-tauri/entitlements.plist, every binary checked, and only then
+          # is the app notarized and stapled and the update tarball, its signature and the DMG rebuilt
+          # from it.
+          env -u APPLE_ID -u APPLE_PASSWORD -u APPLE_TEAM_ID npx tauri build --target aarch64-apple-darwin --config src-tauri/tauri.bundle-lite.conf.json -- --locked
           V="$(node -p 'require("./src-tauri/tauri.conf.json").version')"
           B=target/aarch64-apple-darwin/release/bundle
-          dmg=( "$B"/dmg/*_"$V"_aarch64.dmg ); tgz=( "$B"/macos/*.app.tar.gz )
-          [ "${#dmg[@]}" = 1 ] && [ -f "${dmg[0]}" ] && [ "${#tgz[@]}" = 1 ] && [ -f "${tgz[0]}" ] && [ -s "${tgz[0]}.sig" ] \
-            || { echo "::error::expected one $V DMG and one signed .app.tar.gz under $B"; ls -R "$B" | head -40; exit 1; }
+          app=( "$B"/macos/*.app ); dmg=( "$B"/dmg/*_"$V"_aarch64.dmg ); tgz=( "$B"/macos/*.app.tar.gz )
+          [ "${#app[@]}" = 1 ] && [ -d "${app[0]}" ] && [ "${#dmg[@]}" = 1 ] && [ -f "${dmg[0]}" ] && [ "${#tgz[@]}" = 1 ] && [ -f "${tgz[0]}" ] && [ -s "${tgz[0]}.sig" ] \
+            || { echo "::error::expected one .app, one $V DMG and one signed .app.tar.gz under $B"; ls -R "$B" | head -40; exit 1; }
+          # Tauri deletes the keychain it imported the Developer ID into when the build ends, so the
+          # re-sign gets its own temporary keychain. The .p12 is first re-wrapped under the per-run
+          # random KEYCHAIN_PASSWORD (openssl reads both passwords from the environment), so the
+          # Developer ID password never reaches an argv; only the random one does, as with Tauri's.
+          (umask 077
+           printf '%s' "$APPLE_CERTIFICATE" | base64 -D | /usr/bin/openssl pkcs12 -passin env:APPLE_CERTIFICATE_PASSWORD -nodes -out "$PEM"
+           /usr/bin/openssl pkcs12 -export -in "$PEM" -passout env:KEYCHAIN_PASSWORD -out "$P12R")
+          rm -f "$PEM"
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KC"
+          security set-keychain-settings -lut 21600 "$KC"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KC"
+          security import "$P12R" -k "$KC" -P "$KEYCHAIN_PASSWORD" -T /usr/bin/codesign >/dev/null
+          rm -f "$P12R"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASSWORD" "$KC" >/dev/null
+          # shellcheck disable=SC2046 # the user search list, one path per word
+          security list-keychains -d user -s "$KC" $(security list-keychains -d user | tr -d '"')
+          scripts/macos-sidecar-entitlements.sh resign "${app[0]}" "$APPLE_SIGNING_IDENTITY" src-tauri/tauri.bundle-lite.conf.json
+          scripts/macos-sidecar-entitlements.sh check "${app[0]}" src-tauri/tauri.bundle-lite.conf.json
+          ditto -c -k --keepParent "${app[0]}" "$RUNNER_TEMP/app-notarize.zip"
+          res="$(xcrun notarytool submit "$RUNNER_TEMP/app-notarize.zip" --apple-id "$APPLE_ID" --password "$APPLE_PASSWORD" \
+            --team-id "$APPLE_TEAM_ID" --wait --output-format json)"
+          rm -f "$RUNNER_TEMP/app-notarize.zip"
+          echo "$res"
+          [ "$(node -p 'JSON.parse(process.argv[1]).status' "$res")" = Accepted ] \
+            || { echo "::error::notarization of the app was not accepted"; exit 1; }
+          xcrun stapler staple "${app[0]}"
+          xcrun stapler validate "${app[0]}"
+          # The update tarball as Tauri lays it out (the .app at the archive root), signed with the
+          # updater key from the environment (TAURI_SIGNING_PRIVATE_KEY, _PASSWORD; never argv).
+          rm -f "${tgz[0]}" "${tgz[0]}.sig"
+          (cd "$(dirname "${app[0]}")" && COPYFILE_DISABLE=1 tar -czf "$(basename "${tgz[0]}")" "$(basename "${app[0]}")")
+          npx tauri signer sign "${tgz[0]}"
+          [ -s "${tgz[0]}.sig" ] || { echo "::error::no updater signature for ${tgz[0]}"; exit 1; }
+          scripts/macos-sidecar-entitlements.sh dmg-replace "${dmg[0]}" "${app[0]}" "$APPLE_SIGNING_IDENTITY"
           res="$(xcrun notarytool submit "${dmg[0]}" --apple-id "$APPLE_ID" --password "$APPLE_PASSWORD" \
             --team-id "$APPLE_TEAM_ID" --wait --output-format json)"
           echo "$res"
@@ -479,7 +523,8 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
       # Dry run: the same bundle, unsigned and without updater artifacts (so no updater key is
-      # needed). Nothing leaves the runner; the summary records what was built.
+      # needed). The summary records what was built. The unsigned DMG leaves the runner only as the
+      # input of the unsigned smoke below (LQ-WP15, lead 2026-11-30), under a name that says unsigned.
       - name: Build the bundle unsigned (dry run)
         if: ${{ env.DRY_RUN == 'true' }}
         run: |
@@ -488,6 +533,12 @@ jobs:
             --config src-tauri/tauri.bundle-lite.conf.json \
             --config '{"bundle":{"createUpdaterArtifacts":false}}' -- --locked
           B=target/aarch64-apple-darwin/release/bundle
+          # L0-REQ-1 part 2: the release's re-sign, ad hoc, then the entitlements of every bundled
+          # binary (the app holds entitlements.plist, each sidecar nothing).
+          app=( "$B"/macos/*.app )
+          [ "${#app[@]}" = 1 ] && [ -d "${app[0]}" ] || { echo "::error::expected one .app under $B/macos"; exit 1; }
+          scripts/macos-sidecar-entitlements.sh resign "${app[0]}" - src-tauri/tauri.bundle-lite.conf.json
+          scripts/macos-sidecar-entitlements.sh check "${app[0]}" src-tauri/tauri.bundle-lite.conf.json
           {
             echo "### Bundle (dry run, unsigned, not published)"
             echo
@@ -497,6 +548,12 @@ jobs:
             (cd "$B/macos"/*.app/Contents/MacOS && shasum -a 256 ./*)
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+          V="$(node -p 'require("./src-tauri/tauri.conf.json").version')"
+          dmg=( "$B"/dmg/*_"$V"_aarch64.dmg )
+          [ "${#dmg[@]}" = 1 ] && [ -f "${dmg[0]}" ] || { echo "::error::expected one $V DMG under $B/dmg"; ls -R "$B" | head -40; exit 1; }
+          mkdir -p out-unsigned
+          cp "${dmg[0]}" "out-unsigned/Citrate-Core_${V}_aarch64.dmg"
+          (cd out-unsigned && shasum -a 256 "Citrate-Core_${V}_aarch64.dmg" > SHA256SUMS-macos)
 
       # HUP-S11.0 size gate: manual dispatch with size_gate only (see release/README.md), and every
       # dry run (it only reads the bundle dir). Exit 1 (over budget) fails the job before the
@@ -504,6 +561,17 @@ jobs:
       - name: Size gate (manual, size_gate input or dry run)
         if: ${{ env.DRY_RUN == 'true' || (github.event_name == 'workflow_dispatch' && inputs.size_gate) }}
         run: node scripts/size-budget.mjs --bundle-dir target/aarch64-apple-darwin/release/bundle --arch aarch64 --markdown "$GITHUB_STEP_SUMMARY"
+
+      # Dry run: the unsigned DMG for acceptance-macos-smoke, after the size gate. Kept 1 day; the
+      # name says unsigned, and it is never published or handed to the signed acceptance.
+      - name: Upload the unsigned DMG for the smoke (dry run)
+        if: ${{ env.DRY_RUN == 'true' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: citrate-core-macos-arm64-unsigned-${{ env.TAG }}
+          path: out-unsigned
+          if-no-files-found: error
+          retention-days: 1
 
       # Release run: the files the ceremony publishes (053-UPDATER section 3), never a GitHub
       # release. Kept 2 days; any logged-in GitHub user can download a public repository's
@@ -594,7 +662,7 @@ jobs:
       - name: Install the Linux build deps
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf \
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf \
             libgtk-3-dev file xdg-utils libssl-dev pkg-config clang libclang-dev cmake \
             protobuf-compiler libfontconfig1-dev squashfs-tools
       - run: npm ci
@@ -708,7 +776,7 @@ jobs:
               node-agent-aarch64-unknown-linux-gnu-1d8cb8e4e24a
               mem-mcp-aarch64-unknown-linux-gnu-5aeda3172369
               comms-member-daemon-aarch64-unknown-linux-gnu-f6652a56b92f
-              cluster-daemon-aarch64-unknown-linux-gnu-6d91ee6ebb1b
+              cluster-daemon-aarch64-unknown-linux-gnu-2fb60c906302
               hermes-aarch64-unknown-linux-gnu-5f54f31b93f4
               llama-server-aarch64-unknown-linux-gnu-b9438
             )
@@ -865,8 +933,9 @@ jobs:
 
   # ── LQ-WP15 (2026-11-30): macos-acceptance on the DMG this run signed (full mode: Developer ID,
   #    Gatekeeper, staple, launch, sidecars, quit, on a fresh GitHub-hosted macOS runner marked as a
-  #    test machine). Never in a dry run: that DMG is unsigned and is not uploaded, and full mode
-  #    refuses an unsigned app. Reads the artifact only: no environment, no secret.
+  #    test machine). Never in a dry run: that DMG is unsigned (it goes to acceptance-macos-smoke
+  #    below, under its -unsigned- name), and full mode refuses an unsigned app. Reads the artifact
+  #    only: no environment, no secret.
   acceptance-macos:
     name: packaged acceptance (macOS arm64, this run's signed DMG)
     needs: release-macos-arm
@@ -877,3 +946,20 @@ jobs:
     uses: ./.github/workflows/macos-acceptance.yml
     with:
       dmg_artifact: citrate-core-macos-arm64-${{ github.event.inputs.tag || github.ref_name }}
+
+  # ── LQ-WP15 macOS UNSIGNED SMOKE (lead decision 2026-11-30): a dry run's unsigned DMG through
+  #    macos-acceptance's --unsigned-smoke (launch, node RPC, sidecars, restart, quit, reap,
+  #    uninstall; no Developer ID, Gatekeeper or notarization check). Dry runs only: no environment,
+  #    no secret, read-only. NOT the release check and never G1 evidence; acceptance-macos (the
+  #    signed full run above) stays the release gate.
+  acceptance-macos-smoke:
+    name: macOS UNSIGNED SMOKE (dry run; not the release check)
+    needs: release-macos-arm
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run == true }}
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/macos-acceptance.yml
+    with:
+      dmg_artifact: citrate-core-macos-arm64-unsigned-${{ github.event.inputs.tag || github.ref_name }}
+      unsigned_smoke: true

@@ -360,6 +360,20 @@ fn sweep_orphan_sidecars<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
         .collect();
     let main_exe = std::env::current_exe().ok();
     let _ = owned_cleanup::cleanup(&owned, main_exe.as_deref());
+    // L0-WP04b: anvil is the member's own binary (not bundled), so the path match above cannot
+    // tell ours apart. The devnet records its pid; the sweep stops it only while its arguments
+    // name this app's devnet state file.
+    {
+        use lanes::l2::devnet_process::{DEVNET_DIR, STOP_GRACE};
+        use tauri::Manager;
+        if let Ok(dir) = app.path().app_data_dir().map(|d| d.join(DEVNET_DIR)) {
+            let _ = owned_cleanup::sweep_devnet_anvil(
+                &dir.join(lanes::l2::devnet_process::PID_FILE),
+                &dir.join(lanes::l2::devnet_process::STATE_FILE),
+                STOP_GRACE,
+            );
+        }
+    }
 }
 
 /// HUP-S4.2 — `citrate-core --mcp-stdio`: the stdio shim for the citrate-node MCP server. Runs
