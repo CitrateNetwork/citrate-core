@@ -36,6 +36,58 @@ export interface MediaDomain {
   capabilitiesList(): Promise<ModelCapabilities[]>;
   /** L5-WP06 `model_capabilities_get`: one model's record; an unknown id is an error. */
   capabilitiesGet(id: string): Promise<ModelCapabilities>;
+  /** L5-WP08 `media_options`: the image routes with availability, reason and cost line, and the
+   *  write folders an image may be saved into. Data source: `media.json` settings, the effective
+   *  tier, the configured AI provider (`ai.rs`), "Local model only" and the folder grants. */
+  imageOptions(): Promise<MediaImageOptions>;
+  /** L5-WP08 `media_consent_prepare`: core's one-time consent for one provider image of `prompt`,
+   *  asked only after the member approved the call. Refused under "Local model only". */
+  imageConsent(providerId: string, prompt: string): Promise<{ consentId: string }>;
+  /** L5-WP08 `media_generate_for_chat`: make one image on a route and save it into a write folder
+   *  grant (the only one when `grantId` is absent). Data source: the image route's backend reply
+   *  (base64 bytes only), written into the grant and recorded in `<app data>/media/gallery.json`. */
+  generateForChat(req: ChatImageRequest): Promise<ChatImageResult>;
+}
+
+/** L5-WP08: one image route as `media_options` reports it (Rust `media::Route`). */
+export interface MediaImageRoute {
+  id: "local" | "remote";
+  available: boolean;
+  reason: string | null;
+  destination: string;
+  cost: string;
+  model: string;
+}
+
+/** L5-WP08: the slice of `media_options` the image tool reads (Rust `media::MediaOptions`). */
+export interface MediaImageOptions {
+  image: MediaImageRoute[];
+  sizes: string[];
+  settings: { remoteProvider?: string | null };
+  targets: { grantId: string; root: string }[];
+  targetsError: string | null;
+}
+
+/** L5-WP08: the `media_generate_for_chat` arguments. */
+export interface ChatImageRequest {
+  prompt: string;
+  size?: string;
+  route: "local" | "remote";
+  grantId?: string;
+  consentId?: string;
+}
+
+/** L5-WP08: the frozen v1 chat-image record (Rust `lanes::l5::media_chat::ChatImageResult`).
+ *  The bytes are read with `media_read(galleryId)`. */
+export interface ChatImageResult {
+  galleryId: string;
+  mime: string;
+  width: number | null;
+  height: number | null;
+  route: "local" | "remote";
+  host: string;
+  costLine: string;
+  usage: Record<string, unknown> | null;
 }
 
 /** L5-WP06: the frozen v1 capability record (Rust `lanes::l5::model_caps::ModelCapabilities`). */

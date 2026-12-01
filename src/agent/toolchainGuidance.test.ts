@@ -15,7 +15,7 @@ import {
   toolchainAdvice,
   toolchainAdviceWithOffer,
   TOOLCHAIN_SWITCH_PATH,
-  WINDOWS_UNSUPPORTED,
+  ADERYN_WINDOWS,
 } from "./toolchainGuidance";
 import type { InstallOffer } from "./toolchainGuidance";
 import type { ToolchainStatus } from "./contractForge";
@@ -76,11 +76,35 @@ describe("toolchainAdvice", () => {
     expect(a.text).toMatch(/Restart Hermes/);
   });
 
-  it("Windows: says plainly that 0.5.0 does not support it (no commands that cannot work)", () => {
-    const a = toolchainAdvice(status(true, {}), "windows");
-    expect(a.kind).toBe("windows");
-    expect(a.text).toBe(WINDOWS_UNSUPPORTED);
+  // L2-WP11c part 1: Windows gets per-tool truth instead of one "not supported" line.
+  it("windows_guidance_names_each_tool_truthfully", () => {
+    const a = toolchainAdvice(status(true, {}, false), "windows");
+    expect(a.kind).toBe("missing");
+    expect(a.steps.map((s) => s.program)).toEqual(["forge", "slither", "medusa", "solc"]);
+    for (const s of a.steps) {
+      expect(s.commands.length).toBeGreaterThan(0);
+      expect(s.commands).toEqual(INSTALL[s.program].windows?.commands);
+    }
+    // Aderyn has no Windows build: never an install step, always said, and the gate stays NOT READY.
+    expect(a.steps.some((s) => s.program === "aderyn")).toBe(false);
+    expect(a.text).toContain(ADERYN_WINDOWS);
+    expect(ADERYN_WINDOWS).toMatch(/NOT READY/);
+    expect(ADERYN_WINDOWS).toMatch(/devnet/);
+  });
+
+  it("windows: every other tool found still says Aderyn is unavailable, never 'every tool was found'", () => {
+    const a = toolchainAdvice(status(true, { forge: true, slither: true, medusa: true }), "windows");
+    expect(a.kind).toBe("restart");
+    expect(a.text).not.toMatch(/every tool was found/);
+    expect(a.text).toContain(ADERYN_WINDOWS);
     expect(a.steps).toEqual([]);
+  });
+
+  it("windows: the refusal message carries the Windows commands, not macOS or Linux ones", () => {
+    const msg = actionableWorkflowError(REFUSAL, status(true, {}), "windows");
+    expect(msg).toContain(ADERYN_WINDOWS);
+    expect(msg).not.toContain("brew install");
+    expect(msg).not.toContain("aderyn-installer.sh");
   });
 
   it("no status (core unreachable): still names the switch, never claims a tool is installed", () => {
@@ -132,7 +156,7 @@ describe("the chat message", () => {
     expect(shortToolchainHint("something else")).toBe("something else");
   });
   it("no em-dashes in any member-facing copy", () => {
-    const all = [WINDOWS_UNSUPPORTED, TOOLCHAIN_SWITCH_PATH, actionableWorkflowError(REFUSAL, status(true, {}, false), "linux"), actionableWorkflowError(REFUSAL, null, "macos")];
+    const all = [ADERYN_WINDOWS, TOOLCHAIN_SWITCH_PATH, actionableWorkflowError(REFUSAL, status(true, {}, false), "windows"), actionableWorkflowError(REFUSAL, status(true, {}, false), "linux"), actionableWorkflowError(REFUSAL, null, "macos")];
     for (const t of all) expect(t).not.toContain("—");
   });
 });
@@ -174,9 +198,9 @@ describe("toolchainAdviceWithOffer", () => {
     expect(toolchainAdvice(st, "macos").kind).toBe("missing");
   });
 
-  it("offers nothing when every tool is already found, and keeps the Windows answer", () => {
+  it("offers nothing when every tool is already found, and no store install on Windows yet (WP18/19)", () => {
     expect(toolchainAdviceWithOffer(status(true, ALL), "macos", offer).kind).toBe("restart");
-    expect(toolchainAdviceWithOffer(status(true, {}), "windows", offer).kind).toBe("windows");
+    expect(toolchainAdviceWithOffer(status(true, {}), "windows", offer)).toEqual(toolchainAdvice(status(true, {}), "windows"));
     expect(toolchainAdviceWithOffer(status(false, {}), "macos", offer).kind).toBe("off");
   });
 

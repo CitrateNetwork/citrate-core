@@ -295,7 +295,7 @@ jobs:
               node-agent-aarch64-apple-darwin-1d8cb8e4e24a
               mem-mcp-aarch64-apple-darwin-5aeda3172369
               comms-member-daemon-aarch64-apple-darwin-f6652a56b92f
-              cluster-daemon-aarch64-apple-darwin-6d91ee6ebb1b
+              cluster-daemon-aarch64-apple-darwin-2fb60c906302
               hermes-aarch64-apple-darwin-7b8d06ffa7c9
             )
           fi
@@ -662,7 +662,7 @@ jobs:
       - name: Install the Linux build deps
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf \
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf \
             libgtk-3-dev file xdg-utils libssl-dev pkg-config clang libclang-dev cmake \
             protobuf-compiler libfontconfig1-dev squashfs-tools
       - run: npm ci
@@ -776,7 +776,7 @@ jobs:
               node-agent-aarch64-unknown-linux-gnu-1d8cb8e4e24a
               mem-mcp-aarch64-unknown-linux-gnu-5aeda3172369
               comms-member-daemon-aarch64-unknown-linux-gnu-f6652a56b92f
-              cluster-daemon-aarch64-unknown-linux-gnu-6d91ee6ebb1b
+              cluster-daemon-aarch64-unknown-linux-gnu-2fb60c906302
               hermes-aarch64-unknown-linux-gnu-7b8d06ffa7c9
               llama-server-aarch64-unknown-linux-gnu-b9438
             )
