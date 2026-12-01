@@ -120,7 +120,7 @@ fn plain_words_exact_strings() {
             "Model updates can reveal some information about the data they were trained on. Only the signed update leaves this machine.",
             "Your signed update goes to Citrate, which runs this round's coordinator. While Citrate serves it through Cloudflare, Cloudflare carries that connection.",
             "When the round is accepted, its merged result is published and anyone can download it.",
-            "Citrate's coordinator keeps your update sealed and deletes it 30 days after the round closes.",
+            "Citrate's coordinator is configured to keep your update sealed and, while running, check hourly for deletion once 30 days have passed since the round closed.",
             "Taking part links your wallet to this computer's training key, and Citrate sees both.",
             "Computer time: Light, 23:00 to 07:00, on mains power only.",
             "Stop at any time from Train together. Stopping removes your consent for this round at once, stops the training and deletes this round's copy of the data. An update already sent cannot be recalled.",
@@ -494,8 +494,12 @@ fn card_names_the_coordinators_retention_after_publication() {
     let published = at(PUBLISHED_SENTENCE).expect("published");
     let kept = at(&retention_sentence("Citrate")).expect("retention words");
     assert_eq!(kept, published + 1, "{:#?}", p.words);
-    assert!(retention_sentence("Orchard Lab").starts_with("Orchard Lab's coordinator"));
-    assert!(retention_sentence("Citrate").contains("30 days after the round closes"));
+    assert_eq!(
+        retention_sentence("Orchard Lab"),
+        "Orchard Lab is responsible for its coordinator's storage and deletion of your update. Citrate has not verified this operator's retention period; ask Orchard Lab before joining."
+    );
+    assert!(retention_sentence("Citrate").contains("check hourly"));
+    assert!(retention_sentence("Citrate").contains("once 30 days have passed"));
 }
 
 /// SEC6-03 (last item): the card says that taking part links the member's wallet to this
