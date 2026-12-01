@@ -2879,13 +2879,12 @@ impl<'a> DatasetStore<'a> {
             ));
         }
         let rows = self.rows_plain(&keys, id, &v)?;
-        let with_secret = String::from_utf8_lossy(&rows)
+        let contains_secret = String::from_utf8_lossy(&rows)
             .lines()
-            .filter(|line| crate::fl_trajectories::holds_secret_shape(line))
-            .count();
-        if with_secret > 0 {
+            .any(crate::fl_trajectories::holds_secret_shape);
+        if contains_secret {
             return Err(format!(
-                "version {version} has {with_secret} row(s) holding a key, token or seed phrase; \
+                "version {version} holds a key, token or seed phrase; \
                  clean it with redact-secrets (that writes a new version) and choose that version. \
                  Nothing was exported."
             ));
