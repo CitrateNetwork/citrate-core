@@ -63,6 +63,8 @@ macro_rules! v60_commands_l8 {
             fl_collect::fl_collect_plan,
             fl_collect::fl_collect_plan_decide,
             fl_collect::fl_collect_run,
+            // L8-WP14b: an accepted round's merged adapter, verified against the chain record.
+            lanes::l8::fl_adapter_fetch::fl_adapter_fetch,
             // L8-WP12b: one listed round's live view (signed report + chain record).
             lanes::l8::fl_round_detail::fl_round_detail,
             // L8-WP04a: the power source and idle time a compute share is checked against.

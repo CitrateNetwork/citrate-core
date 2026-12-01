@@ -162,3 +162,17 @@ describe("L6-WP11b Marketplace › Connected", () => {
     expect(row("mcp:linear")).not.toBeNull();
   });
 });
+
+describe("L6-WP11b part 2a remote revoke", () => {
+  it("a_remote_row_disconnects_through_connector_revoke", async () => {
+    const list = vi.spyOn(bridge.mcpCatalog, "connectorsList").mockResolvedValue(ROWS);
+    const revoke = vi.spyOn(bridge.mcpCatalog, "connectorRevoke").mockResolvedValue(view({ id: "mcp:linear", kind: "remote_mcp", connected: false }));
+    const native = vi.spyOn(bridge.connections, "disconnect");
+    await mount();
+    await act(async () => (row("mcp:linear")!.querySelector('[data-testid="connector-disconnect"]') as HTMLButtonElement).click());
+    await act(async () => (row("mcp:linear")!.querySelector('[data-testid="connector-disconnect-confirm"]') as HTMLButtonElement).click());
+    expect(revoke).toHaveBeenCalledWith("mcp:linear");
+    expect(native).not.toHaveBeenCalled();
+    expect(list).toHaveBeenCalledTimes(2);
+  });
+});

@@ -33,6 +33,7 @@ commands.allow = [
   "media_gallery",
   "media_read",
   "media_save_copy",
+  "media_generate_for_chat",
   "model_status",
   "model_download",
   "model_download_pause",
