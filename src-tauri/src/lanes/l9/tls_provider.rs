@@ -22,7 +22,7 @@
 //! `CITRATE_TLS_CLASSICAL_ONLY=1` drops the post-quantum groups. It exists only to diagnose a
 //! middlebox that drops large ClientHellos, and says so on stderr every time a process uses it.
 
-use std::sync::Once;
+use std::sync::OnceLock;
 
 use rustls::crypto::{aws_lc_rs, CryptoProvider, SupportedKxGroup};
 use rustls::{NamedGroup, SupportedCipherSuite};
@@ -94,53 +94,17 @@ pub(crate) fn provider() -> CryptoProvider {
 pub(crate) enum Installed {
     /// This call installed Core's provider as the process default.
     Ours,
-    /// A default was already installed by something else; it is left in place.
-    Other,
 }
 
-static INSTALL: Once = Once::new();
+static INSTALL: OnceLock<()> = OnceLock::new();
 
 /// Install [`provider`] as the process default, once per process. Safe to call more than once;
-/// later calls do nothing. Returns whether the default now in place is Core's.
+/// later calls do nothing. A foreign default aborts startup before clients can be created.
 pub(crate) fn install() -> Installed {
-    INSTALL.call_once(|| {
-        // Err only means a default was already installed. If it is not Core's, say so once:
-        // the clients then use whatever that provider offers.
-        if provider().install_default().is_err() && current() == Installed::Other {
-            eprintln!(
-                "[tls] another TLS provider was installed first; post-quantum key exchange is \
-                 not guaranteed for this process"
-            );
-        }
+    INSTALL.get_or_init(|| {
+        provider().install_default().unwrap_or_else(|_| {
+            panic!("foreign TLS provider installed before Citrate; refusing to start")
+        });
     });
-    current()
-}
-
-/// Whether the installed process default is Core's provider (same groups, same suites, in order).
-pub(crate) fn current() -> Installed {
-    match CryptoProvider::get_default() {
-        Some(p) if is_ours(p) => Installed::Ours,
-        _ => Installed::Other,
-    }
-}
-
-fn is_ours(p: &CryptoProvider) -> bool {
-    let want = provider_for(false);
-    let want_classical = provider_for(true);
-    let groups: Vec<NamedGroup> = p.kx_groups.iter().map(|g| g.name()).collect();
-    let suites: Vec<_> = p.cipher_suites.iter().map(|s| s.suite()).collect();
-    let same_suites = suites
-        == want
-            .cipher_suites
-            .iter()
-            .map(|s| s.suite())
-            .collect::<Vec<_>>();
-    let same_groups = groups == want.kx_groups.iter().map(|g| g.name()).collect::<Vec<_>>()
-        || groups
-            == want_classical
-                .kx_groups
-                .iter()
-                .map(|g| g.name())
-                .collect::<Vec<_>>();
-    same_suites && same_groups
+    Installed::Ours
 }

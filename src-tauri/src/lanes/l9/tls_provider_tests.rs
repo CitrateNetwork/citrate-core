@@ -226,6 +226,30 @@ fn provider_installed_once_before_first_client() {
     assert_eq!(d.kx_groups[0].name(), HYBRID);
 }
 
+#[test]
+fn foreign_process_provider_fails_closed() {
+    const CHILD: &str = "CITRATE_TEST_FOREIGN_TLS_PROVIDER";
+    if std::env::var_os(CHILD).is_some() {
+        rustls::crypto::ring::default_provider()
+            .install_default()
+            .expect("isolated child has no provider yet");
+        tls_provider::install();
+        return;
+    }
+    let output = std::process::Command::new(std::env::current_exe().expect("test binary"))
+        .arg("--exact")
+        .arg("lanes::l9::tls_provider_tests::foreign_process_provider_fails_closed")
+        .arg("--nocapture")
+        .env(CHILD, "1")
+        .output()
+        .expect("spawn isolated test process");
+    assert!(!output.status.success(), "foreign TLS provider must abort startup");
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("foreign TLS provider"),
+        "failure must identify the security gate"
+    );
+}
+
 /// run() and svc_main() install the provider before anything else can build a client: before
 /// the Tauri builder (so before every plugin, the updater included) and before the service runs.
 #[test]
