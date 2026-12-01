@@ -21,8 +21,8 @@
     "third_party_notices": {
       "file": "src-tauri/licenses/THIRD-PARTY-NOTICES.txt",
       "source": "citrate-core@bb0a8a60cbdab62b95c625d29dbe938b593a3c6d",
-      "packages": 590,
-      "lock": "sha256:8f11a44b1df088db5195c974b2762de5306cb133a65e410d60ac60f8d230afda"
+      "packages": 591,
+      "lock": "sha256:886a3f3823b4f23a8305761356793afdc32542e68e187f103fcb4bddf4002abe"
     }
   },
   "components": [

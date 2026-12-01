@@ -234,6 +234,16 @@ tauri = { version = "2", features = ["test"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_IO"] }
+# L0-WP10x (L0 Cargo seam for L3-WP03): Windows Hello's UserConsentVerifier. The windows 0.61.3
+# crate and every crate these features need are already in the lock (through tauri's deps); this
+# only makes it a direct dependency with these two features.
+windows = { version = "0.61", features = ["Security_Credentials_UI", "Foundation"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# L0-WP10x (L0 Cargo seam for L3-WP03): LocalAuthentication's LAContext (Touch ID or the login
+# password) for the session unlock. The objc2 0.3.2 family tauri already pulls in; block2 is for
+# the evaluate-policy reply block. New package: release/dep-intake.json row L3-WP03.
+objc2-local-authentication = { version = "0.3.2", default-features = false, features = ["std", "LAContext", "LAError", "block2"] }
 
 [dev-dependencies]
 # L9-WP18 test-only: release-tool signing (key generation, sign_dual) to make test feed entries.
