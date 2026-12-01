@@ -35,6 +35,8 @@ import { PolicyProposalCard, SETTINGS_WORK_ROUTE } from "./PolicyProposalCard";
 import { RoundDraftCard } from "./RoundDraftCard";
 import { contextRows, contextSummary } from "../agent/hermesContext";
 import { datasetAttachment, groupAttachment, journalAttachment, matchAttachments, mentionAt, MAX_ATTACHMENTS, type ChatAttachment } from "../agent/chatAttachments";
+import { AddFilesButton, MediaTray, useMediaIntake } from "./MediaTray";
+import { MediaChip } from "./MediaChip";
 import { ChatCommandBar, chatCommands, exactCommand, slashMatches, type ChatCommand } from "./ChatCommandBar";
 import { failureCopy, hermesDownCopy, type FailureAction } from "../agent/chatFailure";
 import { stepAnnouncement } from "../agent/runTimeline";
@@ -203,11 +205,15 @@ export function AgentChat({ store, s, identitySlot, hicSlot }: { store: Store; s
   const [mention, setMention] = useState<{ query: string } | null>(null);
   const [mentionItems, setMentionItems] = useState<ChatAttachment[] | null>(null);
   const [mentionErrors, setMentionErrors] = useState<string[]>([]);
+  // L4-WP18: files picked, dropped or pasted into the message being typed (sealed blobs).
+  const media = useMediaIntake();
+  const loadBlob = (blobId: string) => bridge.conversations.mediaGet(blobId);
   const send = (text: string) => {
     followLatest();
     const att = attached;
     setAttached([]);
-    return store.sendChat(text, att.length ? { attachments: att } : {});
+    const files = media.take();
+    return store.sendChat(text, { ...(att.length ? { attachments: att } : {}), ...(files.length ? { media: files } : {}) });
   };
   // The items are read when the menu opens, each from its real source; a failed read is said.
   const openMention = (query: string) => {
@@ -315,7 +321,9 @@ export function AgentChat({ store, s, identitySlot, hicSlot }: { store: Store; s
   };
   const queue = () => {
     if (followUp === null) return;
-    store.queueChat(followUp, attached);
+    const files = media.take();
+    if (files.length) store.queueChat(followUp, attached, files);
+    else store.queueChat(followUp, attached);
     setAttached([]);
     setFollowUp(null);
   };
@@ -723,6 +731,15 @@ export function AgentChat({ store, s, identitySlot, hicSlot }: { store: Store; s
                   end; finished messages are memoized). Never restyle what the user typed. A div, not a
                   span: markdown is block content. */}
               {m.who !== "You" ? <Markdown text={m.text} /> : <span style={{ whiteSpace: "pre-wrap" }}>{m.text}</span>}
+              {m.media && m.media.length > 0 && (
+                // L4-WP18/19: the model was told one line per item (L5 sends files later), so a
+                // sent chip reads "described"; it cannot be removed.
+                <span data-testid="msg-media" style={{ display: "flex", gap: 6, flexWrap: "wrap", marginTop: 4 }}>
+                  {m.media.map((a) => (
+                    <MediaChip key={a.id} a={a} model={activeModel.label} caps={null} sentAs="described" load={loadBlob} />
+                  ))}
+                </span>
+              )}
               {m.attachments && m.attachments.length > 0 && (
                 <span data-testid="msg-attachments" style={{ display: "flex", gap: 6, flexWrap: "wrap", marginTop: 4 }}>
                   {m.attachments.map((a) => (
@@ -977,6 +994,7 @@ export function AgentChat({ store, s, identitySlot, hicSlot }: { store: Store; s
         </div>
       )}
       <div data-testid="chat-composer" style={{ display: "flex", flexDirection: "column", gap: 8, padding: "12px 16px", borderTop: "1px solid var(--line-1)", flexShrink: 0 }}>
+        <MediaTray items={media.items} busy={media.busy} dragging={media.dragging} model={activeModel.label} caps={null} load={loadBlob} onRemove={media.remove} />
         {attached.length > 0 && (
           <div data-testid="composer-attachments" style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
             {attached.map((a) => (
@@ -991,6 +1009,7 @@ export function AgentChat({ store, s, identitySlot, hicSlot }: { store: Store; s
             ref={(el) => { store.chatInputEl = el; }}
             data-testid="chat-input"
             className="input"
+            onPaste={media.onPaste}
             rows={1}
             aria-label="Message Hermes"
             placeholder={micOn ? (micInterim || "Listening…") : runLive ? "Hermes is working. Type to steer or queue a follow-up" : "Ask Hermes, or type / for commands"}
@@ -1075,6 +1094,7 @@ export function AgentChat({ store, s, identitySlot, hicSlot }: { store: Store; s
           >
             <AttachGlyph />
           </button>
+          <AddFilesButton onClick={() => void media.pickFiles()} />
           <button
             type="button"
             className={"btn btn-icon " + (buildAsk ? "btn-secondary" : "btn-ghost")}

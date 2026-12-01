@@ -170,6 +170,10 @@ export interface McpCatalogDomain {
    *  `connection-mcp-<connectorId>` (scope and time only), `mcp-servers.json`, the compiled provider
    *  registry and brand rows, and L1's MCP gateway report (absent in this build). */
   connectorsList(): Promise<ConnectorView[]>;
+  /** `connector_revoke { connectorId }`: revoked at the provider where it supports that, removed
+   *  from this computer whatever the answer. Resolves with the row after; rejects with what
+   *  happened when the provider did not confirm (the sign-in is gone either way). */
+  connectorRevoke(connectorId: string): Promise<ConnectorView>;
   /** `mcp_catalog_list`. Data source: the verified brand servers compiled into the app, the
    *  signed subregistry when the catalog key is issued (refused with the reason otherwise), and
    *  the saved MCP servers for the installed flag. */

@@ -18,6 +18,7 @@ function asNotice(p: unknown): StatusNotice | null {
 
 export const tauriNet: NetDomain = {
   status: () => invoke<NetStatus>("net_status"),
+  chooseLink: (kind) => invoke<NetStatus>("net_choose_link", { kind }),
   onStatusChanged: (cb) =>
     listen<unknown>(NET_STATUS_EVENT, (ev) => {
       const n = asNotice(ev.payload);

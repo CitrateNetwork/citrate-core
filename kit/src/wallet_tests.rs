@@ -1341,6 +1341,14 @@ fn wallet_key_material_is_reachable_only_through_the_key_module() {
         // per-link 32-byte pairing secret, derived from a signature over its domain and nonce.
         ("src-tauri/src/fleet_pairing.rs", "SigningKey::from", 1),
         ("src-tauri/src/fleet_pairing.rs", ".sign(", 4),
+        // lanes/l8/fl_worker_key.rs (L8-WP05): this computer's FL device worker key, minted with
+        // OsRng and sealed in the fl-work store, never the wallet key. One `SigningKey::from`
+        // (decoding the sealed record), one `sign_prehash_recoverable(` (the signature
+        // inside the `sign_digest` helper) and two `sign_digest` (the helper's definition and its
+        // one call, signing the EIP-191 hash of the join file digest).
+        ("src-tauri/src/lanes/l8/fl_worker_key.rs", "SigningKey::from", 1),
+        ("src-tauri/src/lanes/l8/fl_worker_key.rs", "sign_prehash_recoverable(", 1),
+        ("src-tauri/src/lanes/l8/fl_worker_key.rs", "sign_digest", 2),
         // recovery_kit.rs: renders the node storage keys as words; not the wallet entropy.
         ("src-tauri/src/recovery_kit.rs", "from_entropy(", 1),
         // supervisor.rs: the two reviewed libc `kill` calls (SAFETY notes inline).
