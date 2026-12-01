@@ -179,15 +179,34 @@ describe("release-linux-aarch64: pinned staging and the package checks", () => {
 
   it("stages the pinned bytes in a release run and in a pinned dry run, and only then", () => {
     expect(text()).toContain("STAGE_PINNED: ${{ github.event_name != 'workflow_dispatch' || inputs.dry_run != true || inputs.dry_run_stage == 'pinned' }}");
-    expect(wf).toMatch(/dry_run_stage:\n(?: {8}.*\n)*? {8}options: \[build, pinned\]\n(?: {8}.*\n)*? {8}default: build\n/);
+    // L0-WP21m: pinned is the default (a release candidate is the pinned bytes).
+    expect(wf).toMatch(/dry_run_stage:\n(?: {8}.*\n)*? {8}options: \[pinned, build\]\n(?: {8}.*\n)*? {8}default: pinned\n/);
     const stage = steps()[at(/^Stage runtime deps/)];
-    expect(stage.match(/if \[ "\$STAGE_PINNED" = true \]; then/g)).toHaveLength(2);
+    expect(stage.match(/if \[ "\$STAGE_PINNED" = true \]; then/g)).toHaveLength(3);
     expect(stage).not.toMatch(/"\$DRY_RUN" != true/);
     for (const re of [/^Clone the pinned sidecar sources/, /^Build sidecars and llama-server/]) {
       expect(ifOf(at(re))).toBe("${{ env.DRY_RUN == 'true' && env.STAGE_PINNED != 'true' }}");
     }
     // A pinned dry run also refuses a release whose aarch64 node is not built.
     expect(ifOf(at(/^Linux aarch64 is built for this release/))).toBe("${{ env.STAGE_PINNED == 'true' }}");
+  });
+
+  // L0-WP21m (2026-11-30): the macOS job honours dry_run_stage too (it used to rebuild the six
+  // sidecars in every dry run), and both jobs prove the staged bytes are the pins.
+  it("the macOS job stages the pinned bytes the same way, and both jobs verify the staged digests", () => {
+    const mac = J["release-macos-arm"];
+    const ms = workflowSteps(mac);
+    const mat = (re) => ms.findIndex((x) => re.test(stepName(x)));
+    const mif = (i) => (/^ {8}if: (.*)$/m.exec(ms[i]) || [])[1] || "";
+    expect(mac).toContain("STAGE_PINNED: ${{ github.event_name != 'workflow_dispatch' || inputs.dry_run != true || inputs.dry_run_stage == 'pinned' }}");
+    const stage = ms[mat(/^Stage runtime deps/)];
+    expect(stage.match(/if \[ "\$STAGE_PINNED" = true \]; then/g)).toHaveLength(3);
+    expect(stage).not.toMatch(/"\$DRY_RUN" != true/);
+    expect(stage).toContain("node scripts/component-pins.mjs verify-staged-digests src-tauri/binaries aarch64-apple-darwin");
+    for (const re of [/^Clone the pinned sidecar sources/, /^Build sidecars from the pinned sources/]) {
+      expect(mif(mat(re))).toBe("${{ env.DRY_RUN == 'true' && env.STAGE_PINNED != 'true' }}");
+    }
+    expect(steps()[at(/^Stage runtime deps/)]).toContain("node scripts/component-pins.mjs verify-staged-digests src-tauri/binaries aarch64-unknown-linux-gnu");
   });
 
   it("checks the staged tree before the build and both packages after it, before anything is signed", () => {
