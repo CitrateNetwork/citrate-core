@@ -84,6 +84,18 @@ describe("the workflow builds that recipe", () => {
     const wf = fs.readFileSync(path.join(repo, ".github", "workflows", "lq-repro-container.yml"), "utf8");
     expect(wf).toContain("docker build -t citrate-lq-build:pinned -f scripts/ci/lq/container/Containerfile scripts/ci/lq/container");
   });
+  // CI run 46479828296 (@211985cd): since #1390 a reproducible build on the host's own triple runs
+  // without --target (scripts/build-component.sh), so cargo writes target/release/citrate; the
+  // record step read target/x86_64-unknown-linux-gnu/release/citrate and died on ENOENT, leaving
+  // the judge no records.
+  it("records the node binary where a host-triple reproducible build puts it (target/release; CI run 46479828296)", () => {
+    const wf = fs.readFileSync(path.join(repo, ".github", "workflows", "lq-repro-container.yml"), "utf8");
+    const bc = fs.readFileSync(path.join(repo, "scripts", "build-component.sh"), "utf8");
+    expect(bc).toContain('BUILT="$W/target${TDIR:+/$TDIR}/release/${CARGO_BIN}${EXT}"');
+    expect(wf).toContain('n="$t/release/citrate"');
+    expect(wf).toContain('--node "$n"');
+    expect(wf).not.toContain('--node "$t/x86_64-unknown-linux-gnu/release/citrate"');
+  });
 });
 
 describe("clibs: the C/C++ outputs of a cargo target dir", () => {
