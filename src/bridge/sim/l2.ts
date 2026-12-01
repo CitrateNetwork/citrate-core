@@ -19,5 +19,9 @@ export function simHic(_host: SimHost): HicDomain {
     defaultSetPrepare: () => none("defaultSetPrepare"),
     defaultSetConfirm: () => none("defaultSetConfirm"),
     stopAll: () => none("stopAll"),
+    envelopeList: () => none("envelopeList"),
+    envelopeGrantPrepare: () => none("envelopeGrantPrepare"),
+    envelopeGrantConfirm: () => none("envelopeGrantConfirm"),
+    envelopeRevoke: () => none("envelopeRevoke"),
   };
 }
