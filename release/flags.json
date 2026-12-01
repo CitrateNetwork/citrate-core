@@ -51,6 +51,13 @@
       "where": "release/flags.json",
       "default": false,
       "signoff": "none"
+    },
+    {
+      "id": "NET_CONNECT_CHOICE",
+      "lane": "L7",
+      "where": "release/flags.json",
+      "default": true,
+      "signoff": "none"
     }
   ]
 }

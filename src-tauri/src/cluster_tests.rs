@@ -336,6 +336,7 @@ fn peer_dto_omits_member_for_a_member_identity() {
         online: true,
         member: None,
         link: None,
+        link_security: None,
     };
     assert_eq!(
         serde_json::to_string(&dto).expect("json"),
@@ -571,6 +572,29 @@ fn peers_carry_the_link_kind_from_a_nat_aware_daemon() {
     );
 }
 
+/// L7-WP12d: a daemon with the PQ inner layer (L9-WP16 part 2, cluster#31) reports `linkPq` per
+/// peer; the UI gets that peer's own `linkSecurity`, never one value for the whole mesh. Unknown
+/// values read as classical; an offline peer, or an older daemon that sends no `linkPq`, gets none.
+#[test]
+fn peers_carry_their_own_link_security_from_link_pq() {
+    let line = r#"{"type":"peers","peers":[
+            {"address":"aa","online":true,"link":"direct","linkPq":"hybrid"},
+            {"address":"bb","online":true,"link":"relayed","linkPq":"classical"},
+            {"address":"cc","online":true,"linkPq":"quantum-safe"},
+            {"address":"dd","online":false,"linkPq":"hybrid"},
+            {"address":"ee","online":true}]}"#;
+    let dtos: Vec<ClusterPeerDto> = match serde_json::from_str::<Response>(line).expect("parse") {
+        Response::Peers { peers } => peers.into_iter().map(ClusterPeerDto::from).collect(),
+        other => panic!("expected Peers, got {other:?}"),
+    };
+    let out = serde_json::to_value(&dtos).expect("json");
+    assert_eq!(out[0]["linkSecurity"], "pq-hybrid-e2e");
+    assert_eq!(out[1]["linkSecurity"], "classical-e2e");
+    assert_eq!(out[2]["linkSecurity"], "classical-e2e");
+    assert!(out[3].get("linkSecurity").is_none(), "an offline peer has no link");
+    assert!(out[4].get("linkSecurity").is_none(), "an older daemon says nothing");
+}
+
 // The owner's report (0.5.8): sharing or using a group link showed a red error ("no shareable
 // listen address yet; try again in a moment", or the daemon's "no mesh" wording) while the mesh is
 // off by decision. Off is a state, said plainly, and never an invitation to retry.
@@ -614,4 +638,25 @@ fn both_group_link_commands_check_the_mesh_before_the_daemon() {
             assert!(gate < call, "{cmd}: the mesh gate comes before {daemon_call}");
         }
     }
+}
+
+#[test]
+fn add_peers_requests_match_the_daemon_wire() {
+    // L7-WP07 part d: citrate-cluster e2d2449 `Request::AddPeers`, answered with `seeded`.
+    assert_eq!(
+        serde_json::to_string(&Request::AddPeers {
+            group: "g".into(),
+            addrs: vec!["/ip4/100.101.0.7/tcp/4300/p2p/x".into()],
+        })
+        .expect("json"),
+        r#"{"op":"addPeers","group":"g","addrs":["/ip4/100.101.0.7/tcp/4300/p2p/x"]}"#
+    );
+    let r: Response = serde_json::from_str(r#"{"type":"seeded","dialing":1}"#).expect("parse");
+    assert!(matches!(r, Response::Seeded { dialing: 1 }));
+}
+
+#[test]
+fn tailnet_auto_fill_stays_off_under_operator_relays() {
+    // The daemon inherits CITRATE_CLUSTER_RELAYS from the app; auto-fill reads the same name.
+    assert_eq!(ENV_RELAYS, "CITRATE_CLUSTER_RELAYS");
 }

@@ -3,6 +3,8 @@
 // `\u0001clink1:` group identity links (L4-WP08, frozen L4 section 3.1).
 // L4-WP07: `cname1:` a member's own name ({name}) and `cnick1:` an owner/admin nickname
 // ({subject, nick|null}), both read only from the authenticated MLS sender (groupNames.ts).
+// L4-WP10: `cpin1:` a pin or unpin ({op, ref, v}) and `cpins1:` a pins snapshot ({v, pins}), both
+// counted only while the sender's current role is owner or admin (groups/groupPins.ts).
 import { DEVICE_LINKS_MSG_PREFIX, SOCIAL_BINDING_MSG_PREFIX } from "../bridge/domains";
 
 export const NAME_MSG_PREFIX = "\u0001cname1:";
@@ -10,7 +12,10 @@ export const NICK_MSG_PREFIX = "\u0001cnick1:";
 /** A member's signed group identity link (`CommsLinkPayload`, L4-WP08). */
 export const COMMS_LINK_MSG_PREFIX = "\u0001clink1:";
 
-const CONTROL_PREFIXES = [SOCIAL_BINDING_MSG_PREFIX, DEVICE_LINKS_MSG_PREFIX, NAME_MSG_PREFIX, NICK_MSG_PREFIX, COMMS_LINK_MSG_PREFIX];
+export const PIN_MSG_PREFIX = "\u0001cpin1:";
+export const PINS_SNAPSHOT_PREFIX = "\u0001cpins1:";
+
+const CONTROL_PREFIXES = [SOCIAL_BINDING_MSG_PREFIX, DEVICE_LINKS_MSG_PREFIX, NAME_MSG_PREFIX, NICK_MSG_PREFIX, COMMS_LINK_MSG_PREFIX, PIN_MSG_PREFIX, PINS_SNAPSHOT_PREFIX];
 
 export const isControlMessage = (body: string): boolean => CONTROL_PREFIXES.some((p) => body.startsWith(p));
 
