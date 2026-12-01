@@ -10,6 +10,8 @@ export function simNotify(_host: SimHost): NotifyDomain {
   return {
     prefsGet: () => Promise.reject(new Unavailable("notify", "prefsGet", "notification settings live in the desktop app")),
     prefsSet: () => Promise.reject(new Unavailable("notify", "prefsSet", "notification settings live in the desktop app")),
-    post: () => Promise.reject(new Unavailable("notify", "post", "the browser preview shows no OS notifications")),
+    post: () => Promise.reject(new Unavailable("notify", "post", "the browser preview has no OS notifications")),
+    onAgentPing: () => Promise.reject(new Unavailable("notify", "onAgentPing", "the browser preview has no agent notifications")),
+    setUtcOffset: () => Promise.resolve(),
   };
 }

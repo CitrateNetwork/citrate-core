@@ -33,8 +33,10 @@ import { GroupRoundsCard } from "./GroupRoundsCard";
 import { FlRoundsPanel } from "./FlRoundsPanel";
 import { FlBand } from "./FlBand";
 import { RoundsNotLive } from "./RoundsNotLive";
+import { TogetherLive } from "./TogetherLiveRound";
 import { useFlNetworkState } from "./useFlNetworkState";
 import type { FlNetworkState } from "./networkState";
+import { TrainTogetherView } from "./together/TrainTogetherView";
 
 export const ROUNDS_ROUTES = {
   matches: "groups/rounds",
@@ -201,7 +203,13 @@ function NotLiveSubtab({ route, s, go, toast, store }: { route: string; s: AppSt
           {state.phase === "rounds-live" ? (
             <LiveFromChain state={state} s={s} go={go} />
           ) : (
-            <RoundsNotLive testid="rounds-live-not-live" state={state} headline="There is no live round to show on this network yet." lead="A live round appears here once you join one. Rounds are offered through the WorkMarket contract." />
+            // L8-WP12c: each Train together round this computer joined (fl_round_detail), else the
+            // honest not-live state.
+            <TogetherLive
+              io={{ overview: () => bridge.flRounds.overview() }}
+              roundDetail={(id) => bridge.trainTogether.roundDetail(id)}
+              fallback={<RoundsNotLive testid="rounds-live-not-live" state={state} headline="There is no live round to show on this network yet." lead="A live round appears here once you join one. Rounds are offered through the WorkMarket contract." />}
+            />
           )}
         </>
       );
@@ -222,7 +230,16 @@ function NotLiveSubtab({ route, s, go, toast, store }: { route: string; s: AppSt
 export function RoundsRoute({ route, store, s }: { route: string; store: Store; s: AppState }) {
   switch (route) {
     case ROUNDS_ROUTES.matches:
-      return <Matches store={store} s={s} />;
+      // L8-WP11a: the root of Groups > Train together (groups/train) shows the rounds this
+      // network's coordinator lists, public round first, above Matches. Sub-tabs are unchanged.
+      return (
+        <>
+          <div style={{ padding: "20px 26px 0", maxWidth: 900 }}>
+            <TrainTogetherView />
+          </div>
+          <Matches store={store} s={s} />
+        </>
+      );
     case ROUNDS_ROUTES.adapters:
       // Board 09: the eval gate and adapter load, unload and re-apply on restart (fl_rounds.rs).
       return <AdaptersView fl={bridge.flRounds} toast={(m) => store.toast(m)} go={(r) => store.go(r)} />;

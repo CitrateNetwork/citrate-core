@@ -22,7 +22,10 @@
 # data) and runs no install test.
 #
 # Usage:
-#   scripts/release-local.sh --version <x.y.z> --linux-dir <dir> --out <dir> [--publish]
+#   scripts/release-local.sh --version <x.y.z> --linux-dir <dir> --out <dir> [--windows-dir <dir>] [--publish]
+#       --windows-dir (L0-WP23): a directory with Citrate-Core-windows-x86_64-setup.exe (the NSIS
+#       installer of release-windows.yml, renamed); it is signed with the updater key like the Linux
+#       files and the feed gains windows-x86_64. Without it the feed has no Windows entry.
 #       The real release. <x.y.z> must equal src-tauri/tauri.conf.json's version; the tag is v<x.y.z>.
 #       Without --publish it stops after the dist folder is built and verified. With --publish it
 #       creates the GitHub release v<x.y.z> as a draft, verifies every asset by sha256, only then
@@ -43,6 +46,10 @@
 #                       as citrate.updatePolicy. Needs RELEASE_NOTES with the [critical] marker
 #                       (0.5.3 and older read only that). The minimum may not exceed --version.
 #   scripts/release-local.sh --check-args ...   validate the arguments and stop (tests).
+#   scripts/release-local.sh --feed-check <latest.json> <origin url> <cdn url> <cdn origin host> <key>
+#                       the feed's CDN step alone (tests; L0-WP22): flush the feed key through doctl
+#                       and check the CDN copy, or, when doctl is not authorized, check the origin
+#                       copy and print the plain-URL re-check (never a query string).
 #
 # The Linux update files (Citrate-Core-linux-{x86_64,aarch64}.{AppImage,deb}) are built on their own
 # hosts (docs/RELEASE_LINUX.md) and copied into --linux-dir; they are signed here, so the updater key
@@ -79,11 +86,41 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 die() { echo "release-local: REFUSED: $*" >&2; exit 1; }
 say() { echo "release-local: $*"; }
 
-VERSION="" LINUX_DIR="" OUT="" APP="" TARGET="" SELECT_DMG="" POLICY_MIN="" REHEARSAL=0 PUBLISH=0 CLEANUP=0 CHECK_ONLY=0
+# The feed's CDN step (L0-WP22). Under set -e + pipefail an unauthorized doctl used to stop the
+# script at the endpoint lookup, after latest.json was already live. Now: an authorized doctl flushes
+# exactly the feed key on the bucket's endpoint and the CDN copy must be this latest.json; otherwise
+# the ORIGIN copy must be, and the plain-URL re-check is printed (the CDN may serve the old copy for
+# up to its TTL). The check never adds a query string: the CDN caches per URL, so a cache-buster
+# would check a different object than the one installs read.
+cdn_feed() { # <local latest.json> <origin url> <cdn url> <cdn origin host> <key>
+  local want id="" why="doctl unauthorized"
+  want="$(shasum -a 256 "$1" | awk '{print $1}')"
+  if doctl account get >/dev/null 2>&1; then
+    why="no CDN endpoint for $4"
+    id="$(doctl compute cdn list --format ID,Origin --no-header 2>/dev/null | awk -v o="$4" '$2 == o {print $1}')" || id=""
+  fi
+  if [ -z "$id" ]; then
+    say "WARNING: CDN not flushed ($why)"
+    [ "$(curl -sf "$2" | shasum -a 256 | awk '{print $1}')" = "$want" ] || die "the feed at $2 is not this latest.json"
+    say "the origin serves this latest.json ($2). The CDN copy can be the old one for up to its TTL; re-run until it prints $want:"
+    say "  curl -sf $3 | shasum -a 256"
+    return 0
+  fi
+  doctl compute cdn flush "$id" --files "$5" >/dev/null || say "CDN flush failed; the check below reads through the CDN anyway"
+  [ "$(curl -sf "$3" | shasum -a 256 | awk '{print $1}')" = "$want" ] || die "the feed at $3 is not this latest.json"
+}
+if [ "${1:-}" = "--feed-check" ]; then
+  [ $# -eq 6 ] || die "--feed-check takes <latest.json> <origin url> <cdn url> <cdn origin host> <key>"
+  cdn_feed "$2" "$3" "$4" "$5" "$6"
+  exit 0
+fi
+
+VERSION="" LINUX_DIR="" WINDOWS_DIR="" OUT="" APP="" TARGET="" SELECT_DMG="" POLICY_MIN="" REHEARSAL=0 PUBLISH=0 CLEANUP=0 CHECK_ONLY=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --version) VERSION="${2:-}"; shift 2 ;;
     --linux-dir) LINUX_DIR="${2:-}"; shift 2 ;;
+    --windows-dir) WINDOWS_DIR="${2:-}"; shift 2 ;;
     --linux-arches) LINUX_ARCHES="${2-}"; shift 2 ;;
     --out) OUT="${2:-}"; shift 2 ;;
     --app) APP="${2:-}"; shift 2 ;;
@@ -162,6 +199,17 @@ SHIPPED="${SHIPPED# }"
 for f in "${LINUX_FILES[@]}"; do
   [ -f "$LINUX_DIR/$f" ] || die "no $LINUX_DIR/$f"
 done
+# L0-WP23: Windows joins the feed only when the release names it. Without --windows-dir the feed has
+# no windows-x86_64 entry, so a Windows install is offered no update (honest, as an omitted Linux arch).
+WIN_FILES=()
+if [ -n "$WINDOWS_DIR" ]; then
+  [ -d "$WINDOWS_DIR" ] || die "--windows-dir $WINDOWS_DIR is not a directory"
+  WIN_FILES=(Citrate-Core-windows-x86_64-setup.exe)
+  [ -f "$WINDOWS_DIR/${WIN_FILES[0]}" ] || die "no $WINDOWS_DIR/${WIN_FILES[0]}"
+  PLATFORMS+=(windows-x86_64)
+fi
+# Every update file signed and shipped beside the macOS tarball (bash-3.2 safe for an empty WIN_FILES).
+SIGNED_FILES=("${LINUX_FILES[@]}" ${WIN_FILES[@]+"${WIN_FILES[@]}"})
 [ -n "$OUT" ] || die "--out <dir>"
 # 0.5.4: the forced update. The minimum is a version this very release offers (or older), so no
 # install is gated with nothing to update to, and the notes carry [critical] for 0.5.3 and older.
@@ -182,6 +230,7 @@ if [ "$CHECK_ONLY" -eq 1 ]; then
   else
     say "publish target github"
   fi
+  if [ -n "$WINDOWS_DIR" ]; then say "Windows x86_64 in the feed (windows-x86_64)"; else say "Windows: not in the feed"; fi
   if [ "$SHIPPED" = "x86_64 aarch64" ]; then say "Linux $SHIPPED"
   else
     OMITTED=""; for a in x86_64 aarch64; do case " $SHIPPED " in *" $a "*) ;; *) OMITTED="$OMITTED linux-$a or linux-$a-deb" ;; esac; done
@@ -216,6 +265,8 @@ if [ "$PUBLISH_TARGET" = "spaces" ]; then
   security find-generic-password -s "$SPACES_KEY_ITEM" >/dev/null 2>&1 ||
     die "no Spaces key in the keychain ($SPACES_KEY_ITEM: account = access key id, password = secret)"
   s3 s3api head-bucket --bucket "$CDN_BUCKET" >/dev/null 2>&1 || die "the Spaces key cannot reach s3://$CDN_BUCKET"
+  doctl account get >/dev/null 2>&1 ||
+    say "NOTICE: doctl is not authorized: the CDN copy of latest.json will not be flushed; the feed step then checks the origin and prints the re-check"
   n="$(s3 s3api list-objects-v2 --bucket "$CDN_BUCKET" --prefix "$UPD_PREFIX/v$VERSION/" --query 'length(Contents || `[]`)' --output text)"
   [ "$n" = "0" ] || die "s3://$CDN_BUCKET/$UPD_PREFIX/v$VERSION/ already holds objects"
 elif gh release view "$TAG" --repo "$REPO_SLUG" >/dev/null 2>&1; then die "a release $TAG already exists"; fi
@@ -332,6 +383,7 @@ cp "$WORK/app.dmg" "$OUT/Citrate-Core_${VERSION}_aarch64.dmg"
 # The update tarball is made from the STAPLED app (tauri build's own tarball predates the staple).
 COPYFILE_DISABLE=1 tar -C "$(dirname "$APP")" -czf "$OUT/Citrate-Core.app.tar.gz" "$APP_NAME"
 for f in "${LINUX_FILES[@]}"; do cp "$LINUX_DIR/$f" "$OUT/$f"; done
+for f in ${WIN_FILES[@]+"${WIN_FILES[@]}"}; do cp "$WINDOWS_DIR/$f" "$OUT/$f"; done
 
 # ---- 4. sign the update files with the v2 updater key, and verify against the pinned key --------
 say "4/7 signing the update files (tauri signer sign) and verifying each against the pinned key"
@@ -353,7 +405,7 @@ fi
   TAURI_SIGNING_PRIVATE_KEY_PASSWORD="$(security find-generic-password -s "$KEY_ITEM" -a citrate-updater -w)"
   export TAURI_SIGNING_PRIVATE_KEY
   export TAURI_SIGNING_PRIVATE_KEY_PASSWORD
-  for f in Citrate-Core.app.tar.gz "${LINUX_FILES[@]}"; do
+  for f in Citrate-Core.app.tar.gz "${SIGNED_FILES[@]}"; do
     rm -f "$OUT/$f.sig"
     tauri signer sign "$OUT/$f" >/dev/null
   done
@@ -369,7 +421,7 @@ if [ -n "$POLICY_MIN" ]; then
   minisign -V -q -P "$PUBKEY" -m "$OUT/update-policy.json" -x "$WORK/update-policy.minisig" ||
     die "update-policy.json.sig does not verify against the pinned updater key"
 fi
-for f in Citrate-Core.app.tar.gz "${LINUX_FILES[@]}"; do
+for f in Citrate-Core.app.tar.gz "${SIGNED_FILES[@]}"; do
   [ -f "$OUT/$f.sig" ] || die "tauri signer wrote no $f.sig"
   base64 -d < "$OUT/$f.sig" > "$WORK/$f.minisig"
   minisign -V -q -P "$PUBKEY" -m "$OUT/$f" -x "$WORK/$f.minisig" || die "$f.sig does not verify against the pinned updater key"
@@ -418,13 +470,13 @@ fi
 
 # ---- 6. checksums ----------------------------------------------------------------------------
 say "6/7 SHA256SUMS"
-(cd "$OUT" && shasum -a 256 Citrate-Core_"${VERSION}"_aarch64.dmg Citrate-Core.app.tar.gz "${LINUX_FILES[@]}" latest.json > SHA256SUMS)
+(cd "$OUT" && shasum -a 256 Citrate-Core_"${VERSION}"_aarch64.dmg Citrate-Core.app.tar.gz "${SIGNED_FILES[@]}" latest.json > SHA256SUMS)
 if [ "$PUBLISH_TARGET" = "spaces" ]; then
   # The invite gate serves the DMG as Citrate-Core-macos-arm64.dmg; SHA256SUMS names it that way too.
   awk -v v="$VERSION" '$2 == "Citrate-Core_" v "_aarch64.dmg" {print $1 "  Citrate-Core-macos-arm64.dmg"}' "$OUT/SHA256SUMS" >> "$OUT/SHA256SUMS"
 fi
 ASSETS=("$OUT"/Citrate-Core_"${VERSION}"_aarch64.dmg "$OUT/Citrate-Core.app.tar.gz" "$OUT/Citrate-Core.app.tar.gz.sig")
-for f in "${LINUX_FILES[@]}"; do ASSETS+=("$OUT/$f" "$OUT/$f.sig"); done
+for f in "${SIGNED_FILES[@]}"; do ASSETS+=("$OUT/$f" "$OUT/$f.sig"); done
 ASSETS+=("$OUT/latest.json" "$OUT/SHA256SUMS")
 say "dist ready in $OUT (${#ASSETS[@]} assets)"
 
@@ -458,8 +510,8 @@ pub = [x for x in g if x["Grantee"].get("URI", "").endswith("/AllUsers")]
 sys.exit(0 if len(pub) == 1 and pub[0]["Permission"] == "READ" else 1)'
   }
   UPDATER_FILES=(Citrate-Core.app.tar.gz Citrate-Core.app.tar.gz.sig)
-  for f in "${LINUX_FILES[@]}"; do UPDATER_FILES+=("$f" "$f.sig"); done
-  INSTALLERS=("Citrate-Core_${VERSION}_aarch64.dmg" "${LINUX_FILES[@]}")
+  for f in "${SIGNED_FILES[@]}"; do UPDATER_FILES+=("$f" "$f.sig"); done
+  INSTALLERS=("Citrate-Core_${VERSION}_aarch64.dmg" "${SIGNED_FILES[@]}")
 
   say "7/7 uploading the updater files public-read to s3://$CDN_BUCKET/$UPD_PREFIX/v$VERSION/"
   for n in "${UPDATER_FILES[@]}"; do f="$OUT/$n"; put_object "$UPD_PREFIX/v$VERSION/$n" "$f" public-read; done
@@ -487,11 +539,9 @@ sys.exit(0 if len(pub) == 1 and pub[0]["Permission"] == "READ" else 1)'
 
   # Now, and only now, the feed a 0.5.2 install reads.
   put_object "$UPD_PREFIX/latest.json" "$OUT/latest.json" public-read
-  CDN_ID="$(doctl compute cdn list --format ID,Origin --no-header 2>/dev/null | awk -v o="$CDN_BUCKET.$CDN_REGION.digitaloceanspaces.com" '$2 == o {print $1}')"
-  if [ -n "$CDN_ID" ]; then doctl compute cdn flush "$CDN_ID" --files "$UPD_PREFIX/latest.json" >/dev/null || say "CDN flush failed; the check below reads through the CDN anyway"; fi
   is_public "$UPD_PREFIX/latest.json" || die "$UPD_PREFIX/latest.json is not public-read only"
-  [ "$(anon_sha "$CDN_PUBLIC/$UPD_PREFIX/latest.json")" = "$(sha_of "$OUT/latest.json")" ] ||
-    die "the feed at $CDN_PUBLIC/$UPD_PREFIX/latest.json is not this latest.json"
+  cdn_feed "$OUT/latest.json" "$CDN_ORIGIN/$UPD_PREFIX/latest.json" "$CDN_PUBLIC/$UPD_PREFIX/latest.json" \
+    "$CDN_BUCKET.$CDN_REGION.digitaloceanspaces.com" "$UPD_PREFIX/latest.json"
   python3 -c "import json;[print(e['url']) for e in json.load(open('$OUT/latest.json'))['platforms'].values()]" | sort -u |
     while read -r u; do
       n="$(basename "$u")"
