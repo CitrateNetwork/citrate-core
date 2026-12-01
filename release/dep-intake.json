@@ -63,7 +63,7 @@
       ],
       "lane": "L9",
       "wp": "L9-WP14",
-      "reason": "X-Wing / CPE-1 sealed-domain migration of Core's at-rest stores (owner PQ parity rule). citrate-pqc at 2091bc9a with default-features = false and no features: kem, envelope, sym and channel are always on; sig (libcrux-ml-dsa, slh-dsa, ed25519-dalek 3, signature 3), hazmat, sign and async stay off, so none of them is in Core's graph. Packages new to Cargo.lock by name are listed here; new versions of names already locked (curve25519-dalek 5.1.0, rand 0.10.4, rand_core 0.10.1, chacha20 0.10.2, fiat-crypto 0.3.0, libloading 0.8.9, shlex 1.3.0) arrive with them. crabgrind and its build tools (bindgen, clang-sys, cexpr, nom, minimal-lexical, prettyplease, libloading, shlex) are locked but never built: libcrux-secrets takes crabgrind only under cfg(valgrind_ct_test), which no Core build sets.",
+      "reason": "X-Wing / CPE-1 sealed-domain migration of Core's at-rest stores (owner PQ parity rule). citrate-pqc at 247d563e (L0-WP10q, was 2091bc9a; pqc#12 adds only the required LinkAuth, no package) with default-features = false and no features: kem, envelope, sym and channel are always on; sig is enabled by L9-WP18 for verify-only updater signatures; hazmat, sign and async stay off in the app (sign is a dev-dependency test feature). Packages new to Cargo.lock by name are listed here; new versions of names already locked (curve25519-dalek 5.1.0, rand 0.10.4, rand_core 0.10.1, chacha20 0.10.2, fiat-crypto 0.3.0, libloading 0.8.9, shlex 1.3.0) arrive with them. crabgrind and its build tools (bindgen, clang-sys, cexpr, nom, minimal-lexical, prettyplease, libloading, shlex) are locked but never built: libcrux-secrets takes crabgrind only under cfg(valgrind_ct_test), which no Core build sets.",
       "licence": "Apache-2.0 (citrate-pqc, libcrux-*, core-models, hax-lib*, clang-sys); BSD-3-Clause (x25519-dalek, curve25519-dalek, bindgen); MIT OR Apache-2.0 (pastey, prettyplease, proc-macro-error2, proc-macro-error-attr2, cexpr, minimal-lexical, rand 0.10, rand_core 0.10, chacha20, shlex); MIT (nom, crabgrind); ISC (libloading); MIT OR Apache-2.0 OR BSD-1-Clause (fiat-crypto)",
       "reviewer": "citrate-pqc #1, #2, #3, #5, #6 independent reviews (pqc #8 moved sig behind a feature); L0 lane lead for this intake; independent supply-chain review via review_queue.md",
       "supply_chain": {
@@ -149,7 +149,7 @@
       ],
       "lane": "L9",
       "wp": "L9-WP18",
-      "reason": "Dual-signature verify for the updater feed (P-RELEASE: Ed25519 + ML-DSA-65, FIPS 204; SLH-DSA-SHA2-128s for roots, FIPS 205). citrate-pqc at the same rev 2091bc9a gains feature `sig` (verify only); `sign` is enabled for the dev-dependency only (tests make keys), so no signing code is in the app. New versions of names already locked arrive with them: bindgen 0.73.2, block-buffer 0.12.1, const-oid 0.10.3, crabgrind 0.4.0, crypto-common 0.2.2, der 0.8.3, digest 0.11.3, ed25519 3.0.0, ed25519-dalek 3.0.0, hax-lib 0.4.2, hax-lib-macros 0.4.2, hax-lib-macros-types 0.4.2, hmac 0.13.0, hybrid-array 0.4.15, keccak 0.2.2, libcrux-intrinsics 0.0.10, libcrux-platform 0.0.4, libcrux-secrets 0.0.8, libcrux-sha3 0.0.12, libcrux-traits 0.0.10, pkcs8 0.11.0, sha2 0.11.2, sha3 0.11.0, signature 3.0.0, spki 0.8.1.",
+      "reason": "Dual-signature verify for the updater feed (P-RELEASE: Ed25519 + ML-DSA-65, FIPS 204; SLH-DSA-SHA2-128s for roots, FIPS 205). citrate-pqc at the same rev 247d563e gains feature `sig` (verify only); `sign` is enabled for the dev-dependency only (tests make keys), so no signing code is in the app. New versions of names already locked arrive with them: bindgen 0.73.2, block-buffer 0.12.1, const-oid 0.10.3, crabgrind 0.4.0, crypto-common 0.2.2, der 0.8.3, digest 0.11.3, ed25519 3.0.0, ed25519-dalek 3.0.0, hax-lib 0.4.2, hax-lib-macros 0.4.2, hax-lib-macros-types 0.4.2, hmac 0.13.0, hybrid-array 0.4.15, keccak 0.2.2, libcrux-intrinsics 0.0.10, libcrux-platform 0.0.4, libcrux-secrets 0.0.8, libcrux-sha3 0.0.12, libcrux-traits 0.0.10, pkcs8 0.11.0, sha2 0.11.2, sha3 0.11.0, signature 3.0.0, spki 0.8.1.",
       "licence": "Apache-2.0 (libcrux-ml-dsa, libcrux-macros); Apache-2.0 OR MIT (slh-dsa, signature, ed25519, hybrid-array, ctutils, cmov, der, spki, pkcs8, const-oid, digest, crypto-common, block-buffer, sha2, sha3, keccak, hmac); BSD-3-Clause (ed25519-dalek)",
       "reviewer": "citrate-pqc #3 (dual signatures) and #8 (sig feature, slh-dsa 0.2.0-rc.5) independent reviews; L0 lane lead for this intake; independent supply-chain review via review_queue.md",
       "supply_chain": {
@@ -161,7 +161,7 @@
         "git+https://github.com/CitrateNetwork/citrate-pqc",
         "registry+https://github.com/rust-lang/crates.io-index"
       ],
-      "drift": "citrate-federation manifest.toml [[drift]] consumer citrate-core, dep_repo citrate-pqc, file src-tauri/Cargo.toml, pin_field citrate-pqc (unchanged rev 2091bc9a; features only)"
+      "drift": "citrate-federation manifest.toml [[drift]] consumer citrate-core, dep_repo citrate-pqc, file src-tauri/Cargo.toml, pin_field citrate-pqc (rev 247d563e from L0-WP10q; sig feature from L9-WP18)"
     }
   ]
 }
