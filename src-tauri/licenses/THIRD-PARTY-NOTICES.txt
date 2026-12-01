@@ -8,7 +8,7 @@ scripts/third-party-notices.mjs from release/notices.json; do not edit by hand.
 Targets: aarch64-apple-darwin, x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu, x86_64-pc-windows-msvc
 
 Components:
-  app: citrate-core@178fb363991623db680e93a01a66e121867d1367, cargo-about 0.9.2, aarch64-apple-darwin, x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu, x86_64-pc-windows-msvc, 591 third-party packages
+  app: citrate-core@c90deafa2ad60d9fc0755b4fd97b7134af8ffa15, cargo-about 0.9.2, aarch64-apple-darwin, x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu, x86_64-pc-windows-msvc, 591 third-party packages
   app-webview: citrate-core@f502e775f95f151a9b99d6bedf47688215406e9a, vite 7.3.6 build (vite.config.ts), 828 bundled modules and assets, 23 third-party packages
   citrate-node: citrate-chain@68434069de707e8454a1313a1f2e20ba449300f5, cargo-about 0.9.2, aarch64-apple-darwin, x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu, x86_64-pc-windows-msvc, 495 third-party packages
   cluster-daemon: citrate-cluster@755cf217226094147e4e67909ab96ccbb5aeeb2a, cargo-about 0.9.2, aarch64-apple-darwin, x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu, x86_64-pc-windows-msvc, 217 third-party packages
