@@ -56,8 +56,12 @@ commands.allow = [
   "fl_collect_plan",
   "fl_collect_plan_decide",
   "fl_collect_run",
+  "fl_adapter_fetch",
   "fl_round_detail",
   "fl_power_status",
   "fl_together_rounds",
+  "fl_together_plan",
+  "fl_together_consent_apply",
+  "fl_together_withdraw",
   "fl_together_terms",
 ]
