@@ -44,7 +44,22 @@ export function clibs(targetDir) {
 /** { ok, node: "same"|"differs", differs: [{ path, by: { who: sha|null } }], errors } */
 export function judge(records, opts = {}) {
   const errors = [];
-  if (records.length < 2) errors.push(`needs at least 2 records (two roots, two hosts), got ${records.length}`);
+  if (records.length !== 4) errors.push(`needs exactly four records (two roots on two hosts), got ${records.length}`);
+  const hosts = new Map();
+  const seenWho = new Set();
+  for (const r of records) {
+    if (seenWho.has(r.who)) errors.push(`duplicate build record ${r.who}`);
+    seenWho.add(r.who);
+    const m = /^([^/]+)\/([ab])$/.exec(r.who);
+    if (!m) { errors.push(`invalid build identity ${r.who} (expected host/a or host/b)`); continue; }
+    const roots = hosts.get(m[1]) ?? new Set();
+    roots.add(m[2]);
+    hosts.set(m[1], roots);
+  }
+  if (hosts.size !== 2) errors.push(`needs two independent hosts, got ${hosts.size}`);
+  for (const [host, roots] of hosts) {
+    if (roots.size !== 2 || !roots.has("a") || !roots.has("b")) errors.push(`${host} needs root a and root b`);
+  }
   const paths = [...new Set(records.flatMap((r) => r.clibs.map((x) => x.path)))].sort();
   if (records.length && paths.length === 0) errors.push("no C outputs in any record: nothing was judged");
   const differs = [];

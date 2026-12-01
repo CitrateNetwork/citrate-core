@@ -22,6 +22,7 @@ describe("the two-root container recipe", () => {
     expect(workflow).toMatch(/-v "\$work\/tmp\/repro-\$r:\/build"/);
     expect(workflow).toMatch(/CITRATE_COMPONENT_BUILD_ROOT=\/build\/cb/);
     expect(workflow).not.toContain("scripts/check-reproducible.sh citrate-node");
+    expect(workflow).toContain("BUILD_RESULT: ${{ needs.build.result }}");
   });
 });
 
@@ -131,6 +132,11 @@ const rec = (who, libs, node) => ({ who, node, clibs: Object.entries(libs).map((
 
 describe("judge: two roots on each of two hosts", () => {
   const same = { "b/blst/out/libblst.a": "aa", "b/openssl/out/libcrypto.a": "bb" };
+  it("refuses one host, a missing root, and duplicate records even when hashes match", () => {
+    expect(C.judge([rec("h1/a", same, "n1"), rec("h1/b", same, "n1")]).ok).toBe(false);
+    expect(C.judge([rec("h1/a", same, "n1"), rec("h1/b", same, "n1"), rec("h2/a", same, "n1")]).ok).toBe(false);
+    expect(C.judge([rec("h1/a", same, "n1"), rec("h1/a", same, "n1"), rec("h2/a", same, "n1"), rec("h2/b", same, "n1")]).ok).toBe(false);
+  });
   it("passes when every C output is identical in every root on every host", () => {
     const r = C.judge([rec("h1/a", same, "n1"), rec("h1/b", same, "n1"), rec("h2/a", same, "n1"), rec("h2/b", same, "n1")]);
     expect(r.ok).toBe(true);
@@ -150,10 +156,11 @@ describe("judge: two roots on each of two hosts", () => {
     expect(r.differs[0]).toMatchObject({ path: "b/openssl/out/libcrypto.a" });
   });
   it("reports the node binary separately: a differing binary is the dated exception unless --strict", () => {
-    const r = C.judge([rec("h1/a", same, "n1"), rec("h2/a", same, "n2")]);
+    const records = [rec("h1/a", same, "n1"), rec("h1/b", same, "n1"), rec("h2/a", same, "n2"), rec("h2/b", same, "n2")];
+    const r = C.judge(records);
     expect(r.ok).toBe(true);
     expect(r.node).toBe("differs");
-    expect(C.judge([rec("h1/a", same, "n1"), rec("h2/a", same, "n2")], { strict: true }).ok).toBe(false);
+    expect(C.judge(records, { strict: true }).ok).toBe(false);
   });
   it("refuses fewer than two records, or no C outputs at all (nothing judged is not a pass)", () => {
     expect(C.judge([rec("h1/a", same, "n1")]).ok).toBe(false);
