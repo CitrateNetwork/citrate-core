@@ -346,6 +346,18 @@ l0-wp10s src-tauri/src/fleet_tests.rs
 l0-wp10s src-tauri/src/net/pq_pair.rs
 l0-wp10s src-tauri/src/net/pq_pair_tests.rs
 
+# PR #1495 (seam/l8-wp05-worker-key-k6, a branch with no lane): carries #1338 (L8-WP05 part 2, this
+# computer's FL device worker key) with its K6 key-surface guard rows in kit/src/wallet_tests.rs (L0's),
+# which must land with the file they count. Keyed to this PR number, so it grants nothing later.
+pr-1495 kit/src/wallet_tests.rs
+pr-1495 src-tauri/permissions/l8-commands.toml
+pr-1495 src-tauri/src/commands/l8.rs
+pr-1495 src-tauri/src/fl_work.rs
+pr-1495 src-tauri/src/lanes/l8/fixtures/join-v1/vector.json
+pr-1495 src-tauri/src/lanes/l8/fl_worker_key_tests.rs
+pr-1495 src-tauri/src/lanes/l8/fl_worker_key.rs
+pr-1495 src-tauri/src/lanes/l8/mod.rs
+
 # L0-WP07m: L0 carry of L2-WP11c part 1 #1507 @c1bbefe0 (SWEEP request 11:20Z): its 0.5.0 test in L0's
 # src/shell/toolchainCard.render.test.tsx pins the "not supported on Windows" line this WP replaces
 # (L2 spec step 2), so the whole PR lands through L0; L2's commits are unchanged.
@@ -362,6 +374,15 @@ l0-wp07m src/shell/ToolchainCard.tsx
 l0-wp04b src-tauri/src/lanes/l2/devnet_process.rs
 l0-wp04b src-tauri/src/lanes/l2/devnet_process_tests.rs
 
+# L0-WP08d: L0 carry of L7-WP08b #1213 @693f1036 (L7 carry 2, coordinator relay run 6). Its U26 row in
+# .agentile/v60/unfinished.json (L0's registry) must land with the shipped string it covers
+# ("Citrate-managed network (not available yet)" in ConnectChoice.tsx), so the whole PR comes through
+# L0; L7's commits are unchanged (J2 APPROVE on #1213).
+l0-wp08d src/bridge/lanes/l7.ts
+l0-wp08d src/bridge/sim/l7.ts
+l0-wp08d src/bridge/tauri/l7.ts
+l0-wp08d src/net/ConnectChoice.tsx
+l0-wp08d src/net/connectChoice.test.tsx
 # L0-WP10u: L5-WP13 step 1 (#1430, adapter serving moves out of L8's fl_rounds.rs into
 # lanes/l5/adapter_serve.rs, a verbatim move, reviewer-J APPROVE @08f2e2c9) carried as an L0 seam,
 # as #1392 carried #1331. L5's commits are unchanged; fl_rounds.rs keeps the eval gate, FlRounds and

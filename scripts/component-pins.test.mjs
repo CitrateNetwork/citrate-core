@@ -21,6 +21,7 @@ import {
   nodeConsensusPaths,
   nodeTargetRevErrors,
   revFor,
+  stagedDigestErrors,
   stagedRequirementErrors,
 } from "./component-pins.mjs";
 
@@ -37,6 +38,7 @@ const FILES = [
   "components/Cargo.toml",
   "src-tauri/src/model.rs",
   ".github/workflows/release.yml",
+  ".github/workflows/release-windows.yml",
   "docs/RELEASE.md",
 ];
 
@@ -711,6 +713,98 @@ describe("the committed Windows pins", () => {
     expect(tr.consensusFingerprint).not.toBe(tr.baseEquivalentFingerprint);
     expect(n.artifacts["x86_64-pc-windows-msvc"].runtime_deps_asset).toBe(`citrate-x86_64-pc-windows-msvc-${tr.rev.slice(0, 12)}`);
     expect(check(repo)).toEqual([]);
+  });
+});
+
+// L0-WP21m (coordinator HIGH, 2026-11-30): fresh source builds of the sidecars differ from their
+// pins (LQ, REPRO_BUILDS_0.6.0), so a release candidate stages the PINNED runtime-deps bytes on
+// every platform and proves each staged file's sha256 equals its pin, failing closed.
+describe("the release candidate stages the pinned bytes (dry_run_stage pinned)", () => {
+  const MAC = "aarch64-apple-darwin";
+  const WIN = "x86_64-pc-windows-msvc";
+  const sha = (b) => execFileSync("shasum", ["-a", "256"], { input: b }).toString().split(" ")[0];
+  function staged(target, { only } = {}) {
+    // A staging dir whose files hash to the pins: a fake manifest + pins with one byte string each.
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "staged-"));
+    tmpDirs.push(dir);
+    const ext = target.includes("-windows-") ? ".exe" : "";
+    const m = { components: [] };
+    const pins = new Map();
+    for (const id of only ?? ["node-agent", "cluster-daemon"]) {
+      const bytes = Buffer.from(`bytes of ${id} for ${target}`);
+      fs.writeFileSync(path.join(dir, `${id}-${target}${ext}`), bytes);
+      const asset = `${id}-${target}-aaaaaaaaaaaa`;
+      pins.set(asset, [sha(bytes)]);
+      m.components.push({ id, external_bin: `binaries/${id}`, artifacts: { [target]: { runtime_deps_asset: asset } } });
+    }
+    return { dir, m, pins, ext };
+  }
+
+  it("passes when every staged sidecar hashes to its pin", () => {
+    const { dir, m, pins } = staged(MAC);
+    expect(stagedDigestErrors(m, pins, dir, MAC).errors).toEqual([]);
+  });
+
+  it("fails closed on a staged sidecar whose sha256 is not its pin (a fresh build)", () => {
+    const { dir, m, pins } = staged(MAC);
+    fs.writeFileSync(path.join(dir, `cluster-daemon-${MAC}`), "rebuilt on the runner");
+    expect(stagedDigestErrors(m, pins, dir, MAC).errors.join("\n")).toMatch(/'cluster-daemon' aarch64-apple-darwin: staged .* is not the pinned bytes/);
+  });
+
+  it("fails closed on a pinned sidecar that was not staged", () => {
+    const { dir, m, pins } = staged(WIN);
+    fs.rmSync(path.join(dir, `node-agent-${WIN}.exe`));
+    expect(stagedDigestErrors(m, pins, dir, WIN).errors.join("\n")).toMatch(/'node-agent' x86_64-pc-windows-msvc: .* was not staged/);
+  });
+
+  it("refuses an unpinned (pending) sidecar unless the run allows unpinned builds, and then lists it", () => {
+    const { dir, m, pins } = staged(WIN);
+    m.components.push({ id: "hermes-sidecar", external_bin: "binaries/hermes", artifacts: {}, pending: { [WIN]: "OWED" } });
+    fs.writeFileSync(path.join(dir, `hermes-${WIN}.exe`), "built from source");
+    expect(stagedDigestErrors(m, pins, dir, WIN).errors.join("\n")).toMatch(/'hermes-sidecar' x86_64-pc-windows-msvc: no pinned bytes/);
+    const r = stagedDigestErrors(m, pins, dir, WIN, { allowUnpinned: true });
+    expect(r.errors).toEqual([]);
+    expect(r.unpinned).toEqual(["hermes-sidecar"]);
+  });
+
+  it("refuses release.yml whose job does not verify the staged digests", () => {
+    const r = fixture();
+    edit(r, ".github/workflows/release.yml", `component-pins.mjs verify-staged-digests src-tauri/binaries ${MAC}`, "true");
+    expect(errorsOf(r)).toMatch(/release.yml does not run `component-pins.mjs verify-staged-digests src-tauri\/binaries aarch64-apple-darwin`/);
+  });
+
+  it("refuses a release.yml whose dry_run_stage default is not pinned", () => {
+    const r = fixture();
+    const wf = read(r, ".github/workflows/release.yml");
+    const i = wf.indexOf("      dry_run_stage:");
+    const j = wf.indexOf("default: pinned", i);
+    expect(i).toBeGreaterThan(-1);
+    expect(j).toBeGreaterThan(i);
+    write(r, ".github/workflows/release.yml", wf.slice(0, j) + "default: build" + wf.slice(j + "default: pinned".length));
+    expect(errorsOf(r)).toMatch(/release.yml: dry_run_stage must default to pinned/);
+  });
+
+  it("refuses a release.yml job that ignores dry_run_stage (no STAGE_PINNED in its env)", () => {
+    const r = fixture();
+    const wf = read(r, ".github/workflows/release.yml");
+    const line = wf.split("\n").find((l) => l.includes("STAGE_PINNED: ${{"));
+    expect(line).toBeDefined();
+    write(r, ".github/workflows/release.yml", wf.replace(line + "\n", ""));
+    expect(errorsOf(r)).toMatch(/release.yml: every job that sets DRY_RUN must set STAGE_PINNED/);
+  });
+
+  it("refuses a release-windows.yml that does not stage pinned bytes by default or skips the digest check", () => {
+    let r = fixture();
+    const wf = read(r, ".github/workflows/release-windows.yml");
+    const i = wf.indexOf("      dry_run_stage:");
+    const j = wf.indexOf("default: pinned", i);
+    expect(i).toBeGreaterThan(-1);
+    expect(j).toBeGreaterThan(i);
+    write(r, ".github/workflows/release-windows.yml", wf.slice(0, j) + "default: build" + wf.slice(j + "default: pinned".length));
+    expect(errorsOf(r)).toMatch(/release-windows.yml: dry_run_stage must default to pinned/);
+    r = fixture();
+    edit(r, ".github/workflows/release-windows.yml", "component-pins.mjs verify-staged-digests", "true # verify-staged-digests removed");
+    expect(errorsOf(r)).toMatch(/release-windows.yml does not run `component-pins.mjs verify-staged-digests src-tauri\/binaries/);
   });
 });
 

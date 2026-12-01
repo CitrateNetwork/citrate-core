@@ -16,4 +16,5 @@ pub(crate) mod fl_together_consent;
 pub(crate) mod fl_together_records;
 pub(crate) mod fl_together_terms;
 pub(crate) mod fl_worker_events;
+pub(crate) mod fl_worker_key;
 pub(crate) mod hooks;
