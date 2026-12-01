@@ -35,11 +35,17 @@
 #                                         [--log-dir DIR] [--work DIR]
 #   scripts/ci/linux-native-acceptance.sh --fetch <aarch64|x86_64> [--cache DIR] ...
 #        download the packages pinned in linux-native-acceptance/pins.txt (sha256-checked);
-#        add --fetch-only to download and stop. Each pin must be an asset of its GitHub release
+#        add --fetch-only to download and stop. A pin is either an asset of its GitHub release
 #        (the owner's 053-UPDATER decision: release files are hosted on GitHub releases) whose
-#        sha256 digest GitHub reports equals the pin; that is checked before any download.
+#        sha256 digest GitHub reports equals the pin, checked before any download; or, for a
+#        release that is on the CDN only (0.5.9), the file at downloads/updater/v<ver>/ whose
+#        release updater signature is committed in linux-native-acceptance/sigs/v<ver>/, and
+#        whose bytes must verify (minisign) against the key src-tauri/tauri.conf.json pins.
 #   scripts/ci/linux-native-acceptance.sh --check-pins
-#        check every pin that way (all arches; needs gh and GH_TOKEN) and stop
+#        check every pin that way (all arches; needs gh and GH_TOKEN for GitHub pins), and that
+#        every "to" pin is the release the live updater feed serves today; then stop
+#   scripts/ci/linux-native-acceptance.sh --verify-pin <to|from> <arch> <deb|AppImage> FILE
+#        check FILE against its pin (sha256, and the updater signature for a CDN pin) and stop
 #   scripts/ci/linux-native-acceptance.sh --update-e2e DIR [--log-dir DIR] [--work DIR]
 #        the update-e2e scenario on the AppImages update-e2e-build.sh wrote to DIR
 #   scripts/ci/linux-native-acceptance.sh --self-test [--log-dir DIR]
@@ -64,6 +70,9 @@
 #   K1L_PERF_VERSION, K1L_PERF_RUNNER, K1L_PERF_URL  copied into that record (version of the package
 #                        under test, the runner label + "/<kind>", the run's URL); empty when unset, and
 #                        perf-budget.mjs then refuses the run as a baseline.
+#   K1L_PINS_FILE        the pins file (default linux-native-acceptance/pins.txt; its sigs/ dir is
+#                        next to it). Tests only.
+#   K1L_FEED_URL         the live updater feed --check-pins compares "to" with (default production)
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -73,6 +82,10 @@ HERE="$ROOT/scripts/ci/linux-native-acceptance"
 . "$ROOT/scripts/ci/lib/pidns.sh"
 
 PIN_REPO="CitrateNetwork/citrate-core"
+PINS="${K1L_PINS_FILE:-$HERE/pins.txt}"
+SIGS="$(dirname "$PINS")/sigs"
+PIN_CDN="https://citrate-cdn.nyc3.cdn.digitaloceanspaces.com/downloads/updater"
+FEED_URL="${K1L_FEED_URL:-$PIN_CDN/latest.json}"
 SIDECAR_NAMES="citrate node-agent mem-mcp llama-server ipfs comms-member-daemon cluster-daemon hermes"
 
 die() { echo "::error::$*" >&2; exit 2; }
@@ -96,7 +109,9 @@ outer_main() {
       --fetch-only) FETCH_ONLY=1; shift ;;
       --update-e2e) UE="$2"; shift 2 ;;
       --check-pins) check_pins ""; exit $? ;;
-      -h|--help) sed -n '2,56p' "$SELF"; exit 0 ;;
+      --verify-pin) [ $# -ge 5 ] || die "usage: --verify-pin <to|from> <arch> <deb|AppImage> FILE"
+        verify_pin "$2" "$3" "$4" "$5"; exit $? ;;
+      -h|--help) sed -n '2,75p' "$SELF"; exit 0 ;;
       *) die "unknown argument: $1" ;;
     esac
   done
@@ -154,11 +169,23 @@ cleanup_run() {
 
 # A pin is the GitHub release asset v<ver>/Citrate-Core-linux-<arch>.<kind>, and the release must
 # hold that asset with the pinned sha256 (GitHub's digest), checked before anything is downloaded.
+# Or (LQ-WP15, a release on the CDN only, like 0.5.9): the file <PIN_CDN>/v<ver>/<name>, with the
+# release updater key's signature for it committed as sigs/v<ver>/<name>.minisig (copied from that
+# release's feed). The signed trusted comment must name the file; the bytes are verified against
+# the pinned updater key after download (verify_pin), so a CDN pin is never trusted on its URL.
 check_pin() { # ver arch kind sha url
   local ver="$1" arch="$2" kind="$3" sha="$4" url="$5" name digest
   name="Citrate-Core-linux-$arch.$kind"
+  if [ "$url" = "$PIN_CDN/v$ver/$name" ]; then
+    local s="$SIGS/v$ver/$name.minisig"
+    [ -f "$s" ] || { echo "::error::pin $ver $arch $kind: no committed updater signature sigs/v$ver/$name.minisig"; return 1; }
+    grep -qE "^trusted comment: .*"$'\t'"file:${name//./\\.}\$" "$s" ||
+      { echo "::error::pin $ver $arch $kind: the signed trusted comment does not name $name"; return 1; }
+    echo "  $ver $arch $kind: CDN release file, updater signature committed (bytes verified at download)"
+    return 0
+  fi
   [ "$url" = "https://github.com/$PIN_REPO/releases/download/v$ver/$name" ] ||
-    { echo "::error::pin $ver $arch $kind is not the GitHub release asset v$ver/$name: $url"; return 1; }
+    { echo "::error::pin $ver $arch $kind is neither the GitHub release asset v$ver/$name nor $PIN_CDN/v$ver/$name: $url"; return 1; }
   command -v gh >/dev/null || { echo "::error::gh is needed to check the pin against the release"; return 1; }
   digest="$(gh release view "v$ver" --repo "$PIN_REPO" --json assets \
     -q ".assets[] | select(.name == \"$name\") | .digest" 2>/dev/null)" ||
@@ -169,22 +196,59 @@ check_pin() { # ver arch kind sha url
   echo "  $ver $arch $kind: asset on release v$ver, digest matches the pin"
 }
 
-check_pins() { # arch ("" = every arch)
-  local want="$1" role ver a kind sha url n=0 bad=0
-  [ -f "$HERE/pins.txt" ] || die "missing $HERE/pins.txt"
+check_pins() { # arch ("" = every arch, and every "to" pin must be the live feed's release)
+  local want="$1" role ver a kind sha url n=0 bad=0 live=""
+  [ -f "$PINS" ] || die "missing $PINS"
+  if [ -z "$want" ]; then
+    live="$(curl -fsSL --retry 3 "$FEED_URL" | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["version"])')" &&
+      [[ "$live" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] ||
+      { echo "::error::cannot read the live updater feed's version ($FEED_URL)"; return 1; }
+  fi
   while read -r role ver a kind sha url; do
     case "$role" in ''|\#*) continue ;; esac
     [ -z "$want" ] || [ "$a" = "$want" ] || continue
     check_pin "$ver" "$a" "$kind" "$sha" "$url" || bad=1
+    if [ -n "$live" ] && [ "$role" = to ] && [ "$ver" != "$live" ]; then
+      echo "::error::\"to\" pin $ver $a $kind is not the release the live feed serves ($live); bump it with each Linux release"
+      bad=1
+    fi
     n=$((n + 1))
-  done <"$HERE/pins.txt"
+  done <"$PINS"
   [ "$n" -gt 0 ] || { echo "::error::no pins${want:+ for arch $want}"; return 1; }
   return "$bad"
 }
 
+# FILE against its pin: the sha256, and for a CDN pin the committed updater signature, verified
+# with minisign against the public key the app pins (src-tauri/tauri.conf.json plugins.updater).
+verify_pin() { # role arch kind file
+  local want_role="$1" arch="$2" want_kind="$3" f="$4" role ver a kind sha url name pub rc
+  [ -f "$PINS" ] || die "missing $PINS"
+  [ -f "$f" ] || { echo "::error::no such file: $f"; return 1; }
+  while read -r role ver a kind sha url; do
+    case "$role" in ''|\#*) continue ;; esac
+    [ "$role" = "$want_role" ] && [ "$a" = "$arch" ] && [ "$kind" = "$want_kind" ] || continue
+    [ "$(sha256sum <"$f" | cut -d' ' -f1)" = "$sha" ] ||
+      { echo "::error::sha256 mismatch for $role $ver $arch $kind: $f"; return 1; }
+    name="Citrate-Core-linux-$arch.$kind"
+    [ "$url" = "$PIN_CDN/v$ver/$name" ] || return 0
+    command -v minisign >/dev/null || { echo "::error::minisign is required for a CDN pin ($name)"; return 1; }
+    pub="$(mktemp)" || return 1
+    python3 -I -c 'import base64,json,sys; sys.stdout.write(base64.b64decode(json.load(open(sys.argv[1]))["plugins"]["updater"]["pubkey"]).decode())' \
+      "$ROOT/src-tauri/tauri.conf.json" >"$pub" ||
+      { rm -f -- "$pub"; echo "::error::cannot read the updater key from src-tauri/tauri.conf.json"; return 1; }
+    minisign -Vq -p "$pub" -m "$f" -x "$SIGS/v$ver/$name.minisig" >/dev/null 2>&1; rc=$?
+    rm -f -- "$pub"
+    [ "$rc" -eq 0 ] ||
+      { echo "::error::$name $ver does not verify against the updater key pinned in src-tauri/tauri.conf.json"; return 1; }
+    echo "  $role $ver $kind: updater signature verifies (pinned key)"
+    return 0
+  done <"$PINS"
+  echo "::error::no $want_role pin for $arch $want_kind"; return 1
+}
+
 fetch_pinned() { # arch cache
   local arch="$1" cache="$2" line role ver a kind sha url f
-  [ -f "$HERE/pins.txt" ] || die "missing $HERE/pins.txt"
+  [ -f "$PINS" ] || die "missing $PINS"
   check_pins "$arch" || return 1
   local n=0
   while read -r role ver a kind sha url; do
@@ -199,9 +263,10 @@ fetch_pinned() { # arch cache
     if [ "$(sha256sum <"$f" | cut -d' ' -f1)" != "$sha" ]; then
       echo "::error::sha256 mismatch for $url"; rm -f -- "$f"; return 1
     fi
+    verify_pin "$role" "$arch" "$kind" "$f" || { rm -f -- "$f"; return 1; }
     echo "  $role $ver $kind sha256 ok"
     n=$((n + 1))
-  done <"$HERE/pins.txt"
+  done <"$PINS"
   [ "$n" -gt 0 ] || { echo "::error::no pins for arch $arch"; return 1; }
 }
 

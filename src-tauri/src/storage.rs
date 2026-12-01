@@ -712,6 +712,9 @@ pub struct PinParams {
     pub rounds: Option<u64>,
     /// Always false in this build: pin bonds go live with the genesis contract (S2.2).
     pub bonds_live: bool,
+    /// False when this network's address book has no IPFSIncentivesV3 (the TOK1B block 0 leaves it
+    /// out, L0-WP10t): nothing was read and the screens say "not available on this network".
+    pub available: bool,
     /// Where the values came from, for the on-screen source line.
     pub source: String,
     /// One line per failed read ("BOND(): …").
@@ -760,11 +763,35 @@ pub fn read_pin_params(
         reward_wei: reward.map(|v| v.to_string()),
         rounds: rounds.and_then(|v| u64::try_from(v).ok()),
         bonds_live: false,
+        available: true,
         source: format!(
             "IPFSIncentivesV3 BOND() / REWARD() / ROUNDS() via eth_call on {}",
             crate::rpc::CITRATE_RPC_URL
         ),
         errors,
+    }
+}
+
+/// The parameters for this network's book entry: read through `call` when the book pins the
+/// contract, and "not available on this network" without any read when it does not (L0-WP10t: no
+/// eth_call to a zero or guessed address, and absent is a state, not an error line).
+pub fn pin_params_for(
+    contract: Option<&str>,
+    call: impl Fn([u8; 4]) -> std::result::Result<String, String>,
+) -> PinParams {
+    match contract {
+        Some(c) => read_pin_params(c, call),
+        None => PinParams {
+            contract: String::new(),
+            bond_wei: None,
+            reward_wei: None,
+            rounds: None,
+            bonds_live: false,
+            available: false,
+            source: "IPFSIncentivesV3 is not available on this network (it is not in this network's address book)"
+                .to_string(),
+            errors: Vec::new(),
+        },
     }
 }
 
@@ -777,12 +804,14 @@ pub async fn storage_pin_params() -> std::result::Result<PinParams, String> {
 
 /// Blocking body of [`storage_pin_params`]; reached only through [`crate::blocking::off_main`].
 pub fn storage_pin_params_sync() -> std::result::Result<PinParams, String> {
-    let contract = crate::addresses::ipfs_incentives_v3().to_string();
+    let Some(contract) = crate::addresses::ipfs_incentives_v3() else {
+        return Ok(pin_params_for(None, |_| Err("not read".to_string())));
+    };
     let client = crate::rpc::RpcClient::with_transport(crate::rpc::HttpTransport::new(
         crate::rpc::CITRATE_RPC_URL.to_string(),
     ));
-    Ok(read_pin_params(&contract, |sel| {
-        crate::contract_reader::view_call(&client, &contract, &sel)
+    Ok(pin_params_for(Some(contract), |sel| {
+        crate::contract_reader::view_call(&client, contract, &sel)
     }))
 }
 

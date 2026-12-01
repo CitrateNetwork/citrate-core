@@ -88,7 +88,7 @@ export function ToolchainCard({ ops, os = hostOs() }: { ops: ToolchainCardOps; o
           <ul style={{ margin: 0, paddingLeft: 18 }}>
             {tc.programs.map((p) => (
               <li key={p.program} data-testid={"cf-tc-" + p.program} style={{ ...note, color: p.path ? "var(--tx-2)" : "var(--danger)" }}>
-                {p.program}: {p.path ? "found" : "not installed (its gate item fails)"}
+                {p.program}: {p.path ? "found" : os === "windows" && p.program === "aderyn" ? "no Windows build (its gate item fails)" : "not installed (its gate item fails)"}
               </li>
             ))}
             <li data-testid="cf-tc-solc" style={{ ...note, color: tc.solc ? "var(--tx-2)" : "var(--danger)" }}>
@@ -104,8 +104,6 @@ export function ToolchainCard({ ops, os = hostOs() }: { ops: ToolchainCardOps; o
                 </button>
               </span>
             </div>
-          ) : advice.kind === "windows" ? (
-            <span data-testid="tc-windows" style={note}>{advice.text}</span>
           ) : advice.steps.length > 0 ? (
             <div data-testid="tc-install" style={{ display: "flex", flexDirection: "column", gap: 4 }}>
               <span style={note}>The app does not install these in 0.5.0. Install the missing ones in a terminal:</span>
