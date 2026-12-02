@@ -124,14 +124,17 @@ proven on Windows at run time.
   Actions. The workflow requires exactly one generated NSIS executable, copies it to
   `Citrate-Core-windows-x86_64-setup.exe`, smoke-tests that exact file, and places
   `Citrate-Core-windows-x86_64-setup.exe.provenance.json` beside it. The JSON binds the app version,
-  full source commit SHA, `x86_64-pc-windows-msvc`, canonical filename, and SHA-256 of the EXE.
+  full source commit SHA, producing Actions run and rerun attempt, `x86_64-pc-windows-msvc`, canonical
+  filename, and SHA-256 of the EXE.
 - **Release ceremony.** `scripts/release-local.sh` requires `--windows-dir`, numeric
   `--windows-artifact-id`, and a full 40-character `--target`. Offline argument mode validates the
   local pair. An actual ceremony first binds a clean tracked checkout to `--target`, then uses
   authenticated `gh api` metadata to require an unexpired, correctly named artifact from a
-  successful `release-windows.yml` run in this repository at the same SHA. It verifies the API's
-  `sha256:` archive digest, privately extracts exactly the EXE and manifest, and requires both to be
-  byte-identical to `--windows-dir`. Only this authenticated snapshot is copied to output. Its hash
+  successful `release-windows.yml` run in this repository at the same SHA. Both installed-product
+  smoke jobs (`windows-2022` and `windows-2025`) must have succeeded in the manifest's exact run
+  attempt. It verifies the API's `sha256:` archive digest, privately extracts exactly the EXE and
+  manifest, and requires both to be byte-identical to `--windows-dir`. Only this authenticated
+  snapshot is copied to output. Its hash
   is checked before its isolated signer invocation, with its minisign signature before checksums and
   again immediately before publication. Those same bytes supply `windows-x86_64` in `latest.json`,
   `SHA256SUMS`, release assets, updater objects, and installer staging. Tauri v2 uses the complete
