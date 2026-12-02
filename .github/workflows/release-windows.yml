@@ -553,6 +553,8 @@ jobs:
           [ordered]@{
             version = $V
             commit = $env:GITHUB_SHA
+            runId = [long]$env:GITHUB_RUN_ID
+            runAttempt = [int]$env:GITHUB_RUN_ATTEMPT
             target = $env:TRIPLE
             filename = $inst
             sha256 = $hash

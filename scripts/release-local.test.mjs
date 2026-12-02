@@ -41,7 +41,7 @@ beforeEach(() => {
   fs.writeFileSync(path.join(dir, "windows", WINDOWS_FILE), bytes);
   fs.writeFileSync(
     path.join(dir, "windows", WINDOWS_MANIFEST),
-    `${JSON.stringify({ version: conf.version, commit: HEAD, target: "x86_64-pc-windows-msvc", filename: WINDOWS_FILE, sha256: createHash("sha256").update(bytes).digest("hex") })}\n`,
+    `${JSON.stringify({ version: conf.version, commit: HEAD, runId: 987654321, runAttempt: 2, target: "x86_64-pc-windows-msvc", filename: WINDOWS_FILE, sha256: createHash("sha256").update(bytes).digest("hex") })}\n`,
   );
   fs.mkdirSync(path.join(dir, "Citrate Core.app"));
 });
@@ -92,6 +92,35 @@ ${name}
     env: { ...process.env, BASH_ENV: bashPath(path.join(dir, "bash-env")) },
   });
   return Object.assign(result, { work });
+};
+
+const runWindowsJobsParser = (response) => {
+  const fn = extractShellFunction("validate_windows_smoke_jobs");
+  if (!fn) return { status: null, stdout: "", stderr: "" };
+  const fixture = path.join(dir, "windows-jobs.json");
+  fs.writeFileSync(fixture, response);
+  return spawnSync(BASH, ["-c", `${fn}\nvalidate_windows_smoke_jobs ${JSON.stringify(bashPath(fixture))}`], {
+    encoding: "utf8",
+    env: { ...process.env, BASH_ENV: bashPath(path.join(dir, "bash-env")) },
+  });
+};
+
+const runWindowsPairValidation = (runId, runAttempt) => {
+  const fn = extractShellFunction("validate_windows_pair");
+  if (!fn) return { status: null, stdout: "", stderr: "" };
+  const harness = `set -euo pipefail
+WINDOWS_FILE=${JSON.stringify(WINDOWS_FILE)}
+WINDOWS_MANIFEST=${JSON.stringify(WINDOWS_MANIFEST)}
+WINDOWS_TARGET=x86_64-pc-windows-msvc
+TARGET_SHA=${HEAD}
+die() { echo "release-local: REFUSED: $*" >&2; exit 23; }
+${fn}
+validate_windows_pair ${JSON.stringify(bashPath(path.join(dir, "windows")))} ${conf.version} "authenticated Windows handoff" ${runId} ${runAttempt}
+`;
+  return spawnSync(BASH, ["-c", harness], {
+    encoding: "utf8",
+    env: { ...process.env, BASH_ENV: bashPath(path.join(dir, "bash-env")) },
+  });
 };
 
 describe("release-local.sh help", () => {
@@ -311,7 +340,7 @@ describe("release-local.sh Windows handoff validation (--check-args)", () => {
     fs.writeFileSync(manifestPath(), JSON.stringify(doc));
   };
 
-  it("accepts the exact nonempty EXE and five-field manifest bound to version, full commit, target, filename, and bytes", () => {
+  it("accepts the exact nonempty EXE and seven-field manifest bound to version, commit, run attempt, target, filename, and bytes", () => {
     const r = run(["--version", conf.version, ...linux()]);
     expect(r.code, r.err).toBe(0);
   });
@@ -340,10 +369,16 @@ describe("release-local.sh Windows handoff validation (--check-args)", () => {
     ["wrong version", () => rewrite((d) => (d.version = "9.9.9")), /manifest version 9\.9\.9, expected/],
     ["abbreviated commit", () => rewrite((d) => (d.commit = HEAD.slice(0, 12))), /manifest commit must be a full 40-character SHA/],
     ["wrong commit", () => rewrite((d) => (d.commit = "a".repeat(40))), /manifest commit .* expected/],
+    ["non-integer run id", () => rewrite((d) => (d.runId = "987654321")), /manifest runId must be a positive integer/],
+    ["boolean run id", () => rewrite((d) => (d.runId = true)), /manifest runId must be a positive integer/],
+    ["zero run id", () => rewrite((d) => (d.runId = 0)), /manifest runId must be a positive integer/],
+    ["non-integer run attempt", () => rewrite((d) => (d.runAttempt = "2")), /manifest runAttempt must be a positive integer/],
+    ["boolean run attempt", () => rewrite((d) => (d.runAttempt = true)), /manifest runAttempt must be a positive integer/],
+    ["zero run attempt", () => rewrite((d) => (d.runAttempt = 0)), /manifest runAttempt must be a positive integer/],
     ["wrong target", () => rewrite((d) => (d.target = "aarch64-pc-windows-msvc")), /manifest target .* expected x86_64-pc-windows-msvc/],
     ["wrong filename", () => rewrite((d) => (d.filename = "other.exe")), /manifest filename .* expected Citrate-Core-windows-x86_64-setup\.exe/],
     ["wrong SHA-256", () => rewrite((d) => (d.sha256 = "0".repeat(64))), /manifest SHA-256 .* does not match/],
-    ["extra manifest field", () => rewrite((d) => (d.unreviewed = true)), /manifest fields must be exactly version, commit, target, filename, sha256/],
+    ["extra manifest field", () => rewrite((d) => (d.unreviewed = true)), /manifest fields must be exactly version, commit, runId, runAttempt, target, filename, sha256/],
   ];
   for (const [what, breakIt, message] of invalid) {
     it(`refuses a ${what} before leaving argument checks`, () => {
@@ -443,6 +478,9 @@ describe("release-local.sh source", () => {
     const checkout = at('ACTUAL_HEAD="$(GIT_MASTER=1 git -C "$ROOT" rev-parse HEAD)"');
     const artifact = at('"repos/$REPO_SLUG/actions/artifacts/$WINDOWS_ARTIFACT_ID" > "$ARTIFACT_JSON"');
     const run = at('"repos/$REPO_SLUG/actions/runs/$WINDOWS_RUN_ID" > "$RUN_JSON"');
+    const runIdentity = at('die "GitHub Actions run $WINDOWS_RUN_ID failed identity validation"');
+    const jobs = at('"repos/$REPO_SLUG/actions/runs/$WINDOWS_RUN_ID/attempts/$WINDOWS_RUN_ATTEMPT/jobs?per_page=100" > "$JOBS_JSON"');
+    const archive = at('GITHUB_API_TOKEN="$(gh auth token)"');
     const download = at('STORAGE_CODE="$({');
     const key = at('[ -f "$KEY_FILE" ]');
     const build = at("tauri build");
@@ -451,7 +489,7 @@ describe("release-local.sh source", () => {
     expect(src).toContain('workflow path must be .github/workflows/release-windows.yml');
     expect(src).toContain('artifact digest must be sha256:');
     const artifactFlow = src.slice(at('ARTIFACT_JSON="$WORK/windows-artifact.json"'), at("require_github_tag_absent()"));
-    expect(artifactFlow.match(/X-GitHub-Api-Version: 2026-03-10/g)).toHaveLength(3);
+    expect(artifactFlow.match(/X-GitHub-Api-Version: 2026-03-10/g)).toHaveLength(4);
     expect(src).not.toMatch(/gh api[^\n]*(?:\\\n[^\n]*)*\s-L\b/);
     expect(src).toContain('GITHUB_API_TOKEN="$(gh auth token)"');
     expect(src).toContain("Authorization: Bearer %s");
@@ -466,9 +504,31 @@ describe("release-local.sh source", () => {
     expect(storageBlock).not.toMatch(/Authorization|GITHUB_API_TOKEN|api\.github\.com/);
     expect(checkout).toBeLessThan(artifact);
     expect(artifact).toBeLessThan(run);
-    expect(run).toBeLessThan(download);
+    expect(run).toBeLessThan(runIdentity);
+    expect(runIdentity).toBeLessThan(jobs);
+    expect(jobs).toBeLessThan(archive);
+    expect(archive).toBeLessThan(download);
     expect(download).toBeLessThan(key);
     expect(checkout).toBeLessThan(build);
+  });
+
+  it("uses the validated run attempt and paginated endpoint for the executable Windows smoke parser", () => {
+    const runValidation = src.slice(
+      at('python3 - "$RUN_JSON" "$WINDOWS_RUN_ID" "$TARGET_SHA" "$REPO_SLUG" "$WORK/windows-run-attempt"'),
+      at('WINDOWS_RUN_ATTEMPT="$(sed -n \'1p\' "$WORK/windows-run-attempt")"'),
+    );
+    expect(runValidation).toContain('run_attempt = doc.get("run_attempt")');
+    expect(runValidation).toContain('isinstance(run_attempt, bool)');
+    expect(runValidation).toContain('not isinstance(run_attempt, int)');
+    expect(runValidation).toContain('run_attempt < 1');
+
+    const jobsFlow = src.slice(at('JOBS_JSON="$WORK/windows-run-jobs.json"'), at('WINDOWS_ARCHIVE_HEADERS="$WORK/windows-artifact-archive.headers"'));
+    expect(jobsFlow).toContain("gh api --paginate --slurp -H 'Accept: application/vnd.github+json' -H 'X-GitHub-Api-Version: 2026-03-10'");
+    expect(jobsFlow).toContain('repos/$REPO_SLUG/actions/runs/$WINDOWS_RUN_ID/attempts/$WINDOWS_RUN_ATTEMPT/jobs?per_page=100');
+    expect(jobsFlow).toContain('validate_windows_smoke_jobs "$JOBS_JSON" ||');
+    expect(src).toContain('validate_windows_pair "$WINDOWS_SOURCE" "$APP_VERSION" "authenticated Windows handoff" "$WINDOWS_RUN_ID" "$WINDOWS_RUN_ATTEMPT"');
+    expect(src).toContain('Windows provenance manifest runId {doc[\'runId\']}, expected {expected_run_id}');
+    expect(src).toContain('Windows provenance manifest runAttempt {doc[\'runAttempt\']}, expected {expected_run_attempt}');
   });
 
   it("uses a private authenticated snapshot and reverifies the immutable Windows bytes at each boundary", () => {
@@ -535,6 +595,106 @@ describe("release-local.sh source", () => {
 
   it("refuses, before signing, a target commit GitHub does not have", () => {
     expect(at("repos/$REPO_SLUG/commits/$TARGET_SHA")).toBeLessThan(at("notarytool submit"));
+  });
+});
+
+describe("release-local.sh Windows smoke-job parser", () => {
+  const successfulJob = (name) => ({ name, status: "completed", conclusion: "success" });
+  const parse = (pages) => runWindowsJobsParser(JSON.stringify(pages));
+
+  it("accepts required jobs split across pages and unrelated duplicate names", () => {
+    const result = parse([
+      { jobs: [successfulJob("smoke test (windows-2022)"), successfulJob("build")] },
+      { jobs: [successfulJob("build"), successfulJob("smoke test (windows-2025)")] },
+    ]);
+    expect(result.status, result.stderr).toBe(0);
+  });
+
+  it("rejects a missing required smoke job", () => {
+    const result = parse([{ jobs: [successfulJob("smoke test (windows-2022)")] }]);
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain("expected exactly one 'smoke test (windows-2025)' job, found 0");
+  });
+
+  it("rejects a duplicate required smoke job", () => {
+    const result = parse([
+      { jobs: [successfulJob("smoke test (windows-2022)"), successfulJob("smoke test (windows-2025)")] },
+      { jobs: [successfulJob("smoke test (windows-2022)")] },
+    ]);
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain("expected exactly one 'smoke test (windows-2022)' job, found 2");
+  });
+
+  for (const [state, status, conclusion] of [
+    ["skipped", "completed", "skipped"],
+    ["cancelled", "completed", "cancelled"],
+    ["failed", "completed", "failure"],
+    ["in progress", "in_progress", null],
+  ]) {
+    it(`rejects a required smoke job that is ${state}`, () => {
+      const result = parse([
+        {
+          jobs: [
+            { name: "smoke test (windows-2022)", status, conclusion },
+            successfulJob("smoke test (windows-2025)"),
+          ],
+        },
+      ]);
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain("must be completed successfully");
+    });
+  }
+
+  it("rejects malformed JSON", () => {
+    const result = runWindowsJobsParser("not JSON");
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain("workflow jobs returned invalid JSON");
+  });
+
+  for (const [shape, pages, message] of [
+    ["empty pagination", [], "at least one paginated response"],
+    ["non-object page", [[]], "each workflow jobs page must contain a jobs array"],
+    ["missing jobs array", [{}], "each workflow jobs page must contain a jobs array"],
+    ["non-array jobs", [{ jobs: {} }], "each workflow jobs page must contain a jobs array"],
+    ["empty jobs", [{ jobs: [] }], "workflow jobs response contains no jobs"],
+  ]) {
+    it(`rejects ${shape}`, () => {
+      const result = parse(pages);
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain(message);
+    });
+  }
+
+  for (const [entry, job] of [
+    ["null job", null],
+    ["empty job", {}],
+    ["empty job name", { name: "" }],
+    ["non-string job name", { name: 2022 }],
+  ]) {
+    it(`rejects a ${entry}`, () => {
+      const result = parse([{ jobs: [job] }]);
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain("every workflow job must have a nonempty name");
+    });
+  }
+});
+
+describe("release-local.sh Windows handoff run-attempt binding", () => {
+  it("accepts the producing run and attempt recorded in the authenticated manifest", () => {
+    const result = runWindowsPairValidation(987654321, 2);
+    expect(result.status, result.stderr).toBe(0);
+  });
+
+  it("rejects a manifest from another run", () => {
+    const result = runWindowsPairValidation(987654322, 2);
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain("manifest runId 987654321, expected 987654322");
+  });
+
+  it("rejects a manifest from another attempt of the same run", () => {
+    const result = runWindowsPairValidation(987654321, 3);
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain("manifest runAttempt 2, expected 3");
   });
 });
 

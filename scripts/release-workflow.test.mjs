@@ -57,9 +57,11 @@ describe("release-windows.yml unsigned updater handoff", () => {
     expect(windowsWf).toContain('if ($setup[0].Name -ne $expectedSetup)');
     expect(windowsWf).toContain('$inst = "Citrate-Core-windows-x86_64-setup.exe"');
     expect(windowsWf).toContain('$manifest = "$inst.provenance.json"');
-    for (const field of ["version", "commit", "target", "filename", "sha256"]) {
+    for (const field of ["version", "commit", "runId", "runAttempt", "target", "filename", "sha256"]) {
       expect(windowsWf).toContain(`${field} =`);
     }
+    expect(windowsWf).toContain("runId = [long]$env:GITHUB_RUN_ID");
+    expect(windowsWf).toContain("runAttempt = [int]$env:GITHUB_RUN_ATTEMPT");
     expect(windowsWf).toContain("[ordered]@{");
     expect(windowsWf).toContain("ConvertTo-Json -Compress");
     expect(windowsWf).not.toContain(".nsis.zip");

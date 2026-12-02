@@ -261,24 +261,24 @@ done
 [[ "$TARGET" =~ ^[0-9a-f]{40}$ ]] || die "--target must be a full 40-character lowercase commit SHA (got '$TARGET')"
 TARGET_SHA="$TARGET"
 validate_windows_pair() {
-  local dir="$1" expected_version="$2" label="$3" error
+  local dir="$1" expected_version="$2" label="$3" expected_run_id="${4:-}" expected_run_attempt="${5:-}" error
   [ ! -L "$dir/$WINDOWS_FILE" ] || die "$label $WINDOWS_FILE must not be a symlink"
   [ ! -L "$dir/$WINDOWS_MANIFEST" ] || die "$label $WINDOWS_MANIFEST must not be a symlink"
   [ -s "$dir/$WINDOWS_FILE" ] || die "no nonempty $dir/$WINDOWS_FILE"
   [ -f "$dir/$WINDOWS_MANIFEST" ] || die "no $dir/$WINDOWS_MANIFEST"
-  error="$(python3 - "$dir/$WINDOWS_MANIFEST" "$dir/$WINDOWS_FILE" "$expected_version" "$TARGET_SHA" "$WINDOWS_TARGET" "$WINDOWS_FILE" <<'PY'
+  error="$(python3 - "$dir/$WINDOWS_MANIFEST" "$dir/$WINDOWS_FILE" "$expected_version" "$TARGET_SHA" "$WINDOWS_TARGET" "$WINDOWS_FILE" "$expected_run_id" "$expected_run_attempt" <<'PY'
 import hashlib, json, re, sys
 
-manifest_path, installer_path, version, commit, target, filename = sys.argv[1:]
+manifest_path, installer_path, version, commit, target, filename, expected_run_id, expected_run_attempt = sys.argv[1:]
 try:
     with open(manifest_path, encoding="utf-8") as f:
         doc = json.load(f)
 except Exception as e:
     print(f"Windows provenance manifest is not valid JSON: {e}")
     raise SystemExit(1)
-fields = ["version", "commit", "target", "filename", "sha256"]
+fields = ["version", "commit", "runId", "runAttempt", "target", "filename", "sha256"]
 if not isinstance(doc, dict) or set(doc) != set(fields):
-    print("Windows provenance manifest fields must be exactly version, commit, target, filename, sha256")
+    print("Windows provenance manifest fields must be exactly version, commit, runId, runAttempt, target, filename, sha256")
     raise SystemExit(1)
 if not isinstance(doc["version"], str) or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", doc["version"]):
     print("Windows provenance manifest version must be x.y.z")
@@ -291,6 +291,18 @@ if not isinstance(doc["commit"], str) or not re.fullmatch(r"[0-9a-f]{40}", doc["
     raise SystemExit(1)
 if doc["commit"] != commit:
     print(f"Windows provenance manifest commit {doc['commit']}, expected {commit}")
+    raise SystemExit(1)
+if isinstance(doc["runId"], bool) or not isinstance(doc["runId"], int) or doc["runId"] < 1:
+    print("Windows provenance manifest runId must be a positive integer")
+    raise SystemExit(1)
+if expected_run_id and str(doc["runId"]) != expected_run_id:
+    print(f"Windows provenance manifest runId {doc['runId']}, expected {expected_run_id}")
+    raise SystemExit(1)
+if isinstance(doc["runAttempt"], bool) or not isinstance(doc["runAttempt"], int) or doc["runAttempt"] < 1:
+    print("Windows provenance manifest runAttempt must be a positive integer")
+    raise SystemExit(1)
+if expected_run_attempt and str(doc["runAttempt"]) != expected_run_attempt:
+    print(f"Windows provenance manifest runAttempt {doc['runAttempt']}, expected {expected_run_attempt}")
     raise SystemExit(1)
 if doc["target"] != target:
     print(f"Windows provenance manifest target {doc['target']}, expected {target}")
@@ -310,8 +322,9 @@ if doc["sha256"] != actual:
     print(f"Windows provenance manifest SHA-256 {doc['sha256']} does not match local bytes {actual}")
     raise SystemExit(1)
 PY
-)" || die "$error"
+  )" || die "$error"
 }
+# end validate_windows_pair
 # L0-WP23: Windows joins the feed only when the release names it. The #777 artifact identity and
 # provenance checks apply to that opt-in handoff; a release without it honestly omits Windows.
 WIN_FILES=()
@@ -406,6 +419,7 @@ gh auth status >/dev/null 2>&1 || die "gh is not signed in"
 if [ -n "$WINDOWS_DIR" ]; then
 ARTIFACT_JSON="$WORK/windows-artifact.json"
 RUN_JSON="$WORK/windows-run.json"
+JOBS_JSON="$WORK/windows-run-jobs.json"
 ARTIFACT_ZIP="$WORK/windows-artifact.zip"
 gh api -H 'Accept: application/vnd.github+json' -H 'X-GitHub-Api-Version: 2026-03-10' \
   "repos/$REPO_SLUG/actions/artifacts/$WINDOWS_ARTIFACT_ID" > "$ARTIFACT_JSON" ||
@@ -439,10 +453,10 @@ WINDOWS_ARTIFACT_NAME="$(sed -n '3p' "$WORK/windows-artifact-fields")"
 gh api -H 'Accept: application/vnd.github+json' -H 'X-GitHub-Api-Version: 2026-03-10' \
   "repos/$REPO_SLUG/actions/runs/$WINDOWS_RUN_ID" > "$RUN_JSON" ||
   die "cannot read GitHub Actions run $WINDOWS_RUN_ID"
-python3 - "$RUN_JSON" "$WINDOWS_RUN_ID" "$TARGET_SHA" "$REPO_SLUG" <<'PY' ||
+python3 - "$RUN_JSON" "$WINDOWS_RUN_ID" "$TARGET_SHA" "$REPO_SLUG" "$WORK/windows-run-attempt" <<'PY' ||
 import json, sys
 doc = json.load(open(sys.argv[1]))
-run_id, target, repo = int(sys.argv[2]), sys.argv[3], sys.argv[4]
+run_id, target, repo, out = int(sys.argv[2]), sys.argv[3], sys.argv[4], sys.argv[5]
 if doc.get("id") != run_id:
     raise SystemExit(f"run id {doc.get('id')}, expected {run_id}")
 if (doc.get("repository") or {}).get("full_name") != repo:
@@ -453,8 +467,49 @@ if doc.get("status") != "completed" or doc.get("conclusion") != "success":
     raise SystemExit("workflow run must be completed successfully")
 if doc.get("head_sha") != target:
     raise SystemExit(f"workflow run head_sha {doc.get('head_sha')}, expected {target}")
+run_attempt = doc.get("run_attempt")
+if isinstance(run_attempt, bool) or not isinstance(run_attempt, int) or run_attempt < 1:
+    raise SystemExit("workflow run_attempt must be a positive integer")
+with open(out, "w", encoding="ascii") as f:
+    f.write(f"{run_attempt}\n")
 PY
   die "GitHub Actions run $WINDOWS_RUN_ID failed identity validation"
+WINDOWS_RUN_ATTEMPT="$(sed -n '1p' "$WORK/windows-run-attempt")"
+gh api --paginate --slurp -H 'Accept: application/vnd.github+json' -H 'X-GitHub-Api-Version: 2026-03-10' \
+  "repos/$REPO_SLUG/actions/runs/$WINDOWS_RUN_ID/attempts/$WINDOWS_RUN_ATTEMPT/jobs?per_page=100" > "$JOBS_JSON" ||
+  die "cannot list GitHub Actions jobs for run $WINDOWS_RUN_ID attempt $WINDOWS_RUN_ATTEMPT"
+validate_windows_smoke_jobs() {
+python3 - "$1" <<'PY'
+import json, sys
+try:
+    with open(sys.argv[1], encoding="utf-8") as source:
+        pages = json.load(source)
+except Exception as exc:
+    raise SystemExit(f"workflow jobs returned invalid JSON: {exc}")
+if not isinstance(pages, list) or not pages:
+    raise SystemExit("workflow jobs must contain at least one paginated response")
+jobs = []
+for page in pages:
+    if not isinstance(page, dict) or not isinstance(page.get("jobs"), list):
+        raise SystemExit("each workflow jobs page must contain a jobs array")
+    jobs.extend(page["jobs"])
+if not jobs:
+    raise SystemExit("workflow jobs response contains no jobs")
+for job in jobs:
+    if not isinstance(job, dict) or not isinstance(job.get("name"), str) or not job["name"]:
+        raise SystemExit("every workflow job must have a nonempty name")
+for required in ("smoke test (windows-2022)", "smoke test (windows-2025)"):
+    matches = [job for job in jobs if job["name"] == required]
+    if len(matches) != 1:
+        raise SystemExit(f"expected exactly one {required!r} job, found {len(matches)}")
+    job = matches[0]
+    if job.get("status") != "completed" or job.get("conclusion") != "success":
+        raise SystemExit(f"job {required!r} must be completed successfully")
+PY
+}
+# end validate_windows_smoke_jobs
+validate_windows_smoke_jobs "$JOBS_JSON" ||
+  die "GitHub Actions run $WINDOWS_RUN_ID attempt $WINDOWS_RUN_ATTEMPT failed Windows smoke-job validation"
 WINDOWS_ARCHIVE_HEADERS="$WORK/windows-artifact-archive.headers"
 GITHUB_API_TOKEN="$(gh auth token)" || die "cannot read the authenticated GitHub token"
 case "$GITHUB_API_TOKEN" in
@@ -565,7 +620,7 @@ PY
   die "GitHub Actions artifact $WINDOWS_ARTIFACT_ID is not the exact Windows handoff"
 [ ! -L "$WINDOWS_SOURCE/$WINDOWS_FILE" ] || die "authenticated $WINDOWS_FILE must not be a symlink"
 [ ! -L "$WINDOWS_SOURCE/$WINDOWS_MANIFEST" ] || die "authenticated $WINDOWS_MANIFEST must not be a symlink"
-validate_windows_pair "$WINDOWS_SOURCE" "$APP_VERSION" "authenticated Windows handoff"
+validate_windows_pair "$WINDOWS_SOURCE" "$APP_VERSION" "authenticated Windows handoff" "$WINDOWS_RUN_ID" "$WINDOWS_RUN_ATTEMPT"
 cmp -s "$WINDOWS_DIR/$WINDOWS_FILE" "$WINDOWS_SOURCE/$WINDOWS_FILE" ||
   die "supplied Windows installer differs from authenticated artifact $WINDOWS_ARTIFACT_ID"
 cmp -s "$WINDOWS_DIR/$WINDOWS_MANIFEST" "$WINDOWS_SOURCE/$WINDOWS_MANIFEST" ||
