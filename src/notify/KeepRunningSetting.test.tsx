@@ -40,6 +40,20 @@ describe("KeepRunningSetting", () => {
     expect(box(m.host).checked).toBe(false);
   });
 
+  it("a failed save keeps the last confirmed value and explains the failure", async () => {
+    const notify = {
+      trayPrefsGet: vi.fn(async () => ({ keepRunning: true })),
+      trayPrefsSet: vi.fn(async () => { throw new Error("could not save the menu bar setting: disk full"); }),
+    };
+    const m = mount(<KeepRunningSetting notify={notify} />);
+    await flush();
+    await act(async () => box(m.host).click());
+    await flush();
+    expect(notify.trayPrefsSet).toHaveBeenCalledWith({ keepRunning: false });
+    expect(box(m.host).checked).toBe(true);
+    expect(m.host.querySelector('[role="status"]')?.textContent).toContain("could not save");
+  });
+
   it("a failed read says why and offers no guess", async () => {
     const notify = { trayPrefsGet: vi.fn(async () => { throw new Error("the menu bar setting could not be read: bad"); }), trayPrefsSet: vi.fn() };
     const m = mount(<KeepRunningSetting notify={notify} />);

@@ -83,6 +83,30 @@ describe("Inbox", () => {
 });
 
 describe("InboxBell", () => {
+  it("reports only the waiting count to the tray and opens from its menu event", async () => {
+    const { bridge } = await import("../bridge");
+    const sent = vi.spyOn(bridge.notify, "traySetWaiting").mockResolvedValue(undefined);
+    let openFromTray: (() => void) | undefined;
+    const off = vi.fn();
+    const subscribe = vi.spyOn(bridge.notify, "onTrayOpenInbox").mockImplementation(async (cb) => {
+      openFromTray = cb;
+      return off;
+    });
+    const { agentSlice } = await import("../shell/slices/agent");
+    agentSlice.set({ approvals: [{ id: "x", kind: "shell", summary: "Run npm test" }] });
+    const { InboxBell } = await import("./InboxBell");
+    const h = mount(<InboxBell go={go} />);
+    await act(async () => { await Promise.resolve(); });
+    expect(sent).toHaveBeenLastCalledWith(1);
+    expect(subscribe).toHaveBeenCalledTimes(1);
+    expect(h.host.querySelector('ul[aria-label="Inbox items"]')).toBeNull();
+    act(() => openFromTray?.());
+    expect(h.host.querySelector('ul[aria-label="Inbox items"]')).not.toBeNull();
+    act(() => agentSlice.set({ approvals: [] }));
+    expect(sent).toHaveBeenLastCalledWith(0);
+    cleanupMounted();
+    expect(off).toHaveBeenCalledTimes(1);
+  }, 15_000);
   it("panel_sits_below_every_scrim", async () => {
     const { InboxBell } = await load();
     const h = mount(<InboxBell go={go} />);
