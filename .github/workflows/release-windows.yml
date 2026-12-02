@@ -383,6 +383,7 @@ jobs:
     timeout-minutes: 120
     permissions:
       contents: read
+      actions: read
     steps:
       # The checkout must be byte-identical to the commit: the image's git converts LF to CRLF on
       # checkout (core.autocrlf), which changes every embedded text file (the address book the
@@ -573,7 +574,8 @@ jobs:
           node scripts/licence-inventory.mjs --require-notices
 
       # Unsigned: there is no Windows code-signing certificate yet (SmartScreen shows "Windows
-      # protected your PC"; More info, Run anyway). No updater artifacts (no updater key here).
+      # protected your PC"; More info, Run anyway). The inline override prevents build-time updater
+      # signing because no updater key enters hosted CI; release-local signs the canonical NSIS EXE.
       # STATIC_VCRUNTIME: tauri-build links the VC runtime into citrate-core.exe statically.
       - name: Build the NSIS installer (unsigned)
         shell: bash
@@ -592,11 +594,25 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $V = $env:APP_VERSION
           $nsis = Join-Path $env:CARGO_TARGET_DIR 'release\bundle\nsis'
-          $setup = @(Get-ChildItem $nsis -Filter "*_${V}_x64-setup.exe")
-          if ($setup.Count -ne 1) { Get-ChildItem -Recurse $nsis | Write-Host; throw "expected one ${V} x64 setup.exe under $nsis" }
+          $setup = @(Get-ChildItem $nsis -Filter "*.exe" -File)
+          if ($setup.Count -ne 1) { Get-ChildItem -Recurse $nsis | Write-Host; throw "expected exactly one NSIS executable under $nsis, found $($setup.Count)" }
+          $expectedSetup = "Citrate Core_${V}_x64-setup.exe"
+          if ($setup[0].Name -ne $expectedSetup) { throw "unexpected Tauri NSIS filename '$($setup[0].Name)', expected '$expectedSetup'" }
+          if ($env:GITHUB_SHA -notmatch '^[0-9a-f]{40}$') { throw "GITHUB_SHA is not a full commit SHA: $env:GITHUB_SHA" }
           New-Item -ItemType Directory -Force out | Out-Null
-          $inst = "Citrate-Core_${V}_x64-setup.exe"
+          $inst = "Citrate-Core-windows-x86_64-setup.exe"
           Copy-Item $setup[0].FullName "out\$inst"
+          $hash = (Get-FileHash "out\$inst" -Algorithm SHA256).Hash.ToLower()
+          $manifest = "$inst.provenance.json"
+          [ordered]@{
+            version = $V
+            commit = $env:GITHUB_SHA
+            runId = [long]$env:GITHUB_RUN_ID
+            runAttempt = [int]$env:GITHUB_RUN_ATTEMPT
+            target = $env:TRIPLE
+            filename = $inst
+            sha256 = $hash
+          } | ConvertTo-Json -Compress | Set-Content "out\$manifest" -Encoding ascii
           $app = Join-Path $env:CARGO_TARGET_DIR 'release\citrate-core.exe'
           $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
           $dumpbin = Get-ChildItem "$vs\VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe" | Select-Object -First 1
@@ -633,7 +649,9 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: citrate-core-windows-x64-${{ env.LABEL }}
-          path: out
+          path: |
+            out/Citrate-Core-windows-x86_64-setup.exe
+            out/Citrate-Core-windows-x86_64-setup.exe.provenance.json
           if-no-files-found: error
           retention-days: 7
 
@@ -656,6 +674,7 @@ jobs:
     timeout-minutes: 75
     permissions:
       contents: read
+      actions: read
     strategy:
       fail-fast: false
       matrix:
@@ -684,9 +703,10 @@ jobs:
       - name: Install, launch, check the node, quit, uninstall
         shell: pwsh
         run: |
-          $setup = Get-ChildItem "$env:RUNNER_TEMP\pkg\Citrate-Core_*_x64-setup.exe" | Select-Object -First 1
+          $setup = Join-Path "$env:RUNNER_TEMP\pkg" "Citrate-Core-windows-x86_64-setup.exe"
+          if (-not (Test-Path -LiteralPath $setup -PathType Leaf)) { throw "canonical Windows installer is missing: $setup" }
           $base = ((Get-Content release\components.json -Raw | ConvertFrom-Json).components | Where-Object { $_.id -eq 'citrate-node' }).source.rev
-          & .\scripts\ci\windows-smoke.ps1 -Installer $setup.FullName -Evidence "$env:GITHUB_WORKSPACE\smoke-evidence" -NetworkCut release\network-cut.json `
+          & .\scripts\ci\windows-smoke.ps1 -Installer $setup -Evidence "$env:GITHUB_WORKSPACE\smoke-evidence" -NetworkCut release\network-cut.json `
             -BaseRev $base -FingerprintScript scripts\ci\consensus-fingerprint.py
           exit $LASTEXITCODE
 
