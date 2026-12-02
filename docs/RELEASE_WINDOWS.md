@@ -282,10 +282,10 @@ a manual afterthought.)
 
 The workflow fails unless the NSIS directory contains exactly one generated EXE. It copies that EXE
 to the canonical name, hashes the copied bytes, and writes deterministic compact JSON with exactly
-`version`, `commit`, `target`, `filename`, and `sha256`. `commit` is the full 40-character source
-SHA, `target` is `x86_64-pc-windows-msvc`, and `filename` is the canonical name. The smoke jobs use
-that exact path, not a wildcard. Tauri v2 updates with the complete NSIS EXE; do not create or hand
-off a `.nsis.zip`.
+`version`, `commit`, `runId`, `runAttempt`, `target`, `filename`, and `sha256`. `commit` is the full
+40-character source SHA, `runId` and `runAttempt` identify the producing Actions rerun, `target` is
+`x86_64-pc-windows-msvc`, and `filename` is the canonical name. The smoke jobs use that exact path,
+not a wildcard. Tauri v2 updates with the complete NSIS EXE; do not create or hand off a `.nsis.zip`.
 
 Install on a **second, clean** Windows machine (not the build host). Expect:
 
@@ -317,13 +317,15 @@ scripts/release-local.sh \
 checkout's exact HEAD to equal `--target` with no tracked changes, reads authenticated artifact and
 run metadata through `gh api`, requires the `CitrateNetwork/citrate-core`
 `.github/workflows/release-windows.yml` run to have completed successfully at that SHA, checks the
-artifact is unexpired and correctly named, downloads it through the API, verifies the API-reported
-`sha256:` archive digest, and extracts exactly the canonical EXE and manifest into private staging.
-Those files must be byte-identical to `--windows-dir`. The script checks version, full commit SHA,
-target triple, filename, and SHA-256; copies only from the authenticated snapshot; signs each output
-in a separate minimal key environment; verifies the `.sig`; and includes `windows-x86_64`
-unconditionally in the feed. The same reverified bytes enter `SHA256SUMS`, GitHub assets, Spaces
-updater objects, and installer staging.
+artifact is unexpired and correctly named, and requires exactly one successful installed-product
+smoke job on each of Windows 2022 and Windows 2025 from that run's current attempt. It downloads the
+artifact through the API, verifies the API-reported `sha256:` archive digest, and extracts exactly
+the canonical EXE and manifest into private staging. Those files must be byte-identical to
+`--windows-dir`. The script checks version, full commit SHA, producing run and attempt, target triple,
+filename, and SHA-256; copies only from the authenticated snapshot; signs each output in a separate
+minimal key environment; verifies the `.sig`; and includes `windows-x86_64` unconditionally in the
+feed. The same reverified bytes enter `SHA256SUMS`, GitHub assets, Spaces updater objects, and
+installer staging.
 
 For a rehearsal, `--version` names the throwaway tag, not the packaged apps. Offline argument mode
 therefore validates the Windows manifest structure, SHA and commit but defers its version check. The
