@@ -38,7 +38,9 @@ export function InboxBell({ go }: { go: (route: string) => void }) {
   useEffect(() => {
     let off: (() => void) | null = null;
     let alive = true;
-    void bridge.notify.onTrayOpenInbox(() => setOpen(true)).then((u) => (alive ? (off = u) : u()));
+    void bridge.notify.onTrayOpenInbox(() => setOpen(true))
+      .then((u) => (alive ? (off = u) : u()))
+      .catch(() => { /* The in-app bell remains usable if the tray listener is unavailable. */ });
     return () => {
       alive = false;
       off?.();

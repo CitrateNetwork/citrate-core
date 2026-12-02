@@ -107,6 +107,16 @@ describe("InboxBell", () => {
     cleanupMounted();
     expect(off).toHaveBeenCalledTimes(1);
   }, 15_000);
+  it("keeps the bell usable if the tray listener cannot subscribe", async () => {
+    const { bridge } = await import("../bridge");
+    vi.spyOn(bridge.notify, "onTrayOpenInbox").mockRejectedValue(new Error("tray listener unavailable"));
+    const { InboxBell } = await import("./InboxBell");
+    const h = mount(<InboxBell go={go} />);
+    await act(async () => { await Promise.resolve(); });
+    act(() => h.host.querySelector<HTMLButtonElement>("button[aria-expanded]")?.click());
+    expect(h.host.querySelector('section[aria-label="Inbox"]')).not.toBeNull();
+  }, 15_000);
+
   it("panel_sits_below_every_scrim", async () => {
     const { InboxBell } = await load();
     const h = mount(<InboxBell go={go} />);
