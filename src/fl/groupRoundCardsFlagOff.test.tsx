@@ -19,6 +19,9 @@
 // L8-WP11a (0.6.0): the Rounds snapshot was re-taken on purpose again. The root route now shows the
 // Train together view (src/fl/together, its round list not read yet in this render) above the
 // Matches content; the Matches markup below it, the tab strips and the chat snapshot are unchanged.
+//
+// #896 (PR #1029): only the chat snapshot was re-taken for the focusable transcript and arrival
+// follow/detach semantics; the FL flag behavior and Rounds snapshot remain unchanged.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import { WagmiProvider } from "wagmi";

@@ -4,7 +4,7 @@
 // couldn't find that invite), Unavailable (presence and capacity "—"). Plus Hermes on mention with
 // its disclosure line, replies, read-only, alerts and the create sheet.
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import { act } from "react";
+import { StrictMode, Suspense, act, startTransition } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { GroupChat, EPOCH_UNKNOWN, HERMES_DISCLOSURE } from "./GroupChat";
@@ -23,10 +23,21 @@ import { foundLine, GroupSendCard } from "./GroupSendCard";
 // V6: the on-device private-information check is Rust (`pii_scan_text`); the board's tests drive
 // its result through this seam.
 const scanMock = vi.hoisted(() => ({ fn: null as null | ((t: string) => Promise<DisclosureScan>) }));
+const markdownSuspend = vi.hoisted(() => ({ text: null as string | null, pending: null as Promise<void> | null }));
 vi.mock("../../privacy/disclosureScan", () => ({
   SCAN_NEEDS_DESKTOP: "the private-information check runs only in the desktop app",
   scanForDisclosure: (t: string) => (scanMock.fn ? scanMock.fn(t) : Promise.reject(new Error("no scanner in this test"))),
 }));
+vi.mock("../../components/Markdown", async (loadOriginal) => {
+  const original = await loadOriginal<typeof import("../../components/Markdown")>();
+  return {
+    ...original,
+    Markdown: (props: { text: string; linkPolicy?: "default" | "group" }) => {
+      if (markdownSuspend.pending && props.text === markdownSuspend.text) throw markdownSuspend.pending;
+      return <original.Markdown {...props} />;
+    },
+  };
+});
 const COVERAGE = "Checked for email addresses and more.";
 const clean = (t: string): DisclosureScan => ({ scanner: "citrate-pii-scan/1", passed: true, found: [], redacted: t, coverage: COVERAGE });
 
@@ -70,6 +81,8 @@ beforeEach(() => {
   vi.restoreAllMocks();
   localStorage.clear();
   scanMock.fn = async (t) => clean(t);
+  markdownSuspend.text = null;
+  markdownSuspend.pending = null;
   vi.spyOn(bridge.groups, "selfAddress").mockResolvedValue(ME);
   vi.spyOn(bridge.social, "resolve").mockResolvedValue([]);
   vi.spyOn(bridge.cluster, "devices").mockRejectedValue(new Error("cluster daemon not running"));
@@ -84,6 +97,8 @@ beforeEach(() => {
   go = vi.fn();
 });
 afterEach(async () => {
+  markdownSuspend.text = null;
+  markdownSuspend.pending = null;
   await act(async () => root.unmount());
   host.remove();
   groupsSlice.set({ groups: [], selectedId: null, roster: [], messages: [], history: {}, names: {}, error: null });
@@ -100,6 +115,644 @@ const setValue = async (el: HTMLTextAreaElement | HTMLInputElement, v: string) =
   Object.getOwnPropertyDescriptor(proto, "value")!.set!.call(el, v);
   await act(async () => el.dispatchEvent(new Event("input", { bubbles: true })));
 };
+
+describe("group thread arrival follow and detach (#896, newest first)", () => {
+  type ScrollProperty = "scrollHeight" | "clientHeight" | "scrollTop";
+  type ResizeEntry = { callback: ResizeObserverCallback; elements: Set<Element>; observer: FakeResizeObserver };
+  const scrollProperties: ScrollProperty[] = ["scrollHeight", "clientHeight", "scrollTop"];
+  const resizeEntries: ResizeEntry[] = [];
+  const revealedMessageTokens: string[] = [];
+  const messageScrollTops = new Map<string, number>();
+  const messageHeights = new Map<string, number>();
+  let geometry: { scrollHeight: number; clientHeight: number; scrollTop: number };
+  let useMessageLayout: boolean;
+  let originalDescriptors: Record<ScrollProperty, PropertyDescriptor | undefined>;
+  let originalResizeObserver: PropertyDescriptor | undefined;
+  let originalScrollIntoView: PropertyDescriptor | undefined;
+  let originalGetBoundingClientRect: PropertyDescriptor | undefined;
+
+  class FakeResizeObserver {
+    readonly entry: ResizeEntry;
+    constructor(callback: ResizeObserverCallback) {
+      this.entry = { callback, elements: new Set(), observer: this };
+      resizeEntries.push(this.entry);
+    }
+    observe(element: Element) {
+      this.entry.elements.add(element);
+    }
+    unobserve(element: Element) {
+      this.entry.elements.delete(element);
+    }
+    disconnect() {
+      this.entry.elements.clear();
+    }
+  }
+
+  const triggerResize = async () => {
+    await act(async () => {
+      for (const entry of resizeEntries) {
+        if (entry.elements.size > 0) entry.callback([], entry.observer as unknown as ResizeObserver);
+      }
+    });
+  };
+
+  beforeEach(() => {
+    resizeEntries.length = 0;
+    revealedMessageTokens.length = 0;
+    messageScrollTops.clear();
+    messageHeights.clear();
+    useMessageLayout = false;
+    geometry = { scrollHeight: 1_000, clientHeight: 400, scrollTop: 0 };
+    originalResizeObserver = Object.getOwnPropertyDescriptor(globalThis, "ResizeObserver");
+    originalScrollIntoView = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollIntoView");
+    originalGetBoundingClientRect = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "getBoundingClientRect");
+    Object.defineProperty(globalThis, "ResizeObserver", { configurable: true, writable: true, value: FakeResizeObserver });
+    Object.defineProperty(HTMLElement.prototype, "scrollIntoView", {
+      configurable: true,
+      value(this: HTMLElement) {
+        const token = this.dataset.messageToken;
+        if (!token) return;
+        revealedMessageTokens.push(token);
+        const top = messageScrollTops.get(token);
+        if (top !== undefined) geometry.scrollTop = top;
+      },
+    });
+    Object.defineProperty(HTMLElement.prototype, "getBoundingClientRect", {
+      configurable: true,
+      value(this: HTMLElement) {
+        if (!useMessageLayout) {
+          const original = originalGetBoundingClientRect?.value;
+          return typeof original === "function" ? original.call(this) as DOMRect : new DOMRect();
+        }
+        if (this.dataset.testid === "group-thread") return new DOMRect(0, 0, 600, geometry.clientHeight);
+        const content = host.querySelector("[data-testid=group-thread-content]");
+        if (!content || !this.dataset.messageToken) return new DOMRect();
+        const topLevel = Array.from(content.children).filter(
+          (element): element is HTMLElement => element instanceof HTMLElement && !!element.dataset.messageToken,
+        );
+        let contentTop = 0;
+        for (const rootMessage of topLevel) {
+          const rootHeight = messageHeights.get(rootMessage.dataset.messageToken ?? "") ?? 40;
+          const replies = Array.from(rootMessage.querySelectorAll<HTMLElement>("[role=listitem][data-message-token]"));
+          const repliesHeight = replies.reduce((sum, reply) => sum + (messageHeights.get(reply.dataset.messageToken ?? "") ?? 24), 0);
+          if (rootMessage === this) return new DOMRect(0, contentTop - geometry.scrollTop, 560, rootHeight + repliesHeight);
+          if (rootMessage.contains(this)) {
+            let replyTop = contentTop + rootHeight;
+            for (const reply of replies) {
+              const replyHeight = messageHeights.get(reply.dataset.messageToken ?? "") ?? 24;
+              if (reply === this) return new DOMRect(0, replyTop - geometry.scrollTop, 520, replyHeight);
+              replyTop += replyHeight;
+            }
+          }
+          contentTop += rootHeight + repliesHeight + 14;
+        }
+        return new DOMRect();
+      },
+    });
+    originalDescriptors = {
+      scrollHeight: Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollHeight"),
+      clientHeight: Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientHeight"),
+      scrollTop: Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollTop"),
+    };
+    Object.defineProperties(HTMLElement.prototype, {
+      scrollHeight: {
+        configurable: true,
+        get(this: HTMLElement) {
+          return this.dataset.testid === "group-thread" ? geometry.scrollHeight : 0;
+        },
+      },
+      clientHeight: {
+        configurable: true,
+        get(this: HTMLElement) {
+          return this.dataset.testid === "group-thread" ? geometry.clientHeight : 0;
+        },
+      },
+      scrollTop: {
+        configurable: true,
+        get(this: HTMLElement) {
+          return this.dataset.testid === "group-thread" ? geometry.scrollTop : 0;
+        },
+        set(this: HTMLElement, value: number) {
+          if (this.dataset.testid === "group-thread") geometry.scrollTop = value;
+        },
+      },
+    });
+  });
+
+  afterEach(() => {
+    for (const property of scrollProperties) {
+      const descriptor = originalDescriptors[property];
+      if (descriptor) Object.defineProperty(HTMLElement.prototype, property, descriptor);
+      else Reflect.deleteProperty(HTMLElement.prototype, property);
+    }
+    if (originalResizeObserver) Object.defineProperty(globalThis, "ResizeObserver", originalResizeObserver);
+    else Reflect.deleteProperty(globalThis, "ResizeObserver");
+    if (originalScrollIntoView) Object.defineProperty(HTMLElement.prototype, "scrollIntoView", originalScrollIntoView);
+    else Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
+    if (originalGetBoundingClientRect) Object.defineProperty(HTMLElement.prototype, "getBoundingClientRect", originalGetBoundingClientRect);
+    else Reflect.deleteProperty(HTMLElement.prototype, "getBoundingClientRect");
+  });
+
+  const threadViewport = () => host.querySelector("[data-testid=group-thread]") as HTMLElement;
+  const jumpControl = () => host.querySelector('button[aria-label="Jump to newest messages"]') as HTMLButtonElement | null;
+  const message = (id: string, body: string, groupId = GROUP.id): GroupMessage => ({ id, groupId, sender: DANA, body, ts: Number(id.replace(/\D/g, "")) || 1 });
+  const messageToken = (value: GroupMessage, occurrence = 0) => `${messageRef(value.groupId, value.sender, value.body)}.${occurrence}`;
+  const userScroll = async (top: number, input: "wheel" | "key" = "wheel") => {
+    const viewport = threadViewport();
+    await act(async () => {
+      viewport.focus();
+      const intent = input === "wheel"
+        ? new WheelEvent("wheel", { bubbles: true, deltaY: top > geometry.scrollTop ? 120 : -120 })
+        : new KeyboardEvent("keydown", { bubbles: true, key: "PageDown" });
+      viewport.dispatchEvent(intent);
+    });
+    geometry.scrollTop = top;
+    await act(async () => viewport.dispatchEvent(new Event("scroll", { bubbles: true })));
+  };
+  const programmaticScroll = async (top: number) => {
+    geometry.scrollTop = top;
+    await act(async () => threadViewport().dispatchEvent(new Event("scroll", { bubbles: true })));
+  };
+
+  it("opens a long conversation at its newest content and exposes a focusable log", async () => {
+    seed(Array.from({ length: 20 }, (_, i) => message(String(i + 1), `Message ${i + 1}`)));
+    await render();
+    expect(threadViewport().scrollTop).toBe(0);
+    expect(threadViewport().textContent).toContain("Message 20");
+    expect(threadViewport().tabIndex).toBe(0);
+    expect(threadViewport().getAttribute("role")).toBe("log");
+    expect(threadViewport().hasAttribute("aria-live")).toBe(false);
+  });
+
+  it("reveals a middle arrival while pinned, then detaches for the next newest arrival", async () => {
+    const initial = [message("1", "Oldest"), message("3", "Previously newest")];
+    const middle = message("2", "Inserted middle");
+    const token = messageToken(middle);
+    messageScrollTops.set(token, 300);
+    seed(initial);
+    await render();
+    const ordered = [initial[0], middle, initial[1]];
+    await act(async () => groupsSlice.set({ messages: ordered, history: { [GROUP.id]: ordered } }));
+    expect(revealedMessageTokens).toEqual([token]);
+    expect(threadViewport().scrollTop).toBe(300);
+    expect(jumpControl()).toBeNull();
+    const newest = message("4", "New top");
+    await act(async () => groupsSlice.set({ messages: [...ordered, newest], history: { [GROUP.id]: [...ordered, newest] } }));
+    expect(threadViewport().scrollTop).toBe(300);
+    expect(jumpControl()?.textContent).toBe("1 new message");
+  });
+
+  it("targets a middle arrival before a newest-prefix arrival from the same batch", async () => {
+    const first = message("1", "First");
+    const previousNewest = message("3", "Previous newest");
+    const middle = message("2", "Late middle");
+    const newest = message("4", "New prefix");
+    const middleToken = messageToken(middle);
+    const newestToken = messageToken(newest);
+    messageScrollTops.set(middleToken, 260);
+    seed([first, previousNewest]);
+    await render();
+    const next = [first, middle, previousNewest, newest];
+    await act(async () => groupsSlice.set({ messages: next, history: { [GROUP.id]: next } }));
+    expect(revealedMessageTokens).toEqual([middleToken]);
+    expect(jumpControl()?.textContent).toBe("1 new message");
+    await act(async () => jumpControl()?.click());
+    expect(revealedMessageTokens).toEqual([middleToken]);
+    expect(threadViewport().scrollTop).toBe(0);
+    expect(host.querySelector(`[data-message-token="${newestToken}"]`)?.textContent).toContain("New prefix");
+    expect(jumpControl()).toBeNull();
+  });
+
+  it("preserves the exact variable-height visual anchor across newest, middle, and expanded-reply arrivals beyond one page", async () => {
+    useMessageLayout = true;
+    geometry.scrollHeight = 5_000;
+    const topLevel = Array.from({ length: 55 }, (_, index) => message(String(index + 1), index === 49 ? "Expandable parent" : `Message ${index + 1}`));
+    const parent = topLevel[49];
+    const firstReply = { ...message("reply-1", encodeReply(messageRef(GROUP.id, DANA, parent.body), "Existing reply")), ts: 50.25 };
+    const anchor = topLevel[29];
+    const anchorToken = messageToken(anchor);
+    messageHeights.set(messageToken(parent), 72);
+    messageHeights.set(messageToken(firstReply), 28);
+    seed([...topLevel, firstReply]);
+    await render();
+    await act(async () => btn("1 reply")?.click());
+    const anchorElement = () => host.querySelector(`[data-message-token="${anchorToken}"]`) as HTMLElement;
+    const alignAnchor = async () => {
+      const nextTop = geometry.scrollTop + anchorElement().getBoundingClientRect().top - 48;
+      await userScroll(nextTop);
+      expect(anchorElement().getBoundingClientRect().top).toBe(48);
+    };
+    await alignAnchor();
+
+    const newest = { ...message("newest", "Tall newest arrival"), ts: 56 };
+    messageHeights.set(messageToken(newest), 136);
+    let current = [...topLevel, firstReply, newest];
+    await act(async () => groupsSlice.set({ messages: current, history: { [GROUP.id]: current } }));
+    expect(anchorElement().getBoundingClientRect().top).toBe(48);
+
+    await alignAnchor();
+    const middle = { ...message("middle", "Variable middle arrival"), ts: 40.5 };
+    messageHeights.set(messageToken(middle), 84);
+    current = [...current, middle];
+    await act(async () => groupsSlice.set({ messages: current, history: { [GROUP.id]: current } }));
+    expect(anchorElement().getBoundingClientRect().top).toBe(48);
+    expect(host.querySelectorAll("[data-testid=group-message]")).toHaveLength(52);
+    expect(host.textContent).toContain("Message 6");
+
+    await alignAnchor();
+    const addedReply = { ...message("reply-2", encodeReply(messageRef(GROUP.id, DANA, parent.body), "Tall added reply")), ts: 56.5 };
+    messageHeights.set(messageToken(addedReply), 96);
+    current = [...current, addedReply];
+    await act(async () => groupsSlice.set({ messages: current, history: { [GROUP.id]: current } }));
+    expect(btn("Hide replies")?.getAttribute("aria-expanded")).toBe("true");
+    expect(anchorElement().getBoundingClientRect().top).toBe(48);
+    expect(jumpControl()?.textContent).toBe("3 new messages");
+  }, 15_000);
+
+  it("does not restore an anchor captured by an interrupted arrival render", async () => {
+    useMessageLayout = true;
+    geometry.scrollHeight = 3_000;
+    const initial = Array.from({ length: 12 }, (_, index) => message(String(index + 1), `Message ${index + 1}`));
+    const anchor = initial[5];
+    const anchorToken = messageToken(anchor);
+    seed(initial);
+    await act(async () => root.render(
+      <StrictMode>
+        <Suspense fallback={<p data-testid="suspended-transcript">Waiting</p>}>
+          <GroupChat store={store()} s={state()} view="groups" rounds={TODAY} />
+        </Suspense>
+      </StrictMode>,
+    ));
+    const anchorElement = host.querySelector(`[data-message-token="${anchorToken}"]`) as HTMLElement;
+    const alignedTop = geometry.scrollTop + anchorElement.getBoundingClientRect().top - 48;
+    await userScroll(alignedTop);
+    expect(anchorElement.getBoundingClientRect().top).toBe(48);
+    const beforeInterruptedRender = threadViewport().scrollTop;
+
+    const suspendedArrival = { ...message("13", "Suspend this arrival"), ts: 13 };
+    markdownSuspend.text = suspendedArrival.body;
+    markdownSuspend.pending = new Promise<void>(() => {});
+    await act(async () => {
+      startTransition(() => groupsSlice.set({ messages: [...initial, suspendedArrival], history: { [GROUP.id]: [...initial, suspendedArrival] } }));
+      await Promise.resolve();
+    });
+    expect(host.textContent).not.toContain(suspendedArrival.body);
+    expect(host.querySelector("[data-testid=suspended-transcript]")).not.toBeNull();
+
+    messageHeights.set(messageToken(initial[11]), 140);
+    expect(anchorElement.getBoundingClientRect().top).toBe(148);
+    markdownSuspend.text = null;
+    markdownSuspend.pending = null;
+    await act(async () => groupsSlice.set({ messages: initial, history: { [GROUP.id]: initial } }));
+    expect(threadViewport().scrollTop).toBe(beforeInterruptedRender);
+    expect(anchorElement.getBoundingClientRect().top).toBe(148);
+  }, 15_000);
+
+  it("does not publish a suspended arrival closure to an active intent timer", async () => {
+    vi.useFakeTimers();
+    try {
+      const initial = [message("1", "First")];
+      const committedArrival = message("2", "Committed during intent");
+      const suspendedArrival = message("3", "Suspend this replacement");
+      seed(initial);
+      await act(async () => root.render(
+        <StrictMode>
+          <Suspense fallback={<p data-testid="suspended-transcript">Waiting</p>}>
+            <GroupChat store={store()} s={state()} view="groups" rounds={TODAY} />
+          </Suspense>
+        </StrictMode>,
+      ));
+      const viewport = threadViewport();
+      await act(async () => viewport.dispatchEvent(new WheelEvent("wheel", { bubbles: true, deltaY: 120 })));
+      await act(async () => groupsSlice.set({
+        messages: [...initial, committedArrival],
+        history: { [GROUP.id]: [...initial, committedArrival] },
+      }));
+      expect(jumpControl()).toBeNull();
+
+      markdownSuspend.text = suspendedArrival.body;
+      markdownSuspend.pending = new Promise<void>(() => {});
+      await act(async () => {
+        startTransition(() => groupsSlice.set({
+          messages: [...initial, suspendedArrival],
+          history: { [GROUP.id]: [...initial, suspendedArrival] },
+        }));
+        await Promise.resolve();
+      });
+      expect(host.querySelector("[data-testid=suspended-transcript]")).not.toBeNull();
+      await act(async () => vi.advanceTimersByTime(300));
+
+      markdownSuspend.text = null;
+      markdownSuspend.pending = null;
+      await act(async () => groupsSlice.set({ messages: initial, history: { [GROUP.id]: initial } }));
+      expect(jumpControl()).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  }, 15_000);
+
+  it("clears a queued multi-newest prefix and returns to the newest edge in one activation", async () => {
+    const initial = [message("1", "First"), message("2", "Previously newest")];
+    seed(initial);
+    await render();
+    await userScroll(220);
+    const newest = [message("3", "Newest one"), message("4", "Newest two"), message("5", "Newest three")];
+    const current = [...initial, ...newest];
+    await act(async () => groupsSlice.set({ messages: current, history: { [GROUP.id]: current } }));
+    expect(jumpControl()?.textContent).toBe("3 new messages");
+    await act(async () => jumpControl()?.click());
+    expect(threadViewport().scrollTop).toBe(0);
+    expect(document.activeElement).toBe(threadViewport());
+    expect(jumpControl()).toBeNull();
+    expect(revealedMessageTokens).toEqual([]);
+  });
+
+  it("jumps a detached transcript to each actual middle arrival without dropping the batch", async () => {
+    const first = message("1", "First");
+    const newest = message("4", "Previously newest");
+    const one = message("2", "First middle");
+    const two = message("3", "Second middle");
+    const oneToken = messageToken(one);
+    const twoToken = messageToken(two);
+    messageScrollTops.set(oneToken, 240);
+    messageScrollTops.set(twoToken, 360);
+    seed([first, newest]);
+    await render();
+    await userScroll(180);
+    const ordered = [first, one, two, newest];
+    await act(async () => groupsSlice.set({ messages: ordered, history: { [GROUP.id]: ordered } }));
+    expect(revealedMessageTokens).toEqual([]);
+    expect(jumpControl()?.textContent).toBe("2 new messages");
+    await act(async () => jumpControl()?.click());
+    expect(revealedMessageTokens).toEqual([oneToken]);
+    expect(document.activeElement).toBe(threadViewport());
+    expect(jumpControl()?.textContent).toBe("1 new message");
+    await act(async () => jumpControl()?.click());
+    expect(revealedMessageTokens).toEqual([oneToken, twoToken]);
+    expect(jumpControl()).toBeNull();
+  });
+
+  it("does not silently acknowledge a queued middle arrival at the top or during reflow", async () => {
+    const first = message("1", "First");
+    const newest = message("4", "Previously newest");
+    const one = message("2", "First middle");
+    const two = message("3", "Still queued middle");
+    messageScrollTops.set(messageToken(one), 220);
+    messageScrollTops.set(messageToken(two), 340);
+    seed([first, newest]);
+    await render();
+    const ordered = [first, one, two, newest];
+    await act(async () => groupsSlice.set({ messages: ordered, history: { [GROUP.id]: ordered } }));
+    expect(jumpControl()?.textContent).toBe("1 new message");
+    await programmaticScroll(0);
+    await triggerResize();
+    expect(jumpControl()?.textContent).toBe("1 new message");
+    await act(async () => jumpControl()?.click());
+    expect(revealedMessageTokens).toEqual([messageToken(one), messageToken(two)]);
+  });
+
+  it("uses private opaque DOM tokens and targets the new duplicate body", async () => {
+    const older = message("daemon-old-1", "Identical body");
+    const newest = message("daemon-newest-3", "Previously newest");
+    const duplicate = message("daemon-new-2", "Identical body");
+    const olderToken = messageToken(older);
+    const duplicateToken = messageToken(duplicate, 1);
+    messageScrollTops.set(duplicateToken, 280);
+    seed([older, newest]);
+    await render();
+    const ordered = [older, duplicate, newest];
+    await act(async () => groupsSlice.set({ messages: ordered, history: { [GROUP.id]: ordered } }));
+    const tokens = [...host.querySelectorAll<HTMLElement>("[data-message-token]")]
+      .filter((element) => element.textContent?.includes("Identical body"))
+      .map((element) => element.dataset.messageToken);
+    expect(tokens).toEqual([duplicateToken, olderToken]);
+    for (const token of [olderToken, duplicateToken]) {
+      expect(token).toMatch(/^r[0-9a-f]{32}\.\d+$/);
+      expect(token).not.toContain(older.id);
+      expect(token).not.toContain(duplicate.id);
+      expect(token).not.toContain(DANA);
+      expect(token).not.toContain(older.body);
+    }
+    expect(revealedMessageTokens).toEqual([duplicateToken]);
+  });
+
+  it("expands a collapsed parent and reveals a reply, including from the jump action", async () => {
+    const parent = message("1", "Parent");
+    const newest = message("3", "Previously newest");
+    const reply = message("2", encodeReply(messageRef(GROUP.id, DANA, parent.body), "Collapsed reply"));
+    const token = messageToken(reply);
+    messageScrollTops.set(token, 190);
+    seed([parent, newest]);
+    await render();
+    await userScroll(160);
+    const ordered = [parent, reply, newest];
+    await act(async () => groupsSlice.set({ messages: ordered, history: { [GROUP.id]: ordered } }));
+    expect(btn("1 reply")?.getAttribute("aria-expanded")).toBe("false");
+    await act(async () => jumpControl()?.click());
+    expect(btn("Hide replies")?.getAttribute("aria-expanded")).toBe("true");
+    expect(revealedMessageTokens).toEqual([token]);
+    expect(document.activeElement).toBe(threadViewport());
+  });
+
+  it("pages a deferred reply to the exact duplicate parent occurrence beyond the first page", async () => {
+    const olderParent = { ...message("parent-old", "Repeated parent"), ts: 1 };
+    const fillers = Array.from({ length: 53 }, (_, index) => ({ ...message(`filler-${index + 2}`, `Filler ${index + 2}`), ts: index + 2 }));
+    const newerParent = { ...message("parent-new", "Repeated parent"), ts: 55 };
+    const initial = [olderParent, ...fillers, newerParent];
+    seed(initial);
+    await render();
+    expect([...host.querySelectorAll("[data-testid=group-message]")].filter((element) => element.textContent?.includes("Repeated parent"))).toHaveLength(1);
+    await userScroll(180);
+    const reply = { ...message("reply-56", encodeReply(messageRef(GROUP.id, DANA, olderParent.body), "Reply on the older occurrence")), ts: 56 };
+    const replyToken = messageToken(reply);
+    messageScrollTops.set(replyToken, 320);
+    const current = [...initial, reply];
+    await act(async () => groupsSlice.set({ messages: current, history: { [GROUP.id]: current } }));
+    await act(async () => jumpControl()?.click());
+    const duplicateParents = [...host.querySelectorAll<HTMLElement>("[data-testid=group-message]")]
+      .filter((element) => element.textContent?.includes("Repeated parent"));
+    expect(duplicateParents).toHaveLength(2);
+    expect(duplicateParents[0].textContent).not.toContain("Reply on the older occurrence");
+    expect(duplicateParents[1].textContent).toContain("Reply on the older occurrence");
+    expect(revealedMessageTokens).toEqual([replyToken]);
+    expect(jumpControl()).toBeNull();
+  });
+
+  it("resolves a downward wheel arrival only after intent settles", async () => {
+    vi.useFakeTimers();
+    try {
+      const initial = [message("1", "First")];
+      seed(initial);
+      await render();
+      const viewport = threadViewport();
+      geometry.scrollTop = 10;
+      await act(async () => viewport.dispatchEvent(new WheelEvent("wheel", { bubbles: true, deltaY: 120 })));
+      const incoming = message("2", "During wheel intent");
+      await act(async () => groupsSlice.set({ messages: [...initial, incoming], history: { [GROUP.id]: [...initial, incoming] } }));
+      expect(viewport.scrollTop).toBe(10);
+      await act(async () => vi.advanceTimersByTime(300));
+      expect(viewport.scrollTop).toBe(0);
+      expect(jumpControl()).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps a downward-wheel arrival unread when intent settles detached", async () => {
+    vi.useFakeTimers();
+    try {
+      const initial = [message("1", "First")];
+      seed(initial);
+      await render();
+      const viewport = threadViewport();
+      geometry.scrollTop = 100;
+      await act(async () => viewport.dispatchEvent(new WheelEvent("wheel", { bubbles: true, deltaY: 120 })));
+      const incoming = message("2", "Unread after intent");
+      await act(async () => groupsSlice.set({ messages: [...initial, incoming], history: { [GROUP.id]: [...initial, incoming] } }));
+      expect(jumpControl()).toBeNull();
+      await act(async () => vi.advanceTimersByTime(300));
+      expect(viewport.scrollTop).toBe(100);
+      expect(jumpControl()?.textContent).toBe("1 new message");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("preserves an arrival through pointer drag and follows when release stays pinned", async () => {
+    const initial = [message("1", "First")];
+    seed(initial);
+    await render();
+    const viewport = threadViewport();
+    await act(async () => viewport.dispatchEvent(new Event("pointerdown", { bubbles: true })));
+    const incoming = message("2", "During pointer hold");
+    await act(async () => groupsSlice.set({ messages: [...initial, incoming], history: { [GROUP.id]: [...initial, incoming] } }));
+    geometry.scrollTop = 180;
+    await act(async () => viewport.dispatchEvent(new Event("scroll", { bubbles: true })));
+    await act(async () => window.dispatchEvent(new Event("pointerup")));
+    expect(viewport.scrollTop).toBe(180);
+    expect(jumpControl()?.textContent).toBe("1 new message");
+
+    await act(async () => jumpControl()?.click());
+    await act(async () => viewport.dispatchEvent(new Event("pointerdown", { bubbles: true })));
+    const next = message("3", "No drag");
+    await act(async () => groupsSlice.set({ messages: [...initial, incoming, next], history: { [GROUP.id]: [...initial, incoming, next] } }));
+    await act(async () => window.dispatchEvent(new Event("pointerup")));
+    expect(viewport.scrollTop).toBe(0);
+    expect(jumpControl()).toBeNull();
+  });
+
+  it("preserves detached position across unrelated renders and flags only new content", async () => {
+    const initial = [message("1", "First")];
+    seed(initial);
+    await render();
+    await userScroll(200);
+    await setValue(host.querySelector("#grp-search") as HTMLInputElement, "Orchard");
+    expect(threadViewport().scrollTop).toBe(200);
+    expect(jumpControl()).toBeNull();
+    const incoming = message("2", "Unseen while reading");
+    await act(async () => groupsSlice.set({ messages: [...initial, incoming], history: { [GROUP.id]: [...initial, incoming] } }));
+    expect(threadViewport().scrollTop).toBe(200);
+    expect(jumpControl()?.textContent).toBe("1 new message");
+    const overlay = host.querySelector("[data-testid=group-new-message-overlay]") as HTMLElement;
+    expect(jumpControl()?.parentElement).toBe(overlay);
+    expect(overlay.style.height).toBe("0px");
+    expect(overlay.style.marginBottom).toBe("-14px");
+  });
+
+  it("keeps programmatic reflow pinned but leaves detached reflow in place", async () => {
+    seed([message("1", "First")]);
+    await render();
+    await programmaticScroll(200);
+    geometry.scrollHeight = 1_200;
+    await triggerResize();
+    expect(threadViewport().scrollTop).toBe(0);
+    await userScroll(200);
+    geometry.scrollHeight = 1_360;
+    await triggerResize();
+    expect(threadViewport().scrollTop).toBe(200);
+    expect(jumpControl()).toBeNull();
+  });
+
+  it("keyboard scrolling detaches toward older messages and restores at Home", async () => {
+    const initial = [message("1", "First")];
+    seed(initial);
+    await render();
+    const viewport = threadViewport();
+    geometry.scrollTop = 0;
+    viewport.focus();
+    await act(async () => viewport.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key: "PageDown" })));
+    expect(viewport.scrollTop).toBe(360);
+    const incoming = message("2", "Unread after PageDown");
+    await act(async () => groupsSlice.set({ messages: [...initial, incoming], history: { [GROUP.id]: [...initial, incoming] } }));
+    expect(jumpControl()).not.toBeNull();
+    await act(async () => viewport.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key: "Home" })));
+    expect(viewport.scrollTop).toBe(0);
+    expect(jumpControl()).toBeNull();
+  });
+
+  it("does not hijack keyboard events from nested reply controls", async () => {
+    seed([message("1", "First")]);
+    await render();
+    const replyButton = btn("Reply")!;
+    const buttonEvent = new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key: " " });
+    await act(async () => replyButton.dispatchEvent(buttonEvent));
+    expect(buttonEvent.defaultPrevented).toBe(false);
+    await act(async () => replyButton.click());
+    const input = host.querySelector("input[id^=reply-]") as HTMLInputElement;
+    const inputEvent = new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key: " " });
+    await act(async () => input.dispatchEvent(inputEvent));
+    expect(inputEvent.defaultPrevented).toBe(false);
+  });
+
+  it("prunes detached queues against the retained 500-message history", async () => {
+    const initial = message("initial-9999", "Initial");
+    seed([initial]);
+    await render();
+    await userScroll(100);
+    const firstHistory = [
+      ...Array.from({ length: 499 }, (_, index) => message(`flood-${1000 + index}`, `Flood ${1000 + index}`)),
+      initial,
+    ];
+    await act(async () => groupsSlice.set({ messages: firstHistory, history: { [GROUP.id]: firstHistory } }));
+    const retained = firstHistory.slice(250);
+    const replacements = Array.from({ length: 250 }, (_, index) => message(`flood-${1500 + index}`, `Flood ${1500 + index}`));
+    const next = [...retained, ...replacements];
+    const firstActionable = messageToken(retained[0]);
+    messageScrollTops.set(firstActionable, 180);
+    await act(async () => groupsSlice.set({ messages: next, history: { [GROUP.id]: next } }));
+    await act(async () => jumpControl()?.click());
+    expect(revealedMessageTokens).toEqual([firstActionable]);
+    expect(host.querySelectorAll("[data-message-token]")).toHaveLength(500);
+    expect(jumpControl()).not.toBeNull();
+  }, 15_000);
+
+  it("does not restore a stale anchor after retained-limit growth is a no-op", async () => {
+    const initial = Array.from({ length: 500 }, (_, index) => message(String(index + 1), `Message ${index + 1}`));
+    seed(initial);
+    await render();
+    const loadOlder = btn("Load older messages");
+    await act(async () => {
+      for (let page = 0; page < 9; page += 1) loadOlder?.click();
+    });
+    expect(host.querySelectorAll("[data-message-token]")).toHaveLength(500);
+
+    vi.useFakeTimers();
+    try {
+      const viewport = threadViewport();
+      await act(async () => viewport.dispatchEvent(new WheelEvent("wheel", { bubbles: true, deltaY: 120 })));
+      const incoming = message("501", "Newest at retained limit");
+      const retained = [...initial.slice(1), incoming];
+      await act(async () => groupsSlice.set({ messages: retained, history: { [GROUP.id]: retained } }));
+      expect(jumpControl()).toBeNull();
+
+      geometry.scrollTop = 240;
+      await act(async () => groupsSlice.set({ sending: true }));
+      expect(viewport.scrollTop).toBe(240);
+    } finally {
+      vi.useRealTimers();
+    }
+  }, 15_000);
+});
 
 describe("Groups › Chat states (StateMatrix)", () => {
   it("Empty: no groups yet, with create and join", async () => {
@@ -273,7 +926,7 @@ describe("Hermes answers only when mentioned, on your device, and says so", () =
     await setValue(host.querySelector("#grp-msg") as HTMLTextAreaElement, forged);
     await act(async () => btn("Send")!.click());
     const sent = send.mock.calls[0][1] as string;
-    expect(sent).not.toMatch(/\u0001/);
+    expect(sent).not.toContain("\u0001");
     expect(decodeHermes(sent)).toBeNull();
     expect(host.querySelector("[data-testid=group-hermes-reply]")).toBeNull();
   });

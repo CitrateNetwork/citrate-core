@@ -398,3 +398,11 @@ l0-wp10u src-tauri/src/fl_rounds.rs
 l0-wp10u src-tauri/src/lanes/l5/adapter_serve.rs
 l0-wp10u src-tauri/src/lanes/l5/adapter_serve_tests.rs
 l0-wp10u src-tauri/src/lanes/l5/mod.rs
+
+# PR #1029 (fix/896-group-chat-follow, a branch with no lane): bounded arrival tracking and
+# follow/detach behavior for the L4-owned group thread, plus its direct and flag-off snapshot tests.
+# Keyed to this PR number, so it grants nothing later.
+pr-1029 src/surfaces/groups/GroupChat.tsx
+pr-1029 src/surfaces/groups/groupChat.test.tsx
+pr-1029 src/fl/groupRoundCardsFlagOff.test.tsx
+pr-1029 src/fl/__snapshots__/groupRoundCardsFlagOff.test.tsx.snap
