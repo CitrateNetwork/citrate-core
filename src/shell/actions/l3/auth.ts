@@ -14,7 +14,9 @@
 import type { GrantStatus } from "../../../bridge/domains";
 import { BRIDGE_MODE } from "../../../bridge/mode";
 import { bridge } from "../../../bridge";
-import { clearInbox, scopeInboxToIdentity } from "../../../notify/inboxSlice";
+import { clearInbox, inboxSlice, scopeInboxToIdentity } from "../../../notify/inboxSlice";
+import { invalidateGroupActivitySession } from "../../../surfaces/groups/groupActivity";
+import { clearGroupSessionView } from "../../slices/groups";
 import { isGrantOnChain } from "../../grantReads";
 import type { AppState } from "../../state";
 import type { Store } from "../../store";
@@ -216,7 +218,12 @@ export function applyAuthStatus(
   if (!st.signedIn) return;
   // Inbox read IDs and previews belong to one authority identity. An absent identity cannot
   // inherit another account's saved state; a changed claim clears it before the new UI renders.
-  scopeInboxToIdentity(st.sub ? `sub:${st.sub}` : st.email ? `email:${st.email.trim().toLowerCase()}` : null);
+  const identityScope = st.sub ? `sub:${st.sub}` : st.email ? `email:${st.email.trim().toLowerCase()}` : null;
+  if (inboxSlice.get().identityScope !== identityScope) {
+    invalidateGroupActivitySession();
+    clearGroupSessionView();
+  }
+  scopeInboxToIdentity(identityScope);
   const patch: Partial<AppState> = {};
   // Fold the REAL identity so no prototype persona ever surfaces to a signed-in
   // user (Rule 1). The authority issues no display-name claim, so derive a
@@ -449,6 +456,8 @@ export async function authLogout(store: Store): Promise<void> {
   internals.billingAttempt++;
   if (store.state.billingChecking) store.setState({ billingChecking: false });
   await bridge.auth.logout();
+  invalidateGroupActivitySession();
+  clearGroupSessionView();
   clearInbox();
   store.setState({
     tier: "free",

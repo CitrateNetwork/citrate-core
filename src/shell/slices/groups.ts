@@ -21,7 +21,7 @@ import { createSlice } from "./createSlice";
 import { bridge } from "../../bridge";
 import { Unavailable } from "../../bridge/types";
 import type { HistoryMsg } from "../../bridge/lanes/l4";
-import { emitGroupActivity } from "../../surfaces/groups/groupActivity";
+import { emitGroupActivity, groupActivitySessionEpoch } from "../../surfaces/groups/groupActivity";
 import type { Group, GroupMember, GroupMessage, GroupRole } from "../../bridge/domains";
 
 export interface GroupsState {
@@ -270,6 +270,14 @@ const initial: GroupsState = {
 
 export const groupsSlice = createSlice<GroupsState>(initial);
 
+/** Forget account-bound group UI state on an auth identity transition. This is in-memory only:
+ * sealed history remains under its existing device custody and is loaded only by a new session. */
+export function clearGroupSessionView(): void {
+  historyEpoch += 1;
+  selfAddrCache = null;
+  groupsSlice.set(initial);
+}
+
 /** Load the group list. Honest-empty on a sim / un-provisioned bridge. */
 export async function refreshGroups(): Promise<void> {
   try {
@@ -298,6 +306,7 @@ export async function createGroup(kind: Group["kind"], name: string): Promise<vo
 
 /** Select a group and load its roster + messages. Shows retained history immediately, then drains. */
 export async function selectGroup(groupId: string): Promise<void> {
+  const activityEpoch = groupActivitySessionEpoch();
   // Show any retained history for this group at once — never flash an empty room while the drain runs.
   const retained = groupsSlice.get().history[groupId] ?? [];
   groupsSlice.set({ selectedId: groupId, roster: [], messages: retained, error: null });
@@ -308,7 +317,7 @@ export async function selectGroup(groupId: string): Promise<void> {
       loadSealedHistory(groupId),
     ]);
     // Ignore a stale load if the user moved on before it resolved.
-    if (groupsSlice.get().selectedId === groupId) {
+    if (activityEpoch === groupActivitySessionEpoch() && groupsSlice.get().selectedId === groupId) {
       groupsSlice.set({ roster });
       mergeIntoHistory(groupId, drained);
     }
@@ -348,12 +357,14 @@ let echoSeq = 0;
  * reply or a Hermes answer with its own marker line, after stripping the member's text).
  */
 export async function sendMessageTo(groupId: string, body: string, opts: { structured?: boolean } = {}): Promise<void> {
+  const activityEpoch = groupActivitySessionEpoch();
   const text = (opts.structured ? body : plainText(body)).trim();
   if (!groupId || !text) return;
   groupsSlice.set({ sending: true, error: null });
   // Optimistic echo: the relay delivers a message only to OTHER members, never back to the sender,
   // so the sender's own message must be shown locally or it appears to vanish.
   const me = await selfAddress();
+  if (activityEpoch !== groupActivitySessionEpoch()) return;
   const ts = Date.now();
   const optimistic: GroupMessage = {
     // ts and a per-run count keep two messages distinct (otherwise dedup would collapse them to one),
@@ -382,8 +393,10 @@ export async function mySendAddress(): Promise<string> {
 
 /** Drain new messages for a group and fold them into retained history. No-op if selection moved on. */
 export async function reloadMessages(groupId: string): Promise<void> {
+  const activityEpoch = groupActivitySessionEpoch();
   try {
     const drained = await bridge.groups.messages(groupId);
+    if (activityEpoch !== groupActivitySessionEpoch()) return;
     mergeIntoHistory(groupId, drained);
   } catch (e) {
     if (groupsSlice.get().selectedId === groupId) groupsSlice.set({ error: message(e) });
