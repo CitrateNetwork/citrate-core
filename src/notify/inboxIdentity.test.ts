@@ -79,6 +79,12 @@ describe("Inbox identity isolation", () => {
     expect(groupsSlice.get().history[groupId]).toBeUndefined();
   });
 
+  it("does not persist an email when the authority omits a subject", () => {
+    applyAuthStatus(store, { ...claim("A"), sub: null, email: "private@example.test" });
+    expect(inboxSlice.get().identityScope).toBeNull();
+    expect(localStorage.getItem("citrate-core.v60.l3.inbox")).not.toContain("private@example.test");
+  });
+
   it("keeps B's read IDs only when the saved scope matches B on restart", async () => {
     applyAuthStatus(store, claim("B"));
     pushItems("mentions", [item]);

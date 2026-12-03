@@ -218,7 +218,9 @@ export function applyAuthStatus(
   if (!st.signedIn) return;
   // Inbox read IDs and previews belong to one authority identity. An absent identity cannot
   // inherit another account's saved state; a changed claim clears it before the new UI renders.
-  const identityScope = st.sub ? `sub:${st.sub}` : st.email ? `email:${st.email.trim().toLowerCase()}` : null;
+  // The authority subject is opaque. Without it, discard Inbox read state instead of
+  // persisting an email address or attributing one account's rows to another.
+  const identityScope = st.sub ? `sub:${st.sub}` : null;
   if (inboxSlice.get().identityScope !== identityScope) {
     invalidateGroupActivitySession();
     clearGroupSessionView();
