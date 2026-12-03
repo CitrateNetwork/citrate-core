@@ -3,6 +3,7 @@
 // filters own/restored/control messages and deduplicates by group/message ref. This source only
 // writes the in-app Inbox; it never posts an OS notification or a second toast.
 import { onGroupActivity } from "../../surfaces/groups/groupActivity";
+import { inboxSlice } from "../inboxSlice";
 import type { InboxItem, InboxSource } from "../types";
 
 const plain = (value: string, max: number): string => {
@@ -14,6 +15,8 @@ export const mentionsSource: InboxSource = {
   id: "mentions",
   start(push) {
     return onGroupActivity((activity) => {
+      // A late daemon event after sign-out must not repopulate a signed-out Inbox.
+      if (inboxSlice.get().identityScope === null) return;
       if (activity.kind !== "mention" && activity.kind !== "reply-to-me") return;
       const item: InboxItem = {
         id: `mentions:${activity.groupId}:${activity.ref}`,

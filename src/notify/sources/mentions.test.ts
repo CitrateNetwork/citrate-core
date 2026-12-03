@@ -14,6 +14,7 @@ beforeEach(() => {
   localStorage.clear();
   inboxSlice.set({ items: [], readIds: [] });
   resetGroupActivity();
+  inboxSlice.set({ identityScope: "sub:member-a" });
   setGroupActivityIdentity({ me, names: ["Larry"] });
   stop = mentionsSource.start((items) => pushItems("mentions", items));
 });
@@ -30,6 +31,12 @@ describe("daemon-backed group activity Inbox source", () => {
     emitGroupActivity(groupId, [msg("2", other, body, 123)], [], me);
     expect(inboxItems()).toHaveLength(1);
     expect(inboxItems()[0].read).toBe(true);
+  });
+
+  it("drops a late daemon event after account sign-out", () => {
+    inboxSlice.set({ items: [], readIds: [], identityScope: null });
+    emitGroupActivity(groupId, [msg("late", other, "@Larry secret", 21)], [], me);
+    expect(inboxItems()).toEqual([]);
   });
 
   it("records a structured reply to me without a toast side effect", () => {

@@ -14,6 +14,7 @@
 import type { GrantStatus } from "../../../bridge/domains";
 import { BRIDGE_MODE } from "../../../bridge/mode";
 import { bridge } from "../../../bridge";
+import { clearInbox, scopeInboxToIdentity } from "../../../notify/inboxSlice";
 import { isGrantOnChain } from "../../grantReads";
 import type { AppState } from "../../state";
 import type { Store } from "../../store";
@@ -213,6 +214,9 @@ export function applyAuthStatus(
   },
 ): void {
   if (!st.signedIn) return;
+  // Inbox read IDs and previews belong to one authority identity. An absent identity cannot
+  // inherit another account's saved state; a changed claim clears it before the new UI renders.
+  scopeInboxToIdentity(st.sub ? `sub:${st.sub}` : st.email ? `email:${st.email.trim().toLowerCase()}` : null);
   const patch: Partial<AppState> = {};
   // Fold the REAL identity so no prototype persona ever surfaces to a signed-in
   // user (Rule 1). The authority issues no display-name claim, so derive a
@@ -445,6 +449,7 @@ export async function authLogout(store: Store): Promise<void> {
   internals.billingAttempt++;
   if (store.state.billingChecking) store.setState({ billingChecking: false });
   await bridge.auth.logout();
+  clearInbox();
   store.setState({
     tier: "free",
     // Coherent free/no-membership state — matches the expired-claim path

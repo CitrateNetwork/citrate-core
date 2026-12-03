@@ -1,0 +1,55 @@
+// L3-WP15: Inbox previews and read IDs cannot cross authenticated accounts.
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { bridge } from "../bridge";
+import { applyAuthStatus } from "../shell/actions/l3/auth";
+import { store } from "../shell/store";
+import { inboxItems, inboxSlice, markRead, pushItems } from "./inboxSlice";
+import type { InboxItem } from "./types";
+
+const item: InboxItem = {
+  id: "mentions:g:r", kind: "mention", title: "Mentioned you in a group", detail: "private text",
+  at: 100, route: "groups/chat", sourceId: "mentions", sticky: false, read: false,
+};
+const claim = (sub: string) => ({ signedIn: true, sub, email: `${sub}@example.test`, tier: null, org: null, role: null, kycStatus: null });
+
+beforeEach(() => {
+  vi.restoreAllMocks();
+  localStorage.clear();
+  inboxSlice.set({ items: [], readIds: [], identityScope: null });
+  store.setState({ signedIn: false, authSub: null, authEmail: null });
+});
+
+describe("Inbox identity isolation", () => {
+  it("clears previews and read IDs after successful logout", async () => {
+    applyAuthStatus(store, claim("A"));
+    pushItems("mentions", [item]);
+    markRead(item.id);
+    vi.spyOn(bridge.auth, "logout").mockResolvedValue(undefined);
+    await store.authLogout();
+    expect(inboxItems()).toEqual([]);
+    expect(inboxSlice.get().readIds).toEqual([]);
+    expect(inboxSlice.get().identityScope).toBeNull();
+  });
+
+  it("clears A's previews and read IDs on direct A to B claim transition", () => {
+    applyAuthStatus(store, claim("A"));
+    pushItems("mentions", [item]);
+    markRead(item.id);
+    applyAuthStatus(store, claim("B"));
+    expect(inboxItems()).toEqual([]);
+    expect(inboxSlice.get().readIds).toEqual([]);
+    expect(inboxSlice.get().identityScope).toBe("sub:B");
+  });
+
+  it("keeps B's read IDs only when the saved scope matches B on restart", async () => {
+    applyAuthStatus(store, claim("B"));
+    pushItems("mentions", [item]);
+    markRead(item.id);
+    expect(JSON.parse(localStorage.getItem("citrate-core.v60.l3.inbox") ?? "null")).toMatchObject({ identityScope: "sub:B", readIds: [item.id] });
+    applyAuthStatus(store, claim("B"));
+    expect(inboxSlice.get().readIds).toEqual([item.id]);
+    inboxSlice.set({ identityScope: "sub:A", readIds: [item.id] });
+    applyAuthStatus(store, claim("B"));
+    expect(inboxSlice.get().readIds).toEqual([]);
+  });
+});
