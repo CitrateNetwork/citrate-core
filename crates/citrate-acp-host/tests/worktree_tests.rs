@@ -4,7 +4,7 @@
 //! never runs a command the repository configures (hooks, filter drivers) while it manages them.
 
 use citrate_acp_host::worktree::{
-    new_worktree_id, valid_worktree_id, Closed, WorkDir, WorktreeManager,
+    new_worktree_id, porcelain_entries, valid_worktree_id, Closed, Found, WorkDir, WorktreeManager,
 };
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -656,4 +656,146 @@ fn a_fifo_or_device_at_info_attributes_is_refused_without_blocking() {
     assert!(st.success());
     let made = WorktreeManager::open(&r).and_then(|m| m.create("codex", "cccc0002"));
     assert!(made.is_err(), "{made:?}");
+}
+
+// Issue #1018: after a restart Core rebuilds its worktree list from `git worktree list` in the
+// workspace, filtered to `<workspace>/.citrate/worktrees/<id>` on `agent/<runtime>/<id>`.
+
+fn orphan_reason<'a>(found: &'a [Found], path: &Path) -> Option<&'a str> {
+    found.iter().find_map(|f| match f {
+        Found::Orphaned {
+            path: p, reason, ..
+        } if p == path => Some(reason.as_str()),
+        _ => None,
+    })
+}
+
+#[test]
+fn recover_lists_cores_worktrees_after_a_restart() {
+    let t = Tmp::new("recover");
+    let r = repo(&t);
+    let m = WorktreeManager::open(&r).expect("manager");
+    let a = worktree(m.create("codex", "aaaa").expect("a"));
+    let b = worktree(m.create("claude", "bbbb").expect("b"));
+    let detached = worktree(m.create("codex", "cccc").expect("c"));
+    git(&detached.path, &["checkout", "-q", "--detach"]);
+    let gone = worktree(m.create("codex", "dddd").expect("d"));
+    std::fs::remove_dir_all(&gone.path).expect("rm d");
+    let root = r.join(".citrate").join("worktrees");
+    // The member's own worktrees: one outside Core's folder (never listed), one inside it on a
+    // branch of their own, and one on another session's agent branch name.
+    let mine = t.0.join("mine");
+    git(
+        &r,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "mine",
+            mine.to_str().unwrap(),
+        ],
+    );
+    let feature = root.join("eeee");
+    git(
+        &r,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "feature",
+            feature.to_str().unwrap(),
+        ],
+    );
+    let misnamed = root.join("ffff");
+    git(
+        &r,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "agent/codex/gggg",
+            misnamed.to_str().unwrap(),
+        ],
+    );
+    // A folder git does not know.
+    let junk = root.join("junk");
+    std::fs::create_dir_all(&junk).expect("junk");
+    drop(m);
+
+    // The restart: a new manager, nothing in memory.
+    let m2 = WorktreeManager::open(&r).expect("reopen");
+    let found = m2.recover().expect("recover");
+    let mut recoverable: Vec<_> = found
+        .iter()
+        .filter_map(|f| match f {
+            Found::Recoverable(w) => Some(w.clone()),
+            _ => None,
+        })
+        .collect();
+    recoverable.sort_by(|x, y| x.path.cmp(&y.path));
+    assert_eq!(recoverable.len(), 2, "{found:?}");
+    for (got, made) in recoverable.iter().zip([&a, &b]) {
+        assert_eq!(got.path, made.path);
+        assert_eq!(got.branch, made.branch);
+        assert_eq!(got.repo_root, r);
+        assert_eq!(got.base_rev, made.base_rev, "its HEAD (no commit since)");
+    }
+    assert!(orphan_reason(&found, &detached.path).is_some_and(|r| r.contains("detached")));
+    assert!(orphan_reason(&found, &feature).is_some_and(|r| r.contains("feature")));
+    assert!(orphan_reason(&found, &misnamed).is_some_and(|r| r.contains("agent/codex/gggg")));
+    assert!(orphan_reason(&found, &junk).is_some_and(|r| r.contains("not a worktree")));
+    assert_eq!(found.len(), 6, "a, b and four orphans: {found:?}");
+    let mentions = |p: &Path| {
+        found.iter().any(|f| match f {
+            Found::Recoverable(w) => w.path == p,
+            Found::Orphaned { path, .. } => path == p,
+        })
+    };
+    assert!(!mentions(&mine), "the member's own worktree is not Core's");
+    assert!(!mentions(&gone.path), "the stale entry was pruned at open");
+    assert!(!git(&r, &["worktree", "list", "--porcelain"]).contains("dddd"));
+    // A recovered worktree closes like one made in this run.
+    assert_eq!(m2.close(&recoverable[0]), Ok(Closed::Removed));
+    assert!(!recoverable[0].path.exists());
+    // Recovery changes nothing else: the orphans are left as they are.
+    assert!(detached.path.is_dir() && feature.is_dir() && misnamed.is_dir() && junk.is_dir());
+}
+
+#[test]
+fn recover_in_a_plain_folder_or_without_core_worktrees_finds_nothing() {
+    let t = Tmp::new("recover-none");
+    let plain = t.0.join("plain");
+    std::fs::create_dir_all(&plain).expect("plain");
+    let m = WorktreeManager::open(&plain).expect("manager");
+    assert_eq!(m.recover().expect("recover"), vec![]);
+    let r = repo(&t);
+    let m = WorktreeManager::open(&r).expect("manager");
+    assert_eq!(m.recover().expect("recover"), vec![]);
+}
+
+/// git before 2.36 (Ubuntu 22.04 ships 2.34.1) has no `git worktree list -z`: recovery reads the
+/// newline form instead, and both forms give the same entries.
+#[test]
+fn porcelain_entries_read_the_z_form_and_the_newline_form_alike() {
+    let z = "worktree /ws\0HEAD 1111\0branch refs/heads/main\0\0worktree /ws/.citrate/worktrees/abcd\0HEAD 2222\0branch refs/heads/agent/codex/abcd\0\0worktree /ws/.citrate/worktrees/ef01\0HEAD 3333\0detached\0\0";
+    let nl = "worktree /ws\nHEAD 1111\nbranch refs/heads/main\n\nworktree /ws/.citrate/worktrees/abcd\nHEAD 2222\nbranch refs/heads/agent/codex/abcd\n\nworktree /ws/.citrate/worktrees/ef01\nHEAD 3333\ndetached\n\n";
+    let want = vec![
+        vec!["worktree /ws", "HEAD 1111", "branch refs/heads/main"],
+        vec![
+            "worktree /ws/.citrate/worktrees/abcd",
+            "HEAD 2222",
+            "branch refs/heads/agent/codex/abcd",
+        ],
+        vec![
+            "worktree /ws/.citrate/worktrees/ef01",
+            "HEAD 3333",
+            "detached",
+        ],
+    ];
+    assert_eq!(porcelain_entries(z), want);
+    assert_eq!(porcelain_entries(nl), want);
+    assert_eq!(porcelain_entries(""), Vec::<Vec<&str>>::new());
 }

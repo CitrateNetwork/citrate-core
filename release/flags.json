@@ -32,11 +32,32 @@
       "signoff": "none"
     },
     {
+      "id": "MCP_REMOTE_AUTH",
+      "lane": "L6",
+      "where": "src-tauri/src/mcp_auth/mod.rs",
+      "default": false,
+      "signoff": "none"
+    },
+    {
       "id": "PQC_CLAIMS_ALLOWED",
       "lane": "L9",
       "where": "release/flags.json",
       "default": false,
       "signoff": "required"
+    },
+    {
+      "id": "MODELS_LOCAL_VISION",
+      "lane": "L5",
+      "where": "release/flags.json",
+      "default": false,
+      "signoff": "none"
+    },
+    {
+      "id": "NET_CONNECT_CHOICE",
+      "lane": "L7",
+      "where": "release/flags.json",
+      "default": true,
+      "signoff": "none"
     }
   ]
 }

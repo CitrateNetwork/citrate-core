@@ -25,6 +25,7 @@
 // No dependencies beyond Node's standard library.
 // =====================================================================
 import { createHash } from "node:crypto";
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -246,6 +247,39 @@ export function loadBudgets(file) {
 }
 
 /**
+ * L0-WP19: rows of `head` whose budget is looser than in `base`, each refused unless it carries the
+ * evidence a reviewed raise needs: measuredBytes (an integer within the new budget), measured (where
+ * and when; a new measurement, not the base row's) and raisedBecause (why). Looser means a higher maxBytes, a gated row set to null, or a
+ * gated row removed. A lowered row, a newly gated one (null to bytes) and a new row are not raises.
+ * Returns the problems, [] when none.
+ */
+export function checkRaises(base, head) {
+  const out = [];
+  const text = (v) => typeof v === "string" && v.trim() !== "";
+  for (const section of ["artifacts", "components"]) {
+    for (const [id, was] of Object.entries(base?.[section] ?? {})) {
+      if (!Number.isSafeInteger(was?.maxBytes)) continue;
+      const row = head?.[section]?.[id];
+      const at = `${section}["${id}"]`;
+      if (!row) {
+        out.push(`${at} removed (was gated at ${was.maxBytes}): a gated row stays, lowered or raised with evidence`);
+        continue;
+      }
+      const now = row.maxBytes;
+      if (Number.isSafeInteger(now) && now <= was.maxBytes) continue;
+      const need = [];
+      if (!Number.isSafeInteger(row.measuredBytes)) need.push("measuredBytes");
+      if (!text(row.measured)) need.push("measured");
+      if (!text(row.raisedBecause)) need.push("raisedBecause");
+      if (need.length) out.push(`${at} raised ${was.maxBytes} -> ${now} without ${need.join(", ")} (a raise is a reviewed change: record the measured bytes, where they were measured, and why)`);
+      else if (Number.isSafeInteger(now) && row.measuredBytes > now) out.push(`${at}: measuredBytes ${row.measuredBytes} is over the new maxBytes ${now}`);
+      else if (row.measuredBytes === was.measuredBytes && row.measured === was.measured) out.push(`${at} raised ${was.maxBytes} -> ${now} on the old measurement (${row.measured}): re-measure for the raise`);
+    }
+  }
+  return out;
+}
+
+/**
  * Compare a measurement with budgets. Row status: ok | over | tracked (budget null) | unbudgeted.
  * `notBuilt` lists budgeted ids for this target that the build did not produce (informational).
  */
@@ -330,7 +364,8 @@ export function renderMarkdown(res) {
 
 const USAGE =
   "usage: node scripts/size-budget.mjs [--bundle-dir target/release/bundle] [--budgets release/budgets.json] " +
-  "[--arch aarch64|x86_64] [--strict] [--markdown <file>] [--json <file>]";
+  "[--arch aarch64|x86_64] [--strict] [--markdown <file>] [--json <file>]\n" +
+  "       node scripts/size-budget.mjs --check-raises <base rev> [--budgets release/budgets.json]";
 
 export function parseArgs(argv, root) {
   const out = {
@@ -352,8 +387,31 @@ export function parseArgs(argv, root) {
   return out;
 }
 
+/** --check-raises <rev>: the working tree's budgets vs release/budgets.json at <rev> (git show). */
+function mainRaises(root, argv) {
+  const rev = argv[1];
+  const bi = argv.indexOf("--budgets");
+  const file = path.resolve(bi > 0 ? (argv[bi + 1] ?? "") : path.join(root, "release", "budgets.json"));
+  let problems;
+  try {
+    if (!rev || rev.startsWith("--")) throw new Error(`--check-raises needs a base rev\n${USAGE}`);
+    const head = loadBudgets(file);
+    const rel = path.relative(root, file).split(path.sep).join("/");
+    const r = spawnSync("git", ["-C", root, "show", `${rev}:${rel}`], { encoding: "utf8", maxBuffer: 16 << 20 });
+    if (r.status !== 0) throw new Error(`budgets: cannot read ${rel} at ${rev}: ${(r.stderr || "").trim()}`);
+    problems = checkRaises(validateBudgets(JSON.parse(r.stdout)), head);
+  } catch (e) {
+    console.error(e instanceof Error ? e.message : String(e));
+    process.exit(2);
+  }
+  for (const p of problems) console.error(`size-budget: ${p}`);
+  if (!problems.length) console.log(`size-budget: no budget raised without evidence (vs ${rev})`);
+  process.exit(problems.length ? 1 : 0);
+}
+
 function main() {
   const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+  if (process.argv[2] === "--check-raises") return mainRaises(root, process.argv.slice(2));
   let args;
   let res;
   try {

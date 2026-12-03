@@ -9,9 +9,19 @@
 // `names` is a SESSION id->name map filled on create: the frozen `Group` DTO carries no name (the
 // daemon has one; surfacing it across reloads needs an S0 `name` field), so names created this
 // session are shown, and older groups fall back to a short id. Owned entirely by lane s3.
+//
+// 0.6.0 L4-WP03b (D16): retained history is sealed on this device by the L4 store (WP03a,
+// `bridge.conversations.history*`: ML-KEM-768 + AES-256-GCM files, key in the OS keyring), never
+// kept in localStorage. A group's history is loaded once per session; what is drained or echoed is
+// appended. The 0.5.x plain localStorage history is moved once and removed only after an import
+// that accounts for every entry. Where there is no sealed store (the browser preview, the flag
+// off, an unreachable keyring) history is kept for the session only and `historyNote` says why.
 // =====================================================================
 import { createSlice } from "./createSlice";
 import { bridge } from "../../bridge";
+import { Unavailable } from "../../bridge/types";
+import type { HistoryMsg } from "../../bridge/lanes/l4";
+import { emitGroupActivity } from "../../surfaces/groups/groupActivity";
 import type { Group, GroupMember, GroupMessage, GroupRole } from "../../bridge/domains";
 
 export interface GroupsState {
@@ -38,31 +48,48 @@ export interface GroupsState {
   busyMember: string | null;
   /** The last user-facing error, or null when clear. */
   error: string | null;
+  /** L4-WP03b: why history is not being kept in the sealed store, or null when it is. */
+  historyNote: string | null;
+  /** L4-WP03b: groups whose sealed history was read this session. */
+  historyLoaded: Record<string, boolean>;
+  /** L4-WP03b: the one-time move of the 0.5.x localStorage history. */
+  legacyImport: "unchecked" | "checking" | "done";
 }
 
 // Retained chat history lives on the member's own device (server-blind): the daemon DRAINS its mailbox
-// on Poll, so if we do not keep what we drain, a re-select or restart shows an empty room. We cap per
-// group to bound growth and persist across restarts.
+// on Poll, so if we do not keep what we drain, a re-select or restart shows an empty room. Memory
+// keeps the newest 500 per group; the sealed store keeps up to 5,000 (groups_history.rs).
+/** The 0.5.x plain history, read only to move it into the sealed store and then removed. */
 const HISTORY_KEY = "citrate.groups.history.v1";
 const HISTORY_CAP = 500;
 
-function loadHistory(): Record<string, GroupMessage[]> {
-  try {
-    const raw = typeof localStorage !== "undefined" ? localStorage.getItem(HISTORY_KEY) : null;
-    const parsed = raw ? JSON.parse(raw) : {};
-    return parsed && typeof parsed === "object" ? (parsed as Record<string, GroupMessage[]>) : {};
-  } catch {
-    return {};
-  }
+const message = (e: unknown): string =>
+  e instanceof Error ? e.message : typeof e === "string" ? e : String(e);
+
+/** Why the sealed store did not take or give history, for the panel. */
+function historyNoteFor(e: unknown): string {
+  if (e instanceof Unavailable) return "This build has no sealed store, so group history is kept for this session only.";
+  return `Group history is kept for this session only: ${message(e)}.`;
 }
 
-function saveHistory(history: Record<string, GroupMessage[]>): void {
-  try {
-    if (typeof localStorage !== "undefined") localStorage.setItem(HISTORY_KEY, JSON.stringify(history));
-  } catch {
-    /* quota / unavailable — retention degrades to in-session only, never throws at the caller */
-  }
-}
+const toHistoryMsg = (m: GroupMessage): HistoryMsg => ({
+  id: msgKey(m),
+  sender: m.sender,
+  body: m.body,
+  ts: m.ts,
+  sentAt: m.sentAt ?? null,
+  receivedAt: receiptKey(m),
+});
+
+const fromHistoryMsg = (groupId: string, h: HistoryMsg): GroupMessage => ({
+  id: h.id,
+  groupId,
+  sender: h.sender,
+  body: h.body,
+  ts: h.ts,
+  ...(typeof h.sentAt === "number" ? { sentAt: h.sentAt } : {}),
+  receivedAt: h.receivedAt,
+});
 
 /** When this device received `m` (its own echoed send: when it sent it). History from before send
  *  times has only `ts`, which was the receipt time. */
@@ -76,7 +103,7 @@ const msgKey = (m: GroupMessage): string => m.id || `${m.sender}|${m.ts}|${m.bod
  * Merge freshly-drained (or optimistic self) messages into a group's retained history, dedup by key,
  * keep oldest-first order, cap length, persist, and reflect into `messages` if that group is selected.
  */
-function mergeIntoHistory(groupId: string, incoming: GroupMessage[]): void {
+function mergeIntoHistory(groupId: string, incoming: GroupMessage[], opts: { seal?: boolean } = {}): void {
   if (!incoming.length) return;
   const s = groupsSlice.get();
   const prior = s.history[groupId] ?? [];
@@ -98,10 +125,118 @@ function mergeIntoHistory(groupId: string, incoming: GroupMessage[]): void {
       : null;
   const merged = (kept ? all.filter((m) => kept.has(m)) : all).sort((a, b) => (a.ts || 0) - (b.ts || 0));
   const history = { ...s.history, [groupId]: merged };
-  saveHistory(history);
   const patch: Partial<GroupsState> = { history };
   if (s.selectedId === groupId) patch.messages = merged;
   groupsSlice.set(patch);
+  // Seal what is new to this device (drained or echoed); history read from the store is not
+  // written back. A refusal is shown, and nothing falls back to localStorage.
+  if (opts.seal !== false) {
+    const write = bridge.conversations.historyAppend(groupId, fresh.map(toHistoryMsg)).catch((e) => {
+      groupsSlice.set({ historyNote: historyNoteFor(e) });
+    });
+    appending.add(write);
+    void write.finally(() => appending.delete(write));
+    // L4-WP20: a live message that mentions or answers me is activity (history read back is not).
+    // After the seal is on its way, and contained: activity can never cost a drained message.
+    try {
+      emitGroupActivity(groupId, fresh, prior, selfAddrCache ?? "");
+    } catch {
+      /* activity is best effort; the history above is what must not be lost */
+    }
+  }
+}
+
+/** Appends still on their way to the store (an erase waits for them, so none lands after it). */
+const appending = new Set<Promise<void>>();
+/** Bumped by an erase: a load that started before it never puts erased messages back. */
+let historyEpoch = 0;
+
+/** The legacy value's entry count, as the store counts it (each array row is one entry). */
+function legacyEntries(raw: string): { count: number; parsed: Record<string, unknown> } | null {
+  try {
+    const v: unknown = JSON.parse(raw);
+    if (!v || typeof v !== "object" || Array.isArray(v)) return null;
+    const parsed = v as Record<string, unknown>;
+    const count = Object.values(parsed).reduce<number>((n, rows) => n + (Array.isArray(rows) ? rows.length : 0), 0);
+    return { count, parsed };
+  } catch {
+    return null;
+  }
+}
+
+let legacyRun: Promise<void> = Promise.resolve();
+
+/** Move the 0.5.x localStorage history into the sealed store, once per session. The key is removed
+ *  only when the import accounts for every entry; otherwise it stays, its messages are shown for
+ *  this session (read, never written back), and the note says why. */
+function importLegacyOnce(): Promise<void> {
+  if (groupsSlice.get().legacyImport !== "unchecked") return legacyRun;
+  groupsSlice.set({ legacyImport: "checking" });
+  const epoch = historyEpoch;
+  legacyRun = (async () => {
+    let raw: string | null = null;
+    try {
+      raw = typeof localStorage !== "undefined" ? localStorage.getItem(HISTORY_KEY) : null;
+    } catch {
+      raw = null;
+    }
+    if (!raw) return;
+    const legacy = legacyEntries(raw);
+    try {
+      const r = await bridge.conversations.historyImportLegacy(raw);
+      const accounted = r.messages + r.dropped + r.rejected;
+      if (legacy && accounted === legacy.count) {
+        localStorage.removeItem(HISTORY_KEY);
+        return;
+      }
+      groupsSlice.set({ historyNote: `The earlier group history was not fully moved into the sealed store (${r.messages} of ${legacy?.count ?? "?"} earlier messages), so the old copy is kept on this device.` });
+    } catch (e) {
+      groupsSlice.set({ historyNote: `The earlier group history could not be moved into the sealed store (${message(e)}), so the old copy is kept on this device.` });
+    }
+    if (!legacy || epoch !== historyEpoch) return;
+    for (const [gid, rows] of Object.entries(legacy.parsed)) {
+      if (!Array.isArray(rows)) continue;
+      const ok = rows.filter((m): m is GroupMessage => !!m && typeof m === "object" && typeof (m as GroupMessage).body === "string" && typeof (m as GroupMessage).sender === "string" && typeof (m as GroupMessage).ts === "number");
+      mergeIntoHistory(gid, ok.map((m) => ({ ...m, groupId: gid })), { seal: false });
+    }
+  })().finally(() => groupsSlice.set({ legacyImport: "done" }));
+  return legacyRun;
+}
+
+/** Read a group's sealed history once per session into memory (the newest 500). */
+async function loadSealedHistory(groupId: string): Promise<void> {
+  await importLegacyOnce();
+  if (groupsSlice.get().historyLoaded[groupId]) return;
+  groupsSlice.set((s) => ({ historyLoaded: { ...s.historyLoaded, [groupId]: true } }));
+  const epoch = historyEpoch;
+  try {
+    const page = await bridge.conversations.historyLoad(groupId, null, HISTORY_CAP);
+    if (epoch !== historyEpoch) return;
+    mergeIntoHistory(groupId, page.messages.map((h) => fromHistoryMsg(groupId, h)), { seal: false });
+  } catch (e) {
+    if (epoch !== historyEpoch) return;
+    // Not loaded: the next select tries again (a keyring that was briefly unreachable).
+    groupsSlice.set((s) => {
+      const historyLoaded = { ...s.historyLoaded };
+      delete historyLoaded[groupId];
+      return { historyLoaded, historyNote: historyNoteFor(e) };
+    });
+  }
+}
+
+/** Sign-out (L3 E4.3): erase every group's sealed history and the key, the 0.5.x plain copy if
+ *  one was kept, and memory. Appends already on their way land first, so none outlives the erase. */
+export async function eraseAllGroupHistory(): Promise<void> {
+  historyEpoch += 1;
+  try {
+    if (typeof localStorage !== "undefined") localStorage.removeItem(HISTORY_KEY);
+  } catch {
+    /* storage unavailable: nothing was kept there */
+  }
+  groupsSlice.set({ history: {}, messages: [], historyLoaded: {}, historyNote: null, legacyImport: "done" });
+  // A legacy import or an append already on its way lands first, so no file outlives the erase.
+  await Promise.allSettled([legacyRun, ...appending]);
+  await bridge.conversations.historyErase(null);
 }
 
 // The member's own comms address, cached — used to attribute an optimistic echo of a sent message so
@@ -122,24 +257,27 @@ const initial: GroupsState = {
   selectedId: null,
   roster: [],
   messages: [],
-  history: loadHistory(),
+  history: {},
   names: {},
   creating: false,
   sending: false,
   busyMember: null,
   error: null,
+  historyNote: null,
+  historyLoaded: {},
+  legacyImport: "unchecked",
 };
 
 export const groupsSlice = createSlice<GroupsState>(initial);
-
-const message = (e: unknown): string =>
-  e instanceof Error ? e.message : typeof e === "string" ? e : String(e);
 
 /** Load the group list. Honest-empty on a sim / un-provisioned bridge. */
 export async function refreshGroups(): Promise<void> {
   try {
     const groups = await bridge.groups.list();
     groupsSlice.set({ groups, error: null });
+    // Every group's sealed history, once per session, so the list and Alerts read it (as the
+    // 0.5.x localStorage history did at start-up). Each load reports its own failure.
+    void Promise.all(groups.map((g) => loadSealedHistory(g.id)));
   } catch (e) {
     groupsSlice.set({ error: message(e) });
   }
@@ -167,6 +305,7 @@ export async function selectGroup(groupId: string): Promise<void> {
     const [roster, drained] = await Promise.all([
       bridge.groups.roster(groupId),
       bridge.groups.messages(groupId),
+      loadSealedHistory(groupId),
     ]);
     // Ignore a stale load if the user moved on before it resolved.
     if (groupsSlice.get().selectedId === groupId) {
@@ -196,6 +335,9 @@ export function plainText(body: string): string {
   return body.replace(CONTROL_CHARS, "");
 }
 
+/** Optimistic echoes sent in this app run (see `sendMessageTo`). */
+let echoSeq = 0;
+
 /**
  * Send `body` to `groupId` (not necessarily the selected group): echo it locally at once, relay it,
  * then drain. Rejects when the relay refused it (the reason is also in `error`), so a caller that
@@ -214,8 +356,9 @@ export async function sendMessageTo(groupId: string, body: string, opts: { struc
   const me = await selfAddress();
   const ts = Date.now();
   const optimistic: GroupMessage = {
-    // ts in the id keeps two identical messages distinct (otherwise dedup would collapse them to one).
-    id: `local-${me}-${ts}`,
+    // ts and a per-run count keep two messages distinct (otherwise dedup would collapse them to one),
+    // even two sent in the same millisecond (L4-WP10: a pin replace is an unpin, then a pin).
+    id: `local-${me}-${ts}-${++echoSeq}`,
     groupId,
     sender: me,
     body: text,

@@ -33,7 +33,7 @@
         "char_send_card_before_post",
         "char_role_grant_request_shape"
       ],
-      "pins": "group chat: thread oldest first with the composer below it, replies folded oldest first, verified handle else short address, a 4 s drain poll, history as plain JSON under citrate.groups.history.v1 capped at 500, ts is receipt time, control and U+0001 bodies never shown or given to Hermes, the Hermes disclosure line and send card before any post, the role-grant request shape",
+      "pins": "group chat: thread newest first with the composer above it (L4-WP02), replies folded oldest first, verified handle else short address, a 4 s drain poll, history sealed on this device and never in localStorage, a 500-message memory window (L4-WP03b), ts is receipt time, control and U+0001 bodies never shown or given to Hermes, the Hermes disclosure line and send card before any post, the role-grant request shape",
       "keepsGreen": [
         "src/surfaces/groups/groupChat.test.tsx",
         "src/surfaces/groups/groupChatModel.test.ts",
@@ -48,6 +48,28 @@
         "L4-WP10",
         "L4-WP11",
         "L4-WP20"
+      ],
+      "replaced": [
+        {
+          "test": "char_thread_renders_oldest_first",
+          "wp": "L4-WP02",
+          "why": "AR-E5.1: the thread shows newest first; the assertion is replaced by a stricter one (exact newest-first order on screen, retained history still oldest first by receipt time); the name is kept as the test id"
+        },
+        {
+          "test": "char_composer_below_thread",
+          "wp": "L4-WP02",
+          "why": "AR-E5.1: the composer is above the thread; the assertion is replaced by a stricter one (composer before the thread in both directions, still a sibling outside it); the name is kept as the test id"
+        },
+        {
+          "test": "char_history_persisted_to_localstorage_key_v1",
+          "wp": "L4-WP03",
+          "why": "D16 (L4-WP03b): history is sealed (WP03a store) and never in localStorage; the assertion is replaced by the stricter history_never_in_localstorage (nothing written to localStorage, the exact sealed append, the memory copy); the name is kept as the test id"
+        },
+        {
+          "test": "char_history_cap_500",
+          "wp": "L4-WP03",
+          "why": "D16 (L4-WP03b): 500 is now the in-memory window; every 500 assertion is kept and the localStorage copy is asserted absent; the name is kept as the test id"
+        }
       ]
     },
     {
@@ -74,7 +96,7 @@
         "char_fence_renders_plain_pre",
         "char_reduced_motion_kills_animations"
       ],
-      "pins": "agent chat pane: follow within 40 px of the bottom, the follow effect sets scrollTop to the bottom, finished-reply actions always shown and absent while streaming, run steps open after the run ends, bare http(s) URLs linked with exact bounds and no unsafe scheme (L4-WP12), fences as pre.mono with the exact code text, token spans only and one Copy button (L4-WP12), reduced motion stops animations",
+      "pins": "agent chat pane: follow within 40 px of the bottom, the follow effect sets scrollTop to the bottom, finished-reply actions in the page as a quiet row shown on hover, focus and touch (L4-WP15) and absent while streaming, a finished run starts collapsed to its quiet line and opens to every step, refused or failed steps always visible (L4-WP16), bare http(s) URLs linked with exact bounds and no unsafe scheme (L4-WP12), fences as pre.mono with the exact code text, token spans only and one Copy button (L4-WP12), reduced motion stops animations",
       "keepsGreen": [
         "src/components/hermesChatBoard.test.tsx",
         "src/components/Markdown.test.tsx",
@@ -97,6 +119,16 @@
           "test": "char_fence_renders_plain_pre",
           "wp": "L4-WP12",
           "why": "AR-E5.6/E6.3: fences gain a copy button and token colours; the assertion is replaced by a stricter one (exact code text, hidden info string, only token spans inside the code); the name is kept as the test id"
+        },
+        {
+          "test": "char_run_timeline_open_by_default_after_end",
+          "wp": "L4-WP16",
+          "why": "AR-E6.3: a finished run starts collapsed; the assertion is replaced by a stricter one (collapsed with the quiet steps line, no stop button, and opening shows every step with the toggle state); the name is kept as the test id"
+        },
+        {
+          "test": "char_actions_always_visible_for_finished_reply",
+          "wp": "L4-WP15",
+          "why": "AR-E6.2: actions show on hover or keyboard focus (always on touch screens); the assertion is replaced by a stricter one (same labels and order in the page, the quiet .chat-actions row, the hover/focus/touch CSS, never out of the tab order); the name is kept as the test id"
         }
       ]
     },
@@ -113,10 +145,10 @@
         "src-tauri/src/social.rs"
       ],
       "tests": [
-        "char_ingest_refuses_sender_not_equal_binding_address",
-        "char_resolve_matches_wallet_addresses_only"
+        "ingest_refuses_unless_sender_is_binding_wallet_or_linked_comms",
+        "resolve_maps_comms_addresses_only_through_a_verified_link"
       ],
-      "pins": "social faces: ingest refuses a binding unless the relay sender equals the binding (wallet) address, before the signature check and before storing; resolve matches binding addresses only, with no comms or roster mapping",
+      "pins": "social faces (L4-WP08b): ingest refuses a binding unless the relay sender is the binding (wallet) address or a group identity whose verified link names it, before the signature check and before storing; resolve maps a comms address only through the verified link lookup",
       "supersededBy": [
         "L4-WP08"
       ]

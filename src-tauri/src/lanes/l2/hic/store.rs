@@ -258,6 +258,27 @@ fn check_doc(doc: &LevelDoc) -> Result<(), String> {
     Ok(())
 }
 
+/// The quarantines a damaged file still shows (core #1007): setting the file aside must never
+/// lift one. Only a well-formed `X` entry under a valid session id is kept; everything else in a
+/// damaged file is dropped (H-9: a read error never widens a permission).
+fn recover_quarantined(bytes: &[u8]) -> BTreeMap<String, LevelEntry> {
+    let Ok(v) = serde_json::from_slice::<serde_json::Value>(bytes) else {
+        return BTreeMap::new();
+    };
+    let Some(sessions) = v.get("sessions").and_then(|s| s.as_object()) else {
+        return BTreeMap::new();
+    };
+    sessions
+        .iter()
+        .filter(|(id, _)| valid_session_id(id))
+        .filter_map(|(id, e)| {
+            let e: LevelEntry = serde_json::from_value(e.clone()).ok()?;
+            (e.level == HicLevel::Quarantined).then(|| (id.clone(), e))
+        })
+        .take(MAX_SESSIONS)
+        .collect()
+}
+
 fn parse_level(s: &str) -> Result<HicLevel, StoreError> {
     HicLevel::parse_setter(s).map_err(|e| {
         StoreError::Refused(match e {
@@ -267,6 +288,23 @@ fn parse_level(s: &str) -> Result<HicLevel, StoreError> {
             LevelError::Unknown => format!("{s:?} is not an HIC level (0, 1, 2 or 3)"),
         })
     })
+}
+
+/// What HIC-3 does not cover on Windows in this version (L2-WP11b, lead decision for 0.6.0): a
+/// capability-less AppContainer has no null device, so git runs in Core only, and the per-command
+/// runner is off there.
+pub const WINDOWS_HIC3_NOTES: &[&str] = &[
+    "On Windows in this version, git and tools that need the null device do not run inside the sandbox. Git runs in Core only, and such a tool stops with a message that says so.",
+    "On Windows in this version, the commands Hermes runs on this computer (shell_run) are not sandboxed.",
+];
+
+/// The platform notes for HIC-3: [`WINDOWS_HIC3_NOTES`] on Windows, none elsewhere.
+pub fn sandboxed_platform_notes(windows: bool) -> &'static [&'static str] {
+    if windows {
+        WINDOWS_HIC3_NOTES
+    } else {
+        &[]
+    }
 }
 
 fn consequences(target: &Target, from: HicLevel, to: HicLevel) -> Vec<String> {
@@ -301,6 +339,11 @@ fn consequences(target: &Target, from: HicLevel, to: HicLevel) -> Vec<String> {
             out.push("Nothing leaves the worktree (push, deploy, send, sign, writes elsewhere) until you review it.".into());
             out.push(
                 "If Core cannot enforce the sandbox, the session runs at HIC-1 and says so.".into(),
+            );
+            out.extend(
+                sandboxed_platform_notes(cfg!(windows))
+                    .iter()
+                    .map(|n| n.to_string()),
             );
         }
         HicLevel::Quarantined => {}
@@ -504,10 +547,16 @@ impl LevelStore {
                 "{e}. Pick HIC-1 or HIC-0 for a session (or stop all) to start a fresh file, then choose again."
             ))),
             Err(LoadError::Damaged(_)) => {
+                let recovered = std::fs::read(self.file())
+                    .map(|b| recover_quarantined(&b))
+                    .unwrap_or_default();
                 let kept = self.dir.join(format!("{LEVELS_FILE}.corrupt-{now_ms}"));
                 std::fs::rename(self.file(), kept)
                     .map_err(|_| StoreError::Io("cannot set the damaged HIC levels aside".into()))?;
-                Ok(LevelDoc::default())
+                Ok(LevelDoc {
+                    sessions: recovered,
+                    ..LevelDoc::default()
+                })
             }
         }
     }
@@ -784,11 +833,48 @@ impl LevelStore {
         self.confirm(id, true, now_ms, rec)
     }
 
-    /// The kill switch: every known session becomes X and the setup answer is withdrawn, so a new
-    /// session runs at HIC-1 until the member answers again. Unconditional: never refused (a store
-    /// or record failure is reported; the caller stops every agent process before this runs). When
-    /// the marks cannot be saved, it reports the error and claims nothing.
-    pub fn stop_all(&self, now_ms: u64, rec: &dyn ChangeRecorder) -> StopAll {
+    /// Core detected that a session's sandbox did not hold (L2-WP09): the session becomes X at
+    /// once, with the reason. It adds control only, so it is never refused for the rollback flag
+    /// and a damaged file is set aside like a raise. Returns the record error when the change
+    /// held but its record did not (the session stays quarantined either way).
+    pub fn quarantine(
+        &self,
+        session: &str,
+        reason: &str,
+        now_ms: u64,
+        rec: &dyn ChangeRecorder,
+    ) -> Result<Option<String>, StoreError> {
+        if !valid_session_id(session) {
+            return Err(StoreError::Refused("the session id is malformed".into()));
+        }
+        let _w = write_lock().lock().unwrap_or_else(|e| e.into_inner());
+        let mut doc = self.doc_for_change(true, now_ms)?;
+        doc.sessions.insert(
+            session.to_string(),
+            LevelEntry {
+                level: HicLevel::Quarantined,
+                changed_at_ms: now_ms,
+                reason: Some(crate::hic_records::fit(reason, 400)),
+            },
+        );
+        Self::evict(&mut doc, session);
+        pending()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|x| !(x.file == self.file() && x.target == Target::Session(session.into())));
+        self.save(&doc)?;
+        Ok(rec
+            .record(record::quarantine_event(session, reason), now_ms)
+            .err())
+    }
+
+    /// The kill switch: every known session, and every running session in `live` (the ones the
+    /// caller just stopped, which may have no level of their own), becomes X, and the setup answer
+    /// is withdrawn, so a new session runs at HIC-1 until the member answers again. A malformed id
+    /// in `live` is skipped. Unconditional: never refused (a store or record failure is reported;
+    /// the caller stops every agent process before this runs). When the marks cannot be saved, it
+    /// reports the error and claims nothing.
+    pub fn stop_all(&self, now_ms: u64, rec: &dyn ChangeRecorder, live: &[String]) -> StopAll {
         let _w = write_lock().lock().unwrap_or_else(|e| e.into_inner());
         let mut out = StopAll {
             quarantined: Vec::new(),
@@ -803,6 +889,18 @@ impl LevelStore {
                 return out;
             }
         };
+        // A running session with no entry was at the inherited setup answer (HIC-1 without one).
+        let inherited = doc
+            .default
+            .as_ref()
+            .map_or(HicLevel::ApproveEach, |d| d.level);
+        for id in live.iter().filter(|id| valid_session_id(id)) {
+            doc.sessions.entry(id.clone()).or_insert(LevelEntry {
+                level: inherited,
+                changed_at_ms: now_ms,
+                reason: None,
+            });
+        }
         for (id, e) in doc.sessions.iter_mut() {
             let before = e.level;
             *e = LevelEntry {
@@ -849,6 +947,17 @@ impl PolicySource for LevelStore {
             worktree: None,
             caps: SpendCaps::default(),
         }
+    }
+
+    /// The level store alone holds no envelope ([`super::envelope_store::HicPolicy`] does).
+    fn consume_envelope(
+        &self,
+        _: &super::action::ActionRequest,
+        _: &str,
+        _: &SpendCaps,
+        _: u64,
+    ) -> Result<u32, String> {
+        Err("no envelope store".into())
     }
 }
 

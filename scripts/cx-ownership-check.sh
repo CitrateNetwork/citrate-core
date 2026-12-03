@@ -48,6 +48,10 @@ use_map() { # cx | v60
 }
 
 # v60 globs follow CODEOWNERS: '**' spans '/', '*' and '?' stay inside one path segment.
+# Sets GLOB_ERE (no output): load_v60 converts every map row, and a $(...) per row forked one
+# subshell per row (about 470 per run, most of a lane-guard run's time; on a loaded CI runner
+# the lane-guard tests in scripts/codeowners.test.mjs ran past vitest's 5 s timeout).
+GLOB_ERE=""
 glob_to_ere() {
   local g="$1" re="" c i n=${#1}
   for ((i = 0; i < n; i++)); do
@@ -59,7 +63,7 @@ glob_to_ere() {
       *) re+="$c" ;;
     esac
   done
-  printf '%s' "$re"
+  GLOB_ERE="$re"
 }
 
 load_v60() {
@@ -71,10 +75,12 @@ load_v60() {
     # CODEOWNERS reads 'dir/' as the directory, this matcher as a literal path: refuse the form.
     [[ "$pat" == */ ]] && { echo "v60 map: glob '$pat' ends in '/'; write '${pat}**'" >&2; return 2; }
     if [[ "$l" == create:* ]]; then # seed grant: never an owner, see v60_may_create
-      V60_CREATE_LANES+=("${l#create:}"); V60_CREATE_RES+=("^$(glob_to_ere "$pat")\$")
+      glob_to_ere "$pat"
+      V60_CREATE_LANES+=("${l#create:}"); V60_CREATE_RES+=("^${GLOB_ERE}\$")
       continue
     fi
-    V60_LANES+=("$l"); V60_RES+=("^$(glob_to_ere "$pat")\$")
+    glob_to_ere "$pat"
+    V60_LANES+=("$l"); V60_RES+=("^${GLOB_ERE}\$")
   done < "$MAP"
 }
 
@@ -265,6 +271,28 @@ selftest() {
   check fail l1 src-tauri/permissions/l2-commands.toml
   check pass l1 src-tauri/src/hermes_mcp.rs
   check pass l1 src-tauri/src/model_proxy_http.rs
+  # L0-WP08b (seam for L8): each lane pins its own registered routes in its own route test file, and
+  # L8 shares the setup card list with L3 (it adds its card's import there).
+  check pass l8 src/shell/routes/l8.test.tsx A
+  check fail l3 src/shell/routes/l8.test.tsx A
+  check pass l3 src/shell/routes/l3.test.tsx A
+  check pass l8 src/setup/cards/index.ts
+  check pass l3 src/setup/cards/index.ts
+  check fail l8 src/setup/cards/joinGroup.ts
+  check fail l6 src/setup/cards/index.ts
+  # L0-WP07g: each lane registers its launch hooks in its own src/shell/launch/l<N>.ts.
+  check pass l1 src/shell/launch/l1.ts
+  check fail l2 src/shell/launch/l1.ts
+  check pass l0 src/shell/launch/registry.ts
+  check fail l1 src/shell/launch/registry.ts
+  # L0-WP01q: L1's dev-only ACP test agent crate (tests build it; no bundle ships it).
+  check pass l1 crates/citrate-acp-test-agent/Cargo.toml A
+  check pass l1 crates/citrate-acp-test-agent/src/main.rs A
+  check pass l1 crates/citrate-acp-test-agent/src/main.rs
+  check fail l0 crates/citrate-acp-test-agent/src/main.rs # L1's now: L0 no longer edits it
+  check fail l2 crates/citrate-acp-test-agent/src/main.rs
+  check fail l1 crates/citrate-other/Cargo.toml A # only the named crate moves; crates/** stays L0
+  check pass l0 crates/citrate-other/Cargo.toml A
   check fail l5 src-tauri/src/model_proxy_http.rs # L5's model rows must not reach L1's proxy
   check pass l2 src-tauri/src/hic/engine.rs
   check pass l2 kit/src/ceremony.rs              # D-12: ceremony code is L2
@@ -288,6 +316,12 @@ selftest() {
   check fail l4 src/fl/groupRoundCardsFlagOff.test.tsx
   check fail l4 src/fl/__snapshots__/flFoundation.test.tsx.snap A
   check fail l5 src/fl/__snapshots__/groupRoundCardsFlagOff.test.tsx.snap
+  # L0-WP01w (seam for L4-WP16, collapsible step cards): the Hermes chat board test is shared l0,l4
+  # because WP16 changes its "finished run collapses" case; every other src/components test stays put.
+  check pass l4 src/components/hermesChatBoard.test.tsx
+  check pass l0 src/components/hermesChatBoard.test.tsx
+  check fail l4 src/components/hermesChatBranch.test.tsx
+  check fail l1 src/components/hermesChatBoard.test.tsx
   check pass l2 src-tauri/formal/WebSigningBudgetB3.tla A # L0-WP01g: the new B-3 model files
   check pass l2 src-tauri/formal/WebSigningBudgetB3_Deploys.cfg
   check pass l2 src-tauri/formal/WebSigningBudgetB3.md
@@ -307,6 +341,18 @@ selftest() {
   # surfaces L3 moves under Agent and Settings, are L3's; HermesLearn.tsx stays unclaimed (L5's per
   # the L8 lane file 2.2), and the L0 route registry and its tests stay L0's.
   check pass l3 src/shell/places.test.ts
+  # L0-WP01z (seam for L3-WP07, coach retirement): L3 owns the coach IA test it replaces, and shares
+  # truthNotRunning.test.tsx with L0 (one case reads L3's setup copy). Each lane may ADD an ADR whose
+  # name carries its lane id (a ratchet ADR for its own removed tests); editing ADRs stays reviewed.
+  check pass l3 src/shell/coachIa.test.tsx D
+  check pass l3 src/surfaces/truthNotRunning.test.tsx
+  check pass l0 src/surfaces/truthNotRunning.test.tsx
+  check fail l4 src/surfaces/truthNotRunning.test.tsx
+  check pass l3 docs/adr/ADR-2026-11-29-l3-coach-retired.md A
+  check fail l3 docs/adr/ADR-2026-11-29-l3-coach-retired.md M
+  check fail l3 docs/adr/ADR-2026-11-29-l4-other.md A
+  check pass l8 docs/adr/ADR-2026-11-29-l8-rounds.md A
+  check fail l3 docs/adr/ADR-2026-11-29-lq-judge-tests-superseded.md
   check pass l3 src/shell/places.v060.test.ts A
   check pass l3 src/shell/placeView.render.test.tsx
   check pass l3 src/shell/placeView.settingsSections.test.tsx

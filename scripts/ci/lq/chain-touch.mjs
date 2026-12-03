@@ -24,6 +24,16 @@
 //      dependency in a changed Cargo.toml is the canonical git URL at a full rev, or it is refused.
 //   4. A new or moved citrate-node source.target_revs entry in release/components.json is refused
 //      for 0.6.0 (one node rev on every OS). Removing one is allowed.
+//   5. Contracts change only through V60-GEN (LQ-WP11): a PR that changes a contract_evidence file
+//      (the address books and the system ABIs) or the network cut's addressBookSha256 also changes
+//      the citation (release/evidence/chain/contracts-source.json). It names, for the book and for
+//      the ABIs, a citrate-chain commit and its ref: the V60-GEN freeze tag (which must peel to that
+//      commit on the chain repo) or r1007-book (one of the map's r1007 book commits). The check
+//      fetches the chain book at the book commit, recomputes its sha256, and requires it to equal
+//      every network_cut key (addressBookSha256) and the sha256 of the canonical copy at head. Each
+//      ABI file's chainRev must be the cited ABI commit, and an ABI file whose bytes change while its
+//      chainRev stays the base's fails (a hand edit; a regeneration moves chainRev). A contract file
+//      deleted at head fails. The ABI bytes are not recompiled here (known limit).
 //
 // The map and the reviewer set are read from the base branch TIP (--base), so a PR cannot change its
 // own guard and a long-lived branch is judged by the current map. Neither falls back to the head's
@@ -33,6 +43,8 @@
 // (map, lockfile, components.json, API) fails closed.
 //
 // Data sources (Rule 7): `git diff --name-only <merge-base>..HEAD`; `git show <ref>:<path>`;
+// for policy 5, the chain book at the cited commit (raw.githubusercontent.com, public repo, no
+// token) and the freeze tag (`git ls-remote` on the chain repo);
 // release/chain-touch.json; release/consensus-reviewers.json; the PR's labels, reviews, the head's
 // check runs and the workflow run behind each one's check suite (GitHub REST, read-only token). Cargo.lock closures come from the lockfile's own
 // resolved graph (every [[package]] and its dependency list), which needs no registry or git fetch.
@@ -49,8 +61,10 @@
 //
 // Zero dependencies: node built-ins and git.
 
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -408,6 +422,14 @@ export function readAt(root, sha, file) {
   }
 }
 
+function readBytesAt(root, sha, file) {
+  try {
+    return execFileSync("git", ["show", `${sha}:${file}`], { cwd: root, stdio: ["ignore", "pipe", "pipe"], maxBuffer: 512 * 1024 * 1024 });
+  } catch {
+    return null;
+  }
+}
+
 function changedFiles(root, base, head) {
   return git(root, ["diff", "--name-only", "--no-renames", "-z", base, head]).split("\0").filter(Boolean);
 }
@@ -587,7 +609,186 @@ export function validateMap(m) {
   if (typeof m?.labels?.chain_touch !== "string" || typeof m?.labels?.consensus_review !== "string") errs.push("labels.chain_touch and labels.consensus_review are required");
   if (typeof m?.node_component !== "string") errs.push("node_component is required");
   for (const s of C?.scoped || []) { try { if (s.match) new RegExp(s.match, "i"); if (s.source_match) new RegExp(s.source_match, "i"); } catch { errs.push(`classes.C.scoped ${s.path}: bad regular expression`); } }
+  if (m?.contract_evidence !== undefined) errs.push(...validateContractEvidence(m.contract_evidence));
   return errs;
+}
+
+const repoRel = (t) => typeof t === "string" && /^[\w./-]+$/.test(t) && !t.startsWith("/") && !t.split("/").includes("..");
+
+function validateContractEvidence(ce) {
+  const errs = [];
+  const strs = (v) => Array.isArray(v) && v.length > 0 && v.every((x) => typeof x === "string" && x.length);
+  if (!ce || typeof ce !== "object" || Array.isArray(ce)) return ["contract_evidence must be an object"];
+  if (!strs(ce.files)) errs.push("contract_evidence.files must be a list of paths");
+  const nc = ce.network_cut;
+  if (!nc || !repoRel(nc.path) || !strs(nc.keys)) errs.push("contract_evidence.network_cut must be { path, keys }");
+  if (nc && Array.isArray(nc.keys) && !nc.keys.every((k) => typeof k === "string" && /^\w+$/.test(k))) errs.push("contract_evidence.network_cut.keys must be JSON key names");
+  for (const k of ["citation", "book_path", "canonical_copy"]) if (!repoRel(ce[k])) errs.push(`contract_evidence.${k} must be a repo-relative path`);
+  if (!Array.isArray(ce.abis_files) || !ce.abis_files.length || !ce.abis_files.every(repoRel)) errs.push("contract_evidence.abis_files must be a list of repo-relative paths");
+  else for (const f of ce.abis_files) if (!Array.isArray(ce.files) || !ce.files.includes(f)) errs.push(`contract_evidence.abis_files: ${f} is not in contract_evidence.files`);
+  if (typeof ce.chain_repo !== "string" || !/^[\w.-]+\/[\w.-]+$/.test(ce.chain_repo)) errs.push("contract_evidence.chain_repo must be owner/name");
+  if (typeof ce.freeze_tag !== "string" || !/^[\w.-]+$/.test(ce.freeze_tag)) errs.push("contract_evidence.freeze_tag must be a tag name");
+  // One list per section: the r1007 book commit can vouch only for the book, the ABI commit only for the ABIs.
+  const rc = ce.r1007_commits;
+  if (!rc || typeof rc !== "object" || Array.isArray(rc) || Object.keys(rc).sort().join(",") !== "abis,book") errs.push("contract_evidence.r1007_commits must be { book: [...], abis: [...] }");
+  else for (const k of ["book", "abis"]) if (!Array.isArray(rc[k]) || !rc[k].length || !rc[k].every((c) => HEX40.test(String(c)))) errs.push(`contract_evidence.r1007_commits.${k} must be a list of full 40-hex commits`);
+  if (ce.r1007_book_commits !== undefined) errs.push("contract_evidence.r1007_book_commits is replaced by r1007_commits { book, abis }");
+  return errs;
+}
+
+// ---- policy 5: contract change evidence (LQ-WP11) -------------------------------------------
+
+export const R1007_REF = "r1007-book";
+const sha256 = (buf) => createHash("sha256").update(buf).digest("hex");
+
+// The chain book bytes at a commit, from the public chain repo (no token, nothing written).
+async function fetchChainFile(repo, commit, file) {
+  const r = await fetch(`https://raw.githubusercontent.com/${repo}/${commit}/${file}`, { redirect: "error", signal: AbortSignal.timeout(30000) });
+  if (!r.ok) throw new Error(`HTTP ${r.status}`);
+  return Buffer.from(await r.arrayBuffer());
+}
+
+// The environment for the chain ls-remote: PATH only from the caller, no token (GH_TOKEN,
+// GITHUB_TOKEN), no global, system or GIT_CONFIG_PARAMETERS config (an insteadOf or a credential
+// helper there has no say in where this goes or what it sends), and no prompt.
+export function chainGitEnv(env = process.env) {
+  return { PATH: env.PATH || "/usr/bin:/bin", HOME: os.tmpdir(), GIT_TERMINAL_PROMPT: "0", GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
+}
+
+// The commit a chain tag peels to, or null when the tag is not on the chain repo.
+async function chainTagCommit(repo, tag) {
+  const out = execFileSync("git", ["ls-remote", "--tags", `https://github.com/${repo}.git`, `refs/tags/${tag}`, `refs/tags/${tag}^{}`], {
+    // Outside the checkout, so its .git/config (insteadOf, sshCommand) has no say either.
+    cwd: os.tmpdir(), encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 30000, env: chainGitEnv(),
+  });
+  const refs = new Map(out.split("\n").filter(Boolean).map((l) => l.split("\t")).map(([sha, ref]) => [ref, sha]));
+  return refs.get(`refs/tags/${tag}^{}`) || refs.get(`refs/tags/${tag}`) || null;
+}
+
+// What this change touches that the policy covers: contract files, and network-cut keys that moved.
+function contractTouches(ce, files, readBase, readHead) {
+  const hits = files.filter((f) => ce.files.some((p) => matchPath(p, f)));
+  const nc = ce.network_cut;
+  if (files.includes(nc.path)) {
+    try {
+      const a = JSON.parse(readBase(nc.path) ?? "null"), b = JSON.parse(readHead(nc.path) ?? "null");
+      for (const k of nc.keys) if (canonical(a?.[k]) !== canonical(b?.[k])) hits.push(`${nc.path} ${k}`);
+    } catch {
+      hits.push(`${nc.path} (unreadable at base or head, fail closed)`);
+    }
+  }
+  return hits;
+}
+
+export async function contractEvidence(map, files, read, readers = {}) {
+  const ce = map.contract_evidence;
+  const errors = [], notes = [];
+  if (!ce) return { errors, notes, touched: [] };
+  const touched = contractTouches(ce, files, read.base, read.head);
+  const cited = files.includes(ce.citation);
+  if (!touched.length && !cited) return { errors, notes, touched };
+  const chainFile = readers.chainFile || fetchChainFile;
+  const chainTag = readers.chainTag || chainTagCommit;
+  if (!cited) errors.push(`contract change without a chain source reference (${touched.map(clean).join(", ")}): cite the chain commit and ${ce.freeze_tag} or the r1007 book commit in ${ce.citation}, changed in this PR`);
+  for (const f of files) if (ce.files.some((p) => matchPath(p, f)) && read.head(f) === null) errors.push(`${clean(f)} deleted at head: contract files are regenerated, never removed (fail closed)`);
+
+  const text = read.head(ce.citation);
+  if (text === null) { errors.push(`${ce.citation} missing at head (fail closed)`); return { errors, notes, touched }; }
+  let cite;
+  try { cite = JSON.parse(text); if (!cite || typeof cite !== "object" || Array.isArray(cite)) throw new Error("not an object"); } catch (e) {
+    errors.push(`${ce.citation} unreadable (fail closed): ${clean(e.message).slice(0, 160)}`);
+    return { errors, notes, touched };
+  }
+  if (cite.version !== 1) errors.push(`${ce.citation}: version must be 1`);
+
+  // Each section names a full chain commit and a ref that vouches for it.
+  const checked = {};
+  for (const k of ["book", "abis"]) {
+    const s = cite[k];
+    if (!s || typeof s !== "object") { errors.push(`${ce.citation} ${k}: missing`); continue; }
+    const commit = String(s.chain_commit ?? "");
+    if (!HEX40.test(commit)) { errors.push(`${ce.citation} ${k}: chain_commit must be a full 40-hex citrate-chain commit`); continue; }
+    if (s.ref === ce.freeze_tag) {
+      let tagged;
+      try { tagged = await chainTag(ce.chain_repo, ce.freeze_tag); } catch (e) {
+        errors.push(`${ce.citation} ${k}: ${ce.freeze_tag} on ${ce.chain_repo} cannot be read (fail closed): ${clean(e.message).slice(0, 160)}`);
+        continue;
+      }
+      if (!tagged) { errors.push(`${ce.citation} ${k}: ${ce.freeze_tag} is not a tag on ${ce.chain_repo} yet (V60-GEN has not frozen); cite an r1007 book commit or wait for the freeze`); continue; }
+      if (tagged !== commit) { errors.push(`${ce.citation} ${k}: ${ce.freeze_tag} peels to ${clean(String(tagged)).slice(0, 12)}, not the cited ${commit.slice(0, 12)}`); continue; }
+    } else if (s.ref === R1007_REF) {
+      if (!ce.r1007_commits[k].includes(commit)) { errors.push(`${ce.citation} ${k}: ${commit.slice(0, 12)} is not an r1007 ${k} commit (release/chain-touch.json contract_evidence.r1007_commits.${k})`); continue; }
+    } else {
+      errors.push(`${ce.citation} ${k}: ref must be ${ce.freeze_tag} or ${R1007_REF} (got '${clean(String(s.ref)).slice(0, 40)}')`);
+      continue;
+    }
+    checked[k] = { commit, ref: s.ref };
+  }
+
+  // The book: recomputed from the chain file at the cited commit, against the cut and the copy.
+  if (checked.book) {
+    const { commit, ref } = checked.book;
+    let digest = null;
+    try { digest = sha256(await chainFile(ce.chain_repo, commit, ce.book_path)); } catch (e) {
+      errors.push(`${ce.book_path} at chain ${commit.slice(0, 12)} cannot be fetched (fail closed): ${clean(e.message).slice(0, 160)}`);
+    }
+    if (digest) {
+      let cutJson = null;
+      try { cutJson = JSON.parse(read.head(ce.network_cut.path) ?? "null"); } catch { cutJson = null; }
+      const copy = read.headBytes(ce.canonical_copy);
+      const copyDigest = copy === null ? null : sha256(copy);
+      let bad = false;
+      // Every key the map names is a book hash in the cut; none is skipped.
+      for (const k of ce.network_cut.keys) {
+        const want = cutJson?.[k] ?? null;
+        if (want !== digest) { bad = true; errors.push(`book hash mismatch: ${ce.book_path} at chain ${commit.slice(0, 12)} is sha256 ${digest}, ${ce.network_cut.path} ${k} is ${clean(String(want)).slice(0, 80)}`); }
+      }
+      if (copyDigest !== digest) { bad = true; errors.push(`book hash mismatch: ${ce.canonical_copy} at head is sha256 ${copyDigest ?? "(missing)"}, not the chain book ${digest}; regenerate it with scripts/sync-addresses.py from that commit`); }
+      if (!bad) notes.push(`contract evidence: ${ce.book_path} at chain ${commit.slice(0, 12)} (${ref}) = ${ce.network_cut.keys.join(" = ")} ${digest} = ${ce.canonical_copy}`);
+    }
+  }
+
+  // The ABIs: each generated file records the chain rev it was compiled at (scripts/gen-system-abis.mjs).
+  // That rev must be the full 40-hex cited ABI commit, compared exactly: an abbreviated rev, or any
+  // other prefix of it, is refused. Bytes that change at the same chain commit as the base's are a hand
+  // edit, not a regeneration; the base's rev is the same commit when it equals the cited one or, for a
+  // file written before full revs, abbreviates it. Only the rev itself (and the generated comment that
+  // repeats it) may then change. The ABI bytes themselves are not recompiled here.
+  // A PR that changes neither an ABI file nor the citation's abis section claims nothing new about the
+  // ABIs (a book-only update), so they are judged when one of those changes.
+  let baseAbis = null;
+  try { baseAbis = JSON.parse(read.base(ce.citation) ?? "null")?.abis ?? null; } catch { baseAbis = null; }
+  const abisTouched = ce.abis_files.some((f) => files.includes(f)) || canonical(baseAbis) !== canonical(cite.abis);
+  if (checked.abis && !abisTouched) notes.push(`contract evidence: the ABI files and the citation's abis section are the base's; nothing to re-check`);
+  if (checked.abis && abisTouched) {
+    const { commit, ref } = checked.abis;
+    const parse = (text) => { try { const j = JSON.parse(text ?? "null"); return j && typeof j === "object" && !Array.isArray(j) ? j : null; } catch { return null; } };
+    const revOf = (j) => (typeof j?.chainRev === "string" ? j.chainRev : null);
+    const payload = (j) => { const { chainRev: _r, _comment: _c, ...rest } = j; return canonical(rest); };
+    for (const f of ce.abis_files) {
+      const headText = read.head(f);
+      const headJson = parse(headText);
+      const rev = revOf(headJson);
+      if (rev !== commit) { errors.push(`${f} chainRev ${clean(String(rev)).slice(0, 40)} is not the full cited ABI commit ${commit}; regenerate it with scripts/gen-system-abis.mjs --chain-rev ${commit}`); continue; }
+      const baseText = files.includes(f) ? read.base(f) : null;
+      if (baseText !== null && baseText !== headText) {
+        const baseJson = parse(baseText);
+        const baseRev = revOf(baseJson);
+        // A base copy with no readable rev cannot be told apart from a hand edit: fail closed.
+        if (baseRev === null || !/^[0-9a-f]{7,40}$/.test(baseRev)) {
+          errors.push(`${f}: the base copy has no readable chainRev, so a regeneration cannot be told from a hand edit (fail closed); restore the generated file first`);
+          continue;
+        }
+        const sameCommit = baseRev !== null && (baseRev === commit || (/^[0-9a-f]{7,39}$/.test(baseRev) && commit.startsWith(baseRev)));
+        if (sameCommit && payload(baseJson) !== payload(headJson)) {
+          errors.push(`${f}: ABI contents changed at the same chain commit ${commit.slice(0, 12)} as the base's chainRev ${clean(baseRev).slice(0, 40)}; an ABI change is a scripts/gen-system-abis.mjs run at a new cited chain commit, never a hand edit`);
+          continue;
+        }
+      }
+      notes.push(`contract evidence: ${f} chainRev ${rev} is the cited ABI commit (${ref}); the ABI bytes are not recompiled by this check`);
+    }
+  }
+  return { errors, notes, touched };
 }
 
 // ---- policies --------------------------------------------------------------------------------
@@ -686,6 +887,12 @@ export async function runCheck(opts) {
   // Policy 4: one node rev on every OS.
   if (files.includes("release/components.json")) errors.push(...targetRevErrors(readBase("release/components.json"), readHead("release/components.json"), map.node_component));
 
+  // Policy 5: contracts change only through V60-GEN, with the chain commit cited and the book hash
+  // recomputed from it.
+  const ce = await contractEvidence(map, files, { base: readBase, head: readHead, headBytes: (f) => readBytesAt(root, head, f) }, { chainFile: opts.chainFile, chainTag: opts.chainTag });
+  errors.push(...ce.errors);
+  notes.push(...ce.notes);
+
   // Policies 1 and 2 (routing).
   for (const c of classC) {
     if (isLane) errors.push(`class C path ${clean(c.path)}: file a request to L0/chain lane; product lanes never change chain-adjacent files${detail(c)}`);
@@ -761,6 +968,19 @@ export async function runCheck(opts) {
     const dependencyOnly = classC.length > 0 && classC.every((c) => !c.symlink && (matchPath("Cargo.lock", c.path) || matchPath("**/Cargo.lock", c.path) || matchPath("**/Cargo.toml", c.path)));
     const nodeUnchanged = !!baseNodeRev && headNode?.rev === baseNodeRev && dependencyOnly;
     const pendingTools = map.evidence.pending_until_tool || {};
+    // The head's records are written by the PR author: each source fingerprint is recomputed with the
+    // default branch's tool over a citrate-chain clone, and every bench record is checked with the
+    // default branch's bench-ratchet.py (opts.recompute; the CLI builds it from --chain,
+    // --fingerprint-tool, --bench-tool, --map-file). Without it, a chain-touch PR fails closed.
+    const rc = opts.recompute || null;
+    const recomputed = new Map();
+    const needRc = (what) => errors.push(`${what} is recomputed in CI with the default branch's tools: run with --chain <citrate-chain clone> --fingerprint-tool and --bench-tool (fail closed)`);
+    const fpRecompute = async (rev, base) => {
+      const key = `${rev}:${base || ""}`;
+      if (!recomputed.has(key)) recomputed.set(key, await rc.fingerprint(rev, base));
+      return recomputed.get(key);
+    };
+    let benchDirs = false;
     for (const rev of revs) {
       const dir = `${map.evidence.dir}${rev.slice(0, 12)}/`;
       for (const f of map.evidence.required) {
@@ -774,8 +994,52 @@ export async function runCheck(opts) {
         if (f.endsWith(".json")) {
           let j;
           try { j = JSON.parse(t); } catch { errors.push(`evidence unreadable: ${dir}${f}`); continue; }
-          if (typeof j.rev !== "string" || !(j.rev === rev || (j.rev.length >= 12 && rev.startsWith(j.rev)))) errors.push(`evidence ${dir}${f}: rev ${clean(String(j.rev))} is not the pinned rev ${rev}`);
+          if (f !== "bench.json" && (typeof j.rev !== "string" || !(j.rev === rev || (j.rev.length >= 12 && rev.startsWith(j.rev))))) errors.push(`evidence ${dir}${f}: rev ${clean(String(j.rev))} is not the pinned rev ${rev}`);
           if (f === "source-fingerprint.json" && (typeof j.rules_fp !== "string" || !j.rules_fp)) errors.push(`evidence ${dir}${f}: rules_fp missing`);
+          if (f === "source-fingerprint.json") {
+            if (!rc) needRc(`${dir}${f}`);
+            else {
+              // A moved rev is recomputed against the base node rev. The base node rev's own record
+              // keeps the base section it was made with, so it is recomputed against that base.
+              let withBase = baseNodeRev && rev !== baseNodeRev ? baseNodeRev : null;
+              let ok = true;
+              if (!withBase && j.base !== undefined) {
+                if (typeof j.base?.rev !== "string" || !/^[0-9a-f]{40}$/.test(j.base.rev)) { errors.push(`evidence ${dir}${f}: base.rev is not a full citrate-chain commit (40 hex)`); ok = false; }
+                else withBase = j.base.rev;
+              }
+              if (!rc.reachable) { errors.push(`cannot tell whether ${rev.slice(0, 12)} is on citrate-chain main or a pin/* branch: the recompute has no reachability check (fail closed)`); ok = false; }
+              else {
+                // "main": on the first-parent history of chain main. "pin": only on a pin/* branch,
+                // which citrate-chain does not protect, so it counts only when the base already lists
+                // it as a per-target node rev (98c513ec, the Windows node). Anything else is refused.
+                const where = await rc.reachable(rev);
+                const baseTargets = Object.values(baseNode?.target_revs || {}).map((v) => (v && typeof v === "object" ? v.rev : v));
+                if (where === "pin" && !baseTargets.includes(rev)) { errors.push(`${rev.slice(0, 12)} is only on a citrate-chain pin/* branch and the base lists it in no target_revs (pin/* is unprotected; land it on chain main)`); ok = false; }
+                else if (where !== "main" && where !== "pin") { errors.push(`${rev.slice(0, 12)} is not on citrate-chain main or a pin/* branch (a pull request head or an unmerged commit cannot be pinned)`); ok = false; }
+              }
+              const r = ok ? await fpRecompute(rev, withBase) : null;
+              if (ok && (!r || r.code !== 0 || !r.json)) errors.push(`cannot recompute the source fingerprint of ${rev.slice(0, 12)} (exit ${r ? r.code : "none"}${r && r.code === 3 ? ": the citrate-chain clone does not have the rev" : ""}): ${clean(r?.stderr || "").slice(0, 160)} (fail closed)`);
+              else if (ok) {
+                // Every field the tool prints, nested ones included, and nothing it does not print.
+                const want = { ...r.json }, got = { ...j };
+                delete want.$comment; delete got.$comment;
+                for (const k of [...new Set([...Object.keys(want), ...Object.keys(got)])].sort()) {
+                  if (!Object.hasOwn(want, k)) { errors.push(`evidence ${dir}${f}: key ${clean(k)} is not the recomputed output's (the tool does not print it)`); continue; }
+                  if (k === "base" && want.base && got.base && typeof got.base === "object") {
+                    for (const bk of [...new Set([...Object.keys(want.base), ...Object.keys(got.base)])].sort()) {
+                      if (canonical(got.base[bk]) !== canonical(want.base[bk])) errors.push(`evidence ${dir}${f}: base.${clean(bk)} ${clean(canonical(got.base[bk]) ?? "(missing)").slice(0, 80)} is not the recomputed ${clean(canonical(want.base[bk]) ?? "(missing)").slice(0, 80)}`);
+                    }
+                  } else if (canonical(got[k]) !== canonical(want[k])) errors.push(`evidence ${dir}${f}: ${clean(k)} ${clean(canonical(got[k]) ?? "(missing)").slice(0, 80)} is not the recomputed ${clean(canonical(want[k]) ?? "(missing)").slice(0, 80)}`);
+                }
+              }
+            }
+          }
+          if (f === "bench.json") {
+            benchDirs = true;
+            const under = j.head ? j.head.rev : j.base?.rev;
+            if (under !== rev) errors.push(`evidence ${dir}${f}: it is not a Rule 6 run of ${rev.slice(0, 12)} (it measures ${clean(String(under).slice(0, 12))})`);
+            else if (baseNodeRev && rev !== baseNodeRev && (!j.head || j.base?.rev !== baseNodeRev)) errors.push(`evidence ${dir}${f}: a moved rev needs a compare record against the base ${baseNodeRev.slice(0, 12)} (it names ${clean(String(j.base?.rev).slice(0, 12))}${j.head ? "" : ", no head"})`);
+          }
           const arch = f.match(/^agreement-(.+)\.json$/)?.[1];
           if (arch && j.arch !== undefined && j.arch !== arch) errors.push(`evidence ${dir}${f}: arch ${clean(String(j.arch))} is not ${arch}`);
         } else if (f.endsWith(".md") && !frontmatterOk(t)) {
@@ -784,8 +1048,20 @@ export async function runCheck(opts) {
       }
     }
 
+    if (benchDirs) {
+      if (!rc) needRc("bench.json");
+      else {
+        // Every Rule 6 record at the head together (one raw run or session backs one record).
+        const dirs = git(root, ["ls-tree", "-d", "--name-only", `${head}:${map.evidence.dir}`]).split("\n").filter(Boolean)
+          .filter((d) => readHead(`${map.evidence.dir}${d}/bench.json`) !== null).map((d) => `${map.evidence.dir}${d}`);
+        const b = await rc.bench(dirs);
+        if (!b || b.code !== 0) errors.push(`bench-ratchet.py check (default branch) refused the Rule 6 records: ${clean(b?.stderr || "no result").slice(0, 300)}`);
+      }
+    }
+
     // Rules delta: compared with the BASE commit's fingerprint record for the base node rev, so a
-    // PR cannot plant the record it is compared with.
+    // PR cannot plant the record it is compared with, and with the recomputed values, so a record
+    // that copies the base's rules_fp cannot hide one.
     const reasons = [];
     const touchedRules = files.filter((f) => (map.classes.C.rules_paths || []).some((p) => matchPathCI(p, f)));
     if (touchedRules.length) reasons.push(`changes ${touchedRules.map(clean).join(", ")}`);
@@ -796,6 +1072,8 @@ export async function runCheck(opts) {
       const after = fpOf(readHead, rev);
       if (!before) reasons.push(`no source fingerprint for the base rev ${baseRev ? baseRev.slice(0, 12) : "(unknown)"} at base (fail closed)`);
       else if (!after || after.rules_fp !== before.rules_fp) reasons.push(`rules fingerprint ${rev.slice(0, 12)} differs from base ${baseRev.slice(0, 12)}`);
+      const r = rc && baseRev ? recomputed.get(`${rev}:${baseRev}`) : null;
+      if (rc && baseRev && (!r || r.code !== 0 || !r.json || r.json.base?.rules_equal !== true || r.json.rules_fp !== r.json.base?.rules_fp)) reasons.push(`recomputed rules fingerprint of ${rev.slice(0, 12)} is not the base's (or could not be computed)`);
     }
     rulesDelta = reasons.length > 0;
     if (rulesDelta) {
@@ -927,20 +1205,27 @@ function api(env) {
   return { repo, get: async (u) => (await get(u)).body, paged };
 }
 
-async function eventContext(env) {
+export async function eventContext(env) {
   const name = env.GITHUB_EVENT_NAME;
   if (!env.GITHUB_EVENT_PATH) throw new UsageError("--from-event needs GITHUB_EVENT_PATH");
   const ev = JSON.parse(fs.readFileSync(env.GITHUB_EVENT_PATH, "utf8"));
   const gh = api(env);
   let pr, base;
-  if (name === "pull_request" || name === "pull_request_review") {
+  if (name === "pull_request_target") {
+    // The event payload's head is the field the workflow fetched by, so comparing with it proves
+    // nothing (#1075 review). The PR's live head, labels and branch come from the API at run time.
+    const n = ev.pull_request?.number;
+    if (!Number.isInteger(n)) throw new Error("pull_request_target event names no PR (fail closed)");
+    pr = await gh.get(`/repos/${gh.repo}/pulls/${n}`);
+    base = pr?.base?.sha;
+  } else if (name === "pull_request" || name === "pull_request_review") {
     pr = ev.pull_request;
     base = pr?.base?.sha;
   } else if (name === "merge_group") {
     const m = /\/pr-(\d+)-[0-9a-f]+$/.exec(ev.merge_group?.head_ref || "");
     if (!m) throw new Error("merge_group head_ref names no PR (fail closed)");
     pr = await gh.get(`/repos/${gh.repo}/pulls/${m[1]}`);
-    base = "HEAD^1"; // the group commit's parent: main plus the entries ahead of this one
+    base = "refs/lq/judged^1"; // the group commit's parent: main plus the entries ahead of this one (the checkout is base_sha)
   } else {
     throw new UsageError(`unsupported event '${clean(name)}'`);
   }
@@ -1009,7 +1294,7 @@ export function selfTest() {
 
 function parseArgs(argv) {
   const o = { labels: [] };
-  const flags = new Set(["--base", "--head", "--head-sha", "--labels", "--branch", "--reviews", "--checks", "--workflow-runs", "--root", "--pr-number", "--default-branch", "--repo", "--pr-created-at", "--pr-history"]);
+  const flags = new Set(["--base", "--head", "--head-sha", "--labels", "--branch", "--reviews", "--checks", "--workflow-runs", "--root", "--pr-number", "--default-branch", "--repo", "--pr-created-at", "--pr-history", "--chain", "--chain-url", "--fingerprint-tool", "--bench-tool", "--map-file"]);
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === "--from-event") { o.fromEvent = true; continue; }
@@ -1024,6 +1309,53 @@ function parseArgs(argv) {
 
 const readJsonFile = (f) => JSON.parse(fs.readFileSync(f, "utf8"));
 
+// The recompute the workflow wires: the default branch's tools (never the head's), run with -I, and
+// a citrate-chain clone made only when a record needs it (its branches only: a pinned rev must be on
+// main or a pin/* branch, never only on a pull request head, #1022 review finding 2).
+export function toolRecompute(o, root) {
+  const need = (k) => { if (!o[k]) throw new UsageError(`--${k.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)} is required with the recompute flags`); return o[k]; };
+  let cloned = false;
+  let firstParent = null;
+  const chain = () => {
+    const dir = need("chain");
+    if (cloned || fs.existsSync(path.join(dir, ".git"))) { cloned = true; return dir; }
+    const url = need("chainUrl");
+    if (!/^https:\/\/github\.com\/[\w.-]+\/[\w.-]+(\.git)?$/.test(url)) throw new Error("--chain-url must be an https://github.com/<owner>/<repo> URL");
+    execFileSync("git", ["clone", "--quiet", "--no-checkout", url, dir], { stdio: ["ignore", "ignore", "pipe"] });
+    cloned = true;
+    return dir;
+  };
+  const py = (args) => {
+    const r = spawnSync("python3", ["-I", ...args], { cwd: root, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+    return { code: r.status === null ? -1 : r.status, stdout: r.stdout || "", stderr: (r.stderr || "") + (r.error ? String(r.error.message) : "") };
+  };
+  return {
+    fingerprint: (rev, base) => {
+      const r = py([need("fingerprintTool"), "--chain", chain(), "--rev", rev, ...(base ? ["--base", base] : []), "--map", need("mapFile"), "--json"]);
+      if (r.code !== 0) return r;
+      try { return { ...r, json: JSON.parse(r.stdout) }; } catch (e) { return { ...r, code: 1, stderr: `unparsable output: ${e.message}` }; }
+    },
+    bench: (dirs) => py([need("benchTool"), "check", ...dirs]),
+    // On citrate-chain main, or on a pin/* branch (98c513ec, the Windows node, is on
+    // pin/windows-0.5.9-node). Branches take a push to the chain repo; a fork PR head does not.
+    // "main" when the rev is on the first-parent history of main (a pre-squash merge's second parent,
+    // an unreviewed PR-branch commit, is not), "pin" when it is only on a pin/* branch, else false.
+    reachable: (rev) => {
+      if (!/^[0-9a-f]{40}$/.test(rev)) return false;
+      const dir = chain();
+      if (firstParent === null) {
+        const r = spawnSync("git", ["-C", dir, "rev-list", "--first-parent", "refs/remotes/origin/main"], { encoding: "utf8", maxBuffer: 256 * 1024 * 1024 });
+        if (r.status !== 0) throw new Error("cannot list citrate-chain main's first-parent history (fail closed)");
+        firstParent = new Set(r.stdout.split("\n").filter(Boolean));
+      }
+      if (firstParent.has(rev)) return "main";
+      const isAnc = (ref) => spawnSync("git", ["-C", dir, "merge-base", "--is-ancestor", rev, ref], { stdio: "ignore" }).status === 0;
+      const pins = spawnSync("git", ["-C", dir, "for-each-ref", "--format=%(refname)", "refs/remotes/origin/pin/"], { encoding: "utf8" }).stdout || "";
+      return pins.split("\n").filter(Boolean).some(isAnc) ? "pin" : false;
+    },
+  };
+}
+
 async function main(argv) {
   if (argv[0] === "--self-test") {
     const r = selfTest();
@@ -1036,6 +1368,7 @@ async function main(argv) {
   const o = parseArgs(argv.slice(1));
   const ctx = { root: o.root, head: o.head, headSha: o.headSha, labels: o.labels, branch: o.branch, base: o.base, prNumber: o.prNumber === undefined ? undefined : Number(o.prNumber), defaultBranch: o.defaultBranch, repo: o.repo, prCreatedAt: o.prCreatedAt };
   if (o.prHistory) ctx.prHistory = readJsonFile(o.prHistory);
+  if (o.chain || o.fingerprintTool || o.benchTool) ctx.recompute = toolRecompute(o, o.root || process.cwd());
   if (o.reviews) ctx.reviews = readJsonFile(o.reviews);
   if (o.checks) ctx.checkRuns = readJsonFile(o.checks);
   if (o.workflowRuns) ctx.workflowRuns = readJsonFile(o.workflowRuns);
@@ -1044,6 +1377,12 @@ async function main(argv) {
     Object.assign(ctx, { branch: ev.branch, labels: ev.labels, headSha: ev.headSha, reviews: ev.reviews, checkRuns: ev.checkRuns, workflowRuns: ev.workflowRuns, prNumber: ev.prNumber, defaultBranch: ev.defaultBranch, repo: ev.repo, prCreatedAt: ev.prCreatedAt, prHistory: ev.prHistory, base: o.base || ev.base });
   }
   if (!ctx.base) throw new UsageError("check needs --base <ref> (or --from-event)");
+  // pull_request_target (LQ-WP19 part 2): the judged commit is the head the workflow fetched; it must
+  // still be the PR's head (a newer push has its own run).
+  if (o.fromEvent && process.env.GITHUB_EVENT_NAME === "pull_request_target" && o.head) {
+    const judged = execFileSync("git", ["rev-parse", "--verify", `${o.head}^{commit}`], { cwd: o.root || process.cwd(), encoding: "utf8" }).trim();
+    if (judged !== ctx.headSha) throw new Error(`the judged commit ${judged.slice(0, 12)} is not the PR head ${clean(String(ctx.headSha)).slice(0, 12)}; the newer event re-runs (fail closed)`);
+  }
   const r = await runCheck(ctx);
   console.log(`lq / chain-touch: base ${r.base.slice(0, 12)} head ${r.head.slice(0, 12)} branch ${clean(ctx.branch || "(none)")} labels [${(ctx.labels || []).map(clean).join(", ")}]`);
   console.log(`  changed files: ${(r.files || []).length}; class C: ${r.classC.length ? r.classC.map((c) => clean(c.path)).join(", ") : "none"}`);
