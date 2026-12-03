@@ -32,7 +32,7 @@ import { flRoundCardsEnabled } from "./roundCardsFlag";
 import { GroupRoundsCard } from "./GroupRoundsCard";
 import { FlRoundsPanel } from "./FlRoundsPanel";
 import { FlBand } from "./FlBand";
-import { TogetherLive } from "./TogetherLiveRound";
+import { JoinedRoundsEmpty, TogetherLive } from "./TogetherLiveRound";
 import { useFlNetworkState } from "./useFlNetworkState";
 import type { FlNetworkState } from "./networkState";
 import { TrainTogetherView } from "./together/TrainTogetherView";
@@ -208,7 +208,7 @@ function NotLiveSubtab({ route, s, go, toast, store }: { route: string; s: AppSt
               key={`${s.signedIn}:${s.authSub ?? ""}:${s.walletAddr ?? ""}`}
               io={{ overview: () => bridge.flRounds.overview() }}
               roundDetail={(id) => bridge.trainTogether.roundDetail(id)}
-              fallback={<section className="fl-main" data-testid="rounds-live-not-live"><h1 className="fl-disp">No joined rounds on this computer yet.</h1><p className="fl-muted">This list reflects this computer's joined rounds. It does not determine whether another group round is live on the network.</p></section>}
+              fallback={<JoinedRoundsEmpty />}
             />
           )}
         </>

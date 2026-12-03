@@ -7,7 +7,7 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import type { RoundDetail } from "../bridge/lanes/l8";
 import type { FlOverview } from "../bridge/domains/flRounds";
-import { ringFromChain, TogetherLive, TogetherLiveRoundView } from "./TogetherLiveRound";
+import { JoinedRoundsEmpty, ringFromChain, TogetherLive, TogetherLiveRoundView } from "./TogetherLiveRound";
 
 const entry = { roundId: "0x" + "3e".repeat(32), title: "Lab notes", kind: "open" as const, groupHash: null, baseModelSha256: "0x" + "aa".repeat(32), startAdapterSha256: "0x" + "bb".repeat(32), dataClass: "text", loraRank: 8, minParticipants: 3, opensAt: 1, closesAt: 2, leaseHours: 4, frlClusterId: "0x" + "39".repeat(32), ordinal: 7, configHash: "0x" + "dd".repeat(32), terms: null };
 const reported = { leased: 1, submitted: 7, verified: 6, rejected: 1, bundlePublished: true, readAt: 1_796_001_000 };
@@ -129,6 +129,44 @@ describe("Train together live round (L8-WP12c)", () => {
     await act(async () => {});
     expect(m.el.querySelector('[data-testid="together-live-error"]')).not.toBeNull();
     expect(m.el.querySelector('[data-testid="fallback"]')).toBeNull();
+    m.done();
+  });
+
+  it("shows a read error when overview rejects, not a no-round claim", async () => {
+    const m = await render(<TogetherLive io={{ overview: async () => Promise.reject(new Error("offline")) }} roundDetail={vi.fn()} fallback={<p data-testid="fallback">none</p>} />);
+    await act(async () => {});
+    expect(m.el.querySelector('[data-testid="together-live-error"]')).not.toBeNull();
+    expect(m.el.querySelector('[data-testid="fallback"]')).toBeNull();
+    m.done();
+  });
+
+  it("does not show account A's pending overview or detail after an account switch or sign-out", async () => {
+    let resolveOverviewA!: (value: FlOverview) => void;
+    let resolveDetailA!: (value: RoundDetail) => void;
+    const overviewA = new Promise<FlOverview>((resolve) => { resolveOverviewA = resolve; });
+    const detailA = new Promise<RoundDetail>((resolve) => { resolveDetailA = resolve; });
+    const el = document.createElement("div");
+    document.body.appendChild(el);
+    const root = createRoot(el);
+    const fallback = <JoinedRoundsEmpty />;
+    await act(async () => root.render(<TogetherLive key="signed-in:A" io={{ overview: () => overviewA }} roundDetail={() => detailA} fallback={fallback} />));
+    await act(async () => root.render(<TogetherLive key="signed-in:B" io={{ overview: async () => ({ consentedRounds: [], consentError: null }) as unknown as FlOverview }} roundDetail={vi.fn()} fallback={fallback} />));
+    await act(async () => { resolveOverviewA({ consentedRounds: [entry.roundId], consentError: null } as unknown as FlOverview); await overviewA; });
+    expect(el.querySelector('[data-testid="together-live"]')).toBeNull();
+    expect(el.querySelector('[data-testid="rounds-live-not-live"]')).not.toBeNull();
+    await act(async () => root.render(<TogetherLive key="signed-in:A-detail" io={{ overview: async () => ({ consentedRounds: [entry.roundId], consentError: null }) as unknown as FlOverview }} roundDetail={() => detailA} fallback={fallback} />));
+    await act(async () => root.render(<TogetherLive key="signed-out" io={{ overview: async () => ({ consentedRounds: [], consentError: null }) as unknown as FlOverview }} roundDetail={vi.fn()} fallback={fallback} />));
+    await act(async () => { resolveDetailA(detail()); await detailA; });
+    expect(el.querySelector('[data-testid="together-live"]')).toBeNull();
+    expect(el.querySelector('[data-testid="together-live-error"]')).toBeNull();
+    act(() => root.unmount());
+    el.remove();
+  });
+
+  it("empty joined-round copy does not claim there are no live network rounds", async () => {
+    const m = await render(<JoinedRoundsEmpty />);
+    expect(m.el.textContent).toContain("No joined rounds on this computer yet.");
+    expect(m.el.textContent).toContain("does not determine whether another group round is live");
     m.done();
   });
 });

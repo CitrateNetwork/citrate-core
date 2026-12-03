@@ -128,6 +128,11 @@ export interface TogetherLiveIo {
   overview: () => Promise<FlOverview>;
 }
 
+/** No locally joined round is known; this says nothing about network-wide round activity. */
+export function JoinedRoundsEmpty() {
+  return <section className="fl-main" data-testid="rounds-live-not-live"><h1 className="fl-disp">No joined rounds on this computer yet.</h1><p className="fl-muted">This list reflects this computer's joined rounds. It does not determine whether another group round is live on the network.</p></section>;
+}
+
 type Read = "reading" | "none" | { kind: "error"; reason: string } | { kind: "details"; details: RoundDetail[]; failed: number };
 
 /** The joined rounds' live views (each consent core has an entry for), or `fallback` only when
