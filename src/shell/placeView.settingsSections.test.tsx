@@ -13,7 +13,7 @@ import { ACCOUNT_SETTINGS } from "./places";
 // Sub-nav label → a line only that section renders.
 const SECTIONS: Record<string, [string, string]> = {
   account: ["Account & RBAC", "Entitlement claim"],
-  connections: ["Connections", "Connections · mount as MCP tools for your agent"],
+  connections: ["Connections", "Connections · saved securely on this device"],
   api: ["API endpoints & keys", "RPC endpoint"],
   keys: ["Keys & security", "Custody vault"],
   billing: ["Memberships & billing", "Receipts"],
@@ -71,6 +71,9 @@ describe("Settings sub-nav: every account-level section opens", () => {
       expect(store.state.route).toBe("settings");
       expect(store.state.sSec).toBe(id);
       expect(host?.querySelector('[data-surface="settings"]')?.textContent ?? "").toContain(marker);
+      if (id === "connections") {
+        expect(host?.querySelector('[data-surface="settings"]')?.textContent ?? "").not.toContain("mount as MCP tools");
+      }
     });
   }
 });

@@ -624,7 +624,7 @@ export function Settings({ store, s, sections, heading = "Settings" }: { store: 
           <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
             <div className="surface" style={{ display: "flex", flexDirection: "column" }}>
               <div style={{ padding: "14px 18px", borderBottom: "1px solid var(--line-1)", display: "flex", flexDirection: "column", gap: 3 }}>
-                <span className="eyebrow">Connections · mount as MCP tools for your agent</span>
+                <span className="eyebrow">Connections · saved securely on this device</span>
                 <span style={{ fontSize: 12, color: "var(--tx-3)" }}>
                   {BRIDGE_MODE === "tauri"
                     ? "Connect a service and its OAuth sign-in opens in your system browser; on success the token is sealed in the OS keyring — never in the app bundle or the browser."
