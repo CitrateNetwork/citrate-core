@@ -105,11 +105,30 @@ describe("Train together live round (L8-WP12c)", () => {
     m.done();
   });
 
-  it("a failed read of the joined rounds shows the fallback, never an invented round", async () => {
+  it("a failed joined-round list read shows an error, not the empty-round fallback", async () => {
     const m = await render(<TogetherLive io={{ overview: async () => ({ consentedRounds: [], consentError: "fl_consent.json is not valid JSON" }) as unknown as FlOverview }} roundDetail={vi.fn(async () => Promise.reject(new Error("not seen")))} fallback={<p data-testid="fallback">none</p>} />);
     await act(async () => {});
-    expect(m.el.querySelector('[data-testid="fallback"]')).not.toBeNull();
+    expect(m.el.querySelector('[data-testid="together-live-error"]')?.textContent).toContain("fl_consent.json is not valid JSON");
+    expect(m.el.querySelector('[data-testid="fallback"]')).toBeNull();
     expect(m.el.querySelector('[data-testid="together-live"]')).toBeNull();
+    m.done();
+  });
+
+  it("keeps readable rounds and warns when another joined round detail fails", async () => {
+    const missing = "0x" + "4f".repeat(32);
+    const m = await render(<TogetherLive io={{ overview: async () => ({ consentedRounds: [entry.roundId, missing], consentError: null }) as unknown as FlOverview }} roundDetail={async (id) => id === entry.roundId ? detail() : Promise.reject(new Error("offline"))} fallback={<p data-testid="fallback">none</p>} />);
+    await act(async () => {});
+    expect(m.el.querySelector('[data-testid="together-live"]')).not.toBeNull();
+    expect(m.el.querySelector('[data-testid="together-live-partial"]')?.textContent).toContain("1 joined round could not be read");
+    expect(m.el.querySelector('[data-testid="fallback"]')).toBeNull();
+    m.done();
+  });
+
+  it("shows read error when every joined detail fails", async () => {
+    const m = await render(<TogetherLive io={{ overview: async () => ({ consentedRounds: [entry.roundId], consentError: null }) as unknown as FlOverview }} roundDetail={async () => Promise.reject(new Error("offline"))} fallback={<p data-testid="fallback">none</p>} />);
+    await act(async () => {});
+    expect(m.el.querySelector('[data-testid="together-live-error"]')).not.toBeNull();
+    expect(m.el.querySelector('[data-testid="fallback"]')).toBeNull();
     m.done();
   });
 });
