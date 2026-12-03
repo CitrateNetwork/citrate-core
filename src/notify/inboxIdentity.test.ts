@@ -3,8 +3,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { bridge } from "../bridge";
 import { applyAuthStatus } from "../shell/actions/l3/auth";
 import { store } from "../shell/store";
-import { groupsSlice, reloadMessages } from "../shell/slices/groups";
-import type { GroupMessage } from "../bridge/domains";
+import { groupsSlice, refreshGroups, reloadMessages } from "../shell/slices/groups";
+import type { Group, GroupMessage } from "../bridge/domains";
 import { inboxItems, inboxSlice, markRead, pushItems } from "./inboxSlice";
 import type { InboxItem } from "./types";
 import { mentionsSource } from "./sources/mentions";
@@ -77,6 +77,18 @@ describe("Inbox identity isolation", () => {
     await pending;
     expect(inboxItems()).toEqual([]);
     expect(groupsSlice.get().history[groupId]).toBeUndefined();
+  });
+
+  it("discards an A group-list response after B becomes active", async () => {
+    applyAuthStatus(store, claim("A"));
+    let deliver!: (groups: Group[]) => void;
+    vi.spyOn(bridge.groups, "list").mockImplementation(() => new Promise((resolve) => { deliver = resolve; }));
+    const pending = refreshGroups();
+    applyAuthStatus(store, claim("B"));
+    deliver([{ id: "a1".repeat(32), name: "A-only group", owner: "0x1", kind: "forum", members: [] }]);
+    await pending;
+    expect(groupsSlice.get().groups).toEqual([]);
+    expect(groupsSlice.get().history).toEqual({});
   });
 
   it("does not persist an email when the authority omits a subject", () => {
