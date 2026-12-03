@@ -193,7 +193,7 @@ function importLegacyOnce(): Promise<void> {
       groupsSlice.set({ historyNote: `The earlier group history was not fully moved into the sealed store (${r.messages} of ${legacy?.count ?? "?"} earlier messages), so the old copy is kept on this device.` });
     } catch (e) {
       if (epoch !== historyEpoch) return;
-      groupsSlice.set({ historyNote: `The earlier group history could be moved into the sealed store (${message(e)}), so the old copy is kept on this device.` });
+      groupsSlice.set({ historyNote: `The earlier group history could not be moved into the sealed store (${message(e)}), so the old copy is kept on this device.` });
     }
     if (!legacy || epoch !== historyEpoch) return;
     for (const [gid, rows] of Object.entries(legacy.parsed)) {
