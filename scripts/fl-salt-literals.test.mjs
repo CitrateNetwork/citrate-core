@@ -40,7 +40,8 @@ const NOT_PRODUCTION = /(_tests?\.rs|\.test\.tsx?|\.test\.mjs|\.md|\.json|\.snap
 const INT_SUFFIX = String.raw`(?:n|_?(?:u|i)(?:8|16|32|64|128|size))?`;
 const NUM = String.raw`(?:[0-9][0-9_]*(?:\.[0-9]+)?${INT_SUFFIX}|(?:BigInt|U256::from|u128::from|BigNumber\.from)\(\s*["']?[0-9][0-9_]*["']?\s*\))`;
 // The 18-decimals unit (the decimals do not change with the supply, so the unit alone is allowed).
-const UNIT18 = String.raw`(?:10n?\s*\*\*\s*1[5-8]n?|10(?:_?u128)?\.pow\(\s*1[5-8]\s*\)|\b(?:WEI|SALT|ONE_SALT|WEI_PER_SALT)\b|(?<![0-9A-Za-z_])1(?:_?000){5,6}${INT_SUFFIX}(?![0-9A-Za-z_]))`;
+const UNIT18_CORE = String.raw`(?:10n?\s*\*\*\s*1[5-8]n?|10(?:_?u128)?\.pow\(\s*1[5-8]\s*\)|\b(?:WEI|SALT|ONE_SALT|WEI_PER_SALT)\b|(?<![0-9A-Za-z_])1(?:_?000){5,6}${INT_SUFFIX}(?![0-9A-Za-z_]))`;
+const UNIT18 = String.raw`(?:${UNIT18_CORE}|\(\s*${UNIT18_CORE}\s*\))`;
 
 const AMOUNT_PATTERNS = [
   // A divisor that is exactly the unit written out (10^15..10^18, `wei / 1_000_000_000_000_000_000u128`)
@@ -53,7 +54,7 @@ const AMOUNT_PATTERNS = [
       ),
   }],
   ["an exponent of 1e15 or more", /(?<![0-9A-Za-z_.])[0-9]+(\.[0-9]+)?[eE]\+?0*(1[5-9]|[2-9][0-9]|[1-9][0-9]{2,})(?![0-9])/],
-  ["a power of ten of 10^19 or more", /(?<![0-9A-Za-z_])10n?\s*\*\*\s*0*(19|[2-9][0-9]|[1-9][0-9]{2,})n?(?![0-9])|(?<![0-9A-Za-z_])10(_?u128)?\.pow\(\s*0*(19|[2-9][0-9]|[1-9][0-9]{2,})\s*\)/],
+  ["a power of ten of 10^19 or more", /(?<![0-9A-Za-z_])10n?\s*\*\*\s*\(?\s*0*(19|[2-9][0-9]|[1-9][0-9]{2,})n?\s*\)?(?![0-9])|(?<![0-9A-Za-z_])10(_?u128)?\.pow\(\s*0*(19|[2-9][0-9]|[1-9][0-9]{2,})\s*\)/],
   ["a number times the 18-decimals unit", new RegExp(String.raw`(?<![0-9A-Za-z_.])${NUM}\s*\*\s*${UNIT18}`)],
   ["the 18-decimals unit times a number", new RegExp(String.raw`${UNIT18}\s*\*\s*${NUM}`)],
   ["parseEther / parseUnits", /\bparse(Ether|Units)\s*\(/],
@@ -140,6 +141,8 @@ describe("SALT amount literals in core FL code (TOK1B X12, SALT SUPPLY SCALE)", 
       ["a.rs", "const BOND: u128 = 1_000_000_000_000_000_000;"],
       ["a.ts", "const reward = 5e18;"],
       ["a.ts", "const bond = 100n * 10n ** 18n;"],
+      ["a.ts", "const bond = 100n * (10n ** 18n);"],
+      ["a.ts", "const bond = (10n ** 18n) * 100n;"],
       ["a.ts", "const bond = 10n ** 18n * 100n;"],
       ["a.rs", "let fee = 3 * 10u128.pow(18);"],
       ["a.ts", "const fee = 2.5 * WEI;"],
@@ -152,6 +155,7 @@ describe("SALT amount literals in core FL code (TOK1B X12, SALT SUPPLY SCALE)", 
       ["a.ts", "const b = 6e+20;"],
       ["a.ts", "const bond = 10n ** 20n;"],
       ["a.ts", "const bond = 10n ** 100n;"],
+      ["a.ts", "const bond = 10n ** (100n);"],
       ["a.rs", "let bond = 10u128.pow(100);"],
       ["a.rs", "let fee = 600u128 * 10u128.pow(18);"],
       ["a.rs", "let fee = 600_u128 * 10_u128.pow(18);"],
@@ -167,6 +171,7 @@ describe("SALT amount literals in core FL code (TOK1B X12, SALT SUPPLY SCALE)", 
     for (const [f, src] of seeded) expect(amountLiterals(f, src).length, src).toBeGreaterThan(0);
     const allowed = [
       ["a.ts", "const WEI = 10n ** 18n;"],
+      ["a.ts", "const WEI = (10n ** 18n);"],
       ["a.ts", "const small = 1e014;"],
       ["a.ts", 'return BigInt(m[1]) * 10n ** 18n + BigInt((m[2] ?? "").padEnd(18, "0") || "0");'],
       ["a.rs", "const SALT_DECIMALS: usize = 18;"],
