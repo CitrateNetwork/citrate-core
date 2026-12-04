@@ -13,6 +13,8 @@
 //! Nothing here touches a member secret. The I3-4 prover (secret loaded from kit custody, wiped
 //! after use) builds on the [`artifact`] gate.
 
+#![cfg_attr(not(test), deny(clippy::unwrap_used))]
+
 pub mod artifact;
 pub mod field;
 pub mod pins;
