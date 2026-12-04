@@ -83,7 +83,10 @@ jobs:
       - name: Install harness tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y xvfb dbus iproute2 python3
+          # gnome-keyring + dbus-x11: the keyring-dies mode needs a real session keyring to kill
+          # and restart, as the packaged-acceptance jobs have (review of #1480: without it the
+          # stand-in app never spawns citrate and the restart path is never exercised).
+          sudo apt-get install -y xvfb dbus dbus-x11 gnome-keyring iproute2 python3
       - name: Allow unprivileged user namespaces
         shell: bash
         run: |
@@ -93,7 +96,7 @@ jobs:
             sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           fi
           unshare --user --map-root-user --pid --fork --mount-proc --net true
-      - name: Every pinned package is an asset of its GitHub release, at the pinned sha256
+      - name: Every pin is its GitHub release asset at the pinned sha256 or a CDN file with its updater signature; "to" is the live feed release
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -126,6 +129,12 @@ jobs:
     timeout-minutes: 75
     env:
       K1L_LAUNCH_TIMEOUT: "240"
+      # LQ-WP16: each launch of the package under test also writes logs/perf-<kind>.json (launch
+      # to sidecars, RSS 120 s after app start), uploaded with the logs; three such runs of 0.5.9
+      # on one runner type are a baseline for release/perf-budgets.json (perf-budget.mjs baseline).
+      K1L_PERF_IDLE_SECS: "120"
+      K1L_PERF_RUNNER: ${{ matrix.runner }}
+      K1L_PERF_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -134,7 +143,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-0 libgtk-3-0t64 xvfb dbus dbus-x11 \
-            gnome-keyring iproute2 python3
+            gnome-keyring iproute2 python3 minisign
       - name: Allow unprivileged user namespaces
         shell: bash
         run: |
@@ -142,7 +151,7 @@ jobs:
             sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           fi
           unshare --user --map-root-user --pid --fork --mount-proc --net true
-      - name: Fetch the pinned packages (sha256-checked)
+      - name: Fetch the pinned packages (sha256-checked; a CDN pin also by its committed updater signature)
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -154,6 +163,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          # The perf record names the version under test: the pinned "to" release for this arch.
+          K1L_PERF_VERSION="$(awk -v a="${{ matrix.arch }}" '$1 == "to" && $3 == a {print $2; exit}' scripts/ci/linux-native-acceptance/pins.txt)"
+          export K1L_PERF_VERSION
           scripts/ci/linux-native-acceptance.sh --fetch "${{ matrix.arch }}" --cache "$RUNNER_TEMP/k1l-cache" \
             --work "$RUNNER_TEMP/k1l-work" --log-dir "$GITHUB_WORKSPACE/k1l-logs"
       - name: Upload acceptance logs
@@ -204,7 +216,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf \
-            libgtk-3-dev file xdg-utils xvfb dbus dbus-x11 gnome-keyring iproute2 python3
+            libgtk-3-dev file xdg-utils xvfb dbus dbus-x11 gnome-keyring iproute2 python3 minisign
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
         with:
           key: update-e2e-${{ matrix.arch }}
@@ -245,13 +257,14 @@ jobs:
   # LQ-WP15: packaged acceptance on this build's own packages (Linux aarch64: the arch release.yml
   # builds on GitHub; x86_64 is still built on its host). Red first: a copy whose node cannot start
   # must FAIL launch, or the gate is not judging anything; then the real .deb and AppImage pass
-  # launch, restart, quit and reap. The 0.5.9 -> this build update scenario is a follow-up (the
-  # 0.5.9 packages are on the CDN, not a GitHub release, so pins.txt cannot name them yet).
+  # launch, restart, quit and reap. Last, the update scenario: the release the live feed serves
+  # (on the CDN, not a GitHub release, so each package must verify against the updater key pinned
+  # in tauri.conf.json; fetch-feed-release.sh) installed and run first, then this build over it.
   branch-build:
     name: packaged acceptance of this build (aarch64)
     if: ${{ inputs.packages_artifact != '' && inputs.packages_artifact != null }}
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 90
+    timeout-minutes: 150
     permissions:
       contents: read
       actions: read # a manual run downloads another run's artifact
@@ -265,7 +278,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-0 libgtk-3-0t64 xvfb dbus dbus-x11 \
-            gnome-keyring iproute2 python3
+            gnome-keyring iproute2 python3 minisign
       - name: Allow unprivileged user namespaces
         shell: bash
         run: |
@@ -273,9 +286,11 @@ jobs:
             sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           fi
           unshare --user --map-root-user --pid --fork --mount-proc --net true
-      - name: Self-test of the first-launch record checks
+      - name: Self-test of the first-launch record and node RPC checks
         shell: bash
-        run: scripts/ci/linux-native-acceptance/first-launch-records.sh --self-test
+        run: |
+          scripts/ci/linux-native-acceptance/first-launch-records.sh --self-test
+          python3 -I scripts/ci/linux-native-acceptance/node-rpc-probe.py --self-test
       - name: Download the build's packages
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
@@ -319,6 +334,8 @@ jobs:
         env:
           # Keep the run dir (HOMEs) for the record checks below; the runner is thrown away.
           K1L_KEEP: "1"
+          # After each launch, the node must answer with chain 40204 and the r1007 genesis.
+          K1L_RPC_PROBE: "1"
         run: |
           scripts/ci/linux-native-acceptance.sh --deb "$RUNNER_TEMP/k1l-build/Citrate-Core-linux-aarch64.deb" \
             --appimage "$RUNNER_TEMP/k1l-build/Citrate-Core-linux-aarch64.AppImage" \
@@ -336,6 +353,20 @@ jobs:
           rc=${PIPESTATUS[0]}
           { echo "### First-launch records"; echo '```'; cat "$GITHUB_WORKSPACE/k1l-build-logs/first-launch-records.txt"; echo '```'; } >>"$GITHUB_STEP_SUMMARY"
           exit "$rc"
+      - name: Fetch the release members run today (live feed), signed by the pinned updater key
+        shell: bash
+        run: scripts/ci/linux-native-acceptance/fetch-feed-release.sh aarch64 "$RUNNER_TEMP/k1l-from"
+      - name: Update scenario, the feed's release to this build (.deb and AppImage, same HOME)
+        shell: bash
+        env:
+          K1L_RPC_PROBE: "1"
+        run: |
+          echo "from $(cat "$RUNNER_TEMP/k1l-from/from-version") (live feed) to this build"
+          scripts/ci/linux-native-acceptance.sh --deb "$RUNNER_TEMP/k1l-build/Citrate-Core-linux-aarch64.deb" \
+            --deb-from "$RUNNER_TEMP/k1l-from/from.deb" \
+            --appimage "$RUNNER_TEMP/k1l-build/Citrate-Core-linux-aarch64.AppImage" \
+            --appimage-from "$RUNNER_TEMP/k1l-from/from.AppImage" \
+            --work "$RUNNER_TEMP/k1l-update" --log-dir "$GITHUB_WORKSPACE/k1l-update-logs"
       - name: Upload acceptance logs
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -344,5 +375,6 @@ jobs:
           path: |
             k1l-control-logs
             k1l-build-logs
+            k1l-update-logs
           if-no-files-found: warn
           retention-days: 14
