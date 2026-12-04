@@ -48,7 +48,7 @@ done
 git rev-parse --is-inside-work-tree >/dev/null 2>&1 || die "not inside a git checkout"
 [ -n "$BRANCH" ] || BRANCH="$(git symbolic-ref --quiet --short HEAD)" || die "detached HEAD: pass --branch"
 [[ "$BRANCH" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]*$ ]] && [[ "$BRANCH" != *..* ]] || die "branch '$BRANCH' is not a plain branch name"
-[ -z "$(git status --porcelain --untracked-files=no)" ] || die "uncommitted changes: commit and push first (the host checks the pushed commit)"
+[ -z "$(git status --porcelain --untracked-files=all)" ] || die "uncommitted changes: commit and push first (the host checks the pushed commit)"
 
 # The toolchain of ci.yml's `rust` job (the gate this predicts), read now, never hard-coded here.
 [ -n "$CI_YML" ] || CI_YML="$(git rev-parse --show-toplevel)/.github/workflows/ci.yml"

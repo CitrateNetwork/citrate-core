@@ -73,6 +73,14 @@ describe("L0-WP15: remote-check.sh", () => {
     expect(r.out).toMatch(/uncommitted changes/);
   });
 
+  it("refuses an untracked file before planning a remote check", () => {
+    const w = repo();
+    writeFileSync(join(w, "untracked.txt"), "local-only\n");
+    const r = run(w, ["--print"]);
+    expect(r.code).toBe(2);
+    expect(r.out).toMatch(/uncommitted changes/);
+  });
+
   it("refuses an unpushed head: the host fetches from GitHub, so it can only test what was pushed", () => {
     const w = repo({ pushed: false });
     const r = run(w, ["--print"]);
