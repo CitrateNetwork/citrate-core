@@ -9,7 +9,7 @@
 // scratch clone with a bare "origin" on disk.
 import { afterEach, describe, expect, it } from "vitest";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ROOT } from "../seams-snapshot.mjs";
@@ -79,6 +79,18 @@ describe("L0-WP15: remote-check.sh", () => {
     const r = run(w, ["--print"]);
     expect(r.code).toBe(2);
     expect(r.out).toMatch(/uncommitted changes/);
+  });
+
+  it("refuses a failed git status even when it prints no changes", () => {
+    const w = repo();
+    const bin = mkdtempSync(join(tmpdir(), "remote-check-git-fail-"));
+    dirs.push(bin);
+    const wrapper = join(bin, "git");
+    writeFileSync(wrapper, '#!/bin/sh\nif [ "$1" = status ]; then exit 1; fi\nexec /usr/bin/git "$@"\n');
+    chmodSync(wrapper, 0o755);
+    const r = run(w, ["--print"], { PATH: `${bin}:/usr/bin:/bin:/usr/local/bin` });
+    expect(r.code).toBe(2);
+    expect(r.out).toMatch(/cannot check git status/);
   });
 
   it("refuses an unpushed head: the host fetches from GitHub, so it can only test what was pushed", () => {
