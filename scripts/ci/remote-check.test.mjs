@@ -120,7 +120,8 @@ describe("L0-WP15: remote-check.sh", () => {
     const r = run(w, ["--print", "--ci", join(ROOT, ".github/workflows/ci.yml")]);
     expect(r.code).toBe(0);
     expect(r.out).toContain(`toolchain: ${CI_TOOLCHAIN} (ci.yml rust job)`);
-    expect((/^ssh argv: (.*)$/m.exec(r.out) || [])[1]).toMatch(new RegExp(` ${CI_TOOLCHAIN.replace(/\./g, "\\.")}$`));
+    const argv = (/^ssh argv: (.*)$/m.exec(r.out) || [])[1] ?? "";
+    expect(argv.endsWith(" " + CI_TOOLCHAIN)).toBe(true);
     expect(r.out).toMatch(/\. "\$HOME\/\.cargo\/env"/);
     expect(r.out).toMatch(/rustup run "\$TC" cargo --version/);
     expect(r.out).toMatch(/remote-check: no cargo \+\$TC on this host/);
