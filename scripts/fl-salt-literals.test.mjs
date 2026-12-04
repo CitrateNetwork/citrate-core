@@ -42,6 +42,7 @@ const NUM = String.raw`(?:[0-9][0-9_]*(?:\.[0-9]+)?${INT_SUFFIX}|(?:BigInt|U256:
 // The 18-decimals unit (the decimals do not change with the supply, so the unit alone is allowed).
 const UNIT18_CORE = String.raw`(?:10n?\s*\*\*\s*1[5-8]n?|10(?:_?u128)?\.pow\(\s*1[5-8]\s*\)|\b(?:WEI|SALT|ONE_SALT|WEI_PER_SALT)\b|(?<![0-9A-Za-z_])1(?:_?000){5,6}${INT_SUFFIX}(?![0-9A-Za-z_]))`;
 const UNIT18 = String.raw`(?:${UNIT18_CORE}|\(\s*${UNIT18_CORE}\s*\))`;
+const HIGH_POWER_EXP = String.raw`0*(?:19|[2-9][0-9]|[1-9][0-9]{2,})`;
 
 const AMOUNT_PATTERNS = [
   // A divisor that is exactly the unit written out (10^15..10^18, `wei / 1_000_000_000_000_000_000u128`)
@@ -54,7 +55,7 @@ const AMOUNT_PATTERNS = [
       ),
   }],
   ["an exponent of 1e15 or more", /(?<![0-9A-Za-z_.])[0-9]+(\.[0-9]+)?[eE]\+?0*(1[5-9]|[2-9][0-9]|[1-9][0-9]{2,})(?![0-9])/],
-  ["a power of ten of 10^19 or more", /(?<![0-9A-Za-z_])10n?\s*\*\*\s*\(?\s*0*(19|[2-9][0-9]|[1-9][0-9]{2,})n?\s*\)?(?![0-9])|(?<![0-9A-Za-z_])10(_?u128)?\.pow\(\s*0*(19|[2-9][0-9]|[1-9][0-9]{2,})\s*\)/],
+  ["a power of ten of 10^19 or more", new RegExp(String.raw`(?<![0-9A-Za-z_])10n?\s*\*\*\s*(?:${HIGH_POWER_EXP}n?(?![0-9])|\(\s*${HIGH_POWER_EXP}n?\s*\))|(?<![0-9A-Za-z_])10(_?u128)?\.pow\(\s*${HIGH_POWER_EXP}\s*\)`)],
   ["a number times the 18-decimals unit", new RegExp(String.raw`(?<![0-9A-Za-z_.])${NUM}\s*\*\s*${UNIT18}`)],
   ["the 18-decimals unit times a number", new RegExp(String.raw`${UNIT18}\s*\*\s*${NUM}`)],
   ["parseEther / parseUnits", /\bparse(Ether|Units)\s*\(/],
@@ -172,6 +173,7 @@ describe("SALT amount literals in core FL code (TOK1B X12, SALT SUPPLY SCALE)", 
     const allowed = [
       ["a.ts", "const WEI = 10n ** 18n;"],
       ["a.ts", "const WEI = (10n ** 18n);"],
+      ["a.ts", "const small = 10n ** (100n % 10n);"],
       ["a.ts", "const small = 1e014;"],
       ["a.ts", 'return BigInt(m[1]) * 10n ** 18n + BigInt((m[2] ?? "").padEnd(18, "0") || "0");'],
       ["a.rs", "const SALT_DECIMALS: usize = 18;"],
