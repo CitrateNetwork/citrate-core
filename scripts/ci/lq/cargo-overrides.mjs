@@ -274,13 +274,14 @@ export function cargoFindings(files) {
     for (const { line, text: raw } of logicalLines(text)) {
       const add = (msg) => out.push({ file, line, msg });
       const indent = raw.match(/^\s*/)[0].length;
+      // A job has its own runner workspace. Steps in that job share it, so a script written in
+      // one run block remains executable by a later step; only a new job resets this inventory.
+      if (/^  [A-Za-z_][\w-]*:\s*$/.test(raw)) writtenScripts.clear();
       if (runIndent !== null && raw.trim() && indent <= runIndent) {
         runIndent = null;
-        writtenScripts.clear();
       }
       if (/^\s*(?:-\s+)?run:\s*[|>][-+]?\s*$/.test(raw)) {
         runIndent = raw.indexOf("run:");
-        writtenScripts.clear();
       }
       if (bodies.has(line)) {
         // Data to the shell, but the interpreter can still run cargo or write the lock.
