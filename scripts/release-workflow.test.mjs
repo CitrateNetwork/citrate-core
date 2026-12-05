@@ -123,6 +123,12 @@ describe("release-windows.yml unsigned updater handoff", () => {
     expect(pushPaths).toContain('"src-tauri/tauri.bundle-windows.conf.json"');
   });
 
+  it("rechecks pinned Windows staging when the runtime digest manifest changes", () => {
+    const pushPaths = windowsWf.slice(windowsWf.indexOf("  push:\n"), windowsWf.indexOf("\npermissions:"));
+    expect(windowsWf).toContain("verify-runtime-deps.sh src-tauri/runtime-deps.sha256");
+    expect(pushPaths).toContain('"src-tauri/runtime-deps.sha256"');
+  });
+
   it("grants Actions read only to jobs that can download artifacts from another run", () => {
     const winJobs = jobs(windowsWf);
     for (const name of ["bundle", "smoke"]) {

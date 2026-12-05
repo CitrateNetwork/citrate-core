@@ -70,6 +70,7 @@ on:
       - "release/components.json"
       - "src-tauri/tauri.conf.json"
       - "src-tauri/tauri.bundle-windows.conf.json"
+      - "src-tauri/runtime-deps.sha256"
 
 permissions:
   contents: read
