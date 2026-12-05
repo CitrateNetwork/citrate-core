@@ -71,6 +71,18 @@ on:
       - "src-tauri/tauri.conf.json"
       - "src-tauri/tauri.bundle-windows.conf.json"
       - "src-tauri/runtime-deps.sha256"
+      - "scripts/windows-pinned-names.mjs"
+      - "scripts/network-cut.py"
+      - "release/network-cut.json"
+      - "scripts/check-network-profile.sh"
+      - "scripts/ci/verify-runtime-deps.sh"
+      - "scripts/stage-skills-bundle.mjs"
+      - "scripts/stage-knowledge-corpus.mjs"
+      - "scripts/check-staged-corpus.mjs"
+      - "scripts/third-party-notices.mjs"
+      - "scripts/licence-inventory.mjs"
+      - "package.json"
+      - "package-lock.json"
 
 permissions:
   contents: read

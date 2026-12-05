@@ -129,6 +129,19 @@ describe("release-windows.yml unsigned updater handoff", () => {
     expect(pushPaths).toContain('"src-tauri/runtime-deps.sha256"');
   });
 
+  it("rechecks every directly invoked Windows staging and smoke input", () => {
+    const pushPaths = windowsWf.slice(windowsWf.indexOf("  push:\n"), windowsWf.indexOf("\npermissions:"));
+    const directInputs = [
+      "scripts/windows-pinned-names.mjs", "scripts/network-cut.py", "release/network-cut.json",
+      "scripts/check-network-profile.sh", "scripts/ci/verify-runtime-deps.sh",
+      "scripts/stage-skills-bundle.mjs", "scripts/stage-knowledge-corpus.mjs",
+      "scripts/check-staged-corpus.mjs", "scripts/third-party-notices.mjs",
+      "scripts/licence-inventory.mjs", "package.json", "package-lock.json",
+    ];
+    for (const input of directInputs) expect(pushPaths, input).toContain(`"${input}"`);
+    expect(windowsWf).toContain("- run: npm ci");
+  });
+
   it("grants Actions read only to jobs that can download artifacts from another run", () => {
     const winJobs = jobs(windowsWf);
     for (const name of ["bundle", "smoke"]) {
