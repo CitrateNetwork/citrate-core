@@ -113,6 +113,8 @@ describe("release-windows.yml unsigned updater handoff", () => {
     expect(fixture).toBeGreaterThan(0);
     expect(fixture).toBeLessThan(download);
     expect(smoke).toContain("scripts/ci/test-windows-installer-provenance.ps1");
+    const pushPaths = windowsWf.slice(windowsWf.indexOf("  push:\n"), windowsWf.indexOf("\npermissions:"));
+    expect(pushPaths).toContain('"scripts/ci/test-windows-installer-provenance.ps1"');
   });
 
   it("grants Actions read only to jobs that can download artifacts from another run", () => {

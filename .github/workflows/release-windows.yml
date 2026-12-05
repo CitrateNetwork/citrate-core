@@ -62,6 +62,7 @@ on:
     paths:
       - ".github/workflows/release-windows.yml"
       - "scripts/ci/windows-smoke.ps1"
+      - "scripts/ci/test-windows-installer-provenance.ps1"
       - "scripts/ci/consensus-fingerprint.py"
       - "scripts/build-component.sh"
       - "scripts/build-sidecar.sh"
