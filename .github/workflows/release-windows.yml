@@ -68,6 +68,8 @@ on:
       - "scripts/build-sidecar.sh"
       - "scripts/component-pins.mjs"
       - "release/components.json"
+      - "src-tauri/tauri.conf.json"
+      - "src-tauri/tauri.bundle-windows.conf.json"
 
 permissions:
   contents: read

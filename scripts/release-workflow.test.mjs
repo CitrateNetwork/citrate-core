@@ -117,6 +117,12 @@ describe("release-windows.yml unsigned updater handoff", () => {
     expect(pushPaths).toContain('"scripts/ci/test-windows-installer-provenance.ps1"');
   });
 
+  it("rechecks Windows packaging when either Tauri bundle input changes", () => {
+    const pushPaths = windowsWf.slice(windowsWf.indexOf("  push:\n"), windowsWf.indexOf("\npermissions:"));
+    expect(pushPaths).toContain('"src-tauri/tauri.conf.json"');
+    expect(pushPaths).toContain('"src-tauri/tauri.bundle-windows.conf.json"');
+  });
+
   it("grants Actions read only to jobs that can download artifacts from another run", () => {
     const winJobs = jobs(windowsWf);
     for (const name of ["bundle", "smoke"]) {
