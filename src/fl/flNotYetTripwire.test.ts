@@ -51,7 +51,7 @@ export function notYetLines(src: string): string[] {
   const hits: string[] = [];
   for (const raw of src.split("\n")) {
     const t = raw.trim();
-    if (t.startsWith("//") || (!inBlock && /^\*(?!\/)/.test(t))) continue;
+    if (!inBlock && /^\*(?!\/)/.test(t)) continue;
     let code = "";
     let quote = "";
     for (let i = 0; i < raw.length; i++) {
@@ -63,6 +63,7 @@ export function notYetLines(src: string): string[] {
         if (c === "\\") code += raw[++i] ?? "";
         else if (c === quote) quote = "";
       } else if (c === "/" && raw[i + 1] === "*") { inBlock = true; i++; }
+      else if (c === "/" && raw[i + 1] === "/") break;
       else {
         code += c;
         if (c === '"' || c === "'" || c === "`") quote = c;
@@ -94,6 +95,11 @@ describe("FL not-yet tripwire (L8-WP16e)", () => {
   it("the matcher skips comments and catches shipped strings", () => {
     const src = ['// not in this build (a comment)', "/* activating soon", "   still a comment */", ' * not bundled', 'const a = "Cleaning is not in this build";', "<span>activating soon</span>", '/* note */ const label = "not in this build";', '/* note', '*/ const tail = "not bundled";'].join("\n");
     expect(notYetLines(src)).toEqual(['const a = "Cleaning is not in this build";', "<span>activating soon</span>", '/* note */ const label = "not in this build";', '*/ const tail = "not bundled";']);
+  });
+
+  it("closes block comments before reading line comments and keeps quoted slashes", () => {
+    const src = ['/* note', '// note */', 'const next = "not in this build";', 'const safe = 1; // not bundled', 'const url = "https://example.org/not bundled";'].join("\n");
+    expect(notYetLines(src)).toEqual(['const next = "not in this build";', 'const url = "https://example.org/not bundled";']);
   });
 
   it("a removed phrase requires lowering the recorded count before another can be added", () => {
