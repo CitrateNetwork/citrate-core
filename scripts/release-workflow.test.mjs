@@ -97,6 +97,12 @@ describe("release-windows.yml unsigned updater handoff", () => {
     expect(step).toContain("$manifest.version -cne $expectedVersion");
     expect(step).toContain("$manifest.commit -cne $env:GITHUB_SHA");
     expect(step).toContain("$manifest.runAttempt -cne $env:GITHUB_RUN_ATTEMPT");
+    // A singleton JSON array can make PowerShell's -cne yield an empty (false) collection.
+    expect(step).toContain("$manifest -isnot [pscustomobject]");
+    expect(step).toContain("$manifest.$field -isnot [string]");
+    expect(step).toContain("$manifest.$field -isnot [long]");
+    expect(step).toContain("$manifest.$field -isnot [int]");
+    expect(step).toContain("$expectedKeys");
   });
 
   it("grants Actions read only to jobs that can download artifacts from another run", () => {
