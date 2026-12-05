@@ -106,6 +106,15 @@ describe("release-windows.yml unsigned updater handoff", () => {
     expect(step).toContain("$expectedKeys");
   });
 
+  it("runs the Windows provenance negative fixtures before downloading an installer", () => {
+    const smoke = jobs(windowsWf).smoke;
+    const fixture = smoke.indexOf("- name: Test installer provenance with dummy bytes");
+    const download = smoke.indexOf("- uses: actions/download-artifact@");
+    expect(fixture).toBeGreaterThan(0);
+    expect(fixture).toBeLessThan(download);
+    expect(smoke).toContain("scripts/ci/test-windows-installer-provenance.ps1");
+  });
+
   it("grants Actions read only to jobs that can download artifacts from another run", () => {
     const winJobs = jobs(windowsWf);
     for (const name of ["bundle", "smoke"]) {
