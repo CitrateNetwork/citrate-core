@@ -99,6 +99,7 @@ describe("release-windows.yml unsigned updater handoff", () => {
     expect(step).toContain("$manifest.runAttempt -cne $env:GITHUB_RUN_ATTEMPT");
     // A singleton JSON array can make PowerShell's -cne yield an empty (false) collection.
     expect(step).toContain("$manifest -isnot [pscustomobject]");
+    expect(step).toContain("ConvertFrom-Json -NoEnumerate");
     expect(step).toContain("$manifest.$field -isnot [string]");
     expect(step).toContain("$manifest.$field -isnot [long]");
     expect(step).toContain("$manifest.$field -isnot [int]");

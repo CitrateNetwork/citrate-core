@@ -713,7 +713,7 @@ jobs:
           $record = Join-Path $pkg "$name.provenance.json"
           if (-not (Test-Path -LiteralPath $setup -PathType Leaf)) { throw 'canonical Windows installer is missing' }
           if (-not (Test-Path -LiteralPath $record -PathType Leaf)) { throw 'installer provenance is missing' }
-          $manifest = Get-Content -LiteralPath $record -Raw | ConvertFrom-Json
+          $manifest = Get-Content -LiteralPath $record -Raw | ConvertFrom-Json -NoEnumerate
           if ($manifest -isnot [pscustomobject]) { throw 'installer provenance must be one JSON object' }
           $expectedKeys = @('version', 'commit', 'runId', 'runAttempt', 'target', 'filename', 'sha256')
           $actualKeys = @($manifest.PSObject.Properties.Name)
