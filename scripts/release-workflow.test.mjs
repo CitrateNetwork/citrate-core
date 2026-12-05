@@ -74,6 +74,31 @@ describe("release-windows.yml unsigned updater handoff", () => {
     expect(windowsWf).not.toMatch(/Get-ChildItem[^\n]*Citrate-Core_\*/);
   });
 
+  it("verifies installer provenance before install and labels reused bundles as bring-up", () => {
+    const smoke = jobs(windowsWf).smoke;
+    const verify = smoke.indexOf("- name: Verify installer provenance before install");
+    const install = smoke.indexOf("- name: Install, launch, check the node, quit, uninstall");
+    expect(verify).toBeGreaterThan(0);
+    expect(verify).toBeLessThan(install);
+    const step = smoke.slice(verify, install);
+    expect(step).toContain("Get-FileHash -LiteralPath $setup -Algorithm SHA256");
+    for (const field of ["filename", "sha256", "target", "version", "commit", "runId", "runAttempt"]) {
+      expect(step).toContain(`$manifest.${field}`);
+    }
+    expect(step).toContain("$env:GITHUB_SHA");
+    expect(step).toContain("$env:GITHUB_RUN_ID");
+    expect(step).toContain("$env:GITHUB_RUN_ATTEMPT");
+    expect(step).toContain("src-tauri/tauri.conf.json");
+    expect(step).toContain("bring-up reuse; not exact RC acceptance");
+    expect(smoke).toContain("src-tauri/tauri.conf.json");
+    expect(step).toContain("if ($env:REUSE_BUNDLE) {");
+    expect(step).toContain("$manifest.runId -cne $env:REUSE_BUNDLE");
+    expect(step).toContain("$manifest.sha256 -cne $actual");
+    expect(step).toContain("$manifest.version -cne $expectedVersion");
+    expect(step).toContain("$manifest.commit -cne $env:GITHUB_SHA");
+    expect(step).toContain("$manifest.runAttempt -cne $env:GITHUB_RUN_ATTEMPT");
+  });
+
   it("grants Actions read only to jobs that can download artifacts from another run", () => {
     const winJobs = jobs(windowsWf);
     for (const name of ["bundle", "smoke"]) {
