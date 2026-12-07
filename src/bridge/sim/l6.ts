@@ -9,6 +9,7 @@ const WHY = "webhook endpoints are saved by the desktop app, with their secrets 
 const SEARCH_WHY = "registry search runs in the desktop app, through its checked network client";
 const INSTALL_WHY = "MCP servers are installed by the desktop app, into its saved server list";
 const CATALOG_WHY = "the MCP catalog is read by the desktop app, which checks its pinned and signed sources";
+const CONNECTORS_WHY = "connections are read by the desktop app from its vault and saved servers";
 const SIGNIN_WHY = "agent sign-in records live in the desktop app, beside the agents it runs";
 
 export function simMcpCatalog(_host: SimHost): McpCatalogDomain {
@@ -22,6 +23,12 @@ export function simMcpCatalog(_host: SimHost): McpCatalogDomain {
     throw new Unavailable("mcpCatalog", op, SIGNIN_WHY);
   };
   return {
+    connectorsList: async (): Promise<never> => {
+      throw new Unavailable("mcpCatalog", "connectorsList", CONNECTORS_WHY);
+    },
+    connectorRevoke: async (): Promise<never> => {
+      throw new Unavailable("mcpCatalog", "connectorRevoke", CONNECTORS_WHY);
+    },
     installStage: noInstall("installStage"),
     installApprove: noInstall("installApprove"),
     mcpCatalogList: async (): Promise<never> => {

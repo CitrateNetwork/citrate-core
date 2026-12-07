@@ -62,6 +62,33 @@ export interface HicEnvelopeTerms {
   faucet: boolean;
 }
 
+/** `hic_envelope_list` / `hic_envelope_grant_confirm` (L2-WP05 part 3): one live envelope as the
+ *  sealed store holds it. `sessionId` null: the default envelope, for every session without its own. */
+export interface HicEnvelopeView {
+  id: string;
+  sessionId: string | null;
+  actionClasses: string[];
+  scopeRoots: string[];
+  maxOps: number;
+  opsUsed: number;
+  maxWallMs: number;
+  wallUsedMs: number;
+  expiresAtMs: number;
+  modelSpendMicroUsd: number;
+  modelSpentMicroUsd: number;
+  faucet: boolean;
+  grantedAtMs: number;
+}
+
+/** `hic_envelope_grant_prepare`: what the grant changes and its one-shot id; confirm before
+ *  `expiresAtMs` (120 s). */
+export interface HicEnvelopeConfirmation {
+  id: string;
+  sessionId: string | null;
+  expiresAtMs: number;
+  consequences: string[];
+}
+
 /** `hic://approval-requested` (frozen). A notification built from it shows `summary` and opens
  *  `deepLink`; it never carries an approve or reject action (F-13). */
 /** How an approval is answered: an HIC-1 decision, or a signature in the ceremony. A named type on

@@ -10,7 +10,12 @@
 // L6-WP11a (`McpTab`: `mcp_catalog_list` and "Search all" over `mcp_registry_search`). It opens
 // in the Marketplace place from a link (Connections › Linear). It carries no tab yet: the
 // Marketplace tab strip is L3's (places.v060.test.ts pins it), and L3 adds "MCP servers" there.
+//
+// marketplace/connected (L6-WP11b, WP19): Marketplace › Connected (`ConnectedTab`, from
+// `connectors_list`); Settings › Connections links here. It carries no tab yet: the Marketplace tab
+// strip is L3's (places.v060.test.ts pins it), and L3 adds "Connected" there.
 import { registerSurfaces } from "./registry";
+import { ConnectedTab } from "../../surfaces/marketplace/ConnectedTab";
 import { McpTab } from "../../surfaces/marketplace/McpTab";
 
 registerSurfaces([
@@ -18,5 +23,10 @@ registerSurfaces([
     route: "marketplace/mcp",
     lane: "L6",
     render: () => <McpTab />,
+  },
+  {
+    route: "marketplace/connected",
+    lane: "L6",
+    render: () => <ConnectedTab />,
   },
 ]);

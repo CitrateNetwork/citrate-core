@@ -56,7 +56,30 @@ export function effectiveBundle({ srcTauri, overlay }) {
   const pick = (k) => ov.bundle?.[k] ?? base.bundle?.[k] ?? [];
   const resources = pick("resources");
   if (!Array.isArray(resources)) throw new Error("resources given as a map are not supported by this gate");
-  return { externalBin: pick("externalBin"), resources, productName: ov.productName ?? base.productName };
+  const debDepends = ov.bundle?.linux?.deb?.depends ?? base.bundle?.linux?.deb?.depends ?? [];
+  return { externalBin: pick("externalBin"), resources, productName: ov.productName ?? base.productName, debDepends };
+}
+
+/** The legacy tray library: not in Debian 12+, so a package that depends on it does not install. */
+const LEGACY_DEPENDS = ["libappindicator3-1"];
+
+/**
+ * L0-WP10f: every `bundle.linux.deb.depends` entry of the overlay is a whole item of the built
+ * package's control `Depends` field (continuation lines folded), and no item or alternative member
+ * (version constraint and arch qualifier ignored) is the legacy `libappindicator3-1`. `control` is
+ * the control file's text, or null when the package has none.
+ */
+export function debDependsProblems(control, wanted) {
+  if (control === null) return wanted.length ? ["the .deb has no control file, so its Depends cannot be checked"] : [];
+  const m = control.match(/^Depends:(.*(?:\n[ \t].*)*)/m);
+  if (!m) return wanted.length ? ["the .deb's control has no Depends field"] : [];
+  const items = m[1].replace(/\n[ \t]/g, " ").split(",").map((x) => x.trim());
+  const problems = wanted.filter((w) => !items.includes(w)).map((w) => `the .deb's control Depends has no "${w}" (the overlay's linux.deb.depends names it)`);
+  const names = items.flatMap((i) => i.split("|").map((a) => a.trim().replace(/\s*\(.*$/, "").replace(/:[a-z0-9-]+$/, "")));
+  for (const legacy of LEGACY_DEPENDS) {
+    if (names.includes(legacy)) problems.push(`the .deb's control Depends names the legacy "${legacy}", which Debian 12+ does not have (build with libayatana-appindicator3-dev)`);
+  }
+  return problems;
 }
 
 function globRegex(rest) {
@@ -143,7 +166,7 @@ export function expectedFromStaged(o) {
     globs.push({ glob: g, files });
     for (const rel of files) resources.push({ rel, bundled: bundledPath(rel), staged: path.join(o.srcTauri, rel) });
   }
-  return { binaries, resources, globs, productName: b.productName };
+  return { binaries, resources, globs, productName: b.productName, debDepends: b.debDepends };
 }
 
 /** The staged inputs, before the build. */
@@ -436,6 +459,7 @@ function main() {
 function inspect(cmd, rest, o, staged, usage, keepScratch) {
   let binDir;
   let resDir;
+  let depends = [];
   if (cmd === "app") {
     const app = arg(rest, "--app");
     if (!app) usage();
@@ -455,6 +479,16 @@ function inspect(cmd, rest, o, staged, usage, keepScratch) {
       const data = fs.readdirSync(ar).find((n) => n.startsWith("data.tar"));
       if (!data) return { what: cmd, problems: [`${file} has no data.tar member`], ok: "" };
       execFileSync("tar", ["-xf", path.join(ar, data), "-C", root]);
+      const ctlTar = fs.readdirSync(ar).find((n) => n.startsWith("control.tar"));
+      let control = null;
+      if (ctlTar) {
+        const ctl = path.join(scratch, "control");
+        fs.mkdirSync(ctl);
+        execFileSync("tar", ["-xf", path.join(ar, ctlTar), "-C", ctl]);
+        const f = path.join(ctl, "control");
+        if (fs.existsSync(f) && fs.statSync(f).isFile()) control = fs.readFileSync(f, "utf8");
+      }
+      depends = debDependsProblems(control, staged.expected.debDepends ?? []);
     } else {
       const fd = fs.openSync(path.resolve(file), "r");
       const head = Buffer.alloc(64);
@@ -468,7 +502,7 @@ function inspect(cmd, rest, o, staged, usage, keepScratch) {
   // A .deb copies every file as staged: full bytes, sidecars included. Code signing (.app) and the
   // AppImage's RPATH patching rewrite executables, so there their code identity is compared.
   const r = checkLayout(o, binDir, resDir, { exact: cmd === "deb" });
-  return { what: `${cmd} bundle`, problems: r.problems, ok: `${r.checked.binaries} sidecars and ${r.checked.resources} resource files present` };
+  return { what: `${cmd} bundle`, problems: [...r.problems, ...depends], ok: `${r.checked.binaries} sidecars and ${r.checked.resources} resource files present` };
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) main();

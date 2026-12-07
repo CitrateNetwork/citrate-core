@@ -8,7 +8,8 @@
 //   V2  heartbeat "last ack 4s ago" stuck at its seed value, sold as slashing protection
 //   V3  pin projections (bonded x 0.0075 "per month") and "challenges passed" (pins x 9 + 4)
 //   V10 seeded height 131,204 and persisted node state shown before the first poll
-//   V11 Train: "Group rounds not live yet" in both ledger states (absent, or deployed and unable to run)
+//   V11 Groups › Train together: "Group rounds not live yet" in both ledger states (absent, or deployed
+//       and unable to run); the unrouted Train surface was deleted in 0.6.0 L3-WP12
 import { describe, it, expect, vi, afterEach } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import { createRoot } from "react-dom/client";
@@ -33,7 +34,8 @@ vi.mock("../daemons/DaemonsPanel", () => ({ DaemonsPanel: () => null }));
 
 import { Dashboard } from "./Dashboard";
 import { renderRewards, renderStatus } from "./node/nodePage.fixture";
-import { Train, groupRoundsLive, missingRoundLedgers, ROUND_SETTLEMENT_WIRED } from "./Train";
+import { groupRoundsLive, missingRoundLedgers, ROUND_SETTLEMENT_WIRED } from "../fl/roundLedgers";
+import { GroupRoundsCard } from "../fl/GroupRoundsCard";
 import { NODE_LOG_TEMPLATES } from "../data/seed";
 import { listSetupCards } from "../setup/registry";
 import { cardCopy } from "../setup/copy";
@@ -175,23 +177,26 @@ describe("V11 — group rounds are not live on 40204", () => {
     expect(groupRoundsLive({ PatronageLedger: "0x00000000000000000000000000000000000000AB", FederatedRoundLedger: "0x00000000000000000000000000000000000000CD" })).toBe(false);
   });
 
-  it("Train shows 'Group rounds not live yet' and never reads the ledger", async () => {
-    vi.spyOn(bridge.groups, "list").mockResolvedValue([{ id: "0x" + "ab".repeat(32), name: "Study group" }] as never);
+  it("the group rounds card shows 'Group rounds not live yet' with both ledgers deployed, and never reads training status", async () => {
+    // L3-WP12: Groups › Train together (RoundsRoute) and the top of a group's chat show this card;
+    // the deleted Train surface showed the same rule. The shipped book pins both ledgers, both
+    // have code, and still no round can reach members.
     const status = vi.spyOn(bridge.training, "status");
-    vi.spyOn(bridge.flRounds, "overview").mockRejectedValue(new Error("not configured"));
+    const codeSize = vi.fn(async () => 1000);
     const el = document.createElement("div");
     const root = createRoot(el);
     await act(async () => {
-      root.render(<Train store={stub} s={freshState("p1")} />);
+      root.render(<GroupRoundsCard variant="tab" book={book} codeSize={codeSize} />);
     });
     await act(async () => {
       await Promise.resolve();
     });
     expect(el.textContent).toContain("Group rounds not live yet");
-    expect(el.textContent).toContain("are deployed on 40204, but no round can be recorded on them yet");
-    expect(el.textContent).toContain("both ledgers pinned");
-    expect(el.textContent).not.toContain("no PatronageLedger entry");
+    expect(el.textContent).toContain("deployed, no rounds");
+    expect(el.textContent).toContain("WorkMarket contract, which is not on this network yet");
+    expect(el.textContent).not.toContain("does not list");
     expect(el.textContent).not.toContain("read live from 40204 (PatronageLedger)");
+    expect(codeSize).toHaveBeenCalledTimes(2);
     expect(status).not.toHaveBeenCalled();
     act(() => root.unmount());
   });

@@ -1,16 +1,23 @@
 # created: 2026-10-22 | branch: ci/k1l-linux-native-acceptance | author: Larry Klosowski + Claude Opus 5.5 (DGX lane)
 # status: active (K1-L, SCL-S14.6). Packages `linux-native-acceptance.sh --fetch <arch>` downloads.
 # "to" = the release under test; "from" = the 0.4.x install S14.6 updates over.
-# sha256 values are the published SHA256SUMS-linux of each release, and equal the digest GitHub
+# GitHub rows: sha256 = the published SHA256SUMS-linux of each release, equal to the digest GitHub
 # reports for each asset (checked by --check-pins and before every fetch). Since 2026-11-11 the
-# packages come from the GitHub release (owner 053-UPDATER decision; the CDN answers 403). "from"
-# is 0.4.1: v0.4.2 has no Linux assets on GitHub. Bump "to" with each Linux release.
+# packages come from the GitHub release (owner 053-UPDATER decision). "from" is 0.4.1: v0.4.2 has
+# no Linux assets on GitHub. Bump "to" with each Linux release (--check-pins refuses a "to" that is
+# not the release the live feed serves).
+# CDN rows (2026-11-30, LQ-WP15 per the lead's decision): 0.5.9's Linux packages were never put on
+# a GitHub release, so "to" names the shipped files at downloads/updater/v0.5.9/. Each one's sha256
+# was taken from bytes that verified (minisign) against the updater key tauri.conf.json pins, with
+# the signatures of the live feed (latest.json sha256 cad048d0b57f...); aarch64 also equals the
+# committed handoffs/059-rollback SHA256SUMS-linux-aarch64. Those signatures are committed under
+# sigs/v0.5.9/ and every fetch verifies the bytes against them.
 # role version arch kind sha256 url
-to   0.5.1 aarch64 deb      a01951553dc8877a9db17cc10a4672350d287f7603b6764808f18414c53cf0a3 https://github.com/CitrateNetwork/citrate-core/releases/download/v0.5.1/Citrate-Core-linux-aarch64.deb
-to   0.5.1 aarch64 AppImage c9205242157aff0d863fe1412448e103dbb90465d584a7b9f036327002854faa https://github.com/CitrateNetwork/citrate-core/releases/download/v0.5.1/Citrate-Core-linux-aarch64.AppImage
+to   0.5.9 aarch64 deb      b09279560b175c33c67e7742ffb424836cbe5ef2a8d77e4e696cf817305dd59c https://citrate-cdn.nyc3.cdn.digitaloceanspaces.com/downloads/updater/v0.5.9/Citrate-Core-linux-aarch64.deb
+to   0.5.9 aarch64 AppImage 8d7e5bb3d04b6a52cf6db0e33ab5acac627606beff49872ff7f51af3d06e5eb3 https://citrate-cdn.nyc3.cdn.digitaloceanspaces.com/downloads/updater/v0.5.9/Citrate-Core-linux-aarch64.AppImage
 from 0.4.1 aarch64 deb      8857309005a04e288bb0497699d4eb1ed95015d3b23c5cd3c28ddfc06172396d https://github.com/CitrateNetwork/citrate-core/releases/download/v0.4.1/Citrate-Core-linux-aarch64.deb
 from 0.4.1 aarch64 AppImage 89bfcbbf8af28ddd63201c4aace64b9cba11fd99e4c844dd7145c1891cd0a8c0 https://github.com/CitrateNetwork/citrate-core/releases/download/v0.4.1/Citrate-Core-linux-aarch64.AppImage
-to   0.5.1 x86_64  deb      58af16697bd80fe98cc36f3d36f2ca4aec1a5f4de0b37053effa6829f1e245f0 https://github.com/CitrateNetwork/citrate-core/releases/download/v0.5.1/Citrate-Core-linux-x86_64.deb
-to   0.5.1 x86_64  AppImage 8171cd24cc2e7e5258dcc6ec86cf899ff8d7d7f3f3fbd4117e29009f169a4c7c https://github.com/CitrateNetwork/citrate-core/releases/download/v0.5.1/Citrate-Core-linux-x86_64.AppImage
+to   0.5.9 x86_64  deb      9b0fc89f196fa3dad4fb390f1ccd4683e7622338a1e692486c2c57f5b0031aad https://citrate-cdn.nyc3.cdn.digitaloceanspaces.com/downloads/updater/v0.5.9/Citrate-Core-linux-x86_64.deb
+to   0.5.9 x86_64  AppImage c90a228dfcb7368500a6b0a5db92835082750c9a4b7fcb5d1511bddf8b029f54 https://citrate-cdn.nyc3.cdn.digitaloceanspaces.com/downloads/updater/v0.5.9/Citrate-Core-linux-x86_64.AppImage
 from 0.4.1 x86_64  deb      cde859fb5d56221fecbee284dc2458bd86829d3cbba1936bad0e84e6818e462a https://github.com/CitrateNetwork/citrate-core/releases/download/v0.4.1/Citrate-Core-linux-x86_64.deb
 from 0.4.1 x86_64  AppImage c7c7c7db2f0e854043f4dff3bd27ace896a12d99b0fb4e89991d1be2ab855959 https://github.com/CitrateNetwork/citrate-core/releases/download/v0.4.1/Citrate-Core-linux-x86_64.AppImage
