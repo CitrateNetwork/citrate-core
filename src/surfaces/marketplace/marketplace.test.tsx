@@ -104,11 +104,11 @@ function agent(patch: Partial<AgentSignInView> = {}): AgentSignInView {
 describe("L6-WP11a Marketplace place", () => {
   it("tabs_match_design", async () => {
     await mount();
-    expect(tabs().map((t) => t.textContent)).toEqual(["MCP servers", "Agents", "Models", "Apps"]);
-    expect(tabs().map((t) => t.getAttribute("aria-selected"))).toEqual(["true", "false", "false", "false"]);
+    expect(tabs().map((t) => t.textContent)).toEqual(["MCP servers", "Agents", "Models", "Apps", "Connected"]);
+    expect(tabs().map((t) => t.getAttribute("aria-selected"))).toEqual(["true", "false", "false", "false", "false"]);
     expect(host?.querySelector('[role="tablist"]')?.getAttribute("aria-label")).toBe("Marketplace");
     await openTab("Agents");
-    expect(tabs().map((t) => t.getAttribute("aria-selected"))).toEqual(["false", "true", "false", "false"]);
+    expect(tabs().map((t) => t.getAttribute("aria-selected"))).toEqual(["false", "true", "false", "false", "false"]);
     const panel = host?.querySelector('[role="tabpanel"]');
     expect(panel?.getAttribute("aria-labelledby")).toBe(tabs()[1].id);
   });

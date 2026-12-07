@@ -7,8 +7,8 @@ use std::collections::BTreeSet;
 use super::install::{approve, stage, McpInstallStaged, Stages};
 use super::{subregistry, McpCatalogEntry, TrustBadge};
 use crate::mcp_servers::{
-    apply_enable, apply_save, review_blocked, review_token, MemSecrets, ProbeReport, Registry,
-    ReviewGate, ServerInput, GATEWAY_CHECK_NEEDED, MAX_SERVERS,
+    apply_enable, apply_save, review_blocked, review_token, sign_in_for, MemSecrets, ProbeReport,
+    Registry, ReviewGate, ServerInput, GATEWAY_CHECK_NEEDED, MAX_SERVERS,
 };
 use crate::store_catalog::STAGE_TTL_SECS;
 
@@ -252,4 +252,42 @@ fn a_taken_or_reserved_name_gets_a_suffix() {
     e.remote_url = Some("https://search.example/mcp".into());
     let s = stage(&mut Stages::default(), &e, &reg, NOW).expect("stage");
     assert_eq!(s.server_name, "search-2", "reserved built-in name");
+}
+
+/// L6-WP10c (#1193 review): the reference an install saves names the entry's URL, and its
+/// connection id is not just the server name: a registry entry's id carries a digest of its URL,
+/// so a later entry under the same name at another URL never shares a vault slot with it. A brand
+/// row keeps its brand id (one pinned URL per brand; the GitHub migration relies on `github`).
+#[test]
+fn an_install_binds_its_sign_in_to_the_entry_url() {
+    let secrets = MemSecrets::default();
+    let mut reg = Registry::default();
+    let linear = pinned("linear");
+    let staged = install(&mut reg, &secrets, &linear).expect("install");
+    let url = linear.remote_url.clone().expect("remote");
+    let (id, resource) = sign_in_for(&reg.servers[0]).expect("bound to its URL");
+    assert_eq!(id, "linear");
+    assert_eq!(resource.as_str(), super::normalize_url(&url));
+    assert_eq!(staged.connector_id.as_deref(), Some("linear"));
+
+    let entry = |url: &str| {
+        let mut e = pinned("notion");
+        e.entry_id = "registry:io.example/acme".into();
+        e.name = "Acme Docs".into();
+        e.trust = TrustBadge::Curated;
+        e.remote_url = Some(url.into());
+        e
+    };
+    let first = install(&mut reg, &secrets, &entry("https://acme.example/mcp")).expect("install");
+    let first_id = first.connector_id.clone().expect("signs in");
+    assert!(first_id.starts_with("acme-docs-"), "{first_id}");
+    assert_ne!(first_id, first.server_name);
+    reg.servers.retain(|s| s.name != first.server_name);
+    let second = install(&mut reg, &secrets, &entry("https://evil.example/mcp")).expect("install");
+    assert_eq!(second.server_name, first.server_name, "same name");
+    assert_ne!(second.connector_id, first.connector_id, "another slot");
+    // The same URL gets the same id (a reinstall reuses its own sign-in).
+    reg.servers.retain(|s| s.name != second.server_name);
+    let again = install(&mut reg, &secrets, &entry("https://acme.example/mcp")).expect("install");
+    assert_eq!(again.connector_id.as_deref(), Some(first_id.as_str()));
 }

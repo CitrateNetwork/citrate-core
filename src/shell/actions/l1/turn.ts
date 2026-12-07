@@ -12,12 +12,16 @@
 // chatRouteHold), the tool handlers' own sources (bridge.*, chain 40204 reads, the memory daemon,
 // the journal) and the member's approvals (the Signature Ceremony, HIC cards). Unchanged.
 
-import { AGENT_SYSTEM_PROMPT, ChatProvider, ToolCall, ToolCallMeta, TurnStopped, createAgentProvider } from "../../../agent/harness";
+import { ChatProvider, ToolCall, ToolCallMeta, TurnStopped, createAgentProvider } from "../../../agent/harness";
+import { chooseSidecarPrompt } from "../../../agent/compactPrompt";
+import { agentRuntime, refreshServingWindow } from "../../slices/agentRuntime";
 import type { AppState, CerSpec, ChatMsg } from "../../state";
 import { type ApprovalCard, type HicRequirement, MCP_CALL_HIC_REASON, MCP_OPEN_URL_HIC_REASON, SHELL_RUN_HIC_REASON, cardForCall, chainCard, diffCard, fieldsCard, mcpRequestCard, shellRunCard } from "../../../agent/approvalCards";
 import { BRIDGE_MODE } from "../../../bridge/mode";
 import type { Brief, ChatConsent, FlRoundPlan, McpPendingView, ShellPendingView } from "../../../bridge/domains";
 import { type ChatAttachment, MAX_ATTACHMENTS, contextPreamble } from "../../../agent/chatAttachments";
+import type { MediaAttachment } from "../../../components/mediaIntake";
+import { mediaPreamble } from "../../../components/mediaFit";
 import type { Claim } from "../../../daemons/api";
 import { DEFAULT_PROPOSAL, approveAndStartRound, formatPlanForAgent, proposalFromToolArgs } from "../../../fl/flRounds";
 import { DELEGATE_TOOL_NAME, DELEGATION_STATUS_TOOL_NAME, delegationApproval, isDelegationDeclined, runDelegationStatusTool, runDelegationTool } from "../../../agent/cognition";
@@ -38,7 +42,8 @@ import { type RunOutcome, type RunRecord, newRun, runDraft, runEnd, runModelTime
 import type { TokenMeter } from "../../../daemons/tokenMeter";
 import { WIDGET_QUERIES, isWidgetQuery } from "../../../widgets/catalog";
 import { type WorkerTerms, loadWorkerTerms } from "../../../fl/workerTerms";
-import { annotationFor } from "../../../agent/toolAnnotations";
+import { annotationFor, LANE_TOOLS } from "../../../agent/toolAnnotations";
+import { runLaneTool } from "./laneTools";
 import { approvalNoted, beginTurn, commandRan, endTurn, markStopping, notePhase, noteStep, planReported, toolFinished, toolStarted, usageReported, verifierReported } from "../../slices/turnActivity";
 import { belnapCodecTool } from "../../../agent/belnap";
 import { bridge } from "../../../bridge";
@@ -140,7 +145,9 @@ export function acceptBrief(store: Store, brief: Brief, markdown: string): void 
  *  chosen persona travels as `sidecarPersonaChoice()`; the sidecar checks it and renders its
  *  fragment itself, so a fragment kept in app state never reaches the prompt (L-23). */
 export function sidecarSystemPrompt(store: Store): string {
-  return AGENT_SYSTEM_PROMPT + "\n\nLive app context (JSON snapshot at session start): " + JSON.stringify(store.snapshot());
+  // L1-WP17b: a local session on a window of 16k or less gets the compact prompt; every other
+  // session keeps the full prompt and snapshot (src/agent/compactPrompt.ts).
+  return chooseSidecarPrompt(store.provider?.kind, agentRuntime.get().servingWindow, store.snapshot());
 }
 
 /** HUP-S0.7 — retry a failed turn: drop the failed reply and its user message, then resend. */
@@ -150,10 +157,11 @@ export async function retryChat(store: Store, failedId: string): Promise<void> {
   if (idx < 0) return;
   const text = msgs[idx].retryText ?? "";
   const userIdx = idx - 1 >= 0 && msgs[idx - 1].who === "You" && msgs[idx - 1].text === text ? idx - 1 : -1;
-  // The retried message keeps its attachments.
+  // The retried message keeps its attachments and its media (L4-WP18f).
   const attachments = userIdx >= 0 ? msgs[userIdx].attachments : undefined;
+  const media = userIdx >= 0 ? msgs[userIdx].media : undefined;
   store.setState({ chatMsgs: msgs.filter((_, i) => i !== idx && i !== userIdx) });
-  await store.sendChat(text, attachments?.length ? { attachments } : {});
+  await store.sendChat(text, { ...(attachments?.length ? { attachments } : {}), ...(media?.length ? { media } : {}) });
 }
 
 /**
@@ -463,10 +471,12 @@ export function runDaemonTurn(store: Store, claim: Claim, signal: AbortSignal, m
   });
 }
 
-export async function sendChat(store: Store, text: string, opts: { attachments?: ChatAttachment[] } = {}): Promise<void> {
+export async function sendChat(store: Store, text: string, opts: { attachments?: ChatAttachment[]; media?: MediaAttachment[] } = {}): Promise<void> {
   const internals = storeInternals(store);
   text = (text || "").trim();
   const attachments = (opts.attachments ?? []).slice(0, MAX_ATTACHMENTS);
+  // L4-WP18f: media chips go with the member's message; the model gets one line per item.
+  const media = opts.media ?? [];
   if (!text || store.state.chatStatus !== "ready") return;
   // HUP-S3.3: `/run <workflow>` runs a track workflow instead of a chat turn.
   const cmd = parseRunCommand(text);
@@ -485,7 +495,7 @@ export async function sendChat(store: Store, text: string, opts: { attachments?:
   const ac = new AbortController();
   internals.turnAbort = ac;
   const stopped = () => ac.signal.aborted;
-  const userMsg: ChatMsg = { id: "m" + ++internals.mid, who: "You", text, chips: [], streaming: false, ...(attachments.length ? { attachments } : {}) };
+  const userMsg: ChatMsg = { id: "m" + ++internals.mid, who: "You", text, chips: [], streaming: false, ...(attachments.length ? { attachments } : {}), ...(media.length ? { media } : {}) };
   store.setState((s) => ({ chatMsgs: s.chatMsgs.concat([userMsg]), chatStatus: "thinking" }));
   if (store.chatInputEl) store.chatInputEl.value = "";
   // 0.5.4: never send on the "Hermes is down" fallback from a stale read.
@@ -511,6 +521,8 @@ export async function sendChat(store: Store, text: string, opts: { attachments?:
     }
     provider = routed.provider;
   }
+  // L1-WP17b: the session prompt reads the local server's window when Hermes opens a session.
+  if (provider.kind === "sidecar" && BRIDGE_MODE === "tauri") await refreshServingWindow(() => bridge.acp.servingWindow());
   beginTurn(provider.kind, provider.label);
   const asstId = "m" + ++internals.mid;
   // #643: this turn's tool results, for the final-answer check on deploy claims.
@@ -569,9 +581,9 @@ export async function sendChat(store: Store, text: string, opts: { attachments?:
       messages: withPersonaMessage(
         store.state.chatMsgs
           .filter((m) => !m.streaming && !m.error)
-          .map((m) => ({ role: m.who === "You" ? "user" : "assistant", content: (m.attachments ? contextPreamble(m.attachments, []) : "") + m.text }))
+          .map((m) => ({ role: m.who === "You" ? "user" : "assistant", content: mediaPreamble(m.media) + (m.attachments ? contextPreamble(m.attachments, []) : "") + m.text }))
           // #690: what the member attached, and what they turned off here, go in front of the message.
-          .concat([{ role: "user", content: contextPreamble(attachments, offTitles(store.state.chatContextOff)) + text }]),
+          .concat([{ role: "user", content: mediaPreamble(media) + contextPreamble(attachments, offTitles(store.state.chatContextOff)) + text }]),
         store.state.hermesPersona,
       ),
       signal: ac.signal,
@@ -759,11 +771,11 @@ export function chatRunLive(store: Store): boolean {
 }
 
 /** Queue a follow-up to send when the live run finishes. Empty text is ignored. */
-export function queueChat(store: Store, text: string, attachments: ChatAttachment[] = []): void {
+export function queueChat(store: Store, text: string, attachments: ChatAttachment[] = [], media: MediaAttachment[] = []): void {
   const internals = storeInternals(store);
   const t = (text || "").trim();
   if (!t) return;
-  store.setState((s) => ({ chatQueue: s.chatQueue.concat([{ id: "q" + ++internals.queueSeq, text: t, steer: false, threadId: s.chatThreadId, ...(attachments.length ? { attachments } : {}) }]) }));
+  store.setState((s) => ({ chatQueue: s.chatQueue.concat([{ id: "q" + ++internals.queueSeq, text: t, steer: false, threadId: s.chatThreadId, ...(attachments.length ? { attachments } : {}), ...(media.length ? { media } : {}) }]) }));
   if (store.chatInputEl) store.chatInputEl.value = "";
 }
 
@@ -916,7 +928,7 @@ export function drainChatQueue(store: Store, outcome: RunOutcome): void {
   const next = q.find((x) => x.steer) ?? (outcome === "answered" ? q[0] : undefined);
   if (!next) return;
   store.setState((s) => ({ chatQueue: s.chatQueue.filter((x) => x.id !== next.id) }));
-  void store.sendChat(next.text, { attachments: next.attachments });
+  void store.sendChat(next.text, { attachments: next.attachments, media: next.media });
 }
 
 /** Send a queued follow-up now (only when no run is live). */
@@ -924,7 +936,7 @@ export function sendQueuedNow(store: Store, id: string): void {
   const item = store.state.chatQueue.find((q) => q.id === id);
   if (!item || item.threadId !== store.state.chatThreadId || store.state.chatStatus !== "ready") return;
   store.setState((s) => ({ chatQueue: s.chatQueue.filter((x) => x.id !== id) }));
-  void store.sendChat(item.text, { attachments: item.attachments });
+  void store.sendChat(item.text, { attachments: item.attachments, media: item.media });
 }
 
 /** #643 — the deploy ledger of the conversation on screen. */
@@ -1861,6 +1873,28 @@ export async function handleTool(store: Store, call: ToolCall, asstId: string, e
     });
     status = out.status;
     result = out.result;
+  } else if (LANE_TOOLS.defs.some((d) => d.function.name === call.name)) {
+    // L0 seam (#1344): a lane's own tool. A tool with an effect asks on its card first.
+    const out = await runLaneTool(LANE_TOOLS, call.name, args, {
+      ask: () =>
+        ask(
+          {
+            origin: "chat agent",
+            requester: "dashboard agent · tool " + call.name,
+            title: "Approve an agent action",
+            chainless: true,
+            rows: [],
+            cost: "none, no chain transaction",
+            sponsor: "explicit decision required",
+            sponsorColor: "var(--tx-3)",
+          },
+          cardForCall(call.name, ann, args as Record<string, unknown>),
+        ),
+    });
+    if (out) {
+      status = out.status;
+      result = out.result;
+    }
   } else if (call.name === "contract_deploy") {
     // WRITE: assemble the creation tx as a PENDING ceremony the member approves (Rule 3).
     try {

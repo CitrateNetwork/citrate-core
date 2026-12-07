@@ -273,7 +273,7 @@ describe("bench-host.sh refuses a host or method the ratchet would refuse, at st
   });
   const called = (d) => (fs.existsSync(path.join(d, "called")) ? fs.readFileSync(path.join(d, "called"), "utf8") : "");
 
-  it.each(["citrate-core-linux-build", "localhost", "citrate-core-linux-build-2.example"])("--host %s (a valid name, not the benchmark host) exits 2 before any ssh", (h) => {
+  it.each(["citrate-core-linux-build-2", "localhost", "citrate-core-linux-build.example"])("--host %s (a valid name, not the benchmark host) exits 2 before any ssh", (h) => {
     const d = trap();
     const r = op(d, ["--host", h]);
     expect(r.status).toBe(2);
@@ -308,17 +308,100 @@ describe("bench-host.sh refuses a host or method the ratchet would refuse, at st
 
   it("bench-ratchet.py preflight is the one source: the host set and signers come from SPEC_METHOD and HOSTS", () => {
     const py = (args) => spawnSync("python3", ["-I", path.join(here, "bench-ratchet.py"), "preflight", ...args], { encoding: "utf8" });
-    expect(py(["--host", "citrate-core-linux-build-2", "--signers", "64 256", "--rounds", "3"]).status).toBe(0);
-    expect(py(["--host", "citrate-core-linux-build", "--signers", "64 256", "--rounds", "3"]).status).toBe(2);
-    expect(py(["--host", "citrate-core-linux-build-2", "--signers", "64", "--rounds", "3"]).status).toBe(2);
-    expect(py(["--host", "citrate-core-linux-build-2", "--signers", "64 256", "--rounds", "2"]).status).toBe(2);
+    // Owner decision 2026-11-30 06:45Z: new runs go to build host 1; host 2's records still check.
+    expect(py(["--host", "citrate-core-linux-build", "--signers", "64 256", "--rounds", "3"]).status).toBe(0);
+    expect(py(["--host", "citrate-core-linux-build-2", "--signers", "64 256", "--rounds", "3"]).status).toBe(2);
+    expect(py(["--host", "citrate-core-linux-build", "--signers", "64", "--rounds", "3"]).status).toBe(2);
+    expect(py(["--host", "citrate-core-linux-build", "--signers", "64 256", "--rounds", "2"]).status).toBe(2);
     // Review of #1030: a leading zero passed, then "03 rounds" never matched check's order text, and
     // "08" is an invalid octal number in the host script's arithmetic.
-    for (const r of ["03", "08", "0003", "0"]) expect(py(["--host", "citrate-core-linux-build-2", "--signers", "64 256", "--rounds", r]).status, r).toBe(2);
+    for (const r of ["03", "08", "0003", "0"]) expect(py(["--host", "citrate-core-linux-build", "--signers", "64 256", "--rounds", r]).status, r).toBe(2);
     const src = fs.readFileSync(path.join(here, "bench-host.sh"), "utf8");
     const pre = src.indexOf("bench-ratchet.py\" preflight");
     expect(pre).toBeGreaterThan(0);
     expect(pre).toBeLessThan(src.indexOf("ssh_()"));
     expect(pre).toBeLessThan(src.indexOf("res() {"));
+  });
+});
+
+// Owner decision 2026-11-30 06:45Z: Rule 6 runs on build host 1, the devnet node inside its own network
+// namespace (unshare --net, loopback only), started for the run and stopped right after it.
+describe("bench-host-run.sh: the runs happen in an isolated network namespace", () => {
+  const run = () => fs.readFileSync(path.join(here, "bench-host-run.sh"), "utf8");
+  it("builds in stage 1 (host network), then re-execs itself under unshare --net for the runs", () => {
+    const t = run();
+    const build = t.indexOf("cargo build --release --locked -p citrate-node");
+    const exec = t.indexOf("exec env LQ_BENCH_NETNS=1 unshare --net ");
+    const firstNode = t.indexOf('"$W/citrate-$arm" --data-dir');
+    expect(build).toBeGreaterThan(0);
+    expect(exec).toBeGreaterThan(build);
+    expect(firstNode).toBeGreaterThan(exec);
+    // the build only ever runs outside the namespace
+    expect(t.slice(t.indexOf('if [ -z "${LQ_BENCH_NETNS:-}" ]; then\nfor arm'), exec)).toContain("cargo build");
+  });
+  it("stage 2 is PID 1 of its own pid namespace, so a SIGKILL of the stage process takes the node with it (TOK-CONS2 / R1 nb on #1389)", () => {
+    const t = run();
+    // --kill-child (SIGKILL, the one signal a namespace's PID 1 cannot ignore) ends stage 2 when unshare
+    // dies, and the kernel then kills every process in the namespace, the devnet node included.
+    // Smoke on host 1 2026-11-30: with `unshare --net` the stand-in node survived a SIGKILL of the
+    // stage pid; with --pid --fork --kill-child unshare, stage 2 and the node were all gone.
+    expect(t).toContain("exec env LQ_BENCH_NETNS=1 unshare --net --pid --fork --kill-child --mount -- env --default-signal=INT,QUIT,TERM bash \"$0\" \"$@\" 9>&-");
+    expect(t).not.toMatch(/--kill-child=/);
+  });
+  it("stage 2 starts with INT, QUIT and TERM at their defaults, so its traps and the operator's abort work (R1 B1 @33cb35bc)", () => {
+    // util-linux's unshare --fork ignores INT/QUIT/TERM before forking and the child keeps SIG_IGN;
+    // bash cannot trap a signal ignored at start. env --default-signal resets them for stage 2.
+    const t = run();
+    const line = t.split("\n").find((l) => l.includes("exec env LQ_BENCH_NETNS=1"));
+    expect(line).toMatch(/-- env --default-signal=INT,QUIT,TERM bash /);
+    expect(t).toMatch(/^trap 'exit 143' TERM$/m);
+  });
+  it("unshare never holds the host lock: fd 9 is closed on the exec, so stage 2 can retake it", () => {
+    const t = run();
+    const line = t.split("\n").find((l) => l.includes("exec env LQ_BENCH_NETNS=1"));
+    expect(line).toMatch(/ 9>&-$/);
+  });
+  it("the per-run 'others' count reads the HOST's processes, never the run's pid namespace (R1 B2 @33cb35bc)", () => {
+    const t = run();
+    const s2 = t.slice(t.indexOf("# Stage 2: inside the namespace."));
+    // In stage 2's own mount namespace: the host /proc is bound to $W/hostproc BEFORE the namespace's
+    // own proc is mounted on /proc (both mounts end with the namespace).
+    const bind = s2.indexOf('mount --bind /proc "$HOSTPROC"');
+    const own = s2.indexOf("mount -t proc proc /proc");
+    expect(bind).toBeGreaterThan(0);
+    expect(own).toBeGreaterThan(bind);
+    expect(s2).not.toMatch(/pgrep -c -x 'cargo\|rustc'/);
+    expect(s2).toContain("others $(host_others)");
+    expect(t).toMatch(/host_others\(\) \{[^}]*"\$HOSTPROC"\/\[0-9\]\*\/comm/);
+  });
+  it("brings up loopback only and refuses any other interface that is up", () => {
+    const t = run();
+    expect(t).toContain("ip link set lo up");
+    expect(t).toMatch(/ip -o link show up \| awk -F': ' '\$2 != "lo"/);
+    expect(t).toContain("the run's network namespace has interfaces other than loopback up");
+  });
+  it("stage 2 retakes the host lock before any run (fails closed if another run took it)", () => {
+    const t = run();
+    // The lock lines run on every start of the script, so also in stage 2, before the first node.
+    expect(t.indexOf("exec 9>/root/swarm/lq-bench.lock")).toBeLessThan(t.indexOf('exec env LQ_BENCH_NETNS=1'));
+    expect(t.indexOf('flock -n 9 || fail')).toBeLessThan(t.indexOf('"$W/citrate-$arm" --data-dir'));
+    expect(t).not.toMatch(/LQ_BENCH_NETNS[^\n]*exec 9>/);
+  });
+  it("the node is the run's own citrate build in devnet mode, never the app", () => {
+    const t = run();
+    expect(t).not.toMatch(/Citrate Core|citrate-core\b(?!-)|\.AppImage|\.app\b/);
+    expect(t).toContain("devnet 9>&-");
+  });
+});
+
+describe("bench-host.sh: build host 1 and its room", () => {
+  const op = () => fs.readFileSync(path.join(here, "bench-host.sh"), "utf8");
+  it("defaults to citrate-core-linux-build and checks 25 GB free and 3 GB available before copying anything", () => {
+    const t = op();
+    expect(t).toMatch(/^HOST=citrate-core-linux-build WAIT=0/m);
+    const room = t.indexOf("df -BG --output=avail /root");
+    expect(room).toBeGreaterThan(0);
+    expect(room).toBeLessThan(t.indexOf('ssh_ "mkdir -p $W"'));
+    expect(t).toContain('[ "${disk_g:-0}" -ge 25 ] && [ "${mem_g:-0}" -ge 3 ]');
   });
 });

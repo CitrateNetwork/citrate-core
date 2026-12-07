@@ -16,10 +16,10 @@
 //     red lapsed banner, and never "active" without the claim or the full chain proof.
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
-type GrantShape = { attributedStakeWei: string; hasSbt: boolean };
-const NONE: GrantShape = { attributedStakeWei: "0", hasSbt: false };
-const FULL: GrantShape = { attributedStakeWei: (32000n * 10n ** 18n).toString(), hasSbt: true };
-const SBT_ONLY: GrantShape = { attributedStakeWei: "0", hasSbt: true };
+type GrantShape = { attributedStakeWei: string; stakeRequirementWei: string; hasSbt: boolean };
+const NONE: GrantShape = { attributedStakeWei: "0", stakeRequirementWei: FIXTURE_REQUIREMENT_WEI, hasSbt: false };
+const FULL: GrantShape = { attributedStakeWei: FIXTURE_REQUIREMENT_WEI, stakeRequirementWei: FIXTURE_REQUIREMENT_WEI, hasSbt: true };
+const SBT_ONLY: GrantShape = { attributedStakeWei: "0", stakeRequirementWei: FIXTURE_REQUIREMENT_WEI, hasSbt: true };
 const grantState = { current: NONE as GrantShape };
 
 const NO_TIER = {
@@ -65,6 +65,7 @@ vi.mock("../bridge/mode", () => ({
 
 import { Store, membershipActivatingFromChain, ENTITLEMENT_POLL_MS, ENTITLEMENT_POLL_MAX_MS, FOCUS_RECHECK_MIN_MS } from "./store";
 import { entitlementBanner } from "./entitlementBanner";
+import { FIXTURE_REQUIREMENT_WEI } from "./__fixtures__/grantRequirement";
 
 async function flush(): Promise<void> {
   for (let i = 0; i < 8; i++) await Promise.resolve();
@@ -275,7 +276,7 @@ describe("activating state (FIX 1c)", () => {
   it("pure: SBT minted, stake still landing, no claim → activating", () => {
     const st = { entitlement: "lapsed", authExpiresAt: null };
     expect(membershipActivatingFromChain(st, SBT_ONLY)).toBe(true);
-    expect(membershipActivatingFromChain(st, { attributedStakeWei: "5", hasSbt: false })).toBe(true);
+    expect(membershipActivatingFromChain(st, { attributedStakeWei: "5", stakeRequirementWei: FIXTURE_REQUIREMENT_WEI, hasSbt: false })).toBe(true);
   });
 
   it("pure: no chain evidence → not activating (the lapse is real)", () => {
@@ -292,7 +293,7 @@ describe("activating state (FIX 1c)", () => {
 
   it("pure: an active entitlement is never 'activating'; a malformed stake fails closed", () => {
     expect(membershipActivatingFromChain({ entitlement: "active", authExpiresAt: null }, SBT_ONLY)).toBe(false);
-    expect(membershipActivatingFromChain({ entitlement: "lapsed", authExpiresAt: null }, { attributedStakeWei: "x", hasSbt: false })).toBe(false);
+    expect(membershipActivatingFromChain({ entitlement: "lapsed", authExpiresAt: null }, { attributedStakeWei: "x", stakeRequirementWei: FIXTURE_REQUIREMENT_WEI, hasSbt: false })).toBe(false);
   });
 
   it("poll: SBT on chain, claim absent → neutral activating banner, not red, not active", async () => {
