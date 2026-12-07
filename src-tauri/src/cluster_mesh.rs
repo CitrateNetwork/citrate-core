@@ -52,6 +52,12 @@ pub(crate) const MULTI_GROUP_DAEMON_REVS: &[&str] = &[
     // --locked on citrate-core-linux-build, multigroup_multiprocess 4/4 and mesh1_multigroup 2/2;
     // citrate-cluster CI run 46308404827 green (Linux workspace + Windows cluster-daemon tests).
     "6d91ee6ebb1b6a41ca993e3b87f3a68bf66762dc",
+    // citrate-cluster main #31 (L0-WP18c, 0.6.0; adds L7-WP10 listen addresses and the private-only
+    // mode #28/#30, and the PQ inner layer on direct mesh links #31). Checked 2026-11-30:
+    // citrate-cluster CI run 46387491703 on 2fb60c90, rustc 1.96.0 --locked, job
+    // "rust (fmt, clippy, test)": multigroup_multiprocess 4/4 and mesh1_multigroup 2/2 green; the
+    // Windows cluster-daemon test job green in the same run.
+    "2fb60c9063020a830cc313cd0ac146438a81b1b5",
 ];
 
 /// Listen address when the mesh is on by default. PENDING OWNER SIGN-OFF (port 4211, all interfaces).

@@ -18,6 +18,7 @@ onLaunch("L1", (store) => {
     settled: whenHermesStartsSettle,
     start: () => startRuntime("hermes"),
     running: () => agentSlice.get().attached.some((r) => r.id === "hermes" && r.state === "running"),
+    starting: () => agentSlice.get().busy || agentSlice.get().attached.some((r) => r.id === "hermes" && r.state === "starting"),
     wait: (ms) => new Promise((r) => setTimeout(r, ms)),
     notify: (m) => store.toast(m),
   });
