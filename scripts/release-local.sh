@@ -22,7 +22,10 @@
 # data) and runs no install test.
 #
 # Usage:
-#   scripts/release-local.sh --version <x.y.z> --linux-dir <dir> --out <dir> [--publish]
+#   scripts/release-local.sh --version <x.y.z> --linux-dir <dir> --out <dir> [--windows-dir <dir>] [--publish]
+#       --windows-dir (L0-WP23): a directory with Citrate-Core-windows-x86_64-setup.exe (the NSIS
+#       installer of release-windows.yml, renamed); it is signed with the updater key like the Linux
+#       files and the feed gains windows-x86_64. Without it the feed has no Windows entry.
 #       The real release. <x.y.z> must equal src-tauri/tauri.conf.json's version; the tag is v<x.y.z>.
 #       Without --publish it stops after the dist folder is built and verified. With --publish it
 #       creates the GitHub release v<x.y.z> as a draft, verifies every asset by sha256, only then
@@ -112,11 +115,12 @@ if [ "${1:-}" = "--feed-check" ]; then
   exit 0
 fi
 
-VERSION="" LINUX_DIR="" OUT="" APP="" TARGET="" SELECT_DMG="" POLICY_MIN="" REHEARSAL=0 PUBLISH=0 CLEANUP=0 CHECK_ONLY=0
+VERSION="" LINUX_DIR="" WINDOWS_DIR="" OUT="" APP="" TARGET="" SELECT_DMG="" POLICY_MIN="" REHEARSAL=0 PUBLISH=0 CLEANUP=0 CHECK_ONLY=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --version) VERSION="${2:-}"; shift 2 ;;
     --linux-dir) LINUX_DIR="${2:-}"; shift 2 ;;
+    --windows-dir) WINDOWS_DIR="${2:-}"; shift 2 ;;
     --linux-arches) LINUX_ARCHES="${2-}"; shift 2 ;;
     --out) OUT="${2:-}"; shift 2 ;;
     --app) APP="${2:-}"; shift 2 ;;
@@ -195,6 +199,17 @@ SHIPPED="${SHIPPED# }"
 for f in "${LINUX_FILES[@]}"; do
   [ -f "$LINUX_DIR/$f" ] || die "no $LINUX_DIR/$f"
 done
+# L0-WP23: Windows joins the feed only when the release names it. Without --windows-dir the feed has
+# no windows-x86_64 entry, so a Windows install is offered no update (honest, as an omitted Linux arch).
+WIN_FILES=()
+if [ -n "$WINDOWS_DIR" ]; then
+  [ -d "$WINDOWS_DIR" ] || die "--windows-dir $WINDOWS_DIR is not a directory"
+  WIN_FILES=(Citrate-Core-windows-x86_64-setup.exe)
+  [ -f "$WINDOWS_DIR/${WIN_FILES[0]}" ] || die "no $WINDOWS_DIR/${WIN_FILES[0]}"
+  PLATFORMS+=(windows-x86_64)
+fi
+# Every update file signed and shipped beside the macOS tarball (bash-3.2 safe for an empty WIN_FILES).
+SIGNED_FILES=("${LINUX_FILES[@]}" ${WIN_FILES[@]+"${WIN_FILES[@]}"})
 [ -n "$OUT" ] || die "--out <dir>"
 # 0.5.4: the forced update. The minimum is a version this very release offers (or older), so no
 # install is gated with nothing to update to, and the notes carry [critical] for 0.5.3 and older.
@@ -215,6 +230,7 @@ if [ "$CHECK_ONLY" -eq 1 ]; then
   else
     say "publish target github"
   fi
+  if [ -n "$WINDOWS_DIR" ]; then say "Windows x86_64 in the feed (windows-x86_64)"; else say "Windows: not in the feed"; fi
   if [ "$SHIPPED" = "x86_64 aarch64" ]; then say "Linux $SHIPPED"
   else
     OMITTED=""; for a in x86_64 aarch64; do case " $SHIPPED " in *" $a "*) ;; *) OMITTED="$OMITTED linux-$a or linux-$a-deb" ;; esac; done
@@ -367,6 +383,7 @@ cp "$WORK/app.dmg" "$OUT/Citrate-Core_${VERSION}_aarch64.dmg"
 # The update tarball is made from the STAPLED app (tauri build's own tarball predates the staple).
 COPYFILE_DISABLE=1 tar -C "$(dirname "$APP")" -czf "$OUT/Citrate-Core.app.tar.gz" "$APP_NAME"
 for f in "${LINUX_FILES[@]}"; do cp "$LINUX_DIR/$f" "$OUT/$f"; done
+for f in ${WIN_FILES[@]+"${WIN_FILES[@]}"}; do cp "$WINDOWS_DIR/$f" "$OUT/$f"; done
 
 # ---- 4. sign the update files with the v2 updater key, and verify against the pinned key --------
 say "4/7 signing the update files (tauri signer sign) and verifying each against the pinned key"
@@ -388,7 +405,7 @@ fi
   TAURI_SIGNING_PRIVATE_KEY_PASSWORD="$(security find-generic-password -s "$KEY_ITEM" -a citrate-updater -w)"
   export TAURI_SIGNING_PRIVATE_KEY
   export TAURI_SIGNING_PRIVATE_KEY_PASSWORD
-  for f in Citrate-Core.app.tar.gz "${LINUX_FILES[@]}"; do
+  for f in Citrate-Core.app.tar.gz "${SIGNED_FILES[@]}"; do
     rm -f "$OUT/$f.sig"
     tauri signer sign "$OUT/$f" >/dev/null
   done
@@ -404,7 +421,7 @@ if [ -n "$POLICY_MIN" ]; then
   minisign -V -q -P "$PUBKEY" -m "$OUT/update-policy.json" -x "$WORK/update-policy.minisig" ||
     die "update-policy.json.sig does not verify against the pinned updater key"
 fi
-for f in Citrate-Core.app.tar.gz "${LINUX_FILES[@]}"; do
+for f in Citrate-Core.app.tar.gz "${SIGNED_FILES[@]}"; do
   [ -f "$OUT/$f.sig" ] || die "tauri signer wrote no $f.sig"
   base64 -d < "$OUT/$f.sig" > "$WORK/$f.minisig"
   minisign -V -q -P "$PUBKEY" -m "$OUT/$f" -x "$WORK/$f.minisig" || die "$f.sig does not verify against the pinned updater key"
@@ -453,13 +470,13 @@ fi
 
 # ---- 6. checksums ----------------------------------------------------------------------------
 say "6/7 SHA256SUMS"
-(cd "$OUT" && shasum -a 256 Citrate-Core_"${VERSION}"_aarch64.dmg Citrate-Core.app.tar.gz "${LINUX_FILES[@]}" latest.json > SHA256SUMS)
+(cd "$OUT" && shasum -a 256 Citrate-Core_"${VERSION}"_aarch64.dmg Citrate-Core.app.tar.gz "${SIGNED_FILES[@]}" latest.json > SHA256SUMS)
 if [ "$PUBLISH_TARGET" = "spaces" ]; then
   # The invite gate serves the DMG as Citrate-Core-macos-arm64.dmg; SHA256SUMS names it that way too.
   awk -v v="$VERSION" '$2 == "Citrate-Core_" v "_aarch64.dmg" {print $1 "  Citrate-Core-macos-arm64.dmg"}' "$OUT/SHA256SUMS" >> "$OUT/SHA256SUMS"
 fi
 ASSETS=("$OUT"/Citrate-Core_"${VERSION}"_aarch64.dmg "$OUT/Citrate-Core.app.tar.gz" "$OUT/Citrate-Core.app.tar.gz.sig")
-for f in "${LINUX_FILES[@]}"; do ASSETS+=("$OUT/$f" "$OUT/$f.sig"); done
+for f in "${SIGNED_FILES[@]}"; do ASSETS+=("$OUT/$f" "$OUT/$f.sig"); done
 ASSETS+=("$OUT/latest.json" "$OUT/SHA256SUMS")
 say "dist ready in $OUT (${#ASSETS[@]} assets)"
 
@@ -493,8 +510,8 @@ pub = [x for x in g if x["Grantee"].get("URI", "").endswith("/AllUsers")]
 sys.exit(0 if len(pub) == 1 and pub[0]["Permission"] == "READ" else 1)'
   }
   UPDATER_FILES=(Citrate-Core.app.tar.gz Citrate-Core.app.tar.gz.sig)
-  for f in "${LINUX_FILES[@]}"; do UPDATER_FILES+=("$f" "$f.sig"); done
-  INSTALLERS=("Citrate-Core_${VERSION}_aarch64.dmg" "${LINUX_FILES[@]}")
+  for f in "${SIGNED_FILES[@]}"; do UPDATER_FILES+=("$f" "$f.sig"); done
+  INSTALLERS=("Citrate-Core_${VERSION}_aarch64.dmg" "${SIGNED_FILES[@]}")
 
   say "7/7 uploading the updater files public-read to s3://$CDN_BUCKET/$UPD_PREFIX/v$VERSION/"
   for n in "${UPDATER_FILES[@]}"; do f="$OUT/$n"; put_object "$UPD_PREFIX/v$VERSION/$n" "$f" public-read; done
