@@ -1,0 +1,359 @@
+//! TOK1B B21: the in-app STARK membership mint. Red first: written before `membership_stark.rs`.
+use super::*;
+use crate::custody::CustodyError;
+use std::collections::HashMap;
+use std::sync::Mutex as StdMutex;
+
+#[derive(Default)]
+struct MemKeyring {
+    store: StdMutex<HashMap<String, Vec<u8>>>,
+}
+
+impl Keyring for MemKeyring {
+    fn get(&self, account: &str) -> std::result::Result<Option<Vec<u8>>, CustodyError> {
+        Ok(self.store.lock().expect("lock").get(account).cloned())
+    }
+    fn set(&self, account: &str, secret: &[u8]) -> std::result::Result<(), CustodyError> {
+        self.store
+            .lock()
+            .expect("lock")
+            .insert(account.to_string(), secret.to_vec());
+        Ok(())
+    }
+    fn delete(&self, account: &str) -> std::result::Result<(), CustodyError> {
+        self.store.lock().expect("lock").remove(account);
+        Ok(())
+    }
+}
+
+fn tmp(tag: &str) -> PathBuf {
+    let d = std::env::temp_dir().join(format!("membership-stark-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).expect("dir");
+    d
+}
+
+fn contains(hay: &[u8], needle: &[u8]) -> bool {
+    hay.windows(needle.len()).any(|w| w == needle)
+}
+
+const REGISTRY: &str = "0x00000000000000000000000000000000000a7e57";
+const MINT: &str = "0x0000000000000000000000000000000000005b72";
+
+fn net() -> StarkMembership {
+    serde_json::from_value(json!({
+        "verifierPrecompile": VERIFIER_PRECOMPILE,
+        "airId": mint::AIR_ID,
+        "paramSet": mint::param_set(),
+        "mintContract": MINT,
+        "attestorRegistry": REGISTRY,
+        "credScope": 1,
+        "registryFromBlock": 0
+    }))
+    .expect("starkMembership parses")
+}
+
+// ------------------------------------------------------------------------------ the gate
+
+#[test]
+fn a_network_without_0x0131_fails_closed() {
+    assert_eq!(gate(None).err(), Some(NO_VERIFIER.to_string()));
+    // Every network this build ships today predates the STARK genesis: none may open the mint.
+    for p in crate::network_profile::profiles().expect("profiles") {
+        if p.stark_membership.is_none() {
+            assert_eq!(
+                gate(p.stark_membership.as_ref()).err(),
+                Some(NO_VERIFIER.to_string()),
+                "{}",
+                p.id
+            );
+        }
+    }
+}
+
+#[test]
+fn the_gate_refuses_another_verifier_air_or_parameter_set() {
+    let good = net();
+    assert!(gate(Some(&good)).is_ok());
+    let mut other = good.clone();
+    other.verifier_precompile = "0x0000000000000000000000000000000000000108".into();
+    assert!(gate(Some(&other)).is_err());
+    let mut air = good.clone();
+    air.air_id = mint::AIR_ID + 1;
+    assert!(gate(Some(&air)).is_err());
+    let mut params = good.clone();
+    params.param_set = "B-conjectured/v1".into();
+    assert!(gate(Some(&params)).is_err());
+}
+
+#[test]
+fn stark_membership_refuses_unknown_keys() {
+    let mut v = serde_json::to_value(json!({
+        "verifierPrecompile": VERIFIER_PRECOMPILE, "airId": 1, "paramSet": "x", "mintContract": MINT,
+        "attestorRegistry": REGISTRY, "credScope": 1, "registryFromBlock": 0
+    }))
+    .expect("json");
+    v["skipVerify"] = json!(true);
+    assert!(serde_json::from_value::<StarkMembership>(v).is_err());
+}
+
+// ------------------------------------------------------------------------------ the sealed seed
+
+#[test]
+fn identity_is_created_once_sealed_and_reopens_to_the_same_commitment() {
+    let dir = tmp("create");
+    let kr = MemKeyring::default();
+    let s = SeedStore::new(&dir, &kr);
+    assert_eq!(s.view().expect("view"), IdentityView { commitment: None });
+    let c = s.create().expect("create");
+    let shown = s.view().expect("view").commitment.expect("commitment");
+    assert_eq!(shown, hex32(&m::digest_to_bytes32(&c)));
+    assert!(
+        s.create().is_err(),
+        "an identity is never replaced silently"
+    );
+    let seed = s.open().expect("open").expect("seed");
+    let raw = *seed.expose_for_sealing();
+    // At rest: the sealed file never holds the seed in clear.
+    let file = std::fs::read(dir.join("member-seed.sealed")).expect("file");
+    assert!(file.starts_with(b"CITRMSD\0"));
+    assert!(!contains(&file, &raw));
+    // Another keyring (another device) cannot open it.
+    let other = MemKeyring::default();
+    assert!(SeedStore::new(&dir, &other).open().is_err());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// ------------------------------------------------------------------------------ IPC boundary
+
+/// The seed and secret never cross IPC: every value a command returns or emits is one of these
+/// types; serialize them for a real identity and look for the seed in every encoding.
+#[test]
+fn the_seed_never_appears_in_anything_a_command_returns_or_emits() {
+    let dir = tmp("ipc");
+    let kr = MemKeyring::default();
+    let s = SeedStore::new(&dir, &kr);
+    s.create().expect("create");
+    let seed = s.open().expect("open").expect("seed");
+    let raw = *seed.expose_for_sealing();
+    let encodings = [
+        hex::encode(raw),
+        hex::encode(raw).to_uppercase(),
+        format!("{:?}", raw.to_vec()),
+        serde_json::to_string(&raw.to_vec()).expect("json"),
+    ];
+    let mut wire = vec![serde_json::to_string(&s.view().expect("view")).expect("json")];
+    for stage in [
+        Stage::ReadingChain,
+        Stage::TreeChecked,
+        Stage::Proving,
+        Stage::SelfChecked,
+        Stage::AwaitingApproval,
+    ] {
+        wire.push(serde_json::to_string(&ProgressEvent { stage }).expect("json"));
+    }
+    let (tx, proof) = mint_against_mock(&s, 2);
+    wire.push(tx);
+    wire.push(hex::encode(&proof.proof));
+    for w in &wire {
+        for e in &encodings {
+            assert!(
+                !w.contains(e.as_str()),
+                "the seed crossed the bridge: {}",
+                &w[..w.len().min(120)]
+            );
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Source check: the three commands take only the app handle and public strings, return only the
+/// public view types, and nothing outside this module's sealing path touches the seed bytes.
+#[test]
+fn commands_take_and_return_no_secret_types() {
+    let src = include_str!("membership_stark.rs");
+    let mut n = 0;
+    for chunk in src.split("#[tauri::command]").skip(1) {
+        let sig = &chunk[..chunk.find('{').expect("body")];
+        n += 1;
+        for bad in ["MemberSeed", "Secret", "seed", "secret", "Vec<u8>", "[u8"] {
+            assert!(
+                !sig.contains(bad),
+                "a command signature mentions {bad}: {sig}"
+            );
+        }
+        assert!(
+            sig.contains("Result<IdentityView, String>")
+                || sig.contains("Result<MintPrepared, String>"),
+            "unexpected return type: {sig}"
+        );
+    }
+    assert_eq!(n, 3, "membership_stark has exactly three commands");
+    assert_eq!(
+        src.matches("expose_for_sealing").count(),
+        1,
+        "the seed bytes are read only to seal them"
+    );
+    // No other file in the app reads the seed bytes.
+    let lib = include_str!("../../lib.rs");
+    assert!(!lib.contains("expose_for_sealing"));
+}
+
+// ------------------------------------------------------------------------------ the mint
+
+/// A scripted chain: the registry (state + events) for a tree holding `commitment` at `index` of
+/// five leaves, the mint contract's message and scope, a head and a gas estimate.
+struct Chain {
+    leaves: Vec<m::Limbs>,
+    seen: std::cell::RefCell<Vec<String>>,
+}
+
+fn sel(sig: &str) -> String {
+    format!("0x{}", hex::encode(selector(sig)))
+}
+
+fn ok(v: Value) -> Value {
+    json!({"jsonrpc": "2.0", "id": 1, "result": v})
+}
+
+impl Chain {
+    fn new(commitment: m::Limbs, index: usize) -> Self {
+        let mut leaves: Vec<m::Limbs> = (0..4u8)
+            .map(|i| MemberSeed::from_bytes(&mut [0x70 + i; 32]).commitment())
+            .collect();
+        leaves.insert(index, commitment);
+        Chain {
+            leaves,
+            seen: Default::default(),
+        }
+    }
+    fn log(&self) -> [u8; 32] {
+        use sha3::{Digest as _, Keccak256};
+        self.leaves.iter().fold([0u8; 32], |h, l| {
+            let mut k = Keccak256::new();
+            k.update(h);
+            k.update(m::digest_to_bytes32(l));
+            k.finalize().into()
+        })
+    }
+}
+
+impl RpcTransport for Chain {
+    fn call(&self, body: Value) -> Result<Value, crate::rpc::RpcError> {
+        let method = body["method"].as_str().unwrap_or_default().to_string();
+        let data = body["params"][0]["data"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        self.seen.borrow_mut().push(method.clone());
+        let w32 = |b: [u8; 32]| ok(json!(hex32(&b)));
+        let n = |v: u64| {
+            let mut b = [0u8; 32];
+            b[24..].copy_from_slice(&v.to_be_bytes());
+            b
+        };
+        let s = &data[..data.len().min(10)];
+        Ok(match method.as_str() {
+            "eth_blockNumber" => ok(json!("0x10")),
+            "eth_estimateGas" => ok(json!("0x989680")),
+            "eth_getLogs" => {
+                let mut d = vec![];
+                d.extend_from_slice(&n(0));
+                d.extend_from_slice(&n(0x80));
+                d.extend_from_slice(&m::digest_to_bytes32(
+                    &m::tree::root(&self.leaves).expect("root"),
+                ));
+                d.extend_from_slice(&self.log());
+                d.extend_from_slice(&n(self.leaves.len() as u64));
+                for l in &self.leaves {
+                    d.extend_from_slice(&m::digest_to_bytes32(l));
+                }
+                ok(json!([{
+                    "topics": [hex32(&registry::topic0(registry::ADDED_SIG)), hex32(&[0u8; 32]), hex32(&n(1))],
+                    "data": format!("0x{}", hex::encode(d)),
+                    "blockNumber": "0x1",
+                }]))
+            }
+            "eth_call" if s == sel("commitmentRoot(address,uint8)") => w32(m::digest_to_bytes32(
+                &m::tree::root(&self.leaves).expect("root"),
+            )),
+            "eth_call" if s == sel("commitmentCount(address,uint8)") => {
+                w32(n(self.leaves.len() as u64))
+            }
+            "eth_call" if s == sel("commitmentLog(address,uint8)") => w32(self.log()),
+            "eth_call" if s == sel("revocationCount(address,uint8)") => w32(n(0)),
+            "eth_call" if s == sel("revocationLog(address,uint8)") => w32([0u8; 32]),
+            "eth_call" if s == sel("mintMessage(address)") => w32([0x3a; 32]),
+            "eth_call" if s == sel("sbtScope()") => w32([0x5c; 32]),
+            _ => json!({"error": {"message": format!("unscripted {method} {s}")}}),
+        })
+    }
+}
+
+fn mint_against_mock(s: &SeedStore<'_>, index: usize) -> (String, MintProof) {
+    let c = s.open().expect("open").expect("seed").commitment();
+    let rpc = RpcClient::with_transport(Chain::new(c, index));
+    let mut stages = vec![];
+    let out = prepare_mint(&rpc, &net(), s, &[0u8; 20], &[0x11; 20], &mut |st| {
+        stages.push(st)
+    })
+    .expect("mint prepared");
+    assert_eq!(
+        stages,
+        vec![
+            Stage::ReadingChain,
+            Stage::TreeChecked,
+            Stage::Proving,
+            Stage::SelfChecked,
+            Stage::AwaitingApproval
+        ]
+    );
+    out
+}
+
+#[test]
+fn a_mint_proves_against_the_registry_and_builds_the_0x0131_checked_transaction() {
+    let dir = tmp("mint");
+    let kr = MemKeyring::default();
+    let s = SeedStore::new(&dir, &kr);
+    s.create().expect("create");
+    let (tx, proof) = mint_against_mock(&s, 3);
+    // The same check 0x0131 runs accepts the proof.
+    m::verify_precompile_input(&mint::precompile_input(&proof)).expect("0x0131 accepts");
+    let tx: Value = serde_json::from_str(&tx).expect("tx json");
+    assert_eq!(tx["to"], MINT);
+    let data = tx["data"].as_str().expect("data");
+    assert!(data.starts_with(&format!("0x{}", hex::encode(mint::mint_selector()))));
+    assert!(
+        data.len() / 2 < (1 << 20),
+        "mint calldata is under the 1 MiB rule"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_mint_without_an_identity_or_outside_the_tree_is_refused_before_proving() {
+    let dir = tmp("none");
+    let kr = MemKeyring::default();
+    let s = SeedStore::new(&dir, &kr);
+    let outsider = MemberSeed::from_bytes(&mut [0x99; 32]).commitment();
+    let rpc = RpcClient::with_transport(Chain::new(outsider, 0));
+    let mut stages = vec![];
+    let e = prepare_mint(&rpc, &net(), &s, &[0u8; 20], &[0x11; 20], &mut |st| {
+        stages.push(st)
+    })
+    .expect_err("refused");
+    assert!(e.contains("no membership identity"), "{e}");
+    s.create().expect("create");
+    let mut stages = vec![];
+    let e = prepare_mint(&rpc, &net(), &s, &[0u8; 20], &[0x11; 20], &mut |st| {
+        stages.push(st)
+    })
+    .expect_err("refused");
+    assert!(e.contains("not registered"), "{e}");
+    assert!(
+        !stages.contains(&Stage::Proving),
+        "no proving work for an identity outside the tree"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
