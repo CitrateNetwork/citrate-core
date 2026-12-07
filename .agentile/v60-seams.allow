@@ -398,3 +398,8 @@ l0-wp10u src-tauri/src/fl_rounds.rs
 l0-wp10u src-tauri/src/lanes/l5/adapter_serve.rs
 l0-wp10u src-tauri/src/lanes/l5/adapter_serve_tests.rs
 l0-wp10u src-tauri/src/lanes/l5/mod.rs
+
+# L0-WP10q L4-WP18 media GC (LEAD DECISION 2026-12-07): the chat history (L0 fallback) removes a
+# conversation's media through L4's sealed media store; L4's store gains erase_all and the MediaGc impl.
+l0-wp10q src-tauri/src/lanes/l4/media_intake.rs
+l0-wp10q src-tauri/src/lanes/l4/media_intake_tests.rs
