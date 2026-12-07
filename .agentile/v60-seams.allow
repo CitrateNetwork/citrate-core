@@ -398,3 +398,8 @@ l0-wp10u src-tauri/src/fl_rounds.rs
 l0-wp10u src-tauri/src/lanes/l5/adapter_serve.rs
 l0-wp10u src-tauri/src/lanes/l5/adapter_serve_tests.rs
 l0-wp10u src-tauri/src/lanes/l5/mod.rs
+
+# L3-WP15b (#1576, inbox account scope): group activity is bound to the auth session, which needs L4's
+# group slice and activity module to read the auth epoch and drop stale results. Keyed to this PR.
+pr-1576 src/shell/slices/groups.ts
+pr-1576 src/surfaces/groups/groupActivity.ts
