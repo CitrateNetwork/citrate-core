@@ -121,11 +121,11 @@ grep -E "  $A\$" src-tauri/runtime-deps.sha256 | (cd /tmp/rd && shasum -a 256 -c
 install -m 755 "/tmp/rd/$A" src-tauri/binaries/cluster-daemon-x86_64-unknown-linux-gnu
 ```
 
-**node-agent f0a38ef5 (L0-WP18e) is staged the same way.** Its x86_64 pin was built on the same
-GitHub-hosted ubuntu-22.04 image (sidecar-pins.yml run 47785750802), so it embeds that runner's build root:
+**node-agent 5f08a58a (L0-WP18e) is staged the same way.** Its x86_64 pin was built on the same
+GitHub-hosted ubuntu-22.04 image (sidecar-pins.yml run 47806282901), so it embeds that runner's build root:
 
 ```bash
-A=node-agent-x86_64-unknown-linux-gnu-f0a38ef5d164
+A=node-agent-x86_64-unknown-linux-gnu-5f08a58ab351
 gh release download runtime-deps --repo CitrateNetwork/citrate-core --pattern "$A" --dir /tmp/rd
 grep -E "  $A\$" src-tauri/runtime-deps.sha256 | (cd /tmp/rd && shasum -a 256 -c --strict)
 install -m 755 "/tmp/rd/$A" src-tauri/binaries/node-agent-x86_64-unknown-linux-gnu

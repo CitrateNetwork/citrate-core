@@ -226,19 +226,14 @@ c0fe2c42d39a4f531f10520fccdbd1355f8438995e3a3aee6f7fa0e722110438  cluster-daemon
 # uploaded as the .PROVENANCE.txt below. Owner-approved upload, verified by download. Smoke run owed (smoke=false).
 9558abbaafb1709029b20758a17fb31a6bb50aa0cf31ad6e3edc406520d4cb8b  cluster-daemon-x86_64-pc-windows-msvc-2fb60c906302
 feb2b3c3253d71de558cd05074f231a8c56bbb4b867f81bf52c1bd17252c1107  cluster-daemon-x86_64-pc-windows-msvc-2fb60c906302.PROVENANCE.txt
-# 2026-12-07 (L0-WP18e): node-agent moves to CitrateNetwork/citrate-node-agent f0a38ef5 (P-TLS: HTTPS offers hybrid X25519MLKEM768 first, TLS 1.3 only, node-agent #17; plus r1007 root address book #15, fail-closed bid pricing #16). Built and fingerprinted on GitHub-hosted
-# runners by .github/workflows/sidecar-pins.yml run 47785750802: macOS on macos-15, Linux x86_64 on ubuntu-22.04, Linux aarch64 on
+# 2026-12-07 (L0-WP18e): node-agent moves to CitrateNetwork/citrate-node-agent 5f08a58a (P-TLS hybrid X25519MLKEM768 first, node-agent #17, plus serde_json 1.0.157 RUSTSEC-2026-0649/0650 #18; also #15 r1007 root address book, #16 fail-closed bid pricing). Built and fingerprinted on GitHub-hosted
+# runners by .github/workflows/sidecar-pins.yml run 47806282901: macOS on macos-15, Linux x86_64 on ubuntu-22.04, Linux aarch64 on
 # ubuntu-24.04-arm; rustc 1.96.0, --locked, two clean builds with the same bytes each; each PROVENANCE record is pinned next
 # to its bytes. Owner-approved upload (new names only, never overwrite), verified by download. Windows pending. The 1d8cb8e4
 # assets stay on runtime-deps, no longer staged.
-67c42b750d872324e28ba09131df7395906395f77b6fc7b951c1da46c3483045  node-agent-aarch64-apple-darwin-f0a38ef5d164
-017d0debea6e2f18c66dc464cfe859ebf00f6d420ad83ae679187ceb5547626f  node-agent-aarch64-apple-darwin-f0a38ef5d164.PROVENANCE.txt
-a6c652459ef3c1240b3ca81f6514a1dc6a4f62fdf3f56a9efcd3c070aca56a96  node-agent-x86_64-unknown-linux-gnu-f0a38ef5d164
-9b881b29a3dae7c240e77d04de606a8bd93bb5125cd739666477f94fca5f90f2  node-agent-x86_64-unknown-linux-gnu-f0a38ef5d164.PROVENANCE.txt
-0b71962475b04163f4ffa7873d73efcfcb1b83878e43ca4e0c358eabe712a945  node-agent-aarch64-unknown-linux-gnu-f0a38ef5d164
-3efaf2d03cb58349ed1b1a6eafd7d588cdb6759bd546b04caabc431f569d8a8a  node-agent-aarch64-unknown-linux-gnu-f0a38ef5d164.PROVENANCE.txt
-# 2026-12-07: node-agent f0a38ef5 for Windows, from release-windows.yml run 47798777357 (windows-2022, win22/20261129.381.1,
-# rustc 1.96.0, --locked, static CRT, dry_run_stage=build on this branch); its record is that run's node-agent.provenance.
-# Owner-approved upload (new names only), verified by download. Smoke run owed (smoke=false).
-9e55072332999abad0a98bda7be316e7fd2f3dbfde6111740d81e1d2c92d5717  node-agent-x86_64-pc-windows-msvc-f0a38ef5d164
-59305a76f9f15a7d6374fed43b02d2da77124b485263cdcd57c1d03583838eb4  node-agent-x86_64-pc-windows-msvc-f0a38ef5d164.PROVENANCE.txt
+18f15d05038749045587b63674f7e0a8b394c6fc8553a5eafeb927834a55ce6b  node-agent-aarch64-apple-darwin-5f08a58ab351
+5b9c31f7891e5d96a30b50b7d9e85a4796202fb6d645acb0658adc71f19fa6b6  node-agent-aarch64-apple-darwin-5f08a58ab351.PROVENANCE.txt
+68401fe042f847fe3320a329ec7e4c24133c4245434c5631c91d9a7e9145eb59  node-agent-x86_64-unknown-linux-gnu-5f08a58ab351
+6e0845449bb5cf372a65adc55ea1c95be8101de03b6d6422eb0d5baea6fa7d2e  node-agent-x86_64-unknown-linux-gnu-5f08a58ab351.PROVENANCE.txt
+62dcdc3d1a4cb61a4faf22d3198296e2770eedc1e53cbd6e03fa8e65e9eba935  node-agent-aarch64-unknown-linux-gnu-5f08a58ab351
+305e47541c3310f4579a9f6e611085050b9fa4c8c422c41b5e588f53672d9784  node-agent-aarch64-unknown-linux-gnu-5f08a58ab351.PROVENANCE.txt
