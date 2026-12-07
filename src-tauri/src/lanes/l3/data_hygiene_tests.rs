@@ -268,3 +268,69 @@ fn root_pass_trims_only_the_model_download_log() {
     assert!(!model_extra.exists());
     assert!(other_extra.exists(), "not the model log's file: not trimmed by its count");
 }
+
+// ---- L3-WP08 part b: leftover media (LEAD DECISION 2026-12-07, option B) ----------------------
+
+fn mid(n: u8) -> String {
+    format!("{:032x}", u128::from(n) + 0xb0)
+}
+
+fn run_media(
+    blobs: &[(String, SystemTime)],
+    refs: Option<&[String]>,
+    now: SystemTime,
+    fail: Option<&str>,
+) -> (MediaSweep, Vec<String>) {
+    let deleted = std::cell::RefCell::new(Vec::new());
+    let refs: Option<std::collections::BTreeSet<String>> = refs.map(|r| r.iter().cloned().collect());
+    let rep = sweep_orphan_media(blobs, refs.as_ref(), now, &|id: &str| {
+        if fail == Some(id) {
+            return Err("disk said no".into());
+        }
+        deleted.borrow_mut().push(id.to_string());
+        Ok(())
+    });
+    (rep, deleted.into_inner())
+}
+
+#[test]
+fn orphan_media_past_the_grace_window_is_removed() {
+    let t0 = SystemTime::now();
+    let blobs = vec![(mid(1), t0), (mid(2), t0)];
+    let (rep, del) = run_media(&blobs, Some(&[mid(2)]), t0 + MEDIA_GRACE + DAY, None);
+    assert_eq!(del, vec![mid(1)]);
+    assert_eq!(rep.removed, 1);
+    assert_eq!(rep.kept_referenced, 1);
+}
+
+#[test]
+fn recent_media_is_kept_while_a_composer_may_hold_it() {
+    let t0 = SystemTime::now();
+    let (rep, del) = run_media(&[(mid(1), t0)], Some(&[]), t0 + MEDIA_GRACE / 2, None);
+    assert!(del.is_empty());
+    assert_eq!(rep.kept_recent, 1);
+}
+
+#[test]
+fn unknown_references_remove_nothing() {
+    let t0 = SystemTime::now();
+    let (rep, del) = run_media(&[(mid(1), t0)], None, t0 + MEDIA_GRACE * 10, None);
+    assert!(del.is_empty(), "a conversation that does not open may still show it");
+    assert!(rep.skipped.is_some());
+}
+
+#[test]
+fn a_failed_media_delete_is_listed_and_the_rest_go_on() {
+    let t0 = SystemTime::now();
+    let blobs = vec![(mid(1), t0), (mid(2), t0)];
+    let (rep, del) = run_media(&blobs, Some(&[]), t0 + MEDIA_GRACE + DAY, Some(&mid(1)));
+    assert_eq!(del, vec![mid(2)]);
+    assert_eq!(rep.failed, 1);
+}
+
+#[test]
+fn the_flag_gates_the_start_up_sweep_and_the_inventory_names_media() {
+    // L0 flag table row SENSITIVE_GC (release/flags.json), default on after review.
+    const { assert!(SENSITIVE_GC) };
+    assert!(INVENTORY.iter().any(|i| i.id == "media-orphans"));
+}
