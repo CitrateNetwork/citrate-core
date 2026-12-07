@@ -178,12 +178,12 @@
       "source": {
         "repo": "CitrateNetwork/citrate-comms",
         "checkout": "citrate-comms",
-        "rev": "f6652a56b92f897b71cd5e9da17521433fb884d6"
+        "rev": "59733468020652289ea9566378b321144d194320"
       },
       "federation": {
         "rev": "fc35136a97f73e5404ce12450244520d628c57e4",
         "status": "drift",
-        "note": "manifest.toml pins fc35136a, a citrate-homestead commit, not a citrate-comms commit. Shipped in 0.5.0 to 0.5.8: 9cd12c41 (Windows used bc0f92a5, a Windows-only owner override, 2026-10-12; no Windows pin here yet). 0.5.9 (owner 2026-11-23): f6652a56, citrate-comms main, the merge of comms #58."
+        "note": "manifest.toml pins fc35136a, a citrate-homestead commit, not a citrate-comms commit. Shipped in 0.5.0 to 0.5.8: 9cd12c41 (Windows used bc0f92a5, a Windows-only owner override, 2026-10-12; no Windows pin here yet). 0.5.9 (owner 2026-11-23): f6652a56, citrate-comms main, the merge of comms #58. 0.6.0 (L4-WP07, 2026-12-07): citrate-comms main 59733468 (PQ transit: wss dials offer hybrid X25519MLKEM768 first and refuse a non-PQ-first provider, #75/#79; relay TLS 1.3 hybrid-first #76; second MLS suite X-Wing behind a flag #84/#86/#87; member socket uid-only #81; openmls 0.9.2 #61); citrate-federation [repos.citrate-comms] bump owed before this merges (Rule 11/12)."
       },
       "build": {
         "kind": "cargo",
@@ -199,21 +199,20 @@
       },
       "artifacts": {
         "aarch64-apple-darwin": {
-          "runtime_deps_asset": "comms-member-daemon-aarch64-apple-darwin-f6652a56b92f",
-          "evidence": "release Mac build with scripts/build-comms-daemon.sh --target aarch64-apple-darwin --print-digest, 2026-11-23 (rustc 1.96.0, --locked, build root ~/.cache/citrate-components, a new tree for this rev); reproduced byte for byte from a clean target dir (8212c193... both builds); links only /System and /usr/lib; uploaded to runtime-deps 2026-11-23 under a new asset name with its PROVENANCE record (nothing overwritten), download-back sha256 matches the pin"
+          "runtime_deps_asset": "comms-member-daemon-aarch64-apple-darwin-597334680206",
+          "evidence": "GitHub-hosted macOS (as cluster-daemon 88056aae, owner decision 2026-11-29: no release-Mac step for a cargo sidecar): .github/workflows/sidecar-pins.yml https://github.com/CitrateNetwork/citrate-core/actions/runs/47785746373 (workflow_dispatch on main, component comms-member-daemon, rev 59733468, 2026-12-07, L4-WP07) job comms-member-daemon (aarch64-apple-darwin), runner image macos15/20261130.0572.1, Xcode 16.4, rustc 1.96.0, scripts/build-comms-daemon.sh --target aarch64-apple-darwin --print-digest at CitrateNetwork/citrate-comms 597334680206 (--locked), built twice from a clean target dir with the same sha256 (0e740d6f); its PROVENANCE record is pinned in src-tauri/runtime-deps.sha256 next to it. The same run built x86_64-apple-darwin (not a release target): 7c15c9ffdf35331bdb1478bfe5f96e57a0ae44a8fd021d13cda3811b741f08e2. Upload of these bytes and the record to runtime-deps under this name: owner-approved step, download-back sha256 must match the pin"
         },
         "x86_64-unknown-linux-gnu": {
-          "sha256": "0dddd440f800eaeac6907167772c148d869cb450ebb7110aa982afe713de8835",
-          "evidence": "scripts/build-comms-daemon.sh --print-digest on citrate-core-linux-build (Ubuntu 22.04.5, GCC 11.4, glibc 2.35), rustc 1.96.0, --locked, default build root /root/.cache/citrate-components, 2026-11-23; same bytes from a second build after removing the target dir; highest symbol GLIBC_2.34; bytes and PROVENANCE also uploaded to runtime-deps as comms-member-daemon-x86_64-unknown-linux-gnu-f6652a56b92f. Replaces the 9cd12c41 pin 96a63e58"
+          "runtime_deps_asset": "comms-member-daemon-x86_64-unknown-linux-gnu-597334680206",
+          "evidence": "GitHub-hosted ubuntu-22.04 (glibc 2.35, the floor citrate-core-linux-build has; as cluster-daemon 88056aae and hermes 7b8d06ff): .github/workflows/sidecar-pins.yml https://github.com/CitrateNetwork/citrate-core/actions/runs/47785746373 (workflow_dispatch on main, component comms-member-daemon, rev 59733468, 2026-12-07, L4-WP07) job comms-member-daemon (x86_64-unknown-linux-gnu), runner image ubuntu22/20261129.378.1, ldd (Ubuntu GLIBC 2.35 0ubuntu3.18) 2.35, rustc 1.96.0, scripts/build-comms-daemon.sh --target x86_64-unknown-linux-gnu --print-digest at CitrateNetwork/citrate-comms 597334680206 (--locked), built twice from a clean target dir with the same sha256 (d2d5d993); its PROVENANCE record is pinned in src-tauri/runtime-deps.sha256 next to it. These bytes embed the runner's build root, so the release host stages the uploaded asset instead of building (docs/RELEASE_LINUX.md exception, as cluster-daemon and hermes; B17 asset-scheme decision pending). Upload of these bytes and the record to runtime-deps under this name: owner-approved step, download-back sha256 must match the pin"
         },
         "aarch64-unknown-linux-gnu": {
-          "runtime_deps_asset": "comms-member-daemon-aarch64-unknown-linux-gnu-f6652a56b92f",
-          "evidence": "scripts/build-comms-daemon.sh --target aarch64-unknown-linux-gnu --print-digest in the release.yml dry run 45444734676 (workflow_dispatch, label 0.5.9-arm64-dry, ref main = c3f10793), job 138625271636 on the GitHub-hosted runner ubuntu-24.04-arm (image ubuntu24-arm64/20261116.188: Ubuntu 24.04, glibc 2.39), rustc 1.96.0, build root $RUNNER_TEMP/component-build, 2026-11-24 (the first aarch64 build of this rev; the DGX is sold, docs/RELEASE_LINUX.md), --locked; highest symbol GLIBC_2.38; bytes taken from the run's artifact (dry-run-sidecars/), uploaded to runtime-deps 2026-11-24 under this new name with its PROVENANCE record (nothing overwritten), download-back sha256 matches the pin"
-        },
-        "x86_64-pc-windows-msvc": {
-          "runtime_deps_asset": "comms-member-daemon-x86_64-pc-windows-msvc-f6652a56b92f",
-          "evidence": "GitHub-hosted windows-2022 runner (image win22 20261116.370.1), https://github.com/CitrateNetwork/citrate-core/actions/runs/45525459608 job \"sidecar comms-member-daemon\", 2026-11-25: scripts/build-comms-daemon.sh --target x86_64-pc-windows-msvc --print-digest at CitrateNetwork/citrate-comms f6652a56b92f, rustc 1.96.0, --locked, static C runtime (build.env); imports only Windows system DLLs; record comms-member-daemon-x86_64-pc-windows-msvc-f6652a56b92f.PROVENANCE.txt (sha256 b77d63d012704cb0f85d2d108af7e31bdff452cfadbdeb0bb381d77ed116dcbc). The installer built from these bytes in the same run passed the smoke test on windows-2022 and windows-2025 (install, node on r1007, Memory IPC on the per-install pipe, quit, uninstall)."
+          "runtime_deps_asset": "comms-member-daemon-aarch64-unknown-linux-gnu-597334680206",
+          "evidence": "GitHub-hosted ubuntu-24.04-arm (as release.yml dry run; the DGX is sold): .github/workflows/sidecar-pins.yml https://github.com/CitrateNetwork/citrate-core/actions/runs/47785746373 (workflow_dispatch on main, component comms-member-daemon, rev 59733468, 2026-12-07, L4-WP07) job comms-member-daemon (aarch64-unknown-linux-gnu), runner image ubuntu24-arm64/20261129.199.1, ldd (Ubuntu GLIBC 2.39 0ubuntu8.12) 2.39, rustc 1.96.0, scripts/build-comms-daemon.sh --target aarch64-unknown-linux-gnu --print-digest at CitrateNetwork/citrate-comms 597334680206 (--locked), built twice from a clean target dir with the same sha256 (555f737a); its PROVENANCE record is pinned in src-tauri/runtime-deps.sha256 next to it. Upload of these bytes and the record to runtime-deps under this name: owner-approved step, download-back sha256 must match the pin"
         }
+      },
+      "pending": {
+        "x86_64-pc-windows-msvc": "release-windows.yml workflow_dispatch on this branch (dry_run_stage=build, smoke=false) builds comms-member-daemon at 59733468; then pin that run's bytes + provenance here and in runtime-deps.sha256 (owner uploads), and a smoke run with them"
       }
     },
     {

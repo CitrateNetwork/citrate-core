@@ -226,3 +226,14 @@ c0fe2c42d39a4f531f10520fccdbd1355f8438995e3a3aee6f7fa0e722110438  cluster-daemon
 # uploaded as the .PROVENANCE.txt below. Owner-approved upload, verified by download. Smoke run owed (smoke=false).
 9558abbaafb1709029b20758a17fb31a6bb50aa0cf31ad6e3edc406520d4cb8b  cluster-daemon-x86_64-pc-windows-msvc-2fb60c906302
 feb2b3c3253d71de558cd05074f231a8c56bbb4b867f81bf52c1bd17252c1107  cluster-daemon-x86_64-pc-windows-msvc-2fb60c906302.PROVENANCE.txt
+# 2026-12-07 (L4-WP07): comms-member-daemon moves to CitrateNetwork/citrate-comms 59733468 (PQ transit: wss dials offer hybrid X25519MLKEM768 first and refuse a non-PQ-first provider, #75/#79; relay TLS 1.3 hybrid-first #76; second MLS suite X-Wing behind a flag #84/#86/#87; member socket uid-only #81; openmls 0.9.2 #61). Built and fingerprinted on GitHub-hosted
+# runners by .github/workflows/sidecar-pins.yml run 47785746373: macOS on macos-15, Linux x86_64 on ubuntu-22.04, Linux aarch64 on
+# ubuntu-24.04-arm; rustc 1.96.0, --locked, two clean builds with the same bytes each; each PROVENANCE record is pinned next
+# to its bytes. Owner-approved upload (new names only, never overwrite), verified by download. Windows pending. The f6652a56
+# assets stay on runtime-deps, no longer staged.
+0e740d6f373bd431bbd64f525b7ee8ddd3aebaca00e3162e5738d0cd70a5e621  comms-member-daemon-aarch64-apple-darwin-597334680206
+b1d8a3c4b39bbf914e6c0396808ddb471a923b33077acb079b9f0f046a6137e0  comms-member-daemon-aarch64-apple-darwin-597334680206.PROVENANCE.txt
+d2d5d993f94761e2ec29e6dd26c47960c99da053332165206284dfd157f54c8c  comms-member-daemon-x86_64-unknown-linux-gnu-597334680206
+4785128cf53844bfd8a1dce37d17b330eff946f2fadd68a0d495e0f8e93e7c56  comms-member-daemon-x86_64-unknown-linux-gnu-597334680206.PROVENANCE.txt
+555f737ace887c99fefb941e54396c64cb283f56fa35eaadb928f6b831e3a707  comms-member-daemon-aarch64-unknown-linux-gnu-597334680206
+23db881bf3d063f45a3ee2cdb52017a553317c8e46ad4e558a796324d81c86ff  comms-member-daemon-aarch64-unknown-linux-gnu-597334680206.PROVENANCE.txt
