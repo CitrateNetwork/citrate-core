@@ -204,6 +204,8 @@ pub fn work_market() -> Option<&'static str> {
 
 /// `LoRAFactory` — the on-chain adapter library (L5-WP17, read only). Optional: `None` while the
 /// book has no entry.
+// Called by L5-WP17b's lora_factory_list (core#1453), which lands after this accessor.
+#[allow(dead_code)]
 pub fn lora_factory() -> Option<&'static str> {
     optional(&book().addresses.lora_factory)
 }
