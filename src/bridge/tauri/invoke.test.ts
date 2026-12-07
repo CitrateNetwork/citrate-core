@@ -29,6 +29,12 @@ describe("HUP-S0.2 invoke deadlines", () => {
     expect(deadlineFor("media_intake_delete")).toBe(INVOKE_TIMEOUT_MS);
   });
 
+  it("the Rust file picker waits on the member, never the backstop (L4 #1170 review B1)", () => {
+    // media_pick opens the OS dialog from Rust and answers when the member chooses: a 12 s deadline
+    // would reject while the dialog is still open, and the files chosen after it would be dropped.
+    expect(deadlineFor("media_pick")).toBe(Infinity);
+  });
+
   it("Hermes control calls outlive the Rust-side 30 s control bound", () => {
     for (const c of ["hermes_status", "hermes_run_skill", "hermes_resolve"]) {
       expect(deadlineFor(c)).toBeGreaterThan(30_000);

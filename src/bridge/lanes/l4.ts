@@ -56,6 +56,16 @@ export interface CommsLinkView {
   anchored: boolean;
 }
 
+/** L4-WP18: what `media_intake_put` answers (Rust `MediaRef`, frozen `{ blobId, sha256, bytes }`).
+ *  `byReference` is present only when a picked file was over the copy limit and is kept by its path
+ *  and sha256, not copied. */
+export interface MediaBlobRef {
+  blobId: string;
+  sha256: string;
+  bytes: number;
+  byReference?: boolean;
+}
+
 export interface ConversationsDomain {
   /** L4-WP03. Data source: `groups_history_load`, the sealed file
    *  `<app data>/groups-history/g-<group>.sealed` opened with the key in the OS keyring. Messages
@@ -95,4 +105,21 @@ export interface ConversationsDomain {
   commsUnlinkExport(): Promise<CommsLinkPayload | null>;
   /** L4-WP08d. `comms_unlink_ingest`: a peer's unlink; `sender` is the daemon-authenticated address. */
   commsUnlinkIngest(sender: string, payload: CommsLinkPayload): Promise<boolean>;
+  /** L4-WP18. Data source: `media_intake_put`, which reads the picked file at `path` (Rust reads it;
+   *  nothing large crosses the bridge) or seals the dropped or pasted `bytes` into
+   *  `<app data>/media/`, and computes the sha256. Exactly one of `path` or `bytes`. */
+  mediaPut(name: string, mime: string, path: string | null, bytes: Uint8Array | null): Promise<MediaBlobRef>;
+  /** L4-WP18. `media_intake_get`: the bytes of one copied blob, opened with the key in the OS keyring. */
+  mediaGet(blobId: string): Promise<Uint8Array>;
+  /** L4-WP18. `media_intake_delete`: remove one blob (the member removed the chip, or its thread went). */
+  mediaDelete(blobId: string): Promise<void>;
+  /** L4-WP18e. `media_pick`: the OS file picker opened from Rust (#1355); the chosen paths, none when
+   *  cancelled. Only paths Rust recorded this way (or from a window drop) may be passed to mediaPut. */
+  mediaPick(): Promise<string[]>;
+  /** L4-WP07b. Data source: `groups_set_name`, the comms-member-daemon's signed NameAssertion
+   *  (citrate-comms L4-WP05), applied by every member to its roster. An older daemon rejects with
+   *  NAMES_NEED_NEWER_DAEMON (groupNames.ts); the caller then sends the hidden control message. */
+  setName(group: string, name: string): Promise<void>;
+  /** L4-WP07b. `groups_set_nick`: set, or with null clear, a member's nickname (owner or admin). */
+  setNick(group: string, member: string, nick: string | null): Promise<void>;
 }

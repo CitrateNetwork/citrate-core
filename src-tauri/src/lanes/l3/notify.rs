@@ -280,7 +280,7 @@ pub(crate) fn save_prefs(dir: &Path, prefs: NotifyPrefs) -> Result<NotifyPrefs, 
     Ok(p)
 }
 
-fn notify_dir<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Result<PathBuf, String> {
+pub(crate) fn notify_dir<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Result<PathBuf, String> {
     use tauri::Manager;
     app.path()
         .app_local_data_dir()
@@ -307,11 +307,11 @@ pub async fn notify_prefs_set(
 
 /// The OS permission in this build. It has no OS notification plugin yet (part b adds
 /// tauri-plugin-notification through an L0 dependency PR), so it cannot show one: `Unsupported`.
-fn os_permission() -> NotifyPermission {
+pub(crate) fn os_permission() -> NotifyPermission {
     NotifyPermission::Unsupported
 }
 
-fn main_window_focused<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> bool {
+pub(crate) fn main_window_focused<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> bool {
     use tauri::Manager;
     app.get_webview_window("main")
         .and_then(|w| w.is_focused().ok())

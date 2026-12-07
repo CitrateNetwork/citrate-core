@@ -6,8 +6,9 @@
 //! - macOS: `socketfilterfw --getglobalstate`, `--getblockall`, `--listapps` (checked on macOS 15:
 //!   "Firewall is enabled. (State = 1)", "... block all state set to enabled.", and per app
 //!   "<n> : <path>" then "(Allow incoming connections)" or "(Block incoming connections)").
-//! - Windows and Linux: not read yet (L7-WP04b adds `netsh ... show rule` and `ufw status`), so
-//!   every state there is unknown; the guidance steps are given either way.
+//! - Windows: `netsh advfirewall firewall show rule name=all dir=in verbose` (English field names;
+//!   any other layout reads as unknown). Not yet run on a Windows machine: fixture-tested only.
+//! - Linux: `ufw status verbose`, which normally needs root; then the state is unknown.
 //!
 //! A state is `allowed` only when the firewall says so (it is off, or a rule lets the program or
 //! port in). Anything not read, not matched or not understood is `unknown`, never `allowed`.
@@ -26,6 +27,20 @@ pub(crate) const MAC_FW: &str = "/usr/libexec/ApplicationFirewall/socketfilterfw
 /// The only argv lists passed to [`MAC_FW`].
 pub(crate) const MAC_ARGS: [&[&str]; 3] =
     [&["--getglobalstate"], &["--getblockall"], &["--listapps"]];
+/// The only argv passed to `netsh`.
+pub(crate) const WIN_ARGS: [&str; 7] = [
+    "advfirewall",
+    "firewall",
+    "show",
+    "rule",
+    "name=all",
+    "dir=in",
+    "verbose",
+];
+/// The only argv passed to `ufw`.
+pub(crate) const UFW_ARGS: [&str; 2] = ["status", "verbose"];
+/// Where `ufw` is looked for (never through PATH).
+const UFW_PATHS: [&str; 2] = ["/usr/sbin/ufw", "/sbin/ufw"];
 /// Deadline per probe command.
 pub(crate) const PROBE_TIMEOUT: Duration = Duration::from_secs(4);
 /// Largest probe output read (a machine with many rules prints a few hundred KiB).
@@ -75,6 +90,13 @@ pub(crate) enum PortSpec {
 }
 
 impl PortSpec {
+    fn bounds(self) -> (u16, u16) {
+        match self {
+            PortSpec::One(p) => (p, p),
+            PortSpec::Range([a, b]) => (a, b),
+        }
+    }
+
     /// The `ufw` spelling (`4210`, `4211:5234`).
     fn ufw(self) -> String {
         match self {
@@ -111,7 +133,8 @@ pub(crate) const PORTS: [PortEntry; 4] = [
     PortEntry {
         program: Program::Node,
         port: PortSpec::One(30303),
-        protos: &[Proto::Tcp, Proto::Udp],
+        // TCP only: the node's UDP use is an outbound STUN probe from an ephemeral port.
+        protos: &[Proto::Tcp],
         why: "Chain sync with other nodes.",
     },
     PortEntry {
@@ -164,10 +187,76 @@ pub(crate) struct MacFw {
     pub apps: Vec<(String, bool)>,
 }
 
+/// One inbound-relevant Windows firewall rule.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct WinRule {
+    pub program: String,
+    pub enabled: bool,
+    pub inbound: bool,
+    pub allow: bool,
+    /// `Profiles:` as printed (`Private`, `Domain,Private,Public`, `Any`).
+    pub profiles: String,
+}
+
+impl WinRule {
+    /// The rule applies on a Private network (the profile the guidance asks for).
+    fn covers_private(&self) -> bool {
+        self.profiles
+            .split(',')
+            .map(str::trim)
+            .any(|p| p == "Private" || p == "Any" || p == "All")
+    }
+}
+
+/// What an inbound `ufw` rule line does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum UfwKind {
+    /// `ALLOW IN` or `LIMIT IN` (an allow with rate limiting).
+    Allow,
+    /// `DENY IN` or `REJECT IN`.
+    Deny,
+    /// A rule line this reader does not understand (an app profile, `Anywhere`, an interface rule,
+    /// an unknown action or target). It may decide any port, so it never lets one read allowed.
+    Opaque,
+}
+
+/// An inbound `ufw` rule line: its ports (a list of ranges), protocol (None = both) and kind.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct UfwRule {
+    pub ports: Vec<(u16, u16)>,
+    pub proto: Option<Proto>,
+    pub kind: UfwKind,
+}
+
+impl UfwRule {
+    fn opaque() -> Self {
+        Self {
+            ports: Vec::new(),
+            proto: None,
+            kind: UfwKind::Opaque,
+        }
+    }
+
+    fn matches(&self, port: u16, proto: Proto) -> bool {
+        self.proto.is_none_or(|x| x == proto)
+            && self.ports.iter().any(|(a, b)| *a <= port && port <= *b)
+    }
+}
+
+/// `ufw status verbose`, as read.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Ufw {
+    pub active: Option<bool>,
+    pub default_incoming_allowed: Option<bool>,
+    pub rules: Vec<UfwRule>,
+}
+
 /// What the probe read on this OS.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Reading {
     Macos(MacFw),
+    Windows(Vec<WinRule>),
+    Linux(Ufw),
     /// Nothing could be read.
     None,
 }
@@ -235,6 +324,112 @@ pub(crate) fn parse_mac_listapps(text: &str) -> Vec<(String, bool)> {
     out
 }
 
+pub(crate) fn parse_windows_rules(text: &str) -> Vec<WinRule> {
+    let mut out = Vec::new();
+    let mut cur: Option<WinRule> = None;
+    for line in text.lines() {
+        let Some((k, v)) = line.split_once(':') else {
+            continue;
+        };
+        let (k, v) = (k.trim(), v.trim());
+        match k {
+            "Rule Name" => out.extend(cur.replace(WinRule::default())),
+            "Enabled" => cur.iter_mut().for_each(|r| r.enabled = v == "Yes"),
+            "Direction" => cur.iter_mut().for_each(|r| r.inbound = v == "In"),
+            "Program" => cur.iter_mut().for_each(|r| r.program = v.to_string()),
+            "Action" => cur.iter_mut().for_each(|r| r.allow = v == "Allow"),
+            "Profiles" => cur.iter_mut().for_each(|r| r.profiles = v.to_string()),
+            _ => {}
+        }
+    }
+    out.extend(cur);
+    out
+}
+
+/// One line of the rules table. `None`: a line that says nothing about inbound traffic on this
+/// machine's IPv4 rules (a `(v6)` copy, an `OUT` or `FWD` rule). Anything else that is not
+/// understood is [`UfwKind::Opaque`].
+fn parse_ufw_rule(line: &str) -> Option<UfwRule> {
+    if line.contains("(v6)") {
+        return None;
+    }
+    let t: Vec<&str> = line.split_whitespace().collect();
+    let target = t.first().copied()?;
+    // `30303/tcp on eth0 DENY IN Anywhere`: an interface rule applies to one interface only.
+    let (action, dir) = if t.get(1) == Some(&"on") {
+        (t.get(3).copied(), t.get(4).copied())
+    } else {
+        (t.get(1).copied(), t.get(2).copied())
+    };
+    match dir {
+        Some("OUT") | Some("FWD") => return None,
+        _ => {}
+    }
+    if t.get(1) == Some(&"on") {
+        return Some(UfwRule::opaque());
+    }
+    let kind = match action {
+        Some("ALLOW") | Some("LIMIT") => UfwKind::Allow,
+        Some("DENY") | Some("REJECT") => UfwKind::Deny,
+        _ => return Some(UfwRule::opaque()),
+    };
+    let (ports, proto) = match target.split_once('/') {
+        Some((p, "tcp")) => (p, Some(Proto::Tcp)),
+        Some((p, "udp")) => (p, Some(Proto::Udp)),
+        Some(_) => return Some(UfwRule::opaque()),
+        None => (target, None),
+    };
+    let mut ranges = Vec::new();
+    for part in ports.split(',') {
+        let r = match part.split_once(':') {
+            Some((a, b)) => a.parse().ok().zip(b.parse().ok()),
+            None => part.parse().ok().map(|p| (p, p)),
+        };
+        match r {
+            Some(r) => ranges.push(r),
+            // An app profile name (`OpenSSH`), `Anywhere`, or anything else.
+            None => return Some(UfwRule::opaque()),
+        }
+    }
+    Some(UfwRule {
+        ports: ranges,
+        proto,
+        kind,
+    })
+}
+
+pub(crate) fn parse_ufw(text: &str) -> Ufw {
+    let mut u = Ufw::default();
+    // Rule lines follow the `--  ------  ----` header.
+    let mut in_rules = false;
+    for line in text.lines() {
+        let l = line.trim();
+        if let Some(s) = l.strip_prefix("Status:") {
+            u.active = match s.trim() {
+                "active" => Some(true),
+                "inactive" => Some(false),
+                _ => None,
+            };
+        } else if let Some(d) = l.strip_prefix("Default:") {
+            u.default_incoming_allowed =
+                if d.contains("deny (incoming)") || d.contains("reject (incoming)") {
+                    Some(false)
+                } else if d.contains("allow (incoming)") {
+                    Some(true)
+                } else {
+                    None
+                };
+        } else if l.starts_with("--") {
+            in_rules = true;
+        } else if in_rules && !l.is_empty() {
+            if let Some(r) = parse_ufw_rule(l) {
+                u.rules.push(r);
+            }
+        }
+    }
+    u
+}
+
 fn mac_state(fw: &MacFw, program: Program, path: Option<&Path>) -> FwState {
     match (fw.enabled, fw.block_all) {
         (Some(false), _) => return FwState::Allowed,
@@ -256,6 +451,78 @@ fn mac_state(fw: &MacFw, program: Program, path: Option<&Path>) -> FwState {
         Some((_, true)) => FwState::Allowed,
         Some((_, false)) => FwState::Blocked,
         None => FwState::Unknown,
+    }
+}
+
+fn windows_state(rules: &[WinRule], path: Option<&Path>) -> FwState {
+    let Some(path) = path.and_then(Path::to_str) else {
+        return FwState::Unknown;
+    };
+    let mine = rules
+        .iter()
+        .filter(|r| r.enabled && r.inbound && r.program.eq_ignore_ascii_case(path));
+    let mut state = FwState::Unknown;
+    for r in mine {
+        if !r.allow {
+            return FwState::Blocked;
+        }
+        // An allow only for Public or Domain does not let the program in on a Private network.
+        if r.covers_private() {
+            state = FwState::Allowed;
+        }
+    }
+    state
+}
+
+/// ufw decides each port by the first listed rule that matches it (protocol and port), else the
+/// default incoming policy. A rule this reader does not understand ([`UfwKind::Opaque`]) listed
+/// before the deciding rule may have decided it instead: then an allow or an allowing default reads
+/// unknown, and a deny stays blocked. A range is allowed only when every port in it is allowed,
+/// blocked when any port is blocked, and unknown otherwise.
+fn ufw_state(u: &Ufw, port: PortSpec, proto: Proto) -> FwState {
+    match u.active {
+        Some(false) => return FwState::Allowed,
+        None => return FwState::Unknown,
+        Some(true) => {}
+    }
+    let default = match u.default_incoming_allowed {
+        Some(true) => FwState::Allowed,
+        Some(false) => FwState::Blocked,
+        None => FwState::Unknown,
+    };
+    let (lo, hi) = port.bounds();
+    let mut all_allowed = true;
+    for p in lo..=hi {
+        let mut opaque_before = false;
+        let mut decided = None;
+        for r in &u.rules {
+            match r.kind {
+                UfwKind::Opaque => opaque_before = true,
+                UfwKind::Allow if r.matches(p, proto) => {
+                    decided = Some(FwState::Allowed);
+                    break;
+                }
+                UfwKind::Deny if r.matches(p, proto) => {
+                    decided = Some(FwState::Blocked);
+                    break;
+                }
+                _ => {}
+            }
+        }
+        let state = match decided.unwrap_or(default) {
+            FwState::Allowed if opaque_before => FwState::Unknown,
+            s => s,
+        };
+        match state {
+            FwState::Blocked => return FwState::Blocked,
+            FwState::Unknown => all_allowed = false,
+            FwState::Allowed => {}
+        }
+    }
+    if all_allowed {
+        FwState::Allowed
+    } else {
+        FwState::Unknown
     }
 }
 
@@ -289,13 +556,16 @@ fn steps(os: Os, program: &str, port: PortSpec, proto: Proto) -> Vec<String> {
             "Leave Public networks unticked: your machines reach each other over your home or office network or your tailnet.".to_string(),
         ],
         Os::Linux => vec![
+            // Scoped to one interface (Codex review of #1074): a whole private range on every
+            // interface would also admit other routed networks and CGNAT traffic that is not the
+            // member's tailnet, and the node and IPFS listen on every interface.
             format!(
-                "If you use ufw, allow it from your own local network only, for example: sudo ufw allow from 192.168.0.0/16 to any port {} proto {}",
+                "If you use ufw, allow it on your local network only, for example: sudo ufw allow in on <your network interface, e.g. eth0> from <your local network, e.g. 192.168.1.0/24> to any port {} proto {}",
                 port.ufw(),
                 proto_name(proto)
             ),
             format!(
-                "And from your tailnet if you use Tailscale: sudo ufw allow from 100.64.0.0/10 to any port {} proto {}",
+                "And from your tailnet if you use Tailscale: sudo ufw allow in on tailscale0 to any port {} proto {}",
                 port.ufw(),
                 proto_name(proto)
             ),
@@ -311,6 +581,8 @@ pub(crate) fn hints(os: Os, reading: &Reading, paths: &ProgramPaths) -> Vec<Fire
         for proto in e.protos {
             let state = match reading {
                 Reading::Macos(fw) => mac_state(fw, e.program, paths.of(e.program)),
+                Reading::Windows(rules) => windows_state(rules, paths.of(e.program)),
+                Reading::Linux(u) => ufw_state(u, e.port, *proto),
                 Reading::None => FwState::Unknown,
             };
             let program = program_name(os, e.program);
@@ -390,7 +662,7 @@ pub(crate) fn run_capped(program: &Path, args: &[&str]) -> Option<String> {
     (buf.len() <= MAX_PROBE_BYTES).then(|| String::from_utf8_lossy(&buf).into_owned())
 }
 
-/// Read this OS's firewall. Blocking (up to three 4 s probes on macOS): call off the main thread.
+/// Read this OS's firewall. Blocking (up to three 4 s probes): call off the main thread.
 pub(crate) fn probe(os: Os) -> Reading {
     match os {
         Os::Macos => {
@@ -405,17 +677,31 @@ pub(crate) fn probe(os: Os) -> Reading {
                 apps: l.as_deref().map(parse_mac_listapps).unwrap_or_default(),
             })
         }
-        // The Windows (`netsh ... show rule`) and Linux (`ufw status`) readers are L7-WP04b; until
-        // then those states are unknown, never allowed.
-        Os::Windows | Os::Linux => Reading::None,
+        Os::Windows => {
+            let root = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
+            let netsh = PathBuf::from(root).join("System32").join("netsh.exe");
+            match run_capped(&netsh, &WIN_ARGS) {
+                Some(t) => Reading::Windows(parse_windows_rules(&t)),
+                None => Reading::None,
+            }
+        }
+        Os::Linux => {
+            let Some(ufw) = UFW_PATHS.iter().map(Path::new).find(|p| p.is_file()) else {
+                return Reading::None;
+            };
+            match run_capped(ufw, &UFW_ARGS) {
+                Some(t) => Reading::Linux(parse_ufw(&t)),
+                None => Reading::None,
+            }
+        }
     }
 }
 
 /// **Command: net_firewall_hints** (L7 section 3.1, P(WP04)). Which programs and ports this
 /// machine's firewall should let in for linking machines, and what the firewall says now.
-/// Data source: on macOS the application firewall read through fixed read-only argv
-/// (`socketfilterfw` get/list; Windows and Linux read as unknown until L7-WP04b) and the section
-/// 3.7 port table; program paths from the app's own executable and the bundled sidecar resolvers.
+/// Data source: the OS firewall read through fixed read-only argv (`socketfilterfw` get/list,
+/// `netsh ... show rule`, `ufw status verbose`) and the section 3.7 port table; program paths from
+/// the app's own executable and the bundled sidecar resolvers.
 #[tauri::command]
 pub async fn net_firewall_hints(app: tauri::AppHandle) -> Result<Vec<FirewallHint>, String> {
     crate::blocking::off_main(move || {
