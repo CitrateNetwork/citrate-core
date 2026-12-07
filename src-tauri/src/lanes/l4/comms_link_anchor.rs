@@ -53,8 +53,6 @@ pub(crate) const PER_APPROVAL: u8 = 1;
 const DOMAIN: &[u8] = b"citrate.comms-link.anchor.v1\n";
 /// Shown on the approval card as who is asking (part b).
 pub(crate) const ANCHOR_ORIGIN: &str = "groups:identity-link-anchor";
-/// The only chain the anchor transaction targets.
-const CHAIN_ID: u64 = 40204;
 
 /// Whether the anchor is turned on: only an explicit on word.
 pub(crate) fn anchor_flag_on(v: Option<&str>) -> bool {
@@ -88,12 +86,20 @@ pub(crate) fn anchor_calldata(value: &[u8; 32]) -> Vec<u8> {
 }
 
 /// The member's anchor transaction for their signed link `own` (part b): `anchor(PerApproval,
-/// anchor_value(own))` to `registry`, from the link's wallet, value 0, chain 40204, as the
-/// `{from, to, value, data, chainId}` JSON the ceremony decodes and signs. Builds; signs nothing.
+/// anchor_value(own))` to `registry`, from the link's wallet, value 0, on `chain_id` (the active
+/// network profile's, so it follows the reroll), as the `{from, to, value, data, chainId}` JSON
+/// the ceremony decodes and signs. A link signed for another chain is refused. Signs nothing.
 pub(crate) fn anchor_intent(
     own: &CommsLinkPayload,
     registry: &str,
+    chain_id: u64,
 ) -> Result<SignatureIntent, String> {
+    if own.chain_id != chain_id {
+        return Err(format!(
+            "the signed link is for chain {}, the active network is chain {chain_id}",
+            own.chain_id
+        ));
+    }
     let wallet = canonical_address(&own.wallet).ok_or("the signed link names no valid wallet")?;
     let to = canonical_address(registry).ok_or("the AnchorRegistry address is not valid")?;
     let tx = json!({
@@ -101,12 +107,12 @@ pub(crate) fn anchor_intent(
         "to": format!("0x{to}"),
         "value": "0x0",
         "data": format!("0x{}", hex::encode(anchor_calldata(&anchor_value(own)))),
-        "chainId": format!("0x{CHAIN_ID:x}"),
+        "chainId": format!("0x{chain_id:x}"),
     });
     Ok(SignatureIntent {
         origin: ANCHOR_ORIGIN.to_string(),
         kind: IntentKind::Transaction,
-        chain_id: CHAIN_ID,
+        chain_id,
         raw: tx.to_string(),
     })
 }
@@ -121,6 +127,7 @@ pub(crate) fn anchor_request(
     wallet: &str,
     comms: &str,
     registry: &str,
+    chain_id: u64,
 ) -> Result<CeremonyView, String> {
     if !flag_on {
         return Err(format!("anchoring the group identity link is off ({FLAG})"));
@@ -128,7 +135,7 @@ pub(crate) fn anchor_request(
     let own = store
         .export(wallet, comms)?
         .ok_or("there is no signed group identity link for this wallet to anchor")?;
-    Ok(ceremony.request(anchor_intent(&own, registry)?))
+    Ok(ceremony.request(anchor_intent(&own, registry, chain_id)?))
 }
 
 /// What a peer shows for a link's anchor.
@@ -296,12 +303,24 @@ pub async fn comms_link_anchor_request(app: tauri::AppHandle) -> Result<Ceremony
             .ok_or("the group identity link is off on this device")?;
         let registry = crate::chain_agent::anchor_registry()
             .ok_or("there is no AnchorRegistry in the 40204 book")?;
+        let chain_id = crate::network_profile::active()
+            .ok()
+            .and_then(|p| p.chain_id)
+            .ok_or("the active network profile names no chain id")?;
         let wallet = super::comms_link::wallet_address(&app)?;
         let comms = crate::comms::device_identity(&app)?.address;
         let ceremony = app
             .try_state::<crate::ceremony::CeremonyState>()
             .ok_or("internal: managed state unavailable")?;
-        anchor_request(flag_on, &ceremony.0, &store, &wallet, &comms, &registry)
+        anchor_request(
+            flag_on,
+            &ceremony.0,
+            &store,
+            &wallet,
+            &comms,
+            &registry,
+            chain_id,
+        )
     })
     .await
 }
