@@ -150,6 +150,10 @@ PINNED_NIGHTLY = re.compile(r"^nightly-\d{4}-\d{2}-\d{2}$")
 # The only actions the exempt workflow may use (review R2): another toolchain action could set the
 # job's default toolchain through an input the guard does not read.
 EXEMPT_ACTIONS = ("actions/checkout", "dtolnay/rust-toolchain", "actions/upload-artifact")
+# Review R1b (#1349 @76cb18be): dtolnay/rust-toolchain pinned to the sha of one of its channel
+# branches (nightly, beta) installs that channel when the step names no toolchain. In the exempt
+# workflow every dtolnay step is pinned to the reviewed commit ci.yml uses and names its toolchain.
+EXEMPT_TOOLCHAIN_ACTION_SHAS = ("6bed0761d98439e5a578e2877258200ad565ba87",)
 
 # Reads of the release manifest's toolchain (a component's build.toolchain, else toolchain.rust) by
 # the release build script. Exactly these assignments, in exactly this file, resolve to the
@@ -620,6 +624,36 @@ def check_exemption(root: Path, files: list[str]) -> list[str]:
     return errors + exemption_scope(text)
 
 
+def toolchain_action_steps(text: str, where: str) -> list[str]:
+    """Each dtolnay/rust-toolchain step in the exempt workflow is pinned to a reviewed sha and
+    names its toolchain: (review R1b: a channel-branch sha with no input installs that channel)."""
+    errors = []
+    lines = uncommented(text).splitlines()
+    for i, line in enumerate(lines):
+        m = re.match(r"""^(\s*)(-\s+)?uses\s*:\s*["']?dtolnay/rust-toolchain@([^"'\s#]*)""", line)
+        if not m:
+            continue
+        step_col = len(m.group(1))
+        if m.group(3) not in EXEMPT_TOOLCHAIN_ACTION_SHAS:
+            errors.append(f"{EXEMPT_WORKFLOW}:{i + 1}: dtolnay/rust-toolchain@{m.group(3)}: only the reviewed "
+                          f"commit {', '.join(EXEMPT_TOOLCHAIN_ACTION_SHAS)} may be used here {where}")
+        named = False
+        for nxt in lines[i + 1:]:
+            if not nxt.strip():
+                continue
+            col = len(nxt) - len(nxt.lstrip())
+            if col < step_col or (col == step_col and nxt.lstrip().startswith("- ")) or (
+                    m.group(2) is None and col <= step_col and nxt.lstrip().startswith("- ")):
+                break
+            if TOOLCHAIN_INPUT.match(nxt):
+                named = True
+                break
+        if not named:
+            errors.append(f"{EXEMPT_WORKFLOW}:{i + 1}: a dtolnay/rust-toolchain step with no toolchain: input "
+                          f"installs whatever channel its commit defaults to {where}")
+    return errors
+
+
 def exemption_scope(text: str) -> list[str]:
     """The exempt workflow's nightly cargo calls run inside EXEMPT_CRATE and nowhere else. Structural
     first: each job's last toolchain: input (the toolchain action installed last is the default) is
@@ -635,6 +669,7 @@ def exemption_scope(text: str) -> list[str]:
         if values is None or not values or any(not NUMBERED.match(v) for v in values):
             errors.append(f"{EXEMPT_WORKFLOW}:{n}: the last toolchain: input in job {job} is '{tc}', not an exact "
                           f"stable 1.N.M, so the job's default toolchain is not stable {where}")
+    errors.extend(toolchain_action_steps(text, where))
     in_crate, run_col = False, None
     for n, line in logical_lines(text):
         run = re.match(r"^(\s*(?:-\s+)?)run\s*:", line)
@@ -889,8 +924,8 @@ def self_test() -> None:
     fuzz_wf = (
         'env:\n  NIGHTLY: nightly-2026-11-28\n  STABLE: "1.99.1"\n'
         "jobs:\n  fuzz:\n    steps:\n"
-        "      - uses: dtolnay/rust-toolchain@x\n        with:\n          toolchain: ${{ env.NIGHTLY }}\n"
-        '      - uses: dtolnay/rust-toolchain@x\n        with:\n          toolchain: "1.99.1"\n'
+        "      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87\n        with:\n          toolchain: ${{ env.NIGHTLY }}\n"
+        '      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87\n        with:\n          toolchain: "1.99.1"\n'
         '      - run: cargo "+$STABLE" install cargo-fuzz --version 0.12.0 --locked\n'
         "      - run: |\n          cd crates/citrate-acp-host/fuzz\n"
         '          cargo "+$NIGHTLY" fetch --locked\n          cargo "+$NIGHTLY" fuzz run "$TARGET"\n'
@@ -956,6 +991,12 @@ def self_test() -> None:
         ("x31 a uses: value on the next line", ex,
          fuzz_wf.replace('      - run: cargo "+$STABLE"', '      - uses:\n          actions-rust-lang/setup-rust-toolchain@0\n        with:\n          rust-toolchain: ${{ env.NIGHTLY }}\n      - run: cargo "+$STABLE"', 1),
          no_dalek, "block style"),
+        ("x33 a channel-branch sha with no toolchain: input", ex,
+         fuzz_wf.replace('      - run: cargo "+$STABLE"', '      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87\n      - run: cargo "+$STABLE"', 1),
+         no_dalek, "no toolchain: input"),
+        ("x34 an unreviewed dtolnay commit", ex,
+         fuzz_wf.replace('      - run: cargo "+$STABLE"', '      - uses: dtolnay/rust-toolchain@1111111111111111111111111111111111111111\n        with:\n          toolchain: "1.99.1"\n      - run: cargo "+$STABLE"', 1),
+         no_dalek, "reviewed"),
         ("x32 an explicit complex key", ex,
          fuzz_wf.replace('      - run: cargo "+$STABLE"', '      - ? uses\n        : actions-rust-lang/setup-rust-toolchain@0\n        with:\n          rust-toolchain: ${{ env.NIGHTLY }}\n      - run: cargo "+$STABLE"', 1),
          no_dalek, "block style"),
