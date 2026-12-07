@@ -92,3 +92,43 @@ fn the_domain_is_unique_among_core_seal_domains() {
         .iter()
         .all(|d| d.hkdf_info != IPFS_PRIVATE.hkdf_info));
 }
+
+/// A keyring whose reads of an absent key are slow, so two first-use adds overlap the way two
+/// storage_add calls on the blocking pool can on a fresh install.
+#[derive(Default)]
+struct SlowFirstReadKeyring(MemKeyring);
+impl Keyring for SlowFirstReadKeyring {
+    fn get(&self, a: &str) -> Result<Option<Vec<u8>>, CustodyError> {
+        let v = self.0.get(a)?;
+        if v.is_none() {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        Ok(v)
+    }
+    fn set(&self, a: &str, s: &[u8]) -> Result<(), CustodyError> {
+        self.0.set(a, s)
+    }
+    fn delete(&self, a: &str) -> Result<(), CustodyError> {
+        self.0.delete(a)
+    }
+}
+
+/// Review follow-up (red first): concurrent first-use adds must agree on ONE key, or files sealed
+/// under the overwritten key never open again.
+#[test]
+fn concurrent_first_use_adds_mint_one_key_and_every_object_opens() {
+    let kr = std::sync::Arc::new(SlowFirstReadKeyring::default());
+    let handles: Vec<_> = (0..4u8)
+        .map(|i| {
+            let kr = kr.clone();
+            std::thread::spawn(move || seal_object(&*kr, &[i; 64]).expect("seal"))
+        })
+        .collect();
+    let sealed: Vec<Vec<u8>> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+    for (i, s) in sealed.iter().enumerate() {
+        let plain = open_object(&*kr, s)
+            .expect("every object opens with the key that stayed in the keyring")
+            .expect("sealed");
+        assert_eq!(&plain[..], &[i as u8; 64][..]);
+    }
+}

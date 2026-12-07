@@ -48,27 +48,44 @@ fn unreachable() -> String {
     "the keychain is not reachable, so private files stay closed".into()
 }
 
+/// Serializes the first-use mint (review follow-up): without it, two private adds on a fresh
+/// install (storage_add runs on the blocking pool) could each see no key, each mint one, and the
+/// second write would orphan every object sealed under the first. One process holds the keyring
+/// (the app is single-instance), so a process-wide lock makes check-then-create atomic.
+static MINT_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn decode(raw: &[u8]) -> Result<KeySet, String> {
+    KeySet::decode(raw).map_err(|_| "the private-files key in the keychain is malformed".into())
+}
+
 fn keys(keyring: &dyn Keyring, mint: bool) -> Result<Option<KeySet>, String> {
-    let Some(raw) = keyring
-        .get(KEY_ACCOUNT)
-        .map_err(|_| unreachable())?
-        .map(Zeroizing::new)
-    else {
-        if !mint {
-            return Ok(None);
-        }
-        let keys = KeySet {
-            cur: KeyGen::mint(1),
-            prev: None,
-        };
-        keyring
-            .set(KEY_ACCOUNT, &keys.encode())
-            .map_err(|_| unreachable())?;
-        return Ok(Some(keys));
+    let read = |kr: &dyn Keyring| -> Result<Option<Zeroizing<Vec<u8>>>, String> {
+        Ok(kr
+            .get(KEY_ACCOUNT)
+            .map_err(|_| unreachable())?
+            .map(Zeroizing::new))
     };
-    KeySet::decode(&raw)
-        .map(Some)
-        .map_err(|_| "the private-files key in the keychain is malformed".into())
+    if let Some(raw) = read(keyring)? {
+        return decode(&raw).map(Some);
+    }
+    if !mint {
+        return Ok(None);
+    }
+    let _one_minter = MINT_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    // Re-check under the lock: another add may have minted while this one waited.
+    if let Some(raw) = read(keyring)? {
+        return decode(&raw).map(Some);
+    }
+    let fresh = KeySet {
+        cur: KeyGen::mint(1),
+        prev: None,
+    };
+    keyring
+        .set(KEY_ACCOUNT, &fresh.encode())
+        .map_err(|_| unreachable())?;
+    // Re-read: seal only under the key the keychain actually holds.
+    let stored = read(keyring)?.ok_or_else(unreachable)?;
+    decode(&stored).map(Some)
 }
 
 /// Seal `plain` for the kubo store. The key is minted on first use.
