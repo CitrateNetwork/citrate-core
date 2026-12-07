@@ -401,5 +401,7 @@ l0-wp10u src-tauri/src/lanes/l5/mod.rs
 
 # L4-WP18h (#1575): sealed media chips stay in chat history; chatHistory.ts and its test are L0's (the
 # history slice), the change is L4's media refs. Keyed to this PR.
-pr-1575 src/shell/slices/chatHistory.ts
-pr-1575 src/shell/slices/chatHistory.media.test.ts
+
+# L4-WP18h media refs kept in L0's chat history slice. Keyed to #1585 (no-lane seam branch).
+pr-1585 src/shell/slices/chatHistory.media.test.ts
+pr-1585 src/shell/slices/chatHistory.ts
