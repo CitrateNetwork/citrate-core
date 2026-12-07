@@ -414,3 +414,22 @@ pr-1512 crates/citrate-zk-membership/src/vk.rs
 pr-1512 crates/citrate-zk-membership/tests/artifact_pin_tests.rs
 pr-1512 crates/citrate-zk-membership/tests/fixtures/chain525_semaphore_fixtures.json
 pr-1512 crates/citrate-zk-membership/tests/verify_vectors_tests.rs
+
+# TOK1B I3-4 (#1534, stacked on #1512, branch with no lane; TOK1B-ZK-CORE lent by the 0.6.0 first lead): the
+# in-app membership prover in crates/citrate-zk-membership, its pinned test witness module and zkey, the
+# wasmi dependency-intake row and the dev-profile opt-level rows. crates/**, Cargo.* and release/ fall to L0.
+pr-1534 Cargo.lock
+pr-1534 Cargo.toml
+pr-1534 crates/citrate-zk-membership/Cargo.toml
+pr-1534 crates/citrate-zk-membership/src/lib.rs
+pr-1534 crates/citrate-zk-membership/src/prove.rs
+pr-1534 crates/citrate-zk-membership/src/secret.rs
+pr-1534 crates/citrate-zk-membership/src/vk.rs
+pr-1534 crates/citrate-zk-membership/src/witness.rs
+pr-1534 crates/citrate-zk-membership/src/zkey.rs
+pr-1534 crates/citrate-zk-membership/tests/fixtures/prover_inputs_member_a.json
+pr-1534 crates/citrate-zk-membership/tests/fixtures/semaphore-4.13.0/semaphore-2.wasm
+pr-1534 crates/citrate-zk-membership/tests/fixtures/semaphore-4.13.0/semaphore-2.zkey
+pr-1534 crates/citrate-zk-membership/tests/no_witness_digest_in_production.rs
+pr-1534 crates/citrate-zk-membership/tests/prove_tests.rs
+pr-1534 release/dep-intake.json
