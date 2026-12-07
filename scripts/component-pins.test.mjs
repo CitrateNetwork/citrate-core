@@ -946,3 +946,27 @@ describe("node-consensus-paths reads the evidence only when asked", () => {
     expect(fs.readFileSync(path.join(repo, "scripts/component-pins.mjs"), "utf8")).toMatch(/process\.stdout\.write\(nodeConsensusPaths\(\)\.join/);
   });
 });
+
+// A component may build with its own toolchain (build.toolchain; scripts/build-component.sh reads it).
+// The runners that build pins must install that toolchain, with the target, before they build:
+// hermes-sidecar at agent-runtime 4e0f6f91 needs rustc >= 1.97 (wasmtime 50, the RUSTSEC fix).
+describe("a component's own toolchain is installed where pins are built", () => {
+  const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+  for (const wf of [".github/workflows/sidecar-pins.yml", ".github/workflows/release-windows.yml"]) {
+    it(`${wf} installs build.toolchain before the build`, () => {
+      const text = fs.readFileSync(path.join(repo, wf), "utf8");
+      const install = text.indexOf("build.toolchain");
+      expect(install, "reads the component's build.toolchain").toBeGreaterThan(-1);
+      expect(text.slice(install, install + 1200)).toMatch(/rustup toolchain install "\$tc" --profile minimal --target "\$\{?(TARGET|TRIPLE)\}?"/);
+      const build = text.indexOf("--print-digest");
+      expect(install).toBeLessThan(build);
+    });
+  }
+
+  it("hermes-sidecar names a toolchain new enough for wasmtime 50", () => {
+    const m = JSON.parse(fs.readFileSync(path.join(repo, "release/components.json"), "utf8"));
+    const h = m.components.find((c) => c.id === "hermes-sidecar");
+    const [maj, min] = String(h.build.toolchain).split(".").map(Number);
+    expect(maj === 1 && min >= 97).toBe(true);
+  });
+});
