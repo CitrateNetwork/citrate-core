@@ -4,7 +4,7 @@
 import { listen } from "@tauri-apps/api/event";
 import { invoke } from "./invoke";
 import type { NotifyDomain } from "../lanes/l3";
-import type { NotifyOutcome, NotifyPrefs, NotifyRequest } from "../../notify/prefs";
+import type { NotifyOutcome, NotifyPermission, NotifyPrefs, NotifyRequest } from "../../notify/prefs";
 
 export const tauriNotify: NotifyDomain = {
   prefsGet() {
@@ -15,6 +15,15 @@ export const tauriNotify: NotifyDomain = {
   },
   post(request) {
     return invoke<NotifyOutcome>("notify_post", { request });
+  },
+  permissionGet() {
+    return invoke<NotifyPermission>("notify_permission_get");
+  },
+  permissionRequest() {
+    return invoke<NotifyPermission>("notify_permission_request");
+  },
+  takeClicked() {
+    return invoke<{ route: string; itemId: string } | null>("notify_take_clicked");
   },
   async onAgentPing(cb) {
     return listen<{ request: NotifyRequest; outcome: NotifyOutcome }>("notify://agent-ping", (ev) => cb(ev.payload));
