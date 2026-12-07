@@ -125,3 +125,46 @@ fn feed_pq_reads_only_the_named_target() {
     let plain = feed(&g.version, &g.target, &g.target, None);
     assert!(feed_pq(&plain, &g.target).unwrap().is_none());
 }
+
+/// L9-WP18 part 2b (red first): tauri-plugin-updater's `Update::target` is the OS name ("darwin",
+/// "linux", "windows"), not the feed key it picked (`darwin-aarch64-app` or `darwin-aarch64`).
+/// So the gate finds the feed entry by the download URL the plugin chose, and every entry that
+/// names that artifact must carry a PQ half that verifies for its own key.
+#[test]
+fn the_gate_finds_the_feed_entry_by_the_download_url() {
+    let g = golden();
+    let k = Some(&g.keys);
+    let v = g.version.as_str();
+    let raw = feed(v, &g.target, &g.target, Some(g.pq.clone()));
+    let url = raw["platforms"][g.target.as_str()]["url"]
+        .as_str()
+        .expect("url")
+        .to_string();
+    assert_eq!(
+        platform_keys_for_url(&raw, &url).unwrap(),
+        vec![g.target.clone()]
+    );
+    let s = StagedUpdate::verify_for_url(k, &raw, v, &url, g.artifact.clone()).expect("verified");
+    assert_eq!(s.outcome(), PqCheck::Verified);
+    assert_eq!(s.target(), g.target.as_str());
+
+    // The OS name the plugin reports is not a feed key: looking it up directly fails.
+    assert!(StagedUpdate::verify(k, &raw, v, "darwin", g.artifact.clone()).is_err());
+
+    // A URL no entry names is refused once pinned, and ignored before.
+    assert!(
+        StagedUpdate::verify_for_url(k, &raw, v, "https://x/none", g.artifact.clone()).is_err()
+    );
+    let before = StagedUpdate::verify_for_url(None, &raw, v, "https://x/none", b"x".to_vec())
+        .expect("not pinned");
+    assert_eq!(before.outcome(), PqCheck::NotPinned);
+
+    // Two keys name the same artifact (`<os>-<arch>-app` and `<os>-<arch>`): both must verify.
+    let mut two = raw.clone();
+    two["platforms"]["darwin-aarch64-app"] = json!({"signature": "minisign", "url": url});
+    assert_eq!(platform_keys_for_url(&two, &url).unwrap().len(), 2);
+    assert_eq!(
+        StagedUpdate::verify_for_url(k, &two, v, &url, g.artifact.clone()).unwrap_err(),
+        "pq signature missing"
+    );
+}
