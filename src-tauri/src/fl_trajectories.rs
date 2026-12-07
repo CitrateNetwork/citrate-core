@@ -431,7 +431,7 @@ pub fn revoke(hermes_dir: &Path, now_ms: u64) -> Result<TrajectoryStatus, String
     set(hermes_dir, false, false, now_ms)
 }
 
-fn hermes_dir<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Result<PathBuf, String> {
+pub(crate) fn hermes_dir<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Result<PathBuf, String> {
     use tauri::Manager;
     app.path()
         .app_local_data_dir()
