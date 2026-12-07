@@ -975,6 +975,12 @@ describe("a component's own toolchain is installed where pins are built", () => 
       expect(prov.slice(0, 400)).toMatch(/"\$BUILT_RUSTC"/);
       expect(prov.slice(0, 400)).not.toMatch(/"\$RUST_TOOLCHAIN"/);
       expect(text.slice(step, build)).not.toMatch(/RUST_TOOLCHAIN=\$tc/);
+      // The build's last log line is its result line (read with tail -1): nothing is appended to
+      // the log before that read (run 47841590629 failed on exactly that).
+      const read = after.indexOf('tail -1 "$log"');
+      const append = after.indexOf('tee -a "$log"');
+      expect(read).toBeGreaterThan(-1);
+      expect(append === -1 || append > read).toBe(true);
     });
   }
 
