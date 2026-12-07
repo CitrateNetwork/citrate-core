@@ -8,7 +8,9 @@
 // When a PR removes one, lower that file's recorded count here (or drop the row at 0).
 import { describe, expect, it } from "vitest";
 import { readdirSync, readFileSync, statSync } from "node:fs";
-import { join } from "node:path";
+// POSIX joins, so the recorded paths match on every OS (Windows join() would use backslashes).
+import { posix } from "node:path";
+const { join } = posix;
 
 const NOT_YET = /not in this build|not bundled|activating soon|not deployed yet|in a later build/i;
 
