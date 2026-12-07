@@ -151,8 +151,9 @@ fn a_signed_claim_with_an_overlong_lifetime_is_refused() {
     use ed25519_dalek::Signer;
     let sk = ed25519_dalek::SigningKey::from_bytes(&[3u8; 32]);
     let claim = PairClaim {
-        v: 1,
+        v: CLAIM_VERSION,
         nonce: "00112233445566778899aabbccddeeff".into(),
+        k: "ab".repeat(32),
         issuer_pub: hex::encode(sk.verifying_key().to_bytes()),
         issuer_label: "x".into(),
         issuer_tier: None,
@@ -683,6 +684,26 @@ fn an_edited_ledger_cannot_hold_pairing_shut() {
     assert_eq!(again.redeem(&link, NOW + 1).unwrap(), claim);
 }
 
+// ---- L7-WP05b: an open link in the ledger is seen without the pairing key ----------------------
+
+#[test]
+fn the_ledger_says_whether_a_link_is_open_without_the_key() {
+    let d = std::env::temp_dir().join(format!("fleet-ledger-open-{}", std::process::id()));
+    std::fs::create_dir_all(&d).unwrap();
+    let ledger = d.join(LEDGER_FILE);
+    let _ = std::fs::remove_file(&ledger);
+    assert!(!ledger_has_open_link(&ledger, NOW), "no ledger, no open link");
+    let open = serde_json::json!({ "v": 1, "outstanding": { "00112233445566778899aabbccddeeff": NOW + 60 }, "used": {} });
+    std::fs::write(&ledger, open.to_string()).unwrap();
+    assert!(ledger_has_open_link(&ledger, NOW));
+    assert!(!ledger_has_open_link(&ledger, NOW + 60), "expired at its expiry time");
+    let used_only = serde_json::json!({ "v": 1, "outstanding": {}, "used": { "00112233445566778899aabbccddeeff": NOW + 60 } });
+    std::fs::write(&ledger, used_only.to_string()).unwrap();
+    assert!(!ledger_has_open_link(&ledger, NOW));
+    std::fs::write(&ledger, b"not json").unwrap();
+    assert!(!ledger_has_open_link(&ledger, NOW));
+}
+
 // ---- L7-WP12: transcript signature and retiring a link sent in the clear -----------------------
 
 #[test]
@@ -723,4 +744,64 @@ fn a_link_sent_in_the_clear_is_retired_once_and_only_if_ours() {
     assert!(!iss.retire(&link, NOW), "already closed");
     assert_eq!(iss.redeem(&link, NOW), Err(PairError::AlreadyUsed));
     assert!(!PairError::UpdateRequired.message().is_empty());
+}
+
+#[test]
+fn a_link_carries_a_32_byte_secret_the_issuer_derives_again() {
+    let mut iss = issuer();
+    let (claim, link) = issue(&mut iss);
+    assert_eq!(claim.v, CLAIM_VERSION);
+    assert_eq!(claim.k.len(), 64);
+    assert_eq!(hex::decode(&claim.k).unwrap(), iss.link_secret(&claim.nonce).to_vec());
+    // The same key derives it again (after a restart too); another key or nonce does not.
+    assert_eq!(
+        issuer().link_secret(&claim.nonce)[..],
+        iss.link_secret(&claim.nonce)[..]
+    );
+    assert_ne!(
+        PairIssuer::from_seed([8u8; 32]).link_secret(&claim.nonce)[..],
+        iss.link_secret(&claim.nonce)[..]
+    );
+    let (other, _) = issue(&mut iss);
+    assert_ne!(other.k, claim.k);
+    assert_eq!(verify_link(&link, NOW).unwrap().k, claim.k);
+}
+
+#[test]
+fn a_link_without_a_valid_secret_is_refused() {
+    use ed25519_dalek::Signer;
+    let sk = ed25519_dalek::SigningKey::from_bytes(&[3u8; 32]);
+    let good = serde_json::json!({
+        "v": CLAIM_VERSION, "nonce": "00112233445566778899aabbccddeeff", "k": "ab".repeat(32),
+        "issuerPub": hex::encode(sk.verifying_key().to_bytes()), "issuerLabel": "x",
+        "issuerTier": null, "issuedAt": NOW, "expiresAt": NOW + 60, "hints": [],
+    });
+    let link_of = |v: &serde_json::Value| {
+        let json = serde_json::to_vec(v).unwrap();
+        encode_link(&json, &sk.sign(&signing_bytes(&json)).to_bytes())
+    };
+    assert!(verify_link(&link_of(&good), NOW).is_ok());
+    let mut v1 = good.clone();
+    v1.as_object_mut().unwrap().remove("k");
+    v1["v"] = serde_json::json!(1);
+    assert_eq!(verify_link(&link_of(&v1), NOW), Err(PairError::Malformed), "a v1 link");
+    for bad in ["ab".repeat(31), "zz".repeat(32), String::new()] {
+        let mut b = good.clone();
+        b["k"] = serde_json::json!(bad);
+        assert_eq!(verify_link(&link_of(&b), NOW), Err(PairError::Malformed), "k = {bad:?}");
+    }
+}
+
+#[test]
+fn only_an_open_link_gets_a_pairing_session() {
+    let mut iss = issuer();
+    let (claim, link) = issue(&mut iss);
+    assert_eq!(iss.check_open(&claim.nonce, NOW), Ok(()));
+    assert_eq!(iss.check_open(&claim.nonce, claim.expires_at), Err(PairError::Expired));
+    assert_eq!(
+        iss.check_open("ffeeddccbbaa99887766554433221100", NOW),
+        Err(PairError::UnknownToken)
+    );
+    iss.redeem(&link, NOW).unwrap();
+    assert_eq!(iss.check_open(&claim.nonce, NOW), Err(PairError::AlreadyUsed));
 }

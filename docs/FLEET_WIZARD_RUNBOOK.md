@@ -98,6 +98,9 @@ Linux). It never runs `up`, `down`, `login` or `set`. States and the guidance sh
 - **macOS asks "accept incoming network connections?"** when a link is created: allow it,
   or pairing over the LAN cannot reach this machine. Tailscale addresses are subject to the
   same prompt.
+- **Windows asks about Citrate Core, `citrate.exe`, `ipfs.exe` or `cluster-daemon.exe`**: tick
+  Private networks only and allow. The full port table and the Linux `ufw` commands are in
+  [NETWORK_PORTS_AND_FIREWALL.md](NETWORK_PORTS_AND_FIREWALL.md).
 - **"No other Citrate Core machines answered"**: the other machine needs discovery turned
   on too, and both must be on the same network segment (guest Wi-Fi and some office
   networks block multicast). Pairing by link does not need discovery.

@@ -34,6 +34,7 @@ import type { DeployGateLookup } from "../agent/deployGate";
 import { DeployGateCard } from "../shell/DeployGateCard";
 import { PostDeployPanel } from "../shell/PostDeployPanel";
 import { ContractForgePanel } from "../shell/ContractForgePanel";
+import { openHermesSession } from "../shell/actions/l4/forgeSession";
 import { bridge } from "../bridge";
 import { openContractReader } from "../popout/appHost";
 import { CHAIN_ID_TEXT } from "../network/profile";
@@ -458,6 +459,7 @@ export function Agent({ store, s, children }: SurfaceProps & { /** Hermes › Wo
               {/* HUP-S6.2 / S6.3 / S6.9 — templates, the toolchain switch, and the gate from Hermes's runs. */}
               <ContractForgePanel
                 ops={bridge.contracts}
+                currentSessionId={openHermesSession()}
                 restartHermes={async () => {
                   await stopRuntime("hermes");
                   await startRuntime("hermes");

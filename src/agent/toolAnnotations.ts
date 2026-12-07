@@ -16,6 +16,7 @@
 import { AGENT_TOOLS } from "./harness.ts";
 import { LANE_TOOL_RECORDS, mergeLaneTools } from "./lanes/index.ts";
 
+import type { AgentToolDef } from "./lanes/types";
 export type { AgentToolDef, LaneToolCtx, LaneToolRecord } from "./lanes/types";
 
 export type ToolEffect = "none" | "write" | "spend" | "sign";
@@ -149,5 +150,21 @@ export function annotationFor(name: string): ToolAnnotation | null {
  * build_session_body reads). The gateway and local tool loops keep sending plain AGENT_TOOLS.
  */
 export function annotatedAgentTools() {
-  return AGENT_TOOLS.map((t) => ({ ...t, annotations: AGENT_TOOL_ANNOTATIONS[t.function.name] }));
+  return annotatedToolsFor(AGENT_TOOLS, AGENT_TOOL_ANNOTATIONS, LANE_TOOLS);
+}
+
+/**
+ * The core tools with their annotations, then every lane def with its lane annotation (L0-WP07j,
+ * L1 ask 2026-11-30T04:53Z): a sidecar session offers the lane tools too, and its calls come back
+ * through the same tool handler. Each wrapper is a copy; the defs keep their plain shape.
+ */
+export function annotatedToolsFor(
+  core: readonly AgentToolDef[],
+  coreAnnotations: Readonly<Record<string, ToolAnnotation>>,
+  lane: Pick<typeof LANE_TOOLS, "defs" | "annotations">,
+) {
+  return [
+    ...core.map((t) => ({ ...t, annotations: coreAnnotations[t.function.name] })),
+    ...lane.defs.map((t) => ({ ...t, annotations: lane.annotations[t.function.name] })),
+  ];
 }
