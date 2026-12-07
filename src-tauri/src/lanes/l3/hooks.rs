@@ -39,6 +39,11 @@ pub(crate) fn setup<R: Runtime>(app: &App<R>) -> Result<(), Box<dyn std::error::
             "[tray] no menu-bar icon this run (the desktop's tray library is missing), so closing the window quits"
         ),
     }
+    // L3-WP08 part b: the data-hygiene sweep (flag SENSITIVE_GC), off the main thread, under the
+    // app's own runtime only (a mock runtime has no app folders to sweep).
+    if let Some(wry) = (handle as &dyn std::any::Any).downcast_ref::<tauri::AppHandle>() {
+        super::data_hygiene::start(wry.clone());
+    }
     Ok(())
 }
 

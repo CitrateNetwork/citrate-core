@@ -550,11 +550,19 @@ fn list_blobs_names_each_blob_once_with_its_time() {
     let a = put_bytes(&s, "a.txt", SECRET);
     let b = put_bytes(&s, "b.txt", b"two");
     std::fs::write(d.join("notes.txt"), b"not ours").unwrap();
-    let mut ids: Vec<String> = s.list_blobs().unwrap().into_iter().map(|(id, _)| id).collect();
+    let mut ids: Vec<String> = s
+        .list_blobs()
+        .unwrap()
+        .into_iter()
+        .map(|(id, _)| id)
+        .collect();
     ids.sort();
     let mut want = vec![a.blob_id, b.blob_id];
     want.sort();
     assert_eq!(ids, want);
-    assert!(MediaStore::new(d.join("none"), &k).list_blobs().unwrap().is_empty());
+    assert!(MediaStore::new(d.join("none"), &k)
+        .list_blobs()
+        .unwrap()
+        .is_empty());
     let _ = std::fs::remove_dir_all(&d);
 }
