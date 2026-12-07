@@ -457,3 +457,66 @@ fn a_fifo_is_refused_without_blocking() {
         .unwrap_err();
     assert!(err.contains("not a file"), "{err}");
 }
+
+// ---- L4-WP18 media GC (LEAD DECISION 2026-12-07) ----------------------------------------------
+
+#[test]
+fn erase_all_removes_every_file_and_the_key() {
+    let d = tmp("gc-all");
+    let k = MemKeyring::default();
+    let s = MediaStore::new(&d, &k);
+    let a = s.put("a.txt", "text/plain", None, Some(SECRET.to_vec())).unwrap();
+    let _b = s.put("b.txt", "text/plain", None, Some(b"two".to_vec())).unwrap();
+    assert!(k.has_key());
+    s.erase_all().unwrap();
+    assert!(!k.has_key(), "crypto-erase: the key is gone");
+    assert!(files(&d).is_empty(), "every sealed file is gone");
+    assert!(s.get(&a.blob_id).is_err());
+    // Erasing an empty or missing store is not an error.
+    s.erase_all().unwrap();
+    MediaStore::new(d.join("never-made"), &k).erase_all().unwrap();
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn erase_all_leaves_foreign_files_alone() {
+    let d = tmp("gc-foreign");
+    let k = MemKeyring::default();
+    let s = MediaStore::new(&d, &k);
+    s.put("a.txt", "text/plain", None, Some(SECRET.to_vec())).unwrap();
+    std::fs::write(d.join("notes.txt"), b"not ours").unwrap();
+    s.erase_all().unwrap();
+    assert_eq!(files(&d).into_iter().map(|f| f.0).collect::<Vec<_>>(), vec!["notes.txt".to_string()]);
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn erase_all_with_an_unreachable_keyring_removes_nothing() {
+    let d = tmp("gc-dead");
+    let k = MemKeyring::default();
+    MediaStore::new(&d, &k)
+        .put("a.txt", "text/plain", None, Some(SECRET.to_vec()))
+        .unwrap();
+    let before = files(&d).len();
+    assert!(MediaStore::new(&d, &DeadKeyring).erase_all().is_err());
+    assert_eq!(files(&d).len(), before, "the key goes first, so nothing is removed without it");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn delete_media_removes_each_and_the_last_takes_the_key() {
+    use crate::hermes_history::MediaGc;
+    let d = tmp("gc-many");
+    let k = MemKeyring::default();
+    let s = MediaStore::new(&d, &k);
+    let a = s.put("a.txt", "text/plain", None, Some(SECRET.to_vec())).unwrap();
+    let b = s.put("b.txt", "text/plain", None, Some(b"two".to_vec())).unwrap();
+    s.delete_media(&[a.blob_id.clone()]).unwrap();
+    assert!(s.get(&a.blob_id).is_err());
+    assert!(s.get(&b.blob_id).is_ok());
+    // An id already gone and a malformed id are skipped, never a path.
+    s.delete_media(&[a.blob_id.clone(), "../x".into(), b.blob_id.clone()]).unwrap();
+    assert!(files(&d).is_empty());
+    assert!(!k.has_key());
+    let _ = std::fs::remove_dir_all(&d);
+}
