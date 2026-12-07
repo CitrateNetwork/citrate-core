@@ -399,8 +399,8 @@ l0-wp10u src-tauri/src/lanes/l5/adapter_serve.rs
 l0-wp10u src-tauri/src/lanes/l5/adapter_serve_tests.rs
 l0-wp10u src-tauri/src/lanes/l5/mod.rs
 
-# L0-WP15b (#1349, acp-fuzz): the fuzz property in L1's crates/citrate-acp-host/fuzz must follow L1's
+# L0-WP15b (#1349, acp-fuzz; keyed to this PR): the fuzz property in L1's crates/citrate-acp-host/fuzz must follow L1's
 # permission::outcome (duplicate option ids cancel, L1-WP06), so the property and its regression seed land
 # with the workflow that runs them.
-l0-wp15b crates/citrate-acp-host/fuzz/props.rs
-l0-wp15b crates/citrate-acp-host/fuzz/corpus/permission_request/duplicate-option-id.json
+pr-1349 crates/citrate-acp-host/fuzz/props.rs
+pr-1349 crates/citrate-acp-host/fuzz/corpus/permission_request/duplicate-option-id.json
