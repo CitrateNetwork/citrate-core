@@ -98,6 +98,13 @@ l0-wp10d fixtures/pqc/groups-history-v2/README.md
 l0-wp10d fixtures/pqc/groups-history-v2/g-c9a1f00d5eed0b0e6a7a11ce0f0fa11d5ea1ed0ff1ce0b1e55ed0dea1bead0c5.sealed
 l0-wp10d fixtures/pqc/groups-history-v2/keyring-record.hex
 l0-wp10d fixtures/pqc/groups-history-v2/x-wing-public-key.sha256
+# L0-WP10i rustls provider for lane L9 (L9-WP07 core half, was core #1274; owner PQ-in-transit rule): the
+# Cargo.toml, Cargo.lock and lib.rs edits are L0's own paths; L9's new tls_provider module and its
+# mod.rs line ride along because this branch is L0's. The L9 commits are unchanged.
+l0-wp10i src-tauri/src/lanes/l9/mod.rs
+l0-wp10i src-tauri/src/lanes/l9/tls_provider.rs
+l0-wp10i src-tauri/src/lanes/l9/tls_provider_tests.rs
+
 # L0-WP01t HIC-2 envelope kinds in the outbox validator (seam for L2-WP05, #1155 on main): the L2 test that
 # pins "the outbox refuses the envelope kinds" flips to assert the recorded grant and revoke (ADR
 # 2026-11-30 envelope-kinds-test-superseded), and the store's module doc stops saying they are refused.
@@ -339,6 +346,25 @@ l0-wp10s src-tauri/src/fleet_tests.rs
 l0-wp10s src-tauri/src/net/pq_pair.rs
 l0-wp10s src-tauri/src/net/pq_pair_tests.rs
 
+# L0-WP10q: citrate-pqc 2091bc9a -> 247d563e (pqc#12: ChannelBinding::auth, a LinkAuth, is required),
+# carrying L7-WP12c (seam/l7-wp12c-link-auth @9fb2ca3d, R2 crypto APPROVE): the pairing binding is
+# LinkAuth::PairingSecret, so the link's pairing secret is in the session keys (citrate-pqc FORMATS.md
+# requires it for pairing) and an all-zero secret is refused. Replaces the OuterChannel interim.
+l0-wp10q src-tauri/src/net/pq_pair.rs
+l0-wp10q src-tauri/src/net/pq_pair_tests.rs
+l0-wp10q src-tauri/src/fleet_tests.rs
+# PR #1495 (seam/l8-wp05-worker-key-k6, a branch with no lane): carries #1338 (L8-WP05 part 2, this
+# computer's FL device worker key) with its K6 key-surface guard rows in kit/src/wallet_tests.rs (L0's),
+# which must land with the file they count. Keyed to this PR number, so it grants nothing later.
+pr-1495 kit/src/wallet_tests.rs
+pr-1495 src-tauri/permissions/l8-commands.toml
+pr-1495 src-tauri/src/commands/l8.rs
+pr-1495 src-tauri/src/fl_work.rs
+pr-1495 src-tauri/src/lanes/l8/fixtures/join-v1/vector.json
+pr-1495 src-tauri/src/lanes/l8/fl_worker_key_tests.rs
+pr-1495 src-tauri/src/lanes/l8/fl_worker_key.rs
+pr-1495 src-tauri/src/lanes/l8/mod.rs
+
 # L0-WP07m: L0 carry of L2-WP11c part 1 #1507 @c1bbefe0 (SWEEP request 11:20Z): its 0.5.0 test in L0's
 # src/shell/toolchainCard.render.test.tsx pins the "not supported on Windows" line this WP replaces
 # (L2 spec step 2), so the whole PR lands through L0; L2's commits are unchanged.
@@ -354,3 +380,21 @@ l0-wp07m src/shell/ToolchainCard.tsx
 # the pid only while `ps -p <pid> -o args=` names this app's --state file.
 l0-wp04b src-tauri/src/lanes/l2/devnet_process.rs
 l0-wp04b src-tauri/src/lanes/l2/devnet_process_tests.rs
+
+# L0-WP08d: L0 carry of L7-WP08b #1213 @693f1036 (L7 carry 2, coordinator relay run 6). Its U26 row in
+# .agentile/v60/unfinished.json (L0's registry) must land with the shipped string it covers
+# ("Citrate-managed network (not available yet)" in ConnectChoice.tsx), so the whole PR comes through
+# L0; L7's commits are unchanged (J2 APPROVE on #1213).
+l0-wp08d src/bridge/lanes/l7.ts
+l0-wp08d src/bridge/sim/l7.ts
+l0-wp08d src/bridge/tauri/l7.ts
+l0-wp08d src/net/ConnectChoice.tsx
+l0-wp08d src/net/connectChoice.test.tsx
+# L0-WP10u: L5-WP13 step 1 (#1430, adapter serving moves out of L8's fl_rounds.rs into
+# lanes/l5/adapter_serve.rs, a verbatim move, reviewer-J APPROVE @08f2e2c9) carried as an L0 seam,
+# as #1392 carried #1331. L5's commits are unchanged; fl_rounds.rs keeps the eval gate, FlRounds and
+# the three commands, and re-exports the moved names. L8 reviews the fl_rounds.rs side.
+l0-wp10u src-tauri/src/fl_rounds.rs
+l0-wp10u src-tauri/src/lanes/l5/adapter_serve.rs
+l0-wp10u src-tauri/src/lanes/l5/adapter_serve_tests.rs
+l0-wp10u src-tauri/src/lanes/l5/mod.rs
