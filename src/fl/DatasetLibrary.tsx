@@ -92,6 +92,10 @@ const CLEAN_STEPS: { op: FlCleanOp; label: string }[] = [
   { op: { op: "redact-secrets" }, label: "Redact keys, tokens and seed phrases" },
 ];
 
+/** What a changed row's old text shows when the clean redacts secrets: the old text holds the
+ * key, token or seed phrase being removed, so it is not put on screen (review of #1206). */
+export const SECRET_HIDDEN = "(the old text is not shown: it holds a key, token or seed phrase this step redacts)";
+
 /** Clean the newest version: pick steps, see the diff, accept (new version) or reject (nothing). */
 export function CleanPane({ ds, d, onApplied, toast }: { ds: FlDatasetsDomain; d: FlDataset; onApplied: (v: FlDatasetVersion) => void; toast: (m: string) => void }) {
   const [picked, setPicked] = useState<Set<number>>(new Set([0]));
@@ -101,6 +105,7 @@ export function CleanPane({ ds, d, onApplied, toast }: { ds: FlDatasetsDomain; d
   const base = latestVersion(d);
   if (!base) return <Note>This dataset has no version that opens, so there is nothing to clean.</Note>;
   const ops = CLEAN_STEPS.filter((_, i) => picked.has(i)).map((s) => s.op);
+  const hidesSecrets = preview !== null && preview.ops.some((o) => o.op === "redact-secrets");
 
   const run = async (f: () => Promise<void>) => {
     setBusy(true);
@@ -152,7 +157,7 @@ export function CleanPane({ ds, d, onApplied, toast }: { ds: FlDatasetsDomain; d
             {preview.diff.map((r) => (
               <div key={`${r.index}-${r.kind}`} className="mono" style={{ fontSize: 11.5, whiteSpace: "pre-wrap", wordBreak: "break-word" }} data-kind={r.kind}>
                 <span style={{ color: "var(--danger)" }}>
-                  − row {r.index}: {r.before}
+                  − row {r.index}: {hidesSecrets && r.kind === "changed" ? SECRET_HIDDEN : r.before}
                 </span>
                 {r.after !== null && (
                   <>

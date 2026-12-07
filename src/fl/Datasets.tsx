@@ -19,6 +19,10 @@
 // Versions (L8-WP09a, DatasetLibrary.tsx): every dataset in the sealed store (fl_dataset_list)
 // with its version chain; a clean can also be previewed here as a diff, and accepting writes
 // version N+1 and keeps N.
+// Publish (L8-WP09b, PublishPane.tsx): core's publish gate (license, PII scan of these rows,
+// personal data, Public only) names every refusal; when it passes, the member decides on a card
+// that says a CID cannot be recalled, and core adds the bundle to this node's IPFS. The
+// DatasetRegistry row is the contract's state on this network.
 // =====================================================================
 import { useEffect, useState } from "react";
 import type { FlRoundsDomain, FlTrainingSet, FlTrajectoryStatus } from "../bridge/domains";
@@ -41,6 +45,7 @@ import { desktopSiteSourceIo, SiteSource, type SiteSourceIo } from "./SiteSource
 import { bridge } from "../bridge";
 import type { FlDatasetList, FlDatasetsDomain } from "./datasetTypes";
 import { CleanPane, DatasetRows, VersionChain } from "./DatasetLibrary";
+import { PublishPane } from "./PublishPane";
 
 export type BuildSource = "files" | "traj" | "scrape";
 
@@ -381,6 +386,17 @@ export function DatasetsView({ state, fl, toast, go, folder, site, ds: dsGiven }
             </span>
           </Card>
         )}
+        {pane === "publish" &&
+          (selD ? (
+            <PublishPane ds={ds} d={selD} registry={registry} toast={toast} onPublished={(id) => void loadLib(id)} />
+          ) : (
+            <Card testid="publish-unavailable">
+              <b style={{ fontWeight: 500, fontSize: 13 }}>DatasetRegistry: {registry}</b>
+              <span className="fl-muted" style={{ fontSize: 12.5 }}>
+                {libErr ? `The dataset store could not be read, so there is nothing to publish: ${libErr}` : lib === null ? "Reading the datasets on this device." : "Build a dataset first: publishing works on a dataset's newest version."} You can't unpublish a CID once others pin it.
+              </span>
+            </Card>
+          ))}
       </section>
 
       {build && (
