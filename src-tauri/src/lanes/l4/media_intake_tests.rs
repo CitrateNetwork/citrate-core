@@ -465,8 +465,12 @@ fn erase_all_removes_every_file_and_the_key() {
     let d = tmp("gc-all");
     let k = MemKeyring::default();
     let s = MediaStore::new(&d, &k);
-    let a = s.put("a.txt", "text/plain", None, Some(SECRET.to_vec())).unwrap();
-    let _b = s.put("b.txt", "text/plain", None, Some(b"two".to_vec())).unwrap();
+    let a = s
+        .put("a.txt", "text/plain", None, Some(SECRET.to_vec()))
+        .unwrap();
+    let _b = s
+        .put("b.txt", "text/plain", None, Some(b"two".to_vec()))
+        .unwrap();
     assert!(k.has_key());
     s.erase_all().unwrap();
     assert!(!k.has_key(), "crypto-erase: the key is gone");
@@ -474,7 +478,9 @@ fn erase_all_removes_every_file_and_the_key() {
     assert!(s.get(&a.blob_id).is_err());
     // Erasing an empty or missing store is not an error.
     s.erase_all().unwrap();
-    MediaStore::new(d.join("never-made"), &k).erase_all().unwrap();
+    MediaStore::new(d.join("never-made"), &k)
+        .erase_all()
+        .unwrap();
     let _ = std::fs::remove_dir_all(&d);
 }
 
@@ -483,10 +489,14 @@ fn erase_all_leaves_foreign_files_alone() {
     let d = tmp("gc-foreign");
     let k = MemKeyring::default();
     let s = MediaStore::new(&d, &k);
-    s.put("a.txt", "text/plain", None, Some(SECRET.to_vec())).unwrap();
+    s.put("a.txt", "text/plain", None, Some(SECRET.to_vec()))
+        .unwrap();
     std::fs::write(d.join("notes.txt"), b"not ours").unwrap();
     s.erase_all().unwrap();
-    assert_eq!(files(&d).into_iter().map(|f| f.0).collect::<Vec<_>>(), vec!["notes.txt".to_string()]);
+    assert_eq!(
+        files(&d).into_iter().map(|f| f.0).collect::<Vec<_>>(),
+        vec!["notes.txt".to_string()]
+    );
     let _ = std::fs::remove_dir_all(&d);
 }
 
@@ -499,7 +509,11 @@ fn erase_all_with_an_unreachable_keyring_removes_nothing() {
         .unwrap();
     let before = files(&d).len();
     assert!(MediaStore::new(&d, &DeadKeyring).erase_all().is_err());
-    assert_eq!(files(&d).len(), before, "the key goes first, so nothing is removed without it");
+    assert_eq!(
+        files(&d).len(),
+        before,
+        "the key goes first, so nothing is removed without it"
+    );
     let _ = std::fs::remove_dir_all(&d);
 }
 
@@ -509,13 +523,18 @@ fn delete_media_removes_each_and_the_last_takes_the_key() {
     let d = tmp("gc-many");
     let k = MemKeyring::default();
     let s = MediaStore::new(&d, &k);
-    let a = s.put("a.txt", "text/plain", None, Some(SECRET.to_vec())).unwrap();
-    let b = s.put("b.txt", "text/plain", None, Some(b"two".to_vec())).unwrap();
-    s.delete_media(&[a.blob_id.clone()]).unwrap();
+    let a = s
+        .put("a.txt", "text/plain", None, Some(SECRET.to_vec()))
+        .unwrap();
+    let b = s
+        .put("b.txt", "text/plain", None, Some(b"two".to_vec()))
+        .unwrap();
+    s.delete_media(std::slice::from_ref(&a.blob_id)).unwrap();
     assert!(s.get(&a.blob_id).is_err());
     assert!(s.get(&b.blob_id).is_ok());
     // An id already gone and a malformed id are skipped, never a path.
-    s.delete_media(&[a.blob_id.clone(), "../x".into(), b.blob_id.clone()]).unwrap();
+    s.delete_media(&[a.blob_id.clone(), "../x".into(), b.blob_id.clone()])
+        .unwrap();
     assert!(files(&d).is_empty());
     assert!(!k.has_key());
     let _ = std::fs::remove_dir_all(&d);
