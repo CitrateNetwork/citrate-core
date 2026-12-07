@@ -19,10 +19,9 @@ use tauri::{App, AppHandle, Builder, Runtime};
 
 /// L3's Tauri plugins, registered after the existing ones.
 pub(crate) fn plugins<R: Runtime>(builder: Builder<R>) -> Builder<R> {
+    let builder = builder.plugin(super::tray::plugin());
     // L3-WP13 part b: OS notifications (permission asked only from the member's Allow).
-    builder
-        .plugin(super::tray::plugin())
-        .plugin(super::notify::plugin())
+    builder.plugin(super::notify::plugin())
 }
 
 /// L3's start-up step. An error aborts start-up; `lanes::setup_all` names this lane in it.
