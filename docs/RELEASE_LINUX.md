@@ -125,7 +125,7 @@ install -m 755 "/tmp/rd/$A" src-tauri/binaries/cluster-daemon-x86_64-unknown-lin
 GitHub-hosted ubuntu-22.04 image (sidecar-pins.yml run 47806288728), so it embeds that runner's build root:
 
 ```bash
-A=comms-member-daemon-x86_64-unknown-linux-gnu-bb6a515e04cf
+A=comms-member-daemon-x86_64-unknown-linux-gnu-bb6a515e04cf-sha256-62723e699b1437f78af6950aae4913ad8c203afc1af59c3d8fff7726c9dafbf3
 gh release download runtime-deps --repo CitrateNetwork/citrate-core --pattern "$A" --dir /tmp/rd
 grep -E "  $A\$" src-tauri/runtime-deps.sha256 | (cd /tmp/rd && shasum -a 256 -c --strict)
 install -m 755 "/tmp/rd/$A" src-tauri/binaries/comms-member-daemon-x86_64-unknown-linux-gnu
