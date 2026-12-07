@@ -311,3 +311,83 @@ fn json_keys_numbers_and_key_value_pairs_are_scanned() {
     let clean = scan_manifest_rows(&[row(serde_json::json!({ "title": "Orchards", "year": 1987, "ok": true, "tags": ["apple", null] }))]);
     assert!(clean.passed, "{clean:?}");
 }
+
+// SEC6-07 (lead decision 2026-11-30): a round export runs the same PII and license checks as
+// publishing. A round whose merged adapter is published (open, cooperative) needs a clean scan of
+// exactly these rows and no "Contains personal data" label; every round needs every non-member
+// source under a known publishable license.
+
+#[test]
+fn a_published_round_export_refuses_private_information_a_group_round_does_not() {
+    let kr = MemKeyring::default();
+    let s = DatasetStore::new(tmp("exp-pii-store"), &kr);
+    let mail = ["cy", "@", "example.org"].concat();
+    let (id, v) = create(
+        &s,
+        &folder("exp-pii", Some("CC0-1.0"), &[&format!("Write to {mail}")]),
+    );
+    let (m, rows) = s.rows_of(&id, v).unwrap();
+    let r = export_refusals(&m, &rows, RoundAudience::Published);
+    assert_eq!(r.len(), 1, "{r:?}");
+    assert!(r[0].contains("private-information scan found 1 email"), "{r:?}");
+    assert!(export_refusals(&m, &rows, RoundAudience::Group).is_empty());
+    // A clean version passes both.
+    let (id2, v2) = create(&s, &folder("exp-clean", Some("CC0-1.0"), &[CLEAN]));
+    let (m2, rows2) = s.rows_of(&id2, v2).unwrap();
+    assert!(export_refusals(&m2, &rows2, RoundAudience::Published).is_empty());
+}
+
+#[test]
+fn a_personal_data_dataset_never_trains_a_published_round() {
+    let kr = MemKeyring::default();
+    let s = DatasetStore::new(tmp("exp-label-store"), &kr);
+    let (id, v) = create(&s, &folder("exp-label", Some("MIT"), &[CLEAN]));
+    let (mut m, rows) = s.rows_of(&id, v).unwrap();
+    m.contains_personal_data = true;
+    let r = export_refusals(&m, &rows, RoundAudience::Published);
+    assert!(r.iter().any(|x| x.contains("Contains personal data")), "{r:?}");
+    assert!(export_refusals(&m, &rows, RoundAudience::Group).is_empty());
+}
+
+#[test]
+fn every_round_export_needs_known_publishable_source_licenses() {
+    let kr = MemKeyring::default();
+    let s = DatasetStore::new(tmp("exp-lic-store"), &kr);
+    let (id, v) = create(&s, &folder("exp-lic", None, &[CLEAN]));
+    let v2 = s
+        .append(
+            &id,
+            v,
+            ConsentInput::New {
+                source_kind: SourceKind::Web,
+                scope: "example.org".into(),
+                statement: "Collect a page from example.org.".into(),
+            },
+            vec![CollectedItem {
+                kind: SourceKind::Web,
+                locator: "https://example.org/nd".into(),
+                fetched_at_ms: 3_000,
+                content_sha256: format!("0x{}", "cd".repeat(32)),
+                license: LicenseRecord {
+                    id: Some("CC-BY-ND-4.0".into()),
+                    basis: LicenseBasis::Found,
+                    evidence: Some("page footer".into()),
+                },
+                robots: RobotsVerdict::Allowed,
+                tos_class: TosClass::MemberApproved,
+                collector_version: "citrate-collector/1".into(),
+                rows: vec![serde_json::json!({ "text": CLEAN })],
+            }],
+            3_000,
+        )
+        .unwrap();
+    let (m, rows) = s.rows_of(&id, v2.version).unwrap();
+    for audience in [RoundAudience::Published, RoundAudience::Group] {
+        let r = export_refusals(&m, &rows, audience);
+        assert_eq!(r.len(), 1, "{audience:?}: {r:?}");
+        assert!(r[0].contains("https://example.org/nd"), "{r:?}");
+    }
+    // The member's own folder with no license file is theirs to train on.
+    let (m1, rows1) = s.rows_of(&id, v).unwrap();
+    assert!(export_refusals(&m1, &rows1, RoundAudience::Published).is_empty());
+}

@@ -302,7 +302,7 @@ fn register_model_calldata_is_abi_well_formed() {
 // never hardcoded — so a genesis reroll is a book update, not a code change.
 #[test]
 fn bond_target_address_is_book_sourced_and_wellformed() {
-    let addr = crate::addresses::ipfs_incentives_v3();
+    let addr = crate::addresses::ipfs_incentives_v3().expect("the embedded r1007 book pins it");
     assert!(addr.starts_with("0x") && addr.len() == 42, "not a 20-byte hex: {addr}");
     assert!(addr[2..].bytes().all(|b| b.is_ascii_hexdigit()));
     assert_eq!(addr, addr.to_ascii_lowercase(), "book addresses are normalized lowercase");
@@ -581,4 +581,26 @@ fn overlapping_add_and_pin_of_the_same_cid_keep_both_fields() {
         assert_eq!(rec.size_bytes, (i + 1) as u64, "{cid}: the add's size survives");
         assert_eq!(rec.bond_salt, LOCAL_PIN_MARKER, "{cid}: the pin's marker survives");
     }
+}
+
+/// L0-WP10t (TOK1B block 0, lead decision 2026-11-30): a network whose address book has no
+/// IPFSIncentivesV3 reads nothing and says the contract is not available on this network; no
+/// eth_call to a zero or guessed address, no error line.
+#[test]
+fn pin_params_without_the_contract_are_not_available_and_read_nothing() {
+    let p = pin_params_for(None, |_| panic!("no eth_call when the network has no contract"));
+    assert!(!p.available);
+    assert_eq!(p.contract, "");
+    assert_eq!((p.bond_wei, p.reward_wei, p.rounds), (None, None, None));
+    assert!(p.errors.is_empty(), "absent is a state, not a failed read: {:?}", p.errors);
+    assert!(!p.bonds_live);
+    assert!(p.source.contains("not available on this network"), "{}", p.source);
+}
+
+#[test]
+fn pin_params_with_the_contract_are_read_and_available() {
+    let p = pin_params_for(Some("0xf5c1"), |_| Ok(format!("0x{:064x}", 4)));
+    assert!(p.available);
+    assert_eq!(p.contract, "0xf5c1");
+    assert_eq!(p.rounds, Some(4));
 }
