@@ -17,6 +17,8 @@
 //   epoch                      not reported by the comms daemon this app runs: "—" with that reason
 //   Hermes                     the local model (`ai_chat_local`), group context only
 //   thread order (L4-WP02)     the same retained history, newest first (groupThreadView.ts)
+//   pins (L4-WP10)             `cpin1` / `cpins1` control messages from senders whose current
+//                              roster role is owner or admin (groupPins.ts)
 //   rounds                     address book + eth_getCode through fl/groupRoundsLedger.ts
 //   invites                    invites.rs (HaveAnInvite, InvitePanel)
 // The relay only ever sees ciphertext; roles are checked by every member.
@@ -42,7 +44,11 @@ import { myRoleIn, presenceOf, roleWord } from "./memberRoles";
 import { liveRoundsFor, roundsLine, RoundDraftCard, RoundEventCard, ROUNDS_NOT_LIVE, useRoundsToday, type RoundsToday } from "./RoundCards";
 import { groupAlerts, type GroupAlert } from "./groupAlerts";
 import { timeLabel } from "./groupTimes";
-import { CreateGroupSheet, JoinInviteSheet, KINDS, ShareFileSheet } from "./GroupSheets";
+import { displayNameOf, nameAssertions } from "./groupNames";
+import { applyPins, canPin, encodePinsSnapshot, planPin, planUnpin } from "./groupPins";
+import { GroupPinsStrip } from "./GroupPinsStrip";
+import { CreateGroupSheet, JoinInviteSheet, KINDS, ShareFileSheet, type SharePreset } from "./GroupSheets";
+import { setGroupActivityIdentity } from "./groupActivity";
 import { HicBadge } from "../../fl/primitives";
 import { handOffDraft } from "./roundDraftLink";
 import "./groups.css";
@@ -59,8 +65,18 @@ const ReplyIcon = () => (
   </svg>
 );
 
-const shortAddr = (a: string): string => (!a ? "—" : a.length > 12 ? `${a.slice(0, 6)}…${a.slice(-4)}` : a);
-const initials = (s: string): string => (s.replace(/^0x/, "").slice(0, 2) || "··").toUpperCase();
+/** The quiet action icon (14 px): a pin. Decorative; the button carries the name. */
+const PinIcon = () => (
+  <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+    <path d="M10 2 14 6l-2.5.8L9 9.3l.5 3.2L8 14l-2.6-3.4L2 13l2.4-3.4L1 7l1.5-1.5 3.2.5L8.2 3.5 9 1z" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinejoin="round" />
+  </svg>
+);
+
+/** The longest a re-broadcast waits after the roster grows (a random share of it, so the owner and
+ *  admins online do not all send at once). */
+export const PIN_REBROADCAST_MAX_MS = 30_000;
+
+const initials = (s: string): string => (s.replace(/^[@"]|^0x/, "").slice(0, 2) || "··").toUpperCase();
 
 /** Why the epoch shows "—". */
 export const EPOCH_UNKNOWN = "The comms daemon this app runs does not report the MLS epoch yet.";
@@ -88,6 +104,10 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
   const st = groupsSlice.use();
   const [query, setQuery] = useState("");
   const [sheet, setSheet] = useState<"" | "create" | "join" | "share">("");
+  // L4-WP20: files dropped on the thread, and why a drop was not taken.
+  const [preset, setPreset] = useState<SharePreset[]>([]);
+  const [dropNote, setDropNote] = useState<string | null>(null);
+  const threadRef = useRef<HTMLElement>(null);
   const [draft, setDraft] = useState("");
   const [open, setOpen] = useState<Record<string, boolean>>({});
   const [replyTo, setReplyTo] = useState<string | null>(null);
@@ -114,6 +134,11 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
   const lastTop = useRef<{ gid: string | null; ref: string | null; ts: number } | null>(null);
   const prevHeight = useRef(0);
   const pendingKeep = useRef<{ height: number; limit: number } | null>(null);
+  // L4-WP10: the message waiting for a free pin (the list is full), the roster last seen per group,
+  // and the one pending re-broadcast.
+  const [replacing, setReplacing] = useState<string | null>(null);
+  const rosterSeen = useRef<{ gid: string; addrs: Set<string> } | null>(null);
+  const rebroadcast = useRef<{ gid: string; timer: ReturnType<typeof setTimeout> } | null>(null);
 
   const selected = st.groups.find((g) => g.id === st.selectedId) ?? null;
   const myWallet = typeof store.identity === "function" ? store.identity().wallet : "";
@@ -121,6 +146,58 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
   const navRole = selected ? s.myGroups.find((g) => g.id === selected.id)?.myRole : null;
   const myRole = selected ? myRoleIn(navRole, st.roster, selected.owner, me) : null;
   const readOnly = myRole === "guest";
+  const myRoleNow = useRef(myRole);
+  myRoleNow.current = myRole;
+  const takeDrop = (files: SharePreset[]) => {
+    if (!files.length || !selected) return;
+    if (readOnly) {
+      setDropNote("Read-only members cannot share files in this group.");
+      return;
+    }
+    setDropNote(null);
+    setPreset(files);
+    setSheet("share");
+  };
+
+  // L4-WP20: mentions of me become activity events (groupActivity.ts): who "me" is.
+  useEffect(() => {
+    const face = faces[me];
+    setGroupActivityIdentity({ me, handles: face ? [face.handle] : [] });
+  }, [me, faces]);
+
+  // L4-WP20: on the desktop the webview's drag and drop event carries the file paths. While the
+  // share sheet is open it takes drops itself; otherwise a drop on the window opens it prefilled.
+  useEffect(() => {
+    if (bridge.mode !== "tauri" || sheet === "share" || !selected) return;
+    let un: (() => void) | undefined;
+    let cancelled = false;
+    void (async () => {
+      try {
+        const { getCurrentWebview } = await import("@tauri-apps/api/webview");
+        const u = await getCurrentWebview().onDragDropEvent((event) => {
+          if (event.payload.type !== "drop") return;
+          // The event is window wide: only a drop over the thread opens this group's sheet.
+          const el = threadRef.current;
+          const at = event.payload.position;
+          if (el && at) {
+            const r = el.getBoundingClientRect();
+            const x = at.x / (window.devicePixelRatio || 1);
+            const y = at.y / (window.devicePixelRatio || 1);
+            if (x < r.left || x > r.right || y < r.top || y > r.bottom) return;
+          }
+          takeDrop(event.payload.paths.map((p) => ({ name: p.split(/[\\/]/).pop() || p, path: p })));
+        });
+        if (cancelled) u();
+        else un = u;
+      } catch {
+        /* drag and drop unavailable: the File button still opens the sheet */
+      }
+    })();
+    return () => {
+      cancelled = true;
+      if (un) un();
+    };
+  }, [sheet, selected?.id, readOnly]);
 
   useEffect(() => {
     void refreshGroups();
@@ -216,12 +293,87 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
     };
   }, [view, s.myGroups]);
 
-  const nameOf = (a: string): string => {
-    if (a.toLowerCase() === me || a === "you") return "You";
-    const f = faces[a.toLowerCase()];
-    return f ? "@" + f.handle : shortAddr(a);
-  };
+  // L4-WP07: names and nicknames (groupNames.ts): roster, then control messages, then handle, then
+  // the short address.
+  const assertions = useMemo(() => nameAssertions(st.messages, st.roster), [st.messages, st.roster]);
+  const displayOf = (a: string) => displayNameOf(a, { roster: st.roster, assertions, faces, me });
+  const nameOf = (a: string): string => displayOf(a).primary;
   const thread = useMemo(() => threadModel(st.messages), [st.messages]);
+  const pins = useMemo(() => applyPins(st.messages, st.roster), [st.messages, st.roster]);
+  const iPin = canPin(myRole);
+  const pinnerOf = (a: string) => {
+    const r = roleOf(st.roster, a);
+    return r ? `${nameOf(a)} (${roleWord(r)})` : nameOf(a);
+  };
+
+  // L4-WP10: when the roster grows (an address not seen before in this group), an owner or admin
+  // device waits a random 0 to 30 s and re-broadcasts the pins as a snapshot, unless another owner
+  // or admin's snapshot of the current version arrived MEANWHILE. An older snapshot does not count:
+  // a member who just joined cannot read what was sent before they joined (MLS), so each wave of
+  // joiners gets one snapshot per version, and growth during the wait joins the pending one.
+  useEffect(() => {
+    if (!selected || st.roster.length === 0) return;
+    const gid = selected.id;
+    const addrs = new Set(st.roster.map((r) => r.address.toLowerCase()));
+    const prev = rosterSeen.current;
+    rosterSeen.current = { gid, addrs };
+    if (!prev || prev.gid !== gid) return;
+    if (![...addrs].some((a) => !prev.addrs.has(a)) || !canPin(myRoleNow.current) || rebroadcast.current) return;
+    const before = new Set((groupsSlice.get().history[gid] ?? st.messages).map((m) => m.id));
+    const timer = setTimeout(() => {
+      rebroadcast.current = null;
+      const g = groupsSlice.get();
+      if (g.selectedId !== gid || !canPin(myRoleNow.current)) return;
+      const history = g.history[gid] ?? g.messages;
+      const now = applyPins(history, g.roster);
+      if (now.pins.length === 0) return;
+      const meanwhile = applyPins(history.filter((m) => !before.has(m.id)), g.roster);
+      if (meanwhile.snapV >= now.v) return;
+      void sendMessageTo(gid, encodePinsSnapshot(now.v, now.pins), { structured: true }).catch(() => {});
+    }, Math.floor(Math.random() * PIN_REBROADCAST_MAX_MS));
+    rebroadcast.current = { gid, timer };
+  }, [st.roster, selected?.id]);
+
+  // A pending re-broadcast belongs to its group: switching group or leaving the board cancels it.
+  useEffect(
+    () => () => {
+      if (rebroadcast.current) clearTimeout(rebroadcast.current.timer);
+      rebroadcast.current = null;
+      setReplacing(null);
+    },
+    [selected?.id],
+  );
+
+  const sendPinBodies = async (bodies: string[]) => {
+    if (!selected) return;
+    const gid = selected.id;
+    // In order, stopping at the first refusal (the slice shows it): a replace never pins without
+    // the unpin before it.
+    for (const b of bodies) {
+      try {
+        await sendMessageTo(gid, b, { structured: true });
+      } catch {
+        return;
+      }
+    }
+  };
+  const togglePin = (ref: string) => {
+    if (!iPin) return;
+    const unpin = planUnpin(pins, ref);
+    if (unpin.length) return void sendPinBodies(unpin);
+    const plan = planPin(pins, ref);
+    if (plan.kind === "full") setReplacing(ref);
+    else if (plan.kind === "send") void sendPinBodies(plan.bodies);
+  };
+  const replacePin = (old: string) => {
+    const want = replacing;
+    setReplacing(null);
+    if (!want || !iPin) return;
+    const plan = planPin(pins, want, old);
+    if (plan.kind === "send") void sendPinBodies(plan.bodies);
+    // The pins changed while the member chose: ask again against the list as it is now.
+    else if (plan.kind === "full") setReplacing(want);
+  };
   const page = useMemo(() => pageNewestFirst(thread, { limit }), [thread, limit]);
   const senderOf = (t: ThreadItem) => (t.kind === "hermes" ? t.device : t.sender);
 
@@ -407,6 +559,7 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
     return r ? <span className="fl-chip">{roleWord(r)}</span> : null;
   };
 
+  const pinnedRefs = new Set(pins.pins.map((p) => p.ref));
   const renderReplies = (item: ThreadItem) => {
     const n = item.replies.length;
     const shown = open[item.ref];
@@ -424,6 +577,12 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
                 <ReplyIcon />
                 <span className="sr-only">Reply</span>
               </button>
+              {iPin && (
+                <button className="grp-act" title={pinnedRefs.has(item.ref) ? "Unpin" : "Pin"} aria-pressed={pinnedRefs.has(item.ref)} onClick={() => togglePin(item.ref)}>
+                  <PinIcon />
+                  <span className="sr-only">{pinnedRefs.has(item.ref) ? "Unpin" : "Pin"}</span>
+                </button>
+              )}
             </span>
           )}
         </span>
@@ -501,8 +660,9 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
         <span className={"grp-avatar" + (isAgent ? " grp-avatar-agent" : "")} aria-hidden="true">{initials(nameOf(item.sender).replace(/^@/, ""))}</span>
         <div className="grp-msg-body">
           <div className="grp-msg-meta">
-            <b style={{ fontWeight: 500 }}>{nameOf(item.sender)}</b>
+            <b style={{ fontWeight: 500 }} title={item.sender}>{nameOf(item.sender)}</b>
             {roleChip(item.sender)}
+            {displayOf(item.sender).sub && <span className="grp-faint">{displayOf(item.sender).sub}</span>}
             {timeChip(item, item.sender)}
           </div>
           <Markdown text={item.text} linkPolicy="group" />
@@ -592,7 +752,19 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
         </main>
       ) : (
         <>
-          <main className="grp-thread" aria-labelledby="thread-h">
+          <main
+            ref={threadRef}
+            className="grp-thread"
+            aria-labelledby="thread-h"
+            onDragOver={(e) => e.preventDefault()}
+            onDrop={(e) => {
+              e.preventDefault();
+              // On the desktop the webview's drag and drop event takes the drop (it has the paths).
+              if (bridge.mode === "tauri") return;
+              const files = Array.from(e.dataTransfer?.files ?? []).map((f) => ({ name: f.name, path: null }));
+              takeDrop(files);
+            }}
+          >
             <div className="grp-thread-head">
               <h1 id="thread-h" className="grp-h1" style={{ fontSize: 20 }}>{gName}</h1>
               <span className="fl-chip">{kindLabel}</span>
@@ -604,6 +776,16 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
                 {st.roster.length} {st.roster.length === 1 ? "member" : "members"} · {onlineCount === null ? "online —" : `${onlineCount} online`}
               </button>
             </div>
+            <GroupPinsStrip
+              pins={pins.pins}
+              pinnerOf={pinnerOf}
+              nameOf={nameOf}
+              canEdit={iPin}
+              replacing={replacing}
+              onUnpin={(ref) => void sendPinBodies(planUnpin(pins, ref))}
+              onReplace={replacePin}
+              onCancelReplace={() => setReplacing(null)}
+            />
             <div className="grp-composer">
               <div className="grp-inline" style={{ flexWrap: "nowrap", alignItems: "flex-end" }}>
                 <button className="btn btn-ghost btn-sm" aria-label="Share a file" title="Share a file" disabled={readOnly} onClick={() => setSheet("share")}>File</button>
@@ -640,6 +822,7 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
               <span className="grp-faint">{HERMES_DISCLOSURE}</span>
             </div>
             <div className="sr-only" role="status" data-testid="group-new-message-status">{announce}</div>
+            {dropNote && <p role="status" className="grp-note" data-testid="group-drop-note" style={{ padding: "0 22px" }}>{dropNote}</p>}
             {hermes.kind !== "idle" && (hermes.groupId === selected.id || (busyNote && hermes.kind !== "failed")) ? (
               <div className="grp-thread-status">
                 {hermes.kind === "running" && hermes.groupId === selected.id && <div role="status" className="grp-typing">Hermes is answering on your device.</div>}
@@ -701,7 +884,7 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
                   return (
                     <li key={r.address} className="grp-list-row" style={{ fontSize: 12.5 }}>
                       <span aria-hidden="true" style={{ width: 7, height: 7, borderRadius: 999, background: p.seen === "online" ? "var(--ok)" : "var(--line-2)", flexShrink: 0 }} />
-                      <span style={{ flex: 1, minWidth: 0 }}>{nameOf(r.address)}</span>
+                      <span style={{ flex: 1, minWidth: 0 }} title={r.address}>{nameOf(r.address)}</span>
                       <span className="grp-faint" title={p.why ?? undefined}>{p.seen}</span>
                       <span className="fl-chip">{roleWord(r.role)}</span>
                     </li>
@@ -748,7 +931,7 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
 
       {sheet === "create" && <CreateGroupSheet store={store} onClose={() => setSheet("")} />}
       {sheet === "join" && <JoinInviteSheet store={store} memberOf={st.groups.map((g) => g.id)} onClose={() => setSheet("")} />}
-      {sheet === "share" && selected && <ShareFileSheet store={store} groupId={selected.id} onClose={() => setSheet("")} />}
+      {sheet === "share" && selected && <ShareFileSheet store={store} groupId={selected.id} preset={preset} onClose={() => { setSheet(""); setPreset([]); }} />}
     </div>
   );
 }

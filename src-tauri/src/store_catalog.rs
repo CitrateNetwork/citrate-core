@@ -332,13 +332,44 @@ pub(crate) fn tools_for_permissions(permissions: &[String]) -> Vec<String> {
     out
 }
 
+/// L6-WP20: an app is not installed by the Store; its listing offers the signed download.
+pub(crate) const APP_DOWNLOAD_ONLY: &str =
+    "An app is downloaded from its own page: open Download, then check the SHA-256 shown here";
+/// L6-WP20: an app listing whose download address is not https with a host offers no download.
+pub(crate) const APP_NO_HTTPS: &str =
+    "This app's download address in the signed catalog is not https, so it is not offered";
+
+/// L6-WP20: where an app listing downloads from: the signed artifact's URL, SHA-256 and size.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DownloadView {
+    pub url: String,
+    pub sha256: String,
+    pub size_bytes: u64,
+}
+
+/// The download an app listing offers; `None` for any other kind, or a URL that is not https
+/// with a host. Data source (Rule 7): the signed catalog listing's artifact.
+pub(crate) fn download_of(l: &Listing) -> Option<DownloadView> {
+    if l.kind != ListingKind::App {
+        return None;
+    }
+    let u = url::Url::parse(&l.artifact.url).ok()?;
+    if u.scheme() != "https" || u.host_str().is_none_or(str::is_empty) {
+        return None;
+    }
+    Some(DownloadView {
+        url: l.artifact.url.clone(),
+        sha256: l.artifact.sha256.clone(),
+        size_bytes: l.artifact.size,
+    })
+}
+
 /// `None` when the kind installs; otherwise the honest reason it does not yet.
 pub(crate) fn not_installable_reason(kind: ListingKind) -> Option<&'static str> {
     match kind {
         ListingKind::Daemon | ListingKind::Model => None,
-        ListingKind::App => {
-            Some("Not installable yet: the app has no installer for federation apps and SDKs")
-        }
+        ListingKind::App => Some(APP_DOWNLOAD_ONLY),
         ListingKind::Widget => Some("Not installable yet: widget installs from the Store are not built"),
         ListingKind::Skill => Some("Not installable yet: skill installs from the Store are not built"),
         ListingKind::McpServer => Some(
@@ -635,11 +666,18 @@ pub struct ListingView {
     pub installable: bool,
     pub install_note: Option<String>,
     pub installed: bool,
+    /// L6-WP20: an app's signed download (the Store never installs an app).
+    pub download: Option<DownloadView>,
 }
 
 fn listing_view(l: &Listing, rank: i32, installs: &[InstallRecord]) -> ListingView {
     let lock = lock_reason(l, rank);
-    let note = not_installable_reason(l.kind);
+    let download = download_of(l);
+    let note = match (l.kind, &download) {
+        (ListingKind::App, Some(_)) => None,
+        (ListingKind::App, None) => Some(APP_NO_HTTPS),
+        _ => not_installable_reason(l.kind),
+    };
     ListingView {
         id: l.id.clone(),
         kind: l.kind.as_str().to_string(),
@@ -655,9 +693,10 @@ fn listing_view(l: &Listing, rank: i32, installs: &[InstallRecord]) -> ListingVi
         budget: l.budget.as_ref().map(budget_view),
         locked: lock.is_some(),
         lock_reason: lock,
-        installable: note.is_none(),
+        installable: note.is_none() && l.kind != ListingKind::App,
         install_note: note.map(str::to_string),
         installed: installs.iter().any(|i| i.listing_id == l.id),
+        download,
     }
 }
 
@@ -743,14 +782,14 @@ pub struct StagedView {
     pub expires_at: u64,
 }
 
-fn new_stage_id() -> String {
+pub(crate) fn new_stage_id() -> String {
     use rand::RngCore;
     let mut b = [0u8; 16];
     rand::thread_rng().fill_bytes(&mut b);
     hex::encode(b)
 }
 
-fn is_stage_id(s: &str) -> bool {
+pub(crate) fn is_stage_id(s: &str) -> bool {
     s.len() == 32
         && s.bytes()
             .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))

@@ -65,7 +65,7 @@ impl Keyring for DeadKeyring {
 
 fn terms() -> WorkerTerms {
     WorkerTerms {
-        floor_salt_per_unit: "1.20".into(),
+        floor_salt_per_unit: Some("1.20".into()),
         hours: Hours::Window {
             start: "23:00".into(),
             end: "07:00".into(),
@@ -73,6 +73,9 @@ fn terms() -> WorkerTerms {
         weekdays_only: true,
         mains_only: true,
         data_classes: vec!["support-tickets".into()],
+        level: None,
+        idle_only: false,
+        max_hours_per_day: None,
     }
 }
 
@@ -140,14 +143,14 @@ fn malformed_terms_are_refused_and_nothing_is_written() {
     for (t, why) in [
         (
             WorkerTerms {
-                floor_salt_per_unit: "-1".into(),
+                floor_salt_per_unit: Some("-1".into()),
                 ..terms()
             },
             "floor",
         ),
         (
             WorkerTerms {
-                floor_salt_per_unit: "1.".into(),
+                floor_salt_per_unit: Some("1.".into()),
                 ..terms()
             },
             "floor",
@@ -301,6 +304,37 @@ fn envelope_caps_are_bounded() {
         assert!(s.approve_envelope(i, 1).unwrap_err().contains(why));
     }
     assert!(!d.0.join("envelope.sealed").exists());
+}
+
+#[test]
+fn terms_with_no_floor_save_seal_and_read_back_with_no_money_value() {
+    let d = TestDir::new("nofloor");
+    let k = MemKeyring::default();
+    let s = WorkStore::new(&d.0, &k);
+    let t = WorkerTerms {
+        floor_salt_per_unit: None,
+        ..terms()
+    };
+    assert_eq!(t.problem(), None);
+    s.save_terms(t.clone(), 1).unwrap();
+    assert_eq!(s.terms().unwrap(), Some(t.clone()));
+    let json = serde_json::to_value(&t).unwrap();
+    assert!(json["floorSaltPerUnit"].is_null());
+}
+
+#[test]
+fn a_record_with_a_floor_string_or_no_floor_field_still_reads() {
+    let old: WorkerTerms = serde_json::from_value(serde_json::json!({
+        "floorSaltPerUnit": "1.20", "hours": "any", "weekdaysOnly": true, "mainsOnly": true,
+        "dataClasses": []
+    }))
+    .unwrap();
+    assert_eq!(old.floor_salt_per_unit.as_deref(), Some("1.20"));
+    let none: WorkerTerms = serde_json::from_value(serde_json::json!({
+        "hours": "any", "weekdaysOnly": true, "mainsOnly": true, "dataClasses": []
+    }))
+    .unwrap();
+    assert_eq!(none.floor_salt_per_unit, None);
 }
 
 #[test]

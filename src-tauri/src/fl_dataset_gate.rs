@@ -33,8 +33,9 @@ use std::collections::BTreeMap;
 
 use serde::Serialize;
 
+pub use crate::fl_datasets::RoundAudience;
 use crate::fl_datasets::{
-    registry_license_ok, DatasetStore, LicenseBasis, Manifest, PiiScanRecord, PrivacyLabel,
+    registry_license_ok, DatasetStore, LicenseBasis, Manifest, PiiScanRecord, PrivacyLabel, Row,
     SourceKind,
 };
 use crate::pii_scan::{scan_rows, ScanReport, SCANNER};
@@ -322,6 +323,51 @@ pub fn publish_gate(
         refusals,
         licenses,
     }
+}
+
+/// SEC6-07: every reason a version may not be exported to train a round for `audience`. Empty =
+/// it may. The publish gate's checks, run over exactly the rows the export would write:
+///
+/// - every round: each source not the member's own needs a known, publishable license
+///   ([`license_check`]); training makes a derived work, as publishing does;
+/// - a published round (its merged adapter is served to anyone): the PII scan of these rows must
+///   find nothing, and a dataset labelled "Contains personal data" is refused, as it can never
+///   be Public. A group round relaxes both to the member's confirmation on the card.
+pub fn export_refusals(m: &Manifest, rows: &[Row], audience: RoundAudience) -> Vec<String> {
+    let mut out = Vec::new();
+    for s in license_check(m)
+        .sources
+        .iter()
+        .filter(|s| !matches!(s.verdict, LicenseVerdict::Ok | LicenseVerdict::MemberOwned))
+    {
+        out.push(format!(
+            "source {} ({}): {}",
+            s.source,
+            s.locator,
+            s.reason.clone().unwrap_or_else(|| "not publishable".into())
+        ));
+    }
+    if audience == RoundAudience::Published {
+        if m.contains_personal_data {
+            out.push(
+                "a dataset labelled Contains personal data cannot train a round whose result is published".into(),
+            );
+        }
+        let report = scan_manifest_rows(rows);
+        if !report.passed {
+            let found: Vec<String> = report
+                .counts
+                .iter()
+                .filter(|(_, n)| **n > 0)
+                .map(|(k, n)| format!("{n} {}", k.key()))
+                .collect();
+            out.push(format!(
+                "the private-information scan found {}; redact them, or offer it only to a group round",
+                found.join(", ")
+            ));
+        }
+    }
+    out
 }
 
 /// The scan recorded for a version (the store returns it only when it is of that version's rows).
