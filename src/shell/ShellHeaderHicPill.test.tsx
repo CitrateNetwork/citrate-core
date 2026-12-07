@@ -28,7 +28,7 @@ const flush = () => act(async () => { await Promise.resolve(); await Promise.res
 
 describe("L3-WP11c: the HIC pill", () => {
   it("hic_pill_only_on_agent_place", async () => {
-    const { HicPill } = await import("./HicPill");
+    const { HicPill } = await import("./ShellHeaderHicPill");
     const read = vi.fn(async () => view("2"));
     const go = vi.fn();
     await act(async () => mount(<HicPill route="node/status" read={read} go={go} />));
@@ -44,7 +44,7 @@ describe("L3-WP11c: the HIC pill", () => {
   });
 
   it("one_click_opens_the_control_that_records_the_change", async () => {
-    const { HicPill } = await import("./HicPill");
+    const { HicPill } = await import("./ShellHeaderHicPill");
     const go = vi.fn();
     await act(async () => mount(<HicPill route="agent/work" read={async () => view("1")} go={go} />));
     await flush();
@@ -53,7 +53,7 @@ describe("L3-WP11c: the HIC pill", () => {
   });
 
   it("quarantined_reads_hic_x_and_an_unreadable_level_shows_nothing_invented", async () => {
-    const { HicPill } = await import("./HicPill");
+    const { HicPill } = await import("./ShellHeaderHicPill");
     await act(async () => mount(<HicPill route="agent/chat" read={async () => view("X")} go={() => {}} />));
     await flush();
     expect(document.querySelector('[data-testid="hic-pill"]')?.textContent).toBe("HIC-X");
