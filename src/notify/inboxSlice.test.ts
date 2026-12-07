@@ -135,7 +135,8 @@ describe("inbox model", () => {
     expect(() => m.registerInboxSource({ id: "node:x", start: () => () => {} })).toThrow(/no ":"/);
   });
 
-  it("read_state_is_kept_on_this_device_for_the_same_identity", async () => {
+  it("read_state_is_kept_on_this_device_ids_only", async () => {
+    // L3-WP15b: still ids only, now kept for the same signed-in identity (opaque subject).
     const m = await load();
     m.scopeInboxToIdentity("sub:member-a");
     m.pushItems("mentions", [item("mentions", "m", { kind: "mention", title: "Ada: see the round", route: "groups/chat" })]);
