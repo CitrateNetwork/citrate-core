@@ -398,3 +398,8 @@ l0-wp10u src-tauri/src/fl_rounds.rs
 l0-wp10u src-tauri/src/lanes/l5/adapter_serve.rs
 l0-wp10u src-tauri/src/lanes/l5/adapter_serve_tests.rs
 l0-wp10u src-tauri/src/lanes/l5/mod.rs
+
+# L2-WP04s (#1581): stop all over L1's ACP stop; L1's stop_all_agent_sessions answers the session keys it
+# stopped so L2 can mark each one HIC-X. Keyed to this PR.
+pr-1581 src-tauri/src/agent_runtime_ipc.rs
+pr-1581 src-tauri/src/agent_runtime_ipc_tests.rs
