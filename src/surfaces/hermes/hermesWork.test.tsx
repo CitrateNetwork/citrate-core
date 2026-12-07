@@ -115,14 +115,14 @@ describe("Hermes › Work links into Controls › 3 · Records", () => {
     await act(async () => {
       $("approval-records-link")?.click();
     });
-    expect(store.state.route).toBe("hermes/controls/records");
+    expect(store.state.route).toBe("settings/agent/records");
     expect(recordsSlice.get()).toEqual({ view: "approvals", daemonId: null });
 
     store.setState({ route: "hermes/work" });
     await act(async () => {
       $("run-log-full-history")?.click();
     });
-    expect(store.state.route).toBe("hermes/controls/records");
+    expect(store.state.route).toBe("settings/agent/records");
     expect(recordsSlice.get()).toEqual({ view: "runs", daemonId: null });
   });
 });

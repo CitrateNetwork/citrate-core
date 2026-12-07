@@ -71,6 +71,16 @@ macro_rules! v60_commands_l2 {
             lanes::l2::hic::ipc::hic_default_set_prepare,
             lanes::l2::hic::ipc::hic_default_set_confirm,
             lanes::l2::hic::ipc::hic_stop_all,
+            // L2-WP05 part 3: the HIC-2 envelope (with the faucet when its terms say so, L2-WP17).
+            lanes::l2::envelope_ipc::hic_envelope_list,
+            lanes::l2::envelope_ipc::hic_envelope_grant_prepare,
+            lanes::l2::envelope_ipc::hic_envelope_grant_confirm,
+            lanes::l2::envelope_ipc::hic_envelope_revoke,
+            // L2-WP15 part 2a: the local anvil devnet (chain 31337, loopback, no key).
+            lanes::l2::devnet_process::devnet_status,
+            lanes::l2::devnet_process::devnet_start,
+            lanes::l2::devnet_process::devnet_stop,
+            lanes::l2::devnet_process::devnet_reset,
         ])
     };
 }
