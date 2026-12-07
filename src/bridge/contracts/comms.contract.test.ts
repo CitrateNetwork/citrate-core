@@ -72,3 +72,115 @@ describe("L4-WP03 bridge contract: sealed group history", () => {
     }
   });
 });
+
+// L4-WP07b: durable names through the comms daemon (citrate-comms L4-WP05 setName / setNick).
+describe("L4-WP07b: conversations.setName and conversations.setNick", () => {
+  it("the tauri bridge invokes groups_set_name and groups_set_nick with the frozen arguments", async () => {
+    const calls: Array<[string, unknown]> = [];
+    vi.resetModules();
+    vi.doMock("../tauri/invoke", () => ({
+      invoke: async (cmd: string, args: unknown) => {
+        calls.push([cmd, args]);
+        return null;
+      },
+    }));
+    const { tauriConversations } = await import("../tauri/l4");
+    await tauriConversations.setName("g1", "Ana");
+    await tauriConversations.setNick("g1", "0xabc", "Gardener");
+    await tauriConversations.setNick("g1", "0xabc", null);
+    expect(calls).toEqual([
+      ["groups_set_name", { group: "g1", name: "Ana" }],
+      ["groups_set_nick", { group: "g1", member: "0xabc", nick: "Gardener" }],
+      ["groups_set_nick", { group: "g1", member: "0xabc", nick: null }],
+    ]);
+    vi.doUnmock("../tauri/invoke");
+    vi.resetModules();
+  });
+
+  it("the preview has no comms daemon and says so", async () => {
+    if (bridge.mode !== "sim") return;
+    await expect(bridge.conversations.setName("g1", "Ana")).rejects.toThrow(/desktop app/);
+    await expect(bridge.conversations.setNick("g1", "0xabc", null)).rejects.toThrow(/desktop app/);
+  });
+});
+
+
+// L4-WP18: `bridge.conversations` sealed media intake. The tauri impl invokes the three frozen
+// commands (L4 section 3.1) with Tauri's camelCase argument names; bytes go as a plain number array
+// (Tauri's `Vec<u8>` decoding) and the raw `media_intake_get` answer becomes a Uint8Array. The
+// preview has no sealed media store and says so (Rule 1).
+describe("L4-WP18 bridge contract: sealed media intake", () => {
+  const REF = { blobId: "ab".repeat(16), sha256: "cd".repeat(32), bytes: 3 };
+
+  it("tauri_media_members_invoke_the_frozen_commands", async () => {
+    const calls: Array<[string, unknown]> = [];
+    vi.resetModules();
+    vi.doMock("../tauri/invoke", () => ({
+      invoke: async (cmd: string, args: unknown) => {
+        calls.push([cmd, args]);
+        if (cmd === "media_intake_put") return REF;
+        if (cmd === "media_intake_get") return new Uint8Array([7, 8, 9]).buffer;
+        return null;
+      },
+    }));
+    const { tauriConversations } = await import("../tauri/l4");
+    expect(await tauriConversations.mediaPut("a.png", "image/png", null, new Uint8Array([1, 2, 3]))).toEqual(REF);
+    expect(await tauriConversations.mediaPut("b.wav", "", "/home/m/b.wav", null)).toEqual(REF);
+    const got = await tauriConversations.mediaGet(REF.blobId);
+    expect(got).toBeInstanceOf(Uint8Array);
+    expect(Array.from(got)).toEqual([7, 8, 9]);
+    await expect(tauriConversations.mediaDelete(REF.blobId)).resolves.toBeUndefined();
+    expect(calls).toEqual([
+      ["media_intake_put", { name: "a.png", mime: "image/png", path: null, bytes: [1, 2, 3] }],
+      ["media_intake_put", { name: "b.wav", mime: "", path: "/home/m/b.wav", bytes: null }],
+      ["media_intake_get", { blobId: REF.blobId }],
+      ["media_intake_delete", { blobId: REF.blobId }],
+    ]);
+    vi.doUnmock("../tauri/invoke");
+  });
+
+  it("sim_media_has_no_store_and_says_so", async () => {
+    const { simConversations, NO_MEDIA_STORE } = await import("../sim/l4");
+    const { isUnavailable } = await import("../types");
+    const sim = simConversations({} as never);
+    for (const call of [
+      () => sim.mediaPut("a.png", "image/png", null, new Uint8Array([1])),
+      () => sim.mediaGet(REF.blobId),
+      () => sim.mediaDelete(REF.blobId),
+    ]) {
+      const err = await (call() as Promise<unknown>).then(
+        () => null,
+        (e: unknown) => e,
+      );
+      expect(isUnavailable(err)).toBe(true);
+      expect(String((err as Error).message)).toContain(NO_MEDIA_STORE);
+    }
+  });
+});
+
+// L4-WP18e: the "Add files" picker opens from Rust (`media_pick`, #1355), so media intake reads only
+// paths Rust recorded; the webview never builds a path itself. The preview has no file picker.
+describe("L4-WP18e bridge contract: the picker opens from Rust", () => {
+  it("tauri_media_pick_invokes_the_rust_picker", async () => {
+    const calls: Array<[string, unknown]> = [];
+    vi.resetModules();
+    vi.doMock("../tauri/invoke", () => ({
+      invoke: async (cmd: string, args: unknown) => {
+        calls.push([cmd, args]);
+        return ["/home/m/a.png"];
+      },
+    }));
+    const { tauriConversations } = await import("../tauri/l4");
+    expect(await tauriConversations.mediaPick()).toEqual(["/home/m/a.png"]);
+    expect(calls).toEqual([["media_pick", undefined]]);
+    vi.doUnmock("../tauri/invoke");
+    vi.resetModules();
+  });
+
+  it("sim_has_no_picker_and_says_so", async () => {
+    const { simConversations } = await import("../sim/l4");
+    const { isUnavailable } = await import("../types");
+    const err = await simConversations({} as never).mediaPick().then(() => null, (e: unknown) => e);
+    expect(isUnavailable(err)).toBe(true);
+  });
+});

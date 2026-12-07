@@ -594,6 +594,19 @@ enum Request {
         member: String,
         role: String,
     },
+    /// L4-WP07b (citrate-comms L4-WP05): set this member's own name in a group. The daemon signs a
+    /// NameAssertion with this device's comms key and sends it; every member applies it.
+    SetName {
+        group: String,
+        name: String,
+    },
+    /// L4-WP07b (citrate-comms L4-WP05): set, or with `nick: null` clear, a member's nickname.
+    /// Owner or admin only, checked by the daemon and again by every member.
+    SetNick {
+        group: String,
+        member: String,
+        nick: Option<String>,
+    },
     /// Flag-A — ask the daemon whether its networked relay link is currently up. Cheap in-memory
     /// read on the daemon side; used by [`CommsMemberManager::relay_status`] so the app can report a
     /// relay DROP instead of showing "healthy" (the UDS socket stays up while every relayed op fails).
@@ -1508,6 +1521,56 @@ pub async fn groups_assign_role(
 ) -> std::result::Result<(), String> {
     let req = grant_role_request(group, member, &role)?;
     parse_ok(route(&app, req)?).map_err(role_grant_error)
+}
+
+/// L4-WP07b: what an older comms-member-daemon's refusal of `setName` / `setNick` means. The webview
+/// matches these words to fall back to the hidden control message (groupNames.ts).
+pub(crate) const NAMES_NEED_NEWER_DAEMON: &str =
+    "Names need the 0.6.0 comms daemon; the one this app runs is older.";
+
+/// A daemon refusal of a name request for the member: an older daemon's serde words become
+/// [`NAMES_NEED_NEWER_DAEMON`]; anything else (a role refusal) passes through word for word.
+fn names_error(message: String) -> String {
+    if message.contains("unknown variant")
+        && (message.contains("setName") || message.contains("setNick"))
+    {
+        NAMES_NEED_NEWER_DAEMON.to_string()
+    } else {
+        message
+    }
+}
+
+/// **groups_set_name** — set this member's own name in a group (L4-WP07b).
+/// Data source: the comms-member-daemon `setName` request (citrate-comms L4-WP05), signed with this
+/// device's comms key and applied by every member to its roster.
+#[tauri::command]
+pub async fn groups_set_name(
+    app: tauri::AppHandle,
+    group: String,
+    name: String,
+) -> std::result::Result<(), String> {
+    parse_ok(route(&app, Request::SetName { group, name })?).map_err(names_error)
+}
+
+/// **groups_set_nick** — set or clear (`nick: None`) a member's nickname (L4-WP07b).
+/// Data source: the comms-member-daemon `setNick` request (citrate-comms L4-WP05); the daemon and
+/// every member refuse it unless this device's seat is owner or admin over that member.
+#[tauri::command]
+pub async fn groups_set_nick(
+    app: tauri::AppHandle,
+    group: String,
+    member: String,
+    nick: Option<String>,
+) -> std::result::Result<(), String> {
+    parse_ok(route(
+        &app,
+        Request::SetNick {
+            group,
+            member,
+            nick,
+        },
+    )?)
+    .map_err(names_error)
 }
 
 /// **groups_offboard** — atomic offboard (MLS remove + relay roster/tree drop).

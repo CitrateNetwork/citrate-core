@@ -1,0 +1,138 @@
+// =====================================================================
+// citrate-core: the member's agent profile (L1-WP20 part a, planset v060 lanes/L1_AGENT_RUNTIME.md)
+//
+// The member names their agent and picks an avatar; the Agent place label (L3, E13) and the chat
+// header (L4) read the name from here through agentPlaceLabel(); Hermes stays the harness until
+// the harness picker lands. The profile is an L1 slice kept on this device
+// (citrate-core.v60.l1.agent-profile). Every read is checked, so a saved value that is not a valid
+// profile reads as the default, never as raw text.
+//
+// Not in this part (honest scope): the harness picker (it lists core's agent_runtimes_list, after
+// WP09). The avatar file store is core's (`<app data>/agent/avatar/<sha256>`, L1-WP20c,
+// bridge.acp.avatarSave/avatarRead); keepAgentAvatar checks a picture here first, then keeps only
+// the name core answered. checkAvatarFile is the same check core applies before it keeps a file.
+//
+// Data source (Rule 7): the member's own input, kept in the slice above; avatar files in core.
+// =====================================================================
+import { createSlice } from "../shell/slices/createSlice";
+import { registerSlice } from "../shell/slices/registry";
+
+export type AgentAvatar = { kind: "builtin"; id: string } | { kind: "file"; sha256: string };
+
+export interface AgentProfile {
+  name: string;
+  avatar: AgentAvatar;
+  /** The agent runtime that answers chat. Only "hermes" until the harness picker (WP20 part b). */
+  harness: string;
+}
+
+export const DEFAULT_AGENT_NAME = "Agent";
+export const MAX_AGENT_NAME = 32;
+export const MAX_AVATAR_BYTES = 1024 * 1024;
+export const AGENT_PROFILE_STORAGE_KEY = "citrate-core.v60.l1.agent-profile" as const;
+
+const DEFAULT_AVATAR: AgentAvatar = Object.freeze({ kind: "builtin", id: "default" }) as AgentAvatar;
+const BUILTIN_ID = /^[a-z0-9][a-z0-9-]{0,31}$/;
+const SHA256_HEX = /^[0-9a-f]{64}$/;
+
+function defaults(): AgentProfile {
+  return { name: DEFAULT_AGENT_NAME, avatar: { ...DEFAULT_AVATAR }, harness: "hermes" };
+}
+
+const profileSlice = registerSlice({
+  id: "l1.agentProfile",
+  lane: "L1",
+  slice: createSlice<AgentProfile>(defaults()),
+  persist: { scope: "device", keys: ["name", "avatar", "harness"], storageKey: AGENT_PROFILE_STORAGE_KEY },
+});
+
+/** The name as shown: no control, format (bidi, zero-width) or line-separator characters, runs of
+ *  space folded to one, trimmed, at most MAX_AGENT_NAME characters. */
+export function sanitizeAgentName(raw: string): string {
+  const cleaned = String(raw)
+    .replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, "")
+    .replace(/\s+/gu, " ")
+    .trim();
+  return [...cleaned].slice(0, MAX_AGENT_NAME).join("").trim();
+}
+
+function validAvatar(a: unknown): a is AgentAvatar {
+  if (typeof a !== "object" || a === null) return false;
+  const v = a as Record<string, unknown>;
+  if (v.kind === "builtin") return typeof v.id === "string" && BUILTIN_ID.test(v.id);
+  if (v.kind === "file") return typeof v.sha256 === "string" && SHA256_HEX.test(v.sha256);
+  return false;
+}
+
+/** The profile, checked: anything invalid reads as its default. */
+export function agentProfile(): AgentProfile {
+  const raw = profileSlice.get() as unknown as Record<string, unknown>;
+  const name = typeof raw.name === "string" ? sanitizeAgentName(raw.name) : "";
+  return {
+    name: name || DEFAULT_AGENT_NAME,
+    avatar: validAvatar(raw.avatar) ? (raw.avatar as AgentAvatar) : { ...DEFAULT_AVATAR },
+    // Only Hermes is a harness in this part; the picker (part b) widens this from core's list.
+    harness: "hermes",
+  };
+}
+
+/** The label of the Agent place and the chat header: the agent's name. */
+export function agentPlaceLabel(): string {
+  return agentProfile().name;
+}
+
+/** Set the name (sanitized; empty means the default). Returns null, or why it was refused. */
+export function setAgentName(raw: string): string | null {
+  if (typeof raw !== "string") return "the name must be text";
+  profileSlice.set({ name: sanitizeAgentName(raw) || DEFAULT_AGENT_NAME });
+  return null;
+}
+
+/** Set the avatar: a built-in id, or a file the avatar store kept under its sha256. */
+export function setAgentAvatar(a: AgentAvatar): string | null {
+  if (!validAvatar(a)) return "an avatar is a built-in picture or a picture file kept on this device";
+  profileSlice.set({ avatar: a.kind === "builtin" ? { kind: "builtin", id: a.id } : { kind: "file", sha256: a.sha256 } });
+  return null;
+}
+
+export type AvatarCheck = { ok: true; type: "image/png" | "image/jpeg" | "image/webp" } | { ok: false; reason: string };
+
+const startsWith = (b: Uint8Array, sig: number[], at = 0) => sig.every((x, i) => b[at + i] === x);
+
+/** Whether `bytes` may be an avatar: PNG, JPEG or WebP by their own signature (never by name or
+ *  declared type; SVG is refused, it can carry script), and at most 1 MB. */
+export function checkAvatarFile(bytes: Uint8Array): AvatarCheck {
+  if (bytes.length === 0) return { ok: false, reason: "the file is empty" };
+  if (bytes.length > MAX_AVATAR_BYTES) return { ok: false, reason: "a picture can be at most 1 MB" };
+  if (startsWith(bytes, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) return { ok: true, type: "image/png" };
+  if (startsWith(bytes, [0xff, 0xd8, 0xff])) return { ok: true, type: "image/jpeg" };
+  if (startsWith(bytes, [0x52, 0x49, 0x46, 0x46]) && startsWith(bytes, [0x57, 0x45, 0x42, 0x50], 8)) return { ok: true, type: "image/webp" };
+  return { ok: false, reason: "a picture must be a PNG, JPEG or WebP file" };
+}
+
+function toBase64(bytes: Uint8Array): string {
+  let bin = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(bin);
+}
+
+/** L1-WP20c: make `bytes` the agent's avatar. The picture is checked here first (nothing is sent
+ *  for a file that is not one), `save` keeps it in core (bridge.acp.avatarSave, which checks it
+ *  again), and the profile stores only a sha256 name core answered. Resolves null, or why not. */
+export async function keepAgentAvatar(bytes: Uint8Array, save: (dataBase64: string) => Promise<string>): Promise<string | null> {
+  const check = checkAvatarFile(bytes);
+  if (!check.ok) return check.reason;
+  let name: string;
+  try {
+    name = await save(toBase64(bytes));
+  } catch (e) {
+    return e instanceof Error ? e.message : String(e);
+  }
+  if (typeof name !== "string" || !SHA256_HEX.test(name)) return "the picture was not kept on this device";
+  return setAgentAvatar({ kind: "file", sha256: name });
+}
+
+/** Tests: put the profile back to the default, or to a raw saved value. */
+export function resetAgentProfile(raw?: AgentProfile): void {
+  profileSlice.set(raw ?? defaults());
+}

@@ -24,7 +24,9 @@ citrate-templates = { path = "../templates/renderer" }
 # L1-WP03 (v060) — the ACP host (crates/citrate-acp-host, L1-owned): runs pinned coding agents over
 # the Agent Client Protocol. Its third-party packages are in release/dep-intake.json.
 citrate-acp-host = { path = "../crates/citrate-acp-host" }
-tauri = { version = "2", features = [] }
+# L0-WP10c (intake for L3-WP13 OS notifications and L3-WP16 tray): tray-icon for the tray, image-png
+# for the tray icon's Image::from_bytes. release/dep-intake.json rows L3-WP13 and L3-WP16.
+tauri = { version = "2", features = ["tray-icon", "image-png"] }
 tauri-plugin-dialog = "2"
 tauri-plugin-opener = "2"
 tauri-plugin-store = "2"
@@ -43,6 +45,14 @@ minisign-verify = "0.2"
 tauri-plugin-process = "2"
 tauri-plugin-single-instance = "2"
 tauri-plugin-deep-link = "2"
+# L0-WP10c (L3-WP13): held at 2.4.x, the last line that builds on tauri 2.11 (2.5+ needs tauri
+# 2.12 and @tauri-apps/api 2.12). Its npm half, @tauri-apps/plugin-notification, is held at the same
+# minor so the Tauri CLI version check passes. A move to 2.8 is a separate reviewed tauri bump.
+tauri-plugin-notification = "~2.4.0"
+# L0-WP10c (L3-WP14 quiet hours, quiet_hours_respects_local_timezone): the member's local UTC offset
+# in Rust (chrono::Local), instead of an unsafe localtime_r (the kit guard forbids new unsafe) or an
+# offset the webview supplies. chrono 0.4.45 and iana-time-zone are already in Cargo.lock.
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service"] }
@@ -69,6 +79,11 @@ ureq = { version = "3", features = ["json"] }
 #   `rsa` crate (RUSTSEC-2023-0071, Marvin timing) even though A3 only uses ES256.
 #   aws-lc-rs provides ES256 with no `rsa` in the tree, keeping `cargo audit` clean.
 jsonwebtoken = { version = "10", default-features = false, features = ["aws_lc_rs", "use_pem"] }
+# L9-WP07 (AR-E15.3, federation crypto profile P-TLS): rustls's aws-lc-rs provider, the one
+#   lanes/l9/tls_provider.rs installs as the process default before any HTTPS client exists, so
+#   ureq and the updater's reqwest offer hybrid X25519MLKEM768 first over TLS 1.3 only. The same
+#   rustls 0.23.46 and aws-lc-rs already in Cargo.lock (jsonwebtoken); no new crates.
+rustls = { version = "0.23.46", default-features = false, features = ["aws_lc_rs", "std", "logging"] }
 # url: build the /authorize request + parse the single loopback callback line.
 url = "2"
 # sha2 + base64: PKCE S256 (challenge = base64url(sha256(verifier))) and JWK
@@ -142,6 +157,16 @@ citrate-wallet-core = { git = "https://github.com/CitrateNetwork/citrate-chain.g
 # 47a6f92 (Cargo carries both revs as separate git sources). Byte-exactness is pinned by a
 # storage_tests vector check against citrate-commd's frozen `commd_frozen_v1.rs`. Rule 12 [[drift]].
 citrate-commd = { git = "https://github.com/CitrateNetwork/citrate-chain.git", rev = "68434069de707e8454a1313a1f2e20ba449300f5" }
+# L0-WP10b (intake for L9-WP14, owner PQC parity: stores and links post-quantum at rest and in
+# transit like chain storage). citrate-pqc: X-Wing KEM (ML-KEM-768 + X25519), CPE-1 and CPS-1
+# formats and the channel. Pinned at 247d563e (pqc#1-#3, #5, #6, #8, #9, #12, each independently
+# reviewed; #12 makes the channel binding's LinkAuth required, L0-WP10q, and the pairing channel
+# binds LinkAuth::PairingSecret, L7-WP12c; #9 is the TypeScript twin, outside the crate),
+# default features off; kem, envelope, sym and channel are always on. L9-WP18 enables `sig`
+# for verify-only updater dual signatures; `hazmat`, `sign` and `async` stay off in the app.
+# Rule 12 [[drift]] in citrate-federation manifest.toml; release/dep-intake.json rows L9-WP14
+# and L9-WP18. `sign` is enabled only on the dev-dependency for test key generation.
+citrate-pqc = { git = "https://github.com/CitrateNetwork/citrate-pqc", rev = "247d563e0d21c6a5e46c5c755eef93a410b57ed7", default-features = false, features = ["sig"] }
 # W1.1 — proposer identity. The node's block-signing (proposer) key is a deterministic
 # ed25519 key seeded from Sha3_256(domain ‖ coinbase32); the app must derive the SAME
 # public value to read validatorInfo(pubkey) and drive registration. We reimplement the
@@ -214,8 +239,20 @@ tauri = { version = "2", features = ["test"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_IO"] }
+# L0-WP10x (L0 Cargo seam for L3-WP03): Windows Hello's UserConsentVerifier. The windows 0.61.3
+# crate and every crate these features need are already in the lock (through tauri's deps); this
+# only makes it a direct dependency with these two features.
+windows = { version = "0.61", features = ["Security_Credentials_UI", "Foundation"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# L0-WP10x (L0 Cargo seam for L3-WP03): LocalAuthentication's LAContext (Touch ID or the login
+# password) for the session unlock. The objc2 0.3.2 family tauri already pulls in; block2 is for
+# the evaluate-policy reply block. New package: release/dep-intake.json row L3-WP03.
+objc2-local-authentication = { version = "0.3.2", default-features = false, features = ["std", "LAContext", "LAError", "block2"] }
 
 [dev-dependencies]
+# L9-WP18 test-only: release-tool signing (key generation, sign_dual) to make test feed entries.
+citrate-pqc = { git = "https://github.com/CitrateNetwork/citrate-pqc", rev = "247d563e0d21c6a5e46c5c755eef93a410b57ed7", default-features = false, features = ["sig", "sign"] }
 # HUP-S5.4 test-only: resolve the app's ACL (permissions/main-window.toml + capabilities/*.json)
 # with Tauri's own resolver, to prove pop-out windows get no app command. Same versions tauri
 # already pulls in (no new crates).
@@ -245,3 +282,11 @@ syn = { version = "2", default-features = false, features = ["full", "parsing", 
 # tokens; the crate-wide macro_rules and extern crate scan). The proc-macro2 already in Cargo.lock
 # (no new crates).
 proc-macro2 = { version = "1", default-features = false }
+# L9-WP07 test-only: tls_provider_tests runs real TLS 1.3 handshakes on loopback. rcgen mints a
+# throwaway self-signed certificate per test (aws-lc-rs backend, already in the tree); reqwest is
+# the updater's own client (the 0.13.4 already in Cargo.lock, provider-less as the updater uses it).
+rcgen = { version = "0.13", default-features = false, features = ["aws_lc_rs"] }
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"] }
+# The reqwest test drives the client on a current-thread runtime. tokio is a unix-only normal
+# dependency (svc signals), so Windows needs it here; the same locked tokio, no new crates.
+tokio = { version = "1", default-features = false, features = ["rt"] }

@@ -8,7 +8,24 @@
 import type { MeshStatus } from "../domains/cluster";
 import type { TailscaleView } from "../tauri/fleet";
 
-export interface NetDomain {}
+export interface NetDomain {
+  /** This machine's network now. Data source: core `net_status` (Tailscale LocalAPI or CLI, the
+   *  primary LAN address, the mesh status), read-only. */
+  status(): Promise<NetStatus>;
+  /** Called when core's reading changes (`net://status-changed`). The notice names the changed
+   *  `NetStatus` fields only; read `status()` for the values. Resolves to the unsubscribe. */
+  onStatusChanged(cb: (n: StatusNotice) => void): Promise<() => void>;
+  /** Save the member's link choice and read the status with it. `none` clears it; the
+   *  Citrate-managed network is refused until the owner accepts it. Data source: core
+   *  `net_choose_link` (writes `<app data>/net/link.json` only; runs no Tailscale or WARP command). */
+  chooseLink(kind: LinkKind): Promise<NetStatus>;
+}
+
+/** What `net://status-changed` carries: the wire names of the `NetStatus` fields that changed.
+ *  Never addresses, machine names or logins (pop-out windows can hear events). */
+export interface StatusNotice {
+  changed: string[];
+}
 
 // ---- L7-WP01: the lane's frozen link vocabulary (lanes/L7_NETWORKING.md section 3.2) ----------
 // Mirrors core `fleet::net::link_security`. The names are pinned on both sides by the shared fixture
@@ -33,7 +50,7 @@ export type LinkSecurity =
 export type TailscaleReport = TailscaleView["report"];
 
 export interface NetStatus {
-  /** The member's choice, or "none". */
+  /** The member's choice (`net_choose_link`), else the best private link this machine has. */
   link: LinkKind;
   tailscale: TailscaleReport;
   tailscaleVia: "localapi" | "cli" | "none";
