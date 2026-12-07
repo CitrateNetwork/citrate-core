@@ -82,7 +82,7 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update
-          sudo apt-get install -y libssl-dev pkg-config clang libclang-dev cmake protobuf-compiler
+          sudo apt-get install -y libssl-dev pkg-config clang libclang-dev cmake protobuf-compiler libdbus-1-dev
           ldd --version | head -1
 
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
