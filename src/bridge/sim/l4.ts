@@ -32,6 +32,10 @@ export function simConversations(_host: SimHost): ConversationsDomain {
     commsLinkForget: () => noLink("commsLinkForget"),
     // Sign-out in the preview: nothing was kept, so there is nothing to erase.
     commsLinkErase: () => Promise.resolve(),
+    commsUnlinkRequest: () => noLink("commsUnlinkRequest"),
+    commsUnlinkApprove: () => noLink("commsUnlinkApprove"),
+    commsUnlinkExport: () => noLink("commsUnlinkExport"),
+    commsUnlinkIngest: () => noLink("commsUnlinkIngest"),
     mediaPut: () => Promise.reject(new Unavailable("conversations", "mediaPut", NO_MEDIA_STORE)),
     mediaGet: () => Promise.reject(new Unavailable("conversations", "mediaGet", NO_MEDIA_STORE)),
     mediaDelete: () => Promise.reject(new Unavailable("conversations", "mediaDelete", NO_MEDIA_STORE)),

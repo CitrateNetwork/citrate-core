@@ -44,6 +44,11 @@ commands.allow = [
   # L4-WP08c: the full statement for the link UI, and erase on sign-out.
   "comms_link_statement",
   "comms_link_erase",
+  # L4-WP08d: the signed unlink.
+  "comms_unlink_request",
+  "comms_unlink_approve",
+  "comms_unlink_export",
+  "comms_unlink_ingest",
   # L4-WP09a: a peer link's AnchorRegistry state (flag default off).
   "comms_link_anchor_status",
 ]
