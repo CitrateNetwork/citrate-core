@@ -32,9 +32,7 @@ const L3_FILES = [
   "src/shell/ShellHeader.tsx",
   "src/shell/AccountMenu.tsx",
   "src/surfaces/Settings.tsx",
-  "src/surfaces/Train.tsx",
-  "src/surfaces/People.tsx",
-  "src/surfaces/Comms.tsx",
+  // Train, People and Comms were orphan surfaces, deleted by L0-WP08c (core #1286).
   "src/surfaces/hermes/HermesControls.tsx",
   ...walk("src/setup"),
   ...walk("src/notify"),

@@ -9,6 +9,8 @@
 //!                     the data classes rounds may read
 //!   envelope.sealed   the HIC-2 envelope: on or off, its name, its caps (joins per week, machine
 //!                     hours per round), when the member approved it, and this week's use
+//!   worker-key.sealed this computer's FL device worker key (L8-WP05, `lanes::l8::fl_worker_key`;
+//!                     written once, never shown, never replaced)
 //! file = MAGIC "CITRFLW\0" | version (1) | key generation (u32-be) | envelope
 //! AAD  = MAGIC | version | generation | "|" | file name stem
 //! ```
@@ -63,6 +65,8 @@ pub const MAX_HOURS_PER_ROUND: u32 = 72;
 const EXT: &str = "sealed";
 const TERMS_STEM: &str = "terms";
 const ENVELOPE_STEM: &str = "envelope";
+/// The device worker key (L8-WP05, `lanes::l8::fl_worker_key`): sealed here like the terms.
+pub(crate) const WORKER_KEY_STEM: &str = "worker-key";
 const MAX_FILE_BYTES: usize = 64 * 1024;
 const MAGIC: &[u8; 8] = b"CITRFLW\0";
 const FORMAT_VERSION: u8 = 1;
@@ -431,7 +435,7 @@ impl<'a> WorkStore<'a> {
     }
 
     fn any_sealed(&self) -> bool {
-        [TERMS_STEM, ENVELOPE_STEM]
+        [TERMS_STEM, ENVELOPE_STEM, WORKER_KEY_STEM]
             .iter()
             .any(|s| std::fs::symlink_metadata(self.path(s)).is_ok())
     }
@@ -516,6 +520,20 @@ impl<'a> WorkStore<'a> {
         })
     }
 
+    /// Remove the sealed terms (Train together's rollback of a share it wrote for a member who had
+    /// none, L8-WP10b). Removing nothing is fine.
+    pub fn clear_terms(&self) -> Result<(), String> {
+        let _g = STORE_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        match std::fs::remove_file(self.path(TERMS_STEM)) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(format!(
+                "your work settings could not be changed: {}",
+                e.kind()
+            )),
+        }
+    }
+
     /// The envelope, with its week of use rolled forward to `now`.
     pub fn envelope(&self, now: u64) -> Result<Option<Envelope>, String> {
         let _g = STORE_LOCK.lock().unwrap_or_else(|p| p.into_inner());
@@ -562,6 +580,25 @@ impl<'a> WorkStore<'a> {
     }
 }
 
+impl WorkStore<'_> {
+    /// The sealed device worker key record (L8-WP05), or none when this device has none yet.
+    /// Only `lanes::l8::fl_worker_key` reads it; it never reaches the webview.
+    pub(crate) fn worker_key_record(&self) -> Result<Option<Zeroizing<Vec<u8>>>, String> {
+        let _g = STORE_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        self.read_stem(WORKER_KEY_STEM)
+    }
+
+    /// Seal the device worker key record once. With a record already on disk (or one that does
+    /// not open) nothing is written: a worker key is never replaced by a new one.
+    pub(crate) fn create_worker_key_record(&self, plain: &[u8]) -> Result<(), String> {
+        let _g = STORE_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        if std::fs::symlink_metadata(self.path(WORKER_KEY_STEM)).is_ok() {
+            return Err("this computer already has a worker key; it was left as it is".into());
+        }
+        self.write_stem(WORKER_KEY_STEM, plain)
+    }
+}
+
 /// A new week of use starts every seven days after the last one began.
 fn roll_week(mut e: Envelope, now: u64) -> Envelope {
     if now >= e.week_start.saturating_add(MS_PER_WEEK) {
@@ -581,7 +618,7 @@ fn now_ms() -> u64 {
         .unwrap_or_default()
 }
 
-fn work_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+pub(crate) fn work_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
     use tauri::Manager;
     Ok(app
         .path()

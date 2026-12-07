@@ -3,12 +3,12 @@
 // (delete Comms) change it. A failure here means notifications were added or the Comms copy
 // changed: update the expectation only together with that reviewed change.
 //
-// The Comms surface says "New mentions fire an OS notification", which nothing in the app does.
-// That false copy is pinned ON PURPOSE, so WP12 or WP13 has to flip this expectation deliberately.
-// Comms is not mounted anywhere today: its old route opens the Groups Alerts board, whose own copy
-// about notifications is pinned too, since that is the copy a member actually sees.
+// The Comms surface said "New mentions fire an OS notification", which nothing in the app did. That
+// false copy was pinned ON PURPOSE; L3-WP12 deleted the unmounted surface and flipped the pin. Its
+// old route opens the Groups Alerts board, whose own copy about notifications is pinned too, since
+// that is the copy a member actually sees.
 import { describe, it, expect } from "vitest";
-import { readFileSync, readdirSync, statSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { join, sep } from "node:path";
 import { resolveRoute } from "../../../places";
 
@@ -76,13 +76,16 @@ describe("L3-WP00 characterization: no OS notifications", () => {
     }
   });
 
-  it("comms_copy_claims_os_notification", () => {
-    const comms = read("src/surfaces/Comms.tsx").replace(/\s+/g, " ");
-    expect(comms).toContain("New mentions fire an OS notification.");
-    expect(comms).toContain("this center polls every 20 seconds, honestly.");
-    // Only the surfaces barrel exports it; no production file renders it.
-    const renders = sources("src", /\.(ts|tsx)$/).filter((p) => /<Comms[\s/>]/.test(read(p)));
-    expect(renders).toEqual([]);
+  it("comms_surface_and_its_os_notification_claim_are_gone", () => {
+    // L3-WP12 flipped this on purpose: the unmounted Comms surface, whose copy said "New mentions
+    // fire an OS notification", is deleted, and no source file carries that claim.
+    expect(existsSync("src/surfaces/Comms.tsx")).toBe(false);
+    for (const p of sources("src", /\.(ts|tsx)$/)) {
+      const s = read(p).replace(/\s+/g, " ");
+      expect(s, p).not.toContain("fire an OS notification");
+      expect(s, p).not.toMatch(/<Comms[\s/>]/);
+    }
+    expect(read("src/surfaces/index.ts")).not.toMatch(/\bComms\b/);
   });
 
   it("comms_route_opens_alerts_whose_copy_names_notifications", () => {
