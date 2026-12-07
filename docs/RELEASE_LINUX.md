@@ -121,6 +121,16 @@ grep -E "  $A\$" src-tauri/runtime-deps.sha256 | (cd /tmp/rd && shasum -a 256 -c
 install -m 755 "/tmp/rd/$A" src-tauri/binaries/cluster-daemon-x86_64-unknown-linux-gnu
 ```
 
+**node-agent f0a38ef5 (L0-WP18e) is staged the same way.** Its x86_64 pin was built on the same
+GitHub-hosted ubuntu-22.04 image (sidecar-pins.yml run 47785750802), so it embeds that runner's build root:
+
+```bash
+A=node-agent-x86_64-unknown-linux-gnu-f0a38ef5d164
+gh release download runtime-deps --repo CitrateNetwork/citrate-core --pattern "$A" --dir /tmp/rd
+grep -E "  $A\$" src-tauri/runtime-deps.sha256 | (cd /tmp/rd && shasum -a 256 -c --strict)
+install -m 755 "/tmp/rd/$A" src-tauri/binaries/node-agent-x86_64-unknown-linux-gnu
+```
+
 ```bash
 cd citrate-core
 TRIPLE=x86_64-unknown-linux-gnu
@@ -128,7 +138,7 @@ scripts/build-sidecar.sh        --target "$TRIPLE"   # citrate node (gated; --ch
 scripts/build-comms-daemon.sh   --target "$TRIPLE"   # comms-member-daemon (--comms to override)
 # cluster-daemon: staged from runtime-deps (the exception above), not built here
 # hermes/agent-sidecar: staged from runtime-deps (the exception above), not built here
-scripts/build-component.sh node-agent --target "$TRIPLE"
+# node-agent: staged from runtime-deps (the exception above), not built here
 scripts/build-component.sh mem-mcp    --target "$TRIPLE"   # --features rocksdb,transformer (from the manifest)
 scripts/build-component.sh kubo       --target "$TRIPLE"   # upstream Kubo, archive + binary digests checked
 ```

@@ -253,8 +253,8 @@ describe("component-pins check", () => {
     delete comp(m, "node-agent").artifacts["aarch64-unknown-linux-gnu"];
     comp(m, "node-agent").pending = { "aarch64-unknown-linux-gnu": "release.yml dry run on ubuntu-24.04-arm: build-component.sh --print-digest, then upload and pin" };
     setManifest(r, m);
-    edit(r, ".github/workflows/release.yml", "              node-agent-aarch64-unknown-linux-gnu-1d8cb8e4e24a\n", "");
-    edit(r, "src-tauri/runtime-deps.sha256", "  node-agent-aarch64-unknown-linux-gnu-1d8cb8e4e24a\n", "  node-agent-aarch64-unknown-linux-gnu-unused\n");
+    edit(r, ".github/workflows/release.yml", "              node-agent-aarch64-unknown-linux-gnu-f0a38ef5d164\n", "");
+    edit(r, "src-tauri/runtime-deps.sha256", "  node-agent-aarch64-unknown-linux-gnu-f0a38ef5d164\n", "  node-agent-aarch64-unknown-linux-gnu-unused\n");
     expect(check(r)).toEqual([]);
   });
 
@@ -530,7 +530,7 @@ describe("component requires (mem-mcp store key file)", () => {
     const m = manifest(r);
     comp(m, "node-agent").source.rev = "2".repeat(40);
     setManifest(r, m);
-    expect(errorsOf(r)).toMatch(/'node-agent' aarch64-apple-darwin: runtime-deps asset node-agent-aarch64-apple-darwin-1d8cb8e4e24a is not the build of the pinned rev \(expected node-agent-aarch64-apple-darwin-222222222222\)/);
+    expect(errorsOf(r)).toMatch(/'node-agent' aarch64-apple-darwin: runtime-deps asset node-agent-aarch64-apple-darwin-f0a38ef5d164 is not the build of the pinned rev \(expected node-agent-aarch64-apple-darwin-222222222222\)/);
   });
 
   it("refuses release.yml that does not verify the staged sidecars' requirements", () => {

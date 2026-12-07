@@ -297,7 +297,7 @@ jobs:
           if [ "$STAGE_PINNED" = true ]; then
             ASSETS+=(
               citrate-aarch64-apple-darwin-68434069de70
-              node-agent-aarch64-apple-darwin-1d8cb8e4e24a
+              node-agent-aarch64-apple-darwin-f0a38ef5d164
               mem-mcp-aarch64-apple-darwin-5aeda3172369
               comms-member-daemon-aarch64-apple-darwin-f6652a56b92f
               cluster-daemon-aarch64-apple-darwin-2fb60c906302
@@ -783,7 +783,7 @@ jobs:
           if [ "$STAGE_PINNED" = true ]; then
             ASSETS+=(
               citrate-aarch64-unknown-linux-gnu-68434069de70
-              node-agent-aarch64-unknown-linux-gnu-1d8cb8e4e24a
+              node-agent-aarch64-unknown-linux-gnu-f0a38ef5d164
               mem-mcp-aarch64-unknown-linux-gnu-5aeda3172369
               comms-member-daemon-aarch64-unknown-linux-gnu-f6652a56b92f
               cluster-daemon-aarch64-unknown-linux-gnu-2fb60c906302
