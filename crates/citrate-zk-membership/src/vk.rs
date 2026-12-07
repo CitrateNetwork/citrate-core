@@ -213,6 +213,10 @@ impl VerifyingKeys {
     }
 }
 
+pub(crate) fn fr_to_u256(v: &ark_bn254::Fr) -> U256 {
+    U256::from_limbs_le(v.into_bigint().0)
+}
+
 pub(crate) fn fq_to_u256(v: &Fq) -> U256 {
     U256::from_limbs_le(v.into_bigint().0)
 }
