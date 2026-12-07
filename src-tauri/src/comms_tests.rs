@@ -335,9 +335,13 @@ fn member_ipc_authenticates_and_round_trips_a_request() {
     let bearer = "b".repeat(64);
     let sock_srv = sock.clone();
     let bearer_srv = bearer.clone();
+    // Bind (and listen) BEFORE the client runs: polling for the socket file raced, because the
+    // file appears at bind(), before listen(), and a connect in between is refused (and the poll
+    // gave up after 1 s on a loaded runner). Moving the bound listener into the thread leaves
+    // no window.
+    let name = endpoint_name(&sock_srv.to_string_lossy()).expect("endpoint name");
+    let listener = ListenerOptions::new().name(name).create_sync().expect("bind");
     let handle = std::thread::spawn(move || {
-        let name = endpoint_name(&sock_srv.to_string_lossy()).expect("endpoint name");
-        let listener = ListenerOptions::new().name(name).create_sync().expect("bind");
         let stream = listener.accept().expect("accept");
         let mut w = stream.try_clone().unwrap();
         let mut r = BufReader::new(stream);
@@ -352,13 +356,6 @@ fn member_ipc_authenticates_and_round_trips_a_request() {
         assert!(line.contains("createGroup"), "got the request: {line}");
         writeln!(w, "{{\"type\":\"groupCreated\",\"id\":\"abc123\"}}").unwrap();
     });
-    // Wait for the socket, then drive the client.
-    for _ in 0..100 {
-        if sock.exists() {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
     let resp = member_ipc(&sock, &bearer, &Request::CreateGroup { name: "deals".into() }).expect("ipc");
     match resp {
         Response::GroupCreated { id } => assert_eq!(id, "abc123"),
@@ -474,9 +471,13 @@ fn member_ipc_quick_round_trips_relay_status_against_a_stub() {
     let _ = std::fs::remove_file(&sock);
     let bearer = "b".repeat(64);
     let (sock_srv, bearer_srv) = (sock.clone(), bearer.clone());
+    // Bind (and listen) BEFORE the client runs: polling for the socket file raced, because the
+    // file appears at bind(), before listen(), and a connect in between is refused (and the poll
+    // gave up after 1 s on a loaded runner). Moving the bound listener into the thread leaves
+    // no window.
+    let name = endpoint_name(&sock_srv.to_string_lossy()).expect("endpoint name");
+    let listener = ListenerOptions::new().name(name).create_sync().expect("bind");
     let handle = std::thread::spawn(move || {
-        let name = endpoint_name(&sock_srv.to_string_lossy()).expect("endpoint name");
-        let listener = ListenerOptions::new().name(name).create_sync().expect("bind");
         let stream = listener.accept().expect("accept");
         let mut w = stream.try_clone().unwrap();
         let mut r = BufReader::new(stream);
@@ -489,12 +490,6 @@ fn member_ipc_quick_round_trips_relay_status_against_a_stub() {
         assert!(line.contains("relayStatus"), "got the relay-status request: {line}");
         writeln!(w, "{{\"type\":\"relayStatus\",\"connected\":false}}").unwrap();
     });
-    for _ in 0..100 {
-        if sock.exists() {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
     let resp = member_ipc_quick(&sock, &bearer, &Request::RelayStatus).expect("probe ipc");
     assert_eq!(classify_relay(Ok(resp)), RelayHealth::Degraded);
     let _ = handle.join();
@@ -940,4 +935,41 @@ fn groups_messages_maps_received_at_from_daemon_else_now() {
         body.contains("Vec<RosterRow>"),
         "groups_roster returns RosterRow:\n{body}"
     );
+}
+
+// L4-WP07b: durable names. `groups_set_name` / `groups_set_nick` send the comms-member-daemon's
+// `setName` / `setNick` requests (citrate-comms L4-WP05), which sign a NameAssertion with this
+// device's comms key; every member applies it per role. An older daemon is named in plain words.
+#[test]
+fn set_name_and_set_nick_requests_match_the_daemon() {
+    let g = "ab".repeat(32);
+    let v = serde_json::to_value(Request::SetName { group: g.clone(), name: "Ana".into() }).expect("encodes");
+    assert_eq!(v, serde_json::json!({ "op": "setName", "group": g, "name": "Ana" }));
+    let m = "0x2222222222222222222222222222222222222222".to_string();
+    let v = serde_json::to_value(Request::SetNick { group: g.clone(), member: m.clone(), nick: Some("Gardener".into()) }).expect("encodes");
+    assert_eq!(v, serde_json::json!({ "op": "setNick", "group": g, "member": m, "nick": "Gardener" }));
+    // A null nick clears it, and is sent as null (not left out).
+    let v = serde_json::to_value(Request::SetNick { group: g.clone(), member: m.clone(), nick: None }).expect("encodes");
+    assert_eq!(v["nick"], serde_json::Value::Null);
+    assert!(v.as_object().expect("object").contains_key("nick"));
+}
+
+#[test]
+fn an_older_daemon_is_named_for_names_too() {
+    for op in ["setName", "setNick"] {
+        let raw = format!("bad request: unknown variant `{op}`, expected one of `createGroup`, ...");
+        assert_eq!(names_error(raw), NAMES_NEED_NEWER_DAEMON, "{op}");
+    }
+    let refused = "rbac error: only an owner or admin sets a nickname".to_string();
+    assert_eq!(names_error(refused.clone()), refused);
+}
+
+#[test]
+fn the_name_commands_carry_a_data_source_line() {
+    let src = include_str!("comms.rs");
+    for name in ["groups_set_name", "groups_set_nick"] {
+        let at = src.find(&format!("pub async fn {name}(")).unwrap_or_else(|| panic!("{name} is a command"));
+        let head = &src[src[..at].rfind("\n\n").unwrap_or(0)..at];
+        assert!(head.contains("/// Data source:"), "{name} names its data source (Rule 7)");
+    }
 }

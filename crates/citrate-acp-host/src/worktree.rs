@@ -76,6 +76,28 @@ pub enum Closed {
     },
 }
 
+/// What [`WorktreeManager::recover`] finds under Core's worktree folder after a restart.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Found {
+    /// Registered with git, its folder present, on its own `agent/<runtime>/<id>` branch: Core can
+    /// close it as one it made (its `base_rev` is the worktree's HEAD now, the commit it was made
+    /// from is not recorded).
+    Recoverable(Worktree),
+    /// Anything else under the folder: reported, never changed.
+    Orphaned {
+        path: PathBuf,
+        branch: Option<String>,
+        reason: String,
+    },
+}
+
+/// `agent/<runtime>/<id>` split, or `None` for any other name.
+fn agent_branch(branch: &str) -> Option<(&str, &str)> {
+    let rest = branch.strip_prefix("agent/")?;
+    let (runtime, id) = rest.split_once('/')?;
+    (valid_runtime(runtime) && valid_worktree_id(id)).then_some((runtime, id))
+}
+
 /// `[a-z0-9]` then up to 63 of `[a-z0-9-]`: safe as a path segment and in a branch name.
 pub fn valid_worktree_id(id: &str) -> bool {
     let b = id.as_bytes();
@@ -303,6 +325,31 @@ fn read_small_file(path: &Path) -> Result<Option<Vec<u8>>, String> {
     Ok(Some(b))
 }
 
+/// The entries of `git worktree list --porcelain`, each as its attribute lines, from the `-z`
+/// form (NUL after each attribute, an empty field between entries) or the newline form older git
+/// prints (a blank line between entries).
+pub fn porcelain_entries(list: &str) -> Vec<Vec<&str>> {
+    let (entries, fields) = if list.contains('\0') {
+        ("\0\0", '\0')
+    } else {
+        ("\n\n", '\n')
+    };
+    list.split(entries)
+        .map(|e| {
+            e.split(fields)
+                .filter(|f| !f.is_empty())
+                .collect::<Vec<_>>()
+        })
+        .filter(|e| !e.is_empty())
+        .collect()
+}
+
+/// Whether the worktree at `path` has `branch` checked out, asked of that worktree itself.
+fn on_branch(path: &Path, branch: &str) -> bool {
+    git(path, &["symbolic-ref", "-q", "HEAD"])
+        .is_ok_and(|r| r.trim().strip_prefix("refs/heads/") == Some(branch))
+}
+
 /// Prunes stale worktree entries, but only when every stale entry is one of Core's (under
 /// `root`): a member's own worktree on a drive that is not mounted right now is never pruned.
 fn prune_own(ws: &Path, root: &Path) -> Result<(), String> {
@@ -492,6 +539,89 @@ impl WorktreeManager {
             .open(&file)
             .and_then(|mut f| f.write_all(format!("{sep}{EXCLUDE_LINE}\n").as_bytes()))
             .map_err(|e| format!("{}: {e}", file.display()))
+    }
+
+    /// Rebuilds the list of Core's worktrees in this workspace from `git worktree list --porcelain
+    /// -z`, or its newline form on git before 2.36 (stale entries were pruned at [`Self::open`]): every entry under
+    /// `<workspace>/.citrate/worktrees/`, and every folder there git does not list. The main
+    /// worktree and the member's own worktrees elsewhere are left out. Nothing is changed.
+    pub fn recover(&self) -> Result<Vec<Found>, String> {
+        let root = self.workspace.join(WORKTREES_DIR[0]).join(WORKTREES_DIR[1]);
+        if !self.is_repo || !std::fs::symlink_metadata(&root).is_ok_and(|m| m.is_dir()) {
+            return Ok(vec![]);
+        }
+        // `-z` needs git 2.36; older git (Ubuntu 22.04 ships 2.34) refuses the switch and is read
+        // in the newline form. There a path holding a newline could pose as another entry, so each
+        // entry recovered from that form is checked against the worktree's own HEAD below.
+        let (list, newline_form) =
+            match git(&self.workspace, &["worktree", "list", "--porcelain", "-z"]) {
+                Ok(l) => (l, false),
+                Err(e) if e.contains("unknown switch") => (
+                    git(&self.workspace, &["worktree", "list", "--porcelain"])?,
+                    true,
+                ),
+                Err(e) => return Err(e),
+            };
+        let mut found = Vec::new();
+        let mut listed = Vec::new();
+        for entry in porcelain_entries(&list) {
+            let mut path = None;
+            let (mut head, mut branch, mut detached, mut odd) = (None, None, false, None);
+            for f in entry {
+                let (k, v) = f.split_once(' ').unwrap_or((f, ""));
+                match k {
+                    "worktree" => path = Some(PathBuf::from(v)),
+                    "HEAD" => head = Some(v.to_string()),
+                    "branch" => {
+                        branch = Some(v.strip_prefix("refs/heads/").unwrap_or(v).to_string())
+                    }
+                    "detached" => detached = true,
+                    "locked" | "prunable" | "bare" => odd = Some(k.to_string()),
+                    _ => {}
+                }
+            }
+            let Some(path) = path.filter(|p| p.parent() == Some(root.as_path())) else {
+                continue;
+            };
+            listed.push(path.clone());
+            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            let orphan = |reason: String| Found::Orphaned {
+                path: path.clone(),
+                branch: branch.clone(),
+                reason,
+            };
+            found.push(match (&branch, odd, head) {
+                (_, Some(k), _) => orphan(format!("git marks the worktree {k}")),
+                (None, _, _) if detached => orphan("its HEAD is detached".into()),
+                // A name starting with `-` would read as an option: never used.
+                (Some(b), None, Some(head))
+                    if !b.starts_with('-')
+                        && agent_branch(b).is_some_and(|(_, id)| id == name)
+                        && (!newline_form || on_branch(&path, b)) =>
+                {
+                    Found::Recoverable(Worktree {
+                        repo_root: self.workspace.clone(),
+                        path: path.clone(),
+                        branch: b.clone(),
+                        base_rev: head,
+                    })
+                }
+                (Some(b), _, _) => orphan(format!("it is on {b}, not on agent/<runtime>/{name}")),
+                _ => orphan("git lists it without a branch or HEAD".into()),
+            });
+        }
+        let dirs = std::fs::read_dir(&root).map_err(|e| format!("{}: {e}", root.display()))?;
+        for d in dirs.flatten() {
+            let p = d.path();
+            if !listed.contains(&p) {
+                found.push(Found::Orphaned {
+                    path: p,
+                    branch: None,
+                    reason: "a folder git does not list: not a worktree".into(),
+                });
+            }
+        }
+        Ok(found)
     }
 
     /// Closes a worktree this manager made: kept when it holds uncommitted changes or commits on no

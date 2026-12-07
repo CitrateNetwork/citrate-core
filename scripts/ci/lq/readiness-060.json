@@ -1,0 +1,128 @@
+{
+ "version": 1,
+ "release": "0.6.0",
+ "rc": null,
+ "measured": "2026-11-30",
+ "about": "State at the date above, before any 0.6.0 RC exists. Every evidence rev must be the RC commit before this can read ready. Update a line in the PR that produces its evidence.",
+ "lines": [
+  {
+   "id": "ratchets",
+   "title": "lq / ratchet green at the RC; BASELINE updated; no axis below lane start",
+   "state": "pending",
+   "note": "lq / ratchet is required on main; no RC yet; #1119 (read-only caller) and its compare pin are open",
+   "evidence": [
+    {
+     "url": "https://github.com/CitrateNetwork/citrate-core/actions/runs/46318158764",
+     "rev": "e08fdfc600a6caa2e0145dfb7dab6e079180cef0"
+    }
+   ]
+  },
+  {
+   "id": "tripwires",
+   "title": "no tripwire removed without a stricter replaced_by",
+   "state": "pending",
+   "note": "lq / tripwires is required on main; no RC yet",
+   "evidence": [
+    {
+     "url": "https://github.com/CitrateNetwork/citrate-core/actions/runs/46318158434",
+     "rev": "e08fdfc600a6caa2e0145dfb7dab6e079180cef0"
+    }
+   ]
+  },
+  {
+   "id": "regression-suite",
+   "title": "regression suite green on the RC merge group",
+   "state": "pending",
+   "note": "no RC merge group yet",
+   "evidence": []
+  },
+  {
+   "id": "chain",
+   "title": "one chain rev on every OS; rules fingerprint equals the cut; agreement x86_64, aarch64, macOS; Rule 6 passed; manifest pins and drift-check green",
+   "state": "red",
+   "note": "No RC yet. Windows still on target rev 98c513ec and mem-mcp on 451857e0 (E14.1 open): scripts/ci/lq/reconverge.mjs (#1403) lists both, and its committed-file test fails the 0.6.0 version bump while either is left. For 72c8e029 vs the cut 68434069: rules fingerprint equal and Rule 6 bench passing, but agreement x86_64/aarch64/macOS and the Windows smoke records are missing. Node binary reproducibility: dated exception until rustc 1.101 (REPRO_BUILDS_0.6.0.md); pinned build container for the C inputs in review (#1463, #1466).",
+   "evidence": [
+    {
+     "url": "https://github.com/CitrateNetwork/citrate-core/pull/1403",
+     "rev": "3fbee1111218249b9ecaabeea8715c073c65c5fe"
+    }
+   ]
+  },
+  {
+   "id": "tlc",
+   "title": "every core spec in CI green; sibling specs green",
+   "state": "pending",
+   "note": "Core: tla-models green on main (run 46359960594); 15 of 16 core specs run with EXPECT configs, SpendBudget (money path) had none and gets them in #1481. Siblings: TLC jobs merged in citrate-cluster#27 (+#29), citrate-comms#83, citrate-agent-runtime#136, citrate-settlement#13. Two agent-runtime mutant candidates survive (L1). No RC yet.",
+   "evidence": [
+    {
+     "url": "https://github.com/CitrateNetwork/citrate-core/actions/runs/46359960594",
+     "rev": "46b702c50da21caa2d59c4753dd0052336d7de51"
+    }
+   ]
+  },
+  {
+   "id": "packaged-acceptance",
+   "title": "acceptance on the RC's own packages, both Linux arches and macOS; 0.5.9 to 0.6.0 update e2e; #772, #765, #769 closed with root causes",
+   "state": "red",
+   "note": "LQ-WP15 is on main: release.yml's acceptance-linux-aarch64 accepts the run's OWN packages (#1260, #1273), acceptance-macos the signed DMG (#1290); the 0.6.0 QA rehearsal dry run accepted its own aarch64 build (run 46375606934, job green; the run failed later at the macOS size gate, #1457). Open: the update from the live-feed 0.5.9 (#1275, #1276), the macOS unsigned smoke (#1352), x86_64 branch build, and pins.txt 'to' still 0.5.1 (0.5.9 Linux packages are not on a GitHub release). No RC yet.",
+   "evidence": [
+    {
+     "url": "https://github.com/CitrateNetwork/citrate-core/actions/runs/46375606934",
+     "rev": "57da5f15f009dc35f534d8b278bbd6db9a6dcc09"
+    }
+   ]
+  },
+  {
+   "id": "budgets",
+   "title": "size budgets within (or an owner-approved raise merged); perf budgets within",
+   "state": "red",
+   "note": "Size: macOS and Linux rows gated (owner-approved raise #1356: Linux = 0.5.9 + 5%). Perf: release/perf-budgets.json exists (#1385); first_token_ms_t0 baseline measured 10895.741 ms on ubuntu-24.04-arm (#1472, in review); launch and RSS baselines wait for 0.5.9 acceptance runs with the perf record (#1407). No RC yet.",
+   "evidence": [
+    {
+     "url": "https://github.com/CitrateNetwork/citrate-core/pull/1385",
+     "rev": "9f131b40144dc55ce6a357f37f4240c33300323a"
+    }
+   ]
+  },
+  {
+   "id": "static-ratchets",
+   "title": "Rules 1, 5, 7, 8 green; locked builds",
+   "state": "pending",
+   "note": "static ratchets run in lq / ratchet; the locked-builds rule (#1059) is in review; release builds pass --locked since #1036",
+   "evidence": [
+    {
+     "url": "https://github.com/CitrateNetwork/citrate-core/pull/1036",
+     "rev": "4ccff87c2d3195e61c352b8615a3cef06fbf4a28"
+    }
+   ]
+  },
+  {
+   "id": "review-records",
+   "title": "review records complete; every (P) WP owner-signed",
+   "state": "pending",
+   "note": "lq / review-record is advisory (owner policy 2026-11-28); owner sign-offs are collected at the RC",
+   "evidence": []
+  },
+  {
+   "id": "security-gates",
+   "title": "G-SEC items that apply to what ships; payouts stay off until gsec-owner",
+   "state": "pending",
+   "note": "owner decision 2026-11-29: TASK payouts dark in 0.6.0 (PAY-05 in 0.6.1); confirm the flag at the RC",
+   "evidence": []
+  },
+  {
+   "id": "data-migrations",
+   "title": "each one-way migration has a tested downgrade story (0.5.9 refuses cleanly, never deletes)",
+   "state": "red",
+   "note": "no downgrade test exists yet for group history out of localStorage (E15.4), sealed stores (E15.7) or session persistence (E4.2)",
+   "evidence": []
+  },
+  {
+   "id": "canary",
+   "title": "canary passed on the owner's machines (soak window, agreement, no crash loop, HIC, deploy, group chat, model download, update check)",
+   "state": "pending",
+   "note": "runs after the RC is signed; machine mix and soak window are open owner questions",
+   "evidence": []
+  }
+ ]
+}

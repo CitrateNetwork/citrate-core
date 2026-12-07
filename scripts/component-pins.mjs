@@ -26,6 +26,11 @@
 //   node scripts/component-pins.mjs verify-staged <dir> <target>
 //                                                              verify-bytes for every component with
 //                                                              `requires`, staged as <dir>/<bin>-<target>
+//   node scripts/component-pins.mjs verify-staged-digests <dir> <target> [--allow-unpinned]
+//                                                              every component's staged <dir>/<bin>-<target>
+//                                                              is its pinned bytes (sha256); fails closed on a
+//                                                              mismatch, a missing file, or (without the flag)
+//                                                              a target with no pin (L0-WP21m)
 //
 // `requires` (on a component) lists what citrate-core depends on in that component's source:
 // [{ rev, marker, why }]. `rev` is the first source commit that has it, so the pinned source.rev
@@ -37,6 +42,7 @@
 // Zero dependencies: node built-ins only (git for the `requires` ancestry check).
 
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -203,6 +209,44 @@ export function stagedRequirementErrors(manifest, dir, target) {
     .flatMap((c) => requirementByteErrors(c, path.join(dir, `${path.basename(c.external_bin)}-${target}${ext}`)));
 }
 
+/**
+ * L0-WP21m: the staged sidecars are the pinned bytes. For every component, the file
+ * <dir>/<bin>-<target>[.exe] must hash to the pin for that target (pinnedDigest). A target with no
+ * pin (pending, or no artifact) is an error unless `allowUnpinned` (a QA build that publishes
+ * nothing builds those from source); it is then listed in `unpinned`. Returns { errors, unpinned, ok }.
+ */
+export function stagedDigestErrors(manifest, pins, dir, target, { allowUnpinned = false } = {}) {
+  const ext = target.includes("-windows-") ? ".exe" : "";
+  const errors = [];
+  const unpinned = [];
+  const ok = [];
+  for (const c of manifest.components || []) {
+    if (!c.external_bin) continue;
+    const file = path.join(dir, `${path.basename(c.external_bin)}-${target}${ext}`);
+    const a = (c.artifacts || {})[target];
+    if (!a) {
+      if (allowUnpinned) unpinned.push(c.id);
+      else errors.push(`'${c.id}' ${target}: no pinned bytes for this target (${(c.pending && c.pending[target]) || "no artifact"}); a release stages only pinned bytes`);
+      continue;
+    }
+    let want;
+    try {
+      want = pinnedDigest(manifest, pins, c.id, target);
+    } catch (e) {
+      errors.push(e instanceof Error ? e.message : String(e));
+      continue;
+    }
+    if (!fs.existsSync(file)) {
+      errors.push(`'${c.id}' ${target}: ${file} was not staged`);
+      continue;
+    }
+    const got = createHash("sha256").update(fs.readFileSync(file)).digest("hex");
+    if (got !== want) errors.push(`'${c.id}' ${target}: staged ${file} is not the pinned bytes (sha256 ${got}, pin ${want})`);
+    else ok.push(c.id);
+  }
+  return { errors, unpinned, ok };
+}
+
 // ---------------------------------------------------------------------------------------------
 // check
 // ---------------------------------------------------------------------------------------------
@@ -286,6 +330,16 @@ const RETIRED_RUNNER = /^(macos-1[0-4](-.*)?|ubuntu-(18|20)\.04(-.*)?)$/;
 // step that signs, notarizes or publishes is skipped in a dry run, and the dry-run-only steps read
 // no secret but the job's own GITHUB_TOKEN.
 const DRY_RUN_ENV = "DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run == true }}";
+// L0-WP21m: true for a release run, and for a dry run unless dry_run_stage is build.
+export const STAGE_PINNED_ENV = "STAGE_PINNED: ${{ github.event_name != 'workflow_dispatch' || inputs.dry_run != true || inputs.dry_run_stage == 'pinned' }}";
+
+/** The workflow_dispatch input dry_run_stage exists and defaults to pinned. */
+export function stagePinnedErrors(text, name) {
+  const i = text.indexOf("\n      dry_run_stage:\n");
+  if (i < 0) return [`${name}: no workflow_dispatch input dry_run_stage (build | pinned)`];
+  const block = text.slice(i + 1).split("\n").slice(1).filter((l, k, a) => a.slice(0, k + 1).every((x) => /^ {8}/.test(x) || !x.trim())).join("\n");
+  return /^ {8}default: pinned\s*$/m.test(block) ? [] : [`${name}: dry_run_stage must default to pinned (a release candidate stages the pinned bytes)`];
+}
 // A step that loads from the citrate-release vault (the `release` environment's 1Password service
 // account) or reads what it loaded is a signing step too.
 const PUBLISHES = /tauri-apps\/tauri-action|gh release (create|edit|upload|delete)|secrets\.(TAURI_SIGNING|APPLE_|KEYCHAIN|OP_SERVICE_ACCOUNT_TOKEN)|1password\/load-secrets-action|op:\/\/citrate-release\/|steps\.op\.outputs\./;
@@ -330,12 +384,48 @@ export function releaseUploadErrors(text) {
 // (NODE_CONSENSUS_PATHS); here: the record names its base, and a PINNED target rev carries the proof
 // that the built node is the same consensus: the fingerprint `citrate consensus --json` reported on
 // that platform's binary, equal to the network cut's, and the smoke run that saw the cut's genesis.
-export const NODE_CONSENSUS_PATHS = [
-  "Cargo.lock", "Cargo.toml", "rust-toolchain.toml", "config/", "contracts/", "genesis/",
-  "core/consensus/", "core/execution/", "core/genesis/", "core/economics/", "core/sequencer/",
-  "core/signing/", "core/network/", "core/storage/src/state/", "core/storage/src/state_manager.rs",
-  "core/storage/src/chain/", "core/storage/src/pruning/", "node/src/genesis",
-];
+// LQ-WP06: the list is class A (rules) of release/chain-touch.json, its one source (Rule 9). Output
+// as prefixes for build-sidecar.sh's `case "$f" in "$pfx"*`: a glob (node/src/finality_*.rs) is cut
+// at its first wildcard, which only widens what is refused. A leading `**/` (any directory, as in
+// **/.cargo/config.toml) cannot be a prefix: it is dropped, so the root-level path is refused here,
+// and a nested one is refused by nodeTargetRevErrors' source fingerprint (class A hashes it).
+export const consensusPrefix = (p) => p.replace(/^(\*\*\/)+/, "").split(/[*?]/)[0];
+// Also the crates the source fingerprint promotes to class A (linked by the node, in neither class),
+// from every committed record's `promoted` list (release/evidence/chain/<rev12>/source-fingerprint.json).
+export function promotedDirs(evidence = path.join(here, "..", "release", "evidence", "chain")) {
+  const out = [];
+  for (const d of fs.existsSync(evidence) ? fs.readdirSync(evidence).sort() : []) {
+    const f = path.join(evidence, d, "source-fingerprint.json");
+    const t = readIf(f);
+    if (t === null) continue;
+    let p;
+    try { p = JSON.parse(t).promoted ?? []; } catch (e) { throw new Error(`${f}: unreadable (${e.message})`); }
+    if (!Array.isArray(p) || !p.every((x) => typeof x === "string" && /^[\w.-]+(\/[\w.-]+)*\/$/.test(x))) throw new Error(`${f}: promoted must be a list of directory paths ending in /`);
+    out.push(...p);
+  }
+  return out;
+}
+export function nodeConsensusPaths(map = path.join(here, "..", "release", "chain-touch.json"), evidence = undefined) {
+  const a = JSON.parse(fs.readFileSync(map, "utf8")).classes.A.paths;
+  const out = [...new Set([...a.map(consensusPrefix), ...promotedDirs(evidence)])];
+  if (out.some((p) => p === "")) throw new Error(`${map}: a class A path starts with a wildcard; it would match every file`);
+  return out;
+}
+// Computed when asked (node-consensus-paths), so one bad evidence file cannot break the other commands.
+const SOURCE_FP = path.join(here, "ci", "lq", "consensus-source-fingerprint.py");
+// LQ-WP06 source fingerprint of rev against base (scripts/ci/lq/consensus-source-fingerprint.py):
+// the parsed JSON, null when the checkout does not have both revs (lenient like revContains), or
+// { error } when it cannot be computed.
+export function sourceFingerprint(dir, rev, base) {
+  if (!dir || !fs.existsSync(dir)) return null;
+  const python = process.platform === "win32" ? "python" : "python3";
+  try {
+    return JSON.parse(execFileSync(python, ["-I", SOURCE_FP, "--chain", dir, "--rev", rev, "--base", base, "--json"], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }));
+  } catch (e) {
+    if (e.status === 3) return null;
+    return { error: String((e.stderr || e.message || "").toString().trim()) };
+  }
+}
 export function nodeTargetRevErrors(c, t, tr, root) {
   const errors = [];
   const at = `'citrate-node' ${t}`;
@@ -358,9 +448,32 @@ export function nodeTargetRevErrors(c, t, tr, root) {
   if (tr.consensusFingerprint !== undefined && tr.consensusFingerprint === want && tr.rev !== c.source.rev) {
     errors.push(`${at}: consensusFingerprint equals the base's, which a binary of another rev cannot report (the fingerprint hashes git_sha); record what the binary reported`);
   }
+  if (tr.rulesSourceFingerprint !== undefined && !/^0x[0-9a-f]{64}$/.test(tr.rulesSourceFingerprint)) errors.push(`${at}: rulesSourceFingerprint must be 0x + 64 hex (consensus-source-fingerprint.py rules_fp)`);
+  // LQ-WP06, the proof CI can check without a chain checkout: the committed source fingerprint of the
+  // target rev against the pinned base, with equal rules (lq / chain-touch recomputes the record).
+  if (HEX40.test(tr.rev || "")) {
+    const recPath = path.join(root, "release", "evidence", "chain", tr.rev.slice(0, 12), "source-fingerprint.json");
+    const text = readIf(recPath);
+    let rec = null;
+    try { rec = text === null ? null : JSON.parse(text); } catch { rec = { unreadable: true }; }
+    if (rec === null) errors.push(`${at}: no committed source fingerprint for ${tr.rev} (release/evidence/chain/${tr.rev.slice(0, 12)}/source-fingerprint.json, consensus-source-fingerprint.py --rev ${tr.rev} --base ${c.source.rev})`);
+    else if (rec.unreadable) errors.push(`${at}: release/evidence/chain/${tr.rev.slice(0, 12)}/source-fingerprint.json is unreadable (fail closed)`);
+    else if (rec.rev !== tr.rev) errors.push(`${at}: the committed source fingerprint is not for ${tr.rev} (it names ${rec.rev})`);
+    else if (!rec.base || rec.base.rev !== c.source.rev) errors.push(`${at}: the committed source fingerprint is not against the base ${c.source.rev} (it names ${rec.base && rec.base.rev})`);
+    else if (rec.base.rules_equal !== true || typeof rec.rules_fp !== "string" || rec.rules_fp !== rec.base.rules_fp) errors.push(`${at}: the committed source fingerprint says the rules differ from the base (${rec.rules_fp} vs ${rec.base.rules_fp}); a per-target rev must be the base's consensus source`);
+    else if (tr.rulesSourceFingerprint !== undefined && tr.rulesSourceFingerprint !== rec.rules_fp) errors.push(`${at}: rulesSourceFingerprint ${tr.rulesSourceFingerprint} is not the committed record's (${rec.rules_fp})`);
+  }
   if (c.source.checkout) {
     const dir = path.join(root, "..", c.source.checkout);
     if (HEX40.test(tr.rev || "") && revContains(dir, c.source.rev, tr.rev) === false) errors.push(`${at}: target rev ${tr.rev} does not descend from the base ${c.source.rev}`);
+    // LQ-WP06: the target rev's consensus source (class A of release/chain-touch.json, the node's
+    // Cargo.lock closure, the toolchain) must be the base's.
+    const sfp = HEX40.test(tr.rev || "") ? sourceFingerprint(dir, tr.rev, c.source.rev) : null;
+    if (sfp && sfp.error) errors.push(`${at}: cannot compute the source fingerprint of ${tr.rev}: ${sfp.error}`);
+    else if (sfp) {
+      if (!sfp.base.rules_equal) errors.push(`${at}: target rev ${tr.rev} changes the consensus source relative to the base ${c.source.rev} (rules_fp ${sfp.rules_fp} != ${sfp.base.rules_fp}; class A: ${sfp.base.changed.A.join(", ")})`);
+      if (tr.rulesSourceFingerprint !== undefined && tr.rulesSourceFingerprint !== sfp.rules_fp) errors.push(`${at}: rulesSourceFingerprint ${tr.rulesSourceFingerprint} is not the target rev's (${sfp.rules_fp})`);
+    }
   }
   return errors;
 }
@@ -566,6 +679,26 @@ export function check(root) {
       }
     }
   }
+  // L0-WP21m: a release candidate stages the pinned bytes on every platform (fresh source builds do
+  // not reproduce the pins) and proves each staged file is its pin before bundling.
+  if (wf) {
+    for (const T of RELEASE_TARGETS) {
+      if (!wf.includes(`component-pins.mjs verify-staged-digests src-tauri/binaries ${T}`)) {
+        err(`release.yml does not run \`component-pins.mjs verify-staged-digests src-tauri/binaries ${T}\` on the staged sidecars`);
+      }
+    }
+    for (const e of stagePinnedErrors(wf, "release.yml")) err(e);
+    const jobsWithDryRun = wf.split(DRY_RUN_ENV).length - 1;
+    const jobsWithStagePinned = wf.split(STAGE_PINNED_ENV).length - 1;
+    if (jobsWithStagePinned !== jobsWithDryRun) err(`release.yml: every job that sets DRY_RUN must set STAGE_PINNED (${STAGE_PINNED_ENV}); ${jobsWithDryRun} set DRY_RUN, ${jobsWithStagePinned} STAGE_PINNED`);
+  }
+  const wfWin = readIf(path.join(root, ".github", "workflows", "release-windows.yml"));
+  if (wfWin) {
+    for (const e of stagePinnedErrors(wfWin, "release-windows.yml")) err(e);
+    if (!/component-pins\.mjs verify-staged-digests src-tauri\/binaries ("\$TRIPLE"|x86_64-pc-windows-msvc)/.test(wfWin)) {
+      err("release-windows.yml does not run `component-pins.mjs verify-staged-digests src-tauri/binaries \"$TRIPLE\"` on the staged sidecars");
+    }
+  }
   if (wf) for (const e of dryRunGuardErrors(wf)) err(e);
   if (wf) for (const e of releaseUploadErrors(wf)) err(e);
 
@@ -646,7 +779,7 @@ function main(argv) {
       return;
     }
     if (cmd === "node-consensus-paths") {
-      process.stdout.write(NODE_CONSENSUS_PATHS.join("\n") + "\n");
+      process.stdout.write(nodeConsensusPaths().join("\n") + "\n");
       return;
     }
     if (cmd === "rev") {
@@ -689,6 +822,17 @@ function main(argv) {
       if (errors.length) die(errors.join("\n"));
       return;
     }
+    if (cmd === "verify-staged-digests") {
+      const allowUnpinned = rest.includes("--allow-unpinned");
+      const [dir, target] = rest.filter((x) => x !== "--allow-unpinned");
+      if (!dir || !target) die("usage: verify-staged-digests <dir> <target> [--allow-unpinned]");
+      const r = stagedDigestErrors(m, pinsFor(root), dir, target, { allowUnpinned });
+      for (const id of r.ok) process.stdout.write(`pinned bytes: ${id} ${target}\n`);
+      for (const id of r.unpinned) process.stdout.write(`UNPINNED (built from source, not a pin): ${id} ${target}\n`);
+      if (r.errors.length) die(r.errors.join("\n"));
+      process.stdout.write(`component digests: ${r.ok.length} staged sidecar(s) are their pinned bytes\n`);
+      return;
+    }
     if (cmd === "verify-staged") {
       const [dir, target] = rest;
       if (!dir || !target) die("usage: verify-staged <dir> <target>");
@@ -697,7 +841,7 @@ function main(argv) {
       process.stdout.write("component requires: staged sidecars OK\n");
       return;
     }
-    die("usage: component-pins.mjs field|artifact|rev|node-consensus-paths|digest|pending|check|requires|verify-bytes|verify-staged ...");
+    die("usage: component-pins.mjs field|artifact|rev|node-consensus-paths|digest|pending|check|requires|verify-bytes|verify-staged|verify-staged-digests ...");
   } catch (e) {
     die(e.message);
   }
