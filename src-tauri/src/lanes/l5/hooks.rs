@@ -11,7 +11,7 @@
 //! - `on_exit` after the existing sidecar teardown, on `ExitRequested` and again on `Exit`, so
 //!   it must be safe to run twice.
 //!
-//! Each is a registration point and does nothing until L5 adds work here (Rule 1).
+//! Each is a registration point; L5's work in them is commented where it is added.
 
 use tauri::{App, AppHandle, Builder, Runtime};
 
@@ -21,9 +21,19 @@ pub(crate) fn plugins<R: Runtime>(builder: Builder<R>) -> Builder<R> {
 }
 
 /// L5's start-up step. An error aborts start-up; `lanes::setup_all` names this lane in it.
-pub(crate) fn setup<R: Runtime>(_app: &App<R>) -> Result<(), Box<dyn std::error::Error>> {
+pub(crate) fn setup<R: Runtime>(app: &App<R>) -> Result<(), Box<dyn std::error::Error>> {
+    use tauri::Manager;
+    // L5-WP12: the system-voice speaker (read aloud).
+    app.manage(super::voice_tts::TtsState::default());
     Ok(())
 }
 
 /// L5's quit step. Runs after the sidecars are stopped, possibly twice per quit.
-pub(crate) fn on_exit<R: Runtime>(_app: &AppHandle<R>) {}
+pub(crate) fn on_exit<R: Runtime>(app: &AppHandle<R>) {
+    use tauri::Manager;
+    // L5-WP12: nothing keeps reading aloud after the app quits (safe to run twice).
+    if let Some(st) = app.try_state::<super::voice_tts::TtsState>() {
+        let stop = super::voice_tts::stop_invocation(&super::voice_tts::this_backend());
+        let _ = st.speaker.stop(stop.as_ref());
+    }
+}
