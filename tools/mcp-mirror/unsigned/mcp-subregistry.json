@@ -1,8 +1,8 @@
 {
   "schema": 1,
-  "sequence": 1,
-  "issued_at": 1796020797,
-  "expires_at": 1797230397,
+  "sequence": 2,
+  "issued_at": 1796625528,
+  "expires_at": 1797835128,
   "servers": [
     {
       "name": "app.linear/linear",
@@ -126,8 +126,8 @@
     {
       "name": "com.notion/mcp",
       "title": "Notion",
-      "description": "Official Notion MCP server",
-      "version": "1.0.1",
+      "description": "Notion's official MCP server: search, read, and update your Notion workspace from AI tools.",
+      "version": "1.2.0",
       "remotes": [
         {
           "type": "streamable-http",

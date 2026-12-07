@@ -1,10 +1,2 @@
-sequence none -> 1
-+ app.linear/linear
-+ co.huggingface/hf-mcp-server
-+ com.atlassian/atlassian-mcp-server
-+ com.cloudflare.mcp/mcp
-+ com.neon/mcp
-+ com.notion/mcp
-+ com.stripe/mcp
-+ com.supabase/mcp
-+ com.vercel/vercel-mcp
+sequence 1 -> 2
+~ com.notion/mcp
