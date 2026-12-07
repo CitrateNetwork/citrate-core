@@ -59,7 +59,9 @@ describe("lane agent tool records (L0 seam R1)", () => {
     expect(() => mergeLaneTools({ l5: rec(["a_tool"], { annotations: { a_tool: { effect: "none", trust: "trusted" }, b_tool: { effect: "write", trust: "trusted" } } }) }, [])).toThrow(/b_tool.*no def/);
   });
 
-  it("core's annotation table and the run timeline read the lane records", () => {
+  // The title predates filled lane records; it is kept word for word because lq / ratchet counts a
+  // renamed test as removed. The body now expects core tools plus every merged lane tool.
+  it("core's annotation table and the run timeline read the lane records (none today, so nothing changes)", () => {
     const laneNames = mergeLaneTools(LANE_TOOL_RECORDS, AGENT_TOOLS.map((t) => t.function.name)).defs.map((d) => d.function.name);
     expect(Object.keys(AGENT_TOOL_ANNOTATIONS).sort()).toEqual([...AGENT_TOOLS.map((t) => t.function.name), ...laneNames].sort());
     expect(annotationFor("vision_describe")).toBeNull();

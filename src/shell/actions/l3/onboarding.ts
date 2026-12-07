@@ -16,7 +16,7 @@ import { bridge } from "../../../bridge";
 import type { GrantStatus } from "../../../bridge/domains";
 import { BRIDGE_MODE } from "../../../bridge/mode";
 import { isGrantDelayed } from "../../../onboarding/grantDelay";
-import { describeBond, isGrantOnChain } from "../../grantReads";
+import { describeBond, grantedSalt, isGrantOnChain } from "../../grantReads";
 import { freshState, greeting, STORAGE_KEY } from "../../state";
 import type { Store } from "../../store";
 import { storeInternals } from "../../storeInternals";
@@ -147,7 +147,7 @@ export function onS3Pay(store: Store): void {
   // membership grant. The money + grant happen ENTIRELY server-side
   // (core-membership → treasury-signer droplet); this app only opens the URL and
   // watches the chain. S3 advances ONLY when the REAL on-chain grant lands (SBT +
-  // >=32k stake) — NOT the KYC entitlement (which a verified member holds before
+  // stake at the read requirement) — NOT the KYC entitlement (which a verified member holds before
   // paying), and NEVER a faked settle (Rule 1). See pollMembership for why.
   if (BRIDGE_MODE === "tauri") {
     // ORDERING GUARD (Rule 1; see wallet_link.rs). The grant funds + mints to the
@@ -227,7 +227,7 @@ export function endS3Check(store: Store): void {
 /**
  * CORE-D3.C — poll while S3 is "paying" (Tauri only), advancing to "settled"
  * ONLY once the REAL on-chain membership grant lands: `MembershipStakeVault`
- * attributes >= 32,000 SALT to the member AND the member holds the SBT
+ * attributes at least its own READ VALIDATOR_STAKE_REQUIREMENT() to the member AND the member holds the SBT
  * (`isGrantOnChain` + `hasSbt`, read permissionlessly from chain 40204).
  *
  * WHY the on-chain grant and NOT the entitlement claim: a KYC-verified principal
@@ -438,7 +438,7 @@ export function pollGrantSim(store: Store, attempt = 0): void {
           // chain read; the card renders it, never a hardcoded 32,000).
           store.setState({
             s5: "settled",
-            s5n: 32000,
+            s5n: grantedSalt(grant),
             s5StakeWei: grant.attributedStakeWei,
             // M-2.2/M-2.3: the lock + KYC state, straight from the bond.
             s5BondStatus: describeBond(grant),
@@ -459,7 +459,7 @@ export function pollGrantSim(store: Store, attempt = 0): void {
 
 /**
  * BC-1.3 — poll the REAL on-chain grant while S5 is "settling", advancing to
- * "settled" ONLY when the 32,000-SALT grant is genuinely on-chain AND the SBT is
+ * "settled" ONLY when the grant (at the read requirement) is genuinely on-chain AND the SBT is
  * minted AND the /userinfo entitlement is paid+active (Rule 1 — no fabricated
  * settlement). `hasGrant`/`hasSbt` are set ONLY from the real read; a member whose
  * grant has not landed simply stays in the honest "still settling" state (S5 is
@@ -497,7 +497,7 @@ export function pollGrant(store: Store, attempt = 0): void {
           // (F1 — no hardcoded 32,000).
           store.setState({
             s5: "settled",
-            s5n: 32000,
+            s5n: grantedSalt(grant),
             s5StakeWei: grant.attributedStakeWei,
             // M-2.2/M-2.3: the lock + KYC state, straight from the bond.
             s5BondStatus: describeBond(grant),
