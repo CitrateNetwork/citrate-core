@@ -22,6 +22,16 @@ impl PolicySource for Level {
             caps: SpendCaps::default(),
         }
     }
+
+    fn consume_envelope(
+        &self,
+        _: &ActionRequest,
+        _: &str,
+        _: &SpendCaps,
+        _: u64,
+    ) -> Result<u32, String> {
+        Err("no envelope store".into())
+    }
 }
 
 #[derive(Clone, Default)]

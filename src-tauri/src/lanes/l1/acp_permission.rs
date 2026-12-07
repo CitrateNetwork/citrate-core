@@ -403,6 +403,18 @@ impl crate::lanes::l2::hic::engine::PolicySource for WithWorktree {
             .and_then(|w| std::fs::canonicalize(w).ok());
         p
     }
+
+    /// The level store's envelope use (L2-WP05), unchanged: the worktree is only added to the
+    /// policy, never to an envelope.
+    fn consume_envelope(
+        &self,
+        req: &crate::lanes::l2::hic::action::ActionRequest,
+        envelope_id: &str,
+        caps: &crate::lanes::l2::hic::envelope::SpendCaps,
+        now_ms: u64,
+    ) -> Result<u32, String> {
+        self.0.consume_envelope(req, envelope_id, caps, now_ms)
+    }
 }
 
 /// The app's HIC outbox as the engine's recorder.
