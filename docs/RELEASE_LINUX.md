@@ -392,9 +392,11 @@ pin moves (a new node rev), this is how the first aarch64 build of that rev is m
 it, then upload it. If a component's aarch64 pin is owed, list it under `pending`; the check then
 does not demand it of release.yml, and the Linux bundle build fails closed until it is pinned.
 
-**Dry run of the pinned bytes** (`dry_run: true`, `dry_run_stage: pinned`, 2026-11-24): the aarch64 job
-stages the pinned runtime-deps sidecars, checked against `src-tauri/runtime-deps.sha256`, exactly as a
-release run does, and bundles them unsigned (the macOS job ignores the option). A rebuilt sidecar
+**Dry run of the pinned bytes** (`dry_run: true`, `dry_run_stage: pinned`, 2026-11-24; the default and
+on the macOS job too since L0-WP21m, 2026-11-30): the aarch64 job stages the pinned runtime-deps
+sidecars, checked against `src-tauri/runtime-deps.sha256`, exactly as a release run does, proves each
+staged file is its pin (`component-pins.mjs verify-staged-digests`, fails closed), and bundles them
+unsigned. `dry_run_stage: build` rebuilds them from source instead (a reproducibility probe). A rebuilt sidecar
 that does not reproduce its pin, and the node, which never does, would otherwise put other bytes in
 the packages. This is how the 0.5.9 aarch64 packages are made: the release has no GitHub release and
 no tag, so the release Mac signs their update files with the updater key, as it does for Linux x86_64

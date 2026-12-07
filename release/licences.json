@@ -20,9 +20,9 @@
     "note": "The app is source-available under BUSL-1.1. Copyleft tools are separate programs it runs as subprocesses or downloads on request; none is linked into the app.",
     "third_party_notices": {
       "file": "src-tauri/licenses/THIRD-PARTY-NOTICES.txt",
-      "source": "citrate-core@51f153b921799772245587bbd3344b557de1285a",
-      "packages": 565,
-      "lock": "sha256:820fcf3c1d50b21663ca04d6102d28e2b7dfcc8459291d59c5ddabce7a0831ae"
+      "source": "citrate-core@c90deafa2ad60d9fc0755b4fd97b7134af8ffa15",
+      "packages": 591,
+      "lock": "sha256:73e96d71c03837f984c9796c8b039979066443b3e9c21b63bf4580b943251907"
     }
   },
   "components": [

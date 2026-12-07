@@ -298,3 +298,134 @@ fn a_dataset_join_writes_its_round_consent_with_the_cards_words_and_withdraw_end
     assert_eq!(w.problems, Vec::<String>::new());
     assert!(ds.round_consents(&id).unwrap()[0].withdrawn_at_ms.is_some());
 }
+
+// SEC6-04 (lead decision 2026-11-30): Stop turns OFF recording the join turned on, from a flag
+// persisted next to the switch, so a restart between join and Stop does not lose it.
+
+const ROUND2: &str = "0x00000000000000000000000000000000000000000000000000000000000000b2";
+
+fn catalogue_two() -> TogetherRounds {
+    let mut c = catalogue();
+    if let TogetherRounds::Listed { rounds, .. } = &mut c {
+        let mut e = rounds[0].clone();
+        e.round_id = ROUND2.into();
+        e.ordinal = 2;
+        rounds.push(e);
+    }
+    c
+}
+
+fn plan_in(cat: &TogetherRounds, round: &str) -> TogetherPlan {
+    let choice = TogetherChoice {
+        round_id: round.into(),
+        data: DataChoice::Conversations { max: 5 },
+        share: ShareLevel::Light,
+    };
+    build_plan(cat, &choice, NOW_S).expect("plan")
+}
+
+#[test]
+fn withdraw_turns_recording_off_when_the_join_turned_it_on() {
+    let env = Env::new("sec604-off");
+    let k = MemKeyring::default();
+    let ds = DatasetStore::new(env.root.join("fl-datasets"), &k);
+    let work = WorkStore::new(env.root.join("fl-work"), &k);
+    let p = plan(DataChoice::Conversations { max: 5 }, ShareLevel::Light);
+    {
+        let mut r = AppRecords::new(&env.fl, env.hermes(), &ds, &work, env.mount(), 7);
+        apply(&p, &p.consent_hash, &fresh(&p), &mut r, false, NOW_S).unwrap();
+    }
+    assert!(traj_on(&env.hermes()));
+    assert!(env.hermes().join(RECORDING_FLAG_FILE).exists(), "flag persisted");
+    // A new records instance (as after a restart) still knows the join turned it on.
+    let mut r = AppRecords::new(&env.fl, env.hermes(), &ds, &work, env.mount(), 9);
+    let w = withdraw(ROUND, &mut r);
+    assert_eq!(w.problems, Vec::<String>::new());
+    assert!(!traj_on(&env.hermes()), "Stop turns recording back off");
+    assert_eq!(
+        fl_trajectories::load(&env.hermes()).unwrap().changed_at_ms,
+        Some(9)
+    );
+    assert!(!env.hermes().join(RECORDING_FLAG_FILE).exists());
+}
+
+#[test]
+fn withdraw_keeps_recording_on_when_the_member_had_it_on() {
+    let env = Env::new("sec604-had");
+    let k = MemKeyring::default();
+    let ds = DatasetStore::new(env.root.join("fl-datasets"), &k);
+    let work = WorkStore::new(env.root.join("fl-work"), &k);
+    let mine = TrajectorySettings {
+        enabled: true,
+        changed_at_ms: Some(3),
+    };
+    fl_trajectories::save(&env.hermes(), &mine).unwrap();
+    let p = plan(DataChoice::Conversations { max: 5 }, ShareLevel::Light);
+    let mut r = AppRecords::new(&env.fl, env.hermes(), &ds, &work, env.mount(), 7);
+    apply(&p, &p.consent_hash, &fresh(&p), &mut r, false, NOW_S).unwrap();
+    assert!(!env.hermes().join(RECORDING_FLAG_FILE).exists());
+    let w = withdraw(ROUND, &mut r);
+    assert_eq!(w.problems, Vec::<String>::new());
+    assert_eq!(fl_trajectories::load(&env.hermes()).unwrap(), mine);
+}
+
+#[test]
+fn withdraw_keeps_recording_on_when_the_member_switched_it_since_the_join() {
+    let env = Env::new("sec604-since");
+    let k = MemKeyring::default();
+    let ds = DatasetStore::new(env.root.join("fl-datasets"), &k);
+    let work = WorkStore::new(env.root.join("fl-work"), &k);
+    let p = plan(DataChoice::Conversations { max: 5 }, ShareLevel::Light);
+    let mut r = AppRecords::new(&env.fl, env.hermes(), &ds, &work, env.mount(), 7);
+    apply(&p, &p.consent_hash, &fresh(&p), &mut r, false, NOW_S).unwrap();
+    // The member turns it off and on again in Settings: now it is their choice.
+    let theirs = TrajectorySettings {
+        enabled: true,
+        changed_at_ms: Some(8),
+    };
+    fl_trajectories::save(&env.hermes(), &theirs).unwrap();
+    let w = withdraw(ROUND, &mut r);
+    assert_eq!(w.problems, Vec::<String>::new());
+    assert_eq!(fl_trajectories::load(&env.hermes()).unwrap(), theirs);
+    assert!(!env.hermes().join(RECORDING_FLAG_FILE).exists());
+}
+
+#[test]
+fn withdraw_keeps_recording_on_while_another_joined_round_still_reads_conversations() {
+    let env = Env::new("sec604-two");
+    let k = MemKeyring::default();
+    let ds = DatasetStore::new(env.root.join("fl-datasets"), &k);
+    let work = WorkStore::new(env.root.join("fl-work"), &k);
+    let cat = catalogue_two();
+    let (p1, p2) = (plan_in(&cat, ROUND), plan_in(&cat, ROUND2));
+    let mut r = AppRecords::new(&env.fl, env.hermes(), &ds, &work, env.mount(), 7);
+    apply(&p1, &p1.consent_hash, &cat, &mut r, false, NOW_S).unwrap();
+    let mut r = AppRecords::new(&env.fl, env.hermes(), &ds, &work, env.mount(), 8);
+    apply(&p2, &p2.consent_hash, &cat, &mut r, false, NOW_S).unwrap();
+    assert!(withdraw(ROUND, &mut r).problems.is_empty());
+    assert!(traj_on(&env.hermes()), "round 2 still reads conversations");
+    assert!(withdraw(ROUND2, &mut r).problems.is_empty());
+    assert!(!traj_on(&env.hermes()), "the last Stop turns it off");
+    assert!(!env.hermes().join(RECORDING_FLAG_FILE).exists());
+}
+
+#[test]
+fn a_rolled_back_join_leaves_no_recording_flag() {
+    let env = Env::new("sec604-undo");
+    let k = MemKeyring::default();
+    let ds = DatasetStore::new(env.root.join("fl-datasets"), &k);
+    let work = WorkStore::new(env.root.join("fl-work"), &k);
+    let p = plan(DataChoice::Conversations { max: 5 }, ShareLevel::Light);
+    let mut r = AppRecords::new(&env.fl, env.hermes(), &ds, &work, env.mount(), 7);
+    assert!(apply(
+        &p,
+        &p.consent_hash,
+        &fresh(&p),
+        &mut FailRound(&mut r),
+        false,
+        NOW_S
+    )
+    .is_err());
+    assert!(!traj_on(&env.hermes()));
+    assert!(!env.hermes().join(RECORDING_FLAG_FILE).exists());
+}

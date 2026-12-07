@@ -83,7 +83,10 @@ jobs:
       - name: Install harness tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y xvfb dbus iproute2 python3
+          # gnome-keyring + dbus-x11: the keyring-dies mode needs a real session keyring to kill
+          # and restart, as the packaged-acceptance jobs have (review of #1480: without it the
+          # stand-in app never spawns citrate and the restart path is never exercised).
+          sudo apt-get install -y xvfb dbus dbus-x11 gnome-keyring iproute2 python3
       - name: Allow unprivileged user namespaces
         shell: bash
         run: |
