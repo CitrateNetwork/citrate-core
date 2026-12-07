@@ -398,3 +398,12 @@ l0-wp10u src-tauri/src/fl_rounds.rs
 l0-wp10u src-tauri/src/lanes/l5/adapter_serve.rs
 l0-wp10u src-tauri/src/lanes/l5/adapter_serve_tests.rs
 l0-wp10u src-tauri/src/lanes/l5/mod.rs
+
+# L3-WP01b L0 half (#1589, no-lane seam branch): loadState migration hook, launch re-check, any-stage auto-arm.
+pr-1589 ci/characterization.d/l3.json
+pr-1589 src/setup/firstRun/stageMigration.test.ts
+pr-1589 src/shell/actions/l3/characterization/launch.characterization.test.ts
+pr-1589 src/shell/activateValidatorStep.store.test.ts
+pr-1589 src/shell/state.ts
+pr-1589 src/shell/store.ts
+pr-1589 src/shell/upgradeV051.test.ts
