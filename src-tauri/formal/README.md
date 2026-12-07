@@ -111,6 +111,8 @@ spec's `EXPECT` lines (LQ-WP09 step 4).
 | `SidecarSupervisor` | `kit/src/supervisor.rs`, `src-tauri/src/node.rs` | L0 |
 | `SpendBudget` | `src-tauri/src/escalation.rs` | L2 |
 | `WebSigningBudget` | `kit/src/web_budget.rs`, `kit/src/siwe.rs`, `kit/src/ceremony.rs`, `src-tauri/src/web_budgets.rs`, `src-tauri/src/web_signin.rs` | L2 |
+| `WebSigningBudgetB3` | `kit/src/web_budget.rs`, `src-tauri/src/web_budgets.rs` (B-3 is a proposed design and not wired; these are the B-1/B-2 sources it extends) | L2 |
+| `WebSigningBudgetB3Serial` | `kit/src/web_budget.rs`, `src-tauri/src/web_budgets.rs` (B-3 serialization, a proposed design and not wired) | L2 |
 <!-- tla-code-paths:end -->
 
 ## C1.0b invariants and the Rust tests they mirror

@@ -3,17 +3,17 @@ import { Store } from "./store";
 import { AppState, nodeLabel } from "./state";
 import { OnChainSbtEmblem } from "../identity/SbtEmblem";
 import { agentSlice } from "./slices/agent";
-import { PLACES, ROUTABLE, locate } from "./places";
+import { NAV_PLACES, PLACES, ROUTABLE, locate } from "./places";
 import { SYNC_SOURCE, syncLine } from "./syncProgress";
 import { shortcutLabel } from "./layoutShortcuts";
 import { LogoutButton } from "./session/LogoutButton";
 
 const fmtI = (n: number) => Math.round(n).toLocaleString("en-US");
 
-// Five-place navigation (0.5.2) — Hermes, Groups, Wallet, Node, Store, then Settings. Supersedes the
-// HUP-S0.8 sectioned sidebar. No surface was removed: every old route id still opens, inside the
-// place that now holds it (src/shell/places.ts; docs/nav/FIVE_PLACE_ROUTE_MAP.md). ALF is a Groups
-// tab for members, not a sidebar item.
+// Four places (0.6.0, L3-WP09): Agent, Groups, Node, Marketplace, then the Settings gear at the
+// foot. No surface was removed: every old route id still opens, inside the place that now holds it
+// (src/shell/places.ts; docs/nav/FIVE_PLACE_ROUTE_MAP.md). ALF is a Groups tab for members, not a
+// sidebar item. The gear moves into the shell header with L3-WP11.
 
 /** Every deep-linkable route (the hash router's allowlist): canonical routes plus every old id. */
 export const ROUTES: string[] = ROUTABLE;
@@ -49,7 +49,7 @@ export function Sidebar({ store, s }: { store: Store; s: AppState }) {
   const P = store.identity();
   const collapsed = s.sidebarCollapsed;
   const toggleTip = (collapsed ? "Expand the sidebar" : "Collapse the sidebar") + " (" + shortcutLabel("sidebar") + ")";
-  // The Hermes item carries a live count of approvals awaiting the human, so a pending
+  // The Agent item carries a live count of approvals awaiting the human, so a pending
   // action is never something the owner has to go hunting for (AGENT-US-4).
   const agentPending = agentSlice.use().approvals.length;
   const here = navParent(s.route);
@@ -89,16 +89,16 @@ export function Sidebar({ store, s }: { store: Store; s: AppState }) {
         </button>
       </div>
       <nav id="app-sidebar-nav" aria-label="Places" style={{ flex: 1, minHeight: 0, overflow: "auto", display: "flex", flexDirection: "column", gap: 10 }}>
-        {[PLACES.filter((p) => p.id !== "settings"), PLACES.filter((p) => p.id === "settings")].map((group, gi) => (
+        {[NAV_PLACES, PLACES.filter((p) => p.id === "settings")].map((group, gi) => (
           <ul key={gi} style={{ listStyle: "none", padding: 0, margin: gi ? "auto 0 0" : 0, display: "flex", flexDirection: "column", gap: 2 }}>
             {group.map((place) => {
               const id = place.id;
               const [iconA, iconB] = place.icon;
               const href = place.tabs[0].route;
               const active = here === id;
-              // Group alerts surface as a dot on Groups; approvals awaiting the human badge Hermes.
+              // Group alerts surface as a dot on Groups; approvals awaiting the human badge Agent.
               const dot = id === "groups" && s.stage === "done";
-              const badge = id === "hermes" && agentPending > 0 ? agentPending : 0;
+              const badge = id === "agent" && agentPending > 0 ? agentPending : 0;
               return (
                 <li key={id}>
                   <a

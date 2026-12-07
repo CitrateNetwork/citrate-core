@@ -9,7 +9,7 @@ import { act, createElement, isValidElement, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { BUILTIN_CANONICAL_ROUTES, BUILTIN_ROUTABLE, CANONICAL_ROUTES, ROUTABLE, resolveRoute } from "../places";
 import { PlaceView, surfaceFor } from "../PlaceView";
-import { registeredRoutes } from "./registry";
+import { LANES, registeredRoutes, registeredRoutesOf } from "./registry";
 import { store } from "../store";
 import { freshState } from "../state";
 import { SEAMS_BASE, checkSnapshot } from "../../../scripts/seams-snapshot.mjs";
@@ -19,18 +19,18 @@ vi.mock("./l6", async () => {
   const { createElement: h, useEffect, useRef, useState } = await import("react");
   registerSurfaces([
     // The lane Gherkin: L6 registers marketplace/mcp.
-    { route: "marketplace/mcp", lane: "L6", tab: { place: "store", label: "MCP", order: 30 }, render: () => h("div", { "data-lane-surface": "marketplace/mcp" }) },
+    { route: "marketplace/mcp", lane: "L6", tab: { place: "marketplace", label: "MCP", order: 30 }, render: () => h("div", { "data-lane-surface": "marketplace/mcp" }) },
     // Renders that call hooks directly, with different hook counts.
     {
-      route: "store/wp08-hook-a",
+      route: "marketplace/wp08-hook-a",
       lane: "L6",
       render: () => {
         const [n] = useState(1);
-        return h("div", { "data-lane-surface": "store/wp08-hook-a" }, String(n));
+        return h("div", { "data-lane-surface": "marketplace/wp08-hook-a" }, String(n));
       },
     },
     {
-      route: "store/wp08-hook-b",
+      route: "marketplace/wp08-hook-b",
       lane: "L6",
       render: () => {
         const [label] = useState("b");
@@ -38,7 +38,7 @@ vi.mock("./l6", async () => {
         useEffect(() => {
           seen.current += 1;
         }, []);
-        return h("div", { "data-lane-surface": "store/wp08-hook-b" }, label);
+        return h("div", { "data-lane-surface": "marketplace/wp08-hook-b" }, label);
       },
     },
   ]);
@@ -70,7 +70,15 @@ afterEach(() => {
 
 describe("L0-WP08 lane bootstrap", () => {
   it("a_lane_route_loaded_by_the_bootstrap_leaves_the_seam_routes_fixtures_green", () => {
-    expect(registeredRoutes()).toEqual(["marketplace/mcp", "store/wp08-hook-a", "store/wp08-hook-b"]);
+    // Per lane (L0-WP08b): the replaced l6.tsx registers exactly these, and L0 pins only its own
+    // routes and the rules of the union. Every other lane pins its routes in its own test, so a
+    // lane's first route never fails this L0 suite.
+    expect(registeredRoutesOf("L6")).toEqual(["marketplace/mcp", "marketplace/wp08-hook-a", "marketplace/wp08-hook-b"]);
+    expect(registeredRoutesOf("L0")).toEqual([]);
+    // The union: every registered route once, grouped by lane in index.ts's lane order.
+    const union = registeredRoutes();
+    expect(new Set(union).size).toBe(union.length);
+    expect(union).toEqual(LANES.flatMap((lane) => registeredRoutesOf(lane)));
     expect(ROUTABLE).toContain("marketplace/mcp");
     expect(resolveRoute("#/marketplace/mcp")).toEqual({ route: "marketplace/mcp" });
     // The live tables are the built-in ones plus the registered routes, and nothing else.
@@ -102,11 +110,11 @@ describe("L0-WP08 lane bootstrap", () => {
       const base = { ...freshState("p1"), stage: "done" as const };
       const path: [string, string][] = [
         ["marketplace/mcp", '[data-lane-surface="marketplace/mcp"]'],
-        ["store/wp08-hook-a", '[data-lane-surface="store/wp08-hook-a"]'],
-        ["store/apps", '[data-surface="store/apps"]'],
-        ["store/wp08-hook-b", '[data-lane-surface="store/wp08-hook-b"]'],
-        ["store/wp08-hook-a", '[data-lane-surface="store/wp08-hook-a"]'],
-        ["store/wp08-hook-b", '[data-lane-surface="store/wp08-hook-b"]'],
+        ["marketplace/wp08-hook-a", '[data-lane-surface="marketplace/wp08-hook-a"]'],
+        ["marketplace/apps", '[data-surface="marketplace/apps"]'],
+        ["marketplace/wp08-hook-b", '[data-lane-surface="marketplace/wp08-hook-b"]'],
+        ["marketplace/wp08-hook-a", '[data-lane-surface="marketplace/wp08-hook-a"]'],
+        ["marketplace/wp08-hook-b", '[data-lane-surface="marketplace/wp08-hook-b"]'],
         ["marketplace/mcp", '[data-lane-surface="marketplace/mcp"]'],
       ];
       for (const [route, sel] of path) {

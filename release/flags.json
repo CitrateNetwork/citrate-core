@@ -44,6 +44,20 @@
       "where": "release/flags.json",
       "default": false,
       "signoff": "required"
+    },
+    {
+      "id": "MODELS_LOCAL_VISION",
+      "lane": "L5",
+      "where": "release/flags.json",
+      "default": false,
+      "signoff": "none"
+    },
+    {
+      "id": "NET_CONNECT_CHOICE",
+      "lane": "L7",
+      "where": "release/flags.json",
+      "default": true,
+      "signoff": "none"
     }
   ]
 }

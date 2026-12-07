@@ -35,12 +35,11 @@
       "runner": "cargo",
       "package": "citrate-core",
       "filter": "lq_l5_catalog::",
-      "files": ["src-tauri/src/lanes/l5/characterization/catalog_today_tests.rs"],
+      "files": ["src-tauri/src/lanes/l5/characterization/catalog_commit_tests.rs"],
       "includedBy": "src-tauri/src/model_catalog_tests.rs",
       "covers": ["src-tauri/src/model_catalog.rs"],
-      "pins": "the Models screen catalog resolves Hugging Face search and download-by-id at main, not a commit (E3), and lists every .gguf with an LFS oid as a model, including the mmproj projector and the draft model (E4)",
-      "tests": ["catalog_resolves_at_main_today", "catalog_lists_mmproj_as_a_model_today"],
-      "supersededBy": ["L5-WP03"]
+      "pins": "L5-WP03 (stricter than the L5-WP01 pins it replaced, ADR docs/adr/ADR-2026-11-28-l5-catalog-superseded.md): the Models screen catalog reads a Hugging Face repo's commit sha first and resolves search and download-by-id at that commit, never main (E3), and offers only weights as models, with the mmproj projector and the mtp draft models attached as companions (E4); fixture = the real ggml-org/gemma-4-E4B-it-GGUF facts and tree at 8903cb40",
+      "tests": ["catalog_resolves_at_the_commit_sha", "search_offers_only_weights_and_attaches_companions"]
     },
     {
       "id": "L5-MEDIA",
@@ -51,7 +50,7 @@
       "files": ["src-tauri/src/lanes/l5/characterization/media_routes_tests.rs"],
       "includedBy": "src-tauri/src/media_tests.rs",
       "covers": ["src-tauri/src/media.rs"],
-      "pins": "the tier rows (T0 and unknown: nothing local; T1: local image; T2: local image and video) with video unavailable on every tier, and the remote image route reading the legacy ai.rs provider (Settings > AI providers), not the D-11 BYOK keys (E18)",
+      "pins": "the tier rows (T0 and unknown: nothing local; T1: local image; T2: local image and video) with video unavailable on every tier, and the remote image route reading the legacy ai.rs provider (Settings > AI providers) unchanged; since L5-WP10 a byok:<vendor> route reaches the D-11 keys only through the model proxy (key presence + post_fixed) for a vendor whose pinned endpoint allows /images/generations, never reading a key (E18)",
       "tests": ["tier_caps_rows", "remote_route_is_legacy_ai_provider"],
       "supersededBy": ["L5-WP10"]
     },

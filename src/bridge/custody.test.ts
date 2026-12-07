@@ -15,6 +15,7 @@ const invokeMock = vi.fn(async (cmd: string, args?: Record<string, unknown>) => 
     case "custody_init":
     case "custody_unlock":
     case "custody_lock":
+    case "node_follow":
       return null;
     case "custody_list":
       return [{ name: "oidc-refresh", bytes: 64 }];
@@ -56,6 +57,15 @@ describe("custody bridge — tauri adapter invokes the real A2 commands", () => 
     expect(invokeMock).toHaveBeenCalledWith("custody_lock", undefined);
   });
 
+  // V60 SVC-1 review M2: locking the wallet also takes the node (in the app or the background
+  // service) out of block production, after the vault is locked.
+  it("lock then tells the node to follow", async () => {
+    const b = createTauriBridge();
+    invoked.length = 0;
+    await b.custody.lock();
+    expect(invoked.map((i) => i.cmd)).toEqual(["custody_lock", "node_follow"]);
+  });
+
   it("listSlots returns metadata only — never secret bytes", async () => {
     const b = createTauriBridge();
     const slots = await b.custody.listSlots();
@@ -84,6 +94,7 @@ describe("custody bridge — tauri adapter invokes the real A2 commands", () => 
       "custody_init",
       "custody_unlock",
       "custody_lock",
+      "node_follow",
       "custody_list",
     ]);
     for (const n of names) expect(allowed.has(n)).toBe(true);

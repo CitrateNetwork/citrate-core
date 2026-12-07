@@ -1,20 +1,24 @@
-// Five-place navigation (0.5.2). The app has five places — Hermes, Groups, Wallet, Node, Store —
-// plus Settings for account-level things. Each place has tabs; a tab may have sub-tabs. Every leaf
-// is a canonical route ("hermes/work", "node/storage/files", …) that the hash router accepts.
+// Four places (0.6.0, L3-WP09): Agent, Groups, Node, Marketplace, plus Settings behind the gear.
+// Each place has tabs; a tab may have sub-tabs. Every leaf is a canonical route ("agent/work",
+// "node/storage/files", …) that the hash router accepts. Tabs marked highControlOnly show only in
+// high-control mode (src/shell/highControl.ts); their routes still open from a direct link.
 //
 // Compatibility rule: nothing is deleted. Every route id the app used before (dashboard, agent,
-// files, train, …) and every Settings section that moved keeps working as a deep link and opens
-// its new home. `resolveRoute` is the single place that rule lives; `store.go` and the hash
-// handler both go through it. The full table is docs/nav/FIVE_PLACE_ROUTE_MAP.md.
+// files, train, every 0.5.x "hermes/…", "store/…" and "groups/rounds…" leaf, …) and every
+// Settings section that moved keeps working as a deep link and opens its new home. `resolveRoute`
+// is the single place that rule lives; `store.go` and the hash handler both go through it. The
+// full table is docs/nav/FIVE_PLACE_ROUTE_MAP.md (renamed FOUR_PLACE_ROUTE_MAP.md in L3-WP09b).
 //
 // This module is pure (no store, no bridge, no React) so the router, the sidebar and the tests
 // all read the same table.
 
-export type PlaceId = "hermes" | "groups" | "wallet" | "node" | "store" | "settings";
+export type PlaceId = "agent" | "groups" | "node" | "marketplace" | "settings";
 
 export interface SubTab {
   label: string;
   route: string;
+  /** Shown only in high-control mode; the route still opens from a direct link. */
+  highControlOnly?: boolean;
 }
 
 export interface PlaceTab {
@@ -24,6 +28,8 @@ export interface PlaceTab {
   sub?: SubTab[];
   /** Shown only to ALF members (the claim gates it, as the old ALF nav item was). */
   alfOnly?: boolean;
+  /** Shown only in high-control mode; the route still opens from a direct link. */
+  highControlOnly?: boolean;
 }
 
 export interface Place {
@@ -34,9 +40,9 @@ export interface Place {
   tabs: PlaceTab[];
 }
 
-/** Settings sections that live in Hermes › Controls: the Controls panel (`hermes`) and the Details sections. */
+/** Settings sections that live in Settings › Agent (the old Hermes › Controls): the Controls panel (`hermes`) and the Details sections. */
 export const CONTROLS_SETTINGS = ["hermes", "models", "ai", "escalation", "mcp", "web", "terminal", "budgets", "personas"] as const;
-/** Hermes › Controls › 2 · Details: the Settings sections for Hermes, in the design's order (slice 1).
+/** Settings › Agent › 2 · Details: the Settings sections for the agent, in the design's order (slice 1).
  *  Terminal & folders and Personas & voice came out of Settings › App. */
 export const CONTROLS_DETAIL_SETTINGS = ["models", "ai", "escalation", "mcp", "web", "terminal", "budgets", "personas"] as const;
 /** The Settings section that moved to Node › Advanced. */
@@ -44,26 +50,27 @@ export const NODE_SETTINGS = ["node"] as const;
 /** Account-level Settings sections, the only ones Settings keeps. */
 export const ACCOUNT_SETTINGS = ["account", "connections", "api", "keys", "billing", "privacy", "app"] as const;
 
+const ROUND_SUBS: SubTab[] = [
+  { label: "Matches", route: "groups/train" },
+  { label: "Live round", route: "groups/train/live", highControlOnly: true },
+  { label: "Open a round", route: "groups/train/open", highControlOnly: true },
+  { label: "Datasets", route: "groups/train/datasets", highControlOnly: true },
+  { label: "Adapters", route: "groups/train/adapters", highControlOnly: true },
+  { label: "Payouts", route: "groups/train/payouts", highControlOnly: true },
+];
+
 export const PLACES: Place[] = [
   {
-    id: "hermes",
-    label: "Hermes",
+    id: "agent",
+    // F-8: the place is "Agent"; the agent's own name comes from L1.
+    label: "Agent",
     icon: ["M3 11 L12 3 L21 11 V20 H14 V14 H10 V20 H3 Z", "M0 0"],
     tabs: [
-      { label: "Chat", route: "hermes/chat" },
-      { label: "Journal", route: "hermes/journal" },
-      { label: "Work", route: "hermes/work" },
-      { label: "Learn", route: "hermes/learn" },
-      {
-        label: "Controls",
-        route: "hermes/controls",
-        // Three depths (design slice 1): the switches, the details behind them, and the records.
-        sub: [
-          { label: "1 · Switches", route: "hermes/controls" },
-          { label: "2 · Details", route: "hermes/controls/details" },
-          { label: "3 · Records", route: "hermes/controls/records" },
-        ],
-      },
+      { label: "Chat", route: "agent/chat" },
+      { label: "Work", route: "agent/work" },
+      { label: "Setup", route: "agent/setup" },
+      { label: "Journal", route: "agent/journal", highControlOnly: true },
+      { label: "Learn", route: "agent/learn", highControlOnly: true },
     ],
   },
   {
@@ -74,34 +81,17 @@ export const PLACES: Place[] = [
       {
         label: "Chat",
         route: "groups/chat",
+        // Alerts moves to the inbox with L3-WP15; until then it stays here.
         sub: [
           { label: "Groups", route: "groups/chat" },
           { label: "Alerts", route: "groups/chat/alerts" },
         ],
       },
-      {
-        label: "Rounds",
-        route: "groups/rounds",
-        // FL design (0.5.4): the hub's sub-tabs. Matches is the tab's own route.
-        sub: [
-          { label: "Matches", route: "groups/rounds" },
-          { label: "Live round", route: "groups/rounds/live" },
-          { label: "Open a round", route: "groups/rounds/open" },
-          { label: "Datasets", route: "groups/rounds/datasets" },
-          { label: "Adapters", route: "groups/rounds/adapters" },
-          { label: "Payouts", route: "groups/rounds/payouts" },
-        ],
-      },
       { label: "Members", route: "groups/members" },
-      { label: "Cluster", route: "groups/cluster" },
+      // FL design (0.5.4) hub; the round detail sub-tabs are high-control only (0.6.0).
+      { label: "Train together", route: "groups/train", sub: ROUND_SUBS },
       { label: "ALF", route: "groups/alf", alfOnly: true },
     ],
-  },
-  {
-    id: "wallet",
-    label: "Wallet",
-    icon: ["M3 7 V17 A2 2 0 0 0 5 19 H19 A2 2 0 0 0 21 17 V9 A2 2 0 0 0 19 7 Z M3 7 A2 2 0 0 1 5 5 H16", "M15.5 13 H17.5"],
-    tabs: [{ label: "Wallet", route: "wallet" }],
   },
   {
     id: "node",
@@ -109,7 +99,8 @@ export const PLACES: Place[] = [
     icon: ["M4 5 H20 V11 H4 Z M4 13 H20 V19 H4 Z", "M7 8 H7.01 M7 16 H7.01"],
     tabs: [
       { label: "Status", route: "node/status" },
-      { label: "Services", route: "node/services" },
+      // The cluster view moved here from Groups; L7 fills in machines.
+      { label: "Machines", route: "node/machines" },
       {
         label: "Storage",
         route: "node/storage/files",
@@ -120,31 +111,48 @@ export const PLACES: Place[] = [
           { label: "Backup", route: "node/storage/backup" },
         ],
       },
-      { label: "Rewards", route: "node/rewards" },
-      { label: "Advanced", route: "node/advanced" },
+      { label: "Wallet", route: "node/wallet" },
+      { label: "Services", route: "node/services", highControlOnly: true },
+      { label: "Rewards", route: "node/rewards", highControlOnly: true },
+      { label: "Advanced", route: "node/advanced", highControlOnly: true },
     ],
   },
   {
-    id: "store",
-    label: "Store",
+    id: "marketplace",
+    label: "Marketplace",
     icon: ["M21 8 L12 3 L3 8 V16 L12 21 L21 16 Z", "M3 8 L12 13 L21 8 M12 13 V21"],
+    // MCP servers and Agents are L6 / L1 routes, registered through src/shell/routes (lane table 3.2).
     tabs: [
-      { label: "Apps", route: "store/apps" },
-      { label: "Models", route: "store/models" },
+      { label: "Models", route: "marketplace/models" },
+      { label: "Apps", route: "marketplace/apps" },
     ],
   },
   {
     id: "settings",
     label: "Settings",
-    icon: ["M4 7 H20 M4 12 H20 M4 17 H20", "M9 5 V9 M15 10 V14 M8 15 V19"],
+    // A gear: Settings is not a place in the nav list.
+    icon: ["M12 15 A3 3 0 1 0 12 9 A3 3 0 0 0 12 15 Z", "M12 2 V5 M12 19 V22 M2 12 H5 M19 12 H22 M4.9 4.9 L7 7 M17 17 L19.1 19.1 M4.9 19.1 L7 17 M17 7 L19.1 4.9"],
     tabs: [
       { label: "Settings", route: "settings" },
+      {
+        label: "Agent",
+        route: "settings/agent",
+        // The old Hermes › Controls at its three depths (design slice 1), unchanged inside.
+        sub: [
+          { label: "1 · Switches", route: "settings/agent" },
+          { label: "2 · Details", route: "settings/agent/details" },
+          { label: "3 · Records", route: "settings/agent/records" },
+        ],
+      },
       { label: "Connections", route: "settings/connections" },
       // FL design board 11: terms, consent, the HIC-2 envelope and the payout address.
       { label: "Work", route: "settings/work" },
     ],
   },
 ];
+
+/** The places the nav lists, in order; Settings is the gear beside them. */
+export const NAV_PLACES: readonly Place[] = PLACES.filter((p) => p.id !== "settings");
 
 /** Routable leaves that are deliberately not in any tab strip (Rule 1: not wired enough to list). */
 export const HIDDEN_ROUTES: Record<string, PlaceId> = {
@@ -157,52 +165,72 @@ export interface Redirect {
   patch?: { sSec?: string };
 }
 
-/** Every pre-0.5.2 route id, and every Settings section as `settings/<id>`, mapped to its new home. */
+/** Every pre-0.6.0 route id, and every Settings section as `settings/<id>`, mapped to its new home. */
 export const LEGACY_ROUTES: Record<string, Redirect> = {
-  dashboard: { route: "hermes/chat" },
-  agent: { route: "hermes/work" },
-  journal: { route: "hermes/journal" },
+  dashboard: { route: "agent/chat" },
+  // The pre-0.5.2 Agent surface is Work; a bare "agent" keeps opening it.
+  agent: { route: "agent/work" },
+  journal: { route: "agent/journal" },
   groups: { route: "groups/chat" },
   comms: { route: "groups/chat/alerts" },
   people: { route: "groups/members" },
-  cluster: { route: "groups/cluster" },
-  train: { route: "groups/rounds" },
-  "groups/rounds/matches": { route: "groups/rounds" },
+  cluster: { route: "node/machines" },
+  train: { route: "groups/train" },
+  "groups/rounds/matches": { route: "groups/train" },
   community: { route: "groups/community" },
   alf: { route: "groups/alf" },
-  wallet: { route: "wallet" },
+  wallet: { route: "node/wallet" },
   node: { route: "node/status" },
   files: { route: "node/storage/files" },
   storage: { route: "node/storage/memory" },
   // K4 (#368) routed these as Files hub tabs before the five places reached main.
   pins: { route: "node/storage/pins" },
   backup: { route: "node/storage/backup" },
-  commissary: { route: "store/apps" },
-  models: { route: "store/models" },
+  commissary: { route: "marketplace/apps" },
+  models: { route: "marketplace/models" },
   settings: { route: "settings" },
   connections: { route: "settings/connections" },
   // Earlier name of Node › Rewards (UI truth contract §1: the tab is "Rewards").
   "node/earnings": { route: "node/rewards" },
-  // Settings sections that moved to Hermes › Controls. `hermes` is the Controls panel itself
+  // 0.5.2 to 0.5.9 canonical leaves (five places) that 0.6.0 renamed or moved.
+  hermes: { route: "agent/chat" },
+  "hermes/chat": { route: "agent/chat" },
+  "hermes/journal": { route: "agent/journal" },
+  "hermes/work": { route: "agent/work" },
+  "hermes/learn": { route: "agent/learn" },
+  "hermes/controls": { route: "settings/agent" },
+  "hermes/controls/details": { route: "settings/agent/details" },
+  "hermes/controls/records": { route: "settings/agent/records" },
+  "groups/rounds": { route: "groups/train" },
+  "groups/rounds/live": { route: "groups/train/live" },
+  "groups/rounds/open": { route: "groups/train/open" },
+  "groups/rounds/datasets": { route: "groups/train/datasets" },
+  "groups/rounds/adapters": { route: "groups/train/adapters" },
+  "groups/rounds/payouts": { route: "groups/train/payouts" },
+  "groups/cluster": { route: "node/machines" },
+  store: { route: "marketplace/apps" },
+  "store/apps": { route: "marketplace/apps" },
+  "store/models": { route: "marketplace/models" },
+  // Settings sections that moved to Settings › Agent. `hermes` is the Controls panel itself
   // (1 · Switches); the rest open 2 · Details on their section.
-  "settings/hermes": { route: "hermes/controls", patch: { sSec: "hermes" } },
-  "settings/models": { route: "hermes/controls/details", patch: { sSec: "models" } },
-  "settings/ai": { route: "hermes/controls/details", patch: { sSec: "ai" } },
-  "settings/escalation": { route: "hermes/controls/details", patch: { sSec: "escalation" } },
-  "settings/mcp": { route: "hermes/controls/details", patch: { sSec: "mcp" } },
-  "settings/web": { route: "hermes/controls/details", patch: { sSec: "web" } },
-  "settings/terminal": { route: "hermes/controls/details", patch: { sSec: "terminal" } },
-  "settings/budgets": { route: "hermes/controls/details", patch: { sSec: "budgets" } },
-  "settings/personas": { route: "hermes/controls/details", patch: { sSec: "personas" } },
+  "settings/hermes": { route: "settings/agent", patch: { sSec: "hermes" } },
+  "settings/models": { route: "settings/agent/details", patch: { sSec: "models" } },
+  "settings/ai": { route: "settings/agent/details", patch: { sSec: "ai" } },
+  "settings/escalation": { route: "settings/agent/details", patch: { sSec: "escalation" } },
+  "settings/mcp": { route: "settings/agent/details", patch: { sSec: "mcp" } },
+  "settings/web": { route: "settings/agent/details", patch: { sSec: "web" } },
+  "settings/terminal": { route: "settings/agent/details", patch: { sSec: "terminal" } },
+  "settings/budgets": { route: "settings/agent/details", patch: { sSec: "budgets" } },
+  "settings/personas": { route: "settings/agent/details", patch: { sSec: "personas" } },
   // The design's depth-two ids (design/SLICE1_NOTES.md) open Details on their section.
-  "hermes/controls/models": { route: "hermes/controls/details", patch: { sSec: "models" } },
-  "hermes/controls/providers": { route: "hermes/controls/details", patch: { sSec: "ai" } },
-  "hermes/controls/escalation": { route: "hermes/controls/details", patch: { sSec: "escalation" } },
-  "hermes/controls/mcp": { route: "hermes/controls/details", patch: { sSec: "mcp" } },
-  "hermes/controls/web": { route: "hermes/controls/details", patch: { sSec: "web" } },
-  "hermes/controls/terminal": { route: "hermes/controls/details", patch: { sSec: "terminal" } },
-  "hermes/controls/budgets": { route: "hermes/controls/details", patch: { sSec: "budgets" } },
-  "hermes/controls/personas": { route: "hermes/controls/details", patch: { sSec: "personas" } },
+  "hermes/controls/models": { route: "settings/agent/details", patch: { sSec: "models" } },
+  "hermes/controls/providers": { route: "settings/agent/details", patch: { sSec: "ai" } },
+  "hermes/controls/escalation": { route: "settings/agent/details", patch: { sSec: "escalation" } },
+  "hermes/controls/mcp": { route: "settings/agent/details", patch: { sSec: "mcp" } },
+  "hermes/controls/web": { route: "settings/agent/details", patch: { sSec: "web" } },
+  "hermes/controls/terminal": { route: "settings/agent/details", patch: { sSec: "terminal" } },
+  "hermes/controls/budgets": { route: "settings/agent/details", patch: { sSec: "budgets" } },
+  "hermes/controls/personas": { route: "settings/agent/details", patch: { sSec: "personas" } },
   // Node configuration moved to Node › Advanced.
   "settings/node": { route: "node/advanced", patch: { sSec: "node" } },
   // Account-level sections stay in Settings.
@@ -231,7 +259,7 @@ export const CANONICAL_ROUTES: string[] = (() => {
   return out;
 })();
 
-/** A bare place id ("hermes", "store") or a tab with sub-tabs ("node/storage") opens its first leaf. */
+/** A bare place id ("node", "marketplace") or a tab with sub-tabs ("node/storage") opens its first leaf. */
 const PREFIX_ROUTES: Record<string, string> = (() => {
   const out: Record<string, string> = {};
   for (const p of PLACES) {
@@ -270,7 +298,7 @@ export const BUILTIN_CANONICAL_ROUTES: readonly string[] = Object.freeze([...CAN
 export const BUILTIN_ROUTABLE: readonly string[] = Object.freeze([...ROUTABLE]);
 
 /** Every route a built-in sub-tab strip holds, and each of their parents below a place
- *  ("node/storage", "node/storage/files", "groups/rounds", …). */
+ *  ("node/storage", "node/storage/files", "groups/train", …). */
 const SUB_STRIP_ROUTES: ReadonlySet<string> = (() => {
   const out = new Set<string>();
   for (const p of PLACES) {
@@ -335,9 +363,9 @@ export interface Location {
   route: string;
 }
 
-/** Locate any route (canonical, old or unknown) in the five places. Unknown falls back to Hermes › Chat. */
+/** Locate any route (canonical, old or unknown) in the four places and Settings. Unknown falls back to Agent › Chat. */
 export function locate(input: string): Location {
-  const leaf = resolveRoute(input)?.route ?? "hermes/chat";
+  const leaf = resolveRoute(input)?.route ?? "agent/chat";
   for (const p of PLACES) {
     for (const t of p.tabs) {
       if (t.route === leaf) return { place: p.id, tab: t.route, sub: t.sub ? leaf : null, route: leaf };
@@ -348,12 +376,17 @@ export function locate(input: string): Location {
   }
   const hidden = HIDDEN_ROUTES[leaf];
   if (hidden) return { place: hidden, tab: null, sub: null, route: leaf };
-  return { place: "hermes", tab: "hermes/chat", sub: null, route: "hermes/chat" };
+  return { place: "agent", tab: "agent/chat", sub: null, route: "agent/chat" };
 }
 
-/** The tabs a member sees on a place (ALF only for members). */
-export function visibleTabs(place: Place, alfMember: boolean): PlaceTab[] {
-  return place.tabs.filter((t) => !t.alfOnly || alfMember);
+/** The tabs a member sees on a place: ALF only for members, high-control tabs only in high-control mode. */
+export function visibleTabs(place: Place, alfMember: boolean, highControl = false): PlaceTab[] {
+  return place.tabs.filter((t) => (!t.alfOnly || alfMember) && (!t.highControlOnly || highControl));
+}
+
+/** The sub-tabs a member sees on a tab (high-control ones only in high-control mode). */
+export function visibleSubTabs(tab: PlaceTab, highControl = false): SubTab[] {
+  return (tab.sub ?? []).filter((st) => !st.highControlOnly || highControl);
 }
 
 /** The Settings section a place shows: the requested one when it belongs there, else the first. */
@@ -365,37 +398,38 @@ export function sectionFor(allowed: readonly string[], requested: string): strin
 export type Register = "instrument" | "charter";
 export const REGISTERS: readonly Register[] = Object.freeze(["instrument", "charter"]);
 const REGISTER_BY_ROUTE: Record<string, Register> = {
-  "hermes/chat": "instrument",
-  "hermes/journal": "charter",
-  "hermes/work": "charter",
-  "hermes/learn": "charter",
-  "hermes/controls": "charter",
-  "hermes/controls/details": "charter",
-  "hermes/controls/records": "charter",
+  "agent/chat": "instrument",
+  "agent/work": "charter",
+  "agent/setup": "charter",
+  "agent/journal": "charter",
+  "agent/learn": "charter",
   "groups/chat": "charter",
   "groups/chat/alerts": "charter",
-  "groups/rounds": "instrument",
-  "groups/rounds/live": "instrument",
-  "groups/rounds/open": "charter",
-  "groups/rounds/datasets": "charter",
-  "groups/rounds/adapters": "charter",
-  "groups/rounds/payouts": "charter",
   "groups/members": "charter",
-  "groups/cluster": "instrument",
+  "groups/train": "instrument",
+  "groups/train/live": "instrument",
+  "groups/train/open": "charter",
+  "groups/train/datasets": "charter",
+  "groups/train/adapters": "charter",
+  "groups/train/payouts": "charter",
   "groups/alf": "charter",
   "groups/community": "charter",
-  wallet: "instrument",
   "node/status": "instrument",
-  "node/services": "instrument",
+  "node/machines": "instrument",
   "node/storage/files": "instrument",
   "node/storage/memory": "instrument",
   "node/storage/pins": "instrument",
   "node/storage/backup": "instrument",
+  "node/wallet": "instrument",
+  "node/services": "instrument",
   "node/rewards": "instrument",
   "node/advanced": "charter",
-  "store/apps": "charter",
-  "store/models": "instrument",
+  "marketplace/models": "instrument",
+  "marketplace/apps": "charter",
   settings: "charter",
+  "settings/agent": "charter",
+  "settings/agent/details": "charter",
+  "settings/agent/records": "charter",
   "settings/connections": "charter",
   "settings/work": "charter",
 };

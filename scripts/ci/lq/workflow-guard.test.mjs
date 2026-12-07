@@ -7,13 +7,17 @@
 // LQ-WP19: lq / workflow-guard (scripts/ci/lq/workflow-guard.mjs, .github/workflows/lq-workflow-guard.yml).
 // Red first: a PR-shaped fixture that edits lq-chain-touch.yml to always pass gets a failing verdict;
 // PR text cannot inject into the guard; the guard workflow never checks out or runs the PR head.
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { execFileSync, spawnSync } from "node:child_process";
 import { LABEL, evaluate, labelAuthorization, selfTest } from "./workflow-guard.mjs";
+
+// Every case here builds git fixture repos or spawns node/bash; under a loaded runner they took longer
+// than vitest's 5 s default (shared flake, 2026-11-30, reported by L3). Assertions are unchanged.
+vi.setConfig({ testTimeout: 30_000 });
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.join(here, "..", "..", "..");
