@@ -94,8 +94,9 @@ fn with_records<T>(
     Ok(f(&mut r))
 }
 
-/// **fl_together_plan**: the one card for `choice`. Writes nothing. Data source: the verified
-/// round list read now from the active profile's coordinator.
+/// **fl_together_plan**: the one card for `choice`. Writes nothing.
+/// Data source: the verified round list read now from the active profile's coordinator
+/// (`fl_together::read_active`); the plan is kept only in core's in-memory `PLANS`.
 #[tauri::command]
 pub async fn fl_together_plan(
     app: tauri::AppHandle,
@@ -112,6 +113,10 @@ pub async fn fl_together_plan(
 
 /// **fl_together_consent_apply**: write the approved card's records, all or none. Only the
 /// core-rendered card's approve calls this, with the hash of the card it showed.
+/// Data source: core's in-memory `PLANS` (the card's plan by hash), the verified round list read
+/// again from the active profile's coordinator (`fl_together::read_active`), and the record stores
+/// in `fl_together_records::AppRecords` (trajectory settings, sealed dataset consents,
+/// `fl-work/terms.sealed`, `fl_consent.json`).
 #[tauri::command]
 pub async fn fl_together_consent_apply(
     app: tauri::AppHandle,
@@ -131,6 +136,8 @@ pub async fn fl_together_consent_apply(
 }
 
 /// **fl_together_withdraw**: stop taking part in a round. No card: it lowers authority.
+/// Data source: the record stores in `fl_together_records::AppRecords` (`fl_consent.json`, the
+/// sealed dataset consents and their exports, the worker mount, the recording flag file).
 #[tauri::command]
 pub async fn fl_together_withdraw(
     app: tauri::AppHandle,

@@ -21,6 +21,8 @@ import type { AppState } from "../../shell/state";
 import { readsValidatorRewards, validatorDash, validatorWord } from "../../shell/chainTruth";
 import { bondFlags } from "./nodeWords";
 import { PAGE, Panel, Row, StateCard } from "./parts";
+import { refreshPinParams, storageSlice } from "../../shell/slices/storage";
+import { PIN_BONDS_NOT_ON_NETWORK } from "../storageTruth";
 
 /** SALT with two decimals from a wei string, without floating point; null when it isn't a number. */
 export function saltFromWei2(wei: string): string | null {
@@ -50,11 +52,16 @@ export function NodeRewards({ store, s, mode = BRIDGE_MODE }: { store: Store; s:
   useEffect(() => {
     if (mode === "tauri") void store.refreshEarnings();
   }, [store, mode, reads, rewardsKey]);
+  // L0-WP10t: the pin card follows this network's pin-bond contract (absent, deployed or unknown).
+  const pins = storageSlice.use();
+  useEffect(() => {
+    if (mode === "tauri" && pins.pinParams == null && pins.pinParamsError == null) void refreshPinParams();
+  }, [mode, pins.pinParams, pins.pinParamsError]);
 
   const shell = (body: ReactNode) => (
     <div data-node-tab="rewards" style={{ ...PAGE, maxWidth: 980 }}>
       {body}
-      <NotLive />
+      <NotLive pinContract={pins.pinParams == null ? "unknown" : pins.pinParams.available === false ? "absent" : "deployed"} />
       <p style={{ fontSize: 11.5, lineHeight: 1.55, color: "var(--tx-3)", margin: 0 }}>No projections, estimates or per-day figures: none has an on-chain source.</p>
     </div>
   );
@@ -169,16 +176,20 @@ export function NodeRewards({ store, s, mode = BRIDGE_MODE }: { store: Store; s:
 }
 
 /** Pin and round rewards: not live (contract §4), with the required wording. */
-function NotLive() {
+function NotLive({ pinContract }: { pinContract: "absent" | "deployed" | "unknown" }) {
   return (
     <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(240px, 1fr))", gap: 14 }}>
       <div className="surface" data-testid="pin-rewards" style={{ padding: "14px 18px", display: "flex", flexDirection: "column", gap: 6 }}>
         <span style={{ fontSize: 14, fontWeight: 500 }}>Pin rewards</span>
         <span className="mono" style={{ fontSize: 11, color: "var(--warn)" }}>
-          Pin bonds not live yet
+          {pinContract === "absent" ? PIN_BONDS_NOT_ON_NETWORK : "Pin bonds not live yet"}
         </span>
         <span style={{ fontSize: 12, lineHeight: 1.55, color: "var(--tx-3)" }}>
-          The pin bond contract (IPFSIncentivesV3) is deployed but not funded, and no pins exist. Nothing is bonded or paid for pins until it is. Local pins are on Storage › Pins.
+          {pinContract === "absent"
+            ? "This network's address book has no pin bond contract (IPFSIncentivesV3), so nothing is bonded or paid for pins here. Local pins are on Storage › Pins."
+            : pinContract === "deployed"
+              ? "The pin bond contract (IPFSIncentivesV3) is deployed but not funded, and no pins exist. Nothing is bonded or paid for pins until it is. Local pins are on Storage › Pins."
+              : "Nothing is bonded or paid for pins. Local pins are on Storage › Pins."}
         </span>
       </div>
       <div className="surface" data-testid="round-rewards" style={{ padding: "14px 18px", display: "flex", flexDirection: "column", gap: 6 }}>

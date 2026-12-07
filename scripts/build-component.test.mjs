@@ -62,6 +62,7 @@ function fixture() {
     path.join(bin, "cargo"),
     [
       "#!/bin/sh",
+      `printf '%s\\n' "$*" > "${root}/cargo-args"`,
       'T=""; B=""; P=""',
       'while [ $# -gt 0 ]; do case "$1" in --target) T="$2"; shift ;; --bin) B="$2"; shift ;; -p) P="$2"; shift ;; esac; shift; done',
       '[ -n "$B" ] || B="$P"',
@@ -249,6 +250,40 @@ describe.skipIf(!CAN_RUN)("build-component.sh: build at the pin, install only a 
     expect(env.RUSTFLAGS.split(" ")).toEqual(expect.arrayContaining([`--remap-path-prefix=${tree}=/build`, `--remap-path-prefix=${fs.realpathSync(f.cargoHome)}=/cargo`]));
   });
 
+  // LQ's third node cause (2026-11-30): with --target, cargo applies RUSTFLAGS (and so the
+  // --remap-path-prefix flags) to the target only, never to build scripts and proc macros, which
+  // then embed the build root (halo2curves' proc-macro deps). A reproducible build for the host's
+  // own triple therefore runs without --target, so every artifact gets the remaps; a cross build
+  // keeps --target (its host artifacts do not reach the binary's bytes in the measured sidecars).
+  it("a reproducible build for the host triple runs without --target, so build scripts and proc macros get the remaps", () => {
+    const f = fixture();
+    f.cluster.build.reproducible = true;
+    f.save();
+    const r = runScript(f, "build-cluster-daemon.sh", ["--cluster", f.co, "--target", HOST, "--out-dir", f.out, "--print-digest"], { CITRATE_BUILD_HOST_TRIPLE: HOST });
+    expect(r.status, r.stderr).toBe(0);
+    const args = fs.readFileSync(path.join(f.root, "cargo-args"), "utf8");
+    expect(args).not.toMatch(/--target/);
+    expect(args).toMatch(/--locked/);
+    // The binary is found at target/release (no triple dir; the build would fail otherwise) and its
+    // digest printed under the target triple.
+    expect(r.stdout.trim().split("\n").pop()).toMatch(new RegExp(`^cluster-daemon ${HOST} [0-9a-f]{64} `));
+  });
+
+  it("a reproducible cross build, and any non-reproducible build, keep --target", () => {
+    const f = fixture();
+    f.cluster.build.reproducible = true;
+    f.save();
+    const cross = runScript(f, "build-cluster-daemon.sh", ["--cluster", f.co, "--target", HOST, "--out-dir", f.out, "--print-digest"], { CITRATE_BUILD_HOST_TRIPLE: "riscv64gc-unknown-linux-gnu" });
+    expect(cross.status, cross.stderr).toBe(0);
+    expect(fs.readFileSync(path.join(f.root, "cargo-args"), "utf8")).toMatch(new RegExp(`--target ${HOST}`));
+    const g = fixture();
+    g.cluster.build.reproducible = false;
+    g.save();
+    const plain = runScript(g, "build-cluster-daemon.sh", ["--cluster", g.co, "--target", HOST, "--out-dir", g.out, "--print-digest"], { CITRATE_BUILD_HOST_TRIPLE: HOST });
+    expect(plain.status, plain.stderr).toBe(0);
+    expect(fs.readFileSync(path.join(g.root, "cargo-args"), "utf8")).toMatch(new RegExp(`--target ${HOST}`));
+  });
+
   it("a reproducible build remaps the build tree and CARGO_HOME for C and C++ too (CFLAGS, CXXFLAGS; LQ-WP08j)", () => {
     // OpenSSL (openssl-src), zlib and blst compile through the cc crate, which reads CFLAGS and
     // CXXFLAGS; without the remap their objects embed the build root (two roots, two hashes).
@@ -294,8 +329,23 @@ describe.skipIf(!CAN_RUN)("build-component.sh: build at the pin, install only a 
     expect(flags.some((x) => x.startsWith("--remap-path-prefix="))).toBe(true);
   });
 
+  it("a reproducible host build that keeps target rustflags (the Windows +crt-static) keeps --target, so they never reach proc macros", () => {
+    const f = fixture();
+    f.cluster.build.reproducible = true;
+    const tvar = `CARGO_TARGET_${HOST.toUpperCase().replace(/[.-]/g, "_")}_RUSTFLAGS`;
+    f.cluster.build.env = { ...(f.cluster.build.env || {}), [tvar]: "-Ctarget-feature=+crt-static" };
+    f.save();
+    const r = runScript(f, "build-cluster-daemon.sh", ["--cluster", f.co, "--target", HOST, "--out-dir", f.out, "--print-digest"], { CITRATE_BUILD_HOST_TRIPLE: HOST });
+    expect(r.status, r.stderr).toBe(0);
+    expect(fs.readFileSync(path.join(f.root, "cargo-args"), "utf8")).toMatch(new RegExp(`--target ${HOST}`));
+  });
+
   it("leaves the build environment alone for a component that is not marked reproducible", () => {
     const f = fixture();
+    // The release manifest marks every cargo component reproducible (owner P0, 2026-11-30); this
+    // case is about one that is not, so the fixture turns it off.
+    f.cluster.build.reproducible = false;
+    f.save();
     const r = cluster(f, "--print-digest");
     expect(r.status, r.stderr).toBe(0);
     const env = cargoEnv(f);
@@ -345,6 +395,8 @@ describe.skipIf(!CAN_RUN)("build-component.sh: build at the pin, install only a 
   describe("check-reproducible.sh: two clean builds in two build roots", () => {
   it("fails when the bytes depend on the build root, and names both digests", () => {
     const f = fixture();
+    f.cluster.build.reproducible = false; // the recipe off: the build root leaks into the bytes
+    f.save();
     fs.mkdirSync(path.join(f.root, "tmp"));
     pathEmbeddingCargo(f);
     const r = checkRepro(f);

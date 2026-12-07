@@ -26,6 +26,9 @@ export function simMcpCatalog(_host: SimHost): McpCatalogDomain {
     connectorsList: async (): Promise<never> => {
       throw new Unavailable("mcpCatalog", "connectorsList", CONNECTORS_WHY);
     },
+    connectorRevoke: async (): Promise<never> => {
+      throw new Unavailable("mcpCatalog", "connectorRevoke", CONNECTORS_WHY);
+    },
     installStage: noInstall("installStage"),
     installApprove: noInstall("installApprove"),
     mcpCatalogList: async (): Promise<never> => {
