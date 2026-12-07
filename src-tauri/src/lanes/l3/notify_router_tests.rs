@@ -91,8 +91,72 @@ fn quiet_hours_hold_an_agent_ping_for_the_inbox() {
     );
     assert_eq!(out.outcome, NotifyOutcome::QueuedQuietHours);
     assert!(out.request.is_some(), "the inbox gets the item");
-    // A held ping does not use the hour's allowance.
-    assert_eq!(lim.used("hermes", at(23, 10)), 0);
+    // Review (reviewer-J, #1383): a held ping uses the hour's allowance too, so quiet hours are
+    // never a way past the limit (each held ping is an inbox item).
+    assert_eq!(lim.used("hermes", at(23, 10)), 1);
+}
+
+// Review (reviewer-J, #1383): the hourly limit bounds every well-formed call, whatever the hour.
+#[test]
+fn quiet_hours_never_lift_the_hourly_limit() {
+    let mut p = prefs(); // 4 per hour
+    p.quiet_hours = quiet("22:00", "07:00");
+    let mut lim = AgentLimiter::default();
+    let outs: Vec<_> = (0..5)
+        .map(|i| {
+            agent_ping_at(
+                &p,
+                NotifyPermission::Granted,
+                false,
+                &mut lim,
+                at(23, 10) + i,
+                0,
+                "hermes",
+                "Okra",
+                &ping("Done"),
+            )
+            .outcome
+        })
+        .collect();
+    assert_eq!(
+        outs.iter()
+            .filter(|o| **o == NotifyOutcome::QueuedQuietHours)
+            .count(),
+        4
+    );
+    assert_eq!(
+        outs.iter()
+            .filter(|o| **o == NotifyOutcome::RateLimited)
+            .count(),
+        1
+    );
+}
+
+// Review (reviewer-J, #1383): agent pings the member turned off never reach the inbox.
+#[test]
+fn agent_pings_turned_off_reach_nothing() {
+    for off in [true, false] {
+        let mut p = prefs();
+        if off {
+            p.categories.insert(NotifyCategory::AgentPing, false);
+        } else {
+            p.enabled = false;
+        }
+        let mut lim = AgentLimiter::default();
+        let out = agent_ping_at(
+            &p,
+            NotifyPermission::Granted,
+            false,
+            &mut lim,
+            at(12, 0),
+            0,
+            "hermes",
+            "Okra",
+            &ping("x"),
+        );
+        assert_eq!(out.outcome, NotifyOutcome::CategoryOff);
+        assert!(out.request.is_none(), "no inbox item");
+    }
 }
 
 #[test]

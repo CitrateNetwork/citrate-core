@@ -19,3 +19,7 @@ pub(crate) mod connectors;
 mod connectors_tests;
 // L6-WP16b: the LinkedIn social assertion the identity relay signs, verified before a link.
 pub(crate) mod social_assertion;
+// L6-WP12: the agent's Marketplace tools and their HIC policy table (part a; L1 mounts them).
+pub(crate) mod marketplace_tools;
+#[cfg(test)]
+mod marketplace_tools_tests;

@@ -233,7 +233,6 @@ fn windows_rule_listing_parses_allowed_blocked_and_absent() {
     assert!(!rules[2].enabled);
     let h = hints(Os::Windows, &Reading::Windows(rules), &win_paths());
     assert_eq!(state_of(&h, Program::Node, Proto::Tcp), FwState::Allowed);
-    assert_eq!(state_of(&h, Program::Node, Proto::Udp), FwState::Allowed);
     assert_eq!(state_of(&h, Program::Ipfs, Proto::Tcp), FwState::Blocked);
     // A disabled rule counts as no rule; no rule at all is unknown (Windows will ask).
     assert_eq!(state_of(&h, Program::ClusterDaemon, Proto::Tcp), FwState::Unknown);
@@ -257,7 +256,6 @@ fn ufw_status_parses() {
     assert_eq!(state_of(&h, Program::ClusterDaemon, Proto::Tcp), FwState::Allowed);
     // A rule without a protocol covers both.
     assert_eq!(state_of(&h, Program::Node, Proto::Tcp), FwState::Allowed);
-    assert_eq!(state_of(&h, Program::Node, Proto::Udp), FwState::Allowed);
     // An explicit deny, and a port with no rule under a deny default.
     assert_eq!(state_of(&h, Program::Ipfs, Proto::Udp), FwState::Blocked);
     assert_eq!(state_of(&h, Program::Ipfs, Proto::Tcp), FwState::Blocked);
@@ -442,7 +440,9 @@ fn the_port_table_is_the_documented_one() {
     assert_eq!(PORTS.len(), 4);
     let find = |p: Program| PORTS.iter().find(|e| e.program == p).expect("entry");
     assert_eq!(find(Program::Node).port, PortSpec::One(30303));
-    assert_eq!(find(Program::Node).protos, &[Proto::Tcp, Proto::Udp]);
+    // L7-WP04c (Codex review of #1074): the node listens on TCP 30303 only (its UDP use is an
+    // outbound STUN probe from an ephemeral port), so no inbound UDP 30303 is ever suggested.
+    assert_eq!(find(Program::Node).protos, &[Proto::Tcp]);
     assert_eq!(find(Program::Ipfs).port, PortSpec::One(4001));
     assert_eq!(find(Program::Ipfs).protos, &[Proto::Tcp, Proto::Udp]);
     assert_eq!(
@@ -507,12 +507,24 @@ fn the_linux_hint_names_the_ufw_port_form_from_own_networks_only() {
     );
     let pair = h.iter().find(|x| x.program_id == Program::App).expect("app");
     assert!(pair.steps.iter().any(|s| s.contains("port 4210 proto tcp")));
-    // Every ufw command is scoped to a source network; none opens a port to every source.
+    // L7-WP04c (Codex review of #1074): every ufw command is scoped to one interface. The local
+    // network one also names the member's own subnet; the tailnet one is the Tailscale interface.
+    // None admits a whole private range on every interface.
+    let mut lan = 0;
+    let mut tailnet = 0;
     for x in &h {
         for s in x.steps.iter().filter(|s| s.contains("sudo ufw")) {
-            assert!(s.contains("allow from 192.168.0.0/16") || s.contains("allow from 100.64.0.0/10"), "{s}");
+            assert!(s.contains("sudo ufw allow in on "), "{s}");
+            assert!(!s.contains("192.168.0.0/16") && !s.contains("100.64.0.0/10"), "{s}");
+            if s.contains("in on tailscale0 ") {
+                tailnet += 1;
+            } else {
+                assert!(s.contains("from <your local network, e.g. 192.168.1.0/24>"), "{s}");
+                lan += 1;
+            }
         }
     }
+    assert!(lan > 0 && tailnet > 0);
 }
 
 #[test]

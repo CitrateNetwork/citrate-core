@@ -50,6 +50,11 @@ REQUIRED = [
     "ModelRegistry",
     "SkillRegistry",
 ]
+# L0-WP10t (lead decision 2026-11-30, owner-delegated): the TOK1B block 0 leaves IPFSIncentives out
+# (it deploys later by governance). A REQUIRED name listed here may be absent from the book: it is
+# then left out (the storage screens and Node > Rewards say "Not available on this network" and
+# nothing reads it); when present it is checked like every REQUIRED pin and keeps its place.
+ABSENT_OK = {"IPFSIncentivesV3"}
 # OPTIONAL names are emitted only when the book carries them (the cooperative
 # contracts deploy from a separate repo). The app treats an absent one as
 # "unavailable", never as a guessed address.
@@ -171,6 +176,8 @@ def main() -> None:
     pins = {}
     for name in REQUIRED:
         if name not in flat:
+            if name in ABSENT_OK:
+                continue
             die(f"{name} is missing from {a.book}")
         pins[name] = flat[name]
     for name in OPTIONAL:

@@ -118,6 +118,6 @@ describe("setup source", () => {
   it("registered_with_the_other_sources", async () => {
     await import("./sources");
     const { registeredInboxSources } = await import("./inboxSlice");
-    expect(registeredInboxSources().map((s) => s.id)).toEqual(["approvals", "node", "setup"]);
+    expect(registeredInboxSources().map((s) => s.id)).toEqual(["approvals", "node", "setup", "agent"]);
   });
 });
