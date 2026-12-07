@@ -962,8 +962,19 @@ describe("a component's own toolchain is installed where pins are built", () => 
       const build = text.indexOf("- name: Build", step);
       expect(step, "an install step").toBeGreaterThan(-1);
       expect(build, "the install step comes before the build step").toBeGreaterThan(step);
-      // The provenance names the toolchain the bytes were built with, not the workflow default.
-      expect(text.slice(step, build)).toMatch(/echo "RUST_TOOLCHAIN=\$tc" >> "\$GITHUB_ENV"/);
+      // REVIEWER-2 on #1602 (run 47829692632 recorded a workflow default, not what built the bytes):
+      // the build step reads the toolchain the build script used from its log, asks that rustc for
+      // its version, fails on any mismatch with the declared one, and the provenance takes the
+      // version rustc reported, never a workflow variable.
+      const after = text.slice(build);
+      expect(after).toMatch(/sed -n 's\/\^toolchain : \/\/p' "\$log"/);
+      expect(after).toMatch(/RUSTUP_TOOLCHAIN="\$used" rustc -V/);
+      expect(after).toMatch(/::error::.*built with toolchain/);
+      expect(after).toMatch(/::error::.*declares toolchain/);
+      const prov = after.slice(after.indexOf("toolchain=%s"));
+      expect(prov.slice(0, 400)).toMatch(/"\$BUILT_RUSTC"/);
+      expect(prov.slice(0, 400)).not.toMatch(/"\$RUST_TOOLCHAIN"/);
+      expect(text.slice(step, build)).not.toMatch(/RUST_TOOLCHAIN=\$tc/);
     });
   }
 
