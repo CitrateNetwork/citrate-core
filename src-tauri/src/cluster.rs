@@ -246,7 +246,8 @@ impl ClusterDaemonManager {
         // PATH (written in `start`), never inline; bootstrap is optional. Absent → in-process default.
         if let Some(opts) = &self.libp2p {
             spec.env.push((ENV_LISTEN.to_string(), opts.listen.clone()));
-            spec.env.push((ENV_PQ_INNER.to_string(), PQ_INNER_REQUIRED.to_string()));
+            spec.env
+                .push((ENV_PQ_INNER.to_string(), PQ_INNER_REQUIRED.to_string()));
             spec.env.push((
                 ENV_SEED_FILE.to_string(),
                 self.seed_path().to_string_lossy().to_string(),
