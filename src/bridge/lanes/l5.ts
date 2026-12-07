@@ -37,11 +37,114 @@ export interface MediaDomain {
   capabilitiesList(): Promise<ModelCapabilities[]>;
   /** L5-WP06 `model_capabilities_get`: one model's record; an unknown id is an error. */
   capabilitiesGet(id: string): Promise<ModelCapabilities>;
+  /** L5-WP11b `voice_status`: voice input as this device can do it now. Data source: the member's
+   *  `voice/settings.json`, the bundled whisper-server, the pinned whisper model's verify record and
+   *  size, and the chat route (Local model only never sends speech to a provider). */
+  voiceStatus(): Promise<VoiceStatus>;
+  /** L5-WP11b `voice_settings_set`: store the member's voice settings; resolves with what was stored.
+   *  Webview only: no agent tool maps here. */
+  voiceSettingsSet(settings: VoiceSettings): Promise<VoiceSettings>;
+  /** L5-WP11b `voice_model_download`: download the pinned on-device speech model (about 60 MB, MIT)
+   *  from Hugging Face at its pinned commit and verify it against the pin. Resolves with the new
+   *  status. */
+  voiceModelDownload(): Promise<VoiceStatus>;
+  /** L5-WP08 `media_options`: the image routes with availability, reason and cost line, and the
+   *  write folders an image may be saved into. Data source: `media.json` settings, the effective
+   *  tier, the configured AI provider (`ai.rs`), "Local model only" and the folder grants. */
+  imageOptions(): Promise<MediaImageOptions>;
+  /** L5-WP08 `media_consent_prepare`: core's one-time consent for one provider image of `prompt`,
+   *  asked only after the member approved the call. Refused under "Local model only". */
+  imageConsent(providerId: string, prompt: string): Promise<{ consentId: string }>;
+  /** L5-WP08 `media_generate_for_chat`: make one image on a route and save it into a write folder
+   *  grant (the only one when `grantId` is absent). Data source: the image route's backend reply
+   *  (base64 bytes only), written into the grant and recorded in `<app data>/media/gallery.json`. */
+  generateForChat(req: ChatImageRequest): Promise<ChatImageResult>;
   /** L5-WP16 `lora_eval_save`: a finished in-app eval run (src/models/loraEval.ts). Core checks it
    *  against its compiled-in held-out pin, the full sample and the adapter stamp, and writes the two
    *  scorecards to `<app data>/adapters/<sha256>.eval/`. Data source: the run's own scorecards.
    *  Returns the paths the eval gate request takes; it decides nothing. */
   saveEvalRun(adapterSha256: string, run: EvalRun): Promise<EvalFiles>;
+}
+
+/** L5-WP11b: which speech-to-text engine the member wants (Rust `voice::SttEngine`). */
+export type SttEngine = "auto" | "local" | "provider" | "off";
+
+/** L5-WP11b: the member's voice settings (Rust `voice::VoiceSettings`). */
+export interface VoiceSettings {
+  /** Push to talk in chat (flag voice.ptt; off keeps today's dictation). */
+  pushToTalk: boolean;
+  sttEngine: SttEngine;
+  /** ISO 639 code, lower case; null = detect. */
+  language: string | null;
+  /** L5-WP12: the system voice for read aloud when the persona names none; null = system default. */
+  systemVoice: string | null;
+  changedAtMs?: number | null;
+}
+
+/** L5-WP11b: where an utterance would go now (Rust `voice::EngineChoice`). */
+export type VoiceEngineChoice = { kind: "local" } | { kind: "provider" } | { kind: "none"; reason: string };
+
+/** L5-WP11b: microphone access (Rust `voice::MicAccess`). The OS states arrive with native capture,
+ *  after core #1328; this build reports only that capture is not in it (typing works everywhere). */
+export type MicAccess = "not_in_this_build";
+
+/** L5-WP11b: the voice status (Rust `voice::VoiceStatus`). */
+export interface VoiceStatus {
+  settings: VoiceSettings;
+  settingsError: string | null;
+  microphone: MicAccess;
+  /** The OS page where the microphone is allowed (macOS, Windows); null on Linux. */
+  micSettingsLink: string | null;
+  localBinaryBundled: boolean;
+  localModelFile: string;
+  localModelSizeBytes: number;
+  localModelVerified: boolean;
+  providerAvailable: boolean;
+  engine: VoiceEngineChoice;
+  /** Provider speech asks before each send (lead decision Q7). */
+  asksEachTime: boolean;
+  maxUtteranceSecs: number;
+}
+
+/** L5-WP08: one image route as `media_options` reports it (Rust `media::Route`). */
+export interface MediaImageRoute {
+  id: "local" | "remote";
+  available: boolean;
+  reason: string | null;
+  destination: string;
+  cost: string;
+  model: string;
+}
+
+/** L5-WP08: the slice of `media_options` the image tool reads (Rust `media::MediaOptions`). */
+export interface MediaImageOptions {
+  image: MediaImageRoute[];
+  sizes: string[];
+  settings: { remoteProvider?: string | null };
+  targets: { grantId: string; root: string }[];
+  targetsError: string | null;
+}
+
+/** L5-WP08: the `media_generate_for_chat` arguments. */
+export interface ChatImageRequest {
+  prompt: string;
+  size?: string;
+  route: "local" | "remote";
+  grantId?: string;
+  consentId?: string;
+}
+
+/** L5-WP08: the frozen v1 chat-image record (Rust `lanes::l5::media_chat::ChatImageResult`).
+ *  The bytes are read with `media_read(galleryId)`. */
+export interface ChatImageResult {
+  galleryId: string;
+  mime: string;
+  width: number | null;
+  height: number | null;
+  route: "local" | "remote";
+  host: string;
+  costLine: string;
+  usage: Record<string, unknown> | null;
 }
 
 /** L5-WP06: the frozen v1 capability record (Rust `lanes::l5::model_caps::ModelCapabilities`). */

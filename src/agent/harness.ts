@@ -21,6 +21,10 @@ import type { FileChange } from "./fileChanges";
 import type { ShellPendingView, McpPendingView } from "../bridge/domains";
 import { MEMORY_SEARCH_TOOL } from "./knowledgeSearch.ts";
 import { FL_DATASET_AGENT_TOOLS } from "./flDatasetTools.ts";
+// The lane tool records (L0 seam); values only from lanes/index.ts, which imports toolAnnotations
+// types only, so this import adds no cycle.
+import { LANE_TOOL_RECORDS } from "./lanes/index.ts";
+import type { AgentToolDef } from "./lanes/types";
 import { FL_PROMPT_SECTION } from "./flPrompt.ts";
 import { ChatPlan } from "./chatPlan.ts";
 import { labelFor as liveLabelFor, noticeFor, type SidecarDownReason } from "./sidecarLiveness.ts";
@@ -1398,14 +1402,14 @@ const words = (t: string): string[] => (t.toLowerCase().match(/[a-z0-9]+/g) ?? [
  * appear in each tool's name and description (ties keep catalog order). The same rule the sidecar
  * applies (pinned and in-use tools first, then the best matches).
  */
-export function selectToolSchemas(
-  tools: readonly AgentToolSpec[],
+export function selectToolSchemas<T extends { function: { name: string; description: string } } = AgentToolSpec>(
+  tools: readonly T[],
   request: string,
   usedRecentFirst: readonly string[] = [],
   max: number = TOOL_SCHEMA_CEILING,
-): AgentToolSpec[] {
+): T[] {
   const byName = new Map(tools.map((t) => [t.function.name as string, t]));
-  const out: AgentToolSpec[] = [];
+  const out: T[] = [];
   const taken = new Set<string>();
   for (const n of usedRecentFirst) {
     const t = byName.get(n);
@@ -1429,6 +1433,13 @@ export function selectToolSchemas(
     out.push(r.t);
   }
   return out;
+}
+
+/** The in-app agent's tool catalog: the core tools, then every lane's (src/agent/lanes, the L0
+ *  seam; toolAnnotations.ts checks the lane records at load: unique names, none shadowing a core
+ *  tool, each with its annotation and label). */
+export function agentToolCatalog(): readonly (AgentToolSpec | AgentToolDef)[] {
+  return [...AGENT_TOOLS, ...Object.values(LANE_TOOL_RECORDS).flatMap((r) => r.defs)];
 }
 
 /** The text of the latest user message (what the tool ranking reads). */
@@ -1481,7 +1492,7 @@ export function createAgentProvider(
         let raw: string;
         try {
           // HUP-S1.2 / US-1.4 AC1: at most TOOL_SCHEMA_CEILING schemas per request.
-          const offered = selectToolSchemas(AGENT_TOOLS, request, used);
+          const offered = selectToolSchemas(agentToolCatalog(), request, used);
           raw = await untilStopped(inferTools(providerId, JSON.stringify(convo), JSON.stringify(offered), contextJson), signal);
         } catch (e) {
           if (e instanceof TurnStopped) throw e;

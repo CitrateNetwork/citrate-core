@@ -153,3 +153,69 @@ fn no_link_protects_nothing() {
         LinkSecurity::None
     );
 }
+
+// L7-WP12d (WP12 step 3, part a): L9's frozen interface (LOG 2026-11-30T07:33Z, correction
+// 08:13Z): the suite is `pq-inner/1` (libp2p protocol `/citrate/pq-inner/1.0.0`), and the daemon
+// reports `linkPq: "hybrid" | "classical"` per peer, absent when unknown, offline or an older
+// daemon. A link reads as post-quantum only for an online peer whose own connection says hybrid.
+
+#[test]
+fn pq_suite_is_l9s_frozen_pq_inner_v1() {
+    assert_eq!(PQ_SUITE, "pq-inner/1");
+    assert_eq!(PQ_PROTOCOL, citrate_pqc::channel::PROTOCOL);
+    assert_eq!(PQ_PROTOCOL, "/citrate/pq-inner/1.0.0");
+    for near in [
+        "PQ-INNER/1",
+        "pq-inner/1 ",
+        "pq-inner/2",
+        "/citrate/pq-inner/1.0.0",
+    ] {
+        let s = PqState::Established {
+            suite: near.to_string(),
+        };
+        assert_eq!(
+            classify(LinkKind::TailnetOwn, &s),
+            LinkSecurity::ClassicalE2e,
+            "{near:?}"
+        );
+    }
+}
+
+#[test]
+fn link_pq_hybrid_is_pq_only_for_an_online_peer() {
+    assert_eq!(
+        peer_pq_state(true, Some("hybrid")),
+        PqState::Established {
+            suite: PQ_SUITE.to_string()
+        }
+    );
+    assert_eq!(
+        classify_peer(true, Some("hybrid")),
+        Some(LinkSecurity::PqHybridE2e)
+    );
+    // An offline peer has no link right now, whatever it last said.
+    assert_eq!(peer_pq_state(false, Some("hybrid")), PqState::Missing);
+    assert_eq!(classify_peer(false, Some("hybrid")), None);
+}
+
+#[test]
+fn classical_or_unknown_link_pq_is_classical_and_absent_says_nothing() {
+    for v in [
+        "classical",
+        "Hybrid",
+        "hybrid ",
+        "",
+        "pq-inner/1",
+        "quantum-safe",
+    ] {
+        assert_eq!(peer_pq_state(true, Some(v)), PqState::Missing, "{v:?}");
+        assert_eq!(
+            classify_peer(true, Some(v)),
+            Some(LinkSecurity::ClassicalE2e),
+            "{v:?}"
+        );
+    }
+    // An older daemon sends no linkPq: no protection is claimed either way.
+    assert_eq!(peer_pq_state(true, None), PqState::Missing);
+    assert_eq!(classify_peer(true, None), None);
+}
