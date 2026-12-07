@@ -962,6 +962,8 @@ describe("a component's own toolchain is installed where pins are built", () => 
       const build = text.indexOf("- name: Build", step);
       expect(step, "an install step").toBeGreaterThan(-1);
       expect(build, "the install step comes before the build step").toBeGreaterThan(step);
+      // The provenance names the toolchain the bytes were built with, not the workflow default.
+      expect(text.slice(step, build)).toMatch(/echo "RUST_TOOLCHAIN=\$tc" >> "\$GITHUB_ENV"/);
     });
   }
 
