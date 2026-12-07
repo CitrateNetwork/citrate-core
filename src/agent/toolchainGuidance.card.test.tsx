@@ -135,3 +135,31 @@ describe("Feature: install the contract toolchain in one step (L2-WP19)", () => 
     expect($(el, "tc-install")).not.toBeNull();
   });
 });
+
+// L2-WP11c part 1: on Windows the card lists Windows install lines per tool and says Aderyn has no
+// Windows build; it never offers the store install there (WP18/19).
+describe("Feature: Windows toolchain parity on the card (L2-WP11c)", () => {
+  it("windows_card_lists_each_tool_truthfully", async () => {
+    const st: ToolchainStatus = {
+      ...status(false),
+      programs: [
+        { program: "forge", tool: "forge_test", path: null },
+        { program: "aderyn", tool: "aderyn_scan", path: null },
+      ],
+    };
+    const ops: ToolchainCardOps = {
+      toolchainSettings: vi.fn(async () => st),
+      toolchainSetEnabled: vi.fn(async () => st),
+      toolchainOffer: vi.fn(async () => OFFER),
+      installComponent: vi.fn(async () => "x"),
+    };
+    const el = await render(<ToolchainCard ops={ops} os="windows" />);
+    expect($(el, "tc-offer")).toBeNull();
+    expect($(el, "tc-install-forge")?.textContent).toContain("Git Bash");
+    expect($(el, "tc-install-solc")).not.toBeNull();
+    expect($(el, "tc-install-aderyn")).toBeNull();
+    expect($(el, "cf-tc-aderyn")?.textContent).toBe("aderyn: no Windows build (its gate item fails)");
+    expect($(el, "cf-tc-forge")?.textContent).toBe("forge: not installed (its gate item fails)");
+    expect(ops.installComponent).not.toHaveBeenCalled();
+  });
+});

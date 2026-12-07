@@ -932,3 +932,52 @@ describe("tripwires", () => {
     expect(wf).toMatch(/permissions:\s*\n\s+contents: read/);
   });
 });
+
+// L0-REQ-1 part 2: the app holds exactly the entitlements of src-tauri/entitlements.plist, and every
+// sidecar exactly those of src-tauri/entitlements-sidecar.plist (none), so no sidecar inherits the
+// microphone (Tauri signs every externalBin with the app's file; the release path re-signs them).
+describe("sign.entitlements", () => {
+  const MIC = "com.apple.security.device.audio-input";
+  const xml = (...keys) => `<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd"><plist version="1.0"><dict>${keys.map((k) => `<key>${k}</key><true/>`).join("")}</dict></plist>`;
+
+  it("reads the keys of codesign's --xml output, and none from an empty or missing blob", () => {
+    expect(H.parseEntitlementKeys(xml(MIC, "com.apple.security.cs.allow-jit"))).toEqual(["com.apple.security.cs.allow-jit", MIC]);
+    expect(H.parseEntitlementKeys(xml())).toEqual([]);
+    expect(H.parseEntitlementKeys("")).toEqual([]);
+  });
+
+  it("passes the release shape: the app has the microphone, no sidecar has anything", () => {
+    const r = H.evaluateEntitlements({ exe: "Citrate Core", want: { app: [MIC], sidecar: [] },
+      got: { "Citrate Core": [MIC], citrate: [], hermes: [], "llama-server": [] } });
+    expect(r).toEqual({ ok: true, why: [] });
+  });
+
+  it("fails naming each sidecar that kept the microphone (Tauri's signing without the re-sign)", () => {
+    const r = H.evaluateEntitlements({ exe: "Citrate Core", want: { app: [MIC], sidecar: [] },
+      got: { "Citrate Core": [MIC], citrate: [MIC], hermes: [MIC], "llama-server": [] } });
+    expect(r.ok).toBe(false);
+    expect(r.why).toEqual([`citrate: [${MIC}], want []`, `hermes: [${MIC}], want []`]);
+  });
+
+  it("fails an app without its entitlements, and an unreadable binary (fail closed)", () => {
+    const r = H.evaluateEntitlements({ exe: "Citrate Core", want: { app: [MIC], sidecar: [] },
+      got: { "Citrate Core": [], citrate: new Error("code object is not signed at all") } });
+    expect(r.ok).toBe(false);
+    expect(r.why).toEqual([`Citrate Core: [], want [${MIC}]`, "citrate: unreadable (code object is not signed at all)"]);
+  });
+});
+
+// Review of #1328 (reviewer-G): sign.entitlements reads `codesign -d --entitlements - --xml <bin>`
+// before the guards, so that form is read-only; -d that writes a file is not.
+describe("codesign -d is read-only only when it writes nothing", () => {
+  it("reads entitlements to stdout", () => {
+    expect(H.isReadOnly("codesign", ["-d", "--entitlements", "-", "--xml", "/Applications/X.app/Contents/MacOS/x"])).toBe(true);
+  });
+  it("refuses -d forms that write a file", () => {
+    expect(H.isReadOnly("codesign", ["-d", "--entitlements", "/tmp/ent.plist", "/x"])).toBe(false);
+    expect(H.isReadOnly("codesign", ["-d", "--entitlements", ":/tmp/ent.plist", "/x"])).toBe(false);
+    expect(H.isReadOnly("codesign", ["-d", "--extract-certificates", "/x"])).toBe(false);
+    expect(H.isReadOnly("codesign", ["-d", "--file-list", "/tmp/f", "/x"])).toBe(false);
+    expect(H.isReadOnly("codesign", ["-d", "--entitlements"])).toBe(false);
+  });
+});
