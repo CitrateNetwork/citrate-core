@@ -46,6 +46,18 @@ describe("the terminal switch on the first launch", () => {
     expect(set).toEqual([true]);
   });
 
+  it("R1 C1: the webview's stored choice lost, core's choice present, the switch stays as core has it", async () => {
+    // localStorage was reset after the member turned the terminal off; core still holds the choice
+    // (hermes/terminal-settings.json), so workspace_default_status answers freshDefault false
+    // (#1411) and nothing turns the switch on.
+    localStorage.clear();
+    expect(storedHas("hermesTerminal")).toBe(false);
+    const set: boolean[] = [];
+    await applyFirstLaunchTerminal(async () => ws(true, false), (on) => set.push(on));
+    expect(set).toEqual([]);
+    expect(firstLaunchTerminal(storedHas("hermesTerminal"), ws(true, false))).toBeNull();
+  });
+
   it("the store applies it once, before it first sends the switch to core", () => {
     const src = readFileSync("src/shell/store.ts", "utf8");
     const body = src.slice(src.indexOf("private async syncHermesTerminal()"));
