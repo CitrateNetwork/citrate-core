@@ -260,6 +260,10 @@ fn keep_binds_the_published_session_for_lane_tools() {
         vec![None, Some("codex-rt:acp-1".to_string())]
     );
     assert!(s.release("codex-rt:acp-1"));
-    assert_eq!(notify(&s), 401, "released: the bearer and its binding are gone");
+    assert_eq!(
+        notify(&s),
+        401,
+        "released: the bearer and its binding are gone"
+    );
     s.shutdown();
 }

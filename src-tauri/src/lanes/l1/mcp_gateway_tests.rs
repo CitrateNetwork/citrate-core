@@ -1302,6 +1302,10 @@ fn session_gateway(decider: Option<LaneDecider>) -> (Arc<McpGateway>, SessionSee
 
 fn recording_decider(asked: Asked, answer: Decision) -> LaneDecider {
     Arc::new(move |session: &str, agent: &str, a: &LaneAction| {
+        // What the lane asked for reaches the decider whole.
+        assert_eq!(a.scope.tool.as_deref(), Some("devnet_deploy"));
+        assert_eq!(a.summary, "deploy Counter on the devnet");
+        assert_eq!(a.cost, Default::default());
         asked
             .lock()
             .unwrap()
@@ -1341,7 +1345,10 @@ fn a_lane_call_before_publish_has_no_session_and_the_gate_refuses_it() {
     assert_eq!(seen[0].0, "codex");
     assert_eq!(seen[0].1, None, "no published session yet");
     assert!(seen[0].2.starts_with("deny:"), "{}", seen[0].2);
-    assert!(asked.lock().unwrap().is_empty(), "the decider is never asked without a session");
+    assert!(
+        asked.lock().unwrap().is_empty(),
+        "the decider is never asked without a session"
+    );
 }
 
 #[test]
@@ -1387,10 +1394,16 @@ fn each_session_is_decided_as_itself() {
 fn a_binding_needs_a_live_bearer_and_ends_with_it() {
     let asked: Asked = Arc::default();
     let (gw, seen) = session_gateway(Some(recording_decider(asked.clone(), allow())));
-    assert!(!gw.bind_session("codex:9", "rt:acp"), "no bearer, no binding");
+    assert!(
+        !gw.bind_session("codex:9", "rt:acp"),
+        "no bearer, no binding"
+    );
     let _ = gw.open_session("codex:9").unwrap();
     assert!(gw.bind_session("codex:9", "rt:acp"));
-    assert!(!gw.bind_session("codex:9", "rt:other"), "bound once, never re-pointed");
+    assert!(
+        !gw.bind_session("codex:9", "rt:other"),
+        "bound once, never re-pointed"
+    );
     assert!(gw.close_session("codex:9"));
     // The same lease key minted again is a new session: it starts unbound.
     let b = gw.open_session("codex:9").unwrap();
