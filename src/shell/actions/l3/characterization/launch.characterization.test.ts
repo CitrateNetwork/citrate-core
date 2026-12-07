@@ -70,8 +70,10 @@ describe("L3-WP00 characterization: launch (store.start)", () => {
     expect(body.indexOf("void this.refreshWallet();", unlock)).toBeGreaterThan(resume);
   });
 
+  // Updated by L3-WP01b: launch asks the chain on S3 OR while a checkout is in progress anywhere
+  // (a migrated 0.5.9 member is on "done"); launchS3Recheck is unit-tested in stageMigration.test.ts.
   it("s3_resume_from_chain_on_launch", () => {
-    expect(tauriBlock()).toContain('if (this.state.stage === "s3") void this.settleS3IfAlreadyGranted();');
+    expect(tauriBlock()).toContain("if (launchS3Recheck(this.state)) void this.settleS3IfAlreadyGranted();");
   });
 
   it("signed_in_fields_not_persisted", () => {
