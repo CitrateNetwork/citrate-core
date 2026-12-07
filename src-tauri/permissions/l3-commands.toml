@@ -15,4 +15,7 @@ commands.allow = [
   "notify_post",
   # L3-WP14b: the webview's UTC offset, for quiet hours in local time.
   "notify_set_utc_offset",
+  "tray_prefs_get",
+  "tray_prefs_set",
+  "tray_set_waiting",
 ]

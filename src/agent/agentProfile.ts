@@ -8,10 +8,11 @@
 // profile reads as the default, never as raw text.
 //
 // Not in this part (honest scope): the harness picker (it lists core's agent_runtimes_list, after
-// WP09) and the avatar file store (`<app data>/agent/avatar/<sha256>`, a core command).
-// checkAvatarFile is the check that store applies before it keeps a file.
+// WP09). The avatar file store is core's (`<app data>/agent/avatar/<sha256>`, L1-WP20c,
+// bridge.acp.avatarSave/avatarRead); keepAgentAvatar checks a picture here first, then keeps only
+// the name core answered. checkAvatarFile is the same check core applies before it keeps a file.
 //
-// Data source (Rule 7): the member's own input, kept in the slice above.
+// Data source (Rule 7): the member's own input, kept in the slice above; avatar files in core.
 // =====================================================================
 import { createSlice } from "../shell/slices/createSlice";
 import { registerSlice } from "../shell/slices/registry";
@@ -107,6 +108,28 @@ export function checkAvatarFile(bytes: Uint8Array): AvatarCheck {
   if (startsWith(bytes, [0xff, 0xd8, 0xff])) return { ok: true, type: "image/jpeg" };
   if (startsWith(bytes, [0x52, 0x49, 0x46, 0x46]) && startsWith(bytes, [0x57, 0x45, 0x42, 0x50], 8)) return { ok: true, type: "image/webp" };
   return { ok: false, reason: "a picture must be a PNG, JPEG or WebP file" };
+}
+
+function toBase64(bytes: Uint8Array): string {
+  let bin = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(bin);
+}
+
+/** L1-WP20c: make `bytes` the agent's avatar. The picture is checked here first (nothing is sent
+ *  for a file that is not one), `save` keeps it in core (bridge.acp.avatarSave, which checks it
+ *  again), and the profile stores only a sha256 name core answered. Resolves null, or why not. */
+export async function keepAgentAvatar(bytes: Uint8Array, save: (dataBase64: string) => Promise<string>): Promise<string | null> {
+  const check = checkAvatarFile(bytes);
+  if (!check.ok) return check.reason;
+  let name: string;
+  try {
+    name = await save(toBase64(bytes));
+  } catch (e) {
+    return e instanceof Error ? e.message : String(e);
+  }
+  if (typeof name !== "string" || !SHA256_HEX.test(name)) return "the picture was not kept on this device";
+  return setAgentAvatar({ kind: "file", sha256: name });
 }
 
 /** Tests: put the profile back to the default, or to a raw saved value. */
