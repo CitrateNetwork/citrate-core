@@ -16,7 +16,10 @@ use serde::{Deserialize, Serialize};
 use tauri::Manager;
 
 use crate::ceremony::{CeremonyView, IntentKind, SignatureIntent};
-use crate::connections::{capture_public_pkce, random_state, ConnError, OAUTH_REDIRECT_URI};
+use crate::connections::{
+    capture_loopback_query, capture_public_pkce, random_state, ConnError, OAUTH_REDIRECT_URI,
+};
+use crate::lanes::l6::social_assertion;
 use crate::oidc::HttpClient;
 use crate::secret::SecretString;
 
@@ -268,23 +271,64 @@ fn fetch_handle(
     Ok(handle)
 }
 
-fn do_link(app: &tauri::AppHandle, network: &str) -> Result<LinkedIdentity, String> {
-    let cfg =
-        net_cfg(network).ok_or_else(|| format!("{network} isn't configured for linking yet"))?;
-    let http = crate::oidc::UreqClient;
+/// L6-WP16b: networks with no public PKCE client, linked through the identity relay, which
+/// returns a signed social assertion instead of a code (`lanes/l6/social_assertion.rs`).
+fn links_via_relay(network: &str) -> bool {
+    network == "linkedin"
+}
 
+/// The relay link is part of connections v2 (`connections::oauth_client::CONNECTIONS_V2`): off,
+/// it refuses before any browser or network call.
+fn relay_link_gate(network: &str, enabled: bool) -> Result<(), String> {
+    if enabled {
+        Ok(())
+    } else {
+        Err(format!("{network} linking is not turned on in this build"))
+    }
+}
+
+/// Opens a URL in the system browser.
+fn browser_opener(app: &tauri::AppHandle) -> impl Fn(&str) -> std::result::Result<(), ConnError> {
     let app_open = app.clone();
-    let open = move |u: &str| -> std::result::Result<(), ConnError> {
+    move |u: &str| {
         use tauri_plugin_opener::OpenerExt;
         app_open
             .opener()
             .open_url(u.to_string(), None::<&str>)
             .map_err(|_| ConnError::Network)
-    };
+    }
+}
+
+/// L6-WP16b: the LinkedIn link. The browser goes through the relay to LinkedIn and back to the
+/// loopback with a signed assertion; the handle is recorded only when the assertion verifies
+/// against the authority's JWKS for this link's `state`. No LinkedIn token reaches the desktop.
+fn do_link_relay(app: &tauri::AppHandle, network: &str) -> Result<LinkedIdentity, String> {
+    relay_link_gate(
+        network,
+        crate::connections::oauth_client::connections_v2_enabled(),
+    )?;
+    let http = crate::oidc::UreqClient;
+    let (state, pairs) =
+        capture_loopback_query(social_assertion::relay_start_url, browser_opener(app))
+            .map_err(|e| e.to_string())?;
+    let jwks = http
+        .get(social_assertion::JWKS_URL, None)
+        .map_err(|_| "could not read the Citrate identity key set".to_string())?;
+    let handle = social_assertion::handle_from_callback(&pairs, &jwks, &state, now_unix())?;
+    record_link(app, network, handle)
+}
+
+fn do_link(app: &tauri::AppHandle, network: &str) -> Result<LinkedIdentity, String> {
+    if links_via_relay(network) {
+        return do_link_relay(app, network);
+    }
+    let cfg =
+        net_cfg(network).ok_or_else(|| format!("{network} isn't configured for linking yet"))?;
+    let http = crate::oidc::UreqClient;
 
     let (code, verifier) = capture_public_pkce(
         |state, challenge| authorize_url(&cfg, state, challenge),
-        open,
+        browser_opener(app),
     )
     .map_err(|e| e.to_string())?;
 
@@ -304,8 +348,17 @@ fn do_link(app: &tauri::AppHandle, network: &str) -> Result<LinkedIdentity, Stri
     let tok: TokenResp =
         serde_json::from_str(&body).map_err(|_| "the token response was unparsable".to_string())?;
 
-    let linked_at = now_unix();
     let handle = fetch_handle(&http, network, &cfg, tok.access_token.expose())?;
+    record_link(app, network, handle)
+}
+
+/// Records a new link as private and unverified, replacing any earlier link for `network`.
+fn record_link(
+    app: &tauri::AppHandle,
+    network: &str,
+    handle: String,
+) -> Result<LinkedIdentity, String> {
+    let linked_at = now_unix();
     let mut links = load_links(app);
     links.retain(|l| l.network != network);
     let stored = StoredLink {
@@ -692,20 +745,13 @@ pub fn social_resolve_sync(
     app: tauri::AppHandle,
     addresses: Vec<String>,
 ) -> Result<Vec<ResolvedIdentity>, String> {
-    let want: std::collections::HashSet<String> =
-        addresses.iter().map(|a| a.to_lowercase()).collect();
-    // Own verified + group-visible bindings (self-resolution).
-    let mut out: Vec<ResolvedIdentity> = load_links(&app)
+    // Own verified + group-visible bindings (self-resolution): verified only (D3), private never
+    // resolves to others (D2).
+    let own: Vec<Face> = load_links(&app)
         .iter()
         .filter_map(|l| {
-            let b = l.binding.as_ref()?; // verified only (D3)
-            if l.visibility != "groups" {
-                return None; // private never resolves to others (D2)
-            }
-            if !want.contains(&b.address.to_lowercase()) {
-                return None;
-            }
-            Some(ResolvedIdentity {
+            let b = l.binding.as_ref()?;
+            (l.visibility == "groups").then(|| Face {
                 address: b.address.clone(),
                 network: l.network.clone(),
                 handle: l.handle.clone(),
@@ -713,16 +759,78 @@ pub fn social_resolve_sync(
         })
         .collect();
     // Foreign bindings shared to us by group members (already recover-verified on ingest, D1).
-    for f in load_foreign(&app) {
-        if want.contains(&f.address.to_lowercase()) {
-            out.push(ResolvedIdentity {
-                address: f.address,
-                network: f.network,
-                handle: f.handle,
-            });
+    let foreign: Vec<Face> = load_foreign(&app)
+        .into_iter()
+        .map(|f| Face {
+            address: f.address,
+            network: f.network,
+            handle: f.handle,
+        })
+        .collect();
+    // L4-WP08: a group identity resolves through a verified link; this device's own group
+    // identity resolves to its own wallet once its own link is signed.
+    let own_link = crate::lanes::l4::comms_link::own_link(&app);
+    Ok(resolve_faces(&addresses, &own, &foreign, |c| {
+        let c = crate::comms::canonical_address(c)?;
+        match &own_link {
+            Some((comms, wallet)) if *comms == c => Some(wallet.clone()),
+            _ => crate::lanes::l4::comms_link::linked_wallet(&app, &c),
+        }
+    }))
+}
+
+/// A verified, group-visible face held on this device, keyed by its binding (wallet) address.
+#[derive(Clone)]
+struct Face {
+    address: String,
+    network: String,
+    handle: String,
+}
+
+/// The faces for each asked address: those whose binding address is the asked address itself, or
+/// the wallet a verified group identity link ties it to (`wallet_of`). Each comes back under the
+/// address it was asked as. Matching is case-insensitive and exact; nothing else maps addresses.
+fn resolve_faces(
+    asked: &[String],
+    own: &[Face],
+    foreign: &[Face],
+    wallet_of: impl Fn(&str) -> Option<String>,
+) -> Vec<ResolvedIdentity> {
+    let same = |a: &str, b: &str| {
+        crate::comms::canonical_address(a).is_some()
+            && crate::comms::canonical_address(a) == crate::comms::canonical_address(b)
+    };
+    let mut out = Vec::new();
+    for a in asked {
+        let linked = wallet_of(a);
+        for f in own.iter().chain(foreign.iter()) {
+            let direct = same(&f.address, a);
+            let via_link = linked.as_deref().is_some_and(|w| same(&f.address, w));
+            if direct || via_link {
+                out.push(ResolvedIdentity {
+                    address: if direct { f.address.clone() } else { a.clone() },
+                    network: f.network.clone(),
+                    handle: f.handle.clone(),
+                });
+            }
         }
     }
-    Ok(out)
+    out
+}
+
+/// Whether the relay `sender` may share a binding naming `binding_address`: the wallet itself, or a
+/// group identity whose verified link (`wallet_of`) names that wallet (L4-WP08, D12).
+fn sender_may_share(
+    sender: &str,
+    binding_address: &str,
+    wallet_of: impl Fn(&str) -> Option<String>,
+) -> bool {
+    if sender.to_lowercase() == binding_address.to_lowercase() {
+        return true;
+    }
+    let linked = wallet_of(sender);
+    let wallet = crate::comms::canonical_address(binding_address);
+    wallet.is_some() && linked.as_deref().and_then(crate::comms::canonical_address) == wallet
 }
 
 /// `social_export_binding` — the shareable payload for a verified, group-visible link (or null). The
@@ -779,8 +887,11 @@ pub fn social_ingest_binding_sync(
     sender: String,
     binding: ExportedBinding,
 ) -> Result<bool, String> {
-    // 1. the sharer must be the address they claim (the relay attributes the message to `sender`).
-    if sender.to_lowercase() != binding.address.to_lowercase() {
+    // 1. the sharer must be the wallet the binding names, or a group identity a verified link
+    //    ties to that wallet (L4-WP08; the relay attributes the message to `sender`).
+    if !sender_may_share(&sender, &binding.address, |c| {
+        crate::lanes::l4::comms_link::linked_wallet(&app, c)
+    }) {
         return Ok(false);
     }
     // 2. the signature must recover to that address over the EXACT binding message (D3).
@@ -1171,6 +1282,25 @@ mod tests {
         assert!(net_cfg("myspace").is_none());
     }
 
+    /// L6-WP16b: LinkedIn has no public PKCE client; it links through the identity relay and its
+    /// signed assertion. X and Discord keep the PKCE path.
+    #[test]
+    fn linkedin_links_through_the_relay_not_pkce() {
+        assert!(net_cfg("linkedin").is_none());
+        assert!(links_via_relay("linkedin"));
+        assert!(
+            !links_via_relay("x") && !links_via_relay("discord") && !links_via_relay("myspace")
+        );
+    }
+
+    /// The relay link is off in a build whose connections v2 flag is off, and says so.
+    #[test]
+    fn relay_link_off_names_the_reason() {
+        let e = relay_link_gate("linkedin", false).unwrap_err();
+        assert!(e.contains("not turned on in this build"), "{e}");
+        assert!(relay_link_gate("linkedin", true).is_ok());
+    }
+
     #[test]
     fn authorize_url_carries_pkce_and_loopback_no_secret() {
         let cfg = net_cfg("discord").unwrap();
@@ -1337,3 +1467,8 @@ mod tests {
 #[cfg(test)]
 #[path = "lanes/l4/characterization/social_char_tests.rs"]
 mod char_tests;
+
+// L4-WP08b: comms senders and comms addresses through the group identity link.
+#[cfg(test)]
+#[path = "lanes/l4/social_link_tests.rs"]
+mod link_tests;

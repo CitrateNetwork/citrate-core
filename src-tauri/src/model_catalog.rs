@@ -24,6 +24,7 @@
 //! path (`hf_auth`).
 
 use crate::lanes::l5::model_caps::{self, CapInputs, HfModelInfo, ModelCapabilities, ModelLicense};
+use crate::lanes::l5::model_license;
 use crate::model::{ModelDescriptor, ModelKind, ModelSource};
 use crate::oidc::{AuthError, HttpClient};
 use serde::{Deserialize, Serialize};
@@ -1137,6 +1138,15 @@ pub async fn model_catalog_download(app: tauri::AppHandle, id: String) -> Result
             .download_url()
             .ok_or_else(|| format!("model '{id}' is bundled and has no catalog download URL"))?;
         std::fs::create_dir_all(&models_dir).map_err(|e| e.to_string())?;
+        // L5-WP04: the licence (read at the commit) and the free space are checked before any
+        // byte is requested; a licence that needs acceptance refuses until the member accepts.
+        let license = license_for(&crate::oidc::UreqClient, &desc)?;
+        let commit = pinned_revision(&desc)?;
+        model_license::require_accepted(&models_dir, &desc.repo, &commit, &license)?;
+        model_license::disk_preflight(
+            crate::model::disk_free(&models_dir),
+            remaining_bytes(&models_dir, &desc),
+        )?;
         crate::model_log::event(&format!(
             "catalog download {} at commit {}",
             desc.file,
@@ -1283,6 +1293,121 @@ pub(crate) fn refuse_non_base(path: &std::path::Path) -> Result<(), String> {
     }
 }
 
+/// L5-WP04: what the download of a catalog id needs before a byte is requested: the licence at
+/// its commit (and the sheet's single-use id when it needs acceptance), the gated-repo note
+/// and the disk check. Read-only: the repo facts and tree, the acceptance record, free space.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DownloadPreflight {
+    pub id: String,
+    pub repo: String,
+    pub commit: String,
+    pub file: String,
+    pub size_bytes: u64,
+    pub license: ModelLicense,
+    pub license_key: String,
+    /// The licence sheet's single-use id, present only when the licence needs the member's
+    /// acceptance and it is not recorded yet.
+    pub sheet_id: Option<String>,
+    pub gated_note: Option<String>,
+    pub free_bytes: Option<u64>,
+    pub need_bytes: u64,
+    /// The `DiskFull:` refusal when there is not enough free space.
+    pub disk_error: Option<String>,
+}
+
+/// The licence of a resolved descriptor: an HF repo's card at the descriptor's commit; a source
+/// with no card (a GitHub release) is unknown, so it needs acceptance.
+fn license_for(http: &dyn HttpClient, desc: &ModelDescriptor) -> Result<ModelLicense, String> {
+    match desc.source {
+        ModelSource::Hf => {
+            let facts = hf_repo(http, &desc.repo, desc.revision.as_deref(), None)?;
+            Ok(model_license::license_of(Some(&facts.info)))
+        }
+        _ => Ok(model_license::license_of(None)),
+    }
+}
+
+/// The commit (or release tag) an acceptance is bound to. Every resolved descriptor carries one;
+/// one without it is refused, never bound to an empty commit that later revisions would share.
+fn pinned_revision(desc: &ModelDescriptor) -> Result<String, String> {
+    desc.revision
+        .clone()
+        .filter(|r| !r.is_empty())
+        .ok_or_else(|| {
+            format!(
+                "'{}' has no pinned revision, so its licence cannot be checked",
+                desc.file
+            )
+        })
+}
+
+/// The bytes still to download for `desc` (its size less a partial already on disk).
+fn remaining_bytes(dir: &std::path::Path, desc: &ModelDescriptor) -> u64 {
+    let part = dir.join(format!("{}.part", local_file_name(&desc.file)));
+    let have = std::fs::metadata(part).map_or(0, |m| m.len());
+    desc.size_bytes.saturating_sub(have)
+}
+
+/// L5-WP04: the preflight of `id` (see [`DownloadPreflight`]).
+pub fn preflight(
+    http: &dyn HttpClient,
+    dir: &std::path::Path,
+    id: &str,
+    hf_connected: bool,
+    free: Option<u64>,
+    now_ms: u64,
+) -> Result<DownloadPreflight, String> {
+    let desc = resolve_by_id_expecting(http, id, None, None)?;
+    let license = license_for(http, &desc)?;
+    let commit = pinned_revision(&desc)?;
+    let license_key = model_license::license_key(&license);
+    let sheet_id = model_license::require_accepted(dir, &desc.repo, &commit, &license)
+        .is_err()
+        .then(|| model_license::offer(&desc.repo, &commit, &license_key, now_ms));
+    let remaining = remaining_bytes(dir, &desc);
+    Ok(DownloadPreflight {
+        id: desc.id.clone(),
+        gated_note: model_license::gated_note(&license, hf_connected),
+        need_bytes: remaining.saturating_add(model_license::DISK_MARGIN_BYTES),
+        disk_error: model_license::disk_preflight(free, remaining).err(),
+        free_bytes: free,
+        repo: desc.repo,
+        commit,
+        file: desc.file,
+        size_bytes: desc.size_bytes,
+        license,
+        license_key,
+        sheet_id,
+    })
+}
+
+/// L5-WP04: **Command, model_catalog_preflight.** The Models screen calls it when the member
+/// presses Download; the sheet shows the licence, the commit and the disk check from it.
+/// Data source: the Hugging Face card at the id's commit, `models/licenses.json`, free disk space.
+#[tauri::command]
+pub async fn model_catalog_preflight(
+    app: tauri::AppHandle,
+    id: String,
+) -> Result<DownloadPreflight, String> {
+    crate::blocking::off_main(move || {
+        use tauri::Manager;
+        let dir = app
+            .path()
+            .app_data_dir()
+            .map_err(|e| e.to_string())?
+            .join("models");
+        let connected = crate::hf_auth::connected_token(&app).is_some();
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis() as u64);
+        // `disk_free` reads the nearest existing ancestor, so a models dir not made yet still counts.
+        let free = crate::model::disk_free(&dir);
+        preflight(&crate::oidc::UreqClient, &dir, &id, connected, free, now_ms)
+    })
+    .await
+}
+
 /// L5-WP03: **Command, model_catalog_inspect.** Inspect a Hugging Face repo at `revision` (a
 /// 40-hex commit) or its current commit: files with roles, the licence, the capability record,
 /// custom code and warnings. Reads the repo facts and tree only (no token, no file download).
@@ -1373,6 +1498,12 @@ pub fn model_catalog_select_sync(
     if drops_adapter {
         crate::fl_rounds::forget_after_base_switch(&app);
     }
+    // L5-WP06: what is served changed, so every capability record may have changed.
+    let _ = tauri::Emitter::emit(
+        &app,
+        crate::lanes::l5::model_caps_ipc::CAPS_CHANGED_EVENT,
+        serde_json::json!({ "id": id }),
+    );
     Ok(())
 }
 

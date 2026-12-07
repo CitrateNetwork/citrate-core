@@ -39,26 +39,41 @@ describe("Datasets states (StateMatrix)", () => {
     expect(m.el.textContent).toContain("Local first. Nothing is shared unless you publish a version.");
     m.done();
   });
-  it("Not deployed: publishing waits for DatasetRegistry, and there is no publish button", async () => {
+  // L8-WP16b: publishing (fl_dataset_publish_propose, behind core's license + PII gate) and cleaning
+  // (fl_dataset_clean_propose, a HIC-1 diff card) are live through Hermes; the panes say how.
+  it("Publish goes through Hermes after core's license and PII checks; DatasetRegistry state is named; no button here", async () => {
     const m = await mount(domain());
     await m.click("Publish");
-    expect(m.el.querySelector('[data-testid="publish-unavailable"]')!.textContent).toContain("DatasetRegistry: Not available yet on this network");
+    const t = m.el.querySelector('[data-testid="publish-hermes"]')!.textContent!;
+    expect(t).toContain("DatasetRegistry: Not available yet on this network");
+    expect(t).toContain("Ask Hermes to publish a version");
+    expect(t).toContain("scans exactly those rows for private information");
+    expect(t).not.toContain("not in this build");
     expect([...m.el.querySelectorAll("button")].map((b) => b.textContent)).not.toContain("Sign and publish");
     m.done();
   });
-  it("Clean with Hermes says it is not in this build", async () => {
+  it("Clean with Hermes: each change is a diff card you accept or reject", async () => {
     const m = await mount(domain());
     await m.click("Clean with Hermes");
-    expect(m.el.querySelector('[data-testid="clean-unavailable"]')!.textContent).toContain("Cleaning with Hermes is not in this build");
+    const t = m.el.querySelector('[data-testid="clean-hermes"]')!.textContent!;
+    expect(t).toContain("Ask Hermes to clean a version");
+    expect(t).toContain("accept or reject");
+    expect(t).not.toContain("not in this build");
     m.done();
   });
-  it("Failure: collecting from a site is refused with the robots.txt and license rule", async () => {
+  it("Unavailable in the preview: collecting from a site needs the desktop app", async () => {
     const m = await mount(domain());
     await m.click("Build a dataset");
     await m.click("Collect from a site");
     const d = document.querySelector('[role="dialog"]')!;
-    expect(d.querySelector('[role="alert"]')!.textContent).toContain("robots.txt disallows collection, or that states no license, is refused");
-    expect(d.querySelector<HTMLButtonElement>('[data-testid="ds-build"]')!.disabled).toBe(true);
+    // L8-WP08b replaced "Collecting from a site is not in this build": the site source is live in
+    // the desktop app (datasetsSite.test.tsx); the web preview has no collector and says so, and no
+    // Build control is offered for it.
+    await act(async () => {});
+    expect(d.textContent).not.toContain("Collecting from a site is not in this build");
+    expect(d.textContent).toContain("Collecting from a site needs the desktop app");
+    expect(d.querySelector('[data-testid="ds-build"]')).toBeNull();
+    expect(d.querySelector('[data-testid="ds-site-check"]')).toBeNull();
     // L8-WP08a replaced "Building from a folder on this device is not in this build": Local files is
     // live in the desktop app (datasetsFolder.test.tsx); here, in the web preview, it says so.
     await m.click("Local files");

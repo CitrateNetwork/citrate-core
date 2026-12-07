@@ -24,7 +24,9 @@ import { ALLOWED_DATA_CLASSES, dataClassWords, loadWorkerTerms, saveWorkerTerms,
 /** The route lanes link to (Hermes policy card, Matches rail). */
 export const SETTINGS_WORK_ROUTE = "settings/work";
 
-export const DEFAULT_TERMS: WorkerTerms = { floorSaltPerUnit: "1.00", hours: { start: "23:00", end: "07:00" }, weekdaysOnly: true, mainsOnly: true, dataClasses: [] };
+/** The defaults until the member saves. No floor: the app writes no money value for the member
+ *  (lead decision 2026-11-30); the member types one if they want one. */
+export const DEFAULT_TERMS: WorkerTerms = { floorSaltPerUnit: null, hours: { start: "23:00", end: "07:00" }, weekdaysOnly: true, mainsOnly: true, dataClasses: [] };
 
 type Section = "terms" | "consent" | "env" | "pay" | "device";
 const SECTIONS: [Section, string][] = [
@@ -220,7 +222,7 @@ export function WorkSettingsView(p: WorkSettingsViewProps) {
             <div style={{ display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", gap: "14px 24px", maxWidth: 820 }}>
               <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12.5 }}>
                 Floor (SALT per unit)
-                <input className="input mono" inputMode="decimal" data-testid="terms-floor" value={terms.floorSaltPerUnit} onChange={(e) => setTerms({ ...terms, floorSaltPerUnit: e.target.value })} />
+                <input className="input mono" inputMode="decimal" data-testid="terms-floor" placeholder="not set" value={terms.floorSaltPerUnit ?? ""} onChange={(e) => setTerms({ ...terms, floorSaltPerUnit: e.target.value.trim() === "" ? null : e.target.value })} />
                 <span className="fl-faint" style={{ fontSize: 11.5 }}>No comparable rounds on this network yet (n = 0).</span>
               </label>
               <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12.5 }}>
@@ -283,7 +285,7 @@ export function WorkSettingsView(p: WorkSettingsViewProps) {
                   </h2>
                 </div>
                 <p style={{ margin: 0, padding: "12px 14px", fontSize: 13 }}>
-                  Floor {draft.floorSaltPerUnit} SALT · {hoursWord(draft)} · {draft.weekdaysOnly ? "weekdays" : "every day"} · {draft.mainsOnly ? "mains only" : "battery allowed"} · {draft.dataClasses.length ? draft.dataClasses.map(dataClassWords).join(", ") : "no data classes"}.
+                  {draft.floorSaltPerUnit === null ? "Floor not set" : `Floor ${draft.floorSaltPerUnit} SALT`} · {hoursWord(draft)} · {draft.weekdaysOnly ? "weekdays" : "every day"} · {draft.mainsOnly ? "mains only" : "battery allowed"} · {draft.dataClasses.length ? draft.dataClasses.map(dataClassWords).join(", ") : "no data classes"}.
                 </p>
                 <div style={{ display: "flex", gap: 8, padding: "10px 14px", borderTop: "1px solid var(--line-1)" }}>
                   <button type="button" className="btn btn-primary btn-sm" onClick={() => void doSave()}>

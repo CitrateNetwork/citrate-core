@@ -1,7 +1,7 @@
 // L8 bridge impl, TAURI: `bridge.trainTogether` in the desktop app (src/bridge/lanes/l8.ts). Each member
 // invokes one registered L8 command (src-tauri/src/commands/l8.rs) through `./invoke`.
 import { invoke } from "./invoke";
-import type { TogetherRounds, TrainTogetherDomain, WorkerBindingRequest, WorkerJoinFile, WorkerKeyStatus } from "../lanes/l8";
+import type { RoundDetail, TogetherRounds, TrainTogetherDomain, WorkerBindingRequest, WorkerJoinFile, WorkerKeyStatus } from "../lanes/l8";
 
 export const tauriTrainTogether: TrainTogetherDomain = {
   rounds() {
@@ -26,5 +26,8 @@ export const tauriTrainTogether: TrainTogetherDomain = {
       wallet: a.wallet,
       bindingSignature: a.bindingSignature,
     });
+  },
+  roundDetail(roundId: string) {
+    return invoke<RoundDetail>("fl_round_detail", { roundId });
   },
 };

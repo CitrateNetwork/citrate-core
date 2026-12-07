@@ -19,5 +19,6 @@ export function simTrainTogether(_host: SimHost): TrainTogetherDomain {
     workerKeyCreate: () => noKey("workerKeyCreate"),
     workerBindingRequest: () => noKey("workerBindingRequest"),
     workerJoinRequest: () => noKey("workerJoinRequest"),
+    roundDetail: () => Promise.reject(new Unavailable("trainTogether", "roundDetail", NO_COORDINATOR_IN_PREVIEW)),
   };
 }

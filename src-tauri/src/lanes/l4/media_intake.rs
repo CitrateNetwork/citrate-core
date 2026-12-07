@@ -77,10 +77,9 @@ pub const MAX_MIME_BYTES: usize = 127;
 /// The feature flag (default on). Off, every put refuses and the chat keeps a file as a name only.
 pub const FLAG: &str = "CITRATE_MEDIA_INTAKE";
 
-const DOMAIN: SealDomain = SealDomain {
-    magic: b"CITRMED\0",
-    hkdf_info: b"citrate.core.media.kek.v1",
-};
+/// Magic `CITRMED\0`, label `citrate.core.media.kek.v1` (kept with every other domain in
+/// `lanes::l9::pqc_seal`).
+const DOMAIN: SealDomain = crate::lanes::l9::pqc_seal::MEDIA_INTAKE;
 const RECORD_PREFIX: &str = "m-";
 const BLOB_PREFIX: &str = "b-";
 const EXT: &str = "sealed";
@@ -560,8 +559,8 @@ fn with_store<T: Send + 'static>(
 }
 
 /// **media_intake_put**: seal one dropped, pasted or picked file. Data source: the file at `path`
-/// (from the OS file picker) or `bytes` (from a drop or paste), read here; the sha256 is computed
-/// here. Returns its blob id, sha256 and size.
+/// (from the OS file picker or a window drop, only when `media_paths` recorded it) or `bytes`
+/// (from a paste), read here; the sha256 is computed here. Returns its blob id, sha256 and size.
 #[tauri::command]
 pub async fn media_intake_put(
     app: tauri::AppHandle,
@@ -571,6 +570,17 @@ pub async fn media_intake_put(
     bytes: Option<Vec<u8>>,
 ) -> Result<MediaRef, String> {
     with_store(app, true, move |s| {
+        // L4-WP18d: a path is read only when the member picked or dropped it (media_paths.rs).
+        if let Some(p) = path.as_deref() {
+            if !super::media_paths::offered()
+                .take(std::path::Path::new(p), super::media_paths::now_ms())
+            {
+                return Err(
+                    "that file was not picked or dropped here; choose it again with Add files"
+                        .into(),
+                );
+            }
+        }
         s.put(&name, &mime, path.as_deref(), bytes)
     })
     .await
