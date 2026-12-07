@@ -227,10 +227,11 @@ c0fe2c42d39a4f531f10520fccdbd1355f8438995e3a3aee6f7fa0e722110438  cluster-daemon
 9558abbaafb1709029b20758a17fb31a6bb50aa0cf31ad6e3edc406520d4cb8b  cluster-daemon-x86_64-pc-windows-msvc-2fb60c906302
 feb2b3c3253d71de558cd05074f231a8c56bbb4b867f81bf52c1bd17252c1107  cluster-daemon-x86_64-pc-windows-msvc-2fb60c906302.PROVENANCE.txt
 # 2026-12-07 (L0-WP10r): hermes-sidecar moves to CitrateNetwork/citrate-agent-runtime 4e0f6f91 (main after #160 P-TLS: one rustls/aws-lc-rs provider, hybrid X25519MLKEM768 first, TLS 1.3 only, installed first; plus #161 wasmtime 50.0.4 (RUSTSEC, needs rustc >= 1.97, so build.toolchain 1.98.1), #162 serde_json 1.0.157, #131 L1-WP07d, #144 capsule dual signatures, L2-WP11b Windows sandbox). Built and fingerprinted on GitHub-hosted
-# runners by .github/workflows/sidecar-pins.yml run 47822374487: macOS on macos-15, Linux x86_64 on ubuntu-22.04, Linux aarch64 on
-# ubuntu-24.04-arm; rustc 1.96.0, --locked, two clean builds with the same bytes each; each PROVENANCE record is pinned next
-# to its bytes. Owner-approved upload (new names only, never overwrite), verified by download. Windows pending. The 7b8d06ff
-# assets stay on runtime-deps, no longer staged.
+# runners by .github/workflows/sidecar-pins.yml run 47822374487 (workflow_dispatch on this PR's branch at 06cdaf6e): macOS on macos-15, Linux x86_64 on ubuntu-22.04, Linux aarch64 on
+# ubuntu-24.04-arm; rustc 1.98.1 (hermes-sidecar build.toolchain: wasmtime 50 needs >= 1.97), --locked, two clean builds with the
+# same bytes each; each PROVENANCE record is pinned next to its bytes. Owner-approved upload (new names only, never overwrite),
+# verified by download. Windows: the release-windows run 47834800097 block below. The 7b8d06ff assets stay on runtime-deps, no
+# longer staged.
 82fed561aa9f26679f23bf9ded8a7ab984e459ab43f968751779f5c4e4af32da  hermes-aarch64-apple-darwin-4e0f6f9165c7
 8668c8dbc60791c3c5fe35cdb50b223ad9c48cb2dd0a8a883144c6601875056e  hermes-aarch64-apple-darwin-4e0f6f9165c7.PROVENANCE.txt
 83e12e875165221dbd26c3256e928f2cb9a11cd6aeec2ddf9354b950ac433068  hermes-x86_64-unknown-linux-gnu-4e0f6f9165c7
