@@ -12,13 +12,17 @@
 //!   it must be safe to run twice.
 //!
 //! L3-WP16: `plugins` adds the tray plugin (the close-to-tray rule on the main window, the macOS
-//! dock click); `setup` manages the tray state and makes the menu-bar icon.
+//! dock click); `setup` manages the tray state and makes the menu-bar icon. L3-WP13 part b:
+//! `plugins` adds the notification plugin.
 
 use tauri::{App, AppHandle, Builder, Runtime};
 
 /// L3's Tauri plugins, registered after the existing ones.
 pub(crate) fn plugins<R: Runtime>(builder: Builder<R>) -> Builder<R> {
-    builder.plugin(super::tray::plugin())
+    // L3-WP13 part b: OS notifications (permission asked only from the member's Allow).
+    builder
+        .plugin(super::tray::plugin())
+        .plugin(super::notify::plugin())
 }
 
 /// L3's start-up step. An error aborts start-up; `lanes::setup_all` names this lane in it.

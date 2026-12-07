@@ -245,20 +245,39 @@ fn os_permission_maps_the_plugin_state() {
     // Part b: the OS permission comes from tauri-plugin-notification. A prompt the OS has not
     // shown yet (with or without a rationale) is NotAsked: never granted until the member allows.
     use tauri_plugin_notification::PermissionState;
-    assert_eq!(permission_from(PermissionState::Granted), NotifyPermission::Granted);
-    assert_eq!(permission_from(PermissionState::Denied), NotifyPermission::Denied);
-    assert_eq!(permission_from(PermissionState::Prompt), NotifyPermission::NotAsked);
+    assert_eq!(
+        permission_from(PermissionState::Granted),
+        NotifyPermission::Granted
+    );
+    assert_eq!(
+        permission_from(PermissionState::Denied),
+        NotifyPermission::Denied
+    );
+    assert_eq!(
+        permission_from(PermissionState::Prompt),
+        NotifyPermission::NotAsked
+    );
     assert_eq!(
         permission_from(PermissionState::PromptWithRationale),
         NotifyPermission::NotAsked
     );
     let r = check_request(&req("Done", "Body", "agent/chat")).expect("valid");
     assert_eq!(
-        decide(&NotifyPrefs::default(), permission_from(PermissionState::Granted), false, &r),
+        decide(
+            &NotifyPrefs::default(),
+            permission_from(PermissionState::Granted),
+            false,
+            &r
+        ),
         NotifyOutcome::Shown
     );
     assert_eq!(
-        decide(&NotifyPrefs::default(), permission_from(PermissionState::Prompt), false, &r),
+        decide(
+            &NotifyPrefs::default(),
+            permission_from(PermissionState::Prompt),
+            false,
+            &r
+        ),
         NotifyOutcome::PermissionDenied
     );
 }
