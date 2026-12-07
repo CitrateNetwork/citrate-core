@@ -38,6 +38,27 @@ pub fn feed_pq(raw: &Value, target: &str) -> Result<Option<FeedPq>, String> {
     }
 }
 
+/// The feed keys whose entry names `download_url` (the artifact the plugin is downloading), in
+/// key order. tauri-plugin-updater's `Update::target` is the OS name, not the key it chose, and a
+/// feed may list one artifact under two keys (`<os>-<arch>-<installer>` and `<os>-<arch>`), so the
+/// gate checks every key that names this artifact. None is an error.
+pub fn platform_keys_for_url(raw: &Value, download_url: &str) -> Result<Vec<String>, String> {
+    let keys: Vec<String> = raw
+        .get("platforms")
+        .and_then(Value::as_object)
+        .map(|p| {
+            p.iter()
+                .filter(|(_, e)| e.get("url").and_then(Value::as_str) == Some(download_url))
+                .map(|(k, _)| k.clone())
+                .collect()
+        })
+        .unwrap_or_default();
+    if keys.is_empty() {
+        return Err("the update feed has no entry for the artifact being downloaded".into());
+    }
+    Ok(keys)
+}
+
 /// Update bytes that passed the gate. The install step takes only these.
 #[derive(Debug)]
 pub struct StagedUpdate {
@@ -81,6 +102,34 @@ impl StagedUpdate {
             bytes,
             outcome,
         })
+    }
+
+    /// Gate `bytes` downloaded from `download_url` (the plugin's `Update::download_url`). Before
+    /// keys are pinned nothing about the feed is read. Once pinned, every feed key that names this
+    /// artifact must carry a PQ half that verifies for that key; the first key is recorded.
+    pub fn verify_for_url(
+        pinned: Option<&ReleaseKeys>,
+        raw: &Value,
+        version: &str,
+        download_url: &str,
+        bytes: Vec<u8>,
+    ) -> Result<Self, String> {
+        let Some(keys) = pinned else {
+            return Self::verify(None, raw, version, download_url, bytes);
+        };
+        let targets = platform_keys_for_url(raw, download_url)?;
+        let (first, rest) = targets.split_first().ok_or("no feed entry")?;
+        for t in rest {
+            let pq = feed_pq(raw, t)?;
+            check(
+                Some(keys),
+                version,
+                t,
+                pq.as_ref(),
+                &artifact_sha512(&bytes),
+            )?;
+        }
+        Self::verify(Some(keys), raw, version, first, bytes)
     }
 
     /// The verified bytes, exactly as downloaded.
