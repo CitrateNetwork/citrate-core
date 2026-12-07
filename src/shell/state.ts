@@ -179,6 +179,8 @@ export interface QueuedChat {
   steer: boolean;
   /** #690: what was attached with @ when it was typed. */
   attachments?: ChatAttachment[];
+  /** L4-WP18f: the media chips it was typed with (sealed blobs). */
+  media?: MediaAttachment[];
   /** The conversation it was typed in. It is only ever sent there. */
   threadId: string;
 }

@@ -42,7 +42,7 @@ fn ws(f: &Fx) -> PathBuf {
 fn fresh_install_with_the_grant_turns_the_terminal_default_on() {
     let f = fx();
     f.store.add_folder(&ws(&f), true, true, 1).expect("grant");
-    let st = status(&f.home, &f.store, Some(InstallKind::New));
+    let st = status(&f.home, &f.store, Some(InstallKind::New), false);
     assert_eq!(st.path, ws(&f).display().to_string());
     assert!(st.granted);
     assert_eq!(
@@ -55,14 +55,14 @@ fn fresh_install_with_the_grant_turns_the_terminal_default_on() {
 #[test]
 fn upgrade_grants_nothing_and_has_no_fresh_default() {
     let f = fx();
-    let st = status(&f.home, &f.store, Some(InstallKind::Upgrade));
+    let st = status(&f.home, &f.store, Some(InstallKind::Upgrade), false);
     assert!(
         !st.granted && !st.fresh_default,
         "the checklist card offers it"
     );
     // Even a workspace the member granted by hand on an upgrade is not a fresh default.
     f.store.add_folder(&ws(&f), true, true, 1).expect("grant");
-    let st = status(&f.home, &f.store, Some(InstallKind::Upgrade));
+    let st = status(&f.home, &f.store, Some(InstallKind::Upgrade), false);
     assert!(st.granted && !st.fresh_default);
 }
 
@@ -70,9 +70,9 @@ fn upgrade_grants_nothing_and_has_no_fresh_default() {
 fn revoke_turns_tools_off() {
     let f = fx();
     let ids = f.store.add_folder(&ws(&f), true, true, 1).expect("grant");
-    assert!(status(&f.home, &f.store, Some(InstallKind::New)).granted);
+    assert!(status(&f.home, &f.store, Some(InstallKind::New), false).granted);
     f.store.revoke(&ids[0], 2).expect("revoke");
-    let st = status(&f.home, &f.store, Some(InstallKind::New));
+    let st = status(&f.home, &f.store, Some(InstallKind::New), false);
     assert!(
         !st.granted && !st.fresh_default,
         "one of the two grants gone is enough"
@@ -85,7 +85,7 @@ fn read_only_or_another_folder_is_not_the_workspace_grant() {
     f.store
         .add_folder(&ws(&f), true, false, 1)
         .expect("read only");
-    assert!(!status(&f.home, &f.store, Some(InstallKind::New)).granted);
+    assert!(!status(&f.home, &f.store, Some(InstallKind::New), false).granted);
     let f = fx();
     let other = f.home.join("Projects");
     std::fs::create_dir_all(&other).expect("mkdir");
@@ -93,7 +93,7 @@ fn read_only_or_another_folder_is_not_the_workspace_grant() {
         .add_folder(&other, true, true, 1)
         .expect("another folder");
     assert!(
-        !status(&f.home, &f.store, Some(InstallKind::New)).granted,
+        !status(&f.home, &f.store, Some(InstallKind::New), false).granted,
         "a grant on another folder is not the workspace default"
     );
 }
@@ -102,5 +102,16 @@ fn read_only_or_another_folder_is_not_the_workspace_grant() {
 fn missing_or_damaged_marker_has_no_fresh_default() {
     let f = fx();
     f.store.add_folder(&ws(&f), true, true, 1).expect("grant");
-    assert!(!status(&f.home, &f.store, None).fresh_default);
+    assert!(!status(&f.home, &f.store, None, false).fresh_default);
+}
+
+#[test]
+fn a_recorded_terminal_choice_ends_the_fresh_default() {
+    // Review R1 C1 (#1462): once the member's terminal choice is on disk
+    // (hermes/terminal-settings.json), webview storage loss must not turn the terminal back on.
+    let f = fx();
+    f.store.add_folder(&ws(&f), true, true, 1).expect("grant");
+    let st = status(&f.home, &f.store, Some(InstallKind::New), true);
+    assert!(st.granted);
+    assert!(!st.fresh_default);
 }

@@ -26,18 +26,21 @@ pub struct WorkspaceStatus {
     pub path: String,
     /// A live read grant and a live write grant name exactly this folder.
     pub granted: bool,
-    /// This install is new (first-run marker `New`) and the folder is granted, so the terminal
-    /// default is on. Always false on an upgrade, on a damaged or missing marker, and on Windows,
-    /// where first run grants nothing.
+    /// This install is new (first-run marker `New`), the folder is granted and the member has not
+    /// recorded a terminal choice yet, so the terminal default is on. Always false on an upgrade,
+    /// on a damaged or missing marker, on Windows (first run grants nothing), and once
+    /// `hermes/terminal-settings.json` exists (the member's own choice wins, even after the
+    /// webview's storage is lost).
     pub fresh_default: bool,
 }
 
-/// The status for `home`, from the grant document in `store` and the install kind first run
-/// recorded (`None` when no readable marker exists).
+/// The status for `home`, from the grant document in `store`, the install kind first run
+/// recorded (`None` when no readable marker exists) and whether a terminal choice is on disk.
 pub(crate) fn status(
     home: &Path,
     store: &GrantStore,
     install: Option<InstallKind>,
+    terminal_choice_recorded: bool,
 ) -> WorkspaceStatus {
     let home = std::fs::canonicalize(home).unwrap_or_else(|_| home.to_path_buf());
     let ws = home.join(WORKSPACE_DIR_NAME);
@@ -57,14 +60,18 @@ pub(crate) fn status(
     WorkspaceStatus {
         path: root,
         granted,
-        fresh_default: cfg!(unix) && granted && install == Some(InstallKind::New),
+        fresh_default: cfg!(unix)
+            && granted
+            && install == Some(InstallKind::New)
+            && !terminal_choice_recorded,
     }
 }
 
 /// `workspace_default_status`: the default workspace's status for the terminal default and the
 /// upgrade checklist card. Read only.
 /// Data source: the grant document (`<app data>/agent/agent-grants.json`), the member's home
-/// folder from the path resolver, and the Hermes data folder's first-run marker.
+/// folder from the path resolver, the Hermes data folder's first-run marker, and whether
+/// `<app local data>/hermes/terminal-settings.json` exists (the member's recorded terminal choice).
 #[tauri::command]
 pub async fn workspace_default_status(app: tauri::AppHandle) -> Result<WorkspaceStatus, String> {
     use tauri::Manager;
@@ -73,7 +80,17 @@ pub async fn workspace_default_status(app: tauri::AppHandle) -> Result<Workspace
     let install = crate::hermes_setup::hermes_dir(&app)
         .ok()
         .and_then(|d| crate::hermes_setup::read_marker(&d));
-    Ok(status(&home, &store, install))
+    let choice = app
+        .path()
+        .app_local_data_dir()
+        .map(|d| {
+            d.join("hermes")
+                .join(crate::hermes_terminal::SETTINGS_FILE)
+                .exists()
+        })
+        // An unreadable path cannot show a choice; fail closed on the default (no terminal).
+        .unwrap_or(true);
+    Ok(status(&home, &store, install, choice))
 }
 
 #[cfg(test)]

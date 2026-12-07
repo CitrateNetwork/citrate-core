@@ -8,7 +8,9 @@
 //! `<app data>/agents/<id>/home` (`agent_auth::AgentHomes`), the in-process model proxy (route
 //! tokens, `agent_auth::mint_agent_route`), the agent process's own ACP stdio, and (L1-WP04) the
 //! member's workspace repository, where each session gets its own git worktree
-//! (`citrate_acp_host::worktree`).
+//! (`citrate_acp_host::worktree`), and (L1-WP16a) the Core MCP gateway, the one MCP server of
+//! every session, with a bearer of its own revoked on every way the session closes
+//! (`lanes::l1::gateway_sessions`).
 //!
 //! Not wired to a Tauri command yet: an agent is runnable only once the component updater installs
 //! it (WP13; "not installable in this build" until the signing ceremony), so the `agent_session_*`
@@ -18,6 +20,7 @@
 #![cfg_attr(not(test), allow(dead_code))]
 
 use crate::hermes::agent_auth::{self, AgentHomes, AgentId, ROUTE_TOKEN_ENV};
+use crate::lanes::l1::gateway_sessions;
 use crate::model_proxy::ProxyGrant;
 use citrate_acp_host::install::{node_preload_sha256, InstallLayout, NODE_PRELOAD_PATH};
 use citrate_acp_host::permission::DenyByDefault;
@@ -504,34 +507,61 @@ pub fn start_session(l: Launch) -> Result<String, Box<StartFailure>> {
             flag,
         }
     };
+    // The session's gateway bearer: revoked when `lease` drops (a failed or aborted start).
+    let (lease, gateway) = gateway_sessions::lease(&agent).map_err(|reason| {
+        Box::new(StartFailure {
+            reason,
+            initialize: None,
+            auth_required: false,
+            stderr_tail: String::new(),
+        })
+    })?;
     let started = reg.host.start(SessionStart {
         spec: l.spec,
         env: l.env,
         cwd: l.cwd,
-        mcp_servers: vec![],
+        mcp_servers: vec![gateway],
         authenticate: None,
         abort: Some(pending.flag.clone()),
     })?;
-    // Publish, or find the start aborted, under the same lock sign-out marks the agent under.
-    let aborted = {
+    // An agent that exits on its own loses its bearer then, not only at end_session; if it has
+    // exited already, the bearer is revoked here.
+    started.on_exit(lease.revoker());
+    // Publish, or find the start aborted, under the same lock sign-out marks the agent under; the
+    // session and its lease are published together (end_session removes both under this lock).
+    let key = format!("{}:{}", started.runtime_id(), started.acp_session_id());
+    let (s, why) = {
         let st = lock(&reg.starting);
         if pending.flag.load(SeqCst) {
-            Some(started)
+            (started, stopped(&agent))
+        } else if lock(&reg.live).contains_key(&key) {
+            // The ACP id as shown (redacted) is the key: a second session under one key would
+            // replace the first and revoke its bearer.
+            (
+                started,
+                Box::new(StartFailure {
+                    reason: format!(
+                        "{agent}: the agent answered a session id that is already in use; not started"
+                    ),
+                    initialize: None,
+                    auth_required: false,
+                    stderr_tail: String::new(),
+                }),
+            )
         } else {
-            let key = format!("{}:{}", started.runtime_id(), started.acp_session_id());
             lock(&reg.live).insert(key.clone(), Arc::new(started));
+            gateway_sessions::keep(&key, lease);
             drop(st);
             drop(pending);
             return Ok(key);
         }
     };
-    if let Some(s) = aborted {
-        // Signed out or removed after the agent answered but before the session was published.
-        // Stop it before the flag goes, so the waiting sign-out resumes only once it is gone.
-        s.shutdown();
-    }
+    // Signed out or removed after the agent answered but before the session was published, or a
+    // duplicate key. Stop it before the flag goes, so a waiting sign-out resumes only once it is
+    // gone. The lease drops with this frame (its bearer is revoked).
+    s.shutdown();
     drop(pending);
-    Err(stopped(&agent))
+    Err(why)
 }
 
 /// Where a placed session works, and the manager that made its worktree.
@@ -712,7 +742,17 @@ pub fn open_session(
 /// Stops session `key` and closes its worktree. `None` when no such session is known;
 /// `Some(Ok(None))` for a session that worked in the plain folder.
 pub fn end_session(key: &str) -> Option<Result<Option<Closed>, String>> {
-    let s = live().and_then(|m| lock(m).remove(key));
+    // Under the lock a start publishes its session and lease under: either both are published
+    // and both go here, or neither is yet and this session is unknown.
+    let s = REGISTRY
+        .get()
+        .and_then(|r| r.as_ref().ok())
+        .and_then(|reg| {
+            let _st = lock(&reg.starting);
+            let s = lock(&reg.live).remove(key);
+            gateway_sessions::release(key);
+            s
+        });
     if let Some(s) = &s {
         s.shutdown();
     }
@@ -827,6 +867,7 @@ pub fn close_agent(id: &str) -> (AgentStopped, Closing) {
             .collect();
         keys.iter().filter_map(|k| map.remove(k)).collect()
     };
+    gateway_sessions::release_agent(id);
     for s in &gone {
         s.shutdown();
     }
@@ -856,6 +897,44 @@ pub fn close_agent(id: &str) -> (AgentStopped, Closing) {
 /// [`close_agent`] without holding the agent closed afterwards.
 pub fn close_agent_sessions(id: &str) -> usize {
     close_agent(id).0.sessions
+}
+
+/// The kill switch's ACP half (`hic_stop_all`, L2): stop every live ACP session of every agent,
+/// and every start in flight, revoking each session's Core MCP gateway bearer and closing its
+/// worktree as sign-out does ([`close_agent`]). A stop, not a ban: the agents may start again
+/// afterwards. Answers each agent stopped with how many live sessions it had.
+// Called by L2's `HermesStopper::stop_all_sessions` (lanes/l2/hic/ipc.rs) once that one-line seam
+// lands; until then only the tests reach it.
+#[allow(dead_code)]
+pub fn stop_all_agent_sessions() -> Vec<(String, usize)> {
+    stop_agent_sessions_where(|_| true)
+}
+
+/// [`stop_all_agent_sessions`] for the agents `pick` selects (tests share one registry).
+pub(crate) fn stop_agent_sessions_where(pick: impl Fn(&str) -> bool) -> Vec<(String, usize)> {
+    let Some(reg) = REGISTRY.get().and_then(|r| r.as_ref().ok()) else {
+        return vec![];
+    };
+    let mut agents: std::collections::BTreeSet<String> = lock(&reg.live)
+        .keys()
+        .filter_map(|k| k.split(':').next())
+        .map(str::to_string)
+        .collect();
+    agents.extend(
+        lock(&reg.starting)
+            .pending
+            .iter()
+            .filter(|(_, v)| !v.is_empty())
+            .map(|(a, _)| a.clone()),
+    );
+    agents
+        .into_iter()
+        .filter(|a| pick(a))
+        .map(|a| {
+            let n = close_agent_sessions(&a);
+            (a, n)
+        })
+        .collect()
 }
 
 /// Worktrees found again after a restart, by path, each with the manager of its workspace.

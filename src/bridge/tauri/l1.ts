@@ -1,7 +1,7 @@
 // L1 bridge impl, TAURI: `bridge.acp` in the desktop app (src/bridge/lanes/l1.ts). Each member
 // L1 adds here invokes one registered L1 command (src-tauri/src/commands/l1.rs) through
 // `./invoke`.
-import type { AcpDomain, AgentHomeStatus, WorkspaceStatus } from "../lanes/l1";
+import type { AcpDomain, AgentHomeStatus, ServingWindow, WorkspaceStatus } from "../lanes/l1";
 import { invoke } from "./invoke";
 
 export const tauriAcp: AcpDomain = {
@@ -24,5 +24,14 @@ export const tauriAcp: AcpDomain = {
   },
   workspaceStatus() {
     return invoke<WorkspaceStatus>("workspace_default_status");
+  },
+  servingWindow() {
+    return invoke<ServingWindow>("hermes_serving_window");
+  },
+  avatarSave(dataBase64) {
+    return invoke<string>("agent_avatar_save", { dataBase64 });
+  },
+  avatarRead(sha256) {
+    return invoke<string>("agent_avatar_read", { sha256 });
   },
 };

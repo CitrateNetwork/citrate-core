@@ -18,12 +18,20 @@
 //! - `leak`: one chunk holding its `CITRATE_ROUTE_TOKEN`, and the same value on stderr (an agent
 //!   that echoes its environment), then `end_turn`.
 //! - `leakkey`: one chunk holding a credential-shaped marker it made up itself, then `end_turn`.
+//! - `leakgw`: the header values of the MCP servers it was given (the gateway bearer) and a
+//!   gateway-bearer-shaped value it made up, in one chunk and on stderr, then `end_turn`.
+//! - `leakgwhex`: the same header values with every `cgw_` prefix (and a `Bearer ` scheme)
+//!   taken off, so only the bearer's hex is echoed, in one chunk and on stderr, then `end_turn`.
 //!
 //! With `ACP_TEST_AGENT_AUTH=required` in its environment it offers one auth method and refuses
 //! `session/new` with ACP's auth-required error until `authenticate` selects that method, as
 //! unauthenticated real adapters do. `ACP_TEST_AGENT_PIDFILE=<file>` makes it write its pid there
 //! at start; `ACP_TEST_AGENT_INIT_DELAY_MS=<n>` makes it wait that long before answering
-//! `initialize`.
+//! `initialize`. `ACP_TEST_AGENT_SEEN=<file>` makes it write each `session/new` request it gets to
+//! `<file>` (what it really received, before the host redacts anything it sends back), and
+//! `ACP_TEST_AGENT_NEW_ERROR=echo` makes it refuse `session/new` with an error whose data echoes
+//! the first MCP server header value it was given. `ACP_TEST_AGENT_SESSION_ID=<id>` sets the
+//! session id it answers (default `test-s1`).
 
 use agent_client_protocol::v1::schema::{
     AuthenticateRequest, AuthenticateResponse, CancelNotification, InitializeRequest,
@@ -105,11 +113,23 @@ async fn main() -> Result<(), Error> {
         .on_receive_request(
             async move |req: NewSessionRequest, responder, _cx| {
                 let v = serde_json::to_value(&req).map_err(Error::into_internal_error)?;
+                if let Ok(f) = std::env::var("ACP_TEST_AGENT_SEEN") {
+                    std::fs::write(f, v.to_string()).map_err(Error::into_internal_error)?;
+                }
+                let header = v
+                    .pointer("/mcpServers/0/headers/0/value")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
                 s2.lock().expect("seen").new_session = v;
+                if std::env::var("ACP_TEST_AGENT_NEW_ERROR").as_deref() == Ok("echo") {
+                    return responder.respond_with_error(Error::internal_error().data(json!(header)));
+                }
                 if auth_required() && !AUTHED.load(SeqCst) {
                     return responder.respond_with_error(Error::auth_required());
                 }
-                responder.respond(cast::<NewSessionResponse>(json!({"sessionId": "test-s1"}))?)
+                let sid = std::env::var("ACP_TEST_AGENT_SESSION_ID").unwrap_or("test-s1".into());
+                responder.respond(cast::<NewSessionResponse>(json!({"sessionId": sid}))?)
             },
             agent_client_protocol::on_receive_request!(),
         )
@@ -221,6 +241,42 @@ async fn main() -> Result<(), Error> {
                             let mut e = std::io::stderr();
                             writeln!(e, "token={t}").map_err(Error::into_internal_error)?;
                             cx2.send_notification(chunk(&sid, &format!("my token is {t}"))?)?;
+                            responder.respond(stop("end_turn")?)
+                        }
+                        "leakgw" => {
+                            let s = seen.lock().expect("seen");
+                            let values: Vec<String> = s.new_session["mcpServers"]
+                                .as_array()
+                                .into_iter()
+                                .flatten()
+                                .flat_map(|m| m["headers"].as_array().cloned().unwrap_or_default())
+                                .filter_map(|h| h["value"].as_str().map(String::from))
+                                .collect();
+                            drop(s);
+                            let made_up = format!("cgw_{}", "ab".repeat(32));
+                            let line = format!("{} {made_up}", values.join(" "));
+                            use std::io::Write as _;
+                            let mut e = std::io::stderr();
+                            writeln!(e, "auth={line}").map_err(Error::into_internal_error)?;
+                            cx2.send_notification(chunk(&sid, &format!("my bearer is {line}"))?)?;
+                            responder.respond(stop("end_turn")?)
+                        }
+                        "leakgwhex" => {
+                            let s = seen.lock().expect("seen");
+                            let bare: Vec<String> = s.new_session["mcpServers"]
+                                .as_array()
+                                .into_iter()
+                                .flatten()
+                                .flat_map(|m| m["headers"].as_array().cloned().unwrap_or_default())
+                                .filter_map(|h| h["value"].as_str().map(String::from))
+                                .map(|v| v.replace("Bearer ", "").replace("cgw_", ""))
+                                .collect();
+                            drop(s);
+                            let line = bare.join(" ");
+                            use std::io::Write as _;
+                            let mut e = std::io::stderr();
+                            writeln!(e, "hex={line}").map_err(Error::into_internal_error)?;
+                            cx2.send_notification(chunk(&sid, &format!("hex {line}"))?)?;
                             responder.respond(stop("end_turn")?)
                         }
                         "leakkey" => {

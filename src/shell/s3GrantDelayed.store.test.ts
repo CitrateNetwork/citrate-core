@@ -11,9 +11,9 @@
 //   - the settle clearing the delayed flag.
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
-type GrantShape = { attributedStakeWei: string; hasSbt: boolean };
-const NOT_GRANTED: GrantShape = { attributedStakeWei: "0", hasSbt: false };
-const GRANTED: GrantShape = { attributedStakeWei: (32000n * 10n ** 18n).toString(), hasSbt: true };
+type GrantShape = { attributedStakeWei: string; stakeRequirementWei: string; hasSbt: boolean };
+const NOT_GRANTED: GrantShape = { attributedStakeWei: "0", stakeRequirementWei: FIXTURE_REQUIREMENT_WEI, hasSbt: false };
+const GRANTED: GrantShape = { attributedStakeWei: FIXTURE_REQUIREMENT_WEI, stakeRequirementWei: FIXTURE_REQUIREMENT_WEI, hasSbt: true };
 const grantState = { current: NOT_GRANTED as GrantShape };
 type Health = { signerReady: boolean | null; signerState: string | null };
 const health = { current: { signerReady: true, signerState: "ready" } as Health | Error };
@@ -45,6 +45,7 @@ vi.mock("../bridge", () => ({
 vi.mock("../bridge/mode", () => ({ BRIDGE_MODE: "tauri", assertSimAllowed: () => {} }));
 
 import { Store } from "./store";
+import { FIXTURE_REQUIREMENT_WEI } from "./__fixtures__/grantRequirement";
 
 async function flush(): Promise<void> {
   for (let i = 0; i < 6; i++) await Promise.resolve();
