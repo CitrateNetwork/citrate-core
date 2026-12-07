@@ -181,6 +181,58 @@
         "registry+https://github.com/rust-lang/crates.io-index"
       ],
       "drift": "citrate-federation manifest.toml [[drift]] consumer citrate-core, dep_repo citrate-pqc, file src-tauri/Cargo.toml, pin_field citrate-pqc (rev 247d563e from L0-WP10q; sig feature from L9-WP18)"
+    },
+    {
+      "deps": [
+        "cargo:citrate-stark",
+        "cargo:p3-air",
+        "cargo:p3-challenger",
+        "cargo:p3-commit",
+        "cargo:p3-dft",
+        "cargo:p3-field",
+        "cargo:p3-fri",
+        "cargo:p3-keccak",
+        "cargo:p3-koala-bear",
+        "cargo:p3-matrix",
+        "cargo:p3-maybe-rayon",
+        "cargo:p3-mds",
+        "cargo:p3-merkle-tree",
+        "cargo:p3-monty-31",
+        "cargo:p3-poseidon1",
+        "cargo:p3-poseidon2",
+        "cargo:p3-poseidon2-air",
+        "cargo:p3-security",
+        "cargo:p3-symmetric",
+        "cargo:p3-uni-stark",
+        "cargo:p3-util",
+        "cargo:allocator-api2",
+        "cargo:cobs",
+        "cargo:crossbeam-deque",
+        "cargo:crossbeam-epoch",
+        "cargo:embedded-io",
+        "cargo:itertools",
+        "cargo:libm",
+        "cargo:num-bigint",
+        "cargo:postcard",
+        "cargo:rayon",
+        "cargo:rayon-core",
+        "cargo:spin"
+      ],
+      "lane": "L0",
+      "wp": "TOK1B B21 (ADR 2026-12-07 M5, in-app STARK membership prover; replaces #1534)",
+      "reason": "crates/citrate-membership-prover proves TOK1B membership in the app with the hash-based STARK that precompile 0x0131 verifies (owner decision B21, 2026-12-07: BN254 retired for proof soundness). The statement, prover and verifier come from ONE crate, citrate-chain crates/citrate-stark (member API, chain#619 on #617/#615), pinned by git rev; it brings citrate-chain's vendored Plonky3 @0d803737 as owned path crates (p3-*), served from the same citrate-chain git source. Third-party crates.io packages that arrive with them: rayon/rayon-core and crossbeam-deque/crossbeam-epoch (the prover's thread pool), postcard with cobs and embedded-io 0.4/0.6 (the proof encoding 0x0131 decodes), itertools 0.15, num-bigint 0.5, spin 0.12, libm and allocator-api2 (Plonky3 field and DFT code). Versions match citrate-chain's Cargo.lock (allocator-api2 held at 0.2.21 to match it).",
+      "licence": "MIT OR Apache-2.0 (citrate-chain vendored Plonky3 p3-*; rayon, rayon-core, crossbeam-deque, crossbeam-epoch, postcard, cobs, embedded-io, itertools, num-bigint, allocator-api2); MIT (spin, libm); citrate-stark is first-party (citrate-chain licence)",
+      "reviewer": "pending: independent review (review pool, crypto) plus the B21 circuit-and-prover review (ADR M7)",
+      "supply_chain": {
+        "skill": "supply-chain-risk-auditor",
+        "result": "pass-with-notes",
+        "notes": "Checked on crates.io 2026-12-07, none yanked at the locked versions: rayon 1.12.0 (227.8M downloads), rayon-core 1.13.0 (370.3M), crossbeam-deque 0.8.8 (76.8M), crossbeam-epoch 0.9.21 (89.9M), postcard 1.2.0 (1.95M; published 2026-11-21, recent, the same version citrate-chain locks), cobs 0.3.0 (93.2M), embedded-io 0.4.0 / 0.6.1 (101.6M / 107.9M), itertools 0.15.0 (80.0M), num-bigint 0.5.1 (37.9M), spin 0.12.3 (5.0M), libm 0.2.16 (326.9M), allocator-api2 0.2.21 (held one release below the 2026-11-26 0.2.22 to match citrate-chain). The p3-* crates are not fetched from crates.io: they are citrate-chain's vendored, pinned copy of Plonky3 (rev 0d803737, its own no-curves CI gate, chain#615), reviewed in that repo. No elliptic-curve or pairing crate enters through this row."
+      },
+      "origins": [
+        "registry+https://github.com/rust-lang/crates.io-index",
+        "git+https://github.com/CitrateNetwork/citrate-chain.git"
+      ],
+      "drift": "citrate-federation manifest.toml [[drift]] consumer citrate-core, dep_repo citrate-chain, file crates/citrate-membership-prover/Cargo.toml, pin_field citrate-stark (B21; pinned to the bundled node's chain rev once chain#615/#617/#619 merge)"
     }
   ]
 }

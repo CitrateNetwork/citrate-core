@@ -167,6 +167,10 @@ citrate-commd = { git = "https://github.com/CitrateNetwork/citrate-chain.git", r
 # Rule 12 [[drift]] in citrate-federation manifest.toml; release/dep-intake.json rows L9-WP14
 # and L9-WP18. `sign` is enabled only on the dev-dependency for test key generation.
 citrate-pqc = { git = "https://github.com/CitrateNetwork/citrate-pqc", rev = "247d563e0d21c6a5e46c5c755eef93a410b57ed7", default-features = false, features = ["sig"] }
+# TOK1B B21 (ADR 2026-12-07 M5): the in-app STARK membership prover (crates/citrate-membership-prover,
+# over citrate-chain crates/citrate-stark at the bundled node's rev). Replaces the BN254 Semaphore
+# prover of #1534. Rule 12 [[drift]] in citrate-federation manifest.toml.
+citrate-membership-prover = { path = "../crates/citrate-membership-prover" }
 # W1.1 — proposer identity. The node's block-signing (proposer) key is a deterministic
 # ed25519 key seeded from Sha3_256(domain ‖ coinbase32); the app must derive the SAME
 # public value to read validatorInfo(pubkey) and drive registration. We reimplement the

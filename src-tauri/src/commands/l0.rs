@@ -359,6 +359,11 @@ macro_rules! v60_commands_l0 {
             // SignatureCeremony; signs nothing here).
             agent_sbt::agent_sbt_status,
             agent_sbt::agent_sbt_mint,
+            // TOK1B B21: the in-app STARK membership identity and mint (no command takes or
+            // returns the member seed; membership_stark module notes).
+            lanes::l0::membership_stark::membership_stark_identity,
+            lanes::l0::membership_stark::membership_stark_identity_create,
+            lanes::l0::membership_stark::membership_stark_mint,
             // IPFS — the bundled kubo daemon (artifact/model pin/add on 127.0.0.1:5001). Started
             // here; it stops with the app.
             ipfs::ipfs_start,

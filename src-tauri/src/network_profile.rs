@@ -100,8 +100,33 @@ struct RawProfile {
     /// without it is still ready.
     #[serde(default)]
     fl_coordinator: Option<FlCoordinator>,
+    /// TOK1B B21: the network's STARK membership verifier. Absent = none (the in-app mint refuses).
+    #[serde(default)]
+    stark_membership: Option<StarkMembership>,
     #[serde(default)]
     pending: BTreeMap<String, String>,
+}
+
+/// TOK1B B21 (ADR 2026-12-07): the network's STARK membership settings (`starkMembership`). Absent
+/// = the network has no precompile 0x0131, so the in-app membership mint fails closed
+/// (`membership_stark::gate`). Written by the genesis cut for a network that activates 0x0131.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StarkMembership {
+    /// The verifier precompile, `0x` + 40 hex (0x...0131).
+    pub verifier_precompile: String,
+    /// The AIR id the precompile dispatches membership proofs on.
+    pub air_id: u32,
+    /// The one parameter set the precompile accepts for that AIR.
+    pub param_set: String,
+    /// The membership mint contract (`MemberSBTv2`), `0x` + 40 hex.
+    pub mint_contract: String,
+    /// The `AttestorRegistry`, `0x` + 40 hex.
+    pub attestor_registry: String,
+    /// The registry scope (credScope) membership is proved in.
+    pub cred_scope: u8,
+    /// The registry's deployment block (where the event scan starts; 0 for a block-0 contract).
+    pub registry_from_block: u64,
 }
 
 /// The network's FL coordinator as a profile publishes it (`flCoordinator`). Read it only through
@@ -232,6 +257,8 @@ pub struct NetworkProfile {
     /// The FL coordinator as written (unchecked); private: [`Self::fl_coordinator`] is the only
     /// way out.
     fl_coordinator: Option<FlCoordinator>,
+    /// TOK1B B21: the STARK membership verifier settings; `None` = the network has no 0x0131.
+    pub stark_membership: Option<StarkMembership>,
     /// For each unset field: what sets it.
     pub pending: BTreeMap<String, String>,
 }
@@ -435,6 +462,7 @@ fn parse(json: &str) -> Result<(String, Vec<NetworkProfile>), ProfileError> {
             payouts_open: p.payouts_open,
             fl_code_pins: p.fl_code_pins.map(fl_pins_in_order).unwrap_or_default(),
             fl_coordinator: p.fl_coordinator,
+            stark_membership: p.stark_membership,
             pending: p.pending,
         })
         .collect();

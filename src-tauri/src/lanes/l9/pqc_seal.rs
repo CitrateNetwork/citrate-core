@@ -79,13 +79,20 @@ pub(crate) const MEDIA_INTAKE: SealDomain = SealDomain {
     magic: b"CITRMED\0",
     hkdf_info: b"citrate.core.media.kek.v1",
 };
+/// The TOK1B membership seed (`membership_stark`, B21): the 32 bytes the STARK membership secret,
+/// identity commitment and nullifiers derive from.
+pub(crate) const MEMBER_SEED: SealDomain = SealDomain {
+    magic: b"CITRMSD\0",
+    hkdf_info: b"citrate.core.member-seed.kek.v1",
+};
 /// Every domain above.
 #[cfg(test)]
-pub(crate) const DOMAINS: [&SealDomain; 4] = [
+pub(crate) const DOMAINS: [&SealDomain; 5] = [
     &HERMES_HISTORY,
     &FL_DATASETS,
     &GROUPS_HISTORY,
     &MEDIA_INTAKE,
+    &MEMBER_SEED,
 ];
 
 /// The version 1 envelope (ML-KEM-768); read only unless the rollback flag is set.
