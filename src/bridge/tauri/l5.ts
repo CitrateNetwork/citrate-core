@@ -2,7 +2,7 @@
 // L5 adds here invokes one registered L5 command (src-tauri/src/commands/l5.rs) through
 // `./invoke`.
 import type { RepoInspection } from "../domains/modelsCatalog";
-import type { ChatImageResult, CompanionStatus, DownloadPreflight, LicenseAcceptance, MediaDomain, MediaImageOptions, ModelCapabilities, VoiceSettings, VoiceStatus } from "../lanes/l5";
+import type { ChatImageResult, CompanionStatus, DownloadPreflight, LicenseAcceptance, LoraLibraryView, MediaDomain, MediaImageOptions, ModelCapabilities, VoiceSettings, VoiceStatus } from "../lanes/l5";
 import { invoke } from "./invoke";
 
 /** L5-WP08: the same deadline as `media_generate_image` in ./invoke (the local image server is
@@ -58,5 +58,8 @@ export const tauriMedia: MediaDomain = {
   voiceModelDownload() {
     // A 60 MB download plus a sha256 verify: no invoke deadline.
     return invoke<VoiceStatus>("voice_model_download", {}, Infinity);
+  },
+  loraLibrary() {
+    return invoke<LoraLibraryView>("lora_factory_list", {});
   },
 };

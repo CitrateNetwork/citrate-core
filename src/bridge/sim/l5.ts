@@ -51,5 +51,9 @@ export function simMedia(_host: SimHost): MediaDomain {
     async voiceModelDownload() {
       throw new Unavailable("media", "voiceModelDownload", "the on-device speech model needs the desktop app");
     },
+    async loraLibrary() {
+      // No chain reads in the web preview: an honest refusal, never an invented library.
+      throw new Unavailable("media", "loraLibrary", "reading the on-chain adapter library needs the desktop app");
+    },
   };
 }
