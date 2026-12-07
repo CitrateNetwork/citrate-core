@@ -32,6 +32,7 @@ import { flRoundCardsEnabled } from "./roundCardsFlag";
 import { GroupRoundsCard } from "./GroupRoundsCard";
 import { FlRoundsPanel } from "./FlRoundsPanel";
 import { FlBand } from "./FlBand";
+import { RoundsNotLive } from "./RoundsNotLive";
 import { JoinedRoundsEmpty, TogetherLive } from "./TogetherLiveRound";
 import { useFlNetworkState } from "./useFlNetworkState";
 import type { FlNetworkState } from "./networkState";
@@ -202,14 +203,18 @@ function NotLiveSubtab({ route, s, go, toast, store }: { route: string; s: AppSt
           {state.phase === "rounds-live" ? (
             <LiveFromChain state={state} s={s} go={go} />
           ) : (
-            // L8-WP12c: each Train together round this computer joined (fl_round_detail), else the
-            // honest not-live state.
-            <TogetherLive
-              key={`${s.signedIn}:${s.authSub ?? ""}:${s.walletAddr ?? ""}`}
-              io={{ overview: () => bridge.flRounds.overview() }}
-              roundDetail={(id) => bridge.trainTogether.roundDetail(id)}
-              fallback={<JoinedRoundsEmpty />}
-            />
+            // L8-WP12c: each Train together round this computer joined (fl_round_detail), else a
+            // local-only empty state; below it, the network's own round state (contracts), which
+            // does not depend on what this computer joined.
+            <>
+              <TogetherLive
+                key={`${s.signedIn}:${s.authSub ?? ""}:${s.walletAddr ?? ""}`}
+                io={{ overview: () => bridge.flRounds.overview() }}
+                roundDetail={(id) => bridge.trainTogether.roundDetail(id)}
+                fallback={<JoinedRoundsEmpty />}
+              />
+              <RoundsNotLive testid="rounds-live-network" state={state} headline="Rounds on this network" lead="Rounds are offered through the WorkMarket contract. A round you join appears above." />
+            </>
           )}
         </>
       );
