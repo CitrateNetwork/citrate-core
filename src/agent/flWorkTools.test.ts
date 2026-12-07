@@ -88,6 +88,11 @@ describe("fl_terms_read", () => {
     expect(out.result).toContain("Hours: 23:00 to 07:00");
     expect(out.result).toContain("only the floor is enforced on chain");
   });
+  it("says the floor is not set when the terms carry none", async () => {
+    const out = await run("fl_terms_read", {}, deps({ saved: { ...SAVED, floorSaltPerUnit: null } }));
+    expect(out.result).toContain("Floor: not set");
+    expect(out.result).not.toMatch(/null/);
+  });
   it("says not set when none are saved, and passes a core refusal on", async () => {
     expect((await run("fl_terms_read", {}, deps({ saved: null }))).result).toMatch(/^No worker terms are set/);
     const d = deps();

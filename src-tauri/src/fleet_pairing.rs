@@ -82,6 +82,12 @@ pub const MAX_LABEL_LEN: usize = 64;
 /// Most address hints a link carries.
 pub const MAX_HINTS: usize = 6;
 
+/// L7-WP12: the link format. v2 adds the pairing secret `k`; a v1 link (no secret) is refused as
+/// malformed, which is also what a v1 machine can no longer pair with (`UpdateRequired`).
+pub const CLAIM_VERSION: u8 = 2;
+/// Domain separation for the per-link pairing secret.
+const LINK_SECRET_DOMAIN: &[u8] = b"citrate/fleet-pair-secret/v2\0";
+
 /// Domain separation for the pairing signature.
 const DOMAIN: &[u8] = b"citrate/fleet-pair/v1\0";
 
@@ -89,7 +95,7 @@ const DOMAIN: &[u8] = b"citrate/fleet-pair/v1\0";
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum PairError {
-    /// Not a v1 pairing link, or a field is out of bounds.
+    /// Not a pairing link of this version (L7-WP12: v2), or a field is out of bounds.
     Malformed,
     /// The signature does not match the claim.
     BadSignature,
@@ -107,6 +113,9 @@ pub enum PairError {
     SameDevice,
     /// L7-WP02: the issuer could not record the redeem, so it refused it (the link stays open).
     Unavailable,
+    /// L7-WP12: the other machine speaks the v1 protocol (pairing in the clear); a 0.6 machine
+    /// pairs only inside the post-quantum hybrid session.
+    UpdateRequired,
 }
 
 impl PairError {
@@ -130,6 +139,9 @@ impl PairError {
             PairError::Unavailable => {
                 "The other machine could not save its pairing state; try again in a moment."
             }
+            PairError::UpdateRequired => {
+                "The other machine runs an older Citrate Core. Update Citrate Core on both machines, then make a new link."
+            }
         }
     }
 }
@@ -144,10 +156,14 @@ impl std::fmt::Display for PairError {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PairClaim {
-    /// Format version (1).
+    /// Format version ([`CLAIM_VERSION`]).
     pub v: u8,
     /// 16 random bytes, hex. The single-use handle.
     pub nonce: String,
+    /// L7-WP12: the link's 32-byte pairing secret, hex ([`PairIssuer::link_secret`]). It travels
+    /// only inside the link (out of band) and never on the pairing connection; both sides bind
+    /// it into the pairing session (`net::pq_pair`).
+    pub k: String,
     /// The issuer's pairing public key, hex (32 bytes).
     pub issuer_pub: String,
     /// The issuing device's label, as the member named it.
@@ -202,9 +218,11 @@ fn hints_ok(hints: &[String]) -> bool {
 
 /// Shape checks on a decoded claim (independent of signature and clock).
 fn claim_shape_ok(c: &PairClaim) -> bool {
-    c.v == 1
+    c.v == CLAIM_VERSION
         && c.nonce.len() == 32
         && hex::decode(&c.nonce).is_ok()
+        && c.k.len() == 64
+        && hex::decode(&c.k).is_ok()
         && c.issuer_pub.len() == 64
         && label_ok(&c.issuer_label)
         && c.issuer_tier
@@ -311,6 +329,35 @@ pub fn verify_reply(issuer_pub_hex: &str, proof_hex: &str, bytes: &[u8]) -> bool
         .unwrap_or(false)
 }
 
+/// Domain separation for the L7-WP12 transcript signature (distinct from the link and reply).
+const TRANSCRIPT_SIG_DOMAIN: &[u8] = b"citrate/fleet-pair-transcript/v2\0";
+
+fn transcript_signing_bytes(t: &[u8; 32]) -> Vec<u8> {
+    let mut v = TRANSCRIPT_SIG_DOMAIN.to_vec();
+    v.extend_from_slice(t);
+    v
+}
+
+/// L7-WP12: the joiner's check that the pairing session's transcript was signed by the link's
+/// pairing key (see `net::pq_pair`).
+pub fn verify_transcript(issuer_pub_hex: &str, sig: &[u8], t: &[u8; 32]) -> bool {
+    let Some(pub_bytes) = hex::decode(issuer_pub_hex)
+        .ok()
+        .and_then(|b| <[u8; 32]>::try_from(b).ok())
+    else {
+        return false;
+    };
+    let Ok(sig) = <[u8; 64]>::try_from(sig) else {
+        return false;
+    };
+    VerifyingKey::from_bytes(&pub_bytes)
+        .map(|k| {
+            k.verify_strict(&transcript_signing_bytes(t), &Signature::from_bytes(&sig))
+                .is_ok()
+        })
+        .unwrap_or(false)
+}
+
 /// Six digits both machines compute for one pairing (token, issuer key, joining device) and show,
 /// so the member can see the two screens are talking to each other.
 pub fn confirmation_code(nonce: &str, issuer_pub: &str, joiner_id: &str) -> String {
@@ -387,6 +434,13 @@ fn read_ledger(path: &Path) -> (HashMap<String, u64>, HashMap<String, u64>) {
         ),
         None => (HashMap::new(), HashMap::new()),
     }
+}
+
+/// L7-WP05b: whether the ledger at `path` still names a link that is open at `now`, read without
+/// the pairing key (so app start never touches the keychain when no link is open). Loose on
+/// purpose: the issuer built from the keychain makes the real decision (`outstanding`).
+pub fn ledger_has_open_link(path: &Path, now: u64) -> bool {
+    read_ledger(path).0.values().any(|exp| *exp > now)
 }
 
 /// Keep at most [`MAX_USED`] used nonces, dropping the soonest to expire (ties by nonce, so the
@@ -561,9 +615,12 @@ impl PairIssuer {
         }
         let mut nonce = [0u8; 16];
         rand::rngs::OsRng.fill_bytes(&mut nonce);
+        let nonce = hex::encode(nonce);
+        let k = hex::encode(&self.link_secret(&nonce)[..]);
         let claim = PairClaim {
-            v: 1,
-            nonce: hex::encode(nonce),
+            v: CLAIM_VERSION,
+            nonce,
+            k,
             issuer_pub: self.public_hex(),
             issuer_label: label.trim().to_string(),
             issuer_tier: tier.map(str::to_string),
@@ -594,6 +651,69 @@ impl PairIssuer {
     /// Sign the join reply for a redeemed token (see [`reply_bytes`]), hex.
     pub fn sign_reply(&self, bytes: &[u8]) -> String {
         hex::encode(self.key.sign(bytes).to_bytes())
+    }
+
+    /// L7-WP12: the 32-byte pairing secret of the link with `nonce`: SHA-256 over a domain and
+    /// this key's Ed25519 signature of that domain and the nonce. Ed25519 signing is
+    /// deterministic, so the issuer derives the same secret again for a hello (and after a
+    /// restart) with no new state in the ledger, and nobody without the pairing key can.
+    pub fn link_secret(&self, nonce: &str) -> Zeroizing<[u8; 32]> {
+        use sha2::Digest as _;
+        let mut msg = LINK_SECRET_DOMAIN.to_vec();
+        msg.extend_from_slice(nonce.as_bytes());
+        let sig = Zeroizing::new(self.key.sign(&msg).to_bytes());
+        let mut h = sha2::Sha256::new();
+        h.update(LINK_SECRET_DOMAIN);
+        h.update(&sig[..]);
+        Zeroizing::new(h.finalize().into())
+    }
+
+    /// L7-WP12: whether a hello for `nonce` gets a session: only for a link of this issuer that
+    /// is open now. Changes nothing (the redeem inside the session decides).
+    pub fn check_open(&self, nonce: &str, now: u64) -> Result<(), PairError> {
+        if self.used.contains_key(nonce) {
+            return Err(PairError::AlreadyUsed);
+        }
+        match self.outstanding.get(nonce) {
+            Some(exp) if *exp > now => Ok(()),
+            Some(_) => Err(PairError::Expired),
+            None => Err(PairError::UnknownToken),
+        }
+    }
+
+    /// L7-WP12: sign a pairing session transcript (see `net::pq_pair`).
+    pub fn sign_transcript(&self, t: &[u8; 32]) -> [u8; 64] {
+        self.key.sign(&transcript_signing_bytes(t)).to_bytes()
+    }
+
+    /// L7-WP12: a link of this issuer was sent in the clear (a v1 join request), so anyone on the
+    /// path may hold it: close it. Only a link signed by this key and still outstanding is
+    /// retired; anything else changes nothing. Returns whether a link was retired.
+    pub fn retire(&mut self, link: &str, now: u64) -> bool {
+        let Ok((json, claim, sig)) = decode_link(link) else {
+            return false;
+        };
+        if verify_sig(&self.key.verifying_key(), &json, &sig).is_err() {
+            return false;
+        }
+        let Some(exp) = self.outstanding.get(&claim.nonce).copied() else {
+            return false;
+        };
+        let mut outstanding = self.outstanding.clone();
+        let mut used = self.used.clone();
+        outstanding.remove(&claim.nonce);
+        used.insert(claim.nonce.clone(), exp);
+        outstanding.retain(|_, e| *e > now);
+        used.retain(|_, e| *e > now);
+        cap_used(&mut used);
+        if let Some(p) = &self.ledger {
+            // Best effort: if the ledger cannot be written the link is retired until this app
+            // restarts (it expires within PAIR_TTL_SECS in any case).
+            let _ = write_ledger(p, &outstanding, &used);
+        }
+        self.outstanding = outstanding;
+        self.used = used;
+        true
     }
 
     /// **Authoritative redeem on the issuer:** the link must be signed by THIS issuer's key,

@@ -130,6 +130,26 @@ describe("Datasets › Collect from a site (L8-WP08b)", () => {
     expect(m.btn("Collect 0 pages")).toBeNull();
     m.done();
   });
+  // The StateMatrix failure row (datasets.test.tsx before WP08b) moved here with the live source:
+  // the rule is stated up front, and a page that robots.txt disallows or that states no license is
+  // refused by core and never offered for collection.
+  it("Failure: collecting from a site is refused with the robots.txt and license rule", async () => {
+    const noLicense: FlSourceCheck = { ...src("https://example.org/unlicensed", false, "no license is stated"), robots: "allowed" };
+    const s = io({ plan: vi.fn(async () => ({ ...PLAN, pages: 0, sources: [src("https://example.org/private", false, "robots.txt disallows this page"), noLicense] })) });
+    const m = await mount(s);
+    await m.open();
+    const d = document.querySelector('[role="dialog"]')!;
+    expect(d.textContent).toContain("robots.txt disallows collection, or that states no license, is refused");
+    await m.type('[data-testid="ds-site-urls"]', "https://example.org/private\nhttps://example.org/unlicensed");
+    await m.click("Check the pages");
+    const plan = document.querySelector('[data-testid="ds-site-plan"]')!.textContent!;
+    expect(plan).toContain("https://example.org/private: not collected. robots.txt disallows this page");
+    expect(plan).toContain("https://example.org/unlicensed: not collected. no license is stated");
+    expect(s.decide).toHaveBeenCalledWith("plan-1", false);
+    expect(s.run).not.toHaveBeenCalled();
+    expect(m.btn("Collect 0 pages")).toBeNull();
+    m.done();
+  });
   it("with no dataset yet, it says to build one first and offers no collection", async () => {
     const m = await mount(io({ listDatasets: vi.fn(async () => ({ datasets: [], unreadable: [] })) }));
     await m.open();

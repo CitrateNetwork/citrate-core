@@ -8,7 +8,9 @@
 //! `<app data>/agents/<id>/home` (`agent_auth::AgentHomes`), the in-process model proxy (route
 //! tokens, `agent_auth::mint_agent_route`), the agent process's own ACP stdio, and (L1-WP04) the
 //! member's workspace repository, where each session gets its own git worktree
-//! (`citrate_acp_host::worktree`).
+//! (`citrate_acp_host::worktree`), and (L1-WP16a) the Core MCP gateway, the one MCP server of
+//! every session, with a bearer of its own revoked on every way the session closes
+//! (`lanes::l1::gateway_sessions`).
 //!
 //! Not wired to a Tauri command yet: an agent is runnable only once the component updater installs
 //! it (WP13; "not installable in this build" until the signing ceremony), so the `agent_session_*`
@@ -18,13 +20,14 @@
 #![cfg_attr(not(test), allow(dead_code))]
 
 use crate::hermes::agent_auth::{self, AgentHomes, AgentId, ROUTE_TOKEN_ENV};
+use crate::lanes::l1::gateway_sessions;
 use crate::model_proxy::ProxyGrant;
 use citrate_acp_host::install::{node_preload_sha256, InstallLayout, NODE_PRELOAD_PATH};
 use citrate_acp_host::permission::DenyByDefault;
 use citrate_acp_host::registry::{
     host_platform, locked_launch, locked_runtime, AgentSpec, PinnedFile, RuntimePin,
 };
-use citrate_acp_host::worktree::{new_worktree_id, Closed, WorkDir, WorktreeManager};
+use citrate_acp_host::worktree::{new_worktree_id, Closed, Found, WorkDir, WorktreeManager};
 use citrate_acp_host::{AcpHost, HostConfig, Session, SessionStart, StartFailure};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -504,34 +507,61 @@ pub fn start_session(l: Launch) -> Result<String, Box<StartFailure>> {
             flag,
         }
     };
+    // The session's gateway bearer: revoked when `lease` drops (a failed or aborted start).
+    let (lease, gateway) = gateway_sessions::lease(&agent).map_err(|reason| {
+        Box::new(StartFailure {
+            reason,
+            initialize: None,
+            auth_required: false,
+            stderr_tail: String::new(),
+        })
+    })?;
     let started = reg.host.start(SessionStart {
         spec: l.spec,
         env: l.env,
         cwd: l.cwd,
-        mcp_servers: vec![],
+        mcp_servers: vec![gateway],
         authenticate: None,
         abort: Some(pending.flag.clone()),
     })?;
-    // Publish, or find the start aborted, under the same lock sign-out marks the agent under.
-    let aborted = {
+    // An agent that exits on its own loses its bearer then, not only at end_session; if it has
+    // exited already, the bearer is revoked here.
+    started.on_exit(lease.revoker());
+    // Publish, or find the start aborted, under the same lock sign-out marks the agent under; the
+    // session and its lease are published together (end_session removes both under this lock).
+    let key = format!("{}:{}", started.runtime_id(), started.acp_session_id());
+    let (s, why) = {
         let st = lock(&reg.starting);
         if pending.flag.load(SeqCst) {
-            Some(started)
+            (started, stopped(&agent))
+        } else if lock(&reg.live).contains_key(&key) {
+            // The ACP id as shown (redacted) is the key: a second session under one key would
+            // replace the first and revoke its bearer.
+            (
+                started,
+                Box::new(StartFailure {
+                    reason: format!(
+                        "{agent}: the agent answered a session id that is already in use; not started"
+                    ),
+                    initialize: None,
+                    auth_required: false,
+                    stderr_tail: String::new(),
+                }),
+            )
         } else {
-            let key = format!("{}:{}", started.runtime_id(), started.acp_session_id());
             lock(&reg.live).insert(key.clone(), Arc::new(started));
+            gateway_sessions::keep(&key, lease);
             drop(st);
             drop(pending);
             return Ok(key);
         }
     };
-    if let Some(s) = aborted {
-        // Signed out or removed after the agent answered but before the session was published.
-        // Stop it before the flag goes, so the waiting sign-out resumes only once it is gone.
-        s.shutdown();
-    }
+    // Signed out or removed after the agent answered but before the session was published, or a
+    // duplicate key. Stop it before the flag goes, so a waiting sign-out resumes only once it is
+    // gone. The lease drops with this frame (its bearer is revoked).
+    s.shutdown();
     drop(pending);
-    Err(stopped(&agent))
+    Err(why)
 }
 
 /// Where a placed session works, and the manager that made its worktree.
@@ -553,6 +583,69 @@ impl Placed {
 
 /// The worktree of every session [`open_session`] started, by session key.
 static WORK: LazyLock<Mutex<HashMap<String, Placed>>> = LazyLock::new(Default::default);
+
+/// What closing one session's worktree did, for the member (#1018): a sign-out, a removal or a
+/// failed start answers it instead of dropping it.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorktreeClose {
+    pub session: String,
+    pub outcome: WorktreeOutcome,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum WorktreeOutcome {
+    /// Clean and on other branches: the worktree and its branch are gone.
+    Removed,
+    /// Kept, with the branch that holds the work and why.
+    Kept {
+        branch: String,
+        path: String,
+        reason: String,
+    },
+    /// The close failed; the worktree is where it was.
+    Failed { error: String },
+}
+
+impl WorktreeOutcome {
+    fn of(r: Result<Closed, String>) -> Self {
+        match r {
+            Ok(Closed::Removed) => WorktreeOutcome::Removed,
+            Ok(Closed::Kept {
+                branch,
+                path,
+                reason,
+            }) => WorktreeOutcome::Kept {
+                branch,
+                path: path.display().to_string(),
+                reason,
+            },
+            Err(error) => WorktreeOutcome::Failed { error },
+        }
+    }
+
+    /// One clause for a failure reason.
+    fn describe(&self) -> String {
+        match self {
+            WorktreeOutcome::Removed => "worktree: removed (it was clean)".into(),
+            WorktreeOutcome::Kept {
+                branch,
+                path,
+                reason,
+            } => format!("worktree: kept on {branch} at {path} ({reason})"),
+            WorktreeOutcome::Failed { error } => format!("worktree: not closed ({error})"),
+        }
+    }
+}
+
+/// Closes a placed worktree and says what happened; `None` for a session in the plain folder.
+fn close_report(session: &str, p: &Placed) -> Option<WorktreeClose> {
+    p.close().map(|r| WorktreeClose {
+        session: session.to_string(),
+        outcome: WorktreeOutcome::of(r),
+    })
+}
 
 /// Moves a prepared launch from the agent's home into the member's workspace (L1-WP04): with
 /// `worktree`, a new worktree on `agent/<id>/<session>` when the workspace is a git repository
@@ -605,6 +698,7 @@ pub fn open_session(
     workspace: &Path,
     worktree: bool,
 ) -> Result<(String, WorkDir), Box<StartFailure>> {
+    let l_id = l.spec.id.clone();
     let (l, placed) = place_launch(homes, l, workspace, worktree).map_err(|reason| {
         Box::new(StartFailure {
             reason,
@@ -615,21 +709,32 @@ pub fn open_session(
     })?;
     let key = match start_session(l) {
         Ok(key) => key,
-        Err(e) => {
-            let _ = placed.close();
+        Err(mut e) => {
+            if let Some(c) = close_report(&l_id, &placed) {
+                e.reason = format!("{}; {}", e.reason, c.outcome.describe());
+            }
             return Err(e);
         }
     };
     let work = placed.work.clone();
     lock(&*WORK).insert(key.clone(), placed);
     // Signed out or removed between the start and the line above: close what close_agent missed,
-    // once that sign-out has stopped the agent (it holds the agent closing until then).
+    // once that sign-out has stopped the agent (it holds the agent closing until then), and answer
+    // a failure that says so (the session is gone).
     if session(&key).is_none() {
         wait_not_closing(&key);
         let p = lock(&*WORK).remove(&key);
-        if let Some(p) = p {
-            let _ = p.close();
+        let mut reason =
+            format!("{l_id}: stopped while starting (the agent was signed out or removed)");
+        if let Some(c) = p.as_ref().and_then(|p| close_report(&key, p)) {
+            reason = format!("{reason}; {}", c.outcome.describe());
         }
+        return Err(Box::new(StartFailure {
+            reason,
+            initialize: None,
+            auth_required: false,
+            stderr_tail: String::new(),
+        }));
     }
     Ok((key, work))
 }
@@ -637,7 +742,17 @@ pub fn open_session(
 /// Stops session `key` and closes its worktree. `None` when no such session is known;
 /// `Some(Ok(None))` for a session that worked in the plain folder.
 pub fn end_session(key: &str) -> Option<Result<Option<Closed>, String>> {
-    let s = live().and_then(|m| lock(m).remove(key));
+    // Under the lock a start publishes its session and lease under: either both are published
+    // and both go here, or neither is yet and this session is unknown.
+    let s = REGISTRY
+        .get()
+        .and_then(|r| r.as_ref().ok())
+        .and_then(|reg| {
+            let _st = lock(&reg.starting);
+            let s = lock(&reg.live).remove(key);
+            gateway_sessions::release(key);
+            s
+        });
     if let Some(s) = &s {
         s.shutdown();
     }
@@ -693,16 +808,26 @@ impl Drop for Closing {
     }
 }
 
+/// What [`close_agent`] stopped and closed.
+#[derive(Debug, Default)]
+pub struct AgentStopped {
+    /// Live sessions stopped.
+    pub sessions: usize,
+    /// Each worktree closed, and what happened to it.
+    pub worktrees: Vec<WorktreeClose>,
+}
+
 /// Stop every session of one agent (sign-out, removal) and keep new ones from starting until the
 /// returned [`Closing`] is dropped. The agent is marked closing, its pending starts' abort flags
 /// are set, and this waits (up to [`PENDING_START_WAIT`]) until each has stopped its agent's
-/// process group; then its live sessions are stopped. Answers how many live sessions were stopped.
-pub fn close_agent(id: &str) -> (usize, Closing) {
+/// process group; then its live sessions are stopped and their worktrees closed. Answers how many
+/// live sessions were stopped and what each worktree close did.
+pub fn close_agent(id: &str) -> (AgentStopped, Closing) {
     // Get or create: a first start may be creating the registry right now, and its agent must be
     // marked closing before that start can register.
     let Ok(reg) = registry() else {
         return (
-            0,
+            AgentStopped::default(),
             Closing {
                 reg: None,
                 agent: id.to_string(),
@@ -742,28 +867,121 @@ pub fn close_agent(id: &str) -> (usize, Closing) {
             .collect();
         keys.iter().filter_map(|k| map.remove(k)).collect()
     };
+    gateway_sessions::release_agent(id);
     for s in &gone {
         s.shutdown();
     }
     // Their worktrees close after the agents stop (a worktree holding work is kept).
-    let placed: Vec<Placed> = {
+    let placed: Vec<(String, Placed)> = {
         let mut w = lock(&*WORK);
         let keys: Vec<String> = w
             .keys()
             .filter(|k| k.starts_with(&prefix))
             .cloned()
             .collect();
-        keys.iter().filter_map(|k| w.remove(k)).collect()
+        keys.into_iter()
+            .filter_map(|k| w.remove(&k).map(|p| (k, p)))
+            .collect()
     };
-    for p in &placed {
-        let _ = p.close();
-    }
-    (gone.len(), closing)
+    let worktrees = placed
+        .iter()
+        .filter_map(|(k, p)| close_report(k, p))
+        .collect();
+    let stopped = AgentStopped {
+        sessions: gone.len(),
+        worktrees,
+    };
+    (stopped, closing)
 }
 
 /// [`close_agent`] without holding the agent closed afterwards.
 pub fn close_agent_sessions(id: &str) -> usize {
-    close_agent(id).0
+    close_agent(id).0.sessions
+}
+
+/// The kill switch's ACP half (`hic_stop_all`, L2): stop every live ACP session of every agent,
+/// and every start in flight, revoking each session's Core MCP gateway bearer and closing its
+/// worktree as sign-out does ([`close_agent`]). A stop, not a ban: the agents may start again
+/// afterwards. Answers each agent stopped with how many live sessions it had.
+// Called by L2's `HermesStopper::stop_all_sessions` (lanes/l2/hic/ipc.rs) once that one-line seam
+// lands; until then only the tests reach it.
+#[allow(dead_code)]
+pub fn stop_all_agent_sessions() -> Vec<(String, usize)> {
+    stop_agent_sessions_where(|_| true)
+}
+
+/// [`stop_all_agent_sessions`] for the agents `pick` selects (tests share one registry).
+pub(crate) fn stop_agent_sessions_where(pick: impl Fn(&str) -> bool) -> Vec<(String, usize)> {
+    let Some(reg) = REGISTRY.get().and_then(|r| r.as_ref().ok()) else {
+        return vec![];
+    };
+    let mut agents: std::collections::BTreeSet<String> = lock(&reg.live)
+        .keys()
+        .filter_map(|k| k.split(':').next())
+        .map(str::to_string)
+        .collect();
+    agents.extend(
+        lock(&reg.starting)
+            .pending
+            .iter()
+            .filter(|(_, v)| !v.is_empty())
+            .map(|(a, _)| a.clone()),
+    );
+    agents
+        .into_iter()
+        .filter(|a| pick(a))
+        .map(|a| {
+            let n = close_agent_sessions(&a);
+            (a, n)
+        })
+        .collect()
+}
+
+/// Worktrees found again after a restart, by path, each with the manager of its workspace.
+static RECOVERED: LazyLock<Mutex<HashMap<PathBuf, Placed>>> = LazyLock::new(Default::default);
+
+/// Rebuilds Core's worktree list for `workspace` after a restart (#1018). Data source: the
+/// workspace's git repository (`WorktreeManager::recover`: `git worktree list --porcelain -z`,
+/// stale entries pruned first). Recoverable worktrees not held by a live session join Core's list
+/// ([`recovered_worktrees`], [`close_recovered`]); every find, orphans included, is answered for
+/// the member to see. Nothing is started or changed.
+pub fn recover_worktrees(workspace: &Path) -> Result<Vec<Found>, String> {
+    let mgr = WorktreeManager::open(workspace)?;
+    let found = mgr.recover()?;
+    let held: Vec<PathBuf> = lock(&*WORK)
+        .values()
+        .map(|p| p.work.path().to_path_buf())
+        .collect();
+    let mut rec = lock(&*RECOVERED);
+    for f in &found {
+        if let Found::Recoverable(wt) = f {
+            if !held.contains(&wt.path) {
+                rec.entry(wt.path.clone()).or_insert_with(|| Placed {
+                    work: WorkDir::Worktree(wt.clone()),
+                    mgr: mgr.clone(),
+                });
+            }
+        }
+    }
+    Ok(found)
+}
+
+/// The recovered worktrees of `workspace` in Core's list.
+pub fn recovered_worktrees(workspace: &Path) -> Vec<PathBuf> {
+    let ws = workspace
+        .canonicalize()
+        .unwrap_or_else(|_| workspace.to_path_buf());
+    lock(&*RECOVERED)
+        .values()
+        .filter(|p| p.mgr.workspace() == ws)
+        .map(|p| p.work.path().to_path_buf())
+        .collect()
+}
+
+/// Closes a recovered worktree (kept when it holds work); `None` when Core does not list it.
+pub fn close_recovered(path: &Path) -> Option<Result<Closed, String>> {
+    let p = lock(&*RECOVERED).remove(path)?;
+    p.close()
 }
 
 #[cfg(test)]

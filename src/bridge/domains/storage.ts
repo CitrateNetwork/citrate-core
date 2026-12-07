@@ -21,6 +21,9 @@ export interface PinParams {
   rewardWei: string | null;
   rounds: number | null;
   bondsLive: boolean;
+  /** False when this network's address book has no IPFSIncentivesV3 (the TOK1B block 0 leaves it
+   *  out, L0-WP10t): nothing was read, and the screens say "Not available on this network". */
+  available: boolean;
   /** Where the values came from (shown on screen). */
   source: string;
   errors: string[];
