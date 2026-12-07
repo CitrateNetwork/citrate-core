@@ -112,6 +112,20 @@ jobs:
             echo "CITRATE_COMPONENT_BUILD_ROOT=$RUNNER_TEMP/cb"
           } >> "$GITHUB_ENV"
 
+      # A component may name its own toolchain (build.toolchain; scripts/build-component.sh builds
+      # with it): install it with this target, and record it in the provenance.
+      - name: The component's own toolchain (build.toolchain), when it names one
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          tc="$(node scripts/component-pins.mjs field "$COMPONENT" build.toolchain 2>/dev/null || true)"
+          if [ -n "$tc" ] && [ "$tc" != undefined ]; then
+            [[ "$tc" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::build.toolchain '$tc' is not x.y.z"; exit 1; }
+            rustup toolchain install "$tc" --profile minimal --target "$TARGET"
+            echo "RUST_TOOLCHAIN=$tc" >> "$GITHUB_ENV"
+          fi
+
       - name: Clone the source; the rev under build
         env:
           TARGET: ${{ matrix.target }}

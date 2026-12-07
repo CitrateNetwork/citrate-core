@@ -276,6 +276,7 @@
       "build": {
         "kind": "cargo",
         "reproducible": true,
+        "toolchain": "1.98.1",
         "package": "agent-sidecar",
         "bin": "citrate-agent-sidecar",
         "features": [],

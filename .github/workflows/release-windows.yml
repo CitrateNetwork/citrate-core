@@ -195,6 +195,18 @@ jobs:
           git -C "../${{ matrix.repo }}" cat-file -e "${rev}^{commit}"
           echo "pinned rev $rev present"
 
+      # A component may name its own toolchain (build.toolchain; scripts/build-component.sh builds
+      # with it): install it for this target before the build.
+      - name: The component's own toolchain (build.toolchain), when it names one
+        shell: bash
+        run: |
+          set -euo pipefail
+          tc="$(node scripts/component-pins.mjs field "${{ matrix.id }}" build.toolchain 2>/dev/null || true)"
+          if [ -n "$tc" ] && [ "$tc" != undefined ]; then
+            [[ "$tc" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::build.toolchain '$tc' is not x.y.z"; exit 1; }
+            rustup toolchain install "$tc" --profile minimal --target "$TRIPLE"
+          fi
+
       - name: Build at the pin (release build script, --print-digest)
         id: build
         shell: bash

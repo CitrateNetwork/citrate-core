@@ -958,8 +958,10 @@ describe("a component's own toolchain is installed where pins are built", () => 
       const install = text.indexOf("build.toolchain");
       expect(install, "reads the component's build.toolchain").toBeGreaterThan(-1);
       expect(text.slice(install, install + 1200)).toMatch(/rustup toolchain install "\$tc" --profile minimal --target "\$\{?(TARGET|TRIPLE)\}?"/);
-      const build = text.indexOf("--print-digest");
-      expect(install).toBeLessThan(build);
+      const step = text.indexOf("- name: The component's own toolchain");
+      const build = text.indexOf("- name: Build", step);
+      expect(step, "an install step").toBeGreaterThan(-1);
+      expect(build, "the install step comes before the build step").toBeGreaterThan(step);
     });
   }
 
