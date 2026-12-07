@@ -396,8 +396,10 @@ pub(crate) struct ConnectorHealth {
 /// **connector_health { connectorId }**: is this connection answering. A remote MCP row is probed
 /// without a credential (`mcp_auth::health::probe`: the server's answer to the unauthenticated MCP
 /// probe) and carries its access token's stated expiry from the sealed record (metadata only). A
-/// native row is refused: it is not checked with its provider from here. Data source: as named,
-/// plus `connectors_list`'s sources for the row.
+/// native row is refused: it is not checked with its provider from here.
+/// Data source: the remote MCP server's answer to the unauthenticated probe, the sealed sign-in
+/// record's stated expiry (`connections::mcp_auth::store`), and `connectors_list`'s sources for
+/// the row.
 #[tauri::command]
 pub(crate) async fn connector_health(
     app: tauri::AppHandle,
