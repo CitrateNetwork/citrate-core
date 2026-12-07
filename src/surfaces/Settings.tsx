@@ -65,6 +65,7 @@ import { ControlsPanel } from "./hermes/ControlsPanel";
 import { ModelsSettings } from "./providers/ModelsSettings";
 import { neverHeldMembership } from "../shell/actions/l3/membership";
 import { HighControlToggle } from "../shell/highControlToggle";
+import { NotificationsSection } from "../notify/PermissionCard";
 
 // Q-A.1 — an honestly DISABLED + annotated control. It is visibly
 // non-interactive (the native `disabled` attribute + muted styling) and carries
@@ -1195,6 +1196,12 @@ export function Settings({ store, s, sections, heading = "Settings" }: { store: 
             <div className="surface" style={{ padding: 18, display: "flex", flexDirection: "column", gap: 8 }}>
               <span className="eyebrow">Navigation · high-control mode</span>
               <HighControlToggle />
+            </div>
+            {/* L3-WP13 part c: the OS notification permission (src/notify/PermissionCard.tsx). A
+                Settings › Notifications section with the prefs comes with its design review. */}
+            <div className="surface" style={{ padding: 18, display: "flex", flexDirection: "column", gap: 8 }}>
+              <span className="eyebrow">Notifications</span>
+              <NotificationsSection />
             </div>
             {/* HUP-S1.1c — the sidecar-owned agent loop (ADR loop-in-sidecar), on by default since the owner decision of 2026-10-01. */}
             <div className="surface" style={{ padding: 18, display: "flex", flexDirection: "column", gap: 8 }}>

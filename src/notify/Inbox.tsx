@@ -8,6 +8,7 @@
 import { useState } from "react";
 import { filterItems, inboxCounts, markAllRead, markRead, useInboxItems } from "./inboxSlice";
 import type { InboxFilter } from "./types";
+import { InboxPermissionCard } from "./PermissionCard";
 
 const FILTERS: { id: InboxFilter; label: string }[] = [
   { id: "all", label: "All" },
@@ -24,6 +25,8 @@ export function Inbox({ go }: { go: (route: string) => void }) {
   const { unread } = inboxCounts(items);
   return (
     <section aria-label="Inbox" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+      {/* L3-WP13 part c: the OS notification permission is offered here, never at launch. */}
+      <InboxPermissionCard />
       <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
         {FILTERS.map((f) => (
           <button key={f.id} type="button" className="btn btn-ghost btn-sm" aria-pressed={filter === f.id} onClick={() => setFilter(f.id)} style={{ fontWeight: filter === f.id ? 600 : 400 }}>
