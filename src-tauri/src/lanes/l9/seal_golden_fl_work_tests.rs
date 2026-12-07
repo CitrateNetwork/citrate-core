@@ -1,8 +1,8 @@
 //! L9-WP14 characterization: a golden of the FL work-settings store (`fl_work`, its own private
 //! copy of the v1 envelope: ML-KEM-768 + HKDF-SHA256 + AES-256-GCM, magic `CITRFLW\0`, HKDF info
 //! `citrate.core.fl-work.kek.v1`, keyring record `FLW1`). The fixture under
-//! `fixtures/pqc/fl-work-v1/` was written once by the shipped store (`write_fl_work_v1_golden`,
-//! ignored) and is only ever read here, through the store's public API. When `fl_work` moves onto
+//! `fixtures/pqc/fl-work-v1/` was written once by the shipped store (a one-shot writer on #1259 at
+//! e0a25cb3, removed here because the v1 writer it called no longer exists) and is only ever read here, through the store's public API. When `fl_work` moves onto
 //! `pqc_seal`, these tests must keep passing unchanged.
 //!
 //! The key record in the fixture is a test key minted for the fixture; it protects nothing else.
@@ -53,10 +53,6 @@ fn unhex(s: &str) -> Vec<u8> {
         .step_by(2)
         .map(|i| u8::from_str_radix(&s[i..i + 2], 16).expect("hex"))
         .collect()
-}
-
-fn hex(b: &[u8]) -> String {
-    b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
 fn golden_terms() -> WorkerTerms {
@@ -137,35 +133,35 @@ fn golden_fl_work_v1_any_changed_byte_does_not_open() {
     }
 }
 
-/// Writes `fixtures/pqc/fl-work-v1/` from the shipped store, once. Never regenerate:
-/// `CITRATE_WRITE_SEAL_GOLDEN=1 cargo test -p citrate-core --lib write_fl_work_v1_golden -- --ignored`.
+/// The v1 fixture was written once (2026-11-30) by the shipped `fl_work.rs`, whose private v1
+/// envelope this change removes (fixture README). It cannot be regenerated: the store now writes
+/// only version 2, so a fresh save of the same terms under a fresh key is CPE-1 and differs from
+/// the committed bytes. This keeps the "never regenerate" rule true by construction instead of an
+/// ignored writer.
 #[test]
-#[ignore = "writes fixtures/pqc/fl-work-v1 once; never regenerate"]
-fn write_fl_work_v1_golden() {
-    assert_eq!(
-        std::env::var("CITRATE_WRITE_SEAL_GOLDEN").as_deref(),
-        Ok("1"),
-        "refusing to overwrite the golden fixture without CITRATE_WRITE_SEAL_GOLDEN=1"
-    );
-    let out = fixture_dir();
-    assert!(
-        !out.join("terms.sealed").exists(),
-        "the golden exists; never regenerate"
-    );
-    let dir = tmp("write");
+fn fl_work_v1_golden_cannot_be_regenerated_by_the_current_store() {
+    let dir = tmp("regen");
     let kr = FixtureKeyring::default();
     WorkStore::new(&dir, &kr)
         .save_terms(golden_terms(), 1_764_400_000_000)
         .expect("save");
-    std::fs::create_dir_all(&out).expect("fixture dir");
-    let sealed = std::fs::read(dir.join("terms.sealed")).expect("sealed file");
-    std::fs::write(out.join("terms.sealed"), sealed).expect("write sealed");
+    let fresh = std::fs::read(dir.join("terms.sealed")).expect("sealed file");
+    let golden = std::fs::read(fixture_dir().join("terms.sealed")).expect("golden");
+    assert_eq!(&fresh[..8], b"CITRFLW\0");
+    assert_eq!(fresh[8], 2, "the current store writes version 2 only");
+    assert_eq!(golden[8], 1, "the committed golden is version 1");
+    assert_ne!(fresh, golden);
     let record = kr.get(KEY_ACCOUNT).expect("get").expect("key minted");
-    std::fs::write(
-        out.join("keyring-record.hex"),
-        format!("{}\n", hex(&record)),
-    )
-    .expect("write record");
+    assert_eq!(
+        record.len(),
+        unhex(
+            std::fs::read_to_string(fixture_dir().join("keyring-record.hex"))
+                .expect("record")
+                .trim()
+        )
+        .len(),
+        "the FLW1 record format is unchanged"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 

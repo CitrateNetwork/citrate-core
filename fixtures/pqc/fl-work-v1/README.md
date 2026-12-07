@@ -8,10 +8,10 @@ status: active
 # Golden: FL work settings, seal format v1 (L9-WP14)
 
 Written once, on 2026-11-30, by the shipped store `src-tauri/src/fl_work.rs` (its own private copy of
-the v1 envelope, unchanged since 0.5.4) through
-`lanes/l9/seal_golden_fl_work_tests.rs::write_fl_work_v1_golden` (ignored; needs
-`CITRATE_WRITE_SEAL_GOLDEN=1`, refuses when the file exists). Never regenerate: the point is that the
-v1 code wrote it.
+the v1 envelope, unchanged since 0.5.4) through a one-shot writer test (`write_fl_work_v1_golden` on core #1259 at e0a25cb3, removed once
+`fl_work` moved onto `pqc_seal`, since the v1 code it called is gone). Never regenerate: the point is
+that the v1 code wrote it. `fl_work_v1_golden_cannot_be_regenerated_by_the_current_store` proves the
+current store writes only version 2.
 
 | File | What | SHA-256 |
 |---|---|---|
