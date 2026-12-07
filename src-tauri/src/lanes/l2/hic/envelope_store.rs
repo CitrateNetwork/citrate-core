@@ -35,8 +35,9 @@
 //!
 //! The record kinds `hic.envelope_granted`, `hic.envelope_revoked` (`approved`) and
 //! `hic.envelope_used` (`auto_within_budget`) are accepted by the sidecar (citrate-agent-runtime
-//! #117) but not yet by core's outbox validator (an L0 seam), so today every grant and every use
-//! is refused: the store fails closed. Keyless (Rule 3): the key seals a file, it signs nothing.
+//! #117) and by core's outbox validator (L0-WP01t); a grant or a use whose record cannot be
+//! written is still refused, so the store fails closed. Keyless (Rule 3): the key seals a file, it
+//! signs nothing.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};

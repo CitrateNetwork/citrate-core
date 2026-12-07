@@ -228,6 +228,19 @@ fn the_request_body_is_bounded_and_model_aware() {
     assert!(image_request("x", "1024x1024", "").is_err());
 }
 
+/// L5-WP10b (L1-REQ-2, core #1479): xAI's image models (`grok-*`) take no OpenAI `size` (their
+/// shape is aspect ratio and resolution), and answer base64 when asked with `response_format`.
+#[test]
+fn an_xai_image_model_gets_no_openai_size() {
+    let b = image_request("a lemon tree", "1024x1024", "grok-imagine-image").unwrap();
+    assert!(b.get("size").is_none(), "{b}");
+    assert_eq!(b["response_format"], "b64_json");
+    assert_eq!(b["n"], 1);
+    assert_eq!(b["model"], "grok-imagine-image");
+    // The size is still checked, so a bad value is refused the same way for every model.
+    assert!(image_request("x", "4096x4096", "grok-imagine-image").is_err());
+}
+
 #[test]
 fn only_base64_images_of_a_known_type_are_accepted() {
     use base64::Engine as _;
@@ -704,9 +717,19 @@ fn media_commands_check_local_model_only_before_anything_remote() {
 fn byok_image_vendors_follow_the_pinned_egress_paths() {
     use crate::model_provider::Vendor;
     // Only a vendor whose pinned endpoint allows /images/generations (provider_egress) is offered.
-    assert_eq!(byok_image_vendors(), vec![Vendor::OpenAi]);
-    assert_eq!(byok_vendor("byok:openai"), Some(Vendor::OpenAi));
-    for bad in ["openai", "byok:", "byok:xai", "byok:anthropic", "byok:custom-x", "byok:OPENAI"] {
+    // Asserted as the derivation, so it holds as the pinned table grows (L1-REQ-2 adds xAI).
+    let want: Vec<Vendor> = Vendor::ALL
+        .iter()
+        .copied()
+        .filter(|v| crate::provider_egress::vendor_spec(*v).paths.contains(&"/images/generations"))
+        .collect();
+    assert_eq!(byok_image_vendors(), want);
+    assert!(want.contains(&Vendor::OpenAi));
+    for v in Vendor::ALL.iter().copied() {
+        assert_eq!(byok_vendor(&format!("byok:{}", v.id())), want.contains(&v).then_some(v), "{v:?}");
+    }
+    // Anthropic serves no images API; malformed ids are never a vendor.
+    for bad in ["openai", "byok:", "byok:anthropic", "byok:custom-x", "byok:OPENAI"] {
         assert_eq!(byok_vendor(bad), None, "{bad}");
     }
 }
@@ -717,7 +740,7 @@ fn remote_route_prefers_byok_when_connected() {
     // Nothing chosen and an OpenAI key connected: the remote route is that key.
     assert_eq!(effective_remote_choice(None, &[Vendor::OpenAi]).as_deref(), Some("byok:openai"));
     // A key of a vendor that cannot make images here is not a route.
-    assert_eq!(effective_remote_choice(None, &[Vendor::Anthropic, Vendor::Xai]), None);
+    assert_eq!(effective_remote_choice(None, &[Vendor::Anthropic, Vendor::DeepSeek]), None);
     // The member's own choice always wins.
     assert_eq!(effective_remote_choice(Some("gateway"), &[Vendor::OpenAi]).as_deref(), Some("gateway"));
     assert_eq!(effective_remote_choice(None, &[]), None);
