@@ -239,6 +239,15 @@ export async function eraseAllGroupHistory(): Promise<void> {
   await bridge.conversations.historyErase(null);
 }
 
+/** Sign-out (L4-WP08e): the thread shown and every group's history held in memory go, so a
+ *  control message held there (a group identity link) is never handed to ingest again after
+ *  sign-out; a load still on its way never puts it back. The sealed history stays on this device
+ *  and is read again when a group is selected after the next sign-in. */
+export function clearThreadsAtSignOut(): void {
+  historyEpoch += 1;
+  groupsSlice.set({ selectedId: null, roster: [], messages: [], history: {}, historyLoaded: {} });
+}
+
 // The member's own comms address, cached — used to attribute an optimistic echo of a sent message so
 // the sender sees it immediately (the relay delivers only to OTHER members, never back to the sender).
 let selfAddrCache: string | null = null;

@@ -94,6 +94,9 @@ export interface ConversationsDomain {
   commsLinkForget(): Promise<void>;
   /** L4-WP08c. `comms_link_erase`: sign-out removes this member's link and every peer link held here. */
   commsLinkErase(): Promise<void>;
+  /** L4-WP08e. `comms_link_erase_notice`: at sign-in, the notice that the last sign-out could not
+   *  erase the link files (shown once), or null. */
+  commsLinkEraseNotice(): Promise<string | null>;
   /** L4-WP08d. `comms_unlink_request`: open the ceremony for the signed unlink (signs nothing). */
   commsUnlinkRequest(): Promise<CeremonyView>;
   /** L4-WP08d. `comms_unlink_approve`: the member approved; the link stops being shared. */

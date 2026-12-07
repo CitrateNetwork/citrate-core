@@ -38,6 +38,9 @@ export const tauriConversations: ConversationsDomain = {
   async commsLinkErase() {
     await invoke<null>("comms_link_erase");
   },
+  commsLinkEraseNotice() {
+    return invoke<string | null>("comms_link_erase_notice");
+  },
   commsUnlinkRequest() {
     return invoke<CeremonyView>("comms_unlink_request");
   },
