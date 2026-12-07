@@ -53,6 +53,18 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
+
+// L5-WP13: adapter serving (load authorization, the adapter store, restart with --lora, re-apply,
+// base switch) lives in lanes/l5/adapter_serve.rs. Re-exported so every `fl_rounds::` path and the
+// three adapter commands below are unchanged.
+pub(crate) use crate::lanes::l5::adapter_serve::{
+    adapter_store_path, authorize_load, base_switch_drops_adapter, forget_after_base_switch,
+    must_unload_after_gate, reapply_before_start, unload_needed,
+};
+// Reached through fl_rounds only by fl_rounds_tests.rs (`use super::*`).
+use crate::lanes::l5::adapter_serve::{adapter_lock, adapter_store, restart_with_lora, LoraChoice};
+#[cfg(test)]
+pub(crate) use crate::lanes::l5::adapter_serve::{reapply_into, restore_active};
 use sha2::{Digest, Sha256};
 
 /// The env override for the coordinator base URL.
@@ -768,7 +780,7 @@ impl FlRounds {
         self.lock().restore_error.clone()
     }
 
-    fn note_restore(&self, e: Option<String>) {
+    pub(crate) fn note_restore(&self, e: Option<String>) {
         self.lock().restore_error = e;
     }
 
@@ -805,6 +817,30 @@ impl FlRounds {
     /// The rounds this device consented to, as the worker would read them.
     pub fn consented_rounds(&self) -> Result<Vec<String>, String> {
         Ok(self.read_consent()?.rounds)
+    }
+
+    /// Add `round_id` to the worker's consent file (Train together's one consent, L8-WP10b). It is
+    /// written last of the together records, so the worker never sees a round without its data
+    /// and share. Refused when the round is already in the file.
+    pub fn grant_round_consent(&self, round_id: &str) -> Result<(), String> {
+        let _serial = self.consent_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let rid = round_id.trim().to_ascii_lowercase();
+        let mut c = self.read_consent()?;
+        if c.rounds.iter().any(|r| r.trim().eq_ignore_ascii_case(&rid)) {
+            return Err(format!("you already consented to round {rid}"));
+        }
+        c.rounds.push(rid);
+        self.write_consent(&c).map(|_| ())
+    }
+
+    /// Take a [`Self::grant_round_consent`] back (an all-or-none rollback): the round leaves the
+    /// worker's file; no start record changes.
+    pub fn take_back_round_consent(&self, round_id: &str) -> Result<(), String> {
+        let _serial = self.consent_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let rid = round_id.trim().to_ascii_lowercase();
+        let mut c = self.read_consent()?;
+        c.rounds.retain(|r| !r.trim().eq_ignore_ascii_case(&rid));
+        self.write_consent(&c).map(|_| ())
     }
 
     /// Withdraw consent for a round: removed from the worker's file first (it takes effect at the
@@ -861,6 +897,7 @@ pub enum CoordinatorSource {
     Settings,
     /// The env override is set but invalid: nothing is used (fail closed).
     Invalid,
+    Profile,
     None,
 }
 
@@ -871,10 +908,62 @@ pub struct CoordinatorConfig {
     pub source: CoordinatorSource,
     pub settings_url: Option<String>,
     pub note: Option<String>,
+    /// The operator's name, only for the network profile's coordinator (L8-WP02).
+    pub operator: Option<String>,
+    /// The address its signed lists must recover to, only for the profile's coordinator: a
+    /// coordinator the member typed or the env names has no published key.
+    pub operator_address: Option<String>,
+    /// Why there is no coordinator at all (the profile's reason), when there is none.
+    pub pending: Option<String>,
 }
 
-/// The URL in effect: a valid env override, else the member's setting.
+/// The URL in effect, in order: a valid env override (an invalid one fails closed), the member's
+/// setting, then the network profile's `flCoordinator` (L8-WP02, `https` only, read through
+/// `network_profile::active_fl_coordinator`).
 pub fn resolve_coordinator(fl: &FlRounds, env: Option<&str>) -> CoordinatorConfig {
+    resolve_coordinator_with(fl, env, crate::network_profile::active_fl_coordinator())
+}
+
+/// [`resolve_coordinator`] with the profile's coordinator passed in (tests pass a fixture).
+pub fn resolve_coordinator_with(
+    fl: &FlRounds,
+    env: Option<&str>,
+    profile: Result<crate::network_profile::FlCoordinator, String>,
+) -> CoordinatorConfig {
+    let c = resolve_member_or_env(fl, env);
+    if c.source != CoordinatorSource::None {
+        return c;
+    }
+    let p = match profile {
+        Ok(p) => p,
+        Err(reason) => {
+            return CoordinatorConfig {
+                pending: Some(reason),
+                ..c
+            }
+        }
+    };
+    match normalize_coordinator_url(&p.url) {
+        Ok(u) if u.starts_with("https://") => CoordinatorConfig {
+            url: Some(u),
+            source: CoordinatorSource::Profile,
+            note: Some(format!("{} (default for this network)", p.operator)),
+            operator: Some(p.operator),
+            operator_address: Some(p.operator_address),
+            ..c
+        },
+        _ => CoordinatorConfig {
+            pending: Some(
+                "this network's published coordinator is not an https URL, so it is not used"
+                    .into(),
+            ),
+            ..c
+        },
+    }
+}
+
+/// A valid env override, else the member's setting, else source `None`.
+fn resolve_member_or_env(fl: &FlRounds, env: Option<&str>) -> CoordinatorConfig {
     let settings_url = fl.coordinator_setting();
     if let Some(raw) = env.map(str::trim).filter(|s| !s.is_empty()) {
         return match normalize_coordinator_url(raw) {
@@ -883,12 +972,18 @@ pub fn resolve_coordinator(fl: &FlRounds, env: Option<&str>) -> CoordinatorConfi
                 source: CoordinatorSource::Env,
                 settings_url,
                 note: Some(format!("{COORDINATOR_ENV} overrides the setting")),
+                operator: None,
+                operator_address: None,
+                pending: None,
             },
             Err(e) => CoordinatorConfig {
                 url: None,
                 source: CoordinatorSource::Invalid,
                 settings_url,
                 note: Some(format!("{COORDINATOR_ENV} is set but invalid: {e}")),
+                operator: None,
+                operator_address: None,
+                pending: None,
             },
         };
     }
@@ -901,6 +996,9 @@ pub fn resolve_coordinator(fl: &FlRounds, env: Option<&str>) -> CoordinatorConfi
         url: settings_url.clone(),
         settings_url,
         note: None,
+        operator: None,
+        operator_address: None,
+        pending: None,
     }
 }
 
@@ -1021,7 +1119,7 @@ pub fn start_round(
 // Eval scorecards + gate decision
 // ---------------------------------------------------------------------------
 
-fn is_sha256_hex(s: &str) -> bool {
+pub(crate) fn is_sha256_hex(s: &str) -> bool {
     s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
@@ -1514,7 +1612,7 @@ pub struct AdapterGateRecord {
 const GGUF_MAGIC: &[u8; 4] = b"GGUF";
 
 /// SHA-256 of a file, streamed, and whether it starts with the GGUF magic.
-fn hash_file(path: &Path) -> Result<(String, bool), String> {
+pub(crate) fn hash_file(path: &Path) -> Result<(String, bool), String> {
     let mut f =
         std::fs::File::open(path).map_err(|e| format!("cannot open {}: {e}", path.display()))?;
     let mut h = Sha256::new();
@@ -1612,114 +1710,9 @@ pub fn evaluate_adapter(
     })
 }
 
-fn model_stem(s: &str) -> String {
+pub(crate) fn model_stem(s: &str) -> String {
     let lower = s.to_ascii_lowercase();
     lower.strip_suffix(".gguf").unwrap_or(&lower).to_string()
-}
-
-/// Where an accepted adapter is served from: `<store>/<sha256>.gguf`, a copy the app owns.
-pub fn adapter_store_path(store: &Path, sha: &str) -> PathBuf {
-    store.join(format!("{}.gguf", sha.to_ascii_lowercase()))
-}
-
-/// The adapter path llama-server may load, or why not.
-///
-/// llama-server re-reads `--lora` on every (crash) restart, so it is never pointed at the file the
-/// member picked: the verified bytes are copied into the app's adapter store under their hash and
-/// served from there. A copy already in place is re-hashed before reuse; a bad copy is removed.
-pub fn authorize_load(
-    fl: &FlRounds,
-    sha: &str,
-    current_model_file: &str,
-    store: &Path,
-) -> Result<PathBuf, String> {
-    let sha = sha.trim().to_ascii_lowercase();
-    if !is_sha256_hex(&sha) {
-        return Err("the adapter hash must be a sha256 hex string (64 characters)".into());
-    }
-    let rec = fl
-        .gate(&sha)
-        .ok_or_else(|| "this adapter has not been through the eval gate".to_string())?;
-    if rec.decision.verdict != GateVerdict::Accept {
-        return Err(format!(
-            "the eval gate rejected this adapter: {}",
-            rec.decision.reasons.join("; ")
-        ));
-    }
-    if model_stem(&rec.base_model) != model_stem(current_model_file) {
-        return Err(format!(
-            "the adapter was measured on base model {} but {} is selected; select that base model first",
-            rec.base_model, current_model_file
-        ));
-    }
-    let dest = adapter_store_path(store, &sha);
-    if dest.exists() {
-        match hash_file(&dest) {
-            Ok((h, true)) if h == sha => return Ok(dest),
-            _ => {
-                std::fs::remove_file(&dest).map_err(|e| {
-                    format!("a stored adapter copy is damaged and could not be removed ({e})")
-                })?;
-            }
-        }
-    }
-    std::fs::create_dir_all(store).map_err(|e| e.to_string())?;
-    let part = store.join(format!("{sha}.gguf.part"));
-    std::fs::copy(&rec.adapter_path, &part)
-        .map_err(|e| format!("cannot copy the adapter into the app's store ({e})"))?;
-    match hash_file(&part) {
-        Ok((h, true)) if h == sha => {}
-        _ => {
-            let _ = std::fs::remove_file(&part);
-            return Err("the adapter file changed since the eval gate; run the gate again".into());
-        }
-    }
-    std::fs::rename(&part, &dest).map_err(|e| e.to_string())?;
-    Ok(dest)
-}
-
-/// After a restart: the remembered adapter's served path, if it may be put back now. `None` when
-/// nothing is remembered or another base is served (it stays remembered for that base). Goes
-/// through [`authorize_load`], so the latest gate record must still be ACCEPT for this base and
-/// the copy is re-hashed.
-pub fn restore_active(
-    fl: &FlRounds,
-    current_model_file: &str,
-    store: &Path,
-) -> Result<Option<PathBuf>, String> {
-    let Some(a) = fl.active() else {
-        return Ok(None);
-    };
-    if model_stem(&a.base_model) != model_stem(current_model_file) {
-        return Ok(None);
-    }
-    authorize_load(fl, &a.sha256, current_model_file, store).map(Some)
-}
-
-/// After a new gate record for an adapter: must the served adapter be dropped? Yes when it is this
-/// adapter and the new record no longer allows it on the served base (a REJECT, or an ACCEPT
-/// measured on a different base). Found by TLC (`FlRoundGate.tla`, LoadedIsAccepted).
-pub fn must_unload_after_gate(
-    rec: &AdapterGateRecord,
-    served_lora: Option<&Path>,
-    store: &Path,
-    current_model_file: &str,
-) -> bool {
-    if served_lora != Some(adapter_store_path(store, &rec.adapter_sha256).as_path()) {
-        return false;
-    }
-    rec.decision.verdict != GateVerdict::Accept
-        || model_stem(&rec.base_model) != model_stem(current_model_file)
-}
-
-/// `<app data>/adapters`.
-fn adapter_store(app: &tauri::AppHandle) -> Result<PathBuf, String> {
-    use tauri::Manager;
-    Ok(app
-        .path()
-        .app_data_dir()
-        .map_err(|e| e.to_string())?
-        .join("adapters"))
 }
 
 // ---------------------------------------------------------------------------
@@ -1921,53 +1914,6 @@ pub async fn fl_adapter_gate(
     .await
 }
 
-/// Gate decisions, adapter loads and unloads run one at a time, so a reject recorded while a load
-/// is in progress is seen by that load (and a load never lands after the reject that unloaded it).
-fn adapter_lock() -> std::sync::MutexGuard<'static, ()> {
-    static L: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    L.lock().unwrap_or_else(|e| e.into_inner())
-}
-
-/// What to serve: no adapter, or one authorized for the named base model file.
-enum LoraChoice {
-    None,
-    For {
-        path: PathBuf,
-        base_model_file: String,
-    },
-}
-
-fn restart_with_lora(
-    app: &tauri::AppHandle,
-    serve: &tauri::State<'_, crate::serve::ServeState>,
-    lora: LoraChoice,
-) -> Result<(), String> {
-    let previous = serve.0.lora();
-    match lora {
-        LoraChoice::None => serve.0.set_lora(None),
-        LoraChoice::For {
-            path,
-            base_model_file,
-        } => serve.0.set_lora_for_model(path, &base_model_file)?,
-    }
-    if !serve.0.is_running() {
-        return Ok(());
-    }
-    let path = serve.0.current_model_path();
-    let ready = match (path.parent(), path.file_name()) {
-        (Some(dir), Some(file)) => crate::model::is_file_ready(dir, &file.to_string_lossy()),
-        _ => false,
-    };
-    let plan = crate::serve_plan::plan_or_unsized(crate::serve_plan::plan_for_model(app, &path));
-    // Same base model path, so the restart keeps the adapter just set. A refused restart (model
-    // not ready) stops nothing, and the previous adapter setting is put back.
-    if let Err(e) = serve.0.select_model_planned(path, ready, plan) {
-        serve.0.set_lora(previous);
-        return Err(e.to_string());
-    }
-    Ok(())
-}
-
 /// **Command — fl_adapter_load.** Load an ACCEPTED adapter into llama-server (`--lora`),
 /// restarting it if running. Refuses otherwise.
 #[tauri::command]
@@ -1995,12 +1941,6 @@ pub async fn fl_adapter_load(app_h: tauri::AppHandle, sha256: String) -> Result<
     .await
 }
 
-/// Does an unload have anything to do? Only when an adapter is served or remembered for a
-/// put-back; otherwise it must not restart llama-server for nothing.
-pub fn unload_needed(served: bool, remembered: bool) -> bool {
-    served || remembered
-}
-
 /// **Command — fl_adapter_unload.** Serve the base model alone again and forget the remembered
 /// adapter. Returns false, touching nothing, when no adapter was loaded or remembered.
 #[tauri::command]
@@ -2019,68 +1959,6 @@ pub async fn fl_adapter_unload(app_h: tauri::AppHandle) -> Result<bool, String> 
         Ok(true)
     })
     .await
-}
-
-/// Before the local model server starts: put the remembered adapter back if it still passes the
-/// load checks for the base about to be served. Never fails the start; a refusal is kept for
-/// `fl_overview`. Runs only while the server is stopped and no adapter is set.
-pub fn reapply_before_start(app: &tauri::AppHandle) {
-    let (Some(fl), Some(serve)) = (
-        tauri::Manager::try_state::<FlRounds>(app),
-        tauri::Manager::try_state::<crate::serve::ServeState>(app),
-    ) else {
-        return;
-    };
-    if serve.0.is_running() || serve.0.lora().is_some() {
-        return;
-    }
-    // One at a time with gate decisions, loads and unloads.
-    let _serial = adapter_lock();
-    match adapter_store(app) {
-        Ok(store) => reapply_into(&fl, &serve.0, &store),
-        Err(e) => fl.note_restore(Some(e)),
-    }
-}
-
-/// The body of [`reapply_before_start`] over an explicit server manager and adapter store.
-pub fn reapply_into(fl: &FlRounds, serve: &crate::serve::LlamaServerManager, store: &Path) {
-    if serve.is_running() || serve.lora().is_some() {
-        return;
-    }
-    let base = serve.current_model_file();
-    match restore_active(fl, &base, store) {
-        // Bound to the base it was checked for, as a load is.
-        Ok(Some(path)) => match serve.set_lora_for_model(path, &base) {
-            Ok(()) => fl.note_restore(None),
-            Err(e) => fl.note_restore(Some(format!(
-                "The adapter you loaded earlier was not put back: {e}"
-            ))),
-        },
-        Ok(None) => fl.note_restore(None),
-        Err(e) => {
-            eprintln!("citrate-core: fl_rounds: the remembered adapter was not re-applied: {e}");
-            fl.note_restore(Some(format!(
-                "The adapter you loaded earlier was not put back: {e}"
-            )));
-        }
-    }
-}
-
-/// Does selecting `next` drop the served adapter? Yes when one is set and the base changes.
-pub fn base_switch_drops_adapter(lora: Option<&Path>, current: &Path, next: &Path) -> bool {
-    lora.is_some() && current != next
-}
-
-/// After the member switched the base model while an adapter was loaded: the adapter belongs to
-/// the old base, so it is no longer remembered.
-pub fn forget_after_base_switch(app: &tauri::AppHandle) {
-    if let Some(fl) = tauri::Manager::try_state::<FlRounds>(app) {
-        if let Err(e) = fl.forget_active() {
-            eprintln!(
-                "citrate-core: fl_rounds: could not forget the adapter after a base switch: {e}"
-            );
-        }
-    }
 }
 
 #[cfg(test)]

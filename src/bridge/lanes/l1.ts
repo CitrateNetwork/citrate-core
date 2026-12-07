@@ -23,6 +23,25 @@ export interface AgentHomeStatus {
    *  agent's own sign-in (it signs in through the Citrate proxy, or needs none). */
   ownLoginPresent: boolean | null;
   ownLoginOffered: boolean;
+  /** After a sign-out: what closing each of the agent's session worktrees did (absent when none
+   *  was closed). A kept worktree names the branch that holds the work. */
+  worktrees?: AgentWorktreeClose[];
+}
+
+/** What closing one session's worktree did (Rust `agent_runtime_ipc::WorktreeClose`). */
+export interface AgentWorktreeClose {
+  session: string;
+  outcome:
+    | { kind: "removed" }
+    | { kind: "kept"; branch: string; path: string; reason: string }
+    | { kind: "failed"; error: string };
+}
+
+/** L1-WP17b `hermes_serving_window`: the local model server's context window. `ctxTokens` is
+ *  null while the server is not running. */
+export interface ServingWindow {
+  running: boolean;
+  ctxTokens: number | null;
 }
 
 export interface AcpDomain {
@@ -47,4 +66,14 @@ export interface AcpDomain {
    *  so the branch starts tainted). Data source: the same Rust-owned session body as the plain
    *  open (agentHarness.sessionOpen / sessionOpenCloud). Resolves with the session id. */
   sessionOpenBranch(cloud: boolean, systemPrompt: string, toolsJson: string, persona: SessionPersonaChoice | null, history: SessionSeedTurn[], branchOf: string[]): Promise<string>;
+  /** L1-WP17b `hermes_serving_window`. Data source: the running llama-server's plan in core
+   *  (`ServeState::ctx_size`), the same window `hermes_session_open` sends as `contextTokens`. */
+  servingWindow(): Promise<ServingWindow>;
+  /** L1-WP20c `agent_avatar_save`: keep the member's agent picture (base64 of a PNG, JPEG or WebP,
+   *  at most 1 MB; core checks it again) as `<app data>/agent/avatar/<sha256>`. Resolves with the
+   *  lowercase sha256 name the profile stores. Data source: the member's own picture. */
+  avatarSave(dataBase64: string): Promise<string>;
+  /** L1-WP20c `agent_avatar_read`: a kept picture as a `data:` URL for an `<img>`; rejects a name
+   *  that is not a sha256 or a file changed on disk. Data source: `<app data>/agent/avatar`. */
+  avatarRead(sha256: string): Promise<string>;
 }

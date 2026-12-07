@@ -23,7 +23,14 @@ import "./index";
 describe("L3 card set A", () => {
   it("registers_the_cards_with_live_sources", () => {
     const ids = listSetupCards().map((c) => c.id);
-    expect(ids).toEqual(expect.arrayContaining(["control-level", "node-synced", "local-model", "agent-voice", "join-group"]));
+    expect(ids).toEqual(expect.arrayContaining(["control-level", "node-synced", "local-model", "agent-voice", "agent-setup-check", "join-group", "verify-identity", "membership", "bond-grant", "activate-validator"]));
+  });
+
+  // L8 IR 2026-11-30 (core #1395, L8-WP18a): L3 registers the Train together card.
+  it("registers_the_train_together_card_from_l8", () => {
+    const card = listSetupCards().find((c) => c.id === "train-together");
+    expect(card?.setup).toBe("train");
+    expect(card?.ownerLane).toBe("L8");
   });
 
   it("every_card_names_a_source_and_progress_is_pure", async () => {
@@ -33,7 +40,8 @@ describe("L3 card set A", () => {
     for (const def of listSetupCards()) {
       const p = cardProgress(def, ctx);
       expect(p.source.trim(), def.id).not.toBe("");
-      expect(def.ownerLane).toBe("L3");
+      // L8-WP18a's Train together card is the one card another lane owns; L3 mounts it.
+      expect(def.ownerLane, def.id).toBe(def.id === "train-together" ? "L8" : "L3");
     }
     expect(mod.__calls).toEqual([]);
   });
@@ -60,5 +68,20 @@ describe("App registers the cards", () => {
     await vi.waitFor(() => expect(controlLevelSlice.get().view?.answered).toBe(true));
     expect(get).toHaveBeenCalledTimes(1);
     get.mockRestore();
+  });
+
+  it("refresh_reads_the_train_together_sources_from_core", async () => {
+    const { bridge } = await import("../../bridge");
+    const { TRAIN_TOGETHER_CARD_SLICE_ID, trainTogetherCardSlice } = await import("../../fl/trainTogetherCard");
+    const { refreshCardSources } = await import("./index");
+    vi.spyOn(bridge.hic, "defaultGet").mockResolvedValue({ level: "1", answered: true, answeredAtMs: 1, preselect: "1", loadError: null });
+    const rounds = vi.spyOn(bridge.trainTogether, "rounds");
+    const overview = vi.spyOn(bridge.flRounds, "overview");
+    refreshCardSources();
+    await vi.waitFor(() => expect(trainTogetherCardSlice.get().readAt).not.toBeNull());
+    expect(rounds).toHaveBeenCalledTimes(1);
+    expect(overview).toHaveBeenCalledTimes(1);
+    expect(TRAIN_TOGETHER_CARD_SLICE_ID).toBe("l8.trainTogetherCard");
+    vi.restoreAllMocks();
   });
 });

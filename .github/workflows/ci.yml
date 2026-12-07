@@ -121,8 +121,8 @@ jobs:
           # citrate-wallet-core at the pinned chain rev has not made. EXPIRES 2027-02-28 (added
           # 2026-11-29). The guard fails CI on a 5.0.x row, an unpinned or nightly toolchain, a
           # build setting that compiles that backend, or after that day. Tracking: #1042.
-          python3 scripts/check-dalek-avx512.py --self-test
-          python3 scripts/check-dalek-avx512.py
+          python3 -W error scripts/check-dalek-avx512.py --self-test
+          python3 -W error scripts/check-dalek-avx512.py
           # The second layer, the build probe, is the dalek-0620 job below.
           cargo audit --ignore RUSTSEC-2025-0055 \
             --ignore RUSTSEC-2026-0367 --ignore RUSTSEC-2026-0368 --ignore RUSTSEC-2026-0369 \
@@ -206,6 +206,68 @@ jobs:
             node scripts/dep-intake.mjs check --base "$BASE_SHA"
           else
             node scripts/dep-intake.mjs check
+          fi
+      # L0-WP19: a budget in release/budgets.json raised (or ungated) against the PR or merge-group
+      # base must carry measuredBytes, measured and raisedBecause (a raise is a reviewed change).
+      - name: size budget raises
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          # A pull_request run checks out the PR merged into the current base; base.sha can be an
+          # older base, so judge against the merge commit's first parent (as the copy lint does).
+          if [ "$EVENT" = pull_request ]; then
+            first="$(git cat-file -p HEAD | awk '/^parent /{print $2; n++} END{exit n<2}')" && BASE_SHA="$(printf '%s\n' "$first" | head -1)"
+          fi
+          if [ -n "$BASE_SHA" ] && [ "$BASE_SHA" != "0000000000000000000000000000000000000000" ]; then
+            git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null || git fetch --no-tags --depth=1 origin "$BASE_SHA"
+            node scripts/size-budget.mjs --check-raises "$BASE_SHA"
+          fi
+      # L0-WP12 copy and claim lint: forbidden reward/reach/scale phrasings, the owner word rules
+      # and held PQC claims in shipped copy (tests skipped); with a base, no em-dash in a shipped
+      # string on a line the change adds. The selftest proves the patterns still fire.
+      - name: copy lint
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          scripts/cx-copy-lint.sh --selftest
+          # A pull_request run checks out the PR merged into the CURRENT base, while base.sha can be
+          # an older base commit, so main's own newer lines would read as added by this PR. Diff
+          # against the merge commit's first parent (the base it was merged into) instead.
+          if [ "$EVENT" = pull_request ]; then
+            first="$(git cat-file -p HEAD | awk '/^parent /{print $2; n++} END{exit n<2}')" && BASE_SHA="$(printf '%s\n' "$first" | head -1)"
+          elif [ "$EVENT" = push ]; then
+            # A pushed merge of main into a branch: judge against the merged-in parent (the second),
+            # so main's own lines are not read as the branch's. A plain commit keeps event.before.
+            second="$(git cat-file -p HEAD | awk '/^parent /{n++; if (n==2) print $2} END{exit n<2}')" && BASE_SHA="$second"
+          fi
+          if [ -n "$BASE_SHA" ] && [ "$BASE_SHA" != "0000000000000000000000000000000000000000" ]; then
+            git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null || git fetch --no-tags --depth=1 origin "$BASE_SHA"
+            scripts/cx-copy-lint.sh --base "$BASE_SHA"
+          else
+            scripts/cx-copy-lint.sh
+          fi
+      # L0-WP16 (AR-E12): the unfinished registry against the PR or merge-group base: max_open and
+      # the open unfinished count never rise, and an open unfinished row is not re-labelled. The
+      # tree check itself runs in the vitest tripwire (scripts/unfinished.tripwire.test.mjs).
+      - name: unfinished registry
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          # As the copy lint: a pull_request run judges against the merge commit's first parent, a
+          # pushed merge of main against its second parent.
+          if [ "$EVENT" = pull_request ]; then
+            first="$(git cat-file -p HEAD | awk '/^parent /{print $2; n++} END{exit n<2}')" && BASE_SHA="$(printf '%s\n' "$first" | head -1)"
+          elif [ "$EVENT" = push ]; then
+            second="$(git cat-file -p HEAD | awk '/^parent /{n++; if (n==2) print $2} END{exit n<2}')" && BASE_SHA="$second"
+          fi
+          if [ -n "$BASE_SHA" ] && [ "$BASE_SHA" != "0000000000000000000000000000000000000000" ]; then
+            git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null || git fetch --no-tags --depth=1 origin "$BASE_SHA"
+            node scripts/unfinished-registry.mjs check --base "$BASE_SHA"
+          else
+            node scripts/unfinished-registry.mjs check
           fi
       # K6: every network profile is well formed, an unset value always has a reason, and the
       # active one is release-ready (the same check release.yml runs as the G0 gate).

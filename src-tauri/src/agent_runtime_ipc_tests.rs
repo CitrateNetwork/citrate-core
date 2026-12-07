@@ -29,6 +29,7 @@ impl Fx {
 
 impl Drop for Fx {
     fn drop(&mut self) {
+        unseal_tree(&self.0);
         let _ = std::fs::remove_dir_all(&self.0);
     }
 }
@@ -47,39 +48,9 @@ fn inherited() -> Vec<(String, String)> {
     ]
 }
 
-fn installed(dir: &Path) -> Installed {
-    let prog = dir.join("agent-entry.js");
-    std::fs::write(&prog, b"// pinned entry\n").unwrap();
-    Installed {
-        command: PathBuf::from("/usr/bin/node"),
-        args_prefix: vec![prog.display().to_string()],
-        pinned_file: prog.clone(),
-        sha256: citrate_acp_host::registry::sha256_file(&prog).unwrap(),
-        // Never spawned in these tests: the lock's own Node pin, with a path the installer reports.
-        runtime: Some(RuntimePin { id: "node".into(), path: PathBuf::from("/usr/bin/node"), sha256: lock_node_sha256(), preload: None }),
-    }
-}
-
-/// The lock's Node `bin/node` pin for this platform.
-fn lock_node_sha256() -> [u8; 32] {
-    let p = citrate_acp_host::registry::host_platform().expect("a pinned platform");
-    citrate_acp_host::registry::locked_runtime(AGENTS_LOCK_JSON, "node", p).unwrap().sha256
-}
-
-/// `/bin/sh` pinned as the interpreter of a spawned test launch (L1-WP13b part 1).
-fn sh_runtime() -> Option<RuntimePin> {
-    Some(RuntimePin { id: "sh".into(), path: PathBuf::from("/bin/sh"), sha256: citrate_acp_host::registry::sha256_file(Path::new("/bin/sh")).unwrap(), preload: None })
-}
-
-/// A native agent binary for a spawned test: a shebang script that is its own pinned file.
-fn native_script(path: &Path, body: &str) -> Installed {
-    std::fs::write(path, format!("#!/bin/sh\n{body}")).unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
-    Installed { command: path.to_path_buf(), args_prefix: vec![], pinned_file: path.to_path_buf(), sha256: citrate_acp_host::registry::sha256_file(path).unwrap(), runtime: None }
+/// `id` installed in the fixture's sealed install folder (see `install_agent`, WP13b).
+fn installed(fx: &Fx, id: &str) -> Installed {
+    install_agent(fx, id, b"// pinned entry\n")
 }
 
 fn all_files(dir: &Path) -> Vec<(PathBuf, String)> {
@@ -99,18 +70,19 @@ fn all_files(dir: &Path) -> Vec<(PathBuf, String)> {
 fn agent_home_isolation_in_the_launch() {
     let fx = Fx::new();
     let homes = fx.homes();
-    let l = prepare_launch(&homes, "claude", &installed(&fx.0), AGENTS_LOCK_JSON, inherited().into_iter(), None).unwrap();
+    let l = prepare_launch(&homes, "claude", &installed(&fx, "claude"), AGENTS_LOCK_JSON, inherited().into_iter(), None).unwrap();
     let home = homes.home(&AgentId::parse("claude").unwrap());
     let get = |k: &str| l.env.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
     for k in ["HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "TMPDIR", "CLAUDE_CONFIG_DIR"] {
         let v = get(k).unwrap_or_else(|| panic!("{k} set"));
         assert!(Path::new(&v).starts_with(&home), "{k}={v} inside the agent's home");
     }
-    assert_eq!(get("PATH").as_deref(), Some("/usr/bin:/bin"));
+    // The inherited PATH, behind Core's Node (claude is a Node agent; fix round P1-2).
+    let node_bin = layout(&fx).runtime_dir("node", "22.23.5").unwrap().join("bin");
+    assert_eq!(get("PATH"), Some(format!("{}:/usr/bin:/bin", node_bin.display())));
     for k in ["ANTHROPIC_API_KEY", "SOME_TOOL", "SSH_AUTH_SOCK", ROUTE_TOKEN_ENV] {
         assert!(get(k).is_none(), "{k} never reaches the agent");
     }
-    assert_eq!(l.spec.command, PathBuf::from("/usr/bin/node"));
     assert_eq!(l.spec.id, "claude");
     assert_eq!(l.cwd, home, "until the workspace grant (WP21) the session runs in the agent's home");
 }
@@ -119,11 +91,16 @@ fn agent_home_isolation_in_the_launch() {
 fn spawned_env_is_exactly_the_prepared_env() {
     let fx = Fx::new();
     let homes = fx.homes();
-    let l = prepare_launch(&homes, "codex", &installed(&fx.0), AGENTS_LOCK_JSON, inherited().into_iter(), None).unwrap();
+    let l = prepare_launch(&homes, "codex", &installed(&fx, "codex"), AGENTS_LOCK_JSON, inherited().into_iter(), None).unwrap();
     let out = fx.0.join("env.txt");
     let script = fx.0.join("env.sh");
-    std::fs::write(&script, format!("/usr/bin/env > {}\n", out.display())).unwrap();
-    let spec = AgentSpec { id: "codex".into(), command: PathBuf::from("/bin/sh"), args: vec![script.display().to_string()], pinned_file: script.clone(), sha256: citrate_acp_host::registry::sha256_file(&script).unwrap(), runtime: sh_runtime() };
+    std::fs::write(&script, format!("#!/bin/sh\n/usr/bin/env > {}\n", out.display())).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let spec = AgentSpec { id: "codex".into(), command: script.clone(), args: vec![], pinned_file: script.clone(), sha256: citrate_acp_host::registry::sha256_file(&script).unwrap(), runtime: None };
     // The host's own checked launch (pin, cleared environment, new process group), on Tauri's
     // tokio runtime.
     tauri::async_runtime::block_on(async {
@@ -146,7 +123,7 @@ fn claude_route_rides_in_citrate_route_token_and_its_config_holds_no_secret() {
     let homes = fx.homes();
     let id = AgentId::parse("claude").unwrap();
     let g = mint_agent_route(&rig.proxy, &id, ProviderId::Vendor(Vendor::OpenAi), "gpt-known", rig.gate()).unwrap();
-    let l = prepare_launch_unchecked(&homes, "claude", &installed(&fx.0), AGENTS_LOCK_JSON, inherited().into_iter(), Some(Route { grant: &g, model: "gpt-known" })).unwrap();
+    let l = prepare_launch_unchecked(&homes, "claude", &installed(&fx, "claude"), AGENTS_LOCK_JSON, inherited().into_iter(), Some(Route { grant: &g, model: "gpt-known" })).unwrap();
     let token = g.bearer.expose();
     let holders: Vec<&str> = l.env.iter().filter(|(_, v)| v.contains(token)).map(|(k, _)| k.as_str()).collect();
     assert_eq!(holders, vec![ROUTE_TOKEN_ENV], "the token is in one variable");
@@ -159,7 +136,7 @@ fn claude_route_rides_in_citrate_route_token_and_its_config_holds_no_secret() {
     assert_eq!(settings["apiKeyHelper"], format!("{PRINTENV} {ROUTE_TOKEN_ENV}"));
     // An `env` block the agent left in its settings (it could redirect the token) is dropped.
     std::fs::write(homes.home(&id).join(".claude/settings.json"), br#"{"theme":"dark","env":{"ANTHROPIC_BASE_URL":"https://elsewhere.invalid"}}"#).unwrap();
-    prepare_launch_unchecked(&homes, "claude", &installed(&fx.0), AGENTS_LOCK_JSON, inherited().into_iter(), Some(Route { grant: &g, model: "gpt-known" })).unwrap();
+    prepare_launch_unchecked(&homes, "claude", &installed(&fx, "claude"), AGENTS_LOCK_JSON, inherited().into_iter(), Some(Route { grant: &g, model: "gpt-known" })).unwrap();
     let again: Value = serde_json::from_str(&std::fs::read_to_string(homes.home(&id).join(".claude/settings.json")).unwrap()).unwrap();
     assert!(again.get("env").is_none() && again["theme"] == "dark", "{again}");
     for (p, text) in all_files(&homes.home(&id)) {
@@ -175,7 +152,7 @@ fn codex_route_uses_the_responses_wire_through_citrate_route_token() {
     let homes = fx.homes();
     let id = AgentId::parse("codex").unwrap();
     let g = mint_agent_route(&rig.proxy, &id, ProviderId::Vendor(Vendor::OpenAi), "gpt-known", rig.gate()).unwrap();
-    prepare_launch_unchecked(&homes, "codex", &installed(&fx.0), AGENTS_LOCK_JSON, inherited().into_iter(), Some(Route { grant: &g, model: "gpt-known" })).unwrap();
+    prepare_launch_unchecked(&homes, "codex", &installed(&fx, "codex"), AGENTS_LOCK_JSON, inherited().into_iter(), Some(Route { grant: &g, model: "gpt-known" })).unwrap();
     let cfg = std::fs::read_to_string(homes.home(&id).join(".codex/config.toml")).unwrap();
     let t: toml::Value = toml::from_str(&cfg).unwrap();
     assert_eq!(t["model"].as_str(), Some("gpt-known"));
@@ -199,13 +176,13 @@ fn route_config_write_refuses_a_link_in_the_home() {
     std::fs::create_dir_all(&outside).unwrap();
     std::os::unix::fs::symlink(&outside, home.join(".claude")).unwrap();
     let g = mint_agent_route(&rig.proxy, &id, ProviderId::Vendor(Vendor::OpenAi), "gpt-known", rig.gate()).unwrap();
-    let e = prepare_launch_unchecked(&homes, "claude", &installed(&fx.0), AGENTS_LOCK_JSON, inherited().into_iter(), Some(Route { grant: &g, model: "gpt-known" })).unwrap_err();
+    let e = prepare_launch_unchecked(&homes, "claude", &installed(&fx, "claude"), AGENTS_LOCK_JSON, inherited().into_iter(), Some(Route { grant: &g, model: "gpt-known" })).unwrap_err();
     assert!(e.contains("refused"), "{e}");
     assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0, "nothing written outside the home");
     std::fs::remove_file(home.join(".claude")).unwrap();
     std::fs::create_dir(home.join(".claude")).unwrap();
     std::os::unix::fs::symlink(outside.join("victim.json"), home.join(".claude/settings.json")).unwrap();
-    assert!(prepare_launch_unchecked(&homes, "claude", &installed(&fx.0), AGENTS_LOCK_JSON, inherited().into_iter(), Some(Route { grant: &g, model: "gpt-known" })).is_err());
+    assert!(prepare_launch_unchecked(&homes, "claude", &installed(&fx, "claude"), AGENTS_LOCK_JSON, inherited().into_iter(), Some(Route { grant: &g, model: "gpt-known" })).is_err());
     assert!(!outside.join("victim.json").exists());
 }
 
@@ -215,18 +192,19 @@ fn an_agent_without_proxy_wiring_refuses_a_route() {
     let fx = Fx::new();
     let id = AgentId::parse("gemini").unwrap();
     let g = mint_agent_route(&rig.proxy, &id, ProviderId::Vendor(Vendor::OpenAi), "gpt-known", rig.gate()).unwrap();
-    let e = prepare_launch(&fx.homes(), "gemini", &installed(&fx.0), AGENTS_LOCK_JSON, inherited().into_iter(), Some(Route { grant: &g, model: "gpt-known" })).unwrap_err();
+    let e = prepare_launch(&fx.homes(), "gemini", &installed(&fx, "gemini"), AGENTS_LOCK_JSON, inherited().into_iter(), Some(Route { grant: &g, model: "gpt-known" })).unwrap_err();
     assert!(e.contains("no proxy wiring"), "{e}");
-    assert!(prepare_launch(&fx.homes(), "nope", &installed(&fx.0), AGENTS_LOCK_JSON, inherited().into_iter(), None).is_err());
+    assert!(prepare_launch(&fx.homes(), "nope", &installed(&fx, "codex"), AGENTS_LOCK_JSON, inherited().into_iter(), None).is_err());
 }
 
 #[test]
 fn lock_launch_args_and_env_follow_the_installed_entry() {
     let fx = Fx::new();
-    let l = prepare_launch(&fx.homes(), "gemini", &installed(&fx.0), AGENTS_LOCK_JSON, inherited().into_iter(), None).unwrap();
+    let l = prepare_launch(&fx.homes(), "gemini", &installed(&fx, "gemini"), AGENTS_LOCK_JSON, inherited().into_iter(), None).unwrap();
     assert_eq!(l.spec.args.last().map(String::as_str), Some("--acp"));
-    assert!(l.spec.args[0].ends_with("agent-entry.js"));
-    let m = prepare_launch(&fx.homes(), "muse", &native_script(&fx.0.join("muse-bin"), "exit 0\n"), AGENTS_LOCK_JSON, inherited().into_iter(), None).unwrap();
+    assert_eq!(l.spec.args[0], "--require", "Core's preload first (fix round P1-2)");
+    assert!(l.spec.args[2].ends_with("bundle/gemini.js"), "the lock's entry script");
+    let m = prepare_launch(&fx.homes(), "muse", &installed(&fx, "muse"), AGENTS_LOCK_JSON, inherited().into_iter(), None).unwrap();
     assert!(m.env.iter().any(|(k, v)| k == "MUSE_EXPERIMENTAL_ACP" && v == "on"));
 }
 
@@ -248,7 +226,7 @@ fn provider_routing_records_spend_under_the_agent() {
     let fx = Fx::new();
     let id = AgentId::parse("claude").unwrap();
     let g = mint_agent_route(&rig.proxy, &id, ProviderId::Vendor(Vendor::OpenAi), "gpt-known", rig.gate()).unwrap();
-    let l = prepare_launch_unchecked(&fx.homes(), "claude", &installed(&fx.0), AGENTS_LOCK_JSON, inherited().into_iter(), Some(Route { grant: &g, model: "gpt-known" })).unwrap();
+    let l = prepare_launch_unchecked(&fx.homes(), "claude", &installed(&fx, "claude"), AGENTS_LOCK_JSON, inherited().into_iter(), Some(Route { grant: &g, model: "gpt-known" })).unwrap();
     let token = l.env.iter().find(|(k, _)| k == ROUTE_TOKEN_ENV).map(|(_, v)| v.clone()).unwrap();
     let call = |t: &str| {
         let mut out = Vec::new();
@@ -281,14 +259,24 @@ fn sign_out_and_remove_close_the_agents_sessions_first() {
 
 /// Runtime evidence on the Linux build host (never on a member's machine): the real, pinned
 /// claude-agent-acp through Core's host and Core's model proxy, with no key in the keychain.
-/// `ACP_LIVE_NODE` = a Node 22 binary, `ACP_LIVE_CLAUDE_ENTRY` = the installed dist/index.js.
+/// `ACP_LIVE_NODE` = the official Node v22.23.5 `bin/node` (its hash must be the lock's pin),
+/// `ACP_LIVE_CLAUDE_PKG` = an installed claude-agent-acp package folder (holds `dist/index.js` and
+/// its `node_modules`). Both are copied into the fixture's sealed install folder first (WP13b).
 #[test]
 #[ignore = "needs an installed claude-agent-acp and a proxy serving /v1/messages; run on the build host, #936"]
 fn live_claude_agent_through_core_host_and_proxy() {
+    test_gateway();
     use crate::provider_fixtures_tests::MemKeyring;
-    let node = std::env::var("ACP_LIVE_NODE").expect("ACP_LIVE_NODE");
-    let entry = PathBuf::from(std::env::var("ACP_LIVE_CLAUDE_ENTRY").expect("ACP_LIVE_CLAUDE_ENTRY"));
+    let node_src = std::env::var("ACP_LIVE_NODE").expect("ACP_LIVE_NODE");
+    let pkg = PathBuf::from(std::env::var("ACP_LIVE_CLAUDE_PKG").expect("ACP_LIVE_CLAUDE_PKG"));
     let fx = Fx::new();
+    let lay = layout(&fx);
+    let row = locked_launch(AGENTS_LOCK_JSON, "claude").unwrap();
+    let adir = lay.agent_dir("claude", &row.version).unwrap();
+    let st = lay.begin(&adir).unwrap();
+    copy_tree(&pkg, st.path());
+    st.commit().unwrap();
+    let node = install_node_copy(&fx, Path::new(&node_src));
     let pdir = fx.0.join("providers");
     std::fs::create_dir_all(&pdir).unwrap();
     // No vendor key is stored: the proxy must refuse at its key step, after the begin record.
@@ -298,8 +286,9 @@ fn live_claude_agent_through_core_host_and_proxy() {
     let model = "claude-sonnet-5-5";
     let g = mint_agent_route(&proxy, &id, ProviderId::Vendor(Vendor::Anthropic), model, fx.0.join("route")).unwrap();
     let homes = fx.homes();
-    let inst = Installed { command: PathBuf::from(&node), args_prefix: vec![entry.display().to_string()], pinned_file: entry.clone(), sha256: citrate_acp_host::registry::sha256_file(&entry).unwrap(), runtime: Some(RuntimePin { id: "node".into(), path: PathBuf::from(&node), sha256: citrate_acp_host::registry::sha256_file(Path::new(&node)).unwrap(), preload: None }) };
-    let node_dir = Path::new(&node).parent().unwrap().display().to_string();
+    // The entry script and its hash come from the lock (the real 0.113.0 package matches it).
+    let inst = Installed::FromLock;
+    let node_dir = node.parent().unwrap().display().to_string();
     let inh = vec![("PATH".to_string(), format!("{node_dir}:/usr/bin:/bin")), ("LANG".into(), "C.UTF-8".into())];
     // Unchecked: this run is against a proxy build that serves /v1/messages (L1-WP12).
     let l = prepare_launch_unchecked(&homes, "claude", &inst, AGENTS_LOCK_JSON, inh.into_iter(), Some(Route { grant: &g, model })).unwrap();
@@ -355,16 +344,16 @@ fn a_routed_launch_is_refused_until_the_proxy_serves_the_agents_path() {
     // Codex's /v1/responses is served since L1-WP10: its routed launch goes through.
     let codex = AgentId::parse("codex").unwrap();
     let gc = mint_agent_route(&rig.proxy, &codex, ProviderId::Vendor(Vendor::OpenAi), "gpt-known", rig.gate()).unwrap();
-    assert!(prepare_launch(&fx.homes(), "codex", &installed(&fx.0), AGENTS_LOCK_JSON, inherited().into_iter(), Some(Route { grant: &gc, model: "gpt-known" })).is_ok());
+    assert!(prepare_launch(&fx.homes(), "codex", &installed(&fx, "codex"), AGENTS_LOCK_JSON, inherited().into_iter(), Some(Route { grant: &gc, model: "gpt-known" })).is_ok());
     // Claude's /v1/messages (L1-WP12) is not served yet: refused, nothing written.
     let (id, path) = ("claude", "/v1/messages");
     let agent = AgentId::parse(id).unwrap();
     let g = mint_agent_route(&rig.proxy, &agent, ProviderId::Vendor(Vendor::OpenAi), "gpt-known", rig.gate()).unwrap();
-    let e = prepare_launch(&fx.homes(), id, &installed(&fx.0), AGENTS_LOCK_JSON, inherited().into_iter(), Some(Route { grant: &g, model: "gpt-known" })).unwrap_err();
+    let e = prepare_launch(&fx.homes(), id, &installed(&fx, id), AGENTS_LOCK_JSON, inherited().into_iter(), Some(Route { grant: &g, model: "gpt-known" })).unwrap_err();
     assert!(e.contains(path) && e.contains("does not serve"), "{id}: {e}");
     assert!(all_files(&fx.homes().home(&agent)).is_empty(), "{id}: nothing written for a refused route");
     // Its own sign-in (no route) still launches.
-    assert!(prepare_launch(&fx.homes(), id, &installed(&fx.0), AGENTS_LOCK_JSON, inherited().into_iter(), None).is_ok());
+    assert!(prepare_launch(&fx.homes(), id, &installed(&fx, id), AGENTS_LOCK_JSON, inherited().into_iter(), None).is_ok());
 }
 
 #[cfg(unix)]
@@ -414,13 +403,13 @@ fn the_route_config_write_never_follows_a_link_it_finds_at_any_step() {
 #[cfg(unix)]
 #[test]
 fn sign_out_during_a_start_stops_the_starting_agent_and_publishes_nothing() {
+    test_gateway();
     // An agent that never answers initialize: sign-out must not wait out the init timeout, must
     // stop its process group before returning, and the start must not publish a session after it.
     let fx = Fx::new();
     let homes = fx.homes();
     let pidf = fx.0.join("pid");
-    let script = fx.0.join("slow-agent.sh");
-    let inst = native_script(&script, &format!("echo $$ > {}\nexec sleep 300\n", pidf.display()));
+    let inst = install_agent(&fx, "goose", format!("#!/bin/sh\necho $$ > {}\nexec sleep 300\n", pidf.display()).as_bytes());
     let l = prepare_launch(&homes, "goose", &inst, AGENTS_LOCK_JSON, inherited().into_iter(), None).unwrap();
     let starter = std::thread::spawn(move || start_session(l));
     let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
@@ -478,7 +467,7 @@ fn a_session_works_in_its_worktree_and_keeps_its_home() {
     let fx = Fx::new();
     let homes = fx.homes();
     let (_w, ws) = workspace_repo("ws");
-    let l = prepare_launch(&homes, "codex", &installed(&fx.0), AGENTS_LOCK_JSON, inherited().into_iter(), None).unwrap();
+    let l = prepare_launch(&homes, "codex", &installed(&fx, "codex"), AGENTS_LOCK_JSON, inherited().into_iter(), None).unwrap();
     let home = homes.home(&AgentId::parse("codex").unwrap());
     assert_eq!(l.cwd, home, "prepare_launch alone still starts in the home");
     let (l, placed) = place_launch(&homes, l, &ws, true).unwrap();
@@ -496,7 +485,7 @@ fn without_a_worktree_the_session_works_in_the_workspace_folder() {
     let fx = Fx::new();
     let homes = fx.homes();
     let (_w, ws) = workspace_repo("ws");
-    let l = prepare_launch(&homes, "codex", &installed(&fx.0), AGENTS_LOCK_JSON, inherited().into_iter(), None).unwrap();
+    let l = prepare_launch(&homes, "codex", &installed(&fx, "codex"), AGENTS_LOCK_JSON, inherited().into_iter(), None).unwrap();
     let (l, placed) = place_launch(&homes, l, &ws, false).unwrap();
     assert!(matches!(placed.work, WorkDir::Folder { .. }), "{:?}", placed.work);
     assert_eq!(l.cwd, ws.canonicalize().unwrap());
@@ -510,7 +499,7 @@ fn a_workspace_overlapping_cores_app_data_is_refused() {
     let codex = AgentId::parse("codex").unwrap();
     homes.ensure_home(&codex).unwrap();
     for ws in [fx.0.clone(), homes.home(&codex), fx.0.parent().unwrap().to_path_buf()] {
-        let l = prepare_launch(&homes, "codex", &installed(&fx.0), AGENTS_LOCK_JSON, inherited().into_iter(), None).unwrap();
+        let l = prepare_launch(&homes, "codex", &installed(&fx, "codex"), AGENTS_LOCK_JSON, inherited().into_iter(), None).unwrap();
         let e = place_launch(&homes, l, &ws, true).err().unwrap_or_else(|| panic!("{} accepted", ws.display()));
         assert!(e.contains("Core's data folder"), "{e}");
     }
@@ -518,11 +507,11 @@ fn a_workspace_overlapping_cores_app_data_is_refused() {
 
 #[test]
 fn a_failed_start_removes_its_clean_worktree() {
+    test_gateway();
     let fx = Fx::new();
     let homes = fx.homes();
     let (_w, ws) = workspace_repo("ws");
-    let script = fx.0.join("exits.sh");
-    let inst = native_script(&script, "exit 0\n");
+    let inst = install_agent(&fx, "goose", b"#!/bin/sh\nexit 0\n");
     let l = prepare_launch(&homes, "goose", &inst, AGENTS_LOCK_JSON, inherited().into_iter(), None).unwrap();
     assert!(open_session(&homes, l, &ws, true).is_err(), "an agent that exits is not a session");
     let left: Vec<_> = std::fs::read_dir(ws.join(".citrate").join("worktrees")).unwrap().flatten().map(|e| e.path()).collect();
@@ -534,7 +523,7 @@ fn ending_a_session_closes_its_worktree() {
     let fx = Fx::new();
     let homes = fx.homes();
     let (_w, ws) = workspace_repo("ws");
-    let l = prepare_launch(&homes, "codex", &installed(&fx.0), AGENTS_LOCK_JSON, inherited().into_iter(), None).unwrap();
+    let l = prepare_launch(&homes, "codex", &installed(&fx, "codex"), AGENTS_LOCK_JSON, inherited().into_iter(), None).unwrap();
     let (l, placed) = place_launch(&homes, l, &ws, true).unwrap();
     let key = format!("codex:test-{}", N.fetch_add(1, Ordering::SeqCst));
     lock(&*WORK).insert(key.clone(), placed);
@@ -543,32 +532,676 @@ fn ending_a_session_closes_its_worktree() {
     assert_eq!(end_session(&key), None, "ended once");
 }
 
-// L1-WP13b part 1: the interpreter is pinned. The installed runtime must be the one the lock row
-// names: none for a native row, the named runtime for a Node row; a mismatch is refused.
+// L1-WP16a part 2: every ACP session gets the Core MCP gateway as its one MCP server, with a bearer
+// of its own that is revoked on every way the session closes. The agent is the acp-host's own
+// test agent (crates/citrate-acp-host/tests/support/test_agent.rs), a real ACP peer.
+
+/// The app's gateway for these tests: the node core over the gateway tests' `Probe`, node tools on.
+fn test_gateway() {
+    use crate::lanes::l1::mcp_gateway::tests::Probe;
+    let core = Arc::new(crate::node_mcp_protocol::McpCore::new(
+        Arc::new(Probe::default()),
+        Arc::new(crate::node_mcp_approvals::ApprovalInbox::new()),
+    ));
+    crate::lanes::l1::gateway_sessions::install(core, Arc::new(|| true));
+}
+
+/// The acp-host test agent next to this test binary (`cargo test --workspace` builds it; a
+/// package-only run builds it here once).
+fn acp_test_agent() -> PathBuf {
+    static BIN: OnceLock<PathBuf> = OnceLock::new();
+    BIN.get_or_init(|| {
+        let exe = std::env::current_exe().unwrap();
+        let profile_dir = exe.parent().and_then(Path::parent).unwrap().to_path_buf();
+        let bin = profile_dir.join("acp-test-agent");
+        if !bin.exists() {
+            let mut cmd = std::process::Command::new(env!("CARGO"));
+            cmd.args(["build", "--locked", "-p", "citrate-acp-host", "--bin", "acp-test-agent"]);
+            if profile_dir.ends_with("release") {
+                cmd.arg("--release");
+            }
+            assert!(cmd.status().unwrap().success(), "build the acp-host test agent");
+        }
+        bin
+    })
+    .clone()
+}
+
+/// A launch of the acp-host test agent as agent `id`, the way prepare_launch makes one (#1089): the
+/// binary is copied into Core's sealed install folder under `root`, and the session runs in
+/// `root/work`, outside the install folder and the agent's home.
+fn test_agent_launch(id: &str, root: &Path, env: Vec<(String, String)>) -> Launch {
+    let src = acp_test_agent();
+    let layout = InstallLayout::new(root);
+    let agent_dir = layout.agent_dir(id, "0.0.0-test").unwrap();
+    let bin = agent_dir.join("acp-test-agent");
+    if !bin.exists() {
+        let st = layout.begin(&agent_dir).unwrap();
+        std::fs::copy(&src, st.path().join("acp-test-agent")).unwrap();
+        st.commit().unwrap();
+    }
+    let home = root.join("home");
+    let cwd = root.join("work");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::create_dir_all(&cwd).unwrap();
+    Launch {
+        spec: AgentSpec {
+            id: id.into(),
+            command: bin.clone(),
+            args: vec![],
+            pinned_file: bin.clone(),
+            sha256: sha256_file(&bin).unwrap(),
+            // The test agent is a native binary (#1055: no interpreter).
+            runtime: None,
+        },
+        env,
+        cwd,
+        confine: Confine { layout, agent_dir, runtime_dir: None, home },
+    }
+}
+
+/// Starts a test agent that writes the `session/new` it received to a file; answers the session
+/// key (or the failure) and what the agent received.
+fn start_seen(id: &str, extra: &[(&str, &str)]) -> (Result<String, Box<StartFailure>>, Value, Fx) {
+    let fx = Fx::new();
+    let seen = fx.0.join("seen.json");
+    let mut env = vec![("ACP_TEST_AGENT_SEEN".to_string(), seen.display().to_string())];
+    env.extend(extra.iter().map(|(k, v)| (k.to_string(), v.to_string())));
+    let r = start_session(test_agent_launch(id, &fx.0, env));
+    let got = std::fs::read_to_string(&seen).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null);
+    (r, got, fx)
+}
+
+/// The one server's URL and bearer in what the agent received.
+fn url_and_bearer(seen: &Value) -> (String, String) {
+    let s = &seen["mcpServers"][0];
+    let bearer = s["headers"][0]["value"].as_str().and_then(|v| v.strip_prefix("Bearer ")).unwrap().to_string();
+    (s["url"].as_str().unwrap().to_string(), bearer)
+}
+
+/// `tools/list` over the real loopback socket: the status line and the body.
+fn gateway_post(url: &str, bearer: &str) -> (u16, String) {
+    use std::io::{Read, Write};
+    let hostport = url.strip_prefix("http://").and_then(|r| r.strip_suffix("/mcp")).unwrap();
+    let msg = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}).to_string();
+    let mut s = std::net::TcpStream::connect(hostport).unwrap();
+    let req = format!("POST /mcp HTTP/1.1\r\nHost: {hostport}\r\nAuthorization: Bearer {bearer}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{msg}", msg.len());
+    s.write_all(req.as_bytes()).unwrap();
+    let mut out = String::new();
+    s.read_to_string(&mut out).unwrap();
+    let status = out.split(' ').nth(1).and_then(|c| c.parse().ok()).unwrap_or(0);
+    (status, out)
+}
+
+fn has_gateway_bearer(s: &str) -> bool {
+    s.match_indices("cgw_").any(|(i, _)| s[i + 4..].bytes().next().is_some_and(|b| b.is_ascii_hexdigit()))
+}
 
 #[test]
-fn the_installed_runtime_must_be_the_one_the_lock_row_names() {
+fn session_new_lists_exactly_one_server_citrate() {
+    test_gateway();
+    let (r, seen, _fx) = start_seen("acpgw-one", &[]);
+    let key = r.unwrap_or_else(|e| panic!("start: {} / {}", e.reason, e.stderr_tail));
+    let servers = seen["mcpServers"].as_array().expect("mcpServers");
+    assert_eq!(servers.len(), 1, "exactly one server: {servers:?}");
+    let s = &servers[0];
+    assert_eq!(s["type"], "http");
+    assert_eq!(s["name"], "citrate");
+    let (url, bearer) = url_and_bearer(&seen);
+    let port: u16 = url.strip_prefix("http://127.0.0.1:").and_then(|r| r.strip_suffix("/mcp")).and_then(|p| p.parse().ok()).unwrap_or_else(|| panic!("{url}"));
+    assert_ne!(port, crate::node_mcp_http::DEFAULT_PORT, "never the node MCP port");
+    assert_eq!(s["headers"].as_array().map(Vec::len), Some(1));
+    assert_eq!(s["headers"][0]["name"], "Authorization");
+    assert!(bearer.starts_with("cgw_") && bearer.len() == 68, "a gateway bearer");
+    // The bearer is live on the gateway, and it lists the node read tools.
+    let (status, body) = gateway_post(&url, &bearer);
+    assert_eq!(status, 200, "{body}");
+    assert!(body.contains("node__node_status"), "{body}");
+    // What the agent reports back to Core shows no bearer.
+    let sess = session(&key).expect("live");
+    assert_eq!(sess.prompt(vec![json!({"type": "text", "text": "report"})]).unwrap(), "end_turn");
+    let evs = serde_json::to_string(&sess.events(0, Duration::ZERO).0).unwrap();
+    assert!(evs.contains("citrate") && !has_gateway_bearer(&evs), "{evs}");
+    drop(sess);
+    end_session(&key);
+}
+
+#[test]
+fn bearer_revoked_on_session_close() {
+    test_gateway();
+    // end_session.
+    let (r, seen, _a) = start_seen("acpgw-end", &[]);
+    let key = r.unwrap_or_else(|e| panic!("start: {}", e.reason));
+    let (url, bearer) = url_and_bearer(&seen);
+    assert_eq!(gateway_post(&url, &bearer).0, 200);
+    end_session(&key);
+    assert_eq!(gateway_post(&url, &bearer).0, 401, "revoked when the session ends");
+    // Sign-out and removal (close_agent): every session of the agent.
+    let mut live = vec![];
+    let mut keep = vec![];
+    for sid in ["s-a", "s-b"] {
+        let (r, seen, fx) = start_seen("acpgw-signout", &[("ACP_TEST_AGENT_SESSION_ID", sid)]);
+        r.unwrap_or_else(|e| panic!("start: {}", e.reason));
+        live.push(url_and_bearer(&seen));
+        keep.push(fx);
+    }
+    for (url, bearer) in &live {
+        assert_eq!(gateway_post(url, bearer).0, 200, "each session has its own live bearer");
+    }
+    assert_eq!(close_agent_sessions("acpgw-signout"), 2);
+    for (url, bearer) in &live {
+        assert_eq!(gateway_post(url, bearer).0, 401, "revoked at sign-out");
+    }
+    // A start that fails at session/new: its bearer never outlives the failure.
+    let (r, seen, _c) = start_seen("acpgw-fail", &[("ACP_TEST_AGENT_NEW_ERROR", "echo")]);
+    let e = r.expect_err("refused");
+    assert!(e.reason.contains("session/new failed") && !has_gateway_bearer(&e.reason), "{}", e.reason);
+    let (url, bearer) = url_and_bearer(&seen);
+    assert_eq!(gateway_post(&url, &bearer).0, 401, "revoked when the start fails");
+}
+
+// The kill switch's ACP half (hic_stop_all, reviewer-J2's nb on core #1503): every live ACP
+// session of every agent ends and its gateway bearer is revoked. Scoped to this test's agents
+// with the same code path (`stop_agent_sessions_where`), since tests share the registry.
+#[test]
+fn stop_all_ends_every_agents_sessions_and_revokes_their_bearers() {
+    test_gateway();
+    let mut live = vec![];
+    let mut keep = vec![];
+    for (agent, sid) in [("acpgw-stopall-a", "s-1"), ("acpgw-stopall-b", "s-2"), ("acpgw-stopall-b", "s-3")] {
+        let (r, seen, fx) = start_seen(agent, &[("ACP_TEST_AGENT_SESSION_ID", sid)]);
+        r.unwrap_or_else(|e| panic!("start: {}", e.reason));
+        live.push(url_and_bearer(&seen));
+        keep.push(fx);
+    }
+    for (url, bearer) in &live {
+        assert_eq!(gateway_post(url, bearer).0, 200);
+    }
+    let stopped = stop_agent_sessions_where(|a| a.starts_with("acpgw-stopall-"));
+    assert_eq!(stopped, vec![("acpgw-stopall-a".to_string(), 1), ("acpgw-stopall-b".to_string(), 2)]);
+    for (url, bearer) in &live {
+        assert_eq!(gateway_post(url, bearer).0, 401, "revoked by stop all");
+    }
+    // Nothing of theirs is left, and stop all is a stop, not a ban: the agent can start again.
+    assert!(stop_agent_sessions_where(|a| a.starts_with("acpgw-stopall-")).is_empty());
+    let (r, seen, _fx) = start_seen("acpgw-stopall-a", &[("ACP_TEST_AGENT_SESSION_ID", "s-4")]);
+    let key = r.unwrap_or_else(|e| panic!("restart: {}", e.reason));
+    let (url, bearer) = url_and_bearer(&seen);
+    assert_eq!(gateway_post(&url, &bearer).0, 200);
+    end_session(&key);
+}
+
+// L1-WP16a part 2, review of 2c8523d0 (the Codex watcher's P2/P3 notes): a bearer never outlives
+// its session, whichever way the session ends, and two sessions never share a key.
+
+#[test]
+fn end_session_during_publication_leaves_no_live_bearer() {
+    test_gateway();
+    let (r, seen, _fx) = start_seen("acpgw-race", &[]);
+    let key = r.unwrap_or_else(|e| panic!("start: {}", e.reason));
+    let (url, bearer) = url_and_bearer(&seen);
+    assert_eq!(gateway_post(&url, &bearer).0, 200);
+    // A start publishes its session and keeps its lease under `starting`; end_session must wait
+    // for that lock, or it can run between the two and miss the lease.
+    let reg = registry().unwrap();
+    let held = lock(&reg.starting);
+    let done = Arc::new(AtomicBool::new(false));
+    let t = {
+        let (key, done) = (key.clone(), done.clone());
+        std::thread::spawn(move || {
+            end_session(&key);
+            done.store(true, Ordering::SeqCst);
+        })
+    };
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(!done.load(Ordering::SeqCst), "end_session ran while a start held the publication lock");
+    drop(held);
+    t.join().unwrap();
+    assert_eq!(gateway_post(&url, &bearer).0, 401, "revoked once the session ended");
+}
+
+#[test]
+fn an_agent_that_exits_on_its_own_loses_its_bearer() {
+    test_gateway();
+    let (r, seen, _fx) = start_seen("acpgw-exit", &[]);
+    let key = r.unwrap_or_else(|e| panic!("start: {}", e.reason));
+    let (url, bearer) = url_and_bearer(&seen);
+    assert_eq!(gateway_post(&url, &bearer).0, 200);
+    let sess = session(&key).expect("live");
+    // The test agent exits mid-turn on "exit"; nobody calls end_session.
+    let _ = sess.prompt(vec![json!({"type": "text", "text": "exit"})]);
+    let end = std::time::Instant::now() + Duration::from_secs(5);
+    while gateway_post(&url, &bearer).0 != 401 && std::time::Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(gateway_post(&url, &bearer).0, 401, "revoked when the agent's process exited");
+    drop(sess);
+    end_session(&key);
+}
+
+#[test]
+fn two_sessions_whose_ids_redact_alike_never_share_a_key() {
+    test_gateway();
+    // Both ids show as the same text once the host redacts a cgw_ run in them.
+    let (r1, seen1, _a) = start_seen("acpgw-dup", &[("ACP_TEST_AGENT_SESSION_ID", "s-cgw_aa")]);
+    let k1 = r1.unwrap_or_else(|e| panic!("start: {}", e.reason));
+    let (url, b1) = url_and_bearer(&seen1);
+    let (r2, seen2, _b) = start_seen("acpgw-dup", &[("ACP_TEST_AGENT_SESSION_ID", "s-cgw_bb")]);
+    let e = r2.expect_err("a second session under the same key is refused");
+    assert!(e.reason.contains("already"), "{}", e.reason);
+    let (_, b2) = url_and_bearer(&seen2);
+    assert_eq!(gateway_post(&url, &b1).0, 200, "the first session keeps its bearer");
+    assert_eq!(gateway_post(&url, &b2).0, 401, "the refused start's bearer is revoked");
+    assert!(session(&k1).is_some(), "the first session is still the one under its key");
+    end_session(&k1);
+}
+
+// Issue #1018: closing a session's worktree is reported, never dropped (kept with its branch and
+// reason, or the close error), and Core rebuilds its worktree list from the workspace repository.
+
+/// A worktree of `runtime` in `ws`, kept in Core's map under `<runtime>:<key>` as open_session
+/// would.
+fn placed_worktree(ws: &Path, runtime: &str, key: &str) -> citrate_acp_host::worktree::Worktree {
+    let mgr = WorktreeManager::open(ws).unwrap();
+    let work = mgr.create(runtime, &new_worktree_id()).unwrap();
+    let WorkDir::Worktree(wt) = work.clone() else { panic!("no worktree: {work:?}") };
+    lock(&*WORK).insert(format!("{runtime}:{key}"), Placed { work, mgr });
+    wt
+}
+
+#[test]
+fn close_agent_reports_kept_removed_and_failed_worktrees() {
+    let (_w, ws) = workspace_repo("ws");
+    let (_w2, other) = workspace_repo("other");
+    let dirty = placed_worktree(&ws, "wtreport", "k1");
+    std::fs::write(dirty.path.join("notes.txt"), "work\n").unwrap();
+    let clean = placed_worktree(&ws, "wtreport", "k2");
+    // A worktree closed by another workspace's manager: the close fails.
+    let mgr = WorktreeManager::open(&other).unwrap();
+    let wrong = WorktreeManager::open(&ws).unwrap().create("wtreport", &new_worktree_id()).unwrap();
+    lock(&*WORK).insert("wtreport:k3".into(), Placed { work: wrong, mgr });
+    let (stopped, _closing) = close_agent("wtreport");
+    assert_eq!(stopped.sessions, 0, "no live session, three worktrees");
+    let mut got = stopped.worktrees.clone();
+    got.sort_by(|a, b| a.session.cmp(&b.session));
+    assert_eq!(got.len(), 3, "{got:?}");
+    assert_eq!(got[0].session, "wtreport:k1");
+    assert_eq!(
+        got[0].outcome,
+        WorktreeOutcome::Kept {
+            branch: dirty.branch.clone(),
+            path: dirty.path.display().to_string(),
+            reason: "the worktree has uncommitted changes".into(),
+        }
+    );
+    assert_eq!(got[1], WorktreeClose { session: "wtreport:k2".into(), outcome: WorktreeOutcome::Removed });
+    assert!(!clean.path.exists());
+    let WorktreeOutcome::Failed { error } = &got[2].outcome else { panic!("{:?}", got[2]) };
+    assert!(error.contains("not a worktree of this workspace"), "{error}");
+    // The report is what a UI shows: camelCase, tagged by kind.
+    let v = serde_json::to_value(&got[0]).unwrap();
+    assert_eq!(v["outcome"]["kind"], "kept");
+    assert_eq!(v["outcome"]["branch"], json!(dirty.branch));
+}
+
+#[test]
+fn sign_out_answers_the_worktrees_it_closed() {
     let fx = Fx::new();
     let homes = fx.homes();
-    let prep = |id: &str, inst: &Installed| prepare_launch(&homes, id, inst, AGENTS_LOCK_JSON, inherited().into_iter(), None);
-    let node = installed(&fx.0);
-    prep("claude", &node).expect("a Node agent on the pinned node runtime");
-    let e = prep("claude", &Installed { runtime: None, ..node.clone() }).unwrap_err();
-    assert!(e.contains("node") && e.contains("none is installed"), "{e}");
-    let mut other = node.clone();
-    other.runtime.as_mut().unwrap().id = "deno".into();
-    let e = prep("claude", &other).unwrap_err();
-    assert!(e.contains("deno") && e.contains("node"), "{e}");
-    // #1055 review P2-5: the runtime's hash must be the lock's pin for this platform.
-    let mut unpinned = node.clone();
-    unpinned.runtime.as_mut().unwrap().sha256 = [7u8; 32];
-    let e = prep("claude", &unpinned).unwrap_err();
-    assert!(e.contains(&hex::encode([7u8; 32])) && e.contains(&hex::encode(lock_node_sha256())), "{e}");
-    let e = prep("goose", &node).unwrap_err();
-    assert!(e.contains("native"), "{e}");
-    let bin = native_script(&fx.0.join("goose-bin"), "exit 0\n");
-    prep("goose", &bin).expect("a native agent runs its own binary");
+    let (_w, ws) = workspace_repo("ws");
+    let dirty = placed_worktree(&ws, "muse", "s1");
+    std::fs::write(dirty.path.join("notes.txt"), "work\n").unwrap();
+    let st = crate::hermes::agent_auth::sign_out_at(&homes, None, "muse").unwrap();
+    assert_eq!(st.worktrees.len(), 1, "{:?}", st.worktrees);
+    assert!(matches!(&st.worktrees[0].outcome, WorktreeOutcome::Kept { branch, .. } if *branch == dirty.branch));
+    assert_eq!(serde_json::to_value(&st).unwrap()["worktrees"][0]["outcome"]["kind"], "kept");
+    // Nothing closed: the field is left out, so the answer is what it was before.
+    let st = crate::hermes::agent_auth::sign_out_at(&homes, None, "muse").unwrap();
+    assert!(st.worktrees.is_empty());
+    assert!(serde_json::to_value(&st).unwrap().get("worktrees").is_none());
+    // Removal answers its list too.
+    let kept = placed_worktree(&ws, "grok", "s1");
+    std::fs::write(kept.path.join("notes.txt"), "work\n").unwrap();
+    homes.ensure_home(&AgentId::parse("grok").unwrap()).unwrap();
+    let (removed, worktrees) = crate::hermes::agent_auth::remove_at_reporting(&homes, None, "grok").unwrap();
+    assert!(removed, "the agent's folder is removed");
+    assert_eq!(worktrees.len(), 1);
+    assert!(matches!(&worktrees[0].outcome, WorktreeOutcome::Kept { .. }));
 }
+
+#[test]
+fn a_failed_start_says_what_happened_to_its_worktree() {
+    let fx = Fx::new();
+    let homes = fx.homes();
+    let (_w, ws) = workspace_repo("ws");
+    let inst = install_agent(&fx, "goose", b"#!/bin/sh\nexit 0\n");
+    let l = prepare_launch(&homes, "goose", &inst, AGENTS_LOCK_JSON, inherited().into_iter(), None).unwrap();
+    let e = open_session(&homes, l, &ws, true).expect_err("an agent that exits is not a session");
+    assert!(e.reason.contains("worktree: removed (it was clean)"), "{}", e.reason);
+}
+
+#[test]
+fn recover_worktrees_rebuilds_cores_list_from_the_workspace() {
+    let (_w, ws) = workspace_repo("ws");
+    let mgr = WorktreeManager::open(&ws).unwrap();
+    let WorkDir::Worktree(a) = mgr.create("codex", &new_worktree_id()).unwrap() else { panic!() };
+    std::fs::write(a.path.join("notes.txt"), "work\n").unwrap();
+    let WorkDir::Worktree(b) = mgr.create("codex", &new_worktree_id()).unwrap() else { panic!() };
+    let junk = ws.join(".citrate").join("worktrees").join("junk");
+    std::fs::create_dir_all(&junk).unwrap();
+    drop(mgr);
+    // After a restart: nothing in memory, the list comes from git.
+    let found = recover_worktrees(&ws).unwrap();
+    assert_eq!(found.len(), 3, "{found:?}");
+    let mut listed = recovered_worktrees(&ws);
+    listed.sort();
+    let mut want = vec![a.path.clone(), b.path.clone()];
+    want.sort();
+    assert_eq!(listed, want);
+    // Recovering again does not list them twice.
+    recover_worktrees(&ws).unwrap();
+    assert_eq!(recovered_worktrees(&ws).len(), 2);
+    // A recovered worktree is closed through Core's list, with the same report.
+    assert_eq!(close_recovered(&b.path), Some(Ok(Closed::Removed)));
+    assert!(matches!(close_recovered(&a.path), Some(Ok(Closed::Kept { .. }))));
+    assert_eq!(close_recovered(&a.path), None, "closed once");
+    assert!(recovered_worktrees(&ws).is_empty());
+    assert!(junk.is_dir(), "an orphan is reported, never touched");
+}
+
+// L1-WP13b: a launch runs only files in Core's sealed install folder
+// (`<app data>/agent-installs/`), and a Node agent only on Core's pinned Node runtime, whose hash
+// is the lock's (`release/agents.lock.json` "runtimes"), checked at spawn.
+
+use citrate_acp_host::install::{node_preload_sha256, InstallLayout, NODE_PRELOAD_JS, NODE_PRELOAD_PATH};
+use citrate_acp_host::registry::{host_platform, locked_launch, locked_runtime, sha256_file};
+
+fn layout(fx: &Fx) -> InstallLayout {
+    InstallLayout::new(&fx.0)
+}
+
+/// Gives the owner write back on a sealed tree so a test can delete it.
+fn unseal_tree(p: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let Ok(m) = std::fs::symlink_metadata(p) else { return };
+        if m.file_type().is_symlink() {
+            return;
+        }
+        let _ = std::fs::set_permissions(p, std::fs::Permissions::from_mode(m.permissions().mode() | 0o700));
+        if m.is_dir() {
+            for e in std::fs::read_dir(p).into_iter().flatten().flatten() {
+                unseal_tree(&e.path());
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = p;
+}
+
+/// Writes Core's runtime folder: `bin/node` (`node_bytes`) and Core's preload, staged and sealed.
+fn install_runtime(fx: &Fx, node_bytes: &[u8]) -> PathBuf {
+    let lay = layout(fx);
+    let rt = locked_runtime(AGENTS_LOCK_JSON, "node", host_platform().expect("a pinned platform")).unwrap();
+    let dir = lay.runtime_dir("node", &rt.version).unwrap();
+    let node = dir.join(&rt.binary);
+    if !node.exists() {
+        let st = lay.begin(&dir).unwrap();
+        let staged = st.path().join(&rt.binary);
+        std::fs::create_dir_all(staged.parent().unwrap()).unwrap();
+        std::fs::write(&staged, node_bytes).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let pre = st.path().join(NODE_PRELOAD_PATH);
+        std::fs::create_dir_all(pre.parent().unwrap()).unwrap();
+        std::fs::write(&pre, NODE_PRELOAD_JS).unwrap();
+        st.commit().unwrap();
+    }
+    node
+}
+
+/// Installs Core's Node runtime folder with a stand-in `bin/node` (not Node: its hash is not the
+/// lock's pin, so a spawn through it is refused; prepare_launch never reads the runtime's bytes).
+fn install_node_stand_in(fx: &Fx) -> PathBuf {
+    install_runtime(fx, b"#!/bin/sh\necho stand-in\n")
+}
+
+/// Installs `id` the way the component updater will (WP13), staged and sealed into
+/// `<app data>/agent-installs/agents/<id>/<version>/`: a native agent's binary (`body`), or a Node
+/// agent's package with `body` at the lock's entry path (plus the runtime folder).
+fn install_agent(fx: &Fx, id: &str, body: &[u8]) -> Installed {
+    let lay = layout(fx);
+    let row = locked_launch(AGENTS_LOCK_JSON, id).unwrap();
+    let dir = lay.agent_dir(id, &row.version).unwrap();
+    let rel = match &row.entry {
+        Some(e) => e.path.clone(),
+        None => id.to_string(),
+    };
+    let file = dir.join(&rel);
+    if !file.exists() {
+        let st = lay.begin(&dir).unwrap();
+        let staged = st.path().join(&rel);
+        std::fs::create_dir_all(staged.parent().unwrap()).unwrap();
+        std::fs::write(&staged, body).unwrap();
+        #[cfg(unix)]
+        if row.entry.is_none() {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        st.commit().unwrap();
+    }
+    if row.entry.is_some() {
+        install_node_stand_in(fx);
+        return Installed::FromLock;
+    }
+    Installed::Native { binary: file.clone(), sha256: sha256_file(&file).unwrap() }
+}
+
+/// The lock with `id`'s entry hash replaced (a test package whose entry is not the real one).
+fn lock_with_entry_sha(id: &str, sha: [u8; 32]) -> String {
+    let mut v: Value = serde_json::from_str(AGENTS_LOCK_JSON).unwrap();
+    for a in v["agents"].as_array_mut().unwrap() {
+        if a["id"] == id {
+            a["entry"]["sha256"] = json!(hex::encode(sha));
+        }
+    }
+    v.to_string()
+}
+
+fn native_path(i: &Installed) -> PathBuf {
+    match i {
+        Installed::Native { binary, .. } => binary.clone(),
+        Installed::FromLock => panic!("a native install"),
+    }
+}
+
+#[test]
+fn node_agent_launch_uses_cores_pinned_node_runtime() {
+    let fx = Fx::new();
+    let inst = install_agent(&fx, "claude", b"// entry\n");
+    let l = prepare_launch(&fx.homes(), "claude", &inst, AGENTS_LOCK_JSON, inherited().into_iter(), None).unwrap();
+    let entry = locked_launch(AGENTS_LOCK_JSON, "claude").unwrap().entry.unwrap();
+    let rt = locked_runtime(AGENTS_LOCK_JSON, "node", host_platform().unwrap()).unwrap();
+    let node = layout(&fx).runtime_dir("node", &rt.version).unwrap().join("bin/node");
+    assert_eq!(l.spec.command, node, "the command is Core's Node, never a caller's choice");
+    let pin = l.spec.runtime.as_ref().expect("a Node agent carries the runtime pin");
+    assert_eq!(pin.path, node);
+    assert_eq!(pin.sha256, rt.sha256, "the lock's pin, not the installed file's own hash");
+    let rt_dir = layout(&fx).runtime_dir("node", &rt.version).unwrap();
+    let pre = rt_dir.join(NODE_PRELOAD_PATH);
+    let entry_path = layout(&fx).agent_dir("claude", "0.113.0").unwrap().join(&entry.path);
+    assert_eq!(l.spec.args[..3], ["--require".to_string(), pre.display().to_string(), entry_path.display().to_string()]);
+    assert_eq!(l.spec.pinned_file, entry_path);
+    assert_eq!(l.spec.sha256, entry.sha256, "the entry hash is the lock's (P2-1)");
+    assert_eq!(pin.preload.as_ref().map(|p| (p.path.clone(), p.sha256)), Some((pre, node_preload_sha256())));
+    // A native agent runs its own pinned binary with no runtime.
+    let g = install_agent(&fx, "goose", b"#!/bin/sh\n");
+    let lg = prepare_launch(&fx.homes(), "goose", &g, AGENTS_LOCK_JSON, inherited().into_iter(), None).unwrap();
+    assert_eq!(lg.spec.command, native_path(&g));
+    assert!(lg.spec.runtime.is_none());
+    assert_eq!(lg.spec.args, vec!["acp".to_string()]);
+    // Without Core's Node runtime installed, a Node agent does not launch.
+    let rt_root = layout(&fx).root().join("runtimes");
+    unseal_tree(&rt_root);
+    std::fs::remove_dir_all(&rt_root).unwrap();
+    let e = prepare_launch(&fx.homes(), "claude", &inst, AGENTS_LOCK_JSON, inherited().into_iter(), None).unwrap_err();
+    assert!(e.contains("node"), "{e}");
+}
+
+#[test]
+fn node_runtime_hash_mismatch_refuses_spawn_in_core() {
+    let fx = Fx::new();
+    let marker = fx.0.join("ran");
+    let body = format!("touch {}\n", marker.display());
+    let inst = install_agent(&fx, "gemini", body.as_bytes());
+    // The test package's entry passes (its hash is put in the lock), so the runtime is what fails.
+    let lock = lock_with_entry_sha("gemini", <sha2::Sha256 as sha2::Digest>::digest(body.as_bytes()).into());
+    let l = prepare_launch(&fx.homes(), "gemini", &inst, &lock, inherited().into_iter(), None).unwrap();
+    let stand_in = sha256_file(&l.spec.command).unwrap();
+    let pinned = l.spec.runtime.as_ref().unwrap().sha256;
+    let e = start_session(l).unwrap_err();
+    assert!(e.reason.contains(&hex::encode(stand_in)) && e.reason.contains(&hex::encode(pinned)), "{}", e.reason);
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    assert!(!marker.exists(), "nothing was spawned");
+}
+
+#[test]
+fn pinned_file_inside_agent_home_is_refused() {
+    let fx = Fx::new();
+    let homes = fx.homes();
+    let id = AgentId::parse("goose").unwrap();
+    let home = homes.ensure_home(&id).unwrap();
+    let f = home.join("goose");
+    std::fs::write(&f, b"#!/bin/sh\n").unwrap();
+    let inst = Installed::Native { binary: f.clone(), sha256: sha256_file(&f).unwrap() };
+    let e = prepare_launch(&homes, "goose", &inst, AGENTS_LOCK_JSON, inherited().into_iter(), None).unwrap_err();
+    assert!(e.contains("home"), "{e}");
+}
+
+#[test]
+fn launch_outside_the_install_root_is_refused() {
+    let rig = Rig::new("acp-outside");
+    let fx = Fx::new();
+    // A Node agent whose package is not installed: its lock entry path is missing, refused
+    // before any config is written.
+    install_node_stand_in(&fx);
+    let id = AgentId::parse("codex").unwrap();
+    let g = mint_agent_route(&rig.proxy, &id, ProviderId::Vendor(Vendor::OpenAi), "gpt-known", rig.gate()).unwrap();
+    let e = prepare_launch(&fx.homes(), "codex", &Installed::FromLock, AGENTS_LOCK_JSON, inherited().into_iter(), Some(Route { grant: &g, model: "gpt-known" })).unwrap_err();
+    assert!(e.contains("not installed"), "{e}");
+    assert!(all_files(&fx.homes().home(&id)).is_empty(), "refused before any config is written");
+    // A native binary loose on disk, even one that hashes right.
+    let f = fx.0.join("goose");
+    std::fs::write(&f, b"#!/bin/sh\n").unwrap();
+    let loose = Installed::Native { binary: f.clone(), sha256: sha256_file(&f).unwrap() };
+    let e = prepare_launch(&fx.homes(), "goose", &loose, AGENTS_LOCK_JSON, inherited().into_iter(), None).unwrap_err();
+    assert!(e.contains("install folder"), "{e}");
+    // Another agent's install folder does not vouch for this one either.
+    let other = install_agent(&fx, "muse", b"#!/bin/sh\n");
+    assert!(prepare_launch(&fx.homes(), "goose", &other, AGENTS_LOCK_JSON, inherited().into_iter(), None).is_err());
+    // The install kind must match the lock row.
+    assert!(prepare_launch(&fx.homes(), "goose", &Installed::FromLock, AGENTS_LOCK_JSON, inherited().into_iter(), None).is_err());
+    assert!(prepare_launch(&fx.homes(), "codex", &other, AGENTS_LOCK_JSON, inherited().into_iter(), None).is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn start_session_checks_the_install_folder_again() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let fx = Fx::new();
+    let marker = fx.0.join("ran");
+    let inst = install_agent(&fx, "goose", format!("#!/bin/sh\ntouch {}\n", marker.display()).as_bytes());
+    let l = prepare_launch(&fx.homes(), "goose", &inst, AGENTS_LOCK_JSON, inherited().into_iter(), None).unwrap();
+    // Made writable after the launch was prepared: refused at start, before anything runs.
+    std::fs::set_permissions(native_path(&inst), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let e = start_session(l).unwrap_err();
+    assert!(e.reason.contains("writable"), "{}", e.reason);
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    assert!(!marker.exists(), "nothing was spawned");
+}
+
+/// Copies a package tree for the live run, keeping links as links (the seal refuses any that leave it).
+#[cfg(unix)]
+fn copy_tree(from: &Path, to: &Path) {
+    for e in std::fs::read_dir(from).unwrap().flatten() {
+        let (src, dst) = (e.path(), to.join(e.file_name()));
+        let ft = std::fs::symlink_metadata(&src).unwrap().file_type();
+        if ft.is_symlink() {
+            std::os::unix::fs::symlink(std::fs::read_link(&src).unwrap(), &dst).unwrap();
+        } else if ft.is_dir() {
+            std::fs::create_dir(&dst).unwrap();
+            copy_tree(&src, &dst);
+        } else {
+            std::fs::copy(&src, &dst).unwrap();
+        }
+    }
+}
+
+#[cfg(not(unix))]
+fn copy_tree(_: &Path, _: &Path) {
+    panic!("the live run is Linux-only");
+}
+
+/// Installs a real Node binary as Core's runtime for the live run.
+fn install_node_copy(fx: &Fx, node: &Path) -> PathBuf {
+    install_runtime(fx, &std::fs::read(node).unwrap())
+}
+
+// Fix round on #1011 (independent review).
+
+#[test]
+fn node_agent_env_runs_the_pinned_node_first_on_path_with_the_global_path_reset() {
+    // P1-2: an adapter that starts `node` by name gets Core's Node, and every Node process it
+    // starts inherits the preload that drops $HOME/.node_modules and $HOME/.node_libraries.
+    let fx = Fx::new();
+    let inst = install_agent(&fx, "claude", b"// entry\n");
+    let l = prepare_launch(&fx.homes(), "claude", &inst, AGENTS_LOCK_JSON, inherited().into_iter(), None).unwrap();
+    let get = |k: &str| l.env.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
+    let rt_dir = l.spec.runtime.as_ref().unwrap().path.parent().unwrap().parent().unwrap().to_path_buf();
+    assert_eq!(get("PATH"), Some(format!("{}:/usr/bin:/bin", rt_dir.join("bin").display())));
+    assert_eq!(get("NODE_OPTIONS"), Some(format!("--require \"{}\"", rt_dir.join(NODE_PRELOAD_PATH).display())));
+    // A native agent's environment is unchanged.
+    let g = install_agent(&fx, "goose", b"#!/bin/sh\n");
+    let lg = prepare_launch(&fx.homes(), "goose", &g, AGENTS_LOCK_JSON, inherited().into_iter(), None).unwrap();
+    assert!(lg.env.iter().all(|(k, _)| k != "NODE_OPTIONS"));
+    assert_eq!(lg.env.iter().find(|(k, _)| k == "PATH").map(|(_, v)| v.as_str()), Some("/usr/bin:/bin"));
+}
+
+#[test]
+fn node_variables_from_the_lock_row_are_refused_for_a_node_agent() {
+    // P3: NODE_OPTIONS, NODE_PATH and every other NODE_* name would steer the pinned runtime.
+    let fx = Fx::new();
+    let inst = install_agent(&fx, "claude", b"// entry\n");
+    for (k, val) in [("NODE_OPTIONS", "/tmp/x"), ("NODE_PATH", "/tmp/x"), ("node_extra_ca_certs", "/tmp/x"), ("NODE_OPTIONS", "")] {
+        let mut v: Value = serde_json::from_str(AGENTS_LOCK_JSON).unwrap();
+        for a in v["agents"].as_array_mut().unwrap() {
+            if a["id"] == "claude" {
+                a["launch"]["env"] = json!({ k: val });
+            }
+        }
+        let e = prepare_launch(&fx.homes(), "claude", &inst, &v.to_string(), inherited().into_iter(), None).unwrap_err();
+        assert!(e.contains("NODE_"), "{k}: {e}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn the_launch_folder_check_follows_the_current_cwd() {
+    // P2-2: a launch moved after prepare_launch (WP04 moves it into a worktree) is checked against
+    // where it now runs.
+    let fx = Fx::new();
+    let inst = install_agent(&fx, "goose", b"#!/bin/sh\n");
+    let mut l = prepare_launch(&fx.homes(), "goose", &inst, AGENTS_LOCK_JSON, inherited().into_iter(), None).unwrap();
+    l.cwd = native_path(&inst).parent().unwrap().to_path_buf();
+    let e = start_session(l).unwrap_err();
+    assert!(e.reason.contains("the launch folder"), "{}", e.reason);
+}
+
+// L1-WP13b part 1 (#1050), kept: a spawn with an interpreter and no runtime pin is refused.
 
 #[test]
 fn a_spawn_with_an_unpinned_interpreter_is_refused() {
@@ -576,8 +1209,56 @@ fn a_spawn_with_an_unpinned_interpreter_is_refused() {
     let script = fx.0.join("entry.sh");
     let marker = fx.0.join("ran");
     std::fs::write(&script, format!("touch {}\n", marker.display())).unwrap();
-    let spec = AgentSpec { id: "codex".into(), command: PathBuf::from("/bin/sh"), args: vec![script.display().to_string()], pinned_file: script.clone(), sha256: citrate_acp_host::registry::sha256_file(&script).unwrap(), runtime: None };
+    let spec = AgentSpec { id: "codex".into(), command: PathBuf::from("/bin/sh"), args: vec![script.display().to_string()], pinned_file: script.clone(), sha256: sha256_file(&script).unwrap(), runtime: None };
     let e = tauri::async_runtime::block_on(async { citrate_acp_host::process::launch(&spec, &[], &fx.0, &host_config().scan).map(|_| ()) }).unwrap_err();
     assert!(e.contains("no pinned runtime"), "{e}");
     assert!(!marker.exists(), "nothing ran");
+}
+
+// P2-4 from the #1011 review: a workspace that holds the install folder is refused (the install
+// folder is inside Core's app data folder, which place_launch refuses to work in).
+
+#[test]
+fn a_workspace_holding_the_install_folder_is_refused() {
+    let fx = Fx::new();
+    let homes = fx.homes();
+    let l = prepare_launch(&homes, "codex", &installed(&fx, "codex"), AGENTS_LOCK_JSON, inherited().into_iter(), None).unwrap();
+    let e = place_launch(&homes, l, layout(&fx).root(), false).expect_err("refused");
+    assert!(e.contains("Core's data folder"), "{e}");
+}
+
+// A worktree that became the launch folder is denied at start, read from the current cwd.
+
+#[test]
+fn the_start_check_uses_the_placed_launch_folder() {
+    let fx = Fx::new();
+    let homes = fx.homes();
+    let (_w, ws) = workspace_repo("ws");
+    let l = prepare_launch(&homes, "codex", &installed(&fx, "codex"), AGENTS_LOCK_JSON, inherited().into_iter(), None).unwrap();
+    let (l, placed) = place_launch(&homes, l, &ws, true).unwrap();
+    assert!(l.check_confined().is_ok(), "the install folder is outside the worktree");
+    let mut moved = l;
+    moved.cwd = layout(&fx).root().to_path_buf();
+    let e = moved.check_confined().unwrap_err();
+    assert!(e.contains("the launch folder"), "{e}");
+    placed.close();
+}
+
+// L1-WP13b part 1 (#1055) pinned this rule with the installer's report; part 3 keeps it under the
+// same name: the lock row decides the runtime, and an installed report of the other kind is refused.
+
+#[test]
+fn the_installed_runtime_must_be_the_one_the_lock_row_names() {
+    let fx = Fx::new();
+    let homes = fx.homes();
+    let prep = |id: &str, inst: &Installed| prepare_launch(&homes, id, inst, AGENTS_LOCK_JSON, inherited().into_iter(), None);
+    let node = installed(&fx, "claude");
+    let l = prep("claude", &node).expect("a Node agent on Core's pinned node runtime");
+    assert_eq!(l.spec.runtime.as_ref().map(|r| r.id.as_str()), Some("node"));
+    let native = installed(&fx, "goose");
+    assert!(prep("goose", &native).expect("a native agent").spec.runtime.is_none());
+    let e = prep("claude", &native).unwrap_err();
+    assert!(e.contains("runs its locked entry script"), "{e}");
+    let e = prep("goose", &Installed::FromLock).unwrap_err();
+    assert!(e.contains("native agent needs its installed binary"), "{e}");
 }

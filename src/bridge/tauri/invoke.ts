@@ -43,6 +43,9 @@ const UNBOUNDED = new Set<string>([
   "storage_backup_restore", // K4: verify, then copy + re-hash every file (drives its own progress events)
   "components_update", // HUP-S5.5: a signed component download (a browser build is hundreds of MB)
   "node_mcp_decide", // HUP-S4.2: an approved MCP transaction signs, broadcasts and polls its receipt (up to ~60s)
+  "media_intake_put", // L4-WP18: hashes a picked file of any size, seals a copy up to 512 MB
+  "media_intake_get", // L4-WP18: opens a sealed blob of up to 512 MB
+  "media_pick", // L4-WP18e: the OS file picker opened from Rust waits on the member
 ]);
 
 /** HUP-S0.2 — commands that are long but BOUNDED Rust-side get a deadline just above that bound, so
@@ -138,6 +141,8 @@ const LONG: Record<string, number> = {
   storage_pin_params: 25_000,
   // HUP-S0.1b: supervised daemons get a ~10 s graceful shutdown before SIGKILL.
   node_stop: 20_000,
+  // V60 SVC-1: a follower restart of an armed node (stop, then start) in the app or the service.
+  node_follow: 20_000,
   memory_stop: 20_000,
   model_serve_stop: 20_000,
   agent_stop: 20_000,

@@ -26,9 +26,16 @@
 //! that long. Within the first hour, before a newer list
 //! has been seen, a captured list still verifies: freshness bounds replay, it does not end it.
 //!
-//! **Network binding.** The signed body names no chain or network. A list verifies on any
-//! network whose profile names the same operator address, so every network's profile must name
-//! its own operator key (a WP25 runbook rule) until the body carries a `chainId`.
+//! **Network binding.** The signed body names its `chainId` (citrate-compute-pool WP20b, core
+//! #1070), and a list for any chain but the active profile's is refused. Each network's profile
+//! still names its own operator key (a WP25 runbook rule), so a key compromise stays on one
+//! network.
+//!
+//! **Terms.** Each round carries `terms`: `null` until the owner publishes the round's terms,
+//! then `{url, sha256}`, a hash-pinned reference to that document (`valid_terms_url`, the same
+//! rule and shared vector as the coordinator; any other field is refused). The catalogue never carries the terms
+//! themselves, so no amount, schedule or pool reaches this module; the caller fetches the
+//! document and checks its SHA-256 before showing it.
 //!
 //! **Display.** Titles are free text from the operator. Control characters and the invisible
 //! and reordering characters of [`is_invisible`] are stripped, combining marks are capped (none
@@ -47,10 +54,8 @@
 //! (WP03b) must cap the read itself at the same size.
 //!
 //! The HTTP read and the `fl_together_rounds` command come with the profile's operator address
-//! (WP02); this slice (WP03a) is the verifier they call. Until then nothing outside the tests
-//! calls it, hence the `dead_code` allowance below, which WP03b removes.
-
-#![cfg_attr(not(test), allow(dead_code))]
+//! (WP02); this slice (WP03a) is the verifier they call. The HTTP read and the
+//! `fl_together_rounds` command are in `lanes::l8::fl_together` (WP03b).
 
 use std::collections::BTreeSet;
 
@@ -96,12 +101,24 @@ pub struct RoundCatalogEntry {
     pub frl_cluster_id: String,
     pub ordinal: u64,
     pub config_hash: String,
+    pub terms: Option<RoundTerms>,
+}
+
+/// A hash-pinned reference to a round's published terms document. The catalogue carries only
+/// where the document is and the SHA-256 to check it against: no amount, schedule or pool is on
+/// this wire or in this module. `None` on an entry means the terms are not published yet.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RoundTerms {
+    pub url: String,
+    pub sha256: String,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct WireCatalogue {
     v: u64,
+    chain_id: u64,
     rounds: Vec<RoundCatalogEntry>,
     issued_at: u64,
 }
@@ -110,6 +127,7 @@ struct WireCatalogue {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Catalogue {
+    pub chain_id: u64,
     pub rounds: Vec<RoundCatalogEntry>,
     pub issued_at: u64,
 }
@@ -129,6 +147,7 @@ pub enum CatalogueError {
     Stale,
     FromFuture,
     Older,
+    OtherChain,
 }
 
 impl CatalogueError {
@@ -145,6 +164,7 @@ impl CatalogueError {
             Self::FromFuture => {
                 "the coordinator's list is dated in the future; check this computer's clock".into()
             }
+            Self::OtherChain => "the coordinator's list is for another network".into(),
             Self::Older => {
                 "the coordinator sent an older list than one this computer already has".into()
             }
@@ -348,6 +368,32 @@ fn display_title(t: &str) -> Option<String> {
     (!out.is_empty()).then_some(out)
 }
 
+/// Longest terms URL accepted (the coordinator's own limit).
+pub const MAX_TERMS_URL: usize = 512;
+
+/// The terms link a member may be shown: `https`, a host, no user, password or port, no `\` or
+/// `%` anywhere, printable ASCII, at most [`MAX_TERMS_URL`] bytes, and already in the form a URL
+/// parser (`url::Url`, as browsers read it) gives back, so the host in the signed string is the
+/// host a reader opens.
+fn valid_terms_url(u: &str) -> bool {
+    if u.len() > MAX_TERMS_URL
+        || !u.bytes().all(|b| b.is_ascii_graphic())
+        || u.contains('\\')
+        || u.contains('%')
+    {
+        return false;
+    }
+    let Ok(p) = url::Url::parse(u) else {
+        return false;
+    };
+    p.scheme() == "https"
+        && p.host_str().is_some_and(|h| !h.is_empty())
+        && p.username().is_empty()
+        && p.password().is_none()
+        && p.port().is_none()
+        && p.as_str() == u
+}
+
 fn is_b32(s: &str) -> bool {
     s.strip_prefix("0x")
         .is_some_and(|h| h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit()))
@@ -361,7 +407,9 @@ fn valid_data_class(s: &str) -> bool {
         && !s.ends_with('-')
 }
 
-fn check_entry(e: &mut RoundCatalogEntry) -> Result<(), String> {
+/// Check one signed entry's fields and normalize its hashes and title (also used for the round
+/// detail's entry).
+pub(crate) fn check_entry(e: &mut RoundCatalogEntry) -> Result<(), String> {
     let id = e.round_id.clone();
     let bad = |why: &str| format!("round {id}: {why}");
     for (name, v) in [
@@ -403,18 +451,24 @@ fn check_entry(e: &mut RoundCatalogEntry) -> Result<(), String> {
         *h = h.to_ascii_lowercase();
     }
     e.group_hash = e.group_hash.as_ref().map(|g| g.to_ascii_lowercase());
+    if let Some(t) = &mut e.terms {
+        if !valid_terms_url(&t.url) {
+            return Err(bad(
+                "terms.url is not an https URL with a host and no credentials",
+            ));
+        }
+        if !is_b32(&t.sha256) {
+            return Err(bad("terms.sha256 is not 0x + 64 hex"));
+        }
+        t.sha256 = t.sha256.to_ascii_lowercase();
+    }
     Ok(())
 }
 
-/// Verify a `GET /v1/rounds` body against the network's `operator` address at time `now`
-/// (Unix seconds). `newest_seen` is the `issuedAt` of the newest list already accepted for this
-/// network (0 for none); an older list is refused. Returns every round, or an error and no rounds.
-pub fn verify_catalogue(
-    body: &[u8],
-    operator: &str,
-    now: u64,
-    newest_seen: u64,
-) -> Result<Catalogue, CatalogueError> {
+/// Check that `body` (at most [`MAX_CATALOGUE_BYTES`]) is a JSON object whose `sig` is
+/// `operator`'s signature over the canonical JSON of the rest (module header), and return that
+/// rest. The catalogue and the round detail (`fl_round_detail`, L8-WP12) are signed this way.
+pub(crate) fn verify_signed(body: &[u8], operator: &str) -> Result<Value, CatalogueError> {
     let operator = norm_address(operator).ok_or(CatalogueError::BadOperator)?;
     if body.len() > MAX_CATALOGUE_BYTES {
         return Err(CatalogueError::TooLarge);
@@ -429,10 +483,27 @@ pub fn verify_catalogue(
     if recover(&digest, &sig)? != operator {
         return Err(CatalogueError::WrongSigner);
     }
+    Ok(v)
+}
+
+/// Verify a `GET /v1/rounds` body against the network's `operator` address at time `now`
+/// (Unix seconds), for the active profile's `chain_id`. `newest_seen` is the `issuedAt` of the newest list already accepted for this
+/// network (0 for none); an older list is refused. Returns every round, or an error and no rounds.
+pub fn verify_catalogue(
+    body: &[u8],
+    operator: &str,
+    chain_id: u64,
+    now: u64,
+    newest_seen: u64,
+) -> Result<Catalogue, CatalogueError> {
+    let v = verify_signed(body, operator)?;
     let wire: WireCatalogue =
         serde_json::from_value(v).map_err(|e| CatalogueError::Shape(e.to_string()))?;
     if wire.v != CATALOGUE_VERSION {
         return Err(CatalogueError::Version);
+    }
+    if wire.chain_id != chain_id {
+        return Err(CatalogueError::OtherChain);
     }
     let mut seen = BTreeSet::new();
     let mut rounds = wire.rounds;
@@ -455,6 +526,7 @@ pub fn verify_catalogue(
         return Err(CatalogueError::Older);
     }
     Ok(Catalogue {
+        chain_id,
         rounds,
         issued_at: wire.issued_at,
     })

@@ -8,6 +8,7 @@ import { bridge } from "../index";
 const { invokeMock } = vi.hoisted(() => ({ invokeMock: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: invokeMock }));
 import { tauriModelsCatalog } from "../tauri/models";
+import { tauriMedia } from "../tauri/l5";
 
 describe("CX bridge contract — modelsCatalog (frozen CX-S0.2)", () => {
   it("exposes the modelsCatalog domain with exactly its frozen methods", () => {
@@ -47,6 +48,59 @@ describe("CX bridge — tauri modelsCatalog invokes the frozen commands (CX-S1.6
     invokeMock.mockResolvedValueOnce([]);
     await tauriModelsCatalog.search("hf", "gemma");
     expect(invokeMock).toHaveBeenCalledWith("model_catalog_search", { source: "hf", query: "gemma" });
+  });
+
+  it("media.inspectRepo → model_catalog_inspect with { repo, revision } (L5-WP03; revision null when absent)", async () => {
+    invokeMock.mockResolvedValue({});
+    await tauriMedia.inspectRepo("ggml-org/gemma-4-E4B-it-GGUF");
+    expect(invokeMock).toHaveBeenCalledWith("model_catalog_inspect", { repo: "ggml-org/gemma-4-E4B-it-GGUF", revision: null });
+    await tauriMedia.inspectRepo("ggml-org/gemma-4-E4B-it-GGUF", "8903cb408c7df39cde2ed15fac397e6d7be92951");
+    expect(invokeMock).toHaveBeenLastCalledWith("model_catalog_inspect", {
+      repo: "ggml-org/gemma-4-E4B-it-GGUF",
+      revision: "8903cb408c7df39cde2ed15fac397e6d7be92951",
+    });
+  });
+
+  it("media.preflight → model_catalog_preflight { id }; media.acceptLicense → model_license_accept (L5-WP04)", async () => {
+    invokeMock.mockResolvedValue({});
+    await tauriMedia.preflight("hf:acme/x/m.gguf@89abcdef0123456789abcdef0123456789abcdef");
+    expect(invokeMock).toHaveBeenLastCalledWith("model_catalog_preflight", { id: "hf:acme/x/m.gguf@89abcdef0123456789abcdef0123456789abcdef" });
+    await tauriMedia.acceptLicense("acme/x", "89abcdef0123456789abcdef0123456789abcdef", "acme-community", "00ff");
+    expect(invokeMock).toHaveBeenLastCalledWith("model_license_accept", {
+      repo: "acme/x",
+      commit: "89abcdef0123456789abcdef0123456789abcdef",
+      licenseKey: "acme-community",
+      sheetId: "00ff",
+    });
+  });
+
+  it("media.capabilitiesList/Get → model_capabilities_list / model_capabilities_get { id } (L5-WP06)", async () => {
+    invokeMock.mockResolvedValue([]);
+    await tauriMedia.capabilitiesList();
+    expect(invokeMock).toHaveBeenLastCalledWith("model_capabilities_list");
+    invokeMock.mockResolvedValue({});
+    await tauriMedia.capabilitiesGet("local:gemma-4-E4B-it-Q4_0.gguf");
+    expect(invokeMock).toHaveBeenLastCalledWith("model_capabilities_get", { id: "local:gemma-4-E4B-it-Q4_0.gguf" });
+  });
+
+  it("sim capabilities: an honest empty list, and get refuses (Rule 1)", async () => {
+    if (bridge.mode === "sim") {
+      await expect(bridge.media.capabilitiesList()).resolves.toEqual([]);
+      await expect(bridge.media.capabilitiesGet("local:x.gguf")).rejects.toThrow(/no model/);
+    }
+  });
+
+  it("sim preflight and accept refuse honestly (Rule 1)", async () => {
+    if (bridge.mode === "sim") {
+      await expect(bridge.media.preflight("hf:acme/x/m.gguf")).rejects.toThrow(/desktop app/);
+      await expect(bridge.media.acceptLicense("acme/x", "c", "k", "t")).rejects.toThrow(/desktop app/);
+    }
+  });
+
+  it("sim inspect refuses honestly (no Hugging Face reads in web/dev, Rule 1)", async () => {
+    if (bridge.mode === "sim") {
+      await expect(bridge.media.inspectRepo("acme/x")).rejects.toThrow(/desktop app/);
+    }
   });
 
   it("download → model_catalog_download with { id }", async () => {

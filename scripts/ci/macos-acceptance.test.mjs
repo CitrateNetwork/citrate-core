@@ -50,6 +50,23 @@ describe("arguments", () => {
     }
     expect(() => H.parseArgs(["--dmg", "x", "--sha256", SHA, "--quit-method", "term"])).toThrow(/unknown/);
   });
+  it("--unsigned-smoke (LQ-WP15, lead 2026-11-30) is full mode only, never with a team id or the self-test", () => {
+    const o = H.parseArgs(["--dmg", "x", "--sha256", SHA, "--mode", "full", "--unsigned-smoke"]);
+    expect(o.unsignedSmoke).toBe(true);
+    // The real app: its own quit (Cmd-Q equivalent), node RPC and the node as the required sidecar.
+    expect(o.quitMethod).toBe("apple-event");
+    expect(o.rpc).toBe(true);
+    expect(o.required).toEqual(["citrate"]);
+    expect(() => H.parseArgs(["--dmg", "x", "--sha256", SHA, "--unsigned-smoke"])).toThrow(/needs --mode full/);
+    expect(() => H.parseArgs(["--dmg", "x", "--sha256", SHA, "--mode", "verify", "--unsigned-smoke"])).toThrow(/needs --mode full/);
+    expect(() => H.parseArgs(["--dmg", "x", "--sha256", SHA, "--mode", "full", "--unsigned-smoke", "--team-id", "ABCDE12345"])).toThrow(/no --team-id/);
+    expect(() => H.parseArgs(["--self-test", "--mode", "full", "--unsigned-smoke"])).toThrow(/real DMG/);
+  });
+  it("an unsigned smoke is never a pass and never G1 evidence, even when every check passes", () => {
+    const all = H.REQUIRED.full.map((id) => ({ id, status: "pass" }));
+    expect(H.computeOverall(all, { mode: "full", unsignedSmoke: true })).toBe("pass-unsigned-smoke");
+    expect(H.isG1Evidence({ mode: "full", unsigned_smoke: true, overall: "pass" })).toBe(false);
+  });
   it("rejects unknown flags and flags without values", () => {
     expect(() => H.parseArgs(["--dmg", "x", "--sha256", SHA, "--yolo"])).toThrow(/unknown/);
     expect(() => H.parseArgs(["--dmg", "--sha256", SHA])).toThrow(/needs a value/);
@@ -370,6 +387,21 @@ describe("bundle spec from the release pins", () => {
     expect(noPin.rows[1].why).toMatch(/not in --pinned-dir/);
     expect(H.evaluateSidecarDigests(sc, pinned, new Map([["citrate", new Error("no code signature")], ["ipfs", "d2"]])).status).toBe("fail");
     expect(H.evaluateSidecarDigests([], pinned, new Map()).status).toBe("error");
+  });
+  it("marks a row as a digest mismatch only when both digests were read and differ (the smoke reports those)", () => {
+    const sc = [{ id: "citrate-node", bin: "citrate", sha256: "1".repeat(64) }, { id: "kubo", bin: "ipfs", sha256: "2".repeat(64) }];
+    const pinned = new Map([["1".repeat(64), "d1"], ["2".repeat(64), "d2"]]);
+    const swapped = H.evaluateSidecarDigests(sc, pinned, new Map([["citrate", "d2"], ["ipfs", "d2"]]));
+    expect(swapped.rows.map(H.isDigestMismatch)).toEqual([true, false]);
+    expect(H.evaluateSidecarDigests(sc, pinned, new Map([["citrate", "d1"]])).rows.map(H.isDigestMismatch)).toEqual([false, false]);
+    expect(H.evaluateSidecarDigests(sc, pinned, new Map([["citrate", new Error("x")], ["ipfs", "d2"]])).rows.map(H.isDigestMismatch)).toEqual([false, false]);
+    expect(H.evaluateSidecarDigests(sc, new Map(), new Map([["citrate", "d1"], ["ipfs", "d2"]])).rows.map(H.isDigestMismatch)).toEqual([false, false]);
+  });
+  it("tripwire: only a real-DMG smoke reports a digest mismatch, and only when every bad row is one", () => {
+    const src = read(path.join(here, "macos-acceptance.mjs"));
+    // Not the self-test: its tampered-sidecar case must keep failing sidecar.digests.
+    expect(src).toContain("const reportOnly = o.unsignedSmoke && !o.selfTest && bad.length > 0 && bad.every(isDigestMismatch);");
+    expect(H.SELF_TEST_MODES.find((m) => m.mode === "tampered-sidecar").expectFail).toEqual(["sidecar.digests"]);
   });
 });
 
@@ -898,5 +930,54 @@ describe("tripwires", () => {
     expect(runBlocks).not.toMatch(/\$\{\{\s*(inputs|github\.event)\./);
     expect(wf).toMatch(/persist-credentials: false/);
     expect(wf).toMatch(/permissions:\s*\n\s+contents: read/);
+  });
+});
+
+// L0-REQ-1 part 2: the app holds exactly the entitlements of src-tauri/entitlements.plist, and every
+// sidecar exactly those of src-tauri/entitlements-sidecar.plist (none), so no sidecar inherits the
+// microphone (Tauri signs every externalBin with the app's file; the release path re-signs them).
+describe("sign.entitlements", () => {
+  const MIC = "com.apple.security.device.audio-input";
+  const xml = (...keys) => `<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd"><plist version="1.0"><dict>${keys.map((k) => `<key>${k}</key><true/>`).join("")}</dict></plist>`;
+
+  it("reads the keys of codesign's --xml output, and none from an empty or missing blob", () => {
+    expect(H.parseEntitlementKeys(xml(MIC, "com.apple.security.cs.allow-jit"))).toEqual(["com.apple.security.cs.allow-jit", MIC]);
+    expect(H.parseEntitlementKeys(xml())).toEqual([]);
+    expect(H.parseEntitlementKeys("")).toEqual([]);
+  });
+
+  it("passes the release shape: the app has the microphone, no sidecar has anything", () => {
+    const r = H.evaluateEntitlements({ exe: "Citrate Core", want: { app: [MIC], sidecar: [] },
+      got: { "Citrate Core": [MIC], citrate: [], hermes: [], "llama-server": [] } });
+    expect(r).toEqual({ ok: true, why: [] });
+  });
+
+  it("fails naming each sidecar that kept the microphone (Tauri's signing without the re-sign)", () => {
+    const r = H.evaluateEntitlements({ exe: "Citrate Core", want: { app: [MIC], sidecar: [] },
+      got: { "Citrate Core": [MIC], citrate: [MIC], hermes: [MIC], "llama-server": [] } });
+    expect(r.ok).toBe(false);
+    expect(r.why).toEqual([`citrate: [${MIC}], want []`, `hermes: [${MIC}], want []`]);
+  });
+
+  it("fails an app without its entitlements, and an unreadable binary (fail closed)", () => {
+    const r = H.evaluateEntitlements({ exe: "Citrate Core", want: { app: [MIC], sidecar: [] },
+      got: { "Citrate Core": [], citrate: new Error("code object is not signed at all") } });
+    expect(r.ok).toBe(false);
+    expect(r.why).toEqual([`Citrate Core: [], want [${MIC}]`, "citrate: unreadable (code object is not signed at all)"]);
+  });
+});
+
+// Review of #1328 (reviewer-G): sign.entitlements reads `codesign -d --entitlements - --xml <bin>`
+// before the guards, so that form is read-only; -d that writes a file is not.
+describe("codesign -d is read-only only when it writes nothing", () => {
+  it("reads entitlements to stdout", () => {
+    expect(H.isReadOnly("codesign", ["-d", "--entitlements", "-", "--xml", "/Applications/X.app/Contents/MacOS/x"])).toBe(true);
+  });
+  it("refuses -d forms that write a file", () => {
+    expect(H.isReadOnly("codesign", ["-d", "--entitlements", "/tmp/ent.plist", "/x"])).toBe(false);
+    expect(H.isReadOnly("codesign", ["-d", "--entitlements", ":/tmp/ent.plist", "/x"])).toBe(false);
+    expect(H.isReadOnly("codesign", ["-d", "--extract-certificates", "/x"])).toBe(false);
+    expect(H.isReadOnly("codesign", ["-d", "--file-list", "/tmp/f", "/x"])).toBe(false);
+    expect(H.isReadOnly("codesign", ["-d", "--entitlements"])).toBe(false);
   });
 });

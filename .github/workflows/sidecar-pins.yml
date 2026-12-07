@@ -1,0 +1,188 @@
+# Sidecar pins built on GitHub-hosted runners (owner decision 2026-11-29, #1006 / #1038): the
+# macOS pin of a cargo sidecar is built and fingerprinted here instead of on the release Mac, and
+# the Linux legs the same way (x86_64 on ubuntu-22.04, the glibc 2.35 floor the build host had;
+# aarch64 on ubuntu-24.04-arm, as release.yml's dry run). Windows stays release-windows.yml's
+# `sidecar` job. Nothing is uploaded to runtime-deps and nothing is signed: this job records the bytes and
+# their provenance as a run artifact, and a reviewed pin PR copies the sha256 into
+# src-tauri/runtime-deps.sha256 and the run into release/components.json `evidence`. The release
+# signing ceremony is unchanged (Tauri signs the externalBin at bundle time).
+#
+# Each target is built twice from a clean target directory (scripts/build-component.sh
+# --print-digest, the release build script), and the job fails unless both builds give the same
+# sha256. The rev is the one release/components.json pins, unless `rev` names another: a proposed
+# pin, which must be a commit on the source repo's default branch. The runner's own copy of the
+# manifest then points at it for this build; nothing is committed.
+#
+# Runs: workflow_dispatch (component, rev), and on a pull request that changes this file. A pull
+# request run builds the rev REV_IN names, so the first run happens on its own PR, before the file is on the
+# default branch (2026-11-29: hermes at citrate-agent-runtime 7b8d06ff, the pin for core #1006).
+name: sidecar pins
+
+on:
+  workflow_dispatch:
+    inputs:
+      component:
+        description: "release/components.json id (a cargo sidecar)"
+        required: true
+        default: hermes-sidecar
+      rev:
+        description: "a proposed pin (40-hex commit on the source repo's default branch); empty = the manifest's rev"
+        required: false
+        default: ""
+  pull_request:
+    paths:
+      - ".github/workflows/sidecar-pins.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sidecar-pins-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  RUST_TOOLCHAIN: "1.96.0"
+  # Inputs reach run steps only through env, never interpolated into a script.
+  COMPONENT: ${{ github.event.inputs.component || 'hermes-sidecar' }}
+  # A pull request run builds this rev (hermes-sidecar at citrate-agent-runtime #117 + #119).
+  REV_IN: ${{ github.event_name == 'pull_request' && '7b8d06ffa7c9617038b2a8998facec3c64204828' || github.event.inputs.rev }}
+
+jobs:
+  build:
+    name: ${{ github.event.inputs.component || 'hermes-sidecar' }} (${{ matrix.target }})
+    # macos-15 is what macos-latest resolves to today; images are pinned like release.yml, so an
+    # image move never changes a fingerprint silently.
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: aarch64-apple-darwin, runner: macos-15 }
+          - { target: x86_64-apple-darwin, runner: macos-15 }
+          - { target: x86_64-unknown-linux-gnu, runner: ubuntu-22.04 }
+          - { target: aarch64-unknown-linux-gnu, runner: ubuntu-24.04-arm }
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      # The same Xcode release.yml pins (the SDK, clang and strip come from it).
+      - name: Select Xcode 16.4
+        if: runner.os == 'macOS'
+        run: |
+          set -euo pipefail
+          sudo xcode-select -s /Applications/Xcode_16.4.app/Contents/Developer
+          xcodebuild -version
+          echo "macOS SDK $(xcrun --sdk macosx --show-sdk-version)"
+
+      # The packages release.yml's Linux jobs install for the sidecar graphs.
+      - name: Linux build packages
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y libssl-dev pkg-config clang libclang-dev cmake protobuf-compiler libdbus-1-dev
+          ldd --version | head -1
+
+      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
+        with:
+          toolchain: "1.96.0"
+          targets: ${{ matrix.target }}
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+
+      - name: Check the component
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          [[ "$COMPONENT" =~ ^[a-z0-9-]+$ ]] || { echo "::error::component id '$COMPONENT' is not a manifest id"; exit 1; }
+          kind="$(node scripts/component-pins.mjs field "$COMPONENT" build.kind)"
+          [ "$kind" = cargo ] || { echo "::error::$COMPONENT is not a cargo sidecar (build.kind $kind)"; exit 1; }
+          repo="$(node scripts/component-pins.mjs field "$COMPONENT" source.repo)"
+          [[ "$repo" =~ ^CitrateNetwork/[A-Za-z0-9._-]+$ ]] || { echo "::error::source repo '$repo' is not a CitrateNetwork repo"; exit 1; }
+          {
+            echo "REPO=$repo"
+            echo "CHECKOUT=$(node scripts/component-pins.mjs field "$COMPONENT" source.checkout)"
+            echo "REV=$(node scripts/component-pins.mjs rev "$COMPONENT" "$TARGET")"
+            echo "NAME=$(basename "$(node scripts/component-pins.mjs field "$COMPONENT" external_bin)")"
+            echo "CITRATE_COMPONENT_BUILD_ROOT=$RUNNER_TEMP/cb"
+          } >> "$GITHUB_ENV"
+
+      - name: Clone the source; the rev under build
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          git clone --quiet "https://github.com/$REPO.git" "../$CHECKOUT"
+          if [ -n "$REV_IN" ]; then
+            [[ "$REV_IN" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::rev '$REV_IN' is not a full commit"; exit 1; }
+            def="$(git -C "../$CHECKOUT" symbolic-ref --short refs/remotes/origin/HEAD)"
+            git -C "../$CHECKOUT" merge-base --is-ancestor "$REV_IN" "$def" || { echo "::error::$REV_IN is not on $REPO $def"; exit 1; }
+            echo "manifest rev $REV; building the proposed pin $REV_IN"
+            # This runner's copy of the manifest only (never committed): the build script reads it.
+            node -e '
+              const fs = require("fs"); const p = "release/components.json";
+              const m = JSON.parse(fs.readFileSync(p, "utf8"));
+              const c = m.components.find((x) => x.id === process.env.COMPONENT);
+              c.source.rev = process.env.REV_IN;
+              if (c.source.target_revs) delete c.source.target_revs[process.env.TARGET];
+              fs.writeFileSync(p, JSON.stringify(m, null, 2) + "\n");'
+            echo "REV=$REV_IN" >> "$GITHUB_ENV"
+            REV="$REV_IN"
+          fi
+          git -C "../$CHECKOUT" cat-file -e "${REV}^{commit}"
+          echo "rev $REV present"
+
+      - name: Build twice at the pin (release build script, --print-digest)
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          digests=()
+          for n in 1 2; do
+            # A clean target directory for each build: the second build proves the bytes.
+            rm -rf "$CITRATE_COMPONENT_BUILD_ROOT/$COMPONENT-${REV:0:12}/target"
+            log="out/build-$n.log"
+            set +e
+            scripts/build-component.sh "$COMPONENT" --checkout "../$CHECKOUT" --target "$TARGET" --print-digest 2>&1 | tee "$log"
+            rc=${PIPESTATUS[0]}
+            set -e
+            [ "$rc" = 0 ] || { echo "::error::$COMPONENT build $n failed for $TARGET (exit $rc); the log is in the artifact"; exit "$rc"; }
+            read -r id triple digest built <<<"$(tail -1 "$log")"
+            [ "$id" = "$COMPONENT" ] && [ "$triple" = "$TARGET" ] && [ -f "$built" ] || { echo "::error::unexpected build output: $(tail -1 "$log")"; exit 1; }
+            [ "$(shasum -a 256 "$built" | cut -d' ' -f1)" = "$digest" ] || { echo "::error::printed digest does not match the bytes"; exit 1; }
+            digests+=("$digest")
+            [ "$n" = 1 ] && cp "$built" "out/$NAME-$TARGET-${REV:0:12}"
+          done
+          [ "${digests[0]}" = "${digests[1]}" ] || { echo "::error::not reproducible: ${digests[0]} then ${digests[1]}"; exit 1; }
+          digest="${digests[0]}"
+          asset="$NAME-$TARGET-${REV:0:12}"
+          (cd out && shasum -a 256 "$asset" > "$asset.sha256")
+          printf '%s  %s  %s@%s  toolchain=%s  sha256=%s  reproduced=2-clean-builds  runner=%s/%s  sdk=%s  run=%s/%s/actions/runs/%s\n' \
+            "$TARGET" "$COMPONENT" "$REPO" "$REV" "$RUST_TOOLCHAIN" "$digest" \
+            "${ImageOS:-unknown}" "${ImageVersion:-unknown}" "$(if command -v xcodebuild >/dev/null; then xcodebuild -version | head -1 | tr ' ' '-'; else ldd --version | head -1 | tr ' ' '-'; fi)" \
+            "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" > "out/$asset.PROVENANCE.txt"
+          (cd out && shasum -a 256 "$asset.PROVENANCE.txt" >> "$asset.sha256")
+          {
+            echo "### $COMPONENT ($TARGET)"
+            echo
+            echo "rev \`$REV\` · sha256 \`$digest\` (two clean builds) · asset \`$asset\`"
+            echo
+            echo '```'
+            cat "out/$asset.sha256"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the bytes and the record
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: sidecar-${{ github.event.inputs.component || 'hermes-sidecar' }}-${{ matrix.target }}
+          path: out
+          if-no-files-found: warn
+          retention-days: 30

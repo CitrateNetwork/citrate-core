@@ -218,6 +218,9 @@ macro_rules! v60_commands_l0 {
             // W1.x — arm the producer once synced (consensus-gated); the respawn
             // mints proposer.key, the validator identity the bond activation needs.
             node::node_arm_mining,
+            // V60 SVC-1 (review M2): the wallet was locked; the node (in the app or the background
+            // service) forgets the coinbase and follows.
+            lanes::l0::svc::node_follow,
             // W1.4 — the REAL validator earnings: rewardsOf(proposerPubkey) on the
             // ValidatorRegistry (the correct block-subsidy source, not the old
             // ContributionAccounting.claimable read).
