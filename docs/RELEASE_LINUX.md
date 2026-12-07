@@ -104,7 +104,7 @@ reproduce them and stops. Stage the uploaded bytes instead of building (the pin 
 `runtime_deps_asset` line in `src-tauri/runtime-deps.sha256`; fail closed on any mismatch):
 
 ```bash
-A=hermes-x86_64-unknown-linux-gnu-4e0f6f9165c7
+A=hermes-x86_64-unknown-linux-gnu-4e0f6f9165c7-sha256-83e12e875165221dbd26c3256e928f2cb9a11cd6aeec2ddf9354b950ac433068
 gh release download runtime-deps --repo CitrateNetwork/citrate-core --pattern "$A" --dir /tmp/rd
 grep -E "  $A\$" src-tauri/runtime-deps.sha256 | (cd /tmp/rd && shasum -a 256 -c --strict)
 install -m 755 "/tmp/rd/$A" src-tauri/binaries/hermes-x86_64-unknown-linux-gnu
