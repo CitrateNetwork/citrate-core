@@ -258,6 +258,15 @@ impl ClusterDaemonManager {
             if opts.mdns {
                 spec.env.push((ENV_MDNS.to_string(), "1".to_string()));
             }
+            // L7-WP10: the default mesh asks the daemon to listen and dial on private-link
+            // addresses only (citrate-cluster #28, #30), and the daemon never inherits a relay list.
+            if opts.private_only {
+                spec.env
+                    .push((ENV_PRIVATE_ONLY.to_string(), "1".to_string()));
+            }
+            if !opts.forward_relays {
+                spec.env_remove.push(ENV_RELAYS.to_string());
+            }
         }
         let sock = self.socket_path.clone();
         spec.health_check = Some(HealthCheck {
@@ -1000,8 +1009,8 @@ async fn autofill_peers(app: tauri::AppHandle, group: String) {
         let mesh = crate::cluster_mesh::current(&app);
         let listen = mesh.listen;
         // L7-WP10: relays a private-only daemon never receives do not count.
-        let relays = mesh.forward_relays
-            && std::env::var(ENV_RELAYS).is_ok_and(|v| !v.trim().is_empty());
+        let relays =
+            mesh.forward_relays && std::env::var(ENV_RELAYS).is_ok_and(|v| !v.trim().is_empty());
         let bootstrap = std::env::var(ENV_BOOTSTRAP).ok();
         if !crate::fleet::net::fleet_sync::autofill_applies(
             listen.is_some(),

@@ -140,16 +140,44 @@ pub(crate) fn decide_with_links(
     policy: crate::fleet::net::private_links::PrivateLinkPolicy,
     candidates: impl FnOnce() -> Vec<std::net::IpAddr>,
 ) -> MeshDecision {
-    let _ = (policy, candidates);
-    decide(env_listen, signed_off, multi_group, member_off)
+    let base = decide(env_listen, signed_off, multi_group, member_off);
+    if base.source != MeshSource::Default {
+        // The operator's setting and "off" are today's decision; nothing is probed.
+        return base;
+    }
+    let p = crate::lanes::l7::mesh_private::decide_private(
+        None,
+        signed_off,
+        multi_group,
+        member_off,
+        policy,
+        &candidates(),
+    );
+    if p.source == MeshSource::Default && !p.listen.is_empty() {
+        MeshDecision {
+            source: MeshSource::Default,
+            listen: Some(p.listen.join(",")),
+            private_only: p.private_only,
+            forward_relays: p.forward_relays,
+            reason: None,
+        }
+    } else {
+        // No private link: the default mesh stays off (never 0.0.0.0) and says why.
+        MeshDecision {
+            source: MeshSource::Off,
+            listen: None,
+            private_only: false,
+            forward_relays: true,
+            reason: p.reason,
+        }
+    }
 }
 
 /// This machine's candidate mesh addresses: the primary LAN address and its own tailnet
 /// addresses (the pairing listener's inputs, `fleet::candidate_ips`).
 fn machine_ips(app_data: Option<&Path>) -> Vec<std::net::IpAddr> {
-    let tailnet = crate::fleet_tailscale::tailnet_ipv4s(&crate::fleet_tailscale::detect_tailscale(
-        app_data,
-    ));
+    let tailnet =
+        crate::fleet_tailscale::tailnet_ipv4s(&crate::fleet_tailscale::detect_tailscale(app_data));
     crate::fleet::candidate_ips(crate::fleet::primary_lan_ip(), &tailnet)
 }
 
@@ -697,7 +725,14 @@ mod tests {
             true,
             false,
             crate::fleet::net::private_links::PrivateLinkPolicy::ALL,
-            || vec![ip("8.8.8.8"), ip("10.0.0.5"), ip("127.0.0.1"), ip("100.101.102.103")],
+            || {
+                vec![
+                    ip("8.8.8.8"),
+                    ip("10.0.0.5"),
+                    ip("127.0.0.1"),
+                    ip("100.101.102.103"),
+                ]
+            },
         );
         assert_eq!(d.source, MeshSource::Default);
         assert_eq!(
@@ -775,7 +810,10 @@ mod tests {
                     PrivateLinkPolicy::ALL,
                     || panic!("not probed"),
                 );
-                assert_eq!(wired, decide(env, TRANSPORT_SIGNED_OFF, MULTI_GROUP_DAEMON, off));
+                assert_eq!(
+                    wired,
+                    decide(env, TRANSPORT_SIGNED_OFF, MULTI_GROUP_DAEMON, off)
+                );
             }
         }
     }
