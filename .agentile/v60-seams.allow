@@ -401,5 +401,10 @@ l0-wp10u src-tauri/src/lanes/l5/mod.rs
 
 # L3-WP19b (#1577, #825): the session generation guard in kit's OIDC manager (L0's kit/src) that keeps a
 # refresh started before a sign-out from writing after it. Keyed to this PR.
-pr-1577 kit/src/oidc.rs
-pr-1577 kit/src/oidc_tests.rs
+
+# L3-WP19b #825 relogin race (L3 auth actions + L0 kit OIDC generation guard). Keyed to #1587 (no-lane seam branch).
+pr-1587 kit/src/oidc.rs
+pr-1587 kit/src/oidc_tests.rs
+pr-1587 src/shell/actions/l3/auth.ts
+pr-1587 src/shell/actions/l3/membership.test.ts
+pr-1587 src/shell/actions/l3/membership.ts
