@@ -48,7 +48,9 @@ struct Addresses {
     /// `earnings.rs` that drifted from the book.
     #[serde(rename = "ContributionAccounting")]
     contribution_accounting: String,
-    #[serde(rename = "IPFSIncentivesV3")]
+    /// Optional (L0-WP10t): the TOK1B block 0 leaves IPFSIncentives out (it deploys later by
+    /// governance), so absent means "not available on this network", never a guessed address.
+    #[serde(rename = "IPFSIncentivesV3", default)]
     ipfs_incentives_v3: String,
     #[serde(rename = "PatronageLedger", default)]
     patronage_ledger: String,
@@ -71,6 +73,9 @@ struct Addresses {
     /// offers read model then reports the market as not available in this build.
     #[serde(rename = "WorkMarket", default)]
     work_market: String,
+    /// L5-WP17: optional. The adapter library reads "not in this build's address book" without it.
+    #[serde(rename = "LoRAFactory", default)]
+    lora_factory: String,
 }
 
 fn book() -> &'static Book {
@@ -105,6 +110,7 @@ fn normalized(mut b: Book) -> Book {
     b.addresses.skill_registry = b.addresses.skill_registry.to_ascii_lowercase();
     b.addresses.inference_router = b.addresses.inference_router.to_ascii_lowercase();
     b.addresses.work_market = b.addresses.work_market.to_ascii_lowercase();
+    b.addresses.lora_factory = b.addresses.lora_factory.to_ascii_lowercase();
     b.addresses.agent_sbt = b.addresses.agent_sbt.to_ascii_lowercase();
     b.addresses.organization_sbt = b.addresses.organization_sbt.to_ascii_lowercase();
     b.genesis_hash = b.genesis_hash.to_ascii_lowercase();
@@ -196,11 +202,20 @@ pub fn work_market() -> Option<&'static str> {
     optional(&book().addresses.work_market)
 }
 
+/// `LoRAFactory` — the on-chain adapter library (L5-WP17, read only). Optional: `None` while the
+/// book has no entry.
+// Called by L5-WP17b's lora_factory_list (core#1453), which lands after this accessor.
+#[allow(dead_code)]
+pub fn lora_factory() -> Option<&'static str> {
+    optional(&book().addresses.lora_factory)
+}
+
 /// `IPFSIncentivesV3` — the model-storage bond contract (CX-S2.2 `registerModel`). REROLL-SENSITIVE:
 /// sourced here from the address book (never hardcoded) so a genesis reroll is an address-book
-/// update, not a code change + rebuild.
-pub fn ipfs_incentives_v3() -> &'static str {
-    &book().addresses.ipfs_incentives_v3
+/// update, not a code change + rebuild. `None` when this network's book has no entry (the TOK1B
+/// block 0 leaves it out, L0-WP10t): every reader then reports "not available on this network".
+pub fn ipfs_incentives_v3() -> Option<&'static str> {
+    optional(&book().addresses.ipfs_incentives_v3)
 }
 
 /// `PatronageLedger` — the training-round commit/settle target (SETL-S3). eth_call reads:
@@ -435,6 +450,31 @@ mod tests {
         assert_eq!(membership_stake_vault(), embedded);
     }
 
+    /// TOK1B block 0 (lead decision 2026-11-30, owner-delegated): IPFSIncentives deploys later by
+    /// governance, so a book without IPFSIncentivesV3 must load, and the accessor reports it absent,
+    /// never a zero or guessed address (L0-WP10t).
+    #[test]
+    fn a_book_without_ipfs_incentives_v3_loads_and_reports_it_absent() {
+        let a = |n: u8| format!("0x{}", format!("{n:02X}").repeat(20));
+        let json = serde_json::json!({
+            "chainId": 40204,
+            "genesisHash": format!("0x{}", "cd".repeat(32)),
+            "addresses": {
+                "CitrateMemberSBT": a(0x11), "MembershipStakeVault": a(0xAA),
+                "ValidatorRegistry": a(0x22), "CitrateWalletFactory": a(0x33),
+                "ContributionAccounting": a(0x55),
+            }
+        })
+        .to_string();
+        set_thread_test_book(&json).expect("a book without IPFSIncentivesV3 parses");
+        assert_eq!(ipfs_incentives_v3(), None);
+        clear_thread_test_book();
+        assert!(
+            ipfs_incentives_v3().is_some_and(is_address),
+            "the embedded book pins it"
+        );
+    }
+
     /// The book is GENERATED. If someone hand-edits it, the marker goes away and
     /// the next `sync-addresses.py` run silently overwrites their change — so fail
     /// here instead, while the edit is still in front of them.
@@ -445,6 +485,30 @@ mod tests {
             "addresses/40204.json lost its generated marker — re-run the sync script \
              rather than editing it by hand"
         );
+    }
+
+    /// L5-WP17 (adapter library, read only): `lora_factory()` is the book's own `LoRAFactory`
+    /// entry, lowercased, and `None` (never "") when the book has none, as on a block-0 book
+    /// that leaves it out.
+    #[test]
+    fn lora_factory_is_the_books_entry_or_none() {
+        let raw: serde_json::Value = serde_json::from_str(BOOK_JSON).expect("embedded book parses");
+        let want = raw["addresses"]["LoRAFactory"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .map(str::to_ascii_lowercase);
+        assert_eq!(lora_factory().map(str::to_owned), want);
+        if let Some(a) = lora_factory() {
+            assert!(
+                is_address(a),
+                "LoRAFactory is not a 20-byte 0x address: {a}"
+            );
+            assert_ne!(
+                a,
+                format!("0x{}", "0".repeat(40)),
+                "LoRAFactory is the zero address"
+            );
+        }
     }
 
     /// No duplicate pins: two different contracts sharing an address means the book

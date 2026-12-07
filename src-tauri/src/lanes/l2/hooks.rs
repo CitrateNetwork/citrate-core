@@ -24,10 +24,21 @@ pub(crate) fn plugins<R: Runtime>(builder: Builder<R>) -> Builder<R> {
 ///
 /// L2-WP12: attach persistence to the D-4 gate store lib.rs manages and restore the saved gate
 /// records. It never fails start-up: every problem leaves the store memory only, as before.
+///
+/// L2-WP15: manage the local devnet (nothing starts until the member or agent asks).
 pub(crate) fn setup<R: Runtime>(app: &App<R>) -> Result<(), Box<dyn std::error::Error>> {
+    use tauri::Manager;
     crate::deploy_gate::persist::attach_at_startup(app.handle());
+    app.manage(super::devnet_process::Devnet::default());
     Ok(())
 }
 
 /// L2's quit step. Runs after the sidecars are stopped, possibly twice per quit.
-pub(crate) fn on_exit<R: Runtime>(_app: &AppHandle<R>) {}
+///
+/// L2-WP15: the devnet stops with the app (stop is safe to call twice).
+pub(crate) fn on_exit<R: Runtime>(app: &AppHandle<R>) {
+    use tauri::Manager;
+    if let Some(devnet) = app.try_state::<super::devnet_process::Devnet>() {
+        devnet.stop();
+    }
+}
