@@ -237,3 +237,8 @@ d2d5d993f94761e2ec29e6dd26c47960c99da053332165206284dfd157f54c8c  comms-member-d
 4785128cf53844bfd8a1dce37d17b330eff946f2fadd68a0d495e0f8e93e7c56  comms-member-daemon-x86_64-unknown-linux-gnu-597334680206.PROVENANCE.txt
 555f737ace887c99fefb941e54396c64cb283f56fa35eaadb928f6b831e3a707  comms-member-daemon-aarch64-unknown-linux-gnu-597334680206
 23db881bf3d063f45a3ee2cdb52017a553317c8e46ad4e558a796324d81c86ff  comms-member-daemon-aarch64-unknown-linux-gnu-597334680206.PROVENANCE.txt
+# 2026-12-07: comms-member-daemon 59733468 for Windows, from release-windows.yml run 47799426932 (windows-2022, win22/20261129.381.1,
+# rustc 1.96.0, --locked, static CRT, dry_run_stage=build on this branch); its record is that run's comms-member-daemon.provenance.
+# Owner-approved upload (new names only), verified by download. Smoke run owed (smoke=false).
+52ad8b3e7fd632bbad0ecafcd92f5521a831dcb0185188e3bb12bbfc93ffd750  comms-member-daemon-x86_64-pc-windows-msvc-597334680206
+f3d4f53abe8013ea50d930a5ff63fd3f5ea904f01696e9a775fd4fb2aec124f8  comms-member-daemon-x86_64-pc-windows-msvc-597334680206.PROVENANCE.txt
