@@ -341,6 +341,15 @@ fn the_initial_rows_are_the_spec_rows() {
                 Signoff::NotNeeded,
                 None
             ),
+            // L7-WP08g: the connect-choice rollback (net.connectChoice), table-only, on.
+            (
+                "NET_CONNECT_CHOICE",
+                "L7",
+                flags::TABLE_PATH,
+                true,
+                Signoff::NotNeeded,
+                None
+            ),
         ]
     );
     // CL-S4's packet stays in citrate-cluster; the table cannot move it.
