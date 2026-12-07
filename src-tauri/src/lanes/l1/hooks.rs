@@ -11,7 +11,8 @@
 //! - `on_exit` after the existing sidecar teardown, on `ExitRequested` and again on `Exit`, so
 //!   it must be safe to run twice.
 //!
-//! Each is a registration point; `setup` installs the ACP permission policy (L1-WP06).
+//! Each is a registration point; L1's work in them is named on each. `setup` also installs the
+//! ACP permission policy (L1-WP06).
 
 use tauri::{App, AppHandle, Builder, Runtime};
 
@@ -21,7 +22,10 @@ pub(crate) fn plugins<R: Runtime>(builder: Builder<R>) -> Builder<R> {
 }
 
 /// L1's start-up step. An error aborts start-up; `lanes::setup_all` names this lane in it.
+/// L1-WP16a: sets up the Core MCP gateway over the node MCP core (nothing listens until the first
+/// ACP session).
 pub(crate) fn setup<R: Runtime>(app: &App<R>) -> Result<(), Box<dyn std::error::Error>> {
+    super::gateway_sessions::install_from_app(app.handle());
     // L1-WP06: the ACP host's permission policy. A failure leaves the host denying every request
     // (never aborts start-up: no agent can run without the policy, which is the safe side).
     if let Err(e) = super::acp_permission::install(app.handle()) {
@@ -31,4 +35,8 @@ pub(crate) fn setup<R: Runtime>(app: &App<R>) -> Result<(), Box<dyn std::error::
 }
 
 /// L1's quit step. Runs after the sidecars are stopped, possibly twice per quit.
-pub(crate) fn on_exit<R: Runtime>(_app: &AppHandle<R>) {}
+/// L1-WP16a: stops the gateway for good and revokes every session bearer (idempotent).
+/// Under any other runtime than the app's own it does nothing, as `setup` installs nothing there.
+pub(crate) fn on_exit<R: Runtime>(app: &AppHandle<R>) {
+    super::gateway_sessions::shutdown_from_app(app);
+}

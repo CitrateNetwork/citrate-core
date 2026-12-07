@@ -17,6 +17,14 @@
 # assets, release/components.json) and any distribution are separate, reviewed, owner-approved
 # steps (docs/release/WINDOWS_BUILD.md).
 #
+# dry_run_stage (L0-WP21m, 2026-11-30; default pinned, as release.yml): fresh source builds do not
+# reproduce the pins (REPRO_BUILDS_0.6.0), so the installer bundles the PINNED runtime-deps bytes of
+# every sidecar that has a Windows pin, verified against src-tauri/runtime-deps.sha256 and then by
+# `component-pins.mjs verify-staged-digests` (sha256 of each staged file equals its pin; fails
+# closed). A sidecar with no Windows pin yet (pending) is bundled from this run's build and listed
+# as UNPINNED in the summary. The sidecar job still builds every sidecar (the bytes a Windows pin
+# PR records); dry_run_stage build bundles those builds instead (a probe, never a candidate).
+#
 # Jobs:
 #   sidecar  (matrix, one runner each, in parallel): clone the source repo, build at the pin with
 #            --print-digest, report its DLL imports (a member's PC has no Visual C++ runtime).
@@ -43,6 +51,12 @@ on:
         type: boolean
         required: false
         default: true
+      dry_run_stage:
+        description: "pinned (bundle the pinned runtime-deps sidecars, sha256-verified; the candidate) or build (bundle this run's source builds; a probe)"
+        type: choice
+        options: [pinned, build]
+        required: false
+        default: pinned
   push:
     branches: ["feat/059-windows"]
     paths:
@@ -64,6 +78,8 @@ concurrency:
 env:
   TRIPLE: x86_64-pc-windows-msvc
   LABEL: ${{ github.event.inputs.label || 'windows-dry-run' }}
+  # L0-WP21m: pinned unless a manual run asks for build (a push to the bring-up branch is pinned).
+  STAGE: ${{ github.event.inputs.dry_run_stage || 'pinned' }}
   CARGO_NET_GIT_FETCH_WITH_CLI: "true"
   GIT_TERMINAL_PROMPT: "0"
   # release/components.json toolchain.rust
@@ -206,16 +222,28 @@ jobs:
           cp "$built" "out/$name-$TRIPLE.exe"
           cp "$built" "out/$name-$TRIPLE-${rev:0:12}"
           cp "$log" out/
-          (cd out && sha256sum "$name-$TRIPLE.exe" "$name-$TRIPLE-${rev:0:12}" > "SHA256SUMS-$name")
           printf '%s  %s  %s@%s  toolchain=%s  sha256=%s  runner=%s/%s  run=%s/%s/actions/runs/%s\n' \
             "$TRIPLE" "$c" "$(node scripts/component-pins.mjs field "$c" source.repo)" "$rev" "$RUST_TOOLCHAIN" "$digest" \
             "$ImageOS" "$ImageVersion" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" > "out/$name.provenance"
+          # The record under the name a runtime-deps pin gives it (the bundle job reads *.provenance).
+          cp "out/$name.provenance" "out/$name-$TRIPLE-${rev:0:12}.PROVENANCE.txt"
+          (cd out && sha256sum "$name-$TRIPLE.exe" "$name-$TRIPLE-${rev:0:12}" "$name-$TRIPLE-${rev:0:12}.PROVENANCE.txt" > "SHA256SUMS-$name")
           echo "name=$name" >> "$GITHUB_OUTPUT"
+          echo "rev=$rev" >> "$GITHUB_OUTPUT"
           {
             echo "### $c ($TRIPLE)"
             echo
             echo "rev \`$rev\` · sha256 \`$digest\` · asset name \`$name-$TRIPLE-${rev:0:12}\`"
           } >> "$GITHUB_STEP_SUMMARY"
+
+      # L0-WP18b: a pin in src-tauri/runtime-deps.sha256 for this sidecar at this rev names a file
+      # this job produced (the binary and its .PROVENANCE.txt record), or the run fails.
+      - name: Every pinned name of this rev is in the artifact
+        shell: bash
+        env:
+          NAME: ${{ steps.build.outputs.name }}
+          REV: ${{ steps.build.outputs.rev }}
+        run: node scripts/windows-pinned-names.mjs check --dir out --name "$NAME" --rev "$REV"
 
       # A member's PC may have no Visual C++ Redistributable: a sidecar must import only DLLs that
       # are part of Windows 10/11 (the components link the C runtime statically, build.env).
@@ -438,15 +466,48 @@ jobs:
 
       - name: Stage the sidecars, llama-server and Kubo
         shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
           IN="$RUNNER_TEMP/in"
+          [[ "$STAGE" =~ ^(pinned|build)$ ]] || { echo "::error::dry_run_stage must be pinned or build"; exit 1; }
           mkdir -p src-tauri/binaries src-tauri/llama
+          SIDECARS=(citrate-node node-agent mem-mcp comms-member-daemon cluster-daemon hermes-sidecar)
+          # L0-WP21m: with dry_run_stage pinned, every sidecar that has a Windows pin is staged from
+          # runtime-deps, verified against src-tauri/runtime-deps.sha256 before anything is copied
+          # (the verifier stages mem-mcp only beside the knowledge corpus it is pinned with).
+          DL="$(cygpath -u "$RUNNER_TEMP")/runtime-deps-sidecars"
+          rm -rf "$DL" && mkdir -p "$DL"
+          declare -A PINNED=()
+          if [ "$STAGE" = pinned ]; then
+            ASSETS=(knowledge-corpus.tar.gz)
+            for c in "${SIDECARS[@]}"; do
+              a="$(node scripts/component-pins.mjs field "$c" "artifacts.$TRIPLE.runtime_deps_asset" 2>/dev/null || true)"
+              if [ -n "$a" ]; then ASSETS+=("$a"); PINNED[$c]="$a"; fi
+            done
+            for a in "${ASSETS[@]}"; do
+              gh release download runtime-deps -p "$a" -D "$DL" --clobber
+            done
+            scripts/ci/verify-runtime-deps.sh src-tauri/runtime-deps.sha256 "$DL" "${ASSETS[@]}"
+          fi
+          {
+            echo "### Sidecars staged (dry_run_stage $STAGE)"
+            echo
+            echo "| component | bytes |"
+            echo "|---|---|"
+          } >> "$GITHUB_STEP_SUMMARY"
           missing=()
-          for c in citrate-node node-agent mem-mcp comms-member-daemon cluster-daemon hermes-sidecar; do
+          for c in "${SIDECARS[@]}"; do
             name="$(basename "$(node scripts/component-pins.mjs field "$c" external_bin)")"
+            if [ -n "${PINNED[$c]:-}" ]; then
+              cp "$DL/${PINNED[$c]}" "src-tauri/binaries/$name-$TRIPLE.exe"
+              echo "| $c | pinned runtime-deps \`${PINNED[$c]}\` |" >> "$GITHUB_STEP_SUMMARY"
+              continue
+            fi
             f="$IN/sidecar-$c/$name-$TRIPLE.exe"
             if [ -f "$f" ]; then cp "$f" "src-tauri/binaries/$name-$TRIPLE.exe"; else missing+=("$c"); fi
+            echo "| $c | built in this run$( [ "$STAGE" = pinned ] && echo ' (UNPINNED: no Windows pin yet)') |" >> "$GITHUB_STEP_SUMMARY"
           done
           if [ -f "$IN/llama-windows/llama/llama-server.exe" ]; then
             cp "$IN/llama-windows/llama/"* src-tauri/llama/
@@ -459,6 +520,11 @@ jobs:
           scripts/build-component.sh kubo --target "$TRIPLE"
           # Every interface the app requires of a sidecar is in the staged bytes (`requires`).
           node scripts/component-pins.mjs verify-staged src-tauri/binaries "$TRIPLE"
+          # L0-WP21m: every pinned sidecar staged is its pinned bytes (sha256), or nothing is bundled.
+          # This build publishes nothing, so a target with no Windows pin yet is allowed and listed.
+          if [ "$STAGE" = pinned ]; then
+            node scripts/component-pins.mjs verify-staged-digests src-tauri/binaries "$TRIPLE" --allow-unpinned | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
           ls -la src-tauri/binaries src-tauri/llama
 
       - name: Stage runtime deps (skills · BGE embedder · knowledge corpus)

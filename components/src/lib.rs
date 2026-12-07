@@ -14,6 +14,7 @@
 //! - [`extract`]: unpacking with path, link and size checks.
 //! - [`policy`]: the client side of the CVE SLA (stale and expired manifests).
 //! - [`bundle`]: the toolchain bundle definitions and the manifest the release step signs.
+//! - [`offer`]: the one-step install offer for the contract toolchain (L2-WP19).
 //!
 //! Rule 3: nothing here holds a private key or signs. Signing happens offline at the release
 //! ceremony with the minisign tool.
@@ -29,5 +30,6 @@ pub mod install;
 pub mod key;
 pub mod manifest;
 pub mod mcp_subregistry;
+pub mod offer;
 pub mod platform;
 pub mod policy;
