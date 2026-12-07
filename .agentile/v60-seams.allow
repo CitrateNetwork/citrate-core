@@ -401,5 +401,15 @@ l0-wp10u src-tauri/src/lanes/l5/mod.rs
 
 # L3-WP15b (#1576, inbox account scope): group activity is bound to the auth session, which needs L4's
 # group slice and activity module to read the auth epoch and drop stale results. Keyed to this PR.
-pr-1576 src/shell/slices/groups.ts
-pr-1576 src/surfaces/groups/groupActivity.ts
+
+# L3-WP15b inbox account scope (L3 inbox + L4 group activity bound to the auth session). Keyed to #1584 (no-lane seam branch).
+pr-1584 src/notify/inboxIdentity.test.ts
+pr-1584 src/notify/inboxSlice.test.ts
+pr-1584 src/notify/inboxSlice.ts
+pr-1584 src/notify/setupSource.test.ts
+pr-1584 src/notify/sources/index.ts
+pr-1584 src/notify/sources/mentions.test.ts
+pr-1584 src/notify/sources/mentions.ts
+pr-1584 src/shell/actions/l3/auth.ts
+pr-1584 src/shell/slices/groups.ts
+pr-1584 src/surfaces/groups/groupActivity.ts
