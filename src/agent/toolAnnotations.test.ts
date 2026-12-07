@@ -29,7 +29,9 @@ describe("Feature: every agent tool is annotated (A8)", () => {
       expect(EFFECTS).toContain(a!.effect);
       expect(TRUSTS).toContain(a!.trust);
     }
-    for (const k of Object.keys(AGENT_TOOL_ANNOTATIONS)) expect(names).toContain(k);
+    // Lane tools (src/agent/lanes, L0 seam R1) are annotated too; a name is either core's or a lane's.
+    const all = [...names, ...LANE_TOOLS.defs.map((d) => d.function.name)];
+    for (const k of Object.keys(AGENT_TOOL_ANNOTATIONS)) expect(all).toContain(k);
     expect(annotationFor("no_such_tool")).toBeNull();
   });
 
