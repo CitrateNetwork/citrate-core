@@ -156,6 +156,10 @@ jobs:
       - name: Post-quantum release keys are pinned (0.6.0 and later)
         if: env.DRY_RUN != 'true'
         run: node scripts/ci/pq-release-keys.mjs "$(node -p 'require("./src-tauri/tauri.conf.json").version')"
+      # Same decision, capsules: the pinned agent-runtime revision must carry the capsule ML-DSA-65 key.
+      - name: The pinned agent-runtime carries the capsule PQ key (0.6.0 and later)
+        if: env.DRY_RUN != 'true'
+        run: node scripts/ci/capsule-pq-key.mjs "$(node -p 'require("./src-tauri/tauri.conf.json").version')"
 
       # macos-15 images carry several Xcodes (16.0 to 16.4 and 26.x on macos-15-arm64 20261104) and
       # move the default between image versions. The SDK the app links against and the codesign,
@@ -658,6 +662,10 @@ jobs:
       - name: Post-quantum release keys are pinned (0.6.0 and later)
         if: env.DRY_RUN != 'true'
         run: node scripts/ci/pq-release-keys.mjs "$(node -p 'require("./src-tauri/tauri.conf.json").version')"
+      # Same decision, capsules: the pinned agent-runtime revision must carry the capsule ML-DSA-65 key.
+      - name: The pinned agent-runtime carries the capsule PQ key (0.6.0 and later)
+        if: env.DRY_RUN != 'true'
+        run: node scripts/ci/capsule-pq-key.mjs "$(node -p 'require("./src-tauri/tauri.conf.json").version')"
 
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
         with:
