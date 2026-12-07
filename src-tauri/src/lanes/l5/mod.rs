@@ -26,6 +26,11 @@ pub(crate) mod model_license;
 #[cfg(test)]
 mod model_license_tests;
 
+// L5-WP06: the capability list over every reachable model, its commands and event.
+pub(crate) mod model_caps_ipc;
+#[cfg(test)]
+mod model_caps_ipc_tests;
+
 // L5-WP07: the pinned vision projectors of the onboarding models and their download.
 pub(crate) mod model_companion;
 #[cfg(test)]
@@ -40,6 +45,26 @@ mod voice_stt_tests;
 #[cfg(test)]
 mod voice_tests;
 
+// L5-WP08: an image made for the chat (the image_generate tool body) over the media routes.
+pub(crate) mod media_chat;
+#[cfg(test)]
+mod media_chat_tests;
+
+// L5-WP16a: the eval runner's core side (held-out pin, adapter stamp, scorecards beside the
+// adapter for the gate).
+pub(crate) mod lora_eval;
+#[cfg(test)]
+mod lora_eval_tests;
+
+// L5-WP17: LoRAFactory reads, the adapter manifest checks and the honest library states.
+pub(crate) mod lora_factory;
+#[cfg(test)]
+mod lora_factory_tests;
+// L5-WP13: adapter serving (load authorization, the content-addressed store, restart with --lora,
+// re-apply and base switch), moved out of fl_rounds.rs; fl_rounds re-exports it.
+pub(crate) mod adapter_serve;
+#[cfg(test)]
+mod adapter_serve_tests;
 // L5-WP12: voice out on the system's own voices (lead decision Q4).
 pub(crate) mod voice_tts;
 #[cfg(test)]

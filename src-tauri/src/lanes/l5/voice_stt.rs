@@ -17,6 +17,9 @@
 //! controls stand in for a key ([`LaunchPlan`]): where the OS has unix sockets it listens on one
 //! in a folder only this user can open, and on every OS all its routes sit under a random 256-bit
 //! request path minted per launch, so `/inference`, `/load` and `/health` are 404 without it.
+//! The request path is in argv, which other local users can read, so on unix the socket folder is
+//! what keeps them out and there is no TCP fallback. On Windows (loopback TCP) the residual
+//! exposure is to administrators: Windows hides other users' command lines from standard users.
 //! It is never started with `--convert` (ffmpeg writes the audio to a temp file) or `--tmp-dir`,
 //! and its static files come from an empty folder of ours. The audio goes in the request body
 //! from memory; nothing is written to disk.
@@ -83,6 +86,16 @@ pub fn launch_model(voice_dir: &Path) -> Option<PathBuf> {
         .filter(|h| h.eq_ignore_ascii_case(m.sha256))
         .map(|_| dir.join(m.file))
         .filter(|p| super::model_companion::bytes_match(p, m.size_bytes, m.sha256))
+}
+
+/// Whether the pinned model is downloaded and its verify record matches the pin and its size,
+/// without hashing 60 MB again (for the status the UI polls; [`launch_model`] re-hashes before a
+/// launch).
+pub fn model_recorded_verified(voice_dir: &Path) -> bool {
+    let dir = model_dir(voice_dir);
+    let m = WHISPER_MODEL;
+    crate::model::verified_sha256(&dir, m.file).is_some_and(|h| h.eq_ignore_ascii_case(m.sha256))
+        && std::fs::metadata(dir.join(m.file)).is_ok_and(|md| md.len() == m.size_bytes)
 }
 
 /// Download and verify the pinned model into the voice dir (`transport` serves the bytes;
@@ -155,6 +168,20 @@ pub struct LaunchPlan {
     public_dir: PathBuf,
 }
 
+/// The socket's file name.
+const SOCK_NAME: &str = "whisper.sock";
+
+/// Create `path` as a NEW folder only this user can open; an existing one (someone else's, in a
+/// shared temp dir) is refused.
+#[cfg(unix)]
+fn fresh_private_dir(path: &Path) -> Result<(), String> {
+    use std::os::unix::fs::DirBuilderExt;
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(path)
+        .map_err(|e| format!("prepare the speech engine: {e}"))
+}
+
 fn private_dir(path: &Path) -> Result<(), String> {
     std::fs::create_dir_all(path).map_err(|e| format!("prepare the speech engine: {e}"))?;
     #[cfg(unix)]
@@ -167,23 +194,31 @@ fn private_dir(path: &Path) -> Result<(), String> {
 }
 
 impl LaunchPlan {
-    /// A plan under `run_dir` (the voice dir's `run/` in the app): a unix socket where the OS has
-    /// them and the path fits, else loopback `port`.
+    /// A plan under `run_dir` (the voice dir's `run/` in the app). On unix it is always a unix
+    /// socket: in `run_dir/sock/`, or, when that path would not fit sun_path, in a fresh 0700
+    /// folder this call creates under the system temp dir (never loopback TCP, because the request
+    /// path rides in argv, which other local users can read). Elsewhere it is loopback `port`.
     pub fn new(run_dir: &Path, port: u16) -> Result<Self, String> {
-        let sock = run_dir.join("sock").join("whisper.sock");
-        let unix = cfg!(unix) && sock.as_os_str().len() <= MAX_SOCKET_PATH;
-        if unix {
-            private_dir(&run_dir.join("sock"))?;
-            let _ = std::fs::remove_file(&sock);
-        }
-        Self::with_endpoint(
-            run_dir,
-            if unix {
-                Endpoint::Unix(sock)
+        #[cfg(unix)]
+        {
+            let _ = port;
+            let mut sock_dir = run_dir.join("sock");
+            if sock_dir.join(SOCK_NAME).as_os_str().len() <= MAX_SOCKET_PATH {
+                private_dir(&sock_dir)?;
             } else {
-                Endpoint::Tcp(port)
-            },
-        )
+                let key = crate::serve::mint_api_key();
+                sock_dir = std::env::temp_dir().join(format!("citrate-voice-{}", &key[..16]));
+                fresh_private_dir(&sock_dir)?;
+            }
+            let sock = sock_dir.join(SOCK_NAME);
+            if sock.as_os_str().len() > MAX_SOCKET_PATH {
+                return Err("the speech engine's socket path is too long on this system".into());
+            }
+            let _ = std::fs::remove_file(&sock);
+            Self::with_endpoint(run_dir, Endpoint::Unix(sock))
+        }
+        #[cfg(not(unix))]
+        Self::with_endpoint(run_dir, Endpoint::Tcp(port))
     }
 
     fn with_endpoint(run_dir: &Path, endpoint: Endpoint) -> Result<Self, String> {

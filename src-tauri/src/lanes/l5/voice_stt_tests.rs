@@ -110,11 +110,52 @@ fn whisper_server_loopback_and_key() {
 }
 
 #[test]
-fn a_socket_path_too_long_for_the_os_falls_back_to_loopback() {
+fn a_socket_path_too_long_never_falls_back_to_tcp_on_unix() {
+    // The request path rides in argv, which other local users can read; only the 0700 socket
+    // folder keeps them out, so unix never falls back to loopback TCP (reviewer-J2 on #1476).
     let dir = tmp();
     let deep = dir.path().join("d".repeat(120));
     let plan = LaunchPlan::new(&deep, 18_124).expect("plan");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let Endpoint::Unix(sock) = plan.endpoint().clone() else {
+            panic!("unix fell back to TCP");
+        };
+        assert!(sock.as_os_str().len() <= 100, "{}", sock.display());
+        let folder = sock.parent().expect("folder");
+        assert!(folder.starts_with(std::env::temp_dir()));
+        let mode = std::fs::metadata(folder)
+            .expect("folder")
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o077, 0, "a short folder only this user can open");
+        let other = LaunchPlan::new(&deep, 18_124).expect("plan");
+        assert_ne!(
+            other.endpoint(),
+            plan.endpoint(),
+            "a fresh folder per launch, never a shared one"
+        );
+        let _ = std::fs::remove_dir_all(folder);
+        if let Endpoint::Unix(o) = other.endpoint() {
+            let _ = std::fs::remove_dir_all(o.parent().expect("folder"));
+        }
+    }
+    #[cfg(not(unix))]
     assert_eq!(plan.endpoint(), &Endpoint::Tcp(18_124));
+}
+
+#[test]
+fn the_status_check_reads_the_verify_record_without_rehashing() {
+    let dir = tmp();
+    let m = model_dir(dir.path());
+    std::fs::create_dir_all(&m).expect("dir");
+    assert!(!model_recorded_verified(dir.path()), "no file");
+    std::fs::write(m.join(WHISPER_MODEL.file), b"not the model").expect("write");
+    assert!(
+        !model_recorded_verified(dir.path()),
+        "present but never verified"
+    );
 }
 
 #[test]

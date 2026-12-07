@@ -22,6 +22,9 @@ macro_rules! v60_commands_l5 {
             // L5-WP04: the download preflight (licence, sheet id, disk) and the member's accept.
             model_catalog::model_catalog_preflight,
             lanes::l5::model_license::model_license_accept,
+            // L5-WP06: the capability record of every reachable model.
+            lanes::l5::model_caps_ipc::model_capabilities_list,
+            lanes::l5::model_caps_ipc::model_capabilities_get,
             // L5-WP07: the selected model's pinned vision projector.
             lanes::l5::model_companion::model_companion_status,
             lanes::l5::model_companion::model_companion_download,
@@ -29,6 +32,8 @@ macro_rules! v60_commands_l5 {
             lanes::l5::voice::voice_status,
             lanes::l5::voice::voice_settings_set,
             lanes::l5::voice::voice_model_download,
+            // L5-WP16a: a finished in-app eval run's scorecards, checked and put beside the adapter.
+            lanes::l5::lora_eval::lora_eval_save,
             // L5-WP12: voice out on the system voices.
             lanes::l5::voice_tts::voice_tts_status,
             lanes::l5::voice_tts::voice_speak,
@@ -44,6 +49,8 @@ macro_rules! v60_commands_l5 {
             media::media_gallery,
             media::media_read,
             media::media_save_copy,
+            // L5-WP08: an image for the chat (the image_generate agent tool), over the routes above.
+            lanes::l5::media_chat::media_generate_for_chat,
             // model — BC-3.1 local Gemma download + verify. model_status is the
             // honest file-derived state (Ready ONLY after a real SHA-256 verify —
             // never mere presence, Rule 1); model_download is STREAMED + resumable

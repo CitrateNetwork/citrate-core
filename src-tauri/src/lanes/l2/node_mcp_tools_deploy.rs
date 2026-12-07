@@ -23,7 +23,8 @@
 //! HIC-3 inside the session worktree, an envelope at HIC-2 and a card at HIC-1.
 //!
 //! Status: implemented and unit-tested, not wired. L1 includes [`TOOLS`] in the node MCP catalog
-//! and calls [`hic_request`] and `engine::decide` per call (lane file section 2). Rule 3: nothing
+//! and, per call, builds [`hic_request`], asks `engine::decide`, and on `Allow` calls
+//! [`contract_compile_for_app`] or [`deploy_gate_run_for_app`] (lane file section 2). Rule 3: nothing
 //! here signs or holds a key, and a READY record opens no ceremony by itself.
 #![cfg_attr(not(test), allow(dead_code))]
 
@@ -300,4 +301,80 @@ pub(crate) fn run_gate(
         now_ms,
     )?;
     Ok((rec, sources, medusa))
+}
+
+/// The `contract_compile` arguments: an absolute project and, optionally, one artifact.
+pub(crate) fn compile_args(args: &Value) -> Result<(String, Option<String>), String> {
+    let obj = args
+        .as_object()
+        .ok_or("the arguments must be a JSON object")?;
+    if let Some(k) = obj
+        .keys()
+        .find(|k| !["project", "artifact"].contains(&k.as_str()))
+    {
+        return Err(format!("unknown argument {k}"));
+    }
+    let project = obj
+        .get("project")
+        .and_then(Value::as_str)
+        .ok_or("project is required")?;
+    if !Path::new(project).is_absolute() {
+        return Err("project must be an absolute path inside a granted folder".into());
+    }
+    let artifact = match obj.get("artifact") {
+        None | Some(Value::Null) => None,
+        Some(v) => {
+            let a = v.as_str().ok_or("artifact must be a string")?;
+            check_artifact_name(a)?;
+            Some(a.to_string())
+        }
+    };
+    Ok((project.to_string(), artifact))
+}
+
+// Called by the app (L1 MCP gateway), never by a unit test.
+#[cfg_attr(test, allow(dead_code))]
+fn now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or_default()
+}
+
+/// One `contract_compile` call in the app (after the engine allowed it): the project must be
+/// inside a folder the member granted for reading; the session's reports come over the sidecar
+/// link.
+// Called by the app (L1 MCP gateway), never by a unit test.
+#[cfg_attr(test, allow(dead_code))]
+pub(crate) fn contract_compile_for_app(
+    app: &tauri::AppHandle,
+    session_id: &str,
+    args: &Value,
+) -> Result<Value, String> {
+    let (project, only) = compile_args(args)?;
+    let store = crate::agent_grants::GrantStore::for_app(app)?;
+    let project = crate::template_forge::require_grant(
+        &store,
+        Path::new(&project),
+        crate::agent_grants::Access::Read,
+        now_secs(),
+    )?;
+    let mgr = crate::hermes::manager(app)?;
+    let reports = crate::deploy_gate_toolchain::fetch_reports(mgr, session_id, &project)?;
+    let out = compile_result(&reports, &project, only.as_deref())?;
+    serde_json::to_value(out).map_err(|e| e.to_string())
+}
+
+/// One `deploy_gate_run` call in the app (after the engine allowed it): the same submission as
+/// the forge panel's `deploy_gate_submit_toolchain`, record stored.
+// Called by the app (L1 MCP gateway), never by a unit test.
+#[cfg_attr(test, allow(dead_code))]
+pub(crate) fn deploy_gate_run_for_app(
+    app: &tauri::AppHandle,
+    session_id: &str,
+    args: &Value,
+) -> Result<Value, String> {
+    let req = gate_request(session_id, args)?;
+    let out = crate::deploy_gate_toolchain::submit_blocking(app, &req)?;
+    serde_json::to_value(out).map_err(|e| e.to_string())
 }

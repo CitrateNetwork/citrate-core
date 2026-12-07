@@ -30,9 +30,15 @@ export interface MediaDomain {
    *  Hugging Face at the pinned commit, verify it against the pin, and restart a running
    *  llama-server with it. Resolves with the new status. */
   companionDownload(): Promise<CompanionStatus>;
+  /** L5-WP06 `model_capabilities_list`: what every reachable model can do. Data source: core's
+   *  derivation over the local GGUF headers, the served model (`ServeState`), the connected
+   *  providers' models (`providers_status` + the pinned vendor table) and the ModelRegistry read. */
+  capabilitiesList(): Promise<ModelCapabilities[]>;
+  /** L5-WP06 `model_capabilities_get`: one model's record; an unknown id is an error. */
+  capabilitiesGet(id: string): Promise<ModelCapabilities>;
   /** L5-WP11b `voice_status`: voice input as this device can do it now. Data source: the member's
    *  `voice/settings.json`, the bundled whisper-server, the pinned whisper model's verify record and
-   *  bytes, and the chat route (Local model only never sends speech to a provider). */
+   *  size, and the chat route (Local model only never sends speech to a provider). */
   voiceStatus(): Promise<VoiceStatus>;
   /** L5-WP11b `voice_settings_set`: store the member's voice settings; resolves with what was stored.
    *  Webview only: no agent tool maps here. */
@@ -41,6 +47,17 @@ export interface MediaDomain {
    *  from Hugging Face at its pinned commit and verify it against the pin. Resolves with the new
    *  status. */
   voiceModelDownload(): Promise<VoiceStatus>;
+  /** L5-WP08 `media_options`: the image routes with availability, reason and cost line, and the
+   *  write folders an image may be saved into. Data source: `media.json` settings, the effective
+   *  tier, the configured AI provider (`ai.rs`), "Local model only" and the folder grants. */
+  imageOptions(): Promise<MediaImageOptions>;
+  /** L5-WP08 `media_consent_prepare`: core's one-time consent for one provider image of `prompt`,
+   *  asked only after the member approved the call. Refused under "Local model only". */
+  imageConsent(providerId: string, prompt: string): Promise<{ consentId: string }>;
+  /** L5-WP08 `media_generate_for_chat`: make one image on a route and save it into a write folder
+   *  grant (the only one when `grantId` is absent). Data source: the image route's backend reply
+   *  (base64 bytes only), written into the grant and recorded in `<app data>/media/gallery.json`. */
+  generateForChat(req: ChatImageRequest): Promise<ChatImageResult>;
   /** L5-WP12 `voice_tts_status`: the system speech service and its voices (lead decision Q4: system
    *  voices only). Data source: the OS speech service found on this machine (macOS `say`, Windows
    *  System.Speech, Linux speech-dispatcher) and its voice listing; `voice/settings.json`. */
@@ -120,6 +137,79 @@ export interface VoiceStatus {
   asksEachTime: boolean;
   maxUtteranceSecs: number;
 }
+
+/** L5-WP08: one image route as `media_options` reports it (Rust `media::Route`). */
+export interface MediaImageRoute {
+  id: "local" | "remote";
+  available: boolean;
+  reason: string | null;
+  destination: string;
+  cost: string;
+  model: string;
+}
+
+/** L5-WP08: the slice of `media_options` the image tool reads (Rust `media::MediaOptions`). */
+export interface MediaImageOptions {
+  image: MediaImageRoute[];
+  sizes: string[];
+  settings: { remoteProvider?: string | null };
+  targets: { grantId: string; root: string }[];
+  targetsError: string | null;
+}
+
+/** L5-WP08: the `media_generate_for_chat` arguments. */
+export interface ChatImageRequest {
+  prompt: string;
+  size?: string;
+  route: "local" | "remote";
+  grantId?: string;
+  consentId?: string;
+}
+
+/** L5-WP08: the frozen v1 chat-image record (Rust `lanes::l5::media_chat::ChatImageResult`).
+ *  The bytes are read with `media_read(galleryId)`. */
+export interface ChatImageResult {
+  galleryId: string;
+  mime: string;
+  width: number | null;
+  height: number | null;
+  route: "local" | "remote";
+  host: string;
+  costLine: string;
+  usage: Record<string, unknown> | null;
+}
+
+/** L5-WP06: the frozen v1 capability record (Rust `lanes::l5::model_caps::ModelCapabilities`). */
+export type CapName = "text" | "vision" | "audioIn" | "audioOut" | "imageGen" | "tools" | "reasoning";
+export type CapState = "yes" | "no" | "unknown";
+export interface CapNeed {
+  cap: CapName;
+  action: "download_companion" | "install_component" | "connect_key" | "accept_license";
+  bytes?: number | null;
+  label: string;
+}
+export interface CapEvidence {
+  source: string;
+  detail: string;
+  asOfMs: number;
+  url?: string | null;
+}
+export interface ModelCapabilities {
+  schema: number;
+  id: string;
+  origin: "local" | "catalog" | "cloud" | "registry" | "store";
+  caps: Record<CapName, CapState>;
+  usable: Record<CapName, boolean>;
+  needs: CapNeed[];
+  context: { trainedTokens: number | null; servedTokens: number | null };
+  license: RepoLicense;
+  evidence: Partial<Record<string, CapEvidence[]>>;
+}
+
+/** L5-WP06: the event name core emits when capability records may have changed (a model switch,
+ *  a companion); Rust `model_caps_ipc::CAPS_CHANGED_EVENT`. A type, since this file declares
+ *  types only (L0-WP05). */
+export type CapsChangedEvent = "model://capabilities-changed";
 
 /** L5-WP04: the download preflight (Rust `model_catalog::DownloadPreflight`). */
 export interface DownloadPreflight {
