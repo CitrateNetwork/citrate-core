@@ -23,6 +23,10 @@ mod seal_golden_tests;
 pub(crate) mod tls_provider;
 #[cfg(test)]
 mod tls_provider_tests;
+/// L9-WP18 part 2b: the updater's download and install through Rust, gated (L0-WP05u seam).
+pub(crate) mod update_commands;
+#[cfg(test)]
+mod update_commands_tests;
 /// L9-WP18 part 2a: the update gate's pure core (Rust owns the bytes; not wired yet).
 pub(crate) mod update_gate;
 #[cfg(test)]

@@ -151,15 +151,45 @@ export function progressFraction(s: Pick<UpdateState, "downloadedBytes" | "total
 // The live plugin handle for the pending update (set between check and install).
 // Kept module-local (not React state) since it is not serializable.
 type PluginUpdate = {
+  /** The plugin resource id; the Rust update commands take the same handle from it. */
+  rid: number;
   version: string;
   body?: string | null;
   /** The whole latest.json as the plugin read it (the plugin ignores fields it does not know). */
   rawJson?: Record<string, unknown>;
-  download: (
-    onEvent: (e: { event: "Started" | "Progress" | "Finished"; data?: { contentLength?: number; chunkLength?: number } }) => void,
-  ) => Promise<void>;
-  install: () => Promise<void>;
+  // L9-WP18 part 2b: the handle's own download()/install() are not used; see downloadVerified.
 };
+
+/** One download progress event (the plugin's shape; Rust `update_commands::DownloadEvent`). */
+export type DownloadEvent = { event: "Started" | "Progress" | "Finished"; data?: { contentLength?: number; chunkLength?: number } };
+
+/** What a gated download reports (Rust `update_commands::StagedView`). */
+export interface StagedView {
+  version: string;
+  /** "notPinned" before the release-key ceremony (minisign alone decides), "verified" after. */
+  pq: "notPinned" | "verified";
+}
+
+/**
+ * L9-WP18 part 2b: Rust owns the update bytes. The download runs in Rust (`update_download_verified`,
+ * the same plugin download, so minisign is still checked), then the post-quantum gate checks those
+ * exact bytes; `update_install_staged` installs only them. Before release keys are pinned the gate
+ * reads nothing and behaviour is the plugin's own. Neither call has a webview deadline: the plugin's
+ * download had none, and the install is bounded by `applyStagedUpdate`.
+ */
+export async function downloadVerified(update: Pick<PluginUpdate, "rid" | "version">, onEvent: (e: DownloadEvent) => void): Promise<StagedView> {
+  const { Channel } = await import("@tauri-apps/api/core");
+  const { invoke } = await import("../bridge/tauri/invoke");
+  const channel = new Channel<DownloadEvent>();
+  channel.onmessage = onEvent;
+  return invoke<StagedView>("update_download_verified", { rid: update.rid, version: update.version, onEvent: channel }, Number.POSITIVE_INFINITY);
+}
+
+/** Install the update `downloadVerified` staged for this handle (after the drain). */
+export async function installStaged(update: Pick<PluginUpdate, "rid">): Promise<void> {
+  const { invoke } = await import("../bridge/tauri/invoke");
+  return invoke<void>("update_install_staged", { rid: update.rid }, Number.POSITIVE_INFINITY);
+}
 
 /** CORE-D6: what `update_prepare` reports. Mirrors Rust `update_drain::DrainReport`. */
 export interface DrainReport {
@@ -423,7 +453,8 @@ export function useAppUpdate() {
     try {
       let downloaded = 0;
       // CORE-D6: download only; the install runs after the drain, on the restart click.
-      await update.download((e) => {
+      // L9-WP18 part 2b: downloaded and gated in Rust; the staged bytes are the ones installed.
+      await downloadVerified(update, (e) => {
         if (e.event === "Started") {
           patch({ totalBytes: e.data?.contentLength ?? null });
         } else if (e.event === "Progress") {
@@ -458,7 +489,7 @@ export function useAppUpdate() {
       drain: () => invoke<DrainReport>("update_prepare", {}, 180_000),
       cancel: (installFailed?: boolean) => invoke<void>("update_prepare_cancel", { installFailed: installFailed ?? null }),
       beginInstall: () => invoke<void>("update_install_begin", {}),
-      install: () => update.install(),
+      install: () => installStaged(update),
       relaunch,
     });
     if (!r.ok) {

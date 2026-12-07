@@ -18,10 +18,10 @@
 //! the artifact's, refuses the install. There is no "either one" path.
 //!
 //! Data source: the feed entry's `pq` object (latest.json) and the downloaded artifact bytes. No
-//! network here. Not wired yet. The updater flow calls [`check`] once the keys are pinned (later
-//! WP18 parts, through L0's seam).
+//! network here. The updater flow (`update_commands`, WP18 part 2b) reaches [`check`] through
+//! the gate once keys are pinned.
 
-// Not wired yet (later WP18 parts call `check` from the updater flow); tests use every item.
+// Wired through `update_gate` (part 2b); some items are read only by tests.
 #![cfg_attr(not(test), allow(dead_code))]
 
 use citrate_pqc::sig::{verify_dual, DualPolicy, DualSignature, PqSigAlg};
@@ -50,6 +50,14 @@ pub struct FeedPq {
 pub struct ReleaseKeys {
     pub ed25519: [u8; 32],
     pub ml_dsa_65: Vec<u8>,
+}
+
+/// The release keys pinned in this build. `None` until the owner's key ceremony (E3.2) and a
+/// both-halves feed entry that verifies live (SIGNING_AND_REROLL_RUNBOOK_0.6.0 section 7); then a
+/// reviewed change returns the Ed25519 and ML-DSA-65 public keys here and every update needs both
+/// halves.
+pub fn pinned_release_keys() -> Option<ReleaseKeys> {
+    None
 }
 
 /// What the check found.

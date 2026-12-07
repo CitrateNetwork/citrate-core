@@ -98,6 +98,20 @@ l0-wp10d fixtures/pqc/groups-history-v2/README.md
 l0-wp10d fixtures/pqc/groups-history-v2/g-c9a1f00d5eed0b0e6a7a11ce0f0fa11d5ea1ed0ff1ce0b1e55ed0dea1bead0c5.sealed
 l0-wp10d fixtures/pqc/groups-history-v2/keyring-record.hex
 l0-wp10d fixtures/pqc/groups-history-v2/x-wing-public-key.sha256
+
+# L0-WP05u updater bridge seam for lane L9 (L9-WP18 part 2b, owner PQ-parity rule): the updater's
+# download and install move from the plugin handle (updater.ts, L0) to L9's Rust commands
+# update_download_verified / update_install_staged, which gate the bytes with the post-quantum
+# check before they can be installed. L9's command list, ACL and module files ride along because
+# this branch is L0's. With no release key pinned the behaviour is the plugin's own.
+l0-wp05u src-tauri/src/commands/l9.rs
+l0-wp05u src-tauri/permissions/l9-commands.toml
+l0-wp05u src-tauri/src/lanes/l9/mod.rs
+l0-wp05u src-tauri/src/lanes/l9/update_commands.rs
+l0-wp05u src-tauri/src/lanes/l9/update_commands_tests.rs
+l0-wp05u src-tauri/src/lanes/l9/update_pq_sig.rs
+l0-wp05u src-tauri/src/lanes/l9/update_gate.rs
+l0-wp05u src-tauri/src/lanes/l9/update_gate_tests.rs
 # L0-WP10i rustls provider for lane L9 (L9-WP07 core half, was core #1274; owner PQ-in-transit rule): the
 # Cargo.toml, Cargo.lock and lib.rs edits are L0's own paths; L9's new tls_provider module and its
 # mod.rs line ride along because this branch is L0's. The L9 commits are unchanged.
