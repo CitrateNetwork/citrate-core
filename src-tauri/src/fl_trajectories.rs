@@ -164,10 +164,42 @@ fn is_verified_export_line(line: &str) -> bool {
 /// redaction (every [`crate::secret_shapes`] shape but an email address). Such a turn is left out
 /// of every training set, as the collector drops such web rows (`fl_collect.rs` rule 4): a
 /// trained update can carry what it was trained on.
+///
+/// A JSON line is checked as decoded, the text a trainer reads (#1438 review): serializing a
+/// turn escapes quotes and newlines (`\"`, `\n`), which can break a shape in the raw line while
+/// the decoded turn still holds it, and JSON syntax after a redaction marker must not read as
+/// part of the value. Each string is checked on its own, and each object member also as
+/// `key: value`, so a secret named by its key (`"password": "..."`) is still found.
 pub(crate) fn holds_secret_shape(line: &str) -> bool {
-    crate::secret_shapes::spans(line)
+    match serde_json::from_str::<serde_json::Value>(line) {
+        Ok(v) => value_holds_secret_shape(&v),
+        Err(_) => text_holds_secret_shape(line),
+    }
+}
+
+fn text_holds_secret_shape(text: &str) -> bool {
+    crate::secret_shapes::spans(text)
         .iter()
         .any(|(_, _, shape)| *shape != "email")
+}
+
+fn value_holds_secret_shape(v: &serde_json::Value) -> bool {
+    use serde_json::Value;
+    match v {
+        Value::String(s) => text_holds_secret_shape(s),
+        Value::Array(items) => items.iter().any(value_holds_secret_shape),
+        Value::Object(members) => members.iter().any(|(k, v)| {
+            let pair = match v {
+                Value::String(s) => Some(format!("{k}: {s}")),
+                Value::Number(n) => Some(format!("{k}: {n}")),
+                _ => None,
+            };
+            text_holds_secret_shape(k)
+                || pair.is_some_and(|p| text_holds_secret_shape(&p))
+                || value_holds_secret_shape(v)
+        }),
+        Value::Null | Value::Bool(_) | Value::Number(_) => false,
+    }
 }
 
 /// What [`build_round_dataset`] assembled.
@@ -192,6 +224,9 @@ pub(crate) struct Verified {
     pub lines: Vec<String>,
     pub files_read: u32,
     pub skipped_lines: u32,
+    /// Verified turns left out because they still held a key, token or seed phrase (counted
+    /// apart from `skipped_lines`, which are lines that were not verified turns).
+    pub secret_lines: u32,
     pub over_cap: u32,
 }
 
@@ -209,7 +244,7 @@ pub(crate) fn collect_verified(hermes_dir: &Path, max: u32) -> Result<Verified, 
         ));
     }
     let mut lines: Vec<String> = Vec::new();
-    let (mut files_read, mut skipped, mut over_cap) = (0u32, 0u32, 0u32);
+    let (mut files_read, mut skipped, mut secret, mut over_cap) = (0u32, 0u32, 0u32, 0u32);
     for (_, path) in export_files(&hermes_dir.join(TRAJECTORIES_DIR)) {
         let len = std::fs::metadata(&path)
             .map(|m| m.len())
@@ -224,8 +259,10 @@ pub(crate) fn collect_verified(hermes_dir: &Path, max: u32) -> Result<Verified, 
         };
         files_read = files_read.saturating_add(1);
         for line in text.lines().filter(|l| !l.trim().is_empty()) {
-            if !is_verified_export_line(line) || holds_secret_shape(line) {
+            if !is_verified_export_line(line) {
                 skipped = skipped.saturating_add(1);
+            } else if holds_secret_shape(line) {
+                secret = secret.saturating_add(1);
             } else if lines.len() < max as usize {
                 lines.push(line.to_string());
             } else {
@@ -243,6 +280,7 @@ pub(crate) fn collect_verified(hermes_dir: &Path, max: u32) -> Result<Verified, 
         lines,
         files_read,
         skipped_lines: skipped,
+        secret_lines: secret,
         over_cap,
     })
 }
@@ -265,7 +303,8 @@ pub fn build_round_dataset(
     let Verified {
         lines,
         files_read,
-        skipped_lines: skipped,
+        skipped_lines,
+        secret_lines,
         over_cap,
     } = collect_verified(hermes_dir, max)?;
     let body = round_dataset_body(&lines);
@@ -278,7 +317,7 @@ pub fn build_round_dataset(
         sha256: hex::encode(Sha256::digest(body.as_bytes())),
         examples: u32::try_from(lines.len()).unwrap_or(u32::MAX),
         files_read,
-        skipped_lines: skipped,
+        skipped_lines: skipped_lines.saturating_add(secret_lines),
         over_cap,
     })
 }

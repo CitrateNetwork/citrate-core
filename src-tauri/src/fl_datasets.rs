@@ -2638,7 +2638,7 @@ pub fn export_conversations_for_round(
     Ok(ConversationExport {
         examples: u32::try_from(got.lines.len()).unwrap_or(u32::MAX),
         sha256: sha256_hex(&body),
-        skipped_lines: got.skipped_lines,
+        skipped_lines: got.skipped_lines.saturating_add(got.secret_lines),
         over_cap: got.over_cap,
     })
 }
@@ -3369,6 +3369,11 @@ pub fn ingest_conversations(hermes_dir: &Path, max: u32, now_ms: u64) -> Result<
             "{} lines were not verified conversation turns",
             got.skipped_lines
         ));
+    }
+    if got.secret_lines > 0 {
+        // No count: how many turns held a secret is itself derived from the secrets.
+        skipped
+            .push("verified turns that held a key, token or seed phrase were left out".to_string());
     }
     if got.over_cap > 0 {
         skipped.push(format!(
