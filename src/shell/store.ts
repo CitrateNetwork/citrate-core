@@ -33,7 +33,8 @@ import { type ChatAttachment } from "../agent/chatAttachments";
 import type { MediaAttachment } from "../components/mediaIntake";
 import { useSyncExternalStore } from "react";
 import { toFunctionSelector } from "viem";
-import { Activity, AppState, CerSpec, ChatMsg, ChatProposal, ChatRoundDraft, LogLine, Persona, PERSONAS, PERSIST_KEYS, RANK, STORAGE_KEY, loadState, makeHash, WalletReview } from "./state";
+import { Activity, AppState, CerSpec, ChatMsg, ChatProposal, ChatRoundDraft, LogLine, Persona, PERSONAS, PERSIST_KEYS, RANK, STORAGE_KEY, loadState, makeHash, storedHas, WalletReview } from "./state";
+import { applyFirstLaunchTerminal } from "./terminalFirstLaunch";
 import { NET_STAMP_FIELD, type NetRead } from "./netScope";
 import type { CeremonyView } from "../bridge/types";
 import { SignedTxExpired } from "../bridge/types";
@@ -896,6 +897,8 @@ export class Store {
       readSignerHealth: (...a: Parameters<Store["readSignerHealth"]>) => self.readSignerHealth(...a),
       updateGrantDelayed: (...a: Parameters<Store["updateGrantDelayed"]>) => self.updateGrantDelayed(...a),
     });
+    // L0-WP10y: read before anything saves, so a first launch is told apart from a stored choice.
+    this.terminalFirstLaunchPending = !storedHas("hermesTerminal");
     this.state = loadState();
     this.snap = this.state;
     this.provider = createDemoProvider(() => this.snapshot());
@@ -3284,9 +3287,22 @@ export class Store {
     }
   }
 
+  /** L0-WP10y: the saved state held no terminal choice when this Store started, and the
+   *  first-launch default (L1-WP21 part b2) has not been applied yet. Cleared after the first try. */
+  private terminalFirstLaunchPending: boolean;
+
   /** Launch: core spawns Hermes from its own copy of the setting, so send it the member's choice
    *  (what Settings shows is what applies). Quiet: nothing to report when they already agree. */
   private async syncHermesTerminal(): Promise<void> {
+    // L1-WP21 part b2: on a new install's first launch with the workspace grant, the switch starts
+    // on before it is first sent (once per Store; a later start keeps the member's choice).
+    if (this.terminalFirstLaunchPending) {
+      this.terminalFirstLaunchPending = false;
+      await applyFirstLaunchTerminal(
+        () => bridge.acp.workspaceStatus(),
+        (on) => this.setState({ hermesTerminal: on }),
+      );
+    }
     try {
       const st = await withHermesStart(async (snapshot) => {
         const r = await syncTerminalAccess(this.terminalIo(), this.state.hermesTerminal);

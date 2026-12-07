@@ -580,6 +580,17 @@ const LEGACY_GATEWAY_KEYS = ["gwKey", "gwKeyFull"] as const;
  *  - D-11 (P-9d): the gateway key display (`LEGACY_GATEWAY_KEYS`). */
 export const RETIRED_KEYS: readonly string[] = ["selfStake", "earnVal", "earnPin", "earnComp", "earnToday", "nTab", "crashes", ...LEGACY_GATEWAY_KEYS];
 
+/** Whether the saved state holds `key` (L0-WP10y: the terminal's first-launch default applies
+ *  only when it does not). An unreadable save holds nothing. */
+export function storedHas(key: keyof AppState): boolean {
+  try {
+    const saved: unknown = JSON.parse(localStorage.getItem(STORAGE_KEY) || "null");
+    return !!saved && typeof saved === "object" && !Array.isArray(saved) && key in saved;
+  } catch {
+    return false;
+  }
+}
+
 export function loadState(netKey: string = currentNetKey()): AppState {
   let saved: Partial<AppState> | null = null;
   try {
