@@ -105,10 +105,11 @@
         "aarch64-unknown-linux-gnu": {
           "runtime_deps_asset": "node-agent-aarch64-unknown-linux-gnu-f0a38ef5d164",
           "evidence": "GitHub-hosted ubuntu-24.04-arm (as release.yml dry run; the DGX is sold): .github/workflows/sidecar-pins.yml https://github.com/CitrateNetwork/citrate-core/actions/runs/47785750802 (workflow_dispatch on main, component node-agent, rev f0a38ef5, 2026-12-07, L0-WP18e) job node-agent (aarch64-unknown-linux-gnu), runner image ubuntu24-arm64/20261129.199.1, ldd (Ubuntu GLIBC 2.39 0ubuntu8.12) 2.39, rustc 1.96.0, scripts/build-component.sh --target aarch64-unknown-linux-gnu --print-digest at CitrateNetwork/citrate-node-agent f0a38ef5d164 (--locked), built twice from a clean target dir with the same sha256 (0b719624); its PROVENANCE record is pinned in src-tauri/runtime-deps.sha256 next to it. Upload of these bytes and the record to runtime-deps under this name: owner-approved step, download-back sha256 must match the pin"
+        },
+        "x86_64-pc-windows-msvc": {
+          "runtime_deps_asset": "node-agent-x86_64-pc-windows-msvc-f0a38ef5d164",
+          "evidence": "GitHub-hosted windows-2022 runner (image win22/20261129.381.1), release-windows.yml run https://github.com/CitrateNetwork/citrate-core/actions/runs/47798777357 (workflow_dispatch on this branch, dry_run_stage=build, smoke=false) job \"sidecar node-agent\", 2026-12-07: scripts/build-component.sh --target x86_64-pc-windows-msvc --print-digest at CitrateNetwork/citrate-node-agent f0a38ef5d164, rustc 1.96.0, --locked, static C runtime (build.env); imports only Windows system DLLs and API sets (kernel32, ws2_32, ntdll, advapi32, bcrypt, bcryptprimitives, api-ms-win-core-synch; no Visual C++ runtime); record node-agent-x86_64-pc-windows-msvc-f0a38ef5d164.PROVENANCE.txt (the run's node-agent.provenance, byte-identical). Windows bytes do not reproduce run to run (as for the node), so the pin is this run's bytes. The installer smoke test was off in this run; a smoke run with these bytes is owed before release. Upload of these bytes and the record to runtime-deps under this name: owner-approved step, download-back sha256 must match the pin. Replaces the Windows pin 0850d618 (1d8cb8e4)"
         }
-      },
-      "pending": {
-        "x86_64-pc-windows-msvc": "release-windows.yml workflow_dispatch on this branch (dry_run_stage=build, smoke=false) builds node-agent at f0a38ef5; then pin that run's bytes + provenance here and in runtime-deps.sha256 (owner uploads), and a smoke run with them"
       }
     },
     {
