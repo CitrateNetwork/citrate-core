@@ -175,7 +175,9 @@ describe("CORE-D6: the downloaded update is installed only after the sidecars ar
     expect(src).toMatch(/cancel: \(installFailed\?: boolean\) => invoke<void>\("update_prepare_cancel", \{ installFailed: installFailed \?\? null \}\)/);
   });
 
-  it("the hook downloads through the Rust PQ gate and installs only the staged bytes from restart (source check, L9-WP18 2b)", async () => {
+  // Kept name (lq ratchet): since L9-WP18 2b "the plugin's download()" runs inside Rust
+  // (update_download_verified), and the install is only the staged bytes, only from restart.
+  it("the hook downloads with the plugin's download() and installs only from restart (source check)", async () => {
     const fs = await import("node:fs");
     const path = await import("node:path");
     const src = fs.readFileSync(path.resolve(__dirname, "updater.ts"), "utf8");

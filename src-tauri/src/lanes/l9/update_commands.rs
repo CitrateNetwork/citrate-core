@@ -114,6 +114,8 @@ pub(crate) fn same_version(offered: &str, handle: &str) -> Result<(), String> {
 /// Download the update the webview holds (`rid`, from the plugin's `check()`), gate it, and keep
 /// it as the staged update. Any earlier staged update is dropped first, so a failed download
 /// never leaves an older one installable.
+/// Data source: the plugin's `Update` handle (`rid`) from `check()`, its `raw_json` feed and the
+/// artifact bytes it downloads from the feed's URL.
 #[tauri::command]
 pub async fn update_download_verified(
     webview: Webview,
@@ -156,6 +158,7 @@ pub async fn update_download_verified(
 
 /// Install the staged update, only for the handle that was downloaded. Called by the restart
 /// step after the services are drained (`update_prepare`, CORE-D6).
+/// Data source: the staged, gated bytes kept by [`update_download_verified`].
 #[tauri::command]
 pub async fn update_install_staged(rid: ResourceId) -> Result<(), String> {
     let staged = STAGED
