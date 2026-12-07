@@ -13,8 +13,8 @@
 //! from the updater's release keys ([`keys_are_separate`]), as the minisign keys must today.
 //!
 //! Policy is the updater's: no catalog keys pinned yet, so the minisign signature alone decides
-//! (`NotPinned`); once pinned, both halves are required. Not wired yet: the catalog verifiers in
-//! `citrate_components` call [`check`] through L0's seam in a later WP18 part.
+//! (`NotPinned`); once pinned, both halves are required. The Store catalog checks it on every
+//! fetch and cached read (`store_catalog.rs`); the Component catalog is a later WP18 part.
 
 // Not wired yet (a later WP18 part calls `check` from the catalog verifiers); tests use every item.
 #![cfg_attr(not(test), allow(dead_code))]
@@ -48,6 +48,41 @@ pub fn signed_message(catalog: &str, sha512: &[u8; 64]) -> Vec<u8> {
     m.extend_from_slice(catalog.as_bytes());
     m.extend_from_slice(sha512);
     m
+}
+
+/// The catalog keys pinned in this build (`pq_release_keys.json`, role `"catalog"`), or `None`
+/// before the ceremony.
+pub fn pinned_catalog_keys() -> Option<ReleaseKeys> {
+    super::update_pq_sig::keys_from_json(include_str!("pq_release_keys.json"), "catalog")
+        .ok()
+        .flatten()
+}
+
+/// Check a fetched catalog against its detached PQ object (`<catalog>.pq.json`, the JSON
+/// `release-sign catalog` prints). Before catalog keys are pinned nothing is read; once pinned a
+/// missing or unparseable object is refused (no minisign-only path).
+pub fn check_detached(
+    pinned: Option<&ReleaseKeys>,
+    catalog: &str,
+    catalog_bytes: &[u8],
+    pq_json: Option<&[u8]>,
+) -> Result<PqCheck, String> {
+    if pinned.is_none() {
+        return Ok(PqCheck::NotPinned);
+    }
+    let entry = match pq_json {
+        None => None,
+        Some(b) => Some(
+            serde_json::from_slice::<FeedPq>(b)
+                .map_err(|_| "the catalog's pq object is malformed".to_string())?,
+        ),
+    };
+    check(
+        pinned,
+        catalog,
+        entry.as_ref(),
+        &catalog_sha512(catalog_bytes),
+    )
 }
 
 /// Catalog keys must not be the updater's: a signature that installs the app must never pass

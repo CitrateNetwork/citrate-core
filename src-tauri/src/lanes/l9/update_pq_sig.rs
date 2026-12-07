@@ -52,12 +52,53 @@ pub struct ReleaseKeys {
     pub ml_dsa_65: Vec<u8>,
 }
 
-/// The release keys pinned in this build. `None` until the owner's key ceremony (E3.2) and a
-/// both-halves feed entry that verifies live (SIGNING_AND_REROLL_RUNBOOK_0.6.0 section 7); then a
-/// reviewed change returns the Ed25519 and ML-DSA-65 public keys here and every update needs both
-/// halves.
+/// The pinned public keys, compiled in from `pq_release_keys.json` (owner decision 2026-12-07:
+/// 0.6.0 enforces both halves; `scripts/ci/pq-release-keys.mjs` refuses to cut a signed 0.6.0+
+/// release while they are empty). Pinning is one reviewed PR that fills that file after the key
+/// ceremony (SIGNING_AND_REROLL_RUNBOOK_0.6.0 section 7).
+const PINNED_KEYS_JSON: &str = include_str!("pq_release_keys.json");
+
+/// The keys of one role (`"updater"` or `"catalog"`) in `json`: `None` while both are empty;
+/// an error for a half-pinned, non-hex or wrong-length role (the build's tests refuse those).
+pub(crate) fn keys_from_json(json: &str, role: &str) -> Result<Option<ReleaseKeys>, String> {
+    let v: serde_json::Value =
+        serde_json::from_str(json).map_err(|e| format!("pq_release_keys.json: {e}"))?;
+    if v.get("format").and_then(|f| f.as_str()) != Some("citrate-core pq release keys v1") {
+        return Err("pq_release_keys.json: unknown format".into());
+    }
+    let r = v.get(role).ok_or_else(|| format!("no {role} keys"))?;
+    let field = |k: &str| {
+        r.get(k)
+            .and_then(|x| x.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string()
+    };
+    let (ed, pq) = (field("ed25519"), field("ml_dsa_65"));
+    match (ed.is_empty(), pq.is_empty()) {
+        (true, true) => return Ok(None),
+        (false, false) => {}
+        _ => return Err(format!("{role}: both halves must be pinned together")),
+    }
+    let ed: [u8; 32] = hex::decode(&ed)
+        .map_err(|_| format!("{role}.ed25519 is not hex"))?
+        .try_into()
+        .map_err(|_| format!("{role}.ed25519 must be 32 bytes"))?;
+    let pq = hex::decode(&pq).map_err(|_| format!("{role}.ml_dsa_65 is not hex"))?;
+    if pq.len() != PqSigAlg::MlDsa65.public_key_len() {
+        return Err(format!("{role}.ml_dsa_65 must be 1952 bytes"));
+    }
+    Ok(Some(ReleaseKeys {
+        ed25519: ed,
+        ml_dsa_65: pq,
+    }))
+}
+
+/// The updater release keys pinned in this build (`None` before the ceremony). Once pinned, every
+/// update needs both halves (`update_gate`). A malformed file is treated as unpinned here and is
+/// refused by the build's tests and the release gate, never shipped.
 pub fn pinned_release_keys() -> Option<ReleaseKeys> {
-    None
+    keys_from_json(PINNED_KEYS_JSON, "updater").ok().flatten()
 }
 
 /// What the check found.

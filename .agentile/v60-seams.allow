@@ -112,6 +112,13 @@ l0-wp05u src-tauri/src/lanes/l9/update_commands_tests.rs
 l0-wp05u src-tauri/src/lanes/l9/update_pq_sig.rs
 l0-wp05u src-tauri/src/lanes/l9/update_gate.rs
 l0-wp05u src-tauri/src/lanes/l9/update_gate_tests.rs
+# Owner decision 2026-12-07 (0.6.0 enforces dual signatures): the pinned public keys file, L9's
+# catalog check, and the Store catalog (L6) requiring the PQ half once catalog keys are pinned.
+l0-wp05u src-tauri/src/lanes/l9/pq_release_keys.json
+l0-wp05u src-tauri/src/lanes/l9/catalog_pq_sig.rs
+l0-wp05u src-tauri/src/lanes/l9/update_commands_tests.rs
+l0-wp05u src-tauri/src/store_catalog.rs
+l0-wp05u src-tauri/src/store_catalog_tests.rs
 # L0-WP10i rustls provider for lane L9 (L9-WP07 core half, was core #1274; owner PQ-in-transit rule): the
 # Cargo.toml, Cargo.lock and lib.rs edits are L0's own paths; L9's new tls_provider module and its
 # mod.rs line ride along because this branch is L0's. The L9 commits are unchanged.

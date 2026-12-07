@@ -150,6 +150,13 @@ jobs:
             echo "release $TAG = app version $V"
           fi
 
+      # Owner decision 2026-12-07 (genesis gate): a signed 0.6.0+ release enforces Ed25519 +
+      # ML-DSA-65 on the updater feed and the catalogs, so it is refused while the post-quantum
+      # release keys are unpinned (src-tauri/src/lanes/l9/pq_release_keys.json). Not in a dry run.
+      - name: Post-quantum release keys are pinned (0.6.0 and later)
+        if: env.DRY_RUN != 'true'
+        run: node scripts/ci/pq-release-keys.mjs "$(node -p 'require("./src-tauri/tauri.conf.json").version')"
+
       # macos-15 images carry several Xcodes (16.0 to 16.4 and 26.x on macos-15-arm64 20261104) and
       # move the default between image versions. The SDK the app links against and the codesign,
       # notarytool and stapler the bundler calls all come from the selected Xcode, so pin it: an
@@ -644,6 +651,13 @@ jobs:
             [ "$TAG" = "v$V" ] || { echo "::error::tag $TAG does not name the app version $V (src-tauri/tauri.conf.json)"; exit 1; }
             echo "release $TAG = app version $V"
           fi
+
+      # Owner decision 2026-12-07 (genesis gate): a signed 0.6.0+ release enforces Ed25519 +
+      # ML-DSA-65 on the updater feed and the catalogs, so it is refused while the post-quantum
+      # release keys are unpinned (src-tauri/src/lanes/l9/pq_release_keys.json). Not in a dry run.
+      - name: Post-quantum release keys are pinned (0.6.0 and later)
+        if: env.DRY_RUN != 'true'
+        run: node scripts/ci/pq-release-keys.mjs "$(node -p 'require("./src-tauri/tauri.conf.json").version')"
 
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
         with:
