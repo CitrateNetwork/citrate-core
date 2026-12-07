@@ -10,7 +10,7 @@
 //! | search, list installed, server health, connections list | read | read | read | read | refused |
 //! | request install | refused | card | card | card | refused |
 //! | request connect | refused | card (the member signs in in the browser) | card | card | refused |
-//! | enable server, read-only tools | refused | card | within envelope | allowed if reviewed and not `registry_unreviewed` | refused |
+//! | enable server, read-only tools | refused | card | within envelope, and reviewed and not `registry_unreviewed` | allowed if reviewed and not `registry_unreviewed` | refused |
 //! | enable server, write tools | refused | card | card | card | refused |
 //! | disable server, revoke connection | refused | allowed | allowed | allowed | allowed |
 //!
@@ -18,6 +18,10 @@
 //! an install adds reach outside the sandbox, and a sign-in needs the member's browser consent.
 //! A reduce (disable, revoke) only takes reach away, so it runs at HIC-1 to HIC-3 and even in a
 //! quarantined session; HIC-0 observes only (owner D-5) and proposes nothing.
+//!
+//! HIC-2's read-only enable applies the same review floor as HIC-3 on top of the envelope (LEAD
+//! DECISION 2026-11-30T09:14Z, owner-delegated): an envelope says what the session may reach, not
+//! that a server is what its review saw.
 //!
 //! Which row an enable falls in, whether the envelope covers it, whether the server's review
 //! still matches, and its trust badge are [`Facts`] Core reads (the saved server, the review gate
@@ -109,8 +113,9 @@ pub(crate) enum Cell {
     Read,
     /// A card for the member; nothing happens until they decide.
     Card,
-    /// Runs when the session's envelope covers it, else a card.
-    Envelope,
+    /// Runs when the session's envelope covers it AND the server passes the [`Cell::Reviewed`]
+    /// floor, else a card.
+    EnvelopeReviewed,
     /// Runs when the server's review matches it as it stands and it is not `registry_unreviewed`,
     /// else a card.
     Reviewed,
@@ -130,7 +135,7 @@ pub(crate) const POLICY: [(Row, [Cell; 5]); 6] = {
         (Row::RequestConnect, [Refuse, Card, Card, Card, Refuse]),
         (
             Row::EnableReadOnly,
-            [Refuse, Card, Envelope, Reviewed, Refuse],
+            [Refuse, Card, EnvelopeReviewed, Reviewed, Refuse],
         ),
         (Row::EnableWrite, [Refuse, Card, Card, Card, Refuse]),
         (Row::Reduce, [Refuse, Allow, Allow, Allow, Allow]),
@@ -212,6 +217,19 @@ fn card_reason(row: Row) -> &'static str {
     }
 }
 
+/// The review floor an agent-run enable must pass (HIC-2 inside the envelope, HIC-3): the review
+/// gate holds a probe of the server exactly as saved, and it is not a `registry_unreviewed` row.
+/// A server Core could not read never passes.
+fn review_floor(facts: &Facts) -> Result<(), &'static str> {
+    match facts.enable {
+        Some(e) if e.trust == Some(TrustBadge::RegistryUnreviewed) => {
+            Err("Nobody at Citrate has reviewed this registry server, so the member decides.")
+        }
+        Some(e) if e.review_matches => Ok(()),
+        _ => Err("This server has not been checked as it stands, so the member reviews it first."),
+    }
+}
+
 /// The policy for one call at the session's level in force (L2 `level_in_force`).
 pub(crate) fn decide(tool: MarketplaceTool, level: HicLevel, facts: &Facts) -> ToolDecision {
     let row = row_for(tool, facts);
@@ -225,24 +243,20 @@ pub(crate) fn decide(tool: MarketplaceTool, level: HicLevel, facts: &Facts) -> T
         Cell::Card => ToolDecision::Card {
             reason: card_reason(row),
         },
-        Cell::Envelope if facts.envelope_covers => ToolDecision::Run {
-            basis: RunBasis::Envelope,
-        },
-        Cell::Envelope => ToolDecision::Card {
+        Cell::EnvelopeReviewed if !facts.envelope_covers => ToolDecision::Card {
             reason: "This is outside the session's envelope, so the member decides.",
         },
-        Cell::Reviewed => match facts.enable {
-            Some(e) if e.trust == Some(TrustBadge::RegistryUnreviewed) => ToolDecision::Card {
-                reason:
-                    "Nobody at Citrate has reviewed this registry server, so the member decides.",
+        Cell::EnvelopeReviewed => match review_floor(facts) {
+            Ok(()) => ToolDecision::Run {
+                basis: RunBasis::Envelope,
             },
-            Some(e) if e.review_matches => ToolDecision::Run {
+            Err(reason) => ToolDecision::Card { reason },
+        },
+        Cell::Reviewed => match review_floor(facts) {
+            Ok(()) => ToolDecision::Run {
                 basis: RunBasis::Reviewed,
             },
-            _ => ToolDecision::Card {
-                reason:
-                    "This server has not been checked as it stands, so the member reviews it first.",
-            },
+            Err(reason) => ToolDecision::Card { reason },
         },
         Cell::Refuse if level == HicLevel::Quarantined => ToolDecision::Refused {
             reason: "This session is quarantined; only turning things off is allowed.",

@@ -10,6 +10,7 @@ import type { Store } from "../../shell/store";
 import type { ActivationStatusView } from "../../bridge/domains";
 import { NodeStatusView } from "../Node";
 import { NodeRewards } from "./NodeRewards";
+import { storageSlice } from "../../shell/slices/storage";
 import { NodeAdvancedView, type AdvancedReads } from "./NodeAdvanced";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -274,6 +275,21 @@ describe("Node › Rewards", () => {
     const h = await mount(<NodeRewards store={rStore()} s={rewards("0", "0")} mode="tauri" />);
     expect(h.querySelector('[data-testid="pin-rewards"]')?.textContent).toContain("Pin bonds not live yet");
     expect(h.querySelector('[data-testid="round-rewards"]')?.textContent).toContain("Group rounds not live yet");
+  });
+
+  it("pin rewards follow the network's pin-bond contract: absent, deployed, or not read yet (L0-WP10t)", async () => {
+    const base = { contract: "0xf5c1", bondWei: null, rewardWei: null, rounds: null, bondsLive: false, source: "s", errors: [] };
+    const pin = async () => (await mount(<NodeRewards store={rStore()} s={rewards("0", "0")} mode="tauri" />)).querySelector('[data-testid="pin-rewards"]')?.textContent ?? "";
+    storageSlice.set({ pinParams: { ...base, available: false, contract: "" } });
+    const absent = await pin();
+    expect(absent).toContain("Not available on this network");
+    expect(absent).not.toContain("deployed");
+    storageSlice.set({ pinParams: { ...base, available: true } });
+    expect(await pin()).toContain("deployed but not funded");
+    storageSlice.set({ pinParams: null });
+    const unknown = await pin();
+    expect(unknown).toContain("Pin bonds not live yet");
+    expect(unknown).not.toContain("deployed");
   });
 
   it("Not a validator is a word, not 0", async () => {

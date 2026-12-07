@@ -18,7 +18,10 @@ import {
   requirementByteErrors,
   requirementRevErrors,
   revContains,
+  nodeConsensusPaths,
+  nodeTargetRevErrors,
   revFor,
+  stagedDigestErrors,
   stagedRequirementErrors,
 } from "./component-pins.mjs";
 
@@ -35,6 +38,7 @@ const FILES = [
   "components/Cargo.toml",
   "src-tauri/src/model.rs",
   ".github/workflows/release.yml",
+  ".github/workflows/release-windows.yml",
   "docs/RELEASE.md",
 ];
 
@@ -56,6 +60,10 @@ function fixture() {
   FILES.forEach(copy);
   for (const n of fs.readdirSync(path.join(repo, "src-tauri")).filter((x) => /^tauri.*\.conf\.json$/.test(x))) copy(`src-tauri/${n}`);
   for (const n of fs.readdirSync(path.join(repo, "scripts")).filter((x) => /^build-.*\.sh$/.test(x))) copy(`scripts/${n}`);
+  // The committed source-fingerprint records (a per-target node rev needs its own).
+  for (const d of fs.readdirSync(path.join(repo, "release/evidence/chain"))) {
+    if (fs.existsSync(path.join(repo, "release/evidence/chain", d, "source-fingerprint.json"))) copy(`release/evidence/chain/${d}/source-fingerprint.json`);
+  }
   return root;
 }
 const read = (root, rel) => fs.readFileSync(path.join(root, rel), "utf8");
@@ -636,6 +644,10 @@ describe("per-target source revs (source.target_revs)", () => {
     n.source.target_revs = { [WIN]: { rev: REV, why: "cfg-only Windows build fix", base: n.source.rev, ...entry } };
     if (pinned) n.artifacts[WIN] = { sha256: "b".repeat(64), evidence: "test" };
     setManifest(r, m);
+    // LQ-WP06: a per-target rev carries its committed source fingerprint against the base.
+    const rec = JSON.parse(read(r, "release/evidence/chain/98c513ec47d8/source-fingerprint.json"));
+    fs.mkdirSync(path.join(r, "release/evidence/chain", REV.slice(0, 12)), { recursive: true });
+    write(r, `release/evidence/chain/${REV.slice(0, 12)}/source-fingerprint.json`, JSON.stringify({ ...rec, rev: REV }));
     return n;
   };
 
@@ -701,5 +713,236 @@ describe("the committed Windows pins", () => {
     expect(tr.consensusFingerprint).not.toBe(tr.baseEquivalentFingerprint);
     expect(n.artifacts["x86_64-pc-windows-msvc"].runtime_deps_asset).toBe(`citrate-x86_64-pc-windows-msvc-${tr.rev.slice(0, 12)}`);
     expect(check(repo)).toEqual([]);
+  });
+});
+
+// L0-WP21m (coordinator HIGH, 2026-11-30): fresh source builds of the sidecars differ from their
+// pins (LQ, REPRO_BUILDS_0.6.0), so a release candidate stages the PINNED runtime-deps bytes on
+// every platform and proves each staged file's sha256 equals its pin, failing closed.
+describe("the release candidate stages the pinned bytes (dry_run_stage pinned)", () => {
+  const MAC = "aarch64-apple-darwin";
+  const WIN = "x86_64-pc-windows-msvc";
+  const sha = (b) => execFileSync("shasum", ["-a", "256"], { input: b }).toString().split(" ")[0];
+  function staged(target, { only } = {}) {
+    // A staging dir whose files hash to the pins: a fake manifest + pins with one byte string each.
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "staged-"));
+    tmpDirs.push(dir);
+    const ext = target.includes("-windows-") ? ".exe" : "";
+    const m = { components: [] };
+    const pins = new Map();
+    for (const id of only ?? ["node-agent", "cluster-daemon"]) {
+      const bytes = Buffer.from(`bytes of ${id} for ${target}`);
+      fs.writeFileSync(path.join(dir, `${id}-${target}${ext}`), bytes);
+      const asset = `${id}-${target}-aaaaaaaaaaaa`;
+      pins.set(asset, [sha(bytes)]);
+      m.components.push({ id, external_bin: `binaries/${id}`, artifacts: { [target]: { runtime_deps_asset: asset } } });
+    }
+    return { dir, m, pins, ext };
+  }
+
+  it("passes when every staged sidecar hashes to its pin", () => {
+    const { dir, m, pins } = staged(MAC);
+    expect(stagedDigestErrors(m, pins, dir, MAC).errors).toEqual([]);
+  });
+
+  it("fails closed on a staged sidecar whose sha256 is not its pin (a fresh build)", () => {
+    const { dir, m, pins } = staged(MAC);
+    fs.writeFileSync(path.join(dir, `cluster-daemon-${MAC}`), "rebuilt on the runner");
+    expect(stagedDigestErrors(m, pins, dir, MAC).errors.join("\n")).toMatch(/'cluster-daemon' aarch64-apple-darwin: staged .* is not the pinned bytes/);
+  });
+
+  it("fails closed on a pinned sidecar that was not staged", () => {
+    const { dir, m, pins } = staged(WIN);
+    fs.rmSync(path.join(dir, `node-agent-${WIN}.exe`));
+    expect(stagedDigestErrors(m, pins, dir, WIN).errors.join("\n")).toMatch(/'node-agent' x86_64-pc-windows-msvc: .* was not staged/);
+  });
+
+  it("refuses an unpinned (pending) sidecar unless the run allows unpinned builds, and then lists it", () => {
+    const { dir, m, pins } = staged(WIN);
+    m.components.push({ id: "hermes-sidecar", external_bin: "binaries/hermes", artifacts: {}, pending: { [WIN]: "OWED" } });
+    fs.writeFileSync(path.join(dir, `hermes-${WIN}.exe`), "built from source");
+    expect(stagedDigestErrors(m, pins, dir, WIN).errors.join("\n")).toMatch(/'hermes-sidecar' x86_64-pc-windows-msvc: no pinned bytes/);
+    const r = stagedDigestErrors(m, pins, dir, WIN, { allowUnpinned: true });
+    expect(r.errors).toEqual([]);
+    expect(r.unpinned).toEqual(["hermes-sidecar"]);
+  });
+
+  it("refuses release.yml whose job does not verify the staged digests", () => {
+    const r = fixture();
+    edit(r, ".github/workflows/release.yml", `component-pins.mjs verify-staged-digests src-tauri/binaries ${MAC}`, "true");
+    expect(errorsOf(r)).toMatch(/release.yml does not run `component-pins.mjs verify-staged-digests src-tauri\/binaries aarch64-apple-darwin`/);
+  });
+
+  it("refuses a release.yml whose dry_run_stage default is not pinned", () => {
+    const r = fixture();
+    const wf = read(r, ".github/workflows/release.yml");
+    const i = wf.indexOf("      dry_run_stage:");
+    const j = wf.indexOf("default: pinned", i);
+    expect(i).toBeGreaterThan(-1);
+    expect(j).toBeGreaterThan(i);
+    write(r, ".github/workflows/release.yml", wf.slice(0, j) + "default: build" + wf.slice(j + "default: pinned".length));
+    expect(errorsOf(r)).toMatch(/release.yml: dry_run_stage must default to pinned/);
+  });
+
+  it("refuses a release.yml job that ignores dry_run_stage (no STAGE_PINNED in its env)", () => {
+    const r = fixture();
+    const wf = read(r, ".github/workflows/release.yml");
+    const line = wf.split("\n").find((l) => l.includes("STAGE_PINNED: ${{"));
+    expect(line).toBeDefined();
+    write(r, ".github/workflows/release.yml", wf.replace(line + "\n", ""));
+    expect(errorsOf(r)).toMatch(/release.yml: every job that sets DRY_RUN must set STAGE_PINNED/);
+  });
+
+  it("refuses a release-windows.yml that does not stage pinned bytes by default or skips the digest check", () => {
+    let r = fixture();
+    const wf = read(r, ".github/workflows/release-windows.yml");
+    const i = wf.indexOf("      dry_run_stage:");
+    const j = wf.indexOf("default: pinned", i);
+    expect(i).toBeGreaterThan(-1);
+    expect(j).toBeGreaterThan(i);
+    write(r, ".github/workflows/release-windows.yml", wf.slice(0, j) + "default: build" + wf.slice(j + "default: pinned".length));
+    expect(errorsOf(r)).toMatch(/release-windows.yml: dry_run_stage must default to pinned/);
+    r = fixture();
+    edit(r, ".github/workflows/release-windows.yml", "component-pins.mjs verify-staged-digests", "true # verify-staged-digests removed");
+    expect(errorsOf(r)).toMatch(/release-windows.yml does not run `component-pins.mjs verify-staged-digests src-tauri\/binaries/);
+  });
+});
+
+// OWNER P0 (2026-11-30, reproducible builds; REPRO_BUILDS_0.6.0.md, LQ #1333): every cargo
+// component builds with the reproducible recipe (SOURCE_DATE_EPOCH = the pinned commit time, TZ=UTC,
+// LC_ALL=C, --remap-path-prefix of the build tree and CARGO_HOME), which removes the vendored
+// OpenSSL build date in the node and the build-root path in hermes. The pin runners install every
+// system library a component graph links (comms-member-daemon needs libdbus-1-dev on Linux).
+describe("the release recipe is reproducible", () => {
+  const m = JSON.parse(fs.readFileSync(path.join(repo, "release", "components.json"), "utf8"));
+  it("every cargo component sets build.reproducible: true", () => {
+    const cargo = m.components.filter((c) => c.build && c.build.kind === "cargo");
+    expect(cargo.map((c) => c.id)).toEqual(["citrate-node", "node-agent", "mem-mcp", "comms-member-daemon", "cluster-daemon", "hermes-sidecar"]);
+    for (const c of cargo) expect(c.build.reproducible, c.id).toBe(true);
+  });
+  it("sidecar-pins.yml installs libdbus-1-dev on its Linux legs", () => {
+    const wf = fs.readFileSync(path.join(repo, ".github", "workflows", "sidecar-pins.yml"), "utf8");
+    const step = wf.slice(wf.indexOf("- name: Linux build packages"), wf.indexOf("- uses: dtolnay/rust-toolchain"));
+    expect(step).toMatch(/apt-get install -y [^\n]*\blibdbus-1-dev\b/);
+  });
+});
+
+describe("LQ-WP06: the node's consensus source (release/chain-touch.json class A)", () => {
+  it("nodeConsensusPaths() equals chain-touch class A, globs cut to their prefix", () => {
+    const a = JSON.parse(fs.readFileSync(path.join(repo, "release/chain-touch.json"), "utf8")).classes.A.paths;
+    const promoted = fs.readdirSync(path.join(repo, "release/evidence/chain")).sort()
+      .map((d) => path.join(repo, "release/evidence/chain", d, "source-fingerprint.json")).filter((f) => fs.existsSync(f))
+      .flatMap((f) => JSON.parse(fs.readFileSync(f, "utf8")).promoted || []);
+    expect(nodeConsensusPaths()).toEqual([...new Set([...a.map((p) => p.replace(/^(\*\*\/)+/, "").split(/[*?]/)[0]), ...promoted])]);
+    expect(nodeConsensusPaths()).not.toContain("");
+    for (const p of [".cargo/config", ".cargo/config.toml"]) expect(nodeConsensusPaths()).toContain(p);
+    for (const p of ["node/src/mergeset.rs", "node/src/canonical_apply.rs", "node/src/finality_", "node/src/producer.rs", "wallet-core/"]) expect(nodeConsensusPaths()).toContain(p);
+  });
+
+  // A sibling chain checkout with a base and targets: rules_fp is computed from git objects.
+  const env = { ...process.env, GIT_CONFIG_GLOBAL: os.devnull, GIT_CONFIG_NOSYSTEM: "1", GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" };
+  const LOCK = 'version = 4\n[[package]]\nname = "citrate-node"\nversion = "0.4.0"\n';
+  function chainFixture() {
+    const root = fixture();
+    const dir = path.join(root, "..", "chainfx");
+    fs.mkdirSync(dir);
+    const git = (...a) => execFileSync("git", ["-C", dir, ...a], { env, encoding: "utf8" }).trim();
+    const commit = (files, msg) => {
+      for (const [p, body] of Object.entries(files)) {
+        fs.mkdirSync(path.dirname(path.join(dir, p)), { recursive: true });
+        fs.writeFileSync(path.join(dir, p), body);
+      }
+      git("add", "-A");
+      git("commit", "-q", "-m", msg);
+      return git("rev-parse", "HEAD");
+    };
+    git("init", "-q");
+    const base = commit({ "Cargo.lock": LOCK, "node/Cargo.toml": '[package]\nname = "citrate-node"\n', "rust-toolchain.toml": '[toolchain]\nchannel = "1.96.0"\n', "core/consensus/src/lib.rs": "a\n", "core/storage/src/fd_limit.rs": "a\n" }, "base");
+    const bOnly = commit({ "core/storage/src/fd_limit.rs": "cfg(unix)\n" }, "class B");
+    const aMove = commit({ "node/src/mergeset.rs": "changed\n" }, "class A");
+    return { root, base, bOnly, aMove, c: { id: "citrate-node", source: { rev: base, checkout: "chainfx" }, artifacts: {} } };
+  }
+  const T = "x86_64-pc-windows-msvc";
+
+  it("accepts a target rev whose rules_fp equals the base's (a class B change only)", () => {
+    const f = chainFixture();
+    // ...with its committed record, as the tool writes it.
+    const out = execFileSync("python3", ["-I", path.join(repo, "scripts/ci/lq/consensus-source-fingerprint.py"), "--chain", path.join(f.root, "..", "chainfx"), "--rev", f.bOnly, "--base", f.base, "--json"], { encoding: "utf8" });
+    fs.mkdirSync(path.join(f.root, "release/evidence/chain", f.bOnly.slice(0, 12)), { recursive: true });
+    fs.writeFileSync(path.join(f.root, "release/evidence/chain", f.bOnly.slice(0, 12), "source-fingerprint.json"), out);
+    expect(nodeTargetRevErrors(f.c, T, { rev: f.bOnly, why: "x", base: f.base }, f.root)).toEqual([]);
+  });
+
+  it("refuses a target rev whose rules_fp differs from the base, naming the class A file", () => {
+    const f = chainFixture();
+    const e = nodeTargetRevErrors(f.c, T, { rev: f.aMove, why: "x", base: f.base }, f.root).join("\n");
+    expect(e).toMatch(/changes the consensus source relative to the base .*class A: node\/src\/mergeset.rs/);
+  });
+
+  it("refuses a recorded rulesSourceFingerprint that is malformed or not the target rev's", () => {
+    const f = chainFixture();
+    expect(nodeTargetRevErrors(f.c, T, { rev: f.bOnly, why: "x", base: f.base, rulesSourceFingerprint: "0xabc" }, f.root).join("\n")).toMatch(/rulesSourceFingerprint must be 0x \+ 64 hex/);
+    expect(nodeTargetRevErrors(f.c, T, { rev: f.bOnly, why: "x", base: f.base, rulesSourceFingerprint: "0x" + "0".repeat(64) }, f.root).join("\n")).toMatch(/is not the target rev's \(0x[0-9a-f]{64}\)/);
+  });
+});
+
+// Independent review of #1005 (P1, P2): CI has no chain checkout, so a per-target node rev must
+// carry committed proof: release/evidence/chain/<rev12>/source-fingerprint.json comparing it with the
+// pinned base, rules equal. And the sidecar guard's prefixes include the crates the fingerprint
+// promotes to class A (linked by the node, in neither class), from every committed record.
+describe("LQ-WP06: per-target node revs carry committed source-fingerprint evidence", () => {
+  const T = "x86_64-pc-windows-msvc";
+  const BASE = "68434069de707e8454a1313a1f2e20ba449300f5";
+  const REV = "98c513ec47d8055a4a36ae48a507f62f9b736af0";
+  const c = { id: "citrate-node", source: { rev: BASE, artifacts: {} }, artifacts: {} };
+  function evRoot(record) {
+    const root = fixture();
+    fs.rmSync(path.join(root, "release/evidence/chain", REV.slice(0, 12), "source-fingerprint.json"), { force: true });
+    if (record !== null) {
+      fs.mkdirSync(path.join(root, "release/evidence/chain", REV.slice(0, 12)), { recursive: true });
+      fs.writeFileSync(path.join(root, "release/evidence/chain", REV.slice(0, 12), "source-fingerprint.json"), JSON.stringify(record));
+    }
+    return root;
+  }
+  const good = () => JSON.parse(fs.readFileSync(path.join(repo, "release/evidence/chain", REV.slice(0, 12), "source-fingerprint.json"), "utf8"));
+
+  it("the committed Windows rev's record is accepted", () => {
+    expect(nodeTargetRevErrors(c, T, { rev: REV, why: "x", base: BASE }, evRoot(good()))).toEqual([]);
+  });
+  it.each([
+    ["no record", null, /no committed source fingerprint/],
+    ["a record for another rev", { ...good(), rev: BASE }, /is not for/],
+    ["a record against another base", { ...good(), base: { ...good().base, rev: REV } }, /against the base/],
+    ["a record whose rules differ", { ...good(), base: { ...good().base, rules_equal: false } }, /rules differ/],
+    ["a record whose rules_fp is not the base's", { ...good(), rules_fp: "0x" + "1".repeat(64) }, /rules differ/],
+  ])("%s is refused", (_what, rec, want) => {
+    expect(nodeTargetRevErrors(c, T, { rev: REV, why: "x", base: BASE }, evRoot(rec)).join("\n")).toMatch(want);
+  });
+  it("a rulesSourceFingerprint that is not the record's is refused", () => {
+    expect(nodeTargetRevErrors(c, T, { rev: REV, why: "x", base: BASE, rulesSourceFingerprint: "0x" + "2".repeat(64) }, evRoot(good())).join("\n")).toMatch(/is not the committed record's/);
+  });
+  it("nodeConsensusPaths() includes every committed record's promoted crates", () => {
+    for (const d of fs.readdirSync(path.join(repo, "release/evidence/chain"))) {
+      const f = path.join(repo, "release/evidence/chain", d, "source-fingerprint.json");
+      if (!fs.existsSync(f)) continue;
+      for (const p of JSON.parse(fs.readFileSync(f, "utf8")).promoted || []) expect(nodeConsensusPaths(), `${d}: ${p}`).toContain(p);
+    }
+    expect(nodeConsensusPaths()).toContain("crates/citrate-commd-verify/");
+  });
+});
+
+// Review of #1005 round 2 (P3): a malformed promoted list is refused with the file named, and only the
+// command that needs the list reads the evidence.
+describe("node-consensus-paths reads the evidence only when asked", () => {
+  it("refuses a promoted value that is not a list of directory paths, naming the file", () => {
+    const root = fixture();
+    const f = path.join(root, "release/evidence/chain/98c513ec47d8/source-fingerprint.json");
+    fs.writeFileSync(f, JSON.stringify({ ...JSON.parse(fs.readFileSync(f, "utf8")), promoted: "core/x/" }));
+    expect(() => nodeConsensusPaths(path.join(repo, "release/chain-touch.json"), path.join(root, "release/evidence/chain"))).toThrow(/98c513ec47d8\/source-fingerprint\.json: promoted must be a list/);
+  });
+  it("the module computes the list only when asked (no import-time read of the evidence)", async () => {
+    const mod = await import("./component-pins.mjs");
+    expect(mod.NODE_CONSENSUS_PATHS).toBeUndefined();
+    expect(fs.readFileSync(path.join(repo, "scripts/component-pins.mjs"), "utf8")).toMatch(/process\.stdout\.write\(nodeConsensusPaths\(\)\.join/);
   });
 });

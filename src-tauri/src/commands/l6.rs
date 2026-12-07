@@ -86,6 +86,8 @@ macro_rules! v60_commands_l6 {
             // connectors_list (lanes/L6 3.3): one row per connection, native and remote MCP, with
             // scope and time only; never a token.
             lanes::l6::connectors::connectors_list,
+            // L6-WP11b: disconnect one of those rows (revoked at the provider where supported).
+            lanes::l6::connectors::connector_revoke,
             lanes::l6::webhooks::webhooks_list,
             lanes::l6::webhooks::webhook_add,
             lanes::l6::webhooks::webhook_remove,
