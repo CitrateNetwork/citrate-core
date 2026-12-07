@@ -91,15 +91,6 @@ export const TUTORIALS = [
   { id: 't4', title: 'x402 marketplace primer', minutes: 12, minTier: 'pilot', path: 'atlas/tutorials/x402' },
 ];
 
-export const PINGS = [
-  { id: 'g1', actor: 'annika.v', room: 'operators / mainnet-prep', kind: 'mention', ago: '6m',
-    note: 'mentioned you' },
-  { id: 'g2', actor: 'coop-announce', room: 'governance', kind: 'announcement', ago: '2h',
-    note: 'BR1J amendment window opened' },
-  { id: 'g3', actor: 'jt', room: 'builders / mcp', kind: 'reply', ago: '5h',
-    note: 'replied to your thread' },
-];
-
 export const NODE_LOG_TEMPLATES = [
   'ghostdag: accepted block {h} · blue score {h} · anticone 3/18',
   'net: peer handshake ok · {peers} active',

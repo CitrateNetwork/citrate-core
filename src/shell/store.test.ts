@@ -11,6 +11,7 @@ import { bridge } from "../bridge";
 import type { CeremonyView, AuthStatus } from "../bridge/types";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { FIXTURE_REQUIREMENT_WEI } from "./__fixtures__/grantRequirement";
 
 // D-9 (2026-10-26): the keys an older build used for the retired liquid staking pool self-stake.
 const RETIRED_POOL_KEYS: string[] = JSON.parse(readFileSync(join(__dirname, "../../fixtures/retired/liquid-staking-pool.json"), "utf8")).persistedKeys;
@@ -61,8 +62,9 @@ describe("isExpiredClaim — A3-03 entitlement-expiry enforcement", () => {
 describe("entitlementSafeguardFromChain — on-chain SBT vs a thin claim", () => {
   const onChain = (over: Partial<GrantStatus> = {}): GrantStatus =>
     ({
-      attributedStakeWei: "32000000000000000000000", // 32,000 SALT — a real grant
-      attributedPrincipalWei: "32000000000000000000000",
+      attributedStakeWei: FIXTURE_REQUIREMENT_WEI, // exactly the requirement the vault read returns
+      stakeRequirementWei: FIXTURE_REQUIREMENT_WEI,
+      attributedPrincipalWei: FIXTURE_REQUIREMENT_WEI,
       hasSbt: true,
       bondAddress: "0xbond",
       ...over,
@@ -809,31 +811,31 @@ describe("wallet link — binding this device's wallet to the identity", () => {
 // (days), and the native leg never fills — M-2 sends only ~0.05 SALT of gas.
 // ---------------------------------------------------------------------------
 describe("isGrantOnChain — vault attribution settles the grant leg", () => {
-  const REQ = (32000n * 10n ** 18n).toString();
+  const REQ = FIXTURE_REQUIREMENT_WEI;
 
   it("no SBT is never granted, whatever the stake says", () => {
-    expect(isGrantOnChain({ attributedStakeWei: REQ, hasSbt: false })).toBe(false);
+    expect(isGrantOnChain({ attributedStakeWei: REQ, stakeRequirementWei: FIXTURE_REQUIREMENT_WEI, hasSbt: false })).toBe(false);
   });
 
   it("attribution at or above the requirement settles", () => {
-    expect(isGrantOnChain({ attributedStakeWei: REQ, hasSbt: true })).toBe(true);
+    expect(isGrantOnChain({ attributedStakeWei: REQ, stakeRequirementWei: FIXTURE_REQUIREMENT_WEI, hasSbt: true })).toBe(true);
   });
 
   // THE M-2 WINDOW: granted and funded, but the member has not run the activation
   // ceremony — the registry reads 0 for days. Settling on it would report a
   // granted member as ungranted: the mirror image of the stall the legs fixed.
   it("a granted-but-not-yet-activated member settles on attribution alone", () => {
-    expect(isGrantOnChain({ attributedStakeWei: REQ, hasSbt: true })).toBe(true);
+    expect(isGrantOnChain({ attributedStakeWei: REQ, stakeRequirementWei: FIXTURE_REQUIREMENT_WEI, hasSbt: true })).toBe(true);
   });
 
   it("below the requirement does not settle", () => {
-    expect(isGrantOnChain({ attributedStakeWei: "0", hasSbt: true })).toBe(false);
-    const short = (31999n * 10n ** 18n).toString();
-    expect(isGrantOnChain({ attributedStakeWei: short, hasSbt: true })).toBe(false);
+    expect(isGrantOnChain({ attributedStakeWei: "0", stakeRequirementWei: FIXTURE_REQUIREMENT_WEI, hasSbt: true })).toBe(false);
+    const short = (BigInt(FIXTURE_REQUIREMENT_WEI) - 10n ** 18n).toString();
+    expect(isGrantOnChain({ attributedStakeWei: short, stakeRequirementWei: FIXTURE_REQUIREMENT_WEI, hasSbt: true })).toBe(false);
   });
 
   it("an unparseable value fails closed rather than throwing", () => {
-    expect(isGrantOnChain({ attributedStakeWei: "not-a-number", hasSbt: true })).toBe(false);
+    expect(isGrantOnChain({ attributedStakeWei: "not-a-number", stakeRequirementWei: FIXTURE_REQUIREMENT_WEI, hasSbt: true })).toBe(false);
   });
 });
 
@@ -1029,7 +1031,7 @@ describe("activateValidator — arms block production before it needs the key", 
     store.setState({
       s7TxHash: null,
       activation: {
-        bondAddress: "0x" + "22".repeat(20), bondDeployed: true, bondActivated: false, principalWei: (32000n * 10n ** 18n).toString(),
+        bondAddress: "0x" + "22".repeat(20), bondDeployed: true, bondActivated: false, principalWei: FIXTURE_REQUIREMENT_WEI,
         unlockBlock: 16_200_000, unlockTimestamp: 1_822_000_000, bondUnlocked: false, memberTokenId: "4", membershipActive: true,
         validatorPubkey: "0x" + "07".repeat(32), pubkeySource: "node", nodeKeyReady: true, nodePubkey: "0x" + "07".repeat(32), bondPubkey: null,
         registryStatus: 0, activationEpoch: 0, registryActive: false, currentEpoch: 500, epochBlocks: 1000,
@@ -1133,8 +1135,9 @@ describe("openAuthorityPage — carries the app's identity, not the browser's", 
 // ─────────────────────────────────────────────────────────────────────────────
 
 const GRANTED: Parameters<typeof reconciledGrantPatch>[0] = {
-  attributedStakeWei: "32000000000000000000000",
-  attributedPrincipalWei: "32000000000000000000000",
+  attributedStakeWei: FIXTURE_REQUIREMENT_WEI,
+  stakeRequirementWei: FIXTURE_REQUIREMENT_WEI,
+  attributedPrincipalWei: FIXTURE_REQUIREMENT_WEI,
   hasSbt: true,
   bondAddress: "0xD9FF524e1e1959440E4C5F18aa0Fe8b54f01752b",
   bondDeployed: true,
