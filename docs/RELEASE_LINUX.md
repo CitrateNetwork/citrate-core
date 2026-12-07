@@ -125,7 +125,7 @@ install -m 755 "/tmp/rd/$A" src-tauri/binaries/cluster-daemon-x86_64-unknown-lin
 GitHub-hosted ubuntu-22.04 image (sidecar-pins.yml run 47806282901), so it embeds that runner's build root:
 
 ```bash
-A=node-agent-x86_64-unknown-linux-gnu-5f08a58ab351
+A=node-agent-x86_64-unknown-linux-gnu-5f08a58ab351-sha256-68401fe042f847fe3320a329ec7e4c24133c4245434c5631c91d9a7e9145eb59
 gh release download runtime-deps --repo CitrateNetwork/citrate-core --pattern "$A" --dir /tmp/rd
 grep -E "  $A\$" src-tauri/runtime-deps.sha256 | (cd /tmp/rd && shasum -a 256 -c --strict)
 install -m 755 "/tmp/rd/$A" src-tauri/binaries/node-agent-x86_64-unknown-linux-gnu

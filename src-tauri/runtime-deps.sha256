@@ -233,8 +233,8 @@ feb2b3c3253d71de558cd05074f231a8c56bbb4b867f81bf52c1bd17252c1107  cluster-daemon
 # assets stay on runtime-deps, no longer staged.
 18f15d05038749045587b63674f7e0a8b394c6fc8553a5eafeb927834a55ce6b  node-agent-aarch64-apple-darwin-5f08a58ab351
 5b9c31f7891e5d96a30b50b7d9e85a4796202fb6d645acb0658adc71f19fa6b6  node-agent-aarch64-apple-darwin-5f08a58ab351.PROVENANCE.txt
-68401fe042f847fe3320a329ec7e4c24133c4245434c5631c91d9a7e9145eb59  node-agent-x86_64-unknown-linux-gnu-5f08a58ab351
-6e0845449bb5cf372a65adc55ea1c95be8101de03b6d6422eb0d5baea6fa7d2e  node-agent-x86_64-unknown-linux-gnu-5f08a58ab351.PROVENANCE.txt
+68401fe042f847fe3320a329ec7e4c24133c4245434c5631c91d9a7e9145eb59  node-agent-x86_64-unknown-linux-gnu-5f08a58ab351-sha256-68401fe042f847fe3320a329ec7e4c24133c4245434c5631c91d9a7e9145eb59
+6e0845449bb5cf372a65adc55ea1c95be8101de03b6d6422eb0d5baea6fa7d2e  node-agent-x86_64-unknown-linux-gnu-5f08a58ab351-sha256-68401fe042f847fe3320a329ec7e4c24133c4245434c5631c91d9a7e9145eb59.PROVENANCE.txt
 62dcdc3d1a4cb61a4faf22d3198296e2770eedc1e53cbd6e03fa8e65e9eba935  node-agent-aarch64-unknown-linux-gnu-5f08a58ab351
 305e47541c3310f4579a9f6e611085050b9fa4c8c422c41b5e588f53672d9784  node-agent-aarch64-unknown-linux-gnu-5f08a58ab351.PROVENANCE.txt
 # 2026-12-07: node-agent 5f08a58a for Windows, from release-windows.yml run 47810066654 (windows-2022, win22/20261129.381.1,
