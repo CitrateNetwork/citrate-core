@@ -285,9 +285,10 @@ pub fn base_hash(id: &str) -> Result<[u8; 32], String> {
         .map_err(|_| format!("registry model id {id} is not 32 bytes"))
 }
 
-/// **lora_factory_list**: the on-chain adapter library, read off the main thread. Data source:
-/// the address book's LoRAFactory, ModelRegistry `getAllModelHashes`/`getModel` for the bases,
-/// and LoRAFactory `totalAdapters`/`getModelLoRAs`/`getLoRA` (all `eth_call` on the live RPC).
+/// **lora_factory_list**: the on-chain adapter library, read off the main thread.
+/// Data source: the address book's LoRAFactory, ModelRegistry `getAllModelHashes`/`getModel` for
+/// the bases, and LoRAFactory `totalAdapters`/`getModelLoRAs`/`getLoRA` (all `eth_call` on the
+/// live RPC).
 /// Never an invented entry: no address, an empty factory and a failed read each have their state.
 #[tauri::command]
 pub async fn lora_factory_list() -> Result<LibraryView, String> {
