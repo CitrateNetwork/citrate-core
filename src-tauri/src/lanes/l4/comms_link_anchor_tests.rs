@@ -195,6 +195,16 @@ fn the_read_asks_for_the_wallets_record_first() {
 // payload the webview hands in is never what is judged, so an unsigned or forged payload anchored
 // by its named wallet can never read "verified on chain".
 fn signed_link(wallet_seed: u8, comms_seed: u8, at: u64) -> (CommsLinkPayload, String, String) {
+    signed_link_on(40204, wallet_seed, comms_seed, at)
+}
+
+/// [`signed_link`] for the chain `chain_id` (a profile other than 40204, L4-WP09b review).
+fn signed_link_on(
+    chain_id: u64,
+    wallet_seed: u8,
+    comms_seed: u8,
+    at: u64,
+) -> (CommsLinkPayload, String, String) {
     let key = |seed: u8| {
         let mut b = [0u8; 32];
         b[31] = seed;
@@ -207,7 +217,7 @@ fn signed_link(wallet_seed: u8, comms_seed: u8, at: u64) -> (CommsLinkPayload, S
     let (sk, wallet) = key(wallet_seed);
     let (_, comms) = key(comms_seed);
     let nonce = format!("{at}.{}", "ab".repeat(16));
-    let stmt = link_statement(&wallet, &comms, 40204, &nonce);
+    let stmt = link_statement(&wallet, &comms, chain_id, &nonce);
     let digest = crate::wallet::eip191_prehash(stmt.as_bytes());
     let (sig, rid) = sk.sign_prehash_recoverable(&digest).unwrap();
     let mut s = sig.to_bytes().to_vec();
@@ -215,7 +225,7 @@ fn signed_link(wallet_seed: u8, comms_seed: u8, at: u64) -> (CommsLinkPayload, S
     let p = CommsLinkPayload {
         wallet: format!("0x{wallet}"),
         comms: format!("0x{comms}"),
-        chain_id: 40204,
+        chain_id,
         nonce,
         issued_at_ms: at,
         signature: format!("0x{}", hex::encode(s)),
@@ -303,10 +313,32 @@ fn intent_tx(raw: &str) -> Value {
     serde_json::from_str(raw).unwrap()
 }
 
+/// The link's issue time, read at run time (the link nonce embeds it; never a fixed literal).
+fn at_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(1)
+}
+
+#[test]
+fn the_anchor_targets_the_active_network_chain_not_a_fixed_40204() {
+    // After the reroll the active profile may name another chain id; the anchor follows it.
+    let (p, wallet, _) = signed_link_on(50311, 7, 8, at_now());
+    let intent = anchor_intent(&p, REGISTRY, 50311).unwrap();
+    assert_eq!(intent.chain_id, 50311);
+    let tx = intent_tx(&intent.raw);
+    assert_eq!(tx["chainId"], json!(format!("0x{:x}", 50311u64)));
+    assert_eq!(tx["from"], json!(wallet));
+    // A link signed for one chain is never anchored on another.
+    let err = anchor_intent(&p, REGISTRY, 40204).unwrap_err();
+    assert!(err.contains("50311") && err.contains("40204"), "{err}");
+}
+
 #[test]
 fn the_anchor_intent_is_the_wallets_anchor_call_to_the_registry() {
-    let (p, wallet, _) = signed_link(7, 8, 1_796_000_000_000);
-    let intent = anchor_intent(&p, REGISTRY).unwrap();
+    let (p, wallet, _) = signed_link(7, 8, at_now());
+    let intent = anchor_intent(&p, REGISTRY, 40204).unwrap();
     assert_eq!(intent.kind, crate::ceremony::IntentKind::Transaction);
     assert_eq!(intent.chain_id, 40204);
     assert_eq!(intent.origin, ANCHOR_ORIGIN);
@@ -327,17 +359,17 @@ fn the_anchor_intent_is_the_wallets_anchor_call_to_the_registry() {
     assert!(!data.contains(wallet.trim_start_matches("0x")));
     assert!(!data.contains(p.comms.trim_start_matches("0x")));
     // A registry that is not an address is refused, never sent somewhere else.
-    assert!(anchor_intent(&p, "not-an-address").is_err());
+    assert!(anchor_intent(&p, "not-an-address", 40204).is_err());
 }
 
 #[test]
 fn anchor_refused_without_member_approval() {
-    let (p, wallet, comms) = signed_link(7, 8, 1_796_000_000_000);
+    let (p, wallet, comms) = signed_link(7, 8, at_now());
     let store = store_with_own("approval", &p);
     let ceremony = crate::ceremony::SignatureCeremony::new();
     // The request opens one PENDING ceremony and returns its view; it holds no RPC handle, so it
     // cannot sign or send. The member approves (or not) in the existing Signature Ceremony.
-    let view = anchor_request(true, &ceremony, &store, &wallet, &comms, REGISTRY).unwrap();
+    let view = anchor_request(true, &ceremony, &store, &wallet, &comms, REGISTRY, 40204).unwrap();
     assert_eq!(view.origin, ANCHOR_ORIGIN);
     assert_eq!(ceremony.opened(), 1);
     assert!(
@@ -351,30 +383,49 @@ fn anchor_refused_without_member_approval() {
 
 #[test]
 fn the_anchor_request_is_refused_while_the_flag_is_off() {
-    let (p, wallet, comms) = signed_link(7, 8, 1_796_000_000_000);
+    let (p, wallet, comms) = signed_link(7, 8, at_now());
     let store = store_with_own("flag-off", &p);
     let ceremony = crate::ceremony::SignatureCeremony::new();
-    let err = anchor_request(false, &ceremony, &store, &wallet, &comms, REGISTRY).unwrap_err();
+    let err =
+        anchor_request(false, &ceremony, &store, &wallet, &comms, REGISTRY, 40204).unwrap_err();
     assert!(err.contains(FLAG), "{err}");
     assert_eq!(ceremony.opened(), 0);
 }
 
 #[test]
 fn the_anchor_request_needs_this_members_own_signed_link() {
-    let (p, wallet, comms) = signed_link(7, 8, 1_796_000_000_000);
+    let (p, wallet, comms) = signed_link(7, 8, at_now());
     let ceremony = crate::ceremony::SignatureCeremony::new();
     // No link signed yet.
     let empty = LinkStore::new(store_dir("no-own"));
-    assert!(anchor_request(true, &ceremony, &empty, &wallet, &comms, REGISTRY).is_err());
+    assert!(anchor_request(true, &ceremony, &empty, &wallet, &comms, REGISTRY, 40204).is_err());
     // A link for another wallet or another comms identity (changed since signing) is not anchored.
     let store = store_with_own("other", &p);
-    let (_, other_wallet, other_comms) = signed_link(9, 10, 1_796_000_000_000);
-    assert!(anchor_request(true, &ceremony, &store, &other_wallet, &comms, REGISTRY).is_err());
-    assert!(anchor_request(true, &ceremony, &store, &wallet, &other_comms, REGISTRY).is_err());
+    let (_, other_wallet, other_comms) = signed_link(9, 10, at_now());
+    assert!(anchor_request(
+        true,
+        &ceremony,
+        &store,
+        &other_wallet,
+        &comms,
+        REGISTRY,
+        40204
+    )
+    .is_err());
+    assert!(anchor_request(
+        true,
+        &ceremony,
+        &store,
+        &wallet,
+        &other_comms,
+        REGISTRY,
+        40204
+    )
+    .is_err());
     // A stored payload whose signature does not verify is not anchored either.
     let mut forged = p.clone();
     forged.signature = format!("0x{}", "11".repeat(65));
     let bad = store_with_own("forged", &forged);
-    assert!(anchor_request(true, &ceremony, &bad, &wallet, &comms, REGISTRY).is_err());
+    assert!(anchor_request(true, &ceremony, &bad, &wallet, &comms, REGISTRY, 40204).is_err());
     assert_eq!(ceremony.opened(), 0);
 }
