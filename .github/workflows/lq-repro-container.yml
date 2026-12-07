@@ -1,0 +1,149 @@
+# created: 2026-11-30 | branch: feat/v60-lq-wp08j-build-container | author: Larry Klosowski + Claude Opus 5.5 (LQ lead)
+# status: active (LQ-WP08j, lead decision 2026-11-30). Not a required check yet.
+#
+# citrate-node built inside the ONE pinned build container (scripts/ci/lq/container/Containerfile:
+# ubuntu:24.04 by digest, a dated package snapshot, clang-18 for every C/C++ input, rustup by
+# sha256, the release toolchain), twice in two build roots (scripts/check-reproducible.sh --keep,
+# with the reproducible recipe for this runner's copy of the manifest), on each of two hosts: the
+# ubuntu-22.04 and ubuntu-24.04 runner images, whose own compilers differ (gcc 11 vs 13, the split
+# TOK1B #549 found between build hosts 1 and 2 for libblst.a). The judge requires every C output
+# (every .a and .o a build script wrote: blst, OpenSSL, zlib, RocksDB, ...) to be byte-identical in
+# all four builds. The node binary itself is reported (a difference is the dated rustc 1.96 LLVM
+# exception, REPRO_BUILDS_0.6.0.md) unless strict is set.
+# Inputs are the pinned public chain source and this checkout's recipe; no secrets.
+name: lq-repro-container
+
+on:
+  workflow_dispatch:
+    inputs:
+      strict:
+        description: "also require the same node binary in all four builds"
+        type: boolean
+        default: false
+  pull_request:
+    paths:
+      - ".github/workflows/lq-repro-container.yml"
+      - "scripts/ci/lq/container/**"
+      - "scripts/ci/lq/repro-container.mjs"
+      - "scripts/build-component.sh"
+      - "scripts/check-reproducible.sh"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: lq-repro-container-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: lq / repro in container (${{ matrix.host }})
+    strategy:
+      fail-fast: false
+      matrix:
+        host: [ubuntu-22.04, ubuntu-24.04]
+    runs-on: ${{ matrix.host }}
+    timeout-minutes: 180
+    env:
+      HOST: ${{ matrix.host }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: The host's own compiler (recorded; the build never uses it)
+        run: gcc --version | head -n 1 | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Build the pinned container image
+        run: docker build -t citrate-lq-build:pinned -f scripts/ci/lq/container/Containerfile scripts/ci/lq/container
+      - name: Clone the pinned node source (public)
+        run: |
+          set -euo pipefail
+          repo="$(node scripts/component-pins.mjs field citrate-node source.repo)"
+          checkout="$(node scripts/component-pins.mjs field citrate-node source.checkout)"
+          [[ "$repo" =~ ^CitrateNetwork/[A-Za-z0-9._-]+$ ]] || { echo "::error::source repo '$repo' is not a CitrateNetwork repo"; exit 1; }
+          [[ "$checkout" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "::error::checkout '$checkout' is not a directory name"; exit 1; }
+          git clone --quiet "https://github.com/$repo.git" "../$checkout"
+          echo "CHECKOUT=$checkout" >> "$GITHUB_ENV"
+      - name: Reproducible recipe for citrate-node (this runner's copy of the manifest only)
+        run: |
+          node -e '
+            const fs = require("fs"); const p = "release/components.json";
+            const m = JSON.parse(fs.readFileSync(p, "utf8"));
+            for (const c of m.components) if (c.id === "citrate-node") c.build.reproducible = true;
+            fs.writeFileSync(p, JSON.stringify(m, null, 2) + "\n");'
+      - name: Build twice in separate roots at one canonical container path
+        run: |
+          set -euo pipefail
+          work="$(dirname "$GITHUB_WORKSPACE")"
+          core="$(basename "$GITHUB_WORKSPACE")"
+          mkdir -p "$work/out" "$work/tmp/repro-a" "$work/tmp/repro-b"
+          # openssl-src configures --prefix from OUT_DIR and embeds it in libcrypto.a. Two
+          # independent host roots therefore need the same path *inside* separate containers.
+          # The host roots stay distinct for the four-record comparison and are never shared.
+          for r in a b; do
+            docker run --rm -v "$work:/work" -v "$work/tmp/repro-$r:/build" \
+              -w "/work/$core" -e HOST -e CHECKOUT -e ROOT="$r" \
+              citrate-lq-build:pinned bash -euo pipefail -c '
+                git config --global --add safe.directory "*"
+                CITRATE_COMPONENT_BUILD_ROOT=/build/cb \
+                  scripts/build-component.sh citrate-node --checkout "../$CHECKOUT" \
+                    --target x86_64-unknown-linux-gnu --out-dir /build/out --print-digest \
+                  >"/work/out/build-$HOST-$ROOT.log" 2>&1
+                t="$(ls -d /build/cb/*/target)"
+                n="$t/release/citrate"
+                [ -f "$n" ] || n="$t/x86_64-unknown-linux-gnu/release/citrate"
+                [ -f "$n" ] || { echo "no citrate binary under $t" >&2; exit 2; }
+                node scripts/ci/lq/repro-container.mjs record --who "$HOST/$ROOT" \
+                  --target-dir "$t" --node "$n" \
+                  --out "/work/out/record-$HOST-$ROOT.json"
+                chmod -R a+rX /work/out /build
+              '
+          done
+          ta="$(ls -d "$work/tmp/repro-a/cb/"*/target)"
+          tb="$(ls -d "$work/tmp/repro-b/cb/"*/target)"
+          node scripts/ci/lq/repro.mjs compare "$ta" "$tb" > "$work/out/compare.txt" || true
+          {
+            echo "▶ build 1 of 2 in $work/tmp/repro-a (mounted at /build)"
+            tail -n 1 "$work/out/build-$HOST-a.log"
+            echo "▶ build 2 of 2 in $work/tmp/repro-b (mounted at /build)"
+            tail -n 1 "$work/out/build-$HOST-b.log"
+          } > "$work/out/check.log"
+          { echo "### $HOST"; echo '```'; cat "$work/out/check.log"; head -n 30 "$work/out/compare.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          mkdir -p out && cp "$work"/out/record-*.json "$work"/out/compare.txt "$work"/out/check.log out/
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: lq-repro-container-${{ matrix.host }}
+          path: out
+          if-no-files-found: warn
+          retention-days: 30
+
+  judge:
+    name: lq / repro in container (two roots x two hosts)
+    needs: build
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Reject a failed host build matrix
+        env:
+          BUILD_RESULT: ${{ needs.build.result }}
+        run: |
+          if [ "$BUILD_RESULT" != success ]; then
+            echo "::error title=lq / repro in container::build matrix did not succeed: $BUILD_RESULT"
+            exit 1
+          fi
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: lq-repro-container-*
+          path: results
+      - name: Judge
+        env:
+          STRICT_IN: ${{ github.event.inputs.strict }}
+        run: |
+          set -euo pipefail
+          extra=(); [ "${STRICT_IN:-false}" = true ] && extra=(--strict)
+          node scripts/ci/lq/repro-container.mjs judge ${extra[@]+"${extra[@]}"} results/*/record-*.json | tee -a "$GITHUB_STEP_SUMMARY"
+          exit "${PIPESTATUS[0]}"

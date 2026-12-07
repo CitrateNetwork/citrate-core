@@ -48,6 +48,13 @@ export interface WorkspaceStatus {
   freshDefault: boolean;
 }
 
+/** L1-WP17b `hermes_serving_window`: the local model server's context window. `ctxTokens` is
+ *  null while the server is not running. */
+export interface ServingWindow {
+  running: boolean;
+  ctxTokens: number | null;
+}
+
 export interface AcpDomain {
   /** `agent_runtime_auth_status`. Data source: core's app data folder (metadata only). Only an
    *  agent `release/agents.lock.json` names is accepted. */
@@ -74,4 +81,14 @@ export interface AcpDomain {
    *  (`<app data>/agent/agent-grants.json`), the member's home folder and the first-run marker of
    *  the Hermes data folder. Read by the terminal default and the upgrade checklist card. */
   workspaceStatus(): Promise<WorkspaceStatus>;
+  /** L1-WP17b `hermes_serving_window`. Data source: the running llama-server's plan in core
+   *  (`ServeState::ctx_size`), the same window `hermes_session_open` sends as `contextTokens`. */
+  servingWindow(): Promise<ServingWindow>;
+  /** L1-WP20c `agent_avatar_save`: keep the member's agent picture (base64 of a PNG, JPEG or WebP,
+   *  at most 1 MB; core checks it again) as `<app data>/agent/avatar/<sha256>`. Resolves with the
+   *  lowercase sha256 name the profile stores. Data source: the member's own picture. */
+  avatarSave(dataBase64: string): Promise<string>;
+  /** L1-WP20c `agent_avatar_read`: a kept picture as a `data:` URL for an `<img>`; rejects a name
+   *  that is not a sha256 or a file changed on disk. Data source: `<app data>/agent/avatar`. */
+  avatarRead(sha256: string): Promise<string>;
 }
