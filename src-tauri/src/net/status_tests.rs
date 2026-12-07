@@ -22,6 +22,8 @@ fn mesh_off() -> MeshStatus {
         on: false,
         source: MeshSource::Off,
         signed_off: false,
+        private_only: false,
+        listen_addrs: Vec::new(),
         note: "The cross-machine mesh is off.".to_string(),
     }
 }
@@ -31,6 +33,8 @@ fn mesh_on() -> MeshStatus {
         on: true,
         source: MeshSource::Operator,
         signed_off: false,
+        private_only: false,
+        listen_addrs: vec!["/ip4/0.0.0.0/tcp/4001".to_string()],
         note: "The cross-machine mesh is on (an operator setting on this machine).".to_string(),
     }
 }

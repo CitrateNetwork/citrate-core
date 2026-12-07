@@ -62,6 +62,8 @@ export function simCluster(_host: SimHost): ClusterDomain {
         on: false,
         source: "off" as const,
         signedOff: false,
+        privateOnly: false,
+        listenAddrs: [],
         note: "The preview has no cluster daemon.",
       };
     },
