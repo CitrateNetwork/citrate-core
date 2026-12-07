@@ -20,6 +20,7 @@ import type { Store } from "../../store";
 import { storeInternals } from "../../storeInternals";
 import { readLiveClaim } from "./membership";
 import { classifyRefreshFailure, settleResume } from "../../session/resume";
+import { clearSignOutKeys } from "../../session/sensitiveData";
 
 /**
  * A3-03 — is an entitlement `expiresAt` claim in the past (or anomalous)?
@@ -466,6 +467,9 @@ export async function authLogout(store: Store): Promise<void> {
   // L3-WP02: a deliberate logout lands on the plain sign-in prompt, with no "session ended" notice.
   settleResume(false);
   store.save();
+  // L3-WP08: the webview keys tied to the member go with the session (sensitiveData.ts). Only after
+  // the revoke above succeeded: a failed sign-out leaves the member signed in with their state.
+  clearSignOutKeys();
 }
 
 /** Open KYC in the browser; S2 status then arrives via userinfo polling. */

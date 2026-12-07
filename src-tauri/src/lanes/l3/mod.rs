@@ -6,6 +6,8 @@
 
 /// L3-WP14 part b: L3's agent tools (`notify_member`); L1 registers them in the gateway.
 pub(crate) mod agent_tools;
+/// L3-WP08 part a: the inventory of member data at rest and the start-up sweep (not wired yet).
+pub(crate) mod data_hygiene;
 pub(crate) mod hooks;
 pub(crate) mod notify;
 /// L3-WP14 part a: agent pings and waiting items, routed (quiet hours, hourly limit).
