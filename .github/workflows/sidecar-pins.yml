@@ -171,7 +171,7 @@ jobs:
             # provenance records what rustc reported, never a workflow variable.
             used="$(sed -n 's/^toolchain : //p' "$log" | head -1)"
             BUILT_RUSTC="$(RUSTUP_TOOLCHAIN="$used" rustc -V | awk '{print $2}')"
-            echo "rustc     : $BUILT_RUSTC" | tee -a "$log"
+            echo "rustc     : $BUILT_RUSTC"
             [ -n "$used" ] && [ "$BUILT_RUSTC" = "$used" ] || { echo "::error::$COMPONENT built with toolchain '$used' but that rustc reports '$BUILT_RUSTC'"; exit 1; }
             declared="$(node scripts/component-pins.mjs field "$COMPONENT" build.toolchain 2>/dev/null || true)"
             { [ -n "$declared" ] && [ "$declared" != undefined ]; } || declared="$(node scripts/component-pins.mjs field - toolchain.rust)"
