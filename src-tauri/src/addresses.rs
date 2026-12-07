@@ -48,7 +48,9 @@ struct Addresses {
     /// `earnings.rs` that drifted from the book.
     #[serde(rename = "ContributionAccounting")]
     contribution_accounting: String,
-    #[serde(rename = "IPFSIncentivesV3")]
+    /// Optional (L0-WP10t): the TOK1B block 0 leaves IPFSIncentives out (it deploys later by
+    /// governance), so absent means "not available on this network", never a guessed address.
+    #[serde(rename = "IPFSIncentivesV3", default)]
     ipfs_incentives_v3: String,
     #[serde(rename = "PatronageLedger", default)]
     patronage_ledger: String,
@@ -208,9 +210,10 @@ pub fn lora_factory() -> Option<&'static str> {
 
 /// `IPFSIncentivesV3` — the model-storage bond contract (CX-S2.2 `registerModel`). REROLL-SENSITIVE:
 /// sourced here from the address book (never hardcoded) so a genesis reroll is an address-book
-/// update, not a code change + rebuild.
-pub fn ipfs_incentives_v3() -> &'static str {
-    &book().addresses.ipfs_incentives_v3
+/// update, not a code change + rebuild. `None` when this network's book has no entry (the TOK1B
+/// block 0 leaves it out, L0-WP10t): every reader then reports "not available on this network".
+pub fn ipfs_incentives_v3() -> Option<&'static str> {
+    optional(&book().addresses.ipfs_incentives_v3)
 }
 
 /// `PatronageLedger` — the training-round commit/settle target (SETL-S3). eth_call reads:
@@ -445,6 +448,31 @@ mod tests {
         assert_eq!(membership_stake_vault(), embedded);
     }
 
+    /// TOK1B block 0 (lead decision 2026-11-30, owner-delegated): IPFSIncentives deploys later by
+    /// governance, so a book without IPFSIncentivesV3 must load, and the accessor reports it absent,
+    /// never a zero or guessed address (L0-WP10t).
+    #[test]
+    fn a_book_without_ipfs_incentives_v3_loads_and_reports_it_absent() {
+        let a = |n: u8| format!("0x{}", format!("{n:02X}").repeat(20));
+        let json = serde_json::json!({
+            "chainId": 40204,
+            "genesisHash": format!("0x{}", "cd".repeat(32)),
+            "addresses": {
+                "CitrateMemberSBT": a(0x11), "MembershipStakeVault": a(0xAA),
+                "ValidatorRegistry": a(0x22), "CitrateWalletFactory": a(0x33),
+                "ContributionAccounting": a(0x55),
+            }
+        })
+        .to_string();
+        set_thread_test_book(&json).expect("a book without IPFSIncentivesV3 parses");
+        assert_eq!(ipfs_incentives_v3(), None);
+        clear_thread_test_book();
+        assert!(
+            ipfs_incentives_v3().is_some_and(is_address),
+            "the embedded book pins it"
+        );
+    }
+
     /// The book is GENERATED. If someone hand-edits it, the marker goes away and
     /// the next `sync-addresses.py` run silently overwrites their change — so fail
     /// here instead, while the edit is still in front of them.
@@ -455,6 +483,30 @@ mod tests {
             "addresses/40204.json lost its generated marker — re-run the sync script \
              rather than editing it by hand"
         );
+    }
+
+    /// L5-WP17 (adapter library, read only): `lora_factory()` is the book's own `LoRAFactory`
+    /// entry, lowercased, and `None` (never "") when the book has none, as on a block-0 book
+    /// that leaves it out.
+    #[test]
+    fn lora_factory_is_the_books_entry_or_none() {
+        let raw: serde_json::Value = serde_json::from_str(BOOK_JSON).expect("embedded book parses");
+        let want = raw["addresses"]["LoRAFactory"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .map(str::to_ascii_lowercase);
+        assert_eq!(lora_factory().map(str::to_owned), want);
+        if let Some(a) = lora_factory() {
+            assert!(
+                is_address(a),
+                "LoRAFactory is not a 20-byte 0x address: {a}"
+            );
+            assert_ne!(
+                a,
+                format!("0x{}", "0".repeat(40)),
+                "LoRAFactory is the zero address"
+            );
+        }
     }
 
     /// No duplicate pins: two different contracts sharing an address means the book

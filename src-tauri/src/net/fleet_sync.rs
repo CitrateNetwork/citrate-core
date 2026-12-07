@@ -18,9 +18,9 @@
 //! swarm with relays runs under its own per-group PeerId (citrate-cluster #17), so auto-fill is off
 //! for it; the operator's `CITRATE_CLUSTER_BOOTSTRAP` always wins.
 
-// Read by the AddPeers call after `feed_roster` (L7-WP07 part d), which needs the bundled daemon
-// at a cluster rev that serves AddPeers (L7-WP22); until then only the tests call this.
-#![cfg_attr(not(test), allow(dead_code))]
+// L7-WP07 part d: `cluster::autofill_peers` asks the daemon to dial `autofill_addrs` after a
+// group join. The bundled daemon serves AddPeers from cluster e2d2449 (L7-WP22 pins it).
+// `match_tailnet` is read by `net_machines` (L7-WP08c).
 
 use std::net::IpAddr;
 
@@ -42,6 +42,8 @@ pub(crate) struct LinkedPeer {
     pub ip: IpAddr,
     /// The PeerId its mesh runs under (from its DeviceLink).
     pub peer: PeerId,
+    /// Whether Tailscale reports the peer online.
+    pub online: bool,
 }
 
 /// The tailnet, sorted into the member's linked machines and everything else.
@@ -82,6 +84,7 @@ pub(crate) fn match_tailnet(
                 host: p.host_name.clone(),
                 ip: at,
                 peer,
+                online: p.online,
             })
         });
         match found {
@@ -109,6 +112,44 @@ pub(crate) fn autofill_applies(
     operator_bootstrap: Option<&str>,
 ) -> bool {
     mesh_on && !relays && operator_bootstrap.is_none_or(|b| b.trim().is_empty())
+}
+
+/// The base TCP port of the mesh listen multiaddr (`/ip4/<a>/tcp/<p>` or `/ip6/<a>/tcp/<p>`, as
+/// `cluster_mesh` decides it). Anything else (QUIC, a `/p2p` suffix, junk) gives `None`: core
+/// then dials nothing rather than guess a port.
+pub(crate) fn listen_port(listen: &str) -> Option<u16> {
+    let parts: Vec<&str> = listen.trim().split('/').collect();
+    match parts.as_slice() {
+        ["", "ip4" | "ip6", ip, "tcp", port] if ip.parse::<IpAddr>().is_ok() => port.parse().ok(),
+        _ => None,
+    }
+}
+
+/// What this run's daemon is asked to dial for `group` (L7-WP07 part d): the member's linked
+/// machines on the tailnet at the group's port, or nothing when auto-fill does not apply
+/// ([`autofill_applies`]) or the listen port is not a fixed TCP port.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn autofill_addrs(
+    roster: &[FleetDevice],
+    links: &DeviceLinkStore,
+    member: &str,
+    ts: &TailscaleReport,
+    group: &str,
+    listen: Option<&str>,
+    relays: bool,
+    operator_bootstrap: Option<&str>,
+) -> Vec<String> {
+    if !autofill_applies(listen.is_some(), relays, operator_bootstrap) {
+        return Vec::new();
+    }
+    let Some(base) = listen.and_then(listen_port) else {
+        return Vec::new();
+    };
+    group_dial_addrs(
+        &match_tailnet(roster, links, member, ts).linked,
+        group,
+        base,
+    )
 }
 
 #[cfg(test)]
