@@ -92,7 +92,8 @@ describe("0.5.1 saved state loads in this build", () => {
 
   // L3-WP01b (lead decision 2026-11-30): a member saved part-way through the 0.5.x wizard (s2..s7)
   // lands in the app with every onboarding field kept; the setup cards read the same state.
-  it("a member part-way through onboarding lands in the app with the grant kept", () => {
+  it("a member part-way through onboarding resumes at the same step with the grant kept", () => {
+    // L3-WP01b: the saved step is kept as the setup cards' state; the stage itself moves into the app.
     const s = loadFrom(ONBOARDING);
     expect(ONBOARDING.stage).toBe("s6");
     expect(s.stage).toBe("done");
