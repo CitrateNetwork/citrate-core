@@ -22,14 +22,16 @@
 //!
 //! - [`dns`]: records only in connected zones, tagged with [`dns::MANAGED_MARKER`]; a record
 //!   without the marker is never deleted.
-//! - `deploy` (L7-WP15 part a2): preview or production, the real URL from the API, and the
-//!   approval floor over L2's HIC verdict.
+//! - [`deploy`]: preview or production, the real URL from the API, and the approval floor.
 
 // Not wired until part b (WP13 client, L1 tool registration); the tests use every item.
 #![cfg_attr(not(test), allow(dead_code))]
 
+pub(crate) mod deploy;
 pub(crate) mod dns;
 
+#[cfg(test)]
+mod deploy_tests;
 #[cfg(test)]
 mod dns_tests;
 
@@ -41,6 +43,7 @@ pub(crate) const API_BASE: &str = "https://api.cloudflare.com/client/v4";
 pub(crate) enum Method {
     Get,
     Post,
+    Put,
     Delete,
 }
 
@@ -66,6 +69,12 @@ pub(crate) fn is_cf_id(s: &str) -> bool {
     s.len() == 32
         && s.bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// A Pages project or Worker script name: 1 to 63 of `[a-z0-9-]`, not starting or ending with
+/// `-` (both become a DNS label under pages.dev or workers.dev).
+pub(crate) fn is_cf_name(s: &str) -> bool {
+    is_ldh_label(s)
 }
 
 /// One DNS label: 1 to 63 of `[a-z0-9-]`, no leading or trailing `-`.

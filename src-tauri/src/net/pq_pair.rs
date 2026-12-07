@@ -24,15 +24,18 @@
 //! The session binding folds the link nonce (joiner side) and the issuer's pairing public key
 //! (issuer side) into every key, with the context `citrate fleet pairing v2`. `k` is the link's
 //! 32-byte pairing secret (`PairClaim::k`): it reaches the joiner only inside the link and the
-//! issuer re-derives it from the nonce, so it never crosses the connection. With citrate-pqc
-//! 2091bc9a it is bound into the transcript; citrate-pqc's `LinkAuth::PairingSecret` (L9-WP16
-//! part 3, pqc#12) puts it into the session key schedule once core's pin includes it. A v1 machine (JSON
-//! lines in the clear) is refused with "update Citrate Core", never served in the clear.
+//! issuer re-derives it from the nonce, so it never crosses the connection. It is bound into the
+//! transcript and, through citrate-pqc's `LinkAuth::PairingSecret` (L9-WP16 part 3, pqc#12,
+//! pinned at 247d563e), into every session key: a side without it derives other keys and its
+//! first frame fails both ways. An all-zero secret is refused. A v1 machine (JSON lines in the
+//! clear) is refused with "update Citrate Core", never served in the clear.
 //!
 //! This covers the pairing channel only. Mesh links stay "Encrypted, not post-quantum" until the
 //! cluster daemon carries the PQ inner channel (L9-WP16 part 2) and reports it per peer.
 
-use citrate_pqc::channel::{server_respond, ChannelBinding, ClientHandshake, Session};
+use citrate_pqc::channel::{
+    server_respond, ChannelBinding, ClientHandshake, LinkAuth, PairingSecret, Session,
+};
 use citrate_pqc::PqcError;
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
@@ -96,12 +99,16 @@ pub fn transcript(
     h.finalize().into()
 }
 
-fn binding(local: &str, remote: &str) -> ChannelBinding {
-    ChannelBinding {
+/// The session binding: both ids, the pairing context, and the link's pairing secret in the key
+/// schedule (the pairing TCP connection authenticates nobody, so `LinkAuth::OuterChannel` would
+/// let a machine in the middle read the link).
+fn binding(local: &str, remote: &str, secret: &[u8; 32]) -> Result<ChannelBinding, PqPairError> {
+    Ok(ChannelBinding {
         local_id: local.as_bytes().to_vec(),
         remote_id: remote.as_bytes().to_vec(),
         context: CONTEXT,
-    }
+        auth: LinkAuth::PairingSecret(PairingSecret::from_bytes(secret)?),
+    })
 }
 
 fn nonce_ok(n: &str) -> bool {
@@ -149,7 +156,7 @@ pub fn respond(
     secret: &[u8; 32],
     sign: impl FnOnce(&[u8; 32]) -> [u8; 64],
 ) -> Result<(String, Session), PqPairError> {
-    let b = binding(issuer_pub, &hello.nonce);
+    let b = binding(issuer_pub, &hello.nonce, secret)?;
     let (msg2, session) = server_respond(&b, &hello.msg1, &mut rand::rngs::OsRng)?;
     let t = transcript(&hello.nonce, issuer_pub, secret, &hello.msg1, &msg2);
     let sig = sign(&t);
@@ -184,7 +191,7 @@ pub fn finish(
     if !verify(&t, &sig) {
         return Err(PqPairError::NotAuthentic);
     }
-    Ok(hs.finish(&binding(nonce, issuer_pub), &msg2)?)
+    Ok(hs.finish(&binding(nonce, issuer_pub, secret)?, &msg2)?)
 }
 
 /// Seal one message as a hex line (no newline).

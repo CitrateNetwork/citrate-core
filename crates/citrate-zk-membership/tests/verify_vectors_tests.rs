@@ -49,6 +49,24 @@ fn proof(name: &str) -> (MembershipProof, U256) {
     )
 }
 
+/// A number the chain #525 vector name carries after `_<tag>` (`REPROOF_A_T1_N0_R2`: token id
+/// `T1`, reproof nonce `N0`, root `R2`). Read from the fixture's own name, so the nonce in the
+/// reproof message is the vector's, not a constant of this file.
+fn vector_param(name: &str, tag: char) -> U256 {
+    let entry = fixtures()["proofs"]
+        .as_array()
+        .and_then(|ps| ps.iter().find(|p| p["name"] == name))
+        .map(|p| p["name"].as_str().unwrap().to_string())
+        .unwrap_or_else(|| panic!("no chain #525 vector named {name}"));
+    let part = entry
+        .split('_')
+        .find(|seg| {
+            seg.len() > 1 && seg.starts_with(tag) && seg[1..].bytes().all(|b| b.is_ascii_digit())
+        })
+        .unwrap_or_else(|| panic!("vector {name} has no {tag}<n> part"));
+    u(&part[1..])
+}
+
 fn vks() -> VerifyingKeys {
     VerifyingKeys::embedded().expect("embedded keys load")
 }
@@ -108,7 +126,12 @@ fn scope_and_messages_equal_the_chain_encodings() {
         proof("MINT_B_BOB").1
     );
     assert_eq!(
-        reproof_message(chain_id, &consumer, &U256::from_u64(1), &U256::ZERO),
+        reproof_message(
+            chain_id,
+            &consumer,
+            &vector_param("REPROOF_A_T1_N0_R2", 'T'),
+            &vector_param("REPROOF_A_T1_N0_R2", 'N')
+        ),
         proof("REPROOF_A_T1_N0_R2").1
     );
     assert_eq!(alice_mint.merkle_tree_root, sv(&f["root_1"]));

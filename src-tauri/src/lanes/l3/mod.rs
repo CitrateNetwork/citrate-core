@@ -12,3 +12,7 @@ pub(crate) mod notify;
 pub(crate) mod notify_router;
 /// L3-WP03 part a: session unlock and presence before money-path approvals (policy only).
 pub(crate) mod presence;
+// L3-WP16: the menu-bar icon and close-to-tray.
+pub(crate) mod tray;
+#[cfg(test)]
+mod tray_tests;

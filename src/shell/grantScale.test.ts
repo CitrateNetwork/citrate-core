@@ -93,3 +93,23 @@ describe("the settling counter follows the read minimum", () => {
     expect(tickPatch(s, false, () => 0.5).s5n ?? 0).toBe(0);
   });
 });
+
+// The web-preview node vitals: when the sim finishes syncing, a granted member's bond is the grant
+// that was READ (s5StakeWei, from the sim's one requirement value), never a fixed 32,000.
+
+describe("the web-preview bond follows the read grant", () => {
+  const syncing = (s5StakeWei: string | null) => Object.assign(freshState("p1"), { node: "syncing" as const, syncPct: 99, hasGrant: true, s5StakeWei });
+  for (const scale of [1n, 1000n]) {
+    it(`bonds the grant that was read (scale 1/${scale})`, () => {
+      const u = tickPatch(syncing(requirementWei(scale)), true, () => 0.5);
+      expect(u.bondedStake).toBe(Number(BigInt(requirementWei(scale)) / 10n ** 18n));
+      expect(u.node).toBe("validating");
+    });
+  }
+  it("the 1/1000 preview bonds 32, and an unread grant bonds nothing", () => {
+    expect(tickPatch(syncing(requirementWei(1000n)), true, () => 0.5).bondedStake).toBe(32);
+    const u = tickPatch(syncing(null), true, () => 0.5);
+    expect(u.bondedStake).toBe(0);
+    expect(u.node).toBe("synced");
+  });
+});

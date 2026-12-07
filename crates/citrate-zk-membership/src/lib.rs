@@ -21,6 +21,8 @@
 //! and value stack, stack temporaries inside ark's field and curve arithmetic, and the MSM's
 //! secret-dependent bucket selection are outside that guarantee.
 
+#![cfg_attr(not(test), deny(clippy::unwrap_used))]
+
 pub mod artifact;
 pub mod field;
 pub mod pins;

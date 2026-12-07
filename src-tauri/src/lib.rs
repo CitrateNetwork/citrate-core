@@ -360,6 +360,20 @@ fn sweep_orphan_sidecars<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
         .collect();
     let main_exe = std::env::current_exe().ok();
     let _ = owned_cleanup::cleanup(&owned, main_exe.as_deref());
+    // L0-WP04b: anvil is the member's own binary (not bundled), so the path match above cannot
+    // tell ours apart. The devnet records its pid; the sweep stops it only while its arguments
+    // name this app's devnet state file.
+    {
+        use lanes::l2::devnet_process::{DEVNET_DIR, STOP_GRACE};
+        use tauri::Manager;
+        if let Ok(dir) = app.path().app_data_dir().map(|d| d.join(DEVNET_DIR)) {
+            let _ = owned_cleanup::sweep_devnet_anvil(
+                &dir.join(lanes::l2::devnet_process::PID_FILE),
+                &dir.join(lanes::l2::devnet_process::STATE_FILE),
+                STOP_GRACE,
+            );
+        }
+    }
 }
 
 /// HUP-S4.2 — `citrate-core --mcp-stdio`: the stdio shim for the citrate-node MCP server. Runs
@@ -377,6 +391,8 @@ pub const SVC_FLAG: &str = lanes::l0::svc::SVC_FLAG;
 /// V60 SVC-1: `citrate-core --svc`, the background service. Runs without starting the app.
 #[cfg(unix)]
 pub fn svc_main() -> i32 {
+    // L9-WP07 (P-TLS): the service's HTTPS clients use the hybrid post-quantum TLS provider.
+    lanes::l9::tls_provider::install();
     lanes::l0::svc_run::svc_main()
 }
 
@@ -402,6 +418,10 @@ pub fn run() {
     // G-SEC PAY-10/11/14: the FL payouts gate, from the same profile, before anything can
     // sign. Payouts are dark unless the profile opens them and the pinned code matches.
     network_profile::install_payouts_gate();
+    // L9-WP07 (P-TLS): install the TLS provider before the builder, so every HTTPS client (ureq,
+    // and the updater plugin's reqwest) offers hybrid X25519MLKEM768 first over TLS 1.3 only.
+    // With no process default, ureq would fall back to `ring` and the updater would install it.
+    lanes::l9::tls_provider::install();
 
     let builder = tauri::Builder::default()
         // Single-instance FIRST (tauri requires it): a second launch focuses the running window

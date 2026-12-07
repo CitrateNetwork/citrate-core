@@ -8,6 +8,7 @@ import type { SimHost } from "./index";
 export function simNet(_host: SimHost): NetDomain {
   return {
     status: () => Promise.reject(new Unavailable("net", "status", "the browser preview reads no network")),
+    chooseLink: () => Promise.reject(new Unavailable("net", "chooseLink", "the browser preview saves no network choice")),
     // No core in the preview, so the reading never changes: nothing is ever called back.
     onStatusChanged: async () => () => {},
   };

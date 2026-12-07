@@ -705,6 +705,16 @@ impl ConnectorTokenSource for BoundTokenSource<'_> {
     }
 }
 
+/// The app's one token source state (L6-WP11b): every in-app caller (the Connected tab's revoke
+/// now, L1's gateway through [`BoundTokenSource`] later) shares it, so the consumed-refresh and
+/// notice records it keeps are the same for all of them. Built on first use with the live HTTP
+/// client and the Tauri event sink.
+pub(crate) fn app_tokens(app: &tauri::AppHandle) -> &'static McpTokens {
+    static APP_TOKENS: std::sync::OnceLock<McpTokens> = std::sync::OnceLock::new();
+    APP_TOKENS
+        .get_or_init(|| McpTokens::new(Box::new(super::http::LiveHttp), tauri_sink(app.clone())))
+}
+
 /// The production sink: the `l6:connector-auth-required { connectorId, reason }` event (L3's
 /// inbox renders it; it never carries an approve button, F-13).
 pub(crate) fn tauri_sink(app: tauri::AppHandle) -> AuthRequiredSink {
