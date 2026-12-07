@@ -17,6 +17,7 @@
 #![cfg_attr(not(test), allow(dead_code))]
 
 pub(crate) mod action;
+pub(crate) mod auto_decider;
 pub(crate) mod engine;
 pub(crate) mod envelope;
 pub(crate) mod envelope_store;
@@ -28,6 +29,8 @@ pub(crate) mod record;
 pub(crate) mod sandbox_launch;
 pub(crate) mod store;
 
+#[cfg(test)]
+mod auto_decider_tests;
 #[cfg(test)]
 mod engine_tests;
 #[cfg(test)]

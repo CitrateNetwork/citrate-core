@@ -237,3 +237,178 @@ fn a_broken_download_leaves_nothing() {
     assert!(files(&store).is_empty());
     std::fs::remove_dir_all(&store).ok();
 }
+
+// ---- L8-WP14b: the fl_adapter_fetch command's decision, from its inputs (red-first). ----
+
+use crate::lanes::l8::fl_round_detail::LedgerRead;
+use crate::lanes::l8::fl_together::TogetherRounds;
+use std::cell::RefCell;
+
+struct FakeLedger(Result<(String, u64), String>);
+impl LedgerRead for FakeLedger {
+    fn get_round(&self, _ledger: &str, _calldata: &[u8]) -> Result<(String, u64), String> {
+        self.0.clone()
+    }
+}
+
+struct FakeAdapterHttp {
+    sha: String,
+    digest: String,
+    body: Vec<u8>,
+    asked: RefCell<Vec<(String, String)>>,
+}
+impl AdapterHttp for FakeAdapterHttp {
+    fn get_adapter(&self, base: &str, round_id: &str) -> Result<ServedAdapter, String> {
+        self.asked.borrow_mut().push((base.into(), round_id.into()));
+        Ok(ServedAdapter {
+            sha256: self.sha.clone(),
+            record_digest: self.digest.clone(),
+            body: Box::new(std::io::Cursor::new(self.body.clone())),
+        })
+    }
+}
+
+fn served(sha: &str, digest: &str) -> FakeAdapterHttp {
+    FakeAdapterHttp {
+        sha: sha.into(),
+        digest: digest.into(),
+        body: ADAPTER.to_vec(),
+        asked: RefCell::new(Vec::new()),
+    }
+}
+
+fn coordinator() -> crate::network_profile::FlCoordinator {
+    crate::network_profile::FlCoordinator {
+        url: "https://fl.example".into(),
+        operator: "Citrate".into(),
+        operator_address: format!("0x{}", "11".repeat(20)),
+    }
+}
+
+fn listed(rounds: Vec<RoundCatalogEntry>) -> TogetherRounds {
+    TogetherRounds::Listed {
+        operator: "Citrate".into(),
+        coordinator_url: "https://fl.example".into(),
+        issued_at: 1,
+        rounds,
+    }
+}
+
+fn fetch(
+    rounds: TogetherRounds,
+    seen: Option<RoundCatalogEntry>,
+    ledger: &FakeLedger,
+    http: &FakeAdapterHttp,
+    store: &Path,
+) -> Result<VerifiedAdapter, String> {
+    fetch_adapter(FetchInputs {
+        rounds,
+        seen,
+        coordinator: &coordinator(),
+        chain_id: CHAIN,
+        ledger: Ok(LEDGER.into()),
+        round_id: ROUND,
+        store,
+        http,
+        ledger_read: ledger,
+    })
+}
+
+#[test]
+fn command_fetches_an_accepted_round_and_stores_the_verified_file() {
+    let store = tmpdir("cmd-ok");
+    let http = served(GOLDEN_SHA, GOLDEN_DIGEST);
+    let v = fetch(
+        listed(vec![entry()]),
+        None,
+        &FakeLedger(Ok((GOLDEN_RET.into(), 9))),
+        &http,
+        &store,
+    )
+    .expect("accepted and verified");
+    assert!(v.frl_accepted);
+    assert_eq!(std::fs::read(&v.path).unwrap(), ADAPTER);
+    assert_eq!(
+        http.asked.borrow()[0],
+        ("https://fl.example".to_string(), ROUND.to_string())
+    );
+    std::fs::remove_dir_all(&store).ok();
+}
+
+#[test]
+fn command_reads_a_closed_round_from_the_seen_entry() {
+    let store = tmpdir("cmd-seen");
+    let http = served(GOLDEN_SHA, GOLDEN_DIGEST);
+    let v = fetch(
+        listed(vec![]),
+        Some(entry()),
+        &FakeLedger(Ok((GOLDEN_RET.into(), 9))),
+        &http,
+        &store,
+    );
+    assert!(v.is_ok(), "{v:?}");
+    let none = fetch(
+        listed(vec![]),
+        None,
+        &FakeLedger(Ok((GOLDEN_RET.into(), 9))),
+        &served(GOLDEN_SHA, GOLDEN_DIGEST),
+        &store,
+    )
+    .unwrap_err();
+    assert!(none.contains("not in the coordinator's list"), "{none}");
+    std::fs::remove_dir_all(&store).ok();
+}
+
+#[test]
+fn command_downloads_nothing_before_the_chain_accepts() {
+    let store = tmpdir("cmd-wait");
+    let http = served(GOLDEN_SHA, GOLDEN_DIGEST);
+    let e = fetch(
+        listed(vec![entry()]),
+        None,
+        &FakeLedger(Ok((with_word(11, &status_word(1)), 9))),
+        &http,
+        &store,
+    )
+    .unwrap_err();
+    assert_eq!(e, "Waiting for the round to be accepted on chain");
+    assert!(http.asked.borrow().is_empty(), "no request before Accepted");
+    let e = fetch(
+        listed(vec![entry()]),
+        None,
+        &FakeLedger(Err("busy".into())),
+        &http,
+        &store,
+    )
+    .unwrap_err();
+    assert!(e.contains("could not be read"), "{e}");
+    assert!(http.asked.borrow().is_empty());
+    assert!(files(&store).is_empty());
+    std::fs::remove_dir_all(&store).ok();
+}
+
+#[test]
+fn command_refuses_served_headers_that_do_not_match_the_chain() {
+    let store = tmpdir("cmd-headers");
+    let wrong = format!("0x{}", "ef".repeat(32));
+    let e = fetch(
+        listed(vec![entry()]),
+        None,
+        &FakeLedger(Ok((GOLDEN_RET.into(), 9))),
+        &served(GOLDEN_SHA, &wrong),
+        &store,
+    )
+    .unwrap_err();
+    assert_eq!(e, FetchError::DigestMismatch.reason());
+    let e = fetch(
+        listed(vec![entry()]),
+        None,
+        &FakeLedger(Ok((GOLDEN_RET.into(), 9))),
+        &served(&wrong, GOLDEN_DIGEST),
+        &store,
+    )
+    .unwrap_err();
+    assert_eq!(e, FetchError::ServedHashMismatch.reason());
+    assert!(files(&store).is_empty());
+    std::fs::remove_dir_all(&store).ok();
+}
