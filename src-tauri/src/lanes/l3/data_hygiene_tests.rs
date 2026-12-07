@@ -246,3 +246,25 @@ fn inventory_names_every_item_with_a_rule() {
     let ids: std::collections::BTreeSet<_> = INVENTORY.iter().map(|i| i.id).collect();
     assert_eq!(ids.len(), INVENTORY.len(), "ids are unique");
 }
+
+// L3-WP08 part b, review note 3: the log root pass trims only the model download log's rotations;
+// another writer's rotated files there keep that writer's own count.
+#[test]
+fn root_pass_trims_only_the_model_download_log() {
+    let r = roots("rootscope");
+    let model_extra = r.log_dir.join(format!(
+        "{}.{}",
+        crate::model_log::LOG_FILE,
+        crate::model_log::KEEP_ROTATED + 1
+    ));
+    let other_extra = r.log_dir.join(format!(
+        "other-writer.log.{}",
+        crate::model_log::KEEP_ROTATED + 1
+    ));
+    for p in [&model_extra, &other_extra] {
+        write(p, "line");
+    }
+    sweep(&r, later(DAY));
+    assert!(!model_extra.exists());
+    assert!(other_extra.exists(), "not the model log's file: not trimmed by its count");
+}
