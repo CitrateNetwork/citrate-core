@@ -127,10 +127,9 @@ pub const MAX_TEXT: usize = 512;
 /// The extensions a folder ingest reads. Everything else is listed as skipped.
 pub const FOLDER_EXTENSIONS: &[&str] = &["txt", "md", "markdown", "rst", "jsonl", "json"];
 
-const DOMAIN: SealDomain = SealDomain {
-    magic: b"CITRDSS\0",
-    hkdf_info: b"citrate.core.fl-datasets.kek.v1",
-};
+/// Magic `CITRDSS\0`, label `citrate.core.fl-datasets.kek.v1` (kept with every other domain in
+/// `lanes::l9::pqc_seal`).
+const DOMAIN: SealDomain = crate::lanes::l9::pqc_seal::FL_DATASETS;
 const EXT: &str = "sealed";
 const DATASET_STEM: &str = "dataset";
 const CONSENT_STEM: &str = "consent";
@@ -310,6 +309,17 @@ pub struct Manifest {
     pub published_prev: Option<String>,
     /// The app version that wrote this manifest.
     pub written_by: String,
+}
+
+/// Who sees the result of the round an export trains (SEC6-07). A published round (open or
+/// cooperative) serves its merged adapter to anyone; a group round only to its roster.
+// WP06 (the worker supervisor) passes the round kind from the catalogue entry; no production
+// caller exports yet.
+#[cfg_attr(not(test), allow(dead_code))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RoundAudience {
+    Published,
+    Group,
 }
 
 /// One row: the source it came from and its data.
@@ -2800,8 +2810,10 @@ impl<'a> DatasetStore<'a> {
 
     /// Write exactly one version (its exact manifest bytes and its rows file) into the worker
     /// mount for `round`, owner-only and read-only, and record the export in the dataset's
-    /// consent record. Refused without this dataset's consent for the round in force, and for a
-    /// version holding rows added under a withdrawn consent. The rows leave the sealed store only
+    /// consent record. Refused without this dataset's consent for the round in force, for a
+    /// version holding rows added under a withdrawn consent, and for a version the round export
+    /// gate refuses for `audience` (SEC6-07: `fl_dataset_gate::export_refusals`, the publish
+    /// gate's PII and license checks, run over exactly these rows). The rows leave the sealed store only
     /// here, in plaintext, inside core's protected data folder, until the round ends or a consent
     /// is withdrawn ([`Self::export_end`], [`Self::round_consent_withdraw`],
     /// [`Self::consent_withdraw`], [`Self::delete`]).
@@ -2814,6 +2826,7 @@ impl<'a> DatasetStore<'a> {
         round: &str,
         mount: &Path,
         now_ms: u64,
+        audience: RoundAudience,
     ) -> Result<ExportRecord, String> {
         let round = round_id(round)?;
         let mount_text = check_mount_path(mount)?.to_string();
@@ -2866,6 +2879,16 @@ impl<'a> DatasetStore<'a> {
             ));
         }
         let rows = self.rows_plain(&keys, id, &v)?;
+        let parsed = parse_rows(&rows)
+            .ok_or_else(|| format!("version {version}'s rows are damaged; nothing was exported"))?;
+        let gate = crate::fl_dataset_gate::export_refusals(&v.manifest, &parsed, audience);
+        drop(parsed);
+        if !gate.is_empty() {
+            return Err(format!(
+                "version {version} cannot train this round: {}. Nothing was exported.",
+                gate.join("; ")
+            ));
+        }
         write_mount(
             mount,
             &[
