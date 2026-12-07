@@ -63,10 +63,25 @@ macro_rules! v60_commands_l8 {
             fl_collect::fl_collect_plan,
             fl_collect::fl_collect_plan_decide,
             fl_collect::fl_collect_run,
+            // L8-WP14b: an accepted round's merged adapter, verified against the chain record.
+            lanes::l8::fl_adapter_fetch::fl_adapter_fetch,
+            // L8-WP12b: one listed round's live view (signed report + chain record).
+            lanes::l8::fl_round_detail::fl_round_detail,
             // L8-WP04a: the power source and idle time a compute share is checked against.
             lanes::l8::fl_power::fl_power_status,
             // L8-WP03b: the Train together rounds, from the network coordinator's signed list.
             lanes::l8::fl_together::fl_together_rounds,
+            // L8-WP05: this computer's FL device worker key (address only) and its join file.
+            lanes::l8::fl_worker_key::fl_worker_key_status,
+            lanes::l8::fl_worker_key::fl_worker_key_create,
+            lanes::l8::fl_worker_key::fl_worker_binding_request,
+            lanes::l8::fl_worker_key::fl_worker_join_request,
+            // L8-WP10b: Train together's one consent (plan in core, apply all or none, withdraw).
+            lanes::l8::fl_together_commands::fl_together_plan,
+            lanes::l8::fl_together_commands::fl_together_consent_apply,
+            lanes::l8::fl_together_commands::fl_together_withdraw,
+            // L8-WP11a follow-up: a round's terms document checked against its pin.
+            lanes::l8::fl_together_terms::fl_together_terms,
         ])
     };
 }

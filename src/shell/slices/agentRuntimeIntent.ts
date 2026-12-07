@@ -62,12 +62,14 @@ export interface AutostartDeps {
   start: () => Promise<string | null>;
   /** Whether Hermes reports running now. */
   running: () => boolean;
+  /** Whether a start is in flight now (a tap's, say): its own outcome reaches the member. */
+  starting: () => boolean;
   wait: (ms: number) => Promise<void>;
   /** Shown once, when every try failed. */
   notify: (message: string) => void;
 }
 
-export type AutostartOutcome = "started" | "already_running" | "stopped_by_member" | "failed";
+export type AutostartOutcome = "started" | "already_running" | "stopped_by_member" | "left_to_member_start" | "failed";
 
 /** Start Hermes at launch, per the member's intent. Never throws. */
 export async function autostartHermes(d: AutostartDeps): Promise<AutostartOutcome> {
@@ -91,6 +93,8 @@ export async function autostartHermes(d: AutostartDeps): Promise<AutostartOutcom
     if (err === null || d.running()) return "started";
     last = err;
   }
+  // A start still in flight (a tap's) reports its own outcome on the Agent page: no notice here.
+  if (d.starting()) return "left_to_member_start";
   d.notify(`Hermes did not start: ${last}. Chat answers without Hermes's tools until you start it from Agent.`);
   return "failed";
 }
