@@ -401,5 +401,10 @@ l0-wp10u src-tauri/src/lanes/l5/mod.rs
 
 # L2-WP04s (#1581): stop all over L1's ACP stop; L1's stop_all_agent_sessions answers the session keys it
 # stopped so L2 can mark each one HIC-X. Keyed to this PR.
-pr-1581 src-tauri/src/agent_runtime_ipc.rs
-pr-1581 src-tauri/src/agent_runtime_ipc_tests.rs
+
+# L2-WP04s stop all over L1's ACP stop (L1 agent_runtime_ipc answers the stopped session keys). Keyed to #1583 (no-lane seam branch).
+pr-1583 src-tauri/src/agent_runtime_ipc.rs
+pr-1583 src-tauri/src/agent_runtime_ipc_tests.rs
+pr-1583 src-tauri/src/lanes/l2/hic/ipc.rs
+pr-1583 src-tauri/src/lanes/l2/hic/ipc_tests.rs
+pr-1583 src/agent/hic.ts
