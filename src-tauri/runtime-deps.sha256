@@ -237,3 +237,8 @@ feb2b3c3253d71de558cd05074f231a8c56bbb4b867f81bf52c1bd17252c1107  cluster-daemon
 6e0845449bb5cf372a65adc55ea1c95be8101de03b6d6422eb0d5baea6fa7d2e  node-agent-x86_64-unknown-linux-gnu-5f08a58ab351.PROVENANCE.txt
 62dcdc3d1a4cb61a4faf22d3198296e2770eedc1e53cbd6e03fa8e65e9eba935  node-agent-aarch64-unknown-linux-gnu-5f08a58ab351
 305e47541c3310f4579a9f6e611085050b9fa4c8c422c41b5e588f53672d9784  node-agent-aarch64-unknown-linux-gnu-5f08a58ab351.PROVENANCE.txt
+# 2026-12-07: node-agent 5f08a58a for Windows, from release-windows.yml run 47810066654 (windows-2022, win22/20261129.381.1,
+# rustc 1.96.0, --locked, static CRT, dry_run_stage=build on this branch); its record is that run's node-agent.provenance.
+# Owner-approved upload (new names only), verified by download. Smoke run owed (smoke=false).
+170dc4c83376b4b42f79c560558330197188de6fe0b6b7a847d3ee99749236d0  node-agent-x86_64-pc-windows-msvc-5f08a58ab351
+daaebc0d05a66708ef2a49a1751daf82f9814ba4301c28b5ae8ab0032d5283e5  node-agent-x86_64-pc-windows-msvc-5f08a58ab351.PROVENANCE.txt
