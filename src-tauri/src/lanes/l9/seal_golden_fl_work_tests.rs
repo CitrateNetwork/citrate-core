@@ -61,7 +61,10 @@ fn hex(b: &[u8]) -> String {
 
 fn golden_terms() -> WorkerTerms {
     WorkerTerms {
-        floor_salt_per_unit: "1.25".into(),
+        // Written by 0.5.x as a plain string; the field is now optional and the old record
+        // still opens (serde default for the fields added since: level, idle_only,
+        // max_hours_per_day).
+        floor_salt_per_unit: Some("1.25".into()),
         hours: Hours::Window {
             start: "22:30".into(),
             end: "06:45".into(),
@@ -69,6 +72,9 @@ fn golden_terms() -> WorkerTerms {
         weekdays_only: true,
         mains_only: false,
         data_classes: vec!["support-tickets".into(), "docs".into()],
+        level: None,
+        idle_only: false,
+        max_hours_per_day: None,
     }
 }
 
@@ -171,7 +177,7 @@ fn golden_fl_work_v1_rewritten_as_v2_on_next_write() {
     let record_before = kr.get(KEY_ACCOUNT).expect("get").expect("record");
     let store = WorkStore::new(&dir, &kr);
     let mut t = golden_terms();
-    t.floor_salt_per_unit = "1.50".into();
+    t.floor_salt_per_unit = Some("1.50".into());
     store
         .save_terms(t.clone(), 1_764_500_000_000)
         .expect("save");
