@@ -244,3 +244,88 @@ describe("Groups › Members states (StateMatrix)", () => {
     expect(text).not.toMatch(/HITL|—\s[a-z]/);
   });
 });
+
+describe("L4-WP07: names in Groups › Members", () => {
+  it("set_my_name_sends_cname1_or_groups_set_name", async () => {
+    const send = vi.spyOn(bridge.groups, "send").mockResolvedValue();
+    vi.spyOn(bridge.groups, "selfAddress").mockResolvedValue(ME);
+    await render();
+    const field = host.querySelector("#grp-my-name") as HTMLInputElement;
+    expect(field).not.toBeNull();
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field, "Larry");
+    await act(async () => field.dispatchEvent(new Event("input", { bubbles: true })));
+    await act(async () => button(board(), "Save name")!.click());
+    expect(send).toHaveBeenCalledWith(GROUP.id, '\u0001cname1:{"name":"Larry"}');
+    expect(board().textContent).toContain("Names are chosen by each member. Nicknames are set by the owner or an admin.");
+  });
+
+  it("admin_sees_set_nickname_member_does_not", async () => {
+    const send = vi.spyOn(bridge.groups, "send").mockResolvedValue();
+    vi.spyOn(bridge.groups, "selfAddress").mockResolvedValue(ME);
+    await render();
+    // The owner may nickname the member and the admin, never themselves.
+    expect(button(row(ANA), "Nickname")).toBeTruthy();
+    expect(button(row(RUI), "Nickname")).toBeTruthy();
+    expect(button(row(ME), "Nickname")).toBeFalsy();
+    await act(async () => button(row(ANA), "Nickname")!.click());
+    const input = row(ANA).querySelector("input") as HTMLInputElement;
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "Gardener");
+    await act(async () => input.dispatchEvent(new Event("input", { bubbles: true })));
+    await act(async () => button(row(ANA), "Save nickname")!.click());
+    expect(send).toHaveBeenCalledWith(GROUP.id, `\u0001cnick1:{"subject":"${ANA}","nick":"Gardener"}`);
+    // A member sees no nickname action.
+    const memberRoster: GroupMember[] = [
+      { address: RUI, role: "owner" },
+      { address: ME, role: "member" },
+      { address: ANA, role: "member" },
+    ];
+    groupsSlice.set({ roster: memberRoster });
+    vi.spyOn(bridge.groups, "roster").mockResolvedValue(memberRoster);
+    await render();
+    expect(button(row(ANA), "Nickname")).toBeFalsy();
+  });
+});
+
+describe("L4-WP07b: the durable names path", () => {
+  const typeInto = async (el: HTMLInputElement, v: string) => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(el, v);
+    await act(async () => el.dispatchEvent(new Event("input", { bubbles: true })));
+  };
+  it("set_name_uses_groups_set_name_when_the_daemon_has_it", async () => {
+    const setName = vi.spyOn(bridge.conversations, "setName").mockResolvedValue();
+    const send = vi.spyOn(bridge.groups, "send").mockResolvedValue();
+    await render();
+    await typeInto(host.querySelector("#grp-my-name") as HTMLInputElement, "Larry");
+    await act(async () => button(board(), "Save name")!.click());
+    expect(setName).toHaveBeenCalledWith(GROUP.id, "Larry");
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it("an_older_daemon_falls_back_to_the_control_message", async () => {
+    vi.spyOn(bridge.conversations, "setName").mockRejectedValue(new Error("Names need the 0.6.0 comms daemon; the one this app runs is older."));
+    const setNick = vi.spyOn(bridge.conversations, "setNick").mockRejectedValue(new Error("Names need the 0.6.0 comms daemon; the one this app runs is older."));
+    const send = vi.spyOn(bridge.groups, "send").mockResolvedValue();
+    vi.spyOn(bridge.groups, "selfAddress").mockResolvedValue(ME);
+    await render();
+    await typeInto(host.querySelector("#grp-my-name") as HTMLInputElement, "Larry");
+    await act(async () => button(board(), "Save name")!.click());
+    expect(send).toHaveBeenCalledWith(GROUP.id, '\u0001cname1:{"name":"Larry"}');
+    await act(async () => button(row(ANA), "Nickname")!.click());
+    await typeInto(row(ANA).querySelector("input") as HTMLInputElement, "Gardener");
+    await act(async () => button(row(ANA), "Save nickname")!.click());
+    expect(setNick).toHaveBeenCalledWith(GROUP.id, ANA, "Gardener");
+    expect(send).toHaveBeenCalledWith(GROUP.id, `\u0001cnick1:{"subject":"${ANA}","nick":"Gardener"}`);
+  });
+
+  it("a_refusal_from_a_newer_daemon_is_shown_and_not_retried_as_a_control_message", async () => {
+    vi.spyOn(bridge.conversations, "setNick").mockRejectedValue(new Error("rbac error: only an owner or admin sets a nickname"));
+    const send = vi.spyOn(bridge.groups, "send").mockResolvedValue();
+    await render();
+    await act(async () => button(row(ANA), "Nickname")!.click());
+    await typeInto(row(ANA).querySelector("input") as HTMLInputElement, "Gardener");
+    await act(async () => button(row(ANA), "Save nickname")!.click());
+    expect(send).not.toHaveBeenCalled();
+    expect(toast).toHaveBeenCalledWith("rbac error: only an owner or admin sets a nickname");
+  });
+});
+

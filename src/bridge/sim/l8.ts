@@ -11,5 +11,6 @@ export const NO_COORDINATOR_IN_PREVIEW = "the browser preview cannot read or ver
 export function simTrainTogether(_host: SimHost): TrainTogetherDomain {
   return {
     rounds: () => Promise.reject(new Unavailable("trainTogether", "rounds", NO_COORDINATOR_IN_PREVIEW)),
+    roundDetail: () => Promise.reject(new Unavailable("trainTogether", "roundDetail", NO_COORDINATOR_IN_PREVIEW)),
   };
 }
