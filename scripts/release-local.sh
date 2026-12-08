@@ -276,9 +276,25 @@ try:
 except Exception as e:
     print(f"Windows provenance manifest is not valid JSON: {e}")
     raise SystemExit(1)
-fields = ["version", "commit", "runId", "runAttempt", "target", "filename", "sha256"]
+fields = ["version", "commit", "runId", "runAttempt", "target", "filename", "sha256", "stage", "sidecarsRun", "unpinned"]
 if not isinstance(doc, dict) or set(doc) != set(fields):
-    print("Windows provenance manifest fields must be exactly version, commit, runId, runAttempt, target, filename, sha256")
+    print("Windows provenance manifest fields must be exactly version, commit, runId, runAttempt, target, filename, sha256, stage, sidecarsRun, unpinned")
+    raise SystemExit(1)
+# REVIEWER-4 on #1605: a release-windows run is a release candidate only when it bundled the
+# PINNED runtime-deps bytes of every sidecar it built nothing for: dry_run_stage pinned, no
+# sidecars reused from another run, and no sidecar without a Windows pin. A dry_run_stage=build
+# probe at TARGET is otherwise indistinguishable from the candidate in the runs API.
+if doc["stage"] != "pinned":
+    print(f"Windows provenance manifest stage {doc['stage']!r}, expected 'pinned' (a build-stage probe is never a release candidate)")
+    raise SystemExit(1)
+if doc["sidecarsRun"] != "":
+    print("Windows provenance manifest sidecarsRun must be empty (sidecars reused from another run are not a release candidate)")
+    raise SystemExit(1)
+if not isinstance(doc["unpinned"], list):
+    print("Windows provenance manifest unpinned must be an empty list")
+    raise SystemExit(1)
+if doc["unpinned"]:
+    print("Windows provenance manifest lists unpinned sidecars: " + ", ".join(map(str, doc["unpinned"])) + " (every sidecar must be its pinned bytes)")
     raise SystemExit(1)
 if not isinstance(doc["version"], str) or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", doc["version"]):
     print("Windows provenance manifest version must be x.y.z")
