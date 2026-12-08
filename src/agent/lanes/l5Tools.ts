@@ -2,6 +2,30 @@
 // agent a tool: its def, its reviewed annotation, its run-timeline label and its handler. Core merges
 // every lane's record once (src/agent/lanes/index.ts); a name must be unique across lanes and core.
 // Import types only from ../toolAnnotations or ./types (no runtime import of core agent files here).
-import { EMPTY_LANE_TOOLS, type LaneToolRecord } from "./types.ts";
+import type { LaneToolRecord } from "./types.ts";
+// Explicit .ts: the eval CLIs load the agent tool list under plain Node (src/agent/eval/cliLoad).
+import { IMAGE_GENERATE_DEF, IMAGE_TOOL, runImageGenerate } from "../../models/imageTool.ts";
 
-export const L5_TOOLS: LaneToolRecord = EMPTY_LANE_TOOLS;
+export const L5_TOOLS: LaneToolRecord = {
+  defs: [IMAGE_GENERATE_DEF],
+  annotations: {
+    // L5-WP08: writes one new file into a member-granted folder; on a provider route it spends
+    // on the member's key. Output is core-composed (route, host, cost line, numeric usage only).
+    [IMAGE_TOOL]: { effect: "spend", trust: "trusted" },
+  },
+  labels: {
+    [IMAGE_TOOL]: "Made an image",
+  },
+  handle(name, args) {
+    if (name !== IMAGE_TOOL) return undefined;
+    // The bridge is loaded only when the tool runs, so plain-Node loaders of the tool list never
+    // pull in the app's bridge.
+    return import("../../bridge").then(({ bridge }) =>
+      runImageGenerate(args, {
+        options: () => bridge.media.imageOptions(),
+        consent: (providerId, prompt) => bridge.media.imageConsent(providerId, prompt),
+        generate: (req) => bridge.media.generateForChat(req),
+      }),
+    );
+  },
+};

@@ -141,3 +141,13 @@ describe("image_generate (L5-WP08)", () => {
     expect(numericUsage({ note: "x" })).toBeNull();
   });
 });
+
+describe("L5 lane tool record (L5-WP08b)", () => {
+  it("lists image_generate with a spend annotation, a label, and owns only that name", async () => {
+    const { L5_TOOLS } = await import("../agent/lanes/l5Tools");
+    expect(L5_TOOLS.defs.map((d) => d.function.name)).toEqual(["image_generate"]);
+    expect(L5_TOOLS.annotations.image_generate).toEqual({ effect: "spend", trust: "trusted" });
+    expect(L5_TOOLS.labels.image_generate).toBe("Made an image");
+    expect(L5_TOOLS.handle("memory_search", {}, {})).toBeUndefined();
+  });
+});
