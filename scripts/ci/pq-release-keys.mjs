@@ -2,7 +2,8 @@
 // Owner decision 2026-12-07 (genesis gate): a signed release of 0.6.0 or later enforces
 // Ed25519 + ML-DSA-65 dual signatures on the updater feed and the catalogs, so it must not be cut
 // while src-tauri/src/lanes/l9/pq_release_keys.json is unpinned. release.yml runs this right
-// after "Check the tag" (not in a dry run). Unsigned QA builds (0.6.0-qa.N) are not gated.
+// after "Check the tag" (not in a dry run); release-windows.yml after "Check the release commit"
+// (PQB-14; not in a build-stage probe). scripts/ci/release-pq-gates.test.mjs holds both to it. Unsigned QA builds (0.6.0-qa.N) are not gated.
 //
 // Usage: node scripts/ci/pq-release-keys.mjs <app version>
 import { readFileSync } from "node:fs";
