@@ -13,6 +13,7 @@ import { workflowSteps } from "./component-pins.mjs";
 
 const repo = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 const wf = fs.readFileSync(path.join(repo, ".github", "workflows", "release.yml"), "utf8");
+const windowsWf = fs.readFileSync(path.join(repo, ".github", "workflows", "release-windows.yml"), "utf8");
 const ci = fs.readFileSync(path.join(repo, ".github", "workflows", "ci.yml"), "utf8");
 
 /** { name: text } for each job under `jobs:` (a job starts at a two-space `name:` key). */
@@ -33,6 +34,54 @@ const ACCEPTANCE = ["acceptance-linux-aarch64", "acceptance-macos", "acceptance-
 const stepName = (s) => (/name: (.*)/.exec(s) || [])[1] || s.split("\n")[0].trim();
 const SIGNING = /secrets\.(TAURI_SIGNING|APPLE_|KEYCHAIN|OP_SERVICE_ACCOUNT_TOKEN)|steps\.op\.outputs\./;
 const CHECKOUT_REF = "ref: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run != true && format('refs/tags/{0}', inputs.tag) || github.ref }}";
+const expandPowerShellString = (text, variables) =>
+  text.replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)/g, (_, braced, bare) => variables[braced ?? bare] ?? "");
+
+describe("release-windows.yml unsigned updater handoff", () => {
+  const overlay = JSON.parse(fs.readFileSync(path.join(repo, "src-tauri", "tauri.bundle-windows.conf.json"), "utf8"));
+
+  it("commits updater artifact intent but keeps hosted CI unsigned and non-publishing", () => {
+    expect(overlay.bundle.createUpdaterArtifacts).toBe(true);
+    expect(windowsWf).toMatch(/^permissions:\n  contents: read$/m);
+    expect(windowsWf).toContain("npx tauri build --no-sign");
+    expect(windowsWf).toContain(`--config '{"bundle":{"createUpdaterArtifacts":false}}'`);
+    expect(windowsWf).not.toMatch(/gh release (create|upload|edit)|s3api put-object|TAURI_SIGNING_PRIVATE_KEY/);
+  });
+
+  it("collects exactly one NSIS exe into the canonical name and writes its bound JSON provenance", () => {
+    expect(windowsWf).toContain("$setup = @(Get-ChildItem $nsis -Filter \"*.exe\" -File)");
+    expect(windowsWf).toContain('if ($setup.Count -ne 1)');
+    const expectedSetup = /\$expectedSetup = "([^"]+)"/.exec(windowsWf);
+    expect(expectedSetup).not.toBeNull();
+    expect(expandPowerShellString(expectedSetup[1], { V: "0.5.9" })).toBe("Citrate Core_0.5.9_x64-setup.exe");
+    expect(windowsWf).toContain('if ($setup[0].Name -ne $expectedSetup)');
+    expect(windowsWf).toContain('$inst = "Citrate-Core-windows-x86_64-setup.exe"');
+    expect(windowsWf).toContain('$manifest = "$inst.provenance.json"');
+    for (const field of ["version", "commit", "runId", "runAttempt", "target", "filename", "sha256"]) {
+      expect(windowsWf).toContain(`${field} =`);
+    }
+    expect(windowsWf).toContain("runId = [long]$env:GITHUB_RUN_ID");
+    expect(windowsWf).toContain("runAttempt = [int]$env:GITHUB_RUN_ATTEMPT");
+    expect(windowsWf).toContain("[ordered]@{");
+    expect(windowsWf).toContain("ConvertTo-Json -Compress");
+    expect(windowsWf).not.toContain(".nsis.zip");
+    expect(windowsWf).toMatch(/path: \|\n\s+out\/Citrate-Core-windows-x86_64-setup\.exe\n\s+out\/Citrate-Core-windows-x86_64-setup\.exe\.provenance\.json/);
+  });
+
+  it("smoke-tests the exact canonical handoff rather than a wildcard-selected installer", () => {
+    expect(windowsWf).toContain('$setup = Join-Path "$env:RUNNER_TEMP\\pkg" "Citrate-Core-windows-x86_64-setup.exe"');
+    expect(windowsWf).toContain("-Installer $setup");
+    expect(windowsWf).not.toMatch(/Get-ChildItem[^\n]*Citrate-Core_\*/);
+  });
+
+  it("grants Actions read only to jobs that can download artifacts from another run", () => {
+    const winJobs = jobs(windowsWf);
+    for (const name of ["bundle", "smoke"]) {
+      expect(winJobs[name], name).toMatch(/^ {4}permissions:\n {6}contents: read\n {6}actions: read$/m);
+    }
+    expect(windowsWf).not.toMatch(/actions: write/);
+  });
+});
 
 describe("release.yml jobs", () => {
   it("has exactly the macOS and Linux aarch64 jobs", () => {
