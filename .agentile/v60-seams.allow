@@ -154,6 +154,21 @@ l0-wp10j src-tauri/src/cluster_mesh.rs
 l0-wp01d components/src/lib.rs
 l0-wp01d components/src/mcp_subregistry.rs
 
+# L3-WP15b (#1576, inbox account scope): group activity is bound to the auth session, which needs L4's
+# group slice and activity module to read the auth epoch and drop stale results. Keyed to this PR.
+
+# L3-WP15b inbox account scope (L3 inbox + L4 group activity bound to the auth session). Keyed to #1584 (no-lane seam branch).
+pr-1584 src/notify/inboxIdentity.test.ts
+pr-1584 src/notify/inboxSlice.test.ts
+pr-1584 src/notify/inboxSlice.ts
+pr-1584 src/notify/setupSource.test.ts
+pr-1584 src/notify/sources/index.ts
+pr-1584 src/notify/sources/mentions.test.ts
+pr-1584 src/notify/sources/mentions.ts
+pr-1584 src/shell/actions/l3/auth.ts
+pr-1584 src/shell/slices/groups.ts
+pr-1584 src/surfaces/groups/groupActivity.ts
+
 # L0-WP07e store action extraction, local model (lanes/L0_INTEGRATION_SEAMS.md 5, L0-WP07): the L3
 # test that calls Store.prototype.verifyModel on a stub Store binds the stub's internals view, which
 # the moved verifyModel reads for stopModelPoll. Test-only edit; its assertions are unchanged.
