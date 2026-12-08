@@ -541,16 +541,23 @@ export function check(root) {
       const has = ["sha256", "runtime_deps_asset"].filter((k) => a[k]);
       if (has.length !== 1) err(`'${c.id}' ${t}: exactly one of sha256 or runtime_deps_asset (got ${has.join(", ") || "none"})`);
       if (!a.evidence || !String(a.evidence).trim()) err(`'${c.id}' ${t}: evidence missing (where these bytes were built or shipped)`);
+      let digest;
       try {
-        pinnedDigest(m, pins, c.id, t);
+        digest = pinnedDigest(m, pins, c.id, t);
       } catch (e) {
         err(e.message);
       }
-      // A cargo build's runtime-deps asset is named after the rev it was built from, so a rev
-      // bump that keeps the old bytes fails here.
-      if (b.kind === "cargo" && a.runtime_deps_asset) {
+      // Non-node Unix sidecars can qualify the rev-based name with the exact checksum.
+      const asset = a.runtime_deps_asset;
+      if (b.kind === "cargo" && asset) {
         const want = `${path.basename(c.external_bin || "")}-${t}-${(revFor(c, t) || "").slice(0, 12)}`;
-        if (a.runtime_deps_asset !== want) err(`'${c.id}' ${t}: runtime-deps asset ${a.runtime_deps_asset} is not the build of the pinned rev (expected ${want})`);
+        const prefix = `${want}-sha256-`;
+        if (c.id !== "citrate-node" && /-(apple-darwin|unknown-linux-gnu)$/.test(t) &&
+            typeof asset === "string" && asset.startsWith(prefix) && HEX64.test(asset.slice(prefix.length))) {
+          if (asset.slice(prefix.length) !== digest) err(`'${c.id}' ${t}: runtime-deps asset ${asset} does not match its pinned SHA-256 ${digest}`);
+        } else if (asset !== want) {
+          err(`'${c.id}' ${t}: runtime-deps asset ${asset} is not the build of the pinned rev (expected ${want})`);
+        }
       }
       if (b.kind === "download") {
         if (!/^https:\/\//.test(a.url || "")) err(`'${c.id}' ${t}: download url must be https`);

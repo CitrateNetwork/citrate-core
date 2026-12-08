@@ -141,19 +141,11 @@ fn operator_env_still_wins_and_is_labelled_operator() {
 
 #[test]
 fn private_only_env_is_forwarded_whenever_libp2p_is_on() {
-    let operator = decide_private(
-        Some("/ip4/10.0.0.5/tcp/4211"),
-        false,
-        false,
-        false,
-        PrivateLinkPolicy::ALL,
-        &[],
-    );
+    // Whenever the DEFAULT mesh turns libp2p on. The operator's own setting runs as today (part 2
+    // review): see `the_operator_setting_runs_exactly_as_today`.
     let default = on(&[ip("10.0.0.5")]);
-    for d in [operator, default] {
-        assert!(!d.listen.is_empty());
-        assert!(d.private_only, "{d:?}");
-    }
+    assert!(!default.listen.is_empty());
+    assert!(default.private_only, "{default:?}");
     let off = decide_private(
         None,
         false,
@@ -167,18 +159,19 @@ fn private_only_env_is_forwarded_whenever_libp2p_is_on() {
 
 #[test]
 fn relays_env_is_not_forwarded_when_private_only() {
-    for d in [
-        decide_private(
-            Some("/ip4/10.0.0.5/tcp/4211"),
-            true,
-            true,
-            false,
-            PrivateLinkPolicy::ALL,
-            &[],
-        ),
-        on(&[ip("10.0.0.5")]),
-    ] {
-        assert!(d.private_only && !d.forward_relays, "{d:?}");
+    let d = on(&[ip("10.0.0.5")]);
+    assert!(d.private_only && !d.forward_relays, "{d:?}");
+}
+
+#[test]
+fn the_operator_setting_runs_exactly_as_today() {
+    // The operator runbooks (docs/CLUSTER_CROSSMACHINE_SOAK_RUNBOOK.md, FLEET_MULTI_MACHINE_TEST.md)
+    // listen on 0.0.0.0, which the daemon refuses in private-only mode: the operator's setting is
+    // never turned private-only by Core, and its relays are forwarded as before.
+    for listen in ["/ip4/0.0.0.0/tcp/4001", "/ip4/10.0.0.5/tcp/4211"] {
+        let d = decide_private(Some(listen), true, true, false, PrivateLinkPolicy::ALL, &[]);
+        assert_eq!(d.source, MeshSource::Operator);
+        assert!(!d.private_only && d.forward_relays, "{d:?}");
     }
 }
 

@@ -120,6 +120,13 @@
       "runner": "vitest",
       "files": ["scripts/updater-feed.test.mjs"],
       "covers": ["scripts/updater-feed.mjs"]
+    },
+    {
+      "id": "L0-REMOTE-CHECK",
+      "lane": "L0",
+      "runner": "vitest",
+      "files": ["scripts/ci/remote-check.test.mjs"],
+      "covers": ["scripts/ci/remote-check.sh", ".github/workflows/ci.yml"]
     }
   ]
 }
