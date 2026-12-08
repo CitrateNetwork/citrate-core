@@ -202,6 +202,16 @@ l0-wp09d src-tauri/src/mcp_auth/mod.rs
 # launch path itself whether a proxy-key sign-in can run (Rule 9). Visibility only.
 l0-wp09d src-tauri/src/agent_runtime_ipc.rs
 
+# L3-WP19b (#1577, #825): the session generation guard in kit's OIDC manager (L0's kit/src) that keeps a
+# refresh started before a sign-out from writing after it. Keyed to this PR.
+
+# L3-WP19b #825 relogin race (L3 auth actions + L0 kit OIDC generation guard). Keyed to #1587 (no-lane seam branch).
+pr-1587 kit/src/oidc.rs
+pr-1587 kit/src/oidc_tests.rs
+pr-1587 src/shell/actions/l3/auth.ts
+pr-1587 src/shell/actions/l3/membership.test.ts
+pr-1587 src/shell/actions/l3/membership.ts
+
 # PR #1028 (fix/flake-l4-outside-sealed-private-dir, a branch with no lane): the "outside" file of
 # the media_intake and groups_history traversal tests lives in each test's own folder instead of
 # the shared system temp dir. Test-only. Keyed to this PR number, so it grants nothing later.

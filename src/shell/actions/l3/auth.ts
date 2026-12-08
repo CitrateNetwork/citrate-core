@@ -292,6 +292,8 @@ export function applyAuthStatus(
 export async function authLogin(store: Store): Promise<void> {
   const internals = storeInternals(store);
   const st = await bridge.auth.login();
+  // #825: a refresh from before the last sign-out must not log this new session out.
+  internals.claimSession.signIns++;
   internals.applyAuthStatus(st);
   settleResume(store.state.signedIn);
   // The login result may carry only id_token claims (no email/wallet). Fold
