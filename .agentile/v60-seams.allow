@@ -65,6 +65,16 @@ l0-wp10a src-tauri/src/fl_datasets_tests.rs
 l0-wp10a release/evidence/chain/68434069de70/agreement-x86_64.json
 l0-wp10a release/evidence/chain/68434069de70/agreement-aarch64.json
 
+# L2-WP04s (#1581): stop all over L1's ACP stop; L1's stop_all_agent_sessions answers the session keys it
+# stopped so L2 can mark each one HIC-X. Keyed to this PR.
+
+# L2-WP04s stop all over L1's ACP stop (L1 agent_runtime_ipc answers the stopped session keys). Keyed to #1583 (no-lane seam branch).
+pr-1583 src-tauri/src/agent_runtime_ipc.rs
+pr-1583 src-tauri/src/agent_runtime_ipc_tests.rs
+pr-1583 src-tauri/src/lanes/l2/hic/ipc.rs
+pr-1583 src-tauri/src/lanes/l2/hic/ipc_tests.rs
+pr-1583 src/agent/hic.ts
+
 # L0-WP08c lift of L3-WP12 (delete the orphan surfaces Train, People and Comms; reference diff core #1279 by
 # the L4+L3 lead, L3 commits unchanged; ADR 2026-11-30-l3-orphan-surfaces-deleted names the removed
 # tests and their replacements). The L3 files ride on this L0 branch; L8's src/fl/roundLedgers.ts takes
