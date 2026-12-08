@@ -109,6 +109,12 @@ l0-wp10d fixtures/pqc/groups-history-v2/g-c9a1f00d5eed0b0e6a7a11ce0f0fa11d5ea1ed
 l0-wp10d fixtures/pqc/groups-history-v2/keyring-record.hex
 l0-wp10d fixtures/pqc/groups-history-v2/x-wing-public-key.sha256
 
+# L0-WP05w storage seam for lane L9 (L9-WP15 part 2, owner PQ-parity rule): storage.rs (L0, frozen
+# hotspot) seals private files before kubo and opens them on retrieve through L9's new
+# lanes/l9/ipfs_seal.rs; L9's module line rides along on this L0 branch.
+l0-wp05w src-tauri/src/lanes/l9/mod.rs
+l0-wp05w src-tauri/src/lanes/l9/ipfs_seal.rs
+l0-wp05w src-tauri/src/lanes/l9/ipfs_seal_tests.rs
 # L0-WP10h PQ-at-rest seal, part 3 for lane L9 (L9-WP14 3/4, was core #1259 / #1262; owner PQ-parity
 # rule): the L8 FL work-settings store (fl_work.rs, which also holds L8-WP05's sealed worker key)
 # seals through lanes/l9/pqc_seal.rs; new writes are CPE-1 (X-Wing) and its v1 files still open.
