@@ -32,6 +32,7 @@ commands.allow = [
   "voice_speak",
   "voice_stop",
   "models_registry_list",
+  "lora_factory_list",
   "models_registry_register",
   "media_options",
   "media_set_settings",
