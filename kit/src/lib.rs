@@ -40,6 +40,7 @@ pub mod crash_loop;
 pub mod custody;
 pub mod eip712;
 pub mod fsutil;
+pub mod nonce_alloc;
 pub mod oidc;
 pub mod payouts_gate;
 pub mod rpc;
