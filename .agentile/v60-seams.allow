@@ -263,6 +263,13 @@ pr-965 src/shell/actions/l4/threadEdit.ts
 pr-965 src/shell/branchChat.store.test.ts
 pr-965 src/shell/store.ts
 
+# L4-WP18h (#1575): sealed media chips stay in chat history; chatHistory.ts and its test are L0's (the
+# history slice), the change is L4's media refs. Keyed to this PR.
+
+# L4-WP18h media refs kept in L0's chat history slice. Keyed to #1585 (no-lane seam branch).
+pr-1585 src/shell/slices/chatHistory.media.test.ts
+pr-1585 src/shell/slices/chatHistory.ts
+
 # PR #1015 (fix/flake-oidc-ureq-eintr, a branch with no lane): ureq 3.3.0 -> 3.5.2 retries socket
 # reads interrupted by SIGCHLD (the kidless-token sign-in flake, algesten/ureq#1205). The lock bump,
 # the regenerated third-party notices and licence inventory, the regression test in kit, and one
