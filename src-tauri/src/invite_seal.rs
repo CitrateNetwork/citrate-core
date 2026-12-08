@@ -7,9 +7,22 @@
 //! Construction: ECIES over secp256k1 — a fresh ephemeral keypair per seal, ECDH against the recipient
 //! key, a domain-separated SHA-256 of the shared secret as the AES-256-GCM key, and a random 96-bit
 //! nonce. Wire layout: `eph_pubkey(33, compressed SEC1) ‖ nonce(12) ‖ AES-GCM ciphertext`.
+//!
+//! **L9-WP14 part 4a: hybrid invite keys (owner PQ rule).** An invite request rides the relay and
+//! can be recorded now and decrypted later, so new invites also carry an X-Wing key (ML-KEM-768 +
+//! X25519, citrate-pqc). [`new_hybrid_invite_keypair`] mints both keys; [`seal_to_hybrid`] seals a
+//! CPE-1 object (domain `CITRINV\0`) to the X-Wing key after checking it against the SHA-256
+//! digest the link carries (the 1216-byte key itself is too long for a link; it travels on the
+//! relay's invite record, and the digest stops a relay from substituting its own). [`open_with`]
+//! opens both: a CPE-1 object with the X-Wing seed, anything else with the secp256k1 key, so a
+//! request sealed by an older app to the link's secp256k1 key still opens. A legacy ECIES seal
+//! starts with a compressed point (`0x02`/`0x03`), never `CPE1`. The stored private key stays one
+//! string: `<secp256k1 hex>` (legacy) or `<secp256k1 hex>:<X-Wing seed hex>`. Wiring (the link,
+//! the relay record, the requester) is part 4b.
 use aes_gcm::aead::generic_array::GenericArray;
 use aes_gcm::aead::Aead;
 use aes_gcm::{Aes256Gcm, KeyInit};
+use citrate_pqc::{envelope, kem};
 use k256::ecdh::diffie_hellman;
 use k256::elliptic_curve::sec1::ToEncodedPoint;
 use k256::{PublicKey, SecretKey};
@@ -76,6 +89,23 @@ impl InvitePrivKey {
     pub fn expose_hex(&self) -> &str {
         &self.0
     }
+
+    /// The secp256k1 part (the whole string for a legacy key).
+    fn secp_hex(&self) -> &str {
+        self.expose_hex().split(HYBRID_SEP).next().unwrap_or("")
+    }
+
+    /// The X-Wing seed, for a hybrid key.
+    fn xwing_seed(&self) -> Option<Zeroizing<[u8; kem::SECRET_KEY_LEN]>> {
+        let hex_seed = self.0.split(HYBRID_SEP).nth(1)?;
+        let bytes = Zeroizing::new(hex::decode(hex_seed.trim()).ok()?);
+        let mut seed = Zeroizing::new([0u8; kem::SECRET_KEY_LEN]);
+        if bytes.len() != seed.len() {
+            return None;
+        }
+        seed.copy_from_slice(&bytes);
+        Some(seed)
+    }
 }
 
 /// Generate a fresh invite ephemeral keypair. Returns `(private key, public_key_hex)` — the private
@@ -114,11 +144,14 @@ pub fn seal_to(recipient_pub_hex: &str, plaintext: &[u8]) -> Result<Vec<u8>, Str
 
 /// Open a sealed claim with the invite's private key (hex). Owner side. Fails closed on any tamper.
 pub fn open_with(recipient_priv: &InvitePrivKey, sealed: &[u8]) -> Result<Vec<u8>, String> {
+    if sealed.starts_with(&envelope::MAGIC) {
+        return open_hybrid(recipient_priv, sealed);
+    }
     if sealed.len() < EPH_LEN + NONCE_LEN {
         return Err("sealed claim is too short".into());
     }
     let priv_bytes = Zeroizing::new(
-        hex::decode(recipient_priv.expose_hex().trim()).map_err(|_| "invite priv is not hex")?,
+        hex::decode(recipient_priv.secp_hex().trim()).map_err(|_| "invite priv is not hex")?,
     );
     let sk = SecretKey::from_slice(&priv_bytes).map_err(|_| "invite priv is not a valid scalar")?;
     let eph = PublicKey::from_sec1_bytes(&sealed[..EPH_LEN]).map_err(|_| "bad ephemeral key")?;
@@ -132,6 +165,100 @@ pub fn open_with(recipient_priv: &InvitePrivKey, sealed: &[u8]) -> Result<Vec<u8
         .map_err(|_| "open: decrypt failed (wrong key or tampered)".into())
 }
 
+// ------------------------------------------------------------ L9-WP14 part 4a: hybrid keys
+// Not wired yet: part 4b mints hybrid keys in `invites` and seals to them; until then only the
+// tests and `open_with` reach these items.
+
+/// Separates the secp256k1 hex from the X-Wing seed hex in a stored hybrid private key.
+const HYBRID_SEP: char = ':';
+/// The CPE-1 domain of an invite request or answer sealed to an X-Wing key.
+const INVITE_DOMAIN: envelope::Domain = envelope::Domain {
+    magic: *b"CITRINV\0",
+    hkdf_info: b"citrate.core.invite.claim.v2",
+};
+/// Associated data of every hybrid invite seal.
+const INVITE_AAD: &[u8] = b"citrate.core.invite.claim.v2";
+/// Domain label of the X-Wing public key digest the link carries.
+#[cfg_attr(not(test), allow(dead_code))]
+const DIGEST_LABEL: &[u8] = b"citrate.core.invite.x-wing-pk.v1";
+
+#[cfg_attr(not(test), allow(dead_code))]
+/// A new hybrid invite key: the private key to keep, the legacy secp256k1 public key (hex, for
+/// requesters on an older app), the X-Wing public key (for the relay's invite record) and its
+/// digest (for the link).
+pub struct HybridInviteKey {
+    pub priv_key: InvitePrivKey,
+    pub ecies_pub_hex: String,
+    pub xwing_pub: Vec<u8>,
+    pub xwing_digest_hex: String,
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+/// SHA-256 over a domain label and the X-Wing public key: what an invite link carries.
+pub fn xwing_digest_hex(xwing_pub: &[u8]) -> String {
+    let mut h = Sha256::new();
+    h.update(DIGEST_LABEL);
+    h.update(xwing_pub);
+    hex::encode(h.finalize())
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+/// Mint a hybrid invite key (secp256k1 for the legacy path, X-Wing for the post-quantum path).
+pub fn new_hybrid_invite_keypair() -> HybridInviteKey {
+    let (secp, ecies_pub_hex) = new_invite_keypair();
+    let mut seed = Zeroizing::new([0u8; kem::SECRET_KEY_LEN]);
+    OsRng.fill_bytes(&mut seed[..]);
+    let (_, pk) = kem::from_seed(&seed);
+    let xwing_pub = pk.as_bytes().to_vec();
+    let stored = Zeroizing::new(format!(
+        "{}{HYBRID_SEP}{}",
+        secp.expose_hex(),
+        hex::encode(&seed[..])
+    ));
+    HybridInviteKey {
+        priv_key: InvitePrivKey::from_hex((*stored).clone()),
+        ecies_pub_hex,
+        xwing_digest_hex: xwing_digest_hex(&xwing_pub),
+        xwing_pub,
+    }
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+/// The link digest of a stored hybrid key, or `None` for a legacy (secp256k1-only) key.
+pub fn hybrid_digest_hex_of(priv_key: &InvitePrivKey) -> Option<String> {
+    let seed = priv_key.xwing_seed()?;
+    let (_, pk) = kem::from_seed(&seed);
+    Some(xwing_digest_hex(pk.as_bytes()))
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+/// Seal `plaintext` to an X-Wing invite key, after checking it matches the digest from the link.
+pub fn seal_to_hybrid(
+    xwing_pub: &[u8],
+    expected_digest_hex: &str,
+    plaintext: &[u8],
+) -> Result<Vec<u8>, String> {
+    let digest = xwing_digest_hex(xwing_pub);
+    // Both values are public (the link and the relay record), so a plain compare is fine.
+    if digest != expected_digest_hex.trim().to_ascii_lowercase() {
+        return Err("the invite key does not match the link".into());
+    }
+    let pk = kem::HybridPublicKey::from_bytes(xwing_pub)
+        .map_err(|_| "the invite key is not an X-Wing key")?;
+    envelope::seal(&pk, &INVITE_DOMAIN, INVITE_AAD, plaintext)
+        .map_err(|_| "seal: encrypt failed".to_string())
+}
+
+fn open_hybrid(recipient_priv: &InvitePrivKey, sealed: &[u8]) -> Result<Vec<u8>, String> {
+    let seed = recipient_priv
+        .xwing_seed()
+        .ok_or("this invite has no post-quantum key")?;
+    let (sk, _) = kem::from_seed(&seed);
+    envelope::open(&sk, &INVITE_DOMAIN, INVITE_AAD, sealed)
+        .map(|pt| pt.to_vec())
+        .map_err(|_| "open: decrypt failed (wrong key or tampered)".into())
+}
+
 /// The relay inbox key for an invite token: SHA-256 of the token. The token itself never reaches the
 /// relay; both the invitee (submit) and the owner (poll) compute this over the same token.
 pub fn token_hash(token: &str) -> [u8; 32] {
@@ -142,6 +269,10 @@ pub fn token_hash(token: &str) -> [u8; 32] {
     k.copy_from_slice(&out);
     k
 }
+
+#[cfg(test)]
+#[path = "invite_seal_hybrid_tests.rs"]
+mod hybrid_tests;
 
 #[cfg(test)]
 mod tests {
