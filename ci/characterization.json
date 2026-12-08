@@ -99,6 +99,13 @@
       "runner": "vitest",
       "files": ["scripts/seams-snapshot.test.mjs"],
       "covers": ["scripts/seams-snapshot.mjs", "ci/characterization.json"]
+    },
+    {
+      "id": "L0-REMOTE-CHECK",
+      "lane": "L0",
+      "runner": "vitest",
+      "files": ["scripts/ci/remote-check.test.mjs"],
+      "covers": ["scripts/ci/remote-check.sh", ".github/workflows/ci.yml"]
     }
   ]
 }
