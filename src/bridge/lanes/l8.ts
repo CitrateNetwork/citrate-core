@@ -41,6 +41,68 @@ export type TogetherRounds =
   | { state: "notTrusted"; operator: string; reason: string }
   | { state: "listed"; operator: string; coordinatorUrl: string; issuedAt: number; rounds: RoundCatalogEntry[] };
 
+/** This computer's FL worker key, address only (src-tauri/src/lanes/l8/fl_worker_key.rs `WorkerKeyStatus`). */
+export interface WorkerKeyStatus {
+  /** `0x` + 40 lowercase hex: this computer's address on a round roster. */
+  address: string;
+  /** When the key was made, ms since the epoch. */
+  createdAt: number;
+}
+
+/** What the member wallet signs, once, to link it to this computer's worker key (`BindingRequest`). */
+export interface WorkerBindingRequest {
+  chainId: number;
+  /** The address book's WorkMarket the binding names. */
+  market: string;
+  /** This computer's worker key address. */
+  device: string;
+  wallet: string;
+  /** `0x` + 64 hex: the 32-byte message for `personal_sign`, computed in core. */
+  digest: string;
+}
+
+/** The join file v1 exactly as core signs it (`JoinRequest`; citrate-compute-pool's JSON names). */
+export interface WorkerJoinFile {
+  v: number;
+  chain_id: number;
+  ledger: string;
+  cluster_id: string;
+  device: string;
+  label: string;
+  /** Unix seconds. */
+  issued_at: number;
+  binding: { wallet: string; market: string; signature: string };
+  signature: string;
+}
+
+/** What a join file is made for: a round's ledger and cluster, this computer's name, and the
+ *  wallet's binding signature from the signing ceremony. */
+export interface WorkerJoinArgs {
+  chainId: number;
+  ledger: string;
+  clusterId: string;
+  label: string;
+  wallet: string;
+  bindingSignature: string;
+}
+
+/** L8-WP11d: the three enrollment steps for this computer (L8-WP05 commands). */
+export interface WorkerEnrollDomain {
+  /** This computer's worker key address, or null before it is set up. Data source: command
+   *  `fl_worker_key_status` (`<app data>/fl-work/worker-key.sealed`). */
+  workerKeyStatus(): Promise<WorkerKeyStatus | null>;
+  /** Make this computer's worker key, once; only its address comes back. Data source: command
+   *  `fl_worker_key_create` (OS RNG, sealed under the work key). */
+  workerKeyCreate(): Promise<WorkerKeyStatus>;
+  /** The message `wallet` signs to link itself to this computer. Signs nothing. Data source:
+   *  command `fl_worker_binding_request` (the worker key and the build's address book). */
+  workerBindingRequest(wallet: string): Promise<WorkerBindingRequest>;
+  /** The join file, signed by this computer's worker key after core checks the wallet's
+   *  signature. Sends nothing. Data source: command `fl_worker_join_request`. */
+  workerJoinRequest(args: WorkerJoinArgs): Promise<WorkerJoinFile>;
+}
+
+
 /** What the coordinator reports about one round (src-tauri/src/lanes/l8/fl_round_detail.rs), or why it is unknown. */
 export type CoordinatorReport =
   | { leased: number; submitted: number; verified: number; rejected: number; bundlePublished: boolean; readAt: number }
@@ -74,7 +136,7 @@ export interface RoundDetail {
   listed: boolean;
 }
 
-export interface TrainTogetherDomain {
+export interface TrainTogetherDomain extends WorkerEnrollDomain {
   /**
    * The rounds a member can join, public round first, or why none.
    * Data source: command `fl_together_rounds` (the active profile's flCoordinator, its signed
