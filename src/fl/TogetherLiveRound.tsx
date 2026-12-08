@@ -8,7 +8,7 @@
 // block) for each joined round; the joined rounds are this computer's consent file (fl_overview).
 // The ring follows the chain record only. The counts are labelled coordinator-reported. A source
 // that cannot be read shows its reason, never a zero, and the other source stays. A failed read of
-// the joined rounds shows the route's fallback, never an invented round.
+// joined rounds shows an error, never an invented round or the empty-state fallback.
 // =====================================================================
 import { useEffect, useState, type ReactNode } from "react";
 import type { ChainRecord, RoundDetail, WorkerEvent } from "../bridge/lanes/l8";
@@ -128,10 +128,15 @@ export interface TogetherLiveIo {
   overview: () => Promise<FlOverview>;
 }
 
-type Read = "reading" | "none" | { details: RoundDetail[] };
+/** No locally joined round is known; this says nothing about network-wide round activity. */
+export function JoinedRoundsEmpty() {
+  return <section className="fl-main" data-testid="rounds-live-not-live"><h1 className="fl-disp">No joined rounds on this computer yet.</h1><p className="fl-muted">This list reflects this computer's joined rounds. It does not determine whether another group round is live on the network.</p></section>;
+}
 
-/** The joined rounds' live views (each consent core has an entry for), or `fallback` when none
- *  is joined or they cannot be read. */
+type Read = "reading" | "none" | { kind: "error"; reason: string } | { kind: "details"; details: RoundDetail[]; failed: number };
+
+/** The joined rounds' live views (each consent core has an entry for), or `fallback` only when
+ *  none is joined. Read failures remain unknown rather than becoming a false empty state. */
 export function TogetherLive({ io, roundDetail, fallback }: { io: TogetherLiveIo; roundDetail: (roundId: string) => Promise<RoundDetail>; fallback: ReactNode }) {
   const [read, setRead] = useState<Read>("reading");
   useEffect(() => {
@@ -139,24 +144,39 @@ export function TogetherLive({ io, roundDetail, fallback }: { io: TogetherLiveIo
     (async () => {
       try {
         const ov = await io.overview();
-        if (ov.consentError || !Array.isArray(ov.consentedRounds)) return setRead("none");
+        if (!live) return;
+        if (ov.consentError || !Array.isArray(ov.consentedRounds)) {
+          setRead({ kind: "error", reason: ov.consentError || "The joined-round list could not be read." });
+          return;
+        }
+        if (ov.consentedRounds.length === 0) {
+          setRead("none");
+          return;
+        }
         const details: RoundDetail[] = [];
+        let failed = 0;
         for (const id of ov.consentedRounds) {
           try {
             details.push(await roundDetail(id));
           } catch {
-            /* this round's detail could not be read: the others still show */
+            failed += 1;
           }
+          if (!live) return;
         }
-        if (live) setRead(details.length > 0 ? { details } : "none");
+        setRead(details.length > 0 ? { kind: "details", details, failed } : { kind: "error", reason: "Joined round details could not be read." });
       } catch {
-        if (live) setRead("none");
+        if (live) setRead({ kind: "error", reason: "The joined-round list could not be read." });
       }
     })();
     return () => {
       live = false;
     };
   }, []);
-  if (typeof read === "object") return <>{read.details.map((d) => <TogetherLiveRoundView key={d.entry.roundId} d={d} />)}</>;
-  return <>{fallback}</>;
+  if (read === "reading") return <p className="fl-muted" data-testid="together-live-reading">Reading joined rounds from this computer.</p>;
+  if (read === "none") return <>{fallback}</>;
+  if (read.kind === "error") return <p className="fl-muted" data-testid="together-live-error">Joined rounds: <Unknown reason={read.reason} /></p>;
+  return <>
+    {read.failed > 0 && <p className="fl-muted" data-testid="together-live-partial">{read.failed} joined round{read.failed === 1 ? "" : "s"} could not be read; showing the available rounds.</p>}
+    {read.details.map((d) => <TogetherLiveRoundView key={d.entry.roundId} d={d} />)}
+  </>;
 }
