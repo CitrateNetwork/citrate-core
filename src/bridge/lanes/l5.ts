@@ -6,6 +6,7 @@
 // invokes a registered L5 command, the sim one answers honestly or throws `Unavailable`
 // (src/bridge/types.ts), never an invented value (Rule 1). Types only in this file.
 import type { RepoInspection, RepoLicense } from "../domains/modelsCatalog";
+import type { EvalFiles, EvalRun } from "../../models/loraEval";
 
 export interface MediaDomain {
   /** L5-WP03 `model_catalog_inspect`: a Hugging Face repo at `revision` (a 40-hex commit) or its
@@ -58,6 +59,11 @@ export interface MediaDomain {
    *  grant (the only one when `grantId` is absent). Data source: the image route's backend reply
    *  (base64 bytes only), written into the grant and recorded in `<app data>/media/gallery.json`. */
   generateForChat(req: ChatImageRequest): Promise<ChatImageResult>;
+  /** L5-WP16 `lora_eval_save`: a finished in-app eval run (src/models/loraEval.ts). Core checks it
+   *  against its compiled-in held-out pin, the full sample and the adapter stamp, and writes the two
+   *  scorecards to `<app data>/adapters/<sha256>.eval/`. Data source: the run's own scorecards.
+   *  Returns the paths the eval gate request takes; it decides nothing. */
+  saveEvalRun(adapterSha256: string, run: EvalRun): Promise<EvalFiles>;
   /** L5-WP12 `voice_tts_status`: the system speech service and its voices (lead decision Q4: system
    *  voices only). Data source: the OS speech service found on this machine (macOS `say`, Windows
    *  System.Speech, Linux speech-dispatcher) and its voice listing; `voice/settings.json`. */
