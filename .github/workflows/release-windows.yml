@@ -63,6 +63,8 @@ on:
       - ".github/workflows/release-windows.yml"
       - "scripts/ci/windows-smoke.ps1"
       - "scripts/ci/consensus-fingerprint.py"
+      - "scripts/ci/pq-release-keys.mjs"
+      - "scripts/ci/capsule-pq-key.mjs"
       - "scripts/build-component.sh"
       - "scripts/build-sidecar.sh"
       - "scripts/component-pins.mjs"
@@ -406,6 +408,22 @@ jobs:
           [[ "$LABEL" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "::error::label '$LABEL' must be letters, digits, . _ -"; exit 1; }
           echo "app version $V, commit $GITHUB_SHA, label $LABEL"
           echo "APP_VERSION=$V" >> "$GITHUB_ENV"
+
+      # PQB-14 (owner decision 2026-12-07, genesis gate), as release.yml: a 0.6.0+ installer is
+      # the candidate release-local signs and lists in the updater feed, and 0.6.0 enforces
+      # Ed25519 + ML-DSA-65 on the feed, the catalogs and the capsules, so no candidate is built
+      # while the post-quantum release keys (src-tauri/src/lanes/l9/pq_release_keys.json) or the
+      # pinned agent-runtime's capsule ML-DSA-65 key are unpinned. QA pre-releases (0.6.0-qa.N)
+      # pass (gateApplies). Skipped only for a build-stage probe (L0-WP21m: bundles fresh source
+      # builds, never pinned or distributed).
+      - name: Post-quantum release keys are pinned (0.6.0 and later)
+        if: env.STAGE != 'build'
+        shell: bash
+        run: node scripts/ci/pq-release-keys.mjs "$(node -p 'require("./src-tauri/tauri.conf.json").version')"
+      - name: The pinned agent-runtime carries the capsule PQ key (0.6.0 and later)
+        if: env.STAGE != 'build'
+        shell: bash
+        run: node scripts/ci/capsule-pq-key.mjs "$(node -p 'require("./src-tauri/tauri.conf.json").version')"
 
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
         with:
