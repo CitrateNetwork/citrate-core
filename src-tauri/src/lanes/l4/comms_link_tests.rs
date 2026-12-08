@@ -430,3 +430,86 @@ fn concurrent_older_and_newer_links_resolve_to_the_newer() {
         assert_eq!(store.wallet_for(&comms), Some(key(6).1), "round {round}");
     }
 }
+
+// ------------------------------------------------------------------ L4-WP08c (red first)
+// Review N1 (citrate-security#213): the approval card previews 120 characters of a ~310-character
+// statement, so the link UI shows the whole pending statement next to it. Review S4: the link files
+// are erased on sign-out.
+
+#[test]
+fn the_pending_statement_is_the_whole_text_the_wallet_signs() {
+    let (v, _vdir) = vault();
+    let ceremony = crate::ceremony::SignatureCeremony::new();
+    let pending = PendingLinks::default();
+    let store = LinkStore::new(tmp_dir("stmt"));
+    let (_, comms) = key(2);
+    let wallet = crate::wallet::address(&v).unwrap().address;
+    let view = request_link(&ceremony, &pending, &wallet, &comms, NOW).unwrap();
+
+    let shown = pending
+        .statement(&view.id)
+        .expect("an open request has its statement");
+    assert!(shown.starts_with("Citrate group identity link\n"));
+    assert!(shown.contains(&format!("Wallet: 0x{MNEMONIC_WALLET}\n")));
+    assert!(shown.contains(&format!("Group identity: 0x{comms}\n")));
+    assert!(shown.contains("Chain: 40204\n"));
+    assert!(shown.ends_with("It moves nothing and is shared only with your groups."));
+    assert!(
+        shown.len() > 120,
+        "longer than the card's preview, which is why it is shown in full"
+    );
+
+    // What was shown is exactly what the wallet signed.
+    approve_link(&ceremony, &v, &pending, &store, &view.id, false).unwrap();
+    let p = store.own().unwrap().unwrap();
+    let recovered = crate::wallet::recover_personal_hex(shown.as_bytes(), &p.signature).unwrap();
+    assert_eq!(
+        canonical_address(&recovered).as_deref(),
+        Some(MNEMONIC_WALLET)
+    );
+
+    // A finished or unknown request shows nothing.
+    assert_eq!(pending.statement(&view.id), None);
+    assert_eq!(pending.statement("999"), None);
+}
+
+#[test]
+fn erase_removes_this_members_link_and_every_peer_link() {
+    let dir = tmp_dir("erase");
+    let store = LinkStore::new(&dir);
+    let (_, comms) = key(2);
+    let p = signed(1, &comms, CHAIN_ID, NOW);
+    assert_eq!(store.ingest(&comms, &p, NOW), Ok(true));
+    store.save_own(&p).unwrap();
+    assert!(store.wallet_for(&comms).is_some());
+
+    store.erase().unwrap();
+    assert_eq!(store.wallet_for(&comms), None);
+    assert_eq!(store.own(), Ok(None));
+    assert!(!dir.join(OWN_FILE).exists() && !dir.join(PEERS_FILE).exists());
+    // Idempotent, and fine on a device that never linked.
+    store.erase().unwrap();
+    LinkStore::new(tmp_dir("erase-empty")).erase().unwrap();
+}
+
+#[test]
+fn erase_clears_a_damaged_peer_file_too() {
+    let dir = tmp_dir("erase-damaged");
+    let store = LinkStore::new(&dir);
+    let (_, comms) = key(2);
+    assert_eq!(
+        store.ingest(&comms, &signed(1, &comms, CHAIN_ID, NOW), NOW),
+        Ok(true)
+    );
+    std::fs::write(dir.join(PEERS_FILE), b"{ not json").unwrap();
+    store.erase().unwrap();
+    assert!(
+        !dir.join(PEERS_FILE).exists(),
+        "sign-out leaves no record of seen wallets"
+    );
+    // After erase, ingest works again from an empty map.
+    assert_eq!(
+        store.ingest(&comms, &signed(1, &comms, CHAIN_ID, NOW), NOW),
+        Ok(true)
+    );
+}
