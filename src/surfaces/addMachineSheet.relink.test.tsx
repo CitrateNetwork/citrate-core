@@ -271,6 +271,145 @@ describe("Add a machine: the network changes while a link is shown", () => {
     expect(byTest("add-machine-relinked")).toBeNull();
   });
 
+  // L7-WP03d (review follow-ups on #1058): notices around a pending link, links core cannot
+  // improve, and remakes that finish after the round moved on.
+
+  it("a notice that arrives while the first link is being made is checked once it is shown", async () => {
+    const addrs = { now: [LAN] };
+    let n1 = 0;
+    let releaseFirst: () => void = () => {};
+    const a = core(addrs, {
+      createLink: vi.fn(() => {
+        n1 += 1;
+        const o = offer(n1, addrs.now); // core picks the addresses when it is called
+        return n1 === 1 ? new Promise<PairOffer>((r) => (releaseFirst = () => r(o))) : Promise.resolve(o);
+      }),
+    });
+    const n = net(addrs);
+    await act(async () => root.render(<AddMachineSheet mode="add" api={a} net={n.domain} groupLabel={null} onClose={() => {}} nowSecs={() => NOW} />));
+    await flush();
+    // The tailnet comes up after core picked link 1's addresses, before its answer arrived.
+    addrs.now = [LAN, TAILNET];
+    await n.fire();
+    expect(a.createLink).toHaveBeenCalledTimes(1);
+    await act(async () => releaseFirst());
+    await flush();
+    expect(a.createLink).toHaveBeenCalledTimes(2);
+    expect(shownLink()).toBe("citrate://pair?c=link2");
+    expect(byTest("add-machine-relinked")?.textContent).toBe(RELINKED);
+  });
+
+  it("a new link that offers the same addresses as the shown one is not announced, and the same reading is not tried again", async () => {
+    // Core offers only what it could bind (here never the tailnet address), so its reading and
+    // the shown link keep differing; one try per reading, and no "new link" for nothing.
+    const addrs = { now: [LAN] };
+    const bound = { now: [LAN] };
+    const a = core(bound);
+    const n = net(addrs);
+    await act(async () => root.render(<AddMachineSheet mode="add" api={a} net={n.domain} groupLabel={null} onClose={() => {}} nowSecs={() => NOW} />));
+    await flush();
+    addrs.now = [LAN, TAILNET];
+    await n.fire();
+    await n.fire();
+    await n.fire();
+    expect(a.createLink).toHaveBeenCalledTimes(2);
+    expect(shownLink()).toBe("citrate://pair?c=link1");
+    expect(byTest("add-machine-relinked")).toBeNull();
+  });
+
+  it("the same reading with an IPv6 address is not tried again either", async () => {
+    // Review #1183: privateAddrs holds plain addresses (IPv6 too), never `ip:port` hints.
+    const V6 = "fd7a:115c:a1e0::5";
+    const addrs = { now: [LAN] };
+    const bound = { now: [LAN] };
+    const a = core(bound);
+    const n = net(addrs);
+    await act(async () => root.render(<AddMachineSheet mode="add" api={a} net={n.domain} groupLabel={null} onClose={() => {}} nowSecs={() => NOW} />));
+    await flush();
+    addrs.now = [V6, LAN];
+    await n.fire();
+    await n.fire();
+    expect(a.createLink).toHaveBeenCalledTimes(2);
+  });
+
+  it("a reading whose new link could not be made is tried again", async () => {
+    const addrs = { now: [LAN] };
+    let calls = 0;
+    const a = core(addrs, {
+      createLink: vi.fn(async () => {
+        calls += 1;
+        if (calls === 2) throw new Error("pairing service busy");
+        return offer(calls, addrs.now);
+      }),
+    });
+    const n = net(addrs);
+    await act(async () => root.render(<AddMachineSheet mode="add" api={a} net={n.domain} groupLabel={null} onClose={() => {}} nowSecs={() => NOW} />));
+    await flush();
+    addrs.now = [LAN, TAILNET];
+    await n.fire();
+    expect(shownLink()).toBe("citrate://pair?c=link1");
+    await n.fire();
+    expect(a.createLink).toHaveBeenCalledTimes(3);
+    expect(shownLink()).toBe("citrate://pair?c=link3");
+  });
+
+  it("a remake that finishes after the first link's expiry is not shown", async () => {
+    let now = NOW;
+    const addrs = { now: [LAN] };
+    let n1 = 0;
+    let releaseSecond: () => void = () => {};
+    const a = core(addrs, {
+      createLink: vi.fn(() => {
+        n1 += 1;
+        const o = offer(n1, addrs.now);
+        return n1 === 2 ? new Promise<PairOffer>((r) => (releaseSecond = () => r(o))) : Promise.resolve(o);
+      }),
+    });
+    const n = net(addrs);
+    const render = async () => act(async () => root.render(<AddMachineSheet mode="add" api={a} net={n.domain} groupLabel={null} onClose={() => {}} nowSecs={() => now} />));
+    await render();
+    await flush();
+    addrs.now = [LAN, TAILNET];
+    await n.fire();
+    expect(a.createLink).toHaveBeenCalledTimes(2);
+    // Link 1 expires (NOW + 700) before core answers.
+    now = NOW + 701;
+    await render();
+    await act(async () => releaseSecond());
+    await flush();
+    expect(byTest("add-machine-expired")).not.toBeNull();
+    expect(byTest("add-machine-relinked")).toBeNull();
+  });
+
+  it("a remake that finishes after the other machine joined is not shown", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    let rosterNow: FleetDevice[] = [];
+    const addrs = { now: [LAN] };
+    let n1 = 0;
+    let releaseSecond: () => void = () => {};
+    const a = core(addrs, {
+      roster: async () => rosterNow,
+      createLink: vi.fn(() => {
+        n1 += 1;
+        const o = offer(n1, addrs.now);
+        return n1 === 2 ? new Promise<PairOffer>((r) => (releaseSecond = () => r(o))) : Promise.resolve(o);
+      }),
+    });
+    const n = net(addrs);
+    await act(async () => root.render(<AddMachineSheet mode="add" api={a} net={n.domain} groupLabel={null} onClose={() => {}} nowSecs={() => NOW} />));
+    await flush();
+    addrs.now = [LAN, TAILNET];
+    await n.fire();
+    rosterNow = [dev("new", "MacBook Air")];
+    await act(async () => vi.advanceTimersByTime(ROSTER_POLL_MS));
+    await flush();
+    expect(byTest("add-machine-joined")).not.toBeNull();
+    await act(async () => releaseSecond());
+    await flush();
+    expect(byTest("add-machine-joined")).not.toBeNull();
+    expect(byTest("add-machine-relinked")).toBeNull();
+  });
+
   it("stops listening when the sheet closes", async () => {
     const addrs = { now: [LAN] };
     const n = net(addrs);

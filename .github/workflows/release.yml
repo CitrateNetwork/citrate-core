@@ -323,7 +323,8 @@ jobs:
           mkdir -p src-tauri/binaries src-tauri/llama src-tauri/models
           if [ "$STAGE_PINNED" = true ]; then
             for b in "${SIDECARS[@]}"; do
-              f="$(cd "$DL" && ls "$b"-aarch64-apple-darwin-????????????)"
+              # The exact verified asset name (plain rev or #1541 digest-qualified), not a glob.
+              f="$(scripts/ci/pinned-sidecar-asset.sh "$b" aarch64-apple-darwin "${ASSETS[@]}")"
               cp "$DL/$f" "src-tauri/binaries/$b-aarch64-apple-darwin"
             done
           fi
@@ -821,7 +822,8 @@ jobs:
           mkdir -p src-tauri/binaries src-tauri/llama src-tauri/models
           if [ "$STAGE_PINNED" = true ]; then
             for b in "${SIDECARS[@]}"; do
-              f="$(cd "$DL" && ls "$b-$TRIPLE"-????????????)"
+              # The exact verified asset name (plain rev or #1541 digest-qualified), not a glob.
+              f="$(scripts/ci/pinned-sidecar-asset.sh "$b" "$TRIPLE" "${ASSETS[@]}")"
               install -m 755 "$DL/$f" "src-tauri/binaries/$b-$TRIPLE"
             done
             # The app runs llama-server from resources llama/ (serve.rs bundled_llama_path); the
