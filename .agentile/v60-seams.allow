@@ -65,6 +65,16 @@ l0-wp10a src-tauri/src/fl_datasets_tests.rs
 l0-wp10a release/evidence/chain/68434069de70/agreement-x86_64.json
 l0-wp10a release/evidence/chain/68434069de70/agreement-aarch64.json
 
+# L2-WP04s (#1581): stop all over L1's ACP stop; L1's stop_all_agent_sessions answers the session keys it
+# stopped so L2 can mark each one HIC-X. Keyed to this PR.
+
+# L2-WP04s stop all over L1's ACP stop (L1 agent_runtime_ipc answers the stopped session keys). Keyed to #1583 (no-lane seam branch).
+pr-1583 src-tauri/src/agent_runtime_ipc.rs
+pr-1583 src-tauri/src/agent_runtime_ipc_tests.rs
+pr-1583 src-tauri/src/lanes/l2/hic/ipc.rs
+pr-1583 src-tauri/src/lanes/l2/hic/ipc_tests.rs
+pr-1583 src/agent/hic.ts
+
 # L0-WP08c lift of L3-WP12 (delete the orphan surfaces Train, People and Comms; reference diff core #1279 by
 # the L4+L3 lead, L3 commits unchanged; ADR 2026-11-30-l3-orphan-surfaces-deleted names the removed
 # tests and their replacements). The L3 files ride on this L0 branch; L8's src/fl/roundLedgers.ts takes
@@ -104,6 +114,12 @@ l0-wp10d fixtures/pqc/groups-history-v2/x-wing-public-key.sha256
 # answers to it; L9's invite_seal.rs gains the public-key accessor and loses its "not wired" allows.
 l0-wp05v src-tauri/src/invite_seal.rs
 l0-wp05v src-tauri/src/invite_seal_hybrid_tests.rs
+# L0-WP05w storage seam for lane L9 (L9-WP15 part 2, owner PQ-parity rule): storage.rs (L0, frozen
+# hotspot) seals private files before kubo and opens them on retrieve through L9's new
+# lanes/l9/ipfs_seal.rs; L9's module line rides along on this L0 branch.
+l0-wp05w src-tauri/src/lanes/l9/mod.rs
+l0-wp05w src-tauri/src/lanes/l9/ipfs_seal.rs
+l0-wp05w src-tauri/src/lanes/l9/ipfs_seal_tests.rs
 # L0-WP10h PQ-at-rest seal, part 3 for lane L9 (L9-WP14 3/4, was core #1259 / #1262; owner PQ-parity
 # rule): the L8 FL work-settings store (fl_work.rs, which also holds L8-WP05's sealed worker key)
 # seals through lanes/l9/pqc_seal.rs; new writes are CPE-1 (X-Wing) and its v1 files still open.
@@ -149,6 +165,21 @@ l0-wp10j src-tauri/src/cluster_mesh.rs
 l0-wp01d components/src/lib.rs
 l0-wp01d components/src/mcp_subregistry.rs
 
+# L3-WP15b (#1576, inbox account scope): group activity is bound to the auth session, which needs L4's
+# group slice and activity module to read the auth epoch and drop stale results. Keyed to this PR.
+
+# L3-WP15b inbox account scope (L3 inbox + L4 group activity bound to the auth session). Keyed to #1584 (no-lane seam branch).
+pr-1584 src/notify/inboxIdentity.test.ts
+pr-1584 src/notify/inboxSlice.test.ts
+pr-1584 src/notify/inboxSlice.ts
+pr-1584 src/notify/setupSource.test.ts
+pr-1584 src/notify/sources/index.ts
+pr-1584 src/notify/sources/mentions.test.ts
+pr-1584 src/notify/sources/mentions.ts
+pr-1584 src/shell/actions/l3/auth.ts
+pr-1584 src/shell/slices/groups.ts
+pr-1584 src/surfaces/groups/groupActivity.ts
+
 # L0-WP07e store action extraction, local model (lanes/L0_INTEGRATION_SEAMS.md 5, L0-WP07): the L3
 # test that calls Store.prototype.verifyModel on a stub Store binds the stub's internals view, which
 # the moved verifyModel reads for stopModelPoll. Test-only edit; its assertions are unchanged.
@@ -175,6 +206,16 @@ l0-wp09d src-tauri/src/mcp_auth/mod.rs
 # L6-WP18 review (#990): L1's routed-launch check becomes pub(crate) so the sign-in records ask the
 # launch path itself whether a proxy-key sign-in can run (Rule 9). Visibility only.
 l0-wp09d src-tauri/src/agent_runtime_ipc.rs
+
+# L3-WP19b (#1577, #825): the session generation guard in kit's OIDC manager (L0's kit/src) that keeps a
+# refresh started before a sign-out from writing after it. Keyed to this PR.
+
+# L3-WP19b #825 relogin race (L3 auth actions + L0 kit OIDC generation guard). Keyed to #1587 (no-lane seam branch).
+pr-1587 kit/src/oidc.rs
+pr-1587 kit/src/oidc_tests.rs
+pr-1587 src/shell/actions/l3/auth.ts
+pr-1587 src/shell/actions/l3/membership.test.ts
+pr-1587 src/shell/actions/l3/membership.ts
 
 # PR #1028 (fix/flake-l4-outside-sealed-private-dir, a branch with no lane): the "outside" file of
 # the media_intake and groups_history traversal tests lives in each test's own folder instead of
@@ -242,6 +283,13 @@ pr-965 src/shell/actions/l4/chatHistory.ts
 pr-965 src/shell/actions/l4/threadEdit.ts
 pr-965 src/shell/branchChat.store.test.ts
 pr-965 src/shell/store.ts
+
+# L4-WP18h (#1575): sealed media chips stay in chat history; chatHistory.ts and its test are L0's (the
+# history slice), the change is L4's media refs. Keyed to this PR.
+
+# L4-WP18h media refs kept in L0's chat history slice. Keyed to #1585 (no-lane seam branch).
+pr-1585 src/shell/slices/chatHistory.media.test.ts
+pr-1585 src/shell/slices/chatHistory.ts
 
 # PR #1015 (fix/flake-oidc-ureq-eintr, a branch with no lane): ureq 3.3.0 -> 3.5.2 retries socket
 # reads interrupted by SIGCHLD (the kidless-token sign-in flake, algesten/ureq#1205). The lock bump,
@@ -399,6 +447,15 @@ l0-wp07m src/agent/toolchainGuidance.card.test.tsx
 l0-wp07m src/agent/toolchainGuidance.test.ts
 l0-wp07m src/agent/toolchainGuidance.ts
 l0-wp07m src/shell/ToolchainCard.tsx
+
+# L3-WP01b L0 half (#1589, no-lane seam branch): loadState migration hook, launch re-check, any-stage auto-arm.
+pr-1589 ci/characterization.d/l3.json
+pr-1589 src/setup/firstRun/stageMigration.test.ts
+pr-1589 src/shell/actions/l3/characterization/launch.characterization.test.ts
+pr-1589 src/shell/activateValidatorStep.store.test.ts
+pr-1589 src/shell/state.ts
+pr-1589 src/shell/store.ts
+pr-1589 src/shell/upgradeV051.test.ts
 
 # L0-WP04b anvil in the startup orphan sweep (SWEEP ask 2, lead 2026-11-30 run 6): L2's devnet writes
 # <app data>/devnet/anvil.pid at start and removes it at stop; the L0 startup sweep reads it and stops

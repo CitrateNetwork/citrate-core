@@ -14,6 +14,9 @@
 import type { GrantStatus } from "../../../bridge/domains";
 import { BRIDGE_MODE } from "../../../bridge/mode";
 import { bridge } from "../../../bridge";
+import { clearInbox, inboxSlice, scopeInboxToIdentity } from "../../../notify/inboxSlice";
+import { invalidateGroupActivitySession } from "../../../surfaces/groups/groupActivity";
+import { clearGroupSessionView } from "../../slices/groups";
 import { isGrantOnChain } from "../../grantReads";
 import type { AppState } from "../../state";
 import type { Store } from "../../store";
@@ -214,6 +217,16 @@ export function applyAuthStatus(
   },
 ): void {
   if (!st.signedIn) return;
+  // Inbox read IDs and previews belong to one authority identity. An absent identity cannot
+  // inherit another account's saved state; a changed claim clears it before the new UI renders.
+  // The authority subject is opaque. Without it, discard Inbox read state instead of
+  // persisting an email address or attributing one account's rows to another.
+  const identityScope = st.sub ? `sub:${st.sub}` : null;
+  if (inboxSlice.get().identityScope !== identityScope) {
+    invalidateGroupActivitySession();
+    clearGroupSessionView();
+  }
+  scopeInboxToIdentity(identityScope);
   const patch: Partial<AppState> = {};
   // Fold the REAL identity so no prototype persona ever surfaces to a signed-in
   // user (Rule 1). The authority issues no display-name claim, so derive a
@@ -279,6 +292,8 @@ export function applyAuthStatus(
 export async function authLogin(store: Store): Promise<void> {
   const internals = storeInternals(store);
   const st = await bridge.auth.login();
+  // #825: a refresh from before the last sign-out must not log this new session out.
+  internals.claimSession.signIns++;
   internals.applyAuthStatus(st);
   settleResume(store.state.signedIn);
   // The login result may carry only id_token claims (no email/wallet). Fold
@@ -446,6 +461,9 @@ export async function authLogout(store: Store): Promise<void> {
   internals.billingAttempt++;
   if (store.state.billingChecking) store.setState({ billingChecking: false });
   await bridge.auth.logout();
+  invalidateGroupActivitySession();
+  clearGroupSessionView();
+  clearInbox();
   store.setState({
     tier: "free",
     // Coherent free/no-membership state — matches the expired-claim path

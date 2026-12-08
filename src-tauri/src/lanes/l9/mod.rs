@@ -12,6 +12,10 @@ mod catalog_pq_sig_tests;
 #[cfg(test)]
 mod groups_history_acceptance_tests;
 pub(crate) mod hooks;
+/// L9-WP15 part 2: private files sealed before the IPFS (kubo) store (L0-WP05w seam).
+pub(crate) mod ipfs_seal;
+#[cfg(test)]
+mod ipfs_seal_tests;
 /// L9-WP14: the one sealed-domain implementation (v1 ML-KEM-768 read, v2 CPE-1 X-Wing write).
 pub(crate) mod pqc_seal;
 #[cfg(test)]
