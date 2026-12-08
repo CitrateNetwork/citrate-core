@@ -51,6 +51,8 @@ macro_rules! v60_commands_l7 {
             fleet::net::firewall::net_firewall_hints,
             // L7-WP08c: "Your machines" (read-only).
             fleet::net::machines::net_machines,
+            // L7-WP08f: the one next step to link a second machine (read-only).
+            fleet::net::checklist::net_link_checklist,
         ])
     };
 }

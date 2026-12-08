@@ -49,12 +49,24 @@ export type LinkSecurity =
 /** The Tailscale reading core already returns (`fleet_tailscale::TailscaleReport`). */
 export type TailscaleReport = TailscaleView["report"];
 
+/** What the Cloudflare WARP client says about itself (core `net::warp_cli::WarpClient`). */
+export type WarpClient =
+  | "notInstalled"
+  | "notRunning"
+  | "needsSetup"
+  | "disconnected"
+  | "connecting"
+  | "connected"
+  | "unknown";
+
 export interface NetStatus {
   /** The member's choice (`net_choose_link`), else the best private link this machine has. */
   link: LinkKind;
   tailscale: TailscaleReport;
   tailscaleVia: "localapi" | "cli" | "none";
-  warp: { present: boolean; ips: string[] };
+  /** `client`: the WARP client's own answer (`warp-cli status`, read-only), present only when WARP
+   *  is up or chosen (L7-WP17 part c). */
+  warp: { present: boolean; ips: string[]; client?: WarpClient };
   /** Addresses the mesh and pairing may bind. */
   privateAddrs: string[];
   pairingPort: number;

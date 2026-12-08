@@ -65,6 +65,16 @@ l0-wp10a src-tauri/src/fl_datasets_tests.rs
 l0-wp10a release/evidence/chain/68434069de70/agreement-x86_64.json
 l0-wp10a release/evidence/chain/68434069de70/agreement-aarch64.json
 
+# L2-WP04s (#1581): stop all over L1's ACP stop; L1's stop_all_agent_sessions answers the session keys it
+# stopped so L2 can mark each one HIC-X. Keyed to this PR.
+
+# L2-WP04s stop all over L1's ACP stop (L1 agent_runtime_ipc answers the stopped session keys). Keyed to #1583 (no-lane seam branch).
+pr-1583 src-tauri/src/agent_runtime_ipc.rs
+pr-1583 src-tauri/src/agent_runtime_ipc_tests.rs
+pr-1583 src-tauri/src/lanes/l2/hic/ipc.rs
+pr-1583 src-tauri/src/lanes/l2/hic/ipc_tests.rs
+pr-1583 src/agent/hic.ts
+
 # L0-WP08c lift of L3-WP12 (delete the orphan surfaces Train, People and Comms; reference diff core #1279 by
 # the L4+L3 lead, L3 commits unchanged; ADR 2026-11-30-l3-orphan-surfaces-deleted names the removed
 # tests and their replacements). The L3 files ride on this L0 branch; L8's src/fl/roundLedgers.ts takes
@@ -98,6 +108,20 @@ l0-wp10d fixtures/pqc/groups-history-v2/README.md
 l0-wp10d fixtures/pqc/groups-history-v2/g-c9a1f00d5eed0b0e6a7a11ce0f0fa11d5ea1ed0ff1ce0b1e55ed0dea1bead0c5.sealed
 l0-wp10d fixtures/pqc/groups-history-v2/keyring-record.hex
 l0-wp10d fixtures/pqc/groups-history-v2/x-wing-public-key.sha256
+
+# L0-WP10h PQ-at-rest seal, part 3 for lane L9 (L9-WP14 3/4, was core #1259 / #1262; owner PQ-parity
+# rule): the L8 FL work-settings store (fl_work.rs, which also holds L8-WP05's sealed worker key)
+# seals through lanes/l9/pqc_seal.rs; new writes are CPE-1 (X-Wing) and its v1 files still open.
+# L9's own module, seal and test edits and the fl-work-v1 fixtures ride along because this branch is
+# L0's. Re-hosted on current main (PQ-REST-SIG, 2026-12-07); L9's code delta is #1259's, unchanged.
+l0-wp10h src-tauri/src/fl_work.rs
+l0-wp10h src-tauri/src/lanes/l9/mod.rs
+l0-wp10h src-tauri/src/lanes/l9/pqc_seal.rs
+l0-wp10h src-tauri/src/lanes/l9/pqc_seal_tests.rs
+l0-wp10h src-tauri/src/lanes/l9/seal_golden_fl_work_tests.rs
+l0-wp10h fixtures/pqc/fl-work-v1/README.md
+l0-wp10h fixtures/pqc/fl-work-v1/keyring-record.hex
+l0-wp10h fixtures/pqc/fl-work-v1/terms.sealed
 # L0-WP10i rustls provider for lane L9 (L9-WP07 core half, was core #1274; owner PQ-in-transit rule): the
 # Cargo.toml, Cargo.lock and lib.rs edits are L0's own paths; L9's new tls_provider module and its
 # mod.rs line ride along because this branch is L0's. The L9 commits are unchanged.
@@ -399,12 +423,7 @@ l0-wp10u src-tauri/src/lanes/l5/adapter_serve.rs
 l0-wp10u src-tauri/src/lanes/l5/adapter_serve_tests.rs
 l0-wp10u src-tauri/src/lanes/l5/mod.rs
 
-# L2-WP04s (#1581): stop all over L1's ACP stop; L1's stop_all_agent_sessions answers the session keys it
-# stopped so L2 can mark each one HIC-X. Keyed to this PR.
-
-# L2-WP04s stop all over L1's ACP stop (L1 agent_runtime_ipc answers the stopped session keys). Keyed to #1583 (no-lane seam branch).
-pr-1583 src-tauri/src/agent_runtime_ipc.rs
-pr-1583 src-tauri/src/agent_runtime_ipc_tests.rs
-pr-1583 src-tauri/src/lanes/l2/hic/ipc.rs
-pr-1583 src-tauri/src/lanes/l2/hic/ipc_tests.rs
-pr-1583 src/agent/hic.ts
+# L0-WP10q L4-WP18 media GC (LEAD DECISION 2026-12-07): the chat history (L0 fallback) removes a
+# conversation's media through L4's sealed media store; L4's store gains erase_all and the MediaGc impl.
+l0-wp10q src-tauri/src/lanes/l4/media_intake.rs
+l0-wp10q src-tauri/src/lanes/l4/media_intake_tests.rs

@@ -315,6 +315,26 @@ impl LinkStore {
         Ok(ok.then_some(p))
     }
 
+    /// Sign-out (L4-WP08c, review S4): remove this member's link and every peer link this device
+    /// verified, so nothing here says which wallets were seen in the member's groups. A damaged
+    /// file is removed too; a device that never linked has nothing to remove.
+    pub(crate) fn erase(&self) -> Result<(), String> {
+        let _held = files_lock();
+        for name in [OWN_FILE, PEERS_FILE] {
+            match std::fs::remove_file(self.dir.join(name)) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => {
+                    return Err(format!(
+                        "the group identity links could not be erased: {}",
+                        e.kind()
+                    ))
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Stop sharing this member's link (peers keep what they already verified).
     pub(crate) fn forget_own(&self) -> Result<(), String> {
         let _held = files_lock();
@@ -358,6 +378,17 @@ impl PendingLinks {
     }
     fn remove(&self, id: &str) {
         self.lock().retain(|(k, _)| k != id);
+    }
+    /// Drop every open request (sign-out): a request opened before sign-out must not be approved
+    /// after it.
+    fn clear(&self) {
+        self.lock().clear();
+    }
+    /// The whole statement an open request asks the wallet to sign (L4-WP08c, review N1: the
+    /// approval card previews only its first 120 characters). None once approved or unknown.
+    pub(crate) fn statement(&self, id: &str) -> Option<String> {
+        self.get(id)
+            .map(|p| link_statement(&p.wallet, &p.comms, CHAIN_ID, &p.nonce))
     }
 }
 
@@ -588,6 +619,36 @@ pub async fn comms_link_ingest(
 #[tauri::command]
 pub async fn comms_link_forget(app: tauri::AppHandle) -> Result<(), String> {
     with_store(app, |_, store| store.forget_own()).await
+}
+
+/// **comms_link_statement**: the whole statement open request `id` asks the wallet to sign, shown
+/// in full next to the approval card (whose preview is cut at 120 characters). None when the
+/// request is unknown or finished. Signs nothing.
+/// Data source: the open link request held here (wallet, group identity, chain, nonce).
+#[tauri::command]
+pub async fn comms_link_statement(
+    app: tauri::AppHandle,
+    id: String,
+) -> Result<Option<String>, String> {
+    with_store(app, move |_, _| Ok(pending_links().statement(&id))).await
+}
+
+/// **comms_link_erase**: on sign-out, remove this member's link and every peer link this device
+/// verified. Runs with the flag off too, so files written before it was turned off still go.
+/// Data source: removes `<app data>/comms-link/own.json` and `peers.json`.
+#[tauri::command]
+pub async fn comms_link_erase(app: tauri::AppHandle) -> Result<(), String> {
+    crate::blocking::off_main(move || {
+        use tauri::Manager;
+        pending_links().clear();
+        let dir = app
+            .path()
+            .app_data_dir()
+            .map_err(|e| e.to_string())?
+            .join(DIR);
+        LinkStore::new(dir).erase()
+    })
+    .await
 }
 
 #[cfg(test)]
