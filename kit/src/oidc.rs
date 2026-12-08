@@ -1099,6 +1099,10 @@ pub struct AuthManager {
     session: Mutex<Option<AuthSession>>,
     /// FIX 2: the in-flight system-browser sign-in, cancellable from the UI.
     attempts: LoginAttempts,
+    /// #825: the session generation, advanced by every sign-in and sign-out. A refresh keeps the
+    /// one it started in and writes its rotated token and session only while it still holds,
+    /// under this lock, so a refresh overtaken by a sign-out (and a new sign-in) writes nothing.
+    generation: Mutex<u64>,
 }
 
 impl AuthManager {
@@ -1108,6 +1112,7 @@ impl AuthManager {
             http,
             session: Mutex::new(None),
             attempts: LoginAttempts::default(),
+            generation: Mutex::new(0),
         }
     }
 
@@ -1135,6 +1140,10 @@ impl AuthManager {
     /// as custody). The only guarded state is `Option<AuthSession>`.
     fn lock(&self) -> std::sync::MutexGuard<'_, Option<AuthSession>> {
         self.session.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn generation(&self) -> std::sync::MutexGuard<'_, u64> {
+        self.generation.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     fn now() -> u64 {
@@ -1257,7 +1266,10 @@ impl AuthManager {
         let claims = self.validate_id_token(&endpoints, tokens.id_token.expose(), &nonce)?;
 
         // 7. Persist the refresh token in the A2 vault (A3.2); access token in
-        //    memory only. The vault must be unlocked — else fail closed.
+        //    memory only. The vault must be unlocked — else fail closed. A new
+        //    generation (#825): a refresh still running from before is void.
+        let mut generation = self.generation();
+        *generation += 1;
         if let Some(refresh) = tokens.refresh_token {
             self.store_refresh(vault, refresh)?;
         }
@@ -1266,6 +1278,7 @@ impl AuthManager {
             tokens.expires_in,
             claims.clone(),
         );
+        drop(generation);
 
         Ok(AuthStatus::from_claims(&claims))
     }
@@ -1519,6 +1532,8 @@ impl AuthManager {
     /// stored token, and refresh the in-memory access token + claims. Survives an
     /// app restart because the token lives in the vault, not memory.
     pub fn refresh(&self, vault: &CustodyVault) -> Result<AuthStatus> {
+        // #825: the generation this refresh belongs to; nothing is written if it moved.
+        let started = *self.generation();
         // Re-resolve endpoints from discovery (same trust-anchor gate as login).
         let endpoints = self.discover()?;
         let refresh = vault.custody_get(REFRESH_SLOT).map_err(AuthError::from)?;
@@ -1556,13 +1571,20 @@ impl AuthManager {
             }
         }
 
-        // Rotate: store the NEW refresh token if the authority rotated it.
-        if let Some(new_refresh) = tokens.refresh_token {
-            self.store_refresh(vault, new_refresh)?;
+        // Rotate: store the NEW refresh token if the authority rotated it, and the
+        // access token, only while no sign-out or sign-in came since (#825).
+        {
+            let generation = self.generation();
+            if *generation != started {
+                return Err(AuthError::NotSignedIn);
+            }
+            if let Some(new_refresh) = tokens.refresh_token {
+                self.store_refresh(vault, new_refresh)?;
+            }
+            // A refreshed access token carries fresh claims via /userinfo (federation
+            // RP rule); prefer a live /userinfo re-check for entitlement.
+            self.set_session_token(tokens.access_token.expose(), tokens.expires_in);
         }
-        // A refreshed access token carries fresh claims via /userinfo (federation
-        // RP rule); prefer a live /userinfo re-check for entitlement.
-        self.set_session_token(tokens.access_token.expose(), tokens.expires_in);
         let claims = self.userinfo_inner(&endpoints, tokens.access_token.expose())?;
         // sub continuity also holds against /userinfo.
         if let Some(prev) = prior_sub.as_deref() {
@@ -1570,7 +1592,13 @@ impl AuthManager {
                 return Err(AuthError::IdTokenInvalid);
             }
         }
-        self.set_session_claims(claims.clone());
+        {
+            let generation = self.generation();
+            if *generation != started {
+                return Err(AuthError::NotSignedIn);
+            }
+            self.set_session_claims(claims.clone());
+        }
         Ok(AuthStatus::from_claims(&claims))
     }
 
@@ -1907,6 +1935,8 @@ impl AuthManager {
     /// local secret is always cleared even if the authority is unreachable, so a
     /// signed-out client never keeps a live token locally.
     pub fn logout(&self, vault: &CustodyVault) -> Result<()> {
+        // #825: a new generation first, so a refresh in flight writes nothing after this.
+        *self.generation() += 1;
         // Read + revoke the refresh token if the vault is unlocked and holds one.
         // The revocation endpoint comes from discovery (`revocation_endpoint`,
         // served at `/token/revocation`). Discovery is best-effort here: if the

@@ -4,7 +4,7 @@
 import { listen } from "@tauri-apps/api/event";
 import { invoke } from "./invoke";
 import type { NotifyDomain } from "../lanes/l3";
-import type { NotifyOutcome, NotifyPrefs, NotifyRequest } from "../../notify/prefs";
+import type { NotifyOutcome, NotifyPermission, NotifyPrefs, NotifyRequest } from "../../notify/prefs";
 import { OPEN_INBOX_EVENT, trayCount, type TrayPrefs } from "../../notify/tray";
 
 export const tauriNotify: NotifyDomain = {
@@ -16,6 +16,15 @@ export const tauriNotify: NotifyDomain = {
   },
   post(request) {
     return invoke<NotifyOutcome>("notify_post", { request });
+  },
+  permissionGet() {
+    return invoke<NotifyPermission>("notify_permission_get");
+  },
+  permissionRequest() {
+    return invoke<NotifyPermission>("notify_permission_request");
+  },
+  takeClicked() {
+    return invoke<{ route: string; itemId: string } | null>("notify_take_clicked");
   },
   trayPrefsGet() {
     return invoke<TrayPrefs>("tray_prefs_get");

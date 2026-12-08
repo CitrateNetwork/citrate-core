@@ -3,6 +3,7 @@
 // `./invoke`.
 import type { RepoInspection } from "../domains/modelsCatalog";
 import type { ChatImageResult, CompanionStatus, DownloadPreflight, LicenseAcceptance, MediaDomain, MediaImageOptions, ModelCapabilities, SpeakOutcome, TtsStatus, VoiceSettings, VoiceStatus } from "../lanes/l5";
+import type { EvalFiles } from "../../models/loraEval";
 import { invoke } from "./invoke";
 
 /** L5-WP08: the same deadline as `media_generate_image` in ./invoke (the local image server is
@@ -58,6 +59,9 @@ export const tauriMedia: MediaDomain = {
   voiceModelDownload() {
     // A 60 MB download plus a sha256 verify: no invoke deadline.
     return invoke<VoiceStatus>("voice_model_download", {}, Infinity);
+  },
+  saveEvalRun(adapterSha256, run) {
+    return invoke<EvalFiles>("lora_eval_save", { adapterSha256, run });
   },
   ttsStatus() {
     return invoke<TtsStatus>("voice_tts_status", {});
