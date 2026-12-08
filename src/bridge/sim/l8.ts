@@ -10,12 +10,20 @@ export const NO_COORDINATOR_IN_PREVIEW = "the browser preview cannot read or ver
 /** Why the preview cannot plan, write or withdraw a round consent. */
 export const NO_CONSENT_STORE_IN_PREVIEW = "the browser preview has no round list to plan against and no consent records to write";
 
+/** Why the preview cannot enroll this computer (L8-WP11d). */
+export const NO_WORKER_KEY_IN_PREVIEW = "the browser preview has no sealed FL worker key store; set this computer up in the desktop app";
+
 export function simTrainTogether(_host: SimHost): TrainTogetherDomain {
+  const noKey = (method: string) => Promise.reject(new Unavailable("trainTogether", method, NO_WORKER_KEY_IN_PREVIEW));
   return {
     rounds: () => Promise.reject(new Unavailable("trainTogether", "rounds", NO_COORDINATOR_IN_PREVIEW)),
     plan: () => Promise.reject(new Unavailable("trainTogether", "plan", NO_CONSENT_STORE_IN_PREVIEW)),
     apply: () => Promise.reject(new Unavailable("trainTogether", "apply", NO_CONSENT_STORE_IN_PREVIEW)),
     withdraw: () => Promise.reject(new Unavailable("trainTogether", "withdraw", NO_CONSENT_STORE_IN_PREVIEW)),
+    workerKeyStatus: () => noKey("workerKeyStatus"),
+    workerKeyCreate: () => noKey("workerKeyCreate"),
+    workerBindingRequest: () => noKey("workerBindingRequest"),
+    workerJoinRequest: () => noKey("workerJoinRequest"),
     roundDetail: () => Promise.reject(new Unavailable("trainTogether", "roundDetail", NO_COORDINATOR_IN_PREVIEW)),
   };
 }
