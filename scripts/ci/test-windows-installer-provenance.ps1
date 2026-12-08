@@ -25,7 +25,7 @@ $record = Join-Path $pkg "$name.provenance.json"
 [IO.File]::WriteAllBytes($setup, [byte[]](1, 2, 3, 4))
 Set-Content -LiteralPath $verifier -Value ($body -join "`n") -Encoding utf8
 $saved = @{}
-foreach ($key in @('RUNNER_TEMP', 'GITHUB_STEP_SUMMARY', 'GITHUB_SHA', 'GITHUB_RUN_ID', 'GITHUB_RUN_ATTEMPT', 'REUSE_BUNDLE')) {
+foreach ($key in @('RUNNER_TEMP', 'GITHUB_STEP_SUMMARY', 'GITHUB_SHA', 'GITHUB_RUN_ID', 'GITHUB_RUN_ATTEMPT', 'REUSE_BUNDLE', 'STAGE', 'REUSE_SIDECARS_RUN')) {
   $saved[$key] = [Environment]::GetEnvironmentVariable($key)
 }
 
@@ -47,13 +47,40 @@ try {
   $env:GITHUB_SHA = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
   $env:GITHUB_RUN_ID = '2468'
   $env:GITHUB_RUN_ATTEMPT = '2'
+  $env:STAGE = 'pinned'
+  $env:REUSE_SIDECARS_RUN = ''
   $version = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
   $hash = (Get-FileHash -LiteralPath $setup -Algorithm SHA256).Hash.ToLowerInvariant()
   $base = [ordered]@{
     version = $version; commit = $env:GITHUB_SHA; runId = [long]2468; runAttempt = [int]2
     target = 'x86_64-pc-windows-msvc'; filename = $name; sha256 = $hash
+    stage = 'pinned'; sidecarsRun = ''; unpinned = @()
   }
   Test-Case 'valid fresh' $base $true '' 'same-run installer provenance'
+  Test-Case 'valid fresh candidate' $base $true '' 'release candidate (pinned stage'
+  # REVIEWER-4 on #1605: how the sidecars were staged is recorded and checked against this run.
+  foreach ($case in @(
+      @('stage mismatch', 'stage', 'build'),
+      @('bad stage', 'stage', 'other'),
+      @('sidecars run mismatch', 'sidecarsRun', '777'),
+      @('non-string sidecars run', 'sidecarsRun', 0),
+      @('non-array unpinned', 'unpinned', 'citrate-node'),
+      @('bad unpinned name', 'unpinned', @('../x')))) {
+    $bad = [ordered]@{}; foreach ($key in $base.Keys) { $bad[$key] = $base[$key] }
+    $bad[$case[1]] = $case[2]
+    Test-Case $case[0] $bad $false
+  }
+  $missing = [ordered]@{}; foreach ($key in $base.Keys) { if ($key -ne 'stage') { $missing[$key] = $base[$key] } }
+  Test-Case 'missing stage' $missing $false
+  # A probe still smoke-tests, but is labelled so (release-local refuses it).
+  $env:STAGE = 'build'
+  $probe = [ordered]@{}; foreach ($key in $base.Keys) { $probe[$key] = $base[$key] }
+  $probe['stage'] = 'build'; $probe['unpinned'] = @('citrate-node', 'mem-mcp')
+  Test-Case 'build-stage probe' $probe $true '' 'probe; not a release candidate'
+  $env:STAGE = 'pinned'
+  $unp = [ordered]@{}; foreach ($key in $base.Keys) { $unp[$key] = $base[$key] }
+  $unp['unpinned'] = @('hermes-sidecar')
+  Test-Case 'pinned stage with an unpinned sidecar' $unp $true '' 'probe; not a release candidate'
   Test-Case 'root array' @($base) $false
   foreach ($field in @('filename', 'target', 'sha256', 'version', 'commit')) {
     $bad = [ordered]@{}; foreach ($key in $base.Keys) { $bad[$key] = $base[$key] }

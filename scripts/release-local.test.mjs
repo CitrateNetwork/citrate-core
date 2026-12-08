@@ -41,7 +41,7 @@ beforeEach(() => {
   fs.writeFileSync(path.join(dir, "windows", WINDOWS_FILE), bytes);
   fs.writeFileSync(
     path.join(dir, "windows", WINDOWS_MANIFEST),
-    `${JSON.stringify({ version: conf.version, commit: HEAD, runId: 987654321, runAttempt: 2, target: "x86_64-pc-windows-msvc", filename: WINDOWS_FILE, sha256: createHash("sha256").update(bytes).digest("hex") })}\n`,
+    `${JSON.stringify({ version: conf.version, commit: HEAD, runId: 987654321, runAttempt: 2, target: "x86_64-pc-windows-msvc", filename: WINDOWS_FILE, sha256: createHash("sha256").update(bytes).digest("hex"), stage: "pinned", sidecarsRun: "", unpinned: [] })}\n`,
   );
   fs.mkdirSync(path.join(dir, "Citrate Core.app"));
 });
@@ -340,7 +340,7 @@ describe("release-local.sh Windows handoff validation (--check-args)", () => {
     fs.writeFileSync(manifestPath(), JSON.stringify(doc));
   };
 
-  it("accepts the exact nonempty EXE and seven-field manifest bound to version, commit, run attempt, target, filename, and bytes", () => {
+  it("accepts the exact nonempty EXE and ten-field manifest bound to version, commit, run attempt, target, filename, bytes, pinned stage and no reused or unpinned sidecars", () => {
     const r = run(["--version", conf.version, ...linux()]);
     expect(r.code, r.err).toBe(0);
   });
@@ -378,7 +378,16 @@ describe("release-local.sh Windows handoff validation (--check-args)", () => {
     ["wrong target", () => rewrite((d) => (d.target = "aarch64-pc-windows-msvc")), /manifest target .* expected x86_64-pc-windows-msvc/],
     ["wrong filename", () => rewrite((d) => (d.filename = "other.exe")), /manifest filename .* expected Citrate-Core-windows-x86_64-setup\.exe/],
     ["wrong SHA-256", () => rewrite((d) => (d.sha256 = "0".repeat(64))), /manifest SHA-256 .* does not match/],
-    ["extra manifest field", () => rewrite((d) => (d.unreviewed = true)), /manifest fields must be exactly version, commit, runId, runAttempt, target, filename, sha256/],
+    ["extra manifest field", () => rewrite((d) => (d.unreviewed = true)), /manifest fields must be exactly version, commit, runId, runAttempt, target, filename, sha256, stage, sidecarsRun, unpinned/],
+    // REVIEWER-4 on #1605: a dry_run_stage=build probe (or a run that reused another run's
+    // sidecars, or bundled sidecars with no Windows pin) at TARGET is never a release candidate.
+    ["missing stage", () => rewrite((d) => delete d.stage), /manifest fields must be exactly/],
+    ["build-stage probe", () => rewrite((d) => (d.stage = "build")), /manifest stage 'build', expected 'pinned'/],
+    ["non-string stage", () => rewrite((d) => (d.stage = ["pinned"])), /manifest stage \['pinned'\], expected 'pinned'/],
+    ["reused sidecar run", () => rewrite((d) => (d.sidecarsRun = "123456")), /manifest sidecarsRun must be empty/],
+    ["non-string sidecar run", () => rewrite((d) => (d.sidecarsRun = 0)), /manifest sidecarsRun must be empty/],
+    ["unpinned sidecars", () => rewrite((d) => (d.unpinned = ["citrate-node"])), /manifest lists unpinned sidecars: citrate-node/],
+    ["non-array unpinned", () => rewrite((d) => (d.unpinned = "")), /manifest unpinned must be an empty list/],
   ];
   for (const [what, breakIt, message] of invalid) {
     it(`refuses a ${what} before leaving argument checks`, () => {

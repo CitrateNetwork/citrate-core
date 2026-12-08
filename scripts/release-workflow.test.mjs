@@ -57,9 +57,15 @@ describe("release-windows.yml unsigned updater handoff", () => {
     expect(windowsWf).toContain('if ($setup[0].Name -ne $expectedSetup)');
     expect(windowsWf).toContain('$inst = "Citrate-Core-windows-x86_64-setup.exe"');
     expect(windowsWf).toContain('$manifest = "$inst.provenance.json"');
-    for (const field of ["version", "commit", "runId", "runAttempt", "target", "filename", "sha256"]) {
+    for (const field of ["version", "commit", "runId", "runAttempt", "target", "filename", "sha256", "stage", "sidecarsRun", "unpinned"]) {
       expect(windowsWf).toContain(`${field} =`);
     }
+    // REVIEWER-4 on #1605: the record says how the sidecars were staged, so release-local can
+    // refuse a probe (dry_run_stage build), reused sidecars, or sidecars with no Windows pin.
+    expect(windowsWf).toContain("stage = $env:STAGE");
+    expect(windowsWf).toContain("sidecarsRun = [string]$env:REUSE_SIDECARS_RUN");
+    expect(windowsWf).toContain("unpinned = @(");
+    expect(windowsWf).toContain('echo "UNPINNED_SIDECARS=');
     expect(windowsWf).toContain("runId = [long]$env:GITHUB_RUN_ID");
     expect(windowsWf).toContain("runAttempt = [int]$env:GITHUB_RUN_ATTEMPT");
     expect(windowsWf).toContain("[ordered]@{");
@@ -82,9 +88,12 @@ describe("release-windows.yml unsigned updater handoff", () => {
     expect(verify).toBeLessThan(install);
     const step = smoke.slice(verify, install);
     expect(step).toContain("Get-FileHash -LiteralPath $setup -Algorithm SHA256");
-    for (const field of ["filename", "sha256", "target", "version", "commit", "runId", "runAttempt"]) {
+    for (const field of ["filename", "sha256", "target", "version", "commit", "runId", "runAttempt", "stage", "sidecarsRun", "unpinned"]) {
       expect(step).toContain(`$manifest.${field}`);
     }
+    expect(step).toContain("$manifest.stage -cne $env:STAGE");
+    expect(step).toContain("$manifest.sidecarsRun -cne [string]$env:REUSE_SIDECARS_RUN");
+    expect(step).toContain("probe; not a release candidate");
     expect(step).toContain("$env:GITHUB_SHA");
     expect(step).toContain("$env:GITHUB_RUN_ID");
     expect(step).toContain("$env:GITHUB_RUN_ATTEMPT");
