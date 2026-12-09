@@ -69,3 +69,7 @@ mod lora_factory_tests;
 pub(crate) mod adapter_serve;
 #[cfg(test)]
 mod adapter_serve_tests;
+// L5-WP12: voice out on the system's own voices (lead decision Q4).
+pub(crate) mod voice_tts;
+#[cfg(test)]
+mod voice_tts_tests;

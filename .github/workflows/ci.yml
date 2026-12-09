@@ -69,13 +69,18 @@ jobs:
       - name: audit
         run: |
           cargo install cargo-audit --locked
-          # RUSTSEC-2025-0055 (tracing-subscriber 0.2 ANSI-escape log poisoning):
-          # not fixable from this lockfile — pulled transitively via the private
-          # citrate-commd -> ark-relations 0.4 dep, which pins tracing 0.2; the fix
-          # is a breaking 0.3.x that ark-relations must adopt upstream. Low-severity
-          # (log-injection, reachable only through that ZK dep's logging). Revisit
-          # when ark-relations bumps tracing. All other advisories are cleared
-          # (rustls bumped to 0.23.45) or non-failing unmaintained warnings.
+          # RUSTSEC-2025-0055 (tracing-subscriber < 0.3.20: fmt output did not escape ANSI
+          # sequences in logged values). Cargo.lock holds 0.2.25 only, through ark-relations 0.4.0,
+          # which citrate-commd (citrate-chain at the pinned rev) pulls via ark-crypto-primitives
+          # 0.4's default std feature. It is compiled but not reachable: ark-relations uses it only
+          # for ConstraintLayer, which takes effect only if a program installs it, and neither core
+          # nor commd does. Fix: commd takes ark-crypto-primitives with default-features = false
+          # (chain lane, class C), then core re-pins commd and the guard reports the ignore stale.
+          # EXPIRES 2027-01-31 (dated 2026-12-07; it had no expiry before). The guard fails on any
+          # other user of a tracing-subscriber below 0.3.20, a stale ignore, or after that day.
+          # Evidence: the docstring of scripts/check-tracing-subscriber-users.py.
+          python3 scripts/check-tracing-subscriber-users.py --self-test
+          python3 scripts/check-tracing-subscriber-users.py
           # RUSTSEC-2026-0367/0368/0369 (zip < 9: set-id bits kept, symlink targets outside the
           # destination, permissions applied through symlinks; all in ZipArchive::extract) and
           # RUSTSEC-2026-0429 (zip < 9: ZipArchive::extract aborts the process on a symlink entry

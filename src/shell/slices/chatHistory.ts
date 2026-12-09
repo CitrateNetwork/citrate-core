@@ -144,6 +144,14 @@ export function archivable(msgs: ChatMsg[]): ChatMsg[] {
       if (typeof m.model === "string" && m.model) keep.model = m.model.slice(0, 120);
       if (m.steer === "taken") keep.steer = "taken";
       if (Array.isArray(m.attachments) && m.attachments.length > 0) keep.attachments = m.attachments.slice(0, 6);
+      // Keep only the sealed media reference and display metadata. Never archive a picked path
+      // or an unexpected property from a webview object alongside the conversation.
+      if (Array.isArray(m.media) && m.media.length > 0) {
+        keep.media = m.media.map(({ id, kind, mime, name, bytes, sha256, blobId, source, intakeError }) => ({
+          id, kind, mime, name, bytes, sha256, blobId, source,
+          ...(intakeError ? { intakeError } : {}),
+        }));
+      }
       // A proposal that was still open is kept as expired: a card restored from history can never
       // be confirmed with terms proposed in another session (Hermes proposes again).
       if (m.proposal) keep.proposal = expireOpenProposal(m.proposal);
@@ -153,7 +161,8 @@ export function archivable(msgs: ChatMsg[]): ChatMsg[] {
 }
 
 const sameMsgs = (a: ChatMsg[], b: ChatMsg[]) =>
-  a.length === b.length && a.every((m, i) => m.id === b[i].id && m.text === b[i].text && m.who === b[i].who && m.error === b[i].error);
+  a.length === b.length && a.every((m, i) => m.id === b[i].id && m.text === b[i].text && m.who === b[i].who && m.error === b[i].error
+    && JSON.stringify(m.media ?? []) === JSON.stringify(b[i].media ?? []));
 
 const byRecency = (x: ChatThread, y: ChatThread) => y.updatedAt - x.updatedAt;
 
