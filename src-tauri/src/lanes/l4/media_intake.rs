@@ -40,7 +40,9 @@
 //! keyring too, so old blocks of every deleted file (APFS, an SSD) no longer open with any key on
 //! this device. While other blobs remain, an old block of a deleted blob stays sealed under the
 //! current key; an OS backup taken earlier can hold both a file and the keychain item (see
-//! `hermes_history.rs`). Retention follows the chat thread (WP18b deletes a thread's blobs with it).
+//! `hermes_history.rs`). Retention follows the chat thread (L4-WP18 media GC,
+//! `hermes_history::MediaGc`): erasing a conversation (one, by retention, by the cap) removes the
+//! blobs only it referenced, and "Delete all" removes the key, then every blob.
 //!
 //! **Fail closed.** A file that does not open is never shown; blobs with no key in the keyring are
 //! refused and a new key is never minted over them; an unreachable keyring refuses every read and
@@ -504,6 +506,85 @@ impl<'a> MediaStore<'a> {
         }
         Ok(())
     }
+
+    /// L4-WP18 media GC ("Delete all" of the chat history): the key FIRST, so every blob and
+    /// every old block of one stops opening at once (crypto-erase), then every sealed file of
+    /// this store. Files that are not this store's are left alone. A keyring that cannot delete
+    /// refuses before any file goes.
+    pub fn erase_all(&self) -> Result<(), String> {
+        let _g = STORE_LOCK
+            .lock()
+            .map_err(|_| "the media store lock is poisoned")?;
+        self.keyring
+            .delete(KEY_ACCOUNT)
+            .map_err(|_| Self::unreachable())?;
+        let rd = match std::fs::read_dir(&self.dir) {
+            Ok(r) => r,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => {
+                return Err(format!(
+                    "the media folder cannot be read ({})",
+                    io_reason(e.kind())
+                ))
+            }
+        };
+        for e in rd.filter_map(Result::ok) {
+            let ours = e
+                .file_name()
+                .to_str()
+                .and_then(|n| n.strip_suffix(".sealed"))
+                .and_then(|s| {
+                    s.strip_prefix(RECORD_PREFIX)
+                        .or_else(|| s.strip_prefix(BLOB_PREFIX))
+                })
+                .is_some_and(valid_blob_id);
+            if !ours {
+                continue;
+            }
+            match std::fs::remove_file(e.path()) {
+                Err(err) if err.kind() != std::io::ErrorKind::NotFound => {
+                    return Err(format!(
+                        "the media could not be removed ({})",
+                        io_reason(err.kind())
+                    ))
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+}
+
+/// L4-WP18 media GC: the chat history removes a conversation's media through L4's store.
+impl crate::hermes_history::MediaGc for MediaStore<'_> {
+    fn delete_media(&self, ids: &[String]) -> Result<(), String> {
+        for id in ids.iter().filter(|id| valid_blob_id(id)) {
+            self.delete(id)?;
+        }
+        Ok(())
+    }
+
+    fn erase_all_media(&self) -> Result<(), String> {
+        self.erase_all()
+    }
+}
+
+/// `<app data>/media`, refused when it is outside Citrate Core's protected data folder.
+pub(crate) fn media_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+    use tauri::Manager;
+    let dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| e.to_string())?
+        .join(MEDIA_DIR);
+    // The agent sidecar is denied Citrate's app data, so it never reads this folder directly.
+    if crate::grant_deny::denied_location(&dir).is_none() {
+        return Err(
+            "the media folder is outside Citrate Core's protected data folder; media stays closed"
+                .into(),
+        );
+    }
+    Ok(dir)
 }
 
 /// A copied file's bytes, or `None` for a file kept by reference.
@@ -540,19 +621,7 @@ fn with_store<T: Send + 'static>(
                 "media intake is off on this device ({FLAG}); the file is kept as a name only"
             ));
         }
-        use tauri::Manager;
-        let dir = app
-            .path()
-            .app_data_dir()
-            .map_err(|e| e.to_string())?
-            .join(MEDIA_DIR);
-        // The agent sidecar is denied Citrate's app data, so it never reads this folder directly.
-        if crate::grant_deny::denied_location(&dir).is_none() {
-            return Err(
-                "the media folder is outside Citrate Core's protected data folder; media stays closed"
-                    .into(),
-            );
-        }
+        let dir = media_dir(&app)?;
         let keyring = crate::custody::OsKeyring::legacy();
         f(&MediaStore::new(dir, &keyring))
     })

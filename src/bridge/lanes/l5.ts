@@ -6,6 +6,7 @@
 // invokes a registered L5 command, the sim one answers honestly or throws `Unavailable`
 // (src/bridge/types.ts), never an invented value (Rule 1). Types only in this file.
 import type { RepoInspection, RepoLicense } from "../domains/modelsCatalog";
+import type { EvalFiles, EvalRun } from "../../models/loraEval";
 
 export interface MediaDomain {
   /** L5-WP03 `model_catalog_inspect`: a Hugging Face repo at `revision` (a 40-hex commit) or its
@@ -58,6 +59,49 @@ export interface MediaDomain {
    *  grant (the only one when `grantId` is absent). Data source: the image route's backend reply
    *  (base64 bytes only), written into the grant and recorded in `<app data>/media/gallery.json`. */
   generateForChat(req: ChatImageRequest): Promise<ChatImageResult>;
+  /** L5-WP16 `lora_eval_save`: a finished in-app eval run (src/models/loraEval.ts). Core checks it
+   *  against its compiled-in held-out pin, the full sample and the adapter stamp, and writes the two
+   *  scorecards to `<app data>/adapters/<sha256>.eval/`. Data source: the run's own scorecards.
+   *  Returns the paths the eval gate request takes; it decides nothing. */
+  saveEvalRun(adapterSha256: string, run: EvalRun): Promise<EvalFiles>;
+  /** L5-WP12 `voice_tts_status`: the system speech service and its voices (lead decision Q4: system
+   *  voices only). Data source: the OS speech service found on this machine (macOS `say`, Windows
+   *  System.Speech, Linux speech-dispatcher) and its voice listing; `voice/settings.json`. */
+  ttsStatus(): Promise<TtsStatus>;
+  /** L5-WP12 `voice_speak`: read `text` aloud with the persona's voice, else the member's default,
+   *  else the system default, stopping whatever is being read. The text reaches the service on its
+   *  stdin only. */
+  speak(text: string, personaVoice: string | null): Promise<SpeakOutcome>;
+  /** L5-WP12 `voice_stop`: stop reading aloud at once. */
+  stopSpeaking(): Promise<void>;
+}
+
+/** L5-WP12: the system speech service (Rust `voice_tts::TtsBackend`). */
+export type TtsBackend =
+  | { kind: "macSay"; program: string }
+  | { kind: "windowsSapi"; program: string }
+  | { kind: "speechDispatcher"; program: string }
+  | { kind: "unavailable"; reason: string };
+
+/** L5-WP12: one installed system voice. */
+export interface SystemVoice {
+  name: string;
+  lang: string;
+}
+
+/** L5-WP12: the read-aloud status (Rust `voice_tts::TtsStatus`). */
+export interface TtsStatus {
+  backend: TtsBackend;
+  voices: SystemVoice[];
+  /** The member's default voice when it is installed here; null = the system default. */
+  defaultVoice: string | null;
+  speaking: boolean;
+  maxSpokenChars: number;
+}
+
+/** L5-WP12: what `speak` did; `voice` null = the system default voice. */
+export interface SpeakOutcome {
+  voice: string | null;
 }
 
 /** L5-WP11b: which speech-to-text engine the member wants (Rust `voice::SttEngine`). */

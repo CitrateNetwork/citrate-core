@@ -120,6 +120,8 @@ fn plain_words_exact_strings() {
             "Model updates can reveal some information about the data they were trained on. Only the signed update leaves this machine.",
             "Your signed update goes to Citrate, which runs this round's coordinator. While Citrate serves it through Cloudflare, Cloudflare carries that connection.",
             "When the round is accepted, its merged result is published and anyone can download it.",
+            "Citrate's coordinator is configured to keep your update sealed and, while running, check hourly for deletion once 30 days have passed since the round closed.",
+            "Taking part links your wallet to this computer's training key, and Citrate sees both.",
             "Computer time: Light, 23:00 to 07:00, on mains power only.",
             "Stop at any time from Train together. Stopping removes your consent for this round at once, stops the training and deletes this round's copy of the data. An update already sent cannot be recalled.",
             "Payouts open after the security review.",
@@ -474,10 +476,50 @@ fn the_recipient_is_the_listed_operator() {
         "{:#?}",
         p.words
     );
-    assert!(!p.words.join(" ").contains("Citrate"), "{:#?}", p.words);
+    assert!(
+        !p.words.contains(&recipients_sentence("Citrate")),
+        "{:#?}",
+        p.words
+    );
+    assert!(
+        p.words.contains(&retention_sentence("Orchard Lab")),
+        "{:#?}",
+        p.words
+    );
     assert_eq!(p.round.operator, "Orchard Lab");
     let mut r = Fake::default();
     let e =
         apply(&p, &p.consent_hash, &catalogue(), &mut r, false, NOW).expect_err("operator changed");
     assert!(e.contains("changed"), "{e}");
+}
+
+/// SEC6-03 part 2 / SEC6-05: the card places the verified Citrate code's hourly
+/// retention sweep after publication, and never assigns that policy to another operator.
+#[test]
+fn card_names_the_coordinators_retention_after_publication() {
+    let p = build_plan(&catalogue(), &choice(R1), NOW).expect("plan");
+    let at = |s: &str| p.words.iter().position(|w| w == s);
+    let published = at(PUBLISHED_SENTENCE).expect("published");
+    let kept = at(&retention_sentence("Citrate")).expect("retention words");
+    assert_eq!(kept, published + 1, "{:#?}", p.words);
+    assert_eq!(
+        retention_sentence("Orchard Lab"),
+        "Orchard Lab is responsible for its coordinator's storage and deletion of your update. Citrate has not verified this operator's retention period; ask Orchard Lab before joining."
+    );
+    assert!(retention_sentence("Citrate").contains("check hourly"));
+    assert!(retention_sentence("Citrate").contains("once 30 days have passed"));
+}
+
+/// SEC6-03 (last item): the card says that taking part links the member's wallet to this
+/// computer's training key (the join file's binding, L8-WP05/WP11d), and that the operator sees both.
+#[test]
+fn card_names_the_wallet_and_device_key_link() {
+    let p = build_plan(&catalogue(), &choice(R1), NOW).expect("plan");
+    let kept = p
+        .words
+        .iter()
+        .position(|w| *w == retention_sentence("Citrate"))
+        .expect("retention");
+    assert_eq!(p.words[kept + 1], link_sentence("Citrate"), "{:#?}", p.words);
+    assert!(link_sentence("Orchard Lab").ends_with("Orchard Lab sees both."));
 }

@@ -4,8 +4,10 @@
 // runs in both. Each check returns quietly or panics (a panic is the finding).
 
 /// `session/request_permission`: reading the request never panics, and the answer is either
-/// `cancelled` (the agent offered no option of the needed kind) or an option the agent offered
-/// with the needed kind: `allow_once` for an allow, `reject_once` or `reject_always` for a deny.
+/// `cancelled` (the agent offered no option of the needed kind, or offered one option id under
+/// more than one entry, which `permission::outcome` refuses as ambiguous) or an option the agent
+/// offered with the needed kind: `allow_once` for an allow, `reject_once` or `reject_always` for a
+/// deny.
 pub fn check_permission_request(data: &[u8]) {
     use citrate_acp_host::permission::{outcome, PermissionAsk, Verdict};
     let Ok(v) = serde_json::from_slice::<serde_json::Value>(data) else {
@@ -19,6 +21,11 @@ pub fn check_permission_request(data: &[u8]) {
             &["reject_once", "reject_always"],
         ),
     ];
+    let ambiguous = ask
+        .options
+        .iter()
+        .enumerate()
+        .any(|(i, (id, _))| ask.options[..i].iter().any(|(other, _)| other == id));
     for (verdict, needed) in cases {
         let out = outcome(&verdict, &ask.options);
         let offered_needed = |id: &str| {
@@ -28,9 +35,11 @@ pub fn check_permission_request(data: &[u8]) {
         };
         match out["outcome"].as_str() {
             Some("cancelled") => assert!(
-                !ask.options
-                    .iter()
-                    .any(|(_, k)| needed.contains(&k.as_str())),
+                ambiguous
+                    || !ask
+                        .options
+                        .iter()
+                        .any(|(_, k)| needed.contains(&k.as_str())),
                 "cancelled although a {needed:?} option was offered: {out}"
             ),
             Some("selected") => {

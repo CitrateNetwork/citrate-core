@@ -67,6 +67,9 @@ const ENV_SEED_FILE: &str = "CITRATE_CLUSTER_SEED_FILE"; // 0600 file: the mesh 
 const ENV_BOOTSTRAP: &str = "CITRATE_CLUSTER_BOOTSTRAP"; // optional comma-sep peer multiaddrs to dial
 /// HUP-S8.4: LAN discovery for every group (`1`), forwarded only when the operator sets it here.
 const ENV_MDNS: &str = "CITRATE_CLUSTER_MDNS";
+/// L7-WP10: `1` asks the daemon to listen and dial on private-link addresses only and refuse relays
+/// (citrate-cluster #28, #30). Sent for the default mesh only; an operator sets it themselves.
+const ENV_PRIVATE_ONLY: &str = "CITRATE_CLUSTER_PRIVATE_ONLY";
 
 const TOKEN_LEN: usize = 32;
 const HEALTH_INTERVAL: Duration = Duration::from_secs(5);
@@ -147,6 +150,11 @@ pub struct Libp2pOpts {
     /// `CITRATE_CLUSTER_MDNS=1` for this app; mDNS tells the local network this device's PeerId.
     /// PENDING OWNER SIGN-OFF for any default.
     pub mdns: bool,
+    /// L7-WP10: send `CITRATE_CLUSTER_PRIVATE_ONLY=1` (the default mesh, never the operator's).
+    pub private_only: bool,
+    /// L7-WP10: let the daemon inherit the operator's `CITRATE_CLUSTER_RELAYS`. False when
+    /// private-only, so a relay set for this app never reaches a private-only daemon.
+    pub forward_relays: bool,
 }
 
 impl ClusterDaemonManager {
@@ -250,6 +258,15 @@ impl ClusterDaemonManager {
             if opts.mdns {
                 spec.env.push((ENV_MDNS.to_string(), "1".to_string()));
             }
+            // L7-WP10: the default mesh asks the daemon to listen and dial on private-link
+            // addresses only (citrate-cluster #28, #30), and the daemon never inherits a relay list.
+            if opts.private_only {
+                spec.env
+                    .push((ENV_PRIVATE_ONLY.to_string(), "1".to_string()));
+            }
+            if !opts.forward_relays {
+                spec.env_remove.push(ENV_RELAYS.to_string());
+            }
         }
         let sock = self.socket_path.clone();
         spec.health_check = Some(HealthCheck {
@@ -265,6 +282,12 @@ impl ClusterDaemonManager {
     #[cfg(test)]
     pub fn spec_env_for_test(&self) -> Vec<(String, String)> {
         self.build_spec().env
+    }
+
+    /// The parent variables the daemon does not inherit (tests).
+    #[cfg(test)]
+    pub fn spec_env_remove_for_test(&self) -> Vec<String> {
+        self.build_spec().env_remove
     }
 
     /// Start the sidecar IFF the identity is present AND the binary exists. Mints a fresh session
@@ -743,8 +766,11 @@ fn libp2p_requested(app: &tauri::AppHandle) -> bool {
     crate::cluster_mesh::current(app).listen.is_some()
 }
 
-fn libp2p_opts(listen: Option<String>, seed_hex: Zeroizing<String>) -> Option<Libp2pOpts> {
-    let listen = listen.filter(|s| !s.trim().is_empty())?;
+fn libp2p_opts(
+    mesh: &crate::cluster_mesh::MeshDecision,
+    seed_hex: Zeroizing<String>,
+) -> Option<Libp2pOpts> {
+    let listen = mesh.listen.clone().filter(|s| !s.trim().is_empty())?;
     let bootstrap = std::env::var(ENV_BOOTSTRAP)
         .ok()
         .filter(|s| !s.trim().is_empty());
@@ -754,6 +780,8 @@ fn libp2p_opts(listen: Option<String>, seed_hex: Zeroizing<String>) -> Option<Li
         bootstrap,
         seed_hex,
         mdns,
+        private_only: mesh.private_only,
+        forward_relays: mesh.forward_relays,
     })
 }
 
@@ -820,7 +848,7 @@ fn build_and_start(app: &tauri::AppHandle) -> std::result::Result<ClusterDaemonM
     // the link). Otherwise nothing changes.
     let mesh = crate::cluster_mesh::current(app);
     let identity = crate::device_link::mesh_identity(app, mesh.listen.is_some())?;
-    let libp2p = libp2p_opts(mesh.listen, identity.seed_hex);
+    let libp2p = libp2p_opts(&mesh, identity.seed_hex);
     let bin = resolve_cluster_daemon_bin(app)?;
     let mut mgr = ClusterDaemonManager::new(
         bin,
@@ -978,8 +1006,11 @@ const ENV_RELAYS: &str = "CITRATE_CLUSTER_RELAYS";
 async fn autofill_peers(app: tauri::AppHandle, group: String) {
     let res = crate::blocking::off_main(move || {
         use tauri::Manager;
-        let listen = crate::cluster_mesh::current(&app).listen;
-        let relays = std::env::var(ENV_RELAYS).is_ok_and(|v| !v.trim().is_empty());
+        let mesh = crate::cluster_mesh::current(&app);
+        let listen = mesh.listen;
+        // L7-WP10: relays a private-only daemon never receives do not count.
+        let relays =
+            mesh.forward_relays && std::env::var(ENV_RELAYS).is_ok_and(|v| !v.trim().is_empty());
         let bootstrap = std::env::var(ENV_BOOTSTRAP).ok();
         if !crate::fleet::net::fleet_sync::autofill_applies(
             listen.is_some(),
