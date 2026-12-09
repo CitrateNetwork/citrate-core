@@ -457,7 +457,12 @@ impl ServerCtx {
         if grant == "refresh_token" {
             let rt = form.get("refresh_token").cloned().unwrap_or_default();
             if !self.valid_refresh.lock().unwrap().contains(&rt) {
-                write_resp(stream, 400, "application/json", "{\"error\":\"invalid_grant\"}");
+                write_resp(
+                    stream,
+                    400,
+                    "application/json",
+                    "{\"error\":\"invalid_grant\"}",
+                );
                 return;
             }
             // Rotate: invalidate old, issue new.
@@ -477,7 +482,12 @@ impl ServerCtx {
             Some(g) => g,
             None => {
                 // Unknown / replayed code (ADV-5).
-                write_resp(stream, 400, "application/json", "{\"error\":\"invalid_grant\"}");
+                write_resp(
+                    stream,
+                    400,
+                    "application/json",
+                    "{\"error\":\"invalid_grant\"}",
+                );
                 return;
             }
         };
@@ -485,7 +495,12 @@ impl ServerCtx {
         // (ADV-2). A wrong/missing verifier fails here.
         let computed = b64url(&sha2::Sha256::digest(verifier.as_bytes()));
         if computed != grant.code_challenge {
-            write_resp(stream, 400, "application/json", "{\"error\":\"invalid_grant\"}");
+            write_resp(
+                stream,
+                400,
+                "application/json",
+                "{\"error\":\"invalid_grant\"}",
+            );
             return;
         }
         let id_token = self.mint_id_token(&grant.nonce, false);
@@ -791,7 +806,8 @@ fn integration_lifecycle_login_restart_refresh_userinfo_logout() {
     let (vault, fake, path) = fresh_vault();
 
     // login → refresh token in the vault.
-    mgr.login_with(&vault, |url| auth.drive_browser(url)).unwrap();
+    mgr.login_with(&vault, |url| auth.drive_browser(url))
+        .unwrap();
     assert!(vault.list().unwrap().iter().any(|s| s.name == REFRESH_SLOT));
 
     // "restart": a brand-new manager + a re-opened vault over the same envelope.
@@ -818,7 +834,11 @@ fn integration_lifecycle_login_restart_refresh_userinfo_logout() {
     mgr2.logout(&vault2).unwrap();
     assert!(!mgr2.status().signed_in);
     assert!(
-        !vault2.list().unwrap().iter().any(|s| s.name == REFRESH_SLOT),
+        !vault2
+            .list()
+            .unwrap()
+            .iter()
+            .any(|s| s.name == REFRESH_SLOT),
         "logout must clear the refresh-token vault slot"
     );
     // The now-revoked refresh token can no longer mint a session.
@@ -929,7 +949,10 @@ fn adv3_plain_downgrade_rejected_and_client_never_offers_it() {
         .ok()
         .map(|r| r.headers().get("location").is_some())
         .unwrap_or(false);
-    assert!(!is_302, "a plain PKCE downgrade must not yield an auth code");
+    assert!(
+        !is_302,
+        "a plain PKCE downgrade must not yield an auth code"
+    );
 }
 
 // ===========================================================================
@@ -1101,7 +1124,9 @@ fn adv5_code_is_single_use() {
     let code = parse_query(&loc).get("code").cloned().unwrap();
 
     // First exchange succeeds; replay of the SAME code is rejected (single-use).
-    assert!(mgr.exchange_code(&ep, &code, &pkce.verifier, redirect).is_ok());
+    assert!(mgr
+        .exchange_code(&ep, &code, &pkce.verifier, redirect)
+        .is_ok());
     let replay = mgr.exchange_code(&ep, &code, &pkce.verifier, redirect);
     assert_eq!(replay.unwrap_err(), AuthError::TokenExchange);
 
@@ -1353,10 +1378,20 @@ fn adv8_no_auth_invoke_command_returns_a_token() {
     let src = include_str!("oidc.rs");
 
     // AuthStatus must not carry any token field.
-    let start = src.find("pub struct AuthStatus").expect("AuthStatus exists");
+    let start = src
+        .find("pub struct AuthStatus")
+        .expect("AuthStatus exists");
     let body = &src[start..start + 800];
-    for f in ["access_token", "refresh_token", "accessToken", "refreshToken"] {
-        assert!(!body.contains(f), "AuthStatus must not expose a token field ({f})");
+    for f in [
+        "access_token",
+        "refresh_token",
+        "accessToken",
+        "refreshToken",
+    ] {
+        assert!(
+            !body.contains(f),
+            "AuthStatus must not expose a token field ({f})"
+        );
     }
 
     // NOTE (WP-S1.2): the "auth commands are registered in lib.rs" assertion
@@ -1395,7 +1430,10 @@ fn adv8_status_is_claim_derived_only_at_runtime() {
     let st = mgr.status();
     let json = serde_json::to_string(&st).unwrap();
     assert!(!json.contains("at_"), "access-token prefix must not appear");
-    assert!(!json.contains("rt_"), "refresh-token prefix must not appear");
+    assert!(
+        !json.contains("rt_"),
+        "refresh-token prefix must not appear"
+    );
     assert!(st.signed_in);
 }
 
@@ -1462,7 +1500,10 @@ fn adv10_listener_timeout_fails_closed_and_releases_port() {
         }
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
-    assert!(rebound, "the loopback port must be released after a timeout");
+    assert!(
+        rebound,
+        "the loopback port must be released after a timeout"
+    );
 }
 
 // ===========================================================================
@@ -1546,7 +1587,10 @@ fn d3_0_cancelled_wait_releases_the_loopback_port() {
         }
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
-    assert!(rebound, "a cancelled sign-in must release the loopback port");
+    assert!(
+        rebound,
+        "a cancelled sign-in must release the loopback port"
+    );
 }
 
 #[test]
@@ -1619,11 +1663,20 @@ fn fix2_system_browser_receives_the_authorize_url_and_the_loopback_completes_log
     let opened = browser.opened();
     assert_eq!(opened.len(), 1, "exactly one browser open per attempt");
     let url = &opened[0];
-    assert!(url.starts_with(&auth.endpoints().authorization), "opens the discovered authorize endpoint");
+    assert!(
+        url.starts_with(&auth.endpoints().authorization),
+        "opens the discovered authorize endpoint"
+    );
     assert!(url.contains("code_challenge_method=S256"));
     assert!(url.contains("state=") && url.contains("nonce="));
-    assert!(url.contains("redirect_uri=http%3A%2F%2F127.0.0.1%3A"), "the loopback redirect is unchanged");
-    assert!(!url.contains("code_verifier"), "the PKCE verifier never leaves the app");
+    assert!(
+        url.contains("redirect_uri=http%3A%2F%2F127.0.0.1%3A"),
+        "the loopback redirect is unchanged"
+    );
+    assert!(
+        !url.contains("code_verifier"),
+        "the PKCE verifier never leaves the app"
+    );
     assert!(vault.list().unwrap().iter().any(|s| s.name == REFRESH_SLOT));
 }
 
@@ -1660,15 +1713,26 @@ fn fix2_opener_failure_returns_promptly_without_a_session() {
     });
     mgr.end_login_attempt(&cancel);
     assert_eq!(r.unwrap_err(), AuthError::Network);
-    assert!(start.elapsed() < std::time::Duration::from_secs(5), "no wait for a callback that cannot come");
+    assert!(
+        start.elapsed() < std::time::Duration::from_secs(5),
+        "no wait for a callback that cannot come"
+    );
     assert!(!mgr.status().signed_in);
 }
 
 #[test]
 fn fix2_present_refuses_a_non_web_url_and_never_calls_the_opener() {
     let browser = RecordingBrowser::new(|_u: &str| Ok(()));
-    for bad in ["file:///etc/passwd", "javascript:alert(1)", "citrate://x", "not a url"] {
-        assert!(super::present_in_system_browser(&browser, bad).is_err(), "{bad}");
+    for bad in [
+        "file:///etc/passwd",
+        "javascript:alert(1)",
+        "citrate://x",
+        "not a url",
+    ] {
+        assert!(
+            super::present_in_system_browser(&browser, bad).is_err(),
+            "{bad}"
+        );
     }
     assert!(browser.opened().is_empty());
 }
@@ -1777,15 +1841,28 @@ fn a_401_is_unauthorized_not_network() {
     // THE regression. An expired/rejected token must never read as unreachable.
     let e = classify_ureq(&ureq::Error::StatusCode(401));
     assert_eq!(e, AuthError::Unauthorized);
-    assert_ne!(e, AuthError::Network, "a 401 must not masquerade as a transport failure");
+    assert_ne!(
+        e,
+        AuthError::Network,
+        "a 401 must not masquerade as a transport failure"
+    );
 }
 
 #[test]
 fn other_non_2xx_keeps_its_status_code() {
     // 409 = wallet already linked to another identity; 400 = replayed nonce.
-    assert_eq!(classify_ureq(&ureq::Error::StatusCode(409)), AuthError::Rejected(409));
-    assert_eq!(classify_ureq(&ureq::Error::StatusCode(400)), AuthError::Rejected(400));
-    assert_eq!(classify_ureq(&ureq::Error::StatusCode(500)), AuthError::Rejected(500));
+    assert_eq!(
+        classify_ureq(&ureq::Error::StatusCode(409)),
+        AuthError::Rejected(409)
+    );
+    assert_eq!(
+        classify_ureq(&ureq::Error::StatusCode(400)),
+        AuthError::Rejected(400)
+    );
+    assert_eq!(
+        classify_ureq(&ureq::Error::StatusCode(500)),
+        AuthError::Rejected(500)
+    );
 }
 
 #[test]
@@ -1813,7 +1890,10 @@ fn each_variant_renders_an_actionable_remedy() {
 
     // A rejection must name the status so a support report is actionable.
     let rejected = AuthError::Rejected(409).to_string();
-    assert!(rejected.contains("409"), "the status code must survive, got: {rejected}");
+    assert!(
+        rejected.contains("409"),
+        "the status code must survive, got: {rejected}"
+    );
 
     // And Network still means what it says.
     assert!(AuthError::Network.to_string().contains("could not reach"));
@@ -1825,7 +1905,10 @@ fn rejected_never_leaks_a_response_body() {
     // u16 by construction, so there is no body to leak — asserted structurally so
     // a future widening to carry the body fails here first.
     let rendered = AuthError::Rejected(403).to_string();
-    assert_eq!(rendered, "auth: the authority rejected the request (HTTP 403)");
+    assert_eq!(
+        rendered,
+        "auth: the authority rejected the request (HTTP 403)"
+    );
 }
 
 // Commons CX-S1.2 — the real UreqClient.post_form MUST send `Accept: application/json`, or
@@ -1852,7 +1935,10 @@ fn post_form_sends_accept_application_json() {
 
     let url = format!("http://{addr}/token");
     let out = UreqClient.post_form(&url, &[("grant_type", "authorization_code")]);
-    assert!(out.is_ok(), "post_form should succeed against the loopback server");
+    assert!(
+        out.is_ok(),
+        "post_form should succeed against the loopback server"
+    );
 
     let req = server.join().unwrap().to_lowercase();
     assert!(
@@ -1904,8 +1990,15 @@ fn post_form_survives_sigchld_from_children_spawned_on_other_threads() {
     let stop = Arc::new(AtomicBool::new(false));
     // `false` (wherever this OS keeps it) twice, and a missing binary (on Linux a spawn that fails
     // after the fork, as the supervisor's spawn-failure tests do).
-    let falses = ["/usr/bin/false", "/bin/false"].into_iter().filter(|p| std::path::Path::new(p).exists());
-    let bins: Vec<&'static str> = falses.clone().chain(falses).take(2).chain(["/nonexistent/citrate-core-test-binary"]).collect();
+    let falses = ["/usr/bin/false", "/bin/false"]
+        .into_iter()
+        .filter(|p| std::path::Path::new(p).exists());
+    let bins: Vec<&'static str> = falses
+        .clone()
+        .chain(falses)
+        .take(2)
+        .chain(["/nonexistent/citrate-core-test-binary"])
+        .collect();
     let spawners: Vec<_> = bins
         .into_iter()
         .map(|bin| {
@@ -1935,7 +2028,12 @@ fn post_form_survives_sigchld_from_children_spawned_on_other_threads() {
         .collect();
     let url = format!("http://{addr}/token");
     let failures: Vec<_> = (0..CALLS)
-        .filter_map(|i| UreqClient.post_form(&url, &[("grant_type", "authorization_code")]).err().map(|e| (i, e)))
+        .filter_map(|i| {
+            UreqClient
+                .post_form(&url, &[("grant_type", "authorization_code")])
+                .err()
+                .map(|e| (i, e))
+        })
         .collect();
     stop.store(true, Ordering::Relaxed);
     served.store(true, Ordering::Relaxed);
@@ -1943,7 +2041,10 @@ fn post_form_survives_sigchld_from_children_spawned_on_other_threads() {
         s.join().unwrap();
     }
     server.join().unwrap();
-    assert!(failures.is_empty(), "post_form failed while children were exiting: {failures:?}");
+    assert!(
+        failures.is_empty(),
+        "post_form failed while children were exiting: {failures:?}"
+    );
 }
 
 /// 0.6.0 L6-WP05: records what `post_json_to_authority` sent.
@@ -2025,7 +2126,11 @@ fn l6_wp05_post_json_to_authority_sends_the_bearer_to_the_issuer_only() {
             "{bad}"
         );
     }
-    assert_eq!(rec.calls.lock().unwrap().len(), 1, "no refused path was sent");
+    assert_eq!(
+        rec.calls.lock().unwrap().len(),
+        1,
+        "no refused path was sent"
+    );
 
     // An expired session token is never sent: the caller refreshes first.
     mgr.set_session(
@@ -2040,7 +2145,11 @@ fn l6_wp05_post_json_to_authority_sends_the_bearer_to_the_issuer_only() {
         mgr.post_json_to_authority("/oauth/relay/v1/github/token", "{}"),
         Err(AuthError::Unauthorized)
     );
-    assert_eq!(rec.calls.lock().unwrap().len(), 1, "an expired bearer was not sent");
+    assert_eq!(
+        rec.calls.lock().unwrap().len(),
+        1,
+        "an expired bearer was not sent"
+    );
 }
 
 /// L6-WP05 (P3): the real `UreqClient::post_json` never follows a redirect, so the bearer that
@@ -2066,9 +2175,89 @@ fn l6_wp05_post_json_never_follows_a_redirect() {
     let url = format!("http://{first_addr}/oauth/relay/v1/github/token");
     let out = UreqClient.post_json(&url, Some("FIXTURE-MEMBER-AT"), "{}");
     server.join().unwrap();
-    assert_eq!(out, Err(AuthError::Rejected(307)), "a 3xx is refused, not read");
+    assert_eq!(
+        out,
+        Err(AuthError::Rejected(307)),
+        "a 3xx is refused, not read"
+    );
     assert!(
         elsewhere.accept().is_err(),
         "the redirect target must never receive a connection"
     );
+}
+
+// ===========================================================================
+// #825 (L3-WP19b review): a refresh that started before a sign-out never writes after it
+// ===========================================================================
+
+/// Delegates to ureq, but parks a `grant_type=refresh_token` exchange until released.
+struct GatedRefresh {
+    parked: std::sync::mpsc::Sender<()>,
+    release: StdMutex<std::sync::mpsc::Receiver<()>>,
+}
+
+impl HttpClient for GatedRefresh {
+    fn get(&self, url: &str, bearer: Option<&str>) -> Result<String> {
+        UreqClient.get(url, bearer)
+    }
+    fn post_form(&self, url: &str, form: &[(&str, &str)]) -> Result<String> {
+        let refreshing = form
+            .iter()
+            .any(|(k, v)| *k == "grant_type" && *v == "refresh_token");
+        let out = UreqClient.post_form(url, form);
+        if refreshing {
+            let _ = self.parked.send(());
+            let _ = self.release.lock().unwrap().recv();
+        }
+        out
+    }
+}
+
+#[test]
+fn issue_825_a_refresh_overtaken_by_sign_out_and_sign_in_writes_nothing() {
+    let auth = MockAuthority::start();
+    let (parked_tx, parked_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let mgr = Arc::new(AuthManager::new(
+        auth.config(),
+        Box::new(GatedRefresh {
+            parked: parked_tx,
+            release: StdMutex::new(release_rx),
+        }),
+    ));
+    let (vault, _f, _p) = fresh_vault();
+    let vault = Arc::new(vault);
+    mgr.login_with(&vault, |url| auth.drive_browser(url))
+        .unwrap();
+
+    // A refresh from the first session reaches the authority and is parked with its answer.
+    let (m, v) = (mgr.clone(), vault.clone());
+    let stale = std::thread::spawn(move || m.refresh(&v));
+    parked_rx.recv().expect("the refresh exchange ran");
+
+    // Meanwhile the member signs out and straight back in.
+    mgr.logout(&vault).unwrap();
+    mgr.login_with(&vault, |url| auth.drive_browser(url))
+        .unwrap();
+    let new_token = vault
+        .custody_get(REFRESH_SLOT)
+        .expect("the new session's token")
+        .to_vec();
+
+    release_tx.send(()).unwrap();
+    let r = stale.join().unwrap();
+    assert_eq!(
+        r.unwrap_err(),
+        AuthError::NotSignedIn,
+        "the stale refresh reports the sign-out"
+    );
+    assert_eq!(
+        vault
+            .custody_get(REFRESH_SLOT)
+            .expect("still the new token")
+            .to_vec(),
+        new_token,
+        "the stale refresh must not overwrite the new session's refresh token"
+    );
+    assert!(mgr.status().signed_in, "the new session stands");
 }

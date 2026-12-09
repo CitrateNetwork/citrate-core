@@ -22,6 +22,17 @@
 //! requester's app can say so. That answer is best-effort; without it the request reads as not
 //! approved once the link expires.
 //!
+//! **Post-quantum (L9-WP14 part 4b).** A new invite also carries a hybrid X-Wing key (ML-KEM-768 +
+//! X25519, [`crate::invite_seal`]). The link adds `x=<SHA-256 of that key>`; the 1216-byte key itself
+//! is left by the inviter's app in the claims inbox under `SHA-256(KEY_DOMAIN ‖ token)`
+//! ([`publish_keys_at`], at create and on every requests check; the relay keeps the earliest claims,
+//! so a squatter cannot push it out). A requester on a link with `x` takes the key from that inbox,
+//! keeps only one whose digest matches the link, and seals its request to it (CPE-1); with no
+//! matching key it sends nothing and says so ([`PQ_KEY_NOT_YET`]), never falling back to the
+//! classical key. A link without `x` (an older inviter) is sealed to `k` as before, and a request
+//! an older app seals to `k` still opens. Requests carry a hybrid reply key too (`replyX`, inside
+//! the sealed body), so the inviter's answer is CPE-1 when the requester can open it.
+//!
 //! **Store.** `invites/pending.json`: owner-only (`0600`) in an owner-only directory (`0700`),
 //! written atomically ([`crate::atomic_file`]), in one format ([`STORE_FORMAT`]). A file in another
 //! format (0.5.1 and earlier wrote a bare array) is set aside, kept, and a new store starts. A
@@ -43,6 +54,13 @@ const LABEL_MAX_CHARS: usize = 64;
 
 /// Domain tag of the reply inbox key.
 const REPLY_DOMAIN: &[u8] = b"citrate-invite-reply-v1";
+
+/// Domain tag of the inbox key the inviter's X-Wing public key is left under (L9-WP14 part 4b).
+const KEY_DOMAIN: &[u8] = b"citrate-invite-xwing-pk-v1";
+
+/// The refusal when a link names a post-quantum key the relay does not have (yet). Nothing is sent.
+pub(crate) const PQ_KEY_NOT_YET: &str = "This invite's secure key isn't available from the \
+    relay yet, so nothing was sent. Try again in a minute; if it keeps happening, ask for a new link.";
 
 /// Length of a link token as minted ([`random_state`]: 32 bytes, unpadded base64url).
 const INVITE_TOKEN_LEN: usize = 43;
@@ -145,6 +163,8 @@ pub(crate) struct InviteLink {
     pub group_name: String,
     /// Display only ("" when the link has none).
     pub inviter: String,
+    /// SHA-256 (hex) of the inviter's X-Wing key ("" for a link from an older app).
+    pub xwing: String,
 }
 
 /// The refusal for a link made by an earlier version (no key, or no expiry).
@@ -189,6 +209,9 @@ pub(crate) fn build_link(l: &InviteLink) -> String {
     }
     if !l.inviter.is_empty() {
         s.push_str(&format!("&by={}", label_hex(&l.inviter)));
+    }
+    if !l.xwing.is_empty() {
+        s.push_str(&format!("&x={}", l.xwing));
     }
     s
 }
@@ -250,6 +273,13 @@ pub(crate) fn parse_link(link: &str) -> Result<InviteLink, String> {
     if !key_ok(key) {
         return Err(NOT_A_LINK.to_string());
     }
+    let xwing = match param(&params, "x") {
+        None => String::new(),
+        Some(x) if x.len() == 64 && x.bytes().all(|b| b.is_ascii_hexdigit()) => {
+            x.to_ascii_lowercase()
+        }
+        Some(_) => return Err(NOT_A_LINK.to_string()),
+    };
     let expires_at = e
         .parse::<u64>()
         .ok()
@@ -262,6 +292,7 @@ pub(crate) fn parse_link(link: &str) -> Result<InviteLink, String> {
         expires_at,
         group_name: param(&params, "n").map(label_from_hex).unwrap_or_default(),
         inviter: param(&params, "by").map(label_from_hex).unwrap_or_default(),
+        xwing,
     })
 }
 
@@ -272,6 +303,16 @@ pub(crate) fn parse_link(link: &str) -> Result<InviteLink, String> {
 /// The relay inbox key a request is left under: `SHA-256(token)`, hex.
 fn request_inbox(token: &str) -> String {
     hex::encode(crate::invite_seal::token_hash(token))
+}
+
+/// The relay inbox key the inviter's X-Wing public key is left under:
+/// `SHA-256(KEY_DOMAIN ‖ token)`, hex.
+fn key_inbox(token: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    h.update(KEY_DOMAIN);
+    h.update(token.as_bytes());
+    hex::encode(h.finalize())
 }
 
 /// The relay inbox key the inviter's answer to one requester is left under:
@@ -295,6 +336,10 @@ struct RequestBody {
     token: String,
     address: String,
     reply: String,
+    /// L9-WP14 part 4b: the requester's X-Wing reply key (hex), "" from an older app. An older
+    /// inviter ignores it and answers to `reply`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    reply_x: String,
 }
 
 /// The inviter's answer, sealed to the requester's reply key.
@@ -328,6 +373,8 @@ struct OpenedRequest {
     /// Lowercase.
     address: String,
     reply: String,
+    /// The requester's X-Wing reply key, when it sent one.
+    reply_x: Option<Vec<u8>>,
 }
 
 /// Open the requests left for `inv`: those sealed to its key, for its group and token, with a
@@ -358,6 +405,7 @@ fn open_requests(inv: &Invite, ciphertexts: &[String]) -> Vec<OpenedRequest> {
             out.push(OpenedRequest {
                 address,
                 reply: b.reply.to_ascii_lowercase(),
+                reply_x: hex::decode(&b.reply_x).ok().filter(|k| k.len() == 1216),
             });
         }
     }
@@ -389,7 +437,12 @@ fn send_reply(
         decision,
     })
     .map_err(|e| e.to_string())?;
-    let sealed = crate::invite_seal::seal_to(&to.reply, &body)?;
+    let sealed = match &to.reply_x {
+        Some(x) => {
+            crate::invite_seal::seal_to_hybrid(x, &crate::invite_seal::xwing_digest_hex(x), &body)?
+        }
+        None => crate::invite_seal::seal_to(&to.reply, &body)?,
+    };
     submit(reply_inbox(&inv.token, &to.reply), hex::encode(sealed))
 }
 
@@ -627,15 +680,17 @@ pub(crate) fn create_at(
         return Err("that isn't a group id".to_string());
     }
     let token = random_state();
-    let (priv_key, key) = crate::invite_seal::new_invite_keypair();
+    let k = crate::invite_seal::new_hybrid_invite_keypair();
+    let priv_key = k.priv_key;
     let expires_at = now.saturating_add(INVITE_TTL_SECS);
     let link = build_link(&InviteLink {
         group: group.to_string(),
         token: token.clone(),
-        key,
+        key: k.ecies_pub_hex,
         expires_at,
         group_name: clean_label(group_name),
         inviter: clean_label(inviter),
+        xwing: k.xwing_digest_hex,
     });
     let invite = Invite {
         group: group.to_string(),
@@ -654,6 +709,27 @@ pub(crate) fn create_at(
         s.invites.push(invite);
     })?;
     Ok(view)
+}
+
+/// L9-WP14 part 4b: leave each open invite's X-Wing public key in its key inbox (`submit`), so a
+/// requester can seal to it. Idempotent (the relay keeps one copy of an identical claim); called
+/// at create and on every requests check, so a relay that was unreachable at create gets it later.
+/// Legacy invites (no X-Wing key) are skipped.
+pub(crate) fn publish_keys_at(
+    path: &std::path::Path,
+    now: u64,
+    mut submit: impl FnMut(String, String) -> Result<(), String>,
+) -> Result<(), String> {
+    for inv in view_store_at(path)?
+        .invites
+        .iter()
+        .filter(|i| now < i.expires_at)
+    {
+        if let Some(pk) = crate::invite_seal::hybrid_public_of(&inv.priv_key) {
+            submit(key_inbox(&inv.token), hex::encode(pk))?;
+        }
+    }
+    Ok(())
 }
 
 /// The open invites for `group`. A store that can't be read is an error, not an empty list.
@@ -1121,6 +1197,7 @@ pub(crate) fn request_at(
     link: &str,
     address: &str,
     now: u64,
+    poll: impl FnOnce(String) -> Result<Vec<String>, String>,
     submit: impl FnOnce(String, String) -> Result<(), String>,
 ) -> Result<MyRequestView, String> {
     let l = parse_link(link)?;
@@ -1139,7 +1216,22 @@ pub(crate) fn request_at(
     {
         return Ok(my_view(r, RequestState::Waiting, String::new()));
     }
-    let (reply_key, reply) = crate::invite_seal::new_invite_keypair();
+    // L9-WP14 part 4b: a link with a post-quantum digest is sealed only to the matching X-Wing
+    // key from the relay; no matching key means nothing is sent (no downgrade to `k`).
+    let xwing_pk = if l.xwing.is_empty() {
+        None
+    } else {
+        let cts =
+            poll(key_inbox(&l.token)).map_err(|e| format!("Couldn't send your request: {e}"))?;
+        let pk = cts
+            .iter()
+            .filter_map(|c| hex::decode(c).ok())
+            .find(|pk| crate::invite_seal::xwing_digest_hex(pk) == l.xwing)
+            .ok_or_else(|| PQ_KEY_NOT_YET.to_string())?;
+        Some(pk)
+    };
+    let reply_k = crate::invite_seal::new_hybrid_invite_keypair();
+    let (reply_key, reply) = (reply_k.priv_key, reply_k.ecies_pub_hex);
     let body = zeroize::Zeroizing::new(
         serde_json::to_vec(&RequestBody {
             v: 1,
@@ -1147,10 +1239,14 @@ pub(crate) fn request_at(
             token: l.token.clone(),
             address,
             reply: reply.clone(),
+            reply_x: hex::encode(&reply_k.xwing_pub),
         })
         .map_err(|e| e.to_string())?,
     );
-    let sealed = crate::invite_seal::seal_to(&l.key, &body)?;
+    let sealed = match &xwing_pk {
+        Some(pk) => crate::invite_seal::seal_to_hybrid(pk, &l.xwing, &body)?,
+        None => crate::invite_seal::seal_to(&l.key, &body)?,
+    };
     submit(request_inbox(&l.token), hex::encode(sealed))
         .map_err(|e| format!("Couldn't send your request: {e}"))?;
     let req = MyRequest {
@@ -1259,7 +1355,18 @@ pub(crate) async fn create(
     inviter: &str,
 ) -> Result<InviteView, String> {
     let name = group_name_of(app, group).await;
-    create_at(&store_path(app)?, group, label, inviter, &name, now_unix())
+    let path = store_path(app)?;
+    let view = create_at(&path, group, label, inviter, &name, now_unix())?;
+    // Best-effort here: the key is published again on every requests check, and a requester is
+    // told to retry (nothing sent) until it is there.
+    let app2 = app.clone();
+    let _ = crate::blocking::off_main(move || {
+        publish_keys_at(&path, now_unix(), |th, ct| {
+            crate::comms::submit_claim(&app2, th, ct)
+        })
+    })
+    .await;
+    Ok(view)
 }
 
 /// `group_invite_create` — make an invite link for a group.
@@ -1310,7 +1417,12 @@ pub async fn group_invite_requests(
     group: String,
 ) -> Result<Vec<IncomingRequest>, String> {
     crate::blocking::off_main(move || {
-        requests_at(&store_path(&app)?, &group, now_unix(), |th| {
+        let path = store_path(&app)?;
+        // L9-WP14 part 4b: keep each open invite's X-Wing key on the relay (idempotent).
+        let _ = publish_keys_at(&path, now_unix(), |th, ct| {
+            crate::comms::submit_claim(&app, th, ct)
+        });
+        requests_at(&path, &group, now_unix(), |th| {
             crate::comms::poll_claims(&app, th)
         })
     })
@@ -1407,9 +1519,14 @@ pub async fn group_invite_request(
 ) -> Result<MyRequestView, String> {
     crate::blocking::off_main(move || {
         let address = crate::comms::device_identity(&app)?.address;
-        request_at(&store_path(&app)?, &link, &address, now_unix(), |th, ct| {
-            crate::comms::submit_claim(&app, th, ct)
-        })
+        request_at(
+            &store_path(&app)?,
+            &link,
+            &address,
+            now_unix(),
+            |th| crate::comms::poll_claims(&app, th),
+            |th, ct| crate::comms::submit_claim(&app, th, ct),
+        )
     })
     .await
 }

@@ -756,3 +756,160 @@ fn a_crash_after_the_marker_is_removed_but_before_the_old_key_is_dropped_recover
     assert_eq!(ids(&s.list_threads(3).unwrap()), vec!["b2"]);
     assert_eq!(kr.raw().unwrap().len(), KEY_ONE_LEN);
 }
+
+// ---- L4-WP18 media GC (LEAD DECISION 2026-12-07): a conversation's media goes with it ----------
+
+/// Records what the history asked the media store to remove.
+#[derive(Default)]
+struct MediaLog {
+    deleted: StdMutex<Vec<Vec<String>>>,
+    erased_all: StdMutex<usize>,
+    fail: bool,
+}
+
+impl MediaGc for MediaLog {
+    fn delete_media(&self, ids: &[String]) -> Result<(), String> {
+        self.deleted.lock().unwrap().push(ids.to_vec());
+        if self.fail {
+            return Err("disk said no".into());
+        }
+        Ok(())
+    }
+    fn erase_all_media(&self) -> Result<(), String> {
+        *self.erased_all.lock().unwrap() += 1;
+        Ok(())
+    }
+}
+
+fn blob(n: u8) -> String {
+    format!("{:032x}", u128::from(n) + 0xa0)
+}
+
+/// A conversation whose member message carries media chips (`ChatMsg.media[].blobId`).
+fn media_doc(id: &str, updated_at: u64, blobs: &[String]) -> ThreadDoc {
+    let media: Vec<serde_json::Value> = blobs
+        .iter()
+        .map(|b| serde_json::json!({"id": format!("c-{b}"), "kind": "image", "name": "x.png", "blobId": b}))
+        .collect();
+    ThreadDoc {
+        id: id.to_string(),
+        title: format!("title {id}"),
+        created_at: updated_at,
+        updated_at,
+        msgs: serde_json::json!([
+            {"id": "m1", "who": "You", "text": "look", "chips": [], "streaming": false, "media": media},
+            {"id": "m2", "who": "Agent", "text": "ok", "chips": [], "streaming": false}
+        ]),
+        parent: None,
+    }
+}
+
+fn deleted(m: &MediaLog) -> Vec<String> {
+    let mut all: Vec<String> = m.deleted.lock().unwrap().iter().flatten().cloned().collect();
+    all.sort();
+    all
+}
+
+#[test]
+fn erase_thread_deletes_its_media() {
+    let d = TestDir::new("gc-one");
+    let k = MemKeyring::default();
+    let m = MediaLog::default();
+    let s = HistoryStore::new(d.path(), &k).with_media(&m);
+    s.save_thread(media_doc("t1", 10, &[blob(1), blob(2)])).unwrap();
+    s.save_thread(media_doc("t2", 11, &[blob(3)])).unwrap();
+    s.erase_thread("t1").unwrap();
+    assert_eq!(deleted(&m), vec![blob(1), blob(2)]);
+}
+
+#[test]
+fn shared_media_is_kept_while_another_conversation_references_it() {
+    let d = TestDir::new("gc-shared");
+    let k = MemKeyring::default();
+    let m = MediaLog::default();
+    let s = HistoryStore::new(d.path(), &k).with_media(&m);
+    s.save_thread(media_doc("t1", 10, &[blob(1), blob(2)])).unwrap();
+    // A branch keeps the parent's messages, chips included.
+    s.save_thread(media_doc("t2", 11, &[blob(1)])).unwrap();
+    s.erase_thread("t1").unwrap();
+    assert_eq!(deleted(&m), vec![blob(2)]);
+    s.erase_thread("t2").unwrap();
+    assert_eq!(deleted(&m), vec![blob(1), blob(2)]);
+}
+
+#[test]
+fn retention_purge_deletes_the_media_of_purged_conversations() {
+    let d = TestDir::new("gc-retention");
+    let k = MemKeyring::default();
+    let m = MediaLog::default();
+    let s = HistoryStore::new(d.path(), &k).with_media(&m);
+    s.save_thread(media_doc("old", 1_000, &[blob(4)])).unwrap();
+    s.save_thread(media_doc("new", 40 * MS_PER_DAY, &[blob(5)])).unwrap();
+    s.set_retention_days(Some(30), false).unwrap();
+    let l = s.list_threads(40 * MS_PER_DAY + 1).unwrap();
+    assert_eq!(l.purged, 1);
+    assert_eq!(deleted(&m), vec![blob(4)]);
+}
+
+#[test]
+fn eviction_beyond_the_cap_deletes_the_evicted_media() {
+    let d = TestDir::new("gc-evict");
+    let k = MemKeyring::default();
+    let m = MediaLog::default();
+    let s = HistoryStore::new(d.path(), &k).with_media(&m);
+    s.save_thread(media_doc("first", 1, &[blob(6)])).unwrap();
+    for i in 0..MAX_THREADS {
+        s.save_thread(doc(&format!("t{i}"), 10 + i as u64, "x")).unwrap();
+    }
+    assert_eq!(deleted(&m), vec![blob(6)]);
+}
+
+#[test]
+fn erase_all_erases_every_media_file_and_its_key() {
+    let d = TestDir::new("gc-all");
+    let k = MemKeyring::default();
+    let m = MediaLog::default();
+    let s = HistoryStore::new(d.path(), &k).with_media(&m);
+    s.save_thread(media_doc("t1", 10, &[blob(1)])).unwrap();
+    s.erase_all().unwrap();
+    assert_eq!(*m.erased_all.lock().unwrap(), 1);
+}
+
+#[test]
+fn media_ids_reads_only_well_formed_blob_ids() {
+    let msgs = serde_json::json!([
+        {"media": [{"blobId": blob(1)}, {"blobId": "../../etc/passwd"}, {"blobId": 7}, {"name": "no id"}]},
+        {"media": "not a list"},
+        {"text": "no media"},
+        {"media": [{"blobId": blob(1)}, {"blobId": blob(2)}]}
+    ]);
+    let ids: Vec<String> = media_ids(&msgs).into_iter().collect();
+    assert_eq!(ids, vec![blob(1), blob(2)]);
+    assert!(media_ids(&serde_json::json!({"not": "a list"})).is_empty());
+}
+
+#[test]
+fn a_media_failure_is_reported_after_the_conversation_is_gone() {
+    let d = TestDir::new("gc-fail");
+    let k = MemKeyring::default();
+    let m = MediaLog {
+        fail: true,
+        ..Default::default()
+    };
+    let s = HistoryStore::new(d.path(), &k).with_media(&m);
+    s.save_thread(media_doc("t1", 10, &[blob(1)])).unwrap();
+    let e = s.erase_thread("t1").unwrap_err();
+    assert!(e.contains("attached files"), "{e}");
+    assert!(s.list_threads(20).unwrap().threads.is_empty(), "the conversation itself is erased");
+}
+
+#[test]
+fn a_conversation_without_media_asks_nothing() {
+    let d = TestDir::new("gc-none");
+    let k = MemKeyring::default();
+    let m = MediaLog::default();
+    let s = HistoryStore::new(d.path(), &k).with_media(&m);
+    s.save_thread(doc("t1", 10, "hi")).unwrap();
+    s.erase_thread("t1").unwrap();
+    assert!(m.deleted.lock().unwrap().is_empty());
+}

@@ -10,6 +10,9 @@
 macro_rules! v60_commands_l9 {
     ($($rest:ident)* [$($acc:tt)*]) => {
         $crate::v60_commands_next!($($rest)* [$($acc)*
+            // L9-WP18 part 2b: the updater downloads and installs through the PQ gate.
+            lanes::l9::update_commands::update_download_verified,
+            lanes::l9::update_commands::update_install_staged,
         ])
     };
 }

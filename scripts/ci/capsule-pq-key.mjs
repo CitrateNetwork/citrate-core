@@ -1,0 +1,63 @@
+#!/usr/bin/env node
+// Owner decision 2026-12-07 (genesis gate): 0.6.0 enforces Ed25519 + ML-DSA-65 dual signatures
+// on capsules, so a signed 0.6.0+ release must not bundle an agent-runtime (hermes-sidecar)
+// revision whose BUNDLED_PUBLISHER_PQ_KEY is empty. release.yml runs this after the PQ release
+// keys gate (not in a dry run). It reads the pinned revision from release/components.json and
+// that revision's agent/core/src/capsule/bundled_key.rs from GitHub (a public repository).
+//
+// Usage: node scripts/ci/capsule-pq-key.mjs <app version>
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { gateApplies } from "./pq-release-keys.mjs";
+
+const KEY_FILE = "agent/core/src/capsule/bundled_key.rs";
+const ML_DSA_65_PK = 1952;
+
+/** The agent-runtime source pin (repo, rev) of the hermes sidecar in release/components.json. */
+export function agentRuntimePin(components) {
+  const c = (components.components ?? []).find((x) => x.id === "hermes-sidecar");
+  const s = c?.source ?? {};
+  if (s.repo !== "CitrateNetwork/citrate-agent-runtime" || !/^[0-9a-f]{40}$/.test(s.rev ?? "")) {
+    throw new Error("release/components.json has no hermes-sidecar agent-runtime pin");
+  }
+  return { repo: s.repo, rev: s.rev };
+}
+
+/** null when bundled_key.rs pins a well-formed ML-DSA-65 key; otherwise the reason. */
+export function checkBundledPqKey(src) {
+  const m = /pub const BUNDLED_PUBLISHER_PQ_KEY\s*:\s*Option<&\[u8\]>\s*=\s*([\s\S]*?);\s*\n/.exec(src);
+  if (!m) return "BUNDLED_PUBLISHER_PQ_KEY not found in bundled_key.rs";
+  const rhs = m[1].trim();
+  if (rhs === "None") return "BUNDLED_PUBLISHER_PQ_KEY is not pinned (None): run the key ceremony and pin the capsule key";
+  if (/^Some\(\s*include_bytes!\(\s*"[^"]+"\s*\)\s*\)$/.test(rhs)) return null;
+  const lit = /^Some\(\s*&\[([\s\S]*)\]\s*\)$/.exec(rhs);
+  if (!lit) return "BUNDLED_PUBLISHER_PQ_KEY is not Some(&[..]) or Some(include_bytes!(..))";
+  const n = (lit[1].match(/0x[0-9a-fA-F]{2}/g) ?? []).length;
+  if (n !== ML_DSA_65_PK) return `BUNDLED_PUBLISHER_PQ_KEY has ${n} bytes; an ML-DSA-65 key is ${ML_DSA_65_PK}`;
+  return null;
+}
+
+if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+  const version = process.argv[2];
+  if (!version) {
+    console.error("usage: capsule-pq-key.mjs <app version>");
+    process.exit(2);
+  }
+  if (!gateApplies(version)) {
+    console.log(`capsule pq key: not gated for ${version}`);
+    process.exit(0);
+  }
+  const pin = agentRuntimePin(JSON.parse(readFileSync(new URL("../../release/components.json", import.meta.url), "utf8")));
+  const url = `https://raw.githubusercontent.com/${pin.repo}/${pin.rev}/${KEY_FILE}`;
+  const res = await fetch(url);
+  if (!res.ok) {
+    console.error(`::error::cannot read ${KEY_FILE} at ${pin.rev} (HTTP ${res.status}); refusing to cut ${version}`);
+    process.exit(1);
+  }
+  const why = checkBundledPqKey(await res.text());
+  if (why) {
+    console.error(`::error::refusing to cut ${version}: agent-runtime ${pin.rev.slice(0, 12)}: ${why}`);
+    process.exit(1);
+  }
+  console.log(`capsule pq key: pinned in agent-runtime ${pin.rev.slice(0, 12)} for ${version}`);
+}
