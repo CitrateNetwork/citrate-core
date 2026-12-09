@@ -1020,7 +1020,7 @@ fn lock_with_entry_sha(id: &str, sha: [u8; 32]) -> String {
 fn native_path(i: &Installed) -> PathBuf {
     match i {
         Installed::Native { binary, .. } => binary.clone(),
-        Installed::FromLock => panic!("a native install"),
+        Installed::FromLock | Installed::Bundled { .. } => panic!("a native install"),
     }
 }
 
