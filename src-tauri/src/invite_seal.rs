@@ -18,7 +18,7 @@
 //! request sealed by an older app to the link's secp256k1 key still opens. A legacy ECIES seal
 //! starts with a compressed point (`0x02`/`0x03`), never `CPE1`. The stored private key stays one
 //! string: `<secp256k1 hex>` (legacy) or `<secp256k1 hex>:<X-Wing seed hex>`. Wiring (the link,
-//! the relay record, the requester) is part 4b.
+//! the relay record, the requester) is `invites` (part 4b).
 use aes_gcm::aead::generic_array::GenericArray;
 use aes_gcm::aead::Aead;
 use aes_gcm::{Aes256Gcm, KeyInit};
@@ -166,8 +166,7 @@ pub fn open_with(recipient_priv: &InvitePrivKey, sealed: &[u8]) -> Result<Vec<u8
 }
 
 // ------------------------------------------------------------ L9-WP14 part 4a: hybrid keys
-// Not wired yet: part 4b mints hybrid keys in `invites` and seals to them; until then only the
-// tests and `open_with` reach these items.
+// Wired by `invites` (part 4b): new invites and requests mint hybrid keys and seal to them.
 
 /// Separates the secp256k1 hex from the X-Wing seed hex in a stored hybrid private key.
 const HYBRID_SEP: char = ':';
@@ -179,10 +178,8 @@ const INVITE_DOMAIN: envelope::Domain = envelope::Domain {
 /// Associated data of every hybrid invite seal.
 const INVITE_AAD: &[u8] = b"citrate.core.invite.claim.v2";
 /// Domain label of the X-Wing public key digest the link carries.
-#[cfg_attr(not(test), allow(dead_code))]
 const DIGEST_LABEL: &[u8] = b"citrate.core.invite.x-wing-pk.v1";
 
-#[cfg_attr(not(test), allow(dead_code))]
 /// A new hybrid invite key: the private key to keep, the legacy secp256k1 public key (hex, for
 /// requesters on an older app), the X-Wing public key (for the relay's invite record) and its
 /// digest (for the link).
@@ -193,7 +190,6 @@ pub struct HybridInviteKey {
     pub xwing_digest_hex: String,
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
 /// SHA-256 over a domain label and the X-Wing public key: what an invite link carries.
 pub fn xwing_digest_hex(xwing_pub: &[u8]) -> String {
     let mut h = Sha256::new();
@@ -202,7 +198,6 @@ pub fn xwing_digest_hex(xwing_pub: &[u8]) -> String {
     hex::encode(h.finalize())
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
 /// Mint a hybrid invite key (secp256k1 for the legacy path, X-Wing for the post-quantum path).
 pub fn new_hybrid_invite_keypair() -> HybridInviteKey {
     let (secp, ecies_pub_hex) = new_invite_keypair();
@@ -223,6 +218,13 @@ pub fn new_hybrid_invite_keypair() -> HybridInviteKey {
     }
 }
 
+/// The X-Wing public key of a stored hybrid key (for the relay record), or `None` for a legacy key.
+pub fn hybrid_public_of(priv_key: &InvitePrivKey) -> Option<Vec<u8>> {
+    let seed = priv_key.xwing_seed()?;
+    let (_, pk) = kem::from_seed(&seed);
+    Some(pk.as_bytes().to_vec())
+}
+
 #[cfg_attr(not(test), allow(dead_code))]
 /// The link digest of a stored hybrid key, or `None` for a legacy (secp256k1-only) key.
 pub fn hybrid_digest_hex_of(priv_key: &InvitePrivKey) -> Option<String> {
@@ -231,7 +233,6 @@ pub fn hybrid_digest_hex_of(priv_key: &InvitePrivKey) -> Option<String> {
     Some(xwing_digest_hex(pk.as_bytes()))
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
 /// Seal `plaintext` to an X-Wing invite key, after checking it matches the digest from the link.
 pub fn seal_to_hybrid(
     xwing_pub: &[u8],

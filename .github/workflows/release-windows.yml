@@ -62,6 +62,7 @@ on:
     paths:
       - ".github/workflows/release-windows.yml"
       - "scripts/ci/windows-smoke.ps1"
+      - "scripts/ci/test-windows-installer-provenance.ps1"
       - "scripts/ci/consensus-fingerprint.py"
       - "scripts/ci/pq-release-keys.mjs"
       - "scripts/ci/capsule-pq-key.mjs"
@@ -69,6 +70,21 @@ on:
       - "scripts/build-sidecar.sh"
       - "scripts/component-pins.mjs"
       - "release/components.json"
+      - "src-tauri/tauri.conf.json"
+      - "src-tauri/tauri.bundle-windows.conf.json"
+      - "src-tauri/runtime-deps.sha256"
+      - "scripts/windows-pinned-names.mjs"
+      - "scripts/network-cut.py"
+      - "release/network-cut.json"
+      - "scripts/check-network-profile.sh"
+      - "scripts/ci/verify-runtime-deps.sh"
+      - "scripts/stage-skills-bundle.mjs"
+      - "scripts/stage-knowledge-corpus.mjs"
+      - "scripts/check-staged-corpus.mjs"
+      - "scripts/third-party-notices.mjs"
+      - "scripts/licence-inventory.mjs"
+      - "package.json"
+      - "package-lock.json"
 
 permissions:
   contents: read
@@ -385,6 +401,7 @@ jobs:
     timeout-minutes: 120
     permissions:
       contents: read
+      actions: read
     steps:
       # The checkout must be byte-identical to the commit: the image's git converts LF to CRLF on
       # checkout (core.autocrlf), which changes every embedded text file (the address book the
@@ -516,6 +533,7 @@ jobs:
             echo "|---|---|"
           } >> "$GITHUB_STEP_SUMMARY"
           missing=()
+          unpinned=()
           for c in "${SIDECARS[@]}"; do
             name="$(basename "$(node scripts/component-pins.mjs field "$c" external_bin)")"
             if [ -n "${PINNED[$c]:-}" ]; then
@@ -526,7 +544,11 @@ jobs:
             f="$IN/sidecar-$c/$name-$TRIPLE.exe"
             if [ -f "$f" ]; then cp "$f" "src-tauri/binaries/$name-$TRIPLE.exe"; else missing+=("$c"); fi
             echo "| $c | built in this run$( [ "$STAGE" = pinned ] && echo ' (UNPINNED: no Windows pin yet)') |" >> "$GITHUB_STEP_SUMMARY"
+            unpinned+=("$c")
           done
+          # REVIEWER-4 on #1605: the installer's provenance lists every sidecar not staged from its
+          # pin, so release-local refuses a probe or a partly pinned run as a release candidate.
+          echo "UNPINNED_SIDECARS=$(IFS=,; echo "${unpinned[*]}")" >> "$GITHUB_ENV"
           if [ -f "$IN/llama-windows/llama/llama-server.exe" ]; then
             cp "$IN/llama-windows/llama/"* src-tauri/llama/
             cp "$IN/llama-windows/llama/llama-server.exe" "src-tauri/binaries/llama-server-$TRIPLE.exe"
@@ -591,7 +613,8 @@ jobs:
           node scripts/licence-inventory.mjs --require-notices
 
       # Unsigned: there is no Windows code-signing certificate yet (SmartScreen shows "Windows
-      # protected your PC"; More info, Run anyway). No updater artifacts (no updater key here).
+      # protected your PC"; More info, Run anyway). The inline override prevents build-time updater
+      # signing because no updater key enters hosted CI; release-local signs the canonical NSIS EXE.
       # STATIC_VCRUNTIME: tauri-build links the VC runtime into citrate-core.exe statically.
       - name: Build the NSIS installer (unsigned)
         shell: bash
@@ -610,11 +633,29 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $V = $env:APP_VERSION
           $nsis = Join-Path $env:CARGO_TARGET_DIR 'release\bundle\nsis'
-          $setup = @(Get-ChildItem $nsis -Filter "*_${V}_x64-setup.exe")
-          if ($setup.Count -ne 1) { Get-ChildItem -Recurse $nsis | Write-Host; throw "expected one ${V} x64 setup.exe under $nsis" }
+          $setup = @(Get-ChildItem $nsis -Filter "*.exe" -File)
+          if ($setup.Count -ne 1) { Get-ChildItem -Recurse $nsis | Write-Host; throw "expected exactly one NSIS executable under $nsis, found $($setup.Count)" }
+          $expectedSetup = "Citrate Core_${V}_x64-setup.exe"
+          if ($setup[0].Name -ne $expectedSetup) { throw "unexpected Tauri NSIS filename '$($setup[0].Name)', expected '$expectedSetup'" }
+          if ($env:GITHUB_SHA -notmatch '^[0-9a-f]{40}$') { throw "GITHUB_SHA is not a full commit SHA: $env:GITHUB_SHA" }
           New-Item -ItemType Directory -Force out | Out-Null
-          $inst = "Citrate-Core_${V}_x64-setup.exe"
+          $inst = "Citrate-Core-windows-x86_64-setup.exe"
           Copy-Item $setup[0].FullName "out\$inst"
+          $hash = (Get-FileHash "out\$inst" -Algorithm SHA256).Hash.ToLower()
+          $manifest = "$inst.provenance.json"
+          [ordered]@{
+            version = $V
+            commit = $env:GITHUB_SHA
+            runId = [long]$env:GITHUB_RUN_ID
+            runAttempt = [int]$env:GITHUB_RUN_ATTEMPT
+            target = $env:TRIPLE
+            filename = $inst
+            sha256 = $hash
+            # How the sidecars were staged (release-local requires pinned, '' and []).
+            stage = $env:STAGE
+            sidecarsRun = [string]$env:REUSE_SIDECARS_RUN
+            unpinned = @(($env:UNPINNED_SIDECARS -split ',') | Where-Object { $_ })
+          } | ConvertTo-Json -Compress | Set-Content "out\$manifest" -Encoding ascii
           $app = Join-Path $env:CARGO_TARGET_DIR 'release\citrate-core.exe'
           $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
           $dumpbin = Get-ChildItem "$vs\VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe" | Select-Object -First 1
@@ -651,7 +692,9 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: citrate-core-windows-x64-${{ env.LABEL }}
-          path: out
+          path: |
+            out/Citrate-Core-windows-x86_64-setup.exe
+            out/Citrate-Core-windows-x86_64-setup.exe.provenance.json
           if-no-files-found: error
           retention-days: 7
 
@@ -674,6 +717,7 @@ jobs:
     timeout-minutes: 75
     permissions:
       contents: read
+      actions: read
     strategy:
       fail-fast: false
       matrix:
@@ -687,10 +731,17 @@ jobs:
           persist-credentials: false
           sparse-checkout: |
             scripts/ci/windows-smoke.ps1
+            scripts/ci/test-windows-installer-provenance.ps1
             scripts/ci/consensus-fingerprint.py
+            .github/workflows/release-windows.yml
             release/network-cut.json
             release/components.json
+            src-tauri/tauri.conf.json
           sparse-checkout-cone-mode: false
+
+      - name: Test installer provenance with dummy bytes
+        shell: pwsh
+        run: ./scripts/ci/test-windows-installer-provenance.ps1
 
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
@@ -699,12 +750,62 @@ jobs:
           run-id: ${{ needs.plan.outputs.reuse_bundle || github.run_id }}
           github-token: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Verify installer provenance before install
+        shell: pwsh
+        env:
+          REUSE_BUNDLE: ${{ needs.plan.outputs.reuse_bundle }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $pkg = Join-Path $env:RUNNER_TEMP 'pkg'
+          $name = 'Citrate-Core-windows-x86_64-setup.exe'
+          $setup = Join-Path $pkg $name
+          $record = Join-Path $pkg "$name.provenance.json"
+          if (-not (Test-Path -LiteralPath $setup -PathType Leaf)) { throw 'canonical Windows installer is missing' }
+          if (-not (Test-Path -LiteralPath $record -PathType Leaf)) { throw 'installer provenance is missing' }
+          $manifest = Get-Content -LiteralPath $record -Raw | ConvertFrom-Json -NoEnumerate
+          if ($manifest -isnot [pscustomobject]) { throw 'installer provenance must be one JSON object' }
+          $expectedKeys = @('version', 'commit', 'runId', 'runAttempt', 'target', 'filename', 'sha256', 'stage', 'sidecarsRun', 'unpinned')
+          $actualKeys = @($manifest.PSObject.Properties.Name)
+          if (@(Compare-Object $expectedKeys $actualKeys).Count -ne 0) { throw 'installer provenance has missing or unexpected keys' }
+          foreach ($field in @('version', 'commit', 'target', 'filename', 'sha256')) {
+            if ($manifest.$field -isnot [string] -or [string]::IsNullOrEmpty($manifest.$field)) { throw "installer provenance field $field must be a nonempty string" }
+          }
+          foreach ($field in @('runId', 'runAttempt')) {
+            if (($manifest.$field -isnot [long] -and $manifest.$field -isnot [int]) -or $manifest.$field -le 0) { throw "installer provenance field $field must be a positive integer" }
+          }
+          if ($manifest.stage -isnot [string] -or $manifest.stage -cnotmatch '^(pinned|build)$') { throw 'installer provenance stage must be pinned or build' }
+          if ($manifest.sidecarsRun -isnot [string] -or $manifest.sidecarsRun -cnotmatch '^[0-9]*$') { throw 'installer provenance sidecarsRun must be a run id or empty' }
+          if ($manifest.unpinned -isnot [array]) { throw 'installer provenance unpinned must be an array' }
+          foreach ($u in $manifest.unpinned) { if ($u -isnot [string] -or $u -cnotmatch '^[a-z0-9-]+$') { throw 'installer provenance unpinned entries must be component ids' } }
+          if ($manifest.filename -cne $name -or $manifest.target -cne 'x86_64-pc-windows-msvc') { throw 'installer identity does not match provenance' }
+          $actual = (Get-FileHash -LiteralPath $setup -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($manifest.sha256 -cne $actual) { throw 'installer digest does not match provenance' }
+          if ($env:REUSE_BUNDLE) {
+            if ([string]$manifest.runId -cne $env:REUSE_BUNDLE) { throw 'reused installer run does not match provenance' }
+            'Windows smoke: bring-up reuse; not exact RC acceptance' | Out-File $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          } else {
+            $expectedVersion = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
+            if ($manifest.version -cne $expectedVersion) { throw 'installer version does not match checked-out source' }
+            if ($manifest.commit -cne $env:GITHUB_SHA) { throw 'installer commit does not match this run' }
+            if ([string]$manifest.runId -cne $env:GITHUB_RUN_ID) { throw 'installer run does not match this run' }
+            if ([string]$manifest.runAttempt -cne $env:GITHUB_RUN_ATTEMPT) { throw 'installer attempt does not match this run' }
+            if ($manifest.stage -cne $env:STAGE) { throw 'installer stage does not match this run' }
+            if ($manifest.sidecarsRun -cne [string]$env:REUSE_SIDECARS_RUN) { throw 'installer sidecar run does not match this run' }
+            'Windows smoke: same-run installer provenance and digest verified before install' | Out-File $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+            if ($manifest.stage -ceq 'pinned' -and $manifest.sidecarsRun -ceq '' -and $manifest.unpinned.Count -eq 0) {
+              'Windows smoke: release candidate (pinned stage, no reused or unpinned sidecars)' | Out-File $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+            } else {
+              "Windows smoke: probe; not a release candidate (stage $($manifest.stage), sidecars run '$($manifest.sidecarsRun)', unpinned: $($manifest.unpinned -join ', '))" | Out-File $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+            }
+          }
+
       - name: Install, launch, check the node, quit, uninstall
         shell: pwsh
         run: |
-          $setup = Get-ChildItem "$env:RUNNER_TEMP\pkg\Citrate-Core_*_x64-setup.exe" | Select-Object -First 1
+          $setup = Join-Path "$env:RUNNER_TEMP\pkg" "Citrate-Core-windows-x86_64-setup.exe"
+          if (-not (Test-Path -LiteralPath $setup -PathType Leaf)) { throw "canonical Windows installer is missing: $setup" }
           $base = ((Get-Content release\components.json -Raw | ConvertFrom-Json).components | Where-Object { $_.id -eq 'citrate-node' }).source.rev
-          & .\scripts\ci\windows-smoke.ps1 -Installer $setup.FullName -Evidence "$env:GITHUB_WORKSPACE\smoke-evidence" -NetworkCut release\network-cut.json `
+          & .\scripts\ci\windows-smoke.ps1 -Installer $setup -Evidence "$env:GITHUB_WORKSPACE\smoke-evidence" -NetworkCut release\network-cut.json `
             -BaseRev $base -FingerprintScript scripts\ci\consensus-fingerprint.py
           exit $LASTEXITCODE
 

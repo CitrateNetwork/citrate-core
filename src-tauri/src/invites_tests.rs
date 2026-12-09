@@ -13,10 +13,7 @@ const BO: &str = "0x00000000000000000000000000000000000000bb";
 
 /// A fresh, empty directory for one test (pid-scoped, so parallel runs and worktrees don't meet).
 fn dir(tag: &str) -> PathBuf {
-    let d = std::env::temp_dir().join(format!(
-        "citrate-invites-d12-{tag}-{}",
-        std::process::id()
-    ));
+    let d = std::env::temp_dir().join(format!("citrate-invites-d12-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&d);
     std::fs::create_dir_all(&d).expect("dir");
     d
@@ -37,10 +34,19 @@ struct Relay {
     submits: RefCell<usize>,
 }
 
+thread_local! {
+    /// L9-WP14 part 4b: the X-Wing public keys `make` published, as the relay holds them (each
+    /// test runs on its own thread). Every fake relay in the test answers from it too, so a link
+    /// made by `make` can be requested as the real app does.
+    static PUBLISHED: RefCell<HashMap<String, Vec<String>>> = RefCell::new(HashMap::new());
+}
+
 impl Relay {
     fn poll(&self, key: String) -> Result<Vec<String>, String> {
         *self.polls.borrow_mut() += 1;
-        Ok(self.inbox.borrow().get(&key).cloned().unwrap_or_default())
+        let mut out = self.inbox.borrow().get(&key).cloned().unwrap_or_default();
+        PUBLISHED.with(|p| out.extend(p.borrow().get(&key).cloned().unwrap_or_default()));
+        Ok(out)
     }
     fn submit(&self, key: String, ct: String) -> Result<(), String> {
         *self.submits.borrow_mut() += 1;
@@ -54,12 +60,32 @@ fn offline(_: String) -> Result<Vec<String>, String> {
 }
 
 fn make(path: &Path, now: u64) -> InviteView {
-    create_at(path, GROUP, "", "Larry", "Garden club", now).expect("create")
+    let v = create_at(path, GROUP, "", "Larry", "Garden club", now).expect("create");
+    published(path, now);
+    v
+}
+
+/// What the inviter's app does after create and on every requests check: leave each open
+/// invite's X-Wing key where requesters look for it (L9-WP14 part 4b).
+fn published(path: &Path, now: u64) {
+    publish_keys_at(path, now, |k, c| {
+        PUBLISHED.with(|p| p.borrow_mut().entry(k).or_default().push(c));
+        Ok(())
+    })
+    .expect("publish");
 }
 
 /// The invitee side asks to join with `link` from its own store.
 fn ask(invitee: &Path, link: &str, who: &str, relay: &Relay) -> MyRequestView {
-    request_at(invitee, link, who, NOW, |k, c| relay.submit(k, c)).expect("request")
+    request_at(
+        invitee,
+        link,
+        who,
+        NOW,
+        |k| relay.poll(k),
+        |k, c| relay.submit(k, c),
+    )
+    .expect("request")
 }
 
 fn incoming(path: &Path, relay: &Relay) -> Vec<IncomingRequest> {
@@ -104,7 +130,11 @@ fn a_link_from_an_earlier_version_is_refused() {
         format!("citrate://invite?g={GROUP}&t={t}&k={k}&n=4142"),
         format!("citrate://invite?g={GROUP}&t={t}"),
     ] {
-        assert_eq!(parse_link(&link).map(|_| ()), Err(EARLIER_LINK.to_string()), "{link}");
+        assert_eq!(
+            parse_link(&link).map(|_| ()),
+            Err(EARLIER_LINK.to_string()),
+            "{link}"
+        );
     }
 }
 
@@ -120,7 +150,10 @@ fn a_malformed_link_is_refused_without_echoing_its_token() {
         format!("citrate://invite?g={GROUP}&t={t}&k=04{}&e=1", &k[2..]),
         format!("citrate://invite?g={GROUP}&t={t}&k={k}&e=+1"),
         format!("citrate://invite?g=a/b&t={t}&k={k}&e=1"),
-        format!("citrate://invite?g={GROUP}&t={t}&k={k}&e=1&pad={}", "x".repeat(2100)),
+        format!(
+            "citrate://invite?g={GROUP}&t={t}&k={k}&e=1&pad={}",
+            "x".repeat(2100)
+        ),
     ];
     for link in bad {
         let e = parse_link(&link).expect_err("refused");
@@ -150,30 +183,50 @@ fn request_then_approve_adds_the_requester_and_their_app_finishes_the_join() {
 
     let mine = ask(&invitee, &v.link, ANA, &relay);
     assert_eq!(mine.state, RequestState::Waiting);
-    assert_eq!((mine.group_name.as_str(), mine.inviter.as_str()), ("Garden club", "Larry"));
+    assert_eq!(
+        (mine.group_name.as_str(), mine.inviter.as_str()),
+        ("Garden club", "Larry")
+    );
     // Before approval: no Welcome, so still waiting.
     let views = check_requests_at(&invitee, NOW, no_welcome, |k| relay.poll(k)).expect("check");
     assert_eq!(views[0].state, RequestState::Waiting);
 
     let req = incoming(&owner, &relay);
     assert_eq!(req.len(), 1);
-    assert_eq!((req[0].address.as_str(), req[0].invite_id.as_str()), (ANA, v.id.as_str()));
+    assert_eq!(
+        (req[0].address.as_str(), req[0].invite_id.as_str()),
+        (ANA, v.id.as_str())
+    );
 
     let added = RefCell::new(Vec::new());
-    approve_at(&owner, GROUP, &v.id, ANA, NOW, |k| relay.poll(k), |g, m| {
-        added.borrow_mut().push((g.to_string(), m.to_string()));
-        Ok(())
-    }, |_, _| Ok(false))
+    approve_at(
+        &owner,
+        GROUP,
+        &v.id,
+        ANA,
+        NOW,
+        |k| relay.poll(k),
+        |g, m| {
+            added.borrow_mut().push((g.to_string(), m.to_string()));
+            Ok(())
+        },
+        |_, _| Ok(false),
+    )
     .expect("approved");
-    assert_eq!(added.into_inner(), vec![(GROUP.to_string(), ANA.to_string())]);
+    assert_eq!(
+        added.into_inner(),
+        vec![(GROUP.to_string(), ANA.to_string())]
+    );
     assert!(ids(&owner).is_empty(), "the invite is used up");
 
     // The Welcome arrived: the invitee's check joins and the request is done.
     let views = check_requests_at(&invitee, NOW, |_| Ok(()), |k| relay.poll(k)).expect("check");
     assert_eq!(views[0].state, RequestState::Joined);
-    assert!(check_requests_at(&invitee, NOW, no_welcome, |k| relay.poll(k))
-        .expect("check")
-        .is_empty());
+    assert!(
+        check_requests_at(&invitee, NOW, no_welcome, |k| relay.poll(k))
+            .expect("check")
+            .is_empty()
+    );
 }
 
 // The owner's report (0.5.8): "this device's group address isn't ready yet" on every Join. The
@@ -186,10 +239,20 @@ fn a_bare_device_address_from_the_comms_identity_can_ask_and_be_approved() {
     let v = make(&owner, NOW);
     let seed = "11".repeat(32);
     let bare = crate::comms::address_from_secret_hex(&seed).expect("address");
-    assert!(!bare.starts_with("0x"), "the comms identity gives the address bare");
+    assert!(
+        !bare.starts_with("0x"),
+        "the comms identity gives the address bare"
+    );
 
-    let mine = request_at(&invitee, &v.link, &bare, NOW, |k, c| relay.submit(k, c))
-        .expect("a bare device address is a real address, not 'not ready'");
+    let mine = request_at(
+        &invitee,
+        &v.link,
+        &bare,
+        NOW,
+        |k| relay.poll(k),
+        |k, c| relay.submit(k, c),
+    )
+    .expect("a bare device address is a real address, not 'not ready'");
     assert_eq!(mine.state, RequestState::Waiting);
     assert_eq!(*relay.submits.borrow(), 1, "the request was sent");
 
@@ -200,10 +263,19 @@ fn a_bare_device_address_from_the_comms_identity_can_ask_and_be_approved() {
     assert_eq!(req.len(), 1);
     assert_eq!(req[0].address, canonical);
     let added = RefCell::new(Vec::new());
-    approve_at(&owner, GROUP, &v.id, &bare, NOW, |k| relay.poll(k), |g, m| {
-        added.borrow_mut().push((g.to_string(), m.to_string()));
-        Ok(())
-    }, |_, _| Ok(false))
+    approve_at(
+        &owner,
+        GROUP,
+        &v.id,
+        &bare,
+        NOW,
+        |k| relay.poll(k),
+        |g, m| {
+            added.borrow_mut().push((g.to_string(), m.to_string()));
+            Ok(())
+        },
+        |_, _| Ok(false),
+    )
     .expect("approving by the bare roster form works too");
     assert_eq!(added.into_inner(), vec![(GROUP.to_string(), canonical)]);
 }
@@ -218,7 +290,15 @@ fn an_add_that_errored_but_landed_on_a_bare_roster_counts_as_added() {
     let relay = Relay::default();
     let v = make(&owner, NOW);
     let bare = crate::comms::address_from_secret_hex(&"22".repeat(32)).expect("address");
-    request_at(&invitee, &v.link, &bare, NOW, |k, c| relay.submit(k, c)).expect("request");
+    request_at(
+        &invitee,
+        &v.link,
+        &bare,
+        NOW,
+        |k| relay.poll(k),
+        |k, c| relay.submit(k, c),
+    )
+    .expect("request");
     let req = incoming(&owner, &relay);
     // What the daemon's Roster answer looks like once the add landed: bare lowercase hex.
     let roster = vec![(bare.clone(), "member".to_string())];
@@ -232,21 +312,39 @@ fn an_add_that_errored_but_landed_on_a_bare_roster_counts_as_added() {
         |_, _| Err("the daemon did not answer in time".to_string()),
         |_, m| Ok(crate::comms::roster_has(&roster, m)),
     );
-    assert!(r.is_ok(), "the add landed (member on roster) but approve says: {r:?}");
-    assert!(ids(&owner).is_empty(), "the single-use invite is used up, not reopened");
+    assert!(
+        r.is_ok(),
+        "the add landed (member on roster) but approve says: {r:?}"
+    );
+    assert!(
+        ids(&owner).is_empty(),
+        "the single-use invite is used up, not reopened"
+    );
 }
 
 #[test]
 fn roster_checks_compare_addresses_canonically() {
     let bare = "00000000000000000000000000000000000000aa".to_string();
     let roster = vec![(bare.clone(), "member".to_string())];
-    assert!(crate::comms::roster_has(&roster, ANA), "0x form against a bare roster");
+    assert!(
+        crate::comms::roster_has(&roster, ANA),
+        "0x form against a bare roster"
+    );
     assert!(crate::comms::roster_has(&roster, &bare));
-    assert!(crate::comms::roster_has(&roster, &ANA.to_ascii_uppercase().replace("0X", "0x")));
+    assert!(crate::comms::roster_has(
+        &roster,
+        &ANA.to_ascii_uppercase().replace("0X", "0x")
+    ));
     assert!(!crate::comms::roster_has(&roster, BO));
-    assert!(!crate::comms::roster_has(&roster, "0xnope"), "malformed never matches");
+    assert!(
+        !crate::comms::roster_has(&roster, "0xnope"),
+        "malformed never matches"
+    );
     let odd = vec![("not an address".to_string(), "member".to_string())];
-    assert!(!crate::comms::roster_has(&odd, "not an address"), "nor a malformed roster entry");
+    assert!(
+        !crate::comms::roster_has(&odd, "not an address"),
+        "nor a malformed roster entry"
+    );
 }
 
 #[test]
@@ -255,8 +353,15 @@ fn a_malformed_device_address_is_refused_with_the_real_reason_and_nothing_sent()
     let relay = Relay::default();
     let v = make(&owner, NOW);
     for bad in ["", "0x", "0xnope", "12345", "z".repeat(40).as_str()] {
-        let e = request_at(&invitee, &v.link, bad, NOW, |k, c| relay.submit(k, c))
-            .expect_err("malformed");
+        let e = request_at(
+            &invitee,
+            &v.link,
+            bad,
+            NOW,
+            |k| relay.poll(k),
+            |k, c| relay.submit(k, c),
+        )
+        .expect_err("malformed");
         assert_eq!(e, MALFORMED_DEVICE_ADDRESS, "{bad:?}");
         assert!(!e.contains("try again in a moment"), "never a vague retry");
     }
@@ -272,13 +377,19 @@ fn invite_address_accepts_either_form_and_nothing_else() {
     assert_eq!(invite_address(&format!(" 0x{hex} ")).as_deref(), Some(ANA));
     assert_eq!(invite_address(&hex[2..]), None, "19 bytes");
     assert_eq!(invite_address(&format!("0x{hex}00")), None, "21 bytes");
-    assert_eq!(invite_address("0x0x00000000000000000000000000000000000000"), None);
+    assert_eq!(
+        invite_address("0x0x00000000000000000000000000000000000000"),
+        None
+    );
     // One canonical form for comparisons (bare), one wire form (0x), from the same helper.
     assert_eq!(
         crate::comms::canonical_address(&format!("0X{hex}")).as_deref(),
         Some("00000000000000000000000000000000000000aa")
     );
-    assert_eq!(crate::device_link::canonical_address(hex), crate::comms::canonical_address(hex));
+    assert_eq!(
+        crate::device_link::canonical_address(hex),
+        crate::comms::canonical_address(hex)
+    );
 }
 
 #[test]
@@ -289,7 +400,11 @@ fn asking_twice_with_the_same_link_sends_once() {
     ask(&invitee, &v.link, ANA, &relay);
     ask(&invitee, &v.link, ANA, &relay);
     assert_eq!(*relay.submits.borrow(), 1);
-    assert!(preview_at(&invitee, &v.link, NOW).expect("preview").requested);
+    assert!(
+        preview_at(&invitee, &v.link, NOW)
+            .expect("preview")
+            .requested
+    );
 }
 
 #[test]
@@ -298,8 +413,19 @@ fn an_expired_link_is_refused_before_anything_is_sent() {
     let relay = Relay::default();
     let v = make(&owner, NOW);
     let later = NOW + INVITE_TTL_SECS;
-    assert!(preview_at(&invitee, &v.link, later).expect("preview").expired);
-    let r = request_at(&invitee, &v.link, ANA, later, |k, c| relay.submit(k, c));
+    assert!(
+        preview_at(&invitee, &v.link, later)
+            .expect("preview")
+            .expired
+    );
+    let r = request_at(
+        &invitee,
+        &v.link,
+        ANA,
+        later,
+        |k| relay.poll(k),
+        |k, c| relay.submit(k, c),
+    );
     assert!(r.is_err(), "{r:?}");
     assert_eq!(*relay.submits.borrow(), 0, "nothing sent");
 }
@@ -331,18 +457,35 @@ fn approve(
     add: impl FnOnce(&str, &str) -> Result<(), String>,
     is_member: impl FnMut(&str, &str) -> Result<bool, String>,
 ) -> Result<(), String> {
-    approve_at(owner, GROUP, &v.id, who, now, |k| relay.poll(k), add, is_member)
+    approve_at(
+        owner,
+        GROUP,
+        &v.id,
+        who,
+        now,
+        |k| relay.poll(k),
+        add,
+        is_member,
+    )
 }
 
 fn held(owner: &Path) -> String {
-    invite_views_at(owner, GROUP, NOW).expect("views")[0].approving.clone()
+    invite_views_at(owner, GROUP, NOW).expect("views")[0]
+        .approving
+        .clone()
 }
 
 /// An approval whose add errored and whose roster couldn't be read: held for Ana.
 fn hold_unknown(owner: &Path, v: &InviteView, relay: &Relay) {
-    let e = approve(owner, v, ANA, NOW, relay, |_, _| Err("timed out".into()), |_, _| {
-        Err("relay down".into())
-    })
+    let e = approve(
+        owner,
+        v,
+        ANA,
+        NOW,
+        relay,
+        |_, _| Err("timed out".into()),
+        |_, _| Err("relay down".into()),
+    )
     .expect_err("unknown");
     assert!(e.contains("Check again"), "{e}");
     assert_eq!(held(owner), ANA);
@@ -351,7 +494,11 @@ fn hold_unknown(owner: &Path, v: &InviteView, relay: &Relay) {
 /// A crash right after the hold was written (before or after AddMember): only the hold is left.
 fn crash_after_hold(owner: &Path, v: &InviteView) {
     update_store_at(owner, |s| {
-        let i = s.invites.iter_mut().find(|i| invite_id(&i.token) == v.id).expect("invite");
+        let i = s
+            .invites
+            .iter_mut()
+            .find(|i| invite_id(&i.token) == v.id)
+            .expect("invite");
         i.approving = ANA.to_string();
     })
     .expect("hold");
@@ -363,10 +510,23 @@ fn approve_is_refused_once_the_invite_was_used() {
     let v = make(&owner, NOW);
     let relay = requested("used", &v, &[ANA, BO]);
     assert_eq!(incoming(&owner, &relay).len(), 2);
-    approve(&owner, &v, ANA, NOW, &relay, |_, _| Ok(()), |_, _| Ok(false)).expect("ana");
-    let e = approve(&owner, &v, BO, NOW, &relay, never_add, |_, _| Ok(false)).expect_err("single use");
+    approve(
+        &owner,
+        &v,
+        ANA,
+        NOW,
+        &relay,
+        |_, _| Ok(()),
+        |_, _| Ok(false),
+    )
+    .expect("ana");
+    let e =
+        approve(&owner, &v, BO, NOW, &relay, never_add, |_, _| Ok(false)).expect_err("single use");
     assert_eq!(e, INVITE_GONE);
-    assert!(incoming(&owner, &relay).is_empty(), "a used invite takes no more requests");
+    assert!(
+        incoming(&owner, &relay).is_empty(),
+        "a used invite takes no more requests"
+    );
 }
 
 #[test]
@@ -374,8 +534,16 @@ fn approve_is_refused_after_a_revoke() {
     let owner = store("rev-owner");
     let v = make(&owner, NOW);
     let relay = requested("rev", &v, &[ANA]);
-    revoke_at(&owner, GROUP, &v.id, |k| relay.poll(k), |k, c| relay.submit(k, c)).expect("revoke");
-    let e = approve(&owner, &v, ANA, NOW, &relay, never_add, |_, _| Ok(false)).expect_err("revoked");
+    revoke_at(
+        &owner,
+        GROUP,
+        &v.id,
+        |k| relay.poll(k),
+        |k, c| relay.submit(k, c),
+    )
+    .expect("revoke");
+    let e =
+        approve(&owner, &v, ANA, NOW, &relay, never_add, |_, _| Ok(false)).expect_err("revoked");
     assert_eq!(e, INVITE_GONE);
 }
 
@@ -385,13 +553,19 @@ fn approve_is_refused_after_expiry() {
     let v = make(&owner, NOW);
     let relay = requested("expiry", &v, &[ANA]);
     let later = NOW + INVITE_TTL_SECS;
-    let e = approve(&owner, &v, ANA, later, &relay, never_add, |_, _| Ok(false)).expect_err("expired");
+    let e =
+        approve(&owner, &v, ANA, later, &relay, never_add, |_, _| Ok(false)).expect_err("expired");
     assert!(e.contains("expired"), "{e}");
-    assert!(invite_views_at(&owner, GROUP, later).expect("views").is_empty());
+    assert!(invite_views_at(&owner, GROUP, later)
+        .expect("views")
+        .is_empty());
     // The next invite drops the expired one, key and all.
     make(&owner, later);
     let raw = std::fs::read_to_string(&owner).expect("store");
-    assert!(!raw.contains(&v.link), "the expired invite is gone from the file");
+    assert!(
+        !raw.contains(&v.link),
+        "the expired invite is gone from the file"
+    );
 }
 
 #[test]
@@ -399,9 +573,17 @@ fn approve_is_refused_for_a_declined_request() {
     let owner = store("dec-owner");
     let v = make(&owner, NOW);
     let relay = requested("dec", &v, &[ANA]);
-    decline_at(&owner, GROUP, &v.id, ANA, |k| relay.poll(k), |k, c| relay.submit(k, c))
-        .expect("decline");
-    let e = approve(&owner, &v, ANA, NOW, &relay, never_add, |_, _| Ok(false)).expect_err("declined");
+    decline_at(
+        &owner,
+        GROUP,
+        &v.id,
+        ANA,
+        |k| relay.poll(k),
+        |k, c| relay.submit(k, c),
+    )
+    .expect("decline");
+    let e =
+        approve(&owner, &v, ANA, NOW, &relay, never_add, |_, _| Ok(false)).expect_err("declined");
     assert!(e.contains("declined"), "{e}");
 }
 
@@ -413,12 +595,22 @@ fn approve_needs_a_request_from_that_address_on_that_invite() {
     // Bo asked on the other link only; Ana asked on this one.
     let relay = requested("noreq", &v, &[ANA]);
     ask(&store("noreq-bo"), &other.link, BO, &relay);
-    let e = approve(&owner, &v, BO, NOW, &relay, never_add, |_, _| Ok(false)).expect_err("no request");
+    let e =
+        approve(&owner, &v, BO, NOW, &relay, never_add, |_, _| Ok(false)).expect_err("no request");
     assert!(e.contains("no request from that address"), "{e}");
     assert_eq!(held(&owner), "", "nothing held");
     // The relay can't be asked: refused, nothing held, nothing added.
-    let e = approve_at(&owner, GROUP, &v.id, ANA, NOW, offline, never_add, |_, _| Ok(false))
-        .expect_err("offline");
+    let e = approve_at(
+        &owner,
+        GROUP,
+        &v.id,
+        ANA,
+        NOW,
+        offline,
+        never_add,
+        |_, _| Ok(false),
+    )
+    .expect_err("offline");
     assert!(e.contains("Couldn't check the request"), "{e}");
     assert_eq!(held(&owner), "");
 }
@@ -431,17 +623,27 @@ fn a_second_approval_cannot_race_the_first() {
     let adds = RefCell::new(0);
     // While Ana's add is in flight: an approval for Bo, a nested approval for Ana, a check, a
     // decline and a revoke all arrive. None of them acts; AddMember goes out once.
-    approve(&owner, &v, ANA, NOW, &relay, |_, _| {
-        *adds.borrow_mut() += 1;
-        for who in [BO, ANA] {
-            let e = approve(&owner, &v, who, NOW, &relay, never_add, |_, _| panic!("no roster read"));
-            assert!(e.expect_err("in flight").contains("right now"));
-        }
-        assert!(check_held_at(&owner, GROUP, &v.id, NOW, |_, _| panic!("no check")).is_err());
-        assert!(decline_at(&owner, GROUP, &v.id, BO, offline, |_, _| Ok(())).is_err());
-        assert!(revoke_at(&owner, GROUP, &v.id, offline, |_, _| Ok(())).is_err());
-        Ok(())
-    }, |_, _| Ok(false))
+    approve(
+        &owner,
+        &v,
+        ANA,
+        NOW,
+        &relay,
+        |_, _| {
+            *adds.borrow_mut() += 1;
+            for who in [BO, ANA] {
+                let e = approve(&owner, &v, who, NOW, &relay, never_add, |_, _| {
+                    panic!("no roster read")
+                });
+                assert!(e.expect_err("in flight").contains("right now"));
+            }
+            assert!(check_held_at(&owner, GROUP, &v.id, NOW, |_, _| panic!("no check")).is_err());
+            assert!(decline_at(&owner, GROUP, &v.id, BO, offline, |_, _| Ok(())).is_err());
+            assert!(revoke_at(&owner, GROUP, &v.id, offline, |_, _| Ok(())).is_err());
+            Ok(())
+        },
+        |_, _| Ok(false),
+    )
     .expect("ana");
     assert_eq!(*adds.borrow(), 1);
     assert!(ids(&owner).is_empty());
@@ -452,8 +654,16 @@ fn an_add_that_failed_reopens_the_invite() {
     let owner = store("failed-add");
     let v = make(&owner, NOW);
     let relay = requested("failed-add", &v, &[ANA, BO]);
-    let e = approve(&owner, &v, ANA, NOW, &relay, |_, _| Err("no key package".into()), |_, _| Ok(false))
-        .expect_err("not added");
+    let e = approve(
+        &owner,
+        &v,
+        ANA,
+        NOW,
+        &relay,
+        |_, _| Err("no key package".into()),
+        |_, _| Ok(false),
+    )
+    .expect_err("not added");
     assert!(e.contains("no key package"), "{e}");
     assert_eq!(held(&owner), "");
     approve(&owner, &v, BO, NOW, &relay, |_, _| Ok(()), |_, _| Ok(false)).expect("bo");
@@ -464,8 +674,16 @@ fn an_add_whose_answer_was_lost_counts_once_the_roster_has_them() {
     let owner = store("lost-answer");
     let v = make(&owner, NOW);
     let relay = requested("lost-answer", &v, &[ANA]);
-    approve(&owner, &v, ANA, NOW, &relay, |_, _| Err("timed out".into()), |_, _| Ok(true))
-        .expect("added after all");
+    approve(
+        &owner,
+        &v,
+        ANA,
+        NOW,
+        &relay,
+        |_, _| Err("timed out".into()),
+        |_, _| Ok(true),
+    )
+    .expect("added after all");
     assert!(ids(&owner).is_empty());
 }
 
@@ -503,17 +721,27 @@ fn a_retry_adds_once_when_the_roster_says_they_are_not_in() {
     let relay = requested("retry-add", &v, &[ANA]);
     hold_unknown(&owner, &v, &relay);
     let adds = RefCell::new(0);
-    approve(&owner, &v, ANA, NOW, &relay, |_, _| {
-        *adds.borrow_mut() += 1;
-        Ok(())
-    }, |_, _| Ok(false))
+    approve(
+        &owner,
+        &v,
+        ANA,
+        NOW,
+        &relay,
+        |_, _| {
+            *adds.borrow_mut() += 1;
+            Ok(())
+        },
+        |_, _| Ok(false),
+    )
     .expect("added");
     assert_eq!(*adds.borrow(), 1);
     // A retry whose roster can't be read sends nothing and keeps the hold.
     let v2 = make(&owner, NOW);
     let relay2 = requested("retry-add-2", &v2, &[ANA]);
     hold_unknown(&owner, &v2, &relay2);
-    let e = approve(&owner, &v2, ANA, NOW, &relay2, never_add, |_, _| Err("down".into()));
+    let e = approve(&owner, &v2, ANA, NOW, &relay2, never_add, |_, _| {
+        Err("down".into())
+    });
     assert!(e.expect_err("unknown").contains("Check again"));
     assert_eq!(
         invite_views_at(&owner, GROUP, NOW).expect("views")[0].approving,
@@ -553,7 +781,9 @@ fn a_check_that_cant_read_the_roster_keeps_the_hold_and_cancel_still_works() {
     // Cancel: release the hold and revoke the invite, key and all.
     revoke_at(&owner, GROUP, &v.id, offline, |_, _| Ok(())).expect("cancel");
     assert!(ids(&owner).is_empty());
-    assert!(!std::fs::read_to_string(&owner).expect("store").contains(&v.link));
+    assert!(!std::fs::read_to_string(&owner)
+        .expect("store")
+        .contains(&v.link));
 }
 
 #[test]
@@ -594,20 +824,28 @@ fn a_hold_past_expiry_is_settled_by_the_roster_and_never_kept_forever() {
         check_held_at(&owner, GROUP, &v.id, later, |_, _| Ok(false)).expect("check"),
         HeldCheck::Expired
     );
-    assert!(!std::fs::read_to_string(&owner).expect("store").contains(&v.link), "key gone");
+    assert!(
+        !std::fs::read_to_string(&owner)
+            .expect("store")
+            .contains(&v.link),
+        "key gone"
+    );
     let v2 = make(&owner, NOW);
     crash_after_hold(&owner, &v2);
     assert_eq!(
         check_held_at(&owner, GROUP, &v2.id, later, |_, _| Ok(true)).expect("check"),
         HeldCheck::Added
     );
-    assert!(invite_views_at(&owner, GROUP, later).expect("views").is_empty());
+    assert!(invite_views_at(&owner, GROUP, later)
+        .expect("views")
+        .is_empty());
 }
 
 #[test]
 fn a_request_says_which_link_it_came_in_on() {
     let owner = store("label");
     let v = create_at(&owner, GROUP, "for Ana", "Larry", "Garden club", NOW).expect("create");
+    published(&owner, NOW);
     let relay = requested("label", &v, &[ANA]);
     assert_eq!(incoming(&owner, &relay)[0].invite_label, "for Ana");
 }
@@ -622,8 +860,15 @@ fn a_declined_request_is_hidden_and_the_requester_is_told() {
     let relay = Relay::default();
     let v = make(&owner, NOW);
     ask(&invitee, &v.link, ANA, &relay);
-    let n = decline_at(&owner, GROUP, &v.id, ANA, |k| relay.poll(k), |k, c| relay.submit(k, c))
-        .expect("decline");
+    let n = decline_at(
+        &owner,
+        GROUP,
+        &v.id,
+        ANA,
+        |k| relay.poll(k),
+        |k, c| relay.submit(k, c),
+    )
+    .expect("decline");
     assert!(n.notified);
     assert!(incoming(&owner, &relay).is_empty());
     let views = check_requests_at(&invitee, NOW, no_welcome, |k| relay.poll(k)).expect("check");
@@ -636,8 +881,14 @@ fn a_revoke_removes_the_key_and_the_requester_is_told() {
     let relay = Relay::default();
     let v = make(&owner, NOW);
     ask(&invitee, &v.link, ANA, &relay);
-    let n = revoke_at(&owner, GROUP, &v.id, |k| relay.poll(k), |k, c| relay.submit(k, c))
-        .expect("revoke");
+    let n = revoke_at(
+        &owner,
+        GROUP,
+        &v.id,
+        |k| relay.poll(k),
+        |k, c| relay.submit(k, c),
+    )
+    .expect("revoke");
     assert!(n.notified);
     assert!(ids(&owner).is_empty());
     let raw = std::fs::read_to_string(&owner).expect("store");
@@ -676,8 +927,8 @@ fn an_unreachable_relay_or_daemon_is_never_read_as_an_answer() {
     let v = make(&owner, NOW);
     ask(&invitee, &v.link, ANA, &relay);
     let later = NOW + INVITE_TTL_SECS;
-    let views =
-        check_requests_at(&invitee, later, |_| Err("connect: refused".into()), offline).expect("ok");
+    let views = check_requests_at(&invitee, later, |_| Err("connect: refused".into()), offline)
+        .expect("ok");
     assert_eq!(views[0].state, RequestState::Waiting);
     assert!(views[0].note.contains("Can't check"), "{:?}", views[0]);
     let views = check_requests_at(&invitee, NOW, no_welcome, offline).expect("ok");
@@ -704,13 +955,13 @@ fn only_a_request_sealed_to_the_invite_for_its_group_and_token_is_shown() {
     let junk = vec![
         "zz".to_string(),
         hex::encode(b"not sealed"),
-        seal(ok(ANA), &other_key),                                        // another invite's key
-        seal(json_request("ffff", &l.token, ANA, &reply), &l.key),          // another group
-        seal(json_request(&l.group, "wrong", ANA, &reply), &l.key),         // another token
-        seal(json_request(&l.group, &l.token, "0xnope", &reply), &l.key),   // bad address
-        seal(json_request(&l.group, &l.token, BO, "02zz"), &l.key),         // bad reply key
-        seal(ok(&ANA.to_ascii_uppercase().replace("0X", "0x")), &l.key),     // Ana, once
-        seal(ok(ANA), &l.key),                                              // Ana again
+        seal(ok(ANA), &other_key), // another invite's key
+        seal(json_request("ffff", &l.token, ANA, &reply), &l.key), // another group
+        seal(json_request(&l.group, "wrong", ANA, &reply), &l.key), // another token
+        seal(json_request(&l.group, &l.token, "0xnope", &reply), &l.key), // bad address
+        seal(json_request(&l.group, &l.token, BO, "02zz"), &l.key), // bad reply key
+        seal(ok(&ANA.to_ascii_uppercase().replace("0X", "0x")), &l.key), // Ana, once
+        seal(ok(ANA), &l.key),     // Ana again
     ];
     relay.inbox.borrow_mut().insert(inbox, junk);
     let req = incoming(&owner, &relay);
@@ -733,12 +984,13 @@ fn an_answer_someone_else_left_in_the_reply_inbox_is_not_read() {
     // Someone holding the link and Ana's reply key's inbox name (they can't, but even so) leaves a
     // "declined" sealed to a key that isn't Ana's.
     let (_, stranger) = crate::invite_seal::new_invite_keypair();
-    let body = serde_json::json!({"v": 1, "group": GROUP, "token": mine.token, "decision": "declined"});
+    let body =
+        serde_json::json!({"v": 1, "group": GROUP, "token": mine.token, "decision": "declined"});
     let ct = crate::invite_seal::seal_to(&stranger, body.to_string().as_bytes()).expect("seal");
-    relay
-        .inbox
-        .borrow_mut()
-        .insert(reply_inbox(&mine.token, &mine.reply_pub), vec![hex::encode(ct)]);
+    relay.inbox.borrow_mut().insert(
+        reply_inbox(&mine.token, &mine.reply_pub),
+        vec![hex::encode(ct)],
+    );
     let views = check_requests_at(&invitee, NOW, no_welcome, |k| relay.poll(k)).expect("check");
     assert_eq!(views[0].state, RequestState::Waiting);
 }
@@ -750,9 +1002,11 @@ fn dismissing_a_request_forgets_it() {
     let v = make(&owner, NOW);
     let mine = ask(&invitee, &v.link, ANA, &relay);
     dismiss_at(&invitee, &mine.id).expect("dismiss");
-    assert!(check_requests_at(&invitee, NOW, no_welcome, |k| relay.poll(k))
-        .expect("check")
-        .is_empty());
+    assert!(
+        check_requests_at(&invitee, NOW, no_welcome, |k| relay.poll(k))
+            .expect("check")
+            .is_empty()
+    );
 }
 
 #[test]
@@ -763,10 +1017,18 @@ fn what_the_app_sees_never_carries_a_private_key() {
     let mine = ask(&invitee, &v.link, ANA, &relay);
     let s_owner = view_store_at(&owner).expect("owner");
     let s_invitee = view_store_at(&invitee).expect("invitee");
-    let secrets = [
-        s_owner.invites[0].priv_key.expose_hex().to_string(),
-        s_invitee.requests[0].reply_key.expose_hex().to_string(),
-    ];
+    // L9-WP14 part 4b: a stored key is "<secp256k1 hex>:<X-Wing seed hex>"; neither half is shown.
+    let secrets: Vec<String> = [
+        s_owner.invites[0].priv_key.expose_hex(),
+        s_invitee.requests[0].reply_key.expose_hex(),
+    ]
+    .iter()
+    .flat_map(|k| {
+        let parts: Vec<String> = k.split(':').map(str::to_string).collect();
+        assert_eq!(parts.len(), 2, "both keys are hybrid");
+        parts
+    })
+    .collect();
     let shown = [
         serde_json::to_string(&invite_views_at(&owner, GROUP, NOW).expect("views")).expect("json"),
         serde_json::to_string(&incoming(&owner, &relay)).expect("json"),
@@ -792,7 +1054,10 @@ fn set_aside_files(path: &Path, tag: &str) -> Vec<PathBuf> {
     let mut v: Vec<PathBuf> = std::fs::read_dir(path.parent().expect("dir"))
         .expect("read dir")
         .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with(&prefix)))
+        .filter(|p| {
+            p.file_name()
+                .is_some_and(|n| n.to_string_lossy().starts_with(&prefix))
+        })
         .collect();
     v.sort();
     v
@@ -805,7 +1070,8 @@ fn mode(p: &Path) -> u32 {
 }
 
 /// The 0.5.1 store as 0.5.1 wrote it (the upgrade fixture: throwaway token and key).
-const V051_PENDING: &[u8] = include_bytes!("../../fixtures/upgrade-v0.5.1/app-data/invites/pending.json");
+const V051_PENDING: &[u8] =
+    include_bytes!("../../fixtures/upgrade-v0.5.1/app-data/invites/pending.json");
 
 #[test]
 fn an_earlier_versions_store_is_set_aside_kept_and_a_new_one_starts() {
@@ -820,20 +1086,29 @@ fn an_earlier_versions_store_is_set_aside_kept_and_a_new_one_starts() {
     assert_eq!(invite_views_at(&path, GROUP, NOW), Ok(Vec::new()));
     let aside = set_aside_files(&path, "earlier");
     assert_eq!(aside.len(), 1, "{aside:?}");
-    assert_eq!(std::fs::read(&aside[0]).expect("kept"), V051_PENDING, "bytes untouched");
+    assert_eq!(
+        std::fs::read(&aside[0]).expect("kept"),
+        V051_PENDING,
+        "bytes untouched"
+    );
     #[cfg(unix)]
     assert_eq!(mode(&aside[0]), 0o600);
     assert!(!path.exists());
     // The next write starts the new format and leaves the old file alone.
     make(&path, NOW);
-    assert!(std::fs::read_to_string(&path).expect("new").contains(STORE_FORMAT));
+    assert!(std::fs::read_to_string(&path)
+        .expect("new")
+        .contains(STORE_FORMAT));
     assert_eq!(std::fs::read(&aside[0]).expect("kept"), V051_PENDING);
 }
 
 #[test]
 fn a_store_in_an_unknown_format_is_set_aside_by_a_writer_too() {
     for (tag, bytes) in [
-        ("fmt-later", &br#"{"format":"citrate-invites/request-approve-9","invites":[]}"#[..]),
+        (
+            "fmt-later",
+            &br#"{"format":"citrate-invites/request-approve-9","invites":[]}"#[..],
+        ),
         ("fmt-none", &br#"{"invites":[]}"#[..]),
         ("fmt-scalar", &b"42"[..]),
     ] {
@@ -859,9 +1134,20 @@ fn a_damaged_store_is_an_error_for_every_reader_and_no_read_moves_it() {
     assert!(requests_at(&path, GROUP, NOW, |k| relay.poll(k)).is_err());
     assert!(preview_at(&path, &link, NOW).is_err());
     assert!(check_requests_at(&path, NOW, |_| panic!("no join"), |k| relay.poll(k)).is_err());
-    assert!(revoke_at(&path, GROUP, "0123456789abcdef", |k| relay.poll(k), |_, _| Ok(())).is_err());
+    assert!(revoke_at(
+        &path,
+        GROUP,
+        "0123456789abcdef",
+        |k| relay.poll(k),
+        |_, _| Ok(())
+    )
+    .is_err());
     assert_eq!(*relay.polls.borrow(), 0, "nothing reached the relay");
-    assert_eq!(std::fs::read(&path).expect("still there"), damaged, "a read never moves it");
+    assert_eq!(
+        std::fs::read(&path).expect("still there"),
+        damaged,
+        "a read never moves it"
+    );
     assert!(set_aside_files(&path, "damaged").is_empty());
 }
 
@@ -871,7 +1157,10 @@ fn a_damaged_store_is_set_aside_by_the_next_write_and_the_one_after_starts_fresh
     let damaged = b"{\"format\":\"citrate-invites/request-appr".to_vec();
     std::fs::write(&path, &damaged).expect("damaged");
     let e = create_at(&path, GROUP, "", "", "", NOW).expect_err("the write that finds it fails");
-    assert!(e.contains("set aside") && e.contains("nothing was changed"), "{e}");
+    assert!(
+        e.contains("set aside") && e.contains("nothing was changed"),
+        "{e}"
+    );
     let aside = set_aside_files(&path, "damaged");
     assert_eq!(aside.len(), 1);
     assert_eq!(std::fs::read(&aside[0]).expect("kept"), damaged);
@@ -959,7 +1248,15 @@ const STORE_READS: &[&str] = &[
 /// The invite reads in `src` (production code) that turn a failure into something: a default, an
 /// empty list, `None`, or a skipped branch. One entry per offending call.
 fn lenient_reads(src: &str) -> Vec<String> {
-    const AFTER: &[&str] = &[".unwrap_or", ".ok()", ".ok()?", "Err(_)", "=> vec![]", "=> Vec::new()", ".unwrap()"];
+    const AFTER: &[&str] = &[
+        ".unwrap_or",
+        ".ok()",
+        ".ok()?",
+        "Err(_)",
+        "=> vec![]",
+        "=> Vec::new()",
+        ".unwrap()",
+    ];
     const BEFORE: &[&str] = &["if let Ok(", "while let Ok(", "let Ok(", "matches!("];
     let mut out = Vec::new();
     for call in STORE_READS {
@@ -973,7 +1270,9 @@ fn lenient_reads(src: &str) -> Vec<String> {
             let end = rest.find(";\n").map_or(rest.len(), |e| e + 1).min(400);
             let tail = &rest[..end];
             let line_head = head.rsplit('\n').next().unwrap_or(head);
-            if AFTER.iter().any(|b| tail.contains(b)) || BEFORE.iter().any(|b| line_head.contains(b)) {
+            if AFTER.iter().any(|b| tail.contains(b))
+                || BEFORE.iter().any(|b| line_head.contains(b))
+            {
                 out.push(format!("{}{}", line_head.trim(), tail.trim()));
             }
         }
@@ -987,16 +1286,27 @@ fn lenient_reads(src: &str) -> Vec<String> {
 fn tripwire_the_store_is_never_read_leniently() {
     let src = read_src("src/invites.rs");
     let p = prod(&src);
-    assert_eq!(p.matches("read_store(").count(), 3, "defined once, read by the two locked fns");
+    assert_eq!(
+        p.matches("read_store(").count(),
+        3,
+        "defined once, read by the two locked fns"
+    );
     assert_eq!(p.matches("set_aside(path, DAMAGED_TAG)").count(), 1);
     let upd = &p[p.find("fn update_store_at").expect("update")..];
     let upd = &upd[..upd.find("\n}\n").expect("end")];
-    assert!(upd.contains("set_aside(path, DAMAGED_TAG)"), "only the writer sets damage aside");
+    assert!(
+        upd.contains("set_aside(path, DAMAGED_TAG)"),
+        "only the writer sets damage aside"
+    );
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut found = Vec::new();
     for entry in std::fs::read_dir(&dir).expect("src") {
         let path = entry.expect("entry").path();
-        let name = path.file_name().expect("name").to_string_lossy().to_string();
+        let name = path
+            .file_name()
+            .expect("name")
+            .to_string_lossy()
+            .to_string();
         if !name.ends_with(".rs") || name.ends_with("_tests.rs") {
             continue;
         }
@@ -1005,7 +1315,10 @@ fn tripwire_the_store_is_never_read_leniently() {
             found.push(format!("{name}: {l}"));
         }
     }
-    assert!(found.is_empty(), "invite reads that turn a failure into nothing: {found:#?}");
+    assert!(
+        found.is_empty(),
+        "invite reads that turn a failure into nothing: {found:#?}"
+    );
 }
 
 /// The scan catches every lenient shape the review named, and passes the strict ones.
@@ -1048,15 +1361,22 @@ fn tripwire_there_is_one_invite_flow() {
             "a second invite mechanism is registered: {line}"
         );
         if cmd.starts_with("group_invite") || cmd.starts_with("group_referral") {
-            assert!(line.starts_with("invites::group_invite"), "invite commands live in invites: {line}");
+            assert!(
+                line.starts_with("invites::group_invite"),
+                "invite commands live in invites: {line}"
+            );
         }
     }
     for m in ["mod join;", "mod pending_join;", "mod rendezvous;"] {
         assert!(!prod(&lib).contains(m), "src-tauri: {m}");
     }
-    let kit = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../kit/src/lib.rs"))
-        .expect("kit lib");
-    assert!(!kit.contains("pub mod join;"), "kit: the v2 link client is back");
+    let kit =
+        std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../kit/src/lib.rs"))
+            .expect("kit lib");
+    assert!(
+        !kit.contains("pub mod join;"),
+        "kit: the v2 link client is back"
+    );
     let banned = [
         "RedeemInvite",
         "redeem_invite",
@@ -1073,13 +1393,20 @@ fn tripwire_there_is_one_invite_flow() {
     for d in [src_dir, kit_dir] {
         for entry in std::fs::read_dir(&d).expect("src") {
             let path = entry.expect("entry").path();
-            let name = path.file_name().expect("name").to_string_lossy().to_string();
+            let name = path
+                .file_name()
+                .expect("name")
+                .to_string_lossy()
+                .to_string();
             if !name.ends_with(".rs") || name.ends_with("_tests.rs") {
                 continue;
             }
             let s = std::fs::read_to_string(&path).expect("read");
             for b in banned {
-                assert!(!prod(&s).contains(b), "{name}: {b} (a second invite mechanism)");
+                assert!(
+                    !prod(&s).contains(b),
+                    "{name}: {b} (a second invite mechanism)"
+                );
             }
         }
     }
@@ -1088,9 +1415,200 @@ fn tripwire_there_is_one_invite_flow() {
 #[test]
 fn tripwire_the_scans_see_what_they_look_for() {
     assert_eq!(prod("a\n#[cfg(test)]\nmod tests {}"), "a\n");
-    assert_eq!(prod("a\n#[cfg(test)]\nmod x;\nb"), "a\n#[cfg(test)]\nmod x;\nb");
+    assert_eq!(
+        prod("a\n#[cfg(test)]\nmod x;\nb"),
+        "a\n#[cfg(test)]\nmod x;\nb"
+    );
     let line = "rendezvous::rendezvous_tick,";
-    assert!(line.trim_end_matches(',').rsplit("::").next().unwrap_or("").starts_with("rendezvous_"));
+    assert!(line
+        .trim_end_matches(',')
+        .rsplit("::")
+        .next()
+        .unwrap_or("")
+        .starts_with("rendezvous_"));
     let line = "join::join_mint,";
-    assert!(line.trim_end_matches(',').rsplit("::").next().unwrap_or("").starts_with("join_"));
+    assert!(line
+        .trim_end_matches(',')
+        .rsplit("::")
+        .next()
+        .unwrap_or("")
+        .starts_with("join_"));
+}
+
+// ---------------------------------------------------------------------------
+// L9-WP14 part 4b: invites seal to a hybrid post-quantum key (X-Wing). Red first: none of
+// publish_keys_at, the link's `x` digest or the `poll` argument of request_at exist before.
+// ---------------------------------------------------------------------------
+
+/// The hex of the "CPE1" magic a hybrid seal starts with.
+const CPE1_HEX: &str = "43504531";
+
+#[test]
+fn a_new_link_carries_the_post_quantum_key_digest_and_the_legacy_key() {
+    let owner = store("pq-link");
+    let v = make(&owner, NOW);
+    let l = parse_link(&v.link).expect("link");
+    assert_eq!(
+        l.xwing.len(),
+        64,
+        "a SHA-256 digest in the link, not the 1216-byte key"
+    );
+    assert!(
+        key_ok(&l.key),
+        "the secp256k1 key stays for requesters on an older app"
+    );
+    assert!(v.link.len() < MAX_LINK_LEN);
+}
+
+#[test]
+fn a_request_on_a_new_link_is_sealed_to_the_hybrid_key_and_opens() {
+    let (owner, invitee) = (store("pq-req-o"), store("pq-req-i"));
+    let relay = Relay::default();
+    let v = make(&owner, NOW);
+    ask(&invitee, &v.link, ANA, &relay);
+    let tok = parse_link(&v.link).unwrap().token;
+    let cts = relay
+        .inbox
+        .borrow()
+        .get(&request_inbox(&tok))
+        .cloned()
+        .unwrap();
+    assert_eq!(cts.len(), 1);
+    assert!(cts[0].starts_with(CPE1_HEX), "CPE-1 (X-Wing), not ECIES");
+    let req = incoming(&owner, &relay);
+    assert_eq!(req.len(), 1);
+    assert_eq!(req[0].address, ANA);
+}
+
+#[test]
+fn a_new_link_whose_key_is_not_on_the_relay_is_refused_and_nothing_is_sent() {
+    let (owner, invitee) = (store("pq-nokey-o"), store("pq-nokey-i"));
+    // Made without publishing (the inviter's app has not reached the relay yet).
+    let v = create_at(&owner, GROUP, "", "Larry", "Garden club", NOW).expect("create");
+    let relay = Relay::default();
+    let e = request_at(
+        &invitee,
+        &v.link,
+        ANA,
+        NOW,
+        |k| relay.poll(k),
+        |k, c| relay.submit(k, c),
+    )
+    .expect_err("no silent downgrade to the classical key");
+    assert_eq!(e, PQ_KEY_NOT_YET);
+    assert_eq!(*relay.submits.borrow(), 0);
+}
+
+#[test]
+fn a_key_on_the_relay_that_does_not_match_the_link_is_ignored() {
+    let (owner, invitee) = (store("pq-swap-o"), store("pq-swap-i"));
+    let v = create_at(&owner, GROUP, "", "Larry", "Garden club", NOW).expect("create");
+    let tok = parse_link(&v.link).unwrap().token;
+    let relay = Relay::default();
+    // A squatter who read the link posts its own key first.
+    let other = crate::invite_seal::new_hybrid_invite_keypair();
+    relay
+        .submit(key_inbox(&tok), hex::encode(&other.xwing_pub))
+        .unwrap();
+    let e = request_at(
+        &invitee,
+        &v.link,
+        ANA,
+        NOW,
+        |k| relay.poll(k),
+        |k, c| relay.submit(k, c),
+    )
+    .expect_err("the squatter's key is not the link's");
+    assert_eq!(e, PQ_KEY_NOT_YET);
+    // The inviter's real key arrives: the request goes through, sealed to it.
+    publish_keys_at(&owner, NOW, |k, c| relay.submit(k, c)).unwrap();
+    request_at(
+        &invitee,
+        &v.link,
+        ANA,
+        NOW,
+        |k| relay.poll(k),
+        |k, c| relay.submit(k, c),
+    )
+    .expect("request");
+    assert_eq!(incoming(&owner, &relay).len(), 1);
+}
+
+#[test]
+fn a_request_from_an_older_app_to_the_legacy_key_still_opens() {
+    let owner = store("pq-legacy-o");
+    let relay = Relay::default();
+    let v = make(&owner, NOW);
+    let l = parse_link(&v.link).unwrap();
+    let body = serde_json::json!({"v": 1, "group": GROUP, "token": l.token, "address": BO,
+        "reply": crate::invite_seal::new_invite_keypair().1});
+    let ct = crate::invite_seal::seal_to(&l.key, body.to_string().as_bytes()).unwrap();
+    relay
+        .submit(request_inbox(&l.token), hex::encode(ct))
+        .unwrap();
+    let req = incoming(&owner, &relay);
+    assert_eq!(req.len(), 1);
+    assert_eq!(req[0].address, BO);
+}
+
+#[test]
+fn a_link_from_an_older_app_without_a_digest_still_works_classically() {
+    let invitee = store("pq-oldlink-i");
+    let relay = Relay::default();
+    let (_, k) = crate::invite_seal::new_invite_keypair();
+    let link = build_link(&InviteLink {
+        group: GROUP.into(),
+        token: random_state(),
+        key: k,
+        expires_at: NOW + 60,
+        group_name: String::new(),
+        inviter: String::new(),
+        xwing: String::new(),
+    });
+    request_at(
+        &invitee,
+        &link,
+        ANA,
+        NOW,
+        |k| relay.poll(k),
+        |k, c| relay.submit(k, c),
+    )
+    .expect("an old link has no post-quantum key to use");
+    let ct = relay.inbox.borrow().values().next().unwrap()[0].clone();
+    assert!(!ct.starts_with(CPE1_HEX));
+}
+
+#[test]
+fn a_malformed_digest_is_not_a_link() {
+    let owner = store("pq-bad-x");
+    let v = make(&owner, NOW);
+    let bad = v.link.replace("&x=", "&x=zz");
+    assert_eq!(parse_link(&bad).unwrap_err(), NOT_A_LINK);
+}
+
+#[test]
+fn the_decline_answer_to_a_new_requester_is_sealed_to_its_hybrid_reply_key() {
+    let (owner, invitee) = (store("pq-reply-o"), store("pq-reply-i"));
+    let relay = Relay::default();
+    let v = make(&owner, NOW);
+    ask(&invitee, &v.link, ANA, &relay);
+    decline_at(
+        &owner,
+        GROUP,
+        &v.id,
+        ANA,
+        |k| relay.poll(k),
+        |k, c| relay.submit(k, c),
+    )
+    .expect("decline");
+    let mine = view_store_at(&invitee).unwrap().requests;
+    let r = &mine[0];
+    let reply = relay
+        .inbox
+        .borrow()
+        .get(&reply_inbox(&r.token, &r.reply_pub))
+        .cloned()
+        .unwrap();
+    assert!(reply[0].starts_with(CPE1_HEX), "the answer is CPE-1 too");
+    assert_eq!(read_reply(r, &reply), Some(Decision::Declined));
 }

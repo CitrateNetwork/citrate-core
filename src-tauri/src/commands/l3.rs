@@ -14,6 +14,10 @@ macro_rules! v60_commands_l3 {
             lanes::l3::notify::notify_prefs_get,
             lanes::l3::notify::notify_prefs_set,
             lanes::l3::notify::notify_post,
+            // L3-WP13 part b: the OS permission and the clicked item.
+            lanes::l3::notify::notify_permission_get,
+            lanes::l3::notify::notify_permission_request,
+            lanes::l3::notify::notify_take_clicked,
             // L3-WP14b: the webview's UTC offset, for quiet hours in local time.
             lanes::l3::agent_tools::notify_set_utc_offset,
             // L3-WP16: "Keep running in the menu bar" and the tray's waiting count.

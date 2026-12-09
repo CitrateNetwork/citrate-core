@@ -101,6 +101,27 @@
       "covers": ["scripts/seams-snapshot.mjs", "ci/characterization.json"]
     },
     {
+      "id": "L0-RELEASE-LOCAL",
+      "lane": "L0",
+      "runner": "vitest",
+      "files": ["scripts/release-local.test.mjs"],
+      "covers": ["scripts/release-local.sh"]
+    },
+    {
+      "id": "L0-RELEASE-WORKFLOW",
+      "lane": "L0",
+      "runner": "vitest",
+      "files": ["scripts/release-workflow.test.mjs"],
+      "covers": [".github/workflows/release.yml", ".github/workflows/release-windows.yml", ".github/workflows/ci.yml"]
+    },
+    {
+      "id": "L0-UPDATER-FEED",
+      "lane": "L0",
+      "runner": "vitest",
+      "files": ["scripts/updater-feed.test.mjs"],
+      "covers": ["scripts/updater-feed.mjs"]
+    },
+    {
       "id": "L0-REMOTE-CHECK",
       "lane": "L0",
       "runner": "vitest",
