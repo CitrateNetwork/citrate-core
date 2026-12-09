@@ -171,3 +171,61 @@ fn concurrent_first_use_adds_mint_one_key_and_every_object_opens() {
         assert_eq!(&plain[..], &[i as u8; 64][..]);
     }
 }
+
+// ---- #1633 review (REVIEWER-T, lead decision): the seal is a per-call choice ----
+// Files (no argument, or private = true) is sealed unless the env override is exactly 0; a group
+// share passes private = false so the other members can read the CID.
+
+#[test]
+fn an_add_without_the_argument_is_sealed() {
+    assert!(
+        seal_for_add(None, None),
+        "the Files path with no argument is sealed"
+    );
+    assert!(
+        seal_for_add(None, Some("")),
+        "an empty override keeps it sealed"
+    );
+    assert!(seal_for_add(None, Some("1")));
+}
+
+#[test]
+fn a_private_add_is_sealed_unless_the_override_is_0() {
+    assert!(seal_for_add(Some(true), None));
+    assert!(seal_for_add(Some(true), Some("yes")));
+    assert!(
+        !seal_for_add(Some(true), Some("0")),
+        "the env override still applies"
+    );
+    assert!(!seal_for_add(None, Some("0")));
+}
+
+#[test]
+fn a_group_share_add_is_never_sealed() {
+    for env in [None, Some("1"), Some("0"), Some("")] {
+        assert!(!seal_for_add(Some(false), env), "{env:?}");
+    }
+}
+
+#[test]
+fn storage_add_takes_the_choice_and_decides_through_seal_for_add() {
+    let src = include_str!("../../storage.rs");
+    let at = src.find("pub async fn storage_add(").expect("storage_add");
+    let sig = &src[at..at + src[at..].find('{').expect("body")];
+    assert!(
+        sig.contains("private: Option<bool>"),
+        "storage_add takes private: Option<bool>"
+    );
+    let at = src
+        .find("pub fn storage_add_sync(")
+        .expect("storage_add_sync");
+    let body = &src[at..at + 1600.min(src.len() - at)];
+    assert!(
+        body.contains("seal_for_add(private"),
+        "storage_add_sync decides via seal_for_add"
+    );
+    assert!(
+        !body.contains("default off"),
+        "the stale default-off comment is gone"
+    );
+}
