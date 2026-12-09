@@ -964,3 +964,48 @@ describe("node-consensus-paths reads the evidence only when asked", () => {
     expect(fs.readFileSync(path.join(repo, "scripts/component-pins.mjs"), "utf8")).toMatch(/process\.stdout\.write\(nodeConsensusPaths\(\)\.join/);
   });
 });
+
+// A component may build with its own toolchain (build.toolchain; scripts/build-component.sh reads it).
+// The runners that build pins must install that toolchain, with the target, before they build:
+// hermes-sidecar at agent-runtime 4e0f6f91 needs rustc >= 1.97 (wasmtime 50, the RUSTSEC fix).
+describe("a component's own toolchain is installed where pins are built", () => {
+  const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+  for (const wf of [".github/workflows/sidecar-pins.yml", ".github/workflows/release-windows.yml"]) {
+    it(`${wf} installs build.toolchain before the build`, () => {
+      const text = fs.readFileSync(path.join(repo, wf), "utf8");
+      const install = text.indexOf("build.toolchain");
+      expect(install, "reads the component's build.toolchain").toBeGreaterThan(-1);
+      expect(text.slice(install, install + 1200)).toMatch(/rustup toolchain install "\$tc" --profile minimal --target "\$\{?(TARGET|TRIPLE)\}?"/);
+      const step = text.indexOf("- name: The component's own toolchain");
+      const build = text.indexOf("- name: Build", step);
+      expect(step, "an install step").toBeGreaterThan(-1);
+      expect(build, "the install step comes before the build step").toBeGreaterThan(step);
+      // REVIEWER-2 on #1602 (run 47829692632 recorded a workflow default, not what built the bytes):
+      // the build step reads the toolchain the build script used from its log, asks that rustc for
+      // its version, fails on any mismatch with the declared one, and the provenance takes the
+      // version rustc reported, never a workflow variable.
+      const after = text.slice(build);
+      expect(after).toMatch(/sed -n 's\/\^toolchain : \/\/p' "\$log"/);
+      expect(after).toMatch(/RUSTUP_TOOLCHAIN="\$used" rustc -V/);
+      expect(after).toMatch(/::error::.*built with toolchain/);
+      expect(after).toMatch(/::error::.*declares toolchain/);
+      const prov = after.slice(after.indexOf("toolchain=%s"));
+      expect(prov.slice(0, 400)).toMatch(/"\$BUILT_RUSTC"/);
+      expect(prov.slice(0, 400)).not.toMatch(/"\$RUST_TOOLCHAIN"/);
+      expect(text.slice(step, build)).not.toMatch(/RUST_TOOLCHAIN=\$tc/);
+      // The build's last log line is its result line (read with tail -1): nothing is appended to
+      // the log before that read (run 47841590629 failed on exactly that).
+      const read = after.indexOf('tail -1 "$log"');
+      const append = after.indexOf('tee -a "$log"');
+      expect(read).toBeGreaterThan(-1);
+      expect(append === -1 || append > read).toBe(true);
+    });
+  }
+
+  it("hermes-sidecar names a toolchain new enough for wasmtime 50", () => {
+    const m = JSON.parse(fs.readFileSync(path.join(repo, "release/components.json"), "utf8"));
+    const h = m.components.find((c) => c.id === "hermes-sidecar");
+    const [maj, min] = String(h.build.toolchain).split(".").map(Number);
+    expect(maj === 1 && min >= 97).toBe(true);
+  });
+});
