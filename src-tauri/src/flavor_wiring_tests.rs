@@ -124,6 +124,98 @@ fn the_devnet_overlay_config_is_a_separate_app_with_no_update_feed() {
     assert_ne!(base["identifier"], conf["identifier"]);
 }
 
+/// Configs that are not bundle overlays but identity overlays: a JSON merge patch (RFC 7396, how
+/// `tauri build --config` applies it) laid over whatever bundle config the build already uses.
+/// They carry no bundle content of their own, so a test that checks what a bundle ships judges
+/// such a file as built: merged over the base `tauri.conf.json` (`as_built`). Never a release
+/// config: `upgrade_updater_feed_tests` refuses any release path that names one.
+pub(crate) const IDENTITY_OVERLAYS: &[&str] = &["tauri.devnet.conf.json"];
+
+/// RFC 7396 JSON merge patch: objects merge key by key, `null` removes a key, anything else
+/// (arrays included) replaces the target's value.
+pub(crate) fn merge_patch(target: &mut serde_json::Value, patch: &serde_json::Value) {
+    let Some(patch) = patch.as_object() else {
+        *target = patch.clone();
+        return;
+    };
+    if !target.is_object() {
+        *target = serde_json::Value::Object(serde_json::Map::new());
+    }
+    if let Some(obj) = target.as_object_mut() {
+        for (k, v) in patch {
+            if v.is_null() {
+                obj.remove(k);
+            } else {
+                merge_patch(obj.entry(k.clone()).or_insert(serde_json::Value::Null), v);
+            }
+        }
+    }
+}
+
+/// The config `file` (a `src-tauri/tauri*.conf.json` name) as a build sees it: an identity
+/// overlay merged over the base `tauri.conf.json`; any other config as it is on disk.
+pub(crate) fn as_built(file: &str, json: serde_json::Value) -> serde_json::Value {
+    if !IDENTITY_OVERLAYS.contains(&file) {
+        return json;
+    }
+    let mut base: serde_json::Value =
+        serde_json::from_str(include_str!("../tauri.conf.json")).expect("tauri.conf.json is JSON");
+    merge_patch(&mut base, &json);
+    base
+}
+
+/// An identity overlay changes who the app is, never what it ships: under `bundle` it may only
+/// turn updater artifacts off, so laid over any bundle overlay (lite, node, linux, windows) it
+/// keeps that overlay's resources, sidecars and targets.
+#[test]
+fn identity_overlays_carry_no_bundle_content() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    for file in IDENTITY_OVERLAYS {
+        let text =
+            std::fs::read_to_string(dir.join(file)).unwrap_or_else(|e| panic!("{file}: {e}"));
+        let v: serde_json::Value =
+            serde_json::from_str(&text).unwrap_or_else(|e| panic!("{file}: {e}"));
+        let bundle = v["bundle"].as_object().cloned().unwrap_or_default();
+        let keys: Vec<&str> = bundle.keys().map(String::as_str).collect();
+        assert_eq!(keys, vec!["createUpdaterArtifacts"], "{file}: bundle keys");
+        assert_eq!(bundle["createUpdaterArtifacts"], false, "{file}");
+        // As built, it ships exactly the base config's bundle.
+        let base: serde_json::Value = serde_json::from_str(include_str!("../tauri.conf.json"))
+            .expect("tauri.conf.json is JSON");
+        let built = as_built(file, v.clone());
+        for k in ["resources", "externalBin", "targets"] {
+            assert_eq!(
+                built["bundle"][k], base["bundle"][k],
+                "{file}: bundle.{k} as built"
+            );
+        }
+        assert_ne!(
+            built["identifier"], base["identifier"],
+            "{file}: identifier"
+        );
+    }
+}
+
+#[test]
+fn merge_patch_follows_rfc_7396() {
+    let mut t = serde_json::json!({"a": {"b": 1, "c": [1, 2]}, "d": "x", "e": 5});
+    merge_patch(
+        &mut t,
+        &serde_json::json!({"a": {"c": [3], "n": {"m": true}}, "d": null, "f": "new"}),
+    );
+    assert_eq!(
+        t,
+        serde_json::json!({"a": {"b": 1, "c": [3], "n": {"m": true}}, "e": 5, "f": "new"})
+    );
+    // A file that is not an identity overlay is judged as it is.
+    let raw = serde_json::json!({"bundle": {}});
+    assert_eq!(as_built("tauri.bundle-lite.conf.json", raw.clone()), raw);
+    // Mutation: an identity overlay that added a resources list would replace the base's.
+    let mut base = serde_json::json!({"bundle": {"resources": ["capsules/a/*", "skills/*"]}});
+    merge_patch(&mut base, &serde_json::json!({"bundle": {"resources": []}}));
+    assert_eq!(base["bundle"]["resources"], serde_json::json!([]));
+}
+
 /// A profile whose endpoints are the loopback devnet tunnel.
 fn loopback_profile_json() -> String {
     let mut v: serde_json::Value =

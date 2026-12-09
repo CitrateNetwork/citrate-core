@@ -865,16 +865,48 @@ describe("tripwires", () => {
     return out;
   };
   it("every keychain service the app names is documented, and every documented one is used", () => {
+    // This harness checks a release build, so it counts the release flavour's services. A const
+    // gated on the devnet QA build feature (kit/src/flavor.rs) is collected apart: those services
+    // exist only in a devnet test build (own bundle id ai.citrate.core.devnet), and a release run
+    // must never leave one behind, so they are never in the release allowlist.
+    const devnetGate = /#\[cfg\(feature\s*=\s*"devnet-flavor"\)\]\s*$/;
     const used = new Set();
+    const devnet = new Set();
     for (const f of [...rustFiles(path.join(repo, "src-tauri", "src")), ...rustFiles(path.join(repo, "kit", "src"))]) {
       const s = fs.readFileSync(f, "utf8");
-      for (const m of s.matchAll(/(?:KEYRING_SERVICE|CUSTODY_KEYRING_SERVICE|LEGACY_SERVICE|CUSTODY_SERVICE)\s*:\s*&(?:'static\s+)?str\s*=\s*"([^"]+)"/g)) used.add(m[1]);
+      for (const m of s.matchAll(/(?:KEYRING_SERVICE|CUSTODY_KEYRING_SERVICE|LEGACY_SERVICE|CUSTODY_SERVICE)\s*:\s*&(?:'static\s+)?str\s*=\s*"([^"]+)"/g)) {
+        const before = s.slice(0, m.index).replace(/\s*pub(?:\([a-z]+\))?\s+const\s+$|\s*const\s+$|\s*static\s+$/, "");
+        (devnetGate.test(before) ? devnet : used).add(m[1]);
+      }
       for (const m of s.matchAll(/keyring::Entry::new\(\s*"([^"]+)"/g)) used.add(m[1]);
     }
     const doc = H.parseAllowlist(read(path.join(here, "macos-acceptance", "keychain-allowlist.txt")), ["service", "reason"]).map((d) => d.service);
     expect([...used].sort()).toEqual(["ai.citrate.core", "ai.citrate.core.custody"]);
     expect(doc.sort()).toEqual([...used].sort());
     expect(H.KEYCHAIN_SERVICES.slice().sort()).toEqual([...used].sort());
+    // The devnet services: exactly the release ones under the devnet identifier, and documented
+    // as devnet-only (DEVNET lines in the allowlist's header), never allowed in a release run.
+    expect([...devnet].sort()).toEqual(["ai.citrate.core.devnet", "ai.citrate.core.devnet.custody"]);
+    const header = read(path.join(here, "macos-acceptance", "keychain-allowlist.txt"));
+    for (const svc of devnet) {
+      expect(header).toMatch(new RegExp(`^# DEVNET ${svc.replace(/\./g, "\\.")} `, "m"));
+      expect(doc).not.toContain(svc);
+    }
+  });
+  it("the keychain tripwire tells a devnet-gated service from a release one", () => {
+    const gate = /#\[cfg\(feature\s*=\s*"devnet-flavor"\)\]\s*$/;
+    const src = [
+      '#[cfg(not(feature = "devnet-flavor"))]',
+      'pub const KEYRING_SERVICE: &str = "ai.citrate.core";',
+      '#[cfg(feature = "devnet-flavor")]',
+      'pub const KEYRING_SERVICE: &str = "ai.citrate.core.devnet";',
+    ].join("\n");
+    const got = { release: [], devnet: [] };
+    for (const m of src.matchAll(/KEYRING_SERVICE\s*:\s*&(?:'static\s+)?str\s*=\s*"([^"]+)"/g)) {
+      const before = src.slice(0, m.index).replace(/\s*pub(?:\([a-z]+\))?\s+const\s+$|\s*const\s+$|\s*static\s+$/, "");
+      (gate.test(before) ? got.devnet : got.release).push(m[1]);
+    }
+    expect(got).toEqual({ release: ["ai.citrate.core"], devnet: ["ai.citrate.core.devnet"] });
   });
   it("the app's data roots (local_data.rs app_roots) are the documented locations", () => {
     const src = read(path.join(repo, "src-tauri", "src", "local_data.rs"));
