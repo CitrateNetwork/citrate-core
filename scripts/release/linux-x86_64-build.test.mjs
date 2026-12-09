@@ -56,6 +56,13 @@ describe("linux-x86_64-build.sh: the recipe is a reviewed repo file", () => {
     expect(s).toContain("component-pins.mjs verify-staged src-tauri/binaries");
   });
 
+  it("makes --out and --work absolute (tauri resolves CARGO_TARGET_DIR from src-tauri/, the script from the root)", () => {
+    const s = fs.readFileSync(SCRIPT, "utf8");
+    expect(s).toContain(`--out) mkdir -p "$2"; OUT="$(cd "$2" && pwd)"`);
+    expect(s).toContain(`--work) mkdir -p "$2"; WORK="$(cd "$2" && pwd)"`);
+    expect(s).not.toMatch(/WORK="\$\(dirname "\$OUT"\)\/work"\n/);
+  });
+
   it("writes the checksums, the staged-sidecar digests and a provenance record", () => {
     const s = fs.readFileSync(SCRIPT, "utf8");
     for (const f of ["SHA256SUMS-linux-x86_64", "STAGED-SIDECARS-linux-x86_64.sha256", "PROVENANCE-linux-x86_64.txt", "Citrate-Core-linux-x86_64.AppImage", "Citrate-Core-linux-x86_64.deb"]) {

@@ -36,11 +36,11 @@ while [ $# -gt 0 ]; do
     --plan) PLAN_ONLY=1; shift ;;
     --rdeps) RDEPS="$(cd "$2" && pwd)"; shift 2 ;;
     --inputs) INPUTS="$(cd "$2" && pwd)"; shift 2 ;;
-    --out) OUT="$2"; shift 2 ;;
+    --out) mkdir -p "$2"; OUT="$(cd "$2" && pwd)"; shift 2 ;;
     --profile) WANT_PROFILE="$2"; shift 2 ;;
     --expect-version) WANT_VERSION="$2"; shift 2 ;;
     --stage-only) STAGE_ONLY=1; shift ;;
-    --work) WORK="$2"; shift 2 ;;
+    --work) mkdir -p "$2"; WORK="$(cd "$2" && pwd)"; shift 2 ;;
     *) die "unknown argument $1 (see the header for usage)" ;;
   esac
 done
@@ -98,8 +98,8 @@ done < <("${PLAN[@]}" staging)
 install -m 755 "src-tauri/binaries/llama-server-$TRIPLE" src-tauri/llama/llama-server
 install -m 644 src-tauri/licenses/llama.cpp-vendored.LICENSE src-tauri/llama/LICENSE
 
-[ -n "$WORK" ] || WORK="$(dirname "$OUT")/work"
-mkdir -p "$WORK"
+# Absolute paths only: tauri resolves CARGO_TARGET_DIR from src-tauri/, this script from the repo root.
+[ -n "$WORK" ] || { mkdir -p "$(dirname "$OUT")/work"; WORK="$(cd "$(dirname "$OUT")/work" && pwd)"; }
 rm -rf "$WORK/bge-extract" && mkdir -p "$WORK/bge-extract" src-tauri/models/bge-base-en-v1.5
 tar -xzf "$RDEPS/bge-base-en-v1.5.tar.gz" -C "$WORK/bge-extract"
 BGE_CFG="$(find "$WORK/bge-extract" -name config.json | head -1)"
