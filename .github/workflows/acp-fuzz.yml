@@ -1,0 +1,79 @@
+# created: 2026-11-30 | branch: feat/v60-l0-wp15b-acp-fuzz
+# author: Larry Klosowski (L0 lane, seam R2 for L1-WP23; Claude Opus 5.5)
+# status: active
+#
+# acp-fuzz (L1-WP23): cargo-fuzz over the ACP host's untrusted-input parsers
+# (crates/citrate-acp-host/fuzz: permission_request, session_update, jsonrpc_frame; its own
+# workspace and Cargo.lock). A pull request that changes the crate fuzzes each target for 10
+# minutes from its seed corpus; the nightly run for 2 hours. A crash fails the job and uploads the
+# reproducer. Not a required check until 7 green nights (planset WP23 acceptance); its runner
+# minutes count against the CI time budget. Read-only token, no secret, every action pinned.
+name: acp-fuzz
+
+on:
+  pull_request:
+    paths:
+      - "crates/citrate-acp-host/**"
+      - ".github/workflows/acp-fuzz.yml"
+  schedule:
+    - cron: "23 5 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: acp-fuzz-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # libFuzzer needs nightly (-Z sanitizer); pinned by date so a run is repeatable.
+  NIGHTLY: nightly-2026-11-28
+  # cargo-fuzz itself is built with the pinned stable of ci.yml (0.12.0's locked rustix does not
+  # build on a recent nightly); only the fuzz build and run use NIGHTLY.
+  STABLE: "1.99.1"
+
+jobs:
+  fuzz:
+    name: acp-fuzz (${{ matrix.target }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [permission_request, session_update, jsonrpc_frame]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      # The nightly first and the stable last: the toolchain installed last is the job's default, so
+      # only an explicit cargo "+$NIGHTLY" reaches the nightly (the RUSTSEC-2026-0620 guard checks it).
+      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable action, nightly toolchain below
+        with:
+          toolchain: ${{ env.NIGHTLY }}
+      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable action
+        with:
+          toolchain: "1.99.1" # = env.STABLE; pinned 2026-11-12 with ci.yml; the job's default
+      - name: Install cargo-fuzz
+        run: cargo "+$STABLE" install cargo-fuzz --version 0.12.0 --locked
+      - name: Fuzz the target from its seed corpus
+        env:
+          TARGET: ${{ matrix.target }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          SECS=600
+          if [ "$EVENT" = schedule ]; then SECS=7200; fi
+          cd crates/citrate-acp-host/fuzz
+          # cargo fuzz run has no --locked: fetching --locked first fails on a lock that does not
+          # match Cargo.toml, so the run below builds exactly the committed fuzz Cargo.lock.
+          cargo "+$NIGHTLY" fetch --locked
+          cargo "+$NIGHTLY" fuzz run "$TARGET" "corpus/$TARGET" -- -max_total_time="$SECS" -rss_limit_mb=2048
+      - name: Upload the crash reproducer
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: acp-fuzz-${{ matrix.target }}-artifacts
+          path: crates/citrate-acp-host/fuzz/artifacts/**
+          if-no-files-found: ignore
+          retention-days: 14
