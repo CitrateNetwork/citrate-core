@@ -10,7 +10,7 @@ const RELEASE_RPC: &str = "https://rpc.citrate.ai";
 #[test]
 #[cfg(not(feature = "devnet-flavor"))]
 fn release_flavour_keeps_the_shipped_identifiers() {
-    assert!(!IS_DEVNET);
+    const { assert!(!IS_DEVNET) };
     assert_eq!(APP_IDENTIFIER, RELEASE_ID);
     assert_eq!(KEYRING_SERVICE, RELEASE_ID);
     assert_eq!(CUSTODY_KEYRING_SERVICE, RELEASE_CUSTODY);
@@ -20,7 +20,7 @@ fn release_flavour_keeps_the_shipped_identifiers() {
 #[test]
 #[cfg(feature = "devnet-flavor")]
 fn devnet_flavour_shares_no_identifier_with_the_release_app() {
-    assert!(IS_DEVNET);
+    const { assert!(IS_DEVNET) };
     for (what, v) in [
         ("APP_IDENTIFIER", APP_IDENTIFIER),
         ("KEYRING_SERVICE", KEYRING_SERVICE),
