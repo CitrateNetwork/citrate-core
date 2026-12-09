@@ -66,6 +66,7 @@ import { ModelsSettings } from "./providers/ModelsSettings";
 import { neverHeldMembership } from "../shell/actions/l3/membership";
 import { HighControlToggle } from "../shell/highControlToggle";
 import { NotificationsSection } from "../notify/PermissionCard";
+import { KeepRunningSetting } from "../notify/KeepRunningSetting";
 
 // Q-A.1 — an honestly DISABLED + annotated control. It is visibly
 // non-interactive (the native `disabled` attribute + muted styling) and carries
@@ -814,6 +815,8 @@ export function Settings({ store, s, sections, heading = "Settings" }: { store: 
                 <DisabledControl label="Move…" note="not available in this build" />
               </span>
             </div>
+            {/* L3-WP16: close-to-tray (on by default, owner 2026-11-30). */}
+            <KeepRunningSetting />
             {/* K6-3: the network this build targets, every value from the network profile. */}
             <NetworkProfilePanel profile={ACTIVE_PROFILE} status={networkState.status} live={networkState.live} />
             <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>

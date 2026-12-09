@@ -718,7 +718,12 @@ fn stop_all_ends_every_agents_sessions_and_revokes_their_bearers() {
         assert_eq!(gateway_post(url, bearer).0, 200);
     }
     let stopped = stop_agent_sessions_where(|a| a.starts_with("acpgw-stopall-"));
-    assert_eq!(stopped, vec![("acpgw-stopall-a".to_string(), 1), ("acpgw-stopall-b".to_string(), 2)]);
+    let counts: Vec<(String, usize)> = stopped.iter().map(|(a, k)| (a.clone(), k.len())).collect();
+    assert_eq!(counts, vec![("acpgw-stopall-a".to_string(), 1), ("acpgw-stopall-b".to_string(), 2)]);
+    // Each answer names the session keys it stopped (<agent>:<session>), for L2 to mark X.
+    for (a, keys) in &stopped {
+        assert!(keys.iter().all(|k| k.starts_with(&format!("{a}:"))), "{a}: {keys:?}");
+    }
     for (url, bearer) in &live {
         assert_eq!(gateway_post(url, bearer).0, 401, "revoked by stop all");
     }

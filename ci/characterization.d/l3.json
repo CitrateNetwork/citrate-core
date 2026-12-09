@@ -50,7 +50,7 @@
         "s3_resume_from_chain_on_launch",
         "signed_in_fields_not_persisted"
       ],
-      "supersededBy": ["L3-WP01", "L3-WP02"]
+      "supersededBy": ["L3-WP01", "L3-WP01b", "L3-WP02"]
     },
     {
       "id": "L3-NAV",

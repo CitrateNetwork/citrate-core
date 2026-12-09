@@ -387,3 +387,22 @@ fn hermes_setup_check_is_registered_and_allowed_for_the_main_window() {
     let n = lib.find("node_mcp::build_node_mcp_state(").expect("node mcp state");
     assert!(p < n, "provision must run before build_node_mcp_state");
 }
+
+// L1-WP21b: the workspace step runs only on the launch that decides the install kind, so a
+// member who later revokes the workspace grant never gets it back on a restart.
+#[test]
+fn workspace_step_runs_only_on_the_launch_that_decides_the_install() {
+    let d = tmp("ws-step");
+    // First launch of a new install: no marker before, `New` after.
+    assert_eq!(workspace_step(&d, |dir| first_run(dir, None, false).0), Some(InstallKind::New));
+    // Every later launch: the marker already exists.
+    assert_eq!(workspace_step(&d, |dir| first_run(dir, None, false).0), None);
+    // An upgraded install decides `Upgrade` once: nothing is granted then either.
+    let u = tmp("ws-step-upgrade");
+    assert_eq!(workspace_step(&u, |dir| first_run(dir, None, true).0), Some(InstallKind::Upgrade));
+    assert_eq!(workspace_step(&u, |dir| first_run(dir, None, true).0), None);
+    // An unreadable marker counts as decided earlier.
+    let c = tmp("ws-step-corrupt");
+    std::fs::write(c.join(MARKER_FILE), "not json").unwrap();
+    assert_eq!(workspace_step(&c, |dir| first_run(dir, None, false).0), None);
+}
