@@ -14,9 +14,9 @@
 //!   SHA-512 of the staged bytes.
 //!
 //! The Tauri commands that call this (`update_download_verified`, `update_install_staged`) and the
-//! `updater.ts` change come through L0's seam (WP18 part 2b). Not wired yet.
+//! `updater.ts` change are WP18 part 2b (`update_commands`, through L0's seam).
 
-// Not wired yet (part 2b calls it from the update commands); tests use every item.
+// Wired by `update_commands` (part 2b); a few accessors are read only by tests.
 #![cfg_attr(not(test), allow(dead_code))]
 
 use serde_json::Value;

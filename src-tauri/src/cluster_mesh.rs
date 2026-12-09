@@ -58,6 +58,11 @@ pub(crate) const MULTI_GROUP_DAEMON_REVS: &[&str] = &[
     // "rust (fmt, clippy, test)": multigroup_multiprocess 4/4 and mesh1_multigroup 2/2 green; the
     // Windows cluster-daemon test job green in the same run.
     "2fb60c9063020a830cc313cd0ac146438a81b1b5",
+    // citrate-cluster main #33 (L0-WP18d, 0.6.0; #32 relayed circuits run the PQ inner layer, #33
+    // the Windows dcutr fix). Checked 2026-11-30: citrate-cluster CI run 46405401834 on 88056aae,
+    // rustc 1.96.0 --locked, job "rust (fmt, clippy, test)": mesh1_multigroup 2/2 and
+    // multigroup_multiprocess 4/4 green; the Windows cluster-daemon test job green in the same run.
+    "88056aae3ff594ea2227c5e73c809629f0f97130",
 ];
 
 /// Listen address when the mesh is on by default. PENDING OWNER SIGN-OFF (port 4211, all interfaces).

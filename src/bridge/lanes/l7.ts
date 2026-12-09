@@ -19,6 +19,9 @@ export interface NetDomain {
    *  Citrate-managed network is refused until the owner accepts it. Data source: core
    *  `net_choose_link` (writes `<app data>/net/link.json` only; runs no Tailscale or WARP command). */
   chooseLink(kind: LinkKind): Promise<NetStatus>;
+  /** "Your machines": this machine first, then each paired one. Data source: core `net_machines`
+   *  (`fleet.json`, `device-links.json`, the Tailscale report, the mesh switch), read-only. */
+  machines(): Promise<MachineView[]>;
 }
 
 /** What `net://status-changed` carries: the wire names of the `NetStatus` fields that changed.

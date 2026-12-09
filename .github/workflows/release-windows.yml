@@ -64,6 +64,8 @@ on:
       - "scripts/ci/windows-smoke.ps1"
       - "scripts/ci/test-windows-installer-provenance.ps1"
       - "scripts/ci/consensus-fingerprint.py"
+      - "scripts/ci/pq-release-keys.mjs"
+      - "scripts/ci/capsule-pq-key.mjs"
       - "scripts/build-component.sh"
       - "scripts/build-sidecar.sh"
       - "scripts/component-pins.mjs"
@@ -211,6 +213,18 @@ jobs:
           git -C "../${{ matrix.repo }}" cat-file -e "${rev}^{commit}"
           echo "pinned rev $rev present"
 
+      # A component may name its own toolchain (build.toolchain; scripts/build-component.sh builds
+      # with it): install it for this target before the build.
+      - name: The component's own toolchain (build.toolchain), when it names one
+        shell: bash
+        run: |
+          set -euo pipefail
+          tc="$(node scripts/component-pins.mjs field "${{ matrix.id }}" build.toolchain 2>/dev/null || true)"
+          if [ -n "$tc" ] && [ "$tc" != undefined ]; then
+            [[ "$tc" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::build.toolchain '$tc' is not x.y.z"; exit 1; }
+            rustup toolchain install "$tc" --profile minimal --target "$TRIPLE"
+          fi
+
       - name: Build at the pin (release build script, --print-digest)
         id: build
         shell: bash
@@ -232,6 +246,16 @@ jobs:
           [ "$rc" = 0 ] || { echo "::error::$c failed to build for $TRIPLE (exit $rc); the log is in the artifact"; mkdir -p out; cp "$log" out/; exit "$rc"; }
           read -r id triple digest built <<<"$(tail -1 "$log")"
           [ "$id" = "$c" ] && [ "$triple" = "$TRIPLE" ] && [ -f "$built" ] || { echo "::error::$c: unexpected build output: $(tail -1 "$log")"; exit 1; }
+          # The toolchain the build script used (its log), the version that rustc reports, and the
+          # declared one (build.toolchain, else the manifest's toolchain.rust) must all agree; the
+          # provenance records what rustc reported, never a workflow variable.
+          used="$(sed -n 's/^toolchain : //p' "$log" | head -1)"
+          BUILT_RUSTC="$(RUSTUP_TOOLCHAIN="$used" rustc -V | awk '{print $2}')"
+          echo "rustc     : $BUILT_RUSTC" | tee -a "$log"
+          [ -n "$used" ] && [ "$BUILT_RUSTC" = "$used" ] || { echo "::error::$c built with toolchain '$used' but that rustc reports '$BUILT_RUSTC'"; exit 1; }
+          declared="$(node scripts/component-pins.mjs field "$c" build.toolchain 2>/dev/null || true)"
+          { [ -n "$declared" ] && [ "$declared" != undefined ]; } || declared="$(node scripts/component-pins.mjs field - toolchain.rust)"
+          [ "$used" = "$declared" ] || { echo "::error::$c declares toolchain '$declared' but built with '$used'"; exit 1; }
           rev="$(node scripts/component-pins.mjs rev "$c" "$TRIPLE")"
           name="$(basename "$(node scripts/component-pins.mjs field "$c" external_bin)")"
           mkdir -p out
@@ -239,7 +263,7 @@ jobs:
           cp "$built" "out/$name-$TRIPLE-${rev:0:12}"
           cp "$log" out/
           printf '%s  %s  %s@%s  toolchain=%s  sha256=%s  runner=%s/%s  run=%s/%s/actions/runs/%s\n' \
-            "$TRIPLE" "$c" "$(node scripts/component-pins.mjs field "$c" source.repo)" "$rev" "$RUST_TOOLCHAIN" "$digest" \
+            "$TRIPLE" "$c" "$(node scripts/component-pins.mjs field "$c" source.repo)" "$rev" "$BUILT_RUSTC" "$digest" \
             "$ImageOS" "$ImageVersion" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" > "out/$name.provenance"
           # The record under the name a runtime-deps pin gives it (the bundle job reads *.provenance).
           cp "out/$name.provenance" "out/$name-$TRIPLE-${rev:0:12}.PROVENANCE.txt"
@@ -423,6 +447,22 @@ jobs:
           [[ "$LABEL" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "::error::label '$LABEL' must be letters, digits, . _ -"; exit 1; }
           echo "app version $V, commit $GITHUB_SHA, label $LABEL"
           echo "APP_VERSION=$V" >> "$GITHUB_ENV"
+
+      # PQB-14 (owner decision 2026-12-07, genesis gate), as release.yml: a 0.6.0+ installer is
+      # the candidate release-local signs and lists in the updater feed, and 0.6.0 enforces
+      # Ed25519 + ML-DSA-65 on the feed, the catalogs and the capsules, so no candidate is built
+      # while the post-quantum release keys (src-tauri/src/lanes/l9/pq_release_keys.json) or the
+      # pinned agent-runtime's capsule ML-DSA-65 key are unpinned. QA pre-releases (0.6.0-qa.N)
+      # pass (gateApplies). Skipped only for a build-stage probe (L0-WP21m: bundles fresh source
+      # builds, never pinned or distributed).
+      - name: Post-quantum release keys are pinned (0.6.0 and later)
+        if: env.STAGE != 'build'
+        shell: bash
+        run: node scripts/ci/pq-release-keys.mjs "$(node -p 'require("./src-tauri/tauri.conf.json").version')"
+      - name: The pinned agent-runtime carries the capsule PQ key (0.6.0 and later)
+        if: env.STAGE != 'build'
+        shell: bash
+        run: node scripts/ci/capsule-pq-key.mjs "$(node -p 'require("./src-tauri/tauri.conf.json").version')"
 
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
         with:

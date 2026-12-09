@@ -155,8 +155,8 @@ describe("component-pins check", () => {
 
   it("refuses an artifact whose runtime-deps asset has no pin", () => {
     const r = fixture();
-    edit(r, "src-tauri/runtime-deps.sha256", "  cluster-daemon-aarch64-apple-darwin-2fb60c906302", "  cluster-daemon-aarch64-apple-darwin-renamed");
-    expect(errorsOf(r)).toMatch(/runtime-deps asset cluster-daemon-aarch64-apple-darwin-2fb60c906302 is pinned 0 times/);
+    edit(r, "src-tauri/runtime-deps.sha256", "  cluster-daemon-aarch64-apple-darwin-88056aae3ff5", "  cluster-daemon-aarch64-apple-darwin-renamed");
+    expect(errorsOf(r)).toMatch(/runtime-deps asset cluster-daemon-aarch64-apple-darwin-88056aae3ff5 is pinned 0 times/);
   });
 
   it("refuses an asset pinned twice (ambiguous)", () => {
@@ -203,7 +203,7 @@ describe("component-pins check", () => {
 
   it("refuses release.yml that does not stage a pinned sidecar", () => {
     const r = fixture();
-    edit(r, ".github/workflows/release.yml", "              cluster-daemon-aarch64-apple-darwin-2fb60c906302\n", "");
+    edit(r, ".github/workflows/release.yml", "              cluster-daemon-aarch64-apple-darwin-88056aae3ff5\n", "");
     expect(errorsOf(r)).toMatch(/release.yml does not stage 'cluster-daemon'/);
   });
 
@@ -223,8 +223,8 @@ describe("component-pins check", () => {
   // pinned runtime-deps asset, Kubo through the pinned engine, requirements verified.
   it("refuses release.yml that does not stage a pinned Linux aarch64 sidecar", () => {
     const r = fixture();
-    edit(r, ".github/workflows/release.yml", "              cluster-daemon-aarch64-unknown-linux-gnu-2fb60c906302\n", "");
-    expect(errorsOf(r)).toMatch(/release.yml does not stage 'cluster-daemon' for aarch64-unknown-linux-gnu \(cluster-daemon-aarch64-unknown-linux-gnu-2fb60c906302\)/);
+    edit(r, ".github/workflows/release.yml", "              cluster-daemon-aarch64-unknown-linux-gnu-88056aae3ff5\n", "");
+    expect(errorsOf(r)).toMatch(/release.yml does not stage 'cluster-daemon' for aarch64-unknown-linux-gnu \(cluster-daemon-aarch64-unknown-linux-gnu-88056aae3ff5\)/);
   });
 
   it("refuses release.yml that stages the Linux aarch64 llama-server outside its pin", () => {
@@ -653,7 +653,7 @@ describe("per-target source revs (source.target_revs)", () => {
     const c = comp(m, "cluster-daemon");
     c.source.target_revs = { "aarch64-apple-darwin": { rev: REV, why: "test" } };
     setManifest(r, m);
-    expect(errorsOf(r)).toMatch(/'cluster-daemon' aarch64-apple-darwin: runtime-deps asset cluster-daemon-aarch64-apple-darwin-2fb60c906302 is not the build of the pinned rev \(expected cluster-daemon-aarch64-apple-darwin-aaaaaaaaaaaa\)/);
+    expect(errorsOf(r)).toMatch(/'cluster-daemon' aarch64-apple-darwin: runtime-deps asset cluster-daemon-aarch64-apple-darwin-88056aae3ff5 is not the build of the pinned rev \(expected cluster-daemon-aarch64-apple-darwin-aaaaaaaaaaaa\)/);
   });
 
   it("refuses a target rev that is not a full commit, has no why, or equals source.rev", () => {
@@ -980,5 +980,50 @@ describe("node-consensus-paths reads the evidence only when asked", () => {
     const mod = await import("./component-pins.mjs");
     expect(mod.NODE_CONSENSUS_PATHS).toBeUndefined();
     expect(fs.readFileSync(path.join(repo, "scripts/component-pins.mjs"), "utf8")).toMatch(/process\.stdout\.write\(nodeConsensusPaths\(\)\.join/);
+  });
+});
+
+// A component may build with its own toolchain (build.toolchain; scripts/build-component.sh reads it).
+// The runners that build pins must install that toolchain, with the target, before they build:
+// hermes-sidecar at agent-runtime 4e0f6f91 needs rustc >= 1.97 (wasmtime 50, the RUSTSEC fix).
+describe("a component's own toolchain is installed where pins are built", () => {
+  const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+  for (const wf of [".github/workflows/sidecar-pins.yml", ".github/workflows/release-windows.yml"]) {
+    it(`${wf} installs build.toolchain before the build`, () => {
+      const text = fs.readFileSync(path.join(repo, wf), "utf8");
+      const install = text.indexOf("build.toolchain");
+      expect(install, "reads the component's build.toolchain").toBeGreaterThan(-1);
+      expect(text.slice(install, install + 1200)).toMatch(/rustup toolchain install "\$tc" --profile minimal --target "\$\{?(TARGET|TRIPLE)\}?"/);
+      const step = text.indexOf("- name: The component's own toolchain");
+      const build = text.indexOf("- name: Build", step);
+      expect(step, "an install step").toBeGreaterThan(-1);
+      expect(build, "the install step comes before the build step").toBeGreaterThan(step);
+      // REVIEWER-2 on #1602 (run 47829692632 recorded a workflow default, not what built the bytes):
+      // the build step reads the toolchain the build script used from its log, asks that rustc for
+      // its version, fails on any mismatch with the declared one, and the provenance takes the
+      // version rustc reported, never a workflow variable.
+      const after = text.slice(build);
+      expect(after).toMatch(/sed -n 's\/\^toolchain : \/\/p' "\$log"/);
+      expect(after).toMatch(/RUSTUP_TOOLCHAIN="\$used" rustc -V/);
+      expect(after).toMatch(/::error::.*built with toolchain/);
+      expect(after).toMatch(/::error::.*declares toolchain/);
+      const prov = after.slice(after.indexOf("toolchain=%s"));
+      expect(prov.slice(0, 400)).toMatch(/"\$BUILT_RUSTC"/);
+      expect(prov.slice(0, 400)).not.toMatch(/"\$RUST_TOOLCHAIN"/);
+      expect(text.slice(step, build)).not.toMatch(/RUST_TOOLCHAIN=\$tc/);
+      // The build's last log line is its result line (read with tail -1): nothing is appended to
+      // the log before that read (run 47841590629 failed on exactly that).
+      const read = after.indexOf('tail -1 "$log"');
+      const append = after.indexOf('tee -a "$log"');
+      expect(read).toBeGreaterThan(-1);
+      expect(append === -1 || append > read).toBe(true);
+    });
+  }
+
+  it("hermes-sidecar names a toolchain new enough for wasmtime 50", () => {
+    const m = JSON.parse(fs.readFileSync(path.join(repo, "release/components.json"), "utf8"));
+    const h = m.components.find((c) => c.id === "hermes-sidecar");
+    const [maj, min] = String(h.build.toolchain).split(".").map(Number);
+    expect(maj === 1 && min >= 97).toBe(true);
   });
 });
