@@ -1442,6 +1442,8 @@ export class Store {
             // HUP-S2.2: shell_run commands the sidecar holds, and the member's bound decision.
             shellPending: (id) => h.shellPending(id),
             shellDecide: (id, approvalId, allow, argv, cwd) => h.shellDecide(id, approvalId, allow, argv, cwd),
+            // L2-WP07 part 2: core's HIC engine decides a held command before the card.
+            shellAutoDecide: (id, approvalId) => bridge.hic.shellAutoDecide(id, approvalId),
             // HUP-S4.1: MCP requests the sidecar holds (effectful calls after taint, pages to open).
             mcpPending: (id) => h.mcpPending(id),
             mcpDecide: (id, approvalId, allow, subject) => h.mcpDecide(id, approvalId, allow, subject),
