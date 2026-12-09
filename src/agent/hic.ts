@@ -47,9 +47,23 @@ export interface HicDefaultView {
 export interface HicStopAllView {
   /** Sessions this stop marked X (with a level of their own, or running when it was pressed). */
   stoppedSessions: number;
-  /** Running sessions stopped, or null when the stopper cannot list them (core #1007). */
+  /** Running Hermes sessions stopped, or null when Hermes cannot list them (core #1007). */
   liveStopped: number | null;
+  /** ACP agent sessions stopped and confirmed ended. */
+  agentSessionsStopped: number;
+  /** ACP agent sessions (or agents) not confirmed stopped: bearers revoked, named in `error`. */
+  unconfirmed: string[];
   error?: string;
+}
+
+/** `hic_shell_auto_decide` (L2-WP07 part 2): what core did with one command Hermes holds, before
+ *  any card. `allowed`: the engine allowed it (record written) and core told Hermes to run it.
+ *  `declined`: the engine refused it (observe-only or quarantined session); never a card.
+ *  `card`: the member decides, as before (also when the rollback flag is off). */
+export interface HicShellAutoDecideView {
+  outcome: "allowed" | "declined" | "card";
+  reason: string;
+  recordId: string | null;
 }
 
 export interface HicEnvelopeTerms {

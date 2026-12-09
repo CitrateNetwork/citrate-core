@@ -55,6 +55,7 @@ pub(crate) fn warp_view(addrs: &[IpAddr], tailscale: &[IpAddr]) -> WarpView {
     WarpView {
         present: !ips.is_empty(),
         ips,
+        client: None,
     }
 }
 

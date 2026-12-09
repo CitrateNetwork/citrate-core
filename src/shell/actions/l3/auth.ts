@@ -14,12 +14,16 @@
 import type { GrantStatus } from "../../../bridge/domains";
 import { BRIDGE_MODE } from "../../../bridge/mode";
 import { bridge } from "../../../bridge";
+import { clearInbox, inboxSlice, scopeInboxToIdentity } from "../../../notify/inboxSlice";
+import { invalidateGroupActivitySession } from "../../../surfaces/groups/groupActivity";
+import { clearGroupSessionView } from "../../slices/groups";
 import { isGrantOnChain } from "../../grantReads";
 import type { AppState } from "../../state";
 import type { Store } from "../../store";
 import { storeInternals } from "../../storeInternals";
 import { readLiveClaim } from "./membership";
 import { classifyRefreshFailure, settleResume } from "../../session/resume";
+import { clearSignOutKeys } from "../../session/sensitiveData";
 
 /**
  * A3-03 — is an entitlement `expiresAt` claim in the past (or anomalous)?
@@ -213,6 +217,16 @@ export function applyAuthStatus(
   },
 ): void {
   if (!st.signedIn) return;
+  // Inbox read IDs and previews belong to one authority identity. An absent identity cannot
+  // inherit another account's saved state; a changed claim clears it before the new UI renders.
+  // The authority subject is opaque. Without it, discard Inbox read state instead of
+  // persisting an email address or attributing one account's rows to another.
+  const identityScope = st.sub ? `sub:${st.sub}` : null;
+  if (inboxSlice.get().identityScope !== identityScope) {
+    invalidateGroupActivitySession();
+    clearGroupSessionView();
+  }
+  scopeInboxToIdentity(identityScope);
   const patch: Partial<AppState> = {};
   // Fold the REAL identity so no prototype persona ever surfaces to a signed-in
   // user (Rule 1). The authority issues no display-name claim, so derive a
@@ -278,6 +292,8 @@ export function applyAuthStatus(
 export async function authLogin(store: Store): Promise<void> {
   const internals = storeInternals(store);
   const st = await bridge.auth.login();
+  // #825: a refresh from before the last sign-out must not log this new session out.
+  internals.claimSession.signIns++;
   internals.applyAuthStatus(st);
   settleResume(store.state.signedIn);
   // The login result may carry only id_token claims (no email/wallet). Fold
@@ -445,6 +461,9 @@ export async function authLogout(store: Store): Promise<void> {
   internals.billingAttempt++;
   if (store.state.billingChecking) store.setState({ billingChecking: false });
   await bridge.auth.logout();
+  invalidateGroupActivitySession();
+  clearGroupSessionView();
+  clearInbox();
   store.setState({
     tier: "free",
     // Coherent free/no-membership state — matches the expired-claim path
@@ -466,6 +485,9 @@ export async function authLogout(store: Store): Promise<void> {
   // L3-WP02: a deliberate logout lands on the plain sign-in prompt, with no "session ended" notice.
   settleResume(false);
   store.save();
+  // L3-WP08: the webview keys tied to the member go with the session (sensitiveData.ts). Only after
+  // the revoke above succeeded: a failed sign-out leaves the member signed in with their state.
+  clearSignOutKeys();
 }
 
 /** Open KYC in the browser; S2 status then arrives via userinfo polling. */

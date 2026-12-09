@@ -2638,7 +2638,7 @@ pub fn export_conversations_for_round(
     Ok(ConversationExport {
         examples: u32::try_from(got.lines.len()).unwrap_or(u32::MAX),
         sha256: sha256_hex(&body),
-        skipped_lines: got.skipped_lines,
+        skipped_lines: got.skipped_lines.saturating_add(got.secret_lines),
         over_cap: got.over_cap,
     })
 }
@@ -2811,9 +2811,9 @@ impl<'a> DatasetStore<'a> {
     /// Write exactly one version (its exact manifest bytes and its rows file) into the worker
     /// mount for `round`, owner-only and read-only, and record the export in the dataset's
     /// consent record. Refused without this dataset's consent for the round in force, for a
-    /// version holding rows added under a withdrawn consent, and for a version the round export
-    /// gate refuses for `audience` (SEC6-07: `fl_dataset_gate::export_refusals`, the publish
-    /// gate's PII and license checks, run over exactly these rows). The rows leave the sealed store only
+    /// version holding rows added under a withdrawn consent, a version containing a key, token
+    /// or seed phrase (SEC-6), or a version the round export gate refuses for `audience`
+    /// (SEC6-07: PII and license checks over exactly these rows). The rows leave the sealed store only
     /// here, in plaintext, inside core's protected data folder, until the round ends or a consent
     /// is withdrawn ([`Self::export_end`], [`Self::round_consent_withdraw`],
     /// [`Self::consent_withdraw`], [`Self::delete`]).
@@ -2879,6 +2879,16 @@ impl<'a> DatasetStore<'a> {
             ));
         }
         let rows = self.rows_plain(&keys, id, &v)?;
+        let contains_secret = String::from_utf8_lossy(&rows)
+            .lines()
+            .any(crate::fl_trajectories::holds_secret_shape);
+        if contains_secret {
+            return Err(format!(
+                "version {version} holds a key, token or seed phrase; \
+                 clean it with redact-secrets (that writes a new version) and choose that version. \
+                 Nothing was exported."
+            ));
+        }
         let parsed = parse_rows(&rows)
             .ok_or_else(|| format!("version {version}'s rows are damaged; nothing was exported"))?;
         let gate = crate::fl_dataset_gate::export_refusals(&v.manifest, &parsed, audience);
@@ -3359,6 +3369,11 @@ pub fn ingest_conversations(hermes_dir: &Path, max: u32, now_ms: u64) -> Result<
             "{} lines were not verified conversation turns",
             got.skipped_lines
         ));
+    }
+    if got.secret_lines > 0 {
+        // No count: how many turns held a secret is itself derived from the secrets.
+        skipped
+            .push("verified turns that held a key, token or seed phrase were left out".to_string());
     }
     if got.over_cap > 0 {
         skipped.push(format!(

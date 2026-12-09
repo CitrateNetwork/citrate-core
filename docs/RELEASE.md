@@ -35,14 +35,11 @@ passphrase when running `tauri signer generate`) and stored in the org secret ma
 (the `citrate-release` vault, section 2), not in repo secrets and not on developer machines. Key rotation (including the
 pubkey cutover release) follows the private release runbook.
 
-**Signing a local release.** Export the key and passphrase for the build only:
-```sh
-export TAURI_SIGNING_PRIVATE_KEY="$(cat ~/.citrate-updater/citrate-core-v2.key)"
-export TAURI_SIGNING_PRIVATE_KEY_PASSWORD="$(security find-generic-password -s citrate-core-updater-v2 -a citrate-updater -w)"
-```
-Update artifacts for every platform (macOS, Linux, Windows) are signed with this one
-key. Artifacts built on other hosts are signed here with `tauri signer sign`, so the
-private key never leaves the signing machine.
+**Signing a local release.** Do not export the updater key into the ceremony shell. The local
+release script reads the key and Keychain passphrase separately for each `tauri signer sign`
+invocation, in that command's short-lived environment only. Update artifacts for every platform
+(macOS, Linux, Windows) are signed with this one key. Artifacts built on other hosts are signed on
+the release Mac, so the private key never leaves the signing machine.
 
 ### 2. GitHub Actions secrets
 The signing jobs of `release.yml` run in the GitHub environment `release` (required
@@ -102,9 +99,9 @@ the `runtime_deps_asset` of each component), which release.yml downloads and ver
 
 ```bash
 mkdir -p /tmp/rd
-for f in citrate-aarch64-apple-darwin-56cc2bc80439 node-agent-aarch64-apple-darwin-1d8cb8e4e24a \
-  mem-mcp-aarch64-apple-darwin-5aeda3172369 comms-member-daemon-aarch64-apple-darwin-bb6a515e04cf \
-  cluster-daemon-aarch64-apple-darwin-2fb60c906302 hermes-aarch64-apple-darwin-7b8d06ffa7c9; do
+for f in citrate-aarch64-apple-darwin-56cc2bc80439 node-agent-aarch64-apple-darwin-5f08a58ab351 \
+  mem-mcp-aarch64-apple-darwin-b1e3cf10f353-sha256-9a18b4a1da7019077b82ef9a5689d48a05566b57e443eb96fed9424f2c031688 comms-member-daemon-aarch64-apple-darwin-f6652a56b92f \
+  cluster-daemon-aarch64-apple-darwin-88056aae3ff5 hermes-aarch64-apple-darwin-4e0f6f9165c7; do
   cp "src-tauri/binaries/${f%-*}" "/tmp/rd/$f"
 done
 grep -E 'aarch64-apple-darwin-[0-9a-f]{12}$' src-tauri/runtime-deps.sha256 | (cd /tmp/rd && shasum -a 256 -c --strict)
@@ -434,9 +431,14 @@ points at. `scripts/release-local.sh` does every step after the inputs are stage
 and the Linux update files are built (docs/RELEASE_LINUX.md):
 
 ```sh
-# the four Linux files in one folder: Citrate-Core-linux-{x86_64,aarch64}.{AppImage,deb}
-scripts/release-local.sh --version 0.5.3 --linux-dir <linux dir> --out <empty dir>            # build and verify, publish nothing
-scripts/release-local.sh --version 0.5.3 --linux-dir <linux dir> --out <empty dir> --publish  # draft release, verify, then latest
+# Linux files plus the exact two-file Windows Actions handoff. The artifact id is numeric.
+scripts/release-local.sh --version <version> --target <full release commit SHA> \
+  --linux-dir <linux dir> --windows-dir <Windows handoff dir> \
+  --windows-artifact-id <artifact id> --out <empty dir> # build and verify, publish nothing
+scripts/release-local.sh --version <version> --target <full release commit SHA> \
+  --linux-dir <linux dir> --windows-dir <Windows handoff dir> \
+  --windows-artifact-id <artifact id> --out <empty dir> \
+  --publish --ack-public-windows-installer              # owner-gated publication
 ```
 
 `--publish-target spaces` is the private release (owner 2026-11-12, and the 0.5.3 path). It creates no
@@ -452,21 +454,29 @@ built). The feed then has no `linux-aarch64`/`linux-aarch64-deb` entry, so an aa
 offered no update (tauri-plugin-updater 2.10.1 finds no platform entry and reports
 `TargetsNotFound`), rather than an update that cannot install. The default is both arches.
 
-It refuses to start below 25 GiB free, without the Developer ID identity, the `citrate` notary
+It refuses to start unless the checkout is exactly `--target` with no tracked staged or unstaged
+changes. It uses `gh api` to bind the numeric Windows artifact to this repository, the successful
+`release-windows.yml` run and the same commit, verifies the API-reported archive digest, extracts
+exactly the canonical EXE and manifest into private staging, and requires them to be byte-identical
+to `--windows-dir`. It also refuses below 25 GiB free, without the Developer ID identity, the `citrate` notary
 profile, the v2 updater key and its keychain passphrase, or when GitHub does not have the release
 commit, or when the updater pubkey in `tauri.conf.json` is not the one 0.5.2 installs pin (the
 script carries that key as `V052_UPDATER_PUBKEY`). It takes the DMG by its exact name
 (`<productName>_<version>_aarch64.dmg`) and refuses if any other DMG is in the bundle folder, and
 before notarizing it checks `CFBundleShortVersionString` of the app and of the app inside the DMG
 (attached read-only) against `--version`. The build makes no updater artifacts and never sees the
-updater key; the key is in the environment only of the signing step. The update tarball is made from
+updater key; the key is in the environment only of each individual signing command. The update tarball is made from
 the stapled app, and every `.sig` is verified with `minisign` against the pinned key. With
 `--publish` it creates the release as a **draft**, checks that every asset's sha256 on GitHub
 matches `SHA256SUMS` (and `SHA256SUMS` itself), and only then publishes it as latest
 (`gh release edit --draft=false --latest`). Then it reads the fallback feed anonymously and fetches
 every URL it names. It never runs the built app.
 
-**Rehearsal** (no release): `--rehearsal --version <throwaway x.y.z> --app <any .app>` codesigns
+Windows support is not issue-closure evidence by itself. #777 remains open until the owner authorizes
+a signed publication and a real installed Windows version N observes, installs, and restarts into
+N+1. Do not replace that owner-gated acceptance with a local or throwaway updater test.
+
+**Rehearsal** (no release): `--rehearsal --version <throwaway x.y.z> --app <any .app> --target <full release commit SHA> --linux-dir <linux dir> --windows-dir <Windows handoff dir> --windows-artifact-id <artifact id> --out <empty dir>` codesigns
 and notarizes that app for real, signs with the real key and creates only a **draft prerelease**
 tagged `rehearsal-<x.y.z>`, which never becomes latest; `--cleanup` deletes it. First rehearsal
 2026-11-11: a stub app, stand-in Linux files, notarization Accepted, `source=Notarized Developer ID`,
