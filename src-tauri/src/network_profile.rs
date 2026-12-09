@@ -513,6 +513,22 @@ pub fn profile_for_genesis(genesis: &str) -> Option<&'static NetworkProfile> {
     })
 }
 
+/// Tests outside this module (flavor_wiring_tests): the embedded profiles file.
+#[cfg(test)]
+pub(crate) const PROFILES_JSON_FOR_TESTS: &str = PROFILES_JSON;
+
+/// Tests outside this module: the active profile of `json`, checked against the embedded
+/// genesis table.
+#[cfg(test)]
+pub(crate) fn ready_active_from_json_for_tests(json: &str) -> Result<ReadyNetwork, ProfileError> {
+    let (active, profiles) = parse(json)?;
+    let p = profiles
+        .iter()
+        .find(|p| p.id == active)
+        .ok_or_else(|| ProfileError::UnknownProfile(active.clone()))?;
+    p.ready_with(node_genesis_profiles()?)
+}
+
 /// The network this build targets, with every value set and checked. Fails closed.
 pub fn active_ready() -> Result<ReadyNetwork, ProfileError> {
     active()?.ready()

@@ -1011,6 +1011,11 @@ mod tests {
 }
 
 #[cfg(test)]
+mod flavor_wiring_tests {
+    include!("flavor_wiring_tests.rs");
+}
+
+#[cfg(test)]
 mod custody_namespace_tests {
     use super::CUSTODY_KEYRING_SERVICE;
     use citrate_core_kit::custody::OsKeyring;
