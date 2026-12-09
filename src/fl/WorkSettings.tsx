@@ -9,7 +9,7 @@
 // HIC-2). Lowering authority (withdrawing consent, turning the envelope off) applies at once with
 // no card. Offer text can never change the envelope.
 // =====================================================================
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { bridge } from "../bridge";
 import { useFlNetworkState } from "./useFlNetworkState";
 import type { FlOverview, FlRoundsDomain } from "../bridge/domains";
@@ -18,6 +18,7 @@ import { approveEnvelope, envelopeOff, readEnvelope, type EnvelopeRecord } from 
 import type { FlNetworkState } from "./networkState";
 import { Card, Chip, Eyebrow, HicBadge, Hex, Note, shortHex, Unknown } from "./primitives";
 import { TrajectoryConsent } from "./TrajectoryConsent";
+import { EnrollThisComputer } from "./together/EnrollThisComputer";
 import { ALLOWED_DATA_CLASSES, dataClassWords, loadWorkerTerms, saveWorkerTerms, termsProblem, type WorkerTerms } from "./workerTerms";
 
 /** The route lanes link to (Hermes policy card, Matches rail). */
@@ -27,13 +28,15 @@ export const SETTINGS_WORK_ROUTE = "settings/work";
  *  (lead decision 2026-11-30); the member types one if they want one. */
 export const DEFAULT_TERMS: WorkerTerms = { floorSaltPerUnit: null, hours: { start: "23:00", end: "07:00" }, weekdaysOnly: true, mainsOnly: true, dataClasses: [] };
 
-type Section = "terms" | "consent" | "env" | "pay";
+type Section = "terms" | "consent" | "env" | "pay" | "device";
 const SECTIONS: [Section, string][] = [
   ["terms", "Terms"],
   ["consent", "Consent"],
   ["env", "Envelope (HIC-2)"],
   ["pay", "Payout address"],
 ];
+/** L8-WP11d: shown only when the route passes the enrollment controls. */
+const DEVICE_SECTION: [Section, string] = ["device", "This computer"];
 
 const hhmm = (d: number) => new Date(d).toTimeString().slice(0, 5);
 const hoursWord = (t: WorkerTerms) => (t.hours === "any" ? "any time" : `${t.hours.start} to ${t.hours.end}`);
@@ -48,6 +51,8 @@ export interface WorkSettingsViewProps {
   /** Test seams; default to core. */
   terms?: { load: typeof loadWorkerTerms; save: typeof saveWorkerTerms };
   envelope?: { read: typeof readEnvelope; approve: typeof approveEnvelope; off: typeof envelopeOff };
+  /** L8-WP11d: this computer's Train together enrollment (set up, link wallet, join file). */
+  device?: ReactNode;
 }
 
 export function WorkSettingsView(p: WorkSettingsViewProps) {
@@ -187,7 +192,7 @@ export function WorkSettingsView(p: WorkSettingsViewProps) {
   return (
     <div className="fl-cols" data-testid="work-settings">
       <nav aria-label="Work settings" style={{ flex: "0 0 220px", borderRight: "1px solid var(--line-1)", padding: "14px 10px", display: "flex", flexDirection: "column", gap: 2 }}>
-        {SECTIONS.map(([id, label]) => (
+        {(p.device ? [...SECTIONS, DEVICE_SECTION] : SECTIONS).map(([id, label]) => (
           <button key={id} type="button" aria-current={sec === id ? "page" : undefined} className={sec === id ? "btn btn-sm btn-secondary" : "btn btn-ghost btn-sm"} style={{ justifyContent: "flex-start", width: "100%", minHeight: 40 }} onClick={() => setSec(id)}>
             {label}
           </button>
@@ -398,6 +403,14 @@ export function WorkSettingsView(p: WorkSettingsViewProps) {
           </>
         )}
 
+        {sec === "device" && (
+          <>
+            <h1 id="work-h" className="fl-disp" style={{ fontSize: 24 }}>
+              This computer
+            </h1>
+            {p.device}
+          </>
+        )}
         {sec === "pay" && (
           <>
             <h1 id="work-h" className="fl-disp" style={{ fontSize: 24 }}>
@@ -423,5 +436,15 @@ export function WorkSettingsView(p: WorkSettingsViewProps) {
 /** Settings › Work as the app routes it: core's stores and the network state. */
 export function WorkSettings({ store, s }: { store: import("../shell/store").Store; s: import("../shell/state").AppState }) {
   const { state } = useFlNetworkState();
-  return <WorkSettingsView state={state} fl={bridge.flRounds} wallet={s.walletAddr} requestSig={(spec) => store.requestSig(spec)} toast={(m) => store.toast(m)} go={(r) => store.go(r)} />;
+  const frl = state.contracts.FederatedRoundLedger;
+  const device = (
+    <EnrollThisComputer
+      tt={bridge.trainTogether}
+      signing={bridge.signing}
+      requestSig={(spec) => store.requestSig(spec)}
+      wallet={s.walletAddr}
+      ledger={frl.kind === "not-in-book" ? null : frl.address}
+    />
+  );
+  return <WorkSettingsView state={state} fl={bridge.flRounds} wallet={s.walletAddr} requestSig={(spec) => store.requestSig(spec)} toast={(m) => store.toast(m)} go={(r) => store.go(r)} device={device} />;
 }

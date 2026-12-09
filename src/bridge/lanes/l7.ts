@@ -15,6 +15,10 @@ export interface NetDomain {
   /** Called when core's reading changes (`net://status-changed`). The notice names the changed
    *  `NetStatus` fields only; read `status()` for the values. Resolves to the unsubscribe. */
   onStatusChanged(cb: (n: StatusNotice) => void): Promise<() => void>;
+  /** Save the member's link choice and read the status with it. `none` clears it; the
+   *  Citrate-managed network is refused until the owner accepts it. Data source: core
+   *  `net_choose_link` (writes `<app data>/net/link.json` only; runs no Tailscale or WARP command). */
+  chooseLink(kind: LinkKind): Promise<NetStatus>;
 }
 
 /** What `net://status-changed` carries: the wire names of the `NetStatus` fields that changed.
@@ -45,12 +49,24 @@ export type LinkSecurity =
 /** The Tailscale reading core already returns (`fleet_tailscale::TailscaleReport`). */
 export type TailscaleReport = TailscaleView["report"];
 
+/** What the Cloudflare WARP client says about itself (core `net::warp_cli::WarpClient`). */
+export type WarpClient =
+  | "notInstalled"
+  | "notRunning"
+  | "needsSetup"
+  | "disconnected"
+  | "connecting"
+  | "connected"
+  | "unknown";
+
 export interface NetStatus {
-  /** The member's choice, or "none". */
+  /** The member's choice (`net_choose_link`), else the best private link this machine has. */
   link: LinkKind;
   tailscale: TailscaleReport;
   tailscaleVia: "localapi" | "cli" | "none";
-  warp: { present: boolean; ips: string[] };
+  /** `client`: the WARP client's own answer (`warp-cli status`, read-only), present only when WARP
+   *  is up or chosen (L7-WP17 part c). */
+  warp: { present: boolean; ips: string[]; client?: WarpClient };
   /** Addresses the mesh and pairing may bind. */
   privateAddrs: string[];
   pairingPort: number;

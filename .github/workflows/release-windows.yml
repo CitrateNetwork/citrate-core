@@ -17,6 +17,14 @@
 # assets, release/components.json) and any distribution are separate, reviewed, owner-approved
 # steps (docs/release/WINDOWS_BUILD.md).
 #
+# dry_run_stage (L0-WP21m, 2026-11-30; default pinned, as release.yml): fresh source builds do not
+# reproduce the pins (REPRO_BUILDS_0.6.0), so the installer bundles the PINNED runtime-deps bytes of
+# every sidecar that has a Windows pin, verified against src-tauri/runtime-deps.sha256 and then by
+# `component-pins.mjs verify-staged-digests` (sha256 of each staged file equals its pin; fails
+# closed). A sidecar with no Windows pin yet (pending) is bundled from this run's build and listed
+# as UNPINNED in the summary. The sidecar job still builds every sidecar (the bytes a Windows pin
+# PR records); dry_run_stage build bundles those builds instead (a probe, never a candidate).
+#
 # Jobs:
 #   sidecar  (matrix, one runner each, in parallel): clone the source repo, build at the pin with
 #            --print-digest, report its DLL imports (a member's PC has no Visual C++ runtime).
@@ -43,16 +51,38 @@ on:
         type: boolean
         required: false
         default: true
+      dry_run_stage:
+        description: "pinned (bundle the pinned runtime-deps sidecars, sha256-verified; the candidate) or build (bundle this run's source builds; a probe)"
+        type: choice
+        options: [pinned, build]
+        required: false
+        default: pinned
   push:
     branches: ["feat/059-windows"]
     paths:
       - ".github/workflows/release-windows.yml"
       - "scripts/ci/windows-smoke.ps1"
+      - "scripts/ci/test-windows-installer-provenance.ps1"
       - "scripts/ci/consensus-fingerprint.py"
       - "scripts/build-component.sh"
       - "scripts/build-sidecar.sh"
       - "scripts/component-pins.mjs"
       - "release/components.json"
+      - "src-tauri/tauri.conf.json"
+      - "src-tauri/tauri.bundle-windows.conf.json"
+      - "src-tauri/runtime-deps.sha256"
+      - "scripts/windows-pinned-names.mjs"
+      - "scripts/network-cut.py"
+      - "release/network-cut.json"
+      - "scripts/check-network-profile.sh"
+      - "scripts/ci/verify-runtime-deps.sh"
+      - "scripts/stage-skills-bundle.mjs"
+      - "scripts/stage-knowledge-corpus.mjs"
+      - "scripts/check-staged-corpus.mjs"
+      - "scripts/third-party-notices.mjs"
+      - "scripts/licence-inventory.mjs"
+      - "package.json"
+      - "package-lock.json"
 
 permissions:
   contents: read
@@ -64,6 +94,8 @@ concurrency:
 env:
   TRIPLE: x86_64-pc-windows-msvc
   LABEL: ${{ github.event.inputs.label || 'windows-dry-run' }}
+  # L0-WP21m: pinned unless a manual run asks for build (a push to the bring-up branch is pinned).
+  STAGE: ${{ github.event.inputs.dry_run_stage || 'pinned' }}
   CARGO_NET_GIT_FETCH_WITH_CLI: "true"
   GIT_TERMINAL_PROMPT: "0"
   # release/components.json toolchain.rust
@@ -367,6 +399,7 @@ jobs:
     timeout-minutes: 120
     permissions:
       contents: read
+      actions: read
     steps:
       # The checkout must be byte-identical to the commit: the image's git converts LF to CRLF on
       # checkout (core.autocrlf), which changes every embedded text file (the address book the
@@ -450,16 +483,54 @@ jobs:
 
       - name: Stage the sidecars, llama-server and Kubo
         shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
           IN="$RUNNER_TEMP/in"
+          [[ "$STAGE" =~ ^(pinned|build)$ ]] || { echo "::error::dry_run_stage must be pinned or build"; exit 1; }
           mkdir -p src-tauri/binaries src-tauri/llama
+          SIDECARS=(citrate-node node-agent mem-mcp comms-member-daemon cluster-daemon hermes-sidecar)
+          # L0-WP21m: with dry_run_stage pinned, every sidecar that has a Windows pin is staged from
+          # runtime-deps, verified against src-tauri/runtime-deps.sha256 before anything is copied
+          # (the verifier stages mem-mcp only beside the knowledge corpus it is pinned with).
+          DL="$(cygpath -u "$RUNNER_TEMP")/runtime-deps-sidecars"
+          rm -rf "$DL" && mkdir -p "$DL"
+          declare -A PINNED=()
+          if [ "$STAGE" = pinned ]; then
+            ASSETS=(knowledge-corpus.tar.gz)
+            for c in "${SIDECARS[@]}"; do
+              a="$(node scripts/component-pins.mjs field "$c" "artifacts.$TRIPLE.runtime_deps_asset" 2>/dev/null || true)"
+              if [ -n "$a" ]; then ASSETS+=("$a"); PINNED[$c]="$a"; fi
+            done
+            for a in "${ASSETS[@]}"; do
+              gh release download runtime-deps -p "$a" -D "$DL" --clobber
+            done
+            scripts/ci/verify-runtime-deps.sh src-tauri/runtime-deps.sha256 "$DL" "${ASSETS[@]}"
+          fi
+          {
+            echo "### Sidecars staged (dry_run_stage $STAGE)"
+            echo
+            echo "| component | bytes |"
+            echo "|---|---|"
+          } >> "$GITHUB_STEP_SUMMARY"
           missing=()
-          for c in citrate-node node-agent mem-mcp comms-member-daemon cluster-daemon hermes-sidecar; do
+          unpinned=()
+          for c in "${SIDECARS[@]}"; do
             name="$(basename "$(node scripts/component-pins.mjs field "$c" external_bin)")"
+            if [ -n "${PINNED[$c]:-}" ]; then
+              cp "$DL/${PINNED[$c]}" "src-tauri/binaries/$name-$TRIPLE.exe"
+              echo "| $c | pinned runtime-deps \`${PINNED[$c]}\` |" >> "$GITHUB_STEP_SUMMARY"
+              continue
+            fi
             f="$IN/sidecar-$c/$name-$TRIPLE.exe"
             if [ -f "$f" ]; then cp "$f" "src-tauri/binaries/$name-$TRIPLE.exe"; else missing+=("$c"); fi
+            echo "| $c | built in this run$( [ "$STAGE" = pinned ] && echo ' (UNPINNED: no Windows pin yet)') |" >> "$GITHUB_STEP_SUMMARY"
+            unpinned+=("$c")
           done
+          # REVIEWER-4 on #1605: the installer's provenance lists every sidecar not staged from its
+          # pin, so release-local refuses a probe or a partly pinned run as a release candidate.
+          echo "UNPINNED_SIDECARS=$(IFS=,; echo "${unpinned[*]}")" >> "$GITHUB_ENV"
           if [ -f "$IN/llama-windows/llama/llama-server.exe" ]; then
             cp "$IN/llama-windows/llama/"* src-tauri/llama/
             cp "$IN/llama-windows/llama/llama-server.exe" "src-tauri/binaries/llama-server-$TRIPLE.exe"
@@ -471,6 +542,11 @@ jobs:
           scripts/build-component.sh kubo --target "$TRIPLE"
           # Every interface the app requires of a sidecar is in the staged bytes (`requires`).
           node scripts/component-pins.mjs verify-staged src-tauri/binaries "$TRIPLE"
+          # L0-WP21m: every pinned sidecar staged is its pinned bytes (sha256), or nothing is bundled.
+          # This build publishes nothing, so a target with no Windows pin yet is allowed and listed.
+          if [ "$STAGE" = pinned ]; then
+            node scripts/component-pins.mjs verify-staged-digests src-tauri/binaries "$TRIPLE" --allow-unpinned | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
           ls -la src-tauri/binaries src-tauri/llama
 
       - name: Stage runtime deps (skills · BGE embedder · knowledge corpus)
@@ -519,7 +595,8 @@ jobs:
           node scripts/licence-inventory.mjs --require-notices
 
       # Unsigned: there is no Windows code-signing certificate yet (SmartScreen shows "Windows
-      # protected your PC"; More info, Run anyway). No updater artifacts (no updater key here).
+      # protected your PC"; More info, Run anyway). The inline override prevents build-time updater
+      # signing because no updater key enters hosted CI; release-local signs the canonical NSIS EXE.
       # STATIC_VCRUNTIME: tauri-build links the VC runtime into citrate-core.exe statically.
       - name: Build the NSIS installer (unsigned)
         shell: bash
@@ -538,11 +615,29 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $V = $env:APP_VERSION
           $nsis = Join-Path $env:CARGO_TARGET_DIR 'release\bundle\nsis'
-          $setup = @(Get-ChildItem $nsis -Filter "*_${V}_x64-setup.exe")
-          if ($setup.Count -ne 1) { Get-ChildItem -Recurse $nsis | Write-Host; throw "expected one ${V} x64 setup.exe under $nsis" }
+          $setup = @(Get-ChildItem $nsis -Filter "*.exe" -File)
+          if ($setup.Count -ne 1) { Get-ChildItem -Recurse $nsis | Write-Host; throw "expected exactly one NSIS executable under $nsis, found $($setup.Count)" }
+          $expectedSetup = "Citrate Core_${V}_x64-setup.exe"
+          if ($setup[0].Name -ne $expectedSetup) { throw "unexpected Tauri NSIS filename '$($setup[0].Name)', expected '$expectedSetup'" }
+          if ($env:GITHUB_SHA -notmatch '^[0-9a-f]{40}$') { throw "GITHUB_SHA is not a full commit SHA: $env:GITHUB_SHA" }
           New-Item -ItemType Directory -Force out | Out-Null
-          $inst = "Citrate-Core_${V}_x64-setup.exe"
+          $inst = "Citrate-Core-windows-x86_64-setup.exe"
           Copy-Item $setup[0].FullName "out\$inst"
+          $hash = (Get-FileHash "out\$inst" -Algorithm SHA256).Hash.ToLower()
+          $manifest = "$inst.provenance.json"
+          [ordered]@{
+            version = $V
+            commit = $env:GITHUB_SHA
+            runId = [long]$env:GITHUB_RUN_ID
+            runAttempt = [int]$env:GITHUB_RUN_ATTEMPT
+            target = $env:TRIPLE
+            filename = $inst
+            sha256 = $hash
+            # How the sidecars were staged (release-local requires pinned, '' and []).
+            stage = $env:STAGE
+            sidecarsRun = [string]$env:REUSE_SIDECARS_RUN
+            unpinned = @(($env:UNPINNED_SIDECARS -split ',') | Where-Object { $_ })
+          } | ConvertTo-Json -Compress | Set-Content "out\$manifest" -Encoding ascii
           $app = Join-Path $env:CARGO_TARGET_DIR 'release\citrate-core.exe'
           $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
           $dumpbin = Get-ChildItem "$vs\VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe" | Select-Object -First 1
@@ -579,7 +674,9 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: citrate-core-windows-x64-${{ env.LABEL }}
-          path: out
+          path: |
+            out/Citrate-Core-windows-x86_64-setup.exe
+            out/Citrate-Core-windows-x86_64-setup.exe.provenance.json
           if-no-files-found: error
           retention-days: 7
 
@@ -602,6 +699,7 @@ jobs:
     timeout-minutes: 75
     permissions:
       contents: read
+      actions: read
     strategy:
       fail-fast: false
       matrix:
@@ -615,10 +713,17 @@ jobs:
           persist-credentials: false
           sparse-checkout: |
             scripts/ci/windows-smoke.ps1
+            scripts/ci/test-windows-installer-provenance.ps1
             scripts/ci/consensus-fingerprint.py
+            .github/workflows/release-windows.yml
             release/network-cut.json
             release/components.json
+            src-tauri/tauri.conf.json
           sparse-checkout-cone-mode: false
+
+      - name: Test installer provenance with dummy bytes
+        shell: pwsh
+        run: ./scripts/ci/test-windows-installer-provenance.ps1
 
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
@@ -627,12 +732,62 @@ jobs:
           run-id: ${{ needs.plan.outputs.reuse_bundle || github.run_id }}
           github-token: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Verify installer provenance before install
+        shell: pwsh
+        env:
+          REUSE_BUNDLE: ${{ needs.plan.outputs.reuse_bundle }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $pkg = Join-Path $env:RUNNER_TEMP 'pkg'
+          $name = 'Citrate-Core-windows-x86_64-setup.exe'
+          $setup = Join-Path $pkg $name
+          $record = Join-Path $pkg "$name.provenance.json"
+          if (-not (Test-Path -LiteralPath $setup -PathType Leaf)) { throw 'canonical Windows installer is missing' }
+          if (-not (Test-Path -LiteralPath $record -PathType Leaf)) { throw 'installer provenance is missing' }
+          $manifest = Get-Content -LiteralPath $record -Raw | ConvertFrom-Json -NoEnumerate
+          if ($manifest -isnot [pscustomobject]) { throw 'installer provenance must be one JSON object' }
+          $expectedKeys = @('version', 'commit', 'runId', 'runAttempt', 'target', 'filename', 'sha256', 'stage', 'sidecarsRun', 'unpinned')
+          $actualKeys = @($manifest.PSObject.Properties.Name)
+          if (@(Compare-Object $expectedKeys $actualKeys).Count -ne 0) { throw 'installer provenance has missing or unexpected keys' }
+          foreach ($field in @('version', 'commit', 'target', 'filename', 'sha256')) {
+            if ($manifest.$field -isnot [string] -or [string]::IsNullOrEmpty($manifest.$field)) { throw "installer provenance field $field must be a nonempty string" }
+          }
+          foreach ($field in @('runId', 'runAttempt')) {
+            if (($manifest.$field -isnot [long] -and $manifest.$field -isnot [int]) -or $manifest.$field -le 0) { throw "installer provenance field $field must be a positive integer" }
+          }
+          if ($manifest.stage -isnot [string] -or $manifest.stage -cnotmatch '^(pinned|build)$') { throw 'installer provenance stage must be pinned or build' }
+          if ($manifest.sidecarsRun -isnot [string] -or $manifest.sidecarsRun -cnotmatch '^[0-9]*$') { throw 'installer provenance sidecarsRun must be a run id or empty' }
+          if ($manifest.unpinned -isnot [array]) { throw 'installer provenance unpinned must be an array' }
+          foreach ($u in $manifest.unpinned) { if ($u -isnot [string] -or $u -cnotmatch '^[a-z0-9-]+$') { throw 'installer provenance unpinned entries must be component ids' } }
+          if ($manifest.filename -cne $name -or $manifest.target -cne 'x86_64-pc-windows-msvc') { throw 'installer identity does not match provenance' }
+          $actual = (Get-FileHash -LiteralPath $setup -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($manifest.sha256 -cne $actual) { throw 'installer digest does not match provenance' }
+          if ($env:REUSE_BUNDLE) {
+            if ([string]$manifest.runId -cne $env:REUSE_BUNDLE) { throw 'reused installer run does not match provenance' }
+            'Windows smoke: bring-up reuse; not exact RC acceptance' | Out-File $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          } else {
+            $expectedVersion = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
+            if ($manifest.version -cne $expectedVersion) { throw 'installer version does not match checked-out source' }
+            if ($manifest.commit -cne $env:GITHUB_SHA) { throw 'installer commit does not match this run' }
+            if ([string]$manifest.runId -cne $env:GITHUB_RUN_ID) { throw 'installer run does not match this run' }
+            if ([string]$manifest.runAttempt -cne $env:GITHUB_RUN_ATTEMPT) { throw 'installer attempt does not match this run' }
+            if ($manifest.stage -cne $env:STAGE) { throw 'installer stage does not match this run' }
+            if ($manifest.sidecarsRun -cne [string]$env:REUSE_SIDECARS_RUN) { throw 'installer sidecar run does not match this run' }
+            'Windows smoke: same-run installer provenance and digest verified before install' | Out-File $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+            if ($manifest.stage -ceq 'pinned' -and $manifest.sidecarsRun -ceq '' -and $manifest.unpinned.Count -eq 0) {
+              'Windows smoke: release candidate (pinned stage, no reused or unpinned sidecars)' | Out-File $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+            } else {
+              "Windows smoke: probe; not a release candidate (stage $($manifest.stage), sidecars run '$($manifest.sidecarsRun)', unpinned: $($manifest.unpinned -join ', '))" | Out-File $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+            }
+          }
+
       - name: Install, launch, check the node, quit, uninstall
         shell: pwsh
         run: |
-          $setup = Get-ChildItem "$env:RUNNER_TEMP\pkg\Citrate-Core_*_x64-setup.exe" | Select-Object -First 1
+          $setup = Join-Path "$env:RUNNER_TEMP\pkg" "Citrate-Core-windows-x86_64-setup.exe"
+          if (-not (Test-Path -LiteralPath $setup -PathType Leaf)) { throw "canonical Windows installer is missing: $setup" }
           $base = ((Get-Content release\components.json -Raw | ConvertFrom-Json).components | Where-Object { $_.id -eq 'citrate-node' }).source.rev
-          & .\scripts\ci\windows-smoke.ps1 -Installer $setup.FullName -Evidence "$env:GITHUB_WORKSPACE\smoke-evidence" -NetworkCut release\network-cut.json `
+          & .\scripts\ci\windows-smoke.ps1 -Installer $setup -Evidence "$env:GITHUB_WORKSPACE\smoke-evidence" -NetworkCut release\network-cut.json `
             -BaseRev $base -FingerprintScript scripts\ci\consensus-fingerprint.py
           exit $LASTEXITCODE
 

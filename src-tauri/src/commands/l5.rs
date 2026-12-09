@@ -28,9 +28,19 @@ macro_rules! v60_commands_l5 {
             // L5-WP07: the selected model's pinned vision projector.
             lanes::l5::model_companion::model_companion_status,
             lanes::l5::model_companion::model_companion_download,
+            // L5-WP11b: voice in (settings, status, the pinned on-device speech model).
+            lanes::l5::voice::voice_status,
+            lanes::l5::voice::voice_settings_set,
+            lanes::l5::voice::voice_model_download,
             // L5-WP16a: a finished in-app eval run's scorecards, checked and put beside the adapter.
             lanes::l5::lora_eval::lora_eval_save,
+            // L5-WP12: voice out on the system voices.
+            lanes::l5::voice_tts::voice_tts_status,
+            lanes::l5::voice_tts::voice_speak,
+            lanes::l5::voice_tts::voice_stop,
             model_registry::models_registry_list,
+            // L5-WP17: the on-chain LoRAFactory adapter library (read only).
+            lanes::l5::lora_factory::lora_factory_list,
             model_register::models_registry_register,
             model_delete::model_delete_states,
             model_delete::model_delete,
