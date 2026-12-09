@@ -220,8 +220,9 @@ fn storage_add_takes_the_choice_and_decides_through_seal_for_add() {
         .find("pub fn storage_add_sync(")
         .expect("storage_add_sync");
     let body = &src[at..at + 1600.min(src.len() - at)];
+    let compact: String = body.chars().filter(|c| !c.is_whitespace()).collect();
     assert!(
-        body.contains("seal_for_add(private"),
+        compact.contains("seal_for_add(private,"),
         "storage_add_sync decides via seal_for_add"
     );
     assert!(
