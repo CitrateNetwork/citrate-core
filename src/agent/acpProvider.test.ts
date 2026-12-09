@@ -1,0 +1,276 @@
+// L1-WP09: chat over ACP (src/agent/acpProvider.ts). The session API below is a test double that
+// keeps a sequenced event log with core's contract (agent_session_events: events after `after`,
+// the newest seq; the stop record written before the prompt answers), so the provider is driven
+// by the same event shapes core's ACP host writes (crates/citrate-acp-host/src/events.rs).
+import { describe, it, expect, vi } from "vitest";
+import { createAcpProvider, stepOf, textOf, type AcpEvent, type AcpSessionApi } from "./acpProvider";
+import { TurnStopped, type AgentPermissionAsk, type SendOpts, type TurnActivityEvent } from "./harness";
+
+const { invokeMock } = vi.hoisted(() => ({ invokeMock: vi.fn() }));
+vi.mock("@tauri-apps/api/core", () => ({ invoke: invokeMock }));
+import { tauriAcp } from "../bridge/tauri/l1";
+
+type Script = (log: Log, prompt: string) => Promise<string>;
+
+class Log {
+  events: AcpEvent[] = [];
+  push(kind: string, body: Record<string, unknown>) {
+    this.events.push({ seq: this.events.length + 1, kind, body });
+  }
+}
+
+function rig(script: Script) {
+  const log = new Log();
+  const calls: string[] = [];
+  const opened: { runtimeId: string; cloud: boolean; worktree: boolean; prompt: string }[] = [];
+  const decided: { cardId: string; allow: boolean }[] = [];
+  let cancelled = false;
+  const api: AcpSessionApi = {
+    async sessionNew(runtimeId, systemPrompt, cloud, worktree) {
+      calls.push("new");
+      opened.push({ runtimeId, cloud, worktree, prompt: systemPrompt });
+      return { sessionId: `${runtimeId}:s${opened.length}`, runtimeId, model: "m", cloud, workPath: "/w", branch: "agent/x/1", workReason: null };
+    },
+    async sessionPrompt(_id, text) {
+      calls.push(`prompt:${text}`);
+      const stop = await script(log, text);
+      if (cancelled) {
+        log.push("stopped", { stopReason: "cancelled" });
+        return { stopReason: "cancelled" };
+      }
+      log.push("stopped", { stopReason: stop });
+      return { stopReason: stop };
+    },
+    async sessionCancel() {
+      calls.push("cancel");
+      cancelled = true;
+    },
+    async sessionEvents(_id, after, waitMs) {
+      if (waitMs > 0) await new Promise((r) => setTimeout(r, 5));
+      return { events: log.events.filter((e) => e.seq > after), lastSeq: log.events.length };
+    },
+    async sessionClose(id) {
+      calls.push(`close:${id}`);
+      return { closed: true, worktree: null };
+    },
+    async permissionDecide(cardId, allow) {
+      decided.push({ cardId, allow });
+    },
+  };
+  return { api, log, calls, opened, decided };
+}
+
+function provider(api: AcpSessionApi, runtimeId = "hermes") {
+  return createAcpProvider(api, {
+    runtimeId,
+    agentName: () => "Juniper",
+    systemPrompt: () => "You are Hermes.",
+    cloud: false,
+    worktree: true,
+    label: "Hermes over ACP",
+  });
+}
+
+function callbacks(over: Partial<SendOpts["callbacks"]> = {}) {
+  const tokens: string[] = [];
+  const status: string[] = [];
+  const activity: TurnActivityEvent[] = [];
+  const cb: SendOpts["callbacks"] = {
+    onStatus: (s) => status.push(s),
+    onToken: (t) => tokens.push(t),
+    onToolCall: async () => "unused over ACP",
+    onActivity: (e) => activity.push(e),
+    ...over,
+  };
+  return { cb, tokens, status, activity };
+}
+
+const user = (content: string) => [{ role: "user", content }];
+const tick = () => new Promise((r) => setTimeout(r, 1));
+
+describe("L1-WP09 chat over ACP", () => {
+  it("maps_message_chunks_to_onText: the agent's chunks stream in order; user echoes are not answer text", async () => {
+    const { api } = rig(async (log) => {
+      log.push("message_chunk", { role: "user", content: { type: "text", text: "echo" } });
+      log.push("thought_chunk", { content: { type: "text", text: "hmm" } });
+      log.push("message_chunk", { role: "agent", content: { type: "text", text: "Height is " } });
+      log.push("message_chunk", { role: "agent", content: { type: "text", text: "1234." } });
+      return "end_turn";
+    });
+    const c = callbacks();
+    const r = await provider(api).send({ messages: user("height?"), callbacks: c.cb });
+    expect(r).toEqual({ role: "assistant", content: "Height is 1234." });
+    expect(c.tokens).toEqual(["Height is ", "1234."]);
+    expect(c.status[0]).toBe("thinking");
+    expect(c.status).toContain("streaming");
+    expect(c.status.at(-1)).toBe("done");
+  });
+
+  it("sends only the newest member message: the agent keeps the history itself", async () => {
+    const { api, calls } = rig(async () => "end_turn");
+    const p = provider(api);
+    await p.send({ messages: [{ role: "user", content: "first" }, { role: "assistant", content: "ok" }, { role: "user", content: "second" }], callbacks: callbacks().cb });
+    expect(calls.filter((x) => x.startsWith("prompt:"))).toEqual(["prompt:second"]);
+  });
+
+  it("maps_tool_call_to_activity: a tool call and its result show in the run timeline", async () => {
+    const { api } = rig(async (log) => {
+      log.push("tool_call", { toolCallId: "t1", title: "node__node_status", kind: "fetch", status: "pending" });
+      log.push("tool_call_update", { toolCallId: "t1", status: "in_progress" });
+      log.push("tool_call_update", { toolCallId: "t1", status: "completed", content: [{ type: "content", content: { type: "text", text: "{\"height\":1234}" } }] });
+      log.push("plan", { entries: [{ content: "read the node", status: "completed", priority: "high" }] });
+      return "end_turn";
+    });
+    const c = callbacks();
+    await provider(api).send({ messages: user("status"), callbacks: c.cb });
+    const kinds = c.activity.filter((e) => e.kind !== "page");
+    expect(kinds).toEqual([
+      { kind: "tool_start", callId: "t1", tool: "node__node_status", host: "sidecar" },
+      { kind: "tool_output", callId: "t1", tool: "node__node_status", status: "completed", content: "{\"height\":1234}" },
+      { kind: "plan", steps: ["read the node"] },
+    ]);
+    expect(c.status).toContain("tool");
+  });
+
+  it("permission_event_shows_card_id_not_button: the member's explicit answer goes to core for that card", async () => {
+    const { api, decided } = rig(async (log) => {
+      log.push("permission", { toolCallId: "t9", toolKind: "edit", title: "edit README.md", verdict: "pending", hicCardId: "card-1" });
+      // Core holds the turn until the card is answered.
+      for (let i = 0; i < 200 && !decidedRef.length; i++) await tick();
+      log.push("permission", { toolCallId: "t9", verdict: "allow", hicCardId: "card-1" });
+      return "end_turn";
+    });
+    const decidedRef = decided;
+    const asks: AgentPermissionAsk[] = [];
+    const c = callbacks({ onAgentPermission: async (a) => (asks.push(a), true) });
+    await provider(api).send({ messages: user("fix the readme"), callbacks: c.cb });
+    expect(asks).toEqual([{ cardId: "card-1", callId: "t9", title: "edit README.md", toolKind: "edit", agent: "Juniper", harness: "hermes" }]);
+    expect(decided).toEqual([{ cardId: "card-1", allow: true }]);
+    const approvals = c.activity.filter((e) => e.kind === "approval");
+    expect(approvals.map((e) => (e as { state: string }).state)).toEqual(["pending", "approved"]);
+  });
+
+  it("with no way to ask the member, a permission card is refused, never allowed", async () => {
+    const { api, decided } = rig(async (log) => {
+      log.push("permission", { toolCallId: "t2", toolKind: "execute", title: "rm -rf build", verdict: "pending", hicCardId: "card-2" });
+      for (let i = 0; i < 200 && !decided.length; i++) await tick();
+      return "end_turn";
+    });
+    await provider(api).send({ messages: user("clean"), callbacks: callbacks().cb });
+    expect(decided).toEqual([{ cardId: "card-2", allow: false }]);
+  });
+
+  it("a card callback that throws or answers anything but true is a refusal", async () => {
+    for (const answer of [async () => { throw new Error("card closed"); }, async () => "yes" as unknown as boolean]) {
+      const { api, decided } = rig(async (log) => {
+        log.push("permission", { toolCallId: "t3", verdict: "pending", hicCardId: "card-3" });
+        for (let i = 0; i < 200 && !decided.length; i++) await tick();
+        return "end_turn";
+      });
+      await provider(api).send({ messages: user("go"), callbacks: callbacks({ onAgentPermission: answer }).cb });
+      expect(decided).toEqual([{ cardId: "card-3", allow: false }]);
+    }
+  });
+
+  it("an answered permission record (allow or deny by policy) asks nothing", () => {
+    const titles = new Map<string, string>();
+    expect(stepOf({ seq: 1, kind: "permission", body: { verdict: "allow", hicCardId: "c" } }, titles).kind).toBe("none");
+    expect(stepOf({ seq: 2, kind: "permission", body: { verdict: "pending" } }, titles).kind).toBe("none");
+    expect(stepOf({ seq: 3, kind: "permission", body: { verdict: "deny", reason: "HIC-0" } }, titles).kind).toBe("none");
+  });
+
+  it("stop_sends_cancel: Stop cancels the session's turn and the send rejects with TurnStopped", async () => {
+    const ac = new AbortController();
+    const { api, calls } = rig(async (log) => {
+      log.push("message_chunk", { role: "agent", content: { type: "text", text: "working" } });
+      for (let i = 0; i < 200 && !calls.includes("cancel"); i++) await tick();
+      return "end_turn";
+    });
+    const c = callbacks();
+    const p = provider(api).send({ messages: user("long job"), signal: ac.signal, callbacks: c.cb });
+    for (let i = 0; i < 50 && !c.tokens.length; i++) await tick();
+    ac.abort();
+    await expect(p).rejects.toBeInstanceOf(TurnStopped);
+    expect(calls).toContain("cancel");
+  });
+
+  it("harness_switch_opens_new_session: a provider for another harness opens its own session; the first keeps its own", async () => {
+    const { api, opened } = rig(async () => "end_turn");
+    const hermes = provider(api, "hermes");
+    await hermes.send({ messages: user("a"), callbacks: callbacks().cb });
+    await hermes.send({ messages: user("b"), callbacks: callbacks().cb });
+    const codex = provider(api, "codex");
+    await codex.send({ messages: user("c"), callbacks: callbacks().cb });
+    expect(opened.map((o) => o.runtimeId)).toEqual(["hermes", "codex"]);
+    expect(opened.every((o) => o.worktree && !o.cloud && o.prompt === "You are Hermes.")).toBe(true);
+  });
+
+  it("an agent that exits mid-turn fails the turn honestly and the next send opens a new session", async () => {
+    let n = 0;
+    const { api, opened } = rig(async (log) => {
+      n += 1;
+      if (n === 1) {
+        log.push("exited", { code: 1 });
+        throw new Error("the agent exited before it answered");
+      }
+      return "end_turn";
+    });
+    const p = provider(api);
+    const c = callbacks();
+    await expect(p.send({ messages: user("x"), callbacks: c.cb })).rejects.toThrow(/Juniper could not answer: the agent exited/);
+    expect(c.status.at(-1)).toBe("error");
+    await p.send({ messages: user("y"), callbacks: callbacks().cb });
+    expect(opened.length).toBe(2);
+  });
+
+  it("a turn that stops at a limit returns its text and says why", async () => {
+    const { api } = rig(async (log) => {
+      log.push("message_chunk", { role: "agent", content: { type: "text", text: "partial" } });
+      return "max_turn_requests";
+    });
+    const c = callbacks();
+    const r = await provider(api).send({ messages: user("x"), callbacks: c.cb });
+    expect(r.content).toBe("partial");
+    expect(c.activity).toContainEqual({ kind: "notice", text: "Juniper stopped: the agent reached its step limit for one turn." });
+  });
+
+  it("release closes the session in core, and a released provider takes no more turns", async () => {
+    const { api, calls } = rig(async () => "end_turn");
+    const p = provider(api);
+    await p.send({ messages: user("x"), callbacks: callbacks().cb });
+    p.release?.();
+    await tick();
+    expect(calls).toContain("close:hermes:s1");
+    await expect(p.send({ messages: user("y"), callbacks: callbacks().cb })).rejects.toThrow(/released/);
+  });
+
+  it("textOf reads text blocks and wrapped content, nothing else", () => {
+    expect(textOf({ type: "text", text: "a" })).toBe("a");
+    expect(textOf({ type: "content", content: { type: "text", text: "b" } })).toBe("b");
+    expect(textOf({ type: "image", data: "x" })).toBe("");
+    expect(textOf(null)).toBe("");
+  });
+});
+
+describe("L1-WP09 bridge contract: bridge.acp session members invoke the registered commands", () => {
+  it("each member invokes its command with camelCase arguments", async () => {
+    invokeMock.mockReset();
+    invokeMock.mockResolvedValue(undefined);
+    await tauriAcp.runtimesList();
+    await tauriAcp.sessionNew("hermes", "sys", true, false);
+    await tauriAcp.sessionPrompt("hermes:s1", "hi");
+    await tauriAcp.sessionCancel("hermes:s1");
+    await tauriAcp.sessionEvents("hermes:s1", 3, 1000);
+    await tauriAcp.sessionClose("hermes:s1");
+    await tauriAcp.permissionDecide("card-1", false);
+    expect(invokeMock.mock.calls).toEqual([
+      ["agent_runtimes_list"],
+      ["agent_session_new", { runtimeId: "hermes", systemPrompt: "sys", cloud: true, worktree: false }],
+      ["agent_session_prompt", { sessionId: "hermes:s1", text: "hi" }],
+      ["agent_session_cancel", { sessionId: "hermes:s1" }],
+      ["agent_session_events", { sessionId: "hermes:s1", after: 3, waitMs: 1000 }],
+      ["agent_session_close", { sessionId: "hermes:s1" }],
+      ["acp_permission_decide", { cardId: "card-1", allow: false }],
+    ]);
+  });
+});
