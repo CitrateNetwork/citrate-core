@@ -235,7 +235,7 @@ fn rpc_reads_are_strict() {
         Ok([0xab; 20])
     );
     assert!(parse_address(&json!("0x1234"), "a").is_err());
-    assert!(parse_address(&json!(format!("{}", "ab".repeat(20))), "a").is_err());
+    assert!(parse_address(&json!("ab".repeat(20)), "a").is_err());
     assert_eq!(parse_bytes(&json!("0x"), "b", 4), Ok(vec![]));
     assert_eq!(parse_bytes(&json!("0x0aFF"), "b", 4), Ok(vec![0x0a, 0xff]));
     assert!(parse_bytes(&json!("0x0"), "b", 4).is_err(), "odd length");

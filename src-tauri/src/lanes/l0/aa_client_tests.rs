@@ -12,9 +12,12 @@ use super::*;
 use crate::lanes::l0::aa_userop::{PaymasterFields, UserOp};
 use crate::network_profile::PqAccounts;
 
+/// One played-back answer: (HTTP status, body), or a transport failure.
+type Answer = Result<(u16, Vec<u8>), String>;
+
 /// Plays back (status, body) answers in order and records every request body and URL.
 struct Playback {
-    answers: RefCell<Vec<Result<(u16, Vec<u8>), String>>>,
+    answers: RefCell<Vec<Answer>>,
     seen: RefCell<Vec<(String, Value)>>,
 }
 
