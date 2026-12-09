@@ -11,6 +11,7 @@ export function simNotify(_host: SimHost): NotifyDomain {
     prefsGet: () => Promise.reject(new Unavailable("notify", "prefsGet", "notification settings live in the desktop app")),
     prefsSet: () => Promise.reject(new Unavailable("notify", "prefsSet", "notification settings live in the desktop app")),
     post: () => Promise.reject(new Unavailable("notify", "post", "the browser preview has no OS notifications")),
+    waiting: () => Promise.reject(new Unavailable("notify", "waiting", "the browser preview has no OS notifications")),
     // The preview cannot show OS notifications, so it reports that honestly instead of a state.
     permissionGet: () => Promise.resolve("unsupported" as const),
     permissionRequest: () => Promise.resolve("unsupported" as const),

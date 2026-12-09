@@ -50,6 +50,7 @@ function view(patch: Partial<ConnectorView>): ConnectorView {
     clientMode: "relay",
     configured: true,
     notConfiguredReason: null,
+    authRequired: false,
     ...patch,
   };
 }
@@ -198,5 +199,25 @@ describe("L6-WP11d health", () => {
     expect(row("mcp:acme-1a2b3c4d")!.querySelector('[data-testid="connector-check"]')).toBeNull();
     // A native row is not checked with its provider from here: no Check, so it never says "Answering".
     expect(row("native:github")!.querySelector('[data-testid="connector-check"]')).toBeNull();
+  });
+});
+
+describe("L6-WP11e auth required", () => {
+  it("auth_required_row_has_no_approve_button", async () => {
+    vi.spyOn(bridge.mcpCatalog, "connectorsList").mockResolvedValue([
+      ...ROWS.filter((v) => v.id !== "mcp:linear"),
+      { ...ROWS[2], authRequired: true },
+    ]);
+    await mount();
+    const r = row("mcp:linear")!;
+    const line = r.querySelector('[data-testid="connector-auth-required"]')?.textContent ?? "";
+    expect(line).toMatch(/Sign in again/);
+    expect(line).toMatch(/expired/);
+    expect(r.textContent).not.toMatch(/approve/i);
+    // Nothing on the row pretends to sign in: the only actions are Check and Disconnect.
+    const labels = Array.from(r.querySelectorAll("button")).map((b) => b.textContent);
+    expect(labels.every((l) => /Check|Disconnect/.test(l ?? ""))).toBe(true);
+    // A row whose sign-in works says nothing about it.
+    expect(row("native:github")!.querySelector('[data-testid="connector-auth-required"]')).toBeNull();
   });
 });
