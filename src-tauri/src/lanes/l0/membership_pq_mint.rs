@@ -33,7 +33,11 @@ use super::pq_member_account::{
 };
 use crate::rpc::RpcClient;
 
-/// How long a prepared mint waits for the member (the sponsor's approval window is longer).
+/// How long a prepared mint waits for the member. It is bounded by the sponsor's signature, not by
+/// the ceremony: the paymaster data is valid for the sponsor's `SPONSOR_VALIDITY_SEC` (default 600 s,
+/// citrate-bundler sponsor config) from prepare, so an op held longer would be refused on chain. The
+/// ceremony card itself stays approvable for 15 minutes; an approval after this window gets the
+/// "expired, start again" answer and nothing is signed with the member key.
 pub const PENDING_TTL: Duration = Duration::from_secs(10 * 60);
 /// At most this many prepared mints are held (each holds a ~600 KB proof).
 const MAX_PENDING: usize = 2;
