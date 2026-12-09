@@ -93,6 +93,7 @@ fn test_signer_reproduces_the_coordinator_signature() {
 fn parses_v1_catalogue_exactly() {
     let mut env = golden_body();
     env["sig"] = json!(GOLDEN_SIG);
+    test_pq::add_pq_half(&golden_body(), &mut env);
     let c = verify(&serde_json::to_vec(&env).expect("json")).expect("verified");
     assert_eq!(c.issued_at, ISSUED);
     assert_eq!(c.rounds.len(), 2);
