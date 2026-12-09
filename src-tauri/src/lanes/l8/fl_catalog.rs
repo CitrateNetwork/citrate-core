@@ -265,10 +265,15 @@ pub fn envelope_inner_digest(body: &Value) -> Result<[u8; 32], String> {
     Ok(keccak(&[canonical_json(body)?.as_bytes()]))
 }
 
-/// The digest the operator signs for `body` (without `sig` and `sigMldsa65`).
+fn eip191_digest(inner: &[u8; 32]) -> [u8; 32] {
+    keccak(&[EIP191_PREFIX, inner])
+}
+
+/// The digest the operator signs for `body` (without `sig` and `sigMldsa65`). The verifier
+/// computes it from the inner digest it also needs for the ML-DSA half; tests sign with this.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn envelope_digest(body: &Value) -> Result<[u8; 32], String> {
-    let inner = envelope_inner_digest(body)?;
-    Ok(keccak(&[EIP191_PREFIX, &inner]))
+    Ok(eip191_digest(&envelope_inner_digest(body)?))
 }
 
 /// The pinned key: `0x` + exactly 1952 bytes of hex.
@@ -558,7 +563,7 @@ pub(crate) fn verify_signed(
         _ => return Err(CatalogueError::PqUnsigned),
     };
     let inner = envelope_inner_digest(&v).map_err(CatalogueError::NotCanonical)?;
-    let digest = keccak(&[EIP191_PREFIX, &inner]);
+    let digest = eip191_digest(&inner);
     if recover(&digest, &sig)? != operator {
         return Err(CatalogueError::WrongSigner);
     }
