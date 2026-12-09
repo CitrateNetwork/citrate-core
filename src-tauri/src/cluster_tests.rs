@@ -169,6 +169,8 @@ fn with_libp2p_requires_the_pq_inner_layer() {
         bootstrap: None,
         seed_hex: Zeroizing::new("22".repeat(32)),
         mdns: false,
+        private_only: false,
+        forward_relays: true,
     });
     let env: std::collections::BTreeMap<String, String> =
         mgr.spec_env_for_test().into_iter().collect();
