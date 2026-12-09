@@ -208,10 +208,11 @@
         "aarch64-unknown-linux-gnu": {
           "runtime_deps_asset": "comms-member-daemon-aarch64-unknown-linux-gnu-250d1fc20d0f-sha256-8e7ceecd07b89a5e8abe2523edf218a7871b10ee6de81ed372e7529179d38b5f",
           "evidence": "GitHub-hosted runner (owner decision 2026-11-29: sidecar pins built and fingerprinted on GitHub-hosted runners): .github/workflows/sidecar-pins.yml https://github.com/CitrateNetwork/citrate-core/actions/runs/48375328063 (workflow_dispatch on main, component comms-member-daemon, rev 250d1fc2, digest_asset_name=true, 2026-12-09, L4-WP07 / L9-WP12) job comms-member-daemon (aarch64-unknown-linux-gnu), runner image ubuntu24-arm64/20261129.199.1, ldd (Ubuntu GLIBC 2.39 0ubuntu8.12) 2.39, rustc 1.96.0, scripts/build-comms-daemon.sh --target aarch64-unknown-linux-gnu --print-digest at CitrateNetwork/citrate-comms 250d1fc20d0f (--locked), built twice from a clean target dir with the same sha256 (8e7ceecd); its PROVENANCE record is pinned in src-tauri/runtime-deps.sha256 next to it. Upload of these bytes and the record to runtime-deps under this digest-suffixed name (core #1541 scheme): owner-approved step, new name only, download-back sha256 must match the pin"
+        },
+        "x86_64-pc-windows-msvc": {
+          "runtime_deps_asset": "comms-member-daemon-x86_64-pc-windows-msvc-250d1fc20d0f",
+          "evidence": "GitHub-hosted windows-2022 runner (image win22/20261129.381.1), release-windows.yml run https://github.com/CitrateNetwork/citrate-core/actions/runs/48379428928 (workflow_dispatch on this branch, dry_run_stage=build, smoke=false) job \"sidecar comms-member-daemon (x86_64-pc-windows-msvc)\", 2026-12-09: scripts/build-comms-daemon.sh --target x86_64-pc-windows-msvc --print-digest at CitrateNetwork/citrate-comms 250d1fc20d0f, rustc 1.96.0, --locked, static C runtime (build.env); imports only Windows system DLLs and API sets (comms-member-daemon.imports.txt: kernel32, ws2_32, ntdll, advapi32, bcryptprimitives, rpcrt4, shlwapi, bcrypt, api-ms-win-core-synch; no Visual C++ runtime); record comms-member-daemon-x86_64-pc-windows-msvc-250d1fc20d0f.PROVENANCE.txt (the run's comms-member-daemon.provenance, byte-identical). Windows bytes do not reproduce run to run (as for the node), so the pin is this run's bytes. The installer smoke test was off in this run; a smoke run with these bytes is owed before release. Upload of these bytes and the record to runtime-deps under this name: owner-approved step, download-back sha256 must match the pin. Replaces the Windows pin f6652a56"
         }
-      },
-      "pending": {
-        "x86_64-pc-windows-msvc": "release-windows.yml (windows-2022, dry_run_stage=build) on this branch builds comms-member-daemon at 250d1fc2 with build-comms-daemon.sh --target x86_64-pc-windows-msvc --print-digest; pin its bytes and provenance here, then the owner uploads (new name only)"
       }
     },
     {

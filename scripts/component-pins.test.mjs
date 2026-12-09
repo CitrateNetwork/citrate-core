@@ -672,6 +672,8 @@ describe("L4-WP07 / L9-WP12: comms-member-daemon on citrate-comms 250d1fc2 (PQ M
     for (const t of ["aarch64-apple-darwin", "x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"]) {
       expect(c.artifacts[t].runtime_deps_asset).toMatch(new RegExp(`^comms-member-daemon-${t}-250d1fc20d0f-sha256-[0-9a-f]{64}$`));
     }
+    expect(c.artifacts["x86_64-pc-windows-msvc"].runtime_deps_asset).toBe("comms-member-daemon-x86_64-pc-windows-msvc-250d1fc20d0f");
+    expect(c.pending ?? {}).toEqual({});
   });
 });
 
