@@ -27,6 +27,7 @@ pub(crate) mod level;
 pub(crate) mod quarantine;
 pub(crate) mod record;
 pub(crate) mod sandbox_launch;
+pub(crate) mod shell_auto;
 pub(crate) mod store;
 
 #[cfg(test)]
@@ -43,5 +44,7 @@ mod harness_map_tests;
 mod ipc_tests;
 #[cfg(test)]
 mod sandbox_launch_tests;
+#[cfg(test)]
+mod shell_auto_tests;
 #[cfg(test)]
 mod store_tests;
