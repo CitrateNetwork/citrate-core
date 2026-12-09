@@ -8,6 +8,7 @@ import type {
   HicEnvelopeView,
   HicLevelConfirmation,
   HicLevelView,
+  HicShellAutoDecideView,
   HicStopAllView,
 } from "../../agent/hic";
 
@@ -47,5 +48,8 @@ export const tauriHic: HicDomain = {
   },
   envelopeRevoke(envelopeId) {
     return invoke<HicEnvelopeView[]>("hic_envelope_revoke", { envelopeId });
+  },
+  shellAutoDecide(sessionId, id) {
+    return invoke<HicShellAutoDecideView>("hic_shell_auto_decide", { sessionId, id });
   },
 };

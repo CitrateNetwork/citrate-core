@@ -218,7 +218,7 @@ impl ChangeRecorder for AppRecorder<'_> {
     }
 }
 
-fn store_for_app(app: &tauri::AppHandle) -> Result<EnvelopeStore, String> {
+pub(crate) fn store_for_app(app: &tauri::AppHandle) -> Result<EnvelopeStore, String> {
     use tauri::Manager;
     let dir = app
         .path()

@@ -8,7 +8,9 @@
 //!
 //! The level store and its commands ([`store`], [`ipc`], L2-WP04) are registered: the member can
 //! read and change a session's level, answer the setup question and stop every session. The
-//! engine is still called by nothing in the running app: the envelope store ([`envelope_store`],
+//! engine decides a `shell_run` command Hermes holds before the member's card
+//! ([`shell_auto`], L2-WP07 part 2, rollback flag `CITRATE_HIC_AUTO_DECIDE`). Otherwise it is
+//! still called by nothing in the running app: the envelope store ([`envelope_store`],
 //! L2-WP05) is not yet read by a running session, the sandbox spec and launch record ([`sandbox_launch`], L2-WP09) are not yet wired to a spawn, and L1's ACP host and MCP gateway call
 //! `engine::HicEngine::decide` (with the store as its `PolicySource`) once those exist (L2-WP07). The lane file names
 //! `src-tauri/src/hic/` as the home; it lives in L0's per-lane tree instead (`lanes/l2/hic/`,
@@ -27,6 +29,7 @@ pub(crate) mod level;
 pub(crate) mod quarantine;
 pub(crate) mod record;
 pub(crate) mod sandbox_launch;
+pub(crate) mod shell_auto;
 pub(crate) mod store;
 
 #[cfg(test)]
@@ -43,5 +46,7 @@ mod harness_map_tests;
 mod ipc_tests;
 #[cfg(test)]
 mod sandbox_launch_tests;
+#[cfg(test)]
+mod shell_auto_tests;
 #[cfg(test)]
 mod store_tests;

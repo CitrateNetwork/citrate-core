@@ -13,7 +13,7 @@
 # pin, which must be a commit on the source repo's default branch. The runner's own copy of the
 # manifest then points at it for this build; nothing is committed.
 #
-# Runs: workflow_dispatch (component, rev), and on a pull request that changes this file. A pull
+# Runs: workflow_dispatch, and on a pull request that changes this file. A pull
 # request run builds the rev REV_IN names, so the first run happens on its own PR, before the file is on the
 # default branch (2026-11-29: hermes at citrate-agent-runtime 7b8d06ff, the pin for core #1006).
 name: sidecar pins
@@ -29,6 +29,10 @@ on:
         description: "a proposed pin (40-hex commit on the source repo's default branch); empty = the manifest's rev"
         required: false
         default: ""
+      digest_asset_name:
+        description: "Append the full binary SHA-256 to the asset name for a non-node sidecar"
+        type: boolean
+        default: false
   pull_request:
     paths:
       - ".github/workflows/sidecar-pins.yml"
@@ -44,6 +48,7 @@ env:
   RUST_TOOLCHAIN: "1.96.0"
   # Inputs reach run steps only through env, never interpolated into a script.
   COMPONENT: ${{ github.event.inputs.component || 'hermes-sidecar' }}
+  DIGEST_ASSET_NAME: ${{ inputs.digest_asset_name && 'true' || 'false' }}
   # A pull request run builds this rev (hermes-sidecar at citrate-agent-runtime #117 + #119).
   REV_IN: ${{ github.event_name == 'pull_request' && '7b8d06ffa7c9617038b2a8998facec3c64204828' || github.event.inputs.rev }}
 
@@ -102,6 +107,10 @@ jobs:
           [[ "$COMPONENT" =~ ^[a-z0-9-]+$ ]] || { echo "::error::component id '$COMPONENT' is not a manifest id"; exit 1; }
           kind="$(node scripts/component-pins.mjs field "$COMPONENT" build.kind)"
           [ "$kind" = cargo ] || { echo "::error::$COMPONENT is not a cargo sidecar (build.kind $kind)"; exit 1; }
+          if [ "$DIGEST_ASSET_NAME" = true ] && [ "$COMPONENT" = citrate-node ]; then
+            echo "::error::citrate-node requires the rev-based asset name"
+            exit 1
+          fi
           repo="$(node scripts/component-pins.mjs field "$COMPONENT" source.repo)"
           [[ "$repo" =~ ^CitrateNetwork/[A-Za-z0-9._-]+$ ]] || { echo "::error::source repo '$repo' is not a CitrateNetwork repo"; exit 1; }
           {
@@ -111,6 +120,19 @@ jobs:
             echo "NAME=$(basename "$(node scripts/component-pins.mjs field "$COMPONENT" external_bin)")"
             echo "CITRATE_COMPONENT_BUILD_ROOT=$RUNNER_TEMP/cb"
           } >> "$GITHUB_ENV"
+
+      # A component may name its own toolchain (build.toolchain; scripts/build-component.sh builds
+      # with it): install it with this target, and record it in the provenance.
+      - name: The component's own toolchain (build.toolchain), when it names one
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          tc="$(node scripts/component-pins.mjs field "$COMPONENT" build.toolchain 2>/dev/null || true)"
+          if [ -n "$tc" ] && [ "$tc" != undefined ]; then
+            [[ "$tc" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::build.toolchain '$tc' is not x.y.z"; exit 1; }
+            rustup toolchain install "$tc" --profile minimal --target "$TARGET"
+          fi
 
       - name: Clone the source; the rev under build
         env:
@@ -153,18 +175,34 @@ jobs:
             rc=${PIPESTATUS[0]}
             set -e
             [ "$rc" = 0 ] || { echo "::error::$COMPONENT build $n failed for $TARGET (exit $rc); the log is in the artifact"; exit "$rc"; }
+            # The toolchain the build script used (its log), the version that rustc reports, and the
+            # declared one (build.toolchain, else the manifest's toolchain.rust) must all agree; the
+            # provenance records what rustc reported, never a workflow variable.
+            used="$(sed -n 's/^toolchain : //p' "$log" | head -1)"
+            BUILT_RUSTC="$(RUSTUP_TOOLCHAIN="$used" rustc -V | awk '{print $2}')"
+            echo "rustc     : $BUILT_RUSTC"
+            [ -n "$used" ] && [ "$BUILT_RUSTC" = "$used" ] || { echo "::error::$COMPONENT built with toolchain '$used' but that rustc reports '$BUILT_RUSTC'"; exit 1; }
+            declared="$(node scripts/component-pins.mjs field "$COMPONENT" build.toolchain 2>/dev/null || true)"
+            { [ -n "$declared" ] && [ "$declared" != undefined ]; } || declared="$(node scripts/component-pins.mjs field - toolchain.rust)"
+            [ "$used" = "$declared" ] || { echo "::error::$COMPONENT declares toolchain '$declared' but built with '$used'"; exit 1; }
             read -r id triple digest built <<<"$(tail -1 "$log")"
             [ "$id" = "$COMPONENT" ] && [ "$triple" = "$TARGET" ] && [ -f "$built" ] || { echo "::error::unexpected build output: $(tail -1 "$log")"; exit 1; }
             [ "$(shasum -a 256 "$built" | cut -d' ' -f1)" = "$digest" ] || { echo "::error::printed digest does not match the bytes"; exit 1; }
             digests+=("$digest")
-            [ "$n" = 1 ] && cp "$built" "out/$NAME-$TARGET-${REV:0:12}"
+            if [ "$n" = 1 ]; then
+              cp "$built" out/.first-build
+            fi
           done
           [ "${digests[0]}" = "${digests[1]}" ] || { echo "::error::not reproducible: ${digests[0]} then ${digests[1]}"; exit 1; }
           digest="${digests[0]}"
           asset="$NAME-$TARGET-${REV:0:12}"
+          if [ "$DIGEST_ASSET_NAME" = true ]; then
+            asset="$asset-sha256-$digest"
+          fi
+          mv out/.first-build "out/$asset"
           (cd out && shasum -a 256 "$asset" > "$asset.sha256")
           printf '%s  %s  %s@%s  toolchain=%s  sha256=%s  reproduced=2-clean-builds  runner=%s/%s  sdk=%s  run=%s/%s/actions/runs/%s\n' \
-            "$TARGET" "$COMPONENT" "$REPO" "$REV" "$RUST_TOOLCHAIN" "$digest" \
+            "$TARGET" "$COMPONENT" "$REPO" "$REV" "$BUILT_RUSTC" "$digest" \
             "${ImageOS:-unknown}" "${ImageVersion:-unknown}" "$(if command -v xcodebuild >/dev/null; then xcodebuild -version | head -1 | tr ' ' '-'; else ldd --version | head -1 | tr ' ' '-'; fi)" \
             "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" > "out/$asset.PROVENANCE.txt"
           (cd out && shasum -a 256 "$asset.PROVENANCE.txt" >> "$asset.sha256")

@@ -823,6 +823,8 @@ impl Drop for Closing {
 pub struct AgentStopped {
     /// Live sessions stopped.
     pub sessions: usize,
+    /// Their session keys (`<agent id>:<session id>`), for the kill switch to mark X.
+    pub keys: Vec<String>,
     /// Each worktree closed, and what happened to it.
     pub worktrees: Vec<WorktreeClose>,
 }
@@ -868,14 +870,16 @@ pub fn close_agent(id: &str) -> (AgentStopped, Closing) {
         agent: id.to_string(),
     };
     let prefix = format!("{id}:");
-    let gone: Vec<Arc<Session>> = {
+    let (gone_keys, gone): (Vec<String>, Vec<Arc<Session>>) = {
         let mut map = lock(&reg.live);
         let keys: Vec<String> = map
             .keys()
             .filter(|k| k.starts_with(&prefix))
             .cloned()
             .collect();
-        keys.iter().filter_map(|k| map.remove(k)).collect()
+        keys.into_iter()
+            .filter_map(|k| map.remove(&k).map(|s| (k, s)))
+            .unzip()
     };
     gateway_sessions::release_agent(id);
     for s in &gone {
@@ -899,6 +903,7 @@ pub fn close_agent(id: &str) -> (AgentStopped, Closing) {
         .collect();
     let stopped = AgentStopped {
         sessions: gone.len(),
+        keys: gone_keys,
         worktrees,
     };
     (stopped, closing)
@@ -912,16 +917,14 @@ pub fn close_agent_sessions(id: &str) -> usize {
 /// The kill switch's ACP half (`hic_stop_all`, L2): stop every live ACP session of every agent,
 /// and every start in flight, revoking each session's Core MCP gateway bearer and closing its
 /// worktree as sign-out does ([`close_agent`]). A stop, not a ban: the agents may start again
-/// afterwards. Answers each agent stopped with how many live sessions it had.
-// Called by L2's `HermesStopper::stop_all_sessions` (lanes/l2/hic/ipc.rs) once that one-line seam
-// lands; until then only the tests reach it.
-#[allow(dead_code)]
-pub fn stop_all_agent_sessions() -> Vec<(String, usize)> {
+/// afterwards. Answers each agent stopped (an agent with only a start in flight included) with the
+/// session keys it stopped. Called by L2's `AcpStopper` (lanes/l2/hic/ipc.rs).
+pub fn stop_all_agent_sessions() -> Vec<(String, Vec<String>)> {
     stop_agent_sessions_where(|_| true)
 }
 
 /// [`stop_all_agent_sessions`] for the agents `pick` selects (tests share one registry).
-pub(crate) fn stop_agent_sessions_where(pick: impl Fn(&str) -> bool) -> Vec<(String, usize)> {
+pub(crate) fn stop_agent_sessions_where(pick: impl Fn(&str) -> bool) -> Vec<(String, Vec<String>)> {
     let Some(reg) = REGISTRY.get().and_then(|r| r.as_ref().ok()) else {
         return vec![];
     };
@@ -941,8 +944,8 @@ pub(crate) fn stop_agent_sessions_where(pick: impl Fn(&str) -> bool) -> Vec<(Str
         .into_iter()
         .filter(|a| pick(a))
         .map(|a| {
-            let n = close_agent_sessions(&a);
-            (a, n)
+            let keys = close_agent(&a).0.keys;
+            (a, keys)
         })
         .collect()
 }
