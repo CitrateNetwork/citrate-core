@@ -151,6 +151,19 @@ fn sha256_file(path: &Path) -> Result<String, String> {
     Ok(hex::encode(h.finalize()))
 }
 
+/// RED stub (replaced in the next commit).
+pub const MAX_ADAPTER_BYTES: u64 = 0;
+
+/// RED stub (replaced in the next commit).
+pub fn stage_candidate_capped(
+    src: &Path,
+    sha256: &str,
+    run_dir: &Path,
+    _cap: u64,
+) -> Result<PathBuf, String> {
+    stage_candidate(src, sha256, run_dir)
+}
+
 /// Copy the member's adapter into `run_dir` and check the COPY's hash against `sha256`, so the
 /// eval server serves exactly the bytes the scorecards will be stamped with.
 pub fn stage_candidate(src: &Path, sha256: &str, run_dir: &Path) -> Result<PathBuf, String> {
@@ -235,12 +248,19 @@ impl EvalSessions {
         }
     }
 
-    fn attach(&self, id: u64, server: LlamaServerManager, paused_chat: bool, run_dir: PathBuf) {
+    pub(crate) fn attach(
+        &self,
+        id: u64,
+        server: LlamaServerManager,
+        paused_chat: bool,
+        run_dir: PathBuf,
+    ) -> bool {
         if let Some(o) = self.lock().1.as_mut().filter(|o| o.id == id) {
             o.server = Some(server);
             o.paused_chat = paused_chat;
             o.run_dir = Some(run_dir);
         }
+        true
     }
 
     /// Free the slot without stopping anything (a reservation that never started).
@@ -403,7 +423,7 @@ fn begin(
         }
         std::thread::sleep(Duration::from_millis(500));
     }
-    sessions(app)?.attach(id, server, paused, run_dir);
+    let _ = sessions(app)?.attach(id, server, paused, run_dir);
     Ok(EvalSession {
         session_id: id,
         placement: place,
