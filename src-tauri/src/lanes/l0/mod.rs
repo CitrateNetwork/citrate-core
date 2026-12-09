@@ -10,6 +10,9 @@ pub(crate) mod canonical_json;
 // cfg(test): the release profile is the build that matters).
 pub(crate) mod flag_values;
 pub(crate) mod hooks;
+// L0-WP10m: core takes the agent sandbox and egress crates (compile test only; no call site).
+pub(crate) mod runtime_deps;
+
 // L0-WP10x: the platform presence crates for L3-WP03 (compile tests only; no call site).
 pub(crate) mod presence_deps;
 // V60 SVC-1 (review M1): one owner of the node's data dir and block production.

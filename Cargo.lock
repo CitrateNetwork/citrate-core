@@ -987,6 +987,35 @@ dependencies = [
 ]
 
 [[package]]
+name = "citrate-agent-egress"
+version = "0.4.0"
+source = "git+https://github.com/CitrateNetwork/citrate-agent-runtime?rev=5f54f31b93f459145fce02a541693b054e2b01b3#5f54f31b93f459145fce02a541693b054e2b01b3"
+dependencies = [
+ "base64 0.22.1",
+ "citrate-agent-guard",
+ "getrandom 0.2.17",
+]
+
+[[package]]
+name = "citrate-agent-guard"
+version = "0.4.0"
+source = "git+https://github.com/CitrateNetwork/citrate-agent-runtime?rev=5f54f31b93f459145fce02a541693b054e2b01b3#5f54f31b93f459145fce02a541693b054e2b01b3"
+dependencies = [
+ "unicode-normalization",
+]
+
+[[package]]
+name = "citrate-agent-shell"
+version = "0.4.0"
+source = "git+https://github.com/CitrateNetwork/citrate-agent-runtime?rev=5f54f31b93f459145fce02a541693b054e2b01b3#5f54f31b93f459145fce02a541693b054e2b01b3"
+dependencies = [
+ "libc",
+ "serde",
+ "serde_json",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "citrate-commd"
 version = "0.1.0"
 source = "git+https://github.com/CitrateNetwork/citrate-chain.git?rev=68434069de707e8454a1313a1f2e20ba449300f5#68434069de707e8454a1313a1f2e20ba449300f5"
@@ -1030,6 +1059,8 @@ dependencies = [
  "blake3",
  "chrono",
  "citrate-acp-host",
+ "citrate-agent-egress",
+ "citrate-agent-shell",
  "citrate-commd",
  "citrate-components",
  "citrate-core-kit",

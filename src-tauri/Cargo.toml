@@ -167,6 +167,13 @@ citrate-commd = { git = "https://github.com/CitrateNetwork/citrate-chain.git", r
 # Rule 12 [[drift]] in citrate-federation manifest.toml; release/dep-intake.json rows L9-WP14
 # and L9-WP18. `sign` is enabled only on the dev-dependency for test key generation.
 citrate-pqc = { git = "https://github.com/CitrateNetwork/citrate-pqc", rev = "247d563e0d21c6a5e46c5c755eef93a410b57ed7", default-features = false, features = ["sig"] }
+# L0-WP10m (L0 Cargo seam for L2-WP10 part c and L1-WP05): citrate-agent-runtime's agent sandbox
+# (citrate-agent-shell) and its egress relay (citrate-agent-egress, with its citrate-agent-guard), at
+# ONE rev: runtime main with #134, #135 (Linux relay bridge) and #137 (Windows sandbox backend). No
+# call site in this seam. Rule 12 [[drift]] rows in citrate-federation manifest.toml land first;
+# release/dep-intake.json row L2-WP10c.
+citrate-agent-shell = { git = "https://github.com/CitrateNetwork/citrate-agent-runtime", rev = "5f54f31b93f459145fce02a541693b054e2b01b3" }
+citrate-agent-egress = { git = "https://github.com/CitrateNetwork/citrate-agent-runtime", rev = "5f54f31b93f459145fce02a541693b054e2b01b3" }
 # W1.1 — proposer identity. The node's block-signing (proposer) key is a deterministic
 # ed25519 key seeded from Sha3_256(domain ‖ coinbase32); the app must derive the SAME
 # public value to read validatorInfo(pubkey) and drive registration. We reimplement the

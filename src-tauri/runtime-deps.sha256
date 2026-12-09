@@ -207,6 +207,20 @@ e7fb260a7a83ad8a62b8630311432e071ae1679aeba0abf0a2fa62066464b802  cluster-daemon
 # uploaded as the .PROVENANCE.txt below. Owner-approved upload, verified by download. Smoke run owed (smoke=false).
 bcc39cda8082ce82c436a5c646b5089a5fe39db0c27ccf92f95c1962c2fe3d72  cluster-daemon-x86_64-pc-windows-msvc-6d91ee6ebb1b
 7feddbdc78172aab58c3ce06d84eb675e362591378ba533fb53bb208381f2cdd  cluster-daemon-x86_64-pc-windows-msvc-6d91ee6ebb1b.PROVENANCE.txt
+# 2026-11-30 (L0-WP10m, PRIV-A ask 5): hermes moves to citrate-agent-runtime 5f54f31b, the one rev core also takes
+# citrate-agent-shell and citrate-agent-egress at (dep-intake one-rev rule). Built and fingerprinted on GitHub-hosted
+# runners (owner decision 2026-11-29) by .github/workflows/sidecar-pins.yml run 46396675523 (workflow_dispatch on a
+# throwaway ref, rev 5f54f31b): macOS on macos-15 (Xcode 16.4), Linux x86_64 on ubuntu-22.04 (glibc 2.35), Linux
+# aarch64 on ubuntu-24.04-arm (glibc 2.39); rustc 1.96.0, --locked, stripped, two clean builds with the same bytes
+# each; each PROVENANCE record is pinned next to its bytes. Upload of these six files to runtime-deps under these
+# names: owner-approved step, verified by download. Windows stays pending. The 7b8d06ff assets stay, no longer staged.
+9e7271fbe90cf88e802056fbc82e6e7d3e0b5e830e815ac462a1663c1e5b63b8  hermes-aarch64-apple-darwin-5f54f31b93f4
+e87a25fe4a27526c3802ecbb0f0f2d25032e7b8c666389c1d21210da83dd1478  hermes-aarch64-apple-darwin-5f54f31b93f4.PROVENANCE.txt
+e45f0314bf2523962fadc54a15e498692eda76520b4203612d10fbabba57f492  hermes-x86_64-unknown-linux-gnu-5f54f31b93f4
+4dd2854672befa16bbf5b434decac7143a9d1d7aa040cfcd33848c98f1a060ee  hermes-x86_64-unknown-linux-gnu-5f54f31b93f4.PROVENANCE.txt
+9809933546d718f40ad5e34a45b5c3e3b6022a17dd1973417ae18e2a1f51cd92  hermes-aarch64-unknown-linux-gnu-5f54f31b93f4
+ccc28d9a89cc1c9983800bbb4d97329dd7ac248956895df2882208eeaced5888  hermes-aarch64-unknown-linux-gnu-5f54f31b93f4.PROVENANCE.txt
+
 # 2026-11-30 (L0-WP18c): cluster-daemon moves to citrate-cluster 2fb60c90 (main #31: L7-WP10 listen addresses and
 # private-only mode #28/#30, the PQ inner layer on direct links #31). Built and fingerprinted on GitHub-hosted
 # runners (owner decision 2026-11-29 for cargo sidecars) by .github/workflows/sidecar-pins.yml run 46392696337
