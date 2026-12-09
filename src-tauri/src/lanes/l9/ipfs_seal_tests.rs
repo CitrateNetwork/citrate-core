@@ -64,13 +64,52 @@ fn another_devices_object_or_a_changed_byte_is_refused() {
     assert!(open_object(&a, &sealed).is_err());
 }
 
+// ---- owner round 8 (2026-12-09): private files are sealed BY DEFAULT in the soak release ----
+
 #[test]
-fn the_flag_is_on_only_for_1() {
-    assert!(seal_private_from(Some("1")));
-    assert!(seal_private_from(Some(" 1 ")));
-    for v in [None, Some(""), Some("0"), Some("true"), Some("yes")] {
-        assert!(!seal_private_from(v), "{v:?}");
+fn the_default_is_sealed() {
+    // No setting at all: every file storage_add puts in kubo is sealed.
+    assert!(seal_private_from(None), "unset means sealed");
+}
+
+#[test]
+fn only_an_exact_0_turns_sealing_off() {
+    assert!(!seal_private_from(Some("0")));
+    assert!(!seal_private_from(Some(" 0 ")));
+    // Anything else, including a typo or an empty value, keeps the safe default (fail closed).
+    for v in [
+        Some(""),
+        Some("1"),
+        Some(" 1 "),
+        Some("false"),
+        Some("off"),
+        Some("no"),
+        Some("00"),
+    ] {
+        assert!(seal_private_from(v), "{v:?} keeps sealing on");
     }
+}
+
+#[test]
+fn the_default_path_round_trips_a_file_through_seal_and_open() {
+    // What storage_add does with no setting: decide from the (absent) env value, seal, and the
+    // object opens back to the same bytes on this device, with no plaintext in the stored bytes.
+    let kr = MemKeyring::default();
+    assert!(seal_private_from(None));
+    let file: Vec<u8> = (0u32..70_000).map(|i| (i * 31 % 251) as u8).collect();
+    let stored = seal_object(&kr, &file).unwrap();
+    assert!(is_sealed(&stored));
+    assert!(
+        !contains(&stored, &file[..64]),
+        "no plaintext prefix in the stored object"
+    );
+    let opened = open_object(&kr, &stored)
+        .unwrap()
+        .expect("a sealed object opens here");
+    assert_eq!(&opened[..], &file[..]);
+    // An empty file round-trips too.
+    let empty = seal_object(&kr, b"").unwrap();
+    assert_eq!(open_object(&kr, &empty).unwrap().expect("opens").len(), 0);
 }
 
 #[test]
