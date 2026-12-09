@@ -512,3 +512,10 @@ l0-wp10q src-tauri/src/lanes/l4/media_intake_tests.rs
 l0-wp10w src-tauri/src/lanes/l6/social_assertion.rs
 l0-wp10w src-tauri/src/lanes/l6/social_assertion_tests.rs
 l0-wp10w src-tauri/src/social.rs
+
+# core#1637 (ACP-MUX, seam for L1-WP09; owner 2026-12-09T17:43Z un-deferred the ACP host): the
+# ACP_CHAT flag row (off) and its generated webview table, and the store's provider choice asking
+# L1's chooseAcpProvider first.
+pr-1637 release/flags.json
+pr-1637 src/shell/flags.gen.ts
+pr-1637 src/shell/store.ts
