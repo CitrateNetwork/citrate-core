@@ -344,3 +344,99 @@ fn tls12_refused() {
         "the updater's client refuses TLS 1.2 too"
     );
 }
+
+// ---- tls_group (WP07 step 3): which group each client key exchange used ----
+// Tests share the process-wide counters and run in parallel, so each asserts that its own
+// handshake moved the right counter by at least one, never an exact total.
+
+#[test]
+fn tls_group_records_the_hybrid_group_for_a_pq_server() {
+    tls_provider::install();
+    let before = tls_provider::tls_group();
+    let (port, c, seen) = serve_once(vec![aws_lc_rs::kx_group::X25519MLKEM768], TLS13_ONLY);
+    ureq_get(port, &c).expect("handshake");
+    assert_eq!(seen.recv().expect("server report").group, Some(HYBRID));
+    let after = tls_provider::tls_group();
+    assert!(
+        after.post_quantum > before.post_quantum,
+        "a hybrid key exchange is counted as post-quantum: {before:?} -> {after:?}"
+    );
+    assert!(after.last.is_some());
+}
+
+#[test]
+fn tls_group_records_classical_when_the_server_takes_the_x25519_half() {
+    // The server supports only X25519, so it picks the X25519 share that rustls reuses from the
+    // hybrid share (complete_hybrid_component); that path must be counted as classical.
+    tls_provider::install();
+    let before = tls_provider::tls_group();
+    let (port, c, seen) = serve_once(vec![aws_lc_rs::kx_group::X25519], TLS13_ONLY);
+    ureq_get(port, &c).expect("handshake");
+    assert_eq!(
+        seen.recv().expect("server report").group,
+        Some(NamedGroup::X25519)
+    );
+    let after = tls_provider::tls_group();
+    assert!(
+        after.classical > before.classical,
+        "a classical key exchange is counted as classical: {before:?} -> {after:?}"
+    );
+}
+
+#[test]
+fn tls_group_records_the_group_after_a_hello_retry() {
+    // P-256 only: Core's first flight carries no P-256 share, so the server asks again
+    // (HelloRetryRequest) and the client starts a fresh P-256 exchange.
+    tls_provider::install();
+    let before = tls_provider::tls_group();
+    let (port, c, seen) = serve_once(vec![aws_lc_rs::kx_group::SECP256R1], TLS13_ONLY);
+    reqwest_get(port, &c).expect("handshake after a retry");
+    assert_eq!(
+        seen.recv().expect("server report").group,
+        Some(NamedGroup::secp256r1)
+    );
+    assert!(tls_provider::tls_group().classical > before.classical);
+}
+
+#[test]
+fn tls_group_line_names_the_kind() {
+    assert_eq!(
+        tls_provider::tls_group_line(HYBRID),
+        "tls_group=X25519MLKEM768 (post-quantum hybrid)"
+    );
+    assert_eq!(
+        tls_provider::tls_group_line(NamedGroup::X25519),
+        "tls_group=X25519 (classical)"
+    );
+    assert_eq!(
+        tls_provider::tls_group_line(NamedGroup::MLKEM1024),
+        "tls_group=MLKEM1024 (post-quantum)"
+    );
+}
+
+#[test]
+fn recorded_groups_keep_the_inner_names_fips_and_versions() {
+    let ours = tls_provider::provider_for(false);
+    let inner = [
+        aws_lc_rs::kx_group::X25519MLKEM768,
+        aws_lc_rs::kx_group::X25519,
+        aws_lc_rs::kx_group::SECP256R1,
+        aws_lc_rs::kx_group::SECP384R1,
+    ];
+    assert_eq!(ours.kx_groups.len(), inner.len());
+    for (g, i) in ours.kx_groups.iter().zip(inner) {
+        assert_eq!(g.name(), i.name());
+        assert_eq!(g.fips(), i.fips(), "{:?}", i.name());
+        for v in [ProtocolVersion::TLSv1_2, ProtocolVersion::TLSv1_3] {
+            assert_eq!(g.usable_for_version(v), i.usable_for_version(v));
+        }
+    }
+    assert_eq!(
+        ours.fips(),
+        CryptoProvider {
+            kx_groups: inner.to_vec(),
+            ..tls_provider::provider_for(false)
+        }
+        .fips()
+    );
+}

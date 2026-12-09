@@ -161,9 +161,9 @@ describe("component-pins check", () => {
 
   it("refuses an asset pinned twice (ambiguous)", () => {
     const r = fixture();
-    const line = read(r, "src-tauri/runtime-deps.sha256").split("\n").find((l) => l.endsWith("  mem-mcp-aarch64-apple-darwin-5aeda3172369"));
+    const line = read(r, "src-tauri/runtime-deps.sha256").split("\n").find((l) => l.endsWith("  mem-mcp-aarch64-apple-darwin-b1e3cf10f353-sha256-9a18b4a1da7019077b82ef9a5689d48a05566b57e443eb96fed9424f2c031688"));
     write(r, "src-tauri/runtime-deps.sha256", read(r, "src-tauri/runtime-deps.sha256") + line + "\n");
-    expect(errorsOf(r)).toMatch(/mem-mcp-aarch64-apple-darwin-5aeda3172369 is pinned 2 times/);
+    expect(errorsOf(r)).toMatch(/mem-mcp-aarch64-apple-darwin-b1e3cf10f353-sha256-9a18b4a1da7019077b82ef9a5689d48a05566b57e443eb96fed9424f2c031688 is pinned 2 times/);
   });
 
   it("refuses an artifact with no evidence", () => {
@@ -253,8 +253,8 @@ describe("component-pins check", () => {
     delete comp(m, "node-agent").artifacts["aarch64-unknown-linux-gnu"];
     comp(m, "node-agent").pending = { "aarch64-unknown-linux-gnu": "release.yml dry run on ubuntu-24.04-arm: build-component.sh --print-digest, then upload and pin" };
     setManifest(r, m);
-    edit(r, ".github/workflows/release.yml", "              node-agent-aarch64-unknown-linux-gnu-1d8cb8e4e24a\n", "");
-    edit(r, "src-tauri/runtime-deps.sha256", "  node-agent-aarch64-unknown-linux-gnu-1d8cb8e4e24a\n", "  node-agent-aarch64-unknown-linux-gnu-unused\n");
+    edit(r, ".github/workflows/release.yml", "              node-agent-aarch64-unknown-linux-gnu-5f08a58ab351\n", "");
+    edit(r, "src-tauri/runtime-deps.sha256", "  node-agent-aarch64-unknown-linux-gnu-5f08a58ab351\n", "  node-agent-aarch64-unknown-linux-gnu-unused\n");
     expect(check(r)).toEqual([]);
   });
 
@@ -530,7 +530,25 @@ describe("component requires (mem-mcp store key file)", () => {
     const m = manifest(r);
     comp(m, "node-agent").source.rev = "2".repeat(40);
     setManifest(r, m);
-    expect(errorsOf(r)).toMatch(/'node-agent' aarch64-apple-darwin: runtime-deps asset node-agent-aarch64-apple-darwin-1d8cb8e4e24a is not the build of the pinned rev \(expected node-agent-aarch64-apple-darwin-222222222222\)/);
+    expect(errorsOf(r)).toMatch(/'node-agent' aarch64-apple-darwin: runtime-deps asset node-agent-aarch64-apple-darwin-5f08a58ab351 is not the build of the pinned rev \(expected node-agent-aarch64-apple-darwin-222222222222\)/);
+  });
+
+  it.each([true, false])("checks a digest-named sidecar against its exact pin (match = %s)", (matches) => {
+    const r = fixture();
+    const m = manifest(r);
+    const t = "aarch64-apple-darwin";
+    const artifact = comp(m, "node-agent").artifacts[t];
+    const old = artifact.runtime_deps_asset;
+    const digest = pinnedDigest(m, parsePins(read(r, "src-tauri/runtime-deps.sha256")), "node-agent", t);
+    const suffix = matches ? digest : (digest[0] === "a" ? "b" : "a") + digest.slice(1);
+    const named = `${old}-sha256-${suffix}`;
+    artifact.runtime_deps_asset = named;
+    setManifest(r, m);
+    edit(r, "src-tauri/runtime-deps.sha256", old, named);
+    edit(r, ".github/workflows/release.yml", old, named);
+    const errors = errorsOf(r);
+    if (matches) expect(errors).toBe("");
+    else expect(errors).toMatch(/does not match its pinned SHA-256/);
   });
 
   it.each([true, false])("checks a digest-named sidecar against its exact pin (match = %s)", (matches) => {
@@ -609,6 +627,33 @@ describe("pending pins (a target waiting on its builder)", () => {
     const r = fixture();
     pend(r, "hermes-sidecar", "aarch64-apple-darwin");
     expect(errorsOf(r)).toMatch(/'hermes-sidecar' aarch64-apple-darwin: may not be pending/);
+  });
+});
+
+describe("L0-WP18: mem-mcp on one rev on every OS, with the tenant keyring wrapped at rest", () => {
+  // citrate-memories main b1e3cf10: 7e16645a (#34 candle 0.11.1 + bge golden, #36 per-install Windows
+  // pipe, #39 RUSTSEC-2026-0620) + serde_json 1.0.157 (RUSTSEC-2026-0649/0650) + #41 (L9-WP15 part 1:
+  // the tenant keyring in the KEYS column family is wrapped under a KEK outside the store).
+  const MEM_REV = "b1e3cf10f353ae043f042e513a5e8c147e630985";
+  it("no_target_revs_for_mem_mcp: every target builds from source.rev", () => {
+    const c = comp(manifest(repo), "mem-mcp");
+    expect(c.source.target_revs ?? {}).toEqual({});
+    expect(c.source.rev).toBe(MEM_REV);
+  });
+  it("mem-mcp requires the keyring KEK intake (CITRATE_MEM_KEK_FILE, memories#41)", () => {
+    const req = comp(manifest(repo), "mem-mcp").requires || [];
+    expect(req).toEqual(expect.arrayContaining([
+      expect.objectContaining({ rev: KEY_FILE_REV, marker: KEY_FILE_MARKER }),
+      expect.objectContaining({ rev: MEM_REV, marker: "CITRATE_MEM_KEK_FILE" }),
+    ]));
+  });
+  it("every mem-mcp release target is pinned to bytes of that rev", () => {
+    const c = comp(manifest(repo), "mem-mcp");
+    for (const t of ["aarch64-apple-darwin", "x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"]) {
+      expect(c.artifacts[t].runtime_deps_asset).toMatch(new RegExp(`^mem-mcp-${t}-b1e3cf10f353-sha256-[0-9a-f]{64}$`));
+    }
+    expect(c.artifacts["x86_64-pc-windows-msvc"].runtime_deps_asset).toBe("mem-mcp-x86_64-pc-windows-msvc-b1e3cf10f353");
+    expect(c.pending ?? {}).toEqual({});
   });
 });
 
@@ -962,5 +1007,50 @@ describe("node-consensus-paths reads the evidence only when asked", () => {
     const mod = await import("./component-pins.mjs");
     expect(mod.NODE_CONSENSUS_PATHS).toBeUndefined();
     expect(fs.readFileSync(path.join(repo, "scripts/component-pins.mjs"), "utf8")).toMatch(/process\.stdout\.write\(nodeConsensusPaths\(\)\.join/);
+  });
+});
+
+// A component may build with its own toolchain (build.toolchain; scripts/build-component.sh reads it).
+// The runners that build pins must install that toolchain, with the target, before they build:
+// hermes-sidecar at agent-runtime 4e0f6f91 needs rustc >= 1.97 (wasmtime 50, the RUSTSEC fix).
+describe("a component's own toolchain is installed where pins are built", () => {
+  const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+  for (const wf of [".github/workflows/sidecar-pins.yml", ".github/workflows/release-windows.yml"]) {
+    it(`${wf} installs build.toolchain before the build`, () => {
+      const text = fs.readFileSync(path.join(repo, wf), "utf8");
+      const install = text.indexOf("build.toolchain");
+      expect(install, "reads the component's build.toolchain").toBeGreaterThan(-1);
+      expect(text.slice(install, install + 1200)).toMatch(/rustup toolchain install "\$tc" --profile minimal --target "\$\{?(TARGET|TRIPLE)\}?"/);
+      const step = text.indexOf("- name: The component's own toolchain");
+      const build = text.indexOf("- name: Build", step);
+      expect(step, "an install step").toBeGreaterThan(-1);
+      expect(build, "the install step comes before the build step").toBeGreaterThan(step);
+      // REVIEWER-2 on #1602 (run 47829692632 recorded a workflow default, not what built the bytes):
+      // the build step reads the toolchain the build script used from its log, asks that rustc for
+      // its version, fails on any mismatch with the declared one, and the provenance takes the
+      // version rustc reported, never a workflow variable.
+      const after = text.slice(build);
+      expect(after).toMatch(/sed -n 's\/\^toolchain : \/\/p' "\$log"/);
+      expect(after).toMatch(/RUSTUP_TOOLCHAIN="\$used" rustc -V/);
+      expect(after).toMatch(/::error::.*built with toolchain/);
+      expect(after).toMatch(/::error::.*declares toolchain/);
+      const prov = after.slice(after.indexOf("toolchain=%s"));
+      expect(prov.slice(0, 400)).toMatch(/"\$BUILT_RUSTC"/);
+      expect(prov.slice(0, 400)).not.toMatch(/"\$RUST_TOOLCHAIN"/);
+      expect(text.slice(step, build)).not.toMatch(/RUST_TOOLCHAIN=\$tc/);
+      // The build's last log line is its result line (read with tail -1): nothing is appended to
+      // the log before that read (run 47841590629 failed on exactly that).
+      const read = after.indexOf('tail -1 "$log"');
+      const append = after.indexOf('tee -a "$log"');
+      expect(read).toBeGreaterThan(-1);
+      expect(append === -1 || append > read).toBe(true);
+    });
+  }
+
+  it("hermes-sidecar names a toolchain new enough for wasmtime 50", () => {
+    const m = JSON.parse(fs.readFileSync(path.join(repo, "release/components.json"), "utf8"));
+    const h = m.components.find((c) => c.id === "hermes-sidecar");
+    const [maj, min] = String(h.build.toolchain).split(".").map(Number);
+    expect(maj === 1 && min >= 97).toBe(true);
   });
 });

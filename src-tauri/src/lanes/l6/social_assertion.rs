@@ -19,11 +19,18 @@
 //!
 //! A callback that carries a bare `handle` or `sub` is refused whatever else it holds.
 //!
+//! CONSUMER-VERIFIERS (owner R3.5/R6.1/R7.7): the assertion is dual-signed. The loopback also
+//! carries exactly one `assertion_pq`, the detached ML-DSA-65 entry over the assertion's payload
+//! (citrate-identity #80), and it must verify under the identity key PINNED in this build
+//! (`citrate_core_kit::identity_pq_pin`); the RSA key must have at least 3072 bits. A missing or
+//! failing ML-DSA half, or an empty pin, refuses the link. There is no RS256-only path.
+//!
 //! `social.rs` (`do_link`, LinkedIn branch) opens [`relay_start_url`], captures the callback query
 //! on the loopback (`connections::capture_loopback_query`), reads [`JWKS_URL`] and records the
 //! handle [`handle_from_callback`] returns, unverified, like an X or Discord link.
 
 use base64::Engine as _;
+use citrate_pqc::jws::{verify_dual_compact, JwsError, PqPinSet};
 use jsonwebtoken::{Algorithm, DecodingKey, Validation};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -106,11 +113,52 @@ fn key_for(jwks_json: &str, kid: &str) -> Result<DecodingKey, String> {
     let (Some(n), Some(e)) = (k.n.as_deref(), k.e.as_deref()) else {
         return Err("the published key is incomplete".into());
     };
+    if citrate_core_kit::oidc::rsa_modulus_bits(n) < citrate_core_kit::oidc::RSA_MIN_BITS {
+        return Err("the published key is shorter than RSA-3072".into());
+    }
     DecodingKey::from_rsa_components(n, e).map_err(|_| "the published key is malformed".into())
 }
 
-/// Verifies `jws` for the link this desktop started with `expected_state`, at `now_s`.
+/// The identity ML-DSA-65 pin this build carries (empty: every link is refused).
+pub fn build_pins() -> Result<PqPinSet, String> {
+    PqPinSet::parse(citrate_core_kit::identity_pq_pin::IDENTITY_PQ_PIN).map_err(pin_error)
+}
+
+fn pin_error(e: JwsError) -> String {
+    match e {
+        JwsError::NotPinned => {
+            "this build pins no Citrate identity ML-DSA-65 key, so links are refused".into()
+        }
+        _ => "this build's Citrate identity ML-DSA-65 pin is malformed".into(),
+    }
+}
+
+/// Verifies `jws` and its ML-DSA-65 half `jws_pq` (both required; `pins` is the build's identity
+/// pin) for the link this desktop started with `expected_state`, at `now_s`.
 pub fn verify(
+    jws: &str,
+    jws_pq: &str,
+    jwks_json: &str,
+    pins: &PqPinSet,
+    expected_state: &str,
+    now_s: u64,
+) -> Result<VerifiedAssertion, String> {
+    let mut rs256_err = None;
+    verify_dual_compact(jws, jws_pq, pins, |c| {
+        verify_rs256(c, jwks_json, expected_state, now_s).map_err(|e| rs256_err = Some(e))
+    })
+    .map(|v| v.claims)
+    .map_err(|e| match (rs256_err, e) {
+        (Some(why), _) => why,
+        (None, JwsError::UnpinnedKey) => {
+            "the assertion's ML-DSA-65 key is not the identity key this build pins".into()
+        }
+        (None, _) => "the assertion's ML-DSA-65 signature does not verify".into(),
+    })
+}
+
+/// The RS256 half (the pre-CONSUMER-VERIFIERS checks, unchanged); only reached through [`verify`].
+fn verify_rs256(
     jws: &str,
     jwks_json: &str,
     expected_state: &str,
@@ -171,17 +219,24 @@ pub fn verify(
     })
 }
 
-/// The assertion in a loopback callback's query pairs: exactly one `assertion`, and no bare
-/// `handle` or `sub` (a URL never carries the handle the desktop records).
-pub fn assertion_from_query(pairs: &[(String, String)]) -> Result<String, String> {
+/// The assertion and its ML-DSA-65 half in a loopback callback's query pairs: exactly one
+/// `assertion`, exactly one `assertion_pq`, and no bare `handle` or `sub` (a URL never carries
+/// the handle the desktop records).
+pub fn assertion_from_query(pairs: &[(String, String)]) -> Result<(String, String), String> {
     if pairs.iter().any(|(k, _)| k == "handle" || k == "sub") {
         return Err("the callback carries an unsigned handle; it is refused".into());
     }
-    let mut a = pairs.iter().filter(|(k, _)| k == "assertion");
-    match (a.next(), a.next()) {
-        (Some((_, v)), None) if !v.is_empty() => Ok(v.clone()),
-        _ => Err("the callback carries no single assertion".into()),
-    }
+    let one = |name: &str| {
+        let mut a = pairs.iter().filter(|(k, _)| k == name);
+        match (a.next(), a.next()) {
+            (Some((_, v)), None) if !v.is_empty() => Some(v.clone()),
+            _ => None,
+        }
+    };
+    let assertion = one("assertion").ok_or("the callback carries no single assertion")?;
+    let pq = one("assertion_pq")
+        .ok_or("the callback carries no single ML-DSA-65 signature (assertion_pq); refused")?;
+    Ok((assertion, pq))
 }
 
 /// The URL the browser opens to start a link: the relay's start route with this desktop's `state`
@@ -201,6 +256,7 @@ pub fn relay_start_url(state: &str) -> String {
 pub fn handle_from_callback(
     pairs: &[(String, String)],
     jwks_json: &str,
+    pins: &PqPinSet,
     expected_state: &str,
     now_s: u64,
 ) -> Result<String, String> {
@@ -217,8 +273,8 @@ pub fn handle_from_callback(
         }
         .into());
     }
-    let jws = assertion_from_query(pairs)?;
-    verify(&jws, jwks_json, expected_state, now_s).map(|v| v.handle)
+    let (jws, jws_pq) = assertion_from_query(pairs)?;
+    verify(&jws, &jws_pq, jwks_json, pins, expected_state, now_s).map(|v| v.handle)
 }
 
 #[cfg(test)]

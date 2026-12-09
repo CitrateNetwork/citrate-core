@@ -32,7 +32,7 @@
 #   bundle   network release gates (K6, network cut), stage every input, notices, NSIS bundle.
 #   smoke    on a fresh runner per image (Server 2022 = the Windows 10 21H2 code base, Server 2025 =
 #            Windows 11 24H2): silent per-user install, launch, sidecars up, the node reaches the
-#            r1007 boot peers and reports the r1007 genesis over local RPC, quit, uninstall.
+#            release network's boot peers and reports its genesis over local RPC, quit, uninstall.
 #
 # Bring-up triggers: a manual run, and a push to the bring-up branch that changes this file.
 # (workflow_dispatch only lists a workflow that is on the default branch.)
@@ -57,6 +57,10 @@ on:
         options: [pinned, build]
         required: false
         default: pinned
+      network:
+        description: "Network profile this build syncs and the smoke test joins (empty: the release's, release/network-cut.json); any other is refused"
+        required: false
+        default: ""
   push:
     branches: ["feat/059-windows"]
     paths:
@@ -64,6 +68,8 @@ on:
       - "scripts/ci/windows-smoke.ps1"
       - "scripts/ci/test-windows-installer-provenance.ps1"
       - "scripts/ci/consensus-fingerprint.py"
+      - "scripts/ci/pq-release-keys.mjs"
+      - "scripts/ci/capsule-pq-key.mjs"
       - "scripts/build-component.sh"
       - "scripts/build-sidecar.sh"
       - "scripts/component-pins.mjs"
@@ -211,6 +217,18 @@ jobs:
           git -C "../${{ matrix.repo }}" cat-file -e "${rev}^{commit}"
           echo "pinned rev $rev present"
 
+      # A component may name its own toolchain (build.toolchain; scripts/build-component.sh builds
+      # with it): install it for this target before the build.
+      - name: The component's own toolchain (build.toolchain), when it names one
+        shell: bash
+        run: |
+          set -euo pipefail
+          tc="$(node scripts/component-pins.mjs field "${{ matrix.id }}" build.toolchain 2>/dev/null || true)"
+          if [ -n "$tc" ] && [ "$tc" != undefined ]; then
+            [[ "$tc" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::build.toolchain '$tc' is not x.y.z"; exit 1; }
+            rustup toolchain install "$tc" --profile minimal --target "$TRIPLE"
+          fi
+
       - name: Build at the pin (release build script, --print-digest)
         id: build
         shell: bash
@@ -232,6 +250,16 @@ jobs:
           [ "$rc" = 0 ] || { echo "::error::$c failed to build for $TRIPLE (exit $rc); the log is in the artifact"; mkdir -p out; cp "$log" out/; exit "$rc"; }
           read -r id triple digest built <<<"$(tail -1 "$log")"
           [ "$id" = "$c" ] && [ "$triple" = "$TRIPLE" ] && [ -f "$built" ] || { echo "::error::$c: unexpected build output: $(tail -1 "$log")"; exit 1; }
+          # The toolchain the build script used (its log), the version that rustc reports, and the
+          # declared one (build.toolchain, else the manifest's toolchain.rust) must all agree; the
+          # provenance records what rustc reported, never a workflow variable.
+          used="$(sed -n 's/^toolchain : //p' "$log" | head -1)"
+          BUILT_RUSTC="$(RUSTUP_TOOLCHAIN="$used" rustc -V | awk '{print $2}')"
+          echo "rustc     : $BUILT_RUSTC" | tee -a "$log"
+          [ -n "$used" ] && [ "$BUILT_RUSTC" = "$used" ] || { echo "::error::$c built with toolchain '$used' but that rustc reports '$BUILT_RUSTC'"; exit 1; }
+          declared="$(node scripts/component-pins.mjs field "$c" build.toolchain 2>/dev/null || true)"
+          { [ -n "$declared" ] && [ "$declared" != undefined ]; } || declared="$(node scripts/component-pins.mjs field - toolchain.rust)"
+          [ "$used" = "$declared" ] || { echo "::error::$c declares toolchain '$declared' but built with '$used'"; exit 1; }
           rev="$(node scripts/component-pins.mjs rev "$c" "$TRIPLE")"
           name="$(basename "$(node scripts/component-pins.mjs field "$c" external_bin)")"
           mkdir -p out
@@ -239,7 +267,7 @@ jobs:
           cp "$built" "out/$name-$TRIPLE-${rev:0:12}"
           cp "$log" out/
           printf '%s  %s  %s@%s  toolchain=%s  sha256=%s  runner=%s/%s  run=%s/%s/actions/runs/%s\n' \
-            "$TRIPLE" "$c" "$(node scripts/component-pins.mjs field "$c" source.repo)" "$rev" "$RUST_TOOLCHAIN" "$digest" \
+            "$TRIPLE" "$c" "$(node scripts/component-pins.mjs field "$c" source.repo)" "$rev" "$BUILT_RUSTC" "$digest" \
             "$ImageOS" "$ImageVersion" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" > "out/$name.provenance"
           # The record under the name a runtime-deps pin gives it (the bundle job reads *.provenance).
           cp "out/$name.provenance" "out/$name-$TRIPLE-${rev:0:12}.PROVENANCE.txt"
@@ -375,19 +403,32 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
 
-  # The r1007 network cut is complete and applied on this commit, and rpc.citrate.ai serves that
-  # genesis (scripts/network-cut.py check --release). Platform-independent; it runs on Linux because
-  # its helper calls `bash`, which a Windows process resolves to WSL's bash.exe.
+  # The release's network cut is complete and applied on this commit, and rpc.citrate.ai serves that
+  # genesis (scripts/network-cut.py check --release). The profile is the release's
+  # (release/network-cut.json, the active one); a `network` input naming any other is refused here,
+  # before anything builds (L0-WP24d). Platform-independent; it runs on Linux because its helper
+  # calls `bash`, which a Windows process resolves to WSL's bash.exe.
   network:
-    name: network cut (r1007)
+    name: network cut (release profile)
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
       contents: read
+    outputs:
+      profile: ${{ steps.profile.outputs.profile }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
+      - name: the release's network profile
+        id: profile
+        env:
+          WANT: ${{ github.event.inputs.network || '' }}
+        run: |
+          set -euo pipefail
+          p="$(node scripts/ci/release-network-profile.mjs --want "$WANT")"
+          echo "profile=$p" >> "$GITHUB_OUTPUT"
+          echo "network profile: $p" >> "$GITHUB_STEP_SUMMARY"
       - name: network-cut check --release
         run: python3 scripts/network-cut.py check --release
 
@@ -397,6 +438,8 @@ jobs:
     if: ${{ !cancelled() && needs.plan.outputs.reuse_bundle == '' }}
     runs-on: windows-2022
     timeout-minutes: 120
+    env:
+      NETWORK_PROFILE: ${{ needs.network.outputs.profile }}
     permissions:
       contents: read
       actions: read
@@ -423,6 +466,22 @@ jobs:
           [[ "$LABEL" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "::error::label '$LABEL' must be letters, digits, . _ -"; exit 1; }
           echo "app version $V, commit $GITHUB_SHA, label $LABEL"
           echo "APP_VERSION=$V" >> "$GITHUB_ENV"
+
+      # PQB-14 (owner decision 2026-12-07, genesis gate), as release.yml: a 0.6.0+ installer is
+      # the candidate release-local signs and lists in the updater feed, and 0.6.0 enforces
+      # Ed25519 + ML-DSA-65 on the feed, the catalogs and the capsules, so no candidate is built
+      # while the post-quantum release keys (src-tauri/src/lanes/l9/pq_release_keys.json) or the
+      # pinned agent-runtime's capsule ML-DSA-65 key are unpinned. QA pre-releases (0.6.0-qa.N)
+      # pass (gateApplies). Skipped only for a build-stage probe (L0-WP21m: bundles fresh source
+      # builds, never pinned or distributed).
+      - name: Post-quantum release keys are pinned (0.6.0 and later)
+        if: env.STAGE != 'build'
+        shell: bash
+        run: node scripts/ci/pq-release-keys.mjs "$(node -p 'require("./src-tauri/tauri.conf.json").version')"
+      - name: The pinned agent-runtime carries the capsule PQ key (0.6.0 and later)
+        if: env.STAGE != 'build'
+        shell: bash
+        run: node scripts/ci/capsule-pq-key.mjs "$(node -p 'require("./src-tauri/tauri.conf.json").version')"
 
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
         with:
@@ -464,7 +523,7 @@ jobs:
         shell: bash
         run: |
           python3() { python "$@"; }; export -f python3
-          scripts/check-network-profile.sh --release --require-active r1007
+          scripts/check-network-profile.sh --release --require-active "$NETWORK_PROFILE"
 
       - name: Download the sidecars and llama-server
         if: ${{ env.REUSE_SIDECARS_RUN == '' }}
@@ -653,7 +712,7 @@ jobs:
             "runner image: $env:ImageOS $env:ImageVersion",
             $(if ($env:REUSE_SIDECARS_RUN) { "sidecars and llama-server: REUSED from run $env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/actions/runs/$env:REUSE_SIDECARS_RUN (bring-up; not for pinning)" } else { "sidecars and llama-server: built in this run" }),
             "installer: NSIS, per-user (currentUser), WebView2 downloadBootstrapper",
-            "network: r1007, chain 40204, genesis from release/network-cut.json",
+            "network: $env:NETWORK_PROFILE, chain 40204, genesis from release/network-cut.json",
             "sidecars (built on GitHub-hosted Windows runners from the pins in release/components.json):"
           )
           foreach ($p in Get-ChildItem "$env:RUNNER_TEMP\in\sidecar-*\*.provenance") { $prov += "  " + (Get-Content $p -Raw).Trim() }
@@ -692,11 +751,13 @@ jobs:
 
   smoke:
     name: smoke test (${{ matrix.image }})
-    needs: [plan, bundle]
+    needs: [plan, bundle, network]
     # Explicit result checks: an upstream job skipped by a bring-up reuse would otherwise skip this.
-    if: ${{ !cancelled() && (needs.bundle.result == 'success' || (needs.bundle.result == 'skipped' && needs.plan.outputs.reuse_bundle != '')) && (github.event_name == 'push' || inputs.smoke) }}
+    if: ${{ !cancelled() && needs.network.result == 'success' && (needs.bundle.result == 'success' || (needs.bundle.result == 'skipped' && needs.plan.outputs.reuse_bundle != '')) && (github.event_name == 'push' || inputs.smoke) }}
     runs-on: ${{ matrix.image }}
     timeout-minutes: 75
+    env:
+      NETWORK_PROFILE: ${{ needs.network.outputs.profile }}
     permissions:
       contents: read
       actions: read
@@ -788,7 +849,7 @@ jobs:
           if (-not (Test-Path -LiteralPath $setup -PathType Leaf)) { throw "canonical Windows installer is missing: $setup" }
           $base = ((Get-Content release\components.json -Raw | ConvertFrom-Json).components | Where-Object { $_.id -eq 'citrate-node' }).source.rev
           & .\scripts\ci\windows-smoke.ps1 -Installer $setup -Evidence "$env:GITHUB_WORKSPACE\smoke-evidence" -NetworkCut release\network-cut.json `
-            -BaseRev $base -FingerprintScript scripts\ci\consensus-fingerprint.py
+            -NetworkProfile $env:NETWORK_PROFILE -BaseRev $base -FingerprintScript scripts\ci\consensus-fingerprint.py
           exit $LASTEXITCODE
 
       - name: Upload the evidence

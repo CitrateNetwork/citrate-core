@@ -8,6 +8,9 @@ description = "GROW-S2 §13 public rendezvous test vectors (see the file's prove
 paths = ['''^kit/src/fixtures/rendezvous-v1\.json$''']
 
 [[allowlists]]
+description = "CONSUMER-VERIFIERS: the kit OIDC tests' mock-authority RS256 signer, an RSA-3072 TEST key generated for the fixture (never shipped, never used by any service; the identity authority's real keys live only on its host). Path-only, one file."
+paths = ['''^kit/src/fixtures/oidc-test-signer-rsa3072\.pem$''']
+[[allowlists]]
 description = "0.5.1 upgrade fixtures: test-only vault keys, invite tokens and their hashes, minted for the fixture by the v0.5.1 code (fixtures/upgrade-v0.5.1/GENERATOR.md); none is used on the network"
 paths = ['''^fixtures/upgrade-v0\.5\.1/''']
 
