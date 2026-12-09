@@ -34,6 +34,8 @@ export interface GroupActivity {
 const listeners = new Set<(a: GroupActivity) => void>();
 const emitted = new Set<string>();
 let identity: { me: string; names: string[]; handles: string[] } = { me: "", names: [], handles: [] };
+let sessionEpoch = 0;
+let identityEpoch = 0;
 
 /** Subscribe to group activity; returns the unsubscribe. */
 export function onGroupActivity(fn: (a: GroupActivity) => void): () => void {
@@ -46,6 +48,21 @@ export function onGroupActivity(fn: (a: GroupActivity) => void): () => void {
 /** Who "me" is, for mentions: my comms address, my names and my verified handles. */
 export function setGroupActivityIdentity(id: { me: string; names?: string[]; handles?: string[] }): void {
   identity = { me: id.me.toLowerCase(), names: id.names ?? [], handles: id.handles ?? [] };
+  identityEpoch = sessionEpoch;
+}
+
+/** Invalidate an account's activity identity and all in-flight drains on auth change. A new
+ * surface identity must bind after this transition before activity can emit again. */
+export function invalidateGroupActivitySession(): void {
+  sessionEpoch += 1;
+  identityEpoch = -1;
+  identity = { me: "", names: [], handles: [] };
+  emitted.clear();
+}
+
+/** Generation captured before an async group drain; stale results must be discarded. */
+export function groupActivitySessionEpoch(): number {
+  return sessionEpoch;
 }
 
 /** Forget what was emitted (sign-out, tests). */
@@ -93,7 +110,7 @@ export function activityOf(groupId: string, fresh: GroupMessage[], history: Grou
 
 /** Emit the events for `fresh` messages, once per message per session. */
 export function emitGroupActivity(groupId: string, fresh: GroupMessage[], history: GroupMessage[], fallbackMe: string): void {
-  if (listeners.size === 0) return;
+  if (listeners.size === 0 || identityEpoch !== sessionEpoch) return;
   for (const a of activityOf(groupId, fresh, history, identity.me || fallbackMe)) {
     const key = `${a.groupId}|${a.ref}`;
     if (emitted.has(key)) continue;

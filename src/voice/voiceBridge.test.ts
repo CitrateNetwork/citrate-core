@@ -1,4 +1,4 @@
-// L5-WP11b: the voice members of `bridge.media`. The tauri impl invokes the three registered L5
+// L5-WP11b/WP12: the voice members of `bridge.media`. The tauri impl invokes the three registered L5
 // commands with the argument names Rust reads; the web preview refuses honestly (Rule 1).
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
@@ -27,13 +27,17 @@ describe("bridge.media voice members", () => {
     await tauriMedia.voiceStatus();
     await tauriMedia.voiceSettingsSet(settings);
     await tauriMedia.voiceModelDownload();
-    expect(calls.map((c) => c.cmd)).toEqual(["voice_status", "voice_settings_set", "voice_model_download"]);
+    await tauriMedia.ttsStatus();
+    await tauriMedia.speak("hello", "Daniel");
+    await tauriMedia.stopSpeaking();
+    expect(calls.map((c) => c.cmd)).toEqual(["voice_status", "voice_settings_set", "voice_model_download", "voice_tts_status", "voice_speak", "voice_stop"]);
     expect(calls[1].args).toEqual({ settings });
+    expect(calls[4].args).toEqual({ text: "hello", personaVoice: "Daniel" });
   });
 
   it("refuse in the web preview instead of inventing a state", async () => {
     const sim = simMedia({} as SimHost);
-    for (const run of [() => sim.voiceStatus(), () => sim.voiceSettingsSet(settings), () => sim.voiceModelDownload()]) {
+    for (const run of [() => sim.voiceStatus(), () => sim.voiceSettingsSet(settings), () => sim.voiceModelDownload(), () => sim.ttsStatus(), () => sim.speak("x", null), () => sim.stopSpeaking()]) {
       await expect(run()).rejects.toBeInstanceOf(Unavailable);
     }
   });

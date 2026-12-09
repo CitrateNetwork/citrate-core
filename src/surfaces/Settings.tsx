@@ -65,6 +65,8 @@ import { ControlsPanel } from "./hermes/ControlsPanel";
 import { ModelsSettings } from "./providers/ModelsSettings";
 import { neverHeldMembership } from "../shell/actions/l3/membership";
 import { HighControlToggle } from "../shell/highControlToggle";
+import { NotificationsSection } from "../notify/PermissionCard";
+import { KeepRunningSetting } from "../notify/KeepRunningSetting";
 
 // Q-A.1 — an honestly DISABLED + annotated control. It is visibly
 // non-interactive (the native `disabled` attribute + muted styling) and carries
@@ -252,10 +254,11 @@ export function Settings({ store, s, sections, heading = "Settings" }: { store: 
   // vaulted token). The rest of CONN stay honest "later" placeholders.
   // HUP-S10.2: Google Sheets + Calendar ride the same flow, disabled until a Google client id is set.
   const WIRED_CONN = new Set(["github", "gdrive", "notion", "gcal", "gsheets"]);
+  // L6-WP01: no " · MCP tool" suffix; a connection is not an agent tool until a gateway serves it.
   const connRows = CONN.map(([id, name, scope]) => ({
     id,
     name,
-    scope: scope + " · MCP tool",
+    scope,
     wired: WIRED_CONN.has(id),
   }));
 
@@ -623,7 +626,7 @@ export function Settings({ store, s, sections, heading = "Settings" }: { store: 
           <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
             <div className="surface" style={{ display: "flex", flexDirection: "column" }}>
               <div style={{ padding: "14px 18px", borderBottom: "1px solid var(--line-1)", display: "flex", flexDirection: "column", gap: 3 }}>
-                <span className="eyebrow">Connections · mount as MCP tools for your agent</span>
+                <span className="eyebrow">Connections · saved securely on this device</span>
                 <span style={{ fontSize: 12, color: "var(--tx-3)" }}>
                   {BRIDGE_MODE === "tauri"
                     ? "Connect a service and its OAuth sign-in opens in your system browser; on success the token is sealed in the OS keyring — never in the app bundle or the browser."
@@ -813,6 +816,8 @@ export function Settings({ store, s, sections, heading = "Settings" }: { store: 
                 <DisabledControl label="Move…" note="not available in this build" />
               </span>
             </div>
+            {/* L3-WP16: close-to-tray (on by default, owner 2026-11-30). */}
+            <KeepRunningSetting />
             {/* K6-3: the network this build targets, every value from the network profile. */}
             <NetworkProfilePanel profile={ACTIVE_PROFILE} status={networkState.status} live={networkState.live} />
             <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
@@ -1195,6 +1200,12 @@ export function Settings({ store, s, sections, heading = "Settings" }: { store: 
             <div className="surface" style={{ padding: 18, display: "flex", flexDirection: "column", gap: 8 }}>
               <span className="eyebrow">Navigation · high-control mode</span>
               <HighControlToggle />
+            </div>
+            {/* L3-WP13 part c: the OS notification permission (src/notify/PermissionCard.tsx). A
+                Settings › Notifications section with the prefs comes with its design review. */}
+            <div className="surface" style={{ padding: 18, display: "flex", flexDirection: "column", gap: 8 }}>
+              <span className="eyebrow">Notifications</span>
+              <NotificationsSection />
             </div>
             {/* HUP-S1.1c — the sidecar-owned agent loop (ADR loop-in-sidecar), on by default since the owner decision of 2026-10-01. */}
             <div className="surface" style={{ padding: 18, display: "flex", flexDirection: "column", gap: 8 }}>

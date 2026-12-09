@@ -61,7 +61,7 @@ work/
 ├── citrate-core            # this repo
 ├── citrate-chain           # → citrate node   (bin: citrate)
 ├── citrate-node-agent      # → node-agent
-├── citrate-memories        # → mem-mcp   (5aeda317 or later: import-corpus and the store key file; features rocksdb,transformer)
+├── citrate-memories        # → mem-mcp   (b1e3cf10, staged from runtime-deps on x86_64: import-corpus, the store key file, the keyring KEK; features rocksdb,transformer)
 ├── citrate-comms           # → comms-member-daemon
 ├── citrate-cluster         # → cluster-daemon
 └── citrate-agent-runtime   # → hermes (agent-sidecar)
@@ -97,28 +97,48 @@ release.yml does for the macOS node. Do not rebuild the node on the release host
 pin to match. Until the digests are posted, the node's Linux targets stay under `pending` in
 `release/components.json`.
 
-**Exception (0.6.0, hermes 7b8d06ff): hermes x86_64 is a fixed uploaded asset too.** Its pin was
-built on a GitHub-hosted ubuntu-22.04 runner (sidecar-pins.yml run 46314051945, owner decision
+**Exception (0.6.0, hermes 4e0f6f91): hermes x86_64 is a fixed uploaded asset too.** Its pin was
+built on a GitHub-hosted ubuntu-22.04 runner (sidecar-pins.yml run 47822374487, rustc 1.98.1; owner decision
 2026-11-29), and the bytes embed that runner's build root, so `build-hermes.sh` on this host does not
 reproduce them and stops. Stage the uploaded bytes instead of building (the pin is the
 `runtime_deps_asset` line in `src-tauri/runtime-deps.sha256`; fail closed on any mismatch):
 
 ```bash
-A=hermes-x86_64-unknown-linux-gnu-7b8d06ffa7c9
+A=hermes-x86_64-unknown-linux-gnu-4e0f6f9165c7-sha256-83e12e875165221dbd26c3256e928f2cb9a11cd6aeec2ddf9354b950ac433068
 gh release download runtime-deps --repo CitrateNetwork/citrate-core --pattern "$A" --dir /tmp/rd
 grep -E "  $A\$" src-tauri/runtime-deps.sha256 | (cd /tmp/rd && shasum -a 256 -c --strict)
 install -m 755 "/tmp/rd/$A" src-tauri/binaries/hermes-x86_64-unknown-linux-gnu
 ```
 
-**cluster-daemon 2fb60c90 (L0-WP18c) is staged the same way.** Its x86_64 pin was built on the
-same GitHub-hosted ubuntu-22.04 image (sidecar-pins.yml run 46392696337), so it embeds that runner's
+**cluster-daemon 88056aae (L0-WP18d) is staged the same way.** Its x86_64 pin was built on the
+same GitHub-hosted ubuntu-22.04 image (sidecar-pins.yml run 46409468919), so it embeds that runner's
 build root too:
 
 ```bash
-A=cluster-daemon-x86_64-unknown-linux-gnu-2fb60c906302
+A=cluster-daemon-x86_64-unknown-linux-gnu-88056aae3ff5-sha256-b48c4dc65dadb808d590438fcfaaa1d474d44e2b9bbc6feb4b23a784df3d8265
 gh release download runtime-deps --repo CitrateNetwork/citrate-core --pattern "$A" --dir /tmp/rd
 grep -E "  $A\$" src-tauri/runtime-deps.sha256 | (cd /tmp/rd && shasum -a 256 -c --strict)
 install -m 755 "/tmp/rd/$A" src-tauri/binaries/cluster-daemon-x86_64-unknown-linux-gnu
+```
+
+**node-agent 5f08a58a (L0-WP18e) is staged the same way.** Its x86_64 pin was built on the same
+GitHub-hosted ubuntu-22.04 image (sidecar-pins.yml run 47806282901), so it embeds that runner's build root:
+
+```bash
+A=node-agent-x86_64-unknown-linux-gnu-5f08a58ab351-sha256-68401fe042f847fe3320a329ec7e4c24133c4245434c5631c91d9a7e9145eb59
+gh release download runtime-deps --repo CitrateNetwork/citrate-core --pattern "$A" --dir /tmp/rd
+grep -E "  $A\$" src-tauri/runtime-deps.sha256 | (cd /tmp/rd && shasum -a 256 -c --strict)
+install -m 755 "/tmp/rd/$A" src-tauri/binaries/node-agent-x86_64-unknown-linux-gnu
+```
+
+**mem-mcp b1e3cf10 (L0-WP18, L9-WP15 part 1) is staged the same way.** Its x86_64 pin was built on the same
+GitHub-hosted ubuntu-22.04 image (sidecar-pins.yml run 48269161259), so it embeds that runner's build root:
+
+```bash
+A=mem-mcp-x86_64-unknown-linux-gnu-b1e3cf10f353-sha256-f9b4eff662b004d44ba1b4926b36f90ba809a58baef3574fe8e3e5dec125a4f6
+gh release download runtime-deps --repo CitrateNetwork/citrate-core --pattern "$A" --dir /tmp/rd
+grep -E "  $A\$" src-tauri/runtime-deps.sha256 | (cd /tmp/rd && shasum -a 256 -c --strict)
+install -m 755 "/tmp/rd/$A" src-tauri/binaries/mem-mcp-x86_64-unknown-linux-gnu
 ```
 
 ```bash
@@ -128,8 +148,8 @@ scripts/build-sidecar.sh        --target "$TRIPLE"   # citrate node (gated; --ch
 scripts/build-comms-daemon.sh   --target "$TRIPLE"   # comms-member-daemon (--comms to override)
 # cluster-daemon: staged from runtime-deps (the exception above), not built here
 # hermes/agent-sidecar: staged from runtime-deps (the exception above), not built here
-scripts/build-component.sh node-agent --target "$TRIPLE"
-scripts/build-component.sh mem-mcp    --target "$TRIPLE"   # --features rocksdb,transformer (from the manifest)
+# node-agent: staged from runtime-deps (the exception above), not built here
+# mem-mcp: staged from runtime-deps (the exception above), not built here
 scripts/build-component.sh kubo       --target "$TRIPLE"   # upstream Kubo, archive + binary digests checked
 ```
 

@@ -22,7 +22,7 @@
       "file": "src-tauri/licenses/THIRD-PARTY-NOTICES.txt",
       "source": "citrate-core@c90deafa2ad60d9fc0755b4fd97b7134af8ffa15",
       "packages": 591,
-      "lock": "sha256:73e96d71c03837f984c9796c8b039979066443b3e9c21b63bf4580b943251907"
+      "lock": "sha256:073bb9e897bca29cb12206096f74833b84f9d7144916b4120ba32a5b7c5760b7"
     }
   },
   "components": [

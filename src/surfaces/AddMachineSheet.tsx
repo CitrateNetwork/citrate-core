@@ -21,7 +21,7 @@ import type { ClusterGroupSeed, MeshStatus } from "../bridge/domains";
 import type { NetDomain } from "../bridge/lanes/l7";
 import { CODE_MISMATCH, isGroupSeed, joinOutcome, joinedThisOffer } from "./clusterBoard";
 import { pairingPortNote } from "../net/pairingPort";
-import { MAX_RELINKS, addressesChanged } from "../net/relink";
+import { MAX_RELINKS, addressesChanged, hintIps } from "../net/relink";
 
 /** Shown when the link was remade because this machine's network changed (L7-WP03). */
 export const RELINKED = "Your network changed, so this is a new link. If you already sent the earlier link, send this one instead.";
@@ -29,6 +29,12 @@ export const RELINKED = "Your network changed, so this is a new link. If you alr
 /** How often the roster is re-read while this device waits for the other machine. */
 export const ROSTER_POLL_MS = 3000;
 
+/** Two lists of plain addresses (`net_status.privateAddrs`, IPv6 included) hold the same set. */
+const sameAddrs = (a: readonly string[], b: readonly string[]) => {
+  const x = new Set(a);
+  const y = new Set(b);
+  return x.size === y.size && [...x].every((v) => y.has(v));
+};
 const msg = (e: unknown) => (e instanceof Error ? e.message : String(e ?? ""));
 const note = { fontSize: 12, color: "var(--tx-3)", lineHeight: 1.55, margin: 0 } as const;
 
@@ -118,8 +124,12 @@ function AddSide({ api, groupSeed, onPaired, mesh, net, nowSecs = () => Date.now
   const [, tick] = useState(0);
   const shown = useRef<{ offer: typeof offer; joined: number; round: number }>({ offer: null, joined: 0, round: 0 });
   shown.current = { offer, joined: joined.length, round };
-  // One remake at a time; a notice that arrives meanwhile is checked once it ends.
-  const relink = useRef({ busy: false, again: false, count: 0 });
+  // One remake at a time; a notice that arrives meanwhile (or before the first link is shown) is
+  // checked once it ends. `tried` is the reading the last remake was made for: core offers only
+  // the addresses it could bind, so the same reading is never tried twice.
+  const relink = useRef<{ busy: boolean; again: boolean; count: number; tried: string[] | null }>({ busy: false, again: false, count: 0, tried: null });
+  // The address check (set by the listener effect), so the first link can run a notice it missed.
+  const recheck = useRef<(() => void) | null>(null);
 
   useEffect(() => {
     let live = true;
@@ -128,7 +138,7 @@ function AddSide({ api, groupSeed, onPaired, mesh, net, nowSecs = () => Date.now
     setJoined([]);
     setCopied(false);
     setRelinked(false);
-    relink.current = { busy: false, again: false, count: 0 };
+    relink.current = { busy: false, again: false, count: 0, tried: null };
     void (async () => {
       try {
         before.current = new Set((await api.roster()).map((d) => d.id));
@@ -140,7 +150,16 @@ function AddSide({ api, groupSeed, onPaired, mesh, net, nowSecs = () => Date.now
         // early so clock rounding never drops the machine that really used it.
         const issuedAt = Math.floor(clock.current()) - 5;
         const o = await api.createLink();
-        if (live) setOffer({ o, issuedAt, until: o.expiresAt });
+        if (live) {
+          const first = { o, issuedAt, until: o.expiresAt };
+          // Seen by a check before React renders it.
+          shown.current = { ...shown.current, offer: first };
+          setOffer(first);
+          if (relink.current.again && !relink.current.busy) {
+            relink.current.again = false;
+            recheck.current?.();
+          }
+        }
       } catch (e) {
         if (live) setErr(msg(e));
       }
@@ -171,6 +190,11 @@ function AddSide({ api, groupSeed, onPaired, mesh, net, nowSecs = () => Date.now
         r.again = true;
         return;
       }
+      // The first link is still being made: check once it is shown (it may lack the new address).
+      if (!shown.current.offer && shown.current.joined === 0) {
+        r.again = true;
+        return;
+      }
       if (!eligible()) return;
       r.busy = true;
       const round0 = shown.current.round;
@@ -179,10 +203,21 @@ function AddSide({ api, groupSeed, onPaired, mesh, net, nowSecs = () => Date.now
         const cur = shown.current;
         if (!live || cur.round !== round0 || !cur.offer || !eligible()) return;
         if (!addressesChanged(now.privateAddrs, cur.offer.o.hints)) return;
+        if (r.tried && sameAddrs(now.privateAddrs, r.tried)) return;
         r.count += 1;
         const o = await api.createLink();
-        if (!live || shown.current.round !== round0) return;
-        setOffer((prev) => (prev ? { o, issuedAt: prev.issuedAt, until: prev.until } : prev));
+        // Only a reading a link was made for counts as tried (a failed call is tried again).
+        r.tried = [...now.privateAddrs];
+        // The round may have moved on meanwhile: expired, joined, or a new round's link.
+        const after = shown.current;
+        if (!live || after.round !== round0 || !after.offer || after.joined !== 0) return;
+        if (clock.current() >= after.offer.until) return;
+        // A link with the same addresses as the shown one is not a new route: keep the shown one.
+        if (!addressesChanged(hintIps(o.hints), after.offer.o.hints)) return;
+        const next = { o, issuedAt: after.offer.issuedAt, until: after.offer.until };
+        // Seen by a queued check before React renders it.
+        shown.current = { ...after, offer: next };
+        setOffer(next);
         setCopied(false);
         setRelinked(true);
       } catch {
@@ -195,6 +230,7 @@ function AddSide({ api, groupSeed, onPaired, mesh, net, nowSecs = () => Date.now
         }
       }
     };
+    recheck.current = () => void check();
     void net
       .onStatusChanged((n) => {
         if (live && n.changed.includes("privateAddrs")) void check();
@@ -206,6 +242,7 @@ function AddSide({ api, groupSeed, onPaired, mesh, net, nowSecs = () => Date.now
       .catch(() => {});
     return () => {
       live = false;
+      recheck.current = null;
       off?.();
     };
   }, [net, api]);

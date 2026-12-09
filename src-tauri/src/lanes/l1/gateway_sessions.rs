@@ -27,7 +27,7 @@
 #![cfg_attr(not(test), allow(dead_code))]
 
 use super::mcp_gateway::{
-    self, LaneHandler, LaneTool, McpGateway, NodeToggle, RunningGateway, SERVER_NAME,
+    self, LaneCall, LaneHandler, LaneTool, McpGateway, NodeToggle, RunningGateway, SERVER_NAME,
 };
 use crate::node_mcp::NodeMcpState;
 use crate::node_mcp_approvals::ApprovalInbox;
@@ -151,6 +151,8 @@ impl GatewaySessions {
         if matches!(*l, Listener::Stopped) {
             return;
         }
+        // L1-WP16b: lane tools of this lease now see the published key (and only this one).
+        self.gw.bind_session(&lease.key, session);
         let old = lock(&self.leases).insert(session.to_string(), lease);
         drop(l);
         // A lease it replaces is revoked after the locks are released.
@@ -255,8 +257,8 @@ pub(crate) fn install_from_app<R: Runtime>(app: &AppHandle<R>) {
     });
     // L1-WP16c: L3's notify_member, run by L3's handler with the calling agent's id.
     let app3 = wry.clone();
-    let handler: LaneHandler = Arc::new(move |agent: &str, tool: &str, args: &Value| {
-        crate::lanes::l3::agent_tools::call_l3_tool(&app3, agent, tool, args)
+    let handler: LaneHandler = Arc::new(move |call: &LaneCall<'_>, tool: &str, args: &Value| {
+        crate::lanes::l3::agent_tools::call_l3_tool(&app3, call.agent, tool, args)
     });
     let gw = McpGateway::new(core.clone(), node_on.clone());
     match gw.with_lane_tools(l3_lane_tools(), handler) {
