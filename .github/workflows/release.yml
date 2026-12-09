@@ -201,8 +201,13 @@ jobs:
       #    in src-tauri/network/profiles.json must have no unset value, the embedded address book
       #    must carry its chain id and genesis, and build-sidecar.sh must pin its minChainRev;
       #    otherwise the build would ship an app that refuses to sign. Fails closed.
-      - name: Network profile release gate (K6)
-        run: scripts/check-network-profile.sh --release
+      # DEVNET-QA BUILD BRANCH ONLY (never merged): the active profile is the loopback devnet
+      # (http://127.0.0.1), which the release gate refuses by design; check its shape only.
+      - name: Network profile check (devnet QA build branch)
+        run: >-
+          node -e "const p=require('./src-tauri/network/profiles.json'); const b=require('./src-tauri/addresses/40204.json');
+          const d=p.profiles[p.active]; if (p.active!=='devnet-qa' || d.genesisHash!==b.genesisHash || p.nodeGenesisProfiles[d.genesisProfile].genesisHash!==d.genesisHash) process.exit(1);
+          console.log('devnet-qa profile OK', d.genesisHash, d.rpcUrl, d.bootnodes.join(' '))"
 
       # ── HUP-S3.2: the reviewed third-party skills (src-tauri/skills-bundle/). Built from the
       #    source checkouts with `node scripts/stage-skills-bundle.mjs build`, packed as
@@ -551,8 +556,12 @@ jobs:
         if: ${{ env.DRY_RUN == 'true' }}
         run: |
           set -euo pipefail
-          npx tauri build --target aarch64-apple-darwin --no-sign \
+          # DEVNET-QA BUILD BRANCH ONLY: the devnet flavour (own identifier, keychain services,
+          # loopback devnet RPC, no update feed).
+          VITE_CITRATE_FLAVOR=devnet npx tauri build --target aarch64-apple-darwin --no-sign \
+            --features devnet-flavor \
             --config src-tauri/tauri.bundle-lite.conf.json \
+            --config src-tauri/tauri.devnet.conf.json \
             --config '{"bundle":{"createUpdaterArtifacts":false}}' -- --locked
           B=target/aarch64-apple-darwin/release/bundle
           # L0-REQ-1 part 2: the release's re-sign, ad hoc, then the entitlements of every bundled
@@ -574,8 +583,8 @@ jobs:
           dmg=( "$B"/dmg/*_"$V"_aarch64.dmg )
           [ "${#dmg[@]}" = 1 ] && [ -f "${dmg[0]}" ] || { echo "::error::expected one $V DMG under $B/dmg"; ls -R "$B" | head -40; exit 1; }
           mkdir -p out-unsigned
-          cp "${dmg[0]}" "out-unsigned/Citrate-Core_${V}_aarch64.dmg"
-          (cd out-unsigned && shasum -a 256 "Citrate-Core_${V}_aarch64.dmg" > SHA256SUMS-macos)
+          cp "${dmg[0]}" "out-unsigned/Citrate-Core-Devnet_${V}_aarch64.dmg"
+          (cd out-unsigned && shasum -a 256 "Citrate-Core-Devnet_${V}_aarch64.dmg" > SHA256SUMS-macos)
 
       # HUP-S11.0 size gate: manual dispatch with size_gate only (see release/README.md), and every
       # dry run (it only reads the bundle dir). Exit 1 (over budget) fails the job before the
@@ -590,10 +599,10 @@ jobs:
         if: ${{ env.DRY_RUN == 'true' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: citrate-core-macos-arm64-unsigned-${{ env.TAG }}
+          name: citrate-core-devnet-macos-arm64-unsigned-${{ env.TAG }}
           path: out-unsigned
           if-no-files-found: error
-          retention-days: 1
+          retention-days: 3
 
       # Release run: the files the ceremony publishes (053-UPDATER section 3), never a GitHub
       # release. Kept 2 days; any logged-in GitHub user can download a public repository's
@@ -618,6 +627,8 @@ jobs:
   #    latest.linux-aarch64.json, the feed entries the release step merges into latest.json.
   release-linux-aarch64:
     name: build · sign update files (Linux aarch64)
+    # DEVNET-QA BUILD BRANCH ONLY: macOS only.
+    if: false
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 240
     # The `release` environment (required reviewer, deployments from main and v* tags only, secret
@@ -700,8 +711,13 @@ jobs:
             protobuf-compiler libfontconfig1-dev squashfs-tools
       - run: npm ci
 
-      - name: Network profile release gate (K6)
-        run: scripts/check-network-profile.sh --release
+      # DEVNET-QA BUILD BRANCH ONLY (never merged): the active profile is the loopback devnet
+      # (http://127.0.0.1), which the release gate refuses by design; check its shape only.
+      - name: Network profile check (devnet QA build branch)
+        run: >-
+          node -e "const p=require('./src-tauri/network/profiles.json'); const b=require('./src-tauri/addresses/40204.json');
+          const d=p.profiles[p.active]; if (p.active!=='devnet-qa' || d.genesisHash!==b.genesisHash || p.nodeGenesisProfiles[d.genesisProfile].genesisHash!==d.genesisHash) process.exit(1);
+          console.log('devnet-qa profile OK', d.genesisHash, d.rpcUrl, d.bootnodes.join(' '))"
 
       - name: Stage reviewed third-party skills (skills.lock)
         env:
@@ -993,7 +1009,8 @@ jobs:
   acceptance-macos-smoke:
     name: macOS UNSIGNED SMOKE (dry run; not the release check)
     needs: release-macos-arm
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run == true }}
+    # DEVNET-QA BUILD BRANCH ONLY: the smoke hardcodes the release bundle id.
+    if: false
     permissions:
       contents: read
       actions: read

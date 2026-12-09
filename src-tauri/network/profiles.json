@@ -1,6 +1,6 @@
 {
   "_comment": "The network profiles this build knows (K6 network switch). ONE source for chain id, genesis, node network, RPC, explorer, faucet, bootnodes, address book (path and the sha256 of the canonical book it came from) and the minimum node chain rev, read by the Rust side (src-tauri/src/network_profile.rs) and the webview (src/network/profile.ts). `active` is the network this build targets. A value that is not known yet is null and named in `pending` with what sets it; it is never a placeholder. A profile with any null field is not ready, and the app refuses to start a node or sign against it. `genesisProfile` is the `[chain] genesis_profile` the app writes into the node config; it chooses the block 0 the node builds and must be a key of `nodeGenesisProfiles`. `nodeGenesisProfiles` lists the genesis profiles the bundled node (scripts/build-sidecar.sh MIN_CHAIN_REV) builds: `genesisHash` is the block 0 it builds on chain 40204 (a profile naming it must have that genesis), `nodeDefault` says the node also builds it when the config names no genesis profile, and `compiledActivations` says the genesis compiles its ValidatorRegistry and activation height, so the app passes no CITRATE_VALIDATOR_* override (the node refuses one that differs). Optional per-profile keys: `memberPruneRetain` (blocks a member node keeps; the chain store is pruned to that many, never fewer than the 10,000-block undo window, ADR CV-7a; absent = full history) `retired` (why the network is retired: the profile stays known so a data dir from it can be named and set aside, but it is refused like an unset one) and `nodeCheckpoint` (`interval`, `committeeSize`, `voteDepth`: the `[checkpoint]` values the node config repeats on a genesis that compiles them, which the node refuses to start without; written by the cut from its `chainParams`; absent = the template's section). The r1007 genesis cut fills the r1007 profile from release/network-cut.json (scripts/network-cut.py). `payoutsOpen` (G-SEC PAY-14; absent = false) says whether FL payouts are open on the network; it takes effect only where `flCodePins` (G-SEC PAY-11) pins each FL contract's address and keccak256 of its runtime code (from the network's root book, CV-12) and the live code matches, checked in Rust before payouts open and before each FL signature (src-tauri payouts gate, kit/src/payouts_gate.rs). A contract not on the network has a null address and codeHash and a `pending` reason.",
-  "active": "r1007",
+  "active": "devnet-qa",
   "nodeGenesisProfiles": {
     "testnet_beta": {
       "genesisHash": "0x1dcfc4909dd9fdcb0f03c823d627e4b2032cc86bef5fc4561030d6c64b9775f1",
@@ -14,6 +14,11 @@
     },
     "r1007": {
       "genesisHash": "0xcf68634502b4fca1e977ac8dd35aa006bb40c04208d5cd55f1c2b508bba96631",
+      "nodeDefault": false,
+      "compiledActivations": true
+    },
+    "default": {
+      "genesisHash": "0x679a62e8cd9617821e2f921322a07c74bfa3f93ac90b4ce3e7f9c09e70bdc4a5",
       "nodeDefault": false,
       "compiledActivations": true
     }
@@ -142,6 +147,24 @@
         "addressBookSha256": "the sha256 of the canonical address book frozen at the genesis contract deploy",
         "minChainRev": "the citrate-chain rev of the node built for the genesis"
       }
+    },
+    "devnet-qa": {
+      "label": "Citrate DEVNET QA (throwaway devnet, not a Citrate network)",
+      "chainId": 40204,
+      "genesisHash": "0x679a62e8cd9617821e2f921322a07c74bfa3f93ac90b4ce3e7f9c09e70bdc4a5",
+      "genesisProfile": "default",
+      "nodeNetwork": "testnet",
+      "rpcUrl": "http://127.0.0.1:18545",
+      "explorerUrl": "http://127.0.0.1:18545",
+      "faucetUrl": "http://127.0.0.1:18545",
+      "bootnodes": [
+        "noise_f268647c6df9ab132a7b0bc4013c206d8fbfd58590b8de09c7cad67b5764cb2c@127.0.0.1:30313"
+      ],
+      "addressBook": "addresses/40204.json",
+      "addressBookSha256": "67a77931f717389acc4f930893d671b11eb8d6a906f23d8c5577efa8c58b0c0a",
+      "minChainRev": "68434069de707e8454a1313a1f2e20ba449300f5",
+      "payoutsOpen": false,
+      "pending": {}
     }
   }
 }
