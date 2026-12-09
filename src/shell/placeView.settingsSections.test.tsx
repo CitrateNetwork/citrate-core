@@ -72,7 +72,11 @@ describe("Settings sub-nav: every account-level section opens", () => {
       expect(store.state.sSec).toBe(id);
       expect(host?.querySelector('[data-surface="settings"]')?.textContent ?? "").toContain(marker);
       if (id === "connections") {
-        expect(host?.querySelector('[data-surface="settings"]')?.textContent ?? "").not.toContain("mount as MCP tools");
+        const text = host?.querySelector('[data-surface="settings"]')?.textContent ?? "";
+        expect(text).not.toContain("mount as MCP tools");
+        // L6-WP01: no row claims a connection is an agent tool before a gateway serves it.
+        expect(text).toContain("GitHub");
+        expect(text).not.toContain("MCP tool");
       }
     });
   }

@@ -253,10 +253,11 @@ export function Settings({ store, s, sections, heading = "Settings" }: { store: 
   // vaulted token). The rest of CONN stay honest "later" placeholders.
   // HUP-S10.2: Google Sheets + Calendar ride the same flow, disabled until a Google client id is set.
   const WIRED_CONN = new Set(["github", "gdrive", "notion", "gcal", "gsheets"]);
+  // L6-WP01: no " · MCP tool" suffix; a connection is not an agent tool until a gateway serves it.
   const connRows = CONN.map(([id, name, scope]) => ({
     id,
     name,
-    scope: scope + " · MCP tool",
+    scope,
     wired: WIRED_CONN.has(id),
   }));
 
