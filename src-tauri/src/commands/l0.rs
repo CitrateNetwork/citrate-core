@@ -364,6 +364,13 @@ macro_rules! v60_commands_l0 {
             lanes::l0::membership_stark::membership_stark_identity,
             lanes::l0::membership_stark::membership_stark_identity_create,
             lanes::l0::membership_stark::membership_stark_mint,
+            // L0-WP09q: the mint from the member's post-quantum account (UserOp, sponsored). No
+            // command takes or returns a key; submit signs only over an approved co-signature.
+            lanes::l0::membership_pq_mint::membership_pq_account,
+            lanes::l0::membership_pq_mint::membership_pq_mint_prepare,
+            lanes::l0::membership_pq_mint::membership_pq_mint_submit,
+            lanes::l0::membership_pq_mint::membership_pq_mint_cancel,
+            lanes::l0::membership_pq_mint::membership_pq_mint_status,
             // IPFS — the bundled kubo daemon (artifact/model pin/add on 127.0.0.1:5001). Started
             // here; it stops with the app.
             ipfs::ipfs_start,

@@ -3,21 +3,38 @@
 //
 // Shows the device's membership identity commitment (public; the member gives it to their
 // attestor), creates one on request, and runs the mint: core proves membership on this device
-// (stages shown as a progress bar) and opens the mint in the Signature Ceremony. The seed and the
-// secret never reach this view (core holds them; see starkMembership.ts).
+// (stages shown as a progress bar), builds the mint as a sponsored operation from the member's
+// post-quantum account, and holds it for the member's approval (HIC-1: what it does, who pays,
+// the hash that is signed). Approve signs and sends; Cancel signs nothing. The seed and the keys
+// never reach this view (core holds them; see starkMembership.ts and pqMint.ts).
 // =====================================================================
 import { useEffect, useState, type CSSProperties } from "react";
 import {
   createStarkIdentity,
   defaultStarkIo,
   loadStarkIdentity,
-  requestStarkMint,
   shortHex,
   starkProgress,
   type StarkIdentity,
-  type StarkMintPrepared,
   type StarkStage,
 } from "./starkMembership";
+import {
+  NO_GUARDIANS_WARNING,
+  approvePqMint,
+  cancelPqMint,
+  loadPqAccount,
+  mintSummary,
+  pqMintStatus,
+  preparePqMint,
+  statusLine,
+  type PqAccountView,
+  type PqMintReady,
+  type PqMintStatus,
+} from "./pqMint";
+
+/** How often the card asks for the sent mint's receipt, and for how long. */
+const POLL_MS = 4000;
+const POLL_TRIES = 75;
 
 const eyebrow: CSSProperties = {
   fontFamily: "var(--font-mono)",
@@ -36,11 +53,18 @@ export interface StarkMembershipViewProps {
   error: string | null;
   busy: boolean;
   stage: StarkStage | null;
-  prepared: StarkMintPrepared | null;
+  /** The member's post-quantum account (null while loading or when the network has none). */
+  account: PqAccountView | null;
+  /** A mint waiting for the member's approval. */
+  ready: PqMintReady | null;
+  /** The sent mint's operation hash and its last known state. */
+  sent: { hash: string; status: PqMintStatus | null } | null;
   attestor: string;
   onAttestor: (s: string) => void;
   onCreate: () => void;
   onMint: () => void;
+  onApprove: () => void;
+  onCancel: () => void;
 }
 
 export function StarkMembershipView(p: StarkMembershipViewProps) {
@@ -79,8 +103,23 @@ export function StarkMembershipView(p: StarkMembershipViewProps) {
               data-testid="stark-attestor"
             />
           </label>
-          <button className="btn primary" disabled={p.busy} onClick={p.onMint} data-testid="stark-mint">
-            Prove membership and mint
+          <div style={note} data-testid="pq-account">
+            {p.account?.address ? (
+              <>
+                Your post-quantum account:{" "}
+                <span className="mono" title={p.account.address}>
+                  {shortHex(p.account.address)}
+                </span>
+              </>
+            ) : (
+              "Your post-quantum account is made on this device with your first mint (its key is sealed here; your wallet key co-signs)."
+            )}
+          </div>
+          <div style={{ ...note, color: "var(--warn)" }} data-testid="pq-no-guardians">
+            {NO_GUARDIANS_WARNING}
+          </div>
+          <button className="btn primary" disabled={p.busy || p.ready !== null} onClick={p.onMint} data-testid="stark-mint">
+            Prove membership and prepare the mint
           </button>
         </>
       )}
@@ -92,9 +131,28 @@ export function StarkMembershipView(p: StarkMembershipViewProps) {
           <div style={note}>{prog.label}</div>
         </div>
       )}
-      {p.prepared && (
-        <div style={note} data-testid="stark-prepared">
-          Proof made in {p.prepared.proveMs} ms ({Math.round(p.prepared.proofBytes / 1024)} KB). Approve the mint in the Signature Ceremony.
+      {p.ready && (
+        <div style={{ display: "flex", flexDirection: "column", gap: 8 }} data-testid="pq-confirm">
+          <div style={{ fontSize: 13.5, fontWeight: 500 }}>Approve this mint?</div>
+          {mintSummary(p.ready).map((line) => (
+            <div key={line} style={{ ...note, wordBreak: "break-all" }}>
+              {line}
+            </div>
+          ))}
+          <div style={note}>Nothing has been signed or sent yet. This approval expires in {Math.round(p.ready.expiresInSecs / 60)} minutes.</div>
+          <div style={{ display: "flex", gap: 8 }}>
+            <button className="btn primary" disabled={p.busy} onClick={p.onApprove} data-testid="pq-approve">
+              Approve and send
+            </button>
+            <button className="btn" disabled={p.busy} onClick={p.onCancel} data-testid="pq-cancel">
+              Cancel
+            </button>
+          </div>
+        </div>
+      )}
+      {p.sent && (
+        <div style={{ ...note, wordBreak: "break-all" }} data-testid="pq-status">
+          {statusLine(p.sent.status, p.sent.hash)}
         </div>
       )}
       {p.error && (
@@ -112,19 +170,53 @@ export function StarkMembershipCard() {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [stage, setStage] = useState<StarkStage | null>(null);
-  const [prepared, setPrepared] = useState<StarkMintPrepared | null>(null);
+  const [account, setAccount] = useState<PqAccountView | null>(null);
+  const [ready, setReady] = useState<PqMintReady | null>(null);
+  const [sent, setSent] = useState<{ hash: string; status: PqMintStatus | null } | null>(null);
   const [attestor, setAttestor] = useState("");
 
   useEffect(() => {
     let live = true;
     defaultStarkIo()
-      .then((io) => loadStarkIdentity(io))
-      .then((id) => live && setIdentity(id))
+      .then(async (io) => {
+        const id = await loadStarkIdentity(io);
+        if (live) setIdentity(id);
+        const acct = await loadPqAccount(io);
+        if (live) setAccount(acct);
+      })
       .catch((e) => live && setError(message(e)));
     return () => {
       live = false;
     };
   }, []);
+
+  // After sending: ask for the receipt until the mint is in a block (or the card gives up and says so).
+  useEffect(() => {
+    if (!sent || sent.status?.state === "included") return;
+    let live = true;
+    let tries = 0;
+    const tick = async () => {
+      if (!live) return;
+      tries++;
+      try {
+        const status = await pqMintStatus(await defaultStarkIo(), sent.hash);
+        if (!live) return;
+        if (status.state === "included") {
+          setSent({ hash: sent.hash, status });
+          return;
+        }
+      } catch (e) {
+        if (live) setError(message(e));
+      }
+      if (tries < POLL_TRIES) setTimeout(tick, POLL_MS);
+      else if (live) setError("The mint was sent but is not in a block after 5 minutes. Check its operation hash on the explorer.");
+    };
+    const t = setTimeout(tick, POLL_MS);
+    return () => {
+      live = false;
+      clearTimeout(t);
+    };
+  }, [sent]);
 
   const run = async (f: () => Promise<void>) => {
     setBusy(true);
@@ -144,15 +236,39 @@ export function StarkMembershipCard() {
       error={error}
       busy={busy}
       stage={stage}
-      prepared={prepared}
+      account={account}
+      ready={ready}
+      sent={sent}
       attestor={attestor}
       onAttestor={setAttestor}
       onCreate={() => run(async () => setIdentity(await createStarkIdentity(await defaultStarkIo())))}
       onMint={() =>
         run(async () => {
-          setPrepared(null);
+          setReady(null);
+          setSent(null);
           setStage(null);
-          setPrepared(await requestStarkMint(await defaultStarkIo(), attestor, setStage));
+          const io = await defaultStarkIo();
+          const r = await preparePqMint(io, attestor, setStage);
+          setReady(r);
+          setAccount({ address: r.account, guardians: 0 });
+        })
+      }
+      onApprove={() =>
+        run(async () => {
+          if (!ready) return;
+          const r = ready;
+          setReady(null);
+          const hash = await approvePqMint(await defaultStarkIo(), r);
+          setSent({ hash, status: null });
+        })
+      }
+      onCancel={() =>
+        run(async () => {
+          if (!ready) return;
+          const r = ready;
+          setReady(null);
+          setStage(null);
+          await cancelPqMint(await defaultStarkIo(), r);
         })
       }
     />

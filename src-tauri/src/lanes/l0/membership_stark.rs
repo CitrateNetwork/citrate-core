@@ -469,6 +469,36 @@ pub fn message_and_scope<T: RpcTransport>(
 
 // ------------------------------------------------------------------------------ the mint
 
+/// The proof and the mint calldata for `to` (the account the SBT is minted to; the contract's
+/// `mintMessage(mintContract, to)` binds the proof to it). Shared by the EOA transaction below and
+/// the member PQAccount UserOp (`membership_pq_mint`). Stops at [`Stage::SelfChecked`].
+pub fn prove_for<T: RpcTransport>(
+    rpc: &RpcClient<T>,
+    net: &StarkMembership,
+    store: &SeedStore<'_>,
+    attestor: &[u8; 20],
+    to: &[u8; 20],
+    on_stage: &mut dyn FnMut(Stage),
+) -> Result<(Vec<u8>, MintProof), String> {
+    on_stage(Stage::ReadingChain);
+    let head = rpc
+        .block_number()
+        .map_err(|e| format!("could not read the chain head: {e}"))?;
+    let state = registry_state(rpc, net, attestor)?;
+    let events = registry_events(rpc, net, attestor, head)?;
+    let tree = MemberTree::rebuild(&events, &state).map_err(|e| e.to_string())?;
+    on_stage(Stage::TreeChecked);
+    let (message, scope) = message_and_scope(rpc, net, to)?;
+    let seed = store.open()?.ok_or_else(|| "this device has no membership identity yet; create one and have your attestor register it".to_string())?;
+    let path = tree
+        .path_for(&seed.commitment())
+        .map_err(|e| e.to_string())?;
+    let proof = mint::prove_mint(seed, &path, &tree.root(), &scope, &message, on_stage)
+        .map_err(|e| e.to_string())?;
+    let calldata = mint::mint_calldata(to, &proof, attestor);
+    Ok((calldata, proof))
+}
+
 /// Everything up to the pending ceremony, with the chain reads and the prover injected so tests
 /// drive it without a network. Returns the mint tx JSON and the proof facts.
 pub fn prepare_mint<T: RpcTransport>(
@@ -479,22 +509,7 @@ pub fn prepare_mint<T: RpcTransport>(
     member: &[u8; 20],
     on_stage: &mut dyn FnMut(Stage),
 ) -> Result<(String, MintProof), String> {
-    on_stage(Stage::ReadingChain);
-    let head = rpc
-        .block_number()
-        .map_err(|e| format!("could not read the chain head: {e}"))?;
-    let state = registry_state(rpc, net, attestor)?;
-    let events = registry_events(rpc, net, attestor, head)?;
-    let tree = MemberTree::rebuild(&events, &state).map_err(|e| e.to_string())?;
-    on_stage(Stage::TreeChecked);
-    let (message, scope) = message_and_scope(rpc, net, member)?;
-    let seed = store.open()?.ok_or_else(|| "this device has no membership identity yet; create one and have your attestor register it".to_string())?;
-    let path = tree
-        .path_for(&seed.commitment())
-        .map_err(|e| e.to_string())?;
-    let proof = mint::prove_mint(seed, &path, &tree.root(), &scope, &message, on_stage)
-        .map_err(|e| e.to_string())?;
-    let calldata = mint::mint_calldata(member, &proof, attestor);
+    let (calldata, proof) = prove_for(rpc, net, store, attestor, member, on_stage)?;
     let from = format!("0x{}", hex::encode(member));
     let gas = rpc
         .estimate_gas(json!({ "from": from, "to": net.mint_contract, "data": format!("0x{}", hex::encode(&calldata)) }))
@@ -512,6 +527,18 @@ pub fn prepare_mint<T: RpcTransport>(
 }
 
 // ------------------------------------------------------------------------------ commands
+
+/// [`prove_for`] with the app's sealed seed (for `membership_pq_mint`).
+pub fn prove_with_app<T: RpcTransport>(
+    app: &tauri::AppHandle,
+    rpc: &RpcClient<T>,
+    net: &StarkMembership,
+    attestor: &[u8; 20],
+    to: &[u8; 20],
+    on_stage: &mut dyn FnMut(Stage),
+) -> Result<(Vec<u8>, MintProof), String> {
+    with_store(app, |s| prove_for(rpc, net, s, attestor, to, on_stage))
+}
 
 fn with_store<T: Send + 'static>(
     app: &tauri::AppHandle,

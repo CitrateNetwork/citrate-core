@@ -16,6 +16,10 @@ pub(crate) mod flag_values;
 pub(crate) mod hooks;
 // TOK1B B21: the in-app STARK membership identity and mint (branch with no lane, seam rows pr-<n>).
 pub(crate) mod membership_stark;
+// L0-WP09q (CORE-MINT, owner round 8 item 5): the member's post-quantum account (sealed ML-DSA-65
+// key + wallet co-signer) and the sponsored UserOperation mint from it.
+pub(crate) mod membership_pq_mint;
+pub(crate) mod pq_member_account;
 // L0-WP10x: the platform presence crates for L3-WP03 (compile tests only; no call site).
 pub(crate) mod presence_deps;
 // V60 SVC-1 (review M1): one owner of the node's data dir and block production.
