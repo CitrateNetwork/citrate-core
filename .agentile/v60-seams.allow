@@ -522,3 +522,10 @@ l0-wp05y src-tauri/src/lanes/l9/ipfs_seal_tests.rs
 l0-wp05y src/shell/slices/cluster.ts
 l0-wp05y src/surfaces/groups/GroupSheets.tsx
 l0-wp05y src/surfaces/groups/shareCopy.ts
+
+# L0-WP05z devnet QA flavour (owner ask 2026-12-09: test the 0.6.0 Core UI against a throwaway
+# devnet on the owner's Mac; supersedes core#1639). One constant per file moves from the literal
+# release keychain service to kit::flavor::KEYRING_SERVICE, which is byte-identical in a release
+# build ("ai.citrate.core") and "ai.citrate.core.devnet" only under the devnet-flavor feature.
+l0-wp05z src-tauri/src/ai.rs
+l0-wp05z src-tauri/src/mcp_servers.rs
