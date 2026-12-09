@@ -23,10 +23,8 @@
 //!
 //! Honest limit: on SSDs and APFS, removing or overwriting a file does not guarantee its old
 //! blocks are gone. What this module promises is deletion of plaintext leftovers. For sealed
-//! data the stronger promise is crypto-erase (deleting the wrapping key), which is not here yet.
-
-// Reached from tests only until the start-up hook and its flag land (part b).
-#![cfg_attr(not(test), allow(dead_code))]
+//! media the stronger promise is crypto-erase: the media store removes its key with its last blob
+//! (and "Delete all" history removes it first, `MediaStore::erase_all`).
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
@@ -38,6 +36,15 @@ pub(crate) const MODELS_DIR: &str = "models";
 pub(crate) const PART_RETENTION: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 /// A rotated log file older than this is removed.
 pub(crate) const LOG_RETENTION: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+
+/// A media blob no conversation references is removed only once it is this old: a chip in an
+/// open composer (put, not yet sent) is younger.
+pub(crate) const MEDIA_GRACE: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// L0 flag table (release/flags.json): the start-up sweep runs. Off, nothing is swept at start-up
+/// (sign-out still clears the webview keys).
+// @flag SENSITIVE_GC
+pub(crate) const SENSITIVE_GC: bool = true;
 
 /// The folders the sweep may walk, from the app's path API.
 #[derive(Debug, Clone)]
@@ -52,12 +59,15 @@ pub(crate) struct SweepReport {
     pub removed: Vec<PathBuf>,
     /// Partial downloads past retention that a download holds right now.
     pub kept_busy: Vec<PathBuf>,
-    /// Roots or folders not walked, with the reason.
+    /// Roots or folders not walked, with the reason (read by the tests; the log line counts the rest).
+    #[cfg_attr(not(test), allow(dead_code))]
     pub skipped: Vec<(PathBuf, String)>,
     pub failed: Vec<(PathBuf, String)>,
 }
 
-/// One item of the inventory: what it is, where it lives and its rule.
+/// One item of the inventory: what it is, where it lives and its rule. The inventory is read by
+/// the tests and the docs only. (No file-level `#![cfg_attr]`: this is a flag file, L0-WP09.)
+#[cfg_attr(not(test), allow(dead_code))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct InventoryItem {
     pub id: &'static str,
@@ -67,6 +77,7 @@ pub(crate) struct InventoryItem {
 
 /// What the app keeps at rest that can hold member data, and the rule for each. The webview's
 /// own keys are listed in `src/shell/session/sensitiveData.ts`, which clears them at sign-out.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) const INVENTORY: &[InventoryItem] = &[
     InventoryItem {
         id: "model-part",
@@ -101,6 +112,11 @@ pub(crate) const INVENTORY: &[InventoryItem] = &[
         rule: "cleared at sign-out",
     },
     InventoryItem {
+        id: "media-orphans",
+        what: "sealed chat media (<data>/media) no kept conversation shows",
+        rule: "a conversation's media goes with it; any left over (a crash between, a chip never sent) is removed at start-up after 24 hours; the last one takes the media key (crypto-erase)",
+    },
+    InventoryItem {
         id: "sealed-history",
         what: "chat and group history, sealed at rest (L9 sealed store)",
         rule: "kept sealed; removed with the app folders by delete-my-data",
@@ -124,10 +140,19 @@ pub(crate) fn sweep(roots: &HygieneRoots, now: SystemTime) -> SweepReport {
         sweep_parts(&roots.data_dir.join(MODELS_DIR), now, &mut rep);
     }
     if owned(&roots.log_dir, &mut rep) {
+        // The log root holds other writers' files too: only the model download log's rotations
+        // are trimmed there, by that writer's own count.
         let keep = crate::model_log::KEEP_ROTATED;
-        sweep_rotated(&roots.log_dir, keep, now, &mut rep);
+        let model = Some(crate::model_log::LOG_FILE);
+        sweep_rotated(&roots.log_dir, model, keep, now, &mut rep);
         let side = roots.log_dir.join(crate::sidecar_logs::LOGS_SUBDIR);
-        sweep_rotated(&side, crate::sidecar_logs::KEEP_ROTATED, now, &mut rep);
+        sweep_rotated(
+            &side,
+            None,
+            crate::sidecar_logs::KEEP_ROTATED,
+            now,
+            &mut rep,
+        );
     }
     rep
 }
@@ -228,17 +253,114 @@ fn rotation_index(name: &str) -> Option<usize> {
     n.parse().ok().filter(|n| *n >= 1)
 }
 
-fn sweep_rotated(dir: &Path, keep: usize, now: SystemTime, rep: &mut SweepReport) {
+/// `only`: the one log whose rotations this pass may touch (`<only>.<n>`), or any `*.log.<n>`.
+fn sweep_rotated(
+    dir: &Path,
+    only: Option<&str>,
+    keep: usize,
+    now: SystemTime,
+    rep: &mut SweepReport,
+) {
     for (path, name, meta) in entries(dir, rep) {
         let Some(n) = rotation_index(&name) else {
             continue;
         };
+        if only.is_some_and(|log| name.rsplit_once('.').map(|(stem, _)| stem) != Some(log)) {
+            continue;
+        }
         if vault_named(&name) {
             continue;
         }
         if n > keep || stale(&meta, LOG_RETENTION, now) {
             remove(&path, rep);
         }
+    }
+}
+
+/// What one leftover-media pass did (counts only: blob ids are not logged).
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub(crate) struct MediaSweep {
+    pub removed: usize,
+    pub kept_referenced: usize,
+    pub kept_recent: usize,
+    pub failed: usize,
+    /// Why nothing was considered, when nothing was.
+    pub skipped: Option<String>,
+}
+
+/// L3-WP08 part b (LEAD DECISION 2026-12-07, option B): remove each blob that no kept conversation
+/// references and that is older than [`MEDIA_GRACE`]. `referenced` `None` (unknown: a conversation
+/// that does not open may show anything) removes nothing. Each removal goes through the media
+/// store, whose last delete also removes the media key (crypto-erase).
+pub(crate) fn sweep_orphan_media(
+    blobs: &[(String, SystemTime)],
+    referenced: Option<&std::collections::BTreeSet<String>>,
+    now: SystemTime,
+    delete: &dyn Fn(&str) -> Result<(), String>,
+) -> MediaSweep {
+    let mut rep = MediaSweep::default();
+    let Some(referenced) = referenced else {
+        rep.skipped = Some("which media the conversations show is unknown".into());
+        return rep;
+    };
+    for (id, at) in blobs {
+        if referenced.contains(id) {
+            rep.kept_referenced += 1;
+        } else if now.duration_since(*at).unwrap_or_default() < MEDIA_GRACE {
+            rep.kept_recent += 1;
+        } else if delete(id).is_ok() {
+            rep.removed += 1;
+        } else {
+            rep.failed += 1;
+        }
+    }
+    rep
+}
+
+/// The start-up pass (from L3's setup hook), off the main thread, when [`SENSITIVE_GC`] is on:
+/// the file sweep, then the leftover-media sweep. Counts are written to the app log; nothing is
+/// raised and start-up never waits on it.
+pub(crate) fn start(app: tauri::AppHandle) {
+    if !SENSITIVE_GC {
+        return;
+    }
+    let spawned = std::thread::Builder::new()
+        .name("data-hygiene".into())
+        .spawn(move || {
+            use tauri::Manager;
+            let (Ok(data_dir), Ok(log_dir)) = (app.path().app_data_dir(), app.path().app_log_dir())
+            else {
+                return;
+            };
+            let now = SystemTime::now();
+            let files = sweep(&HygieneRoots { data_dir, log_dir }, now);
+            let keyring = crate::custody::OsKeyring::legacy();
+            let media = crate::lanes::l4::media_intake::media_dir(&app).map(|d| {
+                crate::lanes::l4::media_intake::MediaStore::new(d, &keyring)
+            });
+            let history = crate::hermes_history::history_dir(&app)
+                .map(|d| crate::hermes_history::HistoryStore::new(d, &keyring));
+            let media_rep = match (media, history) {
+                (Ok(m), Ok(h)) => match (m.list_blobs(), h.referenced_media()) {
+                    (Ok(blobs), Ok(refs)) => sweep_orphan_media(&blobs, refs.as_ref(), now, &|id| m.delete(id)),
+                    _ => MediaSweep { skipped: Some("media or history unreadable".into()), ..Default::default() },
+                },
+                _ => MediaSweep { skipped: Some("no media or history folder".into()), ..Default::default() },
+            };
+            eprintln!(
+                "[data-hygiene] files removed {} kept-busy {} failed {}; media removed {} referenced {} recent {} failed {}{}",
+                files.removed.len(),
+                files.kept_busy.len(),
+                files.failed.len(),
+                media_rep.removed,
+                media_rep.kept_referenced,
+                media_rep.kept_recent,
+                media_rep.failed,
+                media_rep.skipped.map(|s| format!(" (media skipped: {s})")).unwrap_or_default(),
+            );
+        });
+    if let Err(e) = spawned {
+        eprintln!("[data-hygiene] not run this start-up: {e}");
     }
 }
 
