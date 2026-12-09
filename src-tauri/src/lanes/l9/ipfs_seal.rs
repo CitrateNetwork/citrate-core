@@ -15,9 +15,11 @@
 //!
 //! Limits (stated, not hidden): the key lives in this device's keyring, so a sealed object opens on
 //! this device only until linked-device key sharing exists; a sealed CID is not useful to anyone
-//! else (that is the point). `storage_add` seals every file BY DEFAULT (owner round 8,
-//! 2026-12-09: on in the soak release, tested during the soak); [`SEAL_PRIVATE_ENV`]`=0` is the
-//! only way to add a file in the clear, and any other value keeps sealing on.
+//! else (that is the point). `storage_add` seals BY DEFAULT (owner round 8, 2026-12-09: on in
+//! the soak release, tested during the soak). The choice is per call ([`seal_for_add`]): the Files
+//! tab (no argument, or `private = true`) is sealed unless [`SEAL_PRIVATE_ENV`] is exactly `0`; a
+//! group share passes `private = false`, because a CID sealed to this device's key is unreadable
+//! to the other members (sealing shares to the members' ML-KEM keys is a follow-up).
 //!
 //! Rule 7: the data source is the member's file (sealing) or the kubo object (opening), and the
 //! key in the OS keyring (legacy `ai.citrate.core` service, [`KEY_ACCOUNT`]). No network here.
@@ -41,7 +43,17 @@ pub(crate) const IPFS_PRIVATE: SealDomain = SealDomain {
     hkdf_info: b"citrate.core.ipfs-private.kek.v1",
 };
 
-/// Whether `storage_add` seals, from the [`SEAL_PRIVATE_ENV`] value: yes unless it is exactly
+/// Whether `storage_add` seals one add: `private = Some(false)` (a group share) never seals;
+/// `None` (the caller did not say) and `Some(true)` seal unless `env` (the [`SEAL_PRIVATE_ENV`]
+/// value) is exactly `0`.
+pub fn seal_for_add(private: Option<bool>, env: Option<&str>) -> bool {
+    match private {
+        Some(false) => false,
+        Some(true) | None => seal_private_from(env),
+    }
+}
+
+/// Whether a private add seals, from the [`SEAL_PRIVATE_ENV`] value: yes unless it is exactly
 /// `0` (unset, empty or any other value keeps the sealed default; fail closed). Turning it off
 /// says so on stderr.
 pub fn seal_private_from(value: Option<&str>) -> bool {
