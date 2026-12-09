@@ -15,8 +15,9 @@
 //!
 //! Limits (stated, not hidden): the key lives in this device's keyring, so a sealed object opens on
 //! this device only until linked-device key sharing exists; a sealed CID is not useful to anyone
-//! else (that is the point). Whether `storage_add` seals by default is the flag
-//! [`SEAL_PRIVATE_ENV`] (owner decision; off by default until the Files UI offers the choice).
+//! else (that is the point). `storage_add` seals every file BY DEFAULT (owner round 8,
+//! 2026-12-09: on in the soak release, tested during the soak); [`SEAL_PRIVATE_ENV`]`=0` is the
+//! only way to add a file in the clear, and any other value keeps sealing on.
 //!
 //! Rule 7: the data source is the member's file (sealing) or the kubo object (opening), and the
 //! key in the OS keyring (legacy `ai.citrate.core` service, [`KEY_ACCOUNT`]). No network here.
@@ -28,7 +29,8 @@ use crate::custody::Keyring;
 
 /// The keyring account holding the private-files key.
 pub const KEY_ACCOUNT: &str = "ipfs-private-key-v1";
-/// `1` makes `storage_add` seal every file it adds (owner decision on the default).
+/// `storage_add` seals every file it adds unless this is exactly `0` (owner round 8: sealed by
+/// default).
 pub const SEAL_PRIVATE_ENV: &str = "CITRATE_IPFS_SEAL_PRIVATE";
 /// The AAD stem of every sealed object (the CID is not known before sealing).
 const STEM: &str = "ipfs-object";
@@ -39,9 +41,18 @@ pub(crate) const IPFS_PRIVATE: SealDomain = SealDomain {
     hkdf_info: b"citrate.core.ipfs-private.kek.v1",
 };
 
-/// Whether `value` (the [`SEAL_PRIVATE_ENV`] value) turns sealing on: `1` only.
+/// Whether `storage_add` seals, from the [`SEAL_PRIVATE_ENV`] value: yes unless it is exactly
+/// `0` (unset, empty or any other value keeps the sealed default; fail closed). Turning it off
+/// says so on stderr.
 pub fn seal_private_from(value: Option<&str>) -> bool {
-    value.map(str::trim) == Some("1")
+    let off = value.map(str::trim) == Some("0");
+    if off {
+        eprintln!(
+            "[ipfs] {SEAL_PRIVATE_ENV}=0: files added to IPFS are NOT sealed in this process \
+             (unset it to restore the sealed default)"
+        );
+    }
+    !off
 }
 
 fn unreachable() -> String {
