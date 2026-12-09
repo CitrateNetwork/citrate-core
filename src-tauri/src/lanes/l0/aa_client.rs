@@ -545,7 +545,7 @@ impl<P: JsonRpcPost> AaClient<P> {
     }
 
     /// `pm_getPaymasterStubData`: the paymaster fields' layout for gas estimation (unsigned).
-    pub fn paymaster_stub(
+    pub fn paymaster_estimate_fields(
         &self,
         op: &UserOp,
         stack: &AaStack,

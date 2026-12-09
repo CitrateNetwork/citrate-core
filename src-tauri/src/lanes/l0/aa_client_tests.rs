@@ -216,7 +216,9 @@ fn the_stub_request_is_erc_7677_with_the_creation_context() {
     let ctx = SponsorContext {
         creation_factory_data: Some(vec![0xab, 0xcd]),
     };
-    let s = c.paymaster_stub(&op(), &stack(), &ctx).expect("stub");
+    let s = c
+        .paymaster_estimate_fields(&op(), &stack(), &ctx)
+        .expect("stub");
     assert_eq!(
         s,
         Sponsorship {
@@ -295,7 +297,7 @@ fn sponsor_refusals_read_as_plain_causes_with_the_code_kept() {
     for (reason, want) in cases {
         let pb = Playback::new(vec![rpc_err(200, -32001, reason, None)]);
         let e = AaClient::sponsor(&pb, &stack())
-            .paymaster_stub(&op(), &stack(), &SponsorContext::default())
+            .paymaster_estimate_fields(&op(), &stack(), &SponsorContext::default())
             .unwrap_err();
         let text = e.explain();
         assert!(text.contains(want), "{reason}: {text}");
