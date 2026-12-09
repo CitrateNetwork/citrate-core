@@ -159,14 +159,15 @@ citrate-wallet-core = { git = "https://github.com/CitrateNetwork/citrate-chain.g
 citrate-commd = { git = "https://github.com/CitrateNetwork/citrate-chain.git", rev = "68434069de707e8454a1313a1f2e20ba449300f5" }
 # L0-WP10b (intake for L9-WP14, owner PQC parity: stores and links post-quantum at rest and in
 # transit like chain storage). citrate-pqc: X-Wing KEM (ML-KEM-768 + X25519), CPE-1 and CPS-1
-# formats and the channel. Pinned at 247d563e (pqc#1-#3, #5, #6, #8, #9, #12, each independently
+# formats and the channel. Pinned at 37b956ce (pqc#1-#3, #5, #6, #8, #9, #12, #28, each independently
 # reviewed; #12 makes the channel binding's LinkAuth required, L0-WP10q, and the pairing channel
 # binds LinkAuth::PairingSecret, L7-WP12c; #9 is the TypeScript twin, outside the crate),
 # default features off; kem, envelope, sym and channel are always on. L9-WP18 enables `sig`
-# for verify-only updater dual signatures; `hazmat`, `sign` and `async` stay off in the app.
+# for verify-only updater dual signatures; CONSUMER-VERIFIERS enables `jws` (verify only: the
+# LinkedIn social assertion's ML-DSA-65 half under the pinned identity key; L0-WP10w); `hazmat`, `sign` and `async` stay off in the app.
 # Rule 12 [[drift]] in citrate-federation manifest.toml; release/dep-intake.json rows L9-WP14
 # and L9-WP18. `sign` is enabled only on the dev-dependency for test key generation.
-citrate-pqc = { git = "https://github.com/CitrateNetwork/citrate-pqc", rev = "247d563e0d21c6a5e46c5c755eef93a410b57ed7", default-features = false, features = ["sig"] }
+citrate-pqc = { git = "https://github.com/CitrateNetwork/citrate-pqc", rev = "37b956ce7364836b508334784d7fcdda5264621a", default-features = false, features = ["sig", "jws"] }
 # TOK1B B21 (ADR 2026-12-07 M5): the in-app STARK membership prover (crates/citrate-membership-prover,
 # over citrate-chain crates/citrate-stark at the bundled node's rev). Replaces the BN254 Semaphore
 # prover of #1534. Rule 12 [[drift]] in citrate-federation manifest.toml.
@@ -256,7 +257,7 @@ objc2-local-authentication = { version = "0.3.2", default-features = false, feat
 
 [dev-dependencies]
 # L9-WP18 test-only: release-tool signing (key generation, sign_dual) to make test feed entries.
-citrate-pqc = { git = "https://github.com/CitrateNetwork/citrate-pqc", rev = "247d563e0d21c6a5e46c5c755eef93a410b57ed7", default-features = false, features = ["sig", "sign"] }
+citrate-pqc = { git = "https://github.com/CitrateNetwork/citrate-pqc", rev = "37b956ce7364836b508334784d7fcdda5264621a", default-features = false, features = ["sig", "sign", "jws"] }
 # HUP-S5.4 test-only: resolve the app's ACL (permissions/main-window.toml + capabilities/*.json)
 # with Tauri's own resolver, to prove pop-out windows get no app command. Same versions tauri
 # already pulls in (no new crates).
