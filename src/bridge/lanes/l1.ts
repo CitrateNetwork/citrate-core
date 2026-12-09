@@ -37,6 +37,17 @@ export interface AgentWorktreeClose {
     | { kind: "failed"; error: string };
 }
 
+/** L1-WP21c: the default workspace folder (`~/Citrate Workspace`), from Rust
+ *  `lanes::l1::workspace_status::WorkspaceStatus`. */
+export interface WorkspaceStatus {
+  path: string;
+  /** A live read grant and a live write grant name exactly this folder. */
+  granted: boolean;
+  /** A new install whose first run granted the folder: the terminal default is on. False on an
+   *  upgrade, with no readable first-run marker, and on Windows. */
+  freshDefault: boolean;
+}
+
 /** L1-WP17b `hermes_serving_window`: the local model server's context window. `ctxTokens` is
  *  null while the server is not running. */
 export interface ServingWindow {
@@ -66,6 +77,10 @@ export interface AcpDomain {
    *  so the branch starts tainted). Data source: the same Rust-owned session body as the plain
    *  open (agentHarness.sessionOpen / sessionOpenCloud). Resolves with the session id. */
   sessionOpenBranch(cloud: boolean, systemPrompt: string, toolsJson: string, persona: SessionPersonaChoice | null, history: SessionSeedTurn[], branchOf: string[]): Promise<string>;
+  /** L1-WP21c `workspace_default_status`, read only. Data source: the grant document
+   *  (`<app data>/agent/agent-grants.json`), the member's home folder and the first-run marker of
+   *  the Hermes data folder. Read by the terminal default and the upgrade checklist card. */
+  workspaceStatus(): Promise<WorkspaceStatus>;
   /** L1-WP17b `hermes_serving_window`. Data source: the running llama-server's plan in core
    *  (`ServeState::ctx_size`), the same window `hermes_session_open` sends as `contextTokens`. */
   servingWindow(): Promise<ServingWindow>;

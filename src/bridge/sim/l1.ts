@@ -18,6 +18,8 @@ export function simAcp(_host: SimHost): AcpDomain {
     // #691: no sidecar in the preview, so no running turn to steer (the chat sends it next).
     sessionSteer: no("sessionSteer"),
     sessionOpenBranch: no("sessionOpenBranch"),
+    // L1-WP21c: the preview has no home folder or grant document, so no workspace to report.
+    workspaceStatus: no("workspaceStatus"),
     // L1-WP17b: the preview runs no local model server, so it has no serving window.
     servingWindow: no("servingWindow"),
     // L1-WP20c: avatar files live in the desktop app's data folder; the preview keeps none.
