@@ -162,3 +162,41 @@ describe("L6-WP11b Marketplace › Connected", () => {
     expect(row("mcp:linear")).not.toBeNull();
   });
 });
+
+describe("L6-WP11b part 2a remote revoke", () => {
+  it("a_remote_row_disconnects_through_connector_revoke", async () => {
+    const list = vi.spyOn(bridge.mcpCatalog, "connectorsList").mockResolvedValue(ROWS);
+    const revoke = vi.spyOn(bridge.mcpCatalog, "connectorRevoke").mockResolvedValue(view({ id: "mcp:linear", kind: "remote_mcp", connected: false }));
+    const native = vi.spyOn(bridge.connections, "disconnect");
+    await mount();
+    await act(async () => (row("mcp:linear")!.querySelector('[data-testid="connector-disconnect"]') as HTMLButtonElement).click());
+    await act(async () => (row("mcp:linear")!.querySelector('[data-testid="connector-disconnect-confirm"]') as HTMLButtonElement).click());
+    expect(revoke).toHaveBeenCalledWith("mcp:linear");
+    expect(native).not.toHaveBeenCalled();
+    expect(list).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("L6-WP11d health", () => {
+  it("health_shows_checked_time_and_error_text", async () => {
+    vi.spyOn(bridge.mcpCatalog, "connectorsList").mockResolvedValue(ROWS);
+    const health = vi
+      .spyOn(bridge.mcpCatalog, "connectorHealth")
+      .mockResolvedValueOnce({ id: "mcp:linear", ok: true, checkedAt: 1_800_000_200, latencyMs: 120, error: null, tokenExpiresAt: 1_800_003_600 })
+      .mockResolvedValueOnce({ id: "mcp:linear", ok: false, checkedAt: 1_800_000_300, latencyMs: null, error: "The server answered HTTP 503", tokenExpiresAt: null });
+    await mount();
+    const check = () => row("mcp:linear")!.querySelector('[data-testid="connector-check"]') as HTMLButtonElement;
+    await act(async () => check().click());
+    expect(health).toHaveBeenCalledWith("mcp:linear");
+    const line = () => row("mcp:linear")!.querySelector('[data-testid="connector-health"]')?.textContent ?? "";
+    expect(line()).toMatch(/Answering · 120 ms · checked /);
+    expect(line()).toMatch(/access valid until /);
+    expect(line()).not.toMatch(/renew/);
+    await act(async () => check().click());
+    expect(line()).toMatch(/Not answering: The server answered HTTP 503 · checked /);
+    // Only connected rows offer a check.
+    expect(row("mcp:acme-1a2b3c4d")!.querySelector('[data-testid="connector-check"]')).toBeNull();
+    // A native row is not checked with its provider from here: no Check, so it never says "Answering".
+    expect(row("native:github")!.querySelector('[data-testid="connector-check"]')).toBeNull();
+  });
+});

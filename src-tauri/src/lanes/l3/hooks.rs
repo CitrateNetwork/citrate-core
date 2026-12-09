@@ -11,17 +11,37 @@
 //! - `on_exit` after the existing sidecar teardown, on `ExitRequested` and again on `Exit`, so
 //!   it must be safe to run twice.
 //!
-//! Each is a registration point and does nothing until L3 adds work here (Rule 1).
+//! L3-WP16: `plugins` adds the tray plugin (the close-to-tray rule on the main window, the macOS
+//! dock click); `setup` manages the tray state and makes the menu-bar icon. L3-WP13 part b:
+//! `plugins` adds the notification plugin.
 
 use tauri::{App, AppHandle, Builder, Runtime};
 
 /// L3's Tauri plugins, registered after the existing ones.
 pub(crate) fn plugins<R: Runtime>(builder: Builder<R>) -> Builder<R> {
-    builder
+    let builder = builder.plugin(super::tray::plugin());
+    // L3-WP13 part b: OS notifications (permission asked only from the member's Allow).
+    builder.plugin(super::notify::plugin())
 }
 
 /// L3's start-up step. An error aborts start-up; `lanes::setup_all` names this lane in it.
-pub(crate) fn setup<R: Runtime>(_app: &App<R>) -> Result<(), Box<dyn std::error::Error>> {
+///
+/// L3-WP16: a tray icon that cannot be made never fails start-up; closing the window then quits
+/// as before (`tray::on_close_requested`). On a Linux desktop without the AppIndicator library
+/// the tray crate panics while loading it, so the build runs under `catch_unwind`.
+pub(crate) fn setup<R: Runtime>(app: &App<R>) -> Result<(), Box<dyn std::error::Error>> {
+    use tauri::Manager;
+    app.manage(super::tray::TrayState::<R>::new());
+    let handle = app.handle();
+    let built =
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| super::tray::build(handle)));
+    match built {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => eprintln!("[tray] no menu-bar icon this run, so closing the window quits: {e}"),
+        Err(_) => eprintln!(
+            "[tray] no menu-bar icon this run (the desktop's tray library is missing), so closing the window quits"
+        ),
+    }
     Ok(())
 }
 

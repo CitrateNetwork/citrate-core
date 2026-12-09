@@ -165,11 +165,31 @@ export interface ConnectorView {
   notConfiguredReason: string | null;
 }
 
+/** What `connector_health` returns (core `lanes::l6::connectors::ConnectorHealth`). */
+export interface ConnectorHealth {
+  id: string;
+  ok: boolean;
+  /** Unix seconds. */
+  checkedAt: number;
+  latencyMs: number | null;
+  error: string | null;
+  /** Unix seconds: when the sealed access token says it expires (not a promise of renewal). */
+  tokenExpiresAt: number | null;
+}
+
 export interface McpCatalogDomain {
   /** `connectors_list`. Data source: the custody vault slots `connection-<service>` and
    *  `connection-mcp-<connectorId>` (scope and time only), `mcp-servers.json`, the compiled provider
    *  registry and brand rows, and L1's MCP gateway report (absent in this build). */
   connectorsList(): Promise<ConnectorView[]>;
+  /** `connector_revoke { connectorId }`: revoked at the provider where it supports that, removed
+   *  from this computer whatever the answer. Resolves with the row after; rejects with what
+   *  happened when the provider did not confirm (the sign-in is gone either way). */
+  connectorRevoke(connectorId: string): Promise<ConnectorView>;
+  /** `connector_health { connectorId }`: a remote MCP row is probed with the unauthenticated MCP
+   *  probe (no token is sent) and carries its access token's stated expiry. A native row is
+   *  refused: it is not checked with its provider from here. */
+  connectorHealth(connectorId: string): Promise<ConnectorHealth>;
   /** `mcp_catalog_list`. Data source: the verified brand servers compiled into the app, the
    *  signed subregistry when the catalog key is issued (refused with the reason otherwise), and
    *  the saved MCP servers for the installed flag. */

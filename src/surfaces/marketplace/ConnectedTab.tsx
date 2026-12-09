@@ -8,12 +8,13 @@
 // build). Each row shows whether it is connected, its trust badge, whether the agent can use it,
 // and why it cannot connect when it cannot. A connected native row disconnects through
 // `connection_disconnect` (revoked at the provider where the provider supports it) after the member
-// confirms. Revoke and a health check for a remote MCP connection need `connector_revoke` and
-// `connector_health` (part 2).
+// confirms; a connected remote MCP row through `connector_revoke` (part 2a). Check runs
+// `connector_health` (part 2b: an unauthenticated MCP probe, no token sent) on a remote MCP row. The auth-required
+// row comes with L3's inbox item.
 import { useEffect, useState } from "react";
 import { bridge } from "../../bridge";
 import { isUnavailable } from "../../bridge/types";
-import type { ConnectorView } from "../../bridge/lanes/l6";
+import type { ConnectorHealth, ConnectorView } from "../../bridge/lanes/l6";
 import { badgeText } from "./trustBadge";
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -29,6 +30,19 @@ function when(secs: number): string {
   return new Date(secs * 1000).toLocaleDateString();
 }
 
+function at(secs: number): string {
+  return new Date(secs * 1000).toLocaleString();
+}
+
+/** The health line of a row after a check. */
+export function healthText(h: ConnectorHealth): string {
+  const parts = [h.ok ? "Answering" : `Not answering: ${h.error ?? "no answer"}`];
+  if (h.ok && h.latencyMs !== null) parts.push(`${h.latencyMs} ms`);
+  parts.push(`checked ${at(h.checkedAt)}`);
+  if (h.tokenExpiresAt) parts.push(`access valid until ${at(h.tokenExpiresAt)}`);
+  return parts.join(" · ");
+}
+
 export function ConnectorRow({
   v,
   busy,
@@ -41,7 +55,21 @@ export function ConnectorRow({
   onDisconnect: () => void;
 }) {
   const [confirming, setConfirming] = useState(false);
-  const native = v.id.startsWith("native:");
+  const [health, setHealth] = useState<string | null>(null);
+  const [checking, setChecking] = useState(false);
+  // Only a remote MCP row is checked (with the server itself); a native row is not checked with
+  // its provider from here, so it offers no Check.
+  const checkable = v.kind === "remote_mcp";
+  const check = async () => {
+    setChecking(true);
+    try {
+      setHealth(healthText(await bridge.mcpCatalog.connectorHealth(v.id)));
+    } catch (e) {
+      setHealth(`Not answering: ${message(e)}`);
+    } finally {
+      setChecking(false);
+    }
+  };
   return (
     <li className="surface" data-connector={v.id} style={{ padding: "12px 16px", display: "flex", flexDirection: "column", gap: 6, listStyle: "none" }}>
       <span style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
@@ -64,14 +92,24 @@ export function ConnectorRow({
           {error}
         </span>
       )}
-      {native && v.connected && !confirming && (
-        <span>
+      {health && (
+        <span className="mono" data-testid="connector-health" style={{ fontSize: 10.5, color: "var(--tx-3)" }}>
+          {health}
+        </span>
+      )}
+      {v.connected && !confirming && (
+        <span style={{ display: "flex", gap: 8 }}>
+          {checkable && (
+            <button type="button" className="btn btn-ghost" data-testid="connector-check" disabled={busy || checking} onClick={() => void check()}>
+              Check
+            </button>
+          )}
           <button type="button" className="btn btn-ghost" data-testid="connector-disconnect" disabled={busy} onClick={() => setConfirming(true)}>
             Disconnect
           </button>
         </span>
       )}
-      {native && v.connected && confirming && (
+      {v.connected && confirming && (
         <span role="group" aria-label={`Disconnect ${v.name}`} style={{ display: "flex", flexDirection: "column", gap: 6 }}>
           <span style={muted}>
             This removes the sign-in from this computer and revokes it at {v.name} where {v.name} supports that. Your agent loses this connection.
@@ -121,7 +159,8 @@ export function ConnectedTab() {
     setBusy(v.id);
     setErrors((cur) => ({ ...cur, [v.id]: "" }));
     try {
-      await bridge.connections.disconnect(v.id.slice("native:".length));
+      if (v.id.startsWith("native:")) await bridge.connections.disconnect(v.id.slice("native:".length));
+      else await bridge.mcpCatalog.connectorRevoke(v.id);
     } catch (e) {
       setErrors((cur) => ({ ...cur, [v.id]: message(e) }));
     } finally {

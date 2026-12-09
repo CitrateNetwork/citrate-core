@@ -75,19 +75,6 @@ a35033fe5cd0e88dfc864ae52f02da5fd8353042f269acc3ba8b7fbc029ed3cc  hermes-aarch64
 # x86_64 Linux release stages it from runtime-deps (docs/RELEASE_LINUX.md section 2), it does not rebuild it.
 40f23b24bace4a5a32b01df8799d1736f985c6bff5400f1b883ce46e77de23d7  hermes-x86_64-unknown-linux-gnu-7b8d06ffa7c9
 5d33f9a0a1e1ad59357dbb2e2947b213de1a6a8e30a079f42fd220edbe2cd15c  hermes-x86_64-unknown-linux-gnu-7b8d06ffa7c9.PROVENANCE.txt
-# 2026-11-30 (L0-WP18, E14.1b): mem-mcp moves to citrate-memories 7e16645a on every OS (#34 candle 0.11.1 +
-# bge golden, #36 per-install Windows pipe, #39 RUSTSEC-2026-0620). Owner decision 2026-11-29: built and
-# fingerprinted on GitHub-hosted runners by .github/workflows/sidecar-pins.yml run 46334824468 (macos-15 with
-# Xcode 16.4, ubuntu-22.04 glibc 2.35, ubuntu-24.04-arm glibc 2.39), two clean builds per target with the
-# same bytes; each PROVENANCE record is pinned next to its binary. x86_64 Linux is a fixed asset (the bytes
-# embed the runner's build root). Upload to runtime-deps under these new names: owner-approved step,
-# verified by download. The 5aeda317 and 451857e0 assets stay on runtime-deps, no longer staged.
-56d2286f7b3c3f979487dc0ee10325bfe2983145baa9e4c56950d9f7fa5a2148  mem-mcp-aarch64-apple-darwin-7e16645ac416
-615a0dd853e730d051477a2553f10a0c8860df3cf6948f2439d6aaf08037051e  mem-mcp-aarch64-apple-darwin-7e16645ac416.PROVENANCE.txt
-41dcb046f5f87398bc9964c1a9e271555b184076cc7326184de324af9691fd68  mem-mcp-aarch64-unknown-linux-gnu-7e16645ac416
-4c57400274da9107231367f16c7786f8e1021a809f24a801d4fa01828cac365d  mem-mcp-aarch64-unknown-linux-gnu-7e16645ac416.PROVENANCE.txt
-8d7c0f1a6e5076658e9c58efdaedccd4544e563296db3ed314470bd73cf87ffd  mem-mcp-x86_64-unknown-linux-gnu-7e16645ac416
-31dd93af0e8ebbb5fedcfc7de71c471a300e317d744a48519aba4fc6a53e8c5b  mem-mcp-x86_64-unknown-linux-gnu-7e16645ac416.PROVENANCE.txt
 # 2026-11-08 Linux aarch64 (release.yml release-linux-aarch64, ubuntu-24.04-arm): the bytes 0.5.2
 # shipped for aarch64-unknown-linux-gnu, moved here from inline sha256s in release/components.json
 # (same digests) so release.yml stages them from runtime-deps as it does the macOS ones. Built by the
@@ -196,11 +183,6 @@ a724111e02ab42377ac9f430fa9577ac132787e9035477eec529fc1fd99496d6  citrate-x86_64
 dfbc786ba52265fba193b1081de6f6a2fbb2b1572fde9717485b99f355eb53b6  citrate-x86_64-pc-windows-msvc-98c513ec47d8.PROVENANCE.txt
 0850d618919f3f1e618bba4f02cec928a12a2c5ff1d4b503761618ef0d3370ee  node-agent-x86_64-pc-windows-msvc-1d8cb8e4e24a
 c939cb395b91fe62342c4837f45adf9ab97e78b18d2523c0d52b7993488fee01  node-agent-x86_64-pc-windows-msvc-1d8cb8e4e24a.PROVENANCE.txt
-# 2026-11-30 (L0-WP18): mem-mcp 7e16645a for Windows, release-windows.yml run 46338533692 (windows-2022,
-# rustc 1.96.0, --locked, static C runtime; one build, Windows bytes do not reproduce run to run). Upload
-# under these names (the record is the run's mem-mcp.provenance): owner-approved step. Smoke run owed.
-6650d7b457f3cb54f57023dcdbbffedf34f6572c1a1fd0699ab2cfd4757f12f2  mem-mcp-x86_64-pc-windows-msvc-7e16645ac416
-0c68ab32ab6ce04dd7634f072195a096a2f8d5c36f27177cc858c6dd02d08a88  mem-mcp-x86_64-pc-windows-msvc-7e16645ac416.PROVENANCE.txt
 87d01917063e3c3ed0a4e6ed3723d2272d49895213384b09f305876e09d082d7  mem-mcp-x86_64-pc-windows-msvc-451857e035dd
 93795244964d9927950e986d2929f373650ad168e02b23099398912db80a299a  mem-mcp-x86_64-pc-windows-msvc-451857e035dd.PROVENANCE.txt
 3bc305840b5affc8489955fe861d7c0d31086a44a4d251425d9dc13dd189e981  comms-member-daemon-x86_64-pc-windows-msvc-f6652a56b92f
@@ -225,3 +207,57 @@ e7fb260a7a83ad8a62b8630311432e071ae1679aeba0abf0a2fa62066464b802  cluster-daemon
 # uploaded as the .PROVENANCE.txt below. Owner-approved upload, verified by download. Smoke run owed (smoke=false).
 bcc39cda8082ce82c436a5c646b5089a5fe39db0c27ccf92f95c1962c2fe3d72  cluster-daemon-x86_64-pc-windows-msvc-6d91ee6ebb1b
 7feddbdc78172aab58c3ce06d84eb675e362591378ba533fb53bb208381f2cdd  cluster-daemon-x86_64-pc-windows-msvc-6d91ee6ebb1b.PROVENANCE.txt
+# 2026-11-30 (L0-WP18c): cluster-daemon moves to citrate-cluster 2fb60c90 (main #31: L7-WP10 listen addresses and
+# private-only mode #28/#30, the PQ inner layer on direct links #31). Built and fingerprinted on GitHub-hosted
+# runners (owner decision 2026-11-29 for cargo sidecars) by .github/workflows/sidecar-pins.yml run 46392696337
+# (workflow_dispatch on a throwaway ref, rev 2fb60c90): macOS on macos-15 (Xcode 16.4), Linux x86_64 on
+# ubuntu-22.04 (glibc 2.35), Linux aarch64 on ubuntu-24.04-arm (glibc 2.39); rustc 1.96.0, --locked, two clean
+# builds with the same bytes each; each PROVENANCE record is pinned next to its bytes. Upload of these six files
+# to runtime-deps under these names: owner-approved step, verified by download. Windows is pending (release-windows.yml).
+# The 6d91ee6e assets stay on runtime-deps, no longer staged.
+48b9ce12393a671b2594f265c970e7efa7356516226bb251e864adaa6f167ca1  cluster-daemon-aarch64-apple-darwin-2fb60c906302
+1f6b5dfc1e81fa1c4e7d74a0463cb0a3e5648813f65180d9808878cfe3afd5c9  cluster-daemon-aarch64-apple-darwin-2fb60c906302.PROVENANCE.txt
+e14901fa75bdf5f6fb1658aa24fd9a41fdc1d8ba6e1832018b0188f880d45c69  cluster-daemon-x86_64-unknown-linux-gnu-2fb60c906302
+6a7ee6717f451f491b6d95abd26012b34aa21a9663d76fd63d29be8fbac84b7b  cluster-daemon-x86_64-unknown-linux-gnu-2fb60c906302.PROVENANCE.txt
+c0fe2c42d39a4f531f10520fccdbd1355f8438995e3a3aee6f7fa0e722110438  cluster-daemon-aarch64-unknown-linux-gnu-2fb60c906302
+3be8cde40d38ba400e3caf49274b0a3363315031129aa0b955e7e14c4cbd63d0  cluster-daemon-aarch64-unknown-linux-gnu-2fb60c906302.PROVENANCE.txt
+# 2026-11-30 (L0-WP18c): cluster-daemon 2fb60c90 for Windows, from release-windows.yml run 46398589754 (windows-2022,
+# win22/20261123.376.1, rustc 1.96.0, --locked, static CRT); its record is that run's cluster-daemon.provenance,
+# uploaded as the .PROVENANCE.txt below. Owner-approved upload, verified by download. Smoke run owed (smoke=false).
+9558abbaafb1709029b20758a17fb31a6bb50aa0cf31ad6e3edc406520d4cb8b  cluster-daemon-x86_64-pc-windows-msvc-2fb60c906302
+feb2b3c3253d71de558cd05074f231a8c56bbb4b867f81bf52c1bd17252c1107  cluster-daemon-x86_64-pc-windows-msvc-2fb60c906302.PROVENANCE.txt
+# 2026-11-30 (L0-WP18d): cluster-daemon moves to citrate-cluster 88056aae (main #33: relayed circuits run the PQ
+# inner layer too, #32; the Windows dcutr fix, #33). Built and fingerprinted on GitHub-hosted runners by
+# .github/workflows/sidecar-pins.yml run 46409468919 (workflow_dispatch on a throwaway ref, rev 88056aae): macOS on
+# macos-15 (Xcode 16.4), Linux x86_64 on ubuntu-22.04, Linux aarch64 on ubuntu-24.04-arm; rustc 1.96.0, --locked, two
+# clean builds with the same bytes each; each PROVENANCE record is pinned next to its bytes. Owner-approved upload,
+# verified by download. Windows pending. The 2fb60c90 assets stay on runtime-deps, no longer staged.
+06afea41fc3481e5d68f21c6fcc12f5081ecae447376441efbe56ca079739d64  cluster-daemon-aarch64-apple-darwin-88056aae3ff5
+c029f5e5d44a644355fbae322ab721973336bd16fe7603d0ae18a9cb1ea3d640  cluster-daemon-aarch64-apple-darwin-88056aae3ff5.PROVENANCE.txt
+b48c4dc65dadb808d590438fcfaaa1d474d44e2b9bbc6feb4b23a784df3d8265  cluster-daemon-x86_64-unknown-linux-gnu-88056aae3ff5-sha256-b48c4dc65dadb808d590438fcfaaa1d474d44e2b9bbc6feb4b23a784df3d8265
+47bcdd06ca998cd644353c4eb61354c0e59f11bc549a86e9fb72b0ee92818150  cluster-daemon-x86_64-unknown-linux-gnu-88056aae3ff5-sha256-b48c4dc65dadb808d590438fcfaaa1d474d44e2b9bbc6feb4b23a784df3d8265.PROVENANCE.txt
+4ffceadc272bc345692d292153783fd916e6cd6fd307ccc7fe2e559fd9012dec  cluster-daemon-aarch64-unknown-linux-gnu-88056aae3ff5
+14d50c854de9eb6d1e5fb70bc6f93b469150c2896175cfc6e2a9b71b78694443  cluster-daemon-aarch64-unknown-linux-gnu-88056aae3ff5.PROVENANCE.txt
+# 2026-12-07 (L0-WP18d): cluster-daemon 88056aae for Windows, from release-windows.yml run 47766985050 (windows-2022,
+# win22/20261129.381.1, rustc 1.96.0, --locked, static CRT, dry_run_stage=build on this branch); its record is that
+# run's cluster-daemon.provenance, to upload as the .PROVENANCE.txt below. Owner-approved upload, verified by download.
+# Smoke run owed (smoke=false).
+79b7c37d6f64da6c6528192da4a5f3b3691852ec12511fc9d9315a7eada06200  cluster-daemon-x86_64-pc-windows-msvc-88056aae3ff5
+9fe32de7ea4f5c2e55ce8f87cc6f77f11aa541354bcd491bb66bb75677a17851  cluster-daemon-x86_64-pc-windows-msvc-88056aae3ff5.PROVENANCE.txt
+# 2026-12-07 (L0-WP10r): hermes-sidecar moves to CitrateNetwork/citrate-agent-runtime 4e0f6f91 (main after #160 P-TLS: one rustls/aws-lc-rs provider, hybrid X25519MLKEM768 first, TLS 1.3 only, installed first; plus #161 wasmtime 50.0.4 (RUSTSEC, needs rustc >= 1.97, so build.toolchain 1.98.1), #162 serde_json 1.0.157, #131 L1-WP07d, #144 capsule dual signatures, L2-WP11b Windows sandbox). Built and fingerprinted on GitHub-hosted
+# runners by .github/workflows/sidecar-pins.yml run 47822374487 (workflow_dispatch on this PR's branch at 06cdaf6e): macOS on macos-15, Linux x86_64 on ubuntu-22.04, Linux aarch64 on
+# ubuntu-24.04-arm; rustc 1.98.1 (hermes-sidecar build.toolchain: wasmtime 50 needs >= 1.97), --locked, two clean builds with the
+# same bytes each; each PROVENANCE record is pinned next to its bytes. Owner-approved upload (new names only, never overwrite),
+# verified by download. Windows: the release-windows run 47834800097 block below. The 7b8d06ff assets stay on runtime-deps, no
+# longer staged.
+82fed561aa9f26679f23bf9ded8a7ab984e459ab43f968751779f5c4e4af32da  hermes-aarch64-apple-darwin-4e0f6f9165c7
+8668c8dbc60791c3c5fe35cdb50b223ad9c48cb2dd0a8a883144c6601875056e  hermes-aarch64-apple-darwin-4e0f6f9165c7.PROVENANCE.txt
+83e12e875165221dbd26c3256e928f2cb9a11cd6aeec2ddf9354b950ac433068  hermes-x86_64-unknown-linux-gnu-4e0f6f9165c7-sha256-83e12e875165221dbd26c3256e928f2cb9a11cd6aeec2ddf9354b950ac433068
+28abe17a793a8431d0f5973089d7dd5832147a557c5d0753fa79677a04d68b3d  hermes-x86_64-unknown-linux-gnu-4e0f6f9165c7-sha256-83e12e875165221dbd26c3256e928f2cb9a11cd6aeec2ddf9354b950ac433068.PROVENANCE.txt
+7556a46471f9be1a8eb5bdd258369afef59e3a848aab8ce28dbf478d7209d97c  hermes-aarch64-unknown-linux-gnu-4e0f6f9165c7
+7cb20fc2061c4d9fc95022da182fb23e806ef29dab81e61db650ddb2d25e60b2  hermes-aarch64-unknown-linux-gnu-4e0f6f9165c7.PROVENANCE.txt
+# 2026-12-07: hermes 4e0f6f91 for Windows, from release-windows.yml run 47834800097 (windows-2022, win22/20261129.381.1,
+# rustc 1.98.1, --locked, static CRT, dry_run_stage=build on this branch); its record is that run's hermes.provenance.
+# Owner-approved upload (new names only), verified by download. Smoke run owed (smoke=false).
+001cd5ea1681595ab2a93d81583246059d19403dc617db26d38fa3ed46b0e4bd  hermes-x86_64-pc-windows-msvc-4e0f6f9165c7
+008983bdb162e47510c40e155f1f2369bcbf00cc8b60618a31deaa81a3ab2deb  hermes-x86_64-pc-windows-msvc-4e0f6f9165c7.PROVENANCE.txt

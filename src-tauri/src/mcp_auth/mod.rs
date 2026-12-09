@@ -36,6 +36,7 @@
 
 pub(crate) mod discovery;
 pub(crate) mod flow;
+pub(crate) mod health;
 pub(crate) mod http;
 pub(crate) mod migration;
 pub(crate) mod policy;
@@ -49,6 +50,8 @@ mod discovery_tests;
 mod fixtures;
 #[cfg(test)]
 mod flow_tests;
+#[cfg(test)]
+mod health_tests;
 #[cfg(test)]
 mod http_tests;
 #[cfg(test)]

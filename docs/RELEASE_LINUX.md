@@ -61,7 +61,7 @@ work/
 ├── citrate-core            # this repo
 ├── citrate-chain           # → citrate node   (bin: citrate)
 ├── citrate-node-agent      # → node-agent
-├── citrate-memories        # → mem-mcp   (7e16645a, staged from runtime-deps on x86_64; import-corpus and the store key file; features rocksdb,transformer)
+├── citrate-memories        # → mem-mcp   (5aeda317 or later: import-corpus and the store key file; features rocksdb,transformer)
 ├── citrate-comms           # → comms-member-daemon
 ├── citrate-cluster         # → cluster-daemon
 └── citrate-agent-runtime   # → hermes (agent-sidecar)
@@ -97,17 +97,28 @@ release.yml does for the macOS node. Do not rebuild the node on the release host
 pin to match. Until the digests are posted, the node's Linux targets stay under `pending` in
 `release/components.json`.
 
-**Exception (0.6.0, hermes 7b8d06ff): hermes x86_64 is a fixed uploaded asset too.** Its pin was
-built on a GitHub-hosted ubuntu-22.04 runner (sidecar-pins.yml run 46314051945, owner decision
+**Exception (0.6.0, hermes 4e0f6f91): hermes x86_64 is a fixed uploaded asset too.** Its pin was
+built on a GitHub-hosted ubuntu-22.04 runner (sidecar-pins.yml run 47822374487, rustc 1.98.1; owner decision
 2026-11-29), and the bytes embed that runner's build root, so `build-hermes.sh` on this host does not
 reproduce them and stops. Stage the uploaded bytes instead of building (the pin is the
 `runtime_deps_asset` line in `src-tauri/runtime-deps.sha256`; fail closed on any mismatch):
 
 ```bash
-A=hermes-x86_64-unknown-linux-gnu-7b8d06ffa7c9
+A=hermes-x86_64-unknown-linux-gnu-4e0f6f9165c7-sha256-83e12e875165221dbd26c3256e928f2cb9a11cd6aeec2ddf9354b950ac433068
 gh release download runtime-deps --repo CitrateNetwork/citrate-core --pattern "$A" --dir /tmp/rd
 grep -E "  $A\$" src-tauri/runtime-deps.sha256 | (cd /tmp/rd && shasum -a 256 -c --strict)
 install -m 755 "/tmp/rd/$A" src-tauri/binaries/hermes-x86_64-unknown-linux-gnu
+```
+
+**cluster-daemon 88056aae (L0-WP18d) is staged the same way.** Its x86_64 pin was built on the
+same GitHub-hosted ubuntu-22.04 image (sidecar-pins.yml run 46409468919), so it embeds that runner's
+build root too:
+
+```bash
+A=cluster-daemon-x86_64-unknown-linux-gnu-88056aae3ff5-sha256-b48c4dc65dadb808d590438fcfaaa1d474d44e2b9bbc6feb4b23a784df3d8265
+gh release download runtime-deps --repo CitrateNetwork/citrate-core --pattern "$A" --dir /tmp/rd
+grep -E "  $A\$" src-tauri/runtime-deps.sha256 | (cd /tmp/rd && shasum -a 256 -c --strict)
+install -m 755 "/tmp/rd/$A" src-tauri/binaries/cluster-daemon-x86_64-unknown-linux-gnu
 ```
 
 ```bash
@@ -115,28 +126,15 @@ cd citrate-core
 TRIPLE=x86_64-unknown-linux-gnu
 scripts/build-sidecar.sh        --target "$TRIPLE"   # citrate node (gated; --chain to override dir)
 scripts/build-comms-daemon.sh   --target "$TRIPLE"   # comms-member-daemon (--comms to override)
-scripts/build-cluster-daemon.sh --target "$TRIPLE"   # cluster-daemon      (--cluster to override)
+# cluster-daemon: staged from runtime-deps (the exception above), not built here
 # hermes/agent-sidecar: staged from runtime-deps (the exception above), not built here
 scripts/build-component.sh node-agent --target "$TRIPLE"
-# mem-mcp: staged from runtime-deps (L0-WP18 below), not built here
+scripts/build-component.sh mem-mcp    --target "$TRIPLE"   # --features rocksdb,transformer (from the manifest)
 scripts/build-component.sh kubo       --target "$TRIPLE"   # upstream Kubo, archive + binary digests checked
 ```
 
 Run these ON the Linux box (host == target): Hermes is pinned stripped, and only a host of the
 target's OS can strip it.
-
-**Exception (0.6.0, mem-mcp 7e16645a, L0-WP18): mem-mcp x86_64 is a fixed uploaded asset.** Its pin
-was built on a GitHub-hosted ubuntu-22.04 runner (sidecar-pins.yml run 46334824468, owner decision
-2026-11-29), and the bytes embed that runner's build root, so `build-component.sh mem-mcp` on this host
-does not reproduce them and stops. Stage the uploaded bytes instead (the pin is the
-`runtime_deps_asset` line in `src-tauri/runtime-deps.sha256`; fail closed on any mismatch):
-
-```bash
-A=mem-mcp-x86_64-unknown-linux-gnu-7e16645ac416
-gh release download runtime-deps --repo CitrateNetwork/citrate-core --pattern "$A" --dir /tmp/rd
-grep -E "  $A\$" src-tauri/runtime-deps.sha256 | (cd /tmp/rd && shasum -a 256 -c --strict)
-install -m 755 "/tmp/rd/$A" src-tauri/binaries/mem-mcp-x86_64-unknown-linux-gnu
-```
 
 **Reproducible components.** A component with `build.reproducible: true` in the manifest builds
 with `SOURCE_DATE_EPOCH` set to the pinned commit's time, `TZ=UTC`, `LC_ALL=C`, and the build tree
@@ -260,11 +258,19 @@ node scripts/check-bundle.mjs staged --overlay src-tauri/tauri.bundle-linux.conf
 npx tauri build --config src-tauri/tauri.bundle-linux.conf.json
 ```
 
+The `.deb` depends on `libayatana-appindicator3-1` (L0-WP10f): close-to-tray is on by default in
+0.6.0 (owner 2026-11-30, L3-WP16), and the tray loads that library at run time. The overlay names it
+in `bundle.linux.deb.depends`, and Tauri also adds the tray library it finds through pkg-config on
+the build host, so build with `libayatana-appindicator3-dev` (step 0), never the legacy
+`libappindicator3-dev`: its `libappindicator3-1` is not in Debian 12+, and `check-bundle.mjs deb`
+refuses a package that depends on it. The AppImage carries the library itself.
+
 Then check what the build made, from the files only. The `.deb` is unpacked with `ar` and `tar`,
 and the AppImage's squashfs with `unsquashfs` (`apt install squashfs-tools`) at the offset its ELF
 header gives. Neither is run (never `--appimage-extract`). Each check needs every sidecar in
-`usr/bin/` and every staged resource in `usr/lib/<productName>/` with the staged bytes; it
-fails closed:
+`usr/bin/` and every staged resource in `usr/lib/<productName>/` with the staged bytes, and the
+`deb` check also reads the package's control `Depends` (every overlay entry present, no
+`libappindicator3-1`); it fails closed:
 
 ```bash
 node scripts/check-bundle.mjs deb      --deb      src-tauri/target/release/bundle/deb/*.deb           --overlay src-tauri/tauri.bundle-linux.conf.json --target "$TRIPLE"
@@ -386,9 +392,11 @@ pin moves (a new node rev), this is how the first aarch64 build of that rev is m
 it, then upload it. If a component's aarch64 pin is owed, list it under `pending`; the check then
 does not demand it of release.yml, and the Linux bundle build fails closed until it is pinned.
 
-**Dry run of the pinned bytes** (`dry_run: true`, `dry_run_stage: pinned`, 2026-11-24): the aarch64 job
-stages the pinned runtime-deps sidecars, checked against `src-tauri/runtime-deps.sha256`, exactly as a
-release run does, and bundles them unsigned (the macOS job ignores the option). A rebuilt sidecar
+**Dry run of the pinned bytes** (`dry_run: true`, `dry_run_stage: pinned`, 2026-11-24; the default and
+on the macOS job too since L0-WP21m, 2026-11-30): the aarch64 job stages the pinned runtime-deps
+sidecars, checked against `src-tauri/runtime-deps.sha256`, exactly as a release run does, proves each
+staged file is its pin (`component-pins.mjs verify-staged-digests`, fails closed), and bundles them
+unsigned. `dry_run_stage: build` rebuilds them from source instead (a reproducibility probe). A rebuilt sidecar
 that does not reproduce its pin, and the node, which never does, would otherwise put other bytes in
 the packages. This is how the 0.5.9 aarch64 packages are made: the release has no GitHub release and
 no tag, so the release Mac signs their update files with the updater key, as it does for Linux x86_64

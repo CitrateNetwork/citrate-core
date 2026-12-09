@@ -60,6 +60,8 @@
 //! unchanged.
 #![cfg_attr(not(test), allow(dead_code))]
 
+use crate::lanes::l2::hic::action::{ActionClass, ActionCost, ActionScope};
+use crate::lanes::l2::hic::engine::{Decision, DenyCode};
 use crate::node_mcp_http::{read_request, HttpRequest, HttpResponse, DEFAULT_PORT, MCP_PATH};
 use crate::node_mcp_protocol::{
     CallerCtx, McpCore, INVALID_PARAMS, INVALID_REQUEST, METHOD_NOT_FOUND, PARSE_ERROR,
@@ -101,7 +103,118 @@ const NODE_OFF: &str = "node tools are off: the member's node MCP setting is off
 const SOCKET_TIMEOUT: Duration = Duration::from_secs(15);
 /// Shown as the caller in the node core's call log (never on a card: the caller is read-only).
 const CALLER_LABEL: &str = "Agent session (gateway)";
-const INSTRUCTIONS: &str = "Citrate Core's tools for this agent session. node__* tools read this member's Citrate node (chain 40204) and answer at once. Nothing here signs, sends or changes anything.";
+const INSTRUCTIONS: &str = "Citrate Core's tools for this agent session. node__* tools read this member's Citrate node (chain 40204) and answer at once. member__notify_member sends the member a short notification from you, within their quiet hours and your hourly limit. Nothing here signs, spends or changes the member's files or chain state.";
+
+/// L1-WP16c: one tool a lane offers ACP agents through the gateway, under its own server name
+/// (`<server>__<name>`). Mounted only for tools that need no approval card, because the lane's
+/// own handler is the limit (L3's `notify_member`: its router applies the member's choices, quiet
+/// hours and the agent's hourly limit). Tools that need a per-call HIC card wait for WP16b.
+#[derive(Clone, Copy)]
+pub(crate) struct LaneTool {
+    pub server: &'static str,
+    pub name: &'static str,
+    pub title: &'static str,
+    pub description: &'static str,
+    pub input_schema: fn() -> Value,
+}
+
+/// Runs a mounted lane tool: `(the call, tool name, arguments)`. `None` means the handler does
+/// not own that tool (answered as a tool error, never as a success).
+pub(crate) type LaneHandler =
+    Arc<dyn Fn(&LaneCall<'_>, &str, &Value) -> Option<Result<Value, String>> + Send + Sync>;
+
+/// L1-WP16b: one effect a lane tool wants to have, for the HIC decision. The gateway adds the
+/// session and the agent; the lane never names them.
+#[derive(Clone, Debug)]
+pub(crate) struct LaneAction {
+    pub class: ActionClass,
+    pub scope: ActionScope,
+    pub cost: ActionCost,
+    pub summary: String,
+}
+
+/// L1-WP16b: decides one [`LaneAction`] for `(published session key, agent id)`. The app installs
+/// one over L2's `HicEngine::decide`; it builds the full request from core's own record of the
+/// session (harness, sandbox, taint), never from the agent, and writes the record of an allow
+/// before it answers (H-8).
+pub(crate) type LaneDecider = Arc<dyn Fn(&str, &str, &LaneAction) -> Decision + Send + Sync>;
+
+/// L1-WP16b: what a lane handler knows about the call. `session` is the published core session
+/// key (`<runtime id>:<ACP session id>`), set once the session is published
+/// ([`McpGateway::bind_session`]); never the lease key or the bearer.
+pub(crate) struct LaneCall<'a> {
+    pub agent: &'a str,
+    pub session: Option<&'a str>,
+    decider: Option<&'a LaneDecider>,
+}
+
+impl LaneCall<'_> {
+    /// The HIC decision for `action` in this call's session. With no published session, or no
+    /// decider installed (rollback: every lane action refused), it is a deny and nothing is asked.
+    pub(crate) fn decide(&self, action: &LaneAction) -> Decision {
+        let Some(session) = self.session else {
+            return Decision::Deny {
+                code: DenyCode::OutsideScope,
+                reason: "this agent session is not published yet, so no action runs".into(),
+            };
+        };
+        match self.decider {
+            Some(d) => d(session, self.agent, action),
+            None => Decision::Deny {
+                code: DenyCode::OutsideScope,
+                reason: "no HIC policy is installed for gateway tools, so no action runs".into(),
+            },
+        }
+    }
+}
+
+/// The lane tools of one gateway and their handler.
+struct LaneTools {
+    tools: Vec<LaneTool>,
+    handler: LaneHandler,
+}
+
+impl LaneTools {
+    fn find(&self, gateway_name: &str) -> Option<&LaneTool> {
+        let (server, tool) = split_namespaced(gateway_name)?;
+        self.tools
+            .iter()
+            .find(|t| t.server == server && t.name == tool)
+    }
+}
+
+fn lane_tool_json(t: &LaneTool) -> Option<Value> {
+    Some(json!({
+        "name": namespaced(t.server, t.name)?,
+        "title": t.title,
+        "description": t.description,
+        "inputSchema": (t.input_schema)(),
+        "annotations": {
+            "title": t.title,
+            "readOnlyHint": false,
+            "destructiveHint": false,
+            "idempotentHint": false,
+            "openWorldHint": false,
+        },
+    }))
+}
+
+fn lane_ok(value: Value) -> Value {
+    let structured = if value.is_object() {
+        value
+    } else {
+        json!({ "result": value })
+    };
+    json!({
+        "content": [{"type": "text", "text": structured.to_string()}],
+        "structuredContent": structured,
+        "isError": false,
+    })
+}
+
+fn lane_err(message: &str) -> Value {
+    json!({"content": [{"type": "text", "text": message}], "isError": true})
+}
 
 /// `[a-z0-9-]`, 1 to 32 characters: no `_`, so a namespaced name splits at its first `__`.
 pub(crate) fn valid_server_name(s: &str) -> bool {
@@ -153,6 +266,12 @@ fn session_key_ok(s: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b':' | b'_' | b'-' | b'.'))
 }
 
+/// A published core session key (`<runtime id>:<ACP session id>`): the gateway's session-key
+/// charset and length, with a `:`.
+fn published_key_ok(s: &str) -> bool {
+    session_key_ok(s) && s.contains(':')
+}
+
 /// Constant-time equality of two digests.
 fn ct_eq(a: &[u8; 32], b: &[u8; 32]) -> bool {
     a.iter().zip(b.iter()).fold(0u8, |d, (x, y)| d | (x ^ y)) == 0
@@ -163,6 +282,8 @@ struct Record {
     session: String,
     digest: [u8; 32],
     nonce: u64,
+    /// L1-WP16b: the published core session key, once bound. A re-mint clears it.
+    published: Option<String>,
 }
 
 #[derive(Default)]
@@ -207,6 +328,7 @@ impl Bearers {
         if let Some(e) = g.iter_mut().find(|r| r.session == session) {
             e.digest = digest;
             e.nonce = nonce;
+            e.published = None;
         } else if g.len() >= MAX_SESSIONS {
             return Err(format!("gateway: {MAX_SESSIONS} sessions are open already"));
         } else {
@@ -214,6 +336,7 @@ impl Bearers {
                 session: session.to_string(),
                 digest,
                 nonce,
+                published: None,
             });
         }
         Ok(bearer)
@@ -234,6 +357,14 @@ impl Bearers {
         hit
     }
 
+    /// L1-WP16b: the published core session key bound to the live lease `session`, if any.
+    fn published(&self, session: &str) -> Option<String> {
+        self.lock()
+            .iter()
+            .find(|r| r.session == session)
+            .and_then(|r| r.published.clone())
+    }
+
     fn revoke(&self, session: &str) -> bool {
         let mut g = self.lock();
         let before = g.len();
@@ -247,6 +378,8 @@ impl Bearers {
 pub(crate) struct McpGateway {
     core: Arc<McpCore>,
     node_on: NodeToggle,
+    lanes: Option<LaneTools>,
+    decider: Option<LaneDecider>,
     bearers: Bearers,
     running: Mutex<HashMap<String, usize>>,
 }
@@ -308,13 +441,94 @@ impl McpGateway {
         McpGateway {
             core,
             node_on,
+            lanes: None,
             bearers: Bearers::default(),
+            decider: None,
             running: Mutex::new(HashMap::new()),
         }
     }
 
+    /// L1-WP16b: install the HIC decider lane actions ask ([`LaneCall::decide`]).
+    pub(crate) fn with_decider(mut self, decider: LaneDecider) -> Self {
+        self.decider = Some(decider);
+        self
+    }
+
+    /// L1-WP16b: bind the live lease `lease_key` to its published core session key (once). False
+    /// when the lease holds no bearer, is bound already, or `published` is not a session key.
+    pub(crate) fn bind_session(&self, lease_key: &str, published: &str) -> bool {
+        if !published_key_ok(published) {
+            return false;
+        }
+        let mut g = self.bearers.lock();
+        match g.iter_mut().find(|r| r.session == lease_key) {
+            Some(r) if r.published.is_none() => {
+                r.published = Some(published.to_string());
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// L1-WP16c: mount lane tools. Refused when a server is `node` (the node tools' server) or
+    /// outside `[a-z0-9-]`, a name is outside the MCP charset, or a tool is listed twice.
+    pub(crate) fn with_lane_tools(
+        mut self,
+        tools: Vec<LaneTool>,
+        handler: LaneHandler,
+    ) -> Result<Self, String> {
+        let mut names = std::collections::HashSet::new();
+        for t in &tools {
+            if t.server == NODE_SERVER {
+                return Err(format!("{}: `node` is the node tools' server", t.name));
+            }
+            let n = namespaced(t.server, t.name).ok_or_else(|| {
+                format!("{}__{}: not a valid gateway tool name", t.server, t.name)
+            })?;
+            if !names.insert(n.clone()) {
+                return Err(format!("{n} is listed twice"));
+            }
+        }
+        self.lanes = Some(LaneTools { tools, handler });
+        Ok(self)
+    }
+
     fn node_on(&self) -> bool {
         (self.node_on)()
+    }
+
+    /// A mounted lane tool call: arguments checked against its schema first; the handler gets
+    /// the agent id (the lease key before `:`) and, once published, the core session key
+    /// (L1-WP16b), never the lease key or the bearer.
+    fn lane_call(&self, session: &str, t: &LaneTool, args: &Value) -> Value {
+        if let Err(e) = tools::reject_unknown(args, &(t.input_schema)()) {
+            return lane_err(&e);
+        }
+        let Some(lanes) = &self.lanes else {
+            return lane_err("unknown tool");
+        };
+        let published = self.bearers.published(session);
+        let call = LaneCall {
+            agent: session.split(':').next().unwrap_or(session),
+            session: published.as_deref(),
+            decider: self.decider.as_ref(),
+        };
+        match (lanes.handler)(&call, t.name, args) {
+            Some(Ok(v)) => lane_ok(v),
+            Some(Err(e)) => lane_err(&e),
+            None => lane_err(&format!("{} is not available in this build", t.name)),
+        }
+    }
+
+    /// Lane tools go after the node tools in a `tools/list` reply.
+    fn append_lane_tools(&self, reply: &mut Value) {
+        let Some(lanes) = &self.lanes else { return };
+        if let Some(list) = reply
+            .pointer_mut("/result/tools")
+            .and_then(Value::as_array_mut)
+        {
+            list.extend(lanes.tools.iter().filter_map(lane_tool_json));
+        }
     }
 
     /// A running-request slot of `session`, or `None` when it runs [`MAX_PER_SESSION`] already.
@@ -397,9 +611,10 @@ impl McpGateway {
             }
             Err(_) => return json_reply(400, &rpc_error(&Value::Null, PARSE_ERROR, "parse error")),
         };
-        let reply = self.dispatch(&caller.0, &msg);
+        let reply = self.dispatch(&caller.0, &caller.1, &msg);
         // The session closed (or its bearer rotated) while the call ran: no result is delivered.
-        // This suppresses the result only; the call has run (every tool here is a read).
+        // This suppresses the result only; the call has run (every node tool here is a read; a
+        // lane tool, notify_member, was checked against the live bearer before it ran).
         if self.bearers.verify(bearer).as_ref() != Some(&caller) {
             return plain(401, "the session closed");
         }
@@ -414,7 +629,7 @@ impl McpGateway {
     }
 
     /// One JSON-RPC object from `caller`. `None` for a notification or a response.
-    fn dispatch(&self, caller: &str, msg: &Value) -> Option<Value> {
+    fn dispatch(&self, caller: &str, session: &str, msg: &Value) -> Option<Value> {
         let invalid = |id: &Value, m: &str| Some(rpc_error(id, INVALID_REQUEST, m));
         let id = msg.get("id");
         if id.is_some_and(|v| !(v.is_string() || v.is_number() || v.is_null())) {
@@ -457,7 +672,11 @@ impl McpGateway {
                 )
             }
             "ping" => rpc_result(&id, json!({})),
-            "tools/list" if !self.node_on() => rpc_result(&id, json!({"tools": []})),
+            "tools/list" if !self.node_on() => {
+                let mut reply = rpc_result(&id, json!({"tools": []}));
+                self.append_lane_tools(&mut reply);
+                reply
+            }
             "tools/list" => {
                 let ask = json!({"jsonrpc": "2.0", "id": id, "method": "tools/list"});
                 let mut reply = self.core.dispatch(&ctx, &ask)?;
@@ -480,10 +699,18 @@ impl McpGateway {
                         }
                     });
                 }
+                self.append_lane_tools(&mut reply);
                 reply
             }
             "tools/call" => {
                 let name = params.and_then(|p| p.get("name")).and_then(Value::as_str);
+                if let Some(t) = name.and_then(|n| self.lanes.as_ref()?.find(n)) {
+                    let args = params
+                        .and_then(|p| p.get("arguments"))
+                        .cloned()
+                        .unwrap_or_else(|| json!({}));
+                    return Some(rpc_result(&id, self.lane_call(session, t, &args)));
+                }
                 let Some(def) = name.and_then(node_read_tool) else {
                     return Some(rpc_error(&id, INVALID_PARAMS, "unknown tool"));
                 };

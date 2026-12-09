@@ -7,6 +7,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { inboxCounts, startInbox, useInboxItems } from "./inboxSlice";
 import { Inbox } from "./Inbox";
+import { bridge } from "../bridge";
 import "./sources";
 
 export function InboxBell({ go }: { go: (route: string) => void }) {
@@ -30,6 +31,21 @@ export function InboxBell({ go }: { go: (route: string) => void }) {
     if (fresh.length > 0) setAnnounce(`${fresh.length} new item${fresh.length === 1 ? "" : "s"} waiting on you.`);
   }, [items]);
   useEffect(() => startInbox(), []);
+  // L3-WP16: the tray menu shows the waiting count (a number only) and its Inbox item opens this.
+  useEffect(() => {
+    bridge.notify.traySetWaiting(waiting).catch(() => {});
+  }, [waiting]);
+  useEffect(() => {
+    let off: (() => void) | null = null;
+    let alive = true;
+    void bridge.notify.onTrayOpenInbox(() => setOpen(true))
+      .then((u) => (alive ? (off = u) : u()))
+      .catch(() => { /* The in-app bell remains usable if the tray listener is unavailable. */ });
+    return () => {
+      alive = false;
+      off?.();
+    };
+  }, []);
   useEffect(() => {
     if (!open) return;
     const outside = (e: MouseEvent) => {

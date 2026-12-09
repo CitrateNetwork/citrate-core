@@ -79,12 +79,16 @@ pub(crate) struct StatusNotice {
 /// does not answer, so this bounds those runs to one per interval.
 pub(crate) const WATCH_INTERVAL: Duration = Duration::from_secs(20);
 
-/// Cloudflare WARP on this machine (L7-WP17 fills it in; until then not detected).
+/// Cloudflare WARP on this machine (L7-WP17): a WARP address by its range (part a) and, when WARP
+/// is up or chosen, the WARP client's own answer (part c).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct WarpView {
     pub present: bool,
     pub ips: Vec<String>,
+    /// `warp-cli status` (`net::warp_cli`, read-only). Absent when it was not asked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client: Option<super::warp_cli::WarpClient>,
 }
 
 /// One reading of this machine's network (L7 section 3.2 `NetStatus`).
@@ -225,13 +229,27 @@ pub(crate) fn build(r: NetReading) -> NetStatus {
 /// main thread.
 pub(crate) fn read_now(app_data: Option<&Path>) -> NetStatus {
     let (tailscale, via) = crate::fleet_tailscale::detect_tailscale_via(app_data);
-    build(NetReading {
+    let s = build(NetReading {
         tailscale,
         via,
         lan: crate::fleet::primary_lan_ip(),
         mesh: crate::cluster_mesh::status_at_dir(app_data),
         choice: app_data.and_then(super::link_choice::load_choice),
-    })
+    });
+    with_warp_client(s, super::warp_cli::detect)
+}
+
+/// L7-WP17 part c: add the WARP client's own answer, asked only when WARP is up on this machine
+/// or is the member's choice. A machine that does not use WARP never runs `warp-cli` (the watcher
+/// reads every [`WATCH_INTERVAL`]).
+pub(crate) fn with_warp_client(
+    mut s: NetStatus,
+    ask: impl FnOnce() -> super::warp_cli::WarpClient,
+) -> NetStatus {
+    if s.warp.present || s.link == LinkKind::Warp {
+        s.warp.client = Some(ask());
+    }
+    s
 }
 
 /// The fields of `next` that differ from `prev` (every field when there is no `prev`).

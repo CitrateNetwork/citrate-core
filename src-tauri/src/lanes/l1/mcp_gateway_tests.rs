@@ -1009,3 +1009,445 @@ fn the_gateway_registers_its_port_as_cores_own_while_it_runs() {
     server.stop();
     assert!(!core_ports().contains(&port), "released at stop");
 }
+
+// ---- L1-WP16c: lane tools mounted in the gateway (first: L3's notify_member) -------------------
+
+fn ping_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {"title": {"type": "string"}, "body": {"type": "string"}},
+        "required": ["title", "body"],
+        "additionalProperties": false,
+    })
+}
+
+const PING: LaneTool = LaneTool {
+    server: "member",
+    name: "notify_member",
+    title: "Notify the member",
+    description: "Send the member a short notification.",
+    input_schema: ping_schema,
+};
+
+type Seen = Arc<Mutex<Vec<(String, String, Value)>>>;
+
+/// A gateway with the `member` lane server whose handler records (agent, tool, args).
+fn lane_gateway(answer: Result<Value, String>) -> (Arc<McpGateway>, Seen) {
+    let probe = Arc::new(Probe::default());
+    let core = Arc::new(McpCore::new(probe, Arc::new(ApprovalInbox::new())));
+    let seen: Seen = Arc::default();
+    let rec = seen.clone();
+    let handler: LaneHandler = Arc::new(move |call: &LaneCall<'_>, tool: &str, args: &Value| {
+        rec.lock()
+            .unwrap()
+            .push((call.agent.into(), tool.into(), args.clone()));
+        Some(answer.clone())
+    });
+    let gw = McpGateway::new(core, Arc::new(|| true))
+        .with_lane_tools(vec![PING], handler)
+        .expect("a valid lane server");
+    (Arc::new(gw), seen)
+}
+
+fn call_with(name: &str, args: Value) -> Value {
+    rpc("tools/call", json!({"name": name, "arguments": args}))
+}
+
+#[test]
+fn lane_tools_are_listed_namespaced_after_the_node_tools() {
+    let (gw, _) = lane_gateway(Ok(json!({"outcome": "shown"})));
+    let b = gw.open_session("hermes:1").unwrap();
+    let names = listed(&gw, b.expose());
+    let mut want = offered_reads();
+    want.push("member__notify_member".into());
+    assert_eq!(names, want);
+    let r = gw.handle(
+        PORT,
+        &post(Some(b.expose()), &rpc("tools/list", json!({})), &[]),
+    );
+    let tools = body(&r)["result"]["tools"].as_array().cloned().unwrap();
+    let t = tools
+        .iter()
+        .find(|t| t["name"] == "member__notify_member")
+        .unwrap();
+    assert_eq!(t["inputSchema"], ping_schema());
+    // Not a read: it notifies. Not destructive, and it reaches no one but the member.
+    assert_eq!(t["annotations"]["readOnlyHint"], false);
+    assert_eq!(t["annotations"]["destructiveHint"], false);
+    assert_eq!(t["annotations"]["openWorldHint"], false);
+}
+
+#[test]
+fn a_lane_tool_call_reaches_its_handler_with_the_agent_id_only() {
+    let (gw, seen) = lane_gateway(Ok(json!({"outcome": "shown"})));
+    let b = gw.open_session("codex:7").unwrap();
+    let args = json!({"title": "Build done", "body": "All 12 tests pass."});
+    let r = gw.handle(
+        PORT,
+        &post(
+            Some(b.expose()),
+            &call_with("member__notify_member", args.clone()),
+            &[],
+        ),
+    );
+    assert_eq!(r.status, 200);
+    let v = body(&r);
+    assert_eq!(v["result"]["isError"], false, "{v}");
+    assert_eq!(
+        v["result"]["structuredContent"],
+        json!({"outcome": "shown"})
+    );
+    // The handler sees the agent (the lease key before ':'), never the lease key or the bearer.
+    assert_eq!(
+        *seen.lock().unwrap(),
+        vec![("codex".to_string(), "notify_member".to_string(), args)]
+    );
+}
+
+#[test]
+fn a_lane_tool_call_with_unknown_arguments_never_reaches_the_handler() {
+    let (gw, seen) = lane_gateway(Ok(json!({"outcome": "shown"})));
+    let b = gw.open_session("hermes:1").unwrap();
+    let bad = json!({"title": "t", "body": "b", "url": "https://example.org"});
+    let r = gw.handle(
+        PORT,
+        &post(
+            Some(b.expose()),
+            &call_with("member__notify_member", bad),
+            &[],
+        ),
+    );
+    assert_eq!(body(&r)["result"]["isError"], true);
+    assert!(seen.lock().unwrap().is_empty());
+}
+
+#[test]
+fn a_handler_refusal_is_a_tool_error_the_model_can_read() {
+    let (gw, _) = lane_gateway(Err("quiet hours".into()));
+    let b = gw.open_session("hermes:1").unwrap();
+    let args = json!({"title": "t", "body": "b"});
+    let v = body(&gw.handle(
+        PORT,
+        &post(
+            Some(b.expose()),
+            &call_with("member__notify_member", args),
+            &[],
+        ),
+    ));
+    assert_eq!(v["result"]["isError"], true);
+    assert!(v["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("quiet hours"));
+}
+
+#[test]
+fn unmounted_or_misnamed_lane_tools_are_unknown() {
+    let (gw, seen) = lane_gateway(Ok(json!({})));
+    let b = gw.open_session("hermes:1").unwrap();
+    for name in [
+        "member__notify_all",
+        "notify_member",
+        "member__",
+        "other__notify_member",
+        "member___notify_member",
+    ] {
+        let v = body(&gw.handle(
+            PORT,
+            &post(
+                Some(b.expose()),
+                &call_with(name, json!({"title": "t", "body": "b"})),
+                &[],
+            ),
+        ));
+        assert_eq!(v["error"]["message"], "unknown tool", "{name}");
+    }
+    assert!(seen.lock().unwrap().is_empty());
+    // The plain gateway mounts nothing.
+    let (plain_gw, _) = gateway();
+    let b = plain_gw.open_session("hermes:1").unwrap();
+    assert_eq!(listed(&plain_gw, b.expose()), offered_reads());
+}
+
+#[test]
+fn lane_tools_stay_listed_and_callable_with_the_node_switch_off() {
+    let probe = Arc::new(Probe::default());
+    let core = Arc::new(McpCore::new(probe, Arc::new(ApprovalInbox::new())));
+    let handler: LaneHandler =
+        Arc::new(|_: &LaneCall<'_>, _: &str, _: &Value| Some(Ok(json!({"outcome": "shown"}))));
+    let gw = McpGateway::new(core, Arc::new(|| false))
+        .with_lane_tools(vec![PING], handler)
+        .unwrap();
+    let b = gw.open_session("hermes:1").unwrap();
+    assert_eq!(
+        listed(&gw, b.expose()),
+        vec!["member__notify_member".to_string()]
+    );
+    let v = body(&gw.handle(
+        PORT,
+        &post(
+            Some(b.expose()),
+            &call_with("member__notify_member", json!({"title": "t", "body": "b"})),
+            &[],
+        ),
+    ));
+    assert_eq!(v["result"]["isError"], false);
+}
+
+#[test]
+fn a_lane_server_cannot_shadow_node_or_repeat_a_name() {
+    let mk = || {
+        let probe = Arc::new(Probe::default());
+        McpGateway::new(
+            Arc::new(McpCore::new(probe, Arc::new(ApprovalInbox::new()))),
+            Arc::new(|| true),
+        )
+    };
+    let h = || -> LaneHandler { Arc::new(|_: &LaneCall<'_>, _: &str, _: &Value| None) };
+    let node = LaneTool {
+        server: "node",
+        ..PING
+    };
+    assert!(
+        mk().with_lane_tools(vec![node], h()).is_err(),
+        "node is the node tools' server"
+    );
+    let bad_server = LaneTool {
+        server: "Member_x",
+        ..PING
+    };
+    assert!(mk().with_lane_tools(vec![bad_server], h()).is_err());
+    let bad_tool = LaneTool {
+        name: "notify member",
+        ..PING
+    };
+    assert!(mk().with_lane_tools(vec![bad_tool], h()).is_err());
+    assert!(
+        mk().with_lane_tools(vec![PING, PING], h()).is_err(),
+        "one name once"
+    );
+}
+
+#[test]
+fn a_handler_that_does_not_own_the_tool_is_an_error_not_a_silent_success() {
+    let probe = Arc::new(Probe::default());
+    let core = Arc::new(McpCore::new(probe, Arc::new(ApprovalInbox::new())));
+    let handler: LaneHandler = Arc::new(|_: &LaneCall<'_>, _: &str, _: &Value| None);
+    let gw = McpGateway::new(core, Arc::new(|| true))
+        .with_lane_tools(vec![PING], handler)
+        .unwrap();
+    let b = gw.open_session("hermes:1").unwrap();
+    let v = body(&gw.handle(
+        PORT,
+        &post(
+            Some(b.expose()),
+            &call_with("member__notify_member", json!({"title": "t", "body": "b"})),
+            &[],
+        ),
+    ));
+    assert_eq!(v["result"]["isError"], true);
+}
+
+// ---- L1-WP16b: lane tools see the published session and ask the HIC decider -------------------
+
+use crate::lanes::l2::hic::action::{ActionClass, ActionScope};
+use crate::lanes::l2::hic::engine::{AllowBasis, ApprovalRoute, Decision, DenyCode};
+use crate::lanes::l2::hic::level::HicLevel;
+
+/// (agent, session) per handler call, and the gate's answer as a word.
+type SessionSeen = Arc<Mutex<Vec<(String, Option<String>, String)>>>;
+/// (session, agent, class) per decider call.
+type Asked = Arc<Mutex<Vec<(String, String, ActionClass)>>>;
+
+fn gate_word(d: &Decision) -> String {
+    match d {
+        Decision::Allow { record_id, .. } => format!("allow:{record_id}"),
+        Decision::Ask { reason, .. } => format!("ask:{reason}"),
+        Decision::Deny { reason, .. } => format!("deny:{reason}"),
+    }
+}
+
+/// A `member` lane gateway whose handler asks the gate for one devnet deploy, then answers.
+fn session_gateway(decider: Option<LaneDecider>) -> (Arc<McpGateway>, SessionSeen) {
+    let probe = Arc::new(Probe::default());
+    let core = Arc::new(McpCore::new(probe, Arc::new(ApprovalInbox::new())));
+    let seen: SessionSeen = Arc::default();
+    let rec = seen.clone();
+    let handler: LaneHandler = Arc::new(move |call: &LaneCall<'_>, _: &str, _: &Value| {
+        let d = call.decide(&LaneAction {
+            class: ActionClass::DevnetDeploy,
+            scope: ActionScope {
+                chain_id: Some(crate::lanes::l2::hic::action::DEVNET_CHAIN_ID),
+                tool: Some("devnet_deploy".into()),
+                ..Default::default()
+            },
+            cost: Default::default(),
+            summary: "deploy Counter on the devnet".into(),
+        });
+        rec.lock().unwrap().push((
+            call.agent.to_string(),
+            call.session.map(str::to_string),
+            gate_word(&d),
+        ));
+        Some(Ok(json!({"outcome": "shown"})))
+    });
+    let mut gw = McpGateway::new(core, Arc::new(|| true))
+        .with_lane_tools(vec![PING], handler)
+        .expect("a valid lane server");
+    if let Some(d) = decider {
+        gw = gw.with_decider(d);
+    }
+    (Arc::new(gw), seen)
+}
+
+fn recording_decider(asked: Asked, answer: Decision) -> LaneDecider {
+    Arc::new(move |session: &str, agent: &str, a: &LaneAction| {
+        // What the lane asked for reaches the decider whole.
+        assert_eq!(a.scope.tool.as_deref(), Some("devnet_deploy"));
+        assert_eq!(a.summary, "deploy Counter on the devnet");
+        assert_eq!(a.cost, Default::default());
+        asked
+            .lock()
+            .unwrap()
+            .push((session.to_string(), agent.to_string(), a.class));
+        answer.clone()
+    })
+}
+
+fn ping_call(gw: &McpGateway, bearer: &str) {
+    let r = gw.handle(
+        PORT,
+        &post(
+            Some(bearer),
+            &call_with("member__notify_member", json!({"title": "t", "body": "b"})),
+            &[],
+        ),
+    );
+    assert_eq!(r.status, 200);
+}
+
+fn allow() -> Decision {
+    Decision::Allow {
+        record_id: "r1".into(),
+        level: HicLevel::Sandboxed,
+        basis: AllowBasis::Sandbox,
+    }
+}
+
+#[test]
+fn a_lane_call_before_publish_has_no_session_and_the_gate_refuses_it() {
+    let asked: Asked = Arc::default();
+    let (gw, seen) = session_gateway(Some(recording_decider(asked.clone(), allow())));
+    let b = gw.open_session("codex:7").unwrap();
+    ping_call(&gw, b.expose());
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.len(), 1);
+    assert_eq!(seen[0].0, "codex");
+    assert_eq!(seen[0].1, None, "no published session yet");
+    assert!(seen[0].2.starts_with("deny:"), "{}", seen[0].2);
+    assert!(
+        asked.lock().unwrap().is_empty(),
+        "the decider is never asked without a session"
+    );
+}
+
+#[test]
+fn a_lane_call_after_publish_carries_the_published_session_to_the_decider() {
+    let asked: Asked = Arc::default();
+    let (gw, seen) = session_gateway(Some(recording_decider(asked.clone(), allow())));
+    let b = gw.open_session("codex:7").unwrap();
+    assert!(gw.bind_session("codex:7", "codex-rt-1:acp-abc"));
+    ping_call(&gw, b.expose());
+    assert_eq!(
+        *seen.lock().unwrap(),
+        vec![(
+            "codex".to_string(),
+            Some("codex-rt-1:acp-abc".to_string()),
+            "allow:r1".to_string()
+        )]
+    );
+    assert_eq!(
+        *asked.lock().unwrap(),
+        vec![(
+            "codex-rt-1:acp-abc".to_string(),
+            "codex".to_string(),
+            ActionClass::DevnetDeploy
+        )]
+    );
+}
+
+#[test]
+fn each_session_is_decided_as_itself() {
+    let asked: Asked = Arc::default();
+    let (gw, _) = session_gateway(Some(recording_decider(asked.clone(), allow())));
+    let a = gw.open_session("codex:1").unwrap();
+    let b = gw.open_session("codex:2").unwrap();
+    assert!(gw.bind_session("codex:1", "rt-1:acp-a"));
+    assert!(gw.bind_session("codex:2", "rt-1:acp-b"));
+    ping_call(&gw, b.expose());
+    ping_call(&gw, a.expose());
+    let sessions: Vec<String> = asked.lock().unwrap().iter().map(|x| x.0.clone()).collect();
+    assert_eq!(sessions, vec!["rt-1:acp-b", "rt-1:acp-a"]);
+}
+
+#[test]
+fn a_binding_needs_a_live_bearer_and_ends_with_it() {
+    let asked: Asked = Arc::default();
+    let (gw, seen) = session_gateway(Some(recording_decider(asked.clone(), allow())));
+    assert!(
+        !gw.bind_session("codex:9", "rt:acp"),
+        "no bearer, no binding"
+    );
+    let _ = gw.open_session("codex:9").unwrap();
+    assert!(gw.bind_session("codex:9", "rt:acp"));
+    assert!(
+        !gw.bind_session("codex:9", "rt:other"),
+        "bound once, never re-pointed"
+    );
+    assert!(gw.close_session("codex:9"));
+    // The same lease key minted again is a new session: it starts unbound.
+    let b = gw.open_session("codex:9").unwrap();
+    ping_call(&gw, b.expose());
+    assert_eq!(seen.lock().unwrap()[0].1, None);
+    assert!(asked.lock().unwrap().is_empty());
+}
+
+#[test]
+fn a_bad_published_key_is_not_bound() {
+    let (gw, _) = session_gateway(None);
+    let _ = gw.open_session("codex:3").unwrap();
+    assert!(!gw.bind_session("codex:3", ""));
+    assert!(!gw.bind_session("codex:3", &"a".repeat(300)));
+    assert!(!gw.bind_session("codex:3", "rt:acp\nx"));
+}
+
+#[test]
+fn without_a_decider_every_lane_action_is_refused() {
+    let (gw, seen) = session_gateway(None);
+    let b = gw.open_session("codex:4").unwrap();
+    assert!(gw.bind_session("codex:4", "rt:acp-4"));
+    ping_call(&gw, b.expose());
+    let w = seen.lock().unwrap()[0].2.clone();
+    assert!(w.starts_with("deny:") && w.contains("HIC"), "{w}");
+}
+
+#[test]
+fn the_deciders_ask_and_deny_reach_the_lane_unchanged() {
+    for answer in [
+        Decision::Ask {
+            approval_id: "ap1".into(),
+            route: ApprovalRoute::ControlDecision,
+            reason: "the member decides".into(),
+        },
+        Decision::Deny {
+            code: DenyCode::Quarantined,
+            reason: "quarantined".into(),
+        },
+    ] {
+        let (gw, seen) = session_gateway(Some(recording_decider(Arc::default(), answer.clone())));
+        let b = gw.open_session("hermes:1").unwrap();
+        assert!(gw.bind_session("hermes:1", "rt:acp-h"));
+        ping_call(&gw, b.expose());
+        assert_eq!(seen.lock().unwrap()[0].2, gate_word(&answer));
+    }
+}

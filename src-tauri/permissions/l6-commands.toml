@@ -55,6 +55,8 @@ commands.allow = [
   "agent_signin_start",
   "agent_signin_remove",
   "connectors_list",
+  "connector_revoke",
+  "connector_health",
   "webhooks_list",
   "webhook_add",
   "webhook_remove",
