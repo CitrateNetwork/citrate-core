@@ -161,9 +161,9 @@ describe("component-pins check", () => {
 
   it("refuses an asset pinned twice (ambiguous)", () => {
     const r = fixture();
-    const line = read(r, "src-tauri/runtime-deps.sha256").split("\n").find((l) => l.endsWith("  mem-mcp-aarch64-apple-darwin-5aeda3172369"));
+    const line = read(r, "src-tauri/runtime-deps.sha256").split("\n").find((l) => l.endsWith("  mem-mcp-aarch64-apple-darwin-b1e3cf10f353-sha256-9a18b4a1da7019077b82ef9a5689d48a05566b57e443eb96fed9424f2c031688"));
     write(r, "src-tauri/runtime-deps.sha256", read(r, "src-tauri/runtime-deps.sha256") + line + "\n");
-    expect(errorsOf(r)).toMatch(/mem-mcp-aarch64-apple-darwin-5aeda3172369 is pinned 2 times/);
+    expect(errorsOf(r)).toMatch(/mem-mcp-aarch64-apple-darwin-b1e3cf10f353-sha256-9a18b4a1da7019077b82ef9a5689d48a05566b57e443eb96fed9424f2c031688 is pinned 2 times/);
   });
 
   it("refuses an artifact with no evidence", () => {
@@ -609,6 +609,31 @@ describe("pending pins (a target waiting on its builder)", () => {
     const r = fixture();
     pend(r, "hermes-sidecar", "aarch64-apple-darwin");
     expect(errorsOf(r)).toMatch(/'hermes-sidecar' aarch64-apple-darwin: may not be pending/);
+  });
+});
+
+describe("L0-WP18: mem-mcp on one rev on every OS, with the tenant keyring wrapped at rest", () => {
+  // citrate-memories main b1e3cf10: 7e16645a (#34 candle 0.11.1 + bge golden, #36 per-install Windows
+  // pipe, #39 RUSTSEC-2026-0620) + serde_json 1.0.157 (RUSTSEC-2026-0649/0650) + #41 (L9-WP15 part 1:
+  // the tenant keyring in the KEYS column family is wrapped under a KEK outside the store).
+  const MEM_REV = "b1e3cf10f353ae043f042e513a5e8c147e630985";
+  it("no_target_revs_for_mem_mcp: every target builds from source.rev", () => {
+    const c = comp(manifest(repo), "mem-mcp");
+    expect(c.source.target_revs ?? {}).toEqual({});
+    expect(c.source.rev).toBe(MEM_REV);
+  });
+  it("mem-mcp requires the keyring KEK intake (CITRATE_MEM_KEK_FILE, memories#41)", () => {
+    const req = comp(manifest(repo), "mem-mcp").requires || [];
+    expect(req).toEqual(expect.arrayContaining([
+      expect.objectContaining({ rev: KEY_FILE_REV, marker: KEY_FILE_MARKER }),
+      expect.objectContaining({ rev: MEM_REV, marker: "CITRATE_MEM_KEK_FILE" }),
+    ]));
+  });
+  it("every mem-mcp release target is pinned to bytes of that rev", () => {
+    const c = comp(manifest(repo), "mem-mcp");
+    for (const t of ["aarch64-apple-darwin", "x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"]) {
+      expect(c.artifacts[t].runtime_deps_asset).toMatch(new RegExp(`^mem-mcp-${t}-b1e3cf10f353-sha256-[0-9a-f]{64}$`));
+    }
   });
 });
 
