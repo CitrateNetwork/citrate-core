@@ -105,7 +105,8 @@ describe("linux-x86_64-plan.mjs: what the build stages, from release/components.
       const line = lines.find((l) => l.split(" ")[1] === c.id);
       expect(line, c.id).toBeDefined();
       if (a.runtime_deps_asset) expect(line).toBe(`asset ${c.id} ${bin} ${a.runtime_deps_asset}`);
-      else if (a.sha256) expect(line).toBe(`input ${c.id} ${bin} ${a.sha256}`);
+      // a download kind (Kubo) carries its binary's sha256 too, but is always fetched by the engine
+      else if (a.sha256 && c.build.kind !== "download") expect(line).toBe(`input ${c.id} ${bin} ${a.sha256}`);
       else expect(line).toBe(`engine ${c.id} ${bin} -`);
     }
   });
