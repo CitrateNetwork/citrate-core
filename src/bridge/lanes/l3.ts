@@ -19,6 +19,10 @@ export interface NotifyDomain {
    *  allowed (title and body only) and says why it did or did not show; the caller keeps the item
    *  in the inbox either way. */
   post(request: NotifyRequest): Promise<NotifyOutcome>;
+  /** L3-WP14c. `notify_waiting`: the inbox's waiting set (plain item ids). Core posts one OS
+   *  notification when the set grew (how many wait, never what; opens the inbox; no approve or sign
+   *  action) and returns its outcome, or null when nothing grew. */
+  waiting(ids: string[]): Promise<NotifyOutcome | null>;
   /** L3-WP13b. Data source: `notify_permission_get`, the notification plugin's permission state
    *  (read only; never shows the OS prompt). */
   permissionGet(): Promise<NotifyPermission>;

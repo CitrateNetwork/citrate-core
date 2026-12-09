@@ -316,3 +316,43 @@ fn frozen_wire_shapes() {
         serde_json::json!("notAsked")
     );
 }
+
+// ---- L3-WP14c: waiting items reach the OS, coalesced (lanes/L3 WP14 "an approval is waiting") ----
+
+#[test]
+fn waiting_ids_are_plain_and_bounded() {
+    assert_eq!(
+        waiting_ids(&["approvals:a1".to_string(), "approvals:a1".to_string()])
+            .expect("plain")
+            .len(),
+        1
+    );
+    assert!(waiting_ids(&[]).expect("empty is a set").is_empty());
+    for bad in ["", "approvals:a b", "approvals:<x>", &"a".repeat(129)] {
+        assert!(waiting_ids(&[bad.to_string()]).is_err(), "{bad:?}");
+    }
+    let many: Vec<String> = (0..=MAX_WAITING_IDS)
+        .map(|i| format!("approvals:{i}"))
+        .collect();
+    assert!(waiting_ids(&many).is_err());
+    assert!(waiting_ids(&many[..MAX_WAITING_IDS]).is_ok());
+}
+
+#[test]
+fn waiting_set_posts_once_per_growth_and_names_no_item() {
+    let mut c = crate::lanes::l3::notify_router::WaitingCoalescer::default();
+    let a = vec!["approvals:shell-7".to_string()];
+    let r = waiting_request(&mut c, &a)
+        .expect("valid")
+        .expect("the set grew");
+    assert_eq!(r.route, "inbox");
+    assert!(!r.title.contains("shell-7") && !r.body.contains("shell-7"));
+    // The request passes the same check every notification does.
+    assert!(check_request(&r).is_ok());
+    assert!(waiting_request(&mut c, &a).expect("valid").is_none());
+    assert!(waiting_request(&mut c, &[]).expect("valid").is_none());
+    assert!(waiting_request(&mut c, &a).expect("valid").is_some());
+    // A refused list changes nothing.
+    assert!(waiting_request(&mut c, &["bad id".to_string()]).is_err());
+    assert!(waiting_request(&mut c, &a).expect("valid").is_none());
+}
