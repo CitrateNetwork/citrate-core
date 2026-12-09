@@ -174,7 +174,12 @@ fn an_allow_posts_the_held_argv_and_cwd_once() {
         vec![(
             "sh-7".to_string(),
             true,
-            vec!["forge".into(), "test".into(), "--match-test".into(), "a b".into()],
+            vec![
+                "forge".into(),
+                "test".into(),
+                "--match-test".into(),
+                "a b".into()
+            ],
             ROOT.to_string()
         )]
     );
@@ -386,6 +391,12 @@ fn the_request_carries_the_session_the_command_is_held_in() {
         }
     }
     let e = HicEngine::new(Box::new(Spy(src)), Box::new(Rec(Ok("r".into()))));
-    let _ = run(true, &e, serde_json::json!([held("sh-7", ROOT)]), "sh-7", Ok(()));
+    let _ = run(
+        true,
+        &e,
+        serde_json::json!([held("sh-7", ROOT)]),
+        "sh-7",
+        Ok(()),
+    );
     assert_eq!(*src.lock().expect("lock"), vec!["s1".to_string()]);
 }

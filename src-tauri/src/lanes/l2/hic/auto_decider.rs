@@ -30,9 +30,10 @@
 //! writes from there, so the runtime's OS sandbox (L2-WP09) is what bounds the reach. The record
 //! names the program, the argument count and the folder, never the arguments.
 //!
-//! Status: implemented and unit-tested; not wired. Part 2 is the polling task over
-//! `hermes_shell` keyed by session, behind the rollback flag `hic_auto_decide` (off = every
-//! command a card). Nothing here runs a command, signs or holds a key.
+//! Status: implemented and unit-tested; wired for Hermes by part 2 ([`super::shell_auto`],
+//! `hic_shell_auto_decide`, keyed by the session the command is held in, behind the rollback flag
+//! `CITRATE_HIC_AUTO_DECIDE`; off = every command a card). Nothing here runs a command, signs or
+//! holds a key.
 #![cfg_attr(not(test), allow(dead_code))]
 
 use std::path::{Path, PathBuf};
