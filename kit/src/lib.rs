@@ -41,7 +41,6 @@ pub mod custody;
 pub mod eip712;
 pub mod flavor;
 pub mod fsutil;
-pub mod identity_pq_pin;
 pub mod nonce_alloc;
 pub mod oidc;
 pub mod payouts_gate;

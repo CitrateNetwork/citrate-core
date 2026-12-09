@@ -114,11 +114,6 @@ pub struct AuthorityConfig {
     /// an authority whose issuer we did not pin).
     pub issuer: String,
     pub client_id: String,
-    /// The identity authority's ML-DSA-65 token key(s), pinned in the build
-    /// (CONSUMER-VERIFIERS, owner R6.1/R7.7): `<kid>:<base64url key>[,<kid>:<key>]`, parsed by
-    /// `citrate_pqc::jws::PqPinSet`. Production is [`crate::identity_pq_pin::IDENTITY_PQ_PIN`];
-    /// empty refuses every id_token ([`AuthError::IdentityPqNotPinned`]).
-    pub identity_pq_pin: String,
 }
 
 impl AuthorityConfig {
@@ -136,7 +131,6 @@ impl AuthorityConfig {
             kyc_handoff: format!("{base}/kyc/handoff"),
             issuer: base.to_string(),
             client_id: "citrate-core".to_string(),
-            identity_pq_pin: crate::identity_pq_pin::IDENTITY_PQ_PIN.to_string(),
         }
     }
 }
@@ -188,12 +182,8 @@ pub enum AuthError {
     /// The `/token` exchange was rejected (bad/replayed code, PKCE mismatch —
     /// ADV-2/5). No token material is included.
     TokenExchange,
-    /// The `id_token` failed validation (nonce/iss/aud/exp/signature — ADV-7), including a
-    /// missing or failing ML-DSA-65 half (`citrate_pq_sig`, CONSUMER-VERIFIERS).
+    /// The `id_token` failed validation (nonce/iss/aud/exp/signature — ADV-7).
     IdTokenInvalid,
-    /// This build pins no identity ML-DSA-65 key (`kit/src/identity_pq_pin.rs` is empty), so
-    /// every identity token is refused (CONSUMER-VERIFIERS: no RSA-only fallback).
-    IdentityPqNotPinned,
     /// The loopback listener timed out with no callback (ADV-10).
     Timeout,
     /// The user closed the sign-in popup (or otherwise aborted the flow) before
@@ -244,9 +234,6 @@ impl std::fmt::Display for AuthError {
             AuthError::StateMismatch => "auth: callback state mismatch (rejected)",
             AuthError::TokenExchange => "auth: token exchange rejected",
             AuthError::IdTokenInvalid => "auth: id_token validation failed",
-            AuthError::IdentityPqNotPinned => {
-                "auth: this build pins no identity ML-DSA-65 key; sign-in is refused until a build with the pinned key"
-            }
             AuthError::Timeout => "auth: sign-in timed out waiting for the browser",
             AuthError::SignInCancelled => "auth: sign-in cancelled",
             AuthError::NotSignedIn => "auth: not signed in",
@@ -271,21 +258,6 @@ impl From<CustodyError> for AuthError {
 }
 
 type Result<T> = std::result::Result<T, AuthError>;
-
-/// The smallest RSA modulus an identity token key may have (identity #80: RSA-3072).
-pub const RSA_MIN_BITS: usize = 3072;
-
-/// Bit length of a base64url (unpadded) big-endian RSA modulus; 0 when it does not decode.
-pub fn rsa_modulus_bits(n_b64url: &str) -> usize {
-    use base64::Engine as _;
-    let Ok(n) = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(n_b64url) else {
-        return 0;
-    };
-    match n.iter().position(|b| *b != 0) {
-        None => 0,
-        Some(i) => (n.len() - i - 1) * 8 + (8 - n[i].leading_zeros() as usize),
-    }
-}
 
 // ---------------------------------------------------------------------------
 // PKCE (ADV-2/3)
@@ -653,10 +625,6 @@ struct TokenResponse {
     id_token: SecretString,
     #[serde(default = "default_expires_in")]
     expires_in: u64,
-    /// The detached ML-DSA-65 entry over `id_token`'s payload (`<protected>.<signature>`,
-    /// citrate-identity #80). Required: an id_token without it is refused. Public, not secret.
-    #[serde(default)]
-    citrate_pq_sig: Option<String>,
 }
 
 // A3-06: redact all token material from any `{:?}`/dbg!/tracing output. Even the
@@ -671,10 +639,6 @@ impl std::fmt::Debug for TokenResponse {
             )
             .field("id_token", &"<redacted>")
             .field("expires_in", &self.expires_in)
-            .field(
-                "citrate_pq_sig",
-                &self.citrate_pq_sig.as_ref().map(|_| "<present>"),
-            )
             .finish()
     }
 }
@@ -1299,12 +1263,7 @@ impl AuthManager {
         let tokens = self.exchange_code(&endpoints, &cb.code, &pkce.verifier, &redirect_uri)?;
 
         // 6. Validate the id_token (nonce/iss/aud/exp/sig — ADV-7).
-        let claims = self.validate_id_token(
-            &endpoints,
-            tokens.id_token.expose(),
-            tokens.citrate_pq_sig.as_deref(),
-            &nonce,
-        )?;
+        let claims = self.validate_id_token(&endpoints, tokens.id_token.expose(), &nonce)?;
 
         // 7. Persist the refresh token in the A2 vault (A3.2); access token in
         //    memory only. The vault must be unlocked — else fail closed. A new
@@ -1353,10 +1312,9 @@ impl AuthManager {
         &self,
         endpoints: &Endpoints,
         id_token: &str,
-        pq_sig: Option<&str>,
         expected_nonce: &str,
     ) -> Result<Claims> {
-        let data = self.decode_and_validate_id_token(endpoints, id_token, pq_sig)?;
+        let data = self.decode_and_validate_id_token(endpoints, id_token)?;
         // nonce binds this id_token to THIS login attempt (replay defense).
         match data.nonce.as_deref() {
             Some(n) if constant_time_eq(n.as_bytes(), expected_nonce.as_bytes()) => {}
@@ -1367,43 +1325,10 @@ impl AuthManager {
 
     /// OIDC-3/A3-04: validate a refresh-response id_token WITHOUT the nonce check
     /// (a refresh grant omits `nonce`). iss/aud/exp/nbf/signature still enforced.
-    fn validate_id_token_no_nonce(
-        &self,
-        endpoints: &Endpoints,
-        id_token: &str,
-        pq_sig: Option<&str>,
-    ) -> Result<Claims> {
+    fn validate_id_token_no_nonce(&self, endpoints: &Endpoints, id_token: &str) -> Result<Claims> {
         Ok(self
-            .decode_and_validate_id_token(endpoints, id_token, pq_sig)?
+            .decode_and_validate_id_token(endpoints, id_token)?
             .claims)
-    }
-
-    /// CONSUMER-VERIFIERS: the id_token must carry BOTH signatures. The ML-DSA-65 half
-    /// (`pq_sig`) is checked against the identity key pinned in this build, and the RS256 half
-    /// (`rs256`, the existing JWKS + registered-claim validation) runs on the same compact token
-    /// in the same call (`citrate_pqc::jws::verify_dual_compact`). No pin, no `pq_sig`, or
-    /// either half failing: refused. There is no RSA-only path.
-    fn require_dual<T>(
-        &self,
-        id_token: &str,
-        pq_sig: Option<&str>,
-        rs256: impl FnOnce(&str) -> Result<T>,
-    ) -> Result<T> {
-        use citrate_pqc::jws::{verify_dual_compact, JwsError, PqPinSet};
-        let pins = PqPinSet::parse(&self.cfg.identity_pq_pin).map_err(|e| match e {
-            JwsError::NotPinned => AuthError::IdentityPqNotPinned,
-            _ => AuthError::IdTokenInvalid,
-        })?;
-        let pq_sig = pq_sig.ok_or(AuthError::IdTokenInvalid)?;
-        // Keep the RS256 path's own error (e.g. Network for an unreachable JWKS), as before.
-        let mut rs256_err = None;
-        let verified = verify_dual_compact(id_token, pq_sig, &pins, |compact| {
-            rs256(compact).map_err(|e| rs256_err = Some(e))
-        });
-        match verified {
-            Ok(v) => Ok(v.claims),
-            Err(_) => Err(rs256_err.unwrap_or(AuthError::IdTokenInvalid)),
-        }
     }
 
     /// Shared id_token decode + signature + registered-claim validation.
@@ -1421,19 +1346,6 @@ impl AuthManager {
     /// `exp` + `nbf` validated. Does NOT check nonce (callers add that where
     /// applicable).
     fn decode_and_validate_id_token(
-        &self,
-        endpoints: &Endpoints,
-        id_token: &str,
-        pq_sig: Option<&str>,
-    ) -> Result<IdTokenClaims> {
-        self.require_dual(id_token, pq_sig, |compact| {
-            self.decode_and_validate_rs256(endpoints, compact)
-        })
-    }
-
-    /// The RS256 half of [`Self::decode_and_validate_id_token`] (the pre-CONSUMER-VERIFIERS
-    /// validation, unchanged). Only ever called through [`Self::require_dual`].
-    fn decode_and_validate_rs256(
         &self,
         endpoints: &Endpoints,
         id_token: &str,
@@ -1581,10 +1493,6 @@ impl AuthManager {
                 }
                 let n = jwk.n.as_deref().ok_or(AuthError::IdTokenInvalid)?;
                 let e = jwk.e.as_deref().ok_or(AuthError::IdTokenInvalid)?;
-                // CONSUMER-VERIFIERS: the authority's RSA key is at least 3072 bits (identity #80).
-                if rsa_modulus_bits(n) < RSA_MIN_BITS {
-                    return Err(AuthError::IdTokenInvalid);
-                }
                 let key = DecodingKey::from_rsa_components(n, e)
                     .map_err(|_| AuthError::IdTokenInvalid)?;
                 Ok((key, alg))
@@ -1654,11 +1562,8 @@ impl AuthManager {
             guard.as_ref().map(|s| s.claims.sub.clone())
         };
         if !tokens.id_token.expose().is_empty() {
-            let refreshed = self.validate_id_token_no_nonce(
-                &endpoints,
-                tokens.id_token.expose(),
-                tokens.citrate_pq_sig.as_deref(),
-            )?;
+            let refreshed =
+                self.validate_id_token_no_nonce(&endpoints, tokens.id_token.expose())?;
             if let Some(prev) = prior_sub.as_deref() {
                 if !prev.is_empty() && !refreshed.sub.is_empty() && refreshed.sub != prev {
                     return Err(AuthError::IdTokenInvalid);
