@@ -31,12 +31,12 @@ pub struct VendorSpec {
     pub paths: &'static [&'static str],
 }
 
-/// The endpoints of an OpenAI chat-completions API: xAI, DeepSeek and Meta, and every custom
+/// The endpoints of an OpenAI chat-completions API: DeepSeek and Meta, and every custom
 /// endpoint.
 pub const CHAT_PATHS: &[&str] = &["/chat/completions", "/models"];
 
 /// An OpenAI-compatible endpoint that also takes the app's remote image posts
-/// (`POST /images/generations`, the OpenAI images shape): the Citrate gateway and a custom
+/// (`POST /images/generations`, the OpenAI images shape): xAI, the Citrate gateway and a custom
 /// endpoint the member confirmed.
 pub const COMPAT_IMAGE_PATHS: &[&str] = &["/chat/completions", "/models", "/images/generations"];
 
@@ -81,7 +81,9 @@ pub const VENDORS: &[VendorSpec] = &[
         base_url: "https://api.x.ai/v1",
         key_page: "https://console.x.ai",
         revoke_page: "https://console.x.ai",
-        paths: CHAT_PATHS,
+        // L1-REQ-2: `/images/generations`, xAI's OpenAI-shaped image API, for the app's remote
+        // image route (<https://docs.x.ai/docs/guides/image-generations>).
+        paths: COMPAT_IMAGE_PATHS,
     },
     VendorSpec {
         vendor: Vendor::DeepSeek,
