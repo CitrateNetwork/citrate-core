@@ -1,41 +1,177 @@
 name: tla models
 
-# SCL-S13.4: TLC in CI for the sidecar-lifecycle models (core#345, sprint-scl-s1-theory).
-# Runs src-tauri/formal/tlc_expect.py over every spec whose configs carry an EXPECT line
-# (today SidecarSupervisor and AppExitCoordinator): green configs must pass with every named
-# action taken (-coverage), each mutant must fail on its named property, and each reachability
-# witness must be violated. The frame lint covers every module in the directory.
+# SCL-S13.4 (core#345, sprint-scl-s1-theory), widened by LQ-WP09: TLC in CI for every spec in
+# src-tauri/formal. tlc_expect.py checks each config against its EXPECT line: green configs must
+# pass with every named action taken (-coverage), each mutant must fail on its named property,
+# and each reachability witness must be violated. `--plan-only` fails before TLC if a config of a
+# checked spec has no EXPECT line or a directive that does not resolve.
+#
+# Which specs run (LQ-WP09; the code-path map in src-tauri/formal/README.md is the one source):
+#   - pull_request, push, merge_group: the specs whose own files or mapped sources the change
+#     touches. tlc_expect.py, tla_frame_lint.py or this file runs every spec. The paths below
+#     list every mapped source (the self-test fails if one is missing). A merge group cannot be
+#     path-filtered, so it always runs the plan job (about a minute) and then only what it selects.
+#   - schedule (nightly) and workflow_dispatch: every spec, `TIER: nightly` configs included
+#     (the WebSigningBudget X402, O3 and Live configs take too long for a pull request).
+# One job per spec (matrix), so the slowest spec bounds the wall clock, not the sum.
 #
 # TLC is pinned: tla2tools.jar from the tlaplus v1.7.4 release ("TLC2 Version 2.19 of
 # 08 August 2024", rev 5a47802), checked by SHA-256 at download and again by tlc_expect.py
 # through TLA_JAR_SHA256. A different jar fails the job before any model runs. Bump the
 # version and the digest together, and re-run the suite locally first: newer TLC builds word
 # temporal verdicts differently (see the classify self-tests).
+#
+# Untrusted input: the changed paths reach tlc_expect.py through a file, never as shell words,
+# and the spec list it prints is checked against ^[A-Za-z0-9]+$ before any job uses it. The
+# token is read-only, with no secrets and no cache.
 
 on:
   workflow_dispatch:
+  schedule:
+    - cron: "23 5 * * *"
+  merge_group:
+    types: [checks_requested]
   pull_request:
     paths:
       - ".github/workflows/tla-models.yml"
       - "src-tauri/formal/**"
+      - "components/src/install.rs"
+      - "components/src/manifest.rs"
+      - "kit/src/ceremony.rs"
+      - "kit/src/ceremony/anchor.rs"
+      - "kit/src/siwe.rs"
+      - "kit/src/supervisor.rs"
+      - "kit/src/web_budget.rs"
+      - "src-tauri/src/chain_agent.rs"
+      - "src-tauri/src/contract_deploy.rs"
+      - "src-tauri/src/daemons.rs"
+      - "src-tauri/src/deploy_gate.rs"
+      - "src-tauri/src/device_link_share.rs"
+      - "src-tauri/src/docs_ingest.rs"
+      - "src-tauri/src/escalation.rs"
+      - "src-tauri/src/fl_rounds.rs"
+      - "src-tauri/src/lib.rs"
+      - "src-tauri/src/memory.rs"
+      - "src-tauri/src/node.rs"
+      - "src-tauri/src/telemetry.rs"
+      - "src-tauri/src/web_budgets.rs"
+      - "src-tauri/src/web_signin.rs"
+      - "src/agent/modelRouter.ts"
+      - "src/agent/sidecarProvider.ts"
+      - "src/daemons/runner.ts"
+      - "src/daemons/turn.ts"
   push:
     branches: [main, "release/**"]
     paths:
       - ".github/workflows/tla-models.yml"
       - "src-tauri/formal/**"
+      - "components/src/install.rs"
+      - "components/src/manifest.rs"
+      - "kit/src/ceremony.rs"
+      - "kit/src/ceremony/anchor.rs"
+      - "kit/src/siwe.rs"
+      - "kit/src/supervisor.rs"
+      - "kit/src/web_budget.rs"
+      - "src-tauri/src/chain_agent.rs"
+      - "src-tauri/src/contract_deploy.rs"
+      - "src-tauri/src/daemons.rs"
+      - "src-tauri/src/deploy_gate.rs"
+      - "src-tauri/src/device_link_share.rs"
+      - "src-tauri/src/docs_ingest.rs"
+      - "src-tauri/src/escalation.rs"
+      - "src-tauri/src/fl_rounds.rs"
+      - "src-tauri/src/lib.rs"
+      - "src-tauri/src/memory.rs"
+      - "src-tauri/src/node.rs"
+      - "src-tauri/src/telemetry.rs"
+      - "src-tauri/src/web_budgets.rs"
+      - "src-tauri/src/web_signin.rs"
+      - "src/agent/modelRouter.ts"
+      - "src/agent/sidecarProvider.ts"
+      - "src/daemons/runner.ts"
+      - "src/daemons/turn.ts"
 
 permissions:
   contents: read
 
 concurrency:
-  group: tla-models-${{ github.ref }}
+  # The event is part of the key, so a push to main never cancels the nightly run on the same ref.
+  group: tla-models-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  tlc:
-    name: TLC (sidecar lifecycle models)
+  plan:
+    name: TLC plan (self-tests, frame lint, which specs run)
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 10
+    env:
+      PYTHONDONTWRITEBYTECODE: "1"
+    outputs:
+      specs: ${{ steps.select.outputs.specs }}
+      tier: ${{ steps.select.outputs.tier }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Self-tests (verdict parser, directives, all-specs, code-path map, frame lint)
+        working-directory: src-tauri/formal
+        run: python3 tlc_expect.py --self-test
+
+      - name: Frame lint (every module)
+        working-directory: src-tauri/formal
+        run: |
+          set -euo pipefail
+          specs=$(ls -1 *.tla | sed 's/\.tla$//')
+          # shellcheck disable=SC2086
+          python3 tla_frame_lint.py $specs
+
+      - name: Every spec with EXPECT configs plans, every directive resolves (no TLC)
+        run: python3 src-tauri/formal/tlc_expect.py --all --plan-only
+
+      - name: Select the specs this change runs
+        id: select
+        env:
+          EVENT: ${{ github.event_name }}
+          PUSH_BEFORE: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          changed="$RUNNER_TEMP/changed.txt"
+          tier="pr"
+          case "$EVENT" in
+            schedule | workflow_dispatch)
+              tier=nightly
+              # A change to the runner selects every spec.
+              echo src-tauri/formal/tlc_expect.py >"$changed" ;;
+            pull_request | merge_group)
+              # Both check out a merge commit whose first parent is the base.
+              git diff --name-only HEAD^1 HEAD >"$changed" ;;
+            push)
+              if [[ "$PUSH_BEFORE" =~ ^[0-9a-f]{40}$ && ! "$PUSH_BEFORE" =~ ^0+$ ]] &&
+                git cat-file -e "$PUSH_BEFORE^{commit}" 2>/dev/null; then
+                git diff --name-only "$PUSH_BEFORE" HEAD >"$changed"
+              else
+                echo src-tauri/formal/tlc_expect.py >"$changed"
+              fi ;;
+            *) echo "::error::unexpected event $EVENT"; exit 1 ;;
+          esac
+          specs=$(python3 src-tauri/formal/tlc_expect.py --select "$changed")
+          python3 -c 'import json, re, sys; v = json.loads(sys.argv[1]); assert isinstance(v, list) and all(isinstance(s, str) and re.fullmatch(r"[A-Za-z0-9]+", s) for s in v), v' "$specs"
+          echo "specs=$specs" >>"$GITHUB_OUTPUT"
+          echo "tier=$tier" >>"$GITHUB_OUTPUT"
+          echo "TLC runs (tier $tier): $specs"
+
+  tlc:
+    name: TLC (${{ matrix.spec }})
+    needs: plan
+    if: ${{ needs.plan.outputs.specs != '[]' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: ${{ needs.plan.outputs.tier == 'nightly' && 300 || 90 }}
+    strategy:
+      fail-fast: false
+      matrix:
+        spec: ${{ fromJSON(needs.plan.outputs.specs) }}
     env:
       TLA_VERSION: v1.7.4
       TLA_JAR_SHA256: 936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88
@@ -61,24 +197,18 @@ jobs:
           echo "TLA_JAR=$jar" >> "$GITHUB_ENV"
           echo "JAVA=$JAVA_HOME/bin/java" >> "$GITHUB_ENV"
 
-      - name: Self-tests (verdict parser, coverage parser, spec discovery, frame lint)
-        working-directory: src-tauri/formal
-        run: python3 tlc_expect.py --self-test
-
-      - name: Frame lint (every module)
-        working-directory: src-tauri/formal
-        run: |
-          set -euo pipefail
-          specs=$(ls -1 *.tla | sed 's/\.tla$//')
-          # shellcheck disable=SC2086
-          python3 tla_frame_lint.py $specs
-
       - name: TLC against each config's EXPECT line, with action coverage
+        env:
+          SPEC: ${{ matrix.spec }}
+          TIER: ${{ needs.plan.outputs.tier }}
         run: |
           set -euo pipefail
-          python3 src-tauri/formal/tlc_expect.py --all --markdown | tee "$RUNNER_TEMP/tlc.md"
+          [[ "$SPEC" =~ ^[A-Za-z0-9]+$ ]] || { echo "::error::bad spec name"; exit 1; }
+          args=()
+          if [ "$TIER" = nightly ]; then args=(--tier nightly); fi
+          python3 src-tauri/formal/tlc_expect.py "$SPEC" --markdown "${args[@]}" | tee "$RUNNER_TEMP/tlc.md"
           {
-            echo "## TLC expectations"
+            echo "## TLC expectations: $SPEC (tier $TIER)"
             echo
             cat "$RUNNER_TEMP/tlc.md"
           } >> "$GITHUB_STEP_SUMMARY"
