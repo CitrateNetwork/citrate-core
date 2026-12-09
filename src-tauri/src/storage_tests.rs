@@ -32,7 +32,11 @@ impl FakeKubo {
     }
     /// A deterministic fake CID (content-ish, collision-free for the distinct test inputs).
     fn cid_for(bytes: &[u8]) -> String {
-        format!("bafyfake{}x{}", bytes.len(), bytes.first().copied().unwrap_or(0))
+        format!(
+            "bafyfake{}x{}",
+            bytes.len(),
+            bytes.first().copied().unwrap_or(0)
+        )
     }
 }
 /// Share the fake with the manager (which takes a `Box<dyn KuboTransport>`) while keeping a handle
@@ -44,7 +48,11 @@ impl KuboTransport for SharedKubo {
             return Err(StorageError::Transport("kubo down".into()));
         }
         let cid = FakeKubo::cid_for(bytes);
-        self.0.blobs.lock().unwrap().insert(cid.clone(), bytes.to_vec());
+        self.0
+            .blobs
+            .lock()
+            .unwrap()
+            .insert(cid.clone(), bytes.to_vec());
         Ok(AddOutcome {
             cid,
             size_bytes: bytes.len() as u64,
@@ -113,7 +121,7 @@ fn add_records_the_file_but_does_not_pin_it() {
     assert_eq!(rows[0].size_bytes, 13);
     assert_eq!(rows[0].bond_salt, ""); // no bond until pinned
     assert_eq!(rows[0].added_at, 1000); // the injected clock
-    // Added is NOT pinning — a bare add leaves the object unpinned until the bonded step.
+                                        // Added is NOT pinning — a bare add leaves the object unpinned until the bonded step.
     assert_eq!(rows[0].pin_state, PinState::Unpinned);
 }
 
@@ -185,14 +193,20 @@ fn retrieve_rejects_path_traversal_and_absolute_cids() {
 
     // A legitimate single-component cid still round-trips.
     let out = mgr.add_file(&temp_file(&dir, "ok.txt", b"legit")).unwrap();
-    assert!(mgr.retrieve(&out.cid).is_ok(), "a normal cid still retrieves");
+    assert!(
+        mgr.retrieve(&out.cid).is_ok(),
+        "a normal cid still retrieves"
+    );
 }
 
 #[test]
 fn list_surfaces_a_live_pin_the_app_never_tracked() {
     let fake = FakeKubo::new();
     // Pin a CID directly on the daemon (out-of-band), never through the manager's index.
-    fake.pins.lock().unwrap().insert("bafyexternalpin".to_string());
+    fake.pins
+        .lock()
+        .unwrap()
+        .insert("bafyexternalpin".to_string());
     let (mgr, _dir) = manager("untracked", fake);
 
     let rows = mgr.list().expect("list");
@@ -229,7 +243,10 @@ fn parse_pin_ls_extracts_the_keys() {
     cids.sort();
     assert_eq!(cids, vec!["bafyA".to_string(), "bafyB".to_string()]);
     // An empty pin set is valid, not an error.
-    assert_eq!(parse_pin_ls(r#"{"Keys":{}}"#).unwrap(), Vec::<String>::new());
+    assert_eq!(
+        parse_pin_ls(r#"{"Keys":{}}"#).unwrap(),
+        Vec::<String>::new()
+    );
 }
 
 // CX-S2.2 — the bond commitments must match citrate-chain's frozen CommD vectors BYTE-FOR-BYTE.
@@ -266,7 +283,11 @@ fn bond_commitments_match_the_chain_frozen_vectors() {
     for (label, data, commd, dc) in cases {
         let c = bond_commitments(data);
         assert_eq!(hex::encode(c.comm_d), *commd, "commD drift at {label}");
-        assert_eq!(hex::encode(c.data_commit), *dc, "dataCommit drift at {label}");
+        assert_eq!(
+            hex::encode(c.data_commit),
+            *dc,
+            "dataCommit drift at {label}"
+        );
         // dataHash is plain keccak256(data).
         assert_eq!(c.data_hash, keccak256(data));
     }
@@ -303,9 +324,16 @@ fn register_model_calldata_is_abi_well_formed() {
 #[test]
 fn bond_target_address_is_book_sourced_and_wellformed() {
     let addr = crate::addresses::ipfs_incentives_v3().expect("the embedded r1007 book pins it");
-    assert!(addr.starts_with("0x") && addr.len() == 42, "not a 20-byte hex: {addr}");
+    assert!(
+        addr.starts_with("0x") && addr.len() == 42,
+        "not a 20-byte hex: {addr}"
+    );
     assert!(addr[2..].bytes().all(|b| b.is_ascii_hexdigit()));
-    assert_eq!(addr, addr.to_ascii_lowercase(), "book addresses are normalized lowercase");
+    assert_eq!(
+        addr,
+        addr.to_ascii_lowercase(),
+        "book addresses are normalized lowercase"
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -356,7 +384,11 @@ fn pba_l7b_010_hostile_cids_never_reach_the_kubo_query_string() {
         assert!(mgr.cat(evil).is_err(), "cat must reject {evil:?}");
         assert!(mgr.retrieve(evil).is_err(), "retrieve must reject {evil:?}");
     }
-    assert!(seen.lock().unwrap().is_empty(), "no hostile cid reached kubo: {:?}", seen.lock().unwrap());
+    assert!(
+        seen.lock().unwrap().is_empty(),
+        "no hostile cid reached kubo: {:?}",
+        seen.lock().unwrap()
+    );
     // Real CIDv0 / CIDv1 still pass.
     for ok in [
         "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbdG",
@@ -398,7 +430,9 @@ fn local_pin_records_the_local_marker_and_never_a_bond() {
 fn add_bytes_adds_and_indexes_without_a_path() {
     let fake = FakeKubo::new();
     let (mgr, _dir) = manager("add-bytes", fake);
-    let out = mgr.add_bytes("restored", b"from a backup").expect("add bytes");
+    let out = mgr
+        .add_bytes("restored", b"from a backup")
+        .expect("add bytes");
     assert_eq!(out.size_bytes, 13);
     let rows = mgr.list().unwrap();
     assert_eq!(rows.len(), 1);
@@ -434,7 +468,10 @@ fn pin_params_decode_the_three_reads_and_are_never_live() {
     assert_eq!(p.reward_wei.as_deref(), Some("4000000000000000000"));
     assert_eq!(p.rounds, Some(4));
     assert!(p.errors.is_empty());
-    assert!(!p.bonds_live, "pin bonds are not live until the contract is funded at genesis");
+    assert!(
+        !p.bonds_live,
+        "pin bonds are not live until the contract is funded at genesis"
+    );
     assert_eq!(p.contract, "0xf5c1");
 }
 
@@ -484,8 +521,9 @@ fn concurrent_pins_keep_every_record_and_never_set_the_index_aside() {
                     let mut errs = Vec::new();
                     for i in 0..PINS {
                         // A manager per call, as the stateless commands build one.
-                        let mgr = StorageManager::new(Box::new(SharedKubo(fake.clone())), dir.clone())
-                            .with_clock(|| 1000);
+                        let mgr =
+                            StorageManager::new(Box::new(SharedKubo(fake.clone())), dir.clone())
+                                .with_clock(|| 1000);
                         if let Err(e) = mgr.pin_local(&format!("bafyt{t}c{i}")) {
                             errs.push(e.to_string());
                         }
@@ -511,7 +549,10 @@ fn concurrent_pins_keep_every_record_and_never_set_the_index_aside() {
         .flat_map(|t| (0..PINS).map(move |i| format!("bafyt{t}c{i}")))
         .filter(|cid| !idx.records.contains_key(cid))
         .collect();
-    assert!(missing.is_empty(), "every pinned CID is in the index; missing {missing:?}");
+    assert!(
+        missing.is_empty(),
+        "every pinned CID is in the index; missing {missing:?}"
+    );
     let leftovers: Vec<String> = std::fs::read_dir(&dir)
         .expect("read ipfs dir")
         .filter_map(|e| e.ok())
@@ -578,8 +619,15 @@ fn overlapping_add_and_pin_of_the_same_cid_keep_both_fields() {
             .records
             .get(&cid)
             .unwrap_or_else(|| panic!("record for {cid} is present"));
-        assert_eq!(rec.size_bytes, (i + 1) as u64, "{cid}: the add's size survives");
-        assert_eq!(rec.bond_salt, LOCAL_PIN_MARKER, "{cid}: the pin's marker survives");
+        assert_eq!(
+            rec.size_bytes,
+            (i + 1) as u64,
+            "{cid}: the add's size survives"
+        );
+        assert_eq!(
+            rec.bond_salt, LOCAL_PIN_MARKER,
+            "{cid}: the pin's marker survives"
+        );
     }
 }
 
@@ -588,13 +636,23 @@ fn overlapping_add_and_pin_of_the_same_cid_keep_both_fields() {
 /// eth_call to a zero or guessed address, no error line.
 #[test]
 fn pin_params_without_the_contract_are_not_available_and_read_nothing() {
-    let p = pin_params_for(None, |_| panic!("no eth_call when the network has no contract"));
+    let p = pin_params_for(None, |_| {
+        panic!("no eth_call when the network has no contract")
+    });
     assert!(!p.available);
     assert_eq!(p.contract, "");
     assert_eq!((p.bond_wei, p.reward_wei, p.rounds), (None, None, None));
-    assert!(p.errors.is_empty(), "absent is a state, not a failed read: {:?}", p.errors);
+    assert!(
+        p.errors.is_empty(),
+        "absent is a state, not a failed read: {:?}",
+        p.errors
+    );
     assert!(!p.bonds_live);
-    assert!(p.source.contains("not available on this network"), "{}", p.source);
+    assert!(
+        p.source.contains("not available on this network"),
+        "{}",
+        p.source
+    );
 }
 
 #[test]
@@ -603,4 +661,77 @@ fn pin_params_with_the_contract_are_read_and_available() {
     assert!(p.available);
     assert_eq!(p.contract, "0xf5c1");
     assert_eq!(p.rounds, Some(4));
+}
+
+// ---- L9-WP15 part 2: private files are ciphertext in kubo (red first: add_file_sealed and
+// retrieve_with did not exist; every add put the plain bytes into the store). ----
+
+#[derive(Default)]
+struct MemKr(std::sync::Mutex<std::collections::HashMap<String, Vec<u8>>>);
+impl crate::custody::Keyring for MemKr {
+    fn get(&self, a: &str) -> std::result::Result<Option<Vec<u8>>, crate::custody::CustodyError> {
+        Ok(self.0.lock().unwrap().get(a).cloned())
+    }
+    fn set(&self, a: &str, s: &[u8]) -> std::result::Result<(), crate::custody::CustodyError> {
+        self.0.lock().unwrap().insert(a.into(), s.to_vec());
+        Ok(())
+    }
+    fn delete(&self, a: &str) -> std::result::Result<(), crate::custody::CustodyError> {
+        self.0.lock().unwrap().remove(a);
+        Ok(())
+    }
+}
+
+#[test]
+fn a_private_file_is_ciphertext_in_the_kubo_store_and_opens_here() {
+    let fake = FakeKubo::new();
+    let (mgr, dir) = manager("private-add", fake.clone());
+    let src = dir.join("private-src.txt");
+    let secret = b"salary review notes, private".to_vec();
+    std::fs::write(&src, &secret).unwrap();
+    let kr = MemKr::default();
+    let out = mgr.add_file_sealed(&src, &kr).expect("add sealed");
+    let stored = fake.blobs.lock().unwrap().get(&out.cid).cloned().unwrap();
+    assert!(
+        !stored.windows(secret.len()).any(|w| w == secret.as_slice()),
+        "plaintext in kubo"
+    );
+    let path = mgr.retrieve_with(&out.cid, Some(&kr)).expect("retrieve");
+    assert_eq!(std::fs::read(&path).unwrap(), secret);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "an opened private file is owner-only");
+    }
+}
+
+#[test]
+fn a_private_object_without_this_devices_key_is_refused_and_nothing_is_written() {
+    let fake = FakeKubo::new();
+    let (mgr, dir) = manager("private-other", fake.clone());
+    let src = dir.join("p.txt");
+    std::fs::write(&src, b"private").unwrap();
+    let out = mgr.add_file_sealed(&src, &MemKr::default()).unwrap();
+    assert!(mgr
+        .retrieve_with(&out.cid, Some(&MemKr::default()))
+        .is_err());
+    assert!(
+        mgr.retrieve(&out.cid).is_err(),
+        "no keyring: refused, never the sealed bytes as a file"
+    );
+    assert!(!dir.join("retrieved").join(&out.cid).exists());
+}
+
+#[test]
+fn a_public_object_still_retrieves_unchanged_with_a_keyring() {
+    let fake = FakeKubo::new();
+    let (mgr, dir) = manager("public-kr", fake);
+    let src = dir.join("pub.txt");
+    std::fs::write(&src, b"public artifact").unwrap();
+    let out = mgr.add_file(&src).unwrap();
+    let path = mgr
+        .retrieve_with(&out.cid, Some(&MemKr::default()))
+        .unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), b"public artifact");
 }

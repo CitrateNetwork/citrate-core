@@ -36,7 +36,9 @@ describe("L3-WP00 characterization: no OS notifications", () => {
     // - no Rust code registers the plugin, and no webview code posts one;
     // - L3-WP16 (the tray) flipped the tray half: exactly one file builds a tray icon,
     //   src-tauri/src/lanes/l3/tray.rs, and it registers no notification plugin.
-    // L3-WP13 (register the plugin) flips the plugin half.
+    // L3-WP13 part b flipped the plugin half: exactly one Rust file uses the plugin,
+    // src-tauri/src/lanes/l3/notify.rs (registered from L3's hooks.rs), and it has no action API
+    // (notify_tests.rs no_action_buttons_ever); the webview still posts none itself.
     const cargo = read("src-tauri/Cargo.toml");
     expect(cargo).toContain('tauri-plugin-notification = "~2.4.0"');
     expect(cargo).toContain('tauri = { version = "2", features = ["tray-icon", "image-png"] }');
@@ -59,12 +61,14 @@ describe("L3-WP00 characterization: no OS notifications", () => {
       }
     }
     const trayBuilders: string[] = [];
+    const pluginUsers: string[] = [];
     for (const p of sources("src-tauri/src", /\.rs$/)) {
       const s = read(p);
-      expect(s, p).not.toContain("tauri_plugin_notification");
+      if (s.includes("tauri_plugin_notification")) pluginUsers.push(p.split(sep).join("/"));
       if (s.includes("TrayIconBuilder")) trayBuilders.push(p.split(sep).join("/"));
     }
     expect(trayBuilders).toEqual(["src-tauri/src/lanes/l3/tray.rs"]);
+    expect(pluginUsers.filter((p) => !/_tests?\.rs$/.test(p))).toEqual(["src-tauri/src/lanes/l3/notify.rs"]);
     // The one tray grants and signs nothing, and its Quit is the existing quit path.
     const tray = read("src-tauri/src/lanes/l3/tray.rs");
     for (const word of ["approve", "ceremony", "sign_", "wallet", "custody", "prevent_exit"]) expect(tray, word).not.toContain(word);
