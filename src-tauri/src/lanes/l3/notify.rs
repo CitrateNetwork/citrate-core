@@ -460,6 +460,22 @@ pub fn notify_take_clicked() -> Option<PostedItem> {
     posted_for_click(now_ms())
 }
 
+/// RED stub (replaced in the next commit).
+pub(crate) const MAX_WAITING_IDS: usize = 0;
+
+/// RED stub (replaced in the next commit).
+pub(crate) fn waiting_ids(_ids: &[String]) -> Result<std::collections::BTreeSet<String>, String> {
+    Ok(std::collections::BTreeSet::new())
+}
+
+/// RED stub (replaced in the next commit).
+pub(crate) fn waiting_request(
+    _c: &mut super::notify_router::WaitingCoalescer,
+    _ids: &[String],
+) -> Result<Option<NotifyRequest>, String> {
+    Ok(None)
+}
+
 #[cfg(test)]
 #[path = "notify_tests.rs"]
 mod tests;
