@@ -74,8 +74,8 @@ describe("no hardcoded network in the Windows release path", () => {
 
   it("windows-smoke.ps1 takes the profile as a parameter and checks it against the cut", () => {
     const s = read("scripts/ci/windows-smoke.ps1");
-    expect(s).toContain("[Parameter(Mandatory = $true)][string]$Profile");
-    expect(s).toContain("$cut.profile -ne $Profile");
+    expect(s).toContain("[Parameter(Mandatory = $true)][string]$NetworkProfile");
+    expect(s).toContain("$cut.profile -ne $NetworkProfile");
     expect(s).not.toMatch(/\br100\d\b/);
   });
 });
