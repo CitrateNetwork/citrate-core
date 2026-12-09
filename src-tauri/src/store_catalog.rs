@@ -45,6 +45,35 @@ pub const STORE_CATALOG_URL: &str =
 pub const STORE_CATALOG_SIG_URL: &str =
     "https://citrate-cdn.nyc3.cdn.digitaloceanspaces.com/downloads/store/v1/catalog.json.minisig";
 const MAX_SIG_BYTES: u64 = 4096;
+/// L9-WP18 (owner decision 2026-12-07): the detached post-quantum half of the catalog signature
+/// (Ed25519 + ML-DSA-65, `release-sign catalog`), required once catalog keys are pinned.
+pub const STORE_CATALOG_PQ_URL: &str =
+    "https://citrate-cdn.nyc3.cdn.digitaloceanspaces.com/downloads/store/v1/catalog.json.pq.json";
+const MAX_PQ_BYTES: u64 = 16 * 1024;
+const CATALOG_PQ_FILE: &str = "catalog.json.pq.json";
+
+/// The pinned catalog PQ keys (a test can override them for this thread).
+fn catalog_pq_keys() -> Option<crate::lanes::l9::update_pq_sig::ReleaseKeys> {
+    #[cfg(test)]
+    if let Some(k) = TEST_PQ_KEYS.with(|k| k.borrow().clone()) {
+        return Some(k);
+    }
+    crate::lanes::l9::catalog_pq_sig::pinned_catalog_keys()
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static TEST_PQ_KEYS: std::cell::RefCell<Option<crate::lanes::l9::update_pq_sig::ReleaseKeys>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// The PQ half over `bytes`, when catalog keys are pinned: refused unless both halves verify.
+fn check_pq(bytes: &[u8], pq: Option<&[u8]>) -> Result<(), Refusal> {
+    let keys = catalog_pq_keys();
+    crate::lanes::l9::catalog_pq_sig::check_detached(keys.as_ref(), "store", bytes, pq)
+        .map(|_| ())
+        .map_err(|e| refuse("signature_failed", format!("the Store catalog: {e}")))
+}
 /// The largest daemon template the Store downloads.
 pub(crate) const MAX_DAEMON_TEMPLATE_BYTES: u64 = 64 * 1024;
 /// How long a reviewed install stays approvable.
@@ -585,8 +614,20 @@ fn fetch_catalog(
     let mut st = read_store_file(root)?;
     let vc = verify_catalog(&bytes, &sig, key, st.last_seen.as_ref(), now)
         .map_err(|e| catalog_refusal(&e))?;
+    // L9-WP18: once catalog keys are pinned, the PQ half must verify too (nothing is fetched
+    // before then).
+    let pq = if catalog_pq_keys().is_some() {
+        let b = fetch_vec(fetcher, STORE_CATALOG_PQ_URL, MAX_PQ_BYTES)?;
+        check_pq(&bytes, Some(&b))?;
+        Some(b)
+    } else {
+        None
+    };
     write_atomic(&root.join(CATALOG_FILE), &bytes)?;
     write_atomic(&root.join(CATALOG_SIG_FILE), sig.as_bytes())?;
+    if let Some(b) = &pq {
+        write_atomic(&root.join(CATALOG_PQ_FILE), b)?;
+    }
     st.version = STATE_VERSION;
     st.last_seen = Some(vc.seen());
     write_store_file(root, &st)?;
@@ -604,7 +645,15 @@ fn cached_catalog(root: &Path, key: &TrustRoot, now: u64) -> Result<VerifiedCata
     let bytes = std::fs::read(root.join(CATALOG_FILE)).map_err(|_| missing())?;
     let sig = std::fs::read_to_string(root.join(CATALOG_SIG_FILE)).map_err(|_| missing())?;
     let st = read_store_file(root)?;
-    verify_catalog(&bytes, &sig, key, st.last_seen.as_ref(), now).map_err(|e| catalog_refusal(&e))
+    let vc = verify_catalog(&bytes, &sig, key, st.last_seen.as_ref(), now)
+        .map_err(|e| catalog_refusal(&e))?;
+    if catalog_pq_keys().is_some() {
+        check_pq(
+            &bytes,
+            std::fs::read(root.join(CATALOG_PQ_FILE)).ok().as_deref(),
+        )?;
+    }
+    Ok(vc)
 }
 
 // ---------------------------------------------------------------------------

@@ -50,7 +50,7 @@
         "s3_resume_from_chain_on_launch",
         "signed_in_fields_not_persisted"
       ],
-      "supersededBy": ["L3-WP01", "L3-WP02"]
+      "supersededBy": ["L3-WP01", "L3-WP01b", "L3-WP02"]
     },
     {
       "id": "L3-NAV",
@@ -86,7 +86,7 @@
       "runner": "vitest",
       "files": ["src/shell/actions/l3/characterization/notify.characterization.test.ts"],
       "covers": ["src-tauri/Cargo.toml", "src-tauri/capabilities/default.json", "package.json", "src/surfaces/index.ts", "src/surfaces/groups/GroupChat.tsx"],
-      "pins": "the notification plugin (~2.4.0, both halves) and the tray-icon/image-png features are taken in (L0-WP10c); only the main capability names the plugin, with its three permission calls; no Rust code registers the plugin and no webview code posts a notification; since L3-WP16 exactly one Rust file builds a tray (src-tauri/src/lanes/l3/tray.rs), its menu has no approve or sign item, and its Quit goes through app.exit (the ExitRequested teardown); the unmounted Comms surface and its false OS notification claim are gone (L3-WP12 flipped the pin); the comms route opens the Alerts board, whose copy says notifications point there",
+      "pins": "the notification plugin (~2.4.0, both halves) and the tray-icon/image-png features are taken in (L0-WP10c); only the main capability names the plugin, with its three permission calls; since L3-WP13 part b exactly one Rust file uses the plugin (src-tauri/src/lanes/l3/notify.rs, registered from L3 hooks.rs, no action API) and no webview code posts a notification; since L3-WP16 exactly one Rust file builds a tray (src-tauri/src/lanes/l3/tray.rs), its menu has no approve or sign item, and its Quit goes through app.exit (the ExitRequested teardown); the unmounted Comms surface and its false OS notification claim are gone (L3-WP12 flipped the pin); the comms route opens the Alerts board, whose copy says notifications point there",
       "tests": [
         "no_notification_plugin_in_cargo_or_capabilities",
         "comms_surface_and_its_os_notification_claim_are_gone",
