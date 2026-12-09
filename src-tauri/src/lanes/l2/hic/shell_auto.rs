@@ -205,6 +205,8 @@ fn engine_for_app(app: &tauri::AppHandle) -> Result<HicEngine, String> {
 /// **hic_shell_auto_decide**: the command `id` Hermes holds in `session_id`, through the HIC
 /// engine before the member is asked (main window only). Core reads the hold from the sidecar
 /// and answers it itself; the webview never sends an argv or an allow here.
+/// Data source: the sidecar's `GET /sessions/:id/shell/pending` (read by core), the level store
+/// `<app data>/agent/hic-levels.json`, the sealed envelope store and core's HIC outbox.
 #[tauri::command]
 pub async fn hic_shell_auto_decide(
     app: tauri::AppHandle,
