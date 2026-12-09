@@ -512,3 +512,9 @@ l0-wp10q src-tauri/src/lanes/l4/media_intake_tests.rs
 l0-wp10w src-tauri/src/lanes/l6/social_assertion.rs
 l0-wp10w src-tauri/src/lanes/l6/social_assertion_tests.rs
 l0-wp10w src-tauri/src/social.rs
+
+# core#1638 (ACP-MUX, seam for L1-WP23; re-host of #1349 L0-WP15b on a branch with no lane): the ACP
+# fuzz workflow, its test, and the date-pinned cargo-fuzz nightly exemption in the dalek check.
+pr-1638 .github/workflows/acp-fuzz.yml
+pr-1638 scripts/acp-fuzz-workflow.test.mjs
+pr-1638 scripts/check-dalek-avx512.py
