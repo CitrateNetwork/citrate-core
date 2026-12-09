@@ -151,42 +151,91 @@ fn sha256_file(path: &Path) -> Result<String, String> {
     Ok(hex::encode(h.finalize()))
 }
 
-/// RED stub (replaced in the next commit).
-pub const MAX_ADAPTER_BYTES: u64 = 0;
+/// The largest adapter file an eval copies. A LoRA adapter is megabytes to low gigabytes; a larger
+/// file is refused before anything is copied (R1b: a named device or an endless file must never
+/// fill the disk while the one eval slot is held).
+pub const MAX_ADAPTER_BYTES: u64 = 4 << 30;
 
-/// RED stub (replaced in the next commit).
+/// Every GGUF file starts with these four bytes.
+const GGUF_MAGIC: [u8; 4] = *b"GGUF";
+
+/// Open `src` for reading only when it is a regular file of at most `cap` bytes. The type is
+/// judged on the path before it is opened (a FIFO or a device is never opened, so nothing
+/// blocks), and again on the open handle. On Unix the open is non-blocking as well.
+fn open_regular(src: &Path, cap: u64) -> Result<std::fs::File, String> {
+    let read_err = |e: std::io::Error| format!("cannot read the adapter ({e})");
+    let judge = |m: &std::fs::Metadata| -> Result<(), String> {
+        if !m.is_file() {
+            return Err("the adapter is not a regular file".into());
+        }
+        if m.len() > cap {
+            return Err(format!("the adapter is larger than {cap} bytes"));
+        }
+        Ok(())
+    };
+    judge(&std::fs::metadata(src).map_err(read_err)?)?;
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NONBLOCK);
+    }
+    let f = opts.open(src).map_err(read_err)?;
+    judge(&f.metadata().map_err(read_err)?)?;
+    Ok(f)
+}
+
+/// [`stage_candidate_capped`] with [`MAX_ADAPTER_BYTES`].
+pub fn stage_candidate(src: &Path, sha256: &str, run_dir: &Path) -> Result<PathBuf, String> {
+    stage_candidate_capped(src, sha256, run_dir, MAX_ADAPTER_BYTES)
+}
+
+/// Copy the member's adapter into `run_dir` and check the COPY's hash against `sha256`, so the
+/// eval server serves exactly the bytes the scorecards will be stamped with. Only a regular GGUF
+/// file of at most `cap` bytes is copied, through a reader bounded at `cap + 1` bytes so a file
+/// that grows during the copy is refused too. A refusal leaves nothing in `run_dir`.
 pub fn stage_candidate_capped(
     src: &Path,
     sha256: &str,
     run_dir: &Path,
-    _cap: u64,
+    cap: u64,
 ) -> Result<PathBuf, String> {
-    stage_candidate(src, sha256, run_dir)
-}
-
-/// Copy the member's adapter into `run_dir` and check the COPY's hash against `sha256`, so the
-/// eval server serves exactly the bytes the scorecards will be stamped with.
-pub fn stage_candidate(src: &Path, sha256: &str, run_dir: &Path) -> Result<PathBuf, String> {
+    use std::io::{Read, Write};
     let want = sha256.trim().to_ascii_lowercase();
     if want.len() != 64 || !want.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err("the adapter hash must be a sha256 hex string (64 characters)".into());
     }
+    let mut f = open_regular(src, cap)?;
+    let mut magic = [0u8; 4];
+    if f.read_exact(&mut magic).is_err() || magic != GGUF_MAGIC {
+        return Err("the adapter is not a GGUF file".into());
+    }
     std::fs::create_dir_all(run_dir).map_err(|e| format!("cannot prepare the eval ({e})"))?;
     let part = run_dir.join("candidate.gguf.part");
     let dest = run_dir.join("candidate.gguf");
-    std::fs::copy(src, &part).map_err(|e| format!("cannot copy the adapter ({e})"))?;
-    match sha256_file(&part) {
-        Ok(h) if h == want => {}
-        other => {
-            let _ = std::fs::remove_file(&part);
-            return Err(match other {
-                Err(e) => e,
-                Ok(_) => "the adapter file does not match its hash; pick it again".into(),
-            });
+    let staged = (|| -> Result<(), String> {
+        let copy_err = |e: std::io::Error| format!("cannot copy the adapter ({e})");
+        let mut out = std::fs::File::create(&part).map_err(copy_err)?;
+        out.write_all(&magic).map_err(copy_err)?;
+        let rest = std::io::copy(&mut f.take(cap.saturating_sub(3)), &mut out).map_err(copy_err)?;
+        if rest + 4 > cap {
+            return Err(format!("the adapter is larger than {cap} bytes"));
+        }
+        out.sync_all().map_err(copy_err)?;
+        drop(out);
+        if sha256_file(&part)? != want {
+            return Err("the adapter file does not match its hash; pick it again".into());
+        }
+        std::fs::rename(&part, &dest).map_err(copy_err)
+    })();
+    match staged {
+        Ok(()) => Ok(dest),
+        Err(e) => {
+            let _ = std::fs::remove_dir_all(run_dir);
+            Err(e)
         }
     }
-    std::fs::rename(&part, &dest).map_err(|e| format!("cannot copy the adapter ({e})"))?;
-    Ok(dest)
 }
 
 /// A free loopback port that is not `chat_port`.
@@ -248,6 +297,8 @@ impl EvalSessions {
         }
     }
 
+    /// Hand the started server to session `id`. False (and the server stopped) when that session
+    /// is no longer open.
     pub(crate) fn attach(
         &self,
         id: u64,
@@ -255,12 +306,22 @@ impl EvalSessions {
         paused_chat: bool,
         run_dir: PathBuf,
     ) -> bool {
-        if let Some(o) = self.lock().1.as_mut().filter(|o| o.id == id) {
-            o.server = Some(server);
-            o.paused_chat = paused_chat;
-            o.run_dir = Some(run_dir);
+        let mut g = self.lock();
+        match g.1.as_mut().filter(|o| o.id == id) {
+            Some(o) => {
+                o.server = Some(server);
+                o.paused_chat = paused_chat;
+                o.run_dir = Some(run_dir);
+                true
+            }
+            None => {
+                drop(g);
+                // The slot ended while the server started (quit, or `lora_eval_end`): the server
+                // has no owner left, so it stops here rather than outlive the session.
+                server.stop();
+                false
+            }
         }
-        true
     }
 
     /// Free the slot without stopping anything (a reservation that never started).
@@ -423,7 +484,9 @@ fn begin(
         }
         std::thread::sleep(Duration::from_millis(500));
     }
-    let _ = sessions(app)?.attach(id, server, paused, run_dir);
+    if !sessions(app)?.attach(id, server, paused, run_dir.clone()) {
+        return Err(fail("the adapter test ended while it started".into()));
+    }
     Ok(EvalSession {
         session_id: id,
         placement: place,
