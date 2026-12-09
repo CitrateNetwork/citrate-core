@@ -263,10 +263,41 @@ fn thread_stem(id: &str) -> String {
 /// Serializes every read-modify-write across commands in this process.
 static STORE_LOCK: Mutex<()> = Mutex::new(());
 
+/// L4-WP18 media GC (LEAD DECISION 2026-12-07): where the history sends the media of the
+/// conversations it erases. The app's is L4's sealed media store (`lanes/l4/media_intake.rs`).
+pub trait MediaGc {
+    /// Remove these blobs (ids no conversation still references).
+    fn delete_media(&self, ids: &[String]) -> Result<(), String>;
+    /// Remove every blob and the media key (crypto-erase), for "Delete all".
+    fn erase_all_media(&self) -> Result<(), String>;
+}
+
+/// The media blob ids a conversation's messages carry (`msgs[].media[].blobId`), well-formed
+/// ids only, so nothing the webview wrote can name a path.
+pub fn media_ids(msgs: &serde_json::Value) -> std::collections::BTreeSet<String> {
+    let mut out = std::collections::BTreeSet::new();
+    for m in msgs.as_array().into_iter().flatten() {
+        for a in m
+            .get("media")
+            .and_then(|v| v.as_array())
+            .into_iter()
+            .flatten()
+        {
+            if let Some(id) = a.get("blobId").and_then(|v| v.as_str()) {
+                if crate::lanes::l4::media_intake::valid_blob_id(id) {
+                    out.insert(id.to_string());
+                }
+            }
+        }
+    }
+    out
+}
+
 /// The sealed history under one folder, keyed from `keyring`.
 pub struct HistoryStore<'a> {
     dir: PathBuf,
     keyring: &'a dyn Keyring,
+    media: Option<&'a dyn MediaGc>,
 }
 
 impl<'a> HistoryStore<'a> {
@@ -274,7 +305,15 @@ impl<'a> HistoryStore<'a> {
         Self {
             dir: dir.into(),
             keyring,
+            media: None,
         }
+    }
+
+    /// L4-WP18 media GC: erasing a conversation (one, by retention, by the cap) also removes the
+    /// media only it referenced; "Delete all" removes every blob and the media key.
+    pub fn with_media(mut self, media: &'a dyn MediaGc) -> Self {
+        self.media = Some(media);
+        self
     }
 
     fn path(&self, stem: &str) -> PathBuf {
@@ -496,6 +535,19 @@ impl<'a> HistoryStore<'a> {
         if stems.is_empty() {
             return Ok(keys);
         }
+        // L4-WP18 media GC: the media these conversations carry, read before they go.
+        let mut gone = std::collections::BTreeSet::new();
+        if self.media.is_some() {
+            for stem in stems {
+                if let Some(doc) = self
+                    .read_stem(stem)?
+                    .and_then(|b| open_sealed(&keys, stem, &b))
+                    .and_then(|p| serde_json::from_slice::<ThreadDoc>(&p).ok())
+                {
+                    gone.extend(media_ids(&doc.msgs));
+                }
+            }
+        }
         self.write_erase_marker(&keys, stems)?;
         #[cfg(test)]
         crash_point(CrashPoint::MarkerWritten)?;
@@ -504,7 +556,28 @@ impl<'a> HistoryStore<'a> {
         }
         #[cfg(test)]
         crash_point(CrashPoint::FilesRemoved)?;
-        self.finish_erase(keys)
+        let keys = self.finish_erase(keys)?;
+        if let (Some(media), false) = (self.media, gone.is_empty()) {
+            // A blob another conversation still shows (a branch keeps its parent's chips) stays.
+            // A crash before this point leaves blobs no conversation references; L3-WP08's sweep
+            // removes those.
+            let (rest, _) = self.open_threads(&keys)?;
+            for t in &rest {
+                for id in media_ids(&t.msgs) {
+                    gone.remove(&id);
+                }
+            }
+            let ids: Vec<String> = gone.into_iter().collect();
+            if !ids.is_empty() {
+                media.delete_media(&ids).map_err(|e| {
+                    format!(
+                        "the conversation was erased, but {} attached files could not be removed: {e}",
+                        ids.len()
+                    )
+                })?;
+            }
+        }
+        Ok(keys)
     }
 
     /// The retention setting: `Ok(None)` when it does not open. Never defaults an unreadable
@@ -662,6 +735,12 @@ impl<'a> HistoryStore<'a> {
                 ))
             }
         }
+        // L4-WP18 media GC: every attached file goes too, its key first (crypto-erase).
+        if let Some(media) = self.media {
+            media.erase_all_media().map_err(|e| {
+                format!("the chat history was erased, but its attached files were not: {e}")
+            })?;
+        }
         Ok(())
     }
 
@@ -724,7 +803,12 @@ fn with_store<T: Send + 'static>(
     crate::blocking::off_main(move || {
         let keyring = crate::custody::OsKeyring::legacy();
         let dir = history_dir(&app)?;
-        f(&HistoryStore::new(dir, &keyring))
+        // L4-WP18 media GC: L4's sealed media store, under the same keyring service.
+        let media = crate::lanes::l4::media_intake::MediaStore::new(
+            crate::lanes::l4::media_intake::media_dir(&app)?,
+            &keyring,
+        );
+        f(&HistoryStore::new(dir, &keyring).with_media(&media))
     })
 }
 

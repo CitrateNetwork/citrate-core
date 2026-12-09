@@ -551,6 +551,24 @@ describe("component requires (mem-mcp store key file)", () => {
     else expect(errors).toMatch(/does not match its pinned SHA-256/);
   });
 
+  it.each([true, false])("checks a digest-named sidecar against its exact pin (match = %s)", (matches) => {
+    const r = fixture();
+    const m = manifest(r);
+    const t = "aarch64-apple-darwin";
+    const artifact = comp(m, "node-agent").artifacts[t];
+    const old = artifact.runtime_deps_asset;
+    const digest = pinnedDigest(m, parsePins(read(r, "src-tauri/runtime-deps.sha256")), "node-agent", t);
+    const suffix = matches ? digest : (digest[0] === "a" ? "b" : "a") + digest.slice(1);
+    const named = `${old}-sha256-${suffix}`;
+    artifact.runtime_deps_asset = named;
+    setManifest(r, m);
+    edit(r, "src-tauri/runtime-deps.sha256", old, named);
+    edit(r, ".github/workflows/release.yml", old, named);
+    const errors = errorsOf(r);
+    if (matches) expect(errors).toBe("");
+    else expect(errors).toMatch(/does not match its pinned SHA-256/);
+  });
+
   it("refuses release.yml that does not verify the staged sidecars' requirements", () => {
     const r = fixture();
     const m = manifest(r);
