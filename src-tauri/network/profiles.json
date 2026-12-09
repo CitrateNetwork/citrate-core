@@ -161,7 +161,7 @@
         "noise_f268647c6df9ab132a7b0bc4013c206d8fbfd58590b8de09c7cad67b5764cb2c@127.0.0.1:30313"
       ],
       "addressBook": "addresses/40204.json",
-      "addressBookSha256": "67a77931f717389acc4f930893d671b11eb8d6a906f23d8c5577efa8c58b0c0a",
+      "addressBookSha256": "b614d29c3abee4d54df8edd6950dffae2c8ff6e7f3ab94a88c876a644a8b1069",
       "minChainRev": "68434069de707e8454a1313a1f2e20ba449300f5",
       "payoutsOpen": false,
       "pending": {}
