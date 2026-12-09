@@ -153,6 +153,29 @@ fn libp2p_env_absent_by_default() {
     assert!(!env.contains_key(ENV_LISTEN));
     assert!(!env.contains_key(ENV_SEED_FILE));
     assert!(!env.contains_key(ENV_BOOTSTRAP));
+    // No mesh, no pq-inner knob (the in-process transport has no links to protect).
+    assert!(!env.contains_key(ENV_PQ_INNER));
+}
+
+/// LEAD DECISION 2026-12-07 (L7-WP12 / L9 PQ transit): Core 0.6.0 runs every mesh link with the
+/// post-quantum inner layer REQUIRED (cluster-daemon 88056aae: direct and relayed links). 0.6.0 is a
+/// forced update onto a rerolled network, so no 0.5.x daemon (no pq-inner) is a peer; a peer that
+/// cannot run it is refused, never dialled classically.
+#[test]
+fn with_libp2p_requires_the_pq_inner_layer() {
+    let (mgr, _dir) = stub_manager("pqinner");
+    let mgr = mgr.with_libp2p(Libp2pOpts {
+        listen: "/ip4/0.0.0.0/tcp/0".into(),
+        bootstrap: None,
+        seed_hex: Zeroizing::new("22".repeat(32)),
+        mdns: false,
+        private_only: false,
+        forward_relays: true,
+    });
+    let env: std::collections::BTreeMap<String, String> =
+        mgr.spec_env_for_test().into_iter().collect();
+    assert_eq!(ENV_PQ_INNER, "CITRATE_CLUSTER_PQ_INNER");
+    assert_eq!(env.get(ENV_PQ_INNER).map(String::as_str), Some("required"));
 }
 
 #[test]
