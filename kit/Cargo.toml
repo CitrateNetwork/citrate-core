@@ -34,7 +34,7 @@ jsonwebtoken = { version = "10", default-features = false, features = ["aws_lc_r
 # (identity_pq_pin.rs). `jws` = verify only (implies `sig`); `sign` stays off in the app. Same
 # git source as src-tauri's citrate-pqc; Rule 12 [[drift]] row (kit/Cargo.toml) in the
 # federation manifest. No package new to Cargo.lock (base64, serde_json already locked).
-citrate-pqc = { git = "https://github.com/CitrateNetwork/citrate-pqc", rev = "8b5bf449ba27ac33091c0d12383910513f55897f", default-features = false, features = ["jws"] }
+citrate-pqc = { git = "https://github.com/CitrateNetwork/citrate-pqc", rev = "37b956ce7364836b508334784d7fcdda5264621a", default-features = false, features = ["jws"] }
 url = "2"
 sha2 = "0.10"
 # HKDF-SHA256 for wallet::derive_scoped_secret (CONNECT-S5 portable comms identity): a scoped,
@@ -61,4 +61,4 @@ rlp = "0.5"
 
 [dev-dependencies]
 # CONSUMER-VERIFIERS test-only: mint the ML-DSA-65 cosignature of mock-authority tokens.
-citrate-pqc = { git = "https://github.com/CitrateNetwork/citrate-pqc", rev = "8b5bf449ba27ac33091c0d12383910513f55897f", default-features = false, features = ["jws", "sign"] }
+citrate-pqc = { git = "https://github.com/CitrateNetwork/citrate-pqc", rev = "37b956ce7364836b508334784d7fcdda5264621a", default-features = false, features = ["jws", "sign"] }
