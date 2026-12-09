@@ -657,6 +657,24 @@ describe("L0-WP18: mem-mcp on one rev on every OS, with the tenant keyring wrapp
   });
 });
 
+describe("L4-WP07 / L9-WP12: comms-member-daemon on citrate-comms 250d1fc2 (PQ MLS default, state at rest CPS-1)", () => {
+  // citrate-comms main 250d1fc2: bb6a515e (serde_json RUSTSEC fix) + #92 (new MLS groups use the
+  // post-quantum suite by default) + #89 (L9-WP12 part 2: the member daemon's MLS state snapshot is
+  // written as CPS-1, HKDF-SHA-256 + AES-256-GCM via citrate-pqc sym).
+  const COMMS_REV = "250d1fc20d0f49e3d9580d000666841c3a3c0954";
+  it("one rev on every target", () => {
+    const c = comp(manifest(repo), "comms-member-daemon");
+    expect(c.source.rev).toBe(COMMS_REV);
+    expect(c.source.target_revs ?? {}).toEqual({});
+  });
+  it("every unix release target is pinned to digest-named runner bytes of that rev", () => {
+    const c = comp(manifest(repo), "comms-member-daemon");
+    for (const t of ["aarch64-apple-darwin", "x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"]) {
+      expect(c.artifacts[t].runtime_deps_asset).toMatch(new RegExp(`^comms-member-daemon-${t}-250d1fc20d0f-sha256-[0-9a-f]{64}$`));
+    }
+  });
+});
+
 describe("per-target source revs (source.target_revs)", () => {
   const WIN = "x86_64-pc-windows-msvc";
   const REV = "a".repeat(40);
