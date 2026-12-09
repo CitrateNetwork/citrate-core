@@ -628,9 +628,16 @@ impl<P: JsonRpcPost> AaClient<P> {
             .as_bool()
             .ok_or_else(|| self.bad("success is not a boolean"))?;
         let inner = get(&r, "receipt")?;
+        let answered =
+            parse_word(&get(&r, "userOpHash")?, "userOpHash").map_err(|e| self.bad(e))?;
+        if answered != *user_op_hash {
+            return Err(self.bad(format!(
+                "it answered with another operation's receipt ({})",
+                hex0x(&answered)
+            )));
+        }
         Ok(Some(OpReceipt {
-            user_op_hash: parse_word(&get(&r, "userOpHash")?, "userOpHash")
-                .map_err(|e| self.bad(e))?,
+            user_op_hash: answered,
             success,
             actual_gas_cost: parse_quantity(&get(&r, "actualGasCost")?, "actualGasCost")
                 .map_err(|e| self.bad(e))?,

@@ -519,3 +519,25 @@ fn a_receipt_is_none_until_mined_then_read_strictly() {
     );
     assert_eq!(pb.request(1)["id"], json!(2), "ids count up per client");
 }
+
+#[test]
+fn a_receipt_for_another_operation_is_refused() {
+    // REVIEWER-APPS3 on #1643: the bundler must answer for the hash asked about.
+    let pb = Playback::new(vec![ok(
+        1,
+        json!({
+            "userOpHash": format!("0x{}", "ee".repeat(32)),
+            "success": true,
+            "actualGasCost": "0x1",
+            "receipt": {
+                "transactionHash": format!("0x{}", "cd".repeat(32)),
+                "blockNumber": "0x1",
+            },
+        }),
+    )]);
+    let e = AaClient::bundler(&pb, &stack())
+        .receipt(&[0xab; 32])
+        .unwrap_err();
+    assert!(matches!(e, AaError::BadResponse(Service::Bundler, _)));
+    assert!(e.explain().contains("another operation"), "{}", e.explain());
+}
